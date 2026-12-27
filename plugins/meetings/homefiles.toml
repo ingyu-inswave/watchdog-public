@@ -1,0 +1,23 @@
+# 이 플러그인만 `~/.watchdog` 에 두는 이름의 쪽 — 뜻은 관제소의 `homefiles.py`.
+[sides]
+"app-rec" = "console"
+"memos" = "console"
+"speaker-gallery.json" = "console"
+"spk-audio-inbox" = "console"
+"speaker-match-log.jsonl" = "console"
+"spk-cache" = "console"
+"spk-identify.log" = "console"
+"spk-pilot" = "console"
+"stt-audio-attempts.json" = "console"
+"stt-audio-dirs.json" = "console"
+"stt-audio-ingest.log" = "console"
+"stt-audio-pullfail" = "console"
+"stt-audio-seen" = "console"
+"stt-audio-skipped" = "console"
+"stt-glossary.tsv" = "console"
+"stt-ingest-seen" = "console"
+"stt-ingest.log" = "console"
+
+# `wdhome.path` 의 첫 칸을 AST 로 못 읽는 자리 → 파일 = 부른 글
+[unread]
+"meetings.py" = "wdhome.path()"

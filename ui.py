@@ -2928,7 +2928,7 @@ def _team_drawer(active):
 
     첫 단은 내 메뉴(이슈 #1647 설계 6.4), 묶음 머리 글은 「~ 묶음」이다. 「도구 모두」는 사람 차례대로 서고 사람이 숨긴 화면은
     빠진다(이슈 #20252 — 주소는 그대로 열린다)."""
-    first, loose, groups = _field_after_issues(*fold_layout(drop_hidden=True))
+    first, loose, groups = _auto_seat(*fold_layout(drop_hidden=True))
     out = [_tditem(p, lb, active, ic) for p, lb, ic in first]
     out.append('<button class="dtools" type="button" aria-expanded="false">'
                f'{icon("expand_more")} 도구 모두</button><div class="dtoolsh">도구 모두</div>')
@@ -2949,24 +2949,27 @@ def _team_drawer(active):
 # 기술지원 자동 자리(이슈 #20243 판단 5, 판 3 리뷰 Important 1) — 내 메뉴에 「이슈」가 있고 「기술지원」이 없으면 드로어(데스크톱 레일·폰
 # 메뉴 시트)의 첫 단 「이슈」 바로 뒤에 「기술지원」을 세운다. 「도구 모두」 안은 접혀 그 수(호박)와 경고 표지가 안 보여서다. 사람이 내 메뉴에
 # 넣었으면 그 자리를 따르고, 사람이 「도구 모두」에서 숨겼거나 사이트가 숨긴 화면이면 세우지 않는다. 저장값(`menu.mine`)·하단 탭·고치기
-# 화면·서브탭은 그대로다 — 드로어 그림 한 곳만 바꾼다(되돌리기는 이 함수와 `_team_drawer` 의 한 줄).
+# 화면·서브탭은 그대로다 — 드로어 그림 한 곳만 바꾼다(되돌리기는 `_auto_seat` 와 `_team_drawer` 의 한 줄).
 FIELD_AFTER = ("/issues", "/field")
-# 대화(이슈 #20544 판단 2)도 같은 까닭으로 같은 자리를 쓴다 — 「이슈」 바로 뒤이고 기술지원이 있으면 그 앞이다. `_field_after_issues` 가 기술지원을
+# 대화(이슈 #20544 판단 2)도 같은 까닭으로 같은 자리를 쓴다 — 「이슈」 바로 뒤이고 기술지원이 있으면 그 앞이다. `_auto_seat` 가 기술지원을
 # 먼저 세우고 대화를 같은 자리에 세워 앞으로 민다.
 TALK_AFTER = ("/issues", "/talk")
-AUTO_ROWS = (TALK_AFTER, FIELD_AFTER)          # 저절로 서는 둘, 서는 차례 — 고치기 화면(`mymenu_page`)이 읽는다
+# 녹음한 생각(이슈 #20744)은 「회의록」 바로 뒤다 — 내 메뉴를 고른 사람에게 새 화면이 접힌 채 잊히지 않게 한다. 회의록 플러그인의 화면이라 경로를
+# 글자로만 적는다. 플러그인을 끈 관제소에서는 `factory_names` 에 없어 서지 않는다.
+THOUGHTS_AFTER = ("/meetings", "/thoughts")
+AUTO_ROWS = (TALK_AFTER, FIELD_AFTER, THOUGHTS_AFTER)   # 저절로 서는 셋, 앞 화면이 같으면 서는 차례 — 고치기 화면(`mymenu_page`)이 읽는다
 
 
 def field_auto(tier, mine, hidden, pair=FIELD_AFTER):
-    """기술지원이 저절로 이슈 뒤에 서는가 — `tier` 는 서는 첫 단 경로, `mine` 은 내 메뉴 저장값, `hidden` 은 「도구 모두」 숨김.
-    `pair` 는 (앞 화면, 저절로 서는 화면)이고 대화(`TALK_AFTER`)도 같은 조건으로 잰다.
-    사이트가 숨긴 화면은 모집단(`factory_names`)에 없어 서지 않는다. 드로어(`_field_after_issues`)와 고치기 화면(`mymenu_page`)이
+    """화면 하나가 앞 화면 뒤에 저절로 서는가 — `tier` 는 서는 첫 단 경로, `mine` 은 내 메뉴 저장값, `hidden` 은 「도구 모두」 숨김.
+    `pair` 는 (앞 화면, 저절로 서는 화면)이고 `AUTO_ROWS` 의 한 줄이다(공장값은 기술지원).
+    사이트가 숨긴 화면은 모집단(`factory_names`)에 없어 서지 않는다. 드로어(`_auto_seat`)와 고치기 화면(`mymenu_page`)이
     같은 조건을 읽는다(이슈 #20485 판단 63)."""
     after, path = pair
     return after in tier and path not in mine and path not in hidden and path in factory_names()
 
 
-def _field_after_issues(first, loose, groups):
+def _auto_seat(first, loose, groups):
     hidden = tools_hidden()
     for after, path in reversed(AUTO_ROWS):
         tier = [p for p, _l, _i in first]
@@ -3636,7 +3639,8 @@ PHONE_TOP = {
                                                          "「이 화면」에 더한다")),
     "/sessions": ((".fbox-bar input", 1, "세션·이슈 거르기 — " + _FILTER),),
     "/batch": ((".fbox-bar input", 1, "배치 이름 필터 — " + _FILTER),),
-    "/retention": (("a.rc-disk", 4, "디스크 알약 — 남는다. 어느 디스크가 얼마나 찼는지 말하고 그 묶음으로 간다"),
+    "/retention": ((".wf-seg > a.chip", 4, "PC 고르개 — 남는다. 지금 어느 PC 의 자리를 보는지 말한다. 「이 화면」에도 있다(이슈 #20676)"),
+                   ("a.rc-disk", 4, "디스크 알약 — 남는다. 어느 디스크가 얼마나 찼는지 말하고 그 묶음으로 간다"),
                    ("form.rc-plan button", 2, "지울 것 보기·옮길 것 보기 — 남는다. 카드 안 단추 하나이고 누르면 재기만 한다(결정 20485.14, 판단 25)")),
     "/keys": ((".fbox input", 1, "키·하는 일 거르기 — " + _FILTER),
               (".card > label > input", 1, "단축키 켜기 — 남는다. 고르기다")),
@@ -3667,6 +3671,13 @@ PHONE_TOP = {
                   (".gb-mfilt > button.gb-btn", 1, "보기 설정 — 남는다. 거르기 줄 옆 본문 단추라 즐겨찾기만 보기로 묶음이 다 가려져도 풀 길이 남는다")),
     "/meetings": ((".card > form > input", 2, "올리기 폼 — 빈 화면의 폼은 남는다"),
                   (".card > form > select", 1, "올리기 폼의 인코딩 — 빈 화면의 폼은 남는다")),
+    "/thoughts": ((".th-tools > .wf-seg > a", 3, "모두·정리 안 한 것·못 옮긴 것 — 지금 목록을 말하므로 남는다. 켜진 하단 칸을 다시 눌러도 바뀐다"),
+                  (".th-tools .fbox input", 1, "말한 내용·날짜 필터 — 남는다. 접혀 있고 글이 있을 때만 선다"),
+                  (".th-tools .fbox button", 2, "필터 글 지우기와 닫기 — 남는다. 필터 칸이 섰을 때만 함께 선다"),
+                  (".th-blank > a.btn", 1, "폰 앱 잇기 — 남는다. 빈 목록의 다음 동작이다"),
+                  (".th-note a", 1, "배치 화면에서 켜기 — 남는다. 「녹음 받기」가 꺼진 동안만 서는 알림의 다음 동작이다"),
+                  (".th-cmd button", 1, "명령 복사 — 남는다. 글로 바꾸는 도구가 없는 동안만 선다"),
+                  (".th-day input", 2, "하루 모두 고르기 — 남는다. 고르는 동안만 선다")),
     "/secretary": _SECRETARY_TOP,
     "/secretary/start": _SECRETARY_TOP,
     # 시작 폼은 폰에서 접혀 있다(이슈 #20243 판단 40) — 목록 맨 위 「새 기술지원 창」 줄이 편다
@@ -4392,6 +4403,9 @@ PCS_CSS = _web("pcs.css")
 PCS_JS = _web("pcs.js")
 # 설정 화면 「PC」 카드(이슈 #20228 판 2 작업 9) — 등록 표·목록·고치기 판 꼴. `settings_page.render_page` 가 `PCS_CSS`(단추·빼 두기 메뉴·상태) 뒤에 싣는다.
 PCSET_CSS = _web("pcset.css")
+# 끊긴 PC 의 상자와 줄(이슈 #20676 판 7) — `pclost_view.assets` 가 끊긴 PC 가 있는 화면에만 싣는다. 폼의 주소는 서버가 그려 둘 다 `_web` 이다.
+PCMOVE_CSS = _web("pcmove.css")
+PCMOVE_JS = _web("pcmove.js")
 # 설정 화면 「내 링크」·「켤 때 빠진 것」 카드(이슈 #20434 판 1) — 꼴(`MYLINKS_CSS`)과 보내기·카드 갈아 끼우기(`MYLINKS_JS`).
 # `settings_page.render_page` 가 그 화면에만 싣는다. 주소는 카드가 들고 있어(`data-post`) 둘 다 `_web` 이다.
 MYLINKS_CSS = _web("mylinks.css")
@@ -4442,6 +4456,9 @@ TALKDRAWER_JS = _web("talkdrawer.js")
 # 대화 면을 보는 동안 폰 화면이 저절로 꺼지지 않게 잡기(이슈 #20125) — ＋ 서랍 「화면 켜 두기」 칸과 기기 기억 `talk:wake`. `talkview`
 # 페이지가 `TALKDRAWER_JS` 뒤에 인라인으로 싣는다. 주소를 짓지 않아 `_web` 이다.
 TALKWAKE_JS = _web("talkwake.js")
+# 대화 집중 보기(이슈 #20741) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkFocus` — 아래 줄의 글, 바뀐 뒤의 자리), 뒤는 들고 나기·아래 줄·뒤로·키.
+# `talkview` 페이지가 `TALKWAKE_JS` 뒤에 인라인으로 싣는다(조수 창 빼고). 주소를 짓지 않아 `_web` 이다.
+TALKFOCUS_JS = _web("talkfocus.js")
 # 보내기 전 글(예약 발송·임시저장, 이슈 #20289 판 2) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkSched` — 프리셋 시각·시각 고르개
 # 범위·메뉴 줄 가르기), 뒤는 보내기 전 말풍선 손잡이·접힘·지우기 되돌리기·고치기·`#m-<mid>` 도착·이슈 목록 「보내기 전」 묶음.
 # `talkview` 페이지는 `TALKWAKE_JS` 뒤에 인라인으로, 이슈 화면 세 보기도 싣는다. 주소는 `window.WD_BASE` 로 지어 `_web` 이다.

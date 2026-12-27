@@ -38,6 +38,7 @@ def test_the_name_stands_on_the_first_stage_step_the_head_and_the_plain_issue_he
                  dict(name=f"plain-{w}-one", w=w, path="/issues", stage=0, many=False, native_name="A"),
                  dict(name=f"plain-{w}-old", w=w, path="/issues", stage=0),
                  dict(name=f"head-{w}-long", w=w, path=f"/issues/{FIX['issue']}", stage=1, many=True, native_name=LONG),
+                 dict(name=f"head-{w}-cut", w=w, path=f"/issues/{FIX['issue']}", stage=1, many=True, native_name=LONG, title="제목이 길어서 머리 한 줄에 다 못 들어가는 이슈다 " * 3),
                  dict(name=f"head-{w}-one", w=w, path=f"/issues/{FIX['issue']}", stage=1, many=False, native_name="A")]
     got = _runs(live, tmp_path, runs)
     for w in (390, 360):
@@ -48,7 +49,7 @@ def test_the_name_stands_on_the_first_stage_step_the_head_and_the_plain_issue_he
                 if tag == "short":
                     assert r["label"]["text"] == "집"                                  # 짧은 이름은 360 에서도 통째로
                 else:
-                    assert r["label"]["text"].startswith("사무") and r["label"]["text"].endswith("…")   # 여덟 자 뒤를 자르고, 자리만큼 말줄임
+                    assert r["label"]["text"] == LONG and r["label"]["cut"]             # 스무 자까지 다 싣고, 자리가 모자라면 말줄임(CSS)
                 assert r["label"]["nm"] == "ab"
                 assert r["over"] == [], (kind, w, tag, r["over"])                      # 아무것도 안 덮는다
                 assert r["scroll"][0] == r["scroll"][1]                                # 가로 넘침 없음
@@ -66,6 +67,9 @@ def test_the_name_stands_on_the_first_stage_step_the_head_and_the_plain_issue_he
         hd, one = got[f"head-{w}-long"], got[f"head-{w}-one"]
         assert hd["label"] and hd["label"]["nm"] == "head" and hd["heights"][0] == one["heights"][0] and hd["over"] == []
         assert one["label"] is None
+        ct = got[f"head-{w}-cut"]                                                      # 말줄임된 제목 — 「…」 까지가 제목이다(이슈 #20750)
+        assert ct["title"]["cut"] and ct["label"]["cut"] and ct["label"]["box"][0] >= ct["title"]["right"], (w, ct)
+        assert ct["heights"][0] == one["heights"][0]
 
 
 @needs_browser
@@ -98,7 +102,7 @@ def test_the_name_stands_in_the_marked_row_of_the_decisions_and_merge_queue_cell
                 if tag == "short":
                     assert c["label"]["text"] == "집"
                 else:
-                    assert c["label"]["text"].startswith("사무") and c["label"]["text"].endswith("…")
+                    assert c["label"]["text"] == LONG
     assert got["infra-390"]["cell"]["hasRow"] is False and got["infra-390"]["cell"]["label"] is None      # 현황은 표지가 없다
 
 

@@ -786,9 +786,9 @@ NOT_REFS = {
     "launch_sched.issue_id", "launch_ask.issue_id", "launch_ok.issue_id", "secret_ask.issue_id", "ledger_copy.issue_id", "merge_flaky_issue.issue_id", "merge_request.issue_id",
     "notification.issue_id", "session_ctl.issue_id", "session_event.issue_id", "session_lease.issue_id",
     "session_status.issue_id", "session_token.issue_id", "work.issue_id", "sync_outbox.issue_id", "issue_stage_log.issue_id",
-    "team_fetch.issue_id", "team_pending.issue_id", "team_pending.new_id", "pc_run.issue_id",
+    "team_fetch.issue_id", "team_pending.issue_id", "team_pending.new_id", "pc_run.issue_id", "pc_move.issue_id",
     # 그 밖의 개체
-    "batch_run.job_id", "batch_run.schedule_id", "batch_schedule.job_id", "bg_launch.bg_id", "coord_slot.bg_id",
+    "batch_run.job_id", "batch_run.schedule_id", "batch_run.far_id", "batch_schedule.job_id", "bg_launch.bg_id", "coord_slot.bg_id",
     "executor.user_id", "executor_account.executor_id", "executor_repo.executor_id", "issue.project_id",
     "issue.req_id", "issue_merge_src.merge_id", "issue_milestone.milestone_id", "issue_project.project_id",
     "issue_seen.user_id", "issue_session.bg_id", "issue_session.user_id", "issue_session.executor_id",

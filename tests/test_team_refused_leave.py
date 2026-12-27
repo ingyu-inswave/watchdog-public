@@ -566,6 +566,7 @@ _LOCAL_ROWS = (
                            " VALUES(?, 's', 'm', 'session', '2026-12-05T10:00:00')"),
     ("issue_summary", "INSERT INTO issue_summary(issue_id, state, model, started) VALUES(?, 'done', 'm', '2026')"),
     ("notification", "INSERT INTO notification(at, kind, title, issue_id) VALUES('2026-12-05', 'k', 't', ?)"),
+    ("pc_move", "INSERT INTO pc_move(pc, issue_id, choice) VALUES('w1', ?, 'wait')"),
 )
 
 

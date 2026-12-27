@@ -200,6 +200,16 @@
     if (r && !r.hasAttribute('data-sid')) act(r.hasAttribute('data-pinned') ? 'unpin' : 'pin', r);
     return !!r;
   };
+  /* `z`·Esc — 열린 대화의 집중 보기(web/talkfocus.js). 글쇠가 목록에 있어도 대화가 받는다 */
+  K.focus = function () { try { return P.sel() && frame.contentWindow.wdTalkFocus || null; } catch (e) { return null; } };
+  /* 열린 대화가 집중 보기를 들고 날 때 부른다 — 이 문서 맨 위 탭 줄도 함께 걷는다(`html.zen`, 레일은 그대로). 목록에서 먼저 켠 `z` 는 그 키가 푼다 */
+  var ownZen = false;
+  K.focused = function (on) {
+    var h = D.documentElement;
+    if (on === ownZen || (on && h.classList.contains('zen'))) return;
+    ownZen = on;
+    h.classList.toggle('zen', on);
+  };
   /* `r` — 열린 대화의 글 칸. 새 대화 칸이면 거짓(키 층이 이 문서의 글 칸으로 간다) */
   var wantWrite = 0;                                                       /* 칸이 안 실렸을 때 `r` 을 받은 때 — 실리면 그 글 칸으로 이어 간다 */
   function field() {

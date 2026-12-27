@@ -62,6 +62,7 @@ import merge_progress
 import merge_rows_view  # 머지 큐 행·줄·절 그리기(이슈 #2413) — merge_queue 를 import 하지 않는다
 import merge_worker
 import mergehome     # 저장소의 집이 다른 PC 면 거기에 시킨다(이슈 #20676)
+import movedrow      # 다른 PC 로 옮겨 간 회차(이슈 #20676) — movedrow 는 함수 안에서만 다른 모듈을 부른다
 import mirror        # PC 이름의 꼴(이슈 #20676) — mirror 는 이 모듈을 안 부른다
 import notify
 import pcmark
@@ -139,6 +140,7 @@ def run(rid):
         return False, "같은 저장소의 다른 머지가 진행 중이다 — 잠시 후 다시 시도해라"
     later = []
     token = merge_worker._FAR_LATER.set(later)
+    watching = merge_worker._WATCH.set(merge_worker._watching(_repo_of(row)))
     try:
         if why := mergehome.not_here(_repo_of(row)):
             return False, why
@@ -146,6 +148,7 @@ def run(rid):
         ok, summary, _verdict = merge_worker.run_local(row)
     finally:
         merge_worker._FAR_LATER.reset(token)
+        merge_worker._WATCH.reset(watching)
         lock.close()
     merge_worker._tidy_later(later)
     return ok, summary
@@ -1230,8 +1233,9 @@ def is_held(r):
 
 def real_hold(r):
     """화면이 「보류」라고 말할 행인가 — `is_held` 에서 줄을 기다린다는 글(`LINE_WAIT`)만 뺀다(이슈 #2669). 그 글은 워커가 할 일을 한 것이라
-    사람이 정리할 사유가 없다. 뒤에 「 · 보류 k/N 유지」가 붙으면 보류다. 워커와 당기기의 판정(`tracker.merge_req_held`)은 그대로다."""
-    return is_held(r) and r["detail"] != merge_worker.LINE_WAIT
+    사람이 정리할 사유가 없다. 뒤에 「 · 보류 k/N 유지」가 붙으면 보류다. 끊긴 횟수와 워커가 죽은 횟수의 꼬리만 붙은 것은 보류가 아니다
+    (이슈 #20676). 워커와 당기기의 판정(`tracker.merge_req_held`)은 그대로다."""
+    return is_held(r) and merge_worker.without_counts(r["detail"]) != merge_worker.LINE_WAIT
 
 
 def line_talk(r):
@@ -1756,7 +1760,7 @@ def _session_last(bg, sid):
 
 
 def repair_inputs(conn, rows, superseded=None):
-    """`repair_state` 의 재료 → (이슈에 묶인 세션 행, 산 세션 목록 | None, 보류 중인 {큐 번호: 구동기 거절 사유}, 기다리는
+    """`repair_state` 의 재료 → (이슈에 묶인 세션 행(옮겨 간 회차는 뺀다), 산 세션 목록 | None, 보류 중인 {큐 번호: 구동기 거절 사유}, 기다리는
     요청) — 화면 한 장에 한 번. 산 세션에 막힌 보류의 사유는 빈 글이다.
 
     물을 행은 해소되지도 재등록되지도 않은 실패뿐이다(실측 2026-12-07: 실패 200건 가운데 2건) — 그런 행이 없으면
@@ -1769,7 +1773,7 @@ def repair_inputs(conn, rows, superseded=None):
     if not cand:
         return [], None, {}, {}
     sess = [s for iid in dict.fromkeys(int(r["issue_id"]) for r in cand)
-            for s in tracker.sessions_for(conn, iid) if s.get("origin") in sessguard.BOUND_ORIGINS]
+            for s in movedrow.stay(tracker.sessions_for(conn, iid)) if s.get("origin") in sessguard.BOUND_ORIGINS]
     live = None
     if sess:
         try:
@@ -2828,7 +2832,10 @@ def push_direct(repo):
 
 
 def push_out(path, base):
-    """그 자리에서 `git push origin <base>` → `push_direct` 의 답."""
+    """그 자리에서 `git push origin <base>` → `push_direct` 의 답. 작업자에서 관제소와 끊긴 채면 안 민다. 집은 부르는 쪽이 방금 봤다
+    (`mergehome._mine`·`where`) — 여기는 부탁의 자식이라 DB 를 못 연다."""
+    if why := merge_worker.permit_late()[0]:
+        return False, f"밀지 않았다 — {why}"
     try:
         rc, out = _git(path, "push", "origin", base,
                        timeout=PUSH_DIRECT_TIMEOUT)
@@ -4198,7 +4205,7 @@ def handle_push(form):
     실행」·예약 회차도 같은 판정을 타야 해서 옮겼다(이슈 #2059). 게이트가 접으면
     `run_one` 이 None 을 돌려 선점 패배와 같은 결과(`?raced=1`, 발사 0회·알림 0건)다.
     ④ `batch.run_one(jid, manual=True, prefix=…, mark=[수동·머지큐])`:
-    `True` 302 `/merge?pushed=1` · `None`(선점 패배·게이트 접음) `?raced=1` · `False`
+    `True` 302 `/merge?pushed=1` · `None`(선점 패배·게이트 접음) `?raced=1`, 보낼 PC 가 못 받은 `None` 은 그 까닭의 alert · `False`
     alert. 이슈 로그는 없다(주어가 없다) — 이력은 `batch_run` 행이다.
     폼 `gate` 가 정확히 `skip` 이면 접두 끝에 `batch._skip_gate_suffix()` 를 붙인다(#2067).
     알림은 `notify.emit` 1건(대기 수·강행 여부)."""
@@ -4238,6 +4245,10 @@ def handle_push(form):
         prefix += batch._skip_gate_suffix()
     ok, detail = batch.run_one(jid, manual=True, prefix=prefix,
                                mark=PUSH_HISTORY_MARK)
+    if ok is None and (why := batch.unsent_why(detail)):        # 이미 도는 세션이 미는 것이 아니다. 200 은 세션에게 창 밖이라는 말이다
+        return 503, ui.page(
+            "머지 큐", ui.alert("지금은 push 세션을 안 띄웠다", why, "")
+            + f'<p class="meta"><a href="{ui.base()}/merge">← 머지 큐로 돌아가기</a></p>', active="/merge"), ""
     if ok is None:
         return 200, "", "/merge?raced=1"
     if not ok:

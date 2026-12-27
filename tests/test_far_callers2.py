@@ -39,20 +39,18 @@ BUSY = ("refused", {"code": "busy", "reason": "이미 돈다"})
 
 # ── 일반 대화 ──────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("alive", [True, False])
-def test_닿는_PC_의_대화도_여기서_새로_안_뜬다(road, conn, still, monkeypatch, alive):  # noqa: F811
+def test_닿는_PC_에_살아_있는_대화는_새로_안_뜬다(road, conn, still, monkeypatch):  # noqa: F811
     monkeypatch.setattr(issues, "_launch_core", lambda *a, **k: pytest.fail("띄웠다"))
-    monkeypatch.setattr(issues, "_launch_agents", lambda *a, **k: {})
     iid, _made = plainchat.create(conn, "안녕", repo="none", nonce="n1")
     tracker.add_session(conn, iid, "t", claude_sid=A, bg_id=A[:8], pc="w1")
+    conn.execute("UPDATE issue_session SET created='2026-12-24T10:00:00'")
     plainchat._set(conn, iid, turn="")
-    Pc("w1").live(*([far_row(A)] if alive else []))
-    with pytest.raises(plainchat.Refused, match="w1 에 있다"):
+    Pc("w1").live(far_row(A))
+    monkeypatch.setattr(issues, "_launch_agents", lambda *a, **k: {A[:8]: {"id": A[:8], "sid": A, "pid": 7, "pc": "w1"}})
+    with pytest.raises(plainchat.Refused, match="앞 대화가 남아 있다"):
         plainchat.restart(conn, iid, "다시")
     plainchat._set(conn, iid, fail_kind="glitch")
-    with pytest.raises(plainchat.Refused, match="w1 에 있다"):
-        plainchat.start(conn, iid)
-    assert road.did == []
+    assert plainchat.start(conn, iid)["ok"] and road.did == []
 
 
 # ── 조정자 ─────────────────────────────────────────────────────────────────
@@ -203,9 +201,10 @@ def test_넣는_순간에_닫힌_길은_소켓_실패가_아니다(road, conn, s
 
 @pytest.fixture
 def limited(monkeypatch, tmp_path):
-    """이 머신의 계정에 여유가 있고, 기록은 모두 한도 줄로 끝났다."""
-    monkeypatch.setattr(acctroom, "active", lambda now=None: {"name": "나", "weekly": 10, "session": 10, "switch_pct": 95, "switched_at": 0})
-    monkeypatch.setattr(limitwake, "_active_error", lambda now: False)
+    """두 PC 의 계정에 여유가 있고, 기록은 모두 한도 줄로 끝났다."""
+    monkeypatch.setattr(acctroom, "pcs", lambda now=None: ["w1"])
+    monkeypatch.setattr(acctroom, "active", lambda now=None, pc="": {"name": "나", "weekly": 10, "session": 10, "switch_pct": 95, "switched_at": 0})
+    monkeypatch.setattr(limitwake, "_active_error", lambda now, pc="": False)
     monkeypatch.setattr(limitwake, "MAX_AGE_S", 10 ** 10)                   # 거울 픽스처의 기록은 옛날 것이다
     monkeypatch.setattr(transcript, "limit_case", lambda rows: {"uuid": "u1", "at": ""})
     return str(tmp_path / "woken.json")
@@ -442,3 +441,16 @@ def test_늦게_남은_임시_조수는_닿는_PC_면_끈다(road, conn, shut): 
     road.tell(up=not shut)
     tempsec._stop_late(conn, row, sessguard.registry_rows(), lambda bg: did.append(bg) or (True, ""))
     assert did == ([] if shut else [A[:8]])
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_빼_둔_PC_에서_한도로_선_것은_산_세션만_깨운다(road, conn, still, limited, alive):  # noqa: F811
+    """꺼진 세션을 이어 띄우는 것은 빼 두기를 풀 때까지 기다린다."""
+    iid = far(conn, *([far_row(A)] if alive else []))
+    conn.execute("UPDATE issue SET tags='repo:aa' WHERE id=?", (iid,))
+    conn.commit()
+    pcs.set_off(conn, "w1", pcs.OFF_UNTIL_ON, "나", 1_800_000_000.0)
+    assert tick(conn, limited)[0] == int(alive) and road.names() == (["chat"] if alive else [])
+    if not alive:
+        pcs.set_off(conn, "w1", 0, "나", 1_800_000_000.0)
+        assert tick(conn, limited)[0] == 1 and road.names() == ["resume"]

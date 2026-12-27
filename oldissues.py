@@ -14,7 +14,7 @@ HUMAN_TAGS = ("위임대기", "정리자:사람", "정리자:제안")           
 # 늘 이어 싣는 것 — 앞 넷은 거르기와 보기, `added` 는 담기 뒤 토스트, 나머지는 칸·껍데기·조수 창·넘긴 요청의 표지다
 MARKS = ("chrome", "secwin", "desk", "stage", "stagehist", "stagemenu", "wdslot", "wdstage", "wdiw", "fwd")
 CARRY = ("q", "asked", "repo", "added") + MARKS
-KNOWN = frozenset(CARRY) | {"t", "nx"}                          # 작업 목록이 스스로 읽는 이름 — 이것뿐이면 옛 주소가 아니다
+KNOWN = frozenset(CARRY) | {"t", "nx", "pc", "pick"}                        # 작업 목록이 스스로 읽는 이름 — 이것뿐이면 옛 주소가 아니다
 VIEWS = ("made", "chains")                                      # 살아 있는 보기
 # 없앤 거르기 → 작업 탭의 알림 낱말(`nx=`)과 글. 주소의 값은 되울리지 않고 이 고정 글만 선다(`flow_view.NX_TOAST` 가 싣는다)
 GONE = (("tag", "gone-tag", "태그 필터는 없앴다 — 거르지 않은 목록이다"),

@@ -10,7 +10,8 @@
      초점은 내 메뉴의 같은 차례 「빼기」, 목록이 비면 빈 상태 첫 단추(59).
    - 매 변경 뒤 미리보기 줄·끊는 줄 둘·배지 둘·빈 상태와 제안을 다시 그린다(47·52·57·58·61). 끊는 줄 자리는 서버와 같은
      규칙이다(`cuts`) — 첫 줄은 하단 탭 넷째 행 바로 뒤, 꺼진 행은 세지 않고 저절로 행은 시트 바닥 칸으로 센다.
-   - 저절로 선 대화·기술지원(이슈 #20485 판단 63, 대화는 #20544): 초안이 `autoOn` 을 채우면 그 행이 「이슈」 바로 뒤 저절로 행(`.mm-auto`)으로 서고,
+   - 저절로 선 대화·기술지원·녹음한 생각(이슈 #20485 판단 63, 대화는 #20544, 녹음한 생각은 #20744): 초안이 `autoOn` 을 채우면 그 행이 앞 화면
+     (「이슈」, 녹음한 생각은 「회의록」) 바로 뒤 저절로 행(`.mm-auto`)으로 서고,
      초안·셈·하단 탭·끌기에 들지 않는다. 「숨기기」·「내 메뉴 끝에 넣기」는 숨기기·넣기와 같은 초안 바꿈이다. 꺼진 「넣기」(65)는
      까닭 줄을 펴고 접는다. 폰 판정에서는 행을 길게 눌러 행 메뉴를 연다(24·51).
    - 저장 줄(30): 바뀐 것이 없으면 제자리(`data-idle`), 상태 글은 「바꾼 것」 목록(`changes`·`statText`), 600 밑 폭은 펼침
@@ -388,8 +389,8 @@
   }
   function restBadge(total, n){ return badge(total, 0) + ' · 묶음 ' + n; }
   // 내 메뉴 행 「빼기」의 툴팁과 읽기 이름 꼬리 — 묶음 이름은 초안의 지금 이름이다
-  function outTip(group, hid, auto){
-    return hid ? '빼면 숨긴 화면으로 간다' : auto ? '빼면 「이슈」 뒤에 저절로 선다' : '빼면 「' + group + '」 묶음으로 돌아간다';
+  function outTip(group, hid, auto, word){
+    return hid ? '빼면 숨긴 화면으로 간다' : auto ? '빼면 「' + (word || '이슈') + '」 뒤에 저절로 선다' : '빼면 「' + group + '」 묶음으로 돌아간다';
   }
   function msgGDel(name, names, dest){
     return { short: name + ' 묶음을 지웠다',
@@ -804,7 +805,7 @@
       rs.forEach(function(r){
         r.setAttribute('data-gl', name);
         var out = one('[data-act="out"]', r), p = pOf(r), hd = r.getAttribute('data-hid') === '1';
-        var tip = outTip(name, hd, AUTO_PS.indexOf(p) >= 0 && dr.indexOf(AUTO_AFTER) >= 0);
+        var tip = outTip(name, hd, AUTO_PS.indexOf(p) >= 0 && dr.indexOf(afterOf(p)) >= 0, afterWord(p));
         out.title = tip;
         out.setAttribute('aria-label', r.getAttribute('data-label') + ' 내 메뉴에서 빼기 — ' + tip);
       });
@@ -983,6 +984,13 @@
      고치기는 한 번에 행 하나(`edit`). 하단 탭 칸 행이면 아래 줄에 짧은 이름 칸이 함께 선다 — 두 칸을 한 번 열고 한 번 닫는다. */
   var NAME_MAX = +root.getAttribute('data-name-max'), TAB_MAX = +root.getAttribute('data-tab-max');
   var SEC_P = root.getAttribute('data-sec-p') || '', AUTO_PS = (root.getAttribute('data-auto-p') || '').split(' ').filter(Boolean);
+  // 저절로 서는 화면의 앞 화면 — 보통 `data-auto-after`(「이슈」)이고, 다른 것만 `data-auto-at` 의 `화면:앞 화면:앞 화면을 부르는 말` 이 고친다
+  var AUTO_AFTER = root.getAttribute('data-auto-after') || '', AUTO_AT = {};
+  (root.getAttribute('data-auto-at') || '').split(' ').filter(Boolean).forEach(function(x){
+    var k = x.split(':'); AUTO_AT[k[0]] = { after: k[1], word: k[2] }; AUTO_PS.push(k[0]);
+  });
+  function afterOf(p){ return AUTO_AT[p] ? AUTO_AT[p].after : AUTO_AFTER; }
+  function afterWord(p){ return AUTO_AT[p] ? AUTO_AT[p].word : '이슈'; }
   var LOCKED = '팀이 잠갔다';                      // 서버 teamnames_view.LOCKED
   // 서버 mymenu_page.NAME_FAC·NAME_SAME·NAME_AUTO·NAME_SEC 와 같은 글(시험이 짝을 잰다)
   var NAME_FAC = '공장 이름 ', NAME_SAME = '공장 이름 그대로', NAME_AUTO = '저절로 · 이슈 뒤', NAME_SEC = '조수 단추는 남는다';
@@ -1237,8 +1245,8 @@
         var t = tab || (ren ? label : '') || r.getAttribute('data-tl') || label;
         if (t !== label) { parts.push(orig('하단 탭 「' + t + '」', '', otab)); aria.push('하단 탭에서는 ' + t); }
       } else if (tab) { parts.push(orig('하단 탭에 들면 「' + tab + '」', '', otab)); aria.push('하단 탭에 들면 ' + tab); }
-      if (AUTO_PS.indexOf(p) >= 0) parts.push(orig(NAME_AUTO, 'mm-autol'));
-      if (r.classList.contains('mm-auto')) aria.push('저절로 이슈 뒤에 선다');
+      if (AUTO_PS.indexOf(p) >= 0) parts.push(orig(NAME_AUTO.replace('이슈', afterWord(p)), 'mm-autol'));
+      if (r.classList.contains('mm-auto')) aria.push('저절로 ' + afterWord(p) + ' 뒤에 선다');
       if (p === SEC_P) parts.push(orig(NAME_SEC, 'mm-secn'));
       if (plain[p] && !ren && !m) parts.push(orig(NAME_SAME));
       r.classList.toggle('mm-dup', !!dup[p]);
@@ -1641,18 +1649,17 @@
     cut2.textContent = CUT_TOP;
     mine.insertBefore(cut2, pastRow(rs[c.at2]));
   }
-  /* 저절로 선 대화·기술지원(판단 63, `data-auto-p` 의 차례로 잇달아 선다) — 초안이 서버 `ui.field_auto` 조건을 채우면 그 행을 내 메뉴 「이슈」 행 바로 뒤 저절로 행으로 세우고,
+  /* 저절로 선 화면(판단 63, 앞 화면이 같으면 `data-auto-p` 의 차례로 잇달아 선다) — 초안이 서버 `ui.field_auto` 조건을 채우면 그 행을 내 메뉴 앞 화면 행 바로 뒤 저절로 행으로 세우고,
      풀리면 제 묶음 자리로 돌린다(내 메뉴에 넣었거나 숨겼으면 그 자리 그대로). 모든 바꿈 뒤 `draw()` 가 먼저 부른다 */
-  var AUTO_AFTER = root.getAttribute('data-auto-after') || '';
   function unauto(r){ r.classList.remove('mm-auto'); r.removeAttribute('data-auto'); }
   function autoSync(){
-    var by = {}, lead = null, dr = draft(), hid = hiddenPaths();
+    var by = {}, leads = {}, dr = draft(), hid = hiddenPaths();
     all('.mm-row').forEach(function(x){ by[pOf(x)] = x; });
-    mineRows().forEach(function(x){ if (pOf(x) === AUTO_AFTER) lead = x; });
+    mineRows().forEach(function(x){ leads[pOf(x)] = x; });
     AUTO_PS.forEach(function(p){
-      var r = by[p];
+      var r = by[p], after = afterOf(p), lead = leads[after];
       if (!r) return;
-      if (!autoOn(dr, hid, AUTO_AFTER, p, true)) {
+      if (!autoOn(dr, hid, after, p, true)) {
         if (isAuto(r)) { unauto(r); if (r.parentNode === mine) putBack(r); }
         return;
       }
@@ -1663,7 +1670,7 @@
       var prev = r.parentNode === mine ? r.previousElementSibling : null;
       while (prev && !prev.classList.contains('mm-row')) prev = prev.previousElementSibling;
       if (prev !== lead) mine.insertBefore(r, pastRow(lead));
-      lead = r;
+      leads[after] = r;
     });
   }
   function draw(){

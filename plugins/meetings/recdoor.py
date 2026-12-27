@@ -3,7 +3,8 @@
 「폰에서 받은 녹음」 카드(`card`)와 그 단추, 회의록↔메모 바꾸기(`convert`)도 여기 있다.
 
 저장은 `apprec` 가 하고, 여기서는 물을 때 재는 것(`tool`·`stopped`·`gone`)과 Syncthing 으로 먼저 온 회의록·메모 찾기, 다 받은 순간
-수거기 깨우기, 수거기가 올린 글로 회의록·메모 만들기(`handle_text`)를 맡는다. 녹음 이름과 글은 로그와 예외 글에 싣지 않는다."""
+수거기 깨우기, 수거기가 올린 글로 회의록·메모 만들기(`handle_text`)를 맡는다. 폰의 「바로 녹음」(`apprec.QUICK`)은 회의록이나
+메모가 아니라 `thoughts` 의 폴더가 되고 정리 세션을 띄우지 않는다. 녹음 이름과 글은 로그와 예외 글에 싣지 않는다."""
 import contextlib
 import glob
 import os
@@ -20,6 +21,7 @@ import apprec
 import config
 import meetings
 import memos
+import thoughts
 import timers
 import tracker
 import ui
@@ -29,9 +31,10 @@ from apprec import Refused
 
 UNIT = "stt-audio-ingest"       # 수거기 — 화면의 「녹음 받기」
 VENV_DIR = None                 # 시험이 돌려 놓는 자리. 없으면 관제소 상태 뿌리의 `spk-venv`
-INBOX_DIR = None                # 시험이 돌려 놓는 자리. 없으면 관제소 상태 뿌리의 `apprec.INBOX_NAME`(수거기와 같은 곳)
+INBOX_DIR = None                # 시험이 돌려 놓는 자리. 없으면 `inbox_dir` 이 수거기와 같은 차례로 정한다
 ASK_MAX = 200                   # `state` 한 번에 묻는 `ids`+`keys`
 PAGE = "/meetings#rec"
+THOUGHTS = "/thoughts"
 RUN_LOST_S = 6 * 3600           # 정리 세션의 생사를 모를 때, 메타가 이만큼 그대로면 도는 것이 없다고 본다
 _OFF_RE = re.compile(r"[0-9]{1,12}")
 WAKE_GAP = 3                    # 깨우기 사이 간격(초). 유닛은 10초에 5번 넘게 시작하면 실패로 적힌다 — 타이머 몫까지 남긴다
@@ -128,12 +131,19 @@ def _start():
 
 
 def _split(doc):
-    """`meetings/<mid>`·`memos/<mid>` → `(종류, 모듈, mid)`. 그 꼴이 아니면 None."""
+    """`meetings/<mid>`·`memos/<mid>`·`quick/<id>` → `(종류, 모듈, mid)`. 그 꼴이 아니면 None."""
     folder, _, mid = doc.partition("/")
-    found = {"meetings": ("meeting", meetings), "memos": ("memo", memos)}.get(folder)
-    if found is None or not found[1].ID_RE.match(mid):
+    found = {"meetings": ("meeting", meetings), "memos": ("memo", memos),
+             "quick": (apprec.QUICK, thoughts)}.get(folder)
+    if found is None or not found[1].ID_RE.fullmatch(mid):
         return None
     return found[0], found[1], mid
+
+
+def _url(doc):
+    """글의 주소. 바로 녹음은 한 화면의 그 행이다."""
+    folder, _, mid = doc.partition("/")
+    return f"{THOUGHTS}#{mid}" if folder == "quick" else f"/{doc}"
 
 
 def _doc_exists(doc):
@@ -170,18 +180,26 @@ def _never_launched(doc, name):
             and not any(r["doc"] == doc for r in apprec.all_recs()))
 
 
-def handle_text(rid, form):
+def handle_text(rid, form, quick=False):
     """POST /meetings/rec/<id>/text — 수거기가 전사한 글로 **이 순간의** 종류대로 회의록이나 메모를 만든다. (code, html, location).
-    이미 만든 녹음이면 같은 곳으로 보내고, 같은 녹음의 글이 이미 있으면 그것을 가리킨다."""
+    이미 만든 녹음이면 같은 곳으로 보내고, 같은 녹음의 글이 이미 있으면 그것을 가리킨다.
+
+    `quick` 은 바로 녹음의 주소(POST /thoughts/<id>/text)로 왔다는 뜻이고 그 폴더를 만든다. 주소와 종류가 어긋나면 모르는
+    녹음이다 — 바로 녹음을 모르는 앞 판 콘솔에서 회의록이 되지 않으려면 수거기가 늘 제 주소로 올려야 한다."""
     def say(code, text):
         return code, ui.page("회의록", ui.alert("앱 녹음의 글을 받지 않았다", text)), None
 
     text = (form.get("text") or [""])[0]
     if not text.strip():
         return say(400, "본문이 비어 있다")
+    known = apprec.load(rid)
+    if known is not None and (known["kind"] == apprec.QUICK) != quick:      # 바로 녹음은 다른 종류와 오가지 않아 미리 봐도 된다
+        return say(404, "모르는 녹음이다")
     fresh = []
 
     def make(rec):
+        if rec["kind"] == apprec.QUICK:
+            return thoughts.make(rec, text)
         name = apprec.inbox_name(rec)
         doc = find_doc(apprec.rec_key(rec["src"], rec["at"]), rec["size"]) or _made(name)
         if not doc:
@@ -213,7 +231,7 @@ def handle_text(rid, form):
             mod.launch(mid)
         except Exception as e:  # noqa: BLE001 — 글은 저장됐고 상세의 재정리로 다시 띄운다(업로드와 같다)
             print(f"[recdoor] 정리 세션을 못 띄움 {type(e).__name__}", file=sys.stderr)
-    return 302, "", f"/{rec['doc']}"
+    return 302, "", _url(rec["doc"])
 
 
 # ── 회의록 ↔ 메모 ───────────────────────────────────────────────────────────
@@ -247,6 +265,8 @@ def _convert(doc, kind):
     if meta is None:
         raise _unknown()
     old_kind, mod, mid = parts
+    if old_kind == apprec.QUICK:
+        raise apprec.kind_fixed()
     if old_kind == kind:
         return doc
     if _working(mod, mid, meta):
@@ -275,7 +295,8 @@ def _convert(doc, kind):
 
 
 def inbox_dir():
-    return INBOX_DIR or wdhome.path(apprec.INBOX_NAME)
+    """수거기가 소리와 전사를 두는 자리 — `spk/identify.py` 와 같은 차례로 정한다."""
+    return INBOX_DIR or os.environ.get("WATCHDOG_AUDIO_INBOX_DIR") or wdhome.path(apprec.INBOX_NAME)
 
 
 def _paired():
@@ -317,10 +338,16 @@ def _row(rec, token):
             f'{form("delete", "지우기", "danger", "이 녹음을 지울까요? 되돌릴 수 없습니다")}</div>')
 
 
-def _install_note():
+def install_cmd():
+    """글로 바꾸는 도구를 까는 명령 — 그대로 붙여 넣는 전체 경로다."""
     cmd = os.path.join(config.CLI_ROOT, "plugins", "meetings", "bin", "spk-setup")
     if not wdhome.is_default():         # 셸에는 이 벌의 뿌리가 없다 — 그대로 치면 기본 벌에 깔린다
         cmd = f"{wdhome.ENV}={shlex.quote(wdhome.root())} {cmd}"
+    return cmd
+
+
+def _install_note():
+    cmd = install_cmd()
     return ('<p class="meta">글로 바꾸는 도구가 이 PC 에 없다. 녹음은 받아 두었고, 깔면 밀린 것부터 글이 된다. '
             '디스크 5GB 쯤 든다.</p>'
             f'<div class="mt-cmd"><code>{ui.esc(cmd)}</code>'
@@ -328,13 +355,14 @@ def _install_note():
 
 
 def card(token):
-    """회의록 목록 위 「폰에서 받은 녹음」. 글이 안 된 녹음이 있거나, 폰을 이었는데 도구가 없을 때만 선다(그 밖은 `""`)."""
+    """회의록 목록 위 「폰에서 받은 녹음」. 글이 안 된 녹음이 있거나, 폰을 이었는데 도구가 없을 때만 선다(그 밖은 `""`).
+    바로 녹음은 제 화면에 선다."""
     def box(body, count=""):
         return (f'<section class="card mt-rec" id="rec"><div class="card-head">'
                 f'<span class="card-title">{ui.icon("mic")} 폰에서 받은 녹음</span>{count}</div>{body}</section>')
 
     try:
-        recs = [r for r in reversed(apprec.all_recs()) if r["state"] != "done"]
+        recs = [r for r in reversed(apprec.all_recs()) if r["state"] != "done" and r["kind"] != apprec.QUICK]
     except OSError as e:
         return box(ui.alert("받은 녹음을 못 읽었다", type(e).__name__))
     has_tool = tool_ok()
@@ -355,11 +383,13 @@ def handle_again(rid):
         return _refused(_unknown())
     if apprec.audio_path(rec) and apprec.update_if(rid, ("failed",), state="queued", tries=0, why="", got=rec["size"]):
         wake()
-    return 302, "", PAGE
+    return 302, "", _page(rec["kind"])
 
 
 def handle_delete(rid):
-    """POST /meetings/rec/<id>/delete — 글이 안 된 녹음을 지운다. (code, html, location)."""
+    """POST /meetings/rec/<id>/delete — 글이 안 된 녹음을 지운다. 바로 녹음은 글이 됐어도 지운다. (code, html, location)."""
+    if thoughts.delete(rid, inbox_dir()):       # 바로 녹음이 아니면 아무것도 안 한다. 기록 없이 폴더만 남은 것도 지운다
+        return 302, "", THOUGHTS
     try:
         apprec.discard(rid, inbox_dir())
     except Refused as e:
@@ -375,7 +405,11 @@ def _refused(e):
 
 
 def item(rec, why_not=None):
-    """녹음 → 계약의 항목. `tool`·`stopped`·`gone` 은 저장하지 않고 여기서 잰다. `why_not` 은 이미 잰 `can()["why"]`."""
+    """녹음 → 계약의 항목. `tool`·`stopped`·`gone` 은 저장하지 않고 여기서 잰다. `why_not` 은 이미 잰 `can()["why"]`.
+    지운 표시(`deleted`)는 바로 녹음만 온다(`apprec.new`) — 폰이 제 파일을 지우도록 다 받았다고 답한다."""
+    if rec["state"] == "deleted":
+        return {"id": rec["id"], "state": "done", "why": "", "got": rec["size"], "size": rec["size"],
+                "kind": rec["kind"], "url": THOUGHTS}
     state, why = rec["state"], ""
     if state in ("queued", "text"):
         why_not = can()["why"] if why_not is None else why_not
@@ -387,14 +421,19 @@ def item(rec, why_not=None):
     elif state == "done" and not _doc_exists(rec["doc"]):
         state, why = "failed", "gone"
     return {"id": rec["id"], "state": state, "why": why, "got": rec["got"], "size": rec["size"],
-            "kind": rec["kind"], "url": "/" + rec["doc"] if state == "done" else PAGE}
+            "kind": rec["kind"], "url": _url(rec["doc"]) if state == "done" else _page(rec["kind"])}
+
+
+def _page(kind):
+    """글이 아직 없는 녹음이 선 화면."""
+    return THOUGHTS if kind == apprec.QUICK else PAGE
 
 
 def _doc_item(doc):
-    """앱을 거치지 않은 글(id 가 `meetings/<mid>`·`memos/<mid>`). 지워졌으면 `failed/gone`."""
-    there = _doc_exists(doc)
+    """앱을 거치지 않은 글(id 가 `meetings/<mid>`·`memos/<mid>`·`quick/<id>`). 지워졌으면 `failed/gone`."""
+    there, kind = _doc_exists(doc), _split(doc)[0]
     return {"id": doc, "state": "done" if there else "failed", "why": "" if there else "gone", "got": 0, "size": 0,
-            "kind": _split(doc)[0], "url": "/" + doc if there else PAGE}
+            "kind": kind, "url": _url(doc) if there else _page(kind)}
 
 
 # ── 끝점 ────────────────────────────────────────────────────────────────────

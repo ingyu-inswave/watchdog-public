@@ -371,6 +371,20 @@ def test_session_waits_sixty_seconds_then_runs_here(repo):
     assert rc == 1 and "PC-RUN 여기서 돈다" in out and w.t >= pcrun.SESSION_WAIT_S
     assert [c for c in w.calls if c[0] == "local"] == [("local", ("bin/claude-test", "--here"), False)]
 
+def test_a_pc_without_seats_is_not_waited_for(repo):
+    """자리가 0 인 PC(세션만 받는 작업자, 관제소 자신)는 영영 안 빈다. 자리가 다 찬 PC 와 자리 칸이 없는 행은 기다린다."""
+    w = World([_pc("t", ssh="local", rank=1, slots=0), _pc("pc-b", rank=2, slots=0)])
+    rc, out = _go(w, repo, "session")
+    assert rc == 0 and "PC-RUN 여기서 돈다 — 받는 PC 가 없다" in out and w.t == 0
+
+    unknown = {k: v for k, v in _pc("pc-c").items() if k != "slots"}
+    full = [{"id": i, "pc": "pc-b", "state": "running", "caller": "session"} for i in (1, 2)]
+    for board, runs in (([_pc("pc-b")], full), ([unknown], [])):
+        w = World([_pc("t", ssh="local", rank=1, slots=0), *board], runs)
+        _go(w, repo, "session")
+        assert w.t >= pcrun.SESSION_WAIT_S
+
+
 def test_tower_candidate_runs_locally_on_a_slot(repo):
     w = World([_pc("tower", ssh="local", slots=3, rank=1), _pc("pc-b", rank=2)])
     assert _go(w, repo, "batch", deadline=600)[0] == 0
@@ -980,6 +994,11 @@ def test_batch_waits_and_takes_the_seat_when_it_frees(repo):
     marks = [u for u in _updates(w) if u.get("state") == "queued"]
     assert len(marks) >= 2 and all(u["pc"] == "pc-b" for u in marks)      # 매번 다시 적는다
     assert not [u for u in _updates(w) if u.get("pc") == ""] and w.ledger["state"] == "done"
+
+def test_batch_does_not_wait_for_a_pc_without_seats(repo):
+    w = _batch_world(repo, board=[_pc("pc-b", slots=0)], runs=[])
+    rc, out = _go(w, repo, "batch", deadline=5400)
+    assert rc == 69 and w.t == 0 and "PC 자리 없음 — 받는 PC 가 없다" in out
 
 def test_batch_wait_runs_out_is_69(repo):
     w = _batch_world(repo, wait=600)

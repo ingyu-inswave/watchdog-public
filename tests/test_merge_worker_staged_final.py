@@ -35,6 +35,12 @@ def _stage_like_autosync(repo):
     _sh(repo, "add", "daemon.log")
 
 
+def _stage_overlap(repo):
+    """머지가 더할 파일을 다른 세션이 먼저 만들어 스테이지했다 — git 이 거절하는 겹침이다."""
+    (repo / "b.txt").write_text("다른 세션의 글\n")
+    _sh(repo, "add", "b.txt")
+
+
 def _commit_like_autosync(repo):
     _sh(repo, "commit", "-m", "auto-sync")
 
@@ -142,20 +148,20 @@ def test_merge_command_hit_by_staging_retries(conn, repo, monkeypatch,
     real_git = merge_worker._git
     merges = []
 
-    def staging_at_merge(repo_path, *args):
-        if args[:2] == ("merge", "--no-ff"):
+    def staging_at_merge(repo_path, *args, **kw):
+        if args[:2] == ("merge", "--ff-only"):
             merges.append(args)
             if len(merges) == 1:
-                _stage_like_autosync(repo)
-        return real_git(repo_path, *args)
+                _stage_overlap(repo)
+        return real_git(repo_path, *args, **kw)
 
-    def sleep_then_autosync_commits(_sec):
+    def sleep_then_unstaged(_sec):
         watched["sleeps"] += 1
         if _sh(repo, "diff", "--cached", "--name-only"):
-            _commit_like_autosync(repo)
+            _sh(repo, "rm", "-q", "-f", "b.txt")
 
     monkeypatch.setattr(merge_worker, "_git", staging_at_merge)
-    monkeypatch.setattr(merge_worker, "_sleep", sleep_then_autosync_commits)
+    monkeypatch.setattr(merge_worker, "_sleep", sleep_then_unstaged)
     _iid, rid = _row(conn)
     ok, summary, verdict = merge_worker.process(rid)
     assert ok, summary
@@ -170,11 +176,11 @@ def test_merge_command_staging_that_never_clears_is_held(conn, repo,
                         lambda spec, b, base, _rid=None, _msg=None: (True, "게이트 초록"))
     real_git = merge_worker._git
 
-    def staging_at_merge(repo_path, *args):
-        if args[:2] == ("merge", "--no-ff"):
+    def staging_at_merge(repo_path, *args, **kw):
+        if args[:2] == ("merge", "--ff-only"):
             if not _sh(repo, "diff", "--cached", "--name-only"):
-                _stage_like_autosync(repo)
-        return real_git(repo_path, *args)
+                _stage_overlap(repo)
+        return real_git(repo_path, *args, **kw)
 
     monkeypatch.setattr(merge_worker, "_git", staging_at_merge)
     _iid, rid = _row(conn)
@@ -182,6 +188,21 @@ def test_merge_command_staging_that_never_clears_is_held(conn, repo,
     assert verdict == "held", summary
     assert tracker.merge_req(conn, rid)["state"] == "approved"
     assert watched["repair"] == []
+
+
+def test_unrelated_staging_at_the_merge_stays_staged(conn, repo, monkeypatch, watched):
+    """안 겹치는 스테이지가 올리는 순간에 끼면 거절 없이 머지되고, 스테이지한 글은 머지 커밋에 안 섞이고 그대로 남는다(이슈 #20748)."""
+    monkeypatch.setattr(merge_worker, "run_gate", lambda *a, **k: (True, "게이트 초록"))
+    real = merge_worker._make_merge
+
+    def make(*a):
+        _stage_like_autosync(repo)
+        return real(*a)
+    monkeypatch.setattr(merge_worker, "_make_merge", make)
+    ok, summary, _verdict = merge_worker.process(_row(conn)[1])
+    assert ok, summary
+    assert _sh(repo, "diff", "--cached", "--name-only") == "daemon.log"
+    assert "daemon.log" not in _sh(repo, "ls-tree", "--name-only", "HEAD")
 
 
 def test_untracked_overlap_without_staging_is_still_contention(conn, repo,

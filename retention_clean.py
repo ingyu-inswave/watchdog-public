@@ -135,10 +135,19 @@ def _verb_fields(line):
 # ── 검증(ops params) ──────────────────────────────────────────────────
 
 def valid_key(raw):
+    """자리의 키. 다른 PC 의 자리는 `<PC>:<키>` 다(`retention_far`)."""
     s = str(raw or "")
-    if not retention.KEY_RE.fullmatch(s):
+    if not retention.KEY_RE.fullmatch(s) and not (":" in s and _far(s)[0]):
         raise ValueError(f"자리 키 꼴이 아니다: {s!r}")
     return s
+
+
+def _far(key):
+    """→ `(PC, 키)`. 이 PC 의 자리면 PC 가 빈 글이다."""
+    if ":" not in key:
+        return "", key
+    import retention_far
+    return retention_far.split(key)
 
 
 def valid_list(raw):
@@ -243,14 +252,15 @@ def _lists_of(key):
 
 
 def _sweep_old_lists(now):
-    """`list_dir()` 안의 하루 지난 목록 파일(`<목록 id>.json` 꼴의 보통 파일)만 지운다 — 그 폴더 밖은 안 건드린다."""
+    """`list_dir()` 안의 하루 지난 목록 파일(`<목록 id>.json` 꼴의 보통 파일)과 안 집어 간 값과 보낸 번호(`.given`·`.sent`, `retention_far`)만 지운다 — 그 폴더 밖은 안
+    건드린다."""
     d = list_dir()
     try:
         names = os.listdir(d)
     except OSError:
         return
     for name in names:
-        if not (name.endswith(".json") and LIST_ID_RE.fullmatch(name[:-len(".json")])):
+        if not (name.endswith(".json") and LIST_ID_RE.fullmatch(name[:-len(".json")]) or name.endswith((".given", ".sent"))):
             continue
         path = os.path.join(d, name)
         try:
@@ -335,10 +345,12 @@ def _child_argv(*args):
 
 def _systemd_run(argv, unit):
     """`retention.run_batch` 처방 — `systemd-run --user --collect` 별개 유닛, `Nice=10`·`IOSchedulingClass=idle`, 출력은
-    `clean.log` 에 덧붙임, `FORWARD_ENV` 가운데 있는 것만 물려준다. (ok, 까닭)."""
+    `clean.log` 에 덧붙임, `FORWARD_ENV` 가운데 있는 것만 물려준다. (ok, 까닭) — 시한에 끊겨 떴는지 모르면 ok 가 None 이다."""
     if wdhome.in_pytest():
         raise wdhome.LiveStateInTest(f"시험 안에서 유닛 {unit} 을 띄우려 했다 — retention_clean.SPAWN 을 대역으로 바꿔라")
+    import owner
     import tracker
+    db = os.environ.get("WATCHDOG_TRACKER_DB") or ("" if owner.worker() else tracker.DB_PATH)     # 작업자 PC 의 유닛은 DB 를 안 연다
     log = _out_log()
     os.makedirs(os.path.dirname(log), exist_ok=True)
     try:
@@ -348,15 +360,19 @@ def _systemd_run(argv, unit):
         pass
     cmd = ["systemd-run", "--user", f"--unit={unit}", "--collect",
            f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
-           "--property=Nice=10", "--property=IOSchedulingClass=idle",
-           f"--setenv=WATCHDOG_TRACKER_DB={os.environ.get('WATCHDOG_TRACKER_DB', tracker.DB_PATH)}"]
+           "--property=Nice=10", "--property=IOSchedulingClass=idle", *([f"--setenv=WATCHDOG_TRACKER_DB={db}"] if db else [])]
     for name in FORWARD_ENV:
         if name != "WATCHDOG_TRACKER_DB" and name in os.environ:
             cmd.append(f"--setenv={name}={os.environ[name]}")
     cmd += [f"--working-directory={os.path.dirname(os.path.abspath(__file__))}", "--", *argv]
     try:
         subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True, timeout=30)
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+    try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired as e:
+        return None, str(e)
     except Exception as e:  # noqa: BLE001 — systemctl 없음·시간 초과·자원 고갈 등
         return False, str(e)
     if p.returncode != 0:
@@ -373,7 +389,7 @@ def _spawn(argv, unit):
         ok, err = SPAWN(argv, unit)
     except Exception as e:  # noqa: BLE001
         return False, f"{type(e).__name__}: {e}"
-    return bool(ok), str(err or "")
+    return ok if ok is None else bool(ok), str(err or "")
 
 
 # ── 기록 파일 ─────────────────────────────────────────────────────────
@@ -579,10 +595,18 @@ def _log_why(doc):
 
 def precheck_plan(key):
     """재기 실행 전 검사 — 대장 없음·비우기 없음·정리 잡 꺼짐 셋."""
+    pc, key = _far(key)
+    if pc:
+        import retention_far
+        return retention_far.precheck_plan(pc, key)
     return _place_why(place_of(key))
 
 
 def precheck_apply(key, list, skip):  # noqa: A002 — ops params 이름이 `list` 다
+    pc, key = _far(key)
+    if pc:
+        import retention_far
+        return retention_far.precheck_apply(pc, key, list, skip)
     now = time.time()
     doc = read_list(list)
     why = _list_why(doc, key, now)
@@ -603,6 +627,10 @@ def precheck_apply(key, list, skip):  # noqa: A002 — ops params 이름이 `lis
 
 def op_plan(key):
     """재기 — 도는 재기 유닛이 있으면 그 자리의 가장 최근 `planning` 목록으로, 아니면 새 목록을 쓰고 유닛을 띄운다."""
+    pc, key = _far(key)
+    if pc:
+        import retention_far
+        return retention_far.op_plan(pc, key)
     why = precheck_plan(key)
     if why:
         return why, 1
@@ -650,7 +678,8 @@ def _start(key, list_id, skip, now):
                  "listed_at": _iso(doc["ready_at"]) if doc.get("ready_at") else "",
                  "items": [{"key": t["key"], "label": t.get("label") or t["key"], "bytes": t.get("bytes")} for t in items],
                  "skipped": [{"key": t["key"], "label": t.get("label") or t["key"]} for t in skipped],
-                 "before": {"avail": row["avail"], "pct": row["pct"]} if row else None, **_verb_fields(doc)}
+                 "before": {"avail": row["avail"], "pct": row["pct"]} if row else None, **_verb_fields(doc),
+                 **({"far": True} if doc.get("far") else {})}
         w = wording(doc)
         try:
             append(start)
@@ -674,12 +703,16 @@ def start_record(doc, skip, now):
 
 def op_apply(key, list, skip):  # noqa: A002 — ops params 이름이 `list` 다
     """지우기 — 시작 줄을 쓰고 지우기 유닛을 띄운다. 이미 쓴 목록이면 그 기록으로 보낸다(두 탭·두 기기)."""
+    pc, key = _far(key)
+    if pc:
+        import retention_far
+        return retention_far.op_apply(pc, key, list, skip)
     no, new, why = _start(key, list, skip, time.time())
     if why:
         return why, 1
     if new:
         ok, err = _spawn(_child_argv("apply", str(no)), apply_unit(no))
-        if not ok:
+        if ok is False:                 # 떴는지 모르면(None) 끝 줄을 안 쓴다 — 도는 유닛이 적거나 「중간에 멈춤」으로 읽힌다
             rec = _collect().get(no)
             if rec is not None:
                 append(_end_line(no, rec["start"], blocked=f"{wording(rec['start'])('지우기 유닛을 못 띄웠다')}: {err}"))
@@ -694,6 +727,14 @@ def go(out):
 
 # ── 자식 몸통 ─────────────────────────────────────────────────────────
 
+def _unit_place(line, name):
+    """유닛이 볼 자리 — 다른 PC 의 관제소가 시킨 것(`far`)이면 그 관제소가 준 값으로 짓는다(`retention_far.place`)."""
+    if not line.get("far"):
+        return place_of(line["key"])
+    import retention_far
+    return retention_far.place(line["key"], name, line["path"] if line.get("kind") == "start" else None)
+
+
 def run_plan(key, list_id, now=None):
     """재기 자식 — 실행기 `plan` 을 부르고 큰 순으로 `CLEAN_LIST_MAX` 줄까지 잘라 `ready` 로 쓴다. 예외는 `failed`·`err`."""
     doc = read_list(list_id)
@@ -701,12 +742,15 @@ def run_plan(key, list_id, now=None):
         return
     now = time.time() if now is None else now
     try:
-        place = place_of(key)
+        place = _unit_place(doc, list_id)
         why = _place_why(place) if place is None or not place.get("clean") else ""
         if why:
             raise RuntimeError(why)
+        if doc.get("far"):
+            doc = {**doc, "label": place["label"], "path": place["path"], **_verb_fields(place)}
         try:
-            at = retention.next_at(place, _dt.datetime.fromtimestamp(now))
+            at = _dt.datetime.fromtimestamp(doc["next_at"]) if doc.get("next_at") else None if doc.get("far") else (
+                retention.next_at(place, _dt.datetime.fromtimestamp(now)))
         except Exception as e:  # noqa: BLE001 — 다음 때는 안내일 뿐이다(「다음 정리 때를 모른다」)
             print(f"[retention_clean] 다음 정리 때를 못 읽었다: {e}", file=sys.stderr)
             at = None
@@ -745,7 +789,13 @@ def run_apply(no):
         return
     start = r["start"]
     t0 = time.monotonic()
-    place = place_of(start["key"])
+    try:
+        place = _unit_place(start, str(no))
+    except Exception as e:  # noqa: BLE001 — 관제소가 준 값이 온전하지 않으면 하나도 안 지운다
+        if not start.get("far"):
+            raise
+        append(_end_line(no, start, blocked=str(e) or type(e).__name__, sec=time.monotonic() - t0))
+        return
     if place is None or not place.get("clean"):
         append(_end_line(no, start, blocked=_place_why(place), sec=time.monotonic() - t0))
         return

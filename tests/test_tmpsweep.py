@@ -16,6 +16,7 @@ import pytest
 import batch
 import config
 import defaults
+import farjobs
 import retention
 import tmpsweep
 import tracker
@@ -722,3 +723,90 @@ def test_clean_apply_does_not_follow_a_symlinked_pytest_home(root, tmp_path):
                          now=time.time() + 4 * DAY)
     assert [(k, res) for k, res, _w, _b in got] == [("pytest-of-x/pytest-1", "kept")]
     assert (outside / "pytest-1" / "victim").exists()
+
+
+# ── 작업자 PC 의 몫(이슈 #20676) ──────────────────────────────────────
+
+NOW_RULE = {"pytest_hours": 1e-6, "days": 1e-7, "pressure_pct": 80, "pressure_days": 1e-7}
+
+
+def _far(root, monkeypatch, given, seen=True):
+    monkeypatch.setattr(tmpsweep, "ROOT", str(root))
+    if seen:
+        farjobs.listed("tmp-sweep", [])
+    monkeypatch.setattr(tracker, "connect", lambda *a, **k: pytest.fail("작업자의 몸통이 DB 를 열었다"))
+    time.sleep(0.05)
+    return farjobs.job("tmp-sweep").far(given)
+
+
+def test_worker_sweeps_by_the_consoles_rule(root, monkeypatch):
+    _put(root / "bait")
+    ok, line = _far(root, monkeypatch, {"at": time.time(), "rule": NOW_RULE})
+    assert ok and line.startswith("1개") and not (root / "bait").exists(), line
+    _put(root / "young")
+    ok, line = _far(root, monkeypatch, {"at": time.time(), "rule": {**NOW_RULE, "days": 3, "pressure_days": 1}})
+    assert ok and (root / "young").exists(), line
+
+
+@pytest.fixture
+def unseen(monkeypatch, tmp_path):
+    """아직 아무 목록도 안 낸 PC."""
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wd"))
+
+
+def test_the_first_round_on_a_worker_only_lists(unseen, root, monkeypatch):
+    _put(root / "bait")
+    given = {"at": time.time(), "rule": NOW_RULE}
+    ok, line = _far(root, monkeypatch, given, seen=False)
+    assert ok and "지울 것 1개" in line and line.endswith(": bait") and (root / "bait").exists(), line
+    ok, line = _far(root, monkeypatch, given, seen=False)
+    assert ok and line.startswith("1개") and not (root / "bait").exists(), line
+
+
+def test_a_list_that_could_not_be_made_is_still_the_first_round(unseen, root, monkeypatch):
+    def blind(_root):
+        raise tmpsweep.Blocked("산 자리를 못 읽었다")
+    _put(root / "bait")
+    given = {"at": time.time(), "rule": NOW_RULE}
+    with monkeypatch.context() as m:
+        m.setattr(tmpsweep, "snapshot", blind)
+        ok, line = _far(root, monkeypatch, given, seen=False)
+    assert not ok and "멈춤" in line and "목록" not in line and farjobs.first("tmp-sweep")
+    ok, line = _far(root, monkeypatch, given, seen=False)
+    assert ok and "목록만" in line and (root / "bait").exists()
+
+
+def test_the_room_check_on_a_worker_takes_only_pytest_folders_before_the_first_list(unseen, root, monkeypatch):
+    """첫 목록을 아무도 못 본 PC 에서 게이트가 치우는 것은 pytest 도 스스로 돌려 지우는 자리뿐이다. 목록이 난 뒤와 관제소 PC 는 앞과 같다."""
+    monkeypatch.setattr(tmpsweep, "ROOT", str(root))
+    monkeypatch.setattr(tmpsweep.tempfile, "gettempdir", lambda: str(root.parent))
+    monkeypatch.setattr(tmpsweep, "room", lambda p: (0, 31 * tmpsweep.GIB))
+    monkeypatch.setattr(tmpsweep, "job_on", lambda: True)
+    monkeypatch.setattr(tmpsweep, "load_rule", lambda: tmpsweep.Rule(**NOW_RULE))
+    monkeypatch.setattr(tmpsweep.owner, "worker", lambda: True)
+    _put(root / "my-notes")
+    _put(root / "pytest-of-x" / "pytest-1" / "f")
+    time.sleep(0.05)
+    assert tmpsweep.room_for_full()
+    assert (root / "my-notes").exists() and not (root / "pytest-of-x" / "pytest-1").exists()
+    farjobs.listed("tmp-sweep", [])
+    tmpsweep.room_for_full()
+    assert not (root / "my-notes").exists()
+
+
+@pytest.mark.parametrize("given", [
+    None, {}, {"rule": NOW_RULE}, {"at": 0, "rule": NOW_RULE}, {"at": "ahead", "rule": NOW_RULE}, {"at": "now"}, {"at": "now", "rule": {}},
+    {"at": "now", "rule": {k: v for k, v in NOW_RULE.items() if k != "pressure_days"}}, {"at": "now", "rule": {**NOW_RULE, "days": 0}},
+    {"at": "now", "rule": {**NOW_RULE, "days": None}}, {"at": "now", "rule": {**NOW_RULE, "days": float("nan")}}])
+def test_worker_deletes_nothing_without_a_whole_fresh_rule(root, monkeypatch, given):
+    _put(root / "bait")
+    if given and isinstance(given.get("at"), str):
+        given = {**given, "at": time.time() + (3600 if given["at"] == "ahead" else 0)}
+    ok, line = _far(root, monkeypatch, given)
+    assert not ok and line.startswith("아무것도 안 지웠다") and (root / "bait").exists(), line
+
+
+def test_carry_is_the_settings_and_json(monkeypatch):
+    monkeypatch.setattr(tmpsweep, "load_rule", lambda: RULE)
+    got = json.loads(json.dumps(farjobs.job("tmp-sweep").carry()))
+    assert got["rule"] == RULE._asdict() and not farjobs.stale(got)

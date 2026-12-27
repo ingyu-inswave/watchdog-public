@@ -59,6 +59,7 @@ CLOSED = "이슈가 닫혔다"
 LATE = "예약 시각을 6시간 넘겨 지났다 — 콘솔이 그동안 꺼져 있었다"
 LATE_SHUT = "예약 시각을 6시간 넘겨 지났다 — {why}"         # 닿지 않는 PC 의 세션(이슈 #20676)
 LIMIT_HELD = "계정 한도로 미룸 — 계정 여유가 생기면 보낸다"
+MOVED_WAIT = "다른 PC 로 옮긴 이슈다 — 다음 회차가 뜨면 보낸다"
 RELAY_WAIT = "인계 중이다 — 다음 회차가 뜨면 보낸다"
 FAIL_TITLE = "예약 발송 못 함 — #{iid}"
 UNSURE_TITLE = "예약한 글이 들어갔는지 모름 — #{iid}"
@@ -209,7 +210,15 @@ def pick_sid(conn, iid, wish, *, agents, registry):
     return sid, ""
 
 
-def limit_held(conn, sid, now, *, path_for=transcript.path_sure, room_of=acctroom.active):
+def _pc_of(sid):
+    """그 세션이 있는 작업자, 이 PC 의 것이거나 못 읽었으면 빈 글."""
+    try:
+        return sessguard.elsewhere(sid)
+    except sessguard.RegistryError:
+        return ""
+
+
+def limit_held(conn, sid, now, *, path_for=transcript.path_sure, room_of=None):
     """받는 세션이 계정 한도로 서 있고 활성 계정에 깨우기 기준만큼 여유가 없나(설계 3.2, 갈림길 2). 마지막 assistant 줄이 한도 글
     (`transcript.limit_hit`)이고, 활성 계정 사용량을 알고(`acctroom.active`), 기준(`limitwake.threshold` — 자동 전환 기준, 꺼져 있으면
     `launch.acct_floor`)이 0 보다 크며 `limitwake.has_room` 이 거짓일 때만 참이다. 사용량을 모르거나 기준이 0 이면 거짓 — 막아 둘
@@ -217,7 +226,7 @@ def limit_held(conn, sid, now, *, path_for=transcript.path_sure, room_of=acctroo
     path = path_for(sid) if sid else None
     if not path or transcript.limit_hit(transcript.tail_rows(path)) is None:
         return False
-    room = room_of(now=now)
+    room = room_of(now=now) if room_of else acctroom.active(now=now, pc=_pc_of(sid))
     if room is None:
         return False
     thr = limitwake.threshold(room, defaults.get(conn, "launch.acct_floor"))
@@ -347,6 +356,14 @@ def deliver(conn, iid, row, sid, d, *, now, mark=True, human=False, alert=True, 
             stands, seen = sessionchat.stop_look(sid, d.lookup)
             return (200, got) if stands and row["reason"] != "now" else ok(got, seen)
         tracker.unclaim_session_chat(conn, row["id"], row, only_from="held")     # 일이 막 내려갔다 — 보통 길로
+    try:
+        gone = sessionchat.moved_away(conn, iid, sid)
+    except peersock.RegistryError as e:
+        return far(sessionchat._asked_fail(e))
+    if gone:                                    # 다른 PC 로 옮겨 간 세션이다(이슈 #20676) — 받을 세션은 다음 차례가 새로 고른다(`pick_sid`)
+        if why := sessionchat.raise_moved(conn, iid, row["mid"]):
+            return 502, {"error": why}
+        return 409, {"error": MOVED_WAIT, "wait": True}
     if (sessionchat._relay_target(conn, iid, sid, agents=d.agents, registry=lambda: d.registry or []) is not None
             or sessionchat._is_relay_new(conn, iid, mine[sid])):
         try:

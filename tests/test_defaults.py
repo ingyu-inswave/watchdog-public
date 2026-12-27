@@ -50,7 +50,7 @@ def test_factory_launch_equals_todays_literals():
         "launch.queue_cap": 3,
         # 처리량 단계(이슈 #20511 판 2) — 「공장값 = 오늘 동작」의 예외다. 계정 스냅숏이 없는 관제소(공개판)에서는 자동이 늘
         # 보통이라 두 상한이 기준값 그대로고, 있는 관제소에서는 여유에 따라 오르내린다(결정 20511.1).
-        "launch.pace": "auto", "launch.pace_room": "0.5",
+        "launch.pace": "auto", "launch.pace_room": "0.5", "launch.pc_order": "load", "link.alert_min": "5", "link.move": "auto",
         # 단계마다의 동시 수(이슈 #20610) — 안 정함이 오늘 셈(낮음 절반, 높음 두 배에 6까지) 그대로다.
         "launch.queue_low": 0, "launch.queue_high": 0, "launch.spawn_low": 0, "launch.spawn_high": 0,
         "launch.high_open": "none",

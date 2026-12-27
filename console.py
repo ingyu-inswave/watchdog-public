@@ -93,6 +93,7 @@ import pccheck  # noqa: E402 — 등록한 PC 의 점검(이슈 #20730)
 import pcs  # noqa: E402 — PC 표본 스레드(이슈 #20228)
 import phoneslot  # noqa: E402 — 폰 하단 끝 단추에 둘 것 `/talk/slot`(이슈 #20544)
 import pc_view  # noqa: E402 — PC 등록 폼·값 길의 주소와 값 꼴(이슈 #20228 판 2)
+import pclost_view  # noqa: E402 — 끊긴 PC 의 「기다린다」·「옮긴다」(이슈 #20676)
 import pcmark  # noqa: E402 — 닿지 않는 PC 의 이름들(이슈 #20676)
 import statusbar  # noqa: E402 — 상태 표시줄 조각·`/statusbar`(이슈 #20109)
 import perf_view  # noqa: E402 — 현황 성능 탭 `/infra`·값 `/infra/perf/data`(이슈 #20163)
@@ -190,6 +191,7 @@ import factory_basket  # noqa: E402 — 올린 공장값 기록 정리(기동 �
 import factory_view  # noqa: E402
 import teamset_view  # noqa: E402
 import hotkeys  # noqa: E402
+import movedrow  # noqa: E402 — 옮겨 간 세션의 쓰기 거절(이슈 #20676)
 import mylinks  # noqa: E402 — 내 링크 저장값(이슈 #20434)
 import mylinks_view  # noqa: E402 — 설정 화면 「내 링크」·「켤 때 빠진 것」 카드와 그 길(이슈 #20434)
 import mymenu  # noqa: E402
@@ -3555,6 +3557,9 @@ POST_ROUTES = routes.Registry([
     # PC 등록 카드의 동작(이슈 #20228 판 2) — 동작마다 따로 폼이라 길도 따로다. 성공은 303 으로 `back` 이 고른 곳, 거절은 까닭 화면.
     *(routes.Route("POST", "exact", p, "_post_pc_form",
                    auth="field", body="form", resp="html", max_bytes=8 * 1024, name=p) for p in pc_view.FORM_PATHS),
+    # 끊긴 PC 의 「기다린다」·「옮긴다」(이슈 #20676) — 답은 그 상자의 HTML 이고 스크립트가 없으면 303 이나 그 상자가 선 쪽이다
+    routes.Route("POST", "exact", pclost_view.PATH, "_post_pc_move",
+                 auth="field", body="form", resp="html", max_bytes=8 * 1024, name=pclost_view.PATH),
     # 설정 화면 「폰 앱」 카드의 끊기(이슈 #20594) — 폼 하나, 성공은 303 으로 그 카드에 돌아온다
     routes.Route("POST", "exact", app_view.OFF_PATH, "_post_app_off",
                  auth="field", body="form", resp="html", max_bytes=2 * 1024, name=app_view.OFF_PATH),
@@ -3596,9 +3601,19 @@ def _plugin_get(fn):
     """GET 페이지 함수 어댑터 — 정확 행과 접두 행이 같이 쓴다. body 가 이터레이터면 스트림이고,
     ctype 이 있을 때 body 가 바이트면 그대로 보낸다(판 E — 녹음 조각 `audio/wav`). 그때 넷째 칸
     `headers`(`(이름, 값)` 쌍 튜플)를 내면 `_NOSNIFF` 대신 그것을 머리로 쓴다(판 G — 브리핑 리포트의
-    `REPORT_VIEW_HEADERS`). 셋 칸 응답은 그대로다."""
+    `REPORT_VIEW_HEADERS`). body 가 경로 객체(`os.PathLike`)면 그 파일을 `Range` 대로 보낸다(바로 녹음의 소리, 이슈 #20744) —
+    코드는 200·206·416 가운데 콘솔이 정하고, 그새 지워졌으면 404 다. 셋 칸 응답은 그대로다."""
     def handle(handler, u, q):
         code, body, ctype, *rest = fn(u.path, q, token=auth.page_token())
+        if isinstance(body, os.PathLike):
+            try:
+                f = open(body, "rb")
+            except OSError:
+                return 404, ui.not_found_page(u.path)
+            with f:
+                code = handler._send_media_file(body, os.fstat(f.fileno()).st_size, ctype, rest[0] if rest else _NOSNIFF, opened=f)
+            _log("GET", handler.path, bool(handler.headers.get("X-Watchdog-Token")), code)
+            return None
         if isinstance(body, collections.abc.Iterator):
             _plugin_stream(handler, code, body, ctype)
             return None
@@ -3964,6 +3979,9 @@ def _limit_label(n):
     """413 문구의 상한 표기. KB 고정이면 첨부 총량 상한이 "61440KB" 로 찍혀
     사람이 못 읽는다(이슈 #477 5항에서 상한이 MB 대로 올라갔다)."""
     return f"{n / (1024 * 1024):.0f}MB" if n >= 1024 * 1024 else f"{n // 1024}KB"
+
+
+_RELAY_POST = re.compile(r"/api/issues/[0-9]+/relay")
 
 
 def parse_post_length(header_value, max_bytes=MAX_POST_BYTES):
@@ -4566,7 +4584,7 @@ def _draw_target(kind, path, ctx, q):
         return 200, fieldstart.render_page(token, today=datetime.date.fromisoformat(day) if day else None)
     if kind == "issues":
         return 200, flow_view.render_page(token, q=(q.get("q") or [""])[0], added=_qint(q, "added"),
-                                          nx=(q.get("nx") or [""])[0], t=flow_view.tab_param(q), asked=flow_view.asked_param(q))
+                                          nx=(q.get("nx") or [""])[0], t=flow_view.tab_param(q), asked=flow_view.asked_param(q), pc=flow_view.pc_param(q))
     if kind == "merge":
         rows = a.get("rows") if a else None
 
@@ -4803,7 +4821,7 @@ def _pb_first():
 # 하나를 빠뜨려도 한 번 더 지을 뿐 옛 화면이 서지는 않는다. 「여기서 묻기」(`/here/ask`)는 답을 흘리는 몇 분 내내 처리 중이라 세면 그동안 아무 화면도
 # 먼저 못 나간다 — 문답은 그 판이 스스로 그리고 이 화면들에는 안 보인다
 _MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push|files/(?:beat|list|done))|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/seen|/search/open"
-                           r"|/keys/used|/here/ask")
+                           r"|/keys/used|/here/ask|/thoughts/seen")
 
 
 def _human_press(path, headers):
@@ -5550,7 +5568,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
                     return
                 boxstat.SAMPLER.procs_wanted()
-                got = issueload.load_reply(boxstat.SAMPLER, issueload.ATTR, issuelow.lowered())
+                got = issueload.FAR.add(issueload.load_reply(boxstat.SAMPLER, issueload.ATTR, issuelow.lowered() | issuelow.far_lowered().keys()))
                 if (q.get("users") or [""])[0] == "1":          # 폰 ＋ 판의 「많이 쓰는 것」(이슈 #20679) — 5초마다 도는 목록의 물음은 그대로다
                     got.update(perf_view.load_users(boxstat.SAMPLER, issueload.ATTR))
                 self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
@@ -5607,14 +5625,16 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == pc_view.PATH:
                 # 현황 PC 탭(이슈 #20228 판 2) — 등록 행 + 표본 판정의 카드. 쪽 전체가 30초마다 다시 그려진다. 등록부를 못 읽으면
                 # 탭 줄은 남기고 본문에 오류 띠를 낸다
+                far = None
                 try:
                     board, err = pcs.current_board(), ""
+                    far = pc_view.far_of(board)
                 except Exception as e:  # noqa: BLE001
                     board, err = None, type(e).__name__
                 code, body = 200, pc_view.render_page(board, bad=_infra_bad(_load_snapshot()),
                                                       warn=perf_view.warn(board, time.time()), line=linestate.for_page(board),
                                                       now=time.time(), token=auth.page_token(), error=err,
-                                                      goes=pc_view.goes_of(board, time.time()))
+                                                      goes=pc_view.goes_of(board, time.time()), far=far)
             elif u.path == menucount.PATH:
                 # 메뉴 숫자(이슈 #20115) — 스레드가 세어 둔 값을 내고 결정만 지금 센다. `/fresh` 처럼 토큰을 보지 않는다(수만 나간다).
                 # 감사 줄을 남기지 않는다 — 창마다 5초에 한 번이라 하루 1만 줄이 넘고 화면 연 날 셈에 섞인다. 받는 쪽이 끊은 때도
@@ -5654,7 +5674,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == retention_page.PATH:
                 # 보관 현황(이슈 #2325) — 보관 정책 대장과 마지막 측정. 읽기만 한다(그 모듈 머리말).
                 try:
-                    code, body = 200, retention_page.render_page(auth.page_token())
+                    code, body = 200, retention_page.render_page(auth.page_token(), (q.get("pc") or [""])[0])
                 except Exception as e:  # noqa: BLE001
                     code, body = 200, _page(f"보관 현황 조회 실패: {e}", title="보관 현황", active=retention_page.PATH)
             elif u.path.startswith("/retention/"):
@@ -6114,7 +6134,7 @@ class Handler(BaseHTTPRequestHandler):
                 _agents_warm()
                 _kick_stale_fetch()
                 code, body = 200, flow_view.render_list_fragment(auth.page_token(), q=(q.get("q") or [""])[0],
-                                                                  t=flow_view.tab_param(q), asked=flow_view.asked_param(q))
+                                                                  t=flow_view.tab_param(q), asked=flow_view.asked_param(q), pc=flow_view.pc_param(q))
             elif (u.path.startswith("/issues/") and "/report/" in u.path
                   and parse_report_asset_path(u.path)[0] is not None):
                 # 리포트에 딸린 시안 묶음(이슈 #1216) — 헤더는 REPORT_ASSET_HEADERS 가 SOT.
@@ -6970,7 +6990,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if u.path == "/api/issues":
                     code, text = issues.handle_api_list(
-                        (q.get("state") or [""])[0])
+                        (q.get("state") or [""])[0], (q.get("title") or [""])[0])
                 else:
                     rest = u.path[len("/api/issues/"):]
                     num, _slash, tail = rest.partition("/")
@@ -9108,6 +9128,28 @@ class Handler(BaseHTTPRequestHandler):
                                          active="/settings"))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
+    def _post_pc_move(self, u, length):
+        """POST /pc/move — 끊긴 PC 의 이슈를 기다리게 하거나 옮기게 고른다(이슈 #20676). 토큰은 본문 필드라 여기서 잰다. 거절의 까닭은 누른 상자 안에 선다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = {k: v[0] for k, v in urllib.parse.parse_qs(raw, keep_blank_values=True).items()}
+        code = 200
+        if not auth.form_ok(form.get("token", "")):
+            code = 403
+            self._send(code, _page("토큰 불일치", active="/issues"))
+        else:
+            err, box, back = pclost_view.handle(form, token=auth.page_token(), by=auth.acting_user() or "화면", now=time.time())
+            if self.headers.get("X-Pcm"):
+                self._send(code, box)
+            elif err:
+                code = 400
+                self._send(code, ui.page("PC", pclost_view.assets() + box + f'<p class="meta"><a href="{ui.esc(ui.addr(back))}">돌아가기</a></p>', active="/issues"))
+            else:
+                code = 303
+                self.send_response(code)
+                self.send_header("Location", back)
+                self.end_headers()
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
     def _post_app_off(self, u, length):
         """POST /settings/app/off — 「폰 앱」 카드의 끊기(이슈 #20594). 토큰은 본문 필드라 여기서 잰다. 폰 번호는 글이 아닌 값·없는 폰·이미 끊긴 폰
         모두 같은 답이다(끊긴 채로 카드에 돌아온다) — 번호로 폰의 있고 없음을 캐지 못하게 한다."""
@@ -9464,6 +9506,34 @@ class Handler(BaseHTTPRequestHandler):
         _log("POST", self.path, True, code)
         self._send_plain(code, text)
 
+    def _moved_refused(self):
+        """옮겨 간 세션(이슈 #20676, `movedrow`)이 보낸 쓰기면 까닭을 답하고 True. 끊긴 PC 의 세션도 직접 주소로 콘솔에 닿을 수 있어, 옮긴 뒤에는 새 회차와
+        함께 이슈를 고치게 된다. 세션은 `X-Watchdog-Session` 머리로만 안다 — 머리가 없는 화면 폼과 도구 토큰의 쓰기는 그대로 간다. 옮긴 세션인지 못
+        읽었으면 받지 않는다. 읽기(GET)는 막지 않는다.
+
+        이어달리기 기록은 여기서 안 막고 라우트(`issues.handle_relay_issue_api`)가 가른다: 끊긴 동안 새 세대가 이미 떴고, 같은 세션이 맡은 안 옮긴 이슈에
+        그 세대가 안 적히면 거기 둘째 세션이 뜬다. `team-ask` 는 작업자에서 팀 서버를 바로 불러 여기를 안 지난다 — 막는 것은 작업자의 허가와 격리다."""
+        bg = self._req_src()[2]
+        path = self.path.split("?", 1)[0]
+        if not bg or _RELAY_POST.fullmatch(path):
+            return False
+        try:
+            code, why = 409, movedrow.refusal(bg)
+        except Exception as e:  # noqa: BLE001 — 못 읽은 것은 「안 옮겼다」가 아니다
+            code, why = 503, f"다른 PC 로 옮긴 세션인지 못 읽어 적지 않았다 — 잠시 뒤 다시 한다: {e}"
+        if not why:
+            return False
+        length, too_big = parse_post_length(self.headers.get("Content-Length"), post_max_bytes(path, self.headers.get("Content-Type", "")))
+        while length > 0 and not too_big:       # 안 읽고 닫으면 받는 쪽이 답을 못 읽고 끊긴다. 넘치는 것은 그 라우트도 안 읽는다(413)
+            got = self.rfile.read(min(length, 1 << 20))
+            length = length - len(got) if got else 0
+        _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+        if self.path.startswith("/api/"):
+            self._send_json(code, json.dumps({"error": why}, ensure_ascii=False))
+        else:
+            self._send_plain(code, why)
+        return True
+
     def _pin_driver(self):
         """API 세션의 상자가 보낸 쓰기면 그 이슈에 구동기 표식을 단다(`driver.pin`, 이슈 #20637) → 이어 가도 되나. 쓰기보다 먼저 단다 —
         뒤에 달면 그 틈에 돈 tick 이 상자의 글로 Claude 를 띄운다. 못 달면 쓰지 않는다.
@@ -9516,7 +9586,7 @@ class Handler(BaseHTTPRequestHandler):
         if mgr is not None:
             mgr.press_begin()
         try:
-            if not self._guest_refused("POST"):
+            if not self._guest_refused("POST") and not self._moved_refused():
                 self._forward_sealed()
                 if self._pin_driver():
                     self._do_post()

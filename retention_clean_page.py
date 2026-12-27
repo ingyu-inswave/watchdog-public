@@ -13,6 +13,9 @@
 지우는 글을 적는다), 확인 화면에 「옮길 곳」과 되찾을 수 있는 날이, 기록 화면에 그 알림과 폴더마다 옮긴 곳이 선다. 확인 단추는
 채운 강조색 `shortcut` 이고 「되돌릴 수 없다」가 없다.
 
+다른 PC 의 자리(이슈 #20676)도 같은 화면이다. 키와 기록 번호 앞에 `<PC>:` 가 붙고, 목록·기록·디스크·때는 그 PC 에 창구로 물은 답이다(`_Far`). 못 읽으면
+「모른다」이고 아무것도 못 누른다. 답이 끊긴 지우기는 `…/<목록 id>/sent` 가 「시작됐는지 모른다」로 받아 기록이 보이면 그리로 넘긴다.
+
 디스크 글은 `retention.disk_text`·`disk_change_text`, 다음 정리 때는 `retention.when_text` 한 꼴이다. 확인 화면의
 `report_problem` 은 「되돌릴 수 없다」 하나뿐이라 거절 띠는 `history`(10분 지남)·`block`(그 밖)이다.
 """
@@ -20,8 +23,10 @@ import datetime as _dt
 import re
 import time
 
+import farside
 import retention
 import retention_clean as rc
+import retention_far
 import ui
 
 LIST_PREFIX = "/retention/clean/"
@@ -31,6 +36,75 @@ BACK = "/retention"
 # 목록을 다 보기 전에 누를 수 있게 되므로 여기 넣지 않는다(설계 판단 42, 결정 20485.14 의 두 예외)
 ACTS = (("replan", "다시 재기", "refresh", "rc-replan"),)
 _NO_RE = re.compile(r"[0-9]{1,9}")
+FAR_POLL_SEC = 10            # 안 닿는 PC 에 다시 묻는 간격
+
+class _Here:
+    """목록, 기록, 디스크를 읽는 길 — 콘솔이 도는 PC 의 것."""
+    pc = ""
+    where = "관제소 PC"
+    back = BACK
+
+    def doc(self, list_id):
+        return rc.read_list(list_id)
+
+    def record(self, no):
+        return rc.read_record(no)
+
+    def last_no(self):
+        return max((r["no"] for r in rc.recent_records(1)), default=0)
+
+    def df(self, path):
+        return retention.df_row(path)
+
+    def mount(self, path):
+        return retention._mount_of(path)
+
+    def mark(self, key):
+        """주소와 폼에 싣는 자리."""
+        return key
+
+    def named(self, label):
+        return label
+
+    def record_href(self, no):
+        return rc.record_href(no)
+
+
+class _Far(_Here):
+    """다른 PC 의 것 — `got` 은 그 PC 에 한 번 물은 답이다(`retention_far.look`)."""
+
+    def __init__(self, pc, got=None):
+        self.pc, self.got, self.where, self.back = pc, got or {}, pc, f"{BACK}?pc={pc}"
+
+    def doc(self, _list_id):
+        return self.got.get("doc")
+
+    def record(self, _no):
+        return self.got.get("record")
+
+    def last_no(self):
+        return self.got.get("last_no") or 0
+
+    def _disk(self, path):
+        return (self.got.get("disk") or {}).get(path) or (None, "")
+
+    def df(self, path):
+        return self._disk(path)[0]
+
+    def mount(self, path):
+        return self._disk(path)[1]
+
+    def mark(self, key):
+        return f"{self.pc}:{key}"
+
+    def named(self, label):
+        return f"{label} · {self.pc}"
+
+    def record_href(self, no):
+        return retention_far.record_href(self.pc, no)
+
+
+HERE = _Here()
 
 assert LIST_PREFIX == rc.LIST_PATH and RECORD_PREFIX == rc.RECORD_PATH
 
@@ -180,8 +254,14 @@ def _wrap(body):
     return f'{CSS}<div class="rc">{body}</div><script src="{ui.addr(ui.RETENTION_CLEAN_JS_URL)}" defer></script>'
 
 
-def _not_found(text):
-    return 404, ui.page("보관 현황", _wrap(f'<p>{ui.esc(text)}</p>{_back_link()}'), active=BACK)
+def _not_found(text, src=HERE):
+    return 404, ui.page("보관 현황", _wrap(f'<p>{ui.esc(text)}</p>{_back_link(src.back)}'), active=BACK)
+
+
+def _unread(src, title, why, detail):
+    """그 PC 가 안 닿을 때의 화면 — 없다고도, 안 했다고도 말하지 않는다. 닿을 때까지 스스로 다시 묻는다."""
+    return 200, ui.page(f"보관 현황 · {src.pc}", _wrap(_band("warning", title, f"{why}. {detail}", tone="rc-bad") + _back_link(src.back)),
+                        active=BACK, refresh=FAR_POLL_SEC)
 
 
 def _disk_head(row):
@@ -304,23 +384,25 @@ def _kept(plan, doc, now):
     return "".join(parts)
 
 
-def _list_page(key, list_id, token, now):
+def _list_page(key, list_id, token, now, src=HERE):
     if not retention.KEY_RE.fullmatch(key):
-        return _not_found("이 자리는 지금 대장에 없다 — 플러그인이 꺼졌을 수 있다")
+        return _not_found("이 자리는 지금 대장에 없다 — 플러그인이 꺼졌을 수 있다", src)
     place = rc.place_of(key)
     if place is None:
-        return _not_found("이 자리는 지금 대장에 없다 — 플러그인이 꺼졌을 수 있다")
+        return _not_found("이 자리는 지금 대장에 없다 — 플러그인이 꺼졌을 수 있다", src)
     if not place.get("clean"):
-        return _not_found("이 자리는 비우기가 없다")
-    doc = rc.read_list(list_id)
+        return _not_found("이 자리는 비우기가 없다", src)
+    doc = src.doc(list_id)
     if doc is None:
-        return _not_found("이 목록은 없다 — 목록은 하루가 지나면 지운다. 보관 현황에서 다시 잰다")
+        return _not_found("이 목록은 없다 — 목록은 하루가 지나면 지운다. 보관 현황에서 다시 잰다", src)
     if doc.get("key") != key:
-        return _not_found("이 목록은 이 자리의 것이 아니다")
+        return _not_found("이 목록은 이 자리의 것이 아니다", src)
+    if src.pc:                                                               # 그 PC 는 정리 잡의 이름을 모른다
+        doc = {**doc, "job_name": rc._job_view(place).get("name") or ""}
     view = rc.list_view(doc, now)
     if view == "used" and doc.get("record_no"):
-        return 302, rc.record_href(doc["record_no"])                     # 이미 쓴 목록은 그 기록으로(판정 F3)
-    label = doc.get("label") or place.get("label") or key
+        return 302, src.record_href(doc["record_no"])                     # 이미 쓴 목록은 그 기록으로(판정 F3)
+    label = src.named(doc.get("label") or place.get("label") or key)
     plan = doc.get("plan") or {}
     w = rc.wording(doc)
     head = f"{label} — {w('지울 것')}"
@@ -330,33 +412,33 @@ def _list_page(key, list_id, token, now):
 
     if view == "used":
         return done(_band("block", "이 목록은 이미 썼다", f"기록 번호를 읽지 못했다 — 보관 현황의 「손으로 {'비운' if rc.is_move(doc) else '지운'} 기록」에서 찾는다.")
-                    + _back_link(), replan=False)
+                    + _back_link(src.back), replan=False)
     if not rc.job_on(place):
         return done(_band("block", w("정리 잡이 꺼져 있다 — 이 자리는 지금 지우지 않는다"),
                           "「다음 정리와 같은 목록」의 다음 정리가 없다. 배치 화면에서 켠 뒤 다시 잰다.",
                           extra=f'<p><a href="{ui.esc(ui.url("/batch"))}">배치 화면</a></p>')
-                    + _back_link(), replan=False)
+                    + _back_link(src.back), replan=False)
     if view == "planning":
         prog = doc.get("progress") or {}
         seen, total = int(prog.get("seen") or 0), int(prog.get("total") or 0)
         what = (f"재는 중 — {_n(total)}개 가운데 {_n(seen)}개를 봤다" if total else "재는 중 — 볼 것을 세고 있다")
         body = (f'<div class="rc-band" role="status">{ui.icon("progress_activity")}<div><b>{ui.esc(what)}</b>'
                 f'<p>{w("아직 아무것도 지우지 않았다.")} 화면을 닫아도 계속 재고, 이 자리에 다시 오면 이어서 보인다.</p></div></div>'
-                + _back_link())
+                + _back_link(src.back))
         return done(body, refresh=rc.CLEAN_POLL_SEC, replan=False)
-    replan = _replan(key, token)
+    replan = _replan(src.mark(key), token)
     none = w("아무것도 지우지 않았다.")
     if view == "failed":
         if doc.get("status") == "planning":
             title, detail = "재기가 시간 안에 끝나지 않았다", f"재기 시간 상한({rc.PLAN_BUDGET_SEC // 60}분)을 넘겼다. {none}"
         else:
             title, detail = "재기가 끝나지 않고 멈췄다", (doc.get("err") or "") + f" — {none}"
-        return done(_band("report_problem", title, detail.strip(" —"), tone="rc-bad", extra=replan) + _back_link())
+        return done(_band("report_problem", title, detail.strip(" —"), tone="rc-bad", extra=replan) + _back_link(src.back))
     if plan.get("blocked"):
         return done(_band("report_problem", f"보호 목록을 못 떠 재지 못했다 — {plan['blocked']}", none,
-                          tone="rc-bad", extra=replan) + _back_link())
+                          tone="rc-bad", extra=replan) + _back_link(src.back))
     todo = plan.get("todo") or []
-    row = retention.df_row(doc.get("path") or place.get("path") or "")
+    row = src.df(doc.get("path") or place.get("path") or "")
     bands = []
     expired = view == "expired"
     if expired:
@@ -385,7 +467,7 @@ def _list_page(key, list_id, token, now):
                 + f'<div class="rc-zero">{ui.icon("check_circle_outline")}<div><b>본 {_n(total)}개가 모두 기준 안이다</b>'
                 f'<p>{ui.esc(" · ".join(whys))}{". " if whys else ""}{ui.esc(nxt)}</p>'
                 f'<p class="rc-meta">{ui.esc(_disk_head(row))} {ui.esc(retention.disk_text(row))}</p>'
-                f'<div class="rc-foot">{replan_in_sum}</div></div></div>' + _back_link())
+                f'<div class="rc-foot">{replan_in_sum}</div></div></div>' + _back_link(src.back))
         return done(body)
     n = len(todo)
     b = sum(int(t.get("bytes") or 0) for t in todo)
@@ -398,25 +480,25 @@ def _list_page(key, list_id, token, now):
               f'<p class="rc-meta">{w("잰 지 10분이 지나 이 목록으로는 지울 수 없다")} — 위에서 다시 잰다.</p></div>')
     else:
         go = (f'<form class="rc-goform" data-rc-goform method="get" action="{ui.url("/confirm")}">'
-              f'{ui.hidden("name", "retention-clean")}{ui.hidden("key", key)}{ui.hidden("list", list_id)}{ui.hidden("skip", "")}'
+              f'{ui.hidden("name", "retention-clean")}{ui.hidden("key", src.mark(key))}{ui.hidden("list", list_id)}{ui.hidden("skip", "")}'
               f'<button type="submit" class="btn rc-go" data-rc-go>{label_n} {w("지우기")} 확인으로</button>'
               f'<p class="rc-meta">다음 화면에서 한 번 더 확인한다. {w("칸을 끈 항목은 이번에 지우지 않는다.")}</p></form>')
     body = ("".join(bands) + _summary(doc, plan, row, n, b, now, replan_in_sum) + crit
             + f'<section data-rc-list><h2 class="rc-h">{w("지울 것")} {label_n} <span class="rc-meta">큰 것부터 · 모두 보인다</span></h2>'
             + _rows_table(doc, todo, checkable=True) + over_line + go + '</section>'
-            + _kept(plan, doc, now) + _back_link())
+            + _kept(plan, doc, now) + _back_link(src.back))
     return done(body)
 
 
 # ── 확인 화면 ─────────────────────────────────────────────────────────
 
-def _move_target(move, size, row, path):
+def _move_target(move, size, row, path, src=HERE):
     """확인 화면 「옮길 곳」 줄 — 경로와 그 디스크의 전후(예상). 받는 디스크가 안 붙어 있으면 `root` 의 마운트가 이 자리와 같게 읽히니
     그때는 전후 글을 뺀다(남의 디스크 글을 HDD 의 것으로 보이지 않게)."""
-    mount = retention._mount_of(move["root"])
+    mount = src.mount(move["root"])
     line = ""
-    if mount != (row["path"] if row else retention._mount_of(path)):
-        to = retention.df_row(mount)
+    if mount != (row["path"] if row else src.mount(path)):
+        to = src.df(mount if src is HERE else move["root"])
         if to:
             line = f"<br>{ui.esc(_disk_head(to))} {ui.esc(retention.disk_change_text(to, retention.disk_after(to, -size), estimate=True))}"
     return f'<dt>옮길 곳</dt><dd>{ui.esc(move["root"])}{line}</dd>'
@@ -451,7 +533,15 @@ def confirm_page(token, params, refused=""):
     전 검사에 걸리면(판정 F17) 맨 위 띠와 잠긴 위험 단추다. 이미 쓴 목록이면 띠가 그 기록으로 잇는다. 목록은 다시 펴지 않는다."""
     params = params or {}
     key, list_id = str(params.get("key") or ""), str(params.get("list") or "")
-    now = time.time()
+    now, src = time.time(), HERE
+    pc, key = retention_far.split(key)
+    unread = ""
+    if pc:
+        try:
+            src = _Far(pc, retention_far.look(pc, key=key, list=list_id) if rc.LIST_ID_RE.fullmatch(list_id) else {})
+        except farside.Trouble as e:
+            src, unread = _Far(pc), e.why
+        now = src.got.get("now") or now
     try:
         skip = rc.parse_skip(params.get("skip") or "")
     except ValueError:
@@ -459,10 +549,10 @@ def confirm_page(token, params, refused=""):
         refused = refused or "뺀 줄 번호가 목록 밖이다"
     if not refused:
         try:
-            refused = rc.precheck_apply(key, list_id, skip)
+            refused = unread or (retention_far.confirm_why(pc, src.got, key, skip) if pc else rc.precheck_apply(key, list_id, skip))
         except Exception as e:  # noqa: BLE001 — 의심스러우면 잠근다(`dispatch.precheck` 와 같은 쪽)
             refused = f"실행 전 검사 실패: {e}"
-    doc = rc.read_list(list_id) if rc.LIST_ID_RE.fullmatch(list_id) else None
+    doc = src.doc(list_id) if rc.LIST_ID_RE.fullmatch(list_id) else None
     if doc is not None and doc.get("key") != key:
         doc = None
     safe_key = key if retention.KEY_RE.fullmatch(key) else ""
@@ -473,15 +563,15 @@ def confirm_page(token, params, refused=""):
     if refused:
         extra = ""
         if doc is not None and doc.get("status") == "used" and doc.get("record_no"):
-            extra = f'<p><a href="{ui.esc(ui.url(rc.record_href(doc["record_no"])))}">그 기록 보기 — {w("손으로 지운 기록")} {int(doc["record_no"])}번</a></p>'
+            extra = f'<p><a href="{ui.esc(ui.url(src.record_href(doc["record_no"])))}">그 기록 보기 — {w("손으로 지운 기록")} {int(doc["record_no"])}번</a></p>'
         elif safe_key and doc is not None and not refused.startswith(("이 자리는", "정리 잡이 꺼져", "기록을 남길")):
-            extra = _replan(safe_key, token, pact=False)
+            extra = _replan(src.mark(safe_key), token, pact=False)
         ic = "history" if refused.startswith("목록을 잰 지") else "block"
-        band = _band(ic, refused, w("아무것도 지우지 않았다."), tone="rc-bad", extra=extra)
+        band = _band(ic, refused, w("이번 누름으로는 아무것도 지우지 않았다." if pc else "아무것도 지우지 않았다."), tone="rc-bad", extra=extra)
     lock = " disabled" if refused else ""
     if doc is None:
-        body = (f'<div class="rc-cf">{band}<h1 tabindex="-1" data-rc-first>{w("지울 목록이 없다")}</h1>'
-                f'<div class="rc-cf-btns"><a class="btn sm ghost" href="{ui.esc(ui.url(BACK))}">{ui.icon("arrow_back")} 보관 현황으로</a>'
+        body = (f'<div class="rc-cf">{band}<h1 tabindex="-1" data-rc-first>{f"{ui.esc(pc)} 의 목록을 못 읽었다" if unread else w("지울 목록이 없다")}</h1>'
+                f'<div class="rc-cf-btns"><a class="btn sm ghost" href="{ui.esc(ui.url(src.back))}">{ui.icon("arrow_back")} 보관 현황으로</a>'
                 f'<button type="button" class="{cls}" disabled>{ui.icon(ic_do)} {w("지우기")}</button></div></div>')
         return ui.page("확인 필요", _wrap(body), active=BACK)
     try:
@@ -489,7 +579,7 @@ def confirm_page(token, params, refused=""):
     except ValueError:
         items, skipped = rc.selected(doc, ())
     n, b = len(items), sum(int(t.get("bytes") or 0) for t in items)
-    row = retention.df_row(doc.get("path") or "")
+    row = src.df(doc.get("path") or "")
     disk = (retention.disk_change_text(row, retention.disk_after(row, b), estimate=True) if row
             else retention.disk_text(None))
     if skipped:
@@ -506,17 +596,18 @@ def confirm_page(token, params, refused=""):
     to_name = f"{move['name']} 로 " if move else ""
     body = (f'<div class="rc-cf">{band}<h1 tabindex="-1" data-rc-first>{_n(n)}개 · {size} 를 {ui.esc(to_name)}{w("지운다")}</h1>'
             '<dl>'
+            f'{f"<dt>PC</dt><dd><b>{ui.esc(pc)}</b></dd>" if pc else ""}'
             f'<dt>자리</dt><dd>{ui.esc(doc.get("label") or key)}'
             f'{f" — {ui.esc(crit)}" if crit else ""}</dd>'
             f'<dt>디스크</dt><dd>{ui.esc(_disk_head(row))} {ui.esc(disk)}</dd>'
-            f'{_move_target(move, b, row, doc.get("path") or "") if move else ""}'
+            f'{_move_target(move, b, row, doc.get("path") or "", src) if move else ""}'
             f'<dt>뺀 것</dt><dd>{ui.esc(skip_text)}</dd>'
             f'<dt>목록</dt><dd>{ui.ts(listed)} 잰 것 · 잰 뒤 10분 동안 쓴다{left_text}</dd>'
             '</dl>'
             f'{_confirm_note(doc, move)}'
-            f'<form method="post" action="{ui.url("/op")}?name=retention-clean&amp;key={ui.esc(key)}&amp;list={ui.esc(list_id)}">'
+            f'<form method="post" action="{ui.url("/op")}?name=retention-clean&amp;key={ui.esc(src.mark(key))}&amp;list={ui.esc(list_id)}">'
             f'{ui.hidden("token", token)}{ui.hidden("confirm", "1")}{ui.hidden("skip", ",".join(str(i) for i in skip))}'
-            f'<div class="rc-cf-btns"><a class="btn sm ghost" href="{ui.esc(ui.url(rc.list_href(doc["key"], doc["id"])))}">'
+            f'<div class="rc-cf-btns"><a class="btn sm ghost" href="{ui.esc(ui.url(rc.list_href(src.mark(doc["key"]), doc["id"])))}">'
             f'{ui.icon("arrow_back")} 목록으로</a>'
             f'<button type="submit" class="{cls}"{lock}>{ui.icon(ic_do)} {_n(n)}개 · {size} {w("지우기")}</button></div></form>'
             f'<p class="rc-meta">{w("지우기")} 직전에 항목마다 같은 기준으로 다시 잰다. 그 사이 기준에서 빠진 것은 남기고, 결과 화면에 이름과 까닭을 적는다.</p>'
@@ -588,24 +679,24 @@ def _record_note(rec, now):
                       "더 둘 것은 표의 「옮긴 곳」 폴더를 이 자리 밖으로 복사한다. 원래 경로는 링크라서, 그쪽을 복사하면 링크만 복사될 수 있다.")
 
 
-def _record_page(no, token, now):
-    rec = rc.read_record(no)
+def _record_page(no, token, now, src=HERE):
+    rec = src.record(no)
     if rec is None:
-        known = max((r["no"] for r in rc.recent_records(1)), default=0)
+        known = src.last_no()
         if no <= known:
-            return _not_found("이 기록은 오래돼 밀려났다 — 손으로 지운 기록은 최근 두 벌만 둔다")
-        return _not_found("이 번호의 기록은 없다")
+            return _not_found("이 기록은 오래돼 밀려났다 — 손으로 지운 기록은 최근 두 벌만 둔다", src)
+        return _not_found("이 번호의 기록은 없다", src)
     start, end, state, c = rec["start"], rec["end"] or {}, rec["state"], rec["counts"]
     w, moving = rc.wording(start), rc.is_move(start)
     key = str(start.get("key") or "")
-    label = start.get("label") or key
+    label = src.named(start.get("label") or key)
     total = len(start.get("items") or ())
     removed, rbytes = int(c.get("removed") or 0), int(c.get("removed_bytes") or 0)
     before = start.get("before")
-    cur = retention.df_row(start.get("path") or "") if start.get("path") else None
+    cur = src.df(start.get("path") or "") if start.get("path") else None
     disk_head = f"디스크 {start.get('mount')}" if start.get("mount") else "디스크"
-    replan = _replan(key, token) if retention.KEY_RE.fullmatch(key) else ""
-    sub = f'<p class="rc-meta">{w("손으로 지운 기록")} {int(no)}번 · 시작 {ui.ts(start.get("at"))}</p>'
+    replan = _replan(src.mark(key), token) if retention.KEY_RE.fullmatch(key) else ""
+    sub = f'<p class="rc-meta">{f"{ui.esc(src.pc)} 에서 " if src.pc else ""}{w("손으로 지운 기록")} {int(no)}번 · 시작 {ui.ts(start.get("at"))}</p>'
     meta_bits = [f"끝 {ui.ts(end.get('at'))}" if end.get("at") else "", f"{end.get('sec')}초" if end.get("sec") else "",
                  f"목록은 {ui.ts(start.get('listed_at'))} 잰 것" if start.get("listed_at") else ""]
     meta = " · ".join(x for x in meta_bits if x)
@@ -619,7 +710,7 @@ def _record_page(no, token, now):
         how = ("큰 것부터 복사해 견준 뒤 원래 자리를 비운다. 지우기보다 오래 걸린다." if moving else "큰 것부터 지운다.")
         body = (sub + f'<div class="rc-band" role="status">{ui.icon("hourglass_top")}<div>'
                 f'<b class="rc-big">{w("지우는 중")} {_n(done_n)} / {_n(total)}</b>'
-                f'<p>{how} 화면을 닫아도 계속되고, 끝나면 이 화면이 결과가 된다.</p></div></div>' + _back_link())
+                f'<p>{how} 화면을 닫아도 계속되고, 끝나면 이 화면이 결과가 된다.</p></div></div>' + _back_link(src.back))
         return 200, ui.page(f"{label} — {w('지우는 중')}", _wrap(body), refresh=rc.CLEAN_POLL_SEC, **page_kw)
     if state in ("busy", "blocked"):
         why = str(end.get("blocked") or "")
@@ -634,7 +725,7 @@ def _record_page(no, token, now):
             detail = why
         body = (sub + _band("report_problem", title, detail, tone="rc-bad", extra=replan)
                 + f'<p>{ui.esc(_count_line(rec))}{" · " + meta if meta else ""}</p>' + skip_line
-                + _record_note(rec, now) + _record_rows(rec) + _back_link())
+                + _record_note(rec, now) + _record_rows(rec) + _back_link(src.back))
         return 200, ui.page(f"{label} — {w('지우지 않음')}", _wrap(body), acts=ACTS if replan else (), **page_kw)
     failed, fbytes, kept = int(c.get("failed") or 0), int(c.get("failed_bytes") or 0), int(c.get("kept") or 0)
     if state == "cut":
@@ -642,7 +733,7 @@ def _record_page(no, token, now):
         rest = ("원본이나 온전한 사본 가운데 하나는 남아 있고, 다음 정리가 이어서 옮긴다." if moving
                 else "다시 재면 아직 남은 것이 목록에 선다.")
         band = _band("report_problem", w(f"중간에 멈췄다 — {_n(removed)}개 · {_size(rbytes)} 까지 지운 것이 확실하다"),
-                     w(f"지우던 일이 끝 기록 없이 멈췄다(관제소 PC 가 다시 켜지는 등). 나머지 {_n(unknown)}개는 손대지 않았거나 지우다 "
+                     w(f"지우던 일이 끝 기록 없이 멈췄다({src.where} 가 다시 켜지는 등). 나머지 {_n(unknown)}개는 손대지 않았거나 지우다 "
                        f"멈췄다 — 결과 모름. {rest}"), tone="rc-bad", extra=replan)
         after, after_note = cur, "이 화면을 연 때 잰 값"
         title = f"{label} — 중간에 멈춤"
@@ -661,7 +752,7 @@ def _record_page(no, token, now):
             f' <span class="rc-meta">{after_note}</span></p>'
             f'<p>{ui.esc(_count_line(rec))}{" · " + meta if meta else ""}</p>{skip_line}</div></div>')
     use_acts = bool(replan) and bool(band)
-    body = sub + band + head + _record_note(rec, now) + _record_rows(rec) + _back_link()
+    body = sub + band + head + _record_note(rec, now) + _record_rows(rec) + _back_link(src.back)
     return 200, ui.page(title, _wrap(body), acts=ACTS if use_acts else (), **page_kw)
 
 
@@ -673,10 +764,67 @@ def handle_get(path, token, now=None):
     now = time.time() if now is None else now
     if path.startswith(LIST_PREFIX):
         rest = path[len(LIST_PREFIX):].split("/")
-        if len(rest) == 2 and all(rest):
+        pc, key = retention_far.split(rest[0])
+        if pc:
+            if len(rest) == 2 or len(rest) == 3 and rest[2] == "sent":
+                return _far_list(pc, key, rest[1], token, len(rest) == 3)
+        elif len(rest) == 2 and all(rest):
             return _list_page(rest[0], rest[1], token, now)
     elif path.startswith(RECORD_PREFIX):
         rest = path[len(RECORD_PREFIX):]
+        pc, _sep, no = rest.rpartition(":")
+        if _NO_RE.fullmatch(no) and pc in retention_far.names():
+            return _far_record(pc, int(no), token)
         if _NO_RE.fullmatch(rest):
             return _record_page(int(rest), token, now)
     return _not_found("이 주소는 보관 현황에 없다")
+
+
+# ── 다른 PC ───────────────────────────────────────────────────────────
+
+def _far_list(pc, key, list_id, token, sent):
+    """목록 화면. `sent` 는 지우기를 보냈는데 답을 못 들은 뒤다."""
+    if pc not in retention_far.names() or not rc.LIST_ID_RE.fullmatch(list_id):
+        return _not_found("이 목록은 없다. 보관 현황에서 다시 잰다")
+    try:
+        src = _Far(pc, retention_far.look(pc, key=key, list=list_id))
+    except farside.Trouble as e:
+        if sent:
+            return _unread(_Far(pc), f"{pc} 에서 지우기가 시작됐는지 모른다", e.why, _SENT_NOTE)
+        return _unread(_Far(pc), f"{pc} 의 목록을 못 읽었다", e.why, "다시 닿으면 여기에 보인다.")
+    if sent and not (src.doc(list_id) or {}).get("record_no"):
+        return _sent_page(src, key, list_id)
+    return _list_page(key, list_id, token, src.got["now"], src)
+
+
+_SENT_NOTE = "시작됐으면 그 PC 에서 끝까지 돌고, 이 화면이 그 기록으로 바뀐다. 알게 될 때까지 이 목록으로는 다시 지우지 않는다."
+_SENT_GRACE_SEC = 60            # 목록의 10분이 지난 뒤에도 그 PC 가 앞서 받은 부탁을 마저 볼 수 있는 시간
+
+
+def _sent_page(src, key, list_id):
+    """보냈는데 답을 못 들었고 목록은 아직 안 쓰인 때. 안 돈 것을 안 뒤에만 다시 고르는 길을 낸다."""
+    doc, now = src.doc(list_id), src.got["now"]
+    w = rc.wording(doc)
+    state, got = retention_far.settle(src.pc, list_id)
+    if state == "yes":
+        return 302, src.record_href(got)
+    never, refresh = w(f"{src.pc} 에서 지우기는 시작되지 않았다"), None
+    link = f'<p><a href="{ui.esc(ui.url(rc.list_href(src.mark(key), list_id)))}">목록으로</a></p>'
+    if doc is None:
+        band = _band("block", never, "그 PC 에 그 목록이 없다. 보관 현황에서 다시 잰다.", tone="rc-bad")
+    elif state == "no":
+        band = _band("block", never, w(f"{got}. 아무것도 지우지 않았다." if got else "보낸 것이 늦게 닿아도 이제 돌지 않는다. 아무것도 지우지 않았다."), tone="rc-bad", extra=link)
+    elif rc.list_view(doc, now) != "ready" and now - (doc.get("ready_at") or 0) > rc.CLEAN_LIST_TTL_SEC + _SENT_GRACE_SEC:
+        band = _band("block", never, w("목록을 잰 지 10분이 지났고 그 목록은 안 쓰였다. 이제 시작될 수 없다."), tone="rc-bad", extra=link)
+    else:
+        band, refresh = _band("warning", w(f"{src.pc} 에서 지우기가 시작됐는지 모른다"), f"답을 듣기 전에 끊겼다. {w(_SENT_NOTE)}", tone="rc-bad"), FAR_POLL_SEC
+    return 200, ui.page(f"보관 현황 · {src.pc}", _wrap(band + _back_link(src.back)), active=BACK, refresh=refresh)
+
+
+def _far_record(pc, no, token):
+    try:
+        src = _Far(pc, retention_far.look(pc, no=no))
+    except farside.Trouble as e:
+        return _unread(_Far(pc), f"{pc} 에서 어디까지 됐는지 지금은 모른다", e.why,
+                       "보낸 일은 그 PC 에서 따로 돌아 다리가 끊겨도 이어진다. 다시 닿으면 여기에 결과가 보인다.")
+    return _record_page(no, token, src.got["now"], src)

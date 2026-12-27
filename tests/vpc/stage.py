@@ -60,7 +60,9 @@ class Office:
             c.close()
 
     def get(self, path):
-        return self._ask("GET", path)
+        """열어 둔 화면이 스스로 다시 받는 꼴로 묻는다. 쪽 이동에는 콘솔이 앞서 지은 판을 먼저 내고(#20669), 그 판이 읽은 캐시의 갱신이 느리면 옛
+        판이 30초까지 간다 — 글이 서기까지의 초를 잴 수 없다."""
+        return self._ask("GET", path, head={"Sec-Fetch-Mode": "cors"})
 
     def post(self, path, **form):
         return self._ask("POST", path, urllib.parse.urlencode({"token": TOKEN, **form}), {

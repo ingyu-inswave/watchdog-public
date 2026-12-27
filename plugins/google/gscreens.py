@@ -20,13 +20,19 @@
 
 옛 홈(오늘 화면)은 콘솔 프로세스 상태를 콘솔 문맥 `plugin_registry.CONSOLE_CTX` 로 받았다. 그 화면과 함께
 문맥 키가 걷혔다(#2348 판 4) — 이 모듈은 콘솔 문맥을 읽지 않는다."""
+import datetime
+import fcntl
+import json
 import os
 import re
+import subprocess
+import sys
 import urllib.parse
 
 import briefing_paths
 import issue_report
 import issue_report_view
+import tracker
 import ui
 
 
@@ -168,6 +174,44 @@ def assist_mail(path, q, token=""):
     if not uid.isdecimal():
         return 404, ui.message_page("없는 경로", active="/assist"), None
     return 200, assist.render_mail_detail_page(uid), None
+
+
+# 브리핑 세 단의 시한(초, 이슈 #20676). 몸통은 `briefing.py` 를 자식으로 돌린다 — 수집은 저장소 git 과 휴일 가드로
+# 수십 초가 걸리고 리포트 조립까지 콘솔 프로세스에 실을 일이 아니다. `bin/briefing` 은 가장 긴 것보다 오래 기다린다.
+BRIEFING_RUNS = {"collect": 240, "note": 30, "publish": 120}
+
+
+def briefing_run(path, f, token=""):
+    """`POST /briefing/run/<collect|note|publish>` — 배치 세션이 `bin/briefing` 으로 청한다. 답은 자식의
+    `{"rc", "out", "err"}` 이고 명령이 그대로 옮긴다. 폼에서 온 글은 `note` 의 표준 입력으로만 간다.
+
+    (날짜, 슬롯, 명령)마다 자식은 하나다 — 부른 쪽이 먼저 끊겨도 자식은 돌고, 겹치면 알림이 두 번 간다. 잠금은 자식이 물려받아
+    콘솔이 죽어도 자식이 사는 동안 잡혀 있고 자식이 죽으면 풀린다."""
+    name = path.rsplit("/", 1)[1]
+    slot = (f.get("slot") or [""])[0]
+    if slot not in briefing_paths.SLOTS:
+        return 400, "모르는 슬롯", "text/plain; charset=utf-8"
+    argv = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "briefing.py"), name, "--slot", slot]
+    if name == "collect":
+        argv.append("--json")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", WATCHDOG_BRIEFING_DIR=briefing_paths.BRIEFING_DIR,
+               WATCHDOG_TRACKER_DB=tracker.DB_PATH)
+    try:
+        d = briefing_paths.slot_dir(datetime.date.today().isoformat(), slot)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f"{name}.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            r = subprocess.run(argv, input=(f.get("text") or [""])[0] if name == "note" else "", env=env,
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=BRIEFING_RUNS[name],
+                               pass_fds=(lock.fileno(),))
+        got = {"rc": r.returncode, "out": r.stdout, "err": r.stderr}
+    except BlockingIOError:
+        got = {"rc": 1, "out": "", "err": f"오류: 앞 것이 돈다 — 같은 {name} 이 아직 안 끝났다\n"}
+    except subprocess.TimeoutExpired:
+        got = {"rc": 1, "out": "", "err": f"오류: {name} 이 시한 {BRIEFING_RUNS[name]}초를 넘겼다\n"}
+    except OSError as e:
+        got = {"rc": 1, "out": "", "err": f"오류: {name} 을 못 띄웠다: {e}\n"}
+    return 200, json.dumps(got, ensure_ascii=False), "application/json; charset=utf-8"
 
 
 def memo_post(path, f, token=""):

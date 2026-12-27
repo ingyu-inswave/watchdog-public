@@ -93,8 +93,6 @@ _TABLE_OWNERS = {
         "steward.py",
         # 대시보드 집계는 지난 24시간 실패한 배치의 잡 이름(`name`) 한 칸만 읽기 전용 연결로 읽는다(이슈 #2386).
         "dash_collect.py",
-        # 화면 목록은 잡의 `id`·`name`·`catalog_key` 만 읽어 검색 창에 배치 이름을 싣는다(이슈 #20485 6-1).
-        "findlist.py",
         # 무거운 시험 줄의 펌프는 잡의 `enabled` 칸 하나만 읽어, 끄거나 지운 잡의 자리를 거둔다(이슈 #20701).
         "linepump.py",
     },
@@ -137,11 +135,6 @@ def test_only_batch_and_tracker_know_the_tables():
                     owners.add(_owner_name(path))
         owners -= _PERSONAL_OWNERS.get(table, set())
         assert owners == _TABLE_OWNERS[table], (table, owners)
-
-
-def test_findlist_reads_no_dead_job_columns():
-    """화면 목록(findlist.py)도 `batch_job` 을 읽는 모듈이다(`_TABLE_OWNERS`)."""
-    assert _funcs_reading_dead_columns(os.path.join(ROOT, "findlist.py")) == set()
 
 
 def test_steward_reads_no_dead_job_columns():

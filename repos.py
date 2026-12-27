@@ -689,6 +689,19 @@ def repo_key_for(conn, issue_id=None):
     return (issue_tag_repo(conn, issue_id) if issue_id is not None else "") or unpicked_key(conn, issue_id)[0]
 
 
+def keys_of(conn, tags):
+    """`repo_key_for` 를 여러 이슈에 한 번에 → {이슈: 키}. `tags` 는 {이슈: 태그 글}이다."""
+    out = {i: tag_repo(t) for i, t in tags.items()}
+    if all(out.values()):
+        return out
+    first = {}
+    for r in conn.execute("SELECT ip.issue_id, p.default_repo FROM issue_project ip JOIN project p ON p.id=ip.project_id"
+                          " WHERE p.default_repo<>'' ORDER BY ip.rowid"):
+        first.setdefault(r[0], r[1])
+    sent = {r[0] for r in conn.execute(_SENT, _SENT_ARGS)} if config.SELF_REPO[0] else ()
+    return {i: key or first.get(i) or (config.SELF_REPO[0] if i in sent else "") for i, key in out.items()}
+
+
 def scope_of(conn, iid):
     """센 것 하나의 범위 키(이슈 #20179 판 3) — 이슈가 없으면 `NO_ISSUE`, 있으면 `repo_key_for` 그대로(키·`NO_REPO`·「안 정함」 빈 키).
     판정 길은 `repo_key_for` 하나다 — 여기서 새로 정하지 않는다."""
@@ -901,6 +914,10 @@ class FarUnready(NoLaunchRepo):
     모른다. 저절로 띄우는 자리는 실패로 세지 않고 다음 차례에 다시 본다 — `why` 가 그 줄에 적을 까닭이다."""
 
 
+class PcUnread(NoLaunchRepo):
+    """어느 PC 에 띄울지 못 읽었다(이슈 #20676) — 저장소나 폴더의 탓이 아니다."""
+
+
 class UndecidedRepo(NoLaunchRepo):
     """이슈의 저장소를 안 정했다(판정이 빈 키 — 「안 정함」, 이슈 #20179 판 2). 사이트 기본으로 떨어지지 않으니 사람이 고를 때까지
     못 띄운다 — 발사 자리가 이 갈래를 따로 알아본다. `asked` 는 무인 발사 자리(`dispatch.launch_place(kind="auto")`)가 저장소를 묻는
@@ -1004,6 +1021,19 @@ def _far_path(conn, key, pc, path):
     return path
 
 
+def launchable(conn, key, *, make=True):
+    """저장소 `key` 의 세션을 어디서든 띄울 수 있나 — 관제소 PC 나 세션을 받는 작업자 가운데 하나라도 되면 그냥 돌아오고, 아니면 관제소 PC 의
+    까닭으로 `NoLaunchRepo` 다(이슈 #20676). 관제소 PC 에서 뜨면 더 묻는 것이 없다."""
+    try:
+        launch_path(conn, key, make=make)
+    except UndecidedRepo:
+        raise
+    except NoLaunchRepo:
+        import pcpick           # 함수 안 — pcpick 이 이 모듈을 싣는다
+        if not pcpick.elsewhere(conn, key):
+            raise
+
+
 def executor_label(executor_id):
     """거절 글에 실을 실행기 이름 — 「이 PC」(`local`)는 어느 PC 에서나 같은 id 라 그 PC 의 호스트 이름을, 그 밖은 id 를 낸다.
     같은 계정으로 팀 서버에 붙은 PC 가 둘이면 거절 줄이 팀 이슈 기록으로 서로 건너가므로, 이름이 없으면 어느 PC 가 거절했는지
@@ -1066,7 +1096,7 @@ def check_pick(conn, key):
     if key != NO_REPO and get(conn, key) is None:
         raise PickRefused(400, key, key, UNKNOWN)
     try:
-        launch_path(conn, key)
+        launchable(conn, key)
     except NoLaunchRepo as e:
         raise PickRefused(409, key, NO_REPO_NAME if key == NO_REPO else names(conn).get(key, key), e.why) from None
 
@@ -1080,7 +1110,10 @@ def check_launch(conn, iid):
     except UndecidedRepo:
         raise PickRefused(409, "", UNDECIDED_NAME, PICK_FIRST, rule=True) from None
     except NoLaunchRepo as e:
+        import pcpick           # 함수 안 — `launchable` 과 같다
         key = repo_key_for(conn, iid)
+        if pcpick.elsewhere(conn, key):
+            return
         name = NO_REPO_NAME if key == NO_REPO else names(conn).get(key, key) or UNDECIDED_NAME
         raise PickRefused(409, key, name, e.why) from None
 
@@ -1226,7 +1259,7 @@ def ask_options(conn, iid):
         if allowed is not None and r["key"] not in allowed:
             continue
         try:
-            launch_path(conn, r["key"])
+            launchable(conn, r["key"])
         except NoLaunchRepo:
             continue
         out.append((r["key"], ASK_OPT.format(name=named.get(r["key"], r["key"]), key=r["key"])))
@@ -1462,6 +1495,10 @@ def _tasks(items, where, *, extra=()):
                 raise _Bad(f"형식 오류: {w}.detach 는 action=command 에만 쓴다")
             if t["detach"] and t.get("lock"):
                 raise _Bad(f"형식 오류: {w}.detach 와 lock = true 는 함께 쓰지 않는다")
+        if "where" in t:
+            # 도는 자리(이슈 #20676) — 안 적으면 저장소의 집이다. `on.merge` 는 머지가 돈 집에서 늘 도니 안 받는다(`extra`)
+            if t["where"] not in ("home", "console"):
+                raise _Bad(f"형식 오류: {w}.where 는 home·console 중 하나여야 한다")
         if "line" in t:
             # 무거운 시험 한 줄(이슈 #20701) — `[[jobs]]` 만 받는다(`extra`). 줄에 서는 동안 머지 락을 쥐고 있을 수 없어 `lock` 과 못 쓴다.
             _type(isinstance(t["line"], str) and bool(_PCRUN_KIND_RE.fullmatch(t["line"])), f"{w}.line", "pc-run 종류 이름")
@@ -1527,7 +1564,7 @@ def _pcrun(pc):
 
 def _check(m, base):
     _keys(m, "", ("schema", "repo", "gate", "merge", "sync", "submit", "push", "deploy", "code", "jobs", "on", "pcrun",
-                  "proof"),
+                  "proof", "shared"),
           ("schema", "repo", "gate"))
     _type(_is_int(m["schema"]) and m["schema"] == 1, "schema", "1")
 
@@ -1630,6 +1667,13 @@ def _check(m, base):
         if "timeout" in sy:
             _type(_is_int(sy["timeout"]) and sy["timeout"] > 0, "sync.timeout", "양의 정수")
 
+    if "shared" in m:
+        # 모든 PC 의 세션이 함께 쓰는 저장소다(이슈 #20676, `gather.join`). `cmd` 는 받아 둔 다른 PC 의 커밋을 이 PC 의 기준 브랜치에
+        # 합치는 명령이고, 뒤에 `<커밋> <저쪽 PC> <이 PC>` 가 붙는다. 저장소의 뿌리에서 돈다.
+        _keys(m["shared"], "shared", ("cmd",), ("cmd",))
+        _type(_str_list(m["shared"]["cmd"], nonempty=True) and all(x.strip() for x in m["shared"]["cmd"]), "shared.cmd",
+              "빈 글 없는 비지 않은 문자열 목록")
+
     if "submit" in m:
         # 팀 제출 게이트(P5). 개인 모드는 이 절을 읽지 않지만 schema 안이라 막지는 않는다.
         sb = m["submit"]
@@ -1679,7 +1723,7 @@ def _check(m, base):
             _type(_str_list(m["code"]["snapshot_exclude"]), "code.snapshot_exclude", "문자열 목록")
 
     if "jobs" in m:
-        _tasks(m["jobs"], "jobs", extra=("when", "line"))
+        _tasks(m["jobs"], "jobs", extra=("when", "line", "where"))
         for i, t in enumerate(m["jobs"]):
             if "line" in t:
                 _type(t["line"] in m.get("pcrun", {}).get("kinds", {}), f"jobs[{i}].line", "pcrun.kinds 에 선언한 종류 이름")
@@ -1688,7 +1732,7 @@ def _check(m, base):
         if "merge" in m["on"]:
             _tasks(m["on"]["merge"], "on.merge", extra=("detach",))
         if "push" in m["on"]:
-            _tasks(m["on"]["push"], "on.push", extra=("after",))
+            _tasks(m["on"]["push"], "on.push", extra=("after", "where"))
     # 작업 행의 키(`repo.<저장소>.<작업>`)에 트리거가 없다 — 절이 달라도 같은 키면 행 하나를 두 작업이 다툰다.
     seen = {}
     for where, items in (("jobs", m.get("jobs", [])), ("on.merge", m.get("on", {}).get("merge", [])),

@@ -72,6 +72,27 @@ def test_new_then_parts_becomes_queued():
     assert not os.path.exists(os.path.join(folder(rec["id"]), "audio.part"))
 
 
+def test_received_answer_comes_after_names_are_on_disk(monkeypatch):
+    """폰은 이 답을 듣고 제 파일을 지운다. 소리만 내려가고 이름이나 「다 받았다」가 안 내려간 채 전원이 나가면, 다시 묻는 이가 없어
+    받는 중으로 남았다가 14일 뒤 지워진다."""
+    real, seen = os.fsync, []
+
+    def fsync(fd):
+        real(fd)
+        path = os.readlink(f"/proc/self/fd/{fd}")
+        if os.path.isdir(path):
+            rec = os.path.join(folder(rid), "rec.json")
+            seen.append((path, sorted(os.listdir(folder(rid))), json.loads(read(rec))["state"]))
+
+    rid = apprec.new(body(), "폰")["id"]
+    monkeypatch.setattr(apprec.os, "fsync", fsync)
+    apprec.part(rid, 0, DATA[:4])
+    assert seen == []                           # 끝나지 않은 조각마다 치르지 않는다
+    assert apprec.part(rid, 4, DATA[4:])["state"] == "queued"
+    whole = ["audio.m4a", "rec.json"], "queued"
+    assert seen == [(os.path.realpath(folder(rid)), *whole), (os.path.realpath(apprec.root()), *whole)]
+
+
 def test_wrong_offset_reports_got():
     rid = apprec.new(body(), "폰")["id"]
     apprec.part(rid, 0, DATA[:4])
@@ -722,3 +743,72 @@ def test_same_size_edges():
     assert apprec.same_size(0, [apprec.SIZE_SLACK_MIN])
     assert not apprec.same_size(None, [1]) and not apprec.same_size(1, [])
     assert apprec.MID_RE.pattern == meetings.ID_RE.pattern
+
+
+# ── 바로 녹음(`quick`, 이슈 #20744) ─────────────────────────────────────────
+
+
+def _quick(**over):
+    return dict({"kind": "quick", "src": "quick", "at": "261226_101010", "name": "q.ogg"}, **over)
+
+
+def test_quick_kind_and_src_go_together():
+    for kind, src in (("quick", "voice"), ("memo", "quick"), ("meeting", "quick"), ("quick", "share")):
+        refused(400, "input", apprec.new, body(kind=kind, src=src), "폰")
+    rec = apprec.new(body(**_quick()), "폰")
+    assert (rec["state"], rec["kind"], rec["src"], rec["ext"]) == ("receiving", "quick", "quick", ".ogg")
+    assert apprec.KINDS == ("meeting", "memo") and apprec.rec_key("quick", rec["at"]) == ""
+
+
+def test_quick_and_meeting_days_are_counted_apart(monkeypatch):
+    assert (apprec.DAY_MAX, apprec.QUICK_DAY_MAX) == (100, 300)
+    monkeypatch.setattr(apprec, "DAY_MAX", 2)
+    monkeypatch.setattr(apprec, "QUICK_DAY_MAX", 3)
+    now = time.time()
+    for d in (b"m1", b"m2"):
+        apprec.new(body(d), "폰", now=now)
+    quick = [apprec.new(body(d, **_quick()), "폰", now=now)["id"] for d in (b"q1", b"q2", b"q3")]
+    assert "2개" in refused(429, "day", apprec.new, body(b"m3"), "폰", now=now).message
+    assert "3개" in refused(429, "day", apprec.new, body(b"q4", **_quick()), "폰", now=now).message
+    _discard(quick[0])                                      # 지운 것도 센다
+    refused(429, "day", apprec.new, body(b"q4", **_quick()), "폰", now=now)
+    assert apprec.new(body(b"m3"), "폰", now=now + 86400)["state"] == "receiving"
+
+
+def test_full_quick_day_leaves_meetings_alone(monkeypatch):
+    monkeypatch.setattr(apprec, "QUICK_DAY_MAX", 1)
+    apprec.new(body(b"q1", **_quick()), "폰")
+    refused(429, "day", apprec.new, body(b"q2", **_quick()), "폰")
+    assert apprec.new(body(b"m1"), "폰")["state"] == "receiving"
+
+
+def test_quick_mark_is_given_back_only_to_quick():
+    rid = _whole(**_quick())
+    _discard(rid)
+    rec = apprec.new(body(**_quick()), "폰")
+    assert (rec["id"], rec["state"]) == (rid, "deleted") and apprec.load(rid) is None
+    assert apprec.new(body(), "폰")["state"] == "receiving"             # 같은 소리를 회의로 보내면 처음 보는 녹음이다
+
+
+def test_finish_and_set_kind_keep_quick():
+    rid = _whole(**_quick())
+    for kind in ("memo", "meeting"):
+        assert "종류" in refused(409, "busy", apprec.set_kind, rid, kind).message
+    rec = apprec.finish(rid, lambda r: "quick/" + r["id"])
+    assert (rec["state"], rec["kind"], rec["doc"]) == ("done", "quick", "quick/" + rid)
+
+
+def test_forget_marks_before_it_drops():
+    """`drop` 이 도중에 죽어도 지운 표시가 먼저 있어 폰이 다시 보낸 것이 새 녹음이 되지 않는다. 회의 녹음은 안 건드린다."""
+    inbox = os.path.join(apprec.root(), "..", "inbox")
+    rid, meeting = _whole(**_quick()), _whole(b"meeting")
+    apprec.update(rid, state="done", doc="quick/" + rid)
+
+    def boom():
+        raise OSError
+    with pytest.raises(OSError):
+        apprec.forget(rid, inbox, boom)
+    assert apprec.new(body(**_quick()), "폰")["state"] == "deleted" and os.listdir(folder(rid)) == ["rec.json"]
+    assert apprec.forget(rid, inbox, lambda: True) is True and apprec.forget(rid, inbox, lambda: False) is False
+    assert apprec.forget(meeting, inbox, lambda: False) is False and apprec.load(meeting)["state"] == "queued"
+    assert apprec.forget("../x", inbox, boom) is False

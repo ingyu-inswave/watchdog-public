@@ -28,6 +28,7 @@ from test_farside import commit, git
 from test_merge_worker import conn  # noqa: F401 — 픽스처
 from test_repohome import PC, _far_lock, far_home, lab, site as houses  # noqa: F401 — 픽스처
 
+NOTIFY = merge_worker._notify
 SPAWN, GIT = merge_queue.spawn_worker, merge_queue._git         # conftest 가 시험마다 대역으로 바꾼다
 STOPPED = f"{PC} 이 닿지 않아 머지가 섰다"
 
@@ -526,6 +527,26 @@ def test_the_person_hears_why_the_press_was_dropped(s, monkeypatch, landed, word
     assert len(said) == 2 and said[0][1] != said[1][1], "다시 누르면 다시 듣는다"
 
 
+@pytest.mark.parametrize("settled", [False, True])
+def test_a_merge_nobody_can_judge_is_told_by_the_hub_unless_it_was_settled_meanwhile(s, monkeypatch, settled):
+    rid = _uncertain(s, monkeypatch, landed=True)
+    _unfinished(s)
+    said = []
+    monkeypatch.setattr(merge_worker, "_notify", NOTIFY)
+    monkeypatch.setattr(merge_worker.notify, "emit", lambda kind, title, **k: said.append((owner.pc_name(), title.partition(":")[0], k["dedup"], k["refs"])))
+    monkeypatch.setattr(mergehome, "poke", lambda *a: None)
+    for _ in range(2):
+        assert _settle_at_home(s)["blocked"]
+    if settled:
+        (s.far / ".git" / "MERGE_HEAD").unlink()
+        assert _settle_at_home(s)["merged"] == 1 and s.state(rid) == "merged"
+    monkeypatch.setattr(mergehome.gather, "pull", lambda *a, **k: None)
+    monkeypatch.setattr(mergehome, "_landed", lambda *a: None)
+    mergehome.pay()
+    wid = s.conn.execute("SELECT id FROM work").fetchone()[0]
+    assert said == ([("", "머지 완료(늦은 확인)", "", {"merge_request": rid})] if settled else [("", "머지 확인 불가", f"merge_uncertain:{wid}", None)])
+
+
 def test_a_merge_the_home_cannot_look_at_is_not_released_as_failed(s, monkeypatch):
     """집에서 등록이 막히면 착지했는지 못 잰다 — 누름을 남기고, 등록이 고쳐지면 그때 잰다."""
     rid = _uncertain(s, monkeypatch, landed=True)
@@ -540,36 +561,12 @@ def test_a_merge_the_home_cannot_look_at_is_not_released_as_failed(s, monkeypatc
     assert _settle_at_home(s)["merged"] == 1 and s.state(rid) == "merged"
 
 
-def test_a_home_that_may_no_longer_merge_still_measures_and_releases(s, monkeypatch):
-    rid = _uncertain(s, monkeypatch, landed=False)
-    _unfinished(s)
-    config.MERGE_REPOS["edge"]["deploy"] = ["true"]
-    done, waiting = _merges(s), s.req(branch="b2")
-    assert merge_queue.handle_uncertain_clear(rid, {})[0] == 200 and s.spawned == [(PC, "edge")]
-    with s.at(PC) as mp:
-        config.MERGE_REPOS["edge"]["path"] = str(s.far)
-        mp.setattr(merge_worker, "_pc_kw", lambda row: {})
-        got = merge_worker.drain(repo="edge")
-    assert s.state(rid) == "failed" and not work.open_rows(s.conn, "merge_local")
-    assert "작업자 PC 에서 머지하지 않는다" in got["skipped"] and not done and s.state(waiting) == "approved"
-
-
 def test_a_repo_missing_from_this_process_is_not_taken_for_one_that_lives_here(s, monkeypatch):
     """등록 사전에 없고 거울도 없다 — 그래도 DB 의 집을 본다."""
     repos.set_home(s.conn, "edge", PC)
     monkeypatch.delitem(config.MERGE_REPOS, "edge")
     monkeypatch.setattr(mergehome.mirror, "pcs", lambda: [])
     assert PC in mergehome.not_here("edge", s.conn)
-
-
-def test_a_repo_that_grew_a_deploy_after_it_moved_is_not_merged_at_the_worker(s, monkeypatch):
-    done, rid = _merges(s), s.req()
-    s.live(PC)
-    config.MERGE_REPOS["edge"]["deploy"] = ["true"]
-    assert "작업자 PC 에서 머지하지 않는다" in merge_queue.worker_alive("edge")
-    with s.at(PC):
-        assert "작업자 PC 에서 머지하지 않는다" in merge_worker.drain(repo="edge")["skipped"]
-    assert not done and s.state(rid) == "approved"
 
 
 def test_a_home_nobody_could_ask_is_neither_working_nor_idle(s, monkeypatch):

@@ -42,7 +42,7 @@ WD_HOME = os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
 GALLERY_PATH = os.path.join(WD_HOME, "speaker-gallery.json")
 MATCH_LOG = os.path.join(WD_HOME, "speaker-match-log.jsonl")
 AUDIO_DIRS = [os.path.expanduser("~/stt-inbox"),
-              os.path.join(WD_HOME, apprec.INBOX_NAME)]
+              os.environ.get("WATCHDOG_AUDIO_INBOX_DIR") or os.path.join(WD_HOME, apprec.INBOX_NAME)]
 AUDIO_EXTS = (".m4a", ".wav", ".mp3", ".ogg")
 MATCH_THR = 0.80      # 갤러리 매칭(클러스터 평균 코사인)
 MERGE_THR = 0.80      # 반분 코사인 미만이면 복수 인물 의심

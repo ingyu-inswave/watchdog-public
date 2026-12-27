@@ -64,7 +64,8 @@ body.stage-shell:not(.sg-h) #sg-head{display:none}
 #sg-head .sg-more .msr{font-size:calc(24px * var(--uz, 1));vertical-align:0}
 body.stage-shell.sg-m #sg-head{padding-right:52px}
 /* 어느 관제소인가(이슈 #20594 판 2) — 이름표는 껍데기 몸의 직속 `position:fixed` 이고 자리는 `web/appbridge.js` 가 잰다(`data-nm`). 머리가 서 있으면(`head`,
-   둘째 단계부터) 머리 오른쪽 끝(⋮ 가 서면 그 왼쪽)이고 제목 줄이 그 폭(여덟 자 108px + 가장자리와 사이 24px = 132px, ⋮ 가 서면 168px)만큼 비킨다(`sg-nm`).
+   둘째 단계부터) 머리 오른쪽 끝(⋮ 가 서면 그 왼쪽)이고 제목 줄이 그 폭(108px + 가장자리와 사이 24px = 132px, ⋮ 가 서면 168px)만큼 비킨다(`sg-nm`).
+   제목이 짧아 108px 보다 더 남으면 스크립트가 그만큼 넓힌다. 긴 이름은 말줄임한다.
    머리가 없는 첫 단계는 면 줄 오른쪽 남는 자리나 요약 줄 오른쪽 남는 자리에 인라인 값으로 놓인다(`ab`) — 새 줄도 높이도 더하지 않는다 */
 body.stage-shell>.appname{position:fixed;z-index:31;flex:none;margin:0;width:auto;max-width:108px;right:16px}
 body.stage-shell>.appname[data-nm=head]{top:28px;transform:translateY(-50%);line-height:1.5}
@@ -119,6 +120,16 @@ body.stage-shell.sg-kbd #sg-note{bottom:calc(16px + var(--sab) + var(--wd-hold,0
 body.stage-shell.sg-here>nav:not(.sg-faces),body.stage-shell.sg-here>a.secbtn{display:none}
 body.stage-shell.sg-here #sg-slots{bottom:var(--wd-hold,0px)}
 body.stage-shell.sg-here #sg-note{bottom:calc(16px + var(--sab) + var(--wd-hold,0px))}
+/* 맨 칸이 대화 집중 보기다(`body.sg-focus`, 이슈 #20741 — `stage.js` `hereSync`) — 칸이 화면을 다 쓴다. 줄들은 모두 붙박이라 칸 자리는 바로 바뀌고 줄만 밀려
+   나간다. 시계 자리와 홈 표시줄 자리는 칸 문서가 모르는 값이라 여기서 비운다 */
+body.stage-shell :is(#sg-head,#sg-step,#sg-scope,#sg-sum),body.stage-shell>:is(nav,a.secbtn,.appname){transition:transform var(--t-med) var(--ease-in),visibility 0s}
+body.stage-shell.sg-focus :is(#sg-head,#sg-step,#sg-scope,#sg-sum),body.stage-shell.sg-focus>:is(nav.sg-faces,.appname){transform:translateY(-140px);visibility:hidden;
+  transition:transform var(--t-med) var(--ease-std),visibility 0s var(--t-med)}
+body.stage-shell.sg-focus>nav:not(.sg-faces),body.stage-shell.sg-focus>a.secbtn{transform:translateY(calc(64px + var(--sab)));visibility:hidden;
+  transition:transform var(--t-med) var(--ease-std),visibility 0s var(--t-med)}
+body.stage-shell.sg-focus #sg-slots{top:var(--sat);bottom:calc(var(--sab) + var(--wd-hold,0px))}
+body.stage-shell.sg-focus #sg-note{bottom:calc(56px + var(--sab) + var(--wd-hold,0px))}
+@media (prefers-reduced-motion:reduce){body.stage-shell :is(#sg-head,#sg-step,#sg-scope,#sg-sum),body.stage-shell>:is(nav,a.secbtn,.appname){transition:none!important}}
 .sg-slot{position:absolute;inset:0;background:var(--bg)}
 .sg-slot.off{visibility:hidden}
 .sg-slot.lift{box-shadow:var(--edge-shadow)}
@@ -156,6 +167,7 @@ body.stage-shell.sg-here #sg-note{bottom:calc(16px + var(--sab) + var(--wd-hold,
 .wd-hold .h-line :is(button,a){flex:none;box-sizing:border-box;min-height:44px;margin:0;padding:0 12px;display:inline-flex;align-items:center;border:0;background:none;
   color:var(--accent);font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 body.stage-shell.sg-kbd .wd-hold,body.stage-shell.sg-here .wd-hold{bottom:0}
+body.stage-shell.sg-focus .wd-hold{bottom:var(--sab)}
 body.stage-shell.sg-kbd.findon .wd-hold{bottom:45px}
 #sg-note{position:fixed;left:16px;right:16px;bottom:calc(56px + 16px + var(--sab) + var(--wd-hold,0px));z-index:45;box-sizing:border-box;
   padding:12px 16px;border-radius:8px;background:var(--text);color:var(--bg);font-size:calc(15px * var(--uz, 1));line-height:1.4;

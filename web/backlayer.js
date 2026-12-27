@@ -24,6 +24,12 @@
   /* 닫힌 것을 뺀다 — 창의 `close` 사건은 한 박자 늦어 사건이 아니라 창에 묻는다 */
   function sweep(){ L=L.filter(function(x){ return x.up()&&x.el.isConnected!==false; }); mark(); }
 
+  /* 돌아올 칸은 굴림을 되살리지 않게 둔다(이슈 #20741) — 폰 껍데기에서 주소에 `#` 자리가 있으면(목록에서 연 대화) 칸을 걷을 때 브라우저가 그 자리로
+     굴러가 읽던 줄을 잃는다. 다 걷고 나면 처음 값으로 돌린다 — 다른 화면에 갔다 오는 되살리기는 그대로다 */
+  var sr=null;
+  function still(k){ var H=W.history; if(!k||sr===null)sr=H.scrollRestoration||'auto'; H.scrollRestoration='manual'; }
+  function ease(){ setTimeout(function(){ if(at()||held())return; try{ W.history.scrollRestoration=sr||'auto'; }catch(e){} sr=null; }, 0); }
+
   /* 칸 하나 — 닫힌 창이 남긴 칸이 있으면 그것을 물려받는다. 사람의 뒤로 뒤에 누름 없이 선 창(cold — 보낸 것의 답이 여는 확인 창)은 다음 누름이
      쌓는다: 누름 없이 쌓으면 안드로이드 Chrome 의 다음 뒤로가 이 문서의 칸을 모두 건너뛰어 관제소를 떠난다 */
   function place(x){
@@ -31,7 +37,7 @@
     if(at()<=k&&cold)return;
     x.on=true;
     if(at()>k)return;
-    try{ W.history.pushState({bk:k+1}, ''); }catch(e){ L.splice(L.indexOf(x), 1); mark(); }
+    try{ still(k);W.history.pushState({bk:k+1}, '');W.history.scrollRestoration=sr||'auto'; }catch(e){ L.splice(L.indexOf(x), 1); mark(); }
   }
   function add(el, shut, open, up){
     if(!el||!phone())return;
@@ -112,6 +118,7 @@
     sweep();
     p=plan(held(), at());
     if(at()&&(ours||p.close||p.rewind))e.stopImmediatePropagation();
+    if(!at()&&(ours||p.close))ease();
     n=p.close||0;
     for(i=L.length-1;i>=0&&n>0;i--)if(L[i].on){ x=L.splice(i, 1)[0];n--;x.shut(x.el); }
     mark();
@@ -134,11 +141,12 @@
       if(!d.__wdBack){ d.__wdBack=1;d.addEventListener('toggle', see); }
       if(d.open)see();
     },
-    /* `up` 은 열렸는지 묻는 함수다(닫는 움직임 동안 `hidden` 이 늦는 판). 없으면 `hidden` 을 본다 */
-    panel:function(el, shut, up){
+    /* `up` 은 열렸는지 묻는 함수다(닫는 움직임 동안 `hidden` 이 늦는 판). 없으면 `hidden` 을 본다. `stay` 면 링크나 폼을 눌러 떠나도 닫지 않는다 —
+       돌아온 문서가 다시 세우고 남은 칸을 물려받는 것(「녹음한 생각」의 고르기, 이슈 #20744)이 준다 */
+    panel:function(el, shut, up, stay){
       if(!el)return;
       up=up||function(){ return !el.hidden; };
-      if(up())add(el, shut, true, up);else closed();
+      if(up())add(el, shut, !stay, up);else closed();
     },
     after:after,
     /* 바깥이 이 문서를 갈기 전에 부른다(web/secwin.js) — 열린 것을 모두 닫고 그 칸을 걷은 뒤 `fn`. 연 채 갈면 칸이 남아 다음 뒤로가 헛돈다 */

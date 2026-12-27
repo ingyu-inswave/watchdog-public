@@ -76,6 +76,12 @@ def test_changed_names_only_the_fragments_that_differ():
     assert _call(f"P.changed({json.dumps(held)},{json.dumps(line)},{json.dumps(keys)})") == [["turn", "acct"]]
 
 
+def test_the_other_pcs_cell_goes_when_the_answer_no_longer_has_it():
+    keys = ["dec", "pcs"]
+    held = {"dec": "<a>1</a>", "pcs": "<span>w1</span>"}
+    assert _call(f"P.changed({json.dumps(held)},{{}},{json.dumps(keys)})", f"P.changed({{}},{{}},{json.dumps(keys)})") == [["pcs"], []]
+
+
 def test_pick_opens_the_last_tab_or_closes():
     assert _call("P.pick('','','')", "P.pick(undefined,'',null)", "P.pick('','','box')", "P.pick('','','gone')", "P.pick('ops','','box')",
                  "P.pick('ops','me','me')", "P.pick('me','me','me')", "P.pick(undefined,'box','box')") == ["me", "me", "box", "me", "ops", "ops", "", ""]

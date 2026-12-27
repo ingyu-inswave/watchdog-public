@@ -22,12 +22,13 @@ import repo_pick
 import repo_state
 import repos
 import repos_page as page
+import repos_pcs
 import tracker
 import ui
 
 WRITES = {"/repos/add": "add", "/repos/bind": "bind", "/repos/enable": "enable"}
 DISABLE_PATH, DEFAULT_PATH = "/repos/disable", "/repos/default"
-PATHS = (page.FIND_PATH, page.PREVIEW_PATH, *WRITES, page.OFF_PATH, DISABLE_PATH, page.PROJECT_PATH, DEFAULT_PATH)
+PATHS = (page.FIND_PATH, page.PREVIEW_PATH, *WRITES, page.OFF_PATH, DISABLE_PATH, page.PROJECT_PATH, DEFAULT_PATH, *repos_pcs.PATHS)
 # 동작마다의 낱말 — (제목 끝, 「…면」, 「…지 않았다」, 「…한 뒤」, 단추, 보낸 동안, 못 할 때)
 _WORDS = {"add": ("더하기", "더하면", "더하지", "더한", "더하기", "더하는 중", "더할 수 없다"),
           "bind": ("폴더 묶기", "묶으면", "묶지", "묶은", "이 폴더로 묶기", "묶는 중", "묶을 수 없다"),
@@ -349,6 +350,8 @@ def handle(path, form, token):
     걸음이면 `step`(그 걸음의 HTML)이 있고 `ok` 는 그것이 사람이 청한 걸음인가(거절해 다시 보이는 것이면 거짓과 `error`)다. 쓰기가 되면
     `row`(그 일이 딸린 행의 `data-key`)·`list`(다시 그린 본문)·`at`·`toast`·`open`(그 행의 판을 연다). 그 밖의 거절은 `error` 뿐이다."""
     try:
+        if path in repos_pcs.PATHS:
+            return repos_pcs.handle(path, form, token)
         if path in (page.OFF_PATH, DISABLE_PATH):
             return _off(path, form, token)
         if path in (page.PROJECT_PATH, DEFAULT_PATH):

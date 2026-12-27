@@ -245,4 +245,4 @@ def test_subnav_frequency_order_with_pairs():
     # AI 세션·메모는 이슈 #354 에서 각각 판정·인박스로 흡수되며 빠졌고,
     # 그 판정마저 접혀 지금 AI 세션 목록은 이슈로 간다.
     m = [p for p, _l, _ic in ui.SUBNAV["/docs"]]
-    assert m == ["/meetings", "/docs"]
+    assert m == ["/meetings", "/thoughts", "/docs"]      # 녹음한 생각은 회의록 바로 뒤다(이슈 #20744)

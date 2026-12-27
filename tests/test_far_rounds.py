@@ -84,7 +84,7 @@ def test_등록에서_지운_PC_의_까닭은_한도_깨우기를_세워_두지_
     run = limitwake.run
     monkeypatch.setattr(limitwake, "run", lambda c, **kw: run(c, **{**kw, "check_wake": lambda *a: GONE}))
     n, logs, cards = tick(conn, limited)
-    assert n == 0 and cards[0]["failed"] == 1 and logs == [f"[한도 깨우기] 실패: {GONE} — 세션 {A[:8]}, 이 머신 로그인 나"]
+    assert n == 0 and cards[0]["failed"] == 1 and logs == [f"[한도 깨우기] 실패: {GONE} — 세션 {A[:8]}, w1 로그인 나"]
 
 
 def test_등록에서_지운_PC_의_조수_교체는_바로_끝난다(conn, road, sec, monkeypatch):  # noqa: F811
@@ -536,7 +536,7 @@ def test_등록에서_지운_PC_면_안_맡기고_까닭이_남는다(conn, road
     live = gone(conn, new(conn, A, "w1"))
     there(far_row(A), age=700)
     st, line = reply(conn, live, decide(conn, live))
-    assert st == "undelivered" and "등록에서 지운 PC" in line and tracker.WAIT_PC_TAG not in tags(conn, live)
+    assert st == "undelivered" and "등록돼 있지 않다" in line and tracker.WAIT_PC_TAG not in tags(conn, live)
 
 
 def test_맡긴_동안_PC_를_지우면_까닭과_함께_사람에게_넘긴다(conn, road, ended, told):  # noqa: F811
@@ -744,3 +744,136 @@ def test_기다리는_말은_한_가지다(conn, road, ended):  # noqa: F811
     assert tag in next_view.RESUME_WAITS and tag in issues.WAIT_TAGS and tag in tracker.WAIT_TAGS_DROPPED_ON_DONE
     k = chain_state.kind_of(conn, dict(tracker.get(conn, ended)), live=set())
     assert k["kind"] == "wait" and k["word"] == "다른 PC 대기"
+
+
+# ── 빼 둔 PC 의 산 세션(이슈 #20676) ──────────────────────────────────────────
+
+def aside(conn):  # noqa: F811
+    """w1 을 다시 켤 때까지 빼 둔다. 빼 두기는 저장소를 고르는 이슈에만 듣는다."""
+    conn.execute("UPDATE issue SET tags=CASE WHEN tags='' THEN 'repo:aa' ELSE tags || ',repo:aa' END")
+    conn.commit()
+    pcs.set_off(conn, "w1", pcs.OFF_UNTIL_ON, "나", 1_800_000_000.0)
+
+
+@pytest.mark.parametrize("round_", [False, True])
+def test_맡긴_답은_빼_둔_PC_의_산_세션에도_넣고_회차는_기다린다(conn, road, talking, round_):  # noqa: F811
+    did = decide(conn, talking)
+    shut(road)
+    assert reply(conn, talking, did)[0] == "parked"
+    if round_:
+        farwait.put(conn, talking, pc="w1", why=WAIT, at=tracker._now(), round={"why": "이어발사", "by": "event"})
+    aside(conn)
+    opened(road, far_row(A))
+    turn()
+    assert len(texts(road)) == 1 and "launch" not in road.names()
+    held = farwait.read(conn, talking)
+    if round_:
+        assert held.round and not held.dids and tracker.WAIT_PC_TAG in tags(conn, talking)
+    else:
+        assert held is None and tracker.WAIT_PC_TAG not in tags(conn, talking)
+    turn()
+    assert len(texts(road)) == 1 and "launch" not in road.names()
+
+
+def test_빼_둔_PC_의_끝난_대화에_온_맡긴_답은_풀_때까지_기다린다(conn, road, ended):  # noqa: F811
+    parked(conn, road, ended)
+    aside(conn)
+    opened(road)
+    turn()
+    assert road.names() == [] and farwait.read(conn, ended).dids
+    pcs.set_off(conn, "w1", 0, "나", 1_800_000_000.0)
+    turn()
+    assert road.names() == ["launch"] and farwait.read(conn, ended) is None
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_빼_둔_PC_로_미룬_제_착지_깨우기는_산_세션이_있으면_넣는다(conn, road, talking, alive):  # noqa: F811
+    doing(conn, talking)
+    tracker.add_issue_tag(conn, talking, "wait:merge")
+    tracker.add_event(conn, issues.SELF_WAIT_EV, issue_id=talking, detail="")
+    shut(road)
+    batch._resume_self(conn, talking, "a" * 40, "b", 0, "")
+    aside(conn)
+    opened(road, *([far_row(A)] if alive else []))
+    got = batch.retry_missed_wakes(conn)
+    if alive:
+        assert got["delivered"] == 1 and len(texts(road)) == 1
+    else:
+        assert got["waiting"] == 1 and road.names() == []
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_빼_둔_PC_의_세션을_일부러_안_깨운다고_안_적는다(conn, road, talking, held):  # noqa: F811
+    aside(conn)
+    if held:
+        conn.execute("UPDATE issue SET state='hold' WHERE id=?", (talking,))
+        conn.commit()
+    assert limitcase.marked_of(conn, bg=A[:8], iid=talking) is held
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_빼_둔_PC_여도_기계를_기다리는_표시는_남는다(conn, road, talking, held):  # noqa: F811
+    doing(conn, talking)
+    tracker.add_issue_tag(conn, talking, "wait:push")
+    aside(conn)
+    if held:
+        conn.execute("UPDATE issue SET state='hold' WHERE id=?", (talking,))
+        conn.commit()
+    assert machinewait.of(conn, tracker.get(conn, talking)) == (None if held else machinewait.Wait("push", ()))
+
+
+import limitcase  # noqa: E402
+import machinewait  # noqa: E402
+
+
+@pytest.fixture
+def waiting(conn, road):  # noqa: F811
+    """w1 에서 도는 세션이 결정을 기다리고, 끝났으면 다음 회차가 뜰 이슈."""
+    signed(conn, "w1")
+    iid = new(conn, A, "w1", model="opus", effort="high")
+    there(far_row(A))
+    tracker.add_issue_tag(conn, iid, tracker.WAIT_DECISION_TAG)
+    return iid
+
+
+def balks(road):
+    """w1 은 닿는데 그 세션이 글을 안 받는다."""
+    good = road.say
+    road.say = lambda name, args: ("refused", {"code": "busy", "reason": "받지 않는다"}) if name == "chat" else good(name, args)
+    return good
+
+
+def test_빼_둔_PC_의_산_세션이_거절한_답은_차례마다_다시_안_보낸다(conn, road, waiting):  # noqa: F811
+    did = decide(conn, waiting)
+    shut(road)
+    assert reply(conn, waiting, did)[0] == "parked"
+    aside(conn)
+    opened(road, far_row(A))
+    good = balks(road)
+    turn()
+    seen = logs(conn, waiting)
+    assert len(texts(road)) == 1 and farwait.read(conn, waiting).dids and tracker.WAIT_DECISION_TAG in tags(conn, waiting)
+    turn()
+    turn()
+    assert len(texts(road)) == 1 and logs(conn, waiting) == seen and "launch" not in road.names()
+    more = decide(conn, waiting, "또 무엇")             # 새로 온 답은 한 번 보낸다
+    assert reply(conn, waiting, more)[0] == "parked" and len(texts(road)) == 2
+    turn()
+    assert len(texts(road)) == 2 and set(farwait.read(conn, waiting).dids) == {str(did), str(more)}
+    road.say = good
+    pcs.set_off(conn, "w1", 0, "나", 1_800_000_000.0)      # 다시 쓰면 간다
+    turn()
+    assert len(texts(road)) == 3 and f"{waiting}.1 " in texts(road)[2] and farwait.read(conn, waiting) is None
+
+
+def test_거절_뒤에_PC_가_끊겼다_돌아와도_한_번만_보냈다(conn, road, waiting):  # noqa: F811
+    """끊겨서 못 보낸 것은 거절이 아니다 — 돌아오면 보낸다."""
+    did = decide(conn, waiting)
+    shut(road)
+    assert reply(conn, waiting, did)[0] == "parked"
+    aside(conn)
+    turn()
+    assert texts(road) == []
+    opened(road, far_row(A))
+    turn()
+    assert len(texts(road)) == 1 and farwait.read(conn, waiting) is None

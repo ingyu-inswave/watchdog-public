@@ -1178,7 +1178,20 @@ if [ "${lib_residue:-0}" -eq 1 ]; then
         || echo "주의: 잔재를 못 지웠다 — $DST/lib 는 손으로 지워라" >&2
 fi
 # <<< residue-rm
-rm -rf "$DST/__pycache__" "$DST/diff-report/__pycache__" "$DST/secret-scrub/__pycache__"
+# 옛 바이트코드 치우기 — 새 *.py 를 놓은 뒤라 여기서 비키면 옛 `.pyc` 가 새 코드로 읽히지 않는다. 제자리에서 지우지 않고 이름을
+# 바꿔 비킨 뒤 지운다(이슈 #20751). 배포 사본은 감시 점검·머지 워커가 늘 싣고 있어, 제자리에서 비우는 사이에 `.pyc` 가 새로
+# 생기면 `rm` 이 「Directory not empty」로 지고 배포가 멈춘다. 비키고 나면 새로 싣는 쪽은 새 폴더를 만들어 쓴다. 비켜 둔 것을
+# 못 지워도 아무도 읽지 않으니 경고만 하고, 다음 배포가 다시 지운다(앞줄의 `*` — 강제 종료로 남은 것도 여기서 걷는다).
+# >>> pycache-rm — bin/install 도 이 울타리를 싣는다. tests/test_deploy_pycache.py 가 떼어 임시 DST 에서 돌린다
+for d in "$DST" "$DST/diff-report" "$DST/secret-scrub"; do
+    rm -rf -- "$d"/__pycache__.old.* || true
+    [ -d "$d/__pycache__" ] || continue
+    mv -T -- "$d/__pycache__" "$d/__pycache__.old.$$" \
+        || { echo "실패: 옛 $d/__pycache__ 를 못 비켰다 — 옛 바이트코드가 새 코드로 읽힐 수 있다" >&2; exit 1; }
+    rm -rf -- "$d/__pycache__.old.$$" \
+        || echo "주의: 비켜 둔 $d/__pycache__.old.$$ 를 다 못 지웠다 — 다음 배포가 다시 지운다" >&2
+done
+# <<< pycache-rm
 write_published_sha
 rb_stage="서비스 재시작"
 # 표식 줄(이슈 #20311) — 「지금 업데이트」 실행기(bin/update-run)가 이 줄을 읽고 「설치」에서 「다시 켜기」로 단계를 넘긴다.

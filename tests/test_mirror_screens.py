@@ -461,8 +461,8 @@ def test_코드_화면은_다른_PC_에서_끝난_세션을_이어_띄울_후보
 # ── SQL ────────────────────────────────────────────────────────────────────
 
 def test_세션이_다른_PC_에_있어도_화면이_묻는_SQL_수가_같다(scene, monkeypatch):
-    """세 이슈의 세션이 모두 이 PC 에 있을 때와 견준다 — PC 를 말하느라 더 묻는 SQL 이 없다. 이슈 목록만 어느 PC 에 뜰지를 묻는 여섯
-    (`sessguard.launch_spots` — 세션·인계 잠금과 떴는지 모르는 띄우기 셋씩)이 더 있고, 행이 늘어도 그대로다."""
+    """세 이슈의 세션이 모두 이 PC 에 있을 때와 견준다 — PC 를 말하느라 더 묻는 SQL 이 없다. 이슈 목록만 어느 PC 에 뜰지를 묻는 여덟
+    (`sessguard.launch_spots` — 세션·인계 잠금, 떴는지 모르는 띄우기 셋, 관제소 PC 의 띄우는 중, 앞 회차 없는 이슈가 갈 PC 의 등록 표)이 더 있고, 행이 늘어도 그대로다."""
     scene.issue("near", NEAR, "다른 PC 의 일")
     scene.issue("lost", LOST, "모르는 PC 의 일")
     scene.here(NEAR, 12)
@@ -485,7 +485,7 @@ def test_세션이_다른_PC_에_있어도_화면이_묻는_SQL_수가_같다(sc
     link = Link("w1")
     try:
         far = counts()
-        assert far["이슈 목록"] <= local["이슈 목록"] + 6
+        assert far["이슈 목록"] <= local["이슈 목록"] + 8
         assert dict(far, **{"이슈 목록": local["이슈 목록"]}) == local
     finally:
         os.close(link.lock)

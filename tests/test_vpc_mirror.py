@@ -130,7 +130,7 @@ class Stage(Office):
     """장면들이 함께 쓰는 한 벌."""
 
     def __init__(self, lab):
-        self.lab, self.told, self.watch, self.fake = lab, {}, {}, {}
+        self.lab, self.told, self.watch, self.listing, self.fake = lab, {}, {}, None, {}
         self.tower = lab.pc("tower")
         self.w = {n: lab.pc(n) for n in WORKERS}
         self.issue, self.free = self.seed()
@@ -577,6 +577,13 @@ class Stage(Office):
         self.told["wip"] = told
         assert told["kept"] == 1 and told["failed"] == 0, told
 
+    def shut(self):
+        """브라우저 노릇을 한 스레드를 끝낸다 — 두면 콘솔이 꺼진 뒤에도 이 프로세스의 다음 시험들 사이에서 0.1초마다 다시 잇는다(이슈 #20747)."""
+        eyes = [*self.watch.values(), *([self.listing] if self.listing else [])]
+        for e in eyes:
+            e.over = True
+        return eyes
+
     def ran(self):
         """PC 마다 지금 도는 것의 명령줄."""
         return {pc.name: list(pc.running().values()) for pc in (self.tower, *self.w.values())}
@@ -585,7 +592,7 @@ class Stage(Office):
 def _play():
     if why := vpc.missing():
         return {"skip": why}
-    got, marks, tails = {}, {}, ""
+    got, marks, tails, eyes = {}, {}, "", []
     with vpc.Lab(sweep=True) as lab:
         box, t0 = [], time.monotonic()
 
@@ -601,6 +608,11 @@ def _play():
             box[0].told["load"] = os.getloadavg()[0]
         if any(got.values()):
             tails = lab.tails()
+        eyes = box[0].shut() if box else []
+    for e in eyes:                      # 기다리던 답은 콘솔이 꺼지며 끊긴다
+        e.join(10)
+    if left := [type(e).__name__ for e in eyes if e.is_alive()]:
+        got["setup"] = got.get("setup") or f"끝나지 않은 화면 스레드 {left}"
     told = box[0].told if box else {}
     print("가상 PC:", json.dumps(told, ensure_ascii=False))
     return {"bad": got, "tails": tails, "told": told}

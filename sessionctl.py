@@ -107,6 +107,15 @@ def has_gate(sid, here=False, pc=""):
     return bool(_NUM.fullmatch(v)) and int(v) >= int(GATE_VERSION)
 
 
+PERMIT_VERSION = 2              # 훅이 작업 허가를 보기 시작한 판(`claude-plugin/lib/permit.py`, 이슈 #20676)
+
+
+def heeds_permit(sid, pc):
+    """`pc` 의 세션이 허가가 묵으면 스스로 멈추는 훅으로 떴나. 판 번호를 못 받았으면 None 이다."""
+    v = (_read(sid, "cap", True, pc) or ("",))[0]
+    return int(v) >= PERMIT_VERSION if _NUM.fullmatch(v) else None
+
+
 def stoppable(conn, sid):
     """멈춤 단추가 듣나 — 문이 있는 Claude 세션이거나 다른 구동기의 세션이다. 문이 있으면 구동기에 안 묻는다."""
     return has_gate(sid) or driver.name_of(conn, sid) != driver.CLAUDE

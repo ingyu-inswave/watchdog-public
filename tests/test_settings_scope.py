@@ -36,7 +36,7 @@ SCOPES = {
     "launch.spawn_model": "team", "launch.spawn_effort": "team", "launch.spawn_ctx_max": "team",
     "launch.spawn_cap": "team", "launch.queue_cap": "team",
     "launch.pace": "person", "launch.pace_room": "person",            # 처리량 단계·자동 높임 문턱(이슈 #20511 판 2)
-    "launch.queue_low": "team", "launch.queue_high": "team", "launch.spawn_low": "team", "launch.spawn_high": "team", "launch.high_open": "team",   # 단계마다의 수(이슈 #20610)
+    "launch.queue_low": "team", "launch.queue_high": "team", "launch.spawn_low": "team", "launch.spawn_high": "team", "launch.high_open": "team", "launch.pc_order": "team", "link.alert_min": "team", "link.move": "team",   # 단계마다의 수(이슈 #20610)
     "launch.acct_floor": "team", "launch.team_auto": "team", "launch.limit_wake": "team", "launch.limit_wake_batch": "team",
     "driver.on": "team", "driver.default": "team",                        # 구동기(이슈 #20632)
     "chat.start_dir": "team", "chat.model": "team", "chat.effort": "team",   # 대화(이슈 #20544)
@@ -70,7 +70,7 @@ SCOPES = {
     "issues.open_in": "person",
     "issues.layout": "person",
     "talk.hold_s": "person",                                          # 보내기 취소 시간(이슈 #20705)
-    "talk.width": "person", "view.talk_gap": "person", "view.talk_font": "person",   # 대화 글 줄 길이·줄 간격·글꼴(이슈 #20662)
+    "talk.width": "person", "talk.focus_line": "person", "view.talk_gap": "person", "view.talk_font": "person",   # 대화 글 줄 길이·줄 간격·글꼴(이슈 #20662)
     "issues.next_at": "person",
     "issues.pulse_quiet_min": "person",                         # 진행 중 줄의 「출력 없음」 기준(이슈 #20699)
     "newissue.primary": "person", "newissue.after_launch": "person", "newissue.where": "person",   # 새 이슈 창(#20485 판 2)

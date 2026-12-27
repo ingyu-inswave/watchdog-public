@@ -666,7 +666,8 @@ def _first(tests):
 
 
 def _elsewhere(repo):
-    """저장소의 집이 다른 PC 라 여기서 못 재는 까닭, 재도 되면 빈 글(이슈 #20676). 여기의 기준 브랜치는 받아 둔 사본이고 발행도 집의 몫이다."""
+    """저장소의 집이 다른 PC 라 여기서 못 재는 까닭, 재도 되면 빈 글(이슈 #20676). 관제소 PC 는 제 기준 브랜치가 집에서 받은 끝과 같으면 잰다 — 재는 것은 커밋 하나의
+    임시 워크트리라 어디서 재도 같다. 기록과 발행 사본이 여기 있어 발행도 여기서 이어진다. 집이 끊겼으면 마지막으로 받은 끝을 잰다."""
     import config
     import farside
     import mergehome
@@ -677,9 +678,29 @@ def _elsewhere(repo):
                 pc = mergehome.where(key)
             except farside.Trouble as e:
                 return f"재지 않았다 — {e.why}"
-            if pc is not None:
-                return f"재지 않았다 — {key} 의 집이 {pc or mergehome.HUB_WORD} 다. 거기서 재는 길은 아직 없다"
+            if pc is None:
+                return ""
+            if why := _behind(key, pc) if pc else "관제소 PC 가 잰다":
+                return f"재지 않았다 — {key} 의 집이 {pc or mergehome.HUB_WORD} 다. {why}"
     return ""
+
+
+HOME_SEC = 60                   # 집의 끝을 받는 시한
+
+
+def _behind(key, pc):
+    """이 관제소 PC 의 기준 브랜치가 집 `pc` 에서 받은 끝과 다른 까닭, 같으면 빈 글. 안 닿는 집은 새로 못 받을 뿐이다."""
+    import farside
+    import gather
+    try:
+        repo = gather._repo(key)
+        with contextlib.suppress(farside.Trouble):
+            gather.pull(key, pc, repo.base, sec=HOME_SEC)
+        with gather._lock(key, HOME_SEC):
+            why, _later = gather._home_base(repo, pc)
+    except farside.Trouble as e:
+        why = e.why
+    return why and f"여기 {key} 가 집의 끝을 못 따라갔다({why})"
 
 
 def run(repo, state_path, *, publish=True, fix=True):

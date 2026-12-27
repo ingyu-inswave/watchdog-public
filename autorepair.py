@@ -10,6 +10,7 @@
 import datetime as _dt
 
 import config
+import movedrow
 import repos
 import scope
 import sessguard
@@ -215,7 +216,7 @@ def lines(conn, *, live, now):
         return []
     iids = [r["id"] for r in issues]
     origins = sessguard.BOUND_ORIGINS
-    bound = _by_issue(conn, "SELECT issue_id, bg_id, claude_sid, created FROM issue_session WHERE issue_id IN ({ids}) AND bg_id<>''"
+    bound = _by_issue(conn, "SELECT issue_id, bg_id, claude_sid, created, origin, moved_at FROM issue_session WHERE issue_id IN ({ids}) AND bg_id<>''"
                       f" AND origin IN ({','.join('?' * len(origins))}) ORDER BY created DESC, id DESC", iids, *origins)
     reqs = _by_issue(conn, "SELECT issue_id, id, state, updated FROM merge_request WHERE issue_id IN ({ids}) ORDER BY id", iids)
     asks = tracker.open_decision_counts(conn)
@@ -244,6 +245,7 @@ def lines(conn, *, live, now):
             if job["id"] not in launches:
                 launches[job["id"]] = _launches(conn, job["id"])
             launched = launched or any(at >= since for at in launches[job["id"]])
+        waits = movedrow.waits(mine)         # 다른 PC 로 옮겼고(이슈 #20676) 새 수리 세션을 관제소가 띄운다
         sess = min((s for s in cands if s), key=lambda s: _RANK[s["state"]], default=None)
         if sess is None and job:
             sess = _lead_sess(live, of_job.get(job["follows"]), _at(max(born, last)))
@@ -251,8 +253,8 @@ def lines(conn, *, live, now):
         fixes = [(q["id"], q["state"]) for q in reqs.get(iid, ()) if not (last and q["state"] == "merged" and str(q["updated"])[:19] <= last)]
         state, word, why = judge(
             issue_state=r["state"], age=_since(_at(since), now), sess=sess, known=live is not None,
-            asked=bool(asks.get(iid)), reqs=fixes, launched=launched,
-            auto=bool(job and job["on"]))
+            asked=bool(asks.get(iid)), reqs=fixes, launched=launched and not waits,
+            auto=waits or bool(job and job["on"]))
         out.append({"iid": iid, "title": r["title"], "job": job["key"] if job else "", "repo": repo, "state": state, "word": word,
                     "stuck": bool(why), "why": why, "sess": sess, "place": job["place"] if job else ""})
     return out

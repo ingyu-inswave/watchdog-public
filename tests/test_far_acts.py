@@ -143,8 +143,10 @@ FOUR = [("stop", dispatch._h_stop, {"bg_id": A[:8]}, {"bg_id": A[:8]}),
 # ── 처리기 ─────────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def row():
+def row(conn):
     """일의 행이 있다 — 처리기는 물을 행이 없으면 부탁을 안 보낸다."""
+    conn.execute("INSERT INTO work(id, executor_id, kind, payload, state, created, updated) VALUES (1, 'local', 'resume', '{}', 'started', '', '')")
+    conn.commit()
     token = work._CURRENT_ID.set(1)
     yield
     work._CURRENT_ID.reset(token)

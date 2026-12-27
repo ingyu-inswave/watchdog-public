@@ -1,7 +1,7 @@
 """가상 PC — 한 PC 안에 홈과 프로세스 목록과 호스트 이름이 갈린 PC 여럿을 세워 관제소를 진짜 명령으로 돌린다
 (이슈 #20676 판 2, 설계서 11.1절). 쓰는 시험은 `tests/test_vpc_door.py`(문과 다리), `tests/test_vpc_mirror.py`(거울과 콘솔), `tests/test_vpc_code.py`(코드 놓기),
 `tests/test_vpc_launch.py`(띄우기와 말 걸기), `tests/test_vpc_repos.py`(작업자의 저장소와 관제소에서 도는 머지), `tests/test_vpc_home.py`(작업자에서
-도는 머지)다. 안에서 도는 것 가운데 시험의 것은 넷이다: `writer.py`(DB 쓰기), `fakeclaude.py`(가짜 Claude 세션의
+도는 머지), `tests/test_vpc_links.py`(막힌 길을 돌아가기와 작업자를 거두기)다. 안에서 도는 것 가운데 시험의 것은 넷이다: `writer.py`(DB 쓰기), `fakeclaude.py`(가짜 Claude 세션의
 기록), `fakecli.py`(명령줄로 뜨고 훅을 부르는 가짜 `claude`), `look.py`(판정이 바뀐 때와 타이머가 밀린 때). 콘솔을 모는 몸통은 `stage.py` 다.
 
     with vpc.Lab() as lab:
@@ -63,7 +63,7 @@ _SWEEP = ("import os,shutil,sys,time\nwhile os.read(0,1): pass\nfor _ in range(1
 _INIT = "import os,signal\nsignal.signal(signal.SIGCHLD,signal.SIG_IGN)\nos.write(1,b'up')\nwhile os.read(0,1): pass"
 
 
-BUSY_SEC, AGAIN_SEC = 1200, 60          # 앞의 것을 기다리는 초: 한 실행의 여섯 파일이 모두 한꺼번에 줄을 서는 몫까지(한가할 때 합이 약 800), 진 것만 다시 돌 때(시한 300)
+BUSY_SEC, AGAIN_SEC = 1500, 60          # 앞의 것을 기다리는 초: 한 실행의 여덟 파일이 모두 한꺼번에 줄을 서는 몫까지(한가할 때 합이 약 1,060), 진 것만 다시 돌 때(시한 300)
 NOT_RUN = "시한 안에 차례가 안 와 못 쟀다"      # 건너뛴 까닭의 머리. `bin/claude-test --rerun` 이 이 글을 보고 「통과」로 안 센다
 
 

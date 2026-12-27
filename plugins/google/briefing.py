@@ -6,8 +6,10 @@
 (2단은 세션이 직접 쓰는 `note.json` — 이 파일 밖).
 
     1. `briefing.py collect --slot <close|open>` → 사실을 잰다      (Task 1)
-    2. 세션이 사실을 읽고 `note.json` 에 문장·제안을 쓴다      (세션 — 이 파일 밖)
+    2. 세션이 사실을 읽고 판단을 `briefing.py note --slot <...>` 의 표준 입력으로 보낸다
     3. `briefing.py publish --slot <...>` → HTML 리포트 + 폰 알림    (Task 2)
+
+배치 세션은 셋을 `bin/briefing` 으로 콘솔에 시킨다(이슈 #20676) — DB 와 산출물은 콘솔이 도는 PC 의 것이다.
 
 콘솔 라우트(`/briefing/<날짜>/<슬롯>` — `gscreens.py`)·비서 「브리핑」 줄
 (`assist.py`)·배치 등록(`gjobs.py`)은 이 파일의 몫이 아니다. `collect` 가 쓰는
@@ -1276,11 +1278,7 @@ def collect(slot, day, force=False, at=None):
 
 
 def _write_facts(day, slot, facts):
-    d = briefing_paths.slot_dir(day, slot)
-    os.makedirs(d, exist_ok=True)
-    with open(facts_path(day, slot), "w", encoding="utf-8") as f:
-        json.dump(facts, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+    _atomic_write(facts_path(day, slot), (json.dumps(facts, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 # ── 사람이 읽는 요약(--json 아닐 때) ─────────────────────────────────────
@@ -1461,15 +1459,16 @@ def _clip_threads(raw):
     return out
 
 
-def load_note(day, slot, facts=None):
+def load_note(day, slot, facts=None, path=None):
     """(note 또는 None, 판단없음 사유) — 사유가 빈 문자열이면 note 가 유효하다.
 
     `verdict` 가 게이트다(schema 무관). 그 밖의 알려진 키는 틀리면 그 키만
     기본값으로 떨어지고 모르는 키는 무시한다. `schema` 가 2 가 아니면 1차
     계약으로 읽는다. schema 2 «개시» 제안의 근거는 `facts`(같은 슬롯의
-    facts.json 내용)와 대조한다 — `facts` 가 없으면 모든 근거가 확인 안 됨이다."""
+    facts.json 내용)와 대조한다 — `facts` 가 없으면 모든 근거가 확인 안 됨이다.
+    `path` 는 아직 제자리에 놓지 않은 글을 잴 때 준다."""
     try:
-        with open(note_path(day, slot), encoding="utf-8") as f:
+        with open(path or note_path(day, slot), encoding="utf-8") as f:
             raw = json.load(f)
     except FileNotFoundError:
         return None, "note.json 이 없다"
@@ -1511,7 +1510,7 @@ def load_note(day, slot, facts=None):
 # ── 세션이 따를 note 작성 지침(spec §2.6) ────────────────────────────────
 #
 # 검증기(`load_note`)와 한 파일에 둔다 — 스키마를 바꿀 때 지시문이 다른 파일
-# (batch.py payload)에서 낡지 않게. `@NOTE_PATH@` 는 `guide_text` 가 채운다.
+# (batch.py payload)에서 낡지 않게. `@NOTE_CMD@` 는 `guide_text` 가 채운다.
 
 GUIDE_OPEN = """\
 «개시» note.json 작성 지침 (schema 2)
@@ -1519,8 +1518,9 @@ GUIDE_OPEN = """\
 이 지침은 `briefing.py` 의 검증기(`load_note`)와 한 파일에 산다. 적힌 키 밖은
 무시되고, 상한을 넘긴 값은 잘리거나 버려진다.
 
-## 쓸 자리
-@NOTE_PATH@  (facts.json 과 같은 디렉터리)
+## 보내는 법
+파일을 직접 쓰지 않는다. JSON 을 아래 명령의 표준 입력으로 보낸다. 다시 보내면 덮어쓴다.
+`@NOTE_CMD@`
 
 ## 필드
 - `schema`: 2
@@ -1580,8 +1580,9 @@ GUIDE_CLOSE = """\
 이 지침은 `briefing.py` 의 검증기(`load_note`)와 한 파일에 산다. 적힌 키 밖은
 무시되고, 상한을 넘긴 값은 잘리거나 버려진다.
 
-## 쓸 자리
-@NOTE_PATH@  (facts.json 과 같은 디렉터리)
+## 보내는 법
+파일을 직접 쓰지 않는다. JSON 을 아래 명령의 표준 입력으로 보낸다. 다시 보내면 덮어쓴다.
+`@NOTE_CMD@`
 
 ## 필드
 - `schema`: 2
@@ -1620,10 +1621,11 @@ GUIDE_CLOSE = """\
 
 
 def guide_text(slot, day):
-    """배치 세션이 따를 지침. 쓸 자리는 `briefing_paths` 의 현재 값으로 채운다
-    (시안의 `WATCHDOG_BRIEFING_DIR` 도 따라간다)."""
+    """배치 세션이 따를 지침. note 는 콘솔에 보낸다(`bin/briefing`). 지난 날짜를 다시 만들 때만 그 날짜를 받는 `briefing.py` 를 적는다."""
     template = GUIDE_OPEN if slot == "open" else GUIDE_CLOSE
-    return template.replace("@NOTE_PATH@", note_path(day, slot))
+    cmd = ("%s/briefing note %s" % (config.CLI_BIN, briefing_paths.SLOT_LABEL[slot]) if day == today()
+           else "python3 %s note --slot %s --day %s" % (os.path.abspath(__file__), slot, day))
+    return template.replace("@NOTE_CMD@", cmd)
 
 
 # ── report.html 렌더 — task-2-brief.md §5 ───────────────────────────────
@@ -2454,6 +2456,10 @@ def _build_parser():
                     help="브리핑이 도는 날(YYYY-MM-DD, 기본 오늘)")
     pb.add_argument("--no-notify", action="store_true",
                     help="알림을 보내지 않는다(테스트·재실행 점검용)")
+    n = sub.add_parser("note", help="표준 입력의 note JSON 을 적는다")
+    n.add_argument("--slot", choices=briefing_paths.SLOTS, required=True)
+    n.add_argument("--day", default=None,
+                   help="브리핑이 도는 날(YYYY-MM-DD, 기본 오늘)")
     g = sub.add_parser("guide", help="note.json 작성 지침을 출력한다")
     g.add_argument("--slot", choices=briefing_paths.SLOTS, required=True)
     g.add_argument("--day", default=None,
@@ -2479,6 +2485,33 @@ def _cmd_collect(args):
         print(json.dumps(facts, ensure_ascii=False, indent=2))
     else:
         print(_human_summary(facts))
+    return 0
+
+
+def _cmd_note(args):
+    day = args.day or today()
+    if not briefing_paths.valid_day(day):
+        print(f"오류: 날짜 형식 아님: {day}", file=sys.stderr)
+        return 1
+    text = sys.stdin.read()
+    if not text.strip():
+        print("오류: 표준 입력이 비었다 — note JSON 을 보내라", file=sys.stderr)
+        return 1
+    try:
+        with open(facts_path(day, args.slot), encoding="utf-8") as f:
+            facts = json.load(f)
+    except (OSError, ValueError):
+        facts = None
+    dest = note_path(day, args.slot)
+    new = f"{dest}.{os.getpid()}.new"                    # 잰 뒤에야 앞의 note 를 바꾼다
+    _atomic_write(new, text.encode("utf-8"))
+    note, reason = load_note(day, args.slot, facts=facts, path=new)
+    if note is None:
+        os.unlink(new)
+        print(f"오류: 발행 때 버려질 글이라 안 적었다 — {reason}. 고쳐서 다시 보내라", file=sys.stderr)
+        return 1
+    os.replace(new, dest)
+    print("note 를 적었다")
     return 0
 
 
@@ -2543,6 +2576,8 @@ def main(argv=None):
     args = _build_parser().parse_args(argv)
     if args.cmd == "collect":
         return _cmd_collect(args)
+    if args.cmd == "note":
+        return _cmd_note(args)
     if args.cmd == "publish":
         return _cmd_publish(args)
     if args.cmd == "guide":

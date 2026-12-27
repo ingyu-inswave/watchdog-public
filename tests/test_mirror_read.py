@@ -559,7 +559,7 @@ def test_들고_있는_글은_다른_PC_의_세션을_꺼졌다고_안_한다(wd
     iid = issue(conn, A, pc="w1")
     cid = tracker.add_session_chat(conn, iid, A, "m1", "send", "글", [], state="after")
     Pc("w1").live(*([far_row(A)] if live else []), age=0 if live else 60)
-    got, row = sessionchat._after_claim(conn, None, A, cid, False, sessguard.registry_rows, time.time)
+    got, row = sessionchat._after_claim(conn, {"iid": iid}, A, cid, False, sessguard.registry_rows, time.time)
     assert row is None and "w1" in str(got)
     assert conn.execute("SELECT state FROM issue_session_chat WHERE id=?", (cid,)).fetchone()["state"] == "after"
 

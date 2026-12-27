@@ -196,7 +196,8 @@
   if(window._srch){
     var dbl=window._srch.shiftShift(350);
     var owned=function(){var n=window.wdScreenSend;return !!(n&&n.isOpen&&n.isOpen());};
-    window.addEventListener('keydown',function(e){if(!owned())dbl.down(e);},true);
+    /* 누른 채 마우스를 누르는 것(사이까지 고르기, 새 창으로 열기)도 수정키로 쓴 것이다 — 안 보면 잇단 Shift+클릭 둘이 「Shift 두 번」이 된다 */
+    ['keydown','pointerdown'].forEach(function(t){window.addEventListener(t,function(e){if(!owned())dbl.down(e);},true);});
     window.addEventListener('keyup',function(e){
       if(owned()||!dbl.up(e,Date.now())||!window._sw)return;
       if(window._sw.isOpen())window._sw.toggleInc();else window._sw.open();

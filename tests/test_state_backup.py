@@ -158,7 +158,7 @@ def test_backup_db_copy_is_a_single_self_contained_file():
 # 핵심 트리 셋 뒤에 켠 플러그인의 트리가 등록 순으로 선다(판 E, `reg.backup`). 스위트는 meetings
 # 플러그인이 켜진 상태를 전제한다 — 그 트리의 경로 소유는 그 플러그인의 `test_core_slots.py` 가 잰다.
 CORE_TREES = ("files", "reports", "project-files", "nightly", "docs-stale")
-EXPECTED_TREES = CORE_TREES + ("meetings", "memos")
+EXPECTED_TREES = CORE_TREES + ("meetings", "memos", "quick")
 
 
 def test_sources_covers_every_body_tree_the_db_points_at():

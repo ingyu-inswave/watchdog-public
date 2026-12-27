@@ -106,12 +106,23 @@ def _set_link():
             f'설정에서 바꾸기{ui.icon("open_in_new")}<span class="sr">(새 탭)</span></a>')
 
 
+def _room_state(conn, iid):
+    """창이 그릴 계정 여유. 그 PC 의 계정이 관제소가 쓴 양을 모르는 것이면(`acctroom.strange`, 이슈 #20676) `unknown` 이 아니라 `strange` 다 — 읽힐
+    날이 없어 서버가 예약을 받고 배치가 안 기다리고 띄운다(`resvact._write_room`)."""
+    pc = launchgate.acct_pc(conn, iid)
+    st = launchgate.room_state(conn, pc=pc)
+    return st._replace(state="strange") if st.state == "unknown" and launchgate.acctroom.strange(pc) else st
+
+
 def _status(st):
     """창 맨 위 계정 여유 상태 줄(판단 34) — 수는 늘 쓴 양이다(판단 12). 둘째 줄 끝에 늘 「설정에서 바꾸기」(새 탭)."""
     rule = f"어느 때를 골라도 그때 {st.floor}% 이상 썼으면 미뤘다가 돌아오면 띄운다(모든 자동 띄우기의 기준)."
     if st.state == "unknown":
         cls, ic, head = "warn", "data_usage", "<b>계정 사용량을 못 읽는다</b>"
         rule = f"정한 때에 그래도 못 읽으면 여유를 보지 않고 띄운다. 「{ROOM_ROW}」은 읽힐 때까지 기다린다."
+    elif st.state == "strange":
+        cls, ic, head = "warn", "data_usage", "<b>이 PC 의 계정은 쓴 양을 알 수 없다</b>"
+        rule = "어느 때를 골라도 여유를 보지 않고 띄운다."
     elif st.state == "off":
         cls, ic, head = "warn", "token", "<b>계정 여유 기준이 꺼져 있다</b>"
         rule = "정한 때에 여유를 보지 않고 띄운다."
@@ -129,6 +140,8 @@ def _room_desc(st, cur, now):
     nxt, tick = resvtime.next_tick(now), resvtime.TICK_MIN
     if st.state == "unknown":
         return f"사용량이 읽히고 {st.floor}% 밑이면 {tick}분 안에 뜬다" if cur else "사용량을 못 읽어 고를 수 없다"
+    if st.state == "strange":
+        return f"쓴 양을 알 수 없는 계정이라 기다리지 않고 다음 차례 {nxt} 에 뜬다"
     if st.state == "off":
         return f"다음 차례 {nxt} 에 뜬다" if cur else "계정 여유 기준이 꺼져 있어 고를 수 없다"
     if st.state == "full":
@@ -143,6 +156,8 @@ def _say(st, room, day, hm, targets, early_off, now):
     if room:
         if st.state == "unknown":
             return f"사용량이 읽히고 {st.floor}% 밑이면 {tick}분 안에 뜬다."
+        if st.state == "strange":
+            return f"쓴 양을 알 수 없는 계정이라 기다리지 않고 다음 차례 {nxt} 에 뜬다."
         if st.state == "off":
             return f"계정 여유 기준이 꺼져 있어 다음 차례 {nxt} 에 뜬다."
         if st.state == "full":
@@ -156,7 +171,7 @@ def _say(st, room, day, hm, targets, early_off, now):
                 f" 그 전이라도 다음이 모두 끝나면 {resvtime.EARLY_TICK_MIN}분 안에 뜬다: {says}.")
     if st.state == "unknown":
         out += " 그때도 사용량을 못 읽으면 여유를 보지 않고 띄운다."
-    elif st.state != "off":
+    elif st.state not in ("off", "strange"):
         out += f" 그때 {st.floor}% 이상 썼으면 여유가 돌아올 때까지 미룬다."
     return out
 
@@ -239,7 +254,7 @@ def _early(targets, raw, hidden, early_off):
 
 def _book(conn, ctx, p, token, back):
     c, iid, edit = p.c, p.c.row["id"], p.fix.kind == "edit"
-    now, st = _now_s(p), launchgate.room_state(conn)
+    now, st = _now_s(p), _room_state(conn, iid)
     warns, early_off = _engine_warns()
     pick = _first_pick(conn, p, st)
     hm = p.old.hm if edit and p.old is not None else defaults.get(conn, "resv.default_time")

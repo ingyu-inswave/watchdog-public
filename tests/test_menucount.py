@@ -1330,7 +1330,7 @@ def test_unreadable_registry_is_not_a_failure(conn, monkeypatch):
     monkeypatch.setattr(sessguard, "registry_rows", broken)
     monkeypatch.setattr(permask, "card_waits", _boom)
     assert mc.issue_mark(conn) == mc.issue_mark(conn)                # 같은 값이라 60초 셈만 남는다
-    assert mc.issue_mark(conn)[1:] == (None, None)
+    assert mc.issue_mark(conn)[1:] == (None, None, ())
 
 
 def test_thread_survives_and_is_a_named_daemon(monkeypatch):

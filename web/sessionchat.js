@@ -369,6 +369,8 @@ function bind(root){
   var coming = false;                                  /* 응답 머리는 왔고 본문을 받는 중 */
   var awayT = null, ret = null, retT = 0, offT = null;
   /* 판정 재료와 결과 — `sig` 마지막 조각의 신호(`data-sig`, 없으면 null), `gap` 화면 시계와 서버 시계의 차이(모르면 null) */
+  /* 집중 보기(이슈 #20741, `web/talkfocus.js` 가 `scApi.focus` 로 넣고 뺀다) — {dot 아래 줄의 점, look(판정, 신호, 시계)}. `swayEl` 은 옮겨 그리는 흐름 */
+  var foc = null, swayEl = null;
   var sig = null, gap = null, verdict = null;
   /* 점과 움직임 — `mo` 지금 도는 하나({el, a 테 둘, t0 시작, n 되풀이 수}), `fresh` 방금 응답이 왔다, `beatAt` 마지막 확인 맥박, `endSeen` 흐름 끝이
      보이나, `tailEl` 흐름 끝줄, `bgt`·`bgl` 폰과 넓은 창의 백그라운드 작업 줄, `rm` 기기의 움직임 줄이기,
@@ -559,7 +561,7 @@ function bind(root){
   function view(){
     if (talk) {
       if (!body.clientHeight) return null;              /* 그릴 수 없는 자리(숨은 탭) */
-      return {sc: body, gap: body.scrollHeight - body.scrollTop - body.clientHeight, seen: true};
+      return {sc: body, gap: body.scrollHeight - body.scrollTop - body.clientHeight - sway(), seen: true};
     }
     if (!body.getBoundingClientRect || !dock) return null;
     var b = body.getBoundingClientRect(), d = dock.getBoundingClientRect();
@@ -568,8 +570,15 @@ function bind(root){
     var bottom = Math.min(isDoc ? win.innerHeight : sc.getBoundingClientRect().bottom, d.top);
     return {sc: sc, gap: b.bottom - bottom, seen: b.top < bottom};
   }
+  /* 집중 보기가 흐름을 옮겨 그리는 동안(`swayEl`, 0.3초) 아래로 밀린 만큼은 `scrollHeight` 에 더해진다 — 빼지 않으면 맨 아래가 아닌 것으로 읽힌다 */
+  function sway(){
+    var x = swayEl;
+    if (!x || !win.DOMMatrix) return 0;
+    try { return Math.max(0, new win.DOMMatrix(win.getComputedStyle(x).transform).m42); } catch (e) { return 0; }
+  }
   function toEnd(by){                                 /* by — 사람이 시켰거나 첫 자리다. 읽는 동안(`reading`)의 저절로 내리기만 막는다 */
     if (reading && !by) return;
+    stand = null;
     var v = view(); if (talk && !reading) stick = true; held = false; if (v && v.gap > 0) v.sc.scrollTop += v.gap;
   }
   /* 맨 아래 붙들기(대화 면, 이슈 #2293) — 맨 아래로 굴린 뒤 흐름이 늦게 커져도(썸네일·글꼴·카드) 사람이 흐름을 손으로
@@ -578,6 +587,11 @@ function bind(root){
      문턱을 벗어나면 또 푼다 — 폰에서 한 번 쓸어 조금 위를 읽는데 바닥 칸 높이가 바뀌면 맨 아래로 튀었다(이슈 #20435). 브라우저 스크롤 앵커링이 낸 굴림은 풀지 않는다(손이 아니다).
      흐름 상자(보이는 칸)와 그 안 조각(내용 높이)의 크기가 바뀌면 붙어 있을 때만 맨 아래로 다시 굴린다 */
   var stick = false, held = false, ro = null, roOn = null;
+  /* 집중 보기(이슈 #20741)를 들고 나며 본문이 늘어, 위를 읽던 자리가 맨 아래 문턱 안에 들어왔다 — 사람이 내려온 것이 아니니 다시 굴릴 때까지 맨 아래로
+     치지 않는다(`stand` 는 그때의 굴림 자리) */
+  var stand = null;
+  function standing(){ if (stand !== null && Math.abs(body.scrollTop - stand) > 2) stand = null; return stand !== null; }
+  function low(v){ return !!v && v.gap <= SC_BOTTOM_PX && !standing(); }
   function hand(){ stick = false; held = true; }
   /* 여기서 묻기 판(이슈 #20628, web/herask.js)이 열린 동안 — 새 줄이 와도 맨 아래로 따라가지 않고, 조각이 바뀌어도 읽던 줄을 그 높이에 둔다.
      `reading` 은 {key(): 읽던 줄의 열쇠, moved(d): 우리가 굴린 만큼}. 브라우저 스크롤 앵커링에만 맡기지 않는 까닭 — 사파리에는 없고,
@@ -592,7 +606,7 @@ function bind(root){
     endLook(v);
   }
   function spots(){                                    /* 읽던 줄, 그다음은 보이는 줄 — 앞엣것이 없어지면 다음 것으로 잰다 */
-    var l = logEl(), b = body.getBoundingClientRect(), out = [], k = reading.key(), x = k && byKey(k);
+    var l = logEl(), b = body.getBoundingClientRect(), out = [], k = reading && reading.key(), x = k && byKey(k);
     if (x) out.push([k, x.getBoundingClientRect().top]);
     each(l, ':scope>[data-k]', function(n){
       var r = n.getBoundingClientRect();
@@ -605,7 +619,7 @@ function bind(root){
       x = byKey(was[i][0]);
       if (!x || !x.getClientRects().length) continue;
       d = x.getBoundingClientRect().top - was[i][1];
-      if (Math.abs(d) >= 0.5) { x = body.scrollTop; body.scrollTop += d; if (reading.moved) reading.moved(body.scrollTop - x); }
+      if (Math.abs(d) >= 0.5) { x = body.scrollTop; body.scrollTop += d; if (reading && reading.moved) reading.moved(body.scrollTop - x); }
       return true;
     }
     return false;
@@ -613,7 +627,7 @@ function bind(root){
   function onBodyScroll(){
     var v = view();
     if (reading) { endLook(v); return; }
-    if (v && v.gap <= SC_BOTTOM_PX) stick = true; else if (v && held) stick = false;
+    if (low(v)) stick = true; else if (v && held) stick = false;
     endLook(v);
   }
   /* 흐름 끝이 보이나 — 바뀐 때만 점의 자리를 다시 정한다. 굴림·크기 바뀜·조각을 그린 뒤에만 잰다(초마다 재면 그때마다 배치를 시킨다) */
@@ -641,7 +655,7 @@ function bind(root){
   function quiet(){ newLines = 0; if (newc) newc.hidden = true; delete root.dataset.scrolled; }
   function follow(was, added){
     if (!was) return;
-    if (was.gap <= SC_BOTTOM_PX && !reading) { toEnd(); quiet(); return; }
+    if (low(was) && !reading) { toEnd(); quiet(); return; }
     if (was.seen) root.dataset.scrolled = '1';                 /* 흐름 패널 30초 갱신이 이 뿌리를 갈지 않게(flow.js dirty) */
     if (added && newc) {
       newLines += added;
@@ -660,7 +674,7 @@ function bind(root){
     (win.requestAnimationFrame || function(f){ f(); })(function(){
       scrollPend = false;
       var v = view();
-      if (v && v.gap <= SC_BOTTOM_PX) quiet();
+      if (low(v)) quiet();
     });
   }
   if (document.addEventListener) document.addEventListener('scroll', onScroll, {capture: true, passive: true});
@@ -721,7 +735,8 @@ function bind(root){
     /* 커서를 바꿔 받은 조각 — 위에 붙은 줄 높이만큼 내려 보던 줄을 그대로 둔다(새 줄 칩은 세지 않는다) */
     var hold = talk && keepView && olog ? {h: body.scrollHeight, t: body.scrollTop} : null;
     /* 새 꼴 판별은 글자 찾기가 아니라 풀어 본 뒤 `.sc-log` 가 있는가로 한다(속성 순서·따옴표에 안 흔들린다) */
-    var seat = talk && reading && placed && olog ? spots() : null;
+    var held0 = talk && placed && olog && !reading && standing();      /* 흐름 끝에 딱 닿은 채면 브라우저 스크롤 앵커링이 조각을 그리며 자리를 옮긴다 — 읽던 줄로 되돌린다 */
+    var seat = talk && (reading || held0) && placed && olog ? spots() : null;
     if (olog) {
       tpl = document.createElement('template');
       if (tpl.content) { tpl.innerHTML = html; nf = tpl.content.querySelector('.sc-log') ? tpl.content.firstElementChild : null; }
@@ -758,7 +773,7 @@ function bind(root){
     allSync();                                         /* 갈린 도구 줄에 [다 보기]로 받은 전문을 다시 단다(설계 6.5) */
     tick();
     if (!talk) { follow(was, added); return; }
-    if (seat && respot(seat)) { keepView = false; if (!hold) follow(was, added); }      /* 자리는 되굴림이 지키고 `follow` 는 새 줄만 센다(닫으면 칩이 선다). 위에 붙은 앞 줄은 새 줄이 아니다 */
+    if (seat && respot(seat)) { if (held0) stand = body.scrollTop; keepView = false; if (!hold) follow(was, added); }      /* 자리는 되굴림이 지키고 `follow` 는 새 줄만 센다(닫으면 칩이 선다). 위에 붙은 앞 줄은 새 줄이 아니다 */
     else if (hold) { keepView = false; body.scrollTop = hold.t + (body.scrollHeight - hold.h); }
     else if (placed) follow(was, added);
     if (!placed) place();
@@ -831,7 +846,7 @@ function bind(root){
     var st = {session: root.dataset.session || '', from: from, before: before, open: []}, v = view(), l = logEl();
     /* 배치 세션 펼침은 남기지 않는다(판단 58 「기억 안 함」 — 메모리의 편 sid8 이 정본이다) */
     each(l, '[data-k]', function(x){ if (isOpen(x) && !has(x, 'sfold')) st.open.push(x.getAttribute('data-k')); });
-    if (!v || v.gap <= SC_BOTTOM_PX || !l || !body.getBoundingClientRect) st.bottom = true;
+    if (!v || low(v) || !l || !body.getBoundingClientRect) st.bottom = true;
     else {
       var top = body.getBoundingClientRect().top;
       Array.prototype.some.call(l.children, function(x){
@@ -940,7 +955,7 @@ function bind(root){
     if (ic) ic.textContent = VIEWS[v][2];
     if (one) { one.title = '도구 보기: ' + VIEWS[v][0] + ' — 누르면 ' + VIEWS[VIEWS[v][1]][0]; one.setAttribute('aria-label', one.title); }
     foldSync();
-    if (was && was.gap <= SC_BOTTOM_PX) toEnd();       /* 맨 아래를 보고 있었으면 보기를 바꾼 뒤에도 맨 아래 */
+    if (low(was)) toEnd();       /* 맨 아래를 보고 있었으면 보기를 바꾼 뒤에도 맨 아래 */
     if (keep) { try { win.localStorage.setItem(VIEW_KEY, v); } catch (x) { /* 저장소를 못 쓴다 — 이 면에서만 */ } }
   }
   if (talk) {
@@ -1038,12 +1053,16 @@ function bind(root){
     } catch (x) { return null; }
   }
   function fit(){
-    if (!vv || gone() || (vv.scale && vv.scale > 1.01)) return;
-    var v = view(), end = !!(v && v.gap <= SC_BOTTOM_PX), sk = stageKbd();
+    var end = low(view());
+    if (size() && end) toEnd();
+  }
+  function size(){
+    if (!vv || gone() || (vv.scale && vv.scale > 1.01)) return false;
+    var sk = stageKbd();
     root.style.height = vv.height + 'px';
     root.style.transform = vv.offsetTop ? 'translateY(' + vv.offsetTop + 'px)' : '';
     if (sk !== null ? sk : (win.innerHeight || 0) - vv.height > 120) root.classList.add('kbd'); else root.classList.remove('kbd');
-    if (end) toEnd();
+    return true;
   }
   if (vv && vv.addEventListener) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit(); }
   if (talk && win.addEventListener) win.addEventListener('pagehide', leave);
@@ -2327,6 +2346,7 @@ function bind(root){
     stateTell();
     if (talk) BG.look({root: root, sid: sid(), n: whoN(), items: s.bg || null, ends: s.ends || null, t: BUSY.still(s), lost: verdict.lost,
                        gone: g.kind === 'gone'});
+    if (foc) foc.look(verdict, s, BUSY.still(s));
   }
   /* 백그라운드 작업 줄(이슈 #20124) — 도는 작업을 이름으로 말하고 누르면 판이 열리는 단추. 폰은 흐름 맨 끝(끝줄이 서면 그 아래), 넓은 창은
      지금 줄 아래 `.tk-bgslot` 이고 폭마다 하나만 선다. 끊겼거나 목록이 비었거나 모르면 없다(판단 18). 노드는 하나를 계속 쓴다 — 갈면
@@ -2379,8 +2399,9 @@ function bind(root){
      점이 없으면 머리다. 안 움직이는 자리는 점과 테를 선 채로 둔다 — 어느 순간에 봐도 모양이 보인다 */
   function marks(o){
     var small = !!(phone && phone.matches), inFlow = flowMark(o, small), inNow = q1(q1(q1(midslot, '.now'), '.k'), '.mk');
-    var at = !small ? inNow : inFlow && endSeen ? inFlow : bar.dot, can = !!at && moves(at);
-    [[inNow, ''], [inFlow, ''], [bar.dot, 'tk-dot ']].forEach(function(x){
+    var fdot = foc && foc.dot;                         /* 집중 보기에서는 위 세 자리가 모두 걷혀 있거나 흐름 끝줄이 없다 */
+    var at = fdot ? fdot : !small ? inNow : inFlow && endSeen ? inFlow : bar.dot, can = !!at && moves(at);
+    [[inNow, ''], [inFlow, ''], [bar.dot, 'tk-dot '], [fdot, '']].forEach(function(x){
       var c = x[0] ? x[1] + BUSY.mkCls(o, !can || x[0] !== at) : '';
       if (x[0] && x[0].getAttribute('class') !== c) x[0].setAttribute('class', c);
     });
@@ -3554,6 +3575,11 @@ function bind(root){
                           kill: function(){ openConfirm({}); }, state: menuState,
                           from: mineFrom, unfold: mineUnfold, earlier: mineEarlier, pends: minePends, composeHold: composeHold,
                           toLine: function(el, off){ return toLine(el, off); }, toEnd: function(){ toEnd(true); }, body: body,
+                          /* 집중 보기(이슈 #20741, `web/talkfocus.js`) — 켤 때 {dot, look}, 풀 때 null. `atEnd` 는 맨 아래로 치는 자리인가, `refit` 은
+                             뿌리 높이를 지금 창에 맞추기(resize 를 기다리지 않는다 — 맨 아래였으면 맨 아래로), `flow` 는 흐름 상자에 초점, `write` 는 지금 쓸 수 있는 글 칸 */
+                          focus: function(o){ foc = o; look(); }, sway: function(el){ swayEl = el; },
+                          atEnd: function(){ return low(view()); }, standing: standing, stand: function(){ var v = view(); stand = v && v.gap <= SC_BOTTOM_PX ? body.scrollTop : null; }, refit: function(end){ size(); if (end) toEnd(true); else stick = false; }, flow: flowFocus, busy: function(){ return relayOn || !!(confirmslot && confirmslot.firstChild); },
+                          write: function(){ return ta && !ta.disabled && !ta.readOnly && !closedNow ? ta : null; },
                           /* 여기서 묻기 판(이슈 #20628) — 열릴 때 {key, moved}, 굴린 자리를 되돌린 뒤 null */
                           reading: read,
                           /* 보내기 전 글(이슈 #20289, `web/talksched.js`) — 글 칸 사실, 글 칸 채우기(고치기), 쓰던 글 임시저장 */

@@ -108,7 +108,7 @@ def _ask(row, board, now, beat):
     시작한 때다. 이어진 시간만 센다. `alone` 은 `none` 이 `pcrun.DOWN_GRACE_S` 를 넘었다는 표지다(`lineseat.seats` 의 `blind`)."""
     if row["caller"] == "merge" and (home := (config.MERGE_REPOS.get(row["repo"]) or {}).get("home")):
         import mergehome            # 함수 안 — 집이 있는 머지 행에서만 쓴다
-        if not mergehome.halted(row["repo"], home):         # 못 도는 집의 자리는 까닭이 풀리기를 기다린다
+        if not mergehome.halted(home):         # 못 도는 집의 자리는 까닭이 풀리기를 기다린다
             board = pcs._seen_from(board, home)
     line = json.loads(row["line"])
     seat = line.get("seat") or {"tower": line["tower"], "remote": line["remote"]}
@@ -231,37 +231,28 @@ def _may_stand():
 
 
 def _standing(conn):
-    """집 때문에 선 머지 → (`{집: {저장소: 막힌 까닭, 안 닿을 뿐이면 빈 글}}`, 닿는지 못 물은 집들)."""
-    import mergehome
+    """집이 안 닿아 선 머지 → (`{집: [저장소, …]}`, 닿는지 못 물은 집들)."""
     import sessguard
     out, unknown = {}, set()
     for repo, spec in config.MERGE_REPOS.items():
         home = spec.get("home") or ""
         if not home or not conn.execute("SELECT 1 FROM merge_request WHERE repo=? AND state IN ('approved','running')", (repo,)).fetchone():
             continue
-        why = mergehome.barred(repo)
-        if not why:
-            try:
-                if not sessguard.away_why(home):
-                    continue
-            except sessguard.RegistryError:
-                unknown.add(home)
+        try:
+            if not sessguard.away_why(home):
                 continue
-        out.setdefault(home, {})[repo] = why
+        except sessguard.RegistryError:
+            unknown.add(home)
+            continue
+        out.setdefault(home, []).append(repo)
     return out, unknown
 
 
-def _away_text(conn, home, repos):
+def _away_text(home, repos):
     """알림의 본문 — 어느 PC 의 어느 저장소이고 무엇을 하면 되나."""
     import repo_state       # 함수 안 — 조사 도우미만 쓴다
-    minutes = STUCK_S // 60
-    out = []
-    if away := [r for r, why in repos.items() if not why]:
-        out.append(f"{repo_state.josa(home, '이', '가')} 닿지 않아 {'·'.join(away)} 의 머지가 {minutes}분 넘게 섰다 — {home} 의 전원과 네트워크를 본다"
-                   "(`bin/pc-link status`). 이어지면 저절로 다시 돈다")
-    hub = conn.execute("SELECT name FROM pc WHERE ssh='local'").fetchone()
-    out += [f"{why}: `bin/pc home {r} {hub[0] if hub else '<관제소 PC 이름>'}`" for r, why in repos.items() if why]
-    return " / ".join(out)
+    return (f"{repo_state.josa(home, '이', '가')} 닿지 않아 {'·'.join(repos)} 의 머지가 {STUCK_S // 60}분 넘게 섰다 — {home} 의 전원과 네트워크를 본다"
+            "(`bin/pc-link status`). 이어지면 저절로 다시 돈다")
 
 
 def _tell_away(conn, now, emit):
@@ -280,7 +271,7 @@ def _tell_away(conn, now, emit):
             continue
         try:
             emit("blocked", "머지가 섰다", prio=4, about=f"머지 · {home}", gist=f"{home} 때문에 머지가 한 시간 넘게 섰다",
-                 body=_away_text(conn, home, repos), url=f"{config.OPS_SVC_BASE.rstrip('/')}/merge", dedup=entry["dedup"])
+                 body=_away_text(home, repos), url=f"{config.OPS_SVC_BASE.rstrip('/')}/merge", dedup=entry["dedup"])
             seen[home] = {**entry, "told": True}
         except Exception:  # noqa: BLE001 — 알림이 터져도 줄은 돈다. 다음 회차가 다시 알린다
             traceback.print_exc()

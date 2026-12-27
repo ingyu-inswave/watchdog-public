@@ -23,22 +23,34 @@
 있으면 「손으로 비운 기록」)과 대장에 없는 큰 자리
 (`id="unlisted"`). 900px 아래에서는 표 줄이 카드로 접힌다(칸 이름이 값 앞에 선다).
 
-폰 위쪽의 누르는 것(디스크 알약, 카드 안 「지울 것 보기」)은 `ui.PHONE_TOP["/retention"]` 에 까닭이 있다 — 결정 20485.14 의
+**다른 PC**(이슈 #20676). 다른 PC 가 있으면 맨 위에 PC 고르개가 서고 `?pc=<이름>` 이 그 PC 의 자리를 보인다. 값은 그 PC 가 스스로 잰 기록이고
+창구(`farside` 의 동사 `retention`)로 읽는다. 비우기 칸과 손으로 비운 기록은 이 PC 의 화면과 같고 일은 그 PC 가 한다(`retention_far`). 기록이 아직 없는 PC 는
+「아직 안 쟀다」, 못 읽은 PC 는 「모름」과 까닭이다.
+
+폰 위쪽의 누르는 것(PC 고르개, 디스크 알약, 카드 안 「지울 것 보기」)은 `ui.PHONE_TOP["/retention"]` 에 까닭이 있다 — 결정 20485.14 의
 예외다(`docs/dev-standards.md` 2절).
 """
 import datetime as _dt
+import json
 import os
 import re
 import sys
 import time
 
+import farside
+import pcmark
+import repo_state
 import retention
 import retention_clean
 import retention_clean_page
+import retention_far
 import ui
 
 PATH = "/retention"
 RECORDS_SHOWN = 20
+HERE = "관제소 PC"
+FAR_WAIT_S = 8
+ACT_ICON = "data_usage"         # 「이 화면」의 PC 칸 — 메뉴의 보관 현황과 같은 아이콘(`icon_scan._constant_icons` 가 읽는다)
 
 CSS = """<style>
 .ret{font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
@@ -47,6 +59,9 @@ a.rc-disk{text-decoration:none;display:inline-flex}
 a.rc-disk .pill{font-size:calc(12px * var(--uz, 1))}
 .ret-meta{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .ret-note{color:var(--muted);font-size:calc(12px * var(--uz, 1));margin:4px 0 12px}
+.ret>[data-viewbar]{overflow:auto hidden}
+.ret>[data-viewbar]>.chip{flex:1 0 auto;min-width:44px}
+.ret-away{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
 .ret-h{font-size:calc(15px * var(--uz, 1));font-weight:600;margin:24px 0 8px}
 .ret-wrap{overflow-x:auto}
 table.ret-t{width:100%;border-collapse:collapse;font-size:calc(14px * var(--uz, 1));background:var(--surface);border-radius:8px;
@@ -107,6 +122,7 @@ table.ret-t{width:100%;border-collapse:collapse;font-size:calc(14px * var(--uz, 
 }
 </style>"""
 
+FAR_COLS = ("자리", "현재 크기", "가장 오래된 것", "주간 증가", "상태", "비우기")
 COLS = ("자리", "주인·처분", "현재 크기", "가장 오래된 것", "주간 증가", "정리 잡", "상태", "비우기")
 _MORE_LINES = re.compile(r"외 (\d+)줄")
 
@@ -272,8 +288,8 @@ def _status_cell(v, m, job):
     return out
 
 
-def _clean(p, job):
-    """비우기 칸 → (칸 HTML, 상세 줄 앞 조각 또는 빈 글, 폼인가)."""
+def _clean(p, job, here=True):
+    """비우기 칸 → (칸 HTML, 상세 줄 앞 조각 또는 빈 글, 폼인가). `here` 가 거짓이면 다른 PC 의 자리라 경로를 이 PC 에서 안 찾는다."""
     batch_href = (job or {}).get("href") or "/batch"
     w = retention_clean.wording(p)
     if p.get("clean") or p.get("clean_off"):    # clean_off — 정리 잡이 꺼져 core_places 가 실행기를 비운 자리(판단 43)
@@ -284,7 +300,7 @@ def _clean(p, job):
         lead = (f'<b>비우기 없음 · 정리 잡 꺼짐</b> 정리 잡이 꺼져 있어 다음 정리가 없다 — '
                 f'<a href="{ui.esc(ui.url(batch_href))}">배치 화면</a>에서 켜면 「{w("지울 것 보기")}」가 선다')
         return "정리 잡 꺼짐", lead, False
-    if not _live_path(p):
+    if here and not _live_path(p):
         short, long = "경로 없음", w("경로가 없다 — 지울 것이 없다")
     elif p.get("clean_why"):
         short, long = p["clean_why"]["short"], p["clean_why"].get("long") or ""
@@ -298,8 +314,8 @@ def _clean(p, job):
     return short, lead, False
 
 
-def _plan_form(p, token):
-    return (f'<form class="rc-plan" method="post" action="{ui.url("/op")}?name=retention-plan&amp;key={ui.esc(p["key"])}">'
+def _plan_form(p, token, pc=""):
+    return (f'<form class="rc-plan" method="post" action="{ui.url("/op")}?name=retention-plan&amp;key={ui.esc(f"{pc}:" if pc else "")}{ui.esc(p["key"])}">'
             f'{ui.hidden("token", token)}<button type="submit" class="btn sm ghost">{retention_clean.wording(p)("지울 것 보기")}</button></form>'
             f'{_sub("재 보기만 한다")}')
 
@@ -417,11 +433,11 @@ def _kept_until(rec, now):
     return f"{move['name']} 에 {move['due']} 까지"
 
 
-def _rec_row(rec, now, count_col):
+def _rec_row(rec, now, count_col, pc=""):
     start, c = rec["start"], rec["counts"]
     w = retention_clean.wording(start)
     end = rec.get("end") or {}
-    href = f"{retention_clean_page.RECORD_PREFIX}{int(rec['no'])}"
+    href = retention_far.record_href(pc, rec["no"]) if pc else f"{retention_clean_page.RECORD_PREFIX}{int(rec['no'])}"
     label = start.get("label") or start.get("key") or ""
     notes = [x for x in (_kept_until(rec, now),) if x]
     if c.get("kept"):
@@ -451,7 +467,7 @@ def _rec_row(rec, now, count_col):
             + "</tr>")
 
 
-def _records_section(recs, pl, now):
+def _records_section(recs, pl, now, pc=""):
     """기록 절. 옮기는 자리가 대장에 있거나 보이는 기록에 옮긴 것이 있으면 두 갈래를 함께 부르는 「비운」이다(설계 판단 70)."""
     both = any(retention_clean.is_move(x) for x in [*pl, *(r["start"] for r in recs)])
     did, do_, look = ("비운", "비우면", "「지울 것 보기」·「옮길 것 보기」") if both else ("지운", "지우면", "「지울 것 보기」")
@@ -462,7 +478,7 @@ def _records_section(recs, pl, now):
                    f'때·자리·개수·크기와 {did} 목록이 남는다. 정리 잡이 {did} 양은 자리마다 「정리 잡」 칸과 '
                    f'<a href="{ui.esc(ui.url("/batch"))}">배치 화면</a>에 있다.</span></div>')
         return "".join(out)
-    out.append(_table([[_rec_row(r, now, count_col) for r in recs]], ("때", "자리 · 결과", count_col, "크기", "디스크 남은 자리"), "ret-rec"))
+    out.append(_table([[_rec_row(r, now, count_col, pc) for r in recs]], ("때", "자리 · 결과", count_col, "크기", "디스크 남은 자리"), "ret-rec"))
     return "".join(out)
 
 
@@ -483,11 +499,13 @@ def _read_records(now):
 
 # ── 대장에 없는 큰 자리 ─────────────────────────────────────────────────
 
-def _unlisted(last):
+def _unlisted(last, note=None):
+    """`note` 는 머리 밑의 한 줄(다른 PC 의 것) — 없으면 이 PC 의 훑기 설정을 말한다."""
     items = (last or {}).get("unlisted") or []
     scans = (last or {}).get("scan") or []
     scan_s = retention.scan_settings()
     out = ['<h2 id="unlisted" class="sect ret-h">대장에 없는 큰 자리</h2>',
+           f'<p class="ret-note">{ui.esc(note)}</p>' if note is not None else
            f'<p class="ret-note">훑기 뿌리 {ui.esc(", ".join(scan_s["roots"]))} 를 깊이 {scan_s["depth"]} 까지 훑어, '
            f'대장 자리를 뺀 잔여가 {ui.esc(retention.fmt_bytes(scan_s["min_bytes"]))} 이상인 경로다(같은 바이트는 한 번만 센다). '
            f'대장에 올리려면 사이트 설정 <code>[retention.places.&lt;키&gt;]</code> 에 적는다.</p>']
@@ -505,11 +523,128 @@ def _unlisted(last):
     return "".join(out)
 
 
+# ── 다른 PC ───────────────────────────────────────────────────────────
+
+def _far_names():
+    """고를 수 있는 다른 PC 들. 거울을 못 훑으면 빈 목록이다(등록부 알림이 말한다)."""
+    return retention_far.names()
+
+
+def _picker(names, pc):
+    """PC 고르개 — 다른 PC 가 없으면 빈 글."""
+    if not names:
+        return ""
+    return ui.view_bar([(PATH + (f"?pc={n}" if n else ""), n or HERE, n == pc, f'data-pact="pc-{ui.esc(n)}"') for n in ("", *names)], label="PC")
+
+
+def acts(names):
+    """폰 떠 있는 메뉴 「이 화면」의 PC 마다 한 칸."""
+    if not names:
+        return ()
+
+    def say(n):
+        return n if len(n) <= ui.ACT_NAME_MAX else f"{n[:4]}…{n[-3:]}"
+    return tuple((f"pc:{n or HERE}", say(n or HERE), ACT_ICON, f"pc-{n}") for n in ("", *names)[:ui.ACTS_MAX])
+
+
+def _far_clean(pc, p, m, job, token):
+    """다른 PC 의 비우기 칸 → (칸 HTML, 상세 줄 조각 또는 빈 글). `job` 은 관제소가 든 그 자리 정리 잡이다."""
+    if not m.get("exists", True):
+        return "경로 없음", ""
+    short, lead, form = _clean(p, job, here=False)
+    if form and retention_far.able(p):
+        return _plan_form(p, token, pc), lead
+    if form:
+        short, lead = "정리 잡이 맡는다", "<b>비우기 없음</b> 다른 PC 에서는 손으로 비우는 길이 없다. 그 PC 의 정리 잡이 비운다"
+    return ui.esc(short), lead
+
+
+def _far_place(pc, key, m, known, jobs, rounds, now, token):
+    p = known.get(key) or {"key": key, "label": m.get("label") or key, "path": m.get("path") or ""}
+    v = retention.judge({**p, "runner": ""}, m, None, now)          # 정리 잡의 판정은 관제소가 하고 배치 이력이 말한다
+    size = retention.fmt_bytes(m.get("bytes")) if m.get("exists", True) else "없음"
+    entries = _sub(f"항목 {m['entries']:,}개") if m.get("entries") is not None else ""
+    grow = retention.weekly_growth(rounds, key)
+    cell, lead = _far_clean(pc, p, m, jobs.get(key), token) if key in known else ("—", "")
+    items = [x for x in (lead, ui.esc(v["size_why"]), ui.esc(str(m.get("err") or ""))) if x]
+    where = retention.members_where(m.get("path") or "", m["members"]) if m.get("members") is not None else m.get("path") or ""
+    row = (f'<tr id="{ui.esc(key)}" class="ret-main{" has-detail" if items else ""}">'
+           + _td("자리", f'<b>{ui.esc(p["label"])}</b>{_sub(where)}', "place")
+           + _td("현재 크기", ui.esc(size) + entries + (_sub(_limit_text(p)) if key in known else ""), "num")
+           + _td("가장 오래된 것", ui.esc(retention._days(m["oldest_days"])) if m.get("oldest_days") is not None else "—", "num")
+           + _td("주간 증가", ui.esc(("+" if grow > 0 else "") + retention.fmt_bytes(grow)) if grow is not None
+                 else '<span class="muted">기록 7일 미만</span>', "num")
+           + _td("상태", ui.pill("idle", "못 잼") if v["size_ok"] is None else _status_cell(v, m, None), "st")
+           + _td("비우기", cell, "clean") + "</tr>")
+    if items:
+        row += (f'<tr class="ret-detail"><td colspan="{len(FAR_COLS)}"><div class="ret-dl">'
+                + "".join(f"<span>{x}</span>" for x in items) + "</div></td></tr>")
+    return row
+
+
+def _far_records(pc, pl, now):
+    """그 PC 에서 손으로 비운 기록. 못 읽은 것과 없는 것을 가른다."""
+    try:
+        return _records_section(retention_far.look(pc, recent=True)["recent"], pl, now, pc)
+    except farside.Trouble as e:
+        why = e.why
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        print(f"retention: {pc} 의 비운 기록을 못 그렸다 — {e!r}", file=sys.stderr)
+        why = "기록의 꼴을 못 읽었다"
+    return '<h2 id="cleaned" class="sect ret-h">손으로 비운 기록</h2>' + _far_unknown(why)
+
+
+def _far_unknown(why):
+    return f'<div class="ret-empty ret-away">{ui.pill("idle", pcmark.UNKNOWN)}<span>{ui.esc(why)}</span></div>'
+
+
+def _render_far(pc, now, token):
+    """다른 PC 의 화면. 그 PC 가 보낸 기록의 꼴이 어긋나도 고르개와 화면은 선다."""
+    try:
+        return _far_rounds(pc, json.loads(farside.ask(pc, "retention", {}, timeout=FAR_WAIT_S)[1])["rounds"], now, token)
+    except farside.Away as e:
+        return _far_unknown(f"{e.why}. 이 PC 의 보관 자리는 창구가 다시 닿으면 보인다.")
+    except farside.Trouble as e:
+        return _far_unknown(e.why)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as e:
+        print(f"retention: {pc} 의 기록을 못 그렸다 — {e!r}", file=sys.stderr)
+        return _far_unknown(f"{pc} 의 기록의 꼴을 못 읽었다. 두 PC 의 코드가 다르면 갱신한 뒤에 보인다.")
+
+
+def _far_rounds(pc, rounds, now, token):
+    good = [r for r in rounds if "places" in r]
+    last = good[-1] if good else None
+    failed = rounds and "places" not in rounds[-1]
+    bad = ui.alert("마지막 측정이 실패했다", rounds[-1].get("err") or "", "아래 크기는 그 전 측정 값이다" if last else "") if failed else ""
+    if not last:
+        return bad or ui.empty(f'{repo_state.josa(pc, "은", "는")} 아직 안 쟀다 — 배치 잡 「보관 자리 크기 재기」가 그 PC 에서 돌면 보인다')
+    pl = retention.places([])
+    known, jobs = {p["key"]: p for p in pl}, retention.job_views(pl)
+    disks = {d["path"]: d for d in last.get("df") or ()}
+    parts = ['<div class="ret-head">'
+             + "".join(ui.pill(_disk_kind(d), f'디스크 {d["path"]} {retention.disk_text(d)}') for d in sorted(disks.values(), key=lambda d: -d["pct"]))
+             + f'<span class="ret-meta">크기와 남은 자리는 {ui.ts(last.get("at") or _iso(last["ts"]))} 측정</span></div>']
+    if now - last["ts"] > retention.MEASURE_STALE_SEC:
+        parts.append(ui.stale_chip(f"측정이 {retention._days((now - last['ts']) / 86400)} 전 값이다", f"{pc} 에서 보관 자리 크기 재기가 돌지 않았다 — 배치 화면의 이력을 봐라"))
+    parts.append(bad)
+    parts += [f'<p class="meta">{ui.pill("warn", "대장 항목 건너뜀")} {ui.esc(e)}</p>' for e in last.get("ledger_errors") or ()]
+    parts.append(f'<p class="ret-note">「지울 것 보기」는 {ui.esc(pc)} 에서 지금 지울 수 있는 것을 재 본다. 지우는 것은 목록과 확인을 거친 뒤이고, 그 PC 에서 돈다.</p>')
+    order = sorted(last["places"].items(), key=lambda x: (-(x[1].get("bytes") or -1), x[0]))
+    parts.append(_table([[_far_place(pc, k, m, known, jobs, good, now, token) for k, m in order]], FAR_COLS))
+    parts.append(_far_records(pc, pl, now))
+    parts.append(_unlisted(last, "그 PC 가 훑은 " + ", ".join(last.get("roots") or ()) + " 아래에서 대장 자리를 뺀 잔여가 큰 경로다."))
+    return "".join(parts)
+
+
 # ── 화면 ──────────────────────────────────────────────────────────────
 
-def render(now=None, token=""):
-    """본문 HTML. `token` 은 「지울 것 보기」 폼(`POST /op`)에 들어간다."""
+def render(now=None, token="", pc=""):
+    """본문 HTML. `token` 은 「지울 것 보기」 폼(`POST /op`)에 들어간다. `pc` 는 고른 다른 PC 이고, 없거나 모르는 이름이면 이 PC 다."""
     now = time.time() if now is None else now
+    names = _far_names()
+    pick = _picker(names, pc if pc in names else "")
+    if pc in names:
+        return f'{CSS}<div class="ret">{pick}{_render_far(pc, now, token)}</div>'
     errors = []
     pl = retention.places(errors)
     rounds = retention.read_rounds()
@@ -520,7 +655,7 @@ def render(now=None, token=""):
     order = sorted(pl, key=lambda p: (-((measured.get(p["key"]) or {}).get("bytes") or -1), p["key"]))
     groups = disk_groups(order, now)
     recs, today = _read_records(now)
-    parts = [CSS, '<div class="ret">']
+    parts = [CSS, '<div class="ret">', pick]
     head = [f'<a class="rc-disk" href="#disk-{ui.esc(_slug(g["mount"]))}">'
             + ui.pill(_disk_kind(g["row"]), f'디스크 {g["mount"]} {retention.disk_text(g["row"])}') + "</a>"
             for g in groups if g["mount"] is not None]
@@ -552,6 +687,6 @@ def render(now=None, token=""):
     return "".join(parts)
 
 
-def render_page(token=""):
+def render_page(token="", pc=""):
     """`GET /retention` — 화면 한 장. `token` 은 「지울 것 보기」 폼에 들어간다."""
-    return ui.page("보관 현황", render(token=token), active=PATH, subtitle="보관 정책 대장과 마지막 측정")
+    return ui.page("보관 현황", render(token=token, pc=pc), active=PATH, subtitle="보관 정책 대장과 마지막 측정", acts=acts(_far_names()))

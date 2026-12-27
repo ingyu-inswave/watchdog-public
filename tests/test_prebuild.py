@@ -312,6 +312,25 @@ def test_stale_names_kick_refresh_and_rebuild_after():
     assert _get(m) == (200, "b2") and kicked[-1] == ["sl-list-0"] and len(kicked) == 2
 
 
+@pytest.mark.parametrize("nav, late", [(True, True), (False, False)])
+def test_a_slow_refresh_holds_the_old_page_only_for_a_visit(nav, late):
+    """읽은 캐시의 갱신이 느린 동안 쪽 이동은 앞서 지은 판을 받고, 화면이 스스로 다시 받는 것은 바로 새 판이다."""
+    proc = FakeProc(reply=lambda obj, n: {"ok": True, "code": 200, "body": f"b{n}", "fp": "f", "stale": [], "fresh": {"slow": 10}})
+    clock = Clock()
+    m = _mgr(proc, clock, state=_st(), first=lambda: 60.0, kick=lambda names: [], busy=lambda names: True)
+
+    def ask():
+        return m.get(("/merge", None, True), {"ctx": 1}, *m.box.st, nav=nav)[1]
+    assert ask() == "b1"
+    clock.t += 11
+    m.box.st = (_st(dv=(1, 2)), "-")                                # DB 만 바뀌었다 — 신선도 번호는 그대로다
+    for _ in range(15):
+        got = ask()
+        m.tick(wait=False)
+        clock.t += 1
+    assert (got == "b1") is late
+
+
 def test_background_build_does_not_kick():
     proc = FakeProc(reply=lambda obj, n: {"ok": True, "code": 200, "body": "b", "fp": "f", "stale": ["x"], "fresh": {}})
     kicked = []
@@ -1158,6 +1177,7 @@ def test_wave_gap_follows_first_and_hurries_after_a_press():
     ("/api/app/files/beat", {}, False), ("/api/app/files/list", {}, False), ("/api/app/files/done", {}, False),     # 미리 짓는 화면에 안 선다
     ("/here/ask", {"X-Watchdog-Token": "t", "Sec-Fetch-Site": "same-origin"}, False),            # 답을 몇 분 흘린다
     ("/secretary/7/seen", {}, False), ("/issues/7/talk/seen", {}, False), ("/search/open?x=1", {}, False), ("/keys/used", {}, False),
+    ("/thoughts/seen", {}, False), ("/thoughts/tidy", {}, True),
     ("/issues/7/seen", {}, True),                                                                # 목록의 「봤음」 단추 — 행이 바뀐다
     ("/secretary/7/pass", {}, True),
 ])
@@ -1357,3 +1377,10 @@ def test_first_setting_is_read_again_only_when_the_db_moves(live, monkeypatch):
     assert len(proc.calls) == n + 1                                 # 끄면 앞의 판정 그대로다
     monkeypatch.setattr(changes, "_W", None)
     assert mgr.first() == 0.0
+
+
+@pytest.mark.parametrize("flag, mb", [(None, 250), (0, 250), (1, 312)])
+def test_rss_limit_follows_the_python(monkeypatch, flag, mb):
+    """GIL 을 뺀 파이썬은 메모리를 더 쓴다 — 지금 파이썬의 한도를 그대로 쓰면 하루에 189번 다시 떴다(이슈 #20670)."""
+    monkeypatch.setattr(prebuild.sysconfig, "get_config_var", lambda name: flag if name == "Py_GIL_DISABLED" else None)
+    assert prebuild.rss_limit() == mb << 20

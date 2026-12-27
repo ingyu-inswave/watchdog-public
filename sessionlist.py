@@ -21,6 +21,7 @@ import claude_run
 import driver
 import machinewait
 import mirror
+import movedrow
 import outpulse
 import pan_ledger
 import pcmark
@@ -84,6 +85,7 @@ class Round(NamedTuple):
     end: str
     label: str = ""          # 발사 기록의 표시 이름(`issue_session.tmux`) — 수리 세션은 `merge-<큐>-<브랜치>`(이슈 #20277)
     pc: str = ""             # 그 세션이 있는 다른 PC, 이 PC 면 빈 글(이슈 #20676)
+    moved: str = ""          # 그 이슈를 옮겨 이어 가는 PC 의 이름 — 옮겨 간 회차에만 있다
 
 
 def rounds_of(conn, iid):
@@ -97,8 +99,10 @@ def rounds_of(conn, iid):
     `batch_run.detail` 에 「세션 <bg8> 발사」로 남으므로 commit 출처 행만 그 기록·잡 키와 대조한다
     (launch·inherit·attach 행은 대조하지 않는다). 배치 전체를 빼지 않는 이유: 수리 배치(edge-push-repair 등)는
     이슈를 만들고 그 일을 하게 세션을 띄우므로 그 commit 행이 그 이슈의 유일한 회차다(#993)."""
-    mine, seen = [], set()
-    for r in reversed(tracker.sessions_for(conn, iid)):
+    mine, seen, rows = [], set(), tracker.sessions_for(conn, iid)
+    away = movedrow.gone(rows)
+    to = away and (max((r for r in rows if r["moved_at"]), key=lambda r: r["moved_at"])["moved_to"] or "관제소 PC")
+    for r in reversed(rows):
         bg = r.get("bg_id") or ""
         if bg:
             if bg in seen:
@@ -115,7 +119,7 @@ def rounds_of(conn, iid):
         chain = chain + 1 if r.get("origin") == "inherit" else 0
         out.append(Round(iid, n, chain + 1, r.get("bg_id") or "", r.get("claude_sid") or "",
                          r.get("origin") or "launch", r["created"],
-                         mine[n]["created"] if n < len(mine) else "", r.get("tmux") or "", r.get("pc") or ""))
+                         mine[n]["created"] if n < len(mine) else "", r.get("tmux") or "", r.get("pc") or "", to if movedrow.left(r, away) else ""))
     return out
 
 
@@ -243,6 +247,7 @@ class Signals(NamedTuple):
     needs: str = ""          # 막혀 쉬는 세션의 잡 state.json `needs`(Claude 가 요약한 「다음에 필요한 것」) — 있다고 물은 것은 아니다
     pc: str = ""             # 산 세션이 도는 다른 PC(이슈 #20676), 이 PC 면 빈 글
     term: object = None      # 터미널에서 연 산 세션의 확인 글 재료(`termend.facts`, 이슈 #20729), 아니면 None
+    moved: str = ""          # 회차의 이슈를 옮겨 이어 가는 PC 의 이름(`Round.moved`)
 
 
 class Verdict(NamedTuple):
@@ -422,7 +427,8 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
                                      status_at=(reg or {}).get("status_at", 0))
     sub = isinstance(job, dict) and "local_agent" in ((job.get("inFlight") or {}).get("kinds") or [])
     jst = JOB_BROKEN if job == JOB_BROKEN else str((job or {}).get("state") or "")
-    ended = ended_shape(job) if live is False else ""
+    # 다른 PC 로 옮겨 간 회차(이슈 #20676)는 끊긴 것이 아니다 — 옮긴 쪽이 까닭을 안다
+    ended = "" if live is not False else ENDED_STOPPED if rnd.moved else ended_shape(job)
     # 타임라인 꼬리는 산 세션(조용함)과 세운 회차(물음으로 끝났나)만 읽는다 — 후보 수백 개마다 열지 않게
     t_at, t_state = timeline_last(rnd.bg) if (isinstance(job, dict) and (live or ended == ENDED_STOPPED)) \
         else ("", "")
@@ -461,7 +467,7 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
                    closed=_closed(conn, rnd, issue), limit_why=limit[1], limit_at=limit[2], limit_window=limit[3], idle=idle,
                    limit_human=bool(reg) and reg.get("kind") == "interactive", want=read.want, ref=read.issue, halt=halt,
                    needs=str(job.get("needs") or "") if rests and isinstance(job, dict) else "",
-                   pc=(reg or {}).get("pc") or "", term=term)
+                   pc=(reg or {}).get("pc") or "", term=term, moved=rnd.moved)
 
 
 def _term_of(rnd, reg):
@@ -592,7 +598,7 @@ def _limit_case(conn, c, row, now):
     case = limitcase.of_row(conn, row, now=t, issue=c.issue)       # 표지(잡 표지·자동 발사 문)는 `of_row` 가 센다 — 대화·카드와 한 판정
     if case is None:
         return None
-    room = acctroom.rows(now=t) or {}
+    room = acctroom.rows(now=t, pc=row.get("pc") or "") or {}
     act = next((r for r in room.get("rows") or () if r.get("active")), None)
     pct = (act or {}).get("weekly_pct")
     acct = f"{act['name']} · 이번 주 {pct}%" if act and pct is not None else (act or {}).get("name") or ""
@@ -608,6 +614,8 @@ def status_line(v, s, row):
     if k == "closed":
         # 닫힌 이슈의 회차는 마지막 단계·한도 글보다 「닫혔다」가 먼저다. 되살아난 세션이면 그것도 적는다(이슈 #20158)
         return "끝남 · 이슈 닫힘" + (" · 세션은 열려 있음" if s.live else "")
+    if s.moved and v.group == "ended":
+        return f"옮겨 감 · {s.moved} 에서 이어 간다"
     if k == "limit" or ((s.limit_why or s.limit_resets) and (v.group == "ended" or k == "relaunch")):
         # 한도로 멈춘 세션 — 산 세션(limit)도, 한도 글에서 끝난 세션(끝남·끊김)도 같은 한 줄. 때는 판정(`limitcase`)의 꼬리다 —
         # 흐른 분·재설정 원문은 싣지 않는다(시안 3절 빈칸 18). 판정이 없으면 머리만
@@ -1719,7 +1727,7 @@ def stop_ask(row, now=None):
     return f'「{row.get("title") or row.get("bg") or ""}」 — {what} 대화 기록은 남는다. 끌까?'
 
 
-def stop_form(row, token, *, back="", cls=""):
+def stop_form(row, token, *, back="", cls="", now=None):
     """이슈 없는 백그라운드 세션(이슈 #20052)과 터미널에서 연 세션(이슈 #20729)의 끄기 폼 — 이슈 목록 시트와 세션 화면이 같이 쓴다. 끌 수 없는
     행은 빈 글. 터미널 세션은 확인 글이 말한 프로세스와 상태의 때(`start`·`was`)를 함께 보내, 그새 바뀌었으면 서버가 끄지 않는다.
     `seen` 은 확인 글이 말한 상태다 — 그린 뒤 다시 일을 시작했으면 서버가 끄지 않는다(`console.handle_sessions_stop`). 닿지 않는 PC 의
@@ -1729,7 +1737,7 @@ def stop_form(row, token, *, back="", cls=""):
     if away := pcmark.talk_why(row.get("pc") or ""):
         return (f'<p class="sl-stop sl-off"><button type="button" class="{cls or "btn sm"}" disabled>{ui.icon("stop_circle")} {STOP_LABEL}</button>'
                 f'{pcmark.why(away)}</p>')
-    ask, term = ui.esc(json.dumps(stop_ask(row), ensure_ascii=False)), row.get("term")
+    ask, term = ui.esc(json.dumps(stop_ask(row, now), ensure_ascii=False)), row.get("term")
     rest = term["state"] == "rest" if term else row.get("kind") == "rest"
     btn = f' class="{cls}"' if cls else ""
     return (f'<form class="sl-stop" action="{ui.addr(STOP_PATH)}" method="post" onsubmit="return confirm({ask})">'
@@ -1763,7 +1771,7 @@ def _fragment_for(conn, c, notes, *, token, now, open_step=None):
     head = "".join(ui.alert(*n) for n in notes) + _perm_box(row) + last
     if c.rnd.iid is None:
         left = f'<p>{ui.esc(c.sig.detail)}</p>' if c.sig.detail else ""
-        return row, head + left + ui.empty("이슈 없는 세션이라 단계가 없다") + open_form(row, token, cls="btn sm") + stop_form(row, token, cls="btn sm danger")
+        return row, head + left + ui.empty("이슈 없는 세션이라 단계가 없다") + open_form(row, token, cls="btn sm") + stop_form(row, token, cls="btn sm danger", now=now)
     watch = ""
     if c.v == ("work", "quiet"):
         # 관전 링크는 브랜치 바로가기 묶음에서 얻는다(이슈 #1119, spec 1113 §4.7) — 폴더 이름으로 슬러그를 지어 내면
@@ -1784,7 +1792,7 @@ def _fragment_for(conn, c, notes, *, token, now, open_step=None):
         row["steps"], c.rnd, token=token, rounds=c.mine, watch=watch,
         relaunch=relaunch, spot=spot, quiet=c.v == ("work", "quiet"),
         open_step=open_step, cost_text=row["cost"], cost_total=as_cost_total(row.get("cost_total"))
-    ) + (stop_form(row, token, cls="btn sm danger") if row["term"] else "")      # 백그라운드 세션은 이슈 대화에서 끈다
+    ) + (stop_form(row, token, cls="btn sm danger", now=now) if row["term"] else "")      # 백그라운드 세션은 이슈 대화에서 끈다
 
 
 def render_steps_fragment(q, *, token, now=None):

@@ -91,6 +91,9 @@ def register(reg):
     reg.prefix("/assist/mail/", gscreens.assist_mail)
     reg.get("/briefing", gscreens.briefing_list)
     reg.prefix("/briefing/", gscreens.briefing_view)
+    for name in gscreens.BRIEFING_RUNS:             # 배치 세션의 `bin/briefing`(이슈 #20676)
+        # note 는 한글이 urlencoded 로 글자당 9바이트라 기본 상한이 빠듯하다
+        reg.post(f"/briefing/run/{name}", gscreens.briefing_run, "json", max_bytes=512 * 1024 if name == "note" else None)
     reg.post("/memo", gscreens.memo_post)
     reg.post("/assist/event", gscreens.form(lambda f: _assist().handle_event(f)))
     reg.post("/assist/event/delete", gscreens.form(lambda f: _assist().handle_event_delete(f)))

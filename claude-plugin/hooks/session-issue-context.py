@@ -41,7 +41,11 @@ SQLite 읽기 하나라 정상값이 수십 ms 다(30배 여유). 짧아서 잘�
 남고, 사람이 fleet 화면에서 그것을 열면 데몬이 **처음 띄운 cwd**(대개 메인 체크아웃 — 워크트리는 이미 지워졌다)에서
 되살린다. 평소 주입문(「결과는 issue-report·issue-close 로」)을 보면 그 세션은 닫힌 이슈의 일을 메인 체크아웃에서
 이어 한다. 그래서 닫힌 이슈의 지난 회차라는 것과 하지 말 일을 적는다. 열린 이슈가 하나라도 섞였으면 평소 주입문이다 —
-그 세션은 아직 일하는 이슈의 몫이다. 상태를 못 읽은 줄이 있으면 닫혔다고 하지 않는다(모르는 것은 평소대로)."""
+그 세션은 아직 일하는 이슈의 몫이다. 상태를 못 읽은 줄이 있으면 닫혔다고 하지 않는다(모르는 것은 평소대로).
+
+**녹음한 생각을 읽는 명령 한 줄**(이슈 #20744)은 이슈 세션과 대화 세션의 주입문에 붙인다. 정적인 팀 규칙에 두면 바로 녹음을
+안 쓰는 관제소에도 실려서, 녹음한 생각의 폴더가 있을 때만 붙인다. 플러그인을 켰는지는 여기서 안 잰다(명령이 말한다) — 재려면
+관제소 트리의 설정 모듈을 실어야 하고 이 훅은 시한이 짧다."""
 import json
 import os
 import re
@@ -83,6 +87,15 @@ CHAT_TAIL = ("이슈가 아니라 대화다. 합격선, 리포트, 닫기가 없
              " 코드를 고칠 때는 워크트리에서 하고 검증 뒤 머지 큐에 올린다.")
 
 
+THOUGHTS_LINE = ("사람이 폰에서 바로 녹음한 생각은 `watchdog thoughts --since <날짜>` 로 읽는다"
+                 "(「이번 주에 녹음한 생각을 정리해 줘」).")
+
+
+def has_thoughts():
+    """녹음한 생각의 폴더가 있나 — 자리는 `plugins/meetings/thoughts.py` 의 `QUICK_DIR` 와 같게 잡는다."""
+    return os.path.isdir(os.environ.get("WATCHDOG_QUICK_DIR") or os.path.join(wdtree.wd_home(), "quick"))
+
+
 def is_chat_primary(lines):
     """주 줄(★, 없으면 첫 줄)이 대화인가. 대화 하나에 이슈가 곁들어 붙은 세션도 주 줄이 대화면 대화다."""
     main = next((ln for ln in lines if ln.lstrip().startswith("★")), lines[0])
@@ -101,11 +114,12 @@ def build_context(stdout):
              if ISSUE_RE.search(ln)]
     if not lines:
         return ""
+    extra = [THOUGHTS_LINE] if has_thoughts() else []
     if is_chat_primary(lines):
-        return "\n".join([CHAT_HEAD] + lines + [CHAT_TAIL])
+        return "\n".join([CHAT_HEAD] + lines + [CHAT_TAIL] + extra)
     if all_closed(lines):
         return "\n".join([CLOSED_HEAD] + lines + [CLOSED_TAIL])
-    return "\n".join([HEAD] + lines + [TAIL])
+    return "\n".join([HEAD] + lines + [TAIL] + extra)
 
 
 def linked_output():

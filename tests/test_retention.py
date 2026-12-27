@@ -1302,7 +1302,7 @@ def test_page_css_uses_14px_and_900px_cards():
 
 def test_phone_top_and_dev_standards_record_the_exception():
     sels = [s for s, _n, _w in ui.PHONE_TOP["/retention"]]
-    assert sels == ["a.rc-disk", "form.rc-plan button"]
+    assert sels == [".wf-seg > a.chip", "a.rc-disk", "form.rc-plan button"]
     text = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "dev-standards.md"),
                 encoding="utf-8").read()
     assert "결정 20485.14" in text and "지우기 확인으로" in text
@@ -1333,3 +1333,76 @@ def test_tmp_row_with_job_off_says_job_off_not_no_job(monkeypatch, tmp_path):
 def test_clean_off_is_core_only():
     with pytest.raises(ValueError):
         retention.make_place("p", {"label": "x", "path": "/x", "clean_off": True}, source="plugin")
+
+
+# ── 작업자 PC 의 몫(이슈 #20676) ──────────────────────────────────────
+
+def test_worker_measures_and_leaves_the_judging_to_the_console(monkeypatch, tmp_path):
+    import farjobs
+    import tracker
+    home = tmp_path / "h"
+    (home / "git" / "x" / ".claude" / "worktrees" / "one").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(config, "MERGE_REPOS", {"x": {"path": f"{home}/git/x"}, "far": {"path": "/srv/far"}, "none": {}})
+    monkeypatch.setattr(retention, "_tmp_swept", lambda: True)
+    given = json.loads(json.dumps(farjobs.job("retention-measure").carry()))
+    assert given == {"tmp_swept": True, "repos": {"x": "~/git/x", "far": "/srv/far", "none": ""}}
+
+    monkeypatch.setattr(config, "RETENTION_DIR", str(tmp_path / "rec"))
+    monkeypatch.setattr(config, "MERGE_REPOS", {})
+    monkeypatch.setattr(retention, "_tmp_swept", lambda: pytest.fail("작업자가 DB 를 물었다"))
+    monkeypatch.setattr(tracker, "connect", lambda *a, **k: pytest.fail("작업자의 몸통이 DB 를 열었다"))
+    monkeypatch.setattr(retention, "_load_plugins", lambda: None)
+    monkeypatch.setattr(retention, "_step_aside", lambda: None)
+    monkeypatch.setattr(retention, "_run", lambda argv, timeout: (0, "0\ttotal\n", ""))
+    monkeypatch.setattr(retention, "apply_alerts", lambda *a, **k: pytest.fail("작업자가 알렸다"))
+    monkeypatch.setattr(retention, "scan_settings", lambda: {"roots": [], "depth": 1, "min_bytes": 1, "timeout": 60})
+    ok, line = farjobs.job("retention-measure").far(given)
+    [rec] = retention.read_rounds()
+    assert ok and line.startswith("자리 "), line
+    assert {"merge-leftover-x", "merge-leftover-far", "tmp", "retention-record"} <= set(rec["places"])
+    assert rec["places"]["merge-leftover-x"]["path"] == f"{home}/git/x/.claude/worktrees" and not [k for k in rec if k[0] == "_"]
+
+
+@pytest.mark.parametrize("given", [None, {}, {"repos": {}}, {"tmp_swept": True, "repos": []}])
+def test_worker_does_not_measure_a_ledger_it_was_not_told(monkeypatch, given):
+    monkeypatch.setattr(retention, "measure", lambda *a, **k: pytest.fail("쟀다"))
+    assert retention._far(given)[0] is False
+
+
+def test_the_console_judges_what_the_workers_measured(monkeypatch):
+    """PC 마다 따로 판정하고, 같은 기록은 두 번 안 보고, 못 읽거나 묵은 PC 는 정상으로도 탈로도 안 센다."""
+    import farside
+    import mirror
+    now, out, st = 1_000_000, [], {}
+    pl = [retention.make_place("tmp", {"label": "임시 폴더", "path": "/t", "owner": "x", "disposal": "비우기", "max_gb": 1, "runner": "batch:x"}, source="t")]
+    said = {}
+
+    def rec(ts, gb):
+        return {"ts": ts, "places": {"tmp": {"path": "/t", "exists": True, "bytes": int(gb * 1e9)}}, "unlisted": [], "scan": [], "roots": []}
+
+    def ask(pc, do, args, *, timeout):
+        if said[pc] is None:
+            raise farside.Away("끊겼다")
+        return {}, json.dumps({"rounds": said[pc]}).encode()
+    monkeypatch.setattr(mirror, "pcs", lambda: ["w1", "w2", "w3", "w4", mirror.LOOP])
+    monkeypatch.setattr(farside, "ask", ask)
+
+    def go():
+        out.clear()
+        retention.far_alerts(pl, st, now, publish=lambda *a: out.append(a))
+        return [(ev, title, pc) for ev, title, _b, _a, pc in out]
+    said.update(w1=[rec(now - 90, 5), {"ts": now, "err": "x"}], w2=None, w3=[rec(now - 90 * 86400, 5)], w4=[rec(now - 90, 0.1)])
+    assert go() == [("to_fail", "🔴 보관: w1 의 임시 폴더 상한 넘음", "w1")]
+    assert go() == []
+    said.update(w1=None, w2=[rec(now - 5, 5)])
+    assert go() == [("to_fail", "🔴 보관: w2 의 임시 폴더 상한 넘음", "w2")]
+    said["w1"] = [rec(now - 1, 0.1)]
+    assert go() == [("to_ok", "✅ 보관: w1 의 임시 폴더 크기 정상", "w1")]
+
+
+def test_a_workers_alert_opens_that_pcs_page(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(retention.notify, "emit_detail", lambda kind, title, **k: seen.update(k) or (True, ""))
+    retention._publish("to_fail", "🔴 보관: w1 의 임시 폴더 상한 넘음", "b", "tmp", "w1")
+    assert seen["url"].endswith("/retention?pc=w1#tmp")

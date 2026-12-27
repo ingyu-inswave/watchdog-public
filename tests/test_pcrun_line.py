@@ -1,7 +1,7 @@
 """`bin/pc-run` 의 줄 고리(`pcrun`, 이슈 #20701) — 차례를 받은 PC 에서만 돌고, 거절·끊김·콘솔 재시작에도 자리를 지킨다."""
 import base64, fcntl, json, os, subprocess, threading
 import pytest
-import config, heavyline, pcrun, pcs
+import config, heavyline, owner, pcrun, pcs
 from test_pcrun import World, _git, _go, _pc, repo  # noqa: F401 — repo 는 fixture
 
 DOWN = pcrun.ApiDown("닿지 않는다")
@@ -671,6 +671,57 @@ def test_tower_ticket_runs_when_the_console_never_answers(repo, state):
     w.down = True
     rc, _out = _go(w, repo, "merge", env=_ticket("t"))
     assert rc == 0 and pcrun.TICKET_WAIT_S <= w.t < pcrun.TICKET_WAIT_S + pcrun.POLL_S and w.ran() == ["t"] and w.locked
+
+
+@pytest.fixture
+def worker(monkeypatch):
+    """이 PC 가 작업자 `pc-b` 다(이슈 #20676)."""
+    monkeypatch.setattr(owner, "worker", lambda: True)
+    monkeypatch.setattr(owner, "pc_name", lambda: "pc-b")
+
+
+def test_a_worker_called_by_its_own_name_runs_here_without_ssh(repo, worker):
+    w = Line(pcs._seen_from([tower(), far()], "pc-b"), [turn("pc-b")])
+    rc, _out = _go(w, repo, "session")
+    assert rc == 0 and w.ran() == ["t"] and w.locked and w.ledger["pc"] == "pc-b"      # `t` 는 「여기서 돈다」
+
+
+def test_a_worker_ticket_runs_by_name_when_the_console_never_answers(repo, state, worker):
+    w = Line([tower()])
+    w.down = True
+    rc, _out = _go(w, repo, "merge", env=_ticket("pc-b"))
+    assert rc == 0 and w.ran() == ["t"] and w.locked
+
+
+def test_the_same_path_on_another_pc_is_not_the_same_test(repo, monkeypatch):
+    def key(me):
+        monkeypatch.setattr(owner, "pc_name", lambda: me)
+        w = Line([tower()], [turn("t")])
+        assert _go(w, repo, "session")[0] == 0
+        return w.forms("run-begin")[0]["same"]
+    assert key("") == key("") != key("pc-b")
+
+
+def test_a_worker_never_takes_the_console_seat_from_the_last_table(repo, state, worker):
+    w = Line([tower()])
+    w.down = True
+    rc, _out = _go(w, repo, "merge", env=_ticket("t"))
+    assert rc == 75 and w.ran() == []
+
+
+@pytest.mark.parametrize("priority,env", [("session", None), ("batch", None), ("merge", None), ("merge", _ticket("t"))])
+def test_a_refused_nameless_worker_runs_nothing_and_says_why(repo, priority, env):
+    w = Line([tower(), far()], [turn("t")])
+    real = w.api
+
+    def api(action, form):
+        if action == "list":
+            raise pcrun.NoName("이름을 모른다")
+        return real(action, form)
+    w.api = api
+    rc, out = _go(w, repo, priority, env=env)
+    assert rc == pcrun.INFRA_RC and w.ran() == [] and out.splitlines()[-1] == pcrun.infra_line("이름을 모른다")
+    assert w.ledger.get("state") == ("failed" if env else None)      # 받아 둔 자리는 닫는다
 
 
 def test_far_ticket_with_the_console_down_ends_with_75(repo, state):

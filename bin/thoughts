@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""폰에서 바로 녹음한 생각을 읽는다(이슈 #20744) — 세션이 「이번 주에 녹음한 생각을 정리해 줘」를 받았을 때 부른다.
+
+읽기만 한다. 고치고 지우는 것은 사람이 「녹음한 생각」 화면에서 한다. 콘솔에 묻지 않고 폴더를 바로 읽어 콘솔이 꺼져 있어도 된다."""
+import argparse
+import datetime
+import json
+import os
+import sys
+import time
+
+WD = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, WD)
+import config  # noqa: E402
+
+
+def _day(text):
+    try:
+        return datetime.datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"날짜는 YYYY-MM-DD 로 적는다: {text}") from None
+
+
+def _midnight(day):
+    """이 PC 시간대의 그날 0시(epoch 초)."""
+    return time.mktime(day.timetuple())
+
+
+def _iso(at):
+    return datetime.datetime.fromtimestamp(at).astimezone().isoformat()
+
+
+def _collect():
+    """녹음한 시각의 오래된 것부터. 화면(`thoughts_page._collect`)과 같은 것을 센다."""
+    import apprec
+    import memos
+    import recdoor
+    import thoughts
+    import thoughts_page
+    # 받은 자리를 먼저 읽는다 — 거꾸로면 그 사이 글이 된 것이 어느 쪽에도 없다.
+    recs = [r for r in apprec.all_recs() if r["kind"] == apprec.QUICK and r["state"] != "done"]
+    out = [{"id": i["id"], "at": i["at"], "secs": i["secs"], "state": "done", "text": i["text"], "word": "",
+            "memos": [m for m in i["memos"] if memos.load_meta(m["mid"]) is not None]} for i in thoughts.all_items()]
+    have, why_not = {i["id"] for i in out}, recdoor.can()["why"]
+    for r in recs:
+        if r["id"] in have:
+            continue
+        # 도구가 없거나 「녹음 받기」가 꺼져 있으면 차례가 안 온다 — 상태의 글은 화면이 짓는 것을 그대로 쓴다.
+        w = thoughts_page._waiting(r, why_not)
+        out.append({"id": r["id"], "at": w["at"], "secs": w["secs"], "state": recdoor.item(r, why_not)["state"], "text": "",
+                    "word": w["word"], "memos": []})
+    return sorted(out, key=lambda i: (i["at"], i["id"]))
+
+
+def _block(item):
+    secs, length = item["secs"], ""
+    if secs is not None:
+        m, s = divmod(secs, 60)
+        length = f" ({s}초)" if not m else f" ({m}분" + (f" {s}초)" if s else ")")
+    body = item["text"].strip() if item["state"] == "done" else f"({item['word']})"
+    return f"## {time.strftime('%Y-%m-%d %H:%M', time.localtime(item['at']))}{length} · {item['id']}\n{body}\n"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="watchdog thoughts", description="폰에서 바로 녹음한 생각을 오래된 것부터 찍는다")
+    ap.add_argument("--since", type=_day, metavar="YYYY-MM-DD", help="이 날 0시부터")
+    ap.add_argument("--until", type=_day, metavar="YYYY-MM-DD", help="이 날 끝까지")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+    folder = config.enabled_plugin_dirs().get("meetings")
+    if not folder:
+        print("회의록 플러그인이 꺼져 있다 — 이 관제소에는 녹음한 생각이 없다", file=sys.stderr)
+        return 1
+    sys.path.append(folder)
+    start = _midnight(args.since) if args.since else float("-inf")
+    end = _midnight(args.until + datetime.timedelta(days=1)) if args.until else float("inf")
+    items = [i for i in _collect() if start <= i["at"] < end]
+    if args.json:
+        print(json.dumps([{"id": i["id"], "at": _iso(i["at"]), "secs": i["secs"], "state": i["state"], "text": i["text"],
+                           "memos": [dict(m, at=_iso(m["at"])) for m in i["memos"]]} for i in items],
+                         ensure_ascii=False, indent=1))
+    elif items:
+        print("\n".join(_block(i) for i in items), end="")
+    else:
+        print("그 사이에 녹음한 생각이 없다")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

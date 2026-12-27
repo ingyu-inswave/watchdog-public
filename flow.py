@@ -144,7 +144,7 @@ _WAIT_TEXT = {"decision": "결정 답 기다림", "card": "질문 카드", "perm
               "held": "글 승인 기다림", "limit": "계정 한도", "blocked": "막힘", "relaunch": "끊김",
               "acct": sl.ACCT_LINE}
 _TAG_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림", "wait:decision": "결정 기다림",
-             "wait:slot": "자리 기다림", "wait:acct": "계정 여유 기다림", "wait:pc": "다른 PC 대기"}
+             "wait:slot": "자리 기다림", "wait:acct": "계정 여유 기다림", "wait:pc": (PC_WAIT := "다른 PC 대기")}
 _STILL = re.compile(r"((?:\d+일 )?(?:\d+시간 )?\d+(?:분|시간|일))째")
 
 # 행 동작 폼의 `back` 값(태스크 5). 받는 쪽 넷(`decisions._back`, `merge_queue._transition`, `sessionlist.handle_launch`,
@@ -1589,10 +1589,14 @@ def attach_shortcuts(out, probe):
     """행마다 브랜치 바로가기 묶음(`shortcuts`, [(라벨, href, 아이콘)])과 낮춤 표지(`low`, 이슈 #20268 — 판·시트의 「낮추기」·「되돌리기」)를
     단다 — ⋯ 메뉴와 상세 패널이 그린다. `probe` 는 `collect` 와 같은 한 벌이다(브랜치 맵·허용목록을 화면당 한 번). 낮춤 상태 파일도 화면당 한 번 읽는다."""
     import issuelow
-    low = issuelow.lowered()
+    low, far = issuelow.lowered(), issuelow.far_lowered()
     for r in out:
         r["shortcuts"] = links.shortcuts(r.get("branch"), probe)
-        r["low"] = not r.get("free") and r.get("iid") in low
+        own = not r.get("free") and r.get("iid") in low
+        pcs = [] if r.get("free") else far.get(r.get("iid"), [])
+        r["low"] = own or bool(pcs)
+        if pcs and not own:
+            r["low_pcs"] = pcs              # 낮춘 곳이 다른 PC 뿐이다 — 다 안 닿으면 「되돌리기」를 잠근다
     return out
 
 

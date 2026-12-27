@@ -227,6 +227,7 @@
     font-size:calc(14px * var(--uz, 1));line-height:calc(21px * var(--uz, 1))}
   .mq .mq-c .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
   .mq .mq-c.r,.mq .mq-lanehead .r{justify-content:flex-end;text-align:right}
+  .mq .mq-c-home{grid-column:span 2}
   .mq .mq-c-now .mq-ic{display:inline-block;flex:none}
   .mq .mq-lane.halt>.mq-row{background:var(--danger-bg)}
   .mq .mq-lane.halt.is-sel>.mq-row{background:var(--sel-bg)}

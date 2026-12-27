@@ -145,3 +145,21 @@
 .mk-p+.mk-p{margin-top:16px}
 .mk-pn{margin:0;font-size:calc(14px * var(--uz, 1));line-height:1.5;overflow-wrap:anywhere}
 .mk-pn+.mk-w{margin-top:4px}
+/* 「뜰 PC」(이슈 #20676) — 저장소 줄 바로 위 한 줄이고, 누르면 그 자리에서 고를 PC 가 펴진다. 세션을 받는 다른 PC 가 있을 때만 선다 */
+.pc-go{grid-column:1/-1;min-width:0;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.pc-gt{display:flex;flex-wrap:wrap;gap:0 8px;align-items:center;min-height:32px;list-style:none}
+.pc-gt::-webkit-details-marker{display:none}
+details.pc-go>.pc-gt{cursor:pointer}
+.pc-gt:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.pc-gl,.pc-gw{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.pc-gn,.pc-gr b{font-weight:600}
+.pc-gc{display:inline-flex;align-items:center;color:var(--accent)}
+.pc-go[open]>.pc-gt .pc-gc .msr{transform:rotate(180deg)}
+.pc-gp{border-top:1px solid var(--border)}
+.pc-gr{display:grid;grid-template-columns:auto minmax(0,auto) minmax(0,1fr);gap:8px;align-items:center;min-height:40px;border-bottom:1px solid var(--border);cursor:pointer}
+.pc-gr input{margin:0;width:16px;height:16px}
+.pc-gr .w{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.pc-gr.off{cursor:default;color:var(--muted)}
+.pc-gr:last-child{border-bottom:0}
+@media (max-width:1179px) and (pointer:coarse){.pc-gt,.pc-gr{min-height:44px}}
+@media (max-width:700px){.pc-gr{grid-template-columns:auto minmax(0,1fr);gap:0 8px;padding:4px 0}.pc-gr .w{grid-column:2}}

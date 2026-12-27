@@ -59,11 +59,14 @@ def _tab_hrefs(html):
 
 def _drawn(seq):
     """드로어 첫 단이 그리는 차례 — 내 메뉴에 「이슈」가 있고 「기술지원」이 없으면 그 바로 뒤에 「기술지원」이 선다(`ui.FIELD_AFTER`, 이슈 #20243
-    판단 5). 「대화」(`ui.TALK_AFTER`, 이슈 #20544 판단 2)도 같은 자리이고 기술지원 앞이다. 저장값과 하단 탭은 그대로다."""
+    판단 5). 「대화」(`ui.TALK_AFTER`, 이슈 #20544 판단 2)도 같은 자리이고 기술지원 앞이다. 「회의록」이 있으면 그 뒤에 「녹음한 생각」이 선다
+    (`ui.THOUGHTS_AFTER`, 이슈 #20744). 저장값과 하단 탭은 그대로다."""
     seq = list(seq)
     if "/issues" in seq:
         at = seq.index("/issues") + 1
         seq[at:at] = [p for p in ("/talk", "/field") if p not in seq]
+    if "/meetings" in seq and "/thoughts" not in seq and "/thoughts" in ui.GROUP:   # 회의록 플러그인을 끈 레인에는 없다
+        seq.insert(seq.index("/meetings") + 1, "/thoughts")
     return seq
 
 

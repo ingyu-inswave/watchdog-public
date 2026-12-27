@@ -31,6 +31,7 @@ import dispatch
 import driver
 import launchgate
 import ledger
+import movedrow
 import notify
 import peersock
 import prompt_pieces
@@ -85,10 +86,18 @@ class Elsewhere(sessguard.RegistryError):
 
 
 def _slot_row(slot, registry):
-    """칸의 세션의 `(산 등록부 행 또는 None, 그 세션이 있는 PC — 이 PC 면 빈 글)`."""
+    """칸의 세션의 `(산 등록부 행 또는 None, 그 세션이 있는 PC — 이 PC 거나 다른 PC 로 옮겨 가 이제 안 잇는 세션이면 빈 글)`."""
     sid = slot.get("sid") or ""
     r = next((x for x in registry() if x["bg"] == slot["bg_id"] or (sid and x["sid"] == sid)), None)
-    return r, r.get("pc", "") if r is not None else sessguard.home_pc(sid=sid, bg=slot["bg_id"])
+    if r is not None:
+        return r, r.get("pc", "")
+    away = "" if movedrow.is_gone(slot["bg_id"]) else sessguard.home_pc(sid=sid, bg=slot["bg_id"])
+    return None, "" if away and _let_go(slot, away) else away
+
+
+def _let_go(slot, pc):
+    """끊긴 `pc` 의 조정자를 관제소가 놓았나(`pcmove.let_slot_go`) — 격리 파일에 있다. 격리가 멈추고 비운 뒤에도 칸이 그대로면 그 PC 에서 끝난 조정자다."""
+    return any(s["bg"] == slot["bg_id"] for s in sessguard._held_back(pc))
 
 
 def slot_pc(conn):
@@ -116,6 +125,10 @@ def slot_state(slot, *, registry=None, agents_all=None):
         if not claude_run.RESUME_SID_RE.match(job["sid"]) or not claude_run.RESUME_CWD_RE.match(job["cwd"] or ""):
             raise Elsewhere(f"{away} 에서 끝난 세션인데 작업 폴더를 모른다")
         return "stopped", {**job, "pc": away}
+    if movedrow.is_gone(slot["bg_id"]):
+        return "gone", "맡던 조정 이슈가 다른 PC 로 옮겨 갔다"
+    if (home := sessguard.home_pc(sid=sid, bg=slot["bg_id"])) and _let_go(slot, home):
+        return "gone", f"{home} 가 끊겨 놓았다"
     # 보관 자리로 옮긴 끝난 조정자는 `--all` 목록에 없다 — 되돌린 뒤 묻는다(이슈 #2134). 안 그러면 「사라짐」으로
     # 접혀 맥락 없는 새 세대가 뜬다.
     claude_run.unarchive(slot["bg_id"])
@@ -273,9 +286,10 @@ def _reach_slot(conn, slot, msg, *, registry, agents_all, post, resume):
     sid = x["sid"]
     if not sessionchat._claim_wake(sid):
         return "waking", None
-    woke, out = False, ""
+    woke, out, later = False, "", False
     try:
-        woke, out = sessionchat._call_resume(resume, sid, msg, x["cwd"], here=not x.get("pc"))
+        got = sessionchat._call_resume(resume, sid, msg, x["cwd"], here=not x.get("pc"))
+        (woke, out), later = got, isinstance(got, dispatch.Shut)
     finally:
         sessionchat._release_wake(sid, woke is not False)
     if woke is None:
@@ -283,6 +297,8 @@ def _reach_slot(conn, slot, msg, *, registry, agents_all, post, resume):
     if woke == sessionchat.RUNS:            # 글은 안 들어갔다 — 소켓이 선 뒤에 넣는다
         up = _when_up(sid, registry or sessguard.registry_rows)
         return ("waking", None) if up is None else _post_slot(up, msg, post)
+    if later:                               # 실패가 아니라 기다림이다 — 글은 안 들어갔다
+        return "elsewhere", out
     return ("woke", sid) if woke else ("wake-failed", (out or "")[:120])
 
 

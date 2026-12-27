@@ -7,13 +7,17 @@
 `hooks.json` 에 적힌 훅을 그대로** 부르고 그 답(deny, `continue:false`, 깨우기)을 듣는다.
 
     >>sh <셸 한 줄>         나온 글과 코드를 기록과 `~/fake/ran` 에 적는다
-    >>loop <이름>           0.3초마다 도구를 부르며 `~/fake/loop.<이름>` 에 단조 시각을 한 줄씩 적는다. `~/fake/end.<이름>` 이 생기면 끝난다
+    >>loop <이름> [초] [바이트]   0.3초(나 준 초)마다 도구를 부르며 `~/fake/loop.<이름>` 에 단조 시각을 한 줄씩 적는다. 도구의 답은 준 만큼 길다.
+                            `~/fake/end.<이름>` 이 생기면 끝난다
+    >>fill <KB>             지난 기록을 그만큼 적는다. 도구가 아니다
     >>both <이름>           본 세션과 하위 에이전트가 나란히 `loop` 를 돈다(하위의 이름은 `<이름>.sub`)
 
-조종: `~/fake/lag` 가 있는 동안 일을 시작해도 잡 상태(`state.json`)는 앞의 값이다(진짜는 몇 초 늦다).
+조종: `~/fake/auto` 의 글은 새로 뜬 세션마다 발사문 뒤에 붙는다 — 옮겨 온 세션도 뜨자마자 도구를 부르게 한다. `~/fake/lag` 가 있는 동안 일을 시작해도 잡 상태(`state.json`)는 앞의 값이다(진짜는 몇 초 늦다).
 
 장부(시험이 읽는다): `claude-calls` 부른 명령줄, `fake/starts` 뜬 세션마다 `{sid, how, name, text, pid, t}`, `fake/heard` 소켓으로 온 글마다 `{sid, text, t}`,
-`fake/ran` 돌린 셸마다 `{sid, cmd, rc, out, t}`, `fake/denied` 훅이 막은 도구마다 `{sid, tool, why, t}`. `t` 는 단조 시각이다."""
+`fake/ran` 돌린 셸마다 `{sid, cmd, rc, out, t}`, `fake/denied` 훅이 막은 도구마다 `{sid, tool, why, t}`. `fake/tools` 훅을 지난
+도구의 시작과 끝(`calls.py` 가 읽는다). `t` 는 단조 시각이다."""
+import base64
 import json
 import os
 import re
@@ -193,7 +197,11 @@ class Session:
         why, end = self.hook("PreToolUse", name, agent, tool_input=args, tool_use_id=tid)
         if why:
             note("denied", sid=self.sid, tool=name, why=why, agent=agent)
+        if not why:
+            note("tools", sid=self.sid, name=self.name, tool=name, agent=agent, id=tid, end=False)
         out = why or run()
+        if not why:
+            note("tools", sid=self.sid, name=self.name, tool=name, agent=agent, id=tid, end=True)
         self.write("user", agent, promptId=self.prompt, toolUseResult={"stdout": out, "stderr": "", "interrupted": False}, message={"role": "user", "content": [
             {"tool_use_id": tid, "type": "tool_result", "content": out, "is_error": bool(why)}]})
         if not why:
@@ -205,15 +213,22 @@ class Session:
         note("ran", sid=self.sid, cmd=cmd, rc=p.returncode, out=p.stdout[-2000:])
         return p.stdout[-2000:] or f"rc={p.returncode}"
 
-    def loop(self, name, agent=""):
+    def fill(self, kb):
+        for _ in range(int(kb) // 8):
+            self.says({"type": "text", "text": base64.b64encode(os.urandom(6000)).decode()})
+        return True
+
+    def loop(self, spec, agent=""):
+        name, sec, size = spec.split() if " " in spec else (spec, LOOP_SEC, 0)
+
         def beat():
             with open(os.path.join(FAKE, f"loop.{name}"), "a", encoding="utf-8") as f:
                 f.write(f"{time.monotonic():.3f}\n")
-            return "똑"
+            return "똑" + base64.b64encode(os.urandom(int(size) * 3 // 4)).decode()
         while not os.path.exists(os.path.join(FAKE, f"end.{name.partition('.')[0]}")):
             if not self.tool("Read", {"file_path": "a.py"}, beat, agent):
                 return False
-            time.sleep(LOOP_SEC)
+            time.sleep(float(sec))
         return True
 
     def both(self, name):
@@ -317,6 +332,8 @@ def launch(a, bg=True):
         old = _load(os.path.join(JOBS, sid[:8], "state.json"))
         if old.get("sessionId") == sid and sid not in alive():
             spec = {"sid": sid, "bg": True, "name": old["name"], "cwd": old["cwd"], "flags": old["respawnFlags"], "created": old["createdAt"]}
+    if spec is None and (more := _read(os.path.join(FAKE, "auto"))):
+        text += "\n" + more
     if spec is None:                    # 산 세션이나 모르는 번호를 이으면 진짜 CLI 처럼 새 번호의 사본이 뜬다
         spec = {"sid": str(uuid.uuid4()), "bg": bg, "name": o.get("--name", "이름 없음"), "cwd": os.getcwd(),
                 "flags": [x for k, v in o.items() if k not in ("--bg", "--term", "--resume") for x in ([k] if v is True else [k, v])]}

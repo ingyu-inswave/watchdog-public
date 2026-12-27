@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -125,9 +126,11 @@ def test_call_unreachable_is_code_zero_net(tmp_path, monkeypatch):
 def test_call_connect_is_capped_at_two_seconds(tmp_path, monkeypatch, scheme):
     """연결은 요청의 기다림 상한과 따로 2초에서 끊는다(spec 3.5 「연결 2초」, 최종 리뷰 I2) — 닿지 않는 주소에 30초짜리 본문
     요청을 해도 연결에서 2초 남짓에 코드 0 으로 돌아온다."""
-    seen = []
+    seen, me, real = [], threading.get_ident(), socket.create_connection
 
     def stuck(addr, timeout=None, *a, **kw):              # 응답 없는 주소로 가는 연결 — 상한까지 매달린다
+        if threading.get_ident() != me:                  # 앞 시험이 남긴 스레드의 연결 — 이 시험의 것이 아니다(이슈 #20747)
+            return real(addr, timeout, *a, **kw)
         seen.append(timeout)
         time.sleep(timeout if isinstance(timeout, (int, float)) else 10)
         raise TimeoutError("timed out")

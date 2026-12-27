@@ -294,7 +294,7 @@ def test_batch_wires_card(monkeypatch):
     assert got["card"] is limitcard.after_wake
     src = open(os.path.join(os.path.dirname(__file__), "..", "batch.py"), encoding="utf-8").read()
     main = src[src.index("_now_arg = sys.argv[1]"):]
-    assert main.index("resume_on_acct(_now_arg)") < main.index("limit_card(_now_arg)")
+    assert main.index("resume_on_acct(_now_arg") < main.index("limit_card(_now_arg)")
     seen = {}
     monkeypatch.setattr(limitcard, "tick", lambda c, *, now: seen.update(now=now))
     batch.limit_card(NOW)

@@ -116,7 +116,7 @@ def test_pc_page_line(conn):
 
     def page():
         return pc_view.render_page(board, bad=None, warn="", now=NOW, token="T")
-    assert "data-copy" not in page()
+    assert '<div class="meta" data-copy>' not in page() and 'class="band dg" data-copy' not in page()      # 「명령 복사」의 `data-copy="…"` 와 다른 것이다
     defaults.put(conn, "copy.pc", "lg")
     copystate.begin("lg", NOW - MIN)
     h = page()

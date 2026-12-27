@@ -1,7 +1,8 @@
-"""meetings 팀 플러그인(이슈 #947 판 E) — 회의록, 메모, 회의록 메일 공유, STT 인제스트.
+"""meetings 팀 플러그인(이슈 #947 판 E) — 회의록, 메모, 회의록 메일 공유, STT 인제스트, 녹음한 생각.
 
-라우트는 정확 셋(목록, 업로드 둘), 접두 둘(상세·녹음 조각, 메모 상세), 술어 넷(회의록·메모 동작, 앱 녹음의 글·단추)이다.
-검색 갈래 둘, 번호 점프 제공자, 폰 앱 녹음 제공자(`recdoor`), 받아쓰기 제공자(`sttdoor`), 백업 대상 둘, 메뉴 한 줄(「기록」 그룹 맨 앞)을 등록한다.
+라우트는 정확 여섯(목록, 업로드 둘, 녹음한 생각과 그 정리·본 때), 접두 셋(상세·녹음 조각, 메모 상세, 바로 녹음의 소리), 술어 여섯(회의록·메모 동작,
+앱 녹음의 글·단추, 바로 녹음의 글·단추)이다.
+검색 갈래 둘, 번호 점프 제공자, 폰 앱 녹음 제공자(`recdoor`), 받아쓰기 제공자(`sttdoor`), 백업 대상 셋, 보관 대장 한 줄, 메뉴 두 줄(「기록」 그룹 맨 앞의 회의록과 그 뒤의 녹음한 생각)을 등록한다.
 
 동작 술어는 옛 콘솔 사슬의 허용 목록 그대로다 — 목록 밖 꼬리(`…/rerun/`)는 표가 모르는 주소라
 토큰 검사 전에 404 다(라우트 골든). 동작 이름은 꼬리로 가른다(옛 사슬과 같이 `endswith`) — 앞을
@@ -11,6 +12,8 @@ import memos
 import recdoor
 import share
 import sttdoor
+import thoughts
+import thoughts_page
 import ui
 
 # (꼬리, 처리) — 옛 사슬의 갈래 순서 그대로다. 꼬리끼리 겹치지 않는다. 처리 함수는 부를 때 모듈에서
@@ -26,8 +29,11 @@ _N = (("/rerun", lambda mid, form: memos.handle_rerun(mid)),
       ("/to-issues", lambda mid, form: memos.handle_to_issues(mid, form)),
       ("/delete", lambda mid, form: memos.handle_delete(mid)))
 _R = (("/text", lambda rid, form: recdoor.handle_text(rid, form)),)      # 수거기가 앱 녹음의 글을 올린다(이슈 #20594)
+_T = (("/text", lambda rid, form: recdoor.handle_text(rid, form, quick=True)),)      # 바로 녹음의 글(이슈 #20744)
 _D = (("/again", lambda rid, form: recdoor.handle_again(rid)),            # 「폰에서 받은 녹음」 카드의 단추
       ("/delete", lambda rid, form: recdoor.handle_delete(rid)))
+_Q = (("/again", lambda rid, form: thoughts_page.handle_again(rid, form)),       # 「녹음한 생각」의 단추
+      ("/delete", lambda rid, form: thoughts_page.handle_delete(rid, form)))
 
 
 def _pred(prefix, acts, skip=()):
@@ -97,6 +103,10 @@ def register(reg):
     reg.get("/meetings", _list)
     reg.prefix("/meetings/", _meeting_get)
     reg.prefix("/memos/", _memo_get)
+    reg.get(thoughts_page.PATH, thoughts_page.page)
+    reg.prefix(thoughts_page.PATH + "/", thoughts_page.sound)
+    reg.post("/thoughts/tidy", thoughts_page.post_tidy, resp="json")
+    reg.post("/thoughts/seen", thoughts_page.post_seen, resp="json")
     reg.post("/meetings/upload", _wrap(lambda p, f: meetings.handle_upload(f)),
              max_bytes=lambda: meetings.UPLOAD_MAX_BYTES)
     reg.post("/memos/upload", _wrap(lambda p, f: memos.handle_upload(f)))
@@ -107,9 +117,14 @@ def register(reg):
                    label="/memos/<id>/rerun")
     reg.post_match(_pred("/meetings/rec/", _R), _wrap(_action("/meetings/rec/", _R)),
                    label="/meetings/rec/<id>/text", max_bytes=lambda: meetings.UPLOAD_MAX_BYTES)
+    reg.post_match(_pred("/thoughts/", _T), _wrap(_action("/thoughts/", _T)),
+                   label="/thoughts/<id>/text", max_bytes=lambda: meetings.UPLOAD_MAX_BYTES)
     reg.post_match(_pred("/meetings/rec/", _D), _wrap(_action("/meetings/rec/", _D)),
                    label="/meetings/rec/<id>/delete")
+    reg.post_match(_pred("/thoughts/", _Q), _wrap(_action("/thoughts/", _Q)),
+                   label="/thoughts/<id>/delete")
     reg.menu("/docs", "/meetings", "회의록", "mic", after=None, hotkey="t")
+    reg.menu("/docs", thoughts_page.PATH, thoughts_page.TITLE, "lightbulb", after="/meetings", hotkey="")
     for specs in meetings.LAUNCH_SPECS.values():     # 정리 세션의 모델·effort
         for spec in specs:
             reg.setting(spec, group=("meetings", "회의록"))
@@ -122,3 +137,8 @@ def register(reg):
                       lambda mid: memos.read_text(mid, "notes.md"), "/memos")
     reg.backup("tree", "meetings", lambda: meetings.MEETINGS_DIR)
     reg.backup("tree", "memos", lambda: memos.MEMOS_DIR)
+    reg.backup("tree", "quick", lambda: thoughts.QUICK_DIR)
+    reg.retention("quick", {
+        "label": "녹음한 생각", "path": lambda: thoughts.QUICK_DIR, "owner": "thoughts", "disposal": "알림만",
+        "note": "바로 녹음한 것의 글과 소리다 — 하루 10분이면 한 해에 약 0.9GB",
+        "clean_why": {"short": "사람만 지움", "long": "저절로 지우지 않는다 — 「녹음한 생각」 화면에서 사람이 지울 때만 없어진다"}})

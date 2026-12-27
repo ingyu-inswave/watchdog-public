@@ -156,6 +156,16 @@ def test_leaving_with_a_fold_open_takes_the_entry_first():
     assert got == [[0, 0], 0, 1, 1, [["a", 0], ["f", 0, "b"]], 0, False]
 
 
+def test_panel_that_stays_is_left_as_it_is():
+    """`stay` 로 연 판(「녹음한 생각」의 고르기) — 링크를 눌러 떠나도 닫지 않고, 돌아와 새로 실린 문서는 남은 칸을 새로 쌓지 않고 물려받는다."""
+    pre = """var n = 0, p = {hidden: false}, A = {target: '', click: function(){ n += 10; }};
+      function sit(){ window.wdBack.panel(p, function(){ n++; p.hidden = true; }, null, true); }
+      function tap(){ var e = {held: 0, preventDefault: function(){ this.held++; }, stopImmediatePropagation: function(){}, target: {closest: function(){ return A; }}}; DS.click(e); return e.held; }"""
+    assert _run("sit(); var h = tap(); await rest(); var o = [h, n, st()]; back(); await rest(); return [o, n, st()];", pre) == [[0, 0, [1, 1, True]], 1, [0, 0, False]]
+    pre += "H.pushState({bk: 1}); H.pushes = 0;"
+    assert _run("sit(); fire('pageshow'); await rest(); var o = [st(), H.pushes]; back(); await rest(); return [o, n, st()];", pre) == [[[1, 1, True], 0], 1, [0, 0, False]]
+
+
 def test_other_layers_do_not_hear_our_steps():
     """우리 칸에 내려앉은 popstate 는 셸 시트·＋ 의 듣개에 안 간다 — 시트가 남긴 칸이 있으면 아무 popstate 에나 한 칸 더 물러서서 아래 창까지 닫았다."""
     got = _run("var a = show('a'), b = show('b'); back(); await rest(); var one = heard; back(); await rest(); return [one, heard];",
@@ -185,3 +195,12 @@ def test_leave_closes_everything_and_waits_for_the_entries():
     got = _run("var o = [], a = show('a'), b = show('b'); window.wdBack.leave(function(){ o.push(st()); }); var m = o.length; await rest(); var g = H.gos.slice();"
                "window.wdBack.leave(function(){ o.push('now'); }); phone = false; show('c'); window.wdBack.leave(function(){ o.push('desk'); }); return [m, a.open, b.open, o, g];")
     assert got == [0, False, False, [[0, 0, False], "now", "desk"], [-2]]
+
+
+def test_entries_we_return_to_do_not_scroll_and_get_their_mode_back():
+    """돌아올 칸은 굴림을 되살리지 않는다(이슈 #20741) — 폰 껍데기에서 주소의 `#` 자리로 굴러가 읽던 줄을 잃었다. 다 걷고 나면 처음 값이다."""
+    mode = ("Object.defineProperty(H, 'scrollRestoration', {get: function(){ return H.es[H.i].sr || 'auto'; }, set: function(v){ H.es[H.i].sr = v; }});"
+            "function srs(){ return H.es.slice(1).map(function(e){ return e.sr || 'auto'; }); }")
+    assert _run("show('a'); var o = srs(); show('b'); var m = srs(); back(); var x = srs(); await rest(); var y = srs(); back(); await rest(); return [o, m, x, y, srs()[0], st()];", mode) == [
+        ["manual", "auto"], ["manual", "manual", "auto"], ["manual", "manual", "auto"], ["manual", "manual", "auto"], "auto", [0, 0, False]]
+    assert _run("var a = show('a'); a.close(); await rest(); return [srs()[0], st()];", mode) == ["auto", [0, 0, False]]      # 단추로 닫은 길

@@ -15,7 +15,11 @@
 - 트래커는 묶기 한 번(`groups`) 동안 연결 하나로 읽는다(`Attr.held`) — 처음 보는 세션이 여럿이어도 연결은 하나다.
 - 프로세스 읽기(environ·cwd·cmdline)는 비싸서 `(pid, 시작 틱)` 으로 `TTL_S` 동안 들고 있는다. 시작 틱이 같이 열쇠라
   pid 가 다시 쓰이면 다른 칸이다.
-- 이 모듈은 `console` 을 import 하지 않는다(콘솔은 `__main__` 이라 두 벌이 실린다). 트래커 DB 는 쓸 때만 늦게 import 한다."""
+- 이 모듈은 `console` 을 import 하지 않는다(콘솔은 `__main__` 이라 두 벌이 실린다). 트래커 DB 는 쓸 때만 늦게 import 한다.
+
+**다른 PC 의 몫**(이슈 #20676). 창구의 동사 `load` 가 그 PC 에서 `far_reply` 를 부른다. 그 PC 는 DB 가 없어 세션은 `s:<id8>` 로 묶어 주고, 이슈로 바꾸는 것은
+관제소다(`Far.add`). 화면은 창구를 기다리지 않는다 — 들고 있는 마지막 값을 쓰고 뒤에서 새로 묻는다. 마지막 값이 `FAR_KEEP_S` 를 넘긴 PC 의 이슈는
+`unknown` 에 선다(빈칸이면 「안 쓴다」로 읽힌다)."""
 import contextlib
 import os
 import re
@@ -25,6 +29,8 @@ import time
 
 DATA_PATH = "/issues/load"
 TTL_S = 60.0            # 읽은 열쇠·id8 → 주 이슈를 이만큼 들고 있는다
+FAR_ASK_S, FAR_KEEP_S = 5.0, 20.0       # 다른 PC 에 다시 묻는 사이 · 마지막 값을 지금 값으로 치는 동안
+FAR_WAIT_S = 8
 CACHE_MAX = 4096        # 들고 있는 것이 이보다 많으면 비운다
 
 _GATE_CWD = re.compile(r"_(?:gate|skip|base)-(?:worktree-)?i(\d+)-")      # 관제소 `_gate-worktree-i20268-…` · EdgeSquare `_gate-i2511-…`
@@ -175,7 +181,8 @@ class Attr:
             self._tls.held = None
             h.close()
 
-    def _issue(self, id8):
+    def issue(self, id8):
+        """세션 id8 → 주 이슈, 없으면 None."""
         now = self._clock()
         with self._lock:
             hit = self._jobs.get(id8)
@@ -196,7 +203,7 @@ class Attr:
         if hit and now - hit[0] < TTL_S:
             return hit[1], hit[2]
         env, cwd, cmd, mine, comm, exe = read_proc(self._root, pid)
-        got = key_of(env, cwd, cmd, mine, self._issue), is_session_body(comm, cmd, exe)
+        got = key_of(env, cwd, cmd, mine, self.issue), is_session_body(comm, cmd, exe)
         with self._lock:
             if len(self._keys) >= CACHE_MAX:
                 self._keys.clear()
@@ -252,8 +259,124 @@ def by_issue(rows, attr):
 
 def load_reply(sampler, attr, low=()):
     """`GET /issues/load` 의 몸 — `{"state", "at", "issues": {"<N>": {cpu, gate, n}}, "low": [N, …]}`.
-    `state` 는 수집기의 프로세스 훑기 상태(`off`·`measuring`·`ready`)를 그대로 따르고, 준비되기 전에는 `issues` 가 빈 값이다."""
+    `state` 는 수집기의 프로세스 훑기 상태(`off`·`measuring`·`ready`)를 그대로 따르고, 준비되기 전에는 `issues` 가 빈 값이다.
+    작업자에서는 열쇠에 번호와 `s:<id8>` 이 섞인다(`far_reply`)."""
     state = sampler.view()["procs"]["state"]
     ptab = sampler.proc_table() if state == "ready" else {"at": None, "rows": ()}
     got = by_issue(ptab["rows"], attr)
-    return {"state": state, "at": ptab["at"], "issues": {str(n): got[n] for n in sorted(got)}, "low": sorted(low)}
+    return {"state": state, "at": ptab["at"], "issues": {str(n): got[n] for n in sorted(got, key=lambda n: (isinstance(n, str), n))}, "low": sorted(low)}
+
+
+# ── 다른 PC ─────────────────────────────────────────────────────────────────
+
+FAR_ATTR = Attr(issue_of_job=lambda id8: f"s:{id8}")        # 작업자의 매기는 이 — 세션 번호까지만 안다
+
+
+def far_reply(sampler=None):
+    """작업자: 동사 `load` 의 답 — `load_reply` 와 같은 꼴이고 `issues` 의 열쇠가 이슈 번호(워크트리·게이트)이거나 `s:<id8>`(세션)이다."""
+    import boxstat
+    import issuelow
+    if sampler is None:
+        sampler = boxstat.SAMPLER
+        boxstat.start_thread()
+    sampler.procs_wanted()
+    return load_reply(sampler, FAR_ATTR, issuelow.lowered())
+
+
+def _known_pcs():
+    """거울을 못 훑을 때 세션 행에 적힌 다른 PC — DB 도 못 읽으면 빈 목록."""
+    import tracker
+    try:
+        conn = tracker.connect()
+        try:
+            return [r[0] for r in conn.execute("SELECT DISTINCT pc FROM issue_session WHERE pc<>'' ORDER BY pc")]
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return []
+
+
+class Far:
+    """관제소: 다른 PC 마다의 마지막 `load` 답. `ask(pc) -> dict` 는 시험이 갈아 끼운다. 묻는 스레드는 PC 마다 많아야 하나다."""
+
+    def __init__(self, ask=None, clock=time.monotonic):
+        self._ask, self._clock, self._lock = ask or self._far, clock, threading.Lock()
+        self._got, self._asked, self._busy = {}, {}, set()       # pc → (받은 때, 답) · 물은 때 · 묻는 중
+
+    @staticmethod
+    def _far(pc):
+        import farside
+        return farside.ask(pc, "load", {}, timeout=FAR_WAIT_S)[0]
+
+    def _pull(self, pc):
+        try:
+            got = self._ask(pc)
+            if got.get("state") == "ready" and isinstance(got.get("issues"), dict):
+                with self._lock:
+                    self._got[pc] = self._clock(), got
+        except Exception:  # noqa: BLE001 — 못 읽은 것은 묵은 값이 말한다(`view`)
+            pass
+        finally:
+            with self._lock:
+                self._busy.discard(pc)
+
+    def view(self, pc):
+        """`(지금 쓸 답 | None, 모르나)` — 기다리지 않는다. 보기 시작한 지 `FAR_KEEP_S` 안에는 모르는 것이 아니라
+        재는 중이다. 그동안 줄 값은 `FAR_KEEP_S` 안에 받은 것뿐이다 — 한참 뒤에 다시 연 목록에 옛 값이 지금 값으로 서지 않게."""
+        now = self._clock()
+        with self._lock:
+            hit, last = self._got.get(pc), self._asked.get(pc)
+            first = last is None or now - last[1] > FAR_KEEP_S          # 아무도 안 보던 동안은 안 물었다 — 「모름」이 아니다
+            start = now if first else last[0]
+            go = pc not in self._busy and (first or now - last[2] >= FAR_ASK_S)
+            self._asked[pc] = start, now, now if go else last[2] if last else now
+            if go:
+                self._busy.add(pc)
+        if go:
+            threading.Thread(target=self._pull, args=(pc,), name=f"far-load-{pc}", daemon=True).start()
+        if now - max(start, hit[0] if hit else start) > FAR_KEEP_S:
+            return None, True
+        return hit[1] if hit and now - hit[0] <= FAR_KEEP_S else None, False
+
+    def add(self, got, attr=ATTR):
+        """`load_reply` 의 답에 다른 PC 의 몫을 더한다 — 이슈마다 `pcs`(PC → 코어), 못 읽은 PC 의 산 세션이 붙은 이슈는 `unknown` `{"<N>": "<PC>"}`.
+        산 목록을 못 읽은 PC 의 세션은 DB 의 세션 행으로 안다. 다른 PC 가 없으면 받은 것 그대로다."""
+        import mirror
+        import pcmark
+        import sessguard
+        if not pcmark.far():
+            return got
+        try:
+            pcs = [pc for pc in mirror.pcs() if pc != mirror.LOOP]
+        except mirror.Unreadable:
+            pcs = _known_pcs()
+        issues, unknown, lost = got["issues"], {}, set()
+        with attr.held():
+            for pc in pcs:
+                far, dark = (None, True) if sessguard.away_why(pc) else self.view(pc)
+                if dark:
+                    lost.add(pc)
+                for k, v in (far or {}).get("issues", {}).items():
+                    n = attr.issue(k[2:]) if k.startswith("s:") else int(k)
+                    if n is None:
+                        continue
+                    a = issues.setdefault(str(n), {"cpu": 0.0, "gate": 0.0, "n": 0})
+                    for c in ("cpu", "gate", "n"):
+                        a[c] = round(a[c] + v[c], 1)
+                    at = a.setdefault("pcs", {})
+                    at[pc] = round(at.get(pc, 0) + v["cpu"], 1)
+            for pc in sorted(lost):
+                rows = mirror.live(pc).rows
+                if rows is None:
+                    try:
+                        rows = sessguard._maybe_shown(pc)
+                    except sessguard.RegistryError:         # DB 도 못 읽는다 — 이름 댈 이슈가 없다
+                        rows = ()
+                for r in rows:
+                    n = attr.issue(r.get("bg") or str(r.get("sid"))[:8])
+                    if n is not None:
+                        unknown[str(n)] = pc
+        return {**got, "unknown": unknown}
+
+
+FAR = Far()

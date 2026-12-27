@@ -27,7 +27,7 @@ def said(repo, monkeypatch):  # noqa: F811
     return out
 
 
-# 판 5 앞의 워커(ec6867cc5)가 돌던 그대로다
+# 판 5 앞의 워커(ec6867cc5)가 돌던 그대로다. 게이트 없는 3-way 만 산 폴더 밖에서 만들어 올리는 꼴로 바뀌었다(이슈 #20748)
 GATED = """\
 rev-parse --is-inside-work-tree
 symbolic-ref --short HEAD
@@ -67,7 +67,14 @@ diff --cached --name-only -z
 merge-base --is-ancestor develop f2
 diff --cached --name-only -z
 log --no-color --format=%H%aI%s develop..f2
-merge --no-ff f2 -m [#1] 머지: f2 — 관제소 머지 큐(초록: 초록)
+rev-parse HEAD^{commit} f2^{commit}
+merge-base --is-ancestor #4 #3
+merge-tree --write-tree --name-only --messages #3 #4
+hook run --ignore-missing prepare-commit-msg -- MSG merge
+hook run --ignore-missing commit-msg -- MSG
+config --type=bool commit.gpgSign
+commit-tree #5 -p #3 -p #4 -F MSG
+merge --ff-only #6
 rev-parse --short HEAD
 config --get remote.origin.url
 rev-parse develop^{tree}
@@ -77,7 +84,7 @@ MEASURE = """\
 rev-parse -q --verify MERGE_HEAD
 merge-base --is-ancestor f2 develop
 rev-list --ancestry-path --reverse f2..develop
-rev-parse --short #4"""
+rev-parse --short #6"""
 
 
 def test_a_row_of_this_pc_asks_git_the_same_words(conn, repo, gate, said):  # noqa: F811
@@ -97,8 +104,9 @@ def test_a_row_of_this_pc_asks_git_the_same_words(conn, repo, gate, said):  # no
 
 
 def _plain(said):
-    """`\\x1f` 같은 칸막이와 짧은 sha 를 지운 글."""
-    return re.sub(r"\b[0-9a-f]{7}\^", "S^", re.sub("[\0-\x09\x0b-\x1f]", "", "\n".join(said)))
+    """`\\x1f` 같은 칸막이와 짧은 sha, 문구 파일의 자리를 지운 글."""
+    text = re.sub(r"\S+/MERGE_MSG", "MSG", "\n".join(said))
+    return re.sub(r"\b[0-9a-f]{7}\^", "S^", re.sub("[\0-\x09\x0b-\x1f]", "", text))
 
 
 @pytest.mark.parametrize("pc, full, want", [

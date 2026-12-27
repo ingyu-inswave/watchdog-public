@@ -184,7 +184,7 @@ def _settings(conn):
     import factory_basket
     import settings_page
     titles, joined, drivers, out = dict(defaults.GROUPS), _joined(conn), driver.visible(conn), []
-    off = frozenset() if driver.uses_claude(conn) else defaults.CLAUDE_KEYS
+    off = settings_page.off_keys(conn)
     options = defaults.session_options(conn)
     for s in defaults.SPECS:
         if s.key in off:
@@ -205,8 +205,9 @@ def _settings_version(conn):
     # 불변 튜플이라 바뀐 것이 없으면 같은 객체 견주기로 끝난다 — 플러그인이 칸을 더하면 새 튜플이다(`defaults.add_specs`)
     import driver
     import factory_basket
+    import settings_page
     return (defaults.SPECS, defaults.GROUPS, _joined(conn), _skipped(), factory_basket.publisher(), driver.visible(conn),
-            driver.uses_claude(conn), driver.catalog("session", conn))
+            settings_page.off_keys(conn), driver.catalog("session", conn))
 
 
 def _keys(conn):
@@ -218,13 +219,18 @@ def _keys(conn):
     return out
 
 
+def _jobs(conn):
+    import batch
+    return batch.live_jobs(conn)
+
+
 def _batch(conn):
     return [Entry(f"job-{j['id']}", j["name"], "배치", (norm(j["name"]), norm(j.get("catalog_key")), "", "", ""))
-            for j in tracker.batch_jobs(conn)]
+            for j in _jobs(conn)]
 
 
 def _batch_version(conn):
-    return tuple(conn.execute("SELECT COUNT(*), MAX(id), group_concat(name,'|') FROM batch_job").fetchone())
+    return tuple((j["id"], j["name"]) for j in _jobs(conn))
 
 
 register(Source("settings", "search.find.settings", "설정", "/settings", "설정",
@@ -232,7 +238,7 @@ register(Source("settings", "search.find.settings", "설정", "/settings", "설�
 register(Source("keys", "search.find.keys", "단축키", "/keys", "단축키",
                 _keys, lambda conn: (keytable.ROWS, keytable.FOLDS), lambda conn: len(keytable.all_rows())))
 register(Source("batch", "search.find.batch", "배치", "/batch", "배치",
-                _batch, _batch_version, lambda conn: conn.execute("SELECT COUNT(*) FROM batch_job").fetchone()[0]))
+                _batch, _batch_version, lambda conn: len(_jobs(conn))))
 
 
 # ── 목록 화면 원천 셋(판 2, 판단 57) — 공장값은 끔 ────────────────────────────────

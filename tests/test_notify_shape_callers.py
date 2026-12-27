@@ -51,6 +51,7 @@ DYNAMIC = {
     "limitcard.py:_emit": "꼴 대상 아님 — 계정 한도 카드 종류만 지나간다(ACCT_KINDS)",
     "notify.py:emit": "안에서 about·gist 를 준다 — **kw 로 `emit_detail` 에 그대로 넘긴다",
     "merge_worker.py:_notify": "안에서 about·gist 를 준다 — 인자로 받아 넘긴다, 부르는 자리가 줌",
+    "mergehome.py:_say": "안에서 about·gist 를 준다 — 집의 `_notify` 가 받은 칸을 되넘긴다, 부르는 자리가 줌",
     "plugin_registry.py:report": "꼴 대상 아님 — 여기는 주입된 emit 을 부를 뿐이고, 안쪽 `_emit` 이 other 를 `lane=\"alert\"`·about·gist 로 직접 줘 그 호출을 이 그물이 잰다",
     "tick.py:emit_detail": "안에서 about·gist 를 준다 — **kw 로 넘긴다, 부르는 자리가 줌",
 }
@@ -64,6 +65,7 @@ WRAPPERS = [
     {"callees": {("batch.py", "_notify_push_limit")}, "kind": (0, "kind", None), "title": 1, "issue": False},
     {"callees": {("merge_worker.py", "_notify"), ("merge_worker.py", "emit"), (None, "merge_worker._notify")},
      "kind": (3, "kind", "merge_fail"), "title": 1, "issue": True, "lane_if": {"blocked": "alert"}},
+    {"callees": {("merge_worker.py", "_note")}, "kind": ("fixed", "merge_fail", None), "title": 1, "issue": True},
     {"callees": {("teampush.py", "_notify"), (None, "teampush._notify")},
      "kind": ("fixed", "team", None), "title": 0, "issue": True},
 ]

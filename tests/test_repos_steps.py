@@ -83,7 +83,8 @@ def off_row(key="old"):
 def test_길마다_토큰을_잰다(c, w):                              # noqa: F811
     w.registered()
     was = registry()
-    assert set(repos_steps.PATHS) == {*ADDING, "/repos/off", "/repos/disable", "/repos/project", "/repos/default"}
+    assert set(repos_steps.PATHS) == {*ADDING, "/repos/off", "/repos/disable", "/repos/project", "/repos/default",
+                                      "/repos/pc", "/repos/lay", "/repos/lay-stop", "/repos/home", "/repos/move", "/repos/live"}
     for path in repos_steps.PATHS:
         for tok in ("", "nope"):
             code, d = post(c, path, {"key": "old", "kind": "enable", "agree": "1"}, token=tok)

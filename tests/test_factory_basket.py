@@ -110,7 +110,7 @@ def test_why_texts():
 # ---- 2. 못 담는 칸 ----
 
 def test_plain_cells_are_open():
-    assert len(teamset_notes.PLAIN) == 134
+    assert len(teamset_notes.PLAIN) == 138
     for key in teamset_notes.PLAIN:
         assert fb.locked_why("spec", key) == "", key
 

@@ -1,6 +1,7 @@
 """테스트 공용 헬퍼."""
 import ast
 import json
+import os
 import pathlib
 import re
 import socket
@@ -1809,3 +1810,53 @@ def settle_caches(timeout=60.0):
         t.join(max(0.0, end - time.monotonic()))
     left = [t.name for t in ran if t.is_alive()]
     assert not left, f"캐시 갱신이 {timeout:.0f}초 안에 안 끝났다: {left}"
+
+
+# 상태 뿌리를 다루는 그물(`test_wdhome_literals`·`test_homefiles`)이 함께 훑는 자리 — 생산 코드의 파이썬·셸·유닛 틀.
+SCAN_DIRS = ("", "bin", "plugins", "claude-plugin", "diff-report", "secret-scrub", "systemd")
+SKIP_DIRS = {".git", "node_modules", "tests", "specs", "plans", "docs", "evidence", "server", "web", "assets",
+             "__pycache__", ".claude", "live-copy"}
+SKIP_FILES = {"wdhome.py", "conftest.py"}
+
+
+def _shebang(path):
+    """확장자 없는 파일의 첫 줄(`#!` 일 때만). 못 읽으면 빈 글."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            first = f.readline()
+    except (UnicodeDecodeError, OSError):
+        return ""
+    return first if first.startswith("#!") else ""
+
+
+def is_python(path):
+    if path.endswith(".py"):
+        return True
+    return "." not in os.path.basename(path) and "python" in _shebang(path)
+
+
+def is_shell(path):
+    if path.endswith(".sh"):
+        return True
+    if "." in os.path.basename(path):
+        return False
+    first = _shebang(path)
+    return "sh" in first.split("/")[-1] and "python" not in first
+
+
+def scan_files(wd):
+    """`wd` 아래 `SCAN_DIRS` 의 파일 — 뿌리는 그 층만, 나머지는 `SKIP_DIRS` 를 건너뛰며 걷고 `test_` 는 뺀다."""
+    for top in SCAN_DIRS:
+        base = os.path.join(wd, top)
+        if top == "":
+            for fn in sorted(os.listdir(base)):
+                p = os.path.join(base, fn)
+                if os.path.isfile(p) and fn not in SKIP_FILES:
+                    yield p
+            continue
+        for dp, dns, fns in os.walk(base):
+            dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
+            for fn in sorted(fns):
+                if fn in SKIP_FILES or fn.startswith("test_"):
+                    continue
+                yield os.path.join(dp, fn)

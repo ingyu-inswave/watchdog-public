@@ -32,6 +32,7 @@ import defaults
 import dispatch
 import issues
 import launchgate
+import movedrow
 import peersock
 import prompt_pieces
 import repo_pick
@@ -288,7 +289,7 @@ def _hidden(conn, rows, key):
     바뀐 이슈의 산 조수는 다른 열쇠의 조수라 이 열쇠의 시작을 막지 않는다.
 
     지금 일을 시킬 수 없는 PC 의 조수(이슈 #20676)는 거기서 멈추라고 한다. 닿지 않는 PC 면 마지막 값에 그 세션이 없어도 막는데(`sessguard.lost_hold` 와 같다),
-    가장 새 행 하나만 그렇게 묻는다 — 뒤의 조수는 만들 때 앞 조수를 묻고 났고, 옛 행마다 물으면 꺼 둔 PC 하나가 조수를 영영 못 만들게 한다."""
+    가장 새 행 하나만 그렇게 묻는다 — 뒤의 조수는 만들 때 앞 조수를 묻고 났고, 옛 행마다 물으면 꺼 둔 PC 하나가 조수를 영영 못 만들게 한다. 다른 PC 로 옮겨 간 조수는 안 묻는다."""
     title = title_for(conn, key)
     newest = True
     for r in conn.execute("SELECT id, title, tags, state FROM issue_task WHERE title=? OR instr(tags, ?) ORDER BY +id DESC",
@@ -309,7 +310,7 @@ def _hidden(conn, rows, key):
         if newest:
             newest = False
             ours = _ours(conn, r["id"])
-            bound = [s for s in tracker.sessions_for(conn, r["id"]) if s["bg_id"] and s["bg_id"] in ours]
+            bound = [s for s in movedrow.stay(tracker.sessions_for(conn, r["id"])) if s["bg_id"] and s["bg_id"] in ours]
             if why := sessguard.lost_hold(conn, r["id"], rows, bound):
                 return f"#{r['id']} 의 조수가 아직 도는지 모른다 — {why}"
     return ""

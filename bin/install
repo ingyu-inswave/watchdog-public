@@ -874,7 +874,7 @@ else
     run_fence core-copy >/dev/null
     cli_copy
     load_fence residue-rm
-    rm -rf -- "$DST/__pycache__" "$DST/diff-report/__pycache__" "$DST/secret-scrub/__pycache__"
+    load_fence pycache-rm
     say "  옮겼다"
     restart=1
 fi

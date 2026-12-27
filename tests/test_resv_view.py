@@ -208,6 +208,16 @@ def test_room_row_locks_while_unknown_or_off_unless_it_is_the_booking(conn):
     assert _when(_win(conn, iid, "edit"))[0][0] == "room" and _when(_win(conn, _issue(conn), "book"))[0] == ("off:room", False, ROOM_NO)
 
 
+def test_room_row_opens_for_an_account_the_hub_cannot_read(conn, monkeypatch):
+    """그 PC 의 계정이 관제소가 모르는 것이면 서버가 받는다(이슈 #20676) — 창도 고르게 한다."""
+    monkeypatch.setattr(acctroom, "strange", lambda pc: True)
+    h = _win(conn, _issue(conn), "book")
+    v, on, text = _when(h)[0]
+    assert (v, on) == ("room", False) and text.startswith("쓴 양을 알 수 없는 계정이라 기다리지 않고 다음 차례 ")
+    assert _status(h) == ("warn", "이 PC 의 계정은 쓴 양을 알 수 없다어느 때를 골라도 여유를 보지 않고 띄운다.")
+    assert json.loads(_attr(_forms(h)["book"], "data-room"))["state"] == "strange" and "까지 미룬다" not in h
+
+
 def test_room_booking_opens_the_edit_window(lc, conn):      # noqa: F811
     _snap(97)
     iid = _issue(conn)

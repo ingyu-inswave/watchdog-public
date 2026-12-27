@@ -192,3 +192,13 @@ def test_pc_failure_does_not_stop_the_core_round(monkeypatch, capsys):
     _run(monkeypatch, NOW)
     assert "PC 점검 실패" in capsys.readouterr().err
     assert selfcheck.latest()["ts"] == NOW
+
+
+def test_a_session_pc_with_a_full_disk_rings_at_the_console_disk_limit():
+    """세션이 도는 작업자의 디스크(이슈 #20676) — 시험만 돌리는 PC, 관제소 PC, 디스크를 못 잰 표본은 안 센다."""
+    def pc(name, used, **kw):
+        return {**_pc(name, sample={"load15_core": 0.1, "home_size": 100 << 30, "home_free": (100 - used) << 30}), "jobs": "session", "ssh": "u@h", **kw}
+    rows = [pc("a", 86), pc("b", 85), pc("c", 99, jobs="run"), pc("d", 99, ssh="local"), {**_pc("e"), "jobs": "session", "ssh": "u@h"}]
+    got = {r["name"]: r for r in selfcheck.pc_results({"ts": NOW, "pcs": rows}, NOW) if r["name"].startswith("pc_disk:")}
+    assert {k: r["ok"] for k, r in got.items()} == {"pc_disk:a": False, "pc_disk:b": True}
+    assert got["pc_disk:a"]["detail"] == "a 홈 디스크 86% · 남은 14GB"

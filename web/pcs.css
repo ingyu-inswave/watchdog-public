@@ -152,6 +152,10 @@
 @keyframes pcs-pop{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
 
 /* 폰 — 누르는 자리 44px(메뉴 항목 48px), 메뉴는 단추 밑에 자리를 차지하며 열린 동안 줄 전체 폭 */
+/* 세션 PC 의 준비·정리·끊김 한 줄(이슈 #20676) */
+.pcs .pc-sn{display:inline-flex;align-items:center;min-height:32px;color:var(--muted)}
+.pcs .pc-sn.wr{color:var(--warn)}
+.pcs .pc-sn.dg{color:var(--danger)}
 @media (max-width:1179px) and (pointer:coarse){
   .pcs .pbtn,:where(#sec-pc) .pbtn{min-height:44px;padding:0 16px}
   .pcs .pacts>.pbtn,.pcs .pacts .pmenu,.pcs .pacts form.onf>.pbtn{flex:1 1 0}
@@ -163,6 +167,7 @@
   .pcs .pacts .pmenu[open]{flex:1 1 100%}
   .pcs .ph2,.pcs .ph2 a.nm{min-height:44px}
   .pcs .ph2 a.nm{display:inline-flex;align-items:center}
+  .pcs .pc-sn{min-height:44px}
   .pcs .pmenu .rmenu{position:static;margin-top:8px;min-width:0;box-shadow:none;scroll-margin-bottom:144px}
   .pcs .pmenu .rmenu button.mi{min-height:48px}
 }

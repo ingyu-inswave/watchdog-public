@@ -38,7 +38,8 @@ from spk import identify
 # 업로드할 관제소 주소 — 관제소 config 의 `OPS_SVC_BASE`(site.toml `[console] url`, 이슈 #1051).
 CONSOLE = os.environ.get("SPK_CONSOLE") or identify._wd_config().OPS_SVC_BASE
 _WD_HOME = identify.WD_HOME   # 관제소 상태 뿌리(이슈 #20204) — identify 가 정한다
-apprec.ROOT = os.path.join(_WD_HOME, "app-rec")     # 이 벌이 받은 앱 녹음만 본다(venv 에는 wdhome 이 없다)
+# 이 벌이 받은 앱 녹음만 본다(venv 에는 wdhome 이 없어 `apprec.root` 와 같은 차례를 여기서 밟는다)
+apprec.ROOT = os.environ.get("WATCHDOG_APP_REC_DIR") or os.path.join(_WD_HOME, "app-rec")
 TOKEN_FILE = os.path.join(_WD_HOME, "token")
 LOG = os.path.join(_WD_HOME, "stt-audio-ingest.log")
 # 처리 완료 이력 — **업로드 성공만** 이 재시도를 닫는다. inbox 파일 존재로 닫으면
@@ -100,6 +101,7 @@ RETENTION_DAYS = _retention_days()
 MEETINGS_DIR = os.environ.get("WATCHDOG_MEETINGS_DIR",
                               os.path.join(_WD_HOME, "meetings"))
 MEMOS_DIR = os.environ.get("WATCHDOG_MEMOS_DIR", os.path.join(_WD_HOME, "memos"))
+QUICK_DIR = os.environ.get("WATCHDOG_QUICK_DIR", os.path.join(_WD_HOME, "quick"))
 INBOX_DIR = identify.AUDIO_DIRS[1]
 CACHE_DIR = os.path.join(_WD_HOME, "spk-cache")
 AUDIO_TMP, TEXT_TMP = ".audio.tmp", ".text.tmp"     # inbox 에 다 쓴 뒤 이름을 바꾸는 임시 파일
@@ -803,9 +805,9 @@ def _app_recs():
 
 
 def _text_there(doc):
-    """앱 녹음이 가리키는 글(`meetings/<mid>`·`memos/<mid>`)이 아직 있나 — 사람이 지웠을 수 있다."""
+    """앱 녹음이 가리키는 글(`meetings/<mid>`·`memos/<mid>`·`quick/<id>`)이 아직 있나 — 사람이 지웠을 수 있다."""
     folder, _, mid = doc.partition("/")
-    where = {"meetings": MEETINGS_DIR, "memos": MEMOS_DIR}.get(folder)
+    where = {"meetings": MEETINGS_DIR, "memos": MEMOS_DIR, "quick": QUICK_DIR}.get(folder)
     return bool(where and mid) and os.path.isfile(os.path.join(where, mid, "meta.json"))
 
 
@@ -820,15 +822,33 @@ def _text_rows(recs):
     return rows
 
 
+def _inbox_drop(name):
+    """inbox 의 소리와 전사를 지운다."""
+    path = os.path.join(INBOX_DIR, name)
+    for p in (path, os.path.splitext(path)[0] + ".txt"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(p)
+
+
+def _shown(rec):
+    """로그에 적는 이름 — 바로 녹음은 이름을 싣지 않고 id 앞자리만 적는다."""
+    return rec["id"][:8] if rec["kind"] == apprec.QUICK else apprec.inbox_name(rec)
+
+
 def _app_close(rec):
-    """글이 된 앱 녹음의 뒷정리 — inbox 의 것을 보존 정리에 넘기고 `app-rec` 의 소리를 지운다. 소리가 남았는지로
-    뒷정리가 덜 된 것을 알아보므로(`tidy_app`) 지우기가 마지막이다."""
-    mark_seen(apprec.inbox_name(rec))
+    """글이 된 앱 녹음의 뒷정리 — inbox 의 것을 보존 정리에 넘기고 `app-rec` 의 소리를 지운다. 바로 녹음은 화자 식별에
+    안 쓰고 글과 소리가 `quick/` 에 있으니 inbox 의 것을 그 자리에서 지운다. 소리가 남았는지로 뒷정리가 덜 된 것을
+    알아보므로(`tidy_app`) `app-rec` 의 소리 지우기가 마지막이다."""
+    if rec["kind"] == apprec.QUICK:
+        _inbox_drop(apprec.inbox_name(rec))
+    else:
+        mark_seen(apprec.inbox_name(rec))
     apprec.drop_audio(rec["id"])
 
 
 def tidy_app(now):
-    """덜 끝난 뒷정리를 마저 하고 오래된 것을 지운다. 말소리가 없던 녹음의 소리는 보존 기간 뒤에 지운다."""
+    """덜 끝난 뒷정리를 마저 하고 오래된 것을 지운다. 말소리가 없던 녹음의 소리는 보존 기간 뒤에 지운다 — 바로 녹음은
+    사람이 지울 때까지 둔다."""
     for name in (AUDIO_TMP, TEXT_TMP):
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(INBOX_DIR, name))
@@ -837,7 +857,8 @@ def tidy_app(now):
             continue
         if rec["state"] == "done":
             _app_close(rec)
-        elif rec["why"] == "empty" and 0 < RETENTION_DAYS * 86400 <= now - rec["updated"]:
+        elif (rec["why"] == "empty" and rec["kind"] != apprec.QUICK
+              and 0 < RETENTION_DAYS * 86400 <= now - rec["updated"]):
             apprec.drop_audio(rec["id"])
     apprec.prune(now)
 
@@ -876,13 +897,15 @@ def _app_unlink(rid, name):
 
 
 def _app_fail(rid, name, tries):
-    """한 번 실패했다 — 다시 줄을 세우고, 다섯 번째면 멈추고 한 번 알린다."""
+    """한 번 실패했다 — 다시 줄을 세우고, 다섯 번째면 멈추고 한 번 알린다. 바로 녹음은 알리지 않고 목록에만 남는다."""
     over = tries >= apprec.TRY_MAX
     moved = apprec.update_if(rid, ("queued", "text"),
                              **({"state": "failed", "why": "repeat"} if over else {"state": "queued"}))
     _app_unlink(rid, name)
     if moved and over:
-        _log(f"앱 녹음 {apprec.TRY_MAX}번 실패 — 멈춤: {name}")
+        _log(f"앱 녹음 {apprec.TRY_MAX}번 실패 — 멈춤: {_shown(moved)}")
+        if moved["kind"] == apprec.QUICK:
+            return
         _notify(f"폰에서 받은 녹음을 {apprec.TRY_MAX}번 해도 글로 못 옮겼다: {identify._stem(name)} — 로그 확인")
 
 
@@ -945,6 +968,7 @@ def _console_away(err, text):
 def _app_one(rec):
     """앱 녹음 한 건을 글로 바꾼다. 같은 녹음의 글이 이미 있으면(Syncthing 으로 먼저 됐다) 그것을 가리킨다."""
     rid, name, tries = rec["id"], apprec.inbox_name(rec), rec["tries"] + 1
+    shown = _shown(rec)
     doc = None
     if apprec.rec_key(rec["src"], rec["at"]):
         doc = apprec.pick_doc(apprec.doc_rows(MEETINGS_DIR, MEMOS_DIR).get(rec["at"], []), rec["size"])
@@ -970,38 +994,45 @@ def _app_one(rec):
                 raise OSError(errno.ENOSPC, "전사를 적을 자리가 없다")
             _probe_text_room()
             from spk import transcribe
-            _log(f"앱 녹음 전사 시작(시도 {tries}회째): {name}")
+            _log(f"앱 녹음 전사 시작(시도 {tries}회째): {shown}")
             t0 = time.time()
             text = transcribe.transcribe(path)
-            _log(f"전사 {time.time() - t0:.0f}s: {name}")
+            _log(f"전사 {time.time() - t0:.0f}s: {shown}")
             if text.strip():
                 save_transcript(path, text)
     except Exception as e:  # noqa: BLE001 — 원인을 적고 다음 주기에 다시 한다
         if apprec.disk_full(e):
             _app_no_space(rid, name, tries)
             return
-        _log(f"앱 녹음 전사 실패(시도 {tries}회째): {name} — {e}")
+        why = e.__class__.__name__ if rec["kind"] == apprec.QUICK else e      # 예외 글에 이름이 섞인다
+        _log(f"앱 녹음 전사 실패(시도 {tries}회째): {shown} — {why}")
         _app_fail(rid, name, tries)
         return
     _log_on_change("app:disk", "ok", "디스크에 자리가 나 앱 녹음을 다시 글로 옮긴다")
     if not text.strip():
-        _log(f"전사 결과 빈 텍스트 — 말소리가 없는 앱 녹음: {name}")
+        _log(f"전사 결과 빈 텍스트 — 말소리가 없는 앱 녹음: {shown}")
         apprec.update_if(rid, ("text",), state="failed", why="empty")
         _app_unlink(rid, name)
         return
     err = None
+    # 바로 녹음은 제 주소로 올린다 — 앞 판으로 되돌린 콘솔은 메모가 아닌 종류를 다 회의록으로 만들고 정리 세션까지 띄운다.
+    # 모르는 주소면 404·413 이라 `_console_away` 가 새 콘솔을 기다린다.
+    where = f"/meetings/rec/{rid}/text"
+    if rec["kind"] == apprec.QUICK:
+        from spk import transcribe
+        where, text = f"/thoughts/{rid}/text", transcribe.plain(text)
     try:
-        _post(f"/meetings/rec/{rid}/text", text=text)
+        _post(where, text=text)
     except (OSError, http.client.HTTPException) as e:
         err = e
     # 성공은 답이 아니라 녹음의 상태로 안다 — 콘솔이 글을 만들고 답만 끊겼을 수 있다.
     rec = apprec.load(rid)
     if rec is None:
-        _log(f"전사하는 사이에 지운 앱 녹음: {name}")
+        _log(f"전사하는 사이에 지운 앱 녹음: {shown}")
         _app_unlink(rid, name)
     elif rec["state"] == "done":
         _log_on_change("app:console", "ok", "콘솔이 앱 녹음의 글을 다시 받는다")
-        _log(f"앱 녹음 → {rec['doc']}: {name}")
+        _log(f"앱 녹음 → {rec['doc']}: {shown}")
         _app_close(rec)
     elif _console_away(err, text):
         why = str(getattr(err, "code", "")) or (err.__class__.__name__ if err else "녹음을 모르는 콘솔")
@@ -1011,7 +1042,7 @@ def _app_one(rec):
         # inbox 의 소리도 둔다 — 답만 늦은 콘솔이 곧 글을 만들면 화자 식별이 찾는다.
         apprec.update_if(rid, ("text",), state="queued", tries=tries - 1)
     else:
-        _log(f"앱 녹음 업로드 실패(시도 {tries}회째): {name} — {err}")
+        _log(f"앱 녹음 업로드 실패(시도 {tries}회째): {shown} — {err}")
         _app_fail(rid, name, tries)
 
 
@@ -1050,10 +1081,7 @@ def _sync_drop(name):
     """지운 녹음의 사본을 닫는다. **✅ 는 달지 않는다** — 달면 보존 정리가 폰의 원본까지 지우는데, 사람이 지운 것은 관제소의
     것뿐이다. 앞서 옮기다 만 소리와 전사가 inbox 에 있으면 함께 지운다."""
     mark_seen(name)
-    path = os.path.join(INBOX_DIR, name)
-    for p in (path, os.path.splitext(path)[0] + ".txt"):
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(p)
+    _inbox_drop(name)
 
 
 def _sync_pick(recs, tried, told):

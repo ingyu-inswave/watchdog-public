@@ -57,6 +57,7 @@ PERSON_KEYS = (
     "chat.phone_slot",                                        # 폰 하단 오른쪽 끝 단추(#20544)
     "share.recent", "share.often",                            # 공유 화면의 줄 수(#20652)
     "talk.width",                                             # 대화 글 줄 길이(#20662)
+    "talk.focus_line",                                        # 집중 보기 아래 줄(#20741)
     "talk.hold_s",                                            # 보내기 취소 시간(#20705)
     "nav.retap",                                              # 켜진 하단 탭을 다시 누르면(#20564)
     "nav.find",                                               # 하단 「검색」 칸을 누르면(#20619)

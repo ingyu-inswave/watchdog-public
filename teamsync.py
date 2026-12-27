@@ -1230,7 +1230,7 @@ def _team_copy(conn, first, last):
 PURGE_ISSUE_TABLES = ("issue_log", "issue_decision", "issue_report", "issue_file", "human_todo", "issue_commit",
                       "issue_project", "issue_milestone", "issue_seen", "sync_outbox", "team_fetch",
                       "issue_session", "launch_sched", "launch_ask", "launch_ok", "secret_ask", "issue_session_chat", "issue_summary",
-                      "notification")
+                      "notification", "pc_move")
 
 
 def _purge(conn, first, last, iids):

@@ -285,12 +285,14 @@ def _write(conn, row, old, rm, day, hm, cond, now, *, bg=""):
 def _write_room(conn, row, old, rm, cond, now, *, bg="", cli=False, k=0, key=""):
     """「계정 여유가 돌아오면」 예약을 적는다(이슈 #20485 3-2, 설계 5.4) — 커밋하지 않는다. 이슈 행 예약과 「더 일찍」 표지를 지우고
     `wait:acct` 와 맡김 사건(`wake.room`)을 남긴다. 장부 예약이면 그 판의 기다림 줄은 두고 `wake` 에 판과 깨움 열쇠를 싣는다.
-    창(`cli=False`)은 사용량을 못 읽거나 기준이 꺼져 있으면 새로 걸지 못한다(지금 예약이 이것이면 조건만 고칠 수 있다)."""
+    창(`cli=False`)은 사용량을 못 읽거나(그 PC 의 계정이 관제소가 모르는 것이면 기다릴 것이 없어 받는다) 기준이 꺼져 있으면 새로 걸지 못한다(지금 예약이 이것이면 조건만 고칠 수 있다)."""
     iid, base = row["id"], clean_cond(condwake.strip(cond))
-    st = launchgate.room_state(conn)
+    pc = launchgate.acct_pc(conn, iid)
+    st = launchgate.room_state(conn, pc=pc)
+    strange = st.state == "unknown" and launchgate.acctroom.strange(pc)        # 쓴 양이 읽힐 날이 없는 계정(이슈 #20676) — 배치가 안 기다리고 띄운다
     # `off` 는 둘이다 — 기준이 0 이거나, 발사가 Claude 로 가지 않는다(이슈 #20632)
     away = bool(st.state == "off" and defaults.get(conn, "launch.acct_floor") and not driver.launches_claude(conn))
-    if rm is None and not cli and st.state in ("unknown", "off"):
+    if rm is None and not cli and not strange and st.state in ("unknown", "off"):
         why = ("계정 사용량을 못 읽어" if st.state == "unknown" else
                f"{API_AWAY} Claude 계정 여유를 기다릴 일이 없어" if away else "계정 여유 기준이 꺼져 있어")
         return 409, f"{why} 「{ROOM_WORD}」를 고를 수 없다. {SAME}"
@@ -321,7 +323,8 @@ def _write_room(conn, row, old, rm, cond, now, *, bg="", cli=False, k=0, key="")
     head = f"{'예약을 바꿨다' if old or rm else '예약했다'} — {ROOM_WORD} 띄운다"
     tail = {"room": f"지금 여유가 있어 다음 차례 {resvtime.next_tick(now)} 에 뜬다",
             "full": f"쓴 양이 {st.floor}% 밑이 되면 10분 안에 뜬다",
-            "unknown": "지금 계정 사용량을 못 읽는다 — 읽히고 기준 밑이 되면 띄운다",
+            "unknown": (f"{pc} 의 계정은 관제소가 쓴 양을 모르는 것이라 여유를 기다리지 않고 다음 차례(10분 안)에 뜬다" if strange
+                        else "지금 계정 사용량을 못 읽는다 — 읽히고 기준 밑이 되면 띄운다"),
             "off": (f"{API_AWAY} 계정 여유를 기다리지 않고 다음 차례(10분 안)에 뜬다" if away
                     else "계정 여유 기준이 꺼져 있어 다음 차례(10분 안)에 뜬다")}[st.state]
     try:

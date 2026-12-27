@@ -352,6 +352,46 @@ def test_the_code_mark_is_the_folder_name(tmp_path):
         assert errand._mark_of(str(link / "errand.py")) == want
 
 
+def test_only_a_child_with_new_code_raises_the_deploy_mark(home, monkeypatch):
+    import merge_worker
+    monkeypatch.setattr(merge_worker, "LOCK_DIR", str(home))
+
+    def born(name):
+        (home / name).mkdir(exist_ok=True)
+        errand._new_code(str(home / name / "errand.py"))
+        return merge_worker.deploy_stamp()
+    assert born("watchdog") == ""           # 관제소의 코드
+    first = born("code-aaa")
+    assert first and born("code-aaa") == first
+    second = born("code-bbb")
+    assert second != first and born("code-bbb") == second
+
+
+def test_a_mark_that_did_not_move_is_tried_again(home, monkeypatch):
+    import merge_worker
+    monkeypatch.setattr(merge_worker, "LOCK_DIR", str(home))
+    (home / "code-aaa").mkdir()
+    with monkeypatch.context() as m:
+        m.setattr(merge_worker, "_touch_deploy_stamp", lambda: None)        # 못 쓴 것
+        with pytest.raises(OSError, match="배포 표식"):
+            errand._new_code(str(home / "code-aaa" / "errand.py"))
+    assert not (home / "run" / errand.CODE_SEEN).exists()
+    errand._new_code(str(home / "code-aaa" / "errand.py"))
+    assert merge_worker.deploy_stamp() and (home / "run" / errand.CODE_SEEN).read_text() == "aaa\n"
+
+
+def test_the_child_raises_it_before_up(home):
+    more = ("\nimport merge_worker\nmerge_worker.LOCK_DIR = os.environ['WATCHDOG_HOME']"
+            "\nerrand._mark_of = lambda p: 'abc'")
+    c = Child(home, more=more)
+    try:
+        c.until(lambda h: h["errand"] == "up")
+        assert (home / "merge-deploy.stamp").read_text().strip()
+        assert (home / "run" / errand.CODE_SEEN).read_text() == "abc\n"
+    finally:
+        c.stop()
+
+
 def test_the_window_stands_before_up_and_goes_with_the_child(child, home):
     c = child()
     assert c.up["far"] == ""
@@ -916,6 +956,64 @@ def test_put_refuses_links(body, home):
     assert os.listdir(out) == ["victim"] and (out / "victim").read_text() == "그대로"
 
 
+# ── 옮긴 이슈의 증거와 임시 자리(판 7) ──
+
+@pytest.fixture
+def keeps(home, monkeypatch):
+    """이 PC 의 증거 폴더와 임시 자리."""
+    import consolecopy
+    monkeypatch.setattr("showreg.PROOF_ROOT", str(home / "proofs"))
+    monkeypatch.setattr(consolecopy, "scratch_root", lambda: str(home / "cache"))
+    return {"proof": home / "proofs", "scratch": home / "cache"}
+
+
+def test_put_lays_evidence_and_scratch_and_never_over_what_is_there(body, home, keeps):
+    data, deep = os.urandom(2500), "scratch/i77/메모/" + "가" * 80 + ".txt"
+    assert body("put", _piece(data, 0, 1000, deep)) == ("done", {"done": False, "at": 1000})
+    assert body("put", _piece(data, 1000, 1500, deep)) == ("done", {"done": True, "at": 2500, "file": str(keeps["scratch"] / deep[8:])})
+    assert (keeps["scratch"] / deep[8:]).read_bytes() == data and os.listdir(keeps["scratch"]) == ["i77"]
+    assert body("put", _piece(data, 0, 0, deep))[1]["done"]                                     # 두 번 보내도 한 번이다
+    assert body("put", _piece(b"x", 0, 1, "proof/77-둘째/a.png"))[1]["done"] and (keeps["proof"] / "77-둘째" / "a.png").read_bytes() == b"x"
+    state, got = body("put", _piece(b"other", 0, 5, deep))
+    assert (state, got["code"]) == ("refused", "occupied") and (keeps["scratch"] / deep[8:]).read_bytes() == data
+    assert not (home / "files").exists()
+
+
+@pytest.mark.parametrize("path", ["proof/77", "proof/x/a", "proof/../a", "proof/77/../../a", "proof/77//a", "proof/77/a/", "scratch/77/a", "scratch/i77",
+                                  "scratch/i77/./a", "scratch/i77x/a", "scratch/../i77/a", "projects/i77/a", "/proof/77/a", "scratch/i77/\0", "cache/i77/a"])
+def test_put_takes_only_the_issue_folders(path):
+    with pytest.raises(errand.Refused) as e:
+        errand.TABLE["put"].check(_piece(b"x", 0, 1, path))
+    assert e.value.code == "args"
+
+
+def test_put_does_not_leave_the_issue_folders(body, home, keeps):
+    out = home / "out"
+    out.mkdir()
+    keeps["scratch"].mkdir()
+    (keeps["scratch"] / "i1").symlink_to(out)
+    (keeps["scratch"] / "i2").mkdir()
+    (keeps["scratch"] / "i2" / "sub").symlink_to(out)
+    (keeps["scratch"] / "i2" / "a").symlink_to(out / "a")
+    for path in ("scratch/i1/a", "scratch/i2/sub/a", "scratch/i2/a"):
+        state, got = body("put", _piece(b"x", 0, 1, path))
+        assert (state, got["code"]) == ("refused", "link"), path
+    assert os.listdir(out) == []
+    big = {**_piece(b"", 0, 0, "scratch/i2/big"), "size": (20 << 20) + 1}
+    assert body("put", big)[1]["code"] == "args"
+
+
+def test_sweep_takes_old_pieces_of_evidence_only(body, home, keeps):
+    body("put", _piece(b"abc", 0, 1, "scratch/i77/a"))
+    body("put", _piece(b"abc", 0, 1, "proof/77/a"))
+    mine = keeps["scratch"] / ".12.0123456789abcdef.part"                # 첨부 조각의 꼴이지만 우리가 놓은 것이 아니다
+    mine.write_text("남의 것")
+    errand._sweep_parts(time.time())
+    assert len(os.listdir(keeps["scratch"])) == 3
+    errand._sweep_parts(time.time() + errand.KEEP_SEC + 5)
+    assert sorted(os.listdir(keeps["scratch"])) == [mine.name, "i77"] and os.listdir(keeps["proof"]) == ["77"]
+
+
 # ── 저장소 ──
 
 @pytest.fixture
@@ -1166,5 +1264,74 @@ def test_call_through_a_bridge_to_a_real_child(bridge, child, home):
 def test_the_table():
     assert {k: v.timeout for k, v in errand.TABLE.items()} == {
         "launch": 30, "resume": 30, "stop": 20, "chat": 10, "code_mail": 10, "mark": 10, "job": 10, "kill": 15, "put": 60,
-        "base": 60, "repo_new": 60, "show_add": 15, "wt_keep": 120, "wt_drop": 120, "bench": 200, "remote_view": 120,
-        "merge_spawn": 15, "git_push": 200, "git_fetch": 200}
+        "base": 60, "repo_new": 60, "show_add": 15, "wt_make": 120, "wt_keep": 120, "wt_drop": 120, "bench": 200, "acct": 60, "retention_clean": 45, "remote_view": 120,
+        "merge_spawn": 15, "repo_job": 15, "git_push": 200, "git_fetch": 200, "copies": 10, "job_run": 15, "job_result": 10, "issue_low": 20, "sync": 20}
+
+
+def test_copies_puts_the_two_small_copies_and_takes_them_back(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path))
+    off, brake = tmp_path / "pcrun-off", tmp_path / "subagent-brake.json"
+    monkeypatch.setattr("config.PCRUN_OFF", str(off))
+
+    before = set(os.listdir(tmp_path))
+
+    def put(**args):
+        copies = errand.TABLE["copies"]
+        return errand._outcome(copies, copies.check(args))
+
+    assert put(brake='{"session_cut": 400000}\n', pcrun_off=True) == ("done", {})
+    assert brake.read_text() == '{"session_cut": 400000}\n' and off.exists()
+    assert put(brake="", pcrun_off=False) == ("done", {}) and not brake.exists() and not off.exists()
+    assert put(brake="", pcrun_off=False) == ("done", {}), "두 번 놓아도 같다"
+    off.write_text("")                                          # 사람이 그 PC 에 만든 표지
+    put(brake="", pcrun_off=True)
+    put(brake="", pcrun_off=False)
+    assert off.read_text() == ""
+    assert set(os.listdir(tmp_path)) - before == {"pcrun-off"}, "두 자리 밖에는 안 만든다"
+
+
+def test_copies_leaves_no_half_made_mark(tmp_path, monkeypatch):
+    """적다가 지면(꽉 찬 디스크) 글이 빈 표지가 남지 않는다 — 남으면 관제소가 거둬도 「사람이 만든 것」으로 읽혀 안 지워진다."""
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path))
+    off = tmp_path / "pcrun-off"
+    monkeypatch.setattr("config.PCRUN_OFF", str(off))
+    copies = errand.TABLE["copies"]
+    real = open
+
+    def full(path, *a, **kw):
+        f = real(path, *a, **kw)
+        if "pcrun-off" in str(path):
+            def write(_text):
+                raise OSError(28, "No space left on device")
+            f.write = write
+        return f
+    monkeypatch.setattr(errand, "open", full, raising=False)
+    with pytest.raises(OSError):
+        copies.fn({"brake": "", "pcrun_off": True})
+    assert not off.exists()
+    monkeypatch.setattr(errand, "open", real, raising=False)
+    copies.fn({"brake": "", "pcrun_off": True})
+    copies.fn({"brake": "", "pcrun_off": False})
+    assert not off.exists()
+
+
+@pytest.mark.parametrize("args", [
+    {"brake": "[]", "pcrun_off": True}, {"brake": "{", "pcrun_off": True}, {"brake": None, "pcrun_off": True},
+    {"brake": '{"a": "' + "x" * 5000 + '"}', "pcrun_off": True}, {"brake": "", "pcrun_off": 1}, {"brake": ""},
+    {"brake": "", "pcrun_off": False, "path": "/srv/x"}])
+def test_copies_takes_no_place_and_no_odd_value(args):
+    with pytest.raises(errand.Refused):
+        errand.TABLE["copies"].check(args)
+
+
+_SWITCH = {"op": "switch", "name": "b", "approve": True, "at": 1.5, "shared": ["0123456789abcdef"]}
+
+
+def test_acct_switch_carries_the_hubs_chains_by_hash_only():
+    check = errand.TABLE["acct"].check
+    assert check(_SWITCH) is _SWITCH and check({**_SWITCH, "shared": []}) and check({**_SWITCH, "auto": True})
+    for bad in ({"shared": ["sk-ant-ort01-토큰"]}, {"shared": "0123456789abcdef"}, {"shared": None}, {"at": True}, {"at": float("nan")}, {"auto": 1}, {"name": "../x"}, {"creds": {}}):
+        with pytest.raises(errand.Refused):
+            check({**_SWITCH, **bad})
+    with pytest.raises(errand.Refused):
+        check({k: v for k, v in _SWITCH.items() if k != "shared"})

@@ -30,7 +30,9 @@ AHEAD_SEC = 1                   # 수정 시각이 이보다 앞날이면 모른
 LOOP = "loopback"
 ROOT_ENV = "WATCHDOG_MIRROR_DIR"
 TREES = "trees.json"            # 폴더 없이 바로 서는 하나 — 저장소마다 ref 의 지문과 워크트리 목록(`feeder.Trees`)
-KINDS = frozenset(("facts", "projects", "jobs", "statusline", "tasks", "session-ctl", "code-inbox", "proof", "scratch", "merge-gate"))
+KINDS = frozenset(("facts", "projects", "jobs", "statusline", "tasks", "session-ctl", "code-inbox", "proof", "scratch", "merge-gate", "batch-gate"))
+ROUNDS = "batch-gate"           # 배치 게이트의 회차 — 요약, 마지막 회차와 초록, 최근 회차의 빨간 레인 로그(`feeder._look_rounds`)
+ROUNDS_SEEN = "seen.json"       # 그 갈래를 다 받았다고 들은 때(수정 시각, 이 PC 의 시계)
 ACK_EVERY = 64 * 1024
 TAIL_LEN = 4096
 PROBE_LEN = 64 * 1024           # 꽉 찬 디스크가 풀렸나 볼 때 적어 보는 크기 — 기록 한 조각
@@ -245,6 +247,7 @@ class Sink:
         self._odd = {}              # 꼴이 틀려 버리거나 고친 것 — 산 목록은 빈 글, 사실은 세션 번호 → 까닭
         self._puts = {}             # 자리 → [임시 이름, 적은 바이트, 전체]
         self._need = 0              # 자리가 없어 못 적은 가장 큰 파일
+        self._rounds = None         # 마지막으로 치울 때의 (있는 회차, 로그까지 있는 회차)
         self._left = set()          # 치우다 진 자리 — 산 목록을 받을 때마다 다시 치운다
         self._last = None           # 마지막으로 적은 산 목록 (내용, inode)
         self._since = time.time()   # 이 다리가 선 때 — 산 목록에 싣는다(`up_sec`)
@@ -285,7 +288,7 @@ class Sink:
 
     def _no_room(self, kind, n):
         """그 갈래를 `n` 바이트 더 받을 자리가 없는 까닭, 받으면 빈 글."""
-        if kind == "merge-gate":
+        if kind in ("merge-gate", ROUNDS):
             return gate_full(n)
         return self._room(n) if kind in BULK else ""
 
@@ -514,6 +517,9 @@ class Sink:
         if head.get("f") == "jobs/*":
             self._keep_jobs(data)
             return
+        if head.get("f") == ROUNDS + "/*":          # 새 `feed` 이름을 안 만든다 — 작업자에 깔린 `pcagent` 는 모르는 이름을 받으면 feeder 를 끝낸다
+            self._keep_rounds(data)
+            return
         f = head.get("f")
         parts = _target(f)
         self._abandon(f)
@@ -526,6 +532,31 @@ class Sink:
             if e.errno not in _PATH_ERRNO:
                 self._left.add(f)
             raise
+
+    def _keep_rounds(self, data):
+        """작업자가 지금 가진 회차(`keep`)와 그 가운데 로그까지 있는 것(`logs`). 앞서 보낸 것이 다 선 뒤에 오는 말이라 나머지를 치우고 때를
+        적는다. 치우다 지면 때를 안 적는다 — 읽는 쪽이 묵은 줄 안다."""
+        d = _obj(data)
+        keep, logs = (d.get(k) for k in ("keep", "logs"))
+        if not all(isinstance(v, list) and all(_name(x) for x in v) for v in (keep, logs)):
+            raise _Bad("회차 이름이 없다")
+        if self._rounds != (keep, logs):
+            self._rounds = None
+            with self._dir([ROUNDS, "*"], False) as (dfd, _):
+                names = [] if dfd is None else [n for n in os.listdir(dfd)
+                                                if stat.S_ISDIR(os.stat(n, dir_fd=dfd, follow_symlinks=False).st_mode)]
+            for n in sorted(set(names) - set(logs)):
+                gone = n not in keep
+                with self._dir([ROUNDS, n, "*"], False) as (dfd, _):
+                    for f in [] if dfd is None else os.listdir(dfd):
+                        if gone or f != "summary.json":
+                            self._abandon(f"{ROUNDS}/{n}/{f}")
+                            os.unlink(f, dir_fd=dfd)
+                if gone:
+                    with self._dir([ROUNDS, n], False) as (dfd, name):
+                        os.rmdir(name, dir_fd=dfd)
+            self._rounds = (keep, logs)
+        self._replace([ROUNDS, ROUNDS_SEEN], b"{}")
 
     def _on_live(self, head, data):
         d = _obj(data)
@@ -729,6 +760,15 @@ def find(kind, *parts, loop=True):
     return min(hits)[2:] if hits else None
 
 
+def rounds(pc):
+    """그 PC 의 배치 게이트 회차 → `(거울의 폴더, 다 받았다고 들은 뒤의 초)`. 들은 적이 없거나 못 읽으면 초가 None 이다."""
+    d = os.path.join(root(), pc, ROUNDS)
+    try:
+        return d, max(0.0, time.time() - os.lstat(os.path.join(d, ROUNDS_SEEN)).st_mtime)
+    except OSError:
+        return d, None
+
+
 def _sessions(pc):
     """`(projects 지문, {sid: [기록 경로]})`. 지문이 그대로면 폴더를 다시 안 훑는다."""
     d = os.path.join(root(), pc, "projects")
@@ -844,9 +884,8 @@ def pc_of(sid="", bg=""):
 def miss(what):
     """거울을 못 읽고 제 파일을 읽은 것을 `run/mirror-miss.jsonl` 에 남긴다. 던지지 않는다."""
     try:
-        d = wdhome.path("run")
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        p = os.path.join(d, "mirror-miss.jsonl")
+        p = wdhome.path("run", "mirror-miss.jsonl")
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
         with contextlib.suppress(FileNotFoundError):
             if os.stat(p).st_size > MISS_MAX:
                 os.replace(p, p + ".1")

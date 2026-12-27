@@ -107,7 +107,7 @@ def _decision(conn, row):
 
 def _watch_fail(conn, row):
     url, title = row["url"] or "", row["title"] or ""
-    if "/retention#" in url:
+    if re.search(r"/retention(?:\?pc=[^#]*)?#", url):
         # 한 자리의 크기 알림과 정리 잡 알림이 같은 주소(`#<키>`)를 쓴다 — 제목 끝말로 짝을 가른다(retention.apply_alerts).
         # `#unlisted` 는 여러 곳의 묶음이라 복구 알림 하나와 짝지을 수 없다 → 판정 없음.
         if url.split("#", 1)[1] == "unlisted" or not title.startswith("🔴 보관: "):

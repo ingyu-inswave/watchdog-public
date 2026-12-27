@@ -9,6 +9,8 @@ evidence/2026-08-11-whisper-ab/ALTERNATIVES.md). **다만 그 0.26 은 벤치값
 "MM:SS\\n본문" 블록 형식 — 하류(회의록 정리·화자 매칭 _raw_blocks)가 무변경.
 m4a 는 faster-whisper 가 직접 읽는다(PyAV) — ffmpeg 사전 변환 불필요."""
 
+import re
+
 MODEL = "large-v3-turbo"
 BLOCK_LEN = 20.0    # 초. 읽기 단위 블록 상한
 GAP = 2.0           # 초. 이 이상 침묵이면 새 블록
@@ -38,6 +40,11 @@ def format_blocks(segments, block_len=BLOCK_LEN, gap=GAP):
             blocks[-1][1].append(txt)
         prev_end = s.end
     return "\n\n".join(f"{_ts(st)}\n{' '.join(txts)}" for st, txts in blocks)
+
+
+def plain(text):
+    """`format_blocks` 의 글에서 시각 줄을 뺀 것 — 블록마다 한 줄. 화자를 맞출 일이 없고 사람이 그대로 읽는 글(바로 녹음)에 쓴다."""
+    return re.sub(r"(\A|\n\n)\d+(?::\d\d){1,2}\n", lambda m: m[1][:1], text)
 
 
 def transcribe(audio_path):

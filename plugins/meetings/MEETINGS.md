@@ -18,6 +18,8 @@
                 / 그 외(기본) → /meetings/upload
 [폰 앱(이슈 #20594)] ──조각──▶ 콘솔 앱 문(recdoor) ──▶ <상태 뿌리>/app-rec/<id>/ ──다 받으면 바로, 아니면 5분 timer──▶
               같은 수거기가 inbox 로 잇고 turbo 전사 → /meetings/rec/<id>/text → 콘솔이 그 순간의 종류로 회의록·메모
+              (바로 녹음은 시각 줄을 빼고 /thoughts/<id>/text → <상태 뿌리>/quick/<id>/. 정리 세션은 안 뜬다)
+              (세션은 `watchdog thoughts` 로 읽는다 — 읽기만 한다)
 [폰 STT txt 공유(백업 경로)] ──Syncthing──▶ ~/stt-inbox ──stt-ingest──▶ /meetings/upload
                                                                     │
    upload → 회의 디렉터리 생성 → 정리 세션 발사(claude -p, 모델·effort 는 설정 「회의록」, cwd=~/git/EdgeSquare)
@@ -53,6 +55,8 @@
 `~/.watchdog/stt-audio-{seen,skipped}`(처리 완료 stem · 제외하고 넘긴 stem) ·
 `~/.watchdog/stt-audio-attempts.json`(stem → 전사 시도 횟수 — 순서·알림 전용) ·
 `<상태 뿌리>/app-rec/`(폰 앱이 보낸 녹음 — 녹음마다 폴더 하나, `apprec.py`).
+자리만 돌리는 환경변수는 `WATCHDOG_APP_REC_DIR`(`app-rec/`), `WATCHDOG_AUDIO_INBOX_DIR`(`spk-audio-inbox/`), `WATCHDOG_QUICK_DIR`(`quick/`)이고 콘솔과
+수거기가 함께 읽는다. 상태 뿌리는 두고 폴더만 돌린 사본 콘솔에는 셋을 다 준다 — 빠지면 운영의 녹음을 보고 지운다.
 
 ## 음성 메시지 받아쓰기
 

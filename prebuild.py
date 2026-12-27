@@ -49,6 +49,7 @@ import select
 import struct
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import traceback
@@ -61,7 +62,12 @@ CALL_TIMEOUT_S = 10.0         # 짓기 프로세스 답 기한 — 넘으면 죽
 START_TIMEOUT_S = 60.0        # 첫 틀(지문) 기한 — 콘솔 모듈을 싣는 시간(빈 기계 1초 안팎)을 넉넉히
 GATE_WAIT_S = 1.0             # 요청이 짓기 프로세스 차례를 기다리는 한도 — 다른 짓기가 오래 걸리면 직접 그린다
 ASK_WAIT_S = 3.0              # 화면이 아닌 부탁이 차례를 기다리는 한도 — 화면 짓기가 이어지면 물러서고 다음에 다시 온다
-RSS_LIMIT = 250 << 20
+# GIL 을 뺀 파이썬은 같은 화면을 짓고도 약 1.2배를 쓴다(178MB → 215MB, 이슈 #20670) — 한도를 그대로 두면 하루에 189번 다시 떴다
+def rss_limit():
+    return (312 if sysconfig.get_config_var("Py_GIL_DISABLED") else 250) << 20
+
+
+RSS_LIMIT = rss_limit()
 RECENT_S = 600.0              # 사람이 대상 화면을 연 지 이 안이어야 뒤에서 다시 짓는다
 COALESCE_S = 1.0              # 「DB 바뀜」을 묶는 시간 — 먼저 내기를 껐을 때와 사람이 누른 뒤
 FIRST_WAVES = 3               # 먼저 내기를 켰으면 그 시간을 이만큼 나눈 간격으로 다시 짓는다(60초면 20초) — 판이 낼 수 있는 나이를 넘기 전에 새것이 선다

@@ -163,12 +163,12 @@ def _human(why, reason, tail, now_text, wake_at=None):
     return Case("human", why, wake_at, False, reason, tail, "", now_text)
 
 
-def case(*, why, hit_at, resets_text, window, acct, mode, state, sid, marked=False, interactive=False, floor=0, now):
+def case(*, why, hit_at, resets_text, window, acct, mode, state, sid, marked=False, interactive=False, floor=0, now, pc=""):
     """세션 하나의 판정 — 순수. `why`: `"limit"`·`"login"`. `hit_at`: 한도·끊김 줄 시각(epoch 초, 모르면 None).
     `resets_text`: 한도 글의 재설정 글(그대로, 없으면 ""). `window`: `"session"`·`"weekly"`(모르면 ""). `acct`: `acctroom.rows()`
     값(없음·낡음이면 None). `mode`: `launch.limit_wake`. `state`: `limitwake.load_state` 값. `marked`: 관제소가 일부러 안 깨우는
     세션(잡 표지 `limit_wake: False`·배치 깨우기 끔). `interactive`: 사람 터미널 세션. `floor`: `launch.acct_floor`(자동 전환이 꺼진
-    때의 깨우기 기준). `now`: epoch 초."""
+    때의 깨우기 기준). `now`: epoch 초. `pc`: 세션이 있는 작업자, 관제소 PC 면 빈 글(`acct` 도 그 PC 의 것이다)."""
     login = why == "login"
     why = "login" if login else "limit"
     rows = (acct or {}).get("rows") or []
@@ -213,9 +213,9 @@ def case(*, why, hit_at, resets_text, window, acct, mode, state, sid, marked=Fal
             return _human(why, "unknown", tail, "로그인이 끊겨 섰다 — 계정 상태를 읽지 못해 관제소가 깨우지 못한다. 계정을 바꾸고 대화에서 보낸다")
         if hit_at is not None and switched_at > hit_at and not act.get("error"):
             return Case("console", why, None, True, "failed" if last_failed else "auto", "곧 깨움", SOON,
-                        "로그인이 끊겨 섰다 — 이 머신 로그인이 바뀌었다. 관제소가 10분 안에 깨운다")
+                        f"로그인이 끊겨 섰다 — {pc or '이 머신'} 로그인이 바뀌었다. 관제소가 10분 안에 깨운다")
         return Case("console", why, None, False, "auto", "계정 바뀌면 깨움", "계정이 바뀌면 관제소가 깨운다",
-                    "로그인이 끊겨 섰다 — 이 머신 로그인이 다른 계정으로 바뀌면 관제소가 깨운다")
+                    f"로그인이 끊겨 섰다 — {pc or '이 머신'} 로그인이 다른 계정으로 바뀌면 관제소가 깨운다")
 
     # ---- 계정 한도 ----
     if interactive:                                                                 # 13 — 표지보다 먼저(카드가 세지 않는다)
@@ -335,18 +335,25 @@ def marked_of(conn, *, bg="", sid="", iid=None, issue=None):
     """관제소가 이 세션을 일부러 안 깨우나 — `limitwake.collect_live` 가 거르는 것과 같다: 잡 표지 `limit_wake: False` 인 잡이 띄운
     세션, 자동 발사 문(`launchgate.block(by="own")` — 사람 보류·보관·「사람이 띄울 판」·기한 넘긴 결정)이 막는 이슈, 배치 깨우기
     (`launch.limit_wake_batch`)가 꺼졌을 때 이슈에 안 묶인 세션. `bg` 를 모르면 `sid` 로 세션 행의 bg 를 찾고, `issue` 를 안 주면
-    `iid` 로 읽는다. 한도 행에만 부른다 — 질의 몇 개다."""
+    `iid` 로 읽는다. 한도 행에만 부른다 — 질의 몇 개다. 다른 PC 로 옮겨 간 세션(이슈 #20676)도 안 깨운다."""
     import batch                 # 늦은 import — batch 는 무겁고 세션 목록을 돌아 싣는다
     import launchgate
+    import movedrow
+    import sessguard
     import tracker
     if not bg and sid:
         bg = (tracker.session_of_sid(conn, sid) or {}).get("bg_id") or ""
     if bg and any(bg in tracker.catalog_launch_ids(conn, k, limit=20) for k in sorted(limitwake.skip_jobs_of(batch.CATALOG))):
         return True
+    try:
+        if movedrow.is_gone(bg):
+            return True
+    except sessguard.RegistryError:
+        pass                     # 모르면 안 옮긴 세션처럼 말한다 — 깨우는 쪽(`check_wake`)이 스스로 거절한다
     if iid is None:
         return defaults.get(conn, "launch.limit_wake_batch") != "1"
     issue = tracker.get(conn, iid) if issue is None else issue
-    return bool(issue) and launchgate.block(conn, issue, by="own") is not None
+    return bool(issue) and launchgate.block(conn, issue, by="own", skip=("room",)) is not None       # 자리와 빼 두기는 안 깨우기가 아니라 기다림이다
 
 
 def of_row(conn, srow, *, now=None, marked=None, interactive=None, issue=None):
@@ -364,7 +371,8 @@ def of_row(conn, srow, *, now=None, marked=None, interactive=None, issue=None):
     now = time.time() if now is None else now
     resets_text = get("limit_resets") or ""
     window = get("limit_window") or ("" if not resets_text else "weekly" if re.match(r"[A-Z][a-z]{2} \d", resets_text) else "session")
-    acct = _memo("acct", (_stat(config.ACCT_ROOM_PATH), int(now // 30)), lambda: acctroom.rows(now=now))
+    pc = get("pc") or ""
+    acct = _memo(f"acct{pc}", (_stat(config.ACCT_ROOM_PATH), int(now // 30)), lambda: acctroom.rows(now=now, pc=pc))
     state = _memo("state", (_stat(config.LIMIT_WAKE_PATH), limitwake._day(now)),
                   lambda: limitwake.load_state(config.LIMIT_WAKE_PATH, now))
     if interactive is None:
@@ -374,4 +382,4 @@ def of_row(conn, srow, *, now=None, marked=None, interactive=None, issue=None):
                                                                               iid=get("iid"), issue=issue))
     return case(why=why, hit_at=limitwake._hit_epoch({"at": get("limit_at") or ""}), resets_text=resets_text, window=window,
                 acct=acct, mode=defaults.get(conn, "launch.limit_wake"), state=state, sid=get("sid") or "",
-                marked=marked, interactive=interactive, floor=defaults.get(conn, "launch.acct_floor") or 0, now=now)
+                marked=marked, interactive=interactive, floor=defaults.get(conn, "launch.acct_floor") or 0, now=now, pc=pc)

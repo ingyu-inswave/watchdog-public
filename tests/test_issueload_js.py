@@ -48,6 +48,15 @@ def test_badge_low_only_and_low_with_cpu():
     assert got[3] is None
 
 
+def test_badge_says_unknown_for_a_pc_it_could_not_read():
+    """세션이 있는 PC 를 못 읽었으면 빈칸이 아니라 「모름」이다(이슈 #20676). PC 마다의 몫은 툴팁에 선다."""
+    got = _run("return [P.badge(undefined, false, 'w1'), P.badge({cpu: 1.2, gate: 0, n: 3, pcs: {w2: 0.7}}, true, 'w1'),"
+               " P.plan({state: 'ready', issues: {}, low: [], unknown: {'5': 'w1'}}, ['5', '6'])];")
+    assert got[0]["text"] == "모름" and got[0]["tip"].startswith("w1 의 값을 못 읽었다")
+    assert got[1]["text"] == "1.2코어 · 낮춤 · 모름" and "w2 0.7코어" in got[1]["tip"]
+    assert got[2]["5"]["text"] == "모름" and got[2]["6"] is None
+
+
 def test_badge_tip_with_and_without_gate():
     """툴팁 — 세션과 워크트리 몫은 cpu 에서 게이트 몫을 뺀 값이고, 게이트 몫이 0 이면 그 마디를 뺀다."""
     got = _run("return [P.badge({cpu: 2.4, gate: 0.6, n: 7}, false).tip, P.badge({cpu: 1.2, gate: 0, n: 3}, false).tip,"

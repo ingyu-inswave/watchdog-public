@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -17,6 +18,7 @@ import config
 import meetings
 import memos
 import recdoor
+import thoughts
 import timers
 import ui
 import units
@@ -336,7 +338,9 @@ def launched(monkeypatch):
 
 
 def _text(rid, text="00:01\n본문"):
-    return recdoor.handle_text(rid, {"text": [text]})
+    """수거기가 글을 올린다 — 바로 녹음은 제 주소(`/thoughts/<id>/text`)로."""
+    rec = apprec.load(rid)
+    return recdoor.handle_text(rid, {"text": [text]}, quick=rec is not None and rec["kind"] == apprec.QUICK)
 
 
 def _docs():
@@ -540,6 +544,34 @@ def test_text_route_is_registered():
     assert console.post_max_bytes(path) == meetings.UPLOAD_MAX_BYTES
     assert console.POST_ROUTES.resolve("POST", path) is not None
     assert console.POST_ROUTES.resolve("POST", path + "/") is None
+
+
+def test_quick_text_route(monkeypatch):
+    """글의 상한이 같고, 토큰이 있어야 하며, 그 주소로 온 바로 녹음의 글을 받는다."""
+    import console
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    rid = _quick()
+    path = f"/thoughts/{rid}/text"
+    assert console.post_max_bytes(path) == meetings.UPLOAD_MAX_BYTES
+    assert console.POST_ROUTES.resolve("POST", path + "/") is None
+    with LiveConsole() as lc:
+        assert lc.post(path, {"text": "생각"})[0] == 403 and thoughts.load_meta(rid) is None
+        assert lc.post(f"/meetings/rec/{rid}/text", {"text": "생각"}, token="tok")[0] == 404
+        assert lc.post(path, {"text": "생각"}, token="tok")[:2] == (302, f"/thoughts#{rid}")
+    assert thoughts.read_text(rid) == "생각"
+
+
+def test_text_is_refused_at_the_other_kinds_address(launched, no_make):
+    """앞 판 콘솔은 메모가 아닌 종류를 회의록으로 만든다 — 바로 녹음은 회의 녹음의 주소로 통하지 않아야 수거기가 거기 기대지 않는다."""
+    rid, meeting = _quick(b"quick" * 5), _received()
+    form = {"text": ["비밀 생각"]}
+    for state in ("queued", "done"):
+        assert recdoor.handle_text(rid, form)[0] == 404
+        assert apprec.load(rid)["state"] == state
+        _text(rid)
+    assert recdoor.handle_text(meeting, form, quick=True)[0] == 404 and apprec.load(meeting)["state"] == "queued"
+    assert thoughts.load_meta(meeting) is None and launched == [] and no_make == []
 
 
 def test_app_memo_goes_back_to_records():
@@ -1126,3 +1158,200 @@ def test_full_disk_mid_chunk_is_507_and_the_phone_resumes(monkeypatch):
     assert _state([rid])["items"][0]["got"] == 10
     code, item = _send(rid, off=10)
     assert code == 200 and item["got"] == len(AUDIO) and item["state"] == "queued"
+
+
+# ── 바로 녹음(`quick`, 이슈 #20744) ─────────────────────────────────────────
+
+
+def _qbody(data=AUDIO, **over):
+    return _body(data, **dict({"kind": "quick", "src": "quick", "name": "quick.ogg", "title": ""}, **over))
+
+
+def _quick(data=AUDIO, **over):
+    rid = _qbody(data)["sha256"][:32]
+    assert _call("new", _qbody(data, **over))[1]["state"] == "receiving"
+    assert _send(rid, data)[1]["state"] == "queued"
+    return rid
+
+
+@pytest.fixture
+def no_make(monkeypatch):
+    calls = []
+    for mod, name in ((meetings, "create_meeting"), (memos, "create_memo")):
+        monkeypatch.setattr(mod, name, lambda *a, **k: calls.append(1))
+    return calls
+
+
+def test_quick_text_goes_to_the_quick_folder(launched, no_make):
+    rid = _quick()
+    assert _state([rid])["items"][0] == {"id": rid, "state": "queued", "why": "", "got": len(AUDIO), "size": len(AUDIO),
+                                         "kind": "quick", "url": "/thoughts"}
+    assert _text(rid, "00:01\n생각 <b>") == (302, "", f"/thoughts#{rid}")
+    assert _text(rid, "다른 글") == (302, "", f"/thoughts#{rid}")
+    assert thoughts.read_text(rid) == "00:01\n생각 <b>"
+    with open(thoughts.audio_file(rid), "rb") as f:
+        assert f.read() == AUDIO
+    rec = apprec.load(rid)
+    assert (rec["state"], rec["kind"], rec["doc"]) == ("done", "quick", f"quick/{rid}")
+    assert launched == [] and no_make == [] and _docs() == []
+    apprec.drop_audio(rid)                                  # 수거기가 받은 자리의 소리를 지워도 옮긴 것은 남는다
+    assert os.path.getsize(thoughts.audio_file(rid)) == len(AUDIO)
+
+
+def test_quick_does_not_take_a_meeting_of_the_same_time(launched):
+    mid = meetings.create_meeting("글", "통화", "phone", orig_name="통화 김_261222_101010.m4a")
+    rid = _quick()
+    assert _text(rid)[2] == f"/thoughts#{rid}" and _docs() == [f"meetings/{mid}"]
+
+
+def test_quick_done_item_is_received(woken):
+    rid = _quick()
+    _text(rid)
+    apprec.drop_audio(rid)
+    want = {"id": rid, "state": "done", "why": "", "got": len(AUDIO), "size": len(AUDIO), "kind": "quick",
+            "url": f"/thoughts#{rid}"}
+    assert _call("new", _qbody()) == (200, want) and _state([rid])["items"] == [want]
+    assert apprec.load(rid)["state"] == "done" and woken == [1]
+    doc = _state([f"quick/{rid}", "quick/" + "a" * 33])["items"]
+    assert (doc[0]["state"], doc[0]["kind"], doc[0]["url"]) == ("done", "quick", f"/thoughts#{rid}")
+    assert doc[1] == {"id": "quick/" + "a" * 33, "state": "none"}
+    assert _call("drop", {"id": f"quick/{rid}"})[1]["error"] == "late"
+
+
+@pytest.mark.parametrize("state", ["queued", "text", "failed", "done"])
+def test_deleted_quick_is_not_revived(state, woken):
+    rid = _quick()
+    paths = _inbox(rid)
+    if state == "done":
+        _text(rid)
+    else:
+        apprec.update(rid, state=state, why="repeat" if state == "failed" else "")
+    assert thoughts.delete(rid, recdoor.inbox_dir()) is True
+    woken.clear()
+    code, item = _call("new", _qbody())
+    assert (code, item) == (200, {"id": rid, "state": "done", "why": "", "got": len(AUDIO), "size": len(AUDIO),
+                                  "kind": "quick", "url": "/thoughts"})
+    assert not os.path.exists(os.path.join(thoughts.QUICK_DIR, rid)) and thoughts.all_items() == []
+    assert not any(os.path.exists(p) for p in paths) and os.listdir(os.path.join(apprec.root(), rid)) == ["rec.json"]
+    assert _text(rid)[0] == 404 and thoughts.all_items() == [] and woken == []      # 옮기던 글이 늦게 와도 버린다
+    assert _send(rid)[0] == 404
+
+
+def test_deleted_meeting_is_still_received_again():
+    rid = _received()
+    recdoor.handle_delete(rid)
+    assert _call("new", _body())[1]["state"] == "receiving"
+
+
+@pytest.mark.parametrize("state", ["receiving", "queued", "text", "failed", "done"])
+def test_quick_delete_button_goes_home_to_thoughts(state):
+    rid = _quick()
+    paths = _inbox(rid)
+    if state == "done":
+        _text(rid)
+    else:
+        apprec.update(rid, state=state, why="repeat" if state == "failed" else "")
+    assert recdoor.handle_delete(rid) == (302, "", "/thoughts")
+    assert apprec.load(rid) is None and thoughts.load_meta(rid) is None and not any(os.path.exists(p) for p in paths)
+    assert recdoor.handle_delete(rid)[0] == 404
+
+
+def test_quick_delete_button_finishes_a_half_deleted_one():
+    """지운 표시만 적고 죽은 것과 백업에서 되살린 것도 목록에 서니 지워져야 한다."""
+    rid = _quick()
+    _text(rid)
+    apprec.update(rid, state="deleted", doc="")
+    assert recdoor.handle_delete(rid) == (302, "", "/thoughts") and thoughts.load_meta(rid) is None
+
+
+def test_quick_again_button_goes_home_to_thoughts(woken):
+    rid = _quick()
+    apprec.update(rid, state="failed", why="repeat", tries=5)
+    woken.clear()
+    assert recdoor.handle_again(rid) == (302, "", "/thoughts") and woken == [1]
+    assert (apprec.load(rid)["state"], apprec.load(rid)["tries"]) == ("queued", 0)
+
+
+def test_quick_cannot_change_kind():
+    meeting = _received()
+    assert _call("kind", {"id": meeting, "kind": "quick"})[0] == 400
+    rid = _quick(b"quick" * 5)
+    for _ in range(2):                                      # 글이 되기 전과 뒤
+        code, obj = _call("kind", {"id": rid, "kind": "memo"})
+        assert (code, obj["error"], obj["message"]) == (409, "busy", "바로 녹음한 것은 종류를 바꿀 수 없습니다")
+        _text(rid)
+    assert _call("kind", {"id": f"quick/{rid}", "kind": "meeting"})[1]["error"] == "busy"
+    assert thoughts.load_meta(rid) and apprec.load(rid)["kind"] == "quick"
+
+
+def test_quick_is_not_on_the_meetings_card():
+    _quick()
+    assert recdoor.card("tok") == ""
+    _call("new", _body(b"meeting"))
+    assert '<span class="mt-n">1</span>' in recdoor.card("tok")
+
+
+def test_quick_without_its_sound_is_not_finished(capsys):
+    """소리가 없으면 글만 남기지 않는다 — 수거기가 다시 올린다."""
+    rid = _quick()
+    os.remove(apprec.audio_path(apprec.load(rid)))
+    assert _text(rid, "비밀 생각")[0] == 500 and "비밀" not in capsys.readouterr().err
+    assert apprec.load(rid)["state"] == "queued" and thoughts.load_meta(rid) is None
+
+
+# ── 사본 콘솔의 자리 ────────────────────────────────────────────────────────
+
+
+_MAKE = """
+import hashlib, os, sys
+import apprec, recdoor, thoughts
+def make(data, done):
+    rid = apprec.new({"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "name": "q.ogg", "title": "",
+                      "kind": "quick", "src": "quick", "at": "261226_143200"}, "p")["id"]
+    apprec.part(rid, 0, data)
+    os.makedirs(recdoor.inbox_dir(), exist_ok=True)
+    with open(os.path.join(recdoor.inbox_dir(), apprec.inbox_name(apprec.load(rid))), "wb") as f:
+        f.write(data)
+    if done:
+        assert recdoor.handle_text(rid, {"text": ["생각"]}, quick=True)[0] == 302
+    return rid
+"""
+_COPY = _MAKE + """
+assert apprec.all_recs() == [] and thoughts.all_items() == []
+for rid in sys.argv[1:]:
+    assert recdoor.handle_delete(rid)[0] == 404 and not thoughts.delete(rid, recdoor.inbox_dir())
+for data, done in ((b"live-1", True), (b"live-2", False)):      # 운영과 같은 녹음이라 id 도 소리 이름도 같다
+    rid = make(data, done)
+    assert rid in sys.argv[1:] and recdoor.handle_delete(rid)[0] == 302
+print(apprec.root(), recdoor.inbox_dir(), thoughts.QUICK_DIR)
+"""
+
+
+def test_a_copy_console_does_not_reach_the_live_recordings(tmp_path):
+    """폴더 하나하나를 환경변수로 돌린 사본 콘솔(상태 뿌리는 운영 그대로)이 운영의 바로 녹음을 못 보고 못 지운다. 수거기도 같은
+    자리를 본다."""
+    top = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    live, copy = tmp_path / "home" / ".watchdog", tmp_path / "copy"
+
+    def child(code, *args, path=(top, os.path.join(top, "plugins", "meetings")), **extra):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "SPK_", "PYTEST_", "PYTHONPATH"))}
+        env.update(HOME=str(tmp_path / "home"), PYTHONPATH=os.pathsep.join(path), PYTHONDONTWRITEBYTECODE="1",
+                   WATCHDOG_TRACKER_DB=str(tmp_path / "t.db"), WATCHDOG_SITE=str(tmp_path / "site.toml"), **extra)
+        p = subprocess.run([sys.executable, "-c", code, *args], env=env, capture_output=True, text=True, timeout=120, cwd=tmp_path)
+        assert p.returncode == 0, p.stderr[-3000:]
+        return p.stdout.split()
+
+    def files():
+        return {str(p.relative_to(live)): p.read_bytes() for p in live.rglob("*") if p.is_file()}
+
+    (tmp_path / "home").mkdir()
+    rids = child(_MAKE + 'print(make(b"live-1", True), make(b"live-2", False))')
+    before = files()
+    assert {p.split(os.sep)[0] for p in before} >= {"app-rec", "quick", "spk-audio-inbox"}
+    dirs = {"WATCHDOG_APP_REC_DIR": copy / "rec", "WATCHDOG_AUDIO_INBOX_DIR": copy / "inbox", "WATCHDOG_QUICK_DIR": copy / "quick"}
+    extra = {k: str(v) for k, v in dirs.items()}
+    want = [str(d) for d in dirs.values()]
+    assert child(_COPY, *rids, **extra) == want and files() == before
+    pytest.importorskip("numpy")                # 수거기 모듈이 싣는다
+    code = "import apprec; from spk import audio_ingest as ai; print(apprec.root(), ai.INBOX_DIR, ai.QUICK_DIR, ai.identify.AUDIO_DIRS[1])"
+    assert child(code, path=(os.path.join(top, "plugins", "meetings"),), **extra) == want + want[1:2]

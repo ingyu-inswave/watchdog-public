@@ -1326,7 +1326,10 @@
       o.url=app; o.other=x.origin!==location.origin||(x.pathname+'/').indexOf(base()+'/')!==0;
       if(e.dropped||e!==topOf(cur)||!P.inApp(o, info, RAW))return false;
       r=P.route({url:e.url}, {url:app}, 'push', info);
-      setTimeout(function(){ take(e, r, app, t0); }, 0);
+      function step(){ take(e, r, app, t0); }
+      /* 집중 보기는 풀고 간다(이슈 #20741) — 뒤로 오면 보통 화면이다. 그 기록 칸을 걷은 뒤에 넘긴다 */
+      if(focusOn(w)&&w.wdTalkFocus&&w.wdBack){ w.wdTalkFocus.leave('back'); w.wdBack.after(step); }
+      else setTimeout(step, 0);
       return true;
     }
     w.addEventListener('click', function(ev){
@@ -1821,21 +1824,28 @@
     if(e&&e.frame&&ev.view&&ev.view!==window){ try{ r=e.frame.getBoundingClientRect(); x+=r.left; y+=r.top; }catch(er){} }
     return {x:x, y:y};
   }
+  /* 대화 집중 보기(이슈 #20741)가 선 칸인가 — 그때의 가장자리 끌기는 단계가 아니라 맨 위에 뜬 것(작업 상세, 없으면 집중 보기)을 뒤로 한 번으로 닫는다.
+     칸은 안 움직이고 끌기 표지만 따라온다 */
+  function focusOn(w){ try{ return !!w&&w.document.documentElement.classList.contains('focus-on'); }catch(x){ return false; } }
+  function focusBack(e){
+    var w=win(e);
+    try{ if(openLayer(w))w.history.back();else w.wdTalkFocus.leave('back'); }catch(x){}
+  }
   function dragDown(ev, e){
-    var s=st(), w, p;
+    var s=st(), w, p, foc;
     if(P.staleDrag(drag, ev))dragDrop();             /* 떼기를 못 들은 끌기(죽은 문서로 간 pointerup) — 새 첫 손가락이 오면 버린다 */
     /* 둘째 손가락이면 잡던 끌기를 버린다(뒤로 가지 않는다) — 두 손가락은 글자 크기 몫이고(이슈 #20394 판 2), 뿌리 `vz-pinch` 가 브라우저
        확대를 꺼 예전처럼 pointercancel 이 끌기를 끊어 주지 않는다 */
     if(ev.isPrimary===false){ if(drag)dragDrop(); return; }
     if(drag||inflight||!started||!e||e.dropped)return;
     if(ev.button!=null&&ev.button>0)return;
-    if(s.length<2||s[s.length-1]!==e)return;
-    w=win(e);
-    if(w&&openLayer(w)||e.held)return;                 /* 열린 겹침(시트·검색 창)이 있으면 끌기 아님 — 뒤로는 그 겹침부터 닫는다 */
+    w=win(e); foc=focusOn(w);
+    if(s.length<2&&!foc||s[s.length-1]!==e)return;
+    if(!foc&&(w&&openLayer(w)||e.held))return;                 /* 열린 겹침(시트·검색 창)이 있으면 끌기 아님 — 뒤로는 그 겹침부터 닫는다 */
     p=gpt(ev, e);
     if(p.x>T.band)return;
     ev.wdStageEdge=true;      /* 이 누름은 단계 끌기 후보 — 칸 문서 swipe.js(행 밀기·면 넘기기)는 받지 않는다(한 손짓 = 한 단계, 띠 32 > swipe.js 가장자리 20) */
-    drag={id:ev.pointerId, x0:p.x, y0:p.y, w:width(), on:false, d:0, top:e, below:s[s.length-2], samp:[], crossed:false};
+    drag={id:ev.pointerId, x0:p.x, y0:p.y, w:width(), on:false, d:0, top:e, below:s[s.length-2], samp:[], crossed:false, foc:foc};
   }
   function dragMove(ev){
     var g=drag, p, dx, dy, k, x, F;
@@ -1848,15 +1858,17 @@
       if(k!=='back'||g.top.dropped||topOf(cur)!==g.top||inflight){ drag=null; return; }
       g.on=true;
       try{ (ev.target&&ev.target.setPointerCapture?ev.target:ev.view.document.documentElement).setPointerCapture(ev.pointerId); }catch(er){}
-      ensure(g.below, st().indexOf(g.below));
-      on(g.below.el);
-      g.top.el.classList.add('lift');
+      if(!g.foc){
+        ensure(g.below, st().indexOf(g.below));
+        on(g.below.el);
+        g.top.el.classList.add('lift');
+      }
     }
     if(ev.cancelable)ev.preventDefault();
     g.d=Math.max(0, dx);
     g.samp.push([ev.timeStamp, p.x]);
     if(g.samp.length>12)g.samp.shift();
-    place(g.top.el, g.below.el, g.d, g.w);
+    if(!g.foc)place(g.top.el, g.below.el, g.d, g.w);
     if(edgeEl){
       edgeEl.style.opacity='1';
       edgeEl.style.transform='translate('+Math.min(g.d*0.25, 48)+'px, '+(p.y-20)+'px)';
@@ -1876,7 +1888,7 @@
     if(!g)return;
     if(edgeEl){ edgeEl.style.opacity='0'; edgeEl.classList.remove('crossed'); }
     if(backEl)backEl.classList.remove('crossed');
-    if(!g.on)return;
+    if(!g.on||g.foc)return;
     if(g.below&&g.below.el&&topOf(cur)!==g.below)off(g.below.el);
     if(g.top&&g.top.el){ g.top.el.classList.remove('lift'); mover(g.top.el).set(0); unset(g.top.el); }
   }
@@ -1900,6 +1912,7 @@
     eatTill=Date.now()+T.eat;
     v=vel(g.samp);
     r=P.release(ev.type, g.d, g.w, v);
+    if(g.foc){ if(r==='pop'&&!g.top.dropped)focusBack(g.top); return; }
     run(function(){
       return settle(g, r==='pop'?g.w:0, r==='pop'?Math.max(v, 0):Math.min(v, 0)).then(function(){
         var s=st();
@@ -1920,7 +1933,8 @@
     if(F&&F.glide&&window.Motion&&!still())return F.glide(from, to, put, {velocity:v});
     return tween(T.dur, T.outEase, function(x){ put(from+(to-from)*x); });
   }
-  function eatClick(ev){ if(Date.now()<eatTill){ ev.preventDefault(); ev.stopImmediatePropagation(); } }
+  /* 사람의 누름만 먹는다 — 집중 보기를 풀며 다시 누르는 링크(web/backlayer.js `a.click()`)는 지나간다 */
+  function eatClick(ev){ if(Date.now()<eatTill&&ev.isTrusted&&ev.detail){ ev.preventDefault(); ev.stopImmediatePropagation(); } }
   /* 칸 창 하나에 듣개 넷(과 click 먹기) — of() 는 그 문서의 칸 기록 */
   function edgeHands(w, of){
     w.addEventListener('click', eatClick, true);
@@ -2369,12 +2383,18 @@
   }
   window.wdStage.find=findPaint;
   /* 맨 칸에 여기서 묻기 판이 서 있나 → `body.sg-here`(하단 줄 감춤, 꼴은 자판과 같다). 자판 표지와 따로라 어느 쪽을 떼도 다른 쪽은 남는다.
+     `foot-off` 는 화면의 제 줄이 하단 줄 자리를 잠시 빌리는 표지다(「녹음한 생각」의 고른 것 줄, 이슈 #20744).
      부르는 때 — 판을 여닫음(`wdStage.here`)·맨 칸이 바뀜(drawHead)·칸이 새 문서를 싣기 시작함(watch·adopt)·못 불러옴(fail) */
   function hereSync(){
-    var t=topOf(cur), w=win(t), open=false;
+    var t=topOf(cur), w=win(t), open=false, foc=false, h;
     if(!body)return;
-    try{ open=!!w&&!t.loading&&!t.fail&&!t.dropped&&w.document.documentElement.classList.contains('here-on'); }catch(x){}
+    try{ if(w&&!t.loading&&!t.fail&&!t.dropped){ h=w.document.documentElement.classList; open=h.contains('here-on')||h.contains('foot-off'); foc=h.contains('focus-on'); } }catch(x){}
     if(body.classList.contains('sg-here')!==open)body.classList.toggle('sg-here', open);
+    /* 대화 집중 보기(이슈 #20741, web/talkfocus.js) — 껍데기의 줄을 모두 걷는다. 나가기 단추 자리에 「조수」가 돌아오니 빠른 둘째 누름을 먹는다 */
+    if(body.classList.contains('sg-focus')!==foc){
+      body.classList.toggle('sg-focus', foc);
+      eatTill=Date.now()+((feel()&&feel().K&&feel().K.again)||600);
+    }
   }
   hereOf=hereSync;
   /* 머리 면 줄 누름 — 맨 칸에서 난 이동처럼 route() 로(같은 이슈 형제 면은 칸 안 replace). t0 은 재는 줄의 누름 시각 */

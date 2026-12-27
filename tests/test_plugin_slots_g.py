@@ -524,8 +524,8 @@ def test_catalog_has_core_jobs_when_only_core(tmp_path):
     import json
     catalog, runners, gates, after = json.loads(p.stdout.strip().splitlines()[-1])
     assert catalog == ["console-copy", "cut-gate-effect", "dispose-digest", "dispose-sample", "hold-review", "issue-steward", "issue-triage", "pan-wake",
-                       "retention-measure", "secretary-renew", "secretary-swap", "stale-sweep", "tmp-sweep", "usage-scan", "usage-share"]
+                       "retention-measure", "secretary-renew", "secretary-swap", "stale-sweep", "stray-procs", "tmp-sweep", "usage-scan", "usage-share"]
     assert runners == ["console_copy", "dispose_digest", "dispose_sample", "hold_review", "issue_triage", "pan_wake",
-                       "retention_measure", "secretary_renew", "secretary_swap", "stale_sweep", "tmp_sweep", "usage_scan", "usage_share"]
+                       "retention_measure", "secretary_renew", "secretary_swap", "stale_sweep", "stray_procs", "tmp_sweep", "usage_scan", "usage_share"]
     assert gates == ["effect_every_4_weeks", "steward_has_work"]
     assert after == ["steward_open_lease"]

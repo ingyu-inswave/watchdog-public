@@ -26,6 +26,8 @@ footer.sb .sb-g.on .sb-tab .msr{transform:rotate(180deg);color:var(--accent)}
 /* 칸 하나 = 링크 하나. 쉴 때도 이름표 아래 점선 — 누를 수 있다는 표시. 가름선은 칸마다 왼쪽이다 — 앞 칸이 빠져도 선이 겹치지 않는다 */
 footer.sb .sb-c{display:inline-flex;align-items:center;gap:4px;padding:0 8px;min-width:32px;flex:none;color:inherit;text-decoration:none;cursor:pointer;
   box-shadow:inset 1px 0 0 var(--border)}
+footer.sb .sb-pcs{display:contents}       /* 다른 PC 의 칸들(이슈 #20676) — 한 조각으로 오지만 칸마다 줄의 칸이다 */
+footer.sb .sb-pcs .sb-lb{color:var(--text)}
 footer.sb a .sb-lb{text-decoration:underline dotted var(--control-border);text-underline-offset:3px}
 footer.sb a:hover{background:var(--sel-bg);color:var(--text)}
 footer.sb a:hover .sb-lb{text-decoration:underline solid currentColor}
@@ -128,7 +130,8 @@ footer.sb.t8 .sb-line .sb-c{padding:0 2px}          /* 조수 칸(이슈 #20111 
    없으면 768 의 경고 여럿에서 「연결」·「버전」이 잘리고(버전 칸은 판이 없어 경고가 줄에서 사라진다) 390 은 줄이 23px 넘친다 */
 footer.sb.t8 .sb-tab>.msr{display:none}
 footer.sb.t8 .sb-clock{padding:0 4px;gap:4px}
-footer.sb.t8 [data-g="box"]:has(.sb-mk:is(.sb-wr,.sb-dg)) .sb-tab::after{content:'';width:8px;height:8px;background:var(--warn);transform:rotate(45deg) scale(.88)}
+footer.sb.t8 [data-g="box"]:has(.sb-pcs .sb-mk.sb-off) .sb-tab::after{content:'';box-sizing:border-box;width:8px;height:8px;border-radius:50%;border:2px solid var(--control-border)}       /* 모르는 PC — 주의와 위험이 이긴다 */
+footer.sb.t8 [data-g="box"]:has(.sb-mk:is(.sb-wr,.sb-dg)) .sb-tab::after{content:'';width:8px;height:8px;border:0;border-radius:0;background:var(--warn);transform:rotate(45deg) scale(.88)}
 footer.sb.t8 [data-g="box"]:has(.sb-mk.sb-dg) .sb-tab::after{background:var(--danger);border-radius:1px;transform:none}
 footer.sb.t8 [data-g="ops"]{flex:0 1 auto;overflow:hidden}          /* 그래도 모자라면 시계 대신 여기가 잘린다 — `fit` 이 보고 표지를 뗀다 */
 footer.sb.t9 :is([data-g="ops"],[data-g="box"],[data-c="sink"]){display:none}
@@ -170,17 +173,27 @@ footer.sb .sb-go{color:var(--text);text-decoration:underline;text-underline-offs
 footer.sb .sb-empty{grid-column:1 / -1;color:var(--muted)}
 footer.sb .sb-bx>.sb-go{grid-column:1 / -1;width:max-content}
 
+/* 다른 PC(이슈 #20676) — 네 상자 밑의 가로 띠. 한 줄에 셋씩 서고, 좁으면 둘씩, 하나씩. 가로 흐름(`row`)이어야 띠가 밑으로 간다 — 세로 흐름이면
+   띠가 앞 네 칸을 먼저 잡고 상자 넷이 그 오른쪽에 새 칸으로 선다 */
+footer.sb .sb-cols:has(>.sb-far){grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr))}
+footer.sb .sb-bx+.sb-far{grid-column:1 / -1;grid-template-columns:repeat(3,fit-content(9em) minmax(0,1fr));border-left:0;border-top:1px solid var(--border)}
+footer.sb .sb-far .sb-v{flex-wrap:wrap}                                  /* 좁으면 값이 옆 PC 를 덮지 않고 다음 줄로 간다 */
+footer.sb .sb-far .sb-v>.sb-sub:first-child{flex-shrink:0}
+footer.sb .sb-far .sb-v>:is(.sb-n,.sb-sub)+.sb-sub{margin-left:4px}
+
 /* 넷이 나란히 못 서면 둘씩, 하나씩 */
 @media (max-width:1279px){
   footer.sb .sb-bx{padding:8px 12px}
 }
 @media (max-width:1023px){
-  footer.sb .sb-cols{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}
+  footer.sb .sb-cols,footer.sb .sb-cols:has(>.sb-far){grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}
+  footer.sb .sb-bx+.sb-far{grid-template-columns:repeat(2,fit-content(9em) minmax(0,1fr))}
   footer.sb .sb-bx:nth-child(odd){border-left:0}
   footer.sb .sb-bx:nth-child(n+3){border-top:1px solid var(--border)}
 }
 @media (max-width:599px){
-  footer.sb .sb-cols{grid-template-columns:minmax(0,1fr)}
+  footer.sb .sb-cols,footer.sb .sb-cols:has(>.sb-far){grid-template-columns:minmax(0,1fr)}
+  footer.sb .sb-bx+.sb-far{grid-template-columns:fit-content(9em) minmax(0,1fr)}
   footer.sb .sb-bx{border-left:0}
   footer.sb .sb-bx+.sb-bx{border-left:0;border-top:1px solid var(--border)}
 }

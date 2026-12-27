@@ -758,6 +758,13 @@ def stop_argv(bg_id):
     return SSH + claudedirs.env_prefix() + [CLAUDE_BIN, "stop", bg_id]
 
 
+def stop_all_line():
+    """사람이 다른 PC 의 셸에서 칠 한 줄 — 거기서 도는 배경 세션을 모두 멈춘다. 실행 파일은 그 PC 의 `PATH` 에서 찾는다(`CLAUDE_BIN` 은 관제소 PC 의 자리다).
+    사람 터미널의 행에는 `id` 가 없어 안 걸린다(`agents_argv`)."""
+    ids = 'import json, sys; [print(r["id"]) for r in json.load(sys.stdin) if r.get("id")]'
+    return " | ".join(map(shlex.join, (["claude", "agents", "--json"], ["python3", "-c", ids], ["xargs", "-rn1", "claude", "stop"])))
+
+
 def stopped_ok(out):
     """`claude stop` 출력이 '실제로 멈췄다'인지. rc 는 없는 id 에도 0 이라
     (실측) 출력으로만 판정할 수 있다."""

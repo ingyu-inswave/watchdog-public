@@ -107,7 +107,7 @@ def _rows(conn, body=HEAD_MAX):
 def _sessions(conn):
     """{대화 번호: 세션 행(새것부터)}. 커밋 제목으로 우연히 붙은 세션은 이 대화를 한 세션이 아니라서 뺀다."""
     out = {}
-    for r in conn.execute("SELECT issue_id, claude_sid, bg_id, created FROM issue_session"
+    for r in conn.execute("SELECT issue_id, claude_sid, bg_id, created, pc, moved_at, moved_to FROM issue_session"
                           " WHERE origin<>'commit' AND issue_id IN (SELECT issue_id FROM plain_chat) ORDER BY created DESC, id DESC"):
         out.setdefault(r["issue_id"], []).append(dict(r))
     return out
@@ -705,7 +705,7 @@ def _cell(conn, row, *, scope, asks, held, mine, sess, names, snip, now, live=fr
     elif st == "wait" and asks.get(iid):
         sub = _cut(asks[iid])
     elif st == "hold":
-        sub = plainchat.wait_word(conn, starts=bool(row["hold_at"]))
+        sub = plainchat.wait_word(conn, starts=bool(row["hold_at"]), ss=ss)
     elif gone:
         sub = GONE
     else:

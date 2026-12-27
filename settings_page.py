@@ -738,7 +738,7 @@ def _pc_card(token, pcck=""):
         import pcs
         board, now = pcs.current_board(), time.time()
         return _mark_card(pc_view.settings_card(token, board, now, head_tail=LIVE_TAG + HEAD_N, goes=pc_view.goes_of(board, now),
-                                                checks=pccheck.KEEPER.view(), pcck=pcck), "sec-pc")
+                                                checks=pccheck.KEEPER.view(), pcck=pcck, far=pc_view.far_of(board)), "sec-pc")
     except Exception as e:  # noqa: BLE001
         return ('<div class="card" id="sec-pc"><div class="card-head"><span class="card-title">PC</span></div>'
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
@@ -840,6 +840,19 @@ def _find_bar(q, c, done, *, total, n_fd, team=None, factory=False):
             + '</div>')
 
 
+PC_ORDER = "launch.pc_order"
+PC_KEYS = frozenset({PC_ORDER, "link.alert_min", "link.move"})          # 세션을 받는 다른 PC 가 있을 때만 듣는 칸
+
+
+def off_keys(conn):
+    """지금 이 관제소에 안 서는 칸 — Claude 를 안 쓰면 Claude 전용 칸(이슈 #20632), 세션을 받는 다른 PC 가 없으면 `PC_KEYS`(이슈 #20676).
+    화면과 찾기(`findlist`)가 함께 읽는다. 뒤의 것은 그런 PC 를 적어 둔 파일이 없으면 SQL 없이 정한다. 저장만 하고 아직 안 이어진 PC 도 든다."""
+    import pclink                                           # 함수 안 — `_pc_card` 와 같다
+    off = frozenset() if driver.uses_claude(conn) else defaults.CLAUDE_KEYS
+    takes = pclink.wants_any() and conn.execute("SELECT 1 FROM pc WHERE jobs='session' AND ssh<>'local' LIMIT 1").fetchone()
+    return off if takes else off | PC_KEYS
+
+
 def _state(conn, bad=None, only=None):
     """화면이 칸을 그리는 데 읽는 것 한 벌 — `render_page` 와 `row_html` 이 같은 줄을 그리게 한 곳에서 읽는다. 팀 사정(`teamset_view.context`)은
     팀에 안 이어졌으면 None 이다. 공장값 사정은 `fctx`, ⋯ 의 공장값 구획은 `fmenu`(`{열쇠: 글}`)다(이슈 #20509) — 줄은 연결을 닫은 뒤에
@@ -850,7 +863,7 @@ def _state(conn, bad=None, only=None):
     st = {"vals": defaults.load(conn, user=auth.acting_user()), "drivers": driver.visible(conn), "mark": _mark_state(conn), "counts": _find_counts(conn),
             "api": driver.API in driver.enabled(conn),
             "options": defaults.session_options(conn),
-            "off": frozenset() if driver.uses_claude(conn) else defaults.CLAUDE_KEYS,
+            "off": off_keys(conn),
             "cur": pace.current(conn, time.time()), "tctx": tctx, "bad": bad, "fctx": fctx,
             "fmenu": {k: factory_view.section(fctx, conn, "spec", k, force=bool(tctx and tctx["admin"])) for k in keys}}
     st["copy"] = _copy_note(st)
@@ -876,7 +889,7 @@ def _fielder(st, only=None, undo=None, followed=False):
     `only` 를 주면 그 칸만 그리고 다른 칸은 빈 글이다(`row_html` 이 마킹 카드의 한 칸을 가릴 때). `undo` 와 `followed`(방금 공장값을
     따랐다)는 그 칸에만 붙는 방금 한 일이다."""
     def fld(k, **kw):
-        if only is not None and k != only:
+        if (only is not None and k != only) or (k in PC_KEYS and k in st["off"]):      # 폼에 없는 칸은 저장이 안 건드려 고른 값이 남는다
             return ""
         s = defaults.spec(k)
         num, refused = _refusal(st["bad"], k, st["tctx"])

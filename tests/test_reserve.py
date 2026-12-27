@@ -375,7 +375,7 @@ def test_commit_false_leaves_the_transaction_to_the_caller(conn):
     ((_wait(9),), _wait(9), 200, False),        # 같은 값을 다시 걸어도 장부가 예약이면 비운다
     (("진행", ""), _wait(9), 200, True),        # 다른 판이 남아 장부는 예약이 아니다
     (("진행",), "없음", 200, True),
-    (("진행",), _wait(-1), 409, True)])
+    (("진행",), _wait(-1), 409, True)], ids=["진행을 예약으로", "같은 예약", "다른 판이 남음", "없음", "지난 날"])      # 날짜가 이름에 들면 자정을 넘긴 판에서 워커마다 이름이 갈린다
 def test_a_ledger_reservation_empties_the_row(conn, states, value, code, kept):
     iid = _issue(conn, *states)
     tracker.resv_set(conn, iid, _day(3), COND)

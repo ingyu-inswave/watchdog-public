@@ -121,7 +121,7 @@ def test_이_PC_의_세션은_다른_PC_가_있어도_그대로_된다(wd, conn,
     here(A)
     issue(conn, A)
     did = []
-    monkeypatch.setattr(dispatch, "_stop_now", lambda bg: did.append(bg) or (True, "stopped"))
+    monkeypatch.setattr(dispatch, "_stop_now", lambda bg: did.append(bg) or here.alive.clear() or (True, "stopped"))
     monkeypatch.setattr(dispatch, "_resume_now", lambda sid, *a: did.append(sid) or (True, "woke", sid[:8], ""))
     monkeypatch.setattr(dispatch.codeinbox, "post", lambda sid, *a: did.append(sid) or "m1")
     assert STOP(A[:8]) == (True, "stopped") and RESUME(A, "글", "/w")[0] and dispatch.post_code_mail(A, "전문", "짧게", {}) == "m1"

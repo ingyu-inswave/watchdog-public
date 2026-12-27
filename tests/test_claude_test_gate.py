@@ -2734,6 +2734,25 @@ def test_cut_pytest_names_the_test_it_was_running(gate, tmp_path, par):
     assert gatefail.timed_out(log) == [("pytest", summary.partition(" · ")[2])], "머지 워커가 읽는 꼴이다"
 
 
+@pytest.mark.parametrize("par", [(), ("-n", "2")], ids=["plain", "xdist"])
+def test_cut_pytest_says_where_the_hung_test_stood(gate, tmp_path, monkeypatch, capsys, par):
+    """멈춘 시험은 다른 스레드가 선 자리까지 로그에 남고, 끝난 시험의 것은 안 남는다(이슈 #20676)."""
+    if par:
+        pytest.importorskip("xdist")
+    monkeypatch.setattr(gate, "STACK_AFTER_SEC", 1)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_h.py").write_text(_HANG, encoding="utf-8")
+    for sec in (15, 45):
+        gate._pytest_lane(str(tmp_path), "tests/", *par, env=dict(os.environ), timeout=sec)
+        out = capsys.readouterr().out
+        if "test_hangs" in out:
+            break
+    assert "[claude-test] 멈춘 자리 · tests/test_h.py::test_hangs 가 1초째에 선 자리" in out
+    assert "in test_hangs" in out and "in test_slow" not in out
+    import gatefail
+    assert gatefail.timed_out(out) == []
+
+
 def test_timeline_plugin_leaves_a_finished_run_alone(gate, tmp_path):
     """다 돈 판은 요약이 그대로다 — 기록은 끊긴 판에서만 읽는다."""
     (tmp_path / "tests").mkdir()

@@ -81,7 +81,7 @@ def in_pytest():
     return bool(os.environ.get("PYTEST_CURRENT_TEST")) or "_pytest" in sys.modules
 
 
-def _live_files(name):
+def _live_homes():
     homes = set()
     try:
         import pwd
@@ -90,7 +90,21 @@ def _live_files(name):
         homes.add(os.path.expanduser("~"))   # 계정 표가 없는 자리(컨테이너 등)는 HOME 이 실제 홈이다
     if os.environ.get(LIVE_HOME_TEST_ENV):
         homes.add(os.environ[LIVE_HOME_TEST_ENV])
-    return {os.path.realpath(os.path.join(h, d, name)) for h in homes for d in (".watchdog", ".watchdog-server")}
+    return homes
+
+
+def _live_files(name):
+    return {os.path.realpath(os.path.join(h, d, name)) for h in _live_homes() for d in (".watchdog", ".watchdog-server")}
+
+
+def own_in_test(p):
+    """→ `p` 그대로. pytest 안에서 `p` 가 운영 뿌리(`~/.watchdog`)의 아래거나 사람의 `~/.claude`·`~/.claude.json` 이면 `LiveStateInTest` 를 던진다. 파일의 이름은 안 가린다."""
+    if in_pytest():
+        real = os.path.realpath(p)
+        for h in _live_homes():
+            if real.startswith((os.path.realpath(os.path.join(h, ".watchdog")) + os.sep, os.path.realpath(os.path.join(h, ".claude")))):
+                raise LiveStateInTest(f"시험 안에서 운영 자리({p})에 닿으려 했다 — HOME 과 WATCHDOG_HOME 을 임시 폴더로 돌려라")
+    return p
 
 
 def refuse_live_in_test(p, what):

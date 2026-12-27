@@ -1,4 +1,4 @@
-<div id="sessionchat" class="sc talk" data-iid="1" data-live="0" data-width="wide" data-flow="/issues/1/talk/flow" data-session="" data-lock="" data-slash="/issues/1/talk/slash" data-ph-hold="보낼 글 · 길게 눌러 예약" data-ph-lim="계정 여유가 생기면 보낸다" data-no-ptr>
+<div id="sessionchat" class="sc talk" data-iid="1" data-live="0" data-width="wide" data-focus-line="always" data-flow="/issues/1/talk/flow" data-session="" data-lock="" data-slash="/issues/1/talk/slash" data-ph-hold="보낼 글 · 길게 눌러 예약" data-ph-lim="계정 여유가 생기면 보낸다" data-no-ptr>
 <header class="hd">
 <span class="tk-id">#1</span>
 <span class="tk-title" title="보통 이슈" role="button" tabindex="0" aria-haspopup="dialog" data-bp-open>보통 이슈</span>
@@ -30,6 +30,9 @@
 <a class="btn ghost tk-win" href="/issues/1/talk?chrome=0" target="wd-talk-1" data-act="newwin" title="새 창으로 열기 — 이 대화만 관제소 메뉴 없이 연다. 읽기·보내기는 여기와 같다" aria-label="새 창으로 열기">
 <span class="msr" aria-hidden="true">open_in_new</span>
 </a>
+<button type="button" class="btn ghost tk-fon" data-fo="in" aria-disabled="true" title="집중 보기 — 본문만 본다" aria-label="집중 보기 — 본문만 본다">
+<span class="msr" aria-hidden="true">fullscreen</span>
+</button>
 <div class="seg tk-views" role="group" aria-label="도구 보기">
 <button type="button" class="btn ghost" data-act="view-set" data-v="b" title="묶음" aria-label="묶음" aria-pressed="true">
 <span class="msr" aria-hidden="true">unfold_less</span>
@@ -158,6 +161,11 @@
 <span class="l">보기 설정</span>
 <span class="dim tk-mvs">묶음 · 100%</span>
 </button>
+<button type="button" class="tk-mi" role="menuitem" data-fo="in">
+<span class="msr" aria-hidden="true">fullscreen</span>
+<span class="l">집중 보기</span>
+<kbd>z</kbd>
+</button>
 <button type="button" class="tk-mi tk-mgd" role="menuitem" data-pact="ask" aria-haspopup="dialog">
 <span class="msr" aria-hidden="true">dictionary</span>
 <span class="l">여기서 묻기</span>
@@ -261,6 +269,9 @@
 <span>마지막 내 글</span>
 </button>
 </div>
+<button type="button" class="tk-fin" data-fo="in" aria-disabled="true" title="집중 보기 — 본문만 본다" aria-label="집중 보기 — 본문만 본다">
+<span class="msr" aria-hidden="true">fullscreen</span>
+</button>
 </div>
 <button type="button" class="sc-unfold" data-act="unfold" hidden>
 </button>
@@ -467,6 +478,45 @@
 </button>
 </div>
 </form>
+</div>
+<div class="tk-fbar" role="group" aria-label="집중 보기" hidden>
+<div class="tk-fln">
+<button type="button" class="tk-fst" data-fo="line">
+<i class="mk open" aria-hidden="true">
+</i>
+<span class="ic" data-sym="dec" hidden>
+<span class="msr" aria-hidden="true">call_split</span>
+</span>
+<span class="ic" data-sym="ask" hidden>
+<span class="msr" aria-hidden="true">contact_support</span>
+</span>
+<span class="w">
+<span class="s">
+</span>
+<span class="d">
+</span>
+</span>
+<span class="up" hidden>
+<span class="msr" aria-hidden="true">expand_less</span>
+</span>
+<span class="tm" aria-hidden="true">
+</span>
+<span class="go" hidden>
+</span>
+</button>
+<span class="tk-fk">
+<kbd>z</kbd> 나가기</span>
+<button type="button" class="tk-fb tk-fwr" data-fo="write" title="글 쓰기 — 집중 보기를 나가 글 칸으로" aria-label="글 쓰기 — 집중 보기를 나가 글 칸으로">
+<span class="msr" aria-hidden="true">edit_note</span>
+<i class="dot" hidden>
+</i>
+</button>
+<button type="button" class="tk-fb" data-fo="out" title="집중 보기 나가기" aria-label="집중 보기 나가기">
+<span class="msr" aria-hidden="true">fullscreen_exit</span>
+</button>
+</div>
+<span class="tk-fsay" role="status">
+</span>
 </div>
 <div class="tk-sheetslot">
 <dialog class="tk-sheet" aria-label="받는 세션">

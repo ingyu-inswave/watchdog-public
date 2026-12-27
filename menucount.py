@@ -48,6 +48,7 @@ import flow
 import flow_view
 import merge_queue
 import merge_rows
+import pclost_view
 import permask
 import plainlist
 import repos
@@ -196,6 +197,8 @@ def issue_count(conn):
     rows = [r for r in every if flow_view.tab_of(r) == "work"]
     # 「끝남」 탭 수(이슈 #20619) — 만든 순 탭 줄이 새로 세지 않고 읽는다. 안 본 리포트가 있는 행은 작업 탭에 남으므로 표지를 먼저 단다
     flow_view._attach_unseen(conn, rows, dt.datetime.now())
+    flow_view._attach_lostpc(conn, rows, time.time())
+    lost = flow_view.lost_asks(rows)            # 옮길지 내가 고를 끊긴 PC(이슈 #20676) — PC 하나가 1이고 범위는 거기 첫 이슈의 것이다
     counted = flow_view.counted_rows(rows)      # 작업 행만 남겼으니 `tab_counts(rows)["work"]` 가 센 행 그대로
     # 기술지원은 창 하나에 하나로 센다 — `/field` 목록 위 구획(답 기다림·끊김)에 서는 창 그대로다(`fieldwin.hot`, 리뷰 Minor 1). 이어받은
     # 세대가 둘 다 물어도 창 하나다. 흐름 행은 목록(`fieldstart.render_page`)과 같은 꼴로 건넨다
@@ -203,8 +206,10 @@ def issue_count(conn):
     fields = [w for w in fieldwin.read_windows(conn, frows, today=dt.date.today()) if fieldwin.hot(w)]
     pins = sorted((r for r in counted if r.get("pin")), key=tracker.pin_key)
     mine = flow_view.me_order(rows) + pins      # 화면의 차례 — 접힌 줄에 든 것도 그 자리에(이슈 #20147)
-    by = _by(r.get("repo") for r in counted)          # 범위를 못 단 행이면 여기서 던진다 — `_top` 이 `repo` 를 읽기 전에
-    top = [{"key": r["key"], "iid": r["iid"], "title": r["title"], "word": _word(r), "href": flow_view.row_href(r), "repo": r.get("repo")}
+    by = _by(r.get("repo") for r in (*lost.values(), *counted))          # 범위를 못 단 행이면 여기서 던진다 — `_top` 이 `repo` 를 읽기 전에
+    asks = [{"key": f"pc:{pc}", "iid": None, "title": f"PC {pc} 닿지 않음", "word": r["lostpc"]["plan"]["word"], "href": pclost_view.href(pc), "repo": r.get("repo")}
+            for pc, r in lost.items()]
+    top = asks + [{"key": r["key"], "iid": r["iid"], "title": r["title"], "word": _word(r), "href": flow_view.row_href(r), "repo": r.get("repo")}
            for r in _top(mine)]
     c = flow_view.tab_counts(rows)["work"]
     return Tally(c["n"], top, by=by, bad=c["bad"],
@@ -231,13 +236,13 @@ def _session_marks():
 
 
 def issue_mark(conn):
-    """이슈 셈의 계기 — (변경 번호, 산 세션 상태, 답을 기다리는 질문 카드). 같으면 다시 세지 않는다. 세션 목록 캐시를 읽지
+    """이슈 셈의 계기 — (변경 번호, 산 세션 상태, 답을 기다리는 질문 카드, 닿지 않는 PC 와 거기에 고른 것). 같으면 다시 세지 않는다. 세션 목록 캐시를 읽지
     않는다(읽으면 낡은 목록의 갱신이 걸린다). 질문 카드는 훅이 기다리는 동안 등록부가 `busy` 라 따로 본다."""
     try:
         cards = frozenset(c["rid"] for c in decisions.waiting_cards(conn))
     except Exception:  # noqa: BLE001 — 결정 칸이 제 실패로 말한다
         cards = None
-    return changes.stamp(), _session_marks(), cards
+    return changes.stamp(), _session_marks(), cards, pclost_view.tally_mark(conn)
 
 
 class SessionList:

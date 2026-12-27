@@ -6,16 +6,23 @@
     pc seed <이름>                  # 저장소 안에서 — 그 PC 의 받는 저장소에 지금 HEAD 를 씨앗으로 심는다(첫 한 번은 오래 걸린다)
     pc idle <종류>                  # 저장소 안에서 — 타워가 바쁘고 그 종류를 받을 한가한 PC 가 있으면 그 이름(없으면 종료코드 1)
     pc repo <저장소> <이름>         # 저장소가 없는 작업자 PC 에 같은 자리로 놓고 기준 브랜치를 보낸다(처음이면 오래 걸린다)
-    pc home <저장소> [<이름>]       # 그 저장소의 집(머지가 도는 PC)을 본다 — 이름을 주면 그 PC 로 옮긴다
+    pc home <저장소> [<이름>]       # 그 저장소의 집(머지가 도는 PC)을 본다 — 이름을 주면 그 PC 로 옮긴다("관제소 PC" 라고 적어도 된다)
     pc off <이름> --for <길이>      # 일을 안 받게 빼 둔다 — 30m·3h(1분~7일)·today·until_on
     pc on <이름>                    # 빼 둔 것을 푼다
+    pc leave <이름>                 # 세션을 그만 받게 한다 — 도는 세션이 끝나기를 기다렸다가 집과 다리를 거둔다. 등록은 남는다
+    pc leave <이름> --delete        # 그 뒤 등록까지 지운다 — 무엇을 거두는지 찍고, `--yes <이름>` 을 함께 적어야 한다
+    pc leave <이름> --cancel        # 그만둔다 — 다리를 끊기 전까지 된다
+    pc leave <이름> --force         # 닿지 않는 PC 를 그래도 뺀다 — 등록만 지우고, 거기 남은 것은 사람이 거둔다. 역시 `--yes <이름>` 이 있어야 한다
+    pc leave <이름> --permit-gone   # 그 PC 에서 작업 허가를 지웠다 — 더 안 묻고 마저 정리한다
+    pc leave <이름> --login-gone    # 뺀 PC 에 남긴 Claude 로그인을 지웠다(또는 그대로 둔다)
 
-PC 를 더하고 고치고 지우는 일은 없다 — 설정 화면 「PC」 카드에서만 한다. `check` 는 **명령을 찍기만 한다**(`$ …` 줄은 사람이 PC 와
+PC 를 더하고 고치는 일은 없다 — 설정 화면 「PC」 카드에서만 한다. `check` 는 **명령을 찍기만 한다**(`$ …` 줄은 사람이 PC 와
 이 머신에서 친다) — 키를 만들거나 PC 에 파일을 복사하거나 `authorized_keys` 를 고치지 않는다.
 
-콘솔에는 `POST /api/pcs/<list|off|on>` 로만 닿고 DB 를 열지 않는다(`tests/test_session_cli_db.py`). `check` 만 이 머신에서
+콘솔에는 `POST /api/pcs/<list|off|on|leave…>` 로만 닿고 DB 를 열지 않는다(`tests/test_session_cli_db.py`). `check` 만 이 머신에서
 `pcs.call`(ssh 한 번)로 PC 의 `stat`·`probe` 를 직접 부른다 — ssh 대상이 `local` 이면 ssh 없이 이 머신의 `pcagent` 를 부른다.
-저장소 안에서 부르면 그 저장소의 씨앗(`seed-has`)도 본다.
+저장소 안에서 부르면 그 저장소의 씨앗(`seed-has`)도 본다. 받는 일이 「세션까지」인 PC 면 다리 너머의 갖출 것(로그인, 저장소, 시계, 개발 환경 …)도
+묻고 `run/pc-ready/<이름>.json` 에 적는다(`pcready`, 이슈 #20676).
 
 `seed` 는 `pc-run` 이 PC 로 보내기 전에 있어야 하는 씨앗 ref(`pcsnap.KEEP_REF`)를 심는다. 저장소 키는 `pc-run` 과 같이 메인
 체크아웃 뿌리로 콘솔에 묻고, 지금 작업본의 HEAD 를 `pcsnap.SEED_TIMEOUT_S`(1800초) 시한으로 민다. 받는 저장소가 비어 있으면
@@ -35,7 +42,6 @@ PC 를 더하고 고치고 지우는 일은 없다 — 설정 화면 「PC」 �
 import argparse
 import json
 import os
-import shlex
 import sys
 import time
 import urllib.error
@@ -51,6 +57,7 @@ import sitecfg  # noqa: E402
 
 
 HOME_SEC = 180        # 집을 옮기는 동안 두 PC 와 원격에 묻는다
+DEV_WAIT_SEC = 60     # `check` 가 도는 개발 환경 확인을 기다리는 시간
 
 
 def call(action, form, src, timeout=30):
@@ -85,12 +92,32 @@ def _list(src):
         out += v["idle"]
     for ln, p in zip(rest, obj["pcs"]):
         out.append(ln)
+        if going := (obj.get("leaving") or {}).get("lines", {}).get(p["name"]):
+            out.append(f"  {going}")
         if v:
             out += pcgoes.pc_lines(p["name"], v, now)
     if v and pcgoes.has_remote(obj["pcs"]):
         out += pcgoes.repo_lines(v, src[1])
+    for x in (obj.get("leaving") or {}).get("logins", ()):
+        out += [f"{x['pc']} 에 Claude 로그인이 남아 있다 — {x['hand']['note']}. 지웠으면 pc leave {x['pc']} --login-gone", f"  $ {x['hand']['ssh']}"]
+        for i in x.get("more") or ():
+            out += [f"  {i['text']} — {i['note']}", f"  $ {i['ssh']}"]
     print("\n".join(out))
     return 0
+
+
+def _sure(n, src):
+    """등록까지 지우는 빼기 앞 — 무엇을 거두고 무엇이 남는지 찍고, `--yes` 에 그 이름이 적혔나를 답한다."""
+    flag = "--delete" if n.delete else "--force"
+    code, obj = call("leave-look", {"name": n.name, **({"del": "1"} if n.delete else {"force": "1"})}, src)
+    if code != 200:
+        _fail(code, obj)
+        return False
+    print("\n".join(obj["lines"]))
+    if n.yes == n.name:
+        return True
+    print(f"아직 아무것도 안 했다 — 하려면 pc leave {n.name} {flag} --yes {n.name}", file=sys.stderr)
+    return False
 
 
 def _board(src, root=""):
@@ -111,7 +138,7 @@ def cmd_check(name, src):
     if row is None:
         print(f"그런 PC 가 없다 — {name}", file=sys.stderr)
         return 1
-    got = pccheck.check(row, [(repo, top)] if repo else [])
+    got = pccheck.check(row, [(repo, top)] if repo else [], fresh=True, wait=DEV_WAIT_SEC)
     lines = got["lines"]
     if got["stat"] == "ok" and row["ssh"] != "local":
         if repo:
@@ -166,11 +193,9 @@ def cmd_seed(name, src):
 
 def cmd_repo(key, name, src):
     """저장소 하나를 작업자 PC 에 놓는다 — 콘솔은 30초를 넘기면 끊어, 이 프로세스가 다리와 창구로 바로 한다."""
-    import errand
     import farside
-    import gather
-    import mirror
     import owner
+    import repolay
 
     def no(text, rc=1):
         print(f"{name}: {text}", file=sys.stderr)
@@ -184,47 +209,43 @@ def cmd_repo(key, name, src):
     if row is None:
         print(f"그런 PC 가 없다 — {name}", file=sys.stderr)
         return 1
-    if row["ssh"] == "local" or row["jobs"] != "session":
-        return no("관제소 PC 다 — 놓을 것이 없다" if row["ssh"] == "local" else "세션을 돌리는 PC 가 아니다(설정 화면 「PC」 카드)")
-    try:
-        repo = gather.rows().get(key)
-        if not repo or not repo.enabled or not repo.path:
-            return no(f"등록 안 됐거나 꺼진 저장소다 — {key}")
-        if repo.home == name:
-            return no(f"{key} 의 집이라 이미 거기 있어야 한다 — 기준 브랜치를 보낼 다른 자리가 없다")
-        origin = _origin(repo.path)
-        try:
-            errand.TABLE["repo_new"].check({"repo": key, "origin": origin})
-        except errand.Refused:
-            origin = ""
-        got = errand.call(name, "repo_new", {"repo": key, "origin": origin})
-        print(f"{name}: {key} {'를 만들었다' if got.get('made') else '는 이미 있다'} — {got.get('path')}")
-        if got.get("made") and not origin:
+
+    def hear(step, *, path="", made=False, origin=True, base="", **_progress):
+        if not base:
+            return
+        print(f"{name}: {key} {'를 만들었다' if made else '는 이미 있다'} — {path}")
+        if made and not origin:
             print("  · 원격 origin 은 안 적었다 — 이 PC 에 없거나 옮길 수 없는 꼴이다")
-        print(f"{name}: 기준 브랜치 {repo.base} 를 보낸다(처음이면 오래 걸린다)", flush=True)
-        start = time.monotonic()
-        why = gather.lead(key, name, sec=gather.FETCH_SEC)          # 처음 보내기는 저장소 전체다
-    except errand.Unsure as e:
-        return no(f"됐는지 모른다 — {e.reason}. 다시 쳐도 된다")
-    except errand.Refused as e:
-        return no(f"안 했다 — {e.reason}")
+        print(f"{name}: 기준 브랜치 {base} 를 보낸다(처음이면 오래 걸린다)", flush=True)
+    try:
+        if why := repolay.refuses(row, key):
+            return no(why)
+        got = repolay.run(row, key, hear)
+    except repolay.Stuck as e:
+        return no({"unsure": f"됐는지 모른다 — {e.why}. 다시 쳐도 된다", "refused": f"안 했다 — {e.why}", "send": f"못 보냈다 — {e.why}",
+                   "base": f"기준 브랜치를 못 맞췄다 — {e.why}", "stopped": "그만두었다 — 다시 치면 이어서 보낸다"}.get(e.how, e.why))
     except farside.Trouble as e:
         return no(f"못 보냈다 — {e.why}")
-    if why:
-        return no(f"기준 브랜치를 못 맞췄다 — {why}")
-    print(f"{name}: 기준 브랜치가 집의 것과 같다 — {time.monotonic() - start:.1f}초")
-    try:
-        trust = mirror.places(name)[1]
-    except mirror.Unreadable:
-        trust = None
-    if got.get("path") not in (trust or ()):
+    print(f"{name}: 기준 브랜치가 집의 것과 같다 — {got['sec']:.1f}초")
+    if not got["trust"]:
         print("  세션을 띄우려면 그 PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 고른다:")
-        print(f"  $ ssh -t {row['ssh']} {shlex.quote('cd ' + shlex.quote(str(got.get('path'))) + ' && claude')}")
+        print(f"  $ {repolay.trust_cmd(row['ssh'], got['path'])}")
     return 0
+
+
+def _hub(src):
+    """이름을 안 지은 관제소 PC 는 `pc home` 에서 「관제소 PC」로 부른다 → 콘솔이 아는 이름."""
+    import gather
+    board, _repo, rc = _board(src)
+    return next((p["name"] for p in board or () if p["ssh"] == "local"), gather.HUB), rc
 
 
 def cmd_home(key, name, src):
     """저장소의 집을 보거나 옮긴다."""
+    if name.replace(" ", "") == "관제소PC":
+        name, rc = _hub(src)
+        if rc:
+            return rc
     code, obj = call("home", {"repo": key, **({"pc": name} if name else {})}, src, timeout=HOME_SEC)
     if code != 200:
         rc = _fail(code, obj)
@@ -241,12 +262,6 @@ def cmd_home(key, name, src):
     if not obj["stuck"]:
         print(f"  옮기려면: pc home {key} <이름>")
     return 0
-
-
-def _origin(path):
-    """이 PC 의 원격 origin 주소에서 자격을 뺀 것. 없으면 빈 글."""
-    import consolecopy
-    return consolecopy.clean_url(pcrun._git_out(path, "config", "--get", "remote.origin.url") or "")
 
 
 def cmd_idle(kind, src):
@@ -281,6 +296,12 @@ def main(argv):
     off.add_argument("name")
     off.add_argument("--for", dest="length", required=True, help="30m·3h(1분~7일)·today·until_on")
     sub.add_parser("on").add_argument("name")
+    leave = sub.add_parser("leave")
+    leave.add_argument("name")
+    how = leave.add_mutually_exclusive_group()
+    for flag in ("--delete", "--cancel", "--force", "--permit-gone", "--login-gone"):
+        how.add_argument(flag, action="store_true")
+    leave.add_argument("--yes", metavar="이름", default="", help="--delete·--force 는 지울 PC 의 이름을 여기 한 번 더 적어야 한다")
     n = p.parse_args(argv[1:])
 
     token, base = config.cli_token()
@@ -300,6 +321,15 @@ def main(argv):
         return cmd_repo(n.key, n.name, src)
     if n.cmd == "home":
         return cmd_home(n.key, n.name, src)
+    if n.cmd == "leave":
+        if (n.delete or n.force) and not _sure(n, src):
+            return 1
+        action = "leave-cancel" if n.cancel else "leave-force" if n.force else "permit-gone" if n.permit_gone else "login-gone" if n.login_gone else "leave"
+        code, obj = call(action, {"name": n.name, **({"del": "1"} if n.delete else {})}, src)
+        if code != 200:
+            return _fail(code, obj)
+        print(obj["text"] + ("" if n.cancel or n.login_gone else " — `pc` 로 어디까지 갔나 본다"))
+        return 0
     form = {"name": n.name, **({"for": n.length} if n.cmd == "off" else {})}
     code, obj = call(n.cmd, form, src)
     if code != 200:

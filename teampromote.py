@@ -671,12 +671,15 @@ def rebind_after_promote(conn, old, new):
     """옛 번호의 묶인 세션 행(`sessguard._bound` — bg 마다 최신 하나)을 새 번호에 `origin='promote'` 로 복사한다 →
     복사한 bg 목록. 나머지 칸(이름·세션 id·발사 옵션·사람 칸·시작 시각)은 그대로, `attached_at` 은 지금. 새 번호에 같은
     bg 행이 이미 있으면 건너뛴다(멱등). 옛 행은 그대로 둔다. `issue_session` 은 서버로 가지 않는 로컬 표다. 팀원 요청 기다림 줄
-    (`ask_wait`)은 복사가 아니라 새 번호로 옮긴다(`askcopy.wait_move`). 다른 PC 를 기다리며 맡겨 둔 것(`_move_parked`)과 떴는지 모르는 띄우기(`_move_asks`)도 옮긴다. 커밋한다."""
+    (`ask_wait`)은 복사가 아니라 새 번호로 옮긴다(`askcopy.wait_move`). 다른 PC 로 옮긴 뒤 아직 안 뜬 이슈면 옮긴 행도 복사하고(답에는 안 든다) 옮기기 장부를 옮긴다 —
+    작업 폴더가 어느 PC 에 있는지 그 행만 안다(`sessguard._went`). 다른 PC 를 기다리며 맡겨 둔 것(`_move_parked`)과 떴는지 모르는 띄우기(`_move_asks`)도 옮긴다. 커밋한다."""
     import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
     cols = [r[1] for r in conn.execute("PRAGMA table_info(issue_session)")
             if r[1] not in ("id", "issue_id", "origin", "attached_at")]
     done = []
-    for r in sessguard._bound(conn, old):
+    bound = sessguard._bound(conn, old)
+    went = sessguard._went(conn, old)
+    for r in [*([went] if went and went["bg_id"] not in {b["bg_id"] for b in bound} else ()), *bound]:
         bg = r["bg_id"]
         if conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND bg_id=?", (new, bg)).fetchone():
             continue
@@ -686,7 +689,9 @@ def rebind_after_promote(conn, old, new):
                          (new, PROMOTE_ORIGIN, tracker._now(), *(r[c] for c in cols)))
         except sqlite3.IntegrityError:                  # 그새 같은 쌍이 붙었다(idx_sess_attached_bg) — 멱등
             continue
-        done.append(bg)
+        if r is not went:
+            done.append(bg)
+    tracker.pc_move_follow(conn, old, new)
     # 팀원 요청 답을 기다리던 줄(`ask_wait`, 이슈 #20494)도 서버로 가지 않는 로컬 장부라 새 번호로 옮긴다 — 안 옮기면 답이 와도 봉한
     # 옛 번호를 깨운다.
     import askcopy  # 함수 안 — 위와 같다

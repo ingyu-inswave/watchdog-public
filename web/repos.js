@@ -15,6 +15,8 @@
    - 고르는 걸음(`form[data-repo-now]`, 프로젝트 기본)은 행을 누르면 바로 보낸다. 화살표 키로 옮길 때는 보내지 않고 단추를 세운다(`rk-keyed`) —
      `web/repopick.js` 와 같은 규칙이다.
    - 확인 칸은 사람 없이 도는 일의 끝(`[data-repo-end]`)이 바닥 칸 위로 보일 때까지 잠근다(결정 15).
+   - 스스로 새로 묻는 걸음(`form[data-repo-live]`, 저장소 놓기와 집 옮기기): 그 걸음이 보이는 동안만 적힌 때마다 보내 답의 걸음으로 간다. 고른 라디오, 포커스,
+     스크롤은 그대로 둔다. 놓는 PC 가 있는 목록도 같은 폼으로 행을 새로 한다.
    DOM 없는 판정은 `window.esqRepos` 로 내놓는다(tests/test_repos_js.py). */
 (function(){
   var OPEN='.rp-panel:not([hidden]) .rs-k,.sheet.on .rs-k',WAIT_MS=60000,SAY_MS=4000,FAIL='점검하지 못했다';
@@ -49,11 +51,12 @@
      `done` 다 됐다(목록을 새로) · `step` 그 걸음을 세운다 · `tell` 그 걸음에서 까닭을 말한다 · `say` 떠난 뒤라 알림으로 말한다 · 빈 글 버린다 */
   function verdict(d,write,mine){
     if(d&&d.ok&&d.list)return {act:'done',why:''};
+    if(d&&d.ok&&d.step&&!mine)return {act:'',why:''};     /* 시작한 것을 두고 떠났다 — 안 된 것이 아니다 */
     var why=(d&&d.error)||(d?FAILED:write?LOST:CUT);
     if(mine)return d&&d.step?{act:'step',why:''}:{act:'tell',why:why};
     return write?{act:'say',why:why}:{act:'',why:''};
   }
-  function writes(action){return /\/repos\/(add|bind|enable|disable|default)$/.test(String(action||''));}
+  function writes(action){return /\/repos\/(add|bind|enable|disable|default|lay|lay-stop|move)$/.test(String(action||''));}
   /* 목록 끝이 바닥 칸 위로 보이나 */
   function ended(end,foot){return end<=foot+8;}
   window.esqRepos={hashRow:hashRow,views:views,foldName:foldName,outcome:outcome,tally:tally,verdict:verdict,writes:writes,ended:ended};
@@ -218,17 +221,92 @@
       var box=document.querySelector('.rp-panel .rp-pinfo');box.innerHTML='';box.appendChild(node);
     }
     host=node.closest('.rp-panel,.sheet');host.scrollTop=0;
-    guard(node);
+    guard(node);picks(node);arm(node);
     var found=node.querySelector('[data-repo-one]');          /* 경로로 찾은 결과는 목록 아래라 화면 밖일 수 있다 */
     (node.querySelector('[aria-invalid=true]')||found||title(node)).focus({preventScroll:true});
     if(found)found.scrollIntoView({block:'center'});
+  }
+  /* 새 집을 고르는 걸음 — 고른 PC 의 「달라지는 것」만 보이고 단추가 그 이름을 부른다 */
+  function picks(node){
+    var f=node.querySelector('form[data-rh-picks]');if(!f)return;
+    var on=f.querySelector('input[name=to]:checked'),go=f.querySelector('[data-rh-go]'),b=button(f);
+    [].forEach.call(f.querySelectorAll('[data-rh-for]'),function(d){d.hidden=!on||d.getAttribute('data-rh-for')!==on.value;});
+    if(go&&on)go.textContent=on.getAttribute('data-rh-label');
+    if(!b.hasAttribute('data-rh-shut'))b.setAttribute('data-rh-shut',b.disabled?'1':'');
+    b.disabled=!on||b.getAttribute('data-rh-shut')==='1';
+  }
+  /* 스스로 새로 묻는 걸음 — 떠났으면 그치고, 안 보이거나 보내는 중이면 다음 때로 미룬다 */
+  var live=0,listed=0;
+  function wait(node){return +node.getAttribute('data-repo-live')||2000;}
+  function arm(node){
+    clearTimeout(live);
+    var f=node.querySelector('form[data-repo-live]');if(!f)return;
+    live=setTimeout(function(){
+      if(shown()!==node)return;
+      if(document.hidden||req){arm(node);return;}
+      send(f).then(function(d){
+        if(d&&d.row_html)freshRow(d);
+        if(shown()!==node)return;
+        if(d&&d.error&&!d.step){say(d.error);return;}     /* 거절이다 — 다시 물어도 같다 */
+        if(req||!d||!d.step||d.step===node._step){arm(node);return;}     /* 같은 답이면 안 간다 — 골라 둔 글자가 풀린다 */
+        renew(node,stepNode(d.step));
+      });
+    },wait(f));
+  }
+  function stepNode(html){
+    var t=document.createElement('template');t.innerHTML=html;
+    var n=document.importNode(t.content.firstChild,true);n._step=html;return n;
+  }
+  function spot(node,el){return [].indexOf.call(node.querySelectorAll('a,button,input,summary,h2'),el);}
+  function trait(el){return el.tagName+'|'+(el.name||'')+'|'+(el.value||'')+'|'+(el.type==='radio'?'':el.textContent);}
+  function renew(node,next){
+    var box=node.closest('.rp-panel,.sheet'),top=box.scrollTop,at=document.activeElement,on=node.querySelector('input[name=to]:checked');
+    var held=node.contains(at)?trait(at):'',i=held?spot(node,at):-1;
+    var folds=[].map.call(node.querySelectorAll('details'),function(d){return d.open;});
+    next._from=node._from;node.replaceWith(next);
+    [].forEach.call(next.querySelectorAll('details'),function(d,n){if(folds[n])d.open=true;});
+    if(on)[].forEach.call(next.querySelectorAll('input[name=to]'),function(r){if(r.value===on.value&&!r.disabled)r.checked=true;});
+    guard(next);picks(next);box.scrollTop=top;
+    if(held){
+      var all=[].slice.call(next.querySelectorAll('a,button,input,summary,h2')),same=all.filter(function(e){return trait(e)===held&&!e.disabled;})[0];
+      (same||(all[i]&&!all[i].disabled&&all[i])||title(next)).focus({preventScroll:true});
+    }
+    arm(next);
+  }
+  /* 그 저장소의 행만 — 글이 그대로면 손대지 않는다 */
+  function freshRow(d){
+    var row=find(document,d.row),t=document.createElement('template');if(!row)return;
+    t.innerHTML=d.row_html;var n=t.content.querySelector('.rp-row');
+    if(n&&!on[d.row.slice(5)]&&n.innerHTML!==row.innerHTML)takeRow(row,n);
+    /* 쪽을 그린 뒤에 도는 것이 생겼다 — 목록도 때마다 묻게 한다 */
+    var list=document.querySelector('[data-repos]');
+    if(d.live&&list&&!list.querySelector('form[data-repo-live]'))list.insertAdjacentHTML('beforeend',d.live);
+    armList();
+  }
+  function armList(){
+    clearTimeout(listed);
+    var f=document.querySelector('[data-repos] form[data-repo-live]');if(!f)return;
+    listed=setTimeout(function(){
+      if(document.hidden||req){armList();return;}
+      send(f).then(function(d){
+        if(!d||!d.fresh){armList();return;}
+        var t=document.createElement('template');t.innerHTML=d.fresh;
+        [].forEach.call(t.content.querySelectorAll('.rp-row[data-key]'),function(n){
+          var name=n.getAttribute('data-key'),row=find(document,name);
+          if(row&&!on[name.slice(5)]&&row.innerHTML!==n.innerHTML){takeRow(row,n);views(document,name.slice(5)).forEach(function(k){takeView(k,row);});}
+        });
+        if(t.content.querySelector('form[data-repo-live]'))armList();else f.remove();
+      });
+    },wait(f));
   }
   /* 앞 걸음, 없으면 그 걸음이 딸린 행의 판. 둘 다 없으면 false — 단추가 제 주소로 간다 */
   function back(node){
     var from=node._from,row=homeOf(node);
     if(from){
-      node.replaceWith(from);from.closest('.rp-panel,.sheet').scrollTop=from._top||0;
-      title(from).focus({preventScroll:true});
+      node.replaceWith(from);
+      if(row&&shownKey(from)&&!on[shownKey(from)])takeView(from,row);     /* 떠나 있던 사이 행이 바뀌었을 수 있다 */
+      from.closest('.rp-panel,.sheet').scrollTop=from._top||0;
+      title(from).focus({preventScroll:true});arm(from);
       return true;
     }
     return !!row&&esqRowPanel.show(row);
@@ -271,8 +349,9 @@
       var mine=req===me&&shown()===at,v=verdict(d,write,mine);
       if(req===me)req=null;
       hold(form,false);
+      if(d&&d.row_html)freshRow(d);
       if(v.act==='done')done(d,mine);
-      else if(v.act==='step'){var t=document.createElement('template');t.innerHTML=d.step;put(document.importNode(t.content.firstChild,true));}
+      else if(v.act==='step')put(stepNode(d.step));
       else if(v.act==='tell'){unpick(form);tell(form,v.why);}
       else if(v.act==='say')say(v.why);
     });
@@ -282,6 +361,8 @@
   document.addEventListener('keydown',function(e){keyed=/^Arrow/.test(e.key||'');},true);
   document.addEventListener('pointerdown',function(){keyed=false;},true);
   document.addEventListener('change',function(e){
+    var p=e.target&&e.target.closest&&e.target.closest('form[data-rh-picks]');
+    if(p){picks(p.closest('.rs-k'));return;}
     var t=e.target,f=t&&t.type==='radio'&&t.closest('form[data-repo-now]');
     if(!f||!window.fetch||!window.esqRowPanel)return;
     if(keyed)f.classList.add('rk-keyed');else go(f);
@@ -322,5 +403,5 @@
   }
   window.addEventListener('hashchange',fromHash);
   /* 시트 껍데기(web/sheet.js)가 이 스크립트 뒤에 실린다 */
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',fromHash);else fromHash();
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){fromHash();armList();});else{fromHash();armList();}
 })();

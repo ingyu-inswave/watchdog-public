@@ -230,7 +230,20 @@ def repo_path(key):
 
 
 def _ping(_a):
-    return {"pid": os.getpid()}, b""
+    import owner            # 함수 안 — 이 PC 가 누구의 작업자인가를 다리가 여기서 듣는다(`pclink.Link._ours`)
+    return {"pid": os.getpid(), "now": time.time(), "owner": list(owner.state())}, b""
+
+
+def _ready(a):
+    """이 PC 의 갖출 것 — 몸통은 `pcready.here` 이고 답은 바이트로 싣는다."""
+    import pcready
+    return {}, json.dumps(pcready.here("fresh" in a), ensure_ascii=False).encode()
+
+
+def _ready_check(a):
+    if a.get("fresh", True) is not True:
+        raise Refused("ready 의 값이 다르다")
+    return a
 
 
 SERVICES = {"git-upload-pack": "upload-pack", "git-receive-pack": "receive-pack"}
@@ -338,6 +351,40 @@ def _home_check(a):
     return a
 
 
+def _load(_a):
+    """이 PC 의 세션마다 CPU 와 프로세스 수 — 물을 때마다 프로세스 훑기를 살려 둔다."""
+    import issueload
+    return issueload.far_reply(), b""
+
+
+def _retention(_a):
+    """이 PC 의 보관 자리를 잰 기록(`retention` 의 측정 잡이 남긴다) 한 주 남짓 — 몸통은 `{"rounds": [...]}`. 파일이 없으면 빈 목록이고(아직 안 쟀다),
+    있는데 못 읽으면 진다."""
+    import config
+    import retention
+    try:
+        size = os.stat(config.RETENTION_LOG_PATH).st_size
+    except FileNotFoundError:
+        size = 0
+    except OSError as e:
+        raise Failed(f"측정 기록을 못 읽었다({e.strerror})") from None
+    rounds = retention.recent_rounds(retention.WEEK_SEC + retention.DAY) if size else []
+    if size and not rounds:
+        raise Failed("측정 기록을 못 읽었다")
+    return {}, json.dumps({"rounds": rounds}, ensure_ascii=False).encode()
+
+
+def _clean_look(a):
+    """이 PC 의 보관 자리를 손으로 비우는 목록과 기록 — 몸통은 `retention_far` 다."""
+    import retention_far
+    return {}, retention_far.read(a)
+
+
+def _clean_check(a):
+    import retention_far
+    return retention_far.check(a)
+
+
 def _tree_verb(name, *keys, maybe=()):
     """워크트리를 읽는 동사 — 몸통은 `wtread.do_<이름>` 이고 값의 꼴도 거기서 본다."""
     def body(a):
@@ -359,6 +406,7 @@ def _plugin_verb(name, *keys, maybe=()):
 
 VERBS = {
     "ping": Verb((), lambda a: a, _ping),
+    "ready": Verb((), _ready_check, _ready, maybe=("fresh",)),
     "git": Verb(("service", "repo"), _git_check, _git, maybe=("proto",), raw=True, big=True),
     "probe": _tree_verb("probe", "repos"),
     "changes": _tree_verb("changes", "repo", "path", "view", maybe=("base",)),
@@ -368,6 +416,9 @@ VERBS = {
     "show": _show_verb("show", "key", maybe=("file", "at", "size", "port"), raw="port"),
     "place": _show_verb("place", "place", "file", "at", "size"),
     "home": Verb(("repo",), _home_check, _home, maybe=("push", "hold"), raw="hold"),
+    "load": Verb((), lambda a: a, _load),
+    "retention": Verb((), lambda a: a, _retention),
+    "retention_clean": Verb((), _clean_check, _clean_look, maybe=("key", "list", "no", "recent")),
     "bench": _plugin_verb("bench", "act", maybe=("key", "tail", "q", "recorded")),
 }
 

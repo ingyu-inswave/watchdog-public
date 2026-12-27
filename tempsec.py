@@ -32,6 +32,7 @@ import chathold
 import chatsched
 import issue_file
 import issues
+import movedrow
 import prompt_pieces
 import repos
 import secretary
@@ -211,13 +212,14 @@ def _check_lost(conn, row, rows, seen):
 
     결정 재개 표식(`tracker.WAIT_DECISION_TAG`, `issue-wait-decision` 이 단다)이 달린 것은 건너뛴다 — 결정을 올리고 턴을 끝낸
     임시 조수는 살려 둠이 없어 정리 쓸기가 멈추지만, 사람이 답하면 관제소가 다시 띄운다. 끊긴 것이 아니다. 닿지 않는 PC 의 세션(이슈 #20676)은
-    도는지 모르는 것이라 안 센다."""
-    bgs = [s["bg_id"] for s in tracker.sessions_for(conn, row["id"]) if s["bg_id"]]
+    도는지 모르는 것이라 안 센다. 다른 PC 로 옮겨 새 회차를 기다리는 것도 안 센다."""
+    bound = tracker.sessions_for(conn, row["id"])
+    bgs = [s["bg_id"] for s in bound if s["bg_id"]]
     if not bgs or tracker.WAIT_DECISION_TAG in (row["tags"] or "").split(","):
         return
     key = (int(row["id"]), bgs[0])
     seen.add(key)
-    if sessguard.live_bound(conn, row["id"], rows) or sessguard._far_in(rows) and sessguard.lost_hold(conn, row["id"], rows):
+    if movedrow.waits(bound) or sessguard.live_bound(conn, row["id"], rows) or sessguard._far_in(rows) and sessguard.lost_hold(conn, row["id"], rows):
         _MISSING.pop(key, None)
         return
     _MISSING[key] = _MISSING.get(key, 0) + 1

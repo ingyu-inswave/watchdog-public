@@ -554,10 +554,20 @@ def test_drift_in_step_or_new_or_old_fragment_is_quiet():
 def test_drift_is_checked_on_every_flow_fragment():
     """흐름 조각을 그릴 때마다(`tk:frag`) 견주고, 어긋나면 펴 있든 접혀 있든 `sync` — 따로 묻는 고리를 두지 않는다."""
     src = str(ui.DECCARD_JS)
-    body = src[src.index("root.addEventListener('tk:frag'"):]
-    body = body[:body.index("\n  });")]
+    assert "root.addEventListener('tk:frag', fresh);" in src        # 집중 보기를 나갈 때도 같은 함수를 부른다(#20741)
+    body = src[src.index("function fresh(){"):]
+    body = body[:body.index("\n  }\n")]
     assert "driftOf(arts().filter(isOpen).map(didOf), arts().map(didOf), fr.getAttribute('data-decs'))) sync();" in body
     assert "setInterval" not in body and "setTimeout" not in body
+
+
+def test_missing_card_is_only_a_new_open_decision_without_a_page():
+    """카드 받기가 진 새 결정(이슈 #20741) — 흐름에 서 있고 서버에 열려 있는데 카드에 없는, 기준보다 새것만이다. 답한 것·옛것·이미 든 것은 아니다."""
+    def miss(flow, card, server, base):
+        return _call(f"C.missOf({json.dumps(flow)}, {json.dumps(card)}, {json.dumps(server)}, {base})")
+    assert miss(["7", "9"], [], "7,9", 7) == [9]
+    assert miss(["9"], ["9"], "9", 7) == []
+    assert miss(["9"], [], "", 7) == [] and miss(["9"], [], None, 7) == []
 
 
 def test_fold_key_a_goes_to_the_ask_card_on_an_ask_issue():

@@ -3,6 +3,7 @@
 
     pc-link [status]                # 지금 — 켜졌나, 문과 다리와 유닛, 다리마다 언제부터 어떤가
     pc-link ensure                  # 사이트 설정대로 맞춘다 — [pc] loopback 이 켜졌으면 띄우고 꺼졌으면 걷는다
+    pc-link ensure --follow         # 등록 표(「PC」 카드)까지 따라간다 — 「세션까지」인 PC 마다 다리를 놓고 아닌 것은 걷는다(콘솔은 카드를 저장한 뒤 `pclink.py ensure --follow` 로 같은 일을 한다)
     pc-link restart                 # 띄워 둔 문과 다리를 새 코드로 다시 띄운다(배포가 부른다). 띄운 적이 없으면 아무것도 안 한다
     pc-link report [--since …]      # 합격선 셋 — 문 때문에 진 머지, 머지마다 문을 기다린 초, 문을 안 지나고 DB 를 연 프로그램
 
@@ -89,7 +90,9 @@ def status_lines(s):
     out += [f"유닛 {u}: {st}" for u, st in s["units"].items()]
     if s["links"]:
         out += ["다리", *map(_link_line, s["links"])]
-    if not s["loopback"] and not s["ok"]:
+    if s["failed"]:
+        out.append(f"마지막으로 맞추다 졌다({s['failed'].get('at')}): {s['failed']['why']}")
+    if not s["loopback"] and not s["want"] and not s["ok"]:
         out.append("꺼졌는데 띄운 유닛의 표지가 남았다 — pc-link ensure 가 걷는다")
     return out
 
@@ -119,7 +122,7 @@ def main(argv):
     p = argparse.ArgumentParser(prog="pc-link", description="DB 문과 다리")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("status", help="지금").add_argument("--json", action="store_true")
-    sub.add_parser("ensure", help="사이트 설정대로 띄우거나 걷는다")
+    sub.add_parser("ensure", help="사이트 설정대로 띄우거나 걷는다").add_argument("--follow", action="store_true", help="등록 표까지 따라간다")
     again = sub.add_parser("restart", help="띄워 둔 것을 새 코드로 다시 띄운다")
     again.add_argument("--if-changed", action="store_true", help="문과 다리의 코드가 그대로면 두고 간다(배포가 부르는 꼴)")
     r = sub.add_parser("report", help="합격선 셋을 센다")
@@ -137,7 +140,7 @@ def main(argv):
         print(json.dumps(got, ensure_ascii=False) if a.json else "\n".join(report_lines(got)))
         return 1 if got["error"] else 0
     if a.cmd == "ensure":
-        why = pclink.ensure()               # 까닭은 `ensure` 가 찍는다
+        why = pclink.settle(a.follow)       # 까닭은 `ensure` 가 찍는다
     else:
         why = pclink.restart(a.if_changed)
         if why:

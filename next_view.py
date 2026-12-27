@@ -731,7 +731,7 @@ def opt_words(o, *, html=True):
     구동기가 없으면 `o` 의 값 그대로)."""
     model, effort = driver.launch_values(o["model"], o["effort"])
     places = o.get("pcs")
-    parts = [*([ui.esc(f"{places.home} 에서")] if places and places.home else []),
+    parts = [*([ui.esc(f"{places.named} 에서")] if places and places.named else []),
              ui.esc("기본 모델" if model in ("-", "") else model),
              ui.esc("effort 기본" if effort in ("-", "") else effort),
              f'컨텍스트 {int(o["ctx_max"])}%']
@@ -841,15 +841,17 @@ def stop_bits(ctx, rnd, line):
     return attrs, ' onsubmit="return confirm(' + ui.esc(json.dumps(ask, ensure_ascii=False)) + ')"'
 
 
-def _launch_btn(ctx, token, label, *, filled=True, stop=False, back=""):
+def _launch_btn(ctx, token, label, *, filled=True, stop=False, back="", picks=True):
     """한 번 누름 단추(결정 18) — `POST /issues/N/session` 폼, 숨은 칸은 `manual_launch_opts` 값 + `prompt`(빈 값)·
     `prompt_base`·`quick=1`·`pf_seen`(그린 경고 종류)·`back`. 「멈추고 다시 띄우기」는 `stop_first=1` 이고, 확인 창(덩이 3)이
     읽는 값을 `data-*` 로 싣는다 — 스크립트가 안 돌면 네이티브 확인이 그물이다(제품 관례 `_post`). 세션을 못 띄우는 저장소면
     단추가 잠긴다(이슈 #20028 결정 64) — 까닭은 아래 칸(`_where`)이고 바꾸는 자리는 꼬리 줄의 「저장소」다.
-    다른 PC 에 뜰 회차면 이름이 그 PC 를 말하고(「w1 에 다시 띄우기」) 그 이름을 `pc` 로 보낸다. 거기에 못 띄우면 잠기고 까닭이 곁에 선다(이슈 #20676)."""
+    앞 회차가 다른 PC 에서 돌았으면 이름이 그 PC 를 말한다(「w1 에 다시 띄우기」). 저절로 고른 PC 는 아래 칸의 「뜰 PC」(`issues.pc_radios`)가 말하고, 고르는 것도
+    거기다. 그 칸이 없는 자리(`picks=False`)는 앞 회차의 PC 를 `pc` 로 보낸다. 거기에 못 띄우면 잠기고 까닭이 곁에 선다(이슈 #20676)."""
     iid, o = ctx["iid"], ctx.get("opts") or {}
     places, shut = _places(ctx), _pc_shut(ctx)
-    label = issues.at_pc(label, places.home if places else "")
+    bare = label
+    label = issues.at_pc(label, places.named if places else "")
     rnd = int(o.get("round") or len(ctx["rounds"]) + 1)
     fields = []
     if o:
@@ -859,14 +861,16 @@ def _launch_btn(ctx, token, label, *, filled=True, stop=False, back=""):
                    ("mode", o.get("record_mode") or o["mode"])]     # 권한 모드로 내리기 전 방향 — 내리는 것은 서버다
     fields += [("prompt", ""), ("prompt_base", ""), ("quick", "1"), ("pf_seen", ctx.get("pf_seen") or ""),
                ("back", back)]
-    if places and places.home:
-        fields.append(("pc", places.home))
+    if places and places.named and not picks:
+        fields.append(("pc", places.named))
     attrs = f' data-launch data-round="{rnd}" data-pf-seen="{ui.esc(ctx.get("pf_seen") or "")}"'
     pk = ctx.get("pick")
-    if pk is not None:          # 「안 정함」 이슈 — 아래 칸(`_where`)의 라디오가 이 폼에 딸린다
+    pcs_here = picks and bool(places and places.opts)
+    if pk is not None or pcs_here:          # 아래 칸(`_where`)의 저장소와 PC 라디오가 이 폼에 딸린다
         fid = f"nxl-{int(iid)}"
         attrs += f' id="{fid}"'
         ctx["launch_form"] = ctx["launch_form"] or fid
+        ctx["launch_label"] = bare
     onsubmit = ""
     if stop:
         fields.append(("stop_first", "1"))
@@ -879,9 +883,9 @@ def _launch_btn(ctx, token, label, *, filled=True, stop=False, back=""):
     else:
         cls, ic = ("btn sm" if filled else "btn sm ghost nx-b"), ui.icon("play_arrow")
         tip = f"{rnd}회차 세션을 이 옵션으로 띄운다"
-    word = '<span class="rk-lt">{}</span>' if pk is not None else "{}"      # 「안 정함」 이슈는 글을 스크립트가 바꾼다(`web/repopick.js`)
+    word = '<span class="rk-lt">{}</span>' if pk is not None or pcs_here else "{}"      # 글을 스크립트가 바꾼다(`web/repopick.js`·`web/launch.js`)
     if shut:
-        btn = f'<button type="submit" class="btn sm rk-lock" disabled>{ic} ' + word.format(ui.esc(label)) + "</button>"
+        btn = f'<button type="submit" class="btn sm rk-lock" disabled{"" if places.wall else " data-pc-shut"}>{ic} ' + word.format(ui.esc(label)) + "</button>"
     elif pk is not None and not pk["pre"]:        # 저장소를 고르면 풀린다 — 라디오를 고르면 스크립트가 글을 `data-label` 로, 단추를 열린 꼴로 돌린다
         btn = (f'<button type="submit" class="{cls} rk-lock" disabled data-pick-lock data-label="{ui.esc(label)}">'
                f'{ic} ' + word.format(ui.esc(repo_pick.LAUNCH_LOCKED)) + "</button>")
@@ -945,10 +949,11 @@ def _where(ctx):
     if not st or ctx["state"] == "done":
         return ""
     pk, fid = ctx.get("pick"), ctx.get("launch_form")
+    pcline = issues.pc_radios(_places(ctx), fid, ctx.get("launch_label") or "띄우기") if fid else ""
     if pk is not None and fid:      # 「안 정함」 이슈 — 이 줄에 띄우기 폼이 섰으면 저장소 라디오를 싣는다(이슈 #20179 판 5 작업 4). 폼이 없으면 옛 줄이다
         radios = repo_pick.launch_radios(st, pk, form_id=fid)
-        return '<div class="rk-where">' + (repo_pick.live_lines(st, rest=bool(ctx.get("fold"))) if st["live"] else "") + radios + "</div>"
-    return ('<div class="rk-where">'
+        return pcline + '<div class="rk-where">' + (repo_pick.live_lines(st, rest=bool(ctx.get("fold"))) if st["live"] else "") + radios + "</div>"
+    return (pcline + '<div class="rk-where">'
             + (repo_pick.live_lines(st, rest=bool(ctx.get("fold"))) if st["live"] else repo_pick.launch_line(st)) + "</div>")
 
 
@@ -1008,7 +1013,7 @@ def turn_text(ctx, today=None):
         if tag == "wait:acct":
             return "계정 여유가 돌아오면 돈다", f"여유가 돌아오는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
         if tag == "wait:pc":
-            return "다른 PC 대기", "그 PC 가 돌아오면 못 전한 답이나 못 띄운 회차를 관제소가 잇는다. 지금 할 일은 없다"
+            return "다른 PC 대기", "그 PC 가 돌아오거나 자리가 나면 못 전한 답이나 못 띄운 회차를 관제소가 잇는다. 지금 할 일은 없다"
         if tag == "wait:slot":
             return "자리가 나면 돈다", f"자리가 나는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
         who = ", ".join(f"#{i}" for i in ids)
@@ -1797,7 +1802,7 @@ def render_chainact(conn, iid, *, token, now=None, registry=None):
     label = ("그래도 " if _has_warn(ctx) else "") + f"{rnd}회차 띄우기"
     note = f'<p class="cs-note">{HOLD_NOTE}</p>' if ctx["state"] == "hold" else ""
     return (f'<div class="cs-act">{_warn_rows(ctx, icon=False)}{note}'
-            f'{_launch_btn(ctx, token, label, filled=False)}</div>')
+            f'{_launch_btn(ctx, token, label, filled=False, picks=False)}</div>')
 
 
 def render_chainact_fragment(token, iid):

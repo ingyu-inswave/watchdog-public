@@ -185,16 +185,23 @@ def _keep_attr(fb):
 
 
 AUTO_P = {p: after for after, p in ui.AUTO_ROWS}             # 저절로 서는 화면 → 그 앞 화면(대화는 이슈 #20544 판단 2)
-AUTO_NO = {ui.FIELD_AFTER[1]: "#20243", ui.TALK_AFTER[1]: "#20544"}
+_AUTO_UNSEEN = "접힌 「도구 모두」 안에서는 수와 경고 표지가 안 보여서다"
+AUTO_WHY = {ui.FIELD_AFTER[1]: f"{_AUTO_UNSEEN}(#20243)", ui.TALK_AFTER[1]: f"{_AUTO_UNSEEN}(#20544)",
+            ui.THOUGHTS_AFTER[1]: "접힌 「도구 모두」 안에 두면 잊기 쉬워서다(#20744)"}
+
+
+def _after_word(path):
+    """저절로 서는 `path` 의 앞 화면을 부르는 짧은 말 — 행 아래 줄과 읽어 주는 글. 화면 스크립트에는 `data-auto-at` 으로 넘긴다."""
+    return "회의록" if AUTO_P[path] == ui.THOUGHTS_AFTER[0] else "이슈"
 
 
 def _auto_why(nx, path):
-    """저절로 행 메뉴 머리의 까닭(판단 63) — 이슈·기술지원(대화)은 지금 메뉴 이름으로 말한다."""
+    """저절로 행 메뉴 머리의 까닭(판단 63) — 앞 화면과 저절로 선 화면은 지금 메뉴 이름으로 말한다."""
     after = AUTO_P[path]
     a = ui.screen_name(after, nx.fac.get(after, after))
     n = ui.screen_name(path, nx.fac.get(path, path))
     return (f"저절로 선 자리 — 내 메뉴에 「{a}」{mymenu._iga(a)} 있으면 「{n}」{mymenu._iga(n)} 그 바로 뒤에 선다. "
-            f"접힌 「도구 모두」 안에서는 수와 경고 표지가 안 보여서다({AUTO_NO[path]})")
+            f"{AUTO_WHY[path]}")
 
 
 def _does(locked):
@@ -252,9 +259,9 @@ def _name_parts(p, label, nx, auto):
         subs.append(_orig(f"하단 탭에 들면 「{tab}」", " mm-otab" * bool(tm)))
         aria.append(f"하단 탭에 들면 {tab}")
     if p in AUTO_P:
-        subs.append(f'<span class="mm-autol">{_orig(NAME_AUTO)}</span>')
+        subs.append(f'<span class="mm-autol">{_orig(NAME_AUTO.replace("이슈", _after_word(p)))}</span>')
     if auto:
-        aria.append("저절로 이슈 뒤에 선다")
+        aria.append(f"저절로 {_after_word(p)} 뒤에 선다")
     if p == ui.SECRETARY_PATH:
         subs.append(f'<span class="mm-secn">{_orig(NAME_SEC)}</span>')
     if p in nx.plain:
@@ -342,7 +349,7 @@ def _home_line(saved, by_path, home_p):
 
 
 def _mine_card(saved, by_path, st, home_p="", dflt=None, hide=frozenset(), nx=_NO_NAMES, auto=(), at_default=True):
-    """「내 메뉴」 카드. `auto` 는 저절로 서는 화면들(대화·기술지원, 서는 차례) — 「이슈」 행 바로 뒤에 저절로 행으로 선다(판단 63). 셈·하단 탭
+    """「내 메뉴」 카드. `auto` 는 저절로 서는 화면들(`ui.AUTO_ROWS`, 서는 차례) — 제 앞 화면 행 바로 뒤에 저절로 행으로 선다(판단 63). 셈·하단 탭
     미리보기에 들지 않고 배지가 「n칸 · 저절로 2」처럼 수를 말한다. 끊는 줄 둘(판단 58)은 하단 탭 넷 뒤(시트 바닥 넷의 이름)와 시트 바닥 넷 뒤다 — 시트 바닥 넷은 하단 탭 넷을 뺀
     시트 차례 앞 넷이고 저절로 행도 든다(`web/sheet.js` `menuHtml` 과 같은 셈). `at_default` 가 거짓이면(내 묶음이 공장 꼴과 다르다) 「모두 빼기」
     옆과 빈 상태 글에 「내 묶음은 쉰다」 알림이 선다(이슈 #20514 판단 47 — 결과에서야 알게 하지 않는다)."""
@@ -689,6 +696,10 @@ def render_page(token, query, log_path):
     nx = _Names(ui.factory_names(), own["tab"], [p for p in saved if p in by_path][:TAB_SLOTS],
                 dup | {k for kind, k in tdup if kind == "name"}, plain, keep_n, tn, own["name"])
     auto = tuple(pair[1] for pair in ui.AUTO_ROWS if ui.field_auto(saved, saved, hide, pair) and pair[1] in by_path)
+    # 저절로 서는 화면과 앞 화면 — 앞 화면이 「이슈」가 아닌 것은 `data-auto-at` 에 따로 싣고, 그 화면이 없는 관제소에는 싣지 않는다
+    auto_ps = " ".join(p for p, a in AUTO_P.items() if a == ui.FIELD_AFTER[0])
+    auto_at = " ".join(f"{p}:{a}:{_after_word(p)}" for p, a in AUTO_P.items() if a != ui.FIELD_AFTER[0] and p in by_path)
+    auto_at = f'data-auto-at="{ui.esc(auto_at)}" ' if auto_at else ""
     team = "" if tn is None else 'data-team="1" ' + 'data-team-admin="1" ' * tn["admin"]
     # 지운 공장 묶음은 상자가 없어 팀 속성을 실을 머리가 없다 — 「기본 차례로」가 되살릴 때 달게 뿌리에 싣는다(팀에 이어진 화면만)
     gteam = f'data-gteam="{ui.esc(_j({g: gx.seat(g).data() for g in gone}))}" ' if tn is not None and gone else ""
@@ -697,7 +708,7 @@ def render_page(token, query, log_path):
             f'data-sug-min="{SUGGEST_MIN}" data-hide-keep="{ui.esc(json.dumps(keep, ensure_ascii=False))}" '
             f'data-days-url="{ui.base()}{DAYS_PATH}" '
             f'data-names="{ui.esc(json.dumps(own, ensure_ascii=False))}" '
-            f'data-auto-after="{ui.esc(ui.FIELD_AFTER[0])}" data-auto-p="{ui.esc(" ".join(AUTO_P))}" '
+            f'data-auto-after="{ui.esc(ui.FIELD_AFTER[0])}" data-auto-p="{ui.esc(auto_ps)}" {auto_at}'
             f'data-name-max="{mymenu.NAME_MAX}" data-tab-max="{mymenu.TAB_MAX}" data-sec-p="{ui.esc(ui.SECRETARY_PATH)}" '
             f'data-group-max="{mymenu.GROUP_MAX}" data-gnames="{ui.esc(_j({g: v for g, v in gown.items() if g in boxes}))}" '
             f'{gteam}data-ggone="{ui.esc(_j(gone))}" data-gfactory="{ui.esc(_j(fac))}" data-gkeep="{ui.esc(_j(gkeep))}">')

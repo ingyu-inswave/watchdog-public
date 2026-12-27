@@ -305,7 +305,7 @@ def test_date_wake_is_marked_as_tried(refused, conn, alive, sent, monkeypatch):
 
 def test_held_chat_keeps_its_text_and_can_be_started_again(refused, conn, sent, repair):
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(plainchat, "room", lambda c, now=None: {"ok": False})
+        m.setattr(plainchat, "room", lambda c, now=None, iid=0: {"ok": False})
         got = plainchat.new(conn, "디스크를 봐 줘", [], repo="home", nonce="nonce-0001", later=True)
     assert got.get("held"), got
     acctroom.publish([{"name": "a1", "weekly_pct": 4, "resets_at": None, "active": True}])

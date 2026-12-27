@@ -97,6 +97,7 @@ def test_걸음의_답은_보낸_때_보이던_것이_그대로일_때만_받는
 def test_쓰기의_답은_떠난_뒤에도_버리지_않는다():
     """이미 일어난 일이라 목록은 새로 하고, 안 됐으면 알림으로 말한다."""
     assert verdicts([[DONE, True, True], [DONE, True, False], [REFUSED, True, False]]) == [("done", ""), ("done", ""), ("say", "까닭")]
+    assert verdicts([[{**STEP, "ok": True}, True, False]]) == [("", "")]           # 시작하고 떠났다 — 안 된 것이 아니다
 
 
 def test_끊기면_읽기와_쓰기를_다르게_말한다():
@@ -108,7 +109,7 @@ def test_끊기면_읽기와_쓰기를_다르게_말한다():
 def test_쓰는_길을_안다():
     import repos_steps
     got = call(f"{json.dumps([*repos_steps.PATHS, '/wd/c/abc/repos/add', '/repos/check', ''])}.map(R.writes)")
-    assert got == [False, False, True, True, True, False, True, False, True, True, False, False]
+    assert got == [False, False, True, True, True, False, True, False, True, False, True, True, False, True, False, True, False, False]
 
 
 def test_확인_칸은_목록_끝이_바닥_칸_위로_보여야_열린다():

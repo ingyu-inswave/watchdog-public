@@ -28,9 +28,9 @@
   }
   /* 다음 물음까지 ms — 간격은 물은 때부터 잰다. news 는 그새 변경을 들었다는 것 */
   function due(now, last, news){ return Math.max(0, Math.min(last+(news?NEWS_MS:ASK_MS)-now, ASK_MS)); }
-  /* 달라진 조각의 이름 — held 는 지금 그려진 글. 답에 없는 칸은 둔다 */
+  /* 달라진 조각의 이름 — held 는 지금 그려진 글. 답에 없는 칸은 둔다. 다른 PC 의 칸(`pcs`)만은 답에 없으면 없어진 것이라 비운다 */
   function changed(held, line, keys){
-    return keys.filter(function(k){ return typeof line[k]==='string'&&line[k]!==(held[k]||''); });
+    return keys.filter(function(k){ var v=k==='pcs'&&line[k]===undefined?'':line[k]; return typeof v==='string'&&v!==(held[k]||''); });
   }
   /* 열 판 — want 가 없으면 마지막 탭(없거나 모르는 값이면 내 몫). 이미 열린 것을 다시 부르면 ''(닫는다) */
   function pick(want, open, last){
@@ -182,20 +182,22 @@
     n=tpl.content.firstElementChild;
     if(!n){
       if(!el)return;
-      if(el===document.activeElement)tabs[el.parentNode.getAttribute('data-g')].focus();
+      if(el.contains(document.activeElement))tabs[el.parentNode.getAttribute('data-g')].focus();
       el.remove();delete cells[k];
       return;
     }
     n.setAttribute('data-c', k);
     if(!el){
-      var g=line.querySelector('[data-cells~="'+k+'"]'), after=keys.slice(keys.indexOf(k)+1).filter(function(x){ return cells[x]&&cells[x].parentNode===g; })[0];
+      var g=line.querySelector('[data-cells~="'+k+'"]')||line.querySelector('[data-g="box"]'), after=keys.slice(keys.indexOf(k)+1).filter(function(x){ return cells[x]&&cells[x].parentNode===g; })[0];
       g.insertBefore(n, after?cells[after]:null);
       cells[k]=n;
       return;
     }
     Array.prototype.slice.call(el.attributes).forEach(function(a){ if(!n.hasAttribute(a.name))el.removeAttribute(a.name); });
     Array.prototype.forEach.call(n.attributes, function(a){ if(el.getAttribute(a.name)!==a.value)el.setAttribute(a.name, a.value); });
+    var a=document.activeElement, held=a!==el&&el.contains(a)?a.getAttribute('data-k'):null;      /* 다른 PC 의 칸들은 한 조각 안의 링크 여럿이다 */
     el.replaceChildren.apply(el, Array.prototype.slice.call(n.childNodes));
+    if(held!==null)(Array.prototype.filter.call(el.children, function(x){ return x.getAttribute('data-k')===held; })[0]||tabs.box).focus({preventScroll:true});
   }
   /* 판의 몸 — 스크롤 자리와 포커스(`data-k`)를 되돌린다. 그 자리가 사라졌으면 판 자신이 쥔다 */
   function put(p, html){
@@ -211,7 +213,7 @@
     at=r.at;
     if(Array.isArray(r.asks))D.asks(r.asks);           /* 결정을 못 읽은 답(null)은 탭의 「답할 것」을 안 건드린다 */
     if(r.turns&&typeof r.turns==='object'&&!Array.isArray(r.turns))D.turns(r.turns);   /* 뒤 대화의 신호(#20156 판 2) — 못 지은 답(null)은 앞 값을 둔다 */
-    ks.forEach(function(k){ cell(k, k==='sec'?mark(r.line[k], secTo):k==='scope'?peekMark(r.line[k], peekHeld):r.line[k]);held[k]=r.line[k]; });
+    ks.forEach(function(k){ cell(k, k==='sec'?mark(r.line[k], secTo):k==='scope'?peekMark(r.line[k], peekHeld):r.line[k]||'');held[k]=r.line[k]||''; });
     if(p){
       got[p.key]=Date.now();
       if(held['pane.'+p.key]!==p.html&&!reading(panes[p.key])){ put(panes[p.key], p.html); held['pane.'+p.key]=p.html; }
@@ -315,6 +317,7 @@
       tabs[k].addEventListener('mousedown', function(e){ e.preventDefault(); });
     });
     Array.prototype.forEach.call(line.querySelectorAll('[data-cells]'), function(g){ keys=keys.concat(g.getAttribute('data-cells').split(' ')); });
+    keys.push('pcs');                                  /* 다른 PC 의 칸(이슈 #20676) — 뼈대에는 없고 답에 있을 때만 머신 묶음 끝에 선다 */
     Array.prototype.forEach.call(line.querySelectorAll('[data-c]'), function(e){ cells[e.getAttribute('data-c')]=e; });
     root=r;
     if(cells.sec){ seed=cells.sec.outerHTML; if(secTo)cell('sec', mark(seed, secTo)); }

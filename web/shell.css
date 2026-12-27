@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=89d21c4144) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=b93b00dec0) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -1318,8 +1318,8 @@ html.wd-norec a[href$="/app/rec"]{display:none !important}
 html.wd-app{--sab:0px;--sat:0px}
 /* 어느 관제소인가(이슈 #20594 판 2) — 관제소 앱이 이은 곳이 둘 이상일 때만 머리 첫 줄 오른쪽 끝에 서는 이름표(web/appbridge.js 가 `hidden` 을 푼다).
    누르는 것이 아니고 머리 높이를 안 늘린다: `flex:1 1 0` 이라 줄바꿈을 정할 때 폭이 0 으로 셈해져(제목·칩·탭이 이미 찬 줄에서도 이 이름표 때문에 줄이
-   안 갈린다) 남은 자리만큼만(여덟 자 폭 92px 까지) 서고, 남은 자리가 없으면 폭 0 이라 안 보인다. 글은 오른쪽에 붙이고 모자라면 말줄임한다 */
-.appname{flex:1 1 0;max-width:92px;min-width:0;margin-left:auto;text-align:right;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);font-weight:400;
+   안 갈린다) 남은 자리만큼만(스무 자 폭 240px 까지) 서고, 남은 자리가 없으면 폭 0 이라 안 보인다. 글은 오른쪽에 붙이고 모자라면 말줄임한다 */
+.appname{flex:1 1 0;max-width:240px;min-width:0;margin-left:auto;text-align:right;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);font-weight:400;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-user-select:none;user-select:none;pointer-events:none}
 .appname[hidden]{display:none}
 /* 잰 자리에 놓는 이름표(`data-nm=ab`, web/appbridge.js) — 탭 머리(이슈 화면)는 칸 폭을 다 써서 줄 흐름 안에 둘 수 없다. 자리(top·right·maxWidth·lineHeight)는 스크립트가 준다 */
@@ -3336,6 +3336,8 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
   .fabld-w{font-weight:600}
   .fabld-c:empty,.fabld-w:empty{display:none}
   .fabld-2{display:flex;height:18px;margin-top:2px;color:var(--muted);font-size:calc(12px * var(--uz, 1));line-height:1.5;white-space:pre}
+  .fabld-2:is(.warn,.stop){font-weight:600;color:var(--warn)}
+  .fabld-2.stop{color:var(--danger)}
   .fabld-2>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
   .fabld-uh{display:flex;justify-content:space-between;gap:8px;padding:4px 8px;color:var(--muted);font-size:calc(12px * var(--uz, 1));line-height:1.5;
     font-variant-numeric:tabular-nums}
@@ -4834,6 +4836,7 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 @media (max-width:599px),(max-width:1179px) and (pointer:coarse){.wf-g>.wf-gx{display:none}}
 .wf-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .wf-dot.me{background:var(--warn)}
+.wf-dot.pc{background:var(--danger)}   /* 끊긴 PC(이슈 #20676) */
 .wf-dot.run{background:var(--accent)}
 .wf-dot.lim{background:var(--muted)}   /* 계정 한도(이슈 #20290) — 관제소가 깨운다, 사람 일 아님이라 흐림 */
 .wf-dot.resv{background:var(--accent)}
@@ -5224,7 +5227,7 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:calc(12px * var(-
   .wf-row.lost>.wf-go>.wf-st>.wf-v[data-v=pc]{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
   /* 닿는 PC 의 행 — 둘째 줄로 밀리면 상태 낱말이 안 보이니 한 줄에 두고 PC 이름이 먼저 자리를 내준다 */
   .wf-row:not(.mb-row)>.wf-go>.wf-st:has(>.wf-v[data-v=pc]>.pc-n){flex-wrap:nowrap}
-  .wf-st>.wf-v[data-v=pc]:has(>.pc-n){display:flex;align-items:center;flex:0 9 auto;min-width:4em}
+  .wf-st>.wf-v[data-v=pc]:has(>.pc-n){display:flex;align-items:center;flex:1 0 4em;max-width:max-content}      /* 짧은 이름 뒤에 빈 자리를 안 남긴다 — 긴 이름은 4em 에서 남는 만큼만 넓어진다 */
   .wf-st>.wf-v[data-v=pc]>.pc-n{min-width:0;max-width:100%;line-height:1.25}
   .wf-st>.wf-v.m1::before,.wf-st>.wf-v:not(.xm)~.wf-v:not(.xm)::before{content:"·";margin:0 4px;color:var(--muted);font-weight:400}
   .wf-cost{display:none}
@@ -5620,17 +5623,21 @@ html[data-wd-solo][data-wd-menu] body.slot>.wf-cols>.wf-detail{bottom:calc(53px 
 .wf-gap{height:12px;margin:0;border:0}
 .wf-gap.end{height:24px}
 :is(.wf-ls,.wf-dl) form{margin:0}
-:is(.wf-ls,.wf-dl)>a,:is(.wf-ls,.wf-dl)>form:not(.wf-ls2)>button,.wf-ls>details>summary,.dp-dfr>summary{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;
+:is(.wf-ls,.wf-dl)>a,:is(.wf-ls,.wf-dl)>form:not(.wf-ls2)>button,.wf-ls>.wf-lk>button,.wf-ls>details>summary,.dp-dfr>summary{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;
   min-height:40px;padding:0 4px;border:0;border-top:1px solid var(--border);border-radius:0;background:none;color:var(--text);font-family:inherit;
   font-size:inherit;font-weight:400;line-height:inherit;text-align:left;text-decoration:none;cursor:pointer;list-style:none}
 :is(.wf-ls,.wf-dl)>a:hover,:is(.wf-ls,.wf-dl)>form:not(.wf-ls2)>button:hover,.wf-ls>details>summary:hover,.dp-dfr>summary:hover{background:var(--surface-2)}
-:is(.wf-ls,.wf-dl,.dp-dfr)>:is(a,form,details,summary) :is(.msr),.dp-dfr>summary>.msr,.wf-ls>a>.msr,.wf-dl>a>.msr{flex:none;color:var(--muted);font-size:calc(20px * var(--uz, 1))}
+:is(.wf-ls,.wf-dl,.dp-dfr)>:is(a,form,details,summary) :is(.msr),.dp-dfr>summary>.msr,.wf-ls>a>.msr,.wf-dl>a>.msr,.wf-ls>.wf-lk .msr{flex:none;color:var(--muted);font-size:calc(20px * var(--uz, 1))}
 .wf-ls>details>summary::-webkit-details-marker,.dp-dfr>summary::-webkit-details-marker{display:none}
 .wf-ls :focus-visible,.wf-dl :focus-visible,.dp-dfr>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .wf-ls>form.sl-stop:not(.wf-ls2)>button,.wf-ls>form.sl-stop .msr{color:var(--danger)}
 /* 줄 글(.g)과 오른쪽 덧글 — 줄 글이 먼저 준다. 후속 줄만 덧글(그 이슈 제목)이 먼저 준다 */
 :is(.wf-ls,.dp-dfr,.sd-acts) .g{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :is(.wf-ls,.dp-dfr,.sd-acts) small{flex:none;margin-left:auto;font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--muted);white-space:nowrap}
+/* 잠긴 줄(flow_view._lk) — 흐린 이름과 그 까닭. 까닭은 길어서 줄을 바꾼다 */
+.wf-lk>button:disabled{color:var(--muted);cursor:not-allowed}
+.wf-lk .g{flex:none}
+.wf-lk small{flex:1 1 0;min-width:0;padding:8px 0;text-align:right;white-space:normal;word-break:keep-all;overflow-wrap:anywhere}
 /* 「기록 쓰기」의 「쓰던 글 있음」(판단 40, web/flow.js `drafted`) — 「세션에는 안 간다」가 함께 서면 그 앞에 붙는다 */
 .wf-ls [data-wf-draft]{color:var(--text)}
 .wf-ls [data-wf-draft]+small{margin-left:0}

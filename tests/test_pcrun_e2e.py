@@ -1,7 +1,8 @@
 """bin/pc-run 끝에서 끝까지(이슈 #20228 판 3) — 콘솔 API·스냅숏 push·pcagent submit·유닛 안 _run·log·원장."""
 import importlib.machinery
 import importlib.util
-import os, signal, subprocess, sys, time
+import io, json, os, signal, subprocess, sys, time
+import urllib.error
 import pytest
 import config, console, lineseat, pcs, pcagent, tracker
 from helpers import LiveConsole
@@ -300,6 +301,23 @@ def test_local_stops_the_child_group_when_interrupted(monkeypatch):
     with pytest.raises(SystemExit):
         mod.local(["bin/job"], "/w", {}, low_prio=False)
     assert sent == [(4242, mod.signal.SIGTERM)]
+
+
+@pytest.mark.parametrize("name", ["", "pc-b"])
+def test_api_says_which_pc_it_is_and_keeps_the_name_refusal_apart(monkeypatch, name):
+    mod = _load_cli()
+    import owner, pcrun
+    monkeypatch.setattr(owner, "worker", lambda: True)
+    monkeypatch.setattr(owner, "pc_name", lambda: name)
+    sent = []
+
+    def refuse(who, path, *, headers, **kw):
+        sent.append({**config.cli_src_headers(who), **headers}[config.PC_HEADER])
+        raise urllib.error.HTTPError(path, 400, "x", {}, io.BytesIO(json.dumps({"error": "이름", "no_name": True}).encode()))
+    monkeypatch.setattr(mod.config, "cli_request", refuse)
+    with pytest.raises(pcrun.NoName, match="이름") as got:      # `ApiDown` 이면 pc-run 이 원장 없이 여기서 돌린다
+        mod.make_api(("t", "http://127.0.0.1:1"))("list", {})
+    assert not isinstance(got.value, pcrun.ApiDown) and sent == [name or "?"]
 
 
 def test_api_folds_every_failure_into_api_down(monkeypatch):

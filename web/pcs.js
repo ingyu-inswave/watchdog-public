@@ -5,7 +5,7 @@
    - 요약·한눈 줄의 PC 이름(`a[data-jump]`)을 누르면 주소 조각으로 그 카드에 가고 포커스도 카드로 옮긴다.
    설정 화면의 「PC」 카드(`#sec-pc`, 시안 2회차 결정 25)도 같은 파일이 맡는다 — 뿌리가 `[data-pcs]` 가 아니라 그 카드이고, 카드 자리는 열린 고치기 판
    (`.pc-ed:target`)이다. 판이 열리면 포커스가 판으로 가고(`o`·`Esc` 가 판 안에서 돈다), `o` 는 그 PC 의 빼 두기 메뉴(빼 둔 PC 면 다시 쓰기),
-   `Esc` 는 판을 닫고(열린 지우기 확인이 있으면 그것부터) 포커스를 판을 연 링크로 돌린다. 글 칸 안·열린 메뉴 안의 `Esc` 는 건드리지 않는다.
+   `c` 는 포커스가 든 줄의(없으면 열린 판에서, 판이 없으면 카드에서 보이는 첫) 명령을 복사하고, `Esc` 는 판을 닫고(열린 지우기·그만 받기 확인이 있으면 그것부터) 포커스를 판을 연 링크로 돌린다. 글 칸 안·열린 메뉴 안의 `Esc` 는 건드리지 않는다.
    서버가 그린 폼만 보낸다 — 주소를 짓지 않는다. */
 (function () {
   if (window._pcsTab) return; window._pcsTab = 1;
@@ -90,7 +90,7 @@
     var at = document.activeElement;
     var mine = !at || at === document.body || root.contains(at);
     if (panel && e.key === 'Escape' && !open && !e.shiftKey && !editing(e) && mine && !cls.contains('hk-g') && !cls.contains('hinting')) {
-      var del = panel.querySelector('details.pc-del[open]');
+      var del = panel.querySelector('details.pc-del[open],details.pc-stop[open]');
       if (del) { del.open = false; var sm = del.querySelector('summary'); if (sm) sm.focus(); } else closePanel(panel);
       done = true;
     } else if (open && /^[1-4]$/.test(e.key) && !e.shiftKey && !editing(e)) {
@@ -105,9 +105,38 @@
         else { var d = c.querySelector('details.pmenu'); if (d) openMenu(d); }
         done = true;
       }
+    } else if (settings && mine && !open && !e.shiftKey && !e.repeat && !editing(e) && document.documentElement.classList.contains('hkon')
+               && !cls.contains('hk-g') && !cls.contains('hinting') && letter(e) === 'c') {
+      var li = at && at.closest && at.closest('li'), cp = li && li.querySelector('.pc-copy');
+      if (!cp || !shown(cp)) cp = Array.prototype.filter.call((panel || root).querySelectorAll('.pc-copy'), shown)[0];
+      if (cp) { cp.focus(); copy(cp); done = true; }          // 무엇이 담겼는지 보이게 그 줄까지 민다
     }
     if (done) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
+
+  // 명령 복사 — 클립보드에 담기만 한다. 못 담으면 명령을 골라 두어 사람이 복사하게 한다
+  function copy(b) {
+    var name = b.getAttribute('data-name') || b.getAttribute('aria-label');
+    b.setAttribute('data-name', name);
+    function said(good) {
+      var ic = b.querySelector('.msr');
+      b.classList.toggle('done', good);
+      if (ic) ic.textContent = good ? 'check' : 'content_copy';
+      b.setAttribute('aria-label', good ? '복사함' : name);
+      if (good) setTimeout(function () { said(false); }, 2000);
+    }
+    function pick() {
+      var code = b.parentNode.querySelector('code'), r = document.createRange(), s = window.getSelection();
+      r.selectNodeContents(code); s.removeAllRanges(); s.addRange(r);
+    }
+    var p;
+    try { p = navigator.clipboard.writeText(b.getAttribute('data-copy')); } catch (x) { p = Promise.reject(x); }
+    p.then(function () { said(true); }, pick);
+  }
+  root.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('.pc-copy');
+    if (b) copy(b);
+  });
 
   // 점검 칸(이슈 #20730) — 도는 동안(`data-busy`) 서버가 그린 조각을 다시 받아 속만 바꾼다. 2분이 지나면 그만 묻는다(「다시 보기」 링크가 남는다)
   Array.prototype.forEach.call(root.querySelectorAll('[data-pcck]'), function (box) {

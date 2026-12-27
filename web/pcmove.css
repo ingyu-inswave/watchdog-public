@@ -1,0 +1,37 @@
+/* 끊긴 PC 의 상자와 줄(이슈 #20676 판 7) — `pclost_view` 가 끊긴 PC 가 있는 화면에만 싣는다 */
+.pcm{display:flex;gap:8px;align-items:flex-start;padding:12px;margin:12px 0;border-radius:8px;background:var(--surface-2);color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5}
+.pcm.lost>.msr{color:var(--danger)}
+.pcm.warn{background:var(--warn-bg)}
+.pcm.warn>.msr{color:var(--warn)}
+.pcm>.msr{flex:none}
+.pcm p{margin:0}
+.pcm-b{min-width:0;flex:1;overflow-wrap:anywhere;word-break:keep-all}
+.pcm-h{font-weight:600}
+.pcm-s{margin-top:4px!important}
+.pcm-f{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;margin:12px 0 8px}
+.pcm-f .btn{min-height:32px;background:var(--bg);border:1px solid var(--border)}
+.pcm-f .btn[aria-pressed=true]{border-color:var(--accent);background:var(--sel-bg);color:var(--accent);font-weight:600}
+.pcm-ask>summary{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;list-style:none;cursor:pointer}
+.pcm-ask>summary::-webkit-details-marker{display:none}
+.pcm-ask[open]{flex:1 1 100%}
+.pcm-q{margin-top:8px;padding:12px;border-radius:8px;background:var(--bg);border:1px solid var(--border)}
+.pcm-q .btn{margin-top:8px}
+.pcm-f .pcm-pick{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.pcm-tk>summary{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:32px;list-style:none;cursor:pointer;font-size:calc(14px * var(--uz, 1));line-height:1.5}
+.pcm-tk>summary::-webkit-details-marker{display:none}
+.pcm-tk .pcm-tw{min-width:0;flex:1;overflow-wrap:anywhere;word-break:keep-all}
+.pcm-tk .pcm-go .when-open,.pcm-tk[open] .pcm-go .when-closed{display:none}
+.pcm-tk[open] .pcm-go .when-open{display:inline}
+.pcm-tk .pcm-h{display:none}
+.pcm-tk .pcm-h+.pcm-s{margin-top:0!important}
+.pcm-tk>.pcm{margin:4px 0 8px;max-height:min(48vh,400px);overflow:auto;overscroll-behavior:contain}
+.pcm-err{margin-top:8px!important;color:var(--danger);font-weight:600}
+.pcm-l{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:56px;padding:8px 12px;color:var(--text);text-decoration:none;font-size:calc(14px * var(--uz, 1));line-height:1.5}
+.pcm-l:hover{background:var(--surface-2)}
+.pcm-l>.msr:first-child{flex:none;color:var(--danger)}
+.pcm-l>.msr:last-child{flex:none;color:var(--muted)}
+.pcm-lt{min-width:0;flex:1;overflow-wrap:anywhere;word-break:keep-all}
+.pcm-lt b{display:block;font-weight:600}
+.pcm-ls{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.pcm-go{flex:none;color:var(--accent)}
+@media (pointer:coarse){.pcm-f .btn,.pcm-tk>summary{min-height:44px}.pcm-lk>a{display:inline-flex;align-items:center;min-height:44px}.pcm-s:not(.pcm-lk)>a{padding:12px 4px}}

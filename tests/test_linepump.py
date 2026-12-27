@@ -716,16 +716,6 @@ def test_a_merge_standing_for_an_away_home_is_told_once_per_home_and_taken_back(
     assert len(w.told) == 2 and w.told[1][2]["dedup"] != kw["dedup"]
 
 
-def test_a_repo_that_grew_a_deploy_is_told_how_to_move_back_even_with_the_line_off(w, monkeypatch):
-    _away_homes(w, monkeypatch, "demo").clear()
-    monkeypatch.setitem(config.MERGE_REPOS, "demo", {**config.MERGE_REPOS["demo"], "deploy": ["true"]})
-    tracker.setting_set(w.conn, "line.on", "0")
-    w.merge(repo="demo")
-    w.tick(board=[])
-    w.tick(NOW + linepump.STUCK_S + 10, board=[])
-    assert len(w.told) == 1 and "bin/pc home demo" in w.told[0][2]["body"]
-
-
 def test_no_request_waiting_is_nothing_to_tell(w, monkeypatch):
     _away_homes(w, monkeypatch, "demo")
     w.tick(board=[TOWER, LG])

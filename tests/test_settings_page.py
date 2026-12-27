@@ -3,7 +3,10 @@ import json
 import os
 import re
 import sys
+import threading
 from html.parser import HTMLParser
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -48,7 +51,80 @@ def test_서브탭과_라우트가_배선돼_있다():
 
 # ---- 이슈 #240 C3 — 레지스트리 순회 폼 ---------------------------------------
 
-def test_모든_키에_입력이_있고_폼은_하나다():
+@pytest.fixture
+def worker():
+    """세션을 받는 다른 PC 하나 — 그때만 서는 칸(`settings_page.PC_ORDER`)이 있다."""
+    import pcs
+    conn = tracker.connect()
+    pcs.add(conn, {"name": "w1", "ssh": "me@w1.example", "slots": 1, "jobs": "session", "session_slots": 2, "on_mode": "always", "rank": 1,
+                   "only_on_power": 0, "only_on_net": "", "wd_dir": ""}, 0)
+    follow(conn)
+    conn.close()
+
+
+@pytest.fixture(autouse=True)
+def wd(monkeypatch, tmp_path):
+    """다리를 놓을 PC 의 목록(`links-want.json`)이 임시 폴더에 서게."""
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wd"))
+
+
+def follow(conn):
+    """등록 표를 저장한 콘솔이 하는 것(`pclink.wake`) — 다리를 놓을 PC 를 적는다. 다리는 안 놓는다."""
+    import pclink
+    pclink.follow(conn)
+
+
+def test_the_pc_order_stands_only_while_another_pc_takes_sessions(monkeypatch):
+    """작업자가 없으면 화면에도 찾기에도 없고, 골라 둔 값은 저장이 안 건드린다."""
+    import pcs
+    conn = tracker.connect()
+    try:
+        def seen():
+            return ('name="launch_pc_order"' in settings_page.render_page("T"), settings_page.PC_ORDER in {e.at for e in findlist.SOURCES["settings"].items(conn)},
+                    settings_page.PC_ORDER in settings_page.row_html(conn, settings_page.PC_ORDER))
+        version = findlist.SOURCES["settings"].version(conn)
+        assert seen() == (False, False, False)
+        row = {"name": "w1", "ssh": "me@w1.example", "slots": 1, "jobs": "run", "session_slots": 0, "on_mode": "always", "rank": 1, "only_on_power": 0, "only_on_net": "", "wd_dir": ""}
+        pcs.add(conn, row, 0)
+        assert seen() == (False, False, False)
+        conn.execute("UPDATE pc SET jobs='session', session_slots=2")
+        conn.commit()
+        follow(conn)
+        assert seen() == (True, True, True) and findlist.SOURCES["settings"].version(conn) != version
+        defaults.put(conn, settings_page.PC_ORDER, "rank")
+        conn.execute("DELETE FROM pc")
+        conn.commit()
+        parsed = _Form()
+        parsed.feed(settings_page.render_page("T"))
+        settings_page.handle_save({**parsed.got, "token": ["T"]})
+        assert defaults.get(conn, settings_page.PC_ORDER) == "rank"
+    finally:
+        conn.close()
+
+
+def test_the_pc_order_costs_no_sql_without_another_pc_and_stands_right_after_saving(monkeypatch):
+    """한 PC 구성에서는 등록 표를 안 읽는다. 「세션까지」로 저장하면 다리가 서기 앞에도, 다리를 놓는 프로세스가 아직 목록을 못 적었어도 칸이 선다."""
+    import pclink
+    import pcs
+    conn = tracker.connect()
+    row = {"name": "w1", "ssh": "me@w1.example", "slots": 1, "jobs": "session", "session_slots": 2, "on_mode": "always", "rank": 1, "only_on_power": 0, "only_on_net": "", "wd_dir": ""}
+    try:
+        said = []
+        conn.set_trace_callback(said.append)
+        assert settings_page.PC_KEYS <= settings_page.off_keys(conn) and not [q for q in said if "FROM pc" in q]
+        conn.set_trace_callback(None)
+        pcs.add(conn, row, 0)
+        began, go = threading.Event(), threading.Event()
+        monkeypatch.setattr(pclink, "_afresh", lambda *w: (began.set(), go.wait(10)))
+        pclink.wake(conn)
+        assert began.wait(10) and not os.path.exists(pclink.run_path(pclink.WANT)) and not settings_page.PC_KEYS & settings_page.off_keys(conn)
+        go.set()
+    finally:
+        go.set()
+        conn.close()
+
+
+def test_모든_키에_입력이_있고_폼은_하나다(worker):
     import defaults
     html = settings_page.render_page("T")
     # 「화면 마킹」은 팀에 든 콘솔에만(이슈 #20442), 「구동기」는 구동기가 둘이거나 공장값이 아닐 때만 선다(이슈 #20632)
@@ -260,7 +336,7 @@ def test_렌더된_폼에_표식이_실린다():
     assert 'name="_form" value="settings"' in html[i:j]
 
 
-def test_field_labels_are_wired_to_their_controls():
+def test_field_labels_are_wired_to_their_controls(worker):
     """라벨·설명이 컨트롤에 **실제로 이어져 있다**(이슈 #395 I1, 독립 리뷰 I4).
 
     `_field` 가 `<label>` 로 컨트롤을 감싸던 구조를 버리고 `for`/`id` 배선으로

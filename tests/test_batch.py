@@ -362,7 +362,7 @@ def test_ensure_catalog_seed_seeds_a_fresh_db_exactly_once(tmp_path, monkeypatch
     batch.ensure_catalog_seed(conn)
 
     jobs = tracker.batch_jobs(conn)
-    assert len(jobs) == len(batch.CATALOG)
+    assert len(jobs) == len([i for i in batch.CATALOG.values() if i.get("here", True)])
     assert tracker.setting_get(conn, batch.SEED_MARKER_KEY, "") == "1"
     conn.close()
 
@@ -1485,8 +1485,8 @@ def test_session_job_card_says_launched_with_where_the_result_is():
 
 
 def test_run_marks_one_icon_one_meaning():
-    """지난 실행 줄 아이콘(r3 판단 66) — 초록은 확인된 「성공」에만, 발사함·시작함은 회색 재생, 건너뜀은 회색 체크."""
-    assert batch._RUN_MARK == {"실패": ("bad", "report_problem"), "건너뜀": ("idle", "check"),
+    """지난 실행 줄 아이콘(r3 판단 66) — 초록은 확인된 「성공」에만, 발사함·시작함은 회색 재생, 건너뜀은 회색 체크, 모름은 닿지 않음."""
+    assert batch._RUN_MARK == {"실패": ("bad", "report_problem"), "건너뜀": ("idle", "check"), "모름": ("idle", "cloud_off"),
                                "시작함": ("idle", "play_circle"), batch.LAUNCHED_LABEL: ("idle", "play_circle")}
     assert batch.SKIP_NOTE.startswith("「건너뜀」은 예정대로 돌았지만 띄울 일이 없었다는 기록이다")
 

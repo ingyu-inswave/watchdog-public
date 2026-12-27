@@ -83,6 +83,8 @@ _REWORDED = {
     "대화 면의 도구 보기를": "묶음, 줄마다, 전부 펼침 순으로 바꾼다",
     # #20056 — 기본값이 없고 권장만 있는 결정에도 「제안대로 답」이 서서 d 가 걸린다.
     "결정 행의 기본값으로 확정": "결정 행의 제안대로 답",
+    # #20741 — 대화 화면의 z 는 본문과 아래 한 줄만 남긴다. 다른 화면에서 하는 일은 그대로다.
+    "집중 보기 켜기·끄기 — 메뉴를 접고": "그 밖의 화면에서는 메뉴를 접고 머리 줄·하위 탭을 숨기고 본문을 넓힌다",
     # #20568 — m 은 자리 고르기만 켜고 끈다. 마크는 쓰는 동안 남고 Esc 로 끄지 않는다(Esc 는 층마다 하나).
     "화면 마킹 켜기·끄기 — 결과 리포트": "화면 마킹의 자리 고르기 켜기·끄기 — 끄면 쓰는 마크는 남는다",
     # #20445 판 1 — 이슈 창이 열린 동안은 j·k 가 이슈를 넘기고 위·아래는 목록 행만 옮긴다. 앞 문장은 같고 뒤를 보탰다.
@@ -130,7 +132,7 @@ def test_new_and_changed_rows():
         (";",), ("Home", "End"), ("↑",), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9"), ("s",),
         ("p",), ("v",), ("c", "m"), ("←", "→"), ("Enter",), ("a",), ("i",), ("l",),
         ("o",), ("1", "–", "4"), ("g", "9"), ("g", "r"), ("Ctrl", "Z"), ("h", "l"), ("클릭",), ("-",), ("=",),
-        ("←",), ("Esc", "←"), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter"), ("Ctrl", "Shift", "Enter"), ("y",), ("↑", "↓"), ("Alt", "G"), ("Shift", "N"), ("Alt", "-"), ("Alt", "=")} | set(_DESK_KEYS) | _PAN_20292  # Alt G — 검색 창 거르기(#20278), y·↑ ↓ — 따로 열기, 첫 행과 보기 칩·탭 줄 오가기(#20485), Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152), Ctrl Shift Enter — 팀원 마킹 담고 더 찍기(#20442), Shift N — 새 대화(#20544), Alt -·Alt = — 대화 줄 간격(#20662)
+        ("←",), ("Esc", "←"), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter"), ("Ctrl", "Shift", "Enter"), ("y",), ("↑", "↓"), ("Alt", "G"), ("Shift", "N"), ("Alt", "-"), ("Alt", "="), ("Shift", "↑", "↓")} | set(_DESK_KEYS) | _PAN_20292  # Alt G — 검색 창 거르기(#20278), y·↑ ↓ — 따로 열기, 첫 행과 보기 칩·탭 줄 오가기(#20485), Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152), Ctrl Shift Enter — 팀원 마킹 담고 더 찍기(#20442), Shift N — 새 대화(#20544), Alt -·Alt = — 대화 줄 간격(#20662), Shift ↑ ↓ — 「녹음한 생각」 이어 고르기(#20744)
     assert (by[("g", "9")].when, by[("g", "9")].since) == ('[data-sec=""]', "2026-12-11")
     assert (by[("s",)].when, by[("s",)].since, by[("s",)].chg) == ("bar", "2026-12-09", "")
     # 대화 면 키(이슈 #20252 판 4) — 목록 행 → 는 대화로 바뀌었다, t 는 고정, ← 는 목록으로
@@ -237,10 +239,11 @@ def test_pc_rows_live_on_pc_tab_only():
 
 
 def test_settings_pc_rows_live_on_the_settings_card_only():
-    """설정 「PC」 카드의 키 둘(결정 25) — `o`(판 안 빼 두기 메뉴)와 `Esc`(판 닫기)는 그 카드(`#sec-pc`)가 있는 화면에서만 선다."""
+    """설정 「PC」 카드의 키 — `o`(판 안 빼 두기 메뉴)와 `Esc`(판 닫기)는 그 카드(`#sec-pc`)가 있는 화면에서만, `c`(명령 복사)는 거기 명령이 섰을 때만 선다."""
     rows = [r for r in keytable.ROWS if r.where == "설정 › PC"]
-    assert [r.keys for r in rows] == [("o",), ("Esc",)] and {r.when for r in rows} == {"#sec-pc"}
-    assert {r.grp for r in rows} == {"화면 꼴"} and {r.since for r in rows} == {"2026-12-11"}
+    assert {r.keys: (r.when, r.since) for r in rows} == {("o",): ("#sec-pc", "2026-12-11"), ("Esc",): ("#sec-pc", "2026-12-11"),
+                                                         ("c",): ("#sec-pc .pc-copy", "2026-12-26")}
+    assert {r.grp for r in rows} == {"화면 꼴"}
 
 
 def test_fresh_window():
@@ -285,9 +288,10 @@ def test_acts_cover_ruling_45():
               "details.rowmenu>summary", "form.def button[type=submit]", "form.rev button[type=submit]",
               "button[name=opt]:not(.sq)", "[data-tabs] a.chip", "[data-wd-help]"):
         assert any(s in x for x in sels), s
-    # 안 단다 — 거르기 칸·z·새 이슈 선택자(판단 45)
+    # 안 단다 — 거르기 칸·새 이슈 선택자(판단 45)
     assert not any("data-wd-filter" in x or "#new" in x for x in sels)
-    assert "z" not in {a[1] for a in keytable.ACTS}
+    # z 의 단추는 대화 면의 집중 보기 들어가기 하나다(#20741)
+    assert [a[0] for a in keytable.ACTS if a[1] == "z"] == [".tk-fon"]
 
 
 def test_key_html():

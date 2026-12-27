@@ -119,7 +119,7 @@ def boot_wanted(method, path, query, headers):
 # 상태 표시줄의 갈래 → (탭 이름, 줄의 칸). 칸과 판의 글은 `statusbar.py` 가 짓고 셸이 받아 끼운다(`web/statusbar.js`).
 BAR = {"me": ("내 몫", ("scope", "dec", "turn", "perm", "sink", "sec")),  # `sec` 조수 칸(이슈 #20111 판 3), `scope` 보는 저장소(이슈 #20179 판 4)
        "ops": ("관제소", ("merge", "sess", "batch", "acct", "infra", "conn", "ver")),     # `ver` 이 관제소의 버전(이슈 #20310) — 늘 선다
-       "box": ("", ("cpu", "load", "temp", "mem", "disk"))}          # 이름은 이 머신의 이름(`statusbar.box_name`)
+       "box": ("", ("cpu", "load", "temp", "mem", "disk"))}          # 이름은 `statusbar.group_name`
 _BAR_LATER = {"sink", "acct", "infra", "conn", "temp", "mem"}          # 말할 것이 있을 때나 넓을 때만 서는 칸 — 첫 답 전에는 자리를 안 잡는다
 _BAR_FRONT = {"scope"}          # 탭 단추 앞에 서는 칸 — 보는 저장소는 줄의 맨 앞이다(판단 61). 늘 말할 것이 있어 처음부터 자리를 잡는다
 
@@ -129,7 +129,7 @@ def bar_html():
     import statusbar        # 함수 안 — statusbar 가 싣는 settings_page 가 이 모듈을 싣는다
     off, arrow = '<i class="sb-mk sb-off"></i>', ui.icon("expand_less")
     keys = ui.hotkeys_on()          # 끈 콘솔에서는 `s` 가 안 먹는다 — 글쇠도 안 그린다
-    names = {g: name or statusbar.box_name() for g, (name, _cells) in BAR.items()}
+    names = {g: name or statusbar.group_name() for g, (name, _cells) in BAR.items()}
 
     def cell(key):
         path, icon, label = statusbar.CELLS[key]

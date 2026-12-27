@@ -213,6 +213,22 @@ def test_systemd_run_forwards_only_listed_env(monkeypatch):
     assert any(a.startswith("--setenv=WATCHDOG_TRACKER_DB=") for a in cmd) and "--property=IOSchedulingClass=idle" in cmd
 
 
+def test_a_start_that_times_out_is_not_called_undone(place, monkeypatch):
+    import subprocess
+    lid = _ready(place)
+
+    def run(argv, **_kw):
+        if argv[0] == "systemd-run":
+            raise subprocess.TimeoutExpired(argv, 30)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    monkeypatch.setattr(wdhome, "in_pytest", lambda: False)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert rc._systemd_run(["true"], "u")[0] is None
+    monkeypatch.setattr(rc, "SPAWN", lambda argv, unit: (None, "timed out"))
+    assert rc.op_apply("cj", lid, ()) == ("/retention/cleaned/1", 0)
+    assert rc.read_record(1)["end"] is None, "떴을 수 있다"
+
+
 def _raise(argv, unit):
     raise FileNotFoundError("systemctl")
 

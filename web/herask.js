@@ -1078,7 +1078,7 @@
     return {
       scroller: function(){ return flow; },
       box: function(){
-        var a = flow.getBoundingClientRect(), b = dock.getBoundingClientRect();
+        var a = flow.getBoundingClientRect(), b = dock.getClientRects().length ? dock.getBoundingClientRect() : a;      /* 집중 보기에는 바닥 칸이 없다 */
         return {left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), top: Math.max(0, a.top), bottom: Math.round(low())};
       },
       where: function(){ return root.dataset.place ? q('.tk-title').textContent.trim() : '#' + root.dataset.iid + ' 대화'; },
@@ -1106,6 +1106,7 @@
         held.forEach(function(el){ el.inert = false; });
         held = [];
         Array.prototype.forEach.call(dock.children, function(el){ if (el !== slot || !card) lock(el); });
+        lock(q('.tk-fbar'));
         if (card) Array.prototype.forEach.call(slot.querySelectorAll('.dc-ans,.dc-rans'), lock);
       },
       onClose: function(){ held.forEach(function(el){ el.inert = false; }); held = []; },

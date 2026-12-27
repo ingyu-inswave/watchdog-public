@@ -870,6 +870,7 @@
     if (t === 'mine' || t === 'done') p.push('t=' + t);
     if (rp && rp[1]) p.push('repo=' + rp[1]);            /* 잠시 보기(이슈 #20179 판 4) — 주소의 글 그대로. 기억한 범위는 쿠키가 싣는다 */
     if (/[?&]asked=1(?:&|$)/.test(location.search || '')) p.push('asked=1');
+    if ((rp = /[?&]pc=([^&#]+)/.exec(location.search || ''))) p.push('pc=' + rp[1]);            /* 끊긴 PC 의 이슈(이슈 #20676) — 띠와 거른 목록이 30초 뒤에도 남는다 */
     return p.length ? '?' + p.join('&') : '';
   }
   /* 제목 줄 탭(서버 `flow_view.tabs_html`) — 받은 목록 뿌리의 `data-tabcount`({"work":[수, 문제 수], …}, 거르기 전 전체 셈)로 탭(`a[data-wtab]`)

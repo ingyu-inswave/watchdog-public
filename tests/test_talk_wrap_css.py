@@ -21,3 +21,9 @@ def test_long_tokens_wrap_inside_the_box(sel):
     bodies = [b for heads, b in re.findall(r"([^{}]+)\{([^{}]*)\}", CSS)
               if sel in (h.strip() for h in re.split(r",(?![^(]*\))", heads))]
     assert any("overflow-wrap:anywhere" in b for b in bodies), f"{sel} 에 줄 꺾기 규칙이 없다"
+
+
+def test_continued_text_leaves_the_icon_column():
+    """아이콘을 숨긴 이어 쓴 세션 글(`.cont`)은 글 칸에 선다(이슈 #20741) — 빠지면 폭 768 이상 터치 창(가로로 돌린 폰)에서 글이 16px 아이콘 칸에
+    들어가 한 글자씩 꺾인다."""
+    assert "#sessionchat.talk>.sc-body .ln.say.cont>div{grid-column:2/-1}" in CSS

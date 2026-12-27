@@ -61,25 +61,72 @@ def test_check_auth_failure_prints_install_commands(lc, tmp_path):
     p = run_pc(lc, "check", "pc-a", env=fake_ssh(tmp_path, {}))
     assert p.returncode == 1
     assert 'command="python3 ~/.local/share/watchdog-pc/pcagent.py",restrict,port-forwarding,permitlisten="127.0.0.1:1" ssh-ed25519 AAAAtest watchdog-pc' in p.stdout
-    assert "$ scp " in p.stdout and "pcagent.py user@pc-a.example:.local/share/watchdog-pc/pcagent.py" in p.stdout
+    assert "&& scp " in p.stdout and "pcagent.py user@pc-a.example:.local/share/watchdog-pc/pcagent.py" in p.stdout
 
-def test_check_report_session_pc_token_mode():
-    row = {**{k: v for k, v in FORM.items()}, "jobs": "session", "slots": 2, "session_slots": 2,
-           "only_on_power": 1, "only_on_net": "", "rank": 2}
-    reply = pcs.Reply("ok", dict(STAT, mains=False), "")
-    probe = dict(PROBE, claude="/opt/x/bin/claude", token={"exists": True, "mode": "0644"},
-                 api_key_env=True, console={"ok": False, "err": "CERTIFICATE_VERIFY_FAILED"})
-    lines, ok = pcs.check_report(row, reply, probe, key_path="/k", pub_key="PUB", wd_dir="/wd", console_url="https://c.example")
-    text = "\n".join(lines)
-    assert not ok and "$ chmod 600 ~/.config/watchdog/claude-token" in text and "ANTHROPIC_API_KEY" in text
-    assert "전원에 안 꽂혔다" in text and "CERTIFICATE_VERIFY_FAILED" in text
+def _session(probe=None, stat=None, **row):
+    row = {**FORM, "jobs": "session", "slots": 2, "session_slots": 2, "only_on_power": 0, "rank": 2, **row}
+    return pcs.check_items(row, pcs.Reply("ok", dict(STAT, **(stat or {})), ""), {**PROBE, "claude": "/opt/x/bin/claude", **(probe or {})}, key_path="/k", pub_key="PUB", wd_dir="/wd")
+
+def test_a_session_pc_is_not_asked_for_what_no_session_reads():
+    """토큰 파일, API 열쇠, 관제소의 곧은 주소는 세션이 안 쓴다(이슈 #20676)."""
+    items = _session({"token": {"exists": False, "mode": ""}, "api_key_env": True, "console": {"ok": False, "err": "CERTIFICATE_VERIFY_FAILED"}})
+    assert {i["level"] for i in items} == {"ok"} and not any(w in "\n".join(pcs.item_lines(items)) for w in ("claude-token", "ANTHROPIC", "CERTIFICATE"))
+
+def test_front_items_carry_a_key_and_at_most_one_command():
+    items = _session({"claude": "", "python": "3.12.3", "user_manager": False}, {"mains": False}, only_on_power=1)
+    got = {i["key"]: (i["level"], i["cmd"], i["on"]) for i in items if i["level"] != "ok"}
+    assert got == {"power": ("block", "", ""), "claude": ("block", "", ""), "python-old": ("notice", "", ""),
+                   "user-manager": ("block", "sudo loginctl enable-linger user", "pc-a")}
+    assert len({i["key"] for i in items}) == len(items)
+    assert not any(i["key"] == "python-old" for i in _session())                 # 3.14.4
+    lines, ok = _check(dict(PROBE, python="3.12.3"))
+    assert ok and not any("3.14" in x for x in lines)                            # 무거운 실행만 받는 PC 의 일이 아니다
+
+def test_a_key_the_pc_refuses_is_one_command_to_copy():
+    row = {**FORM, "slots": 2}
+    for kind, key in (("auth", "key-line"), ("agent", "agent"), ("nokey", "hub-key"), ("conn", "reach"), ("hostkey", "host-key")):
+        bad = [i for i in pcs.check_items(row, pcs.Reply(kind, None, "x"), None, key_path="/k", pub_key="ssh-ed25519 AAAA c", wd_dir="/wd") if i["level"] == "block"]
+        assert [i["key"] for i in bad] == [key] and (kind == "conn") == (not bad[0]["cmd"]) and "\n" not in bad[0]["cmd"]
+        assert not bad[0]["cmd"] or bad[0]["on"] == pcs.HUB
+    bad = pcs.check_items(row, pcs.Reply("auth", None, ""), None, key_path="/k", pub_key="<공개 키>", wd_dir="/wd")[-1]
+    assert bad["key"] == "hub-key" and bad["cmd"] == "ssh-keygen -y -f /k > /k.pub"
+
+
+@pytest.mark.parametrize("there", [None, "", "one", "one\n", "bare", "bare\n"])
+def test_the_key_line_goes_in_whole_and_once(tmp_path, there):
+    """사람이 그대로 치는 명령이다. 끝에 줄바꿈이 없는 파일의 마지막 열쇠를 깨뜨리거나, 두 번 쳐서 두 줄이 되면 안 된다."""
+    home, bin_ = tmp_path / "far", tmp_path / "bin"
+    home.mkdir()
+    bin_.mkdir()
+
+    def key(name, note):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", note, "-f", str(tmp_path / name)], check=True)
+        return (tmp_path / f"{name}.pub").read_text().strip()
+    hub, mine = key("hub", "hub"), key("mine", "me")
+    at = home / ".ssh" / "authorized_keys"
+    if there is not None:
+        at.parent.mkdir(mode=0o755)
+        at.write_text(there.replace("one", mine).replace("bare", mine.rsplit(" ", 1)[0]))
+        at.chmod(0o664)
+    (bin_ / "ssh").write_text(f'#!/bin/sh\nshift\nHOME={home} exec sh -c "$*"\n')          # 원격 셸이 받은 글을 그대로 푼다
+    (bin_ / "scp").write_text("#!/bin/sh\nexit 0\n")
+    for p in bin_.iterdir():
+        p.chmod(0o755)
+    cmd = pcs.check_items({**FORM, "slots": 2}, pcs.Reply("auth", None, ""), None, key_path="/k", pub_key=hub, wd_dir="/wd")[-1]["cmd"]
+    assert "\n" not in cmd
+    for _ in range(2):
+        subprocess.run(["bash", "-c", cmd], env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}, check=True, timeout=20)
+    seen = subprocess.run(["ssh-keygen", "-l", "-f", str(at)], capture_output=True, text=True, check=True).stdout.splitlines()
+    prints = [subprocess.run(["ssh-keygen", "-l", "-f", str(tmp_path / f"{n}.pub")], capture_output=True, text=True, check=True).stdout.split()[1] for n in ("mine", "hub")]
+    assert [ln.split()[1] for ln in seen] == (prints if there else prints[1:])
+    assert at.read_text().splitlines().count(pcs._key_line(hub)) == 1
+    assert (at.stat().st_mode & 0o777, at.parent.stat().st_mode & 0o777) == (0o600, 0o700)
 
 def test_integer_stat_keeps_integers_in_the_suggested_slots_line():
     s = pcs.normalize(STAT)
     assert type(s["nproc"]) is int and type(s["mem_total"]) is int and type(pcs.suggest_slots(s["nproc"], s["mem_total"])) is int
     row = {**FORM, "slots": 2, "session_slots": 0, "only_on_power": 0, "rank": 2}
-    lines, _ = pcs.check_report(row, pcs.Reply("ok", STAT, ""), dict(PROBE), key_path="/k", pub_key="PUB",
-                                wd_dir="/wd", console_url="https://c.example")
+    lines, _ = pcs.check_report(row, pcs.Reply("ok", STAT, ""), dict(PROBE), key_path="/k", pub_key="PUB", wd_dir="/wd")
     assert "✔ 제안 자리 수 2" in lines and not any("2.0" in x for x in lines)
 
 def test_unreachable_console_is_rc2(tmp_path):
@@ -112,8 +159,7 @@ def test_suggest_slots_follows_the_smaller_of_cores_and_memory():
 
 
 def _rep(row, reply):
-    return pcs.check_report(row, reply, None, key_path="/opt/k", pub_key="ssh-ed25519 AAAA", wd_dir="/opt/wd",
-                            console_url="https://console.example:8097")[0]
+    return pcs.check_report(row, reply, None, key_path="/opt/k", pub_key="ssh-ed25519 AAAA", wd_dir="/opt/wd")[0]
 
 
 def test_check_failures_carry_a_next_step():
@@ -133,7 +179,7 @@ def test_check_failures_carry_a_next_step():
 def test_check_without_user_manager_prints_linger(ssh, user):
     row = {**FORM, "ssh": ssh, "slots": 2, "session_slots": 0, "only_on_power": 0, "rank": 2}
     lines, ok = pcs.check_report(row, pcs.Reply("ok", STAT, ""), dict(PROBE, user_manager=False), key_path="/k",
-                                 pub_key="PUB", wd_dir="/wd", console_url="https://c.example")
+                                 pub_key="PUB", wd_dir="/wd")
     i = lines.index("✘ 이 PC 의 사용자 매니저가 없다 — 로그아웃한 뒤에도 돌게 한다")
     assert lines[i + 1] == f"  $ sudo loginctl enable-linger {user}" and not ok
 
@@ -215,8 +261,7 @@ LIVE_OK = {"node": {"path": "/usr/bin/node", "version": "22.22.1"},
 
 def _check(probe, stat=STAT, ssh="user@pc-a.example"):
     row = {**FORM, "ssh": ssh, "slots": 2, "session_slots": 0, "only_on_power": 0, "rank": 2}
-    return pcs.check_report(row, pcs.Reply("ok", stat, ""), probe, key_path="/k", pub_key="PUB", wd_dir="/wd",
-                            console_url="https://c.example")
+    return pcs.check_report(row, pcs.Reply("ok", stat, ""), probe, key_path="/k", pub_key="PUB", wd_dir="/wd")
 
 def test_live_lines_are_informational():
     lines, ok = _check(dict(PROBE, live=LIVE_OK))
@@ -348,3 +393,23 @@ def test_idle_names_the_free_pc_only_when_this_machine_is_busy(lc, tmp_path, dem
     p = run_pc(lc, "idle", "small", cwd=demo_repo)
     assert p.returncode == 1 and not p.stdout and "바쁘지 않다" in p.stderr
     assert run_pc(lc, "idle", "nope", cwd=demo_repo).returncode == 2 and run_pc(lc, "idle", "small", cwd=tmp_path).returncode == 2
+
+def test_leave(lc, monkeypatch):
+    import pcleave
+    kicked = []
+    monkeypatch.setattr(pcleave, "kick", lambda: kicked.append(1))
+    p = run_pc(lc, "leave", "pc-a")
+    assert p.returncode == 1 and "세션을 받는 PC 가 아니다" in p.stderr
+    assert lc.post("/settings/pc/update", {**FORM, "jobs": "session", "session_slots": "1"}, token=TOKEN)[0] == 303
+    for yes in ((), ("--yes", "pc-b")):
+        p = run_pc(lc, "leave", "pc-a", "--delete", *yes)
+        assert p.returncode == 1 and "도는 세션" in p.stdout and "claude auth logout" in p.stdout and "--delete --yes pc-a" in p.stderr and kicked == []
+    p = run_pc(lc, "leave", "pc-a", "--force")
+    assert p.returncode == 1 and "아무것도 안 하고" in p.stdout and "--force --yes pc-a" in p.stderr and "정리 중" not in run_pc(lc).stdout
+    p = run_pc(lc, "leave", "nope", "--force", "--yes", "nope")
+    assert p.returncode == 1 and "그런 PC 가 없다" in p.stderr
+    p = run_pc(lc, "leave", "pc-a", "--delete", "--yes", "pc-a")
+    assert p.returncode == 0 and "등록에서 지운다" in p.stdout and kicked == [1]
+    assert "  세션 정리 중 3/5" in run_pc(lc).stdout.splitlines()
+    assert "다시 세션을 받는다" in run_pc(lc, "leave", "pc-a", "--cancel").stdout and "정리 중" not in run_pc(lc).stdout
+    assert run_pc(lc, "leave", "nope").returncode == 1 and run_pc(lc, "leave", "pc-a", "--permit-gone").returncode == 1

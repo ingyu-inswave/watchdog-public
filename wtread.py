@@ -1015,6 +1015,19 @@ def _trees_of(pc):
     return {rows[0].slug: rows[0] for rows in found.values() if len(rows) == 1}
 
 
+def _never(pcs):
+    """이을 PC 로 등록했는데(다리의 상태 파일이 있다) 아직 거울이 없는 PC 들. 거울이 하나도 없으면 안 센다 — 다른 PC 를 안 쓰는 관제소는 한 글자도 안 바뀐다."""
+    if not pcs:
+        return []
+    import mirror
+    import pclink
+    try:
+        names = sorted(f[5:-5] for f in os.listdir(pclink.run_path()) if f.startswith("link-") and f.endswith(".json"))
+    except OSError:
+        return []
+    return [pc for pc in names if pc != mirror.LOOP and pc not in pcs and not os.path.isdir(os.path.join(mirror.root(), pc))]
+
+
 def far_trees():
     """다른 PC 들의 워크트리 `Far`. 이 PC 의 것은 안 든다 — 둘을 섞은 목록을 이 PC 의 허용 경로로 쓰지 않게 따로 준다."""
     import mirror
@@ -1028,7 +1041,7 @@ def far_trees():
             trees.update(_trees_of(pc))
         except (OSError, ValueError) as e:
             lost[pc] = _why_no_list(pc, e)
-    return Far(trees, lost)
+    return Far(trees, {**lost, **{pc: f"{pc}: 관제소가 아직 이은 적이 없어 거기 무엇이 있는지 모른다" for pc in _never(pcs)}})
 
 
 def far_tree(slug):

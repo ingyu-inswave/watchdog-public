@@ -337,7 +337,7 @@ def test_registering_does_not_touch_a_job_the_user_disabled():
     s = [x for x in tracker.batch_schedules(conn, job["id"])
          if x["id"] == sched["id"]][0]
     assert (s["dow"], s["at"]) == ("1", "23:45"), "사람이 바꾼 시각을 되돌렸다"
-    assert len(tracker.batch_jobs(conn)) == len(batch.CATALOG), \
+    assert len(tracker.batch_jobs(conn)) == len([i for i in batch.CATALOG.values() if i.get("here", True)]), \
         "고친 잡 옆에 시드 사본이 하나 더 섰다"
     conn.close()
 
@@ -433,7 +433,7 @@ def test_a_fresh_install_still_gets_everything_and_still_does_not_fire():
 
     assert (launched, failed) == (0, 0)
     conn = tracker.connect()
-    assert len(tracker.batch_jobs(conn)) == len(batch.CATALOG)
+    assert len(tracker.batch_jobs(conn)) == len([i for i in batch.CATALOG.values() if i.get("here", True)])
     assert tracker.setting_get(conn, batch.SEED_MARKER_KEY, "") == "1"
     conn.close()
 
@@ -450,7 +450,7 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
     같은 그물은 그 플러그인 tests 에 있다."""
     runners = {name: (lambda: (True, "스텁")) for name in (
         "issue_triage", "hold_review", "pan_wake", "dispose_digest", "dispose_sample",
-        "retention_measure", "usage_scan", "usage_share", "secretary_renew", "secretary_swap", "stale_sweep", "tmp_sweep", "console_copy")}
+        "retention_measure", "usage_scan", "usage_share", "secretary_renew", "secretary_swap", "stale_sweep", "tmp_sweep", "stray_procs", "console_copy")}
     assert set(runners) == set(batch.RUNNERS)
     for name, fn in runners.items():
         monkeypatch.setitem(batch.RUNNERS, name, fn)

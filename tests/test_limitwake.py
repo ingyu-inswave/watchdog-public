@@ -529,6 +529,23 @@ def test_skip_jobs_of_reads_the_catalog_flag():
     assert limitwake.skip_jobs_of(cat) == {"b"}
 
 
+def test_a_dead_session_costs_no_second_look_without_another_pc(conn, projects, monkeypatch):
+    """자리와 빼 두기는 다른 PC 가 있을 때만 다시 본다 — 한 PC 구성은 세션마다의 SQL 이 앞 그대로다."""
+    sids = [f"{i}{i}{i}{i}{i}{i}{i}{i}-aaaa" for i in (1, 2)]
+    for sid in sids:
+        projects(sid, [td.user("시작"), limit_row("D")])
+        _bind(conn, sid, sid, sid[:8])
+    asked, real = [], limitwake.launchgate.block
+    monkeypatch.setattr(limitwake.launchgate, "block", lambda c, row, **k: asked.append(k.get("skip")) or real(c, row, **k))
+    got = _collect(conn, agents=[_agent(s, s[:8]) for s in sids])
+    assert len(got) == 2 and asked == [("room",)] * 2
+    for may in (lambda: True, lambda: (_ for _ in ()).throw(limitwake.sessguard.RegistryError("못 읽었다"))):
+        monkeypatch.setattr(limitwake.sessguard, "may_block", may)
+        asked.clear()
+        _collect(conn, agents=[_agent(s, s[:8]) for s in sids])
+        assert asked.count(None) == asked.count(("room",)) == 2
+
+
 def test_collect_issue_sessions_live_and_dead(conn, projects):
     sid_l, sid_d, sid_ok = "11111111-aaaa", "22222222-bbbb", "33333333-cccc"
     projects(sid_l, [td.user("시작"), limit_row("L")])
@@ -629,7 +646,7 @@ def test_batch_tick_calls_limitwake_before_acct_resume():
     """한도 깨우기는 계정 여유 재개(`resume_on_acct`) 바로 앞이다 — 깨우기가 먼저 돌고, 같은 try/except·print 꼴을 쓴다."""
     src = open(os.path.join(os.path.dirname(__file__), "..", "batch.py"), encoding="utf-8").read()
     main = src[src.index("_now_arg = sys.argv[1]"):]
-    wake, acct = main.index("limit_wake(_now_arg)"), main.index("resume_on_acct(_now_arg)")
+    wake, acct = main.index("limit_wake(_now_arg)"), main.index("resume_on_acct(_now_arg")
     assert wake < acct
     between = main[wake:acct]
     assert "[batch] limit-wake: " in between and "[batch] limit-wake 실패" in between

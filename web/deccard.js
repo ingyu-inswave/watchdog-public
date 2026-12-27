@@ -214,9 +214,14 @@
     return Object.keys(open).some(function(v){ return !s[v]; })
       || Object.keys(s).some(function(v){ return all[v] && !open[v]; });
   }
+  /* 흐름에 서 있고 서버(`data-decs`)에 열려 있는데 카드에 아직 없는 결정 가운데 기준보다 새것(이슈 #20741) — 카드 받기가 진 것이다 */
+  function missOf(dids, cardAll, server, base){
+    var s = String(server || '').split(','), all = (cardAll || []).map(String);
+    return (dids || []).map(Number).filter(function(n){ return n > base && s.indexOf(String(n)) >= 0 && all.indexOf(String(n)) < 0; });
+  }
   window.esqDecCard = {pick: pick, complete: complete, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText, nowOf: nowOf, hintOf: hintOf, bulkOf: bulkOf,
                        wordOf: wordOf, keyOf: keyOf, foldKeyOf: foldKeyOf, hashOf: hashOf, sumText: sumText, allText: allText, whatText: whatText,
-                       freshOf: freshOf, driftOf: driftOf};
+                       freshOf: freshOf, driftOf: driftOf, missOf: missOf};
 
   /* ── 화면 ── */
   var root = document.getElementById ? document.getElementById('sessionchat') : null;
@@ -1120,8 +1125,40 @@
     if (a) return want;
     return curDid && todo(artOf(curDid)) ? curDid : firstOpen('');
   }
+  /* 집중 보기(이슈 #20741, web/talkfocus.js) — 켜진 동안 새 결정이 와도 펴지 않는다. 기준(`decBase`)도 올리지 않아 나갈 때 새 결정으로 다시 본다 */
+  function focused(){ var F = window.wdTalkFocus; return !!(F && F.on()); }
+  var restBase = 0, lateT = 0;
+  /* 보는 동안은 폰 울림이 막혀 이 줄이 유일한 알림이다 — 카드 받기가 졌으면 받을 때까지 다시 받는다. 결정을 낸 세션은 멈춰 새 조각이 안 올 수
+     있어 조각만 기다리지 않는다 */
+  function missing(){ var fr = root.querySelector('.sc-frag'); return missOf(flowDids(), card ? arts().map(didOf) : [], fr && fr.getAttribute('data-decs'), decBase); }
+  function retry(){
+    clearTimeout(lateT);
+    if (focused() && missing().length) lateT = setTimeout(function(){ if (focused() && missing().length) sync(); }, 5000);
+  }
+  function newest(){ var ids = flowDids().map(Number).filter(function(n){ return n > decBase && todo(artOf(String(n))); }); return ids.length ? String(Math.min.apply(null, ids)) : ''; }
+  root.dcApi = {
+    /* 남은 결정 {n, did(줄에 이름을 댈 것 — 그사이 온 것이 먼저), title} */
+    left: function(){
+      var n = card ? arts().filter(todo).length : 0, did = n ? newest() || pickDid('') : '';
+      return {n: n, did: did, title: did ? nameOf(did).title : ''};
+    },
+    fold: function(){ if (open) fold(false); },
+    /* 집중 보기를 나갔다 — 아래 줄을 눌렀으면 그 결정을 펴고, 글을 쓰러 갔으면 띠로 두고, 그 밖은 오늘의 규칙대로다 */
+    rest: function(how){
+      var did = how === 'line' ? newest() : '';
+      var miss = missing();
+      clearTimeout(lateT);
+      if (how === 'line' || how === 'write') {
+        decBase = Math.max(decBase, miss.length ? Math.min(restBase, Math.min.apply(null, miss) - 1) : restBase);      /* 카드에 못 든 것은 본 것으로 치지 않는다 */
+        if (how === 'line') openCard(did, true); else if (miss.length) sync();
+      }
+      else fresh();
+      restBase = 0;
+    }
+  };
   function unfold(focus){
     if (!card) return;
+    if (focused()) window.wdTalkFocus.leave('card');
     open = true;
     card.hidden = false;
     root.classList.add('dc-on');
@@ -1239,6 +1276,7 @@
         else { ok = false; if (lastN) allDone(lastN); else { if (!endLine) slotEl.textContent = ''; card = null; fold(false); } sweep([], t0); }
       } else if (G.some(function(g){ return g.kind === 'left'; })) stale = true;
       then(ok);
+      root.dispatchEvent(new CustomEvent('dc:left'));
       if (again) { again = false; sync(); }
     };
     fetch(src(), {credentials: 'same-origin'}).then(function(r){
@@ -1257,6 +1295,7 @@
       was.forEach(function(w){
         if (ok !== null && !isOpen(artOf(w.did)) && !st(w.did).done) { finish(w.did, true); addRow({kind: 'gone', dids: [w.did], names: [w.name]}); }
       });
+      retry();
       if (!card) { band(); return; }
       /* 다시 받지 못했다 — 서버는 받았으니(장마다 답함 표식) 남은 것이 없으면 한 줄로 */
       if (ok === null && !arts().some(isOpen)) { allDone(lastN); return; }
@@ -2066,9 +2105,10 @@
                          typing: K0 && K0.isEdit ? K0.isEdit(t)
                            : !!(t && t.closest && t.closest('textarea,select,[contenteditable],input:not([type=radio]):not([type=checkbox])')),
                          dialog: !!document.querySelector('dialog[open]'),
-                         has: !!card && (open || !!(b && !b.hidden)), open: open && !!card, ask: !!root.querySelector('a.tk-ask')});
+                         has: !!card && (open || !!(b && !b.hidden) || focused() && root.dcApi.left().n > 0), open: open && !!card, ask: !!root.querySelector('a.tk-ask')});
     if (!act) return;
     e.preventDefault(); e.stopPropagation();
+    if (act === 'unfold' && focused()) { window.wdTalkFocus.leave('line'); return; }
     if (act === 'ask') location.href = root.querySelector('a.tk-ask').href;
     else if (act === 'fold') fold(true); else openCard('', true);
   }, true);
@@ -2136,8 +2176,15 @@
     })) return true;
     try { return !!document.querySelector(':popover-open'); } catch (x) { return false; }
   }
-  root.addEventListener('tk:frag', function(){
-    var r = freshOf(flowDids(), decBase, {seen: document.visibilityState !== 'hidden', typing: writing(), dialog: overlaid(), open: open && !!card});
+  root.addEventListener('tk:frag', fresh);
+  function fresh(){
+    var fo = focused();
+    if (fo) {
+      var r0 = freshOf(flowDids(), Math.max(decBase, restBase), {});
+      restBase = Math.max(restBase, r0.base);
+      if (r0.fresh || missing().length) { sync(); return; }
+    }
+    var r = fo ? {did: '', fresh: false, base: decBase} : freshOf(flowDids(), decBase, {seen: document.visibilityState !== 'hidden', typing: writing(), dialog: overlaid(), open: open && !!card});
     decBase = r.base;
     if (r.did) { openCard(r.did, false); return; }
     if (r.fresh && open && card) { sync(); return; }
@@ -2147,7 +2194,7 @@
     /* 산 세션 없이 답해 남겨 둔 다 답함 줄은 세션이 뜨면 할 일을 다했다(이슈 #20435) */
     if (endLine && !endLine._auto && fr && fr.getAttribute('data-live') === '1') lineOff();
     if (card && fr && driftOf(arts().filter(isOpen).map(didOf), arts().map(didOf), fr.getAttribute('data-decs'))) sync();
-  });
+  }
 
   /* 지금 보이는 장(「보낼 답」이면 모든 장)의 고른 것과 글 */
   function seenPick(){ return JSON.stringify((rev ? arts().map(didOf) : [curDid]).map(function(k){ var d = D[k]; return d ? [d.sel, d.mode, d.text] : 0; })); }

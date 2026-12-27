@@ -859,6 +859,61 @@ def test_lead_tells_away_from_the_rest(lab, monkeypatch, code, kind):
         gather.lead("edge", PC)
 
 
+def test_a_snapshot_of_another_pc_goes_under_that_pcs_name(lab):
+    git(lab.hub, "update-ref", "refs/wip/w2/i1-가", lab.first)
+    assert gather.push("edge", PC, ["refs/wip/w2/i1-가"]) == {"refs/pc/w2/wip/i1-가": lab.first}
+    assert lab.ref("refs/pc/w2/wip/i1-가", repo=lab.far) == lab.first and not lab.refs("refs/wip", repo=lab.far)
+
+
+# ── 옮기기 ──────────────────────────────────────────────────────────────────
+
+def test_seat_moves_a_branch_only_forward_and_only_when_nobody_holds_it(lab):
+    top, one = str(lab.hub), lab.first
+    two = commit(lab.hub, "둘")
+    git(lab.hub, "reset", "-q", "--hard", one)
+    assert gather.seat(top, "i1", one, "main") == "" and lab.ref(HEADS + "i1") == one
+    assert gather.seat(top, "i1", two, "main") == "" and lab.ref(HEADS + "i1") == two
+    assert "다른 커밋" in gather.seat(top, "i1", one, "main") and lab.ref(HEADS + "i1") == two
+    assert "겹친다" in gather.seat(top, "i1/x", one, "main")
+    git(lab.hub, "worktree", "add", "-q", str(lab.root / "other"), "i1")
+    assert "펴져 있다" in gather.seat(top, "i1", one, "main") and "펴져 있다" in gather.seat(top, "i1", two, "main") and lab.ref(HEADS + "i1") == two
+    git(lab.hub, "switch", "-q", "--detach")
+    assert ["기준 브랜치" in gather.seat(top, "main", x, "main") for x in (one, two)] == [True, True] and lab.ref(HEADS + "main") == one
+
+
+def _was_w2s(lab, sha):
+    """`w2` 에서 받아 옮겨 둔 브랜치."""
+    for ref in (HEADS + "i1", "refs/pc/w2/heads/i1", "refs/pc/w2/shown/i1", "refs/pc/w2/moving/i1"):
+        git(lab.hub, "update-ref", ref, sha)
+
+
+def test_a_branch_follows_the_pc_it_was_handed_to(lab):
+    at = lab.tree("i1")
+    _was_w2s(lab, lab.first)
+    two = commit(at, "새 PC 에서 더 한 것")
+    assert gather.pull("edge", PC)["moved"] == [] and lab.ref(HEADS + "i1") == lab.first       # 넘기기 전에는 남의 것이다
+    assert gather.hand_over("edge", "i1", "w2", PC) == ""
+    assert not lab.refs("refs/pc/w2/shown", "refs/pc/w2/moving") and lab.ref(SHOWN + "i1") == lab.first
+    assert gather.pull("edge", PC)["moved"] == ["i1"] and lab.ref(HEADS + "i1") == two and lab.ref("refs/pc/w2/heads/i1") == lab.first
+    assert gather.hand_over("edge", "i1", "w2", PC) == "" and gather.pull("edge", "w1")["dropped"] == []
+
+
+def test_a_branch_the_person_moved_is_not_handed_over(lab):
+    lab.tree("i1")
+    _was_w2s(lab, lab.first)
+    two = commit(lab.hub, "사람의 것")
+    git(lab.hub, "update-ref", HEADS + "i1", two)
+    for _ in range(2):                              # 표지를 지운 뒤에 다시 물어도 같은 말이다
+        assert "따로 옮긴" in gather.hand_over("edge", "i1", "w2", PC) and not lab.ref(SHOWN + "i1") and lab.ref(HEADS + "i1") == two
+    assert gather.hand_over("edge", "i1", "w2", "") == ""
+
+
+def test_handing_over_waits_until_the_new_pc_has_it(lab):
+    _was_w2s(lab, lab.first)
+    assert "못 받았다" in gather.hand_over("edge", "i1", "w2", PC) and lab.ref("refs/pc/w2/shown/i1") == lab.first
+    assert gather.hand_over("edge", "i1", "w2", "") == "" and not lab.refs("refs/pc/w2/shown") and lab.ref(HEADS + "i1") == lab.first
+
+
 # ── 느린 선 ─────────────────────────────────────────────────────────────────
 
 class Line:

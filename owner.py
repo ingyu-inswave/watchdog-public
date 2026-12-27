@@ -11,9 +11,11 @@ import collections
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 
@@ -92,6 +94,17 @@ def pc_name():
     except (OSError, ValueError):
         return ""
     return name if _PC.fullmatch(name) else ""
+
+
+def mine():
+    """작업자의 주인 파일에 적을 이 관제소 `(번호, 이름)`. 파일이 없는 관제소의 이름은 호스트 이름이다 — 화면의 PC 이름은 사람이 바꾼다. 같은 PC 의
+    다른 벌(이슈 #20204)은 뒤에 상태 뿌리의 폴더 이름과 뿌리의 지문이 붙는다: 이름이 같으면 두 벌이 한 작업자를 말없이 뺏는다."""
+    o = state()
+    if o.owner or wdhome.is_default():
+        return o.gen, o.owner or socket.gethostname()
+    root = os.path.realpath(wdhome.root())
+    word = re.sub(r"[^A-Za-z0-9_-]+", "", os.path.basename(root)) or "wd"
+    return o.gen, f"{socket.gethostname()}/{word}-{hashlib.sha256(root.encode()).hexdigest()[:6]}"
 
 
 def write(here, gen, owner, root=None):

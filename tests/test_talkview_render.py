@@ -837,11 +837,11 @@ def test_now_line_is_hidden_only_when_ended():
     # 폰 메신저 꼴(#2395)은 단추 없는 지금 줄 자리를 숨기고 그 상태를 머리줄 부제가 진다 — 카드·「멈추는 중」 두 단추·[다시 받기]
     # 줄은 남긴다. 그 규칙은 폰 미디어 질의 안 하나뿐이다. 결정 카드가 펴진 동안(`.dc-on`)은 질문 카드 칸을 가린다 — 쓰던 결정
     # 답이 있을 때만 카드가 펴진 채 남고 카드 안 알림 줄이 질문 카드를 알린다(#2403 판단 33). 「멈추는 중」 줄은 폰에서 내 글이 하나라도
-    # 있으면 안 선다 — 그 글의 상태 줄과 점 셋이 말한다(이슈 #20705)
-    assert hides == ["#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone])",
+    # 있으면 안 선다 — 그 글의 상태 줄과 점 셋이 말한다(이슈 #20705). 끊긴 PC 의 고르기(`.pcm-tk`, 이슈 #20676)가 있으면 두 규칙 다 안 숨긴다
+    assert hides == ["#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone]):not(:has(.pcm-tk))",
                      "#sessionchat.talk.dc-on>.sc-dockwrap>.sc-midslot:has(.cq)",
                      "#sessionchat.talk.kbd .now .d",
-                     "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest]))",
+                     "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest],.pcm-tk))",
                      "#sessionchat.talk:has(>.sc-body .sa-one)>.sc-dockwrap>.sc-midslot:has(.now.two[data-kind=busy]):not(:has(.cq,[data-act=reload]))"]
     conn = tracker.connect()
     iid = tracker.create(conn, "지금 줄", size="S")
@@ -1234,7 +1234,7 @@ def test_phone_css_hides_old_controls_and_keeps_cards_and_two_button_line():
     for sel in (".tk-whoslot", "label.btn", ".cmphint", ".sc-subslot>*"):
         assert sel in phone
     # 넘어가기 실패 줄(#20300)과 계정 한도 줄(#20290 시안 나3)은 폰에도
-    assert (".sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest])){display:none}"
+    assert (".sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest],.pcm-tk)){display:none}"
             in phone)
     # 넓은 창은 새 조각을 모두 숨긴다
     base = css[:css.index(_PHONE_HEAD)]

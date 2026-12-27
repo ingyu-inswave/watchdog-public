@@ -484,10 +484,10 @@ def last_error_line(log_text):
 # ── 실행기 몸통(`bin/update-run`) ───────────────────────────────────────
 
 def take_lock():
-    """배포 락을 EX·기다리지 않고 → 열린 파일(닫으면 풀린다) 또는 None."""
+    """배포 락을 EX·기다리지 않고 → 닫으면 풀리는 것 또는 None. 다른 PC 의 머지 워커에도 알린다(`merge_worker.tell_deploy`)."""
     import fcntl
     import merge_worker
-    return merge_worker._try_flock(merge_worker.deploy_lock_path(), fcntl.LOCK_EX)
+    return merge_worker.tell_deploy(merge_worker._try_flock(merge_worker.deploy_lock_path(), fcntl.LOCK_EX))
 
 
 def touch_stamp():

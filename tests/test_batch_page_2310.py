@@ -169,7 +169,7 @@ def test_recovered_needs_a_real_success_after_the_failure():
     st = batch.job_state(_job(), [_sched()], [OKRUN], _fail(F, n=41), NOW, [OKRUN])
     assert (st["kind"], st["n"], st["good"]["at"]) == ("recovered", 41, OKRUN["at"])
     ses = _job(catalog_key=SES)
-    assert _kind(job=ses, runs=[OKRUN], fail=_fail(F), after=[_run(OKRUN["at"], detail="세션 abcd1234 발사")]) == "recovered"
+    assert _kind(job=ses, runs=[OKRUN], fail=_fail(F), after=[_run(OKRUN["at"], detail="세션 abcd1234 발사", rid=9)]) == "recovered"
 
 
 @pytest.mark.parametrize("job, detail", [

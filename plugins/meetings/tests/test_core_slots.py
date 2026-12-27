@@ -24,6 +24,7 @@ import memos  # noqa: E402
 import plugin_registry  # noqa: E402
 import search  # noqa: E402
 import state_backup  # noqa: E402
+import thoughts  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
 from helpers import LiveConsole, sync_index  # noqa: E402
@@ -33,7 +34,7 @@ MID = "20260101-000000"
 
 # **수집 시점**의 값 — 격리(`tests/isolate.py`)는 테스트 함수가 돌 때 걸리므로 여기선 아직 진짜
 # 기본값이다(핵심 `test_state_backup._DEFAULTS` 와 같은 이유).
-_DEFAULT_TREES = {"meetings": meetings.MEETINGS_DIR, "memos": memos.MEMOS_DIR}
+_DEFAULT_TREES = {"meetings": meetings.MEETINGS_DIR, "memos": memos.MEMOS_DIR, "quick": thoughts.QUICK_DIR}
 # 백업 자리는 site.toml `[backup] dir` 이라(이슈 #1051) 사이트 설정 없는 스위트에선 비어 있다 — 핵심
 # `test_state_backup.EXAMPLE_BACKUP_DIR` 처럼 운영 문서가 드는 자리로 잰다.
 _DEFAULT_BACKUP = "/srv/watchdog-backup"
@@ -238,7 +239,7 @@ def test_backup_sources_take_meeting_trees_from_the_plugin():
     """핵심 `test_state_backup` 의 경로 소유 대조 중 회의록·메모 칸 — 트리 경로는 그 모듈의 상수를 부를
     때 읽는다(격리가 그물에도 걸린다). 핵심 트리 뒤에 등록 순으로 선다."""
     trees = [(n, p) for k, n, p, _t in state_backup.sources() if k == "tree"]
-    assert trees[-2:] == [("meetings", meetings.MEETINGS_DIR), ("memos", memos.MEMOS_DIR)]
+    assert trees[-3:] == [("meetings", meetings.MEETINGS_DIR), ("memos", memos.MEMOS_DIR), ("quick", thoughts.QUICK_DIR)]
     assert meetings.MEETINGS_DIR != _DEFAULT_TREES["meetings"]       # 격리가 걸렸다
 
 

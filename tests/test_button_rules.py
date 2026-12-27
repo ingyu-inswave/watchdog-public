@@ -668,7 +668,7 @@ ONE_MEANING = {
                                "share_page.py", "talkview.py", "web/idvals.js", "web/searchwin.js", "web/sessionchat.js"]),
     "arrow_downward": ("아래로(찾은 곳·내 글 사이 내리기)", ["stageshell.py", "web/sessionchat.js", "web/talkfind.js", "web/talkmine.js"]),
     "hourglass_top": ("기다리는 중·하는 중", ["<상수 테이블>", "batch.py", "issue_summary.py", "next_view.py", "plugins/dbbench/web/dbbench.js",
-                                            "plugins/gitbench/web/gitbench.js", "plugins/meetings/meetings.py", "plugins/meetings/memos.py",
+                                            "plugins/gitbench/web/gitbench.js", "plugins/meetings/meetings.py", "plugins/meetings/memos.py", "plugins/meetings/thoughts_page.py",
                                             "retention_clean_page.py", "talklist.py", "update_page.py", "usage_page.py", "web/mark.js",
                                             "web/screensend.js", "web/talkbg.js", "web/issuefind.js"]),
     "flag": ("내 차례·챙길 차례", ["<상수 테이블>", "issue_report_view.py", "recheck_view.py", "statusbar.py", "talkview.py"]),
@@ -677,7 +677,8 @@ ONE_MEANING = {
     "lock_open": ("권한 승인", ["statusbar.py"]),
     "label": ("저장소 안 정함(이름표)", ["flow_view.py"]),
     "build": ("도구·셸 작업", ["sessionchat.py", "talkview.py", "web/talkbg.js", "web/talkfind.js"]),
-    "replay": ("다시 하기(재시도·다시 보내기)", ["flow_view.py", "merge_band.py", "next_view.py", "team_page.py", "web/herask.js"]),
+    "replay": ("다시 하기(재시도·다시 보내기)", ["flow_view.py", "merge_band.py", "next_view.py", "team_page.py", "web/herask.js",
+                                          "plugins/meetings/web/thoughts.js"]),
     "format_list_bulleted": ("목록으로·목록 보기", ["flow_view.py", "plugins/google/chat.py", "projects.py"]),
 }
 

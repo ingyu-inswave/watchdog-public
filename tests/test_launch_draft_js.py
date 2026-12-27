@@ -10,6 +10,7 @@ import subprocess
 
 import issues
 import prompt_pieces
+import sessguard
 import tracker
 import ui
 from test_decpanel_js import PW, needs_browser
@@ -179,12 +180,13 @@ def test_정산되면_접이의_잠금도_새로_열지_않고_풀린다(conn, r
     assert UNSURE in wall and UNSURE not in free
     o = _run(tmp_path, {"wall": wall, "wall2": wall.replace('class="what"', 'class="what" data-x', 1), "free": free}, "settled")
     assert o["still"] == [True, 0] and o["asked"] == [True, 1]          # 줄이 달라졌을 때만 묻고, 아직 못 띄우면 그대로다
-    assert not o["shut"] and o["n"] == 2 and o["st"]["pc"] == "w1" and o["st"]["whys"] == []
+    assert not o["shut"] and o["n"] == 2 and o["st"]["pc"] == "*" and o["st"]["whys"] == [f"{issues.AUTO_GOES} w1 — {sessguard.LAST_WHY}"]
     assert o["typed"] == "쓰던 글 " and o["sent"]["pc"] == "-" and o["sent"]["prompt"].startswith("쓰던 글 ")
 
 
 ASK = "PC 를 고른다"
 GONE = "쓰던 글의 선택(w1)은 목록에서 없어졌다 — 다시 골라라"
+HOME = f"{issues.AUTO_GOES} 관제소 PC"
 SHUT = "쓰던 글의 선택(w1)은 지금 고를 수 없다 — 다시 골라라"
 
 
@@ -199,11 +201,11 @@ def test_그새_잠긴_PC_는_다시_고르기_전에는_못_보낸다(conn, roa
     assert o["back"]["pc"] == "w1" and o["back"]["ok"] and o["back"]["prompt"].endswith(" 더") and SHUT not in o["back"]["whys"]
     assert o["backSent"]["pc"] == "w1" and o["backSent"]["prompt_raw"] == "1"
     o = got["chosen"]
-    assert (o["now"]["pc"], o["now"]["ok"], o["now"]["whys"], o["now"]["opts"], o["now"]["said"]) == ("-", True, [AWAY], 2, None)
-    assert o["sent"]["pc"] == "-" and o["later"]["pc"] == "-" and o["later"]["whys"] == [AWAY]
-    assert got["cleared"]["st"]["pc"] == "-" and got["cleared"]["st"]["whys"] == [AWAY] and got["cleared"]["kept"] is None
+    assert (o["now"]["pc"], o["now"]["ok"], o["now"]["whys"], o["now"]["opts"], o["now"]["said"]) == ("-", True, [HOME, AWAY], 3, None)
+    assert o["sent"]["pc"] == "-" and o["later"]["pc"] == "-" and o["later"]["whys"] == [HOME, AWAY]
+    assert got["cleared"]["st"]["pc"] == "*" and got["cleared"]["st"]["whys"] == [HOME, AWAY] and got["cleared"]["kept"] is None
     st = got["home"]["st"]
-    assert got["home"]["sent"] is None and (st["pc"], st["shown"], st["opts"], st["line"]) == ("", ASK, 3, True) and st["whys"] == [SHUT, AWAY]
+    assert got["home"]["sent"] is None and (st["pc"], st["shown"], st["opts"], st["line"]) == ("", ASK, 4, True) and st["whys"] == [SHUT, AWAY]
 
 
 @needs_browser

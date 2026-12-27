@@ -105,6 +105,38 @@ def test_form_update_missing_is_404_and_bad_is_400(lc):
     assert _row("pc-a")["slots"] == 3
 
 
+def test_a_session_pc_keeps_one_name_and_one_target(lc):
+    """다리와 기록은 이름 하나에 ssh 대상 하나로 선다. 거절은 다른 칸과 함께 와도 폼의 오류이고 아무 칸도 안 바뀐다."""
+    def send(op, **over):
+        code, _loc, body = lc.post(f"/settings/pc/{op}", {**FORM, **over}, token=TOKEN)
+        return code, body
+    session = {"jobs": "session", "session_slots": "2"}
+    assert send("add", name="loopback")[0] == 400 and _row("loopback") is None
+    assert send("add", **session)[0] == 303
+    code, body = send("update", **{**session, "ssh": "me@new.example", "slots": "9"})
+    assert code == 400 and "먼저 이 PC 를 뺀다" in body
+    assert send("update", ssh="me@new.example")[0] == 400                        # 받는 일을 함께 낮춰도 앞 대상의 세션이 남는다
+    assert (_row("pc-a")["ssh"], _row("pc-a")["slots"], _row("pc-a")["jobs"]) == (FORM["ssh"], int(FORM["slots"]), "session")
+    assert send("update", **session, slots="9")[0] == 303 and _row("pc-a")["slots"] == 9
+    code, body = send("add", **session, name="pc-b")
+    assert code == 400 and "pc-a" in body and _row("pc-b") is None
+    assert send("add", name="pc-b")[0] == 303                                    # 실행만 맡기는 행은 지금처럼 자유롭다
+    assert send("update", name="pc-b", **session)[0] == 400 and _row("pc-b")["jobs"] == "run"
+    assert send("update", name="pc-b", **session, ssh="me@b.example")[0] == 303 and _row("pc-b")["jobs"] == "session"
+    code, body = send("add", **session)
+    assert code == 400 and "이미 있는 이름" in body
+    assert send("update", name="pc-z", **session)[0] == 404                      # 이름은 열쇠라 바꾸는 길이 없다
+
+
+def test_two_session_rows_of_one_target_from_before_can_still_be_saved(lc):
+    c = tracker.connect()
+    for name in ("pc-a", "pc-b"):
+        pcs.add(c, pcs.validate({**FORM, "name": name, "jobs": "session", "session_slots": "1"}), 0)
+    c.close()
+    assert lc.post("/settings/pc/update", {**FORM, "jobs": "session", "session_slots": "1", "slots": "7"}, token=TOKEN)[0] == 303
+    assert _row("pc-a")["slots"] == 7
+
+
 def test_update_without_checkbox_clears_only_on_power(lc):
     lc.post("/settings/pc/add", {**FORM, "only_on_power": "1"}, token=TOKEN)
     assert _row("pc-a")["only_on_power"] == 1
@@ -188,7 +220,7 @@ def test_reply_copies_and_leaves_out_hist():
 
 
 def test_constants():
-    assert pc_view.FORM_PATHS == tuple(f"/settings/pc/{op}" for op in ("add", "update", "delete", "off", "on", "check"))
+    assert pc_view.FORM_PATHS == tuple(f"/settings/pc/{op}" for op in ("add", "update", "delete", "off", "on", "check", "leave", "leave-cancel", "leave-force", "permit-gone", "login-gone"))
     assert pc_view.BACKS == {"/settings": "/settings#sec-pc", "/infra/pc": "/infra/pc"}
 
 

@@ -33,13 +33,14 @@ PARTIAL = ".rsync-partial"
 MAIN_ID = "_main"
 GIT_TIMEOUT_S = 3600
 # 훅과 감시기는 부르지 않는다. 되살린 자리의 설정에 남기지 않으려고 명령마다 준다.
-CONF = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "gc.auto=0", "maintenance.auto=false", "advice.detachedHead=false")
+CONF = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "gc.auto=0", "maintenance.auto=false", "advice.detachedHead=false",
+        "worktree.useRelativePaths=false")          # 지은 뒤 자리를 옮긴다(`pcmove`)
 KEEP_ENV = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
 WHO = {f"GIT_{role}_{part}": val for role in ("AUTHOR", "COMMITTER")
        for part, val in (("NAME", "console-copy"), ("EMAIL", "console-copy@localhost"))}
 Row = collections.namedtuple("Row", "repo git id pc branch head commit at changed")   # commit 이 None 이면 떠 둔 것이 없다
 ENV_OF = {"reports": "WATCHDOG_REPORTS_DIR", "files": "WATCHDOG_FILES_DIR", "project-files": "WATCHDOG_PROJECT_FILES_DIR",
-          "meetings": "WATCHDOG_MEETINGS_DIR", "memos": "WATCHDOG_MEMOS_DIR"}
+          "meetings": "WATCHDOG_MEETINGS_DIR", "memos": "WATCHDOG_MEMOS_DIR", "quick": "WATCHDOG_QUICK_DIR"}
 
 
 class Refused(Exception):

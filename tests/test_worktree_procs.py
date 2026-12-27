@@ -41,6 +41,18 @@ def test_scan_picks_only_deleted_worktree_cwds(tmp_path):
     assert wp.scan(str(root), under=f"{WT}/i2") == []                          # 이름 앞부분만 같은 워크트리는 아니다
 
 
+def test_a_deleted_folder_inside_a_live_worktree_is_not_a_leftover(tmp_path):
+    """작업자의 몸통은 워크트리가 산 동안 남기고 없어지면 거둔다. 관제소 PC 의 훑기는 전처럼 바로 거둔다."""
+    root, wt = _tree(tmp_path), tmp_path / ".worktrees" / "i9"
+    wt.mkdir(parents=True)
+    _proc(root, 100, cwd=f"{wt}/build (deleted)", ppid=1)
+    assert wp.sweep(str(root), dry_run=True, spare_live=True)["reaped"] == []
+    assert [p["pid"] for p in wp.sweep(str(root), dry_run=True)["reaped"]] == [100]
+    assert [p["pid"] for p in wp.scan(str(root), under=str(wt))] == [100]
+    wt.rmdir()
+    assert [p["pid"] for p in wp.sweep(str(root), dry_run=True, spare_live=True)["reaped"]] == [100]
+
+
 def test_classify_reaps_orphans_and_keeps_owned_sessions_and_outside_dirs(tmp_path):
     root = _tree(tmp_path)
     served = tmp_path / "served"
@@ -192,3 +204,18 @@ def test_cli_lists_without_reaping(tmp_path):
     p = subprocess.run([bin_], capture_output=True, text=True, timeout=30)
     assert p.returncode == 0
     assert p.stdout.startswith("거둘 것 0개")
+
+
+def test_batch_body_reaps_here_and_says_when_it_cannot_look(monkeypatch, tmp_path):
+    """관제소 PC 와 작업자가 같은 몸통이다(이슈 #20676)."""
+    import farjobs
+    far = farjobs.job("stray-procs").far
+    root = _tree(tmp_path)
+    _proc(root, 80, cwd=f"{WT}/gone (deleted)", ppid=50)
+    monkeypatch.setenv(wp.PROC_ENV, str(root))
+    monkeypatch.setattr(wp, "reap", lambda procs, proc=None: [p["pid"] for p in procs])
+    ok, line = far({})
+    assert ok and line == wp.summary_line(wp.sweep()) and "거둠" in line
+    monkeypatch.setenv(wp.PROC_ENV, str(tmp_path / "none"))
+    ok, line = far({})
+    assert not ok and "못 읽어" in line

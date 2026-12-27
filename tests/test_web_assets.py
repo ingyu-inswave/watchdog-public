@@ -67,6 +67,7 @@ STYLES = {"CSS": "shell.css",
           "UNSENT_CSS": "unsent.css",           # 이슈 #20525 판 2 — 「보내기 전」 묶음(이슈 화면 세 보기가 인라인)
           "INFRA_CSS": "infra.css",             # 이슈 #20163 — 현황 탭 줄·점검 탭(perf_view·현황 화면이 인라인)
           "PERF_CSS": "perf.css",               # 이슈 #20163 — 현황 성능 탭(perf_view.render_page 가 인라인)
+          "PCMOVE_CSS": "pcmove.css",           # 이슈 #20676 — 끊긴 PC 의 상자(pclost_view.assets 가 인라인)
           "PCS_CSS": "pcs.css",                 # 이슈 #20228 — 현황 PC 탭(pc_view.render_page 가 인라인)
           "SKYLINE_CSS": "skyline.css",         # 이슈 #20328 판 2 — 이슈 스카이라인(skyline_page.render_page 가 인라인)
           "PCSET_CSS": "pcset.css",             # 이슈 #20228 — 설정 「PC」 카드(settings_page.render_page 가 인라인)
@@ -167,6 +168,7 @@ ADDED = (
          "TALKFIND_JS",         # 이슈 #20301 — 대화 면 「이 대화에서 찾기」(순수 판단·찾기 판·찾은 곳 오가기·낱말 칠)
          "TALKDRAWER_JS",       # 이슈 #20071 — 대화 면 ＋ 서랍 순서 바꾸기(순수 차례·끌기·고르기·글쇠·옮길 때마다 저장)
          "TALKWAKE_JS",         # 이슈 #20125 — 대화 면을 보는 동안 폰 화면 켜 두기(서랍 칸·기기 기억)
+         "TALKFOCUS_JS",        # 이슈 #20741 — 대화 집중 보기(들고 나기·아래 줄·뒤로·읽던 자리)
          "TALKMEDIA_JS",        # 이슈 #2245 판 3 — 대화 면 그림 덮개(넘기기·키우기·닫기)·영상 음성 제자리 재생
          "DECCARD_JS",          # 이슈 #2403 — 대화 면 결정 카드(펴기·넘기기·갈래·글·파일 답·10초 되돌리기·XHR 올리기)
          "DECSEND_JS",          # 이슈 #2403 판 2 — 결정 그림 답 보내기 공용(XHR multipart·받아짐 판정·열림 확인·실패 글)
@@ -219,6 +221,7 @@ ADDED = (
          "OUTPULSE_JS",         # 이슈 #20699 — 진행 중 줄의 출력 칸 고치기(flow_view.render_page 가 ISSUELOAD_JS 곁에 인라인)
          "PERF_JS",             # 이슈 #20163 — 현황 성능 탭 그리기(perf_view.render_page 가 인라인)
          "SKYLINE_JS",          # 이슈 #20328 판 2 — 이슈 스카이라인 그리기·목록 판·전광판(skyline_page.render_page 가 인라인)
+         "PCMOVE_JS",           # 이슈 #20676 — 끊긴 PC 의 「기다린다」·「옮긴다」(pclost_view.assets 가 인라인)
          "PCS_JS",              # 이슈 #20228 — 현황 PC 탭 `o`·메뉴 1~4·한눈 줄 포커스(pc_view.render_page 가 인라인)와 설정 카드 판 `o`·`Esc`(settings_page 가 인라인)
          "DOMAINNOTE_JS",       # 이슈 #20149 — 「이 주소는 예비 길이다」 줄(그 줄이 서는 문서 머리, 링크 짓기)
          "SHOWSHIM_JS",  # 이슈 #20059 판 2 — /show/ 대리 문서의 대역 스크립트(showproxy 가 인라인)

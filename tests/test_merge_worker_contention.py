@@ -189,10 +189,10 @@ def test_final_merge_contention_is_classified_too(conn, repo, monkeypatch):
     monkeypatch.setattr(merge_worker, "_worktree_for", lambda *a: "/tmp/wt-x")
     real_git = merge_worker._git
 
-    def always_locked(repo_path, *args):
-        if args[:2] == ("merge", "--no-ff"):
+    def always_locked(repo_path, *args, **kw):
+        if args[:2] == ("merge", "--ff-only"):
             return 128, "", _LOCK_ERR
-        return real_git(repo_path, *args)
+        return real_git(repo_path, *args, **kw)
 
     monkeypatch.setattr(merge_worker, "_git", always_locked)
     monkeypatch.setattr(merge_worker, "INDEX_LOCK_WAIT_SEC", 0)
@@ -221,10 +221,10 @@ def test_final_merge_real_conflict_still_launches_repair(conn, repo,
                         lambda spec, b, base, _rid=None, _msg=None: (True, "게이트 초록"))
     real_git = merge_worker._git
 
-    def conflicting(repo_path, *args):
-        if args[:2] == ("merge", "--no-ff"):
-            return 1, "CONFLICT (content): Merge conflict in a.txt", ""
-        return real_git(repo_path, *args)
+    def conflicting(repo_path, *args, **kw):
+        if args[:1] == ("merge-tree",):
+            return 1, "tree\na.txt\n\nCONFLICT (content): Merge conflict in a.txt", ""
+        return real_git(repo_path, *args, **kw)
 
     monkeypatch.setattr(merge_worker, "_git", conflicting)
     launched = []

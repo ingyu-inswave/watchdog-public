@@ -131,7 +131,7 @@ def _live(s, judged):
 
 
 def light_judged(conn):
-    """고르기 목록 몫의 가벼운 판정 — `repo_state.judge_all` 의 꼴(목록·띄우기 줄이 읽는 칸만)을 등록 표와 발사 문(`repos.launch_path`)만으로
+    """고르기 목록 몫의 가벼운 판정 — `repo_state.judge_all` 의 꼴(목록·띄우기 줄이 읽는 칸만)을 등록 표와 발사 문(`repos.launchable`)만으로
     짓는다. 머지 큐·배치·선언은 안 읽는다(이슈 #20179 판 2 — 이슈 목록이 늘 싣는 새 이슈 판의 접이). 세션을 못 띄우면 `nolaunch` 와 발사 문의
     짧은 까닭이고, 손볼 것은 없다고 본다(`fixes` 비었다)."""
     home, named, out = os.path.expanduser("~"), repos.names(conn), []
@@ -139,7 +139,7 @@ def light_judged(conn):
         key = row["key"]
         path = os.path.expanduser(((er or {}).get("local_path") or "").strip())
         try:
-            repos.launch_path(conn, key)
+            repos.launchable(conn, key)
             why = ""
         except repos.NoLaunchRepo as e:
             why = e.why

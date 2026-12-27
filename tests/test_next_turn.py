@@ -156,7 +156,7 @@ def test_closed_member_page_is_not_handed_the_open_members_turn(conn, alive):   
 # ── 머리 알약과 칩 ────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("status,word", [(f"기다림 {_day(6)} — 재기", f"예약 {_day(6)[5:]}"), ("끝남 abc1234", "닫을 차례"),
-                                         (f"기다림 {_day(-3)} — 재기", f"지난 예약 {_day(-3)[5:]}")])
+                                         (f"기다림 {_day(-3)} — 재기", f"지난 예약 {_day(-3)[5:]}")], ids=["예약", "닫을 차례", "지난 예약"])
 def test_head_tail_and_panel_head_use_the_list_word(conn, alive, status, word):             # noqa: F811
     i = _mk(conn, status, state="hold")
     conn.commit()

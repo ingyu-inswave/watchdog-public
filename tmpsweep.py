@@ -54,6 +54,8 @@ if __name__ == "__main__":
 
 import config
 import defaults
+import farjobs
+import owner
 import tracker
 import wdhome
 
@@ -434,9 +436,9 @@ def _open_log():
     return open(path, "a", encoding="utf-8")
 
 
-def _plan(root, guard, rule, pressed, now, deadline):
+def _plan(root, guard, rule, pressed, now, deadline, pytest_only=False):
     """(지울 것 `[(Unit, Seen)]` 큰 것부터, 까닭별로 남긴 수, 시간이 다해 못 본 수)."""
-    todo, kept, us = [], collections.Counter(), units(root)
+    todo, kept, us = [], collections.Counter(), [u for u in units(root) if u.pytest or not pytest_only]
     for i, u in enumerate(us):
         try:
             seen = check(u, guard, rule.max_age(u, pressed), now, deadline)
@@ -553,20 +555,20 @@ def clean_apply(items, *, on_item, root=None, rule=None, now=None):
     return {"blocked": "", "busy": False}
 
 
-def sweep(root, rule, *, apply=False, now=None, budget=BUDGET_SEC):
+def sweep(root, rule, *, apply=False, now=None, budget=BUDGET_SEC, pytest_only=False):
     """한 회차 → 기록 dict. `apply` 가 아니면 지우지도 적지도 않고 `removed` 에 지울 것을 담는다. 다른 회차가 도는 중이면 None."""
     root = os.path.realpath(root)
     if not apply:
-        return _round(root, rule, False, now, budget, None)
+        return _round(root, rule, False, now, budget, None, pytest_only)
     _refuse_live_root(root)
     with _locked() as got:
         if not got:
             return None
         with _open_log() as log:                  # 지우기 전에 연다 — 기록을 못 남기면 지우지 않는다
-            return _round(root, rule, True, now, budget, log)
+            return _round(root, rule, True, now, budget, log, pytest_only)
 
 
-def _round(root, rule, apply, now, budget, log):
+def _round(root, rule, apply, now, budget, log, pytest_only):
     start, fixed = _clock(), now
     before = usage(root)
     pressed = before > rule.pressure_pct
@@ -578,7 +580,7 @@ def _round(root, rule, apply, now, budget, log):
         guard = snapshot(root)
         rec["unread_procs"] = guard.unread_procs
         # 훑기는 시간의 절반까지 — 다 쓰면 지울 시간이 없다
-        todo, kept, rec["left"] = _plan(root, guard, rule, pressed, now or time.time(), start + budget / 2)
+        todo, kept, rec["left"] = _plan(root, guard, rule, pressed, now or time.time(), start + budget / 2, pytest_only)
         guard = guard if not apply else None
         for i, (u, seen) in enumerate(todo):
             if apply:
@@ -641,10 +643,37 @@ def summary(rec, applied=True):
 
 def run_batch():
     """카탈로그 진입점. `(ok, 한 줄)` — 보호 목록을 못 떴거나 못 지운 것이 있으면 False."""
-    rec = sweep(ROOT, load_rule(), apply=True)
+    return _told(sweep(ROOT, load_rule(), apply=True))
+
+
+def _told(rec, applied=True):
     if rec is None:
         return True, "다른 회차가 도는 중이라 건너뛴다"
-    return not (rec["blocked"] or rec["failed"]), summary(rec)
+    return not (rec["blocked"] or rec["failed"]), summary(rec, applied)
+
+
+# ── 작업자 PC 의 몫(이슈 #20676) — 기준은 관제소의 설정이고 산 자리는 그 PC 에서 뜬다 ─────────
+
+def _carry():
+    return {"at": time.time(), "rule": load_rule()._asdict()}
+
+
+def _far(given):
+    """작업자에서 도는 몸통. 기준 넷이 다 왔을 때만 지우고, 그 PC 의 첫 회차에는 목록만 낸다."""
+    why = farjobs.stale(given)
+    rule = given.get("rule") if isinstance(given, dict) else None
+    if not why and not (isinstance(rule, dict) and set(rule) == set(Rule._fields)
+                        and all(type(v) in (int, float) and 0 < v < float("inf") for v in rule.values())):
+        why = "지우는 기준이 모자란다"
+    if why:
+        return False, f"아무것도 안 지웠다 — {why}"
+    if farjobs.first(JOB_KEY):
+        rec = sweep(ROOT, Rule(**rule))
+        if rec["blocked"]:
+            return _told(rec, applied=False)
+        return farjobs.listed(JOB_KEY, [(os.path.relpath(r["path"], ROOT), r["bytes"]) for r in rec["removed"]],
+                              note=f"시간 상한으로 못 본 것 {rec['left']}개" if rec["left"] else "")
+    return _told(sweep(ROOT, Rule(**rule), apply=True))
 
 
 def job_on():
@@ -663,7 +692,9 @@ def room_for_full():
         if free >= FULL_TEST_BYTES or whole < FULL_TEST_BYTES:
             return ""
         if job_on() and os.stat(where).st_dev == os.stat(ROOT).st_dev:
-            rec = sweep(ROOT, load_rule(), apply=True)
+            # 작업자의 첫 목록 앞에서는 pytest 도 스스로 돌려 지우는 자리만 치운다
+            only = {"pytest_only": True} if owner.worker() and farjobs.first(JOB_KEY) else {}
+            rec = sweep(ROOT, load_rule(), apply=True, **only)
             print(f"[tmpsweep] 전체 시험 앞 정리 · {summary(rec) if rec else '다른 회차가 도는 중'}", file=sys.stderr, flush=True)
             if room(where)[0] >= FULL_TEST_BYTES:
                 return ""
@@ -716,6 +747,8 @@ def main(argv=None):
     _show(rec, a.apply)
     return 1 if rec["blocked"] or rec["failed"] else 0
 
+
+farjobs.register(JOB_KEY, carry=_carry, far=_far, wall=900)
 
 if __name__ == "__main__":
     sys.exit(main())

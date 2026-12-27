@@ -31,7 +31,7 @@ HOT = ("temp", "온도", "91°", "stop")
 def test_loading_the_file_twice_keeps_the_first_object():
     assert _node("var window = {};\n" + JS + "\nvar a = window.wdFabLoad;\n" + JS
                  + "\nconsole.log(JSON.stringify([window.wdFabLoad === a, Object.keys(a.pure).sort()]));") == [
-        True, ["gauge", "over", "phase", "ring", "row", "say", "users", "word"]]
+        True, ["gauge", "over", "pcs", "phase", "ring", "row", "say", "users", "word"]]
 
 
 def test_phase_names_the_five_moments_of_the_contract():

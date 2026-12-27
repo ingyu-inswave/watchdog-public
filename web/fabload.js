@@ -13,7 +13,7 @@
    숨을 써 버리지 않는다. `wdFabLoad.paint()` 는 menucnt.js 가 답마다 부르고, `opened()`·`closed()` 는 fab.js 가 판을 펴고 접을 때 부른다.
 
    판의 부하 줄(`.fabload`, 6.4) — 줄의 유무(부하 줄, 탈 난 값마다의 줄, 많이 쓰는 것)는 `opened()` 에서 한 번 정하고 `closed()` 까지 글·수·막대·
-   정도만 고친다. 미는 손가락 밑에서 칸이 움직이면 안 된다. 많이 쓰는 것은 넘은 채 펼 때만 서고 두 줄 높이를 처음부터 잡는다. 그 값
+   정도만 고친다. 미는 손가락 밑에서 칸이 움직이면 안 된다. 값이 하나도 오기 전에 폈으면 다른 PC 의 줄만 첫 값이 온 때 더한다. 많이 쓰는 것은 넘은 채 펼 때만 서고 두 줄 높이를 처음부터 잡는다. 그 값
    `GET /issues/load?users=1` 은 펼 때 묻고, `ready` 가 아니면 2초 뒤 다시 묻되 다섯 번에 그친다. `hint()` 는 처음 안내의 고리 줄 글이다(fab.js). */
 (function(){
   if(window.wdFabLoad)return;
@@ -95,6 +95,25 @@
     out.o=load.o.map(other);
     return out;
   }
+  /* 다른 PC 마다 한 줄(이슈 #20676) — `load.pcs` 의 하나씩 {key, name, n, c, w, lv, bar, mark, sub, slv}. 관제소가 못 읽은 PC 는 「모름」과 까닭이다.
+     답이 묵었으면(ph 가 val·fail 이 아니면) 옛 값을 지금 값으로 말하지 않는다 */
+  function pcs(load,ph){
+    var known=ph==='val'||ph==='fail';
+    return (load&&load.pcs||[]).map(function(p){
+      var out={key:p.n,name:p.n+' 부하',n:'',c:'',w:'',lv:'',bar:null,mark:null,sub:'',slv:''},full;
+      if(!known){out.n=ph==='wait'?'재는 중':'못 읽음';out.sub=WHY[ph]||'';return out;}
+      if(p.why!==undefined){out.n='모름';out.sub=p.why;return out;}
+      out.sub=p.o.map(function(o){return o[0]+' '+o[1]+(o[2]?' '+degree(o[2]):'');}).join(' · ');
+      out.slv=p.o.some(function(o){return o[2]==='stop';})?'stop':p.o.some(function(o){return o[2];})?'warn':'';
+      if(typeof p.l!=='number'){out.n='못 읽음';return out;}
+      out.n=f1(p.l);out.lv=p.lv;out.w=p.lv?degree(p.lv):'';
+      if(p.c){
+        full=Math.max(p.l,p.c);
+        out.c='/ '+p.c+'코어';out.bar=Math.round(p.l/full*1000)/10;out.mark=Math.round(p.c/full*1000)/10;
+      }
+      return out;
+    });
+  }
   /* 많이 쓰는 것(6.4) — `GET /issues/load?users=1` 의 답. {head, rows} 또는 {empty}, 아직이면(`ready` 아님, `top` 없는 옛 서버) null */
   function users(reply){
     if(!reply||reply.state!=='ready'||!Array.isArray(reply.top))return null;
@@ -108,7 +127,7 @@
     return {head:(rows.length>1?'둘이 ':'')+f1(sum)+(typeof reply.use==='number'?' / 전체 '+f1(reply.use):'')+'코어',rows:rows};
   }
 
-  var API=window.wdFabLoad={pure:{phase:phase,ring:ring,gauge:gauge,over:over,word:word,say:say,row:row,users:users}};
+  var API=window.wdFabLoad={pure:{phase:phase,ring:ring,gauge:gauge,over:over,word:word,say:say,row:row,pcs:pcs,users:users}};
 
   /* ── 그리기 ── */
   if(typeof document==='undefined'||!window.matchMedia)return;
@@ -213,13 +232,21 @@
     var p=P;P=null;clearTimeout(p.timer);clearTimeout(p.late);
     if(p.ctl)try{p.ctl.abort();}catch(e){}
   }
+  function farRow(r){
+    var h={key:r.key,name:el('b'),fill:el('i'),mark:el('u'),n:el('span'),c:el('span','fabld-c'),w:el('span','fabld-w'),sub:el('span')};
+    h.bar=el('span','fabld-bar',[h.fill,h.mark]);h.v=el('span','fabld-v',[ic('priority_high'),h.n]);h.two=el('span','fabld-2',[h.sub]);
+    h.row=el('a','fabact fabload-row',[el('span','fabld-t',[el('span','fabld-1',[h.name,h.bar,h.v,h.c,h.w]),h.two]),ic('chevron_right')]);
+    h.row.href=base()+'/infra?pc='+encodeURIComponent(r.key);
+    seat.appendChild(h.row);
+    return h;
+  }
   function build(){
     stop();
     if(!seat)return;
     var C=window.wdMenuCnt,info=C&&C.load?C.load():null,ph=info&&MQ.matches?phase(info,Date.now()):'none',load=info&&info.v;
     seat.textContent='';seat.hidden=ph==='none';
     if(ph==='none')return;
-    var p=P={timer:0,late:0,ctl:null,tries:0,o:[]};
+    var p=P={timer:0,late:0,ctl:null,tries:0,o:[],early:!load};
     /* 탈 난 값의 줄 — 어느 값이 서는지는 여기서 정한다 */
     if(ph==='val'||ph==='fail')p.o=load.o.map(function(o){var t=el('span');return {key:o[0],name:o[1],t:t,el:el('span','fabld-o',[ic('priority_high'),t])};});
     p.name=el('b');p.fill=el('i');p.mark=el('u');p.bar=el('span','fabld-bar',[p.fill,p.mark]);
@@ -230,6 +257,7 @@
       ic('chevron_right')]);
     p.row.href=base()+'/infra#cpu';
     seat.appendChild(p.row);
+    p.pcs=pcs(load,ph).map(farRow);
     fill();
     if(ph!=='val'||!load.lv||fab.getAttribute('data-users')==='0')return;
     p.head=el('span');p.list=el('div','fabld-list');
@@ -258,6 +286,16 @@
     put(p.sub,r.sub);put(p.tr,r.trend?' · '+r.trend:'');
     var a=r.name+say(load,ph==='none'?'lost':ph).slice(2)+'. '+(r.trend||r.sub)+'. 누르면 현황 성능';      /* say 의 머리 「부하」는 r.name 이 말한다 */
     if(p.row.getAttribute('aria-label')!==a)p.row.setAttribute('aria-label',a);
+    var far=pcs(load,ph);
+    if(p.early&&load){p.early=false;p.pcs=far.map(farRow);}
+    p.pcs.forEach(function(h){
+      var r=far.filter(function(x){return x.key===h.key;})[0]||{name:h.key+' 부하',n:'모름',c:'',w:'',lv:'',bar:null,mark:null,sub:'이제 목록에 없다',slv:''},say;
+      put(h.name,r.name);put(h.n,r.n);put(h.c,r.c);put(h.w,r.w);put(h.sub,r.sub);
+      kind(h.bar,'fabld-bar',r.bar===null?'none':r.lv);kind(h.v,'fabld-v',r.bar===null?'none':r.lv);kind(h.w,'fabld-w',r.lv);kind(h.two,'fabld-2',r.slv);
+      h.fill.style.width=(r.bar||0)+'%';h.mark.style.left=(r.mark||0)+'%';
+      say=[r.name+' '+r.n+(r.c?' '+r.c:''),r.w,r.sub].filter(Boolean).join(', ')+'. 누르면 현황 성능';
+      if(h.row.getAttribute('aria-label')!==say)h.row.setAttribute('aria-label',say);
+    });
   }
   function note(t,cl,icon){
     var s=el('span');s.textContent=t;

@@ -21,6 +21,7 @@ import meetings
 import memos
 import recdoor
 import spk.transcribe as tr
+import thoughts
 from spk import audio_ingest as ai
 
 NOW = 1_790_000_000
@@ -38,6 +39,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(ai.time, "time", lambda: e.now)
     monkeypatch.setattr(ai, "MEETINGS_DIR", meetings.MEETINGS_DIR)
     monkeypatch.setattr(ai, "MEMOS_DIR", memos.MEMOS_DIR)
+    monkeypatch.setattr(ai, "QUICK_DIR", thoughts.QUICK_DIR)
     monkeypatch.setattr(ai, "_notify", e.notes.append)
     monkeypatch.setattr(meetings, "launch", lambda mid: e.launched.append(f"meetings/{mid}"))
     monkeypatch.setattr(memos, "launch", lambda mid: e.launched.append(f"memos/{mid}"))
@@ -56,6 +58,8 @@ def env(tmp_path, monkeypatch):
         form = urllib.parse.parse_qs(req.data.decode())
         if path.startswith("/meetings/rec/"):
             code, _body, loc = recdoor.handle_text(path.split("/")[3], form)
+        elif path.startswith("/thoughts/"):
+            code, _body, loc = recdoor.handle_text(path.split("/")[2], form, quick=True)
         else:
             code, _body, loc = {"/meetings/upload": meetings, "/memos/upload": memos}[path].handle_upload(form)
         if code != 302:
@@ -1240,6 +1244,93 @@ def test_old_done_recordings_are_pruned(env):
     env.now += 91 * DAY
     ai.run()
     assert apprec.load(rid) is None
+
+
+# ── 바로 녹음(이슈 #20744) ───────────────────────────────────────────────────
+
+
+def quick(data=b"sound"):
+    return send(data, name="바로.ogg", src="quick", kind="quick")
+
+
+def test_quick_done_cleans_the_inbox_and_app_rec(env):
+    rid = quick()
+    ai.run()
+    rec = apprec.load(rid)
+    assert (rec["state"], rec["doc"]) == ("done", f"quick/{rid}") and ai._text_there(rec["doc"])
+    assert inbox() == [] and apprec.audio_path(rec) is None and ai.load_seen() == set()
+    assert thoughts.read_text(rid) == f"바로_{rid[:8]}.ogg 본문"
+    with open(thoughts.audio_file(rid), "rb") as f:
+        assert f.read() == b"sound"
+    assert docs() == [] and env.launched == [] and env.notes == [] and "바로" not in log()
+
+
+def test_quick_text_has_no_clock_lines(env):
+    """화면과 `bin/thoughts` 가 이 글을 그대로 보인다. 회의록은 시각 줄로 화자를 맞춘다."""
+    env.hear = lambda name: "00:00\n약속은\n\n00:21\n10:30\n\n1:02:03\n3시 05:10 이다."
+    mine, meeting = quick(), send(b"abc")
+    ai.run()
+    assert thoughts.read_text(mine) == "약속은\n10:30\n3시 05:10 이다."
+    mid = apprec.load(meeting)["doc"].partition("/")[2]
+    assert meetings.read_text(mid, "raw.txt").startswith("00:00\n약속은\n\n00:21\n10:30")
+
+
+def test_each_kind_posts_to_its_own_address(env):
+    mine, meeting, memo = quick(), send(b"abc"), send(b"abcd", kind="memo")
+    ai.run()
+    assert sorted(env.posts) == sorted([f"/thoughts/{mine}/text", f"/meetings/rec/{meeting}/text", f"/meetings/rec/{memo}/text"])
+
+
+@pytest.mark.parametrize("code", [404, 413])
+def test_quick_waits_for_a_console_that_does_not_know_the_address(env, code):
+    """앞 판으로 되돌린 콘솔은 이 주소를 모른다 — 회의록을 만들지 않고, 세지 않고 기다린다."""
+    rid = quick()
+    env.console = answer(code)
+    for _ in range(7):
+        ai.run()
+    rec = apprec.load(rid)
+    assert (rec["state"], rec["tries"]) == ("queued", 0) and docs() == [] and len(env.heard) == 1
+    env.console = None
+    ai.run()
+    assert apprec.load(rid)["state"] == "done" and thoughts.load_meta(rid)
+
+
+def test_quick_empty_keeps_its_sound(env):
+    env.hear = lambda name: " "
+    mine, meeting = quick(), send(b"abc")
+    ai.run()
+    env.now += 365 * DAY
+    ai.tidy_app(env.now)
+    assert apprec.load(mine)["why"] == apprec.load(meeting)["why"] == "empty"
+    assert apprec.audio_path(apprec.load(mine)) and apprec.audio_path(apprec.load(meeting)) is None
+
+
+def test_quick_fails_five_times_without_a_push(env):
+    def boom(name):
+        raise RuntimeError(f"엔진 {name}")
+    env.hear = boom
+    rid = quick()
+    for _ in range(7):
+        ai.run()
+    rec = apprec.load(rid)
+    assert (rec["state"], rec["why"], rec["tries"]) == ("failed", "repeat", 5)
+    assert env.notes == [] and log().count("번 실패 — 멈춤") == 1 and "바로" not in log()
+    send(b"abc")                                    # 회의 녹음은 지금처럼 한 번 알린다
+    for _ in range(7):
+        ai.run()
+    assert len(env.notes) == 1
+
+
+def test_quick_deleted_while_transcribing_leaves_nothing(env):
+    rid = quick()
+
+    def hear(name):
+        assert thoughts.delete(rid, ai.INBOX_DIR)
+        return "본문"
+    env.hear = hear
+    ai.run()
+    assert apprec.load(rid) is None and inbox() == [] and ai.load_seen() == set()
+    assert not os.path.exists(os.path.join(thoughts.QUICK_DIR, rid))
 
 
 # ── 자리와 도구 ──────────────────────────────────────────────────────────────

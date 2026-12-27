@@ -347,3 +347,13 @@ def test_batch_loads_plugin_timers_headless(monkeypatch):
     monkeypatch.setattr(plugin_registry, "load_headless", lambda kinds, **kw: got.append(tuple(kinds)) or [])
     batch._ensure_plugin_jobs()
     assert got and "timers" in got[0]
+
+
+@pytest.mark.parametrize("far, own", [(False, ""), (True, "관제소 PC 의 ")])
+def test_timers_name_the_console_pc_only_beside_other_pcs(monkeypatch, far, own):
+    """타이머는 관제소 PC 의 것만 읽는다 — 다른 PC 가 있을 때만 그 말을 앞에 붙인다(이슈 #20676)."""
+    monkeypatch.setattr(batch.pcmark, "far", lambda: far)
+    cell = {"kind": "user", "state": "on", "name": "가"}
+    bundle = batch._tm_bundle([cell], lambda c: "", {})
+    assert f"<span>{own}systemd 타이머 1개</span>" in bundle and f"<b>{own}systemd 타이머 1</b>" in bundle
+    assert f"<b>{own}systemd 타이머 6</b> — 아직" in batch._tm_unread_line(6)

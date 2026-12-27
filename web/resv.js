@@ -65,6 +65,7 @@
   /* 계정 여유 줄 덧글 — `resv_view._room_desc` */
   function roomDesc(R,cur,next){
     if(R.state==='unknown')return cur?'사용량이 읽히고 '+R.floor+'% 밑이면 10분 안에 뜬다':'사용량을 못 읽어 고를 수 없다';
+    if(R.state==='strange')return '쓴 양을 알 수 없는 계정이라 기다리지 않고 다음 차례 '+next+' 에 뜬다';
     if(R.state==='off')return cur?'다음 차례 '+next+' 에 뜬다':'계정 여유 기준이 꺼져 있어 고를 수 없다';
     if(R.state==='full')return '시각 없이 — '+(R.reset?'늦어도 '+R.reset+' 초기화 뒤 ':R.floor+'% 밑이 되면 ')+'10분 안에 뜬다';
     return '시각 없이 — 지금 여유가 있어 다음 차례 '+next+' 에 뜬다';
@@ -74,6 +75,7 @@
     var tick=f.getAttribute('data-tick')||'10',et=f.getAttribute('data-early-tick')||'5';
     if(room){
       if(R.state==='unknown')return '사용량이 읽히고 '+R.floor+'% 밑이면 '+tick+'분 안에 뜬다.';
+      if(R.state==='strange')return '쓴 양을 알 수 없는 계정이라 기다리지 않고 다음 차례 '+next+' 에 뜬다.';
       if(R.state==='off')return '계정 여유 기준이 꺼져 있어 다음 차례 '+next+' 에 뜬다.';
       if(R.state==='full')return '쓴 양이 '+R.floor+'% 밑이 되면(초기화나 계정 전환) '+tick+'분 안에 뜬다'+(R.reset?' — 늦어도 '+R.reset+' 뒤':'')+'.';
       return '지금 여유가 있어 다음 차례 '+next+' 에 뜬다.';
@@ -82,7 +84,7 @@
     var s=text(day,hm)+' 부터 '+tick+'분 안에 뜬다.';
     if(xs.length&&f.getAttribute('data-early-off')!=='1')s+=xs.length>1?' 그 전이라도 다음이 모두 끝나면 '+et+'분 안에 뜬다: '+says(xs)+'.':' 그 전이라도 '+says(xs)+' 뒤 '+et+'분 안에 뜬다.';
     if(R.state==='unknown')s+=' 그때도 사용량을 못 읽으면 여유를 보지 않고 띄운다.';
-    else if(R.state!=='off')s+=' 그때 '+R.floor+'% 이상 썼으면 여유가 돌아올 때까지 미룬다.';
+    else if(R.state!=='off'&&R.state!=='strange')s+=' 그때 '+R.floor+'% 이상 썼으면 여유가 돌아올 때까지 미룬다.';
     return s;
   }
   function arrow(a,b){return esc(a)+' '+ic('arrow_right_alt')+'<span class="sr">에서</span><b>'+esc(b)+'</b>';}

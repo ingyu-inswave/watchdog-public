@@ -341,7 +341,7 @@ def gather(now):
     return out
 
 
-def _publish(event, res, url=None):
+def _publish(event, res, url=None, slot="", actions=()):
     say = res.get("say")                # 있으면 제목이 말이다(PC 알림 — 이슈 #20228). 없으면 점검 이름 꼴
     if event == "to_ok":
         kind, title, prio, tags = "watch_ok", f"✅ {say['ok']}" if say else f"✅ 복구: {res['name']}", 3, ["white_check_mark"]
@@ -352,8 +352,8 @@ def _publish(event, res, url=None):
     # (`tests/test_selfcheck_shape.py`). 그래서 `about`·`gist` 는 빈 값(=손질이 제목·본문에서 짓는다)으로 둔다.
     sent, gate = notify.emit_detail(kind, title, body=res["detail"],
                                     url=url or f"{config.OPS_SVC_BASE}/infra/check",     # 기본은 점검 탭(이슈 #20163)
-                                    prio=prio, tags=tags, actions=[],
-                                    about="", gist="")
+                                    prio=prio, tags=tags, actions=list(actions),
+                                    about="", gist="", **({"slot": slot} if slot else {}))
     if not sent and not gate:
         # 상태 파일은 이미 새 상태로 넘어가므로, 여기서 조용히 지나가면 다음 회차에도 "같은 상태 반복"으로
         # 무발행이 되어 장애가 통째로 묻힌다 — 놓친 사실만은 남긴다.
@@ -364,7 +364,7 @@ def _publish(event, res, url=None):
 
 # ── PC 점검(이슈 #20228 판 2) ─────────────────────────────────────────────
 
-PC_PREFIXES = ("pc_up:", "pc_setup:", "pc_busy:")
+PC_PREFIXES = ("pc_up:", "pc_setup:", "pc_busy:", "pc_disk:")
 
 
 def _pct(v):
@@ -392,13 +392,15 @@ def _pc_rows(data, now):
 
 
 def pc_results(data, now):
-    """`pcs.json` 한 장 → `pc_up:`·`pc_setup:`·`pc_busy:<이름>` 결과 목록(순수). 파일이 없거나 낡았으면 [].
+    """`pcs.json` 한 장 → `pc_up:`·`pc_setup:`·`pc_busy:`·`pc_disk:<이름>` 결과 목록(순수). 파일이 없거나 낡았으면 [].
 
     결과마다 `say = {"fail", "ok"}` 가 붙어 알림 제목이 점검 이름이 아니라 말이 된다(`_publish`).
     - `pc_up`   : 늘 켜 둠(`on_mode == "always"`)인 PC. ok 는 ssh 가 닿는가(`down` 까닭이 없음). 아직 안 잰 PC 는 안 낸다.
     - `pc_setup`: `pc_up` 과 같은 PC 중 `down` 이 아닌 것. ok 는 설정이 갖춰짐(`auth`·`agent` 까닭이 없음) — 손볼 것은 닿는 것과 따로 울린다.
     - `pc_busy` : 닿고 표본이 있는 PC. ok 는 과부하가 아님. 일을 안 받는 PC(`pcs.TAKEN_OUT` 까닭)는 안 센다.
-    - 사람이 빼 둔 PC(`off`)는 셋 다 안 낸다 — 빼 두고 끄는 일이 울리면 안 된다. 전원·사내망·PC 에서 닫음은 `pc_up`·`pc_setup` 만 센다
+    - `pc_disk` : 닿고 디스크를 잰 세션 PC(이슈 #20676). ok 는 홈 디스크가 관제소 디스크의 주의 문턱(`statusbar.LIMITS`) 안. 일을 안 받는 동안에도
+      센다 — 워크트리와 기록은 거기 쌓여 있다. 관제소 PC 의 디스크는 제 점검이 있다.
+    - 사람이 빼 둔 PC(`off`)는 모두 안 낸다 — 빼 두고 끄는 일이 울리면 안 된다. 전원·사내망·PC 에서 닫음은 `pc_up`·`pc_setup` 만 센다
       (닿는지는 그대로 중요하고, 닫힌 채 돌아와도 복구 알림이 나가야 한다)."""
     import pcs
     out = []
@@ -426,18 +428,25 @@ def pc_results(data, now):
             res = _result(f"pc_busy:{name}", not pcs.overloaded(sample), "info", _busy_detail(name, sample))
             res["say"] = {"fail": f"PC {name} 과부하", "ok": f"PC {name} 과부하 풀림"}
             out.append(res)
+        size, free = (sample.get("home_size"), sample.get("home_free")) if isinstance(sample, dict) else (None, None)
+        if reach and size and free is not None and r.get("jobs") == "session" and r.get("ssh") != "local":
+            import statusbar
+            pct = round((size - free) * 100 / size)
+            res = _result(f"pc_disk:{name}", not statusbar.judge("disk", pct), "high", f"{name} 홈 디스크 {pct}% · 남은 {free / (1 << 30):.0f}GB")
+            res["say"] = {"fail": f"PC {name} 디스크 참", "ok": f"PC {name} 디스크 여유 생김"}
+            out.append(res)
     return out
 
 
-def pc_round(st, now, data):
+def pc_round(st, now, data, skip=()):
     """PC 결과를 연속 두 번 같은 관찰일 때만 `transition` 에 넘긴다. 다룬 이름 목록을 돌려준다.
 
     `data` 가 없거나 낡았으면 아무것도 안 바꾼다. 신선하면 보드에서 사라진 PC 의 칸을 지우고, 이번에 결과가
-    없는 PC(빼 둠 등)의 `confirm` 셈은 버린다 — 떨어져 있던 두 관찰을 이어진 것으로 세지 않는다."""
+    없는 PC(빼 둠 등)의 `confirm` 셈은 버린다 — 떨어져 있던 두 관찰을 이어진 것으로 세지 않는다. `skip` 의 PC 는 닿는지를 여기서 안 본다(`lost_round`)."""
     rows = _pc_rows(data, now)
     if rows is None:
         return []
-    results = pc_results(data, now)
+    results = [r for r in pc_results(data, now) if r["name"] not in {f"pc_up:{pc}" for pc in skip}]
     names = [r["name"] for r in results]
     live = {r["name"] for r in rows}
     held = set(st) | set(st.get("_streak") or {})
@@ -453,6 +462,91 @@ def pc_round(st, now, data):
         if ev:
             _publish(ev, res, url=f"{config.OPS_SVC_BASE}/infra/pc")
     return names
+
+
+LOST_SEEN = "_lost"         # {PC: 끊긴 것을 처음 본 epoch}
+HELD_PREFIX = "pc_held:"
+
+
+def _moves(now):
+    """→ `(세션을 받는 작업자들의 형편, 알릴 분)`. 없으면 DB 를 안 연다."""
+    import pclink
+    if not pclink.wants_any():
+        return {}, 0
+    import defaults
+    import pcmove
+    conn = tracker.connect()
+    try:
+        got = {pc: f for pc, f in pcmove.look(conn, now).items() if f["seen"]}         # 이어진 적이 없는 PC 는 `pc_round` 가 닿는지만 본다
+        off = _put_aside(conn, now) if got else ()
+        return {pc: {**f, "off": pc in off} for pc, f in got.items()}, int(defaults.get(conn, "link.alert_min"))
+    finally:
+        conn.close()
+
+
+def _put_aside(conn, now):
+    """사람이 빼 둔 PC 의 이름들."""
+    import pcs
+    return {r["name"] for r in pcs.rows(conn) if pcs.is_off(r, now)}
+
+
+def _gone_sec(st, pc, f, now):
+    """끊긴 지 몇 초인가. 허가의 때를 알면 그것이고, 모르면 마지막 산 목록과 이 점검이 처음 본 때 가운데 늦은 쪽이다 — 자다 깬 관제소가 곧바로 울리지 않게."""
+    first = st.setdefault(LOST_SEEN, {}).setdefault(pc, now)
+    return f["age"] if isinstance(f["age"], int) else now - first if f["heard"] is None else min(f["heard"], now - first)
+
+
+def _pick_actions(f, url):
+    """끊긴 PC 알림의 단추(이슈 #20676) — 옮길지 사람이 고를 차례면 「옮긴다」와 「기다린다」, 저절로 옮길 것이면 「기다린다」다. 누르면 그쪽을 가리킨 화면이 열릴 뿐이고
+    (`&pick=`, `web/pcmove.js`) 정하는 것도, 꺼진 것을 봤다는 말도 그 화면에서 한다. 몸통이 가는 곳과 같은 「이슈 보기」는 단추 둘만 서는 발송처가 뺀다."""
+    import pcmove
+    if f["hub"] is not False or not pcmove.GOES:
+        return []
+    said = [pcmove.shown(x) for x in (f["issues"] or {}).values()]
+    sides = (("옮긴다", "move"), ("기다린다", "wait")) if any(what == pcmove.ASKING for what, _why in said) else (
+        (("기다린다", "wait"),) if any(what == pcmove.MOVING or (what, why) == (pcmove.NOTHING, "early") for what, why in said) else ())
+    acts = [{"action": "view", "label": label, "url": f"{url}&pick={side}"} for label, side in sides]
+    return [*acts, {"action": "view", "label": "이슈 보기", "url": url}] if acts else []
+
+
+def lost_round(st, now, moves, alert_min):
+    """세션을 받는 작업자(`_moves`)가 끊겼거나 돌아왔거나 옮긴 세션이 안 멈추면 알린다. 끊긴 한 번에 한 장이고, 한 PC 의 알림은 폰에서 앞 것을 갈아 끼운다.
+
+    「가끔 켬」과 빼 둔 PC 는 도는 세션이 있을 때만 울린다(몇인지 모르면 울린다): 새 일만 안 받을 뿐 거기서 돌던 이슈는 옮겨진다. 관제소의 망이 끊긴 때와 모르는 때는
+    아무것도 안 바꾼다."""
+    held = {k for k in (*st, *(st.get("_streak") or {})) if k.startswith(HELD_PREFIX)}
+    state.forget(st, [k for k in held if k[len(HELD_PREFIX):] not in moves])
+    for pc in list(st.get(LOST_SEEN) or ()):
+        if pc not in moves or moves[pc]["lost"] is False:
+            del st[LOST_SEEN][pc]
+    if not moves:
+        st.pop(LOST_SEEN, None)
+        return
+    import pclink
+    import pcmove
+    for pc, f in moves.items():
+        name, url = f"pc_up:{pc}", f"{config.OPS_SVC_BASE}/issues?pc={pc}"
+
+        def tell(name, ok, title, body):
+            ev = state.transition(st, name, ok, now)
+            if ev:
+                _publish(ev, {**_result(name, ok, "high", body), "say": {"ok" if ok else "fail": title}}, url=url, slot=f"wd.pc.{pc}",
+                         **({"actions": acts} if (acts := [] if ok else _pick_actions(f, url)) else {}))
+        if f["lost"] is None:
+            continue
+        if not alert_min:
+            state.forget(st, [name])
+        elif f["lost"] is False:
+            was = st.get(name) or {}                # 끊김을 알린 적이 있을 때만 다시 닿음을 낸다
+            tell(name, True, *pcmove.back_text(pc, f, was["since"] if was.get("status") == "fail" else None))
+        elif f["hub"] is not True and (f["on"] == "always" and not f["off"] or f["running"] != 0) and _gone_sec(st, pc, f, now) >= alert_min * 60:
+            tell(name, False, *pcmove.lost_text(pc, f, now))
+        if f["lost"] is False:
+            stuck = f["link"]["state"] == pclink.HELD
+            ok = state.confirm(st, HELD_PREFIX + pc, not stuck)
+            if ok is not None:
+                tell(HELD_PREFIX + pc, ok, f"{pc} 의 옮긴 세션이 {'멈췄다' if ok else '안 멈춘다'}",
+                     "다시 일을 시킨다" if ok else f"{f['link']['why'].split(': ')[0]}. 멈출 때까지 그 PC 에는 일을 안 시킨다")        # 뒤의 세션 번호는 알림의 손질이 지운다
 
 
 # ── 규칙 점검(이슈 #20293 판 2) ───────────────────────────────────────────
@@ -628,8 +722,14 @@ def run(now=None):
         if ev:
             _publish(ev, res, url=config.OPS_SVC_BASE + res["path"] if res.get("path") else None)
     try:
+        moves, alert_min = _moves(now)
+        lost_round(st, now, moves, alert_min)
+    except Exception as e:  # noqa: BLE001 — 못 봤으면 그 PC 는 닿는지만 본다
+        moves = {}
+        print(f"[watch] 끊긴 PC 점검 실패: {type(e).__name__}: {e}", file=sys.stderr)
+    try:
         import pcs
-        pc_round(st, now, pcs.read_state())    # PC 결과는 점검 줄(`checks`)에 안 싣는다 — 알림과 전이만
+        pc_round(st, now, pcs.read_state(), skip=moves)    # PC 결과는 점검 줄(`checks`)에 안 싣는다 — 알림과 전이만
     except Exception as e:  # noqa: BLE001 — PC 점검이 깨져도 핵심 점검의 상태 저장은 간다
         print(f"[watch] PC 점검 실패: {e}", file=sys.stderr)
     try:

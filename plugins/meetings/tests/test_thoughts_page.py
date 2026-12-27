@@ -1,0 +1,394 @@
+"""「녹음한 생각」 화면(`thoughts_page`, 이슈 #20744)의 서버 몫 — 목록, 보기, 필터, 쪽, 소리, 단추의 답. 자리는 `isolate.py` 가 tmp 로 돌린다."""
+import hashlib
+import json
+import os
+import re
+import shutil
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import pytest
+
+import apprec
+import console
+import memos
+import recdoor
+import thoughts
+import thoughts_page as tp
+import tidy
+from helpers import LiveConsole
+from test_recdoor import tool  # noqa: F401 — 글로 바꾸는 도구가 깔린 자리(자동)
+from test_thoughts import OGG, ogg_page
+from test_tidy import account, ran, thought  # noqa: F401
+
+NOW = time.mktime((2026, 12, 26, 16, 22, 0, 0, 0, -1))
+
+
+@pytest.fixture(autouse=True)
+def _clock(monkeypatch):
+    monkeypatch.setattr(tp, "_now", lambda: NOW)
+
+
+def stamp(at):
+    return int(time.mktime(time.strptime(at, "%y%m%d_%H%M%S")))
+
+
+def patch(rid, **over):
+    thoughts._write_meta(dict(thoughts.load_meta(rid), **over))
+
+
+def pending(at, state="queued", n=0, **over):
+    """아직 글이 아닌 바로 녹음."""
+    data = OGG + ogg_page(48000 * (30 + n), at.encode())
+    rid = apprec.new({"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "name": "q.ogg", "title": "", "kind": "quick",
+                      "src": "quick", "at": at}, "폰 1")["id"]
+    if state == "receiving":
+        apprec.part(rid, 0, data[:len(data) // 2])
+        return rid
+    apprec.part(rid, 0, data)
+    if state != "queued" or over:
+        apprec.update(rid, state=state, **over)
+    return rid
+
+
+def draw(**q):
+    code, body, ctype, *_ = tp.page("/thoughts", {k: [str(v)] for k, v in q.items()}, token="tok")
+    assert code == 200 and ctype is None
+    return body
+
+
+def rows(html):
+    return re.findall(r'<article class="[^"]*" id="([0-9a-f]{32})"', html)
+
+
+def row(html, rid):
+    return re.search(rf'<article class="[^"]*" id="{rid}".*?</article>', html, re.S).group(0)
+
+
+def chips(html):
+    seg = re.search(r'<div class="chips wf-seg".*?</div>', html, re.S).group(0)
+    return re.findall(r">([^<>]*)</a>", seg)
+
+
+def memo(state="완료", title="신입 교육", **over):
+    mid = memos.create_memo("글", title, "quick", extra={"who": "edge03", "at": int(NOW), **over})
+    meta = dict(memos.load_meta(mid), status=state)
+    memos._write_meta(mid, meta)
+    return mid
+
+
+# ── 목록 ────────────────────────────────────────────────────────────────────
+
+
+def test_list_mixes_done_and_pending_by_time():
+    a, b, c = thought("셋째", "261226_143200"), pending("261226_160000"), thought("어제 것", "261225_221400", 72)
+    d, e = pending("261226_150000", "receiving", n=1), pending("261224_084100", "text", n=2)
+    html = draw()
+    assert rows(html) == [b, d, a, c, e]
+    assert re.findall(r"<h2>([^<]*)</h2>(?:<span>([^<]*)</span>)?", html) == [("오늘", "12월 26일 (토)"), ("어제", "12월 25일 (금)"), ("12월 24일 (목)", "")]
+    assert "차례를 기다린다" in row(html, b) and re.search(r"받는 중 (49|50)%", row(html, d)) and "글로 옮기는 중" in row(html, e)
+    assert "1분 12초" in row(html, c) and "22:14" in row(html, c)
+    assert f'/thoughts/{b}/audio"' in row(html, b) and "<audio" not in row(html, d)      # 다 받기 전에는 들을 것이 없다
+    assert 'data-pick="1"' in row(html, a) and 'data-pick="0"' in row(html, b) and "disabled" in row(html, b)
+
+
+def test_a_recording_in_both_places_is_listed_once():
+    """폴더를 만들고 `done` 을 적기 전에 죽으면 둘 다에 있다 — 글이 된 쪽만 선다."""
+    rid = thought("생각")
+    assert apprec.load(rid)["state"] != "done"
+    html = draw()
+    assert rows(html) == [rid] and "생각" in row(html, rid)
+    assert chips(html) == ["모두", "정리 안 한 것 1"]
+
+
+def test_views_count_everything_not_just_the_page():
+    for n in range(120):
+        thought(f"생각 {n}", time.strftime("%y%m%d_%H%M%S", time.localtime(NOW - 600 * n)))
+    bad = pending("261220_090000", "failed", why="empty")
+    html = draw()
+    assert len(rows(html)) == 50 and chips(html) == ["모두", "정리 안 한 것 120", "못 옮긴 것 1"]
+    assert "1–50" in html and re.search(r'전체 <span class="num">121<', html)
+    assert len(rows(draw(page=3))) == 21 and rows(draw(view="fail")) == [bad]
+    assert 'href="/thoughts?view=todo&amp;page=2"' in draw(view="todo")
+
+
+def test_failed_view_falls_back_when_nothing_failed():
+    rid = thought("생각")
+    html = draw(view="fail")
+    assert rows(html) == [rid] and 'data-view=""' in html
+
+
+def test_failed_rows_offer_again_but_not_without_the_tool(tool, monkeypatch):  # noqa: F811
+    empty, many = pending("261226_094800", "failed", why="empty"), pending("261226_090000", "failed", n=1, why="repeat")
+    wait = pending("261226_080000", n=2)
+    html = draw()
+    assert "글로 못 옮김 — 말소리가 없다" in row(html, empty) and "글로 못 옮김 — 5번 해도 안 됐다" in row(html, many)
+    assert f'action="/thoughts/{empty}/again"' in row(html, empty) and "/again" not in row(html, wait)
+    assert "spk-setup" not in html
+
+    monkeypatch.setattr(recdoor, "_stopped", lambda: True)
+    html = draw()
+    assert "/again" not in html and "「녹음 받기」가 꺼져 있다" in html and 'href="/batch"' in html
+    assert "글로 못 옮김 — 「녹음 받기」가 꺼져 있다" in row(html, wait)
+
+    open(os.path.join(tool, ".installing"), "w").close()
+    html = draw()
+    assert "/again" not in html and html.count("data-copy=") == 1
+    assert re.search(r'<code>[^<]*/plugins/meetings/bin/spk-setup</code>', html) and "글로 바꾸는 도구가 이 PC 에 없다" in row(html, wait)
+
+
+def test_text_is_escaped():
+    rid = thought('<script>alert(1)</script> & "따옴표"')
+    r = row(draw(q="script"), rid)
+    assert "<script" not in r and "&lt;<mark>script</mark>&gt;" in r and "&amp;" in r
+
+
+def test_late_arrival_and_unknown_length():
+    late, soon = thought("늦게 온 것", "261226_110500", 167), thought("곧 온 것", "261226_120000")
+    patch(late, arrived=stamp("261226_140500"))
+    patch(soon, arrived=stamp("261226_120100"), secs=None)
+    html = draw()
+    assert "14:05 도착" in row(html, late) and "2분 47초" in row(html, late)
+    assert "도착" not in row(html, soon) and "초</span>" not in row(html, soon)
+    assert html.count("마지막 도착 오늘 14:05") == 2         # 도구 줄과 폰의 첫 날짜 줄
+
+
+# ── 「새로」 ────────────────────────────────────────────────────────────────
+
+
+def test_get_does_not_mark_seen():
+    rid = thought("생각")
+    patch(rid, made=int(NOW) - 60)
+    assert "새로" in row(draw(), rid) and "새로" in row(draw(), rid)
+    code, body, ctype = tp.post_seen("/thoughts/seen", {"at": [str(int(NOW) - 61)]})
+    assert (code, ctype) == (200, "application/json") and "새로" in row(draw(), rid)       # 화면을 그린 때까지만 본 것이다
+    tp.post_seen("/thoughts/seen", {"at": [str(int(NOW) + 9999)]})
+    assert thoughts.seen_at() == int(NOW) and "새로" not in row(draw(), rid)
+    tp.post_seen("/thoughts/seen", {"at": ["5"]})
+    assert thoughts.seen_at() == int(NOW)                                                 # 뒤로 가지 않는다
+    assert "새로" in row(draw(seen=int(NOW) - 100), rid)                                   # 화면이 열 때의 기준을 되돌려 준다
+
+
+# ── 정리한 메모 ─────────────────────────────────────────────────────────────
+
+
+def test_memo_states_in_the_row(monkeypatch):
+    rid, plain = thought("생각"), thought("둘째", "261226_120000")
+    old, new = memo(title="앞 메모"), memo(title="뒤 메모")
+    thoughts.add_memo(rid, old, "edge03"), thoughts.add_memo(rid, new, "edge03")
+    html = draw()
+    r = row(html, rid)
+    assert "tidied" in r.split(">")[0] and r.index("뒤 메모") < r.index("외 1") < r.index("앞 메모") and f'href="/memos/{new}"' in r
+    assert chips(html) == ["모두", "정리 안 한 것 1"] and rows(draw(view="todo")) == [plain]
+    assert rows(draw(view="todo", stay=rid)) == [rid, plain]          # 방금 정리한 것은 그 보기에서 바로 사라지지 않는다
+
+    run = memo("처리중", run={"label": "s", "at": stamp("261226_162200")})
+    thoughts.add_memo(plain, run, "edge03")
+    calls = []
+    monkeypatch.setattr(tidy.meetings, "_live_run_labels", lambda: calls.append(1) or {"s"})
+    html = draw()
+    assert "정리 중 · edge03 계정 · 16:22 시작" in row(html, plain) and chips(html)[1] == "정리 안 한 것 1" and len(calls) == 1
+    monkeypatch.setattr(tidy.meetings, "_live_run_labels", lambda: set())
+    r = row(draw(), plain)
+    assert "정리가 끝나지 못했다" in r and f'href="/memos/{run}"' in r and rows(draw(view="todo")) == [plain]
+
+
+def test_deleted_memo_returns_the_row_to_todo():
+    rid, mid = thought("생각"), memo()
+    thoughts.add_memo(rid, mid, "edge03")
+    assert chips(draw()) == ["모두", "정리 안 한 것 0"]
+    assert "쌓인 것을 모두 정리했다" in draw(view="todo")
+    shutil.rmtree(os.path.join(memos.MEMOS_DIR, mid))
+    html = draw(view="todo")
+    assert rows(html) == [rid] and mid not in html
+
+
+# ── 필터와 쪽 ───────────────────────────────────────────────────────────────
+
+
+def test_search_finds_text_and_memo_title():
+    a, b = thought("표의 열 정렬", "261226_143200"), thought("교육장 예약", "261225_091000")
+    thoughts.add_memo(b, memo(title="신입 교육 첫 주"), "edge03")
+    assert rows(draw(q="정렬")) == [a] and rows(draw(q="신입 첫")) == [b] and rows(draw(q="어제")) == [b]
+    assert rows(draw(q="12/25")) == [b] and rows(draw(q="12월 26일")) == [a] and rows(draw(q="14:32")) == [a]
+    html = draw(q="없는말", view="todo")
+    assert rows(html) == [] and "「없는말」이 든 녹음을 못 찾았다" in html and chips(html)[1] == "정리 안 한 것 1"
+    assert 'value="정렬"' in draw(q="정렬") and "view=todo&amp;q=%EC%A0%95%EB%A0%AC" in draw(q="정렬")
+
+
+def test_form_filter_lands_on_the_script_address():
+    code, body, _ctype, head = tp.page("/thoughts", {"find": ["정 렬"], "view": ["todo"]})
+    assert (code, dict(head)["Location"]) == (302, "/thoughts?view=todo&q=%EC%A0%95%20%EB%A0%AC")
+
+
+def test_at_opens_the_page_that_holds_the_row():
+    ids = [thought(f"생각 {n}", time.strftime("%y%m%d_%H%M%S", time.localtime(NOW - 600 * n))) for n in range(60)]
+    html = draw(at=ids[55])
+    assert ids[55] in rows(html) and 'data-page="2"' in html and "<details class=\"th-op\" open" in row(html, ids[55])
+    assert rows(draw(at="f" * 32)) == ids[:50]                       # 지운 것이면 조용히 목록
+
+
+def test_day_header_lists_the_whole_day_across_pages():
+    ids = [thought(f"생각 {n}", time.strftime("%y%m%d_%H%M%S", time.localtime(NOW - 600 * n))) for n in range(60)]
+    raw = re.search(r"data-ids='([^']*)'", draw()).group(1)
+    assert [i for i, _when, _at in json.loads(raw)] == ids and json.loads(raw)[0][1:] == ["16:22", int(NOW)]
+
+
+def test_empty_and_unreadable(monkeypatch):
+    html = draw()
+    assert "폰에서 「바로 녹음」으로 말하면 여기에 글로 쌓인다" in html and 'href="/settings#sec-app"' in html and 'class="chips wf-seg"' not in html
+
+    def boom():
+        raise PermissionError(13, "비밀 경로")
+    monkeypatch.setattr(thoughts, "all_items", boom)
+    html = draw()
+    assert "쌓인 녹음을 못 읽었다" in html and "PermissionError" in html and "비밀 경로" not in html and "다시 읽기" in html
+
+
+@pytest.mark.parametrize("why, say", [("tool", "글로 바꾸는 도구가 이 PC 에 없다"), ("stopped", "「녹음 받기」가 꺼져 있다")])
+def test_empty_list_says_why_nothing_will_come(monkeypatch, why, say):
+    """처음 여는 사람은 첫 녹음을 기다린다 — 와도 글이 안 되는 형편이면 빈 목록이 먼저 말한다."""
+    monkeypatch.setattr(tp.recdoor, "can", lambda: {"why": why})
+    html = draw()
+    assert say in html and html.index(say) < html.index("폰에서 「바로 녹음」으로 말하면")
+    assert ("data-copy=" in html) == (why == "tool")
+
+
+def test_stay_keeps_rows_pushed_to_the_next_page():
+    ids = [thought(f"생각 {n}", time.strftime("%y%m%d_%H%M%S", time.localtime(NOW - 600 * n))) for n in range(60)]
+    assert rows(draw(stay=",".join(ids[1:51]))) == ids[:51]                  # 새것 하나가 밀어낸 51번째
+    assert rows(draw(stay=ids[55], q="16:12")) == [ids[1]]                   # 필터에 안 맞는 것은 남기지 않는다
+
+
+def test_phone_acts_only_with_a_list():
+    assert 'data-fab-pact="pick"' not in draw()
+    thought("생각")
+    html = draw()
+    assert 'data-fab-pact="pick"' in html and 'data-pact="pick"' in html and 'data-pact="find"' in html and "정리 안 한 것" in html
+
+
+def test_fragment_is_the_same_body_without_the_shell():
+    thought("생각")
+    frag = draw(frag="1")
+    assert frag.startswith('<div class="th"') and "<html" not in frag and frag in draw()
+
+
+def test_buttons_follow_the_rules():
+    """공용 단추 규칙 그물(`tests/test_button_rules.py`)은 이 화면을 빈 채로도 안 그린다 — 여기서 채워 재고 같은 판정을 쓴다."""
+    import test_button_rules
+    thoughts.add_memo(thought("생각"), memo(), "edge03")
+    pending("261226_094800", "failed", why="empty"), pending("261226_150000", "receiving", n=1)
+    html = draw(q="1")
+    assert len(rows(html)) == 3 and test_button_rules.check(html) == []
+
+
+# ── 고른 것 줄 ──────────────────────────────────────────────────────────────
+
+
+def test_reader_line(monkeypatch):
+    thought("생각")
+    account("edge03", 73)
+    html = draw()
+    assert 'data-reader="acct:edge03"' in html and "<b>edge03</b> 계정이 읽는다" in html and "이번 주 73% 씀" in html
+    assert 'href="/infra/claude"' in html
+    monkeypatch.setattr(tidy, "reader", lambda: tidy._reader("model", "opus"))
+    html = draw(frag="1")                                                    # 조각으로 잰다 — 문서에는 스크립트의 주석이 있다
+    assert "<b>opus</b> 모델이 읽는다" in html and "이번 주" not in html and "계정 바꾸기" not in html
+    monkeypatch.setattr(tidy, "reader", lambda: tidy._reader("acct", "edge03", 98, True))
+    monkeypatch.setattr(tp.acctroom, "rows", lambda: {"rows": [{"name": "edge03", "resets_at": "2026-12-28T14:00:00"}]})
+    assert "98% 씀 · 12/28 14:00에 채워진다" in draw()
+
+
+# ── 라우트 ──────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def live(monkeypatch):
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    with LiveConsole() as c:
+        yield c.base
+
+
+class _Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def call(url, form=None, head=None):
+    data = None if form is None else urllib.parse.urlencode({"token": "tok", **form}, doseq=True).encode()
+    try:
+        with urllib.request.build_opener(_Stay).open(urllib.request.Request(url, data, head or {}), timeout=10) as r:
+            return r.status, r.headers, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read()
+
+
+def test_audio_answers_a_range(live):
+    rid, wait = thought("생각"), pending("261226_100000")
+    sound = bytes(range(200))
+    with open(os.path.join(thoughts.QUICK_DIR, rid, "audio.ogg"), "wb") as f:
+        f.write(sound)
+    url = f"{live}/thoughts/{rid}/audio"
+    code, head, body = call(url)
+    assert (code, body, head["Content-Type"], head["Accept-Ranges"]) == (200, sound, "audio/ogg", "bytes")
+    assert head["Cache-Control"] == "no-store" and head["X-Content-Type-Options"] == "nosniff"
+    code, head, body = call(url, head={"Range": "bytes=10-19"})
+    assert (code, body, head["Content-Range"]) == (206, sound[10:20], "bytes 10-19/200")
+    assert call(url, head={"Range": "bytes=200-"})[0] == 416
+    assert call(f"{live}/thoughts/{wait}/audio")[0] == 200            # 글이 되기 전에도 듣는다
+    thoughts.delete(rid, recdoor.inbox_dir())
+    assert call(url)[0] == 404
+    for bad in ("nope", "../x", rid.upper()):
+        assert call(f"{live}/thoughts/{bad}/audio")[0] == 404
+    assert call(f"{live}/thoughts/{wait}")[0] == 404
+
+
+def test_meeting_recording_has_no_sound_here(live):
+    rid = apprec.new({"sha256": hashlib.sha256(OGG).hexdigest(), "size": len(OGG), "name": "회의.ogg", "title": "", "kind": "meeting",
+                      "src": "voice", "at": "261226_101010"}, "폰 1")["id"]
+    apprec.part(rid, 0, OGG)
+    assert call(f"{live}/thoughts/{rid}/audio")[0] == 404 and rid not in draw()
+    assert call(f"{live}/thoughts/{rid}/delete", {})[0] == 302 and apprec.load(rid) is not None
+
+
+def test_tidy_refusal_is_json_409(live, ran):  # noqa: F811
+    rid = thought("생각")
+    account("a1", 10)
+    code, head, body = call(f"{live}/thoughts/tidy", {"pick": [rid], "who": "acct:old", "once": "o1"})
+    got = json.loads(body)
+    assert (code, got["error"], got["reader"]["key"]) == (409, "who", "acct:a1") and "<b>a1</b>" in got["who_html"] and not ran
+    assert head["Content-Type"] == "application/json" and got["message"]
+    code, _h, body = call(f"{live}/thoughts/tidy", {"who": "acct:a1", "once": "o1"})
+    assert (code, json.loads(body)["error"]) == (409, "none")
+    code, _h, body = call(f"{live}/thoughts/tidy", {"pick": [rid], "who": "acct:a1", "once": "o1"})
+    assert code == 200 and [json.loads(body)["mid"]] == ran
+    assert call(f"{live}/thoughts/tidy", {"token": "bad"})[0] == 403
+
+
+def test_delete_asks_and_removes(live):
+    rid, other = thought("생각"), thought("둘째", "261226_120000")
+    thoughts.add_memo(rid, memo(), "edge03")
+    r = row(draw(view="todo", stay=rid, q="생각"), rid)
+    assert "12월 26일 (토) 14:32 녹음을 지울까요?" in r and "되돌릴 수 없다" in r and "이미 정리한 메모는 남는다" in r and "return confirm(" in r
+    assert "이미 정리한 메모" not in row(draw(), other)
+    code, head, _b = call(f"{live}/thoughts/{rid}/delete", {"view": "todo", "q": "생각", "page": "2"})
+    assert (code, head["Location"]) == (302, "/thoughts?view=todo&q=%EC%83%9D%EA%B0%81&page=2")
+    assert thoughts.load_meta(rid) is None and rows(draw()) == [other]
+    assert call(f"{live}/thoughts/{rid}/delete", {})[1]["Location"] == "/thoughts"        # 이미 없으면 목록일 뿐이다
+    getting = pending("261226_160000", "receiving")
+    assert "/delete" not in row(draw(), getting) and "다 받은 뒤에 지울 수 있다" in row(draw(), getting)
+
+
+def test_again_queues_and_stays_in_place(live):
+    rid = pending("261226_094800", "failed", why="repeat", tries=5)
+    code, head, _b = call(f"{live}/thoughts/{rid}/again", {"view": "fail"})
+    assert (code, head["Location"]) == (302, f"/thoughts?view=fail&stay={rid}")
+    assert (apprec.load(rid)["state"], apprec.load(rid)["tries"]) == ("queued", 0)
+    assert call(f"{live}/thoughts/{'e' * 32}/again", {})[1]["Location"] == "/thoughts"
+
+
+def test_seen_is_a_mark_not_a_press(live):
+    assert call(f"{live}/thoughts/seen", {"at": str(int(NOW))})[0] == 200 and thoughts.seen_at() == int(NOW)
+    assert console._human_press("/thoughts/seen", {}) is False and console._human_press("/thoughts/tidy", {}) is True

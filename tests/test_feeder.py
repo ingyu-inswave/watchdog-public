@@ -51,6 +51,7 @@ class Wire:
     def send(self, head, data):
         self.log.append((dict(head), data))
         assert head.get("len", 0) == len(data or b"")
+        assert head["feed"] in pcagent.LINK_FEEDS     # 다리의 짝이 모르는 말이면 feeder 가 끝난다
         if not self.cut:
             self.sink.take(json.loads(json.dumps(head)), data or b"")
 

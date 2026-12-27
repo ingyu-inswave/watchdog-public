@@ -32,7 +32,7 @@ _DAY = (datetime.date.today() - datetime.timedelta(days=2)).isoformat()
 
 def test_google_jobs_register_five_with_two_runners():
     """`gjobs.JOBS` 는 옛 핵심 카탈로그에서 옮긴 줄 가운데 남은 넷(AI 주간보고는 #1977 에서 걷었다)과 오래된
-    초안 정리(#2138)다. 실행기는 회신 초안 체류와 오래된 초안 정리 둘이고, 브리핑 payload 는 플러그인 자리의 `briefing.py` 를 부른다(배포 사본 자리 `{wd_dir}` 의 `plugins/google/`)."""
+    초안 정리(#2138)다. 실행기는 회신 초안 체류와 오래된 초안 정리 둘이고, 브리핑 payload 는 `bin/briefing` 으로 콘솔에 시킨다."""
     assert [k for k, _i, _f in gjobs.JOBS] == GOOGLE_JOBS
     fns = {k: f for k, _i, f in gjobs.JOBS}
     assert fns.pop("mail-draft-stale") == {"run": mail_drafts.check}
@@ -42,9 +42,9 @@ def test_google_jobs_register_five_with_two_runners():
     assert {i.get("run") for i in items.values()} == {None, "mail_draft_stale", "mail_draft_prune"}
     for key, slot in (("day-open", "open"), ("day-close", "close")):
         payload = items[key]["payload"]
-        for verb in ("collect", "guide", "publish"):
-            assert f"python3 {{wd_dir}}/plugins/google/briefing.py {verb} --slot {slot}" in payload
-        assert "{wd_dir}/briefing.py" not in payload
+        for verb in ("collect", "note", "publish"):
+            assert f"{{wd_bin}}/briefing {verb} {briefing_paths.SLOT_LABEL[slot]}" in payload
+        assert f"python3 {{wd_dir}}/plugins/google/briefing.py guide --slot {slot}" in payload
     # 등록부가 같은 다섯을 같은 순서로 받고, 핵심 표와 겹치지 않는다
     assert [k for k, _i, _f in ghelpers.register().batches] == GOOGLE_JOBS
     batch.check_jobs(gjobs.JOBS)

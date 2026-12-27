@@ -37,6 +37,7 @@ import defaults
 import driver
 import issue_file
 import launchgate
+import movedrow
 import prompt_pieces
 import repos
 import resvtime
@@ -778,7 +779,7 @@ def _usable(conn, key):
     if key == repos.NO_REPO:
         return True
     try:
-        repos.launch_path(conn, key, make=False)
+        repos.launchable(conn, key, make=False)
     except repos.NoLaunchRepo:
         return False
     return True
@@ -881,9 +882,10 @@ def read_prompt(text):
     return (head[:m.start()].rstrip(), [int(x) for x in _FID_RE.findall(m[0])], True) if m else (head, [], True)
 
 
-def wake_prompt(row):
+def wake_prompt(row, coming=False):
     """앞 세션을 잇는 새 세션의 발사문 머리(`issues.session_prompt` 의 대화 갈래) — 기다리던 머지·결정·계정 여유가 풀려 관제소가 깨우는
-    길과 새 세션으로 넘어가는 길이 탄다. 첫 글과 관제소 기록, 앞 대화를 읽는 명령을 싣는다."""
+    길과 새 세션으로 넘어가는 길이 탄다. 첫 글과 관제소 기록, 앞 대화를 읽는 명령을 싣는다. `coming` 은 쉬다가 다른 PC 로 옮겨 간 대화를 사람의 새 글이 띄운
+    것이다(`movedrow.CAME_WHY`, 이슈 #20676) — 글은 따로 가니 하던 일을 시작하지 않는다."""
     import issues       # 함수 안 — issues 가 이 모듈을 부른다
     iid, body = row["id"], row["body"] or ""
     if len(body) > WAKE_TEXT_MAX:
@@ -895,6 +897,9 @@ def wake_prompt(row):
         conn.close()
     P = prompt_pieces.protect
     back = f"앞 대화는 `{{wd_bin}}/session-tail {sid}` 로 읽는다. " if sid else ""
+    if coming:
+        return (f"{WAKE_HEAD} 이 글은 사람이 보낸 것이 아니다. {back}사람이 새로 보낸 글은 이 턴이 끝나면 따로 온다. 앞 대화만 읽고 턴을 끝내 그 글을 "
+                "기다린다. 다른 일은 시작하지 않는다.\n\n" + P(f"사람의 첫 글:\n{body}\n") + issues._files_block(iid) + P(issues._logs_block(iid)))
     return (f"{WAKE_HEAD} 사람이 새로 보낸 글이 아니다. "
             f"{back}기다리던 일의 결과는 아래 기록에 있다(전부는 `{{wd_bin}}/issue show {iid}`). 하던 일을 이어서 한다.\n\n"
             + P(f"사람의 첫 글:\n{body}\n") + issues._files_block(iid) + P(issues._logs_block(iid)))
@@ -921,7 +926,7 @@ def _result(iid, kind="", text=""):
 def _fail_kind(res):
     """못 띄운 까닭의 갈래 — 다른 폴더를 고르면 풀리면 `trust`(관제소가 폴더를 거절했거나 CLI 가 믿지 않는 폴더라고 했다), 아니면
     다시 띄워 볼 `glitch`."""
-    return "trust" if res.kind == "refuse" or "not trusted" in res.reason.lower() else "glitch"
+    return "trust" if res.kind == "refuse" and not res.pc or "not trusted" in res.reason.lower() else "glitch"
 
 
 def setting_value(conn, key):
@@ -985,22 +990,32 @@ def _owners(conn, me, name, at_ms, bg):
     return out, theirs
 
 
-def _elsewhere(conn, iid):
-    """이 대화의 세션이 다른 PC 에 있어 여기서 새로 띄우면 안 되는 까닭, 아니면 빈 글(이슈 #20676). 닿는 PC 여도 그렇다 — 여기서 띄우면 같은
-    대화의 세션이 둘이 된다. 기록이 거울에 아직 안 왔거나 그 PC 가 닿지 않으면 기록만 보고는 「지워졌다」로 읽힌다 — 그래서 세션 행의 PC 로 잰다.
-    어느 PC 의 것인지 못 읽어도 까닭이다. 다른 PC 의 거울이 없으면 SQL 이 없다."""
+def _elsewhere(conn, iid, every=False):
+    """다른 PC 때문에 이 대화를 지금 새로 띄우면 안 되는 까닭, 아니면 빈 글(이슈 #20676) — 이슈의 발사 문과 같은 판정이다(`sessguard.far_block`). 앞
+    세션이 돈 PC 가 닿지 않거나, 앞의 띄우기가 됐는지 모르거나, 어느 PC 의 것인지 못 읽은 것이다. 닿는 PC 의 대화는 그 PC 에서 다시 시작한다
+    (`sessguard.launch_spot`) — 백그라운드로 산 세션이 있나는 `_running` 이 그 PC 의 것까지 본다. 그 목록에는 **터미널에 열린 세션**이 없어 여기서
+    산 목록으로 본다: 기록이 거울에 없어도 거기 살아 있으면 하나 더 띄우지 않는다. `every` 면 백그라운드의 것도 본다(`_running` 을 안 부르는 길).
+    모르는 것도 거절이고, 그 PC 가 돌아오거나 사람이 등록에서 지우면 풀린다. 다른 PC 가 없으면 SQL 이 없다."""
     import sessguard
     try:
+        with tracker.hand_press(preview=True):
+            pc, why = sessguard.far_at(conn, int(iid))
+        if why:
+            return f"{why}. {FAR_WAY}" if pc and sessguard.away_why(pc) else why
         if not sessguard.has_far():
             return ""
+        # 등록에서 지운 PC 의 것은 거울에 남은 마지막 값이라 안 센다(`sessguard._kept`)
+        s = next((s for s in sessguard.live_bound(conn, int(iid), sessguard.registry_rows()) if s.get("pc") and (every or s["kind"] != "bg")
+                  and not (s["lost"] and sessguard.unlisted(conn, s["pc"]))), None)
     except sessguard.RegistryError as e:
-        return f"세션이 어느 PC 의 것인지 못 읽었다 — {e}"
-    for s in tracker.sessions_for(conn, int(iid)):
-        away = s["origin"] != "commit" and sessguard.here_only(s["claude_sid"] or "", s["bg_id"] or "")
-        if away:
-            pc = away[1].get("elsewhere")
-            return away[1]["error"] if not pc else sessguard.away_why(pc) or f"이 대화의 세션은 {pc} 에 있다 — 여기서 새로 띄우지 않는다"
-    return ""
+        return f"세션이 어느 PC 의 것인지 못 읽었다 — {e}. 잠시 뒤 다시 누른다"
+    if s is None:
+        return ""
+    where = " 의 터미널에 열려 있다 — 거기서 끝낸 뒤" if s["kind"] != "bg" else " 에서 돌고 있다 — 끝난 뒤"
+    return f"이 대화의 세션이 {s['pc']}{where} 다시 누른다"
+
+
+FAR_WAY = "다시 이어지면 누르고, 안 쓰는 PC 면 「PC」 화면에서 등록을 지운 뒤 누른다"
 
 
 def _running(conn, issue, skip=()):
@@ -1011,9 +1026,9 @@ def _running(conn, issue, skip=()):
     기록되지 못한 세션은 번호를 남기지 않아 이름으로 찾는다 — 대화를 만든 뒤 시작했고, 이 대화의 세션 이름이고, 어느 이슈에도 붙지 않았고,
     다른 대화의 발사 기록(`fail_bg`)도 아닌 것. 일반 대화의 세션 이름에는 번호가 없어 같은 첫 글의 대화 둘은 이름이 같다 — 그래서 이름이
     같은 다른 대화가 그 세션을 띄웠을 수 있으면(`_owners`), 또는 그런 세션이 둘 이상이면 이 대화의 것이라 하지 않고 `amb` 다(붙이지도
-    끄지도 않는다). `skip` 의 세션은 세지 않는다(폴더를 바꾸며 끈 옛 폴더의 세션)."""
+    끄지도 않는다). `skip` 의 세션은 세지 않는다(폴더를 바꾸며 끈 옛 폴더의 세션). 다른 PC 로 옮겨 간 회차(이슈 #20676)도 안 센다 — 이 대화를 잇는 것은 새 회차다."""
     import issues
-    mine = [(s["claude_sid"] or "", s["bg_id"] or "") for s in tracker.sessions_for(conn, issue["id"]) if s["origin"] != "commit"]
+    mine = [(s["claude_sid"] or "", s["bg_id"] or "") for s in movedrow.stay(tracker.sessions_for(conn, issue["id"])) if s["origin"] != "commit"]
 
     def ours(sid):
         return any(sid == m or (bg and sid.startswith(bg + "-")) for m, bg in mine)
@@ -1065,9 +1080,11 @@ def _start(conn, iid, *, launch=None, held=False, fresh=False, skip=()):
         return None
     if row["kind"] != tracker.CHAT_KIND:
         raise Refused("이슈가 된 대화는 이슈 화면에서 띄운다")
-    if tracker.sessions_for(conn, int(iid)) and not (row["fail_kind"] or row["hold_at"] or fresh):
+    had = tracker.sessions_for(conn, int(iid))
+    if had and not (row["fail_kind"] or row["hold_at"] or fresh):
         return _result(iid)
-    if away := _elsewhere(conn, iid):
+    if (had or row["fail_kind"] or row["turn"] == "work") and (
+            away := _elsewhere(conn, iid, every=not (row["fail_kind"] or row["turn"] == "work"))):        # 처음 띄우는 것이면 못 뜬 까닭이 행에 남는다
         raise Refused(away)
     _set(conn, iid, turn="work", turn_at=_ts(), fail_kind="", fail_text="", hold_at="", recalled_at="", archived_at="")
     try:
@@ -1082,7 +1099,8 @@ def _start(conn, iid, *, launch=None, held=False, fresh=False, skip=()):
         elif bg:
             res = _record(conn, issue, bg, opts)
         else:
-            res = (launch or issues._launch_core)(conn, int(iid), issue, opts, _first_prompt(conn, issue))
+            with tracker.hand_press(preview=True):      # 자리가 다 찼어도 띄운다 — 세우면 다시 띄우는 쪽이 없다
+                res = (launch or issues._launch_core)(conn, int(iid), issue, opts, _first_prompt(conn, issue))
     except Exception as e:  # noqa: BLE001 — 무엇이 던졌든 「일하는 중」으로 굳은 행을 남기지 않는다
         res = issues.LaunchResult("fail", reason=f"띄우기 전에 멈췄다 — {issues._launch_exc(e)}")
     if res.kind == "ok":
@@ -1129,7 +1147,7 @@ def new(conn, text, files, *, repo, nonce, model="", effort="", later=False, aga
         picked = {f"launch_{k}": v for k, v in (("model", model), ("effort", effort)) if v or reuse}
         if picked:
             tracker.update(conn, iid, **picked)
-        if later and not room(conn)["ok"]:
+        if later and not room(conn, iid=iid)["ok"]:
             hold(conn, iid)
             return {**_result(iid), "held": True}
         return start(conn, iid)
@@ -1166,16 +1184,17 @@ def _wake_off(conn):
     return bool(batch.catalog_off(conn, "pan-wake"))
 
 
-def room(conn, now=None):
+def room(conn, now=None, iid=0):
     """계정 여유와 화면에 적을 글. 잣대는 자동 발사와 같다(`launchgate.room_state`) — 여유가 없다는 것은 쓴 양이 기준 이상일 때뿐이고, 쓴
-    양을 못 읽거나 기준을 껐으면 막을 근거가 없어 `ok` 다.
+    양을 못 읽거나 기준을 껐으면 막을 근거가 없어 `ok` 다. `iid` 를 주면 그 대화의 세션이 뜰 PC 의 계정이다.
 
     `state`(`room`·`full`·`unknown`·`off`) · `at` 늦어도 시작하는 때, `reset` 새로 채워지는 때(둘 다 「오늘 16:00」 꼴, 여유가 있거나
-    모르면 빈 글) · `at_ts` 그 epoch 초 · `name`·`used`·`floor` 계정 이름·쓴 %·기준 % · `wake_off` 기다리는 글을 띄우는 배치가 꺼졌나 · `head`·`new`·`send` 글 칸 위의 말(새 대화/멈춘
+    모르면 빈 글) · `strange` 는 쓴 양이 읽힐 날이 없는 계정이라 안 기다리나(`acctroom.strange`) · `at_ts` 그 epoch 초 · `name`·`used`·`floor` 계정 이름·쓴 %·기준 % · `wake_off` 기다리는 글을 띄우는 배치가 꺼졌나 · `head`·`new`·`send` 글 칸 위의 말(새 대화/멈춘
     대화에 보내기) · `fact` 「계정」 줄 · `label` 보내기 단추."""
     now = now or dt.datetime.now()
-    st = launchgate.room_state(conn, now=now.timestamp())
-    out = {"ok": st.state != "full", "state": st.state, "wake_off": _wake_off(conn), "at": "", "reset": "", "at_ts": 0, "name": st.name, "used": st.pct or 0,
+    pc = launchgate.acct_pc(conn, iid) if iid else ""
+    st = launchgate.room_state(conn, now=now.timestamp(), pc=pc)
+    out = {"ok": st.state != "full", "state": st.state, "strange": st.state == "unknown" and launchgate.acctroom.strange(pc), "wake_off": _wake_off(conn), "at": "", "reset": "", "at_ts": 0, "name": st.name, "used": st.pct or 0,
            "floor": st.floor, "head": "", "new": "", "send": "", "fact": "", "label": "보내기"}
     if out["ok"]:
         return out
@@ -1191,9 +1210,31 @@ def room(conn, now=None):
     return out
 
 
-def _wait_facts(r):
-    """기다리는 글의 `(제목, 설명)` — `r` 은 `room` 의 답이다."""
+def _far_wait(conn, iid):
+    """맡긴 글이 기다리는 다른 PC 와 그 까닭, 없으면 ("", "") — 앞 세션이 돈 PC 가 닿지 않으면 여유가 있어도 시작하지 않는다(`_start`). 처음 시작하는
+    대화는 안 기다린다. 다른 PC 가 없으면 SQL 이 없다."""
+    import sessguard
+    try:
+        if not sessguard.has_far() or not tracker.sessions_for(conn, int(iid)):
+            return "", ""
+        with tracker.hand_press(preview=True):
+            pc = sessguard.far_at(conn, int(iid))[0]
+        return (pc, why) if pc and (why := sessguard.away_why(pc)) else ("", "")
+    except sessguard.RegistryError:
+        return "", ""
+
+
+def _josa(pc):
+    import repo_state           # 함수 안 — 조사 도우미만 쓴다
+    return repo_state.josa(pc, "이", "가")
+
+
+def _wait_facts(r, far=("", "")):
+    """기다리는 글의 `(제목, 설명)` — `r` 은 `room` 의 답이고 `far` 는 `_far_wait` 의 답이다."""
     soon = f"{resvtime.TICK_MIN}분 안에 시작한다"
+    if far[0] and not r.get("wake_off"):
+        return f"{_josa(far[0])} 돌아오면 시작한다", (f"{far[1]}. 앞 세션이 거기 있던 대화라 다른 PC 에서 시작하지 않는다. 다시 이어지고 계정 여유가 있으면 {soon}. "
+                                              "안 쓰는 PC 면 「PC」 화면에서 등록을 지운 뒤 「지금 시작하기」를 누른다.")
     if r.get("wake_off"):
         return "배치가 꺼져 있어 저절로는 시작하지 않는다", "배치 「판 깨우기」가 꺼져 있다. 켜거나, 「지금 시작하기」를 누르면 바로 시작한다."
     if r["state"] == "full":
@@ -1201,16 +1242,23 @@ def _wait_facts(r):
         if r["at"]:
             return f"늦어도 {r['at']} 에 시작한다", f"{used}{r['reset']} 에 새로 채워지고, 그 전에 여유가 생기면 더 일찍 시작한다."
         return "여유가 돌아오면 시작한다", f"{used}{r['floor']}% 밑이 되면 {soon}."
+    if r.get("strange"):
+        return soon, "그 PC 의 계정은 관제소가 쓴 양을 모르는 것이라 여유를 기다리지 않는다."
     if r["state"] == "unknown":
         return "쓴 양이 읽히면 시작한다", f"지금 계정이 쓴 양을 못 읽는다. 읽히고 {r['floor']}% 밑이면 {soon}."
     return soon, "계정 여유가 돌아왔다." if r["state"] == "room" else "계정 여유 기준이 꺼져 있어 여유를 보지 않는다."
 
 
-def wait_word(conn, starts=True):
-    """목록의 둘째 줄 — 「늦어도 16:00 에 시작」. `starts` 가 거짓이면 멈춘 대화에 보낸 글이라 「… 에 읽는다」."""
+def wait_word(conn, starts=True, ss=()):
+    """목록의 둘째 줄 — 「늦어도 16:00 에 시작」. `starts` 가 거짓이면 멈춘 대화에 보낸 글이라 「… 에 읽는다」. `ss` 는 목록이 이미 읽은 그
+    대화의 세션 행(새것부터)이다 — 앞 세션의 PC 가 닿지 않으면 그 PC 를 말한다. 대화마다 SQL 을 더 쓰지 않는다."""
+    import sessguard
     r, verb = room(conn), "시작" if starts else "읽는다"
     if r["wake_off"] and starts:
         return "배치가 꺼져 있어 시작하지 않는다"
+    pc = movedrow.home(ss[0]) if ss and starts else ""
+    if pc and sessguard.away_why(pc):
+        return f"{_josa(pc)} 돌아오면 시작"
     if r["at"]:
         return f"늦어도 {r['at'].removeprefix('오늘 ')} 에 {verb}"
     return {"full": "여유가 돌아오면", "unknown": "쓴 양이 읽히면"}.get(r["state"], f"{resvtime.TICK_MIN}분 안에") + f" {verb}"
@@ -1228,12 +1276,16 @@ def start_held(conn, on_start=None):
     """여유가 돌아왔으면 기다리는 대화를 오래된 것부터 `HELD_MAX` 개까지 띄운다 → 띄운 수. 배치 10분 점검이 부른다.
 
     두 프로세스가 함께 불러도 하나만 띄운다(`start` 의 `held`). 못 띄운 것은 보통의 못 띄움으로 남고 다음 점검이 다시 띄우지 않는다.
-    쓴 양을 못 읽으면 여유가 돌아왔다고 하지 않는다 — 예약 「계정 여유가 돌아오면」과 같다(`batch.resume_on_acct`).
+    쓴 양을 못 읽으면 여유가 돌아왔다고 하지 않는다(읽힐 날이 없는 계정은 안 기다린다) — 예약 「계정 여유가 돌아오면」과 같다(`batch.resume_on_acct`).
     `on_start` 는 띄우려 한 대화마다 `(번호, 답)` 으로 불린다 — 배치가 발사마다 이력 한 줄을 남기는 자리다(`batch.start_held_chats`)."""
     tried = done = 0
     for r in conn.execute("SELECT issue_id FROM plain_chat WHERE hold_at<>'' ORDER BY hold_at, issue_id").fetchall():
-        if tried >= HELD_MAX or launchgate.room_state(conn).state in ("full", "unknown"):
+        if tried >= HELD_MAX:
             break
+        pc = launchgate.acct_pc(conn, r["issue_id"])
+        state = launchgate.room_state(conn, pc=pc).state
+        if state == "full" or state == "unknown" and not launchgate.acctroom.strange(pc):
+            continue
         try:
             res = start(conn, r["issue_id"], held=True)
         except (Refused, sqlite3.Error, OSError) as e:      # 띄우기 전에 멈췄다 — 기다리는 채로 남고 나머지는 띄운다
@@ -1253,8 +1305,8 @@ def room_wait(conn, iid, alive, now):
     드는 것이 여유라, 세션이 떠 있으면(`alive`) 바로 들어간다(판단 38). 이슈의 글은 이 막이를 안 탄다."""
     if alive or not tracker.is_chat(tracker.get(conn, iid)):
         return 0
-    r = room(conn, dt.datetime.fromtimestamp(now))
-    if r["state"] not in ("full", "unknown"):
+    r = room(conn, dt.datetime.fromtimestamp(now), iid)
+    if r["state"] not in ("full", "unknown") or r.get("strange"):
         return 0
     most = resvtime.TICK_MIN * 60
     return int(min(most, max(30, r["at_ts"] - now))) if r["at_ts"] else most
@@ -1448,6 +1500,8 @@ def restart(conn, iid, text, files=(), *, later=False):
             raise Refused("새로 시작할 대화가 아니다 — 이미 시작했거나 기다리는 글이 있다")
         if away := _elsewhere(conn, iid):
             raise Refused(away)
+        if any(s["pc"] and s["origin"] != "commit" and _young(s) for s in tracker.sessions_for(conn, int(iid))) and _expired(conn, iid, row):
+            raise Refused("다른 PC 에서 갓 시작한 대화라 기록이 아직 안 왔을 수 있다 — 잠시 뒤 다시 누른다")
         if not _expired(conn, iid, row):
             raise Refused("앞 대화가 남아 있다 — 여기서 이어 보낸다")        # 기록을 새로 봐도 있으면 새로 시작하지 않는다(갓 뜬 대화를 지워졌다고 오인하지 않게)
         seen = _running(conn, tracker.get(conn, int(iid)))[0]
@@ -1456,7 +1510,7 @@ def restart(conn, iid, text, files=(), *, later=False):
         at = _ts()                              # 첨부보다 먼저 — 발사문은 이때부터의 첨부만 싣는다
         _save_files(conn, iid, files)
         _write_text(conn, iid, row, text, retitle=False, created=at, last_at="", last_who="", last_text="", src_mtime=0)
-        if later and not room(conn)["ok"]:
+        if later and not room(conn, iid=iid)["ok"]:
             _set(conn, iid, hold_at=_ts(), turn="", turn_at="", recalled_at="", archived_at="")
             return {**_result(iid), "held": True}
         return _start(conn, iid, fresh=True)
@@ -1507,7 +1561,7 @@ def start_card(conn, iid):
     foot = _FOOT
     if row["hold_at"]:
         kind, ops, foot = "hold", ("edit", "recall", "startnow"), ""
-        title, body = _wait_facts(room(conn))
+        title, body = _wait_facts(room(conn), _far_wait(conn, iid))
     elif row["fail_kind"] == "trust":
         kind, ops, why = "trust", ("place", "retry"), row["fail_text"]
         title, body = "이 폴더에서는 아직 세션이 안 뜬다", "쓴 글은 위에 그대로 있으니 폴더만 바꾸면 바로 간다."

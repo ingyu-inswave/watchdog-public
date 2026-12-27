@@ -316,22 +316,26 @@ def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, c
     sid, cid, path = job["sid"], job["chat_id"], job.get("path") or ""
     with _lock:
         entry = _jobs.get(sid)
-    got, fail, db, t_start = False, None, None, time.time()
+    got, fail, db, t_start, size0 = False, None, None, time.time(), 0
 
     def down():
         """이 일이 띄운 잡이 멈췄나(문서 밖 계약 — 모르면 아니다)."""
         st = job_state(sid[:8])
         return bool(st) and st.get("state") in _STOPPED and st.get("updatedAt", 0) >= t_start
+
+    def ask(*a, **k):
+        """이어 띄우기 — `down` 과 `grew` 의 기준을 부를 때마다 다시 잰다. 차례를 기다리는 사이 다른 자리가 이 세션을 띄웠다 멈췄을 수 있다."""
+        nonlocal size0, t_start
+        size0, t_start = size_of(path), time.time()
+        return resume(*a, **k)
     try:
         # 연결도 try 안이다 — `tracker.connect()` 는 스키마·이전을 쓰다 바쁜 DB 에서 던질 수 있고, 그때도 아래 finally 가 일을
         # 메모리에서 내리고 깨우기 자리를 놓아야 한다(안 그러면 그 세션은 콘솔 재시작까지 영영 held·WAKING_BUSY). 행은 그대로
         # 두어 렌더가 일 없는 waking 으로 가른다.
         db = connect()
-        size0 = size_of(path)
-        t_start = time.time()              # 이어 띄우기 바로 앞 — `down` 이 본다
         # 이슈가 된 대화(이슈 #20544)면 세션이 아직 못 받은 이슈 글을 사람 글 뒤에 붙인다 — 세션이 뜬 것을 본 뒤에만 건넸다고 적는다
         with plainchat.wake_note(db, job.get("iid")) as (extra, told):
-            ok, msg = sessionchat._call_resume(resume, sid, job["body"] + extra, job["cwd"])
+            ok, msg = sessionchat._call_resume(ask, sid, job["body"] + extra, job["cwd"])
             runs = ok == sessionchat.RUNS       # 이미 도는 세션이다. 기록이 자라는 것은 제 일이라 떴다는 표가 아니다
 
             def grew():

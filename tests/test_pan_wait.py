@@ -747,7 +747,7 @@ def test_a_canceled_row_is_not_woken(conn, monkeypatch):
 
 def test_catalog_seeds_pan_wake_command_job(conn):
     item = batch.CATALOG["pan-wake"]
-    assert item == {"name": "판 깨우기", "action": "command", "run": "pan_wake", "seed": [("*", "08:00")]}
+    assert item == {"name": "판 깨우기", "action": "command", "run": "pan_wake", "where": "console", "seed": [("*", "08:00")]}
     assert batch.RUNNERS["pan_wake"] is batch.wake_waiting_pans
     batch.ensure_catalog_jobs(conn, "2026-12-09T07:00:00")
     job = next(j for j in tracker.batch_jobs(conn) if j.get("catalog_key") == "pan-wake")

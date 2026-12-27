@@ -128,6 +128,7 @@ import merge_queue  # noqa: E402
 import merge_worker  # noqa: E402
 import mirror  # noqa: E402
 import notify  # noqa: E402
+import pccode  # noqa: E402
 import project_file  # noqa: E402
 import repos  # noqa: E402
 import sitecfg  # noqa: E402
@@ -614,11 +615,12 @@ def _isolate_tracker_db(tmp_path, monkeypatch):
 def _isolate_run_locks(tmp_path, monkeypatch):
     """`run/gather`(받기)와 `run/bench`(Git 작업대)의 잠금 파일은 진짜 홈에 안 만든다(이슈 #20676) — 게이트가 도는 PC 에서 운영의 잠금과
     같은 파일이 된다. 부탁을 보낸 적이 있다는 표시(`errand.used`)도 같다(이슈 #20739) — 시험 하나가 진짜 홈에 만들면 그 뒤로 운영과 다른
-    시험이 모두 「보낸 적 있다」로 읽는다. 제 뿌리를 둔 시험(`WATCHDOG_HOME`·`HOME`)은 그 자리 그대로다."""
+    시험이 모두 「보낸 적 있다」로 읽는다. 작업자의 잡이 남기는 `run/far-jobs` 는 더 나쁘다 — 거기의 「첫 목록을 냈다」 표시가 있으면 그 PC 를 처음 이은 날의
+    정리 잡이 목록 없이 바로 지운다. 거울을 못 읽은 기록(`mirror.miss`)은 사람이 까닭을 가리는 자료다. 제 뿌리를 둔 시험(`WATCHDOG_HOME`·`HOME`)은 그 자리 그대로다."""
     import errand
     import wdhome
     real, live = wdhome.path, wdhome.root()
-    mine = ("run", "gather"), ("run", "bench"), ("run", errand._LOCK)
+    mine = ("run", "gather"), ("run", "bench"), ("run", "far-jobs"), ("run", "mirror-miss.jsonl"), ("run", errand._LOCK)
 
     def path(*parts):
         got = real(*parts)
@@ -1200,6 +1202,9 @@ def _isolate_merge_worker_repo_and_lock(tmp_path, monkeypatch, _fake_merge_repos
     # 저장소마다 락·배포 락·세대 표식(이슈 #1538)이 사는 자리 — 옛 단일 락(`LOCK_PATH`, 이행 가드가 들여다본다)과
     # 함께 돌린다. 하나만 돌리면 다른 하나로 라이브 워커와 같은 파일을 잡는다.
     monkeypatch.setattr(merge_worker, "LOCK_DIR", str(tmp_path / "merge-locks-test"))
+    # 다리와 받기는 머지 워커를 안 싣고 배포 락의 자리를 스스로 안다(이슈 #20676). 위의 자리를 따라가게 묶는다 — 안 묶으면 타워에서
+    # 진짜 배포가 도는 동안 그 시험들이 진다.
+    monkeypatch.setattr(pccode, "deploy_lock_path", lambda: merge_worker.deploy_lock_path())
     # 관제소 배포가 끝날 때마다 워커가 읽고 쓰는 수리 기록(이슈 #20121) — 라이브 파일이면 시험이 진짜 수리 칸을 비운다.
     monkeypatch.setattr(mainfix, "DEFAULT_STATE", str(tmp_path / "main-check-test.json"))
     # `main` 이 적는 진입 표식은 모듈 전역이다 — 앞 시험의 값이 다음 시험의 drain 으로 새지 않게.

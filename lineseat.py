@@ -49,9 +49,9 @@ def by_hand(line):
     return bool(((json.loads(line) if line else {}).get("seat") or {}).get("hand"))
 
 
-def stand(conn, waiter, *, repo, kind, caller, label, issue_id, now, tower, remote, came=None, sha="", hand=False):
+def stand(conn, waiter, *, repo, kind, caller, label, issue_id, now, tower, remote, came=None, sha="", hand=False, src_pc=""):
     """자리를 잡는다 → 행 id. 그 `waiter` 의 산 행(기다리거나 도는)이 있으면 그것이다 — 찾기와 세우기가 한 트랜잭션이라 둘이 함께 불러도
-    자리는 하나다. `tower`·`remote` 는 그 시험이 이 머신에서, 다른 PC 에서 돌 수 있나. `came` 은 차례를 재는 온 때다(없으면 `now`).
+    자리는 하나다. `src_pc` 는 부른 작업자 PC 다(`pcs.run_begin`). `tower`·`remote` 는 그 시험이 이 머신에서, 다른 PC 에서 돌 수 있나. `came` 은 차례를 재는 온 때다(없으면 `now`).
     `hand` 는 사람이 손으로 돌린 것이라는 표지다 — 이미 선 자리에 붙어도 그 자리에 남는다. 펌프는 그런 자리를 작업이 꺼졌다고 거두지 않는다."""
     if parse(waiter) is None:
         raise ValueError(f"자리의 이름이 아니다: {waiter!r}")
@@ -63,7 +63,7 @@ def stand(conn, waiter, *, repo, kind, caller, label, issue_id, now, tower, remo
                            "ORDER BY id DESC LIMIT 1", (waiter, int(now) - pcs.RUN_STALE_S)).fetchone()
         # `run_begin` 은 커밋한다 — 이 트랜잭션에 넣을 것은 그 뒤에 더하지 않는다
         rid = row["id"] if row else pcs.run_begin(conn, repo=repo, kind=kind, caller=caller, label=label, sha=sha, issue_id=issue_id,
-                                                  now=now, came=came, waiter=waiter, line=_by_hand(line) if hand else line)
+                                                  now=now, came=came, waiter=waiter, line=_by_hand(line) if hand else line, **({"src_pc": src_pc} if src_pc else {}))
         if row and hand:
             conn.execute("UPDATE pc_run SET line=? WHERE id=?", (_by_hand(row["line"]), rid))
         conn.commit()

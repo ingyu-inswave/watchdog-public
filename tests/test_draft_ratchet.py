@@ -60,6 +60,7 @@ SCRIPTS_EXCUSED = {
     "web/mark.js": (2, "마크의 메모와 자리 한 줄은 이 파일이 치는 대로 마크 묶음에 남긴다"),
     "web/herask.js": (1, "화면 밖에 잠깐 세우는 복사 도우미다"),
     "web/update.js": (1, "화면 밖에 잠깐 세우는 복사 도우미다"),
+    "plugins/meetings/web/thoughts.js": (1, "화면 밖에 잠깐 세우는 복사 도우미다"),
     "plugins/dbbench/web/dbbench.js": (4, "표의 칸 고치기 둘은 그 자리에서 저장하고, SQL 편집기는 이번에 뺐고(설계의 안 할 것), 연결 옵션은 연결 창이 "
                                           "wdKeep(`dbconn:`)으로 남긴다"),
 }

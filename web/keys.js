@@ -412,12 +412,21 @@
     var i=-1;for(var j=0;j<cs.length;j++)if(cs[j].classList.contains('on'))i=j;
     var n=cs[i+d];if(n&&n.href)go(n.getAttribute('href'));
   }
+  /* 머리 줄의 단추가 서 있나 — 대화 집중 보기(이슈 #20741)는 머리를 통째로 걷지만 i·y 는 그대로 듣는다. 그때는 머리만 빼고 단추 제 꼴로 본다
+     (좁아서 걷힌 단추는 여전히 없는 것이다) */
+  function inHead(a){
+    if(shown(a))return true;
+    var h=window.wdTalkFocus&&wdTalkFocus.on()?a.closest('.hd'):null,e;
+    if(!h)return false;
+    for(e=a;e!==h;e=e.parentElement)if(e.hidden||getComputedStyle(e).display==='none')return false;
+    return true;
+  }
   /* i — 이슈의 정보 면 ↔ 대화 면(이슈 #20197). 머리 줄 면 전환(nav.faces)의 지금 면이 아닌 링크를 누른 것과 똑같다 — 폰 넘기기의
      location.replace·셸 칸 안 이동·정보 면 넘김 표지(#info)가 그 링크 길 그대로 산다. 면 전환이 없는 화면(코드 화면의 i 「구현」 등)은
      처리하지 않고 흘린다(false) */
   function faceSwitch(){
     var a=document.querySelector('nav.faces a:not([aria-current])');
-    if(!a||!shown(a))return false;
+    if(!a||!inHead(a))return false;
     if(window._palette)window._palette.run(a);else a.click();
     return true;
   }
@@ -455,8 +464,15 @@
   }
   /* z — 집중 보기(이슈 #1179). 메뉴를 접고 머리 줄·하위 탭을 숨기고 본문 폭 상한을 푼다(모양은 shell.css html.zen).
      기억하지 않는다 — 새로 열면 풀린다. 풀 때 메뉴 접힘은 저장된 값으로 되돌린다(그사이 b 로 바꿨으면 그 값). */
+  /* 대화 면은 제 집중 보기(이슈 #20741, web/talkfocus.js)를 부른다 — 머리와 바닥 칸이 그 문서의 것이라 html.zen 으로는 아무것도 안 걷힌다 */
+  function talkFocus(){
+    var pr=window.wdPlainRow;
+    return window.wdTalkFocus||(pr&&pr.focus&&pr.focus())||null;      /* 대화 목록(이슈 #20544)은 열린 대화의 것 */
+  }
   function zen(on){
-    var h=document.documentElement;
+    var h=document.documentElement,T=talkFocus();
+    if(T&&(on||T.on()))T.set(on);
+    if(T&&(on||!h.classList.contains('zen')))return;      /* 대화를 열기 전에 목록에서 켠 것은 여기서 함께 푼다 */
     if(on){h.classList.add('zen','navfold');}
     else{
       h.classList.remove('zen');
@@ -465,7 +481,7 @@
     }
     if(window._navfold)window._navfold.label();
   }
-  function zenOn(){return document.documentElement.classList.contains('zen');}
+  function zenOn(){var T=talkFocus();return !!(T&&T.on())||document.documentElement.classList.contains('zen');}
   /* s — 데스크톱 상태 표시줄 펼침(#20109). 표시줄은 셸 문서의 것이라 맨 위 창에서 찾는다(칸 안 패널에서도 같은 창이다). 셸이 없는 폰과
      브라우저 탭에서는 null 이고 키를 막지 않는다. */
   function soloShell(){try{return !!window.top.wdDesk.solo;}catch(e){return false;}}
@@ -482,7 +498,7 @@
      대화창이 덮은 동안은 흘린다 */
   function popOut(){
     var a=document.querySelector('a.toppop')||document.querySelector('a.tk-win');
-    if(!a||!shown(a)||document.querySelector('dialog[open]'))return false;
+    if(!a||!inHead(a)||document.querySelector('dialog[open]'))return false;
     a.click();return true;
   }
   /* ? — 「이 화면 단축키」 겹침(이슈 #1077 → #2345 판단 17·18). 키 표 하나(window._WDKEYS — keytable.py 가 키 자산 앞에
@@ -715,6 +731,8 @@
      간다(이슈 #20145). 잠긴 칸(disabled)은 건너뛴다. 들어오기 전 자리는 키 바탕(kbdbase.js)이 기억해 Esc 가 그리로 돌린다(동작 판의 칸은
      Esc 가 판을 닫는다 — flow.js). 보이는 칸이 없으면 상태 줄 — 판이 닫힌 목록 화면이면 이슈를 열면 칸이 있다고 잇는다(판단 40). */
   function compose(){
+    var T=talkFocus();
+    if(T&&T.on()){T.leave('write');if(T===window.wdTalkFocus)return true;}
     if(window.wdPlainRow&&window.wdPlainRow.write&&window.wdPlainRow.write())return true;   /* 대화 목록(이슈 #20544) — 열린 대화의 글 칸 */
     var r=rowOf();
     /* 「내가 할 일」 탭(이슈 #20152 판 1) — 포커스한 행이나 고른 행(.sel)의 메모를 펴고 그 글 칸으로(web/minememo.js). 다른 탭은 판의 기록 칸 그대로 */
@@ -880,7 +898,7 @@
       o[k]=t;localStorage.setItem('wd.hkpromo',JSON.stringify(o));
     }catch(_){}
   }
-  /* 알림이 글 칸(`data-wd-compose` 의 폼, 같은 출처 iframe 안의 것까지)을 덮으면 그 위로 올린다 → 화면 바닥에서 띄울 px, 안 덮거나 올릴 자리가 없으면 0(CSS 의
+  /* 알림이 글 칸(`data-wd-compose` 의 폼, 같은 출처 iframe 안의 것까지)이나 집중 보기의 아래 줄, `data-wd-foot` 줄을 덮으면 그 위로 올린다 → 화면 바닥에서 띄울 px, 안 덮거나 올릴 자리가 없으면 0(CSS 의
      바닥 자리) */
   function promoLift(box,forms,h){
     var top=h;
@@ -893,6 +911,11 @@
     each('[data-wd-compose]',function(t){
       var r=(t.closest('form')||t).getBoundingClientRect();
       if(r.height>window.innerHeight*0.4)r=t.getBoundingClientRect();      /* 글 칸이 든 큰 폼(새 이슈 화면)은 글 칸만 피한다 */
+      if(r.width&&r.height)out.push({left:r.left+dx,right:r.right+dx,top:r.top+dy,bottom:r.bottom+dy});
+    });
+    /* 대화 집중 보기의 아래 줄(이슈 #20741)은 부르는 결정을, `data-wd-foot` 줄(「녹음한 생각」의 고른 것 줄, 이슈 #20744)은 읽을 계정을 말한다 */
+    each('.tk-fln,[data-wd-foot]',function(t){
+      var r=t.getBoundingClientRect();
       if(r.width&&r.height)out.push({left:r.left+dx,right:r.right+dx,top:r.top+dy,bottom:r.bottom+dy});
     });
     each('iframe',function(f){

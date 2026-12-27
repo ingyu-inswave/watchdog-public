@@ -33,7 +33,7 @@ import tracker
 import transcript
 import test_chatsched as cs
 from test_elsewhere import AWAY, FAR, FAR_START, quiet, smash_root  # noqa: F401 — 픽스처
-from test_mirror_read import A, B, C, Pc, bound_agent, far_row, here, issue, local_record, wd  # noqa: F401 — 픽스처
+from test_mirror_read import signed, A, B, C, Pc, bound_agent, far_row, here, issue, local_record, wd  # noqa: F401 — 픽스처
 
 NO = {"error": AWAY, "elsewhere": "w1"}
 LOST = "w1 이 닿지 않는다(3분 전 값) — 그 PC 의 세션이 도는지 모른다"
@@ -578,6 +578,7 @@ def _chat(conn, **cols):
 def test_대화는_기록이_아직_안_왔어도_여기서_새로_안_뜬다(wd, conn, monkeypatch, age, want):  # noqa: F811
     monkeypatch.setattr(issues, "_launch_core", never("띄웠다"))
     monkeypatch.setattr(issues, "_launch_agents", lambda *a, **k: {})
+    signed(conn, "w1")
     iid = _chat(conn)
     Pc("w1").live(age=age)
     before = dict(plainchat.get(conn, iid))

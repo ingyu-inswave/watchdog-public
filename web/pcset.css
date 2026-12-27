@@ -91,3 +91,100 @@
   .pc-list a{min-height:48px}
   .pc-now{gap:12px}
 }
+
+/* 세션 PC(이슈 #20676 판 7) — 준비 넷, 정리 다섯, 도는 세션, 받는 저장소. 꼴은 시안 `specs/2026-12-26-workers-20676-mockups/pc-card/` 다 */
+/* 다리를 못 맞춘 띠 */
+.pcs .band>div{min-width:0;flex:1}
+.pcs .band .t{font-weight:600}
+.pcs .pbtn.dg{color:var(--danger);border-color:var(--danger)}
+.pc-ss{list-style:none;margin:0;padding:0}
+.pc-ss li{margin:0;border-top:1px solid var(--border)}
+.pc-ss a,.pc-ss .r{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;min-height:32px;color:var(--text);text-decoration:none}
+.pc-ss b{font-weight:600;font-variant-numeric:tabular-nums}
+.pc-ss .ti{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pc-ss .s12{white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.pc-ss a:hover .ti{text-decoration:underline}
+.pc-ss a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:4px}
+/* 단계 줄 — 준비 넷, 정리 다섯이 같은 꼴 */
+.pc-rungs{list-style:none;margin:12px 0 0;padding:0}
+.pc-rungs>li{margin:0;border-top:1px solid var(--border)}
+.pc-rungs .rh{display:grid;grid-template-columns:20px max-content minmax(0,1fr);gap:8px;align-items:center;min-height:40px;padding:4px 0}
+.pc-rungs .rh>.msr{font-size:calc(20px * var(--uz, 1))}
+.pc-rungs li.ok .rh>.msr{color:var(--ok)}
+.pc-rungs li.no .rh>.msr{color:var(--warn)}
+.pc-rungs li.dg .rh>.msr{color:var(--danger)}
+.pc-rungs li.wait .rh>.msr,.pc-rungs li.wait .rn,.pc-rungs li.now .rh>.msr{color:var(--muted)}
+.pc-rungs li.now .rn,.pc-rungs li.no .rn,.pc-rungs li.dg .rn{font-weight:600}
+.pc-rungs .rs{font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+.pc-rungs li.no .rs{color:var(--warn);font-weight:600}
+.pc-rungs .rb{padding:0 0 12px 28px;display:flex;flex-direction:column;gap:12px}
+/* 모자란 것 하나 = 까닭 한 줄 + 명령 한 상자 */
+.pc-need{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
+.pc-need li{margin:0}
+.pc-need .pc-q{font-weight:600}
+.pc-need .w{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-weight:400}
+.pc-cmd{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;margin-top:4px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+.pcset .pc-cmd code{padding:8px 12px;background:none;border-radius:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;user-select:all;font-family:var(--mono);color:var(--text);line-height:1.5}
+.pc-copy{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:40px;min-height:32px;padding:0 8px;border:0;border-left:1px solid var(--border);border-radius:0 8px 8px 0;background:none;color:var(--text);font:inherit;font-size:calc(12px * var(--uz, 1));cursor:pointer}
+.pc-copy>.msr{font-size:calc(20px * var(--uz, 1))}
+.pc-copy:hover{background:var(--surface)}
+.pc-copy:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.pc-copy.done,.pc-copy.done>.msr{color:var(--ok)}
+.pc-at{margin:12px 0 0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pc-notes{list-style:none;margin:0;padding:0}
+.pc-notes li{display:grid;grid-template-columns:20px minmax(0,1fr);gap:8px;margin:0;padding:4px 0;font-size:calc(12px * var(--uz, 1));color:var(--muted);line-height:1.5}
+.pc-notes .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
+/* 받는 저장소 · 자원 */
+.pc-h4{margin:16px 0 4px;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.pc-rp{list-style:none;margin:0;padding:0;border-top:1px solid var(--border)}
+.pc-rp>li{margin:0;padding:8px 0;border-bottom:1px solid var(--border)}
+.pc-rp .rr{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:8px;align-items:center;min-height:24px}
+.pc-rp .rr>.msr{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.pc-rp li.ok .rr>.msr{color:var(--ok)}
+.pc-rp .y{font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:right}
+.pc-rp .pc-cmd,.pc-rp .w{margin-left:28px}
+.pc-rp .w{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+/* 켜 둔 뒤의 한 줄 요약 */
+.pc-sum{display:flex;flex-wrap:wrap;gap:4px 16px;margin:8px 0}
+.pcs .pc-sum{margin:8px 0}
+.pc-sum b{font-weight:600;font-variant-numeric:tabular-nums}
+.pc-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.pc-ed>.pc-acts{margin-bottom:16px}
+.pc-stop>summary{list-style:none}.pc-stop>summary::-webkit-details-marker{display:none}
+.pc-stop[open]{flex:1 1 100%}
+.pc-stop .when-open,.pc-stop[open] .when-closed{display:none}
+.pc-stop[open] .when-open,.pc-stop .when-closed{display:inline-flex;align-items:center;gap:4px}
+.pc-ask{margin-top:8px;padding:12px;border-radius:8px;background:var(--surface-2);display:flex;flex-direction:column;gap:8px}
+.pc-ask.dg{background:var(--danger-bg)}
+.pc-ask p{margin:0}
+.pc-ask .pc-opts{flex-direction:column;gap:0}
+.pc-ask ul{margin:0;padding-left:20px}
+.pc-ask .s12{color:var(--text)}
+/* 폼 — 「세션까지」를 고른 때만 자리 칸이 선다 */
+.pc-form .pc-ssf{display:none}
+.pc-form:has(input[name=jobs][value=session]:checked) .pc-ssf{display:grid}
+/* 카드 끝의 두 줄 — 다른 세션 PC 가 있을 때만 */
+.pc-foot{margin:16px 0 0;border-top:1px solid var(--border)}
+.pc-foot>*{border-bottom:1px solid var(--border)}
+.pc-foot .pmore>summary,.pc-foot .ln{min-height:40px;font-size:calc(14px * var(--uz, 1));color:var(--text);display:flex;align-items:center;gap:8px;padding:8px 0;line-height:1.5}
+.pc-foot summary>.msr{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.pc-foot .in{padding:0 0 12px 28px}
+.pc-foot .hot{color:var(--warn);font-weight:600}
+.pcset .pc-ck .pc-at{margin:12px 0 0}
+.pc-rungs li.hold .rh>.msr{color:var(--muted)}
+.pc-rungs li.hold .rn{font-weight:600}
+.pcset .pc-set{color:var(--text)}
+.pc-rp .y.hot{color:var(--warn);font-weight:600}
+.pcset .pc-s12.wr{color:var(--warn)}
+.pcset .pc-s12.dg{color:var(--danger)}
+.pcset .pc-s12.mut{color:var(--muted)}
+@media (max-width:1179px) and (pointer:coarse){
+  .pc-copy{min-width:48px;min-height:44px}
+  .pc-ss a,.pc-ss .r{min-height:44px}
+  .pc-foot .pmore>summary,.pc-foot .ln{min-height:44px}
+  .pc-acts>.pbtn,.pc-acts>.pc-stop>summary,.pc-ask .pbtn{justify-content:center}
+  .pc-acts>.pbtn,.pc-acts>.pc-stop{flex:1 1 0}
+  .pc-acts>.pc-stop>summary{width:100%}
+  .pcs .ck .cmd{padding:8px 12px}
+}
+@media (max-width:480px){.pc-rungs .rb{padding-left:0}.pc-rp .pc-cmd,.pc-rp .w,.pc-foot .in{margin-left:0;padding-left:0}}

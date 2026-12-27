@@ -927,7 +927,7 @@ def test_계정_여유로_맡긴_이슈도_길이_닫힌_동안_표식과_몫을
     iid = old(conn, new(conn))
     tracker.update(conn, iid, owner="claude")
     issues._park_acct(conn, iid, "계정 여유가 없다", {"by": "date", "wake": {"k": 0, "date": "2026-12-25"}})
-    monkeypatch.setattr(launchgate, "room_state", lambda c: type("S", (), {"state": "room"})())
+    monkeypatch.setattr(launchgate, "room_state", lambda c, **k: type("S", (), {"state": "room"})())
     monkeypatch.setattr(launchgate, "acct_block", lambda *a, **k: "")
     there()
     before = logs(conn, iid)
@@ -1358,7 +1358,7 @@ def test_프리플라이트_사이에_뜬_것이_있으면_자동_발사가_물�
 
 # ── 등록에서 지운 PC ───────────────────────────────────────────────────────
 
-GONE = "w1 은 등록에서 지운 PC 다 — 이 이슈는 사람이 띄워야 뜬다"
+GONE = "w1 은 세션을 받는 PC 로 등록돼 있지 않다 — 이 이슈는 사람이 띄워야 뜬다"
 
 
 @pytest.mark.parametrize("mirrored", ["묵은 산 세션", "묵었다", "없다"])
@@ -1379,6 +1379,9 @@ def test_지운_PC_에서_돈_이슈는_사람만_띄운다(conn, road, local, t
     with hand():
         assert press(conn, iid).kind == "ok" and len(local) == 1
     assert bound(conn, iid)[0] == (B[:8], "", "launch") and road.did == []
+    assert "산 목록에 보일 때까지" in launchgate.block(conn, tracker.get(conn, iid), by="own")
+    conn.execute("UPDATE work SET updated=?", (work._now(-16),))
+    conn.commit()
     assert launchgate.block(conn, tracker.get(conn, iid), by="date") is None    # 이제 마지막 회차는 여기 것이다
     assert auto(conn, iid).startswith("launched")
 
@@ -1437,6 +1440,9 @@ def test_지운_PC_의_회차_뒤에_손으로_붙인_세션은_저절로_띄우
     assert launchgate.block(conn, tracker.get(conn, iid), by="own") == GONE
     with hand():
         assert press(conn, iid).kind == "ok"
+    assert "산 목록에 보일 때까지" in launchgate.block(conn, tracker.get(conn, iid), by="own")
+    conn.execute("UPDATE work SET updated=?", (work._now(-16),))
+    conn.commit()
     assert launchgate.block(conn, tracker.get(conn, iid), by="own") is None
 
 
@@ -1507,6 +1513,22 @@ def test_띄우기_직전에_그_PC_의_기준_브랜치를_맞춘다(road, conn
         got = RUN("해라", 2, cwd=str(tmp_path / at), pc=pc, issue_id=new(conn))
         assert got[1] == 0, got
     assert road.led == [], "저장소가 아닌 자리와 이 PC 의 발사는 묻지 않는다"
+
+
+def test_다른_PC_에_띄우기_직전에만_함께_쓰는_저장소를_맞춘다(road, conn, local, monkeypatch, tmp_path):
+    there()
+    asked, why = [], [""]
+    monkeypatch.setattr(gather, "share", lambda pc, *, sec: asked.append((pc, sec, len(road.led), len(road.did))) or why[0])
+    iid = new(conn)
+    assert RUN("해라", 1, cwd=str(tmp_path / "aa"), pc="w1", issue_id=iid)[1] == 0
+    assert asked == [("w1", dispatch.SHARE_SEC, 1, 0)] and dispatch.SHARE_SEC < dispatch.LEAD_SEC and _behind(conn, iid) == []
+    why[0] = "claude-home: 안 닿는다"                       # 못 맞춰도 띄우고 한 줄 적는다
+    iid = new(conn)
+    assert RUN("해라", 2, cwd=str(tmp_path / "aa-fork"), pc="w1", issue_id=iid)[1] == 0
+    line, = _behind(conn, iid)
+    assert line.endswith("claude-home: 안 닿는다") and len(asked) == 2
+    assert RUN("해라", 3, cwd=str(tmp_path / "aa"), issue_id=new(conn))[1] == 0
+    assert len(asked) == 2, "이 PC 의 발사는 묻지 않는다"
 
 
 @pytest.mark.parametrize("e", [farside.Away("열쇠 줄이 창구를 막는다"), farside.Failed("자리가 없다", "busy"), farside.Failed("판이 다르다", "version"),
@@ -1692,13 +1714,17 @@ def test_번호_없이_떴다는_띄우기는_이름으로_찾고_없으면_알�
 
 
 def test_이슈의_회차가_안_되는_띄우기는_이슈를_안_막는다(conn, road, local, monkeypatch):
-    """이슈 없는 것, 한 번짜리, 머지 수리와 조정자(다리를 안 지난다). 다리를 지난 것만 회차를 기다린다."""
+    """이슈 없는 것, 한 번짜리, 머지 수리와 조정자(다리를 안 지난다). 다리를 지난 것만 회차를 끝까지 기다린다. 이 PC 의 것은
+    회차가 설 때까지 1분만 본다."""
     there()
     iid = new(conn)
     assert RUN("해라", 7, pc="w1")[1] == 0                                   # 이슈가 없다
     assert RUN("해라", 7, issue_id=iid)[1] == 0 and len(local) == 1          # 머지 수리 — 이 PC 에서 뜨고 `tie` 가 없다
     assert RUN("해라", 7, issue_id=iid, once=True)[1] == 0
     assert [json.loads(r["payload"]).get("ask") is None for r in rows(conn)] == [False, True]
+    assert "회차로 적을 때까지" in sessguard.check_start(conn, iid, there=None).reason
+    for r in rows(conn):
+        ago(conn, r["id"], sessguard.LAUNCHED_SEC + 1)
     assert sessguard.check_start(conn, iid, there=None).ok
     for r in rows(conn):
         ago(conn, r["id"], 4000)

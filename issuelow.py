@@ -17,7 +17,13 @@ cgroup 으로 옮기기 + ionice best-effort 4 다. nice 로 가는 길(`NiceBac
 - 지키는 스레드 `issue-low`(`KEEP_S` 마다 `keep_once`): 낮춘 이슈의 새 프로세스를 같은 칸으로 옮기고, 칸 안에서 태어났지만 그 이슈 몫이 아닌 것
   (공유 데몬·다른 이슈·세션 본체 — fork 는 cgroup 과 ionice 를 물려받는다)을 칸 밖으로 내보내며, 닫힌(`done`)·지워진 이슈의 낮춤은
   스스로 되돌린다. **사람이 낮추지 않은 이슈는 건드리지 않는다**(부하를 보고 스스로 낮추는 자동 통제는 합격선 밖).
-- 이 모듈은 `console` 을 import 하지 않는다. 트래커는 쓸 때만 늦게 import 한다."""
+- 이 모듈은 `console` 을 import 하지 않는다. 트래커는 쓸 때만 늦게 import 한다.
+
+**다른 PC 의 세션**(이슈 #20676). 관제소는 그 이슈의 산 세션이 있는 PC 마다 부탁 `issue_low` 를 보내고(`far_send`), 그 PC 는 제 프로세스를 위와 같은
+길로 옮긴다(`far_do`). 그 PC 의 몸통은 DB 를 못 여니 세션 번호 → 이슈는 관제소가 준 `sids` 로 안다. 새 프로세스를 지키는 스레드도 그 PC 의 부탁 자식이
+돌린다(`start_far_thread`). 관제소는 어디를 낮췄나를 `issueload-far.json` `{"<PC>": {"<N>": {"at", "sids", "maybe"?, "restoring"?}}}` 에 적는다. `maybe` 는 보냈는데 됐는지
+모르는 것이다. 낮추기는 여러 번 해도 같아 다음 회차가 다시 보낸다. `restoring` 은 사람이 되돌렸는데 그 PC 가 못 들은 것이다. 낮춘 이슈의 세션이 뒤에 어느 PC 에
+뜨든 관제소의 지키는 스레드가 거기서도 낮추고, 이슈가 닫히면 되돌리라고 보낸다(`far_keep`)."""
 import collections
 import contextlib
 import datetime as dt
@@ -33,6 +39,9 @@ import boxstat
 import issueload
 import wdhome
 
+SIDS_MAX = 64               # 부탁 하나에 싣는 세션 번호의 상한
+FAR_RETRY_S = 60            # 안 들어준 다른 PC 에 다시 보내기까지
+FAR_RESTORE_TRIES = 30      # 안 들리는 되돌리기를 이만큼 보내면 칸을 버리고 기록에 남긴다 — 그 PC 가 영영 못 들으면 끝없이 보낸다
 KEEP_S = 10                 # 지키는 스레드 주기 — 낮춘 이슈의 새 프로세스를 이만큼 안에 옮긴다
 SLICE = "wdlow.slice"
 CPU_WEIGHT = 1              # 안전 막이 — 다른 일이 CPU 를 원하면 이 칸은 거의 못 받는다(기본 100 대비 1)
@@ -50,6 +59,7 @@ STATE_PATH = ""             # 시험 격리 자리 — 루트 conftest 가 시�
 STATE_ENV = "WATCHDOG_ISSUELOW_STATE"
 
 _LOCK = threading.RLock()   # 요청 스레드의 낮추기·되돌리기와 지키는 스레드가 상태 파일·옮기기를 한 줄로 한다
+_BG = re.compile(r"[0-9a-f]{8}")               # 부탁 `issue_low` 가 받는 세션 번호의 꼴
 _DIGITS = re.compile(r"^\d+$")
 _IO_LINE = re.compile(r"^(none|realtime|best-effort|idle)(?::\s*prio\s*(\d+))?\s*$")
 _IO_CLASS = {"none": 0, "realtime": 1, "best-effort": 2, "idle": 3}
@@ -89,6 +99,53 @@ def save(state):
 def lowered():
     """낮춘 이슈 번호 집합."""
     return {int(k) for k in load()}
+
+
+def _far_path():
+    own = STATE_PATH or os.environ.get(STATE_ENV)         # 시험과 사본 콘솔은 제 상태 파일 곁에 둔다
+    p = own + ".far" if own else wdhome.path("issueload-far.json")
+    wdhome.refuse_live_in_test(p, "낮춤 상태 파일")
+    return p
+
+
+def far_load():
+    """다른 PC 에서 낮춘 것 — 없거나 깨졌으면 빈 값이다."""
+    try:
+        with open(_far_path(), encoding="utf-8") as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {pc: v for pc, v in got.items() if isinstance(v, dict)} if isinstance(got, dict) else {}
+
+
+def _far_note(pc, n, ent):
+    """`pc` 의 이슈 `n` 칸을 `ent` 로, None 이면 뺀다."""
+    with _LOCK:
+        state = far_load()
+        cell = state.setdefault(pc, {})
+        if ent is None:
+            cell.pop(str(n), None)
+        else:
+            cell[str(n)] = ent
+        if not cell:
+            del state[pc]
+        path = _far_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.replace(tmp, path)
+
+
+def far_lowered():
+    """`{이슈 번호: [낮춘 다른 PC, …]}` — 다른 PC 가 없으면 파일을 안 읽는다."""
+    import pcmark
+    out = {}
+    if pcmark.far():
+        for pc, cell in sorted(far_load().items()):
+            for k in cell:
+                out.setdefault(int(k), []).append(pc)
+    return out
 
 
 # ── /proc 읽기 ─────────────────────────────────────────────────────────────
@@ -566,6 +623,248 @@ def _evict(n, ent, be, attr, proc_root):
     return len(done)
 
 
+# ── 다른 PC ─────────────────────────────────────────────────────────────────
+
+_FAR_ATTR = None        # 작업자의 매기는 이 — 세션 번호표가 바뀌면 새로 만든다(들고 있던 열쇠가 옛 표의 것이다)
+
+
+def _far_issue(id8):
+    """작업자: 세션 번호 → 관제소가 말해 준 이슈."""
+    return next((int(n) for n, ent in load().items() if id8 in (ent.get("sids") or ())), None)
+
+
+def _far_attr(fresh=False):
+    global _FAR_ATTR
+    if fresh or _FAR_ATTR is None:
+        _FAR_ATTR = issueload.Attr(issue_of_job=_far_issue)
+    return _FAR_ATTR
+
+
+def far_do(op, n, sids, *, backend=None):
+    """작업자: 부탁 `issue_low` 의 몸통 → `lower`·`restore` 의 답."""
+    be = backend or BACKEND
+    if op == "restore":
+        return restore(n, backend=be, attr=_far_attr())
+    if not be.available():
+        return _result(False, 0, 0, NO_SYSTEMD)
+    with _LOCK:
+        state = load()
+        ent = state.setdefault(str(n), {"at": _now_iso(), "by": "user", "orig": {}})
+        ent["sids"] = sorted(sids)
+        save(state)
+        return lower(n, backend=be, attr=_far_attr(fresh=True))
+
+
+def keep_far_once(**kw):
+    """작업자: 지키는 스레드 한 회차 — 이슈가 닫혔나는 관제소가 보고 되돌리라고 보낸다."""
+    return keep_once(attr=_far_attr(), issue_state=lambda n: "doing", log=lambda n, text: None, **kw)
+
+
+def far_where(conn):
+    """산 세션이 있는 이슈마다 `{이슈: {PC: [세션 번호]}}`, 이 PC 는 빈 글이다. 세션은 주 이슈 하나의 것이다 — 이 PC 의 매기기(`issueload.key_of`)와
+    같은 잣대라, 물려 둔 둘째 이슈를 낮춘다고 세션이 통째로 낮춰지지 않는다. 등록부를 못 읽으면 `sessguard.RegistryError`."""
+    import sessguard
+    import sessionlist
+    out = {}
+    for r in sessguard.registry_rows():
+        n = sessionlist.primary_issue(conn, r["bg"]) if r["bg"] and (not r.get("pc") or _BG.fullmatch(r["bg"])) else None
+        if n is not None:
+            out.setdefault(n, {}).setdefault(r.get("pc") or "", []).append(r["bg"])
+    return {n: {pc: sorted(bgs) for pc, bgs in at.items()} for n, at in out.items()}
+
+
+def far_spots(conn, n):
+    """`far_where` 의 이슈 하나."""
+    return far_where(conn).get(int(n), {})
+
+
+def _told(conn, n, live):
+    """작업자에 말해 줄 이슈 `n` 의 세션 번호 — 산 것 `live` 가 먼저고, 끝난 세션(남은 프로세스가 있을 수 있다)은 새것부터 `SIDS_MAX` 까지."""
+    import sessionlist
+    import tracker
+    ended = [r["bg_id"] for r in tracker.sessions_for(conn, n) if _BG.fullmatch(r["bg_id"] or "") and sessionlist.primary_issue(conn, r["bg_id"]) == n]
+    return sorted(list(dict.fromkeys([*live, *ended]))[:SIDS_MAX])
+
+
+_TURN = {}              # 이슈 → 잠금. 사람의 낮추기·되돌리기와 지키는 스레드의 부탁이 엇갈리지 않게 이슈마다 한 줄로 한다
+_LATER = {}             # (낮추기·되돌리기, PC, 이슈) → 다시 보낼 때(단조 시계). 안 들어준 PC 만 있다
+
+
+def _turn(n):
+    return _TURN.setdefault(int(n), threading.Lock())
+
+
+def _far_later(op, n, pc, ok):
+    if ok is False:
+        _LATER[op, pc, int(n)] = time.monotonic() + FAR_RETRY_S
+    else:
+        _LATER.pop((op, pc, int(n)), None)
+
+
+def _far_ask(op, n, pc, sids):
+    """`(됐나 True|False|None(모른다), 그 PC 가 스스로 한 답인가, 글)`."""
+    import errand
+    import sessguard
+    if why := sessguard.away_why(pc):
+        return False, False, why
+    try:
+        got = errand.call(pc, "issue_low", {"op": op, "n": int(n), "sids": sids})
+    except errand.Refused as e:
+        return False, False, e.reason
+    except errand.Unsure:
+        return None, False, "보냈는데 됐는지 모른다"
+    return bool(got.get("ok")), True, got.get("msg") or "까닭 없이 거절했다"
+
+
+def far_send(op, n, pc, sids):
+    """관제소: `pc` 에 부탁하고 어디가 낮은지 적는다 → `(됐나 True|False|None(모른다), 글)`. 글에는 PC 이름이 앞에 선다. 못 되돌린 칸에는 `restoring` 을
+    남겨 지키는 스레드가 다시 되돌린다."""
+    had = (far_load().get(pc) or {}).get(str(n))
+    ok, told, text = _far_ask(op, n, pc, sids)
+    _far_later(op, n, pc, ok)
+    if ok:
+        _far_note(pc, n, {"at": _now_iso(), "sids": sids} if op == "lower" else None)
+    elif told and had and had.get("maybe"):          # 모르던 것의 끝 — 그 PC 가 못 낮춘다고 답했다
+        _far_note(pc, n, None)
+    elif op == "restore":
+        if had:
+            _far_note(pc, n, {**had, "restoring": True, "tries": had.get("tries", 0) + 1})
+    elif ok is None:
+        _far_note(pc, n, {"at": _now_iso(), "sids": sids, "maybe": True})
+    return ok, text if text.startswith(pc) else f"{pc}: {text}"
+
+
+def _said(op, said):
+    """PC 마다의 `(됐나, 글)` 을 한 줄로 — 갈래가 섞이면 못 한 곳과 모르는 곳에 머리말을 붙인다."""
+    done, lost, dark = ([t for ok, t in said if ok is want] for want in (True, False, None))
+    if sum(map(bool, (done, lost, dark))) > 1:
+        what = "낮추지" if op == "lower" else "되돌리지"
+        lost, dark = (h + " · ".join(got) if got else "" for h, got in ((f"{what} 못한 곳 — ", lost), ("됐는지 모르는 곳 — ", dark)))
+        return " · ".join(filter(None, (*done, lost, dark)))
+    return " · ".join(done + lost + dark)
+
+
+def act_all(op, conn, n):
+    """관제소: 이슈 `n` 의 세션이 있는 PC 마다 낮추거나(`lower`) 낮춘 PC 마다 되돌린다(`restore`) → `{ok, maybe, msg}`. 하나라도 들었으면 `ok` 이고 못 들은 PC 는
+    이름과 까닭이 글에 선다(`maybe` 는 됐는지 모르는 PC 가 있다, `again` 은 지키는 스레드가 다시 되돌린다). 다른 PC 가 없으면 이 PC 의 `lower`·`restore` 그대로다."""
+    import pcmark
+    here = lower if op == "lower" else restore
+    if not pcmark.far():
+        return here(n)
+    with _turn(n):
+        return _act_all(op, conn, n, here)
+
+
+def _act_all(op, conn, n, here):
+    if op == "lower":
+        spots = far_spots(conn, n)
+    else:
+        spots = {pc: [] for pc in far_lowered().get(int(n), ())}
+        if int(n) in lowered():
+            spots[""] = []
+    if not spots or "" in spots:
+        first = here(n)
+        said = [(first["ok"], first["msg"] if len(spots) < 2 else f"관제소 PC: {first['msg']}")]
+    else:
+        said = []
+    said += [far_send(op, n, pc, _told(conn, int(n), live) if op == "lower" else []) for pc, live in sorted(spots.items()) if pc]
+    return {"ok": any(ok for ok, _t in said), "maybe": any(ok is None for ok, _t in said), "msg": _said(op, said),
+            "again": op == "restore" and int(n) in far_lowered()}
+
+
+def _wanted():
+    """어디서든 낮춘 채인 이슈 — 되돌리는 중인 칸만 남은 이슈는 아니다."""
+    return {int(n) for cell in (load(), *far_load().values()) for n, ent in cell.items() if not ent.get("restoring")}
+
+
+def _far_due(pc, n, live):
+    """관제소: 낮춘 이슈 `n` 을 `pc`(빈 글이면 이 PC)에서 지금 낮춰야 하나 — 낮춘 적이 없거나, 됐는지 모르거나, 새 세션이 붙었다."""
+    ent = (far_load().get(pc) or {} if pc else load()).get(str(n))
+    if ent is None or ent.get("restoring"):
+        return bool(live)
+    return bool(pc) and bool(ent.get("maybe") or set(live) - set(ent.get("sids") or ()))
+
+
+def _far_wait(op, n, pc):
+    """방금 못 들은 PC 라 아직 다시 안 보내나."""
+    return time.monotonic() < _LATER.get((op, pc, n), 0)
+
+
+def _far_again(n, pc, closed, log):
+    """닫힌 이슈와 사람이 되돌리다 만 칸을 다시 되돌린다. `closed` 는 `n` 이 닫혔나(지워졌으면 None — 적을 데가 없다)."""
+    with _turn(n):
+        ent = (far_load().get(pc) or {}).get(str(n))
+        if ent is None or closed is False and (not ent.get("restoring") or n in _wanted()):
+            return
+        ok, text = far_send("restore", n, pc, [])
+        given_up = not ok and ((far_load().get(pc) or {}).get(str(n)) or {}).get("tries", 0) >= FAR_RESTORE_TRIES
+        if given_up:
+            _far_note(pc, n, None)
+    if closed is None:
+        return
+    if ok:
+        log(n, f"[되돌리기] {'이슈가 닫혀 낮춤을 스스로 풀었다 — ' if closed else ''}{text}")
+    elif given_up:
+        log(n, f"[되돌리기] {FAR_RESTORE_TRIES}번 못 되돌려 그만 보낸다. 그 PC 에는 낮춘 채로 남았을 수 있다 — {text}")
+
+
+def _far_more(n, pc, live, sids, log):
+    """낮춘 이슈의 뒤에 뜬 세션과 됐는지 모르는 것을 낮춘다. 이미 낮춘 PC 에 세션이 더 붙은 것은 안 적는다."""
+    with _turn(n):
+        if n not in _wanted() or not _far_due(pc, n, live):          # 그 사이 사람이 되돌렸다
+            return
+        had, before = (far_load().get(pc) or {}).get(str(n)) or {}, ("lower", pc, n) in _LATER
+        if pc:
+            ok, text = far_send("lower", n, pc, sids)
+        else:
+            got = lower(n)
+            ok, text = got["ok"], f"관제소 PC: {got['msg']}"
+            _far_later("lower", n, pc, ok)
+        left = str(n) in (far_load().get(pc) or {})
+    if ok and (not had or had.get("maybe") or had.get("restoring")) or ok is None and not had.get("maybe"):
+        log(n, f"[낮추기] {text}")
+    elif ok is False and not left and (had or not before):
+        log(n, f"[낮추기] 낮추지 못한 곳 — {text}")
+
+
+def far_keep(*, issue_state=None, log=None):
+    """관제소: 낮춘 이슈를 PC 마다 한 번 돌본다 — 닫힌 이슈와 되돌리다 만 것은 되돌리라고, 뒤에 뜬 세션(어느 PC 든)과 됐는지 모르는 것은 낮추라고
+    보낸다. 닿지 않는 PC 는 다음 회차에 본다."""
+    import sqlite3
+    import pcmark
+    import sessguard
+    import tracker
+    if not pcmark.far() or not (load() or far_load()):
+        return
+    state_of, log = issue_state or _issue_state, log or _log
+    low = far_lowered()             # 한 번만 읽는다 — 상태를 읽는 사이에 낮춘 이슈를 지워진 이슈로 보지 않게
+    state = {n: state_of(n) for n in sorted(_wanted() | low.keys())}
+    for n, pcs in sorted(low.items()):
+        closed = None if state.get(n) is None else state[n] == "done"
+        for pc in pcs:
+            if not _far_wait("restore", n, pc) and not sessguard.away_why(pc):
+                _far_again(n, pc, closed, log)
+    todo = []
+    try:
+        conn = tracker.connect()
+        try:
+            where = far_where(conn)
+            for n in sorted(_wanted()):
+                if state.get(n) in (None, "done", "?"):
+                    continue
+                at = where.get(n, {})
+                for pc in sorted({*at, *far_lowered().get(n, ())}):
+                    live = at.get(pc, [])
+                    if _far_due(pc, n, live) and not _far_wait("lower", n, pc) and not (pc and sessguard.away_why(pc)):
+                        todo.append((n, pc, live, _told(conn, n, live)))
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError, sessguard.RegistryError):
+        return
+    for one in todo:
+        _far_more(*one, log)
+
+
 # ── 지키는 스레드 ───────────────────────────────────────────────────────────
 
 def _issue_state(n):
@@ -638,22 +937,44 @@ def keep_once(*, backend=None, attr=None, proc_root="/proc", issue_state=None, l
     return out
 
 
-def _loop():
+def _loop(*rounds):
     while True:
         try:
-            keep_once()
+            for one in rounds:
+                one()
         except Exception:  # noqa: BLE001 — 지키는 스레드는 죽지 않는다. 다음 회차가 다시 본다
             traceback.print_exc()
         time.sleep(KEEP_S)
 
 
-_THREAD = None
+_THREAD = _FAR_THREAD = None
+
+
+def _far_up():
+    """`issue-low-far` 는 다른 PC 가 있을 때만 선다. `issue-low` 가 회차마다 물어 콘솔이 뜬 뒤에 이은 PC 도 잡는다."""
+    global _FAR_THREAD
+    import pcmark
+    if pcmark.far() and (_FAR_THREAD is None or not _FAR_THREAD.is_alive()):
+        _FAR_THREAD = threading.Thread(target=_loop, args=(far_keep,), name="issue-low-far", daemon=True)
+        _FAR_THREAD.start()
 
 
 def start_thread():
-    """콘솔이 뜰 때 부른다(`console._issue_low`) — 데몬 스레드 `issue-low`. 다시 불러도 도는 것 하나다."""
+    """콘솔이 뜰 때 부른다(`console._issue_low`) — 데몬 스레드 `issue-low`. 다시 불러도 도는 것 하나다. 다른 PC 는 곁의 `issue-low-far` 가 돌본다 — 답 없는
+    PC 를 기다리는 동안 이 PC 의 새 프로세스 옮기기가 밀리지 않게."""
     global _THREAD
     if _THREAD is None or not _THREAD.is_alive():
-        _THREAD = threading.Thread(target=_loop, name="issue-low", daemon=True)
+        _THREAD = threading.Thread(target=_loop, args=(keep_once, _far_up), name="issue-low", daemon=True)
         _THREAD.start()
     return _THREAD
+
+
+def start_far_thread(pc):
+    """작업자의 부탁 자식이 뜰 때 부른다 — 데몬 스레드 하나. 낮춘 이슈가 없는 동안은 상태 파일 하나만 본다. 자기 다리(`mirror.LOOP`)의 자식은 콘솔과
+    같은 상태 파일을 쓰므로 안 띄운다 — 관제소의 칸에는 `sids` 가 없어 낮춘 것을 도로 푼다."""
+    import mirror
+    if pc == mirror.LOOP:
+        return None
+    th = threading.Thread(target=_loop, args=(keep_far_once,), name="issue-low", daemon=True)
+    th.start()
+    return th

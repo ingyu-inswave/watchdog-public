@@ -238,7 +238,7 @@ def screen_views(screen):
     return list(SCREEN_VIEWS.get(screen, ()))
 # 콘솔 밖 프로세스의 지연 등록(판 D) — 플러그인은 프로세스당 한 번 싣고, 자리 종류마다 한 번 넣는다.
 HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention", "timers", "resolvers",
-                  "far_reads", "far_dos", "drivers")
+                  "far_reads", "far_dos", "far_jobs", "drivers")
 # 창구 읽기(이슈 #20676) {동사 이름: 함수} — 작업자 PC 의 창구가 `far_read` 로 읽는다. 콘솔(`load_all`)에서는 안 찬다.
 FAR_READS = {}
 # 부탁의 몸통(이슈 #20676) {부탁 이름: 함수} — 작업자 PC 의 부탁 자식이 `far_do` 로 읽는다. 콘솔에서는 안 찬다.
@@ -302,7 +302,8 @@ class Page:
 
     판 E 가 더한 응답 꼴 둘: POST 에서 `ctype == "redirect"` 면 body 가 `Location` 이다(폼 POST 뒤
     PRG). GET 에서 ctype 이 있고 body 가 바이트면 그대로 보낸다(녹음 조각). 판 G: 그 GET 은 넷째 칸
-    `headers`(`(이름, 값)` 쌍 튜플)로 응답 머리를 정할 수 있다 — 없으면 `nosniff` 하나다."""
+    `headers`(`(이름, 값)` 쌍 튜플)로 응답 머리를 정할 수 있다 — 없으면 `nosniff` 하나다. 그 GET 의 body 가 경로 객체
+    (`os.PathLike`)면 콘솔이 그 파일을 `Range` 대로 200·206·416 으로 보낸다(이슈 #20744) — `<audio>` 의 되감기가 쓴다."""
     method: str
     path: object
     fn: object
@@ -542,7 +543,9 @@ class Reg:
         `trigger` 는 `schedule`(제 스케줄 행이 선다)·`push`(훅 전용 — 행을 세우지 않고 저장소 선언
         `[[on.push]] action = "plugin"` 이 가리킬 때만 돈다, 이슈 #1155 결정 6). `push` 항목은 `seed` 를 가질 수
         없다. `after` 는 push 뒤 지연 초(0 이상 정수) — 선언이 `after` 를 적지 않았을 때 쓴다. 넣을 때 항목에
-        플러그인 이름(`plugin`)·`trigger`·`after` 를 찍는다 — 선언의 `<플러그인>.<잡 키>` 가 그 이름과 대조된다."""
+        플러그인 이름(`plugin`)·`trigger`·`after` 를 찍는다 — 선언의 `<플러그인>.<잡 키>` 가 그 이름과 대조된다.
+
+        `where` 는 도는 자리다(`batch.CATALOG` 머리말, 이슈 #20676). 꼴이 틀리면 거절이고, 안 적은 것은 `console` 로 치고 경고 한 줄을 낸다."""
         if not (isinstance(key, str) and re.fullmatch(r"[a-z][a-z0-9-]*", key)):
             raise ValueError(f"배치 키는 [a-z][a-z0-9-]* 꼴이어야 한다: {key!r}")
         if any(k == key for k, _i, _f in self.batches):
@@ -558,7 +561,12 @@ class Reg:
             named = bool(item.get(field))
             if named != (fn is not None) or (fn is not None and not callable(fn)):
                 raise ValueError(f"{key}: item[{field!r}] 이름과 함수가 짝이 아니다")
+        if "where" not in item:
+            print(f"[plugin] {self.name}: 배치 {key} 에 도는 자리(where)가 없다 — 관제소 PC 에서 돈다", file=sys.stderr, flush=True)
         item = dict(item, plugin=self.name, trigger=trigger, after=after)
+        import farjobs
+        if why := farjobs.place_error(item):
+            raise ValueError(f"{key}: {why}")
         self.batches.append((key, item, {f: fn for f, fn in fns.items() if fn}))
 
     def tick(self, name, fn, period_sec=300):
@@ -1379,6 +1387,8 @@ def load_headless(kinds, env=None, plugins_dir=None, only=None):
                     _far_add("창구 읽기", FAR_READS, reg.far_reads)
                 elif kind == "far_dos":
                     _far_add("부탁의 몸통", FAR_DOS, reg.far_dos)
+                elif kind == "far_jobs":
+                    pass        # `register(reg)` 가 `farjobs.register` 를 스스로 불렀다 — 여기서 더 넣을 것이 없다
                 elif kind == "drivers":
                     _drivers_add([(name, o) for o in reg.drivers])
                 else:

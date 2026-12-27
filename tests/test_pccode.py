@@ -27,6 +27,7 @@ import runtime_paths
 import sitecfg
 import teamapi
 import tracker
+import wdhome
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOKEN = "tok-" + "7f3a" * 8
@@ -251,7 +252,7 @@ def test_errand_serve_starts_from_the_bundle_and_tells_its_fingerprint(real, sho
     p = subprocess.Popen([sys.executable, str(top / "code" / "errand.py"), "serve", "--pc", "w1"], env=env, cwd="/", stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        assert json.loads(p.stdout.readline()) == {"errand": "up", "code": code, "far": ""}
+        assert json.loads(p.stdout.readline()) == {"errand": "up", "code": code, "far": "", "owner": [True, 0, "", ""]}
         with socket.socket(socket.AF_UNIX) as s:            # `far` 가 비면 소켓을 놓은 것이고, 답은 묶음의 `farside.py` 가 떠야 온다
             s.settimeout(30)
             s.connect(os.path.join(str(short_dir), "run", "far.sock"))
@@ -453,7 +454,7 @@ def test_the_worker_site_keeps_what_a_worker_reads_and_nothing_else(home, monkey
 
 def test_a_console_that_turned_plugins_off_has_workers_without_them(home, monkeypatch):
     monkeypatch.delenv("WATCHDOG_PLUGINS", raising=False)       # 전체 시험이 켤 목록을 환경변수로 주고, 그것이 이긴다
-    monkeypatch.setattr(config, "PLUGINS_ENABLED", ["webpush", "내것"])
+    monkeypatch.setattr(config, "site_plugins", lambda: ["webpush", "내것"])
     assert tomllib.loads(pccode.site_text({"url": "u", "bind": "b", "port": 1}))["plugins"] == {"enabled": ["webpush"]}
 
 
@@ -462,7 +463,7 @@ def test_only_the_keys_a_plugin_names_go_and_only_while_it_is_on(home, tmp_path,
     monkeypatch.delenv("WATCHDOG_PLUGINS", raising=False)
     monkeypatch.setenv("WATCHDOG_PLUGIN_PATH", str(tmp_path / "ext"))
     monkeypatch.setattr(config, "WD_DIR", str(tmp_path / "wd"))
-    monkeypatch.setattr(config, "enabled_plugin_dirs", lambda: {"one": str(tmp_path / "wd/plugins/one"), "two": str(tmp_path / "wd/plugins/two"),
+    monkeypatch.setattr(config, "enabled_plugin_dirs", lambda **_k: {"one": str(tmp_path / "wd/plugins/one"), "two": str(tmp_path / "wd/plugins/two"),
                                                                 "ext": str(tmp_path / "ext/ext")})
     for at in ("wd/plugins/one", "wd/plugins/two", "wd/plugins/off", "ext/ext"):
         (tmp_path / at).mkdir(parents=True)
@@ -472,6 +473,27 @@ def test_only_the_keys_a_plugin_names_go_and_only_while_it_is_on(home, tmp_path,
         f'[plugins.{n}]\nfolder = "{n}"\nother = "SECRETISH"\n' for n in ("one", "two", "off", "ext"))))
     sitecfg.reset_for_tests()
     assert tomllib.loads(pccode.site_text({"url": "u", "bind": "b", "port": 1}))["plugins"] == {"enabled": ["one", "two"], "one": {"folder": "one"}}
+
+
+def test_an_outer_plugin_goes_only_with_the_mark_of_a_worker_body(home, trees, tmp_path, monkeypatch):
+    """개인 묶음에서는 `FAR_JOBS` 를 둔 켠 플러그인의 폴더만 간다. 설정, 비밀의 이름, 바깥으로 이은 링크, 시험은 안 간다."""
+    ext = tmp_path / "ext"
+    for rel in ("site.toml", "sweeper/plugin.py", "sweeper/FAR_JOBS", "sweeper/lib/a.py", "sweeper/tests/test_a.py", "sweeper/my-token", "sweeper/.env",
+                "sweeper/copied.py", "quiet/plugin.py", "off/plugin.py", "off/FAR_JOBS"):
+        _put(ext, rel, rel + "\n")
+    (ext / "sweeper" / "copied.py").write_text((home / "token").read_text())
+    (ext / "sweeper" / "link.py").symlink_to(ext / "site.toml")
+    monkeypatch.setattr(config, "enabled_plugin_dirs", lambda **_k: {n: str(ext / n) for n in ("sweeper", "quiet")})
+    monkeypatch.setenv("WATCHDOG_SITE", _put(home, "s.toml", '[plugins.sweeper]\nfolder = "x"\n'))
+    sitecfg.reset_for_tests()
+    before = pccode.placed(*trees)
+    code, path = pccode.bundle(*trees)
+    assert {n for n in _names(path) if "google" not in n and n.startswith("code/plugins/")} == {
+        "code/plugins/sweeper/" + n for n in ("plugin.py", "FAR_JOBS", "lib/a.py")}
+    assert not [n for n in _names(path) if "site.toml" in n]
+    assert tomllib.loads(pccode.site_text({"url": "u", "bind": "b", "port": 1}))["plugins"] == {"enabled": ["sweeper"]}
+    _put(ext, "sweeper/lib/a.py", "달라졌다\n")
+    assert pccode.placed(*trees) != before and pccode.bundle(*trees)[0] != code
 
 
 def test_the_git_bench_sends_its_folders_and_nothing_else():
@@ -569,6 +591,39 @@ def test_what_was_packed_from_an_older_deploy_is_not_what_to_send(home, trees, c
     assert pccode.wanted().code == code
 
 
+def test_a_bridge_older_than_the_plugin_list_agrees_with_a_new_process(home, trees, tmp_path, monkeypatch):
+    """다리가 뜬 뒤 사이트 설정에서 몸통이 든 플러그인을 켜고 끈다. 새 프로세스의 `prepare` 뒤에는 다리의 `wanted` 가 그것을 알아본다."""
+    ext = tmp_path / "ext"
+    for rel in ("sweeper/plugin.py", "sweeper/FAR_JOBS", "quiet/plugin.py"):
+        _put(ext, rel)
+
+    def listed(names):
+        monkeypatch.setenv("WATCHDOG_SITE", _put(home, "s.toml", f'[plugins]\npath = ["{ext}"]\nenabled = {names}\n'))
+
+    def fresh():
+        env = {k: v for k, v in os.environ.items() if k not in ("WATCHDOG_PLUGINS", "WATCHDOG_PLUGIN_PATH")}
+        p = subprocess.run([sys.executable, os.path.join(HERE, "pccode.py"), "prepare", "--deploy", str(trees[0]), "--src", str(trees[1])],
+                           env=env, cwd=HERE, capture_output=True, text=True, timeout=60)
+        assert p.returncode == 0, p.stderr
+    for k in ("WATCHDOG_PLUGINS", "WATCHDOG_PLUGIN_PATH"):
+        monkeypatch.delenv(k, raising=False)
+    listed('["quiet"]')
+    monkeypatch.setattr(config, "PLUGINS_ENABLED", ["quiet"])           # 다리가 뜰 때의 목록이다
+    pccode.prepare(*trees)
+    first = pccode.wanted()
+    for names, on in (('["quiet", "sweeper"]', True), ('["quiet"]', False)):
+        listed(names)
+        assert pccode.wanted() is None
+        fresh()
+        got = pccode.wanted()
+        assert got and (got.code != first.code) is on
+        assert ("sweeper" in tomllib.loads(pccode.site_text(got.facts))["plugins"]["enabled"]) is on
+    _put(home, "s.toml", "[깨진")
+    assert pccode.wanted() is None
+    listed('["quiet"]')
+    assert pccode.wanted().code == first.code
+
+
 def test_what_a_running_console_and_the_deploy_mark_write_is_not_a_new_deploy(home, trees):
     dep, src = trees
     pccode.prepare(dep, src)
@@ -598,15 +653,37 @@ def test_a_half_moved_copy_is_not_packed(home, trees):
     assert pccode.prepare(dep, src)
 
 
-def test_the_deploy_lock_is_seen(home, monkeypatch):
-    monkeypatch.setenv("HOME", str(home))
-    assert not pccode.deploying()
-    lock = _put(home, ".watchdog/" + merge_worker.DEPLOY_LOCK_NAME, "")
-    assert not pccode.deploying()
-    with open(lock, "a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+def test_the_deploy_lock_is_seen():
+    """자리는 루트 conftest 가 머지 워커의 것에 묶었다."""
+    path = merge_worker.deploy_lock_path()
+    assert not pccode.deploying() and not os.path.exists(path)
+    os.makedirs(os.path.dirname(path))
+    with merge_worker._try_flock(path):
         assert pccode.deploying()
+        with pccode.no_deploy() as free:
+            assert not free
     assert not pccode.deploying()
+    with pccode.no_deploy() as free:
+        assert free and merge_worker._try_flock(path) is None, "그사이 배포가 못 시작한다"
+        assert not merge_worker.deploy_running(), "머지 워커는 배포로 안 읽는다"
+    merge_worker._try_flock(path).close()
+
+
+def test_both_know_the_same_deploy_lock(home):
+    """루트 conftest 밖의 자리 — 여기서는 묶여 있어 갈라져도 안 보인다."""
+    env = {**os.environ, "HOME": str(home), "WATCHDOG_HOME": str(home / "other"), "WATCHDOG_PLUGIN_PATH": ""}
+    got = subprocess.run([sys.executable, "-c", "import merge_worker, pccode; print(pccode.deploy_lock_path()); print(merge_worker.deploy_lock_path())"],
+                         env=env, cwd=os.path.dirname(pccode.__file__), capture_output=True, text=True, timeout=60)
+    assert got.stdout.split() == [str(home / ".watchdog" / "merge-deploy.lock")] * 2, got.stderr
+
+
+def test_a_test_cannot_look_at_the_real_deploy_lock(monkeypatch):
+    """진짜 자리로 되돌리면 배포가 돌든 안 돌든 진다."""
+    import pwd
+    real = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".watchdog", merge_worker.DEPLOY_LOCK_NAME)
+    monkeypatch.setattr(pccode, "deploy_lock_path", lambda: real)
+    with pytest.raises(wdhome.LiveStateInTest):
+        pccode.deploying()
 
 
 def _row(name, code="", state=pclink.LINKED, alive=True, why=""):

@@ -49,7 +49,7 @@ def test_거울이_없어져도_그_PC_의_세션이다(gone, conn, quiet, monke
     assert STOP(A[:8]) == (False, NEVER) and RESUME(A, "/w", "go") == (False, NEVER)
     with pytest.raises(sessguard.RegistryError, match="닿지 않는다"):
         coord.slot_state({"sid": A, "bg_id": A[:8]}, agents_all=lambda: pytest.fail("목록을 물었다"))
-    assert plainchat._elsewhere(conn, gone) == NEVER
+    assert plainchat._elsewhere(conn, gone) == f"{NEVER}. {plainchat.FAR_WAY}"
     # 이 PC 의 이슈와 새 이슈는 그대로 뜬다
     assert sessguard.check_start(conn, issue(conn, B)).ok and sessguard.check_start(conn, issue(conn)).ok
 

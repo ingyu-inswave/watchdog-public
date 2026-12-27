@@ -297,6 +297,6 @@ def test_sample_spec_and_catalog(conn):
     assert [v for v, _ in spec.options] == [0, 2, 3, 5]
     job = batch.CATALOG["dispose-sample"]
     assert job == {"name": "위임 처분 표본 대조", "action": "command", "run": "dispose_sample",
-                   "seed": [("0", "10:10")]}
+                   "where": "console", "seed": [("0", "10:10")]}
     assert batch.RUNNERS["dispose_sample"] is disposition.run_sample_batch
     assert re.fullmatch(r"\S+", disposition.AUDIT_TAG)

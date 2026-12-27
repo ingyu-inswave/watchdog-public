@@ -651,7 +651,8 @@ def test_bodies_open_no_database_and_no_screen(world, tmp_path):
             f"farside.VERBS['probe'].body({{'repos': {{'app': [[a['path'], '']]}}}})\n"
             "print(sorted({'ui', 'tracker', 'livediff', 'gitlog', 'codeview'} & set(sys.modules)))")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env = {**os.environ, "WATCHDOG_HOME": str(tmp_path / "빈 홈")}         # 앞 시험이 남긴 DB 를 `config` 가 읽으면 이 시험의 일이 아니다
+    # 앞 시험이 남긴 DB 를 `config` 가 읽으면 이 시험의 일이 아니다 — 루트 conftest 가 정한 `WATCHDOG_TRACKER_DB` 가 홈보다 먼저라 둘 다 빈 자리로 돌린다
+    env = {**os.environ, "WATCHDOG_HOME": str(tmp_path / "빈 홈"), "WATCHDOG_TRACKER_DB": str(tmp_path / "빈 홈" / "tracker.db")}
     p = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=60)
     assert (p.returncode, p.stdout.strip()) == (0, "[]"), p.stderr
 
@@ -897,3 +898,15 @@ def test_through_the_real_socket(world, short_dir, monkeypatch):
         t.join(10)
         os.close(tie)
     assert not t.is_alive()
+
+
+def test_a_pc_that_never_linked_says_so(world, monkeypatch, tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    for name in ("w1", "w9", "loopback"):
+        (run / f"link-{name}.json").write_text("{}")
+    monkeypatch.setattr("pclink.run_path", lambda *parts: str(run.joinpath(*parts)))
+    lost = wtread.far_trees().lost
+    assert list(lost) == ["w9"] and "아직 이은 적이 없어" in lost["w9"] and lost["w9"] in page("/live")
+    monkeypatch.setattr("mirror.pcs", lambda: [])
+    assert wtread.far_trees() == wtread.Far({}, {})

@@ -1093,9 +1093,32 @@ CREATE TABLE IF NOT EXISTS show (
   pc TEXT NOT NULL DEFAULT '',
   UNIQUE(pc, target));
 -- pc: 관제소가 일을 나눠 보내는 PC 등록부(이슈 #20228 판 2, `pcs`). name 은 영소문자·숫자·`-` 24자, ssh 는 `local`(이 머신) 또는
---   `[사용자@]호스트`. jobs run(무거운 실행만)|session(세션까지), session_slots 는 jobs=session 일 때만 0 이 아니다. on_mode always|sometimes —
+--   `[사용자@]호스트`. jobs run(무거운 실행만)|session(세션까지), session_slots 는 jobs=session 일 때만 0 이 아니다(작업자의 0 은 안 받는다, 관제소 PC 의
+--   0 은 전체 상한만 따른다, `pcpick`). on_mode always|sometimes —
 --   sometimes 는 꺼져도 알리지 않는다. rank 는 고르는 차례(작을수록 먼저). only_on_power 1 이면 전원에 꽂혔을 때만, only_on_net 은 IPv4
 --   대역(빈 값 = 안 본다). off_until 은 빼 두기 끝 epoch(0 = 안 빼 둠, -1 = 다시 켤 때까지), off_by·off_at 은 누가·언제(로컬 `_now()` 꼴).
+--   leaving 은 세션을 그만 받게 하는 중이면 그 걸음의 JSON, 아니면 ''(이슈 #20676, `pcleave`).
+-- pc_move: 끊긴 작업자의 이슈를 옮기는 장부(이슈 #20676 판 7, `pcmove`). 끊긴 한 번에 PC 와 이슈마다 한 행이고 issue_id 0 은 그 PC 전체다. choice 는
+--   사람이 고른 것(wait|move|seen, 안 골랐으면 ''. seen 은 꺼진 것을 봤다는 말이 든 「옮긴다」), done_at 은 옮긴 때(세션 행의 moved_at 과 같은 커밋), back_at 은 그 PC 가 돌아온 때다. back_at 이
+--   비어 있는 행이 지금의 것이다. to_pc 의 빈 글은 관제소 PC 다. head·wip 은 옮길 때 쓴 커밋으로, 돌아온 것과 견준다.
+--   lost_at 은 때가 아니라 적을 때 본 이음의 표지다(`pcmove._tie`) — 지금의 것과 다르면 그 PC 가 그사이 이어졌던 것이다.
+CREATE TABLE IF NOT EXISTS pc_move (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pc TEXT NOT NULL,
+  issue_id INTEGER NOT NULL DEFAULT 0,
+  lost_at TEXT NOT NULL DEFAULT '',
+  choice TEXT NOT NULL DEFAULT '',
+  by TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL DEFAULT '',
+  to_pc TEXT NOT NULL DEFAULT '',
+  head TEXT NOT NULL DEFAULT '',
+  wip TEXT NOT NULL DEFAULT '',
+  done_at TEXT NOT NULL DEFAULT '',
+  back_at TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT '',
+  more TEXT NOT NULL DEFAULT '');      -- JSON — 옮겼으면 발사문에 실을 것(`pcmove._more`), 못 옮겼으면 {"stuck": 까닭의 이름, "why": 글}
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pc_move_now ON pc_move(pc, issue_id) WHERE back_at='';
+CREATE INDEX IF NOT EXISTS idx_pc_move_issue ON pc_move(issue_id);
 CREATE TABLE IF NOT EXISTS pc (
   name TEXT PRIMARY KEY,
   ssh TEXT NOT NULL,
@@ -1111,7 +1134,8 @@ CREATE TABLE IF NOT EXISTS pc (
   off_by TEXT NOT NULL DEFAULT '',
   off_at TEXT NOT NULL DEFAULT '',
   created TEXT NOT NULL,
-  updated TEXT NOT NULL);
+  updated TEXT NOT NULL,
+  leaving TEXT NOT NULL DEFAULT '');
 -- pc_run: 무거운 실행 원장(이슈 #20228 판 3, `pcs`·`bin/pc-run`). 부른 한 번에 한 행 — 고른 PC 가 바뀌면(거절·끊김·안 받게 됨)
 --   같은 행의 pc 를 고치고 note 에 까닭을 잇는다(note 가 비지 않으면 대체). pc '' 는 아직 안 고름, caller merge|batch|session,
 --   state queued|running|done|failed|cancelled(failed = 기반 실패로 판정 없음). rc 는 종류 명령의 종료코드(없으면 NULL). beat 는 부른
@@ -1123,6 +1147,7 @@ CREATE TABLE IF NOT EXISTS pc (
 --   기다린다. fired 는 콘솔 펌프(`linepump`)가 부른 쪽을 이미 띄운 부름의 called 값이다(같으면 다시 안 띄운다).
 --   same 은 같은 워크트리의 같은 시험인지 가르는 열쇠(`pcrun` 이 짓는다, '' 면 안 묶인다), rides 는 매인 앞 행의 id 다(0 은 안 매임) — 앞 행이
 --   코드를 싣기 바로 앞에 기다리던 같은 same 의 행을 맨다(`pcs.run_fix`). 매인 행은 줄에 서지 않고, 앞 행의 결과로 닫힌 뒤에도 rides 가 남는다.
+--   src_pc 는 그 행을 부른 작업자 PC 의 이름이고 '' 면 관제소 PC 다(이슈 #20676) — 줄은 그 PC 에서 본 등록부로 차례를 센다(`pcs.line_rows`).
 --   칸이 beat 뒤인 이유: 옛 DB 는 _MIGRATE_COLS 의 ALTER 가 끝에 붙이므로 새 DB 도 같은 순서로 둔다.
 CREATE TABLE IF NOT EXISTS pc_run (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1148,8 +1173,18 @@ CREATE TABLE IF NOT EXISTS pc_run (
   waiter TEXT NOT NULL DEFAULT '',
   fired INTEGER NOT NULL DEFAULT 0,
   same TEXT NOT NULL DEFAULT '',
-  rides INTEGER NOT NULL DEFAULT 0);
+  rides INTEGER NOT NULL DEFAULT 0,
+  src_pc TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS pc_run_live ON pc_run(state, beat);
+-- deploy_state: 관제소 PC 에서 배포가 돈다는 알림(이슈 #20676) — 한 행이다. 배타는 관제소의 파일 잠금(`merge-deploy.lock`)이 하고, 이것은 그 잠금을
+--   못 보는 작업자의 머지 워커가 읽는다(`merge_worker.deploy_running`). unit 은 배포하는 프로세스, at 은 시작한 epoch, beat 는 마지막으로 알린 epoch,
+--   sha 는 배포하는 커밋(모르면 ''). 배포하던 것이 죽으면 행이 남으므로 beat 가 묵은 행은 안 도는 것이다.
+CREATE TABLE IF NOT EXISTS deploy_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  unit TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  beat INTEGER NOT NULL,
+  sha TEXT NOT NULL DEFAULT '');
 -- 바깥 도구 토큰(이슈 #20434 판 2) — 도구마다 하나. 원문은 안 두고 sha256 16진만, 하루 몫은 같은 행의 UPDATE 한 줄로 센다(tooltoken.py).
 CREATE TABLE IF NOT EXISTS tool_token (
   name    TEXT PRIMARY KEY,
@@ -1320,6 +1355,7 @@ BEGIN INSERT INTO search_journal(tbl, rid) VALUES ('project', OLD.id); END;
 
 # 마이그레이션 대상 — 옛 DB에 없는 컬럼만 ALTER 로 더한다(멱등).
 _MIGRATE_COLS = {
+    "pc": (("leaving", "TEXT NOT NULL DEFAULT ''"),),       # 세션을 그만 받게 하는 중(이슈 #20676)
     # 무거운 시험 한 줄(이슈 #20701) — 뜻은 `pc_run` 표의 주석.
     "pc_run": (
         ("came", "INTEGER NOT NULL DEFAULT 0"),
@@ -1330,6 +1366,7 @@ _MIGRATE_COLS = {
         ("fired", "INTEGER NOT NULL DEFAULT 0"),
         ("same", "TEXT NOT NULL DEFAULT ''"),
         ("rides", "INTEGER NOT NULL DEFAULT 0"),
+        ("src_pc", "TEXT NOT NULL DEFAULT ''"),
     ),
     # 사본 콘솔 거르기(이슈 #20059 판 2 Task 11) — 등록 때 잰 리슨 pid. 판 2 의 앞 회차 DB 에는 없다.
     "show": (
@@ -1558,6 +1595,8 @@ _MIGRATE_COLS = {
         ("driver", "TEXT NOT NULL DEFAULT ''"),       # 구동기(이슈 #20632), ''=Claude
         # 세션이 사는 PC(이슈 #20676), ''=관제소 PC. 앞의 칸들이 새 DB 에서도 여기서 붙으므로 CREATE TABLE 에 적으면 차례가 갈린다.
         ("pc", "TEXT NOT NULL DEFAULT ''"),
+        ("moved_at", "TEXT NOT NULL DEFAULT ''"),       # 이 회차의 이슈를 다른 PC 로 옮긴 때(이슈 #20676). `pc` 는 옛 PC 그대로다
+        ("moved_to", "TEXT NOT NULL DEFAULT ''"),       # 옮긴 PC, 빈 글은 관제소 PC(moved_at 이 있을 때만 뜻이 있다)
     ),
     # 실행기 팀 모드(팀 콘솔 P4, 이슈 #1159) — hello=실행기가 소개한 JSON · bye_at=bye 받은 시각 ·
     # offline_noted=꺼짐을 알린 시각(중복 알림 방지). 시각은 모두 콘솔이 받은 시각.
@@ -1621,6 +1660,10 @@ _MIGRATE_COLS = {
     "batch_run": (
         # 어느 스케줄이 띄웠나(이슈 #146). 수동 실행·옛 행은 NULL.
         ("schedule_id", "INTEGER"),
+        # 작업자에서 돈 몫(이슈 #20676) — 돈 PC(''=관제소 PC)와 보낸 부탁의 번호(32자). 한 회차의 줄들은 번호의 앞 24자가 같고 관제소
+        # PC 의 줄은 그 24자만 든다. 다른 PC 로 안 보낸 회차는 둘 다 ''.
+        ("pc", "TEXT NOT NULL DEFAULT ''"),
+        ("far_id", "TEXT NOT NULL DEFAULT ''"),
     ),
     "merge_request": (
         # 어느 저장소의 브랜치인가(이슈 #170). 기본값이 곧 사실인 근거는
@@ -2903,7 +2946,7 @@ def in_manual():
 @contextlib.contextmanager
 def hand_press(preview=False):
     """사람이 눌러 띄우는 발사인데 담당은 넘겨받지 않는 자리(코드 코멘트, 이슈 #20676) — 사람의 요청일 때만 `pressed()` 가 참이다. `preview` 는
-    누르면 될지를 미리 보이는 자리다: 화면의 GET 에는 출처가 안 심겨 있어 묻지 않고 참이다."""
+    출처를 묻지 않고 참이다: 누르면 될지를 미리 보이는 화면의 GET 과, 사람이 열어 두면 다시 띄우는 쪽이 없는 대화(`plainchat`)다."""
     kind, _detail, session = src_planted()
     before = getattr(_manual, "press", False)
     _manual.press = before or preview or kind in ("web", "cli") and not session
@@ -4070,6 +4113,16 @@ def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
     return [dict(r) for r in conn.execute(sql, args)]
 
 
+def title_search(conn, text, state=None):
+    """제목에 `text` 가 든 일 전부, id 순(이슈 #20676, `bin/issue list --title`). 상한도 보관 가림도 없다 — 배치 세션이
+    「그 제목의 이슈가 있나」를 물어, 하나라도 빠지면 또 만든다."""
+    sql, args = "SELECT * FROM issue_task WHERE title LIKE ? ESCAPE '\\'", [f"%{_like_escape(text)}%"]
+    if state:
+        sql += " AND state=?"
+        args.append(state)
+    return [dict(r) for r in conn.execute(sql + " ORDER BY id", args)]
+
+
 def open_tag_counts(conn, tags):
     """{태그: 열린 이슈 수} — `list_issues(tag=…)` 목록에서 끝난 것을 뺀 수와 같다(보관 중인 것도 빠진다). 목록은 `limit` 에
     잘리므로 수는 여기서 센다(이슈 #20028 결정 36). 질의 하나다(태그 수와 무관)."""
@@ -4406,18 +4459,18 @@ _QUEUE_ORDER = (" ORDER BY CASE prio WHEN 'high' THEN 0 WHEN 'normal' THEN 1"
                 " ELSE 2 END, (due IS NULL) ASC, due ASC, created ASC, id ASC")
 
 
-def _far_blocker():
-    """`(conn, 이슈) → 다른 PC 의 세션이 발사를 막는 까닭` — 산 목록을 한 번만 읽는다. 다른 PC 가 없으면 아무것도 안 읽고, 못 읽으면 안
-    막는다(발사 앞의 가드가 거절한다)."""
+def _far_blocker(conn, ids):
+    """`이슈 → 다른 PC 때문에 지금 못 띄우는 까닭` — 후보 `ids` 의 세션과 PC 의 형편을 한 번만 읽는다. 다른 PC 가 없으면 아무것도 안 읽고, 못 읽으면
+    안 막는다(발사 앞의 가드가 거절한다)."""
     import sessguard           # 함수 안 — sessguard 가 이 모듈을 부른다
     try:
-        rows = sessguard.registry_rows() if sessguard.has_far() else None
+        ask = sessguard.far_blocks(conn, ids) if sessguard.has_far() else None
     except sessguard.RegistryError:
-        rows = None
+        ask = None
 
-    def why(conn, iid):
+    def why(iid):
         try:
-            return rows is not None and sessguard.far_block(conn, iid, rows)
+            return ask is not None and ask(iid)
         except sessguard.RegistryError:
             return ""
     return why
@@ -4439,7 +4492,7 @@ def launch_queue(conn, limit=2, as_claude=None, pinned=None):
     다른 PC 의 세션이 막는 이슈(`sessguard.far_block`, 이슈 #20676)도 뺀다 — 같은 까닭으로 `limit` 을 먹지 않게.
 
     구동기 표식(`driver.pin_refusal`, 이슈 #20637)에 막힌 것은 빼고, 목록 `pinned` 를 주면 거기에 (행, 까닭)으로 담는다 — 고른 뒤 막히면
-    tick 마다 선점했다 되돌린다."""
+    tick 마다 선점했다 되돌린다. 갈 PC 에 갖출 것이 모자란 것(`farwait.short_of`)도 거기 담는다. 부르는 쪽이 `issues.tell_pin` 에 준다."""
     # 보관분은 이 큐에 안 든다(이슈 #712). **여기가 유일한 자리는 아니다** —
     # 저장소에서 `issues._auto_launch` 를 부르는 자리는 열셋이다(호출문 기준).
     # 자리마다 자동 발사 문(`launchgate.block`, 이슈 #20018)에 댈 길 `by` 가 다르다. 문이 길마다 무엇을
@@ -4521,8 +4574,12 @@ def launch_queue(conn, limit=2, as_claude=None, pinned=None):
                               blockers.get(row["id"], []))
         if chip != "ready":
             continue
-        far = _far_blocker() if far is None else far
-        if far(conn, row["id"]):
+        far = _far_blocker(conn, ids) if far is None else far
+        if held := far(row["id"]):
+            if pinned is not None:
+                import farwait     # 함수 안 — farwait 가 이 모듈을 부른다
+                if farwait.short_of(held) and team_auto_here(conn, row["id"]):
+                    pinned.append((dict(row), held))
             continue
         if not team_auto_here(conn, row["id"]):
             continue           # 다른 PC 가 띄울 팀 이슈(이슈 #20524) — 거른 행이 `limit` 도 순번도 먹지 않는다
@@ -6456,6 +6513,25 @@ def setting_set(conn, key, value):
     conn.commit()
 
 
+def deploy_say(conn, unit, at, sha=""):
+    """배포가 돈다고 적거나 맥박을 올린다. 배포는 파일 잠금 하나로 막혀 한 번에 하나라 앞의 행은 죽은 것이다."""
+    conn.execute("INSERT INTO deploy_state(id, unit, at, beat, sha) VALUES (1, ?, ?, CAST(strftime('%s','now') AS INTEGER), ?) "
+                 "ON CONFLICT(id) DO UPDATE SET unit=excluded.unit, at=excluded.at, beat=excluded.beat, sha=excluded.sha", (unit, int(at), sha))
+    conn.commit()
+
+
+def deploy_hush(conn, unit, at):
+    """제가 적은 알림을 지운다."""
+    conn.execute("DELETE FROM deploy_state WHERE unit=? AND at=?", (unit, int(at)))
+    conn.commit()
+
+
+def deploy_said(conn):
+    """지금 적힌 배포 → `{"unit", "at", "sha", "age": 맥박이 묵은 초}` 나 None. 나이는 DB 를 든 PC 의 시계로만 잰다 — 두 PC 의 시계가 어긋나도 같다."""
+    r = conn.execute("SELECT unit, at, sha, CAST(strftime('%s','now') AS INTEGER) - beat AS age FROM deploy_state WHERE id=1").fetchone()
+    return dict(r) if r else None
+
+
 def _merge_repo_where(repo):
     """저장소 줄 조건(이슈 #1538) — `repo` 가 None 이면 조건 없음(옛 뜻: 저장소를 가리지 않는다).
 
@@ -7709,6 +7785,12 @@ def sessions_by_issue(conn, iids):
                           (json.dumps(list(iids)),)):
         out.setdefault(r["issue_id"], []).append(dict(r))
     return out
+
+
+def tags_by_issue(conn, iids):
+    """{이슈: 태그 글} — 없는 번호는 빠진다."""
+    return {r["id"]: r["tags"] or "" for r in conn.execute("SELECT id, tags FROM issue WHERE id IN (SELECT value FROM json_each(?))",
+                                                           (json.dumps(list(iids)),))}
 
 
 def session_of_sid(conn, sid):
@@ -9525,21 +9607,177 @@ def batch_sched_delete(conn, sid):
 
 
 def batch_mark_run(conn, jid, sched_id, slot, ok, detail="", consume=False,
-                   touch_status=True):
+                   touch_status=True, pc="", far_id="", owe="", instead=""):
     """실행 1건. `consume` 이면 그 **스케줄의** 슬롯을 소진한다.
 
     `touch_status=False` 는 D8 의 '건너뜀' 기록 전용이다 — 발사하지 않은 것이
-    카드의 '마지막 결과' 를 덮으면 화면이 안 띄운 것을 띄웠다고 말한다."""
-    conn.execute(
-        "INSERT INTO batch_run(job_id,schedule_id,at,slot,ok,detail) "
-        "VALUES(?,?,?,?,?,?)",
-        (jid, sched_id, _now(), slot, 1 if ok else 0, detail))
+    카드의 '마지막 결과' 를 덮으면 화면이 안 띄운 것을 띄웠다고 말한다.
+
+    `pc`·`far_id` 는 작업자에서 도는 몫의 것이다(이슈 #20676, `batch._send_far`) → 새 행의 번호. `owe` 는 `batch_far_done` 의 것과 같다.
+    `instead` 는 이 결과를 기다리던 행의 `far_id` 다 — 같은 커밋에서 걷는다."""
+    if instead:
+        conn.execute("DELETE FROM batch_run WHERE far_id=? AND detail=?", (instead, FAR_WAIT))
+    rid = conn.execute(
+        "INSERT INTO batch_run(job_id,schedule_id,at,slot,ok,detail,pc,far_id) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (jid, sched_id, _now(), slot, 1 if ok else 0, detail, pc, far_id)).lastrowid
     if consume and sched_id:
         conn.execute("UPDATE batch_schedule SET last_run=?,updated=? WHERE id=?",
                      (slot, _now(), sched_id))
     if touch_status:
         conn.execute("UPDATE batch_job SET last_status=?,updated=? WHERE id=?",
                      (detail, _now(), jid))
+    if owe:
+        conn.execute(_SETTING_PUT, (FAR_OWED + far_id, owe, _now()))
+    conn.commit()
+    return rid
+
+
+FAR_OWED = "batch.far_owed."    # 진 줄마다 아직 안 나간 알림의 글(`setting`). 알린 회차가 지운다
+FAR_LAND = "batch.far_land."    # 결과와 함께 온, 관제소가 아직 안 받은 값의 JSON(`setting`). 받은 회차가 지운다
+FAR_ROUND = 24          # `batch_run.far_id` 에서 회차를 가리키는 앞자리
+FAR_WAIT = "도는 중 — 결과를 기다린다"          # 작업자에 보낸 몫의 줄(이슈 #20676). 이 글로 끝나는 줄만 `batch.settle_far` 가 고친다
+FAR_SKIP = "건너뜀 — 이 회차를 안 보냈다: "     # `batch._IDLE_RE` 가 읽는다
+
+
+def batch_far_idle(r):
+    """작업자의 줄이 결과가 아닌 까닭 — `wait` 도는 중, `skip` 안 보냈다, 결과면 빈 글. 둘 다 `ok=1` 이지만 성공도 실패도 아니다."""
+    if r["ok"] and launch_open(r["detail"]) == "going":
+        return "wait"
+    if not (r.get("far_id") and r["ok"]):
+        return ""
+    return "wait" if r["detail"].endswith(FAR_WAIT) else "skip" if FAR_SKIP in r["detail"] else ""
+
+
+LAUNCHING = "띄우는 중 — "             # 배치 세션을 띄우기 앞에 적는 줄(이슈 #20676). 띄운 쪽이 끝을 덮어쓰고, 도중에 죽었으면 `batch.settle_launching` 이 고친다
+LAUNCH_UNSURE = "떴는지 모른다 — "     # 다른 PC 가 답을 안 준 줄. `batch.settle_launch` 가 고친다
+LAUNCH_OPEN = LAUNCHING + "떴는지는 이 줄에 적힌다"
+_LAUNCH_ROW = re.compile(rf"(?:\[수동[^\]\n]*\] )?(?:({re.escape(LAUNCH_OPEN)}\Z)|{re.escape(LAUNCH_UNSURE)})")
+
+
+def launch_open(detail):
+    """이력의 글이 아직 모르는 띄우기의 줄인가 — `going` 띄우는 중, `unsure` 답을 못 들었다, 아니면 빈 글. 꼴 전체로 가른다: 다른 작업의 결과가 이 글을
+    옮겨 적을 수 있다(진 시험의 출력)."""
+    m = _LAUNCH_ROW.match(detail or "")
+    return "" if m is None else "going" if m[1] else "unsure"
+
+
+def batch_launch_pending(conn, jid, before=None):
+    """그 잡의 띄우기 가운데 떴는지 아직 모르는 가장 오래된 줄(띄우는 중이거나 답을 못 들었다), 없으면 None. `before` 를 주면 그 번호보다 앞의 것만
+    본다 — 두 발사가 겹치면 뒤의 것만 물러선다."""
+    return next((r for r in batch_launches_open(conn) if r["job_id"] == jid and r["id"] < (before or 1 << 62)), None)
+
+
+def batch_launch_since(conn, jid, after):
+    """`after` 번 줄 뒤에 그 잡이 세션을 띄웠거나 띄우는 중인가."""
+    return any(launch_bg_id(r["detail"]) or launch_open(r["detail"])
+               for r in batch_runs(conn, limit=1000, job_id=jid, after_id=after))
+
+
+def batch_run_top(conn, jid):
+    """그 잡의 가장 새 이력 줄의 번호, 없으면 0."""
+    return conn.execute("SELECT COALESCE(MAX(id), 0) FROM batch_run WHERE job_id=?", (jid,)).fetchone()[0]
+
+
+def batch_launches_open(conn):
+    """떴는지 아직 모르는 줄 전부(`batch_job` 의 `key`·`name` 을 얹어, 오래된 것부터)."""
+    return [dict(r) for r in conn.execute(
+        "SELECT br.*, bj.key AS key, bj.name AS name FROM batch_run br LEFT JOIN batch_job bj ON bj.id=br.job_id"
+        " WHERE instr(br.detail, ?)>0 OR instr(br.detail, ?)>0 ORDER BY br.id", (LAUNCHING, LAUNCH_UNSURE)) if launch_open(r["detail"])]
+
+
+def batch_launch_work(conn, run, jid, display, since):
+    """그 줄의 띄우기가 `work` 에 남긴 일 → 값과 결과가 사전인 행, 없으면 None. 다른 PC 에 보낸 것은 `tie.run` 으로, 이 PC 에 띄운 것은 이름과
+    때로 찾는다. 줄의 번호를 안 실은 부탁(표식을 못 적고 띄웠다)은 끝나지 않은 것만 잡의 번호로 찾는다."""
+    base = "SELECT id, state, payload, result, created, updated FROM work WHERE kind='session' AND json_valid(payload) AND "
+    r = (conn.execute(base + f"{_ASKED} AND json_extract(payload,'$.tie.run')=? ORDER BY id DESC LIMIT 1", (run,)).fetchone()
+         or conn.execute(base + f"{_ASKED} AND json_extract(payload,'$.tie.run') IS NULL AND json_extract(payload,'$.tie.batch')=?"
+                         " AND state IN ('leased','started','uncertain') ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
+         or conn.execute(base + f"NOT {_ASKED} AND json_extract(payload,'$.display')=? AND created>=? ORDER BY id LIMIT 1", (display, since)).fetchone())
+    return r and {**dict(r), "payload": json.loads(r["payload"]), "result": json.loads(r["result"] or "{}")}
+
+
+def batch_run_end(conn, rid, was, ok, detail, at=""):
+    """적어 둔 줄을 끝으로 고친다 → 고쳤나. 글이 `was` 그대로일 때만이다. 그 잡의 가장 새 줄이면 잡의 마지막 결과도 바꾼다. `at` 을 안 주면 지금이다."""
+    n = conn.execute("UPDATE batch_run SET ok=?, detail=?, at=? WHERE id=? AND detail=?", (1 if ok else 0, detail, at or _now(), rid, was)).rowcount
+    if n:
+        conn.execute("UPDATE batch_job SET last_status=?, updated=? WHERE id=(SELECT job_id FROM batch_run WHERE id=?)"
+                     " AND NOT EXISTS (SELECT 1 FROM batch_run WHERE job_id=batch_job.id AND id>?)", (detail, _now(), rid, rid))
+    conn.commit()
+    return n == 1
+
+
+def batch_run_get(conn, rid):
+    """이력 한 줄, 없으면 None."""
+    r = conn.execute("SELECT * FROM batch_run WHERE id=?", (rid,)).fetchone()
+    return dict(r) if r else None
+
+
+def batch_run_said(conn, jid, text, since=""):
+    """그 잡의 `since` 뒤 이력에 이 글이 든 줄이 있나."""
+    return conn.execute("SELECT 1 FROM batch_run WHERE job_id=? AND at>=? AND instr(detail, ?)>0 LIMIT 1", (jid, since, text)).fetchone() is not None
+
+
+def batch_run_drop(conn, rid):
+    """보내기 앞에 적어 둔 행을 걷는다 — 안 보낸 것이 밝혀졌다."""
+    conn.execute("DELETE FROM batch_run WHERE id=?", (rid,))
+    conn.commit()
+
+
+def batch_far_open(conn):
+    """작업자의 결과를 기다리는 실행 행(잡의 `key`·`name`·`catalog_key` 를 얹어, 오래된 것부터)."""
+    return [dict(r) for r in conn.execute(
+        "SELECT br.*, bj.key AS key, bj.name AS name, bj.catalog_key AS catalog_key, bj.repo_key AS repo_key FROM batch_run br"
+        " LEFT JOIN batch_job bj ON bj.id = br.job_id"
+        " WHERE br.pc<>'' AND br.far_id<>'' AND substr(br.detail, -length(?))=? ORDER BY br.id", (FAR_WAIT, FAR_WAIT))]
+
+
+def batch_far_done(conn, rid, was, ok, detail, owe="", land=None):
+    """기다리던 행을 결과로 고친다 → 고쳤나. 글이 `was` 그대로일 때만이다 — 다른 프로세스가 먼저 고친 것은 안 덮는다. 때(`at`)도 끝을 안 때로
+    옮긴다. 관제소 PC 의 줄과 같고, 보낸 때로 두면 그 사이에 나간 브리핑의 어느 창에도 안 든다.
+
+    `owe` 는 알려야 할 글이다. 같은 커밋에 적어 두니, 알리기 전에 회차가 끊겨도 다음 회차가 알린다(`batch_far_owed`). `land` 는
+    관제소가 받아서 할 값이고 같은 꼴로 남는다(`batch_far_landing`)."""
+    n = conn.execute("UPDATE batch_run SET ok=?, detail=?, at=? WHERE id=? AND detail=?", (1 if ok else 0, detail, _now(), rid, was)).rowcount
+    if n == 1 and (owe or land is not None):
+        far = conn.execute("SELECT far_id FROM batch_run WHERE id=?", (rid,)).fetchone()[0]
+        if owe:
+            conn.execute(_SETTING_PUT, (FAR_OWED + far, owe, _now()))
+        if land is not None:
+            conn.execute(_SETTING_PUT, (FAR_LAND + far, json.dumps(land), _now()))
+    conn.commit()
+    return n == 1
+
+
+def batch_far_landing(conn):
+    """받아 두고 아직 안 한 값 → `[(부탁의 번호, 값, 그 실행 행)]`. 행이 지워졌으면 빈 사전이다."""
+    out = []
+    for r in conn.execute("SELECT key, value FROM setting WHERE key>=? AND key<? ORDER BY updated, key", (FAR_LAND, FAR_LAND + "g")).fetchall():
+        far = r["key"][len(FAR_LAND):]
+        row = conn.execute("SELECT br.*, bj.key AS key, bj.name AS name, bj.catalog_key AS catalog_key FROM batch_run br"
+                           " LEFT JOIN batch_job bj ON bj.id = br.job_id WHERE br.far_id=?", (far,)).fetchone()
+        out.append((far, json.loads(r["value"]), dict(row) if row else {}))
+    return out
+
+
+def batch_far_landed(conn, far, detail="", owe=""):
+    """그 값을 받았다. `detail` 을 주면 받다가 진 것이라 그 줄을 실패로 고치고 알릴 글 `owe` 를 남긴다."""
+    n = conn.execute("DELETE FROM setting WHERE key=?", (FAR_LAND + far,)).rowcount
+    if n and detail:
+        conn.execute("UPDATE batch_run SET ok=0, detail=? WHERE far_id=?", (detail, far))
+        conn.execute(_SETTING_PUT, (FAR_OWED + far, owe, _now()))
+    conn.commit()
+
+
+def batch_far_owed(conn):
+    """작업자의 실패 가운데 아직 안 알린 것 → `{부탁의 번호: 글}`."""
+    return {r["key"][len(FAR_OWED):]: r["value"] for r in conn.execute(
+        "SELECT key, value FROM setting WHERE key>=? AND key<? ORDER BY updated, key", (FAR_OWED, FAR_OWED + "g"))}
+
+
+def batch_far_told(conn, ids):
+    """그 번호들의 알림이 나갔다."""
+    conn.executemany("DELETE FROM setting WHERE key=?", [(FAR_OWED + i,) for i in ids])
     conn.commit()
 
 
@@ -9589,15 +9827,25 @@ def _wrote_pc(pc):
 
 
 def any_far_session():
-    """세션 행이나 발사 원장에 다른 PC 가 적힌 것이 하나라도 있나(이슈 #20676) — 제 연결로 묻는다. DB 가 아직 없으면 거짓이다. 부르는 것은
-    `sessguard.has_far` 하나이고 답을 기억한다."""
+    """세션 행이나 발사 원장에 다른 PC 가 적힌 것이 하나라도 있나(이슈 #20676) — 제 연결로 묻는다. 모두 끝난 것을 보고 뺀 PC 의 것(`pcs_left`)은
+    안 센다. DB 가 아직 없으면 거짓이다. 부르는 것은 `sessguard.has_far` 하나이고 답을 기억한다."""
     if dbdoor.side(DB_PATH) != "door" and not os.path.exists(DB_PATH):
         return False
     conn = connect()
     try:
-        return any(conn.execute(f"SELECT 1 FROM {t} WHERE pc<>'' LIMIT 1").fetchone() for t in ("issue_session", "bg_launch"))
+        return any(conn.execute(f"SELECT 1 FROM {t} WHERE pc<>'' AND NOT EXISTS (SELECT 1 FROM setting WHERE key='{PC_LEFT}'||pc AND value>{at}) LIMIT 1").fetchone()
+                   for t, at in (("issue_session", "created"), ("bg_launch", "at")))
     finally:
         conn.close()
+
+
+PC_LEFT = "pc.left."            # `setting` 의 열쇠 머리 — 그 PC 의 세션이 모두 끝난 것을 보고 뺀 때(`pcleave`)
+
+
+def pcs_left(conn):
+    """→ {PC: 그 PC 의 세션이 모두 끝난 것을 보고 뺀 때}. 그 초 앞에 선 회차는 거기서 돌고 있지 않고, 다음 회차가 그 PC 를 기다릴 것도 없다. 같은 이름으로
+    다시 더해도 그 앞의 회차에는 그대로 듣는다."""
+    return {r[0][len(PC_LEFT):]: r[1] for r in conn.execute("SELECT key, value FROM setting WHERE key>=? AND key<?", (PC_LEFT, PC_LEFT[:-1] + "/"))}
 
 
 _ASKED = """payload LIKE '%"ask": "%'"""          # 다리로 보낸 일의 값에만 있는 칸 — 글 속의 따옴표는 `\\"` 라 안 걸린다
@@ -9620,7 +9868,7 @@ def errands_open(conn, iid, since):
     """이 이슈의 띄우기와 모든 이어 띄우기 가운데 다리로 보냈고 끝을 모르거나(`leased`·`started`·`uncertain`) 회차가 안 섰거나(`loose`) `since` 뒤에 된
     것 → 새것부터 `[{issue_id, kind, state, payload, result, lease_until, loose}]`(값과 결과는 사전). 이어 띄우기 행에는 이슈가 없어 부르는 쪽이
     세션으로 고른다. `iid` 가 None 이면 모든 이슈의 띄우기다 — 목록이 한 번에 읽는다."""
-    q = f"SELECT id, issue_id, kind, state, payload, result, lease_until, {LOOSE_LAUNCH} AS loose FROM work WHERE {{}} AND " + _ASKED
+    q = f"SELECT id, issue_id, kind, state, payload, result, lease_until, created, {LOOSE_LAUNCH} AS loose FROM work WHERE {{}} AND " + _ASKED
     going = "state IN ('leased','started','uncertain')"
     mine, who = ("issue_id IS NOT NULL", ()) if iid is None else ("issue_id=?", (int(iid),))
     got = [*conn.execute(q.format(f"{mine} AND kind IN ('launch','session') AND ({going} OR {LOOSE_LAUNCH} OR state='done' AND updated>=?)"), (*who, since)),
@@ -9628,6 +9876,63 @@ def errands_open(conn, iid, since):
            *conn.execute(q.format("id > (SELECT MAX(id) FROM work) - 500 AND state='done' AND kind='resume' AND updated>=?"), (since,))]
     return [{**dict(r), "payload": json.loads(r["payload"]), "result": json.loads(r["result"] or "{}")}
             for r in sorted(got, key=lambda r: -r["id"])]
+
+
+def pc_moves(conn, pc=None):
+    """옮기기 장부의 지금 행들(`back_at` 이 빈 것), `pc` 를 주면 그 PC 의 것."""
+    return [dict(r) for r in conn.execute("SELECT * FROM pc_move WHERE back_at=''" + (" AND pc=?" if pc is not None else "") + " ORDER BY id",
+                                          () if pc is None else (pc,))]
+
+
+def pc_move_set(conn, pc, iid, **cells):
+    """지금 행의 칸을 고친다(없으면 만든다). 커밋하지 않는다."""
+    conn.execute("INSERT INTO pc_move(pc, issue_id) VALUES (?,?) ON CONFLICT(pc, issue_id) WHERE back_at='' DO NOTHING", (pc, int(iid)))
+    conn.execute(f"UPDATE pc_move SET {', '.join(k + '=?' for k in cells)} WHERE pc=? AND issue_id=? AND back_at=''", (*cells.values(), pc, int(iid)))
+
+
+def session_moved(conn, iid, pc, rows, to_pc, now, *, head="", wip="", lost_at="", more="", then=None):
+    """이슈 `iid` 의 회차 `rows`(`issue_session` 의 id 들)를 `to_pc` 로 옮겨 갔다고 적고 장부의 행을 닫는다 — 한 커밋이다. 격리 파일을 적은 뒤에만 부른다
+    (`pcmove.mark`). 앞서 적은 때는 안 바꾼다. `pc` 에서 뜬 회차가 없으면 거기로 옮겨 왔던 표시의 갈 곳만 바꾼다. `then()` 은 같은 커밋에 드는 나머지 쓰기다."""
+    with conn:
+        conn.executemany("UPDATE issue_session SET moved_at=?, moved_to=? WHERE id=? AND issue_id=? AND moved_at=''", [(now, to_pc, r, int(iid)) for r in rows])
+        if not rows:
+            conn.execute("UPDATE issue_session SET moved_to=? WHERE issue_id=? AND moved_at<>'' AND moved_to=?", (to_pc, int(iid), pc))
+        pc_move_set(conn, pc, iid, to_pc=to_pc, head=head, wip=wip, done_at=now, lost_at=lost_at, more=more)
+        if then:
+            then()
+
+
+def moves_by_issue(conn, iids):
+    """`moves_done` 를 여러 이슈에 한 번에 — {이슈: {PC: 때}}, 옮긴 적이 없는 이슈는 빠진다."""
+    out = {}
+    for i, pc, at in conn.execute("SELECT issue_id, pc, MAX(done_at) FROM pc_move WHERE done_at<>'' AND issue_id IN (SELECT value FROM json_each(?))"
+                                  " GROUP BY issue_id, pc", (json.dumps(list(iids)),)):
+        out.setdefault(i, {})[pc] = at
+    return out
+
+
+def moves_done(conn, iid):
+    """→ {PC: 이슈 `iid` 를 그 PC 에서 마지막으로 옮긴 때}."""
+    return dict(conn.execute("SELECT pc, MAX(done_at) FROM pc_move WHERE issue_id=? AND done_at<>'' GROUP BY pc", (int(iid),)).fetchall())
+
+
+def moved_late(conn, iid, pc, bg, asked):
+    """떴는지 모르던 띄우기(`asked` 에 시켰다)가 옮긴 뒤에 뜬 것으로 밝혀졌다 — 그 회차도 옮겨 간 것이다. 커밋한다."""
+    done = moves_done(conn, iid).get(pc, "")
+    if done and asked <= done:
+        with conn:
+            conn.execute("UPDATE issue_session SET moved_at=?, moved_to=(SELECT to_pc FROM pc_move WHERE pc=? AND issue_id=? AND done_at=? ORDER BY id DESC LIMIT 1)"
+                         " WHERE issue_id=? AND bg_id=? AND moved_at=''", (done, pc, int(iid), done, int(iid), bg))
+
+
+def moved_bgs(conn, bgs):
+    """`bgs` 가운데 옮겨 간 회차인 것."""
+    return {r[0] for r in conn.execute("SELECT bg_id FROM issue_session WHERE moved_at<>'' AND bg_id IN (SELECT value FROM json_each(?))", (json.dumps(list(bgs)),))}
+
+
+def pc_move_follow(conn, old, new):
+    """이슈를 팀으로 올렸다 — 옮기기 장부의 행을 새 번호로. 새 번호에 지금 행이 이미 있으면 그것을 둔다. 커밋하지 않는다."""
+    conn.execute("UPDATE OR IGNORE pc_move SET issue_id=? WHERE issue_id=?", (int(new), int(old)))
 
 
 def move_asks(conn, old, new):
@@ -9644,7 +9949,23 @@ def last_sessions_of_pc(conn, pc, origins, since_iso):
     return [dict(r) for r in conn.execute(
         "SELECT s.bg_id, s.claude_sid FROM issue_session s JOIN issue_task i ON i.id=s.issue_id"
         f" WHERE s.id IN (SELECT MAX(id) FROM issue_session WHERE bg_id<>'' AND origin IN ({marks}) GROUP BY issue_id)"
-        " AND s.pc=? AND (i.state<>'done' OR i.done_at>=?) ORDER BY s.id DESC", (*origins, pc, since_iso))]
+        " AND s.moved_at='' AND s.pc=? AND (i.state<>'done' OR i.done_at>=?) ORDER BY s.id DESC", (*origins, pc, since_iso))]
+
+
+def spawning_on(conn, pc, since):
+    """그 PC 에 프로세스를 띄우라고 보냈고 그 세션이 다른 기록에 섰는지 아직 모르는 일 → `[(일 번호, 세션의 앞 8자나 빈 글, 끝났나)]`. 이슈 없는 대화도 든다.
+    끝난 것은 `since` 뒤에 끝난 것(부른 쪽이 `bg_launch` 를 적기 전이거나 산 목록에 아직 안 보일 수 있다)과 정산이 끝낼 띄우기(`loose_launches`, 때는 안 가린다)다. 진 일은 세션
+    번호를 남긴 것만 센다. 지운 이슈의 것은 정산이 안 끝내니 `since` 로만 센다."""
+    out = []
+    for r in conn.execute(
+            "SELECT id, state, json_extract(payload,'$.session_id') AS sid, CASE WHEN json_valid(result) THEN result END AS result FROM work"
+            " WHERE kind IN ('launch','session','resume') AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.pc') END=?"
+            " AND (state IN ('leased','started','uncertain') OR state IN ('done','failed') AND updated>=? OR id IN (SELECT value FROM json_each(?)))", (pc, since, json.dumps(loose_launches(conn, "9")))):
+        got = json.loads(r["result"] or "{}")
+        bg = got.get("id8") or got.get("stray") or (r["sid"] or "")[:8] * (r["state"] != "failed")
+        if bg or r["state"] != "failed":
+            out.append((r["id"], bg, r["state"] in ("done", "failed")))
+    return out
 
 
 def sessions_started_on(conn, pc, since_iso):
@@ -9794,20 +10115,54 @@ def batch_last_runs(conn):
     `MAX(id)` 와 함께 고른 벌거벗은 칸(`at`·`ok`·`detail`)은 **그 최댓값이
     나온 행의 값**이다 — SQLite 가 보장하는 동작이고(3.7.11+), 다른 DB 로
     옮길 일이 없으므로 서브쿼리 한 겹을 아낀다. `batch_run` 은 append-only 라
-    id 가 가장 큰 행이 곧 마지막 실행이다(`batch_mark_run` 이 INSERT 만 한다).
+    id 가 가장 큰 행이 곧 마지막 실행이다(행이 늘 뿐 지워지지 않는다).
+
+    여러 PC 에서 돈 잡은 마지막 회차의 줄 가운데 가장 나쁜 것이다(`batch_round_worst`, 이슈 #20676) — 그런 잡이 있을 때만 한 번 더 묻는다.
     """
-    return {int(r["job_id"]): dict(r) for r in conn.execute(
-        "SELECT job_id, MAX(id) AS id, at, ok, detail FROM batch_run"
+    last = {int(r["job_id"]): dict(r) for r in conn.execute(
+        "SELECT job_id, MAX(id) AS id, at, ok, detail, pc, far_id FROM batch_run"
         " GROUP BY job_id")}
+    marks = [r["far_id"][:FAR_ROUND] for r in last.values() if r["far_id"]]
+    if marks:
+        rounds = {}
+        for r in conn.execute(f"SELECT job_id, id, at, ok, detail, pc, far_id FROM batch_run WHERE substr(far_id,1,{FAR_ROUND})"
+                              f" IN ({','.join('?' * len(marks))}) ORDER BY id DESC", marks):
+            rounds.setdefault(int(r["job_id"]), []).append(dict(r))
+        last.update({jid: batch_round_worst(rows) for jid, rows in rounds.items()})
+    return last
+
+
+def batch_round_worst(runs):
+    """잡 하나의 실행 행(최신 먼저, 비지 않은 것) → 마지막 회차를 말할 행. 진 것, 도는 중, 건너뜀, 성공 차례이고 같으면 새것이다. 그 회차에 무슨 일이
+    있었나만 말한다 — 잡이 지금 성한지는 PC 마다의 마지막 결과(`batch_pc_last`)가 정한다."""
+    top = runs[0]
+    if not top.get("far_id"):
+        return top
+    mark = top["far_id"][:FAR_ROUND]
+    rank = {"wait": 1, "skip": 2, "": 3}
+    return min((r for r in runs if r["far_id"][:FAR_ROUND] == mark), key=lambda r: rank[batch_far_idle(r)] if r["ok"] else 0)
+
+
+def batch_pc_last(conn, jid):
+    """그 잡이 PC 마다 마지막으로 낸 결과의 행 — 최신 먼저. 도는 중과 건너뜀은 결과가 아니라 그 앞의 것을 준다."""
+    return [dict(r) for r in conn.execute(
+        "SELECT pc, MAX(id) AS id, at, ok, detail, far_id FROM batch_run WHERE job_id=? AND NOT (far_id<>'' AND ok=1"
+        " AND (substr(detail, -length(?))=? OR instr(detail, ?))) GROUP BY pc ORDER BY id DESC", (jid, FAR_WAIT, FAR_WAIT, FAR_SKIP))]
 
 
 def batch_recent_failures(conn, since):
-    """{잡 id: {"n": `since` 부터의 실패 수, "id"·"at"·"detail": 그 가운데 마지막 실패 행}} — 질의 한 번(이슈 #2310 판 2).
+    """{잡 id: {"n": `since` 부터의 실패 수, "id"·"at"·"detail"·"pc": 그 가운데 마지막 실패 행, "pcs": PC 마다의 마지막 실패 행(최신 먼저)}} —
+    질의 한 번(이슈 #2310 판 2).
 
     `MAX(id)` 곁의 벌거벗은 칸이 그 행의 값인 것은 위 `batch_last_runs` 와 같다. 실패가 없는 잡은 빠진다."""
-    return {int(r["job_id"]): {"n": r["n"], "id": r["id"], "at": r["at"], "detail": r["detail"]} for r in conn.execute(
-        "SELECT job_id, COUNT(*) AS n, MAX(id) AS id, at, detail FROM batch_run"
-        " WHERE ok=0 AND at>=? GROUP BY job_id", (since,))}
+    out = {}
+    for r in conn.execute("SELECT job_id, COUNT(*) AS n, MAX(id) AS id, at, detail, pc FROM batch_run"
+                          " WHERE ok=0 AND at>=? GROUP BY job_id, pc ORDER BY id DESC", (since,)):
+        row = {k: r[k] for k in ("id", "at", "detail", "pc")}
+        got = out.setdefault(int(r["job_id"]), {"n": 0, **row, "pcs": []})
+        got["n"] += r["n"]
+        got["pcs"].append(row)
+    return out
 
 
 def project_revs(conn, pid):

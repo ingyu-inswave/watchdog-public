@@ -152,7 +152,7 @@ def find_app_doc(key):
     return ""
 
 
-SOURCE_WORDS = {"app": "폰 앱", "audio": "녹음", "file": "파일", "paste": "붙여 넣기"}
+SOURCE_WORDS = {"app": "폰 앱", "audio": "녹음", "file": "파일", "paste": "붙여 넣기", "quick": "바로 녹음"}
 
 
 def source_word(meta):

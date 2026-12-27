@@ -1256,13 +1256,13 @@ def test_guide_names_every_basis_key_the_validator_accepts():
         assert "`%s`" % key in text, key
 
 
-def test_guide_cli_prints_note_path_for_the_slot(capsys):
+def test_guide_cli_prints_note_command_for_the_slot(capsys):
     day = briefing.today()
     rc = briefing.main(["guide", "--slot", "close", "--day", day])
     out = capsys.readouterr().out
     assert rc == 0
-    assert briefing.note_path(day, "close") in out
-    assert "@NOTE_PATH@" not in out and "threads" in out
+    assert "briefing note 마감" in out
+    assert "@NOTE_CMD@" not in out and "threads" in out
     rc = briefing.main(["guide", "--slot", "open", "--day", "../../etc"])
     assert rc == 1
 

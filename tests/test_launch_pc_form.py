@@ -26,6 +26,7 @@ from test_mirror_read import A, B, C, Pc, far_row, here, signed  # noqa: F401 �
 AWAY = "w1 에 지금 일을 시킬 수 없다"
 UNSURE = "w1 에 띄웠는지 모른다"
 SHUT = "w1 에 지금 못 띄운다"
+BARE = "갖췄는지 모른다(갖출 것을 아직 안 봤다)"          # 이 시험의 w1 은 갖출 것을 본 기록이 없다 — 저절로는 안 고르고, 골라도 된다
 
 
 def head(c, iid, **kw):
@@ -41,11 +42,33 @@ def field(fold):
                   for v, rest, name in re.findall(r'<option value="([^"]*)"([^>]*)>([^<]*)</option>', m.group(1))]
 
 
+AUTO = ("*", "저절로 고른다", False, True)          # 「PC」 칸의 첫 보기 — 처음 값이다
+AUTO_SHUT = ("*", "저절로 고른다", True, False)
+
+
+def goes(line):
+    """머리 줄의 「뜰 PC」 → (PC, 까닭), 그 줄이 없으면 None."""
+    m = re.search(r'<b class="pc-gn">([^<]*)</b> <span class="pc-gw">([^<]*)</span>', line)
+    return m and m.groups()
+
+
+def radios(line):
+    """머리 줄의 「바꾸기」를 펴면 서는 것 → [(값, 잠겼나, 골라져 있나, 곁의 글)]."""
+    return [(v, "disabled" in rest, "checked" in rest, sub) for v, rest, sub in
+            re.findall(r'<input type="radio" name="pc" form="[^"]*" value="([^"]*)"([^>]*)><b>[^<]*</b><span class="w">([^<]*)</span>', line)]
+
+
 def buttons(html):
     """누를 수 있는 단추와 잠긴 단추의 글."""
     got = [(attrs, re.sub(r"<span class=\"msr[^>]*>[^<]*</span>|<[^>]+>", "", body).strip())
            for attrs, body in re.findall(r"<button([^>]*)>(.*?)</button>", html, re.S)]
     return [t for a, t in got if "disabled" not in a], [t for a, t in got if "disabled" in a]
+
+
+def unpicked(c):
+    """작업자를 저절로는 안 고르게 한다 — 새 이슈는 관제소 PC 의 것이다. 고르기는 `test_pcpick` 이 본다."""
+    c.execute("UPDATE pc SET session_slots=0 WHERE ssh<>'local'")
+    c.commit()
 
 
 def hidden(html, name):
@@ -75,16 +98,18 @@ def test_세션을_받는_PC_가_없으면_칸이_안_선다(conn, road):  # noq
 
 
 @pytest.mark.parametrize("ran", [False, True])
-def test_처음_값은_앞_회차가_돈_PC_다(conn, road, ran):  # noqa: F811
+def test_처음_값은_저절로_고른다이고_뜰_PC_와_까닭이_선다(conn, road, ran):  # noqa: F811
     signed(conn, "w1")
     there()
     iid = new(conn)
     if ran:
         old(conn, iid)
     line, fold = head(conn, iid)
-    assert field(fold) == [("-", "관제소 PC", False, not ran), ("w1", "w1", False, ran)]
+    assert field(fold) == [AUTO, ("-", "관제소 PC", False, False), ("w1", f"w1 — {BARE}", False, False)]
     assert buttons(line)[0] == (["w1 에 다시 띄우기"] if ran else ["띄우기"])
-    assert hidden(line, "pc") == (["w1"] if ran else [])
+    assert not hidden(line, "pc") and [(v, on) for v, _off, on, _sub in radios(line)] == [("*", True), ("-", False), ("w1", False)]
+    assert goes(line) == (("w1", sessguard.LAST_WHY) if ran else ("관제소 PC", "받는 PC 가 여기뿐이다"))
+    assert (f"저절로 고르면 w1 — {sessguard.LAST_WHY}" if ran else "저절로 고르면 관제소 PC") in fold
 
 
 def test_수리_회차는_앞_회차로_안_친다(conn, road):  # noqa: F811
@@ -93,7 +118,7 @@ def test_수리_회차는_앞_회차로_안_친다(conn, road):  # noqa: F811
     iid = old(conn, new(conn))
     tracker.add_session(conn, iid, "수리", claude_sid=B, bg_id=B[:8], origin="repair", pc="")
     line, fold = head(conn, iid)
-    assert [v for v, _n, _d, sel in field(fold) if sel] == ["w1"] and buttons(line)[0] == ["w1 에 다시 띄우기"]
+    assert goes(line) == ("w1", sessguard.LAST_WHY) and f"저절로 고르면 w1 — {sessguard.LAST_WHY}" in fold and buttons(line)[0] == ["w1 에 다시 띄우기"]
 
 
 @pytest.mark.parametrize("break_, word", [("road", AWAY), ("folder", "w1 에 aa 저장소가 없다")])
@@ -103,10 +128,10 @@ def test_못_띄우는_PC_는_잠긴_채_까닭이_선다(conn, road, break_, wo
     if break_ == "road":
         road.tell(up=False)
     fresh = head(conn, new(conn))
-    assert field(fresh[1]) == [("-", "관제소 PC", False, True), ("w1", "w1", True, False)] and word in fresh[1]
+    assert field(fresh[1]) == [AUTO, ("-", "관제소 PC", False, False), ("w1", "w1", True, False)] and word in fresh[1]
     assert buttons(fresh[0])[0] == ["띄우기"]
     ran = head(conn, old(conn, new(conn)))
-    assert field(ran[1]) == [("", issues.PC_ASK, True, True), ("-", "관제소 PC", False, False), ("w1", "w1", True, False)] and "required" in ran[1]
+    assert field(ran[1]) == [("", issues.PC_ASK, True, True), AUTO_SHUT, ("-", "관제소 PC", False, False), ("w1", "w1", True, False)] and "required" in ran[1]
     assert buttons(ran[0]) == ([], ["w1 에 다시 띄우기"]) and f'<span class="dg-hint">{word}' in ran[0]
     assert buttons(ran[1])[0][0] == "이 옵션으로 띄우기"      # 관제소 PC 를 고르면 뜬다
 
@@ -117,13 +142,13 @@ def test_빼_둔_PC_는_새_일을_안_받고_하던_이슈는_이어_받는다(
     pcs.set_off(conn, "w1", pcs.OFF_UNTIL_ON, "나", 1_800_000_000.0)
     fresh = new(conn)
     line, fold = head(conn, fresh)
-    assert field(fold) == [("-", "관제소 PC", False, True), ("w1", "w1", True, False)] and "w1 은 지금 빼 둔 PC 다" in fold
+    assert field(fold) == [AUTO, ("-", "관제소 PC", False, False), ("w1", "w1", True, False)] and "w1 은 지금 빼 둔 PC 다" in fold
     assert buttons(line)[0] == ["띄우기"]
     assert issues.handle_session_launch(fresh, form(pc="w1", quick="1"))[0] == 409 and road.did == local == []
-    for pc in ("w1", ""):                                       # 골라도, 안 골라도 거기에 뜬다
+    for pc, full in (("w1", ""), ("*", " · 자리가 다 찼다 1/1")):      # 골라도, 안 골라도 거기에 뜬다. 둘째는 첫 이슈의 세션이 자리를 채운 뒤다
         iid = old(conn, new(conn))
         line, fold = head(conn, iid)
-        assert field(fold) == [("-", "관제소 PC", False, False), ("w1", "w1", False, True)]
+        assert field(fold) == [AUTO, ("-", "관제소 PC", False, False), ("w1", f"w1 — {BARE}{full}", False, False)] and goes(line)[0] == "w1"
         assert "w1 은 빼 둔 PC 지만 이 이슈의 앞 회차가 거기서 돌아" in fold and "지금 빼 둔" not in fold and buttons(line)[0] == ["w1 에 다시 띄우기"]
         assert issues.handle_session_launch(iid, form(pc=pc, quick="1"))[2] and tracker.sessions_for(conn, iid)[0]["pc"] == "w1"
         conn.execute("UPDATE work SET updated='2026-01-01T00:00:00'")
@@ -166,6 +191,7 @@ def _twenty(conn, road, how):  # noqa: F811
 @pytest.mark.parametrize("how", ["ok", "repair", "unsure", "resume", "off", "shut", "gone"])
 def test_목록이_한_번에_낸_판정이_이슈마다의_것과_같다(conn, road, told, how):  # noqa: F811
     iids, rows_ = _twenty(conn, road, how), sessguard.registry_rows()
+    unpicked(conn)
     with tracker.hand_press(preview=True):
         want = {i: (sessguard.launch_pc(conn, i), sessguard._gate(conn, i, rows_)[:3]) for i in iids}
     said = []
@@ -173,7 +199,7 @@ def test_목록이_한_번에_낸_판정이_이슈마다의_것과_같다(conn, 
     got = sessguard.launch_spots(conn, iids)
     conn.set_trace_callback(None)
     assert {i: (pc, a[:3]) for i, (pc, a) in got.items()} == want
-    assert len([q for q in said if not q.startswith("--")]) <= 7
+    assert len([q for q in said if not q.startswith("--")]) <= 10
     assert got[iids[-1]] == ("", sessguard._Away(left=[]))
     first = got[iids[0]]
     assert first[0] == ("" if how == "gone" else "w1") and bool(first[1].why) == (how in ("unsure", "resume", "shut"))
@@ -187,18 +213,19 @@ def test_저장소_폴더는_뜰_PC_의_것을_본다(conn, road, local, tmp_pat
     iid = old(conn, new(conn))
     line, fold = head(conn, iid)
     assert buttons(line) == (["w1 에 다시 띄우기"], []) and "세션 못 띄움" not in line and "w1 의 <b>aa</b> 폴더에서 뜬다" in line
-    assert field(fold) == [("-", "관제소 PC", True, False), ("w1", "w1", False, True)]
+    assert field(fold) == [AUTO, ("-", "관제소 PC", True, False), ("w1", f"w1 — {BARE}", False, False)]
     assert "관제소 PC 에서 못 띄운다 — 폴더가 없다" in fold and "이 옵션으로 띄우기" in buttons(fold)[0]
     assert issues.handle_session_launch(iid, form(pc="w1", quick="1"))[2] and road.did and local == []
 
 
 def test_관제소_PC_에_뜰_이슈는_폴더가_없으면_지금처럼_잠기고_다른_PC_는_고를_수_있다(conn, road, tmp_path):  # noqa: F811
     signed(conn, "w1")
+    unpicked(conn)
     there()
     (tmp_path / "aa").rmdir()
     line, fold = head(conn, new(conn))
     assert "세션 못 띄움" in line and buttons(line)[0] == []
-    assert field(fold) == [("", issues.PC_ASK, True, True), ("-", "관제소 PC", True, False), ("w1", "w1", False, False)] and "이 옵션으로 띄우기" in buttons(fold)[0]
+    assert field(fold) == [("", issues.PC_ASK, True, True), AUTO_SHUT, ("-", "관제소 PC", True, False), ("w1", "w1", False, False)] and "이 옵션으로 띄우기" in buttons(fold)[0]
     there(folder=["/딴곳"])
     assert "이 옵션으로 띄우기" in buttons(head(conn, new(conn))[1])[1]
 
@@ -232,8 +259,10 @@ def test_되돌려_보낸_까닭은_어느_PC_였는지_알_때만_댄다(conn, 
 
 def test_사람이_안_바꾼_칸은_골랐다고_안_적는다(conn, road, local):  # noqa: F811
     signed(conn, "w1")
+    unpicked(conn)
     there()
-    one, two = old(conn, new(conn)), new(conn)
+    one, two, three = old(conn, new(conn)), new(conn), new(conn)
+    assert issues.handle_session_launch(three, form(pc="*"))[2] and not any("띄운 PC" in x for x in logs(conn, three))
     assert issues.handle_session_launch(one, form(pc="w1"))[2]
     assert issues.handle_session_launch(two, form(pc="-"))[2]
     assert any("앞 회차가 돈 PC" in x for x in logs(conn, one)) and not any("띄운 PC" in x for x in logs(conn, two))
@@ -423,7 +452,8 @@ def test_목록과_머리_줄과_누른_답이_같은_말을_한다(conn, road, 
     iid = staged(conn, road, how)
     line, _fold = head(conn, iid)
     offers = [b for b in buttons(line)[0] if "띄우기" in b]
-    assert bool(offers) == (lands is not None) and (lands is None or hidden(line, "pc") == ([pc] if pc else []))
+    assert bool(offers) == (lands is not None) and (lands is None or not hidden(line, "pc"))
+    assert lands is None or goes(line) == (None if how == "gone" else ("w1", goes(line)[1]))
     for where, html in places(conn, iid).items():
         if lands is None:
             assert word in html and "/sessions/launch" not in html and f'href="/issues/{iid}#launch"' in html, where
@@ -468,7 +498,7 @@ def test_목록의_판정은_이슈가_몇이든_한_번에_읽는다(conn, road
     flow.attach_launch(conn, page)
     lines = [launch_line(r) for r in page]
     conn.set_trace_callback(None)
-    assert len(said) <= 12 and (len(asked), len(read)) == (1, 1)
+    assert len(said) <= 14 and (len(asked), len(read)) == (1, 1)
     assert UNSURE in lines[0] and "<form" not in lines[0] and all("w1 에 다시 띄우기" in x for x in lines[1:])
     assert flow_view._pc_value(page[0]) == [("pc", UNSURE, UNSURE)] and flow_view._pc_value(page[1])[0][2] == "w1"
 
@@ -560,7 +590,7 @@ def test_목록이_훑는_폴더는_이슈가_몇이든_같다(conn, road, tmp_p
     seen.clear()
     got = issues.launch_marks(conn, iids, key_of)
     assert len(seen) == few, seen[:20]
-    assert all(v == {"launch_pc": "", "launch_shut": "", "launch_unsure": False} for v in got.values())
+    assert all(v == {"launch_pc": "", "launch_shut": "", "launch_unsure": False, "launch_to": ""} for v in got.values())
 
 
 def test_거울이_아는_세션이_여럿이어도_이_PC_의_기록_폴더는_한_번만_훑는다(conn, road, tmp_path, monkeypatch):  # noqa: F811

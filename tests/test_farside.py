@@ -208,7 +208,9 @@ def fetch(home, *refs, url="far:edge", into="hub", **kw):
 def test_only_the_words_in_the_table_are_answered(worker, edge, do, args, code):
     worker.parent()
     if code == "ok":
-        assert farside.ask("w1", do, args, timeout=20) == ({"ok": True, "len": 0, "pid": worker.server()}, b"")
+        row, body = farside.ask("w1", do, args, timeout=20)
+        here, gen, whose, error = row.pop("owner")            # 다리가 누구의 작업자인지 여기서 듣는다
+        assert abs(row.pop("now") - time.time()) < 20 and (row, body) == ({"ok": True, "len": 0, "pid": worker.server()}, b"") and type(here) is bool and type(gen) is int and (whose, error) == (str(whose), str(error))
         return
     with pytest.raises(farside.Gone if code == "gone" else farside.Failed) as e:
         farside.stream("w1", do, args, timeout=20)

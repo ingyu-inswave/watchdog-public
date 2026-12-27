@@ -158,8 +158,8 @@ def test_count_text_counts_other_cards_and_omits_empty_parts():
     for key, items in work.items():
         paths = [p for p, _l, _i in items]
         mine = [p for p in paths if p in ("/issues", "/merge")]
-        # 저절로 선 기술지원·대화는 내 메뉴 카드에 서니 내 메뉴로 센다
-        auto = [p for p in paths if p in mymenu_page.AUTO_P]
+        # 저절로 선 화면(앞 화면이 내 메뉴에 있는 것 — 기술지원·대화)은 내 메뉴 카드에 서니 내 메뉴로 센다
+        auto = [p for p in paths if mymenu_page.AUTO_P.get(p) in ("/issues", "/merge")]
         hid = [p for p in paths if p == "/rules"]
         shown = len(paths) - len(mine) - len(auto) - len(hid)
         want = f"{shown}칸"

@@ -12,7 +12,7 @@ import pcs
 import tracker
 from test_far_acts import wd  # noqa: F401 — 픽스처
 from test_far_launch import C, GONE, WAIT, conn, local, logs, new, road, there, told  # noqa: F401 — 픽스처
-from test_far_rounds import A, B, before, decide, ended, opened, parked, quiet, reply, shut, tags, talking, texts, turn  # noqa: F401 — 픽스처
+from test_far_rounds import A, B, aside, balks, before, decide, ended, opened, parked, quiet, reply, shut, tags, talking, texts, turn, waiting  # noqa: F401 — 픽스처
 from test_mirror_read import far_row, signed
 
 ASK = 5001
@@ -62,7 +62,7 @@ def test_계정_여유_쪽은_요건을_안_집는다(conn):  # noqa: F811
     tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG)
     assert batch.acct_waiters(conn) == [] and batch._held_rows(conn)[:2] == ([], [])
     tracker.add_issue_tag(conn, iid, tracker.WAIT_PC_TAG)
-    acct, pc, _told = batch._held_rows(conn)
+    acct, pc, *_ = batch._held_rows(conn)
     assert acct == [] and [r["id"] for r in pc] == [iid]
 
 
@@ -302,3 +302,15 @@ def test_옮긴_것은_합쳐지고_짝이_없는_결정은_옛_번호에_남는
     farwait.move(conn, old, to, {a: 901, b: 902}, {})
     assert set(farwait.read(conn, to).dids) == {"901", "902"} and farwait.read(conn, old) is None
     assert isinstance(conn, sqlite3.Connection) and not conn.in_transaction
+
+
+def test_빼_둔_PC_의_산_세션이_거절한_요청_답도_차례마다_다시_안_보낸다(conn, road, waiting, monkeypatch):  # noqa: F811
+    tracker.claim_issue_tag(conn, waiting, tracker.WAIT_DECISION_TAG)
+    ask(conn, monkeypatch, waiting)
+    aside(conn)
+    balks(road)
+    turn()
+    seen = logs(conn, waiting)
+    turn()
+    turn()
+    assert len(texts(road)) == 1 and logs(conn, waiting) == seen and farwait.read(conn, waiting).asks

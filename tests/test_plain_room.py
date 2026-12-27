@@ -130,6 +130,16 @@ def test_start_held_waits_for_room_then_launches_once(conn, runs):
     assert len(runs) == 1 and "진단해줘" in runs[0]["prompt"] and not plainchat.get(conn, iid)["hold_at"]
 
 
+def test_a_chat_does_not_wait_for_an_account_whose_usage_is_never_read(conn, runs, monkeypatch):
+    """갈 PC 가 관제소가 모르는 계정으로 로그인해 있다(이슈 #20676) — 읽힐 날이 없으니 맡긴 글을 띄우고, 멈춘 대화에 보낸 글도 바로 보낸다."""
+    iid = _held()
+    os.remove(config.ACCT_ROOM_PATH)
+    assert plainchat._wait_facts(plainchat.room(conn, iid=iid))[0] == "쓴 양이 읽히면 시작한다" and plainchat.room_wait(conn, iid, False, 0) > 0
+    monkeypatch.setattr(plainchat.launchgate.acctroom, "strange", lambda pc, **k: True)
+    assert "10분 안에" in plainchat._wait_facts(plainchat.room(conn, iid=iid))[0] and plainchat.room_wait(conn, iid, False, 0) == 0
+    assert plainchat.start_held(conn) == 1 and len(runs) == 1
+
+
 def test_failed_held_launch_is_an_ordinary_failure_not_a_retry(conn, runs):
     iid = _held()
     _room(10)
@@ -169,7 +179,7 @@ def _child(db, log, gate, rc):
         time.sleep(0.3)
         return "x", rc, L.OK_OUT if rc == 0 else "boom"
     dispatch.run_claude, dispatch.agents = run, lambda: []
-    launchgate.room_state = lambda conn, now=None: launchgate.Room("room", 1, "fin03", 90, None)
+    launchgate.room_state = lambda conn, now=None, pc="": launchgate.Room("room", 1, "fin03", 90, None)
     c = tracker.connect()
     gate.wait()
     plainchat.start_held(c)
@@ -198,7 +208,7 @@ def test_batch_tick_starts_held_chats(conn, runs):
     _room(10)
     assert batch.start_held_chats() == 1 and len(runs) == 1
     main = inspect.getsource(batch).split('if __name__ == "__main__":')[-1]
-    assert main.index("resume_on_acct(_now_arg)") < main.index("start_held_chats()")
+    assert main.index("resume_on_acct(_now_arg") < main.index("start_held_chats()")
 
 
 # ── 거두기·고치기·지금 시작하기 ─────────────────────────────────────────────

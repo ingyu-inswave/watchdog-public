@@ -45,6 +45,7 @@ if __name__ == "__main__":
     sys.modules.setdefault("retention", sys.modules[__name__])
 
 import config
+import farjobs
 import notify
 import selfcheck
 import sitecfg
@@ -85,8 +86,10 @@ _CLEAN_TO_KEYS = {"name", "root", "days", "min_days"}
 # `members` — 이름으로 맞는 형제 폴더 여럿을 한 자리로 재는 칸(`~/.cache/i<번호>*` 꼴). 부를 때 읽는 함수(경로 목록)라
 # 사이트 TOML 로는 적을 수 없다. `path` 는 그 부모 폴더의 표시용이고 크기·개수·나이는 항목 폴더에서만 난다.
 _MEMBERS_FIELD = "members"
-CLEAN_API = 2   # 2: `members`·`clean_verb`·`clean_to` 칸. 플러그인은 `retention.CLEAN_API >= 2` 일 때만 싣는다(1 은 `clean`·`clean_why`)
+CLEAN_API = 3   # 3: `clean` 의 `far`. 2: `members`·`clean_verb`·`clean_to` 칸. 플러그인은 `retention.CLEAN_API >= 2` 일 때만 싣는다(1 은 `clean`·`clean_why`)
 _CLEAN_HOOKS = ("plan", "apply", "lock")
+# `clean` 의 네 번째 칸 `far(값) -> {"plan", "apply"}` 은 없어도 된다(이슈 #20676) — 다른 PC 에서 도는 재기와 지우기다. 값은 그 자리 정리 잡의
+# `farjobs` 의 `carry()` 가 관제소에서 뜬 것이고, 온전하지 않으면 던진다. 없는 자리는 다른 PC 에서 손으로 못 비운다(`retention_far`)
 LOG_MAX_BYTES = 1_000_000
 
 # 핵심 자리 키 — 플러그인은 이 키를 못 쓴다(`plugin_registry._retention_check`). 머지 큐 스윕은 저장소마다 한 줄이라
@@ -207,11 +210,11 @@ def _clean_hooks(key, spec, source):
         return None
     if source == "site":
         raise ValueError(f"{key}: clean 은 사이트 설정으로 적을 수 없다")
-    if not (isinstance(clean, dict) and set(clean) == set(_CLEAN_HOOKS) and all(callable(clean[h]) for h in _CLEAN_HOOKS)):
+    if not (isinstance(clean, dict) and set(clean) - {"far"} == set(_CLEAN_HOOKS) and all(map(callable, clean.values()))):
         raise ValueError(f"{key}: clean 은 {_CLEAN_HOOKS} 함수 셋을 가진 dict 여야 한다")
     if not str(spec.get("runner") or "").startswith("batch:"):
         raise ValueError(f"{key}: clean 은 실행기가 batch:<잡 키> 인 자리만 갖는다")
-    return {h: clean[h] for h in _CLEAN_HOOKS}
+    return dict(clean)
 
 
 def _clean_why(key, why):
@@ -274,11 +277,41 @@ def _archive_ages_out(path):
         return False
 
 
-def core_places():
+def _repo_paths():
+    """등록 저장소마다의 자리 `{키: 글}`."""
+    return {k: (spec or {}).get("path") or "" for k, spec in list(config.MERGE_REPOS.items())}
+
+
+def _tmp_swept():
+    """임시 폴더 정리 잡이 켜져 있나."""
+    import tmpsweep
+    try:
+        return tmpsweep.job_on()
+    except Exception as e:  # noqa: BLE001 — 잡 표를 못 읽으면 꺼진 것으로 본다(대장은 산다)
+        print(f"[retention] 임시 폴더 정리의 켜짐을 못 읽었다: {e}", file=sys.stderr)
+        return False
+
+
+def _tmp_far(given):
+    """`tmp` 자리의 `clean["far"]` — 기준은 관제소의 설정이고 산 자리는 그 PC 에서 뜬다. 값의 검사는 `tmpsweep._far` 와 같다."""
+    import functools
+    import tmpsweep
+    if why := farjobs.stale(given):
+        raise ValueError(why)
+    rule = given.get("rule")
+    if not (isinstance(rule, dict) and set(rule) == set(tmpsweep.Rule._fields)
+            and all(type(v) in (int, float) and 0 < v < float("inf") for v in rule.values())):
+        raise ValueError("지우는 기준이 모자란다")
+    rule = tmpsweep.Rule(**rule)
+    return {"plan": functools.partial(tmpsweep.clean_plan, rule=rule), "apply": functools.partial(tmpsweep.clean_apply, rule=rule)}
+
+
+def core_places(known=None):
     """관제소 자신이 지우는 자리. 상수는 실행기 모듈에서 **그 자리에서** 읽는다(복사 금지).
 
     머지 큐의 남은 워크트리 스윕(`merge_worker.sweep_leftover_worktrees`)은 저장소마다 `.claude/worktrees` 뿌리
-    하나라 등록 저장소(`config.MERGE_REPOS`)마다 한 줄을 세운다."""
+    하나라 등록 저장소(`config.MERGE_REPOS`)마다 한 줄을 세운다. `known` 은 DB 에서 읽는 둘 `{"repos", "tmp_swept"}` 이고, 작업자
+    PC 의 몸통이 관제소가 뜬 것을 준다."""
     import herask_db
     import merge_worker
     import state_backup
@@ -308,18 +341,15 @@ def core_places():
         "clean_why": {"short": "5분마다 돎",
                       "long": "머지 워커가 5분마다 5일 지난 백업을 지운다 — 손으로 만든 폴더(meta.json 없음)는 지우지 않는다(결정 20485.1)"}},
         source="core"))
-    try:
-        swept = tmpsweep.job_on()
-    except Exception as e:  # noqa: BLE001 — 잡 표를 못 읽으면 꺼진 것으로 본다(대장은 산다)
-        print(f"[retention] 임시 폴더 정리의 켜짐을 못 읽었다: {e}", file=sys.stderr)
-        swept = False
+    swept = _tmp_swept() if known is None else known["tmp_swept"]
     # 정리 잡은 꺼진 채 심는다 — 안 켠 관제소에서 「정리 잡 꺼짐」이 울리지 않게 켜졌을 때만 실행기로 올린다. 나이 상한을 안 적는 까닭은
     # 산 자리와 남의 소유는 아무리 오래돼도 남기 때문이다(적으면 늘 「상한 넘음」이다).
     out.append(make_place("tmp", {
         "label": "임시 폴더", "path": tmpsweep.ROOT, "owner": "tmpsweep", "stale_days": 1,
         "disposal": "비우기" if swept else "알림만", "runner": f"batch:{tmpsweep.JOB_KEY}" if swept else "",
         "note": "지우는 나이는 설정 화면 「임시 폴더 정리」가 정한다" if swept else "정리 잡이 꺼져 있다 — 배치 화면에서 켠다",
-        "clean": {"plan": tmpsweep.clean_plan, "apply": tmpsweep.clean_apply, "lock": lambda: config.TMP_SWEEP_LOCK} if swept else None,
+        "clean": {"plan": tmpsweep.clean_plan, "apply": tmpsweep.clean_apply, "lock": lambda: config.TMP_SWEEP_LOCK,
+                  "far": _tmp_far} if swept else None,
         "clean_off": not swept},
         source="core"))
     # 정리는 새로 물을 때 돈다(`herask_db.sweep`) — 배치 잡이 없고, 오래 안 물으면 파일이 남으므로 나이 상한도 안 적는다
@@ -338,8 +368,7 @@ def core_places():
         "clean_why": {"short": "하루 한 번 지움",
                       "long": "5분 감시 회차가 하루 한 번 기한이 지난 소리를 지운다"}},
         source="core"))
-    for rkey, spec in list(config.MERGE_REPOS.items()):
-        root = (spec or {}).get("path")
+    for rkey, root in (_repo_paths() if known is None else known["repos"]).items():
         if not root:
             continue
         out.append(make_place(f"merge-leftover-{_slug(rkey)}", {
@@ -404,14 +433,14 @@ def merge_places(core, plugin, site, errors):
     return list(out.values())
 
 
-def places(errors=None):
-    """대장 전체(핵심 → 플러그인 → 사이트 순). `errors` 목록을 주면 건너뛴 항목의 사유가 쌓인다."""
+def places(errors=None, known=None):
+    """대장 전체(핵심 → 플러그인 → 사이트 순). `errors` 목록을 주면 건너뛴 항목의 사유가 쌓인다. `known` 은 `core_places` 의 것이다."""
     errors = [] if errors is None else errors
     site = sitecfg.get("retention.places", {})
     if not isinstance(site, dict):
         errors.append("site [retention.places] 가 표가 아니다")
         site = {}
-    return merge_places(core_places(), plugin_places(errors), site, errors)
+    return merge_places(core_places(known), plugin_places(errors), site, errors)
 
 
 def scan_settings():
@@ -1189,14 +1218,14 @@ def anchor_for_path(path):
     return f"u-{base}-{hashlib.sha1(path.encode('utf-8')).hexdigest()[:6]}"
 
 
-def _publish(event, title, body, anchor):
+def _publish(event, title, body, anchor, pc=""):
     """selfcheck `_publish` 와 같은 꼴 — 단추 없음, 실패는 high(4)·warning. 링크는 그 줄로 바로 간다."""
     if event == "to_ok":
         kind, prio, tags = "watch_ok", 3, ["white_check_mark"]
     else:
         kind, prio, tags = "watch_fail", 4, ["warning"]
     # 꼴 하나 — 제목 「🔴 보관: <자리> <무엇>」에서 앞 표지와 「보관:」을 뺀 말이 요지다(대상은 보관 한 곳이라 about 은 「보관」)
-    sent, gate = notify.emit_detail(kind, title, body=body, url=f"{config.OPS_SVC_BASE}/retention#{anchor}",
+    sent, gate = notify.emit_detail(kind, title, body=body, url=f"{config.OPS_SVC_BASE}/retention{f'?pc={pc}' if pc else ''}#{anchor}",
                                     prio=prio, tags=tags, actions=[],
                                     about="보관", gist=re.sub(r"^\S+\s+보관:\s*", "", title))
     if not sent and not gate:
@@ -1297,6 +1326,31 @@ def apply_alerts(rec, pl, jobs, st, now, publish=None):
                 "\n".join(gone), "unlisted")
 
 
+def far_alerts(pl, st, now, publish=None):
+    """다른 PC 의 마지막 측정을 창구로 읽어 상한과 대장 밖 큰 자리를 판정하고 알린다(이슈 #20676). 상태는 PC 마다 따로 두고, 한 번 본 기록은 다시 안 본다.
+    못 읽은 PC 와 묵은 기록은 건너뛴다 — 모르는 것은 정상도 탈도 아니다. 그쪽 측정은 이 회차와 나란히 도니 하루 늦게 알릴 수 있다."""
+    import farside
+    import mirror
+    publish = publish or _publish
+    try:
+        names = [pc for pc in mirror.pcs() if pc != mirror.LOOP]
+    except mirror.Unreadable as e:
+        print(f"[retention] 다른 PC 를 못 셌다: {e}", file=sys.stderr)
+        return
+    for pc in names:
+        try:
+            rounds = json.loads(farside.ask(pc, "retention", {}, timeout=20)[1])["rounds"]
+            rec = next((r for r in reversed(rounds) if "places" in r), None)
+            box = st.setdefault(f"retention:pc:{pc}", {})
+            if rec is None or now - rec["ts"] > MEASURE_STALE_SEC or box.get("ts") == rec["ts"]:
+                continue
+            apply_alerts(rec, [{**p, "runner": ""} for p in pl], {}, box, now,
+                         publish=lambda ev, title, body, anchor, pc=pc: publish(ev, title.replace("보관: ", f"보관: {pc} 의 ", 1), body, anchor, pc))
+            box["ts"] = rec["ts"]
+        except Exception as e:  # noqa: BLE001 — 한 PC 의 탈이 이 PC 의 기록과 다른 PC 를 막지 않는다
+            print(f"[retention] {pc} 의 보관 기록을 못 봤다: {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def run_measure(dry_run=False, now=None, run=None):
     """측정 한 회차 — 기록 한 줄을 쓰고 전이 알림을 낸다. `dry_run` 이면 아무것도 안 쓰고 안 알린다.
     측정이 예외로 죽어도 기록에는 `err` 한 줄을 남긴다(그 줄은 화면과 자체 점검이 「측정 실패」로 읽는다)."""
@@ -1323,6 +1377,7 @@ def run_measure(dry_run=False, now=None, run=None):
         print(f"[retention] 측정 기록을 못 썼다 — {e}", file=sys.stderr)
     st = state.load(config.RETENTION_STATE_PATH)
     apply_alerts(rec, pl, jobs, st, now)
+    far_alerts(pl, st, now)
     state.save(config.RETENTION_STATE_PATH, st)
     return rec
 
@@ -1372,6 +1427,41 @@ def run_batch():
     if p.returncode != 0:
         return False, f"측정 유닛 기동 실패(rc={p.returncode}): {(p.stderr or p.stdout or '').strip()[:150]}"
     return True, f"측정 시작 — 유닛 {UNIT}"
+
+
+# ── 작업자 PC 의 몫(이슈 #20676) ────────────────────────────────────────
+
+def _carry():
+    home = os.path.expanduser("~").rstrip("/") + "/"
+    return {"tmp_swept": _tmp_swept(),
+            "repos": {k: "~/" + p[len(home):] if p.startswith(home) else p for k, p in _repo_paths().items()}}
+
+
+def _step_aside():
+    """이 프로세스와 뒤에 띄울 `du` 를 관제소의 측정 유닛과 같은 값으로 낮춘다."""
+    os.nice(10)
+    try:
+        subprocess.run(["ionice", "-c", "3", "-p", str(os.getpid())], capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _far(given):
+    """작업자에서 도는 몸통 — 재서 그 PC 의 기록에 한 줄 남긴다. 상한과 잡의 판정, 알림은 관제소의 몫이라 여기서 안 한다."""
+    if not (isinstance(given, dict) and isinstance(given.get("repos"), dict) and isinstance(given.get("tmp_swept"), bool)):
+        return False, "안 쟀다 — 관제소가 준 저장소 목록이 모자란다"
+    _step_aside()
+    _load_plugins()
+    now, errors = time.time(), []
+    try:
+        rec = measure(places(errors, given), scan_settings(), now=now)
+    except Exception as e:
+        _append({"ts": int(now), "at": _iso(now), "err": f"{type(e).__name__}: {e}"})
+        raise
+    _append({**{k: v for k, v in rec.items() if not k.startswith("_")}, **({"ledger_errors": errors} if errors else {})})
+    late = sum(1 for m in rec["places"].values() if m.get("partial"))
+    return True, (f"자리 {len(rec['places'])}곳을 쟀다 · 대장 밖 큰 자리 {len(rec['unlisted'])}곳 · {rec['took_sec']}초"
+                  + (f" · 다 못 잰 자리 {late}곳" if late else ""))
 
 
 # ── CLI ───────────────────────────────────────────────────────────────
@@ -1430,6 +1520,8 @@ def main(argv=None):
         print("(--dry-run — 기록·전이 상태·알림 없음)")
     return 0
 
+
+farjobs.register(JOB_KEY, carry=_carry, far=_far, wall=2700)
 
 if __name__ == "__main__":
     sys.exit(main())

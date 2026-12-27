@@ -238,9 +238,10 @@ def kv(rows):
 
 
 def _registry(j):
+    far = j.get("far")
     decl = ("아직 못 읽었다" if not j["path"] or not j["probed_at"]
             else f"정상 · 커밋 {j['sha'][:7]}" if j["manifest_ok"] else "없음 · 게이트 없음" if j.get("absent") else "깨짐")
-    rows = ((repos.origin_word(j["github"]), j["github"] or "없음"), ("기본 브랜치", j["base"]), ("이 PC 의 폴더", j["path"] or "없음"),
+    rows = ((repos.origin_word(j["github"]), j["github"] or "없음"), ("기본 브랜치", j["base"]), (f"{far['hub']} 의 폴더" if far else "이 PC 의 폴더", j["path"] or "없음"),
             ("폴더 신뢰", "아직 모른다" if not j["path"] else "있음" if j["trusted"] else "없음"), ("선언 파일", decl),
             ("소속", "팀 저장소" if j["team"] else "개인 저장소"), ("프로젝트 기본", _projects_text(j)))
     return _fold("등록 정보", kv(rows))
@@ -255,7 +256,11 @@ def _info(j, token, now):
         go += new_link(j["key"], "", f"<b>이 저장소에 새 이슈 맡기기</b>{ui.icon('chevron_right')}", "rs-go")
     # 게이트·내보내기·시점은 설정 화면 머지 큐 카드에 있다 — 세션을 못 띄워도 늘 선다(이슈 #20168 판단 18)
     go += _link(f"/settings#merge-{j['key']}", f"<b>게이트·내보내기·시점 보기</b>{ui.icon('chevron_right')}", "rs-go")
-    return (f'<div class="rs-k">{_check_form(j, token, now)}{_status(j, token)}{go}{_facts(j)}'
+    top = where = ""
+    if "far" in j:                      # 다른 세션 PC 가 있을 때만 선다
+        import repos_pcs
+        top, where = repos_pcs.head(j), repos_pcs.section(j, token)
+    return (f'<div class="rs-k">{_check_form(j, token, now)}{top}{_status(j, token)}{go}{_facts(j)}{where}'
             f'<div class="rs-folds">{_auto(j)}{_registry(j)}</div>{_power(j, token)}</div>')
 
 
@@ -265,10 +270,13 @@ def row_html(j, token, *, now=None, busy=False):
     """저장소 하나의 행(뿌리 `data-key="repo-<키>"`). `busy` 면 점검 중 꼴로 선다."""
     now = now or _dt.datetime.now()
     icon, cls = STATE[j["state"]]
-    tail = j["tail"] + (f" 외 {j['more']}" if j["more"] else "")
+    tail, pc_cell = j["tail"] + (f" 외 {j['more']}" if j["more"] else ""), ""
+    if "far" in j:
+        import repos_pcs
+        tail, pc_cell = repos_pcs.tail(j) + tail, repos_pcs.cell(j)
     title = (f'<span class="rs-nm" title="{ui.esc(j["word"])} · {ui.esc(tail)}"><b>{ui.esc(j["name"])}</b>'
              f'<span class="rs-key">{ui.esc(j["key"])}</span></span>')
-    cells = "".join(
+    cells = pc_cell + "".join(
         f'<span class="rs-tl rs-cell" title="{ui.esc(j["caps"][k]["text"])}"><span class="rs-vh">{label} </span>'
         f'<span class="rs-cap {_fact(j, k)[1]}">{ui.icon(_fact(j, k)[0])}<span>{ui.esc(j["caps"][k]["cell"])}</span></span></span>'
         for k, label in CAPS)
@@ -322,15 +330,18 @@ def render_list(judged, token, *, now=None):
     now = now or _dt.datetime.now()
     if not judged:
         return _empty(token)
-    heads = "".join(f"<span>{label}</span>" for _k, label in CAPS)
-    return (f'<div data-repos><div class="rs-hd"><p class="rs-sum">{ui.esc(_summary(judged))}</p>'
+    heads, far, live = "".join(f"<span>{label}</span>" for _k, label in CAPS), "", ""
+    if "far" in judged[0]:
+        import repos_pcs
+        heads, far, live = '<span class="rh-cell">PC</span>' + heads, ' class="rh-far"', repos_pcs.list_live(judged, token)
+    return (f'<div data-repos{far}><div class="rs-hd"><p class="rs-sum">{ui.esc(_summary(judged))}</p>'
             f'{_add_form(token, "더하기", "rs-btn")}</div>'
             f'<section class="rs-sec"><div class="rs-sh"><h2>등록된 저장소</h2>'
             f'<span class="rs-aside">{ui.esc(_checked(judged, now))}</span>'
             f'<button type="button" class="rs-txt" data-repo-check-all data-ptr-press>{ui.icon("refresh")}모두 점검</button></div>'
             f'<p class="rs-note rs-net">{ui.esc(_net(judged, now))}</p>'
             f'<div class="rs-thead" aria-hidden="true"><span class="rs-th0">저장소</span>{heads}</div>'
-            f'<div class="rs-list">{"".join(row_html(j, token, now=now) for j in judged)}</div></section></div>')
+            f'<div class="rs-list">{"".join(row_html(j, token, now=now) for j in judged)}</div></section>{live}</div>')
 
 
 # ── 저장소를 안 정한 이슈 ────────────────────────────────────────────
@@ -388,9 +399,12 @@ def judged():
     try:
         conn.execute("PRAGMA query_only=1")            # 여는 길은 쓰지 않는다(결정 62)
         facts = repo_state.collect(conn)
+        import repos_pcs            # 늦은 import — 그쪽이 이 모듈을 싣는다
+        far = repos_pcs.facts(conn, facts["repos"])
     finally:
         conn.close()
-    return [repo_state.judge(key, facts) for key in facts["repos"]], facts
+    js = [repo_state.judge(key, facts) for key in facts["repos"]]
+    return js if far is None else [{**j, "far": far[j["key"]]} for j in js], facts
 
 
 def content(token):

@@ -426,14 +426,37 @@ def level(conn, changes=None):
     return s if s != "auto" else auto_level(read_changes() if changes is None else changes)
 
 
-def mem_tight():
-    """이 PC 에 쓸 수 있는 메모리가 `OPEN_MEM_MIN` 밑인가 — 못 읽으면 모자란 것으로 본다(무제한은 메모리를 볼 수 있을 때만 연다)."""
+def mem_tight(pc=""):
+    """`pc`(빈 글이면 이 PC, 아니면 그 PC 의 마지막 표본)에 쓸 수 있는 메모리가 `OPEN_MEM_MIN` 밑인가 — 못 읽으면 모자란 것으로 본다(무제한은 메모리를 볼 수 있을 때만 연다)."""
+    if pc:
+        import pcs              # 함수 안 — 다른 PC 를 볼 때만 쓴다
+        return sample_tight(next((p.get("sample") for p in (pcs.read_state() or {}).get("pcs") or () if p.get("name") == pc), None))
     try:
         with open("/proc/meminfo", encoding="ascii") as f:
             kv = dict(line.split(":", 1) for line in f if ":" in line)
         return int(kv["MemAvailable"].split()[0]) < OPEN_MEM_MIN * int(kv["MemTotal"].split()[0])
     except (OSError, ValueError, KeyError, IndexError):
         return True
+
+
+def sample_tight(sample):
+    """PC 의 표본(`pcs.normalize`)으로 본 `mem_tight` — 못 쟀으면 모자란 것으로 본다."""
+    left = (sample or {}).get("mem_avail_pct")
+    return not isinstance(left, (int, float)) or left < OPEN_MEM_MIN * 100
+
+
+def _all_tight(conn):
+    """세션이 뜰 수 있는 PC 가 모두 메모리가 모자란가 — 이 PC 가 넉넉하면 더 안 본다."""
+    if not mem_tight():
+        return False
+    import sessguard            # 함수 안 — sessguard 가 싣는 모듈이 많다. 이 PC 의 메모리가 모자랄 때만 쓴다
+    try:
+        if not sessguard.has_far():
+            return True
+    except sessguard.RegistryError:
+        return True
+    import pcpick
+    return not pcpick.roomy(conn)
 
 
 def opened(conn, kind):
@@ -448,10 +471,10 @@ def typed(conn, kind):
 
 
 def picks(conn, kind):
-    """단계마다 실제로 쓰는 수 — `typed` 에, 높음을 무제한으로 풀었고 메모리가 넉넉하면 높음은 `UNLIMITED` 다. `kind` 는 `KINDS` 의 열쇠.
+    """단계마다 실제로 쓰는 수 — `typed` 에, 높음을 무제한으로 풀었고 메모리가 넉넉한 PC 가 있으면 높음은 `UNLIMITED` 다. `kind` 는 `KINDS` 의 열쇠.
     부를 때마다 메모리를 다시 읽는다. 여럿을 잇따라 띄우는 tick 은 건마다 `tick_cap` 으로 다시 물어야 도중에 막힌다."""
     out = typed(conn, kind)
-    if opened(conn, kind) and not mem_tight():
+    if opened(conn, kind) and not _all_tight(conn):
         out["high"] = UNLIMITED
     return out
 

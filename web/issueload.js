@@ -18,15 +18,18 @@ var WARN = 2.0;       // 이 코어 이상이면 주의 색
 
 /* ── 순수 부분 ── */
 function fmt(v) { return (Math.round(v * 10) / 10).toFixed(1); }
-/* info: `{cpu, gate, n}`(없으면 0 으로 읽는다), low: 이 이슈를 낮춰 두었나. 안 낼 때 null, 낼 때 `{text, cls, tip}` */
-function badge(info, low) {
+/* info: `{cpu, gate, n, pcs}`(없으면 0 으로 읽는다), low: 이 이슈를 낮춰 두었나, lost: 이 이슈의 세션이 있는데 못 읽은 PC(이슈 #20676 — 빈칸은
+   「안 쓴다」로 읽히니 「모름」을 세운다). 안 낼 때 null, 낼 때 `{text, cls, tip}` */
+function badge(info, low, lost) {
   var cpu = info && +info.cpu > 0 ? +info.cpu : 0, gate = info && +info.gate > 0 ? +info.gate : 0, n = info && +info.n > 0 ? +info.n : 0;
   low = !!low;
-  if (cpu < MIN && !low) return null;
-  var text = cpu >= MIN ? fmt(cpu) + '코어' + (low ? ' · 낮춤' : '') : '낮춤';
+  if (cpu < MIN && !low && !lost) return null;
+  var text = (cpu >= MIN ? [fmt(cpu) + '코어'] : []).concat(low ? ['낮춤'] : [], lost ? ['모름'] : []).join(' · ');
   var tip = '이 이슈 프로세스 ' + n + '개 · 세션과 워크트리 ' + fmt(Math.max(0, cpu - gate)) + '코어';
   if (fmt(gate) !== '0.0') tip += ' · 머지 게이트 ' + fmt(gate) + '코어';
+  for (var pc in (info && info.pcs) || {}) tip += ' · ' + pc + ' ' + fmt(info.pcs[pc]) + '코어';
   tip += ' · 5초 표본';
+  if (lost) tip = lost + ' 의 값을 못 읽었다' + (cpu >= MIN ? ' · 읽은 것은 ' + tip : '');
   if (low) tip += ' · 낮춘 이슈 — 되돌리기는 행 시트';
   return {text: text, cls: cpu >= WARN ? 'wr' : '', tip: tip};
 }
@@ -38,7 +41,7 @@ function plan(reply, nums) {
   if (!reply || reply.state !== 'ready') return null;
   var issues = reply.issues || {}, lowSet = {}, out = {};
   (reply.low || []).forEach(function (n) { lowSet[String(n)] = true; });
-  nums.forEach(function (n) { out[n] = badge(issues[n], lowSet[n]); });
+  nums.forEach(function (n) { out[n] = badge(issues[n], lowSet[n], (reply.unknown || {})[n]); });
   return out;
 }
 /* 행 하나에 알약을 맞춘다 — 같으면 속성을 안 건드린다(깜빡임·관찰 소음 없음) */

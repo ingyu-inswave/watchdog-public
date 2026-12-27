@@ -261,3 +261,27 @@ def test_the_errand_mark_of_this_machine_does_not_reach_the_suite(tmp_path):
     with pytest.MonkeyPatch.context() as m:
         m.setenv("WATCHDOG_HOME", str(tmp_path / "home"))
         assert not errand.used() and wdhome.path("run", errand._LOCK) == str(tmp_path / "home" / "run" / errand._LOCK)
+
+
+def test_the_first_list_mark_of_this_machine_is_never_written_by_the_suite(monkeypatch):
+    """작업자의 잡이 남기는 「첫 목록을 냈다」 표시는 진짜 홈에 안 선다(이슈 #20676) — 남으면 그 PC 를 처음 이은 날 정리가 목록 없이 지운다.
+    conftest 를 빼고 돌리면 쓰는 함수가 던진다."""
+    import os
+
+    import farjobs
+    import wdhome
+    live = os.path.join(wdhome.root(), "run", "far-jobs")
+    seen = os.path.exists(live) and sorted(os.listdir(live))
+    assert farjobs.listed("zz-conftest", [])[0]
+    assert not farjobs.first("zz-conftest")
+    assert (os.path.exists(live) and sorted(os.listdir(live))) == seen
+    import mirror
+    miss = os.path.join(wdhome.root(), "run", "mirror-miss.jsonl")
+    was = os.path.exists(miss) and os.stat(miss).st_size
+    mirror.miss("zz-conftest")
+    assert os.path.exists(wdhome.path("run", "mirror-miss.jsonl")) and (os.path.exists(miss) and os.stat(miss).st_size) == was
+    monkeypatch.setattr(wdhome, "path", lambda *parts: os.path.join(wdhome.default_root(), *parts))
+    monkeypatch.setattr(os, "makedirs", lambda *a, **k: pytest.fail("막이보다 먼저 폴더를 만들었다"))
+    for write in (lambda: farjobs._write(farjobs._listed("zz-conftest"), {}), lambda: farjobs._hold("zz-conftest")):
+        with pytest.raises(wdhome.LiveStateInTest):
+            write()

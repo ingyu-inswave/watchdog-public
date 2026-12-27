@@ -19,6 +19,7 @@ lanex 줄 곁 값(판 3 — lane 저장소→merge.lane 답, push_next 저장소
 import bisect
 import datetime as _dt
 import math
+import time
 
 import codestage
 import config
@@ -347,13 +348,45 @@ def needs_rows(rows, repairs, uncertain):
     return out
 
 
+_LOST = {}          # 저장소 키 → (잰 때, `repos_pcs.lost_plan` 의 답). 조각이 4초마다 묻는다
+_LOST_KEEP = 10
+
+
+def _lane_keys(facts):
+    only = facts.get("only")          # 보는 저장소의 줄 하나(이슈 #20179 판 4 — `merge_queue.queue_facts`), None 이면 등록 표 전부
+    return [k for k in config.MERGE_REPOS if only is None or k == only]
+
+
+def lost_plan(key):
+    """집이 안 닿는 저장소의 앞일, 닿으면 None. 다른 PC 를 집으로 둔 저장소가 아니면 아무것도 안 읽는다."""
+    if not pcmark.lost_home(key):
+        return None
+    at, got = _LOST.get(key, (0, None))
+    if not 0 <= time.monotonic() - at < _LOST_KEEP or not at:
+        import repos_pcs
+        import tracker
+        try:
+            conn = tracker.connect_ro()
+            try:
+                got = repos_pcs.lost_plan(conn, key)
+            finally:
+                conn.close()
+        except Exception as e:  # noqa: BLE001 — 줄은 「모름」으로 선다
+            print(f"[merge] {key} 의 집이 어떻게 될지 못 읽었다: {type(e).__name__}: {e}", flush=True)
+            got = None
+        _LOST[key] = (time.monotonic(), got)
+    return got
+
+
 def halt_items(facts):
     """정지한 저장소마다 행 하나(이슈 #20115 결정 4) — 「손댈 것」 맨 위. 첫 줄은 이슈 화면 정지 행과 같은 글, 꼬리는 줄 행의
     정지 글(`_halt_lane`)이다. `lane` 은 누르면 열 줄의 저장소 키 — 요청 행이 아니라 큐 번호·몸통·서명이 없다."""
     return [{"lane": key, "kind": "halt", "word": LANE_WORD["halt"],
              "title": flow_view.halt_title(merge_queue._repo_label(key), why, facts["now"]),
              "tail": _halt_lane(facts, key, repair_row(facts, key))[0]}
-            for key, why in (facts.get("halts") or {}).items()]
+            for key, why in (facts.get("halts") or {}).items()] + [
+        {"lane": key, "kind": "halt", "word": "멈춤", "title": f"{merge_queue._repo_label(key)} 머지가 섰다", "tail": p["cell"], "ic": "wait"}
+        for key in _lane_keys(facts) if key not in (facts.get("halts") or {}) and (p := lost_plan(key)) and p["ask"]]
 
 
 def live_items(facts):
@@ -774,10 +807,9 @@ def lane_rows(facts):
     `kick` 은 옛 요약 카드의 「지금 처리」가 가리키던 큐 번호(차례 기다림 줄에서 워커가 없을 때만), 없으면 None."""
     out = []
     lx = facts.get("lanex") or {}
-    only = facts.get("only")          # 보는 저장소의 줄 하나(이슈 #20179 판 4 — `merge_queue.queue_facts`), None 이면 등록 표 전부
     # 시험 줄(이슈 #2669, `linestate.for_view`) — 꺼졌으면 None, 못 읽었으면 `{"unread": True}`. 값은 맨 위 블록과 같은 것을 읽는다
     line = facts.get("line")
-    for key in (k for k in config.MERGE_REPOS if only is None or k == only):
+    for key in _lane_keys(facts):
         host = ((lx.get("hosts") or {}).get(key) or {}).get("short") or ""
         wait = None if line else (lx.get("batch_wait") or {}).get(key)     # 줄이 켜지면 옛 PC 기다림 말은 안 쓴다
         bw = batch_word((lx.get("lane") or {}).get(key), facts["now"], wait, linewords.gate_cell(line, key))
@@ -850,13 +882,20 @@ def lane_rows(facts):
             now_cell = ("ok", "쉼")
         out_tail, out_cell = _out_part(facts, key)
         today_cells, today_tail = _today_part(facts, key)
-        out.append({"key": key, "label": merge_queue._repo_label(key), "kind": kind, "word": UNSURE if now_cell[0] == "lost" else LANE_WORD[kind],
+        plan = lost_plan(key) if kind != "halt" else None
+        if plan:                                            # 집이 안 닿는다 — 저절로 옮기면 흐리게, 사람이 풀어야 하면 노랑(`repos_pcs.lost_plan`)
+            state = plan["cell"] + (f" · {state}" if run is not None or unc else "")
+            now_cell = ("wait" if plan["ask"] else "lost", "멈춤" + (f" · {plan['since']}" if plan["since"] else ""))
+        elif kind != "halt" and now_cell[0] != "lost" and (lost := pcmark.lost_home(key)):      # 앞일을 못 읽었다 — 쉬는 것으로 안 읽힌다
+            state, now_cell = lost + (f" · {state}" if unc else ""), ("lost", UNSURE)
+        out.append({"key": key, "label": merge_queue._repo_label(key), "kind": kind, **({"lost": plan["cell"]} if plan else {}),
+                    "word": "멈춤" if plan else UNSURE if now_cell[0] == "lost" else LANE_WORD[kind],
                     "q": len(queued),
                     "tail": [state] + ([today_tail] if today_tail else []) + ([f"배치 게이트 {bw}"] if bw else [])
                             + ([out_tail] if out_tail else []),
                     "cells": {"now": now_cell, "gate": gate, "batch": bw or "—", "out": out_cell, **today_cells},
                     "kick": kick,
-                    "sig": _lane_sig(facts, key, kind, kick, int(unc[0]["id"]) if unc else None)})
+                    "sig": _lane_sig(facts, key, kind, kick, int(unc[0]["id"]) if unc else None) + (f"|{plan['cell']}" if plan else "")})
     return out
 
 

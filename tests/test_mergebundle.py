@@ -56,7 +56,7 @@ def test_holds_that_send_a_request_alone(detail, solo):
 def test_hold_pattern_follows_what_the_worker_writes(monkeypatch):
     """보류 글은 워커가 만든다 — 그 꼴이 바뀌면 여기서 진다(mergebundle 은 merge_worker 를 안 읽는다)."""
     written = []
-    monkeypatch.setattr(merge_worker, "_mark", lambda conn, rid, state, detail="": written.append(detail))
+    monkeypatch.setattr(merge_worker, "_mark", lambda conn, rid, state, detail="", **k: written.append(detail))
     monkeypatch.setattr(merge_worker, "_notify", lambda *a, **k: None)
     row = _row(1)
     for _ in range(2):

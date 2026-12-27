@@ -72,7 +72,7 @@ def claude_note(conn, row, *, live, repo=None) -> tuple:
         stuck = repo_pick.blocked(repo) if repo else ""
         if stuck:
             return f"띄우려다 실패한다. {stuck}", False
-        if launchgate.acct_block(conn, "queue"):
+        if launchgate.acct_block(conn, "queue", iid=iid):
             return _ACCT, False
         if live and not coord.is_coord(row) and sessguard.in_the_way(live, tracker.owned_bg_ids(conn)):
             return _LIVE, False

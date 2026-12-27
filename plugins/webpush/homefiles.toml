@@ -1,0 +1,5 @@
+# 이 플러그인만 `~/.watchdog` 에 두는 이름의 쪽 — 뜻은 관제소의 `homefiles.py`.
+[sides]
+"webpush-card.json" = "console"
+"webpush-close.json" = "console"
+"webpush-events.log" = "console"

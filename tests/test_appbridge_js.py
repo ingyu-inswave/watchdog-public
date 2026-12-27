@@ -277,11 +277,11 @@ def test_many_puts_the_name_in_the_head_as_a_label_nobody_presses():
     assert out == {"hidden": False, "text": "사무실 타워", "clicks": 0}
 
 
-def test_a_long_name_is_cut_after_eight_letters():
-    out = _run("var W = boot({native: {v: 1, many: true, name: '가나다라마바사아자차'}});" + _NM)
-    assert out["text"] == "가나다라마바사아…"
-    out = _run("var W = boot({native: {v: 1, many: true, name: '가나다라마바사아'}});" + _NM)
-    assert out["text"] == "가나다라마바사아"                             # 딱 여덟이면 안 자른다
+def test_a_long_name_is_cut_after_twenty_letters():
+    out = _run("var W = boot({native: {v: 1, many: true, name: '가나다라마바사아자차카타파하거너더러머버서'}});" + _NM)
+    assert out["text"] == "가나다라마바사아자차카타파하거너더러머버…"
+    out = _run("var W = boot({native: {v: 1, many: true, name: '가나다라마바사아자차카타파하거너더러머버'}});" + _NM)
+    assert out["text"] == "가나다라마바사아자차카타파하거너더러머버"     # 딱 스물이면 안 자른다(앱이 받는 이름의 끝, 이슈 #20750)
 
 
 @pytest.mark.parametrize("name", ["''", "'   '", "undefined", "5", "null"])
@@ -292,7 +292,7 @@ def test_an_empty_or_odd_name_is_the_pc_name(name):
 
 def test_the_name_goes_in_as_text_never_markup():
     out = _run("var W = boot({native: {v: 1, many: true, name: '<img src=x onerror=1>'}});" + _NM)      # innerHTML 로 넣으면 가짜 칸이 던진다
-    assert out["text"] == "<img src=x onerror=1>"[:8] + "…"
+    assert out["text"] == "<img src=x onerror=1>"[:20] + "…"
 
 
 @pytest.mark.parametrize("native", ["{v: 1}", "{v: 1, many: false, name: 'A'}", "{v: 1, many: 'true', name: 'A'}", "{v: 1, many: 1, name: 'A'}"])
@@ -378,7 +378,7 @@ def test_the_label_is_not_a_button_or_a_link_and_the_css_holds_its_height():
     css = ui.shell_css() if callable(getattr(ui, "shell_css", None)) else open("web/shell.css", encoding="utf-8").read()
     rule = re.search(r"\.appname\{[^}]*\}", css).group(0)
     assert "pointer-events:none" in rule and "white-space:nowrap" in rule
-    assert "max-width:92px" in rule and "flex:1 1 0" in rule                              # 폭 0 으로 셈해 줄바꿈을 안 만든다 — 남은 자리만큼만 선다
+    assert "max-width:240px" in rule and "flex:1 1 0" in rule                              # 폭 0 으로 셈해 줄바꿈을 안 만든다 — 남은 자리만큼만 선다
 
 
 def test_a_head_without_room_for_three_letters_shows_no_label():
@@ -447,6 +447,25 @@ def test_no_tab_row_and_no_summary_means_no_label():
 def test_with_the_head_standing_the_label_is_the_heads_and_the_title_gives_way():
     out = _stage(390, 300, head_gone="false")
     assert out["hidden"] is False and out["nm"] == "head" and out["top"] == "" and out["max"] == "" and out["mark"] is True
+
+
+def _head_room(title, sub="null", cls=(), cut=False):
+    """머리(폭 390)에 제목·부제 글줄이 끝난 자리를 주고 이름표 폭을 잰다."""
+    marks = "".join(f"W.doc.body.classList.s['{c}'] = true; " for c in cls)
+    return _run("var t = new Box([48, 8, 258, 28]), s = %s; t.lines = [box(%s)]; t.clientWidth = 210; t.scrollWidth = %d; var h = new Box([0, 0, 390, 56]); "
+                "h.querySelector = function(q){ return q === '.sg-t' ? t : q === '.sg-s' ? s : null; };"
+                "var W = boot({native: {v: 1, many: true, name: '사무실 타워 관제소 서울 본점 하나'}, vw: 390, lay: {stage: {head: h, faces: null, sum: null}}}); " % (sub, title, 700 if cut else 210)
+                + marks + "W.loads.filter(function(l){ return l[0] === 'resize'; }).forEach(function(l){ l[1](); });" + _OUT)
+
+
+def test_a_short_title_leaves_its_empty_room_to_a_long_name():
+    """머리는 이름 몫 108px 을 늘 비워 두고, 제목과 부제가 일찍 끝나면 남는 만큼 이름표를 넓힌다(이슈 #20750). 긴 제목은 한 글자도 더 안 줄인다."""
+    out = _head_room("[48, 8, 120, 28]")
+    assert out["nm"] == "head" and out["max"] == "246px"                                  # 390 − 16 − 120 − 8
+    assert _head_room("[48, 8, 120, 28]", "(function(){var e = new Box([48, 28, 258, 44]); e.lines = [box([48, 28, 200, 44])]; return e; })()")["max"] == "166px"     # 부제가 더 길다
+    assert _head_room("[48, 8, 120, 28]", cls=("sg-m",))["max"] == "210px"                # ⋮ 자리(52)를 뺀다
+    assert _head_room("[48, 8, 241, 28]", cut=True)["max"] == ""                          # 말줄임된 긴 제목 — 글줄은 「…」 앞에서 끝나지만 칸 끝(258)으로 잰다
+    assert _head_room("[48, 8, 120, 28]", cls=("sg-sc",))["max"] == ""                    # 칩 무리가 선 머리
 
 
 @pytest.mark.parametrize("name,width", [("'집'", 360), ("'회사'", 360), ("'집'", 390), ("'회사'", 390)])

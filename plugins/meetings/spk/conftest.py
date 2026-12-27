@@ -20,7 +20,7 @@ from spk import audio_ingest
 _STATE_ATTRS = ("LOG", "SEEN_FILE", "SKIPPED_FILE", "DIR_STATE_FILE",
                 "PULL_FAIL_FILE", "TOKEN_FILE", "ATTEMPT_FILE",
                 # 보존 정리(이슈 #1946)가 **지우는** 자리 — 새면 운영 음성이 지워진다.
-                "MEETINGS_DIR", "MEMOS_DIR", "INBOX_DIR", "CACHE_DIR")
+                "MEETINGS_DIR", "MEMOS_DIR", "QUICK_DIR", "INBOX_DIR", "CACHE_DIR")
 
 
 @pytest.fixture(autouse=True)

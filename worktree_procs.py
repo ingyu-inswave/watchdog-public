@@ -36,6 +36,8 @@ import re
 import signal
 import time
 
+import farjobs
+
 DELETED = " (deleted)"
 WORKTREE_SEGMENTS = ("/.worktrees/", "/worktrees/")
 # 고아를 받는 부모 — init 과 사용자 systemd(서브리퍼). 이 둘 밑이면 주인이 없다.
@@ -144,10 +146,11 @@ def runs_worktree_code(p):
     return False
 
 
-def scan(proc=None, under=None, uid=None):
+def scan(proc=None, under=None, uid=None, spare_live=False):
     """지워진 워크트리를 cwd 로 둔 프로세스 목록(pid 순).
 
     `under` 를 주면 그 워크트리 경로(뿌리) 아래만 본다 — 머지 큐가 방금 지운 워크트리.
+    `spare_live` 면 뿌리가 남아 있는 워크트리의 것은 뺀다(작업자 PC 의 몸통).
     각 항목: pid·ppid·comm·start·cwd·worktree·name·rss_kb·argv·parent_comm."""
     proc = proc or proc_root()
     uid = os.getuid() if uid is None else uid
@@ -174,6 +177,8 @@ def scan(proc=None, under=None, uid=None):
         if root is None:
             continue
         if under and not (live == under or live.startswith(under + "/")):
+            continue
+        if spare_live and os.path.isdir(root):       # 산 워크트리에서 안쪽 폴더만 지운 것이다. 워크트리가 없어지면 거둔다
             continue
         st = _stat_fields(proc, n)
         if st is None:
@@ -264,11 +269,11 @@ def reap(procs, proc=None, grace=TERM_GRACE_SEC):
     return [p["pid"] for p in sent]
 
 
-def sweep(proc=None, under=None, dry_run=False):
+def sweep(proc=None, under=None, dry_run=False, spare_live=False):
     """훑고 → 가르고 → 거둔다. {reaped, kept, reaped_kb} — 항목은 scan 꼴(kept 는 reason 포함).
     `dry_run` 이면 거두지 않고 거둘 것을 `reaped` 에 싣는다."""
     proc = proc or proc_root()
-    procs = scan(proc, under=under)
+    procs = scan(proc, under=under, spare_live=spare_live)
     to_reap, keep = classify(procs)
     if dry_run:
         reaped = to_reap
@@ -277,6 +282,15 @@ def sweep(proc=None, under=None, dry_run=False):
         reaped = [p for p in to_reap if p["pid"] in done]
     return {"reaped": reaped, "kept": keep,
             "reaped_kb": sum(p["rss_kb"] for p in reaped)}
+
+
+def run_batch(_given=None):
+    """배치 `stray-procs` 의 몸통이자 작업자 PC 에서 도는 몸통(이슈 #20676) → `(ok, 한 줄)`. 제 PC 의 `/proc` 만 보므로 받는 값이 없다."""
+    try:
+        os.listdir(proc_root())
+    except OSError as e:
+        return False, f"프로세스 목록을 못 읽어 아무것도 안 거뒀다 — {e.strerror}"
+    return True, summary_line(sweep(spare_live=True)) or "거둘 것이 없다"
 
 
 def brief(p, width=70):
@@ -299,3 +313,6 @@ def summary_line(result):
                                        for p in k[:5])
                      + (f" 외 {len(k) - 5}개" if len(k) > 5 else ""))
     return " · ".join(parts)
+
+
+farjobs.register("stray-procs", carry=dict, far=run_batch, wall=120)

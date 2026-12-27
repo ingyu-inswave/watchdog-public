@@ -59,6 +59,7 @@ import zlib
 
 import config
 import heavyline
+import owner
 import pcagent
 import pcs
 import pcsnap
@@ -109,6 +110,11 @@ _TICKET_RE = re.compile(r"([0-9]+):((?:[a-z0-9][a-z0-9-]{0,23})?)")      # 이�
 
 class ApiDown(Exception):
     """콘솔 API 에 못 닿음·토큰 없음·HTTP 오류."""
+
+
+class NoName(Exception):
+    """콘솔이 이 작업자 PC 의 이름을 몰라 거절했다(`pcs.NO_NAME`, 이슈 #20676). `ApiDown` 이 아니다 — 못 닿은 것처럼 여기서 돌리면 원장 없이
+    돈다."""
 
 
 class _Deadline(Exception):
@@ -185,6 +191,11 @@ def free_for(pc, priority, runs):
     if priority == "merge":
         return 1 if not any(r.get("caller") == "merge" for r in mine) and len(mine) < slots else 0
     return max(0, slots - 1 - sum(1 for r in mine if r.get("caller") != "merge"))
+
+
+def seatless(pc):
+    """실행 자리가 0 인 PC 인가 — 영영 안 비어 기다리지 않는다. 자리 칸이 없는 행은 모르는 것이라 아니다."""
+    return pc.get("slots") == 0
 
 
 def reserved(board, runs, skip=()):
@@ -717,11 +728,11 @@ class _Run:
         self.repo = got.get("repo") or self.repo
 
     def refresh(self):
-        """등록부 다시 읽기 — 못 읽으면 앞 값을 그대로 쓴다."""
+        """등록부 다시 읽기 — 못 읽으면 앞 값을 그대로 쓴다. 도는 중에 이름을 잃은 것도 그렇다(차례를 다시 물을 때 거절된다)."""
         try:
             self.read_board()
             return True
-        except ApiDown:
+        except (ApiDown, NoName):
             return False
 
     def deadline_left(self):
@@ -821,10 +832,12 @@ class _Run:
 
     def join_key(self):
         """같은 워크트리의 같은 시험인지 가르는 열쇠 — 작업본을 재는 세션 실행만, 그 밖은 빈 글. 캡처를 돌려주는 종류(`--out`)는 받을 자리가 저마다라
-        빼고, 이 머신에서만 돌겠다는 실행(`--only-here`)은 다른 PC 의 결과를 받지 않게 뺀다."""
+        빼고, 이 머신에서만 돌겠다는 실행(`--only-here`)은 다른 PC 의 결과를 받지 않게 뺀다. 작업자 PC 는 이름을 섞는다 — 경로가 같아도
+        다른 PC 의 작업본은 다른 코드다(이슈 #20676)."""
         if self.o.priority != "session" or self.by_commit or self.o.out or self.o.only_here:
             return ""
-        text = "\0".join([os.path.realpath(self.top), self.o.kind, *self.o.extra, self.o.pick])
+        me = owner.pc_name()
+        text = "\0".join([os.path.realpath(self.top), self.o.kind, *self.o.extra, self.o.pick, *([me] if me else [])])
         return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:32]
 
     @property
@@ -953,7 +966,7 @@ class _Run:
                 tower = self.tower_row()
                 slots = tower["slots"] if tower else TOWER_DEFAULT_SLOTS
                 return self.tower_wait(slots, tower["name"] if tower else "")
-            waitable = [p for p in self.board if p.get("takes") and p.get("name") not in self.skip
+            waitable = [p for p in self.board if p.get("takes") and not seatless(p) and p.get("name") not in self.skip
                         and (p.get("ssh") == "local" and self.tower_ok
                              or p.get("ssh") != "local" and not self.remote_off)]
             if waitable and self.clock() - self.t0 < SESSION_WAIT_S:
@@ -991,7 +1004,7 @@ class _Run:
             elif p["name"] in self.awaited:
                 return self.clock() - self.gone.setdefault(p["name"], self.clock()) < DOWN_GRACE_S
             return p.get("takes") or bool(codes) and codes <= (PASSING if p["name"] in self.awaited else {"busy"})
-        got = [p for p in self.board if p.get("ssh") != "local" and stays(p) and self.has_env(p["name"])
+        got = [p for p in self.board if p.get("ssh") != "local" and not seatless(p) and stays(p) and self.has_env(p["name"])
                and (p["name"] not in self.skip or p["name"] in self.refused)]
         got.sort(key=lambda p: (p["name"] != self.o.pick, p.get("rank") or 0))
         return [p["name"] for p in got]
@@ -1102,7 +1115,9 @@ class _Run:
         self.lid, self.line = lid, True
         since = self.clock()
         down = self.ticket_board()
-        if down:        # 콘솔이 마지막으로 적어 둔 표에서 그 이름이 이 머신인지만 본다 — 다른 PC 로는 저장소 키가 없어 못 보낸다
+        if down and owner.worker():     # 작업자에는 콘솔의 표가 없고 표의 `local` 은 관제소 PC 다 — 제 PC 인지는 이름으로 안다(이슈 #20676)
+            self.board = [{"name": name, "ssh": "local"}] if name == owner.pc_name() else []
+        elif down:      # 콘솔이 마지막으로 적어 둔 표에서 그 이름이 이 머신인지만 본다 — 다른 PC 로는 저장소 키가 없어 못 보낸다
             rows = (pcs.read_state() or {}).get("pcs") or []
             self.board = [p for p in rows if p.get("name") == name and p.get("ssh") == "local"]
         else:
@@ -1814,5 +1829,9 @@ class _Run:
 def run(opts, *, cwd, env, api, ssh, local, out, clock=time.monotonic, sleep=time.sleep, site=sitecfg.get):
     """무거운 실행 한 번 → 종료 코드(종류 명령의 rc, `INFRA_RC` 기반 실패, 2 사용법 — 머지면 사용법도 69).
     `out` 은 바이트 스트림(원격 출력은 받은 그대로, 지은 줄은 `plain`)."""
-    return _Run(opts, cwd=cwd, env=env, api=api, ssh=ssh, local=local, out=out, clock=clock, sleep=sleep,
-                site=site).go()
+    one = _Run(opts, cwd=cwd, env=env, api=api, ssh=ssh, local=local, out=out, clock=clock, sleep=sleep, site=site)
+    try:
+        return one.go()
+    except NoName as exc:
+        one.say(infra_line(str(exc)))
+        return INFRA_RC

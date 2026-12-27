@@ -6,7 +6,10 @@
 
 저장하는 `state` 는 `receiving`·`queued`·`text`·`done`·`failed`·`deleted`, 저장하는 `why` 는 `repeat`·`empty` 뿐이다.
 `deleted` 는 사람이 지운 표시다 — 같은 녹음의 Syncthing 사본이 글로 되살아나지 않게 시각과 크기만 남긴다. 그것을 보는 곳은
-수거기와 하루 수 셈, 정리뿐이고(`all_recs(deleted=True)`), 나머지에는 없는 녹음이다(`load` 가 None)."""
+수거기와 하루 수 셈, 정리뿐이고(`all_recs(deleted=True)`), 나머지에는 없는 녹음이다(`load` 가 None).
+
+`quick` 은 폰의 「바로 녹음」이다(이슈 #20744). 글과 소리는 `thoughts` 의 폴더로 가고, 지운 표시는 영영 남아 폰이 같은 것을
+다시 보내도 새로 받지 않는다."""
 import contextlib
 import errno
 import fcntl
@@ -18,25 +21,30 @@ import shutil
 import time
 import unicodedata
 
-ROOT = None                             # venv 수거기가 자리를 준다. 없으면 관제소 상태 뿌리 아래.
+# venv 수거기와 시험이 자리를 준다. 없으면 `WATCHDOG_APP_REC_DIR`, 그것도 없으면 관제소 상태 뿌리 아래다. 이 환경변수와 inbox 의
+# `WATCHDOG_AUDIO_INBOX_DIR` 은 콘솔(`root`·`recdoor.inbox_dir`)과 수거기(`spk/audio_ingest.py`·`spk/identify.py`)가 똑같이
+# 읽어야 한다 — 어긋나면 폴더만 돌린 사본 콘솔이 운영의 녹음을 보고 지운다.
+ROOT = None
 
 PART_MAX = 4 * 1024 * 1024              # 조각 하나
 SIZE_MAX = 500 * 1024 * 1024            # 파일 하나
 DAY_MAX = 100                           # 하루 새 녹음
+QUICK_DAY_MAX = 300                     # 하루 새 바로 녹음 — 위와 따로 센다
 TRY_MAX = 5                             # 글로 옮기기를 시도하는 수
 DISK_SPARE = 2 * 1024 ** 3              # 받고도 남아야 하는 빈 자리
 # 같은 녹음으로 치는 크기 차이 — 폰에서 이름을 바꾸면 파일 속 제목 칸이 다시 써진다. 큰 쪽의 2% 까지이고 이 둘 사이로 자른다.
 SIZE_SLACK_MIN, SIZE_SLACK = 1024, 64 * 1024
 EXTS = (".m4a", ".wav", ".mp3", ".ogg")
-INBOX_NAME = "spk-audio-inbox"          # 상태 뿌리 아래 — 화자 식별이 소리를 찾는 자리(`spk/identify.py`)
+INBOX_NAME = "spk-audio-inbox"          # 상태 뿌리 아래의 기본 이름 — 화자 식별이 소리를 찾는 자리(`spk/identify.py`)
 
 NAME_MAX_BYTES = 200
 TITLE_MAX = 120
 RECEIVING_DAYS = 14                     # 이만큼 조각이 안 오면 받던 것을 지운다
 DONE_DAYS = 90                          # 글이 된 것과 지운 표시
 
-KINDS = ("meeting", "memo")
+KINDS = ("meeting", "memo")             # 사람이 바꿀 수 있는 종류(`rec/kind`)
 SRCS = ("call", "voice", "share")
+QUICK = "quick"                         # 바로 녹음의 종류이자 출처 — 늘 함께이고 다른 종류와 오가지 않는다
 ID_RE = re.compile(r"[0-9a-f]{32}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 AT_RE = re.compile(r"\d{6}_\d{6}")
@@ -65,6 +73,10 @@ def _unknown():
     return Refused(404, "rec", "모르는 녹음입니다")
 
 
+def kind_fixed():
+    return Refused(409, "busy", "바로 녹음한 것은 종류를 바꿀 수 없습니다")
+
+
 def _offset(got):
     return Refused(409, "offset", "이어 보낼 자리가 다릅니다", got=got)
 
@@ -87,7 +99,7 @@ def root():
     if ROOT:
         return ROOT
     import wdhome
-    return wdhome.path("app-rec")
+    return os.environ.get("WATCHDOG_APP_REC_DIR") or wdhome.path("app-rec")
 
 
 def _known_shape(rid):
@@ -177,6 +189,20 @@ def _save(rec, now=None):
     os.replace(tmp, _path(rec["id"], "rec.json"))
 
 
+def _settle(rid):
+    """그 녹음 폴더의 이름들까지 디스크에 내린다. 파일만 내리면 전원이 나갔을 때 이름 바꾸기가 되돌려질 수 있는데, 폰은 다 받았다는
+    답을 듣고 제 파일을 지워 다시 보낼 것이 없다."""
+    for path in (_path(rid), root()):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        except OSError as e:
+            if e.errno not in (errno.EINVAL, errno.ENOTSUP):        # 폴더를 못 내리는 파일시스템이다
+                raise
+        finally:
+            os.close(fd)
+
+
 def update(rid, **fields):
     """잠그고 고친다. 모르는 id 면 None."""
     if not _known_shape(rid):
@@ -205,7 +231,7 @@ def update_if(rid, states, **fields):
 
 
 def finish(rid, make):
-    """글이 된 녹음을 마친다. `make(rec)` 가 준 `meetings/<mid>`·`memos/<mid>` 를 `doc` 으로 적고 `done` 으로 바꾼다.
+    """글이 된 녹음을 마친다. `make(rec)` 가 준 `meetings/<mid>`·`memos/<mid>`·`quick/<id>` 를 `doc` 으로 적고 `done` 으로 바꾼다.
     `make` 는 **잠금 안에서** 돈다 — 종류를 바꾸는 요청이나 겹친 같은 요청이 그 사이에 끼지 못한다. 그래서 `make` 는 짧아야 하고
     이 모듈의 고치는 함수를 부르면 안 된다. `queued`·`text` 가 아니면 `make` 를 부르지 않고 지금 녹음을 준다. 모르는 id 면 None."""
     if not _known_shape(rid):
@@ -214,7 +240,8 @@ def finish(rid, make):
         rec = load(rid)
         if rec is not None and rec["state"] in ("queued", "text"):
             doc = make(rec)
-            rec.update(state="done", why="", doc=doc, kind="memo" if doc.startswith("memos/") else "meeting")
+            rec.update(state="done", why="", doc=doc,
+                       kind={"memos": "memo", QUICK: QUICK}.get(doc.partition("/")[0], "meeting"))
             _save(rec)
         return rec
 
@@ -268,7 +295,8 @@ def checked(body):
     if not all(isinstance(v, str) for v in (sha, name, title, at, kind, src)):
         raise _bad()
     if (not SHA_RE.fullmatch(sha) or type(size) is not int or size < 1
-            or kind not in KINDS or src not in SRCS or (at and not AT_RE.fullmatch(at))):
+            or kind not in KINDS + (QUICK,) or src not in SRCS + (QUICK,) or (kind == QUICK) != (src == QUICK)
+            or (at and not AT_RE.fullmatch(at))):
         raise _bad()
     if size > SIZE_MAX:
         raise Refused(413, "size", "파일이 500MB 를 넘습니다")
@@ -316,6 +344,8 @@ def set_kind(rid, kind):
         rec = load(rid)
         if rec is None:
             raise _unknown()
+        if rec["kind"] == QUICK:
+            raise kind_fixed()
         if rec["state"] not in ("receiving", "queued", "text", "failed"):
             raise Refused(409, "busy", "지금은 종류를 바꿀 수 없습니다")
         rec["kind"] = kind
@@ -325,16 +355,22 @@ def set_kind(rid, kind):
 
 def new(body, phone, now=None):
     """녹음을 연다. 같은 sha256 이 이미 있으면 그 항목이고 이름·제목·종류는 고치지 않는다. 받는 중인데 크기가
-    다르면 새 크기로 처음부터 받는다. 지운 것을 다시 보내면 처음 보는 녹음과 같다."""
+    다르면 새 크기로 처음부터 받는다. 지운 것을 다시 보내면 처음 보는 녹음과 같다. 바로 녹음은 다르다 — 폰은 답을 들을 때까지
+    저절로 다시 보내니, 사람이 지운 것이면 되살리지 않고 지운 표시(`deleted`)를 준다."""
     fields = checked(body)
     rid = fields["id"]
     now = time.time() if now is None else now
     with _lock():
         rec = load(rid)
         if rec is None:
+            quick, mark = fields["kind"] == QUICK, _read(rid)
+            if quick and mark is not None and mark["kind"] == QUICK:
+                return mark
             # 지운 것도 센다 — 지웠다고 그날 몫이 다시 생기지 않는다. 다시 보낸 제 표시는 덮어쓰니 뺀다.
-            if sum(_day(r["created"]) == _day(now) for r in all_recs(deleted=True) if r["id"] != rid) >= DAY_MAX:
-                raise Refused(429, "day", f"오늘 받을 수 있는 녹음 {DAY_MAX}개를 다 받았습니다")
+            most = QUICK_DAY_MAX if quick else DAY_MAX
+            if sum(_day(r["created"]) == _day(now) and (r["kind"] == QUICK) == quick
+                   for r in all_recs(deleted=True) if r["id"] != rid) >= most:
+                raise Refused(429, "day", f"오늘 받을 수 있는 녹음 {most}개를 다 받았습니다")
             _room(fields["size"])
             os.makedirs(_path(rid), exist_ok=True)
             for ext in (".part",) + EXTS:       # `rec.json` 이 깨진 자리에 남은 소리
@@ -441,6 +477,7 @@ def _finish(rid):
             else:
                 rec["got"] = 0
             _save(rec)
+            _settle(rid)
         elif digest != rec["sha256"]:
             rec["got"] = 0
             _save(rec)
@@ -451,6 +488,7 @@ def _finish(rid):
             os.replace(part_path, final)
             rec["state"] = "queued"
             _save(rec)
+            _settle(rid)
         return rec
 
 
@@ -490,25 +528,47 @@ def discard(rid, inbox):
             raise _unknown()
         if rec["state"] == "done":
             raise Refused(409, "late", "회의록이나 메모가 된 녹음은 여기서 지우지 않습니다")
-        path = os.path.join(inbox, inbox_name(rec))
-        for leftover in (path, os.path.splitext(path)[0] + ".txt"):
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(leftover)
-        for name in os.listdir(_path(rid)):
-            if name != "rec.json":
-                os.remove(_path(rid, name))
-        rec.update(state="deleted", why="", doc="", title="", name="")
-        _save(rec)
+        _wipe(rec, inbox)
+
+
+def _wipe(rec, inbox):
+    """소리와 전사를 지우고 지운 표시로 바꾼다. 잠금을 쥔 채로만 부른다."""
+    path = os.path.join(inbox, inbox_name(rec))
+    for leftover in (path, os.path.splitext(path)[0] + ".txt"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(leftover)
+    for name in os.listdir(_path(rec["id"])):
+        if name != "rec.json":
+            os.remove(_path(rec["id"], name))
+    rec.update(state="deleted", why="", doc="", title="", name="")
+    _save(rec)
+
+
+def forget(rid, inbox, drop):
+    """바로 녹음을 상태와 상관없이 지우고, 그다음 **잠금 안에서** `drop()`(만든 글과 소리를 지운다)을 부른다. 지운 것이 있으면
+    True. 녹음이 없거나 이미 지운 표시여도 `drop` 은 부른다 — 지우다 죽은 것과 백업에서 되살린 것을 마저 지운다. 다른 종류의
+    녹음은 건드리지 않는다."""
+    if not _known_shape(rid):
+        return False
+    with _lock():
+        rec = _read(rid)
+        mine = rec is not None and rec["kind"] == QUICK and rec["state"] != "deleted"
+        if mine:
+            _wipe(rec, inbox)
+        return drop() or mine
 
 
 def prune(now=None):
-    """조각이 끊긴 `receiving` 과 오래된 `done`·`deleted` 를 지우고 지운 수를 준다. 글이 안 된 것은 두고 본다."""
+    """조각이 끊긴 `receiving` 과 오래된 `done`·`deleted` 를 지우고 지운 수를 준다. 글이 안 된 것은 두고 본다. 바로 녹음의
+    `done`·`deleted` 는 남긴다 — 없어지면 폰이 다시 보낸 것을 새로 받아 지운 것이 되살아난다."""
     now = time.time() if now is None else now
     days = {"receiving": RECEIVING_DAYS, "done": DONE_DAYS, "deleted": DONE_DAYS}
     count = 0
     for rid in [r["id"] for r in all_recs(deleted=True)]:
         with _lock():
             rec = _read(rid)
+            if rec and rec["kind"] == QUICK and rec["state"] != "receiving":
+                continue
             if rec and rec["state"] in days and now - rec["updated"] > days[rec["state"]] * 86400:
                 _remove(rid)
                 count += 1

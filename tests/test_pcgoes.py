@@ -214,7 +214,7 @@ FIELDS = {"rank": 1, "session_slots": 3, "on_mode": "always", "only_on_power": 0
 
 
 def screen(rows, **kw):
-    board = [{**pc("a", jobs="session", **kw), **FIELDS}]
+    board = [{**pc("a", jobs="run", **kw), **FIELDS}]
     lines = ["✔ git", pcs.CHECK_SESSION_NOTE, "✘ 토큰 파일이 없다(~/x)", "  → 사람이 <만든다>", "✘ 매니저가 없다", "  $ sudo loginctl enable-linger me"]
     checks = {"a": ck("me@a.example", lines=lines)}
     return board, look(board, rows, checks=checks, tower=BUSY), checks
@@ -226,7 +226,7 @@ def test_both_screens_say_it_per_repo_and_per_pc():
     card = pc_view.settings_card("T", board, NOW, goes=v, checks=checks, pcck="a")
     for h in (tab, card):
         assert "저장소마다 PC 로 갈 일" in h and "<b>unit</b> → a" in h and pcgoes.UNDECLARED in h and 'href="/repos?new=two&amp;for=pcrun#new"' in h
-        assert "data-idle" in h and "아직 안 된다" in h and "세션 자리 3" not in h and "세션 3" not in h
+        assert "data-idle" in h and "세션 자리 3" not in h and "세션 3" not in h
     assert "갈 수 있는 일" in tab and "마지막으로 받은 일" in tab and "/settings?pcck=a#sec-pc" in tab
     assert "점검에서 모자란 것 2" in card
     assert "저장소마다" not in pc_view.render_page(board, bad=None, warn="", now=NOW, token="T")       # 못 읽었으면 그 칸만 빠진다
@@ -258,18 +258,6 @@ def test_a_missing_program_is_not_all_green():
     h = pc_view.check_body("T", board[0], checks["a"], NOW, v)
     assert "모자란 것 1" in h and "ONE unit — 이 PC 로 못 간다" in h and "node 24.0 이상" in h and v["pcs"]["a"]["bad"] == 1
     assert "모자란 것이 없다" in pc_view.check_body("T", board[0], checks["a"], NOW, look(board, [repo("one", unit={})], checks=checks))
-
-
-def test_session_choice_is_shut_until_the_pc_is_linked():
-    board, _v, _c = screen([])
-    run, linked = [{**board[0], "jobs": "run"}], [{**board[0], "session_up": True}]
-    panel = lambda b: pc_view.settings_card("T", b, NOW).split('id="pc-edit-a"')[1].split('id="pc-new"')[0]
-    assert 'value="session" disabled' in panel(run) and "아직 안 된다" in panel(run)
-    saved = panel(board)                                             # 이미 저장한 값은 그대로 두고 같은 말을 한다
-    assert 'value="session" checked' in saved and "disabled" not in saved and "그렇게 저장해 두었지만" in saved
-    assert '<input type="hidden" name="session_slots" value="3">' in saved and "저장해 둔 3 이 남는다" in saved
-    up = panel(linked)
-    assert "disabled" not in up and 'type="number"' in up.split('name="session_slots"')[0].rsplit("<input", 1)[1] and "<b>아직 안 된다.</b>" not in up
 
 
 def test_the_button_opens_an_issue_that_asks_to_declare():

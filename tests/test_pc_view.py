@@ -251,6 +251,17 @@ def test_settings_card_edit_panel_shows_status_reason_and_off_menu():
     assert 'action="/settings/pc/on"' not in lap
 
 
+@pytest.mark.parametrize("far, name", [([], "이 머신은"), (["w1"], "관제소 PC 는"), (None, "관제소 PC 는")])
+def test_the_local_pc_is_called_by_its_part_only_when_there_is_another(monkeypatch, far, name):
+    def pcs_():
+        if far is None:
+            raise pc_view.mirror.Unreadable("x")
+        return [pc_view.mirror.LOOP, *far]
+    monkeypatch.setattr(pc_view.mirror, "pcs", pcs_)
+    h = pc_view.settings_card("T", [], now=NOW)
+    assert f"등록한 PC 가 없다. {name} ssh 대상" in h and f"{name} <code>local</code>" in h
+
+
 def test_settings_card_list_and_table_rows():
     b = pcs.board([{**ROW, "name": "tower", "ssh": "local", "jobs": "run", "on_mode": "always", "only_on_power": 1,
                     "only_on_net": "192.0.2.0/24", "rank": 1}, ROW], {}, NOW)
@@ -266,7 +277,7 @@ def test_settings_card_new_pc_defaults():
     new = pc_view.settings_card("T", pcs.board([{**ROW, "rank": 7}, {**ROW, "name": "x", "rank": 998}], {}, NOW))
     new = _new_panel(new)
     assert re.search(r'name="rank"[^>]*value="999"', new) and re.search(r'name="slots"[^>]*value="1"', new)
-    assert re.search(r'name="session_slots"[^>]*value="0"', new)
+    assert re.search(r'name="session_slots"[^>]*value="2"', new)              # 0 이면 켜도 세션이 안 온다. 못 잰 PC 라 어림한 수다
     assert re.search(r'value="run" checked', new) and re.search(r'value="always" checked', new)
     top = pc_view.settings_card("T", pcs.board([{**ROW, "rank": 999}], {}, NOW))
     assert re.search(r'name="rank"[^>]*value="999"', _new_panel(top))        # 1000 으로 넘지 않는다
@@ -274,13 +285,20 @@ def test_settings_card_new_pc_defaults():
     assert re.search(r'name="rank"[^>]*value="1"', one) and "등록한 PC 가 없다" in one and "local" in one
 
 
+def test_the_hub_alone_keeps_its_old_seat_limit():
+    """다른 PC 가 없는 관제소의 폼은 앞과 같다. 다른 PC 가 있거나 이미 더 큰 수를 적었으면 64 까지다."""
+    def top(seats, far):
+        return re.search(r'name="session_slots"[^>]*max="(\d+)"', "".join(pc_view._session_fields("p", {**ROW, "ssh": "local", "session_slots": seats}, far)))[1]
+    assert (top(0, False), top(0, True), top(40, False)) == ("16", "64", "64")
+
+
 def test_settings_card_browser_rules_match_validate():
     """칸마다 브라우저가 먼저 막는다(결정 39) — 범위가 `pcs.validate` 와 같다."""
     new = _new_panel(pc_view.settings_card("T", _board()))
     assert re.search(r'<input[^>]*name="name"[^>]*required', new) and re.search(r'<input[^>]*name="ssh"[^>]*required', new)
-    assert re.search(r'name="slots"[^>]*min="0"[^>]*max="64"', new) and '<input type="hidden" name="session_slots" value="0">' in new
+    assert re.search(r'name="slots"[^>]*min="0"[^>]*max="64"', new) and re.search(r'name="session_slots"[^>]*min="0"[^>]*max="64"', new)
     up = _panel(pc_view.settings_card("T", pcs.board([{**ROW, "jobs": "session"}], {}, NOW, session_up={"lap"})), "lap")
-    assert re.search(r'name="session_slots"[^>]*min="0"[^>]*max="16"', up)
+    assert re.search(r'name="session_slots"[^>]*min="0"[^>]*max="64"', up)
     assert re.search(r'name="rank"[^>]*min="1"[^>]*max="999"', new)
 
 

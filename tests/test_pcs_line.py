@@ -44,7 +44,7 @@ def _row(conn, rid):
 
 def test_old_db_gets_the_line_columns(tmp_path):
     path = str(tmp_path / "old.db")
-    new = ("came", "called", "waited", "line", "waiter", "fired", "same", "rides")
+    new = ("came", "called", "waited", "line", "waiter", "fired", "same", "rides", "src_pc")
     old = sqlite3.connect(path)
     old.execute("CREATE TABLE pc_run (id INTEGER PRIMARY KEY AUTOINCREMENT, pc TEXT NOT NULL DEFAULT '', "
                 "run_id TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL, kind TEXT NOT NULL, issue_id INTEGER, "
@@ -61,7 +61,7 @@ def test_old_db_gets_the_line_columns(tmp_path):
         c.close()
     assert len(rows) == 1 and rows[0]["repo"] == "demo"
     assert list(rows[0])[-len(new):] == list(new)
-    assert [rows[0][k] for k in new] == [0, 0, 0, "", "", 0, "", 0]
+    assert [rows[0][k] for k in new] == [0, 0, 0, "", "", 0, "", 0, ""]
 
 
 def test_came_is_when_the_merge_request_was_made(conn, monkeypatch, tmp_path):
@@ -361,3 +361,78 @@ def test_a_tower_only_share_does_not_pull_its_kind_to_the_tower(conn):
                      (pc, "demo", "nightly", "batch", "done", 0, "x", pcs._stamp(NOW - 86400 - minutes * 60), pcs._stamp(NOW - 86400), json.dumps(line)))
     conn.commit()
     assert pcs.line_speed(conn, NOW) == {("nightly", "lg"): 24.0}
+
+
+# ── 작업자 PC 가 부른 것(이슈 #20676) ──
+
+def _from(pc, action, form, now=NOW):
+    tracker.set_src_pc(pc)
+    try:
+        code, got = pcs.handle_api(action, form, "", now=now)
+    finally:
+        tracker.clear_src()
+    assert code == 200, got
+    return got
+
+
+@pytest.fixture
+def two(conn, monkeypatch, tmp_path):
+    """관제소(`tower`)와 작업자 `lg` 가 등록된 등록부, 등록 저장소 `demo`."""
+    monkeypatch.setitem(config.MERGE_REPOS, "demo", {**config.MERGE_REPOS["edge"], "path": str(tmp_path)})
+    monkeypatch.setattr(pcs, "current_board", lambda now: [dict(p) for p in BOARD])
+    tracker.setting_set(conn, "line.on", "1")
+    return conn
+
+
+def _ask(pc, rid):
+    return _from(pc, "run-turn", {"id": str(rid), "tower": "1", "remote": "1", "skip": "lg" if not pc else ""})
+
+
+def test_a_worker_is_recorded_and_stands_on_its_own_seat(two):
+    rid = _from("lg", "run-begin", {"repo": "demo", "kind": "k", "caller": "session"})["id"]
+    assert _row(two, rid)["src_pc"] == "lg"
+    assert _ask("lg", rid)["pc"] == "lg"
+    pcs.run_update(two, rid, now=NOW, state="running")
+    # 관제소의 자리는 비어 있다
+    mine = _from("", "run-begin", {"repo": "demo", "kind": "k", "caller": "session"})["id"]
+    assert _ask("", mine)["pc"] == "tower"
+
+
+def test_a_row_that_runs_with_no_pc_name_holds_the_caller(two):
+    rid = _from("lg", "run-begin", {"repo": "demo", "kind": "k", "caller": "session"})["id"]
+    pcs.run_update(two, rid, now=NOW, state="running")
+    rows = pcs.line_rows(pcs.live_runs(two, NOW), BOARD, NOW, hot_wait=0)
+    assert [r["pc"] for r in rows] == ["lg"]
+
+
+def test_run_turn_takes_the_asker_as_the_runner(two):
+    rid = _begin(two)                       # 관제소가 세운 자리를 작업자가 받아 줄로 돌아왔다
+    assert _ask("lg", rid)["pc"] == "lg"
+    assert _row(two, rid)["src_pc"] == "lg"
+
+
+def test_the_list_a_worker_gets_has_itself_as_local_and_no_console(two):
+    got = _from("lg", "list", {})
+    assert [(p["name"], p["ssh"]) for p in got["pcs"]] == [("lg", "local")]
+
+
+@pytest.mark.parametrize("told", ["", "-"])
+def test_the_console_gets_the_same_list_and_no_new_key(two, told):
+    rid = _from(told, "run-begin", {"repo": "demo", "kind": "k", "caller": "session"})["id"]
+    got = _from(told, "list", {})
+    assert got["pcs"] == BOARD and _row(two, rid)["src_pc"] == ""
+    assert "src_pc" not in got["runs"][0]
+
+
+@pytest.mark.parametrize("action", ["list", "run-begin", "run-turn"])
+def test_a_worker_that_does_not_know_its_name_is_refused(two, action):
+    rid = _begin(two)
+    before = _row(two, rid)
+    tracker.set_src_pc("?")
+    try:
+        code, got = pcs.handle_api(action, {"repo": "demo", "kind": "k", "caller": "session", "id": str(rid), "tower": "1",
+                                            "remote": "1", "skip": ""}, "", now=NOW)
+    finally:
+        tracker.clear_src()
+    assert (code, got) == (400, {"error": pcs.NO_NAME, "no_name": True})
+    assert _row(two, rid) == before and two.execute("SELECT COUNT(*) FROM pc_run").fetchone()[0] == 1

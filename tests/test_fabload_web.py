@@ -372,6 +372,7 @@ async function open(name, S, o){
     const u = new URL(route.request().url());
     if (u.pathname.endsWith('/menu-counts')) {
       if (S.hang) return;
+      if (S.gate) await S.gate;
       const body = { at: ++at, n: {}, b: {} };
       if (S.load) body.load = S.load;
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -391,7 +392,7 @@ async function open(name, S, o){
   if (o.clock) await page.clock.install();
   S.errs = []; page.on('pageerror', (e) => S.errs.push(String(e)));
   await page.goto(ORIGIN + '/inbox');
-  if (!S.hang) await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().t);
+  if (!S.hang && !S.gate) await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().t);
   return { ctx, page };
 }
 const tapOpen = async (page) => { await page.tap('.fabmain'); await page.waitForFunction(() => document.querySelector('#fabtog').checked); };
@@ -514,6 +515,14 @@ try {
     await tapOpen(page); out.none = await see(page); await ctx.close();
     const T = { hang: true }, t = await open('all', T); await tapOpen(t.page); out.wait = await see(t.page); await t.ctx.close();
     const F = { load: { box: '타워', fail: ['못 읽음', '수집기 응답 없음, 마지막 값 03:41'], o: MEM } }, f = await open('all', F); await tapOpen(f.page); out.fail = await see(f.page); await f.ctx.close(); }
+  { /* 첫 답 앞에 편 판 — 답이 오면 다른 PC 의 줄이 선다(이슈 #20676) */
+    let go; const gate = new Promise((r) => { go = r; });
+    const S = { load: { ...load(9.8), pcs: [{ n: 'w1', l: 1.5, c: 8, lv: '', o: [] }, { n: 'w2', why: '닿지 않는다' }] }, gate, users: READY };
+    const { ctx, page } = await open('all', S);
+    const rows = () => page.evaluate(() => [...document.querySelectorAll('.fabload a.fabload-row')].map((a) => [a.getAttribute('href'), a.innerText.replace(/\s+/g, ' ').trim()]));
+    await tapOpen(page); out.farEarly = await rows(); go();
+    await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().v); await page.waitForTimeout(100); out.farLate = await rows();
+    await page.evaluate(() => wdMenuCnt.ask(true)); await page.waitForTimeout(200); out.farAgain = await rows(); await ctx.close(); }
   { /* 안내 — 처음엔 두 줄, 한 칸 누르면 둘 다 적는다. 앞의 것만 본 사람은 고리 줄만 */
     const S = { load: load(9.8, null, '사무실 PC'), users: READY }, { ctx, page } = await open('all', S, { fresh: true });
     await tapOpen(page); out.hint = await see(page);
@@ -682,6 +691,12 @@ def test_a_long_panel_opens_at_the_thumb_side(panel):
 
 
 @needs_browser
+def test_a_panel_opened_before_the_first_answer_gets_the_other_pcs(panel):
+    assert len(panel["farEarly"]) == 1
+    assert [h.rsplit("/", 1)[1] for h, _ in panel["farLate"]] == ["infra#cpu", "infra?pc=w1", "infra?pc=w2"]
+    assert "모름" in panel["farLate"][2][1] and panel["farAgain"] == panel["farLate"]
+
+
 def test_desktop_pills_have_neither_row_nor_hint(panel):
     d = panel["desk"]
     assert d["on"] and d["row"] == "" and d["hint"] == [] and not d["users"] and panel["deskN"] == 0

@@ -246,6 +246,14 @@ def test_a_held_wake_claim_refuses_instead_of_waking_twice(conn, world):
     assert world["wakes"] == [] and world["runs"] == []
 
 
+@pytest.mark.parametrize("kind", [coord.dispatch.Turn, coord.dispatch.Shut])
+def test_a_wake_that_gave_its_turn_away_is_asked_again(conn, world, kind):
+    fakes = {**world["fakes"], "resume": lambda *a, **k: kind((False, "같은 이슈를 먼저 띄우는 일이 있다"))}
+    ok, line = coord.call(conn, world["a"], who="사람", **fakes)
+    assert not ok and line.startswith("launch-blocked: ") and "먼저 띄우는 일이 있다" in line
+    assert world["runs"] == [] and not sessionchat.waking(SID_C)
+
+
 def test_a_successful_wake_keeps_the_claim_for_the_grace(conn, world):
     assert coord.call(conn, world["a"], who="사람", **world["fakes"])[0]
     assert sessionchat.waking(SID_C)                       # 막 깨운 세션은 유예 동안 다시 안 깨운다

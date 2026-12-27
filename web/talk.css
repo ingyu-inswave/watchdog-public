@@ -195,7 +195,7 @@
 /* 종료됨이면 지금 줄이 서지 않는다(#2291) — 알릴 것이 없는 상태다. 「n회차는 HH:MM 에 꺼졌다 — 보내면 이어 띄운다」는 입력칸
    안내(조각 `data-ph`)가 진다. 보내서 깨우면 조각의 지금 줄 종류가 바뀌어 곧바로 다시 선다. 폼이 있을 때만 숨긴다 — 팀 모드는
    보내기 칸을 그리지 않아 안내가 설 자리가 없으니 지금 줄 「종료됨」이 그대로 선다 */
-#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone]){display:none}
+#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone]):not(:has(.pcm-tk)){display:none}
 #sessionchat.talk .sc-sheetx h3{margin:4px 8px 8px;font-size:var(--fs-code);font-weight:var(--w-strong)}
 #sessionchat.talk .sc-sheetx .r{display:grid;grid-template-columns:20px minmax(0,1fr) auto;column-gap:8px;align-items:center;min-height:var(--row);
   padding:0 8px;border-radius:8px;font-size:var(--fs-code);cursor:pointer}
@@ -799,6 +799,7 @@ html.vz-pinch #sessionchat.talk{touch-action:pan-x pan-y}
    턴 끝 줄은 위아래 2 다. 넓은 창(마우스)의 줄 꼴은 그대로다 */
 @media (pointer:coarse){
   #sessionchat.talk>.sc-body .ln.say.cont>:is(.msr:first-child,time),#sessionchat.talk>.sc-body .ln.say.cont .who{display:none}
+  #sessionchat.talk>.sc-body .ln.say.cont>div{grid-column:2/-1}      /* 폭 768 이상 터치(가로로 돌린 폰) — 아이콘이 없으니 글이 16px 아이콘 칸으로 들어간다. 좁은 폭의 글은 `display:contents` 라 안 걸린다 */
   #sessionchat.talk>.sc-body .ln.end{padding-top:calc(var(--zk) * 2);padding-bottom:calc(var(--zk) * 2)}
   #sessionchat.talk>.sc-body .tb .tg{min-height:max(var(--hit),calc(var(--zk) * 28));font-size:var(--fs-meta)}
   #sessionchat.talk>.sc-body .tb .tg>.msr:first-child{font-size:calc(var(--fs-meta) * 7 / 6)}
@@ -1323,8 +1324,8 @@ body:has(#sessionchat.talk){--colcap:none}
   #sessionchat.talk .tk-mb,#sessionchat.talk .tk-mpos{border-left:0}
   /* 넘어가기 실패 줄(빨강, #20300 판단 11)은 폰에서도 남긴다 — 단계 줄은 머리 부제가 말하지만(판단 10·34) 실패의 까닭과 다음 동작
      (「세션 목록으로」·「다시 띄우기」)은 이 줄에만 있다. 계정 한도 줄(#20290 시안 나3)도 남긴다 — 언제 깨우나·내가 할 일은 이 줄에만 있다.
-     쉬는 일반 대화의 줄(`data-rest`, #20544 판단 12)도 남긴다 — 「글을 보내면 이어진다」는 부제에 없다 */
-  #sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest])){display:none}
+     쉬는 일반 대화의 줄(`data-rest`, #20544 판단 12)도 남긴다 — 「글을 보내면 이어진다」는 부제에 없다. 끊긴 PC 의 고르기(`.pcm-tk`, #20676)도 이 줄에만 있다 */
+  #sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest],.pcm-tk)){display:none}
   /* 멈추는 중의 단추 둘 줄은 내 글이 하나도 없는 대화에만 선다(이슈 #20705) — 있으면 그 글의 줄이 「멈추는 중」을 말하고 점 셋에 「멈춤 취소」가
      있다. 이 줄이 서면 그림을 누른 순간 대화가 95px 밀린다 */
   #sessionchat.talk:has(>.sc-body .sa-one)>.sc-dockwrap>.sc-midslot:has(.now.two[data-kind=busy]):not(:has(.cq,[data-act=reload])){display:none}
@@ -1872,3 +1873,70 @@ dialog.tk-bodypop>.tk-bpin{flex:1 1 auto;min-height:0}
 }
 /* 「다른 대화로」 칸과 줄 — 글 칸이 비면 흐리다. 누르면 안내 줄이 서고, 순서 바꾸기에서는 다른 칸처럼 끌린다 */
 #sessionchat.talk .tk-lpi[aria-disabled=true]{opacity:.5}
+
+/* ── 집중 보기(이슈 #20741, web/talkfocus.js) ── 켜진 동안 문서 뿌리에 `focus-on`. 머리, 회차 칩, 바닥 칸, 흐름 끝의 상태 줄이 걷히고 아래 한 줄(`.tk-fbar`)만 남는다.
+   걷히는 머리와 바닥 칸은 0.3초 동안(`tk-fgo`) 자리를 내준 채 밀려 나간다. 「새 줄」 칩과 알림 줄은 그동안 아래 줄 그릇으로 옮겨 와 있다.
+   들어가기 단추는 꼴마다 하나다 — 넓은 창과 껍데기 없는 폰은 머리 줄(`.tk-fon`), 껍데기 안 폰은 모델 줄 오른쪽 끝(`.tk-fin`, 줄 높이를 안 늘린다) */
+#sessionchat.talk .tk-fon{flex:none;width:auto;min-width:var(--tap);min-height:var(--tap);margin:0;padding:0 6px;display:inline-flex;align-items:center;
+  justify-content:center;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);cursor:pointer}
+#sessionchat.talk .tk-fon .msr{font-size:calc(18px * var(--uz, 1));vertical-align:0}
+#sessionchat.talk .tk-fin{display:none}
+#sessionchat.talk :is(.tk-fon,.tk-fin)[aria-disabled=true]{opacity:.5;cursor:default}
+#sessionchat.talk .tk-fon[hidden],#sessionchat.talk .tk-subrow>.tk-fin[hidden]{display:none}
+@media (max-width:767px),(max-width:1179px) and (pointer:coarse){
+  #sessionchat.talk>.hd>.tk-fon{order:9;border-color:transparent;border-radius:999px;background:none}
+  #sessionchat.talk>.hd>.tk-fon .msr{font-size:calc(24px * var(--uz, 1))}
+}
+@media (max-width:1179px) and (pointer:coarse){
+  body.stage #sessionchat.talk .tk-subrow:has(>.tk-fin:not([hidden])){position:relative;min-height:17px;padding-right:44px}
+  body.stage #sessionchat.talk .tk-subrow>.tk-fin:not([hidden]){position:absolute;right:0;top:50%;display:flex;align-items:center;justify-content:center;
+    width:44px;height:44px;margin:-26px 0 0;padding:8px 0 0;border:0;border-radius:8px;background:none;color:var(--text);cursor:pointer}
+  #sessionchat.talk .tk-fin .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+}
+html.focus-on #sessionchat.talk:not(.tk-fgo)>:is(.hd,.sc-dockwrap),html.focus-on #sessionchat.talk>:is(.tk-chip,.tk-tfirst),
+html.focus-on #sessionchat.talk .sc-body :is(.tk-tail,.tk-bgt){display:none!important}
+html.focus-on #sessionchat.talk.tk-fgo>:is(.hd,.sc-dockwrap){position:absolute;left:0;right:0;z-index:5;pointer-events:none;background:var(--bg)}
+html.focus-on #sessionchat.talk.tk-fgo>.hd{top:0}
+html.focus-on #sessionchat.talk.tk-fgo>.sc-dockwrap{bottom:0}
+html.focus-on #sessionchat.talk{overflow:hidden}
+html.focus-on #sessionchat.talk>.sc-body:focus-visible{outline:none}      /* 화면이 곧 이 상자다 — 읽는 내내 테를 두르지 않는다 */
+html.focus-on body:not(.stage) #sessionchat.talk>.sc-body{margin-top:var(--sat)}
+#sessionchat.talk>.tk-fbar{--uz:1;--ln:32px;position:relative;flex:none;z-index:4;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+#sessionchat.talk>.tk-fbar[hidden]{display:none}
+@media (max-width:767px),(max-width:1179px) and (pointer:coarse){#sessionchat.talk>.tk-fbar{--ln:40px}}
+#sessionchat.talk>.tk-fbar>:is(.tk-noteslot,.sc-noteslot):not(:empty){padding:8px 16px}
+#sessionchat.talk .tk-fln{display:flex;align-items:center;height:var(--ln);padding-right:8px;border-top:1px solid var(--border);background:var(--bg)}
+body:not(.stage) #sessionchat.talk .tk-fln{height:calc(var(--ln) + var(--sab));padding-bottom:var(--sab)}
+#sessionchat.talk .tk-fln button{margin:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+#sessionchat.talk .tk-fln [hidden]{display:none}
+#sessionchat.talk .tk-fst{position:relative;display:flex;flex:1;align-items:center;gap:8px;min-width:0;height:100%;padding:0 8px 0 16px;text-align:left}
+#sessionchat.talk .tk-fst[aria-disabled=true]{cursor:default}
+#sessionchat.talk .tk-fst .w{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sessionchat.talk .tk-fst .d{color:var(--text)}
+#sessionchat.talk .tk-fst :is(.ic,.up,.tm,.go){flex:none}
+#sessionchat.talk .tk-fst .ic .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+#sessionchat.talk .tk-fst .up .msr{font-size:calc(16px * var(--uz, 1));vertical-align:0;color:var(--accent)}
+#sessionchat.talk .tk-fst .tm{font-variant-numeric:tabular-nums}
+#sessionchat.talk .tk-fst .go{margin-left:auto;font-weight:600}
+#sessionchat.talk .tk-fln .tk-fb{position:relative;display:inline-flex;flex:none;align-items:center;justify-content:center;width:var(--tap);height:100%;padding:0;
+  border-radius:8px;color:var(--text)}
+#sessionchat.talk .tk-fb .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+#sessionchat.talk .tk-fb .dot{position:absolute;right:8px;top:8px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+#sessionchat.talk .tk-fln :is(.tk-fst,.tk-fb):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#sessionchat.talk .tk-fln :is(.tk-fb,.tk-fst:not([aria-disabled])):active{background:var(--sel-bg)}
+#sessionchat.talk .tk-fk{flex:none;margin-right:8px;white-space:nowrap}
+#sessionchat.talk .tk-fln.call{border-top-color:var(--warn);background:var(--warn-bg)}
+#sessionchat.talk .tk-fln.call .tk-fst .ic,#sessionchat.talk .tk-fln.call .tk-fst .s,#sessionchat.talk .tk-fln.call .tk-fst .go{color:var(--warn)}
+#sessionchat.talk .tk-fln.lost{background:var(--danger-bg)}
+#sessionchat.talk .tk-fln.lost .go{color:var(--danger)}
+#sessionchat.talk .tk-fsay{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media (pointer:coarse){
+  #sessionchat.talk .tk-fk{display:none}
+  #sessionchat.talk .tk-fln :is(.tk-fst,.tk-fb)::before{content:"";position:absolute;inset:-5px 0 0}      /* 누르는 자리 44px */
+}
+/* 「부를 때만 보인다」(설정 `talk.focus_line`) — 줄이 흐름 위에 얹히고, 부름이나 끊김이 있거나 본문을 누른 뒤에만 선다. 선 동안은 흐름 끝을 그만큼 띄운다 */
+#sessionchat.talk[data-focus-line=call]>.tk-fbar>.tk-fln{position:absolute;left:0;right:0;bottom:0;transition:transform var(--t-med) var(--ease-std)}
+#sessionchat.talk[data-focus-line=call]>.tk-fbar>.tk-fln:not(.call,.lost,.peek){transform:translateY(calc(100% + 1px));visibility:hidden}
+html.focus-on #sessionchat.talk[data-focus-line=call]:has(>.tk-fbar>.tk-fln:is(.call,.lost,.peek))>.sc-body{padding-bottom:48px}
+#sessionchat.talk[data-focus-line=call]>.tk-fbar:has(>.tk-fln:is(.call,.lost,.peek))>.sc-newc{bottom:calc(100% + 48px)}
+@media (prefers-reduced-motion:reduce){#sessionchat.talk[data-focus-line=call]>.tk-fbar>.tk-fln{transition:none}}

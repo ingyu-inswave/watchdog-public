@@ -6,7 +6,9 @@
 - **지문은 내용에서만 나온다**(`fingerprint`): 이름, 실행 비트, 바이트. 때와 자리와 주인은 안 센다. 배포마다 다른 `DEPLOYED_FROM` 과
   `docs/.status.json` 은 묶음에 없다.
 - **비밀값은 묶음에 안 들어간다.** 뿌리에서는 아는 이름만 담고, 그 아래에서는 비밀의 이름과 심링크와 이 관제소의 비밀 파일과 바이트가 같은
-  파일을 뺀다. 뺀 이름은 배포가 말한다. 개인 플러그인(`[plugins] path`)은 배포 사본 밖이라 안 간다.
+  파일을 뺀다. 뺀 이름은 배포가 말한다.
+- **바깥 플러그인**(`[plugins] path`)은 작업자에서 도는 배치의 몸통이 든 것(표식 `FAR_JOBS`, `farjobs`)만 `plugins/<이름>/` 으로 함께 간다. 그 칸의
+  사이트 설정은 안 간다.
 - **사이트 설정은 가려 쓴다**(`site_text`). `SITE_KEEP` 에 적은 칸만 가고, 새 칸은 시험이 어느 쪽인지 묻는다. 플러그인의 칸은 켠
   플러그인이 `FAR_SITE` 에 이름을 적은 것만 간다.
 - **무엇을 보낼지는 배포가 정한다**(`prepare` 가 `want.json` 에). 다리가 그때그때 재면 아직 배포 안 한 원본의 `bin/` 과 옛 배포 사본이 섞인
@@ -34,6 +36,7 @@ import tempfile
 import time
 
 import config
+import farjobs
 import owner
 import pcagent
 import sitecfg
@@ -149,6 +152,25 @@ def _copied(deploy_dir):
     return found
 
 
+def _enabled():
+    """켠 플러그인 `{이름: 자리}` — 물을 때마다 사이트 설정을 새로 읽는다. 다리는 배포보다 오래 살아서, 뜰 때의 목록으로 세면 목록을 바꾼 뒤의
+    `placed` 가 새 프로세스의 `prepare` 와 영영 달라 묶음을 끝없이 다시 짓는다."""
+    sitecfg.reset_for_tests()
+    return config.enabled_plugin_dirs(configured=config.site_plugins())
+
+
+def _far_plugins():
+    """묶음에 함께 담는 바깥 플러그인 `{이름: 자리}` — 켠 것 가운데 배치의 몸통이 든 것."""
+    core = os.path.join(config.WD_DIR, "plugins")
+    return {n: d for n, d in _enabled().items()
+            if os.path.dirname(d) != core and os.path.isfile(os.path.join(d, farjobs.MARK))}
+
+
+def _carried():
+    """바깥 플러그인에서 담을 `(이름, 자리)`."""
+    return [(f"plugins/{name}", path) for d in _far_plugins().values() for name, path in _walk(os.path.dirname(d), os.path.basename(d))]
+
+
 def _sourced(src):
     """원본에서 담을 `(이름, 자리)`."""
     return [x for x in _walk(src, "bin") if x[0].partition("/")[2] not in BIN_SKIP] \
@@ -157,13 +179,14 @@ def _sourced(src):
 
 def placed(deploy_dir, src):
     """지금 놓인 배포 사본의 표. 담을 파일의 이름, 크기, 고친 때로 센다(바이트는 안 읽는다. 1,000개에 2ms). 배포와 `bin/install` 은 옮기는 파일을 새로 쓰고,
-    되돌리기는 고친 때까지 되살린다. 원본의 `bin/` 은 원본이 곧 배포 사본일 때만 센다 — 아니면 머지만 되고 배포 전인 것이 섞인다. 못 읽으면 빈 글."""
+    되돌리기는 고친 때까지 되살린다. 원본의 `bin/` 은 원본이 곧 배포 사본일 때만 센다 — 아니면 머지만 되고 배포 전인 것이 섞인다. 못 읽거나 사이트 설정이
+    깨졌으면 빈 글."""
     h = hashlib.sha256()
     try:
-        for name, path in sorted(_copied(deploy_dir) + (_sourced(src) if os.path.realpath(src) == os.path.realpath(deploy_dir) else [])):
+        for name, path in sorted(_copied(deploy_dir) + _carried() + (_sourced(src) if os.path.realpath(src) == os.path.realpath(deploy_dir) else [])):
             st = os.lstat(path)
             h.update(f"{name}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_mode}\n".encode("utf-8", "surrogateescape"))
-    except OSError:
+    except (OSError, sitecfg.SiteError):
         return ""
     return h.hexdigest()[:32]
 
@@ -172,7 +195,7 @@ def files(deploy_dir, src):
     """→ `([Row] 이름순, 뺀 이름들)`. 뺀 것은 비밀이거나 보통 파일이 아닌 것이다. 늘 안 담는 것(시험, 캐시)은 안 적는다."""
     named, digests = _secrets()
     rows, left = [], []
-    for name, path in sorted(_copied(deploy_dir) + _sourced(src)):
+    for name, path in sorted(_copied(deploy_dir) + _carried() + _sourced(src)):
         if name not in NOT_SECRET and any(named(part) for part in name.split("/")) or os.path.islink(path) or not os.path.isfile(path):
             left.append(name)
             continue
@@ -289,8 +312,9 @@ def _plugins():
     """작업자에서 켤 플러그인. 안 적으면 관제소가 끈 것까지 작업자의 명령이 켜 관제소의 DB 에 표를 깐다. 켜야 도는 것(`OFF_MARK`)은 설정을 안
     보내므로 뺀다."""
     core = os.path.join(config.WD_DIR, "plugins")
-    return [n for n, d in config.enabled_plugin_dirs().items()
-            if os.path.dirname(d) == core and not os.path.isfile(os.path.join(d, config.OFF_MARK))]
+    far = _far_plugins()
+    return [n for n, d in _enabled().items()
+            if n in far or os.path.dirname(d) == core and not os.path.isfile(os.path.join(d, config.OFF_MARK))]
 
 
 def _plugin_keys(name):
@@ -346,15 +370,34 @@ def _half(deploy_dir):
     return False
 
 
+def deploy_lock_path():
+    """`merge_worker.deploy_lock_path` 와 같은 자리. 머지 워커를 여기 싣지 않는다 — 배포가 파일을 옮기는 중에 부르면 반쯤 바뀐 모듈이 실린다."""
+    return os.path.join(wdhome.default_root(), "merge-deploy.lock")
+
+
 def deploying():
-    """배포가 도는 중인가. `bin/deploy-console` 이 처음부터 끝까지 쥐는 락(`merge_worker.deploy_lock_path`)을 본다. `bin/install` 은 이 락이 없다."""
-    with contextlib.suppress(OSError):
-        with open(os.path.join(wdhome.default_root(), "merge-deploy.lock"), encoding="utf-8") as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-    return False
+    """배포가 도는 중인가. `bin/deploy-console` 이 처음부터 끝까지 쥐는 락을 본다. `bin/install` 은 이 락이 없다."""
+    with no_deploy(make=False) as free:
+        return not free
+
+
+@contextlib.contextmanager
+def no_deploy(*, make=True):
+    """배포가 그사이 시작하지 못하게 그 락을 함께(SH) 쥔다 → 쥐었나. 배포가 도는 중이면 거짓이다. `make` 가 거짓이면 없는 락 파일을 안 만든다."""
+    path = deploy_lock_path()
+    wdhome.refuse_live_in_test(path, "배포 락")
+    try:
+        f = open(path, "a" if make else "r", encoding="utf-8")
+    except OSError:                                     # 락을 못 여는 PC 에는 배포도 없다
+        yield True
+        return
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 def prepare(deploy_dir="", src=""):

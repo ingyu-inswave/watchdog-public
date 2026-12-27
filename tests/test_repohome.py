@@ -7,10 +7,13 @@ import importlib.machinery
 import importlib.util
 import os
 import sqlite3
+import time
 
 import pytest
 
+import batch
 import config
+import dispatch
 import errand
 import farside
 import gather
@@ -56,6 +59,8 @@ def site(far_home, lab, monkeypatch):  # noqa: F811
     monkeypatch.setattr(repohome, "COPY_SEC", 3)
 
     def call(pc, name, args, **kw):
+        if name == "acct":              # 빼기의 로그인 걸음 — 그 PC 에 계정 플러그인이 없다
+            raise errand.Refused("refused", "플러그인이 꺼져 있다")
         assert (pc, name) == (PC, "base")
         return {"why": gather.follow_base(str(lab.far), "main", args["sha"])}
     monkeypatch.setattr(errand, "call", call)
@@ -344,6 +349,22 @@ def test_a_hub_that_is_not_ready_is_refused_too(site):
     _no(site, "hub1", "hub1", "커밋 안 한 것")
 
 
+def test_a_deploy_on_the_hub_keeps_its_checkout_still(site):
+    """배포가 관제소의 체크아웃을 복사하는 동안에는 되옮기며 당기지 않는다. 옮길 것이 없으면 막을 까닭도 없다."""
+    repos.set_home(site.conn, "edge", PC)
+    was, new = site.ref("refs/heads/main"), commit(site.far, "둘")
+    os.makedirs(merge_worker.LOCK_DIR, exist_ok=True)
+    with merge_worker._try_flock(merge_worker.deploy_lock_path()):
+        _no(site, "hub1", "관제소 PC", "배포가 도는 중")
+        assert site.ref("refs/heads/main") == was and (site.hub / "a").read_text() != "둘"
+    code, got = repohome.handle_api({"repo": "edge", "pc": "hub1"})
+    assert code == 200 and _home(site) == "" and site.ref("refs/heads/main") == new, got
+    repos.set_home(site.conn, "edge", PC)
+    with merge_worker._try_flock(merge_worker.deploy_lock_path()):
+        code, got = repohome.handle_api({"repo": "edge", "pc": "hub1"})
+    assert code == 200 and _home(site) == "", got
+
+
 def test_a_repo_that_pushes_needs_a_login_there(site):
     """원격에는 미는 시늉만 한다."""
     site.spec["push"] = {"how": "direct"}
@@ -368,26 +389,121 @@ def test_the_reason_never_carries_the_password_in_the_url(site):
 def test_what_can_never_move(site, monkeypatch):
     _no(site, "nope", "그런 PC 가 없다: nope")
     _no(site, "runner", "세션을 안 돌려 집이 못 된다")
-    site.spec["deploy"] = {"cmd": ["x"]}
-    _no(site, PC, "배포 명령이 도는 저장소")
-    del site.spec["deploy"]
     site.spec["push"] = {"how": "batch", "job": "x"}
-    _no(site, PC, "배치 세션이 push 하는 저장소라")
+    for item in ({"action": "session", "payload": "p"}, {"action": "session", "payload": "p", "where": "home"}):
+        monkeypatch.setitem(batch.CATALOG, "x", item)       # 뒤의 것은 관제소 PC 의 자리를 가리키는 글이 그대로 간다
+        _no(site, PC, "관제소 PC 에서만 되는 저장소라")
     site.spec["push"] = {"how": "direct"}
-    monkeypatch.setattr(config, "SELF_REPO", ("edge", ""), raising=False)
-    _no(site, PC, "관제소 저장소라")
     code, got = repohome.handle_api({"repo": "none", "pc": PC})
     assert code == 400 and "등록되지 않은 저장소다: none" in got["error"]
     repos.set_enabled(site.conn, "edge", False)
     _no(site, PC, "꺼진 저장소")
 
 
-def test_a_deploying_repo_can_still_come_back(site):
-    """집이 간 뒤에 선언이 바뀌었다."""
-    repos.set_home(site.conn, "edge", PC)
-    site.slim("")
+def test_the_console_s_own_repo_and_one_that_deploys_can_move(site, monkeypatch):
+    """배포는 집이 어디든 관제소 PC 에서 돈다."""
     site.spec["deploy"] = {"cmd": ["x"]}
-    assert repohome.handle_api({"repo": "edge", "pc": "hub1"})[0] == 200 and _home(site) == ""
+    monkeypatch.setattr(config, "SELF_REPO", ("edge", ""), raising=False)
+    site.slim(PC)
+    assert repohome.handle_api({"repo": "edge", "pc": PC})[0] == 200 and _home(site) == PC
+
+
+# ── 배치 세션이 push 하는 저장소 ───────────────────────────────────────────
+
+@pytest.fixture
+def pushed(site, monkeypatch):
+    """`site.live` 가 산 세션의 목록이다. None 이면 못 물었다."""
+    site.spec["push"] = {"how": "batch", "job": "zz-push"}
+    bare = site.root / "o.git"
+    git(site.root, "clone", "-q", "--bare", str(site.far), str(bare))
+    for repo in (site.hub, site.far):
+        with contextlib.suppress(Exception):
+            git(repo, "remote", "remove", "origin")
+        git(repo, "remote", "add", "origin", str(bare))
+    monkeypatch.setitem(batch.CATALOG, "zz-push", {"name": "밀기", "action": "session", "where": "home", "repo": "edge", "payload": "p",
+                                                   "far_text": lambda text, cwd: text})
+    jid = site.conn.execute("INSERT INTO batch_job(key,name,catalog_key,enabled,created,updated) VALUES('zz-push','밀기','zz-push',1,'','')").lastrowid
+    tracker.batch_mark_run(site.conn, jid, None, "", True, tracker.LAUNCH_DETAIL_FMT.format(bg="ab12cd34"))
+    site.live, site.jid = [], jid
+
+    def agents(*_a, **_k):
+        if site.live is None:
+            raise RuntimeError("못 물었다")
+        return site.live
+    monkeypatch.setattr(dispatch, "agents", agents)
+    return site
+
+
+def test_it_moves_there_and_back(pushed):
+    site = pushed
+    assert repohome.moved("edge") is None and not errand.used()
+    new = commit(site.hub, "둘")
+    assert repohome.handle_api({"repo": "edge", "pc": PC})[0] == 200 and _home(site) == PC and site.ref("refs/heads/main", site.far) == new
+    there = repohome.moved("edge")
+    assert abs(time.time() - there) < 60 and errand.used()      # 되옮기고 PC 를 지워도 옮긴 때를 읽는다
+    site.slim("")
+    more = commit(site.far, "셋")
+    assert repohome.handle_api({"repo": "edge", "pc": "hub1"})[0] == 200 and _home(site) == "" and site.ref("refs/heads/main") == more
+    assert repohome.moved("edge") > there
+
+
+def test_a_push_session_at_work_keeps_the_home(pushed):
+    """그 세션은 옛 집의 기준 브랜치에 origin 을 들인다. 집이 바뀌면 그 머지가 새 집에 없다."""
+    site = pushed
+    site.live = [{"id": "ab12cd34", "sid": "s", "state": "working"}]
+    _no(site, PC, "push 세션 ab12cd34")
+    assert any("push 세션" in x for x in repohome.handle_api({"repo": "edge"})[1]["stuck"])
+    site.live = None
+    _no(site, PC, "못 알아봤다")
+    assert repohome.moved("edge") is None, "못 옮긴 것은 옮긴 때를 안 남긴다"
+    site.live = [{"id": "ab12cd34", "sid": "s", "state": "stopped"}]
+    assert repohome.handle_api({"repo": "edge", "pc": PC})[0] == 200
+
+
+def test_a_push_session_that_starts_while_the_home_moves_stops_it(pushed, monkeypatch):
+    follow = repohome._follow
+
+    def late(*a):
+        pushed.live = [{"id": "ab12cd34", "sid": "s", "state": "working"}]
+        return follow(*a)
+    monkeypatch.setattr(repohome, "_follow", late)
+    _no(pushed, PC, "push 세션 ab12cd34")
+
+
+def test_a_launch_on_its_way_keeps_the_home(pushed):
+    """띄우는 쪽은 집을 고르기 앞에 줄을 적는다. 그 줄이 있으면 어느 PC 에 뜰지 이미 정해졌을 수 있다."""
+    site = pushed
+    rid = tracker.batch_mark_run(site.conn, site.jid, None, "", True, tracker.LAUNCH_OPEN)
+    errand._mark_used()
+    _no(site, PC, "띄우는 중")
+    tracker.batch_run_drop(site.conn, rid)
+    assert repohome.handle_api({"repo": "edge", "pc": PC})[0] == 200
+
+
+@pytest.mark.parametrize("said, moves", [(tracker.LAUNCH_OPEN, False), (tracker.LAUNCH_DETAIL_FMT.format(bg="ee11ff22"), False), ("게이트 — 발사 안 함: 볼 것 없음", True)])
+def test_a_launch_after_the_last_look_is_seen_with_the_database_taken(pushed, monkeypatch, said, moves):
+    site, real = pushed, repohome._pushing
+
+    def look(key, spec):
+        got = real(key, spec)
+        tracker.batch_mark_run(site.conn, site.jid, None, "", True, said)       # 본 바로 뒤에 떴다
+        return got
+    if moves:
+        monkeypatch.setattr(repohome, "_pushing", look)
+        assert repohome.handle_api({"repo": "edge", "pc": PC})[0] == 200
+        return
+    calls = []
+    monkeypatch.setattr(repohome, "_pushing", lambda k, s: calls.append(1) or (look(k, s) if len(calls) == 2 else real(k, s)))
+    _no(site, PC, "그사이 edge 의 push 세션을 띄웠다")
+
+
+def test_an_unread_move_is_not_a_repo_that_never_moved(pushed, monkeypatch):
+    def broken(*_a, **_k):
+        raise sqlite3.OperationalError("잠겼다")
+    assert repohome.moved("edge") is None
+    monkeypatch.setattr(tracker, "connect", broken)
+    with pytest.raises(farside.Failed):
+        repohome.moved("edge")
 
 
 # ── 보기 ────────────────────────────────────────────────────────────────────
@@ -451,3 +567,30 @@ def test_the_command_prints_the_home_and_the_change(cli, capsys):
 
 def test_the_console_answers_the_command(site):
     assert pcs.handle_api("home", {"repo": ["edge"]}, "", now=0)[1]["home"] == "hub1"
+
+
+# ── 집인 작업자를 뺀다 (`pcleave`) ───────────────────────────────────────────
+
+def test_a_worker_that_is_the_home_gives_it_back_before_it_leaves(site, monkeypatch):
+    """w2 는 못 받아 관제소 PC 로 온다. 도는 머지가 있으면 끝날 때까지 집도 다리도 그대로다."""
+    import mirror
+    import pcleave
+    import pclink
+    import pcready
+    import sessguard
+    assert repohome.handle_api({"repo": "edge", "pc": PC})[0] == 200
+    site.slim("")
+    new = commit(site.far, "집에서 한 머지")
+    dropped = []
+    monkeypatch.setattr(pclink, "drop", lambda name, target="", **kw: dropped.append((name, target)) or "")
+    monkeypatch.setattr(sessguard, "away_why", lambda pc: "")
+    monkeypatch.setattr(pcready, "takes", lambda name, key: (True, ""))
+    monkeypatch.setattr(mirror, "places", lambda pc: ({str(site.hub)}, set()))
+    monkeypatch.setattr(pcleave, "_sessions", lambda c, name: {"lost": "", "live": [], "terms": 0, "sent": 0, "never": False})
+    pcleave.start(site.conn, PC, now=1)
+    with _far_lock(site):
+        pcleave.go()
+        assert _home(site) == PC and dropped == [] and "머지" in pcleave.read(pcs.get(site.conn, PC))["why"]
+    pcleave.go()
+    assert (_home(site), dropped, pcs.get(site.conn, PC)["jobs"]) == ("", [(PC, "me@w1")], "run"), pcleave.read(pcs.get(site.conn, PC))
+    assert site.ref("refs/heads/main", site.hub) == new

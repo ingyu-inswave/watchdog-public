@@ -14,7 +14,7 @@
 
     done                        했다. 답은 처리기의 결과 사전과 같다
     failed, `code` 없음         몸통이 「안 됐다」고 답했다(rc 2, 멈추지 않음). 답은 `done` 과 같은 꼴이다 → `call` 이 그대로 돌려준다
-    refused + name·version·args·late·asked·closing·thread·book·busy·refused·registry·socket·link·digest
+    refused + name·version·args·late·asked·closing·thread·book·busy·refused·registry·socket·link·digest·occupied
                                 몸통이 일을 안 했다 → `Refused`. busy 는 이으려던 세션이 이미 도는 것이다
     failed + error              해 보았고 안 된 것을 안다(소켓에 못 붙었다, 프로세스가 안 떴다) → `Refused`
     failed + unsure             했을 수도 있다(시한이 지났다, 뜻밖의 예외) → `Unsure`
@@ -56,6 +56,7 @@ import uuid
 from typing import Callable, NamedTuple
 
 import farside
+import mirror
 import pcagent
 import wdhome
 import work
@@ -137,7 +138,7 @@ class Book:
 
     def _new(self, path, page):
         """`page` 를 새 파일에 적는다. 이미 있으면 거짓이고, 못 적으면 파일을 걷고 `OSError` 다."""
-        os.makedirs(self.root, mode=0o700, exist_ok=True)
+        os.makedirs(wdhome.own_in_test(self.root), mode=0o700, exist_ok=True)
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
         except FileExistsError:
@@ -163,7 +164,7 @@ class Book:
         return self._new(self._path(id), {"name": "", "state": "none", "at": time.time()})
 
     def end(self, id, state, result):
-        path = self._path(id)
+        path = wdhome.own_in_test(self._path(id))
         with open(path, encoding="utf-8") as f:
             page = json.load(f)
         page.update(state=state, at=time.time(), result=result)
@@ -199,7 +200,7 @@ class Book:
 
     def sweep(self, now):
         try:
-            with os.scandir(self.root) as it:
+            with os.scandir(wdhome.own_in_test(self.root)) as it:
                 old = [e.path for e in it if now - e.stat(follow_symlinks=False).st_mtime > KEEP_SEC]
         except OSError:
             return
@@ -293,7 +294,26 @@ _ORIGIN = _like(r"|https://[^\s\x00-\x1f\x7f/-][^\s\x00-\x1f\x7f]*"
                 r"|/[^\s\x00-\x1f\x7f]+")
 _KEY = _like(r"[0-9a-f]{32}")
 _BRANCH = _like(r"(?!-)[^\s\x00-\x1f\x7f~^:?*\[\\]{1,255}")
+_ACCT = _like(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_HASH = _like(r"[0-9a-f]{16}")
 _ATTACHED = _like(r"[0-9]{1,18}/(small/)?[0-9]{1,18}")
+
+
+def _kept_path(v):
+    """이슈의 증거나 임시 자리 안의 파일인가 — `proof/<번호>…/…`·`scratch/i<번호>/…`, 거울의 갈래 그대로다. 뿌리는 이 PC 가 정한다(`_room`)."""
+    try:
+        kind, name, *rest = mirror._target(v)
+        return bool(rest) and mirror._ISSUE_DIRS[kind].fullmatch(name) is not None
+    except (ValueError, KeyError):
+        return False
+
+
+def _when(v):
+    return type(v) in (int, float) and 0 <= v < 1 << 53
+
+
+def _hashes(v):
+    return isinstance(v, list) and len(v) <= 1000 and all(map(_HASH, v))
 
 
 def _seq(v):
@@ -492,6 +512,17 @@ def _into(dirs, path):
         raise Refused("link", "첨부의 자리가 폴더가 아니다") from None
 
 
+def _room(path):
+    """`put` 의 자리 → `(뿌리, 그 아래의 자리, 파일 하나의 한도, 이슈의 폴더인가)`."""
+    import issue_file
+    kind, _, rel = path.partition("/")
+    if kind not in mirror._ISSUE_DIRS:
+        return issue_file.FILES_DIR, path, issue_file.MAX_FILE_BYTES, False
+    import consolecopy
+    import showreg
+    return showreg.PROOF_ROOT if kind == "proof" else consolecopy.scratch_root(), rel, consolecopy.FILE_MAX, True
+
+
 def _plain(name, at):
     """그 자리의 보통 파일의 크기, 없으면 None. 링크거나 딴것이면 거절이다."""
     try:
@@ -506,30 +537,38 @@ def _plain(name, at):
 def _put(a):
     """첨부 한 조각 → `{"done": 다 놓였나, "at": 받아 둔 바이트}`, 다 놓였으면 `file`(이 PC 의 경로)도. `data` 를 비워 보내면 묻기만 한다. `off` 가
     받아 둔 끝과 다르면 안 적고 그 끝을 답한다. 같은 크기와 지문의 파일이 이미 있으면 바로 `done` 이다. 다 오면 지문을 보고 이름을 바꾼다.
-    받는 조각은 잠그고 쓴다 — 청소(`_sweep_parts`)가 쓰는 중인 것을 안 지운다."""
-    import issue_file
+    받는 조각은 잠그고 쓴다 — 청소(`_sweep_parts`)가 쓰는 중인 것을 안 지운다.
+
+    옮긴 이슈의 증거와 임시 자리(`_kept_path`)도 받는다. 거기 다른 파일이 이미 있으면 덮지 않고 `occupied` 로 거절하고, 받는 조각은 뿌리 바로 아래에
+    둔다 — 이슈의 폴더는 커서 청소가 훑지 않는다."""
+    root, rel, most, keep = _room(a["path"])
     try:
         data = base64.b64decode(a["data"], validate=True)
     except ValueError:
         raise Refused("args", "「data」 칸이 base64 가 아니다") from None
     size, sha = a["size"], a["sha256"]
-    if len(data) > PIECE_MAX or a["off"] + len(data) > size or size > issue_file.MAX_FILE_BYTES:
+    if len(data) > PIECE_MAX or a["off"] + len(data) > size or size > most:
         raise Refused("args", "조각이나 파일이 너무 크다")
     with _writing("첨부를 못 놓았다"):
-        os.makedirs(issue_file.FILES_DIR, mode=0o700, exist_ok=True)
-        dirs = [os.open(issue_file.FILES_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]
-        done = {"done": True, "at": size, "file": os.path.abspath(os.path.join(issue_file.FILES_DIR, a["path"]))}
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        dirs = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]
+        done = {"done": True, "at": size, "file": os.path.abspath(os.path.join(root, rel))}
         fd = -1
         try:
-            name = _into(dirs, a["path"])
+            name = _into(dirs, rel)
             at = dirs[-1]
-            if _plain(name, at) == size:
+            there = _plain(name, at)
+            if there == size:
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=at)
                 if _digest(fd) == sha:
                     return "done", done
                 os.close(fd)
                 fd = -1
-            part = f".{name}.{sha[:16]}.part"
+            if keep and there is not None:
+                raise Refused("occupied", "그 자리에 다른 파일이 이미 있다")
+            part, to = f".{name}.{sha[:16]}.part", at
+            if keep:
+                part, at = f".wd-put.{hashlib.sha256(a['path'].encode()).hexdigest()[:16]}.{sha[:16]}.part", dirs[0]
             have = _plain(part, at) or 0
             if not data and have < size:
                 return "done", {"done": False, "at": have}
@@ -554,9 +593,17 @@ def _put(a):
                 os.unlink(part, dir_fd=at)
                 raise Refused("digest", "받은 첨부의 지문이 다르다")
             os.fsync(fd)
-            os.replace(part, name, src_dir_fd=at, dst_dir_fd=at)
+            if keep:
+                try:
+                    os.link(part, name, src_dir_fd=at, dst_dir_fd=to, follow_symlinks=False)
+                except FileExistsError:
+                    raise Refused("occupied", "그 자리에 다른 파일이 이미 있다") from None
+                with contextlib.suppress(OSError):      # 이미 놓였다 — 남은 조각은 청소가 지운다
+                    os.unlink(part, dir_fd=at)
+            else:
+                os.replace(part, name, src_dir_fd=at, dst_dir_fd=to)
             try:
-                os.fsync(at)
+                os.fsync(to)
             except OSError as e:        # 파일은 놓였다 — 「안 됐다」(`_writing`)로 접히면 안 된다
                 raise RuntimeError("놓은 뒤의 폴더 fsync 가 졌다") from e
             return "done", done
@@ -576,11 +623,31 @@ def _looking():
 
 
 def _base(a):
-    """받아 둔 커밋으로 이 PC 의 기준 브랜치를 따라가게 한다. 못 따라간 것도 `done` 이고 `why` 가 그 까닭이다 — 띄우기는 그대로 간다."""
+    """받아 둔 커밋으로 이 PC 의 기준 브랜치를 따라가게 한다. 못 따라간 것도 `done` 이고 `why` 가 그 까닭이다 — 띄우기는 그대로 간다.
+    `back` 은 집이던 이 PC 의 끝이다. 여기가 이제 집이 아니고 머지도 안 돌 때, 끝이 바로 그것이면 되감는다."""
     import gather
     with _looking():
-        top = farside.repo_path(a["repo"])
-        return "done", {"why": gather.follow_base(top, gather.rows()[a["repo"]].base or "main", a["sha"])}
+        top, repo = farside.repo_path(a["repo"]), gather.rows()[a["repo"]]
+        if not a.get("back"):
+            return "done", {"why": gather.follow_base(top, repo.base or "main", a["sha"])}
+        import merge_worker
+        import owner
+        import pccode
+        if repo.home == owner.pc_name():
+            return "done", {"why": "이 PC 가 아직 저를 집으로 안다"}
+        if (lock := merge_worker.acquire_lock(a["repo"])) is None:
+            return "done", {"why": "이 PC 에서 옛 머지가 아직 돈다"}
+        with lock, pccode.no_deploy(make=False) as free:
+            return "done", {"why": gather.follow_base(top, repo.base or "main", a["sha"], a["back"]) if free else "이 PC 에서 배포가 돈다"}
+
+
+def _sync(a):
+    """모든 PC 가 함께 쓰는 저장소를 받아 둔 커밋과 합친다(`gather.join`). 명령은 이 PC 의 선언에서 읽는다 — 부탁에는 안 실린다. 못 합친 것도
+    `done` 이고 `why` 가 그 까닭이다."""
+    import gather
+    with _looking():
+        farside.repo_path(a["repo"])
+        return "done", {"why": gather.join(a["repo"], a["sha"])}
 
 
 def _repo_new(a):
@@ -612,6 +679,19 @@ def _repo_new(a):
     finally:
         shutil.rmtree(new, ignore_errors=True)
     return "done", {"path": top, "made": True}
+
+
+def _wt_make(a):
+    """옮겨 온 이슈의 워크트리를 짓는다(`pcmove.lay`). 커밋은 관제소가 창구로 먼저 보내 두었다. 자리에 다른 것이 있으면 `occupied` 로 거절한다."""
+    import pcmove
+    try:
+        return "done", pcmove.lay(**a)
+    except farside.Failed as e:
+        if e.code not in ("occupied", "refused", "busy"):
+            raise _Undone(e.why) from None          # 곁에서 짓다 져 제자리에는 아무것도 없다
+        raise Refused(e.code, e.why) from None
+    except farside.Trouble as e:
+        raise Refused("refused", e.why) from None
 
 
 def _show_add(a):
@@ -780,6 +860,18 @@ def _merge_spawn(a):
     return "done", {}
 
 
+def _repo_job(a):
+    """이 PC 가 집인 저장소의 선언 작업 하나를 떨어진 유닛으로 띄운다. 명령은 부탁에 안 실린다 — 뜬 것이 선언에서 읽는다."""
+    import batch
+    import mergehome
+    with _looking():
+        mergehome._mine(a["repo"])
+    if not batch._spawn_repo_job({"id": a["job"], "key": a["key"]}, a.get("slot", ""), a.get("sched"), a.get("tip", ""), prev=a.get("prev"),
+                                 timeout=a["timeout"], seat=a.get("seat", ""), step=a.get("step", ""), far=a.get("far", "")):
+        raise _Undone("저장소 작업이 안 떴다")
+    return "done", {}
+
+
 def _git_push(a):
     return "done", _at_home(a, "do_push")
 
@@ -793,6 +885,107 @@ def _remote_view(a):
     import remoteview
     with _looking():
         return "done", remoteview.do(a)
+
+
+COPY_OFF_MARK = "관제소의 사본\n"      # 이 글인 원격 끄기 표지만 지운다 — 사람이 그 PC 에 만든 것은 남는다
+COPY_BRAKE_MAX = 4096
+
+
+def _brake(v):
+    """빈 글(관제소에 없다)이거나 JSON 사전의 글."""
+    if not isinstance(v, str) or len(v) > COPY_BRAKE_MAX:
+        return False
+    try:
+        return not v or isinstance(json.loads(v), dict)
+    except ValueError:
+        return False
+
+
+def _copies(a):
+    """다리가 놓는 작은 사본 둘 — subagent 브레이크의 값(훅이 읽는다)과 원격 끄기 표지(`pc-run` 과 머지 워커가 본다).
+    자리는 여기서 정한다. 받는 것은 글 하나와 있나 없나뿐이다."""
+    import config
+    brake = wdhome.path("subagent-brake.json")
+    if a["brake"]:
+        tmp = f"{brake}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(a["brake"])
+        os.replace(tmp, brake)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(brake)
+    if a["pcrun_off"]:
+        tmp = f"{config.PCRUN_OFF}.{os.getpid()}.tmp"           # 다 적은 뒤에 이름을 건다 — 빈 표지는 사람 것으로 읽혀 안 지워진다
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(COPY_OFF_MARK)
+        with contextlib.suppress(FileExistsError):
+            os.link(tmp, config.PCRUN_OFF)
+        os.unlink(tmp)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            with open(config.PCRUN_OFF, "rb") as f:
+                ours = f.read(64) == COPY_OFF_MARK.encode()
+            if ours:
+                os.unlink(config.PCRUN_OFF)
+    return "done", {}
+
+
+def _bgs(v):
+    import issuelow
+    return isinstance(v, list) and len(v) <= issuelow.SIDS_MAX and all(_BG(x) for x in v)
+
+
+def _issue_low(a):
+    """이슈 하나의 이 PC 프로세스를 낮추거나 되돌린다 — `sids` 는 그 이슈의 세션들이다. 되풀이해도 같다."""
+    import issuelow
+    got = issuelow.far_do(a["op"], a["n"], a["sids"])
+    return "done" if got["ok"] else "failed", got
+
+
+def _job_run(a):
+    """작업자마다 도는 배치의 몸통 하나를 떨어진 유닛으로 띄운다 — 끝을 안 기다린다. 도는 것은 이 PC 에 등록된 잡뿐이다."""
+    import farjobs
+    try:
+        farjobs.start(a["job"], a["id"], a["carry"])
+    except farjobs.No as e:
+        if e.code == "error":
+            raise _Undone(str(e)) from None
+        raise Refused(e.code, str(e)) from None
+    return "done", {}
+
+
+def _job_ids(v):
+    import farjobs
+    return isinstance(v, list) and 0 < len(v) <= farjobs.IDS_MAX and all(isinstance(x, str) and _ID.fullmatch(x) for x in v)
+
+
+def _job_result(a):
+    import farjobs
+    return "done", {"results": farjobs.results(a["ids"])}
+
+
+def _clean_op(**more):
+    """`retention_clean` 의 칸. 경로나 이름은 안 받는다 — 지울 것은 이 PC 가 쓴 목록에만 있다."""
+    import retention_clean as rc
+    return _only(op=_OP, key=_like(rc.retention.KEY_RE.pattern), known=lambda v: isinstance(v, dict), given=lambda v: isinstance(v, dict), **more)
+
+
+def _clean_check(args):
+    import retention_clean as rc
+
+    def skips(v):
+        return isinstance(v, list) and len(set(map(str, v))) == len(v) and all(_number(0, rc.CLEAN_LIST_MAX - 1)(x) for x in v)
+    return _by_op(plan=_clean_op(next_at=lambda v: type(v) in (int, float) and 0 <= v < 1 << 53),
+                  apply=_clean_op(list=_like(rc.LIST_ID_RE.pattern), skip=skips))(args)
+
+
+def _clean(a):
+    """이 PC 의 보관 자리 하나를 재거나, 재어 둔 목록으로 지운다 — 떨어진 유닛을 띄우고 바로 돌아온다. 끝은 창구(`retention_clean`)로 읽는다."""
+    import retention_far
+    try:
+        return "done", retention_far.do(a)
+    except retention_far.No as e:
+        raise Refused("refused", str(e)) from None
 
 
 def _plugin_do(name):
@@ -820,19 +1013,33 @@ TABLE = {
                                set_respawn_opts=_only(op=_OP, bg_id=_BG, model=_maybe(_one_of("MODELS")),
                                                       effort=_maybe(_one_of("EFFORT_LEVELS")))), 10),
     "kill": Errand(_kill, _only(pid=_number(2, 1 << 22), start=_like(r"[0-9]{1,20}")), 15),
-    "put": Errand(_put, _only(path=_ATTACHED, off=_number(0), size=_number(0), sha256=_like(r"[0-9a-f]{64}"), data=_text), 60),
-    "base": Errand(_base, _only(repo=_REPO, sha=_SHA), 60),
+    "put": Errand(_put, _only(path=lambda v: _ATTACHED(v) or _kept_path(v), off=_number(0), size=_number(0), sha256=_like(r"[0-9a-f]{64}"), data=_text), 60),
+    "base": Errand(_base, _only(("back",), repo=_REPO, sha=_SHA, back=_SHA), 60),
+    "sync": Errand(_sync, _only(repo=_REPO, sha=_SHA), 20),
     "repo_new": Errand(_repo_new, _only(repo=_REPO, origin=_ORIGIN), 60),
     "show_add": Errand(_show_add, _by_op(add=_only(op=_OP, key=_KEY, target=_text, old=_like(r"|[0-9a-f]{32}"), workdir=_text),
                                          drop=_only(op=_OP, key=_KEY)), 15),
+    "wt_make": Errand(_wt_make, _only(repo=_REPO, branch=lambda v: v == "" or _BRANCH(v), path=_like(r"(?!/)[^\x00-\x1f\x7f]+"), head=_SHA,
+                                      wip=lambda v: v == "" or _SHA(v)), 120),
     "wt_keep": Errand(_wt_keep, _only(trees=_rows(("held",), held=_flag, repo=_REPO, branch=_BRANCH, base=_BRANCH, merged=_like(r"|[0-9a-f]{7,64}"),
                                                   tip=_like(r"|[0-9a-f]{40}|[0-9a-f]{64}"), issue=_number(0))), 120),
     "wt_drop": Errand(_wt_drop, _only(trees=_rows(repo=_REPO, branch=_BRANCH, path=_like(r"/[^\x00-\x1f\x7f]+"), sha=_SHA, slots=_flag, work=_flag, left=_ledger_paths)), 120),
     "merge_spawn": Errand(_merge_spawn, _only(repo=_REPO), 15),
+    "repo_job": Errand(_repo_job, _only(("slot", "sched", "tip", "prev", "seat", "step", "far"), repo=_REPO, job=_number(1), key=_text, timeout=_number(1),
+                                        slot=_text, sched=_number(1), tip=_text, prev=_text, seat=_like(r"[0-9]+:[a-z0-9-]*"), step=_like(r"[a-z-]*"),
+                                        far=_like(_ID.pattern)), 15),
     "git_push": Errand(_git_push, _only(repo=_REPO), 200),
     "git_fetch": Errand(_git_fetch, _only(repo=_REPO), 200),
     "remote_view": Errand(_remote_view, _only(("sha", "branch", "n", "base", "here"), repo=_REPO, act=_like(r"[a-z]+"), sha=_SHA, branch=_text, n=_number(1),
                                               base=_flag, here=_flag), 120),
+    "issue_low": Errand(_issue_low, _only(op=_like("lower|restore"), n=_number(1), sids=_bgs), 20),
+    "copies": Errand(_copies, _only(brake=_brake, pcrun_off=_flag), 10),
+    "job_run": Errand(_job_run, _only(job=_like(r"[a-z][a-z0-9-]*"), id=_like(_ID.pattern), carry=lambda v: isinstance(v, dict)), 15),
+    "job_result": Errand(_job_result, _only(ids=_job_ids), 10),
+    # 보관 자리를 손으로 비우기. 받는 것은 잰 자리의 키, 이 PC 가 쓴 목록의 id, 뺀 줄 번호, 관제소만 아는 기준이다
+    "retention_clean": Errand(_clean, _clean_check, 45),
+    # 이 PC 의 계정(이슈 #20676). 로그인의 바이트는 안 싣는다 — 이 PC 에 이미 놓인 묶음 가운데서 이름으로 고른다
+    "acct": Errand(_plugin_do("acct"), _by_op(who=_only(op=_OP), clear=_only(op=_OP), switch=_only(("auto",), op=_OP, name=_ACCT, approve=_flag, at=_when, shared=_hashes, auto=_flag)), 60),
     "bench": Errand(_plugin_do("bench"), _only(("recorded",), act=_like(r"[a-z][a-z-]*"), key=_text, form=_form, recorded=_flag), 200),
 }
 
@@ -886,14 +1093,22 @@ def _keys(name, a):
         except sessguard.RegistryError:
             r = None
         return {f"{cell}:{mine}"} | ({r["bg"], r["sid"][:8]} if r else set())
+    if name == "job_run":
+        return {f"job:{a.get('job')}"}
+    if name == "repo_job":
+        return {f"repo-job:{a.get('job')}"}
     if name == "put":
         return {f"put:{a.get('path')}"}
+    if name in ("copies", "issue_low", "acct", "retention_clean"):
+        return {name}
     if name == "show_add":
         return {f"show:{v}" for v in (a.get("key"), a.get("old")) if v}
     if name in ("base", "repo_new"):
         return {f"repo:{a.get('repo')}"}
     if name in ("git_push", "git_fetch"):
         return {f"push:{a.get('repo')}"}
+    if name == "wt_make":
+        return {f"wt:{a.get('repo')}"}
     if name in ("wt_keep", "wt_drop"):          # 띄우기 앞의 `base` 는 안 기다리게 이름을 가른다
         return {f"wt:{t.get('repo')}" for t in a.get("trees") or () if isinstance(t, dict)} if isinstance(a.get("trees"), list) else set()
     return {str(v)[:8] for v in (a.get("session_id"), a.get("sid"), a.get("bg_id")) if v}
@@ -1080,6 +1295,30 @@ def _mark_of(path):
     return m.group(1) if m else ""
 
 
+CODE_SEEN = "errand-code"       # `run/` 아래 — 앞에 뜬 자식의 코드 지문
+
+
+def _new_code(path=__file__):
+    """새 코드로 뜬 자식이면 이 PC 의 배포 세대를 올린다 — 도는 머지 워커가 옛 코드를 놓는다(`merge_worker._deploy_moved`, 이슈 #20676).
+    관제소의 코드는 지문이 없어(`_mark_of`) 아무것도 안 한다."""
+    mark = _mark_of(path)
+    if not mark:
+        return
+    seen = wdhome.own_in_test(wdhome.path("run", CODE_SEEN))
+    with contextlib.suppress(OSError, ValueError), open(seen, encoding="utf-8") as f:
+        if f.read().strip() == mark:
+            return
+    import merge_worker
+    was = merge_worker.deploy_stamp()
+    merge_worker._touch_deploy_stamp()      # 쓰기 실패를 삼킨다
+    if merge_worker.deploy_stamp() == was:  # 지문을 안 적어 둬 다음 자식이 다시 올린다
+        raise OSError("배포 표식을 못 썼다")
+    with contextlib.suppress(OSError):
+        os.makedirs(os.path.dirname(seen), exist_ok=True)
+        with open(seen, "w", encoding="utf-8") as f:
+            f.write(mark + "\n")
+
+
 LATE_SEC = 60
 
 
@@ -1103,7 +1342,7 @@ def serve(pc):
     null = os.open(os.devnull, os.O_RDWR)
     os.dup2(null, 0)
     os.dup2(2, 1)
-    import dispatch, driver, forcerelay, issue_file, sessionctl  # noqa: E401, F401 — 몸통이 부를 것을 `up` 앞에 다 싣는다
+    import dispatch, driver, forcerelay, issue_file, owner, sessionctl  # noqa: E401, F401 — 몸통이 부를 것을 `up` 앞에 다 싣는다
     sys.stdout = sys.stderr = open(null, "w", encoding="utf-8")
 
     def log(line):
@@ -1114,8 +1353,15 @@ def serve(pc):
     threading.Thread(target=_sweeping, args=(server.book,), name="errand-sweep", daemon=True).start()
     if far := farside.keep(log):
         log(far)
+    try:
+        _new_code()
+    except Exception as e:  # noqa: BLE001 — 표식 하나 때문에 부탁을 못 받으면 안 된다
+        log(f"배포 세대를 못 올렸다({_where(e)})")
     _late_relays(log)
-    out.send({"errand": "up", "code": _mark_of(__file__), "far": far})
+    import issuelow
+    issuelow.start_far_thread(pc)
+    # `owner` 는 창구의 `ping` 과 같은 이 PC 의 주인 — 창구가 늦거나 안 떠도 다리가 누구의 작업자인지 듣는다(`pclink.Link.called`)
+    out.send({"errand": "up", "code": _mark_of(__file__), "far": far, "owner": list(owner.state())})
     try:
         while data := os.read(came, 1 << 16):
             for head, tail in frames.feed(data):
@@ -1134,21 +1380,22 @@ def serve(pc):
 
 
 _PART = re.compile(r"\.[0-9]{1,18}\.[0-9a-f]{16}\.part")
+_KEEP_PART = re.compile(r"\.wd-put\.[0-9a-f]{16}\.[0-9a-f]{16}\.part")
 
 
 def _sweep_parts(now):
     """받다가 만 첨부 조각(`_put` 의 이름) 가운데 `KEEP_SEC` 넘게 안 자란 것을 지운다. 쓰는 중인 것(잠긴 것)과 링크 너머, 그 밖의 파일은 안 건드린다."""
+    import consolecopy
     import issue_file
+    import showreg
 
     def inside(path):
         with contextlib.suppress(OSError), os.scandir(path) as entries:
             yield from list(entries)
-    for d in inside(issue_file.FILES_DIR):
-        if not (d.name.isdigit() and d.is_dir(follow_symlinks=False)):
-            continue
-        small = [s for s in inside(d.path) if s.name == issue_file.SMALL_DIR and s.is_dir(follow_symlinks=False)]
-        for e in [e for folder in (d, *small) for e in inside(folder.path)]:
-            if not (_PART.fullmatch(e.name) and e.is_file(follow_symlinks=False)):
+
+    def old(path, name):
+        for e in inside(path):
+            if not (name.fullmatch(e.name) and e.is_file(follow_symlinks=False)):
                 continue
             with contextlib.suppress(OSError):
                 fd = os.open(e.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -1158,6 +1405,14 @@ def _sweep_parts(now):
                         os.unlink(e.path)
                 finally:
                     os.close(fd)
+    for d in inside(issue_file.FILES_DIR):
+        if not (d.name.isdigit() and d.is_dir(follow_symlinks=False)):
+            continue
+        small = [s for s in inside(d.path) if s.name == issue_file.SMALL_DIR and s.is_dir(follow_symlinks=False)]
+        for folder in (d, *small):
+            old(folder.path, _PART)
+    for top in (showreg.PROOF_ROOT, consolecopy.scratch_root()):
+        old(top, _KEEP_PART)
 
 
 def _sweeping(book):
@@ -1220,7 +1475,7 @@ _LOCK = "errand-settle.lock"
 def _mark_used():
     """부탁을 보낸 적이 있다는 표시 — 정산의 잠금 파일을 놓아 둔다(`used`). 못 놓으면 `OSError` 다."""
     if not used():
-        path = wdhome.path("run", _LOCK)
+        path = wdhome.own_in_test(wdhome.path("run", _LOCK))
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600))
 
@@ -1256,7 +1511,7 @@ def settle(conn, *, bind, tell, undone=lambda r, pc, why: None):
     if not rows:
         return []
     said, mute = [], set()
-    with open(wdhome.path("run", _LOCK), "a") as lock:
+    with open(wdhome.own_in_test(wdhome.path("run", _LOCK)), "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -1336,6 +1591,9 @@ def _settle_one(conn, r, bind, tell, undone, mute):
     work._call_record(conn, r, end, got)
     if end == "done" and launch:
         bind(r, got)
+        if r["issue_id"] and pc != mirror.LOOP:
+            import tracker              # 함수 안 — 작업자의 자식은 DB 를 안 연다
+            tracker.moved_late(conn, r["issue_id"], pc, str(got.get("id8") or ""), r["created"])
     elif launch and end in ("failed", "refused"):
         undone(r, pc, "" if state == "none" else got.get("error") or got.get("reason") or got.get("out") or "")
     if r["kind"] in ("chat", "resume"):

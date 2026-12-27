@@ -49,6 +49,7 @@ import dispatch    # 대화 기본 경로(`post_chat`, 이슈 #1153) — dispatc
 import imgcap
 import issue_file
 import machinewait
+import movedrow    # 다른 PC 로 옮겨 간 회차(이슈 #20676)
 import mirror      # 다른 PC 의 상태 줄 입력(이슈 #20676)
 import peersock
 import prompt_pieces
@@ -579,12 +580,19 @@ def waking(sid):
 RUNS = "runs"
 
 
-def _call_resume(resume, sid, prompt, cwd, *, here=False):
+TURN_EVERY_S = 1.0              # 같은 이슈의 다른 띄우기가 끝났나 다시 보는 사이
+
+
+def _call_resume(resume, sid, prompt, cwd, *, here=False, wait=0):
     """이어 띄운다 → (어떻게 됐나, 글). True 는 떴다, False 는 안 떴다, None 은 떴는지 모른다(글이 들어갔을 수 있다), `RUNS` 는 이미 돌고 있어 안
     띄웠다(글은 안 들어갔다 — 그 세션에 바로 보낸다). `here` 는 이 PC 의 세션이다: 제 `claude --bg` 의 시한은 실패로 접는다 — 떴으면 등록부가 바로
-    읽혀 다음에 산 것으로 보인다. 다리로 보낸 것(`errand.Unsure`)은 늘 모름이다."""
+    읽혀 다음에 산 것으로 보인다. 다리로 보낸 것(`errand.Unsure`)은 늘 모름이다.
+    같은 이슈의 다른 띄우기에 차례를 내줬으면(`dispatch.Turn`) `wait` 초까지 다시 해 본다. 깨우기 일(`sessionwake`)이 든 글은 그 일의 상한까지다 —
+    행이 「깨우는 중」으로 서 있다가 차례가 오면 간다."""
     try:
-        got = resume(sid, prompt, cwd)
+        until = time.monotonic() + (sessionwake.WAKE_CAP_S if sessionwake.running(sid) else wait)
+        while isinstance(got := resume(sid, prompt, cwd), dispatch.Turn) and time.monotonic() < until:
+            time.sleep(TURN_EVERY_S)
         return (RUNS, got[1]) if isinstance(got, dispatch.Awake) else got
     except subprocess.TimeoutExpired as e:      # 이 PC 의 것은 글에 명령줄이 통째로 든다
         if isinstance(e, dispatch.errand.Unsure):
@@ -704,13 +712,21 @@ def stop_look(sid, lookup):
 # 「인계 중」을 내고, 그 거절은 사람에게 돌려주지 않는다. 새 세대 소켓이 아직 없으면 전달 안 됨(다시 보내기용 첨부는 둔다).
 RELAY_NOT_UP = "다음 회차가 아직 안 떴다"
 RELAY_NOTE = "인계 중 — {n}회차로 보낸다"
+HEIR_ENDED = "이 이슈는 {n}회차가 잇는데 지금 도는 세션 목록에 없다 — 끝난 회차면 그 회차를 골라 다시 보낸다"
+MOVED_NOTE = "다른 PC 로 옮겨 간 회차다 — {n}회차로 보낸다"
 
 
 def _relay_target(conn, iid, sid, *, agents, registry=None):
     """이 이슈 열린 잠금 가운데 마지막 것의 새 세대 → `(새 sid, 새 세대 행)`. `sid` 의 행 bg 가 그 `new_bg` 면(새 세대 자신)
     또는 열린 잠금이 없으면 None. 새 세대 행 sid 는 행 `claude_sid` → `agents`({bg: 행}) → 등록부(`registry`, 행 목록을 내는
     함수 — 기본 `sessguard.registry_rows`, 못 읽으면 빈 값)로 풀고, 못 풀거나 행이 없으면 `("", 행 또는 {})`. 읽기만 한다.
-    `new_bg` 가 아닌 모든 sid 를 바꾼다(설계 6.7 「옛 세대」보다 넓다 — 판정 C25)."""
+    `new_bg` 가 아닌 모든 sid 를 바꾼다(설계 6.7 「옛 세대」보다 넓다 — 판정 C25).
+
+    다른 PC 로 옮겨 간 세션(이슈 #20676)이면 그 이슈를 잇는 새 회차다 — 새 회차가 안 떴어도 옛 세션으로는 안 보낸다. 부르는 쪽은 그때 옛 세션이 사는지를
+    묻지 않는다(`moved_away`)."""
+    if moved_away(conn, iid, sid):
+        nrow = movedrow.heir(tracker.sessions_for(conn, iid))
+        return ("", {}) if nrow is None else (_sid_of_row(nrow, agents, registry), nrow)
     leases = tracker.leases_open(conn, iid)
     if not leases:
         return None
@@ -722,13 +738,79 @@ def _relay_target(conn, iid, sid, *, agents, registry=None):
     nrow = next((r for r in rows if new_bg and r.get("bg_id") == new_bg), None)
     if nrow is None:
         return "", {}
-    new_sid = nrow.get("claude_sid") or ((agents or {}).get(new_bg) or {}).get("sid") or ""
-    if not new_sid:
+    return _sid_of_row(nrow, agents, registry), nrow
+
+
+def _sid_of_row(row, agents, registry):
+    bg = row["bg_id"]
+    sid = row.get("claude_sid") or ((agents or {}).get(bg) or {}).get("sid") or ""
+    if not sid:
         if registry is None:
             import sessguard           # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
             registry = sessguard.registry_rows
-        new_sid = _bg_sid(new_bg, registry)
-    return (new_sid if peersock.SID_RE.match(new_sid or "") else ""), nrow
+        sid = _bg_sid(bg, registry)
+    return sid if peersock.SID_RE.match(sid or "") else ""
+
+
+def moved_away(conn, iid, sid):
+    """이슈 `iid` 의 세션 `sid` 가 다른 PC 로 옮겨 간 회차인가(이슈 #20676). 다른 PC 가 없으면 SQL 이 없다. 못 읽으면 `peersock.RegistryError`."""
+    import sessguard                   # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
+    try:
+        return sessguard.has_far() and bool({sid, sid[:8]} & movedrow.gone(tracker.sessions_for(conn, iid)))
+    except sessguard.RegistryError as e:
+        raise peersock.RegistryError(str(e)) from e
+
+
+RAISE_LINE = "[PC 옮김] 옮겨 온 대화에 사람이 글을 보내 새 회차를 맡겼다({mid})"
+RAISE_FAILED = "옮겨 온 대화의 새 회차를 못 띄웠다 — 까닭은 그 번호의 기록에 있다. 다시 보내면 한 번 더 띄운다"
+RAISE_CLOSED = "다른 PC 로 옮겨 온 대화인데 닫혀 있어 새 회차를 안 띄운다 — 대화를 다시 연 뒤 보낸다"
+
+
+def waiting(conn, iid):
+    """이슈 `iid` 에 아직 안 간 사람 글이 있나 — 끝난 뒤 보낼 것, 깨우기 줄, 예약, 몇 초 들고 있는 것, 받아쓰는 음성, 임시저장(「지금 보내기」를 눌러도 새 회차가 뜰
+    때까지 그대로다)."""
+    return conn.execute(f"SELECT 1 FROM issue_session_chat WHERE issue_id=? AND (state IN ('after','held') OR {tracker.CHAT_PRE}) LIMIT 1",
+                        (int(iid),)).fetchone() is not None
+
+
+def raise_moved(conn, iid, mid):
+    """쉬다가 다른 PC 로 옮겨 간 대화(이슈 #20676)에 사람 글 `mid` 가 왔는데 새 회차가 없으면 그 회차를 맡기고 띄운다 → 못 띄웠으면 그 까닭, 아니면 빈
+    글(글은 새 회차를 기다린다). 옮길 때는 턴이 돌던 대화만 새로 뜬다(`pcmove._launches`). 이슈는 제 회차가 따로 뜨니 아무것도 안 한다.
+
+    몇 번 불러도, 글이 여럿이어도 하나만 뜬다: 맡기는 자리가 이슈에 하나이고, 집는 쪽이 하나이고(`farwait.take`), 옮긴 때 뒤에 뜬 회차가 있으면 안
+    띄우고(`batch._pc_round`), 뜬 회차의 행이 서기 전에는 맡긴 것이 남아 있거나(`issues._covered`) 띄우는 중인 것이 보인다(`batch.launching`). 지금 못 띄우면 배치의 차례가 다시 본다. 글 하나는 한 번만 맡긴다 — 지고 걷힌 것을 되풀이하지 않는다."""
+    import batch                   # 늦은 import — 옮겨 간 대화에만 쓴다
+    import farwait
+    import pcmove
+    if not tracker.is_chat(tracker.get(conn, iid)):
+        return ""
+    with farwait._locked(conn, True):          # 보고 맡기는 사이에 다른 글이 맡기거나 회차가 뜨지 않게
+        row, rows, line = tracker.get(conn, iid), tracker.sessions_for(conn, iid), RAISE_LINE.format(mid=mid)
+        held = farwait.read(conn, iid) if tracker.WAIT_PC_TAG in (row["tags"] or "").split(",") else None
+        if not movedrow.waits(rows):
+            return ""
+        if row["state"] == "done":
+            return RAISE_CLOSED
+        if held is not None and held.round or tracker.WAIT_ACCT_TAG in (row["tags"] or "").split(",") or batch.launching(conn, iid):
+            return ""
+        if conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND text=? LIMIT 1", (int(iid), line)).fetchone():
+            return RAISE_FAILED
+        at = movedrow.last(rows)
+        farwait.moved(conn, iid, at["pc"], at["moved_to"], f"{at['pc']} 에서 옮겨 와 {at['moved_to'] or '관제소 PC'} 에 뜨기를 기다린다", at["moved_at"],
+                      pcmove._round_of(conn, iid, movedrow.CAME_WHY))
+        tracker.add_log(conn, iid, line, commit=False)
+    _raise_now(iid)
+    return ""
+
+
+def _raise_now(iid):
+    """맡긴 회차를 떼어 놓고 띄운다 — 발사는 수십 초라 글을 넘기는 고리를 세우지 않는다. 여기서 끊겨도 맡긴 것은 남는다."""
+    import pcmove                  # 늦은 import — `raise_moved` 와 같다
+
+    def run():
+        with contextlib.closing(tracker.connect()) as conn:
+            pcmove._start_round(conn, iid)
+    threading.Thread(target=run, daemon=True, name=f"raise-{int(iid)}").start()
 
 
 def _is_relay_new(conn, iid, row):
@@ -745,11 +827,11 @@ def _round_n(conn, iid, row):
 
 
 def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, now, lookup, post, sock_exists, guard,
-                wake_async, resend_of, reuse=(), explicit=False, old_row=None, once=""):
+                wake_async, resend_of, reuse=(), explicit=False, old_row=None, once="", old_moved=False):
     """멈춘 옛 세대(`sid`)로 보낸 글을 새 세대(`target`, `_relay_target`)로 → (코드, 응답). 새 세대는 `lookup` + 소켓 파일만
     본다 — `_resolve` 의 깨우기(`claude_run.unarchive`·`agents --all`)를 타지 않는다. 소켓이 있으면 가드(`resume=False`)를
     지나 보내고 행·`[대화]` 로그를 새 sid 로 쓰며, 받는 세션이 바뀌었으면 응답에 `retarget`. 없으면 사람이 고른 `sid` 로 행을
-    `failed` + `RELAY_NOT_UP`(첨부는 다시 보내기용으로 둔다) 502. 실패 응답은 행을 쓴 sid 를 `sid` 로 싣는다(소켓 보내기
+    `failed` + `RELAY_NOT_UP`(옮겨 간 이슈의 새 회차가 떴다가 끝났으면 `HEIR_ENDED`, 첨부는 다시 보내기용으로 둔다) 502. 실패 응답은 행을 쓴 sid 를 `sid` 로 싣는다(소켓 보내기
     실패는 새 세대 sid 로 쓴다 — 대화 면 말풍선의 [다시 보내기]가 그 sid 로 `resend` 한다). `target` 이 `sid` 자신(새 세대로 보낸 글)이어도 같은 길이다. `wake_async=False`(마킹)는 실패면 첨부를 저장하지 않고 행도 없다.
     새 세대의 턴에 멈춤이 걸려 있으면 보통 보내기처럼 그 턴이 끝난 뒤로 넘긴다(`explicit` — 사람이 「지금」을 골랐으면 풀고 넣는다)."""
     new_sid, nrow = target
@@ -762,21 +844,23 @@ def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, no
         except peersock.RegistryError as e:
             return _asked_fail(e)
     if sock is None:
+        shut = HEIR_ENDED.format(n=_round_n(conn, iid, nrow)) if old_moved and new_sid and reg is None else RELAY_NOT_UP
         if not wake_async:
-            return 502, {"error": RELAY_NOT_UP}
+            return 502, {"error": shut}
         try:
             row_fids = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse, row=old_row)[0]
         except _SAVE_ERRORS as e:
             return _save_fail(e)
-        tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state="failed", reason=RELAY_NOT_UP,
+        tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state="failed", reason=shut,
                                  resend_of=resend_of, once=once)
-        return 502, {"error": RELAY_NOT_UP, "mid": mid, "state": "failed", "sid": sid}
+        return 502, {"error": shut, "mid": mid, "state": "failed", "sid": sid}
     who = _who(nrow, new_sid)
     if guard is not None:
         why = guard(conn, who, False)
         if why:
             return 409, {"error": why}
-    moved = {} if new_sid == sid else {"retarget": {"sid": new_sid, "note": RELAY_NOTE.format(n=_round_n(conn, iid, nrow))}}
+    note = MOVED_NOTE if old_moved else RELAY_NOTE
+    moved = {} if new_sid == sid else {"retarget": {"sid": new_sid, "note": note.format(n=_round_n(conn, iid, nrow))}}
     try:
         row_fids, saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse,
                                                       row=old_row)
@@ -1121,13 +1205,25 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
     # 자신이면 대상은 그대로이고, 소켓이 없으면 깨우지 않고 「다음 회차가 아직 안 떴다」다(Task 9 리뷰 I1 — 대화 면 기본 받는 세션이
     # 새 세대라 이 길이 인계 중 보내기의 본 길이다). 받아 둔 행(held)은 이 sid 의 깨우기 일 몫이라 바꾸지 않는다
     target = None
-    if held_id is None and not drop:
-        target = _relay_target(conn, iid, sid, agents=agents, registry=registry)
-        if target is None and _is_relay_new(conn, iid, mine[sid]):
+    gone = False
+    if held_id is None:
+        try:
+            gone = moved_away(conn, iid, sid)
+            target = None if drop else _relay_target(conn, iid, sid, agents=agents, registry=registry)
+        except peersock.RegistryError as e:
+            return _asked_fail(e)
+        if drop and gone:
+            return 409, {"error": DROP_GONE}
+        if not drop and target is None and _is_relay_new(conn, iid, mine[sid]):
             target = (sid, mine[sid])
+    if gone and wake_async and not target[0] and tracker.is_chat(tracker.get(conn, iid)):
+        # 쉬다가 옮겨 간 대화다 — 글을 들고 새 회차를 띄운다(`_after_claim` 의 `raise_moved`). 막 떠서 번호를 아직 모르면 기다리기만 한다. 뜨면 그 회차가 받는다
+        ahead()
+        return _send_after(conn, iid, sid, _who(mine[sid], sid), "after", None, mid=mid, text=text, ok_imgs=ok_imgs, ok_files=ok_files, old=old,
+                           now=now, resend_of=resend_of, stop=None, reuse=reuse, turn=True, old_row=old_row, once=once)
     if target is not None:
         try:
-            up = lookup(sid)
+            up = None if gone else lookup(sid)      # 옮겨 간 세션은 사는지 안 묻는다 — 끊긴 PC 의 것이라 답이 없고, 살아 있어도 멈출 세션이다
         except peersock.RegistryError as e:
             return _asked_fail(e)
         if up is None:
@@ -1135,7 +1231,7 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
                 ahead()            # 새 세대로 바꿔 보내는 글은 들고 있지 않고 지금 간다
             return _send_relay(conn, iid, sid, target, mid=mid, text=text, ok_imgs=ok_imgs, ok_files=ok_files, old=old,
                                now=now, lookup=lookup, post=post, sock_exists=sock_exists, guard=guard,
-                               wake_async=wake_async, resend_of=resend_of, reuse=reuse, explicit=explicit, old_row=old_row, once=once)
+                               wake_async=wake_async, resend_of=resend_of, reuse=reuse, explicit=explicit, old_row=old_row, once=once, old_moved=gone)
     mode, x = _resolve(sid, lookup, sock_exists, agents_all)
     if mode is None:
         return _fail_held(conn, held_id, x)
@@ -1602,6 +1698,20 @@ def _after_claim(db, p, sid, cid, late, registry, clock):
 
     def wait(why, shut=False):
         return (fail(AFTER_SHUT.format(why=why) if shut else AFTER_TIMEOUT) if late else _after_held(why)), None
+    try:
+        moved = moved_away(db, int(p["iid"]), sid)
+        to = _relay_target(db, int(p["iid"]), sid, agents=None, registry=registry) if moved else None
+    except peersock.RegistryError as e:
+        return wait(str(e))
+    if moved:                                   # 그 PC 가 돌아와도 이 세션은 안 돌아온다 — 새 회차에 새로 건다
+        if drop:
+            return fail(AFTER_GONE), None
+        if not to[0]:
+            why = raise_moved(db, int(p["iid"]), p["mid"])
+            return (fail(why), None) if why else wait(RELAY_NOT_UP, shut=True)
+        enqueue_after(db, {"id": cid, "issue_id": p["iid"], "sid": to[0], "mid": p["mid"]}, body=p["body"], turn=bool(p.get("turn")))
+        tracker.set_session_chat_state(db, cid, "after", sid=to[0], only_from="after")
+        return _after_done(f"다른 PC 로 옮겨 간 세션이라 새 회차 {to[0][:8]} 에 다시 건다"), None
     broken = []
     try:
         row = next((x for x in registry(broken=broken) if x.get("sid") == sid), None)
@@ -1819,7 +1929,7 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
         if not text and not files:
             return "skip", "넘길 것이 없다"
         target, held, away = None, None, None
-        for s in tracker.sessions_for(conn, iid):
+        for s in movedrow.stay(tracker.sessions_for(conn, iid)):
             sid = s.get("claude_sid") or _bg_sid(s.get("bg_id") or "", registry)
             if not peersock.SID_RE.match(sid or ""):
                 continue
@@ -3658,7 +3768,8 @@ def _with_limit_case(conn, iid, sid, rows, nl, reg, now):
         return nl
     import limitcase                       # 판정이 limitwake·acctroom 을 싣는다 — 그릴 때만
     srow = {"limit_why": hit["why"], "limit_at": hit.get("at") or "", "limit_resets": hit.get("resets") or "",
-            "limit_window": hit.get("window") or "", "sid": sid, "iid": iid, "bg": (reg or {}).get("bg") or ""}
+            "limit_window": hit.get("window") or "", "sid": sid, "iid": iid, "bg": (reg or {}).get("bg") or "",
+            "pc": nl.get("pc") or (reg or {}).get("pc") or ""}
     lc = limitcase.of_row(conn, srow, now=now, interactive=bool(reg and reg.get("kind") == "interactive"))
     return dict(nl, limit=hit, case=lc)
 

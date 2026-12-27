@@ -305,7 +305,7 @@ def test_the_form_stands_on_the_sheet_and_the_session_screen_and_names_the_proce
     for html in (sheet, frag):
         assert html.count('action="/sessions/stop"') == 1 and 'name="start" value="100"' in html
         assert f'name="was" value="{_ms(2 * 1440 + 30)}"' in html and 'name="seen" value="rest"' in html and "나눈 대화" in html
-        assert "「watchdog-cc」" in html
+        assert "「watchdog-cc」" in html and "이틀째 쉬고 있다" in html        # 화면의 시각으로 센다 — 오늘 날짜로 세면 날이 갈수록 어긋난다(이슈 #20747)
 
 
 def test_a_terminal_session_with_an_issue_can_be_ended_from_the_session_screen(conn, alive):

@@ -501,7 +501,7 @@ def test_install_loads_existing_deploy_fences():
     names = set(re.findall(r"\b(?:load_fence|run_fence) ([a-z][a-z-]*)", src))
     names |= set(re.findall(r"run_fence claude-plugin ([a-z-]+)", src))
     assert {"deploy-files", "static-assets", "diff-report-list", "residue-scan", "web-swap", "plugins-copy",
-            "diff-report-copy", "path-files-list", "path-files-copy", "core-copy", "residue-rm", "watchdog-link", "claude-plugin",
+            "diff-report-copy", "path-files-list", "path-files-copy", "core-copy", "residue-rm", "pycache-rm", "watchdog-link", "claude-plugin",
             "plugin-register"} <= names
     lines = [s.strip() for s in open(DEPLOY, encoding="utf-8").read().splitlines()]
     for n in names:

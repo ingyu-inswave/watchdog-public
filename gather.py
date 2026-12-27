@@ -20,11 +20,16 @@
 **`pull`·`push`·`lead` 의 `sec` 은 그 부름 전체의 시한이다** — 잠금, 묻기, 나르기, 부탁을 다 센다(이 PC 안의 git 은 안 센다). 띄우기는 20초만 주고
 물러나므로, 집의 기준 브랜치는 움직일 때마다 다리의 `Follow` 가 긴 시한으로 미리 보내 둔다. 그 PC 의 기준 브랜치를 옮기는 것은 띄우기 직전의 `lead` 뿐이다.
 
+**모든 PC 의 세션이 함께 쓰는 저장소**(선언에 `[shared]` 가 있다)만 앞으로 감는 것이 아니라 합친다. PC 마다 저절로 커밋해 늘 갈라지기 때문이다.
+작업자의 커밋은 `Follow` 가 받은 바로 뒤에 관제소 PC 의 기준 브랜치로 합치고(`gathered`), 작업자는 띄우기 직전에 그것을 합쳐 받는다(`share`). 합치는
+명령은 제 PC 의 기준 브랜치에 있는 선언에서 읽는다.
+
 **던지는 것**은 `farside.Away`(안 닿는다)·`Gone`(그 PC 에 없다)·`Failed`(읽다가 졌다, `busy` 는 다른 프로세스가 받는 중이다) 셋이다.
 
 `rows()` 는 부를 때마다 등록 표를 새로 읽는다. 다리와 부탁처럼 오래 사는 프로세스는 `config.MERGE_REPOS`(프로세스 안에 굳는다)가 아니라 이것을 쓴다."""
 import collections
 import contextlib
+import datetime
 import fcntl
 import json
 import os
@@ -32,6 +37,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import NamedTuple
@@ -48,6 +54,7 @@ MERGE_SEC = 600                 # 워크트리를 당기기. 도중에 끊으면
 FETCH_SEC, ONE_SEC = 3600, 300  # 통째 받기와 미리 보내기(처음이면 크다) · 브랜치 하나와 보내기
 SLOW_SEC = 30                   # 시한 안에 못 보낸 PC 에 이 프로세스가 다시 안 보내 보는 시간 — 같은 PC 를 기다리는 이슈가 여럿이면 차례마다 시한이 곱해진다
 FOLLOW_SEC = 60                 # 그 PC 에 기준 브랜치를 따라가라고 한 부탁
+JOIN_SEC = 15                   # 띄우기 앞에서 합치는 명령을 기다리는 시간. 부탁 `sync` 의 시한보다 짧다
 LOCK_SEC = 20                   # 같은 저장소를 받는 다른 프로세스를 기다리는 시간
 KEPT_MAX = 50                   # 답에 싣는 「안 옮긴 까닭」의 수
 GONE_DAYS = 30                  # 없어진 브랜치를 남겨 두는 날. 설정으로 안 뺀다 — 줄이면 막으려던 유실이 돌아온다
@@ -75,6 +82,7 @@ class Repo(NamedTuple):
     base: str
     home: str       # 머지가 도는 PC. 빈 글이면 관제소 PC
     enabled: bool
+    manifest: str = ""      # 선언의 자리. 빈 글이면 기본 자리
 
 
 def rows():
@@ -84,7 +92,7 @@ def rows():
     if not got:
         raise Failed("등록 저장소를 못 읽었다")
     return {r["key"]: Repo(os.path.expanduser((here or {}).get("local_path") or ""), r.get("base") or "main", r.get("home") or "",
-                           bool(r["enabled"])) for r, here in got}
+                           bool(r["enabled"]), r.get("manifest_path") or "") for r, here in got}
 
 
 def home(key):
@@ -616,7 +624,7 @@ def _gone(top, pc):
 
 @contextlib.contextmanager
 def _lock(name, sec, why="다른 프로세스가 {} 를 받는 중이다"):
-    path = wdhome.path("run", "gather", f"{name}.lock")
+    path = wdhome.own_in_test(wdhome.path("run", "gather", f"{name}.lock"))
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     fd, until = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), time.monotonic() + sec
     try:
@@ -765,7 +773,10 @@ def pull(key, pc, branch=None, *, sec=None, wait=LOCK_SEC):
                     _origin(repo.path, key, pc, before)
             got = _show(repo, key, pc)
             got["again"] = got["again"] or bool(left)
-            base = _home_base(repo, pc) if home_here else ""
+            base = ""
+            if home_here:
+                base, later = _home_base(repo, pc)
+                got["again"] = got["again"] or later
             gone = _gone(repo.path, pc)
         return {"sha": sha, **got, "base": base, "gone": gone,
                 "stuck": (_stuck(repo.path, left) or f"{pc} 에서 없어진 {left[0]} 을 못 치웠다") if left else _jam(repo.path)}
@@ -936,9 +947,16 @@ def _heal(top, pc, moving, mine, shown):
 
 
 def _home_base(repo, pc):
-    ref = f"refs/pc/{pc}/heads/{repo.base}"
-    sha = _refs(repo.path, ref).get(ref)
-    return follow_base(repo.path, repo.base, sha) if sha else f"{pc} 에 기준 브랜치 {repo.base} 가 없다"
+    """→ `(못 옮긴 까닭, 곧 다시 볼까)`. 배포가 이 체크아웃의 파일을 옮기는 동안에는 안 옮기고, 옮기는 동안에는 배포가 못 시작한다."""
+    import pccode
+    ref, mine = f"refs/pc/{pc}/heads/{repo.base}", "refs/heads/" + repo.base
+    now = _refs(repo.path, ref, mine)
+    if not (sha := now.get(ref)):
+        return f"{pc} 에 기준 브랜치 {repo.base} 가 없다", False
+    if now.get(mine) == sha:
+        return "", False
+    with pccode.no_deploy() as free:
+        return (follow_base(repo.path, repo.base, sha), False) if free else ("배포가 끝나면 따라간다", True)
 
 
 def tip(key, pc, branch, *, sec=ASK_SEC):
@@ -959,12 +977,13 @@ def _no_branch(pc, branch):
 SENDING = "기준 브랜치를 보내는 중"
 
 
-_slow = {}      # (저장소, PC) → 이때까지는 보내 보지 않는다. (None, PC) 는 물어도 답이 없던 PC 라 이때까지 묻지 않는다
+_slow = {}      # (저장소, PC) → 이때까지는 보내 보지 않는다. (None, PC) 는 물어도 답이 없던 PC 라 이때까지 묻지 않는다. 함께 쓰는 저장소의 그것은 ((저장소, "ask"), PC)
 
 
 def push(key, pc, refs, *, sec=ONE_SEC, wait=None):
     """이 PC 의 ref 를 그 PC 의 `refs/pc/` 아래로 보낸다 → `{그쪽 ref: 보낸 sha}`. 이 PC 의 `refs/heads/<b>` 는 `refs/pc/<이 PC>/heads/<b>` 로, 다른
-    PC 에서 받아 둔 `refs/pc/<남>/heads/<b>` 는 같은 이름으로 간다. 이 PC 에 없는 ref 는 `Failed`.
+    PC 에서 받아 둔 `refs/pc/<남>/heads/<b>` 는 같은 이름으로, 떠 둔 `refs/wip/<남>/<id>` 는 `refs/pc/<남>/wip/<id>` 로 간다(창구는 `refs/pc/` 밖을 안
+    받는다). 이 PC 에 없는 ref 는 `Failed`.
     같은 PC 로 같은 저장소를 두 번 나르지 않게 하나씩 보낸다. 앞의 것을 `wait` 초(없으면 `sec`) 기다리고, 안 끝나면
     `Failed(code="busy")` 다."""
     import owner
@@ -975,6 +994,8 @@ def push(key, pc, refs, *, sec=ONE_SEC, wait=None):
             want[f"refs/pc/{me}/heads/{_names(ref[11:])}"] = ref
         elif re.fullmatch(r"refs/pc/[^/]+/(heads|handoff)/.+", ref):
             want[_names(ref)] = ref
+        elif m := re.fullmatch(r"refs/wip/([^/]+)/(.+)", ref):
+            want[_names(f"refs/pc/{m[1]}/wip/{m[2]}")] = ref
         else:
             raise Failed(f"보내지 않는 ref 다: {ref}", "refused")
     have = _refs(repo.path, *want.values()) if want else {}
@@ -1021,12 +1042,16 @@ def lead(key, pc, *, sec=ONE_SEC):
     집이 끊겼으면 마지막으로 받아 둔 것까지 맞추고 그렇다고 말한다."""
     import errand
     repo, note, till = _repo(key), "", _Till(sec)
-    if repo.home == pc:
+    joins = bool(shared(repo))
+    if repo.home == pc and not joins:
         return ""
-    if time.monotonic() < _slow.get((None, pc), 0):
+    ref = "refs/heads/" + repo.base if joins else _base_ref(repo)       # 합치는 것은 집이 어디든 관제소 PC 다
+    if joins and _holds(repo.path, f"refs/pc/{farside._named(pc)}/heads/{repo.base}", ref):
+        return ""
+    mute = (key, "ask") if joins else None          # 함께 쓰는 저장소는 시한이 짧다(`share`) — 거기서 늦은 것으로 다른 저장소의 발사를 물리지 않는다
+    if time.monotonic() < _slow.get((mute, pc), 0):
         raise Away(f"{pc} 에서 답이 안 온다")
-    ref = _base_ref(repo)
-    if repo.home:
+    if repo.home and not joins:
         try:
             pull(key, repo.home, repo.base, sec=sec / 2)        # 집이 느려도 이 PC 의 몫은 남긴다
         except farside.Trouble as e:
@@ -1041,7 +1066,7 @@ def lead(key, pc, *, sec=ONE_SEC):
                 return note
     except Away as e:                               # 창구는 답이 없으면 `DIAL_SEC` 에 스스로 접는다 — 그만큼 걸린 것도 시한이 다한 것이다
         if isinstance(e, _Late) or time.monotonic() - asked >= farpipe.DIAL_SEC:
-            _slow[None, pc] = time.monotonic() + SLOW_SEC
+            _slow[mute, pc] = time.monotonic() + SLOW_SEC
         raise
     if time.monotonic() < _slow.get((key, pc), 0):
         raise Away(f"{SENDING}이다")
@@ -1054,7 +1079,7 @@ def lead(key, pc, *, sec=ONE_SEC):
             raise
         raise Away(f"{SENDING}이다({sec:g}초 안에 다 못 보냈다)") from None
     try:
-        got = errand.call(pc, "base", {"repo": key, "sha": sha}, timeout=till.left(FOLLOW_SEC))
+        got = errand.call(pc, "sync" if joins else "base", {"repo": key, "sha": sha}, timeout=till.left(FOLLOW_SEC))
     except errand.Unsure as e:
         if time.monotonic() >= till.end:            # 그 PC 는 이어서 따라간다. 다음에 물으면 같다
             raise Away(f"{pc} 에서 기준 브랜치를 따라가는 중이다") from None
@@ -1064,6 +1089,215 @@ def lead(key, pc, *, sec=ONE_SEC):
             raise Away(e.reason) from None
         raise Failed(e.reason, e.code) from None
     return str(got.get("why") or got.get("reason") or note)
+
+
+# ── 모든 PC 의 세션이 함께 쓰는 저장소 ─────────────────────────────────────
+
+MERGES = "claude-merge.jsonl"
+MERGES_READ = 1 << 20           # 겹친 수를 세며 읽는 끝부분. 한 줄이 수백 바이트라 7일치가 넉넉하다
+
+
+def shared(repo):
+    """합치는 명령(선언의 `[shared] cmd`). 함께 쓰는 저장소가 아니거나 선언이 깨졌으면 빈 목록. 이 PC 의 기준 브랜치에서 읽는다 — `origin` 은
+    GitHub 에 안 닿는 PC 에 없고, 다른 PC 의 것은 합치기 전에는 명령이 되면 안 된다(합친 뒤에는 그 PC 의 커밋도 이 선언과 명령을 바꾼다)."""
+    import repos
+    text = _git(repo.path, "show", f"refs/heads/{repo.base}:{repo.manifest or repos.DEFAULT_MANIFEST}", ok=(0, 128))
+    m = repos.validate_manifest(text, base=repo.base)[0] if text else None
+    return list(m["shared"]["cmd"]) if m and "shared" in m else []
+
+
+def _holds(top, ref, other):
+    """`ref` 가 `other` 의 커밋을 다 담았나. 둘 중 하나라도 없으면 거짓."""
+    have = _refs(top, ref, other)
+    return ref in have and other in have and not _git(top, "rev-list", "-n1", f"{have[ref]}..{have[other]}").strip()
+
+
+def _join(repo, cmd, sha, there, here, sec):
+    """합치는 명령을 부른다 → 못 합친 까닭. `sec` 이 지나면 답만 먼저 하고 명령은 그대로 둔다 — 커밋하다 끊기면 잠금이 남는다. 다리와 부탁의 유닛이
+    다시 뜰 때 함께 죽지 않게 제 scope 에서 돈다."""
+    import claude_run
+    if claude_run.systemd_user_ok():
+        cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--description=watchdog-join", "--", *cmd]
+    with tempfile.TemporaryFile() as err:
+        try:
+            p = subprocess.Popen([*cmd, sha, there, here], cwd=repo.path, env=_local_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=err, start_new_session=True)
+        except OSError as e:
+            return f"합치는 명령을 못 띄웠다: {e}"
+        try:
+            rc = p.wait(sec)
+        except subprocess.TimeoutExpired:
+            threading.Thread(target=p.wait, daemon=True).start()        # 끝난 것을 거둔다
+            return "합치는 중이다"
+        if not rc:
+            return ""
+        err.seek(0)
+        return _last(err.read().decode("utf-8", "replace"))[:300]
+
+
+def _merging(key):
+    """이 PC 에서 그 저장소의 머지 워커가 도나. 기준 브랜치가 그 도중에 움직이면 워커는 게이트를 다시 돌거나 3-way 로 물러난다 — 견디지만 헛일이다.
+    잠금을 잡아 보고 바로 놓는다. 쥐고 있으면 그사이 뜬 워커가 「이미 돈다」로 읽고 나간다."""
+    try:
+        with open(os.path.join(wdhome.default_root(), f"merge-worker.{key}.lock"), "rb") as f:      # `merge_worker.lock_path`
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def join(key, sha):
+    """작업자 PC 에서: 받아 둔 관제소의 커밋을 이 PC 의 기준 브랜치에 합친다 → 못 합친 까닭. 아직 선언이 없는 사본이면 앞으로만 감는다."""
+    import owner
+    repo = _repo(key)
+    if not (cmd := shared(repo)):
+        return follow_base(repo.path, repo.base, sha)
+    return _join(repo, cmd, sha, "hub", owner.pc_name() or "here", JOIN_SEC)
+
+
+def gathered(key, pc):
+    """`pull` 하고, 함께 쓰는 저장소면 그 PC 의 기준 브랜치를 이 PC(관제소)의 것에 합친다. 답은 `pull` 과 같고 `base` 가 못 합친 까닭이다. 졌으면 그 PC 가
+    다시 커밋할 때나 `SWEEP_SEC` 뒤에 또 한다."""
+    got = pull(key, pc, wait=1)
+    repo = rows().get(key)
+    if not repo or not repo.path or not (cmd := shared(repo)):
+        return got
+    ref, mine = f"refs/pc/{pc}/heads/{repo.base}", "refs/heads/" + repo.base
+    was = _refs(repo.path, ref, mine)
+    if ref not in was or mine not in was or _holds(repo.path, mine, ref):
+        return {**got, "base": ""}
+    if _merging(key):
+        return {**got, "base": "머지 큐가 끝나면 합친다", "again": True}
+    why = _join(repo, cmd, was[ref], pc, "hub", MERGE_SEC)
+    _count(repo.path, was[mine], mine, was[ref], pc)
+    return {**got, "base": why}
+
+
+def share(pc, *, sec=ONE_SEC):
+    """띄우기 직전에 함께 쓰는 저장소마다 `lead` 를 부른다 → 못 맞춘 까닭, 다 맞췄거나 그런 저장소가 없으면 빈 글. 안 던진다 — 기억이 조금 뒤진 것으로
+    발사를 막지 않고, 여기서 난 일로 발사가 지지도 않는다."""
+    till, whys = _Till(sec), []
+    try:
+        for key, repo in rows().items():
+            if repo.enabled and os.path.isdir(repo.path) and shared(repo):
+                try:
+                    why = lead(key, pc, sec=till.left())
+                except farside.Trouble as e:
+                    why = e.why
+                if why:
+                    whys.append(f"{key}: {why}")
+    except Exception as e:
+        whys.append(getattr(e, "why", "") or str(e) or type(e).__name__)
+    return ", ".join(whys)
+
+
+def _stamp(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t))
+
+
+def _count(top, was, ref, got, pc):
+    """`was` 뒤로 `ref` 에 새로 선 합치기 가운데 `pc` 의 것마다 겹친 것을 한 줄로 적는다. `pc` 에서 받은 `got` 을 합친 것과, `got` 에 이미 들어 있던
+    것(그 PC 가 합쳤다)이다. 다리는 PC 마다 따로 돌아, 그사이 다른 다리가 합친 것도 `was..ref` 에 든다. 본문의 줄은 합치는 명령이 적은
+    `both: <함께 고친 기억>` 과 `clash: <이긴 PC> <부딪힌 파일>` 이다. `of` 는 합친 두 커밋이다."""
+    theirs = set(_git(top, "rev-list", "--merges", f"{was}..{got}").split())
+    out = _git(top, "log", "--merges", "--reverse", "--grep=^auto-sync(merge) ", "--format=%H %P%n%ct%n%b%x00", f"{was}..{ref}")
+    lines = []
+    for one in filter(None, (x.strip() for x in out.split("\0"))):
+        shas, at, *body = one.splitlines()
+        sha, *of = shas.split()
+        if sha not in theirs and got not in of:
+            continue
+        both = {x[6:] for x in body if x.startswith("both: ")}
+        names = {name: who for who, _, name in (x[7:].partition(" ") for x in body if x.startswith("clash: ")) if name}
+        if both or names:
+            lines.append(json.dumps({"at": _stamp(int(at)), "pc": pc, "of": " ".join(sorted(of)), "both": len(both), "clash": len(both & names.keys()), "names": names},
+                                    ensure_ascii=False) + "\n")
+    if lines:
+        with open(wdhome.own_in_test(wdhome.path(MERGES)), "a", encoding="utf-8", errors="replace") as f:       # 다리가 PC 마다 하나라 함께 적는다
+            f.write("".join(lines))
+
+
+def _merges(days):
+    """`MERGES` 의 요 며칠 줄 → `(때, 줄)`. 같은 두 커밋을 두 PC 가 저마다 합쳤으면 한 번만이다."""
+    try:
+        with open(wdhome.path(MERGES), "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - MERGES_READ))
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    since, seen = datetime.datetime.now().astimezone() - datetime.timedelta(days=days), set()
+    for line in lines:
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            r = json.loads(line)
+            at = datetime.datetime.fromisoformat(r["at"])
+            if at >= since and r["of"] not in seen:
+                seen.add(r["of"])
+                yield at, r
+
+
+def overlaps(days=7):
+    """요 며칠 여러 PC 가 함께 고친 기억 파일 → `{PC: (겹친 수, 그 가운데 부딪힌 수)}`. 적힌 것이 없으면 빈 사전."""
+    out = {}
+    for _at, r in _merges(days):
+        with contextlib.suppress(KeyError, TypeError):
+            both, clash = out.get(r["pc"], (0, 0))
+            out[r["pc"]] = both + r["both"], clash + r["clash"]
+    return out
+
+
+def last_clash(days=7):
+    """요 며칠 마지막으로 부딪힌 기억 파일 → `(때, PC, 경로)`, 없으면 None."""
+    got = None
+    for at, r in _merges(days):
+        with contextlib.suppress(KeyError, TypeError, AttributeError):
+            names = [n for n in r["names"] if n.startswith(("memory/", "memory-global/")) or "/memory/" in n]
+            if r["clash"] and names and (got is None or at >= got[0]):
+                got = at, r["pc"], names[-1]
+    return got
+
+
+def seat(top, branch, sha, base):
+    """이 PC 의 `refs/heads/<branch>` 를 새 워크트리에 펼 수 있게 `sha` 에 세운다 → 못 세운 까닭(빈 글이면 이제 그 값이고 아무 데도 안 펴져 있다).
+    앞으로만 옮긴다. 다른 커밋이 있거나 어딘가에 펴져 있으면 그대로 두고, 저장소의 기준 브랜치 `base` 는 값이 같아도 안 편다."""
+    ref = "refs/heads/" + _names(branch)
+    if branch == base:
+        return f"{branch} 는 기준 브랜치라 안 옮긴다"
+    if at := _out(top).get(branch):
+        return f"브랜치 {branch} 가 {at[0]} 에 펴져 있다"
+    mine = _under(_refs(top, "refs/heads/"), "refs/heads/")
+    if (cur := mine.get(branch, "")) == sha:
+        return ""
+    if not cur and (x := _clash(branch, mine)):
+        return f"이 PC 의 브랜치 {x} 와 이름이 겹친다"
+    if cur and _git(top, "rev-list", "-n1", f"{sha}..{cur}").strip():
+        return f"이 PC 의 브랜치 {branch} 에 다른 커밋이 있다"
+    return "" if _move(top, [(ref, sha, cur)], "gather seat", lambda: branch not in _out(top)) else f"브랜치 {branch} 가 그사이 바뀌었다"
+
+
+def hand_over(key, branch, was, now):
+    """`was` 의 것으로 보이던 이 PC 의 `refs/heads/<branch>` 를 `now` 의 것으로 넘긴다 → 못 넘긴 까닭(빈 글이면 넘겼거나 넘길 것이 없다). `now` 가 빈
+    글이면 이 PC 가 임자라 `was` 의 받기가 다시는 안 옮긴다. 안 넘기면 `now` 의 새 커밋이 `refs/heads` 에 안 닿는다(`_show` 의 「따로 있다」).
+
+    사람이 이 PC 에서 옮긴 브랜치는 우리 것이 아니라 그대로 두고 그렇다고 말한다. `now` 의 것을 먼저 받는다 — 안 받고 넘기면 `_show` 가 「저쪽에서 지웠다」로 읽는다."""
+    top, ref = _repo(key).path, "refs/heads/" + _names(branch)
+    if now:
+        try:
+            pull(key, now, branch)
+        except farside.Trouble as e:
+            return f"{now} 의 브랜치 {branch} 를 아직 못 받았다: {e.why}"
+    old, new = (f"refs/pc/{farside._named(was)}/", f"refs/pc/{farside._named(now)}/" if now else "")
+    refs = _refs(top, ref, old + "shown/" + branch, old + "moving/" + branch, *([new + "shown/" + branch] if now else []))
+    left = [(r, "", refs[r]) for r in (old + "shown/" + branch, old + "moving/" + branch) if r in refs]
+    cur, there = refs.get(ref), new + "shown/" + branch
+    follows = not now or not cur or refs.get(there) == cur
+    if not follows and cur == refs.get(old + "shown/" + branch):
+        left.append((there, cur, refs.get(there, "")))
+        follows = True
+    if left and not _move(top, left, "gather hand over"):
+        return f"브랜치 {branch} 의 표지가 그사이 바뀌었다"
+    return "" if follows else f"이 PC 에서 따로 옮긴 브랜치라 그대로 두었다. {now} 의 새 커밋이 거기에 안 닿는다"
 
 
 def _base_ref(repo):
@@ -1076,8 +1310,10 @@ def _base_ref(repo):
 _BUSY = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "index.lock")
 
 
-def follow_base(top, base, sha):
-    """`top` 의 기준 브랜치를 `sha` 까지 앞으로만 옮긴다 → 못 옮긴 까닭(빈 글이면 이제 같다). 커밋은 이미 이 저장소에 있어야 한다."""
+def follow_base(top, base, sha, back=""):
+    """`top` 의 기준 브랜치를 `sha` 까지 앞으로만 옮긴다 → 못 옮긴 까닭(빈 글이면 이제 같다). 커밋은 이미 이 저장소에 있어야 한다.
+
+    `back` 을 주면 지금 끝이 바로 그것일 때만 되감는다 — 집이던 PC 의 것을 새 집에 맞출 때이고, 그 끝은 관제소 PC 가 이미 남겨 두었다."""
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise Failed("커밋의 이름이 아니다", "refused")
     ref = "refs/heads/" + _names(base)
@@ -1090,18 +1326,20 @@ def follow_base(top, base, sha):
         return ""
     if cur:
         ahead, behind = map(int, _git(top, "rev-list", "--left-right", "--count", f"{cur}...{sha}").split())
-        if ahead:
+        if ahead and back and cur != back:
+            return f"{base} 가 그사이 움직여 되감지 않았다"
+        if ahead and not back:
             return f"{base} 에 집에 없는 커밋이 {ahead}개 있어 그대로 두었다" + (" (갈라졌다)" if behind else "")
     where = _out(top).get(base, [])
     if not where:
         return "" if _move(top, [(ref, sha, cur)], "gather base", lambda: base not in _out(top)) else f"{base} 가 그사이 바뀌었다"
     if len(where) > 1:
         return f"{base} 가 워크트리 {len(where)}곳에 펴져 있어 그대로 두었다"
-    return _forward(where[0], base, ref, sha)
+    return _forward(where[0], base, ref, sha, back)
 
 
-def _forward(at, base, ref, sha):
-    """그 워크트리에서 앞으로 당긴다. 손댄 것이 있으면 안 한다."""
+def _forward(at, base, ref, sha, back=""):
+    """그 워크트리에서 앞으로 당긴다(`back` 이면 되감는다). 손댄 것이 있으면 안 한다."""
     if not os.path.isdir(at):
         return f"{base} 가 펴진 워크트리가 없어졌다: {at}"
     where = _git(at, "rev-parse", "--absolute-git-dir").rstrip("\n")
@@ -1112,7 +1350,16 @@ def _forward(at, base, ref, sha):
     if _git(at, "symbolic-ref", "-q", "HEAD", ok=(0, 1)).strip() != ref:
         return f"{at} 의 브랜치가 그사이 바뀌었다"
     try:
-        _git(at, "merge", "-q", "--ff-only", "--no-autostash", "--no-verify-signatures", sha, sec=MERGE_SEC)
+        if back:                            # `--keep` 은 추적 안 하는 파일을 덮어야 하면 지고 아무것도 안 바꾸지만, 무시되는 파일은 말없이 덮는다
+            new = _git(at, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", back, sha, "--").split("\0")
+            if way := next((x for x in new if x and os.path.lexists(p := os.path.join(at, x)) and (os.path.islink(p) or not os.path.isdir(p))), ""):
+                return f"{at} 에 추적 안 하는 파일({way})이 있어 {base} 를 그대로 두었다"
+            _git(at, "reset", "-q", "--keep", sha, sec=MERGE_SEC)
+            if (was := _git(at, "rev-parse", "ORIG_HEAD").strip()) != back:
+                _git(at, "reset", "-q", "--keep", was, sec=MERGE_SEC)       # 본 뒤에 누가 커밋했다
+                return f"{base} 가 그사이 움직여 되감지 않았다"
+        else:
+            _git(at, "merge", "-q", "--ff-only", "--no-autostash", "--no-verify-signatures", sha, sec=MERGE_SEC)
     except _Lost as e:
         return f"{at} 에서 {base} 를 못 당겼다: {e.why}"
     return "" if _refs(at, ref).get(ref) == sha else f"{base} 가 그사이 바뀌었다"
@@ -1203,7 +1450,7 @@ class Follow:
             s = self.all.setdefault(key, _State())
             if busy < AT_ONCE and s.ripe(now, tips):
                 busy += 1
-                s.start(f"gather-{key}", tips, lambda key=key: pull(key, self.pc, wait=1))
+                s.start(f"gather-{key}", tips, lambda key=key: gathered(key, self.pc))
                 self._say(key, busy=True)
         sending = sum(1 for s in self.sends.values() if s.job)
         for key in self.want if looked else ():

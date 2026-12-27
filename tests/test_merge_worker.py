@@ -2406,17 +2406,17 @@ def test_process_merge_timeout_during_post_merge_hook_is_recorded_as_merged(
         "성사로 접었으면 MERGE_HEAD 를 걷어야 큐가 다음 항목으로 간다"
 
 
-def test_process_merge_timeout_during_pre_merge_commit_hook_stays_failed(
+def test_process_merge_timeout_during_commit_msg_hook_stays_failed(
         conn, repo, monkeypatch):
     """반대 상태의 **진짜 재현** — 커밋 *전* 훅에서 죽으면 성사가 아니다.
 
-    실측(2026-08-21): pre-merge-commit 훅 도중 kill 은 `MERGE_HEAD` 를 남기지
+    머지 커밋은 산 폴더 밖에서 만들고 문구 훅도 거기서 돈다(이슈 #20748). commit-msg 훅 도중 kill 은 `MERGE_HEAD` 를 남기지
     않고 HEAD 도 머지 커밋이 아니다. 한쪽만 검증하면 "항상 merged 로 접는"
     정반대 회귀를 못 잡는다."""
     monkeypatch.setattr(merge_worker, "run_gate",
                         lambda spec, b, base, _rid=None, _msg=None: (True, "게이트 초록"))
     monkeypatch.setattr(merge_worker, "GIT_TIMEOUT_SEC", 2)
-    _slow_hook(repo, "pre-merge-commit")
+    _slow_hook(repo, "commit-msg")
     repairs = []
     monkeypatch.setattr(merge_worker, "launch_repair",
                         lambda row, verdict, detail: repairs.append(verdict))
@@ -2482,10 +2482,10 @@ def test_process_merge_timeout_without_commit_stays_failed_and_repairs(
                         lambda spec, b, base, _rid=None, _msg=None: (True, "게이트 초록"))
     real_git = merge_worker._git
 
-    def _git_timeout_before_merge(*args):
-        if args[1:3] == ("merge", "--no-ff"):
+    def _git_timeout_before_merge(*args, **kw):
+        if args[1:3] == ("merge", "--ff-only"):
             return 124, "", "git merge 가 60초 안에 안 끝났다(timeout)"
-        return real_git(*args)
+        return real_git(*args, **kw)
 
     monkeypatch.setattr(merge_worker, "_git", _git_timeout_before_merge)
     repairs = []
@@ -3436,11 +3436,11 @@ def test_process_survives_transient_index_lock(conn, repo, monkeypatch):
     real_git = merge_worker._git
     state = {"failed": False}
 
-    def flaky(repo_path, *args):
-        if args[:2] == ("merge", "--no-ff") and not state["failed"]:
+    def flaky(repo_path, *args, **kw):
+        if args[:2] == ("merge", "--ff-only") and not state["failed"]:
             state["failed"] = True
             return 128, "", _LOCK_ERR
-        return real_git(repo_path, *args)
+        return real_git(repo_path, *args, **kw)
     monkeypatch.setattr(merge_worker, "_git", flaky)
     monkeypatch.setattr(merge_worker, "INDEX_LOCK_WAIT_SEC", 0)
     iid = tracker.create(conn, "이슈", size="M")

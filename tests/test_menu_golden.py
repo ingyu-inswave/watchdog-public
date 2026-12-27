@@ -25,13 +25,14 @@ SUBNAV = {
     # 대화(`/talk`)는 「이슈」 바로 뒤다(#20544 판단 2) — 기술지원(`/field`)이 그 뒤다(#20243 판단 5). 둘 다 공장 글자는 없다.
     # 팀원 요청(`/asks`)은 결정 바로 뒤다(#20494 판 2, 내 요청은 #20558 로 걷음) — 공장 글자는 없다.
     '/issues': (('/issues', '이슈', 'sync'), ('/talk', '대화', 'chat_bubble'), ('/field', '기술지원', 'support_agent'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/asks', '팀원 요청', 'forum'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye'), ('/dbbench', 'DB', 'database'), ('/delegate', '맡길 거리', 'outbox')),
-    '/docs': (('/meetings', '회의록', 'mic'), ('/docs', '문서', 'description')),
+    # 녹음한 생각(`/thoughts`, 이슈 #20744)은 회의록 바로 뒤다 — 낱글자 바로가기는 두지 않는다.
+    '/docs': (('/meetings', '회의록', 'mic'), ('/thoughts', '녹음한 생각', 'lightbulb'), ('/docs', '문서', 'description')),
     '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/todos', '할 일', 'assignment')),
     '/infra': (('/infra', '현황', 'monitoring'), ('/dashboard', '대시보드', 'data_saver_off'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/repos', '저장소', 'source'), ('/gitbench', 'Git', 'commit'), ('/rules', '규칙', 'rule'), ('/update', '업데이트', 'update'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
 }
 
 # 「지금」(`/`)의 `h` 는 놓은 글자다(`ui.HOTKEY_RETIRED`, #20145 판 2 판단 22).
-HOTKEY_DEFAULTS = {'/app/rec': '', '/delegate': '2', '/issues': 'i', '/plan': 'p', '/field': '', '/talk': '', '/decisions': 'u', '/asks': '', '/secretary': '9', '/merge': 'm', '/code': 'v', '/live': 'w', '/dbbench': 'e', '/sessions': '.', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/dashboard': '5', '/repos': '6', '/rules': '', '/update': '', '/gitbench': 'x', '/show': '0', '/settings': ',', '/keys': 'y'}
+HOTKEY_DEFAULTS = {'/app/rec': '', '/delegate': '2', '/issues': 'i', '/plan': 'p', '/field': '', '/talk': '', '/decisions': 'u', '/asks': '', '/secretary': '9', '/merge': 'm', '/code': 'v', '/live': 'w', '/dbbench': 'e', '/sessions': '.', '/meetings': 't', '/thoughts': '', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/dashboard': '5', '/repos': '6', '/rules': '', '/update': '', '/gitbench': 'x', '/show': '0', '/settings': ',', '/keys': 'y'}
 # code-server 바로가기는 사용자 site.toml `[[links]]` 줄이다(이슈 #1051) — 자식의 사이트 설정에 그 줄을 둔다.
 # 세션은 서브탭 칸이 없다(이슈 #2417 판단 3·28) — 이 꼬리 세 줄이 「도구 모두」의 「조수」(이슈 #20111 판 3)·「세션」·「보여 주는 화면」(이슈 #20059)으로 선다.
 # 「폰 녹음」(이슈 #20594 판 4)은 「기록」 묶음의 드로어 전용 칸이다 — 이은 폰이 있을 때만 서지만 경로·묶음·글자 표에는 늘 있다.

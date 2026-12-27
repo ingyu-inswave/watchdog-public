@@ -15,6 +15,7 @@ import 하면 순환이다. 진짜 호출은 batch 가 넘긴다. `sessguard` �
   실패한 시도는 「깨운 줄」이 아니라서 다음 tick 에 다시 하되, 하루 상한이 되풀이 로그를 막는다.
   떴는지 모르는 것은 실패가 아니라 깨운 것으로 적는다 — 저절로 다시 하면 둘이 뜰 수 있다.
 - 다른 PC(이슈 #20676): 닿는 PC 의 세션은 부탁으로 깨운다. 길이 닫혔거나 그새 살아난 세션은 아무것도 안 적고 다음 tick 에 다시 본다.
+  여유, 전환한 때, 깨우는 글의 계정은 세션이 있는 PC 의 것이다(`acctroom` 의 `pcs`). 그 PC 의 계정을 모르면 거기 것은 안 깨운다.
 - 한 tick 의 몫: 산 세션 글은 모두, 이어 띄우기는 5건까지(`RESUME_PER_TICK` — 한 건이 20초까지 걸려 배치 tick 3분 안에 끝내려고).
 - 로그인 끊김(이슈 #20290, 설계서 4.3): 마지막 assistant 줄이 `Please run /login` 오류인 세션(`transcript.login_hit`, 후보 `hit["why"]
   == "login"`)은 끊긴 뒤 이 머신 로그인이 바뀌었고(`switched_at` > 끊긴 시각) 지금 활성 계정에 오류·재로그인 표시가 없을 때만
@@ -25,10 +26,12 @@ import datetime
 import json
 import os
 import time
+from typing import NamedTuple
 
 import acctroom
 import defaults
 import launchgate
+import movedrow
 import sessguard
 import tracker
 import transcript
@@ -124,11 +127,12 @@ def _login(c):
     return (c.get("hit") or {}).get("why") == "login"
 
 
-def pick(cands, *, state, mode, switched_at, batch_on, skip_jobs, now, session_known=True, active_error=False):
+def pick(cands, *, state, mode, switched_at, batch_on, skip_jobs, now, session_known=True, active_error=False, of=None):
     """`(깨울 후보, [(건너뛴 후보, 까닭)])` — 순수. 까닭: `batch_off`·`marked`(잡 표지)·`old`·`before_switch`(`after_switch` 밖)·
     `session_unknown`(5시간 사용을 모르는데 5시간 한도로 섰다)·`login_error`(로그인 끊김인데 활성 계정에도 재로그인 표시)·
     `done`(같은 한도 줄로 이미 깨움)·`cap`(하루 상한)·`later`(이어 띄우기 몫 밖 — 다음 tick)·`dup`(같은 세션이 둘).
 
+    `of(후보)` 를 주면 그 후보의 PC 의 `(switched_at, session_known, active_error)` 다.
     로그인 끊김 후보(`hit["why"] == "login"`)는 `mode` 와 상관없이 `after_switch` 비교를 받는다(설계서 4.3).
 
     깨울 후보는 산 세션이 먼저고, 꺼진 세션은 앞 `RESUME_PER_TICK` 건만이다. cwd 를 모르는 꺼진 세션은 몫에 세지 않는다 —
@@ -144,6 +148,8 @@ def pick(cands, *, state, mode, switched_at, batch_on, skip_jobs, now, session_k
     for c in cands:
         why = None
         hit_at = _hit_epoch(c["hit"])
+        if of:
+            switched_at, session_known, active_error = of(c)
         if c["sid"] in seen:
             why = "dup"
         elif c["kind"] == "batch" and not batch_on:
@@ -212,10 +218,37 @@ def _shut(c, e):
     return sessionchat.put_off(e) or bool(sessionchat.shut_why(c["sid"], c["bg"]))
 
 
-def _active_error(now):
+def _active_error(now, pc=""):
     """스냅숏의 활성 행에 오류·재로그인 표시가 있나(`acctroom.rows`). 못 읽으면 거짓 — `active` 가 이미 읽은 뒤라 드물다."""
-    snap = acctroom.rows(now=now)
+    snap = acctroom.rows(now=now, pc=pc)
     return any(r.get("active") and r.get("error") for r in (snap or {}).get("rows") or [])
+
+
+class _View(NamedTuple):
+    """한 PC 의 지금 계정."""
+    room: dict          # `acctroom.active`
+    roomy: bool         # 깨울 만한 여유가 있나
+    error: bool         # 다시 로그인해야 하는 계정인가
+
+    @property
+    def text(self):
+        weekly = self.room["weekly"]
+        return self.room["name"] + (f"(주간 {weekly}%)" if weekly is not None else "")
+
+
+def _views(conn, now):
+    """깨울 것이 있을 수 있는 PC → `_View`. 관제소 PC 가 빈 글이다. 여유가 없으면 로그인 끊김 갈래만 남는데, 그것도 전환이 없었거나 활성 계정이 재로그인
+    표시면 깨울 것이 없어 뺀다."""
+    out, floor = {}, defaults.get(conn, "launch.acct_floor")
+    for pc in ("", *acctroom.pcs(now=now)):
+        room = acctroom.active(now=now, pc=pc)
+        if room is None:
+            continue
+        roomy = has_room(room, threshold(room, floor))
+        error = _active_error(now, pc) if roomy or room["switched_at"] else False
+        if roomy or room["switched_at"] and not error:
+            out[pc] = _View(room, roomy, error)
+    return out
 
 
 def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify, state_path, skip_jobs=frozenset(),
@@ -233,27 +266,20 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
     mode = defaults.get(conn, "launch.limit_wake")
     if mode == "off":
         return 0, ""
-    room = acctroom.active(now=now)
-    if room is None:
+    views = _views(conn, now)
+    if not views:
         return 0, ""
-    roomy = has_room(room, threshold(room, defaults.get(conn, "launch.acct_floor")))
-    # 여유가 없으면 로그인 끊김 갈래만 남는다 — 그것도 전환이 없었거나 활성 계정이 재로그인 표시면 깨울 것이 없어 수집을 건너뛴다
-    active_error = _active_error(now) if roomy or room["switched_at"] else False
-    if not roomy and (not room["switched_at"] or active_error):
-        return 0, ""
-    cands = collect(conn)
-    if not roomy:
-        cands = [c for c in cands or () if _login(c)]
+
+    def view(c):
+        return views.get(c.get("pc") or "")
+    cands = [c for c in collect(conn) or () if (v := view(c)) and (v.roomy or _login(c))]
     if not cands:
         return 0, ""
     state = load_state(state_path, now)
-    picked, skipped = pick(cands, state=state, mode=mode, switched_at=room["switched_at"],
+    picked, skipped = pick(cands, state=state, mode=mode, switched_at=0,
                            batch_on=defaults.get(conn, "launch.limit_wake_batch") == "1",
-                           skip_jobs=skip_jobs, now=now, session_known=room.get("session") is not None,
-                           active_error=active_error)
-    weekly = room["weekly"]
-    acct = room["name"] + (f"(주간 {weekly}%)" if weekly is not None else "")
-    texts = {False: WAKE_TEXT.format(acct=acct), True: LOGIN_WAKE_TEXT.format(acct=acct)}
+                           skip_jobs=skip_jobs, now=now,
+                           of=lambda c: ((v := view(c)).room["switched_at"], v.room.get("session") is not None, v.error))
     count = {"live": 0, "resume": 0, "held": 0, "unsure": 0, "failed": 0}
     waits = 0
     failed_sids, cap_sids, stuck = [], [], []
@@ -262,11 +288,11 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
 
     def note(c, line):
         if c["issue_id"] is not None:
-            log_issue(conn, c["issue_id"], f"[한도 깨우기] {line} — 세션 {c['bg']}, 이 머신 로그인 {room['name']}")
+            log_issue(conn, c["issue_id"], f"[한도 깨우기] {line} — 세션 {c['bg']}, {c.get('pc') or '이 머신'} 로그인 {view(c).room['name']}")
 
     for c in picked:
         key = _line_key(c["hit"])
-        text = texts[_login(c)]
+        text = (LOGIN_WAKE_TEXT if _login(c) else WAKE_TEXT).format(acct=view(c).text)
         try:
             if c["live"]:
                 held = post_live(c["live"], text)
@@ -310,7 +336,7 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
     push = sum(1 for c, w in skipped if w == "marked" and c["live"])
     if card is not None and (any(count.values()) or cap_sids):
         card({"woken": n, **count, "later": later, "cap": cap_sids, "failed_sids": failed_sids, "marked_live": push,
-              "acct": room["name"], "stuck": stuck})
+              "acct": ", ".join(dict.fromkeys(view(c).room["name"] for c in picked)) or next(iter(views.values())).room["name"], "stuck": stuck})
     unsure = count["unsure"]
     if not n + unsure:
         return 0, ""
@@ -331,6 +357,14 @@ def _pc_of(bg):
         return sessguard.elsewhere(bg=bg)
     except sessguard.RegistryError:
         return ""
+
+
+def _rooms():
+    """새 회차가 자리나 빼 두기를 기다릴 수 있나 — 다른 PC 가 없으면 아니고 SQL 도 없다. 못 읽으면 참이다: 기다릴 까닭은 뒤의 판정이 말한다."""
+    try:
+        return sessguard.may_block()
+    except sessguard.RegistryError:
+        return True
 
 
 def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_of, now=None):
@@ -431,8 +465,9 @@ def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_o
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - KEEP_S))
     when = "COALESCE(NULLIF(attached_at,''), created)"
     rows = conn.execute(
-        f"SELECT issue_id, claude_sid, bg_id, origin FROM issue_session WHERE (claude_sid<>'' OR bg_id<>'')"
+        f"SELECT issue_id, claude_sid, bg_id, origin, moved_at FROM issue_session WHERE (claude_sid<>'' OR bg_id<>'')"
         f" AND ({when}>=? OR created>=?) ORDER BY {when} DESC, id DESC", (since, since)).fetchall()
+    moved = movedrow.gone(rows)                     # 다른 PC 로 옮겨 간 세션(이슈 #20676) — 새 회차가 잇는다
     newest, state = {}, {}                          # 이슈 → 가장 새 묶음 세션의 id 들 · 이슈 → 깨워도 되는가
     for row in rows:
         iid, bg = row["issue_id"], row["bg_id"] or ""
@@ -443,11 +478,11 @@ def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_o
         if ids & taken:
             continue
         taken.update(ids)                           # 세션마다 가장 새 이슈 행 하나만 본다(옮겨 간 세션은 새 이슈의 것)
-        if superseded:
+        if superseded or ids & moved:
             continue                                # 이슈를 더 새 세션이 넘겨받았다 — 옛 세션을 깨우면 지난 일을 되풀이한다
         if iid not in state:
             issue = tracker.get(conn, iid)
-            state[iid] = not (issue is None or issue["state"] == "done" or launchgate.block(conn, issue, by="own"))
+            state[iid] = not (issue is None or issue["state"] == "done" or launchgate.block(conn, issue, by="own", skip=("room",)))
         if not state[iid]:
             continue                                # 사람이 닫았거나 보류·보관·결정 차단한 이슈는 깨우지 않는다(로그도 안 남긴다 — 매 tick 쌓인다)
         # 여기까지는 행과 이슈 표만 봤다 — 기록 꼬리(512KB)와 agents 행은 거르고 남은 행만 읽는다(최종 리뷰 I3).
@@ -463,6 +498,8 @@ def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_o
             continue
         if live is not None and live.get("status") == "busy":
             continue
+        if live is None and _rooms() and launchgate.block(conn, tracker.get(conn, iid), by="own"):
+            continue                                # 꺼진 세션을 이어 띄우는 것은 새 회차처럼 자리와 빼 두기를 기다린다
         pc, shut = sessguard.where(sid, bg)
         if shut or live is None and not pc and agents() is None:
             continue

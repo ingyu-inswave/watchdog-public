@@ -245,9 +245,23 @@
     }).catch(function(){told='';});
   }
   document.addEventListener('visibilitychange',unwall);
+  /* 머리 줄의 「뜰 PC」(이슈 #20676) — 고르면 단추 이름과 그 줄의 글이 따라간다. 뜰 곳이 막혀 잠긴 단추(`data-pc-shut`)는 다른 PC 를 고르면 풀린다. 저장소를 먼저
+     골라야 하는 잠금(`data-pick-lock`)은 그대로 두고 풀릴 때의 글만 바꾼다 */
+  document.addEventListener('change',function(e){
+    var r=e.target;
+    if(!r||!r.matches||!r.matches('input[data-pc-pick]')||!r.checked||!r.form)return;
+    var box=r.closest('.pc-go'),b=r.form.querySelector('button[type=submit]'),lab=r.getAttribute('data-lab'),t=b&&b.querySelector('.rk-lt');
+    box.querySelector('.pc-gn').textContent=r.getAttribute('data-to');
+    box.querySelector('.pc-gw').textContent=r.getAttribute('data-why');
+    if(!t)return;
+    if(b.hasAttribute('data-label'))b.setAttribute('data-label',lab);
+    if(b.hasAttribute('data-pick-lock'))return;
+    t.textContent=lab;
+    if(b.hasAttribute('data-pc-shut')){b.disabled=false;b.classList.remove('rk-lock');b.removeAttribute('data-pc-shut');}
+  });
   var head=document.querySelector('.id-head');
   if(head&&window.MutationObserver){
-    new MutationObserver(function(){syncFold();unwall();}).observe(head,{childList:true});
+    new MutationObserver(function(){syncFold();unwall();var ln=line();if(ln&&window._keepTab)_keepTab(ln);}).observe(head,{childList:true});     /* 편 「바꾸기」는 줄이 갈려도 펴져 있다 */
   }
 
   syncFold();

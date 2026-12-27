@@ -1,0 +1,186 @@
+/* 「녹음한 생각」(`/thoughts`, 이슈 #20744) — `thoughts_page` 가 이 화면에만 인라인으로 싣는다. 도구 줄은 셸의 `.wf-bar`·`.wf-seg`·`.fbox`,
+   행 메뉴는 `.rowmenu`, 쪽 줄은 `.pgl` 이고 여기에는 모자란 것만 둔다. 색은 토큰만.
+   펼침은 행 안 `details.th-op` 하나가 든다. 그 `summary` 가 행을 덮어 어디를 눌러도 펴지고, 누를 것(체크 칸, 단추, 링크)은 그 위로 올린다.
+   폰의 고르기는 스크립트가 뿌리에 `.pick` 을 달 때만 선다(데스크톱에서는 달려도 바뀌는 것이 없다). */
+.th{font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.th b,.th h2{font-weight:600}
+.th mark{background:var(--mark-bg);color:inherit;font-weight:600}
+.th-tools>.fbox-line{margin:0}
+.th-last{margin-left:auto;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.th-no{color:var(--muted)}
+
+/* ── 알림 ── 도구 없음과 「녹음 받기」 꺼짐 */
+.th-note{display:flex;gap:8px;margin:0 0 12px;padding:12px 16px;border-radius:8px;background:var(--warn-bg)}
+.th-note>.msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--warn)}
+.th-note>div{min-width:0}
+.th-note p{margin:0}
+.th-note a{display:inline-flex;align-items:center;min-height:24px}
+.th-cmd{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+.th-cmd code{min-width:0;padding:4px 8px;border-radius:4px;background:var(--surface);font-size:calc(12px * var(--uz, 1));overflow-wrap:anywhere}
+
+/* ── 목록 ── 넘침을 자르지 않는다 — 행 메뉴가 목록 밖으로 나가고 날짜 줄이 붙어 선다 */
+.th-list{border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.th-day{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:0 8px;min-height:calc(32px * var(--uz, 1));padding:0 16px 0 0;
+  border-bottom:1px solid var(--border);background:var(--surface-2);font-size:calc(12px * var(--uz, 1))}
+.th-day:first-child{border-radius:8px 8px 0 0}
+.th-day h2{margin:0;font-size:calc(12px * var(--uz, 1))}
+.th-day>span{color:var(--muted)}
+.th-day>.r,.th-day>.th-pk>span{display:none}
+.th-day>.r{margin-left:auto;font-variant-numeric:tabular-nums}
+.th-pk{position:relative;z-index:1;display:grid;place-items:center;flex:none;width:48px;min-height:32px;cursor:pointer}
+.th-pk input{width:16px;height:16px;margin:0;accent-color:var(--accent);cursor:inherit}
+.th-pk.off{cursor:default;opacity:.4}
+.th-it{position:relative;display:grid;grid-template-columns:48px calc(96px * var(--uz, 1)) minmax(0,1fr) auto;grid-template-rows:auto 1fr;align-items:start;padding:8px 16px 8px 0;
+  border-bottom:1px solid var(--border);scroll-margin-top:calc(40px * var(--uz, 1))}
+.th-it:last-child{border-bottom:0;border-radius:0 0 8px 8px}
+.th-it:hover{background:color-mix(in srgb,var(--surface-2) 48%,var(--surface))}
+.th-it:has(>.th-pk>input:checked),.th-it:target{background:var(--sel-bg)}
+.th-it:has(>.th-op>summary:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+.th-it:focus{outline:0}                       /* 초점은 스크립트가 바로 펼침 머리로 옮긴다 */
+.th:has(>.th-bar:not([hidden])) .th-it{scroll-margin-bottom:calc(120px * var(--uz, 1))}      /* 고른 것 줄 뒤에 안 숨게 */
+.th-it.came{animation:th-came 1200ms}
+@keyframes th-came{from{background:var(--sel-bg)}}
+@media (prefers-reduced-motion:reduce){.th-it.came{animation:none}}
+.th-op{grid-area:1/3;min-width:0}
+.th-op>summary{display:block;height:0;min-height:0;margin:0;padding:0;outline:0;list-style:none;cursor:pointer}
+.th-op>summary::-webkit-details-marker{display:none}
+.th-op>summary::after{content:"";position:absolute;inset:0}
+.th-it>.th-pk{grid-area:1/1/3/2}
+.th-tm{grid-area:1/2/3/2;padding-top:4px;font-variant-numeric:tabular-nums}
+.th-tm span{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.th-tm .ln{display:block}
+.th-tm .th-new{margin-left:8px;color:var(--accent);font-weight:600}
+.th-it:has(>.th-pk>input:checked) :is(.th-new,.th-lk,.th-m){color:var(--text)}
+.th-bd{grid-area:2/3;min-width:0;padding:4px 16px 4px 0}
+.th-tx{margin:0;line-height:1.6;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.th-it.tidied .th-tx{-webkit-line-clamp:1;color:var(--muted)}
+.th-tx.st{display:flex;align-items:center;gap:4px;color:var(--muted)}
+.th-tx.st .msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+.th-tx.st.bad{color:var(--warn)}
+.th-pl{position:relative;z-index:1;display:flex;align-items:center;gap:4px;min-height:40px;padding:4px 16px 4px 0}
+.th-pl audio{flex:1 1 auto;min-width:0;max-width:480px;height:40px}
+.th-ib{flex:none;display:inline-grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none;color:var(--muted);cursor:pointer}
+.th-ib .msr{font-size:calc(20px * var(--uz, 1))}
+.th-ib:hover{background:var(--surface-2);color:var(--text)}
+
+/* 정리한 메모 — 접힌 행은 첫 줄과 「외 n」, 펼치면 모두 */
+.th-ms{display:flex;align-items:center;gap:4px;min-width:0;margin-top:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.th-m{position:relative;z-index:1;display:flex;align-items:center;gap:4px;min-width:0;min-height:24px;text-decoration:none}
+.th-m>.msr{flex:none;font-size:calc(16px * var(--uz, 1));color:var(--muted)}
+.th-m>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.th-m>span:last-child{text-decoration:underline}
+.th-m.bad,.th-m.bad>.msr{color:var(--warn)}
+.th-m.run{color:inherit}
+.th-m.run>span:last-child{text-decoration:none}
+.th-x{flex:none}
+.th-x~.th-m{display:none}
+
+/* 펼친 행 — 글을 골라 베낄 수 있게 덮은 자리 위로 올린다(접기는 시각 자리와 행 여백이 받는다) */
+.th-it:has(>.th-op[open]) .th-tx:not(.st){display:block;overflow:visible;color:var(--text);white-space:pre-line}
+.th-it:has(>.th-op[open]) .th-tx{position:relative;z-index:1}
+.th-it:has(>.th-op[open]) .th-ms{flex-direction:column;align-items:flex-start;gap:0;margin-top:8px;font-size:inherit}
+.th-it:has(>.th-op[open]) .th-m{display:flex;max-width:100%;min-height:32px;gap:8px}
+.th-it:has(>.th-op[open]) .th-m>.msr{font-size:calc(20px * var(--uz, 1))}
+.th-it:has(>.th-op[open]) .th-x{display:none}
+
+/* 행 끝 — 「다시 옮기기」와 ⋯ */
+.th-en{grid-area:1/4/3/4;display:flex;align-items:center;min-height:32px}
+.th-again{position:relative;z-index:1;margin:0}
+.th-lk{min-height:32px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--accent);font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
+.th-lk:hover{background:var(--surface-2)}
+.th-mn{z-index:1}
+.th-mn[open]{z-index:9}
+.th-mn>summary{box-sizing:border-box;min-width:32px;width:32px;min-height:32px;height:32px;border-radius:8px}
+.th-mn>summary .msr{font-size:min(calc(20px * var(--uz, 1)), 32px)}
+.th-mn>summary:hover{background:var(--surface-2);color:var(--text)}
+.th-mn .rmenu{min-width:224px;border-radius:8px}
+.th-mn .rmenu button.mi{gap:12px;min-height:32px;padding:0 12px;border-radius:4px;font-size:calc(14px * var(--uz, 1));font-weight:400}
+.th-mn .rmenu .mi>.msr{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.th-mn .rmenu .mi.danger>.msr{color:var(--danger)}
+.th-mn .rmenu .mi:hover{background:var(--surface-2)}
+.th-mn .rmenu button.mi.th-ph{display:none}
+.th-mn .th-no{margin:8px 12px;white-space:nowrap}
+.th :is(.th-ib,.th-lk,.th-m,.th-mn .mi):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* 폰의 시트 머리 아래 — 어느 녹음인지 글 두 줄 */
+.th-sd{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--muted);overflow-wrap:anywhere}
+
+.th-blank{padding:40px 16px;text-align:center}
+.th-blank>.msr{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.th-blank p{max-width:420px;margin:8px auto 0}
+.th-blank .btn{display:inline-flex;align-items:center;margin-top:16px;text-decoration:none}
+
+/* ── 고른 것 줄 ── 목록 끝에 붙어 서서(sticky) 떠도 목록이 안 밀리고 마지막 행도 안 가린다 */
+.th-bar{position:sticky;bottom:16px;z-index:20;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:4px 16px;margin-top:16px;
+  padding:12px 16px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);box-shadow:var(--pop-shadow)}
+.th-bar[hidden],.th-err[hidden]{display:none}
+.th-cnt{min-width:0}
+.th-cnt b{display:block}
+.th-cnt span{display:block;max-width:240px;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.th-who{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-width:0}
+.th-who>.msr{font-size:calc(20px * var(--uz, 1))}
+.th-used{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.th-used.w{color:var(--warn)}
+.th-who a{display:inline-flex;align-items:center;min-height:24px;font-size:calc(12px * var(--uz, 1))}
+.th-bar>.btn{flex:none;width:auto;min-height:32px;padding:0 12px;border:1px solid var(--accent);border-radius:8px;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.th-bar>.btn.ghost{border-color:var(--control-border);background:var(--surface)}
+.th-bar>.btn[disabled]{border-color:var(--control-border)}
+.th-err{grid-column:1/-1;color:var(--danger)}
+.th-err.w{color:var(--warn)}
+
+@media (pointer:fine) and (min-width:1180px){.th-tools>.fbox-line>.fbox{flex:0 1 360px}}
+
+@media (max-width:1179px) and (pointer:coarse){
+  .th-tools>.wf-seg>.chip{flex:1 1 auto}
+  .th-last{display:none}
+  .th-list{margin-top:8px}                  /* 필터 줄이 접힌 도구 줄은 셸이 아래 여백까지 걷는다 */
+  .th-note a{min-height:44px}
+  .th-day{padding:0 12px}
+  .th-day h2,.th-day>span{white-space:nowrap}
+  .th-day>.r{display:block}
+  .th-it>.th-pk{grid-area:1/1}
+  .th-pk{display:none}
+  .th-pk input{width:20px;height:20px}
+  .th-it{grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:none;padding:8px 12px}
+  .th-tm{grid-area:1/2;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;padding:0}
+  .th-tm .th-new{order:9;margin-left:0}
+  .th-op{grid-area:2/1/2/3}
+  .th-bd{grid-area:3/1/3/4;padding:0}
+  .th-tx{-webkit-line-clamp:3}
+  .th-pl{padding:4px 0}
+  .th-ib{width:44px;height:44px}
+  .th-ms{margin-top:0}
+  .th-it:not(:has(>.th-op[open])) .th-m{z-index:auto;color:inherit;pointer-events:none}
+  .th-it:not(:has(>.th-op[open])) .th-m>span:last-child{text-decoration:none}
+  .th-it:not(:has(>.th-op[open])) .th-m.bad{color:var(--warn)}
+  .th-it:has(>.th-op[open]) .th-m{min-height:44px}
+  /* ⋯ 는 펼친 행의 소리 옆에만 선다 — 접힌 행은 길게 누르면 시트다 */
+  .th-en{display:contents}
+  .th-again{grid-area:1/3;margin:-8px -8px -12px 0}
+  .th-lk{min-height:44px}
+  .th-mn{grid-area:2/3;display:none;align-self:center}
+  .th-it:has(>.th-op[open]) .th-mn{display:block}
+  .th-mn>summary{min-width:44px;width:44px;min-height:44px;height:44px}
+  .th-mn .rmenu button.mi{min-height:44px}
+  .th-mn .rmenu button.mi.th-ph{display:flex}
+  .th-blank .btn,.th-cmd .btn{min-height:44px}
+
+  /* 고르는 동안 — 체크 칸이 서고, 고른 것 줄이 하단 메뉴 자리를 빌린다 */
+  .th.pick .th-pk{display:grid;place-items:center start;width:32px;min-height:24px}
+  .th.pick .th-day>.th-pk{order:9;grid-auto-flow:column;place-items:center;gap:8px;width:auto;min-height:44px;margin-left:auto}
+  .th.pick .th-day>.th-pk>span{display:inline;color:var(--muted)}
+  .th.pick .th-day>.r{display:none}
+  .th.pick .th-again{visibility:hidden}
+  .th.pick{padding-bottom:104px}
+  .th-bar{position:fixed;left:0;right:0;bottom:0;margin:0;grid-template-columns:auto minmax(0,1fr) auto;gap:0 8px;
+    padding:4px 8px calc(8px + var(--sab));border-width:1px 0 0;border-radius:0;box-shadow:none}
+  .th-err{padding:8px 8px 0}
+  .th-who{grid-area:2/1/2/4;min-height:44px;padding:0 8px}
+  .th-who a{min-height:44px;margin-left:auto}
+  .th-stop{grid-area:3/1}
+  .th-cnt{grid-area:3/2}
+  .th-go{grid-area:3/3;min-width:96px}
+  .th-bar>.btn{min-height:44px}
+  body:has(.th.pick) :is(.fab,.secbtn),body:has(.th.pick)>nav{display:none}
+}

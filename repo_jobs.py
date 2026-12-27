@@ -29,6 +29,12 @@ _DOW_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")   # 월=0 … 일
 _DOW_WORDS = {"*": "*", "daily": "*", "weekday": "0,1,2,3,4", "weekend": "5,6"}
 
 TRIGGERS = ("schedule", "merge", "push")
+PUBLISH = "bin/main-check"      # 발행하는 명령 — 저장소의 집이 어디든, 선언에 무엇을 적었든 관제소 PC 에서만 돈다(설계서 7절)
+
+
+def publishes(argv):
+    """발행하는 명령인가 — `env X=1 bin/main-check`, `python3 bin/main-check` 처럼 앞에 낱말이 붙어도 그렇다."""
+    return any(a == PUBLISH or a.endswith("/" + PUBLISH) for w in argv for a in str(w).split())
 
 
 class Task(NamedTuple):
@@ -36,7 +42,8 @@ class Task(NamedTuple):
     None. `when` 은 `((요일 쉼표 목록, "HH:MM"), …)` — 요일은 `parse_dow` 를 거친 꼴이다. `after` 는
     `on.push` 가 적었을 때만 정수다(빠지면 None — plugin 동작은 카탈로그 항목의 값을 쓴다, 결정 6). `detach` 는
     `on.merge` 만 참일 수 있다 — 머지 줄 락 밖 분리 실행(이슈 #2380, `batch.run_merge_hooks`). `line` 은 무거운 시험 줄에 설 때의
-    pc-run 종류다(주기 작업만, 빈 글이면 줄에 안 선다 — 이슈 #20701)."""
+    pc-run 종류다(주기 작업만, 빈 글이면 줄에 안 선다 — 이슈 #20701). `where` 는 도는 자리로 `home`(저장소의 집)이나 `console`(관제소 PC)이다
+    (이슈 #20676). 머지 뒤 작업은 머지가 돈 집에서 늘 돈다."""
     trigger: str
     key: str
     name: str
@@ -49,6 +56,7 @@ class Task(NamedTuple):
     after: object
     detach: bool = False
     line: str = ""
+    where: str = "home"
 
 
 def parse_dow(s):
@@ -98,7 +106,9 @@ def _task(trigger, t):
                 timeout=t.get("timeout", DEFAULT_TIMEOUT), lock=bool(t.get("lock", False)),
                 after=t.get("after") if trigger == "push" else None,
                 detach=bool(t.get("detach", False)) if trigger == "merge" else False,
-                line=t.get("line", "") if trigger == "schedule" else "")
+                line=t.get("line", "") if trigger == "schedule" else "",
+                where="console" if t["action"] == "command" and publishes(t["run"]) else
+                t.get("where", "home") if trigger != "merge" else "home")
 
 
 def tasks_of(manifest):

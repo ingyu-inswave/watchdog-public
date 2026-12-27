@@ -12,12 +12,30 @@
 import contextlib
 import datetime
 import json
+import re
+import sys
 from typing import NamedTuple
 
+import config
 import tracker
 
 HEAD = "[다른 PC 대기]"
 TAIL = "그 PC 가 돌아오면 관제소가 잇는다"
+ROOM_TAIL = "자리가 나면 관제소가 잇는다"
+FREE_TAIL = "풀리면 관제소가 잇는다"
+TAILS = (TAIL, ROOM_TAIL, FREE_TAIL)        # 이것으로 끝나는 로그는 기다린다는 것이지 못 띄웠다는 것이 아니다
+_FREE = re.compile("빼 두어|전원|사내망|닫혀 있어|갖출 것|정리하는 중")      # 닿지만 지금만 못 받는 PC(`pcpick`)
+
+
+def tail(why):
+    """맡긴 까닭 `why` 의 뒤에 붙는 말."""
+    return ROOM_TAIL if "자리가" in why else FREE_TAIL if _FREE.search(why) else TAIL
+
+def brief(why):
+    """까닭 `why` 가 닿는 PC 가 지금 못 받는 것이면 행에 붙일 짧은 글, 아니면 빈 글."""
+    return "자리가 찼다" if "자리가" in why else "지금 못 받는다" if _FREE.search(why) else ""
+
+
 TAKE_SEC = 540          # 집은 지 이만큼 지났으면 하다가 죽은 것이다 — 배치 간격(10분)보다 짧다
 
 
@@ -29,9 +47,18 @@ class Held(NamedTuple):
     round: dict | None = None
     taken: dict | None = None           # {at, mark} — 집은 때와 그때 `wait:decision` 이 있었나. 집힌 채 팀으로 올렸으면 {iid, seqs} 도 있다(`move`)
     crashed: dict | None = None         # `take` 가 준다 — 앞서 집은 쪽이 죽었으면 그 `taken`
+    balked: dict = {}                   # 닿는 산 세션이 안 받은 답 `{_tag 의 이름: 온 때}` — 새로 띄울 수 있을 때까지 그 세션에 다시 안 보낸다
 
     def left(self):
         return bool(self.dids or self.asks or self.round)
+
+    def unsaid(self):
+        """산 세션에 넣어 볼 답이 있나 — 이미 안 받은 것뿐이면 아니다. 고쳐서 다시 온 답은 때가 다르다."""
+        return any(self.balked.get(k) != at for k, at in _tagged(self.dids, self.asks).items())
+
+
+def _tagged(dids, asks):
+    return {**{f"d{d}": at for d, at in dids.items()}, **{f"a{a}": at for a, at in asks.items()}}
 
 
 def read(conn, iid):
@@ -42,7 +69,8 @@ def read(conn, iid):
         d = json.loads(r["detail"]) if r else {}
     except ValueError:
         d = {}
-    got = Held(d.get("pc") or "", d.get("why") or "", d.get("dids") or {}, d.get("asks") or {}, d.get("round"), d.get("taken"))
+    got = Held(d.get("pc") or "", d.get("why") or "", d.get("dids") or {}, d.get("asks") or {}, d.get("round"), d.get("taken"),
+               balked=d.get("balked") or {})
     return got if got.left() else None
 
 
@@ -88,20 +116,159 @@ def _edit(conn, iid, change, *, commit=True):
         return new
 
 
-def put(conn, iid, *, pc, why, at, dids=(), asks=(), round=None):
-    """맡긴다 → 새로 단 것이면 남긴 로그 줄, 이미 맡긴 것에 더했으면 빈 글. 닫힌 이슈면 아무것도 안 하고 빈 글이다. `at` 은 그 답이나 회차가 온 때다."""
+def put(conn, iid, *, pc, why, at, dids=(), asks=(), round=None, balked=False):
+    """맡긴다 → 새로 단 것이면 남긴 로그 줄, 이미 맡긴 것에 더했으면 빈 글. 닫힌 이슈면 아무것도 안 하고 빈 글이다. `at` 은 그 답이나 회차가 온 때다. `balked` 면 닿는
+    산 세션이 그 답을 안 받았다."""
     with _locked(conn, True):
         fresh = tracker.add_issue_tag(conn, iid, tracker.WAIT_PC_TAG, commit=False)
         if not fresh and tracker.WAIT_PC_TAG not in _tags(conn, iid):
             return ""
         now = Held() if fresh else read(conn, iid) or Held()
         _write(conn, iid, now._replace(pc=pc, why=why, dids={**now.dids, **{str(d): at for d in dids}},
-                                       asks={**now.asks, **{str(a): at for a in asks}}, round=dict(round, at=at) if round else now.round))
+                                       asks={**now.asks, **{str(a): at for a in asks}}, round=dict(round, at=at) if round else now.round,
+                                       balked={**now.balked, **_tagged(dict.fromkeys(dids, at), dict.fromkeys(asks, at))} if balked else now.balked))
         if not fresh:
             return ""
-        line = f"{HEAD} {why} — {TAIL}"
+        line = f"{HEAD} {why} — {tail(why)}"
         tracker.add_log(conn, iid, line, commit=False)
+    tell(conn, iid, why)
     return line
+
+
+def moved(conn, iid, old, new, why, at, round=None):
+    """이슈를 `old` 에서 `new` 로 옮겼다 — 맡겨 둔 것이 새 PC 를 기다리게 하고, `round` 를 주면 다음 회차를 맡긴다(이미 맡긴 회차가 있으면 그것을 둔다). 부르는 쪽의 거래에 얹는다:
+    옮긴 표시와 한 커밋이라 띄우는 일이 빠지지도 두 번 되지도 않는다. 회차의 때는 옮긴 때이고 집은 표시는 지운다: `old` 에 띄우던 것은 옮긴 회차가 아니다."""
+    held = read(conn, iid) if tracker.WAIT_PC_TAG in _tags(conn, iid) else None
+    if held is None and not round:
+        return
+    if held is None:
+        tracker.add_issue_tag(conn, iid, tracker.WAIT_PC_TAG, commit=False)
+        held = Held(pc=old)
+    _write(conn, iid, held._replace(pc=new if held.pc == old else held.pc, why=why, taken=None, round=dict(held.round or round, at=at) if held.round or round else None))
+
+
+def still(conn, iid, why):
+    """차례가 와도 아직 `why` 로 기다린다 — 맡긴 것의 까닭을 그것으로 바꾸고, 마지막 회차가 뜬 뒤 처음 서는 까닭이면 이슈에도 한 줄 적는다. 같은 까닭이면 안 쓰니 차례마다
+    불러도 된다. 빈 글이면 PC 는 이제 받는다는 것이라 적어 둔 까닭만 지운다. 갖출 것이 모자란 것의 줄은 `tell` 이 적는다."""
+    held = read(conn, iid)
+    if held is None or held.why == why or not why and not brief(held.why):
+        return
+
+    def change(h, _tags):
+        line = f"{HEAD} {why} — {tail(why)}"
+        if why and not short_of(why) and not conn.execute(
+                "SELECT 1 FROM issue_log WHERE issue_id=? AND text=? AND at>=COALESCE((SELECT MAX(created) FROM issue_session WHERE issue_id=? AND origin='launch'), '') LIMIT 1",
+                (int(iid), line, int(iid))).fetchone():
+            tracker.add_log(conn, iid, line, commit=False)
+        return h._replace(why=why)
+    _edit(conn, iid, change)
+
+
+# ── 사람이 고쳐야 풀리는 기다림 ─────────────────────────────────────────────
+
+LACKS_KEY = "farwait.lacks"     # 알린 까닭(JSON) — {PC: {`pcpick.lacks` 의 이름표: {"at": 처음 본 때, "told": 알렸나}}}
+TAKES = "/takes"                # `pcpick.lacks` 에 항목 없이 못 받는 것의 이름표 — `<저장소 키>/takes:unknown`
+UNKNOWN_SEC = 3600              # 못 확인한 것이 이만큼 가면 사람 몫으로 친다. 점검은 5분마다 다시 본다
+_SHORT = re.compile("([a-z0-9-]+) (?:에 갖출 것이 모자라|의 갖출 것을 다시)")          # `pcpick._unready` 의 두 꼴
+
+
+def short_of(why):
+    """까닭 `why` 가 갖출 것이 모자란 PC 를 기다리라는 것이면 그 PC, 아니면 빈 글."""
+    got = _SHORT.match(why or "")
+    return got[1] if got else ""
+
+
+def tell(conn, iid, why):
+    """갖출 것이 모자란 PC 를 기다린다고 사람에게 말한다 — 이슈마다 로그 한 줄, PC 와 까닭마다 알림 하나다. 저절로 띄우는 길이 차례마다 불러도 된다. 다른
+    까닭이면 아무것도 안 한다. 못 확인한 것은 `UNKNOWN_SEC` 넘게 그대로일 때만 말한다. 알린 것은 그것이 갖춰진 것을 본 차례에 잊는다(`eased`) — 다시
+    모자라지면 새로 알린다. 예외를 올리지 않는다."""
+    pc = short_of(why)
+    if not pc:
+        return
+    try:
+        import pcpick               # 함수 안 — 다른 PC 를 기다릴 때만 쓴다
+        import pcready
+        import repos
+        key = repos.repo_key_for(conn, iid)
+        have = pcpick.lacks(pc, key)
+        name = next((k for k, i in have.items() if i["level"] == "block"), next(iter(have), None))
+        if name is None:
+            good, text = pcready.takes(pc, key)
+            if good:                # 그새 갖췄다
+                return
+            name = f"{key}{TAKES}:unknown"
+            have = {name: {"level": "unknown", "text": text}}
+        now, raw = tracker._now(), tracker.setting_get(conn, LACKS_KEY)
+        was = _still(raw)
+        old = was.get(pc, {}).get(name) or {"at": now, "told": False}
+        due = have[name]["level"] == "block" or old["at"] <= _ago(now, UNKNOWN_SEC)
+        won = _swap(conn, raw, {**was, pc: {**was.get(pc, {}), name: {**old, "told": old["told"] or due}}})
+        if not due:
+            return
+        head = f"{HEAD} {pc} "
+        if not conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND substr(text,1,?)=? AND instr(text,'갖출 것') AND at>="
+                            " COALESCE((SELECT MAX(created) FROM issue_session WHERE issue_id=? AND origin='launch'), '') LIMIT 1",
+                            (int(iid), len(head), head, int(iid))).fetchone():
+            tracker.add_log(conn, iid, f"{HEAD} {why} — {tail(why)}")
+        if not won or old["told"]:
+            return
+        import notify
+        import repo_state
+        row, text = tracker.get(conn, iid) or {}, have[name]["text"]
+        notify.emit("launch_blocked", f"⛔ {repo_state.josa(pc, '을', '를')} 기다리는 이슈가 있다 — {text}"[:200],
+                    body=f"#{iid} {row.get('title') or ''} — {why}. 고치면 관제소가 잇는다", url=f"{config.OPS_SVC_BASE}/infra/pc", prio=4, tags=["no_entry"],
+                    lane="alert", about=pc, gist=text[:60])
+    except Exception as e:  # noqa: BLE001 — 알림이 발사 길을 세우면 안 된다
+        if conn.in_transaction:
+            conn.rollback()
+        print(f"[farwait] #{iid} 가 기다리는 까닭을 못 알렸다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
+def eased(conn):
+    """갖춰진 것을 `LACKS_KEY` 에서 지운다. 거기 세션이 떴거나 기다리는 것을 다시 본 차례에 부른다."""
+    try:
+        raw = tracker.setting_get(conn, LACKS_KEY)
+        if raw:
+            _swap(conn, raw, _still(raw))
+    except Exception as e:  # noqa: BLE001 — `tell` 과 같다
+        if conn.in_transaction:
+            conn.rollback()
+        print(f"[farwait] 갖춰진 것을 못 지웠다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
+def _still(raw):
+    """적어 둔 것 가운데 아직 갖췄다고 못 본 것. 잠깐 못 물은 것(`unknown`)은 풀린 것이 아니다."""
+    import pcpick
+    import pcready
+
+    def lacking(pc, k, now):
+        head = k.rpartition(":")[0]
+        if head.endswith(TAKES):
+            return not pcready.takes(pc, head[:-len(TAKES)])[0]
+        return head in now
+    try:
+        was = json.loads(raw or "{}")
+    except ValueError:
+        return {}
+    out = {}
+    for pc, names in was.items():
+        now = {k.rpartition(":")[0] for k in pcpick.lacks(pc)}
+        out[pc] = {k: v for k, v in names.items() if pcpick.NO_RECORD.rpartition(":")[0] in now or lacking(pc, k, now)}
+    return {pc: names for pc, names in out.items() if names}
+
+
+def _swap(conn, raw, new):
+    """`LACKS_KEY` 를 읽은 `raw` 에서 `new` 로 바꾼다 → 내가 바꿨나(같으면 안 쓰고 참). 겹쳐 돈 둘 가운데 한쪽만 이긴다."""
+    text = json.dumps(new, ensure_ascii=False) if new else ""
+    if text == raw:
+        return True
+    if raw:
+        got = conn.execute("UPDATE setting SET value=?, updated=? WHERE key=? AND value=?", (text, tracker._now(), LACKS_KEY, raw))
+    else:
+        got = conn.execute("INSERT INTO setting(key,value,updated) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated"
+                           " WHERE setting.value=''", (LACKS_KEY, text, tracker._now()))
+    conn.commit()
+    return bool(got.rowcount)
 
 
 def take(conn, iid):

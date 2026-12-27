@@ -446,10 +446,13 @@ LEGACY_OPS_BASES = tuple(_site_list("console.legacy_urls"))
 # 환경변수 WATCHDOG_PLUGINS(쉼표 목록)가 있으면 그것이 이긴다 — 읽는 곳은
 # plugin_registry.load_all 이다(호출 시점). 없으면 site.toml `plugins.enabled`(이슈 #1050) —
 # 목록을 주면 빈 목록도 그대로다(「아무것도 안 켠다」, env 의 빈 값과 같은 뜻).
-_enabled = sitecfg.get("plugins.enabled")
-PLUGINS_ENABLED = ([s.strip() for s in _enabled.split(",") if s.strip()]
-                   if isinstance(_enabled, str) else
-                   (list(_enabled) if _enabled is not None else None))
+def site_plugins():
+    """사이트 설정이 적은 켤 플러그인의 목록, 안 적었으면 None."""
+    v = sitecfg.get("plugins.enabled")
+    return [s.strip() for s in v.split(",") if s.strip()] if isinstance(v, str) else list(v) if v is not None else None
+
+
+PLUGINS_ENABLED = site_plugins()
 
 
 def upgrade_console_url(url):
@@ -1526,14 +1529,15 @@ def wanted_plugins(found, raw, configured):
     return set(configured) | opted
 
 
-def enabled_plugin_dirs(env=None, plugins_dir=None):
+def enabled_plugin_dirs(env=None, plugins_dir=None, configured=...):
     """켤 플러그인 {이름: 디렉터리} — 규칙은 `plugin_registry._find_enabled` 와 같다(같음은
     `test_plugin_slots_d.py::test_config_and_registry_agree_on_enabled_dirs*` 가 잰다 — 이름이
     `[a-z][a-z0-9_]*` 가 아닌 디렉터리는 등록부 `discover` 처럼 버린다).
+    `configured` 를 안 주면 이 모듈이 실릴 때의 목록이다 — 오래 사는 프로세스가 지금 것을 물으려면 `site_plugins()` 를 준다.
     **표준 라이브러리만 쓴다** — diff-report 가 이 파일을 경로로 싣는다(sys.path 없이)."""
     env = os.environ if env is None else env
     found = found_plugin_dirs(env, plugins_dir)
-    want = wanted_plugins(found, env.get("WATCHDOG_PLUGINS"), PLUGINS_ENABLED)
+    want = wanted_plugins(found, env.get("WATCHDOG_PLUGINS"), PLUGINS_ENABLED if configured is ... else configured)
     return {n: found[n] for n in sorted(want) if n in found}
 
 

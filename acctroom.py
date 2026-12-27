@@ -11,6 +11,8 @@ hard 동작이라, 다른 계정에 여유가 있어도 활성 계정이 바닥�
 바뀌고, 바꿀 계정이 더 썼으면 전환이 안 일어난다. 바꿀 계정이 없거나 꺼져 있으면 활성 계정이다.
 `active` 는 활성 계정의 두 창(주간·5시간)과 자동 전환 칸을 돌려준다(이슈 #20275).
 
+`mark_active` 는 사람이 계정을 바꾼 바로 뒤에 활성 표시만 옮긴다(이슈 #20744). 부르는 쪽은 이것도 핵심 밖이다.
+
 활성 계정이 바뀌면 `publish` 가 계정 전환 기록(`config.ACCT_SWITCH_PATH`, 한 줄 `{"at","name"}`, 덧붙이기만)에도 한 줄 적는다.
 `switches` 가 읽는다(이슈 #20436 판 3). 기록 실패는 삼키고 스냅숏 쓰기와 무관하다.
 
@@ -18,12 +20,17 @@ hard 동작이라, 다른 계정에 여유가 있어도 활성 계정이 바닥�
 `pace` 의 입력이다(이슈 #20511). 받은 때 `at` 기준이고, 그 계정 마지막 표본보다 `SAME_S` 넘게 늦을 때만 적고,
 `KEEP_DAYS` 일 넘은 줄은 걷는다. 이것도 실패는 삼킨다.
 
+작업자의 계정은 `pcs` 칸에 든다(이슈 #20676): `{"<PC>": {"name", "at", "switched_at", "next"}}`. 한도는 계정의 것이라 사용 % 는 같은 행에서 읽고, 어느 행이
+그 PC 의 활성 계정인지만 다르다. 읽는 함수에 `pc` 를 주면 그 PC 의 눈으로 본 행과 전환 칸을 낸다. 그 PC 를 안 적었거나, 들은 지 `STALE_S` 가 넘었거나, 그
+계정이 관제소가 모르는 것이면 None 이다. 다른 PC 가 없으면 이 칸을 안 적는다.
+
 파일이 없거나, `STALE_S` 넘게 낡았거나, 꼴이 깨졌거나, 판정할 계정이 없으면 `read` 는 None 이다 —
 브레이크가 꺼진 것과 같다. 읽는 쪽(`launchgate`)이 싣으므로 `config` 와 표준 라이브러리만 import 한다.
 """
 import datetime
 import json
 import os
+import threading
 import time
 
 import config
@@ -71,11 +78,39 @@ def _nonneg_int(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else 0
 
 
-def publish(accounts, *, now=None, switch_pct=None, next_name=None, switched_at=None):
+def _write_snapshot(data):
+    """스냅숏을 통째로 갈아 쓴다(임시 파일 → `os.replace`)."""
+    path = config.ACCT_ROOM_PATH
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"     # 콘솔의 요청 스레드(`mark_active`)와 tick 이 겹쳐도 서로의 것을 안 덮는다
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        try:                               # 쓰다 만 임시 파일을 남기지 않는다
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _clean_pcs(pcs):
+    """작업자마다의 계정 칸을 꼴대로 거른다. 모르는 칸은 버린다."""
+    out = {}
+    for pc, row in (pcs.items() if isinstance(pcs, dict) else ()):
+        if isinstance(pc, str) and pc and isinstance(row, dict) and _nonneg_int(row.get("at")):
+            out[pc] = {**{k: row[k] if isinstance(row.get(k), str) else "" for k in ("name", "next", "id")},
+                       **{k: _nonneg_int(row.get(k)) for k in ("at", "switched_at")}, **({"auto": True} if row.get("auto") is True else {})}
+    return out
+
+
+def publish(accounts, *, now=None, switch_pct=None, next_name=None, switched_at=None, pcs=None):
     """계정 목록을 꼴대로 걸러 스냅숏으로 적는다(임시 파일 → `os.replace`). 적은 행 수를 돌려준다.
 
     `switch_pct`(자동 전환 기준 %)·`next_name`(바꿀 계정)·`switched_at`(마지막으로 바꾼 때 epoch 초) 셋 다 None 이면
-    꼭대기에 새 키 없이 옛 꼴 그대로 적는다. 하나라도 주면 셋 다 적는다(`next` 는 str 아니면 빈 글, 나머지는 int 아니면 0)."""
+    꼭대기에 새 키 없이 옛 꼴 그대로 적는다. 하나라도 주면 셋 다 적는다(`next` 는 str 아니면 빈 글, 나머지는 int 아니면 0).
+    `pcs` 는 작업자마다의 계정이다(머리글). 비었으면 칸을 안 적는다."""
     rows = [r for r in (_clean_row(a) for a in (accounts if isinstance(accounts, list) else [])) if r]
     for r in rows:                         # 모르는 새 칸은 적지 않는다 — 옛 꼴 행과 같다
         for k in ("session_pct", "session_resets_at", "at"):
@@ -89,22 +124,42 @@ def publish(accounts, *, now=None, switch_pct=None, next_name=None, switched_at=
         data["switch_pct"] = _nonneg_int(switch_pct)
         data["next"] = next_name if isinstance(next_name, str) else ""
         data["switched_at"] = _nonneg_int(switched_at)
-    path = config.ACCT_ROOM_PATH
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-        os.replace(tmp, path)
-    except BaseException:
-        try:                               # 쓰다 만 임시 파일을 남기지 않는다 — 다음 publish 가 같은 이름을 덮지만 그 전까지 쌓인다
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    if pcs := _clean_pcs(pcs):
+        data["pcs"] = pcs
+    _write_snapshot(data)
     _record_switch(rows, now=data["ts"], switched_at=data.get("switched_at"))
     _record_samples(rows, now=data["ts"])
     return len(rows)
+
+
+def mark_active(name):
+    """사람이 계정을 바꾼 바로 뒤에 스냅숏의 활성 표시만 `name` 으로 옮긴다(이슈 #20744) — 다음 `publish` 까지 몇 분 동안 옛 계정이
+    지금 계정으로 읽히지 않게. 적었으면 True.
+
+    `ts` 와 나머지 칸은 그대로다 — 사용량을 새로 잰 것이 아니다. 목록에 없는 계정이면 사용량을 모르는 행을 더한다. 스냅숏이
+    없거나 못 읽거나 못 쓰면 False 이고 올리지 않는다. 부르는 쪽은 이미 바꾼 뒤라, 예외가 나가면 바꾸기가 진 것처럼 보인다.
+    전환 기록과 표본은 여기서 적지 않는다 — 다음 `publish` 가 적는다."""
+    if not isinstance(name, str) or not name:
+        return False
+    try:
+        with open(config.ACCT_ROOM_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or not isinstance(data.get("accounts"), list) or _nonneg_int(data.get("ts")) <= 0:
+        return False
+    found = False
+    for row in data["accounts"]:
+        if isinstance(row, dict):
+            row["active"] = not found and row.get("name") == name
+            found = found or row["active"]
+    if not found:
+        data["accounts"].append({"name": name, "weekly_pct": None, "resets_at": None, "active": True})
+    try:
+        _write_snapshot(data)
+    except OSError:
+        return False
+    return True
 
 
 _KST = datetime.timedelta(hours=9)
@@ -253,8 +308,8 @@ def _reset_passed(resets_at, now):
     return dt.timestamp() <= now
 
 
-def _load(now):
-    """스냅숏을 읽어 `(data, 행 목록, 나이 초, now)`. 없음·낡음·꼴 깨짐이면 None."""
+def _load(now, pc=""):
+    """스냅숏을 읽어 `(data, 행 목록, 나이 초, now)`. 없음·낡음·꼴 깨짐이면 None. `pc` 를 주면 활성 표시와 전환 칸이 그 작업자의 것이다."""
     try:
         with open(config.ACCT_ROOM_PATH, encoding="utf-8") as f:
             data = json.load(f)
@@ -272,12 +327,40 @@ def _load(now):
     if age < 0 or age > STALE_S:
         return None
     rows = [r for r in (_clean_row(a) for a in accounts) if r]
+    if pc:
+        got = _clean_pcs(data.get("pcs")).get(pc)
+        if got is None or not -60 <= now - got["at"] <= STALE_S or not any(r["name"] == got["name"] for r in rows):
+            return None
+        rows = [{**r, "active": r["name"] == got["name"]} for r in rows]
+        data = {**data, "next": got["next"], "switched_at": got["switched_at"]}
     return data, rows, age, now
 
 
-def _judge(now):
-    """판정 계정 행 하나 — `(쓴 %, 행, 나이 초)`, 판정할 수 없으면 None. `read`·`judged` 가 함께 쓴다."""
+def pcs(*, now=None):
+    """지금 계정을 아는 작업자의 이름들. 못 읽으면 빈 목록."""
     loaded = _load(now)
+    return [pc for pc in _clean_pcs(loaded[0].get("pcs")) if _load(now, pc)] if loaded and loaded[0].get("pcs") else []
+
+
+def far_rows():
+    """마지막으로 적은 작업자 칸 그대로(묵었어도) — 적는 쪽이 앞 것과 견준다."""
+    try:
+        with open(config.ACCT_ROOM_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return _clean_pcs(data.get("pcs")) if isinstance(data, dict) else {}
+
+
+def strange(pc, *, now=None):
+    """작업자 `pc` 가 관제소의 묶음에 없는 계정으로 로그인해 있나 — 쓴 양이 읽힐 날이 없다. 묵었거나 로그인이 없으면 아니다."""
+    got = far_rows().get(pc) if pc else None
+    return bool(got and got["id"] and not got["name"]) and -60 <= (time.time() if now is None else now) - got["at"] <= STALE_S
+
+
+def _judge(now, pc=""):
+    """판정 계정 행 하나 — `(쓴 %, 행, 나이 초)`, 판정할 수 없으면 None. `read`·`judged` 가 함께 쓴다."""
+    loaded = _load(now, pc)
     if loaded is None:
         return None
     data, rows, age, now = loaded
@@ -304,30 +387,30 @@ def _judge(now):
     return best[0], best[1], age
 
 
-def read(*, now=None):
+def read(*, now=None, pc=""):
     """판정 계정의 `(쓴 %, 계정 이름, 나이 초)`. 없음·낡음·꼴 깨짐·판정할 계정 없음이면 None.
 
     자동 전환이 켜져 있고(`switch_pct` > 0) `next` 가 행 이름에 있고 그 행의 % 를 알면, 활성 규칙의 판정과 그 행의 판정 중
     덜 쓴 쪽이다(같으면 활성 규칙 쪽). 바꿀 계정이 더 썼으면 전환이 일어나지 않으니 활성 계정으로 판정한다."""
-    j = _judge(now)
+    j = _judge(now, pc)
     return None if j is None else (j[0], j[1]["name"], j[2])
 
 
-def judged(*, now=None):
+def judged(*, now=None, pc=""):
     """판정 계정의 {"pct", "name", "age", "resets_at"} — `read` 와 같은 계정이다(예약 창 상태 줄이 초기화 시각을 쓴다, 이슈 #20485 3-2).
     못 읽으면 None."""
-    j = _judge(now)
+    j = _judge(now, pc)
     if j is None:
         return None
     return {"pct": j[0], "name": j[1]["name"], "age": j[2], "resets_at": j[1].get("resets_at")}
 
 
-def rows(*, now=None):
+def rows(*, now=None, pc=""):
     """깨끗한 행 전부와 꼭대기 자동 전환 칸 `{"rows": [행…], "switch_pct", "next", "switched_at"}`(이슈 #20290).
 
     행은 `name·weekly_pct·resets_at·session_pct·session_resets_at·active·error·no_auto` 를 늘 싣는다(모르는 칸은 None, `error`·`no_auto` 는 bool).
     `switch_pct`·`switched_at` 은 없으면 0, `next` 는 없으면 빈 글. 없음·낡음·꼴 깨짐이면 None — 판정 계정이 없어도 행만 있으면 돌려준다."""
-    loaded = _load(now)
+    loaded = _load(now, pc)
     if loaded is None:
         return None
     data, rows_, _age, _now = loaded
@@ -337,11 +420,11 @@ def rows(*, now=None):
             "ts": data["ts"]}
 
 
-def active(*, now=None):
+def active(*, now=None, pc=""):
     """활성 계정의 두 창과 자동 전환 칸 `{name, weekly, session, switch_pct, switched_at, ts}` — `ts` 는 잰 시각(초)이다.
 
     `weekly`·`session` 은 그 창의 초기화가 지났으면 0, 모르면 None. 없음·낡음·꼴 깨짐·활성 행 없음이면 None."""
-    loaded = _load(now)
+    loaded = _load(now, pc)
     if loaded is None:
         return None
     data, rows, _age, now = loaded

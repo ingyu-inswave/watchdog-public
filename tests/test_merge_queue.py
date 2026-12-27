@@ -303,8 +303,8 @@ def test_run_refuses_when_lock_held_by_another(conn, repo):
 def test_run_marks_row_running_before_git_merge_in_fast_path(conn, repo,
                                                               monkeypatch):
     """독립 리뷰 round 2 가 정확히 짚은 지점 — base 가 이미 merged 인
-    빠른 경로는 게이트를 안 타 entry guard 통과 직후부터 실 `git merge
-    --no-ff` 호출까지 상태 변화가 없었다. round 2 수리로 entry guard
+    빠른 경로는 게이트를 안 타 entry guard 통과 직후부터 실 `git merge`
+    호출까지 상태 변화가 없었다. round 2 수리로 entry guard
     직후 running 을 찍으므로, 실 merge 호출 시점엔 이미 running 이어야
     한다."""
     iid = tracker.create(conn, "이슈", size="M")
@@ -314,13 +314,13 @@ def test_run_marks_row_running_before_git_merge_in_fast_path(conn, repo,
     real_git = merge_worker._git
     seen = []
 
-    def spy_git(*args):
+    def spy_git(*args, **kw):
         # 첫 인자는 저장소 경로다(이슈 #170) — 인자 창이 한 칸 밀렸다.
-        if args[1:2] == ("merge",) and "--no-ff" in args:
+        if args[1:2] == ("merge",) and "--ff-only" in args:
             c2 = tracker.connect()
             seen.append(tracker.merge_req(c2, rid)["state"])
             c2.close()
-        return real_git(*args)
+        return real_git(*args, **kw)
 
     monkeypatch.setattr(merge_worker, "_git", spy_git)
     ok, detail = merge_queue.run(rid)

@@ -426,3 +426,83 @@ def test_a_future_line_does_not_block_new_samples():
         f.write(json.dumps({"at": T0 + 86400, "name": "a1", "weekly_pct": 50}) + "\n")      # 시계가 앞서 적힌 줄
     acctroom.publish([_acct("a1", 40, active=True) | {"at": T0}], now=T0)
     assert [s["at"] for s in _samples()] == [T0 + 86400, T0]
+
+
+# ── 손으로 바꾼 계정 적기(`mark_active`, 이슈 #20744) ───────────────────────
+
+
+def _snapshot():
+    with open(config.ACCT_ROOM_PATH, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _others():
+    """스냅숏 옆의 기록 둘 — 있으면 내용."""
+    out = []
+    for path in (config.ACCT_SWITCH_PATH, config.ACCT_ROOM_LOG_PATH):
+        try:
+            with open(path, encoding="utf-8") as f:
+                out.append(f.read())
+        except FileNotFoundError:
+            out.append(None)
+    return out
+
+
+def test_mark_active_moves_only_the_mark():
+    acctroom.publish([dict(_acct("a1", 95, active=True, resets_at=_iso(5)), session_pct=40, no_auto=True),
+                      dict(_acct("a2", 10), error=True)], now=int(time.time()) - 100, switch_pct=90, next_name="a2", switched_at=7)
+    data = _snapshot()
+    data["accounts"][0]["later"], data["top"] = [1], {"x": 1}           # 이 판이 모르는 칸도 남는다
+    with open(config.ACCT_ROOM_PATH, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    logs = _others()
+    assert acctroom.mark_active("a2") is True
+    data["accounts"][0]["active"], data["accounts"][1]["active"] = False, True
+    assert _snapshot() == data and _others() == logs
+    assert acctroom.active()["name"] == "a2" and acctroom.active()["weekly"] == 10
+    assert [n for n in os.listdir(os.path.dirname(config.ACCT_ROOM_PATH)) if n.endswith(".tmp")] == []
+
+
+def test_mark_active_adds_an_unlisted_account_with_unknown_usage():
+    acctroom.publish([_acct("a1", 95, active=True)])
+    assert acctroom.mark_active("새 계정") is True
+    now = acctroom.active()
+    assert (now["name"], now["weekly"], now["session"]) == ("새 계정", None, None)
+    assert [(r["name"], r["active"]) for r in acctroom.rows()["rows"]] == [("a1", False), ("새 계정", True)]
+
+
+def test_the_next_publish_logs_the_marked_switch():
+    acctroom.publish([_acct("a1", 95, active=True), _acct("a2", 10)])
+    acctroom.mark_active("a2")
+    assert [n for _at, n in acctroom.switches()] == ["a1"]
+    acctroom.publish([_acct("a1", 95), _acct("a2", 10, active=True)])
+    assert [n for _at, n in acctroom.switches()] == ["a1", "a2"]
+
+
+@pytest.mark.parametrize("text", [None, "", "{", "[]", '{"ts": 1}', '{"ts": 1, "accounts": {}}', '{"accounts": []}'])
+def test_mark_active_without_a_readable_snapshot_writes_nothing(text):
+    path = config.ACCT_ROOM_PATH
+    if text is not None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    assert acctroom.mark_active("a1") is False
+    if text is None:
+        assert not os.path.exists(path)
+    else:
+        with open(path, encoding="utf-8") as f:
+            assert f.read() == text
+    assert _others() == [None, None]
+
+
+def test_mark_active_refuses_an_empty_name_and_survives_a_full_disk(monkeypatch):
+    """부르는 쪽은 이미 바꾼 뒤다 — 못 적어도 예외로 「전환 실패」처럼 보이게 하지 않는다."""
+    acctroom.publish([_acct("a1", 95, active=True)])
+    before = _snapshot()
+    assert acctroom.mark_active("") is False and acctroom.mark_active(None) is False
+
+    def full(*_a):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(acctroom.os, "replace", full)
+    assert acctroom.mark_active("a2") is False and _snapshot() == before
+    assert [n for n in os.listdir(os.path.dirname(config.ACCT_ROOM_PATH)) if n.endswith(".tmp")] == []

@@ -77,12 +77,22 @@
     for(var i=0;i<as.length;i++)if(as[i].textContent==='blame')return as[i];
     return null;
   }
+  /* 커밋마다 바뀌는 머리 — 커밋 번호와 크기(`.fbase`), 부제, 담아 보내는 줄에 실리는 커밋(`#codetray`). 글이 그대로여도 커밋만으로 바뀐다(이슈 #20676) */
+  function wtSyncHead(doc){
+    ['.filehead .fbase','p.sub'].forEach(function(q){
+      var o=document.querySelector(q),n=doc.querySelector(q);
+      if(o&&n&&o.innerHTML!==n.innerHTML)o.innerHTML=n.innerHTML;
+    });
+    var a=document.getElementById('codetray'),b=doc.getElementById('codetray');
+    if(a&&b)a.setAttribute('data-sha',b.getAttribute('data-sha')||'');
+  }
   /* `.wtstate` 의 모드 글자·`data-wtunc` 와 blame 링크를 받아온 문서 것으로 맞춘다(판정
      P32) — 살아 있는 `.wtstate` 요소 자신과 그 `data-wtfp`/`data-wttfp`(같은 파일·같은
      ref 라 안 바뀐다)·`.wtago`(이 스크립트가 스스로 잰다)는 그대로 둔다. blame 링크는
      캐럿 커밋 힌트(ANNOT_JS)가 미커밋이면 죽어야 하는 재료라 href·title·data-annot
      유무까지 같이 옮긴다(오늘도 서버가 미커밋이면 data-annot 을 안 낸다, P1b). */
   function wtSyncState(doc){
+    wtSyncHead(doc);
     var ns=doc.querySelector('.wtstate');
     if(ns){
       if(ns.hasAttribute('data-wtunc'))st.setAttribute('data-wtunc',ns.getAttribute('data-wtunc'));

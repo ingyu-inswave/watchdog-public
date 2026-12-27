@@ -34,6 +34,7 @@ import time
 import claude_run
 import codeinbox
 import driver
+import movedrow
 import peersock
 import work
 import sessguard
@@ -47,6 +48,7 @@ NOTE_MAX = 4000
 LOG_MAX = 6000
 WHERE_FRESH_S = 30 * 60        # where 기록만 있는(목록 밖) 세션을 후보로 믿는 시간
 MODES = ("session", "resume", "launch", "log")
+TURN_WAIT_S = 20                    # 같은 이슈의 다른 띄우기에 차례를 내줬을 때 기다리는 시간 — 화면이 답을 기다린다
 ISSUE_RE = re.compile(r"(?:^|[/_-])i(\d{1,6})-")
 BG_RE = re.compile(r"^[0-9a-f]{8}$")
 # Task 3 스파이크 (g) 결과 — `claude --bg --resume <전체 UUID>` 단독 호출(다른 플래그
@@ -325,9 +327,11 @@ def targets_response(ref, wt_path, agents, where, conn, other_worktrees=(), agen
     bgs, away = [], set()
     if iid and conn is not None:
         import tracker
-        for r in tracker.sessions_for(conn, iid):
+        rows = tracker.sessions_for(conn, iid)
+        moved = movedrow.gone(rows)          # 다른 PC 로 옮겨 간 회차 — 이어 띄울 것은 새 회차다
+        for r in rows:
             bgs.append(r.get("bg_id") or "")
-            if r.get("pc") and sessguard.away_why(r["pc"]):
+            if movedrow.left(r, moved) or r.get("pc") and sessguard.away_why(r["pc"]):
                 away.add(r.get("bg_id") or "")
     return {"rows": targets(wt_path, agents, where, bgs, other_worktrees=other_worktrees,
                             agents_all=agents_all, away=away),
@@ -514,7 +518,8 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
             except dispatch.errand.Unsure as e:     # 우편 없이 깨우면 읽을 것이 없는 턴이 돈다
                 return _mail_unsure(e)
             # 우편은 이미 들어갔으니 예외가 여기서 HTML 500 으로 새면 트레이가 mid 를 못 받아 「전달됨」 을 못 쫓는다 — `_call_resume` 이 접는다
-            ok, msg = sessionchat._call_resume(functools.partial(resume, raw=True) if direct else resume, sid, text if direct else RESUME_PROMPT, cwd)
+            ok, msg = sessionchat._call_resume(functools.partial(resume, raw=True) if direct else resume, sid, text if direct else RESUME_PROMPT, cwd,
+                                               wait=TURN_WAIT_S)
         finally:
             sessionchat._release_wake(sid, ok is not False)
         did = {True: "성공", False: "실패", None: "떴는지 모름", sessionchat.RUNS: "이미 돌고 있다"}[ok]
@@ -522,6 +527,8 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
                              + (f" (우편 {mid})" if mid else f" · {cut}" if cut else ""))
         if not ok and direct:                   # 남은 우편이 없다. `mid` 없이 답해야 화면이 바구니를 비우지 않는다
             return 502, {"ok": False, "mode": "resume", "sid": sid, "error": f"이어 띄우지 못했다 — {msg}"}
+        if not pc and ok is False and sessguard.waits(msg):     # 아래와 같다 — 실패가 아니라 차례를 기다린다
+            return 200, {"ok": False, "mode": "resume", "sid": sid, "mid": mid, "note": f"우편은 들어 있다 — 아직 못 깨웠다. 다음에 깨면 받는다: {msg}"}
         if pc:                  # 우편은 들어갔다 — 502 면 화면이 바구니를 남겨 같은 우편이 또 간다
             why = {True: "", None: f"이어 띄웠는지 모른다: {msg}", False: f"이어 띄우기 실패 — 다음에 깨면 받는다: {msg}"}.get(ok, "이미 돌고 있다")
             return 200, {"ok": bool(ok), "mode": "resume", "sid": sid, **({"unsure": True} if ok is None else {}), **_far_note(pc, why)}

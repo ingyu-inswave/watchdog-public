@@ -2359,7 +2359,7 @@ def test_section_head_says_what_stands_there():
     """칸 머리의 흐린 한 줄(`.wf-gx` — 폰은 숨긴다). 계정 한도 머리가 제 흐린 줄을 달면 겹쳐 세우지 않는다."""
     h = fv.render_list(_layout_rows(), token="T", now=NOW)
     for key, say in fv.SLOT_SAY.items():
-        if key != "pin":
+        if key not in ("pin", "pc"):        # 끊긴 PC 의 칸은 test_pclost_view
             assert f'<span class="wf-gx">{say}</span></h2>' in _slot(h, "unseen" if key == "done" else key)
     lim = {"why": "limit", "owner": "console", "head": "00:00 깨움 · 모든 계정 한도"}
     one = _slot(fv.render_list([_tpl(3, "lim", lim=lim)], token="T", now=NOW), "lim").split("</h2>")[0]

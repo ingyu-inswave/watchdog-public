@@ -14,13 +14,19 @@ PROBE = {"python": "3.12.3", "python_ok": True, "git": "/g", "claude": "", "toke
 ROW = {"name": "a", "ssh": "me@a.example", "slots": 2, "jobs": "run", "session_slots": 0, "only_on_power": 0, "only_on_net": ""}
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wd"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+
 @pytest.fixture
 def calls(monkeypatch):
     seen = []
 
     def call(target, words, **_kw):
         seen.append(words)
-        return pcs.Reply("ok", {"stat": STAT, "probe": PROBE, "seed-has": {"ok": True, "has": words[-1] != "two"}}[words[0]], "")
+        return pcs.Reply("ok", {"stat": STAT, "probe": PROBE, "seed-has": {"ok": True, "has": words[-1] != "two"}, "link": {"ok": True}}[words[0]], "")
     monkeypatch.setattr(pcs, "call", call)
     return seen
 
@@ -41,7 +47,7 @@ def test_a_dead_pc_is_asked_once(monkeypatch):
 def test_every_failure_carries_a_fix(calls, monkeypatch):
     """모자란 것마다 고치는 법이 딸린다 — `$` 명령이나 `→` 글."""
     bad = {**STAT, "home": {"free": 1 * GB, "size": 200 * GB}, "mains": False}
-    probes = ({**PROBE, "python_ok": False, "git": "", "user_manager": False}, {**PROBE, "console": None}, {**PROBE, "token": {"exists": True, "mode": "0644"}}, None)
+    probes = ({**PROBE, "python_ok": False, "git": "", "user_manager": False}, {**PROBE, "claude": "/c"}, None)
     for st in (bad, {**STAT, "home": {}}, {**STAT, "version": 1}):
         for probe in probes:
             monkeypatch.setattr(pcs, "call", lambda t, w, st=st, probe=probe, **k: pcs.Reply(
@@ -57,7 +63,6 @@ def test_every_failure_carries_a_fix(calls, monkeypatch):
 def test_session_items_say_they_are_for_later_until_linked(calls):
     row = {**ROW, "jobs": "session"}
     assert pcs.CHECK_SESSION_NOTE in pccheck.check(row)["lines"] and pcs.CHECK_SESSION_NOTE not in pccheck.check({**row, "session_up": True})["lines"]
-    assert calls[1][0] == "probe" and len(calls[1]) == 2                    # 세션 PC 만 관제소 주소를 함께 묻는다
     assert pcs.CHECK_SESSION_NOTE not in pccheck.check(ROW)["lines"]
 
 
@@ -68,8 +73,9 @@ class Fake:
         self.k = pccheck.Keeper(rows_fn=lambda: self.rows, seeds_fn=lambda: self.seeds, check_fn=self.check, states_fn=lambda: self.states, clock=lambda: self.now,
                                 wall=lambda: 1000.0 + self.now, **kw)
 
-    def check(self, row, seeds):
+    def check(self, row, seeds, fresh=False):
         self.asked.append(row["ssh"])
+        self.fresh = fresh
         return {**self.answer, "ssh": row["ssh"]}
 
 
@@ -92,18 +98,18 @@ def test_the_answer_of_an_older_save_is_dropped():
 def test_kick_checks_in_its_own_thread():
     f, gate = Fake(), threading.Event()
     f.k.on, was = True, f.check
-    f.k._check = lambda row, seeds: gate.wait(10) and was(row, seeds)
+    f.k._check = lambda row, seeds, fresh: gate.wait(10) and was(row, seeds, fresh)
     assert f.k.kick("a") and f.k.view()["a"]["busy"]
     gate.set()
     for t in threading.enumerate():
         if t.name == "pc-check":
             t.join(10)
-    assert f.k.view()["a"]["busy"] is False and f.asked == ["me@a.example"]
+    assert f.k.view()["a"]["busy"] is False and f.asked == ["me@a.example"] and f.fresh            # 사람이 시킨 점검은 개발 환경 확인도 다시 돌린다
 
 
 def test_a_crash_ends_the_wait_and_a_deleted_pc_leaves(capsys):
     f = Fake()
-    f.k._check = lambda *_a: 1 / 0
+    f.k._check = lambda *_a, **_k: 1 / 0
     f.k._one("a", f.k._start("a"))
     got = f.k.view()["a"]
     assert not got["busy"] and got["lines"][0] == "✘ 점검을 못 마쳤다(ZeroDivisionError)" and "ZeroDivisionError" in capsys.readouterr().err
@@ -150,3 +156,70 @@ def test_due_only_asks_reachable_pcs_and_not_too_often():
     f.answer = {**f.answer, "ok": False}
     f.k.turn()
     assert f.k.due(pccheck.RETRY_S - 1) == [] and f.k.due(pccheck.RETRY_S) == ["a"]
+
+
+def test_a_session_pc_is_seen_again_as_soon_as_there_is_a_reason():
+    why = []
+    f = Fake(ready_fn=lambda row: bool(why))
+    f.k.turn()
+    assert f.k.due(1.0) == [] and not f.fresh
+    why.append("새로 이어졌다")
+    assert f.k.due(1.0) == ["a"]
+    f.states = {"a": {"kind": "conn"}}
+    assert f.k.due(1.0) == []
+    f = Fake(ready_fn=lambda row: True, hop_fn=lambda row: ("w2", "me@w2"))
+    for kind, want in (("conn", ["a"]), ("timeout", ["a"]), ("resolve", ["a"]), ("auth", []), ("hostkey", [])):
+        f.states = {"a": {"kind": kind}}
+        assert f.k.due(1.0) == want, kind
+
+
+def links(tmp_path, monkeypatch, **over):
+    """w1 은 w2 를 거쳐 이어져 있다."""
+    import pclink
+    rows = {"w1": {"target": "me@w1", "state": pclink.LINKED, "via": "w2", "alive": True}, "w2": {"target": "me@w2", "state": pclink.LINKED, "alive": True}}
+    rows["w1"].update(over)
+    monkeypatch.setattr(pclink, "links", lambda: [{"name": n, **r} for n, r in rows.items()])
+
+
+W1 = {**ROW, "name": "w1", "ssh": "me@w1", "jobs": "session"}
+
+
+def test_a_pc_linked_through_another_worker_is_asked_the_same_way(tmp_path, monkeypatch):
+    import pcready
+    seen = []
+
+    def call(target, words, via="", **_kw):
+        seen.append((words[0], via))
+        return pcs.Reply("ok", STAT if words[0] == "stat" else {**PROBE, "claude": "/c"}, "") if via else pcs.Reply("conn", None, "No route to host")
+    monkeypatch.setattr(pcs, "call", call)
+    front = []
+    monkeypatch.setattr(pcready, "look", lambda _row, items, **_k: front.extend(items) or {"ok": True, "known": True, "back": [], "repos": {}})
+    links(tmp_path, monkeypatch)
+    got = pccheck.check(W1)
+    assert seen == [("stat", ""), ("stat", "me@w2"), ("probe", "me@w2")] and got["stat"] == "ok" and got["ok"]
+    assert [i["level"] for i in front if i["key"] == "reach"] == ["notice"] and pcs.items_ok(front) and any("w2 경유" in ln for ln in got["lines"])
+    for over in ({"via": ""}, {"alive": False}, {"state": "끊김"}, {"target": "me@old"}, {"via": "gone"}):
+        links(tmp_path, monkeypatch, **over)
+        seen.clear()
+        got = pccheck.check(W1)
+        assert seen == [("stat", "")] and not got["ok"] and "닿지 않는다" in got["lines"][1], over
+    links(tmp_path, monkeypatch)
+    assert pccheck.hop({**W1, "jobs": "run"}) == ("", "")
+
+
+def test_the_way_through_another_pc_is_one_the_ssh_can_read(monkeypatch):
+    monkeypatch.setattr(pcs.config, "PC_SSH_BIN", "/usr/bin/ssh")
+    argv = pcs.ssh_argv("me@w1.example", ["stat"], "/k y", via="me@w2.example")
+    hop = argv[argv.index("-o", argv.index("ControlPath=none")) + 1]
+    assert hop.startswith("ProxyCommand=/usr/bin/ssh -i '/k y'") and " -n " not in hop and hop.endswith("-W '[%h]:%p' -- me@w2.example")
+    assert argv[-2:] == ["me@w1.example", "stat"] and pcs.ssh_argv("a", ["stat"], "/k") == ["/usr/bin/ssh", "-i", "/k", *pcs.SSH_OPTS, "a", "stat"]
+
+
+def test_a_check_that_broke_does_not_leave_the_old_yes(capsys):
+    import pcready
+    f = Fake()
+    f.rows[0].update(name="w1", jobs="session")
+    pcready._write(pcready._file("w1"), b"{}")
+    f.k._check = lambda *_a, **_k: 1 / 0
+    f.k._one("w1", f.k._start("w1"))
+    assert pcready.state("w1")["why"] == "갖출 것을 아직 안 봤다" and "ZeroDivisionError" in capsys.readouterr().err

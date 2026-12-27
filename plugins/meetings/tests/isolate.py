@@ -8,6 +8,8 @@ import apprec
 import meetings
 import memos
 import recdoor
+import thoughts
+import tidy
 
 
 class _NoTimer:
@@ -22,6 +24,8 @@ def isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(meetings, "MEETINGS_DIR", str(tmp_path / "meetings-test"))
     monkeypatch.setattr(memos, "MEMOS_DIR", str(tmp_path / "memos-test"))
     monkeypatch.setattr(apprec, "ROOT", str(tmp_path / "app-rec-test"))
+    monkeypatch.setattr(thoughts, "QUICK_DIR", str(tmp_path / "quick-test"))
+    monkeypatch.setattr(tidy, "_made", {})
     monkeypatch.setattr(recdoor, "VENV_DIR", str(tmp_path / "spk-venv-test"))
     monkeypatch.setattr(recdoor, "INBOX_DIR", str(tmp_path / "spk-audio-inbox-test"))
     monkeypatch.setattr(recdoor, "_wake", {"at": float("-inf"), "due": False})

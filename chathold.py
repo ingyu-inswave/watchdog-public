@@ -273,9 +273,9 @@ def _target(conn, row, d):
     """받을 세션 — 사람이 고른 그 세션이다. 인계 잠금이 열려 있고 그 세션이 이미 꺼졌으면 새 세대로 간다(`sessionchat._send_relay`
     와 같은 판정). 새 세대가 아직 안 떴으면 `deliver` 가 기다리라고 답한다."""
     iid, sid = row["issue_id"], row["sid"]
-    to = sessionchat._relay_target(conn, iid, sid, agents=d.agents, registry=lambda: d.registry or [])
     try:
-        return to[0] if to is not None and to[0] and d.lookup(sid) is None else sid
+        to = sessionchat._relay_target(conn, iid, sid, agents=d.agents, registry=lambda: d.registry or [])
+        return to[0] if to is not None and to[0] and (sessionchat.moved_away(conn, iid, sid) or d.lookup(sid) is None) else sid
     except peersock.RegistryError:      # 꺼졌는지 모른다(닿지 않는 PC, 이슈 #20676) — `deliver` 가 그 까닭으로 기다리라고 답한다
         return sid
 

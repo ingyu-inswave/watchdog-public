@@ -1,0 +1,4 @@
+# 이 플러그인만 `~/.watchdog` 에 두는 이름의 쪽 — 뜻은 관제소의 `homefiles.py`.
+[sides]
+"dbbench" = "console"
+"jdbc" = "console"

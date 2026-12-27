@@ -138,7 +138,7 @@ def render(rows, prefs, *, token, layout="state"):
     body = "".join(
         f'<div class="wf-nx-r{" far" if p["row"].get("launch_pc") or p["row"].get("launch_shut") else ""}"><a class="wf-nx-t" href="{ui.esc(ui.addr("/issues/" + str(int(p["row"]["iid"]))))}">'
         f'<span class="wf-nx-ti">#{int(p["row"]["iid"])} {ui.esc(p["row"].get("title") or "")}</span>'
-        f'<span class="wf-nx-why">{ui.esc(p["why"])}</span></a>'
+        f'<span class="wf-nx-why">{ui.esc(" · ".join(x for x in (p["why"], p["row"].get("launch_to")) if x))}</span></a>'
         f'{_button(p, token, "btn sm" if i == 0 else "btn sm ghost")}</div>' for i, p in enumerate(got))
     ask = f'<p class="wf-nx-ask">{ui.esc(_ask_word(k))}</p>' if k else ""      # 폰 몫 — 폰은 머리를 숨기니 같은 안내를 상자 안에 둔다
     return (f'<section class="wf-b wf-next{top}" id="wf-g-next" aria-label="{NAME}"><div class="wf-bl">'

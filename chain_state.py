@@ -17,6 +17,7 @@ import re
 
 import condwake
 import config
+import movedrow
 import pan_check
 import pan_ledger
 import repos
@@ -111,7 +112,7 @@ def _tags(row):
 
 
 def _sessions(conn, iid):
-    return conn.execute("SELECT bg_id, created, pc FROM issue_session WHERE issue_id=? ORDER BY created, id",
+    return conn.execute("SELECT bg_id, claude_sid, created, pc, moved_at, moved_to FROM issue_session WHERE issue_id=? ORDER BY created, id",
                         (iid,)).fetchall()
 
 
@@ -164,7 +165,8 @@ def _b2(conn, row):
 def _b3(conn, row, live, now):
     """마지막 회차가 작업 중에 사라졌다 — 산 세션이 없고 잡 상태가 끊김 꼴이며 14일 안. 잡 폴더가 없거나 state.json 이 깨졌거나
     잡 기록이 `SETTLE_MIN` 분 안에 움직였으면 끊김이 아니다. `bg` 는 그 잡, `last` 는 잡 기록이 마지막으로 움직인 때(기록에
-    시각이 없으면 띄운 때)다 — 폰 알림(`batch.alert_cut_rounds`)이 읽는다."""
+    시각이 없으면 띄운 때)다 — 폰 알림(`batch.alert_cut_rounds`)이 읽는다. 다른 PC 로 옮겨 간 회차(이슈 #20676)는 끊긴 것이 아니라 새 회차를
+    기다리는 것이고, 닿지 않는 PC 의 회차는 도는지 모른다."""
     iid = row["id"]
     if iid in live:
         return None
@@ -173,6 +175,8 @@ def _b3(conn, row, live, now):
         return None
     bg, at = sess[-1]["bg_id"], sess[-1]["created"]
     if not bg or at < _stamp(now - _dt.timedelta(days=CUT_DAYS)):
+        return None
+    if movedrow.left(sess[-1], movedrow.gone(sess)) or sessguard.lost_why(sess[-1]["pc"]):
         return None
     job = sessionlist.job_state(bg)
     if job is None or job == sessionlist.JOB_BROKEN:     # 폴더 없음·깨진 state.json 은 거짓 경보가 더 비싸다
@@ -521,22 +525,25 @@ def find_handoff(iid):
     return _handoff_here(iid) or far_handoff(iid)[0]
 
 
-def far_handoff(iid, ran=None, pc=None, wait=0.0):
+def far_handoff(iid, rounds=None, pc=None, wait=0.0):
     """다른 PC(`pc` 를 주면 그 PC)의 이 이슈 워크트리에 있는 인계문 → (`<PC>:<절대경로>`, 글, 까닭). 없으면 셋 다 '' 다. 경로 없이
-    까닭만 있으면 있는지 모르는 것이고, 경로와 함께 있으면 지금 못 읽어 앞서 읽은 것이다. 읽은 적이 없을 때만 `wait` 초까지 기다린다. `ran` 은 이 이슈의
-    세션이 돈 PC 들이다(안 주면 찾는다) — 그 PC 의 워크트리 목록을 모르면 「없다」가 아니다."""
+    까닭만 있으면 있는지 모르는 것이고, 경로와 함께 있으면 지금 못 읽어 앞서 읽은 것이다. 읽은 적이 없을 때만 `wait` 초까지 기다린다. `rounds` 는 이 이슈의
+    세션 행(`_sessions`)이다(안 주면 읽는다) — 세션이 돈 PC 의 워크트리 목록을 모르면 「없다」가 아니다. 이슈를 옮겨 떠난 PC 의 것은 옛 인계문이라 안 읽는다."""
     far = workledger.far_trees()
     if not far.trees and not far.lost and not pc:
         return "", "", ""
     import livediff
     import wtread
-    if ran is None and far.lost and not pc:
+    if rounds is None and not pc:
         with contextlib.closing(tracker.connect()) as conn:
-            ran = {s["pc"] for s in _sessions(conn, iid)}
-    ran = set(ran or ()) - {""}
+            rounds = _sessions(conn, iid)
+    ran, old_homes = movedrow.homes(rounds or ())
+    ran -= {""}
     whys = [workledger.far_lost(pc)] if pc else [why for name, why in far.lost.items() if ran and (name in ran or not name)]
     whys = [w for w in whys if w]
     for wt in workledger.far_folders(iid, pc):
+        if not pc and wt.pc in old_homes:
+            continue
         try:
             got, old, _away = workledger.ledger_of(wt, wait)
         except livediff.Unknown as e:
@@ -642,7 +649,7 @@ def _open_row(conn, r, role, live, today):
     k = kind_of(conn, r, live=live, today=today)
     handoff, rounds, unknown = _handoff_here(r["id"]), _sessions(conn, r["id"]), ""
     if not handoff:
-        handoff, _text, why = far_handoff(r["id"], {s["pc"] for s in rounds})
+        handoff, _text, why = far_handoff(r["id"], rounds)
         unknown = "" if handoff else why
     return {"id": r["id"], "title": r["title"], "state": r["state"], "role": role, "kind": k["kind"],
             "word": k["word"], "why": k["why"], "miss": k["miss"], "refs": ref_ids(k),

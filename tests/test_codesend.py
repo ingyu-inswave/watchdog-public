@@ -474,6 +474,18 @@ def test_send_resume_that_may_have_happened_is_not_a_failure(monkeypatch, tmp_pa
     assert code == 200 and obj["ok"] and codeinbox.status(SID, obj["mid"])[0] == "pending"
 
 
+def test_a_resume_that_gave_its_turn_keeps_the_mail_and_the_text(monkeypatch, tmp_path):
+    """같은 이슈의 다른 띄우기가 먼저다(이슈 #20676). 조금 기다려 보고, 그래도 안 되면 우편은 한 통만 남고 곧바로 다시 보낼 수 있다."""
+    turn = dispatch.Turn((False, "#1 의 세션을 먼저 띄우는 일이 있다 — 기다린다"))
+    monkeypatch.setattr(sessionchat.time, "sleep", lambda s: None)
+    got = [turn, (True, "woke")]
+    assert _resumed(monkeypatch, tmp_path, lambda *a: got.pop(0))[1]["ok"] and got == []
+    monkeypatch.setattr(codesend, "TURN_WAIT_S", 0)
+    code, obj = _resumed(monkeypatch, tmp_path, lambda *a: turn)
+    assert code == 200 and not obj["ok"] and "다음에 깨면 받는다" in obj["note"] and codeinbox.status(SID, obj["mid"])[0] == "pending"
+    assert not sessionchat.waking(SID)
+
+
 @pytest.mark.parametrize("mode", ["session", "resume"])
 def test_mail_that_may_be_in_says_so_and_does_not_wake(monkeypatch, tmp_path, mode):
     def unsure(*a):

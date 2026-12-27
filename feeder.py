@@ -44,6 +44,7 @@ import sessfacts
 import sessguard
 import sessionctl
 import transcript
+import wdhome
 import workledger
 
 WINDOW = 512 * 1024             # 보낸 뒤 답을 못 받은 바이트의 한도. 산 목록과 사실은 안 따진다
@@ -57,6 +58,10 @@ TASK_SEC = 2.0
 TASK_MAX = 5 << 20              # 넘으면 끝의 절반만 남기고 다시 세운다 — 넘을 때마다 5MB 를 다시 안 보내게
 TASK_DIR_SEC = 60
 GATE_SEC, GATE_MAX = 1.0, gatelog.SEND   # 머지 게이트의 로그 — 가장 최근에 바뀐 것만 본다
+ROUND_SEC, ROUND_SAY_SEC, ROUND_FULL_SEC = 5, 30, 3600     # 배치 게이트의 회차 보기 · 다 올렸다고 다시 말하기 · 묵은 회차까지 다시 보기
+ROUND_HOT, ROUND_LOGS, ROUND_STEP = 3, 30, 32   # 늘 보는 최근 회차 · 빨간 레인의 로그까지 올리는 회차(`ci_check._RESOLVE_WINDOW`) · 한 번에 새로 보는 회차
+_REQUIRED = re.compile(r"^REQUIRED_LANES=\(([^)]*)\)", re.M)      # 저장소의 `bin/batch-gate` — push 를 막는 레인
+ROUND_LEDGER = "batch-sync-pushed-first.log"    # 저장소의 git 폴더에 있는 원장 — 회차와 함께 간다
 PLACES_SEC = 20
 TREES_SEC, TREES_FULL_SEC, TREES_BAD_SEC = 2, 60, 10    # git 없이 지문 보기 · 그래도 git 으로 한 번 · 못 읽은 뒤
 RACY_SEC = 0.05                 # 이보다 갓 바뀐 폴더는 같은 시각에 또 바뀔 수 있다
@@ -503,6 +508,15 @@ class _Whole(_File):
         return True
 
 
+class _Pin(_Whole):
+    """쥐여 준 벌만 보내는 파일. 그 벌이 가리키는 것이 먼저 가야 하는 파일에 쓴다."""
+
+    data = seen = None              # (바이트, 도장) — 보낼 벌, 원본에서 읽어 둔 벌
+
+    def _load(self):
+        return self.data
+
+
 class _Note(_Whole):
     """원본에 없는 파일. 바이트를 들고 있다."""
 
@@ -638,7 +652,7 @@ class Feeder:
         self.asks, self.asking, self.waiting = collections.deque(), {}, []
         self.probe_asks = collections.deque()       # 끝난 세션의 물음 — 많을 수 있어 산 세션의 것 뒤에 선다
         self.blind, self.said = False, 0.0          # 산 목록을 못 낸다, 마지막으로 말한 때
-        self.due = dict.fromkeys(("live", "rec", "slow", "small", "task", "taskdir", "ended", "gate"), 0.0)
+        self.due = dict.fromkeys(("live", "rec", "slow", "small", "task", "taskdir", "ended", "gate", "rounds", "allrounds"), 0.0)
         self.fact_free = 0.0
         self.tmp = {}                               # 세션 번호 → [작업 출력 폴더]
         self.back = None                            # 지금 메우는 파일
@@ -653,6 +667,10 @@ class Feeder:
         self.past_hold = 0.0
         self.pasts, self.probes = [], {}            # 견주는 것, 자리 → _Probe
         self.gate = _Sess("")                       # 머지 게이트 로그의 주인 — 산 세션처럼 제 차례를 받는다
+        self.round = _Sess("")                      # 배치 게이트 회차의 주인
+        self.round_done, self.round_mark = set(), {}        # 다 선 회차, 이름 → 이만큼 `ack` 되면 선 것이다
+        self.round_reds = {}                        # 회차 → (요약의 도장, 빨간 레인의 로그 이름)
+        self.round_told, self.round_say = (None, 0.0), None         # 마지막으로 말한 (이름, 때), 지금 할 말
         self.where = {}                             # 처음 훑을 때 본 세션 번호 → 기록 자리
         self.lanes = [] if loopback else [[self._sweep, SWEEP_SEC, None, 0.0], [self._issues, ISSUE_SEC, None, 0.0]]
         self.known = {}                             # 이슈 → {자리: 보낸 벌의 도장}
@@ -779,6 +797,8 @@ class Feeder:
                 self._try(s, "작업 출력", now, self._look_tasks, s, now)
         if not self.loopback and self._tick("gate", now, GATE_SEC):
             self._try(self.gate, "게이트 로그", now, self._look_gate, now)
+        if not self.loopback and self._tick("rounds", now, ROUND_SEC):
+            self._try(self.round, "배치 게이트 회차", now, self._look_rounds, now)
 
     # ── 산 목록 ──
 
@@ -1084,6 +1104,125 @@ class Feeder:
             if not tasks[path].asleep():
                 self._look_at(tasks[path], now)
 
+    def _look_rounds(self, now):
+        """배치 게이트의 회차(`mirror.ROUNDS`). 요약은 모두, 재사용 기록과 빨간 요구 레인의 로그는 최근 것만 올린다. 볼 때마다 여는 것은 최근 몇
+        회차와 아직 안 선 것뿐이다. `last.json` 은 그것이 가리키는 회차가 다 선 뒤에 간다 — 먼저 가면 관제소가 앞뒤가 안 맞는 판정을 한다. 다
+        섰으면 있는 회차의 이름을 말한다. 관제소는 그 말로 지워진 회차를 치우고 언제 것인지 안다. 폴더를 못 읽으면 아무 말도 안 한다."""
+        state = os.environ.get("ESQ_STATE_DIR")
+        top = os.path.join(state, mirror.ROUNDS) if state else wdhome.path("batch-gate")
+        try:
+            names = sorted((n for n in os.listdir(top) if n.startswith("20")), reverse=True)
+        except OSError as e:
+            if e.errno in _GONE:
+                return
+            raise
+        if self._tick("allrounds", now, ROUND_FULL_SEC):
+            self.round_done.clear()
+        self.round_done &= set(names)
+        for n in set(self.round_reds) - set(names):
+            self._let_round(n)
+        logs = names[:ROUND_LOGS]
+        last, to = self._last_round(os.path.join(top, "last.json"))
+        hot = [n for n in names if n in names[:ROUND_HOT] or n == to]
+        stood = {n: self._one_round(top, n, n in logs, now) for n in hot}
+        rest = [n for n in names if n not in self.round_done and n not in stood]
+        for n in rest[:ROUND_STEP]:
+            if self._one_round(top, n, n in logs, now):
+                self.round_done.add(n)
+                self._let_round(n)
+        sides = [self._round_file(os.path.join(top, "last-green.json"), "last-green.json", now)]
+        repos = self.trees.repos if self.trees else {}
+        ledger = next((p for p in (os.path.join(r, ".git", ROUND_LEDGER) for r in (repos or {}).values()) if os.path.lexists(p)), "")
+        if ledger:
+            sides.append(self._round_file(ledger, "pushed-first.log", now))
+        ready = self._stood("", sides) and stood.get(to, True)
+        if ready and last is not None:
+            if last.data is None or not last.asleep():
+                last.data = last.seen
+                self._look_at(last, now)
+            if self._stood("last", [last]) and all(stood.values()) and not set(names) - self.round_done - set(hot) and repos is not None:
+                said = {"keep": names, "logs": logs}
+                if self.round_told[0] != said or now - self.round_told[1] >= ROUND_SAY_SEC:
+                    self.round_told, self.round_say = (said, now), json.dumps(said).encode()
+
+    def _last_round(self, path):
+        """→ `(last.json 의 파일, 그것이 가리키는 회차)`. 쓰는 중이라 못 읽었으면 파일이 None 이다."""
+        x = self.files.get(f"{mirror.ROUNDS}/last.json") or self._track(_Pin(path, f"{mirror.ROUNDS}/last.json", ask=True))
+        try:
+            got = _Whole._load(x)
+            out = json.loads(got[0]).get("out") if got else None
+        except FileNotFoundError:
+            x.seen = None
+            return x, ""
+        except (ValueError, AttributeError):
+            return None, ""
+        if got is None:
+            return None, ""
+        x.seen = got
+        return x, os.path.basename(out.rstrip("/")) if isinstance(out, str) else ""
+
+    def _round_file(self, path, rel, now):
+        """있는 파일 하나를 맡아 본다. 없고 맡은 적도 없으면 None."""
+        rel = f"{mirror.ROUNDS}/{rel}"
+        x = self.files.get(rel)
+        if x is None:
+            if not os.path.lexists(path):
+                return None
+            x = self._track(_Whole(path, rel, ask=True))
+            x.lately = True                         # 방금 끝난 회차의 것 — 쓰다 만 벌을 안 보낸다
+        if not x.asleep():
+            self._look_at(x, now)
+        return x
+
+    def _one_round(self, top, n, logs, now):
+        """회차 하나를 본다 → 다 섰나."""
+        d = os.path.join(top, n)
+        xs = [self._round_file(os.path.join(d, "summary.json"), f"{n}/summary.json", now)]
+        if logs:
+            names = ["reuse.json", "reuse-broken.txt", *self._red_logs(os.path.join(d, "summary.json"), n)]
+            xs += [self._round_file(os.path.join(d, f), f"{n}/{f}", now) for f in names]
+        else:
+            self.round_reds.setdefault(n, (None, ()))
+        return self._stood(n, xs)
+
+    def _required(self):
+        """push 를 막는 레인 — 저장소의 `bin/batch-gate` 에서 읽는다. 못 읽으면 빈 것이고, 그러면 빨간 레인을 다 올린다."""
+        out = set()
+        for repo in ((self.trees.repos if self.trees else None) or {}).values():
+            with contextlib.suppress(OSError, ValueError):
+                with open(os.path.join(repo, "bin", "batch-gate"), encoding="utf-8") as f:
+                    out.update(x for line in _REQUIRED.findall(f.read()) for x in line.split())
+        return frozenset(out)
+
+    def _red_logs(self, path, n):
+        """요약에서 빨간 요구 레인의 로그 이름. 회차 폴더에 바로 든 것만이다. 참고 레인은 거의 회차마다 빨갛고 판정이 안 읽어 뺀다."""
+        try:
+            st, need = os.stat(path), self._required()
+            mark = st.st_mtime_ns, st.st_size, st.st_ino, need
+            if self.round_reds.get(n, (None,))[0] != mark:
+                with open(path, encoding="utf-8") as f:
+                    lanes = json.load(f).get("lanes") or []
+                got = [os.path.split(x.get("log") or "") for x in lanes if x.get("status") not in ("pass", "excluded")
+                       and (not need or x.get("key") in need)]
+                self.round_reds[n] = mark, tuple(f for at, f in got if f and os.path.basename(at) == n)
+        except (OSError, ValueError, AttributeError, TypeError):
+            self.round_reds[n] = None, ()
+        return self.round_reds[n][1]
+
+    def _stood(self, name, xs):
+        """이 파일들이 다 거울에 섰나."""
+        if any(x.busy() for x in xs if x):
+            self.round_mark.pop(name, None)
+            return False
+        return self.acked >= self.round_mark.setdefault(name, self.sent)
+
+    def _let_round(self, n):
+        """회차 하나를 놓는다."""
+        self.round_reds.pop(n, None)
+        self.round_mark.pop(n, None)
+        for rel in [r for r in self.files if r.startswith(f"{mirror.ROUNDS}/{n}/")]:
+            self._drop(self.files[rel])
+
     def _drop(self, x):
         """이 파일을 놓는다."""
         if self.files.get(x.rel) is x:
@@ -1178,6 +1317,10 @@ class Feeder:
         trees = self.trees and self.trees.take()
         if trees:
             self._send({"feed": "put", "f": mirror.TREES, "at": 0, "size": len(trees), "mtime": int(self.clock() * 1e9)}, trees)
+            return True
+        if self.round_say:
+            said, self.round_say = self.round_say, None
+            self._send({"feed": "drop", "f": mirror.ROUNDS + "/*"}, said)
             return True
         return any(s.ready and self._send_facts(s) for s in self.sessions.values())
 
@@ -2062,6 +2205,7 @@ class Wip:
         if self.stopping:
             return set()
         try:
+            now = int(time.time())                  # 뜨기 시작한 때
             rows = self.w.snapshot_repo(repo, self.pc, only=paths, ignored=full)
             why = {r["path"]: r["error"] for r in rows if r["error"]} if full else {}
             again = {r["path"]: r for r in self.w.snapshot_repo(repo, self.pc, only=set(why), ignored=False)
@@ -2083,13 +2227,13 @@ class Wip:
                 continue
             whole = full and not part
             skipped = len(r["skipped"])             # 무시 파일을 안 훑은 차례의 수는 적게 나온다
-            self.state[key] = {"kept": bool(r["commit"]), "error": "",
+            self.state[key] = {"kept": bool(r["commit"]), "error": "", "at": now,
                                "partial": "" if whole else _why(part) or old["partial"],
                                "skipped": skipped if whole else max(skipped, old["skipped"])}
         return short
 
     def _publish(self):
-        """요약 — 때와 수와 짧은 까닭. 파일 내용은 안 싣는다."""
+        """요약 — 때와 수와 짧은 까닭, 워크트리마다 마지막으로 뜬 때(`looked`: 관제소는 이것이 없는 워크트리를 「깨끗하다」로 안 읽는다). 파일 내용은 안 싣는다."""
         for path in [p for p in self.state if not os.path.isdir(p)]:
             del self.state[path]
         for path in [p for p in self.notes if os.path.isabs(p) and not os.path.exists(p)]:
@@ -2099,7 +2243,7 @@ class Wip:
         partial = [{"path": p, "why": s["partial"]} for p, s in sorted(self.state.items()) if s.get("partial")]
         report = {"v": 1, "at": _now(), "full_at": self.full_at, "seen": len(self.state), "partial": partial[:WIP_ERRORS],
                   "kept": sum(s["kept"] for s in self.state.values()), "failed": len(errors), "errors": errors[:WIP_ERRORS],
-                  "skipped": sum(s["skipped"] for s in self.state.values())}
+                  "skipped": sum(s["skipped"] for s in self.state.values()), "looked": {p: s["at"] for p, s in self.state.items() if s.get("at")}}
         with self.cond:
             self.report = json.dumps(report).encode()
 

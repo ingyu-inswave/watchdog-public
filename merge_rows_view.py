@@ -104,7 +104,7 @@ def halt_html(item):
     key, title, tail = f'halt-{item["lane"]}', item["title"], item["tail"]
     return (f'<div class="mq-item" id="{ui.esc(key)}" tabindex="-1" data-kind="halt" data-mpkeep="{ui.esc(key)}" '
             f'data-mqlane="lane-{ui.esc(item["lane"])}">'
-            f'<button type="button" class="mq-row two" aria-label="{ui.esc(item["word"])} {ui.esc(title)}">' + _ic("halt")
+            f'<button type="button" class="mq-row two" aria-label="{ui.esc(item["word"])} {ui.esc(title)}">' + _ic(item.get("ic") or "halt")
             + f'<span class="mq-main"><span class="mq-l1" title="{ui.esc(title)}">{ui.esc(title)}</span>'
               f'<span class="mq-l2" title="{ui.esc(tail)}">{ui.esc(tail)}</span></span>'
               '<span class="mq-tm num"></span></button></div>')
@@ -128,16 +128,17 @@ def lane_html(lane, body=None):
     return (f'<div class="mq-item mq-lane{halt}" id="{ui.esc(key)}" tabindex="-1" '
             f'data-kind="{ui.esc(lane.get("kind", ""))}" data-mpkeep="{ui.esc(key)}"{_sig(lane)}>'
             f'<button type="button" class="mq-row" aria-label="{ui.esc(label)} 머지 {ui.esc(word)}">'
-            + _ic("lost" if (cells.get("now") or ("",))[0] == "lost" else lane.get("kind", ""))
+            + _ic(cells["now"][0] if lane.get("lost") else "lost" if (cells.get("now") or ("",))[0] == "lost" else lane.get("kind", ""))
             + f'<span class="mq-main"><span class="mq-l1"><span class="w">{ui.esc(label)}</span>'
               f'<span class="mq-lw"> · <span class="w">{ui.esc(word)}</span></span></span>'
               f'<span class="mq-l2" title="{ui.esc(tail)}">{ui.esc(tail)}</span></span>'
             + '<span class="mq-cells">' + _cell_now(cells.get("now"))
             + f'<span class="mq-c r num">{q}</span>'
+            + (f'<span class="mq-c mq-c-home" title="{ui.esc(lane["lost"])}"><span class="tx">{ui.esc(lane["lost"])}</span></span>' if lane.get("lost") else "")
             + ''.join(f'<span class="mq-c{cls}" title="{ui.esc(cells.get(k, "—"))}">'
                       f'<span class="tx">{ui.esc(cells.get(k, "—"))}</span></span>'
                       for k, cls in (("gate", " num"), ("batch", ""), ("out", " num"), ("today_merged", " r num"),
-                                     ("today_halts", " num")))
+                                     ("today_halts", " num")) if not (lane.get("lost") and k in ("gate", "batch")))
             + '</span>'
             + f'<span class="mq-tm num">대기 {q}</span></button>'
             + '<template class="mq-sheet">' + sheet_head(f"{label} 머지 · {word}", tail)

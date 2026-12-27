@@ -322,6 +322,20 @@ def test_no_new_raw_list_queries():
         # 이슈 #20676 판 4 — 떴다는 답은 왔는데 회차가 안 선 띄우기. 목록이 아니라 일 행(`work`)이고, 이슈 표는 지운 이슈를 빼는 데만 본다. 뷰로 좁히면
         # 인박스 글에서 띄우다 죽은 세션이 회차로 안 선다. 정확성은 `test_far_launch.py::test_인박스_글에서_띄우다_죽은_것도_회차로_세운다` 가 지킨다.
         ("tools/watchdog/tracker.py", "loose_launches"),
+        # 이슈 #20676 판 7 — 부르는 쪽이 이미 고른 번호들의 태그를 한 번에 읽는다(`sessguard._Page.kind`). 목록이 아니라 번호로 짚는 읽기라, 뷰로 좁히면
+        # 인박스 글을 띄울 PC 를 저장소도 조수인지도 모른 채 고른다. 정확성은 `test_pcpick.py::test_저장소_키를_한_번에_읽어도_하나씩_물은_것과_같다` 가 지킨다.
+        ("tools/watchdog/tracker.py", "tags_by_issue"),
+        # 이슈 #20676 판 7 — 끊기거나 빼는 PC 에서 돌던 회차. 모집단은 세션 행(`issue_session`)이고 이슈 표는 끝난 것을 빼는 데만 본다. 뷰로 좁히면
+        # 대화와 인박스 글의 세션이 그 PC 에 남는다. `_lost_slot` 은 조정자의 세션 번호 하나가 다른 이슈에도 묶였는지만 본다.
+        ("tools/watchdog/pcmove.py", "_issues"),
+        ("tools/watchdog/pcmove.py", "_lost_slot"),
+        ("tools/watchdog/pcmove.py", "_live_rounds"),
+        ("tools/watchdog/pcmove.py", "leave_all"),
+        # 위가 고른 번호의 차례, 옮긴 뒤 못 뜬 것, 갈 PC 마다 기다리는 수 — 위와 같은 모집단이라야 화면이 옮긴다고 한 조각의 세션도 옮긴다.
+        # 정확성은 `test_last_fix_move.py` 의 조각 시험 셋이 지킨다.
+        ("tools/watchdog/pcmove.py", "_in_turn"),
+        ("tools/watchdog/pcmove.py", "_unstarted"),
+        ("tools/watchdog/pcmove.py", "_target"),
     }
     bad = []
     for path in _leak_scan_files():

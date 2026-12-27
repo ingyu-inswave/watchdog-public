@@ -20,11 +20,9 @@ import os
 import re
 import tokenize
 
+from helpers import is_python, is_shell, scan_files
+
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCAN_DIRS = ("", "bin", "plugins", "claude-plugin", "diff-report", "secret-scrub", "systemd")
-SKIP_DIRS = {".git", "node_modules", "tests", "specs", "plans", "docs", "evidence", "server", "web", "assets",
-             "__pycache__", ".claude", "live-copy"}
-SKIP_FILES = {"wdhome.py", "conftest.py"}
 # 일부러 기본 뿌리 글자를 둔 자리 — 파일 → 그 줄에 든 글자. 줄 번호가 아니라 글자로 묶어 줄이 밀려도 산다.
 ALLOW = {
     # 옛 홈 상대 TLS 상수 — 시험과 `fileview` 비밀 자리 목록이 기본 뿌리 자리로 읽는다(새 기본값은 wdhome.path("tls")).
@@ -45,54 +43,11 @@ ALLOW = {
 # (`~/.watchdog`, `".watchdog"`, `f"{home}/.watchdog/x"`, `"$HOME/.watchdog"`). `.watchdog-server` 는 팀 서버다.
 PY_LIT = re.compile(r"""(?:^|(?<=[/"'}]))\.watchdog(?![-\w])""")
 SH_LIT = re.compile(r"""(?:\$\{?HOME\}?"?|~)/\.watchdog(?![-\w])""")
-# 저장소 안 상대 경로(상태 뿌리가 아니다) — `<저장소>/.watchdog/repo.toml`.
-REPO_REL = re.compile(r"""^[rbufRBUF]*['"]\.watchdog/(?:repo\.toml)?['"]$""")
+# 저장소 안 상대 경로(상태 뿌리가 아니다) — `<저장소>/.watchdog/repo.toml`, `<저장소>/.watchdog/dev-check`.
+REPO_REL = re.compile(r"""^[rbufRBUF]*['"]\.watchdog/(?:repo\.toml|dev-check)?['"]$""")
 OK_BEFORE = re.compile(r"기본:? ?$")
 # 유닛 템플릿의 상태 뿌리 — systemd 지정자 꼴. `%h/.watchdog-server` 는 팀 서버다.
 TPL_LIT = re.compile(r"%h/\.watchdog(?![-\w])")
-
-
-def _is_python(path):
-    if path.endswith(".py"):
-        return True
-    if "." in os.path.basename(path):
-        return False
-    try:
-        with open(path, encoding="utf-8") as f:
-            first = f.readline()
-    except (UnicodeDecodeError, OSError):
-        return False
-    return first.startswith("#!") and "python" in first
-
-
-def _is_shell(path):
-    if path.endswith(".sh"):
-        return True
-    if "." in os.path.basename(path):
-        return False
-    try:
-        with open(path, encoding="utf-8") as f:
-            first = f.readline()
-    except (UnicodeDecodeError, OSError):
-        return False
-    return first.startswith("#!") and ("sh" in first.split("/")[-1]) and "python" not in first
-
-
-def _files():
-    for top in SCAN_DIRS:
-        base = os.path.join(WD, top)
-        if top == "":
-            for fn in sorted(os.listdir(base)):
-                p = os.path.join(base, fn)
-                if os.path.isfile(p) and fn not in SKIP_FILES:
-                    yield p
-            continue
-        for dp, dns, fns in os.walk(base):
-            dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
-            for fn in sorted(fns):
-                if fn in SKIP_FILES or fn.startswith("test_"):
-                    continue
-                yield os.path.join(dp, fn)
 
 
 def _ok(code, line, start):
@@ -148,13 +103,13 @@ def _tpl_hits(path):
 
 def test_no_state_root_literal_outside_wdhome():
     bad = []
-    for p in _files():
+    for p in scan_files(WD):
         rel = os.path.relpath(p, WD)
         if p.endswith(".in"):
             hits = _tpl_hits(p)
-        elif _is_python(p):
+        elif is_python(p):
             hits = _py_hits(p)
-        elif _is_shell(p):
+        elif is_shell(p):
             hits = _sh_hits(p)
         else:
             continue
@@ -191,5 +146,5 @@ def test_net_catches_a_planted_literal(tmp_path):
                    'WorkingDirectory=%h/.watchdog\n', encoding="utf-8")
     assert [ln for ln, _ in _tpl_hits(str(tpl))] == [2, 6, 7]
     # 그물이 템플릿 자리를 실제로 훑는다(핵심·플러그인 둘 다).
-    seen = {os.path.relpath(p, WD) for p in _files() if p.endswith(".in")}
+    seen = {os.path.relpath(p, WD) for p in scan_files(WD) if p.endswith(".in")}
     assert "systemd/console.service.in" in seen and "plugins/meetings/systemd/stt-ingest.service.in" in seen

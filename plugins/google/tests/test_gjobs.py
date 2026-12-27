@@ -87,42 +87,35 @@ def test_google_session_jobs_launch_in_the_console_repo(monkeypatch):
         assert batch.session_repo(batch.CATALOG[key]) == repos.NO_REPO, key
 
 
-def test_day_briefing_payloads_call_the_deployed_briefing_not_the_repo_copy():
-    """세션은 관제소 저장소 체크아웃(못 찾으면 중립 작업 폴더)에서 뜨고 돌릴 코드는 배포 사본에 있다 — 체크아웃의 사본을
-    부르면 배포된 것과 다를 수 있다. 판 G 부터 배포본 안의 자리는 플러그인 디렉터리다. 배포 사본 자리는 `{wd_dir}` 이다(이슈 #1052)."""
-    for key in DAY_BRIEFING:
-        payload = batch.CATALOG[key]["payload"]
-        assert "{wd_dir}/plugins/google/briefing.py" in payload, key
-        assert "{wd_dir}/briefing.py" not in payload, key
-        assert "~/.claude/tools/" not in payload, key
-
-
-def test_briefing_payloads_use_wd_dir():
-    """브리핑 발사문은 배포 사본 경로를 글자로 적지 않고 `{wd_dir}` 을 쓴다 — 발사 직전 `prompt_pieces.fill` 이
-    `config.DEPLOY_DIR`(없으면 관제소 디렉터리)로 채운다(이슈 #1052)."""
+def test_day_briefing_payloads_ask_the_console_through_the_cli():
+    """수집과 note 와 발행은 `bin/briefing` 으로 콘솔에 시킨다(이슈 #20676) — 세션은 DB 도 산출물 파일도 직접 안 연다. 명령과 지침 스크립트의
+    자리는 글자로 적지 않고 `{wd_bin}`·`{wd_dir}` 로 두고, 발사 직전 `prompt_pieces.fill` 이 채운다(이슈 #1052)."""
     import config
     import prompt_pieces
     from test_personal_literals import RULES
-    where = config.DEPLOY_DIR or config.WD_DIR
-    for key in DAY_BRIEFING:
+    for key, label in (("day-open", "개시"), ("day-close", "마감")):
         raw = batch.CATALOG[key]["payload"]
         assert not RULES["self_loc"].search(raw) and not RULES["deploy_loc"].search(raw), key
+        assert "~/.claude/tools/" not in raw and "note.json" not in raw, key
         filled = prompt_pieces.fill_machine(prompt_pieces.fill(raw))   # 실행기가 채운다(이슈 #1153)
-        assert f"python3 {where}/plugins/google/briefing.py collect" in filled, key
+        for verb in ("collect", "note", "publish"):
+            assert f"{config.CLI_BIN}/briefing {verb} {label}" in filled, (key, verb)
+        assert f"{config.DEPLOY_DIR or config.WD_DIR}/plugins/google/briefing.py guide" in filled, key
+        assert "300000" in filled, key                # 수집은 240초까지 걸리고 Bash 의 기본 시한은 120초다
         assert "{wd_" not in filled, key
 
 
 def test_day_briefing_payloads_each_carry_only_their_own_slot():
     """«마감» 지시문이 `open` 을 부르거나 그 반대면 잘못된 날짜·집계 창을
-    잰다 — CLI 인자(`--slot <값>`)만 겨눈다. 맨 문자열 "open"/"close" 로
-    검사하면 `issues_closed`/`issues_closed_machine` 같은 정당한 facts 필드
-    이름과 오탐한다(둘 다 부분 문자열로 "close" 를 포함한다)."""
+    잰다 — CLI 인자만 겨눈다. 맨 문자열 "open"/"close" 로 검사하면
+    `issues_closed`/`issues_closed_machine` 같은 정당한 facts 필드 이름과
+    오탐한다(둘 다 부분 문자열로 "close" 를 포함한다)."""
     open_payload = batch.CATALOG["day-open"]["payload"]
     close_payload = batch.CATALOG["day-close"]["payload"]
-    assert "--slot open" in open_payload
-    assert "--slot close" not in open_payload
-    assert "--slot close" in close_payload
-    assert "--slot open" not in close_payload
+    assert "--slot open" in open_payload and "collect 개시" in open_payload
+    assert "--slot close" not in open_payload and "마감" not in open_payload
+    assert "--slot close" in close_payload and "collect 마감" in close_payload
+    assert "--slot open" not in close_payload and "개시" not in close_payload
 
 
 def test_day_briefing_payloads_hand_the_note_contract_to_briefing_guide():
@@ -173,7 +166,7 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
                                                                  "mail_draft_stale", "dispose_digest",
                                                                  "dispose_sample", "mail_draft_prune",
                                                                  "retention_measure", "usage_scan", "usage_share", "secretary_renew", "secretary_swap", "console_copy", "stale_sweep",
-                                                                 "tmp_sweep")}
+                                                                 "tmp_sweep", "stray_procs")}
     assert set(runners) == set(batch.RUNNERS)
     for name, fn in runners.items():
         monkeypatch.setitem(batch.RUNNERS, name, fn)

@@ -241,20 +241,44 @@ def verdict(lanes):
 TIMELINE_MODULE = "_wd_gate_timeline"
 TIMELINE_RUNNING_MAX = 8        # 요약에 싣는 돌던 시험 상한 — 워커(최대 6)보다 넉넉하게
 TIMELINE_SLOWEST_MAX = 3        # 요약에 싣는 오래 걸린 시험 수
+STACK_AFTER_SEC = 600           # 시험 하나가 이만큼 안 끝나면 그 프로세스의 모든 스레드가 선 자리를 적어 둔다 — 판이 시한에 끊기면 로그에 낸다(이슈 #20676).
+                                # 큐 3391·3393 은 시험 하나가 868초·1,126초 멈춘 채 끊겼는데 이름만 남아 어디서 멈췄는지 알 길이 없었다
+STACK_LINES_MAX = 120
 _TIMELINE_PLUGIN = r'''
-import json, os, time
+import faulthandler, json, os, time
 
-_path, _out = "", None
+_path, _out, _stack, _after = "", None, None, 0.0
 
 
 def pytest_addoption(parser):
     parser.addoption("--wd-gate-timeline", default="", help="claude-test 가 끊긴 판의 시험 기록을 읽는 파일")
+    parser.addoption("--wd-gate-stack", default=0.0, type=float, help="시험 하나가 이 초를 넘기면 스레드마다의 자리를 적는다")
 
 
 def pytest_configure(config):
-    global _path
+    global _path, _stack, _after
+    path = config.getoption("--wd-gate-timeline") or ""
     if not hasattr(config, "workerinput"):          # xdist 워커는 쓰지 않는다 — 컨트롤러가 같은 훅을 받는다
-        _path = config.getoption("--wd-gate-timeline") or ""
+        _path = path
+    _after = config.getoption("--wd-gate-stack")
+    if path and _after and (hasattr(config, "workerinput") or not config.getoption("numprocesses", None)):     # 시험을 도는 프로세스
+        _stack = open(f"{path}.stack-{os.getpid()}", "w", encoding="utf-8")
+
+
+def pytest_runtest_protocol(item, nextitem):
+    if _stack:
+        _stack.seek(0)
+        _stack.truncate()
+        _stack.write(item.nodeid + "\n")
+        _stack.flush()
+        faulthandler.dump_traceback_later(_after, file=_stack)
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    if _stack:
+        faulthandler.cancel_dump_traceback_later()
+        _stack.seek(0)
+        _stack.truncate()
 
 
 def _say(kind, nodeid, dur):
@@ -638,6 +662,17 @@ def timeline_note(path, now=None):
     return " · " + " · ".join(out)
 
 
+def say_stacks(path):
+    """오래 멈춘 시험이 선 자리(기록 파일 옆의 `.stack-<pid>`)를 로그에 낸다. 스택이 안 적힌 시험은 말하지 않는다."""
+    place, head = os.path.split(path + ".stack-")
+    for f in sorted(x for x in os.listdir(place) if x.startswith(head)):
+        with open(os.path.join(place, f), encoding="utf-8", errors="replace") as fh:
+            nodeid, _, stack = fh.read().partition("\n")
+        if stack.strip():
+            for ln in [f"{nodeid} 가 {STACK_AFTER_SEC}초째에 선 자리", *stack.strip().splitlines()[:STACK_LINES_MAX]]:
+                print(f"[claude-test] 멈춘 자리 · {ln}", flush=True)
+
+
 def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
     """(초록?, 요약, 진 테스트 줄들, flaky (nodeid, 처음 사유) 쌍들). **수집 0건은 초록이 아니다** — 경로
     오타·수집 오류가 'nothing to do' 로 접혀 통과로 읽히는 걸 막는다(pytest
@@ -667,10 +702,11 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
         try:
             p = subprocess.run(
                 [python or sys.executable, "-m", "pytest", *targets, "-q", "-rfE",
-                 "--color=no", "-p", TIMELINE_MODULE, f"--wd-gate-timeline={timeline}", *_short_base()],
+                 "--color=no", "-p", TIMELINE_MODULE, f"--wd-gate-timeline={timeline}", f"--wd-gate-stack={STACK_AFTER_SEC}", *_short_base()],
                 cwd=cwd, capture_output=True, text=True,
                 timeout=timeout, env=_gate_env(_plugin_env(env)))
         except subprocess.TimeoutExpired:
+            say_stacks(timeline)
             return False, f"{_LATE_HEAD}{timeout}초){timeline_note(timeline)}", [], []
     text = (p.stdout or "") + (p.stderr or "")
     summary = lane_summary(p.stdout, p.stderr)

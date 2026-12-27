@@ -679,6 +679,7 @@
     return n?n.getAttribute('href'):null;
   }
   function faceBusy(){
+    if(document.documentElement.classList.contains('focus-on'))return true;      /* 집중 보기 — 면 줄이 안 보일 때 면이 바뀌면 길을 잃는다(이슈 #20741) */
     return [].some.call(document.querySelectorAll(FACE_OPEN),function(el){return !el.hidden;})||!!document.querySelector('dialog[open]');
   }
   /* 기다리는 지연 동작은 떠나기 전에 보낸다. 옮기기 직전 이 면의 들어온 곳을 넘긴다 — 넘어간 면의 뒤로 단추 이름(web/stageback.js swap) */

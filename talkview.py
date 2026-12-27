@@ -40,6 +40,7 @@ import slashcmds        # 「/」 목록의 받는 세션 스킬·명령(이슈 
 import plainchat       # 이슈 없는 대화(이슈 #20544) — 이름·주소·첫 글
 import plainoutside    # 관제소 밖에서 연 대화의 표지(판 2)
 import mirror
+import pclost_view
 import pcmark
 import plaindiff       # 그 대화의 바뀐 파일과 고치기 시작한 줄
 import recheck         # 다시 챙길 날 ⋮ 메뉴 글(이슈 #20147) — 표준 라이브러리만
@@ -916,7 +917,7 @@ def parked_lines(iid, rows, fr, *, keys, files=None):
     return [_with_attrs(_times(ln.html), f' id="m-{ui.esc(c["mid"])}" data-park="{int(c["id"])}"') for c in rows for ln in ctx.mine(c)]
 
 
-def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys, frelay=None, plain=False, card=None, away="", lost="", to="", shut=""):
+def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys, frelay=None, plain=False, card=None, away="", lost="", to="", shut="", pick=""):
     """받는 세션 쪽 바닥 조각(판정 C4) — 머리 칸(`.sc-headx`)·지금 줄 자리(`.sc-mid`)·statusline 값 줄(`.sc-subx`)·받는 세션
     칩(`.sc-whox`, #2291)·시트 몸통(`.sc-sheetx`)·탭 상태(`.sc-tabx`). 패널 JS 가 각 자리로 옮긴다.
 
@@ -927,9 +928,10 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
     갈아 끼우고, 옛 세션이 살아 있는 실패(끄기·끄기 전)는 산 세션 지금 줄 아래에 붙는다(`_fr_replaces`).
     `plain`(일반 대화, 이슈 #20544)이면 쉬는 지금 줄이 `plain_rest` 의 글이고, 받는 세션 칩은 회차가 둘 이상일 때만 선다. `card`
     (`plain_card`)가 있으면 지금 줄은 그 안내다(`_card_now`). `away` 는 받는 세션의 PC 가 닿지 않는 까닭, `lost` 는 그 PC 의 산 목록이 안 올 때의
-    글(`pcmark.lost_text`), `to` 는 다시 띄우면 뜰 다른 PC, `shut` 은 거기에 지금 못 띄우는 까닭이다."""
+    글(`pcmark.lost_text`), `to` 는 다시 띄우면 뜰 다른 PC, `shut` 은 거기에 지금 못 띄우는 까닭, `pick` 은 지금 줄 밑에 설 끊긴 PC 의
+    고르기다(`pclost_view.talk_box`)."""
     th = next((t for t in reversed(threads or []) if recv and t.get("sid") == recv), None)
-    fr_html = frelay_now_html(frelay, to, shut) if frelay else ""
+    fr_html = (frelay_now_html(frelay, to, shut) if frelay else "") + pick
     claude = driver.name_of(conn, recv) == driver.CLAUDE
     swap = _fr_replaces(frelay)
     if view is None or lock in LOCK_NOW:
@@ -1259,6 +1261,8 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
     if is_plain(tracker.get(conn, iid)):           # 이슈 없는 대화 — 못 띄움·여유 기다림·거둠(이슈 #20544)
         parts += (_card_stamp(conn, iid, memo),)
     away = _away_stamp(ths, recv, registry)
+    if away and away[0][0] == "pc" and away[0][2]:
+        away += (pclost_view.mark(conn, away[0][1], iid),)
     parts += away
     if compact:
         cheap = repr(parts)
@@ -1439,7 +1443,8 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     subs = bg["subs"] if bg is not None else transcript.subagents(path) if path else []
     relaunch, relaunch_pc, relaunch_shut = _relaunch(conn, iid, registry, now) if block in ("gone", "none", "frelay_fail") else ("", "", "")
     dock = render_dock_pieces(conn, view, iid=iid, threads=f["threads"], recv=recv, lock=lock, relay=now_relay, now=now,
-                              keys=keys, frelay=fr, plain=plain, card=card, away=away_why, lost=lost, to=relaunch_pc, shut=relaunch_shut)
+                              keys=keys, frelay=fr, plain=plain, card=card, away=away_why, lost=lost, to=relaunch_pc, shut=relaunch_shut,
+                              pick=pclost_view.talk_box(conn, token, iid, now) if lost else "")
     # 잠긴 조각(받을 세션 없음·보관 지남)은 종류만 싣는다. 인계 중의 시작은 잠금을 건 때다
     if lock:
         nl, rows = {"kind": block}, []
@@ -1786,6 +1791,40 @@ def _win_html(iid, session=""):
         return ""
     return (f'<a class="btn ghost tk-win" href="{ui.esc(ui.url(win_href(iid, session)))}" target="wd-talk-{int(iid)}" data-act="newwin" '
             f'title="{WIN_TIP}" aria-label="{WIN_LABEL}">{ui.icon("open_in_new")}</a>')
+
+
+# 집중 보기(이슈 #20741) — 이름과 단추 글. 누름(`data-fo`)은 모두 `web/talkfocus.js` 가 받는다
+FOCUS_LABEL = "집중 보기"
+FOCUS_TIP = f"{FOCUS_LABEL} — 본문만 본다"
+FOCUS_OUT = f"{FOCUS_LABEL} 나가기"
+FOCUS_WRITE = f"글 쓰기 — {FOCUS_LABEL}를 나가 글 칸으로"
+
+
+def _focus_btn(cls):
+    """들어가기 단추 — 넓은 창과 껍데기 없는 폰은 머리 줄(`tk-fon`), 껍데기 안 폰은 모델 줄 오른쪽 끝(`tk-fin`)이고 CSS 가 하나만 세운다.
+    흐름을 받기 전이라 흐리게(`aria-disabled`) 그리고, 읽을 글이 있으면 켜고 없으면 숨기는 것은 `web/talkfocus.js` 몫이다. 조수 창에는 없다
+    (작은 창이고, 크게 보면 거기서 된다)."""
+    if ui.secwin_on():
+        return ""
+    return (f'<button type="button" class="{cls}" data-fo="in" aria-disabled="true" title="{FOCUS_TIP}" aria-label="{FOCUS_TIP}">'
+            f'{ui.icon("fullscreen")}</button>')
+
+
+def _focus_bar():
+    """집중 보기의 아래 한 줄 — 상태와 부름(줄 전체가 단추), 글 쓰기, 나가기. 글은 `web/talkfocus.js` 가 판정(`WDBusy.judge`)에서 옮긴다.
+    화면 읽기 알림 칸(`.tk-fsay`)은 글이 바뀌기 전부터 문서에 있어야 읽힌다."""
+    if ui.secwin_on():
+        return ""
+    key = '<span class="tk-fk"><kbd>z</kbd> 나가기</span>' if ui.hotkeys_on() else ""
+    return (f'<div class="tk-fbar" role="group" aria-label="{FOCUS_LABEL}" hidden><div class="tk-fln">'
+            '<button type="button" class="tk-fst" data-fo="line"><i class="mk open" aria-hidden="true"></i>'
+            f'<span class="ic" data-sym="dec" hidden>{ui.icon("call_split")}</span><span class="ic" data-sym="ask" hidden>{ui.icon("contact_support")}</span>'
+            '<span class="w"><span class="s"></span><span class="d"></span></span>'
+            f'<span class="up" hidden>{ui.icon("expand_less")}</span><span class="tm" aria-hidden="true"></span><span class="go" hidden></span></button>'
+            f'{key}<button type="button" class="tk-fb tk-fwr" data-fo="write" title="{FOCUS_WRITE}" aria-label="{FOCUS_WRITE}">{ui.icon("edit_note")}'
+            '<i class="dot" hidden></i></button>'
+            f'<button type="button" class="tk-fb" data-fo="out" title="{FOCUS_OUT}" aria-label="{FOCUS_OUT}">{ui.icon("fullscreen_exit")}</button></div>'
+            '<span class="tk-fsay" role="status"></span></div>')
 
 
 def _dock_html():
@@ -2290,6 +2329,9 @@ def _menu_html(iid, th, *, token, facts, role="", session="", plain=False, model
               f'<span class="l">{MENU_SID}</span><span class="dim tk-mn">{_round_label(th)}</span></button>'
             + f'<button {m2} data-act="viewset">{ui.icon("tune")}<span class="l">{MENU_VIEWSET}</span>'
               f'<span class="dim tk-mvs">{VIEWS[0][1]} · 100%</span></button>'
+            # 집중 보기(이슈 #20741) — 모든 폭에 선다. 읽을 글이 없으면 `web/talkfocus.js` 가 숨긴다
+            + ("" if ui.secwin_on() else
+               f'<button {mi} data-fo="in">{ui.icon("fullscreen")}<span class="l">{FOCUS_LABEL}</span>{"<kbd>z</kbd>" if ui.hotkeys_on() else ""}</button>')
             + here
             + _fold_items(iid, session)
             + screen
@@ -2720,15 +2762,18 @@ def _menu_facts(conn, iid, issue):
 
 
 def read_prefs(conn):
-    """보는 사람의 대화 글 줄 길이(설정 `talk.width`, 이슈 #20662) → 대화 면 뿌리에 싣는 속성 글. 못 읽으면 공장값이다. 줄 간격과 글꼴은
-    보기 값이라 문서 뿌리에 있다(`view.root_attrs`)."""
+    """보는 사람의 대화 글 줄 길이(설정 `talk.width`, 이슈 #20662)와 집중 보기 아래 줄(`talk.focus_line`, 이슈 #20741) → 대화 면 뿌리에
+    싣는 속성 글. 못 읽으면 공장값이다. 줄 간격과 글꼴은 보기 값이라 문서 뿌리에 있다(`view.root_attrs`)."""
     import auth
-    s = defaults.spec("talk.width")
-    try:
-        v = defaults.get(conn, s.key, auth.acting_user())
-    except Exception:  # noqa: BLE001 — 설정을 못 읽어도 대화는 선다
-        v = s.default
-    return f'data-width="{v if v in dict(s.options) else s.default}" '
+    out = ""
+    for key, attr in (("talk.width", "data-width"), ("talk.focus_line", "data-focus-line")):
+        s = defaults.spec(key)
+        try:
+            v = defaults.get(conn, key, auth.acting_user())
+        except Exception:  # noqa: BLE001 — 설정을 못 읽어도 대화는 선다
+            v = s.default
+        out += f'{attr}="{v if v in dict(s.options) else s.default}" '
+    return out
 
 
 def render_page(token, iid, *, session="", agents, registry):
@@ -2799,7 +2844,7 @@ def render_page(token, iid, *, session="", agents, registry):
              'role="button" tabindex="0" aria-haspopup="dialog" data-bp-open>')
     # 대화 목록 단추 — 일반 대화를 목록 옆 칸에 실었으면 그 목록이 왼쪽에 서 있다(새 창에서는 그대로 선다)
     tl_btn = "" if plain and ui.iwin_on() else _tl_html(iid)
-    head = (f'<header class="hd">{_sec_back_html() if role else ""}{ident}{ui.esc(title)}</span>{_sec_head_html(role)}{faces}{_find_html()}{tl_btn}{_win_html(iid, session)}{_dock_html()}{_views_html()}'
+    head = (f'<header class="hd">{_sec_back_html() if role else ""}{ident}{ui.esc(title)}</span>{_sec_head_html(role)}{faces}{_find_html()}{tl_btn}{_win_html(iid, session)}{_focus_btn("btn ghost tk-fon")}{_dock_html()}{_views_html()}'
             f'{_theme_html(_win_item(iid, session))}{_zoom_html()}{_dmore_html()}'
             f'{_bar_html(iid, title, tags=issue.get("tags") or "", place=place)}</header>{_menu_html(iid, first, token=token, facts=facts, role=role, session=session, plain=plain, models=models)}'
             f'{"" if plain else _bodypop_html(iid, title, issue)}')
@@ -2820,7 +2865,7 @@ def render_page(token, iid, *, session="", agents, registry):
             # 넓은 창의 백그라운드 작업 줄 자리(이슈 #20124) — 안은 `web/talkbg.js` 가 그린다
             '<div class="tk-bgslot"></div>'
             # 모델 줄(`.sc-subslot`)과 넓은 창 「내 글 목록」·「마지막 내 글」은 한 줄(이슈 #20071 — 폰은 ＋ 서랍 칸이 같은 일을 한다)
-            + f'<div class="tk-subrow"><div class="sc-subslot"></div>{_mined_html(nmine)}</div>'
+            + f'<div class="tk-subrow"><div class="sc-subslot"></div>{_mined_html(nmine)}{_focus_btn("tk-fin")}</div>'
             + '<button type="button" class="sc-unfold" data-act="unfold" hidden></button>'
             # 결정 카드 자기 칸(이슈 #2403 판단 42) — 질문 카드 칸(`.sc-midslot`)은 조각마다 갈아 끼우니 따로 둔다
             + f'<div class="sc-decslot"{read}>{deccard}</div>'
@@ -2861,7 +2906,7 @@ def render_page(token, iid, *, session="", agents, registry):
             + f'data-ph-hold="{ui.esc(chatsched_view.PH_HOLD)}" data-ph-lim="{ui.esc(chatsched_view.PH_LIMIT)}" '
             # 문서는 굴리지 않는다(흐름 상자가 굴린다) — 셸의 당기기 새로고침이 흐름 위로 굴리기를 가로채지 않게 끈다
             + 'data-no-ptr>'
-            f'{head}{foreign}{tl_panel}{chip}{tparts["first"] if tparts else ""}<div class="sc-body"{read}></div><div class="tk-pend"></div>{dock}'
+            f'{head}{foreign}{tl_panel}{chip}{tparts["first"] if tparts else ""}<div class="sc-body"{read}></div><div class="tk-pend"></div>{dock}{_focus_bar()}'
             '<div class="tk-sheetslot"><dialog class="tk-sheet" aria-label="받는 세션"></dialog></div>'
             # 보내기 전 말풍선의 「보내는 때」 메뉴(이슈 #20289 판단 6·11) — 누른 손잡이 곁에 뜬다(`web/talksched.js`)
             + chatsched_view.menu_html("pre", now=datetime.datetime.now(), cls=" tk-lpb") +
@@ -2892,11 +2937,14 @@ def render_page(token, iid, *, session="", agents, registry):
             f'<script>{ui.TALKDRAWER_JS}</script>'
             # 화면 켜 두기(이슈 #20125)
             f'<script>{ui.TALKWAKE_JS}</script>{tl_js}'
+            # 집중 보기(이슈 #20741) — `root.scApi` 와 결정 카드(`root.dcApi`)를 읽는다. 조수 창에는 없다
+            + ("" if ui.secwin_on() else f'<script>{ui.TALKFOCUS_JS}</script>') +
             # 보내기 전 글(이슈 #20289 판 2) — 말풍선 손잡이·접힘·지우기 되돌리기·고치기·`#m-<mid>` 도착. `root.scApi` 와 ⋮ 메뉴 알림 줄을 쓴다
             f'<script>{ui.TALKSCHED_JS}</script>'
             # 밀기 엔진(이슈 #20111 판 4 결정 49) — 정보 면으로 넘기기와 면 링크(`nav.faces`·`data-face-go`)의 폰 `location.replace`.
             # 대화 면 스크립트는 엔진을 읽지 않는다(다시 챙길 날 창은 보낼 때 알림 막대로 `esqSwipe.toast` 를 쓴다)
             f'<script>{ui.SWIPE_JS}</script></div>'
+            + (pclost_view.assets() if pcmark.far() else "")
             + (ui.herask_tags("talk", token) if read else "")
             # 이슈 창·따로 창(이슈 #20445 판 1) — 표지 문서이거나 설정이 `page` 가 아닐 때만(따로 자산)
             + flow_view.issuewin_doc_tags())

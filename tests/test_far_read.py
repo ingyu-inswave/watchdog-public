@@ -158,3 +158,13 @@ def test_values_of_a_bad_shape_are_refused(bad):
     assert errand.TABLE["bench"].check(good) is good
     with pytest.raises(errand.Refused):
         errand.TABLE["bench"].check({**good, **bad})
+
+
+@pytest.mark.parametrize("bad", [{"op": "place", "name": "a"}, {"op": "who", "name": "a"}, {"op": "switch", "name": "a"}, {"op": "switch", "name": "../a", "approve": True},
+                                 {"op": "switch", "name": "a b", "approve": True}, {"op": "switch", "name": "a", "approve": True, "creds": "x"}])
+def test_the_account_errand_takes_only_a_name(bad):
+    check = errand.TABLE["acct"].check
+    table = {"at": 1.5, "shared": ["0123456789abcdef"]} if bad["op"] == "switch" else {}
+    assert check({"op": "who"}) and check({"op": "switch", "name": "edge-03", "approve": False, "at": 1.5, "shared": []})
+    with pytest.raises(errand.Refused):
+        check({**bad, **table})

@@ -2,7 +2,7 @@
 """issue — 관제소 이슈 필드를 셸에서 읽고 부분 갱신한다(이슈 #189 6항).
 
     bin/issue show <이슈번호>              # 한 건 JSON(본문 포함)
-    bin/issue list [--state open] [--json] # 목록(기본: 한 줄 요약)
+    bin/issue list [--state open] [--title 글] [--json] # 목록(기본: 한 줄 요약). --title 은 제목으로 전부 찾는다
     bin/issue set <이슈번호> --title "새 제목" [--body … | --body-file F]
         [--tags a,b] [--prio high|normal|low] [--due YYYY-MM-DD]
         [--promised YYYY-MM-DD] [--state open|doing|hold]
@@ -145,6 +145,7 @@ def main(argv):
     p_list = sub.add_parser("list", help="이슈 목록")
     p_list.add_argument("--state", default="",
                         help="open|doing|hold|done (기본: 전체)")
+    p_list.add_argument("--title", default="", help="제목에 이 글이 든 이슈 전부(200건 상한과 보관 가림 없이, 번호순)")
     p_list.add_argument("--json", action="store_true", help="JSON 그대로 출력")
     p_set = sub.add_parser("set", help="필드 부분 갱신(준 것만 바뀐다)")
     p_set.add_argument("id", type=int)
@@ -187,7 +188,8 @@ def main(argv):
         promote(args.id, src)
         return
     if args.cmd == "list":
-        qs = f"?state={urllib.parse.quote(args.state)}" if args.state else ""
+        qs = urllib.parse.urlencode({k: v for k, v in (("state", args.state), ("title", args.title)) if v})
+        qs = f"?{qs}" if qs else ""
         obj = call("GET", f"/api/issues{qs}", src=src)
         if args.json:
             print(json.dumps(obj, ensure_ascii=False, indent=2))

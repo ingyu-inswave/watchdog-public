@@ -41,7 +41,8 @@ def of(conn, row):
     import reserve
     iid = row["id"]
     own = chain_state._self_awaited(conn, iid) if "wait:merge" in tags else None
-    if (launchgate.block(conn, row, by="event" if own is None else "own") or tracker.unassigned_team(conn, iid)
+    # 자리와 빼 두기는 착지한 때 다시 본다 — 기다림 표시를 걷지 않는다
+    if (launchgate.block(conn, row, by="event" if own is None else "own", skip=("room",)) or tracker.unassigned_team(conn, iid)
             or tracker.unanswered_decisions(conn, iid) or any(r["state"] == "waiting" for r in tracker.merge_reqs_for(conn, iid))
             or own is None and batch._req_held(conn, row) or _wake_failed(conn, row, chain_state._b1(conn, row, reserve.of(conn, row)))):
         return None

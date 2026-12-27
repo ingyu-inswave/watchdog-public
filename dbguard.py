@@ -114,9 +114,23 @@ def _inode(path):
         return ""
 
 
+def _sees_ours(pid, real):
+    """그 프로세스에게도 `real` 이 우리 DB 파일인가. 가상 PC 나 컨테이너는 마운트가 달라 같은 경로가 제 파일이다(이슈 #20740).
+
+    쥔 색인이 아니라 본 DB 를 견준다 — 지워진 색인은 우리 것이어도 지금 색인과 inode 가 다르다."""
+    def file(p):
+        try:
+            st = os.stat(p)
+            return st.st_dev, st.st_ino
+        except OSError:
+            return None
+    return file(f"/proc/{pid}/root{real}") == file(real)
+
+
 def lost_locks(path):
     """DB 를 쥔 프로세스 가운데 잠금을 잃었거나 지워진 색인을 쥔 것 `[(pid, 까닭)]` — 깨지기 전 단계다. `/proc` 이 없으면 [].
 
+    fd 의 링크 글자는 그 프로세스의 마운트에서 본 경로라, 글자가 맞으면 같은 파일을 보는지까지 견준다(`_sees_ours`).
     막 열거나 닫는 연결은 잠금 없이 보인다. 그래서 색인을 쥔 것을 본 **뒤에** 잠금 표를 읽고, 그다음에도 그대로 쥐고 있는 것만 센다."""
     real = os.path.realpath(path)
     shm, gone = real + "-shm", real + "-shm (deleted)"
@@ -125,6 +139,7 @@ def lost_locks(path):
     except OSError:
         return []
     links = {p: _fd_links(p) for p in pids}
+    links = {p: got for p, got in links.items() if got & {shm, gone} and _sees_ours(p, real)}
     out = [(int(p), "지워진 색인을 쥐고 있다") for p, got in links.items() if gone in got]
     for p in [p for p, got in links.items() if shm in got and gone not in got]:
         if shm not in _fd_links(p):

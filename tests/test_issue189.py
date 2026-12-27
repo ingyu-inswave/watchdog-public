@@ -131,6 +131,41 @@ def test_api_list_filters_state_and_omits_body(conn):
     assert code == 400
 
 
+def test_api_list_title_search_is_not_cut_at_the_list_limit(conn):
+    """제목으로 찾기(이슈 #20676) — 목록의 200행 상한과 보관 가림에 안 걸린다. `%`·`_` 는 글자다."""
+    import json
+    old = tracker.create(conn, "주간 회고 1회차 — 옛", size="M")
+    tracker.update(conn, old, state="done")
+    held = tracker.create(conn, "주간 회고 2회차 — 보관", size="M")
+    conn.execute("UPDATE issue SET archived_until='2999-01-01' WHERE id=?", (held,))
+    conn.commit()
+    for n in range(210):
+        tracker.create(conn, f"다른 것 {n}", size="M")
+    code, text = issues.handle_api_list("", "주간 회고")
+    rows = json.loads(text)
+    assert code == 200 and [r["id"] for r in rows] == [old, held]
+    assert all("body" not in r for r in rows)
+    assert [r["id"] for r in json.loads(issues.handle_api_list("done", "주간 회고")[1])] == [old]
+    assert json.loads(issues.handle_api_list("", "%")[1]) == []
+    assert len(json.loads(issues.handle_api_list("", "다른 것")[1])) == 210
+
+
+def test_issue_list_title_goes_to_the_console(conn, monkeypatch, capsys):
+    """`bin/issue list --title` 은 그 글을 콘솔에 그대로 묻는다."""
+    import importlib.machinery
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "issue")
+    loader = importlib.machinery.SourceFileLoader("bin_issue_title", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("bin_issue_title", loader))
+    loader.exec_module(mod)
+    asked = []
+    monkeypatch.setattr(mod, "cli_token", lambda: ("t", "http://x"))
+    monkeypatch.setattr(mod, "call", lambda method, p, **kw: asked.append(p) or [])
+    mod.main(["issue", "list", "--title", "주간 회고&x", "--state", "done"])
+    assert asked == ["/api/issues?state=done&title=%EC%A3%BC%EA%B0%84+%ED%9A%8C%EA%B3%A0%26x"]
+
+
 def test_api_update_partial_only_touches_given_fields(conn):
     iid = tracker.create(conn, "옛 제목", body="본문 유지", due="2026-09-01", size="M")
     code, text = issues.handle_api_update(iid, _form(title="새 제목"))

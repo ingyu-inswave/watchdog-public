@@ -6,11 +6,13 @@
 계정 여유는 `block()` 밖이다 — `acct_block` 을 `_auto_launch` 가 `block()` 다음에 한 번 묻는다(이슈 #20259).
 
 읽기만 한다. `issues`·`batch` 가 이 모듈을 싣으므로 그쪽을 싣지 않는다."""
+import sqlite3
 from typing import NamedTuple
 
 import acctroom
 import defaults
 import driver
+import farwait
 import pan_ledger
 import recheck
 import reserve
@@ -100,12 +102,12 @@ def _why(key, conn, row, by, today):
     return f"지난 예약이다({r.at[5:]})" if r.past else f"{r.at[5:]} 예약이다"
 
 
-def far(conn, iid):
+def far(conn, iid, room=True):
     """다른 PC 때문에 지금 새로 띄우면 안 되는 까닭 — `sessguard.check_start` 와 같은 판정이다. 그 PC 가 닿지 않아서면 「w1 이 닿지 않아
-    기다린다」다. 못 읽었으면 빈 글이다: 발사 앞의 가드가 까닭과 함께 거절한다."""
+    기다린다」다. 못 읽었으면 빈 글이다: 발사 앞의 가드가 까닭과 함께 거절한다. `room` 은 `sessguard.far_hold` 의 것이다."""
     import sessguard            # 함수 안 — sessguard 가 싣는 모듈이 많아 읽기만 하는 이 모듈은 쓸 때 싣는다
     try:
-        pc, why = sessguard.far_hold(conn, iid)
+        pc, why = sessguard.far_hold(conn, iid, room=room)
         return sessguard.wait_why(pc) if pc else why
     except sessguard.RegistryError:
         return ""
@@ -114,7 +116,8 @@ def far(conn, iid):
 # 새 세션만 막는 까닭(이슈 #20419) — 산 세션에 깨우기 글을 넣는 것은 띄우기가 아니라서 이것들은 그 전달을 막지 않는다. 착지
 # 깨우기(`batch._resume_self` → `_wake_same_issue`)가 먼저 쓰던 선이다. 사람 보류와 예약은 그 세션에게도 지금 할 일이 없다는
 # 뜻이라 전달까지 막는다. 「사람이 띄울 판」(`hold:no-launch`)을 여기서 빼면 `--wait` 를 건 산 세션이 착지 글을 못 받고 선다(#20223).
-NEW_ONLY = ("arch", "manual", "dblock", "pin")
+# `room` 은 `far` 가운데 닿는 PC 가 지금 새 세션을 못 받는 것(자리가 찼다, 빼 두었다)이다(이슈 #20676).
+NEW_ONLY = ("arch", "manual", "dblock", "pin", "room")
 
 
 def block(conn, row, *, by, today=None, skip=()) -> str | None:
@@ -126,7 +129,7 @@ def block(conn, row, *, by, today=None, skip=()) -> str | None:
     for key in sees:
         if key in skip:
             continue
-        why = _why(key, conn, row, by, today)
+        why = far(conn, row["id"], room=False) if key == "far" and "room" in skip else _why(key, conn, row, by, today)
         if why:
             return why
     # 판 2 앞의 기계가 세운 기다림 보류 — 날짜 깨우기만 풀고 띄운다. 위 까닭이 하나도 안 서도(장부만 바뀌었다) 보류 위로 안 띄운다
@@ -139,7 +142,56 @@ def live_block(conn, row, *, by, today=None) -> str | None:
     return block(conn, row, by=by, today=today, skip=NEW_ONLY)
 
 
-def acct_block(conn, by: str, *, now: float | None = None) -> str | None:
+def acct_pc(conn, iid, repo=None) -> str:
+    """이슈 `iid` 의 새 세션이 쓸 계정이 있는 PC, 관제소 PC 면 빈 글 — 다른 PC 가 없으면 SQL 도 파일도 안 본다. 못 읽으면 빈 글이다: 발사 앞의 가드가 거절한다."""
+    import sessguard            # 함수 안 — `far` 와 같다
+    try:
+        return sessguard.launch_pc(conn, iid, repo=repo)
+    except sessguard.RegistryError:
+        return ""
+
+
+def acct_pcs(conn, iids) -> dict:
+    """`acct_pc` 를 이슈 여럿에 한꺼번에 → {이슈: PC}. PC 의 형편은 한 번만 읽는다."""
+    if not iids or not many(conn):
+        return dict.fromkeys(iids, "")
+    import sessguard            # 함수 안 — `far` 와 같다
+    try:
+        with sessguard._paged(sessguard._Page(conn, iids)):
+            return {i: acct_pc(conn, i) for i in iids}
+    except sqlite3.Error:
+        return dict.fromkeys(iids, "")
+
+
+def split(conn, by, rows):
+    """길 `by` 로 띄울 이슈 행들 가운데 갈 PC 의 계정에 여유가 있는 것만. 다른 PC 가 없으면 모두이거나 하나도 없다."""
+    held = {}
+
+    def full(pc):
+        if pc not in held:
+            held[pc] = acct_block(conn, by, pc=pc)
+        return held[pc]
+    pcs = acct_pcs(conn, [r["id"] for r in rows])
+    return [r for r in rows if not full(pcs[r["id"]])]
+
+
+def all_full(conn, by) -> bool:
+    """계정 여유를 이슈를 보기 전에 한 번에 물을 수 있고 그 답이 「막는다」인가 — 다른 PC 가 있으면 이슈마다 갈 곳의 계정이 달라 거짓이다(`split` 이 가른다)."""
+    return not many(conn) and bool(acct_block(conn, by))
+
+
+def many(conn) -> bool:
+    """세션이 다른 PC 에서도 뜨는 관제소인가. 못 읽으면 그렇다고 본다 — 이슈마다 물어도 답은 같다. 「세션까지」로 등록한 PC 도 다른 PC 의 거울도 없으면
+    파일만 보고 답한다: 대기열 tick 은 프로세스마다 새로 떠서, 세션 행까지 물으면 PC 하나인 관제소의 SQL 이 는다."""
+    import pclink               # 함수 안 — `far` 와 같다
+    import sessguard
+    try:
+        return (pclink.wants_any() or any(pc != sessguard.mirror.LOOP for pc in sessguard._pcs())) and sessguard.has_far()
+    except sessguard.RegistryError:
+        return True
+
+
+def acct_block(conn, by: str, *, iid=None, pc: str = "", now: float | None = None) -> str | None:
     """`by` 길의 자동 발사를 계정 여유가 막으면 그 까닭, 아니면 None.
 
     활성 계정의 주간 사용 % 가 `launch.acct_floor` 이상이면 막는다 — 자동 전환이 켜져 있으면 활성 계정과 바꿀 계정 중 여유가 큰 쪽으로 판정한다
@@ -147,19 +199,22 @@ def acct_block(conn, by: str, *, now: float | None = None) -> str | None:
     (`acctroom.read` 가 None) 막지 않는다. `block()` 에 넣지 않는 까닭은 머리말.
 
     Claude 로 가지 않는 자동 발사(`driver.launches_claude` 가 거짓)는 막지 않는다 — 계정 여유는 Claude 의 것이다(이슈 #20632).
-    `askdraft` 같은 짧은 호출은 아직 Claude 라 그대로 막는다."""
+    `askdraft` 같은 짧은 호출은 아직 Claude 라 그대로 막는다.
+
+    계정은 띄울 PC 의 것이다(이슈 #20676): `iid` 를 주면 그 이슈가 뜰 PC, `pc` 를 주면 그 PC, 둘 다 없으면 관제소 PC 다."""
     if by not in ACCT_BYS:
         return None
     floor = defaults.get(conn, "launch.acct_floor")
     if not floor:
         return None
-    room = acctroom.read(now=now)
+    pc = pc or (acct_pc(conn, iid) if iid else "")
+    room = acctroom.read(now=now, pc=pc)
     if room is None:
         return None
     pct, name, _age = room
     if pct < floor or (by != "askdraft" and not driver.launches_claude(conn)):
         return None
-    return f"{ACCT_HEAD}({name} 주간 {pct}%, 기준 {floor}%)"
+    return f"{ACCT_HEAD}({f'{pc} 의 ' if pc else ''}{name} 주간 {pct}%, 기준 {floor}%)"
 
 
 class Room(NamedTuple):
@@ -171,13 +226,13 @@ class Room(NamedTuple):
     resets_at: str | None
 
 
-def room_state(conn, *, now=None) -> Room:
+def room_state(conn, *, now=None, pc: str = "") -> Room:
     """계정 여유 판정 한 벌(이슈 #20485 3-2) — 예약 창 상태 줄과 `batch.resume_on_acct` 가 같이 읽는다. `acct_block` 과 같은 잣대다
-    (Claude 로 가지 않으면 기준 0 처럼 `off`)."""
+    (Claude 로 가지 않으면 기준 0 처럼 `off`). `pc` 는 세션이 뜰 작업자다."""
     floor = defaults.get(conn, "launch.acct_floor")
     if not floor or not driver.launches_claude(conn):
         return Room("off", None, "", 0, None)
-    j = acctroom.judged(now=now)
+    j = acctroom.judged(now=now, pc=pc)
     if j is None:
         return Room("unknown", None, "", floor, None)
     return Room("full" if j["pct"] >= floor else "room", j["pct"], j["name"], floor, j["resets_at"])
@@ -191,6 +246,11 @@ def is_acct(why: str | None) -> bool:
 def is_pin(why: str | None) -> bool:
     """까닭이 구동기 표식의 것인가(`driver.pin_refusal`)."""
     return bool(why) and why.startswith(driver.PIN_HEAD)
+
+
+def is_told(why: str | None) -> bool:
+    """까닭이 사람 손이 가야 풀리는 기다림인가 — 구동기 표식과, 갈 PC 에 갖출 것이 모자란 것이다. 저절로 띄우는 길이 `issues.tell_pin` 에 준다."""
+    return is_pin(why) or bool(farwait.short_of(why))
 
 
 def is_far(why: str | None) -> bool:

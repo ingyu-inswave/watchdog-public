@@ -115,20 +115,24 @@ def _usage(args, why):
 # ── 바깥과 닿는 셋 ───────────────────────────────────────────────────────────
 
 def make_api(src):
-    """콘솔 API 한 번 → JSON 사전. 토큰 없음·못 닿음·HTTP 오류·꼴 틀림은 모두 `pcrun.ApiDown`."""
+    """콘솔 API 한 번 → JSON 사전. 토큰 없음·못 닿음·HTTP 오류·꼴 틀림은 모두 `pcrun.ApiDown`, 콘솔이 이 PC 의 이름을 몰라 거절한 것만
+    `pcrun.NoName` 이다."""
     def api(action, form):
         if not src[0]:
             raise pcrun.ApiDown("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
         try:
             with config.cli_request("pc-run", f"/api/pcs/{action}", data=form, method="POST", timeout=30,
-                                    resolved=src) as r:
+                                    resolved=src, headers=config.here_headers()) as r:
                 got = json.loads(r.read().decode("utf-8", "replace") or "{}")
         except urllib.error.HTTPError as e:  # URLError 의 하위 — 먼저 가른다
             raw = e.read().decode("utf-8", "replace").strip()
             try:
-                why = json.loads(raw).get("error") or raw
+                body = json.loads(raw)
+                why, no_name = body.get("error") or raw, bool(body.get("no_name"))
             except (ValueError, AttributeError):
-                why = raw
+                why, no_name = raw, False
+            if no_name:
+                raise pcrun.NoName(why) from None
             raise pcrun.ApiDown(f"HTTP {e.code} {why[:200]}".strip()) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise pcrun.ApiDown(f"{src[1].rstrip('/')} — {getattr(e, 'reason', None) or e}") from None

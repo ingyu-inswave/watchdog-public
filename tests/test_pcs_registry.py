@@ -54,9 +54,17 @@ def test_validate_refuses(field, bad):
         pcs.validate({**BASE, field: bad})
 
 
+@pytest.mark.parametrize("name", ["hub", "origin"])
+def test_the_words_for_the_hub_and_github_are_not_a_far_pcs_name(name):
+    with pytest.raises(pcs.Refused, match="이름으로 못 쓴다"):
+        pcs.validate({**BASE, "name": name})
+    assert pcs.validate({**BASE, "name": name, "ssh": "local"})["name"] == name      # 관제소 PC 의 행은 그 이름이어도 고칠 수 있다
+
+
 def test_validate_refuses_session_slots_out_of_range():
     with pytest.raises(pcs.Refused):
-        pcs.validate({**BASE, "jobs": "session", "session_slots": "17"})
+        pcs.validate({**BASE, "jobs": "session", "session_slots": "65"})
+    assert pcs.validate({**BASE, "jobs": "session", "session_slots": "25"})["session_slots"] == 25      # 작업자 넷에 산 세션 100
 
 
 def test_validate_normalizes():

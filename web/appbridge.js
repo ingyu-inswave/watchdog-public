@@ -9,7 +9,7 @@
       일은 같다. 값이 없는 옛 앱이면 `hidden` 그대로다.
    ③ 앱이 이은 관제소가 둘 이상이면(`wdNative.many === true`, 판 2) 머리 오른쪽 이름표(`[data-app-name]`)에 이 폰에서 부르는 이름(`wdNative.name`,
       없으면 PC 이름 `data-app-host`)을 적어 세우고, 「관제소 바꾸기」 칸(`[data-app-consoles]`)을 세워 누르면 `{wd:1, name:"consoles"}` 를 보낸다.
-      이름은 폰이 준 글이라 믿지 않는다 — `textContent` 로만 넣고 여덟 자를 넘으면 자른다. 이름표는 누르는 것이 아니다(자리는 아래 「이름표 자리」가 잰다 — 두 글자 폭도 안 남으면 감춘다). `many` 가 참이 아니면
+      이름은 폰이 준 글이라 믿지 않는다 — `textContent` 로만 넣고 스무 자(앱이 받는 이름의 끝)를 넘으면 자른다. 이름표는 누르는 것이 아니다(자리는 아래 「이름표 자리」가 잰다 — 두 글자 폭도 안 남으면 감춘다). `many` 가 참이 아니면
       (없거나 거짓이거나 판 1 앱이면) 둘 다 `hidden` 그대로다. 문서가 뒤로 가기 캐시에서 살아나거나(`pageshow`) 앱이 이미 뜬 문서의 값을 갈아 끼우고
       맨 위 창에 `wdnative` 이벤트를 쏘면 값을 다시 읽어 맞춘다. 앱이 `pageshow` 를 흉내 내지 않는 까닭은 다른 화면의 `pageshow` 듣개(열린 예약 창 닫기 등)까지 깨우기 때문이다.
    ④ 녹음을 쓰는 앱(`wdNative.rec === true`, 판 4)이면 빠른 액션의 「폰 녹음」 칸(`[data-app-rec]`, 「앱 설정」 앞)을 세워 누르면 `{wd:1, name:"rec"}` 를 보내고, 메뉴·검색·하단 탭의
@@ -94,16 +94,16 @@
     var n=T.wdNative,t=n&&typeof n.name==='string'?n.name.trim():'',a;
     if(!t)t=(nameEl.getAttribute('data-app-host')||'').trim();
     a=Array.from(t);
-    return a.length>8?a.slice(0,8).join('')+'…':t;
+    return a.length>20?a.slice(0,20).join('')+'…':t;
   }
 
   /* ── 이름표 자리 ── 머리 줄 높이를 안 늘리고 아무것도 안 덮는 자리를 잰다. 두 글자 폭(MIN)도 못 얻으면 감춘다.
-     ① 폰 단계 껍데기(`#sg-head` 가 있는 문서): 머리가 서 있으면(둘째 단계부터) 머리 오른쪽 끝(CSS), 아니면(첫 단계) 면 줄(`nav.sg-faces`)의 마지막 탭
+     ① 폰 단계 껍데기(`#sg-head` 가 있는 문서): 머리가 서 있으면(둘째 단계부터) 머리 오른쪽 끝(CSS 가 108px 을 비워 두고, 제목이 짧아 더 남으면 그만큼 넓힌다), 아니면(첫 단계) 면 줄(`nav.sg-faces`)의 마지막 탭
         오른쪽 남는 자리, 모자라면 그 아래 요약 줄(`#sg-sum`)의 마지막 글줄 오른쪽 남는 자리.
      ② 보통 화면(`.top`): 탭 머리(`.wf-tabs`, 이슈 화면)면 탭 줄 오른쪽 남는 자리(같은 줄의 칩 오른쪽 끝까지 잰다), 모자라면 요약 줄(`.sub`) 오른쪽 남는 자리.
         그 밖의 머리는 줄 흐름 안(`.appname`, CSS)이라 폭이 0 으로 셈해져 줄이 안 갈리고 남는 만큼만 선다.
      자리는 `data-nm`(`ab` = 잰 자리에 놓음, `head` = 껍데기 머리, 없음 = 줄 흐름)와 인라인 top·right·maxWidth·lineHeight 로 준다. */
-  var MIN=26,GAP=8,on=false,watched=false,paged=false,timer=0,sg=false;
+  var MIN=26,GAP=8,HEAD=108,on=false,watched=false,paged=false,timer=0,sg=false;
   function shown(e){return !!e&&!e.hidden&&(!e.getClientRects||e.getClientRects().length>0);}
   function rect(e){return e.getBoundingClientRect();}
   function line(el){try{var r=document.createRange(),l;r.selectNodeContents(el);l=r.getClientRects();return l.length?l[l.length-1]:null;}catch(e){return null;}}
@@ -113,10 +113,19 @@
     if(!b||!b.classList||!sg)return;
     if(b.classList.contains('sg-nm')!==v)b.classList.toggle('sg-nm',v);
   }
+  /* 껍데기 머리에서 제목과 부제 글이 끝난 뒤 남는 폭. CSS 가 이름 몫으로 비워 둔 HEAD 보다 넓을 때만 준다(칩 무리가 머리에 선 때는 안 넓힌다).
+     말줄임된 글은 글줄 상자에 「…」 가 안 들어 짧게 재진다 — 그때는 칸의 끝이 글의 끝이다 */
+  function headRoom(head){
+    var b=document.body.classList,lim=rect(head).right-(b.contains('sg-m')?52:16),end=0;
+    if(!head.querySelector||b.contains('sg-sc'))return 0;
+    ['.sg-t','.sg-s'].forEach(function(q){var e=head.querySelector(q),l=shown(e)?line(e):null;if(l)end=Math.max(end,e.scrollWidth>e.clientWidth?rect(e).right:l.right);});
+    lim=end?Math.floor(lim-end-GAP):0;
+    return lim>HEAD?lim:0;
+  }
   function stageSlot(){
     var vw=document.documentElement.clientWidth,head=document.getElementById('sg-head'),faces=document.querySelector('nav.sg-faces'),
         sum=document.getElementById('sg-sum'),c=[],r,a,l;
-    if(shown(head))return {m:'head'};
+    if(shown(head))return {m:'head',room:headRoom(head)};
     if(shown(faces)&&faces.lastElementChild){
       r=rect(faces);a=rect(faces.lastElementChild);
       c.push({m:'ab',top:r.top,h:r.height,right:vw-r.right+GAP,room:r.right-GAP-a.right-GAP});
@@ -194,7 +203,8 @@
       st.top=Math.round(s.top)+'px';st.lineHeight=Math.round(s.h)+'px';st.right=Math.round(s.right)+'px';st.maxWidth=Math.floor(s.room)+'px';
     }else{
       if(s.m)nameEl.setAttribute('data-nm',s.m);else nameEl.removeAttribute('data-nm');
-      st.top=st.lineHeight=st.right=st.maxWidth='';
+      st.top=st.lineHeight=st.right='';
+      st.maxWidth=s.room?s.room+'px':'';
     }
     headMark(s.m==='head');
   }

@@ -1414,8 +1414,9 @@ def test_after_answer_keeps_the_pending_bubble_like_held_and_shows_the_stop_note
 def test_talk_root_exposes_the_menu_api():
     r = _run("""var w = bootTalk(SRC); var a = w.one.root.scApi;
       return {keys: Object.keys(a).sort(), view: w.win.talkView.get()};""")
-    assert r == {"keys": ["body", "clearSent", "compose", "composeHold", "confirmSlot", "earlier", "fill", "fold", "from", "keepCompose",
-                          "kill", "lock", "op", "parts", "pend", "pends", "post", "reading", "ready", "refresh", "relayConfirm", "state", "toEnd", "toLine", "unfold"],
+    assert r == {"keys": ["atEnd", "body", "busy", "clearSent", "compose", "composeHold", "confirmSlot", "earlier", "fill", "flow", "focus", "fold",
+                          "from", "keepCompose", "kill", "lock", "op", "parts", "pend", "pends", "post", "reading", "ready", "refit", "refresh",
+                          "relayConfirm", "stand", "standing", "state", "sway", "toEnd", "toLine", "unfold", "write"],
                  "view": "b"}
 
 

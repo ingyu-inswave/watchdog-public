@@ -226,7 +226,7 @@ def test_admin_specs_json_carries_what_the_panel_needs(team):
     assert d[CTX]["b"] == [10, 90, 1] and d[CTX]["u"] == "%" and d[CTX]["l"] == "컨텍스트 상한"
     assert d[SIZE]["o"][0][0] == "S" and "r" not in d[SIZE]
     assert d[CHECK]["o"] == [["1", "켬"], ["0", "끔"]]
-    shown = [s for s in defaults.SPECS if s.group != "driver"]     # 구동기가 하나뿐이고 공장값이면 「구동기」 칸은 안 선다(이슈 #20632)
+    shown = [s for s in defaults.SPECS if s.group != "driver" and s.key not in settings_page.PC_KEYS]     # 구동기가 하나뿐이고 공장값이면 「구동기」 칸은(이슈 #20632), 세션을 받는 다른 PC 가 없으면 `PC_KEYS` 는 안 선다(이슈 #20676)
     assert set(d) == {s.key for s in shown if not defaults.per_console(s)}
     for s in shown:                                         # 화면이 채우는 결과 문장이 서버의 `note` 와 글자까지 같다
         if defaults.per_console(s) or not teamset_notes.asks(s):

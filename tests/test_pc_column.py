@@ -16,6 +16,7 @@ from test_dbdoor import door, make, short  # noqa: F401 — 문 픽스처
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TABLES = ("issue_session", "bg_launch", "launch_sched", "merge_request", "show")
+MORE = {"issue_session": ("moved_at", "moved_to"), "merge_request": ("gate_log",)}     # `pc` 뒤에 더한 칸
 
 # 이 칸이 생기기 바로 앞(0845b0dea) DB 에 저장된 정의에 #20701 의 두 칸을 더한 것.
 OLD = """
@@ -102,8 +103,8 @@ def old(tmp_path):
 
 
 def _rows(c, cut=False):
-    """표마다의 행을 넣은 차례로. `cut` 이면 맨 끝에 더한 칸(`pc`, `merge_request` 는 `gate_log` 도)을 뗀다."""
-    return {t: [tuple(r)[:-(1 + (t == "merge_request"))] if cut else tuple(r) for r in c.execute(f"SELECT * FROM {t} ORDER BY rowid")]
+    """표마다의 행을 넣은 차례로. `cut` 이면 맨 끝에 더한 칸(`pc` 와 아래 `MORE`)을 뗀다."""
+    return {t: [tuple(r)[:-(1 + len(MORE.get(t, ())))] if cut else tuple(r) for r in c.execute(f"SELECT * FROM {t} ORDER BY rowid")]
             for t in TABLES}
 
 
@@ -123,7 +124,8 @@ def _moved(p, rows):
         assert _rows(c, cut=True) == rows
         for t in TABLES:
             assert {r[0] for r in c.execute(f"SELECT pc FROM {t}")} == {""}
-        assert {r[0] for r in c.execute("SELECT gate_log FROM merge_request")} == {""}
+        for t, col in ((t, col) for t, cols in MORE.items() for col in cols):
+            assert {r[0] for r in c.execute(f"SELECT {col} FROM {t}")} == {""}, col
         assert _uniq(c) == ["key", "pc,target"]
         assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
