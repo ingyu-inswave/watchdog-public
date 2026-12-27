@@ -809,3 +809,16 @@ def test_named_instance_matches_off_record_by_bare_name(tmp_path, monkeypatch):
     assert units.off_unit_files(rendered, {"calsync", "watchdog"}) == ["calsync-pub.timer"]
     monkeypatch.setattr(config, "INSTANCE", "")
     assert units.off_unit_files({"calsync.timer": ("core", ""), "x-pub.timer": ("core", "")}, {"calsync", "x"}) == ["calsync.timer"]
+
+
+def test_place_writes_but_never_turns_on(tmp_path):
+    did = []
+    done = units.place({"a.timer": ("core", "x\n"), "a.service": ("core", "y\n")}, str(tmp_path / "u"), lambda a: did.append(a) or (0, ""))
+    assert did == [["daemon-reload"]] and (tmp_path / "u/a.timer").read_text() == "x\n" and done[-1] == "daemon-reload"
+
+
+def test_render_takes_the_values_of_another_pc():
+    got = units.render(over={"DEPLOY_DIR": "%h/딴자리"})["console.service"][1]
+    assert "%h/딴자리/console.py" in got
+    with pytest.raises(units.UnitError, match="모르는"):
+        units.render(over={"BIND": "x"})

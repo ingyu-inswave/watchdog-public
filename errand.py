@@ -370,7 +370,11 @@ def _writing(what):
 
 def _launch(a):
     import driver
+    import config
     kw = {**a, "prompt": _fill(a["prompt"])}
+    if os.path.expanduser(a["cwd"]) == config.NEUTRAL_DIR:
+        with _writing("중립 작업 폴더를 못 만들었다"):
+            os.makedirs(config.NEUTRAL_DIR, exist_ok=True)
     with _spawning():
         label, rc, out, id8 = driver.get(driver.CLAUDE).start(**kw)
     return "done" if rc == 0 else "failed", {"rc": rc, "out": out, "id8": id8, "via": label}
@@ -487,6 +491,57 @@ def _kill(a):
     gone = forcerelay.terminate(a["pid"], a["start"], kill=forcerelay._kill, read_start=sessguard.proc_start, sleep=time.sleep,
                                 clock=time.monotonic)
     return "done" if gone else "failed", {"gone": gone}
+
+
+SAYS = 4                    # 함께 도는 짧은 호출. 몇 분을 쥐므로 `AT_ONCE` 를 다 채우면 띄우기와 보내기가 밀린다
+SAY_WAIT = 20               # 짧은 호출이 차례를 기다리는 상한 — 부르는 쪽은 시한에 이것과 답이 오가는 때를 얹어 기다린다(`say`)
+SAY_SEC = 600
+_SAYING = threading.BoundedSemaphore(SAYS)
+
+
+def _say_check(args):
+    import claude_run
+    a = _only(what=_like("summary|triage"), model=_one_of("SHORT_MODELS"), effort=_text, prompt=_text, limit=_number(1, SAY_SEC))(args)
+    try:
+        claude_run.effort_args(a["effort"])
+    except ValueError:
+        raise Refused("args", "「effort」 칸이 없거나 꼴이 틀리다") from None
+    return a
+
+
+def _say(a):
+    """글을 넣고 글을 받는 짧은 호출(`claude -p`). 인자와 지시문은 `what` 이 고른 이 PC 의 모듈이 짓는다. 시한을 넘긴 것은 `rc` 가 None 이다."""
+    import issue_summary
+    import issue_triage
+    build = {"summary": issue_summary.build_argv, "triage": issue_triage.build_argv}[a["what"]]
+    if not _SAYING.acquire(blocking=False):
+        raise Refused("busy", "그 PC 에서 짧은 호출이 이미 여럿 돈다")
+    try:
+        argv = build(a["model"], a["effort"])
+        with _spawning():
+            rc, out, err = issue_summary._run(argv, a["prompt"], a["limit"])
+    except subprocess.TimeoutExpired as e:
+        rc, out, err = None, "", e.stderr.decode("utf-8", "replace") if isinstance(e.stderr, bytes) else e.stderr or ""
+    finally:
+        _SAYING.release()
+    return "done", {"rc": rc, "out": out, "err": err[-4000:]}
+
+
+def say(pcs, what, model, effort, prompt, limit, why=""):
+    """짧은 호출 하나를 `pcs` 의 차례로 맡긴다 → `(rc, 출력, 표준 오류)`(`rc` 가 None 이면 시한 초과). 안 했다는 것을 아는 PC 만 넘긴다. 됐는지 모르거나 어느 PC 도 안
+    했으면 `rc` 255(ssh 가 못 이은 것과 같다)와 까닭이다. 까닭은
+    `claude` 가 제 실패를 말하는 자리(`result`)에 싣는다 — 읽는 쪽이 첫 줄에 보인다."""
+    why = why or "세션을 받는 PC 가 없다"
+    for pc in pcs:
+        try:
+            got = call(pc, "say", {"what": what, "model": model, "effort": effort, "prompt": prompt, "limit": limit}, timeout=limit + SAY_WAIT + ASK_SEC)
+            return got["rc"], got["out"], got["err"]
+        except Refused as e:
+            why = str(e)
+        except Unsure as e:
+            why = str(e)
+            break
+    return 255, json.dumps({"result": why}, ensure_ascii=False), ""
 
 
 def _digest(fd):
@@ -1002,6 +1057,7 @@ def _plugin_do(name):
 TABLE = {
     "launch": Errand(_launch, _launch_check, 30),
     "resume": Errand(_resume, _only(session_id=_SID, prompt=_text, cwd=_like(r"/[A-Za-z0-9._@+/-]+")), 30),
+    "say": Errand(_say, _say_check, SAY_WAIT),
     "stop": Errand(_stop, _only(bg_id=_BG), 20),
     "chat": Errand(_chat, _only(("timeout",), sock=_text, text=_text,
                                 timeout=lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 8), 10),
@@ -1117,6 +1173,8 @@ def _keys(name, a):
 def _for_book(name, a, result):
     """장부에 적을 답. 이름(`display`) 없이 띄우면 이름 자리의 발사 라벨 `subexec-<seq>-<발사문 앞 글>` 에 받은 값이 들어, 발사문 조각을 뗀다.
     출력이 잘려 라벨이 중간에 끊긴 것도 같이 떼진다."""
+    if name == "say":                       # 답은 사람의 글이다 — 다시 묻는 곳이 없어 장부에 안 둔다
+        return {k: v for k, v in result.items() if k not in ("out", "err")}
     if name != "launch" or a.get("display"):
         return result
     seq = str(a.get("seq"))
@@ -1468,7 +1526,7 @@ def ask_what(pc, id):
 
 BIND_SEC = 60           # 떴다는 답을 받은 쪽이 회차를 적을 시간. 넘으면 적기 전에 죽은 것으로 본다 — DB 를 기다리는 상한은 15초다
 MAYBE_SEC = 600         # 그 PC 도 모르는 것을 더 기다리는 시간
-KINDS = ("launch", "session", "resume", "stop", "chat", "code_mail")
+KINDS = ("launch", "session", "oneshot", "resume", "stop", "chat", "code_mail")
 _LOCK = "errand-settle.lock"
 
 
@@ -1565,7 +1623,8 @@ def _settle_one(conn, r, bind, tell, undone, mute):
             mute.add(pc)
             return ""
     name, launch = sessguard.pc_label(pc), r["kind"] in ("launch", "session")
-    old = r["created"] < work._now(3600 - KEEP_SEC)             # 그 PC 의 장부가 이미 지웠을 수 있다
+    # 장부에 없다고 안 한 것이 아닌 일 — 그 PC 의 장부가 이미 지웠을 수 있거나, 그 PC 가 관제소일 때 부탁 없이 스스로 한 것이다(`hubturn._own_launch`)
+    old = r["created"] < work._now(3600 - KEEP_SEC) or bool(p.get("turned"))
     end = state if state in ("done", "refused") or state == "failed" and got.get("code") != "unsure" else None
     unclear = False
     if launch and (end is None or end == "done" and not got.get("id8")):
@@ -1584,7 +1643,7 @@ def _settle_one(conn, r, bind, tell, undone, mute):
         if unclear:
             no = "이름이 같은 세션이 보이는데 어느 것인지 못 가린다"
         return _never_known(conn, r, pc, tell, no or got.get("reason") or (
-            "떴다는데 세션 번호가 없다" if state == "done" else "그 PC 의 기록이 지워졌다" if state == "none" else "하다가 멈췄다"))
+            "떴다는데 세션 번호가 없다" if state == "done" else ("관제소를 옮기기 앞에 스스로 하던 것이라 기록이 없다" if p.get("turned") else "그 PC 의 기록이 지워졌다") if state == "none" else "하다가 멈췄다"))
     if r["kind"] != "chat" and end in ("done", "failed"):
         got = {**got, **({"pc": pc} if pc != mirror.LOOP else {})}
     conn.commit()

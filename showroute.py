@@ -469,7 +469,8 @@ def handle(handler, method, u, length):
         _touch(key)
     if row.get("kind") in ("folder", "file"):
         return _serve_local(handler, method, row, rest, front_url, u.query)
-    if not relay and not row.get("pc"):
+    # 직접 주소를 앞문이 가졌으면(`[console] redirect`) 이 PC 의 포트로 302 해도 브라우저는 앞문의 PC 로 간다 — 다른 PC 의 것처럼 대리한다
+    if not relay and not row.get("pc") and not config.CONSOLE_REDIRECT:
         if method != "GET":
             send_error(handler, front_url, 405, "읽기만 된다")
             return 405

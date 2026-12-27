@@ -1353,6 +1353,20 @@ CREATE TRIGGER IF NOT EXISTS sj_project_del AFTER DELETE ON project
 BEGIN INSERT INTO search_journal(tbl, rid) VALUES ('project', OLD.id); END;
 """
 
+# PC 의 이름이 드는 칸 → 빈 글의 뜻(이슈 #20676). 관제소를 옮길 때 `hubturn.turn` 이 이것을 보고 뒤집는다. 새 칸은 여기 적는다(`tests/test_hubturn.py`).
+#   hub       관제소 PC
+#   moved     `moved_at` 이 있으면 관제소 PC, 없으면 안 옮겼다
+#   decided   옮긴 행(`done_at`)이면 관제소 PC, 아니거나 갈 곳을 안 정한 옮김(`more` 의 `first`)이면 안 정했다
+#   waiting   관제소 PC. 결과를 기다리는 줄(`FAR_WAIT`)의 PC 는 부탁을 받은 장부의 자리다
+#   name      아직 안 골랐다. 관제소 PC 도 이름으로 적어 안 뒤집는다
+PC_CELLS = {
+    ("issue_session", "pc"): "hub", ("issue_session", "moved_to"): "moved",
+    ("bg_launch", "pc"): "hub", ("launch_sched", "pc"): "hub", ("launch_ask", "pc"): "hub",
+    ("merge_request", "pc"): "hub", ("repo", "home"): "hub", ("show", "pc"): "hub",
+    ("pc_move", "pc"): "hub", ("pc_move", "to_pc"): "decided",
+    ("batch_run", "pc"): "waiting", ("pc_run", "src_pc"): "hub", ("pc_run", "pc"): "name",
+}
+
 # 마이그레이션 대상 — 옛 DB에 없는 컬럼만 ALTER 로 더한다(멱등).
 _MIGRATE_COLS = {
     "pc": (("leaving", "TEXT NOT NULL DEFAULT ''"),),       # 세션을 그만 받게 하는 중(이슈 #20676)
@@ -5703,6 +5717,9 @@ def decision_options(row):
     return opts[:2] if is_approve_opts(opts) or is_secret_opts(opts) else opts
 
 
+SEQ_FLOOR = "decision.floor."      # `setting` 의 열쇠 머리. 뒤는 이슈, 값은 그 이슈의 다음 결정이 넘어야 할 `seq` — 묵은 사본으로 켠 관제소가 적는다(`hubturn.skip`)
+
+
 def add_decision(conn, issue_id, *, log_id=None, title, body,
                  options=(), default_opt=None, default_note="",
                  carried_from=None, at=None, step=""):
@@ -5745,8 +5762,8 @@ def add_decision(conn, issue_id, *, log_id=None, title, body,
     # 재시도해도 같은 결과인 충돌과는 구분해야 한다(무한히 같은 값이 나온다).
     for _ in range(5):
         seq = conn.execute(
-            "SELECT MAX(?, COALESCE(MAX(seq), 0)) + 1 s FROM issue_decision"
-            " WHERE issue_id=?", (seq_floor, issue_id)).fetchone()["s"]
+            "SELECT MAX(?, COALESCE(MAX(seq), 0), COALESCE((SELECT CAST(value AS INTEGER) FROM setting WHERE key=?), 0)) + 1 s"
+            " FROM issue_decision WHERE issue_id=?", (seq_floor, f"{SEQ_FLOOR}{int(issue_id)}", issue_id)).fetchone()["s"]
         try:
             cur = conn.execute(
                 "INSERT INTO issue_decision (issue_id, log_id, seq, title, body,"

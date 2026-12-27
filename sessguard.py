@@ -472,7 +472,7 @@ class _Page:
         self.sessions, self.leases = tracker.sessions_by_issue(conn, iids), tracker.leases_by_issue(conn, iids)
         self.asks, self.hub, self.away, self.table, self.facts = None, None, {}, None, None
         self.pcs, self.here, self.known, self.left, self.shown = None, None, None, None, None
-        self.conn, self.iids, self._kinds, self.moves = conn, iids, None, None
+        self.conn, self.iids, self._kinds, self.moves, self.chats = conn, iids, None, None, None
 
     def pc(self, name):
         """등록 표의 그 PC 행, 없으면 None. 표는 목록 하나에 한 번 읽는다."""
@@ -791,10 +791,22 @@ class _Away(NamedTuple):
 
 class Spot(NamedTuple):
     """이슈의 새 세션이 뜰 자리 — `pc`(빈 글이면 관제소 PC), 거기인 까닭 `why`(빈 글이면 고를 것이 없었다), 저절로 띄우는 길이 기다릴 까닭 `hold`.
-    사람이 누른 띄우기(`tracker.pressed`)는 `hold` 를 안 보고 `pc` 로 간다."""
+    사람이 누른 띄우기(`tracker.pressed`)는 `hold` 를 안 보고 `pc` 로 간다(`FirmSpot` 은 본다)."""
     pc: str = ""
     why: str = ""
     hold: str = ""
+    firm = False
+
+    @property
+    def held(self):
+        """지금 여기에 못 띄우는 까닭 — 사람이 누른 것이면 `firm` 일 때만이다."""
+        return self.hold if self.firm or not tracker.pressed() else ""
+
+
+class FirmSpot(Spot):
+    """사람이 눌러도 `hold` 를 기다리는 자리 — 세션을 안 받는 관제소 PC 인데 세션 PC 를 모두 빼 두었거나 저장소가 있는 세션 PC 가 없다. 관제소 PC 를 고르면 거기 뜬다."""
+    __slots__ = ()
+    firm = True
 
 
 LAST_WHY = "앞 회차가 돈 PC"
@@ -802,20 +814,59 @@ LAST_WHY = "앞 회차가 돈 PC"
 
 def launch_spot(conn, iid, pick=None, rows=None, repo=None):
     """이 이슈의 새 세션이 뜰 자리(`Spot`) — 사람이 고른 `pick`(None 이면 안 골랐다), 앞 회차가 돈 PC, 자리가 남은 PC(`pcpick.pick`) 차례다. 앞 회차가
-    있으면 관제소 PC 였어도 고르지 않고, 그 PC 의 자리가 차면 저절로 띄우는 길은 거기를 기다린다. 앞 회차의 PC 는 닿지 않아도 그 이름이다. 사람이 누른
+    있으면 관제소 PC 였어도 고르지 않고(세션을 안 받게 된 관제소 PC 는 `_seat`), 그 PC 의 자리가 차면 저절로 띄우는 길은 거기를 기다린다. 앞 회차의 PC 는 닿지 않아도 그 이름이다. 사람이 누른
     띄우기는 등록에서 지운 PC 의 회차를 건너뛴다(`_kept`). 다른 PC 가 없으면 SQL 이 없다. 못 읽으면 `RegistryError`. `rows` 는 이미 읽은 산 등록부 행이고
     `repo` 는 띄우면서 정할 저장소 키다."""
     if pick is not None:
         return Spot(_picked(pick))
     if not _far_in(rows):
         return Spot()
-    pc = _ran(conn, iid, rows)
+    pc, why = _seat(conn, iid, rows, repo=repo)
     if pc and tracker.pressed() and away_why(pc) and unlisted(conn, pc):
         rows = registry_rows() if rows is None else rows
-        pc = _ran(conn, iid, rows, _kept(conn, iid, rows, _bound(conn, iid))[0])
+        pc, why = _seat(conn, iid, rows, _kept(conn, iid, rows, _bound(conn, iid))[0], repo)
     if pc is None:
         return _choose(conn, iid, rows, repo)
-    return Spot(pc, LAST_WHY if pc else "", _home_full(conn, iid, pc, rows))
+    return Spot(pc, why, _home_full(conn, iid, pc, rows))
+
+
+def talk(conn, iid):
+    """일반 대화인가. 목록 하나가 이슈마다 물을 때는 한 번만 읽는다."""
+    page = _page()
+    if page is None:
+        return tracker.is_chat(tracker.get(conn, iid))
+    if page.chats is None:
+        page.chats = {r[0] for r in conn.execute("SELECT id FROM issue WHERE kind=? AND id IN (SELECT value FROM json_each(?))",
+                                                 (tracker.CHAT_KIND, json.dumps(list(page.iids))))}
+    return iid in page.chats
+
+
+LIVE_HERE_WHY = "이 이슈의 산 세션이 관제소 PC 에 있다"
+
+
+def _seat(conn, iid, rows, bound=None, repo=None):
+    """→ (다음 회차가 이을 PC, 까닭), 새로 고를 이슈면 (None, ""). `_ran` 의 답이되, 관제소 PC 가 세션을 안 받게 됐으면 거기 남긴 것이 없는 이슈(`pcpick.stays`)는
+    산 세션이 거기 없을 때 새로 고른다. 산 세션을 못 읽으면 `RegistryError` 다 — 모르는 채 다른 PC 에 띄우면 둘이 된다."""
+    home = _ran(conn, iid, rows, bound)
+    if home != "":
+        return home, LAST_WHY if home else ""
+    import pcpick               # 함수 안 — `_by_facts` 와 같다
+    page = _page()
+    try:                        # 관제소 PC 가 세션을 받으면 이슈의 태그도 안 읽는다
+        if page is not None:
+            page.facts = page.facts or pcpick.Facts(conn, rows)
+        if not (pcpick.hub_only(conn) if page is None else page.facts.alone):
+            return "", ""
+    except sqlite3.Error as e:
+        raise RegistryError(f"관제소 PC 가 세션을 받는지 못 읽었다 — {e}") from e
+
+    why = _by_facts(conn, iid, rows, lambda m, f, tags, key: m.stays(conn, iid, f, repo or key, tags, lambda: talk(conn, iid)))
+    if why != "":
+        return "", why or ""
+    rows = registry_rows() if rows is None else rows
+    if any(not s.get("pc") for s in live_bound(conn, iid, rows, bound)):
+        return "", LIVE_HERE_WHY
+    return None, ""
 
 
 def launch_pc(conn, iid, pick=None, rows=None, repo=None):
@@ -973,15 +1024,15 @@ def _away_of(conn, iid, rows, there, every, bound, gone, skip, wake, pick, over=
         return _Away("unlisted", gone, unlisted_why(gone))
     if pick is None:
         try:
-            home = _ran(conn, iid, rows, bound)
+            home = _seat(conn, iid, rows, bound)[0]
             spot = _choose(conn, iid, rows) if home is None and there is None else None
         except RegistryError as e:
             return _Away("error", "", str(e))
         if home is None:            # 앞 회차가 없다 — `there` 가 어디든 막을 것이 없다
             if spot is None:
                 return _Away()
-            if spot.hold and not tracker.pressed():
-                return _Away("full", "", spot.hold)
+            if spot.held:
+                return _Away("full", "", spot.held)
             home = spot.pc
         elif there is not None:
             repairing = bool(skip) and not tracker.repair_line(conn, iid, every).isdisjoint(skip)     # 수리 세션(과 그 세대) 자신의 인계
@@ -1230,7 +1281,11 @@ def pc_label(pc):
 def start_elsewhere(conn, iid, rows, there="", *, skip=(), pick=None):
     """산 세션을 다 끈 뒤에도 `check_start` 가 다른 PC 때문에 거절할 이슈인가 → (PC, 까닭), 아니면 ("", ""). 끄고 띄우는 길이 끄기 **앞에서** 묻는다 —
     끈 뒤에 거절을 받으면 세션만 잃는다. 못 읽으면 `RegistryError`. `skip` 은 안 세는 산 세션(부른 세션)이다. 다른 PC 가 없으면 SQL 이 없다."""
-    got = _away(conn, iid, rows, there, skip=skip, pick=pick)
+    mine = live_bound(conn, iid, rows) if there is None and _far_in(rows) else ()
+    off = {x for s in mine if not s.get("pc") and s["bg"] not in skip for x in (s["bg"], s["sid"]) if x}
+    if off:                     # 끈 뒤의 자리를 묻는다 — 세션을 안 받는 관제소 PC 의 이슈는 산 세션이 없어지면 새로 고른다(`_seat`)
+        rows = [r for r in rows if r.get("pc") or off.isdisjoint((r["bg"], r["sid"]))]
+    got = _away(conn, iid, rows, there, skip=skip, pick=pick, over=off)
     if got.kind == "error":
         raise RegistryError(got.why)
     return got.pc, got.why

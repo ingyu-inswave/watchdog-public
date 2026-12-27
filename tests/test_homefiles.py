@@ -21,9 +21,15 @@ UNREAD = {
     "config.py": "wdhome.path()",               # 뿌리 자체
     "prompt_pieces.py": "config.wdhome.path()", # 뿌리 자체
     "pccode.py": "wdhome.path(n)",              # 위에 적힌 이름들의 고리
+    "consolecopy.py": "wdhome.path(n)",         # `LOOSE` 의 고리
 }
+# 뿌리에 있는 것을 표로 갈라 통째로 다루는 자리 — 새 이름을 짓지 않는다
+UNREAD_SEAT = [("seat.py", t) for t in ("wdhome.path(k)", "wdhome.path(k)", "os.path.join(root, name)", "wdhome.path(*parts)")] + [
+    ("copywatch.py", 'os.path.join(os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog"), *parts)')]      # 혼자 놓이는 파일이라 `wdhome` 이 없다
 # `wdhome.path` 도 셸의 `$WD_HOME/` 도 아닌 자리의 이름 → (그 글자가 든 파일, 글자). 글자가 사라지면 죽은 줄로 진다.
 INDIRECT = {
+    "site.local.toml": ("sitecfg.py", 'stem + ".local" + ext'),
+    ".site.local.toml.new.*": ("sitecfg.py", 'prefix=".site.local.toml.new."'),
     "subagent-model-fills.jsonl": ("claude-plugin/hooks/subagent-model.py", '"subagent-model-fills.jsonl"'),   # 뿌리를 인자로 받는다
     # 다른 상태 파일 곁
     "issueload-far.json": ("issuelow.py", '"issueload-far.json"'),
@@ -285,7 +291,7 @@ def test_sides_are_known_words_and_mirrored_names_are_mirror_kinds():
 
 def test_unreadable_calls_are_the_allowed_ones():
     _names, unread = _collect(WD)
-    allowed = list(UNREAD.items()) + [(f"plugins/{plugin}/{path}", text) for plugin, table in _plugins(WD).items()
+    allowed = list(UNREAD.items()) + UNREAD_SEAT + [(f"plugins/{plugin}/{path}", text) for plugin, table in _plugins(WD).items()
                                       for path, text in table.get("unread", {}).items()]
     assert sorted(unread) == sorted(allowed), "첫 칸이 글이나 같은 파일의 상수가 아니면 이름이 그물을 빠진다"
 
@@ -329,3 +335,20 @@ def test_a_root_join_with_an_unreadable_name_is_reported(tmp_path):
     (tmp_path / "a.py").write_text('import os\nimport wdhome\n\n\ndef f(name):\n    return os.path.join(wdhome.root(), name)\n',
                                    encoding="utf-8")
     assert _collect(str(tmp_path))[1] == [("a.py", "os.path.join(wdhome.root(), name)")]
+
+
+def test_every_unit_template_has_a_side():
+    """옮기는 명령은 표에 적힌 유닛만 만진다 — 안 적으면 관제소를 옮긴 뒤 두 PC 에서 돈다."""
+    for folder, table in (("", homefiles.UNITS), *((f"plugins/{n}", t.get("units", {})) for n, t in _plugins(WD).items())):
+        d = os.path.join(WD, folder, "systemd")
+        have = {f[:-3] for f in (os.listdir(d) if os.path.isdir(d) else []) if f.endswith(".in")}
+        assert have == set(table), f"{folder or '핵심'} 의 유닛과 쪽의 표가 다르다"
+        assert set(table.values()) <= set(homefiles.UNIT_KINDS)
+
+
+def test_side_of_reads_patterns_and_the_files_beside_a_db():
+    sides, _units = homefiles.tables([])
+    assert homefiles.side_of("tracker.db-wal", sides) == "console>copy" and homefiles.side_of("usage.db-shm", sides) == "console"
+    assert homefiles.side_of("once-3.log", sides) == "console" and homefiles.side_of("남의것", sides) == ""
+    for name in homefiles.FRESH | homefiles.STAY:
+        assert name in sides, name

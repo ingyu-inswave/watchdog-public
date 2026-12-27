@@ -600,7 +600,7 @@ class Relay:
             h["Content-Type"] = call.ctype or "application/octet-stream"
         up = None
         try:
-            up = _connection(base, call.timeout, config.ssl_context(base))
+            up = config.console_conn(base, call.timeout) or _connection(base, call.timeout, config.ssl_context(base))
             up.request(method, urllib.parse.urlsplit(config.console_url(base, call.path))._replace(scheme="", netloc="").geturl(),
                        out if method == "POST" else None, h)
             a = up.getresponse()

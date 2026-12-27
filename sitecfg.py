@@ -9,17 +9,22 @@
 자리: 환경변수 `WATCHDOG_SITE` 가 있으면 그 경로, 없으면 상태 뿌리(`WATCHDOG_HOME`, 기본 `~/.watchdog`) 아래
 `site.toml` — 벌마다 site.toml 이 따로다(이슈 #20204).
 
+이 PC 에만 다른 값은 곁의 `site.local.toml` 이다(이슈 #20676 판 8) — 있으면 그 위에 칸마다 덮어 읽는다. 배포가 `site.toml` 을 개인 쪽 원본으로
+덮어도 남고, 작업자에는 안 보낸다. 관제소를 옮기는 명령이 새 자리에 쓴다.
+
 - 파일이 없으면 빈 설정이다 — 기동을 막지 않는다(팀 설치의 첫 기동은 중립 기본값으로 뜬다).
 - **깨진 TOML 은 기동 거부다**(`SiteError`). 조용히 빈 설정으로 떨어지면 사용자 관제소가 중립
-  기본값(루프백 평문)으로 떠서 VPN 에서 안 닿는데, 그 상태가 밖에서 안 보인다.
+  기본값(루프백 평문)으로 떠서 VPN 에서 안 닿는데, 그 상태가 밖에서 안 보인다. `site.local.toml` 도 같다.
 
 **표준 라이브러리만 쓰고 관제소 모듈을 import 하지 않는다.** `config.py` 가 이 파일을 경로로
 싣는다 — diff-report 가 `config.py` 를 sys.path 없이 싣기 때문이다(`config._load_sitecfg`).
 """
 import copy
 import ipaddress
+import json
 import os
 import re
+import tempfile
 import tomllib
 
 
@@ -40,9 +45,95 @@ def site_path():
     return os.environ.get("WATCHDOG_SITE") or os.path.join(_wd_home(), "site.toml")
 
 
+def local_path(path=None):
+    """그 설정 위에 덮어 읽을 파일의 자리 — `site.toml` 곁의 `site.local.toml`."""
+    stem, ext = os.path.splitext(site_path() if path is None else path)
+    return stem + ".local" + ext
+
+
+def _over(base, top):
+    """`top` 을 `base` 에 덮는다 — 표는 칸마다, 나머지(목록 포함)는 통째로."""
+    for k, v in top.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _over(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
 def load(path=None):
-    """그 경로의 설정 dict. 일반 파일이 아니면 {} 이고, 깨진 TOML 이면 `SiteError`."""
+    """그 경로의 설정에 곁의 `site.local.toml` 을 덮은 dict. 어느 쪽이든 깨졌으면 `SiteError`."""
     path = site_path() if path is None else path
+    top = local_path(path)
+    if not os.path.lexists(top):
+        return load_one(path)
+    if not os.path.isfile(top):
+        raise SiteError(f"site.local.toml 을 못 읽었다 — {top}: 일반 파일이 아니다")
+    return _over(load_one(path), load_one(top))
+
+
+LOCAL_HEAD = "# 이 PC 에만 다른 사이트 값이다. site.toml 위에 칸마다 덮어 읽는다. 관제소를 옮기는 명령이 쓴다(이슈 #20676)."
+
+
+def _toml(v):
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml(x) for x in v) + "]"
+    if type(v) not in (str, int, bool):
+        raise SiteError(f"site.local.toml 에 적을 수 없는 꼴의 값이다({type(v).__name__})")
+    return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")      # 글과 참거짓과 정수는 JSON 의 글이 TOML 의 글이다
+
+
+def _tables(data, at=()):
+    """TOML 의 줄들 — 표마다 제 칸을 먼저, 아래 표를 나중에."""
+    def key(k):
+        return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else _toml(k)
+    cells = [f"{key(k)} = {_toml(v)}" for k, v in data.items() if not isinstance(v, dict)]
+    if cells:
+        yield from (["", f"[{'.'.join(map(key, at))}]"] if at else [""])
+        yield from cells
+    for k, v in data.items():
+        if isinstance(v, dict):
+            yield from _tables(v, (*at, k))
+
+
+def _without_none(data):
+    return {k: v for k, v in ((k, _without_none(v) if isinstance(v, dict) else v) for k, v in data.items()) if v is not None and v != {}}
+
+
+def write_local(values, path=None):
+    """`path`(기본은 `site_path()`) 곁의 `site.local.toml` 에 `values` 를 덮어 적는다 → 바뀌었나. `values` 는 `{"console": {"bind": "127.0.0.1"}}`
+    꼴이고, None 인 칸은 지운다. 남는 칸이 없으면 파일도 지운다. 적힌 다른 칸은 남고 주석은 안 남는다. 덮은 설정이 못 읽힐 것이면 `SiteError` 고
+    아무것도 안 바꾼다. 비밀값은 안 적는다."""
+    import wdhome        # 함수 안 — 이 파일은 관제소 모듈 없이도 실린다
+    path = site_path() if path is None else path
+    top = wdhome.own_in_test(local_path(path))
+    if os.path.lexists(top) and not os.path.isfile(top):
+        raise SiteError(f"site.local.toml 을 못 고친다 — {top}: 일반 파일이 아니다")
+    old = load_one(top)
+    new = _without_none(_over(copy.deepcopy(old), copy.deepcopy(values)))
+    if new == old:
+        return False
+    if not new:
+        os.unlink(top)
+        return True
+    text = "\n".join([LOCAL_HEAD, *_tables(new)]) + "\n"
+    if tomllib.loads(text) != new:
+        raise SiteError(f"site.local.toml 을 지은 글이 값과 다르다 — {top}")
+    fd, tmp = tempfile.mkstemp(prefix=".site.local.toml.new.", dir=os.path.dirname(top))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, top)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return True
+
+
+def load_one(path):
+    """그 파일 하나의 dict. 일반 파일이 아니면 {} 이고, 깨진 TOML 이면 `SiteError`."""
     if not os.path.isfile(path):
         return {}
     try:
@@ -109,6 +200,14 @@ def personal_src(wd_dir, use_site=True):
         return os.path.expanduser(v)
     sib = os.path.join(os.path.dirname(os.path.abspath(wd_dir)), "watchdog-personal")
     return sib if os.path.isdir(sib) else ""
+
+
+def console_redirect():
+    """`[console] redirect` 의 글(꼴은 `config` 가 잰다), 안 쓰면 None. 환경변수로 자리를 정한 콘솔(사본, 여분 포트)은 이 값을 안 쓴다 — 평문 요청이
+    운영 콘솔로 새고, 제 명령이 운영으로 간다."""
+    if os.environ.get("OPS_SVC_HOST") or os.environ.get("OPS_SVC_PORT"):
+        return None
+    return get("console.redirect") or None
 
 
 def reset_for_tests():

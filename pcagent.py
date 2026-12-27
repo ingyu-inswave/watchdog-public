@@ -42,7 +42,7 @@ ssh 키의 `command=` 로 이 파일을 묶어 두면 관제소는 아래 ssh �
                     이어지는 동안 산다. `feed=` 가 있으면 관제소 코드의 `feeder.py` 를 자식으로 띄워 그 말을 나르고(`_Feed`),
                     `errand=` 가 있으면 `errand.py` 를 띄워 부탁과 답을 나른다(`_Errand`). `loopback` 이 아닌데 `errand=` 가 있으면
                     ssh 가 콘솔로 가는 소켓 `run/console.<이음>.sock` 도 넘긴다. `run/pc-name` 에 이 PC 의 이름을 적고
-                    `run/console.sock` 을 함께 바꿔 끼운다. `errand=` 면 맥박마다 작업 허가도 묻는다(`_Permit`)
+                    `run/console.sock` 을 함께 바꿔 끼운다. 화면 미리보기의 `run/preview.sock` 도 오면 끼운다. `errand=` 면 맥박마다 작업 허가도 묻는다(`_Permit`)
 
 관제소의 코드를 받는 동사(판 10, 이슈 #20676). 다리가 따로 부르고 번호는 `link` 의 것이다. 쓰는 자리는 `<PC 쪽 자리>/code*` 와 상태 뿌리의 두 파일이다::
 
@@ -106,7 +106,7 @@ import time
 import urllib.request
 import zlib
 
-AGENT_VERSION = 10                                   # 10: `link` 의 `errand=`(부탁과 작업 허가, 이슈 #20676). 9: `link` 의 `feed=`(거울, 이슈 #20676). 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
+AGENT_VERSION = 11                                   # 11: `link` 이 `preview.sock` 도 받는다(앞문, 이슈 #20676). 10: `link` 의 `errand=`(부탁과 작업 허가, 이슈 #20676). 9: `link` 의 `feed=`(거울, 이슈 #20676). 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
 PROTO = 1
 PROTO_RUN = 1                                        # submit 요청 꼴의 판
 MEM_FLOOR_MB = 2048
@@ -193,7 +193,8 @@ SLIM_MARK = b"WDSL"                                  # 작은 사본의 표지(`
 VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "perf": (0, 1), "probe": (0, 1), "submit": (1, 1), "poll": (1, 1), "cancel": (1, 1),
              "log": (1, 2), "results": (1, 1), "sync-has": (3, 3), "sync-put": (3, 3), "seed-has": (1, 1),
              "copy-begin": (0, 0), "copy-rsync": (4, 24), "copy-keep": (1, 1), "copy-put": (1, 1), "copy-done": (0, 0),
-             "copy-tidy": (0, 0), "link": (2, 5), "code-conf": (1, 1), "code-put": (2, 2), "code-plugin": (1, 1)}
+             "copy-tidy": (0, 0), "link": (2, 5), "code-conf": (1, 1), "code-put": (2, 2), "code-plugin": (1, 1),
+             "owner": (0, 0)}
 VERBS_SSH = tuple(VERB_ARGS)
 VERBS_LOCAL = VERBS_SSH + ("open", "close", "_run", "_maint", "_copy-tidy")
 _LOCAL_ARGS = {"open": (0, 0), "close": (0, 0), "_run": (1, 1), "_maint": (1, 1), "_copy-tidy": (0, 0)}
@@ -219,7 +220,7 @@ _WHEN_RE = re.compile(r"[0-9]{8}-[0-9]{6}")
 _DAY_RE = re.compile(r"[0-9]{8}")
 _LINK_GEN_RE = re.compile(r"0|[1-9][0-9]{0,8}")
 _LINK_NONCE_RE = re.compile(r"[0-9a-f]{8,16}")
-_LINK_SOCK_RE = re.compile(r"(db|console)\.[0-9a-f]{8,16}\.sock")
+_LINK_SOCK_RE = re.compile(r"(db|console|preview)\.[0-9a-f]{8,16}\.sock")
 _LINK_FEED_RE = re.compile(r"feed=([a-z0-9][a-z0-9-]{0,23})")         # 등록 PC 이름 — `mirror` 의 폴더 이름이 된다
 _LINK_ERRAND_RE = re.compile(r"errand=([a-z0-9][a-z0-9-]{0,23})")
 _ERRAND_ID_RE = re.compile(r"[0-9a-f]{32}")
@@ -1675,7 +1676,8 @@ def copy_rsync_argv(root, words):
         _need(not os.path.islink(dest), "사본 자리가 심링크다")
     if day is not None:
         flags = flags + ["--backup-dir", _copy_dir(root, "trash/%s/%s" % (day, rel))]
-    return ["rsync", "--server"] + flags + [".", dest]
+    # 견주는 것은 받는 쪽이다. 나노초까지 견준다(`--modify-window=-1`) — 안 그러면 크기와 초가 같은 새 글이 안 온다
+    return ["rsync", "--server"] + flags + ["-@-1", ".", dest]
 
 
 def copy_receive_argv(root, repo):
@@ -1700,7 +1702,8 @@ def copy_begin(root):
     sv = os.statvfs(top)
     mtime = _try(os.stat, os.path.join(top, "manifest.json"))
     return {"ok": True, "free": sv.f_bavail * sv.f_frsize, "size": sv.f_blocks * sv.f_frsize,
-            "keeps": _keeps(_copy_dir(root, "db/keep")), "manifest_at": mtime.st_mtime if mtime else None}
+            "keeps": _keeps(_copy_dir(root, "db/keep")), "manifest_at": mtime.st_mtime if mtime else None,
+            "watch": os.path.lexists(os.path.expanduser("~/.config/systemd/user/watchdog-copywatch.timer"))}
 
 
 def keep_drop(names, made):
@@ -1982,6 +1985,19 @@ def _link_seen(root):
     return int(text)
 
 
+def owner_row(root):
+    """이 PC 가 아는 관제소: 여기인가, 번호, 이름, 받아 본 가장 큰 번호. 읽기만 한다. 되살아난 옛 관제소가 묻는다(`ownerask.look`)."""
+    got = _link_owner(root)
+    if got is None:
+        return {"ok": True, "here": True, "gen": 0, "owner": "", "seen": _link_seen(root)}
+    try:
+        with open(os.path.join(root, "owner.json"), encoding="utf-8") as fh:
+            said = json.load(fh)
+        return {"ok": True, "here": said["here"], "gen": said["gen"], "owner": said["owner"], "seen": _link_seen(root)}
+    except (OSError, ValueError, LookupError, TypeError) as exc:
+        raise Refusal("bad-owner", "주인 파일이 읽는 사이에 바뀌었다(%s)" % type(exc).__name__)
+
+
 _NO_WORKER = ("is-owner", "no-owner")                # 이 PC 가 관제소 PC 이거나 한 PC 짜리다 — `link_allowed` 의 코드
 
 
@@ -2060,15 +2076,20 @@ def _link_points(run, kind="db"):
 
 
 def _socks(nonce, name=""):
-    """이 이음이 놓는 소켓 — `{링크의 갈래: 소켓 파일}`. 콘솔의 것은 부탁을 받는 작업자(`name` 이 그 이름)에만 온다."""
-    return {kind: "%s.%s.sock" % (kind, nonce) for kind in (("db", "console") if name else ("db",))}
+    """이 이음이 놓는 소켓 — `{링크의 갈래: 소켓 파일}`. 콘솔과 화면 미리보기의 것은 부탁을 받는 작업자(`name` 이 그 이름)에만 온다."""
+    return {kind: "%s.%s.sock" % (kind, nonce) for kind in (("db", "console", "preview") if name else ("db",))}
 
 
 def _link_take(run, nonce, gen, loopback, name=""):
     """`db.sock` 과 `console.sock` 을 이 이음의 소켓으로 함께 바꿔 끼우고 앞의 소켓 파일을 치운다. ssh 가 끊겨도 받는 쪽에 소켓 파일은
-    남는다. 이 PC 의 이름은 그 앞에 적는다 — 콘솔에 닿는 명령이 제 세션을 남의 것으로 읽지 않게. 못 적으면 아무것도 안 바꾼다."""
+    남는다. 이 PC 의 이름은 그 앞에 적는다 — 콘솔에 닿는 명령이 제 세션을 남의 것으로 읽지 않게. 못 적으면 아무것도 안 바꾼다.
+    `preview.sock` 은 온 것만 끼운다. 옛 다리는 안 넘기고, 넘기는 다리는 콘솔의 것보다 먼저 놓는다 — 콘솔의 것이 섰는데 없으면 안 온다."""
     mine, until = _socks(nonce, name), time.monotonic() + LINK_SOCK_S
-    for sock in mine.values():
+    for kind, sock in list(mine.items()):
+        if kind == "preview":
+            if not _own_sock(os.path.join(run, sock)):
+                del mine[kind]
+            continue
         while not _own_sock(os.path.join(run, sock)):
             if time.monotonic() >= until:
                 raise Refusal("no-socket", "ssh 가 넘긴 소켓이 없다(%s)" % sock)
@@ -2076,7 +2097,7 @@ def _link_take(run, nonce, gen, loopback, name=""):
     with _link_lock(run):
         if name:
             _put_name(run, name)
-        old = [_link_points(run, kind) for kind in mine]
+        old = [_link_points(run, kind) for kind in _socks(nonce, name)]
         for kind, sock in mine.items():
             tmp = os.path.join(run, sock + ".new")
             with contextlib.suppress(FileNotFoundError):
@@ -2105,7 +2126,7 @@ def _put_name(run, name):
 
 
 def _link_leave(run, nonce, name=""):
-    """제 소켓 파일을 지우고, `db.sock` 이 아직 제 것이면 그것도 걷는다. `console.sock` 링크와 `pc-name` 은 남긴다 — 링크가 없으면 명령이
+    """제 소켓 파일을 지우고, `db.sock` 이 아직 제 것이면 그것도 걷는다. `console.sock`·`preview.sock` 링크와 `pc-name` 은 남긴다 — 링크가 없으면 명령이
     말없이 직접 주소로 가고, 가리키는 곳이 없는 링크면 「다리가 끊겼다」고 말한다."""
     with _link_lock(run):
         if _link_points(run) == _socks(nonce)["db"]:
@@ -2117,10 +2138,12 @@ def _link_leave(run, nonce, name=""):
 
 def _no_console(run):
     """부탁 없이 이어졌다 — 콘솔의 소켓은 다시 안 온다. 끊긴 링크가 남으면 이 PC 의 명령이 모두 「다리가 끊겼다」로 진다."""
-    with _link_lock(run), contextlib.suppress(FileNotFoundError):
-        path = os.path.join(run, "console.sock")
-        if os.path.islink(path) and not _own_sock(os.path.join(run, _link_points(run, "console"))):
-            os.unlink(path)
+    with _link_lock(run):
+        for kind in ("console", "preview"):
+            path = os.path.join(run, kind + ".sock")
+            if os.path.islink(path) and not _own_sock(os.path.join(run, _link_points(run, kind))):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
 
 
 def _uptime():
@@ -3184,6 +3207,11 @@ def _do(verb, rest, env, stdin, stdout):
         return {"ok": True, "proto": PROTO, "version": AGENT_VERSION}, 0
     if verb == "stat":
         return stat(), 0
+    if verb == "owner":
+        try:
+            return owner_row(_state_root(env)), 0
+        except Refusal as exc:
+            return _refused(exc)
     if verb == "perf":
         return perf(procs=bool(rest)), 0
     if verb in ("open", "close"):

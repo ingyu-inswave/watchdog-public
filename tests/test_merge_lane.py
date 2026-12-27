@@ -188,7 +188,8 @@ def test_before_retry_parts():
     def text(h):
         return h[h.index('<p class="meta">') + len('<p class="meta">'):h.index("</p></div></li>")]
     band = {"rid": 7, "expect_end_hm": "15:06", "late_sec": None}
-    h = merge_lane.before_html("EdgeSquare", halted=True, band=band, host="lg", pace="", merged_id=None)
+    h = merge_lane.before_html("EdgeSquare", halted=True, band=band, host="lg", pace="", merged_id=None,
+                               in_base=False)
     assert text(h) == ("EdgeSquare 줄은 지금 정지 — 재시도해도 정지가 풀린 뒤(15:06쯤) 차례에 든다 · lg 에서 큐 7 가 "
                        "도는 중 — 보통 빠르기 · 같은 브랜치의 머지 기록 없음 — 빈 머지 커밋 걱정 없음")
     assert "<b>다시 돌리기 전에</b>" in h
@@ -200,6 +201,17 @@ def test_before_retry_parts():
     assert "— pytest 보통보다 13% 느림" in text(h)
     h = merge_lane.before_html("EdgeSquare", halted=False, band=None, host="", pace="", merged_id=12)
     assert text(h) == "같은 브랜치의 머지 기록 있음(큐 12) — 빈 머지 커밋 걱정"
+
+
+def test_before_retry_says_no_worry_only_when_measured():
+    """이슈 #20754 — 등록한 커밋이 이미 기준 브랜치에 있는데 「걱정 없음」이라고 말했다."""
+    def said(**k):
+        return merge_lane.before_html("x", halted=False, band=None, host="", pace="", merged_id=None, base="main", **k)
+    assert "걱정 없음" in said(in_base=False)
+    for k, want in (({"in_base": None}, "main 에 이미 들었는지 못 쟀다"),
+                    ({"in_base": False, "tail": True}, "등록한 커밋은 이미 main 에 있다 — 재시도하면 그 뒤에 붙은 커밋만 들어간다"),
+                    ({"in_base": True}, "브랜치의 내용이 이미 main 에 있다 — 빈 머지 커밋 걱정")):
+        assert want in said(**k) and "걱정 없음" not in said(**k)
 
 
 def test_hosts_of_pcrun_gate_names_the_pc(monkeypatch):

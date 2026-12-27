@@ -1,7 +1,7 @@
 """새 이슈의 세션을 띄울 PC 고르기(이슈 #20676 판 7, 설계 5.3절).
 
 부르는 자리는 `sessguard.launch_spot` 하나다 — 가드, 미리 보기, 발사가 모두 거기를 지나므로 같은 표본에서 같은 답을 듣는다. 앞 회차가 있는 이슈는
-고르지 않고 그 PC 의 자리만 묻는다(`full`). 사람이 고른 이슈는 여기 오지 않고, 다른 PC 가 없으면 이 모듈을 싣지도 않는다.
+고르지 않고 그 PC 의 자리만 묻는다(`full`). 세션을 안 받게 된 관제소 PC 에서 돈 것만 다시 고른다(`stays`). 사람이 고른 이슈는 여기 오지 않고, 다른 PC 가 없으면 이 모듈을 싣지도 않는다.
 
 - **후보**는 관제소 PC 와 「세션까지」 받는 작업자 가운데 그 저장소에서 세션을 띄울 수 있는 곳이다(`Facts.takes`). 폴더가 있는데 지금만 못 받는 작업자
   (닿지 않는다, 빼 두었다, 전원·사내망·닫음, 갖출 것이 모자라거나 모른다)는 「안 받는 곳」이 아니라 기다릴 곳이다.
@@ -10,7 +10,9 @@
   평균이라 막 뜬 세션을 모른다. 그래서 5분 안에 선 세션을 코어 하나씩으로 얹는다 — 안 얹으면 잇따라 띄우는 이슈가 모두 같은 PC 로 간다.
 - 후보가 모두 찼거나 잠깐 못 받는 것뿐이면 `hold` 가 선다. 저절로 띄우는 길은 실패로 세지 않고 다음 차례를 기다린다(`sessguard.waits`).
 - **계정**에 여유가 있는 곳을 먼저 고른다(`Facts.spent`). 여유를 모르는 곳은 있는 것으로 친다.
-- API 모델 이슈, 이슈 조정자, 조수, 저장소 없는 일은 늘 관제소 PC 이고 자리도 안 본다(`_pinned`)."""
+- API 모델 이슈, 이슈 조정자, 조수, 저장소 없는 일은 늘 관제소 PC 이고 자리도 안 본다(`_pinned`).
+- **세션을 안 받는 관제소 PC**(`hub_only`)면 API 모델 이슈만 그렇다. 나머지는 세션 PC 가운데서 고르고, 이슈 없는 세션은 `session_pc` 가,
+  짧은 Claude 호출(`-p`)은 `short_pcs` 가 고른다."""
 import datetime
 import functools
 import os
@@ -54,6 +56,29 @@ def plant_local(conn, now):
     conn.execute("INSERT INTO setting(key, value, updated) VALUES (?, '1', ?)", (PLANTED, pcs._stamp(now)))
 
 
+def _hub_runs(conn, hub):
+    """관제소 PC 의 행 `hub` 이 세션을 안 받나 — 옮겨 심기 앞의 「무거운 실행만」은 처음 값이지 고른 값이 아니다."""
+    return hub is not None and hub["jobs"] != "session" and bool(tracker.setting_get(conn, PLANTED))
+
+
+def others():
+    """세션을 받는 작업자가 등록돼 있을 수 있나 — 파일만 보고 SQL 이 없다. 못 훑으면 있다고 본다."""
+    import pclink               # 함수 안 — 다리의 모듈이라 고르기만 할 때는 안 싣는다
+    try:
+        return pclink.wants_any() or sessguard.has_far()
+    except sessguard.RegistryError:
+        return True
+
+
+def hub_only(conn):
+    """세션을 안 받는 관제소 PC 인가 — 이 PC 의 행이 「무거운 실행만」이고 세션을 받는 작업자가 있다. 저장소 없는 일, 조수, 조정자, 자리가 `console` 인 세션
+    배치, 짧은 Claude 호출이 이 하나로 자리를 정한다. 다른 PC 가 없으면 SQL 이 없다."""
+    if owner.worker() or not others():
+        return False
+    table = pcs.rows(conn)
+    return bool(_takers(table)) and _hub_runs(conn, next((r for r in table if r["ssh"] == "local"), None))
+
+
 def _takers(rows):
     """등록 행들 가운데 세션을 받는 작업자. 지금 받을 수 있는지는 `Facts.takes` 가 본다."""
     return [r for r in rows if r["ssh"] != "local" and r["jobs"] == "session" and r["session_slots"] and not leaving(r)]
@@ -69,12 +94,14 @@ class Facts:
         self.conn, self.now, table = conn, time.time(), pcs.rows(conn)
         self.far = {r["name"]: r for r in _takers(table)}
         self.off = {r["name"] for r in table if r["ssh"] != "local" and pcs.is_off(r, self.now)}
+        self.alone = False              # `hub_only` 의 답. `hub_runs` 는 부르는 쪽이 이 물음만을 위해 바꿀 수 있다
         self.hub, self.hub_runs, self.order, self.rows, self.seen = None, False, "", (), set()
+        self.opened = set()             # 닿지 않아도 닿는 것으로 칠 PC(`opens`)
         self.board, self.samples, self._live, self._takes, self._late, self._spent, self.sent = {}, {}, {}, {}, {}, {}, {}
         if not self.far:
             return
         self.hub = next((r for r in table if r["ssh"] == "local"), None)
-        self.hub_runs = self.hub is not None and self.hub["jobs"] != "session" and bool(tracker.setting_get(conn, PLANTED))     # 사람이 세션을 안 받게 했다
+        self.hub_runs = self.alone = _hub_runs(conn, self.hub)
         self.order = defaults.get(conn, "launch.pc_order")
         state = pcs.read_state() or {}
         fresh = self.now - (state.get("ts") or 0) <= pcs.STATE_FRESH_S
@@ -121,7 +148,7 @@ class Facts:
             repos.launch_path(self.conn, key, executor_id=pc or "local", make=False)
         except repos.FarUnready as e:       # 폴더가 있는지 아직 모른다 — 갖출 것을 본 기록이 그 저장소가 없다고 하는 곳만 안 기다린다
             st = pcready.state(pc)
-            return (self.late(pc) or e.why) if st["ok"] or st["at"] is None or key in st["repos"] else None
+            return (self.late(pc) or e.why) if st["ok"] or st["at"] is None or key in st["repos"] or key == repos.NO_REPO else None
         except repos.NoLaunchRepo:
             return None
         if pc == HUB:
@@ -139,7 +166,7 @@ class Facts:
         row, seen = self.far[pc], self.board.get(pc) or {}
         if pc in self.off:
             return _aside(pc)
-        if sessguard.away_why(pc):
+        if pc not in self.opened and sessguard.away_why(pc):
             return sessguard.wait_why(pc)
         codes = {r["code"] for r in pcs.reasons(row, {"last_ok_at": None, **seen, "kind": seen.get("kind") or "ok"} if seen else None, self.now)}
         if why := next((text for code, text in _LATE.items() if code in codes), ""):
@@ -221,10 +248,29 @@ def lacks(pc, key=None):
 
 def _pinned(conn, iid, f, key, tags):
     """늘 관제소 PC 에서 도는 이슈인가. `tags` 는 이미 읽은 태그 글이다(None 이면 읽는다)."""
-    if not f.claude or key in ("", repos.NO_REPO):
+    if not f.claude or key == "":
         return True
+    if f.alone:
+        return False
+    return key == repos.NO_REPO or _treeless(conn, iid, tags)
+
+
+def _treeless(conn, iid, tags):
+    """워크트리를 안 만드는 이슈인가 — 이슈 조정자와 조수다."""
     tags = (tracker.get(conn, iid) or {}).get("tags") if tags is None else tags
     return tracker.has_coord_tag(tags) or not {secretary_ledger.TAG, secretary_ledger.TEMP_TAG}.isdisjoint((tags or "").split(","))
+
+
+STAYS = "앞 회차의 워크트리가 관제소 PC 에 있다"
+
+
+def stays(conn, iid, f, key, tags, chat):
+    """앞 회차가 관제소 PC 에서 돈 이슈를 거기서 잇는 까닭 — 새로 골라도 되면 빈 글이다. 고르지 않는 관제소면(관제소 PC 가 세션을 받는다, API 모델이다, 저장소를 안 정했다)
+    None. 저장소 이슈는 커밋 안 한 변경이 거기 있어 잇는다. 사람이 고르면 다른 PC 로 간다. `chat()` 은 일반 대화인가다."""
+    key = repos.repo_key_for(conn, iid) if key is None else key
+    if not f.alone or not f.claude or key == "":
+        return None
+    return "" if key == repos.NO_REPO or _treeless(conn, iid, tags) or chat() else STAYS
 
 
 def pick(conn, iid, repo=None, *, rows=None, facts=None, tags=None):
@@ -238,14 +284,70 @@ def pick(conn, iid, repo=None, *, rows=None, facts=None, tags=None):
     key = repos.repo_key_for(conn, iid) if repo is None else repo
     if _pinned(conn, iid, f, key, tags):
         return sessguard.Spot()
+    return _spot(f, key, lambda: not (_treeless(conn, iid, tags) or sessguard.talk(conn, iid)))
+
+
+def session_pc(conn, key):
+    """이슈 없는 세션이 저장소 `key`(「저장소 없음」도)로 뜰 자리 → `sessguard.Spot`. 관제소 PC 가 세션을 받으면 늘 거기다(빈 `Spot`). 자리가 다 찬 것은 기다리지 않는다 —
+    배치는 제 때에 뜬다."""
+    if not hub_only(conn):
+        return sessguard.Spot()
+    f = Facts(conn)
+    if not f.claude:
+        return sessguard.Spot()
+    spot = _spot(f, key)
+    return spot._replace(hold="") if spot.hold == FULL else spot
+
+
+def opens(conn, key, shut):
+    """`shut(pc)`(부탁의 길만 잠깐 닫혔다)인 작업자 가운데 그 길만 열리면 `key` 의 세션을 받을 곳이 있나. 빼 두었거나 갖출 것이 모자란 곳은 아니다."""
+    f = Facts(conn)
+    f.opened = {pc for pc in f.far if shut(pc)}
+    return any(f.takes(pc, key) == "" for pc in f.opened)
+
+
+def short_pcs(conn, key=None):
+    """짧은 Claude 호출(`-p`)이 돌 세션 PC 들을 고르는 차례대로 → `(이름들, 하나도 없는 까닭)`. 관제소 PC 가 세션을 받으면 None 이다 — 지금처럼 여기서 돈다. `key` 는
+    그 PC 에 있어야 할 저장소(「저장소 없음」이면 중립 폴더의 신뢰)이고, 폴더를 안 읽는 호출은 안 준다. 자리는 안 센다: 한 턴이면 끝난다. 앞의 PC 가 안 했다는 것을
+    알 때(`errand.Refused`)만 다음으로 간다."""
+    if not hub_only(conn):
+        return None
+    f = Facts(conn)
+    if not f.claude:
+        return None
+    said = {pc: (f.late(pc) or _lacking(pc)) if key is None else f.takes(pc, key) for pc in f.far}
+    able = sorted((pc for pc, why in said.items() if why == ""), key=lambda pc: (f.spent(pc), *f.turn(pc)))
+    if able:
+        return able, ""
+    late = next(filter(None, said.values()), "")
+    return [], late.removesuffix(sessguard.WAIT_TAIL) + " 지금은 돌릴 곳이 없다" if late else f"세션을 받는 PC 가운데 {key} 저장소가 있는 곳이 없다"
+
+
+def _lacking(pc):
+    """작업자 `pc` 가 갖출 것이 모자란 까닭, 갖췄으면 빈 글. 저장소는 안 본다."""
+    if pcready.ok(pc):
+        return ""
+    st = pcready.state(pc)
+    return f"{pc} 에 갖출 것이 모자라({st['why'] or next((i['text'] for i in pcready.missing(st)), '까닭을 모른다')}){sessguard.WAIT_TAIL}"
+
+
+def _spot(f, key, asks=lambda: False):
+    """형편 `f` 에서 저장소 `key` 의 새 세션이 뜰 자리. `asks()` 는 사람이 PC 를 고르는 칸이 있는 이슈인가다 — 대화, 조수, 조정자, 배치에는 없다."""
     said = {pc: f.takes(pc, key) for pc in (HUB, *f.far)}
     able = [pc for pc, why in said.items() if why == ""]
     if not able:
         # 사람이 누르면 뜰 수 있는 곳, 닿지 않는 곳, 빼 둔 곳 차례로 댄다
         late = min(((pcs.is_off(f.far[pc], f.now), bool(sessguard.away_why(pc)), i, pc) for i, (pc, why) in enumerate(said.items()) if why), default=None)
-        if late is None:
-            return sessguard.Spot()             # 관제소 PC 가 제 까닭으로 거절한다
-        return sessguard.Spot(HUB if late[0] else late[-1], "", said[late[-1]])
+        if late is None:                        # 관제소 PC 가 제 까닭으로 거절한다. 세션을 안 받는 PC 면 폴더가 있어도 저절로는 안 띄운다
+            if not f.alone:
+                return sessguard.Spot(HUB)
+            none = f"세션을 받는 PC 가운데 {key} 저장소가 있는 곳이 없"
+            if asks():
+                return sessguard.FirmSpot(HUB, "", f"{none}어, 그 PC 에 저장소를 놓거나 관제소 PC 를 고를 때까지{sessguard.WAIT_TAIL}")
+            return sessguard.Spot(HUB, f"{none}다", f"{none}어{sessguard.WAIT_TAIL}")
+        if late[0]:
+            return (sessguard.FirmSpot if f.alone else sessguard.Spot)(HUB, "", said[late[-1]])
+        return sessguard.Spot(late[-1], "", said[late[-1]])
     room = [pc for pc in able if not f.shut(pc)]
     paid = [pc for pc in room or able if not f.spent(pc)] or room or able
     best = min(paid, key=f.turn)
@@ -281,10 +383,10 @@ def elsewhere(conn, key):
     """저장소 `key` 의 세션을 받는 작업자가 있나 — 지금 잠깐 못 받는 곳도 센다. 다른 PC 가 없으면 SQL 이 없다. 못 읽으면 거짓이다: 부르는 쪽이
     관제소 PC 의 까닭을 말한다."""
     try:
-        if owner.worker() or key in ("", repos.NO_REPO) or not sessguard.has_far():
+        if owner.worker() or key == "" or not sessguard.has_far():
             return False
         f = Facts(conn, ())
-        return bool(f.far) and f.claude and any(f.takes(pc, key) is not None for pc in f.far)
+        return bool(f.far) and (key != repos.NO_REPO or f.alone) and f.claude and any(f.takes(pc, key) is not None for pc in f.far)
     except sessguard.RegistryError:
         return False
 

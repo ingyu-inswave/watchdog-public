@@ -344,13 +344,14 @@ if [ -n "$WD_INST" ]; then
 fi
 if [ -f "$SITE" ]; then
     # 사용자 머신의 site.toml(deploy-console 의 site-install 이 깐다)은 [paths] cli_bin 을 적는다 — 팀 초안은 비운다.
-    site_cli_bin="$(python3 -c 'import sys, tomllib
+    site_cli_bin="$(python3 -c 'import sys
+sys.path.insert(0, sys.argv[2])
+import sitecfg
 try:
-    with open(sys.argv[1], "rb") as f:
-        paths = tomllib.load(f).get("paths") or {}
+    paths = sitecfg.load(sys.argv[1]).get("paths") or {}
     print("1" if isinstance(paths, dict) and paths.get("cli_bin") else "")
 except Exception:
-    print("")' "$SITE")"
+    print("")' "$SITE" "$SRC")"
     [ -z "$site_cli_bin" ] \
         || die "사용자 머신 — bin/deploy-console 을 써라($SITE 가 [paths] cli_bin 을 적었다. 팀 설치 초안은 비워 둔다). 아무것도 쓰지 않았다"
     site_ok "$SITE" || die "사이트 설정이 깨졌다($SITE) — 고친 뒤 다시 돌려라"
@@ -421,18 +422,18 @@ fi
 read_team_facts() {
     local team_facts
     team_facts="$(python3 - "$SITE" "$SRC" "$WD_HOME/team-token" "$JOIN_URL" <<'PY'
-import os, sys, tomllib
+import os, sys
 site, src, default, join = sys.argv[1:5]
+sys.path.insert(0, src)
+import sitecfg
 try:
-    with open(site, "rb") as f:
-        team = tomllib.load(f).get("team")
+    team = sitecfg.load(site).get("team")
 except (OSError, ValueError):
     team = None
 team = team if isinstance(team, dict) else {}
 text = lambda k: team[k].strip() if isinstance(team.get(k), str) else ""
 url = text("url").rstrip("/")
 if join:
-    sys.path.insert(0, src)
     import installjoin
     url = installjoin.check_url(join)
 print(url)

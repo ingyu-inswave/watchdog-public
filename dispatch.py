@@ -17,6 +17,7 @@ import config
 import defaults
 import driver
 import errand
+import hold
 import ops
 import owner
 import peersock
@@ -336,6 +337,13 @@ def _namesakes(pc, name):
     return sorted({r["bg"] for r in rows if r["name"] == name and r.get("pc", "") == ("" if pc == mirror.LOOP else pc)})
 
 
+def _held(name, why):
+    """관제소가 멈춰 있어 안 띄운 답. 저절로 띄우는 자리는 풀린 뒤의 차례에 다시 한다."""
+    res = PutOff((name, 2, f"refused: {why}"))
+    res.why, res.code = why, "hold"
+    return res
+
+
 class Launched(tuple):
     """받은 모델이나 effort 를 구동기가 안 받아 바꿔 띄운 발사의 `run_claude` 결과. 모양은 `(이름, rc, 출력)` 그대로고, `used` 는
     바뀐 칸의 실제 값(`model`·`effort`, effort 없이 띄웠으면 ''), `note` 는 사람에게 보일 한 줄이다 — 아무도 안 고른 값
@@ -470,7 +478,7 @@ def until_seen(pc, bg):
 
 def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
                effort=None, skip_perms=False, perm_mode=None, kind=None, issue_id=None, picked=None, ctx_max=None, pc="", tie=None,
-               heir=None):
+               heir=None, placed=False):
     """세션 발사. (이름, rc, 출력요약). `work` 를 지난다(이슈 #1153) — 몸통은 고른 구동기(`driver.pick`)의 `start`, Claude 면
     `_launch_now`. 구동기를 못 고르면 `(label, 2, "refused: <사유>")` 다. Claude 밖의 구동기면 페이로드에 `driver` 를 싣고
     모델과 노력을 그 구동기의 목록에 맞춘다(`driver.fit`). 고른 값을 바꿔 띄웠으면 결과가 `Launched` 다 — 세션의 모델·effort 를
@@ -490,15 +498,28 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
 
     `pc`(이슈 #20676, `launch_place` 의 둘째 값)를 주면 그 PC 에 시킨다. 값에 `pc` 와 부탁의 번호 `ask` 가 실리고, 떴는지 모르면
     `errand.Unsure` 가 오르며 행은 정산(`errand.settle`)이 푼다. `tie` 는 그때 세션을 이슈에 붙이는 데 쓸 칸(`issues.bind_settled`)이라 작업자에는 안
-    보낸다. 띄우기 앞에 있던 같은 이름의 세션도 거기 적는다(`before`). 안 보낸 것을 알면 결과가 `PutOff` 다. Claude 세션만이고
-    한 번짜리(`once`)는 못 보낸다. `tie` 가 있는 이 PC 의 발사는 `[pc] loopback_errand` 가 켜져 있으면 자기 다리를 지난다 — 그 세션은 이 PC 의 것으로 적힌다.
+    보낸다. 띄우기 앞에 있던 같은 이름의 세션도 거기 적는다(`before`). 안 보낸 것을 알면 결과가 `PutOff` 다. Claude 세션만이다. `tie` 가 있는 이 PC 의 발사는 `[pc] loopback_errand` 가 켜져 있으면 자기 다리를 지난다 — 그 세션은 이 PC 의 것으로 적힌다.
+
+    이슈의 한 번짜리(`once`)는 관제소 PC 가 세션을 안 받으면(`pcpick.hub_only`) `pc` 를 안 줘도 세션 PC 로 간다(`_once_places` — 자리와 PC 를 짝으로 다시 고르니
+    그때는 `cwd` 를 안 쓴다). 안 했다는 것을 아는 PC 는 넘기고, 했는지 모르면 `errand.Unsure` 가 그대로 오른다. 부르는 쪽이 한 번짜리에 `pc` 를 주면 거절이다 — `placed` 는
+    그 PC 를 여기서 고른 때만 선다.
 
     **담당 문턱**(이슈 #2294 판 C 3.9) — 이슈는 `issue_id`, 없으면 seq 꼴(`_issue_of`)이다. 팀 이슈이고 담당이 내가
     아니면(사람 발사 표지 안이면 넘겨받는다) 발사 없이 `(label, 2, "refused: <사유>")` 다. 사람 발사가 넘겨받는
     담당은 발사가 성공한 뒤(rc 0)에 쓴다(이월 결함 7) — 실패·거절된 발사는 담당을 바꾸지 않는다."""
     if kind is None:
         kind = "oneshot" if once else "launch"
+    if once and not pc and issue_id is not None and _far_maybe():
+        res = None
+        for at, there in _once_places(issue_id):
+            res = run_claude(prompt, seq, at, model, True, display, effort, skip_perms, perm_mode, kind, issue_id, picked, pc=there, placed=True)
+            if not isinstance(res, PutOff) or res.code == "hold":
+                break
+        if res is not None:
+            return res
     pc = "" if pc == CONSOLE_PC else pc
+    if work.current_id() is None and (said := hold.why()):          # 첨부를 놓기 앞이다. 확실한 확인은 `work.run` 이 행을 적은 뒤에 한다
+        return _held(display or claude_run.session_name(seq, prompt), hold.refusal(said))
     iid = issue_id if issue_id is not None else _issue_of(seq)
     why, take = _launch_gate(iid)
     if why:
@@ -518,12 +539,13 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
             payload.update(driver=name, **({"heir": list(heir)} if heir else {}))
         elif ctx_max:
             payload["ctx_max"] = int(ctx_max)
-        if pc and (name != driver.CLAUDE or once):
+        if pc and (name != driver.CLAUDE or once and not placed):
             raise work.Refused(f"{pc} 에는 {'한 번짜리 실행을 보내지 않는다' if once else 'Claude 세션만 띄운다'}")
         if pc:                          # 첨부 절의 `curl` 줄은 놓인 자리가 된다 — 못 놓으면 안 띄운다
             import issue_file
-            mark = _launches(iid) if iid else 0
+            mark = _launches(iid) if iid and not once else 0
             payload["prompt"] = issue_file.far_prompt(pc, prompt)
+        if pc and not once:             # 한 번짜리는 이슈 글만 읽는다 — 기준 브랜치도 겹친 띄우기도 안 본다
             import gather
             behind = ", ".join(filter(None, (_lead(pc, cwd), gather.share(pc, sec=SHARE_SEC))))
             # 놓는 동안에는 띄우는 중이라는 기록이 없어 다른 프로세스의 가드가 지나간다 — 그새 선 띄우기가 있으면 물러선다
@@ -541,7 +563,7 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
             _tell_behind(iid, pc, behind)
             raise
     except (Elsewhere, errand.Refused) as e:
-        off = isinstance(e, Elsewhere) or e.code in NOT_NOW + NOT_HERE
+        off = once or isinstance(e, Elsewhere) or e.code in NOT_NOW + NOT_HERE
         res = (PutOff if off else tuple)((display or claude_run.session_name(seq, prompt), 2, f"refused: {e}"))
         if off and not isinstance(e, Elsewhere):
             res.code = getattr(e, "cause", e.code)
@@ -549,6 +571,8 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
             import sessguard    # 함수 안 — sessguard 가 이 모듈을 싣는다
             res.why = f"{e.reason} —{sessguard.WAIT_TAIL}"
         return res
+    except work.Held as e:
+        return _held(display or claude_run.session_name(seq, prompt), str(e))
     except (driver.Refused, work.Refused) as e:
         # 거절(채우지 않은 자리표시 따위)은 지금 있는 실패 꼴로 접는다 — 발사는 일어나지 않았다.
         # 이름은 발사가 됐다면 붙었을 `claude --name`(display, 비면 wrapper 라벨 — `build_argv` 와 같다, 이슈 #1994).
@@ -643,6 +667,8 @@ def resume_claude(session_id, prompt, cwd, *, issue_id=None, raw=False):
     `subprocess.TimeoutExpired`(`errand.Unsure`)가 오른다. 그 PC 에서 이미 돌고 있으면 `Awake` 다. 다른 구동기의 세션에서 글이 들어갔는지
     모르면 `NotSure` 다. 다른 PC 가 있으면 그 세션의 이슈마다 띄우기 잠금을 쥔 채 가드를 다시 묻고(`sessguard.wake_alone`), 기다리면 풀리는
     까닭에 물러섰으면 `Turn` 이다. `raw` 면 글의 자리표시를 채우지 않는다 — 사람이 고른 코드가 든 글이다."""
+    if work.current_id() is None and (said := hold.why()):
+        return Shut((False, f"refused: {hold.refusal(said)}"))
     why, take = _launch_gate(issue_id)
     if why:
         return (False, f"refused: {why}")
@@ -658,6 +684,8 @@ def resume_claude(session_id, prompt, cwd, *, issue_id=None, raw=False):
         held, res = sessguard.wake_alone(session_id, lambda: work.run("resume", payload, **_lease(name)), once=name == driver.CLAUDE and not payload.get("pc"))
     except Elsewhere as e:
         return Shut((False, str(e)))
+    except work.Held as e:
+        return Shut((False, f"refused: {e}"))
     except driver.Unsure as e:
         return NotSure((False, str(e)))
     except (driver.Refused, driver.DriverError, work.Refused) as e:
@@ -869,24 +897,26 @@ def _unread(e):
 
 
 def _place_pc(conn, issue_id, kind, pick):
-    """세션을 띄울 다른 PC, 관제소 PC 면 빈 글(`sessguard.launch_spot`). 한 번짜리 도우미와 이슈 조정자는 늘 관제소 PC 다. 닿지 않거나 저절로
+    """세션을 띄울 다른 PC, 관제소 PC 면 빈 글(`sessguard.launch_spot`). 한 번짜리 도우미는 늘 관제소 PC 이고, 이슈 조정자는 관제소 PC 가 세션을 안 받을 때만(`pcpick.hub_only`) 다른 PC 로 간다. 닿지 않거나 저절로
     띄우는데 자리가 없으면 `repos.FarUnready` — 관제소 PC 로 떨어지지 않는다."""
     import repos
     import tracker
     import sessguard            # 함수 안 — sessguard 가 이 모듈을 싣는다
     if kind == "oneshot" or pick == CONSOLE_PC or issue_id is None and not pick:
-        return ""
+        return ""                                   # 이슈의 한 번짜리가 세션 PC 로 가는 길은 `_once_places` 다
     try:
-        pc, _why, hold = sessguard.launch_spot(conn, issue_id, pick)
+        spot = sessguard.launch_spot(conn, issue_id, pick)
     except (sessguard.RegistryError, sqlite3.Error) as e:
         if isinstance(e, sqlite3.Error) and not sessguard.busy(e):
             raise
         raise _unread(e) from e
-    if hold and not tracker.pressed():
-        raise repos.FarUnready(hold)
+    if spot.held:
+        raise repos.FarUnready(spot.held)
+    pc = spot.pc
     if pc and issue_id is not None:
         import coord
-        if coord.is_coord(tracker.get(conn, issue_id)):
+        import pcpick
+        if coord.is_coord(tracker.get(conn, issue_id)) and not pcpick.hub_only(conn):
             return ""
     if why := sessguard.away_why(pc):
         try:
@@ -916,7 +946,8 @@ def launch_place(conn, issue_id=None, *, repo=None, kind="launch", pc=None):
       그 카드의 폰 알림 한 통을 보낸다 — 부르는 쪽은 실패 글·알림을 따로 내지 않는다. 사람이 그 카드에 저장소를 고르지 않고 답한
       이슈는 다시 묻지 않는다 — 「사람이 띄울 판」 표식을 세우고 그 카드 번호를 `asked` 로 낸다(`repos.keep_stop`, 이슈 #20596). 고를 보기가 없으면 카드 없이 보통의
       `NoLaunchRepo`(`repos.NO_ASK_OPTS`)다 — 발사 자리 거절 갈래가 받는다.
-    - `oneshot` — 1회성 도우미(재해석·판 짜기)는 이슈 글만 읽고 관제소 CLI 를 부르니 중립 작업 폴더에서 뜬다(갈림길 1).
+    - `oneshot` — 1회성 도우미(재해석·판 짜기)는 이슈 글만 읽고 관제소 CLI 를 부르니 중립 작업 폴더에서 뜬다(갈림길 1). 관제소 PC 가 세션을 안 받으면
+      앞 회차의 PC 와 상관없이 지금 받는 세션 PC 다.
     - 그 밖(`launch` — 사람이 누른 띄우기)은 카드 없이 「저장소를 먼저 고른다」(`repos.PICK_FIRST`, 갈림길 2)."""
     import repos
     if issue_id is not None:
@@ -925,6 +956,8 @@ def launch_place(conn, issue_id=None, *, repo=None, kind="launch", pc=None):
         except repos.NoLaunchRepo:
             if kind != "oneshot":          # 1회성 도우미는 꼬리표를 못 달아도 아래에서 그 자리(안 정함이면 중립 폴더)로 뜬다
                 raise
+        if kind == "oneshot" and pc != CONSOLE_PC and (places := _once_in(conn, issue_id)):
+            return places[0]
     at = _place_pc(conn, issue_id, kind, pc)
     try:
         return repos.launch_cwd(conn, issue_id, repo=repo, executor_id=at or "local"), at
@@ -942,6 +975,37 @@ def launch_place(conn, issue_id=None, *, repo=None, kind="launch", pc=None):
     raise repos.UndecidedRepo(repos.asked_text(issue_id, seq), asked=did)
 
 
+def _once_in(conn, iid):
+    """이슈 `iid` 의 한 번짜리가 뜰 세션 PC 의 `[(cwd, PC)]` — 고르는 차례다. 관제소 PC 가 세션을 받으면 빈 목록이고, 받을 곳이 하나도 없으면 `repos.FarUnready` 다."""
+    import pcpick
+    import repos
+    import sessguard            # 함수 안 — `_place_pc` 와 같다
+    try:
+        key = repos.repo_key_for(conn, iid) or repos.NO_REPO
+        got = pcpick.short_pcs(conn, key)
+    except sessguard.RegistryError as e:
+        raise _unread(e) from e
+    if got is None:
+        return []
+    if not got[0]:
+        raise repos.FarUnready(got[1])
+    return [(repos.launch_path(conn, key, executor_id=pc), pc) for pc in got[0]]
+
+
+def _once_places(iid):
+    """`_once_in` — 연결이 없는 `run_claude` 용."""
+    import repos
+    import tracker
+    try:
+        conn = tracker.connect()
+        try:
+            return _once_in(conn, iid)
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as e:
+        raise repos.NoLaunchRepo(f"등록 표를 못 읽었다 — {e or e.__class__.__name__}") from e
+
+
 def _notify_ask(conn, iid, did):
     """새 저장소 카드의 폰 알림 한 통 — 세션이 올린 결정과 같은 길(`batch.push_new_decision`). 실패는 삼킨다(재알림은 batch tick)."""
     import repos
@@ -954,18 +1018,40 @@ def _notify_ask(conn, iid, did):
         pass
 
 
-def launch_place_open(issue_id=None, *, repo=None, kind="launch", pc=""):
+def _far_maybe():
+    import pcpick               # 함수 안 — sessguard 를 싣는다
+    return pcpick.others()
+
+
+def _free_pc(conn, repo):
+    """이슈 없는 세션이 뜰 다른 PC, 관제소 PC 면 빈 글(`pcpick.session_pc`). 세션을 안 받는 관제소 PC 인데 받을 곳이 없으면 `repos.FarUnready`."""
+    import pcpick
+    import repos
+    import sessguard            # 함수 안 — `_place_pc` 와 같다
+    try:
+        spot = pcpick.session_pc(conn, repo or repos.NO_REPO)
+    except sessguard.RegistryError as e:
+        raise _unread(e) from e
+    if spot.hold:
+        raise repos.FarUnready(spot.hold)
+    return spot.pc
+
+
+def launch_place_open(issue_id=None, *, repo=None, kind="launch", pc=None):
     """`launch_place` — 연결이 없는 호출 자리용(`repos.launch_cwd_open` 과 같은 꼴). DB 를 못 열거나 읽지 못하면 `NoLaunchRepo` 다.
-    `pc` 는 이슈 없는 발사가 뜰 다른 PC(배치의 `where=home`)이고 빈 글이면 관제소 PC 다."""
+    `pc` 는 이슈 없는 발사가 뜰 다른 PC(배치의 `where=home`)이고 빈 글이면 관제소 PC 다. 안 주면 관제소 PC 이되, 관제소 PC 가 세션을 안 받으면 세션 PC
+    가운데서 고른다(`_free_pc`)."""
     import sqlite3
 
     import repos
     import tracker
-    if issue_id is None and not pc:
+    if issue_id is None and not pc and (pc is not None or kind == "oneshot" or not _far_maybe()):
         return repos.launch_cwd_open(None, repo=repo), ""
     try:
         conn = tracker.connect()
         try:
+            if issue_id is None and pc is None:
+                pc = _free_pc(conn, repo)
             return launch_place(conn, issue_id, repo=repo, kind=kind, pc=pc or None)
         finally:
             conn.close()
@@ -1033,7 +1119,7 @@ def _h_launch(p):
     if p.get("pc"):
         import mirror
         loop, mine = p["pc"] == mirror.LOOP, ("pc", "ask", "tie")
-        if work.current_id() is not None and work.rival() is not False:      # 가드를 함께 지난 다른 프로세스가 먼저 섰다
+        if not p.get("once") and work.current_id() is not None and work.rival() is not False:      # 가드를 함께 지난 다른 프로세스가 먼저 섰다
             raise errand.Refused("rival", "같은 이슈를 먼저 띄우는 일이 있다")
         try:
             if not loop:

@@ -718,7 +718,7 @@ def test_대화는_자리가_다_차도_덜_바쁜_곳에_뜬다(conn, two, ran,
     assert plainchat.new(conn, "안녕", [], repo="aa", nonce="n1")["ok"] and ran == ["w1"]
     monkeypatch.setattr(repos, "_neutral_path", lambda *a: "/srv/none")
     got = plainchat.new(conn, "안녕", [], repo=repos.NO_REPO, nonce="n2")
-    assert got["ok"] and ran == ["w1", ""], got
+    assert got["ok"] and ran == ["w1", "w1"], got
     iid = plainchat.create(conn, "맡긴 글", repo="aa", nonce="n3")[0]
     plainchat.hold(conn, iid)
     monkeypatch.setattr(launchgate, "room_state", lambda *a, **k: launchgate.Room("room", None, "", 0, None))

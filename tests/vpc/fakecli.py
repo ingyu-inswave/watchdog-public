@@ -6,6 +6,8 @@
 세션은 소켓을 듣는 프로세스 하나다. 온 글을 기록에 적고 글 안의 `>>` 줄만 도구로 돌린다. 도구마다 앞뒤로, 턴이 끝나면 한 번 **등록된 플러그인의
 `hooks.json` 에 적힌 훅을 그대로** 부르고 그 답(deny, `continue:false`, 깨우기)을 듣는다.
 
+    claude -p … < 물음        줄로 흘려 답한다. 부른 것은 `fake/asks` 에 남는다
+
     >>sh <셸 한 줄>         나온 글과 코드를 기록과 `~/fake/ran` 에 적는다
     >>loop <이름> [초] [바이트]   0.3초(나 준 초)마다 도구를 부르며 `~/fake/loop.<이름>` 에 단조 시각을 한 줄씩 적는다. 도구의 답은 준 만큼 길다.
                             `~/fake/end.<이름>` 이 생기면 끝난다
@@ -376,6 +378,20 @@ def plugin(line):
         _put(at, _load(os.path.join(_read(where), "claude-plugin/.claude-plugin/plugin.json"))["version"])
 
 
+def answer(a):
+    """`-p` — 표준 입력의 물음에 줄로 흘려 답한다. 물음에 `>>길게` 가 있으면 한참을 흘린다."""
+    q, sid = sys.stdin.read(), next((a[i + 1] for i, x in enumerate(a[:-1]) if x in ("--session-id", "--resume", "-r")), str(uuid.uuid4()))
+    note("asks", pid=os.getpid(), sid=sid, resume=bool({"--resume", "-r"} & set(a)), text=q[-2000:])
+
+    def out(**row):
+        print(json.dumps({"session_id": sid, **row}, ensure_ascii=False), flush=True)
+    out(type="stream_event", event={"type": "message_start", "message": {"id": "msg", "model": "claude-sonnet-5-6", "usage": {"input_tokens": 1}}})
+    for n in range(400 if ">>길게" in q else 4):
+        out(type="stream_event", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": f"조각{n} "}})
+        time.sleep(0.2)
+    out(type="result", is_error=False, result="", total_cost_usd=0)
+
+
 def main(a):
     if not os.path.exists(os.path.join(HOME, ".vpc")):
         sys.exit("fakecli: 가상 PC 안에서만 돈다")
@@ -394,6 +410,8 @@ def main(a):
         plugin(" ".join(a[1:]))
     elif "--bg" in a or "--term" in a:
         launch(list(a), "--bg" in a)
+    elif {"-p", "--print"} & set(a):
+        answer(a)
     else:
         print(VERSION)
 

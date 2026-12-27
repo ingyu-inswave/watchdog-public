@@ -268,7 +268,7 @@ def test_every_claude_call_goes_through_bounded_helper():
     assert len(helper) == 1, helper
     assert 'setsid -w timeout -k ' in helper[0] and '"$claude_bin" "$@" </dev/null' in helper[0], helper
     calls = [s for s in block.splitlines() if "_claude plugin" in s]
-    assert len(calls) == 6, calls
+    assert len(calls) == 7, calls
     assert not [s for s in block.splitlines() if '"$claude_bin" plugin' in s], "헬퍼 밖 직접 호출이 남았다"
 
 

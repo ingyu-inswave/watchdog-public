@@ -2579,9 +2579,10 @@ def test_fail_sheet_carries_before_retry(conn, monkeypatch):
     monkeypatch.setattr(tracker, "merge_reqs", counting)
 
     asked = []
-    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: asked.append(r["id"]))
+    monkeypatch.setattr(merge_queue, "_IN_BASE_MEMO", {})
+    monkeypatch.setattr(merge_queue, "_git", lambda path, *a, **k: (asked.append(a), (1, ""))[1])
     html = merge_queue.render_page("T")
-    assert asked == [rid], "git 판정은 해소 안 된 실패마다 한 번이다(이슈 #20030)"
+    assert [a[2] for a in asked if a[:2] == ("merge-base", "--is-ancestor")] == ["i7-fail"], "git 판정은 해소 안 된 실패마다 한 번이다(이슈 #20030)"
     body = mq_item(html, rid)
     assert "<b>다시 돌리기 전에</b>" in body
     assert f"에서 큐 {run} 가 도는 중" in body

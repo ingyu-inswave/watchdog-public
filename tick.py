@@ -29,6 +29,7 @@ if _WD not in sys.path:
     sys.path.insert(0, _WD)
 import claude_run  # noqa: E402
 import config  # noqa: E402
+import hold  # noqa: E402
 import notify  # noqa: E402
 import plugin_registry  # noqa: E402
 import state  # noqa: E402
@@ -719,9 +720,26 @@ def voice_prune(now):
         print(f"[watch] 음성 메시지 소리 정리 실패: {type(e).__name__}: {e}", file=sys.stderr)
 
 
+def _held(said):
+    """관제소가 멈춘 동안의 회차(이슈 #20676) — 이미 시킨 일의 끝만 묻는다. 그것마저 쉬면 「했는지 모른다」가 안 풀려 `hold.busy` 가 영영 안 빈다."""
+    print(f"[watch] 관제소가 멈춰 있다({said}) — 이미 시킨 일의 끝만 본다", file=sys.stderr)
+    try:
+        import batch
+        conn = tracker.connect()
+        try:
+            for line in batch.settle_asks(conn):
+                print(f"[watch] 정산: {line}", file=sys.stderr)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 다른 PC 에 시킨 일 정산 실패: {e}", file=sys.stderr)
+
+
 def main(now=None):
     """감시 timer 의 진입점. 로그 머리 `[watch]` 는 유닛 이름(`watchdog.service`)과 journal 습관을 따른다."""
     now = int(time.time()) if now is None else now
+    if said := hold.why():
+        return _held(said)
     try:
         plugin_registry.load_headless(HEADLESS)
     except Exception as e:  # noqa: BLE001 — 적재가 깨져도 이미 든 일과 핵심 다섯은 돈다
@@ -922,5 +940,6 @@ if __name__ == "__main__":
     import owner
     import pclink
     owner.require("5분 점검")
-    pclink.ensure()     # DB 를 열기 앞이어야 한다 — 켜졌으면 이 프로그램도 문으로 연다(이슈 #20676)
+    if not hold.why():      # 멈춘 동안에는 다리를 다시 안 놓는다 — 옮기는 명령이 방금 걷은 것일 수 있다
+        pclink.ensure()     # DB 를 열기 앞이어야 한다 — 켜졌으면 이 프로그램도 문으로 연다(이슈 #20676)
     main()

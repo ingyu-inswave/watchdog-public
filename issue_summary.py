@@ -29,6 +29,7 @@ import threading
 import claude_run
 import defaults
 import driver
+import pcpick
 import reserve
 import textlinks
 import tracker
@@ -382,6 +383,15 @@ def _run(argv, stdin_text, limit=TIMEOUT_SEC):
     return p.returncode, p.stdout, p.stderr
 
 
+def far_run(far, what, model, effort, limit):
+    """세션을 안 받는 관제소 PC 의 `_run` — 세션 PC 에서 돈다(`errand.say`). `far` 는 `pcpick.short_pcs` 의 답이다. 인자는 그 PC 가 `what` 으로 짓는다.
+    `issue_triage` 도 쓴다."""
+    def run(_argv, text):
+        import errand               # 함수 안 — 작업자의 자식이 이 모듈을 싣는다
+        return errand.say(far[0], what, model, effort, text, limit, why=far[1])
+    return run
+
+
 def short_call(name, system, text, *, what, model, effort, limit):
     """Claude 가 아닌 구동기로 한 번(이슈 #20643) → `parse_output` 의 칸에 `stop` 을 더한 것. `issue_triage` 도 쓴다."""
     got = driver.get(name).short(system, text, what=what, model=model, effort=effort, timeout=limit)
@@ -448,6 +458,7 @@ def run_job(sid, iid, model, run=None):
         try:
             snap = snapshot(conn, iid)
             effort = defaults.get_or_factory("brief.effort", conn)
+            far = pcpick.short_pcs(conn)
         finally:
             conn.close()
         if snap is None:
@@ -461,7 +472,7 @@ def run_job(sid, iid, model, run=None):
             _finish(sid, state="error", error=str(e))
             return
         if name == driver.CLAUDE:
-            run = run or functools.partial(_run, limit=limit)
+            run = run or (functools.partial(_run, limit=limit) if far is None else far_run(far, "summary", model, effort, limit))
             try:
                 rc, out, err = run(build_argv(model, effort), text)
             except subprocess.TimeoutExpired as e:

@@ -804,11 +804,14 @@ def test_forget_marks_before_it_drops():
     rid, meeting = _whole(**_quick()), _whole(b"meeting")
     apprec.update(rid, state="done", doc="quick/" + rid)
 
+    def held():
+        assert apprec.load(rid) is not None, "둔 소리는 표시보다 먼저 지운다"
+
     def boom():
         raise OSError
     with pytest.raises(OSError):
-        apprec.forget(rid, inbox, boom)
+        apprec.forget(rid, inbox, held, boom)
     assert apprec.new(body(**_quick()), "폰")["state"] == "deleted" and os.listdir(folder(rid)) == ["rec.json"]
-    assert apprec.forget(rid, inbox, lambda: True) is True and apprec.forget(rid, inbox, lambda: False) is False
-    assert apprec.forget(meeting, inbox, lambda: False) is False and apprec.load(meeting)["state"] == "queued"
-    assert apprec.forget("../x", inbox, boom) is False
+    assert apprec.forget(rid, inbox, held, lambda: True) is True and apprec.forget(rid, inbox, held, lambda: False) is False
+    assert apprec.forget(meeting, inbox, boom, lambda: False) is False and apprec.load(meeting)["state"] == "queued"
+    assert apprec.forget("../x", inbox, boom, boom) is False

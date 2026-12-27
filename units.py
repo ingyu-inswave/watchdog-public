@@ -205,10 +205,13 @@ def _render_one(name, path, vals, inst, partners):
             _for_instance(name, text, inst, partners, vals["WD_HOME"], where=path))
 
 
-def render(env=None, plugins_dir=None, home=None, instance=None, root=None):
+def render(env=None, plugins_dir=None, home=None, instance=None, root=None, over=None):
     """{유닛 이름: (소유자, 렌더한 글)} — 이름 순. `instance` 가 `None` 이면 `config.INSTANCE`, `root` 가 없으면
-    `config.wdhome.root()`. 이름 있는 벌이면 이름·짝 이름에 접미가 붙고 `.service` 가 뿌리 표식을 받는다."""
-    vals = values(home, root)
+    `config.wdhome.root()`. 이름 있는 벌이면 이름·짝 이름에 접미가 붙고 `.service` 가 뿌리 표식을 받는다.
+    `over` 는 `values` 에 덮을 값이다 — 관제소가 갈 다른 PC 의 유닛을 여기서 지을 때 쓴다(`seat.unit_texts`)."""
+    vals = {**values(home, root), **(over or {})}
+    if odd := sorted(vals.keys() - set(NAMES)):
+        raise UnitError(f"모르는 자리표시자의 값이다: {', '.join(odd)}")
     inst = _instance(instance)
     partners = _partners(env, plugins_dir) if inst else set()
     out = {}
@@ -413,6 +416,32 @@ def _wants_outside(name, unit_dir):
     return False
 
 
+def place(rendered, unit_dir=UNIT_DIR, systemctl=None, before=()):
+    """`plan_install` 의 파일을 쓰고 `daemon-reload` 한다 → 한 일. **켜지도 띄우지도 않는다** — 관제소를 넘겨받는 PC 에는 꺼진 채 깔린다(`seat.sit`). `before` 는
+    실패 글에 함께 적을 앞의 일이다."""
+    systemctl = systemctl or _systemctl
+    done = []
+    os.makedirs(unit_dir, exist_ok=True)
+    for name, kind, _diff in plan_install(rendered, unit_dir):
+        path = os.path.join(unit_dir, name)
+        fd, tmp = tempfile.mkstemp(prefix=f".{name}.", dir=unit_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(rendered[name][1])
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+        done.append(f"썼다 {name} ({kind})")
+    rc, _ = systemctl(["daemon-reload"])
+    if rc != 0:
+        raise UnitError(f"systemctl --user daemon-reload 실패(rc={rc}) — 파일은 썼다: {[*before, *done]}")
+    done.append("daemon-reload")
+    return done
+
+
 def install(rendered, unit_dir=UNIT_DIR, systemctl=None, retire=(), off=frozenset()):
     """`plan_install` 의 파일을 쓰고 `daemon-reload` 한 번, timer 를 켜고 띄운다. 한 일을 줄 목록으로 돌려준다.
     `.wants/` 링크가 unit_dir 밖(옛 저장소 자리)을 가리키는 timer 는 `reenable` 로 링크를 새 설치본으로
@@ -436,23 +465,7 @@ def install(rendered, unit_dir=UNIT_DIR, systemctl=None, retire=(), off=frozense
             raise UnitError(f"systemctl --user disable --now {name} 실패(rc={rc}) — 한 일: {done}")
         os.unlink(os.path.join(unit_dir, name))
         done.append(f"걷었다 {name} (꺼진 플러그인 {owner})")
-    for name, kind, _diff in plan_install(rendered, unit_dir):
-        path = os.path.join(unit_dir, name)
-        fd, tmp = tempfile.mkstemp(prefix=f".{name}.", dir=unit_dir)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                f.write(rendered[name][1])
-            os.chmod(tmp, 0o644)
-            os.replace(tmp, path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
-        done.append(f"썼다 {name} ({kind})")
-    rc, _ = systemctl(["daemon-reload"])
-    if rc != 0:
-        raise UnitError(f"systemctl --user daemon-reload 실패(rc={rc}) — 파일은 썼다: {done}")
-    done.append("daemon-reload")
+    done += place(rendered, unit_dir, systemctl, done)
     for name in sorted(rendered):
         if not name.endswith(".timer") or _is_off(name, off):
             continue

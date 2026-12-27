@@ -1089,7 +1089,7 @@ def _issues(conn, pc, f, gone, rows_of, only=None):
         mine = None if runs is None else [r for r in runs if not r.get("spare") and r.get("bg") not in went and (r.get("bg") in bgs or (m := mirror._ISSUE.match(r.get("name") or "")) and int(m[1]) == i)]
         heeds = [sessionctl.heeds_permit(r.get("sid") or "", pc) for r in mine or () if r.get("kind") != "interactive"]
         try:
-            to = keys.get(i, "") in ("", repos.NO_REPO) or any(spots.takes(p, keys.get(i, "")) == "" for p in ("", *spots.far) if p not in gone)
+            to = keys.get(i, "") in ("", *(() if spots.alone else (repos.NO_REPO,))) or any(spots.takes(p, keys.get(i, "")) == "" for p in ("", *spots.far) if p not in gone)
         except Exception:  # noqa: BLE001 — 못 물은 것은 「없다」가 아니다
             to = None
         m, step = rows_of.get(i) or {"choice": "", "more": "", "done_at": ""}, steps.get(f"{pc}/{i}") or {}
@@ -1344,8 +1344,8 @@ def _target(conn, iid, key, skip):
     """이 이슈가 갈 PC, 없으면 None. 자리가 찼으면 덜 바쁜 곳이고 거기서 줄을 선다. 자리와 부하는 부를 때마다 새로 세고, 옮겨 놓고 아직 안 뜬 이슈를 산 세션으로 친다."""
     import pcpick
     import repos
-    if key in ("", repos.NO_REPO):
-        return "" if "" not in skip else None       # 저장소 없는 일은 늘 관제소 PC 다(`pcpick._pinned`)
+    if key == "" or key == repos.NO_REPO and not pcpick.hub_only(conn):
+        return "" if "" not in skip else None       # 저장소 없는 일은 관제소 PC 가 세션을 받으면 늘 거기다(`pcpick._pinned`)
     f = pcpick.Facts(conn)
     for p in skip:
         f.far.pop(p, None)

@@ -198,7 +198,7 @@ def test_a_pc_that_comes_back_is_let_in_only_after_its_moved_sessions_stopped(wo
     held = b.until(pclink.HELD, "안 멈춘다")
     assert "permit" not in held and permit(worker) is None
     ways = [forwards(a) for a in worker.calls() if " errand=w1" in a[-1]]
-    assert ways and all(os.path.basename(to) == pclink.NOWHERE for way in ways for _at, to in way) and all(len(w) == 2 for w in ways if w)
+    assert ways and all(os.path.basename(to) == pclink.NOWHERE for way in ways for _at, to in way) and all(len(w) == 3 for w in ways if w)
     os.unlink(os.path.join(worker.d, "code", "stuck"))
     assert b.until(pclink.LINKED)
     wait(lambda: permit(worker))

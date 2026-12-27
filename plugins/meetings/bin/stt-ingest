@@ -19,11 +19,12 @@ log(){ printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$LOG"; }
 WD="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 CONSOLE="${WATCHDOG_OPS:-$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; print(config.OPS_SVC_BASE)' "$WD" 2>>"$LOG")}"
 [ -n "$CONSOLE" ] || { log "관제소 주소 없음(config 적재 실패)"; exit 1; }
-# 작업자 PC(주인 파일이 있고 관제소 PC 가 아니다, 이슈 #20676)면 다리의 소켓으로 잇는다. 주소와 인증서 확인은 그대로다.
+# 작업자 PC 면 다리의 소켓으로, 직접 주소를 앞문이 가진 관제소 PC 면 콘솔이 묶인 자리로 잇는다(이슈 #20676). 주인 파일이 없으면 둘 다 아니다.
+# 주소와 인증서 확인은 그대로다.
 VIA=()
 if [ -e "$WD_HOME/owner.json" ]; then
-  SOCK="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; print(config._console_via(sys.argv[2]))' "$WD" "$CONSOLE" 2>>"$LOG")"
-  [ -z "$SOCK" ] || VIA=(--noproxy '*' --unix-socket "$SOCK")
+  mapfile -t VIA < <(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config
+for a in config.curl_via(sys.argv[2]): print(a)' "$WD" "$CONSOLE" 2>>"$LOG")
 fi
 
 [ -d "$INBOX" ] || { log "inbox 없음: $INBOX"; exit 0; }

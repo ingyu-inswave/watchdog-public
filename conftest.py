@@ -616,7 +616,7 @@ def _isolate_run_locks(tmp_path, monkeypatch):
     """`run/gather`(받기)와 `run/bench`(Git 작업대)의 잠금 파일은 진짜 홈에 안 만든다(이슈 #20676) — 게이트가 도는 PC 에서 운영의 잠금과
     같은 파일이 된다. 부탁을 보낸 적이 있다는 표시(`errand.used`)도 같다(이슈 #20739) — 시험 하나가 진짜 홈에 만들면 그 뒤로 운영과 다른
     시험이 모두 「보낸 적 있다」로 읽는다. 작업자의 잡이 남기는 `run/far-jobs` 는 더 나쁘다 — 거기의 「첫 목록을 냈다」 표시가 있으면 그 PC 를 처음 이은 날의
-    정리 잡이 목록 없이 바로 지운다. 거울을 못 읽은 기록(`mirror.miss`)은 사람이 까닭을 가리는 자료다. 제 뿌리를 둔 시험(`WATCHDOG_HOME`·`HOME`)은 그 자리 그대로다."""
+    정리 잡이 목록 없이 바로 지운다. 관제소를 옮기는 기록(`move/`, 이슈 #20676)은 설정 화면의 「구성」 줄이 읽는다. 거울을 못 읽은 기록(`mirror.miss`)은 사람이 까닭을 가리는 자료다. 제 뿌리를 둔 시험(`WATCHDOG_HOME`·`HOME`)은 그 자리 그대로다."""
     import errand
     import wdhome
     real, live = wdhome.path, wdhome.root()
@@ -624,7 +624,7 @@ def _isolate_run_locks(tmp_path, monkeypatch):
 
     def path(*parts):
         got = real(*parts)
-        if parts[:2] in mine and wdhome.root() == live:
+        if (parts[:2] in mine or parts[:1] == ("move",)) and wdhome.root() == live:
             return os.path.join(str(tmp_path), *parts)
         return got
     monkeypatch.setattr(wdhome, "path", path)

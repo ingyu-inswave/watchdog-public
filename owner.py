@@ -152,8 +152,13 @@ def why_not(o):
 
 
 def require(what):
-    """이 PC 가 관제소 PC 가 아니면 한 줄 말하고 종료 코드 3 으로 끝낸다. 관제소 PC 에서만 도는 프로그램이 처음에 부른다."""
+    """이 PC 가 관제소 PC 가 아니면 한 줄 말하고 종료 코드 3 으로 끝낸다. 관제소 PC 에서만 도는 프로그램이 처음에 부른다. 작업자가 있는 관제소면
+    부팅마다 한 번, 그새 관제소가 옮겨 갔는지 작업자들에 묻는다(`ownerask`)."""
     o = state()
+    if o.here and os.path.exists(wdhome.path("run", "links-want.json")):
+        import ownerask     # 함수 안 — 작업자가 없으면 안 싣는다
+        ownerask.at_boot()
+        o = state()
     if not o.here:
         print(f"[{what}] {why_not(o)} — 여기서는 돌지 않는다", file=sys.stderr)
         raise SystemExit(EXIT_NOT_OWNER)

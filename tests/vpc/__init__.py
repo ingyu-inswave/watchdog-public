@@ -208,10 +208,10 @@ def _sweeper(d):
                             start_new_session=True, cwd="/")
 
 
-def _walls(home, name):
+def _walls(home, name, extra=()):
     return ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/mnt",
             "--ro-bind", WD, CODE, "--bind", home, HOME, "--unshare-user", "--unshare-pid", "--unshare-uts", "--unshare-ipc",
-            "--hostname", name]
+            "--hostname", name, *extra]
 
 
 def once(tmp_path_factory, name, fn):
@@ -289,10 +289,10 @@ class Lab:
     def __exit__(self, *_):
         self.close()
 
-    def pc(self, name):
-        """PC 하나를 켜서 준다. 홈은 비어 있고 관제소 상태도 없다."""
+    def pc(self, name, **own):
+        """PC 하나를 켜서 준다. 홈은 비어 있고 관제소 상태도 없다. `own` 은 `PC` 의 `net` 과 `over` 다."""
         assert name not in self.pcs, f"이미 있는 PC 다: {name}"
-        pc = self.pcs[name] = PC(self, name, os.path.join(self.dir, name))
+        pc = self.pcs[name] = PC(self, name, os.path.join(self.dir, name), **own)
         pc.boot()
         return pc
 
@@ -370,10 +370,13 @@ class Lab:
 
 
 class PC:
-    """가상 PC 하나. `home` 은 그 홈의 바깥 자리다 — 켜져 있든 꺼져 있든 시험이 바로 읽고 쓴다."""
+    """가상 PC 하나. `home` 은 그 홈의 바깥 자리다 — 켜져 있든 꺼져 있든 시험이 바로 읽고 쓴다.
 
-    def __init__(self, lab, name, d):
-        self.lab, self.name = lab, name
+    `net` 을 주면 루프백을 이 기계와 나눠 쓰지 않고 제 망을 가진다: 빈 글이면 루프백뿐이고, 주소면 그 주소는 이 PC 에만 있다. 바깥에서는 `dial` 과 `listen`
+    으로만 닿고 다른 PC 와는 `Line` 으로 잇는다. `over` 는 이 PC 에서만 다르게 보일 자리 `{자리: 바깥의 파일이나 폴더}` 다(읽기 전용)."""
+
+    def __init__(self, lab, name, d, net=None, over=None):
+        self.lab, self.name, self.net, self.over, self._box = lab, name, net, over or {}, None
         self.home, self.logs = os.path.join(d, "home"), os.path.join(d, "log")
         self.procs, self.box, self.init, self.port, self._sshd, self._n = [], None, 0, 0, None, 0
         self.mu = threading.Lock()
@@ -389,7 +392,8 @@ class PC:
             raise Dead(f"{self.name} 의 한 벌은 이미 걷혔다")
         r, w = os.pipe()
         with open(os.path.join(self.logs, "boot"), "ab") as err:
-            self.box = subprocess.Popen(["bwrap", *_walls(self.home, self.name), "--as-pid-1", "--info-fd", str(w), "--", PYTHON,
+            extra = [*(["--unshare-net"] if self.net is not None else []), *(x for at, frm in self.over.items() for x in ("--ro-bind", frm, at))]
+            self.box = subprocess.Popen(["bwrap", *_walls(self.home, self.name, extra), "--as-pid-1", "--info-fd", str(w), "--", PYTHON,
                                          "-ISc", _INIT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, pass_fds=(w,),
                                         start_new_session=True)
         os.close(w)
@@ -400,6 +404,8 @@ class PC:
             self.box.wait()
             raise AssertionError(f"가상 PC {self.name} 이 안 켜졌다: {tail(os.path.join(self.logs, 'boot'))}")
         self.init = json.loads(info)["child-pid"]
+        if self.net is not None:
+            self._porter()
         key = os.urandom(8).hex()
         self.write(MARK, key)
         got = self.run(["sh", "-c", f'cat "$HOME/{MARK}"; echo " $WATCHDOG_HOME $HOME [$WATCHDOG_PLUGIN_PATH]"'], check=False).stdout
@@ -410,10 +416,60 @@ class PC:
     def alive(self):
         return self.box is not None and self.box.poll() is None
 
+    # 제 망(`net`)
+
+    def _porter(self):
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        ours.settimeout(20)
+        with theirs, open(os.path.join(self.logs, "net"), "ab") as err:
+            p = subprocess.Popen([sys.executable, "-IS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "net.py"), str(self.init), *([self.net] if self.net else [])],
+                                 stdin=theirs, stdout=err, stderr=err, start_new_session=True)
+        with contextlib.suppress(OSError):
+            if ours.recv(9) == b"up":
+                self._box = p, ours, threading.Lock()
+                return
+        ours.close()
+        p.kill()
+        p.wait()
+        raise AssertionError(f"{self.name} 의 망이 안 선다: {tail(os.path.join(self.logs, 'net'))}")
+
+    def _socket(self, *words):
+        """문지기에게 소켓 하나를 받는다. 못 만들었으면 그 까닭의 `OSError`."""
+        if self._box is None:
+            raise ConnectionRefusedError(f"{self.name} 은 꺼져 있다")
+        with self._box[2]:
+            self._box[1].send(" ".join(map(str, words)).encode())
+            said, fds, _f, _a = socket.recv_fds(self._box[1], 20, 1)
+        if said != b"ok":
+            raise OSError(int(said or 104), os.strerror(int(said or 104)))
+        return socket.socket(fileno=fds[0])
+
+    def dial(self, port, host="127.0.0.1"):
+        """이 PC 안에서 거는 것과 같은 TCP 연결."""
+        return socket.create_connection((host, port), 5) if self.net is None else self._socket("dial", host, port)
+
+    def listen(self, port=0, host=""):
+        """이 PC 의 루프백에서 듣는 소켓. `host` 면 그 주소를 이 PC 에 붙이고 거기서 듣는다(제 망을 가진 PC 만, `forget` 이 뗀다)."""
+        if self.net is not None:
+            return self._socket("listen", port, *([host] if host else []))
+        ear = socket.socket()
+        ear.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ear.bind(("127.0.0.1", port))
+        ear.listen(64)
+        return ear
+
+    def forget(self):
+        self._socket("drop").close()
+
     def kill(self):
         """전원을 뽑는다. 안에서 돌던 것은 정리할 틈 없이 모두 죽는다."""
         if self.box is None:
             return
+        if self._box:
+            (p, ours, _mu), self._box = self._box, None
+            ours.close()
+            p.kill()
+            p.wait()
         if self.alive() and self.init:
             _signal([self.init], signal.SIGKILL)
         self.box.stdin.close()
@@ -449,7 +505,7 @@ class PC:
     def _argv(self, argv, env):
         if not self.alive():
             raise Dead(f"{self.name} 은 꺼져 있다")
-        return ["nsenter", "--preserve-credentials", "-U", "-m", "-p", "-u", "-i", "-t", str(self.init), "--", "env", "-i", "-C", HOME,
+        return ["nsenter", "--preserve-credentials", "-U", "-m", "-p", "-u", "-i", *(["-n"] if self.net is not None else []), "-t", str(self.init), "--", "env", "-i", "-C", HOME,
                 *(f"{k}={v}" for k, v in {**ENV, **(env or {}), **SEAL}.items()), *argv]
 
     def spawn(self, argv, name="", env=None, kind=None):
@@ -536,24 +592,24 @@ class PC:
                     "PasswordAuthentication": "no", "KbdInteractiveAuthentication": "no",
                     "SetEnv": " ".join(f"{k}={v}" for k, v in SEAL.items())}
             p = self.spawn([SSHD, "-D", "-e", "-f", "/dev/null", *(x for k, v in opts.items() for x in ("-o", f"{k}={v}"))], "sshd")
-            if wait(lambda: p.poll() is not None or _banner(port), 30, f"{self.name} 의 sshd"):
+            if wait(lambda: p.poll() is not None or self._banner(port), 30, f"{self.name} 의 sshd"):
                 if p.poll() is None:
                     self._sshd, self.port = p, port
                     return
         raise AssertionError(f"{self.name} 의 sshd 가 안 선다:\n{p.text()}")
 
+    def _banner(self, port):
+        try:
+            with self.dial(port) as s:
+                s.settimeout(2)
+                return s.recv(4) == b"SSH-"
+        except OSError:
+            return False
+
     def stop_sshd(self):
         """`sshd` 를 멈추고 이어져 있던 ssh 도 끊는다. PC 의 다른 것은 그대로 돈다."""
         p, self._sshd = self._sshd, None
         p.kill()
-
-
-def _banner(port):
-    try:
-        with socket.create_connection(("127.0.0.1", port), 2) as s:
-            return s.recv(4) == b"SSH-"
-    except OSError:
-        return False
 
 
 class Proc:
@@ -678,11 +734,20 @@ class Wire:
         self.there.set()                                # 멈춰 선 스레드가 닫힌 소켓을 보고 끝나게
         self.back.set()
 
-    def _listen(self):
+    def ends(self):
+        """거는 쪽이 부를 듣는 소켓."""
         ear = socket.socket()
         ear.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         ear.bind(("127.0.0.1", self.port))
         ear.listen(64)
+        return ear
+
+    def reach(self):
+        """받는 쪽으로 새 연결 하나."""
+        return socket.create_connection(("127.0.0.1", self.to.port), 5)
+
+    def _listen(self):
+        ear = self.ends()
         self.ear, self.port = ear, ear.getsockname()[1]
         threading.Thread(target=self._accept, args=(ear,), daemon=True).start()
 
@@ -699,7 +764,7 @@ class Wire:
         self.there.wait()
         self.back.wait()
         try:
-            b = socket.create_connection(("127.0.0.1", self.to.port), 5)
+            b = self.reach()
         except OSError:                                 # 꺼진 PC — 거는 쪽은 곧바로 끊긴 것을 본다
             a.close()
             return
@@ -731,3 +796,17 @@ class Wire:
         for s, how in ends:
             with contextlib.suppress(OSError):
                 s.shutdown(how)
+
+
+class Line(Wire):
+    """제 망을 가진 두 PC 사이의 길. `frm` 의 루프백 포트 `near`(0 이면 빈 것)를 `to` 의 루프백 포트로 넘긴다(기본은 `to` 의 ssh). 열쇠와 ssh 설정은 부르는 쪽이 적는다."""
+
+    def __init__(self, frm, to, port=0, near=0):
+        self.near, self.there_port, self.want = frm, port, near
+        super().__init__(to)
+
+    def ends(self):
+        return self.near.listen(self.port or self.want)
+
+    def reach(self):
+        return self.to.dial(self.there_port or self.to.port)

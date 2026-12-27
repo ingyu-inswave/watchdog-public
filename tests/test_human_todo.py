@@ -117,11 +117,11 @@ def test_todo_insert_failure_leaves_no_report(conn, monkeypatch):
 
     def boom(*a, **kw):
         raise sqlite3.OperationalError("database is locked")
-    monkeypatch.setattr(tracker, "_insert_todos", boom)
-    with pytest.raises(sqlite3.OperationalError):
-        issue_report.save(conn, iid, "리포트", _report([["", "한 번"]]))
+    with monkeypatch.context() as mp:          # `undo()` 는 conftest 의 격리까지 풀어 아래 저장이 운영의 리포트 자리에 쓴다
+        mp.setattr(tracker, "_insert_todos", boom)
+        with pytest.raises(sqlite3.OperationalError):
+            issue_report.save(conn, iid, "리포트", _report([["", "한 번"]]))
     assert _nothing_left(conn, iid)
-    monkeypatch.undo()
     rid = issue_report.save(conn, iid, "다시", _report([["", "한 번"]]))
     assert [r["id"] for r in tracker.reports_for(conn, iid)] == [rid] and tracker.open_todo_count(conn) == 1
 

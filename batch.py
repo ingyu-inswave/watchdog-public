@@ -50,6 +50,7 @@ import driver
 import errand
 import farside
 import disposition  # 위임 처분 요약(이슈 #1963) — disposition 은 batch 를 모른다
+import hold       # 관제소 멈춤(이슈 #20676)
 import hold_review  # 보류 재고(이슈 #1325) — hold_review 는 batch 를 모른다
 import stalesweep   # 묵은 이슈 정리 카드(이슈 #20259) — stalesweep 은 batch 를 모른다
 import issue_triage
@@ -1574,14 +1575,24 @@ def _burns(code, pc):
     return not (code in FAR_RETRY or code == "away" and _road_shut(pc))
 
 
+def _opens(repo):
+    """`repo` 의 세션을 받을 PC 가 부탁의 길이 잠깐 닫혀 못 받나 — 고른 PC 가 없는 회차가 슬롯을 안 쓰는 때다. 못 읽었으면 다음 tick 이 다시 본다."""
+    import pcpick               # 함수 안 — 세션 PC 를 기다릴 때만 쓴다
+    try:
+        with contextlib.closing(tracker.connect()) as conn:
+            return pcpick.opens(conn, repo, _road_shut)
+    except (sessguard.RegistryError, sqlite3.Error, OSError):
+        return True
+
+
 def _session_place(repo, at_home):
     """배치 세션이 뜰 `(폴더, PC, 안 띄울 답)` — 답이 있으면 `_launch` 가 그대로 돌려준다. 집에 닿지 않으면 그 회차만 건너뛴다. 관제소 PC 로 떨어지지 않는다."""
-    pc = ""
+    pc = None                   # 관제소 PC — 거기가 세션을 안 받으면 세션 PC 가운데서 고른다
     try:
-        pc = _home_pc(repo) if at_home else ""
+        pc = _home_pc(repo) if at_home else None
         return (*dispatch.launch_place_open(repo=repo, kind="session", pc=pc), None)
     except repos.FarUnready as e:
-        return "", "", (None, (FAR_SKIP + str(e))[:200], _burns("away", pc))
+        return "", "", (None, (FAR_SKIP + str(e))[:200], _burns("away", pc) if pc else not _opens(repo))
     except (repos.NoLaunchRepo, farside.Trouble) as e:
         # 띄우기 전이다 — 슬롯을 태우지 않는다(정의가 깨진 잡과 같은 계약). 사유가 곧 실패 줄이다.
         return "", "", (False, str(e)[:200], False)
@@ -3099,6 +3110,8 @@ def run_one(jid, manual=True, now=None, prefix=None, mark=None):
     `_manual_prefix_line()`. `mark` 는 이력(`batch_run.detail`)의 접두 —
     없으면 `[수동] `. 머지 큐의 「지금 push」가 `_push_now_prefix_line()`/
     `_force_push_prefix_line()` 과 `[수동·머지큐] ` 를 넘기는 자리다."""
+    if said := hold.why():
+        return False, hold.refusal(said)
     now = now or tracker._now()
     if mark is None:
         mark = "[수동] "
@@ -3158,6 +3171,8 @@ def run_due(now=None):
 
     실패는 **폰으로 알린다**. 이 시스템의 존재 이유가 알림인데 "그 주 보고가
     안 나갔다"를 알아챌 장치가 없으면 조용한 미실행이 몇 주씩 쌓인다(I3)."""
+    if hold.why():
+        return 0, 0
     now = now or tracker._now()
     _ensure_plugin_jobs()
     try:
@@ -3299,6 +3314,8 @@ def _held_session_jobs(conn, jobs, now):
     for repo, ids in by_repo.items():
         try:
             dispatch.launch_place_open(repo=repo, kind="session")
+        except repos.FarUnready:        # 등록이 아니라 세션 PC 의 탓이다 — 그 회차를 `_launch` 가 까닭과 함께 건너뛴다
+            continue
         except repos.NoLaunchRepo as e:
             held.update(ids)
             why[repo] = (_repo_name(conn, repo), str(e))
@@ -5959,6 +5976,8 @@ def settle_asks(conn) -> list:
     def bind(r, got):
         issues.bind_settled(conn, r, got)
         iid, tie = r["issue_id"], r["payload"].get("tie") or {}
+        if tie.get("coord"):
+            coord.bind_settled(conn, r, got)
         settle_launch(conn, tie, True, _launched_text(got.get("id8"), r["payload"].get("pc")),
                       since=r.get("created") or "")
         if not iid:
@@ -6005,7 +6024,7 @@ def fill_far_sids(conn) -> int:
     return n
 
 
-ASK_NAMES = {"launch": "띄웠는지", "session": "띄웠는지", "resume": "이어 띄웠는지", "stop": "멈췄는지", "chat": "글이 갔는지",
+ASK_NAMES = {"launch": "띄웠는지", "session": "띄웠는지", "oneshot": "도우미가 떴는지", "resume": "이어 띄웠는지", "stop": "멈췄는지", "chat": "글이 갔는지",
              "code_mail": "글이 갔는지"}
 
 
@@ -10702,6 +10721,9 @@ if __name__ == "__main__":
     import pclink
     if sys.argv[1:2] != ["--repo-job"]:         # 저장소의 집이 작업자면 락 밖 머지 훅이 거기서 이 꼴로 돈다(이슈 #20676)
         owner.require("배치")
+        if _held := hold.why():                 # 다리를 다시 놓기 앞이다 — 옮기는 명령이 방금 걷은 것일 수 있다. 도는 머지의 뒷일은 끝까지 간다
+            print(f"[batch] 관제소가 멈춰 있다({_held}) — 풀린 뒤의 회차가 한다", file=sys.stderr, flush=True)
+            sys.exit(0)
     pclink.ensure()     # DB 를 열기 앞이어야 한다 — 켜졌으면 이 프로그램도 문으로 연다(이슈 #20676)
     if len(sys.argv) > 1 and sys.argv[1] == "--repo-job":
         # 저장소 `command` 작업의 분리 유닛(이슈 #1155, `_spawn_repo_job`) — tick 의 편승 단계는 안 돈다.

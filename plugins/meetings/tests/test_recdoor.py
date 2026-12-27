@@ -1174,6 +1174,43 @@ def _quick(data=AUDIO, **over):
     return rid
 
 
+def _held(rid):
+    folder = os.path.join(thoughts.QUICK_DIR, rid)
+    return os.listdir(folder) if os.path.isdir(folder) else []
+
+
+def test_quick_is_in_the_backup_folder_before_the_phone_hears_it_arrived():
+    """폰은 다 받았다는 답을 듣고 제 파일을 지운다 — 그 전에 백업이 보는 자리에도 둔다."""
+    rid = _qbody()["sha256"][:32]
+    _call("new", _qbody())
+    assert _send(rid, AUDIO[:3])[1]["state"] == "receiving" and _held(rid) == []
+    assert _send(rid, AUDIO, off=3)[1]["state"] == "queued" and _held(rid) == ["audio.ogg"]
+    assert thoughts.all_items() == []
+    os.remove(os.path.join(thoughts.QUICK_DIR, rid, "audio.ogg"))       # 두기 전에 죽었다
+    assert _call("new", _qbody())[1]["state"] == "queued" and _held(rid) == ["audio.ogg"]
+
+
+def test_meeting_recording_is_not_put_in_the_quick_folder():
+    rid = _body()["sha256"][:32]
+    _call("new", _body())
+    assert _send(rid)[1]["state"] == "queued"
+    assert not os.path.exists(thoughts.QUICK_DIR)
+
+
+@pytest.mark.parametrize("breaks", ["link", "folder"])
+def test_quick_answer_is_the_same_when_the_sound_cannot_be_held(monkeypatch, breaks):
+    plain = _quick(b"first")
+    want = _call("new", _qbody(b"first"))[1]
+    if breaks == "link":
+        def no_link(*_a, **_k):
+            raise OSError(errno.EXDEV, "x")
+        monkeypatch.setattr(os, "link", no_link)
+    else:
+        monkeypatch.setattr(thoughts, "QUICK_DIR", os.path.join(apprec.root(), plain, "rec.json"))
+    rid = _quick(b"other")
+    assert _call("new", _qbody(b"other"))[1] == dict(want, id=rid, size=5, got=5)
+
+
 @pytest.fixture
 def no_make(monkeypatch):
     calls = []

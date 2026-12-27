@@ -293,6 +293,16 @@ def test_inside_loopback_target_listening_everywhere_follows_host(area, monkeypa
         th.join(5)
 
 
+def test_inside_port_is_proxied_when_the_address_belongs_to_the_front_pc(area, port_server, monkeypatch):
+    """직접 주소를 앞문이 가졌으면(`[console] redirect`) 302 는 다른 PC 로 간다 — 이 PC 의 포트도 대리로 낸다(이슈 #20676)."""
+    monkeypatch.setattr(config, "CONSOLE_REDIRECT", "https://198.51.100.7:8097")
+    k = _register(f"http://127.0.0.1:{port_server}/")["key"]
+    with LiveConsole() as lc:
+        s, h, _b = _inside(lc, "GET", f"/show/{k}/no-such-file", {"Sec-Fetch-Dest": "script"})
+        assert s == 404 and "location" not in h                 # 윗 서버의 404 다
+        assert h["content-security-policy"] == isolate.csp(f"{lc.base}/show/{k}/")
+
+
 def test_inside_port_redirects_and_closed_when_moved(area, port_server, monkeypatch, relay_srv):
     row = _register(f"http://127.0.0.1:{port_server}/")
     k = row["key"]

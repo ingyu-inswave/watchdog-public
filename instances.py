@@ -156,11 +156,18 @@ def dump(entries):
 # ---------- site 사실 ----------
 
 def _load_site(site_path):
-    try:
-        with open(site_path, "rb") as f:
-            return tomllib.load(f)
-    except (tomllib.TOMLDecodeError, OSError) as e:
-        raise ValueError(f"site.toml 이 깨졌다 — {site_path}: {e}") from e
+    """`sitecfg.load` 와 같은 값 — 곁의 `site.local.toml` 을 덮는다. 이 파일은 관제소 모듈을 안 실어 쓰는 표(한 겹)만 따로 덮는다."""
+    stem, ext = os.path.splitext(site_path)
+    data, top = {}, stem + ".local" + ext
+    for path in (site_path, top) if os.path.lexists(top) else (site_path,):
+        try:
+            with open(path, "rb") as f:
+                got = tomllib.load(f)
+        except (tomllib.TOMLDecodeError, OSError) as e:
+            raise ValueError(f"site.toml 이 깨졌다 — {path}: {e}") from e
+        for k, v in got.items():
+            data[k] = {**data[k], **v} if isinstance(v, dict) and isinstance(data.get(k), dict) else v
+    return data
 
 
 def _port(v, site_path):

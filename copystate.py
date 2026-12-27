@@ -95,6 +95,12 @@ def chosen(pc, now):
             _turn_to(d, pc, now)
 
 
+def watched(pc, on):
+    """사본 PC 가 말한 감시 타이머(`copywatch`)의 있음. 말하지 않는 옛 짝이면 None 이다."""
+    with _edit() as d:
+        d["watch"] = {"pc": pc, "on": on}
+
+
 def begin(pc, now):
     """`pc` 로 보내는 회차 하나를 연다. 부른 프로세스가 그 회차다 — 그 프로세스가 죽으면 「도는 중」이 아니다."""
     with _edit() as d:
@@ -143,10 +149,11 @@ def secrets(pc, stamps, now):
 
 def status(pc, now):
     """`pc`(설정 `copy.pc`, 빈 글이면 끔)의 상태. `secrets` 는 `{이름: 도장}` 이고 한 번도 안 놓았으면 None 이다.
+    `watch` 는 그 PC 에 감시 타이머가 있나이고 모르면 None 이다.
     `secrets_lost` 는 상태 파일이 깨져 무엇을 놓았는지 모른다는 표지다."""
     pc = pc or ""
     out = {"pc": pc, "on": bool(pc), "ok_at": None, "started": None, "running": False, "first": True, "late": False,
-           "error": "", "steps": [], "secrets": None, "secrets_lost": False}
+           "error": "", "steps": [], "secrets": None, "secrets_lost": False, "watch": None}
     if not pc:
         return out
     d, broken = _load()
@@ -157,6 +164,8 @@ def status(pc, now):
     placed = (d.get("secrets") or {}).get(pc)
     if isinstance(placed, dict):
         out["secrets"] = placed.get("stamps")
+    if isinstance(d.get("watch"), dict) and d["watch"].get("pc") == pc:
+        out["watch"] = d["watch"].get("on")
     if d.get("pc") != pc:
         return out
     run, last, ok_at = d.get("run"), d.get("last") or {}, d.get("ok_at")

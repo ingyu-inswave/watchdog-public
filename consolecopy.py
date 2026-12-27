@@ -13,8 +13,10 @@ import argparse
 import collections
 import contextlib
 import fcntl
+import glob
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -33,6 +35,7 @@ import consolecopy_restore
 import copystate
 import defaults
 import deploymark
+import owner
 import pcs
 import sessguard
 import showreg
@@ -62,6 +65,11 @@ REPO_KEY_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")       # `pcagent.REPO_RE`
 KEEP = ("-a", "--numeric-ids", f"--timeout={RSYNC_IO_S}", f"--bwlimit={BWLIMIT}")
 SEND = (*KEEP, "--partial-dir=.rsync-partial", "--stats")
 RSYNC_OK = (0, 24)                   # 24: 보내는 사이 사라진 파일
+HOST_KEYS = "/etc/ssh"                # 이 PC 의 ssh 호스트 키가 있는 곳
+# 상태 뿌리의 작은 파일 — 없이 켜면 5분 점검이 앞 상태를 몰라 산 알림을 다시 내고, 떠 있는 알림 카드를 못 거두고, 끈 타이머를 켠다.
+LOOSE = ("acct-room-log.jsonl", "acct-room.json", "agents-state.json", "install.json", "limit-card.json", "limit-wake.json", "main-check.json", "people.json",
+         "publish-last", "push-state.json", "selfcheck-state.json", "sweep-keep", "sweep-state.json", "timers-off.json", "webpush-card.json",
+         "webpush-close.json", "webpush-events.log")
 _BLOCKED_RE = re.compile(r"could not make way for .*?: (.+)")
 _SENT_RE = re.compile(r"Total bytes sent: ([0-9,]+)")
 # 유닛에 넘길 환경. 값은 명령줄에 안 적고(`--setenv=<이름>`), 토큰이 든 변수는 넘기지 않는다.
@@ -261,7 +269,8 @@ def _issue_files(dirs):
 def secret_files(conn):
     """사본 PC 에 놓을 비밀값(결정 20672.7) → `[Secret]`. 관제소를 켜는 데 드는 것을 하나씩 적는다. 없는 파일은 건너뛴다.
 
-    폰 앱 서명 열쇠 두 파일은 켜는 데는 안 들지만 넣는다 — 잃으면 깔린 앱을 업데이트할 수 없다(결정 20676.1). Claude 계정, Jira, 메일 같은 사람의 자격은 넣지 않는다 — 관제소가 켜지는 데 필요 없다."""
+    폰 앱 서명 열쇠 두 파일은 켜는 데는 안 들지만 넣는다 — 잃으면 깔린 앱을 업데이트할 수 없다(결정 20676.1). Claude 계정과 메일 같은 사람의 자격은 넣지 않는다 — 관제소가 켜지는 데 필요 없다.
+    Jira 자격은 콘솔 유닛이 읽고, 캘린더와 채팅의 토큰은 다시 받으려면 사람이 로그인해야 해서 넣는다."""
     def push_token():
         return (os.environ.get("WATCHDOG_WEBPUSH_TOKEN_FILE") or sitecfg.section("webpush").get("token_file")
                 or wdhome.path("webpush-token"))
@@ -279,22 +288,77 @@ def secret_files(conn):
         ("mobile-signing.properties", wdhome.path("mobile-signing.properties")),
         ("pc-ssh-key", config.PC_SSH_KEY),
         ("pc-ssh-key.pub", config.PC_SSH_KEY + ".pub"),
+        ("site.local.toml", sitecfg.local_path(sitecfg.site_path())),
+        ("app-console-id", wdhome.path("app-console-id")),
+        ("jira-cred", wdhome.path("jira-cred")),
+        *(("google-" + os.path.basename(p), p) for p in sorted(glob.glob(os.path.join(glob.escape(wdhome.path("google")), "*.json")))),
     ) if path]
     out = [s for s in out if os.path.isfile(s.path) and os.path.getsize(s.path)]
-    hosts = _known_hosts([r["ssh"] for r in pcs.rows(conn) if r["ssh"] != "local"])
+    hosts = _known_hosts([r["ssh"] for r in pcs.rows(conn) if r["ssh"] != "local"]) + _own_hosts(reach(conn))
     return out + ([Secret("known_hosts", os.path.expanduser("~/.ssh/known_hosts"), hosts)] if hosts else [])
+
+
+def _ssh_conf(target):
+    """`ssh -G` 가 푼 설정 `{키: 값}`. 접속하지 않는다. 못 풀면 빈 사전."""
+    conf = {}
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        p = subprocess.run([config.PC_SSH_BIN, "-G", target], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        for ln in p.stdout.splitlines() if p.returncode == 0 else ():
+            k, _, v = ln.partition(" ")
+            conf.setdefault(k, v)
+    return conf
+
+
+def ways(conn):
+    """등록한 다른 PC 들의 ssh 대상이 이 PC 에서 풀리는 뜻 `{이름: {"host", "user", "port", "odd"}}`. 대상이 이 PC 의 `~/.ssh/config` 에만 있는 별칭이면 사본으로 켠 관제소가
+    이것으로 찾아간다. `odd` 는 그 셋만으로는 못 닿는 까닭이다(`proxy`, `hostkeyalias`). 프록시의 명령은 안 옮긴다."""
+    out = {}
+    for r in pcs.rows(conn):
+        conf = _ssh_conf(r["ssh"]) if r["ssh"] != "local" else {}
+        if conf.get("hostname"):
+            out[r["name"]] = {"host": conf["hostname"], "user": conf.get("user", ""), "port": conf.get("port", "22"), "odd": consolecopy_restore.ssh_odd(conf)}
+    return out
+
+
+def reach(conn):
+    """사본 PC 가 이 PC 에 닿을 ssh 대상 `사용자@주소` — 그 PC 로 나갈 때 쓰는 이 PC 의 주소다. 모르면 빈 글."""
+    row = pcs.get(conn, chosen(conn)) if chosen(conn) else None
+    if row is None or row["ssh"] == "local":
+        return ""
+    host = _ssh_conf(row["ssh"]).get("hostname") or row["ssh"].rpartition("@")[2]
+    try:
+        kind, _t, _p, _n, addr = socket.getaddrinfo(host, 9, type=socket.SOCK_DGRAM)[0]
+        with socket.socket(kind, socket.SOCK_DGRAM) as s:       # 보내지 않는다 — 나갈 길만 고른다
+            s.connect(addr)
+            return f"{pwd.getpwuid(os.getuid()).pw_name}@{s.getsockname()[0]}"
+    except (OSError, KeyError):
+        return ""
+
+
+def _own_hosts(target):
+    """이 PC 의 호스트 키 줄 — 사본으로 켠 관제소가 되살아난 이 PC 를 작업자로 부를 때 쓴다."""
+    host, out = target.rpartition("@")[2], b""
+    for p in sorted(glob.glob(os.path.join(HOST_KEYS, "ssh_host_*_key.pub"))) if host else ():
+        with contextlib.suppress(OSError), open(p, "rb") as f:
+            words = f.read().split()
+            out += b" ".join((host.encode(), *words[:2])) + b"\n" if len(words) >= 2 else b""
+    return out
+
+
+def units():
+    """관제소의 유닛 `{이름: {"enabled", "active"}}`. 못 물었으면 None."""
+    import seat                 # 함수 안 — 요약을 지을 때만 쓴다
+    try:
+        return seat.hub_units()
+    except (seat.Failed, OSError, subprocess.SubprocessError, wdhome.LiveStateInTest):
+        return None
 
 
 def _known_hosts(targets):
     """등록한 PC 들의 호스트 키 줄만. 별칭이면 `ssh -G` 로 푼다(접속하지 않는다)."""
     lines = []
     for target in targets:
-        conf = {}
-        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            p = subprocess.run([config.PC_SSH_BIN, "-G", target], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
-            for ln in p.stdout.splitlines() if p.returncode == 0 else ():
-                k, _, v = ln.partition(" ")
-                conf.setdefault(k, v)
+        conf = _ssh_conf(target)
         host = conf.get("hostkeyalias") or conf.get("hostname") or target.rpartition("@")[2]
         if conf.get("port", "22") != "22" and not conf.get("hostkeyalias"):
             host = f"[{host}]:{conf['port']}"
@@ -541,6 +605,7 @@ class _Round:
             room = self.ask(["copy-begin"])
         except Failed as e:
             raise Stop(str(e)) from None
+        copystate.watched(self.pc, room.get("watch"))
         self.repos = repos()
         need = self.need(room["free"])
         if room["free"] < need:
@@ -566,7 +631,8 @@ class _Round:
             path = os.path.join(tmp, "console-copy")
             shutil.copy2(consolecopy_restore.__file__, path)
             os.chmod(path, 0o755)
-            rc, err, size = self.rsync(*SEND, path, f"{self.target}:bin/console-copy")
+            shutil.copy2(os.path.join(os.path.dirname(os.path.abspath(__file__)), "copywatch.py"), tmp)
+            rc, err, size = self.rsync(*SEND, tmp + "/", f"{self.target}:bin/")
         if rc not in RSYNC_OK:
             raise Failed(self.why(rc, err))
         return "", size
@@ -652,7 +718,21 @@ class _Round:
         broken = state_backup.plugin_failures()
         gone = [n for n, p in trees if not os.path.isdir(p)]
         self.trees = [{"name": n, "path": _of_console(p)} for n, p in trees if os.path.isdir(p)]
-        size, bad = self.many([(p, "state/" + n) for n, p in trees if os.path.isdir(p)])
+        # 배포된 바깥 플러그인 — 그 커밋을 저장소에서 되짚지 않고 도는 그대로를 보낸다
+        more = [(f"plugins-{i}", p) for i, p in enumerate(map(os.path.abspath, config.plugin_path())) if os.path.isdir(p)]
+        self.trees += [{"name": n, "path": p} for n, p in more]
+        size, bad = self.many([(p, "state/" + n) for n, p in trees + more if os.path.isdir(p)])
+        with self.stage() as tmp:
+            for n in LOOSE:
+                with contextlib.suppress(FileNotFoundError):
+                    src = wdhome.path(n)
+                    shutil.copytree(src, os.path.join(tmp, n), symlinks=True) if os.path.isdir(src) else shutil.copy2(src, tmp)
+            if os.listdir(tmp):
+                self.trees.append({"name": "loose", "path": "."})
+                try:
+                    size += self.tree(tmp, "state/loose")
+                except Failed as e:
+                    bad.append(str(e))
         bad += [f"플러그인 {n} 의 자리를 모른다({' '.join(str(why).split())[:120]})" for n, why in broken.items()]
         if bad:
             raise Failed(" · ".join(bad))
@@ -781,6 +861,7 @@ class _Round:
                 "complete": not bad, "failed": bad, "ok_at": before if bad else self.now,
                 "host": socket.gethostname(), "pc": local_name(self.conn), "home": os.path.expanduser("~"),
                 "console_home": _of_home(wdhome.root()), "code": _code_commit(),
+                "owner": dict(zip(("gen", "name"), owner.mine())), "units": units(), "reach": reach(self.conn), "ssh": ways(self.conn), "copy_pc": self.pc,
                 "dbs": self.dbs, "trees": self.trees,
                 "projects": [{"name": n, "path": _of_home(p)} for n, p in talk_places()],
                 "proof": _of_home(showreg.PROOF_ROOT), "scratch": _of_home(scratch_root()),

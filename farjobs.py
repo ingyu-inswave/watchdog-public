@@ -54,6 +54,7 @@ import tempfile
 import time
 from typing import Callable, NamedTuple
 
+import owner
 import wdhome
 
 CORE = ("tmpsweep", "retention", "worktree_procs")     # 불러오면 제 몸통을 등록하는 핵심 모듈의 이름
@@ -208,6 +209,13 @@ def first(key):
         return not (page["job"] == key and type(page["at"]) in (int, float) and _machine() == page["machine"] != "")
     except (OSError, ValueError, LookupError, TypeError):
         return True
+
+
+def console_first(key):
+    """관제소 PC 의 제 몫도 이번에는 목록만 낼 차례인가. 관제소가 옮겨 온 PC(`owner.json` 이 있고 `here` 가 참)에서만 `first` 를 본다: 사람이 켠 것은 앞
+    관제소 PC 의 목록을 보고서다. 옮긴 적이 없는 관제소는 파일이 없어 늘 거짓이다. 참이면 `listed` 로 답한다."""
+    o = owner.state()
+    return o.here and os.path.exists(owner.path()) and first(key)
 
 
 def _bytes(n):

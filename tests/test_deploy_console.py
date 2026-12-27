@@ -871,6 +871,34 @@ def test_worker_called_deploy_does_not_wait_for_its_own_lock(tmp_path, wd_templa
     assert not (box.home / STAMP_REL).exists()
 
 
+def _hold(box, text='{"why": "관제소를 w1 로 옮기는 중"}'):
+    run = box.home / ".watchdog" / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "hold.json").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("text,said", [('{"why": "관제소를 w1 로 옮기는 중"}', "w1 로 옮기는 중"), ("{", "못 읽었다")])
+def test_a_held_console_is_not_deployed(tmp_path, wd_template, tls_pki, text, said):
+    """멈춘 관제소에는 손 배포가 아무것도 안 놓는다. 까닭을 못 읽어도 멈춤이다."""
+    box = _spy_box(tmp_path, wd_template, tls_pki)
+    _hold(box, text)
+    r = box.run(rules=box.rules("https://192.0.2.8:8097"))
+    assert r.returncode == 1 and said in r.stderr, r.stderr
+    assert not any(box.dst.iterdir()) and not [c for c in box.calls() if "restart" in c]
+
+
+def test_the_deploy_of_a_merge_already_running_passes_a_hold(tmp_path, wd_template, tls_pki):
+    """도는 머지의 뒷일이다 — 멈춤은 그것이 끝나기를 기다린다."""
+    box = _spy_box(tmp_path, wd_template, tls_pki)
+    _hold(box)
+    held = _hold_deploy_lock(box)
+    try:
+        r = box.run(rules=box.rules("https://192.0.2.8:8097"))
+    finally:
+        held.close()
+    assert r.returncode == 0, r.stderr
+
+
 def test_named_instance_claim_uses_site_port_not_env(tmp_path, wd_template):
     """벌 목록 줄의 포트는 머리 가드가 잰 `--site` 파일의 포트다 — env `OPS_SVC_PORT` 가 config.CONSOLE_PORT 를 덮어도 그 값을
     적지 않는다(리뷰 Minor 2)."""

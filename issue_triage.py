@@ -109,6 +109,7 @@ import claude_run
 import defaults
 import driver
 import issue_summary
+import pcpick
 import tracker
 import config
 from config import CLAUDE_BIN
@@ -385,6 +386,7 @@ def run_job(iid, run=None):
             snap = issue_summary.snapshot(conn, iid)
             model = defaults.get_or_factory("triage.model", conn)
             effort = defaults.get_or_factory("triage.effort", conn)
+            far = pcpick.short_pcs(conn)
         finally:
             conn.close()
         if snap is None:
@@ -396,7 +398,7 @@ def run_job(iid, run=None):
         except (driver.DriverError, driver.Refused) as e:
             return _one_line(str(e))
         if name == driver.CLAUDE:
-            run = run or functools.partial(_run, limit=limit)
+            run = run or (functools.partial(_run, limit=limit) if far is None else issue_summary.far_run(far, "triage", model, effort, limit))
             try:
                 rc, out, err = run(build_argv(model, effort), text)
             except subprocess.TimeoutExpired as e:

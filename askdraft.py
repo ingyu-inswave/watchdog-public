@@ -17,9 +17,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
+import uuid
 
 import askcopy
 import askweb
@@ -27,8 +29,12 @@ import claude_run
 import config
 import defaults
 import driver
+import farpipe
+import farside
 import launchgate
+import pcpick
 import repos
+import sessguard
 import teamsync
 import tooltoken
 import tracker
@@ -199,7 +205,8 @@ def parse_output(rc, stdout, stderr, facts, limit=RUN_LIMIT_S):
 
 
 # ── 실행층(Task 4) — 기록 표·일하는 자리·첨부·한 판 ─────────────────────────────────────────────
-# 한 판은 이 PC 에서만 돈다(결정 20494.7 #3): 저장소 경로는 `repos.pairs(conn, "local")` 의 `executor_repo.local_path`, 일하는 자리는
+# 한 판은 이 PC 에서만 돈다(결정 20494.7 #3). 세션을 안 받는 관제소 PC(`pcpick.hub_only`)면 그 저장소가 있는 세션 PC 하나에서 돈다 — 요청 읽기, 첨부 받기, 초안 넣기는
+# 그때도 여기 몫이고, 그 PC 는 저장소의 키, 발사문, 첨부의 바이트만 받는다(`_Desk`·`far_body`). 저장소 경로는 `repos.pairs(conn, "local")` 의 `executor_repo.local_path`, 일하는 자리는
 # `wdhome.path("askdraft", "wt", <키>)` 의 분리 워크트리, 첨부는 `wdhome.path("askdraft", "files", <실행 번호>)` 이다. 동시에 하나만 돈다.
 
 HOWS = ("manual", "auto")
@@ -338,6 +345,13 @@ def _place(conn, iid):
         return None, "요청에 저장소가 없다"
     missing = f"이 PC 에 {key} 저장소가 없다"
     found = [(r, er) for r, er in repos.pairs(conn, "local") if r["key"] == key]
+    try:
+        far = pcpick.short_pcs(conn, key)
+    except sessguard.RegistryError as e:        # 카드를 그릴 때도 부른다
+        return None, f"어느 PC 에서 돌릴지 못 읽었다 — {e}"
+    if far is not None:
+        why = "" if found and found[0][0].get("enabled") else f"{key} 저장소가 등록되지 않았거나 꺼져 있다"
+        return (None, why or far[1]) if why or not far[0] else ({"key": key, "path": "", "pcs": far[0]}, "")
     if not found:
         return None, f"{missing} — 등록되지 않았다"
     r, er = found[0]
@@ -417,8 +431,8 @@ def saved_name(name, fid):
     return "file-" + re.sub(r"[^0-9A-Za-z_-]", "", str(fid))[:20] + ext
 
 
-def fetch_files(conn, iid, files, folder):
-    """요청의 첨부를 `folder` 에 내려받는다 → (발사문에 실을 이름 목록, 받은 수). 이름 줄은 「<디스크 경로> ← <올린 사람이 붙인 이름>」이고
+def fetch_files(conn, iid, files, folder, shown=None):
+    """요청의 첨부를 `folder` 에 내려받는다(다른 PC 로 보낼 것이면 `shown` 이 거기서의 자리다) → (발사문에 실을 이름 목록, 받은 수). 이름 줄은 「<디스크 경로> ← <올린 사람이 붙인 이름>」이고
     못 받은 것(기한 지남·없음·너무 큼)은 「<이름> (못 받았다)」다 — 둘 다 발사문에서 남의 글 감싸기 안에 든다."""
     names, got = [], 0
     for f in files or []:
@@ -434,7 +448,7 @@ def fetch_files(conn, iid, files, folder):
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as out:
             out.write(body)
-        names.append(f"{path} ← {name}")
+        names.append(f"{os.path.join(shown or folder, os.path.basename(path))} ← {name}")
         got += 1
     return names, got
 
@@ -446,8 +460,8 @@ def _stop_why(conn, iid):
     Claude 를 쓰는지는 설정으로 묻는다. `driver.uses_claude` 는 구동기 플러그인이 안 실리면 설정이 API 여도 참이라 Claude 를 부르게 된다."""
     if driver.CLAUDE not in driver.enabled(conn):
         return NO_CLAUDE
-    _p, why = _place(conn, iid)
-    return why or launchgate.acct_block(conn, "askdraft") or None
+    p, why = _place(conn, iid)
+    return why or launchgate.acct_block(conn, "askdraft", pc=p.get("pcs", [""])[0]) or None
 
 
 def _busy(conn, now=None):
@@ -555,11 +569,11 @@ def _still_running(conn, rid):
 
 
 def run_job(run_id, *, runner=subprocess.run):
-    """한 판 — 자리 맞추기 → 요청 읽기(아직 waiting 이고 이 행의 차례인가) → 첨부 → 발사문 → 시계 다시 맞춤(`_restart_clock`) →
+    """한 판 — 자리 맞추기 → 요청 읽기(아직 waiting 이고 이 행의 차례인가) → 첨부 → 발사문 → 시계 다시 맞춤(`_restart_clock`, 다른 PC 로는 보내는 동안에도) →
     `runner` → 결과 읽기 → 아직 running 인가 → 서버에 초안 → 행 닫기 → 첨부 폴더 지움(`finally`).
     예외를 밖으로 내지 않는다 — 실패는 반드시 error 행으로 남긴다(issue_summary.run_job 과 같은 까닭, #477)."""
     runner = runner or subprocess.run
-    conn = folder = None
+    conn = folder = desk = None
     try:
         conn = tracker.connect()
         r = _begin(conn, run_id)
@@ -573,7 +587,12 @@ def run_job(run_id, *, runner=subprocess.run):
         place, why = _place(conn, iid)
         if why:
             return close(state="error", error=why)
-        wt, why = workspace(place)
+        effort = None
+        if place.get("pcs"):
+            effort = defaults.get_or_factory("ask.draft_effort", conn)
+            desk, why = _desk(place["pcs"], place["key"], r["model"], effort)
+        else:
+            wt, why = workspace(place)
         if why:
             return close(state="error", error=why)
         try:
@@ -587,14 +606,21 @@ def run_job(run_id, *, runner=subprocess.run):
         facts = open_facts(ask)
         if not facts:
             return close(state="error", error="답할 사실 물음이 없다")
-        names, got = fetch_files(conn, iid, ask.get("files"), folder)
-        read_first = [n for n in READ_FIRST if os.path.isfile(os.path.join(wt, n))]
-        effort = defaults.get_or_factory("ask.draft_effort", conn)
-        argv = build_argv(r["model"], mcp_config=mcp_config_text(wt), add_dir=folder if got else None, effort=effort)
+        names, got = fetch_files(conn, iid, ask.get("files"), folder, **({"shown": desk.folder} if desk else {}))
+        if not desk:
+            read_first = [n for n in READ_FIRST if os.path.isfile(os.path.join(wt, n))]
+            effort = defaults.get_or_factory("ask.draft_effort", conn)
+            argv = build_argv(r["model"], mcp_config=mcp_config_text(wt), add_dir=folder if got else None, effort=effort)
         limit = claude_run.short_limit(RUN_LIMIT_S, effort)
         if not _restart_clock(conn, run_id):
             return                      # 자리·첨부를 맞추는 사이 「중단됨」으로 닫혔다 — 다른 실행이 열렸을 수 있으니 부르지 않는다
-        rc, out, err = _call(runner, argv, build_prompt(ask, names, read_first), wt, limit)
+        if desk:
+            said = desk.run(build_prompt(ask, names, desk.read_first), folder, limit, lambda: _restart_clock(conn, run_id))
+            if said is None:
+                return                  # 보내는 사이 닫혔다 — 이음을 닫으면 그 PC 의 것도 끝난다
+            rc, out, err = said
+        else:
+            rc, out, err = _call(runner, argv, build_prompt(ask, names, read_first), wt, limit)
         res = parse_output(rc, out, err, facts, limit)
         cost = {"cost_usd": res["cost_usd"], "duration_ms": res["duration_ms"]}
         if res["state"] != "done":
@@ -612,10 +638,148 @@ def run_job(run_id, *, runner=subprocess.run):
         except Exception:  # noqa: BLE001 — DB 도 못 쓰면 `_alive_s()` 뒤 「중단됨」이 남는다
             pass
     finally:
+        if desk:
+            desk.close()
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
         if conn is not None:
             conn.close()
+
+
+# ── 다른 PC 에서 ─────────────────────────────────────────────────────────
+# 이음 하나의 말: 그 PC 가 자리를 맞추고 `{"folder","read_first"}` 나 `{"why"}` 를 말한다 → 관제소가 `{"size","files":[[이름, 크기]…]}` 와 그 바이트들을 준다 →
+# 그 PC 가 `{"rc","out","err"}`(뒤의 둘은 크기)와 그 바이트들로 답한다. 이음이 닫히면 그 PC 의 `claude` 는 끝난다.
+
+PLACE_S = GIT_TIMEOUT * 5           # 그 PC 가 자리를 맞추는 git 다섯의 상한
+SEND_S = 300
+OUT_MAX = 8 << 20
+_FILE_RE = re.compile(r"file-[0-9A-Za-z_-]{0,20}(\.[a-z0-9]{1,5})?")
+_REAL_CLAUDE = config.CLAUDE_BIN
+
+
+def _take(sock, size, until):
+    buf = bytearray()
+    while len(buf) < size:
+        sock.settimeout(farpipe.left(until))
+        if not (got := sock.recv(min(size - len(buf), 1 << 20))):
+            raise ConnectionError("말하다가 끊겼다")
+        buf += got
+    return bytes(buf)
+
+
+class _Desk:
+    """다른 PC 의 일하는 자리. `folder` 는 거기서 첨부가 놓일 자리다."""
+
+    def __init__(self, pc, sock, said):
+        self.pc, self.sock = pc, sock
+        self.folder, self.read_first = str(said["folder"]), [n for n in READ_FIRST if n in said["read_first"]]
+
+    def run(self, prompt, folder, limit, sent):
+        """발사문과 `folder` 의 첨부를 주고 결과를 받는다 → `_call` 의 답. `sent()` 는 하나를 보낼 때마다 부르고(`_restart_clock`), 거짓이면 그만두고 None 이다. 도중에 끊기면 됐는지 모르는 것이라 다시 하지 않고 그렇게 말한다."""
+        text, files = prompt.encode("utf-8", "replace"), []
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+            files.append((name, os.path.getsize(os.path.join(folder, name))))
+        try:
+            self.sock.settimeout(SEND_S)
+            farpipe.send_head(self.sock, {"size": len(text), "files": files})
+            self.sock.sendall(text)
+            if not sent():
+                return None
+            for name, _size in files:
+                with open(os.path.join(folder, name), "rb") as f:
+                    while part := f.read(1 << 20):          # `sendall` 의 시한은 전체에 걸린다 — 조각마다 잰다
+                        self.sock.sendall(part)
+                if not sent():
+                    return None
+            until = time.monotonic() + limit + ALIVE_SPARE_S / 2
+            said = farpipe.read_head(self.sock, until)
+            out, err = (_take(self.sock, said[k], until).decode("utf-8", "replace") for k in ("out", "err"))
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            return 255, "", f"{self.pc} 와 이어진 것이 도중에 끊겨 끝을 모른다({e})"
+        return said.get("rc"), out, err
+
+    def close(self):
+        self.sock.close()
+
+
+def _desk(pcs, key, model, effort):
+    """`pcs` 의 차례로 일하는 자리를 청한다 → `(자리, "")` 또는 `(None, 까닭)`. 발사문은 자리를 받은 뒤에 주므로 여기서 진 PC 는 아직 아무것도 안 물은 것이다."""
+    why = "세션을 받는 PC 가 없다"
+    for pc in pcs:
+        sock = None
+        try:
+            sock = farside.stream(pc, "draft", {"repo": key, "model": model, "effort": effort})
+            said = farpipe.read_head(sock, time.monotonic() + PLACE_S)
+            if not said.get("why"):
+                return _Desk(pc, sock, said), ""
+            why = f"{pc}: {said['why']}"
+        except farside.Trouble as e:
+            why = f"{pc}: {e.why}"
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            why = f"{pc}: 일하는 자리를 맞추다가 끊겼다({e})"
+        if sock:
+            sock.close()
+    return None, why
+
+
+def far_check(a):
+    """창구의 `draft` 가 받은 값(`farside.VERBS`). 저장소의 키는 창구가 본다 — 자리와 인자는 이 PC 가 짓는다."""
+    try:
+        build_argv(a["model"], mcp_config="", effort=a["effort"])
+    except (ValueError, TypeError):
+        raise farside.Refused("draft 의 값이 다르다") from None
+    return a
+
+
+def far_body(a, conn):
+    """이 PC 에서 답 초안 세션 하나를 돌린다(작업자의 창구 서버가 부른다)."""
+    if wdhome.in_pytest() and config.CLAUDE_BIN == _REAL_CLAUDE:
+        raise RuntimeError("시험이 진짜 claude 를 부르려 했다")
+    path = farside.repo_path(a["repo"])
+    base = next((r.get("base") for r, _er in config._registry_rows() or () if r["key"] == a["repo"]), "")
+    if not base:
+        raise farside.Failed(f"{a['repo']} 저장소의 기본 브랜치가 비었다")
+    folder, sock = _home("files", f"far-{uuid.uuid4().hex}"), conn.sock
+    conn.start()
+    try:
+        wt, why = workspace({"key": a["repo"], "path": path, "base": base})
+        farpipe.send_head(sock, {"why": why} if why else
+                          {"folder": folder, "read_first": [n for n in READ_FIRST if os.path.isfile(os.path.join(wt, n))]})
+        if why:
+            return
+        head = farpipe.read_head(sock, time.monotonic() + claude_run.short_limit(RUN_LIMIT_S, a["effort"]))      # 관제소가 첨부를 내려받는 동안
+        until, files = time.monotonic() + SEND_S * 2, head["files"]
+        if head["size"] > MAX_FILE or any(not _FILE_RE.fullmatch(name) or not 0 <= size <= MAX_FILE for name, size in files):
+            raise farside.Refused("받을 것의 꼴이 아니다")
+        prompt = _take(sock, head["size"], until)
+        for name, size in files:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            fd = os.open(os.path.join(folder, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                out.write(_take(sock, size, until))
+        sock.settimeout(None)
+        argv = build_argv(a["model"], mcp_config=mcp_config_text(wt), add_dir=folder if files else None, effort=a["effort"])
+        rc, out, err = _far_child(argv, prompt, wt, claude_run.short_limit(RUN_LIMIT_S, a["effort"]), conn)
+        sock.settimeout(farside.SEND_SEC)
+        farpipe.send_head(sock, {"rc": rc, "out": len(out), "err": len(err)})
+        sock.sendall(out + err)
+    except ConnectionError:
+        conn.log(f"draft {a['repo']} 를 부른 쪽이 떠났다")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _far_child(argv, prompt, cwd, limit, conn):
+    """`_call` 과 같되 이음이 닫히면 무리째 끝낸다 → `(rc, 출력, 표준 오류)` 의 바이트. 시한을 넘기면 rc 는 None 이다."""
+    late = []
+    with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        given.write(prompt)
+        given.seek(0)
+        p = subprocess.Popen(argv, stdin=given, stdout=out, stderr=err, cwd=cwd, env=_child_env(), start_new_session=True)
+        rc = farside._watch(p, conn.sock, lambda: late.append(1), limit)
+        for f in (out, err):
+            f.seek(0)
+        return None if late else rc, b"" if late else out.read(OUT_MAX), err.read()[-STDERR_TAIL * 4:]
 
 
 # ── 저절로 뜨는 길과 상한(이슈 #20494 판 3 Task 5) ──────────────────────────

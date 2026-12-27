@@ -115,7 +115,7 @@ def test_console_main_serves_plain_on_loopback_without_cert(monkeypatch, tmp_pat
     monkeypatch.setattr(console, "start_preview", lambda ctx=None: seen.__setitem__("preview", ctx))
 
     class _Srv:
-        def __init__(self, addr, handler, ssl_ctx=None, log=None):
+        def __init__(self, addr, handler, ssl_ctx=None, log=None, redirect=""):
             seen["ctx"] = ssl_ctx
 
         def serve_forever(self):
@@ -124,3 +124,18 @@ def test_console_main_serves_plain_on_loopback_without_cert(monkeypatch, tmp_pat
     console.main()
     assert seen == {"preview": None, "ctx": None}
     assert "console on http://127.0.0.1:" in capsys.readouterr().out
+
+
+def test_loopback_behind_a_front_door_never_starts_plain(tmp_path, monkeypatch):
+    """직접 주소를 앞문이 가졌으면(`[console] redirect`) 루프백에 묶여도 밖에서 온다 — 인증서가 없으면 평문이 아니라 거부다(이슈 #20676)."""
+    import sitecfg
+    site = tmp_path / "site.toml"
+    site.write_text('[console]\nredirect = "https://192.0.2.1:8097"\n', encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_SITE", str(site))
+    sitecfg.reset_for_tests()
+    none = str(tmp_path / "none.crt")
+    assert tlsserve.plain_bind("127.0.0.1", none) is False
+    with pytest.raises(SystemExit, match="TLS 인증서"):
+        tlsserve.context_for_bind("127.0.0.1", none, none, "console")
+    monkeypatch.setenv("OPS_SVC_PORT", "8197")                          # 여분 포트의 사본 콘솔은 앞문이 없다
+    assert tlsserve.plain_bind("127.0.0.1", none) is True

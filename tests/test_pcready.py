@@ -146,7 +146,7 @@ def test_a_ready_pc_has_nothing_missing():
 @pytest.mark.parametrize("far,hub,key,level,cmd,on", [
     ({"home": "/z"}, {}, "home", "block", "", ""),
     ({"owner": [False, 0, "tower", ""]}, {}, "owner-name", "block", f"ssh me@w1 'python3 - 0 hub tower' < {config.WD_DIR}/pcown.py", pcs.HUB),
-    ({"owner": [False, 0, "hub", ""]}, {"own": (2, "hub")}, "owner-name", "block", f"ssh me@w1 'python3 - 2 hub' < {config.WD_DIR}/pcown.py", pcs.HUB),
+    ({"owner": [False, 3, "hub", ""]}, {"own": (2, "hub")}, "owner-name", "block", "", ""),
     ({"owner": [False, 0, "", "깨졌다"]}, {}, "owner-name", "unknown", "", ""), ({"owner": [True, 0, "", ""]}, {}, "owner-name", "unknown", "", ""),
     ({"repos": None}, {}, "repos", "unknown", "", ""),
     ({"repos": {"claude": {**REPO, "hooks": ["", False]}}}, {}, "hooks", "block", "git -C ~/'x y' config core.hooksPath .githooks", "w1"),
@@ -162,6 +162,11 @@ def test_each_lack_is_one_line_with_at_most_one_command(far, hub, key, level, cm
     bad, _repos = judge(far, hub=hub)
     assert list(bad) == [key]
     assert (bad[key]["level"], re.split(r" && (?:WATCHDOG_HOME=\S+ )?\S+/pc check ", bad[key]["cmd"])[0], bad[key]["on"]) == (level, cmd, on) and "\n" not in bad[key]["text"]
+
+
+def test_an_older_number_of_this_console_is_fine():
+    """관제소를 옮기면 번호가 오른다. 이어진 작업자는 새 번호를 받아 적었고 주인 파일만 앞 번호다."""
+    assert not judge({"owner": [False, 0, "hub", ""]}, hub={"own": (2, "hub")})[0]
 
 
 def test_two_names_on_the_console_pc_are_not_made_one():

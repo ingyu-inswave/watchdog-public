@@ -880,6 +880,25 @@ def test_claude_run_passes_bypass_and_trusted_cwd(monkeypatch, tmp_path):
     assert sent.get("cwd") == cwd
 
 
+def test_claude_run_goes_to_the_session_pc(monkeypatch):
+    """관제소만 도는 PC 에서는 세션 PC 의 이름이 온다(이슈 #20676). 떴는지 모르면 떴다고도 안 떴다고도 안 한다."""
+    import errand
+    sent = {}
+
+    def run_claude(prompt, seq, cwd="~", skip_perms=False, pc=""):
+        sent["pc"] = pc
+        if pc == "w2":
+            raise errand.Unsure("launch", 1, "w2 가 답하지 않는다")
+        return "subexec-9-x", 0, ""
+    monkeypatch.setattr(dispatch, "run_claude", run_claude)
+    monkeypatch.setattr(console, "_read_token", lambda: "REAL")
+    monkeypatch.setattr(dispatch, "launch_place_open", lambda: ("/srv/n", "w1"))
+    assert "subexec-9-x" in console.handle_claude_run("REAL", "do stuff")[1] and sent == {"pc": "w1"}
+    monkeypatch.setattr(dispatch, "launch_place_open", lambda: ("/srv/n", "w2"))
+    code, body = console.handle_claude_run("REAL", "do stuff")
+    assert code == 200 and "떴는지 모른다" in body and "w2 가 답하지 않는다" in body and "세션 시작됨" not in body
+
+
 # ── 죽은 화면 흡수·접기(이슈 #354 Task 9) ─────────────────────────────────
 
 ABSORBED_EXPECTED = {
@@ -1099,7 +1118,7 @@ def test_main_serves_console_and_preview_with_one_context(monkeypatch, tmp_path)
                         lambda ssl_ctx=None: got.setdefault("preview", ssl_ctx))
 
     class FakeServer:
-        def __init__(self, addr, handler, ssl_ctx=None, log=None):
+        def __init__(self, addr, handler, ssl_ctx=None, log=None, redirect=""):
             got.update(console=ssl_ctx, log=log, addr=addr)
 
         def serve_forever(self):

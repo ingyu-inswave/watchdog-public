@@ -76,6 +76,9 @@ class LiveStateInTest(RuntimeError):
     """시험(pytest) 안에서 운영 상태 파일에 닿으려 했다."""
 
 
+_READS = ("show", "status", "cat", "list-units", "list-unit-files", "list-timers", "list-jobs")
+
+
 def in_pytest():
     """지금 pytest 안인가 — 시험 몸(`PYTEST_CURRENT_TEST`, 자식 프로세스에도 물려간다)이나 pytest 가 실린 프로세스."""
     return bool(os.environ.get("PYTEST_CURRENT_TEST")) or "_pytest" in sys.modules
@@ -105,6 +108,16 @@ def own_in_test(p):
             if real.startswith((os.path.realpath(os.path.join(h, ".watchdog")) + os.sep, os.path.realpath(os.path.join(h, ".claude")))):
                 raise LiveStateInTest(f"시험 안에서 운영 자리({p})에 닿으려 했다 — HOME 과 WATCHDOG_HOME 을 임시 폴더로 돌려라")
     return p
+
+
+def own_units_in_test(argv):
+    """→ `argv` 그대로. pytest 안(자식 프로세스까지)에서 진짜 `systemctl` 로 유닛을 바꾸려 하면 `LiveStateInTest` 를 던진다. 시험은 PATH 앞에 가짜를 둔다.
+    뿌리를 임시로 돌려도 사용자 systemd 는 하나라, 유닛의 이름이 같으면 운영의 콘솔이 멈춘다(이슈 #20676)."""
+    if in_pytest() and argv[0] == "systemctl" and not any(a in _READS or a.startswith("is-") for a in argv[1:]):
+        import shutil
+        if (shutil.which("systemctl") or "").startswith(("/usr/bin/", "/bin/")):
+            raise LiveStateInTest(f"시험 안에서 이 PC 의 진짜 유닛을 바꾸려 했다({' '.join(argv)[:200]})")
+    return argv
 
 
 def refuse_live_in_test(p, what):

@@ -16,6 +16,7 @@ import time
 import traceback
 import urllib.parse
 
+import consolecopy_restore
 import copystate
 import heavyline
 import linewords
@@ -1090,9 +1091,13 @@ def copy_note(pc, registered, now):
     if words is None:
         return ""
     bad, text = words
+    watch = ""
+    if copystate.status(pc, now)["watch"] is False:
+        watch = (f'<div class="meta" data-copy-watch>관제소 PC 가 죽으면 폰에 알릴 감시가 {ui.esc(pc)} 에 없다. 그 PC 에서 친다: '
+                 f'<code>python3 {ui.esc(consolecopy_restore.DEFAULT_ROOT)}/bin/console-copy --watch on</code></div>')
     if bad:
-        return f'<p class="set-err" data-copy>{ui.icon("report_problem")}<span>{text}</span></p>'
-    return f'<div class="meta" data-copy>{text}</div>'
+        return f'<p class="set-err" data-copy>{ui.icon("report_problem")}<span>{text}</span></p>{watch}'
+    return f'<div class="meta" data-copy>{text}</div>{watch}'
 
 
 def _copy_band(board, now):
@@ -1324,11 +1329,12 @@ def _new_panel(token, rank):
             + _form(token, None, new=True, rank=rank) + "</div>")
 
 
-def settings_card(token, board, now=None, error="", head_tail="", goes=None, checks=None, pcck="", far=None):
+def settings_card(token, board, now=None, error="", head_tail="", goes=None, checks=None, pcck="", far=None, copy_pc=""):
     """설정 화면 「PC」 카드(`settings_page.render_page` 가 「도메인으로 열기」 뒤에 싣는다). `board` 는 `pcs.current_board` 꼴이고,
     못 읽었으면 None(`error` 가 까닭 글). `head_tail` 은 머리 제목 뒤에 붙는 조각(설정 화면의 「바로 걸림」 꼬리표 — 이슈 #20485, 이미
     이스케이프한 것). `goes` 는 `goes_of` 의 답, `checks` 는 `pccheck.KEEPER.view()`, `pcck` 는 방금 저장해 점검을 볼 PC 이름이다(모르는 이름은
-    버린다). `far` 는 `far_of` 의 답이고, 준비하거나 정리하는 PC 의 칸은 `pcck` 가 없어도 맨 위에 선다. 카드는 `<div class="card" id="sec-pc">` 로 시작한다 — 절 이동 칩 시험이 그 꼴만 센다."""
+    버린다). `far` 는 `far_of` 의 답이고, 준비하거나 정리하는 PC 의 칸은 `pcck` 가 없어도 맨 위에 선다.
+    `copy_pc` 는 설정 `copy.pc` 의 값이다 — 「구성」 줄(`confline`)이 끊긴 PC 와 다리의 띠 아래에, 옮기는 중과 사본으로 켠 때는 그 위에 선다. 카드는 `<div class="card" id="sec-pc">` 로 시작한다 — 절 이동 칩 시험이 그 꼴만 센다."""
     now = time.time() if now is None else now
     head = (f'<div class="card" id="sec-pc"><div class="card-head"><span class="card-title">PC</span>' + head_tail
             + ('' if board is None else f'<a class="pbtn end" href="#{NEW_ID}">{ui.icon("add")}PC 더하기</a>') + "</div>")
@@ -1351,4 +1357,7 @@ def settings_card(token, board, now=None, error="", head_tail="", goes=None, che
     panels = "".join(_edit_panel(p, now, token, rank, checks.get(p["name"]), goes, far) for p in board) + _new_panel(token, rank)
     more = f'<div class="pcs">{_repos(goes, now, why=True)}</div>' if goes else ""
     idle = f'<div class="pcs">{_idle_band(goes)}</div>' if goes and goes["idle"] else ""
-    return head + lead + f'<div class="pcset">{_lost_bands(token, board, now, "set")}{_failed_band(far)}{seen}{_logins(token, far, now)}{idle}{reg}{panels}{_foot(board, far)}{more}</div></div>'
+    import confline                                          # 함수 안 — 설정 카드에서만 싣는다
+    top, conf = confline.card(board, copy_pc, now)
+    bands = _lost_bands(token, board, now, "set") + _failed_band(far)
+    return head + lead + f'<div class="pcset">{conf + bands if top else bands + conf}{seen}{_logins(token, far, now)}{idle}{reg}{panels}{_foot(board, far)}{more}</div></div>'

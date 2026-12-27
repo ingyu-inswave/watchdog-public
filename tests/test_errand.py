@@ -1263,7 +1263,7 @@ def test_call_through_a_bridge_to_a_real_child(bridge, child, home):
 
 def test_the_table():
     assert {k: v.timeout for k, v in errand.TABLE.items()} == {
-        "launch": 30, "resume": 30, "stop": 20, "chat": 10, "code_mail": 10, "mark": 10, "job": 10, "kill": 15, "put": 60,
+        "launch": 30, "resume": 30, "say": 20, "stop": 20, "chat": 10, "code_mail": 10, "mark": 10, "job": 10, "kill": 15, "put": 60,
         "base": 60, "repo_new": 60, "show_add": 15, "wt_make": 120, "wt_keep": 120, "wt_drop": 120, "bench": 200, "acct": 60, "retention_clean": 45, "remote_view": 120,
         "merge_spawn": 15, "repo_job": 15, "git_push": 200, "git_fetch": 200, "copies": 10, "job_run": 15, "job_result": 10, "issue_low": 20, "sync": 20}
 

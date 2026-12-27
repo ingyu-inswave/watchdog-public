@@ -67,7 +67,7 @@ SITE_KEEP = ("me.name", "me.email", "instance.name", "console.legacy_urls", "con
              "repos.neutral_dir", "code.repos", "code.server_url", "issue.id_ceiling", "team.url", "paths.ctx_cmd")
 # 안 보내는 칸(그 아래 전부). 콘솔과 배치만 읽거나, 작업자에 없는 파일의 자리이거나, 작업자가 몰라야 하는 값이다.
 SITE_DROP = ("auth", "backup", "claude.wrapper", "code.latest_worktree", "console.cookie_secure", "console.mode", "console.prebuild", "console.python",
-             "console.serve_python", "dashboard", "field", "firebase", "instance.issue_start", "links", "menu", "migrate", "paths.personal_src", "pc", "pcrun",
+             "console.redirect", "console.serve_python", "dashboard", "field", "firebase", "instance.issue_start", "links", "menu", "migrate", "paths.personal_src", "pc", "pcrun",
              "plugins", "publish", "repo_suggest", "repos", "retention", "search", "server", "team.promote_without_asking", "team.token_file",
              "team_portal", "tls", "usage", "work_hours")
 
@@ -338,7 +338,8 @@ def site_text(at):
         v = sitecfg.get(dotted)
         if v not in (None, "", []):
             put(dotted, _tilde(v))
-    for key in ("bind", "port", "url"):
+    # 직접 주소를 앞문이 가진 관제소가 묶인 자리는 그 PC 안의 일이다(`[console] redirect`) — 작업자가 읽으면 제 루프백을 콘솔로 안다
+    for key in ("port", "url") if sitecfg.get("console.redirect") else ("bind", "port", "url"):
         put("console." + key, at[key])
     put("claude.run_ssh", "local")              # 그 PC 의 세션은 그 PC 가 띄운다
     put("paths.cli_bin", PLACE + "/bin")

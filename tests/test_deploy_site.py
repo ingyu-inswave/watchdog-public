@@ -99,6 +99,32 @@ def test_deploy_refuses_broken_site_toml(tmp_path):
     assert dst.read_text(encoding="utf-8") == OTHER, "깨진 파일로 덮으면 안 된다"
 
 
+def test_deploy_keeps_the_values_of_this_pc(tmp_path):
+    """`site.local.toml`(이슈 #20676) — 덮지도 지우지도 않고, 검사는 덮은 뒤의 값으로 한다."""
+    root = tmp_path / "home" / ".watchdog"
+    root.mkdir(parents=True)
+    top = root / "site.local.toml"
+    top.write_text('[console]\nbind = "127.0.0.1"\nredirect = "https://192.0.2.8:8097"\n', encoding="utf-8")
+    was = top.read_bytes(), top.stat().st_mtime_ns
+    for text in (GOOD, OTHER):
+        r, dst = _run(tmp_path, text)
+        assert r.returncode == 0 and "site_dirty=1" in r.stdout and str(top) in r.stdout, r.stderr
+        assert dst.read_text(encoding="utf-8") == text and (top.read_bytes(), top.stat().st_mtime_ns) == was
+    r, _dst = _run(tmp_path, OTHER)
+    assert "site_dirty=0" in r.stdout
+
+
+def test_deploy_stops_when_the_merged_setting_would_not_start(tmp_path):
+    root = tmp_path / "home" / ".watchdog"
+    root.mkdir(parents=True)
+    top = root / "site.local.toml"
+    for bad in ("[console\n", '[console]\nredirect = "http://192.0.2.8"\n', None):
+        top.unlink(missing_ok=True)
+        top.write_text(bad, encoding="utf-8") if bad else top.symlink_to("nowhere")
+        r, dst = _run(tmp_path, GOOD)
+        assert r.returncode == 1 and "site.local.toml" in r.stderr and not dst.exists() and os.path.lexists(top)
+
+
 def test_deploy_skips_without_personal_site(tmp_path):
     r, dst = _run(tmp_path, None)
     assert r.returncode == 0, r.stderr

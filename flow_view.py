@@ -4189,16 +4189,19 @@ def talk_hint():
 def _sink_band(team=False):
     """알림 경고 띠(이슈 #1108) — 맨 `/issues` 가 이 쪽이라 옛 목록과 같은 띠를 여기서도 싣는다. `team` 이면 팀 서버 머리
     한 줄(`issues.team_line`, 이슈 #2294 판 C 3.8 — 합류하지 않았으면 빈 글)도 그 뒤에 선다 — 만든 순·사슬
-    보기 몫이다. 차례별(인자 없음)은 싣지 않는다(이슈 #20145 판 2 작업 5) — 맞춤 시각과 탈은 ⋯ 의 「팀 서버」(`_team_item`)다. `sink_health` 는 안 터지지만 연결은 터질 수 있다 — 띠만 접는다."""
+    보기 몫이다. 차례별(인자 없음)은 싣지 않는다(이슈 #20145 판 2 작업 5) — 맞춤 시각과 탈은 ⋯ 의 「팀 서버」(`_team_item`)다. `sink_health` 는 안 터지지만 연결은 터질 수 있다 — 띠만 접는다.
+    맨 앞은 「새 발사를 멈춰 두었다」(`confline.hold_band`, 이슈 #20676) — DB 를 못 열어도 선다."""
+    import confline
     import issues
     import notify
     import tracker
+    held = confline.hold_band()
     try:
         conn = tracker.connect()
     except Exception:  # noqa: BLE001
-        return ""
+        return held
     try:
-        return ui.sink_banner(notify.sink_health(conn)) + (issues.team_line(conn) if team else "")
+        return held + ui.sink_banner(notify.sink_health(conn)) + (issues.team_line(conn) if team else "")
     finally:
         conn.close()
 

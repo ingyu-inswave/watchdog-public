@@ -351,6 +351,42 @@ def test_the_plugin_is_registered_by_the_text_of_the_deploy(real):
     assert calls == [] and "손대지 않았다" in said
 
 
+def test_a_moved_pc_turns_the_market_to_its_new_place(real):
+    """관제소를 옮긴 PC — 마켓이 앞 역할의 자리(작업자의 코드, 관제소의 배포 사본)를 가리킨다. 남의 배포 사본처럼 보이는 자리는 작업자의 등록에서만 우리 것이다."""
+    top, *_ = real
+    h, env = _worker_env(top, "turn")
+    _put(h, "fake/claude", FAKE_CLAUDE, 0o755)
+    env["PATH"] = f"{h}/fake:/usr/bin:/bin"
+    far, deploy = h / ".local/share/watchdog-pc/code", h / "watchdog"
+    far.parent.mkdir(parents=True, exist_ok=True)
+    if not far.exists():
+        far.symlink_to(top / "code")
+    deploy.mkdir()
+    for n in ("claude-plugin", ".claude-plugin"):
+        (deploy / n).symlink_to(top / "code" / n)
+    ver = json.loads((top / "code/claude-plugin/.claude-plugin/plugin.json").read_text())["version"]
+    (h / "plugins").write_text(json.dumps([{"id": "watchdog@watchdog", "scope": "user", "version": ver}]))
+
+    def run(where, market):
+        (h / "market").write_text(json.dumps([{"name": "watchdog", "path": str(market)}]))
+        (h / "calls").write_text("")
+        p = subprocess.run(["bash", str(top / "code/plugin-register.sh"), str(where)], env=env, capture_output=True, text=True, timeout=60)
+        assert p.returncode == 0, p.stderr
+        return [c for c in (h / "calls").read_text().splitlines() if "list" not in c], p.stdout + p.stderr
+    assert run(deploy, far)[0] == [f"plugin marketplace add {deploy}"]            # 새 관제소의 첫 배포
+    assert "손대지 않았다" in run(far, deploy)[1]                                   # 배포 사본인지 모른다
+    (deploy / "pclink.py").write_text("x")
+    (deploy / ".git").mkdir()
+    assert "손대지 않았다" in run(far, deploy)[1]                                   # 사람의 저장소다
+    (deploy / ".git").rmdir()
+    calls, said = run(far, deploy)                                                  # 작업자가 된 옛 관제소
+    assert calls == [f"plugin marketplace add {far}"] and "주의" not in said
+    (h / "other").mkdir()
+    (h / "other/pclink.py").write_text("x")
+    calls, said = run(deploy, h / "other")
+    assert calls == [] and "손대지 않았다" in said
+
+
 def test_a_source_without_the_fence_is_not_bundled(home, trees):
     _put(trees[1], "bin/deploy-console", "#!/bin/sh\n", 0o755)
     with pytest.raises(pccode.Failed, match="plugin-register"):

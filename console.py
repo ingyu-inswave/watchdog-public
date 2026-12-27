@@ -56,6 +56,7 @@ import asks_page  # noqa: E402 — 팀원 요청 목록과 보내기 폼 `/asks`
 import desk  # noqa: E402 — 한 창 여러 칸 셸 문서·칸 모드 판정(이슈 #20088)
 import disposition  # noqa: E402 — 판 밖 위임 처분(이슈 #1963)
 import dispatch  # noqa: E402
+import errand  # noqa: E402
 import driver  # noqa: E402
 import docs_page  # noqa: E402
 import fetchstate  # noqa: E402 — 받기 번호·상태(이슈 #1374)
@@ -73,6 +74,7 @@ import malloctune  # noqa: E402 — 스레드별 C 메모리 구역 묶기(이�
 import mineadd  # noqa: E402 — 「내가 할 일」 한 줄 담기 쓰기(이슈 #20152 판 2)
 import made_view  # noqa: E402 — 이슈 화면 「만든 순」 보기(이슈 #2344 판 2)
 import newissue  # noqa: E402 — 이슈 화면 「새 이슈 판」(이슈 #2344 판 3)
+import hold  # noqa: E402 — 관제소 멈춤(이슈 #20676)
 import inbox  # noqa: E402
 import linepump  # noqa: E402 — 무거운 시험 줄의 펌프(이슈 #20701)
 import linestate  # noqa: E402 — PC 탭이 겹쳐 그리는 시험 줄(이슈 #2669)
@@ -525,6 +527,8 @@ def _local_queue_loop(*, wait=time.sleep, interval=LOCAL_QUEUE_SEC):
     일을 잃은 음성 메시지 줍기(`chatstt.sweep`)와 콘솔이 내려가 끝을 못 본 답 전하기 알리기(`batch.aside_sweep`, 이슈 #20643)도 여기서 돈다. 한 번의 실패는 다음 회차를 막지 않고, 일 처리의 실패가 쓸기를 막지 않는다."""
     while True:
         wait(interval)
+        if hold.why():          # 관제소가 멈췄다(이슈 #20676) — 행은 그대로 있어 풀린 뒤의 회차가 집는다
+            continue
         for step in (work.run_queued, tempsec.sweep, chatstt.sweep, batch.aside_sweep, _plain_push_step):
             try:
                 conn = tracker.connect()
@@ -2780,11 +2784,14 @@ def handle_claude_run(provided_token, prompt):
     # 무인 경로와 같이 명시 bypass(이슈 #267). 이슈 없는 세션이라 중립 작업 폴더에서 뜬다(이슈 #20179 — 못 풀면 거절).
     # 화면에 적은 프롬프트는 통째로 사람 글이다 — `protect` 로 감싸 적은 글자 그대로 간다(이슈 #1153).
     try:
-        cwd, eid = dispatch.launch_place_open()
+        cwd, pc = dispatch.launch_place_open()
     except repos.NoLaunchRepo as e:
         return 200, _page(f"실패: {e}")
-    name, rc, out = dispatch.run_claude(prompt_pieces.protect(prompt), int(time.time()),
-                                        cwd=cwd, skip_perms=True, **({"executor": eid} if eid else {}))
+    try:
+        name, rc, out = dispatch.run_claude(prompt_pieces.protect(prompt), int(time.time()),
+                                            cwd=cwd, skip_perms=True, **({"pc": pc} if pc else {}))
+    except errand.Unsure as e:
+        return 200, _page(f"떴는지 모른다: {e} — 세션 목록을 보고, 없으면 다시 띄운다")
     if rc != 0:
         return 200, _page(f"실패: {out}")
     invalidate_agents()
@@ -10828,7 +10835,7 @@ def start_preview(ssl_ctx=None):
     때 답할 자리가 생긴다. 실행 중에 죽는 쪽은 `preview._serve_guard` 가 같은
     자리에 적는다."""
     try:
-        srv = preview.serve_in_thread(ssl_ctx=ssl_ctx)
+        srv = preview.serve_in_thread(ssl_ctx=ssl_ctx, redirect=config.redirect_origin(config.PREVIEW_PORT))
     except OSError as e:
         print(f"[preview] 기동 실패({e.__class__.__name__}): {e} — 미리보기 없이 계속한다",
               file=sys.stderr, flush=True)
@@ -10896,7 +10903,7 @@ def main():
     malloctune.start_sweep()   # GIL 없는 파이썬에서만 순환 쓰레기를 1분마다 거둔다(이슈 #20670)
     # 평문 요청(옛 http 링크)은 같은 포트에서 308 — ops.log 에 `-> 308` 행으로 남는다.
     srv = tlsserve.Server((HOST, PORT), Handler, ssl_ctx=ctx,
-                          log=lambda method, path, code: _log(method, path, False, code))
+                          log=lambda method, path, code: _log(method, path, False, code), redirect=config.redirect_origin())
     print(f"console on {'https' if ctx is not None else 'http'}://{HOST}:{PORT}")
     _relay_client(srv)
     _relay_reach()      # 물러서기 재기 — 중계 스레드 뒤(재기는 중계 상태를 읽는다)

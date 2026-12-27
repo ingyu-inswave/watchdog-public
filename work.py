@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 
+import hold
 import wdhome
 
 LOCAL_EXECUTOR = "local"
@@ -56,6 +57,8 @@ _UNCERTAIN = {}
 
 # 발사 자리를 차지하는 종류 — `lease` 가 `free` 를 넘겨 내주지 않는다(하위 설계 2 의 3.3).
 LAUNCH_KINDS = ("launch", "resume", "session")
+# 관제소가 멈춘 동안 시작하지 않는 일(이슈 #20676). 머지(`merge_local`)는 워커가 다음 행 앞에서 접고, 끄기와 산 세션에 넣는 글은 그대로 간다
+HOLD_KINDS = (*LAUNCH_KINDS, "oneshot", "command", "plugin_job", "force_relay")
 
 # 일이 생겼다는 신호 — 긴 끌어오기가 붙든 요청을 깨운다. 기다리는 쪽은 `with WAKE: WAKE.wait(t)`.
 WAKE = threading.Condition()
@@ -69,6 +72,10 @@ class Refused(Exception):
 
 
 _KEEP = object()
+
+
+class Held(Refused):
+    """관제소가 멈춰 있어 시작하지 않았다(`hold`). 풀린 뒤에 다시 하면 된다."""
 
 
 def register(kind, handler, *, record=_KEEP):
@@ -319,7 +326,7 @@ def run(kind, payload, *, issue_id=None, requested_by="", priority=None, lease_s
     prio = PRIORITY[kind] if priority is None else priority
     handler = _HANDLERS.get(kind)
     led = _Ledger(kind)
-    token = None
+    token, inner = None, current_id() is not None
 
     def end(state, result):
         # 장부에 끝을 적고, 같은 자리에서 기록 몫을 부른다(팀 모드 `report` 와 같은 순서: 결과 → 기록).
@@ -338,6 +345,9 @@ def run(kind, payload, *, issue_id=None, requested_by="", priority=None, lease_s
         if not led.dead and led.row_id is not None:
             token = _CURRENT_ID.set(led.row_id)
         try:
+            # 행을 적은 뒤에 본다 — 멈춤이 이 뒤에 걸리면 `hold.busy` 가 이 행을 본다. 이미 도는 일 안의 것은 끝까지 간다: 넘기기가 옛 세션을 끈 뒤다
+            if kind in HOLD_KINDS and not inner and (said := hold.why()):
+                raise Held(hold.refusal(said))
             value, state, result = handler(payload)
         except Refused as e:
             end("refused", {"reason": str(e)})
@@ -708,6 +718,9 @@ def run_queued(conn, *, executor_id=LOCAL_EXECUTOR, now=None):
     done = []
     for r in lease(conn, executor_id, free=0, now=now, delayed_only=True):
         handler = _HANDLERS.get(r["kind"])
+        if hold.why():                      # 집은 뒤에 멈췄다 — 도로 놓는다
+            report(conn, executor_id, r["id"], "held", {})
+            continue
         try:
             if handler is None:
                 raise Refused(f"처리기 없음: {r['kind']}")

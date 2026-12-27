@@ -262,8 +262,12 @@ def _steps(conn, now, rows):
 
 
 def _sess(now):
+    import confline         # 함수 안 — 멈춤 판정과 그 글
     age, err = sessionlist.list_age(now.timestamp())
-    return {"age": age, "err": err, "n": sessionlist.list_live_n(), "busy": sessionlist.list_busy(), "level": "warn" if err else judge("sess", age)}
+    got = {"age": age, "err": err, "n": sessionlist.list_live_n(), "busy": sessionlist.list_busy(), "level": "warn" if err else judge("sess", age)}
+    if why := confline.held():
+        got["held"] = why
+    return got
 
 
 def _batch(conn, now):
@@ -916,6 +920,12 @@ def _sess_word(v, now):
 
 
 def _c_sess(v, now, fresh):
+    if why := v.get("held"):        # 발사를 멈춰 둔 동안은 그 말이 먼저다 — 누르면 설정의 「구성」 줄
+        import confline
+        new = fresh("sess", {"hold": None})
+        count = "산 세션 수 모름" if v["n"] is None else f"산 세션 {v['n']}개"
+        return _cell("sess", f"{confline.HELD} — {why}. {count}. 누르면 설정의 「구성」 줄", ("" if v["n"] is None else _n(v["n"])) + _val(confline.HELD, "stop"),
+                     level="stop", href="/settings#pc-conf", fresh=new)
     since = None
     if v["level"] and v["age"] is not None:         # 낡음은 문턱을 넘긴 때, 실패는 마지막으로 모은 때부터로 친다
         since = now.timestamp() - v["age"] + (warn_at("sess") if judge("sess", v["age"]) else 0)

@@ -8,16 +8,24 @@
 "spk-cache" = "console"
 "spk-identify.log" = "console"
 "spk-pilot" = "console"
-"stt-audio-attempts.json" = "console"
-"stt-audio-dirs.json" = "console"
-"stt-audio-ingest.log" = "console"
-"stt-audio-pullfail" = "console"
-"stt-audio-seen" = "console"
-"stt-audio-skipped" = "console"
+"stt-audio-attempts.json" = "pc"
+"stt-audio-dirs.json" = "pc"
+"stt-audio-ingest.log" = "pc"
+"stt-audio-pullfail" = "pc"
+"stt-audio-seen" = "pc"
+"stt-audio-skipped" = "pc"
 "stt-glossary.tsv" = "console"
-"stt-ingest-seen" = "console"
-"stt-ingest.log" = "console"
+"stt-ingest-seen" = "pc"
+"stt-ingest.log" = "pc"
 
 # `wdhome.path` 의 첫 칸을 AST 로 못 읽는 자리 → 파일 = 부른 글
 [unread]
 "meetings.py" = "wdhome.path()"
+
+# 녹음 폴더(Syncthing)와 전사 모델이 있는 PC 의 것이라 관제소를 옮겨도 남는다. 어느 녹음을 봤나(위의 stt-*)도 그 PC 의 것이다
+[units]
+"stt-audio-ingest.timer" = "pc"
+"stt-audio-ingest.service" = "pc"
+"stt-ingest.path" = "pc"
+"stt-ingest.timer" = "pc"
+"stt-ingest.service" = "pc"

@@ -232,14 +232,14 @@ class Stage(home.Stage):
                       "c.execute(\"UPDATE batch_schedule SET at='00:00', dow='*', enabled=1, last_run=NULL WHERE id=?\", (keep,))\nc.commit()", self.job(key))
 
     def round(self, key, short=False, bad=False):
-        """한 회차를 보내고 결과가 이력에 설 때까지 → 새로 선 줄."""
+        """한 회차를 보내고 결과가 이력에 설 때까지 → 새로 선 줄. 바쁜 PC 가 거절해 「다음 회차에 다시 보낸다」로 선 줄은 아직 결과가 아니다."""
         was = len(self.runs(key))
         self.due(key)
         said = [self.turn(short, bad)]
 
         def settled():
             got = self.runs(key)[was:]
-            if got and not any("도는 중" in text for _pc, _ok, text in got):
+            if got and not any("도는 중" in text or text.endswith("다음 회차에 다시 보낸다") for _pc, _ok, text in got):
                 return got
             said.append(self.turn(short, bad))
         try:
@@ -628,7 +628,7 @@ class Stage(home.Stage):
             self.switch(row["key"], True)
         got = self.round(row["key"])
         self.told["beat"] = got
-        assert self.w["w1"].read("fake/beat").split() == [PROJ] and not self.tower.read("fake/beat") and not self.w["w2"].read("fake/beat")
+        assert self.w["w1"].read("fake/beat").split() == [PROJ] and not self.tower.read("fake/beat") and not self.w["w2"].read("fake/beat"), got
         assert [x for x in got if x[0]] == [("w1", 1, "뛰었다")] and all(ok for _pc, ok, _t in got), got
 
     def why(self, name):

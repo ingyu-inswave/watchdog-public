@@ -25,7 +25,7 @@ def _done(pc="lg", at=NOW, ok=True, error=""):
 def test_off_when_no_pc():
     s = copystate.status("", NOW)
     assert (s["pc"], s["on"], s["running"], s["late"], s["error"]) == ("", False, False, False, "")
-    assert set(s) == {"pc", "on", "ok_at", "started", "running", "first", "late", "error", "steps", "secrets", "secrets_lost"}
+    assert set(s) == {"pc", "on", "ok_at", "started", "running", "first", "late", "error", "steps", "secrets", "secrets_lost", "watch"}
 
 
 def test_no_history_is_first_and_not_late():

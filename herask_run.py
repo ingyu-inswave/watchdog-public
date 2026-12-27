@@ -4,6 +4,10 @@
 표에서 빠지고 그 뒤로는 DB 가 답한다. 흐름은 줄마다 JSON 하나이고 꼴은 계획서 「공통 계약」이다. `ask`·`follow` 는 부른 자리에서 준비를
 마치고 이터레이터를 돌려주므로, 그 이터레이터를 안 읽거나 읽다 버려도 남는 것이 없다.
 
+세션을 안 받는 관제소 PC 면 `claude` 는 세션 PC 에서 돌고 줄은 창구(`farside` 의 `here`)로 흘러온다. 어느 PC 였는지는 행의 `read["pc"]` 에 남고, 이어 묻기는 그
+기록이 있는 그 PC 로만 간다. 다른 PC 로 넘기는 것은 이음이 안 열린 때뿐이다 — 글은 이음이 열린 뒤에 보내므로 그때는 안 물은 것이 확실하다. 도중에 끊기면
+다시 묻지 않는다.
+
 원문 읽기(`herask_src`)는 요청 스레드에서만 부른다 — 사외 길의 접두가 스레드에 매여 있다."""
 import contextlib
 import datetime as dt
@@ -14,6 +18,7 @@ import re
 import selectors
 import shlex
 import signal
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -26,10 +31,13 @@ import claude_run
 import config
 import defaults
 import driver
+import farside
 import herask
 import herask_db
 import herask_src
 import limitcase
+import pcpick
+import pcs
 import tracker
 import transcript
 import usageprice
@@ -38,6 +46,7 @@ import wdhome
 CTYPE = "application/x-ndjson; charset=utf-8"
 MAX_RUNS = 2
 GRACE_S = 2                 # 끊으라고 한 뒤 강제로 끊기까지
+FAR_MAX = 4 << 20           # 다른 PC 가 받는 글 하나
 LINGER_S = 5                # 답이 끝난 뒤 프로세스가 스스로 끝나기를 기다리는 때
 POLL_S = 0.25               # 끊으라는 말과 시한을 살피는 틈
 SAVE_S = 0.5                # 도는 중에 받은 데까지 저장하는 틈 — 콘솔이 다시 떠도 그만큼은 남는다
@@ -79,12 +88,13 @@ class _Sent(Exception):
 class Run:
     """도는 부름 하나. `why` 는 끊으라고 한 까닭(`stopped`·`cut`·`timeout`)이고 먼저 온 것이 이긴다."""
 
-    def __init__(self, id, row, turn, argv, stdin, resend, effort):
+    def __init__(self, id, row, turn, argv, stdin, resend, effort, resume=False, pcs=None):
         self.id, self.root, self.kind, self.sid = id, row["root"] or id, row["kind"], row["sid"]
         self.face, self.key, self.qkey, self.q = row["face"], row["key"], herask_db.qkey(row["quote"]), row["q"]
         self.turn, self.argv, self.stdin = turn, argv, stdin
         self.resend, self.fixed = resend, {}        # 이어 부르기를 거절당했을 때 원문을 다시 싣는 함수, 그때 바뀐 행의 칸
-        self.effort = effort
+        self.effort, self.model, self.read = effort, row["model"], row["read"]
+        self.resume, self.pcs, self.pc = resume, pcs, ""        # `pcs` 가 None 이면 이 PC 에서 돈다. 아니면 물어볼 PC 의 차례이고 `pc` 는 받은 곳이다
         self.limit = herask.limit_s(self.kind, effort)
         self.deadline = time.monotonic() + self.limit
         self.cond, self.lines, self.over, self.why, self.p = threading.Condition(), [], False, "", None
@@ -101,7 +111,7 @@ class Run:
         with self.cond:
             if self.p is not None:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(self.p.pid, sig)
+                    self.p.signal(sig) if isinstance(self.p, _Far) else os.killpg(self.p.pid, sig)
 
     def stop(self, why):
         with self.cond:
@@ -120,6 +130,20 @@ class Run:
             yield from new
             if over:
                 return
+
+
+class _Far:
+    """다른 PC 에서 도는 `claude` — 이음 하나가 표준 입력이자 출력이다. 쓰는 쪽을 닫으면 그 PC 의 껍데기가 제 무리를 끊는다(`_command`)."""
+
+    def __init__(self, sock):
+        self.stdout, self.stdin = sock, sock.dup()
+
+    def signal(self, sig):
+        with contextlib.suppress(OSError):          # 저쪽이 먼저 끊었다
+            self.stdout.shutdown(socket.SHUT_RDWR if sig == signal.SIGKILL else socket.SHUT_WR)
+
+    def wait(self):
+        """거두는 것은 그 PC 다."""
 
 
 # ── 줄 ────────────────────────────────────────────────────────────────
@@ -284,7 +308,7 @@ def _more(conn, a, now):
     rows = ready()
     first, asks = rows[0], [r for r in rows if r["kind"] == "ask"]
     resend = None
-    old = next((r for r in reversed(asks) if os.path.isfile(os.path.join(herask_db.transcript_dir(), r["sid"] + ".jsonl"))), None)
+    old, pc = _old(conn, asks)
     if old:
         # 잇는 세션은 묻던 모델 그대로 부른다 — 바꾸면 앞에서 읽은 글을 캐시로 못 쓴다
         src, model, sid, stdin = first, old["model"], old["sid"], herask.more_prompt(a["q"])
@@ -297,7 +321,28 @@ def _more(conn, a, now):
     with _GATE:
         ready()
         return _launch(conn, now, rid=a["rid"], root=root, kind="ask", src=src, quote=first["quote"], q=a["q"], model=model, read=read,
-                       sid=sid, stdin=stdin, resend=resend)
+                       sid=sid, stdin=stdin, resend=resend, pc=pc)
+
+
+def _old(conn, asks):
+    """→ (이을 세션의 행, 그 세션이 있는 PC(이 PC 면 빈 글)), 없으면 (None, "") — 원문부터 다시 싣는다. 세션을 안 받는 관제소 PC 의 기록은 잇지 않는다. 행에 적힌 PC 의
+    이름은 지금의 등록 표로 읽는다: 관제소가 그 PC 로 돌아왔으면 이 PC 이고, 표에 없거나 세션을 더 안 받는 PC 는 돌아오지 않는다. 닿지 않을 뿐인 PC 는 그대로 답한다."""
+    here = pcpick.short_pcs(conn) is None
+    table = {r["name"]: r for r in pcs.rows(conn)} if any(r["read"].get("pc") for r in asks) else {}
+    for r in reversed(asks):
+        pc = r["read"].get("pc") or ""
+        row = table.get(pc)
+        if row and row["ssh"] == "local":
+            pc = ""
+        if (row is not None and row["jobs"] == "session") if pc else (here and _kept(r["sid"])):
+            return r, pc
+        if r["read"].get("pc") and _said(r):        # 앞의 세션을 이으면 이 답을 모른다
+            break
+    return None, ""
+
+
+def _kept(sid):
+    return os.path.isfile(os.path.join(herask_db.transcript_dir(), sid + ".jsonl"))
 
 
 def _again(conn, first, asks, q):
@@ -327,12 +372,16 @@ def _web(conn, a, now):
                        read=read, stdin=herask.web_prompt(a["web"]))
 
 
-def _launch(conn, now, *, rid, root, kind, src, quote, q, model, read, stdin, sid=None, sides=None, resend=None):
-    """상한을 재고 행을 넣고 띄운다. `_GATE` 안에서 부른다. `src` 는 원문(`herask_src.Src`)이거나 묶음의 첫 행이다. `sid` 를 주면 그 세션을 잇는다."""
+def _launch(conn, now, *, rid, root, kind, src, quote, q, model, read, stdin, sid=None, sides=None, resend=None, pc=""):
+    """상한을 재고 행을 넣고 띄운다. `_GATE` 안에서 부른다. `src` 는 원문(`herask_src.Src`)이거나 묶음의 첫 행이다. `sid` 를 주면 그 세션을 잇고,
+    `pc` 는 그 세션이 있는 PC 다(이 PC 면 빈 글)."""
     if driver.CLAUDE not in driver.enabled(conn):       # `uses_claude` 는 구동기 플러그인이 안 실리면 설정이 API 여도 참이다
         raise _No("error", NO_CLAUDE)
     if herask_db.over_cap(conn, now):
         raise _No("cap", f"오늘 물을 몫({herask_db.DAY_CALLS}번 또는 {herask_db.DAY_USD:g}달러)을 다 썼다. 내일 0시에 다시 열린다")
+    far = None if sid and not pc else ([pc], "") if pc else pcpick.short_pcs(conn)
+    if far and not far[0]:
+        raise _No("error", far[1])
     src = src if isinstance(src, dict) else {**src._asdict(), "src_hash": src.hash}
     repo = herask_src.repo_of(conn, src["url"])         # 행을 넣고 `_RUNS` 에 올리기 전에 — 여기서 지면 끝나지 않는 부름이 남는다
     resume, sid, stdin = sid is not None, sid or str(uuid.uuid4()), stdin.encode("utf-8", "replace")
@@ -347,7 +396,7 @@ def _launch(conn, now, *, rid, root, kind, src, quote, q, model, read, stdin, si
            **{k: src[k] for k in ("face", "key", "url", "label", "src_hash", "part")}}
     id = herask_db.add(conn, **row)
     turn = _turn(herask_db.get(conn, id))
-    run = _RUNS[id] = Run(id, row, turn, argv, stdin, resend, effort)
+    run = _RUNS[id] = Run(id, row, turn, argv, stdin, resend, effort, resume, far and far[0])
     run.push([{"t": "begin", "id": id, "root": run.root, "turn": turn, "read": _public(read), "wait": herask.wait_ms(kind, effort),
                "repo": repo}])
     try:
@@ -471,10 +520,11 @@ def _work(run):
                 reader = herask.Reader()
                 src, model, read, prompt = run.resend(conn)
                 run.sid, run.stdin = str(uuid.uuid4()), prompt.encode("utf-8", "replace")
+                run.model, run.resume, run.read = model, False, read
                 run.argv = _command(herask.build_argv(model, sid=run.sid, effort=run.effort), len(run.stdin))
                 run.fixed = {"sid": run.sid, "model": model, "read": read, "src_hash": src.hash, "part": src.part}
                 err = _drive(run, reader, conn)
-    except herask_src.SrcError as e:
+    except (herask_src.SrcError, _No) as e:
         err = e.text
     except Exception as e:  # noqa: BLE001 — 무엇이 져도 행과 흐름은 닫는다
         traceback.print_exc()
@@ -483,14 +533,16 @@ def _work(run):
 
 
 def _refused(run, reader):
-    """답 한 글자 없이 오류로 끝났나. 한도와 끊기는 다시 불러도 같으니 뺀다."""
-    return not run.why and not reader.limited and (bool(reader.error) or not reader.done) and not any(_parts(reader).values())
+    """답 한 글자 없이 오류로 끝났나. 한도와 끊기는 다시 불러도 같으니 빼고, 다른 PC 와 이어진 것이 끊겼으면 됐는지 몰라 뺀다."""
+    return not run.why and not (run.pc and reader.far is None) and not reader.limited and (bool(reader.error) or not reader.done) and not any(_parts(reader).values())
 
 
 def _drive(run, reader, conn):
     """띄워서 끝까지 읽는다 → 표준 오류의 마지막 줄."""
     if wdhome.in_pytest() and claude_run.CLAUDE_BIN == config.CLAUDE_BIN:
         raise RuntimeError("시험이 진짜 claude 를 부르려 했다")
+    if run.pcs is not None:
+        return _drive_far(run, reader, conn)
     with tempfile.TemporaryFile() as errs:
         with run.cond:
             if run.why:
@@ -509,6 +561,79 @@ def _drive(run, reader, conn):
         errs.seek(0)
         lines = errs.read()[-2000:].decode("utf-8", "replace").strip().splitlines()
         return lines[-1] if lines else ""
+
+
+def _drive_far(run, reader, conn):
+    """`_drive` 의 다른 PC 판 → 그 PC 가 말한 표준 오류의 마지막 줄. 어느 PC 도 안 받았으면 `_No`, 그 PC 에 이을 기록이 없으면 아무것도 안 하고 돌아온다 —
+    `_refused` 가 원문을 다시 싣게 한다."""
+    args = {"what": run.kind, "model": run.model, "effort": run.effort, "sid": run.sid, "resume": run.resume, "size": len(run.stdin)}
+    sock = why = None
+    run.pc = ""
+    for pc in run.pcs:
+        if run.why:
+            return ""
+        try:
+            sock = farside.stream(pc, "here", args)
+        except farside.Gone:
+            return ""
+        except farside.Trouble as e:
+            why = f"{pc}: {e.why}"
+            continue
+        run.pc = pc
+        break
+    if sock is None:
+        raise _No("error", f"앞 답을 낸 PC 에서만 이어 물을 수 있어 이어 묻지 못한다({why}). 새로 물으면 다른 PC 가 답한다" if run.resume else why)
+    run.fixed["read"] = {**run.read, "pc": run.pc}
+    p = _Far(sock)
+    try:
+        with run.cond:
+            if run.why:
+                return ""
+            run.p = p
+        _pump(run, p, reader, conn)
+    finally:
+        with run.cond:
+            p.signal(signal.SIGKILL)
+            run.p = None
+        p.stdin.close()
+        p.stdout.close()
+    if reader.far is None and not run.why:
+        return f"{run.pc} 와 이어진 것이 도중에 끊겼다"
+    return reader.far[1] if reader.far else ""
+
+
+def far_check(a):
+    """창구의 `here` 가 받은 값(`farside.VERBS`) — 인자는 이 PC 가 짓는다."""
+    ok = (a["what"] in ("ask", "web") and isinstance(a["model"], str) and isinstance(a["effort"], str) and type(a["resume"]) is bool
+          and type(a["size"]) is int and 0 < a["size"] <= FAR_MAX)
+    try:
+        herask.build_argv(a["model"], sid=a["sid"], effort=a["effort"])
+    except ValueError:
+        ok = False
+    if not ok:
+        raise farside.Refused("here 의 값이 다르다")
+    return a
+
+
+def far_body(a, conn):
+    """이 PC 에서 `claude` 하나를 이음에 물려 돌린다(작업자의 창구 서버가 부른다). 이음이 닫히면 `_command` 의 껍데기가 무리를 끊고, 시한을 넘겨도 부르는 쪽이 안
+    끊으면 `farside._watch` 가 끊는다."""
+    if wdhome.in_pytest() and claude_run.CLAUDE_BIN == config.CLAUDE_BIN:
+        raise RuntimeError("시험이 진짜 claude 를 부르려 했다")
+    if a["resume"] and not _kept(a["sid"]):
+        raise farside.Gone("이어 물을 기록이 이 PC 에 없다")
+    argv = _command(herask.build_argv(a["model"], sid=a["sid"], resume=a["resume"], web=a["what"] == "web", effort=a["effort"]), a["size"])
+    sec = herask.limit_s(a["what"], a["effort"]) + herask.WAIT_SPARE_S
+    with tempfile.TemporaryFile() as errs:
+        conn.start()
+        # 겹(`SHLVL`)을 안 밝히면 bash 가 표준 입력이 소켓인 것을 보고 `~/.bashrc` 를 읽는다
+        p = subprocess.Popen(argv, stdin=conn.sock, stdout=conn.sock, stderr=errs, env={"SHLVL": "1", **_env()}, start_new_session=True)
+        rc = farside._watch(p, conn.sock, lambda: conn.log(f"here 의 부름이 {sec}초를 넘겨 끝낸다"), sec)
+        errs.seek(0)
+        lines = errs.read()[-2000:].decode("utf-8", "replace").strip().splitlines()
+    with contextlib.suppress(OSError):              # 부르는 쪽이 이미 떠났다
+        conn.sock.settimeout(farside.SEND_SEC)
+        conn.sock.sendall(b"\n" + _line({"type": herask.FAR_END, "rc": rc, "err": lines[-1] if lines else ""}))
 
 
 def _pump(run, p, reader, conn):
@@ -536,7 +661,7 @@ def _pump(run, p, reader, conn):
                         todo = todo[os.write(p.stdin.fileno(), todo[:65536]):]
                     except BlockingIOError:
                         continue
-                    except BrokenPipeError:
+                    except (BrokenPipeError, ConnectionResetError):
                         todo = todo[:0]
                     if not todo:
                         sel.unregister(p.stdin)     # 닫지 않는다 — 닫힘은 끊으라는 뜻이다(`_command`)
@@ -545,6 +670,8 @@ def _pump(run, p, reader, conn):
                     got = os.read(p.stdout.fileno(), 65536)
                 except BlockingIOError:
                     continue
+                except ConnectionResetError:        # 다른 PC 와 이어진 것이 끊겼다
+                    got = b""
                 *lines, buf = (buf + got).split(b"\n") if got else (buf, b"")
                 for raw in lines:
                     run.push(reader.line(raw))

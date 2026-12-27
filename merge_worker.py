@@ -74,6 +74,7 @@ import farside  # noqa: E402
 import gate_stages  # noqa: E402
 import gatefail  # noqa: E402
 import gatelog  # noqa: E402
+import hold  # noqa: E402
 import launchgate  # noqa: E402
 import lineseat  # noqa: E402
 import mainfix  # noqa: E402
@@ -602,12 +603,13 @@ def _wait_deploy_lock(how, wait):
 
 
 def _deploy_moved(stamp0):
-    """패스를 시작한 뒤 배포가 끼었나 — 지금 도는 중이거나(작업자가 못 읽었으면 도는 것으로 친다) 세대 표식이 바뀌었으면 True.
+    """패스를 시작한 뒤 배포가 끼었나 — 지금 도는 중이거나(작업자가 못 읽었으면 도는 것으로 친다) 세대 표식이 바뀌었으면 True. 관제소가 멈춘
+    것(`hold`)도 같다: 다음 행을 안 집는다.
 
     검사 자체가 OSError 로 죽으면 False(「배포 없음」)로 접는다 — 새면 drain 의 예외 갈래로 떨어져 이미 머지된
     행의 배포·push·훅이 통째로 빠진다. 놓친 배포의 값은 옛 판 모듈로 한 행 더 미는 것뿐이다."""
     try:
-        return deploy_running() is not False or deploy_stamp() != stamp0
+        return bool(hold.why()) or deploy_running() is not False or deploy_stamp() != stamp0
     except OSError:
         return False
 
@@ -7331,6 +7333,9 @@ def main(argv):
     if tick:
         # 5분 점검은 관제소 PC 만 돈다. `--drain` 은 막지 않는다 — 작업자 PC 가 DB 문으로 머지를 돌린다(이슈 #20676).
         owner.require("merge_worker --tick")
+    if said := hold.why():
+        print({"merged": 0, "skipped": f"관제소가 멈춰 있다({said}) — 풀리면 다음 tick 이 집는다"})
+        return 0
     if (busy := deploy_running()) is not False:
         print({"merged": 0, "skipped": ("배포 중" if busy else "배포 중인지 모른다") + " — 다음 tick·발사가 집는다"})
         return 0

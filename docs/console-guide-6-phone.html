@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="guide-reviewed" content="2026-12-23 476813db">
-<meta name="guide-watch" content="app_view.py applink.py apppush.py phonefiles.py web/appbridge.js web/appqr.js server/app_portal.py server/appget.py">
+<meta name="guide-watch" content="app_view.py applink.py apppush.py phonefiles.py plugins/meetings/thoughts_page.py web/appbridge.js web/appqr.js server/app_portal.py server/appget.py">
 <meta name="guide-screens" content="/settings">
 <title>폰 앱 깔고 쓰기</title>
 </head>
@@ -14,7 +14,7 @@
 <article>
 <h1>폰 앱 깔고 쓰기</h1>
 <p class="lede">안드로이드 폰에 관제소 앱을 깔면 폰에서 관제소가 열리고, 결정 알림이 폰으로 오고, 통화 녹음에 이름을 붙여 회의록이나 메모로 보낼 수 있습니다. PC 로 옮긴 파일을 폰에서 지우는 일도 맡길 수 있습니다. 이 문서는 앱을 받아 깔고, 관제소를 잇고, 녹음을 보내고, 옮긴 파일을 지우고, 새 버전으로 올리기까지를 다룹니다.</p>
-<p class="meta">2026-12-23 포털과 관제소 설정 화면, 그리고 안드로이드 16 에뮬레이터에 깐 앱으로 확인했습니다. 갤럭시의 메뉴 이름은 One UI 버전마다 조금씩 다릅니다. 캡처의 버전, 사람, 녹음 이름은 모두 예시입니다. 「옮긴 파일 지우기」 절은 2026-12-25 화면으로 다시 확인했습니다.</p>
+<p class="meta">2026-12-23 포털과 관제소 설정 화면, 그리고 안드로이드 16 에뮬레이터에 깐 앱으로 확인했습니다. 갤럭시의 메뉴 이름은 One UI 버전마다 조금씩 다릅니다. 캡처의 버전, 사람, 녹음 이름은 모두 예시입니다. 「옮긴 파일 지우기」 절은 2026-12-25 화면으로 다시 확인했습니다. 「잠긴 폰에서 바로 녹음하기」 절은 2026-12-27 화면으로 다시 확인했습니다.</p>
 
 <div class="tbl"><table class="paths">
 <thead><tr><th>독자</th><th>하려는 일</th><th>읽을 곳</th></tr></thead>
@@ -22,6 +22,7 @@
 <tr><td>팀 포털에 로그인하는 팀원</td><td>앱을 처음 깔고 내 관제소를 연다</td><td><a href="#get">받아서 깔기</a>, <a href="#join">관제소 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
 <tr><td>팀 포털에 로그인하지 않는 사람</td><td>받은 링크로 앱을 깔고 PC 의 QR 로 잇는다</td><td><a href="#get">받아서 깔기</a>, <a href="#join-qr">PC 의 QR 로 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
 <tr><td>통화나 회의를 녹음하는 사람</td><td>녹음을 회의록이나 메모로 만든다</td><td><a href="#rec">녹음 보내기</a></td></tr>
+<tr><td>생각나는 것을 폰에 말해 두려는 사람</td><td>잠긴 폰에서 녹음해 관제소에 글로 쌓는다</td><td><a href="#quick">잠긴 폰에서 바로 녹음하기</a></td></tr>
 <tr><td>PC 로 옮긴 영상이나 스캔이 폰에 쌓이는 사람</td><td>옮긴 것을 폰에서 지우게 한다</td><td><a href="#files">옮긴 파일 지우기</a></td></tr>
 <tr><td>앱을 이미 쓰는 사람</td><td>새 버전으로 올린다</td><td><a href="#update">새 버전 받기</a></td></tr>
 <tr><td>앱을 나눠 주는 팀원</td><td>로그인하지 않는 사람에게 받는 링크를 건넨다</td><td><a href="#link">받는 링크 건네기</a></td></tr>
@@ -111,6 +112,56 @@
 <h3 class="undo">되돌리기</h3>
 <p>보내기를 누른 뒤 10초가 지났어도 아직 가는 중이거나 기다리는 녹음은 목록에서 그 줄을 눌러 <code class="ui" data-example>보내기 그만두기</code> 를 누릅니다. 이미 글이 된 것은 관제소의 회의록이나 메모 화면에서 지웁니다. 회의록과 메모를 바꿔 보냈으면 같은 줄의 시트에서 다른 쪽으로 바꿉니다.</p>
 <p>폰에서 지운 녹음은 7일 동안 폰 녹음 화면 아래쪽 <code class="ui" data-example>정리</code> 탭의 「지운 것」에 있어 되살릴 수 있고, 7일이 지나면 폰에서 완전히 없어집니다. 사람이 지우지 않은 녹음을 앱이 지우는 일은 없습니다. 30일이 넘은 녹음은 같은 탭에 모이고, 사람이 골라 지웁니다.</p>
+
+<h2 id="quick">잠긴 폰에서 바로 녹음하기</h2>
+<p>걷다가 떠오른 생각은 폰 잠금을 풀지 않고 말해 둘 수 있습니다. 녹음은 앱을 열지 않아도 정해 둔 관제소 하나로 올라가 글이 되고, 관제소의 <code class="ui">녹음한 생각</code> 화면에 쌓입니다. 이어 둔 다른 관제소에는 아무것도 보내지 않습니다. 소리는 폰의 공용 녹음 폴더에 두지 않으므로 녹음 앱이나 <code class="ui">폰 녹음</code> 목록에는 나오지 않습니다.</p>
+<p>앱 0.8.0 이상과 안드로이드 11 이상이 필요합니다. 그보다 낮은 앱이면 <a href="#update">새 버전</a>으로 올립니다. 측면 버튼에 거는 것은 갤럭시에서 합니다. 다른 폰에서는 켠 뒤 앱 목록에 생기는 <code class="ui" data-example>바로 녹음</code> 을 바탕화면에 두고 눌러 녹음합니다.</p>
+
+<h3 id="quick-on">켜기</h3>
+<ol class="steps">
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>바로 녹음</code> 줄을 누릅니다.</p></li>
+<li><p>녹음을 받을 관제소 하나를 고르고 <code class="ui" data-example>켜기</code> 를 누릅니다. 폰이 마이크를 물으면 허락하고, 배터리 제한을 풀지 묻는 창이 뜨면 풉니다.</p>
+<figure class="shot phone"><img alt="바로 녹음 켜기 시트. 받을 관제소 둘 가운데 A-pc 를 골랐고 아래에 그만, 켜기 단추" src="guide-img/console-guide-6-phone/quick-on-1.webp" width="390" height="256"><figcaption>받는 곳은 하나입니다. 관제소 이름은 예시입니다.</figcaption></figure></li>
+<li><p>이어서 거는 법을 알려 주는 시트가 뜹니다. 읽고 <code class="ui" data-example>알겠다</code> 를 누릅니다. 나중에 <code class="ui" data-example>측면 버튼에 거는 법</code> 줄에서 다시 볼 수 있습니다.</p></li>
+</ol>
+<p>데이터로 올리는 것이 아까우면 <code class="ui" data-example>데이터로도 올리기</code> 를 끕니다. 끄면 Wi-Fi 에 붙었을 때만 올립니다. 받는 곳은 <code class="ui" data-example>받을 관제소</code> 줄에서 바꿉니다. 바꾸기 전에 못 올린 녹음도 새로 고른 곳으로 갑니다.</p>
+
+<h3 id="quick-button">측면 버튼에 걸기</h3>
+<ol class="steps">
+<li><p>폰의 「설정」에서 「유용한 기능」, 「측면 버튼」 순으로 들어갑니다. 갤럭시마다 메뉴 이름이 조금 다릅니다.</p></li>
+<li><p>「두 번 누르기」를 켜고 「앱 열기」를 고른 뒤, 폰이 보여 주는 앱 목록에서 「바로 녹음」을 고릅니다. 「관제소」가 아니라 파란 마이크 아이콘입니다.</p>
+<figure class="shot phone"><img alt="측면 버튼에 거는 법 시트. 설정에서 바로 녹음을 고르고, 두 번 눌러 녹음하고, 한 번 눌러 끝낸다는 네 걸음" src="guide-img/console-guide-6-phone/quick-button-1.webp" width="390" height="304"><figcaption>앱 안에서 보는 거는 법입니다.</figcaption></figure></li>
+</ol>
+
+<h3 id="quick-rec">녹음하기</h3>
+<ol class="steps">
+<li><p>폰이 잠긴 채로 측면 버튼을 두 번 누릅니다. 갤럭시가 아니면 <code class="ui" data-example>바로 녹음</code> 아이콘을 누릅니다.</p></li>
+<li><p>진동이 한 번 오면 말합니다. 진동이 길게 한 번 오면 녹음을 시작하지 못한 것입니다.</p>
+<figure class="shot phone"><img alt="녹음 중이라는 글과 흐른 시간 0:01, 측면 버튼을 한 번 누르면 끝나고 저장된다는 안내" src="guide-img/console-guide-6-phone/quick-rec-1.webp" width="390" height="188"><figcaption>잠금 화면 위에 뜨는 화면입니다. 잠금은 풀리지 않습니다.</figcaption></figure></li>
+<li><p>측면 버튼을 한 번 누르면 끝납니다. 진동이 두 번 오면 저장된 것입니다. 녹음하는 동안에는 화면이 저절로 꺼지지 않습니다. 다른 화면으로 넘어가도 끝나고, 30분이 되면 저절로 끝납니다. 어느 쪽이든 진동은 두 번 옵니다.</p></li>
+</ol>
+<p>폰을 다시 켠 뒤에는 잠금을 한 번 풀어야 합니다. 첫 잠금 해제 전에는 녹음할 수 없습니다.</p>
+<p>올리기는 따로 할 일이 없습니다. 관제소에 닿지 않는 동안에는 녹음이 폰에 남아 있다가 나중에 올라갑니다. 다시 닿으면 곧바로 갈 때도 있지만, 오래 못 닿았거나 폰이 깊이 잠들어 있으면 45분쯤 걸릴 수 있습니다. 못 올린 것이 있으면 앱 설정에 <code class="ui" data-example>아직 못 올린 녹음</code> 줄이 수와 까닭을 보이고, 그 줄을 누르면 바로 올려 봅니다.</p>
+
+<h3 class="confirm">적용 확인</h3>
+<p>앱 설정의 <code class="ui" data-example>바로 녹음</code> 줄이 <code class="ui" data-example>씀</code> 이고 그 아래 <code class="ui" data-example>받을 관제소</code> 에 고른 이름이 서면 켜진 것입니다. 그다음 폰을 잠그고 한 마디를 녹음해 봅니다. 잠시 뒤 고른 관제소의 <code class="ui">녹음한 생각</code> 화면에 그 말이 글로 서면 끝까지 된 것입니다.</p>
+<figure class="shot phone"><img alt="앱 설정의 바로 녹음 묶음. 바로 녹음 씀, 받을 관제소 A-pc, 데이터로도 올리기 켬, 측면 버튼에 거는 법" src="guide-img/console-guide-6-phone/quick-on-2.webp" width="390" height="262"><figcaption>켠 뒤의 모습입니다. 관제소 이름은 예시입니다.</figcaption></figure>
+<h3 class="undo">되돌리기</h3>
+<p><code class="ui" data-example>바로 녹음</code> 줄을 다시 누르면 꺼지고 앱 목록의 아이콘도 없어집니다. 이미 녹음하고 못 올린 것은 꺼도 폰에 남아 마저 올라갑니다. 측면 버튼은 폰 설정에서 전에 쓰던 동작으로 돌립니다.</p>
+
+<h3 id="quick-see">쌓인 생각 보고 정리하기</h3>
+<p>관제소 메뉴의 「기록」에서 <code class="ui">녹음한 생각</code> 을 엽니다. 녹음한 시각의 새것부터 날짜별로 글이 서고, 행을 누르면 펼쳐져 소리를 들을 수 있습니다. 관제소는 이 녹음으로 세션을 띄우거나 이슈를 만드는 일을 스스로 하지 않습니다. 사람이 골라 정리를 누르거나 세션에 부탁할 때만 읽습니다.</p>
+<figure class="shot phone"><img alt="녹음한 생각 화면. 모두, 정리 안 한 것, 못 옮긴 것 보기 아래에 시각, 길이, 옮긴 글이 날짜별로 서 있고 한 행은 소리를 듣는 중" src="guide-img/console-guide-6-phone/quick-see-1.webp" width="390" height="516"><figcaption>맨 위 행은 펼쳐 소리를 듣는 모습입니다. 글은 모두 예시입니다.</figcaption></figure>
+<p>정리는 고른 녹음을 메모 하나로 모으고 정리 세션을 하나 띄웁니다. 정리 세션은 지금 로그인된 Claude 계정의 사용량을 쓰고, 쓴 사용량은 되돌릴 수 없습니다. 그래서 행을 고르면 화면 아래 줄에 어느 계정이 읽는지 먼저 보입니다.</p>
+<ol class="steps">
+<li><p>폰에서는 이 화면의 ＋ 단추에서 <code class="ui">골라서 정리</code> 를 누르고 행을 눌러 고릅니다. 데스크톱에서는 행 앞의 체크 칸을 누릅니다.</p></li>
+<li><p>아래 줄의 계정이 맞으면 <code class="ui">정리</code> 를 누릅니다. 한 번에 50건까지 고를 수 있습니다.</p></li>
+</ol>
+<p>터미널이나 관제소에서 띄운 세션에 「이번 주에 녹음한 생각을 정리해 줘」라고 부탁해도 됩니다.</p>
+<h3 class="confirm">적용 확인</h3>
+<p>고른 행에 <code class="ui">정리 중</code> 이 섰다가 세션이 끝나면 메모 제목이 섭니다. 그 줄을 누르면 메모가 열립니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>열린 메모를 지우면 그 녹음들은 <code class="ui">정리 안 한 것</code> 으로 돌아옵니다. 녹음 자체는 행의 ⋯ 메뉴에서 <code class="ui">지우기</code> 로 없앱니다. 글과 소리가 함께 없어지고 되돌릴 수 없습니다.</p>
 
 <h2 id="files">옮긴 파일 지우기</h2>
 <p>폰으로 만든 영상이나 스캔 파일은 PC 로 옮긴 뒤에도 폰에 남습니다. 이 기능을 켜면 앱이 고른 폴더에 어떤 파일이 있는지 내 관제소에 알리고, 내 도구가 「옮겼다」고 증명한 파일을 폰에서 지웁니다. 증명은 PC 사본에서 잰 크기와 해시(파일 내용으로 만든 지문)이고, 폰의 파일이 그 값과 같을 때만 지웁니다.</p>
@@ -203,6 +254,10 @@
 <tr><td>관제소가 이 폰을 모른다</td><td>PC 에서 끊었거나 관제소를 다시 깔았습니다</td><td><code class="ui" data-example>다시 잇기</code> 를 눌러 다시 잇습니다. 기다리던 녹음은 이은 뒤 저절로 갑니다</td></tr>
 <tr><td>결정 알림이 안 온다</td><td>팀 서버에 로그인한 적이 없거나 폰의 알림 권한이 꺼져 있습니다</td><td>앱 설정에서 그 관제소의 알림 줄에 적힌 까닭을 읽습니다. 대부분 앱에서 팀 서버에 한 번 로그인하면 옵니다</td></tr>
 <tr><td>통화가 끝나도 새 녹음 알림이 안 뜬다</td><td>파일 접근이 꺼졌거나 배터리 제한이 다시 걸렸거나, 30초보다 짧은 녹음입니다</td><td>폰 녹음 목록 위에 켜라는 줄이 있으면 누릅니다. 짧은 녹음은 목록에만 서고, 그 기준은 앱 설정의 <code class="ui" data-example>짧은 녹음은 알리지 않는다</code> 에서 바꿉니다. 통화 녹음 자체는 폰의 전화 앱 설정에서 켜야 합니다</td></tr>
+<tr><td>진동이 길게 한 번 오거나 <code class="ui" data-example>녹음을 시작하지 못했다</code> 가 뜬다</td><td>마이크 권한이 꺼졌거나 다른 앱이 마이크를 쓰고 있습니다</td><td>잠금을 풀고 앱 설정의 <code class="ui" data-example>바로 녹음</code> 묶음에서 <code class="ui" data-example>마이크</code> 줄을 눌러 켭니다. 그 줄이 없으면 통화나 녹음 중인 앱을 끝내고 다시 누릅니다</td></tr>
+<tr><td>측면 버튼에서 고를 앱에 「바로 녹음」이 없다</td><td>앱 설정에서 켜지 않았습니다. 켜기 전에는 아이콘이 생기지 않습니다</td><td><a href="#quick-on">켜기</a> 를 먼저 합니다. 앱 설정에 줄이 없으면 앱 버전과 안드로이드 버전을 확인합니다</td></tr>
+<tr><td><code class="ui" data-example>아직 못 올린 녹음</code> 이 남아 있다</td><td>관제소에 안 닿거나, <code class="ui" data-example>데이터로도 올리기</code> 를 끈 채 Wi-Fi 가 아니거나, 로그인이 풀렸거나, 관제소가 옛 버전이거나 회의록 기능이 꺼져 있습니다. 줄 아래에 어느 것인지 적힙니다</td><td>적힌 까닭을 풉니다. 녹음은 폰에 남아 있고, 앱을 지우면 함께 없어집니다</td></tr>
+<tr><td><code class="ui">녹음한 생각</code> 에 글 대신 <code class="ui" data-example>글로 못 옮김</code> 이나 <code class="ui">차례를 기다린다</code> 가 오래 서 있다</td><td>말소리가 없거나, 글로 바꾸는 도구가 그 PC 에 없거나, <code class="ui">녹음 받기</code> 가 꺼져 있습니다</td><td>화면 위의 안내대로 도구를 깔거나 켭니다. 말소리가 있는데 못 옮겼으면 행의 <code class="ui">다시 옮기기</code> 를 누릅니다</td></tr>
 <tr><td><code class="ui" data-example>녹음만 보내기</code> 하나만 보인다</td><td>그 관제소에 글로 옮기는 도구가 없습니다</td><td>녹음만 보내 두면 도구를 깐 뒤에 회의록이 됩니다. 다른 관제소로 보내도 됩니다</td></tr>
 <tr><td><code class="ui" data-example>3일째 PC 에 직접 안 닿는다</code></td><td>폰이 PC 와 같은 망이나 VPN 에 없거나 PC 의 주소가 바뀌었습니다. 그동안은 아무것도 지우지 않습니다</td><td>VPN 을 켜거나 PC 와 같은 Wi-Fi 에 붙습니다. PC 앞인데도 안 되면 QR 을 다시 찍습니다. 기다리던 부탁은 닫히고 목록을 새로 보냅니다</td></tr>
 <tr><td><code class="ui" data-example>PC 의 QR 을 다시 찍어야 한다</code></td><td>관제소의 인증서가 바뀌었습니다</td><td>PC 에서 QR 을 띄워 다시 찍습니다</td></tr>

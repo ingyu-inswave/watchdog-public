@@ -18,23 +18,34 @@
 **그물을 빠지는 꼴** — 이렇게 짓는 새 이름은 손으로 적는다(그물의 `INDIRECT`): 다른 상태 파일 곁(`dirname(DB_PATH)`,
 `DB_PATH + ".lock"`, `dirname(TOKEN_PATH)`), 뿌리를 인자로 받는 함수 안의 `join`, 뿌리에 `+` 나 f 문자열로 잇기, `Path / "이름"`,
 `from wdhome import path`, 파이썬 안에 글로 적은 셸, 개인 플러그인의 코드.
+
+**유닛의 쪽**(판 8, 설계서 11.3절): 핵심은 `UNITS`, 플러그인은 제 `homefiles.toml` 의 `[units]`. `hub` 는 관제소를 따라가고, `pc` 는 그 PC 의 자료나
+장치에 묶여 남는다. 옮기는 쪽(`seat`)은 안 적힌 유닛을 안 건드리고 말한다.
 """
+import fnmatch
 import os
 import tomllib
 
 KINDS = ("console", "pc", "pc>mirror", "home>mirror", "console>copy", "secret")
 PLUGIN_FILE = "homefiles.toml"
+UNIT_KINDS = ("hub", "pc")
+# 타이머가 먼저다 — 멈춘 서비스를 다시 띄우지 않게(`ownerask` 와 `seat` 이 이 차례로 멈춘다)
+UNITS = dict.fromkeys(("batch.timer", "watchdog.timer", "merge-worker.timer", "talk-index.timer", "issue-remind.timer", "backup-state.timer",
+                       "batch.service", "watchdog.service", "merge-worker.service", "talk-index.service", "issue-remind.service",
+                       "backup-state.service", "console.service"), "hub")
 
 SIDES = {
     # 모두가 읽는 것 — 작업자에는 다리가 사본을 놓는다
     "files": "console>copy",
     "owner.json": "console>copy",
     "pcrun-off": "console>copy",
+    "site.local.toml": "console>copy",  # 이 PC 만의 값 — 비밀값과 함께 사본 PC 에만 간다. 작업자의 자리에는 안 놓는다(이슈 #20676 판 8)
     "site.toml": "console>copy",
     "subagent-brake.json": "console>copy",
     "tracker.db": "console>copy",
     # 세션과 머지가 도는 PC 마다의 것
     ".site.installed": "console",
+    ".site.local.toml.new.*": "console",
     ".site.toml.new.*": "console",
     "cache": "pc",
     "code-inbox": "pc>mirror",
@@ -48,6 +59,10 @@ SIDES = {
     "merge-worker.*.lock": "pc",
     "merge-worker.lock": "pc",
     "merge-worker.log": "pc",
+    "move": "pc",                       # 옮기기의 장부와 점검의 답(이슈 #20676 판 8)
+    "was-console": "pc",                # 관제소를 넘긴 뒤 옮겨 둔 것(`seat`). 번호마다 폴더 하나다
+    "was-seat": "pc",                   # 앉았다 내려온 자리에서 쓰던 것
+    "was-worker": "pc",                 # 관제소가 되면서 옮겨 둔 작업자 때의 것
     "no-repo": "pc",
     "pcrun-out": "pc",
     "pcrun-slots": "pc",
@@ -71,6 +86,7 @@ SIDES = {
     "executor.toml": "secret",
     "firebase-key.json": "secret",
     "github-login-secret": "secret",
+    "jira-cred": "secret",
     "mobile-signing.properties": "secret",
     "secret-in": "secret",
     "service-token": "secret",
@@ -85,11 +101,12 @@ SIDES = {
     "acct-switch.jsonl": "console",
     "agents-state.json": "console",
     "app-console-id": "console",
-    "askdraft": "console",
+    "askdraft": "pc",                   # 저장소의 임시 워크트리 — 없으면 다음 초안이 다시 만든다
     "claude-merge.jsonl": "console",
     "code-cache": "console",
     "code-preview": "console",
     "console-copy": "console",
+    "copy-of": "console",               # 사본에서 세운 자리의 표지 — 바깥 서버에 안 잇는다(`teamapi.is_copy`)
     "docs-stale": "console",
     "heavyline": "console",
     "google": "console",
@@ -131,6 +148,7 @@ SIDES = {
     "timers-off.json": "console",
     "tracker.db.*.lock": "console",
     "update": "console",
+    "quick": "console",                 # 바로 녹음 — 플러그인 훅(`session-issue-context.py`)도 읽는다
     "usage.db": "console",
     "usage.db.lock": "console",
     "viewing.json": "console",
@@ -146,3 +164,37 @@ def plugin_table(folder):
             return tomllib.load(f)
     except FileNotFoundError:
         return {}
+
+
+# 관제소의 것이지만 새 자리로 안 나른다(이슈 #20676 판 8) — 그 PC 만의 값이거나, 새 자리가 다시 재거나 받는다
+FRESH = frozenset({"owner.json", "copy-of", "site.local.toml", ".site.installed", ".site.local.toml.new.*", ".site.toml.new.*", "mirror", "code-cache", "console-copy",
+                   "pcs.json", "viewing.json", "timers-cache.json", "serve-python.json", "serve-python.hold", "issueload-far.json", "timerless.lock",
+                   "issue-triage.lock", "tracker.db.*.lock", "usage.db.lock"})
+STAY = frozenset({"files", "reports", "usage.db", "usage.db.lock", "owner.json"})        # 관제소를 넘긴 PC 에 그대로 둔다 — 되돌릴 때 바뀐 것만 온다
+DB_TAILS = ("-wal", "-shm", "-journal")
+
+
+def db_of(name):
+    """SQLite 가 곁에 두는 파일이면 그 DB 의 이름, 아니면 그대로."""
+    return next((name[:-len(t)] for t in DB_TAILS if name.endswith(".db" + t)), name)
+
+
+def named(name, names):
+    """`names`(`*` 이 든 것도 있다)에 드나."""
+    return name in names or any("*" in n and fnmatch.fnmatchcase(name, n) for n in names)
+
+
+def tables(folders):
+    """핵심과 플러그인 폴더들의 표를 합친 `(이름의 쪽, 유닛의 쪽)`. 꺼진 플러그인의 것도 넘기면 든다."""
+    sides, units = dict(SIDES), dict(UNITS)
+    for d in folders:
+        got = plugin_table(d)
+        sides.update(got.get("sides", {}))
+        units.update(got.get("units", {}))
+    return sides, units
+
+
+def side_of(name, sides):
+    """상태 뿌리 아래 이름의 쪽, 안 적혀 있으면 빈 글. DB 곁의 파일은 그 DB 의 쪽이다."""
+    name = db_of(name)
+    return sides.get(name) or next((v for k, v in sides.items() if "*" in k and fnmatch.fnmatchcase(name, k)), "")

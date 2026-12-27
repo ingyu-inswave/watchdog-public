@@ -15,6 +15,7 @@ import traceback
 
 import config
 import heavyline
+import hold
 import lineseat
 import owner
 import pcrun
@@ -329,7 +330,7 @@ def one_round(now):
     import defaults
     import notify
     import tracker
-    if not owner.state().here or not _live_db(tracker.DB_PATH):
+    if hold.why() or not owner.state().here or not _live_db(tracker.DB_PATH):
         return
     conn = tracker.connect()
     try:

@@ -1,6 +1,6 @@
 """바로 녹음한 생각의 저장소(이슈 #20744). 녹음마다 폴더 하나(`<상태 뿌리>/quick/<id>/`)에 `meta.json`, `text.txt`,
 `audio<확장자>` 를 둔다. `meta.json` 을 마지막에 쓰고 마지막에 지운다 — 있으면 다 만든 것이고, 지우다 죽으면 목록에 남아
-다시 지울 수 있다.
+다시 지울 수 있다. 다 받고 아직 글이 아닌 녹음은 소리만 여기 있다(`hold`, 백업에 들게).
 
 글이 되기 전의 녹음은 `apprec` 이 들고, 글이 되는 순간 `recdoor.handle_text` 가 `make` 를 부른다. 저절로 지우는 것은 없다.
 고치는 일은 모두 `apprec` 의 잠금 안에서 한다 — 지우기와 겹치면 지운 폴더에 다시 쓴다. 글과 이름은 로그와 예외 글에 싣지 않는다."""
@@ -8,7 +8,6 @@ import contextlib
 import errno
 import json
 import os
-import shutil
 import threading
 import time
 
@@ -147,20 +146,9 @@ def _write_meta(meta):
     _write(_path(meta["id"], "meta.json"), json.dumps(meta, ensure_ascii=False))
 
 
-def _put_sound(src, dst):
-    """하드링크로 옮긴다(받을 때 이미 `fsync` 했다). 안 되면 베낀다. `src` 는 남긴다."""
-    tmp = dst + ".tmp"
-    for old in (tmp, dst):          # 같은 파일의 하드링크끼리는 `os.replace` 가 아무 일도 안 해 tmp 가 남는다
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(old)
-    try:
-        os.link(src, tmp)
-    except OSError:
-        with open(src, "rb") as a, open(tmp, "wb") as b:
-            shutil.copyfileobj(a, b, 1024 * 1024)
-            b.flush()
-            os.fsync(b.fileno())
-    os.replace(tmp, dst)
+def hold(rec):
+    """글이 되기 전의 소리를 백업에 드는 이 폴더에 먼저 둔다(`apprec.hold`). 둬 있으면 True."""
+    return apprec.hold(rec, QUICK_DIR)
 
 
 def make(rec, text):
@@ -175,7 +163,7 @@ def make(rec, text):
         raise FileNotFoundError(errno.ENOENT, "받은 소리가 없다")
     os.makedirs(_path(rid), exist_ok=True)
     sound = _path(rid, "audio" + rec["ext"])
-    _put_sound(src, sound)
+    apprec.put_sound(src, sound)
     _write(_path(rid, "text.txt"), text)
     _write_meta({"id": rid, "at": at_secs(rec), "secs": ogg_secs(sound), "arrived": int(rec["created"]),
                  "made": int(time.time()), "phone": rec["phone"], "ext": rec["ext"], "memos": []})
@@ -242,8 +230,14 @@ def _remove(rid):
     return True
 
 
+def _unhold(rid):
+    """`hold` 가 둔 소리만 있는 폴더를 지운다. 글이 된 것(`meta.json` 이 있다)은 두고 본다."""
+    if load_meta(rid) is None:
+        _remove(rid)
+
+
 def delete(rid, inbox):
     """사람이 지운다 — 글, 소리, 받은 자리의 소리, 수거기가 `inbox` 에 둔 소리와 전사. 글이 되기 전의 것도 된다. 지운 것이
     있으면 True. 지운 표시를 폴더보다 먼저 적는다(`apprec.forget`) — 거꾸로면 그 사이에 죽었을 때 `done` 인데 글이 없는
-    녹음이 되어 폰이 다시 보낸 것을 새로 받는다."""
-    return _known(rid) and apprec.forget(rid, inbox, lambda: _remove(rid))
+    녹음이 되어 폰이 다시 보낸 것을 새로 받는다. 글이 되기 전의 것은 `hold` 가 둔 소리부터 지운다."""
+    return _known(rid) and apprec.forget(rid, inbox, lambda: _unhold(rid), lambda: _remove(rid))

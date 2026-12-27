@@ -163,12 +163,14 @@ def test_refused_connection_is_retried(far):
 def test_old_number_is_a_refusal_not_a_cut(far):
     far.owner(far.home, True, 3)
     far.owner(far.far, False, 5)
+    with open(os.path.join(far.far, "owner.json"), "w", encoding="utf-8") as f:        # 이름이 같으면 옮겨 간 제 관제소라 물러난다(`ownerask.heard`)
+        json.dump({"here": False, "gen": 5, "owner": "딴 관제소"}, f)
     os.mkdir(os.path.join(far.far, "run"), 0o700)
     b = Bridge(far, loopback=False)
     row = b.until(pclink.REFUSED)
     assert "5" in row["why"] and "3" in row["why"] and "옛 관제소" in row["why"]
     time.sleep(1)                                       # 끊김이면 이 사이에 다섯 번 넘게 두드린다
-    assert len(far.calls()) == 1 and not [f for f in os.listdir(os.path.join(far.far, "run")) if f.endswith(".sock")]
+    assert len([c for c in far.calls() if c[-1].startswith("link ")]) == 1 and not [f for f in os.listdir(os.path.join(far.far, "run")) if f.endswith(".sock")]
     b.p.terminate()                                     # 드물게 두드리며 자는 동안에도 곧바로 끝난다
     assert b.p.wait(5) == 0
 
@@ -909,7 +911,10 @@ def test_where_the_console_socket_leads(home, monkeypatch, bind, at):
     monkeypatch.setattr("config.CONSOLE_PORT", 8097)
     link = pclink.Link("w1", "box", errand=True)
     link.sure = True
-    assert forwards(link.argv("0a0a0a0a")) == [(f"{home}/run/db.0a0a0a0a.sock", f"{home}/run/door.sock"), (f"{home}/run/console.0a0a0a0a.sock", at)]
+    assert forwards(link.argv("0a0a0a0a")) == [(f"{home}/run/db.0a0a0a0a.sock", f"{home}/run/door.sock"),     # 차례가 계약이다: 콘솔의 것이 맨 끝
+                                               (f"{home}/run/preview.0a0a0a0a.sock", at[:-4] + "8100"), (f"{home}/run/console.0a0a0a0a.sock", at)]
+    link.dim = True                                     # 미리보기의 소켓을 모르는 짝
+    assert [far.rpartition("/")[2] for far, _at in forwards(link.argv("0a0a0a0a"))] == ["db.0a0a0a0a.sock", "console.0a0a0a0a.sock"]
     assert forwards(link.argv("0a0a0a0a", bare=True)) == []
     link.mute = True                                    # 부탁을 모르는 옛 짝은 그 소켓을 안 치운다
     assert len(forwards(link.argv("0a0a0a0a"))) == 1
@@ -1499,6 +1504,35 @@ def test_an_old_agent_is_linked_without_errands(more, words, mirror, monkeypatch
         f.close()
 
 
+TEN = ASKED + ("import re\npcagent.AGENT_VERSION = 10\npcagent._LINK_SOCK_RE = re.compile(r'(db|console)\\.[0-9a-f]{8,16}\\.sock')\n"
+               "_all = pcagent._socks\npcagent._socks = lambda *a: {k: v for k, v in _all(*a).items() if k != 'preview'}\n")
+
+
+def test_an_agent_that_does_not_know_the_preview_socket(monkeypatch):
+    """판 10 의 짝과도 그대로 이어지고 부탁이 된다. 모르는 소켓은 안 치우니 두 번째 이음부터 안 넘긴다."""
+    f = Far(more=TEN + SAME)
+    try:
+        same(f)
+        monkeypatch.setenv("WATCHDOG_HOME", f.home)
+        f.owner(f.home, True, 1)
+        f.owner(f.far, False, 1)
+        os.mkdir(os.path.join(f.far, "run"), 0o700)
+        errander(f, ECHO)
+        b = bridge(f)
+        b.until(pclink.LINKED)
+
+        def runs():
+            return {x for x in os.listdir(os.path.join(f.far, "run")) if x.startswith(("console.", "preview."))}
+        first = runs()
+        assert len([x for x in first if x.startswith("preview.")]) == 1 and "preview.sock" not in first and "console.sock" in first
+        for sshd in f.ends("sshd-session"):             # 창구의 ssh 가 막 붙었으면 둘이다
+            os.kill(sshd, signal.SIGKILL)
+        up(b)
+        assert {x for x in runs() if x.startswith("preview.")} == {x for x in first if x.startswith("preview.")}
+    finally:
+        f.close()
+
+
 def test_an_old_agent_that_became_new_gets_errands(monkeypatch):
     """옛 짝에게는 콘솔의 소켓 없이 물어본다. 그 물음을 새 짝이 받으면 소켓을 넘겨 다시 잇는다."""
     f, new = Far(more=NINE), Far(more=ASKED + SAME)
@@ -2068,7 +2102,7 @@ def test_the_console_socket_follows_what_the_deploy_wrote(works):
     w.ship("one", port=9001)
     b = w.bridge()
     b.until(pclink.LINKED)
-    assert w.f.calls()[0][:-1].count("-R") == 2 and any(x.endswith(".sock:192.0.2.7:9001") for x in w.f.calls()[0])
+    assert w.f.calls()[0][:-1].count("-R") == 3 and any(x.endswith(".sock:192.0.2.7:9001") for x in w.f.calls()[0])
     w.ship("one", port=9002)
     wait(lambda: len(w.f.calls()) == 2)
     assert any(x.endswith(".sock:192.0.2.7:9002") for x in w.f.calls()[1])
@@ -2823,6 +2857,24 @@ def test_an_older_deployed_copy_gets_no_new_word(home, site, sysd, tmp_path, mon
     sysd.clear()
     (d / "pclink.py").write_text('ap.add_argument("--feed")')
     assert pclink.restart(if_changed=True) == "" and sysd.calls("systemd-run")[-1][-1] == "--feed"
+
+
+def test_down_takes_the_door_and_every_link_away_and_ensure_brings_them_back(home, site, sysd, monkeypatch):
+    """관제소를 넘기기 앞 — loopback 까지 걷고, 놓을 다리의 목록은 남는다. 붙은 연결이 안 빠지면 시한 뒤에 까닭을 말한다."""
+    site(True)
+    pclink._put_want([{"name": "w1", "target": "me@w1"}])
+    assert pclink.ensure() == ""
+    up = {u for u, s in pclink.unit_states().items() if s == "active"}
+    assert up == set(pclink.units()) and len(up) == 3
+    monkeypatch.setattr(pclink, "DRAIN_SEC", 0)
+    monkeypatch.setattr(pclink, "_guests", lambda: 1)
+    assert "연결이 1개" in pclink.down(wait=0.1)
+    monkeypatch.setattr(pclink, "_guests", lambda: 0)
+    assert pclink.down() == "" and not (home / "run" / pclink.MARK).exists() and not (home / "run" / pclink.dbdoor.ON_MARK).exists()
+    assert (sysd.d / "up").read_text() == ""
+    n = len(sysd.calls("systemd-run"))
+    assert pclink.down() == "" and pclink.wants_any() and len(sysd.calls("systemd-run")) == n
+    assert pclink.ensure() == "" and len((sysd.d / "up").read_text().split()) == 3
 
 
 def test_turning_the_loopback_off_drops_the_permit(home, site, sysd):

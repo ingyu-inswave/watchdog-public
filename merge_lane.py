@@ -370,8 +370,11 @@ def steps_html(key, spec, *, normal, band, hosts, lane_ans, pending, push_next, 
             + batch_html(lane_ans, now, batch_wait, batch_said) + out_html(key, push_how, pending, push_next, hooks, now, pending_err) + "</ol>")
 
 
-def before_html(label, *, halted, band, host, pace, merged_id):
-    """실패 시트 「다시 돌리기 전에」 단계(시안 `sheetFail`) — 줄 정지 · 그 줄 도는 게이트 빠르기 · 같은 브랜치 머지 기록."""
+def before_html(label, *, halted, band, host, pace, merged_id, base="", in_base=None, tail=False):
+    """실패 시트 「다시 돌리기 전에」 단계(시안 `sheetFail`) — 줄 정지 · 그 줄 도는 게이트 빠르기 · 다시 돌리면 빈 머지 커밋이 생기나.
+
+    끝 토막은 같은 브랜치의 머지 기록과 `merge_queue.branch_in_base` 가 잰 값(`in_base`)을 함께 본다(이슈 #20754). 「걱정 없음」은
+    안 들었다고 잰 때만 말한다. `tail` 은 등록한 커밋은 들었고 그 뒤에 붙은 커밋만 남은 때다."""
     parts = []
     if halted:
         hm = band.get("expect_end_hm") if band and not band.get("late_sec") else ""
@@ -379,6 +382,15 @@ def before_html(label, *, halted, band, host, pace, merged_id):
     if band:
         speed = pace or (f"보통보다 {merge_band.dur(band['late_sec'])} 늦음" if band.get("late_sec") else "보통 빠르기")
         parts.append(f"{host or '이 줄 장비'} 에서 큐 {int(band['rid'])} 가 도는 중 — {speed}")
-    parts.append(f"같은 브랜치의 머지 기록 있음(큐 {merged_id}) — 빈 머지 커밋 걱정" if merged_id
-                 else "같은 브랜치의 머지 기록 없음 — 빈 머지 커밋 걱정 없음")
+    base = base or "기준 브랜치"
+    if merged_id:
+        parts.append(f"같은 브랜치의 머지 기록 있음(큐 {merged_id}) — 빈 머지 커밋 걱정")
+    elif tail:
+        parts.append(f"등록한 커밋은 이미 {base} 에 있다 — 재시도하면 그 뒤에 붙은 커밋만 들어간다")
+    elif in_base:
+        parts.append(f"브랜치의 내용이 이미 {base} 에 있다 — 빈 머지 커밋 걱정")
+    elif in_base is None:
+        parts.append(f"{base} 에 이미 들었는지 못 쟀다 — 들었다면 빈 머지 커밋이 생긴다")
+    else:
+        parts.append("같은 브랜치의 머지 기록 없음 — 빈 머지 커밋 걱정 없음")
     return step("", "다시 돌리기 전에", "", _meta(" · ".join(parts)))

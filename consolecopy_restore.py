@@ -4,6 +4,7 @@
     console-copy --list                          # 벌, 떠 둔 워크트리(브랜치·묵은 때·파일 수), 저장소
     console-copy --worktree <이름> [--to <자리>]  # 워크트리 하나를 떠 둔 변경까지 펼친다
     console-copy --restore <자리> [--at <벌>] [--link]   # 콘솔이 읽을 자료를 통째로 세운다
+    console-copy --watch on|off|status           # 관제소가 사라지면 폰에 알리는 타이머를 깐다(`copywatch.py`)
 
 관제소가 죽었을 때 쓴다. 그 PC 에는 관제소 코드가 없으므로 이 파일 하나와 Python 3.11, git 만으로 돈다. 관제소
 모듈을 import 하지 않는다. 사본은 읽기만 하고, 빈 자리에만 쓰고, 아무것도 켜지 않는다.
@@ -14,6 +15,7 @@ import argparse
 import collections
 import contextlib
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -22,6 +24,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -30,6 +33,7 @@ PARTS = ("repo", "db", "state")              # 이 가운데 하나라도 있으
 HOME_GUESS = ".watchdog"                     # 요약이 없을 때 짐작하는 상태 뿌리(홈 아래)
 KEEP_RE = re.compile(r"[0-9]{8}-[0-9]{6}")
 PARTIAL = ".rsync-partial"
+COPY_OF = "copy-of"                          # 이 표지가 있으면 여기서 연 콘솔은 팀 서버와 도메인 길에 안 잇는다(`teamapi.is_copy`)
 MAIN_ID = "_main"
 GIT_TIMEOUT_S = 3600
 # 훅과 감시기는 부르지 않는다. 되살린 자리의 설정에 남기지 않으려고 명령마다 준다.
@@ -214,6 +218,39 @@ def grow(row, to, url):
         set_head(to, branch, sha)
         spread(to, row.commit or sha)
     return note
+
+
+def code_at(copy):
+    """관제소의 코드가 든 `(사본 저장소, 요약의 커밋)`. 없으면 `Refused`."""
+    sha = str(copy.m.get("code") or "")
+    if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        raise Refused("요약에 관제소의 코드 커밋이 없다")
+    git_dir = next((g for g in copy.repos.values() if git(g, "cat-file", "-e", f"{sha}:console.py", ok=(0, 1, 128))[0] == 0), None)
+    if git_dir is None:
+        raise Refused(f"사본의 저장소에 관제소의 코드 커밋 {sha[:12]} 이 없다")
+    return git_dir, sha
+
+
+def unpack(root, top):
+    """요약의 커밋에 있는 관제소의 코드를 `top/<커밋 앞 12자>` 에 푼다 → 그 자리. 이미 풀었으면 그대로 쓴다."""
+    git_dir, sha = code_at(Copy(root))
+    to = os.path.join(top, sha[:12])
+    if os.path.isdir(to):
+        return to
+    os.makedirs(top, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=top, prefix=".new-") as tmp:
+        git(git_dir, "archive", "--format=tar", "-o", os.path.join(tmp, "code.tar"), sha)
+        with tarfile.open(os.path.join(tmp, "code.tar")) as t:
+            t.extractall(os.path.join(tmp, "code"), filter="tar")
+        os.rename(os.path.join(tmp, "code"), to)
+    return to
+
+
+def ssh_odd(conf):
+    """`ssh -G` 가 푼 설정 `conf` 에서 주소, 사용자, 포트만으로는 못 닿는 까닭, 없으면 빈 글."""
+    if any(conf.get(k, "none") != "none" for k in ("proxycommand", "proxyjump")):
+        return "proxy"
+    return "hostkeyalias" if conf.get("hostkeyalias") else ""
 
 
 # ── 사본 폴더 ────────────────────────────────────────────────────────────
@@ -510,6 +547,10 @@ def restore(copy, base, at, link):
         b.say("마지막 회차가 다 보내지 못했다: " + ", ".join(map(str, copy.m.get("failed") or [])), True)
     dbs, trees = b.dbs(at), b.trees()
     secrets, repos = b.secrets(), b.repos()
+    home = place(copy, base, copy.console_home)
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    with open(os.path.join(home, COPY_OF), "w", encoding="utf-8") as f:
+        f.write(f"{copy.root}\n")
     guide(b, dbs, trees, secrets, repos, b.others())
     if b.bad:
         print(f"\n빠지거나 틀린 것 {b.bad}개(위의 ! 줄).", file=sys.stderr)
@@ -546,10 +587,20 @@ def parser(prog="console-copy"):
     act.add_argument("--list", action="store_true", help="되살릴 수 있는 것을 늘어놓는다")
     act.add_argument("--worktree", metavar="이름", help="워크트리 하나를 떠 둔 변경까지 펼친다")
     act.add_argument("--restore", metavar="자리", help="콘솔이 읽을 자료를 빈 자리에 통째로 세운다")
+    act.add_argument("--watch", choices=("on", "off", "status"), help="관제소가 사라지면 폰에 알리는 타이머를 깔고 걷고 본다")
     return ap, act
 
 
 def run(a, root):
+    if a.watch:
+        path = next((p for p in (os.path.join(d, "copywatch.py") for d in (os.path.join(root, "bin"), os.path.dirname(os.path.realpath(__file__))))
+                     if os.path.isfile(p)), None)
+        if path is None:
+            raise Refused("사본에 copywatch.py 가 없다 — 관제소가 사본을 한 번 더 보낸 뒤 다시 한다")
+        spec = importlib.util.spec_from_file_location("copywatch", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.watch(root, a.watch)
     copy = Copy(root)
     if a.list:
         return show(copy)

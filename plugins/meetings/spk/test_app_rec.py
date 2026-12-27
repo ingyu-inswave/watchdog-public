@@ -1265,6 +1265,24 @@ def test_quick_done_cleans_the_inbox_and_app_rec(env):
     assert docs() == [] and env.launched == [] and env.notes == [] and "바로" not in log()
 
 
+@pytest.mark.parametrize("state", ["queued", "text", "failed"])
+def test_quick_already_waiting_is_put_in_the_backup_folder(env, state):
+    """이 판보다 먼저 쌓였거나 답을 만들기 전에 죽은 것을 수거기가 줍는다. 목록에는 서지 않는다."""
+    rid, meeting = quick(), send(b"abc")
+    apprec.update(rid, state=state)
+    ai.tidy_app(NOW)
+    assert os.listdir(os.path.join(thoughts.QUICK_DIR, rid)) == ["audio.ogg"] and thoughts.all_items() == []
+    assert not os.path.exists(os.path.join(thoughts.QUICK_DIR, meeting))
+
+
+def test_quick_held_then_written_leaves_one_sound(env):
+    rid = quick()
+    ai.tidy_app(NOW)
+    ai.run()
+    assert sorted(os.listdir(os.path.join(thoughts.QUICK_DIR, rid))) == ["audio.ogg", "meta.json", "text.txt"]
+    assert os.listdir(os.path.join(apprec.root(), rid)) == ["rec.json"] and inbox() == []
+
+
 def test_quick_text_has_no_clock_lines(env):
     """화면과 `bin/thoughts` 가 이 글을 그대로 보인다. 회의록은 시각 줄로 화자를 맞춘다."""
     env.hear = lambda name: "00:00\n약속은\n\n00:21\n10:30\n\n1:02:03\n3시 05:10 이다."

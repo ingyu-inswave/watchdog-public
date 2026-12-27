@@ -223,6 +223,39 @@ def site_link_notice(bad=None):
 # → 루프백 8097. `console.HOST`·`console.PORT`·`preview.HOST` 가 이 값을 읽는다(정본은 여기 한 곳).
 CONSOLE_BIND = os.environ.get("OPS_SVC_HOST") or _site("console.bind", "127.0.0.1")
 CONSOLE_PORT = int(os.environ.get("OPS_SVC_PORT") or _site("console.port", 8097))
+
+
+def _site_redirect():
+    """site `[console] redirect` — 직접 주소를 다른 PC(앞문)가 가졌을 때의 그 주소 `https://호스트[:포트]`, 없으면 빈 값(이슈 #20676 판 8). 콘솔은
+    루프백에 묶이고, 평문 요청은 묶인 자리가 아니라 여기로 돌려보낸다."""
+    if sitecfg.console_redirect() is None:
+        return ""
+    v = _site_str("console.redirect", "").rstrip("/")
+    try:
+        u = urllib.parse.urlsplit(v)
+        # 다시 지은 글과 같은가로 경로·질의·계정·제어 문자(urlsplit 이 말없이 뗀다)를 함께 거른다
+        ok = u.scheme == "https" and u.hostname and v.isascii() and u.port != 0 and v.lower() == f"https://{_hostport(u.hostname, u.port)}"
+    except ValueError:
+        ok = False
+    if not ok:
+        raise sitecfg.SiteError(f"site.toml 의 console.redirect 는 https://호스트:포트 꼴이어야 한다 — {sitecfg.local_path()}: {v!r}")
+    return v
+
+
+def _hostport(host, port=None):
+    return (f"[{host}]" if ":" in host else host) + (f":{port}" if port else "")
+
+
+CONSOLE_REDIRECT = _site_redirect()
+
+
+def redirect_origin(port=None):
+    """평문 요청을 돌려보낼 origin — `port` 를 주면 같은 호스트의 그 포트(미리보기). 빈 값이면 묶인 주소다(`tlsserve.Server`)."""
+    if not CONSOLE_REDIRECT or port is None:
+        return CONSOLE_REDIRECT
+    return f"https://{_hostport(urllib.parse.urlsplit(CONSOLE_REDIRECT).hostname, port)}"
+
+
 # 유닛이 파이썬 스크립트를 부르는 인터프리터(이슈 #1165, 팀 콘솔 P7) — site.toml `[console] python`. 기본 `DEFAULT_PYTHON`
 # 이라 값이 없으면 그린 유닛이 옛 파일과 글자 그대로 같다. 시스템 파이썬이 3.9 인 머신(Rocky)은 3.11 을 가리킨다.
 # `units.values()` 의 `@PYTHON@` 가 읽는다. 값이 기본과 다를 때만 유닛이 PATH 줄을 싣는다(`units.path_env`).
@@ -435,7 +468,7 @@ def _default_base():
 # `console.url` → 바인드에서 짓기. **https 가 원칙이다**(이슈 #732) — 폰 Chrome 이 발급한 설치형
 # 앱(WebAPK)은 범위를 https 로 받아 http 링크를 못 잡는다. 루프백 평문은 혼자 쓰는 기본값이다.
 # 부르는 주소와 보일 주소가 다른 자리(API 세션의 상자는 중계를 부른다, 이슈 #20637)는 보일 주소를 env `WATCHDOG_LINK` 로 준다.
-OPS_SVC_BASE = os.environ.get("WATCHDOG_LINK") or os.environ.get("WATCHDOG_OPS") or _site("console.url", None) or _default_base()
+OPS_SVC_BASE = os.environ.get("WATCHDOG_LINK") or os.environ.get("WATCHDOG_OPS") or _site("console.url", None) or CONSOLE_REDIRECT or _default_base()
 # 옮기기 전 관제소 origin(site.toml `console.legacy_urls`) — DB·알림·브리핑에 쌓인 URL 이 이 모양으로
 # 남는다. 허용목록(`notifications._safe_loc`·`briefing._clip_suggestions`)이 판정 전에
 # `upgrade_console_url` 로 접는다. 옛 주소가 필요한 테스트도 이 상수에서 짓는다.
@@ -1154,16 +1187,50 @@ def _console_via(url):
     return p if os.path.lexists(p) else ""          # 가리키는 곳이 없는 링크도 「있다」다
 
 
-def _sock_dial(path, timeout):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+def _self_dial(url):
+    """관제소 PC 가 제 콘솔을 부를 때 이을 자리 `(주소, 포트)`, 주소 그대로 부르면 None. 콘솔이 루프백에 묶였고 직접 주소는 앞문의 것일 때만이다
+    (`[console] redirect`) — 이 PC 에서 그 주소로 가는 길이 없을 수 있고, 있어도 앞문과 다리를 돌아온다."""
+    if not CONSOLE_REDIRECT or not sitecfg.is_loopback(CONSOLE_BIND) or owner.worker():
+        return None
+
+    def at(u):
+        u = urllib.parse.urlsplit(u)
+        return (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(u.scheme)
     try:
-        if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
-            s.settimeout(timeout)
-        s.connect(path)
+        if sitecfg.is_loopback(at(url)[0]) or at(url) not in [at(u) for u in (CONSOLE_REDIRECT, *console_bases())]:
+            return None
+    except ValueError:
+        return None
+    return CONSOLE_BIND.strip().strip("[]"), CONSOLE_PORT
+
+
+def console_dial(url=None):
+    """콘솔 주소 `url`(기본은 `OPS_SVC_BASE`)을 부를 때 실제로 이을 자리 — None(주소 그대로) | `("unix", 길)`(작업자: 다리의 소켓) |
+    `("tcp", 주소, 포트)`(직접 주소를 앞문이 가진 관제소 PC: 묶인 자리). 바뀌는 것은 잇는 자리뿐이고 `Host` 와 인증서 확인은 원래 주소다."""
+    url = OPS_SVC_BASE if url is None else url
+    if via := _console_via(url):
+        return "unix", via
+    me = _self_dial(url)
+    return ("tcp", *me) if me else None
+
+
+def _dial(to, timeout):
+    try:
+        if to[0] == "tcp":
+            return socket.create_connection(to[1:], timeout)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                s.settimeout(timeout)
+            s.connect(to[1])
+        except OSError:
+            s.close()
+            raise
+        return s
     except OSError as e:
-        s.close()
-        raise OSError(e.errno or errno.ECONNREFUSED, f"관제소로 가는 소켓이 안 받는다({path}) — 다리가 끊겼다: {e.strerror or e}") from e
-    return s
+        why = (f"관제소로 가는 소켓이 안 받는다({to[1]}) — 다리가 끊겼다" if to[0] == "unix" else
+               f"이 PC 의 콘솔이 안 받는다({_hostport(*to[1:])}) — 콘솔이 안 떠 있다")
+        raise OSError(e.errno or errno.ECONNREFUSED, f"{why}: {e.strerror or e}") from e
 
 
 class _SockHTTP(http.client.HTTPConnection):
@@ -1172,7 +1239,7 @@ class _SockHTTP(http.client.HTTPConnection):
         self._via = via
 
     def connect(self):
-        self.sock = _sock_dial(self._via, self.timeout)
+        self.sock = _dial(self._via, self.timeout)
 
 
 class _SockHTTPS(http.client.HTTPSConnection):
@@ -1181,12 +1248,12 @@ class _SockHTTPS(http.client.HTTPSConnection):
         self._via, self._tls = via, context
 
     def connect(self):
-        s = _sock_dial(self._via, self.timeout)
+        s = _dial(self._via, self.timeout)
         try:
             self.sock = self._tls.wrap_socket(s, server_hostname=self.host)
         except (ssl.SSLEOFError, ConnectionError) as e:
             s.close()
-            raise OSError(errno.ECONNRESET, f"소켓({self._via}) 너머의 관제소가 답 없이 끊었다 — 콘솔이 안 떠 있거나 다리가 끊겼다") from e
+            raise OSError(errno.ECONNRESET, f"소켓({self._via[1]}) 너머의 관제소가 답 없이 끊었다 — 콘솔이 안 떠 있거나 다리가 끊겼다") from e
         except BaseException:
             s.close()
             raise
@@ -1211,9 +1278,10 @@ class _SockHTTPSHandler(urllib.request.HTTPSHandler):
 
 
 def console_opener(url, *handlers):
-    """작업자 PC 에서 콘솔 주소 `url` 을 여는 opener — 넘어간 곳까지 모두 `run/console.sock` 으로 잇고 환경의 프록시는 안 본다. 관제소
-    PC 이거나 소켓이 아직 없으면 None 이고, 부르는 쪽은 지금 길로 간다. `handlers` 는 함께 묶을 처리기(예: 302 를 안 따라가는 것)다."""
-    via = _console_via(url)
+    """작업자 PC 에서 콘솔 주소 `url` 을 여는 opener — 넘어간 곳까지 모두 `run/console.sock` 으로 잇고 환경의 프록시는 안 본다. 직접 주소를
+    앞문이 가진 관제소 PC 에서는 콘솔이 묶인 자리로 잇는다. 그 밖의 관제소 PC 이거나 소켓이 아직 없으면 None 이고, 부르는 쪽은 지금 길로 간다.
+    `handlers` 는 함께 묶을 처리기(예: 302 를 안 따라가는 것)다."""
+    via = console_dial(url)
     if not via:
         return None
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _SockHTTPHandler(via), _SockHTTPSHandler(via), *handlers)
@@ -1221,7 +1289,7 @@ def console_opener(url, *handlers):
 
 def console_conn(url, timeout):
     """`http.client` 로 부르는 쪽(`bin/console`)의 `console_opener` — 소켓으로 잇는 연결, 지금 길이면 None."""
-    via = _console_via(url)
+    via = console_dial(url)
     if not via:
         return None
     u = urllib.parse.urlsplit(url)
@@ -1231,10 +1299,22 @@ def console_conn(url, timeout):
 
 
 def curl_cmd():
-    """이 PC 의 세션이 콘솔을 부를 `curl` — 관제소 PC 면 `curl`, 작업자면 다리의 소켓을 지나는 꼴이다. 발사문에는 `{wd_curl}` 로 적는다:
+    """이 PC 의 세션이 콘솔을 부를 `curl` — 관제소 PC 면 `curl`(직접 주소를 앞문이 가졌으면 묶인 자리로 잇는 꼴), 작업자면 다리의 소켓을 지나는 꼴이다. 발사문에는 `{wd_curl}` 로 적는다:
     글은 관제소가 짓고 채우기는 세션이 도는 PC 가 한다(`prompt_pieces.fill_machine`)."""
-    via = _console_via(OPS_SVC_BASE)
-    return f"curl --noproxy '*' --unix-socket {shlex.quote(via)}" if via else "curl"
+    return " ".join(["curl", *map(shlex.quote, curl_via(OPS_SVC_BASE))])
+
+
+def curl_via(url, preview=False):
+    """`url` 을 `console_dial` 대로 잇게 하는 `curl` 의 인자들 — 주소 그대로면 빈 목록. 인증서는 `url` 의 호스트로 확인된다. `preview` 면 묶인 자리로 이을 때
+    같은 호스트의 미리보기 포트도 함께 잇는다(배포의 확인)."""
+    to = console_dial(url)
+    if to is None:
+        return []
+    if to[0] == "unix":
+        return ["--noproxy", "*", "--unix-socket", to[1]]
+    u = urllib.parse.urlsplit(url)
+    ports = [(u.port or {"http": 80, "https": 443}[u.scheme], to[2])] + [(PREVIEW_PORT, PREVIEW_PORT)] * bool(preview)
+    return ["--noproxy", "*", *(x for a, b in ports for x in ("--connect-to", f"{_hostport(u.hostname, a)}:{_hostport(to[1], b)}"))]
 
 
 def console_unlinked(url):

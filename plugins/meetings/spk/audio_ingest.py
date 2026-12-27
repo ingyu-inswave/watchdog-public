@@ -848,13 +848,15 @@ def _app_close(rec):
 
 def tidy_app(now):
     """덜 끝난 뒷정리를 마저 하고 오래된 것을 지운다. 말소리가 없던 녹음의 소리는 보존 기간 뒤에 지운다 — 바로 녹음은
-    사람이 지울 때까지 둔다."""
+    사람이 지울 때까지 둔다. 글이 안 된 바로 녹음의 소리가 백업 자리에 빠져 있으면(답하기 전에 죽었거나 그 뒤에 쌓인
+    것) 여기서 둔다."""
     for name in (AUDIO_TMP, TEXT_TMP):
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(INBOX_DIR, name))
     for rec in _app_recs():
         if apprec.audio_path(rec) is None:
             continue
+        apprec.hold(rec, QUICK_DIR)
         if rec["state"] == "done":
             _app_close(rec)
         elif (rec["why"] == "empty" and rec["kind"] != apprec.QUICK

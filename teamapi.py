@@ -122,6 +122,9 @@ def _open(req, timeout):
     return opener().open(req, timeout=timeout)
 
 
+COPY_OF = "copy-of"
+
+
 class NotConfigured(Exception):
     """사이트 설정에 `[team] url` 이 없다."""
 
@@ -142,9 +145,10 @@ def is_copy(db, base=None):
     서버 주소이고 안 주면 팀 서버다.
 
     운영 DB 를 떠 간 사본에는 합류·사외 길 설정이 그대로 있고 토큰 파일도 같아, 이으면 산 콘솔 행세를 한다. 동기화(`teamsync`,
-    이슈 #20029)와 사외 길(`relay_client`, 이슈 #2406), 웹 푸시(`plugins/webpush`, 이슈 #20140)가 이 잣대 하나를 쓴다. 시험 서버(루프백)와 주소 없음은 사본이어도 거짓."""
+    이슈 #20029)와 사외 길(`relay_client`, 이슈 #2406), 웹 푸시(`plugins/webpush`, 이슈 #20140)가 이 잣대 하나를 쓴다.
+    상태 뿌리를 통째로 돌린 자리는 DB 가 그 안에 있어 운영으로 보이므로, 사본에서 세운 자리(`console-copy --restore`)에는 표지 `copy-of` 를 두고 그것을 본다. 시험 서버(루프백)와 주소 없음은 사본이어도 거짓."""
     base = url() if base is None else base
-    if not base or is_live_db(db):
+    if not base or is_live_db(db) and not os.path.lexists(wdhome.path(COPY_OF)):
         return False
     try:
         return not sitecfg.is_loopback(urllib.parse.urlsplit(base).hostname)

@@ -5,6 +5,7 @@
     console-copy --status                         # 마지막 사본의 때와 걸음(늦으면 종료코드 1)
     console-copy --secrets <PC>                   # 비밀값을 사본 PC 에 놓는다 — 이름만 찍는다
     console-copy --worktree <이름> [--to <자리>]   # 떠 둔 변경까지 워크트리 하나를 다시 펼친다
+    console-copy --watch on|off|status            # 관제소가 사라지면 폰에 알리는 타이머 — 사본 PC 에서 친다
     console-copy --list | --restore <자리>        # 사본 PC 에서 친다 — 여기서는 칠 명령을 찍는다
 
 보내기는 배치가 10분마다 한다. 받을 PC 는 설정 「사본을 둘 PC」에서 고른다. 사본 PC 에는 같은 이름의 프로그램

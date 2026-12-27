@@ -951,13 +951,12 @@ def launch_cwd(conn, issue_id=None, *, repo=None, executor_id="local", claude_js
 
 
 def _neutral_path(conn, executor_id, claude_json, make=True):
-    """「저장소 없음」의 자리 — 중립 작업 폴더(`config.NEUTRAL_DIR`). 이 PC 에만 있으니 원격 실행기면 거절하고, 여기서는 폴더 신뢰를
+    """「저장소 없음」의 자리 — 중립 작업 폴더(`config.NEUTRAL_DIR`). 다른 PC 면 그 PC 의 같은 자리이고(`_far_neutral`), 여기서는 폴더 신뢰를
     잰다. 없는 폴더는 `make` 일 때만 만든다 — 뜰 수 있나만 재는 읽기 길(`make=False`)은 디스크를 바꾸지 않는다(폴더 신뢰는 경로로
     재니 폴더가 없어도 답이 같다, 이슈 #20332)."""
     path = config.NEUTRAL_DIR
     if executor_id != "local":
-        raise NoLaunchRepo(f"{executor_id} 에는 중립 작업 폴더가 없다 — 저장소 없는 세션은 관제소 PC 에서만 뜬다",
-                           "중립 폴더는 이 PC 에만 있다")
+        return _far_neutral(conn, executor_id)
     if make:
         try:
             os.makedirs(path, exist_ok=True)
@@ -967,6 +966,24 @@ def _neutral_path(conn, executor_id, claude_json, make=True):
         raise NoLaunchRepo(f"중립 작업 폴더의 폴더 신뢰가 없다: {path} — PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
                            "폴더 신뢰가 없다")
     return path
+
+
+def _far_neutral(conn, pc):
+    """다른 PC 의 중립 작업 폴더 — 신뢰는 갖출 것을 본 기록이 안다(`pcready.neutral`). 신뢰한 PC 면 관제소 PC 가 다시 세션을 받게 된 뒤에도 거기서 돌던
+    일의 다음 회차가 뜬다. 신뢰가 없는 것은 관제소 PC 가 세션을 안 받을 때만 기다릴 까닭이다."""
+    import pcpick               # 함수 안 — 이 모듈을 싣는다
+    import pcready
+    import sessguard
+    trust = pcready.neutral(pc)
+    if trust:
+        return config.NEUTRAL_DIR
+    if not pcpick.hub_only(conn):
+        raise NoLaunchRepo(f"{pc} 에는 중립 작업 폴더가 없다 — 저장소 없는 세션은 관제소 PC 에서만 뜬다", "중립 폴더는 이 PC 에만 있다")
+    if trust is None:
+        raise FarUnready(f"{pc} 의 중립 작업 폴더를 Claude 가 신뢰하는지 아직 못 들어 기다린다",
+                         f"{pc} 의 갖출 것을 다시 확인할 때까지({pcready.NEUTRAL} 신뢰를 아직 모른다){sessguard.WAIT_TAIL}")
+    raise FarUnready(f"{pc} 에 중립 작업 폴더의 폴더 신뢰가 없다: {config.NEUTRAL_DIR} — 그 PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
+                     f"{pc} 에 갖출 것이 모자라({pcready.NEUTRAL} 신뢰가 없다) 사람이 고칠 때까지{sessguard.WAIT_TAIL}")
 
 
 def launch_path(conn, key, *, executor_id="local", claude_json=None, make=True):

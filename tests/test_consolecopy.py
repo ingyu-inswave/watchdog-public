@@ -1,4 +1,5 @@
 """사본 보내기(`consolecopy`, 이슈 #20676) — 가짜 PC 에 진짜 rsync, git, sqlite 로 보낸다."""
+import contextlib
 import json
 import os
 import pathlib
@@ -10,11 +11,13 @@ import pytest
 
 import config
 import consolecopy as cc
+import consolecopy_restore
 import copystate
 import defaults
 import pcs
 import showreg
 import state_backup
+import teamapi
 import tracker
 import wdhome
 from copy_fake import TARGET, FakePC
@@ -219,7 +222,7 @@ def test_unreachable_pc_stops_early(w):
 
 
 def test_old_agent_stops_with_how_to_fix(w):
-    w.pc.patch_agent("AGENT_VERSION = 10 ", "AGENT_VERSION = 5 ")
+    w.pc.patch_agent("AGENT_VERSION = 11 ", "AGENT_VERSION = 5 ")
     ok, line = w.send()
     assert not ok and "판 5" in line and "bin/pc check lg" in line and list(w.steps()) == ["PC"]
 
@@ -525,7 +528,7 @@ def test_secrets_are_placed_named_and_never_shown(w, capfd):
     assert "비밀값" not in w.steps() and not (w.pc.copy / "secrets").exists(), "놓으라고 하기 전에는 안 놓는다"
     assert cc.main(["--secrets", "lg"]) == 0
     got = {p.name: p for p in (w.pc.copy / "secrets").iterdir()}
-    assert set(got) == {"token", "tls.crt", "tls.key", "pc-ssh-key", "known_hosts", "watchdog-mobile.jks", "mobile-signing.properties"}
+    assert set(got) == {"token", "tls.crt", "tls.key", "pc-ssh-key", "known_hosts", "jira-cred", "watchdog-mobile.jks", "mobile-signing.properties"}
     assert cat(got["token"]) == VALUE == cat(got["watchdog-mobile.jks"]) and all(p.stat().st_mode & 0o777 == 0o600 for p in got.values())
     assert cat(got["known_hosts"]) == f"{TARGET} ssh-ed25519 BBBB\n"
     # 바뀐 것만 다시
@@ -723,3 +726,80 @@ def test_list_and_restore_here_print_the_command(w, capsys):
 
 def test_agent_floor_matches():
     assert pcs.COPY_AGENT_MIN == 6
+
+
+def test_the_copy_holds_what_turning_it_into_a_console_needs(w, monkeypatch, tmp_path):
+    """판 8 — 켤 때 빠지던 것: 이 PC 만의 사이트 값, 폰 앱의 표지, 구글 토큰과 이름표, Jira 자격, 5분 점검의 상태, 플러그인 코드, 유닛의 켜짐, 이 PC 의 호스트 키."""
+    w.set_pc("lg")
+    put(w.wd / "site.local.toml", '[console]\nbind = "127.0.0.1"\n')
+    put(w.wd / "app-console-id", "app-1")
+    put(w.wd / "jira-cred", "JIRA=" + VALUE, 0o600)
+    put(tmp_path / "far" / "c.json", "{}")
+    put(w.wd / "google" / "gcal_token.json", VALUE, 0o600)
+    (w.wd / "google" / "config.json").symlink_to(tmp_path / "far" / "c.json")
+    put(w.wd / "timers-off.json", '["x"]')
+    put(w.wd / "viewing.json", "{}")
+    put(w.home / "plugs" / "mine" / "plugin.py", "x = 1")
+    put(tmp_path / "ssh" / "ssh_host_ed25519_key.pub", "ssh-ed25519 AAAAhub root@tower\n")
+    monkeypatch.setenv("WATCHDOG_PLUGIN_PATH", str(w.home / "plugs"))
+    monkeypatch.setattr(cc, "HOST_KEYS", str(tmp_path / "ssh"))
+    monkeypatch.setattr(cc, "reach", lambda conn: "me@192.0.2.99")
+    monkeypatch.setattr(cc, "units", lambda: {"batch.timer": {"enabled": True, "active": True}})
+    conn = w.conn()
+    cc.place_secrets(conn, "lg", TARGET, now=NOW, only_changed=False)
+    conn.close()
+    ok, line = w.send()
+    assert ok, line
+    m, c = w.manifest(), w.pc.copy
+    assert {"site.local.toml", "app-console-id", "jira-cred", "google-gcal_token.json", "google-config.json"} <= {s["name"] for s in m["secrets"]}
+    assert "192.0.2.99 ssh-ed25519 AAAAhub\n" in (c / "secrets" / "known_hosts").read_text()
+    assert (c / "state" / "loose" / "timers-off.json").exists() and not (c / "state" / "loose" / "viewing.json").exists()
+    assert (c / "state" / "plugins-0" / "mine" / "plugin.py").exists() and (c / "bin" / "copywatch.py").exists()
+    assert m["units"]["batch.timer"]["enabled"] and m["reach"] == "me@192.0.2.99" and m["copy_pc"] == "lg" and m["owner"]["name"]
+    assert VALUE not in json.dumps(m)
+    to = tmp_path / "again"
+    consolecopy_restore.main(["--copy", str(c), "--restore", str(to)])
+    assert (to / ".watchdog" / "timers-off.json").exists() and (to / ".watchdog" / "google" / "gcal_token.json").read_text() == VALUE
+    assert (to / "plugs" / "mine" / "plugin.py").exists()
+    monkeypatch.setenv("WATCHDOG_HOME", str(to / ".watchdog"))
+    assert teamapi.is_copy(str(to / ".watchdog" / "tracker.db"), "https://team.example")
+    assert not teamapi.is_copy(str(to / ".watchdog" / "tracker.db"), "http://127.0.0.1:1")
+
+
+def test_the_card_names_the_watch_command_until_the_timer_is_there(w, monkeypatch):
+    import pc_view
+    w.set_pc("lg")
+    word = "console-copy --watch on"
+    assert word not in pc_view.copy_note("lg", {"lg"}, NOW)
+    for on, seen in ((False, True), (True, False), (None, False)):
+        copystate.watched("lg", on)
+        assert (word in pc_view.copy_note("lg", {"lg"}, NOW)) is seen
+    w.send()
+    assert copystate.status("lg", NOW)["watch"] is False
+
+
+def test_a_file_rewritten_within_the_same_second_is_sent_again(w):
+    for text, ns in (("one1", 100_000_000), ("two2", 900_000_000)):
+        os.utime(put(w.wd / "files" / "1" / "쪽.txt", text), ns=(0, int(NOW) * 10**9 + ns))
+        ok, line = w.send()
+        assert ok, line
+    assert (w.pc.copy / "state" / "files" / "1" / "쪽.txt").read_text() == "two2"
+
+
+def test_the_summary_says_where_each_ssh_target_leads(w, monkeypatch):
+    """대상이 이 PC 의 설정에만 있는 별칭이면 사본으로 켠 관제소가 그 뜻을 모른다."""
+    confs = {TARGET: {"hostname": "192.0.2.5", "user": "me", "port": "22", "proxycommand": "none"},
+             "deskbox": {"hostname": "192.0.2.9", "user": "dev", "port": "2222", "proxycommand": "nc --proxy-auth " + VALUE},
+             "named": {"hostname": "192.0.2.8", "user": "dev", "port": "22", "hostkeyalias": "n"}}
+    monkeypatch.setattr(cc, "_ssh_conf", lambda target: confs.get(target, {}))
+    with contextlib.closing(w.conn()) as c:
+        c.execute("DELETE FROM pc")
+        for name, ssh in (("tower", "local"), ("lg", TARGET), ("w2", "deskbox"), ("w3", "named"), ("w4", "gone")):
+            c.execute("INSERT INTO pc(name, ssh, created, updated) VALUES (?,?,'2026-12-20T10:00:00','2026-12-20T10:00:00')", (name, ssh))
+        c.commit()
+    ok, line = w.send()
+    assert ok, line
+    m = w.manifest()
+    assert m["ssh"] == {"lg": {"host": "192.0.2.5", "user": "me", "port": "22", "odd": ""}, "w2": {"host": "192.0.2.9", "user": "dev", "port": "2222", "odd": "proxy"},
+                        "w3": {"host": "192.0.2.8", "user": "dev", "port": "22", "odd": "hostkeyalias"}}
+    assert VALUE not in json.dumps(m)

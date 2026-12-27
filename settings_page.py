@@ -729,7 +729,7 @@ def _relay_card_live(token):
         return _relay_box(f'<p class="meta">상태를 못 읽었다: {ui.esc(e.__class__.__name__)}</p>', direct)
 
 
-def _pc_card(token, pcck=""):
+def _pc_card(token, pcck="", copy_pc=""):
     """「PC」 카드(이슈 #20228 판 2) — 저장 폼 밖이다. 동작마다 제 폼으로 `/settings/pc/*` 를 바로 쏘고 `back` 으로 이 카드에 돌아온다.
     못 읽으면 이 카드만 한 줄로 바뀐다(`_relay_card_live`·`_merge_section` 과 같은 규칙 — 설정 화면 전체를 죽이지 않는다)."""
     try:
@@ -738,7 +738,8 @@ def _pc_card(token, pcck=""):
         import pcs
         board, now = pcs.current_board(), time.time()
         return _mark_card(pc_view.settings_card(token, board, now, head_tail=LIVE_TAG + HEAD_N, goes=pc_view.goes_of(board, now),
-                                                checks=pccheck.KEEPER.view(), pcck=pcck, far=pc_view.far_of(board)), "sec-pc")
+                                                checks=pccheck.KEEPER.view(), pcck=pcck, far=pc_view.far_of(board),
+                                                copy_pc=copy_pc), "sec-pc")
     except Exception as e:  # noqa: BLE001
         return ('<div class="card" id="sec-pc"><div class="card-head"><span class="card-title">PC</span></div>'
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
@@ -1024,7 +1025,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         # 도메인으로 열기(이슈 #2294 판 F) — 저장 폼 밖이다(폼 안에 폼을 못 둔다). 켜기·끄기는 제 폼으로 `/relay/on`·`/relay/off`.
         + _relay_card_live(token)
         # PC(이슈 #20228 판 2) — 저장 폼 밖, 알림 게이트 앞. 폼은 동작마다 따로고(즉시 저장) 성공하면 이 카드로 돌아온다.
-        + _pc_card(token, pcck)
+        + _pc_card(token, pcck, vals.get("copy.pc") or "")
         # 폰 앱(이슈 #20594) — 저장 폼 밖. 끊기는 제 폼으로 `/settings/app/off` 를 쏘고 이 카드로 돌아온다
         + _app_card(token)
         + _mark_card(stage_card(), "sec-stage")

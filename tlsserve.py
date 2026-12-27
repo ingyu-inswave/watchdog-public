@@ -89,8 +89,9 @@ def load_context_or_exit(cert, key, who):
 
 def plain_bind(host, cert):
     """루프백 바인드이고 인증서 파일이 없는가 — 콘솔이 평문으로 뜨는 조건(`context_for_bind`)이자, 배포(`bin/deploy-console`)가
-    TLS 검사(인증서·옛 링크 308·미리보기 TLS)를 건너뛰는 조건이다. 두 곳이 한 줄을 읽어야 어긋나지 않는다."""
-    return sitecfg.is_loopback(host) and not os.path.exists(cert)
+    TLS 검사(인증서·옛 링크 308·미리보기 TLS)를 건너뛰는 조건이다. 두 곳이 한 줄을 읽어야 어긋나지 않는다.
+    직접 주소를 앞문이 가졌으면(`[console] redirect`) 루프백에 묶였어도 밖에서 온다 — 평문으로 안 뜬다."""
+    return sitecfg.is_loopback(host) and not os.path.exists(cert) and not sitecfg.console_redirect()
 
 
 def context_for_bind(host, cert, key, who):
@@ -223,15 +224,16 @@ class Server(ThreadingHTTPServer):
     검증 안 된 바이트를 로그로 넘기지 않게 `("?", "", 400)` 만 넘긴다."""
     sniff_timeout = 10      # 첫 바이트·핸드셰이크·평문 요청 읽기의 제한 시간(초)
 
-    def __init__(self, addr, handler, ssl_ctx=None, log=None):
+    def __init__(self, addr, handler, ssl_ctx=None, log=None, redirect=""):
         self.ssl_ctx = ssl_ctx
         self.redirect_log = log
         super().__init__(addr, handler)
         # 목적지는 **바인드 주소**로 짓는다 — Host 헤더를 되울리면 그 값을 보낸
         # 쪽이 목적지를 고른다. OPS_SVC_BASE 로 고정하면 여분 포트 워크트리
-        # 콘솔의 평문 요청이 운영 콘솔로 새어 간다.
+        # 콘솔의 평문 요청이 운영 콘솔로 새어 간다. 루프백에 묶이고 직접 주소를 앞문이
+        # 가졌으면 사이트 설정이 적은 그 주소다(`config.redirect_origin`, 이슈 #20676).
         host, port = self.server_address[:2]
-        self.https_origin = f"https://{host}:{port}".encode("ascii")
+        self.https_origin = (redirect or f"https://{host}:{port}").encode("ascii")
 
     def finish_request(self, request, client_address):
         if self.ssl_ctx is None:

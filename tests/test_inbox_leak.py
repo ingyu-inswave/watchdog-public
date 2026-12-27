@@ -331,6 +331,10 @@ def test_no_new_raw_list_queries():
         ("tools/watchdog/pcmove.py", "_lost_slot"),
         ("tools/watchdog/pcmove.py", "_live_rounds"),
         ("tools/watchdog/pcmove.py", "leave_all"),
+        # 이슈 #20676 판 8 — 사본으로 켤 때의 번호 건너뛰기. 목록이 아니라 번호 공간의 바닥이라, 조각의 결정 번호도 겹치면 안 된다.
+        ("tools/watchdog/hubturn.py", "skip"),
+        # 이슈 #20676 판 8 — 부르는 쪽이 이미 고른 번호 가운데 일반 대화. 하나씩 물을 때(`tracker.get`)와 같은 표를 본다.
+        ("tools/watchdog/sessguard.py", "talk"),
         # 위가 고른 번호의 차례, 옮긴 뒤 못 뜬 것, 갈 PC 마다 기다리는 수 — 위와 같은 모집단이라야 화면이 옮긴다고 한 조각의 세션도 옮긴다.
         # 정확성은 `test_last_fix_move.py` 의 조각 시험 셋이 지킨다.
         ("tools/watchdog/pcmove.py", "_in_turn"),

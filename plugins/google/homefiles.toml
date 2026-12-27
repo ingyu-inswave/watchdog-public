@@ -2,3 +2,10 @@
 [sides]
 "briefing" = "console"
 "memo.md" = "console"
+
+# 관제소를 옮길 때 따라가는 유닛(hub)과 그 PC 에 남는 유닛(pc)
+[units]
+"calsync.timer" = "hub"
+"calsync.service" = "hub"
+"weekly-report.timer" = "hub"
+"weekly-report.service" = "hub"

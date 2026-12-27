@@ -10,6 +10,7 @@ import pytest
 
 import apprec
 import thoughts
+import tracker
 
 INBOX = "inbox"
 
@@ -245,6 +246,94 @@ def test_delete_leaves_a_meeting_recording_alone(tmp_path):
     rid = apprec.new({"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "name": "a.m4a", "title": "",
                       "kind": "meeting", "src": "share", "at": ""}, "폰")["id"]
     assert thoughts.delete(rid, inbox(tmp_path)) is False and apprec.load(rid)["state"] == "receiving"
+
+
+# ── 글이 되기 전의 소리(백업에 들게 둔다) ───────────────────────────────────
+
+
+@pytest.mark.parametrize("state", ["queued", "text", "failed"])
+def test_hold_puts_the_sound_in_the_folder_without_listing_it(state):
+    rec = received()
+    rec = apprec.update(rec["id"], state=state)
+    assert thoughts.hold(rec) is True
+    assert os.listdir(path(rec["id"])) == ["audio.ogg"] and read(path(rec["id"], "audio.ogg")) == OGG
+    assert os.path.samefile(path(rec["id"], "audio.ogg"), apprec.audio_path(rec))
+    assert thoughts.all_items() == [] and thoughts.load_meta(rec["id"]) is None and thoughts.audio_file(rec["id"]) is None
+
+
+def test_hold_twice_is_the_same(monkeypatch):
+    rec = received()
+    assert thoughts.hold(rec) is True
+    before = os.stat(path(rec["id"], "audio.ogg"))
+    monkeypatch.setattr(thoughts.os, "link", lambda *_a: pytest.fail("이미 있는데 다시 걸었다"))
+    assert thoughts.hold(rec) is True
+    assert os.listdir(path(rec["id"])) == ["audio.ogg"] and os.stat(path(rec["id"], "audio.ogg")).st_ino == before.st_ino
+
+
+def test_held_sound_becomes_the_one_sound_of_the_text():
+    rec = received()
+    thoughts.hold(rec)
+    assert apprec.finish(rec["id"], lambda r: thoughts.make(r, "생각"))["state"] == "done"
+    assert apprec.drop_audio(rec["id"])
+    assert sorted(os.listdir(path(rec["id"]))) == ["audio.ogg", "meta.json", "text.txt"]
+    assert os.listdir(os.path.join(apprec.root(), rec["id"])) == ["rec.json"]
+    assert thoughts.hold(rec) is False and [i["id"] for i in thoughts.all_items()] == [rec["id"]]
+
+
+def test_delete_before_the_text_removes_both_places(tmp_path):
+    rec = received()
+    thoughts.hold(rec)
+    assert thoughts.delete(rec["id"], inbox(tmp_path)) is True
+    assert not os.path.exists(path(rec["id"]))
+    assert os.listdir(os.path.join(apprec.root(), rec["id"])) == ["rec.json"]
+    assert thoughts.hold(rec) is False and not os.path.exists(path(rec["id"]))     # 늦게 온 옛 녹음으로 되살리지 않는다
+
+
+@pytest.mark.parametrize("at", ["표시를 적기 전", "소리를 지우기 전"])
+def test_delete_killed_before_the_text_never_hides_a_held_sound(monkeypatch, tmp_path, at):
+    """글이 되기 전에 지우다 콘솔이 죽어도, 둔 소리가 남았으면 녹음도 목록에 남아 다시 지울 수 있다."""
+    rec = received()
+    thoughts.hold(rec)
+
+    def die(*_a):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(*((apprec, "_wipe") if at == "표시를 적기 전" else (thoughts, "_remove")), die)
+        with pytest.raises(KeyboardInterrupt):
+            thoughts.delete(rec["id"], inbox(tmp_path))
+    assert not os.path.exists(path(rec["id"])) or apprec.load(rec["id"]) is not None
+    assert thoughts.delete(rec["id"], inbox(tmp_path)) is True
+    assert not os.path.exists(path(rec["id"])) and apprec.load(rec["id"]) is None
+
+
+def test_hold_leaves_a_recording_still_coming_and_other_kinds_alone():
+    coming = apprec.new({"sha256": hashlib.sha256(OGG).hexdigest(), "size": len(OGG), "name": "q.ogg", "title": "",
+                         "kind": "quick", "src": "quick", "at": "261226_101010"}, "폰 1")
+    apprec.part(coming["id"], 0, OGG[:10])
+    data = b"meeting"
+    mine = apprec.new({"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "name": "a.m4a", "title": "",
+                       "kind": "meeting", "src": "share", "at": ""}, "폰 1")
+    mine = apprec.part(mine["id"], 0, data)
+    assert thoughts.hold(apprec.load(coming["id"])) is False and thoughts.hold(mine) is False
+    assert not os.path.exists(thoughts.QUICK_DIR)
+
+
+def test_hold_that_cannot_write_answers_false_without_throwing(capsys):
+    rec = received()
+    with open(thoughts.QUICK_DIR, "w") as f:        # 폴더 자리에 파일 — 만들 수 없다
+        f.write("x")
+    assert thoughts.hold(rec) is False
+    assert "q.ogg" not in capsys.readouterr().err
+
+
+def test_the_nightly_backup_has_the_sound_that_is_not_text_yet(monkeypatch, tmp_path):
+    import state_backup
+    rec = received()
+    thoughts.hold(rec)
+    monkeypatch.setattr(state_backup, "BACKUP_DIR", str(tmp_path / "backup"))
+    tracker.connect().close()                                          # 스냅샷은 트래커 DB 가 있어야 선다
+    out = state_backup.backup(targets=[t for t in state_backup.sources() if t[1] in ("tracker.db", "quick")])
+    assert read(os.path.join(out, "quick", rec["id"], "audio.ogg")) == OGG
 
 
 def test_backup_and_retention_know_the_folder():

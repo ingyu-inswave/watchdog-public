@@ -33,8 +33,8 @@ def far():
 class Side:
     """관제소 PC 가 보는 짝 하나 — 줄로 주고받는다."""
 
-    def __init__(self, far, gen=3, nonce=N1, loopback=False, forced=True, sock=True, feed="", errand="", console=None):
-        """`console` 은 콘솔의 소켓까지 넘기나 — 기본은 진짜 다리의 꼴이다(부탁을 나르는 작업자에게만)."""
+    def __init__(self, far, gen=3, nonce=N1, loopback=False, forced=True, sock=True, feed="", errand="", console=None, preview=False):
+        """`preview` 는 화면 미리보기의 소켓까지, `console` 은 콘솔의 소켓까지 넘기나 — 기본은 진짜 다리의 꼴이다(부탁을 나르는 작업자에게만)."""
         self.far, self.root = far, far.far
         run = os.path.join(self.root, "run")
         words = f"link {gen} {nonce}" + (" loopback" if loopback else "") + (f" feed={feed}" if feed else "") + (f" errand={errand}" if errand else "")
@@ -44,7 +44,7 @@ class Side:
             env["SSH_ORIGINAL_COMMAND"] = words
         if sock and not os.path.exists(run):
             os.mkdir(run, 0o700)
-        kinds = ["db"] * sock + ["console"] * (sock and bool(errand) and not loopback if console is None else console)
+        kinds = ["db"] * sock + ["preview"] * preview + ["console"] * (sock and bool(errand) and not loopback if console is None else console)
         pairs = [x for k in kinds for x in (os.path.join(run, f"{k}.{nonce}.sock"), os.path.join(far.home, "run", "door.sock"))]
         self.p = far.spawn([os.path.join(far.bin, "sshd-session"), f"{sys.executable} {WD}/pcagent.py {words}", *pairs], env=env)
 
@@ -698,6 +698,48 @@ def test_the_new_link_takes_the_console_socket_too(asked):
         old.p.wait(10)
         assert os.readlink(in_run(asked, "console.sock")) == f"console.{N2}.sock" and ask(asked.far, name="console.sock") == b"PING"
         assert [x for x in files(asked) if x.startswith("console.")] == [f"console.{N2}.sock", "console.eeeeeeee.sock", "console.sock"]
+
+
+def test_the_preview_socket_is_taken_when_it_comes(asked):
+    """앞문의 8100 이 갈 자리. 끊겨도 링크는 남아 앞문이 온 연결을 곧바로 닫는다."""
+    errander(asked)
+    asked.door()
+    s = Side(asked, errand="w1", preview=True)
+    assert s.hear()["ok"] is True
+    assert os.readlink(in_run(asked, "preview.sock")) == f"preview.{N1}.sock" and ask(asked.far, name="preview.sock") == b"PING"
+    with socket.socket(socket.AF_UNIX) as dead:
+        dead.bind(in_run(asked, "preview.dddddddd.sock"))
+    new = Side(asked, nonce=N2, errand="w1", preview=True)
+    new.hear()
+    s.p.stdin.close()
+    s.p.wait(10)
+    assert os.readlink(in_run(asked, "preview.sock")) == f"preview.{N2}.sock" and ask(asked.far, name="preview.sock") == b"PING"
+    assert [x for x in files(asked) if x.startswith("preview.")] == [f"preview.{N2}.sock", "preview.sock"]
+    new.p.stdin.close()
+    new.p.wait(10)
+    assert [x for x in files(asked) if x.startswith("preview.")] == ["preview.sock"]
+
+
+def test_an_old_bridge_brings_no_preview_socket(asked):
+    """미리보기를 안 넘기는 옛 다리와도 그대로 이어진다. 앞 다리의 소켓은 치우고, 끊긴 링크는 둔다."""
+    errander(asked)
+    asked.door()
+    old = Side(asked, errand="w1", preview=True)
+    old.hear()
+    new = Side(asked, nonce=N2, errand="w1")
+    assert new.hear()["ok"] is True and ask(asked.far, name="console.sock") == b"PING"
+    old.p.stdin.close()
+    old.p.wait(10)
+    assert [x for x in files(asked) if x.startswith("preview.")] == ["preview.sock"]
+    assert not os.path.exists(in_run(asked, "preview.sock"))
+
+
+def test_a_refused_link_leaves_no_preview_socket(asked):
+    asked.owner(asked.far, False, 9)
+    s = Side(asked, errand="w1", preview=True)
+    assert s.hear()["ok"] is False
+    s.p.wait(10)
+    assert not [x for x in files(asked) if "." in x and x.endswith(".sock")]
 
 
 def test_a_link_without_the_console_socket_is_not_a_link(asked):

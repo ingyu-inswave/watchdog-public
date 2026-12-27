@@ -54,6 +54,8 @@ DEV_LOG = 64 << 10
 _PC = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")            # `pcs.NAME_RE` 의 꼴
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,31}")
 NOT_FRONT = ("power", "net")
+NEUTRAL = "중립 작업 폴더의"
+NEUTRAL_SEC = 120               # 중립 작업 폴더의 신뢰를 기다리는 PC 를 다시 보는 간격
 
 
 # ── 두 PC 가 함께 쓰는 읽기 ─────────────────────────────────────────────────
@@ -175,6 +177,7 @@ def here(fresh=False):
         listed = [n[:-7] for n in os.listdir(wdhome.path("run", "far-jobs")) if n.endswith(".listed")]
     out["listed"] = sum(not farjobs.first(k) for k in listed)
     rows, trust, out["repos"] = _registered(), repos.trusts(None), None
+    out["neutral"] = {"path": config.NEUTRAL_DIR, "trust": None if trust is None else repos.trusted_by(trust, config.NEUTRAL_DIR)}
     if rows:                                            # 빈 표도 아직 안 온 사본이다
         out["repos"] = {}
         for key, (path, base) in rows.items():
@@ -238,7 +241,7 @@ def _dev_said(key):
 
 def _dev_lock(key):
     """돌리는 동안 쥐는 잠금, 남이 쥐었으면 None."""
-    os.makedirs(wdhome.path("run", "dev-check"), mode=0o700, exist_ok=True)
+    os.makedirs(wdhome.own_in_test(wdhome.path("run", "dev-check")), mode=0o700, exist_ok=True)
     f = open(_dev_at(key, "lock"), "a", encoding="utf-8")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -325,7 +328,7 @@ def _dev_go(script, top):
 
 def _write(path, data):
     """읽는 쪽이 반쯤 쓴 파일을 안 보게 바꿔 끼운다."""
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    os.makedirs(os.path.dirname(wdhome.own_in_test(path)), mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".", suffix=".tmp", dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "wb") as f:
@@ -502,9 +505,8 @@ def _owner_items(ssh, said, own, name):
         return [item("owner-name", "unknown", f"이 PC 가 누구의 작업자로 적혀 있는지 모른다{f' — {error}' if error else ''}")]
     if whose != own[1]:
         return [other_item("owner-name", ssh, config.WD_DIR, own, whose, gen, name)]
-    if gen != own[0]:
-        return [item("owner-name", "block", f"이 PC 에 적힌 이 관제소의 번호가 옛것이다({gen}, 지금은 {own[0]})", fix="아래가 지금 번호로 고친다",
-                     cmd=own_cmd(ssh, config.WD_DIR, own), on=HUB)]
+    if gen > own[0]:                        # 작은 것은 괜찮다 — 관제소를 옮기면 번호가 오르고, 이어진 작업자는 새 번호를 `run/link-gen` 에 받아 적었다
+        return [item("owner-name", "block", f"이 PC 에 적힌 이 관제소의 번호가 더 새것이다({gen}, 여기는 {own[0]})", fix="관제소가 둘인지 본다 — 새 관제소가 따로 서 있으면 이 PC 는 거기 작업자다")]
     return []
 
 
@@ -550,6 +552,11 @@ def judge(name, far, hub, *, clock, link, mine, now, peers=(), ssh=""):
         repos[key] = {"path": got["path"], "trust": got.get("trust"), "run": bool((got.get("dev") or {}).get("run")), "items": own}
     if there:
         out.append(_git_item(name, there, mine))
+    if hub.get("only") and (said := _neutral_said(far.get("neutral"))) is not True:     # 저장소 없는 일만 막는다(`takes`)
+        at = _sh(config.NEUTRAL_DIR)
+        out.append(item("neutral", "notice", f"{NEUTRAL} 신뢰를 못 읽었다 — 모른다") if said is None else
+                   item("neutral", "notice", "중립 작업 폴더를 Claude 가 아직 신뢰하지 않아 저장소 없는 이슈와 대화, 배치가 여기서 안 뜬다", fix="뜬 화면에서 신뢰를 고르고 나온다",
+                        cmd=f"mkdir -p {at} && cd {at} && claude", on=name))
     if far.get("reads") is None:
         out.append(item("reads", "unknown", "Claude 설정의 읽기 허용을 못 읽었다 — 모른다"))
     elif far["reads"]:
@@ -571,8 +578,25 @@ def judge(name, far, hub, *, clock, link, mine, now, peers=(), ssh=""):
     return out, repos
 
 
+def _neutral_said(got):
+    """그 PC 가 말한 중립 작업 폴더의 신뢰, 못 들었거나 다른 자리의 것이면 None."""
+    good = isinstance(got, dict) and got.get("path") == config.NEUTRAL_DIR and type(got.get("trust")) is bool
+    return got["trust"] if good else None
+
+
+def _hub_only():
+    """관제소 PC 가 세션을 안 받나(`pcpick.hub_only`). 못 읽었으면 아니라고 친다 — 까닭 한 줄이 빠질 뿐이고 고르기는 따로 묻는다."""
+    import pcpick
+    import tracker
+    try:
+        with contextlib.closing(tracker.connect_ro()) as conn:
+            return pcpick.hub_only(conn)
+    except sqlite3.Error:
+        return False
+
+
 def _back(name, fresh, wait, ssh=""):
-    """뒤 단을 묻는다 → `judge` 의 답에 그 PC 가 말한 로그인(`login`, 못 들었으면 None)을 붙인 셋. 창구가 안 닿으면 뒤 단은 모른다."""
+    """뒤 단을 묻는다 → `judge` 의 답에 그 PC 가 말한 것(`here` 의 답, 못 들었으면 None)을 붙인 셋. 창구가 안 닿으면 뒤 단은 모른다."""
     import farside
     from pcs import item
     until = time.monotonic() + wait
@@ -590,11 +614,11 @@ def _back(name, fresh, wait, ssh=""):
             break
         fresh = False
         time.sleep(1)
-    hub = _at_hub()
+    hub = {**_at_hub(), "only": _hub_only()}
     tops = {k: os.path.expanduser(p) for k, (p, _base) in hub["repos"].items() if k in (there or ())}
     mine = {k: {"hooks": _hooks(top), "git": _git_name(top)} for k, top in tops.items() if os.path.isdir(top)}
     try:
-        return *judge(name, far, hub, clock=_clock(name), link=_link(name), mine=mine, now=time.time(), peers=_kept(name), ssh=ssh), far.get("login")
+        return *judge(name, far, hub, clock=_clock(name), link=_link(name), mine=mine, now=time.time(), peers=_kept(name), ssh=ssh), {**far, "only": hub["only"]}
     except (TypeError, ValueError, LookupError, AttributeError):     # 앞의 「갖췄다」가 남지 않게 모르는 것으로 적는다
         traceback.print_exc()
         return [item("window", "unknown", "나머지는 모른다 — 창구의 답을 못 읽었다")], {}, None
@@ -615,7 +639,7 @@ def _keep(name, login):
     if login["state"] == "ok":
         salt = secrets.token_hex(8)
         row = {"salt": salt, **{k: _salted(salt, login.get(k)) for k in ("chain", "who")}, "deadline": login.get("deadline") or 0}
-        _write(wdhome.own_in_test(_file(name, "login")), json.dumps(row).encode())
+        _write(_file(name, "login"), json.dumps(row).encode())
     elif login["state"] == "none":
         with contextlib.suppress(FileNotFoundError):
             os.unlink(wdhome.own_in_test(_file(name, "login")))
@@ -647,14 +671,16 @@ def look(row, front, *, fresh=False, wait=0):
     if was.get("ssh", row["ssh"]) != row["ssh"]:
         forget(name)                                    # 다른 PC 가 됐다. 묻는 동안 앞의 답으로 고르지 않는다
     stamp, placed, front = _stamp(name), _placed(name), [i for i in front if i["key"] not in NOT_FRONT]
-    back, repos, login = _back(name, fresh, wait, row["ssh"])
+    back, repos, far = _back(name, fresh, wait, row["ssh"])
+    login, trust = (far or {}).get("login"), _neutral_said((far or {}).get("neutral"))
     from pcs import items_ok
     running = (was.get("running") or time.time()) if any(r["run"] for r in repos.values()) else 0
-    got = {"at": time.time(), "ssh": row["ssh"], "link": stamp, "placed": placed, "running": running, "front": front, "back": back, "repos": repos, "ok": items_ok([*front, *back])}
+    got = {"at": time.time(), "ssh": row["ssh"], "link": stamp, "placed": placed, "running": running, "front": front, "back": back, "repos": repos, "ok": items_ok([*front, *back]),
+           "neutral": {"path": config.NEUTRAL_DIR, "trust": trust, "ask": bool((far or {}).get("only"))}}
     if (_workers() or {}).get(name) == row["ssh"]:      # 등록부를 못 읽었으면 누구의 답인지 모른다. 앞의 기록은 제 때를 달고 그대로 있다
         if isinstance(login, dict):
             _keep(name, login)
-        _write(wdhome.own_in_test(_file(name)), json.dumps(got, ensure_ascii=False).encode())
+        _write(_file(name), json.dumps(got, ensure_ascii=False).encode())
     return state(name)
 
 
@@ -711,6 +737,11 @@ def ok(name):
     return state(name)["ok"]
 
 
+def neutral(name):
+    """그 PC 에서 Claude 가 중립 작업 폴더를 신뢰하나. 안 봤거나 묵었으면 None."""
+    return _neutral_said((_read(name) or {}).get("neutral")) if state(name)["known"] else None
+
+
 def takes(name, repo_key):
     """그 PC 가 그 저장소의 세션을 받을 만큼 갖췄나 → `(받나, 못 받는 까닭 한 줄)`."""
     import mirror
@@ -719,6 +750,10 @@ def takes(name, repo_key):
         return False, st["why"]
     if not st["ok"]:
         return False, next((i["text"] for i in missing(st)), "갖출 것이 모자라다")
+    import repos
+    if repo_key == repos.NO_REPO:
+        trust = _neutral_said((_read(name) or {}).get("neutral"))
+        return trust is True, "" if trust else f"{NEUTRAL} 신뢰를 아직 모른다" if trust is None else f"{NEUTRAL} 신뢰가 없다"
     repo = st["repos"].get(repo_key)
     if repo is None:
         return False, f"{repo_key} 저장소가 없다"
@@ -738,6 +773,9 @@ def due(row):
     if row["jobs"] != "session" or row["ssh"] == "local" or (got := _read(row["name"])) is None:
         return False
     if got.get("link") != _stamp(row["name"]) or time.time() - (got.get("running") or 0) < DEV_SEC + 60:       # 결과를 못 적는 확인을 끝없이 묻지 않는다
+        return True
+    folder = got.get("neutral")
+    if isinstance(folder, dict) and folder.get("ask") is True and folder.get("trust") is not True and time.time() - got["at"] >= NEUTRAL_SEC:
         return True
     placed = _placed(row["name"])
     return placed is not None and placed != got.get("placed")

@@ -106,7 +106,7 @@ DB 스키마를 고친 요청만 전체 시험을 먼저 받는다(`.watchdog/re
 ## 배포
 
 코드 반영은 **`bin/deploy-console`** 하나로. 유닛은 소유자의 `systemd/*.in` 템플릿에서 `bin/units` 가 렌더하고 설치는
-사람이 한다(이슈 #1053). 상주 위치·부팅 순서·systemd 유닛 → [`docs/deploy.md`](docs/deploy.md) SOT.
+사람이 한다(이슈 #1053). 상주 위치·부팅 순서·systemd 유닛·관제소를 다른 PC 로 옮기기(`bin/console-move`, `site.local.toml`) → [`docs/deploy.md`](docs/deploy.md) SOT.
 
 **설정 우선순위는 환경변수, 사이트 설정 `~/.watchdog/site.toml`, 중립 기본값 순이다**(이슈 #1050). 사용자 값의 정본은
 claude-home 의 `tools/watchdog-personal/site.toml` 이고 배포가 깐다. 키와 기본값은 `site.example.toml`,

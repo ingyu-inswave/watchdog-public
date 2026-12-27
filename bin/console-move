@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""console-move — 관제소를 다른 PC 로 옮긴다(이슈 #20676).
+
+    console-move --check <PC>            # 아무것도 안 옮기고 갖춘 것과 빠르기를 본다
+    console-move <PC> [--yes <PC>]       # 옮긴다. --yes 없이는 무엇을 할지만 말한다
+    console-move --back [--yes <PC>]     # 앞의 관제소 PC 로 되옮긴다
+    console-move --undo [--lost]         # 끊긴 옮기기를 되돌린다(--lost: 새 PC 가 꺼진 것을 안다)
+    console-move --status                # 어디까지 했나
+    console-move --from-copy             # 사본 PC 에서 친다 — 마지막 사본으로 켠다
+    console-move --join                  # 되살아난 옛 관제소 PC 에서 친다 — 작업자가 된다
+
+로직은 `console_move.py` 가 든다. 종료코드: 0 됐다 · 1 못 했다 · 2 인자 오류나 아직 안 했다(--yes 가 없다)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import console_move  # noqa: E402
+
+if __name__ == "__main__":
+    import dbdoor
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    if sys.argv[1:2] != ["--status"]:
+        dbdoor.beside("console-move")     # DB 파일을 그대로 뜨고 옮긴다 — DB 문을 안 지난다
+    sys.exit(console_move.main())

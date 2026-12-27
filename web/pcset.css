@@ -188,3 +188,38 @@
   .pcs .ck .cmd{padding:8px 12px}
 }
 @media (max-width:480px){.pc-rungs .rb{padding-left:0}.pc-rp .pc-cmd,.pc-rp .w,.pc-foot .in{margin-left:0;padding-left:0}}
+/* 「구성」 줄(이슈 #20676 판 8, `confline`) */
+.pc-conf{margin:0 0 12px;scroll-margin-top:calc(var(--set-bar, 0px) + 8px);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.pcs.pc-conf .pmore>summary{min-height:40px;padding:4px 0;gap:8px;font-size:calc(14px * var(--uz, 1));color:var(--text);line-height:1.5}
+.pc-conf summary>.msr{font-size:calc(20px * var(--uz, 1));color:var(--muted);flex:none}
+.pc-conf .cl{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-width:0;flex:1}
+.pc-conf .cl b{font-weight:600}
+.pc-conf .cl .st{margin-left:auto;font-size:calc(12px * var(--uz, 1))}
+.pc-conf .in{padding:0 0 8px 28px}
+.pc-conf p{margin:0}
+.pc-conf b{font-weight:600}
+.pc-cfs{list-style:none;margin:0;padding:0}
+.pc-cfs>li{margin:0;padding:8px 0 12px;border-top:1px solid var(--border)}
+.pc-conf .in>.pc-cfs:first-child>li:first-child{border-top:0;padding-top:4px}
+.pc-cfs .ch{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px}
+.pc-cfs .ch b{font-weight:600}
+.pc-cfs .ch span{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pc-cfs .ch .cur{color:var(--accent);font-weight:600}
+.pc-conf .stp{margin-top:12px}
+.pc-conf .stp>p:first-child{font-weight:600}
+.pc-conf .mu{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pc-ckr{margin:8px 0 0}
+.pc-ckr>.ckh{min-height:32px}
+.pc-ckr dl{margin:0}
+.pc-ckr dl>div{display:grid;grid-template-columns:20px 72px minmax(0,1fr);gap:8px;padding:4px 0;border-top:1px solid var(--border);align-items:start}
+.pc-ckr dt{color:var(--muted)}
+.pc-ckr dd{margin:0;font-variant-numeric:tabular-nums}
+.pc-ckr dl .msr{font-size:calc(20px * var(--uz, 1));line-height:1.05;color:var(--ok)}
+.pc-ckr .no .msr{color:var(--warn)}
+.pc-ckr .na .msr{color:var(--muted)}
+.pcs.pc-conf .pc-ckr .pmore>summary{min-height:32px;font-size:calc(12px * var(--uz, 1));color:var(--muted);gap:4px}
+.pc-conf .pc-rungs{margin:0 0 8px}
+.pcs.pc-conf .band{margin:4px 0 8px}
+@media (max-width:1179px) and (pointer:coarse){.pcs.pc-conf .pmore>summary,.pcs.pc-conf .pc-ckr .pmore>summary{min-height:44px}.pc-conf .in a{padding:16px 0}}
+@container pcset (max-width:839px){.pc-conf{border-bottom:0;margin-bottom:0}}
+@media (max-width:480px){.pc-conf .in{padding-left:0}.pc-conf .cl .st{margin-left:0}}

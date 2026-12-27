@@ -643,7 +643,8 @@ def summary(rec, applied=True):
 
 def run_batch():
     """카탈로그 진입점. `(ok, 한 줄)` — 보호 목록을 못 떴거나 못 지운 것이 있으면 False."""
-    return _told(sweep(ROOT, load_rule(), apply=True))
+    rule = load_rule()
+    return _list_only(rule) if farjobs.console_first(JOB_KEY) else _told(sweep(ROOT, rule, apply=True))
 
 
 def _told(rec, applied=True):
@@ -658,6 +659,15 @@ def _carry():
     return {"at": time.time(), "rule": load_rule()._asdict()}
 
 
+def _list_only(rule):
+    """첫 회차 — 지울 것의 목록만 낸다."""
+    rec = sweep(ROOT, rule)
+    if rec is None or rec["blocked"]:
+        return _told(rec, applied=False)
+    return farjobs.listed(JOB_KEY, [(os.path.relpath(r["path"], ROOT), r["bytes"]) for r in rec["removed"]],
+                          note=f"시간 상한으로 못 본 것 {rec['left']}개" if rec["left"] else "")
+
+
 def _far(given):
     """작업자에서 도는 몸통. 기준 넷이 다 왔을 때만 지우고, 그 PC 의 첫 회차에는 목록만 낸다."""
     why = farjobs.stale(given)
@@ -668,11 +678,7 @@ def _far(given):
     if why:
         return False, f"아무것도 안 지웠다 — {why}"
     if farjobs.first(JOB_KEY):
-        rec = sweep(ROOT, Rule(**rule))
-        if rec["blocked"]:
-            return _told(rec, applied=False)
-        return farjobs.listed(JOB_KEY, [(os.path.relpath(r["path"], ROOT), r["bytes"]) for r in rec["removed"]],
-                              note=f"시간 상한으로 못 본 것 {rec['left']}개" if rec["left"] else "")
+        return _list_only(Rule(**rule))
     return _told(sweep(ROOT, Rule(**rule), apply=True))
 
 
@@ -692,8 +698,8 @@ def room_for_full():
         if free >= FULL_TEST_BYTES or whole < FULL_TEST_BYTES:
             return ""
         if job_on() and os.stat(where).st_dev == os.stat(ROOT).st_dev:
-            # 작업자의 첫 목록 앞에서는 pytest 도 스스로 돌려 지우는 자리만 치운다
-            only = {"pytest_only": True} if owner.worker() and farjobs.first(JOB_KEY) else {}
+            # 작업자와 관제소가 옮겨 온 PC 의 첫 목록 앞에서는 pytest 도 스스로 돌려 지우는 자리만 치운다
+            only = {"pytest_only": True} if owner.worker() and farjobs.first(JOB_KEY) or farjobs.console_first(JOB_KEY) else {}
             rec = sweep(ROOT, load_rule(), apply=True, **only)
             print(f"[tmpsweep] 전체 시험 앞 정리 · {summary(rec) if rec else '다른 회차가 도는 중'}", file=sys.stderr, flush=True)
             if room(where)[0] >= FULL_TEST_BYTES:

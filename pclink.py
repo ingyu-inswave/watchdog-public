@@ -13,7 +13,7 @@
 - **작은 읽기 사본도 이 길로 간다**(`slimdb`). `SLIM_SEC` 마다 스레드에서 짓고 바뀌었을 때만 보낸다. 못 지어도 다리는 이어져 있다.
 - **거울도 이 길로 온다**(`feed`). 짝이 `feeder.py` 를 자식으로 띄워 그 말을 나르고, 받는 쪽은 `mirror.Sink` 다. 못 적어도 다리는
   이어 두고 까닭을 상태 파일의 `mirror` 칸에 적는다. 이 말을 모르는 옛 짝에게는 빼고 다시 잇는다.
-- **작업자의 명령과 훅이 콘솔에 닿는 소켓도 이 ssh 가 넘긴다**(`run/console.sock`, 읽는 쪽은 `config.console_opener`). 루프백 포트로 내놓으면
+- **작업자의 명령과 훅이 콘솔에 닿는 소켓도 이 ssh 가 넘긴다**(`run/console.sock`, 읽는 쪽은 `config.console_opener`). 그 PC 가 앞문이면 직접 주소의 연결도 이리로 온다(`front.py`, 미리보기는 `run/preview.sock`). 루프백 포트로 내놓으면
   그 PC 의 다른 사용자가 로그인 없는 화면을 연다. 부탁을 나르는 작업자에게만 넘기고 관제소 PC 자신에게는 안 넘긴다.
 - **부탁도 이 길로 간다**(`errand`, 판 4). 이어진 동안 `run/ask/<이름>.sock` 을 듣고(`_Asks`), 받은 부탁을 짝의 자식 `errand.py` 에게 나르고 답을
   돌려준다. 말의 뜻과 다리의 몫은 `errand.py` 에 있다. 다리는 부탁의 값을 안 읽고 안 적는다.
@@ -118,7 +118,7 @@ WANT = "links-want.json"                # `link-*.json` 이 아니어야 한다 
 FAILED = "links-failed.json"            # 떼어 띄운 맞추기(`_afresh`)가 마지막으로 진 까닭. `pc-link status` 가 보이고, 다음에 맞으면 지운다
 UNIT_ENV = ("WATCHDOG_HOME", "WATCHDOG_SITE", "WATCHDOG_PLUGIN_PATH", "WATCHDOG_PLUGINS")
 # 문과 다리가 싣는 파일 — 배포가 이것이 바뀌었을 때만 둘을 다시 띄운다. 표 정의는 `tracker.py` 다.
-UNIT_CODE = ("dbdoor.py", "pclink.py", "pcagent.py", "pccode.py", "slimdb.py", "owner.py", "tracker.py", "wdhome.py", "sitecfg.py", "config.py", "quarantine.py")
+UNIT_CODE = ("dbdoor.py", "pclink.py", "pcagent.py", "pccode.py", "slimdb.py", "owner.py", "ownerask.py", "homefiles.py", "tracker.py", "wdhome.py", "sitecfg.py", "config.py", "quarantine.py")
 # 거울이 보내는 것을 정하는 파일. 거울을 켰을 때만 보고, 바뀌면 다리만 다시 띄운다. 빠진 파일을 고치면 옛 feeder 의 사실을 새 콘솔이 모두
 # 버린다(`sessfacts.ours`) — 답은 맞아 아무 데도 안 남는다. 그물은 `tests/test_pclink.py`
 FEED_CODE = ("feeder.py", "mirror.py", "sessfacts.py", "transcript.py", "stuck.py", "claude-plugin/lib/asktext.py", "sessguard.py",
@@ -129,6 +129,7 @@ ERRAND_CODE = ("errand.py", "work.py", "dispatch.py", "driver.py", "claude_run.p
                "wtread.py", "gather.py", "repos.py", "codeopen.py", "pathrule.py", "showhost.py", "showreg.py", "fileview.py", "repohome.py", "mergehome.py",
                "merge_worker.py", "worktree_archive.py", "worktree_procs.py", "plugin_registry.py", "remoteview.py", "farjobs.py", "issuelow.py", "issueload.py", "boxstat.py",
                "retention.py", "retention_clean.py", "retention_far.py", "batch.py", "pcready.py", "pcmove.py", "consolecopy_restore.py", "consolecopy.py",
+               "issue_triage.py", "issue_summary.py", "herask_run.py", "askdraft.py",
                "claude-plugin/lib/permit.py", "claude-plugin/lib/wdtree.py")
 DOOR_SOCK = "door.sock"
 NOWHERE = "closed.sock"      # 격리 동안과 누구의 작업자인지 듣기 앞에 넘기는 자리. 아무도 안 만들어, 그 PC 의 프로그램이 붙으면 곧바로 끊긴다
@@ -136,6 +137,7 @@ LOOSEN_SEC = 60           # 작업 허가를 못 걷었으면 이만큼 뒤에 �
 NAME_SEC = 8                # 잇기 앞에 창구로 이름을 묻는 시한
 NAME_LATE_SEC = 10          # 이은 뒤 이만큼 지나도 이름을 못 들으면 까닭을 상태에 적는다
 NAME_HOLD_SEC = 120         # 창구가 붙는데 이름을 안 말할 때 잇기를 미루는 상한. 지나면 문을 막은 채 잇고 듣는다
+PREVIEW_AGENT = 11           # 미리보기의 소켓을 아는 짝의 판
 MUTE = False                # `Link._ask_name`: 창구에 붙었는데 이름을 못 들었다 — 「창구가 없다」(None)와 다르다
 HOLD_GAP_SEC = 15           # 못 끝낸 격리를 다시 미는 간격
 DRAIN_SEC = 3.0             # 걷기 앞에서 붙은 연결이 빠지기를 기다리는 시간. 콘솔이 뜨는 길에서도 불려 짧다
@@ -890,6 +892,12 @@ def again(name):
     return True
 
 
+def _preview_at(at=None):
+    """화면 미리보기가 듣는 자리 — 콘솔과 같은 주소의 `config.PREVIEW_PORT` 다(`preview.HOST`)."""
+    import config
+    return f"{_console_at(at).rpartition(':')[0]}:{config.PREVIEW_PORT}"
+
+
 def _console_at(at=None):
     """콘솔이 듣는 자리(`주소:포트`). 거는 쪽이 이 PC 의 ssh 라 콘솔이 wg 주소에만 떠 있어도 닿고, 모든 주소에서 들으면 루프백으로 간다.
     ssh 는 이을 때 이 자리를 안 두드린다 — 콘솔이 꺼져 있어도 다리는 이어진다. 인증서는 부르는 쪽이 원래 주소로 확인한다. `at` 은 배포가 적은 콘솔의 실제
@@ -1172,7 +1180,9 @@ class Link:
         self.asks_name = errand and not loopback
         self.sure = not self.asks_name                  # 이 관제소의 작업자라고 들었다. 아니면 문을 안 연다(`_ahead`·`called`)
         self.dumb, self.late = False, 0.0               # 그 PC 에 놓인 코드가 제 이름을 못 말한다 · 이름을 못 들은 까닭을 적을 때
+        self.asked = -REFUSED_SEC                       # 옛 관제소인가를 마지막으로 물은 때
         self.unheard = 0.0                              # 잇기 앞의 창구가 붙기만 하고 이름을 안 말하기 시작한 때
+        self.dim = False                                # 앞의 짝이 미리보기의 소켓을 몰랐다 — 안 치우니 다시 안 넘긴다
         self.aged = False                               # 앞의 짝이 부탁을 몰랐다 — 다시 물어볼 때 콘솔의 소켓은 안 넘긴다
 
     # 지금을 적기
@@ -1424,7 +1434,10 @@ class Link:
         if not bare:
             a += ["-R", f"{run_path(f'db.{nonce}.sock')}:{run_path(NOWHERE if self.dark() else 'door.sock')}"]      # 홈 자리는 모든 PC 가 같다(설계서 3.3절)
             if self.asks and not self.mute and not self.loopback and not self.aged:     # 옛 짝은 이 소켓을 안 치워 물어볼 때마다 파일이 하나씩 남는다
-                self.console = run_path(NOWHERE) if self.dark() else _console_at(self.code.facts())
+                facts = self.code.facts()
+                self.console = run_path(NOWHERE) if self.dark() else _console_at(facts)
+                if not self.dim:                        # 앞문의 8100. 콘솔의 것보다 먼저 — 짝은 콘솔의 것이 섰을 때 이것이 없으면 안 온다고 읽는다
+                    a += ["-R", f"{run_path(f'preview.{nonce}.sock')}:{run_path(NOWHERE) if self.dark() else _preview_at(facts)}"]
                 a += ["-R", f"{run_path(f'console.{nonce}.sock')}:{self.console}"]
         return self.ssh_argv(words, a)
 
@@ -1576,6 +1589,7 @@ class Link:
             self.linked, self.on, self.dumb = True, not self.sure, False
             self.late = time.monotonic() + NAME_LATE_SEC
             self.aged = self.mute
+            self.dim = not (isinstance(row.get("version"), int) and row["version"] >= PREVIEW_AGENT)
             if self.mute:                               # 이 짝의 세션은 허가를 안 본다 — 앞의 때부터 세면 도는 세션을 옮긴다
                 self.permit = self.permit_why = self.permit_boot = ""
                 self.permit_up = 0
@@ -1733,6 +1747,11 @@ class Link:
                 continue
             if self.linked or end.refused:              # 그사이 짝이 새것이 됐을 수 있다
                 self.plain = self.mute = False
+            if end.code in ("stale-gen", "is-owner", "unnamed") and not self.loopback and (end.code == "stale-gen" or time.monotonic() >= self.asked + REFUSED_SEC):
+                import ownerask             # 함수 안 — 이 모듈을 거꾸로 싣는다
+                self.asked = time.monotonic()
+                self.tell(DIALING if end.code == "unnamed" else REFUSED, str(end))
+                ownerask.heard(self.name, self.target)
             if not owner.state().here:                  # 짝이 먼저 알고 「거절」로 끝냈다 — 드물게 두드리는 쉼 없이 놓는다
                 continue
             bare = end.code == "bind"
@@ -1933,7 +1952,7 @@ def _call(argv, timeout=10):
     env = dict(os.environ, LC_ALL="C")                  # 아래에서 까닭의 글을 읽는다
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     try:
-        p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, env=env)
+        p = subprocess.run(wdhome.own_units_in_test(argv), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError) as e:
         return 255, "", f"{type(e).__name__}: {e}"
     return p.returncode, p.stdout, " ".join((p.stderr or p.stdout).split())[:300]
@@ -2050,6 +2069,27 @@ def _turn_off():
     with contextlib.suppress(FileNotFoundError):
         os.unlink(wdhome.own_in_test(run_path(MARK)))
     return ""
+
+
+def down(wait=30):
+    """이 관제소가 띄운 문과 다리를 모두 걷는다(loopback 까지) → 못 한 까닭. 관제소를 다른 PC 로 넘기기 앞에 부르고(`seat`), 주인을 내려놓은 뒤에는 걷을 길이 없다.
+    사이트 설정과 놓을 다리의 목록은 그대로라, 넘기기를 그만두면 `ensure` 가 도로 놓는다. 붙은 연결이 빠지기를 `wait` 초까지 기다린다 — 다음 점검이 없어
+    미룰 데가 없다."""
+    if wdhome.in_pytest() and wdhome.is_default():
+        return ""
+    end = time.monotonic() + wait
+    while True:
+        with _units_lock(True):
+            up = [u for u, s in unit_states().items() if s in _UP]
+            if not up and not os.path.exists(run_path(MARK)) and not os.path.exists(run_path(dbdoor.ON_MARK)):
+                return ""
+            why = _turn_off()
+            left = [] if why else [u for u, s in unit_states().items() if s in _UP]
+        if not why and not left:
+            return ""
+        if time.monotonic() >= end:
+            return why or f"멈췄는데 아직 돈다 — {', '.join(left)}"
+        time.sleep(0.3)
 
 
 def _stop_links(names):
@@ -2331,7 +2371,7 @@ def _last_failed():
 
 def tend(conn_fn):
     """5분 점검이 부른다. 등록 표와 다리가 어긋난 것을 맞춘다 — 저장한 콘솔이 다리를 맞추기 앞에 죽었거나, DB 를 되돌렸거나. 「세션까지」인 작업자가 있었던 적도
-    지금도 없으면 DB 를 안 연다: 콘솔이 30초마다 적는 `pcs.json` 이 말한다."""
+    지금도 없으면 DB 를 안 연다: 콘솔이 30초마다 적는 `pcs.json` 이 말한다. 사본으로 켤 때 안 기다린 작업자의 세션도 여기서 묶는다(`fromcopy.late`)."""
     if wdhome.in_pytest() and wdhome.is_default():
         return
     import pcs
@@ -2342,6 +2382,12 @@ def tend(conn_fn):
     conn = conn_fn()
     try:
         moved = follow(conn)
+        if os.path.exists(wdhome.path("move", "copy.json")):        # 사본으로 켠 관제소다 — 안 기다린 작업자의 세션이 남았을 수 있다
+            import fromcopy
+            try:
+                fromcopy.late(conn)
+            except Exception as e:  # noqa: BLE001 — 다리는 그래도 맞춘다
+                print(f"[다리] 안 기다린 PC 의 세션을 못 묶었다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     finally:
         conn.close()
     if moved:

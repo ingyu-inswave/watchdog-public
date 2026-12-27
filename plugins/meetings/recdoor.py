@@ -449,6 +449,12 @@ def _waking(rid, run):
             wake()
 
 
+def _taken(rec):
+    """받은 녹음의 답. 다 받은 바로 녹음은 답하기 전에 백업에 드는 자리에도 둔다 — 폰은 이 답에 제 파일을 지운다."""
+    thoughts.hold(rec)
+    return item(rec)
+
+
 def _new(data, query, phone_id):
     fields = apprec.checked(data)
     rid = fields["id"]
@@ -465,7 +471,7 @@ def _new(data, query, phone_id):
                 return _doc_item(doc)
             if gone:
                 apprec.restart(rid)
-        return item(apprec.new(data, phone_id))
+        return _taken(apprec.new(data, phone_id))
 
     return _waking(rid, run)
 
@@ -474,7 +480,7 @@ def _part(data, query, phone_id):
     rid, off = query.get("id", ""), query.get("off", "")
     if not rid or not _OFF_RE.fullmatch(off):
         raise _bad()
-    return _waking(rid, lambda: item(apprec.part(rid, int(off), data)))
+    return _waking(rid, lambda: _taken(apprec.part(rid, int(off), data)))
 
 
 def _ascii(value):

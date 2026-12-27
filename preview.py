@@ -521,7 +521,7 @@ def _serve_guard(srv):
         _log(f"serve_forever 중단({e.__class__.__name__}): {e}")
 
 
-def serve_in_thread(port=config.PREVIEW_PORT, host=HOST, ssl_ctx=None):
+def serve_in_thread(port=config.PREVIEW_PORT, host=HOST, ssl_ctx=None, redirect=""):
     """미리보기 서버를 데몬 스레드에서 돌리고 서버 객체를 준다.
 
     포트를 인자로 받는 이유는 **테스트가 진짜 8100 을 잡으면 안 되기** 때문이다 —
@@ -533,7 +533,8 @@ def serve_in_thread(port=config.PREVIEW_PORT, host=HOST, ssl_ctx=None):
     부르는 쪽(`console.start_preview`)이 그걸 받아 저널에 적고 계속 간다.
 
     `ssl_ctx` 를 주면 TLS 로 낸다(이슈 #732) — 운영은 `console.main` 이 관제소와
-    같은 컨텍스트를 넘긴다. None 이면 평문(테스트)."""
-    srv = Server((host, port), Handler, ssl_ctx=ssl_ctx)
+    같은 컨텍스트를 넘긴다. None 이면 평문(테스트). `redirect` 는 평문 요청의 308 이 갈
+    origin 이고, 비면 묶인 주소다."""
+    srv = Server((host, port), Handler, ssl_ctx=ssl_ctx, redirect=redirect)
     threading.Thread(target=_serve_guard, args=(srv,), daemon=True).start()
     return srv

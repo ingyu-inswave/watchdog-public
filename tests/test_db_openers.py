@@ -69,13 +69,16 @@ SITES = {
     ("migrate.py", "_export"): (1, MOVE, "옮길 묶음 `bundle.db`"),
     ("bin/backfill-decisions", "_dry_run_copy"): (2, MOVE, "한 번 쓰는 되채우기의 임시 사본"),
     ("consolecopy_restore.py", "check_db"): (1, MOVE, "되살린 사본의 점검"),
+    ("console_move.py", "_copy_db"): (2, MOVE, "관제소를 옮길 때 보낼 사본 뜨기와 점검"),
+    ("fromcopy.py", "checked"): (1, MOVE, "켜기 앞에 사본의 DB 를 읽어 점검"),
+    ("fromcopy.py", "_aim"): (1, MOVE, "앉기 앞에 받은 DB 의 ssh 대상을 풀린 주소로"),
 }
 
 # 파일 곁에서 돌아야 하는 프로그램의 진입점 — 모두 `dbdoor.beside` 를 부른다(`dbdoor.py` 의 `serve` 는 문 자신이라 `_serving` 이 맡는다).
 BESIDE_ENTRIES = (
     "console.py", "prebuild_worker.py", "searchscan.py", "talk.py", "indexer.py", "dbguard.py", "consolecopy.py",
     "pclink.py",
-    "bin/backup-state", "bin/console-copy", "bin/install", "bin/uninstall", "bin/migrate",
+    "bin/backup-state", "bin/console-copy", "bin/console-move", "bin/install", "bin/uninstall", "bin/migrate",
 )
 
 _TOP_SKIP = {"tests", "specs", "evidence", "plans", "docs", "server"}

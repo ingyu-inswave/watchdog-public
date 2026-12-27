@@ -2924,7 +2924,7 @@ def launch_pcs(conn, iid, rows=None):
         off = home and (r := pcs.get(conn, home)) is not None and pcs.is_off(r, time.time())
     except sessguard.RegistryError:
         return None
-    return LaunchPcs(home, next((w for v, _n, w in opts if v == home), ""), wall, opts,
+    return LaunchPcs(home, spot.hold if spot.firm else next((w for v, _n, w in opts if v == home), ""), wall, opts,
                      f"{repo_state.josa(home, '은', '는')} 빼 둔 PC 지만 이 이슈의 앞 회차가 거기서 돌아 이어서 띄울 수 있다" if off else "",
                      spot.why, bool(spot.why) and spot.why != sessguard.LAST_WHY, full)
 
@@ -7390,6 +7390,15 @@ def _once_opts(conn, which):
     return {**out, "picked": tuple(picked)}
 
 
+def _once_unsure(conn, iid, head, what, e):
+    """떴는지 모르는 한 번짜리의 답 — 연타 막이가 읽는 접두 `head` 로 로그를 남긴다. 떴으면 다시 누른 것이 둘째 세션이다."""
+    try:
+        tracker.add_log(conn, iid, f"{head} {what} 세션이 떴는지 모른다 — {_one_line(str(e))}")
+    except sqlite3.Error:
+        pass
+    return f"{what} 세션이 떴는지 모른다({_one_line(str(e))}). 떴으면 곧 결과가 나온다. 아무 일도 없으면 10분 뒤에 다시 눌러라"
+
+
 def _launch_reinterpret(conn, row):
     """재해석 세션 발사(공유 — 상세 버튼·빠른등록 다듬어 담기). 성공 None,
     거절·실패는 사유 문자열(tracker.set_parent 와 같은 계약).
@@ -7415,6 +7424,8 @@ def _launch_reinterpret(conn, row):
             reinterpret_prompt(row), f"i{iid}re{int(time.time())}",
             cwd=cwd, once=True, issue_id=iid, **_once_opts(conn, "redo"))
         _name, rc, out = res
+    except errand.Unsure as e:
+        return _once_unsure(conn, iid, "[재해석]", "재해석", e)
     except Exception as e:  # noqa: BLE001 — ssh 경계, 원인 불문 화면으로 낸다
         return f"발사하지 못했다: {e or e.__class__.__name__}"
     if rc != 0:
@@ -7543,6 +7554,8 @@ def _launch_milestone(conn, row):
             milestone_prompt(row), f"i{iid}ms{int(time.time())}",
             cwd=cwd, once=True, issue_id=iid, **_once_opts(conn, "plan"))
         _name, rc, out = res
+    except errand.Unsure as e:
+        return _once_unsure(conn, iid, "[이정표 발사]", "판 짜기", e)
     except Exception as e:  # noqa: BLE001 — ssh 경계, 원인 불문 화면으로 낸다
         return f"발사하지 못했다: {e or e.__class__.__name__}"
     if rc != 0:

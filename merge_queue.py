@@ -1094,7 +1094,9 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
     ic = ""
     state = r["state"]
     rkey = (repair or {}).get("key", "")
-    if state == "failed" and superseded and rkey != "landed":      # 얹혀 든 실패는 「이미 들어감」으로 말한다(이슈 #20405)
+    # 얹혀 든 실패는 해소한 머지 행이 없다 — 「이미 들어감」이나 「재등록됨」으로 말한다(이슈 #20405·#20754)
+    resolved = superseded and rkey not in ("landed", "reregistered")
+    if state == "failed" and resolved:
         kind, label = "idle", "실패(해소됨)"
     elif state == "failed" and rkey in _REPAIR_PILL:
         kind, label, ic = _REPAIR_PILL[rkey]
@@ -1130,7 +1132,7 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
         # 누르면 워커를 즉시 깨우는데(`_transition` → `spawn_worker`),
         # 브랜치가 이미 base 에 담겨 있으면 빈 --no-ff 머지 커밋이 생긴다.
         # 내리기는 waiting 행의 '취소' 와 같은 등급이라 확인을 안 붙인다.
-        if superseded and rkey != "landed":
+        if resolved:
             # 재시도를 안 그린다 — 같은 브랜치의 뒤 요청이 이미 머지됐으니
             # 재시도의 결과는 빈 머지 커밋뿐이다. 남는 동작은 내리기 하나.
             btns = ('<p class="meta">같은 브랜치의 뒤 요청이 이미 머지됐다 — '
@@ -1140,8 +1142,8 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
                                "delete_outline", ghost=True, undo=f"큐 {r['id']} 를 내렸다")
                     + '</div>')
         elif rkey == "landed":
-            # 재시도를 안 그린다 — 브랜치 끝이 이미 base 에 있어 다시 밀면 빈 머지 커밋만 생긴다(이슈 #20030)
-            btns = (f'<p class="meta">브랜치 끝이 이미 {ui.esc(r["base"])} 에 들어 있다 — 다른 요청에 얹혀 머지됐으니 '
+            # 재시도를 안 그린다 — 브랜치의 내용이 이미 base 에 있어 다시 밀 것이 없다(이슈 #20030·#20754)
+            btns = (f'<p class="meta">브랜치의 내용이 이미 {ui.esc(r["base"])} 에 들어 있다 — 다른 요청에 얹혀 머지됐으니 '
                     '재시도가 없다.</p><div class="btns end">'
                     + _btn_form(r["id"], "dismiss", token, "내리기",
                                "delete_outline", ghost=True, undo=f"큐 {r['id']} 를 내렸다")
@@ -1629,7 +1631,7 @@ def repair_state(r, rows, sess_rows=(), live_rows=None, held_ids=frozenset(), no
     `superseded` — 뒤 요청이 이미 머지됨(`superseded_fn`).
     `reregistered` — 같은 (저장소·브랜치·base) 의 뒤 요청이 그 일을 이어받음(큐에 살아 있거나 그것도 실패 —
     `later_req_map`), `later` 에 그 큐 번호.
-    `landed` — 브랜치 끝이 이미 base 에 들었다(`in_base(r)` 가 True). 다른 브랜치에 얹혀 착지한 실패다(큐 2253).
+    `landed` — 브랜치의 내용이 이미 base 에 들었다(`in_base(r)` 가 True). 다른 브랜치에 얹혀 착지한 실패다(큐 2253).
     `repairing` — 이 요청의 수리 세션(`origin='repair'` 이고 이름이 `merge-{id}-` 또는 옛 `subexec-{id}-`)이나, 그 세션이
     끝난 뒤 이 이슈에 새로 뜬 세션(`relay`: 머지 재개가 띄운 세션)이 산 채로 일한다. `mins` 는 시작부터, `last` 는 대화
     기록의 마지막 활동부터 분.
@@ -3071,7 +3073,8 @@ def branch_in_base(row):
     """요청 행의 브랜치 끝이 그 저장소 로컬 base 에 이미 들었나 — True·False, 못 재면 None.
 
     `git merge-base --is-ancestor <branch> <base>` 의 rc 0 이 「들었다」, 1 이 「안 들었다」다. 브랜치가 지워졌으면 등록 때
-    끝(`head_sha`)으로 한 번 더 묻는다 — 얹혀 착지한 브랜치는 정리가 지운다(이슈 #20030). 등록 밖 저장소·
+    끝(`head_sha`)으로 한 번 더 묻는다 — 얹혀 착지한 브랜치는 정리가 지운다(이슈 #20030). 안 들었는데 등록 때 끝은 들었으면
+    등록 뒤에 붙은 커밋의 내용까지 base 에 있을 때만 「들었다」다(`_tail_in_base`, 이슈 #20754). 등록 밖 저장소·
     그 sha 도 모르는 브랜치·git 오류는 None(모른다)이라 부르는 쪽은 「아직 안 든 실패」로 남긴다 — 모르는 것을 해소됐다고
     숨기면 사람이 다시 올려야 할 일이 사라진다."""
     key = (_repo_of(row), row.get("branch"), row.get("base"), row.get("id"))
@@ -3080,26 +3083,54 @@ def branch_in_base(row):
     if hit is not None and now - hit[0] < IN_BASE_TTL_S:
         return hit[1]
     spec = config.merge_repo(_repo_of(row))
-    got = None
+    got, tail = None, False
     if spec is not None and row.get("branch") and row.get("base"):
         try:
             base = merge_worker._home_base(_repo_of(row), spec["path"], row["base"]) or row["base"]
-            rc, _out = _git(spec["path"], "merge-base", "--is-ancestor", merge_worker._ref(row), base, timeout=10)
-            if rc not in (0, 1) and row.get("head_sha"):
-                rc, _out = _git(spec["path"], "merge-base", "--is-ancestor", row["head_sha"], base, timeout=10)
+            tip = merge_worker._ref(row)
+            rc, _out = _git(spec["path"], "merge-base", "--is-ancestor", tip, base, timeout=10)
             got = True if rc == 0 else False if rc == 1 else None
+            if rc != 0 and row.get("head_sha"):
+                rc, _out = _git(spec["path"], "merge-base", "--is-ancestor", row["head_sha"], base, timeout=10)
+                if got is None:                # 브랜치가 지워졌다
+                    got = True if rc == 0 else False if rc == 1 else None
+                elif rc == 0:                  # 등록한 것은 들었고 그 뒤에 커밋이 더 붙었다
+                    got = _tail_in_base(spec["path"], base, tip)
+                    tail = got is False
         except (OSError, subprocess.SubprocessError, ValueError):
-            got = None
+            got, tail = None, False
     if len(_IN_BASE_MEMO) > 256:
         _IN_BASE_MEMO.clear()
-    _IN_BASE_MEMO[key] = (now, got)
+    _IN_BASE_MEMO[key] = (now, got, tail)
     return got
+
+
+def _tail_in_base(path, base, tip):
+    """등록한 커밋이 base 에 든 브랜치에서, 그 뒤에 붙은 커밋의 내용도 모두 base 에 있나(이슈 #20754) — True·False, 못 재면 None.
+
+    같은 고침이 새 해시로 들어가는 일(다시 얹기·골라 담기)이 있어 `git cherry` 로 내용을 견준다. `git cherry` 는 머지 커밋을 말없이
+    건너뛰니, 손으로 푼 내용이 든 머지 커밋이 남았으면 안 든 것으로 본다.
+
+    등록한 커밋이 안 든 브랜치에는 쓰지 않는다 — 되돌린 고침을 같은 내용으로 다시 올린 요청은 `git cherry` 로는 이미 든 것으로 보인다."""
+    rc, out = _git(path, "cherry", base, tip, timeout=10)
+    if rc != 0:
+        return None
+    if any(not line.startswith("- ") for line in out.splitlines()):
+        return False
+    rc, out = _git(path, "log", "--merges", "--diff-merges=remerge", "--name-only", "--format=", f"{base}..{tip}", "--", timeout=10)
+    return None if rc != 0 else not out.strip()
 
 
 def branch_in_base_peek(row):
     """`branch_in_base` 가 남긴 값만 읽는다(나이 무관, 없으면 None) — git 을 치지 않는 조각 길(4초·30초 받기) 몫이다."""
     hit = _IN_BASE_MEMO.get((_repo_of(row), row.get("branch"), row.get("base"), row.get("id")))
     return hit[1] if hit is not None else None
+
+
+def tail_left_peek(row):
+    """등록한 커밋은 base 에 들었고 그 뒤에 붙은 커밋만 남았나 — `branch_in_base` 가 남긴 값만 읽는다(git 을 치지 않는다)."""
+    hit = _IN_BASE_MEMO.get((_repo_of(row), row.get("branch"), row.get("base"), row.get("id")))
+    return hit is not None and hit[2]
 
 
 def open_failures(rows, *, in_base=None):
@@ -3381,7 +3412,8 @@ def _page_parts(conn, token, rows, halts, now, show_all, agents=None, page=1, at
         return ('<ol class="mq-steps">' + merge_lane.machine_html(repo, hosts, band, load, now, pace=pace)
                 + merge_lane.before_html(_repo_label(repo), halted=bool(halts.get(repo)), band=band,
                                          host=merge_lane.run_host(hosts, band, load, now), pace=pace,
-                                         merged_id=_same_branch_merged(rows, r)) + '</ol>')
+                                         merged_id=_same_branch_merged(rows, r), base=r["base"],
+                                         in_base=branch_in_base_peek(r), tail=tail_left_peek(r)) + '</ol>')
 
     def detail(r, superseded=None):
         repo = _repo_of(r)

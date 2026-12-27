@@ -303,14 +303,14 @@ def _git(a, conn):
             conn.log(f"git {service} {a['repo']} rc {rc} {next((x for x in reversed(said) if x.strip()), '')[:WHY_MAX]}")
 
 
-def _watch(p, sock, late):
-    """git 이 끝나기를 기다린다 → 종료 코드. 부르는 쪽이 끊었거나 너무 오래면 자손까지 끝내고 0 이다. 부르는 쪽이 제 쪽만 닫은 것은 「다 보냈다」라 두고 본다."""
+def _watch(p, sock, late, sec=0):
+    """git 이나 `claude` 가 끝나기를 `sec` 초(0 이면 `GIT_SEC`)까지 기다린다 → 종료 코드. 부르는 쪽이 끊었거나 너무 오래면 자손까지 끝내고 0 이다. 부르는 쪽이 제 쪽만 닫은 것은 「다 보냈다」라 두고 본다."""
     pid = os.pidfd_open(p.pid)
     try:
         poll = select.poll()
         poll.register(pid, select.POLLIN)
         poll.register(sock, 0)                          # `POLLHUP` 은 늘 온다
-        seen = dict(poll.poll(GIT_SEC * 1000))
+        seen = dict(poll.poll((sec or GIT_SEC) * 1000))
         if pid in seen:
             return p.wait()
         if not seen:
@@ -385,6 +385,29 @@ def _clean_check(a):
     return retention_far.check(a)
 
 
+def _here_check(a):
+    import herask_run
+    return herask_run.far_check(a)
+
+
+def _here(a, conn):
+    """「여기서 묻기」의 `claude` 하나 — 글은 이음으로 받고 답은 나오는 대로 흘린다. 이음이 닫히면 끝낸다. 몸통은 `herask_run` 이다."""
+    import herask_run
+    herask_run.far_body(a, conn)
+
+
+def _draft_check(a):
+    import askdraft
+    repo_path(a["repo"])
+    return askdraft.far_check(a)
+
+
+def _draft(a, conn):
+    """답 초안 세션 하나 — 이 PC 의 저장소에 일하는 자리를 맞추고, 발사문과 첨부를 이음으로 받아 돌린다. 이음이 닫히면 끝낸다. 몸통은 `askdraft` 다."""
+    import askdraft
+    askdraft.far_body(a, conn)
+
+
 def _tree_verb(name, *keys, maybe=()):
     """워크트리를 읽는 동사 — 몸통은 `wtread.do_<이름>` 이고 값의 꼴도 거기서 본다."""
     def body(a):
@@ -419,6 +442,8 @@ VERBS = {
     "load": Verb((), lambda a: a, _load),
     "retention": Verb((), lambda a: a, _retention),
     "retention_clean": Verb((), _clean_check, _clean_look, maybe=("key", "list", "no", "recent")),
+    "here": Verb(("what", "model", "effort", "sid", "resume", "size"), _here_check, _here, raw=True),
+    "draft": Verb(("repo", "model", "effort"), _draft_check, _draft, raw=True),
     "bench": _plugin_verb("bench", "act", maybe=("key", "tail", "q", "recorded")),
 }
 

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 import unicodedata
 
@@ -45,6 +46,7 @@ DONE_DAYS = 90                          # 글이 된 것과 지운 표시
 KINDS = ("meeting", "memo")             # 사람이 바꿀 수 있는 종류(`rec/kind`)
 SRCS = ("call", "voice", "share")
 QUICK = "quick"                         # 바로 녹음의 종류이자 출처 — 늘 함께이고 다른 종류와 오가지 않는다
+HELD = ("queued", "text", "failed")     # 다 받았고 아직 글이 아니다(`hold`)
 ID_RE = re.compile(r"[0-9a-f]{32}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 AT_RE = re.compile(r"\d{6}_\d{6}")
@@ -266,6 +268,46 @@ def audio_path(rec):
         return None
     path = _path(rec["id"], "audio" + rec["ext"])
     return path if os.path.isfile(path) else None
+
+
+def put_sound(src, dst):
+    """하드링크로 옮긴다(받을 때 이미 `fsync` 했다). 안 되면 베낀다. `src` 는 남긴다."""
+    tmp = dst + ".tmp"
+    for old in (tmp, dst):          # 같은 파일의 하드링크끼리는 `os.replace` 가 아무 일도 안 해 tmp 가 남는다
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(old)
+    try:
+        os.link(src, tmp)
+    except OSError:
+        with open(src, "rb") as a, open(tmp, "wb") as b:
+            shutil.copyfileobj(a, b, 1024 * 1024)
+            b.flush()
+            os.fsync(b.fileno())
+    os.replace(tmp, dst)
+
+
+def hold(rec, folder):
+    """다 받고 아직 글이 아닌 바로 녹음의 소리를 `folder/<id>/audio<확장자>` 에도 둔다(`folder` 는 `thoughts.QUICK_DIR`).
+    둬 있으면 True. 폰은 다 받았다는 답에 제 파일을 지우는데 받는 자리는 야간 백업에 안 든다 — 받는 중인 파일이 복사
+    도중 크기가 바뀌면 그날 백업이 통째로 실패해 그 자리를 백업에 넣지 않는다. `meta.json` 은 안 만들어 목록에는 안 선다.
+    못 해도 던지지 않는다(폰에 줄 답과 수거는 그대로 간다). `_lock` 을 쥔 채로 부르지 않는다. `thoughts` 가 아니라 여기
+    있는 것은 수거기의 venv 가 `thoughts` 를 못 싣기 때문이다."""
+    if rec["kind"] != QUICK or rec["state"] not in HELD:
+        return False
+    try:
+        with _lock():                   # 그새 지웠거나 글이 됐을 수 있다
+            rec = load(rec["id"])
+            src = audio_path(rec) if rec and rec["state"] in HELD else None
+            if src is None:
+                return False
+            dst = os.path.join(folder, rec["id"], "audio" + rec["ext"])
+            if not os.path.isfile(dst):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                put_sound(src, dst)
+            return True
+    except OSError as e:
+        print(f"[apprec] 바로 녹음의 소리를 백업 자리에 못 둠 {type(e).__name__}", file=sys.stderr)
+        return False
 
 
 # ── 받기 ────────────────────────────────────────────────────────────────────
@@ -544,16 +586,18 @@ def _wipe(rec, inbox):
     _save(rec)
 
 
-def forget(rid, inbox, drop):
+def forget(rid, inbox, unhold, drop):
     """바로 녹음을 상태와 상관없이 지우고, 그다음 **잠금 안에서** `drop()`(만든 글과 소리를 지운다)을 부른다. 지운 것이 있으면
     True. 녹음이 없거나 이미 지운 표시여도 `drop` 은 부른다 — 지우다 죽은 것과 백업에서 되살린 것을 마저 지운다. 다른 종류의
-    녹음은 건드리지 않는다."""
+    녹음은 건드리지 않는다. `unhold()`(글이 되기 전에 둔 소리를 지운다)만은 지운 표시보다 먼저다 — 그 소리는 목록에 안 서서,
+    표시를 적고 죽으면 다시 지울 길이 없다."""
     if not _known_shape(rid):
         return False
     with _lock():
         rec = _read(rid)
         mine = rec is not None and rec["kind"] == QUICK and rec["state"] != "deleted"
         if mine:
+            unhold()
             _wipe(rec, inbox)
         return drop() or mine
 

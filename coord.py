@@ -29,10 +29,12 @@ import config
 import defaults
 import dispatch
 import driver
+import errand
 import launchgate
 import ledger
 import movedrow
 import notify
+import pcpick
 import peersock
 import prompt_pieces
 import recheck
@@ -261,7 +263,8 @@ def _reach_slot(conn, slot, msg, *, registry, agents_all, post, resume):
     - ("waking", None) 다른 요청이 그 세션을 깨우는 중이거나 막 깨웠다(`sessionchat._claim_wake`). 이미 도는데 소켓이 안 선 것도 같다.
     - ("woke", sid) · ("wake-failed", 사유) — 멈춘 조정자를 이어 깨웠다 · 못 깨웠다. 깨우기 자리는
       세션 대화와 함께 쓴다: 성공이면 유예 동안 쥐고, 실패·예외면 바로 놓는다.
-    - ("gone", 사유) 이어 깨울 수 없다(`claude agents --all` 에 없음·작업 폴더 없음).
+    - ("gone", 사유) 이어 깨울 수 없다(`claude agents --all` 에 없음·작업 폴더 없음). 세션을 안 받게 된 관제소 PC 에서 끝난 조정자도
+      이것이다 — 새 세대가 세션 PC 에서 원장과 사건으로 잇는다.
 
     띄울 때 몰랐던 sid 는 레지스트리나 agents --all 에 보이면 칸에 채운다(`since` 는 그대로다 —
     유예가 다시 시작되면 안 된다)."""
@@ -284,6 +287,8 @@ def _reach_slot(conn, slot, msg, *, registry, agents_all, post, resume):
     if state == "gone":
         return "gone", x
     sid = x["sid"]
+    if not x.get("pc") and not sessionchat.waking(sid) and pcpick.hub_only(conn):
+        return "gone", "관제소 PC 가 세션을 안 받는다"
     if not sessionchat._claim_wake(sid):
         return "waking", None
     woke, out, later = False, "", False
@@ -411,7 +416,13 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
         return False, f"launch-failed: 이슈 조정 세션 발사문을 못 지었다 — {_err(e)}"
     try:
         # 조정자 세대 발사는 늘 사람 없는 길이다 — 「안 정함」이면 발사 자리가 저장소를 묻는 카드를 올린다(이슈 #20179 판 2)
-        cwd, _pc = dispatch.launch_place(conn, iid, kind="auto", pc="")          # 조정자는 늘 관제소 PC 에서 돈다
+        # 조정자는 관제소 PC 에서 돈다. 거기가 세션을 안 받으면 앞 세대가 돈 PC, 없으면 고른 세션 PC 다 — 원장과 사건은 명령으로만 만져 어느 PC 든 같다
+        alone = pcpick.hub_only(conn)
+        if alone and (at := _unsettled(conn)):
+            return False, f"{launchgate.HELD_HEAD} {at} 에 띄운 이슈 조정 세션이 떴는지 아직 모른다 — 5분 점검이 확인한다"
+        cwd, pc = dispatch.launch_place(conn, iid, kind="auto", pc=None if alone else "")
+    except repos.FarUnready as e:        # 세션 PC 를 기다린다 — 사건은 그대로 남아 다음 차례에 다시 부른다
+        return False, f"{launchgate.HELD_HEAD} {e.why}"
     except repos.NoLaunchRepo as e:      # 띄우기 전이다 — 칸·사건은 그대로, 사유를 줄로 돌려준다
         if getattr(e, "asked", None):
             # 저장소를 묻는 카드를 올렸다 — 실패가 아니라 막힌 줄이다(`_auto_launch` 와 같은 꼴). 카드 알림 하나만 가게 부르는 쪽
@@ -423,7 +434,8 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
     opts = dict(cwd=cwd,
                 model=None if model in ("", "-") else model,
                 once=False, display=f"{gen}세대 이슈 조정 세션",
-                effort=None if effort in ("", "-") else effort)
+                effort=None if effort in ("", "-") else effort,
+                **({"pc": pc, "tie": {"coord": gen, "coord_issue": int(iid)}} if pc else {}))
     try:
         # `run_claude` 는 별칭으로 받지 않는다 — 권한 명시 그물(tests/test_unattended_perms.py)이
         # 호출 자리만 훑으므로 별칭 발사는 그물 밖이다. 진짜 발사는 직접 불러 권한을 리터럴로
@@ -434,18 +446,22 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
         else:
             res = run(prompt, f"coord{gen}", skip_perms=True, **opts)
         name, rc, out = res
+    except errand.Unsure as e:          # 정산이 푼다(`bind_settled`). 그때까지 새로 안 띄운다(`_unsettled`)
+        return False, f"{launchgate.HELD_HEAD} {pc} 에 띄운 이슈 조정 세션이 떴는지 모른다({e}) — 5분 점검이 확인한다"
     except Exception as e:  # noqa: BLE001 — 떴는지 모르는 상태를 그대로 말한다
         return False, (f"launch-failed: {_err(e)} — 이슈 조정 세션이 떴는지 시스템 탭에서 확인해라")
     bg = claude_run.parse_bg_id(out) if rc == 0 else ""
     if not bg:
+        if isinstance(res, dispatch.PutOff):            # 안 보냈다
+            return False, f"{launchgate.HELD_HEAD} {res.why or (out or '').strip()[:160]}"
         return False, f"launch-failed: rc={rc} {(out or '').strip()[:120]}"
     used, swap_note = dispatch.replaced(res)
     if used:            # 바꿔 띄웠으면 원장과 줄에는 실제 값을 적는다
         model, effort = used.get("model", model), used.get("effort", effort) or "-"
-    sid = _sid_of(bg, registry)
+    sid = (dispatch.until_seen(pc, bg) if pc else "") or _sid_of(bg, registry)
     tracker.coord_slot_set(conn, sid, bg, gen)
     tracker.add_session(conn, iid, name, sid, bg, model=model, effort=effort,
-                        skip_perms=1, notify=1, auto=True, pc=sessguard.row_pc(sid, bg))
+                        skip_perms=1, notify=1, auto=True, pc=pc or sessguard.row_pc(sid, bg))
     for r in tracker.coord_issues_open(conn):
         if r["id"] != int(iid):
             _attach(conn, r["id"], bg, sid)
@@ -455,6 +471,34 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
     if swap_note:
         tracker.add_log(conn, iid, f"[발사 옵션] {swap_note}")
     return True, f"launched · {bg} ({gen}세대 이슈 조정 세션 — 새로 띄움)"
+
+
+def _unsettled(conn):
+    """떴는지 모르는 조정자 띄우기가 간 PC, 없으면 빈 글. 이것을 모르고 새로 띄우면 조정자가 둘이다."""
+    r = conn.execute("SELECT json_extract(payload, '$.pc') FROM work WHERE kind='launch' AND state IN ('leased', 'started', 'uncertain')"
+                     " AND json_extract(payload, '$.tie.coord') IS NOT NULL LIMIT 1").fetchone()
+    return (r[0] or "") if r else ""
+
+
+def bind_settled(conn, r, got):
+    """떴는지 모르던 조정자 띄우기(`work` 행 `r`)가 뜬 것으로 밝혀졌다 — `_launch_new` 가 뜬 뒤에 하는 일을 한다. 그새 다른 조정자가 칸에 앉았으면 두지 않고
+    말하기만 한다. 두 번 불러도 한 번이다."""
+    p, bg, pc = r["payload"], got.get("id8") or "", got.get("pc") or ""
+    tie = p.get("tie") or {}
+    gen, iid, slot = tie.get("coord"), tie.get("coord_issue"), tracker.coord_slot(conn)
+    if not (gen and bg) or slot and slot["bg_id"] == bg:
+        return
+    if slot and slot["gen"] >= gen:
+        tracker.add_log(conn, iid, f"{CALL_LOG_TAG} 떴는지 모르던 {gen}세대 이슈 조정 세션 {bg}({pc})가 돌고 있다 — 칸에는 {slot['bg_id']} 가 있다. 필요 없는 쪽을 꺼라")
+        return
+    sid = _sid_of(bg)
+    tracker.coord_slot_set(conn, sid, bg, gen)
+    tracker.add_session(conn, iid, got.get("via") or p.get("display") or "", sid, bg, model=p.get("model") or "-", effort=p.get("effort") or "-",
+                        skip_perms=1, notify=1, auto=True, pc=pc)
+    for i in tracker.coord_issues_open(conn):
+        if i["id"] != iid:
+            _attach(conn, i["id"], bg, sid)
+    tracker.add_log(conn, iid, f"{CALL_LOG_TAG} {gen}세대 이슈 조정 세션 {bg} 발사(떴는지 모르다가 {pc} 에서 찾았다)")
 
 
 def check_wake(conn, bg, *, resume):

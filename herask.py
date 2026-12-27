@@ -19,6 +19,7 @@ Q_WORD = "무슨 뜻이고 여기서 무슨 구실을 하나"
 Q_LONG = "이 부분을 쉽게 풀어 달라"
 LONG = 30
 SRC_MAX = 3
+FAR_END = "watchdog_end"              # 다른 PC 의 몸통(`herask_run.far_body`)이 `claude` 의 줄 뒤에 붙이는 줄
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -259,6 +260,7 @@ class Reader:
         self.error = ""
         self.done = False
         self.limited = False
+        self.far = None              # 다른 PC 에서 돌았으면 그 PC 가 마지막에 말한 `(종료 코드, 표준 오류의 마지막 줄)`
         self.usages = []             # 요청마다 (모델, 토큰) — CLI 가 값을 못 알리고 끊긴 부름의 어림에 쓴다
         self._found = set()          # 도구 결과에 실제로 있던 주소
 
@@ -279,6 +281,8 @@ class Reader:
             self._results(_dict(row.get("message")).get("content"))
         elif kind == "result":
             return self._result(row)
+        elif kind == FAR_END:
+            self.far = row.get("rc"), str(row.get("err") or "")
         return []
 
     def _event(self, ev):

@@ -547,3 +547,23 @@ def test_a_command_that_is_not_ours_is_left_and_told(pc, what):
     was = look()
     got = pc.ask("code-plugin 3")
     assert got["ok"] is True and "~/.local/bin/watchdog" in got["bin"] and look() == was
+
+
+# ── 관제소를 묻는 동사 ───────────────────────────────────────────────────────
+
+def test_owner_says_who_this_pc_knows(pc):
+    """강제 명령으로 되는 읽기다. 새 관제소 PC 자신도 답한다 — PC 가 둘뿐이면 옛 관제소가 물을 곳이 거기뿐이다."""
+    assert pc.ask("owner") == {"ok": True, "here": False, "gen": 3, "owner": "tower", "seen": 0}
+    pc.owner(True, 5)
+    os.makedirs(os.path.join(pc.wd, "run"), exist_ok=True)
+    with open(os.path.join(pc.wd, "run", "link-gen"), "w", encoding="ascii") as f:
+        f.write("4\n")
+    before = sorted(os.listdir(pc.wd))
+    assert pc.ask("owner") == {"ok": True, "here": True, "gen": 5, "owner": "tower", "seen": 4}
+    assert sorted(os.listdir(pc.wd)) == before
+    os.remove(os.path.join(pc.wd, "owner.json"))
+    assert pc.ask("owner") == {"ok": True, "here": True, "gen": 0, "owner": "", "seen": 4}
+    with open(os.path.join(pc.wd, "owner.json"), "w", encoding="utf-8") as f:
+        f.write("{")
+    assert pc.ask("owner")["code"] == "bad-owner"
+    assert pc.ask("owner x")["ok"] is False
