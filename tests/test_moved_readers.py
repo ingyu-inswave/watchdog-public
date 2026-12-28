@@ -60,7 +60,7 @@ def test_옛_세션에_보낸_글은_새_회차가_받는다(conn, lost):  # noq
 
 def test_턴이_끝나길_기다리던_글은_새_회차에_새로_건다(conn, lost, monkeypatch):  # noqa: F811
     cid = tracker.add_session_chat(conn, lost, A, "c12345678", "socket", "글", [], state="after")
-    p = {"iid": lost, "sid": A, "chat_id": cid, "mid": "c12345678", "body": "글", "give_up": "9999", "turn": True}
+    p = {"iid": lost, "sid": A, "chat_id": cid, "mid": "c12345678", "body": "글", "give_up": "9999"}
     again = []
     monkeypatch.setattr(sessionchat, "enqueue_after", lambda c, row, **kw: again.append((row["sid"], kw)))
     assert sessionchat.run_after(p, post=None)[1] == "held", "끊기기만 했다"
@@ -68,5 +68,5 @@ def test_턴이_끝나길_기다리던_글은_새_회차에_새로_건다(conn, 
     assert sessionchat.run_after(p, post=None)[2]["reason"] == sessionchat.RELAY_NOT_UP and not again
     heir(conn, lost)
     assert sessionchat.run_after(p, post=None)[1] == "done"
-    assert again == [(B, {"body": "글", "turn": True})]
+    assert again == [(B, {"body": "글"})]
     assert (lambda r: (r["state"], r["sid"]))(tracker.session_chat_row(conn, lost, cid)) == ("after", B)

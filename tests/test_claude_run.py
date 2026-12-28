@@ -342,3 +342,19 @@ def test_auto_launch_folds_an_out_of_list_model_instead_of_raising():
 def cr_defaults_models():
     import defaults
     return defaults.SESSION_MODELS
+
+
+def test_build_argv_allow_rules_take_the_eleventh_slot():
+    """허용 규칙(이슈 #20743)은 once 에만, 열한 번째 자리로 간다. 안 주면 argv 가 그대로다."""
+    import json
+    import pytest
+    base, _ = cr.build_argv("hi", 1, once=True)
+    argv, _ = cr.build_argv("hi", 1, once=True, allow=["Read(//가/**)"])
+    assert argv[:-2] == base and argv[-2] == "-"
+    assert json.loads(base64.b64decode(argv[-1])) == ["Read(//가/**)"]
+    assert cr.build_argv("hi", 1, once=True, allow=[])[0] == base
+    with_env, _ = cr.build_argv("hi", 1, once=True, extra_env={"A": "b"}, allow=["Read(//가/**)"])
+    assert json.loads(base64.b64decode(with_env[-2])) == {"A": "b"} and with_env[-1] == argv[-1]
+    for kw in ({"allow": ["x"]}, {"allow": "x", "once": True}, {"allow": [""], "once": True}):
+        with pytest.raises(ValueError):
+            cr.build_argv("hi", 1, **kw)

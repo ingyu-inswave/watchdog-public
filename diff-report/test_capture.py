@@ -1,5 +1,7 @@
 """capture 그물(이슈 #731) — run 은 늘, shot 은 Playwright 모듈이 있을 때만 돈다."""
 import http.server
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -149,3 +151,77 @@ def test_run_does_not_warn_on_behaviour_evidence(tmp_path):
     out = tmp_path / 'proof' / 'after' / 'x.json'
     r = _cap('run', '--out', str(out), '--cwd', str(repo), '--', 'echo ok')
     assert r.returncode == 0 and 'WARNING' not in r.stderr
+
+
+# ── 직접 주소의 문(이슈 #20757) ──────────────────────────────────────────────
+
+def _capture_module():
+    loader = importlib.machinery.SourceFileLoader('capture_cli', str(CAPTURE))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('capture_cli', loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def test_shot_cookie_only_for_the_console_origin(tmp_path, monkeypatch):
+    import config
+    cap = _capture_module()
+    token = tmp_path / 'token'
+    token.write_text('door-capture-token\n')
+    monkeypatch.setattr(config, 'TOKEN_PATH', str(token))
+    monkeypatch.setattr(config, 'OPS_SVC_BASE', 'https://console.test:8097')
+    monkeypatch.setattr(config, 'own_console', lambda url: True)
+    got = cap.door_cookie('https://console.test:8097/issues?q=1')
+    assert got['url'] == 'https://console.test:8097/' and got['value'].startswith('wds_') and got['secure']
+    assert got['name'] == f'wd_dev_{config.CONSOLE_PORT}'
+    for other in ('https://console.test:8100/', 'http://console.test:8097/', 'https://elsewhere.test:8097/', 'file:///tmp/x.html'):
+        assert cap.door_cookie(other) is None, other
+    monkeypatch.setattr(config, 'own_console', lambda url: False)          # env 로 남의 서버를 가리킨다
+    assert cap.door_cookie('https://console.test:8097/') is None
+    monkeypatch.setattr(config, 'own_console', lambda url: True)
+    token.unlink()
+    assert cap.door_cookie('https://console.test:8097/') is None
+
+
+def test_shot_hands_the_cookie_over_stdin_only(tmp_path, monkeypatch):
+    cap = _capture_module()
+    seen = {}
+
+    def node(argv, **kw):
+        seen.update(argv=argv, **kw)
+        Path(json.loads(argv[2])['out']).write_bytes(b'png')
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(cap, 'door_cookie', lambda url: {'name': 'wd_dev_1', 'value': 'wds_secret'})
+    monkeypatch.setattr(cap.subprocess, 'run', node)
+    monkeypatch.setattr(cap.shutil, 'which', lambda _n: '/usr/bin/node')
+    monkeypatch.setenv('PLAYWRIGHT_MODULE', str(tmp_path))
+    assert cap.main(['shot', '--url', 'https://console.test/', '--out', str(tmp_path / 'a.png')]) == 0
+    assert 'wds_secret' not in ' '.join(seen['argv']) and json.loads(seen['input'])['value'] == 'wds_secret'
+    assert json.loads(seen['argv'][2])['cookieStdin'] is True
+
+
+@pytest.mark.skipif(not os.path.isdir(PW), reason='Playwright 모듈 없음')
+def test_shot_plants_the_cookie_in_the_browser(tmp_path):
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get('Cookie') or '')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.end_headers()
+            self.wfile.write(b'<p>ok</p>')
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f'http://127.0.0.1:{srv.server_address[1]}/'
+    spec = {'module': PW, 'url': url, 'out': str(tmp_path / 'a.png'), 'width': 400, 'height': 300, 'cookieStdin': True}
+    try:
+        r = subprocess.run(['node', str(CAPTURE.parent / 'capture.mjs'), json.dumps(spec)], text=True, timeout=60,
+                           input=json.dumps({'name': 'wd_dev_1', 'value': 'wds_x', 'url': url}))
+    finally:
+        srv.shutdown()
+    assert r.returncode == 0 and seen[0] == 'wd_dev_1=wds_x'

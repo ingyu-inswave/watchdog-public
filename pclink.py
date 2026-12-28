@@ -913,9 +913,9 @@ class _Code:
     """작업자에 이 관제소와 같은 코드를 놓는다. 받는 쪽은 `pcagent.code_conf`·`code_put`·`code_plugin`, 보낼 것은 배포가 적은 `pccode.wanted` 다.
 
     걸음은 넷이고 앞엣것이 돼야 다음으로 간다: `prepare`(적은 것이 없거나 앞 배포의 것일 때만 묶음을 짓는다), `conf`(사이트 설정과 토큰), `put`(짝의 코드가 다를 때만),
-    `plugin`. 이을 때마다, 그리고 배포가 보낼 것을 새로 적으면 `conf` 부터 다시 한다. 걸음마다 프로세스 하나이고 다리의 고리는 끝났나만 본다 — 멎은 것은
-    시한에 죽이고 점점 드물게 다시 한다. 미룸은 `put` 이 됐거나 다 끝났거나 보낼 것이 바뀌었을 때만 처음으로 돌아간다 — 작은 걸음이 됐다고 돌리면 보내기가
-    다리를 끊는 회선에서 문과 거울이 5초마다 함께 끊긴다.
+    `plugin`. 이을 때마다, 그리고 배포가 보낼 것을 새로 적으면 `conf` 부터 다시 한다. 관제소의 토큰만 바뀌면 `conf` 만 한 번 더 한다(`_turned`). 걸음마다
+    프로세스 하나이고 다리의 고리는 끝났나만 본다 — 멎은 것은 시한에 죽이고 점점 드물게 다시 한다. 미룸은 `put` 이 됐거나 다 끝났거나 보낼 것이 바뀌었을 때만
+    처음으로 돌아간다 — 작은 걸음이 됐다고 돌리면 보내기가 다리를 끊는 회선에서 문과 거울이 5초마다 함께 끊긴다.
 
     - **부탁은 짝의 자식이 바라는 지문과 지금 놓인 사이트 설정의 지문을 말할 때만 연다**(`no`). 못 놓아도 문과 거울과 허가와 콘솔의 소켓은 이어 둔다.
     - 플러그인은 한 번도 등록된 적이 없을 때만 부탁을 막는다. 훅이 없는 세션은 관제소와 끊겨도 안 멈춘다. 갱신이 진 것은 적기만 한다.
@@ -930,6 +930,7 @@ class _Code:
         self.old, self.has, self.hooks = "", "", False       # 코드를 못 받는 짝이면 그 까닭 · 짝에 놓인 지문 · 플러그인을 등록해 봤나
         self.site, self.again, self.look = "", False, 0.0    # 짝에 놓인 사이트 설정의 지문 · 자식이 딴 코드라 이미 다시 놓아 봤나 · 배포 사본을 다시 볼 때
         self.conf = self.done = False
+        self.token, self.peek = "", 0.0                      # 마지막으로 보낸(보내려던) 토큰의 지문 — 메모리에만 둔다 · 토큰 파일을 다시 볼 때
         self.p, self.step, self.at, self.until = None, "", 0.0, 0.0
         self.gap, self.due = CODE_GAP_SEC, 0.0
         self.row = {"at": "", "now": "", "why": "", "note": ""}
@@ -1003,6 +1004,9 @@ class _Code:
         if not self.p:
             if self._moved(now):
                 self._load()
+            elif self._turned(now):                          # 진 까닭으로 미루던 것이면 한 번 당기되 미루는 폭은 그대로다
+                self.conf, self.due = False, 0.0
+                self.link.asks.gate()
             if (step := self._next()) and now >= self.due:
                 if step == "prepare" and self.kit.deploying():
                     self.due = now + CODE_SAME_SEC
@@ -1010,7 +1014,7 @@ class _Code:
                     self.link.asks.gate(loud=True)
                 else:
                     self._go(step, now)
-        return now + CODE_LOOK_SEC if self.p else min(self.look, self.due if self._next() else float("inf"))
+        return now + CODE_LOOK_SEC if self.p else min(self.look, self.peek, self.due if self._next() else float("inf"))
 
     def _moved(self, now):
         """보낼 것이 바뀌었나. 배포 사본은 가끔만 견주고, 배포가 도는 동안은 안 본다 — 끝에 `prepare` 가 새로 적거나, 지면 지운다."""
@@ -1020,6 +1024,17 @@ class _Code:
             return False
         self.look = now + CODE_SAME_SEC
         return not self.kit.deploying() and self.kit.wanted() != self.want
+
+    def _turned(self, now):
+        """보낸 뒤로 관제소의 토큰이 바뀌었나. 보낼 것이 없거나 아직 `conf` 를 안 했으면 어차피 새 값이 간다. 못 읽은 것은 바뀐 것이 아니다."""
+        if now < self.peek:
+            return False
+        self.peek = now + CODE_SAME_SEC
+        mark = self.kit.token_print()
+        if not mark or mark == self.token or not (self.want and self.link.sure):
+            return False
+        self.token = mark
+        return True
 
     # 걸음
 
@@ -1055,6 +1070,7 @@ class _Code:
                 if step == "put":
                     feed = last.enter_context(open(self.want.path, "rb"))
                 elif step == "conf":
+                    self.token = self.kit.token_print()      # 읽기 앞에서 — 그사이 바뀌면 한 번 더 간다
                     data = self.kit.handover(self.want.facts)
                     feed = last.enter_context(os.fdopen(os.memfd_create("conf"), "w+b"))        # 관에 쓰면 ssh 가 안 읽는 동안 다리가 선다
                     feed.write(data)

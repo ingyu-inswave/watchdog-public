@@ -52,6 +52,7 @@ def both(lab, monkeypatch):  # noqa: F811
     lab.calls, hub_rows = [], config._registry_rows
     monkeypatch.setattr(gather, "_slow", {})
     monkeypatch.setattr(claude_run, "systemd_user_ok", lambda: False)
+    monkeypatch.setattr(gather.wdhome, "default_root", lambda: str(lab.root))      # 운영 `edge` 머지가 도는 동안 그 잠금을 보고 안 합친다
 
     def call(pc, name, args, timeout):
         lab.calls.append((name, args))
@@ -269,7 +270,6 @@ def test_only_the_last_days_are_counted_and_a_broken_line_is_skipped(short_dir, 
 # ── 머지 큐 ─────────────────────────────────────────────────────────────────
 
 def test_the_join_waits_for_a_running_merge_worker(both, monkeypatch):
-    monkeypatch.setattr(gather.wdhome, "default_root", lambda: str(both.root))
     monkeypatch.setattr(merge_worker, "LOCK_DIR", str(both.root))
     theirs = put(both.far, "w.md", "작업자\n")
     held = merge_worker._try_flock(merge_worker.lock_path("edge"))

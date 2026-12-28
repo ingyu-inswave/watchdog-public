@@ -36,6 +36,14 @@ def test_order_skips_rows_without_issue_link():
     assert _pure("P.orderOf(" + SKIP + ")") == [{"iid": "5", "key": "issue-5"}]
 
 
+def test_order_takes_the_seat_of_the_line_that_was_opened():
+    """같은 이슈가 끝남 줄과 접이에 두 번 서면(이슈 #20762) 차례의 자리는 연 줄이다 — 이웃이 보던 묶음 안의 이웃이 된다. 연 줄을 모르면 먼저 선 자리다."""
+    rows = "[{key:'issue-9',href:'/issues/9'},{key:'issue-5',href:'/issues/5'},{key:'pins-9',href:'/issues/9/talk'},{key:'issue-7',href:'/issues/7'}]"
+    r = _pure(f"[P.orderOf({rows}),P.orderOf({rows},'pins-9'),P.orderOf({rows},'issue-5'),P.orderOf({rows},'없음')]")
+    assert [[x["key"] for x in o] for o in r] == [["issue-9", "issue-5", "issue-7"], ["issue-5", "pins-9", "issue-7"],
+                                                  ["issue-9", "issue-5", "issue-7"], ["issue-9", "issue-5", "issue-7"]]
+
+
 def test_pane_fit_values():
     # 레일(--rail)은 1180px 부터만 선다(web/shell.css:1989-1994) — 1180~1279 216, 1280 240, 1600 252, 그 밑 마우스 창은 0
     r = _pure("[P.paneFit(1280,56,320),P.paneFit(1440,240,320),P.paneFit(1920,252,400),P.paneFit(1280,240,0),"
@@ -865,7 +873,7 @@ def test_solo_tells_the_shell_its_width_so_the_quick_button_steps_aside():
                " (VW = 1100, fire(WL, 'resize'), UP['--iw-cover'] || ''), (VW = 780, fire(WL, 'resize'), IW.close('x'), UP['--iw-cover'] || '')])", vw=1100)
     assert r == ["", "1", "", ""]
     assert "html[style*=\"--iw-cover\"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){display:none}" in css
-    assert "html.iw-open.iw-cover body :is(.fab,.fabtog,.fabgauge){display:none}" in ui._web("issuewin.css")
+    assert "html.iw-open.iw-cover body :is(.fab,.fabtog){display:none}" in ui._web("issuewin.css")
 
 
 def test_solo_window_ends_above_the_bottom_tabs():

@@ -14,7 +14,8 @@
 
 - `start(prompt, seq, *, cwd, model, once, display, effort, skip_perms, perm_mode) -> Started` — 실패는 던지지 않고 `rc != 0` 과
   `out` 으로 말한다. Claude 만 몸통(`dispatch._launch_now`)의 예외를 그대로 올린다 — 지금 부르는 쪽이 그 예외를 읽는다.
-  `ctx_max`(끊을 선의 %)는 Claude 에만 온다 — Claude 훅이 읽는 값이다.
+  `ctx_max`(끊을 선의 %)는 Claude 에만 온다 — Claude 훅이 읽는 값이다. `allow`(한 번짜리에 열어 줄 허용 규칙, 이슈 #20743)도 Claude 에만
+  온다 — 다른 구동기는 `once` 의 도구 요청을 스스로 승인해야 한다(물을 사람이 없다).
   `heir`(`(옛 세션 id, 브랜치, 커밋, 인계문)`, 이슈 #20643)는 이어달리기일 때만, Claude 밖의 구동기에만 온다. 새 세션은 그 커밋에 선 그
   이름의 브랜치에서 `HANDOFF.md` 를 갖고 시작한다. 모델, effort, 권한, 폴더는 옛 세션의 것이고 함께 온 값은 안 쓴다. 네 값은 상자가 보낸
   글이다 — 구동기가 옛 세션의 것인지 스스로 확인하고, 아니면 띄우지 않는다. 지면 옛 세션에는 아무 일도 없다. 같은 옛 세션을 이어받은
@@ -151,11 +152,11 @@ class ClaudeDriver:
     FEATURES = frozenset({"swap_model", "rename", "attach"})
 
     def start(self, prompt, seq, *, cwd="~", model=None, once=False, display="", effort=None, skip_perms=False,
-              perm_mode=None, ctx_max=None):
+              perm_mode=None, ctx_max=None, allow=None):
         import dispatch
         label, rc, out = dispatch._launch_now(prompt=prompt, seq=seq, cwd=cwd, model=model, once=once, display=display,
                                               effort=effort, skip_perms=skip_perms, perm_mode=perm_mode,
-                                              **({"ctx_max": ctx_max} if ctx_max else {}))
+                                              **({"ctx_max": ctx_max} if ctx_max else {}), **({"allow": allow} if allow else {}))
         return Started(label, rc, out, claude_run.parse_bg_id(out))
 
     def send(self, sock, text, *, timeout=None):

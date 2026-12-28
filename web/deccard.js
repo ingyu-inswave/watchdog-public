@@ -1586,6 +1586,7 @@
     /* 유예를 끝내고 보낸다 — 시간 만료와 「지금 보내기」가 같은 길이라 겹쳐도 한 번만 나간다 */
     g.go = function(){
       if (g.sent || g.held || G.indexOf(g) < 0) return;
+      if (g.asking) { g.due = true; return; }          /* 묻는 답이 오면 보낸다(`vet`) */
       clearInterval(g.iv);
       g.sent = true;
       rowPaint(g); redraw();
@@ -1594,6 +1595,42 @@
     if (o.until) g.until = o.until;                  /* 셸에서 도로 가져왔다 — 남은 초를 이어 센다 */
     run(g);
     addRow(g);
+    if (!o.until) vet(g);                            /* 셸에서 도로 가져온 줄은 앞서 물었다 */
+  }
+  /* 들고 있기 시작과 함께 친 글을 서버의 문에 묻는다(이슈 #20765 설계 4.3, `web/secretgate.js`) — 화면을 떠나며 낸 답이 비밀값으로 막히면 알릴
+     화면이 없다. 보기만 고른 답은 묻지 않는다. 「고쳐 쓴다」는 되돌리기와 같다. 답이 올 때까지는 시간이 다 돼도 보내지 않고(`g.due`), 떠나면
+     지금처럼 beacon 으로 낸다(`g.beamed`) — 서버가 거절한 그 답은 「그대로」를 고르면 한 번 더 낸다 */
+  function typed(data){
+    var hit = false;
+    new URLSearchParams(data).forEach(function(v, k){ if (/^(d\d+_)?(text|note)$/.test(k) && /\S/.test(v)) hit = true; });
+    return hit;
+  }
+  function vet(g){
+    var S = window.wdSecret, body, dids = g.dids.slice(), names = g.names.slice();
+    if (!S || !S.check) return;
+    body = bodies(g.job)[0].body;
+    if (!typed(body)) return;
+    g.asking = true;
+    S.check(g.job.url, body, function(){ return !!g.beamed || G.indexOf(g) >= 0; }).then(function(a){
+      g.asking = false;
+      if (g.beamed) {
+        if (a === 'allow') resend(g, dids);
+        else if (a === 'edit') { delRow(g); undone = [dids[0], names[0], g.rev]; reopen(); }
+        return;
+      }
+      if (G.indexOf(g) < 0) return;                  /* 묻는 동안 되돌렸다 */
+      if (a === 'edit') undo(g);
+      else if (g.due) g.go();
+    });
+  }
+  /* 떠나며 낸 답을 서버가 비밀값이라 거절했다 — 넘겼으니 같은 답을 보통 요청으로 한 번 더 낸다. 서버는 열린 결정에만 답한다. 줄은 그새 조각을
+     다시 받으며 걷혔을 수 있다 */
+  function resend(g, dids){
+    if (G.indexOf(g) < 0) addRow(g);
+    g.kind = 'wait'; g.sent = g.out = true; g.saved = null;
+    dids.forEach(function(did){ st(did).grace = g; fr('pendPut', iid, did); });
+    rowPaint(g); redraw();
+    bulkPost(g);
   }
   function run(g){
     clearInterval(g.iv);
@@ -1610,7 +1647,8 @@
   function give(l){
     var H = X.hold(), ok = false, dids = [], addrs = [], posts = [], sigs = [];
     /* 못 읽은 파일이 있으면 받아진 뒤 이 카드가 할 일이 남는다 — 지금처럼 바로 낸다 */
-    l = l.filter(function(g){ return !g.sent && !g.dids.some(function(did){ return st(did).nofile; }); });
+    /* 비밀값인지 묻는 중인 줄은 안 건넨다 — 답을 들을 이가 이 문서다. 지금처럼 beacon 으로 낸다(이슈 #20765) */
+    l = l.filter(function(g){ return !g.sent && !g.asking && !g.dids.some(function(did){ return st(did).nofile; }); });
     if (!H || !l.length) return;
     l.forEach(function(g){
       var job = g.job.part ? answersJob([g.job.part]) : g.job;
@@ -1830,6 +1868,7 @@
       g.sent = g.out = true; g.job = job;
       stale = true;
       if (yes.length) {
+        if (g.asking) g.beamed = true;
         rest = no.length ? {kind: 'wait', dids: no, names: no.map(name), how: g.how, bulk: g.bulk, rev: g.rev, from: no[0], at: g.at, iv: 0, sent: true, out: true, saved: null, sigs: g.sigs,
                             job: answersJob(job.parts.filter(function(p){ return no.indexOf(p[0][1]) >= 0; }))} : null;
         g.dids = yes; g.names = yes.map(name); g.kind = 'left'; g.at = Date.now();

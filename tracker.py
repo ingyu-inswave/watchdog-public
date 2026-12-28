@@ -1098,6 +1098,8 @@ CREATE TABLE IF NOT EXISTS show (
 --   sometimes 는 꺼져도 알리지 않는다. rank 는 고르는 차례(작을수록 먼저). only_on_power 1 이면 전원에 꽂혔을 때만, only_on_net 은 IPv4
 --   대역(빈 값 = 안 본다). off_until 은 빼 두기 끝 epoch(0 = 안 빼 둠, -1 = 다시 켤 때까지), off_by·off_at 은 누가·언제(로컬 `_now()` 꼴).
 --   leaving 은 세션을 그만 받게 하는 중이면 그 걸음의 JSON, 아니면 ''(이슈 #20676, `pcleave`).
+--   net_cap_gb·net_hour_gb 는 하루·1시간 트래픽 한도(GB, 0 은 제한 없음), net_over 는 넘었을 때 hold(새 일을 안 보낸다)|alert(알리기만)
+--   (이슈 #20768).
 -- pc_move: 끊긴 작업자의 이슈를 옮기는 장부(이슈 #20676 판 7, `pcmove`). 끊긴 한 번에 PC 와 이슈마다 한 행이고 issue_id 0 은 그 PC 전체다. choice 는
 --   사람이 고른 것(wait|move|seen, 안 골랐으면 ''. seen 은 꺼진 것을 봤다는 말이 든 「옮긴다」), done_at 은 옮긴 때(세션 행의 moved_at 과 같은 커밋), back_at 은 그 PC 가 돌아온 때다. back_at 이
 --   비어 있는 행이 지금의 것이다. to_pc 의 빈 글은 관제소 PC 다. head·wip 은 옮길 때 쓴 커밋으로, 돌아온 것과 견준다.
@@ -1135,7 +1137,10 @@ CREATE TABLE IF NOT EXISTS pc (
   off_at TEXT NOT NULL DEFAULT '',
   created TEXT NOT NULL,
   updated TEXT NOT NULL,
-  leaving TEXT NOT NULL DEFAULT '');
+  leaving TEXT NOT NULL DEFAULT '',
+  net_cap_gb INTEGER NOT NULL DEFAULT 0,
+  net_hour_gb INTEGER NOT NULL DEFAULT 0,
+  net_over TEXT NOT NULL DEFAULT 'hold');
 -- pc_run: 무거운 실행 원장(이슈 #20228 판 3, `pcs`·`bin/pc-run`). 부른 한 번에 한 행 — 고른 PC 가 바뀌면(거절·끊김·안 받게 됨)
 --   같은 행의 pc 를 고치고 note 에 까닭을 잇는다(note 가 비지 않으면 대체). pc '' 는 아직 안 고름, caller merge|batch|session,
 --   state queued|running|done|failed|cancelled(failed = 기반 실패로 판정 없음). rc 는 종류 명령의 종료코드(없으면 NULL). beat 는 부른
@@ -1221,6 +1226,15 @@ CREATE TABLE IF NOT EXISTS app_seen (
   tag TEXT PRIMARY KEY,
   how TEXT NOT NULL,
   at  TEXT NOT NULL
+);
+-- 직접 주소의 문에 등록한 기기(이슈 #20757) — 쿠키 값은 sha256 만 둔다. 끊은 행은 `off_at` 을 적고 남긴다. devdoor.py 가 쓴다.
+CREATE TABLE IF NOT EXISTS door_device (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  label   TEXT,
+  hash    TEXT UNIQUE,
+  created TEXT,
+  last_at TEXT DEFAULT '',
+  off_at  TEXT DEFAULT ''
 );
 -- 앱이 쓰이면서 스스로 확인한 것(이슈 #20594) — 폰과 낱말마다 한 행, 처음 본 때와 마지막으로 본 때. 폰을 끊어도 남긴다. applink.marks.
 CREATE TABLE IF NOT EXISTS app_mark (
@@ -1369,7 +1383,10 @@ PC_CELLS = {
 
 # 마이그레이션 대상 — 옛 DB에 없는 컬럼만 ALTER 로 더한다(멱등).
 _MIGRATE_COLS = {
-    "pc": (("leaving", "TEXT NOT NULL DEFAULT ''"),),       # 세션을 그만 받게 하는 중(이슈 #20676)
+    "pc": (("leaving", "TEXT NOT NULL DEFAULT ''"),         # 세션을 그만 받게 하는 중(이슈 #20676)
+           ("net_cap_gb", "INTEGER NOT NULL DEFAULT 0"),    # 트래픽 한도 셋(이슈 #20768) — 뜻은 `pc` 표의 주석
+           ("net_hour_gb", "INTEGER NOT NULL DEFAULT 0"),
+           ("net_over", "TEXT NOT NULL DEFAULT 'hold'")),
     # 무거운 시험 한 줄(이슈 #20701) — 뜻은 `pc_run` 표의 주석.
     "pc_run": (
         ("came", "INTEGER NOT NULL DEFAULT 0"),
@@ -5826,6 +5843,15 @@ def open_decision_counts(conn, *, pending_only=False):
     return {r["issue_id"]: r["n"] for r in conn.execute(
         "SELECT issue_id, COUNT(*) n FROM issue_decision"
         f" WHERE state='open'{extra} GROUP BY issue_id") if r["issue_id"] not in skip}
+
+
+def open_decision_times(conn):
+    """이슈 id → `{"ask": 안 미룬 열린 결정 가운데 가장 오래된 등록 시각, "put": 가장 늦게 미룬 시각}`(없으면 ""), 한 쿼리(이슈 #20762). 이슈 목록이
+    「얼마나 기다렸나」와 「언제 미뤘나」를 말하는 재료다. 세는 것은 `open_decision_counts` 와 같다."""
+    skip = askcopy.not_to_answer(conn)
+    return {r["issue_id"]: {"ask": r["ask"] or "", "put": r["put"] or ""} for r in conn.execute(
+        "SELECT issue_id, MIN(CASE WHEN deferred_at IS NULL THEN created END) ask, MAX(deferred_at) put FROM issue_decision"
+        " WHERE state='open' GROUP BY issue_id") if r["issue_id"] not in skip}
 
 
 def defer_decision(conn, did, on, at=None):

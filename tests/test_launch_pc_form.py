@@ -590,7 +590,7 @@ def test_목록이_훑는_폴더는_이슈가_몇이든_같다(conn, road, tmp_p
     seen.clear()
     got = issues.launch_marks(conn, iids, key_of)
     assert len(seen) == few, seen[:20]
-    assert all(v == {"launch_pc": "", "launch_shut": "", "launch_unsure": False, "launch_to": ""} for v in got.values())
+    assert all(v == {"launch_pc": "", "launch_shut": "", "launch_unsure": False} for v in got.values())
 
 
 def test_거울이_아는_세션이_여럿이어도_이_PC_의_기록_폴더는_한_번만_훑는다(conn, road, tmp_path, monkeypatch):  # noqa: F811
@@ -653,26 +653,15 @@ def test_이_PC_의_기록_폴더를_못_훑으면_없다고_치지_않고_모�
 
 def test_못_띄우는_줄은_누르는_단추처럼_안_보인다():
     """재생 그림도 채운 단추도 아니다 — 까닭이 있는 상세로 가는 글이다."""
-    import nextcard
     import sessionsteps
     from types import SimpleNamespace
     row = listed(7, launch_pc="w1", launch_shut=SHUT, stall="stopped")
     spot = {"launch_pc": "w1", "launch_shut": SHUT}
     steps = sessionsteps.render_steps({}, SimpleNamespace(bg=A, iid=7, n=1, start="", end="", live=False, state="", sid=A, cwd="", note=""), token="tk", rounds=[], relaunch=True, spot=spot)
-    htmls = {"card": nextcard._button({"row": row, "kind": "relaunch", "label": SHUT}, "tk", "btn sm"),
-             "row": launch_line(row), "stall": next_view._stall_main(row, "tk", filled=True), "sessions": steps}
+    htmls = {"row": launch_line(row), "stall": next_view._stall_main(row, "tk", filled=True), "sessions": steps}
     for where, html in htmls.items():
         assert SHUT in html and 'href="/issues/7#launch"' in html, where
         assert ">lock<" in html and "play_" not in html and "btn" not in html and "sl-go" not in html and "<button" not in html, where
-
-
-@pytest.mark.parametrize("more, far", [({}, False), ({"launch_pc": "", "launch_shut": ""}, False), ({"launch_pc": "w1", "launch_shut": ""}, True),
-                                       ({"launch_pc": "", "launch_shut": "지금 못 띄운다"}, True)])
-def test_다음_처리_카드는_PC_가_걸린_행만_단추를_아랫줄로_내릴_수_있다(monkeypatch, more, far):
-    import nextcard
-    monkeypatch.setattr(nextcard, "picks", lambda rows, prefs: [{"row": listed(7, **more), "kind": "relaunch", "why": "", "label": "다시 띄우기"}])
-    html = nextcard.render([], {}, token="tk")
-    assert ('<div class="wf-nx-r far">' in html) == far and ('<div class="wf-nx-r">' in html) != far
 
 
 def test_부탁_잠금_파일이_없어도_목록이_모르는_띄우기를_안다(conn, road, monkeypatch):  # noqa: F811

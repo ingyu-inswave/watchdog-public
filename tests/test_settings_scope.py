@@ -66,15 +66,12 @@ SCOPES = {
     "usage.team_share": "team",                                 # 사용량 팀에 보내기(이슈 #20436 판 4)
     "usage.period": "person",                                   # 사용량 화면 첫 기간(이슈 #20436)
     "sessions.cost_view": "person", "issues.row_title_lines": "person", "issues.log_fold": "person",
-    "issues.order_stall": "person", "issues.order_urgent": "person", "issues.order_human": "person",
     "issues.open_in": "person",
-    "issues.layout": "person",
+    "issues.layout": "person",                                  # 이슈 목록 짜임(이슈 #20762)
     "talk.hold_s": "person",                                          # 보내기 취소 시간(이슈 #20705)
     "talk.width": "person", "talk.focus_line": "person", "view.talk_gap": "person", "view.talk_font": "person",   # 대화 글 줄 길이·줄 간격·글꼴(이슈 #20662)
-    "issues.next_at": "person",
     "issues.pulse_quiet_min": "person",                         # 진행 중 줄의 「출력 없음」 기준(이슈 #20699)
     "newissue.primary": "person", "newissue.after_launch": "person", "newissue.where": "person",   # 새 이슈 창(#20485 판 2)
-    "issues.order_age": "person", "issues.next_n": "person",          # 대기 칸 차례·다음 처리(이슈 #20421)
     "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
     "desk.code_open": "team",                                   # 파일 링크 열기(이슈 #20581)
     "desk.link_open": "team",                                   # 새 창 링크 열기(이슈 #20665)

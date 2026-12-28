@@ -626,7 +626,8 @@ class Relay:
         elif ctype not in ("application/json", "text/plain"):
             ctype = "text/plain"
             data = data if not data else "관제소가 옮길 수 없는 형식으로 답했다".encode()
-        _send(conn, code, scrub(data, token), ctype)
+        import devdoor
+        _send(conn, code, scrub(scrub(data, token), devdoor.page_token(token)), ctype)     # 화면에는 토큰에서 파생한 값이 실린다(이슈 #20757)
 
     # ---- 모델 쪽
 

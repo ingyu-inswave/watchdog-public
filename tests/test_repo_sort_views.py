@@ -118,7 +118,7 @@ def test_made_view_head_link_and_fragment(world):
     ui.set_scope("edge", None)
     assert "<span data-unl-t>전체 안 정함 3 · 어긋남 1</span>" in _made()
     ui.set_scope("", None)
-    assert "wf-unl" not in _made()                                       # 「안 정함」을 보는 동안은 링크가 없다
+    assert "data-unl-t" not in _made()                                       # 「안 정함」을 보는 동안은 링크가 없다
     # 거르기 칸이 받는 조각(offset 0)·덧붙임 조각도 같은 표지·꼬리를 낸다
     code, frag = mv.render_rows({})
     assert code == 200 and "data-repo-sort" in frag and 'id="wf-g-mis"' in frag
@@ -150,7 +150,7 @@ def test_other_views_unchanged_without_repo_context(world, monkeypatch):
     """사실을 못 읽으면(None) 꼬리·절·링크만 빠지고 목록은 선다."""
     monkeypatch.setattr(fv, "repo_ctx", lambda conn: None)
     ui.set_scope("", None)
-    assert "data-repo" not in _made() and "wf-unl" not in _made()
+    assert "data-repo" not in _made() and "data-unl-t" not in _made()
 
 
 def test_open_scopes_reads_open_issues_only(world):

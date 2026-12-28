@@ -404,7 +404,8 @@ def pane(p, got, today, token=""):
     정리 칸(이슈 #20179 판 5 작업 2): 보는 저장소가 「안 정함」이고 거르기가 없으면 머리 줄 아래에 머리 글(`flow_view.sort_lead`), 표 아래에 어긋남 절. 「저장소 없음」이
     아무 거르기 없이 0건이면 그 칸의 빈 상태(`flow_view.scope_empty` — 제안이 그것인 안 정함 이슈 포함). token: 빈 상태의 「안 정함 n건 보기」 누름용 쓰기 토큰.
 
-    「내 요청」 칩(이슈 #20525 판 2): 켜졌으면 뿌리에 `data-asked="1"` 과 (글이 비어도) `data-wd-total`, 첫 자식에 보내기 전 묶음(`flow_view.unsent_box`).
+    「내 요청」 칩(이슈 #20525 판 2): 켜졌으면 뿌리에 `data-asked="1"` 과 (글이 비어도) `data-wd-total`, 맨 앞에
+    켜졌다는 줄(`flow_view.asked_on`)과 보내기 전 묶음(`flow_view.unsent_box`).
     칩만으로 0건이거나 내 요청을 못 읽었으면 `flow_view.asked_line` 이 선다.
 
     끝의 `<template data-mv-order>` 는 지금 거르기의 ⋯ 차례 항목(`order_items`)이다 — ⋯ 는 뿌리 밖 도구줄에 있어 조각으로 안 갈린다. 칩을 켜고 끄면 고를
@@ -448,6 +449,7 @@ def pane(p, got, today, token=""):
     total = f' data-wd-total="{int(got["total"])}"' if (q or chip is not None) and (chip is None or chip.ok) else ""
     return (f'<div class="mv" data-pane="made"' + (f' data-q="{ui.esc(q)}"' + flow_view.near_attr(near) if q else "") + total + flow_view.asked_attr(chip)
             + works_attr + f' data-mv-src="{ui.esc(ui.addr(ROWS_PATH))}" data-at="{ui.esc(_stamp())}" data-sel="{ui.esc(p["sel"])}">'
+            + (flow_view.asked_on(chip, href(p, asked=False)) if rows or q else "")
             + flow_view.unsent_box(token, q, chip) + flow_view.jump_card(q) + flow_view.wline_html(q, wline) + filters_html(p, got["chips"], today) + order_line(p) + head_html(p, got["total"]) + lead + body
             + layer + flow_view.guide(q, nomatch=bool(q) and not rows and not layer and (chip is None or chip.ok), wline=None,
                                       note=flow_view.BODY_OFF if q and xb is not None and xb.state == "off" else "")
@@ -612,33 +614,34 @@ def render_page(qs, *, today=None, token=""):
     import newissue              # 늦은 import — newissue 가 issues 를 싣는다
     p = params(qs)
     today = today or tracker.today_str()
-    bar = (flow_view.toolbar(VIEW, p["q"], p["asked"], menu_extra=order_items(p))
-           + newissue.block(token, "/issues?view=made"))
-    # 제목 줄 탭(이슈 #20619) — 「만든 순」이 켜진다. 수는 메뉴 숫자 셈이 든 값이라 이 쪽이 흐름 행을 새로 세지 않는다
-    tabs = flow_view.tabs_html(flow_view.cached_counts(), flow_view.MADE_TAB, q=p["q"], asked=p["asked"])
+    def bar(unpicked=""):
+        return flow_view.toolbar(VIEW, p["q"], p["asked"], menu_extra=order_items(p), unpicked=unpicked)
+    tools = flow_view.toolbar_js(VIEW) + newissue.block(token, "/issues?view=made")
+    # 제목 줄 탭(이슈 #20619) — 「만든 순」이 켜진다. 이 쪽은 흐름 행을 세지 않아 「내가 할 일」의 「오늘 n」도 없다
+    tabs = flow_view.tabs_html({}, flow_view.MADE_TAB, q=p["q"], asked=p["asked"])
     head = flow_view.stage_head(flow_view.MADE_TAB, p["asked"], p["q"])
     try:
         got = fetch(p, today=today)
     except Exception as e:  # noqa: BLE001 — 목록을 못 만들면 경고 하나(차례별과 같은 관용)
-        return ui.page(flow_view.TITLE, bar + ui.alert("만든 순 목록을 만들 수 없다", str(e) or e.__class__.__name__,
-                                                       "작업 탭은 그대로 열린다"), active="/issues", head_tabs=tabs, head=head,
+        return ui.page(flow_view.TITLE, tools + ui.alert("만든 순 목록을 만들 수 없다", str(e) or e.__class__.__name__,
+                                                       "작업 탭은 그대로 열린다"), active="/issues", head_tabs=tabs, head=head, head_bar=bar(),
                        acts=(acts := flow_view.view_acts(VIEW, p["q"], p["asked"])), act_on=flow_view.view_on(VIEW, acts))
     # 목록과 가벼운 판(판단 18·36) — 판 자리(`aside[data-mv-side]`)는 몸통 뿌리 밖 형제다: 거르기 칸의 서버 맞춤(`_mvRefresh`)이
     # 뿌리째 갈아 끼워도 판은 남는다. 처음엔 숨어 목록이 폭 전부를 쓰고, 1180px 이상에서 행을 고르면 400px 로 선다(`web/made.js`)
-    body = (flow_view._sink_band(team=True) + bar
+    body = (flow_view._sink_band(team=True) + tools
             + flow_view.asked_css() + f'<div class="mv-cols" data-mv-cols>{pane(p, got, today, token)}'
               '<aside class="mv-side" data-mv-side hidden tabindex="-1" aria-label="고른 이슈"></aside></div>'
-            + f"<script>{ui.MADELIST_JS}</script><script>{ui.FILTERBOX_JS}</script><script>{ui.FBOXMENU_JS}</script><script>{ui.ISSUEFIND_JS}</script><script>{ui.MADE_JS}</script>"
+            + f"<script>{ui.MADELIST_JS}</script><script>{ui.FILTERBOX_JS}</script><script>{ui.ISSUEFIND_JS}</script><script>{ui.MADE_JS}</script>"
             + f"<script>{ui.TALKSCHED_JS}</script>"      # 보내기 전 묶음의 「보내는 때」 — 묶음이 조각으로 나중에 온다(이슈 #20525 판 2)
             + f"<script>{ui.RESV_JS}</script><script>{ui.RECHECK_JS}</script>"      # 행 메뉴의 「다시 챙길 날」 창
             + flow_view.panel_scripts()
             + rowacts.template(token, "/issues?view=made") + f"<script>{ui.ROWACTS_JS}</script>")      # 「안 정함」 정리 칸의 고르는 판(이슈 #20179 판 5 작업 3)
     # 폰 떠 있는 메뉴 「이 화면」 — 보기 셋과 ⋯ 「더 보기」(이슈 #20111 판 4 결정 48)
-    # 머리 줄 끝 「안 정함 n · 어긋남 m」 — 차례별과 같은 링크다(이 보기는 갱신 조각이 없어 쪽을 열 때의 수다)
+    # ⋯ 의 「안 정함 n · 어긋남 m」 — 차례별과 같은 링크다(이 보기는 갱신 조각이 없어 쪽을 열 때의 수다)
     repo = got.get("repo")
     return ui.page(flow_view.TITLE, body, active="/issues", acts=(acts := flow_view.view_acts(VIEW, p["q"], p["asked"])), act_on=flow_view.view_on(VIEW, acts),
                    head_tabs=tabs, head=head,
-                   head_end=flow_view.unpicked_link(ui.shown_scope(), repo["unpicked"], token, len(repo["mis_ids"])) if repo else "")
+                   head_bar=bar(flow_view.unpicked_link(ui.shown_scope(), repo["unpicked"], token, len(repo["mis_ids"])) if repo else ""))
 
 
 def _info_mark():

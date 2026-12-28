@@ -6,6 +6,7 @@ import pytest
 
 import defaults
 import flow_view
+import issuegroup
 import pc_view
 import pclink
 import pclost_view as lv
@@ -118,28 +119,30 @@ def test_a_moved_issue_says_from_where_to_where(conn, lost):  # noqa: F811
     assert "이미 옮겼다" in err and err in got
 
 
-def test_a_row_of_a_lost_pc_stands_in_its_own_slot(conn, lost):  # noqa: F811
+def test_a_row_of_a_lost_pc_waits_for_the_console_to_move_it(conn, lost):  # noqa: F811
     cap(A, 2)
     link(ago=600)
     row = {"iid": lost, "bucket": "run", "lost": True, "member_ids": []}
     me = {"iid": lost, "bucket": "me", "lost": True}
     lv.attach(conn, [row, me], time.time())
     assert flow_view.slot_of(row) == "pc" and flow_view.slot_of(me) == "me" and "옮긴다" in row["pc_short"]
-    assert "이슈 1개를 옮긴다" in text(lv.lines([row], time.time())) and lv.href("w1") in lv.lines([row], time.time())
+    assert issuegroup.group_of(row) == "resv" and issuegroup.fact(row, "resv") == ("다른 PC 로 옮긴다", "")
 
 
-def test_the_slot_stands_first_and_the_filter_keeps_only_that_pc(conn, lost):  # noqa: F811
+def test_the_lost_pc_row_stands_reserved_and_the_filter_keeps_only_that_pc(conn, lost):  # noqa: F811
     from test_flow_view import NOW, _tpl
     cap(A, 2)
     link(ago=600)
-    rows = [_tpl(lost, "run", lost=True, pc="w1", pc_note="", pc_short=""), _tpl(lost + 1000, "run")]
+    rows = [_tpl(lost, "run", lost=True, pc="w1", pc_note="", pc_short=""), _tpl(lost + 1000, "run", grp={"group": "work", "kind": "working"})]
     lv.attach(conn, rows, time.time())
+    where = lambda h: {k: re.findall(r'data-key="([^"]+)"', sec) for k, sec in re.findall(r'<section [^>]*id="wf-g-(\w+)"(.*?)</section>', h, re.S)}  # noqa: E731
     h = flow_view.render_list(rows, token="T", now=NOW)
-    assert h.index("wf-g-pc") < h.index("wf-g-run") and "PC 닿지 않음" in h and "data-pcm-line" in h
+    # 관제소가 옮길 것은 이슈마다 예약에 선다 — 내가 고를 것만 PC 하나에 한 줄이다(`test_group_view`)
+    assert where(h) == {"me": [], "run": [f"issue-{lost + 1000}"], "resv": [f"issue-{lost}"]} and "다른 PC 로 옮긴다" in h
     h = flow_view.render_list(rows, token="T", now=NOW, pick=frozenset({lost}))
-    assert "wf-g-run" not in h and "data-pcm-line" not in h                 # 거른 화면은 위의 띠가 말한다
+    assert where(h) == {"resv": [f"issue-{lost}"]}                          # PC 의 형편은 위의 띠가 말한다
     assert "이 PC 의 열린 이슈가 없다" in flow_view.render_list(rows, token="T", now=NOW, pick=frozenset())
-    assert "wf-g-pc" not in flow_view.render_list(rows[1:], token="T", now=NOW)
+    assert "옮긴다" not in flow_view.render_list(rows[1:], token="T", now=NOW)
 
 
 def test_a_short_cut_changes_nothing_on_the_screen(conn, lost, monkeypatch):  # noqa: F811
@@ -333,12 +336,12 @@ def test_the_talk_screen_has_one_line_that_opens_the_same_box(conn, lost):  # no
 
 
 def test_a_pc_waiting_for_my_choice_counts_as_one(conn, mixed):  # noqa: F811
-    rows = [{"iid": i, "bucket": "run", "lost": True, "kind": "work", "repo": "edge"} for i in mixed]
+    rows = [{"iid": i, "key": f"issue-{i}", "free": False, "bucket": "run", "lost": True, "kind": "work", "repo": "edge"} for i in mixed]
     lv.attach(conn, rows, time.time())
-    assert list(flow_view.lost_asks(rows)) == ["w1"] and flow_view.tab_counts(rows)["work"]["n"] == 1
+    assert [r["key"] for r in flow_view.me_order(rows)] == ["pc:w1"] and flow_view.tab_counts(rows)["work"]["n"] == 1
     press(conn, 0, lv.SEEN)
     lv.attach(conn, rows, time.time())
-    assert flow_view.lost_asks(rows) == {} and flow_view.tab_counts(rows)["work"]["n"] == 0
+    assert flow_view.me_order(rows) == [] and flow_view.tab_counts(rows)["work"]["n"] == 0
 
 
 def test_the_buttons_of_the_alert_only_point(conn, mixed):  # noqa: F811

@@ -25,16 +25,16 @@
 
 - home 개인 플러그인(`watchdog-personal/home/` 의 `watch`, `checks`, `collectors`)의 tick(`infra`)이 넷을 잽니다(`wg_tunnel`,
   `edgesquare_dev`, `disk`, `disk_urgent`). 상태는 `~/.watchdog/state.json`, 결과는 `snapshot.json` 입니다.
-- 핵심 자체 점검(`selfcheck.py`, 이슈 #1051, 결정 1049.8)이 셋을 잽니다(`tracker_db`, `backup_state`, `tls_cert`). 관제소 자신을 재는
+- 핵심 자체 점검(`selfcheck.py`, 이슈 #1051, 결정 1049.8)이 넷을 잽니다(`tracker_db`, `secret_rules`, `backup_state`, `tls_cert`). 관제소 자신을 재는
   점검이라 핵심에 있습니다. 상태는 `~/.watchdog/selfcheck-state.json`, 결과는 `selfcheck.json` 으로 home 과 따로 둡니다.
 - 같은 핵심 자체 점검이 PC 알림 셋(`pc_up:<이름>`, `pc_setup:<이름>`, `pc_busy:<이름>`)을 더 잽니다(이슈 #20228). 콘솔 표본 스레드가 30초마다 쓰는
   `~/.watchdog/pcs.json` 을 읽을 뿐 PC 에 ssh 를 하지 않습니다. 같은 상태 파일에 두지만 결과 파일(`selfcheck.json`)과 점검 줄에는
   싣지 않습니다. 셋 다 PC 를 등록한 설치에만 생깁니다.
 
-`/` 와 `/infra` 의 점검 줄은 home 현황 제공자(`infra_view.snapshot`)가 핵심 결과를 자기 셋 뒤에 이어 붙여 여섯 줄로
-냅니다. home 을 끈 관제소는 핵심 셋의 알림만 받고 점검 카드는 없습니다.
+`/` 와 `/infra` 의 점검 줄은 home 현황 제공자(`infra_view.snapshot`)가 핵심 결과를 자기 셋 뒤에 이어 붙여 일곱 줄로
+냅니다. home 을 끈 관제소는 핵심 넷의 알림만 받고 점검 카드는 없습니다.
 
-핵심 셋은 자리가 없으면 꺼집니다. 트래커 DB 파일이 없으면 `tracker_db` 가 서지 않고, site.toml `[backup] dir` 가 비면 백업도 `backup_state` 점검도 없고,
+핵심 넷은 자리가 없으면 꺼집니다. 트래커 DB 파일이 없으면 `tracker_db` 와 `secret_rules` 가 서지 않고, site.toml `[backup] dir` 가 비면 백업도 `backup_state` 점검도 없고,
 `config.TLS_CERT` 파일이 없으면(루프백 평문 설치) `tls_cert` 점검이 없습니다. 꺼진 점검은 알림도 줄도 내지 않습니다.
 
 ### 점검 표
@@ -47,12 +47,14 @@
 | `disk_urgent` | `disk` 와 같은 `df` 값(도달 못 한 호스트는 안 잰다). **못 잰 호스트는 말하지 않는다** — 못 쟀다는 사실은 `disk` 가 말한다(이슈 #20588) | 사용률 > 92%. urgent. `disk` 가 이미 실패 중이어도 이 점검의 전이가 따로라 92% 를 넘을 때 한 번 더 알린다. 이 머신만 넘쳐 두 점검이 같은 글을 내면 상태 표시줄은 이쪽 줄만 남긴다 |
 | `backup_state` | `systemctl --user show` 로 `backup-state.service` 의 마지막 실행과 `.timer` 의 가동, `state_backup.latest()` 로 최신 스냅샷의 나이(이슈 #534) | 마지막 실행 실패, 타이머가 안 떠 있음, 스냅샷 없음, 최신 스냅샷이 48시간(`BACKUP_MAX_AGE_SEC`)보다 낡음, 못 읽음. 모두 high 이고 걸린 것을 함께 적는다 |
 | `tracker_db` | 자식 프로세스(`dbguard.py`)로 트래커 DB 를 새로 열어 읽고, WAL 과 색인이 같은 세대인지, DB 를 쥔 프로세스가 잠금을 잃지 않았는지 본다(이슈 #1837) | 하나라도 어긋나면 urgent. 세대와 잠금은 세 번 이어 잰 것만 센다. 콘솔이 깨짐 오류를 만나면 이 점검을 안 기다리고 바로 알린다(`dbguard.alarm`, 30분에 한 번). 표 안쪽 페이지만 깨진 것은 여기서 안 재고 야간 백업의 `integrity_check` 가 잡는다 |
+| `secret_rules` | 비밀값 문(`secretgate`)이 쓰는 규칙을 tick 에서 한 번 읽어 봅니다(`secretgate.rules_problem`, 이슈 #20765) | 못 읽음. high. 그동안 콘솔은 글을 검사 없이 저장하고 표준 오류에 `[secretgate]` 줄을 남깁니다 |
 | `console_copy` | 설정 「사본을 둘 PC」를 고른 설치에만 섭니다. 사본 상태 파일(`copystate.status`)을 읽습니다(이슈 #20676) | 마지막으로 다 된 사본이 40분 넘게 지남. 첫 사본은 6시간까지 봐 주되 끝난 회차가 졌으면 바로. 상태 파일이 깨짐. high, 알림 본문에 진 걸음의 이름과 까닭을 적고 PC 화면(`/infra/pc`)으로 잇습니다 |
 | `tls_cert` | `openssl x509 -enddate`(`config.TLS_CERT`, 이슈 #732) | 30일 안(`TLS_WARN_DAYS`)이면 high, 만료되었거나 못 읽으면 urgent. 갱신은 손으로 한다([`deploy.md`](deploy.md) 「인증서」) |
 | `pc_up:<이름>` | `pcs.json` 의 까닭 `down`(ssh 로 닿는가). 「늘 켜 둠」으로 등록했고 사람이 빼 두지 않았고 한 번이라도 잰 PC 만 센다 | 닿지 않음. high, 알림 본문은 PC 화면과 같은 까닭 첫 글(「닿지 않는다 — 마지막 닿음 HH:MM」 등). 연속 두 번 관찰 뒤에만 |
 | `pc_setup:<이름>` | `pc_up` 과 같은 PC 가운데 닿는 것(`down` 이 아닌 것)만. 까닭 `auth`(관제소 키·호스트 키)·`agent`(PC 쪽 프로그램이 없거나 낡음) | 둘 중 하나라도 있으면 실패. high, 알림 본문은 그 까닭 글(사람이 칠 `bin/pc check <이름>` 줄 포함)을 ` / ` 로 이은 것. 연속 두 번 관찰 뒤에만 |
 | `pc_busy:<이름>` | `pcs.json` 의 표본 — 닿는 PC 만 센다. 「가끔 켬」 PC 도 센다 | 15분 부하/코어 > 1.5, 메모리 기다림(PSI memory some avg60) > 20%, 쓸 수 있는 메모리 < 5% 중 하나. info(prio 3), 알림 본문에 세 값을 적는다. 연속 두 번 관찰 뒤에만 |
 | `pc_disk:<이름>` | `pcs.json` 의 표본 — 닿는 세션 PC 만 센다(이슈 #20676). 관제소 PC 는 제 디스크 점검이 센다 | 홈 디스크 사용률 > 85%. high, 알림 본문에 사용률과 남은 용량을 적는다. 연속 두 번 관찰 뒤에만 |
+| `pc_cap:<이름>` | `pcs.json` 의 트래픽 합과 등록한 하루·1시간 한도(이슈 #20768). 사람이 빼 두지 않은 PC 면 지금 닿지 않아도 센다. 하루 합은 마지막 표본이 오늘일 때만 센다. 점검 줄에는 싣지 않는다 | 한도 이상(0 은 제한 없음). high, 알림 본문에 「쓴 양 / 한도 GB」와 새 일을 안 보내는지(「알리기만」이면 그대로 가는지)를 적고 PC 화면으로 잇습니다. 두 번 세기 없이 첫 관찰에 울리고 한도마다 하루 한 번이며 풀림 알림은 없습니다. 발송이 실패하면 하루 세 번까지 다시 보내고 알림함에는 한 줄만 남습니다. 1시간 한도를 어제 알렸으면 자정 뒤 한 시간은 안 울립니다 |
 | `nav_speed` | 하루 한 번 18시 뒤 첫 tick 에 그날의 `ops.log` 이동 기록을 읽는다(아래 「느려짐 점검」, 이슈 #20671). 점검 줄에는 싣지 않는다 | 그날 새로 연 이동이 100건 이상이고 첫 바이트의 가운데 값이 설정 `speed.alert_s`(공장값 0.7초)보다 느림. high |
 | `rules:common`·`rules:<저장소 키>` | 규칙 화면 「전체」 재기의 몫별 고칠 것 수(캐시는 1800초까지, 아래 「규칙 점검」). 점검 줄에는 싣지 않는다 | 고칠 것 1개 이상. info(prio 3), 재기 오류인 저장소는 관찰 없음. 연속 두 번 세기 없이 전이 규칙을 곧바로 따른다 |
 
@@ -110,7 +112,7 @@ crash 또는 hang 이고, registry 밖의 JVM 은 orphan 입니다. 이렇게 �
 
 ### 전이 규칙
 
-`state.json`(핵심 셋은 `selfcheck-state.json`)에 점검별 `{status, since}` 를 두고, 상태가 바뀌었을 때만 발행합니다. PC 알림(`pc_up`·`pc_setup`·`pc_busy`)은 같은 관찰이 두 번 이어졌을 때만 상태로 인정하므로, 그 셈은 점검 이름을 열쇠로 한 최상위 `_streak` 키에 따로 둡니다. 이 키는 점검 칸이 아닙니다.
+`state.json`(핵심 넷은 `selfcheck-state.json`)에 점검별 `{status, since}` 를 두고, 상태가 바뀌었을 때만 발행합니다. PC 알림(`pc_up`·`pc_setup`·`pc_busy`)은 같은 관찰이 두 번 이어졌을 때만 상태로 인정하므로, 그 셈은 점검 이름을 열쇠로 한 최상위 `_streak` 키에 따로 둡니다. 이 키는 점검 칸이 아닙니다.
 
 | 전이 | 발행 |
 |---|---|

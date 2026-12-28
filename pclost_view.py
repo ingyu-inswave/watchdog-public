@@ -347,20 +347,6 @@ def _waits(conn, iid, name=False):
     return f"{held.pc}: {said}" if said and name and held.pc else said
 
 
-def lines(rows, now):
-    """PC 칸 맨 위의 줄 — PC 마다 하나. 누르면 그 PC 의 이슈와 고르기다."""
-    seen = {}
-    for r in rows:
-        seen.setdefault(r["lostpc"]["pc"], r["lostpc"]["f"])
-    out = []
-    for pc, f in seen.items():
-        g = whole(pc, f, now)
-        out.append(f'<a class="pcm-l" data-pcm-line href="{ui.esc(ui.addr(href(pc)))}">{ui.icon("cloud_off")}<span class="pcm-lt"><b>{ui.esc(_since(pc, f, now))}</b>'
-                   f'<span class="pcm-ls">{ui.esc(" · ".join(g["parts"]))}</span></span>'
-                   + (f'<span class="pcm-go">{"고르기" if g["can"] else "보기"}</span>' if f["issues"] else "") + f'{ui.icon("chevron_right")}</a>')
-    return f"<style>{ui.PCMOVE_CSS}</style>" + "".join(out)
-
-
 def row_box(row, token, now):
     """행의 판에 설 상자, 끊긴 PC 의 이슈가 아니면 빈 글."""
     got = row.get("lostpc") or {}

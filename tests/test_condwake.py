@@ -650,3 +650,19 @@ def test_waiting_text_names_only_what_has_not_come(conn, monkeypatch):
     assert w(Target("merge", 7)) == "" and condwake.waiting_text(conn, COND) == ""      # 다 왔거나 표지가 없다
     got[9] = condwake.FAILED
     assert w(Target("issue", 8), Target("merge", 9)) == "큐 9 머지 실패"                # 실패는 저절로 안 깬다
+
+
+def test_failed_request_raised_again_and_landed_is_not_a_reason(conn):
+    """앞 요청이 실패하고 같은 가지의 뒤 요청이 착지했으면 앞 실패를 까닭으로 말하지 않는다(이슈 #20762 — #20757 의 큐 3417 과 3419)."""
+    iid = _issue(conn)
+    old = _mr(conn, iid, "failed")
+    w = lambda *ts: condwake.waiting_text(conn, condwake.attach(COND, ts))
+    assert w(Target("merge", old)) == f"큐 {old} 머지 실패"
+    _mr(conn, iid, "merged", branch="b2")                                     # 다른 가지의 착지는 이 일이 아니다
+    assert w(Target("merge", old)) == f"큐 {old} 머지 실패"
+    _mr(conn, iid, "merged")
+    assert w(Target("merge", old)) == ""
+    other = _issue(conn)
+    assert w(Target("merge", old), Target("issue", other)) == f"#{other} 닫힘 기다림"
+    assert condwake.left(conn, condwake.attach(COND, [Target("merge", old), Target("issue", other)])) == (None, [Target("issue", other)])
+    assert condwake.state(conn, Target("merge", old)) == condwake.FAILED      # 깨우기 판정은 그대로다 — 저절로 띄우는 규칙은 안 바꾼다

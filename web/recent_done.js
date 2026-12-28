@@ -4,6 +4,7 @@
      결정 판(web/next.js·web/decpanel.js)이 같이 쓴다 — 그 셋보다 먼저 실린다. 밀기 엔진(web/swipe.js)은 이 파일을 모른다.
        window.esqRecent.add(iid, kind, extra) — kind 'give'|'later'|'resume'|'park'|'archive'|'answer'|'seen'.
          extra 는 기록에 함께 담는다 — answer 의 `dids`(답한 결정 id 목록), seen 의 `prev`(봤음 전 값). draw() — 자리를 다시 그린다.
+       window.esqRecent.drop(iid, dids) — 방금 적은 답함에서 이 결정들을 뺀다. 떠나며 낸 답을 서버가 거절한 것이다(이슈 #20765).
      맡길 거리 자리: 단추 줄 — 맡김·다시 띄우기 → 대화 보기, 나중에(보관) → 되살리기(보관 해제 폼 — 토큰은 이 화면의 폼에서 읽는다),
      대기로·보관 → 이슈 열기.
      「지금」 자리(`data-rp="1"` — 절 「방금 처리」·한 줄 행)는 「지금」 쪽과 함께 걷었다(#20145 판 2).
@@ -16,6 +17,12 @@
     var it={iid:parseInt(iid,10),kind:kind,at:Date.now()};
     if(extra&&typeof extra==='object')Object.keys(extra).forEach(function(k){if(!(k in it))it[k]=extra[k];});
     var l=list();l.unshift(it);save(l);draw();
+  }
+  function drop(iid,dids){
+    var l=list(),it=l.filter(function(x){return x.iid===+iid&&x.kind==='answer'&&(x.dids||[]).some(function(d){return dids.indexOf(d)>=0;});})[0];
+    if(!it)return;
+    it.dids=it.dids.filter(function(d){return dids.indexOf(d)<0;});
+    save(it.dids.length?l:l.filter(function(x){return x!==it;}));draw();
   }
   function hm(t){var d=new Date(t);return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);}
   function ic(n){var e=document.createElement('span');e.className='msr';e.setAttribute('aria-hidden','true');e.textContent=n;return e;}
@@ -57,5 +64,5 @@
   });
   window.addEventListener('pageshow',function(e){if(e.persisted)draw();});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',draw);else draw();
-  window.esqRecent={add:add,draw:draw};
+  window.esqRecent={add:add,drop:drop,draw:draw};
 })();

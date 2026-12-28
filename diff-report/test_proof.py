@@ -993,6 +993,180 @@ def test_unresolvable_assignments_stay_blind(tmp_path, monkeypatch, cmd):
     assert not prov['ok'] and '풀 수 없는 곳으로 cd' in prov['reason'], prov['reason']
 
 
+def _script(rd, body, name='run.sh', mark="'E'"):
+    return f'cat > {rd}/{name} <<{mark}\n{body}\nE\n'
+
+
+_CD1 = 'cd "$1" || exit 2\npython3 -m pytest -q tests/test_a.py'
+
+# {rd} 자기 회차, {root} 증거 자리, {wt} 증거 자리 밖 체크아웃. ⏎ 는 다음 Bash 호출.
+_SCRIPT_OK = {
+    # #20696 의 두 회차가 이 꼴로 확인됨 0 이 됐다
+    'capture-run': (_CD1, 'C={cap}; chmod +x {rd}/run.sh; $C run --out {rd}/a.json -- {rd}/run.sh {wt}'),
+    'two-trees': (_CD1, '{rd}/run.sh {wt}\n{rd}/run.sh {wt}/sub'),
+    'bash-with-loop-arg': ('cd "$1" || exit 2\nulimit -Sn "$2"',
+                           'for L in 400 150; do bash {rd}/run.sh {wt} $L; done'),
+    'assigned-tree': (_CD1, 'W={wt}; bash -x {rd}/run.sh "$W"'),
+    'assigned-script': (_CD1, 'S={rd}/run.sh; timeout 9 bash $S {wt}'),
+    'own-name-in-a-comment': ('# run.sh <체크아웃>\nset -euo pipefail\n(cd "${{1}}/sub" && ls)', '{rd}/run.sh {wt}'),
+    'second-argument': ('n=$1; cd $2 && ls', '{rd}/run.sh a {wt}'),
+    'called-later': (_CD1, 'chmod +x {rd}/run.sh⏎{rd}/run.sh {wt} > {rd}/o.txt⏎cat {rd}/run.sh'),
+    'other-files-by-glob': (_CD1, '{rd}/run.sh {wt} > {rd}/o.txt; ls -la {rd}/*; for f in a b; do wc -l {rd}/$f.txt; done⏎cat {rd}/*'),
+    'builtins-and-programs-before-it': ('set -e\ntrap \'kill 1\' EXIT\nexport A=1; n=$(nproc)\necho "$n $2"; date\n[ -d "$1" ] && cd "$1"\ngit log -1',
+                                        '{rd}/run.sh {wt} "$X"'),
+    'link-elsewhere': (_CD1, 'ln -s {wt} {rd}/tree; {rd}/run.sh {wt}'),
+    # #20696 2회차가 진짜로 쓴 꼴
+    'cpu-contention': ('cd "$1" || exit 2\necho "커밋 $(git log -1 --format=%h)"\n'
+                       'P=(); for i in $(seq 10); do timeout 280 taskset -c 5 python3 -c \'while True: pass\' & P+=($!); done\n'
+                       'trap \'kill "${{P[@]}}" 2>/dev/null\' EXIT\n'
+                       'for t in a.py::x b.py; do python3 -m pytest "$t" 2>&1 | tail -n 2 | sed "s|^|${{t##*::}} · |"; done',
+                       '{rd}/run.sh {wt}'),
+    'own-round': (_CD1, '{rd}/run.sh {rd}'),
+}
+_SCRIPT_BAD = {
+    # 인자가 회차 밖 증거 자리거나 그것을 품는다
+    'other-round': (_CD1, '{rd}/run.sh {root}/check/2'),
+    'evidence-root': (_CD1, '{rd}/run.sh {root}'),
+    'ancestor': (_CD1, '{rd}/run.sh {up}'),
+    'one-of-two': (_CD1, '{rd}/run.sh {wt}; {rd}/run.sh {up}'),
+    'symlink-to-evidence': (_CD1, '{rd}/run.sh {link}'),
+    # 링크로 가고 지웠다 — 판정할 때는 그 자리가 어디였는지 모른다(독립 확인 5회차)
+    'symlink-made-in-the-script': ('ln -s {up} /tmp/i20697-gone\ncd "$1" && cat {name}/after/1.png\nrm /tmp/i20697-gone', '{rd}/run.sh /tmp/i20697-gone'),
+    'symlink-made-by-cp': ('cp -rs {up} /tmp/i20697-gone\ncd "$1" && ls', '{rd}/run.sh /tmp/i20697-gone'),
+    'symlink-made-later': (_CD1, '{rd}/run.sh /tmp/i20697-gone⏎python3 -c "import os; os.symlink(\'{up}\', \'/tmp/i20697-gone\')"'),
+    # 독립 확인 6회차 — $1 을 글자로 안 적고 쓰거나, 부르는 쪽 변수가 다른 값이다
+    'implicit-arguments': ('cd "$1"\nfor d; do cat "$d/{name}/after/1.png"; done', '{rd}/run.sh {wt} "$X"'),
+    'variable-changed-by-a-function': (_CD1, 'W={wt}; pick() {{ W=$(cat /tmp/x); }}; pick; bash {rd}/run.sh "$W"'),
+    'variable-changed-by-printf': (_CD1, 'W={wt}; printf -v W %s "$X"; bash {rd}/run.sh "$W"'),
+    'variable-set-in-a-subshell': ('cd "$1"', '(W={wt}); bash {rd}/run.sh $W "$X"'),
+    'variable-set-on-a-condition': ('cd "$1"', '[ -f /x ] && W={wt}; bash {rd}/run.sh $W "$X"'),
+    'variable-read-again': (_CD1, 'W={wt}; read W < /tmp/x; bash {rd}/run.sh "$W"'),
+    'home-reassigned': (_CD1, 'HOME=$X; bash {rd}/run.sh $HOME/wt'),
+    'shell-replaced-by-a-function': (_CD1, 'bash() {{ command bash $1 "$X"; }}; bash {rd}/run.sh {wt}'),
+    'ancestor-given-to-an-inner-shell': ('cd "$1"\nbash -c \'cat $1/{name}/after/1.png\' _ "$2"', '{rd}/run.sh {wt} {up}'),
+    'fresh-symlink': (_CD1, 'ln -s {up} {wt}/lnk; {rd}/run.sh {wt}/lnk'),
+    'root-folder': (_CD1, '{rd}/run.sh /'),
+    'link-inside-the-tree': ('cd "$1"\ncat in/after/1.png', '{rd}/run.sh {wt}/sub'),
+    'cd-fails-where-it-stood': ('cd "$1"\ncat in/after/1.png', 'cd {wt}/sub; {rd}/run.sh /nosuch; cd {wt}'),
+    'suffix-into-evidence': ('cd "$1/{name}/after" && ls', '{rd}/run.sh {up}'),
+    # 옮긴 자리에서 상대경로로 닿는다
+    'relative-after-cd': ('cd "$1"\ncat {name}/after/1.png', '{rd}/run.sh {link}/..'),
+    'second-arg-names-it': ('cd "$1"\ncat "$2/{name}/after/1.png"', '{rd}/run.sh {wt} {up}'),
+    'unknown-arg-as-a-folder': ('cd "$1"\ncat "$2/a.txt"', '{rd}/run.sh {wt} "$X"'),
+    'cd-fails-then-relative': ('cd "$1"\ncat after/1.png', 'cd {link}; {rd}/run.sh /nosuch'),
+    'cd-fails-below-an-ancestor': ('cd "$1"\ncat {name}/after/1.png', 'cd {up}; {rd}/run.sh /nosuch; cd {wt}'),
+    # 인자를 풀 수 없다
+    'no-argument': (_CD1, '{rd}/run.sh'),
+    'unknown-argument': (_CD1, '{rd}/run.sh "$X"'),
+    'substituted-argument': (_CD1, '{rd}/run.sh $(pwd)'),
+    'after-a-splitting-argument': ('cd "$2"', '{rd}/run.sh $X {wt}'),
+    'relative-argument': (_CD1, '{rd}/run.sh sub'),
+    'loop-argument': (_CD1, 'for w in {wt} {wt}/sub; do {rd}/run.sh $w; done'),
+    'xargs-argument': (_CD1, 'echo {wt} | xargs {rd}/run.sh'),
+    'later-unknown-argument': (_CD1, '{rd}/run.sh {wt}⏎{rd}/run.sh "$(cat /tmp/x)"'),
+    'later-relative-call': (_CD1, '{rd}/run.sh {wt}⏎cd {rd} && ./run.sh "$X"'),
+    # 부른 자리를 다 못 읽는다
+    'called-inside-quotes': (_CD1, '{rd}/run.sh {wt}; bash -c \'{rd}/run.sh "$X"\''),
+    'called-by-find': (_CD1, '{rd}/run.sh {wt}; find /tmp -exec {rd}/run.sh {{}} \\;'),
+    'called-by-another-script': (_CD1, "{rd}/run.sh {wt}; cat > {rd}/b.sh <<'E'\n{rd}/run.sh \"$X\"\nE\nbash {rd}/b.sh"),
+    'copied': (_CD1, '{rd}/run.sh {wt}; cp {rd}/run.sh /tmp/b; /tmp/b "$X"'),
+    'piped-to-a-shell': (_CD1, '{rd}/run.sh {wt}; cat {rd}/run.sh | bash -s "$X"'),
+    'sourced': (_CD1, '. {rd}/run.sh {wt}'),
+    'assigned-in-a-body': (_CD1, "X=$(cat /tmp/x); cat > {rd}/n.txt <<'E'\nX={wt}\nE\n{rd}/run.sh $X"),
+    'never-called': (_CD1, 'ls -la {rd}/run.sh'),
+    # 이름을 글자로 적지 않고 부른다 — 독립 확인 1회차가 찾은 구멍
+    'glob': (_CD1, 'bash {rd}/r*.sh "$X"'),
+    'glob-after-a-readable-call': (_CD1, '{rd}/run.sh {wt}; bash {rd}/r*.sh "$X"'),
+    'glob-in-a-later-call': (_CD1, '{rd}/run.sh {wt}⏎{rd}/r?n.sh "$X"'),
+    'glob-loop': (_CD1, '{rd}/run.sh {wt}; for f in {rd}/*.sh; do bash $f "$X"; done'),
+    'glob-loop-run-directly': (_CD1, '{rd}/run.sh {wt}⏎for f in {rd}/*; do $f "$X"; done'),
+    'variable-in-the-name': (_CD1, '{rd}/run.sh {wt}; for n in run; do cp {rd}/$n.sh /tmp/b; done; /tmp/b "$X"'),
+    'brace-in-the-name': (_CD1, '{rd}/run.sh {wt}; bash {rd}/{{run,b}}.sh "$X"'),
+    'substitution-in-the-name': (_CD1, '{rd}/run.sh {wt}; cp {rd}/$(echo run).sh /tmp/b; /tmp/b "$X"'),
+    'quotes-inside-the-name': (_CD1, '{rd}/run.sh {wt}; bash -c \'{rd}/r"un".sh "$X"\''),
+    'find-exec-shell': (_CD1, "{rd}/run.sh {wt}; find {rd} -name '*.sh' -exec bash {{}} \"$X\" \\;"),
+    'find-exec-itself': (_CD1, '{rd}/run.sh {wt}⏎find {rd} -type f -exec {{}} "$X" \\;'),
+    'xargs-shell': (_CD1, '{rd}/run.sh {wt}; ls {rd} | xargs -I% bash {rd}/% "$X"'),
+    'glob-in-bash-c': (_CD1, '{rd}/run.sh {wt}; bash -c \'for f in {rd}/*; do "$f" "$X"; done\''),
+    'glob-in-another-script': (_CD1, "{rd}/run.sh {wt}; cat > {rd}/b.sh <<'E'\nbash {rd}/r*.sh \"$X\"\nE\nbash {rd}/b.sh"),
+    'piped-by-glob': (_CD1, '{rd}/run.sh {wt}; cat {rd}/r* | bash -s "$X"'),
+    'copied-through-a-group': (_CD1, '{rd}/run.sh {wt}\n{{ cat {rd}/r*; }} > /tmp/b\n/tmp/b "$X"'),
+    'eval-unknown': (_CD1, '{rd}/run.sh {wt}; eval "$X"'),
+    # 스크립트 안에서 $1 이 딴 값이 되거나 다른 cd 가 있다
+    'shifted': ('shift\ncd "$1"', '{rd}/run.sh {wt} "$X"'),
+    'reset': ('set -- "$X"\ncd "$1"', '{rd}/run.sh {wt}'),
+    # 독립 확인 3회차가 찾은 구멍 — 금지 목록에 없던 길로 $1 을 바꾼다
+    'builtin-shift': ('builtin shift\ncd "$1" && cat {name}/after/1.png', '{rd}/run.sh {wt} "$X"'),
+    'builtin-set': ('builtin set -- "$2"\ncd "$1"', '{rd}/run.sh {wt} "$X"'),
+    'command-shift': ('command shift\ncd "$1"', '{rd}/run.sh {wt} "$X"'),
+    'shift-in-a-variable': ('s=shift; $s\ncd "$1"', '{rd}/run.sh {wt} "$X"'),
+    'shift-after-a-program': ('make && shift\ncd "$1"', '{rd}/run.sh {wt} "$X"'),
+    'shift-in-a-loop': ('for i in 1 2; do cd "$1"; ls; shift; done', '{rd}/run.sh {wt} "$X"'),
+    'shift-in-a-trap': ('trap shift DEBUG\ncd "$1"', '{rd}/run.sh {wt} "$X"'),
+    'callback': ('mapfile -c 1 -C "shift;:" a < /etc/hosts\ncd "$1"', '{rd}/run.sh {wt} "$X"'),
+    'shift-after-cd-then-read': ('cd "$1"\nshift\ncat "$1/{name}/after/1.png"', '{rd}/run.sh {wt} {up}'),
+    'trimmed-argument': ('cd "$1"\ncat "${{2%/}}/{name}/after/1.png"', '{rd}/run.sh {wt} "$X"'),
+    'all-arguments': ('cd "$1"\ncat "${{@:2}}"/{name}/after/1.png', '{rd}/run.sh {wt} "$X"'),
+    'unknown-arg-in-a-variable': ('cd "$1"\nw=$2\ncat "$w/{name}/after/1.png"', '{rd}/run.sh {wt} "$X"'),
+    'known-arg-in-a-variable': ('cd "$1"\nw=$2\ncat "$w/{name}/after/1.png"', '{rd}/run.sh {wt} {up}'),
+    'unknown-arg-as-input': ('cd "$1"\ncat < "$2"', '{rd}/run.sh {wt} "$X"'),
+    'function-argument': ('go() {{ cd "$1"; }}\ngo "$X"', '{rd}/run.sh {wt}'),
+    'function-on-lines': ('go() {{\ncd "$1"\n}}\ngo "$X"', '{rd}/run.sh {wt}'),
+    'inner-shell': ('bash -c \'cd "$1"\' _ "$X"', '{rd}/run.sh {wt}'),
+    'default-value': ('cd "${{1:-$X}}"', '{rd}/run.sh {wt}'),
+    'another-variable-cd': ('cd "$1"\ncd "$X"', '{rd}/run.sh {wt}'),
+    'calls-itself': ('cd "$1"\n"$0" "$X"', '{rd}/run.sh {wt}'),
+}
+
+
+def _script_round(tmp_path, monkeypatch, body, calls, mark="'E'"):
+    root, rd = _round_paths(tmp_path)
+    wt, link = tmp_path / 'wt', tmp_path / 'link'
+    (wt / 'sub').mkdir(parents=True)
+    link.symlink_to(root)
+    (wt / 'sub' / 'in').symlink_to(root)
+    v = dict(rd=rd, root=root, wt=wt, link=link, up=root.parent, name=root.name, cap=P.CAPTURE_CMD)
+    first, *later = calls.format(**v).split('⏎')
+    uses = [('Bash', {'command': c}) for c in [_script(rd, body.format(**v), mark=mark) + first, *later]]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses, cwd=str(wt))
+    return P.provenance(str(d), n, 's1')
+
+
+@pytest.mark.parametrize('shape', list(_SCRIPT_OK))
+def test_a_script_that_enters_its_argument_keeps_independence(tmp_path, monkeypatch, shape):
+    """here-doc 으로 적기만 한 스크립트의 `cd "$1"` 은 부를 때 준 인자로 푼다 — 증거 자리 밖이면 깨짐이 아니다(#20697)."""
+    prov = _script_round(tmp_path, monkeypatch, *_SCRIPT_OK[shape])
+    assert prov['ok'], prov['reason']
+
+
+@pytest.mark.parametrize('shape', list(_SCRIPT_BAD))
+def test_a_script_whose_argument_is_unknown_or_evidence_still_breaks(tmp_path, monkeypatch, shape):
+    """인자를 못 풀거나, 푼 자리나 거기서 읽는 글이 회차 밖 증거에 닿으면 지금처럼 닫는다(#20697)."""
+    prov = _script_round(tmp_path, monkeypatch, *_SCRIPT_BAD[shape])
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
+@pytest.mark.parametrize('path, text, ok', [
+    ('run.sh', 'cd "$2"\n', False),                     # 도구로 고쳐 쓴다
+    ('b.sh', 'bash {rd}/run.sh "$X"\n', False),         # 그것을 부르는 스크립트
+    ('memo.txt', 'run.sh 로 쟀다\n', True),             # 적어 둔 글
+])
+def test_a_script_touched_by_the_write_tool(tmp_path, monkeypatch, path, text, ok):
+    """푼 스크립트를 Write 로 고치거나 그것을 부르는 스크립트를 Write 로 만들면 어떤 인자로 도는지 몰라 닫는다(#20697)."""
+    _, rd = _round_paths(tmp_path)
+    uses = [('Bash', {'command': _script(rd, _CD1) + f'{rd}/run.sh {tmp_path}/wt'}),
+            ('Write', {'file_path': f'{rd}/{path}', 'content': text.format(rd=rd)})]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses, cwd=str(tmp_path))
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'] is ok, prov['reason']
+
+
+def test_an_unquoted_heredoc_expands_the_argument_while_writing(tmp_path, monkeypatch):
+    """`<<E` 는 적을 때 바깥 셸의 `$1` 로 펴진다 — 스크립트의 인자가 아니라 풀지 않는다(#20697)."""
+    prov = _script_round(tmp_path, monkeypatch, _CD1, '{rd}/run.sh {wt}', mark='E')
+    assert not prov['ok'] and '풀 수 없는 곳으로 cd' in prov['reason'], prov['reason']
+
+
 def test_the_recorded_cwd_is_a_place_the_checker_can_be(tmp_path, monkeypatch):
     """기록 줄의 cwd 가 증거 자리의 조상이면 cd 없이도 상대경로가 증거 자리에 닿는다."""
     root, _ = _round_paths(tmp_path)

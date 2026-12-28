@@ -33,6 +33,7 @@ MOVED = ("SUBMIT_GUARD_JS", "SCROLL_KEEP_JS", "FRAG_JS", "CODE_JS",
 
 # 스타일 — 이름이 `_JS` 꼴이 아니라 파일 이름을 따로 적는다(#738).
 STYLES = {"CSS": "shell.css",
+          "SECRETGATE_CSS": "secretgate.css",   # 이슈 #20765 — 비밀값으로 보여 막힌 알림(셸 CSS 뒤에 붙는다)
           "MARK_FLOAT_CSS": "mark_float.css",   # 이슈 #1132 — 셸 밖 별도 창 마킹(ui.mark_float 가 인라인)
           "GATELOG_CSS": "gatelog.css",         # 이슈 #1328 — 게이트 로그 보기(merge_gate_view 가 인라인)
           "TEAM_CSS": "team.css",               # 이슈 #1346 — 팀 메뉴(팀 모드 화면에만 싣는 자산)
@@ -71,12 +72,14 @@ STYLES = {"CSS": "shell.css",
           "PCS_CSS": "pcs.css",                 # 이슈 #20228 — 현황 PC 탭(pc_view.render_page 가 인라인)
           "SKYLINE_CSS": "skyline.css",         # 이슈 #20328 판 2 — 이슈 스카이라인(skyline_page.render_page 가 인라인)
           "PCSET_CSS": "pcset.css",             # 이슈 #20228 — 설정 「PC」 카드(settings_page.render_page 가 인라인)
+          "DOORCARD_CSS": "doorcard.css",       # 이슈 #20757 — 설정 「등록한 기기」 카드(인라인)
           "MYLINKS_CSS": "mylinks.css",      # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드(인라인)
           "SECRETARY_CSS": "secretary.css",     # 이슈 #20111 판 3 — 조수 머리 단추 표지·대화 고르기(셸 CSS 자산 뒤에 붙는다)
           "SECWIN_CSS": "secwin.css",           # 이슈 #20243 판 2 — 조수 창(셸 CSS 자산에 조수 CSS 뒤로 붙는다)
           "FACTORY_CSS": "factory.css",         # 이슈 #20509 — 공장값 줄·⋯ 구획·「공장값 바꾸기」 카드(설정 화면 인라인)
           "HERASK_CSS": "herask.css",           # 이슈 #20628 — 여기서 묻기(따로 자산)
           "HERASK_FLOAT_CSS": "herask_float.css",  # 이슈 #20628 — 그 리포트 열람 몫(ui.ask_float 가 섀도 뿌리에 넣는다)
+          "SECRETGATE_FLOAT_CSS": "secretgate_float.css",  # 이슈 #20765 — 별도 창의 비밀값 알림 몫(ui.mark_float 가 섀도 뿌리에 넣는다)
           "ISSUEWIN_CSS": "issuewin.css",       # 이슈 #20445 판 1 — 이슈 창·따로 창(따로 자산)
           "SECRET_CSS": "secret.css",           # 이슈 #20726 — 비밀값 넣는 화면(secret_page.render 가 인라인)
           "SHARE_CSS": "share.css",             # 이슈 #20652 — 공유한 파일을 넣을 자리 고르기(그 화면만 싣는 따로 자산)
@@ -84,7 +87,8 @@ STYLES = {"CSS": "shell.css",
 
 ADDED = (
     "KEEP_JS",           # 이슈 #20683 — 쓰던 글을 이 기기에 남기는 조각(`window.wdKeep`)
-    "FABLOAD_JS",        # 이슈 #20679 — 폰 ＋ 단추의 타워 부하(고리·낱말·눈금)
+    "LOADSTRIP_JS",      # 이슈 #20769 — 폰 맨 위·맨 아래의 부하 띠(셸 번들, 단계 껍데기는 따로 자산)
+    "FABLOAD_JS",        # 이슈 #20679 — 폰 ＋ 단추의 타워 부하(고리·낱말)
     "CODELATE_JS",       # 이슈 #20668 — 안 푼 판으로 먼저 그린 파일 화면의 빈자리 채우기(그 화면만 인라인)
     "SECRET_JS",         # 이슈 #20726 — 비밀값 넣는 화면의 「보기」·여러 줄 칸(그 화면만 인라인)
     "SHARE_JS",          # 이슈 #20652 — 「어디에 넣을까」 화면(그 화면만 싣는 따로 자산)
@@ -97,6 +101,7 @@ ADDED = (
     "HERASK_ICONS_JS",   # 이슈 #20628 — 리포트 열람의 인라인 SVG 표(`ask_float`)
     "ISSUEWIN_JS",       # 이슈 #20445 판 1 — 이슈 창·따로 창·폰 넘김 자리(따로 자산)
     "MYLINKS_JS",        # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드
+    "DOORCARD_JS",       # 이슈 #20757 — 설정 「등록한 기기」 카드의 「코드 받기」(문이 설 수 있는 관제소의 settings_page 가 인라인)
     "APPQR_JS",          # 이슈 #20594 판 2 — 설정 「폰 앱」 카드의 「폰 잇기」(QR 받기·60초 바꾸기·이은 폰 알아보기, settings_page 가 인라인)
     "WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적
@@ -202,6 +207,7 @@ ADDED = (
          "MENUCNT_JS",          # 이슈 #20115 — 메뉴 숫자(묻기·그리기, 드로어 바로 뒤에 서는 자산)
          "SCOPE_JS",            # 이슈 #20179 판 4 작업 7 — 보는 저장소 고르개·범위 바꾸기(드로어 뒤·칸 문서에 서는 자산)
          "FRESH_JS",  # 이슈 #20004 — 화면 신선도(셸 번들 끝)
+         "SECRETGATE_JS",       # 이슈 #20765 — 비밀값으로 보여 막힌 사람이 보는 알림과 되보내기(셸 번들 앞쪽 — 셸 문서와 폰 「공유」는 따로 싣는다)
          "BACKLAYER_JS",        # 이슈 #20682 — 뜬 것이 쌓는 기록 한 칸 `wdBack`(셸 번들 FAB_JS 앞)
          "APPBRIDGE_JS",  # 이슈 #20594 — 관제소 앱 다리(셸 번들 — 셸 문서 둘은 따로 싣는다, 앱이 아니면 아무것도 안 만든다)
          "NOTEOVER_JS", "NOTEBACK_JS",  # 이슈 #20043 — 알림 판·「보던 화면으로」

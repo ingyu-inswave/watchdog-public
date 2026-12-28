@@ -2123,19 +2123,22 @@ def lane_scope():
 
 def deploy_doc_href(label):
     """줄 이름 → `docs/merge-and-deploy.md` 의 그 저장소 절 주소(접두 없는 콘솔 경로, 이슈 #20179 판단 63). `## 1.` 아래 `###` 절
-    가운데 머리 글자를 빈칸으로 가른 낱말 하나가 줄 이름과 **똑같은** 절이 하나일 때만이다 — 「EdgeSquare」는 1.4 만 맞는다(1.6 의
-    낱말은 「EdgeSquare-vapid」). 없거나 둘 이상이면 빈 글 — 문서 첫머리로 보내지 않는다(새로 등록한 저장소는 링크가 없다).
+    가운데 머리에서 번호와 `_DOC_HEAD_WORDS` 를 뺀 글이 줄 이름과 **똑같은** 절이 하나일 때만이다. 낱말 하나만 견주면 「관제소」가
+    「관제소 앱 저장소」 절에도 맞아 링크가 사라진다(이슈 #20759). 없거나 둘 이상이면 빈 글 — 문서 첫머리로 보내지 않는다(새로 등록한
+    저장소는 링크가 없다).
     절 읽기는 `docsections.doc_info`(파일 서명이 같으면 쥔 값)다."""
     import docs_page     # 지연 import — 문서 화면 모듈은 머지 큐 화면에만 쓴다
     import docsections
     if not label:
         return ""
     info = docsections.doc_info(os.path.join(docs_page.CONSOLE_DIR, DEPLOY_DOC))
-    hits = [s for s in info.sections if s.level == 3 and s.parent.split()[:1] == ["1."] and label in s.heading.split()]
+    hits = [s for s in info.sections if s.level == 3 and s.parent.split()[:1] == ["1."]
+            and [w for w in s.heading.split()[1:] if w not in _DOC_HEAD_WORDS] == label.split()]
     return docs_page.doc_href(DEPLOY_DOC, hits[0].anchor) if len(hits) == 1 else ""
 
 
 DEPLOY_DOC = "merge-and-deploy.md"       # 머지·배포 정본(이슈 #20165) — 고른 줄의 카드 머리가 그 저장소 절로 잇는다
+_DOC_HEAD_WORDS = ("저장소", "포크")       # 저장소 절 머리에서 이름이 아닌 말(「1.3 관제소 저장소」·「1.6 포크 EdgeSquare-vapid」)
 
 
 def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=None, shown=(), only=None, line=...):
@@ -4023,7 +4026,7 @@ def halt_lanes(conn):
 
 
 def halt_rows(conn):
-    """정지한 저장소 [(이름, 사유)] — 이슈 화면 「내 차례」의 「머지 큐 몫」 층 정지 행의 재료(이슈 #2344 판단 48). 머지 큐 띠
+    """정지한 저장소 [(이름, 사유)] — 이슈 화면 「내 차례」의 정지 줄(`group_view.halt_rows`)의 재료(이슈 #2344 판단 48). 머지 큐 띠
     (`render_strip`)가 정지 배너에 쓰던 것과 같은 출처다."""
     return _strip_queue(conn)[1]
 

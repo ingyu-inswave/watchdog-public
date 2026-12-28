@@ -49,9 +49,10 @@ if args[:1] == ["--rerun"]:
     rc = 0
     for a in args[1:]:
         st = tests.get(a)
-        if st in ("odd", "slow"):
+        if st in ("odd", "slow", "turn"):
             rc = 2
-            say(f"못 잼 · {a!r} · " + ("시한 300초를 넘겼다" if st == "slow" else "파라미터를 못 읽었다"), file=sys.stderr)
+            say(f"못 잼 · {a!r} · " + {"slow": "시한 300초를 넘겼다", "turn": "시한 안에 차례가 안 와 못 쟀다",
+                                       "odd": "파라미터를 못 읽었다"}[st], file=sys.stderr)
         else:
             say(f"다시 · {a} · " + ("없음" if st is None else "짐" if st == "red" else "통과"))
     sys.exit(rc)
@@ -755,6 +756,9 @@ def test_red_without_names_is_still_red(world, cli, files, word):
     {"f__oops": ""},                                                # 게이트 자신의 예외(디스크가 찼다)
     {"t__a": f"{A}\nslow\n"},                                       # 다시 재다 게이트의 레인 시한을 넘겼다
     {"t__a": f"{A}\nslow\n", "t__b": f"{B}\nonce\n"},
+    {"t__a": f"{A}\nturn\n"},                                       # 다시 잴 차례가 안 왔다
+    {"t__a": f"{A}\nturn\n", "t__b": f"{B}\nonce\n"},
+    {"t__a": f"{A}\nturn\n", "t__b": f"{B}\nslow\n"},
     {"f__hang": "", ".watchdog/repo.toml": _toml(timeout=1)},       # 게이트 시한
 ])
 def test_unsure_keeps_the_record_and_the_third_in_a_row_speaks_up(world, cli, files):
@@ -809,6 +813,33 @@ def test_a_late_test_beside_a_confirmed_red_is_still_listed(world, cli):
     assert world.check() == 1
     got = world.saved()["last"]["blame"]
     assert got[A]["commit"] == bad and got[B]["why"] == "range"
+
+
+def test_a_test_that_never_got_its_turn_is_told_apart_from_the_red_ones(world, cli, capsys):
+    """이슈 #20735 — 안 돈 시험이 진 시험에 섞이면 수리 세션이 없는 결함을 찾는다."""
+    assert world.check() == 0
+    bad = world.repo.commit("[#60] 머지", t__a=f"{A}\nred\n", t__b=f"{B}\nturn\n")
+    assert world.check() == 1
+    last = world.saved()["last"]
+    assert last["tests"] == [NAME_A] and list(last["blame"]) == [A] and last["blame"][A]["commit"] == bad
+    assert NAME_B not in world.saved()["seen"]["tests"]
+    title, body = _issue(cli)
+    red, unrun = body.split("## 다시 도는 명령")[0].split("## 못 잰 시험")
+    assert "외 " not in title and NAME_A in red and NAME_B not in red and NAME_B in unrun and NAME_A not in unrun
+    assert NAME_B not in body.split("## 다시 도는 명령")[1]
+    assert f"차례가 안 와 못 쟀다 · {B}" in capsys.readouterr().out
+
+
+def test_a_turnless_test_beside_a_red_lane_without_names_is_told_apart(world, cli):
+    world.repo.commit("머지", f__pub="", t__b=f"{B}\nturn\n")
+    assert world.check() == 1 and world.saved()["last"]["tests"] == ["pubgate 레인"]
+    assert NAME_B in _issue(cli)[1].split("## 못 잰 시험")[1]
+
+
+def test_no_unmeasured_section_when_every_test_was_measured(world, cli):
+    world.repo.commit("머지", t__a=f"{A}\nred\n", t__b=f"{B}\nslow\n")
+    assert world.check() == 1 and world.saved()["last"]["tests"] == [NAME_A, NAME_B]
+    assert "못 잰 시험" not in _issue(cli)[1]
 
 
 def test_worktree_failure_is_unsure(world, cli, monkeypatch):

@@ -520,6 +520,50 @@ def test_slot_traverse_counts_as_one_back():
     assert got == [True, False, False, False, False]
 
 
+def test_pane_rewind_right_after_a_top_pop_is_not_another_back():
+    """보기를 바꾼 칸(이슈 #20703) — 위층 popstate 뒤에 온 칸의 되감기는 거기 딸려 온 것이다. 칸이 제 기록 칸(폼 제출)을
+    들고 있으면 사람의 뒤로일 수 있어 1초 안만, 없으면 느린 답을 기다려 20초까지다. 표시가 없으면 사람의 뒤로다."""
+    got = _many(["P.dragged(1000,1000,0)", "P.dragged(1000,9000,0)", "P.dragged(1000,21001,0)", "P.dragged(1000,2000,1)", "P.dragged(1000,2001,1)",
+                 "P.dragged(0,500,0)", "P.dragged(undefined,500,0)", "P.dragged(1000,900,0)"])
+    assert got == [True, True, False, True, False, False, False, False]
+
+
+def test_rewound_pane_goes_back_to_what_was_shown():
+    """위층 뒤로에 딸려 옛 보기로 되감긴 문서(이슈 #20703) — 칸이 보던 주소와 자리로 떠난다. 그 사이 다른 보기를 골랐으면 그것이고, 되감겨 선 문서가
+    아니거나 표시가 없으면 손대지 않는다. 조각만 다르면 같은 문서라 가리지 않는다."""
+    js = str(ui.STAGE_JS)
+    assert "sweep();\n    if(TR.pop())return;" in js                                     # 껍데기가 낸 go 의 popstate 에도 표시한다
+    nav = _fn_src(js, "function navigate(")
+    assert nav.index("P.dragged(e.swept") < nav.index("P.traverseIsBack(")                # 뒤로 한 번으로 세기 전에 가른다
+    got = _run(_fn_src(js, "function slotNorm(") + _fn_src(js, "function stand(") + _fn_src(js, "function restand(") + r"""
+var WP={pure:{anchorOf:function(d, y){ return {y:y}; }}}, went=[];
+function win(e){ return e.w; }
+function pass(e, url, how){ went.push([url, how]); }
+function doc(url, nav){ return {location:{href:url}, scrollY:700, navigation:{activation:nav?{navigationType:nav}:null}, document:{documentElement:{style:{}}}}; }
+function go(url, hash, here, nav, o){
+  var e={url:url, hash:hash, w:doc('/x')}, w=doc(here, nav), r;
+  went=[]; o=o||{};
+  if(!o.bare)stand(e);
+  if(o.pick)e.url=o.pick;
+  r=restand(e, w);
+  return [r, went, e.place||null, !!w.__wdStageLeaving, w.document.documentElement.style.visibility||'', e.stand];
+}
+out([go('/issues?view=made', '', '/issues?wdstage=1', 'traverse'),
+     go('/issues?view=made', '', '/issues?wdstage=1', 'traverse', {pick:'/issues?t=done'}),
+     go('/issues', '', '/issues?wdstage=1', 'traverse'),
+     go('/code/a', '#L9', '/code/a?wdstage=1#L2', 'traverse'),
+     go('/issues?view=made', '', '/issues?t=done&wdstage=1', 'replace'),
+     go('/issues?view=made', '', '/issues?wdstage=1', 'traverse', {bare:true})]);
+""")
+    y = {"y": 700}
+    assert got == [[True, [["/issues?view=made", "back"]], y, True, "hidden", None],
+                   [True, [["/issues?t=done", "back"]], y, True, "hidden", None],
+                   [False, [], y, False, "", None],
+                   [False, [["/code/a#L9", "back"]], y, False, "", None],
+                   [False, [], None, False, "", None],
+                   [False, [], None, False, "", None]]
+
+
 def test_history_waits_until_the_pane_has_gone_back():
     """칸 안 기록을 거스른 OS 뒤로(이슈 #20682) — 칸이 서기 전에 낸 go 는 그 칸의 늦은 착지가 뒤집는다. 걷힌 칸과 20초 넘은 칸은 안 기다린다."""
     got = _many(["P.parted({goal:0},100)", "P.parted({goal:null},100)", "P.parted({},100)", "P.parted({goal:0,dropped:true},100)",
@@ -1505,7 +1549,7 @@ var history={state:null}, TR={pop:function(){ return false; }};
 function st(){ return stacks[cur]; } function topOf(t){ var s=stacks[t]; return s[s.length-1]; }
 function prevTab(){ return order.length?order[order.length-1]:null; } function under(){ return P.below(order, stacks, cur, HOME); }
 function lent(){ return false; } function win(){ return null; } function say(){ said++; } function hint(){} function drop(){} function readdress(){}
-function timed(){} function clockOf(){} function sync(){ synced++; } function run(f){ last=f(); return last; }
+function sweep(){} function timed(){} function clockOf(){} function sync(){ synced++; } function run(f){ last=f(); return last; }
 function popTo(t, n){ stacks[t].splice(n+1); refind(topOf(t)); return Promise.resolve(); } function fadeTo(){ return Promise.resolve(); }
 """ + fns + r"""
 function go(o){

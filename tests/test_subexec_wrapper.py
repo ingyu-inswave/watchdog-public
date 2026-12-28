@@ -285,3 +285,35 @@ def test_b64env_rides_settings_env_field(tmp_path):
     args = (tmp_path / "stub-args").read_text().splitlines()
     settings = json.loads(args[args.index("--settings") + 1])
     assert settings == {"crossSessionInbound": "accept", "permissions": {"deny": ["AskUserQuestion"]}, "env": want}
+
+
+def test_once_carries_allow_rules(tmp_path):
+    """열한 번째 자리(b64allow, 이슈 #20743) — `-p` 세션은 물을 사람이 없어 규칙이 안 실리면 제 파일도 못 읽고 끝난다."""
+    import json
+    (tmp_path / ".watchdog").mkdir()
+    rules = ["Read(//tmp/메모/**)", "Bash(/x/bin/notify:*)"]
+    p = _run_once(tmp_path, "t-allow", extra=("-", "-", "-", "-", _b64(json.dumps(rules, ensure_ascii=False))))
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    assert _wait_for(tmp_path / "stub-ran")
+    args = (tmp_path / "stub-ran").read_text()
+    got = args.split("--settings ", 1)[1].split(" -p hello")[0]
+    assert json.loads(got) == {"permissions": {"allow": rules}}
+
+
+def test_once_without_allow_rules_has_no_settings(tmp_path):
+    (tmp_path / ".watchdog").mkdir()
+    assert _run_once(tmp_path, "t-noallow", extra=("-", "-", "-", "-", "-")).returncode == 0
+    assert _wait_for(tmp_path / "stub-ran")
+    assert "--settings" not in (tmp_path / "stub-ran").read_text()
+
+
+def test_bad_allow_rules_are_refused(tmp_path):
+    """base64 가 아니거나 배열이 아니거나 bg 면 띄우기 전에 끊는다 — 규칙 없이 뜨면 조용히 멈춘다."""
+    (tmp_path / ".watchdog").mkdir()
+    for bad in ("한글", _b64('{"a":1}')):
+        assert _run_once(tmp_path, "t-bad", extra=("-", "-", "-", "-", bad)).returncode == 2
+    stub = tmp_path / "claude-stub"
+    p = subprocess.run([str(WRAPPER), "t-bg", _b64("hello"), str(tmp_path), "-", "bg", "-", "-", "-", "-", "-", _b64("[]")],
+                       env=dict(os.environ, HOME=str(tmp_path), SUBEXEC_CLAUDE=str(stub)), capture_output=True, text=True, timeout=10)
+    assert p.returncode == 2 and "once" in p.stderr
+    assert not (tmp_path / "stub-ran").exists()

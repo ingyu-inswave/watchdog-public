@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 import traceback
 import urllib.parse
@@ -26,7 +27,7 @@ import tracker
 import ui
 import wdhome
 from mdrender import md_html
-from config import CLAUDE_RUN_LOCAL, CLAUDE_RUN_SSH, CLI_ROOT, OPS_SVC_BASE
+from config import CLAUDE_RUN_LOCAL, CLAUDE_RUN_SSH, CLI_BIN, CLI_ROOT, OPS_SVC_BASE
 
 MEETINGS_DIR = os.environ.get("WATCHDOG_MEETINGS_DIR",
                               wdhome.path("meetings"))
@@ -264,9 +265,9 @@ PROMPT = """Read {d}/raw.txt — a Korean STT meeting transcript titled "{title}
    익명 화자1, 익명 화자2… in cluster order. If status is not "ok", silently
    skip everything speaker-related.
 1. Write structured Korean meeting notes to {d}/notes.md following
-   "정리 코어" of ~/.claude/commands/meeting-notes.md — read that file
+   "정리 코어" of {rules} — read that file
    first and apply it in its 자동 모드 (unattended: never block on questions).
-   Apply its "STT 오인식 보정" rules with the 사내 용어집 to fix
+   Apply its "STT 오인식 보정" rules (with its 용어집 table, if it has one) to fix
    out-of-context misrecognized words. Also read {glossary}
    if it exists (tab-separated "오인식<TAB>교정" pairs, user-confirmed via the
    console) and apply those corrections with priority — they override guesses. When speaker info is available, add one 참석자 line near the top
@@ -296,7 +297,46 @@ def prompt_text(d, title, mid, notify_done, notify_anon):
     """정리 세션 발사문. 0단계 명령은 관제소 CLI 트리(`config.CLI_ROOT`) 아래 meetings 스크립트다
     (이슈 #1052 판 C — 사용자 site 로는 판 전과 같은 글자)."""
     return PROMPT.format(d=d, title=title, mid=mid, notify_done=notify_done, notify_anon=notify_anon, glossary=GLOSSARY,
-                         spk_identify=os.path.join(CLI_ROOT, "plugins", "meetings", "bin", "spk-identify"))
+                         spk_identify=_spk_identify(), rules=rules_file())
+
+
+def _spk_identify():
+    return os.path.join(CLI_ROOT, "plugins", "meetings", "bin", "spk-identify")
+
+
+def rules_file():
+    """회의록 정리 규칙 파일. 사람이 `~/.claude/commands/meeting-notes.md` 를 두었고 그 안에 발사문이 가리키는 두 절이 있으면 그것,
+    아니면 관제소에 든 것이다(이슈 #20743). 이름만 같은 남의 명령 파일은 두 절이 없어 쓰지 않는다."""
+    own = os.path.expanduser("~/.claude/commands/meeting-notes.md")
+    try:
+        with open(own, encoding="utf-8", errors="replace") as f:
+            heads = {ln.lstrip("#").strip() for ln in f if ln.startswith("#")}
+        if "정리 코어" in heads and any(h.startswith("자동 모드") for h in heads):
+            return own
+    except OSError:
+        pass
+    return os.path.join(CLI_ROOT, "plugins", "meetings", "meeting-notes.md")
+
+
+def tidy_allow(d, line, runs=(), reads=()):
+    """정리 세션(`claude -p`)에 열어 줄 허용 규칙(이슈 #20743) — 물을 사람이 없는 세션이라, 사람의 settings.json 에 규칙이 없으면
+    원문도 못 읽고 끝난다. 그 건의 폴더 `d` 읽고 쓰기, 용어 교정표와 `reads` 읽기, 알림과 명령 `runs` 실행만 연다.
+    알림 줄 `line` 은 관제소의 `bin/notify` 일 때만 연다. 플러그인이 끼운 줄은 `curl`·`bash -c` 일 수 있고, 녹취는 남의 말이 든
+    글이라 그것까지 열면 세션이 바깥으로 글을 보낼 길이 된다. 심볼릭 링크를 지나는 자리는 두 경로를 다 적고, `~` 로 적힌
+    명령은 편 꼴도 적는다 — 세션이 어느 꼴로 부를지 모른다."""
+    def forms(path):
+        path = os.path.abspath(os.path.expanduser(path))
+        return dict.fromkeys((path, os.path.realpath(path)))
+
+    out = [f"{tool}(/{p}/**)" for p in forms(d) for tool in ("Read", "Edit")]
+    out += [f"Read(/{p})" for f in (GLOSSARY, *reads) for p in forms(f)]
+    notify = os.path.join(CLI_BIN, "notify")
+    if prompt_pieces.fill_machine(line).startswith(notify + " "):
+        runs = (*runs, notify)
+    else:
+        print("[meetings] 플러그인이 끼운 알림 줄은 허용 규칙에 넣지 않는다 — 막히면 그 명령을 내 Claude 설정에서 허용한다", file=sys.stderr)
+    out += [f"Bash({c}:*)" for cmd in runs for c in (cmd, os.path.expanduser(cmd))]
+    return list(dict.fromkeys(out))
 
 
 def launch(mid):
@@ -311,17 +351,17 @@ def launch(mid):
     title = prompt_pieces.protect(title)
     url = f"{OPS_SVC_BASE}/meetings/{mid}"
     done = f"회의록 정리 완료: {title}"
-    prompt = prompt_text(d=d, title=title, mid=mid,
-                         notify_done=prompt_pieces.notify_cmd(done, url=url),
-                         notify_anon=prompt_pieces.notify_cmd(
-                             f"{done} · 익명 화자 N명 — 듣고 이름 등록", url=url))
+    lines = (prompt_pieces.notify_cmd(done, url=url),
+             prompt_pieces.notify_cmd(f"{done} · 익명 화자 N명 — 듣고 이름 등록", url=url))
+    prompt = prompt_text(d=d, title=title, mid=mid, notify_done=lines[0], notify_anon=lines[1])
+    allow = tidy_allow(d, lines[0], (f"{_spk_identify()} {mid}",), (rules_file(),))
     # cwd 기본값 `~` 은 미신뢰 폴더라 세션이 trust 프롬프트에 멈춘다(2026-08-10 실측)
     # — 저장소 없는 세션이라 중립 작업 폴더에서 띄우고(이슈 #20179) 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
     # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). 모델 공장값은 opus(기본
     # Fable 회피, 사용자 지시)고, 끝나면 tmux 도 닫는다(once — 잔류 세션 누적 방지).
     try:
         cwd, eid = dispatch.launch_place_open(kind="oneshot")
-        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, once=True, **_launch_opts("tidy"),
+        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, once=True, allow=allow, **_launch_opts("tidy"),
                                   **({"executor": eid} if eid else {}))
     except repos.NoLaunchRepo as e:
         res = ("", 1, str(e))
@@ -376,8 +416,8 @@ def _launch_opts(use):
 
 def raised_run(err):
     """예외로 끝난 발사의 결과 튜플. 안 남기면 앞 회차의 이름이 남아 도는 세션을 끝난 것으로 읽는다. 시한을 넘긴 것은 떴을
-    수도 있어 rc 를 비운다."""
-    return ("", None if isinstance(err, subprocess.TimeoutExpired) else 1, "")
+    수도 있어 rc 를 비운다. 셋째 값은 화면이 보일 까닭이다 — 부르는 쪽이 예외를 삼켜 여기 말고는 안 남는다."""
+    return ("", None if isinstance(err, subprocess.TimeoutExpired) else 1, str(err) or type(err).__name__)
 
 
 def _record_run(mid, res, load=None, write=None):
@@ -390,6 +430,8 @@ def _record_run(mid, res, load=None, write=None):
     if meta is None:
         return
     meta["run"] = {"label": name, "at": int(time.time()), "rc": rc}
+    if rc and str(res[2] or "").strip():        # 뜨지도 못한 발사는 세션 로그가 없다 — 까닭은 여기뿐이다
+        meta["run"]["why"] = str(res[2]).strip()[:300]
     note = dispatch.replaced(res)[1]    # 고른 모델·effort 를 바꿔 띄웠으면 그 한 줄
     if note:
         meta["run"]["note"] = note
@@ -455,6 +497,19 @@ def run_log_tail(meta, lines=15):
         return ""
     keep = [ln for ln in text.splitlines() if not ln.startswith("Permission allow rule")]
     return "\n".join(keep[-lines:]).strip()
+
+
+def fail_card(meta):
+    """정리에 진 까닭 — 회의록과 메모 화면이 함께 쓴다. 세션이 스스로 남긴 마지막 말이 곧 까닭이다(이슈 #801) — 관제소가
+    지어내지 않는다. 세션이 뜨지도 못했으면 발사가 남긴 사유다. 마지막 말은 Markdown 여러 줄이라 alert 의 why(한 줄 글) 대신
+    회의록과 같은 렌더로 낸다."""
+    run = meta.get("run") or {}
+    if run.get("rc"):
+        return ui.alert("정리 세션을 띄우지 못했다", " 재정리로 다시 돌린다.", why=run.get("why") or "까닭이 남아 있지 않다.")
+    last = run_log_tail(meta)
+    return (ui.alert("정리 세션이 완료 표시 없이 끝났다", " 재정리로 다시 돌린다.",
+                     why="아래가 세션의 마지막 말이다." if last else "세션 로그가 남아 있지 않다(최근 20개만 보관).")
+            + (f'<div class="card">{md_html(last)}</div>' if last else ""))
 
 
 def upload_marks(form):
@@ -907,6 +962,8 @@ def _upload_card(token, close):
         f'<form action="{ui.base()}/meetings/upload" method="post" data-draft="meeting-paste">'
         f'{ui.hidden("token", token)}'
         '<input type="hidden" name="source" id="src" value="paste">'
+        # 사람이 올린 글이라는 표지 — 비밀값 검사(`secretgate`)가 자동 수거의 `source=file` 과 가른다
+        '<input type="hidden" name="hand" value="1">'
         '<input type="hidden" name="orig_name" id="oname" value="">'
         '<input type="hidden" name="orig_encoding" id="oenc" value="">'
         '<input type="text" name="title" id="ttl" placeholder="회의명 (비우면 파일명)"'
@@ -1433,14 +1490,7 @@ def render_detail_page(mid, token):
     else:
         main = ("" if failed else f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>') + script
     if failed:
-        # 세션이 스스로 남긴 마지막 말이 곧 실패 사유다(이슈 #801) — 관제소가 지어내지 않는다.
-        # 마지막 말은 Markdown 여러 줄이라 alert 의 why(한 줄 글) 대신 회의록과 같은 렌더로.
-        last = run_log_tail(meta)
-        main = (ui.alert("정리 세션이 완료 표시 없이 끝났다",
-                         " 재정리로 다시 돌린다.",
-                         why=("아래가 세션의 마지막 말이다." if last
-                              else "세션 로그가 남아 있지 않다(최근 20개만 보관)."))
-                + (f'<div class="card">{md_html(last)}</div>' if last else "") + main)
+        main = fail_card(meta) + main
     raw = read_text(mid, "raw.txt") or ""
     attributed = _attributed_raw_html(mid)
     origin = " · ".join(f"{k} {ui.esc(v)}" for k, v in (("출처", source_word(meta)), ("인코딩", meta.get("orig_encoding"))) if v)

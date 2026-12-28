@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 
@@ -342,6 +343,12 @@ def test_이을_때_못_놓으면_안_잇고_닫힌_길이면_다음_차례다(r
 SOCKET_CURL = "curl --noproxy '*' --unix-socket '/a b/c.sock'"
 
 
+def _old(iid, block):
+    """새 꼴의 첨부 줄을 이미 지어 둔 발사문의 옛 `curl` 꼴로 되돌린다(이슈 #20757 전의 `prompt_block`)."""
+    return re.sub(r"\{wd_bin\}/watchdog fetch '(/issues/[^']+)' --out (.*)$",
+                  lambda m: f"{{wd_curl}} -s -o {m[2]} '{issue_file_view.OPS_SVC_BASE}{m[1]}'", block, flags=re.M)
+
+
 def _shape(block, how):
     """첨부 절이 띄우기까지 오는 꼴 — 그대로, 채운 것, 인박스·고친 발사문(채운 뒤 사람 글로 감싼 것)."""
     if how == "그대로":
@@ -351,15 +358,19 @@ def _shape(block, how):
     return filled if how == "채움" else prompt_pieces.protect(filled)
 
 
+@pytest.mark.parametrize("form", ["새", "옛"])
 @pytest.mark.parametrize("how", ["그대로", "채움", "감쌈", "소켓"])
-def test_어느_curl_꼴의_첨부_줄도_놓인_자리가_된다(road, worker, conn, how):
+def test_어느_꼴의_첨부_줄도_놓인_자리가_된다(road, worker, conn, how, form):
     iid = issue(conn)
     fid, _path = attach(conn, iid, "it's {wd_bin}.log", b"x" * 10)
     block = issue_file_view.prompt_block(iid, tracker.files_for(conn, iid))
+    if form == "옛":
+        block = _old(iid, block)
+        assert "{wd_curl} -s -o" in block
     text = f"머리\n{_shape(block, how)}꼬리"
     got = issue_file.far_prompt("w1", text)
     dst = there(worker, iid, fid)
-    assert dst.read_bytes() == b"x" * 10 and f"→ {dst}\n" in got and "curl" not in got and "/issues/" not in got
+    assert dst.read_bytes() == b"x" * 10 and f"→ {dst}\n" in got and "curl" not in got and "watchdog fetch" not in got and "/issues/" not in got
     assert "내려받아" not in got and got.startswith("머리\n\n첨부 파일(참고자료 — ") and got.endswith("꼬리")
     assert got.count("- it's ") == 1 and "wd_bin" in got and ".log (10B) → " in got                 # 이름은 그대로다
 
@@ -368,9 +379,9 @@ def test_인박스_마크_발사의_첨부_절도_놓인다(road, worker, conn):
     iid = issue(conn)
     fid, _path = attach(conn, iid, "mark-1-1.jpg", b"jpg")
     block = inbox._mark_files_block(conn, iid, tracker.get(conn, iid))
-    assert "curl -s -o" in block
+    assert "watchdog fetch" in block
     got = issue_file.far_prompt("w1", prompt_pieces.protect("담은 글" + block))
-    assert f"→ {there(worker, iid, fid)}" in got and "curl" not in got and road.names().count("put") >= 1
+    assert f"→ {there(worker, iid, fid)}" in got and "watchdog fetch" not in got and road.names().count("put") >= 1
 
 
 def test_사람의_문장에_든_첨부_주소는_안_건드린다(conn, monkeypatch):
@@ -379,7 +390,8 @@ def test_사람의_문장에_든_첨부_주소는_안_건드린다(conn, monkeyp
     monkeypatch.setattr(errand, "call", lambda *a, **k: pytest.fail("부탁을 보냈다"))
     url = f"{issue_file_view.OPS_SVC_BASE}/issues/{iid}/file/{fid}"
     text = (f"{url} 는 뭐지\n내가 curl -s -o x '{url}' 를 쳤다\n- 메모 → curl -s -o x '{url}' 라고 적혀 있었다\n"
-            f"- 메모 (1KB) → curl -s -o x 'https://elsewhere.example/issues/{iid}/file/{fid}'")
+            f"- 메모 (1KB) → curl -s -o x 'https://elsewhere.example/issues/{iid}/file/{fid}'\n"
+            f"내가 watchdog fetch '/issues/{iid}/file/{fid}' --out x 를 쳤다\n- 메모 → watchdog fetch '/issues/{iid}/file/{fid}' --out x 라고 적혀 있었다")
     assert issue_file.far_prompt("w1", text) == text
 
 

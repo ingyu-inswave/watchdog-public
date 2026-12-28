@@ -1252,41 +1252,6 @@ def test_handoff_with_receiver_is_done_not_block(recv):
     assert r["lead"] != "block" and r["cause"] is None
 
 
-def test_wait_prefs_factory_and_out_of_list_values():
-    """대기 칸 차례 설정(이슈 #20421 §4) — 행이 없으면 공장값, 선택지 밖은 공장값, 못 읽으면 공장값."""
-    import defaults
-    import people
-    conn = tracker.connect()
-    assert flow.wait_prefs(conn) == flow.WAIT_DEFAULT == {"stall": "stall", "urgent": True, "human": True, "age": "old", "next_n": 3,
-                                                          "next_at": "wait"}
-    assert {k: v for k, v in defaults.factory("ui").items() if k.startswith("issues.order_") or k == "issues.next_n"} == {
-        "issues.order_stall": "stall", "issues.order_urgent": True, "issues.order_human": True,
-        "issues.order_age": "old", "issues.next_n": 3}
-    for k, v in (("issues.order_stall", "fresh"), ("issues.order_urgent", "0"), ("issues.order_human", "0"),
-                 ("issues.order_age", "new"), ("issues.next_n", "5")):
-        tracker.setting_set(conn, k, v)
-    assert flow.wait_prefs(conn) == {"stall": "fresh", "urgent": False, "human": False, "age": "new", "next_n": 5, "next_at": "wait"}
-    tracker.setting_set(conn, "issues.order_age", "foo")
-    tracker.setting_set(conn, "issues.next_n", "7")
-    got = flow.wait_prefs(conn)
-    assert got["age"] == "old" and got["next_n"] == 3
-    conn.close()
-
-    class Broken:
-        def execute(self, *a, **k):
-            raise RuntimeError("깨짐")
-    assert flow.wait_prefs(Broken()) == flow.WAIT_DEFAULT
-    s = defaults.spec("issues.next_n")
-    assert (s.group, s.kind, s.options, s.default, s.scope) == (
-        "ui", "int", ((0, "끔"), (1, "1건"), (3, "3건"), (5, "5건")), 3, "person")
-    assert [k for k in defaults.keys("ui") if k.startswith("issues.")] == [
-        "issues.row_title_lines", "issues.order_stall", "issues.order_urgent", "issues.order_human",
-        "issues.order_age", "issues.next_n", "issues.open_in", "issues.layout", "issues.next_at",
-        "issues.log_fold", "issues.pulse_quiet_min"]
-    assert {"issues.order_stall", "issues.order_urgent", "issues.order_human", "issues.order_age",
-            "issues.next_n"} <= set(people.PERSON_KEYS)
-
-
 def _wi(iid, created, **kw):
     return dict(_issue(iid, tags=kw.pop("tags", "")), created=created, **kw)
 
@@ -1299,45 +1264,26 @@ def _wait_ids(got):
     return [r["iid"] for r in got if r["bucket"] == "wait"]
 
 
-def test_wait_rows_carry_age_class_and_urgency():
+def test_wait_rows_carry_age_and_class():
     by = {r["iid"]: r for r in _rows(_WAIT_ISS)}
     assert by[2]["created"] == "2026-08-01T09:00:00" and by[2]["age"] == 74 and by[5]["age"] is None
     assert by[3]["dg"] == "tidy" and by[1]["dg"] == "other"
-    assert by[4]["urg"] == (0, True, "") and by[1]["urg"] == (2, True, "")
     assert by[3]["issue"]["tags"] == "정리자:사람" and flow.issue_facts(by[3])["owner"] == ""
 
 
-def test_wait_order_factory_is_urgent_human_then_oldest():
-    """공장값(멈춘 것 → 급함 → 사람 몫 → 오래된 것) — 만든 날이 없는 행은 끝."""
-    assert _wait_ids(_rows(_WAIT_ISS)) == [4, 3, 2, 1, 5]
+def test_wait_order_is_urgent_then_due_then_oldest():
+    """급함, 이른 마감, 오래된 것 — 띄운 적이 있거나 정리자가 사람 몫으로 넘겼어도 앞서지 않고, 만든 날이 없는 행은 끝이다(이슈 #20762)."""
+    due = _WAIT_ISS + [_wi(6, "2026-10-13T10:00:00", due="2026-12-01"), _wi(7, "2026-10-13T11:00:00", due="2026-11-01")]
+    assert _wait_ids(_rows(due, sessions={1: (2, "aaaaaaaa")})) == [4, 7, 6, 2, 1, 3, 5]
 
 
-def test_wait_order_follows_prefs():
-    p = dict(flow.WAIT_DEFAULT, urgent=False, human=False, age="new")
-    assert _wait_ids(_rows(_WAIT_ISS, wait_order=p)) == [4, 3, 1, 2, 5]
-
-
-def test_wait_order_stall_first_or_last():
-    """띄운 적 있는 행(`sess_n>0`)이 멈춤 — 공장값은 맨 앞, 「새로 시작할 것 먼저」면 맨 뒤."""
-    sess = {1: (2, "aaaaaaaa")}
-    assert _wait_ids(_rows(_WAIT_ISS, sessions=sess)) == [1, 4, 3, 2, 5]
-    assert _wait_ids(_rows(_WAIT_ISS, sessions=sess, wait_order=dict(flow.WAIT_DEFAULT, stall="fresh"))) == [4, 3, 2, 5, 1]
-
-
-def test_wait_key_is_the_list_order():
-    """목록과 카드가 같은 함수(설계 §3.2) — 대기 행을 `wait_key` 로 다시 줄 세워도 목록 차례 그대로다."""
+def test_wait_order_agrees_with_the_not_started_group():
+    """대기 행의 차례와 이슈 목록 「시작 전」 묶음의 차례가 같다 — 열쇠가 하나다(`issuegroup.start_key`)."""
+    import datetime as dt
+    import issuegroup
     got = [r for r in _rows(_WAIT_ISS) if r["bucket"] == "wait"]
-    assert sorted(got, key=lambda r: flow.wait_key(r, flow.WAIT_DEFAULT)) == got
-
-
-def test_wait_row_carries_blockers_and_tag_word_to_the_final_row():
-    """다음 처리 카드(`nextcard._cands`)는 최종 행의 `blockers`·`tag_word` 로 굴러가지 않는 대기 행을 뺀다(이슈 #20421 리뷰 1) —
-    둘은 앞자리 재료(`_lx`)에만 있다가 `_attach_lead` 에서 버려져 카드가 미완 선행 행을 「판정하기」로 세웠다(사본 콘솔 실측)."""
-    r = _one([_issue(1)], blockers={1: [77]})
-    assert r["bucket"] == "wait" and r["blockers"] == [77]
-    import nextcard
-    first, wait = nextcard._cands([r], flow.WAIT_DEFAULT)
-    assert [x["iid"] for x in first + wait] == []
+    fresh = issuegroup.split(got[::-1], dt.datetime(2026, 10, 14, 9, 0))["fresh"]
+    assert [r["iid"] for r in fresh] == [r["iid"] for r in got] == [4, 2, 1, 3, 5]
 
 
 # ── 배치 세션·자동 수리 이슈의 갈래 `job`(이슈 #20277) ──────────────────────────

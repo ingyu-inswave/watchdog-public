@@ -415,6 +415,7 @@ ADDR_EXPR_OK = {
     ("href", "rel(name)"),                                                # /show 폴더 목록 — 그 폴더 안 상대 주소(격리 문서라 콘솔 접두를 붙이면 깨진다, 이슈 #20398)
     ("src", "rel(name)"),
     ("href", "rel(d)"),
+    ("href", "direct_href(target)"),                                    # 도메인으로 연 「등록한 기기」 카드 — 직접 주소의 바깥 절대 주소(이슈 #20757)
 }
 _DATA_ADDR_NAME = re.compile(r"url|href|frag|link", re.I)             # data-* 칸의 값 식 이름이 주소처럼 읽히면 접두를 요구한다
 

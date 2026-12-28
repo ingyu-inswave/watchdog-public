@@ -44,7 +44,7 @@ while IFS= read -r -d '' F; do
   else ENC="utf-16le"; iconv -f UTF-16LE -t UTF-8 "$F" > "$TMP" 2>/dev/null || { rm -f "$TMP"; log "인코딩 실패: $F"; continue; }
   fi
   B="$(basename "$F")"; T="${B%.txt}"; T="${T%.TXT}"; T="${T%_original}"; T="${T#음성 }"
-  CODE=$(curl ${VIA[@]+"${VIA[@]}"} -s -o /dev/null -w '%{http_code}' -m 30 \
+  CODE=$(curl ${VIA[@]+"${VIA[@]}"} -s -o /dev/null -w '%{http_code}' -m 30 -H @<(printf 'X-Watchdog-Token: %s\n' "$TOKEN") \
     --data-urlencode "token@"<(printf %s "$TOKEN") --data-urlencode "title=$T" \
     --data-urlencode "source=file" --data-urlencode "orig_name=$B" \
     --data-urlencode "orig_encoding=$ENC" --data-urlencode "text@$TMP" \

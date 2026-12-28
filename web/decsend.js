@@ -32,6 +32,8 @@
   }
   /* 오류 본문 → 까닭 글. 서버 `_page` 는 카드 하나(`.card`)에, `handle_answer` 의 거절은 맨 글이다 */
   function causeOf(status, text){
+    var S = window.wdSecret, gate = S && S.answered(status, text);      /* 비밀값으로 보여 막힌 답(이슈 #20765) — 화면 한 장이라 글을 긁으면 단추 이름까지 딸려 온다 */
+    if (gate) return gate.said;
     var t = '';
     try {
       var doc = new DOMParser().parseFromString(String(text || ''), 'text/html'), c = doc.querySelector('.card');
@@ -66,7 +68,7 @@
     var fd = new FormData();
     o.pairs.forEach(function(kv){ fd.append(kv[0], kv[1]); });
     o.files.forEach(function(f){ fd.append('img', f, f.name || 'image.png'); });
-    var x = new XMLHttpRequest();
+    var x = new XMLHttpRequest(), next = null;
     x.open('POST', o.url);
     x.upload.onprogress = function(e){
       if (end) return;
@@ -75,12 +77,19 @@
     x.onreadystatechange = function(){
       if (end || x.readyState < 2) return;
       if (x.status === 200 && x.responseURL && landed(x.responseURL)) { end = 'ok'; try { x.abort(); } catch (y) {} o.onOk(); return; }
-      if (x.readyState === 4) { end = 'bad'; o.onFail(x.status ? causeOf(x.status, x.responseText) : CUT); }
+      if (x.readyState !== 4) return;
+      end = 'bad';
+      var S = window.wdSecret, gate = S && S.answered(x.status, x.responseText), tk = o.pairs.filter(function(kv){ return kv[0] === 'token'; })[0];
+      var fail = function(){ o.onFail(x.status ? causeOf(x.status, x.responseText) : CUT); };
+      if (!gate) { fail(); return; }
+      /* 비밀값으로 보여 막혔다(이슈 #20765) — 아무것도 저장되지 않았다. 「그대로 보낸다」면 같은 답을 처음부터 다시 올린다 */
+      S.ask(gate, {verb: '보낸다', token: tk ? tk[1] : '', n: o.files.length}).then(function(how){ if (how === 'allow') next = upload(o); else fail(); });
     };
     x.onerror = function(){ if (!end) { end = 'bad'; o.onFail(CUT); } };
     x.onabort = function(){ if (!end) { end = 'stop'; if (o.onStop) o.onStop(); } };
     x.send(fd);
     return {total: total, stop: function(){
+      if (next) { next.stop(); return; }
       if (end) return;
       end = 'stop';
       try { x.abort(); } catch (y) {}

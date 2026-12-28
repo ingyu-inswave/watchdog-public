@@ -1046,6 +1046,9 @@ def _row(conn, c, now, cwd="", name=""):
            # 회차의 출처와 발사 때 이름(이슈 #20277) — 머지 큐 수리 세션(`origin=repair`, `merge-<큐>-…`)을 이슈 행이 알아본다
            "origin": rnd.origin, "label": rnd.label,
            "pulse": c.pulse and dict(c.pulse, kind=v.kind)}        # `after` 행은 판정이 바뀐 뒤의 종류를 싣는다
+    if v.kind == "decision":
+        # 열린 결정이 없었다면의 판정(이슈 #20762) — 결정은 세션이 일하면서도 열려 있어, 이슈 목록이 도는 것과 멈춘 것을 이것으로 가른다
+        row["under"] = list(verdict(sig._replace(open_decisions=())))
     if sig.pc or rnd.pc:
         row["pc"] = sig.pc or rnd.pc        # 닿는지는 캐시 밖에서 잰다(`with_pcs`)
     if rnd.iid is None:
@@ -1072,6 +1075,7 @@ def _row(conn, c, now, cwd="", name=""):
         st = utc_to_kst((c.mrow or {}).get("started_at")) if c.mrow else None
         to = c.end if v.kind == "rest" and c.end else now
         row["run"] = run_text(_mins(to, st), v.kind != "rest") if st and sig.live else ""
+        row["began"] = _iso(st) if st else ""        # 회차 장부에 없는 세션이라 `start` 가 빈다 — 기록이 말하는 시작(이슈 #20762)
     t = c.total
     if rnd.iid is not None and t is not None and t.rounds > 1:
         # 이슈 줄 시간도 비용처럼 전 회차 합이다(이슈 #20485 5-1) — 몇 회차인지는 `rounds`, 빠진 회차는 풀이(`cost_tip`)에 센다

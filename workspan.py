@@ -499,6 +499,11 @@ def warn(where, exc):
     print(f"[workspan] {where}: 일 층 실패(일 없이 그린다): {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
 
+def waiting_ids(works):
+    """닫혔는데 일이 안 끝난 처음 이슈 번호들(`works` 는 `index` 의 값) — 목록이 사슬에서 떼어 제 행으로 세우고, 그 행은 끝남 탭에 선다."""
+    return {b["first"] for b in works.values() if b["first_state"] == "done" and not b["end"]}
+
+
 def safe_index(conn, where="index"):
     """`index` 를 읽되 일 층이 터지면 stderr 한 줄(`warn`)을 남기고 `{}` — 목록을 짓는 화면이 일 요약 하나 때문에 죽지 않게 한다.
     `where` 는 로그에 남길 부른 자리."""
@@ -537,6 +542,21 @@ def pending_word(conn, iid):
     except Exception as e:  # noqa: BLE001 — 낱말 하나 때문에 검색·이동이 죽으면 안 된다
         warn(f"pending_word #{iid}", e)
         return None
+
+
+def waiting_on(conn, ids):
+    """`ids`(이슈와 그 사슬 구성원) 가운데 하나라도 끝나야 일이 끝나는 닫힌 처음 이슈 번호들, 작은 번호부터 — 오른쪽 판의 「기다리는 이슈」. 목록은 행이
+    다 있어 `flow_view._held` 가 행에서 찾고, 판은 행이 하나뿐이라 여기서 읽는다. 일 층이 터지면 빈 목록이다(stderr 한 줄)."""
+    try:
+        ids = set(ids)
+        out = []
+        for first in sorted({first_of(conn, i) for i in ids} - ids - {None}):
+            if pending_word(conn, first) and ids & set(work_of(conn, first)["blocking"]):
+                out.append(first)
+        return out
+    except Exception as e:  # noqa: BLE001 — 값 한 줄 때문에 판이 죽으면 안 된다
+        warn("waiting_on", e)
+        return []
 
 
 def preview_meta(work, row_id):

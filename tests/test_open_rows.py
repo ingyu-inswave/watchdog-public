@@ -98,7 +98,7 @@ def test_the_unfolded_line_of_a_sibling_has_stage_and_state(conn, sess):
     root, _wait, work = _split(conn, "open", "doing")
     sess.append(_sess(work, "work", "sub"))
     rows = _rows(conn)
-    kid = _row_of(_html(rows), f"kid-{root}-{work}")
+    kid = _row_of(_html(rows, tab="done"), f"kid-{root}-{work}")
     r = _own(rows, work)
     assert issuestage.UNKNOWN not in kid and r["stage"]["w"] in kid
     assert fv.row_tail(r, skip=root) and fv.row_tail(r, skip=root) in kid
@@ -124,7 +124,7 @@ def test_a_decision_of_the_hidden_sibling_reaches_my_turn(conn, sess):
     assert (_own(rows, work)["bucket"], _own(rows, work)["ask_iid"]) == ("me", work)
     assert (_own(rows, wait)["bucket"], _own(rows, wait)["ask_iid"]) == ("wait", None)
     assert fv.row_href(_own(rows, work)).startswith(f"/issues/{work}/talk")
-    assert fv.tab_counts(rows)["work"]["n"] == len(fv.counted_rows(rows))
+    assert fv.tab_counts(rows)["work"]["n"] == len(fv.me_order(rows))
 
 
 def test_the_panel_is_the_issue_itself(conn, sess):

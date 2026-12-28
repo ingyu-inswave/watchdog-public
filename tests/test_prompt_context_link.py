@@ -31,8 +31,7 @@ def test_brief_body_is_not_pasted_into_the_prompt():
 
 def test_prompt_carries_the_brief_url_and_how_to_read_it():
     p = issues.session_prompt(_row())
-    assert f"{OPS_SVC_BASE}/projects/pj/brief" in p
-    assert "curl" in p                       # 읽는 법까지 줘야 실제로 읽는다
+    assert "{wd_bin}/watchdog fetch '/projects/pj/brief'" in p       # 읽는 법까지 줘야 실제로 읽는다
 
 
 def test_prompt_keeps_the_first_line_as_a_handle():

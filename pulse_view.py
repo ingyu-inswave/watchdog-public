@@ -1,16 +1,16 @@
-"""pulse_view — 진행 중 줄의 출력 칸, 「진행 중」 머리의 합, 값 표의 두 줄(이슈 #20699).
+"""pulse_view — 처리 중 줄의 출력 칸, ⋯ 의 「처리 중 합계」, 값 표의 두 줄(이슈 #20699).
 
 값은 `outpulse.entry` 가 낸 dict 그대로 받고 여기는 글과 html 만 짓는다. 문장은 `said` 한 곳에만 있다 — 처음 그린 목록과 5초마다
 고쳐 쓰는 `/issues/pulse` 가 같은 함수를 불러야 두 글이 안 갈린다. `outpulse` 를 import 하지 않는다(그쪽이 이 모듈을 부른다).
 
-`now` 는 모두 epoch 초다. 모르는 값은 None 이고 0 으로 적지 않는다. 클래스는 칸 `wf-tk`, 머리의 합 `wf-tka`, 그 안은 모두 `wtk-…` 다
+`now` 는 모두 epoch 초다. 모르는 값은 None 이고 0 으로 적지 않는다. 클래스는 칸 `wf-tk`, 합계 `wf-tka`, 그 안은 모두 `wtk-…` 다
 (CSS 는 `web/shell.css` 「진행 중 줄의 출력 칸」)."""
 import math
 
 import ui
 
 ROW_FULL = 7000         # 줄의 막대가 꽉 차는 1분 출력
-TOTAL_FULL = 20000      # 머리의 합 막대가 꽉 차는 1분 출력 — 여러 세션이 겹쳐 줄의 자보다 크다
+TOTAL_FULL = 20000      # ⋯ 의 「처리 중 합계」 막대가 꽉 차는 1분 출력 — 여러 세션이 겹쳐 줄의 자보다 크다
 FLOOR = 12              # %. 출력이 있던 분은 아무리 적어도 이만큼 선다
 
 
@@ -18,7 +18,7 @@ FLOOR = 12              # %. 출력이 있던 분은 아무리 적어도 이만�
 # 반올림은 정수로 한다 — 화면 스크립트가 같은 셈을 하는데 두 언어의 소수 반올림은 딱 절반인 값에서 갈린다.
 
 def unit(n) -> str:
-    """950 · 8.7K · 129.2K · 1.20M — 회차, 머리의 합, 「+N」. 소수를 남겨 새 출력마다 숫자가 움직여 보인다."""
+    """950 · 8.7K · 129.2K · 1.20M — 회차, 합계, 「+N」. 소수를 남겨 새 출력마다 숫자가 움직여 보인다."""
     n = int(n)
     if n < 1000:
         return str(n)
@@ -134,27 +134,29 @@ def _minutes(bars, full, live):
             + "".join(f'<i><em{m} style="height:{height(v, full)}%"></em></i>' for v, m in zip(bars, marks)) + "</span>")
 
 
-def cell(e, now) -> str:
-    """줄의 칸. 화면 스크립트가 이 클래스와 `data-` 이름으로 찾아 고친다. 토큰을 모르면 막대도 숫자도 없이 진행 시간만 선다."""
+def cell(e, now, *, slim=False) -> str:
+    """줄의 칸. 화면 스크립트가 이 클래스와 `data-` 이름으로 찾아 고친다. 토큰을 모르면 막대도 숫자도 없이 진행 시간만 선다.
+    slim: 작업 목록의 칸(이슈 #20762) — 막대와 「34.7K 토큰」뿐이다. 진행 시간은 행의 첫 칸이 말하고 나머지는 올림 글과 값 표에 있다. 토큰을 모르는
+    동안에도 빈 칸은 선다 — 알게 되면 화면 스크립트가 거기에 채운다."""
     s = said(e, now)
     tip = ui.esc(s["tip"])
     num = f"<b>{unit(e['round'])}</b> " if e["round"] is not None else ""
-    return (f'<span class="wf-tk" data-tk="{ui.esc(e["key"])}" data-n="{"" if e["round"] is None else e["round"]}" data-k="{e["wait"]["k"]}"'
-            f' role="img" aria-label="{tip}" title="{tip}">{_bars(e)}'
-            f'<span class="wtk-num">{num}<span class="wtk-run">{s["run"]}</span></span>'
+    head = (f'<span class="wf-tk{" slim" if slim else ""}" data-tk="{ui.esc(e["key"])}" data-n="{"" if e["round"] is None else e["round"]}" data-k="{e["wait"]["k"]}"'
+            f' role="img" aria-label="{tip}" title="{tip}">{_bars(e)}')
+    if slim:
+        return head + f'<span class="wtk-num">{num + "토큰" if num else ""}</span></span>'
+    return (head + f'<span class="wtk-num">{num}<span class="wtk-run">{s["run"]}</span></span>'
             f'<span class="wtk-sub"><span class="wtk-d">{s["sub"]}</span><span class="wtk-m">{s["subm"]}</span></span><i class="wtk-plus"></i></span>')
 
 
-def total(rows, now) -> str:
-    """머리의 합 — 받은 줄들의 이번 회차 출력과 최근 10분을 그대로 더한다. 토큰을 아는 줄이 없으면 빈 글. `now` 는 `cell` 과 짝을 맞춘
-    자리다(글에 흐르는 시각이 없다)."""
+def total(rows):
+    """⋯ 의 「처리 중 합계」 — 받은 줄들의 이번 회차 출력과 최근 10분을 그대로 더한다. 토큰을 아는 줄이 없으면 숨은 채 선다. 도는 이슈가 생기면
+    web/outpulse.js 가 켠다."""
     got = [r["tk"] for r in rows if r.get("tk") and r["tk"]["round"] is not None]
-    if not got:
-        return ""
-    n, bars = sum(e["round"] for e in got), [sum(x) for x in zip(*(e["bars"] for e in got))]
-    tip = f"진행 중 {len(got)}개 줄의 이번 회차 출력 합 {n:,}토큰 · 최근 10분 {sum(bars):,}토큰"
-    return (f'<span class="wf-tka" data-tka data-n="{n}" title="{tip}">{_minutes(bars, TOTAL_FULL, any(e["live"] for e in got))}'
-            f"<span>합 <b>{unit(n)}</b></span></span>")
+    n, bars = sum(e["round"] for e in got), [sum(x) for x in zip(*(e["bars"] for e in got))] or [0] * 10
+    tip = f"처리 중 {len(got)}개 줄의 이번 회차 출력 합 {n:,}토큰 · 최근 10분 {sum(bars):,}토큰"
+    return (f'<div class="wf-tka" data-tka data-n="{n}" title="{tip}"{"" if got else " hidden"}><span>처리 중 합계</span>'
+            f'{_minutes(bars, TOTAL_FULL, any(e["live"] for e in got))}<span><b>{unit(n)}</b> 토큰</span></div>')
 
 
 def table(e, now) -> dict:

@@ -228,7 +228,6 @@ def test_page_loads_mine_scripts_only_on_mine_tab(monkeypatch):
     rows = _mrows([_me(1)])
     monkeypatch.setattr(fv, "_build", lambda now: (rows, [], "", {}, {}))
     monkeypatch.setattr(fv, "_halts", lambda: [])
-    monkeypatch.setattr(fv, "_wait_n", lambda: None)
     mine_page = fv.render_page("T", now=NOW, t="mine")
     work_page = fv.render_page("T", now=NOW, t="work")
     for js in (ui.MINEMEMO_JS, ui.MINEDRAG_JS, ui.MINELINE_JS, ui.MINEWEEK_JS):

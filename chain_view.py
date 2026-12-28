@@ -147,8 +147,8 @@ def render_page():
     보기라 폼 토큰을 받지 않는다. 다른 거르기 쿼리는 부르는 쪽이 넘기지 않는다(I15 — 판정이 거르기를 모른다). 도구줄에는
     거르기 칸이 없고(이슈 #2344 판단 47 — 들어온 길은 ⋯ 「사슬 보기」), 제목 줄 탭 끝에 「사슬」이 켜진 채 선다(이슈 #20619)."""
     import flow_view
-    body = (flow_view._sink_band(team=True) + flow_view.toolbar("chains")
+    body = (flow_view._sink_band(team=True) + flow_view.toolbar_js("chains")
             + ui.frag(ui.with_peek(FRAG_PATH), FRAG_TITLE, "subdirectory_arrow_right"))     # 조각이 잠시 보기를 잇는다(이슈 #20179 판 4)
     return ui.page(flow_view.TITLE, body, active="/issues",
-                   head_tabs=flow_view.tabs_html(flow_view.cached_counts(), flow_view.CHAINS_TAB),
+                   head_tabs=flow_view.tabs_html({}, flow_view.CHAINS_TAB), head_bar=flow_view.toolbar("chains"),
                    head=flow_view.stage_head(flow_view.CHAINS_TAB))

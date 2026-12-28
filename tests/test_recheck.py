@@ -55,7 +55,6 @@ def test_clean_note_is_one_line_60():
 
 def test_constants():
     assert recheck.NOTE_MAX == 60
-    assert recheck.OPEN_PAST == 3
     assert recheck.QUICK == (("내일", 1), ("한 주 뒤", 7), ("두 주 뒤", 14), ("4주 뒤", 28))
 
 

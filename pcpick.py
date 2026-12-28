@@ -84,7 +84,8 @@ def _takers(rows):
     return [r for r in rows if r["ssh"] != "local" and r["jobs"] == "session" and r["session_slots"] and not leaving(r)]
 
 
-_LATE = {"power": "전원에 안 꽂혀", "net": "사내망 밖이라", "closed": "제 쪽에서 닫혀 있어"}      # `pcs.reasons` 가운데 세션에도 듣는 것
+_LATE = {"power": "전원에 안 꽂혀", "net": "사내망 밖이라", "closed": "제 쪽에서 닫혀 있어",      # `pcs.reasons` 가운데 세션에도 듣는 것
+         "cap_day": "오늘 트래픽 한도를 넘어", "cap_hour": "1시간 트래픽 한도를 넘어"}      # 작업자만이다 — 관제소 PC 의 세션은 넘어도 뜬다
 
 
 class Facts:

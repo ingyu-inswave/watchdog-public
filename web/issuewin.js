@@ -31,11 +31,13 @@
     var m = /^#iw=(\d+)\/(talk|info)$/.exec(String(h || ''));
     return m ? {iid: m[1], face: m[2]} : null;
   }
-  function orderOf(items){
-    var out = [], seen = {};
+  /* from: 연 행의 열쇠 — 같은 이슈가 목록에 두 번 서면(끝남 줄과 접이, 이슈 #20762) 연 자리가 차례의 자리다. 없으면 먼저 선 자리 */
+  function orderOf(items, from){
+    var out = [], seen = {}, own = null;
+    for (var j = 0; from && j < items.length; j++) if (items[j].key === from) own = faceOf(items[j].href);
     for (var i = 0; i < items.length; i++){
       var f = faceOf(items[i].href);
-      if (!f || seen[f.iid]) continue;
+      if (!f || seen[f.iid] || (own && f.iid === own.iid && items[i].key !== from)) continue;
       seen[f.iid] = 1;
       out.push({iid: f.iid, key: items[i].key || ''});
     }
@@ -169,13 +171,13 @@
   /* 차례 — 목록 안 보이는 행(`_kb0.rows()` 가 숨은 행·접힌 묶음을 빼고 펼친 관련 이슈 줄은 넣는다)의 주 링크. 새로 고침 복원과 폰 넘김 자리가
      `wd.iw.order` 를 읽는다 */
   function rowsOrder(){
-    var l = list(), kb = W._kb0, items = [];
+    var l = list(), kb = W._kb0, items = [], at = D.activeElement && D.activeElement.closest ? D.activeElement.closest('[data-nav-item][data-key]') : null;
     if (l && kb) kb.rows().forEach(function(x){
       if (!l.contains(x.row)) return;
       var a = x.row.matches('a[data-nav-main][href]') ? x.row : x.row.querySelector('a[data-nav-main][href]');
       items.push({key: x.row.getAttribute('data-key') || '', href: a ? a.getAttribute('href') : ''});
     });
-    return P.orderOf(items);
+    return P.orderOf(items, at && l && l.contains(at) ? at.getAttribute('data-key') : '');
   }
   function snap(){
     S.order = rowsOrder();

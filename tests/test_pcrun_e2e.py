@@ -320,6 +320,18 @@ def test_api_says_which_pc_it_is_and_keeps_the_name_refusal_apart(monkeypatch, n
     assert not isinstance(got.value, pcrun.ApiDown) and sent == [name or "?"]
 
 
+def test_api_looks_the_token_up_every_time(monkeypatch):
+    """실행이 도는 사이에 토큰 파일이 바뀐다(이슈 #20757) — 끝난 뒤의 보고가 옛 값으로 가면 머지가 기반 실패로 읽는다."""
+    mod, sent, now = _load_cli(), [], ["one"]
+    monkeypatch.setattr(mod.config, "cli_token", lambda: (now[0], "http://127.0.0.1:1"))
+    monkeypatch.setattr(mod.config, "cli_request", lambda *a, resolved, **kw: sent.append(resolved[0]) or io.BytesIO(b"{}"))
+    api = mod.make_api()
+    api("run-begin", {})
+    now[0] = "two"
+    api("run-update", {})
+    assert sent == ["one", "two"]
+
+
 def test_api_folds_every_failure_into_api_down(monkeypatch):
     mod = _load_cli()
     import pcrun

@@ -1110,35 +1110,51 @@ def test_the_new_generation_with_only_a_command_running_takes_it(conn, env, iid,
     monkeypatch.setattr(tracker, "leases_open", lambda *x: [{"new_bg": "dddd0000"}])
     env.up = {sd.SID2: "busy"}
     sessionctl.put_marker(sd.SID2, tracker.add_session_ctl(conn, iid, sd.SID2, "stop", "p1"), "p1", 0)
-    assert _after_job(conn, env.send(conn, iid, "새 세대로", hold=0.0)[1]["chat_id"])["turn"]
+    first = env.send(conn, iid, "새 세대로", hold=0.0)[1]
+    assert first["state"] == "after"
     env.up = {sd.SID2: "shell"}
     assert env.send(conn, iid, "새 세대로", hold=0.0)[1]["state"] == "sent"
 
 
-def test_without_a_stop_a_session_running_a_command_is_as_before(conn, env, iid):
-    """보통 글은 바로 가고, 사람이 고른 「끝난 뒤 보내기」는 그 명령까지 기다린다."""
-    env.up[sd.SID] = "shell"
-    assert env.send(conn, iid, "보통 글", hold=0.0)[1]["state"] == "sent"
+def test_an_after_message_does_not_wait_for_the_background_command(conn, env, iid):
+    """사람이 고른 「끝난 뒤 보내기」도 턴만 기다린다(이슈 #20713). 턴이 이미 끝났으면 뒤에서 명령이 돌아도 지금 간다."""
     cid = env.send(conn, iid, "끝나면", hold=0.0, when="after")[1]["chat_id"]
-    assert not _after_in(env, conn, cid, "shell") and _row(conn, cid)["state"] == "after"
-    assert env.said() == ["보통 글"] and _after_in(env, conn, cid, "idle") and env.said()[-1] == "끝나면"
+    assert not _after_in(env, conn, cid, "busy") and _row(conn, cid)["state"] == "after" and env.posts == []
+    assert _after_in(env, conn, cid, "shell") and env.said() == ["끝나면"]
+    for when in ("now", "after", "stop"):
+        assert env.send(conn, iid, when, hold=0.0, when=when)[1]["state"] == "sent"
+    assert env.said() == ["끝나면", "now", "after", "stop"]
 
 
-def test_a_message_waiting_for_the_command_does_not_hold_the_rewrite(conn, env, iid, tmp_path, monkeypatch):
-    """먼저 건 「끝난 뒤 보내기」는 명령까지 기다린다. 멈춘 뒤 고친 글은 그 뒤에 서지 않는다."""
+@pytest.mark.parametrize("status", ["shell", "idle"])
+@pytest.mark.parametrize("when", ["after", "stop"])
+def test_an_after_message_stands_behind_the_one_still_waiting(conn, env, iid, status, when):
+    """턴은 끝났는데 먼저 건 글이 아직 서 있다(고리는 15초에 한 번) — 뒤에 건 글이 앞지르지 않는다(이슈 #20713)."""
+    first = env.send(conn, iid, "먼저", hold=0.0, when="after")[1]["chat_id"]
+    env.up[sd.SID] = status
+    obj = env.send(conn, iid, "나중", hold=0.0, when=when)[1]
+    assert obj["state"] == "after" and "stop_note" not in obj and env.posts == []
+    assert not _after_in(env, conn, obj["chat_id"], status) and _after_in(env, conn, first, status)
+    sessionchat._AFTER_LAST.clear()                        # 앞 글의 턴이 돌고 끝났다
+    assert _after_in(env, conn, obj["chat_id"], status) and env.said() == ["먼저", "나중"]
+
+
+def test_messages_go_in_the_order_they_were_left_even_with_a_stop(conn, env, iid, tmp_path, monkeypatch):
+    """먼저 건 「끝난 뒤 보내기」와 멈춘 뒤 고친 글이 함께 서 있으면 건 차례로 간다."""
     _solo(conn, iid, tmp_path, monkeypatch)
     first = env.send(conn, iid, "다 끝나면", hold=0.0, when="after")[1]["chat_id"]
     assert _act(env, conn, iid, "stop")[1]["ok"]
     b, c = (env.send(conn, iid, t, hold=0.0)[1]["chat_id"] for t in ("고친 글", "그다음 글"))
-    assert not _after_in(env, conn, first, "shell") and not _after_in(env, conn, c, "shell")            # 멈춘 뒤의 글끼리는 보낸 차례다
-    assert not _after_in(env, conn, b, "idle")                                                          # 다 끝났으면 먼저 건 글이 먼저다
-    assert _after_in(env, conn, b, "shell") and env.said() == ["고친 글"]
-    assert _row(conn, first)["state"] == "after"
+    for cid, behind in ((first, (b, c)), (b, (c,)), (c, ())):
+        assert not any(_after_in(env, conn, x, "shell") for x in behind)
+        assert _after_in(env, conn, cid, "shell")
+        sessionchat._AFTER_LAST.clear()
+    assert env.said() == ["다 끝나면", "고친 글", "그다음 글"]
 
 
 @pytest.mark.parametrize("stopped", [True, False])
-def test_a_relay_keeps_what_the_message_waits_for(conn, env, iid, tmp_path, monkeypatch, stopped):
-    """새 세션으로 넘기며 일을 다시 걸어도, 멈춤 때문에 선 글과 사람이 고른 「끝난 뒤 보내기」가 갈린다."""
+def test_a_relayed_message_waits_only_for_the_turn(conn, env, iid, tmp_path, monkeypatch, stopped):
+    """새 세션으로 넘기며 일을 다시 건 글도 새 세션의 턴만 기다린다."""
     import forcerelay
     _solo(conn, iid, tmp_path, monkeypatch)
     if stopped:
@@ -1146,7 +1162,7 @@ def test_a_relay_keeps_what_the_message_waits_for(conn, env, iid, tmp_path, monk
     cid = env.send(conn, iid, "뒷글", hold=0.0, **({} if stopped else {"when": "after"}))[1]["chat_id"]
     assert tracker.repark_chat(conn, cid, kind="after", only_from="after") == 1
     assert forcerelay.deliver(conn, iid, sid=sd.SID, sock="/s/new", post=env.post, n_new=2) == 1
-    assert _after_in(env, conn, cid, "shell") is stopped
+    assert not _after_in(env, conn, cid, "busy") and _after_in(env, conn, cid, "shell")
 
 
 # ── 2차 고침 — 잇고 거두기 ────────────────────────────────────────────────────

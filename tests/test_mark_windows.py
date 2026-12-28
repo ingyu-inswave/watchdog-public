@@ -2,6 +2,7 @@
 
 지키는 것: 리포트 열람의 CSP 는 응답 nonce 하나만 열고(본문 스크립트는 계속 막힘), 내려받기(`?dl=1`)는
 저장본 그대로다. 라우트는 LiveConsole 로 실제로 지나가며 잰다 — 순수 함수만 재면 배선이 죽어도 초록이다."""
+import json
 import os
 import re
 import sys
@@ -100,12 +101,23 @@ def test_with_view_bar_without_nonce_adds_no_toggle():
 
 # ── /docs 문서 창 ────────────────────────────────────────────────────────
 
+def test_the_secret_notice_comes_first_and_brings_its_own_colors():
+    """별도 창에는 셸 묶음이 없다(이슈 #20765) — 알림이 마킹보다 먼저 서야 그 `fetch` 를 감싸고, 셸 토큰을 부르는 이름마다 값이 있어야 한다."""
+    js = ui.SECRETGATE_FLOAT_JS
+    css = json.loads(js[len("window.wdSecretCss="):js.index(";\n")])
+    used, light = set(re.findall(r"var\((--[\w-]+)\)", css)), re.search(r"\.sg\{([^}]*)\}", css)[1]
+    assert used <= set(re.findall(r"(--[\w-]+):", light)), used
+    assert "--surface:#fff" in light and "--surface:#171b21" in re.search(r"\.sg\[data-scheme=dark\]\{([^}]*)\}", css)[1]
+    assert ui.SECRETGATE_CSS in css and js.endswith(ui.SECRETGATE_JS)
+    assert not re.search(r"</?(script|style)\b|<!--", js)
+
+
 def test_docs_html_gets_bar_then_float_toggle():
     out = docs_page.adapt_html(b"<html><body><p>D</p></body></html>",
                                docs_page.HTML_TYPE).decode("utf-8")
     assert out.index("<body>") < out.index('class="topmark markfloat"') < out.index("<p>D</p>")
     assert docs_page._bar().decode("utf-8") in out
-    assert "<script>" + ui.MARK_STORE_JS + "\n;\n" + ui.MARK_JS in out          # 문서 CSP 는 inline 허용 — nonce 없음
+    assert "<script>" + ui.SECRETGATE_FLOAT_JS + "\n;\n" + ui.MARK_STORE_JS + "\n;\n" + ui.MARK_JS in out          # 문서 CSP 는 inline 허용 — nonce 없음
     # 바 없는(속성 붙은 body) 문서는 종전대로 손대지 않는다
     raw = b'<html><body class="x">D</body></html>'
     assert docs_page.adapt_html(raw, docs_page.HTML_TYPE) == raw

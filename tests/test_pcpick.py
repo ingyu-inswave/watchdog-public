@@ -913,3 +913,23 @@ def test_등록에서_지운_PC_에_남은_마지막_값의_터미널은_대화�
     os.utime(Pc("w1").path("live.json"), (old, old))          # 끊긴 지 오래다
     pcs.delete(conn, "w1")
     assert plainchat.restart(conn, iid, "다시")["ok"] and ran == ["w2"]
+
+
+@pytest.mark.parametrize("code,day,hour,why", [("cap_day", 21, 0, "w1 이 오늘 트래픽 한도를 넘어 기다린다"),
+                                              ("cap_hour", 1, 6, "w1 이 1시간 트래픽 한도를 넘어 기다린다")])
+def test_트래픽_한도를_넘은_작업자는_새_세션을_안_받고_관제소_PC_는_넘어도_뜬다(conn, two, told, tmp_path, code, day, hour, why):  # noqa: F811
+    traffic = {"day": day << 30, "hour": hour << 30, "since": None, "at": time.time()}
+    conn.execute("UPDATE pc SET net_cap_gb=20, net_hour_gb=5")
+    conn.commit()
+    ok = {"nproc": 10, "load5_core": 0.1, "mem_avail_pct": 60.0, "version": 9}
+    pcs.write_state(config.PCS_STATE_PATH, [{"name": "hub", "sample": {**ok, "load5_core": 0.5}, "traffic": traffic},
+                                            {"name": "w1", "sample": ok, "traffic": traffic},
+                                            {"name": "w2", "sample": {**ok, "load5_core": 0.2}, "traffic": None}], time.time())
+    assert sessguard.launch_pc(conn, new(conn)) == "w2"
+    (tmp_path / "aa").rmdir()
+    alive("w2", places=["/딴곳"])
+    iid = new(conn)
+    assert launchgate.held_why(fire(conn, iid)) == why and told == []
+    pcs.write_state(config.PCS_STATE_PATH, [{"name": n, "sample": ok, "traffic": traffic} for n in ("hub", "w2")]
+                    + [{"name": "w1", "sample": ok, "traffic": None}], time.time())
+    assert auto(conn, new(conn)) == ("", "w1")

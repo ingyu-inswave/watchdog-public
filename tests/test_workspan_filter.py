@@ -95,7 +95,7 @@ def test_turn_rows_carry_data_first_only_for_works_of_two_or_more(conn, cold, wo
     c = works
     h = fv.render_list(_rows(conn), token="T")
     assert _data_first(h, c["b"]) == _data_first(h, c["l"]) == c["a"]
-    assert _data_first(h, c["a"]) == c["a"]                        # 처음 이슈 행도 제 번호(「일 아직」 행)
+    assert _data_first(fv.render_list(_rows(conn), token="T", tab="done"), c["a"]) == c["a"]                        # 처음 이슈 행도 제 번호(「일 아직」 행)
     assert _data_first(h, c["z"]) is None                          # 이슈 하나뿐인 일 — 싣지 않는다
 
 

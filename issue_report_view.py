@@ -397,6 +397,7 @@ def with_view_bar(conn, iid, rid, data, nonce=None):
     if len(reports) > 1:
         bar += sibling_nav(iid, rid, reports, report_rounds(conn, iid, reports))
     if nonce:
+        bar = ui.stageboot_script(nonce) + bar          # 맨 앞 — 갈아탈 문서면 나머지를 그리기 전에 떠난다
         bar += ui.mark_float(nonce) + ui.ask_float(nonce, f"#{iid} 결과 리포트 「{rep['title']}」") + ui.stageback_script(nonce)
     return inject_bar(with_bundle_links(iid, rid, data), bar)
 

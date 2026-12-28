@@ -1,4 +1,4 @@
-/* 고정 묶음 정렬 손잡이(이슈 #20011) — 차례별 보기의 칸마다 맨 위 고정 묶음(`[data-pinsort]`, flow_view._pin_box — 칸마다 하나)의 행
+/* 고정 묶음 정렬 손잡이(이슈 #20011 → #20762) — 작업 탭 「고정한 끝난 이슈」 접이(`[data-pinsort]`, group_view._folded)의 행
    (`[data-pin-iid]`)을 손잡이(행 바로 안의 `.drag-h`)로 끌어 차례를 바꾼다. 놓았을 때 차례가 바뀌었으면 `POST /issues/pin-order`(token = 구획 data-token, ids = 행
    data-pin-iid 차례)로 `pin_rank` 만 저장한다(rank 불변 — issues.handle_pin_order).
 
@@ -18,7 +18,7 @@
    - 폰은 손잡이와 ⋯(`.ra-d`, 이슈 #20619)가 한 칸이다. 그래서 누르자마자 잡지 않고 8px(`esqFeel.K.slop`) 넘게 움직인 뒤 잡는다. 안 움직이고
      떼면 누름이 그대로 메뉴를 연다(web/rowacts.js). 끌었으면 뒤따르는 누름 하나를 먹는다. 마우스는 손잡이만 잡고 종전처럼 바로 시작한다.
    - 행 바로 뒤 펼친 자리(`[data-rel-of]`, 행 칸 aria-controls 가 그 id — 이슈 #20284)는 행과 한 덩이로 옮긴다 — 행만 옮기면 자리가
-     이웃 행 뒤에 남아 그 행 칸이 남의 관련 이슈를 연다. 그 뒤로 이어진 막는 이슈 밑 줄(`[data-under]`, 이슈 #20619)도 같은 덩이다. */
+     이웃 행 뒤에 남아 그 행 칸이 남의 관련 이슈를 연다. */
 (function(){
   if(window._pinsort)return;
   window._pinsort={};
@@ -28,11 +28,10 @@
   var drag=null,rel=[],sec=null,box=null,pid=null,before='',home=null,homeNext=null;
   function rows(b){return Array.prototype.slice.call((b||box).querySelectorAll(':scope>[data-pin-iid]'));}
   function order(b){return rows(b).map(function(r){return r.getAttribute('data-pin-iid');}).join(',');}
-  /* 행에 딸린 것 — 바로 뒤 펼친 자리(행 칸이 가리키는 것만)와 그 뒤로 이어진 막는 이슈 밑 줄들. 없으면 빈 목록 */
+  /* 행에 딸린 것 — 바로 뒤 펼친 자리(행 칸이 가리키는 것만). 없으면 빈 목록 */
   function relOf(r){
     var c=r.querySelector(':scope>[aria-controls]'),a=r.nextElementSibling,out=[];
-    if(c&&a&&a.hasAttribute('data-rel-of')&&a.id===c.getAttribute('aria-controls')){out.push(a);a=a.nextElementSibling;}
-    for(;a&&a.hasAttribute('data-under');a=a.nextElementSibling)out.push(a);
+    if(c&&a&&a.hasAttribute('data-rel-of')&&a.id===c.getAttribute('aria-controls'))out.push(a);
     return out;
   }
   function last(r,a){return a.length?a[a.length-1]:r;}

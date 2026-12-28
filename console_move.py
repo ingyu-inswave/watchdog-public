@@ -537,7 +537,7 @@ class Trip:
         import urllib.request
         while True:
             try:
-                with _opener(url).open(urllib.request.Request(url + seat.SMOKE[0], headers=config.cli_src_headers("console-move")), timeout=20) as r:
+                with _opener(url).open(urllib.request.Request(url + seat.SMOKE[0], headers=config.cli_get_headers("console-move")), timeout=20) as r:
                     if r.status == 200 and r.read(1):
                         return
                     why = f"상태 {r.status}"

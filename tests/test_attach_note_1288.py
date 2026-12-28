@@ -179,12 +179,12 @@ def test_summary_line_carries_note():
 def test_prompt_without_note_is_byte_identical():
     r = _row()
     out = prompt_pieces.fill_machine(issue_file_view.prompt_block(7, [r]))
-    assert "\n- 20260916_114747.jpg (2KB) → curl -s -o '20260916_114747.jpg' " in out
+    assert "\n- 20260916_114747.jpg (2KB) → " in out and " --out '20260916_114747.jpg'\n" in out
 
 
 def test_prompt_with_note_leads_with_it():
     out = prompt_pieces.fill_machine(issue_file_view.prompt_block(7, [_row("화이트보드 사진")]))
-    assert "\n- 화이트보드 사진 — 20260916_114747.jpg (2KB) → curl -s -o '20260916_114747.jpg' " in out
+    assert "\n- 화이트보드 사진 — 20260916_114747.jpg (2KB) → " in out and " --out '20260916_114747.jpg'\n" in out
 
 
 def test_prompt_note_placeholder_is_protected():

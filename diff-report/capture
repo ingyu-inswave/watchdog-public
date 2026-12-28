@@ -12,6 +12,8 @@ PLAYWRIGHT_MODULE 에서 찾고 없으면 종료 코드 2 다 — 이 머신에 
 알린다(관제소 마킹 「이 이슈 세션에 보내기」, 이슈 #1181 — 패널 안 요소는 새로 연 화면에 없다).
 --trust-spki 는 그 공개키(SPKI sha256 base64)의 인증서만 믿지 않아도 받는다 — 관제소가 제 화면을
 찍을 때 제 인증서를 넘긴다(Chromium `--ignore-certificate-errors-spki-list`).
+shot 의 주소가 이 PC 의 관제소(`watchdog url`)면 직접 주소의 문(이슈 #20757)을 지나게 토큰 파일로 지은 통과 쿠키를 심는다. 값은
+표준 입력으로 node 에 넘기고, 못 지으면 쿠키 없이 찍는다. 다른 출처에는 아무것도 안 싣는다.
 run 은 명령을 bash -c 로 돌려 cmd, cwd, exit, output, at, head 를 JSON 으로 남긴다.
 명령이 실패해도 기록은 남기고 0 으로 끝난다 — 버그 수리의 전 증거는 실패가 정답이다.
 `--` 뒤 낱말이 하나면 셸 문자열 그대로(파이프 가능), 여럿이면 따옴표를 살려 묶는다.
@@ -23,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.realpath(__file__))   # 옛 자리 심링크로 불려도 capture.mjs 옆
@@ -76,6 +79,32 @@ def _warn_source_read(cmd, cwd, out):
               f'거절한다(조사 항목이면 괜찮다). {proof.SOURCE_READ_ADVICE}', file=sys.stderr)
 
 
+def _origin(url):
+    u = urllib.parse.urlsplit(url)
+    return u.scheme.lower(), (u.hostname or '').lower(), u.port or {'http': 80, 'https': 443}.get(u.scheme.lower())
+
+
+def door_cookie(url):
+    """`url` 이 이 PC 의 관제소면 심을 통과 쿠키(Playwright `addCookies` 의 한 건), 아니면 None. 무엇이 져도 None — 캡처는 간다."""
+    try:
+        if _origin(url)[0] not in ('http', 'https'):
+            return None
+        sys.path.insert(0, os.path.dirname(HERE))
+        import config
+        # `OPS_SVC_BASE` 는 env 로 다른 서버를 가리킬 수 있어 `own_console`(사이트 설정의 주소)까지 맞아야 한다
+        if _origin(url) != _origin(config.OPS_SVC_BASE) or not config.own_console(url):
+            return None
+        import devdoor
+        got = devdoor.local_pass_cookie()
+        if not got:
+            return None
+        at = urllib.parse.urlsplit(url)
+        return {'name': got['name'], 'value': got['value'], 'url': f'{at.scheme}://{at.netloc}/', 'expires': got['expires'],
+                'httpOnly': True, 'secure': at.scheme == 'https', 'sameSite': 'Lax'}
+    except Exception:       # noqa: BLE001 — 설정이 깨졌거나 관제소 코드가 없는 자리
+        return None
+
+
 def cmd_shot(a):
     module = os.environ.get('PLAYWRIGHT_MODULE') or DEFAULT_PW
     if not os.path.exists(module):
@@ -91,7 +120,12 @@ def cmd_shot(a):
             'selector': a.selector, 'waitFor': a.wait_for, 'fullPage': a.full_page,
             'selectorTimeout': a.selector_timeout, 'fallbackViewport': a.fallback_viewport,
             'trustSpki': a.trust_spki}
-    r = subprocess.run(['node', os.path.join(HERE, 'capture.mjs'), json.dumps(spec)])
+    cookie = door_cookie(a.url)
+    feed = {}
+    if cookie:          # 값은 표준 입력으로 — 인자 목록은 이 PC 의 다른 사용자가 읽는다
+        spec['cookieStdin'] = True
+        feed = {'input': json.dumps(cookie), 'text': True}
+    r = subprocess.run(['node', os.path.join(HERE, 'capture.mjs'), json.dumps(spec)], **feed)
     missed = r.returncode == FALLBACK_RC and a.fallback_viewport
     if r.returncode != 0 and not missed:
         return r.returncode

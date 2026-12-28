@@ -152,7 +152,7 @@ _URL_IN_ESC_RE = re.compile(r"https?://(?:(?!&(?:quot|#x27|lt|gt);)[^\s<>\"'()�
 # 주소 밖 조각의 관제소 경로 후보와 `#이슈 번호` — 앞이 글자·`&`·`/` 면 후보가 아니다(상대 경로 한가운데, `&#x27;`)
 # 번호 뒤는 숫자만 아니면 된다 — `#2145에서` 처럼 조사가 붙어도 링크다(`\b` 는 한글 앞에서 끊기지 않는다)
 _TAG_RE = re.compile(r"<[^>]*>")
-_REF_RE = re.compile(r"(?<![\w&/])(?:(/[A-Za-z][A-Za-z0-9_\-./]*)|#(\d+)(?!\d))")
+_REF_RE = re.compile(rf"(?<![\w&/])(?:(/[A-Za-z][A-Za-z0-9_\-./]*)|#({ui.ISSUE_NO}))")
 
 
 def _console_paths():

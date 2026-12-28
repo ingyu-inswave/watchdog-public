@@ -2440,7 +2440,7 @@ def _projects_context(row):
 
 
 def _one_project_block(proj, sibs, ms, ppl, files=()):
-    """프로젝트 하나의 맥락 절 — 사람이 적은 칸은 여기서 `protect` 로 감싼다(명령 줄은 `{wd_curl}` 을 담는다)."""
+    """프로젝트 하나의 맥락 절 — 사람이 적은 칸은 여기서 `protect` 로 감싼다(명령 줄은 `{wd_bin}` 을 담는다)."""
     P = prompt_pieces.protect
     # 브리프 **전문은 안 싣는다**(이슈 #68 3항) — 상한이 4000자라 발사할 때마다
     # 프롬프트가 이슈 본문보다 커지는 일이 잦았고, 그 대부분은 이번 이슈와
@@ -2450,7 +2450,7 @@ def _one_project_block(proj, sibs, ms, ppl, files=()):
     if raw:
         brief = (f'브리프 첫 줄: {P(projects._first_line(raw))}\n'
                  f'전문({len(raw)}자)은 여기 안 싣는다 — 착수 전에 한 번 읽어라:\n'
-                 f'  {{wd_curl}} -s {OPS_SVC_BASE}/projects/{proj["key"]}/brief')
+                 f"  {{wd_bin}}/watchdog fetch '/projects/{proj['key']}/brief'")
     else:
         brief = "(브리프 없음 — 마무리 때 처음 채워라)"
     sib_lines = "\n".join(
@@ -2995,8 +2995,8 @@ def shut_word(pc=""):
 
 
 def launch_marks(conn, iids, key_of):
-    """목록의 띄우기 자리가 읽을 칸 → {이슈: {`launch_pc`, `launch_shut`, `launch_unsure`, `launch_to`}}(이슈 #20676). `launch_pc` 는 단추 이름에 넣고 함께 보낼 다른
-    PC(앞 회차를 잇는 곳이다. 관제소 PC 거나 저절로 고른 곳이면 빈 글), `launch_to` 는 저절로 고른 곳과 까닭(「w1 에 뜬다 — 덜 바쁘다」), `launch_shut` 은 못 띄우는 말(띄울 수 있으면 빈 글), `launch_unsure` 는 그것이 앞의 띄우기 때문인가(됐는지 모른다, 보내는 중이다)다. 판정은
+    """목록의 띄우기 자리가 읽을 칸 → {이슈: {`launch_pc`, `launch_shut`, `launch_unsure`}}(이슈 #20676). `launch_pc` 는 단추 이름에 넣고 함께 보낼 다른
+    PC(앞 회차를 잇는 곳이다. 관제소 PC 거나 저절로 고른 곳이면 빈 글), `launch_shut` 은 못 띄우는 말(띄울 수 있으면 빈 글), `launch_unsure` 는 그것이 앞의 띄우기 때문인가(됐는지 모른다, 보내는 중이다)다. 판정은
     이슈 머리 줄과 누른 뒤의 가드와 같은 함수(`sessguard.launch_spots`, `repos.launch_path`)이고 이슈가 몇이든 한 번 읽는다. `key_of(이슈)` 는 그 이슈의
     저장소 키다. 다른 PC 가 없으면 SQL 없이 빈 사전이고, 어디에서 도는지 못 읽으면 모두 잠근다 — 모르는 것을 다시 띄우라고 하지 않는다."""
     iids, out, folder = list(iids), {}, {}
@@ -3004,7 +3004,7 @@ def launch_marks(conn, iids, key_of):
         spots = sessguard.launch_places(conn, iids)
         far = bool(spots) and sessguard.has_far()
     except sessguard.RegistryError:
-        return {i: {"launch_pc": "", "launch_shut": shut_word(), "launch_unsure": False, "launch_to": ""} for i in iids}
+        return {i: {"launch_pc": "", "launch_shut": shut_word(), "launch_unsure": False} for i in iids}
     for iid, (spot, away) in spots.items():
         pc, auto = spot.pc, bool(spot.why) and spot.why != sessguard.LAST_WHY
         shut, unsure = "", away.kind == "unsure"
@@ -3015,8 +3015,7 @@ def launch_marks(conn, iids, key_of):
             if at not in folder:
                 folder[at] = _no_folder(conn, *at)
             shut = shut_word(pc) if folder[at] else ""
-        out[iid] = {"launch_pc": "" if auto else pc, "launch_shut": shut, "launch_unsure": unsure,
-                    "launch_to": f"{pc or CONSOLE_PC_NAME} 에 뜬다 — {spot.why}" if auto and not shut else ""}
+        out[iid] = {"launch_pc": "" if auto else pc, "launch_shut": shut, "launch_unsure": unsure}
     return out
 
 

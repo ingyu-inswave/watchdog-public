@@ -1,3 +1,22 @@
+/* 직접 주소의 문(이슈 #20757) — 열어 둔 화면의 요청이 문의 401(`X-Watchdog-Door`)을 받으면 맨 위 창을 한 번만 새로 읽는다. 새로 읽은
+   문서는 등록 화면이고 그 화면은 이 파일을 안 실어 돌고 돌지 않는다. GET 의 답은 끝내 안 돌려줘 되풀이해 묻는 쪽(긴 대기·조각 다시 읽기)이
+   거기서 멈춘다. 그 밖의 방식은 답을 그대로 돌려줘 누른 자리가 「보내는 중」에 멈추지 않는다(새로 읽기를 사람이 물리칠 수 있다).
+   보기 값과 상관없는 이 감싸개가 여기 있는 까닭은 모든 화면(셸 번들·셸 문서·공유받기)이 함께 싣는 파일이 이것뿐이어서다. */
+(function(){
+  var W = window, f = W.fetch;
+  if (!f) return;
+  /* 칸(iframe) 여럿이 한꺼번에 막혀도 한 번이다 — 표지를 맨 위 창에 단다. 맨 위 창이 다른 출처면 이 창만 새로 읽는다 */
+  function once(t){ if (!t.__wdDoorGone) { t.__wdDoorGone = 1; t.location.reload(); } }
+  function gone(){ try { once(W.top); } catch (e) { once(W); } }
+  W.fetch = function(input, init){
+    var get = String((init && init.method) || (input && input.method) || 'GET').toUpperCase() === 'GET';
+    return f.apply(W, arguments).then(function(r){
+      if (!r || r.status !== 401 || !r.headers || !r.headers.get('X-Watchdog-Door')) return r;
+      gone();
+      return get ? new Promise(function(){}) : r;
+    });
+  };
+})();
 (function(){
   /* 보기 값 저장소(이슈 #20317 작업 3, 시안 판단 23·24·25·26·38, 저장 계약 18절) — 관제소 모든 화면의 테마·글자 크기 하나를 든다.
      셸 번들(`ui.SHELL_JS_PARTS` — 따로 창 `chrome=0` 문서 포함)과 셸 문서(`desk`·`stageshell`)가 싣는다. 첫 값은 머리 인라인

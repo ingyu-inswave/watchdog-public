@@ -329,9 +329,9 @@ class Turn:
                                           timeout=timeout)
 
     def rerun(self, sha, names, end):
-        """`sha` 에서 그 시험들만 다시 돈다 → (잰 것만 담은 dict, 하나도 못 쟀으면 None · 시한에 걸려 못 잰 시험들). 워크트리를 못
-        만들면 `Unsure`. 시한은 이 부름의 것과 게이트가 레인에 거는 것 둘이다."""
-        said, late = [], set()
+        """`sha` 에서 그 시험들만 다시 돈다 → (잰 것만 담은 dict, 하나도 못 쟀으면 None · 시한에 걸려 못 잰 시험들 · 차례가 안 와
+        안 돈 시험들). 워크트리를 못 만들면 `Unsure`. 시한은 이 부름의 것과 게이트가 레인에 거는 것 둘이다."""
+        said, late, idle = [], set(), set()
 
         def run(argv, cwd, env, timeout):
             try:
@@ -340,6 +340,7 @@ class Turn:
                 late.update(names)
                 raise
             said.append(p.stdout or "")
+            idle.update(n for n in names if f" 못 잼 · {_arg(n)!r} · {gatefail.NOT_RUN}" in (p.stderr or ""))
             late.update(n for n in names if f" 못 잼 · {_arg(n)!r} · 시한 " in (p.stderr or ""))
             return p
 
@@ -353,13 +354,14 @@ class Turn:
                 # 하나라도 못 재면 전부 못 쟀다고 온다. 줄이 나온 것만 다시 부르면 못 재는 시험 하나가 나머지를 가리지 않는다
                 some = [n for n in names if f" 다시 · {_arg(n)} · " in said[0]]
                 got = once(some) if some and len(some) < len(names) else None
-            return got, late - set(got or ())
+            return got, late - idle - set(got or ()), idle - set(got or ())
 
     def _pcrun_argv(self):
         return _pcrun_argv(self.gate, self.sha)
 
     def measure(self):
-        """(진 시험들, 이름 없이 진 레인 `{레인: 요약}`, 이번 커밋에서 다시 잰 값). 앞 둘이 비면 초록이다. 못 쟀으면 `Unsure`."""
+        """(진 시험들, 이름 없이 진 레인 `{레인: 요약}`, 이번 커밋에서 다시 잰 값, 차례가 안 와 못 잰 시험들). 앞 둘이 비면 초록이다.
+        못 쟀으면 `Unsure`."""
         timeout = self.gate.get("timeout") or merge_worker.GATE_TIMEOUT_SEC
         limit = timeout                                  # 지금 도는 명령에 준 시한 — 넘긴 까닭 줄이 이 값을 말한다
         hand = not self.called.job and _line_on()       # `pc-run` 이 줄에 붙어 차례를 기다린다. 작업 시한이 없어 넉넉히 준다
@@ -396,10 +398,11 @@ class Turn:
             raise Unsure(f"게이트가 제 시한에 끊겼다(종료코드 {rc})")
         if rc == 0:
             ok, why = merge_worker.gate_verdict({"gate_marks": self.gate["marks"]}, text, rc)
-            return [], {} if ok else {"게이트": why}, {}
+            return [], {} if ok else {"게이트": why}, {}, []
         names, whole = gatefail.parse(text)
         lanes = gatefail.unnamed(text)
-        again, late = self.rerun(self.sha, names, _clock() + merge_worker.BASE_RERUN_TIMEOUT_SEC) if names else ({}, set())
+        again, late, idle = (self.rerun(self.sha, names, _clock() + merge_worker.BASE_RERUN_TIMEOUT_SEC) if names
+                             else ({}, set(), set()))
         again = again or {}
         shaky = [n for n in names if again.get(n) == "통과"]
         for n in shaky:
@@ -407,16 +410,21 @@ class Turn:
         red = [n for n in names if n not in shaky]
         if whole and not red and not lanes and rc == 1 and len(names) <= SHAKY_MAX:
             self.note(f"진 시험 {len(names)}개가 하나씩 다시 돌리면 모두 통과한다 — 초록으로 본다")
-            return [], {}, {}
+            return [], {}, {}, []
+        idle = [n for n in red if n in idle]
+        if idle:
+            self.note(f"차례가 안 와 못 쟀다 · {mainfix.few([_arg(n) for n in idle])}")
+            red = [n for n in red if n not in idle]      # 안 돈 시험은 멎은 것일 수도 없다 — 빨강으로 세지 않는다(이슈 #20735)
         if red and late.issuperset(red):
             self.note(f"다시 재다 시한을 넘겼다 · {mainfix.few([_arg(n) for n in red])}")
             red = []                                    # 하나도 확인하지 못했다 — 부하로 느린 것을 빨강으로 치면 헛 수리 세션이 뜬다
         if not red and not lanes:
             first = next((ln.strip()[:200] for ln in text.splitlines() if " : 실패 · " in ln), f"게이트 종료코드 {rc}")
             raise Unsure("진 시험을 다시 재다 시한을 넘겼다" if late else
+                         f"진 시험 {len(idle)}개가 다시 잴 차례를 못 받았다" if idle else
                          f"진 시험 {len(shaky)}개가 혼자 돌리면 다 통과한다" if shaky else
                          f"시한 {limit}초를 넘겼다" if rc is None else f"다시 잴 시험 이름이 없다: {first}")
-        return red, lanes, again
+        return red, lanes, again, idle
 
     # ── 판정마다 ──
 
@@ -433,10 +441,10 @@ class Turn:
             return rc
         self.say(f"전체 시험 · {self.sha[:12]}")
         try:
-            red, lanes, again = self.measure()
+            red, lanes, again, idle = self.measure()
         except Unsure as e:
             return self.unsure(e)
-        return self.red(red, lanes, again) if red or lanes else self.green()
+        return self.red(red, lanes, again, idle) if red or lanes else self.green()
 
     def left(self):
         """이 차례에 남은 시간(초). 줄에 붙어 손으로 돌린 것은 작업 시한이 없어 늘 처음 그대로다."""
@@ -542,7 +550,7 @@ class Turn:
         self.note(f"main 은 초록인데 발행이 멈췄다(종료코드 {rc}) — 다음 차례가 발행만 다시 한다 · {tail}")
         return 3
 
-    def red(self, red, lanes, again):
+    def red(self, red, lanes, again, idle):
         good = self.state().get("green")
         end = _clock() + BLAME_SEC
 
@@ -557,7 +565,7 @@ class Turn:
         whole = {"commit": None, "why": "range", "range": (good, self.sha)} if merges(self.repo, good, self.sha) else {
             "commit": None, "why": "no-good", "range": None}
         why = {n: why.get(n, whole) for n in red}
-        todo = self.red_todo(red, lanes, why, good)
+        todo = self.red_todo(red, lanes, why, good, idle)
         self.record("red", tests=todo["tests"], blame={_arg(n): why[n] for n in red}, todo=todo)
         self.note(f"빨강 · {self.sha[:12]} · {todo['title']} · 탓한 이슈 "
                   + (", ".join(f"#{i}" for i in todo["blamed"]) or "없음"))
@@ -596,8 +604,8 @@ class Turn:
         return [f"## {what}({good[:12]}) 뒤의 머지", "", *head,
                 *(f"- `{c[:12]}` {self.subject(c)}" for c in line[-MERGES_SHOWN:])]
 
-    def red_todo(self, red, lanes, why, good):
-        """(진 시험, 탓) → 수리 이슈 하나의 재료. 같은 시험이 두 레인(짧은 점검과 pytest)에서 지면 한 줄이다."""
+    def red_todo(self, red, lanes, why, good, idle):
+        """(진 시험, 탓, 차례가 안 와 못 잰 시험) → 수리 이슈 하나의 재료. 같은 시험이 두 레인(짧은 점검과 pytest)에서 지면 한 줄이다."""
         by_name = {}
         for n in red:
             by_name.setdefault(n[1], n)
@@ -628,8 +636,11 @@ class Turn:
             spans.append((good, self.sha))
         again = [shlex.join([*self.gate["rerun"], *map(_arg, by_name.values())])] if by_name else []
         again += [shlex.join(self.gate["all"])] if lanes else []
+        unrun = {n[1]: n[0] for n in idle if n[1] not in by_name}
+        unrun = ["## 못 잰 시험", "", "전체 시험에서는 졌는데, 다시 잴 때 다른 실행이 자리를 쥐고 있어 차례가 안 와 돌지 못했다. 진 시험으로 세지 않았고 "
+                 "탓한 머지도 찾지 않았다. main 을 다음에 잴 때 함께 잰다.", "", *(f"- `{n}`({lane})" for n, lane in unrun.items()), ""] if unrun else []
         body = [f"main {self.sha[:12]} 의 전체 시험이 졌다. 고칠 때까지 공개 발행이 멈춘다. 머지와 배포는 계속된다.", "",
-                "## 진 시험", "", *rows, "", "## 다시 도는 명령", "", *(f"    {c}" for c in again), ""]
+                "## 진 시험", "", *rows, "", *unrun, "## 다시 도는 명령", "", *(f"    {c}" for c in again), ""]
         for a, b in dict.fromkeys(spans):
             body += [*self.since(a, b, "마지막 초록" if a == good else "좁힌 자리"), ""]
         return {"title": "main 전체 시험 빨강 — " + _first(tests), "body": "\n".join([*body, *self.ending()]), "tests": tests,

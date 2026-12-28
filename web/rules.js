@@ -223,28 +223,37 @@
     var p = el('p'); p.appendChild(a); c.appendChild(p);
     return c;
   }
+  /* 돌려주는 함수는 이것을 되돌린다 — 떠나며 낸 글을 서버가 비밀값이라 거절했으면(이슈 #20765) 카드를 걷고 폼과 친 글을 도로 세운다 */
   function sent(key, obj){
+    var typed = edits[key], cards = [], mark = null;
     pends[key] = null; delete edits[key];
     var focus = null, fs = formsOf(key);
     var row = document.querySelector('.rp-row[data-key="' + esc(key) + '"]'), isEntry = !!row && row.classList.contains('ru-entry');
     each(fs, function(f){
       /* 입구 줄(규칙 추가·점검 맡기기)은 여러 번 쓴다 — 판·시트의 복제만 카드로 바꾸고 원본은 처음 꼴로 되돌린다 */
       if (isEntry && !inCopy(f)) {
+        var t = field(f, 'textarea[name=text]'); if (t && !typed) typed = {text: t.value};
         f.reset(); lock(f, false);
         var b = field(f, '[data-ru-go]'); if (b) say(b, GO0);
         var r = field(f, 'input[name=place]:checked'); if (r) placeUi(f, r);
         refresh(f); return;
       }
       var c = card(f, obj);
-      f.replaceWith(c);
+      f.replaceWith(c); cards.push([c, f]);
       var a = c.querySelector('a');
       if (a && shown(a) && (!focus || inCopy(a))) focus = a;
     });
     if (row && !isEntry) {
       var tail = row.querySelector('.rp-tail');
-      if (tail && !tail.querySelector('.ru-mark')) tail.insertBefore(el('span', 'ru-mark', '맡김'), tail.firstChild);
+      if (tail && !tail.querySelector('.ru-mark')) tail.insertBefore(mark = el('span', 'ru-mark', '맡김'), tail.firstChild);
     }
     if (focus) try { focus.focus(); } catch (x) {}
+    return function(){
+      cards.forEach(function(x){ if (x[0].isConnected) x[0].replaceWith(x[1]); });
+      if (mark) mark.remove();
+      if (typed) edits[key] = typed;
+      restore(key); reapply(key);
+    };
   }
 
   /* 1 — 보내기: 첫 누름은 유예를 걸고, 유예 중 다시 누르면 바로 보낸다 */
@@ -256,10 +265,12 @@
     var key = keyOf(f);
     if (live(key)) { S.now(pends[key]); return; }
     if (blocked(f)) return;
+    var undo = null;                                 /* 떠나며 낸 뒤 — 거절됐으면 이것으로 폼을 도로 세운다 */
     var p = S.defer(f, {
       json: true, keep: true, now: true, text: '맡긴다 — {s}초 뒤 보낸다', back: '글은 그대로 두었다',
-      onSent: function(how, obj){ if (obj && window.wdKeep) window.wdKeep.done(f); sent(key, obj); },        /* beacon 으로 나가면 obj 가 없다 */
-      onFail: function(){ restore(key); },
+      onSent: function(how, obj){ if (obj && window.wdKeep) window.wdKeep.done(f); undo = sent(key, obj); },        /* beacon 으로 나가면 obj 가 없다 */
+      onFail: function(){ if (undo) undo(); else restore(key); },
+      onBack: function(refused, again){ if (!again.length && undo) undo(); },      /* 「그대로」면 카드를 둔 채 한 번 더 나간다 */
       onUndo: function(){ restore(key); }
     });
     pends[key] = p;

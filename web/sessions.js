@@ -119,6 +119,8 @@
     box.dataset.busy = '1';
     busy.push(box);
     setTimeout(function(){
+      /* 비밀값 문(web/secretgate.js)이 먼저 묻느라 막았다 — 아직 안 나갔다. 지나가면 같은 폼이 다시 온다 */
+      if (e.defaultPrevented) { delete box.dataset.busy; busy.splice(busy.indexOf(box), 1); return; }
       box.querySelectorAll('button').forEach(function(b){ b.disabled = true; });
     }, 0);
   });

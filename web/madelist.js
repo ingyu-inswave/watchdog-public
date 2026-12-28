@@ -86,11 +86,8 @@
     var t = node.querySelector('template[data-mv-order]'), s = document.querySelector('summary[data-pact=viewmore]');
     var old = s ? s.parentNode.querySelectorAll('a[data-keepq]') : [];
     if (!t || !old.length) return;
-    var name = function(x){ return x.textContent; }, map = Array.prototype.map;
-    var was = map.call(old, name).join(' · '), now = map.call(t.content.children, name).join(' · ');
     old[0].before(document.importNode(t.content, true));
     Array.prototype.forEach.call(old, function(x){ x.remove(); });
-    ['title', 'data-tip'].forEach(function(k){ if (s.hasAttribute(k)) s.setAttribute(k, s.getAttribute(k).replace(was, now)); });
   }
 
   /* 거르기 칸의 서버 맞춤 — 몸통 뿌리째 갈아 낀다. q: 주소의 글 대신 실을 글(칸에 번호 주소 꼴이 있으면 빈 글) */

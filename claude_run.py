@@ -531,7 +531,7 @@ def effort_args(effort):
 
 def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
                effort=None, skip_perms=False, perm_mode=None, resume=None,
-               extra_env=None):
+               extra_env=None, allow=None):
     """발사 argv. 반환 (argv, 이름) — 이름은 display, 비면 label.
 
     argv = SSH + [wrapper, label, b64prompt, cwd, model('-'=기본), mode,
@@ -589,7 +589,10 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
     b64env(JSON 객체의 base64)를 더하고 wrapper 가 `--settings` 의 `env` 칸으로 합친다(빈 사전이면 칸 없이
     `--settings` 만 간다). None(기본)이면 자리를 안 붙여 argv 가 지금과 같다.
     **resume 과 함께 주는 것은 저장된 옵션이 없는 세션의 첫 이어 띄우기에만이다**(이슈 #20544 — 관제소 밖 터미널
-    세션, 실측: 같은 번호로 이어진다). 저장된 옵션이 있는 세션에 주면 그 플래그가 이겨 사본이 뜬다."""
+    세션, 실측: 같은 번호로 이어진다). 저장된 옵션이 있는 세션에 주면 그 플래그가 이겨 사본이 뜬다.
+
+    allow(이슈 #20743): once 세션에 열어 줄 허용 규칙(`Read(//자리/**)` 꼴 글의 목록). 주면 열한 번째 자리 b64allow 로 싣고
+    wrapper 가 `--settings` 의 `permissions.allow` 로 넘긴다. 비면 자리를 안 붙인다. once 가 아니면 ValueError."""
     if model not in (None, "", "-") and model not in MODELS:
         raise ValueError(f"model 값이 아니다: {model!r}")
     if effort is not None and effort not in EFFORT_LEVELS:
@@ -605,6 +608,10 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
     if extra_env is not None and not (isinstance(extra_env, dict) and all(
             isinstance(k, str) and isinstance(v, str) for k, v in extra_env.items())):
         raise ValueError(f"세션 env 는 글→글 사전이다: {extra_env!r}")
+    if allow and (not once or resume is not None):
+        raise ValueError("허용 규칙은 once 발사에만 싣는다")
+    if allow and not (isinstance(allow, (list, tuple)) and all(isinstance(r, str) and r for r in allow)):
+        raise ValueError(f"허용 규칙은 글의 목록이다: {allow!r}")
     b64 = base64.b64encode(prompt.encode("utf-8")).decode("ascii")
     label = session_name(seq, prompt)
     argv = SSH + claudedirs.env_prefix() + [
@@ -618,6 +625,10 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
     if extra_env is not None:
         env_json = json.dumps(extra_env, ensure_ascii=False, separators=(",", ":"))
         argv.append(base64.b64encode(env_json.encode("utf-8")).decode("ascii"))
+    if allow:
+        if extra_env is None:
+            argv.append("-")
+        argv.append(base64.b64encode(json.dumps(list(allow), ensure_ascii=False).encode("utf-8")).decode("ascii"))
     return argv, display or label
 
 

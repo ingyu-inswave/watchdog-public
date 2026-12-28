@@ -211,9 +211,9 @@ def run(tmp_path_factory):
         kw = {"active": "/code", "subtitle": LONG_S, "acts": ACTS}
         pages = {"long": ui.page(LONG_T, BODY, **kw), "short": ui.page("코드", BODY, active="/code", subtitle="가 · 나"),
                  "nosub": ui.page("코드", BODY, active="/code"), "panel": ui.page(LONG_T, BODY, chrome=False, **kw)}
-        # 이슈 화면 머리 — 탭 넷과 「안 정함」, 최근 칩이 한 줄에 선다(이슈 #20441)
+        # 탭이 선 머리와 최근 칩(이슈 #20441) — 도구줄까지 선 이슈 화면은 tests/test_issue_head_js.py 가 잰다
         pages["tabs"] = ui.page("이슈", BODY, active="/code", subtitle="고정 7 · 내 차례 0 · 진행 중 7 · 예약 5",
-                                head_tabs=flow_view.tabs_html({}, "work"), head_end=flow_view.unpicked_link(None, 12, "", 2))
+                                head_tabs=flow_view.tabs_html({}, "work"))
         ui.set_mine(("/", "/issues", "/code"))
         pages["mine"] = ui.page(LONG_T, BODY, **kw)
         ui.set_mine(())

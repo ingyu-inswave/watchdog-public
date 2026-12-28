@@ -71,7 +71,7 @@ def test_only_unmarked_factory_rows_go(conn):
     _set(conn, defaults.OWN_PREFIX + "merge.auto", "1")
     _set(conn, "launch.model", "sonnet")                    # 값이 다르다 → 남고 내 값 표지를 단다
     _set(conn, "launch.spawn_cap", "banana")                # 꼴이 틀림 → 남는다
-    _set(conn, "issues.order_urgent", "yes")                # 켬·끔은 0·1 만 → 남는다
+    _set(conn, "newissue.where", "yes")                # 켬·끔은 0·1 만 → 남는다
     _set(conn, "desk.window", "no-such")
     _set(conn, mymenu.KEY, '["/issues"]')
     _set(conn, "merge.halted", "")                          # 칸이 아닌 행

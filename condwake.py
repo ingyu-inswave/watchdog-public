@@ -137,17 +137,34 @@ def state(conn, t: Target) -> str:
     return MET if pan.state in _PAN_DONE else PENDING
 
 
+def _landed_again(conn, t: Target) -> bool:
+    """실패한 머지 요청 `t` 와 같은 일(저장소·가지·PC·base, `merge_queue._same_work`)의 뒤 요청이 착지했나."""
+    return conn.execute("SELECT 1 FROM merge_request o JOIN merge_request n ON n.repo=o.repo AND n.branch=o.branch AND n.base=o.base"
+                        " AND COALESCE(n.pc,'')=COALESCE(o.pc,'') AND n.id>o.id AND n.state='merged' WHERE o.id=? LIMIT 1",
+                        (t.n,)).fetchone() is not None
+
+
+def left(conn, cond: str) -> tuple[Target | None, list[Target]]:
+    """조건 글의 깨울 대상 가운데 화면이 말할 것 — (실패로 끝난 머지 요청, 아직 안 온 것들). 다시 올려 착지한 실패는 뺀다: 이미 풀린
+    일이라 까닭이 아니다. 깨우기는 `state` 를 보므로 그런 예약은 그 날짜에 뜬다."""
+    got = [(state(conn, t), t) for t in parse(cond)]
+    failed = next((t for s, t in got if s == FAILED and not _landed_again(conn, t)), None)
+    return failed, [t for s, t in got if s == PENDING]
+
+
 def waiting_text(conn, cond: str) -> str:
     """조건 글의 깨울 대상 가운데 아직 안 온 것 → 「#20485 판 3 착지 기다림」·「#7 닫힘 외 2 기다림」(이슈 #20537). 실패로 끝난 머지 요청은 깨우지
     않으므로 먼저 「큐 9 머지 실패」라고 한다. 표지가 없거나 남은 대상이 없으면 "" — 부르는 쪽이 조건 글로 말한다."""
-    got = [(state(conn, t), t) for t in parse(cond)]
-    failed = next((t for s, t in got if s == FAILED), None)
+    return left_text(*left(conn, cond))
+
+
+def left_text(failed: Target | None, wait: list[Target]) -> str:
+    """`left` 의 답 → `waiting_text` 의 글."""
     if failed is not None:
         return f"{describe(failed)} 실패"
-    left = [t for s, t in got if s == PENDING]
-    if not left:
+    if not wait:
         return ""
-    return describe(left[0]) + (f" 외 {len(left) - 1}" if len(left) > 1 else "") + " 기다림"
+    return describe(wait[0]) + (f" 외 {len(wait) - 1}" if len(wait) > 1 else "") + " 기다림"
 
 
 def hint(cond: str) -> str:

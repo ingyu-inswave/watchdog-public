@@ -1469,7 +1469,7 @@ def _touches_outside(rec, pdir, n):
     지운다 — _drop_selectors, #2227·#20057. jq 필터의 `..` 도 그렇다 — _drop_jq, #20584.
     코드 속 와일드카드 이름은 뺀다 — _plain_names, #20590. 찾는 명령의 제외 조건 값은 닿은 경로로 안 센다 — _drop_excludes,
     #20553), 그런 입력에서 풀 수 없는 곳
-    (변수·명령 치환)으로 cd 했으면 깨짐이다.
+    (변수·명령 치환)으로 cd 했으면 깨짐이다. here-doc 으로 적은 스크립트의 `cd "$1"` 은 부를 때 준 인자로 푼다 — _read_scripts, #20697.
 
     이 검사 밖(경로가 입력에 풀린 모양으로 나타나지 않는다 — 에이전트 정의의 처방이 진다): 중괄호
     확장(`{a,b}`), HOME·PWD·리터럴 대입 밖의 셸 변수와 명령 치환으로 만든 경로(위 실패 규칙에 걸리는 모양만
@@ -1477,11 +1477,12 @@ def _touches_outside(rec, pdir, n):
     자리를 품은 조상 디렉터리에서 재귀로 찾는 명령(`grep -r ~`, `find ~`)."""
     reach = _Reach(pdir, n)
     here, prev = set(), set()               # Bash 가 옮겨 간 자리(모르면 빈 집합)
+    scripts = _Scripts()                    # here-doc 으로 적은 스크립트 — 뒤 호출이 어떤 인자로 부르나까지 본다(#20697)
     for name, inp, rcwd in rec['uses']:
         at = {rcwd} if isinstance(rcwd, str) and os.path.isabs(rcwd) else set()
         for key, text in _strings(inp):
             if name == 'Bash' and key == 'command':
-                why, here, prev = _shell_hit(reach, text, at, here, prev)
+                why, here, prev = _shell_hit(reach, text, at, here, prev, scripts)
             elif key in _PATH_KEYS.get(name, ()):
                 why = _path_hit(reach, text, at | here)
             elif name == 'Glob' and key == 'pattern':
@@ -1494,6 +1495,18 @@ def _touches_outside(rec, pdir, n):
                 why = _text_hit(reach, text)
             if why:
                 return f'{name} 「{why[0]}」{why[1]}'
+    unseen = sorted(set(scripts.bodies) - scripts.ran)
+    if unseen:
+        return f'Bash 「{_snip(unseen[0])}」 — cd 할 곳을 인자로 받는 스크립트인데 부른 자리를 못 읽었다'
+    # 링크로 간 자리는 링크가 남아 있을 때만 안다 — 링크를 만든 기록이면 간 곳이 지금 진짜 폴더여야 한다
+    gone = sorted(p for p in scripts.went if not os.path.isdir(p) or os.path.realpath(p) != os.path.normpath(p))
+    if gone and any(_MAKES_LINK.search(t) for _, inp, _ in rec['uses'] for _, t in _strings(inp)):
+        return f'Bash 「{_snip(gone[0])}」 — 만든 스크립트가 cd 한 곳이 확인자가 만든 링크였는지 알 수 없다'
+    for name, inp, _ in rec['uses'] if scripts.bodies else ():
+        path = str(inp.get('file_path') or '')
+        text = '' if name not in ('Write', 'Edit') or path.endswith(('.json', '.md', '.txt')) else '\n'.join(t for _, t in _strings(inp))
+        if any(os.path.basename(p) in text for p in scripts.bodies):      # 고쳤거나, 그것을 부르는 스크립트를 만들었다
+            return f'{name} 「{_snip(path)}」 — cd 할 곳을 인자로 받는 스크립트를 고치거나 부르는 글이다'
     return None
 
 
@@ -1666,16 +1679,16 @@ def _slash_again(raw):
     return re.sub(r'["\\]', r'\\\g<0>', got).replace(dollar, '\\$').replace(tick, '\\`')
 
 
-def _expand_assigned(t):
+def _expand_assigned(t, skip=()):
     """같은 명령 안의 단순 대입 `NAME=<리터럴>` 을 기억해 뒤 단순 명령의 `$NAME`·`${NAME}` 를 그 값으로
     바꾼다(#1851). 값에 `$`·`` ` `` 가 있으면(변수·명령 치환) 풀지 않고, 그 이름을 덮는 것(풀 수 없는
     재대입, 명령 앞 임시 대입, for·read·unset)은 이름을 잊는다 — 잊은 이름은 그대로 남아 지금처럼
-    blind 로 잰다. 대입은 앞에서 뒤로만 효력이 있고, 대입이 든 단순 명령 자신의 `$NAME` 는 옛 값이다."""
+    blind 로 잰다. skip 의 이름은 풀지 않는다. 대입은 앞에서 뒤로만 효력이 있고, 대입이 든 단순 명령 자신의 `$NAME` 는 옛 값이다."""
     env, out, pos = {}, [], 0
     for m in [*_SIMPLE.finditer(t), None]:
         end = m.start() if m else len(t)
         seg = t[pos:end]
-        out.append(_VAR_USE.sub(lambda v: env.get(v.group(1) or v.group(2), v.group()), seg))
+        out.append(_VAR_USE.sub(lambda v: v.group() if (v.group(1) or v.group(2)) in skip else env.get(v.group(1) or v.group(2), v.group()), seg))
         if m:
             out.append(m.group())
             pos = m.end()
@@ -1945,9 +1958,9 @@ def _is_capture(word, t):
     return os.path.basename(word) == 'capture'
 
 
-def _commands(t):
+def _commands(t, strict=False):
     """명령 글 → 단순 명령마다 (친 그대로의 이름, 인자의 _Tok 들, xargs 를 거쳤나). `capture run … --` 와 감싸는 명령,
-    예약어는 뗀다. 뗀 것에 몇 낱말인지 모르는 것이 있으면 그 명령은 건너뛴다. 확신 있게 못 읽으면 _Unsure."""
+    예약어는 뗀다. 뗀 것에 몇 낱말인지 모르는 것이 있으면 그 명령은 건너뛴다(strict 면 _Unsure). 확신 있게 못 읽으면 _Unsure."""
     for toks in _lex(t):
         words = [k.text for k in toks]
         if '--' in words and _is_capture(words[0], t):     # capture run … -- <명령>
@@ -1956,6 +1969,8 @@ def _commands(t):
         rest, via_xargs = _strip_head(words)
         if rest and not any(k.split and not _ASSIGN.match(k.text) for k in toks[:len(toks) - len(rest)]):
             yield rest[0], toks[len(toks) - len(rest) + 1:], via_xargs
+        elif rest and strict:
+            raise _Unsure
 
 
 def _find_excluded(toks):
@@ -2429,12 +2444,315 @@ def _cd_stays(t):
     return len(_CD.findall(bare)) == len(_CD.findall(t)) and not re.search(r'[(`]', bare)
 
 
-def _shell_hit(reach, text, at, here, prev):
-    """Bash 명령 한 줄 → (걸린 조각 또는 None, 옮겨 간 자리, 그 앞 자리)."""
+# ── 확인자가 적은 스크립트의 `cd "$1"`(#20697) ──
+# `cat > <파일> <<'E'` 로 적기만 한 글의 cd 는 확인자가 옮겨 간 것이 아니고, 갈 곳은 그 파일을 부를 때 준 인자가 정한다.
+# 아래 꼴 하나만 풀고 나머지는 풀지 않은 `cd $1` 로 두어 지금처럼 닫는다.
+_POS_CD = re.compile(r'\bcd\b[^\n;&|]*\$\{?[1-9]')
+_SCRIPT_PATH = r"""(?:"[^"\s\\]+"|[^\s"'<>|&;()`\\]+)"""
+_SCRIPT_OPEN = re.compile(rf"""cat[ \t]*(?:>[ \t]*(?P<a>{_SCRIPT_PATH})[ \t]*<<[ \t]*(?P<q>['"])[\w.-]+(?P=q)"""
+                          rf"""|<<[ \t]*(?P<r>['"])[\w.-]+(?P=r)[ \t]*>[ \t]*(?P<b>{_SCRIPT_PATH}))[ \t]*\n""")
+_SCRIPT_CD = re.compile(r'\$(?:([1-9])|\{([1-9])\})((?:/[\w.+@:,=-]+)*/?)')
+_SCRIPT_ARG = re.compile(r'[\w.+@:,=/-]+')              # 어디서 펴도 한 낱말 그대로인 인자
+_SCRIPT_MARK = ':wd-script:'
+_POSITION = re.compile(r'\$(?:([1-9])|\{([1-9])\})')
+_POSITION_DIR = re.compile(_POSITION.pattern + r'[\'"]*/')
+# 바깥 프로그램은 셸의 $1 을 못 바꾼다. 셸 내장 명령 가운데 못 바꾸는 것만 적고 나머지(shift, builtin, eval, source, mapfile …)가
+# 스크립트에 있으면 풀지 않는다 — 바꾸는 것을 적어 막으면 `builtin shift` 가 샌다. `set -e` 와 `trap … EXIT` 는 따로 본다.
+_BUILTINS = frozenset('''. : [ alias bg bind break builtin caller cd command compgen complete compopt continue coproc declare dirs
+    disown echo enable eval exec exit export false fc fg function getopts hash help history jobs kill let local logout mapfile popd
+    printf pushd pwd read readarray readonly return set shift shopt source suspend test times trap true type typeset ulimit umask
+    unalias unset wait'''.split())
+_KEEPS_ARGS = frozenset('''[ : break cd continue declare echo exit export false hash jobs kill let local printf pwd read readonly
+    return test times true type typeset ulimit umask wait'''.split())
+_PLAIN_USES = ('echo', 'ulimit', 'test', '[', 'sleep')       # 못 푼 인자를 받아도 파일을 열지 않는다
+_POSITION_ODD = re.compile(r'\$[@*]|\$\{(?:[!#]?[@*]|!?[0-9]+[^0-9}]|![0-9]|[0-9]{2})'
+                           r'|\b(?:for|select)\s+\w+\s*(?:[;\n]|do\b)')   # "${2%/}" · "$@" · `for d; do` — 값을 못 넣는다
+# 함수 안의 $1 은 함수의 인자고, $0 은 자기를 다시 부를 수 있다
+_COMMENT = re.compile(r'(?m)^[ \t]*#.*$')
+_SCRIPT_SELF = re.compile(r'\$\{?0|BASH_SOURCE|BASH_ARGV')
+_SCRIPT_FUNC = re.compile(r'(?:^|[;&|{(\n]|\b(?:do|then|else)\b)\s*[\w.:-]+\s*\(\s*\)')
+_SET_OPTS = re.compile(r'[-+][A-Za-z]+|pipefail|errexit|nounset|xtrace')
+_SCRIPT_VIEWS = ('ls', 'stat', 'wc', 'cat', 'head', 'tail', 'nl', 'grep')   # 파일을 보기만 한다 — 이어받는 것이 없을 때만
+
+
+# 셸이 무엇으로 펼지 모르는 조각 — `*` 로 바꿔 만든 스크립트의 이름에 맞을 수 있나 본다. 낱말이 괄호에서 끊겨 `$(` 는 끝의 `$` 로 온다.
+_ANY_PIECE = re.compile(r'\$\{[^{}]*\}?|\$\w+|\$[@*#?!-]|\$$|\{[^{}]*\}?')
+# 묶음의 출력을 통째로 넘긴다 — `{ cat a; } > b`, `done | sh`, `exec > b`. 묶음 속 보기 명령의 글이 어디로 가는지 모른다.
+_GROUP_OUT = re.compile(r'(?:[})]|\b(?:done|fi|esac|exec))\s*\d?[|>](?!\|)')
+_ALL_SHELLS = _SHELLS + ('dash', 'ksh', 'ash', 'rbash')
+_MAKES_LINK = re.compile(r'\bln\b|symlink|symbolic|\bcp\b[^\n;&|]*\s-[A-Za-z]*s')
+_SHELL_RUNS = _ALL_SHELLS + ('.', 'source')
+
+
+# 부르는 명령에 있으면 이름이나 낱말의 뜻이 바뀌는 글 — $HOME·낱말 가르기·셸이 먼저 읽는 파일, 스크립트로 넘어가는 함수
+_SHELL_TURNS = re.compile(r'\b(?:HOME|PWD|IFS|BASH_ENV|ENV)=|\b(?:export|declare|typeset)\s+-\w*f')
+_FUNC_NAME = re.compile(r'(?:\bfunction\s+([\w.:+/-]+)|([\w.:+/-]+)\s*\(\s*\))')
+_OPENERS = (('(', ')'), ('{', '}'), (r'\bdo\b', r'\bdone\b'), (r'\bif\b', r'\bfi\b'), (r'\bcase\b', r'\besac\b'))
+
+
+def _doubtful(t):
+    """명령 글에서 값을 믿을 수 없는 변수 이름들 — 맨 바깥에서 한 번만 `NAME=…` 으로 대입한 것이 아닌 것. 함수나 `printf -v` 가
+    바꾸거나, 괄호 안이나 `&&` 뒤에서 대입해 빈 값일 수 있다."""
+    out = set()
+    for name in {a or b for a, b in _VAR_USE.findall(t)}:
+        said = [*re.finditer(rf'(?<![\w$./-])(?<!\$\{{){name}(?![\w./-])', t)]
+        head = _QUOTED.sub('', t[:said[0].start()]) if said else ''
+        if len(said) != 1 or not re.search(r'(?:^|[;\n])[ \t]*(?:export[ \t]+)?(?:\w+=[^\s;|&]*[ \t]+)*$', head) or \
+                not re.match(r'''=(?:"[^"]*"|'[^']*'|[^\s;|&"'])*[ \t]*(?:$|[;\n]|\w+=)''', t[said[0].end():]) or \
+                any(len(re.findall(re.escape(a) if len(a) == 1 else a, head)) !=
+                    len(re.findall(re.escape(b) if len(b) == 1 else b, head)) for a, b in _OPENERS):
+            out.add(name)
+    return out
+
+
+def _names_above(reach, t):
+    """증거 자리를 품은 폴더(`~/.cache`)가 글에 낱말로 나오나 — 거기서는 이름 하나로 남의 회차에 닿는다."""
+    for w in filter(None, _WORDS.split(_unquote(t))):
+        for p in reach.places(w, set(), relative=False):
+            for q in {os.path.normpath(p), os.path.realpath(p) if '\0' not in p else p} - {os.sep}:
+                if any(r.startswith(q + os.sep) for r in reach.roots):
+                    return True
+    return False
+
+
+class _Scripts:
+    """확인자가 적은, `cd "$N"` 을 푼 스크립트들 — bodies{파일: [(글, cd 들)]}, ran 은 부른 자리를 읽은 파일,
+    went 는 인자로 받아 cd 한 폴더."""
+
+    def __init__(self):
+        self.bodies, self.ran, self.went = {}, set(), set()
+
+
+def _may_name(text, paths):
+    """글에 paths 가운데 하나로 펴질 수 있는 글롭·변수·중괄호 낱말이 있나 — `r*.sh`, `<자리>/$n.sh`, `<자리>/{run,b}.sh`."""
+    for w in filter(None, _WORDS.split(_unquote(text))):
+        pat = _ANY_PIECE.sub('*', w)
+        if not _GLOB.search(pat) or not re.search(r'[^*?./\[\]]', pat):   # 글자가 없는 `*`·`$f` 는 실행하는 자리에서 막는다
+            continue
+        pat = pat if pat.startswith('/') else '*/' + re.sub(r'^(?:\./)+', '', pat)
+        if any(fnmatch.fnmatchcase(p, pat) for p in paths):
+            return True
+    return False
+
+
+def _read_runs(t, scripts):
+    """명령 글이 부르는 것을 모두 읽는다 — 하나라도 무엇을 실행하는지 모르면 _Unsure. `$f`, `r*.sh`, `bash $f`, `| bash`,
+    `eval "$x"`, `find … -exec bash {} \\;`, `xargs bash` 처럼 부르면 만든 스크립트가 어떤 인자로 도는지 모른다."""
+    for name, args, via_xargs in _commands(t, strict=True):
+        base = os.path.basename(name)
+        if name not in ('[', '[[') and re.search(r'[$`*?\[{%]', name) or base == 'eval' and any(k.live for k in args) or \
+                name in ('builtin', 'coproc', 'mapfile', 'readarray', 'alias', 'enable', 'trap', 'hash'):
+            raise _Unsure
+        if base in _SHELL_RUNS:
+            while args and re.fullmatch(r'-[eux]+', args[0].text):
+                args = args[1:]
+            if not args or args[0].live:
+                raise _Unsure
+            if args[0].text in ('-c', '-lc', '-ec'):
+                if len(args) < 2 or args[1].opaque:
+                    raise _Unsure
+                _read_runs(args[1].text, ())
+            elif args[0].text.startswith('-') or via_xargs and args[0].text not in scripts:
+                raise _Unsure
+        else:                                          # 다른 명령이 셸이나 찾은 파일을 부른다(find -exec, parallel, flock)
+            words = [k.text for k in args]
+            if any(os.path.basename(w) in _ALL_SHELLS for w in words) or \
+                    any(a in _FIND_EXECS and '{' in b for a, b in zip(words, words[1:])):
+                raise _Unsure
+
+
+def _script_cds(body):
+    """스크립트 글 → 인자로 풀 수 있는 `cd "$N"` 들 [(시작, 끝, N, 뒤에 붙은 경로)]. 첫 낱말로 선 `cd` 에 인자가 하나인 것만 낸다."""
+    code = _COMMENT.sub('', body)
+    if not _POS_CD.search(body) or any(x.search(code) for x in (_SCRIPT_SELF, _SCRIPT_FUNC, _POSITION_ODD)):
+        return []
+    try:
+        cmds = _lex(body)
+        if not all(_keeps_args(name, args) for name, args, _ in _commands(body, strict=True)):
+            return []
+    except _Unsure:
+        return []
+    out = []
+    for toks in cmds:
+        m = _SCRIPT_CD.fullmatch(toks[1].text) if len(toks) == 2 and toks[0].text == 'cd' and toks[1].live else None
+        if m and '..' not in m[3].split('/'):
+            out.append((toks[0].start, toks[1].end, int(m[1] or m[2]), m[3]))
+    return sorted(out)
+
+
+def _keeps_args(name, args):
+    """스크립트의 명령 하나가 그 셸의 $1, $2 … 를 못 바꾸는 것이 확실한가."""
+    words = [k.text for k in args]
+    if name == 'set':
+        return bool(words) and all(_SET_OPTS.fullmatch(w) for w in words)
+    if name == 'trap':
+        return len(words) == 2 and words[1] in ('EXIT', '0') and not _POSITION.search(words[0])
+    if name == 'printf' and words[:1] == ['-v']:
+        return False
+    return name in _KEEPS_ARGS or name == '[[' or bool(re.match(r'[A-Za-z_]\w*\+=', name)) or bool(re.fullmatch(r'[\w./+-]+', name)) and name not in _BUILTINS
+
+
+def _loose_arg(body, val):
+    """못 푼 인자를 파일을 열 수 있는 자리에 쓰나 — `cat "$2"`, `w=$2`, `< $2`. val(N) 은 N 번째 인자의 글이나 None."""
+    rest = body
+    for name, args, _ in _commands(body, strict=True):
+        if name in _PLAIN_USES and not any(k.opaque for k in args):
+            rest = _blank(rest, args)
+    return any(not val(int(m[1] or m[2])) for x in (_POSITION.finditer(_COMMENT.sub('', rest)), _POSITION_DIR.finditer(body)) for m in x)
+
+
+def _with_cds(body, cds, to):
+    """cd 자리마다 to(N, 뒤 경로) 의 글로 바꾼 스크립트 글."""
+    for start, end, num, tail in reversed(cds):
+        body = body[:start] + to(num, tail) + body[end:]
+    return body
+
+
+def _blank(t, toks):
+    """낱말들이 있던 자리를 같은 길이의 빈칸으로."""
+    for k in toks:
+        t = t[:k.start] + ' ' * (k.end - k.start) + t[k.end:]
+    return t
+
+
+def _read_scripts(reach, t, known):
+    """명령 글 t 와 앞 호출이 적은 스크립트 known{파일: [(글, cd 들)]} → (스크립트의 cd 를 뺀 명령 글, 부른 자리마다
+    인자를 넣은 스크립트 글, 이번에 적은 스크립트, 부른 파일들, cd 로 간 폴더들). 무엇을 실행하는지 못 읽는 명령이 있거나, 파일 이름이 나온 자리를 하나라도 못 읽거나, cd 가 갈 곳을 못 풀거나,
+    그곳이 회차 밖 증거 자리거나 증거 자리를 품으면 _Unsure."""
+    spans = []
+    cmds = _lex(t, spans)
+    starts = {toks[0].start for toks in cmds if [k.text for k in toks] == ['cat']}
+    flat, bare, asides, bodies = t, t, [], []          # flat: here-doc 글을 뺀 명령, bare: 스크립트의 cd 만 뺀 명령
+    for at, end in reversed(spans):
+        seg = t[at:end]
+        body = seg[:seg.rstrip('\n').rfind('\n') + 1]
+        line = t.rfind('\n', 0, at - 1) + 1
+        m = next((m for s in starts if line <= s < at and (m := _SCRIPT_OPEN.match(t, s)) and m.end() == at), None)
+        cds = _script_cds(body) if m else []
+        asides.append(_COMMENT.sub('', body))
+        if cds:
+            flat = f'{flat[:m.start()]}{_SCRIPT_MARK}{len(bodies)} {m["a"] or m["b"]}\n{flat[end:]}'
+            bare = bare[:at] + _with_cds(body, cds, lambda *_: ':') + bare[at + len(body):]
+            bodies.append((body, cds))
+        else:
+            flat = flat[:at] + flat[at + len(body):]
+    if _SHELL_TURNS.search(flat) or any((a or b) in _ALL_SHELLS + _WRAPPERS + ('capture', '.', 'source')
+                                        or '/' in (a or b) for a, b in _FUNC_NAME.findall(flat)):
+        raise _Unsure
+    flat = _expand_assigned(flat, _doubtful(flat))
+    toks_of = _lex(flat)
+    fresh = {}
+    for toks in toks_of:
+        if toks[0].text.startswith(_SCRIPT_MARK):
+            path = toks[1].text
+            if toks[1].live or not os.path.isabs(path) or not _SCRIPT_ARG.fullmatch(path) or path != os.path.normpath(path):
+                raise _Unsure
+            fresh.setdefault(path, []).append(bodies[int(toks[0].text[len(_SCRIPT_MARK):])])
+    if sum(map(len, fresh.values())) != len(bodies):
+        raise _Unsure
+    scripts = {p: known.get(p, []) + fresh.get(p, []) for p in {*known, *fresh}}
+    names = '|'.join(sorted({re.escape(os.path.basename(p)) for p in scripts}))
+    said = re.compile(rf'(?<![\w.-])(?:{names})(?![\w-])')
+    if _names_above(reach, flat) or any(_names_above(reach, b) for p in scripts for b, _ in scripts[p]):
+        raise _Unsure
+    if any(said.search(a) or _may_name(a, scripts) for a in asides):   # 다른 글 속에서 부른다 — 인자를 모른다
+        raise _Unsure
+    _read_runs(flat, scripts)
+    rest = flat                                        # 보기만 하는 명령을 뺀 글
+    left, runs = len(said.findall(flat)), []           # 아직 못 읽은, 파일 이름이 나온 자리
+    for toks in toks_of:
+        texts = [k.text for k in toks]
+        if texts[0].startswith(_SCRIPT_MARK):
+            left -= 1
+            rest = _blank(rest, toks)
+        elif all(_ASSIGN.match(w) for w in texts):     # S=<파일> — 뒤의 $S 가 다 풀렸을 때만
+            for name, _, val in (w.partition('=') for w in texts):
+                if val in scripts:
+                    if re.search(rf'\$\{{?{name}\b', flat):
+                        raise _Unsure
+                    left -= 1
+    grouped = _GROUP_OUT.search(flat)
+    for name, args, _ in _commands(flat):
+        base = os.path.basename(name)
+        if base in _ALL_SHELLS:
+            while args and re.fullmatch(r'-[eux]+', args[0].text):
+                args = args[1:]
+            if args and args[0].text in scripts:
+                name, args = args[0].text, args[1:]
+        if name in scripts:
+            left -= 1
+            runs.append((name, args))
+            continue
+        hits = [k for k in args if k.text in scripts]
+        if args and base in _SCRIPT_VIEWS:
+            head = max(flat.rfind(c, 0, args[0].start) for c in ';&\n') + 1
+            tail = re.compile(r'[;&\n]|$').search(flat, args[-1].end).start()
+            if grouped or re.search(r'[|<>`(]', flat[head:tail]):
+                continue
+        if base in _SCRIPT_VIEWS + ('chmod', 'rm'):
+            left -= len(hits)
+            rest = _blank(rest, args)
+    if left or len(said.findall(_unquote(flat))) != len(said.findall(flat)) or _may_name(rest, scripts):
+        raise _Unsure
+    texts, went = [], set()
+    for name, args in runs:
+        vals = []
+        for k in args:
+            if k.split:                                # 몇 낱말로 펴질지 몰라 그 뒤는 몇 번째인지 모른다
+                break
+            vals.append(k.text if not k.live and _SCRIPT_ARG.fullmatch(k.text) else None)
+
+        def val(num):
+            return vals[num - 1] if num <= len(vals) else None
+
+        def enter(num, tail):
+            to = (val(num) or '') + tail
+            if not val(num) or not os.path.isabs(to) or '..' in to.split('/'):   # 회차 밖 증거 자리인지는 다시 잴 때 걸린다
+                raise _Unsure
+            for q in (os.path.normpath(to), os.path.realpath(to)):
+                if any((r + os.sep).startswith(q.rstrip(os.sep) + os.sep) for r in reach.roots):
+                    raise _Unsure
+            went.add(to)
+            return 'cd ' + to
+        for body, cds in scripts[name]:
+            moved = _with_cds(body, cds, enter)
+            if _loose_arg(moved, val):
+                raise _Unsure
+            texts += [moved, _POSITION.sub(lambda m: val(int(m[1] or m[2])) or m[0], moved)]
+    return bare, texts, fresh, {name for name, _ in runs}, went
+
+
+def _shell_hit(reach, text, at, here, prev, scripts=None):
+    """Bash 명령 하나 → (걸린 조각 또는 None, 옮겨 간 자리, 그 앞 자리). scripts 는 기록 하나를 도는 동안 이어 주는
+    _Scripts 다 — `cd "$1"` 을 푼 스크립트가 있으면, 뒤 호출이 그것을 어떻게 부르는지 못 읽을 때도 깨짐이다."""
+    scripts = scripts or _Scripts()
+    if scripts.bodies or '<<' in text and _POS_CD.search(text):
+        try:
+            bare, runs, fresh, ran, went = _read_scripts(
+                reach, _PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text)), scripts.bodies)
+        except _Unsure:
+            if scripts.bodies:
+                return (_snip(text), ' — 앞에서 만든 스크립트를 어떤 인자로 부르는지 읽을 수 없다'), here, prev
+        else:
+            seen = set()
+            why, now, was = _shell_text(reach, bare, at, here, prev, seen=seen)
+            for t in [] if why else runs:              # cd 가 안 됐을 수도 있어 확인자가 있던 자리에도 붙여 잰다
+                why = why or _shell_text(reach, t, at | here | seen, set(), set(), named=True)[0]
+            for p, got in fresh.items():
+                scripts.bodies.setdefault(p, []).extend(got)
+            scripts.ran |= ran
+            scripts.went |= went
+            return why, now, was
+    return _shell_text(reach, text, at, here, prev)
+
+
+def _shell_text(reach, text, at, here, prev, named=False, seen=None):
+    """셸 글 하나 → (걸린 조각 또는 None, 옮겨 간 자리, 그 앞 자리). named 는 증거 자리를 가리키는 입력으로 보고
+    시작할지, seen 은 이 글이 거친 자리를 담을 집합이다."""
     t = _drop_printed(_drop_jq(_PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))))
     t = _drop_selectors(_expand_assigned(_drop_slashes(t)))
     # 제외 조건의 값도 「증거 자리를 가리키는 입력」에는 든다 — 잴 수 없는 `..`·cd 가 섞이면 지금처럼 닫는다
-    named = bool(reach.named.search(_unquote(t)))
+    named = named or bool(reach.named.search(_unquote(t)))
     stays = _cd_stays(t)
     names, t = _plain_names(t, True), _drop_excludes(t, reach.roots)
     t = _unquote(_ESC_QUOTE.sub('', t))            # `open(\"../2/x\")` 의 역슬래시도 셸이 뗀다(#20650)
@@ -2464,6 +2782,8 @@ def _shell_hit(reach, text, at, here, prev):
             if w in _DIR_FLAGS and k + 1 < len(words):
                 new = {os.path.normpath(p) for p in reach.places(words[k + 1], base)}
                 extra, base = reach.thin(extra | new), reach.thin(base | new)
+        if seen is not None:
+            seen |= base
         # cd 가 단순 명령의 첫 낱말이 아니어도 따라간다 — `if cd <자리>; then …`,
         # `bash -c "cd <자리> && …"` 의 cd 도 뒤 낱말의 기준을 바꾼다.
         k = next((i for i, w in enumerate(words) if w in ('cd', 'pushd', 'popd')), None)
@@ -2481,6 +2801,8 @@ def _shell_hit(reach, text, at, here, prev):
             blind, here, prev = simple.strip(), set(), here   # 풀 수 없는 자리 — 모르는 자리로 둔다
         else:
             here, prev = reach.thin({os.path.normpath(p) for p in reach.places(rest[0], base)}), here
+        if seen is not None:
+            seen |= here
     if named and blind:
         return (_snip(blind), ' — 증거 자리를 가리키는 입력에서 풀 수 없는 곳으로 cd'), here, prev
     if named and loose:

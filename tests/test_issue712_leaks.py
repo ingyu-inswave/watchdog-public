@@ -296,9 +296,9 @@ def test_collapsed_chain_does_not_resurrect_an_archived_member(conn, monkeypatch
     got = _reps(conn)
     assert "사슬말단" not in got
     assert "사슬뿌리" not in got      # 사슬 전체가 치워졌다
-    # 작업 목록에도 보관분은 제 행으로 안 선다(닫힌 처음 이슈 아래의 관련 줄은 남는다)
-    work = flow_view.render_page("tok")
-    assert f'data-key="issue-{root}"' in work and f'data-key="issue-{tail}"' not in work
+    # 이슈 목록에도 보관분은 제 행으로 안 선다(끝남 탭의 닫힌 처음 이슈 아래에 관련 줄은 남는다)
+    work, done = flow_view.render_page("tok"), flow_view.render_page("tok", t="done")
+    assert f'data-key="issue-{root}"' in done and f'data-key="issue-{tail}"' not in work + done
     # 보관함에서는 보인다 — 꺼낼 길이 없으면 되돌릴 수 없는 버림이 된다.
     assert "사슬말단" in made_view.render_page({"archived": ["1"]})
 

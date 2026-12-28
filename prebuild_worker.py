@@ -215,7 +215,7 @@ def _menu_issues(req, fp):
     except Exception as e:  # noqa: BLE001 — 못 셈은 콘솔이 그 칸에 적는다
         return {"ok": False, "error": f"{type(e).__name__}: {e}"[:500], "fp": fp}
     return {"ok": True, "n": got.n, "rows": got.rows, "bad": got.bad, "by": dict(got.by), "bad_by": dict(got.bad_by),
-            "field_n": got.field_n, "field_bad": got.field_bad, "field_by": dict(got.field_by), "done_by": dict(got.done_by), "fp": fp,
+            "field_n": got.field_n, "field_bad": got.field_bad, "field_by": dict(got.field_by), "fp": fp,
             "stale": sorted(_STALE)}
 
 

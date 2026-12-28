@@ -60,14 +60,16 @@ def _shared_token():
     return _token_source() if _token_source else ""
 
 
+shared_token = _shared_token        # 토큰에서 파생한 값을 견주는 쪽(`devdoor`)이 쓴다
+
+
 # ── 요청의 「누구」 ─────────────────────────────────────────────────────────
 
 def _resolve(headers, conn):
-    token = headers.get("X-Watchdog-Token", "") or ""
     me = people.personal_user(conn)
     if me is None:
         return ANON
-    return Principal(me["id"], "admin", "shared" if _eq(token, _shared_token()) else "none")
+    return Principal(me["id"], "admin", "shared" if header_ok(headers) else "none")
 
 
 def _light_connect():
@@ -171,23 +173,47 @@ def acting_user():
 
 
 def page_token():
-    """화면이 폼·fetch 에 싣는 쓰기 토큰 — 공유 토큰. 이 스레드에 심은 값(`bind_page_token`)이 있으면 그것이다.
-    표로 온 사외 요청(쿠키 없이 표만 든 요청, 이슈 #20059)에는 빈 값이다 — 그 응답은 CORS `*` 로 나가 표를 가진 누구나
-    읽는다. 격리 머리 없는 응답은 `console.Handler._send_bytes` 가 따로 접는다."""
-    if config.request_ticket():
+    """화면이 폼·fetch 에 싣는 쓰기 토큰. 이 스레드에 심은 값(`bind_page_token`)이 있으면 그것이고, 문이 설 수 있는 관제소면 공유 토큰에서
+    파생한 화면용 토큰(이슈 #20757 — 공유 토큰은 문을 지나는 값이라 화면에 싣지 않는다), 그 밖은 공유 토큰이다.
+    표로 온 요청(쿠키 없이 표만 든 요청, 이슈 #20059)과 공개 주소라서만 문을 지난 요청에는 빈 값이다. 표로 온 사외 응답은 CORS `*` 로 나가
+    표를 가진 누구나 읽는다. 격리 머리 없는 응답은 `console.Handler._send_bytes` 가 따로 접는다."""
+    if config.any_ticket() or config.public_only():
         return ""
     t = getattr(_REQ, "token", None)
-    return _shared_token() if t is None else t
+    if t is not None:
+        return t
+    token = _shared_token()         # 한 번만 읽는다 — 두 번 읽으면 첫 읽기만 진 순간 화면에 토큰 파일의 값이 실린다
+    return _derived(token) if _door_stands() else token
+
+
+def _door_stands():
+    import devdoor                  # `devdoor` 가 이 모듈을 import 해 늦게 부른다
+    return devdoor.can_stand()
+
+
+def _derived(token):
+    import devdoor
+    return devdoor.page_token(token)
+
+
+def _write_ok(provided):
+    token = _shared_token()
+    return _eq(provided, token) or (_door_stands() and _eq(provided, _derived(token)))
 
 
 def form_ok(provided):
-    """폼 본문의 쓰기 토큰 대조 — 공유 토큰과 같아야 한다."""
-    return _eq(provided, _shared_token())
+    """폼 본문의 쓰기 토큰 대조 — 공유 토큰이나 화면용 토큰."""
+    return _write_ok(provided)
 
 
 def header_ok(headers, *, conn=None):
-    """헤더 토큰(`X-Watchdog-Token`) 쓰기 검사 — 공유 토큰 대조. 빈 값은 늘 거절(`_eq` 가 fail-closed).
+    """헤더 토큰(`X-Watchdog-Token`) 쓰기 검사 — 공유 토큰이나 화면용 토큰. 빈 값은 늘 거절(`_eq` 가 fail-closed).
     `conn` 은 부르는 쪽 꼴을 지키려고 받기만 한다."""
+    return _write_ok(headers.get("X-Watchdog-Token", ""))
+
+
+def file_token_ok(headers):
+    """머리의 토큰이 토큰 파일의 값 그대로인가 — 직접 주소의 문(이슈 #20757)이 통과로 치는 것. 화면용 토큰은 화면을 연 적 있는 누구나 가졌으니 아니다."""
     return _eq(headers.get("X-Watchdog-Token", ""), _shared_token())
 
 

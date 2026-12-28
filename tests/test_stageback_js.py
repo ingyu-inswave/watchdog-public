@@ -332,3 +332,67 @@ def test_face_go_hands_the_swap_before_replacing():
     src = str(ui.SWIPE_JS)
     assert ("function faceGo(href){leave();try{if(window.wdStage&&wdStage.swap)wdStage.swap(href);}catch(x){}location.replace(href);}"
             in src)
+
+
+# ── 다시 실린 면(새로 고침·뒤로 가기 — referrer 는 그대로인데 swap 은 지워졌다, 이슈 #20722) ─────────────
+
+def _again(*steps, nav=True):
+    """`_visit` 과 같은 걸음에 기록 칸 열쇠와 이동 꼴을 더한다 — 각 걸음 (칸, 이동 꼴, 경로, 조각, history.length, referrer, 이름[, 넘긴 걸음]).
+    `nav` 가 거짓이면 Navigation API 가 없는 브라우저다. 걸음을 떠날 때 그 창의 `pagehide` 가 돈다."""
+    js = ("var window;\nvar SRC = " + json.dumps(str(ui.STAGEBACK_JS)) + ";\n" + _DOC
+          .replace("window = {WD_BASE: '/watchdog/c/a'};",
+                   "if (window && window.hide) window.hide();\n  window = {WD_BASE: '/watchdog/c/a', addEventListener: function(k, f){ if (k === 'pagehide') this.hide = f; },"
+                   " performance: {getEntriesByType: function(){ return [{type: v.type}]; }}};\n"
+                   "  if (v.key) window.navigation = {currentEntry: {key: v.key}};"))
+    for st in steps:
+        v = {"key": st[0] if nav else None, "type": st[1], "path": st[2], "hash": st[3], "hlen": st[4], "ref": st[5], "name": st[6],
+             "via": st[7] if len(st) > 7 else None}
+        js += f"visit({json.dumps(v, ensure_ascii=False)});\n"
+    return [b["label"] for b in _node(js + "console.log(JSON.stringify(seen));")]
+
+
+_IN = (("a", "navigate", "/merge", "", 2, "/issues", "머지 큐"), ("b", "navigate", INFO, "", 3, "/merge", "#12 정보"))
+
+
+@pytest.mark.parametrize("nav", [True, False])
+def test_reload_after_a_face_swap_keeps_the_name(nav):
+    """`/merge` → 정보 → (넘기기) 대화 → 새로 고침 두 번 → (넘기기) 정보 → 새로 고침 — 실제 뒤로는 늘 `/merge` 다."""
+    got = _again(*_IN, ("b", "navigate", TALK, "", 3, INFO, "#12 대화", 1), ("b", "reload", TALK, "", 3, INFO, "#12 대화"),
+                 ("b", "reload", TALK, "", 3, INFO, "#12 대화"), ("b", "navigate", INFO, "", 3, TALK, "#12 정보", 4),
+                 ("b", "reload", INFO, "", 3, TALK, "#12 정보"), nav=nav)
+    assert got[1:] == ["머지 큐"] * 6
+
+
+@pytest.mark.parametrize("nav", [True, False])
+def test_reload_after_a_face_push_still_names_the_face(nav):
+    """링크로 기록을 쌓고 온 대화 면은 새로 고쳐도 형제 면을 말한다."""
+    assert _again(*_IN, ("c", "navigate", TALK, "", 4, INFO, "#12 대화"), ("c", "reload", TALK, "", 4, INFO, "#12 대화"),
+                  nav=nav)[2:] == ["#12 정보"] * 2
+
+
+def test_back_to_a_swapped_face_keeps_the_name():
+    """넘긴 대화 면에서 다른 화면으로 갔다 뒤로 — 다시 실려도 `/merge`. 다른 칸에 쌓은 같은 대화 면은 제 칸의 것(정보 면)을 말한다."""
+    got = _again(*_IN, ("b", "navigate", TALK, "", 3, INFO, "#12 대화", 1), ("c", "navigate", INFO, "", 4, TALK, "#12 정보"),
+                 ("d", "navigate", TALK, "", 5, INFO, "#12 대화"), ("b", "back_forward", TALK, "", 5, INFO, "#12 대화"),
+                 ("d", "back_forward", TALK, "", 5, INFO, "#12 대화"))
+    assert got[2:] == ["머지 큐", "#12 대화", "#12 정보", "머지 큐", "#12 정보"]
+
+
+def test_path_key_is_read_only_on_reload():
+    """Navigation API 가 없으면 칸을 못 가린다 — 새로 고침이 아니면 적어 둔 것을 쓰지 않는다(push 로 온 대화 면이 「머지 큐」가 되면 안 된다)."""
+    got = _again(*_IN, ("b", "navigate", TALK, "", 3, INFO, "#12 대화", 1), ("c", "navigate", "/merge", "", 4, TALK, "머지 큐"),
+                 ("d", "navigate", INFO, "", 5, "/merge", "#12 정보"), ("e", "navigate", TALK, "", 6, INFO, "#12 대화"), nav=False)
+    assert got[-1] == "#12 정보"
+
+
+def test_reload_after_direct_decision_entry_keeps_decisions():
+    """알림으로 바로 든 `#dec3` → 넘긴 대화 면을 새로 고쳐도 부모는 결정이다."""
+    assert _again(("a", "navigate", INFO, "#dec3", 1, "", "#12 정보"), ("a", "navigate", TALK, "", 1, INFO, "#12 대화", 0),
+                  ("a", "reload", TALK, "", 1, INFO, "#12 대화")) == ["결정"] * 3
+
+
+def test_go_follows_the_named_place():
+    """누름은 단추가 말한 곳(S.ref)을 따른다 — 바로 들어와 넘긴 면은 referrer 가 형제 면이고 앞으로 칸이 있어도 부모로 바꿔 간다."""
+    ref = "https://h/watchdog/c/a/issues/12"
+    assert _go(3, ref, "S.ref = '';\n") == {"back": 0, "replace": ["/watchdog/c/a/issues"], "prevented": 1, "shut": 0}
+    assert _go(3, ref, "S.ref = '/merge';\n")["back"] == 1

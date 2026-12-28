@@ -73,7 +73,7 @@ def test_turn_filter_keeps_matching_rows_in_their_groups_and_hides_empty_groups(
     h = _filtered("대화")
     keys = [re.search(r'data-key="([^"]+)"', b).group(1) for b in _row_blocks(h)]
     assert keys == ["issue-1", "issue-3"]
-    assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h) == ["me", "wait"]
+    assert re.findall(r'<section [^>]*id="wf-g-([a-z]+)"', h) == ["me", "fresh"]
     assert 'data-q="대화"' in h
     assert "data-q" not in _filtered("")
 
@@ -81,7 +81,7 @@ def test_turn_filter_keeps_matching_rows_in_their_groups_and_hides_empty_groups(
 def test_turn_filter_guide_line_is_first_and_opens_search_window():
     h = _filtered("대화 면")
     guide = '<a class="wf-guide" href="/search?q=%EB%8C%80%ED%99%94%20%EB%A9%B4" data-sw-q="대화 면" data-search="/search?q=">'
-    assert guide in h and h.index(guide) < h.index('<section class="wf-b"')
+    assert guide in h and h.index(guide) < h.index('<section class="wf-gp"')
     assert "통합 검색에서 더 찾기 — 「대화 면」" in h
     # 거르지 않을 때도 길잡이·0건 줄(공용 `ui.filter_zero`, 이슈 #20007 판 3)은 숨긴 채 선다 — 화면 거르기가 서버 조각 전에 켠다
     plain = _filtered("")
@@ -97,7 +97,7 @@ def test_turn_filter_guide_leads_with_the_made_view_line_and_its_count():
     assert made and made.group(1) == "/issues?view=made&amp;q=%EB%8C%80%ED%99%94%20%EB%A9%B4"
     assert '끝난 이슈까지 만든 순에서 보기<span data-mn data-mq="대화 면"> — 1,234건</span>' in made.group(2)
     assert "format_list_bulleted" in made.group(2)
-    assert made.start() < h.index('data-sw-q="대화 면"') < h.index('<section class="wf-b"')      # 맨 앞, 「통합 검색에서 더 찾기」 앞
+    assert made.start() < h.index('data-sw-q="대화 면"') < h.index('<section class="wf-gp"')      # 맨 앞, 「통합 검색에서 더 찾기」 앞
     assert "data-mn" not in _filtered("대화 면")                         # 못 셈 — 수 없이 줄만
     assert "끝난 이슈까지 만든 순에서 보기</span>" in _filtered("대화 면")
     assert "data-made" in _filtered("")                                  # 숨은 길잡이 상자 안에 서 있다(스크립트가 켠다)
@@ -141,26 +141,20 @@ def test_flow_list_counts_the_made_view_only_when_filtering(monkeypatch):
     assert calls == []                                                   # 거르지 않으면 안 센다
 
 
-def test_wait_more_line_counts_the_made_open_view_not_the_bucket(monkeypatch):
-    """대기 「n건 모두 — 만든 순 「대기」」 의 n 은 누른 뒤 서는 쪽의 수(만든 순 「대기」 = `open` 이고 보관 아님)다. 차례별 대기
-    구획에는 세션 없는 진행·보류 이슈도 들어 구획 수와 다르다(사본 31 대 28). 구획 알약은 그대로 구획 수."""
-    many = _rows([_issue(i, title=f"대기 {i}") for i in range(1, issues.WAIT_FOLD_AFTER + 4)])
+def test_wait_more_line_goes_to_the_made_open_view(monkeypatch):
+    """「시작 전」의 접힌 것 맨 끝에 만든 순 「대기」로 가는 줄이 한 번 선다. 묶음의 수와 만든 순의 수는 달라서(세션 없는 진행·보류 이슈) 나란히
+    헷갈리던 수는 이 줄에 적지 않는다(이슈 #20762). 접을 것이 없으면 줄도 없다."""
+    many = _rows([_issue(i, title=f"대기 {i}") for i in range(1, 9)])
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (many, [], ""))
     monkeypatch.setattr(fv, "_halts", lambda: [])
-    conn = tracker.connect()
-    for i in range(4):
-        new_issue(conn, f"열린 일 {i}")
-    tracker.update(conn, new_issue(conn, "보류 일"), state="hold")
-    tracker.update(conn, new_issue(conn, "진행 일"), state="doing")
-    arch = new_issue(conn, "보관 일")
-    conn.execute("UPDATE issue SET archived_until='2999-01-01' WHERE id=?", (arch,))
-    conn.commit()
-    want = tracker.made_rows(conn, state="open")["total"]
-    assert tracker.made_count(conn, state="open") == want == 4
-    conn.close()
     for h in (fv.render_list_fragment("TOK"), fv.render_page("TOK")):
-        assert f"<span>대기 {want}건 모두 — 만든 순 「대기」</span>" in h
-        assert f'<span class="pill idle">{len(many)}</span>' in h                # 알약은 구획 수 그대로
+        sec = h[h.index('id="wf-g-fresh"'):]
+        sec = sec[:sec.index("</section>")]
+        box = sec[sec.index("data-sfbox"):]
+        assert re.findall(r'<a class="wf-gall" href="([^"]*)" data-keepq data-wmore>([^<]*)</a></div>$', box) == [
+            ("/issues?view=made&amp;state=open", "대기 모두 — 만든 순 「대기」")]
+        assert len(re.findall(r"<a [^>]*data-wmore", h)) == 1 and re.search(r"data-gn>(\d+)<", sec).group(1) == "8"
+    assert "data-wmore" not in fv.render_list(many[:2], token="TOK")
 
 
 def test_turn_filter_no_match_is_one_line_plus_guide():
@@ -170,13 +164,13 @@ def test_turn_filter_no_match_is_one_line_plus_guide():
     assert '<section class="wf-b"' not in h and fv.EMPTY not in h
 
 
-def test_turn_filter_shows_every_matching_wait_row_without_the_more_line():
-    """거를 때 대기는 맞는 행을 다 싣고 「대기 n건 모두」 줄이 없다(판단 7, 시안 — 판단 40 의 줄은 안 거를 때만)."""
-    many = _rows([_issue(i, title=f"대기 {i}") for i in range(1, issues.WAIT_FOLD_AFTER + 4)])
+def test_turn_filter_shows_every_matching_row_without_the_more_line():
+    """거를 때 「시작 전」은 맞는 행을 접지 않고 다 싣고 「대기 모두」 줄이 없다(판단 7)."""
+    many = _rows([_issue(i, title=f"대기 {i}") for i in range(1, 24)])
     plain = fv.render_list(many, token="TOK")
-    assert "data-wmore" in plain and f'<span class="pill idle">{len(many)}</span>' in plain
+    assert "data-wmore" in plain and "data-sfbox hidden" in plain and "data-gn>23<" in plain
     h = fv.render_list(many, token="TOK", q="대기")
-    assert "data-wmore" not in h and 'data-sf="new-more"' not in h and len(_row_blocks(h)) == len(many)
+    assert "data-wmore" not in h and "data-sfbox" not in h and 'data-sf="' not in h and len(_row_blocks(h)) == len(many) and "data-gn>23<" in h
 
 
 def test_flow_fragment_and_page_carry_q(monkeypatch):
@@ -195,24 +189,30 @@ def test_flow_fragment_and_page_carry_q(monkeypatch):
 HALT = ("EdgeSquare", f"{TODAY}T09:41:07 · 큐 12 #2300 feat-x 게이트 red — 실패 3")
 
 
-def test_halt_row_stands_uncounted_under_the_merge_head_and_links_to_merge():
+def test_halt_row_is_a_line_of_my_turn_and_links_to_merge():
+    """정지한 머지 큐는 내 차례의 줄이다 — 머리의 수에 들고 「머지 1」로 갈라 말한다(이슈 #20762). 메뉴의 이슈 수에는 안 든다."""
     rows = _rows([_issue(1), _issue(2)], sess=[_sess(1, "wait", "ask")])
-    h = fv.render_list(rows, token="TOK", halts=[HALT], now=NOW)
-    me = h[h.index('id="wf-g-me"'):h.index('id="wf-g-wait"')]
-    counted, stop = me.split('<div class="wf-layer', 1)
-    assert 'data-key="issue-1"' in counted and "halt-" not in counted and '<span class="pill warn">1</span>' in counted
-    assert "머지 큐 몫" in stop and 'data-key="halt-EdgeSquare"' in stop and stop.count("data-nav-main") == 1
-    assert 'href="/merge"' in stop and "warning" in stop and "wf-danger" in stop
-    assert "머지 큐가 멈췄다 · EdgeSquare · 09:41 부터" in stop and "머지 큐에서 다시 돌린다" in stop
+    h = fv.render_list(rows, token="TOK", halts=[HALT], now=NOW, names=True)
+    me = h[h.index('id="wf-g-me"'):]
+    me = me[:me.index("</section>")]
+    assert re.findall(r'data-nav-item data-key="([^"]+)"', me) == ["halt-EdgeSquare", "issue-1"]
+    assert "data-gn>2<" in me and '<span class="wf-by" data-gby>머지 1 · 이슈 1</span>' in me
+    assert fv.tab_counts(rows)["work"]["n"] == 1
+    stop = me[me.index('data-key="halt-EdgeSquare"'):me.index('data-key="issue-1"')]
+    assert '<a class="wf-gl" href="/merge" data-nav-main' in stop and stop.count("data-nav-main") == 1
+    assert "머지 큐가 멈췄다" in stop and '<span class="wf-rp">EdgeSquare</span>' in stop and "다시 돌려야 이어진다" in stop
+    assert '<span class="wf-fact bad">' in stop and "warning" in stop and "게이트 red — 실패 3" in stop      # 까닭은 올림 글에
+    assert re.search(r'<span class="wf-when">(\d+(?:분|시간)째)</span>', stop)
 
 
 def test_halt_row_stands_alone_and_hides_while_filtering():
     h = fv.render_list(_rows([_issue(1)]), token="TOK", halts=[HALT], now=NOW)
-    assert 'id="wf-g-me"' in h and "머지 큐가 멈췄다" in h
+    assert "머지 큐가 멈췄다" in h[h.index('id="wf-g-me"'):h.index('id="wf-g-run"')]
     assert "머지 큐가 멈췄다" not in fv.render_list(_rows([_issue(1)]), token="TOK", halts=[HALT], q="이슈", now=NOW)
-    # 다른 날 정지는 날짜까지, 사유에 시각이 없으면 시각을 뺀다
-    other = fv.render_list([], token="TOK", halts=[("A", "2026-10-01T23:05:00 · x"), ("B", "손으로 세움")], now=NOW)
-    assert "머지 큐가 멈췄다 · A · 10-01 23:05 부터" in other and "머지 큐가 멈췄다 · B<" in other
+    # 첫 칸은 멈춘 지 얼마인가 — 사유에 시각이 없으면(손으로 세움) 「모름」이고 맨 뒤다
+    other = fv.render_list([], token="TOK", halts=[("B", "손으로 세움"), ("A", "2026-10-01T23:05:00 · x")], now=NOW)
+    days = (NOW - NOW.fromisoformat("2026-10-01T23:05:00")).days
+    assert re.findall(r'data-key="(halt-\w)".*?<span class="wf-when">([^<]*)</span>', other, re.S) == [("halt-A", f"{days}일째"), ("halt-B", "모름")]
 
 
 def test_merge_queue_halt_rows_reads_halt_keys(monkeypatch):
@@ -249,21 +249,24 @@ def test_toolbar_has_no_view_cells_and_the_title_tabs_carry_q():
 
 
 def test_toolbar_menu_items():
-    h = fv.toolbar("turn")
+    """⋯ 의 차례(이슈 #20762) — 앞은 목록을 보는 일, 뒤는 다른 화면으로 가는 것이고 「따로 열기」가 끝이다."""
+    h = fv.toolbar("turn", foldall=True, unpicked=fv.unpicked_link(None, 3, "T", 1))
     menu = h[h.index('class="rowmenu wf-tools"'):]
+    said = ["모두 펼치기", fv.ASKED_ITEM, "안 정함 3 · 어긋남 1", "행 읽는 법", "<hr>", "사슬 보기", "기술지원 시작", "조수 시작", "맡길 거리", "머지 큐 열기"]
+    assert [menu.index(x) for x in said] == sorted(menu.index(x) for x in said)
+    menu = menu[menu.index("<hr>"):]
     # 항목에 속성이 더 붙을 수 있다 — 「조수 시작」은 `data-sec`(조수 창이 가로챈다, 이슈 #20243)
     assert re.findall(r'<a class="mi" href="([^"]+)"[^>]*>([^<]+)</a>', menu) == [
         ("/issues?view=chains", "사슬 보기"), ("/field", "기술지원 시작"), ("/secretary/start", "조수 시작"),
         ("/delegate", "맡길 거리"), ("/merge", "머지 큐 열기")]     # 맡길 거리는 「지금」 묶음에서 왔다(#20145 판 2 판단 20)
-    assert "맡길 거리" in re.search(r'<summary aria-label="더 보기 — 보기"[^>]*>', menu).group(0)    # 툴팁 글에도
-    assert "행 읽는 법" in menu and fv.LEGEND in menu and fv.LEGEND_CELLS in menu
+    menu = h
     assert "<kbd>n</kbd> 새 이슈" in menu and "<kbd>f</kbd> 필터 칸" in menu and "<kbd>j</kbd>" in menu
     # 키와 행 누르는 법(#2280 판단 88 → 이슈 #20145) — Enter·→·`.`·r, 폰 누름·길게 누름, 데스크톱 누름·점 셋
     legend = menu[menu.index('<div class="wf-legend-b">'):menu.index("</details>")]
     assert re.findall(r"<p>(.*?)</p>", legend) == [
-        fv.LEGEND, fv.LEGEND_CELLS,
+        *fv.LEGEND_WORK,
         "<kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 필터 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동 · <kbd>Enter</kbd> 들어가기 · "
-        "<kbd>→</kbd> 동작 판 · <kbd>.</kbd> 행 메뉴 · <kbd>r</kbd> 판의 기록 쓰기",
+        "<kbd>→</kbd> 관련 이슈나 동작 판 · <kbd>.</kbd> 행 메뉴 · <kbd>r</kbd> 판의 기록 쓰기",
         fv.LEGEND_TOUCH, fv.LEGEND_DESK]     # 한 번 누름=판(이슈 #20255), 숨은 값·관련 이슈 펼침(이슈 #20284, test_flow_page)
     for v in ("list", "chains", "made"):
         other = fv.toolbar(v)
@@ -278,7 +281,7 @@ def test_toolbar_filter_field_contract():
     # 공용 칸(`ui.filter_box`, 이슈 #20007 판 3) — 안내 글은 「번호·제목 거르기」 한 문형, 본문 안내는 0건 줄 단추가 맡는다
     assert 'placeholder="번호·제목 필터" aria-label="번호·제목 필터"' in field and 'data-unit="이슈"' in field
     assert 'class="fbox" role="search" data-wd-fbox' in h
-    assert re.search(r'data-wd-fbox><button [^>]*class="fbtn"[^>]*data-wd-fmenu', h)    # 칸 맨 앞은 필터 메뉴 단추다(「내 요청」, 이슈 #20525 판 2)
+    assert "data-wd-fmenu" not in h and h.count("data-asked-set") == 1    # 「내 요청만 보기」는 칸이 아니라 ⋯ 에 있다(이슈 #20762)
     jump = re.search(r'data-jump="([^"]+)"', field).group(1)
     rx = re.compile(html.unescape(jump), re.I)
     assert rx.search("#12") and rx.search("1.2") and not rx.search("12") and not rx.search("대화")
@@ -418,8 +421,8 @@ def test_rows_carry_ids_and_title_for_the_on_screen_filter():
                                                  {"id": 11, "state": "open", "done_at": None}])
     rows = _rows([rep]) + _rows([], sess=[_sess(None, "work", "working", bg="dddddddd")])
     h = fv.render_list(rows, token="TOK")
-    assert 'data-key="issue-11" data-ids="11 10" data-title="대표 &lt;제목&gt;" data-lp data-rp-full>' in h
-    assert re.search(r'data-key="bg-dddddddd" data-ids="" data-title="[^"]+" data-lp>', h)
+    assert 'data-key="issue-11" data-g="fresh" data-ids="11 10" data-title="대표 &lt;제목&gt;" data-lp data-rp-full>' in h
+    assert re.search(r'data-key="bg-dddddddd" data-g="run" data-ids="" data-title="[^"]+" data-lp>', h)
     conn = tracker.connect()
     a = new_issue(conn, "만든 순 행", body="본문 낱말 코끼리")
     conn.close()

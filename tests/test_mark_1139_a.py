@@ -188,13 +188,13 @@ def test_closed_row_without_a_live_session_is_marked_done_and_grey():
 
 def test_running_bucket_marks_are_accent_not_green():
     """이슈 #2344 판단 14 — 진행 --accent, 끝남 --ok. 진행 중 묶음 행의 머지 끝 표시(고리 끝 칸·가운데 ✓)가 초록이면 도는 일이
-    끝난 일로 읽힌다. 묶음(`#wf-g-run`) 안만 바꾸고 내 차례·최근 끝남·대기는 그대로다. 묶음 점·알약은 이미 강조색이다."""
+    끝난 일로 읽힌다. 묶음(`#wf-g-run`) 안만 바꾸고 내 차례·최근 끝남·대기는 그대로다. 작업 탭의 머리에 도는 표시도 강조색이다(이슈 #20762)."""
     css = open(CSS, encoding="utf-8").read()
     assert "#wf-g-run .wf-s-ok{--wf-c:var(--accent)}" in css
     assert "#wf-g-run .wf-cx.wf-s-ok{background:var(--wf-c)}" in css
     # 일반 규칙(.wf-cx.wf-s-ok)보다 문서 뒤에 서야 같은 칸에서 이긴다 — 특이도가 이미 높지만 순서도 지킨다
     assert css.index("#wf-g-run .wf-cx.wf-s-ok") > css.index(".wf-cx.wf-s-ok{border:0;background:var(--ok)}")
-    assert fv._BUCKET_TONE["run"] == "acc" and ".wf-dot.run{background:var(--accent)}" in css
+    assert fv._BUCKET_TONE["run"] == "acc" and re.search(r"\n\.wf-gh>\.msr\{[^}]*color:var\(--accent\)", css)
     for other in ("me", "done", "wait"):
         assert f"#wf-g-{other} .wf-s-ok" not in css
 

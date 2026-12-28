@@ -44,7 +44,7 @@ case "$1" in agents) echo '[]';; *) echo "no such session"; exit 1;; esac
 HOME_HAS = frozenset("""
 .vpc .ssh/ .ssh/config .ssh/id_ed25519 .ssh/id_ed25519.pub .ssh/known_hosts .local/ .local/bin/ .local/bin/claude claude-calls
 .watchdog/ .watchdog/token .watchdog/site.toml .cache/ .cache/pyc/
-.watchdog/cache/ .watchdog/cache/sl-list-0.json .watchdog/ops.log .watchdog/owner.json .watchdog/owner.json.lock .watchdog/pcs.json
+.watchdog/cache/ .watchdog/cache/sl-list-0.json .watchdog/ops.log .watchdog/owner.json .watchdog/owner.json.lock .watchdog/pcs.json .watchdog/pcs-net.json
 .watchdog/run/ .watchdog/run/beside/ .watchdog/run/beside/N .watchdog/run/door.sock .watchdog/run/door.sock.lock
 .watchdog/search/ .watchdog/search/.lock .watchdog/search/search.db .watchdog/search/search.db-shm .watchdog/search/search.db-wal
 .watchdog/subagent-brake.json .watchdog/tracker.db .watchdog/tracker.db-shm .watchdog/tracker.db-wal .watchdog/tracker.db.tempsec.lock
@@ -117,8 +117,8 @@ class Listing(threading.Thread):
         code, page = self.stage.get("/issues")
         t, self.got = time.monotonic(), self.got + 1
         for n in WORKERS:
-            m = re.search(rf'<div class="([^"]*)"[^>]*data-key="issue-{self.stage.issue[n]}"', page)
-            if code == 200 and m and self.now.get(n) != (lost := "lost" in m[1].split()):
+            lost = bool(re.search(rf"PC {n} [이가] 안 닿는다", page))         # 제 행이든 그 PC 의 한 줄이든 같은 말이 선다(`issuegroup`)
+            if code == 200 and (lost or f'data-key="issue-{self.stage.issue[n]}"' in page) and self.now.get(n) != lost:
                 self.now[n] = lost
                 self.turns.append((t, n, lost))
 

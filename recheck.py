@@ -11,7 +11,6 @@ import datetime as _dt
 import re
 
 NOTE_MAX = 60
-OPEN_PAST = 3          # 지난 것을 펴 두는 줄 수
 QUICK = (("내일", 1), ("한 주 뒤", 7), ("두 주 뒤", 14), ("4주 뒤", 28))
 
 _WEEKDAYS = "월화수목금토일"   # next_view.WEEKDAYS 와 같은 글(싣지 않으려고 둔다)
@@ -135,24 +134,6 @@ def order_key(rc, iid):
     """챙길 차례끼리의 차례(판단 9) — 챙길 날이 이른 것, 같은 날은 기다린 첫날이 이른 것, 그다음 번호."""
     return (rc["at"], rc["since"], iid)
 
-
-def layout(rows, *, filtering):
-    """챙길 차례뿐인 행 → (펴는 지난 것, 접는 지난 것, 오늘 것)(판단 10). 지난 것은 위에서 `OPEN_PAST` 개를 펴고 나머지를 접는다 —
-    접을 것이 하나뿐이면(지난 것이 `OPEN_PAST + 1` 개 이하) 다 편다. 오늘 것은 접지 않는다. 거르는 중이면 접지 않는다."""
-    rows = sorted(rows, key=lambda r: order_key(r["rc"], r["iid"]))
-    past = [r for r in rows if r["rc"]["late"] > 0]
-    today = [r for r in rows if r["rc"]["late"] <= 0]
-    if filtering or len(past) <= OPEN_PAST + 1:
-        return past, [], today
-    return past[:OPEN_PAST], past[OPEN_PAST:], today
-
-
-def fold_label(folded):
-    """접힌 줄의 이름 — `챙길 차례 2건 더 · 가장 오래된 것 2일 지남`(가장 오래된 것은 접힌 것의 첫 행)."""
-    return f"챙길 차례 {len(folded)}건 더 · 가장 오래된 것 {late_word(folded[0]['rc'])}"
-
-
-# ── 입구의 글(작업 6, 4.2 「판과 시트의 사실 셋」·「보관함의 행」·「대화 점 셋 메뉴」·「정보 면 줄」) ──────────────────────────────
 
 def _left_word(at, today):
     """다시 챙길 날 뒤 글 — 지났으면 `8일 지남`, 당일 `오늘`, 아직이면 `7일 남음`."""

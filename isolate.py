@@ -3,7 +3,7 @@
 격리된 문서는 `sandbox` 에 **`allow-same-origin` 이 없어** opaque origin 으로 돈다. 그래서 관제소 쿠키·DOM·같은 출처 fetch 에
 닿지 못한다 — 이 한 낱말을 넣는 날 `codeview.PREVIEW_CSP` 주석의 사슬(`window.open` → 콘솔 DOM → 토큰 → 상태 변경 POST)이
 되열린다. 대신 문서가 딸린 파일을 읽으려면(fetch·웹 글꼴·모듈 스크립트) 응답에 CORS 머리가 있어야 한다 — 그 머리는 표로 온
-사외 응답에만 건다(`console.Handler._send_bytes`). 사내 콘솔은 로그인 없이 답하므로 거기까지 걸면 다른 웹 페이지가 저장소
+사외 응답에만 건다(`console.Handler._send_bytes`). 사내 콘솔은 문(`devdoor`, 공장값 끔)을 켜지 않으면 로그인 없이 답하므로 거기까지 걸면 다른 웹 페이지가 저장소
 파일을 읽는다."""
 import relayproto
 

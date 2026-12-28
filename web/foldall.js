@@ -4,18 +4,18 @@
    - `[data-foldmem="<자리>"]` — 이 안의 접이는 이 기기에 기억한다(`localStorage` 의 `wd.folds`). 자리는 화면마다 다른 글이다(`issues/work`,
      `issue/20663`, `code/<저장소>?q=…`). 이 밖의 `data-keep-tab` 은 종전대로 그 탭에만 기억한다(web/scroll_keep.js).
    - `[data-foldbox="<묶음>"]` — 단추 `button[data-foldall="<묶음>"]` 하나가 여닫는 범위. 두 표식을 한 요소에 달아도 된다.
-   접이는 넷이다 — 목록 행의 펼침 칸(`[data-rel] > button[aria-controls]`), 펼친 자리의 둘째 층(`[data-rel-of] > button[data-fold]`), 막힘·대기 칸 접이
+   접이는 넷이다 — 목록 행의 펼침 칸(`[data-rel] > button[aria-controls]` — 작업 탭에서는 숨은 단추라 행이 보이는지로 잰다), 펼친 자리의 둘째 층(`[data-rel-of] > button[data-fold]`), 묶음 접이
    (`[data-sf]`), 이름 있는 접이(`details`·체크 칸의 `data-keep-tab`). 메뉴(`details.rowmenu`)와 이름 없는 접이(쓰는 폼)는 건드리지 않는다.
    기억의 꼴은 `{<자리>: {a: {<묶음>: 0|1}, m: {<묶음>|<접이>: 0|1}}}` 이다. 모두 단추는 `a` 를 적고 그 묶음의 `m` 을 비우고(지금 화면에 없는 것도), 하나를
    누르면 `m` 에 적는다. 그래서 모두 편 뒤에 새로 들어온 행도 펴진 채 선다. 펼친 자리의 첫 둘째 층(끝난 하위 이슈뿐인 행)은 서버가 펴서 내니 모두 접기가
-   건드리지 않는다 — 접으면 그 행만 두 번 눌러야 펴진다. 막힘·대기 칸 접이의 기억만 종전 자리(`wd.sfold`, web/flow.js)에 둔다.
+   건드리지 않는다 — 접으면 그 행만 두 번 눌러야 펴진다. 묶음 접이의 기억만 종전 자리(`wd.sfold`, web/flow.js)에 둔다.
    걸러진 동안의 모두 단추는 보이는 것만 바꾼다 — 안 보이는 행까지 바꾸면 글을 지운 뒤 놀란다.
    단추는 접힌 것이 하나라도 보이면 「모두 펼치기」, 다 펴졌으면 「모두 접기」다. 접이가 둘 이하면 숨는다. 폰은 단추를 걷고 「이 화면」 칸
    (`.fabact[data-fk="foldall"]`)이 대신 누르므로 그 칸의 이름과 아이콘도 같이 바꾼다. */
 (function(){
   if (window._foldMem) return;
   var B = window.WD_BASE || '', K = 'wd.folds' + B, SF_K = 'wd.sfold' + B;
-  var SF_ALL = ['block', 'stall', 'new', 'next', 'stall-more', 'new-more'];      /* flow_view.SF_KEYS 와 같다 */
+  var SF_ALL = ['resv', 'fresh', 'later', 'pins', 'tail'];      /* flow_view.SF_KEYS 와 같다 */
   var MAX_AT = 60, MAX_ROW = 200;                                                /* 자리와 접이의 상한 — 오래된 것부터 버린다 */
   var NAME = ['모두 펼치기', '모두 접기'], ICON = ['unfold_more', 'unfold_less'];
   var XP = '[data-rel] > button[aria-controls]', LEFT = '[data-rel-of] > button[data-fold]', SF = 'button[data-sf]';
@@ -57,6 +57,10 @@
     if (el.type === 'checkbox') { el.checked = on; return; }
     if (el.tagName === 'DETAILS') { el.open = on; return; }
     el.setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (el.matches(SF)) {                                  /* 상자가 여럿이거나 없다(web/flow.js `sfOpen` 과 같다) */
+      each((el.getAttribute('aria-controls') || '').split(' '), function(id){ var x = id && document.getElementById(id); if (x) x.hidden = !on; });
+      return;
+    }
     var id = el.getAttribute('aria-controls'), a = id ? document.getElementById(id) : el.nextElementSibling;
     if (el.matches(XP)) {
       each(['aria-label', 'title'], function(n){            /* 「관련 이슈 n건 펼치기」 ↔ 「… 접기」(web/flow.js relSet 과 같다) */
@@ -66,9 +70,9 @@
       if (a) a.hidden = !on || el.parentNode.hidden;        /* 거르기가 숨긴 행의 자리는 숨은 채다 */
     } else if (a) a.hidden = !on;
   }
-  /* 거르기가 펴거나 숨긴 막힘·대기 칸 접이 — 상태가 사람 것이 아니라 손대지 않는다(web/issuefind.js) */
+  /* 거르기가 펴거나 숨긴 묶음 접이 — 상태가 사람 것이 아니라 손대지 않는다(web/issuefind.js) */
   function held(el){ return el.hasAttribute('data-sfq') || el.hasAttribute('data-sf0'); }
-  function seen(x){ if (x.type === 'checkbox') x = x.parentNode; return x.checkVisibility ? x.checkVisibility() : x.getClientRects().length > 0; }
+  function seen(x){ if (x.type === 'checkbox' || x.matches(XP)) x = x.parentNode; return x.checkVisibility ? x.checkVisibility() : x.getClientRects().length > 0; }
 
   /* ── 기억 ── */
   function note(el, on){
@@ -90,7 +94,7 @@
       if (fresh && el._fold) return;
       el._fold = 1;
       var h = home(el), s, k, v, a;
-      if (!h || el.matches(SF)) return;                     /* 막힘·대기 칸은 web/flow.js `_wfFolds` 가 입힌다 */
+      if (!h || el.matches(SF)) return;                     /* 묶음 접이는 web/flow.js `_wfFolds` 가 입힌다 */
       s = slot(all, h.getAttribute('data-foldmem')); k = memKey(el); a = s.a[group(el)];
       v = was[keyOf(el)] || (s.m[k] != null ? s.m[k] : !a && lead(el) ? null : a);
       if (v == null) return;
@@ -105,12 +109,12 @@
 
   /* ── 단추 ── */
   function boxOf(b){ return document.querySelector('[data-foldbox="' + b.getAttribute('data-foldall') + '"]'); }
-  /* 묶음의 접이 — 거르기가 행째 숨긴 것과 이 폭에서 접이가 아닌 것(데스크톱의 「다음 처리」)은 뺀다 */
+  /* 묶음의 접이 — 거르기가 행째 숨긴 것과 이 폭에서 접이가 아닌 것(폰에서만 접히는 「n건 더」)은 뺀다 */
   function foldsIn(box){
     var gone = {}, out = [];
     each(box.querySelectorAll(XP), function(c){ if (c.parentNode.hidden) gone[c.getAttribute('aria-controls')] = 1; });
     each(box.querySelectorAll(FOLDS), function(el){
-      if (el.closest('[data-foldbox]') !== box || el.hidden) return;
+      if (el.closest('[data-foldbox]') !== box || (el.hidden && !el.matches(XP))) return;
       if (el.matches(XP) ? el.parentNode.hidden : el.hasAttribute('data-fold') && gone[el.parentNode.id]) return;
       if (el.matches(SF) && (held(el) || window.getComputedStyle(el).display === 'none')) return;
       out.push(el);
@@ -122,7 +126,7 @@
   function attr(el, n, v){ if (el.getAttribute(n) !== v) el.setAttribute(n, v); }
   function sync(){
     each(document.querySelectorAll('button[data-foldall]'), function(b){
-      var box = boxOf(b), fs = box ? foldsIn(box) : [], i = anyShut(fs) ? 0 : 1, off = fs.length <= 2;
+      var box = boxOf(b), fs = box ? foldsIn(box) : [], i = !fs.length || anyShut(fs) ? 0 : 1, off = fs.length <= 2;
       if (b.hidden !== off) b.hidden = off;
       text(b.querySelector('.msr'), ICON[i]);
       text(b.querySelector('[data-foldname]'), NAME[i]);
@@ -159,6 +163,9 @@
     if (b) {
       e.preventDefault();
       if (box) setAll(box, anyShut(foldsIn(box)));
+      /* 메뉴의 항목이면 메뉴를 닫는다 — 편 목록을 가리고, 열린 메뉴는 30초 갱신도 세운다 */
+      var m = b.closest('details.rowmenu[open]');
+      if (m) { m.removeAttribute('open'); m.querySelector('summary').focus({preventScroll: true}); }
       return;
     }
     var s = t && t.closest('summary'), d = s && s.parentNode;

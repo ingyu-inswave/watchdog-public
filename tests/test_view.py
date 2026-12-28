@@ -431,4 +431,4 @@ def test_screens_read_the_safe_area_from_one_place():
             for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if "env(safe-area" in line]
     assert len(hits) == 1 and hits[0].startswith("web/shell.css:"), hits
     css = (root / "web/shell.css").read_text(encoding="utf-8")
-    assert "--sab:env(safe-area-inset-bottom,0px); --sat:env(safe-area-inset-top,0px);" in css and "html.wd-app{--sab:0px;--sat:0px}" in css
+    assert "--sab:env(safe-area-inset-bottom,0px); --sat:env(safe-area-inset-top,0px);" in css and "html.wd-app{--sab:0px;--sat:0px;--sal:0px;--sar:0px}" in css

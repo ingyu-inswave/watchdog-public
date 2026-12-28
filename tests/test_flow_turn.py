@@ -3,6 +3,7 @@
 `_row_for_issue` 는 순수하게 표시 이슈 dict 에 실린 갈래(`_turn`, `chain_state.kind_of` 결과)만 읽는다. 갈래를 싣는 것은
 `flow.collect`·`flow.one` 이고, 산 세션은 이미 모은 세션 목록 행에서 읽는다(등록부를 다시 부르지 않는다)."""
 import datetime as dt
+import re
 
 import pytest
 
@@ -298,13 +299,13 @@ def test_reserved_row_draws_the_date_in_accent_and_does_not_slide():
     assert _keys(r)[:1] == ["resv"] and "launch" not in _keys(r)          # 예약 창 둘이 세션 묶음 맨 앞이고 띄우기 줄은 없다
 
 
-def test_list_draws_the_reserved_section_with_its_count():
+def test_list_draws_the_reserved_group_with_its_count():
     got = _rows([_t(1, RESV, "hold"), _t(2, CLOSE, "hold")])
     h = fv.render_list(got, token="T", now=NOW)
-    assert '<section class="wf-b" id="wf-g-resv" aria-label="기다림">' in h and '기다림 <span class="pill acc">1</span>' in h     # 예약은 기다림 칸(이슈 #20619)
-    assert fv.subtitle(got) == "내 차례 1 · 진행 중 0 · 기다림 1 · 최근 끝남 0 · 대기 0"
+    resv = h.split('id="wf-g-resv"')[1].split("</section>")[0]
+    assert 'aria-label="예약"' in resv and "<h2>예약</h2>" in resv and re.search(r'data-gn>1<', resv) and 'data-key="issue-1"' in resv
     close = h.split('id="wf-g-me"')[1].split("</section>")[0]
-    assert '<span class="nw-k st-warn">닫을 차례</span>' in close and "3판 모두 끝남" not in close     # r2 7절 「닫을 차례」
+    assert "data-gn>1<" in close and '<span class="wf-fact warn">닫을 차례</span>' in close and "3판 모두 끝남" not in close.split("</a>")[0]
     assert "/sessions/launch" not in close and fv.panel_primary(next(r for r in got if r["iid"] == 2))[0] == "info"      # 채운 단추는 띄우기가 아니다
 
 

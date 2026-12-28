@@ -108,11 +108,11 @@ def test_password_cell_is_not_stored(drive):
 def test_a_locked_row_drops_its_draft_and_a_swap_that_discards_does_too(drive):
     """팀이 잠근 칸은 저장 줄이 안 세는 칸(`data-set` 없음)이다 — 초안이 그 값을 덮지 않는다. 고친 것을 버리고 갈아 끼운 줄도 되살리지 않는다."""
     got = drive(r"""
-      const p = await page(DESK); await p.fill(NUM, '55'); await p.fill(F('issues_next_n'), '4'); await p.fill(F('launch_spawn_cap'), '7');
+      const p = await page(DESK); await p.fill(NUM, '55'); await p.fill(F('share_recent'), '4'); await p.fill(F('launch_spawn_cap'), '7');
       const html = (k) => p.evaluate((k) => { const r = window.wdSetRow.rowOf(k).cloneNode(true); const i = r.querySelector('.set-v input'); i.setAttribute('value', '2'); return r.outerHTML; }, k);
-      const a = await html('launch.ctx_max'), b = await html('issues.next_n'), c = (await html('launch.spawn_cap')).replace(/ data-set="[^"]*"/, '');
-      await p.evaluate(([a, b, c]) => { window.wdSetRow.swap('launch.ctx_max', a, true); window.wdSetRow.swap('issues.next_n', b, false); window.wdSetRow.swap('launch.spawn_cap', c, false); }, [a, b, c]);
-      out.v = [await p.inputValue(NUM), await p.inputValue(F('issues_next_n')), await p.inputValue(F('launch_spawn_cap'))];
+      const a = await html('launch.ctx_max'), b = await html('share.recent'), c = (await html('launch.spawn_cap')).replace(/ data-set="[^"]*"/, '');
+      await p.evaluate(([a, b, c]) => { window.wdSetRow.swap('launch.ctx_max', a, true); window.wdSetRow.swap('share.recent', b, false); window.wdSetRow.swap('launch.spawn_cap', c, false); }, [a, b, c]);
+      out.v = [await p.inputValue(NUM), await p.inputValue(F('share_recent')), await p.inputValue(F('launch_spawn_cap'))];
       out.n = await n(p); out.was = await was(p, 'launch_ctx_max'); out.kept = Object.keys(await kept(p, 'settings'));
     """)
     assert got == {"v": ["55", "2", "2"], "n": "저장 전 1건", "was": "저장 전 — 전 값 2%", "kept": ["launch_ctx_max"]}

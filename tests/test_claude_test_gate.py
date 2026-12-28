@@ -17,6 +17,8 @@ import sys
 
 import pytest
 
+import gatefail
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WD = os.path.dirname(HERE)
 GATE = os.path.join(WD, "bin", "claude-test")
@@ -1678,6 +1680,19 @@ def test_a_scene_that_never_got_its_turn_is_not_called_passed(gate, busy, capfd)
     assert [ln.partition(" · 시한 ")[0] for ln in err.splitlines()] == [f"[claude-test] 못 잼 · {n!r}" for n in names[:2]]
 
 
+def test_a_missed_turn_keeps_its_own_reason_beside_a_test_over_the_limit(gate, busy, capfd, monkeypatch):
+    """이슈 #20735 — 까닭이 레인에 하나면 안 돈 시험이 「시한 300초」로 적혀 main 점검이 진 시험으로 센다."""
+    import vpc
+    assert vpc.NOT_RUN == gatefail.NOT_RUN == gate.NOT_RUN
+    with open(busy / "tests" / "test_v.py", "a") as f:
+        f.write("\n\ndef test_z_hangs():\n    import time\n    time.sleep(60)\n")
+    monkeypatch.setattr(gate, "RERUN_TIMEOUT_SEC", 20)
+    a, z = (f"pytest=tests/test_v.py::test_{n}" for n in ("a", "z_hangs"))
+    assert gate.main(["--rerun", a, z]) == 2
+    assert capfd.readouterr().err.splitlines() == [f"[claude-test] 못 잼 · {a!r} · {gatefail.NOT_RUN}",
+                                                   f"[claude-test] 못 잼 · {z!r} · 시한 20초를 넘겼다"]
+
+
 def test_a_scene_that_never_got_its_turn_turns_the_first_gate_run_red(gate, busy):
     ok, summary, failed, flaky = gate._pytest_lane(str(busy), "tests/test_v.py::test_a", "tests/test_v.py::test_ok")
     assert not ok and "재실행도 빨강" in summary and len(failed) == 1 and "test_a" in failed[0]
@@ -1780,13 +1795,100 @@ def test_rerun_prints_one_line_per_argument_even_when_repeated(gate, tree, capfd
 
 
 def test_rerun_of_a_broken_module_is_failed_and_spares_the_others(gate, tree, capfd):
-    """import 가 깨진 모듈은 짐이다. 게이트는 그 실패를 파일 이름(`ERROR tests/test_i.py`)으로 낸다 — 파일 이름은 그 파일이
-    수집되나로만 잰다. 안의 시험 하나가 진다고 「import 가 여기서도 깨졌다」가 되면 안 된다."""
+    """import 가 깨진 모듈은 짐이다. 파일 이름으로 물어도 그 안의 시험 이름으로 물어도 같다."""
     (tree / "tests" / "test_i.py").write_text("import no_such_module_20121\n\n\ndef test_x():\n    pass\n")
     (tree / "tests" / "test_s.py").write_text("import pytest\npytest.skip('x', allow_module_level=True)\n")
     pairs = [("pytest=tests/test_i.py", "짐"), ("pytest=tests/test_i.py::test_x", "짐"), (f"{_R}::test_ok", "통과"),
-             (_R, "통과"), ("pytest=tests/test_none.py", "없음"), ("pytest=tests/test_s.py::test_x", "통과")]
+             ("pytest=tests/test_none.py", "없음"), ("pytest=tests/test_s.py::test_x", "통과"), ("pytest=tests/test_s.py", "통과")]
     assert _again(gate, capfd, *[a for a, _v in pairs]) == (0, _lines(*pairs))
+
+
+_WHOLE_SUITE = """import pytest
+
+
+class TestGood:
+    def test_a(self):
+        open('ran', 'a').write('a')
+
+    class TestInner:
+        def test_i(self):
+            open('ran', 'a').write('i')
+
+
+class TestGoodToo:
+    def test_b(self):
+        assert False
+
+
+class TestEmpty:
+    pass
+
+
+def test_c():
+    pass
+"""
+
+
+def test_rerun_of_a_file_or_a_class_runs_every_test_in_it(gate, tree, capfd):
+    """파일이나 클래스 이름만 받으면 그 안의 시험을 모두 돈다(이슈 #20728) — 모이기만 보고 「통과」라 하면 부른 세션이 안 돈
+    시험을 초록으로 읽는다. 이름이 앞부분만 같은 클래스(`TestGoodToo`)의 실패는 섞이지 않는다."""
+    (tree / "tests" / "test_w.py").write_text(_WHOLE_SUITE)
+    (tree / "tests" / "test_ok.py").write_text("def test_a():\n    pass\n")
+    w = "pytest=tests/test_w.py"
+    pairs = [(w, "짐"), (f"{w}::TestGood", "통과"), (f"{w}::TestGood::TestInner", "통과"), (f"{w}::TestGoodToo", "짐"),
+             (f"{w}::TestGone", "없음"), (f"{w}::test_c", "통과"), ("pytest=tests/test_ok.py", "통과")]
+    assert _again(gate, capfd, *[a for a, _v in pairs]) == (0, _lines(*pairs))
+    assert (tree / "ran").read_text() == "ai", "겹쳐 물어도 시험은 한 번씩만 돈다"
+    (tree / "ran").unlink()
+    assert _again(gate, capfd, f"{w}::TestGood") == (0, _lines((f"{w}::TestGood", "통과")))
+    assert (tree / "ran").read_text() == "ai"
+
+
+def test_rerun_gives_no_verdict_on_a_file_where_nothing_ran(gate, tree, capfd):
+    """돌 시험이 없는 파일과 클래스는 「통과」가 아니라 못 잰 것이고, 까닭이 그렇게 말한다."""
+    (tree / "tests" / "test_w.py").write_text(_WHOLE_SUITE)
+    (tree / "tests" / "test_e.py").write_text("X = 1\n")
+    for a in ("pytest=tests/test_e.py", "pytest=tests/test_w.py::TestEmpty"):
+        assert gate.main(["--rerun", a]) == 2
+        cap = capfd.readouterr()
+        assert cap.out == "" and "돌 시험이 없" in cap.err
+
+
+def test_rerun_of_a_file_that_did_not_finish_is_not_called_passed(gate, tree, capfd):
+    """도중에 죽은 파일은 앞의 시험이 이미 졌을 때만 「짐」이고 아니면 못 잰 것이다."""
+    die = "import os\n\n\ndef test_a():\n    assert {ok}\n\n\ndef test_die():\n    os._exit(0)\n"
+    (tree / "tests" / "test_z.py").write_text(die.format(ok=True))
+    (tree / "tests" / "test_y.py").write_text(die.format(ok=False))
+    assert _again(gate, capfd, "pytest=tests/test_z.py") == (2, [])
+    assert _again(gate, capfd, "pytest=tests/test_y.py") == (0, _lines(("pytest=tests/test_y.py", "짐")))
+
+
+def test_rerun_of_a_file_with_a_scene_that_never_got_its_turn_is_not_called_passed(gate, busy, capfd):
+    assert gate.main(["--rerun", "pytest=tests/test_v.py"]) == 2
+    cap = capfd.readouterr()
+    assert cap.out == "" and gate.NOT_RUN in cap.err
+
+
+def test_the_gate_asks_a_file_name_only_whether_it_collects(gate, tree, monkeypatch, capfd):
+    """머지 워커와 main 전체 시험이 파일 이름을 주는 것은 그 파일이 import 에서 졌을 때(`ERROR tests/test_i.py`)다. 안의 시험
+    하나가 진다고 「import 가 여기서도 깨졌다」가 되면 요청이 깬 import 가 base 탓이 된다. `gatefail.rerun` 이 진짜로 거는
+    환경으로 잰다. 그 표지는 자식 시험에 새지 않는다 — 시험이 다시 `--rerun` 을 부르면 다른 것을 잰다."""
+    import gatefail
+    (tree / "tests" / "test_i.py").write_text("import no_such_module_20728\n")
+    (tree / "tests" / "test_w.py").write_text(_WHOLE_SUITE)
+    (tree / "tests" / "test_leak.py").write_text(
+        f"import os\n\n\ndef test_leak():\n    assert {gatefail.COLLECT_ENV!r} not in os.environ\n")
+    want = {"tests/test_i.py": "짐", "tests/test_w.py": "통과", "tests/test_w.py::TestGoodToo": "통과",
+            "tests/test_w.py::TestGoodToo::test_b": "짐", "tests/test_none.py": "없음", "tests/test_leak.py::test_leak": "통과"}
+
+    def run(argv, cwd, env, timeout):
+        monkeypatch.setenv(gatefail.COLLECT_ENV, env[gatefail.COLLECT_ENV])
+        rc = gate.main(argv)
+        cap = capfd.readouterr()
+        return subprocess.CompletedProcess(argv, rc, stdout=cap.out, stderr=cap.err)
+    got = gatefail.rerun(["--rerun"], str(tree), [("pytest", n) for n in want], env={}, timeout=60, run=run)
+    assert got == {("pytest", n): v for n, v in want.items()}
+    assert not (tree / "ran").exists(), "모이나만 물었으면 안의 시험을 돌지 않는다"
 
 
 def test_rerun_cannot_tell_when_the_conftest_is_broken(gate, tree, capfd):

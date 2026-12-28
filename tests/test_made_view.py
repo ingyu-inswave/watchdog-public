@@ -496,10 +496,6 @@ def test_reserved_filter_pages_through_the_rows_endpoint(reserved, monkeypatch):
     assert len(_rows(chunk)) == 1 and f"예약 {_day(6)[5:]}</b>" in _row(chunk, reserved["예약 대기"])
 
 
-def test_flow_wait_line_counts_the_made_open_rows_without_reservations(reserved):
-    assert fv._wait_n() == 1 == len(_rows(mv.render_page({"state": ["open"]})))
-
-
 def test_only_open_issues_are_judged_and_once(reserved, monkeypatch):
     seen, real = [], chain_state.kind_of
     monkeypatch.setattr(chain_state, "kind_of", lambda conn, row, **kw: seen.append(row["id"]) or real(conn, row, **kw))

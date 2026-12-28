@@ -48,8 +48,8 @@
     if(j<0||j>=rs.length||(pn&&paneOf(rs[j].row)!==pn)){if(!held)focusRow(rs,i);return;}
     focusRow(rs,j);
   }
-  /* 동작 판이 있는 목록 행인가(flow.js rowOf 와 같은 열쇠 꼴) — 접이 손잡이(fold-…)는 j/k 가 걷지만 판도 .sel 도 없다 */
-  function panelRow(r){return /^(issue|bg|kid)-/.test(r.getAttribute&&r.getAttribute('data-key')||'');}
+  /* 동작 판이 있는 목록 행인가(flow.js rowOf 와 같은 열쇠 꼴) — 멈춘 머지 큐와 안 닿는 PC 의 줄은 j/k 가 걷지만 판도 .sel 도 없다 */
+  function panelRow(r){return /^(issue|bg|kid|done|pins|tail)-/.test(r.getAttribute&&r.getAttribute('data-key')||'');}
   /* 목록 행의 → · . · r — 그 행의 동작 판을 열고(이미 열려 있으면 그대로) into(판)으로 들어간다. 판을 받는 동안 포커스가 다른 데로
      갔으면 끌어오지 않는다. 판이 없는 화면·폰 판정·판 없는 항목이면 false 다 */
   function intoPanel(row,into){

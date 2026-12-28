@@ -392,7 +392,7 @@ def test_prompt_includes_attachment_curl_only_when_present():
     after = issues.session_prompt(row)
     conn.close()
     assert "첨부 파일" not in before          # 없으면 종전과 같은 꼴
-    assert "첨부 파일" in after and "curl -s -o" in prompt_pieces.fill_machine(after)
+    assert "첨부 파일" in after and "watchdog fetch" in prompt_pieces.fill_machine(after)
     assert f"/issues/{iid}/file/" in after
 
 
@@ -522,7 +522,7 @@ def test_prompt_block_escapes_single_quote_in_name():
     conn.close()
     out = issue_file_view.prompt_block(iid, [{"id": 1, "name": "John's log.txt",
                                          "bytes": 10}])
-    assert "curl -s -o 'John'\\''s log.txt'" in prompt_pieces.fill_machine(out)
+    assert "/watchdog fetch '/issues/%d/file/1' --out 'John'\\''s log.txt'" % iid in prompt_pieces.fill_machine(out)
 
 
 def test_download_headers_encode_slash_in_rfc5987():

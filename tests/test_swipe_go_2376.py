@@ -28,7 +28,9 @@ def test_issue_list_go_rows_are_me_run_done():
     run1 = _attrs(blocks["issue-1"].split(">", 1)[0])
     assert run1["data-swipe-l"] == "talk" and run1["data-swipe-r"] == "info"
     assert run1["data-go-talk"] == "/issues/1/talk#s-abcd1234" and run1["data-go-info"] == "/issues/1#info"
-    assert '<a class="wf-go" href="/issues/1/talk#s-abcd1234" data-tap="talk" data-nav-main' in blocks["issue-1"]   # 누르면 대화(#20027)
+    assert '<a class="wf-gl" href="/issues/1/talk#s-abcd1234" data-tap="talk" data-nav-main' in blocks["issue-1"]   # 누르면 대화(#20027)
+    # 끝남 탭에서 거를 때의 작업 탭 층(옛 그림)도 같은 곳으로 간다
+    assert '<a class="wf-go" href="/issues/1/talk#s-abcd1234" data-tap="talk" data-nav-main' in fv.render_list(rows, tab="done", token="T", q="#1")
     assert _attrs(blocks["issue-3"].split(">", 1)[0])["data-go-talk"] == "/issues/3/talk"
     assert _attrs(blocks["issue-4"].split(">", 1)[0])["data-go-info"] == "/issues/4#info"
     for k in ("issue-2", "bg-bbbbbbbb"):                                     # 대기 행 · 이슈 없는 세션 행
@@ -47,13 +49,13 @@ def test_unfinished_rows_with_a_session_open_talk_on_tap_and_the_rest_open_info(
               for b in re.findall(r'data-key="([^"]+)"', blk)[:1]}
     assert {r["key"]: r["bucket"] for r in rows} == {"issue-1": "wait", "issue-2": "wait", "issue-3": "me",
                                                          "issue-4": "done"}
-    assert '<a class="wf-go" href="/issues/1/talk#s-abcd1234" data-tap="talk" data-nav-main' in blocks["issue-1"]   # 세션이 멈췄다
+    assert '<a class="wf-gl" href="/issues/1/talk#s-abcd1234" data-tap="talk" data-nav-main' in blocks["issue-1"]   # 세션이 멈췄다
     assert '<a class="wf-go" href="/issues/4" data-nav-main' in blocks["issue-4"]         # 끝난 이슈 → 정보
     assert _attrs(blocks["issue-4"].split(">", 1)[0])["data-go-talk"] == "/issues/4/talk#s-44444444"
     a = _attrs(blocks["issue-1"].split(">", 1)[0])
     assert a["data-go-talk"] == "/issues/1/talk#s-abcd1234" and a["data-go-info"] == "/issues/1#info"
-    assert '<a class="wf-go" href="/issues/3/talk" data-tap="talk" data-nav-main' in blocks["issue-3"]   # 산 세션 → 대화
-    assert '<a class="wf-go" href="/issues/2" data-nav-main' in blocks["issue-2"]
+    assert '<a class="wf-gl" href="/issues/3/talk" data-tap="talk" data-nav-main' in blocks["issue-3"]   # 산 세션 → 대화
+    assert '<a class="wf-gl" href="/issues/2" data-nav-main' in blocks["issue-2"]
     assert "data-swipe-go" not in blocks["issue-2"].split(">", 1)[0]          # 세션 기록 0 인 대기 행은 안 민다
 
 
@@ -64,7 +66,7 @@ def test_page_and_refresh_fragment_aim_rows_the_same_way(monkeypatch):
     monkeypatch.setattr(fv, "_build", lambda now: (rows, [], "", {}, {}))
     monkeypatch.setattr(fv, "_halts", lambda: [])
     monkeypatch.setattr(fv, "_sink_band", lambda: "")
-    want = '<a class="wf-go" href="/issues/1/talk#s-abcd1234" data-tap="talk" data-nav-main'
+    want = '<a class="wf-gl" href="/issues/1/talk#s-abcd1234" data-tap="talk" data-nav-main'
     assert want in fv.render_page("T") and want in fv.render_list_fragment("T")
 
 

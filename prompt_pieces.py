@@ -10,8 +10,9 @@
 위치 자리표시자(이슈 #1052, 3단계 판 C): 정적 글(배치 payload, 조정자 지시문)은 관제소 경로를 글자로
 적지 않고 `{wd_bin}`(세션이 부를 CLI 디렉터리, `config.CLI_BIN`)과 `{wd_dir}`(배치 세션이 쓸 관제소 코드
 자리, `config.DEPLOY_DIR or config.WD_DIR`)을 쓴다. 세션 도구 명령은 `{wd_ctx}`(컨텍스트 측정,
-`config.CTX_CMD` — 5단계 판 B)다. 세션에게 콘솔을 `curl` 로 부르게 하는 줄은 `{wd_curl} -s …` 로 적는다(`config.curl_cmd` — 작업자
-PC 의 세션은 다리의 소켓으로 간다, 이슈 #20676).
+`config.CTX_CMD` — 5단계 판 B)다. 세션에게 콘솔의 파일이나 화면을 받게 하는 줄은 `{wd_bin}/watchdog fetch '<경로>'` 로 적는다 — 토큰 없는 `curl`
+은 직접 주소의 문(이슈 #20757)에 막힌다. `{wd_curl}`(`config.curl_cmd` — 작업자 PC 의 세션은 다리의 소켓으로 간다, 이슈 #20676)은 이미 지어 둔 글에 남아
+계속 채운다.
 두 번 채운다(이슈 #1153): 발사문·대화 글은 f-string 이든 정적 글이든 `{wd_bin}`·`{wd_dir}`·`{wd_ctx}` 를
 쓰고(f-string 이면 `bin_ = "{wd_bin}"` 처럼 값으로 잇는다), 콘솔 쪽 `fill` 은 알림 표식만 바꾸고 이 셋을
 남긴다. 실행기(개인 모드는 `dispatch` 의 처리기)가 실행 직전 `fill_machine` 으로 채운다 — 팀 모드에서는

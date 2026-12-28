@@ -6,10 +6,10 @@ import re
 import pytest
 from helpers import LiveConsole, css_rule, media_block, new_issue
 
-import auth
 import decisions
 import flow
 import flow_view as fv
+import issuegroup
 import issues
 import merge_queue
 import sessionlist as sl
@@ -44,23 +44,27 @@ def _rows(issues_, sess=(), merges=(), dcounts=None, **kw):
 
 def _row_blocks(html):
     """`.wf-row` 하나씩(중첩 없음 — 행 안에 다른 행이 없다)."""
-    starts = [m.start() for m in re.finditer(r'<div class="wf-row(?: done)?(?: d)?(?: has-fu)?(?: bad)?"', html)]
+    starts = [m.start() for m in re.finditer(r'<div class="wf-row(?: done)?(?: d)?(?: has-fu)?(?: bad)?" data-nav-item', html)]
     return [html[s:(starts[i + 1] if i + 1 < len(starts) else len(html))] for i, s in enumerate(starts)]
+
+
+def _groups(h):
+    """작업 탭의 묶음 → 그 html(머리부터 끝까지), 선 차례대로."""
+    return dict(re.findall(r'<section class="wf-gp[^"]*" id="wf-g-([a-z]+)"(.*?)</section>', h, re.S))
 
 
 # ── 묶음과 행 ───────────────────────────────────────────────────────────────
 
-def test_buckets_in_order_empty_bucket_not_drawn_and_mean_is_tooltip():
+def test_groups_in_order_and_the_done_tab_keeps_its_section():
     rows = _rows([_issue(1), _issue(2), _issue(3, "done", done_at=TODAY + "T09:00:00")],
                  sess=[_sess(1, "wait", "decision"), _sess(2, "work", "working", bg="bbbbbbbb")])
     h = fv.render_list(rows, token="TOK")
     hd = fv.render_list(rows, tab="done", token="TOK")                 # 최근 끝남은 셋째 탭 「끝남」에 선다(이슈 #20361)
-    ids = re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h)
-    assert ids == ["run", "me"] and re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', hd) == ["done"]   # 대기 묶음은 비어 안 그린다
-    for b, name, mean in flow.BUCKETS:                                 # 끝남 탭의 최근 끝남은 `flow.BUCKETS` 의 뜻 그대로다
-        if b not in ("lim", "resv", "wait"):
-            assert f'<h2 class="wf-g" title="{mean}">' in h + hd and name in h + hd
-    assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록" data-layout="state" data-foldmem="issues/work" data-foldbox="rows" data-tab="work" '
+    assert list(_groups(h)) == ["me", "run"] and 'class="wf-b"' not in h      # 시작 전과 예약은 비어 안 그린다
+    assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', hd) == ["done"] and not _groups(hd)
+    name, mean = next((n, m) for b, n, m in flow.BUCKETS if b == "done")      # 끝남 탭의 최근 끝남은 `flow.BUCKETS` 의 뜻 그대로다
+    assert f'<h2 class="wf-g" title="{mean}">' in hd and name in hd
+    assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록" data-layout="list" data-foldmem="issues/work" data-foldbox="rows" data-tab="work" '
                         'data-tabcount=\'{"work":[1,0],"mine":[0,0],"done":[1,0]}\'>')
     assert "view=list" not in h                                 # 걷은 상태별 목록으로 가는 링크는 없다(이슈 #20619)
 
@@ -72,18 +76,18 @@ def test_every_row_is_nav_item_with_key_and_exactly_one_main_action():
                  reports={5: 42})
     rows += _rows([], sess=[dict(_sess(None, "work", "working", bg="dddddddd"))])
     h = fv.render_list(rows, token="TOK") + fv.render_list(rows, tab="done", token="TOK")    # 두 목록 탭 합쳐 모든 행(이슈 #20361)
-    blocks = _row_blocks(h)
-    keys = [re.match(r'<div class="wf-row(?: done)?(?: d)?(?: has-fu)?(?: bad)?" data-nav-item data-key="([^"]+)" data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1) for b in blocks]
-    assert sorted(keys) == sorted(r["key"] for r in rows)
-    for k, b in zip(keys, blocks):
+    assert h.count("data-nav-main") == len(rows)
+    by = _by_key(h)
+    assert sorted(by) == sorted(r["key"] for r in rows) and len(_row_blocks(h)) == len(rows)
+    for k, b in by.items():
         assert b.count("data-nav-main") == 1, k
 
 
-def test_tail_front_word_is_warn_only_in_my_turn_bucket():
+def test_the_fact_is_warn_only_in_my_turn():
     rows = _rows([_issue(1), _issue(2)], sess=[_sess(1, "wait", "card"), _sess(2, "work", "working",
                                                                                bg="bbbbbbbb")])
-    run, me = _row_blocks(fv.render_list(rows, token="T"))     # 진행 중이 내 차례 앞(이슈 #20361 7.2)
-    assert '<span class="nw-k st-warn">' in me and "st-warn" not in run and "wf-st hot" not in me
+    by = {k: b.split("</a>")[0] for k, b in _by_key(fv.render_list(rows, token="T")).items()}
+    assert '<span class="wf-fact warn">물음에 답</span>' in by["issue-1"] and "wf-fact" not in by["issue-2"]
 
 
 def test_issueless_row_has_no_menu_and_no_issue_link():
@@ -178,7 +182,9 @@ def test_no_visible_buttons_in_the_row():
     """행에 보이는 누르는 것은 이슈마다 ⋯ 하나다(이슈 #20619) — 단추와 폼은 폰 시트의 숨은 재료(`.rp-acts[hidden]`) 안에만 있다. 이슈 번호 없는
     세션 행에는 ⋯ 도 없다. 데스크톱은 행을 한 번 누르면 판이 열린다(누름은 test_flow_click_js 가 잰다)."""
     h = fv.render_list(_mixed_rows(), token="T")
-    for k, b in _by_key(h).items():
+    by = _by_key(h)
+    assert len(by) == 9                                       # 끝난 둘은 끝남 탭에
+    for k, b in by.items():
         vis = b.split('<div class="rp-acts" hidden>')[0]
         vis, n = re.subn(r'<details class="rowmenu ra[^"]*" data-ra=.*?</details>', "", vis)
         assert n == (1 if k.startswith("issue-") else 0), k
@@ -198,7 +204,8 @@ def test_row_heights_follow_the_three_shapes():
     # 좁은 꼴은 둘째 줄 꼴(이슈 #20361 A3) — 폰도 같은 48, 줄 사이 틈 0(틈이 줄 사이로 새면 48 이 59 가 된다 — live 실측)
     assert re.search(r"\.wf-row:not\(\.mb-row\)>\.wf-go\{display:grid;grid-template-columns:14px auto minmax\(0,1fr\);[^}]*row-gap:0;"
                      r"[^}]*min-height:max\(var\(--rowfloor, 24px\), calc\(48px \* var\(--uz, 1\)\)\)", narrow)
-    phone = media_block(css[css.index(".wf-go{"):], "@media (max-width:1179px) and (pointer:coarse){")
+    head = "@media (max-width:1179px) and (pointer:coarse){"
+    phone = next(b for b in (media_block(head + x, head) for x in css[css.index(".wf-go{"):].split(head)[1:]) if "@container wflist (max-width:899px){" in b)
     phone_narrow = media_block(phone, "@container wflist (max-width:899px){")
     assert ".wf-row:not(.mb-row)>.wf-go{padding-left:16px;padding-right:16px}" in phone_narrow and "min-height" not in phone_narrow   # 폰은 좌우 여백만 16
     assert "left:52px" in phone and "border-radius:0" in phone           # 틀 없이 위아래 선만, 데스크톱 꼴 행 사이 선은 52px 부터
@@ -244,30 +251,30 @@ def test_report_link_uses_the_member_that_owns_the_report():
 
 # ── 접이 ────────────────────────────────────────────────────────────────────
 
-def test_old_cut_rows_fold_at_the_end_of_my_turn():
-    rows = _rows([_issue(1), _issue(2)],
-                 sess=[_sess(1, "wait", "relaunch", wait_min=sl.OLD_RELAUNCH_MIN + 5),
-                       _sess(2, "wait", "relaunch", bg="bbbbbbbb", wait_min=10)])
-    h = fv.render_list(rows, token="T")
-    i = h.index('<details class="fold-inline wf-fold" data-keep="wf-old" data-keep-tab="wf-old">')
-    assert h.index('data-key="issue-2"') < i < h.index('data-key="issue-1"')
-    assert '<summary data-nav-item data-key="fold-wf-old" tabindex="0">' in h and "오래 끊긴 회차 1건" in h
+def test_a_cut_round_stays_open_until_a_week_then_folds():
+    """끊긴 회차는 하루가 넘어도 접지 않고 오래 기다린 것부터 선다 — 이레가 넘으면 「미뤄 둔 것」이다(이슈 #20762)."""
+    def cut(iid, minutes, bg):
+        return dict(_sess(iid, "wait", "relaunch", wait_min=minutes, bg=bg), live=False,
+                    start=(NOW - dt.timedelta(minutes=minutes + 5)).isoformat(), ended_at=(NOW - dt.timedelta(minutes=minutes)).isoformat())
+    rows = _rows([_issue(1), _issue(2), _issue(3)],
+                 sess=[cut(1, sl.OLD_RELAUNCH_MIN + 5, "aaaaaaaa"), cut(2, 10, "bbbbbbbb"), cut(3, 8 * 1440, "cccccccc")])
+    g = _groups(fv.render_list(rows, token="T", now=NOW))
+    assert [re.findall(r'data-nav-item data-key="([^"]+)"', g[k]) for k in ("me", "later")] == [["issue-1", "issue-2"], ["issue-3"]]
+    assert "data-sfbox" not in g["me"] and "data-sfbox hidden" in g["later"] and "7일 넘게 멈춤" in g["later"]
 
 
-def test_wait_bucket_hands_the_rest_to_the_made_view():
-    """대기는 앞 `issues.WAIT_FOLD_AFTER` 건 뒤를 접이 안 「n건 더」에 싣고(이슈 #20681), 「대기 n건 모두 — 만든 순 「대기」」 줄을 세운다
-    (이슈 #2344 판단 40). 뒤 행도 실려 있어 화면 거르기가 서버를 기다리지 않고 켠다."""
-    n = issues.WAIT_FOLD_AFTER
+def test_not_started_hands_the_rest_to_the_made_view():
+    """「시작 전」은 먼저 보일 줄 뒤를 접이에 싣고(이슈 #20681), 그 끝에 만든 순 「대기」로 가는 줄을 세운다(이슈 #2344 판단 40). 뒤 행도 실려 있어 화면
+    거르기가 서버를 기다리지 않고 켠다."""
+    n = issuegroup.SHOW["fresh"][0]
     rows = _rows([_issue(i) for i in range(1, n + 4)])
-    h = fv.render_list(rows, token="T", wait_n=1234)
-    assert 'data-keep="wf-wait"' not in h
-    assert len(re.findall(r'class="wf-row(?: done)?(?: d)?(?: has-fu)?" data-nav-item', h)) == n + 3 and "<span>3건 더</span>" in h
-    line = re.search(r'<a class="wf-guide" href="([^"]*)" data-keepq data-wmore>.*?</a>', h)
-    assert line and line.group(1) == "/issues?view=made&amp;state=open"
-    # n 은 구획 크기가 아니라 누른 뒤 서는 만든 순 「대기」 수다(구획에는 세션 없는 진행·보류도 든다) — 못 세면 수 없이
-    assert "대기 1,234건 모두 — 만든 순 「대기」" in line.group(0) and f"대기 {n + 3}건" not in line.group(0)
-    assert h.index('data-sf="new-more"') < line.start()       # 접이 뒤, 카드 끝에 선다
-    assert "<span>대기 모두 — 만든 순 「대기」</span>" in fv.render_list(rows, token="T")
+    sec = _groups(fv.render_list(rows, token="T"))["fresh"]
+    assert len(_row_blocks(sec)) == n + 3 and "3건 더" in sec
+    box = sec[sec.index("data-sfbox"):]
+    assert [re.search(r'data-key="([^"]+)"', b).group(1) for b in _row_blocks(box)] == [f"issue-{i}" for i in range(n + 1, n + 4)]
+    line = re.search(r'<a class="wf-gall" href="([^"]*)" data-keepq data-wmore>(.*?)</a>', box)
+    assert line.group(1) == "/issues?view=made&amp;state=open" and line.group(2) == "대기 모두 — 만든 순 「대기」"
+    assert line.start() > box.rindex('data-key="issue-')      # 접힌 행 뒤, 상자 끝에 선다
 
 
 def test_wait_more_line_is_absent_when_few_rows():
@@ -370,13 +377,11 @@ def test_handle_launch_with_back_flow_returns_to_issues(monkeypatch):
 # ── 쪽, 칩, 갈래 ────────────────────────────────────────────────────────────
 
 def test_toolbar_has_no_view_chips_and_more_sits_left_of_new_issue():
-    """도구 줄에는 보기 칩이 없다(목록을 고르는 자리는 제목 줄 탭, 이슈 #20619 §8). 짜임 · 필터 · ⋯ · 새 이슈 차례라 ⋯ 는 탭마다 같은
+    """도구 줄에는 보기 칩이 없다(목록을 고르는 자리는 제목 줄 탭, 이슈 #20619 §8). 필터 · ⋯ · 새 이슈 차례라 ⋯ 는 탭마다 같은
     자리다. 상태별로 가는 길은 ⋯ 에도 「이 화면」에도 없다."""
-    lay = fv.layout_button("TOK", "state")
-    h = fv.toolbar("turn", layout_btn=lay)
-    bar = h[:h.index("<noscript>")]
+    h = bar = fv.toolbar("turn")
     assert "wf-seg" not in bar and "data-viewbar" not in bar
-    at = [bar.index(x) for x in ('class="rowmenu wf-lay"', "data-wd-filter", 'class="rowmenu wf-tools"', 'class="ni-new ni-ic"')]
+    at = [bar.index(x) for x in ("data-wd-filter", 'class="rowmenu wf-tools"', 'class="ni-new ni-ic"')]
     assert at == sorted(at)
     for view in ("turn", "made", "list", "chains"):
         assert "view=list" not in fv.toolbar(view) and "상태별" not in fv.toolbar(view).split("<script>")[0]
@@ -384,8 +389,9 @@ def test_toolbar_has_no_view_chips_and_more_sits_left_of_new_issue():
     assert f'href="{ui.addr("/delegate")}" data-in-acts>맡길 거리</a>' in h
     assert f'href="{ui.addr("/delegate")}">맡길 거리</a>' in fv.toolbar("chains")
     # 작업 탭은 `flow.js` 가 탭 줄을 맡고 그 밖은 `tabrow.js` 다.
-    assert f"<script>{ui.TABROW_JS}</script>" not in h
-    assert f"<script>{ui.TABROW_JS}</script>" in fv.toolbar("made")
+    assert f"<script>{ui.TABROW_JS}</script>" not in fv.toolbar_js("turn")
+    assert f"<script>{ui.TABROW_JS}</script>" in fv.toolbar_js("made") and f"<script>{ui.TABROW_JS}</script>" in fv.toolbar_js("chains")
+    assert "<script" not in h                                  # 머리에는 스크립트를 싣지 않는다 — 본문이 싣는다(이슈 #20762)
 
 
 def test_view_acts_are_work_made_and_delegate():
@@ -403,9 +409,11 @@ def test_render_page_shell_slots_and_no_meta_refresh(monkeypatch):
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (_rows([_issue(1)]), [("알림", "사유", "")], ""))
     h = fv.render_page("TOK")
     assert "<title>관제소 · 이슈</title>" in h
-    assert fv.toolbar("turn", layout_btn=fv.layout_button("TOK", "state"), foldall=True) in h and "/merge/strip" not in h and fv.DETAIL_SLOT in h
+    top = h[h.index('<div class="top">'):h.index(fv.tab_fit())]
+    assert top.index('<nav class="wf-tabs"') < top.index('<div class="wf-bar">') and h.count('<div class="wf-bar">') == 1      # 도구줄은 제목 줄, 탭 뒤다
+    assert fv.toolbar_js("turn") in h and "/merge/strip" not in h and fv.DETAIL_SLOT in h
     assert 'data-pane="detail"' in h and 'http-equiv="refresh"' not in h
-    assert "대기 1" in h and "알림" in h
+    assert '<p class="sub">' not in h and "알림" in h           # 작업 탭에는 부제가 없다(이슈 #20762)
 
 
 def test_turn_view_toasts_added_and_nx(monkeypatch):
@@ -542,7 +550,7 @@ def test_toolbar_only_on_the_issue_views():
     assert "wf-seg" not in sl.render_page("TOK", {}, now=NOW)
     with LiveConsole() as c:
         _s, flow_body = c.get("/issues")
-    assert fv.toolbar("turn", layout_btn=fv.layout_button(auth.page_token(), "state"), foldall=True) in flow_body
+    assert flow_body.count('<div class="wf-bar">') == 1 and "data-foldall" in flow_body
 
 
 def test_cost_and_elapsed_only_on_desktop():
@@ -623,31 +631,25 @@ def _mixed_rows():
 
 
 def _by_key(h):
-    return {re.match(r'<div class="wf-row(?: done)?(?: d)?(?: has-fu)?(?: bad)?" data-nav-item data-key="([^"]+)" data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1): b
+    return {re.match(r'<div class="wf-row(?: done)?(?: d)?(?: has-fu)?(?: bad)?" data-nav-item data-key="([^"]+)"(?: data-g="[a-z]+")? data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1): b
             for b in _row_blocks(h)}
 
 
-def test_sections_in_order_me_run_recent_done_wait_each_a_card():
-    """작업 탭은 진행 중·내 차례·대기, 최근 끝남 구획은 셋째 탭 「끝남」에 선다(이슈 #20361)."""
+def test_groups_in_order_each_with_one_head_before_its_rows():
+    """작업 탭은 내 차례·처리 중·시작 전 차례이고, 최근 끝남 구획은 셋째 탭 「끝남」에 선다(이슈 #20361)."""
     hw, hd = fv.render_list(_mixed_rows(), token="T"), fv.render_list(_mixed_rows(), tab="done", token="T")
-    h = hw + hd
-    assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', hw) == ["run", "me", "wait"]
-    assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', hd) == ["done"]
-    assert re.findall(r'<h2 class="wf-g"[^>]*><i class="wf-dot [a-z]+" aria-hidden="true"></i>([^<]+?) <span',
-                      h) == ["진행 중", "내 차례", "대기", "최근 끝남"]
-    # 머리는 카드(.wf-bl) 안 첫 줄, 행은 그 뒤(이슈 #20145 판단 11) — 섹션마다 카드 하나
-    for b in ("run", "me", "done", "wait"):
-        sec = h[h.index(f'id="wf-g-{b}"'):]
-        sec = sec[:sec.index("</section>")]
-        # 최근 끝남은 판정 층 머리가 카드 첫 자식이다(이슈 #2417 판단 12)
-        first = r'<div class="wf-layer l-' if b == "done" else r'(?:<div id="wf-p-wait">)?(?:<div class="wf-row(?: done)?(?: d)?(?: has-fu)?"|<button type="button" class="wf-sf")'
-        assert re.search(r'<div class="wf-bl"><h2 class="wf-g"[^>]*>.*?</h2>' + first, sec), b
-    # 개수 알약은 구획 색 — 대기와 최근 끝남이 더는 같은 색이 아니다
-    pills = dict(re.findall(r'id="wf-g-([a-z]+)".*?<span class="pill ([a-z]+)">', h))
-    assert pills == {"me": "warn", "run": "acc", "done": "ok", "wait": "idle"}
-    heads = "".join(re.findall(r'<h2 class="wf-g".*?</h2>', h))
-    # 머리 아이콘은 없다(규칙 4) — 그 구획에 문제 행이 있을 때만 「문제 n」 앞 채운 경고 하나(이슈 #20145 r2 판단 40)
-    assert "msr" not in re.sub(r'<span class="wf-gbad">.*?</span>문제 \d+</span>', "", heads)
+    g = _groups(hw)
+    assert list(g) == ["me", "run", "fresh"] and re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', hd) == ["done"]
+    assert [re.search(r"<h2>([^<]+)</h2>", x).group(1) for x in g.values()] == ["내 차례", "처리 중", "시작 전"]
+    for b, sec in g.items():
+        assert sec.count('class="wf-gh') == 1 and sec.index('class="wf-gh') < sec.index('<div class="wf-row" data-nav-item'), b
+        assert int(re.search(r"data-gn>(\d+)<", sec).group(1)) == len(_row_blocks(sec)), b
+    # 색은 내 차례 머리만 — 도는 표시는 처리 중 머리에 하나뿐이다
+    assert 'class="wf-gh warn"' in g["me"] and "wf-gh warn" not in g["run"] + g["fresh"]
+    seen = [re.sub(r'<div class="rp-acts" hidden>.*?(?=<div class="wf-row"|$)', "", x, flags=re.S) for x in g.values()]      # 숨은 시트는 뺀다
+    assert [x.count("progress_activity") for x in seen] == [0, 1, 0]
+    # 끝남 탭의 머리는 카드 안 첫 줄이고 판정 층 머리가 그 뒤 첫 자식이다(이슈 #2417 판단 12)
+    assert re.search(r'<div class="wf-bl"><h2 class="wf-g"[^>]*><i class="wf-dot done" aria-hidden="true"></i>최근 끝남 <span class="pill ok">\d+</span></h2><div class="wf-layer l-', hd)
 
 
 def test_action_names_follow_what_happens():
@@ -691,14 +693,11 @@ def test_recent_done_more_link_only_beyond_the_cap():
     assert "최근 처리에서 더 보기" not in today and "오늘 처리 전부 — 닫힘 2 · 머지 0 · 리포트 0" in today
 
 
-def test_one_off_header_actions_are_text_only():
-    rows = _rows([_issue(i) for i in range(1, issues.WAIT_FOLD_AFTER + 3)]
+def test_the_list_has_no_details_fold_and_the_strip_actions_are_text():
+    rows = _rows([_issue(i) for i in range(1, 23)]
                  + [_issue(99)], sess=[_sess(99, "wait", "relaunch", wait_min=sl.OLD_RELAUNCH_MIN + 5)])
     h = fv.render_list(rows, token="T")
-    sums = re.findall(r"<summary data-nav-item[^>]*>(.*?)</summary>", h)
-    assert len(sums) == 1         # 대기는 접이가 아니라 「모두」 줄이다(판단 40)
-    for s in sums:
-        assert "msr" not in s and s.startswith("오래 끊긴 회차")
+    assert "<summary data-nav-item" not in h and "fold-inline" not in h       # 접이는 묶음 머리의 단추뿐이다(이슈 #20762)
     assert "wf-tolist" not in h and ">이슈 목록</a>" not in h   # 상태별 칩이 대신한다(spec 1113 §4.6)
     s = fv.strip("T", auto=True, pushes=[("edge", "EdgeSquare", 2, "", True)])
     assert re.search(r'<button type="submit" class="btn ghost sm"[^>]*>지금 push</button>', s)
@@ -859,8 +858,9 @@ def test_single_verdict_layer_still_gets_its_head():
     h = fv.render_list(_rows([_closed(5)], ffacts={5: _fact(5, "done")}), tab="done", token="T")
     assert re.findall(r'<div class="wf-layer l-(\w+)"', h) == ["end"]
     (r,) = _rows([_issue(1)], sess=[_round_end(1)])
-    assert r["verdict"] == "launch"
-    assert re.findall(r'<div class="wf-layer l-(\w+)"', fv.render_list([r], tab="done", token="T")) == ["launch"]
+    assert r["verdict"] == "launch" and fv.list_tab(r) == "work"               # 회차가 끝난 열린 이슈는 끝남 탭에 안 선다(이슈 #20762)
+    r = _rows([_closed(1), _issue(2)], followups={1: [(2, "부모 연결")]}, ffacts={1: _fact(1, "done"), 2: _fact(2, "open")})
+    assert re.findall(r'<div class="wf-layer l-(\w+)"', fv.render_list(r, tab="done", token="T")) == ["launch"]
 
 
 def _old_launch_rows():
@@ -949,22 +949,20 @@ def test_handoff_missing_line():
     (row,) = rows
     # 인계로 막힌 행 — 꼬리가 「받은 이슈 모름 · 인계로 닫힘」을 말하니 후속 줄은 비운다(이슈 #20361 머지 리뷰)
     assert row["handoff_block"] and _text(fv.fu_line(row)) == ""
-    h = _row_of(fv.render_list(rows, token="T"), 7)
+    h = _row_of(fv.render_list(rows, tab="done", token="T"), 7)
     assert re.match(r'<div class="wf-row done d has-fu"', h)
     assert "받은 이슈 모름 · 인계로 닫힘" in _text(h)                          # 꼬리 첫 값
 
 
-def test_pill_and_subtitle_count_the_same_rows():
+def test_heads_and_the_done_subtitle_count_their_rows():
     rows = _old_launch_rows()
-    assert fv.bucket_counts(rows)["done"] == 1                                 # 접이 둘은 빠진다
-    h = fv.render_list(rows, tab="done", token="T", sub=fv.subtitle(rows))
-    assert re.search(r'최근 끝남 <span class="pill ok">1</span>', h)
-    assert "최근 끝남 1 ·" in fv.subtitle(rows, "done") and "최근 끝남 0 ·" in fv.subtitle(rows)      # 작업 탭에는 안 선다
-    # 정지 행은 서되 세지 않는다(이슈 #20141)
+    h = fv.render_list(rows, tab="done", token="T")
+    assert re.search(r'최근 끝남 <span class="pill ok">1</span>', h) and len(_row_blocks(h)) == 3      # 구획의 수는 7일 접이 밖의 것
+    assert fv.subtitle(rows, "done") == "끝남 3" and fv.tab_counts(rows)["done"]["n"] == 3               # 탭과 부제는 접이까지 센다
+    # 정지 행은 내 차례의 줄이라 머리가 센다(이슈 #20762)
     halts = [("edge", "2026-10-14T10:00:00 · 게이트 실패")]
-    hh = fv.render_list(rows, token="T", halts=halts, now=NOW)
-    assert re.search(r'내 차례 <span class="pill warn">0</span>', hh) and 'data-key="halt-edge"' in hh
-    assert fv.subtitle(rows).startswith("내 차례 0 ·")
+    me = _groups(fv.render_list(rows, token="T", halts=halts, now=NOW))["me"]
+    assert re.search(r"data-gn>(\d+)<", me).group(1) == "1" and 'data-key="halt-edge"' in me
 
 
 def test_all_old_done_section_still_draws_with_zero_pill():
@@ -973,13 +971,16 @@ def test_all_old_done_section_still_draws_with_zero_pill():
     assert re.search(r'최근 끝남 <span class="pill ok">0</span>', sec) and "wf-old-launch" in sec
 
 
-def test_pending_notice_replaces_the_session_pending_alert(monkeypatch):
+def test_pending_sessions_are_said_by_the_running_head(monkeypatch):
     rows = _rows([_issue(1, "doing")], sess_pending=True)
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (rows, [], sl.PENDING))
     h = fv.render_list_fragment("TOK")
-    assert "data-pending" in h and "세션 상태를 받는 중" in h
-    assert "진행 중 이슈의 꼬리가 잠시 비어 있다. 끝난 이슈의 리포트·후속은 이미 맞다" in h
-    assert "세션 상태를 모으는 중이다" not in h
+    run = _groups(h)["run"]
+    assert "<div data-pending hidden></div>" in h and '<span class="wf-by">세션 상태를 받는 중</span>' in run and 'class="alert"' not in h
+    assert '<span class="wf-when">확인 중</span>' in run and 'data-key="issue-1"' in run
+    done = fv.render_list_fragment("TOK", t="done")            # 그 묶음이 없는 탭은 알림이 말한다
+    assert fv.FLOW_PENDING in done and "진행 중 이슈의 꼬리가 잠시 비어 있다. 끝난 이슈의 리포트·후속은 이미 맞다" in done
+    assert "세션 상태를 모으는 중이다" not in h + done
     assert fv.FLOW_PENDING.startswith("<div data-pending>")
     (r,) = rows
     assert r["pending"] and '<span class="nw-k st-mute">세션 상태 받는 중</span>' in fv.tail(r)
@@ -987,14 +988,14 @@ def test_pending_notice_replaces_the_session_pending_alert(monkeypatch):
 
 def test_pending_notice_is_quiet_on_the_mine_tab(monkeypatch):
     """「내가 할 일」 탭은 받는 중 알림을 판 위에 세우지 않는다 — 완료(`/issues/<id>/state`)가 세션 목록 캐시를 비우면 다음 목록에
-    알림이 서서 판이 64~72px 밀린다(최종 리뷰 3). 5초 재조회 표식 `data-pending` 은 숨긴 채 남긴다(web/flow.js). 작업 탭은 그대로."""
+    알림이 서서 판이 64~72px 밀린다(최종 리뷰 3). 5초 재조회 표식 `data-pending` 은 숨긴 채 남긴다(web/flow.js). 작업 탭은 「처리 중」의 머리가 말한다."""
     rows = _rows([_issue(1, "doing")], sess_pending=True)
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (rows, [], sl.PENDING))
     h = fv.render_list_fragment("TOK", t="mine")
     assert "<div data-pending hidden></div>" in h
     assert "세션 상태를 받는 중" not in h and fv.FLOW_PENDING not in h
     w = fv.render_list_fragment("TOK", t="work")
-    assert fv.FLOW_PENDING in w
+    assert fv.FLOW_PENDING not in w and "<div data-pending hidden></div>" in w and "세션 상태를 받는 중" in _groups(w)["run"]
 
 
 def test_done_row_css_contract():
@@ -1104,7 +1105,7 @@ def test_row_css_contract():
 
 
 def test_row_state_css():
-    """행 상태 CSS(이슈 #20361 작업 7) — 둘째 줄 꼴·고정 행 옆 칸·데스크톱 모델 열·고정 묶음·나눔·접이·표지 칸 넘침."""
+    """행 상태 CSS(이슈 #20361 작업 7 → #20762) — 끝남 탭과 거르기 층의 둘째 줄 꼴·모델 열·표지 칸 넘침, 작업 탭의 손잡이와 접이."""
     css = open(CSS, encoding="utf-8").read()
     # 폰에서 뺄 값은 좁은 꼴에서만 숨고, 데스크톱에서 뺄 폰 모델 값(xf)·모델 열·폰 글(vm)은 데스크톱에서 숨는다(임시 세 줄은 걷었다)
     assert ".wf-v.xm{display:none}" in css and ".wf-md,.wf-v.xf,.wf-v>.vm{display:none}" in css and "TEMPORARY" not in css
@@ -1113,44 +1114,34 @@ def test_row_state_css():
     assert ".wf-md.d{color:var(--muted);font-weight:400}" in desk and ".wf-md{display:block;width:72px;grid-column:-2/-1;grid-row:1/3" in desk
     assert ".wf-row:not(.mb-row,.kid)>.wf-go{padding-right:44px}" in desk and ".wf-go{grid-template-columns:20px 144px minmax(0,1fr) auto 72px}" in desk
     assert ".wf-md.d" not in css.replace(desk, "")
-    # 고정 행 — 손잡이는 오른쪽 끝(데스크톱은 떠 있고 32px), 왼쪽 위로 뜨던 옛 규칙은 내가 할 일 보드 행에만
-    assert ".wf-row.pin>.wf-pin-h{position:absolute;right:0;left:auto" in desk
+    # 「고정한 끝난 이슈」의 손잡이는 ⋯ 왼쪽에 뜨고 폰은 ⋯ 칸에 겹친다. 왼쪽 위로 뜨던 옛 규칙은 내가 할 일 보드 행에만
+    assert ".wf-gs[data-groups] .wf-row[data-pin-iid]>.wf-pin-h{position:absolute;right:36px" in css
+    assert ".wf-gs[data-groups] .wf-row[data-pin-iid]>.wf-pin-h{right:0;width:44px" in css
     assert ".wf-row[data-pin-iid]>.wf-pin-h{position:absolute;left:0" not in css
     assert re.search(r"\.wf-row\.mb-row\[data-pin-iid\]>\.wf-pin-h\{position:absolute;left:0", css)
-    # 고정 묶음 — 띠 없이 선 하나, 비면 숨김. 접이와 빈 줄. 고정 칩과 대기|예약 나눔은 걷었다(이슈 #20619)
-    assert ".wf-pins{border-bottom:1px solid var(--control-border)}" in css and ".wf-pins:empty{display:none}" in css
-    assert ".wf-pinc" not in css and ".wf-wseg" not in css and "p.wf-none{" in css
-    sf = css_rule(css, ".wf-sf")
-    assert "border-top:1px solid var(--border)" in sf
-    assert ".wf-sf[aria-expanded=true] .msr{transform:rotate(180deg)}" in css
-    assert "transition:none" in css[css.index(".wf-sf .msr{transition"):css.index("@media (max-width:1179px) and (pointer:coarse){.wf-sf")]
-    # 좁은 꼴 고정 행 — 펼침 칸(xp)은 다른 행처럼 오른쪽 끝이고(이슈 #20681) 빈 자리(xs)는 없다. 터치 44, 마우스 좁은 창(768 등)은 32
-    assert ".wf-row.pin>.wf-xp{order:1;flex:0 0 44px}" in css and ".wf-row.pin>.wf-xs{display:none}" in css
+    # 묶음의 접이 — 화살표가 돌고 움직임 줄이기면 안 움직인다. 폰에서만 접히는 줄은 단추의 `aria-expanded` 하나로 열린다(스크립트는 그 속성만 바꾼다)
+    assert "p.wf-none{" in css and not re.search(r"\.wf-(?:pinc|wseg|sf|xs)\b", css)
+    assert ".wf-gh [aria-expanded=true]>.msr{transform:rotate(180deg)}" in css
+    assert "@media (prefers-reduced-motion:reduce){.wf-gm>.msr,.wf-gh>[data-sfhead]>.msr{transition:none}}" in css
+    assert ".wf-gp:not(:has(>.wf-gh>[data-sf][aria-expanded=true]))>.wf-po{display:none}" in css
+    # 숨긴 단추와 작은 머리는 자리도 없다 — display 를 정한 규칙이 hidden 을 이기지 않게
+    assert ".wf-gs[data-groups] :is(.wf-xp,.wf-gm,.wf-gsub,.wf-gall)[hidden]{display:none}" in css
+    # 끝남 탭의 좁은 꼴 — 펼침 칸은 터치 44, 마우스 좁은 창(768 등)은 32
     fine = media_block(css, "@media (pointer:fine){\n  @container wflist (max-width:899px){")
-    assert ".wf-xp,.wf-row.pin>.wf-xp,.wf-row.pin>.wf-pin-h{flex:0 0 32px;min-width:0}" in fine
-    assert css.index(".wf-row.pin>.wf-xp{order:1;flex:0 0 44px}") < css.index(fine)   # 32 가 뒤라 같은 힘이면 이긴다
+    assert ".wf-xp{flex:0 0 32px;min-width:0}" in fine
+    assert css.index("\n.wf-xp{flex:0 0 44px") < css.index(fine)   # 32 가 뒤라 같은 힘이면 이긴다
     # 어두움에서 번지던 표지 칸
     assert "overflow:hidden" in css_rule(css, ".wf-ic")
     # 막는 이슈 형편 낱말 색은 차례(data-rank)를 읽는다 — 새 색 값 없이 토큰만
     assert '.wf-v[data-v=cause]>b.k[data-rank="0"]{color:var(--danger)}' in css
 
 
-def test_hint_mentions_hidden_values():
-    """안내 줄·범례가 숨은 값 가는 길과 관련 이슈 펼침을 말한다(이슈 #20284 Task 8) — 폰은 길게 누름 시트와 끝 칸, 데스크톱은 한 번
-    누름 판과 왼쪽 칸·→. 새 글이라 열쇠도 새로 받아 닫은 사람에게 한 번 더 뜬다(#20255 `HINT_KEY_DESK` 선례)."""
-    phone = "길게 누르면 잘린 값까지 이 행의 값이 다 보인다 · 끝 칸을 누르면 관련 이슈가 펼쳐진다"
-    desk = "한 번 누르면 오른쪽 판에 이 행의 값이 다 보인다 · 왼쪽 칸이나 → 로 관련 이슈를 펼"
-    assert all("「모두 펼치기」" in t for t in (fv.HINT_PHONE, fv.HINT_DESK))      # 한꺼번에 펴는 길(이슈 #20681)
-    assert phone in fv.HINT_PHONE and phone in fv.LEGEND_TOUCH
-    assert desk in fv.HINT_DESK and desk in fv.LEGEND_DESK
-    h = fv.talk_hint()
-    assert phone in h[h.index('class="wf-hp"'):h.index('class="wf-hd"')]
-    assert desk in h[h.index('class="wf-hd"'):]
-    # 옛 열쇠(#20145 `wd:one-list-hint`, #20255 `wd:row-press-hint`)와 다른 새 열쇠 둘 — JS 가 같은 글을 쓴다
-    old = ("wd:one-list-hint", "wd:row-press-hint", "wd:tap-talk-hint2")
-    assert fv.HINT_KEY not in old and fv.HINT_KEY_DESK not in old and fv.HINT_KEY != fv.HINT_KEY_DESK
-    assert f"KEY = PHONE.matches ? '{fv.HINT_KEY}' : '{fv.HINT_KEY_DESK}';" in ui.FLOW_JS
-    assert not any(f"'{k}'" in ui.FLOW_JS for k in old)
+def test_legend_mentions_hidden_values():
+    """⋯ 의 「행 읽는 법」이 숨은 값 가는 길과 관련 이슈 펼침, 한꺼번에 펴는 길을 말한다(이슈 #20284·#20681). 안내 줄은 걷었다(이슈 #20762)."""
+    assert "길게 누르면 이 행의 값과 동작, 관련 이슈가 다 보인다" in fv.LEGEND_TOUCH
+    assert "한 번 누르면 오른쪽 판에 이 행의 값과 동작이 다 보인다 · → 로 관련 이슈를 펼치고" in fv.LEGEND_DESK
+    assert all("「모두 펼치기」" in t for t in (fv.LEGEND_TOUCH, fv.LEGEND_DESK))
+    assert "data-talk-hint" not in fv.toolbar("turn") + ui.FLOW_JS
 
 
 # ── 매주 하는 일의 탭 수(이슈 #20152 판 3 작업 6) ──
@@ -1193,16 +1184,6 @@ def test_tab_count_matches_head_with_ready_draft(monkeypatch, tmp_path):
     assert '<span class="pill warn mb-today">오늘 1</span>' in sec
     assert [int(n) for n in re.findall(r'data-mine-iid="(\d+)"', sec)][:2] == [iid, other]
     assert '<span class="mw-t warn">초안 확인할 차례</span>' in sec[:sec.index(f'data-mine-iid="{other}"')]
-
-
-def test_page_and_fragment_pass_the_wait_prefs(monkeypatch):
-    """쪽과 30초 조각이 보는 사람의 차례 설정을 싣는다 — 바꾸면 다음 조각부터 기준 줄이 바뀐다."""
-    monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (_rows([_issue(1)]), [], ""))
-    assert "차례: 멈춘 것 → 급함 → 사람 몫 → 오래된 것" in fv.render_page("TOK")
-    conn = tracker.connect()
-    tracker.setting_set(conn, "issues.order_age", "new")
-    conn.close()
-    assert "→ 최근 것 · " in fv.render_list_fragment("TOK")
 
 
 def test_이슈_상세_끝에_그_이슈의_토큰_사용량_링크():

@@ -182,6 +182,7 @@ def _settings(conn):
     몫이다(판단 41). 「화면 마킹」 칸은 화면처럼 팀에 든 콘솔에서만 낸다."""
     import driver
     import factory_basket
+    import devdoor
     import settings_page
     titles, joined, drivers, out = dict(defaults.GROUPS), _joined(conn), driver.visible(conn), []
     off = settings_page.off_keys(conn)
@@ -195,7 +196,8 @@ def _settings(conn):
         out.append(Entry(s.key, s.label, f"설정 · {card}",
                          (norm(s.label), norm(s.key), norm(card), norm(" ".join(lb for _v, lb in options.get(s.key, s.options))), norm(s.help))))
     for cid, title, lead in settings_page.CARDS:
-        if cid == "sec-stage" or (cid == "sec-skipped" and not _skipped()) or (cid == "sec-factory" and not factory_basket.publisher()):
+        if (cid == "sec-stage" or (cid == "sec-skipped" and not _skipped()) or (cid == "sec-factory" and not factory_basket.publisher())
+                or (cid == "sec-door" and not devdoor.can_stand())):
             continue
         out.append(Entry(cid, title, "설정 · 카드", (norm(title), "", "", "", norm(lead))))
     return out
@@ -203,11 +205,12 @@ def _settings(conn):
 
 def _settings_version(conn):
     # 불변 튜플이라 바뀐 것이 없으면 같은 객체 견주기로 끝난다 — 플러그인이 칸을 더하면 새 튜플이다(`defaults.add_specs`)
+    import devdoor
     import driver
     import factory_basket
     import settings_page
     return (defaults.SPECS, defaults.GROUPS, _joined(conn), _skipped(), factory_basket.publisher(), driver.visible(conn),
-            settings_page.off_keys(conn), driver.catalog("session", conn))
+            settings_page.off_keys(conn), driver.catalog("session", conn), devdoor.can_stand())
 
 
 def _keys(conn):

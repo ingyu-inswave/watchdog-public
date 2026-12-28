@@ -450,7 +450,8 @@ def _post(path, **fields):
     with open(TOKEN_FILE, encoding="utf-8") as f:
         token = f.read().strip()
     data = urllib.parse.urlencode({"token": token, **fields}).encode()
-    req = urllib.request.Request(f"{CONSOLE}{path}", data=data)
+    # 머리에도 싣는다 — 직접 주소의 문(#20757)은 폼 칸의 토큰을 안 본다. 302 를 따라갈 때도 이 머리가 함께 간다
+    req = urllib.request.Request(f"{CONSOLE}{path}", data=data, headers={"X-Watchdog-Token": token})
     opener = identify._wd_config().console_opener(req.full_url)
     with (opener.open if opener else urllib.request.urlopen)(req, timeout=30) as resp:
         got = resp.status, resp.url or ""

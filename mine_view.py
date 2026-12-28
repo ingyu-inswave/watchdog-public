@@ -350,7 +350,7 @@ def view_toggle():
 
 
 def drag_hint():
-    """데스크톱 처음 한 번 안내 줄 — 숨긴 채 그리고 JS 가 기억이 없을 때만 편다(`flow_view.talk_hint` 와 같은 꼴)."""
+    """데스크톱 처음 한 번 안내 줄 — 숨긴 채 그리고 JS 가 기억이 없을 때만 편다."""
     return (f'<div class="wf-hint mb-dh" data-mb-drag-hint hidden><span>{ui.esc(DRAG_HINT)}</span>'
             '<button type="button" data-mb-drag-hint-x>알았다</button></div>')
 

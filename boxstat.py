@@ -481,6 +481,10 @@ class Sampler:
         return (_pct(was["all"], cur["all"]),
                 [_pct(a, b) for a, b in zip(was["cores"], cur["cores"])] if same else [None] * n)
 
+    def net_counts(self):
+        """이번 표본에서 읽은 실물 장치의 누적 `{장치: (받은 바이트, 보낸 바이트)}`, 못 읽었으면 None. `tick` 을 부른 스레드가 읽는다."""
+        return dict(self._net) if self._net else None
+
     def _net_rows(self, dt):
         """실물 장치(`/sys/class/net/<dev>/device` 가 있는 것)만 — `wg0`·`docker0`·`veth*` 를 더하면 같은 바이트를 두 번 센다."""
         was, cur = self._net or {}, _try(lambda: net(self._text(self._proc, "net/dev")))

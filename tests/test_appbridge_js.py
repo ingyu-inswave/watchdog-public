@@ -39,12 +39,13 @@ function boot(opts){
         if (s === 'nav.sg-faces') return g.faces || null;
         if (s === '#sg-head') return g.head; if (s === '#sg-sum') return g.sum; }
       if (opts.lay && opts.lay.top && s === '.top') return opts.lay.top;
-      if (opts.lay && opts.lay.row && s === '[data-app-name-room]') return opts.lay.row;
       return null; },
+    querySelectorAll: function(s){ return s === '[data-app-name-room]' && opts.lay && opts.lay.row ? [].concat(opts.lay.row) : []; },
     getElementById: function(i){ if (i === 'mtog' && opts.drawer) return W.mtog; var g = opts.lay && opts.lay.stage; if (!g) return null; return i === 'sg-head' ? g.head : i === 'sg-sum' ? g.sum : null; },
     documentElement: {clientWidth: opts.vw || 390, classList: {s: {}, contains: function(c){ return !!this.s[c]; }, toggle: function(c, v){ this.s[c] = v; }}},
     body: {classList: {s: {}, contains: function(c){ return !!this.s[c]; }, toggle: function(c, v){ this.s[c] = v; }}},
-    createRange: function(){ return {selectNodeContents: function(e){ this.e = e; }, getClientRects: function(){ return this.e.lines || []; }}; },
+    createRange: function(){ return {selectNodeContents: function(e){ this.e = e; }, setEndBefore: function(x){ this.x = x; },
+      getClientRects: function(){ var x = this.x; return (this.e.lines || []).filter(function(l){ return !x || l.right <= x.r[0]; }); }}; },
     addEventListener: function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); }};
   var win = {}, top = win;
   /* 앱은 맨 위 창에만 심는다 — `framed` 면 이 문서는 칸(iframe)이고 `wdNative`·다리는 위층 창의 것이다. `foreign` 은 다른 출처의 위층(읽으면 던진다) */
@@ -80,6 +81,9 @@ globalThis.MutationObserver = function(cb){ this.cb = cb; (globalThis.__mo = glo
 function Box(r, o){ El.call(this); o = o || {}; this.hidden = false; this.r = r; this.gone = !!o.gone; this.lines = o.line ? [box(o.line)] : []; this.cls = o.cls || ''; this.children = []; this.lastElementChild = null;
   var me = this; this.classList = {contains: function(c){ return me.cls.split(' ').indexOf(c) >= 0; }}; }
 Box.prototype = Object.create(El.prototype);
+/* end = 줄 끝의 단추 — 이슈 목록의 묶음 머리에만 있다 */
+Box.prototype.matches = function(s){ return s === '[data-pane=list] section > *' && !!this.end; };
+Box.prototype.querySelector = function(){ return this.end || null; };
 function box(r){ return {left: r[0], top: r[1], right: r[2], bottom: r[3], width: r[2] - r[0], height: r[3] - r[1]}; }
 Box.prototype.getBoundingClientRect = function(){ return box(this.r); };
 Box.prototype.getClientRects = function(){ return this.gone ? [] : [box(this.r)]; };
@@ -337,7 +341,7 @@ def test_the_plain_page_head_carries_a_hidden_name_label_and_the_switch_cell(mon
     out = _plain()
     label = re.findall(r'<span class="appname"[^>]*></span>', out)
     assert len(label) == 1 and " hidden>" in label[0] and 'data-app-host="pc-&lt;1&gt;"' in label[0]
-    assert out.index('<div class="top"') < out.index("data-app-name") < out.index("</h1>") + 400          # 머리 줄 안, 제목 뒤다
+    assert out.index('<div class="top"') < out.index("data-app-name") < out.index("</h1>") + 500          # 머리 줄 안, 제목 뒤다
     assert re.search(r'<button type="button" class="fabact fabapp" data-app-consoles hidden aria-label="관제소 바꾸기">[^<]*<[^>]*>dns</[^>]*><span class="fabn">관제소<span class="fabpc"> 바꾸기</span></span></button>', out)
     assert re.search(r'data-app-settings hidden>[^<]*<[^>]*>settings</[^>]*><span class="fabn">앱 설정</span><span class="fabnew" data-app-news hidden>새 버전</span></button>', out)
 
@@ -600,6 +604,16 @@ def test_a_cell_page_without_a_marked_row_or_with_a_hidden_one_shows_nothing():
     out = _run("var row = new Box([0, 0, 390, 40], {gone: true}); var W = boot({native: {v: 1, many: true, name: 'A'}, framed: true, cell: true, vw: 390, lay: {row: row}});"
                + _OUT.replace("mark: !!W.doc.body.classList.s['sg-nm']", "mark: 0"))
     assert out["hidden"] is True
+
+
+def test_the_issue_list_uses_the_first_visible_marked_row_and_stops_before_its_end_button():
+    """「세 열」은 열마다 표지 줄이 있다 — 안 선 열의 것은 건너뛴다. 줄 끝에 단추가 있으면 글과 단추 사이가 남는 자리다."""
+    out = _run("var a = new Box([0, 0, 390, 40], {gone: true}), row = new Box([0, 50, 390, 90]); row.end = new Box([330, 50, 378, 90]);"
+               "row.lines = [box([12, 60, 150, 80]), box([330, 60, 378, 80])];"
+               "var W = boot({native: {v: 1, many: true, name: '집'}, framed: true, cell: true, vw: 390, lay: {row: [a, row]}});"
+               + _OUT.replace("mark: !!W.doc.body.classList.s['sg-nm']", "mark: 0"))
+    assert out["hidden"] is False and out["top"] == "60px"
+    assert out["right"] == "68px" and out["max"] == "164px"              # 끝은 330 − 8, 폭은 322 − 150 − 8
 
 
 def test_a_cell_page_name_is_hidden_again_on_pageshow_when_many_goes_false():

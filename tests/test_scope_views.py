@@ -76,7 +76,7 @@ def test_made_page_and_rows_fragment_are_filtered(db):
 def _list_ids():
     """작업 탭이 싣는 이슈 — 행의 번호와 사슬 구성원 번호(`data-ids`)."""
     html = flow_view.render_page("tok")
-    return {int(n) for ids in re.findall(r'data-key="issue-\d+" data-ids="([\d ]*)"', html) for n in ids.split()}
+    return {int(n) for ids in re.findall(r'data-key="(?:issue|pins|tail)-\d+"[^>]*? data-ids="([\d ]*)"', html) for n in ids.split()}
 
 
 def test_work_tab_follows_shown_scope(db):
@@ -195,9 +195,8 @@ def test_counts_agree_with_the_rows_of_each_repository(db, monkeypatch):
     for key in ("r1", "r2", ""):
         ui.set_scope(key, None)
         rows = _rows()
-        seen[key] = [r["iid"] for r in flow_view.counted_rows(rows)]
+        seen[key] = [r["iid"] for r in flow_view.me_order(rows)]
         assert flow_view.tab_counts(rows)["work"]["n"] == len(seen[key]) == tally.by.get(key, 0)
-        assert flow_view.tab_counts(rows)["done"]["n"] == tally.done_by.get(key, 0)
     assert b in seen["r2"] and not {a, b} & set(seen["r1"])
 
 

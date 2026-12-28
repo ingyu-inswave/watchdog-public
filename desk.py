@@ -243,7 +243,7 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
             f'<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">{view.boot_script()}'
             f'{ui.base_head()}<title>{ui.esc(ui.brand())}</title>'
             # 사외 길(`keep`)의 manifest 는 로그인 뒤에 있다 — `ui.page` 와 같이 쿠키를 실어 가져온다
-            f'<link rel="manifest" href="{ui.addr(ui.manifest_url())}"{ui._MANIFEST_CRED if keep else ""}>'
+            f'<link rel="manifest" href="{ui.addr(ui.manifest_url())}"{ui.manifest_cred(keep)}>'
             f'<link rel="icon" href="{ui.addr(ui.icons()[0])}">'
             f'{view.theme_color(vst, (light, dark))}'
             f'<script src="{ui.addr(ui.NAVFOLD_BOOT_URL)}"></script>{team_boot}{note_js}'
@@ -257,6 +257,8 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
             # 조수 창(이슈 #20243 작업 7) — 공용 스크립트 뒤. 창 뼈대(`#secwin`)는 아래 격자 여섯째 열에 감춘 채 선다
             # 새 이슈 창 속 자산 주소(이슈 #20485 판 2) — 창 틀이 처음 열 때 싣는다. 셸 문서는 번들을 안 실어 따로 적는다
             # 새 이슈 창의 쓰던 글은 기기 저장소(`wdKeep`)에 산다(이슈 #20683)
+            # 비밀값으로 보여 막히면 뜨는 알림(이슈 #20765) — 새 이슈 창이 이 문서에서 보낸다
+            f'<script src="{ui.addr(ui.SECRETGATE_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.KEEP_JS_URL)}"></script><script>{ui.NEWISSUE_URL_PART}</script>'
             f'<script src="{ui.addr(ui.SECWIN_JS_URL)}"></script>'
             # 따로 창 공용 부품(이슈 #20297) — 창으로 떼기·다시 붙이기 답

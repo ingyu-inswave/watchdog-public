@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""door — 직접 주소의 문을 터미널에서 다룬다(이슈 #20757). 화면은 설정의 「등록한 기기」 카드다.
+
+    watchdog door status           # 켜졌나, 등록한 기기 수
+    watchdog door code             # 새 기기를 등록할 주소와 코드(5분, 한 번)
+    watchdog door list
+    watchdog door off <번호>       # 그 기기의 등록을 끊는다
+    watchdog door on               # 문을 켠다 — 등록한 뒤 쓴 기기가 없으면 거절한다
+    watchdog door close            # 문을 끈다
+    watchdog door rotate --yes     # 토큰 파일의 값을 새로 바꾼다(--yes 없으면 무엇이 끊기는지만 찍는다)
+    watchdog door pass --out <파일>  # 헤드리스 브라우저의 로그인 파일(Playwright storageState, 하루 동안 산다)
+
+도는 콘솔에 부탁한다. 콘솔이 꺼졌으면 `status` 와 `close` 만 이 PC 의 DB 로 직접 한다. `close` 는 콘솔이 토큰을 안 받거나(토큰 파일이 깨졌다) 고장 난 답을
+내도 DB 로 한다 — 잠겼을 때 되살리는 길이다. 토큰의 값은 어느 명령도 찍지 않는다.
+
+종료 코드: 0 됐다 · 1 안 됐다(까닭 한 줄이 stderr) · 2 쓰는 법 오류 · 3 `rotate` 를 `--yes` 없이 불러 아무것도 안 했다."""
+import argparse
+import contextlib
+import http.client
+import json
+import os
+import sqlite3
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import config  # noqa: E402
+
+UNDO = "되돌리려면: watchdog door close"
+CUTS = """토큰 파일의 값을 새로 바꾼다. 옛 값은 바꾸는 순간 죽는다.
+- 열려 있는 관제소 화면: 새로고침해야 누르는 것이 다시 먹는다
+- 폰의 `~/.watchdog-token` 사본: 사람이 새 값으로 다시 놓아야 녹음 올리기 바로가기가 산다
+- 작업자 PC 의 명령: 다리가 새 값을 놓을 때까지(보통 10초 남짓) 거절된다
+- `watchdog door pass` 로 만든 로그인 파일: 다시 만든다
+- 켤 때 토큰을 읽어 쥐고 있는 프로그램(지켜보는 스크립트 등): 다시 띄워야 한다. 그때까지 요청이 거절된다
+- 도는 세션의 명령과 등록한 기기는 그대로 산다"""
+AFTER = """토큰을 바꿨다. 사람이 할 일은 둘이다.
+1. 열려 있는 관제소 화면을 새로고침한다
+2. 폰의 `~/.watchdog-token` 사본을 이 PC 의 토큰 파일에서 새로 놓는다"""
+
+
+class Gone(Exception):
+    """콘솔에 닿지 못했다. `sent` 는 요청이 갔을 수도 있나다."""
+
+    def __init__(self, why, sent=True):
+        super().__init__(why)
+        self.sent = sent
+
+
+class No(Exception):
+    """콘솔이 거절했다."""
+
+    def __init__(self, code, why):
+        super().__init__(why)
+        self.code = code
+
+
+def ask(action, **form):
+    try:
+        with config.cli_request("door", f"/api/door/{action}", data=form, method="POST", timeout=30) as r:
+            body = r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            why = str(json.loads(e.read().decode("utf-8", "replace"))["error"])
+        except (ValueError, LookupError, TypeError):
+            why = ""
+        if e.code == 404 and not why:
+            why = "이 관제소에는 문이 없다 — 이 PC 안에서만 열리는 관제소이거나 문이 생기기 전의 판이다"
+        elif e.code in (401, 403) and not why:
+            why = "토큰이 맞지 않는다"
+        raise No(e.code, why or f"HTTP {e.code}") from None
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        why = getattr(e, "reason", None) or e
+        raise Gone(str(why) or type(why).__name__,
+                   sent=not isinstance(why, (ConnectionRefusedError, FileNotFoundError, config.TokenShape))) from None
+    try:
+        return json.loads(body.decode("utf-8"))
+    except ValueError:
+        raise No(0, "콘솔의 답이 JSON 이 아니다") from None
+
+
+# ── 콘솔 없이 ──────────────────────────────────────────────────────────────
+
+def _here():
+    """부르려던 콘솔의 DB 가 이 PC 의 것인가 — 아니면 까닭. 사본 콘솔을 부르다 운영의 문을 끄지 않게 한다."""
+    import owner
+    if owner.worker():
+        return "이 PC 는 작업자라 DB 가 없다 — 관제소 PC 에서 친다"
+    if not config.own_console(config.cli_base()):
+        return "WATCHDOG_OPS 가 이 PC 의 관제소가 아닌 곳을 가리킨다"
+    return ""
+
+
+def direct(fn):
+    """DB 를 열어 `fn(devdoor, conn)`. 못 하면 `No`. 없는 DB 는 만들지 않는다."""
+    if why := _here():
+        raise No(0, why)
+    import auth
+    import devdoor
+    try:
+        with contextlib.closing(auth.light_connect()) as conn:
+            return fn(devdoor, conn)
+    except sqlite3.Error as e:
+        raise No(0, f"DB 를 열거나 쓰지 못했다: {e}") from None
+
+
+def _db_status(devdoor, conn):
+    import tracker
+    return {"on": tracker.setting_get(conn, devdoor.SETTING) == "1", "devices": len(devdoor.devices(conn)), "why": devdoor.ready(conn),
+            "note": devdoor.turn_note(conn)}
+
+
+def _db_close(devdoor, conn):
+    import tracker
+    devdoor.set_on(conn, False)
+    return tracker.DB_PATH
+
+
+# ── 명령 ───────────────────────────────────────────────────────────────────
+
+def _note(got):
+    if got.get("note"):
+        print(got["note"])
+
+
+def status(_a):
+    try:
+        got = ask("status")
+    except Gone as e:
+        got = direct(_db_status)
+        print(f"콘솔이 꺼져 있어({e}) DB 에서 읽었다", file=sys.stderr)
+    print(f"문: {'켜짐' if got['on'] else '꺼짐'}\n등록한 기기: {got['devices']}대")
+    if got["why"]:
+        print(("지금 들어올 수 있는 기기가 없다: " if got["on"] else "아직 켤 수 없다: ") + got["why"])
+    _note(got)
+
+
+def close(_a):
+    try:
+        ask("close")
+    except (Gone, No) as e:
+        if isinstance(e, No) and e.code not in (401, 403) and e.code < 500:
+            raise
+        try:
+            at = direct(_db_close)
+        except No as no:
+            raise No(no.code, f"콘솔로도({e}) DB 로도 못 껐다 — {no}") from None
+        print(f"문을 껐다 — 콘솔로 못 해({e}) DB 에 적었다({at}). 도는 콘솔이 있으면 2초 안에 따른다")
+        return
+    print("문을 껐다")
+
+
+def on(_a):
+    got = ask("on")
+    print(f"문을 켰다. {UNDO}")
+    _note(got)
+
+
+def _qr(text):
+    """터미널에 찍는 QR. 색을 못박는다 — 어두운 바탕에서 밝기가 뒤집히면 못 읽는 카메라가 있다."""
+    import qr
+    if not qr.fits(len(text.encode("utf-8"))):
+        return ""
+    m = qr.matrix(text)
+    blank = [False] * (len(m) + 8)
+    rows = [blank] * 4 + [[False] * 4 + r + [False] * 4 for r in m] + [blank] * 4
+    rows += [blank] * (len(rows) % 2)
+    ink = {(False, False): " ", (True, False): "▀", (False, True): "▄", (True, True): "█"}
+    return "\n".join("\x1b[30;107m" + "".join(ink[pair] for pair in zip(a, b)) + "\x1b[0m" for a, b in zip(rows[::2], rows[1::2]))
+
+
+def code(_a):
+    got = ask("code")
+    raw = got["code"]
+    if sys.stdout.isatty() and (pic := _qr(f"{got['url']}#{raw}")):
+        print(pic)
+    print(f"등록 주소: {got['url']}\n코드: {raw[:4]}-{raw[4:]}\n남은 시간: {-(-int(got['ttl']) // 60)}분(한 번만 쓴다)")
+
+
+def listing(_a):
+    rows = ask("list")["devices"]
+    if not rows:
+        print("등록한 기기가 없다")
+    for d in rows:
+        print(f"{d['id']}\t{d['label']}\t등록 {d['created'].replace('T', ' ')}\t마지막 {(d['last_at'] or '아직 안 씀').replace('T', ' ')}")
+
+
+def off(a):
+    ask("off", id=a.id)
+    print(f"{a.id}번 기기의 등록을 끊었다 — 다음 요청부터 막힌다")
+
+
+def rotate(a):
+    if not a.yes:
+        print(CUTS)
+        print("바꾸려면: watchdog door rotate --yes")
+        return 3
+    try:
+        ask("rotate")
+    except Gone as e:
+        raise Gone(f"{e}. " + ("답을 못 받아 바뀌었는지 모른다 — 토큰 파일을 고친 때를 본다" if e.sent else "바꾸지 않았다")) from None
+    except No as e:
+        if e.code in (0, 502, 503, 504):                    # 앞문의 답이거나 못 읽을 답이다 — 콘솔은 이미 바꿨을 수 있다
+            raise No(e.code, f"{e} — 바뀌었는지 모른다. 토큰 파일을 고친 때를 본다") from None
+        raise No(e.code, f"{e} — 바꾸지 않았다. 지금 토큰이 그대로 산다") from None
+    print(AFTER)
+    if os.environ.get("WATCHDOG_TOKEN"):
+        print("이 셸의 환경변수 WATCHDOG_TOKEN 은 옛 값이다 — 지우거나 셸을 새로 연다")
+    return 0
+
+
+def login_file(a):
+    import putfile
+    got = ask("pass")
+    at = urllib.parse.urlsplit(config.cli_base())
+    state = {"cookies": [{"name": got["name"], "value": got["value"], "domain": at.hostname, "path": "/", "expires": got["expires"],
+                          "httpOnly": True, "secure": at.scheme == "https", "sameSite": "Lax"}], "origins": []}
+    try:
+        with putfile.whole(a.out) as f:
+            f.write(json.dumps(state).encode("ascii"))
+    except OSError as e:
+        raise No(0, f"{a.out} 에 못 썼다: {e.strerror}") from None
+    print(f"로그인 파일을 만들었다 — {a.out}(0600, 하루 동안 산다). 다 쓰면 지운다")
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="watchdog door", description="직접 주소의 문을 켜고 끄고, 기기를 등록하고 끊는다")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="명령")
+    for name, fn, text in (("status", status, "켜졌나, 등록한 기기 수"), ("code", code, "새 기기를 등록할 주소와 코드"), ("list", listing, "등록한 기기"),
+                           ("off", off, "기기의 등록을 끊는다"), ("on", on, "문을 켠다"), ("close", close, "문을 끈다"),
+                           ("rotate", rotate, "토큰 파일의 값을 새로 바꾼다"), ("pass", login_file, "헤드리스 브라우저의 로그인 파일을 만든다")):
+        p = sub.add_parser(name, help=text, description=text)
+        p.set_defaults(fn=fn)
+        if name == "off":
+            p.add_argument("id", type=int, metavar="번호")
+        elif name == "rotate":
+            p.add_argument("--yes", action="store_true", help="정말 바꾼다")
+        elif name == "pass":
+            p.add_argument("--out", required=True, metavar="파일")
+    a = ap.parse_args(argv[1:])
+    try:
+        return a.fn(a) or 0
+    except Gone as e:
+        print(f"door: 관제소에 닿지 못했다(콘솔이 안 떠 있거나 답하지 않는다) — {e}", file=sys.stderr)
+    except No as e:
+        print(f"door: {e}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

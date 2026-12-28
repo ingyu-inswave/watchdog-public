@@ -235,6 +235,35 @@ def test_leaving_sends_by_beacon_and_the_card_survives_without_an_answer(screen,
 
 
 @needs_browser
+@pytest.mark.parametrize("key", [OVER, "entry-add"])
+@pytest.mark.parametrize("pick", ["edit", "allow", "fail"])
+def test_left_while_the_notice_is_up(screen, tmp_path, key, pick):
+    """떠나며 낸 글을 서버가 비밀값이라 거절했다(이슈 #20765) — 「고쳐 쓴다」면 카드를 걷고 폼과 글이 돌아온다. 「그대로」면 한 번 더 나가고, 그것마저 안
+    나가면 역시 돌아온다."""
+    got = _drive(tmp_path, r"""
+      const { ctx, page, posts } = await open(DESK), K = '__KEY__', P = '__PICK__', ta = PANEL + ' textarea[name=text]';
+      let n = 0; await ctx.route('**/rules/fix', (r) => (++n === 1 || P === 'fail') ? r.fulfill({ status: 422, contentType: 'application/json', body: '{"ok":false,"error":"막힘"}' }) : r.continue());
+      await page.evaluate(() => { window.wdSecret = { check: () => new Promise((r) => { window.__tell = r; }) }; });
+      if (K === 'entry-add') await page.evaluate(() => document.querySelector('[data-ru-open=entry-add]').click()); else await page.click(ROW(K) + ' .rp-t');
+      await page.clock.runFor(100); await page.fill(ta, '__SUB__'); await page.focus(ta);
+      await page.keyboard.press('Control+Enter'); await page.clock.runFor(100); await page.evaluate(() => esqSwipe.leave());
+      out.card = await until(() => page.evaluate((s) => !!document.querySelector(s + ' .ru-sent'), PANEL));
+      await page.evaluate((a) => window.__tell(a), P === 'edit' ? 'edit' : 'allow'); await wait(600); await page.clock.runFor(100);
+      out.n = posts.length; out.after = await page.evaluate((s) => !!document.querySelector(s + ' .ru-sent'), PANEL);
+      out.mark = await page.evaluate(() => document.querySelectorAll('.ru-mark').length);
+      if (P !== 'allow') {
+        out.back = [await page.inputValue(ta), await goText(page, PANEL), await goOff(page, PANEL), await page.evaluate((s) => document.querySelector(s).readOnly, ta)];
+        out.orig = await page.evaluate((k) => document.querySelector(`.rp-row[data-key="${k}"] textarea[name=text]`).value, K);
+      }
+    """.replace("__KEY__", key).replace("__PICK__", pick).replace("__SUB__", SUB))
+    assert got["card"] is True and got["n"] == (1 if pick == "edit" else 2), got
+    if pick == "allow":
+        assert got["after"] is True and len(_made()) == 1, got
+    else:
+        assert got["after"] is False and got["mark"] == 0 and got["back"] == [SUB, "맡기기", False, False] and got["orig"] == SUB and _made() == [], got
+
+
+@needs_browser
 def test_refusal_puts_the_button_back_and_keeps_the_text(screen, tmp_path):
     got = _drive(tmp_path, r"""
       const { ctx, page, posts } = await open(DESK), ta = PANEL + ' textarea[name=text]';

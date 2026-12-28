@@ -42,8 +42,8 @@ ASK_ANSWER = {"v": int, "created": bool, **ASK_ITEM}
 WHEN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\Z")
 ISSUE_ITEM = {"id": int, "title": str, "state": str, "size": (str, NONE), "due": (str, NONE), "url": str, "key": (str, NONE)}
 ERROR = {"v": int, "error": str, "code": str}
-# HTTP → 오류 코드(여덟). 머리를 다는 것은 405(`Allow`)·429(`Retry-After`)다.
-ERROR_CODES = {401: "token", 403: "scope", 400: "input", 404: "path", 405: "method", 429: "cap", 503: "busy", 500: "fail"}
+# HTTP → 오류 코드(아홉). 머리를 다는 것은 405(`Allow`)·429(`Retry-After`)다.
+ERROR_CODES = {401: "token", 403: "scope", 400: "input", 404: "path", 405: "method", 429: "cap", 422: "secret", 503: "busy", 500: "fail"}
 ERROR_HEADERS = {405: "Allow", 429: "Retry-After"}
 HEADERS = {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 SHAPES = {"name": r"^[a-z0-9][a-z0-9-]{0,30}\Z", "key": r"^[A-Za-z0-9._~:/@#+-]{1,120}\Z"}
@@ -183,7 +183,7 @@ def test_phone_shapes(conn, monkeypatch):
     applink._CODES.clear()
 
 
-def test_error_shapes_all_eight(conn, monkeypatch):
+def test_error_shapes_all(conn, monkeypatch):
     import sqlite3
     w = tooltoken.add(conn, "board", "write")
     r = tooltoken.add(conn, "viewer", "read")
@@ -203,6 +203,7 @@ def test_error_shapes_all_eight(conn, monkeypatch):
     def bad(*a, **k):
         raise RuntimeError("x")
 
+    got[422] = tooldoor.handle("POST", "/api/tool/v1/issues", {"Authorization": f"Bearer {w}"}, b"{}", refuse="비밀값으로 보인다")
     monkeypatch.setattr(tooldoor, "now", locked)
     got[503] = _go("GET", "/api/tool/v1/now", w)
     monkeypatch.setattr(tooldoor, "now", bad)

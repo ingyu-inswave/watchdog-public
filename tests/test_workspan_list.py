@@ -4,11 +4,13 @@
 행은 `flow.build`(차례별 보기 그대로 — `collect(done_facts=True, stages=True)` → `rows`)로 짓고 그림은 `flow_view.render_list` 로 잰다.
 시각은 지금에서 거꾸로 잰 상대값만 쓴다(픽스처 절대 날짜 금지)."""
 import datetime
+import re
 
 import pytest
 
 import flow
 import flow_view as fv
+import issuegroup
 import tracker
 import workspan
 
@@ -151,18 +153,20 @@ def test_closed_first_stands_right_above_its_blocker_not_in_recent_done(conn, co
     assert _frag(a2).startswith(f"일 아직 · 막는 것 #{c['b2']} · 이슈 닫힘 ")
 
 
-def test_waiting_row_is_counted_in_its_own_section_and_not_in_the_menu(conn, cold, five):
+def test_waiting_row_is_counted_in_the_done_tab_and_not_in_the_menu(conn, cold, five):
     c, rows = five, _build(conn)
     a2 = _row(rows, c["a2"])
     without = [r for r in rows if r is not a2]
-    n, m = fv.bucket_counts(rows), fv.bucket_counts(without)
-    assert fv.count_slot(a2) == "block" and n["block"] == m["block"] + 1 and dict(n, block=0) == dict(m, block=0)     # 막힘 칸만 센다(이슈 #20619)
-    assert a2 not in fv.counted_rows(rows) and fv.tab_counts(rows) == fv.tab_counts(without)
-    assert a2 not in fv.counted_rows([dict(a2, bucket="me")])     # 「내 차례」 묶음에 서도 메뉴 수(탭 셈)에 안 든다
+    assert issuegroup.group_of(a2) == "done"      # 작업 탭의 수에는 없다
+    keys = lambda rs: [r["key"] for r in fv.me_order(rs)]      # noqa: E731
+    assert a2["key"] not in keys(rows) and fv.tab_counts(rows)["work"] == fv.tab_counts(without)["work"]
+    assert fv.tab_counts(rows)["done"]["n"] == fv.tab_counts(without)["done"]["n"] + 1      # 닫힌 이슈라 끝남 탭이 센다(이슈 #20762)
+    assert a2["key"] not in keys([dict(a2, bucket="me")])     # 막는 이슈가 내 차례여도 메뉴 수(탭 셈)에 안 든다
 
 
 def test_waiting_row_html_stage_mark_title_and_filter_hook(conn, cold, five):
-    """단계 열 「닫힘」(흐리지 않음), 앞자리 막힘 표지 「막힘」, 꼬리 `title` 에 막는 것 번호(판단 57)."""
+    """끝남 탭의 행 — 단계 열 「닫힘」(흐리지 않음), 앞자리 막힘 표지 「막힘」, 꼬리 `title` 에 막는 것 번호(판단 57). 작업 탭에는 「뒷일 남은 이슈」 접이에
+    남은 이슈의 번호와 함께 선다."""
     c, rows = five, _build(conn)
     a2 = _row(rows, c["a2"])
     html = fv.row_html(a2)
@@ -177,9 +181,11 @@ def test_waiting_row_html_stage_mark_title_and_filter_hook(conn, cold, five):
     a3 = fv.row_html(_row(rows, c["a3"]))
     assert fv.WAIT_STAGE not in a3.split('class="wf-t"')[0]
     whole = fv.render_list(rows)
-    sec = whole[whole.index('id="wf-g-wait"'):]
-    pill = sec[sec.index('<h2'):sec.index('</h2>')]
-    assert f">{fv.bucket_counts(rows)['wait']}<" in pill
+    tail = whole[whole.index('id="wf-g-tail"'):]
+    tail = tail[:tail.index("</section>")]
+    assert re.findall(r'data-key="(issue-\d+)"', tail) == [f"issue-{c['a2']}"] and f"#{c['b2']}" in re.search(r'<span class="wf-fact">([^<]*)', tail).group(1)
+    n = sum(issuegroup.group_of(r) == "fresh" for r in rows)
+    assert n and re.search(r'id="wf-g-fresh".*?data-gn>(\d+)<', whole, re.S).group(1) == str(n)
 
 
 def test_recent_done_orders_first_issue_by_work_end(conn, cold, five):
@@ -243,20 +249,6 @@ def test_one_panel_and_other_collects_are_unchanged(conn, cold, five):
     assert not [r for r in flow.rows(**got) if r["work_wait"]]
 
 
-def test_waiting_row_follows_its_blocker_into_my_turn_folds():
-    """내 차례 안에서 막는 것 줄이 「n일 넘은 띄울 차례」 접이에 들면 「일 아직」 행도 그 접이 안 바로 위에 선다. 메뉴 「내 차례」 줄
-    (`me_order`)에는 안 든다."""
-    def r(iid, **kw):
-        return {"iid": iid, "bucket": "me", "pin": False, "other": "", "work_wait": False, "old_relaunch": False,
-                "rc_only": False, "round_said": False, **kw}
-    fresh, wait, said = r(1), r(2, work_wait=True), r(3, old_relaunch=True, round_said=True)
-    head, opened, folded, today, s, cut = fv._me_parts([fresh, wait, said])
-    assert head == [fresh] and s == [wait, said] and not (opened or folded or today or cut)
-    assert fv.me_order([fresh, wait, said]) == [fresh, said]
-    lone = r(4, work_wait=True)                          # 막는 것 줄이 내 차례 자리 밖(다른 칸 몫)이면 다른 까닭 행 끝
-    assert fv._me_parts([lone, r(5, other="dec"), fresh])[0] == [fresh, lone]
-
-
 # ── 고침 1회차(리뷰 task-11-review.md) ────────────────────────────────────────
 
 def _ledger(status):
@@ -283,12 +275,11 @@ def test_waiting_row_above_a_reserved_blocker_does_not_break_the_list(conn, cold
     assert rb["bucket"] == "resv" and ra["work_wait"] and ra["bucket"] == "resv" and ra["turn"] is None
     assert rows.index(ra) + 1 == rows.index(rb)
     html = fv.render_list(rows)
-    # 막힌 행(a)은 막힘 칸에, 막는 것(b)은 기다림 칸에 선다(이슈 #20619). 짜임 `under` 면 막는 것 바로 밑이다
-    resv, block = html[html.index('id="wf-g-resv"'):html.index('id="wf-g-block"')], html[html.index('id="wf-g-block"'):]
-    assert f'data-key="issue-{a}"' in block and f'data-key="issue-{b}"' not in block
-    assert f'data-key="issue-{b}"' in resv and f'data-key="issue-{a}"' not in resv
-    under = fv.render_list(rows, layout="under")
-    assert 'id="wf-g-block"' not in under and under.index(f'data-key="issue-{b}"') < under.index(f'data-key="issue-{a}" data-under')
+    # 막힌 행(a)은 닫힌 이슈라 끝남 탭과 그것을 비춘 「뒷일 남은 이슈」 접이에, 막는 것(b)은 작업 탭의 예약에 선다(이슈 #20762)
+    done = fv.render_list(rows, tab="done")
+    assert f'data-key="issue-{a}"' in done and f'data-key="issue-{b}"' not in done
+    where = {k: re.findall(r'data-key="issue-(\d+)"', sec) for k, sec in re.findall(r'<section [^>]*id="wf-g-(\w+)"(.*?)</section>', html, re.S)}
+    assert {k: v for k, v in where.items() if v} == {"resv": [str(b)], "tail": [str(a)]}
 
 
 def test_handed_off_first_issue_with_only_left_followups_is_not_missing(conn, cold, five):

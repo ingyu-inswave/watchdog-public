@@ -10,6 +10,7 @@ import console
 import defaults
 import flow
 import helpers
+import issuegroup
 import merge_progress
 import outpulse as op
 import people
@@ -232,6 +233,17 @@ def test_first_paint_and_reply_agree(conn, seen):
     assert want["s-aaaaaaa2"]["wait"]["k"] == "quiet" and want["s-aaaaaaa5"]["wait"]["k"] == ""
 
 
+def test_a_session_the_ledger_has_not_timed_yet_takes_its_start_from_the_transcript(conn, seen):
+    """갓 뜬 세션은 장부에 시작이 아직 없다 — 처리 중 줄의 첫 칸이 「모름」이 아니라 기록의 첫 줄부터 잰 시간이다(이슈 #20762)."""
+    srows, _rid = world(conn, seen)
+    rows = flow_rows(conn, srows)
+    free = next(r for r in rows if r["iid"] is None)
+    free["grp"]["at"]["run"] = ""
+    op.attach(conn, rows, AT)
+    assert free["tk"]["run"] is not None
+    assert issuegroup.when(free, "run", dt.datetime.fromtimestamp(AT)).text.endswith("째")
+
+
 def test_gate_of_a_chained_issue_finds_the_line_session(conn, seen):
     """요청은 앞 이슈 것이고 세션은 이어받은 이슈 것이다 — 줄은 하나라 5초 답도 그 세션의 출력을 실어야 한다."""
     a = tracker.create(conn, "앞", size="M")
@@ -302,13 +314,14 @@ def test_only_running_rows_get_a_cell(conn, seen):
     assert rows[0]["bucket"] == "me" and "tk" not in rows[0]
 
 
-def test_blocked_row_gets_no_cell(conn, seen):
-    """막힌 이슈는 `bucket` 이 `run` 이어도 막힘 칸에 선다 — 끝난 세션의 「0분」이 거기 서면 안 된다."""
+def test_blocked_row_gets_a_cell_only_while_it_runs(conn, seen):
+    """닫혔는데 뒷일이 남은 이슈는 `bucket` 이 `run` 이어도 세션이 끝났으면 뒷일 줄에 선다 — 끝난 세션의 「0분」이 거기 서면 안 된다. 세션이 돌면
+    「처리 중」의 행이라 칸이 선다(이슈 #20762)."""
     iid = tracker.create(conn, "막힌 이슈", size="M")
     rows = flow_rows(conn, [srow(iid)])
-    rows[0]["blocked"] = True
-    op.attach(conn, rows, AT)
-    assert "tk" not in rows[0]
+    ran, ended = dict(rows[0], blocked=True), dict(rows[0], blocked=True, closed=True, session=None, grp={})
+    op.attach(conn, [ran, ended], AT)
+    assert "tk" in ran and "tk" not in ended
 
 
 def test_attach_failure_leaves_every_row_alone(conn, seen, monkeypatch, capsys):

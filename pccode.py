@@ -348,8 +348,15 @@ def site_text(at):
     return "\n".join([SITE_HEAD, *(ln for t in sorted(tables) for ln in ("", f"[{t}]", *(f"{k} = {_toml(v)}" for k, v in sorted(tables[t].items()))))]) + "\n"
 
 
-def handover(at):
-    """작업자에 놓을 둘 `{"site", "token"}` 의 JSON 바이트. **표준 입력으로만 보낸다** — 인자, 로그, 예외 글, 파일에 싣지 않는다."""
+def token_print():
+    """지금 토큰의 지문. 다리가 바뀐 것을 알아보는 데만 쓰고 메모리에만 둔다 — 상태 파일과 로그에 적지 않는다. 못 읽거나 비었으면 빈 글."""
+    try:
+        return hashlib.sha256(_token().encode("utf-8")).hexdigest()[:16]
+    except Failed:
+        return ""
+
+
+def _token():
     wdhome.refuse_live_in_test(config.TOKEN_PATH, "토큰 파일")
     try:
         with open(config.TOKEN_PATH, encoding="utf-8") as f:
@@ -358,6 +365,12 @@ def handover(at):
         raise Failed(f"관제소의 토큰 파일({config.TOKEN_PATH})을 못 읽었다: {errno.errorcode.get(getattr(e, 'errno', 0), type(e).__name__)}") from None
     if not token:
         raise Failed(f"관제소의 토큰 파일({config.TOKEN_PATH})이 비었다")
+    return token
+
+
+def handover(at):
+    """작업자에 놓을 둘 `{"site", "token"}` 의 JSON 바이트. **표준 입력으로만 보낸다** — 인자, 로그, 예외 글, 파일에 싣지 않는다."""
+    token = _token()
     return json.dumps({"site": site_text(at), "token": token}).encode("ascii")
 
 

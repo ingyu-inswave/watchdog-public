@@ -168,6 +168,27 @@ def _decision(out):
     return out["hookSpecificOutput"]["decision"]
 
 
+def test_a_waiting_hook_follows_a_changed_token(tmp_path, job):
+    """기다리는 사이에 관제소가 토큰을 바꿨다(이슈 #20757). 처음 읽은 값을 붙들면 답이 와도 끝까지 모른다."""
+    fake = Fake(states=("pending",))
+    tok = tmp_path / "token"
+    tok.write_text("first-token\n", encoding="utf-8")
+    try:
+        p = _start(_env(tmp_path, fake.base, job, WATCHDOG_TOKEN="", WATCHDOG_TOKEN_FILE=str(tok)), INPUT)
+        until = time.monotonic() + 30
+        while not any(m == "GET" for m, *_ in fake.seen) and time.monotonic() < until:
+            time.sleep(0.02)
+        tok.write_text("second-token\n", encoding="utf-8")
+        while fake.seen[-1][2].get("X-Watchdog-Token") != "second-token" and time.monotonic() < until:
+            time.sleep(0.02)
+        fake.states = ["allow"]
+        out, _ = p.communicate(timeout=30)
+        assert _decision(json.loads(out))["behavior"] == "allow"
+        assert fake.seen[0][2]["X-Watchdog-Token"] == "first-token" and fake.seen[-1][2]["X-Watchdog-Token"] == "second-token"
+    finally:
+        fake.close()
+
+
 def test_foreground_session_is_silent(tmp_path):
     fake = Fake()
     try:

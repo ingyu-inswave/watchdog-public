@@ -53,6 +53,9 @@ import decisions  # noqa: E402
 import defaults  # noqa: E402
 import askcard  # noqa: E402 — 팀원 요청 카드 조각과 공 넘기기 폼(이슈 #20494 판 2 Task 6)
 import asks_page  # noqa: E402 — 팀원 요청 목록과 보내기 폼 `/asks`(이슈 #20494 판 2 Task 7)
+import devdoor  # noqa: E402 — 직접 주소의 문: 등록한 기기만 연다(이슈 #20757)
+import door_page  # noqa: E402
+import door_view  # noqa: E402 — 설정 「등록한 기기」 카드의 주소
 import desk  # noqa: E402 — 한 창 여러 칸 셸 문서·칸 모드 판정(이슈 #20088)
 import disposition  # noqa: E402 — 판 밖 위임 처분(이슈 #1963)
 import dispatch  # noqa: E402
@@ -208,10 +211,12 @@ import tlsserve  # noqa: E402
 import steward  # noqa: E402 — 이슈 관리인(이슈 #914)
 import subbrake  # noqa: E402 — subagent 맥락 브레이크 설정 내보내기(이슈 #20341)
 import tracker  # noqa: E402
+import tokenturn  # noqa: E402 — 토큰 바꾸기(이슈 #20757)
 import tooldoor  # noqa: E402 — 바깥 도구 문 `/api/tool/v1/`(이슈 #20434 판 2)
 import applink  # noqa: E402 — 모바일 앱에 폰 잇기(이슈 #20594): 코드 받기
 import appdoor  # noqa: E402 — 앱 문 `/api/app/`(이슈 #20594)
 import secret_page  # noqa: E402 — 비밀값 넣는 화면(이슈 #20726)
+import secretgate  # noqa: E402 — 저장하기 앞에서 비밀값을 막는 문(이슈 #20765)
 import share_page  # noqa: E402 — 폰 공유로 온 파일을 넣을 자리 고르기(이슈 #20652)
 import app_view  # noqa: E402 — 설정 「폰 앱」 카드의 끊기 주소와 돌아갈 곳(이슈 #20594)
 import tooltoken  # noqa: E402 — 도구 토큰 표(이슈 #20434 판 2)
@@ -375,6 +380,9 @@ class ClientGone(ConnectionError):
 CLIENT_GONE_CODE = 499   # 감사 로그의 「받는 쪽이 먼저 끊었다」(nginx 관례) — 500 으로 적으면 콘솔 결함과 섞인다(이슈 #20015 측정)
 
 
+_LOG_TICKET_RE = re.compile(r"/~[^/?]*")
+
+
 def _log(method, path, tok_hdr, code):
     """감사 로그(토큰 값 미기록 — 존재 여부만). UA 원문은 기록하지 않는다 —
     요청 헤더라 무엇이든 들어올 수 있고, 필요한 것은 거를지 말지뿐이다(이슈
@@ -396,6 +404,11 @@ def _log(method, path, tok_hdr, code):
         suffix = " nav=" + _REQ.nav + suffix
     if getattr(_REQ, "via", "") == "relay":      # 사외 길(중계)로 온 요청 — 줄 머리는 그대로, 끝에만 붙인다(판 F 3.7)
         suffix = " via=relay" + suffix
+    ticket = _LOG_TICKET_RE.match(path)          # 문의 표(이슈 #20757)는 그 문서를 여는 자격이다 — 떼어 두고 나머지를 아래에서 마저 가린다
+    if ticket:
+        path = path[ticket.end():]
+    if path.partition("?")[0] == door_page.PATH:
+        path = door_page.PATH                    # 등록 코드를 질의에 붙여 연 주소도 적지 않는다
     if path.partition("?")[0] == relay_client.LAN_LOGIN_PATH:
         # 사내 주소 로그인은 질의(state·next)를 적지 않는다 — 예외 갈래가 `self.path` 를 그대로 넘겨도 가린다(이슈 #20219 판 2)
         path = relay_client.LAN_LOGIN_PATH
@@ -408,8 +421,10 @@ def _log(method, path, tok_hdr, code):
     path = share_page.redact(path)         # 공유한 파일의 열쇠와 찾기 글은 적지 않는다(이슈 #20652)
     path = permask.redact(path)            # 승인 화면 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
     if path.startswith(showroute.PREFIX):
-        # `/show/` 열쇠는 사내에서 로그인 없이 읽는 자격이다 — 예외 갈래처럼 `self.path` 를 그대로 넘겨도 가린다(#20059 판 2)
+        # `/show/` 열쇠는 문(`devdoor`)을 켜지 않은 직접 주소에서 로그인 없이 읽는 자격이다 — 예외 갈래처럼 `self.path` 를 그대로 넘겨도 가린다(#20059 판 2)
         path = "/show/<key>/"
+    if ticket:
+        path = "/~<ticket>" + path
     _REQ.logged = True                     # 한 요청 한 줄 — 끊김 갈래(`ClientGone`)가 이미 적힌 요청에 줄을 더하지 않게
     try:
         with open(OPS_LOG, "a") as f:
@@ -427,7 +442,7 @@ def _read_token():
         return ""
 
 
-# 화면이 폼·fetch 에 싣는 쓰기 토큰은 `auth.page_token()` 한 자리가 낸다 — 공유 토큰이다. 상단 바 마킹 토글(이슈 #1120)도 `ui.page()` 가 그리면서 같은 것을 읽는다.
+# 화면이 폼·fetch 에 싣는 쓰기 토큰은 `auth.page_token()` 한 자리가 낸다(문이 설 수 있는 관제소면 공유 토큰에서 파생한 값, 이슈 #20757). 상단 바 마킹 토글(이슈 #1120)도 `ui.page()` 가 그리면서 같은 것을 읽는다.
 # 공유 토큰 원천은 늦게 묶는다 — 테스트가 `console._read_token` 을 갈아 끼우면 두 길이 모두 그 값을 읽는다
 # (함수 자체를 넘기면 진짜 토큰이 테스트 출력에 실린다, #1120 리뷰). auth 는 console 을 import 하지 않는다.
 ui.set_token_source(auth.page_token)
@@ -804,6 +819,12 @@ def accepts_gzip(value):
     if gz is not None:
         return gz > 0
     return star is not None and star > 0
+
+
+def _is_html(ctype, headers=()):
+    """응답이 HTML 인가 — 형식을 안 주면 머리에서 읽는다(`Handler._send_bytes` 와 같은 차례)."""
+    ct = ctype if ctype is not None else next((v for k, v in headers if k.lower() == "content-type"), "")
+    return ct.lstrip().lower().startswith("text/html")
 
 
 def gzip_type(ctype):
@@ -3197,6 +3218,32 @@ def is_brief_upload(path):
 # 옛 if/elif 사슬이 그대로 받는다(폴백). 옮긴 라우트는 사슬에서 지운다 — 두 곳에
 # 남기면 표가 늘 이겨서 사슬 쪽은 아무도 안 지나가는 죽은 코드가 된다. 행동이 안
 # 바뀌었다는 증거는 tests/test_route_characterization.py 의 골든이다.
+DEVICE_MAX_BODY = 2048
+BAD_CODE_SEC = 0.5          # 틀린 등록 코드의 답을 늦추는 시간 — 횟수로 잠그지 않는다(아무나 틀린 코드로 등록을 막게 된다)
+
+
+def _door_id(form):
+    """폼의 기기 번호 — 숫자가 아니면 0(없는 번호)."""
+    raw = (form.get("id") or [""])[0].strip()
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) < 10 else 0
+
+
+def _device_here():
+    """이 요청에 등록 화면이 있나 — 문이 설 수 있는 관제소의 직접 주소뿐이다(도메인 길은 팀 서버의 로그인이 지킨다)."""
+    return devdoor.can_stand() and not config.request_is_relay()
+
+
+def _door_form_path(path):
+    """「등록한 기기」 카드의 폼 셋. 문이 설 수 없는 관제소에서는 맞지 않는다 — 없는 주소와 같은 답이 나간다."""
+    return path in door_view.FORM_PATHS and devdoor.can_stand()
+
+
+def _door_api_path(path):
+    """문을 다루는 JSON 끝점(`/api/door/<동작>`). 위와 같이 설 수 있는 관제소에만 있다."""
+    return (path.startswith(door_view.API_PREFIX) and path[len(door_view.API_PREFIX):] in door_view.API_ACTIONS
+            and devdoor.can_stand())
+
+
 GET_ROUTES = routes.Registry([
     # 바깥 도구 문(이슈 #20434 판 2) — 도구 토큰은 `tooldoor.handle` 이 첫 줄에서 잰다(표는 GET 의 auth 를 안 본다)
     routes.Route("GET", "prefix", tooldoor.PREFIX, "_tool_door_get", auth="tool", resp="json", name="/api/tool/<v>/<끝>"),
@@ -3217,6 +3264,8 @@ GET_ROUTES = routes.Registry([
     routes.Route("GET", "exact", "/here/list", "_get_here", auth="header", resp="json", name="/here/list"),
     routes.Route("GET", "exact", "/here/names", "_get_here", auth="header", resp="json", name="/here/names"),
     routes.Route("GET", "pred", herask_run.ID_RE.fullmatch, "_get_here", auth="header", resp="json", name="/here/<id>"),
+    # 기기 등록(이슈 #20757) — 문이 등록 없이 여는 주소다. 문이 설 수 없는 관제소와 도메인 길에는 없는 주소다
+    routes.Route("GET", "exact", door_page.PATH, "_get_device", resp="html", name=door_page.PATH),
     # 비밀값 넣는 화면(이슈 #20726)
     routes.Route("GET", "pred", secret_page.PATH_RE.fullmatch, "_get_secret", resp="html", name="/secret/<id>"),
 ])
@@ -3238,6 +3287,9 @@ GET_ROUTES = routes.Registry([
 #         라우트는 plain, /api/ 는 json, 브라우저 폼은 html 이다.
 # 술어끼리는 서로 배타다(액션 이름이 다르다) — 둘이 겹치면 resolve 가 던진다.
 POST_ROUTES = routes.Registry([
+    # 기기 등록(이슈 #20757) — 코드나 폼 토큰을 핸들러가 잰다. 문이 설 수 없는 곳에서는 없는 주소라 상한도 여느 없는 주소와 같다
+    routes.Route("POST", "exact", door_page.PATH, "_post_device", auth="field", body="form", resp="html",
+                 max_bytes=lambda: DEVICE_MAX_BODY if _device_here() else MAX_POST_BYTES, name=door_page.PATH),
     # 리포트는 percent-encoding 을 거치지 않는 raw 본문이라 상한이 곧 파일
     # 크기다(실측 57KB~411KB). issue_report 가 값의 SOT.
     routes.Route("POST", "pred", is_report_upload, "_post_report_upload",
@@ -3420,6 +3472,11 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", secret_page.PATH_RE.fullmatch, "_post_secret",
                  auth="field", body="multipart", resp="html", max_bytes=lambda: secret_page.MAX_BODY,
                  name="/secret/<id>"),
+    # 비밀값 문(이슈 #20765) — 미리 묻기(본문은 그 길에 보낼 것 그대로라 상한도 가장 큰 폼의 것이다), 「그대로 저장」, 값 카드 만들기
+    routes.Route("POST", "exact", "/secret/check", "_post_secret_check", auth="field", body="multipart", resp="json",
+                 max_bytes=lambda: issue_file.MAX_UPLOAD_BYTES, name="/secret/check"),
+    routes.Route("POST", "exact", "/secret/allow", "_post_secret_allow", auth="field", body="form", resp="json", name="/secret/allow"),
+    routes.Route("POST", "exact", "/secret/make", "_post_secret_make", auth="field", body="form", resp="html", name="/secret/make"),
     routes.Route("POST", "pred", is_sessionchat_send, "_post_sessionchat",
                  auth="field", body="multipart", resp="html",
                  max_bytes=lambda: SESSIONCHAT_MAX_POST_BYTES,
@@ -3570,6 +3627,11 @@ POST_ROUTES = routes.Registry([
     # 설정 화면 「폰 앱」 카드의 끊기(이슈 #20594) — 폼 하나, 성공은 303 으로 그 카드에 돌아온다
     routes.Route("POST", "exact", app_view.OFF_PATH, "_post_app_off",
                  auth="field", body="form", resp="html", max_bytes=2 * 1024, name=app_view.OFF_PATH),
+    # 설정 화면 「등록한 기기」 카드(이슈 #20757) — 끊기·켜기·끄기 폼과 화면·명령이 부르는 JSON 끝점. 손님은 `_guest_refused` 가 먼저 끊는다
+    routes.Route("POST", "pred", _door_form_path, "_post_door_form",
+                 auth="field", body="form", resp="html", max_bytes=2 * 1024, name="/settings/door/<동작>"),
+    routes.Route("POST", "pred", _door_api_path, "_post_api_door",
+                 auth="header", body="form", resp="json", max_bytes=2 * 1024, name="/api/door/<동작>"),
     # 설정 화면 「내 링크」·「켤 때 빠진 것」 카드의 동작(이슈 #20434) — fetch 전용, 응답은 갈아 끼울 카드가 든 JSON. 되돌리기는 지운 행을,
     # 폼은 2000자 주소를 싣는다(한글이면 글자마다 아홉 바이트).
     *(routes.Route("POST", "exact", p, "_post_my_links",
@@ -4828,7 +4890,11 @@ def _pb_first():
 # 하나를 빠뜨려도 한 번 더 지을 뿐 옛 화면이 서지는 않는다. 「여기서 묻기」(`/here/ask`)는 답을 흘리는 몇 분 내내 처리 중이라 세면 그동안 아무 화면도
 # 먼저 못 나간다 — 문답은 그 판이 스스로 그리고 이 화면들에는 안 보인다
 _MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push|files/(?:beat|list|done))|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/seen|/search/open"
-                           r"|/keys/used|/here/ask|/thoughts/seen")
+                           r"|/keys/used|/here/ask|/thoughts/seen|/secret/check")
+
+
+# 결정 답을 보내는 길 — 화면을 떠나며 보내면(`sendBeacon`) 막혀도 말할 화면이 없다(`_gate_lost_answer`)
+_DECISION_SEND_RE = re.compile(r"/decisions/\d+/(?:answer|defer|reopen)|/issues/\d+/decisions/(?:answers|accept-proposals)")
 
 
 def _human_press(path, headers):
@@ -4896,7 +4962,7 @@ def _menu_issues():
     _pb_kick(got.get("stale") or ())
     return menucount.Tally(got["n"], got["rows"], bad=got.get("bad") or 0, by=got["by"], bad_by=got.get("bad_by") or {},
                            field_n=got.get("field_n") or 0, field_bad=got.get("field_bad") or 0,
-                           field_by=got.get("field_by") or {}, done_by=got.get("done_by") or {})
+                           field_by=got.get("field_by") or {})
 
 
 def menu_counter(**kw):
@@ -4910,7 +4976,6 @@ def menu_counter(**kw):
 
 
 MENU = menu_counter()
-flow_view.ISSUE_TALLY = lambda: MENU.last(menucount.ISSUES)   # 만든 순 탭 줄의 수(이슈 #20619) — 새로 세지 않는다
 tooldoor.MENU = MENU      # 문의 「멈춘 이슈」는 메뉴 숫자 셈이 든 값을 읽는다(이슈 #20434 판 2)
 statusbar.BOARD.menu = lambda: MENU.view()       # 상태 표시줄의 「결정」·「내 차례」가 메뉴 숫자와 같은 값을 읽는다(이슈 #20109)
 scope_picker.MENU = lambda: MENU.view()          # 고르개 판의 줄마다 손댈 것·「다른 저장소 n」도 같은 값(이슈 #20179 판 4 작업 7)
@@ -4939,7 +5004,7 @@ def relay_up_reply():
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send_bytes(self, code, data, ctype=None, headers=(), vary=None, *, show=False):
+    def _send_bytes(self, code, data, ctype=None, headers=(), vary=None, *, show=False, bare=False):
         """응답 한 건 — 헤더 조립과 압축이 **여기 한 자리에만** 있다(이슈 #356).
 
         라우트마다 손으로 gzip 을 붙이면 새 라우트가 조용히 무압축으로 빠진다.
@@ -4958,14 +5023,23 @@ class Handler(BaseHTTPRequestHandler):
 
         `show` 는 `/show/` 응답(이슈 #20059 판 2, `showroute`) — 사외 주소 바꿔 쓰기를 건너뛰고(등록한 파일·서버의 바이트
         그대로), 표가 없는 사내 요청에도 CORS 를 단다(설계 4.2 「`/show/` 와 `/screen/` 은 늘」). 접기 검사는 그대로다 —
-        `/show/` 응답은 격리 머리를 늘 달아 지난다."""
-        if config.request_ticket() and not isolate.sandboxed(headers):
+        `/show/` 응답은 격리 머리를 늘 달아 지난다.
+
+        `bare` 는 셸 없는 등록 화면(이슈 #20757)이라는 뜻이다 — 공개 주소라서만 문을 지난 요청이 받는 유일한 HTML 이다."""
+        if getattr(self, "_gate_passed", None) is not None:
+            self._gate_said = data              # 새로 만든 이슈의 번호가 든 JSON — 넘긴 기록을 그 이슈에 남긴다(`_secret_gate_note`)
+        if config.public_only() and not bare and _is_html(ctype, headers):
+            # 없는 자산이나 예외도 셸 화면(메뉴 이름과 쓰기 토큰)으로 답한다. 라우트마다 가르지 않고 여기서 짧은 글로 접는다
+            code = code if code >= 400 else 404
+            data, ctype, headers = ("없는 주소다" if code == 404 else "처리하지 못했다").encode(), "text/plain; charset=utf-8", _NOSNIFF + (("Cache-Control", "no-store"),)
+        if config.any_ticket() and not isolate.sandboxed(headers):
             # 표로 온 요청은 격리 앞부분 안이어도 격리 머리 없는 응답(콘솔 오류 화면·예외 화면 — 쓰기 토큰을 품은 크롬)을
             # 글 없는 404 로 접는다(이슈 #20059 판 1 리뷰). 표는 쿠키 없이 넘어오므로 그 화면이 CORS `*` 로 나가면 표를
             # 가진 누구나 읽는다. 기준을 「경로」가 아니라 「격리 머리」로 둔 까닭은 정상 미리보기·시안 묶음·`/screen/` 의
             # 200 을 건드리지 않으려는 것이다 — 그 셋은 머리를 늘 단다(`codeview.PREVIEW_HEADERS`·`REPORT_ASSET_HEADERS`·
             # `screen_response`).
-            code, data, ctype, headers = 404, b"", "text/plain; charset=utf-8", _NOSNIFF
+            # 직접 주소의 표는 등록한 사람의 화면이라 빈 화면 대신 짧은 글을 준다
+            code, data, ctype, headers = 404, "없는 주소다".encode() if config.door_ticket() else b"", "text/plain; charset=utf-8", _NOSNIFF
         ct = ctype
         if ct is None:
             for k, v in headers:
@@ -4992,8 +5066,8 @@ class Handler(BaseHTTPRequestHandler):
         out.append(("Content-Length", str(len(data))))
         if config.request_ticket() or show:
             # 표로 온 사외 응답만(이슈 #20059 판 1, 설계서 4.2) — 격리된 문서(opaque origin)의 fetch·웹 글꼴·모듈 스크립트가
-            # 읽게 한다. 사내 요청은 표가 늘 빈 값이라(`tlsserve.relay_ticket`) 바이트가 그대로다 — 사내 콘솔은 로그인 없이
-            # 답하므로 거기까지 걸면 다른 웹 페이지가 저장소 파일을 읽는다. 예외는 `/show/`(`show`) — 등록한 것만 내고 늘 격리다.
+            # 읽게 한다. 사내 요청은 표가 늘 빈 값이라(`tlsserve.relay_ticket`) 바이트가 그대로다 — 사내 콘솔은 문(`devdoor`,
+            # 공장값 끔)을 켜지 않으면 로그인 없이 답하므로 거기까지 걸면 다른 웹 페이지가 저장소 파일을 읽는다. 예외는 `/show/`(`show`) — 등록한 것만 내고 늘 격리다.
             out.extend(isolate.cors_headers([k for k, _v in out]))
         self.send_response(code)
         for k, v in out:
@@ -5015,7 +5089,7 @@ class Handler(BaseHTTPRequestHandler):
         쓰고 `chunks` 를 받는 대로 쓴다. 끝은 연결 닫힘이다(HTTP/1.0). 압축·사외 바꿔 쓰기를 하지 않는다. 받는 쪽이 끊으면
         (OSError) 조용히 닫는다. `Location` 은 `send_header` 를 지나 접두가 붙는다 — 앱 경로 꼴로 넘긴다."""
         headers = list(headers)
-        if config.request_ticket() and not isolate.sandboxed(headers):
+        if config.any_ticket() and not isolate.sandboxed(headers):
             # `_send_bytes` 와 같은 접기(이슈 #20059 판 1) — 표로 온 응답에 격리 머리가 없으면 글 없는 404 로
             close = getattr(chunks, "close", None)
             if close is not None:
@@ -5127,6 +5201,7 @@ class Handler(BaseHTTPRequestHandler):
         (`ui.addr`). 핸들러·모듈은 접두 없는 앱 경로를 그대로 넘기고, 접두가 비면(개인 모드) 값은 그대로 나간다.
         사외 길 요청이면 관제소 절대 주소도 사외 주소로 바꾼다(`config.outside_rewrite_url`, 사외 링크 설계 3.1)."""
         if keyword.lower() == "location":
+            self._gate_to = str(value)
             value = config.outside_rewrite_url(ui.addr(self._slot_location(self._forward_location(self._relay_location(value)))))
         super().send_header(keyword, value)
 
@@ -5305,14 +5380,238 @@ class Handler(BaseHTTPRequestHandler):
             return length
         data = self.rfile.read(length)
         new = data if len(data) != length else config.outside_unrewrite_body(data, self.headers.get("Content-Type", ""))
-        self._sock_rfile, self.rfile = self.rfile, io.BytesIO(new)
+        self._swap_body(new)
         if new is data:
             return length
         self.headers.replace_header("Content-Length", str(len(new)))
         return len(new)
 
+    def _swap_body(self, data):
+        """미리 읽은 본문을 라우트가 다시 읽게 읽기 파일을 갈아 끼운다. 두 번 갈아도 원래 소켓 파일은 `finish` 가 닫는다."""
+        self.__dict__.setdefault("_sock_rfile", self.rfile)
+        self.rfile = io.BytesIO(data)
+
+    def _secret_gate(self, u, length):
+        """라우트로 넘기기 앞에서 본문과 질의를 훑어 비밀값이 보이면 422 로 답하고 True(이슈 #20765, `secretgate`). 모든 갈래가 이 뒤에서
+        본문을 읽으니 여기 한 자리다. 안 훑는 길은 본문을 읽지 않는다. 끊겨 온 본문도 훑는다 — 끊김을 거절하지 않는 라우트는 잘린 글을
+        저장한다. 안 걸리면 그대로 넘긴다.
+
+        - 규칙을 못 읽거나 훑기가 깨지면 저장한다. 관제소 전체의 쓰기가 멈추는 쪽이 더 나쁘다(알림은 `selfcheck`).
+        - 쓰기 토큰을 훑기 앞에서 잰다. 없는 요청은 훑지 않고 라우트의 403 에 맡긴다 — 규칙에 이 PC 의 실제 비밀값이 들어 있어 답이 갈리면
+          값을 하나씩 맞혀 볼 수 있고, 큰 본문으로 훑기만 시킬 수도 있다. 자격이 다른 길은 둘이다. 바깥 도구 문은 제 토큰을 스스로 재니
+          까닭만 건네고(`_tool_door_post`), 권한 요청의 답은 키가 자격이다(`_secret_gate_perm`).
+        - 사람이 「그대로 저장」을 고른 글이면 지나가고 저장된 뒤에 한 줄 남긴다(`_secret_gate_note`). 명령과 세션은 승인이 있어도 막힌다
+          (`_gate_by_hand`)."""
+        if secretgate.skip_reason(u.path) or not (length or u.query):
+            return False
+        data = self.rfile.read(length) if length else b""
+        self._swap_body(data)
+        ctype = self.headers.get("Content-Type", "")
+        if u.path.startswith("/perm/"):
+            return self._secret_gate_perm(u, ctype, data)
+        door = u.path.startswith(tooldoor.PREFIX)
+        if not door and not self._gate_token_ok(ctype, data):
+            return False
+        found = self._secret_scan(u.path, u.query, ctype, data)
+        if found is None or not found.hits:
+            return False
+        if door:
+            self._tool_refuse = secretgate.message(found)
+            return False
+        by_hand = self._gate_by_hand()
+        if by_hand and secretgate.allowed(found.sum):
+            self._gate_passed = (found, u, ctype, data)
+            return False
+        if by_hand:
+            at = self._gate_place(u, ctype, data, found)
+            if (self.headers.get("Sec-Fetch-Mode") or "").strip().lower() == "no-cors" and _DECISION_SEND_RE.fullmatch(u.path):
+                self._gate_lost_answer(u.path, at["issue"], found)
+            obj = secretgate.payload(found, at)
+        else:
+            obj = {"error": secretgate.message(found)}
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), 422)     # 질의에도 값이 들 수 있어 경로만 적는다
+        resp = post_resp_kind(u.path)
+        if resp == "json" or by_hand and "application/json" in self.headers.get("Accept", ""):
+            self._send_json(422, json.dumps(obj, ensure_ascii=False))
+        elif resp == "plain" or not by_hand:
+            self._send_plain(422, obj["error"])
+        else:
+            self._send(422, secretgate.page_html(found, at, auth.page_token()))
+        return True
+
+    def _secret_gate_perm(self, u, ctype, data):
+        """권한 요청의 답(`/perm/<키>/answer`)의 문 — 자격은 키다. 열린 키의 글만 훑는다. 끝났거나 없는 키는 라우트의 답 그대로라 걸리는지
+        알 수 없다. 걸리면 권한 화면의 글(`permask.render_refused`)로만 답한다 — `secretgate.page_html` 은 쓰기 토큰을 싣는다. 키를 못 확인했으면
+        걸린 글에만 라우트의 DB 고장 답을 낸다."""
+        m = permask.ANSWER_RE.fullmatch(u.path)
+        if m is None:
+            return False
+        try:
+            row = self._perm_db(lambda c: permask.by_key(c, m[1]))
+            live = row is not None and row["state"] == "pending" and not row["can_answer"]
+        except Exception as e:  # noqa: BLE001
+            print(f"[secretgate] 권한 요청의 키를 확인하지 못했다: {type(e).__name__}", file=sys.stderr, flush=True)
+            live = None
+        if live is False:
+            return False
+        found = self._secret_scan(u.path, u.query, ctype, data)
+        if found is None or not found.hits:
+            return False
+        if live is None:
+            self._send_perm_page("POST", 500, permask.render_missing())
+        else:
+            self._send_perm_page("POST", 422, permask.render_refused(m[1], secretgate.message(found)))
+        return True
+
+    def _gate_by_hand(self):
+        """문에서 사람 손인가 — `tracker.by_hand_now` 에 더해, 세션 머리나 출처 머리를 하나라도 단 요청은 명령이다(하나만 있거나 꼴이 틀려도)."""
+        return tracker.by_hand_now() and not (self.headers.get("X-Watchdog-Session") or self.headers.get("X-Watchdog-Src"))
+
+    def _secret_scan(self, path, query, ctype, data):
+        """`secretgate.scan` — 못 읽은 규칙과 깨진 훑기는 오류 줄 하나를 남기고 None 이다. 예외의 글은 값을 담을 수 있어 종류만 적는다."""
+        try:
+            found = secretgate.scan(path, query, ctype, data)
+            why = secretgate.last_error() if found is None else ""
+        except Exception as e:  # noqa: BLE001
+            found, why = None, f"비밀값 검사가 깨졌다: {type(e).__name__}"
+        if found is None:
+            print(f"[secretgate] {why} — {permask.redact(path)} 를 검사 없이 받는다", file=sys.stderr, flush=True)
+        return found
+
+    def _gate_token_ok(self, ctype, data):
+        return auth.header_ok(self.headers) or auth.form_ok(secretgate.token_of(ctype, data))
+
+    def _gate_place(self, u, ctype, data, found):
+        """값 카드를 어디에 만들 수 있나(`secretgate.place`). DB 를 못 열면 이슈를 모르는 것으로 답한다 — 그래도 막는다."""
+        try:
+            conn = tracker.connect()
+            try:
+                return secretgate.place(conn, secretgate.issue_of(conn, u.path, u.query, ctype, data), found)
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            print(f"[secretgate] 이슈를 찾지 못했다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            return secretgate.place(None, None, found)
+
+    def _gate_lost_answer(self, path, iid, found):
+        """화면을 떠나며 보낸 결정 답(`sendBeacon`)이 막혔다 — 알릴 화면이 없으니 알림 한 건을 보낸다. 결정은 열린 채다."""
+        m = re.match(r"/decisions/(\d+)/", path)
+        # 방금 온 결정 알림과 같은 이슈라 몰림 거르기(`burst`)를 끈다 — 다른 소식이다
+        notify.emit_detail("other", "결정 답을 저장하지 않았다", body=f"비밀값으로 보이는 글이 있다({secretgate.spots(found)}). 결정은 열려 있으니 값을 빼고 다시 답한다",
+                           url=config.OPS_SVC_BASE + (f"/decisions?d={m[1]}" if m else f"/issues/{iid}" if iid else "/decisions"),
+                           issue_id=iid, prio=4, dedup=f"secretgate:{found.sum}", lane="alert", burst=False, backoff=False,
+                           about="", gist="비밀값으로 보이는 글이 있어 답을 저장하지 않았다 — 빼고 다시 답한다")
+
+    def _secret_gate_note(self):
+        """사람이 넘긴 글이 저장됐으면 그 이슈의 로그에 한 줄. 이슈가 없는 길(프로젝트 개요, 이슈 없는 세션)과 저장이 거절된 요청에는 안 남긴다.
+        팀원 요청 이슈도 뺀다 — 서버가 그 이슈의 일반 기록을 거절해 「이 글은 나가지 않았다」 알림만 생긴다."""
+        passed, self._gate_passed = getattr(self, "_gate_passed", None), None
+        if passed is None or not (getattr(self, "_resp_code", None) or 500) < 400:
+            return
+        found, u, ctype, data = passed
+        try:
+            conn = tracker.connect()
+            try:
+                iid = secretgate.created_issue(u.path, getattr(self, "_gate_to", ""), getattr(self, "_gate_said", b"").decode("utf-8", "replace"))
+                if iid is None:
+                    iid = secretgate.issue_of(conn, u.path, u.query, ctype, data)
+                if iid is not None and tracker.get(conn, iid) is not None and not tracker.is_ask(conn, iid):
+                    tracker.add_log(conn, iid, secretgate.pass_line(found), src=("web", "비밀값 검사", ""))
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            print(f"[secretgate] 넘긴 기록을 남기지 못했다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+    def _gate_form(self, length):
+        """문의 두 폼(`/secret/allow`·`/secret/make`)의 칸 {이름: 첫 값}. 화면은 `FormData` 로도 보낸다. 끊겼거나 꼴이 틀리면 None."""
+        data, ctype = self.rfile.read(length) if length else b"", self.headers.get("Content-Type", "")
+        if len(data) != length:
+            return None
+        fields = issue_file.parse_multipart(data, ctype)[0] if is_multipart(ctype) else urllib.parse.parse_qs(data.decode("utf-8", "replace"))
+        return None if fields is None else {k: v[0] for k, v in fields.items() if v}
+
+    def _gate_answer(self, u, code, body, resp):
+        """문의 길 셋의 답 한 건 — 글이면 오류다(`_send_error`), 사전이면 JSON."""
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+        if isinstance(body, str):
+            self._send_error(code, body, resp)
+        else:
+            self._send_json(code, json.dumps(body, ensure_ascii=False))
+
+    def _post_secret_check(self, u, length):
+        """POST /secret/check?for=<길> — 본문을 그 길에 보내면 막히나. 아무것도 저장하지 않고 온 글도 되돌리지 않는다. `for` 는 폼의 주소 그대로여도 된다."""
+        try:
+            to = urllib.parse.urlsplit((urllib.parse.parse_qs(u.query).get("for") or [""])[0])
+        except ValueError:
+            to = urllib.parse.urlsplit("")
+        path, ctype = _app_path(to.path), self.headers.get("Content-Type", "")
+        data = self.rfile.read(length) if length else b""
+        if len(data) != length:
+            self._gate_answer(u, 400, "본문이 끊겼다", "json")
+        elif not self._gate_token_ok(ctype, data):
+            self._gate_answer(u, 403, "토큰 불일치", "json")
+        elif not path.startswith("/"):
+            self._gate_answer(u, 400, "어느 길에 보낼 글인지(for)가 없다", "json")
+        else:
+            found = self._secret_scan(path, to.query, ctype, data)
+            if found is None or not found.hits or self._gate_by_hand() and secretgate.allowed(found.sum):
+                self._gate_answer(u, 200, {"ok": True}, "json")
+            else:
+                self._gate_answer(u, 422, secretgate.payload(found, self._gate_place(to._replace(path=path), ctype, data, found)), "json")
+
+    def _post_secret_allow(self, u, length):
+        """POST /secret/allow — 「비밀값이 아니다, 그대로 저장」. 사람 손만 받는다. `back=1` 은 스크립트 없는 화면(`secretgate.page_html`)이라 화면으로 답한다."""
+        form = self._gate_form(length)
+        resp = "html" if form is not None and form.get("back") == "1" else "json"
+        if form is None:
+            self._gate_answer(u, 400, "본문이 끊겼거나 폼이 아니다", resp)
+        elif not auth.form_ok(form.get("token", "")):
+            self._gate_answer(u, 403, "토큰 불일치", resp)
+        elif not self._gate_by_hand():
+            self._gate_answer(u, 403, "비밀값 검사는 사람만 화면에서 넘긴다. 값을 [가림] 으로 바꿔 다시 쓴다", resp)
+        elif not re.fullmatch(r"[0-9a-f]{32}", form.get("sum", "")):
+            self._gate_answer(u, 400, "어느 글인지(sum)가 없다", resp)
+        else:
+            secretgate.allow(form["sum"])
+            if resp == "json":
+                self._gate_answer(u, 200, {"ok": True}, resp)
+            else:
+                _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), 200)
+                self._send(200, secretgate.allowed_page())
+
+    def _post_secret_make(self, u, length):
+        """POST /secret/make — 그 이슈에 값 카드를 만든다(`secretgate.make`, 사람 손만). `Accept` 가 JSON 이 아니면 값 넣는 화면으로 303."""
+        form = self._gate_form(length)
+        if form is None:
+            self._gate_answer(u, 400, "본문이 끊겼거나 폼이 아니다", "html")
+            return
+        if not auth.form_ok(form.get("token", "")):
+            self._gate_answer(u, 403, "토큰 불일치", "html")
+            return
+        if not self._gate_by_hand():
+            self._gate_answer(u, 403, secretgate.secretask.HAND_ONLY, "html")
+            return
+        iid = re.fullmatch(r"#?([0-9]{1,12})", form.get("issue", "").strip())
+        if iid is None:
+            self._gate_answer(u, 400, "이슈 번호가 없다", "html")
+            return
+        conn = tracker.connect()
+        try:
+            code, obj = secretgate.make(conn, int(iid[1]), form.get("name", ""))
+        finally:
+            conn.close()
+        if code != 200:
+            self._gate_answer(u, code, obj["error"], "html")
+        elif "application/json" in self.headers.get("Accept", ""):
+            self._gate_answer(u, 200, obj, "json")
+        else:
+            self.send_response(303)
+            self.send_header("Location", f"/secret/{obj['did']}")
+            self.end_headers()
+            _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), 303)
+
     def finish(self):
-        """`_relay_unrewrite_body` 가 갈아 끼운 경우 원래 소켓 읽기 파일도 닫는다."""
+        """`_swap_body` 가 갈아 끼운 경우 원래 소켓 읽기 파일도 닫는다."""
         try:
             super().finish()
         finally:
@@ -5365,6 +5664,195 @@ class Handler(BaseHTTPRequestHandler):
         _log(method, "/<guest>", bool(self.headers.get("X-Watchdog-Token")), 404)
         self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
         return True
+
+    def _door_who(self):
+        """쿠키가 가리키는 등록한 기기나 통과 쿠키. 쿠키가 없으면 DB 를 열지 않는다. `who` 가 확정까지 하니 이 물음만의 짧은 연결을 쓴다."""
+        if not devdoor.carries(self.headers):
+            return None
+        conn = auth.light_connect()
+        try:
+            return devdoor.who(conn, self.headers)
+        finally:
+            conn.close()
+
+    def _door_me(self):
+        """설정 카드의 「이 기기」 — 도메인 길이거나 못 읽으면 None."""
+        if not _device_here():
+            return None
+        try:
+            return self._door_who()
+        except (sqlite3.Error, OSError):
+            return None
+
+    def _door_clear(self):
+        config.set_door_ticket("")
+        config.set_public_only(False)
+        _REQ.door_cookie = ""
+
+    def _door_free(self, method):
+        """등록하지 않아도 여는 요청인가 — 공개 주소의 읽기, 등록 폼, 제 토큰을 스스로 재는 문(폰 앱, 바깥 도구). 문의 주소 꼴이어도 그 문의 라우트가
+        받지 않으면 아니다 — 없는 끝이 다른 처리기나 셸 화면으로 떨어진다."""
+        if devdoor.public_path(self.path):
+            return method == "GET" or self.path.partition("?")[0] == door_page.PATH
+        if not devdoor.own_token_path(self.path):
+            return False
+        route = (GET_ROUTES if method == "GET" else POST_ROUTES).resolve(method, self.path.partition("?")[0])
+        return route is not None and route.auth == "tool"
+
+    def _door_refused(self, method):
+        """직접 주소의 문(이슈 #20757) — 등록하지 않은 기기의 요청이면 답하고 True. `_guest_refused` 바로 뒤, 봉한 번호 넘김과 본문 읽기보다 앞이다.
+
+        지나는 길은 여섯이다: 도메인 길, 토큰 파일의 값을 실은 머리, 꺼진 문, 공개 주소와 제 토큰을 재는 문, 산 표, 등록한 기기나 통과 쿠키. 확인할
+        수 없으면(DB 나 토큰 파일을 못 읽음) 열지 않고 503 이다. 머리를 쿠키보다 먼저 보는 까닭은 명령과 훅이 DB 가 잠겨도 지나야 해서다."""
+        self._door_clear()
+        if not _device_here():
+            return False
+        try:
+            if auth.file_token_ok(self.headers):
+                return False
+            if not devdoor.active():
+                try:
+                    self._door_who()        # 마지막으로 쓴 때를 적는다 — 그것이 있어야 문을 켤 수 있다. 응답은 그대로다
+                except Exception:  # noqa: BLE001 — 꺼진 문이 요청을 막지 않는다
+                    pass
+                return False
+            if self._door_free(method):
+                config.set_public_only(True)
+                return False
+            split = relayproto.split_ticket(self.path) if method == "GET" else None
+            if split is not None and self._door_ticket(*split):
+                return False
+            device = self._door_who() if split is None or showroute.is_document(self) else None
+        except (devdoor.DoorUnknown, sqlite3.Error, OSError):
+            # 값이 401 의 것과 다르다 — 화면은 401 일 때만 새로 읽고, `/show/` 등록은 이 머리가 있으면 관제소로 안다(`showreg.probe_is_console`)
+            self._door_answer(method, 503, "등록한 기기인지 확인하지 못했습니다. 잠시 뒤 다시 열어 주세요.", (("X-Watchdog-Door", "unknown"),))
+            return True
+        if split is not None:
+            # 산 표가 아니다(12~24시간이 지났거나 끊은 기기의 것이거나 지어낸 값). 등록한 기기가 열어 둔 문서를 새로고침한 것이면 새 표로 보낸다 — 표 없는 주소로 간 것과 같다
+            prefix = relayproto.isolated_prefix(split[1])
+            if device is not None and prefix and not prefix.startswith("/screen/") and relayproto.under_prefix(split[1], prefix):
+                self.path = split[1]
+                self._door_to_ticket(device, prefix)
+            else:
+                self._door_answer(method, 404, "없는 주소다")
+            return True
+        if device is None:
+            # 화면의 폼을 누른 이동(POST)도 등록 화면을 받는다. 명령의 POST 는 `Sec-Fetch-Dest` 가 없어 짧은 글이다
+            if showroute.is_document(self) and (method == "GET" or self.headers.get("Sec-Fetch-Dest")):
+                self.close_connection = True
+                _log(method, self.path, bool(self.headers.get("X-Watchdog-Token")), 401)
+                self._send_device_page(401, door_page.page(devdoor.default_label(self.headers.get("User-Agent")),
+                                                           next_path=self.path if method == "GET" else ""),
+                                       (("X-Watchdog-Door", "1"),))
+            else:
+                self._door_answer(method, 401, "등록하지 않은 기기다", (("X-Watchdog-Door", "1"),))
+            return True
+        if method == "GET" and showroute.is_document(self):
+            prefix = relayproto.isolated_prefix(self.path)
+            # `/screen/` 은 도메인 길에만 있다 — 직접 주소의 화면 미리보기는 8100 이 낸다
+            if prefix and not prefix.startswith("/screen/") and relayproto.under_prefix(self.path, prefix):
+                self._door_to_ticket(device, prefix)
+                return True
+            if (self.headers.get("Sec-Fetch-Mode") or "navigate").strip().lower() == "navigate":
+                _REQ.door_cookie = devdoor.renewal(self.headers, device)
+        return False
+
+    def _door_ticket(self, value, path):
+        """표 주소로 온 GET 이 산 표이고 그 앞부분 아래면 표를 떼고 참. 등록한 기기의 쿠키가 함께 와도 표만 본다."""
+        prefix = relayproto.isolated_prefix(path)
+        if not prefix or not relayproto.under_prefix(path, prefix):
+            return False
+        conn = auth.light_connect()
+        try:
+            owner = devdoor.ticket_owner(conn, auth.shared_token(), value, prefix)
+        finally:
+            conn.close()
+        if owner is None:
+            return False
+        self.path = path
+        config.set_door_ticket(value)
+        return True
+
+    def _door_to_ticket(self, device, prefix):
+        """격리 문서로 이동한 등록한 기기를 표 주소로 302 한다 — 출처 없는 문서가 부르는 그림과 스타일에는 쿠키가 안 실린다(설계 5절).
+        토큰 파일을 못 읽으면 표를 못 만든다 — 없는 주소로 보내지 않고 503 이다."""
+        value = devdoor.ticket(auth.shared_token(), device.key, prefix)
+        if not value:
+            self._door_answer("GET", 503, "관제소의 토큰 파일을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.")
+            return
+        self.send_response(302)
+        self.send_header("Location", f"/~{value}{self.path}")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 302)
+
+    def _door_answer(self, method, code, msg, headers=()):
+        """문이 내는 짧은 글. POST 의 본문은 읽지 않으니 연결을 닫는다."""
+        self.close_connection = True
+        _log(method, self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+        self._send_plain(code, msg, (("Cache-Control", "no-store"), *headers))
+
+    def _send_device_page(self, code, page, headers=()):
+        self._send_bytes(code, page.encode(), "text/html; charset=utf-8", (*door_page.HEADERS, *headers), bare=True)
+
+    def _get_device(self, u, q):
+        """GET /device — 기기 등록 화면. 문이 꺼져 있어도 열린다. 직접 답했으니 None."""
+        if not _device_here():
+            return 404, _not_found(u.path)
+        try:
+            on, device = devdoor.active(), self._door_who()
+        except (devdoor.DoorUnknown, sqlite3.Error):
+            self._door_answer("GET", 503, "등록한 기기인지 확인하지 못했습니다. 잠시 뒤 다시 열어 주세요.")
+            return None
+        known = device is not None and device.kind == "device"
+        _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
+        self._send_device_page(200, door_page.done_page() if known else door_page.page(
+            devdoor.default_label(self.headers.get("User-Agent")), door_on=on))
+        return None
+
+    def _post_device(self, u, length):
+        """POST /device — 코드로 이 브라우저를 등록하고 쿠키를 심는다. 문이 꺼져 있으면 코드 대신 화면의 폼 토큰도 받는다(설정 화면 「이 기기 등록」)."""
+        raw = self.rfile.read(length) if length else b""
+        tok = bool(self.headers.get("X-Watchdog-Token"))
+        if not _device_here():
+            _log("POST", self.path, tok, 404)
+            self._send(404, _not_found(u.path))
+            return
+        if (self.headers.get("Sec-Fetch-Site") or "same-origin").strip().lower() != "same-origin":
+            self._door_answer("POST", 403, "다른 화면에서 보낸 등록은 받지 않습니다.")
+            return
+        form = urllib.parse.parse_qs(raw.decode("utf-8", "replace"))
+        code, label, back = ((form.get(k) or [""])[0] for k in ("code", "label", "next"))
+        try:
+            on, device = devdoor.active(), self._door_who()
+            value = ""
+            if device is None or device.kind != "device":       # 이미 등록했으면 코드를 쓰지 않고 돌려보낸다
+                conn = auth.light_connect()
+                try:
+                    if not on and auth.form_ok((form.get("token") or [""])[0]):
+                        value = devdoor.register_open(conn, label)
+                    else:
+                        value = devdoor.register(conn, code, label)
+                finally:
+                    conn.close()
+        except (devdoor.DoorUnknown, sqlite3.Error):
+            self._door_answer("POST", 503, "지금은 등록하지 못했습니다. 잠시 뒤 다시 해 주세요.")
+            return
+        if value is None:
+            time.sleep(BAD_CODE_SEC)
+            _log("POST", self.path, tok, 403)
+            self._send_device_page(403, door_page.page(label or devdoor.default_label(self.headers.get("User-Agent")), door_on=on,
+                                                       error=door_page.BAD_CODE, next_path=back))
+            return
+        self.send_response(303)
+        self.send_header("Location", auth.safe_next(back) if back else "/")
+        if value:
+            self.send_header("Set-Cookie", devdoor.cookie(value))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        _log("POST", self.path, tok, 303)
 
     def _target_key(self, path):
         """지금 요청의 미리 짓기 열쇠 `(앱 경로, 사외 접두 | None, 꼴, 범위)` — 들머리가 심은 요청 값에서 읽는다(이슈 #20060 판 3).
@@ -5429,10 +5917,11 @@ class Handler(BaseHTTPRequestHandler):
         # 화면 신선도 번호는 요청 들머리에서 잡는다(이슈 #20004 설계 2.3) — 그린 뒤에 재면 그리는 사이의 쓰기를 놓친다.
         changes.begin()
         try:
-            if not self._guest_refused("GET"):
+            if not self._guest_refused("GET") and not self._door_refused("GET"):
                 self._do_get()
         finally:
             config.set_request_base(None)
+            self._door_clear()
             _REQ.via = _REQ.nav = _REQ.move = ""
             auth.clear()
             changes.end()
@@ -5489,7 +5978,7 @@ class Handler(BaseHTTPRequestHandler):
             # 한 창 여러 칸 셸 문서(이슈 #20088) — 사외 접두 묶기(do_GET) 뒤, 라우트·미리 짓기 앞.
             app = _app_path(u.path)
             relay = config.request_is_relay()
-            if not config.request_ticket():     # 표 주소(격리 문서·손님)에는 셸도 부트도 없다
+            if not config.any_ticket():         # 표 주소(격리 문서·손님)에는 셸도 부트도 없다
                 if desk.wants_shell(self.command, app, q, self.headers):
                     target = app + ("?" + u.query if u.query else "")
                     self._send_bytes(200, desk.render_shell(target, stamp=changes.stamp(), keep=relay).encode(),
@@ -7140,7 +7629,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 링크를 어느 주소로 열까(이슈 #20162, #20219 판 3) — 데스크톱 링크 처리기(`bin/console-app-open`)가 토큰 없이 묻는다.
                 # 토큰이 없는 팀원 기기도 물어야 해서 로그인 없는 경로다. 답 키는 `up`(도메인으로 열기가 켜져 있고 이어졌나)·`rung`
                 # (`domain`·`lan`·`direct` 물러서기 자리)·`lan`(사내 화면 뿌리 또는 빈 글) 셋뿐이고 상태 글·서버 주소·토큰은 싣지
-                # 않는다. 같은 사실은 이미 로그인 없이 열리는 `/settings` 의 「도메인으로 열기」 카드에 있다. 사내 주소를 받는 쪽은
+                # 않는다. 직접 주소의 문(이슈 #20757)을 켜도 여는 공개 주소라, 등록하지 않은 쪽도 이 셋(`lan` 에는 주인 아이디가 든다)은 본다. 사내 주소를 받는 쪽은
                 # 직접 주소로 이 콘솔에 닿는 기기(사내 망·VPN)와, 사외 길로 온 로그인한 주인 자신뿐이다 — 사외 길은 팀 서버가 주인
                 # 말고는 들이지 않는다. 막는 장치는 그것뿐이고 이 답이 출처를 가리지는 않는다.
                 self._send_json(200, json.dumps(relay_up_reply()))
@@ -7164,7 +7653,8 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, settings_page.render_page(
                         auth.page_token(), bad=settings_page.bad_from_query(q), q=(q.get("q") or [""])[0][:200],
                         c=(q.get("c") or [""])[0] == "1", at=(q.get("at") or [""])[0][:120], t=(q.get("t") or [""])[0] == "1",
-                        pcck=(q.get("pcck") or [""])[0][:24],
+                        pcck=(q.get("pcck") or [""])[0][:24], door_me=self._door_me(),
+                        door_label=devdoor.default_label(self.headers.get("User-Agent")),
                         done=int(q["done"][0][:6]) if (q.get("done") or [""])[0][:6].isdecimal() else None, **mq)
                 except Exception as e:
                     code, body = 200, _page(f"설정 조회 실패: {e}",
@@ -8102,10 +8592,10 @@ class Handler(BaseHTTPRequestHandler):
         hdrs.update(extra or {})
         self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), ctype, tuple(hdrs.items()))
 
-    def _tool_door(self, u, data):
+    def _tool_door(self, u, data, refuse=""):
         """문 요청 한 건 — 토큰 재기부터 끝점까지 `tooldoor.handle` 이 한다(표는 `tool` 행의 인증을 안 잰다). 감사 줄엔 경로와
         머리 유무만 남긴다 — 토큰 원문·질의·본문은 적지 않는다."""
-        code, obj, extra = tooldoor.handle(self.command, u.path, self.headers, data, query=u.query)
+        code, obj, extra = tooldoor.handle(self.command, u.path, self.headers, data, query=u.query, refuse=refuse)
         _log(self.command, u.path, bool(self.headers.get("Authorization")), code)
         self._tool_door_send(code, obj, extra)
 
@@ -8134,7 +8624,7 @@ class Handler(BaseHTTPRequestHandler):
             _log("POST", u.path, bool(self.headers.get("Authorization")), 400)
             self._tool_door_send(400, {"v": tooldoor.API_VERSION, "error": "본문이 끊겼다", "code": tooldoor.ERRORS[400]}, {})
             return
-        self._tool_door(u, data)
+        self._tool_door(u, data, getattr(self, "_tool_refuse", ""))
 
     def _app_door_send(self, code, obj, as_written=False):
         """앱 문의 답 한 건 — 머리 셋(`tooldoor.HEADERS`)을 달아 JSON 으로. `as_written` 이면 글 속 주소가 사외 길의 주소 바꿔 쓰기에 걸리지 않게
@@ -9157,6 +9647,83 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
+    def _post_door_form(self, u, length):
+        """POST /settings/door/<off|on|close> — 「등록한 기기」 카드의 폼(이슈 #20757). 토큰은 본문 필드라 여기서 잰다. 켤 조건이 안 되면 그대로
+        카드로 돌려보낸다 — 까닭은 카드가 보인다. 없는 번호·이미 끊긴 번호도 같은 답이다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        tok = bool(self.headers.get("X-Watchdog-Token"))
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            self._send(403, _page("토큰 불일치", active="/settings"))
+            _log("POST", u.path, tok, 403)
+            return
+        conn = tracker.connect()
+        try:
+            if u.path == door_view.OFF_PATH:
+                devdoor.off(conn, _door_id(form))
+            else:
+                with contextlib.suppress(ValueError):
+                    devdoor.set_on(conn, u.path == door_view.ON_PATH)
+        finally:
+            conn.close()
+        self.send_response(303)
+        self.send_header("Location", door_view.BACK)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        _log("POST", u.path, tok, 303)
+
+    def _post_api_door(self, u, length):
+        """POST /api/door/<code|list|status|on|close|off|pass|rotate> — 헤더 토큰은 표가 이미 쟀다. `pass` 와 `rotate` 는 토큰 파일의 값을 요구한다(화면용
+        토큰은 화면을 연 누구나 가졌다). 코드와 통과 쿠키는 이 답에만 실린다 — `_log` 에는 경로와 상태만 남는다."""
+        form = self._read_form(length, '{"error": "본문이 끊겼다"}')
+        if form is None:
+            return
+        action = u.path[len(door_view.API_PREFIX):]
+        code, conn = 200, None
+        try:
+            if action in ("pass", "rotate") and not auth.file_token_ok(self.headers):
+                code, obj = 403, {"error": "토큰 파일의 값이 필요하다"}
+            elif action == "pass":
+                obj = devdoor.pass_cookie(auth.shared_token())
+            elif action == "rotate":
+                try:
+                    tokenturn.turn(TOKEN_PATH)          # 이 요청은 옛 값으로 이미 들어왔다 — 답은 그대로 나간다
+                    obj = {"rotated": True}
+                    with contextlib.suppress(Exception):        # 이미 바뀌었다 — 못 적으면 「아직 안 바꿨다」 는 알림만 남는다
+                        conn = tracker.connect()
+                        devdoor.mark_turned(conn)
+                except tokenturn.Refused as e:
+                    code, obj = 409, {"error": str(e)}
+            elif action == "code":
+                obj = door_view.code_answer(config.OPS_SVC_BASE.rstrip("/"), devdoor.new_code())
+            else:
+                conn = tracker.connect()
+                if action == "list":
+                    obj = {"devices": devdoor.devices(conn)}
+                elif action == "status":
+                    obj = {"on": devdoor.active(), "devices": len(devdoor.devices(conn)), "why": devdoor.ready(conn),
+                           "note": devdoor.turn_note(conn)}
+                elif action == "off":
+                    number = _door_id(form)
+                    if devdoor.off(conn, number):
+                        obj = {"id": number, "off": True}
+                    else:
+                        code, obj = 404, {"error": "등록된 기기가 없다"}
+                else:
+                    try:
+                        devdoor.set_on(conn, action == "on")
+                        obj = {"on": action == "on", "note": devdoor.turn_note(conn)}
+                    except ValueError as e:
+                        code, obj = 409, {"error": str(e)}
+        except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
+            traceback.print_exc()
+            code, obj = 500, {"error": f"처리하지 못했다: {e.__class__.__name__}"}
+        finally:
+            if conn is not None:
+                conn.close()
+        _log("POST", u.path, True, code)
+        self._app_door_send(code, obj, as_written=True)     # 코드의 주소는 직접 주소다 — 도메인으로 불러도 그대로
+
     def _post_app_off(self, u, length):
         """POST /settings/app/off — 「폰 앱」 카드의 끊기(이슈 #20594). 토큰은 본문 필드라 여기서 잰다. 폰 번호는 글이 아닌 값·없는 폰·이미 끊긴 폰
         모두 같은 답이다(끊긴 채로 카드에 돌아온다) — 번호로 폰의 있고 없음을 캐지 못하게 한다."""
@@ -9589,19 +10156,22 @@ class Handler(BaseHTTPRequestHandler):
         tracker.set_src(*self._req_src(), user=auth.acting_user())   # 사람 칸 — 콘솔은 비워 둔다(`acting_user`)
         tracker.set_src_mid(self._req_mid())    # 짝 기록(이슈 #20161 판 2) — 지우는 것은 아래 `clear_src`
         tracker.set_src_pc(self.headers.get(config.PC_HEADER))
-        mgr = _PREBUILD if _human_press(self.path, self.headers) else None     # 누른 뒤에는 미리 지은 옛 화면을 안 낸다(이슈 #20669)
-        if mgr is not None:
-            mgr.press_begin()
+        mgr = None
         try:
-            if not self._guest_refused("POST") and not self._moved_refused():
+            if not self._guest_refused("POST") and not self._door_refused("POST") and not self._moved_refused():
+                if _PREBUILD is not None and _human_press(self.path, self.headers):
+                    _PREBUILD.press_begin()     # 누른 뒤에는 미리 지은 옛 화면을 안 낸다(이슈 #20669). 두 막이 뒤다 — 문 밖의 요청이 끄지 못하게
+                    mgr = _PREBUILD
                 self._forward_sealed()
                 if self._pin_driver():
                     self._do_post()
+                    self._secret_gate_note()
         except Exception as e:
             dbguard.alarm(e)            # do_GET 과 같다(이슈 #1837)
             raise
         finally:
             config.set_request_base(None)
+            self._door_clear()
             _REQ.via = ""
             _REQ.timer = ""
             _REQ.tjob = ""
@@ -9656,6 +10226,10 @@ class Handler(BaseHTTPRequestHandler):
         fwd = getattr(_REQ, "forwarded", "")
         if fwd and (getattr(self, "_resp_code", None) or 0) < 400:
             self.send_header(sealfwd.FORWARD_HEADER, fwd)
+        renew = getattr(_REQ, "door_cookie", "")
+        if renew:                                # 등록한 기기의 쿠키 기한 늘리기(`_door_refused`, 이슈 #20757)
+            _REQ.door_cookie = ""
+            self.send_header("Set-Cookie", renew)
         try:
             super().end_headers()
         except (BrokenPipeError, ConnectionResetError) as e:
@@ -9690,7 +10264,7 @@ class Handler(BaseHTTPRequestHandler):
             length, too_big = parse_post_length(self.headers.get("Content-Length"), limit)
             if too_big:
                 # 본문은 읽지 않는다 — HTTP/1.0 이라 응답 후 연결이 닫힌다.
-                # `/show/` 의 열쇠는 사내에서 로그인 없이 읽는 자격이라 감사 로그에 남기지 않는다(아래 `/show/` 갈래와 같다)
+                # `/show/` 의 열쇠는 문을 켜지 않은 직접 주소에서 로그인 없이 읽는 자격이라 감사 로그에 남기지 않는다(아래 `/show/` 갈래와 같다)
                 _log("POST", "/show/<key>/" if u.path.startswith(showroute.PREFIX) else self.path,
                      bool(self.headers.get("X-Watchdog-Token")), 413)
                 msg = (f"본문이 {_limit_label(limit)} 상한을"
@@ -9726,6 +10300,8 @@ class Handler(BaseHTTPRequestHandler):
             verbatim = secret_page.PATH_RE.fullmatch(u.path) is not None
             if not verbatim:
                 length = self._app_door_read(u, lambda: self._relay_unrewrite_body(length)) if app else self._relay_unrewrite_body(length)
+            if self._secret_gate(u, length):
+                return
             if route is not None:
                 # 표가 받은 라우트(이슈 #737) — 413 은 위에서 이미 갈랐다.
                 self._run_post_route(route, u, length)

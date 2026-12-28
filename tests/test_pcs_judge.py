@@ -259,3 +259,39 @@ def test_version_three_is_taken_out_but_four_still_takes_work():
     assert codes(ROW, _st(version=6)) == []                      # 판 6 PC 는 옛 방식 일을 그대로 받는다
     assert codes(ROW, _st(version=3)) == ["agent"] and codes(ROW, _st(version=2)) == ["agent"] and codes(ROW, _st()) == []
     assert codes(ROW, _st(version=4)) == []                      # 판 4 PC 는 복사 전에도 일을 받는다
+
+
+# ── 트래픽 한도(이슈 #20768) ───────────────────────────────────────────────────
+
+GB = 1 << 30
+CAPPED = {**ROW, "net_cap_gb": 20, "net_hour_gb": 5, "net_over": "hold"}
+
+
+def _traffic(day, hour, **over):
+    return {**_st(**over), "traffic": {"day": int(day * GB), "hour": int(hour * GB), "since": None, "at": NOW}}
+
+
+def test_a_pc_over_its_traffic_cap_does_not_take():
+    assert pcs.reasons(CAPPED, _traffic(21.3, 0.8), NOW) == [{"code": "cap_day", "text": "오늘 트래픽 한도를 넘었다 — 21.3 / 20 GB"}]
+    assert pcs.reasons(CAPPED, _traffic(10, 10.4), NOW) == [{"code": "cap_hour", "text": "1시간 트래픽 한도를 넘었다 — 10.4 / 5 GB"}]
+    assert codes(CAPPED, _traffic(21, 6, accepting=False, load15_core=9)) == ["closed", "cap_day", "cap_hour", "busy"]
+    assert codes(CAPPED, _traffic(19, 4)) == []
+
+
+def test_traffic_cap_is_silent_when_only_alerting_unmeasured_or_unlimited():
+    assert codes({**CAPPED, "net_over": "alert"}, _traffic(99, 99)) == []
+    assert codes(CAPPED, _st()) == [] and codes(CAPPED, {**_st(), "traffic": None}) == []
+    assert codes({**CAPPED, "net_cap_gb": 0, "net_hour_gb": 0}, _traffic(99, 99)) == []
+    assert codes(ROW, _traffic(99, 99)) == []
+
+
+def test_over_the_cap_does_not_take_a_running_test_out():
+    """도는 시험을 취소하고 옮기면 처음부터 다시 받아 전체 양이 오히려 는다(설계 「도는 일」)."""
+    assert {"cap_day", "cap_hour"} <= set(pcs.REASONS) and not {"cap_day", "cap_hour"} & set(pcs.TAKEN_OUT)
+
+
+def test_board_carries_the_traffic():
+    st = _traffic(21, 0)
+    got = pcs.board([CAPPED], {"lap": st}, NOW)[0]
+    assert got["traffic"] == st["traffic"] and not got["takes"]
+    assert pcs.board([CAPPED], {}, NOW)[0]["traffic"] is None

@@ -242,6 +242,7 @@ GET_PATHS = [
     "/memos", "/memos/m1", "/ai", "/claude-run", "/verdict", "/relay", "/sessions",
     "/work", "/o/x", "/pending", "/confirm", "/confirm?name=no-such",
     "/no-such-route", "/op",
+    "/device",                              # 이슈 #20757 — 문이 설 수 없는 이 콘솔에는 없는 주소다
     # 이슈 #1082 — 작업 흐름의 조각 셋(목록, 상세 패널, 머지 띠). 골든 값은 들이기 전 코드의 응답이다
     "/issues/flow", "/issues/{id}/panel", "/merge/strip",
     # 이슈 #2348 — 대화 목록 조각. 골든 값은 들이기 전 코드의 응답(404)이다
@@ -268,6 +269,8 @@ POST_RAW = [
     "/issues/{id}/commits", "/projects/{pk}/brief", "/issues/merge",
     "/issues/{id}/file", "/issues/{id}/sessionchat", "/projects/{pk}/file",
     "/issues/{id}/pan?k=1",                 # 이슈 #1779 — 판 상태 바꾸기(bin/issue-pan)
+    "/api/door/code", "/api/door/list", "/api/door/status", "/api/door/on",         # 이슈 #20757 — 문이 설 수 없는 콘솔에는 없는 주소다
+    "/api/door/close", "/api/door/off", "/api/door/pass",
 ]
 POST_NEIGHBOURS = [
     "/issues/{id}/closex", "/issues/{id}/close/x", "/issues/{id}//close",
@@ -315,6 +318,8 @@ POST_FORM = [
     "/memos/m1/to-issues", "/calendar/issue/new", "/calendar/event/new",
     "/calendar/event/move", "/calendar/event/e1/delete",
     "/calendar/event/e1/nope", "/", "/no-such-route",
+    "/device",                              # 이슈 #20757 — 위 GET 과 같다
+    "/settings/door/off", "/settings/door/on", "/settings/door/close",      # 이슈 #20757 — 문이 설 수 없는 콘솔에는 없는 주소다
     "/show",                                # 이슈 #20059 판 4 — 끄기. `/show/` 는 열쇠 주소의 몫이라 404 그대로다
 ]
 

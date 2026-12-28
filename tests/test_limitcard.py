@@ -51,14 +51,14 @@ def test_step_first_hit_switchable():
     st, msg = step({}, [item("s1", SOON)])
     assert st["open"] and st["since"] == int(NOW) and st["step"] == "1"
     assert msg["kind"] == "limit_wake" and msg["sound"] is False
-    assert msg["title"] == "계정 한도 — 곧 다른 계정으로 이어 간다" and msg["url"] == "/issues#wf-g-lim"
+    assert msg["title"] == "계정 한도 — 곧 다른 계정으로 이어 간다" and msg["url"] == "/issues#wf-g-resv"
 
 
 def test_step_all_limited():
     st, msg = step({}, [item("s1", ALL)])
     assert st["step"] == "1′" and msg["kind"] == "acct_limit" and msg["sound"] is True
     assert msg["title"] == "모든 계정 한도 — 내일 00:00 에 관제소가 깨운다(edge01 이 먼저 풀린다)"
-    assert msg["url"] == "/issues#wf-g-lim"
+    assert msg["url"] == "/issues#wf-g-resv"
 
 
 def test_step_all_limited_variant_auto_off():
@@ -111,7 +111,7 @@ def test_step_after_wake_push_only():
     assert st["open"] and st["step"] == "2"                               # 판이 없었으면 연다(행렬 8번은 바로 2)
     assert msg["sound"] is False and msg["kind"] == "limit_wake"
     assert msg["title"] == "계정 한도 — 1개 다시 돎 · 2개는 멈춘 채"
-    assert "배치 화면에서 본다" in msg["body"] and msg["url"] == "/issues#wf-g-lim"
+    assert "배치 화면에서 본다" in msg["body"] and msg["url"] == "/issues#wf-g-resv"
 
 
 def test_one_sound_per_step():
@@ -197,7 +197,7 @@ def test_restart_keeps_state(conn):
     rows = [{"sid": "s1", "iid": None, "title": "잡", "live": True, "kind": "limit", "limit_why": "limit"}]
     limitcard.tick(conn, now=NOW, emit=em, rows=rows, case_of=lambda c, r, now: ALL)
     assert len(em.got) == 1 and em.got[0]["kind"] == "acct_limit" and em.got[0]["prio"] == 4
-    assert em.got[0]["url"].endswith("/issues#wf-g-lim") and em.got[0]["dedup"].startswith("acct:")
+    assert em.got[0]["url"].endswith("/issues#wf-g-resv") and em.got[0]["dedup"].startswith("acct:")
     with open(config.LIMIT_CARD_PATH, encoding="utf-8") as f:
         saved = json.load(f)
     assert saved["open"] is True and saved["sounded"] == ["1′"]

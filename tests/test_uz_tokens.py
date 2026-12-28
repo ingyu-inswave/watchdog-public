@@ -57,6 +57,7 @@ ALLOW = {
     # ── Python 이 내는 CSS(작업 3) — 이름은 저장소 기준 경로, 인라인 `style="…"` 는 선택자 `[style]`, 중괄호 없는 선언 글은 `[decl]`
     ("permask.py", "*"): "독립 문서 — 권한 묻기 독립 페이지, 제 `:root` 를 든다(판단 22)",
     ("showroute.py", "*"): "독립 문서 — `show` 시안 문서의 격리 머리·글(판단 22)",
+    ("door_page.py", "*"): "독립 문서 — 등록 안 한 기기가 보는 화면(이슈 #20757), 셸과 `:root` 를 안 싣는다(판단 22)",
     ("decision_graph.py", "*"): "결과 리포트 조각 — diff-report 가 API 로 받아 리포트 HTML 에 싣는다(리포트 CSP, 뿌리 `--uz` 없음, 판 밖)",
     ("issue_report_view.py", "*"): "결과 리포트 HTML 에 끼우는 열람 바·형제 안내 — 리포트 문서는 판 밖(판단 22)",
     ("docs_page.py", "[style]"): "독립 문서 — /docs 묶음의 독립 .html 에 끼우는 위 바(셸 CSS·뿌리 값 없는 창, 21절·판단 22)",
@@ -205,7 +206,7 @@ def test_allow_list_entries_still_match_something():
 
 def test_standalone_docs_stay_off_uz():
     """판단 22 — 독립 문서는 뿌리 `--uz` 가 없어 옮겨 봐야 폴백 1 이고, 옮기면 「따른다」로 잘못 읽힌다. 손대지 않은 채로 둔다."""
-    for rel in ("permask.py", "showroute.py", "preview.py", "decision_graph.py", "issue_report_view.py", "plugins/meetings/share.py"):
+    for rel in ("permask.py", "showroute.py", "preview.py", "decision_graph.py", "issue_report_view.py", "plugins/meetings/share.py", "door_page.py"):
         assert "--uz" not in open(os.path.join(ROOT, rel), encoding="utf-8").read(), rel
     for p in glob.glob(os.path.join(ROOT, "server", "*.py")):
         assert "--uz" not in open(p, encoding="utf-8").read(), p
@@ -373,7 +374,7 @@ ROW_RULES = [
     (".wf-go", "min-height", 48, None), (".mb-row>.wf-go", "min-height", 40, None),
     (".wf-g", "min-height", 40, None), (".wf-layer", "min-height", 24, None),
     # 관련 이슈 펼친 자리(이슈 #20284 R1) — 자식 행·접힌 둘째 층 줄. 데스크톱은 한 줄 32
-    (".wf-row.kid>.wf-go", "min-height", 48, None), (".wf-rel-fold,.wf-sf", "min-height", 44, None),
+    (".wf-row.kid>.wf-go", "min-height", 48, None), (".wf-rel-fold", "min-height", 44, None),
     (".wf-row.kid>.wf-go", "height", 32, "@container wflist (min-width:900px)"),
     (".wf-rel-fold", "min-height", 32, "@container wflist (min-width:900px)"),
     (".wf-bar:not(:empty)", "min-height", 32, None),
@@ -382,7 +383,13 @@ ROW_RULES = [
     # 제목 층의 「n건 더」 줄(이슈 #20645) — 층 행과 같은 높이
     (".wf-xb-more", "min-height", 40, None), (".wf-xb-more", "min-height", 48, "@media (max-width:1179px) and (pointer:coarse)"),
     (".wf-row:not(.mb-row)>.wf-go", "min-height", 48, "@container wflist (max-width:899px)"),    # 둘째 줄 꼴(이슈 #20361) — 폰도 48(제목 21 + 꼬리 18 + 여백 8)
-    (".wf-sf", "min-height", 32, "@media (pointer:fine)"),                                      # 대기 칸 접이 줄 — 마우스 32, 터치는 아래 `.wf-rel-fold` 와 같은 44
+    # 작업 탭의 묶음(이슈 #20762) — 머리와 줄은 32, 좁은 목록의 두 줄 행은 48, 터치의 머리는 44 이고 줄은 폭과 상관없이 48
+    (".wf-gh", "min-height", 32, None), (".wf-gsub,.wf-gall", "min-height", 32, None), (".wf-gl", "min-height", 32, None),
+    (".wf-gl,.wf-gs:has(.wf-gl .wf-rp) .wf-gl", "min-height", 48, "@container wflist (max-width:899px)"),
+    (".wf-gh,.wf-gsub,.wf-gall", "min-height", 44, "@media (pointer:coarse)"), (".wf-gl", "min-height", 48, "@media (pointer:coarse)"),
+    # 짜임 「시간 순 한 줄」의 띠와 「세 열」의 탭(이슈 #20762)
+    (".wf-now", "min-height", 32, None), (".wf-now", "min-height", 44, "@media (pointer:coarse)"),
+    (".wf-ct>button", "min-height", 32, "@container wflist (max-width:899px)"), (".wf-ct>button", "min-height", 44, "@media (pointer:coarse)"),
     (".wf-ends>.wf-more", "min-height", 44, "@media (max-width:1179px) and (pointer:coarse)"),
     (".mb-row>.wf-go", "min-height", 64, "@media (max-width:1179px) and (pointer:coarse)"),
     (".mv-row", "min-height", 40, None), (".mv-more", "min-height", 40, None), (".mv-state", "min-height", 40, None),

@@ -54,6 +54,7 @@ import autorepair   # 머지 큐 카드 잡 줄의 띠 꼴(이슈 #20277)
 import config
 import connect_view
 import defaults
+import devdoor
 import driver
 import factory_basket
 import factory_view
@@ -93,7 +94,7 @@ DESK_GROUP = "desk"                             # 「데스크톱 창」 카드(
 LIVE_GROUPS = (DESK_GROUP, LIVE_GROUP)
 # 폼 밖 카드 `(id, 제목, 찾기용 머리 글)` — 검색 창 원천(`findlist`)과 설정 화면 필터가 읽는다(이슈 #20485 6-1, 판단 9). 머리 글이 늘 같은
 # 카드는 화면도 이 글을 그린다(`card_lead` — 다른 모듈의 카드는 함수 안에서 늦게 import 한다, 순환). 머리 글이 때마다 바뀌는 넷
-# (`sec-skipped`·`sec-menu`·`sec-links`·`relay-card`)은 여기 글을 찾기에만 쓰고 화면은 제 글을 그린다.
+# (`sec-skipped`·`sec-menu`·`sec-links`·`relay-card`)과 상태 글이 머리인 `sec-door` 는 여기 글을 찾기에만 쓰고 화면은 제 글을 그린다.
 CARDS = (
     ("sec-skipped", "켤 때 빠진 것", "관제소를 켤 때 멈추거나 실패해 빠진 플러그인과 사이트 설정의 틀린 링크 줄"),
     ("sec-menu", "내 메뉴", "메뉴 맨 위에 설 화면과 그 차례·이름을 고친다"),
@@ -105,6 +106,7 @@ CARDS = (
     ("relay-card", "도메인으로 열기", "이 관제소를 도메인으로 열 수 있게 켜고 끈다. 팀 서버와 이어진 상태와 도메인 주소를 보인다"),
     ("sec-pc", "PC", "무거운 실행과 세션을 나눠 받을 PC. 저장하면 바로 쓴다(위 저장 줄과 따로)."),
     ("sec-app", "폰 앱", "관제소 앱을 이은 폰과 알림 상태. 폰에서 앱으로 로그인하거나 여기 QR 을 찍으면 이어지고, 여기서 끊는다."),
+    ("sec-door", "등록한 기기", "직접 주소를 여는 기기를 등록하고 끊는다. 문을 켜면 등록한 기기에서만 열린다."),
     ("sec-stage", "폰", "이 기기에서 폰 단계 이동"),
     ("sec-notify", "알림 게이트", "조용시간·최소 중요도·종류별 받는 방식은 알림 화면의 폼이 정본이다."),
     ("sec-keys", "단축키", "화면 이동 글자와 사용 여부는 단축키 화면이 정본이다."),
@@ -774,6 +776,26 @@ def _app_card(token):
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
 
 
+def _door_card(token, me, label):
+    """「등록한 기기」 카드(이슈 #20757) — 저장 폼 밖, 문이 설 수 있는 관제소에만 선다(아니면 빈 글이라 화면이 그대로다). `me` 는 이 요청의
+    쿠키가 가리키는 통과, `label` 은 이 브라우저의 기본 이름이다. 못 읽으면 이 카드만 한 줄로 바뀐다(「PC」 카드와 같은 규칙)."""
+    if not devdoor.can_stand():
+        return ""
+    try:
+        import door_view                                        # 함수 안 — 설정 화면을 열 때만 싣는다
+        conn = tracker.connect()
+        try:
+            on, devs, why, unturned = devdoor.active(), devdoor.devices(conn), devdoor.ready(conn), devdoor.unturned(conn)
+        finally:
+            conn.close()
+        return _mark_card(door_view.settings_card(token, on=on, devs=devs, why=why, me=me, relay=config.request_is_relay(),
+                                                  base=config.OPS_SVC_BASE.rstrip("/"), label=label or devdoor.LABEL_DEFAULT, unturned=unturned,
+                                                  head_tail=LIVE_TAG + HEAD_N), "sec-door")
+    except Exception as e:  # noqa: BLE001
+        return ('<div class="card" id="sec-door"><div class="card-head"><span class="card-title">등록한 기기</span></div>'
+                f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
+
+
 def _merge_section(token, vals, saved, raced, gated, job=None):
     """「머지 큐」 절(이슈 #20168) — 저장 폼 밖이다. 카드의 스위치·시각 저장은 배치 처리기로 바로 가고 저장 줄에 안 실린다.
     못 읽으면 이 절만 한 줄로 바뀐다(`_relay_card_live` 와 같은 규칙 — 설정 화면 전체를 죽이지 않는다)."""
@@ -934,12 +956,14 @@ def factory_card(conn, st=None):
     return _mark_card(factory_view.card(st["fctx"], conn, n), factory_view.CARD)
 
 
-def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None, q="", c=False, at="", done=None, t=False, pcck=""):
+def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None, q="", c=False, at="", done=None, t=False, pcck="",
+                door_me=None, door_label=""):
     """`saved`·`raced`·`gated` 는 머지 큐 카드의 배너다(배치 처리기가 `/settings?saved=<잡>#merge-<키>` 로 돌려보낸다).
     `bad` 는 저장이 거절한 칸 `{칸 이름: 적은 글}`(`bad_from_query`) — 까닭은 여기서 `defaults.reject` 로 다시 잰다.
     `job` 은 착지할 카드 행이다(배치 화면 머지 큐 줄이 `/settings?job=<잡>#merge-<키>` 로 온다, 이슈 #20223 판 1).
     `q`·`c`·`at` 은 찾기다(이슈 #20485 6-1, 판단 31·42) — 친 글·「공장값과 다름」 켬·착지할 칸 열쇠(스펙 키나 카드 id). 서버는 거르지 않고
     글·켬을 찾기 줄에 되돌려 싣기만 한다(거르기는 `web/settingsfind.js`). `done` 은 저장 뒤 「저장했다 n건」의 n 이다.
+    `door_me`·`door_label` 은 「등록한 기기」 카드의 것이다(`_door_card`).
     `pcck` 는 방금 저장해 점검을 볼 PC 이름이다(`/settings?pcck=<이름>#sec-pc`, 이슈 #20730).
     `t` 는 「팀이 정한 칸」 보기 켬이다(이슈 #20575, 팀에 이어진 콘솔만 — 아니면 안 싣는다). 팀 줄·⋯ 메뉴·보기 단추는 `teamset_view` 가 그린다."""
     try:
@@ -985,7 +1009,8 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
                   f'<span class="card-title">{ui.esc(title)}</span>{HEAD_N}</div>'
                   f'{lead}{fields}</div>')
     # 「폰」(이슈 #20200 판 2)은 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
-    jump += _jumps("sec-merge", "relay-card", "sec-pc", "sec-app", "sec-stage", "sec-notify", "sec-keys")
+    door = _door_card(token, door_me, door_label)
+    jump += _jumps("sec-merge", "relay-card", "sec-pc", "sec-app", *(("sec-door",) if door else ()), "sec-stage", "sec-notify", "sec-keys")
     notify = ('<div class="card" id="sec-notify"><div class="card-head">'
               '<span class="card-title">알림 게이트</span></div>'
               f'<p class="meta">{card_lead("sec-notify")}</p>'
@@ -1028,6 +1053,8 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         + _pc_card(token, pcck, vals.get("copy.pc") or "")
         # 폰 앱(이슈 #20594) — 저장 폼 밖. 끊기는 제 폼으로 `/settings/app/off` 를 쏘고 이 카드로 돌아온다
         + _app_card(token)
+        # 등록한 기기(이슈 #20757) — 저장 폼 밖, 문이 설 수 있는 관제소에만. 폼은 제 길로 쏘고 이 카드로 돌아온다
+        + door
         + _mark_card(stage_card(), "sec-stage")
         + _mark_card(notify, "sec-notify")
         + _mark_card(keys, "sec-keys"))
@@ -1042,7 +1069,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
     # 거는 판(이슈 #20622 에서 갈랐다)은 여는 단추가 있는 팀 관리자 화면에만 싣는다
     pcss, pjs = (ui.TEAMPANEL_CSS, f"<script>{ui.TEAMPANEL_JS}</script>") if tctx is not None and tctx["admin"] else ("", "")
     body = (
-        f'<style>{autorepair.CSS}{ui.SETTINGS_CSS}{pcss}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}{ui.FACTORY_CSS}</style>'
+        f'<style>{autorepair.CSS}{ui.SETTINGS_CSS}{pcss}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}{ui.FACTORY_CSS}{ui.DOORCARD_CSS if door else ""}</style>'
         f'<div class="set" data-set-root data-at="{ui.esc(at)}" data-c="{1 if c else 0}"{dt}>{_toc(jump)}'
         f'<div class="set-main">{_find_bar(q, c, done, total=total, n_fd=n_fd, team=team, factory=pub)}'
         f'{teamset_view.head(tctx, total=total, n=n_ft, on=on_t)}{main}'
@@ -1052,6 +1079,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         f'<script>{ui.SETTINGSFIND_JS}</script><script>{ui.SETTINGS_JS}</script><script>{ui.MODEWHY_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>'
         f'<script>{ui.MERGESET_JS}</script><script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>'
         f'<script>{ui.MYLINKS_JS}</script><script>{ui.APPQR_JS}</script><script>{ui.SETROW_JS}</script>'
+        + (f'<script>{ui.DOORCARD_JS}</script>' if door else "")
         + ("" if tctx is None else f'{teamset_view.specs_json(tctx, skip=(() if st["drivers"] else defaults.keys(DRIVER_GROUP)) + tuple(st["off"]), options=st["options"])}{pjs}<script>{ui.TEAMSET_JS}</script>')
         + f'<script>{ui.FACTORY_JS}</script>'
         + ui.modelpick_tags(picks))

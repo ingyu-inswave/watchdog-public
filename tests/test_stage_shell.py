@@ -210,7 +210,7 @@ def test_shell_served_on_stage_marker():
     # 이슈 넘기기(이슈 #20651) — 숨은 채 면 줄 바로 뒤에 서고, 맨 칸이 `data-stage-step` 을 달면 켠다. 이름표는 단추마다
     st = re.search(r'</nav><div id="sg-step" hidden role="group"[^>]*>(.*?)</div>', body).group(1)
     assert re.findall(r'data-step="(\w+)"[^>]*aria-label="([^"]+)"', st) == [("prev", "이전 이슈"), ("next", "다음 이슈")]
-    assert "#sg-step[hidden]{display:none}" in ui.STAGE_CSS and "body.stage-shell.sg-h #sg-step{top:56px}" in ui.STAGE_CSS
+    assert "#sg-step[hidden]{display:none}" in ui.STAGE_CSS and "body.stage-shell.sg-h #sg-step{top:calc(56px + var(--ls,0px))}" in ui.STAGE_CSS
     css = ui.STAGE_CSS
     assert "#sg-head .sg-more[hidden]{display:none}" in css and "body.stage-shell.sg-m #sg-head{padding-right:52px}" in css
     assert "body.stage #sessionchat.talk>.tk-menu[data-at=top]{top:8px" in css
@@ -250,6 +250,34 @@ def test_pane_iframe_allows_wake_lock():
     i = js.index("function ensure(")
     part = js[i:js.index("f.src=", i)]
     assert "f.allow='screen-wake-lock';" in part, part
+
+
+def test_shell_carries_the_load_strip_after_the_bottom_row():
+    """부하 띠(이슈 #20769) — 껍데기에 띠 둘과 그 스크립트가 하단 줄과 조수 단추 바로 뒤에 선다. 스크립트가 하단 줄의 높이를 재므로 그 뒤여야 한다.
+    자산은 판정을 든 fabload.js 와 loadstrip.js 를 이은 하나다(껍데기는 셸 번들을 안 싣는다)."""
+    out = stageshell_mod().render_shell("/issues", stamp=("b", "3"))
+    body = out[out.index("<body"):]
+    assert ui.sec_html() + ui.loadstrip_html() + f'<script src="{ui.LOADSTRIP_JS_URL}"></script>' in body
+    assert body.count('class="loadstrip"') == 2 and body.count(' id="sg-load"') == 1
+    js = ui.shell_asset(ui.LOADSTRIP_JS_URL.rsplit("/", 1)[1])[0].decode()
+    assert js.index("window.wdFabLoad={pure") < js.index("window.wdLoadStrip={pure")
+    parts = ui.SHELL_JS_PARTS
+    assert parts.index(ui.LOADSTRIP_JS) == parts.index(ui.FABLOAD_JS) + 1
+
+
+def test_stage_css_moves_the_rows_for_the_load_strip():
+    """위 띠가 선 큰 글자에서만 `--ls` 가 6px 이고, 화면 맨 위에 붙는 껍데기의 줄은 모두 그 값을 더한다. 집중 보기의 칸 자리는 뺀다. 불러오는 막대는
+    칸이 화면 맨 위에서 시작할 때만 띠 아래로 내린다."""
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "stage.css"), encoding="utf-8").read()
+    rules = [(sel.strip(), body) for sel, body in re.findall(r"([^{}]*)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", css, flags=re.S))]
+    assert [sel for sel, body in rules if re.search(r"--ls\s*:", body)] == ["html.ls-top[data-big] body.stage-shell"]
+    for name in ("#sg-head", "nav.sg-faces", "#sg-step", "#sg-sum", "#sg-scope", "#sg-slots", ".appname[data-nm=head]"):
+        tops = [(sel, body) for sel, body in rules if sel.endswith(name) and "sg-focus" not in sel and re.search(r"(?:^|;)\s*top:", body)]
+        assert tops and all("var(--ls,0px)" in body for _sel, body in tops), (name, tops)
+    assert ("body.stage-shell.sg-focus #sg-slots", "top:var(--sat);bottom:calc(var(--sab) + var(--wd-hold,0px))") in rules
+    bars = [(sel, body) for sel, body in rules if sel.startswith("html.ls-top") and sel.endswith(".sg-slot>.sg-bar")]
+    assert bars == [("html.ls-top body.stage-shell:not(.sg-h,.sg-f,.sg-sc) .sg-slot>.sg-bar", "top:calc(8px + var(--sat))"),
+                    ("html.ls-top body.stage-shell.sg-focus .sg-slot>.sg-bar", "top:8px")]
 
 
 def test_stage_css_folds_bottom_row_on_kbd():

@@ -184,11 +184,12 @@ function draftTake(nCur, nAdd){ return Math.max(0, Math.min(nAdd, MAX_FILES - nC
    읽는다(한 번 옮긴다) */
 var DRAFT_PFX = 'talk:draft:', DRAFT_DAYS = 14, DRAFT_MAX = 40;
 /* `f` 는 고치기로 글 칸에 돌아온 첨부 [{id, name, img}](이슈 #20289 판 1 갈림길 8) — 글과 함께 두어 새로 읽어도 돌아온다. 비면 안 싣는다.
-   `s` 는 이 글이 대신할 앞 글의 mid(이슈 #20705 「다시 쓰기」) — 있을 때만 싣는다 */
-function draftPack(t, now, f, s){
+   `s` 는 이 글이 대신할 앞 글의 mid(이슈 #20705 「다시 쓰기」), `o` 는 보냈는데 아직 답을 못 받은 글의 열쇠(이슈 #20714) — 있을 때만 싣는다 */
+function draftPack(t, now, f, s, once){
   var o = {t: String(t), at: +now || 0};
   if (f && f.length) o.f = f.map(function(x){ return {id: +x.id, name: String(x.name || ''), img: !!x.img}; });
   if (s) o.s = String(s);
+  if (once) o.o = String(once);
   return JSON.stringify(o);
 }
 function draftUnpack(raw, now){
@@ -199,6 +200,7 @@ function draftUnpack(raw, now){
     var f = Array.isArray(o.f) ? o.f.filter(function(x){ return x && /^\d+$/.test(String(x.id)); }) : [];
     var d = {t: o.t, at: +o.at || 0, f: f};
     if (typeof o.s === 'string' && /^[\w-]+$/.test(o.s)) d.s = o.s;
+    if (typeof o.o === 'string' && /^[0-9a-f]{16,32}$/.test(o.o)) d.o = o.o;
     return d;
   }
   return {t: String(raw), at: +now || 0, f: []};
@@ -1262,6 +1264,9 @@ function bind(root){
   /* 글 칸의 글이 대신할 앞 글의 mid(이슈 #20705) — 「다시 쓰기」가 채우고, 보낼 때 `swap` 으로 싣고, 글 칸이 비면 사라진다. 쓰던 글과 함께
      저장소에 둔다 */
   var swapMid = '';
+  /* 글 칸의 글이 답을 못 받은 채 이미 보낸 글이면 그 열쇠 {k, t: 그 글}(이슈 #20714) — 새로 읽거나 다른 창을 따라오며 저장소에서 안다. 그대로 다시
+     보내면 같은 열쇠로 가서 서버가 받은 글이면 두 번 안 간다. 글을 지우면 사라진다 — 나중에 똑같이 쓴 글은 새 글이다 */
+  var sentOnce = null;
   /* 쓰던 파일 되살리기가 끝났나(`draftReady`·`draftDone`), 고치기가 글 칸을 채웠나(`filled`) */
   var draftReady = Promise.resolve(), draftDone = !(talk && ta), filled = false;
   function dstores(){
@@ -1296,11 +1301,13 @@ function bind(root){
   }
   function dget(k){ var d = dread(k); return d ? d.t : ''; }
   function ddel(k){ dstores().forEach(function(s){ try { s.removeItem(k); } catch (x) { /* 못 쓴다 */ } }); }
-  function dset(k, t){
+  function onceOf(d){ return d && d.o && dsent.indexOf(d.t) < 0 ? {k: d.o, t: d.t} : null; }
+  function dset(k, t, once){
+    if (k === DRAFT && !once && sentOnce && sentOnce.t === t) once = sentOnce.k;
     var kf = k === DRAFT ? kfids : null;
     if (!t && !(kf && kf.length) && !(kf && swapMid && (files.length || !draftDone))) { ddel(k); return; }     /* 새 파일만 든 고친 글도 대신할 글을 안다(이슈 #20705) */
     var ss = dstores(), at = -1;
-    ss.some(function(s, i){ try { s.setItem(k, draftPack(t, Date.now(), kf, k === DRAFT ? swapMid : '')); at = i; return true; } catch (x) { return false; } });
+    ss.some(function(s, i){ try { s.setItem(k, draftPack(t, Date.now(), kf, k === DRAFT ? swapMid : '', once)); at = i; return true; } catch (x) { return false; } });
     /* 쓴 곳 밖의 낡은 글은 걷는다 — 옛 탭 글, 기기 저장소가 꽉 차 탭에 썼으면 기기 쪽의 지난 글 */
     if (at >= 0) ss.forEach(function(s, i){ if (i !== at) { try { s.removeItem(k); } catch (x) { /* 못 쓴다 */ } } });
   }
@@ -1398,6 +1405,7 @@ function bind(root){
     if (!talk || !ta) return;
     widen();
     dsync = String(ta.value || '');
+    if (!dsync) sentOnce = null;
     if (!dsync && !kfids.length && !files.length && draftDone) swapMid = '';      /* 글 칸을 비웠다 — 다음 글은 새 글이다 */
     /* 칸이 비었는데 저장소 글이 아직 받아짐을 못 받은 보낸 글이면 그대로 둔다(보내는 중 — `dsentDone` 이 지운다) */
     if (!dsync && !kfids.length && dsent.indexOf(dget(DRAFT)) >= 0) return;
@@ -1422,6 +1430,7 @@ function bind(root){
     if (cur !== dsync) return;
     var d = dread(DRAFT), t = d ? d.t : '';
     if (dsent.indexOf(t) >= 0) t = '';
+    sentOnce = onceOf(d);
     var own = !!d && dsent.indexOf(d.t) < 0, kf = own ? (d.f || []) : [];      /* 첨부만 남은 초안({t:'', f})도 따른다 — 처음 되살리기와 같다 */
     /* 새 파일만 든 글의 표지는 안 가져온다 — 그 파일은 저쪽 창에 있다. 이 창에 고른 파일이 있으면 이 창의 표지를 지킨다 */
     var sw = t || kf.length ? d.s || '' : files.length ? swapMid : '';
@@ -1456,8 +1465,10 @@ function bind(root){
     dprune();
     var d0 = dread(DRAFT);
     if (d0 && !ta.value) { ta.value = d0.t; swapMid = d0.s || ''; kfids = (d0.f || []).slice(); if (kfids.length) { dhold = true; draw(); dhold = false; } }
+    if (d0 && ta.value === d0.t) sentOnce = onceOf(d0);
     if (d0 && d0.i > 0) dset(DRAFT, d0.t);            /* 옛 탭 저장소의 글이면 기기 저장소로 한 번 옮긴다(기기 글은 쓴 때를 그대로 둔다) */
     dsync = String(ta.value || '');
+    if (sentOnce) onceAsk(sentOnce);
     widen();
     ta.addEventListener('input', draftText);
     /* 다른 창이 쓰던 글을 바꾸거나 지웠다 — `storage` 는 같은 기기의 다른 창에만 온다. 폰 앱은 창이 가려진 동안 놓칠 수 있어 다시
@@ -1478,6 +1489,23 @@ function bind(root){
         };
         q.onerror = fin;
       });
+    });
+  }
+  /* 새로 읽었더니 답을 못 받은 글이 글 칸에 있다(이슈 #20714) — 그 열쇠로 묻기만 한다(`question`). 서버가 받은 글이면 글 칸을
+     비운다: 그 줄은 대화에 선다(못 갔으면 거기서 다시 보낸다). 서버가 모르거나 답이 없으면 글과 열쇠를 둔다. 다른 창이 취소한 글이면 열쇠만 버린다 — 그
+     열쇠로는 다시 안 간다. 기다리는 사이 보냈으면 그 보내기가 답을 받고, 고쳤으면 고친 글은 둔다 */
+  function onceAsk(c){
+    post(base(), question({sid: sid(), once: c.k})).then(function(res){
+      var j = res.j;
+      if (!j.mid || !sentOnce || sentOnce.k !== c.k) return;
+      sentOnce = null;
+      if (String(ta.value || '') === c.t && (j.state !== 'withdrawn' || j.moved)) {
+        ta.value = ''; swapMid = '';
+        quickReset();
+        graceAt = Date.now() + SEND_GRACE_MS; graceFrag = true;      /* 보내려던 손이 [멈춤]을 누르지 않게(`sendTalk` 과 같다) */
+        relayDraw(); shared(); refresh();
+      }
+      draftText();
     });
   }
   /* 파일마다 막대 채움 — 올린 바이트를 FormData 차례의 파일 크기로 나눈다 */
@@ -1566,6 +1594,16 @@ function bind(root){
       var j = null;
       try { j = JSON.parse(x.responseText); } catch (y) { j = null; }
       j = j && typeof j === 'object' ? j : {};
+      /* 비밀값으로 보여 막혔다(이슈 #20765) — 아무것도 저장되지 않았다. 「그대로 보낸다」면 같은 글을 다시 올리고, 「고쳐 쓴다」면 글과 파일을 글 칸에 돌려준다 */
+      var S = window.wdSecret, gate = S && !ask ? S.answered(x.status, x.responseText) : null;
+      if (gate) {
+        if (p.want) { pendBack(p); return; }
+        S.ask(gate, {verb: '보낸다', token: form.querySelector('input[name=token]').value, n: p.files.length}).then(function(how){
+          if (p.xhr !== x) return;
+          if (how === 'allow') upload(p); else pendBack(p);
+        });
+        return;
+      }
       if (ask && !j.mid) { p.xhr = null; lostSend(p); return; }      /* 물음이 거절됐거나 기록이 없다 — 글이 안 갔다는 답이 아니다 */
       if (loggedOut(x.responseURL)) landed(p, 403, {error: LOGIN_NOTE}); else landed(p, x.status, j);
     }); };
@@ -1732,7 +1770,7 @@ function bind(root){
                                  kf: kfids.slice(), swap: swapMid, head: swapHead(swapMid), born: conn().t, urls: fl.map(function(f){ return isPic(f) ? URL.createObjectURL(f) : ''; })};
     pends[p.n] = p;
     kfids = [];
-    if (p.text) { dsent.push(p.text); dset(DRAFT, p.text); }   /* 받아질 때까지 저장소에 남긴다(이슈 #20252 리뷰) — 대신할 글도 함께 남으니 그 뒤에 지운다 */
+    if (p.text) { dsent.push(p.text); dset(DRAFT, p.text, once); }   /* 받아질 때까지 저장소에 남긴다(이슈 #20252 리뷰) — 대신할 글도 함께 남으니 그 뒤에 지운다 */
     ta.value = ''; files = []; swapMid = '';
     quickReset();                                      /* 코드가 칸을 바꾸면 input 이 안 온다 — 열린 「/」 목록이 다음 Enter 를 먹는다 */
     graceAt = Date.now() + SEND_GRACE_MS; graceFrag = true;     /* 비운 칸이 곧바로 [멈춤]이 되지 않게(`stopSync`) */
@@ -1764,7 +1802,9 @@ function bind(root){
     fd.append('sid', s);
     fd.append('text', ta.value);
     if (when) fd.append('when', when);
-    var once = talk || when === 'temp' ? onceKey() : '';
+    /* 답을 못 받은 그 글 그대로면 앞 열쇠다(이슈 #20714) — 새로 읽으면 파일은 못 되살리니, 파일이 있으면 다른 글이다 */
+    var same = sentOnce && sentOnce.t === ta.value && !files.length && !kfids.length;
+    var once = talk || when === 'temp' ? same ? sentOnce.k : onceKey() : '';
     if (once) fd.append('once', once);
     files.forEach(function(f){ fd.append('img', f, f.name || 'image.png'); });
     if (kfids.length) fd.append('fids', kfids.map(function(f){ return f.id; }).join(','));     /* 고치기로 돌아온 첨부(이슈 #20289) */
@@ -1893,12 +1933,14 @@ function bind(root){
     Object.keys(data || {}).forEach(function(k){ all[k] = data[k]; });
     return post(base() + '/' + name, all);
   }
-  /* POST 한 번(폼 토큰 + data, urlencoded, JSON 응답) → {status, j} — `op` 와 대화 ⋮ 메뉴(`root.scApi.post`, 이슈 #20061)가 쓴다 */
+  /* POST 한 번(폼 토큰 + data, urlencoded, JSON 응답) → {status, j} — `op` 와 대화 ⋮ 메뉴(`root.scApi.post`, 이슈 #20061)가 쓴다. `data` 가
+     FormData 면 그대로 싣는다 — 보내기 주소(`base()`)는 multipart 만 받는다 */
   function post(url, data){
+    var form1 = !!data && typeof data.append === 'function', head = {'Accept': 'application/json'};
+    if (!form1) head['Content-Type'] = 'application/x-www-form-urlencoded';
     var tok = form ? form.querySelector('input[name=token]') : null, parts = ['token=' + encodeURIComponent(tok ? tok.value : '')];
-    Object.keys(data || {}).forEach(function(k){ parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(data[k])); });
-    return fetch(url, {method: 'POST', body: parts.join('&'), credentials: 'same-origin',
-                       headers: {'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded'}})
+    if (!form1) Object.keys(data || {}).forEach(function(k){ parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(data[k])); });
+    return fetch(url, {method: 'POST', body: form1 ? data : parts.join('&'), credentials: 'same-origin', headers: head})
       .then(function(r){
         var off = r.redirected && loggedOut(r.url);      /* 로그인 화면으로 돌려보낸 답도 200 이다 — 안 닿은 것이다 */
         return r.text().then(function(t){

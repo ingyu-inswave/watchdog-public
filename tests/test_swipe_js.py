@@ -127,7 +127,7 @@ def test_engine_defer_api_and_leave_beacon():
     assert "if(!backHere(r)){" in js and "if(k||!p.o.why){fail(p,k,k?PART:NOTOOK);return;}" in js      # 거절 — `why` 를 준 쪽만 까닭을 말한다(#20028)
     assert "look=" not in js.split("var pend=null;")[1]                   # 거절 표시 글자에 기대지 않는다
     # beacon 으로 보낸 뒤 되돌리기 토스트를 남기지 않는다(돌아와 누른 되돌리기가 아무것도 안 하는 거짓말)
-    assert "var mine=toastEl&&toastEl===p.el;" in js and "if(mine)toast(p.o.sentText||'이미 보냈다');" in js
+    assert "var mine=toastEl&&toastEl===p.el;" in js and "if(mine){toast(p.o.sentText||'이미 보냈다');p.el=toastEl;}" in js
     assert "t.className='toast nx-toast'" in js                     # 요건 카드·봤음과 같은 알림 하나
 
 
@@ -245,7 +245,7 @@ def test_deferred_success_returns_to_the_swiped_page_and_refusals_do_not(monkeyp
 def test_recent_done_is_one_shared_script_loaded_first():
     """「방금 처리」 목록·그림은 web/recent_done.js 한 곳(`window.esqRecent`) — 두 화면 스크립트는 `add` 만 부르고, 엔진은 모른다."""
     js = ui.RECENT_DONE_JS
-    for needle in ("KEY='dlg-recent'", "window.esqRecent={add:add,draw:draw}", "'/unarchive'", "'/talk'",
+    for needle in ("KEY='dlg-recent'", "window.esqRecent={add:add,drop:drop,draw:draw}", "'/unarchive'", "'/talk'",
                    "l.slice(0,5)", "form input[name=token]", ".dlg-recent form[data-at]"):
         assert needle in js, needle
     assert "window.esqRecent.add(iid,kind,extra)" in ui.NEXT_JS          # 셋째 인자(봤음의 prev — #2349)

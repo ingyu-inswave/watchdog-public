@@ -558,7 +558,7 @@ def adapt_html(data, ctype, referer=None):
     extra += ui.stageback_script().encode("utf-8")
     # 바 뒤에 화면 마킹 묶음(이슈 #1132) — 문서 CSP(console.DOCS_CSP)가 인라인 스크립트와
     # `connect-src 'self'` 를 이미 열어 nonce 가 필요 없다. 응답마다 새로 그린다(토큰·단축키 설정).
-    return data.replace(b"<body>", b"<body>" + bar + extra + ui.mark_float().encode("utf-8"), 1)
+    return data.replace(b"<body>", b"<body>" + ui.stageboot_script().encode("utf-8") + bar + extra + ui.mark_float().encode("utf-8"), 1)
 
 
 # ── 허브 ────────────────────────────────────────────────────────────────

@@ -106,3 +106,54 @@ def test_open_row_menu_holds_the_swap_then_reads_again():
       console.log(JSON.stringify([a, b, c, d]));
     """)
     assert out == [[True, 2, 500], [True, 2], [True, 2], [False, 3]]
+
+
+def _type_mid_fetch(every, field, act="focus", hidden=False):
+    """두 번째 답을 받아 오는 사이 칸을 만졌다 → [갈렸나, 다시 받을 때까지의 ms, 놓은 뒤 갈렸나, 받은 횟수]"""
+    return _run("""
+      var el = cur, f = %s, act = %s;
+      f.closest = function(s){ return %s && s === '.rp-acts' ? {} : null; };
+      if (!%s) { el.setAttribute('data-refetch-every', '0'); timers = [{f: function(){ el.dataset.frag = '/x'; window._fragScan(document); }, ms: 0}]; }
+      el.contains = function(n){ return n === f; }; el.querySelectorAll = function(s){ return /input/.test(s) ? [f] : []; };
+      window.wdFresh = {pure: {dirty: function(x){ return !!x.dirty; }}};
+      var t = timers.shift(); t.f();                          // 받기가 나갔다
+      if (act === 'focus') document.activeElement = f; else f.dirty = true;
+      await flush();
+      var a = cur !== el, ms = timers.length ? timers[0].ms : null;
+      document.activeElement = null; f.dirty = false;
+      if (!a) await one();
+      console.log(JSON.stringify([a, ms, cur !== el, fetches]));
+    """ % (json.dumps(field), json.dumps(act), json.dumps(hidden), json.dumps(every)))
+
+
+@pytest.mark.parametrize("act", ["focus", "dirty"])
+def test_typing_that_began_during_the_fetch_holds_the_swap(act):
+    """이슈 #20749 — 받아 오는 사이 글 칸을 쓰기 시작했으면 그 답은 버리고, 놓은 뒤 제 간격에 새로 받는다."""
+    text = {"tagName": "TEXTAREA"}
+    assert _type_mid_fetch(True, text, act) == [False, 5000, True, 3]
+    assert _type_mid_fetch(False, text, act) == [False, 4000, True, 3]
+
+
+def test_a_pick_holds_only_the_fixed_interval_card():
+    """고르는 칸은 고정 간격 카드만 붙든다 — 한 번 받는 조각까지 붙들면 누른 라디오에 남은 초점 하나로 「확인 중」이 안 끝난다."""
+    pick = {"tagName": "INPUT", "type": "radio"}
+    assert _type_mid_fetch(True, pick) == [False, 5000, True, 3]
+    assert _type_mid_fetch(False, pick)[0] is True
+
+
+def test_a_hidden_source_row_does_not_hold_the_swap():
+    """행 속 숨은 원본(`.rp-acts`)의 글은 판에 친 것을 스크립트가 옮겨 적은 것이다(web/rules.js `mirror`) — 붙들면 규칙 화면의 「다시 재는 중」이 안 끝난다."""
+    assert _type_mid_fetch(False, {"tagName": "TEXTAREA"}, "dirty", hidden=True)[0] is True
+
+
+def test_a_reply_thrown_away_still_clears_the_failure_count():
+    """답을 버렸어도 받은 것이다 — 앞의 잇단 실패를 이어 세지 않는다."""
+    out = _run("""
+      var el = cur, f = {tagName: 'TEXTAREA'};
+      el.contains = function(n){ return n === f; };
+      for (var i = 0; i < 5; i++) { replies.push({ok: false}); await one(); }
+      var t = timers.shift(); t.f(); document.activeElement = f; await flush(); document.activeElement = null;
+      for (var j = 0; j < 5; j++) { replies.push({ok: false}); await one(); }
+      console.log(JSON.stringify([cur === el, timers.length, textOf(cur).indexOf('멈췄다') >= 0]));
+    """)
+    assert out == [True, 1, False]

@@ -17,7 +17,7 @@ init(1)·사용자 systemd 로 넘어간 고아였고, 지워진 파일을 서�
    세션이 아직 도는 워크트리를 지우는 일이 있어(머지 큐가 워크트리를 지운다), 이 조건이
    없으면 살아 있는 세션을 죽인다.
 3. 명령줄이 가리키는 **바깥 디렉터리**가 없다 — `watchdog serve` 가 띄운
-   `http.server --directory ~/.watchdog/diff-report/served` 는 cwd 가 지워진 워크트리여도
+   `serve_static.py … --directory ~/.watchdog/diff-report/served` 는 cwd 가 지워진 워크트리여도
    살아 있는 디렉터리를 서빙한다. 그런 것은 쓸모가 남았을 수 있어 남긴다.
    **단 프로그램 자체가 그 지워진 워크트리에서 왔으면 바깥 디렉터리는 살려 둘 까닭이 아니다**(이슈 #20264) —
    진입 스크립트가 그 워크트리 안이거나(`python3 tests/live/flow_copy_console.py <포트> <DB>`, 시안 `copy.py`)

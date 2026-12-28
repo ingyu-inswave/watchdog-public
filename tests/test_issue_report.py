@@ -622,3 +622,23 @@ def test_view_with_nonce_runs_stageback(conn):
     scripts = [s for s in re.findall(r'<script nonce="n1">(.*?)</script>', withn, re.S) if "wd.stage.names" in s]
     assert len(scripts) == 1
     assert "<script" not in plain and "data-stage-back" in plain
+
+
+def test_view_opened_directly_boots_the_phone_shell(conn):
+    """알림이나 링크로 바로 연 리포트도 폰 껍데기로 갈아탄다(이슈 #20769) — 안 그러면 이 문서에만 하단 줄과 부하 띠가 없다.
+    부트는 본문과 다른 스크립트보다 앞이고, 서버가 싣지 않기로 한 요청(칸 문서, 끈 폰)과 내려받기에는 없다."""
+    import ui
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = issue_report.save(conn, iid, "회차", b"<html><body>R</body></html>")
+    data = issue_report.read(conn, iid, rid)
+
+    def view(on, nonce="n1"):
+        ui.set_stage_boot(on)
+        try:
+            return issue_report_view.with_view_bar(conn, iid, rid, data, nonce=nonce).decode("utf-8")
+        finally:
+            ui.set_stage_boot(False)
+    boot = f'<script nonce="n1">{ui.STAGEBOOT_JS}</script>'
+    assert f"<body>{boot}" in view(True)
+    assert boot not in view(False)
+    assert "<script" not in view(True, nonce=None)

@@ -235,3 +235,38 @@ def test_push_fail_streak_resets_on_success_and_off(conn):
     tracker.add_log(conn, iid, "[push 재개 실패] d")
     tracker.add_log(conn, iid, "[push 재개 보류] hold")             # 보류는 셈을 끊지도 늘리지도 않는다
     assert batch._push_fail_streak(conn, iid) == 1
+
+
+# ── 다시 보내기가 새 행을 안 쌓기(이슈 #20768) ─────────────────────────────
+
+
+def _rows(conn):
+    return [tuple(r) for r in conn.execute("SELECT title, sent, gate FROM notification ORDER BY id")]
+
+
+def test_same_row_resends_a_failed_alert_on_its_own_row(conn, monkeypatch):
+    kw = {"kind": "watch_fail", "prio": 5, "dedup": "pc:1", "same_row": True}
+    down = capture_notes(monkeypatch, ok=False)
+    assert _put(conn, "2026-10-21T10:00:00", "가", **kw) == _put(conn, "2026-10-21T10:05:00", "가", **kw) == (False, "")
+    assert len(down) == 2 and _rows(conn) == [("가", 0, "")] and down[0]["seq"] == down[1]["seq"]
+    up = capture_notes(monkeypatch)
+    assert _put(conn, "2026-10-21T10:10:00", "가", **kw) == (True, "") and len(up) == 1 and _rows(conn) == [("가", 1, "")]
+    assert conn.execute("SELECT send_error FROM notification").fetchone()[0] == ""         # 닿았으니 실패 사유가 안 남는다
+    assert _put(conn, "2026-10-21T10:15:00", "가", **kw) == (False, "dedup") and len(up) == 1
+    _put(conn, "2026-10-21T10:20:00", "나", **{**kw, "dedup": "pc:2"})
+    assert _rows(conn)[-1] == ("나", 1, "")
+
+
+def test_same_row_that_gets_gated_marks_the_failed_row(conn, monkeypatch):
+    kw = {"kind": "watch_fail", "prio": 5, "dedup": "pc:1", "same_row": True}
+    capture_notes(monkeypatch, ok=False)
+    _put(conn, "2026-10-21T10:00:00", "가", **kw)
+    assert _put(conn, "2026-10-21T10:05:00", "가", suppress="superseded", **kw)[0] is False
+    assert _rows(conn) == [("가", 0, "superseded")]
+
+
+def test_without_same_row_a_failed_alert_still_stacks_rows(conn, monkeypatch):
+    capture_notes(monkeypatch, ok=False)
+    for m in (0, 5):
+        _put(conn, f"2026-10-21T10:0{m}:00", "가", kind="watch_fail", prio=5, dedup="pc:1")
+    assert len(_rows(conn)) == 2

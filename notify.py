@@ -543,6 +543,15 @@ def _store(conn, at, kind, title, body, url, prio, issue_id, dedup, gate, refs="
     return cur.lastrowid
 
 
+def _failed_row(conn, dedup):
+    """같은 `dedup` 으로 적었지만 발송이 실패한 마지막 행의 번호, 없으면 None."""
+    if not dedup:
+        return None
+    r = conn.execute("SELECT id FROM notification WHERE dedup=? AND sent=0 AND gate='' AND cleared_at IS NULL"
+                     " ORDER BY id DESC LIMIT 1", (dedup,)).fetchone()
+    return r[0] if r else None
+
+
 def _refs_text(refs):
     """해소 판정 근거(이슈 #2355) → 원장 `refs` 칸 글. None·빈 dict 는 ''(근거 없음). JSON 으로 못 바꾸면 '' 로 접고
     stderr 한 줄 — 근거를 못 실었을 뿐 알림은 나간다(근거 없음은 「판정 없음」이라 안전한 쪽이다)."""
@@ -1067,7 +1076,7 @@ def emit(kind, title, **kw):
 def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 dedup="", tags=None, actions=None, suppress="",
                 now=None, conn=None, dedup_sent_only=False, burst=True,
-                backoff=True, refs=None, lane=None, about="", gist="", slot=""):
+                backoff=True, refs=None, lane=None, about="", gist="", slot="", same_row=False):
     """(발송했나, 게이트 사유) — 사유가 빈 문자열이면 게이트는 통과한 것이다.
 
     발송은 `_dispatch` 가 켠 발송처 모두에 note 를 넘겨 한다. 발송처 고유 payload 가 필요한 호출자는 `sink(이름)` 으로
@@ -1125,6 +1134,9 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     `slot` 은 폰 알림 표지를 갈래가 정하는 값 대신 이 값으로 정한다(`_send_row`) — 같은 표지의 알림은 폰에서 앞 것을 바꿔 쓴다. 한 대화의
     결과·물음·이상이 한 장이 되게 하는 호출부(`plainpush`)만 쓴다. 거두기가 보는 `seq`(`n<행 id>`)는 그대로다.
 
+    `same_row=True` 는 같은 `dedup` 의 발송 실패 행이 있으면 새 행을 안 쌓고 그 행으로 다시 보낸다(이슈 #20768) — 발송이 실패해도 알림함에는
+    행이 남으므로, 다시 보내 보는 호출부가 같은 알림을 알림함에 여러 줄로 만들지 않게 한다. `dedup` 이 비었으면 아무 뜻이 없다.
+
     `refs` 는 해소 판정 근거 dict(이슈 #2355) — 원장 `refs` 칸에 JSON 글로 적힌다(게이트에 막힌 행도). 해소된 알림
     거두기(`retract.resolved`)가 읽는다. 발송 note 에는 안 실린다.
 
@@ -1179,8 +1191,12 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 gate = "burst"
             if not gate and backoff and _backoff(c, kind, title, prio, at, issue_id):
                 gate = "backoff"
-            nid = _store(c, at, kind, title, body, url, prio, issue_id, dedup,
-                         gate, refs=refs)
+            nid = _failed_row(c, dedup) if same_row else None
+            if nid is None:
+                nid = _store(c, at, kind, title, body, url, prio, issue_id, dedup,
+                             gate, refs=refs)
+            elif gate:              # 다시 보내려니 막혔다 — 그 행이 막힌 행이 된다(밤사이 묶음이 사유로 센다)
+                _update_row(c, nid, "UPDATE notification SET gate=? WHERE id=?", (gate,), "게이트 사유 기록")
             if not gate:            # 꼴 손질이 쓸 이슈 제목 — 못 읽으면 빈 값(`#N` 만)
                 issue_title = head[0] if head else _issue_title(c, issue_id or _first_ref(title))
         finally:
@@ -1251,7 +1267,7 @@ def _update_row(conn, nid, sql, args, what):
 
 
 def _mark_sent(conn, nid):
-    _update_row(conn, nid, "UPDATE notification SET sent=1 WHERE id=?", (), "발송 표시")
+    _update_row(conn, nid, "UPDATE notification SET sent=1, send_error='' WHERE id=?", (), "발송 표시")
 
 
 def _mark_unsent(conn, nid, reason):

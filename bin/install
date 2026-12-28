@@ -184,12 +184,16 @@ die() { echo "실패: $*" >&2; exit 1; }
 # 울타리 출력 — 실행 중 실패하면 EXIT 트랩이 그때까지의 출력을 보여 준다(아래 run_fence).
 LOG=""
 LOG_LIVE=0
+DOOR_DIR=""       # 8 확인의 토큰 머리를 담는 임시 자리
+# >>> on-exit — tests/test_door_callers.py 가 이 줄부터 `<<< on-exit` 까지를 떼어 돌린다
 _on_exit() {
     local rc=$?
     if [ "$rc" -ne 0 ] && [ "$LOG_LIVE" -eq 1 ] && [ -s "$LOG" ]; then sed 's/^/  /' "$LOG" >&2; fi
     [ -z "$LOG" ] || rm -f -- "$LOG"
+    [ -z "$DOOR_DIR" ] || rm -rf -- "$DOOR_DIR"
 }
 trap _on_exit EXIT
+# <<< on-exit
 
 # deploy-console 의 울타리 하나(표식 줄 빼고). 이름 뒤가 끝이거나 빈칸이어야 같은 이름이다
 # (`claude-plugin` 이 `claude-plugin-x` 를 집지 않게). 표식은 한 쌍이어야 한다. $2 가 있으면 그 안쪽 울타리를 걷는다.
@@ -991,16 +995,26 @@ else
     done
     base="$("$WD" url)"
     code=""
+    # >>> door-check — tests/test_door_callers.py 가 이 줄부터 `<<< door-check` 까지를 떼어 문이 켜진 콘솔에 돌린다
+    # 직접 주소의 문(이슈 #20757)이 켜진 설치의 다시 돌림·갱신은 토큰 없는 확인이 401 로 진다. 토큰은 0600 파일의 머리 줄로 싣는다(명령줄에 안
+    # 보인다). 토큰 파일이 없으면 머리 없이 간다.
+    door_auth=() tok=""
+    if [ -r "$TOKEN" ]; then read -r tok < "$TOKEN" || true; fi
+    if [ -n "$tok" ] && DOOR_DIR="$(mktemp -d)" && (umask 077 && printf 'X-Watchdog-Token: %s\n' "$tok" > "$DOOR_DIR/hdr"); then
+        door_auth=(-H "@$DOOR_DIR/hdr")
+    fi
+    unset tok
     # 시한으로 묶는다(deploy-console 의 reach-gate 와 같게, 이슈 #20434) — 플러그인 등록이 멈추면 콘솔이 20초 뒤 스스로 끝나고
     # systemd 가 5초 뒤 다시 띄워 둘째 기동에서 선다. 30번 묻고 접으면 그 기동을 못 본다.
     up_until=$((SECONDS + ${INSTALL_UP_SEC:-90}))
     while left=$((up_until - SECONDS)); [ "$left" -gt 0 ]; do
-        code="$(curl -s -o /dev/null -L --max-redirs 3 -w '%{http_code}' --connect-timeout 2 --max-time "$((left < 5 ? left : 5))" "$base/" || true)"
+        code="$(curl -s -o /dev/null -L --max-redirs 3 -w '%{http_code}' ${door_auth[@]+"${door_auth[@]}"} --connect-timeout 2 --max-time "$((left < 5 ? left : 5))" "$base/" || true)"
         [ "$code" = "200" ] && break
         sleep 1
     done
     [ "$code" = "200" ] || die "관제소가 200 으로 답하지 않는다($base/ → ${code:-응답 없음}) — journalctl --user -u console$WD_SFX"
     say "  $base/ 200"
+    # <<< door-check
     if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != "yes" ]; then
         say "  안내: 로그아웃 뒤에도 돌게 하려면 한 번: loginctl enable-linger $(id -un)"
     fi

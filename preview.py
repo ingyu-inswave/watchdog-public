@@ -16,20 +16,27 @@ POST)이 그대로 열린다. 포트를 가르면 "same origin" 이 `:8100` 을 
 이 포트엔 토큰 검사가 없다(엔진이 부르는 자산 112건마다 헤더를 붙일 수 없다).
 그래서 밖으로 나가는 표면을 좁히는 쪽이 전부다 — sha 고정 · doc root 한정 ·
 `.files` 멤버십 · realpath 봉쇄 · 타입 표.
+
+직접 주소의 문(이슈 #20757)이 서 있으면 `/p/` 아래는 콘솔이 준 쿠키를 함께 본다(`devdoor`). 쿠키는 포트를 가르지 않고, 문서가 `allow-same-origin` 이라
+딸린 자산에도 실려 헤더를 붙일 필요가 없다.
 """
+import contextlib
 import html
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, unquote, urlparse
 
+import auth
 import codecache
 import codeview
 import config
+import devdoor
 import tlsserve
 
 # **네 토큰이 전부 load-bearing 이다**(spec B1 실측).
@@ -473,6 +480,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         try:
+            if self._door_refused(u.path):
+                return
             body, ctype = self._resolve(u.path, u.query)
         except (_NotFound, codeview.NotFound, ValueError):
             # `codeview.norm_path` 는 None 을 안 낸다 — `..`·절대경로·NUL 에
@@ -493,6 +502,37 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _door_refused(self, path):
+        """직접 주소의 문 — `/p/` 아래를 등록하지 않은 기기가 부르면 짧은 글로 답하고 True. 토큰 파일의 값을 실은 머리를 먼저 보는 까닭은 명령이 DB 가
+        잠겨도 지나야 해서다. 확인할 수 없으면 열지 않고 503 이다."""
+        # `split_path` 가 첫 마디를 한 번 풀어 견주므로 여기서도 풀어 잰다 — `/%70/…` 가 쿠키 없이 지나지 않게
+        if not (devdoor.can_stand() and path.startswith("/") and unquote(path[1:].split("/", 1)[0]) == "p"):
+            return False
+        try:
+            if devdoor.file_token_ok(self.headers) or not devdoor.active():
+                return False
+            if devdoor.carries(self.headers):
+                conn = auth.light_connect()         # `who` 가 확정까지 하니 이 물음만의 짧은 연결을 쓴다
+                try:
+                    if devdoor.who(conn, self.headers) is not None:
+                        return False
+                finally:
+                    conn.close()
+            code, msg = 401, "등록하지 않은 기기다"
+        except (devdoor.DoorUnknown, sqlite3.Error, OSError):
+            code, msg = 503, "등록한 기기인지 확인하지 못했습니다. 잠시 뒤 다시 열어 주세요."
+        body = msg.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Watchdog-Door", "1")
+        self.send_header("Content-Length", str(len(body)))
+        with contextlib.suppress(OSError):      # 받는 쪽이 먼저 끊은 것이다 — 부른 쪽이 500 을 덧쓰지 않게
+            self.end_headers()
+            self.wfile.write(body)
+        return True
 
     def _resolve(self, path, query=""):
         """(바이트, content-type). `/p/<repo>/<sha>/<sub>` 를 풀어 `resolve` 에 넘긴다 — 규칙 밖이면 `_NotFound`.

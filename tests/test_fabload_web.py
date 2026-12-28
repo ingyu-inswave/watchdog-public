@@ -1,4 +1,4 @@
-"""폰 ＋ 단추의 부하(이슈 #20679 판 Task 4) — 고리, 낱말, 숨, 눈금을 진짜 브라우저로 잰다.
+"""폰 ＋ 단추의 부하(이슈 #20679·#20769) — 고리, 낱말, 숨, 「부하 넘침」을 진짜 브라우저로 잰다.
 
 판정(크기·문턱·낱말)은 `tests/test_fabload_js.py` 가 node 로 잰다. 여기서 보는 것은 화면이다 — 무엇이 보이고, 손가락 밑에 무엇이 있고, 무엇이
 멈추고, 어느 문서가 `wd.fab.over` 를 적는가."""
@@ -70,14 +70,6 @@ const look = (page) => page.evaluate(() => {
   probe.remove();
   return out;
 });
-const gauge = (page) => page.evaluate(() => {
-  const g = document.querySelector('.fabgauge'), c = getComputedStyle(g), r = g.getBoundingClientRect(), f = g.querySelector('.gfl'), k = g.querySelector('.gmk');
-  const x = r.right - r.width / 2, under = document.elementFromPoint(x, r.bottom - 10);
-  return { display: c.display, opacity: c.opacity, visibility: c.visibility, pe: c.pointerEvents, z: Number(c.zIndex), navz: Number(getComputedStyle(document.querySelector('body > nav')).zIndex),
-    right: innerWidth - r.right, width: r.width, bottom: innerHeight - r.bottom, fill: f.getBoundingClientRect().height, fillDisplay: getComputedStyle(f).display,
-    mark: k.hidden ? '' : k.className, under: under ? (g.contains(under) ? 'gauge' : under.id || under.tagName) : '' };
-});
-const shown = (page) => page.waitForFunction(() => { const c = getComputedStyle(document.querySelector('.fabgauge')); return c.opacity === '1'; });
 const stored = (page) => page.evaluate(() => localStorage.getItem('wd.fab.over'));
 
 try {
@@ -114,24 +106,12 @@ try {
   { /* 서버가 못 읽었다 */
     const S = { load: { box: '타워', fail: ['못 읽음', '수집기 응답 없음'], o: [] } }, { ctx, page } = await open('all', PHONE, S);
     await page.waitForFunction(() => wdMenuCnt.load().v && document.querySelector('.fab.fl-none')); await settle(page);
-    await page.evaluate(() => document.body.classList.add('navhide')); await shown(page);
-    out.fail = await look(page); out.failGauge = await gauge(page); await ctx.close(); }
+    out.fail = await look(page); await ctx.close(); }
 
   for (const mode of ['off', 'fab']) { /* 설정 */
     const S = { load: load(51.6, MEM) }, { ctx, page } = await open(mode, PHONE, S);
     await page.waitForFunction(() => wdMenuCnt.load().v); await settle(page);
-    await page.evaluate(() => document.body.classList.add('navhide')); await page.waitForTimeout(500);
-    out[mode] = await look(page); out[mode + 'Gauge'] = await gauge(page);
-    await ctx.close(); }
-
-  { /* 숨김 눈금 — 읽는 동안에만, 누름은 밑의 것이 받는다 */
-    const S = { load: load(51.6) }, { ctx, page } = await open('all', PHONE, S);
-    await applied(page); await settle(page);
-    out.gaugeUp = await gauge(page);
-    await page.evaluate(() => document.body.classList.add('navhide')); await shown(page);
-    out.gaugeRead = await gauge(page);
-    await again(page, S, load(96.5)); await page.waitForTimeout(700); out.gaugeFour = await gauge(page);
-    await again(page, S, load(3.1, MEM)); await page.waitForTimeout(700); out.gaugeMem = await gauge(page);
+    out[mode] = await look(page);
     await ctx.close(); }
 
   { /* 숨은 동안 넘었다 — 다시 보일 때 쉰다. 그 사이 내려오면 안 쉰다 */
@@ -170,7 +150,7 @@ try {
     await page.waitForFunction(() => wdMenuCnt.load().v); await settle(page);
     await page.evaluate(() => document.body.classList.add('navhide')); await page.waitForTimeout(400);
     out[name] = await page.evaluate(() => ({
-      hidden: ['.fabhalo', '.fabring', '.fabword', '.fabgauge'].map((s) => getComputedStyle(document.querySelector(s)).display),
+      hidden: ['.fabhalo', '.fabring', '.fabword'].map((s) => getComputedStyle(document.querySelector(s)).display),
       aria: document.querySelector('.fabmain').getAttribute('aria-label'), tog: document.querySelector('#fabtog').getAttribute('aria-label'),
       cls: [...document.querySelector('.fab').classList].filter((c) => c.startsWith('fl-')), over: localStorage.getItem('wd.fab.over') }));
     await ctx.close(); }
@@ -191,14 +171,10 @@ try {
     out[name] = { over: await stored(page), breathe: await f.evaluate(() => document.querySelector('.fab').classList.contains('fl-breathe')) };
     await ctx.close(); }
 
-  { /* 대화 — ＋ 는 감추고 눈금만 작성 줄 위에 선다 */
+  { /* 대화 — ＋ 가 숨은 화면이라 숨을 안 쓴다 */
     const S = { load: load(51.6) }, { ctx, page } = await open('talk', PHONE, S);
-    await page.waitForFunction(() => wdMenuCnt.load().v && document.querySelector('.fabgauge.fl-on')); await shown(page);
-    out.talk = await page.evaluate(() => {
-      const r = (s) => document.querySelector(s).getBoundingClientRect();
-      return { gap: r('.sc-dockwrap').top - r('.fabgauge').bottom, main: document.querySelector('.fabmain').getClientRects().length, gtop: r('.fabgauge').top };
-    });
-    out.talkLook = await look(page);
+    await page.waitForFunction(() => wdMenuCnt.load().v && document.querySelector('.fab.fl-on')); await settle(page);
+    out.talk = await look(page); out.talkMain = await page.evaluate(() => document.querySelector('.fabmain').getClientRects().length);
     await ctx.close(); }
 } finally { await b.close(); }
 console.log(JSON.stringify(out));
@@ -243,18 +219,17 @@ def test_markup_carries_the_settings_and_the_drawing_nodes(monkeypatch):
     for part in ('class="fabhalo" aria-hidden="true"', 'class="fabring" viewBox="0 0 48 48" aria-hidden="true"',
                  'class="fabword" aria-hidden="true" hidden'):
         assert part in main
-    assert html.index('class="fabgauge" aria-hidden="true"') > html.index('<label class="fabmain"')
+    assert "fabgauge" not in html
 
 
 @needs_browser
 def test_over_load_closes_the_ring_in_warning_colour_and_names_it(seen):
     o = seen["over"]
     assert seen["errs"] == []
-    assert o["cls"] == ["fl-breathe", "fl-on", "fl-over"] and o["ring"] and o["word"] == ""
+    assert o["cls"] == ["fl-breathe", "fl-on", "fl-over", "fl-ring"] and o["ring"] and o["word"] == ""
     assert o["stroke"] == o["warn"] and float(o["offset"].rstrip("px")) == 0
     assert round(_px(o["rim"]), 1) == 10.4 and o["border"] == "rgba(0, 0, 0, 0)"
-    name = "빠른 액션 — 부하 51.6, 24코어, 주의, 작업 28개쯤이 기다린다"
-    assert o["aria"] == o["tog"] == o["title"] == name
+    assert o["aria"] == o["tog"] == o["title"] == "빠른 액션"      # 띠가 함께 서면 수는 띠의 이름이 말한다
     assert int(o["over"]) > 0
     assert round(_px(seen["four"]["rim"])) == 13
 
@@ -262,7 +237,7 @@ def test_over_load_closes_the_ring_in_warning_colour_and_names_it(seen):
 @needs_browser
 def test_it_breathes_three_times_once_and_then_stands_still(seen):
     assert seen["halo"] == [3, 2000]
-    assert seen["after"]["cls"] == ["fl-on", "fl-over"] and seen["after"]["anims"] == 0 and seen["after"]["all"] == 0
+    assert seen["after"]["cls"] == ["fl-on", "fl-over", "fl-ring"] and seen["after"]["anims"] == 0 and seen["after"]["all"] == 0
     assert "fl-breathe" not in seen["second"]["cls"] and seen["second"]["anims"] == 0   # 방금 다른 화면에서 봤다
     assert "fl-breathe" not in seen["closed"]["cls"]
 
@@ -277,7 +252,7 @@ def test_open_panel_shows_the_plain_cross_button(seen):
 @needs_browser
 def test_low_load_is_grey_open_and_idle(seen):
     o = seen["low"]
-    assert o["cls"] == ["fl-on"] and o["stroke"] == o["muted"] and float(o["offset"].rstrip("px")) == 88
+    assert o["cls"] == ["fl-on", "fl-ring"] and o["stroke"] == o["muted"] and float(o["offset"].rstrip("px")) == 88
     assert _px(o["rim"]) == 0 and o["all"] == 0 and o["over"] is None
 
 
@@ -285,37 +260,26 @@ def test_low_load_is_grey_open_and_idle(seen):
 def test_another_value_speaks_with_a_word_not_with_the_ring(seen):
     m, t = seen["mem"], seen["temp"]
     assert m["word"] == "메모리" and m["stroke"] == m["muted"] and "fl-over" not in m["cls"]
-    assert m["aria"].endswith("24코어. 메모리 92% 주의")
+    assert m["aria"] == "빠른 액션 — 메모리 주의" and t["aria"] == "빠른 액션 — 온도 위험"
     assert t["word"] == "온도" and "fl-stop" in t["wordCls"]
 
 
 @needs_browser
 def test_without_a_value_the_ring_is_dashed(seen):
     w, f = seen["wait"], seen["fail"]
-    assert w["cls"] == ["fl-none", "fl-on"] and w["dash"] != "none" and w["vop"] == "0" and w["word"] == ""
-    assert w["aria"] == "빠른 액션 — 부하 재는 중"
+    assert w["cls"] == ["fl-none", "fl-on", "fl-ring"] and w["dash"] != "none" and w["vop"] == "0" and w["word"] == ""
+    assert w["aria"] == "빠른 액션"
     assert f["word"] == "못 읽음" and f["aria"] == "빠른 액션 — 부하 못 읽음"
-    assert seen["failGauge"]["fillDisplay"] == "none" and "fl-off" in seen["failGauge"]["mark"]
 
 
 @needs_browser
-def test_off_is_the_old_button_and_fab_only_drops_the_gauge(seen):
+def test_off_is_the_old_button_and_fab_keeps_the_full_name(seen):
     off = seen["off"]
     assert not off["ring"] and off["word"] == "" and off["cls"] == [] and off["rim"] == "none" and off["over"] is None
     assert off["aria"] == off["tog"] == "빠른 액션" and off["border"] == off["control"]
-    assert seen["offGauge"]["opacity"] == "0"
-    assert seen["fab"]["ring"] and seen["fabGauge"]["opacity"] == "0"
-
-
-@needs_browser
-def test_the_gauge_stands_only_while_reading_and_takes_no_taps(seen):
-    assert seen["gaugeUp"]["opacity"] == "0" and seen["gaugeUp"]["visibility"] == "hidden"
-    g = seen["gaugeRead"]
-    assert g["opacity"] == "1" and g["pe"] == "none" and g["under"] not in ("gauge", "")
-    assert g["right"] == 1 and g["width"] == 8 and g["bottom"] == 65 and 0 < g["z"] < g["navz"]
-    assert round(g["fill"]) == 103 and g["mark"] == ""
-    assert round(seen["gaugeFour"]["fill"]) == 193
-    assert seen["gaugeMem"]["mark"] == "gmk"
+    f = seen["fab"]
+    assert f["ring"] and f["word"] == "메모리"
+    assert f["aria"] == f["title"] == "빠른 액션 — 부하 51.6, 24코어, 주의, 작업 28개쯤이 기다린다. 메모리 92% 주의"
 
 
 @needs_browser
@@ -330,13 +294,13 @@ def test_a_breath_waits_until_the_button_is_back(seen):
 @pytest.mark.parametrize("name", ["desk", "narrow"])
 def test_desktop_and_narrow_mouse_window_are_unchanged(seen, name):
     d = seen[name]
-    assert d["hidden"] == ["none"] * 4 and d["aria"] == d["tog"] == "빠른 액션" and d["cls"] == [] and d["over"] is None
+    assert d["hidden"] == ["none"] * 3 and d["aria"] == d["tog"] == "빠른 액션" and d["cls"] == [] and d["over"] is None
 
 
 @needs_browser
 def test_reduced_motion_keeps_the_picture_without_moving(seen):
     r = seen["reduced"]
-    assert r["cls"] == ["fl-on", "fl-over"] and r["all"] == 0 and r["ring"]
+    assert r["cls"] == ["fl-on", "fl-over", "fl-ring"] and r["all"] == 0 and r["ring"]
 
 
 @needs_browser
@@ -347,10 +311,8 @@ def test_a_document_that_is_not_drawn_does_not_spend_the_breath(seen):
 
 
 @needs_browser
-def test_on_the_talk_screen_the_gauge_sits_above_the_composer(seen):
-    t = seen["talk"]
-    assert t["main"] == 0 and round(t["gap"]) == 8 and t["gtop"] > 0
-    assert "fl-breathe" not in seen["talkLook"]["cls"]
+def test_on_the_talk_screen_the_button_is_hidden_and_does_not_breathe(seen):
+    assert seen["talkMain"] == 0 and "fl-breathe" not in seen["talk"]["cls"]
 
 
 # ── ＋ 판의 부하 줄과 많이 쓰는 것, 안내(Task 5) ──
@@ -385,7 +347,7 @@ async function open(name, S, o){
     if (u.pathname.endsWith('.js')) return route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
     return route.fulfill({ status: 200, contentType: 'text/html', body: '<p>x</p>' });
   });
-  if (!o.fresh) await ctx.addInitScript(() => { localStorage.setItem('wd.fab.hint', '1'); localStorage.setItem('wd.fab.moved', '1'); });
+  if (!o.fresh) await ctx.addInitScript(() => { for (const k of ['wd.fab.hint', 'wd.fab.moved', 'wd.load.strip']) localStorage.setItem(k, '1'); });
   /* 물은 때를 쪽의 시계로 적는다 — 가짜 시계도 진짜 시간만큼 함께 흘러, 바쁜 기계에서는 밖에서 센 횟수로 사이를 못 잰다 */
   await ctx.addInitScript(() => { const f = window.fetch; window.__at = []; window.fetch = function(u){ if (String(u).includes('/issues/load')) window.__at.push(Date.now()); return f.apply(this, arguments); }; });
   const page = await ctx.newPage();
@@ -523,14 +485,22 @@ try {
     await tapOpen(page); out.farEarly = await rows(); go();
     await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().v); await page.waitForTimeout(100); out.farLate = await rows();
     await page.evaluate(() => wdMenuCnt.ask(true)); await page.waitForTimeout(200); out.farAgain = await rows(); await ctx.close(); }
-  { /* 안내 — 처음엔 두 줄, 한 칸 누르면 둘 다 적는다. 앞의 것만 본 사람은 고리 줄만 */
-    const S = { load: load(9.8, null, '사무실 PC'), users: READY }, { ctx, page } = await open('all', S, { fresh: true });
+  { /* 안내(고리만) — 처음엔 두 줄, 한 칸 누르면 둘 다 적는다. 앞의 것만 본 사람은 고리 줄만. 띠의 열쇠는 안 보고 안 적는다 */
+    const S = { load: load(9.8, null, '사무실 PC'), users: READY }, { ctx, page } = await open('fab', S, { fresh: true });
     await tapOpen(page); out.hint = await see(page);
     out.hintMoved = await page.evaluate(() => { const e = document.querySelector('.fabhint [data-h="moved"]'); return [e.hidden, e.textContent]; });
     await page.tap('.fabload-row'); await page.waitForURL('**/infra#cpu');
-    out.keys = await page.evaluate(() => ['wd.fab.hint', 'wd.fab.moved'].map((k) => localStorage.getItem(k)));
+    out.keys = await page.evaluate(() => ['wd.fab.hint', 'wd.fab.moved', 'wd.load.strip'].map((k) => localStorage.getItem(k)));
     await page.goto(ORIGIN + '/inbox'); await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().v); await tapOpen(page); out.hintAgain = await see(page);
     await page.evaluate(() => localStorage.removeItem('wd.fab.moved')); await page.tap('.fabmain'); await tapOpen(page); out.hintRing = await see(page);
+    await ctx.close(); }
+  { /* 안내(띠) — 고리 안내를 이미 본 사람에게도 한 번 선다 */
+    const S = { load: load(9.8), users: READY }, { ctx, page } = await open('top', S, { fresh: true });
+    await page.evaluate(() => { localStorage.setItem('wd.fab.hint', '1'); localStorage.setItem('wd.fab.moved', '1'); });
+    await tapOpen(page); out.strip = await see(page);
+    await page.tap('.fabload-row'); await page.waitForURL('**/infra#cpu');
+    out.stripKey = await page.evaluate(() => localStorage.getItem('wd.load.strip'));
+    await page.goto(ORIGIN + '/inbox'); await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().v); await tapOpen(page); out.stripAgain = await see(page);
     await ctx.close(); }
   { /* 작은 폰에서 긴 판 — 바닥이 보이게 열린다 */
     const S = { load: load(51.6, [['temp', '온도', '91°', 'stop'], ['disk', '디스크 /', '87%', 'warn'], ...MEM, ['cpu', 'CPU', '못 읽음', 'off']]), users: READY };
@@ -554,7 +524,8 @@ def panel(tmp_path_factory):
         rows = '<style>.fabacts .msr{max-width:1.2em;overflow:hidden}</style>' + "".join(f'<div style="height:40px">글 {i}</div>' for i in range(60))
         acts = [(f"k{i}", f"칸 {i}", ic, f"/k{i}") for i, ic in enumerate(("edit", "flag", "tune", "chat", "push_pin", "more_horiz", "check_circle"))]
         pages = {}
-        for name, args in (("all", ("all", "1", "1")), ("nousers", ("all", "1", "0")), ("off", ("off", "1", "1"))):
+        for name, args in (("all", ("all", "1", "1")), ("nousers", ("all", "1", "0")), ("off", ("off", "1", "1")), ("fab", ("fab", "1", "1")),
+                           ("top", ("top", "1", "1"))):
             ui.set_fab(*args)
             pages[name] = inline_assets(ui.page("인박스", rows, active="/inbox", acts=acts))
     finally:
@@ -678,8 +649,10 @@ def test_without_a_value_the_row_says_why_or_is_absent(panel):
 def test_first_use_hints_name_the_box_and_go_away_after_one_press(panel):
     assert panel["hint"]["hint"] == ["누른 채 밀어서 떼도 된다.", "＋ 둘레가 사무실 PC 부하다. 다 차면 코어 수만큼 일하는 중이다."]
     assert panel["hintMoved"] == [True, "저장소와 인박스는 「메뉴」로 옮겼다."]      # 내 메뉴를 안 고른 콘솔은 두 칸이 남아 옮긴 말이 없다
-    assert panel["keys"] == ["1", "1"] and panel["hintAgain"]["hint"] == []
+    assert panel["keys"] == ["1", "1", None] and panel["hintAgain"]["hint"] == []
     assert panel["hintRing"]["hint"] == ["＋ 둘레가 사무실 PC 부하다. 다 차면 코어 수만큼 일하는 중이다."]
+    assert panel["strip"]["hint"] == ["맨 위 띠가 타워 부하다. 여덟 칸이 다 차면 코어 24개가 다 일한다. 넘으면 칸이 이어져 두꺼워지고, 그 아랫줄이 차례를 기다리는 작업이다."]
+    assert panel["stripKey"] == "1" and panel["stripAgain"]["hint"] == []
 
 
 @needs_browser
@@ -700,6 +673,177 @@ def test_a_panel_opened_before_the_first_answer_gets_the_other_pcs(panel):
 def test_desktop_pills_have_neither_row_nor_hint(panel):
     d = panel["desk"]
     assert d["on"] and d["row"] == "" and d["hint"] == [] and not d["users"] and panel["deskN"] == 0
+
+
+# ── 띠가 서는 값의 ＋ — 고리 없이 낱말(이슈 #20769) ──────────────────────────────────────────────────
+_NOTE = r"""
+import { chromium } from '__PW__';
+import fs from 'fs';
+const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), ORIGIN = 'https://wd.test', out = {};
+const load = (l, o) => ({ box: '타워', cores: 24, l: [l, l, l], lv: l > 30 ? 'stop' : l > 24 ? 'warn' : '', o: o || [] });
+const DISK = [['disk', '디스크 /', '87%', 'warn']], FAIL = { box: '타워', fail: ['못 읽음', '수집기 응답 없음'], o: [] };
+let at = 1;
+const b = await chromium.launch();
+const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+async function open(name, S, o){
+  const ctx = await b.newContext({ ...PHONE, ...(o || {}) });
+  await ctx.route('**/*', async (route) => {
+    const u = new URL(route.request().url());
+    if (u.pathname === '/menu-counts') {
+      if (S.hang) return;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ at: ++at, n: {}, b: {}, load: S.load }) });
+    }
+    if (u.pathname === '/inbox') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P[name] });
+    if (u.pathname.endsWith('.js')) return route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
+    return route.fulfill({ status: 200, contentType: 'text/html', body: '<p>x</p>' });
+  });
+  const page = await ctx.newPage();
+  await page.clock.install();
+  const errs = []; page.on('pageerror', (e) => errs.push(String(e)));
+  await page.goto(ORIGIN + '/inbox');
+  if (!S.hang) await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().v && document.querySelector('.fab.fl-on'));
+  return { ctx, page, errs };
+}
+/* 답 하나를 받아 그릴 때까지 — 낮은 값과 같은 값은 받은 때(`t`)로 가른다 */
+async function send(page, S, l){
+  S.load = l;
+  const t = await page.evaluate(() => wdMenuCnt.load().t || 0);
+  await page.clock.runFor(10);
+  await page.evaluate(() => wdMenuCnt.ask(true));
+  await page.waitForFunction((x) => wdMenuCnt.load().t > x, t);
+}
+const see = (page) => page.evaluate(() => {
+  const fab = document.querySelector('.fab'), main = document.querySelector('.fabmain'), w = fab.querySelector('.fabword');
+  const before = getComputedStyle(main, '::before'), probe = document.createElement('i'); document.body.append(probe); probe.style.color = 'var(--control-border)';
+  const control = getComputedStyle(probe).color; probe.remove();
+  const vis = (s) => getComputedStyle(fab.querySelector(s)).display !== 'none';
+  return { word: getComputedStyle(w).display !== 'none' && w.getClientRects().length ? w.textContent : '', cls: w.className, ringCls: fab.classList.contains('fl-ring'),
+    ring: vis('.fabring'), halo: vis('.fabhalo'), rim: before.content === 'none' ? 'none' : before.boxShadow, border: getComputedStyle(main).borderTopColor, control,
+    anims: document.getAnimations().filter((a) => a.animationName === 'fab-br').length, aria: main.getAttribute('aria-label'), title: main.title,
+    tog: document.querySelector('#fabtog').getAttribute('aria-label') };
+});
+const hide = (page, on) => page.evaluate((v) => document.body.classList.toggle('navhide', v), on);
+const panel = async (page, on) => { await page.tap('.fabmain'); await page.waitForFunction((v) => document.querySelector('#fabtog').checked === v, on); };
+try {
+  { /* 낮음 → 디스크 → 넘음 → 6초 */
+    const S = { load: load(3.1) }, { ctx, page, errs } = await open('top', S);
+    out.low = await see(page);
+    await send(page, S, load(3.1, DISK)); out.disk = await see(page);
+    await send(page, S, load(26.0, DISK)); out.note = await see(page);
+    await page.clock.runFor(4000); out.note4 = await see(page);
+    await page.clock.runFor(2500); out.noteEnd = await see(page);
+    await send(page, S, load(3.1, DISK)); await send(page, S, load(26.0, DISK)); out.again = await see(page);
+    out.errs = errs; await ctx.close(); }
+  { /* 6초 안에 내려오거나 끊기면 바로 걷힌다 */
+    const S = { load: load(3.1) }, { ctx, page } = await open('bot', S);
+    await send(page, S, load(51.6)); out.stop = await see(page);
+    await send(page, S, load(3.2)); out.down = await see(page);
+    await ctx.close();
+    const T = { load: load(3.1) }, t = await open('both', T);
+    await send(t.page, T, load(26.0)); out.both = await see(t.page);
+    await send(t.page, T, FAIL); out.cut = await see(t.page);
+    await t.ctx.close(); }
+  { /* ＋ 가 숨은 화면에서 넘으면 다음 화면에서 한 번 */
+    const S = { load: load(3.1) }, { ctx, page } = await open('top', S);
+    await hide(page, true); await send(page, S, load(26.0)); out.hidden = await see(page);
+    await page.goto(ORIGIN + '/inbox'); await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().v); await page.clock.runFor(100); out.owed = await see(page);
+    await page.goto(ORIGIN + '/inbox'); await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().v); await page.clock.runFor(100); out.owedOnce = await see(page);
+    await ctx.close(); }
+  { /* 낱말이 선 채로 판을 펴면 닫을 때 처음부터 */
+    const S = { load: load(3.1) }, { ctx, page } = await open('top', S);
+    await send(page, S, load(26.0)); await page.clock.runFor(4000);
+    await panel(page, true); await page.clock.runFor(5000); await panel(page, false); await page.clock.runFor(100); out.reshown = await see(page);
+    await page.clock.runFor(4000); out.reshown4 = await see(page);
+    await page.clock.runFor(2500); out.reshownEnd = await see(page);
+    await ctx.close(); }
+  for (const [key, name, opts] of [['mute', 'mute'], ['reduced', 'top', { reducedMotion: 'reduce' }], ['topfab', 'topfab'], ['all', 'all']]) {
+    const S = { load: load(3.1) }, { ctx, page } = await open(name, S, opts);
+    await send(page, S, load(26.0)); out[key] = await see(page);
+    if (name === 'all' || name === 'topfab') { await send(page, S, load(26.1, DISK)); out[key + 'Disk'] = await see(page); }
+    await ctx.close(); }
+  for (const [key, S] of [['wait', { hang: true }], ['fail', { load: FAIL }]]) {
+    const { ctx, page } = await open('top', S);
+    await page.waitForSelector('.fab.fl-none', { state: 'attached' }); out[key] = await see(page); await ctx.close(); }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def noted(tmp_path_factory):
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(ui, "_FAB", ui.fab_shell())
+        mp.setattr(ui, "hotkeys_on", lambda: False)
+        pages = {}
+        for name, mode, breath in (("top", "top", "1"), ("bot", "bot", "1"), ("both", "both", "1"), ("topfab", "topfab", "1"), ("all", "all", "1"),
+                                   ("mute", "top", "0")):
+            ui.set_fab(mode, breath, "1")
+            pages[name] = inline_assets(ui.page("인박스", "<p>x</p>", active="/inbox"))
+    finally:
+        mp.undo()
+    d = tmp_path_factory.mktemp("fabnote")
+    (d / "pages.json").write_text(json.dumps(pages), encoding="utf-8")
+    (d / "run.mjs").write_text(_NOTE.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    p = subprocess.run(["node", str(d / "run.mjs"), str(d / "pages.json")], capture_output=True, text=True, timeout=300)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def _plain(o):
+    """고리도 숨도 두꺼운 테도 없는 지금의 ＋."""
+    return not (o["ringCls"] or o["ring"] or o["halo"] or o["anims"]) and o["rim"] == "none" and o["border"] == o["control"]
+
+
+def _names(o, want):
+    return o["aria"] == o["tog"] == o["title"] == want
+
+
+@needs_browser
+def test_a_strip_value_leaves_the_button_plain_and_names_only_the_word(noted):
+    assert noted["errs"] == []
+    assert _plain(noted["low"]) and noted["low"]["word"] == "" and _names(noted["low"], "빠른 액션")
+    assert _plain(noted["disk"]) and noted["disk"]["word"] == "디스크" and _names(noted["disk"], "빠른 액션 — 디스크 주의")
+    assert noted["wait"]["word"] == "" and _names(noted["wait"], "빠른 액션")
+    assert noted["fail"]["word"] == "못 읽음" and _names(noted["fail"], "빠른 액션 — 부하 못 읽음")
+
+
+@needs_browser
+def test_over_load_stands_a_word_for_six_seconds_and_gives_the_old_one_back(noted):
+    n = noted["note"]
+    assert _plain(n) and n["word"] == "부하 넘침" and n["cls"] == "fabword" and _names(n, "빠른 액션 — 부하 넘침")
+    assert noted["note4"]["word"] == "부하 넘침"
+    assert noted["noteEnd"]["word"] == "디스크" and _names(noted["noteEnd"], "빠른 액션 — 디스크 주의")
+    assert noted["again"]["word"] == "디스크"                    # 10분 안에 다시 넘었다
+    assert noted["stop"]["word"] == "부하 넘침" and noted["stop"]["cls"] == "fabword fl-stop"
+
+
+@needs_browser
+def test_the_word_goes_at_once_when_the_load_drops_or_the_value_is_gone(noted):
+    assert noted["down"]["word"] == "" and _names(noted["down"], "빠른 액션")
+    assert noted["both"]["word"] == "부하 넘침"
+    assert noted["cut"]["word"] == "못 읽음" and _names(noted["cut"], "빠른 액션 — 부하 못 읽음")
+
+
+@needs_browser
+def test_the_word_waits_for_the_button_and_stands_again_after_the_panel(noted):
+    assert noted["hidden"]["word"] != "부하 넘침"
+    assert noted["owed"]["word"] == "부하 넘침" and noted["owedOnce"]["word"] == ""
+    assert noted["reshown"]["word"] == "부하 넘침" and noted["reshown4"]["word"] == "부하 넘침" and noted["reshownEnd"]["word"] == ""
+
+
+@needs_browser
+def test_breath_off_drops_the_word_and_reduced_motion_keeps_it(noted):
+    assert noted["mute"]["word"] == "" and _names(noted["mute"], "빠른 액션")
+    assert noted["reduced"]["word"] == "부하 넘침"
+
+
+@needs_browser
+@pytest.mark.parametrize("name", ["topfab", "all"])
+def test_a_ring_value_breathes_and_has_no_over_word(noted, name):
+    o, d = noted[name], noted[name + "Disk"]
+    assert o["ringCls"] and o["ring"] and o["anims"] == 1 and o["word"] == "" and _names(o, "빠른 액션")
+    assert d["word"] == "디스크" and _names(d, "빠른 액션 — 디스크 주의")
 
 
 # ── 칸의 차례(이슈 #20679 Task 6, 설계 7절) — 화면 좌표로 읽는다. 첫째가 오른쪽 아래고 왼쪽으로, 넷이 차면 윗줄 오른쪽부터다 ──────────
@@ -822,7 +966,7 @@ def order(tmp_path_factory):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
-_HERE_FULL = ["작업", "만든 순", "맡길 거리", "필터 칸", "목록 짜임", "모두 펼치기", "더 보기"]
+_HERE_FULL = ["작업", "만든 순", "맡길 거리", "필터 칸", "모두 펼치기", "더 보기"]
 
 
 @needs_browser
@@ -866,10 +1010,11 @@ def test_scope_and_inbox_cells_stay_where_there_is_no_menu_cell(order):
     assert none["back"] == ["/issues", 0]        # 뒤로 한 번은 고르개만 닫는다
 
 
-def test_the_gauge_hides_with_the_button_when_something_else_takes_the_corner():
-    """글 칸 초점(단계 칸), 여기서 묻기, 이슈 창이 덮은 목록, 묻는 줄이 ＋ 를 감추면 눈금도 함께 감춘다(설계 6.3)."""
-    for name, head in (("stage.css", "body.stage:has("), ("herask.css", "html.here-on :is("), ("issuewin.css", "html.iw-open.iw-cover body :is("),
-                       ("issuewin.css", "body:has(.iw-dock>.iw-ask:not([hidden])) :is(")):
-        with open(os.path.join(os.path.dirname(ui.__file__), "web", name), encoding="utf-8") as f:
-            rules = [ln for ln in f if ln.strip().startswith(head) and ".fab," in ln and "display:none" in ln]
-        assert rules and all(".fabgauge" in ln for ln in rules), (name, head)
+def test_the_right_edge_gauge_is_gone():
+    """오른쪽 눈금(이슈 #20679)은 어느 설정에서도 없다(이슈 #20769) — 마크업에도 CSS 에도."""
+    web = os.path.join(os.path.dirname(ui.__file__), "web")
+    for name in sorted(os.listdir(web)):
+        if name.endswith((".css", ".js")):
+            with open(os.path.join(web, name), encoding="utf-8") as f:
+                assert "fabgauge" not in f.read(), name
+    assert "fabgauge" not in ui.fab_html()

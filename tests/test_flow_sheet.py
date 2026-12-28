@@ -56,8 +56,10 @@ def test_issueless_row_sheet_is_short_and_goes_to_the_session_list():
 
 
 def test_halt_row_has_no_sheet():
-    h = fv._halt_row("develop", "", NOW)
-    assert "data-lp" not in h and "rp-acts" not in h
+    h = fv.render_list([], token="T", halts=[("develop", "까닭")], now=NOW)
+    h = h[h.index('<div class="wf-row"'):]
+    assert 'data-key="halt-develop"' in h and "data-noiid" in h
+    assert not [x for x in ("data-lp-m", "data-lp-t", "rp-acts", "rp-info", "rowmenu", "data-swipe") if x in re.sub(r"<a .*?</a>", "", h, flags=re.S)]
 
 
 def test_decision_row_carries_the_shared_board_and_its_primary():
@@ -149,7 +151,7 @@ def test_running_row_sheet_opens_the_latest_session_spot():
 
 # ── 값 표(이슈 #20284 S4) ─────────────────────────────────────────────────────
 
-VT_ORDER = ["stage", "now", "block", "report", "merge", "first", "left", "closed", "repo", "note"]
+VT_ORDER = ["stage", "now", "block", "report", "merge", "holds", "first", "left", "closed", "repo", "note"]
 
 
 def _brief(first, *, state="open", closed="", blocking=(), left=()):

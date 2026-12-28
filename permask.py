@@ -949,6 +949,7 @@ _CSS = (":root{color-scheme:light dark;--bg:#fafafa;--fg:#1b1b1f;--muted:#5f6368
         ".acts{display:flex;gap:10px;margin-top:10px}.acts button{flex:1;font:inherit;font-weight:600;"
         "padding:14px 0;border-radius:10px;border:0;color:#fff}"
         ".allow{background:var(--ok)}.deny{background:var(--bad)}.big{font-size:1.1rem;font-weight:600}"
+        "a.card{display:block;text-align:center;font-weight:600;color:var(--fg)}"
         ".nback{font:inherit;font-weight:600;min-height:44px;padding:8px 14px;margin:0 0 12px;border-radius:10px;"
         "border:1px solid var(--line);background:var(--card);color:var(--fg)}")
 
@@ -1057,6 +1058,15 @@ def render_closed(conn, row, head="", note="", answered=False):
 
 def render_missing():
     return _doc("권한 요청", '<h1>열 수 없는 주소다</h1><p class="meta">주소를 다시 확인하라.</p>')
+
+
+def render_refused(key, message):
+    """거절 사유가 비밀값 문에 걸렸다(이슈 #20765) — 답은 적지 않았고 요청은 열린 채다. 이 화면에는 쓰기 토큰이 없어 넘기는 단추 없이 고치러
+    돌아가는 길만 낸다. CSP 가 `NOTEBACK_JS` 밖의 스크립트를 막아 뒤로 단추 대신 답하는 화면의 링크다."""
+    body = ('<h1>저장하지 않았다</h1>'
+            f'<div class="card"><p class="big">{html.escape(message)}</p><p>답은 보내지 않았다. 요청은 열린 채다.</p></div>'
+            f'<a class="card" href="{ui.base()}/perm/{html.escape(key)}">고쳐 쓴다</a>')
+    return _doc("권한 요청", body)
 
 
 def answer_page(conn, key, decision, reason, ua, *, now=None):

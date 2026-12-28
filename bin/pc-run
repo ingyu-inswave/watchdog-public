@@ -114,15 +114,16 @@ def _usage(args, why):
 
 # ── 바깥과 닿는 셋 ───────────────────────────────────────────────────────────
 
-def make_api(src):
+def make_api(src=None):
     """콘솔 API 한 번 → JSON 사전. 토큰 없음·못 닿음·HTTP 오류·꼴 틀림은 모두 `pcrun.ApiDown`, 콘솔이 이 PC 의 이름을 몰라 거절한 것만
-    `pcrun.NoName` 이다."""
+    `pcrun.NoName` 이다. `src` 를 안 주면 부를 때마다 토큰을 찾는다 — 실행이 도는 몇십 분 사이에 토큰 파일이 바뀔 수 있다(이슈 #20757)."""
     def api(action, form):
-        if not src[0]:
+        token, base = src or config.cli_token()
+        if not token:
             raise pcrun.ApiDown("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
         try:
             with config.cli_request("pc-run", f"/api/pcs/{action}", data=form, method="POST", timeout=30,
-                                    resolved=src, headers=config.here_headers()) as r:
+                                    resolved=(token, base), headers=config.here_headers()) as r:
                 got = json.loads(r.read().decode("utf-8", "replace") or "{}")
         except urllib.error.HTTPError as e:  # URLError 의 하위 — 먼저 가른다
             raw = e.read().decode("utf-8", "replace").strip()
@@ -135,7 +136,7 @@ def make_api(src):
                 raise pcrun.NoName(why) from None
             raise pcrun.ApiDown(f"HTTP {e.code} {why[:200]}".strip()) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
-            raise pcrun.ApiDown(f"{src[1].rstrip('/')} — {getattr(e, 'reason', None) or e}") from None
+            raise pcrun.ApiDown(f"{base.rstrip('/')} — {getattr(e, 'reason', None) or e}") from None
         if not isinstance(got, dict):
             raise pcrun.ApiDown("콘솔 답이 사전이 아니다")
         return got
@@ -230,11 +231,10 @@ def main(argv):
         opts = parse(args)
     except _Usage as e:
         return _usage(args, str(e))
-    src = config.cli_token()
     out = sys.stdout.buffer
     signal.signal(signal.SIGTERM, _on_term)
     try:
-        return pcrun.run(opts, cwd=os.getcwd(), env=dict(os.environ), api=make_api(src), ssh=ssh, local=local, out=out)
+        return pcrun.run(opts, cwd=os.getcwd(), env=dict(os.environ), api=make_api(), ssh=ssh, local=local, out=out)
     except (KeyboardInterrupt, SystemExit) as exc:
         why = "Ctrl+C" if isinstance(exc, KeyboardInterrupt) else "SIGTERM"
         try:

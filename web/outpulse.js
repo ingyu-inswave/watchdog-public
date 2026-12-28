@@ -1,4 +1,4 @@
-/* 진행 중 줄의 출력 칸과 「진행 중」 머리의 합(이슈 #20699, 설계 specs/2026-12-24-row-tokens-20699-design.md 3절) — `flow_view.render_page` 끝 인라인.
+/* 처리 중 줄의 출력 칸(이슈 #20699, 설계 specs/2026-12-24-row-tokens-20699-design.md 3절 → #20762) — `flow_view.render_page` 끝 인라인.
    칸의 html 은 `pulse_view.py` 가 짓고, 여기는 목록이 보이는 동안 5초마다 `GET /issues/pulse` 를 받아 그 칸을 고친다. 글은 답의 `say` 를 그대로
    쓴다(문장은 `pulse_view.said` 한 곳에만 있다). `sub`·`subm` 은 서버가 이스케이프한 html 이고 나머지는 글이다.
 
@@ -6,8 +6,9 @@
      값을 실어 왔으면 그쪽을 쥔다. 그래서 숫자는 줄지 않는다.
    - 쥔 값보다 작은 답은 늦게 닿은 옛 답이라 버린다. 25초 넘게 작은 값만 오면 기록이 새로 시작한 것이라 받아들인다.
    - 답에서 빠진 열쇠는 그대로 둔다. 권한 요청을 막 닫은 줄처럼 잠깐 빠지는 줄이 있다.
-   - 머리의 합은 답이 아니라 화면에 보이는 줄에서 낸다. 게이트를 기다리며 쉬는 세션은 열쇠 둘로 와서 답을 더하면 두 번 든다.
+   - 합(⋯ 메뉴의 「처리 중 합계」)은 답이 아니라 화면에 보이는 줄에서 낸다. 게이트를 기다리며 쉬는 세션은 열쇠 둘로 와서 답을 더하면 두 번 든다.
    - 토큰을 모르는 줄에는 숫자도 막대도 없다. 0 으로 적지 않는다.
+   - 작업 탭의 칸(`.slim`, 이슈 #20762)은 막대와 「34.7K 토큰」뿐이다. 「+N」 조각도, 「조용함」으로 바꿀 표지도 없어 숫자와 막대만 고친다.
    순수 부분은 `window.wdOutPulse.pure` 로 내놓는다(tests/test_outpulse_js.py). 화면은 tests/live/row-tokens.mjs 가 잰다. */
 (function () {
 'use strict';
@@ -111,6 +112,7 @@ function rise(box) {
    데스크톱에서는 조각을 띄우지 않는다. 폰의 조각은 막대 왼쪽이라 겹치지 않는다(`.wtk-d` 가 안 보인다) */
 function chip(c, n) {
   var p = c.querySelector('.wtk-plus'), d = c.querySelector('.wtk-d'), me = {}, ms = F.K.tkPlus;
+  if (!p) return;                            // 작업 탭의 칸 — 숫자가 세어 오르는 것으로 말한다
   if (c.getAttribute('data-k')) {
     if (d.getClientRects().length) return;
     d = null;
@@ -170,7 +172,8 @@ function wake(row) {
   if (was.why) was.why.innerHTML = was.inner;
 }
 function put(c, e, st) {
-  var s = e.say, k = c.getAttribute('data-k'), row = c.closest('.wf-row'), b = c.querySelector('.wtk-num>b'), run = c.querySelector('.wtk-run');
+  var s = e.say, k = c.getAttribute('data-k'), slim = c.classList.contains('slim'), row = slim ? null : c.closest('.wf-row'),
+      nums = c.querySelector('.wtk-num'), b = nums && nums.querySelector('b'), run = c.querySelector('.wtk-run');
   attr(c, 'data-k', e.wait.k);
   attr(c, 'title', s.tip);
   attr(c, 'aria-label', s.tip);
@@ -179,10 +182,10 @@ function put(c, e, st) {
   html(c.querySelector('.wtk-m'), s.subm);
   bars(c, e);
   if (st.to != null) {
-    if (!b && run) {
+    if (!b && nums) {                        // 토큰을 이제 막 읽었다 — 작업 탭의 칸은 비어 있어 단위 글까지 넣는다
       b = document.createElement('b');
-      run.parentNode.insertBefore(b, run);
-      run.parentNode.insertBefore(document.createTextNode(' '), run);
+      nums.insertBefore(document.createTextNode(slim ? ' 토큰' : ' '), nums.firstChild);
+      nums.insertBefore(b, nums.firstChild);
     }
     attr(c, 'data-n', String(st.to));
     if (b) roll(b, st.from, st.to);
@@ -192,24 +195,24 @@ function put(c, e, st) {
   if (st.plus) { rise(c.querySelector('.wtk-bars')); chip(c, st.plus); }
 }
 
-/* ── 머리의 합 ── */
+/* ── ⋯ 의 「처리 중 합계」 ── */
 function total(move) {
-  var sec = document.getElementById('wf-g-run'), t = sec && sec.querySelector('[data-tka]'), got = [], live = false;
+  var t = document.querySelector('[data-tka]'), got = [], live = false;
   if (!t) return;
-  each(sec.querySelectorAll('.wf-tk[data-tk]'), function (c) {
+  each(document.querySelectorAll('#wf-g-run .wf-tk[data-tk]'), function (c) {
     var h = held[c.getAttribute('data-tk')] || {}, n = num(c);
     if (n === null || !shown(c)) return;
     got.push({round: n, bars: h.bars});
     live = live || !!h.live;
   });
-  t.style.display = got.length ? '' : 'none';                /* 남은 줄이 모두 토큰을 모른다 — 「합 0」은 거짓이다 */
+  t.hidden = !got.length;                    /* 도는 것이 없거나 남은 줄이 모두 토큰을 모른다 — 「합 0」은 거짓이다 */
   if (!got.length) return;
   var s = sum(got), was = num(t), up = move && s.n > was, box = t.querySelector('.wtk-bars');
   attr(t, 'data-n', String(s.n));
   roll(t.querySelector('b'), up ? was : s.n, s.n);
   if (!s.bars) return;                       // 목록이 막 갈려 막대를 아직 못 받은 줄이 있다 — 서버가 그린 막대가 더 새것이다
   minutes(box, s.bars, TOTAL_FULL, live);
-  attr(t, 'title', '진행 중 ' + got.length + '개 줄의 이번 회차 출력 합 ' + s.n.toLocaleString('en-US') + '토큰 · 최근 10분 '
+  attr(t, 'title', '처리 중 ' + got.length + '개 줄의 이번 회차 출력 합 ' + s.n.toLocaleString('en-US') + '토큰 · 최근 10분 '
     + s.bars.reduce(function (a, b) { return a + b; }, 0).toLocaleString('en-US') + '토큰');
   if (up) rise(box);
 }

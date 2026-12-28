@@ -1003,6 +1003,7 @@ def test_measure_without_a_window_says_unknown_and_never_speaks(monkeypatch, tmp
 def test_the_line_follows_the_setting_and_a_session_without_an_issue_wraps_up(api, tmp_path, monkeypatch):
     import defaults
     site = tmp_path / "site.toml"
+    ar_helpers.set_knobs(monkeypatch, step=0.1)                 # 말은 도는 턴에만 넣는다. 감독이 도는 턴을 볼 만큼 끈다
     site.write_text(ar_helpers.SITE + "context = 1000\n", encoding="utf-8")
     with_db(lambda c: defaults.put(c, "launch.ctx_max", "50"))
     id8, sid = start(api, "TOK 600 SHELL")

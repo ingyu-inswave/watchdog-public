@@ -739,7 +739,7 @@ def _enqueue_after(conn, cid):
     if row is None:
         return
     try:
-        sessionchat.enqueue_after(conn, row, turn=sessionchat.turn_only(conn, cid))
+        sessionchat.enqueue_after(conn, row)
     except (sqlite3.Error, work.Refused) as e:
         tracker.set_session_chat_state(conn, cid, "failed", reason=f"{sessionchat.AFTER_ENQUEUE_FAIL}: {e}",
                                        only_from="after")

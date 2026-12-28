@@ -964,6 +964,16 @@ def test_card_links_existing_refs_in_green_and_detail(conn):
     assert f"#{gone}" in html
 
 
+@pytest.mark.parametrize("digits", [19, 5000])
+def test_card_with_too_long_number_keeps_other_links(conn, digits):
+    """초록 글에 이슈 번호일 수 없는 긴 숫자가 있어도 화면이 뜨고 나머지 링크가 산다(이슈 #20732)."""
+    iid = tracker.create(conn, "기준", size="M")
+    tracker.merge_req_create(conn, iid, "i1-x", f"초록 #{iid} 와 #{'9' * digits}")
+    conn.commit()
+    html = merge_queue.render_page("tok", show_all=True)
+    assert f'초록 <a href="/issues/{iid}">#{iid}</a> 와 #{"9" * digits}' in html
+
+
 def test_card_ref_query_runs_once_per_page(conn, monkeypatch):
     iid = tracker.create(conn, "기준", size="M")
     for i in range(3):

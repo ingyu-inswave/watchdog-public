@@ -295,7 +295,8 @@ def test_html_reply_keeps_only_the_reason(rig):
 
 
 def test_token_is_scrubbed_from_any_reply(rig):
-    for form in (TOKEN, json.dumps(TOKEN)[1:-1].replace("/", "\\/"), urllib.parse.quote(TOKEN, safe="")):
+    import devdoor
+    for form in (TOKEN, devdoor.page_token(TOKEN), json.dumps(TOKEN)[1:-1].replace("/", "\\/"), urllib.parse.quote(TOKEN, safe="")):
         rig.console.reply = lambda h, r, f=form: say(h, 200, json.dumps({"a": 1}) + f, "application/json")
         body = rig.ask("GET", f"/api/issues/{rig.mine}")[2].decode()
         assert form not in body and "***" in body

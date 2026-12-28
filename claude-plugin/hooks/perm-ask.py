@@ -384,15 +384,14 @@ def run(data, env=None, guard=None):
         return None
     sys.path.insert(0, tree)
     import config
-    token, base = config.cli_token()
-    if not token or not base:
+    if not all(config.cli_token()):
         return None
-    src = (token, base)
 
     def call(path, body=None, timeout=REQ_TIMEOUT):
+        # 토큰은 부를 때마다 다시 찾는다 — 며칠을 기다리는 사이에 토큰 파일이 바뀐다(이슈 #20757)
         with config.cli_request("perm-ask", path, data=body, method="POST" if body is not None else "GET",
                                 headers={"Content-Type": "application/json"} if body is not None else None,
-                                timeout=timeout, resolved=src) as r:
+                                timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
 
     sid = data.get("session_id") if isinstance(data.get("session_id"), str) else ""

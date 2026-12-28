@@ -1,24 +1,27 @@
-/* 폰 ＋ 단추의 부하(이슈 #20679) — 고리·낱말·눈금과 ＋ 판의 부하 줄이 타워 부하를 말한다. 정본은
-   specs/2026-12-24-fab-load-20679-mockups/decisions.md 3·6절이다.
+/* 폰 ＋ 단추의 부하(이슈 #20679) — 고리·낱말과 ＋ 판의 부하 줄이 타워 부하를 말한다. 정본은
+   specs/2026-12-24-fab-load-20679-mockups/decisions.md 3·6절이고, 어디에 서는지(띠와 고리)는
+   specs/2026-12-28-load-strip-20769-mockups/decisions.md 0·4.3·4.7·4.8절이다.
      - 정도(주의·위험)는 서버의 `statusbar` 판정(`load.lv`, `load.o`)을 그대로 쓴다. 여기서 다시 판정하지 않고 새 문턱을 두지 않는다. 코어 수는
-       크기(고리 길이·두께, 눈금 높이, 막대)를 셈하는 데만 쓴다.
+       크기(고리 길이·두께, 막대)를 셈하는 데만 쓴다.
      - 값은 `wdMenuCnt.load()`(web/menucnt.js)가 `GET /menu-counts` 의 답에서 낸다. 새 요청은 없다.
      - 손맛 상수(숨·붙드는 시간)는 `esqFeel.K` 를 부른 쪽이 넘긴다.
    DOM 도 저장소도 안 보는 판정은 `pure` 에 모았다(tests/test_fabload_js.py 가 node 로 잰다). 돌려주는 것은 글자 그대로라 HTML 이스케이프는
    그리는 쪽이 한다(상자 이름, 이슈 제목).
 
-   그리는 것(이 파일의 뒤쪽, tests/test_fabload_web.py) — 폰 판정에서만. `.fab` 에 `fl-on`(부하를 그린다)·`fl-over`(닫힌 고리)·`fl-stop`·`fl-none`
-   (값 없음, 점선)·`fl-breathe`(숨)·`fl-still`(첫 그림, 전환 없음)을 달고, 눈금 `.fabgauge` 에도 앞의 넷과 `fl-still` 을 단다. 손가락이 쥔 단추는
-   다시 짓지 않는다. 숨의 기억 `localStorage` `wd.fab.over`+경로 접두는 그려지는 문서만 적는다 — 폰 단계 껍데기의 가려진 칸은 값을 받아도
-   숨을 써 버리지 않는다. `wdFabLoad.paint()` 는 menucnt.js 가 답마다 부르고, `opened()`·`closed()` 는 fab.js 가 판을 펴고 접을 때 부른다.
+   그리는 것(이 파일의 뒤쪽, tests/test_fabload_web.py) — 폰 판정에서만. `.fab` 에 `fl-on`(부하를 그린다, 낱말)·`fl-ring`(고리가 서는 값)·`fl-over`
+   (닫힌 고리)·`fl-stop`·`fl-none`(값 없음, 점선)·`fl-breathe`(숨)·`fl-still`(첫 그림, 전환 없음)을 단다. 손가락이 쥔 단추는 다시 짓지 않는다.
+   넘는 순간은 고리가 서면 숨, 띠만 서면 ＋ 위 낱말 「부하 넘침」이 6초 선다(`noting`). 띠가 서는 값의 ＋ 는 이름에 단추 위 낱말만 붙인다.
+   숨의 기억 `localStorage` `wd.fab.over`+경로 접두는 그려지는 문서만 적는다 — 폰 단계 껍데기의 가려진 칸은 값을 받아도 숨을 써 버리지 않는다. `wdFabLoad.paint()` 는 menucnt.js 가 답마다 부르고, `opened()`·`closed()` 는 fab.js 가 판을 펴고 접을 때 부른다.
 
    판의 부하 줄(`.fabload`, 6.4) — 줄의 유무(부하 줄, 탈 난 값마다의 줄, 많이 쓰는 것)는 `opened()` 에서 한 번 정하고 `closed()` 까지 글·수·막대·
    정도만 고친다. 미는 손가락 밑에서 칸이 움직이면 안 된다. 값이 하나도 오기 전에 폈으면 다른 PC 의 줄만 첫 값이 온 때 더한다. 많이 쓰는 것은 넘은 채 펼 때만 서고 두 줄 높이를 처음부터 잡는다. 그 값
-   `GET /issues/load?users=1` 은 펼 때 묻고, `ready` 가 아니면 2초 뒤 다시 묻되 다섯 번에 그친다. `hint()` 는 처음 안내의 고리 줄 글이다(fab.js). */
+   `GET /issues/load?users=1` 은 펼 때 묻고, `ready` 가 아니면 2초 뒤 다시 묻되 다섯 번에 그친다. `hint()` 는 처음 안내의 고리·띠 줄 글이고
+   `learned()` 는 띠 안내를 본 것을 적는다(`wd.load.strip`, fab.js). */
 (function(){
   if(window.wdFabLoad)return;
   var STALE_MS=60000;                                   /* menucnt.js 의 STALE_MS 와 같다(설계 6.1) */
   var NAMES={temp:'온도',disk:'디스크',mem:'메모리',cpu:'CPU'};      /* 넷 다 받침이 없어 조사는 「가」다 */
+  var NOTE='부하 넘침';                                  /* 띠만 설 때 넘는 순간 ＋ 위에 서는 낱말(이슈 #20769) */
   var BUTTON={temp:1,disk:1,mem:1};                     /* 단추 위에 낱말로 서는 값 — cpu 는 판에만(판단 5) */
   var HOT=2;                                            /* 많이 쓰는 것의 주의색 코어(web/issueload.js `WARN`) */
   var WHY={wait:'값을 받는 중이다',lost:'관제소에서 1분 넘게 답이 없다'};
@@ -44,8 +47,6 @@
     var l=load.l[0],c=load.cores,on=!!load.lv||!!held;
     return {on:on,stop:load.lv==='stop',len:on?100:Math.min(96,Math.floor(l*100/c)),t:l>c?4+12*(1-c/l):4};
   }
-  /* 눈금 높이 px — 코어 수가 48px */
-  function gauge(load){return Math.max(4,Math.min(216,load.l[0]*48/load.cores));}
   /* 넘음을 붙드는 규칙과 숨(6.2) — mem 은 마지막으로 넘어 있던 때(ms) 또는 null. 풀려도 mem 은 남는다(다음 숨의 10분을 여기서 잰다) */
   function over(mem,now,lv,K){
     var m=typeof mem==='number'&&isFinite(mem)?mem:null,age=m===null?null:now-m;
@@ -71,6 +72,24 @@
     var head=ph==='fail'?'부하 '+load.fail[0]:'부하 '+f1(load.l[0])+', '+load.cores+'코어'
       +(load.lv?', '+degree(load.lv)+', 작업 '+waiting(load)+'개쯤이 기다린다':'');
     return head+load.o.map(function(o){return '. '+other(o);}).join('');
+  }
+  /* 어디에 서나(이슈 #20769, 0.1 표) — 설정 `fab.load` 의 값마다 위 띠, 아래 띠, ＋ 고리 */
+  function seats(m){return {top:m==='top'||m==='both'||m==='topfab'||m==='all',bot:m==='bot'||m==='both'||m==='all',ring:m==='topfab'||m==='all'||m==='fab'};}
+  /* 띠(4.2) — c 는 칸 여덟(l 선, d 점, . 빈 자리), on 이면 이어진 윗줄, w 는 아랫줄 칸 수. 오른쪽 끝은 늘 코어 수다. 'none' 은 null(띠가 없다) */
+  function strip(load,ph,held){
+    if(ph==='none')return null;
+    if(ph!=='val')return {c:ph==='wait'?'dddddddd':'ll....ll',on:false,stop:false,w:0};
+    var l=load.l[0],c=load.cores,n=Math.max(1,Math.min(8,Math.ceil(l*8/c)));
+    return {c:'llllllll'.slice(0,n)+'dddddddd'.slice(n),on:!!load.lv||!!held,stop:load.lv==='stop',
+      w:load.lv&&l>c?Math.max(1,Math.min(8,Math.ceil((l-c)*8/c))):0};
+  }
+  /* 띠가 설 때 ＋ 의 이름 뒤에 붙는 글(4.7) — 단추 위 낱말만 말한다. 부하의 수는 띠의 이름이 말한다 */
+  function tag(w){return !w?'':w.lv==='off'?'부하 '+w.t:w.t===NOTE?w.t:w.t+' '+degree(w.lv);}
+  /* 처음 안내의 띠 줄(4.8, 0.2) — 띠가 없는 값이면 빈 글 */
+  function guide(mode,load){
+    var s=seats(mode),at=s.top&&s.bot?(s.ring?'맨 위와 맨 아래 띠, ＋ 둘레가':'맨 위와 맨 아래 띠가'):s.top?(s.ring?'맨 위 띠와 ＋ 둘레가':'맨 위 띠가'):s.bot?'맨 아래 띠가':'';
+    if(!at)return '';
+    return at+' '+(load&&load.box?load.box+' ':'')+'부하다. 여덟 칸이 다 차면 코어'+(load&&load.cores?' '+load.cores+'개':'')+'가 다 일한다. 넘으면 칸이 이어져 두꺼워지고, 그 아랫줄이 차례를 기다리는 작업이다.';
   }
   /* 판의 부하 줄(6.4) — {name, n, cores, lv, sub, trend, bar, mark, o}. 값이 없으면 n 은 「재는 중」·「못 읽음」, cores·bar·mark 는 null 이고
      sub 는 까닭이다(why 를 주면 그 글). wait·lost 의 load 는 묵은 것이라 상자 이름만 쓴다. o 의 차례는 `load.o` 그대로라 정도는 거기서 읽는다 */
@@ -127,17 +146,20 @@
     return {head:(rows.length>1?'둘이 ':'')+f1(sum)+(typeof reply.use==='number'?' / 전체 '+f1(reply.use):'')+'코어',rows:rows};
   }
 
-  var API=window.wdFabLoad={pure:{phase:phase,ring:ring,gauge:gauge,over:over,word:word,say:say,row:row,pcs:pcs,users:users}};
+  var API=window.wdFabLoad={pure:{phase:phase,ring:ring,over:over,word:word,say:say,row:row,pcs:pcs,users:users,
+    seats:seats,strip:strip,tag:tag,guide:guide}};
 
   /* ── 그리기 ── */
   if(typeof document==='undefined'||!window.matchMedia)return;
   var fab=document.querySelector('.fab'),main=fab&&fab.querySelector('.fabmain'),tog=document.getElementById('fabtog');
   if(!main)return;
   var arc=fab.querySelector('.fabring .v'),wordEl=fab.querySelector('.fabword'),halo=fab.querySelector('.fabhalo');
-  var bar=document.querySelector('.fabgauge'),mark=bar&&bar.querySelector('.gmk');
   var MQ=window.matchMedia('(max-width:1179px) and (pointer:coarse)'),RM=window.matchMedia('(prefers-reduced-motion:reduce)');
   var K0={breaths:3,breath:2000,breathGap:600000,cool:30000,loadLen:600};        /* web/feel.js `K` 가 없는 문서의 같은 값 */
-  var hot=false,pending=false,timer=0;            /* hot 지금 값이 넘었다, pending 숨을 빚졌다 */
+  var hot=false,pending=false,timer=0;            /* hot 지금 값이 넘었다, pending 숨(이나 낱말)을 빚졌다 */
+  var noting=false,shown=null;                    /* noting 「부하 넘침」이 선 동안, shown 지금 그리는 {load, ph} — 낱말과 이름이 읽는다 */
+  var SEEN='wd.load.strip';                       /* 띠 안내를 본 기기 */
+  function sat(){return seats(fab.getAttribute('data-load'));}
   function K(){var k=window.esqFeel&&window.esqFeel.K;return k&&k.breaths?k:K0;}
   function key(){return 'wd.fab.over'+base();}
   var OWE='wd.fab.owe'+base();
@@ -152,14 +174,21 @@
   /* ＋ 가 눈에 보이는가 — 판이 펴졌거나, 내려 읽는 중이거나, 대화·글 칸이 감췄으면 아니다 */
   function shows(){return !(tog&&tog.checked)&&!document.body.classList.contains('navhide')&&main.getClientRects().length>0&&rendered();}
   function cls(el,n,on){if(el)el.classList.toggle(n,!!on);}
-  function still(){clearTimeout(timer);fab.classList.remove('fl-breathe');}
+  function still(){clearTimeout(timer);noting=false;fab.classList.remove('fl-breathe');}
   /* 빚진 숨은 화면을 옮겨도 남는다 — 대화처럼 ＋ 가 늘 숨은 화면에서 넘으면 다음 화면의 ＋ 가 쉰다 */
   function owe(on){try{if(on===undefined)return !!localStorage.getItem(OWE);if(on)localStorage.setItem(OWE,'1');else localStorage.removeItem(OWE);}catch(e){}return false;}
+  /* 넘는 순간 — 고리가 서면 숨, 아니면 낱말. 낱말은 움직임이 아니라 움직임 줄이기에서도 선다 */
   function breathe(){
-    if(!pending||!hot||!shows()||fab.classList.contains('fl-breathe'))return;
+    if(!pending||!hot||!shows()||noting||fab.classList.contains('fl-breathe'))return;
     pending=false;owe(false);
-    if(RM.matches||fab.getAttribute('data-breath')==='0')return;
+    if(fab.getAttribute('data-breath')==='0')return;
     var k=K();
+    if(!sat().ring){
+      noting=true;label();
+      timer=setTimeout(function(){still();label();},k.breaths*k.breath);
+      return;
+    }
+    if(RM.matches)return;
     fab.style.setProperty('--fab-breath',k.breath+'ms');
     fab.style.setProperty('--fab-breaths',k.breaths);
     fab.classList.add('fl-breathe');
@@ -170,19 +199,36 @@
     [main,tog].forEach(function(el){if(el&&el.getAttribute('aria-label')!==n)el.setAttribute('aria-label',n);});
     if(main.hasAttribute('title')&&main.title!==n)main.title=n;
   }
+  /* 단추 위 낱말과 읽는 이름 — 띠가 서는 값의 이름은 낱말만 말한다(부하의 수는 띠의 이름이 말한다) */
+  function label(){
+    if(!shown)return;
+    var load=shown.load,ph=shown.ph,s=sat(),w=noting?{t:NOTE,lv:load.lv}:word(load,ph);
+    wordEl.hidden=!w;
+    wordEl.textContent=w?w.t:'';
+    wordEl.className='fabword'+(w&&w.lv!=='warn'?' fl-'+w.lv:'');
+    name(s.top||s.bot?tag(w):say(load,ph));
+  }
   function clear(){
-    hot=pending=false;still();
-    ['fl-on','fl-over','fl-stop','fl-none'].forEach(function(n){cls(fab,n,false);cls(bar,n,false);});
+    hot=pending=false;shown=null;still();
+    ['fl-on','fl-ring','fl-over','fl-stop','fl-none'].forEach(function(n){cls(fab,n,false);});
     wordEl.hidden=true;
     name('');
   }
   function paint(){
-    var C=window.wdMenuCnt,mode=fab.getAttribute('data-load');
+    var C=window.wdMenuCnt,info;
     if(!C||!C.load)return;
+    info=C.load();
+    draw(info);
+    /* 띠(web/loadstrip.js)에 넘긴다 — 이 문서가 ＋ 를 안 그려도(폰이 아님, `off`) 넘기고, `wd.fab.over` 를 적은 뒤다 */
+    if(window.wdLoadStrip&&window.wdLoadStrip.take)
+      window.wdLoadStrip.take(info,{load:fab.getAttribute('data-load'),breath:fab.getAttribute('data-breath'),at:window.performance&&performance.timeOrigin||0});
+  }
+  function draw(info){
+    var mode=fab.getAttribute('data-load');
     fill();
-    var info=C.load(),now=Date.now(),ph=mode==='off'||!MQ.matches?'none':phase(info,now);
+    var now=Date.now(),ph=mode==='off'||!MQ.matches?'none':phase(info,now);
     if(ph==='none'){clear();return;}
-    var load=info.v,k=K(),live=ph==='val',r=null;
+    var load=info.v,k=K(),live=ph==='val',r=null,ringed=sat().ring;
     hot=false;
     if(live){
       var before=read(),o=over(before,load.lv?info.t:now,load.lv,k);      /* 넘어 있던 때는 값을 받은 때다 */
@@ -193,25 +239,15 @@
         if(fab.getAttribute('data-breath')!=='0'&&(o.breathe||owe())){if(!pending)owe(true);pending=true;}
       }
       if(!hot&&(pending||owe())){pending=false;owe(false);}
-      if(!r.on)still();
+      if(ringed?!r.on:!hot)still();        /* 낱말은 내려오면 바로 걷는다 — 붙드는 30초는 고리의 것이다 */
     }else still();
-    var on=!!r&&r.on,stop=!!r&&r.stop,w=word(load,ph);
-    [fab,bar].forEach(function(el){
-      cls(el,'fl-on',el===fab||mode==='all');cls(el,'fl-over',on);cls(el,'fl-stop',stop);cls(el,'fl-none',!live);
-    });
+    var on=!!r&&r.on,stop=!!r&&r.stop;
+    cls(fab,'fl-on',true);cls(fab,'fl-ring',ringed);cls(fab,'fl-over',on);cls(fab,'fl-stop',stop);cls(fab,'fl-none',!live);
     fab.style.setProperty('--fab-t',(on?r.t:0).toFixed(1)+'px');
     fab.style.setProperty('--fab-len',k.loadLen+'ms');
     arc.style.strokeDashoffset=live?String(100-r.len):'100';
-    wordEl.hidden=!w;
-    wordEl.textContent=w?w.t:'';
-    wordEl.className='fabword'+(w&&w.lv!=='warn'?' fl-'+w.lv:'');
-    if(bar){
-      bar.style.setProperty('--fab-h',(live?gauge(load):0).toFixed(0)+'px');
-      bar.style.setProperty('--fab-len',k.loadLen+'ms');
-      mark.hidden=!w;
-      mark.className='gmk'+(w&&w.lv!=='warn'?' fl-'+w.lv:'');
-    }
-    name(say(load,ph));
+    shown={load:load,ph:ph};
+    label();
     breathe();
   }
 
@@ -335,21 +371,30 @@
   }
   API.paint=paint;
   API.opened=function(){
-    if(fab.classList.contains('fl-breathe')){still();pending=true;owe(true);}      /* 닫으면 처음부터 쉰다 */
+    if(noting||fab.classList.contains('fl-breathe')){still();label();pending=true;owe(true);}      /* 닫으면 처음부터 */
     build();
   };
   API.closed=function(){stop();breathe();};
-  /* 처음 안내의 고리 줄 — 고리를 안 그리면(설정 끔, 옛 서버) 빈 글이다 */
-  API.hint=function(){
-    var C=window.wdMenuCnt,info=C&&C.load?C.load():null;
-    if(!info||fab.getAttribute('data-load')==='off'||phase(info,Date.now())==='none')return '';
+  /* 처음 안내의 고리·띠 줄 — 안 그리면(설정 끔, 옛 서버) 빈 글이다. 띠가 서는 값은 띠 안내를 아직 안 본 기기에, `fab` 은 `first`(옮긴 말을
+     아직 안 본 기기)에만 선다 */
+  API.hint=function(first){
+    var C=window.wdMenuCnt,info=C&&C.load?C.load():null,mode=fab.getAttribute('data-load'),s=seats(mode);
+    if(!info||mode==='off'||phase(info,Date.now())==='none')return '';
+    if(s.top||s.bot){
+      try{return localStorage.getItem(SEEN)?'':guide(mode,info.v);}catch(e){return '';}
+    }
+    if(!first)return '';
     return '＋ 둘레가 '+(info.v&&info.v.box?info.v.box+' ':'')+'부하다. 다 차면 코어 수만큼 일하는 중이다.';
+  };
+  API.learned=function(){
+    var s=sat();
+    if(s.top||s.bot)try{localStorage.setItem(SEEN,'1');}catch(e){}
   };
   if(halo)halo.addEventListener('animationend',still);
   if(window.MutationObserver)new MutationObserver(function(){breathe();}).observe(document.body,{attributes:true,attributeFilter:['class']});
   if(MQ.addEventListener)MQ.addEventListener('change',paint);
   /* 첫 그림에는 전환을 걸지 않는다 — menucnt.js 가 이 파일보다 먼저 저장해 둔 답을 들고 있다 */
-  cls(fab,'fl-still',true);cls(bar,'fl-still',true);
+  cls(fab,'fl-still',true);
   paint();
-  requestAnimationFrame(function(){requestAnimationFrame(function(){cls(fab,'fl-still',false);cls(bar,'fl-still',false);});});
+  requestAnimationFrame(function(){requestAnimationFrame(function(){cls(fab,'fl-still',false);});});
 })();

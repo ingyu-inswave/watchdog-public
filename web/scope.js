@@ -183,7 +183,7 @@
     var t=trig();
     if(t){t.setAttribute('data-scope-word',word);t.setAttribute('aria-label','보는 저장소: '+name+' — 바꾸기');}
     var h=nowAttr();if(h)h.setAttribute('data-scope-now',word);
-    var c=document.querySelector('.topscope');if(c)c.setAttribute('aria-label','보는 저장소: '+name);
+    var c=document.querySelector('.topscope');if(c){c.setAttribute('aria-label','보는 저장소: '+name);c.toggleAttribute('data-all',word==='all');}
   }
 
   /* 받는 동안·실패 한 줄(판단 35) — 화면 위 가운데 한 줄. again 이 있으면 「다시 받기」 단추 */

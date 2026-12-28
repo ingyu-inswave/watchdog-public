@@ -1,13 +1,11 @@
-"""이슈 #20676 판 7 task 5 — 목록과 머리 줄이 말하는 「어디에 왜 뜨나」: `sessguard.launch_places`, 고르개의 찬 자리, 「다음 처리」의 둘째 줄.
+"""이슈 #20676 판 7 task 5 — 목록과 머리 줄이 말하는 「어디에 왜 뜨나」: `sessguard.launch_places`, 고르개의 찬 자리.
 
 PC 와 자리는 `test_pcpick` 의 것이다."""
 import datetime
 import re
 
 import dispatch
-import flow
 import issues
-import nextcard
 import pcpick
 import pcready
 import sessguard
@@ -16,7 +14,6 @@ from test_far_acts import wd  # noqa: F401 — 픽스처
 from test_far_launch import conn, form, local, new, old, told  # noqa: F401 — 픽스처
 from test_launch_pc_form import buttons, field, goes, head, radios
 from test_mirror_read import A, B, C, far_row, here, signed  # noqa: F401 — 픽스처
-from test_nextcard import _w
 from test_pcpick import alive, loads, mine, ready, sid, two  # noqa: F401 — 픽스처
 
 
@@ -66,24 +63,6 @@ def test_못_띄우는_PC_의_까닭이_자리보다_먼저다(conn, two):  # no
     two["w1"].tell(up=False)
     got = {v: (off, sub) for v, off, _on, sub in radios(head(conn, new(conn))[0])}
     assert got["w1"][0] and "자리가" not in got["w1"][1]
-
-
-def test_다음_처리의_둘째_줄이_저절로_뜰_곳을_말한다(conn, two):  # noqa: F811
-    signed(conn, "w1", "w2")
-    fresh, ran = new(conn), old(conn, new(conn))
-    rows = flow.attach_launch(conn, [{**_w(i, dg="ready"), "repo": "aa"} for i in (fresh, ran)])
-    assert [r["launch_to"] for r in rows] == ["w1 에 뜬다 — 덜 바쁘다", ""]
-    html = nextcard.render(rows, {**flow.WAIT_DEFAULT, "next_n": 5}, token="tk")
-    whys = dict(zip(re.findall(r'class="wf-nx-ti">#(\d+)', html), re.findall(r'class="wf-nx-why">([^<]*)', html)))
-    assert whys[str(fresh)].endswith(" · w1 에 뜬다 — 덜 바쁘다") and "뜬다" not in whys[str(ran)]
-
-
-def test_못_띄우는_이슈의_둘째_줄은_뜬다고_안_한다(conn, two, tmp_path):  # noqa: F811
-    for pc in ("w1", "w2"):
-        alive(pc, places=["/딴곳"])
-    (tmp_path / "aa").rmdir()
-    got = flow.attach_launch(conn, [{**_w(new(conn), dg="ready"), "repo": "aa"}])[0]
-    assert got["launch_shut"] and not got["launch_to"]
 
 
 def test_갖출_것이_모자란_PC_는_그렇게_말하고_그래도_고를_수_있다(conn, two, ready, monkeypatch):  # noqa: F811

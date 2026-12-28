@@ -112,6 +112,13 @@ def ran_all(text, marks):
 
 
 WHY_MAX = 300
+# `bin/claude-test --rerun` 이 읽는 표지. `ERROR tests/test_x.py`(import 에서 진 파일)의 이름을 다시 재는 것이라 그 파일이 모이나만
+# 묻는다. 이 표지가 없으면 파일 이름은 안의 시험을 모두 도는 부름이고, 거기서 늘 지던 시험 하나가 import 를 base 탓으로 만든다(이슈 #20728)
+COLLECT_ENV = "WATCHDOG_RERUN_COLLECT"
+
+# `--rerun` 이 「못 잼」 줄에 적는 까닭 하나 — 남이 쥔 자리(가상 PC 한 벌)의 차례가 안 와 시험이 아예 안 돌았다. `tests/vpc` 의 같은 이름과 같은 글이다.
+# 시한을 넘긴 것(`시한 300초를 넘겼다`)과 가른다: 그쪽은 멎은 시험일 수 있다(이슈 #20735)
+NOT_RUN = "시한 안에 차례가 안 와 못 쟀다"
 
 
 def _last_line(text):
@@ -124,7 +131,8 @@ def _last_line(text):
 def rerun(argv, cwd, names, *, env, timeout, run, why=None):
     """`argv` 뒤에 `<레인>=<이름>` 들을 붙여 한 번 부르고 `{(레인, 이름): "짐"|"통과"|"없음"}` 을 준다. 이름 하나라도 못 쟀으면
     None 이다: 종료코드가 0 이 아님, 시한, 명령 없음, 줄이 빠지거나 겹치거나 안 부른 이름의 줄. `run` 은
-    `merge_worker._run_gate_cmd` 와 같은 꼴이다. `why` 에 목록을 주면 못 쟀을 때 까닭 한 줄(있으면 stderr 마지막 줄까지)을 넣는다."""
+    `merge_worker._run_gate_cmd` 와 같은 꼴이다. `why` 에 목록을 주면 못 쟀을 때 까닭 한 줄(있으면 stderr 마지막 줄까지)을 넣는다.
+    파일 이름은 그 파일이 모이나로만 잰다(`COLLECT_ENV`)."""
     def blind(what, err=""):
         if why is not None:
             why.append(" · ".join(x for x in (what, _last_line(err)) if x))
@@ -133,7 +141,7 @@ def rerun(argv, cwd, names, *, env, timeout, run, why=None):
     if not want:
         return blind("다시 돌 이름이 없다")
     try:
-        p = run([*argv, *want], cwd=cwd, env=env, timeout=timeout)
+        p = run([*argv, *want], cwd=cwd, env={**env, COLLECT_ENV: "1"}, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         return blind(f"시한 {timeout}초를 넘겼다", e.stderr)
     except OSError as e:

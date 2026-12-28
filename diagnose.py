@@ -27,6 +27,7 @@ import repos
 import reserve
 import resvact
 import resvtime
+import secretgate
 import sessionlist
 import tracker
 import workspan
@@ -36,7 +37,7 @@ UNKNOWN_FIRST = "모른다 — 세션이 살았는지 못 읽었다"
 # 관제소가 저절로 남기는 로그의 머리 — 마지막 기록은 사람이나 세션이 쓴 글이어야 남은 일을 말한다. 「보류 옮김」은 2026-12-07 에 보류
 # 8건을 한 번에 옮긴 명령의 줄이다 — 안 거르면 그 이슈들의 남은 일이 이 줄에 가린다
 MACHINE = ("[커밋 기록]", "[워크트리", "[머지 완료]", "[push]", "[배포]", "[배포 되돌림]", "[수리 이슈]", "[머지 재개]", "[분류 제안]", "[보류 옮김]", "[발사 옵션]",
-           "[판 장부]", "[예약")      # 예약을 걸고 바꾸고 깨운 줄(`resvact`·`batch.ROW_WAKE_TAG`)과 그때 함께 남는 장부 줄
+           "[판 장부]", "[예약", secretgate.PASS_HEAD)      # 예약을 걸고 바꾸고 깨운 줄(`resvact`·`batch.ROW_WAKE_TAG`)과 그때 함께 남는 장부 줄
 RECORD_MAX = 400
 WHEN_DONE = {"merged": "착지", "failed": "실패", "canceled": "취소"}
 CLOSE_HINT = "끝난 방식을 고르면 닫을 수 있다"

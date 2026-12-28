@@ -413,3 +413,16 @@ def test_leave(lc, monkeypatch):
     assert "  세션 정리 중 3/5" in run_pc(lc).stdout.splitlines()
     assert "다시 세션을 받는다" in run_pc(lc, "leave", "pc-a", "--cancel").stdout and "정리 중" not in run_pc(lc).stdout
     assert run_pc(lc, "leave", "nope").returncode == 1 and run_pc(lc, "leave", "pc-a", "--permit-gone").returncode == 1
+
+
+def test_list_lines_show_the_traffic_of_a_taking_pc():
+    """`bin/pc` 목록의 트래픽 조각(이슈 #20768) — 한도가 없으면 양만, 못 쟀으면 싣지 않는다."""
+    gb = 1 << 30
+    got = {"day": int(21.3 * gb), "hour": int(0.8 * gb), "since": None, "at": 0}
+
+    def line(**over):
+        p = {"name": "pc-a", "jobs": "run", "slots": 2, "free": 2, "takes": True, "reasons": [], "sample": None, **over}
+        return pcs.list_lines([p], 0.0)[1]
+    assert line(traffic=got, net_cap_gb=20, net_hour_gb=5) == "pc-a  받는다  빈 자리 2/2 · 트래픽 오늘 21.3/20GB · 1시간 0.8/5GB  무거운 실행만"
+    assert line(traffic=got, net_cap_gb=0, net_hour_gb=0) == "pc-a  받는다  빈 자리 2/2 · 트래픽 오늘 21.3GB · 1시간 0.8GB  무거운 실행만"
+    assert line(traffic=None, net_cap_gb=20) == "pc-a  받는다  빈 자리 2/2  무거운 실행만"

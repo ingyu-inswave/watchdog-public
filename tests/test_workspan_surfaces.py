@@ -181,6 +181,23 @@ def test_right_panel_shows_the_work_block_for_ended_first_and_member_too(conn, c
     _two_lines(html, workspan.work_of(conn, c["pend_b"]), c["pend_b"])
 
 
+def test_the_panel_and_the_sheet_name_the_closed_issue_that_waits(conn, cold, works):
+    """닫혔는데 일이 안 끝난 처음 이슈가 이 이슈를 기다리면 값 표가 「기다리는 이슈」로 말한다 — 판(DB 에서)과 목록의 시트(행에서)가 같은 답이다.
+    거르기에 처음 이슈가 빠져도 남고, 끝난 일과 막는 것이 아닌 이슈(안 띄운 것)에는 없다."""
+    c = works
+    left = _issue(conn, "안 띄운 이어", age=180, came_from=c["pend"])
+    assert workspan.waiting_on(conn, [c["pend_b"]]) == [c["pend"]]
+    assert _vt_dd(fv.render_panel("TOK", c["pend_b"])[1], "holds") == _link(c["pend"])
+    rows, _n, _s = flow.build(conn, now=datetime.datetime.now())
+    for q in ("", "일아직 이어"):
+        h = fv.render_list(rows, token="T", now=datetime.datetime.now(), q=q)
+        row = h[h.index(f'data-key="issue-{c["pend_b"]}"'):]
+        assert _vt_dd(row[:row.index("</dl>")], "holds") == _link(c["pend"])
+        assert _vt_dd(h, "holds") and h.count('data-vt="holds"') == 1
+    for iid in (c["pend"], c["ended"], c["ended_b"], c["lone"], left):
+        assert _vt_dd(fv.render_panel("TOK", iid)[1], "holds") is None, iid
+
+
 # ── 검색 창(판단 49) ───────────────────────────────────────────────────
 
 def test_search_words_say_pending_for_a_closed_first_issue_only(conn, works):

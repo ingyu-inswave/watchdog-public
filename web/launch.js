@@ -112,7 +112,7 @@
   /* 잡기 단계 — 폼의 onsubmit(네이티브 확인)과 셸 제출 가드보다 먼저 받는다 */
   document.addEventListener('submit',function(e){
     var f=e.target;
-    if(!f||!f.matches||!f.matches('form[data-stop-first="1"]'))return;
+    if(!f||f.__sgGo||!f.matches||!f.matches('form[data-stop-first="1"]'))return;      /* `__sgGo` — 확인을 거친 폼을 비밀값 문(web/secretgate.js)이 다시 낸 것이다 */
     if(f.dataset.lcOk){delete f.dataset.lcOk;return;}
     e.preventDefault();e.stopPropagation();
     open(f,e.submitter);
@@ -169,7 +169,7 @@
   /* ── ② 진동·토스트 ─────────────────────────────────────────────────── */
   document.addEventListener('submit',function(e){
     var f=e.target;
-    if(e.defaultPrevented||!f||!f.matches||!f.matches('form[data-launch]'))return;
+    if(e.defaultPrevented||!f||f.__sgGo||!f.matches||!f.matches('form[data-launch]'))return;
     buzz();
   });
   function toast(){

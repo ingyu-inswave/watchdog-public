@@ -4,7 +4,7 @@
 `menu-count` 가 `TICK_S` 마다 세어 메모리에 들고, `GET /menu-counts`(`PATH`)가 그 값을 낸다. 숫자는 들어간 화면 머리의 수와
 같은 함수로 센다.
 
-- 셈 셋 — `issue_count`(이슈 목록의 수 — 조수·기술지원 행은 빼고, 「내 차례」와 고정한 작업 이슈의 물음·막힘, 결정·머지 큐 칸이 세는 것은 빼고), `decision_count`(「답할 결정」 + 질문 카드 + 열린 권한 요청), `merge_count`(머지 큐 「손댈 것」,
+- 셈 셋 — `issue_count`(이슈 목록 「내 차례」의 줄 수, 결정·머지 큐 칸이 세는 것은 빼고), `decision_count`(「답할 결정」 + 질문 카드 + 열린 권한 요청), `merge_count`(머지 큐 「손댈 것」,
   정지 행까지). 실패는 삼키지 않고 던진다. 거짓 0 이 「?」보다 나쁘다.
 - 앞의 둘은 수와 함께 앞 행을 낸다(`Tally` — 범위마다 앞 `ROWS` 행의 합집합, 이슈 #20179 판 4) — 상태 표시줄(`statusbar`, 이슈 #20109)이
   `Counter.view` 로 읽고 보는 범위로 거른다. 수와 행은 같은 셈에서 나온 짝이고, `/menu-counts` 에는 수와 이슈 칸의 문제 수(`b`), 범위별 수(`by`),
@@ -46,6 +46,7 @@ import decisions
 import fieldwin
 import flow
 import flow_view
+import issuegroup
 import merge_queue
 import merge_rows
 import pclost_view
@@ -97,7 +98,6 @@ class Tally(typing.NamedTuple):
     field_bad: int = 0
     field_by: typing.Mapping = types.MappingProxyType({})
     fresh: typing.Sequence = ()
-    done_by: typing.Mapping = types.MappingProxyType({})   # 이슈 셈만 — 「끝남」 탭에 서는 행의 범위별 수(이슈 #20619, 만든 순 탭 줄이 읽는다)
 
 
 def _by(scopes):
@@ -177,17 +177,17 @@ def _word(r):
 
 
 def issue_count(conn):
-    """`/issues` 목록의 수(조수·기술지원 행은 빼고 — `flow_view.tab_counts` 의 `work` — 「내 차례」 행 + 고정한 작업 이슈 가운데 묻거나 막힌 행, 다른 두 칸이 세는 행
-    `other` 는 빼고 — 같은 일을 두 칸에 세지 않는다, 이슈 #20141 · #20145 r2 8.2)와 그 가운데 문제 수(`bad`). 기술지원 창은 `n` 에 안 들고
-    같은 행 묶음에서 서브탭 「기술지원」 몫(`field_n`·`field_bad`·`field_by`, 이슈 #20243 판단 5 — `/field` 목록 위 구획의 창 수, `fieldwin.hot`)으로
-    함께 센다(기술지원 이슈 행 한 번 더 읽기). 단계 재료는
+    """이슈 목록 「내 차례」의 이슈 수 — `flow_view.me_order`(묶음이 내 차례이고 갈래가 이슈인 줄, `issuegroup`)의 줄 수다. 결정 화면과 머지 큐 화면이
+    세는 줄은 빠져 같은 일을 두 칸에 세지 않는다(이슈 #20141). 고정한 이슈도 똑같이 세고, 옮길지 고를 끊긴 PC 는 PC 하나가 1 이다. `bad` 는 그
+    가운데 문제 수다. 기술지원 창은 `n` 에 안 들고 같은 행 묶음에서 서브탭 「기술지원」 몫(`field_n`·`field_bad`·`field_by`, 이슈 #20243 판단 5 —
+    `/field` 목록 위 구획의 창 수, `fieldwin.hot`)으로 함께 센다(기술지원 이슈 행 한 번 더 읽기). 단계 재료는
     모으지 않는다 — 작업 폴더 git 조회로 실데이터 한 번이 1.2~2초라(이슈 #20145 판 3 작업 1 실측) 배포 실패는 목록과 탭 머리에만 서고 메뉴 수에는
     안 든다(받아들인 맞바꿈, 시험 `test_issue_count_leaves_deploy_failure_to_the_list`). 세션 목록을 아직 못 모았거나 잇달아 못 모았으면 던진다 — 세션 행이 0 이라
-    물음·멈춤이 빠진 수가 된다. 행은 「내 차례」 화면 차례 뒤에 센 고정 행(고정 차례)을 이은 차례이고
-    `{key(화면 행의 data-key), iid(이슈 없는 세션은 None), title, word(「단계 낱말 · 까닭」, `_word`), href, repo}` 다 — 범위마다 앞 `ROWS` 개의
+    물음·멈춤이 빠진 수가 된다. 행은 화면 차례이고
+    `{key(화면 행의 data-key), iid(이슈 없는 세션과 끊긴 PC 는 None), title, word(「단계 낱말 · 까닭」, `_word`), href, repo}` 다 — 범위마다 앞 `ROWS` 개의
     합집합이다(`_top`, 이슈 #20179 판 4). 범위별 문제 수는 `bad_by` 다.
-    범위(`by`)는 센 목록 행(`flow_view.counted_rows`)의 `repo`(`flow.rows` 가 단다 — 이슈 없는 세션은 `-`)다(이슈 #20179 판 3) — 수·문제 수와
-    같은 행 묶음이라 범위별 합이 `n` 이다."""
+    범위(`by`)는 센 줄의 `repo`(`flow.rows` 가 단다 — 이슈 없는 세션은 `-`, 끊긴 PC 는 거기 첫 이슈의 것)다(이슈 #20179 판 3) — 수·문제 수와
+    같은 줄이라 범위별 합이 `n` 이다."""
     got = flow.collect(conn, branches=False, pins=True)
     got.pop("notes", None)
     state = sessionlist.list_state(got.pop("stale", ""))
@@ -195,28 +195,19 @@ def issue_count(conn):
         raise RuntimeError(f"세션 목록이 아직 없다({state})")
     every = flow.rows(**got)
     rows = [r for r in every if flow_view.tab_of(r) == "work"]
-    # 「끝남」 탭 수(이슈 #20619) — 만든 순 탭 줄이 새로 세지 않고 읽는다. 안 본 리포트가 있는 행은 작업 탭에 남으므로 표지를 먼저 단다
-    flow_view._attach_unseen(conn, rows, dt.datetime.now())
     flow_view._attach_lostpc(conn, rows, time.time())
-    lost = flow_view.lost_asks(rows)            # 옮길지 내가 고를 끊긴 PC(이슈 #20676) — PC 하나가 1이고 범위는 거기 첫 이슈의 것이다
-    counted = flow_view.counted_rows(rows)      # 작업 행만 남겼으니 `tab_counts(rows)["work"]` 가 센 행 그대로
+    me = flow_view.me_order(rows)               # 화면의 차례. 접힌 줄도 든다
     # 기술지원은 창 하나에 하나로 센다 — `/field` 목록 위 구획(답 기다림·끊김)에 서는 창 그대로다(`fieldwin.hot`, 리뷰 Minor 1). 이어받은
     # 세대가 둘 다 물어도 창 하나다. 흐름 행은 목록(`fieldstart.render_page`)과 같은 꼴로 건넨다
     frows = {int(r["iid"]): r for r in every if r.get("iid") is not None and flow_view.tab_of(r) == "field"}
     fields = [w for w in fieldwin.read_windows(conn, frows, today=dt.date.today()) if fieldwin.hot(w)]
-    pins = sorted((r for r in counted if r.get("pin")), key=tracker.pin_key)
-    mine = flow_view.me_order(rows) + pins      # 화면의 차례 — 접힌 줄에 든 것도 그 자리에(이슈 #20147)
-    by = _by(r.get("repo") for r in (*lost.values(), *counted))          # 범위를 못 단 행이면 여기서 던진다 — `_top` 이 `repo` 를 읽기 전에
-    asks = [{"key": f"pc:{pc}", "iid": None, "title": f"PC {pc} 닿지 않음", "word": r["lostpc"]["plan"]["word"], "href": pclost_view.href(pc), "repo": r.get("repo")}
-            for pc, r in lost.items()]
-    top = asks + [{"key": r["key"], "iid": r["iid"], "title": r["title"], "word": _word(r), "href": flow_view.row_href(r), "repo": r.get("repo")}
-           for r in _top(mine)]
-    c = flow_view.tab_counts(rows)["work"]
-    return Tally(c["n"], top, by=by, bad=c["bad"],
-                 bad_by=_by(r.get("repo") for r in counted if r.get("lead") == "bad"),
+    by = _by(r.get("repo") for r in me)         # 범위를 못 단 행이면 여기서 던진다 — `_top` 이 `repo` 를 읽기 전에
+    top = [{"key": r["key"], "iid": r["iid"], "title": r["title"], "word": issuegroup.fact(r, "me").text if r.get("made") else _word(r),
+            "href": pclost_view.href(r["pc"]) if r.get("made") else flow_view.row_href(r), "repo": r.get("repo")} for r in _top(me)]
+    bad = [r for r in me if flow_view.me_bad(r)]
+    return Tally(len(me), top, by=by, bad=len(bad), bad_by=_by(r.get("repo") for r in bad),
                  field_n=len(fields), field_bad=sum(w["word"] == fieldwin.CUT[0] for w in fields),
-                 field_by=_by(w["scope"] for w in fields),
-                 done_by=_by(r.get("repo") for r in rows if flow_view.list_tab(r) == "done"))
+                 field_by=_by(w["scope"] for w in fields))
 
 
 def _session_marks():

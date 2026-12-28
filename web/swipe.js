@@ -300,7 +300,11 @@
        로그인 화면) 거절이다. beacon 으로 나가면 답이 없어 o.onSent(how) 만 — obj 가 없어도 화면이 죽지 않게 받는 쪽이 챙긴다.
        o.back 을 주면 거절·끊김 글의 「행을 되살렸다」 자리에 그 글이 선다(접은 행이 없는 화면 — 배치 스위치, 이슈 #2310).
        o.now 가 참이면(결정 답, 이슈 #20024) 토스트에 「지금 보내기」가 서고, 같은 일을 `now(p)` 로도 부른다 — 남은 시간을 기다리지 않고
-       보낸다. 첫 누름 뒤 T.again 안의 둘째 누름은 빠른 두 번 누름이라 치지 않는다. o.onGo() 는 보내기 시작할 때(beacon 빼고) 부른다. */
+       보낸다. 첫 누름 뒤 T.again 안의 둘째 누름은 빠른 두 번 누름이라 치지 않는다. o.onGo() 는 보내기 시작할 때(beacon 빼고) 부른다.
+       친 글(`text`·`note`)이 실린 POST 는 들고 있기 시작과 함께 비밀값인지 묻는다(`vet`, 이슈 #20765 설계 4.3) — 화면을 떠나며 낸 답이
+       막히면 알릴 화면이 없다. 「고쳐 쓴다」는 되돌리기와 같고, 답이 올 때까지는 시간이 다 돼도 보내지 않는다.
+       o.onBack(refused, again): 떠나며 낸 답 가운데 서버가 비밀값이라 거절한 POST 들이다. 앞서 부른 onSent('beacon') 이 답한 것으로 친 것을 받는 쪽이
+       도로 연다. again 은 그 가운데 「그대로」를 골라 지금 한 번 더 나가는 것이고, 그 끝은 onSent·onFail 이 다시 알린다. 나머지 POST 는 이미 받아졌다. */
   var pend=null;
   function home(path){return String(path||'').replace(new RegExp('/+$'),'');}   /* 끝 빗금은 같다 */
   function backHere(r){
@@ -320,13 +324,18 @@
   function land(p){going=going.filter(function(x){return x!==p;});}
   /* dying: 문서가 내려가는 중(pagehide) — 보통 fetch 를 걸어도 살아남지 못한다 */
   function send(p,how,dying){
-    if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
+    if(p.done)return;
+    if(p.asking){
+      if(how!=='beacon'){p.due=how;clearTimeout(p.timer);return;}   /* 묻는 답이 오면 보낸다(`vet`) */
+      p.left=true;
+    }
+    p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
     if(how!=='beacon'&&p.failText&&toastEl&&toastEl===p.el)toast(p.failText);   /* 기다리는 동안 붙은 앞 것의 실패 글(이슈 #2312) */
     if(how==='beacon'){   /* beacon 은 답을 못 받는다 — 모두 바로 보낸다 */
       p.posts.forEach(beam);
       var mine=toastEl&&toastEl===p.el;
       if(p.posts.every(function(q){return q.beamed;})){
-        if(mine)toast(p.o.sentText||'이미 보냈다');
+        if(mine){toast(p.o.sentText||'이미 보냈다');p.el=toastEl;}
         if(p.o.onSent)p.o.onSent(how);
         return;
       }
@@ -342,7 +351,7 @@
     p.i=0;going.push(p);
     (function next(){
       while(p.i<p.posts.length&&p.posts[p.i].beamed)p.i++;     /* 떠날 때 beacon 이 받은 것 */
-      if(p.i>=p.posts.length){land(p);if(p.busy&&p.busy===toastEl)toast(p.o.sentText||'이미 보냈다');if(p.o.onSent)p.o.onSent(how,p.obj);return;}
+      if(p.i>=p.posts.length){land(p);if(p.busy&&p.busy===toastEl){toast(p.o.sentText||'이미 보냈다');p.el=toastEl;}if(p.o.onSent)p.o.onSent(how,p.obj);ended(p);return;}
       var k=p.i,q=p.posts[p.i++];
       var o2={method:'POST',credentials:'same-origin',body:q.data,redirect:'follow',keepalive:!q.plain&&small(q.data)};
       if(p.o.json)o2.headers={'Accept':'application/json'};
@@ -373,11 +382,15 @@
     p.posts=p.posts.filter(function(q,j){return j>=(ok||0)&&!q.beamed;});
     if(!ok&&sent.length)text=PART;
     if(p.o.back)text=text.replace('행을 되살렸다',function(){return p.o.back;});
-    p.restore();
-    /* 다른 것이 기다리는 중이면 그 토스트를 걷지 않는다 — 걷으면 toast() 가 그것을 바로 보내 되돌리기를 잃는다(이슈 #2312) */
-    if(pend&&pend!==p&&toastEl&&toastEl===pend.el)note(pend,text);else toast(text);
+    p.restore();p.restore=function(){};
+    loud(p,text);
     if(p.o.onFail)p.o.onFail({sent:sent,left:p.posts,refused:!!refused});
+    ended(p);
   }
+  /* 다른 것이 기다리는 중이면 그 토스트를 걷지 않는다 — 걷으면 toast() 가 그것을 바로 보내 되돌리기를 잃는다(이슈 #2312) */
+  function loud(p,text){if(pend&&pend!==p&&toastEl&&toastEl===pend.el)note(pend,text);else toast(text);}
+  /* 보내기가 끝난 뒤로 미뤄 둔 일(`takeBack`) */
+  function ended(p){var f=p.after;p.after=null;if(f)f();}
   /* 기다리는 것의 토스트에 실패 글 한 줄 — 위쪽에 서서 단추 자리를 밀지 않는다(CSS `.nx-fail-on`). 둘째 실패는 같은 줄을 바꾼다 */
   function note(p,text){
     p.failText=text;var n=p.noteEl;
@@ -395,36 +408,84 @@
     pend=p;
     p.timer=setTimeout(function(){send(p,'timer');},T.undo);
     var text=o.text||'';
-    toast(text,function(){
-      if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
-      p.restore();if(o.onUndo)o.onUndo();
-      if(p.failText)toast(p.failText);
-    },text.indexOf('{s}')>=0?Date.now()+T.undo:0,o.now?function(){now(p);}:null);
+    toast(text,function(){withdraw(p);},text.indexOf('{s}')>=0?Date.now()+T.undo:0,o.now?function(){now(p);}:null);
     p.el=toastEl;
     if(carry)note(p,carry);
+    vet(p);
     return p;
+  }
+  function withdraw(p){
+    if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
+    p.restore();if(p.o.onUndo)p.o.onUndo();
+    if(p.failText&&!pend)toast(p.failText);   /* 다른 것이 기다리는 중이면 그 토스트를 걷지 않는다 */
+  }
+  /* 그것의 토스트가 아직 서 있으면 걷는다 */
+  function hush(p){
+    if(!toastEl||toastEl!==p.el)return false;
+    toastEl.remove();toastEl=null;clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;
+    return true;
+  }
+  /* 들고 있는 답의 친 글을 서버의 문에 먼저 묻는다(`web/secretgate.js`). 보기만 고른 답은 묻지 않는다. 묻는 동안 화면을 떠나면 beacon 으로 나가고
+     (`p.left`) 서버가 비밀값이면 거절한다 — 돌아와 고른 답은 그 POST 하나의 것이다(`takeBack`) */
+  var asking=[];
+  function typed(data){
+    var hit=false;
+    new URLSearchParams(data).forEach(function(v,k){if(/^(d\d+_)?(text|note)$/.test(k)&&/\S/.test(v))hit=true;});
+    return hit;
+  }
+  function vet(p){
+    var G=window.wdSecret;if(!G||!G.check)return;
+    var list=p.posts.filter(function(q){return typed(q.data);}),i=0,back=[],again=[],all=p.posts.length;
+    if(!list.length)return;
+    p.asking=true;asking.push(p);
+    function over(){p.asking=false;asking=asking.filter(function(x){return x!==p;});}
+    (function next(){
+      while(p.left&&i<list.length&&!list[i].beamed)i++;      /* 브라우저가 beacon 을 안 받아 보통 요청으로 간 것 — `fetch` 가 스스로 묻는다 */
+      if(i>=list.length){over();if(p.left)takeBack(p,back,again,all);else if(p.due)send(p,p.due);return;}
+      var q=list[i++];
+      G.check(q.action,q.data,function(){return !p.done||!!p.left;}).then(function(a){
+        if(p.done&&!p.left){over();return;}              /* 묻는 동안 되돌렸다 */
+        if(!p.left){if(a==='edit'){over();hush(p);withdraw(p);return;}}
+        else if(q.beamed){if(a==='edit')back.push(q);else if(a==='allow')again.push(q);}      /* 떠나기 전에 넘긴 것은 받아졌다 */
+        next();
+      });
+    })();
+  }
+  /* 떠나며 낸 것 가운데 거절된 POST 만 되돌린다. back 은 고쳐 쓸 것, again 은 「그대로」라 한 번 더 낼 것 — 다른 POST 는 이미 받아져, 함께 되돌리면
+     답한 결정이 다시 열려 보이고 다시 내면 「이미 답했다」로 거절된다. 아직 오가는 것이 있으면 그 끝(onSent·onFail)이 거절된 것까지 답한 것으로 치니
+     그 뒤에 한다 */
+  function takeBack(p,back,again,all){
+    if(going.indexOf(p)>=0){p.after=function(){takeBack(p,back,again,all);};return;}
+    if(!back.length&&!again.length)return;
+    hush(p);if(!again.length)p.restore();
+    if(p.o.onBack)p.o.onBack(back.concat(again),again);
+    if(back.length&&back.length<all)loud(p,PART);
+    if(!again.length)return;
+    p.done=p.left=false;p.posts=again;again.forEach(function(q){q.beamed=q.plain=false;});
+    send(p,'now');
   }
   /* 지금 보내기 — 보냈으면 참. 이미 나갔거나(시간 만료·떠남) 되돌렸거나 첫 누름 직후면 아무것도 안 한다 */
   function now(p){
     if(!p||p.done||Date.now()-p.at<T.again)return false;
     buzz();send(p,'now');
-    if(toastEl&&toastEl===p.el){toastEl.remove();toastEl=null;clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;}
+    hush(p);
     return true;
   }
   /* 떠날 때 o.hand({posts, until}) 가 참을 주면 그쪽이 이어 맡은 것이다(이슈 #20683, 결정의 답만 준다) — 여기서는 더 세지도 보내지도 않는다.
      끝은 받은 쪽이 듣고 제 콜백으로 잇는다 */
   function give(p){
     var ok=false;
-    if(!p.o.hand||p.done)return false;
+    if(!p.o.hand||p.done||p.asking)return false;   /* 묻는 중인 답은 안 건넨다 — beacon 으로 나간다 */
     try{ok=!!p.o.hand({posts:p.posts.map(function(q){return {action:q.action,data:String(q.data),dids:q.dids};}),until:p.at+T.undo});}catch(x){ok=false;}
     if(!ok)return false;
     p.done=p.held=true;clearTimeout(p.timer);if(pend===p)pend=null;
-    if(toastEl&&toastEl===p.el){toastEl.remove();toastEl=null;clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;if(p.failText)toast(p.failText);}
+    if(hush(p)&&p.failText)toast(p.failText);
     return true;
   }
   /* 밖에도 낸다(`esqSwipe.leave`) — 새로 고침처럼 엔진이 떠나기 전에 못 듣는 길을 화면 스크립트가 알린다(web/batch.js) */
   function leave(dying){
     var was=going.slice();
+    asking.slice().forEach(function(p){if(p!==pend)send(p,'beacon',dying);});   /* 새 유예에 밀려 답을 기다리던 것 */
     if(pend&&!give(pend))send(pend,'beacon',dying);
     /* 차례로 보내던 것의 뒤 몫 — beacon 이 안 받은 것은 앞 것이 끝난 뒤 제 차례에 나간다 */
     was.forEach(function(p){p.posts.slice(p.i).forEach(function(q){if(!q.beamed)beam(q);});});

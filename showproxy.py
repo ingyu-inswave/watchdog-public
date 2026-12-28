@@ -650,7 +650,7 @@ def forward(handler, row, method, sub, query, length):
     """표로 온 사외 요청 하나를(다른 PC 의 포트면 사내의 읽기도) 등록한 서버에 묻고 답한다 → 낸 상태 코드(설계 4.6, 판 2 계획 Task 5)."""
     key = row["key"]
     front_url = showroute.front(handler, key)
-    seat, ticket, far = tlsserve.relay_viewer(handler), config.request_ticket(), bool(row.get("pc"))
+    seat, ticket, far = tlsserve.relay_viewer(handler), config.any_ticket(), bool(row.get("pc"))
     if far and method == "GET" and not config.request_is_relay():
         # 권한이 아니라 앱의 쿠키를 기기마다 따로 담는 자리의 이름이다(사내의 읽기는 누구나 된다). `relay_viewer` 의 꼴이 아니라 사외의 자리와 안 섞인다
         seat = f"@{handler.client_address[0]}"

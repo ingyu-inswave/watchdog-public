@@ -216,8 +216,6 @@ DISPOSE_ISSUE_CAP_RANGE = range(1, 31)
 # 위임 처분 표본 대조의 주 1회 표본 수 — 0 이면 묻지 않는다(`disposition.run_sample`).
 DISPOSE_SAMPLE_K_CHOICES = (0, 2, 3, 5)
 DISPOSE_SAMPLE_K_RANGE = range(0, 21)
-# 다음 처리 카드 건수 — 0 이면 카드가 없다. 위 끝 5 는 `flow.NEXT_MAX` 와 같다(그 밖은 어차피 잘린다).
-NEXT_N_RANGE = range(0, 6)
 # 공유 화면의 줄 수(이슈 #20652) — 폰 한 화면에 결정과 「새로 시작」까지 서는 폭이다.
 SHARE_RECENT_RANGE = range(3, 9)
 SHARE_OFTEN_RANGE = range(0, 4)
@@ -325,23 +323,6 @@ SPECS = (
     Spec("issues.row_title_lines", "ui", "이슈 목록 제목 줄 수",
          "폰과 좁은 창에서 이슈 제목을 몇 줄까지 보일지. 두 줄이면 한 화면에 드는 행이 8개에서 6개로 준다",
          "select", (("1", "한 줄"), ("2", "두 줄")), "1", None, "person"),
-    # 대기 칸 차례(이슈 #20421 §3.1·§4) — 독자는 `flow.wait_prefs`(→ `flow.wait_key` 정렬·`flow_view._wait_body` 접이 순서·기준 줄·`nextcard`)
-    Spec("issues.order_stall", "ui", "대기 칸 — 멈춘 것과 새로 시작할 것",
-         "대기 칸에서 띄운 적 있는 이슈(멈춤)와 한 번도 안 띄운 이슈(시작 전) 가운데 어느 쪽을 먼저 보일지",
-         "select", (("stall", "멈춘 것 먼저"), ("fresh", "새로 시작할 것 먼저")), "stall", None, "person"),
-    Spec("issues.order_urgent", "ui", "대기 칸 — 급함·마감 먼저",
-         "우선순위 높음, 그다음 마감이 이른 이슈를 같은 접이 안에서 앞에 세운다",
-         "bool", (), "1", _is_one, "person"),
-    Spec("issues.order_human", "ui", "대기 칸 — 사람 몫 먼저",
-         "이슈 정리자가 사람 몫으로 넘긴 이슈(사람이 판정해야 움직인다)를 같은 접이 안에서 앞에 세운다",
-         "bool", (), "1", _is_one, "person"),
-    Spec("issues.order_age", "ui", "대기 칸 — 나이",
-         "위 열쇠가 같은 이슈끼리 등록이 오래된 것을 먼저 보일지 최근 것을 먼저 보일지",
-         "select", (("old", "오래된 것 먼저"), ("new", "최근 것 먼저")), "old", None, "person"),
-    # 독자는 `flow.wait_prefs` → `nextcard.render`. 상한 5 는 코드 상수 `flow.NEXT_MAX`
-    Spec("issues.next_n", "ui", "다음 처리 카드",
-         "이슈 목록 작업 탭 맨 위에 다음에 할 이슈를 몇 건까지 내밀지. 끄면 카드가 없다",
-         "int", ((0, "끔"), (1, "1건"), (3, "3건"), (5, "5건")), 3, NEXT_N_RANGE, "person"),
     # 데스크톱 창을 여는 꼴(이슈 #20433) — 독자는 `desk.warm_window`(→ `ui.set_desk_window` 캐시 → `desk.render_shell` 의 꼴). 두 값 모두 셸이 서고 꼴만 갈린다 — `tabs` 는 탭 줄이 있는 셸, `single` 은 칸 하나 셸.
     # 쿠키나 `localStorage` 에 두지 않는다 — 주소마다 따로 살아 말없이 꺼져 있던 것이 옛 켬끔을 걷은 까닭이다(#20219)
     Spec("desk.window", "desk", "창을 여는 꼴",
@@ -354,22 +335,19 @@ SPECS = (
          "목록 행을 두 번 누르거나 Enter 로 열 때. 「이슈 창」은 목록 오른쪽에 얹고, 「따로 창」은 브라우저 창 하나를 다시 쓴다. "
          "둘 다 j·k 로 다음 이슈로 넘긴다. 「탭으로」 창에서는 지금처럼 탭으로 연다",
          "select", (("pane", "이슈 창"), ("window", "따로 창"), ("page", "화면째 (지금)")), "pane", None, "person"),
-    # 이슈 목록 짜임(이슈 #20619) — 독자는 `flow_view.layout_of`(→ `render_list(layout=)`·부제·도구 줄의 짜임 단추)
+    # 이슈 목록 짜임(이슈 #20762) — 독자는 `flow_view.layout_of`(→ `render_list(layout=)` → `group_view.draw`). 옛 짜임의 값(`state`·`under`·`pins`)은 공장값으로 읽는다
     Spec("issues.layout", "ui", "이슈 목록 짜임",
-         "이슈 목록 작업 탭의 칸을 어떻게 짤지. 화면의 짜임 단추와 같은 값이다",
-         "select", (("state", "상태마다 칸"), ("under", "막는 이슈 밑에"), ("pins", "고정 칸 따로")), "state", None, "person"),
-    # 독자는 `flow.wait_prefs` → `nextcard`
-    Spec("issues.next_at", "ui", "다음 처리 카드 자리",
-         "「다음 처리」 카드를 대기 칸 앞에 둘지 맨 위 한 줄로 둘지",
-         "select", (("wait", "대기 칸 앞"), ("top", "맨 위 한 줄")), "wait", None, "person"),
+         "이슈 목록 작업 탭의 묶음을 어떻게 늘어놓을지. 「세 열」은 지금, 다음, 끝남을 나란히 세우고, 폰처럼 좁은 화면에서는 탭 셋이 된다. "
+         "「시간 순 한 줄」은 끝난 이슈가 위에, 앞으로 할 이슈가 아래에 선다",
+         "select", (("list", "위에서 아래로"), ("cols", "세 열"), ("time", "시간 순 한 줄")), "list", None, "person"),
     # 독자는 `timeline.log_fold`(→ `timeline.units`, 이슈 #20621 결정 8). 접는 머리표 목록은 코드 상수 `timeline.CLEANUP_TAGS`
     Spec("issues.log_fold", "ui", "이슈 기록 — 뒷정리 줄",
          "워크트리 정리, push, 배포, 회차 시작 같은 뒷정리 줄을 이슈 기록에서 바로 앞 줄 밑에 접을지. "
          "「모두 펴기」면 제 시각에 따로 서고 처음에 펴는 줄 수에도 든다. 실패·되돌림 줄은 접지 않는다",
          "select", (("fold", "접기"), ("open", "모두 펴기")), "fold", None, "person"),
-    # 진행 중 줄의 「출력 없음」(이슈 #20699) — 독자는 `outpulse.quiet_s`(→ `judge`). 도는 도구나 하위 작업이 없는 세션만 잰다
+    # 처리 중 줄의 올림 글이 말하는 「출력 없음」(이슈 #20699 — 보이는 글에서는 #20762 가 뺐다) — 독자는 `outpulse.quiet_s`(→ `judge`). 도는 도구나 하위 작업이 없는 세션만 잰다
     Spec("issues.pulse_quiet_min", "ui", "출력 없음으로 볼 때까지",
-         "이슈 목록의 진행 중 줄에서, 도는 명령도 없이 새 출력이 이만큼 없으면 「출력 없음」이라고 적는다",
+         "이슈 목록에서 처리 중 줄의 토큰 수에 마우스를 올리면 뜨는 글에, 도는 명령도 없이 새 출력이 이만큼 없으면 「출력 없음」이라고 적는다",
          "select", (("2", "2분"), ("3", "3분"), ("5", "5분"), ("10", "10분")), "3", None, "person"),
     # 미리 지은 화면을 먼저 내기(이슈 #20669) — 독자는 `console._pb_first`(→ `prebuild.Manager`). 뒤에서 다시 짓는 간격은 이 값의 3분의 1이다
     Spec("prebuild.first_s", "ui", "방금 지은 화면을 먼저 보이기",
@@ -479,12 +457,13 @@ SPECS = (
          "폰에서 하단 「검색」 칸을 누를 때. 바로 통합 검색은 한 번에 통합 검색이 열린다. 화면 필터 먼저는 이 화면의 필터에 "
          "커서를 주고 한 번 더 누르면 통합 검색이다. 필터가 없는 화면은 어느 쪽이든 바로 통합 검색이다",
          "select", (("screen", "화면 필터 먼저"), ("all", "바로 통합 검색")), "all", None, "person"),
-    # 폰 ＋ 단추의 부하(이슈 #20679) — 독자는 `phoneslot.warm` → `ui.set_fab` 캐시 → `.fab` 의 `data-load`·`data-breath`·`data-users`
-    Spec("fab.load", "ui", "＋ 단추의 부하 표시",
-         "폰에서 ＋ 단추 둘레의 고리와 읽는 동안의 눈금으로 타워 부하를 보일지. 보이지 않음이어도 판 안의 부하 줄은 남는다",
-         "select", (("all", "단추와 읽는 동안의 눈금"), ("fab", "단추에만"), ("off", "보이지 않음")), "all", None, "person"),
-    Spec("fab.breath", "ui", "＋ 단추가 넘을 때 움직임",
-         "폰에서 부하가 문턱을 넘을 때 ＋ 단추가 잠깐 숨 쉬듯 움직일지",
+    # 폰의 부하(이슈 #20679, 띠 #20769) — 독자는 `phoneslot.warm` → `ui.set_fab` 캐시 → `.fab` 의 `data-load`·`data-breath`·`data-users`(띠는 `ui.loadstrip_html`)
+    Spec("fab.load", "ui", "폰의 부하 표시",
+         "폰에서 타워 부하를 어디에 보일지. 띠는 화면을 옮겨도 같은 자리에 선다. 보이지 않음이어도 ＋ 판 안의 부하 줄은 남는다",
+         "select", (("top", "맨 위 띠"), ("bot", "맨 아래 띠"), ("both", "위아래 띠"), ("topfab", "맨 위 띠와 ＋ 단추의 고리"),
+                    ("all", "세 군데 모두"), ("fab", "＋ 단추의 고리"), ("off", "보이지 않음")), "top", None, "person"),
+    Spec("fab.breath", "ui", "폰의 부하가 넘을 때 알리기",
+         "폰에서 부하가 문턱을 넘는 순간 잠깐 알릴지. ＋ 단추의 고리가 서면 단추가 숨 쉬듯 움직이고, 띠만 서면 ＋ 위에 「부하 넘침」이 6초 선다",
          "bool", (), "1", _is_one, "person"),
     Spec("fab.users", "ui", "＋ 판에 많이 쓰는 것",
          "폰에서 ＋ 판을 열 때 부하가 넘어 있으면 많이 쓰는 이슈 둘을 함께 보일지",

@@ -16,7 +16,6 @@ import re
 import pytest
 from helpers import LiveConsole, inline_assets
 
-import auth
 import chain_cli
 import chain_state
 import chain_view
@@ -285,19 +284,23 @@ def test_page_is_skeleton_with_fragment_slot():
 def test_routes(conn, monkeypatch):
     monkeypatch.setattr(chain_state, "live_ids", lambda c, ids: set())
     a = _issue(conn, "안 띄운 하나")
+
+    def chains_bar(h):                                                   # 사슬의 도구줄 — 거르기 칸 없이 ⋯ 하나
+        bar = h[h.index('<div class="wf-bar">'):]
+        return h.count('<div class="wf-bar">') == 1 and bar.startswith('<div class="wf-bar"><details class="rowmenu wf-tools">') and "data-wd-filter" not in h
     with LiveConsole() as c:
         s, body = c.get("/issues?view=chains")
-        assert s == 200 and flow_view.toolbar("chains") in body
+        assert s == 200 and chains_bar(body)
         assert 'data-pane="list"' not in body                            # 차례별 쪽이 아니다
         # 다른 거르기 쿼리는 무시한다(I15) — q 의 명시 주소 건너뛰기도 타지 않는다
         for extra in ("&state=open", "&tag=x&kind=task", "&q=%23" + str(a), "&project=p&owner=o"):
             s2, body2 = c.get("/issues?view=chains" + extra)
-            assert s2 == 200 and flow_view.toolbar("chains") in body2, extra
+            assert s2 == 200 and chains_bar(body2), extra
         # 모르는 view 와 없앤 상태별은 작업 목록으로 간다(이슈 #20619)
         for old in ("nope", "list"):
             assert c.get_raw(f"/issues?view={old}")[:2] == (302, "/issues?t=work")
         s, body = c.get("/issues")
-        assert s == 200 and flow_view.toolbar("turn", layout_btn=flow_view.layout_button(auth.page_token(), "state"), foldall=True) in body
+        assert s == 200 and body.count('<div class="wf-bar">') == 1 and ' data-view="turn"' in body
         # 조각
         s, frag = c.get("/issues/chains")
         assert s == 200 and frag.startswith('<div class="cl"') and "<title>" not in frag

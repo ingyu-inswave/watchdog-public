@@ -1,5 +1,6 @@
-/* 이슈 목록 행의 「그 이슈 몫 CPU」 알약(이슈 #20268, 설계 specs/2026-12-15-issue-load-20268-plan.md 2.2) — `flow_view.render_page` 끝 인라인.
-   목록이 보이는 동안 5초마다 `GET /issues/load` 를 받아, 행(`.wf-row[data-key="issue-<번호>"]`, 펼친 자리의 자식 행 `kid-<부모>-<번호>` 도)의
+/* 「그 이슈 몫 CPU」(이슈 #20268, 설계 specs/2026-12-15-issue-load-20268-plan.md 2.2 → #20762) — `flow_view.render_page` 끝 인라인.
+   목록이 보이는 동안 5초마다 `GET /issues/load` 를 받아 값 표(오른쪽 판과 폰 시트)의 「CPU」 줄(`dd[data-ldv="<번호>"]`)을 채운다. 값이 없으면 줄째 숨는다.
+   작업 탭의 행에는 알약이 없다. 그 밖의 행(`.wf-row[data-key="issue-<번호>"]`, 펼친 자리의 자식 행 `kid-<부모>-<번호>` 도)의
    제목 칸 번호(`.wf-t > .id`) 바로 뒤에
    `span.wf-ld` 를 넣거나 고치거나 지운다. 폰과 데스크톱이 같은 칸이다(제목 칸은 두 꼴 모두 맨 윗줄이라 밀려 숨지 않는다).
 
@@ -65,6 +66,15 @@ function patchRow(row, b) {
 }
 window.wdIssueLoad = {pure: {badge: badge, issueOf: issueOf, plan: plan, patchRow: patchRow}};
 
+/* 값 표의 「CPU」 줄 하나 — 시트는 행의 숨은 덩이를 베끼니 행 안의 자리도 채워 둔다 */
+function patchCell(dd, b) {
+  var line = dd.parentNode, t = b ? b.text : '', tip = b ? b.tip : '';
+  if (dd.textContent !== t) dd.textContent = t;
+  if ((dd.getAttribute('title') || '') !== tip) dd.setAttribute('title', tip);
+  if (line.hidden !== !b) line.hidden = !b;
+}
+window.wdIssueLoad.pure.patchCell = patchCell;
+
 if (typeof document === 'undefined') return;
 
 /* ── 화면 연결 ── */
@@ -73,11 +83,13 @@ var last = null, busy = false, timer = 0, deb = 0, seq = 0;
 
 function rows() { return [].slice.call(document.querySelectorAll('.wf-row[data-key^="issue-"], .wf-row[data-key^="kid-"]')); }
 function paint() {
-  var rs = rows(), nums = [], by = [];
-  rs.forEach(function (r) { var n = issueOf(r.getAttribute('data-key')); if (n) { nums.push(n); by.push([r, n]); } });
+  var nums = [], by = [];
+  function add(el, n, fn) { if (n) { nums.push(n); by.push([el, n, fn]); } }
+  rows().forEach(function (r) { if (!r.closest('[data-groups]')) add(r, issueOf(r.getAttribute('data-key')), patchRow); });
+  [].forEach.call(document.querySelectorAll('[data-ldv]'), function (d) { add(d, d.getAttribute('data-ldv'), patchCell); });
   var p = plan(last, nums);
   if (!p) return;
-  by.forEach(function (x) { patchRow(x[0], p[x[1]]); });
+  by.forEach(function (x) { x[2](x[0], p[x[1]]); });
 }
 function schedule() { clearTimeout(timer); if (document.visibilityState === 'visible') timer = setTimeout(pull, TICK); }
 function pull() {
@@ -97,5 +109,7 @@ function repaint() { clearTimeout(deb); deb = setTimeout(paint, 30); }
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') pull(); else clearTimeout(timer); });
 var list = document.querySelector('[data-pane=list]');
 if (list && list.parentNode && window.MutationObserver) new MutationObserver(repaint).observe(list.parentNode, {childList: true});
+var pane = document.querySelector('[data-pane=detail]');      // 판은 열 때마다 새로 받는다 — 다음 5초를 기다리지 않는다
+if (pane && window.MutationObserver) new MutationObserver(repaint).observe(pane, {childList: true});
 pull();
 })();

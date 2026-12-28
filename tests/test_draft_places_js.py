@@ -140,12 +140,13 @@ def _launch_js(js, iid):
 
 
 def test_refused_quick_launch_keeps_the_prompt(launch, tmp_path, monkeypatch):
-    """거절도 머리 줄로 돌려보내져(302) 받아짐처럼 보인다 — 고친 글이 남고, 떴으면 없다."""
+    """거절도 머리 줄로 돌려보내져(302) 받아짐처럼 보인다 — 고친 글이 남고, 떴으면 없다.
+    접이는 높이 전환(`.lfold::details-content`)으로 열려 첫 프레임까지 속이 안 보인다 — 보임은 한 번 묻지 않고 기다린다(이슈 #20761)."""
     why = ["저장소를 못 정했다"]
     monkeypatch.setattr(issues, "_pick_on_launch", lambda conn, iid, form: why.pop() if why else "")
     got = _drive(tmp_path, _launch_js(r"""
       const p = await open(DESK, '/issues/N'); await show(p); await p.fill(C, '고친 발사 글');
-      await moves(p, () => p.click(GO)); out.seen = await p.isVisible(C); await show(p); out.refused = [await p.evaluate(() => location.hash + location.search), await p.inputValue(C), await lines(p), await slips(p)];
+      await moves(p, () => p.click(GO)); out.seen = await p.waitForSelector(C, { state: 'visible', timeout: 5000 }).then(() => true, () => false); await show(p); out.refused = [await p.evaluate(() => location.hash + location.search), await p.inputValue(C), await lines(p), await slips(p)];
       await moves(p, () => p.click(GO)); out.ok = [await p.evaluate(() => /launched=/.test(performance.getEntriesByType('navigation')[0].name)), await kept(p, 'launch:N'), await slips(p)];
     """, launch))
     assert got["seen"] is True, "되살린 글이 닫힌 접이 안에 있다"
@@ -266,6 +267,43 @@ def test_a_polling_card_keeps_an_opened_fold_open(conn, tmp_path):
       out.r = [await p.inputValue('#pc [name=b]'), await p.isVisible('#pc [name=b]'), await p.isVisible('#pc [name=a]'), await p.locator('#pc details').count()];
     """.replace("await open(DESK); let n = 0;", "await open(DESK); let n = 0, window_ = 3;"))
     assert got["r"] == ["되물을 말", True, False, 3]
+
+
+def test_a_card_does_not_swap_under_someone_typing(conn, tmp_path):
+    """답을 받아 오는 사이 치기 시작했으면 그 답으로 갈지 않는다(이슈 #20749) — 갈면 포커스가 빠져 뒷글자를 잃고, 영문이면 그 글자가 화면 단축키로 간다.
+    고정 간격 카드도 처음 받는 조각도, 남기는 칸도 안 남기는 칸도 같다. 남기는 칸은 놓으면 다시 받고 글이 남는다."""
+    got = _drive(tmp_path, r"""
+      const card = (i, every, kept) => '<div class="card" id="pc"' + (every ? ' data-refetch="/pc" data-refetch-every="150"' : '') + ' data-n="' + i + '"><form method="post" action="/none"' + (kept ? ' data-draft="pc"' : '') + '><textarea name="t"></textarea></form></div>';
+      const scene = async (every, kept) => {
+        const p = await open(DESK); let n = 0, go = null; const at = p.url();
+        /* 첫 카드 뒤의 답은 붙들었다가 글을 반쯤 친 때 놓는다 */
+        await p.route('**/pc', async (r) => { const i = ++n; if (i === 1) await new Promise((f) => { go = f; }); await r.fulfill({ status: 200, contentType: 'text/html', body: card(i, every, kept) }); });
+        await p.evaluate((h) => { const d = document.createElement('div'); d.innerHTML = h; d.firstChild.dataset.frag = '/pc'; document.body.appendChild(d); window._fragScan(d); }, card(0, every, kept));
+        const T = '#pc [name=t]', num = () => p.evaluate(() => +document.querySelector('#pc').dataset.n);
+        await p.click(T); await p.keyboard.type('abc'); while (!go) await p.waitForTimeout(20);
+        const came = p.waitForResponse('**/pc'); go(); await (await came).finished(); await p.waitForTimeout(100); await p.keyboard.type('ghi');
+        const r = [p.url() === at, await p.inputValue(T), await num()]; await blur(p);
+        if (every && kept) { await p.waitForFunction(() => +document.querySelector('#pc').dataset.n >= 2); r.push(await p.inputValue(T)); }
+        return r;
+      };
+      out.every = await scene(true, true); out.raw = await scene(true, false); out.once = await scene(false, false);
+    """)
+    assert got == {"every": [True, "abcghi", 0, "abcghi"], "raw": [True, "abcghi", 0], "once": [True, "abcghi", 0]}
+
+
+def test_a_card_does_not_swap_under_a_press(conn, tmp_path):
+    """누르고 떼는 사이 온 답으로 갈지 않는다(이슈 #20749) — 갈면 click 이 안 나 접이가 안 열린다. 떼면 다시 받고, 편 접이는 펴져 있다."""
+    got = _drive(tmp_path, r"""
+      const card = (i) => '<div class="card" id="pc" data-refetch="/pc" data-refetch-every="150" data-n="' + i + '"><details><summary>b</summary><p>속</p></details></div>';
+      const p = await open(DESK); let n = 0, go = null; const num = () => p.evaluate(() => +document.querySelector('#pc').dataset.n), shown = () => p.evaluate(() => document.querySelector('#pc details').open);
+      await p.route('**/pc', async (r) => { const i = ++n; if (i === 1) await new Promise((f) => { go = f; }); await r.fulfill({ status: 200, contentType: 'text/html', body: card(i) }); });
+      await p.evaluate((h) => { const d = document.createElement('div'); d.innerHTML = h; d.firstChild.dataset.frag = '/pc'; document.body.appendChild(d); window._fragScan(d); }, card(0));
+      while (!go) await p.waitForTimeout(20);
+      const s = p.locator('#pc summary'); await s.scrollIntoViewIfNeeded(); const b = await s.boundingBox(); await p.mouse.move(b.x + 20, b.y + 8); await p.mouse.down();
+      const came = p.waitForResponse('**/pc'); go(); await (await came).finished(); await p.waitForTimeout(100); const at = await num(); await p.mouse.up(); await p.waitForTimeout(50);
+      out.r = [at, await shown()]; await p.waitForFunction(() => +document.querySelector('#pc').dataset.n >= 3); out.r.push(await shown());
+    """)
+    assert got["r"] == [0, True, True]
 
 
 # ── 예약 창 ──

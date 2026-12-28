@@ -1,11 +1,15 @@
-"""핵심 자체 점검의 PC 둘(`pc_up`·`pc_busy`, 이슈 #20228 판 2) — `pcs.json` 을 읽어 연속 두 번 같은 관찰 뒤에만 알린다."""
+"""핵심 자체 점검의 PC 둘(`pc_up`·`pc_busy`, 이슈 #20228 판 2) — `pcs.json` 을 읽어 연속 두 번 같은 관찰 뒤에만 알린다.
+트래픽 한도(이슈 #20768)만 첫 관찰에 울리고 한도마다 하루 한 번이다."""
 import json
+import time
 
 import pytest
 
 import config
+import notify
 import pcs
 import selfcheck
+import tracker
 from helpers import capture_notes, notices_to_phone
 
 NOW = 2_000_000
@@ -202,3 +206,165 @@ def test_a_session_pc_with_a_full_disk_rings_at_the_console_disk_limit():
     got = {r["name"]: r for r in selfcheck.pc_results({"ts": NOW, "pcs": rows}, NOW) if r["name"].startswith("pc_disk:")}
     assert {k: r["ok"] for k, r in got.items()} == {"pc_disk:a": False, "pc_disk:b": True}
     assert got["pc_disk:a"]["detail"] == "a 홈 디스크 86% · 남은 14GB"
+
+
+# ── 트래픽 한도(이슈 #20768) ─────────────────────────────────────────────
+
+GB = 1 << 30
+DAY_TITLE, HOUR_TITLE = "이상 · PC lg 오늘 트래픽 한도 넘음", "이상 · PC lg 1시간 트래픽 한도 넘음"
+
+
+def _capped(now=NOW, *, day=21.3, hour=0.0, cap=20, hour_cap=0, over="hold", at=None, name="lg", **kw):
+    return {**_pc(name, **kw), "net_cap_gb": cap, "net_hour_gb": hour_cap, "net_over": over,
+            "traffic": {"day": int(day * GB), "hour": int(hour * GB), "at": now if at is None else at}}
+
+
+def _cap_run(monkeypatch, now, *rows):
+    _write(list(rows), now)
+    _run(monkeypatch, now)
+
+
+def _cap_state():
+    with open(config.SELFCHECK_STATE_PATH, encoding="utf-8") as f:
+        return json.load(f).get("_pc_cap")
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    got = capture_notes(monkeypatch)
+    notices_to_phone()
+    return got
+
+
+def test_cap_rings_once_a_day_and_again_the_next_day(monkeypatch, sent):
+    _cap_run(monkeypatch, NOW, _capped(NOW))
+    assert [(n["title"], n["prio"]) for n in sent] == [(DAY_TITLE, 4)]                 # 두 번 세기 없이 첫 관찰에 울린다
+    assert sent[0]["body"] == "21.3 / 20 GB — 자정까지 새 일을 안 보낸다(하던 이슈는 이어진다)\n→ 인프라"
+    assert sent[0]["url"] == f"{config.OPS_SVC_BASE}/infra/pc"
+    _cap_run(monkeypatch, NOW + 300, _capped(NOW + 300))
+    _cap_run(monkeypatch, NOW + 600, _capped(NOW + 600, cap=30))                       # 한도를 올려 풀렸다 — 풀림 알림은 없다
+    _cap_run(monkeypatch, NOW + 900, _capped(NOW + 900, day=31, cap=30))               # 다시 넘었다
+    assert len(sent) == 1
+    _cap_run(monkeypatch, NOW + 86400, _capped(NOW + 86400))
+    assert [n["title"] for n in sent] == [DAY_TITLE, DAY_TITLE]
+
+
+def test_both_caps_ring_separately_and_the_hour_cap_rings_once_over_two_crossings(monkeypatch, sent):
+    _cap_run(monkeypatch, NOW, _capped(NOW, hour=10.4, hour_cap=10))
+    assert [n["title"] for n in sent] == [DAY_TITLE, HOUR_TITLE]
+    assert sent[1]["body"] == "10.4 / 10 GB — 최근 1시간의 양이 줄 때까지 새 일을 안 보낸다(하던 이슈는 이어진다)\n→ 인프라"
+    for t, hour in ((300, 1.0), (600, 12.0)):
+        _cap_run(monkeypatch, NOW + t, _capped(NOW + t, hour=hour, hour_cap=10))
+    assert len(sent) == 2
+    assert selfcheck.latest()["checks"] == []
+
+
+def test_alert_only_says_the_work_keeps_going(monkeypatch, sent):
+    _cap_run(monkeypatch, NOW, _capped(NOW, over="alert"))
+    assert sent[0]["body"] == "21.3 / 20 GB — 알리기만 하기로 해 일은 그대로 간다\n→ 인프라"
+
+
+def test_unreachable_pc_rings_but_a_set_aside_pc_does_not(monkeypatch, sent):
+    _cap_run(monkeypatch, NOW, _capped(NOW, reach=False, codes=("off",)))
+    assert sent == [] and _cap_state() is None
+    _cap_run(monkeypatch, NOW + 300, _capped(NOW + 300, reach=False, codes=("down",), at=NOW - 3600))
+    assert [n["title"] for n in sent if "트래픽" in n["title"]] == [DAY_TITLE]
+
+
+def test_stale_board_changes_nothing(monkeypatch, sent):
+    st = {"_pc_cap": {"gone": {"cap_day": "1970-01-01"}}}
+    data = {"ts": NOW - pcs.STATE_FRESH_S - 1, "pcs": [_capped(NOW)]}
+    assert selfcheck.pc_cap_round(st, NOW, data) == [] and selfcheck.pc_cap_round(st, NOW, None) == []
+    assert st == {"_pc_cap": {"gone": {"cap_day": "1970-01-01"}}} and sent == []
+
+
+def test_yesterdays_day_sum_does_not_ring_but_the_recent_hour_does(monkeypatch, sent):
+    late = int(time.mktime((2026, 12, 28, 23, 59, 30, 0, 0, -1)))
+    row = _capped(late + 60, at=late, hour=10.4, hour_cap=10)          # 자정을 막 넘겼고 마지막 표본은 어제다
+    assert selfcheck.pc_cap_round({}, late + 60, {"ts": late + 60, "pcs": [row]}) == ["lg:cap_hour"]
+
+
+def test_failed_send_is_tried_again_next_round(monkeypatch):
+    notices_to_phone()
+    capture_notes(monkeypatch, ok=False)
+    _cap_run(monkeypatch, NOW, _capped(NOW))
+    got = capture_notes(monkeypatch)
+    _cap_run(monkeypatch, NOW + 300, _capped(NOW + 300))
+    _cap_run(monkeypatch, NOW + 600, _capped(NOW + 600))
+    assert [n["title"] for n in got] == [DAY_TITLE] and list(_cap_state()) == ["lg"]
+
+
+def test_send_that_keeps_failing_stops_after_three_tries_a_day(monkeypatch):
+    """켠 발송처가 없는 관제소는 늘 실패다 — 다시 보내도 알림함에는 한도마다 하루 한 행이다."""
+    notices_to_phone()
+    got = capture_notes(monkeypatch, ok=False)
+    for i in range(6):
+        _cap_run(monkeypatch, NOW + 300 * i, _capped(NOW + 300 * i, hour=10.4, hour_cap=10))
+    assert [n["title"] for n in got] == [DAY_TITLE, HOUR_TITLE] * 3
+    _cap_run(monkeypatch, NOW + 86400, _capped(NOW + 86400))
+    assert len(got) == 7                                                               # 다음 날은 다시 센다
+    conn = tracker.connect()
+    rows = [(r[0], r[1]) for r in conn.execute("SELECT title, sent FROM notification ORDER BY id")]
+    conn.close()
+    day, hour = "🔴 PC lg 오늘 트래픽 한도 넘음", "🔴 PC lg 1시간 트래픽 한도 넘음"
+    assert rows == [(day, 0), (hour, 0), (day, 0)]
+
+
+def _at(day, h, m):
+    return int(time.mktime((2026, 12, day, h, m, 0, 0, 0, -1)))
+
+
+def test_hour_cap_rung_before_midnight_waits_an_hour_into_the_new_day(sent):
+    st = {}
+
+    def go(now, **kw):
+        return selfcheck.pc_cap_round(st, now, {"ts": now, "pcs": [_capped(now, **{"day": 11, "hour": 10.4, "hour_cap": 10, **kw})]})
+    assert go(_at(28, 23, 55)) == ["lg:cap_hour"]
+    assert go(_at(29, 0, 5)) == go(_at(29, 0, 59)) == []                               # 어제 알린 그 한 시간이다
+    assert go(_at(29, 0, 59), day=21.3) == ["lg:cap_day"]                              # 하루 한도는 새 날의 양이라 안 기다린다
+    assert go(_at(29, 1, 0)) == ["lg:cap_hour"]
+
+
+def test_hour_cap_not_rung_yesterday_rings_right_after_midnight(sent):
+    now = _at(29, 0, 5)
+    st = {"_pc_cap": {"lg": {"cap_hour": "2026-12-27"}}}
+    assert selfcheck.pc_cap_round(st, now, {"ts": now, "pcs": [_capped(now, day=1, hour=10.4, hour_cap=10)]}) == ["lg:cap_hour"]
+
+
+def test_gated_send_counts_as_told(monkeypatch):
+    monkeypatch.setattr(notify, "emit_detail", lambda *a, **k: (False, "mute"))
+    st = {}
+    assert selfcheck.pc_cap_round(st, NOW, {"ts": NOW, "pcs": [_capped(NOW)]}) == ["lg:cap_day"]
+    assert list(st["_pc_cap"]["lg"]) == ["cap_day"]
+
+
+def test_removed_pc_cap_record_is_dropped(monkeypatch, sent):
+    _cap_run(monkeypatch, NOW, _capped(NOW))
+    _cap_run(monkeypatch, NOW + 300, _capped(NOW + 300, name="a", day=1))
+    assert _cap_state() is None
+
+
+@pytest.mark.parametrize("seen", ["x", [1], {"lg": "x"}, {"lg": {"cap_day": 3}}, {"lg": {"cap_day": ["1970-01-01"]}}, {"lg": {"cap_day": [None, "x"]}}])
+def test_garbled_cap_record_does_not_kill_the_round(sent, seen):
+    st = {"_pc_cap": seen}
+    assert selfcheck.pc_cap_round(st, NOW, {"ts": NOW, "pcs": [_capped(NOW)]}) == ["lg:cap_day"]
+
+
+@pytest.mark.parametrize("broken", [
+    {"traffic": "x"}, {"traffic": {"day": "9", "hour": 0, "at": NOW}}, {"traffic": {"day": 10 ** 400, "hour": 0, "at": NOW}},
+    {"traffic": {"day": 99 * GB, "hour": 0, "at": 10 ** 30}}, {"traffic": None}, {"net_cap_gb": "20"}, {"net_cap_gb": True},
+])
+def test_garbled_board_row_is_skipped_and_the_others_still_ring(sent, broken):
+    rows = [{**_capped(NOW, name="a"), "reasons": 5, **broken}, _capped(NOW)]
+    assert selfcheck.pc_cap_round({}, NOW, {"ts": NOW, "pcs": rows}) == ["lg:cap_day"]
+
+
+def test_cap_failure_does_not_stop_the_core_round(monkeypatch, capsys):
+    capture_notes(monkeypatch)
+
+    def boom(st, now, data):
+        raise RuntimeError("x")
+    monkeypatch.setattr(selfcheck, "pc_cap_round", boom)
+    _run(monkeypatch, NOW)
+    assert "PC 트래픽 점검 실패" in capsys.readouterr().err
+    assert selfcheck.latest()["ts"] == NOW

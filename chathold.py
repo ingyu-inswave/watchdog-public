@@ -292,7 +292,7 @@ def _to_sched(conn, row, now):
 
 
 def _to_after(conn, row, sid, d, now):
-    """턴이 도는 세션에 「끝난 뒤」로 넘긴다 — 보내기의 `when=after` 와 같은 행이고, 일은 그 턴만 기다린다(`sessionchat.enqueue_after`)."""
+    """턴이 도는 세션에 「끝난 뒤」로 넘긴다 — 보내기의 `when=after` 와 같은 행과 일이다(`sessionchat.enqueue_after`)."""
     iid, text = row["issue_id"], row["text"] or ""
     mine, err = sessionchat._check_sid(conn, iid, sid, d.agents, d.agents_err)
     if err:
@@ -306,7 +306,7 @@ def _to_after(conn, row, sid, d, now):
     if tracker.set_session_chat_state(conn, row["id"], "after", reason="", only_from="hold", sid=sid) != 1:
         return True
     try:
-        sessionchat.enqueue_after(conn, {**row, "sid": sid}, body=body, turn=True)
+        sessionchat.enqueue_after(conn, {**row, "sid": sid}, body=body)
     except (sqlite3.Error, work.Refused) as e:
         return _fail(conn, row, f"{sessionchat.AFTER_ENQUEUE_FAIL}: {e}", only_from="after")
     chatsched.log_quiet(conn, iid, sessionchat._log_line(who, text, n_img, n_file, f"{row['mid']}, {sessionchat.WHEN_TAG['after']}"))
@@ -337,7 +337,7 @@ def _hand(conn, row, d, now, connect):
     sid = _target(conn, row, d)
     if chatsched.limit_held(conn, sid, now):
         return _to_sched(conn, row, now)
-    if row["reason"] == "after" and sessionchat._busy_now(d.lookup, sid, sessionchat.turn_runs):
+    if row["reason"] == "after" and sessionchat._busy_now(d.lookup, sid):
         return _to_after(conn, row, sid, d, now)
     code, obj = chatsched.deliver(conn, iid, row, sid, d, now=now, mark=False, human=True, notify=_notify, connect=connect)
     if code == 200 or obj.get("late"):                 # 넘겼거나 그새 취소했다

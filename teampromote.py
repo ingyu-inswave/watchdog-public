@@ -34,8 +34,10 @@
 
 서버로 쓰는(GET 아닌) 요청은 모두 `teamsync.remote_first` 를 지나고, 요청은 `teampush.build_request` 가 짓는다."""
 import contextlib
+import functools
 import hashlib
 import html
+import importlib.util
 import json
 import os
 import re
@@ -1026,13 +1028,25 @@ def auto_on():
 AUTO_SCAN_MAX = 16 * 1024 * 1024               # 리포트·첨부 한 개에서 훑는 바이트 상한 — 넘는 꼬리는 못 봤다고 묻는다
 
 
+@functools.lru_cache(maxsize=1)
+def _secretshape():
+    """`claude-plugin/lib/secretshape.py` 를 싣는다 — 플러그인 훅과 같은 비밀값 꼴을 쓴다(이슈 #20765)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-plugin", "lib", "secretshape.py")
+    spec = importlib.util.spec_from_file_location("secretshape", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _secret_rules(values=None):
-    """비밀값 규칙 [(이름, 정규식)] — scrub 패턴(`secret:<종류>`)과 이 머신의 실제 비밀 값(`secret:value`,
-    `pubgate.secret_hits` 와 같은 출처·길이 하한). `values` 가 None 이면 이 머신의 값을 읽는다."""
+    """비밀값 규칙 [(이름, 정규식)] — scrub 패턴(`secret:<종류>`), 플러그인과 함께 쓰는 꼴 다섯(`secretshape.RULES`),
+    이 머신의 실제 비밀 값(`secret:value`, `pubgate.secret_hits` 와 같은 출처·길이 하한). `values` 가 None 이면
+    이 머신의 값을 읽는다."""
     import pubgate
     from pathlib import Path
     scrub = pubgate.scrub_module()
     rules = [(pubgate._secret_rule(repl), pat) for pat, repl in scrub.PATTERNS]
+    rules += _secretshape().RULES
     vals = scrub.load_secret_values(Path.home()) if values is None else values
     vals = sorted({v for v in vals if len(v) >= scrub._MIN_DEDICATED_LEN}, key=len, reverse=True)
     if vals:

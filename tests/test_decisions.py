@@ -1548,7 +1548,7 @@ def test_work_tab_decision_count_calls_do_not_grow_with_issues(conn, monkeypatch
         calls.clear()
         html = flow_view.render_page("tok")
         seen.append(sorted(calls))
-    assert seen[0] == seen[1] and len(seen[0]) <= 3, seen
+    assert seen[0] == seen[1] and len(seen[0]) <= 4, seen          # 넷째는 「끝남」 묶음(`flow.closed_ids` — 결정이 남은 이슈를 뺀다)
     assert "결정 0건" not in html   # 이슈당 결정 1건 — "0" 이 찍히면 부재 계약 위반
 
 

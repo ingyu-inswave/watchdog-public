@@ -188,7 +188,7 @@ def test_launch_uses_opus_once_trusted_cwd(monkeypatch, tmp_path):
     import config
     cwd = config.NEUTRAL_DIR                  # 저장소 없는 세션 — 중립 작업 폴더(이슈 #20179)
     calls = {}
-    def fake_run(prompt, seq, cwd="~", model=None, once=False, effort=None, sid="", picked=None):
+    def fake_run(prompt, seq, cwd="~", model=None, once=False, effort=None, sid="", picked=None, allow=None):
         calls.update(prompt=prompt, cwd=cwd, model=model, once=once, effort=effort)
         return ("s", 0, "")
     monkeypatch.setattr(memos.dispatch, "run_claude", fake_run)
@@ -418,3 +418,63 @@ def test_detail_says_the_swapped_value(monkeypatch, tmp_path):
     _code, html = memos.render_detail_page(mid, "tok")
     assert "x &lt;모델&gt; 로 띄웠다" in html
 
+
+# ── 이슈 #20743 — 허용 규칙과 「정리 실패」 ──────────────
+
+
+def test_launch_carries_allow_rules(monkeypatch, tmp_path):
+    import prompt_pieces
+    _use_tmp(monkeypatch, tmp_path)
+    seen = {}
+    monkeypatch.setattr(memos.dispatch, "run_claude", lambda prompt, seq, **kw: seen.update(kw, prompt=prompt) or ("s", 0, ""))
+    for source in ("audio", "quick"):
+        mid = memos.create_memo("본문", source, source)
+        memos.launch(mid)
+        allow, d = seen["allow"], tmp_path / mid
+        assert f"Read(/{d}/**)" in allow and f"Edit(/{d}/**)" in allow and f"Read(/{memos.meetings.GLOSSARY})" in allow
+        cmd = prompt_pieces.fill_machine(seen["prompt"]).split("Run: ")[1].split()[0]
+        assert f"Bash({cmd}:*)" in allow
+
+
+def _dead_memo(monkeypatch, tmp_path, live=()):
+    _use_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(memos.meetings, "ONCE_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(memos.meetings, "_live_run_labels", lambda: set(live))
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "once-subexec-1-x.log").write_text("읽을 **권한**이 없다 <i>\n", encoding="utf-8")
+    mid = memos.create_memo("본문", "음성 001", "audio")
+    memos._write_meta(mid, dict(memos.load_meta(mid), run={"label": "subexec-1-x", "at": 1, "rc": 0}))
+    return mid
+
+
+def test_dead_tidy_shows_failure_and_reason(monkeypatch, tmp_path):
+    """세션이 끝났는데 완료가 아니면 「정리 실패」와 세션의 마지막 말이 서고, 30초 갱신은 멈춘다."""
+    mid = _dead_memo(monkeypatch, tmp_path)
+    _code, html = memos.render_detail_page(mid, "tok")
+    assert "정리 실패" in html and "처리중" not in html and "정리 중 —" not in html and "30초 갱신" not in html
+    assert "읽을 <b>권한</b>이 없다 &lt;i&gt;" in html
+    listed = memos.render_list_page("tok")
+    assert "정리 실패" in listed and "처리중" not in listed
+
+
+def test_live_tidy_is_still_working(monkeypatch, tmp_path):
+    mid = _dead_memo(monkeypatch, tmp_path, live=("subexec-1-x",))
+    _code, html = memos.render_detail_page(mid, "tok")
+    assert "처리중" in html and "정리 실패" not in html and "30초 갱신" in html
+    assert "처리중" in memos.render_list_page("tok")
+
+
+def test_failed_retidy_keeps_the_old_notes(monkeypatch, tmp_path):
+    mid = _dead_memo(monkeypatch, tmp_path)
+    (tmp_path / mid / "notes.md").write_text("# 앞서 정리한 글\n", encoding="utf-8")
+    _code, html = memos.render_detail_page(mid, "tok")
+    assert "정리 실패" in html and "앞서 정리한 글" in html
+
+
+def test_done_memo_never_reads_the_process_table(monkeypatch, tmp_path):
+    """완료만 있는 목록과 상세는 `/proc` 을 훑지 않는다."""
+    _use_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(memos.meetings, "_live_run_labels", lambda: (_ for _ in ()).throw(AssertionError("훑었다")))
+    mid = memos.create_memo("본문", "t", "audio")
+    memos._write_meta(mid, dict(memos.load_meta(mid), status="완료"))
+    assert "완료" in memos.render_list_page("tok") and memos.render_detail_page(mid, "tok")[0] == 200

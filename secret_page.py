@@ -1,17 +1,21 @@
 """비밀값 넣는 화면 `/secret/<결정 번호>`(이슈 #20726, 설계서 3절) — 카드의 지금(`secretask.state`)을 그리고 넣기·안 넣기·지우기를 받는다.
 
 **친 값은 응답에 되돌리지 않는다.** 거절이면 까닭만 적고 칸은 빈 채로 다시 그린다 — `handle_post` 는 `value` 를 `secretask.fill` 에 넘길
-뿐 그리는 쪽(`render`)에 주지 않는다. 초안(`data-draft`)도 달지 않고, 화면 마킹과 화면 보내기는 `ui.page(private=True)` 가 뺀다.
+뿐 그리는 쪽(`render`)에 주지 않는다. 「파일에서 읽기」(이슈 #20765)의 파일은 브라우저 안에서만 읽고, 그 칸에는 `name` 이 없어 폼에
+실리지 않는다. 초안(`data-draft`)도 달지 않고, 화면 마킹과 화면 보내기는 `ui.page(private=True)` 가 뺀다.
 글과 자리의 정본은 `specs/2026-12-25-secret-handover-20726-mockups/mock.html` 2~4 다.
 """
 import contextlib
 import datetime
 import re
+import sqlite3
 import time
 
 import config
 import defaults
 import secretask
+import secretstore
+import sessguard
 import tracker
 import ui
 
@@ -61,6 +65,9 @@ def _put_form(st, token, keep, err=""):
         ' hidden disabled></textarea>'
         '<button type="button" class="sec-eye" data-sec-eye data-sec-js aria-pressed="false" hidden>보기</button></div>'
         '<label class="sec-sw" data-sec-js hidden><input type="checkbox" data-sec-many autocomplete="off"> 여러 줄 값 (열쇠 파일 등)</label>'
+        '<button type="button" class="btn ghost" data-sec-pick data-sec-js hidden>파일에서 읽기</button>'
+        f'<input id="sec-file" type="file" data-max="{secretstore.MAX_BYTES}" autocomplete="off" hidden>'
+        f'<p class="sec-err" id="sec-why" role="alert" hidden>{ui.icon("report_problem")}<span></span></p>'
         f'{relay}<div class="sec-go"><button type="submit" class="btn">넣기</button>{no}</div>')
     return (_form(st, token, "put", fields, "sec-put") + (_form(st, token, "no", "", "sec-no") if no else "")
             + '<div class="sec-n"><p>세션에는 「들어왔다」만 간다. 값은 대화와 이슈 기록에 안 남는다.</p>'
@@ -68,13 +75,20 @@ def _put_form(st, token, keep, err=""):
             '<p>세션은 이 PC 의 같은 계정으로 돈다. 실수로 새는 것은 막지만, 일부러 꺼내는 것까지 막지는 못한다.</p></div>')
 
 
-def _in(st, token, keep, err, now):
+def _idle(st):
+    """값은 들어 있는데 그 값을 쓸 세션이 안 돈다는 말과 띄우러 가는 링크(이슈 #20765)."""
+    return ('<p class="sec-p">도는 세션이 없다. 값을 쓰려면 이슈에서 세션을 띄운다.</p>'
+            f'<a class="btn ghost" href="{ui.base()}/issues/{st["issue_id"]}">#{st["issue_id"]} 이슈 열기</a>')
+
+
+def _in(st, token, keep, err, now, idle):
     """들어 있는 값 — 넣은 때, 지울 때, 쓴 기록. 바꾸는 폼은 접어 두고, 바꾸다 거절된 때만 펴서 그린다."""
     info = st["info"]
     gone = _KEEP_WHEN.get(info["keep"]) or f'{_at(info["until"], now)} 에 지운다'
     uses = " · ".join(f'{_at(u["at"], now)} {ui.esc(u["cmd"])}' for u in info["uses"]) or "아직 쓰지 않았다"
     return (ui.pill("ok", "들어 있다") + f'<p class="sec-t">{ui.esc(st["name"])}</p>'
             f'<p class="sec-m">{_issue(st)} · {_at(info["at"], now)} 에 넣음 · {gone}</p>'
+            f'{_idle(st) if idle else ""}'
             f'<p class="sec-l">쓴 기록</p><p class="sec-m">{uses}</p>'
             '<div class="sec-acts">' + _form(st, token, "drop", '<button type="submit" class="btn danger">지금 지우기</button>')
             + f'<details class="sec-re"{" open" if err else ""}><summary class="btn ghost">다른 값으로 바꾸기</summary>'
@@ -85,12 +99,13 @@ def _issue(st):
     return f'<a class="sec-i" href="{ui.base()}/issues/{st["issue_id"]}">#{st["issue_id"]}</a>'
 
 
-def render(st, token, *, keep="8h", err="", now=None):
-    """카드의 지금 하나(`secretask.state`)를 그린 화면. `err` 는 방금 거절한 까닭이다 — 온 글은 받지 않는다. `None` 이면 없는 카드다."""
+def render(st, token, *, keep="8h", err="", now=None, idle=False):
+    """카드의 지금 하나(`secretask.state`)를 그린 화면. `err` 는 방금 거절한 까닭이다 — 온 글은 받지 않는다. `None` 이면 없는 카드다.
+    `idle` 은 그 이슈에 도는 세션이 없다고 아는 때만 참이다(`_no_session`) — 값이 든 화면에만 쓴다."""
     if st is None:
         body = f'<p class="sec-m">{secretask.NO_CARD}</p>'
     elif st["kind"] == "in":
-        body = _in(st, token, keep, err, time.time() if now is None else now)
+        body = _in(st, token, keep, err, time.time() if now is None else now, idle)
     elif st["kind"] in _CLOSED:
         why = secretask._REFUSE[st["kind"]]
         say, act = why, ""
@@ -109,9 +124,21 @@ def render(st, token, *, keep="8h", err="", now=None):
                    active="/decisions", private=True)
 
 
+def _no_session(conn, iid):
+    """이 이슈에 도는 세션이 없다고 **아나**. 목록을 못 읽었거나, 닿지 않는 PC 나 못 실은 구동기에 있을지 모르면 거짓이다 — 모름을
+    없음으로 말하지 않는다. 산 세션은 `sessguard.live_bound` 가, 다른 PC 에서 돌지 모르는 것은 `running_hold` 가 센다."""
+    try:
+        rows = sessguard.registry_rows()
+        return not (sessguard.live_bound(conn, iid, rows) or sessguard.running_hold(conn, iid, rows)
+                    or sessguard._broken_driver_hold(conn, iid, set()))
+    except (sessguard.RegistryError, sqlite3.Error):
+        return False
+
+
 def _draw(conn, did, token, err=""):
     st = secretask.state(conn, did)
-    return st, render(st, token, keep=defaults.get(conn, "secret.keep"), err=err)
+    idle = st is not None and st["kind"] == "in" and _no_session(conn, st["issue_id"])
+    return st, render(st, token, keep=defaults.get(conn, "secret.keep"), err=err, idle=idle)
 
 
 def handle_get(did, token):

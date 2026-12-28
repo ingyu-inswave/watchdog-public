@@ -15,7 +15,7 @@ efforts = ["low", "high"]
 
 
 def api_driver(monkeypatch, tmp_path, **knobs):
-    """켠 구동기 객체. 다 쓰면 `reap()` 을 부른다."""
+    """켠 구동기 객체. 다 쓰면 `reap()` 을 부른다. 못 부르고 죽으면 감독이 스스로 끝난다(`fake_super.die_with`)."""
     import driver
     import tracker
     monkeypatch.syspath_prepend(os.path.dirname(HERE))
@@ -26,6 +26,8 @@ def api_driver(monkeypatch, tmp_path, **knobs):
     monkeypatch.setattr(ar_driver, "SUPER", os.path.join(HERE, "fake_super.py"))
     monkeypatch.setattr(ar_driver, "scope", lambda sid: [])
     monkeypatch.setattr(ar_driver, "why_not", lambda: "")
+    monkeypatch.setenv("AR_FAKE_OWNER", f"{os.getpid()} {ar_state.proc_start(os.getpid())}")      # 이 프로세스가 죽으면 감독도 죽는다
+    monkeypatch.setenv("WATCHDOG_PLUGINS", "apirun")                # 감독도 이 구동기를 싣는다. 안 실으면 새 세션을 못 띄우는 관제소로 안다
     set_knobs(monkeypatch, **knobs)
     site = tmp_path / "site.toml"
     site.write_text(SITE, encoding="utf-8")

@@ -407,9 +407,11 @@ def attach(conn, rows, now) -> None:
     세션 목록이 조용하다 했어도 기록이 도는 행은 일하는 글로 돌아온다. 목록은 잡 타임라인만 보므로 15분 넘는 명령이나 긴 턴을 조용하다고 한다.
     터지면 어느 행도 안 바꾼다 — 이 칸 하나 때문에 목록이 서거나 줄마다 다르게 보이면 안 된다."""
     import auth
+    import issuegroup
     import issuestage
     try:
-        rows = [r for r in rows if r["bucket"] == "run" and not r.get("pending") and not r.get("blocked")]      # 막힌 행은 막힘 칸에 선다
+        # 닫혔는데 뒷일이 남은 이슈(`blocked`)는 세션이 정말 돌아 「처리 중」에 설 때만이다 — `bucket` 이 `run` 이어도 끝난 회차면 뒷일 줄에 선다
+        rows = [r for r in rows if r["bucket"] == "run" and not r.get("pending") and (not r.get("blocked") or issuegroup.group_of(r) == "run")]
         if not rows:
             return
         wait_s = quiet_s(conn, auth.acting_user())
@@ -427,6 +429,9 @@ def attach(conn, rows, now) -> None:
         if tk is None:
             continue
         r["tk"] = tk
+        at = (r.get("grp") or {}).get("at")
+        if at is not None and not at.get("run") and tk["run"] is not None:      # 갓 뜬 세션은 장부에 시작이 아직 없다 — 대화 기록의 첫 줄로 「n분째」를 말한다
+            at["run"] = dt.datetime.fromtimestamp(now - tk["run"] * 60).isoformat(timespec="seconds")
         s, k = r.get("session") or {}, tk["wait"]["k"]
         if k == "quiet" and r.get("lead") == "work":
             r.update(lead="quiet", why="조용함")

@@ -3,6 +3,8 @@
 import json
 import pathlib
 
+import pytest
+
 import ui
 from test_fresh_js import _node
 
@@ -31,7 +33,7 @@ HOT = ("temp", "온도", "91°", "stop")
 def test_loading_the_file_twice_keeps_the_first_object():
     assert _node("var window = {};\n" + JS + "\nvar a = window.wdFabLoad;\n" + JS
                  + "\nconsole.log(JSON.stringify([window.wdFabLoad === a, Object.keys(a.pure).sort()]));") == [
-        True, ["gauge", "over", "pcs", "phase", "ring", "row", "say", "users", "word"]]
+        True, ["guide", "over", "pcs", "phase", "ring", "row", "say", "seats", "strip", "tag", "users", "word"]]
 
 
 def test_phase_names_the_five_moments_of_the_contract():
@@ -51,12 +53,12 @@ def test_phase_names_the_five_moments_of_the_contract():
                    "serverFail": "fail", "oldServer": "none", "otherTabFresh": "val", "edge": "wait"}
 
 
-def test_ring_and_gauge_follow_the_five_row_table():
+def test_ring_follows_the_five_row_table():
     # 표의 3.1 줄(13%)은 3.15 에서 셈한 값이다 — 식은 floor 라 3.1 은 12 다
     got = _run("[3.1, 3.15, 20.8, 25.9, 51.6, 96.5].map(function(l){var v = {cores: 24, l: [l, l, l], lv: l > 24 ? 'warn' : '', o: []},"
-               " r = P.ring(v, false); return [r.on, r.stop, r.len, Math.round(r.t * 10) / 10, Math.round(P.gauge(v))];})")
-    assert got == [[False, False, 12, 4, 6], [False, False, 13, 4, 6], [False, False, 86, 4, 42],
-                   [True, False, 100, 4.9, 52], [True, False, 100, 10.4, 103], [True, False, 100, 13, 193]]
+               " r = P.ring(v, false); return [r.on, r.stop, r.len, Math.round(r.t * 10) / 10];})")
+    assert got == [[False, False, 12, 4], [False, False, 13, 4], [False, False, 86, 4],
+                   [True, False, 100, 4.9], [True, False, 100, 10.4], [True, False, 100, 13]]
 
 
 def test_ring_stops_at_96_and_holding_closes_it_at_4px():
@@ -65,10 +67,6 @@ def test_ring_stops_at_96_and_holding_closes_it_at_4px():
     assert got[0] == {"on": False, "stop": False, "len": 96, "t": 4}
     assert got[1] == {"on": True, "stop": False, "len": 100, "t": 4}
     assert got[2]["on"] is True and got[2]["stop"] is True
-
-
-def test_gauge_has_a_floor_and_a_ceiling():
-    assert _run("[P.gauge(%s), P.gauge(%s)]" % (json.dumps(_load(0)), json.dumps(_load(400)))) == [4, 216]
 
 
 # 시안 `work/proto.src.html` 의 EDGE — 5초마다 코어 수 24 언저리를 오가는 23표본
@@ -208,3 +206,45 @@ def test_users_empty_and_not_ready():
     assert _users(_reply([], state="measuring")) is None
     assert _users({"state": "ready", "issues": {}}) is None      # `users=1` 을 모르는 옛 서버
     assert _users(None) is None
+
+
+# ── 부하 띠(이슈 #20769) ──
+
+@pytest.mark.parametrize("l, lv, held, c, on, w", [
+    (9.8, "", False, "lllldddd", False, 0), (19.4, "", False, "llllllld", False, 0), (20.8, "", False, "llllllld", False, 0),
+    (24.0, "", False, "llllllll", False, 0), (24.2, "warn", False, "llllllll", True, 1), (25.9, "warn", False, "llllllll", True, 1),
+    (53.0, "warn", False, "llllllll", True, 8), (20.0, "", True, "llllllld", True, 0), (0.0, "", False, "lddddddd", False, 0)])
+def test_strip_fills_eight_cells_on_a_ruler_that_ends_at_the_core_count(l, lv, held, c, on, w):
+    got = _run("P.strip(%s, 'val', %s)" % (json.dumps(_load(l, lv=lv)), json.dumps(held)))
+    assert got == {"c": c, "on": on, "stop": False, "w": w}
+
+
+def test_strip_stop_level_and_the_three_states_without_a_value():
+    assert _run("P.strip(%s, 'val', false).stop" % json.dumps(_load(30.0, lv="stop"))) is True
+    got = _run("[P.strip(null, 'wait', false), P.strip(%s, 'fail', true), P.strip(null, 'lost', false), P.strip(null, 'none', false)]"
+               % json.dumps(_fail()))
+    blank = {"on": False, "stop": False, "w": 0}
+    assert got == [{"c": "dddddddd", **blank}, {"c": "ll....ll", **blank}, {"c": "ll....ll", **blank}, None]
+
+
+def test_seats_say_where_each_setting_stands():
+    got = _run("['top', 'bot', 'both', 'topfab', 'all', 'fab', 'off'].map(function(m){var s = P.seats(m); return [s.top, s.bot, s.ring];})")
+    assert got == [[True, False, False], [False, True, False], [True, True, False], [True, False, True], [True, True, True],
+                   [False, False, True], [False, False, False]]
+
+
+def test_tag_is_only_the_word_above_the_button():
+    words = [None, {"t": "디스크", "lv": "warn"}, {"t": "온도", "lv": "stop"}, {"t": "못 읽음", "lv": "off"}, {"t": "부하 넘침", "lv": "warn"}]
+    assert _run("%s.map(P.tag)" % json.dumps(words)) == ["", "디스크 주의", "온도 위험", "부하 못 읽음", "부하 넘침"]
+
+
+def test_guide_starts_with_where_the_strip_stands():
+    rest = " 타워 부하다. 여덟 칸이 다 차면 코어 24개가 다 일한다. 넘으면 칸이 이어져 두꺼워지고, 그 아랫줄이 차례를 기다리는 작업이다."
+    got = _run("['top', 'bot', 'both', 'topfab', 'all', 'fab', 'off'].map(function(m){return P.guide(m, %s);})" % json.dumps(_load(3.1)))
+    heads = ["맨 위 띠가", "맨 아래 띠가", "맨 위와 맨 아래 띠가", "맨 위 띠와 ＋ 둘레가", "맨 위와 맨 아래 띠, ＋ 둘레가"]
+    assert got == [h + rest for h in heads] + ["", ""]
+
+
+def test_guide_without_a_core_count_drops_the_number():
+    assert _run("P.guide('top', null)") == ("맨 위 띠가 부하다. 여덟 칸이 다 차면 코어가 다 일한다. 넘으면 칸이 이어져 두꺼워지고, "
+                                           "그 아랫줄이 차례를 기다리는 작업이다.")

@@ -1,6 +1,6 @@
 """모두 펼치기 · 모두 접기와 편 것 기억(이슈 #20681, web/foldall.js) — 실제 브라우저로 잰다.
 
-- 이슈 목록: 서버가 그린 진짜 쪽(`test_flow_rel_js._scene`)에서 단추 하나가 행 펼침 칸·둘째 층·대기 접이를 함께 여닫고, 새로 고쳐도 남는다.
+- 이슈 목록: 서버가 그린 진짜 쪽(`test_flow_rel_js._scene`)에서 단추 하나가 관련 이슈·둘째 층·묶음 접이를 함께 여닫고(작업 탭의 펼침 칸은 숨어 있어 → ← 로 하나씩 여닫는다, 이슈 #20762), 새로 고쳐도 남는다.
   하나를 접으면 그것만 접힌 채 남고, 걸러진 동안의 모두 단추는 보이는 것만 바꾼다. 스크립트가 누른 것은 적지 않는다. 폰은 ＋ 판의 칸이 대신 누른다.
 - 파일 카드와 기록 접이: 접이가 둘 이하면 단추가 숨고, 나중에 들어온 조각은 모두 편 뒤면 펴진 채 서고, 자리 밖 접이는 종전대로 탭에만 기억한다.
 Playwright·node 가 없으면 건너뛴다."""
@@ -39,42 +39,46 @@ async function open(path, o = {}){
 const list = (page) => page.evaluate(() => {
   const n = (s) => { const l = [...document.querySelectorAll('[data-pane=list] ' + s)]; return [l.filter((e) => e.getAttribute('aria-expanded') === 'true').length, l.length]; };
   const b = document.querySelector('button[data-foldall]');
-  return { xp: n('.wf-xp'), layer: n('.wf-rel-fold'), sf: n('.wf-sf'), name: b.getAttribute('aria-label'), icon: b.querySelector('.msr').textContent, hidden: b.hidden };
+  return { xp: n('.wf-xp'), layer: n('.wf-rel-fold'), sf: n('button[data-sf]'), name: b.getAttribute('aria-label'), said: b.textContent, hidden: b.hidden, menu: !!document.querySelector('.wf-tools[open]') };
 });
+/* 단추는 ⋯ 안에 있다(이슈 #20762) — 누르면 메뉴가 닫힌다 */
+const press = async (page) => { await page.click('.wf-tools>summary'); await page.click('.wf-tools button[data-foldall]'); await page.waitForTimeout(60); };
 const again = async (page) => { await page.reload(); await page.waitForFunction(() => !!window._foldMem); await page.waitForTimeout(60); };
 const XP = (n) => `[data-pane=list] [data-key="issue-${n}"] .wf-xp`;
+/* 행 하나를 사람이 여닫는다 — 행에 초점을 두고 → 나 ← */
+const arrow = async (page, n, key) => { await page.evaluate((n) => { const r = document.querySelector(`[data-pane=list] [data-key="issue-${n}"]`); r.tabIndex = -1; r.focus(); }, n); await page.keyboard.press(key); };
 const shown = (page, n) => page.getAttribute(XP(n), 'aria-expanded');
 try {
-  { const { ctx, page, errs } = await open('/issues'), b = 'button[data-foldall]';
+  { const { ctx, page, errs } = await open('/issues');
     out.l0 = await list(page);
-    await page.click(b); await page.waitForTimeout(60); out.lall = await list(page);
+    await press(page); out.lall = await list(page);
     await again(page); out.lkept = await list(page);
     await page.evaluate(() => { const d = new Promise((r) => document.addEventListener('wf:swapped', r, { once: true })); window._wfRefresh(); return d; });
     await page.waitForTimeout(60); out.lswap = await list(page);
     await page.waitForTimeout(600);                                       /* 막 갈린 목록은 누름을 먹는다 */
-    await page.click(XP(5)); await page.waitForTimeout(60); out.lone = await list(page);
+    await arrow(page, 5, 'ArrowLeft'); await page.waitForTimeout(60); out.lone = await list(page);
     await again(page); out.loneKept = [await list(page), await shown(page, 5)];
-    await page.click(b); await page.waitForTimeout(60); await page.click(b); await page.waitForTimeout(60); out.lshut = await list(page);
+    await press(page); await press(page); out.lshut = await list(page);
     await again(page); out.lshutKept = await list(page);
     /* 스크립트가 편 것은 적지 않는다 */
     await page.evaluate((s) => document.querySelector(s).click(), XP(5)); await page.waitForTimeout(60);
     out.script = [await shown(page, 5)]; await again(page); out.script.push(await shown(page, 5));
     /* 모두 접은 뒤에도 끝난 하위 이슈뿐인 행은 한 번에 다 보인다 */
-    await page.evaluate(() => localStorage.setItem('wd.sfold', 'block stall new next stall-more new-more')); await again(page);
-    await page.click(XP(200)); await page.waitForTimeout(60);
+    await page.evaluate(() => localStorage.setItem('wd.sfold', 'fresh later')); await again(page);
+    await arrow(page, 200, 'ArrowRight'); await page.waitForTimeout(60);
     out.lead = await page.getAttribute('[data-pane=list] [data-rel-of="200"] .wf-rel-fold', 'aria-expanded');
     /* 지금 목록에 없는 행의 옛 기억도 모두 단추가 지운다 */
-    await page.click(XP(30)); await page.waitForTimeout(60);
+    await arrow(page, 30, 'ArrowRight'); await page.waitForTimeout(60);
     await page.evaluate(() => { document.querySelector('[data-pane=list] [data-key="issue-30"]').remove(); document.querySelector('[data-pane=list] [data-rel-of="30"]').remove(); });
-    await page.click(b); await page.waitForTimeout(60); await page.click(b); await page.waitForTimeout(60);
+    await press(page); await press(page);
     await again(page); out.gone = await shown(page, 30);
     out.lerrs = errs; await ctx.close(); }
   /* 서버가 거른 목록 — 안 맞는 행은 아예 없고 뿌리에 data-q 나 data-asked 가 선다 */
   for (const [at, v] of [['data-q', '알파'], ['data-asked', '1']]) { const { ctx, page } = await open('/issues');
     await page.evaluate(([at, v]) => { const l = document.querySelector('[data-pane=list]'), keep = ['issue-5', 'issue-30', 'issue-200'];
-      l.setAttribute(at, v); l.querySelectorAll('.wf-sf').forEach((x) => x.remove());
+      l.setAttribute(at, v); l.querySelectorAll('[data-sf], [data-mirror]').forEach((x) => x.remove());
       l.querySelectorAll('.wf-row[data-key^="issue-"]').forEach((r) => { if (keep.includes(r.dataset.key)) return; const n = r.nextElementSibling; if (n && n.matches('[data-rel-of]')) n.remove(); r.remove(); });
-      l.querySelectorAll('.wf-sfb, [id^=wf-sf-]').forEach((x) => { x.hidden = false; }); }, [at, v]);
+      l.querySelectorAll('[data-sfbox]').forEach((x) => { x.hidden = false; }); }, [at, v]);
     await page.waitForTimeout(60);
     await page.evaluate(() => document.querySelector('button[data-foldall]').click()); await page.waitForTimeout(60);
     const mem = await page.evaluate(() => JSON.parse(localStorage.getItem('wd.folds'))['issues/work']);
@@ -83,10 +87,10 @@ try {
     await ctx.close(); }
   /* 걸러진 동안 — 보이는 것만 */
   { const { ctx, page, errs } = await open('/issues'), b = 'button[data-foldall]';
-    await page.evaluate(() => localStorage.setItem('wd.sfold', 'block stall new next')); await again(page);
+    await page.evaluate(() => localStorage.setItem('wd.sfold', 'fresh later')); await again(page);
     await page.route('**/issues/flow**', () => {});                       /* 서버 조각은 안 온다 — 화면 거르기만 잰다 */
     await page.fill('[data-wd-filter]', '5'); await page.waitForTimeout(500);
-    const vis = () => page.evaluate(() => [...document.querySelectorAll('[data-pane=list] .wf-xp')].filter((x) => x.getClientRects().length).map((x) => x.parentNode.dataset.key));
+    const vis = () => page.evaluate(() => [...document.querySelectorAll('[data-pane=list] .wf-xp')].map((x) => x.parentNode).filter((x) => x.getClientRects().length).map((x) => x.dataset.key));
     out.fvis = await vis();
     out.fbtn = await page.evaluate(() => { const x = document.querySelector('button[data-foldall]'); return x.hidden; });
     await page.evaluate((s) => document.querySelector(s).click(), b); await page.waitForTimeout(60);
@@ -94,7 +98,7 @@ try {
     out.fopen = await page.evaluate(() => [...document.querySelectorAll('[data-pane=list] .wf-xp[aria-expanded=true]')].map((x) => x.parentNode.dataset.key));
     out.fmem = await page.evaluate(() => JSON.parse(localStorage.getItem('wd.folds')));
     out.ferrs = errs; await ctx.close(); }
-  /* 폰 — 도구줄 단추는 없고 ＋ 의 칸이 대신 누른다 */
+  /* 폰 — 도구줄의 ⋯ 는 없고 ＋ 의 칸이 대신 누른다 */
   { const { ctx, page, errs } = await open('/issues', { phone: true });
     const cell = '.fabact[data-fk=foldall]', name = () => page.textContent(cell + ' .fabn');
     out.pbtn = await page.isVisible('button[data-foldall]');
@@ -157,7 +161,7 @@ def _all(v):
 
 
 def _shut(v, first):
-    """행과 대기 접이는 다 접혔고, 둘째 층은 서버가 처음부터 펴서 낸 것만 펴져 있다."""
+    """행과 묶음 접이는 다 접혔고, 둘째 층은 서버가 처음부터 펴서 낸 것만 펴져 있다."""
     return v["xp"][0] == v["sf"][0] == 0 and v["layer"] == first["layer"]
 
 
@@ -180,9 +184,9 @@ def test_list_open_all_and_keep(got):
     l0 = got["l0"]
     assert l0["xp"][0] == l0["sf"][0] == 0 and l0["layer"][0] < l0["layer"][1]        # 끝난 것뿐인 행의 둘째 층은 처음부터 펴져 있다
     assert l0["xp"][1] > 2 and l0["layer"][1] > 0 and l0["sf"][1] > 0
-    assert (l0["name"], l0["icon"], l0["hidden"]) == ("모두 펼치기", "unfold_more", False)
+    assert (l0["name"], l0["said"], l0["hidden"]) == ("모두 펼치기", "모두 펼치기", False)
     for k in ("lall", "lkept", "lswap"):                                    # 누른 뒤, 새로 고친 뒤, 30초 갱신 뒤
-        assert _all(got[k]) and (got[k]["name"], got[k]["icon"]) == ("모두 접기", "unfold_less"), k
+        assert _all(got[k]) and (got[k]["name"], got[k]["said"], got[k]["menu"]) == ("모두 접기", "모두 접기", False), k
     assert _shut(got["lshut"], l0) and _shut(got["lshutKept"], l0) and got["lshutKept"]["name"] == "모두 펼치기"
     assert got["lead"] == "true" and got["gone"] == "false"
     assert got["lerrs"] == []

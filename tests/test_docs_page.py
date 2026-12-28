@@ -434,3 +434,17 @@ def test_console_md_relative_links_get_base_prefix_once(console_docs, monkeypatc
     _kind, html = docs_page.fetch("console/a.md")
     assert '<a href="/wd/docs/console/b.md"><code>b.md</code></a>' in html
     assert '<a href="/wd/code/watchdog/main/blob/GLOSSARY.md">용어</a>' in html
+
+
+def test_html_opened_directly_boots_the_phone_shell():
+    """바로 연 html 문서도 폰 껍데기로 갈아탄다(이슈 #20769) — 부트는 `<body>` 바로 뒤이고, 서버가 싣지 않기로 한 요청에는 없다."""
+    import ui
+    raw = b"<html><body>x</body></html>"
+    boot = f"<body><script>{ui.STAGEBOOT_JS}</script>"
+    ui.set_stage_boot(True)
+    try:
+        on = docs_page.adapt_html(raw, docs_page.HTML_TYPE).decode("utf-8")
+    finally:
+        ui.set_stage_boot(False)
+    assert boot in on
+    assert ui.STAGEBOOT_JS not in docs_page.adapt_html(raw, docs_page.HTML_TYPE).decode("utf-8")

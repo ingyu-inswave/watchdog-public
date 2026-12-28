@@ -23,6 +23,7 @@ import linewords
 import mirror
 import pccheck
 import pcgoes
+import pcnet
 import pcs
 import perf_view
 import ui
@@ -210,6 +211,10 @@ def hint(code, p, now):
         return "PC 앞에서 python3 ~/.local/share/watchdog-pc/pcagent.py open 으로 연다"
     if code == "busy":
         return _busy_hint(p.get("sample") or {})
+    if code in pcnet.CODES:                 # 관제소 PC 가 넘으면 무거운 실행만 멈춘다(`pcpick._LATE` 는 작업자 몫, 이슈 #20768)
+        text = ("자정에 다시 받는다 · 도는 시험은 끝까지 간다 · 한도는 설정에서 바꾼다" if code == "cap_day"
+                else "최근 1시간의 양이 한도 아래로 내려오면 다시 받는다 · 도는 시험은 끝까지 간다")
+        return text + (" · 세션은 계속 뜬다" if p.get("ssh") == "local" else "")
     return ""
 
 
@@ -614,7 +619,7 @@ def _session_body(token, p, got, now, v, f):
     notes = [i for i in (*st["front"], *st["back"]) if i["level"] == "notice"]
     if at in (0, 4):
         full, zero = f["n"] >= p["session_slots"], not p["session_slots"]
-        shut = [r["text"] for r in p["reasons"] if r["code"] in ("off", "power", "net", "closed")]        # 나머지는 무거운 실행의 까닭이다 — 세션은 다리로 간다
+        shut = [r["text"] for r in p["reasons"] if r["code"] in ("off", "power", "net", "closed", *pcnet.CODES)]        # 나머지는 무거운 실행의 까닭이다 — 세션은 다리로 간다
         busy_pc = "busy" in _codes(p)
         chip = (("점검하는 중", "progress_activity", "mut") if busy else ("모름" if _linked(f)[0] else "닿지 않음", "priority_high", "dg") if at == 0 else
                 ("지금은 안 받는다", "pause_circle", "mut") if full or shut else ("받는다", "check_circle", "ok"))
@@ -851,7 +856,7 @@ def _perf_link(p, back):
     return f'<a class="perf-go" href="{ui.esc(ui.addr(perf_view.PATH + "?pc=" + p["name"]))}">성능 보기</a>'
 
 
-def _vals(p, line=None, f=None):
+def _vals(p, now, line=None, f=None):
     s = p["sample"]
     l15 = s.get("load15_core")
     over15 = l15 is not None and l15 > pcs.LOAD15_PER_CORE_MAX
@@ -867,6 +872,20 @@ def _vals(p, line=None, f=None):
 
     def kv(dt, dd):
         return f'<div class="kv"><dt>{dt}</dt><dd>{dd}</dd></div>'
+    t = p.get("traffic")                # `pcnet.Meter.look` — 못 쟀으면 None 이고 0 으로 그리지 않는다(이슈 #20768)
+    capped = {h["code"] for h in pcnet.over(p, t)}
+    seen = []                           # 오늘 합이 덮는 때 — 중간부터 셌거나 마지막 셈이 묵었으면
+    if t and t["since"]:
+        seen.append(f'{_when(t["since"], now)} 부터')
+    if t and now - t["at"] > pcnet.GAP_S:
+        seen.append(f'{_when(t["at"], now)} 까지')
+
+    def used(code, key, col, tail=()):
+        if not t:
+            return b("안 쟀음")
+        cap, hot = p.get(col) or 0, code in capped
+        notes = ["GB", *([] if cap else ["한도 없음"]), *(["넘음"] if hot else []), *tail]      # 넘은 것은 색만으로 말하지 않는다
+        return f'{b(pcnet.gb(t[key]), hot)}{f" / {cap}" if cap else ""} <span class="u">{" · ".join(notes)}</span>'
     free, slots = _seats(p, line)
     return ('<dl class="vals">'
             + ("" if not _receives(f) else kv("빈 세션 자리", f'{b("모름" if _blind(p, f) else max(0, p["session_slots"] - f["n"]))} / {p["session_slots"]}'))
@@ -877,6 +896,8 @@ def _vals(p, line=None, f=None):
             + kv("CPU 기다림", f'{b(_pct(s.get("psi_cpu60")))} <span class="u">1분</span>')
             + kv("쓸 수 있는 메모리", f'{b(_gib(s.get("mem_avail")), over_av)} / {_gib(s.get("mem_total"))} <span class="u">GiB</span>')
             + kv("메모리 기다림", f'{b(_pct(pm), over_pm)} <span class="u">1분</span>')
+            + kv("오늘 주고받은 양", used("cap_day", "day", "net_cap_gb", seen))
+            + kv("최근 1시간", used("cap_hour", "hour", "net_hour_gb"))
             + "</dl>")
 
 
@@ -977,7 +998,7 @@ def _card(p, now, token, line=None, board=(), v=None, f=None):
         h += f'<p class="meta"><a class="pc-sn {tone}" href="{ui.esc(ui.addr("/settings?pcck=" + name + "#sec-pc"))}">{ui.esc(note)}</a></p>' if note else ""
     h += _why(p, now)
     if p.get("sample"):
-        h += _vals(p, line, f)
+        h += _vals(p, now, line, f)
     elif p.get("kind") is not None and p.get("kind") != "ok":
         h += '<p class="novals">값 없음 — 닿으면 다음에 잴 때 찬다</p>'
     tail = _line_pruns(p, line, board) if _lined(line) else _pruns(p, now)
@@ -1141,7 +1162,7 @@ _PAT_SSH = r"local|([A-Za-z0-9][A-Za-z0-9._\-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9.\-]
 _PAT_NET = r"[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?"
 _PAT_DIR = r"\/[A-Za-z0-9._\/\-]{1,200}"   # 앞 `\/` — `/` 로 시작하는 속성값은 「접두 없는 주소」 그물(test_base_path)이 센다
 _NEW_DEFAULTS = {"ssh": "", "slots": 1, "jobs": "run", "session_slots": 0, "on_mode": "always", "only_on_power": 0,
-                 "only_on_net": "", "wd_dir": ""}
+                 "only_on_net": "", "wd_dir": "", "net_cap_gb": 0, "net_hour_gb": 0, "net_over": "hold"}
 
 
 def _hid(token, back=SETTINGS_BACK):
@@ -1169,8 +1190,11 @@ def _radios(name, cur, opts, shut=()):
                       for v, w in opts) + "</div>")
 
 
-def _num_input(fid, name, lo, hi, val):
-    return (f'<input type="number" id="{ui.esc(fid)}" name="{name}" required min="{lo}" max="{hi}" step="1" value="{ui.esc(val)}">')
+def _num_input(fid, name, lo, hi, val, *, optional=False):
+    """`optional` 은 비워도 되는 칸이다 — 0(제한 없음)은 빈 칸으로 그린다."""
+    need = 'placeholder="제한 없음"' if optional else "required"
+    return (f'<input type="number" id="{ui.esc(fid)}" name="{name}" {need} min="{lo}" max="{hi}" step="1" '
+            f'value="{ui.esc("" if optional and not val else val)}">')
 
 
 def _text_input(fid, name, val, *, pat, req=False, extra=""):
@@ -1237,6 +1261,15 @@ def _form(token, row, *, new, rank, far=None):
               "늘 켜 둠 — 닿지 않으면 5분 점검 두 번 뒤 알린다 · 가끔 켬 — 꺼져도 알리지 않는다", gid=f"{p}-on-l")
     h += _fld("차례", _num_input(f"{p}-rank", "rank", 1, 999, v["rank"]),
               ("새 PC 는 지금 맨 끝 다음 차례로 채워 둔다. " if new else "") + "작을수록 먼저 고른다(1~999). 같으면 이름 순", fid=f"{p}-rank")
+    traffic = v.get("traffic") or {}
+    for name, label, what, key, unit in (("net_cap_gb", "하루 트래픽 한도(GB)", "받은 것과 보낸 것을 더한 양이다", "top_day", "날"),
+                                         ("net_hour_gb", "1시간 트래픽 한도(GB)", "최근 60분 동안 오간 양이다", "top_hour", "1시간")):
+        say, top = f"{what}. 비우면 제한이 없다.", traffic.get(key)
+        if top:                                 # 한도를 고르는 근거 — `[날, 바이트]`
+            say += f" 최근 7일 가운데 가장 많이 쓴 {unit}은 {top[0][5:]} 의 {pcnet.gb(top[1])} GB 다"
+        h += _fld(label, _num_input(f"{p}-{name}", name, 1, pcs.NET_CAP_MAX, v[name], optional=True), say, fid=f"{p}-{name}")
+    h += _fld("한도를 넘으면", _radios("net_over", v["net_over"], [("hold", "알리고 새 일을 안 보낸다"), ("alert", "알리기만")]),
+              "하루 한도와 1시간 한도에 함께 듣는다. 알림은 한도마다 하루 한 번이다. 도는 시험은 끝까지 가고, 하던 이슈는 다음 회차도 이 PC 에 뜬다", gid=f"{p}-over-l")
     net = _text_input(f"{p}-net", "only_on_net", v["only_on_net"], pat=_PAT_NET, extra=' aria-label="사내망 대역"')
     h += _fld("쓸 조건",
               f'<label class="pc-o"><input type="checkbox" name="only_on_power" value="1"{" checked" if v["only_on_power"] else ""}>'
@@ -1271,7 +1304,10 @@ def _on_cells(p):
         cond.append("전원에 꽂혔을 때만")
     if p.get("only_on_net"):
         cond.append(f'사내망 {p["only_on_net"]}')
-    return cond
+    caps = [f"{word} {p[col]} GB" for col, word in (("net_cap_gb", "하루"), ("net_hour_gb", "1시간")) if p.get(col)]
+    if caps and p.get("net_over") == "alert":
+        caps.append("넘으면 알리기만")
+    return cond + caps
 
 
 def _jobs_slots(p, f=None):

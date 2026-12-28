@@ -164,7 +164,7 @@ def test_rerun_returns_a_verdict_per_name():
     got, seen = _rerun(_said("짐", "통과", "없음"))
     assert got == dict(zip(NAMES, ("짐", "통과", "없음")))
     assert seen == [(["bin/t", "--rerun", "pytest=tests/test_a.py::test_x[a - b · 짐]", "plugin-hooks=test_b.py",
-                      "pytest=tests/test_c.py::t"], "/w", {"A": "1"}, 7)]
+                      "pytest=tests/test_c.py::t"], "/w", {"A": "1", gatefail.COLLECT_ENV: "1"}, 7)]
 
 
 @pytest.mark.parametrize("out,rc", [

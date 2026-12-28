@@ -392,7 +392,7 @@ def test_one_meeting_reads_summary_first(one):
 def test_failed_meeting_says_so_before_the_old_summary(one):
     _full(NEED, status="처리중", run={"label": "gone", "at": 1, "rc": 1})
     page = _page(NEED)
-    at = [page.index(m) for m in ('<header class="card mt-head">', "정리 세션이 완료 표시 없이 끝났다", '<div class="mt-two">', 'id="tools"')]
+    at = [page.index(m) for m in ('<header class="card mt-head">', "정리 세션을 띄우지 못했다", '<div class="mt-two">', 'id="tools"')]
     assert at == sorted(at), at
 
 

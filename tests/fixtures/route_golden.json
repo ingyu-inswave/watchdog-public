@@ -214,6 +214,11 @@
    "marker": "관제소 · 결정",
    "status": 200
   },
+  "GET /device [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /device folder_open 이슈로 search 검색",
+   "status": 404
+  },
   "GET /docs [anon]": {
    "ctype": "text/html",
    "marker": "관제소 · 문서",
@@ -662,6 +667,146 @@
   "POST / [huge]": {
    "ctype": "text/html",
    "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/close [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/close folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/close [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/close/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/close/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/close/ [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/code [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/code folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/code [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/code/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/code/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/code/ [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/list [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/list folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/list [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/list/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/list/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/list/ [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/off [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/off folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/off [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/off/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/off/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/off/ [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/on [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/on folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/on [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/on/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/on/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/on/ [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/pass [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/pass folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/pass [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/pass/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/pass/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/pass/ [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/status [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/status folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/status [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/door/status/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/door/status/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /api/door/status/ [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
    "status": 413
   },
   "POST /api/issues [anon]": {
@@ -1188,6 +1333,26 @@
    "ctype": "text/html",
    "marker": "그런 결정이 없다",
    "status": 404
+  },
+  "POST /device [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /device folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /device [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /device/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /device/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /device/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
   },
   "POST /inbox/1/add [anon]": {
    "ctype": "text/html",
@@ -4023,6 +4188,66 @@
    "status": 404
   },
   "POST /sessions/stop/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /settings/door/close [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /settings/door/close folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /settings/door/close [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /settings/door/close/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /settings/door/close/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /settings/door/close/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /settings/door/off [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /settings/door/off folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /settings/door/off [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /settings/door/off/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /settings/door/off/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /settings/door/off/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /settings/door/on [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /settings/door/on folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /settings/door/on [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /settings/door/on/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /settings/door/on/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /settings/door/on/ [huge]": {
    "ctype": "text/html",
    "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
    "status": 413

@@ -320,11 +320,13 @@ def test_이슈_정보의_머리와_세션_칸은_닿지_않는_PC_의_세션을
 def test_이슈_행이_닿는_PC_는_이름을_닿지_않는_PC_는_모름을_말한다(three):
     h = three.issues()
     near, lost, here = (flow_row(h, three.iid[k]) for k in ("near", "lost", "here"))
-    assert '<span class="pc-n" title="w1">w1</span>' in near and "모름" not in near
-    assert "모름" in lost and LOST_SAY in lost and re.match(r'<div class="wf-row[^"]* lost[ "]', lost) and "pc-n" not in lost
-    assert "pc-n" not in here and "모름" not in here
-    assert '<span class="vm">w2 3분째 안 닿음</span>' in lost                     # 폰 한 줄에도 어느 PC 인지가 남는다
-    assert re.search(r'class="wf-ic"><span class="msr wf-mk m-lost" [^>]*aria-label="모름"[^>]*>cloud_off<', lost)
+    line = {k: text(re.search(r'<a class="wf-gl".*?</a>', x, re.S)[0]) for k, x in (("near", near), ("lost", lost), ("here", here))}
+    pc = {k: re.search(r'data-vt="pc"><dt>PC</dt><dd>(.*?)</dd>', x) for k, x in (("near", near), ("lost", lost), ("here", here))}
+    # 닿는 PC 의 이름은 값 표가 말하고(이슈 #20762) 행은 닿지 않는 PC 만 말한다. 첫 칸 「모름」은 언제부터 돌았나를 모른다는 뜻이다
+    assert pc["near"][1] == "w1" and "모름" not in near and "w1" not in line["near"]
+    assert line["lost"].startswith("모름 ") and LOST_SAY in lost
+    assert '<span class="wf-fact warn">PC w2 가 안 닿는다</span>' in lost
+    assert pc["here"] is None and "모름" not in here and "안 닿는다" not in line["near"] + line["here"]
     assert text(re.search(r'data-vt="now">.*?</dd>', lost, re.S)[0].split(">", 1)[1]) == "지금 cloud_off 모름"      # 같은 낱말을 두 번 안 쓴다
 
 

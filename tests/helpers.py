@@ -1527,7 +1527,7 @@ def relay_request(srv, method, path, headers=None, body=b"", prefix=RELAY_PREFIX
     a, b = _socket.socketpair()
     hdrs = {"Host": "relay", "Connection": "close", **(headers or {})}
     if body:
-        hdrs["Content-Length"] = str(len(body))
+        hdrs.setdefault("Content-Length", str(len(body)))     # 머리로 주면 그 값이 이긴다(끊긴 본문 시험)
     raw = (f"{method} {path} HTTP/1.1\r\n".encode() + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()).encode()
            + b"\r\n" + body)
     th = srv.serve_inproc(a, tlsserve.RelayAddr(3, prefix, origin))

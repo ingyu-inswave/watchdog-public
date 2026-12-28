@@ -160,7 +160,6 @@ def test_new_class_names_do_not_collide():
     조수 창(`secwin.css`, 이슈 #20243)은 창이 본문을 미는 동안 오른쪽 고정 상세 판 `wf-detail` 을 창 왼쪽으로 옮긴다(선택자만, 규칙은 이 절).
     `mine_view.py`(이슈 #20152 판 1)는 이 화면의 「내가 할 일」 탭 본문을 그리며 구획·행 꼴 이름(표의 열둘)만 빌린다 — 새 이름은 `mb-` 다.
     처음 한 번 안내(폰 손짓 `web/minememo.js` 작업 5, 데스크톱 끌기 `mine_view.py` 작업 6)는 이 화면의 안내 줄 꼴(`wf-hint`)을 그대로 빌린다.
-    `nextcard.py`(이슈 #20421)는 이 화면 작업 탭 맨 위 「다음 처리」 카드를 그리는 `flow_view` 의 갈래 모듈이라 `flow_view.py` 와 같이 친다.
     `pulse_view.py`(이슈 #20699)도 같다 — 진행 중 줄의 출력 칸 `wf-tk` 와 머리의 합 `wf-tka` 를 그린다.
     이슈 창(`issuewin.css`·`issuewin.js`, 이슈 #20445 판 1)은 창이 열린 동안(`html.iw-open`) 목록을 좁히려고 이 화면 행의 이름(`wf-row`·`wf-st`·`wf-v`·`wf-cost`·`wf-rp`·`wf-md`)과
     동작 판 `wf-detail` 을 선택자로만 고르고, 받는 중 안내가 행이 든 값 표(`wf-vt`)를 읽는다 — 새 규칙·새 이름은 `iw-` 이고 이 절의 규칙은 건드리지 않는다.
@@ -195,7 +194,7 @@ def test_new_class_names_do_not_collide():
                                "wf-more", "wf-hint"}}
     others = []
     for f in sorted(WD.glob("*.py")) + sorted((WD / "web").glob("*.js")) + sorted((WD / "web").glob("*.css")):
-        if f.name in ("flow_view.py", "shell.css", "nextcard.py", "pulse_view.py"):
+        if f.name in ("flow_view.py", "group_view.py", "shell.css", "pulse_view.py"):
             continue
         # 낱말을 한 번만 뽑아 집합으로 견준다 — 이름(155개)마다 파일(523개)을 다시 훑으면 CPU 80초가 넘어 게이트 시한을 먹는다(이슈 #20605)
         words = set(re.findall(r"(?<![\w-])wf-[\w-]*", f.read_text(encoding="utf-8")))
@@ -335,13 +334,15 @@ def test_build_attaches_code_to_done_and_merged_rows(monkeypatch):
     assert all("code" not in r for r in got)
 
 
-def test_bucket_counts_counts_folded_done_rows_only_while_filtering():
-    """거르는 동안은 접이를 펴고 맞는 행을 보이므로(판단 35) 알약이 그 행도 센다 — 화면 거르기 셈과 같게(판단 29). 작업 탭의 최근 끝남에는 접이가
-    없어 오래된 행(안 본 리포트·고정)도 센다."""
-    rows = [_tpl(1, "done", old=True), _tpl(2, "done", old=False), _tpl(3, "run")]
-    assert fv.bucket_counts(rows)["done"] == 1
-    assert fv.bucket_counts(rows, filtering=True)["done"] == 2
-    assert fv.bucket_counts([_tpl(1, "done", old=True, unseen=[1]), _tpl(2, "done", old=True, pin=True)])["done"] == 2
+def test_done_head_counts_folded_rows_only_while_filtering():
+    """거르는 동안은 접이를 펴고 맞는 행을 보이므로(판단 35) 끝남 탭의 알약이 그 행도 센다 — 화면 거르기 셈과 같게(판단 29). 고정했거나 안 본
+    리포트가 있는 닫힌 행도 끝남 탭이라 똑같이 센다."""
+    def pill(rows, **kw):
+        return int(re.search(r'최근 끝남 <span class="pill ok">(\d+)<', fv.render_list(rows, token="T", now=NOW, tab="done", **kw)).group(1))
+    rows = [_tpl(1, "done", closed=True, old=True, title="끝"), _tpl(2, "done", closed=True, old=False, title="끝"), _tpl(3, "run", title="끝")]
+    assert pill(rows) == 1 and pill(rows, q="끝") == 2
+    shut = [_tpl(1, "done", closed=True, old=True, unseen=[1], title="끝"), _tpl(2, "done", closed=True, old=True, pin=True, title="끝")]
+    assert pill(shut) == 0 and pill(shut, q="끝") == 2
 
 
 # ── 행이 가는 곳(이슈 #20145 판단 3·4·38) ───────────────────────────────────
@@ -481,22 +482,22 @@ def _flow_rows(*a, **kw):
     return rows
 
 
-def test_problem_row_is_red_and_section_head_counts_it():
+def test_problem_row_says_its_fact_in_red_and_the_tab_counts_it():
     import test_flow
     rows = _flow_rows([test_flow._issue(1, "doing"), test_flow._issue(2, "doing")],
                       [test_flow._sess(1, "wait", "blocked", wait_min=12), test_flow._sess(2, "wait", "ask", bg="bbbbbbbb11112222")])
-    h = fv.render_list(rows, token="T", now=NOW)
-    me = h.split('id="wf-g-me"')[1].split("</section>")[0]
-    assert '<span class="wf-gbad"><span class="msr msr--fill" aria-hidden="true">warning</span>문제 1</span>' in me[:me.index("</h2>")]
-    assert me.count('<div class="wf-row bad"') == 1 and 'aria-label="문제"' in me
-    halts = fv.render_list(rows, token="T", now=NOW, halts=[("관제소", "2026-10-14T10:00:00 · 게이트")])
-    assert "문제 2</span>" in halts and '<div class="wf-row wf-stop bad"' in halts      # 정지 행도 든다
+    warn = '<span class="msr" aria-hidden="true">warning</span>'
+    me = _slot(fv.render_list(rows, token="T", now=NOW), "me")
+    assert me.count('<span class="wf-fact bad">') == 1 and f'<span class="wf-fact bad">{warn}막힘</span>' in me
+    assert fv.tab_counts(rows)["work"] == {"n": 2, "bad": 1}
+    halts = _slot(fv.render_list(rows, token="T", now=NOW, halts=[("관제소", "2026-10-14T10:00:00 · 게이트")]), "me")
+    assert halts.count('<span class="wf-fact bad">') == 2      # 정지 줄도 빨갛다
     calm = fv.render_list(_flow_rows([test_flow._issue(1, "doing")], [test_flow._sess(1, "wait", "ask")]), token="T", now=NOW)
-    assert "wf-gbad" not in calm and "wf-row bad" not in calm
+    assert "wf-fact bad" not in calm and '<span class="wf-fact warn">물음에 답</span>' in calm
 
 
 def test_field_rows_have_an_empty_stage_column():
-    """기술지원 창은 단계 열이 비고(판단 32) 이슈 목록에 안 선다(이슈 #20243 판단 1 — 거를 때 끝 층에만)."""
+    """기술지원 창은 단계 열이 비고(판단 32) 이슈 목록에 안 선다(이슈 #20243 판단 1 — 거를 때 끝 층에만). 작업 탭의 행은 단계를 시트의 값 표가 말한다."""
     import test_flow
     facts = {1: {"tags": ["기술지원"]}, 2: {"tags": [], "folder": "code"}}
     rows = _flow_rows([test_flow._issue(1, "doing", tags="기술지원"), test_flow._issue(2, "doing")],
@@ -505,13 +506,9 @@ def test_field_rows_have_an_empty_stage_column():
     field = fv.row_html(next(r for r in rows if r["key"] == "issue-1"), token="T", now=NOW, hide=True)
     assert '<span class="wf-sg"></span><span class="wf-t"' in field and "wf-sb" not in field
     work = fv.render_list(rows, token="T", now=NOW)
-    assert 'data-key="issue-1"' not in work and '<b class="wf-sw">구현</b>' in work[work.index('data-key="issue-2"'):]
-
-
-def test_hint_reads_the_cells_with_a_small_picture():
-    h = fv.talk_hint()
-    assert '<span class="wf-how"><span class="wf-sb" aria-hidden="true"><i class="d"></i><i class="c" style="--a:50.0%"></i>' in h
-    assert fv.HINT_CELLS in h and fv.HINT_CELLS.count(".") == 2 and fv.TALK_HINT in h
+    assert 'data-key="issue-1"' not in work
+    row = work[work.index('data-key="issue-2"'):]
+    assert "구현" not in row.split("</a>")[0] and "<b>구현</b>" in re.search(r'<div data-vt="stage">.*?</div>', row).group(0)
 
 
 def test_panel_ladder_names_the_cells_and_lists_the_pans():
@@ -579,36 +576,19 @@ def test_section_head_sits_inside_the_frame():
 
 
 def test_pin_handle_shows_only_on_the_hovered_row_on_mouse():
-    """고정 손잡이는 마우스 창에서 올린 행(또는 초점·끌기)에만 보이고 폰은 늘 보인다(1회차 판단 26). 이슈 행(`.pin`)의 손잡이는 오른쪽 끝이다 —
-    데스크톱 꼴은 오른쪽 44px 틈 위에 떠 있고(32px), 좁은 꼴은 칸 하나로 선다(이슈 #20361 판단 5). 옛 왼쪽 떠 있는 손잡이는 내가 할 일 보드 행만 쓴다."""
+    """고정 손잡이는 마우스 창에서 올린 행(또는 초점·끌기)에만 보이고 폰은 늘 보인다(1회차 판단 26). 「고정한 끝난 이슈」의 손잡이는 ⋯
+    왼쪽에 뜬다(이슈 #20762). 왼쪽 끝에 뜨는 손잡이는 내가 할 일 보드 행만 쓴다."""
     head = "@media (hover:hover) and (pointer:fine){"
     m = media_block(CSS[CSS.index(head + "\n  .wf-row.mb-row[data-pin-iid]"):], head)
     assert re.search(r"\.wf-row\.mb-row\[data-pin-iid\]>\.wf-pin-h\{position:absolute;left:0[^}]*visibility:hidden", m)
-    assert ".wf-row.pin>.wf-pin-h{min-width:32px;min-height:0;visibility:hidden}" in m
+    assert ("@media (hover:hover) and (pointer:fine){.wf-gs[data-groups] .wf-row[data-pin-iid]:not(:hover,:focus-within,.dragging)>.wf-pin-h"
+            "{visibility:hidden}}") in CSS
     assert ".wf-row:hover>.wf-pin-h,.wf-row:focus-within>.wf-pin-h,.wf-row.dragging>.wf-pin-h," in m
     # 보드 행 숨김(0,4,0)은 일반 펼침(0,3,0)보다 세다 — 같은 힘의 펼침 줄이 없으면 마우스 창에서 보드 손잡이가 영영 안 보인다(#2294)
     assert (".wf-row.mb-row[data-pin-iid]:hover>.wf-pin-h,.wf-row.mb-row[data-pin-iid]:focus-within>.wf-pin-h,"
             ".wf-row.mb-row[data-pin-iid].dragging>.wf-pin-h{visibility:visible}") in m
     assert ".wf-row.mb-row[data-pin-iid]>.wf-go{padding-left:12px}" in m
     assert "visibility" not in css_rule(CSS, ".wf-pin-h")
-
-
-def test_hint_has_a_new_key_and_shows_on_desktop_too():
-    """안내 줄은 폰과 데스크톱에 다 서고, 열쇠는 폭마다 하나다(이슈 #20255) — 글이 바뀌면 열쇠를 새로 받아 한 번 더 뜬다. 이슈 #20284 가
-    숨은 값·관련 이슈 펼침을 더해 둘 다 새 열쇠다. 앞 안내(`wd:tap-talk-hint2`·`wd:one-list-hint`·`wd:row-press-hint`)와 다르다."""
-    old = ("wd:tap-talk-hint2", "wd:one-list-hint", "wd:row-press-hint", "wd:row-values-hint", "wd:row-values-hint2",
-           "wd:row-values-hint-desk")   # 끝 셋은 #20361·#20681 이 글을 바꾸기 전 열쇠
-    assert fv.HINT_KEY == "wd:row-values-hint3" and fv.HINT_KEY_DESK not in (fv.HINT_KEY, *old) and fv.HINT_KEY not in old
-    assert "wd:tap-talk-hint2" not in ui.FLOW_JS
-    js = ui.FLOW_JS[ui.FLOW_JS.index("[data-talk-hint]"):]
-    assert f"KEY = PHONE.matches ? '{fv.HINT_KEY}' : '{fv.HINT_KEY_DESK}';" in js[:200]
-    assert "if (!h) return;" in js[:300]
-    h = fv.talk_hint()
-    assert (f'<span class="wf-hp">{fv.TALK_HINT} {fv.HINT_PHONE}</span><span class="wf-hd">{fv.HINT_DESK}</span>') in h
-    assert "흐린" not in fv.TALK_HINT and "대화" in fv.TALK_HINT and "정보" in fv.TALK_HINT
-    # 데스크톱 글은 새 누름을 말한다 — 한 번은 판(값과 동작), 두 번은 대화·정보. 걷은 점 셋은 말하지 않는다
-    assert "한 번 누르면" in fv.HINT_DESK and "두 번 누르면" in fv.HINT_DESK and "대화" in fv.HINT_DESK and "점 셋" not in fv.HINT_DESK
-    assert "\n@media (max-width:1179px) and (pointer:coarse){.wf-hint .wf-hp{display:inline}.wf-hint .wf-hd{display:none}}" in CSS
 
 
 # ── 안 본 리포트 표지 · 최근 끝남 끝 줄 · 빈 목록(이슈 #20145 판 2 작업 6 — 1회차 판단 17·18·30·43·44) ─────────
@@ -715,9 +695,11 @@ def test_unseen_more_counts_issues_not_in_list():
             _report(c, i, _ago(hours=1))
         _report(c, x, _ago(minutes=30))                    # 리포트가 둘이어도 이슈 하나(판단 43)
         assert fv._attach_unseen(c, rows, NOW) == 2         # x, y — 행 a 와 구성원 m 은 목록에 있다
-        h = fv.render_list(rows, token="T", now=NOW, ends={"unseen_more": 2, "today": None})
-        sec = h[h.index('id="wf-g-unseen"'):]
+        ends = {"unseen_more": 2, "today": None}
+        h = fv.render_list(rows, token="T", now=NOW, ends=ends, tab="done")
+        sec = h[h.index('id="wf-g-done"'):]
         assert '<a class="wf-more wf-more-un" href="/todos" data-wmore' in sec and ">안 본 리포트 2건 더 — 할 일에서</a>" in sec
+        assert _ends_of(fv.render_list(rows, token="T", now=NOW, ends=ends)) is None      # 작업 탭은 「끝남」의 머리가 수로 말한다(이슈 #20762)
     finally:
         c.close()
 
@@ -764,8 +746,7 @@ def test_done_section_end_links_today_counts():
 
 
 def test_done_section_stands_with_only_end_lines():
-    """판단 44 — 행이 0이어도 끝 줄이 있으면 구획이 선다. 끝남 탭은 최근 끝남 구획(`wf-g-done`)에 두 줄, 작업 탭은 「안 본 리포트」 구획(`wf-g-unseen`)에
-    안 본 리포트 줄만 선다 — 작업 탭에는 `wf-g-done` 이 없다(그 id 는 끝남 탭 몫). 줄이 없으면 구획이 없다."""
+    """판단 44 — 행이 0이어도 끝 줄이 있으면 끝남 탭의 구획이 선다. 줄이 없으면 구획이 없다. 작업 탭에는 끝 줄이 없다."""
     import test_flow
     rows = _flow_rows([test_flow._issue(1)])
     ends = {"unseen_more": 5, "today": {"close": 1, "merge": 0, "report": 2}}
@@ -774,15 +755,11 @@ def test_done_section_stands_with_only_end_lines():
     assert "wf-row" not in sec and '<span class="pill ok">0</span>' in sec
     assert _ends_of(d) == ["안 본 리포트 5건 더 — 할 일에서", "오늘 처리 전부 — 닫힘 1 · 머지 0 · 리포트 2"]
     w = fv.render_list(rows, token="T", now=NOW, ends=ends)
-    assert 'id="wf-g-done"' not in w and 'id="wf-g-unseen"' in w and "wf-row" not in w[w.index('id="wf-g-unseen"'):]
-    assert _ends_of(w) == ["안 본 리포트 5건 더 — 할 일에서"]
+    assert _slot_ids(w) == ["me", "run", "fresh"] and _ends_of(w) is None
     assert 'id="wf-g-done"' not in fv.render_list(rows, token="T", ends={"unseen_more": 0, "today": {"close": 0}}, tab="done")
-    assert 'id="wf-g-unseen"' not in fv.render_list(rows, token="T", ends={"unseen_more": 0, "today": {"close": 0}})
-    # 작업 탭 목록이 비어도 안 본 리포트 줄이 있으면 빈 목록 글 대신 그 구획이고, 오늘 처리 줄만 있으면 작업 탭은 빈 글(+ 끝남 탭 안내)이다
-    only = fv.render_list([], token="T", ends={"unseen_more": 1, "today": None})
-    assert 'id="wf-g-unseen"' in only and 'id="wf-g-done"' not in only and fv.EMPTY not in only
-    today_only = fv.render_list([], token="T", ends={"unseen_more": 0, "today": {"close": 1, "merge": 0, "report": 0}})
-    assert fv.EMPTY in today_only and "wf-ends" not in today_only and 'id="wf-g-done"' not in today_only
+    # 작업 탭 목록이 비면 끝 줄이 있든 없든 빈 글이다
+    only = fv.render_list([], token="T", ends={"unseen_more": 1, "today": {"close": 1, "merge": 0, "report": 0}})
+    assert fv.EMPTY in only and "wf-ends" not in only and _slot_ids(only) == []
     only_d = fv.render_list([], token="T", ends={"unseen_more": 1, "today": None}, tab="done")
     assert 'id="wf-g-done"' in only_d and fv.EMPTY not in only_d
 
@@ -803,12 +780,21 @@ def test_no_todos_line_without_todos_screen(monkeypatch):
 # ── 셋째 목록 탭 「끝남」(이슈 #20361 판단 31·32, 설계 7.1) ─────────────────────────────
 
 def test_list_tab_splits_done():
-    """작업 갈래의 최근 끝남 행은 끝남 탭 — 고정·안 본 리포트·막힘이면 작업 탭. `tab_of` 는 그대로다(`DONE_CAP`·메뉴 수·기술지원이 쓴다)."""
+    """닫힌 작업 이슈는 끝남 탭 — 고정·안 본 리포트·막힘이어도 그렇다(이슈 #20762). 열린 이슈는 회차가 끝났어도 작업 탭이고, 닫혔는데 세션이 돌거나
+    답할 결정이 남았으면 그 묶음이 있는 작업 탭이다. `tab_of` 는 그대로다(`DONE_CAP`·기술지원이 쓴다)."""
+    import test_flow
+    from test_flow_turn import _t, _turn
     (done,) = _done_rows()
     assert fv.tab_of(done) == "work" and done["bucket"] == "done" and fv.list_tab(done) == "done"
     for k, v in (("pin", 1), ("unseen", [5]), ("blocked", True)):
         r = dict(done, **{k: v})
-        assert (fv.tab_of(r), fv.list_tab(r)) == ("work", "work"), k
+        assert (fv.tab_of(r), fv.list_tab(r)) == ("work", "done"), k
+    (ended,) = _flow_rows([_t(6, _turn("idle", "띄울 차례", "1회차 끝남", ran=1))], [test_flow._done_round(6)])
+    (round_,) = _flow_rows([test_flow._issue(6, "doing")], [test_flow._done_round(6)])
+    assert round_["layer"] == "round" and fv.list_tab(ended) == fv.list_tab(round_) == "work"
+    shut = test_flow._issue(7, "done", done_at="2026-10-14T11:00:00")
+    (runs,), (asks,) = _flow_rows([shut], [test_flow._sess(7, "work", "work", bg="aaaaaaaa11112222")]), _flow_rows([shut], dcounts={7: 1})
+    assert [fv.list_tab(r) for r in (runs, asks)] == ["work", "work"]
     (me,) = _flow_rows([_me(3)])
     assert (fv.tab_of(me), fv.list_tab(me)) == ("mine", "mine")
     (opened,) = _flow_rows([__import__("test_flow")._issue(4, "doing")])
@@ -838,15 +824,15 @@ def test_tab_counts_done_and_menu_unchanged():
                        _pin(test_flow._issue(3, "done", done_at="2026-10-14T10:00:00"), 1), test_flow._issue(4, "doing")],
                       [test_flow._sess(4, "wait", "ask", bg="aaaaaaaa11112222")])
     got = fv.tab_counts(rows)
-    assert got["done"] == {"n": sum(1 for r in rows if fv.list_tab(r) == "done"), "bad": 0} == {"n": 2, "bad": 0}
+    assert got["done"] == {"n": sum(1 for r in rows if fv.list_tab(r) == "done"), "bad": 0} == {"n": 3, "bad": 0}      # 고정한 닫힌 이슈도
     only = fv.tab_counts([r for r in rows if fv.list_tab(r) != "done"])
     assert got["work"] == only["work"] == {"n": 1, "bad": 0}              # 메뉴 수(work 칸)는 끝남 탭이 안 건드린다
-    assert fv.done_ids(rows) == [1, 2]
+    assert fv.done_ids(rows) == [1, 2, 3]
     h = fv.tabs_html(got, "done", mines=fv.mine_ids(rows), dones=fv.done_ids(rows))
-    assert ' data-doneids="1 2"' in h and 'aria-selected="true" href="/issues?t=done" data-wtab="done"' in h
+    assert ' data-doneids="1 2 3"' in h and 'aria-selected="true" href="/issues?t=done" data-wtab="done"' in h
     assert "data-doneids" not in fv.tabs_html(got, "work")
     # 목록 뿌리 속성에도 실린다
-    assert '"done":[2,0]' in fv.render_list(rows, token="T", now=NOW)
+    assert '"done":[3,0]' in fv.render_list(rows, token="T", now=NOW)
 
 
 def test_done_tab_empty_line():
@@ -873,10 +859,10 @@ def test_work_empty_points_to_done():
 
 
 def test_subtitle_counts_the_rows_of_its_tab():
-    """작업 탭 부제는 그 탭에 선 행만 센다 — 칸 알약과 같은 수(이슈 #20619). 끝남 탭은 작업 갈래 전부다(이슈 #20361)."""
+    """작업 탭에는 부제가 없다 — 수는 묶음의 머리가 말한다(이슈 #20762). 끝남 탭은 작업 갈래 전부다(이슈 #20361)."""
     rows = _done_rows(2) + _flow_rows([__import__("test_flow")._issue(5, "doing")])
-    assert "최근 끝남 2" in fv.subtitle(rows, "done")
-    assert fv.subtitle(rows, "work") == fv.subtitle(rows) and "최근 끝남 0" in fv.subtitle(rows)
+    assert fv.subtitle(rows, "done") == "끝남 2"
+    assert fv.subtitle(rows, "work") == fv.subtitle(rows) == ""
 
 
 def test_empty_list_offers_new_issue():
@@ -920,20 +906,21 @@ def test_tab_of_reads_field_tag():
     assert by["bg-cccccccc"]["free"] and fv.tab_of(by["bg-cccccccc"]) == "work"
 
 
-def test_pinned_counts_only_asks_and_problems():
-    """고정한 작업 이슈는 묻거나 막혔을 때만 센다 — 띄울 차례와 결정 칸이 세는 결정 답 기다림은 안 센다."""
+def test_pinned_counts_like_the_others():
+    """고정한 작업 이슈도 고정 안 한 것과 똑같이 센다 — 물음, 막힘, 띄울 차례(이슈 #20762). 결정 칸이 세는 결정 답 기다림만 안 센다."""
     import test_flow
     from test_flow_turn import _t, _turn
     idle = _turn("idle", "띄울 차례", "1회차 끝남", ran=1)
     rows = _flow_rows([_pin(test_flow._issue(1, "doing"), 1), _pin(test_flow._issue(2, "doing"), 2), _pin(_t(3, idle), 3),
                        _pin(test_flow._issue(4, "doing"), 4)],
                       [test_flow._sess(1, "wait", "ask", bg="aaaaaaaa11112222"),
-                       test_flow._sess(2, "wait", "relaunch", bg="bbbbbbbb11112222"),
+                       test_flow._sess(2, "wait", "blocked", bg="bbbbbbbb11112222"),
                        test_flow._done_round(3)], dcounts={4: 1})
     by = {r["iid"]: r for r in rows}
     assert (by[1]["asks"], by[2]["lead"], by[3]["lead"], by[4]["other"]) == (True, "bad", "me", "dec")
     assert by[3]["why"].startswith("띄울 차례 · 1회차 끝남") and not by[3]["asks"] and by[4]["asks"]
-    assert fv.tab_counts(rows) == {"work": {"n": 2, "bad": 1}, "mine": {"n": 0, "bad": 0}, "done": {"n": 0, "bad": 0}, "field": {"n": 0, "bad": 0}}
+    assert [r["iid"] for r in fv.me_order(rows)] == [1, 2, 3]
+    assert fv.tab_counts(rows) == {"work": {"n": 3, "bad": 1}, "mine": {"n": 0, "bad": 0}, "done": {"n": 0, "bad": 0}, "field": {"n": 0, "bad": 0}}
 
 
 def test_field_count_ignores_other_and_pin():
@@ -981,12 +968,12 @@ def test_render_list_work_rows_only():
     """목록은 작업 행만(이슈 #20243 판단 1) — 기술지원 행은 안 서고 머지 큐 정지 행은 선다. 뿌리에는 탭 속성이 없다(작업 13)."""
     rows, halts = _tab_rows(), [("관제소", "2026-10-14T10:00:00 · 게이트")]
     work = fv.render_list(rows, token="T", now=NOW, halts=halts)
-    assert _keys(work) == ["issue-1", "issue-2", "halt-관제소"] and "머지 큐 몫" in work
+    assert _keys(work) == ["halt-관제소", "issue-1", "issue-2"]
     assert fv.render_list(rows, token="T", now=NOW) == fv.render_list(rows, token="T", now=NOW, tab="work")
     # 뿌리에 지금 탭과 두 탭의 수(`tab_counts` — 거르기 전 전체 행, 이슈 #20152 판 1) — 제목 줄 탭과 탭 맞춤이 읽는다
     tabs = ' data-tabcount=\'{"work":[2,0],"mine":[0,0],"done":[0,0]}\'>'
     mine = fv.render_list(rows, token="T", now=NOW, halts=halts, tab="mine")
-    assert _keys(mine) == [] and "머지 큐 몫" not in mine and "wf-stop" not in mine
+    assert _keys(mine) == [] and "머지 큐가 멈췄다" not in mine
     assert f' data-tab="mine"{tabs}' in mine and f' data-tab="work"{tabs}' in work
     # 뿌리는 `[data-tabs]` 에 맞지 않는다 — keys.js `viewTab` 이 보이는 첫 `[data-tabs]` 를 보기 칩 줄로 고르기 때문이다
     for h in (mine, work):
@@ -996,29 +983,26 @@ def test_render_list_work_rows_only():
     # 걷은 기술지원 탭(`t=field`, #20243 판 3)과 모르는 값은 작업 탭이다(console 이 먼저 302 한다)
     assert [fv.tab_param(q) for q in ({}, {"t": ["field"]}, {"t": ["work"]}, {"t": ["x"]}, {"t": [""]}, {"t": ["mine"]}, {"t": ["done"]})] == \
         ["work", "work", "work", "work", "work", "mine", "done"]
-    # 쪽 머리 줄은 보이는 탭의 작업 행으로 센다 — 기술지원 행은 안 센다
-    assert fv.subtitle(rows).startswith("내 차례 2 · ")
+    assert _head_n(work, "me") == 3                       # 이슈 둘과 멈춘 머지 큐 한 줄. 묶음 머리는 보이는 탭의 작업 행으로 센다 — 기술지원 행은 안 센다
 
 
 def test_tabs_html():
     """제목 줄 탭(판단 24, r2 8.3 → #20152 판 1) — 작업은 맨 `/issues`, 내가 할 일은 `?t=mine`. 기술지원 탭은 없다(`/field`, #20243
-    판 3). 수는 0 이면 안 그리고, 문제가 있으면 수 앞에 채운 경고와 올림 글 「문제 n — 탭을 누르면 빨간 행」. 스크립트가 갱신할 때 쓰는
-    올림 글 틀은 nav 의 `data-badtip` 이다."""
-    h = fv.tabs_html({"work": {"n": 3, "bad": 1}, "mine": {"n": 0, "bad": 0}, "done": {"n": 0, "bad": 0}, "field": {"n": 2, "bad": 0}}, "work")
-    assert h.startswith('<nav class="wf-tabs" role="tablist" aria-label="이슈 탭" data-viewbar="issues"'
-                        ' data-badtip="문제 {n} — 탭을 누르면 빨간 행" data-todayword="오늘 ">')
-    assert h.endswith("</nav>")
+    판 3). 수는 「내가 할 일」의 「오늘 n」뿐이고 0 이면 안 그린다(이슈 #20762 — 작업·끝남의 수와 문제 표지를 걷었다)."""
+    h = fv.tabs_html({"work": {"n": 3, "bad": 1}, "mine": {"n": 0, "bad": 0}, "done": {"n": 4, "bad": 0}, "field": {"n": 2, "bad": 0}}, "work")
+    assert h.startswith('<nav class="wf-tabs" role="tablist" aria-label="이슈 탭" data-viewbar="issues" data-todayword="오늘 ">')
+    assert h.endswith("</nav>") and "wf-tn" not in h and "warning" not in h
     work, mine, done, made, sky = re.findall(r'<a role="tab".*?</a>', h)
     assert made == (f'<a role="tab" aria-selected="false" href="{ui.addr("/issues?view=made")}" data-view-tab data-keepq>만든 순</a>')
     assert done == f'<a role="tab" aria-selected="false" href="{ui.addr("/issues?t=done")}" data-wtab="done">끝남</a>'
     assert sky == f'<a role="tab" aria-selected="false" href="{ui.addr("/skyline")}" data-sky-tab>스카이라인</a>'
     assert mine == f'<a role="tab" aria-selected="false" href="{ui.addr("/issues?t=mine")}" data-wtab="mine">내가 할 일</a>'
-    assert work == (f'<a role="tab" aria-selected="true" href="{ui.addr("/issues")}" data-wtab="work" data-view-tab>'
-                    f'작업 <span class="wf-tn" data-tn title="문제 1 — 탭을 누르면 빨간 행">{ui.icon("warning", fill=True)}3</span></a>')
+    assert work == f'<a role="tab" aria-selected="true" href="{ui.addr("/issues")}" data-wtab="work" data-view-tab>작업</a>'
     assert "기술지원" not in h and "data-fieldids" not in h
-    z = fv.tabs_html({"work": {"n": 0, "bad": 0}, "mine": {"n": 2, "bad": 0}}, "mine")
-    assert 'data-wtab="work" data-view-tab>작업</a>' in z and z.count('class="wf-tn"') == 1 and "warning" not in z
-    assert 'aria-selected="true" href="/issues?t=mine" data-wtab="mine"' in z
+    z = fv.tabs_html({"work": {"n": 5, "bad": 0}, "mine": {"n": 2, "bad": 0}}, "mine")
+    assert z.count('class="wf-tn"') == 1 and "warning" not in z
+    assert ('aria-selected="true" href="/issues?t=mine" data-wtab="mine">내가 할 일 '
+            '<span class="wf-tn" data-tn><span class="wf-tnw">오늘 </span>2</span></a>') in z
 
 
 def _tabs(h):
@@ -1075,23 +1059,6 @@ def test_filter_text_travels_between_work_and_made_both_ways():
     assert faces["작업"] == "/issues?t=work" and faces["만든 순"] == "/issues?view=made&q=a%20b"
 
 
-def test_cached_counts_come_from_the_menu_tally_and_are_scoped(monkeypatch):
-    """만든 순 탭 줄의 수는 메뉴 숫자 셈이 든 값이다 — 보는 저장소 몫만. 셈이 없거나 터지면 수 없이 선다."""
-    assert fv.cached_counts() == {}
-    tally = menucount.Tally(5, by={"a": 3, "b": 2}, bad=1, bad_by={"a": 1}, done_by={"a": 4, "b": 2})
-    monkeypatch.setattr(fv, "ISSUE_TALLY", lambda: tally)
-    assert fv.cached_counts() == {"work": {"n": 5, "bad": 1}, "done": {"n": 6, "bad": 0}}
-    monkeypatch.setattr(ui, "shown_scope", lambda: "b")
-    assert fv.cached_counts() == {"work": {"n": 2, "bad": 0}, "done": {"n": 2, "bad": 0}}
-    h = fv.tabs_html(fv.cached_counts(), fv.MADE_TAB)
-    assert "작업 <span" in h and "끝남 <span" in h and 'data-wtab="mine">내가 할 일</a>' in h
-
-    def boom():
-        raise RuntimeError("x")
-    monkeypatch.setattr(fv, "ISSUE_TALLY", boom)
-    assert fv.cached_counts() == {}
-
-
 def test_tabs_html_carries_mine_ids_for_sel():
     """탭 줄의 `data-mineids` — 「내가 할 일」 행의 이슈 번호(#20145 판 3 작업 5 의 `data-fieldids` 자리, #20152 판 1). 탭 맞춤 스크립트가
     `#sel=issue-N` 이 든 탭을 그 목록이 그려지기 전에 고른다(판단 29). 기술지원·작업 이슈와 이슈 없는 세션은 안 든다. 그 행이 0이어도 빈
@@ -1100,7 +1067,7 @@ def test_tabs_html_carries_mine_ids_for_sel():
     rows = _flow_rows([_me(12), _me(3), test_flow._issue(4), _me(7, tags="기술지원")])
     h = fv.tabs_html(fv.tab_counts(rows), "work", mines=fv.mine_ids(rows))
     assert h.startswith('<nav class="wf-tabs" role="tablist" aria-label="이슈 탭" data-viewbar="issues"'
-                        ' data-badtip="문제 {n} — 탭을 누르면 빨간 행" data-todayword="오늘 " data-mineids="3 12">')
+                        ' data-todayword="오늘 " data-mineids="3 12">')
     assert "data-mineids" not in fv.tabs_html({}, "work")
     assert ' data-mineids=""' in fv.tabs_html(fv.tab_counts([]), "mine", mines=fv.mine_ids([]))
 
@@ -1121,13 +1088,13 @@ def test_tab_fit_script_runs_before_the_list_is_drawn(monkeypatch):
     assert tf.startswith("<script>") and tf.endswith("</script>") and len(tf) < 2000     # 한 줄 — 작게(셋째 탭 `done` 으로 1700 → 1900, 이슈 #20361 · 폰 껍데기 줄을 더해 1900 → 2000, #20200 판 3)
     assert f"'{fv.TAB_KEY}'+(window.WD_BASE||'')" in tf and fv.TAB_KEY == "wd.itab"
     assert "'field'" not in tf and "fieldids" not in tf
-    # 칸 되돌리기(셸의 location.replace)는 새로 연 쪽이 아니다 — 셸에 묻는다(판 3 리뷰, 실측은 tests/live/one-list.mjs 덧붙임 2b)
+    # 칸 되돌리기(셸의 location.replace)는 새로 연 쪽이 아니다 — 셸에 묻는다(판 3 리뷰 실측)
     assert "D.how(window)==='back')fresh=false" in tf and "D.how=function(w)" in ui.DESK_JS
     for t in ("work", "mine"):
         page = _page_with(monkeypatch, rows, t=t)
         body = page[page.index("<body"):]
         at = body.index(tf)
-        assert body.index('data-wtab="mine"') < at < body.index('<div class="wf-bar">') < body.index('data-pane="list"')
+        assert body.index('data-wtab="mine"') < body.index('<div class="wf-bar">') < at < body.index('data-pane="list"')      # 도구줄은 제목 줄이다(이슈 #20762)
         assert body.count(tf) == 1 and ' data-mineids="9"' in body
     # 행을 못 만들어 경고만 서도 탭과 스크립트는 남는다
     def boom(now):
@@ -1298,7 +1265,7 @@ def test_secretary_and_field_rows_hidden():
     assert {r["iid"]: (r["sec"], r["sec_key"]) for r in rows if r["sec"]} == {3: (True, "watchdog"), 4: (True, None)}
     h = fv.render_list(rows, token="T", now=NOW)
     assert sorted(_keys(h)) == ["issue-1", "issue-6"] and "data-xtab" not in h and "조수·기술지원에서" not in h
-    assert fv.subtitle(rows).startswith("내 차례 2 · ")
+    assert _head_n(h, "me") == 2
 
 
 def test_work_count_excludes_secretary():
@@ -1306,7 +1273,7 @@ def test_work_count_excludes_secretary():
     rows = _hidden_rows()
     assert {r["iid"]: r["bucket"] for r in rows}[3] == "me"
     assert fv.tab_counts(rows) == {"work": {"n": 2, "bad": 0}, "mine": {"n": 0, "bad": 0}, "done": {"n": 0, "bad": 0}, "field": {"n": 1, "bad": 0}}
-    assert not any(r["sec"] for r in fv.counted_rows(rows))
+    assert not any(r["sec"] for r in fv.me_order(rows))
 
 
 def test_same_number_secretary_row_opens_its_window():
@@ -1338,7 +1305,7 @@ def no_scope():
 
 
 def _repo_rows():
-    """edge 내 차례 #1, r1 내 차례 #2, edge 고정 #3, 「안 정함」 #4, 이슈 없는 세션 둘 — edge 폴더 하나, 폴더 모름 하나."""
+    """edge 내 차례 #1, r1 내 차례 #2, edge 고정 #3(시작 전), 「안 정함」 #4, 이슈 없는 세션 둘 — edge 폴더 하나, 폴더 모름 하나."""
     import test_flow
     free = dict(test_flow._sess(None, "wait", "ask", bg="cccccccc11112222"), cwd="/w/edge")
     lost = dict(test_flow._sess(None, "wait", "ask", bg="eeeeeeee11112222"), cwd="")
@@ -1377,22 +1344,20 @@ def test_scoped_keeps_rows_of_the_shown_scope(no_scope):
 
 
 def test_page_and_fragment_draw_only_the_scope(monkeypatch, no_scope):
-    """머리 요약(부제)·구획 알약이 거른 행으로 센다. 고정 구획은 걸러진 행의 고정만 싣고 0건이면 서지 않으며, 다른 저장소 고정을
-    알리는 줄도 없다(판단 89)."""
+    """묶음 머리가 거른 행으로 센다. 고정한 것도 걸러진 행만 서고, 다른 저장소 고정을 알리는 줄도 없다(판단 89)."""
     rows = _repo_rows()
     ui.set_scope("r1", None)
     page = _page_with(monkeypatch, rows)
     assert _keys(_list_of(page)) == ["issue-2"]
-    assert "data-pinsort data-token" not in page and "고정" not in page.split('<p class="sub">')[1].split("</p>")[0]
+    assert 'class="wf-pi"' not in _list_of(page) and '<p class="sub">' not in page
     assert "다른 저장소" not in page
-    assert '<span class="subseg">내 차례 1 ·</span>' in page
+    assert _head_n(_list_of(page), "me") == 1
     ui.set_scope("edge", None)
     page = _page_with(monkeypatch, rows)
-    assert "data-pinsort data-token" in page
-    assert _keys(page.split("data-pinsort data-token", 1)[1])[0] == "issue-3"
-    assert '<span class="subseg">고정' not in page and '<span class="subseg">내 차례 2 ·</span>' in page     # 고정도 제 칸에 센다(이슈 #20619)
+    assert _keys(_slot(_list_of(page), "fresh")) == ["issue-3"] and _list_of(page).count('class="wf-pi"') == 1
+    assert _head_n(_list_of(page), "me") == 2     # 고정도 제 칸에 센다(이슈 #20619)
     frag = fv.render_list_fragment("T", now=NOW)                               # 30초 조각도 같은 거르기
-    assert sorted(k for k in _keys(frag) if k != "fold-sf-next") == ["bg-cccccccc", "issue-1", "issue-3"] and 'data-sub="내 차례 2 · ' in frag
+    assert sorted(_keys(frag)) == ["bg-cccccccc", "issue-1", "issue-3"] and _head_n(frag, "me") == 2
 
 
 def test_halt_rows_follow_the_scope(monkeypatch, no_scope):
@@ -1406,7 +1371,7 @@ def test_halt_rows_follow_the_scope(monkeypatch, no_scope):
     assert fv._halts() == []
 
 
-def test_made_and_wait_counts_are_in_scope(no_scope):
+def test_made_count_is_in_scope(no_scope):
     conn = tracker.connect()
     try:
         tracker.create(conn, "범위 알파", size="S", tags="repo:edge")
@@ -1414,23 +1379,22 @@ def test_made_and_wait_counts_are_in_scope(no_scope):
         tracker.create(conn, "범위 감마", size="S", tags="repo:r1")
     finally:
         conn.close()
-    every_made, every_wait = fv._made_n("범위"), fv._wait_n()
-    assert every_made == 3
+    assert fv._made_n("범위") == 3
     ui.set_scope("r1", None)
-    assert fv._made_n("범위") == 2 and fv._wait_n() == every_wait - 1
+    assert fv._made_n("범위") == 2
     ui.set_scope("r1", "edge")
     assert fv._made_n("범위") == 1
 
 
 def test_name_column_only_for_all(monkeypatch, no_scope):
-    """「전체」면 단계 낱말 다음, 제목 앞에 저장소 이름 칸(판단 15·59). 「안 정함」은 경고색 굵게(판단 16 — `.un`), 이슈 없는 줄은
+    """「전체」면 행의 둘째 덩이 끝에 저장소 이름이 선다(판단 15·59 → 이슈 #20762). 「안 정함」은 경고색 굵게(판단 16 — `.un`), 이슈 없는 줄은
     「<저장소> 폴더」(판단 56), 폴더를 못 읽은 줄은 「폴더 모름」, 머지 큐 정지 행은 그 줄 이름. 범위를 고르면 칸이 없다."""
     rows = _repo_rows()
     h = fv.render_list(rows, token="T", now=NOW, names=True, halts=[("관제소", "2026-10-14T10:00:00 · 게이트")])
 
     def cell(key):
         part = h[h.index(f'data-key="{key}"'):]
-        return re.search(r'</span>(<span class="wf-rp[^"]*">[^<]*</span>)<span class="wf-t"', part.split("</a>")[0]).group(1)
+        return re.search(r'<span class="wf-mt"><span class="wf-fx" data-lp-m>.*</span>(<span class="wf-rp[^"]*">[^<]*</span>)</span>$', part.split("</a>")[0]).group(1)
     assert cell("issue-1") == '<span class="wf-rp">EdgeSquare</span>'
     assert cell("issue-2") == '<span class="wf-rp">r1</span>'
     assert cell("issue-4") == '<span class="wf-rp un">안 정함</span>'
@@ -1459,29 +1423,22 @@ def test_name_column_css():
     assert ".wf-go:has(>.wf-rp){grid-template-columns:20px 144px 112px minmax(0,1fr) auto 72px}" in CSS   # 데스크톱은 단계 열 다음 112px, 끝에 모델 열 72px
 
 
-def test_unpicked_link_on_the_summary_line(monkeypatch, no_scope):
-    """데스크톱 요약 줄 끝 「안 정함 n」(판단 65) — 누르면 보는 저장소를 「안 정함」으로(`POST /scope`). 범위를 고른 동안은 「전체 안 정함 n」
-    (판단 85). 「안 정함」을 보는 동안과 0건은 서지 않는다. 폰 머리에서는 걷는다(`data-pc`). 사외 길도 같은 글이다 — 쪽은 접두 밖에서
+def test_unpicked_link_in_the_menu(monkeypatch, no_scope):
+    """⋯ 의 「안 정함 n」(판단 65 → 이슈 #20762) — 누르면 보는 저장소를 「안 정함」으로(`POST /scope`). 범위를 고른 동안은 「전체 안 정함 n」
+    (판단 85). 「안 정함」을 보는 동안과 0건은 서지 않는다. 사외 길도 같은 글이다 — 쪽은 접두 밖에서
     사내 길과 바이트가 같아야 하고(`test_base_path`), 사외 길의 `POST /scope` 는 409 라 스크립트가 링크 주소(잠시 보기)로 간다."""
     lab = fv.unpicked_link(None, 19, "T")
-    assert lab.startswith(f'<a class="wf-unl" href="{ui.addr("/issues?repo=undecided")}" data-scope-to="undecided"'
-                          f' data-scope-url="{ui.addr("/scope")}" data-scope-token="T" data-scope-label="안 정함" data-pc')
-    assert lab.endswith(f'>{ui.icon("label")}<span data-unl-t>안 정함 19</span></a>') and fv.UNPICKED_TIP in lab
-    assert fv.unpicked_link("edge", 19, "T").endswith(f'>{ui.icon("label")}<span data-unl-t>전체 안 정함 19</span></a>')
+    assert lab.startswith(f'<a class="mi" href="{ui.addr("/issues?repo=undecided")}" data-scope-to="undecided"'
+                          f' data-scope-url="{ui.addr("/scope")}" data-scope-token="T" data-scope-label="안 정함"')
+    assert lab.endswith("><span data-unl-t>안 정함 19</span></a>") and fv.UNPICKED_TIP in lab
+    assert fv.unpicked_link("edge", 19, "T").endswith("><span data-unl-t>전체 안 정함 19</span></a>")
     assert fv.unpicked_link("", 19, "T") == fv.unpicked_link(None, None, "T") == ""
     monkeypatch.setattr(fv, "_unpicked_n", lambda: 19)
     page = _page_with(monkeypatch, _repo_rows())
     top = page[page.index('<div class="top"'):page.index('data-pane="list"')]
-    assert top.index('<p class="sub">') < top.index('class="wf-unl"') and "안 정함 19</span></a>" in top
-    assert "label" in (WD / "assets" / "msr-icons.txt").read_text(encoding="utf-8").split()
+    assert top.index('class="rowmenu wf-tools"') < top.index("data-unl-t") and "안 정함 19</span></a>" in top      # ⋯ 의 항목이다
     # 누름은 셸의 보는 저장소 스크립트 하나가 받는다(이슈 #20179 판 4 작업 7 — 쪽마다 인라인으로 싣던 것을 모았다, tests/test_scope_js.py)
     assert ui.SCOPE_JS_URL in page and "a[data-scope-to]" in ui.SCOPE_JS and not hasattr(fv, "SCOPE_TO_JS")
-
-
-def test_page_head_end_follows_the_subtitle():
-    p = ui.page("이슈", "<p>본문</p>", subtitle="한 · 둘", head_end='<a id="tail">끝</a>')
-    assert '<span class="subseg">둘</span></p><a id="tail">끝</a>' in p
-    assert ui.page("이슈", "<p>본문</p>", subtitle="한") == ui.page("이슈", "<p>본문</p>", subtitle="한", head_end="")
 
 
 def test_scope_empty_states(monkeypatch, no_scope):
@@ -1718,16 +1675,6 @@ def test_model_cell_in_row_html():
     assert '<span class="wf-md"></span></a>' in fv.row_html(r0, token="T", now=NOW)
 
 
-def test_pinned_row_side_order():
-    import test_flow
-    r = _flow_rows([test_flow._issue(1)])[0]
-    pinned = fv.row_html(r, token="T", now=NOW, pin=True)
-    assert pinned.index('class="wf-xs" aria-hidden="true"') < pinned.index("wf-go") < pinned.index("wf-pin-h")
-    assert pinned.index("wf-pin-h") > pinned.index("</a>") and re.match(r'<div class="[^"]*\bpin\b', pinned)
-    plain = fv.row_html(r, token="T", now=NOW)
-    assert not re.match(r'<div class="[^"]*\bpin\b', plain) and "wf-xs" not in plain and "wf-pin-h" not in plain
-
-
 def test_value_table_model_line():
     base = {"iid": 1, "lead": "work", "bucket": "run", "why": "", "note": [], "free": False}
     d = fv.value_table(dict(base, model={"m": "opus", "e": "high", "src": "last"}, model_dflt=True))
@@ -1740,8 +1687,16 @@ def test_value_table_model_line():
     assert names.index("closed") < names.index("model") < names.index("repo")
 
 
-def test_legend_six_marks():
-    assert fv.LEGEND == "앞자리: 빨간 경고 문제 · 사람 내 차례 · 도는 고리 진행 중(회색이면 조용함) · 시계 기다림 · 금지 막힘 · 체크 끝남"
+def test_legend_speaks_of_the_rows_of_its_tab():
+    """⋯ 의 「행 읽는 법」 — 작업 탭의 행은 첫 칸이 때이고(이슈 #20762), 앞자리 표지와 단계 칸은 다른 탭의 행에만 있다."""
+    work, done = fv.toolbar("turn", tab="work"), fv.toolbar("turn", tab="done")
+    assert all(ui.esc(x) in work and ui.esc(x) not in done for x in fv.LEGEND_WORK)
+    assert all(ui.esc(x) in done and ui.esc(x) not in work for x in fv.LEGEND_MARKS)
+    assert fv.LEGEND_MARKS[0] == "앞자리: 빨간 경고 문제 · 사람 내 차례 · 도는 고리 진행 중(회색이면 조용함) · 시계 기다림 · 금지 막힘 · 체크 끝남"
+    for h in (work, done):
+        assert h.count("행 읽는 법") == 1 and ui.esc(fv.LEGEND_TOUCH) in h and ui.esc(fv.LEGEND_DESK) in h
+    assert "행 읽는 법" not in fv.toolbar("made") + fv.toolbar("chains")
+
 
 def test_stage_col_work_wait_no_cells():
     h = fv.stage_col({"stage": _stage(folder="code"), "work_wait": True, "closed": True})
@@ -1836,7 +1791,7 @@ def test_rc_direct_leaves_menu():
     assert got["work"] == {"n": 0, "bad": 0} and got["mine"] == {"n": 1, "bad": 0}
     (w,) = _flow_rows([_rc_issue(5, owner="")])
     assert (w["bucket"], w["rc_only"], w["direct"]) == ("me", True, False) and fv.tab_of(w) == "work"
-    assert fv.tab_counts([w])["work"] == {"n": 1, "bad": 0} and fv.counted_rows([w]) == [w]
+    assert fv.tab_counts([w])["work"] == {"n": 1, "bad": 0} and fv.me_order([w]) == [w]
 
 
 def test_tabs_html_two():
@@ -2021,13 +1976,15 @@ def test_closed_issue_waiting_on_work_is_not_a_sort_row(no_scope):
 
 
 def test_mismatch_tail_in_any_scope_and_section_in_undecided(no_scope):
-    """어긋나 보이는 행은 어느 범위에서든 꼬리에 노란 「제목은 X」(`difference`)를 단다(판단 37). 「안 정함」 범위에는 그 아래에
+    """어긋나 보이는 행은 끝남 탭의 꼬리에 노란 「제목은 X」(`difference`)를 달고(판단 37), 작업 탭은 뿌리의 수(`data-mis`)로만 말한다(이슈 #20762). 「안 정함」 범위에는 그 아래에
     「저장소와 제목이 어긋나 보이는 것 n건」 절이 선다(0건이면 서지 않는다) — 행은 다른 저장소에 있는 이슈다."""
     rows = _repo_rows()                                  # 1 edge · 2 r1 · 3 edge 고정 · 4 안 정함
     view = _view({1: {"tag": "edge", "sug": None, "mis": "r1"}, 4: {"tag": "", "sug": None, "mis": ""}},
                  mis_rows=[r for r in rows if r.get("iid") == 1])
     h = fv.render_list([r for r in rows if r.get("repo") == "edge"], token="T", now=NOW, scope="edge", repo_view=view)
-    t1 = h[h.index('data-key="issue-1"'):].split("</a>")[0]
+    assert ' data-mis="1"' in h.split(">", 1)[0] and "제목은 r1" not in h[h.index('data-key="issue-1"'):].split("</a>")[0]
+    far = fv.render_list([r for r in rows if r.get("repo") == "edge"], token="T", now=NOW, scope="edge", repo_view=view, tab="done", q="#1")
+    t1 = far[far.index('data-key="issue-1"'):].split("</a>")[0]
     assert f'<span class="wf-mis">{ui.icon("difference")}제목은 r1</span>' in t1
     assert "data-repo-mis" not in h and "wf-sug" not in h                              # 절은 「안 정함」 범위에만
     un = _sort_page(rows, view)
@@ -2100,10 +2057,10 @@ def test_repo_view_reads_suggestions_and_mismatches_from_the_db(monkeypatch, tmp
 
 
 def test_unpicked_link_joins_the_mismatch_count(no_scope):
-    """머리 링크는 「안 정함 n · 어긋남 m」(판단 10) — 어긋남이 0이면 앞 꼴 그대로. 둘 다 0이면 숨은 채 서서(`hidden`) 30초 조각이 수가
+    """⋯ 의 항목은 「안 정함 n · 어긋남 m」(판단 10) — 어긋남이 0이면 앞 꼴 그대로. 둘 다 0이면 숨은 채 서서(`hidden`) 30초 조각이 수가
     생기는 때 켠다. 못 센 수(None)는 링크를 세우지 않는다. 앞 낱말 「전체」는 속성(`data-unl`)으로 스크립트에 넘긴다."""
     one = fv.unpicked_link(None, 19, "T", 4)
-    assert one.endswith(f'>{ui.icon("label")}<span data-unl-t>안 정함 19 · 어긋남 4</span></a>') and 'data-unl=""' in one and " hidden" not in one.split(">")[0]
+    assert one.endswith("><span data-unl-t>안 정함 19 · 어긋남 4</span></a>") and 'data-unl=""' in one and " hidden" not in one.split(">")[0]
     assert fv.unpicked_link(None, 19, "T", 0).endswith("<span data-unl-t>안 정함 19</span></a>")
     assert fv.unpicked_link(None, 19, "T").endswith("<span data-unl-t>안 정함 19</span></a>")
     scoped = fv.unpicked_link("edge", 19, "T", 4)
@@ -2141,9 +2098,9 @@ def test_fragment_root_carries_the_change_number(monkeypatch, no_scope):
 
 
 def test_sort_list_css():
-    """정리 칸의 꼴 — 숨은 머리 링크는 정말 숨고(`hidden` 이 `.wf-unl` 의 flex 에 안 진다), 머리 글은 구획 카드와 같은 틀(폰은 틀 없이 위아래 선만),
+    """정리 칸의 꼴 — 숨은 ⋯ 항목은 정말 숨고(`hidden` 이 `.mi` 의 flex 에 안 진다), 머리 글은 구획 카드와 같은 틀(폰은 틀 없이 위아래 선만),
     어긋남은 경고색, 제안 이름은 진하게."""
-    assert "display:none" in css_rule(CSS, ".wf-unl[hidden]")
+    assert "display:none" in css_rule(CSS, ".rowmenu .rmenu .mi[hidden]")
     sort = css_rule(CSS, ".wf-sort")
     assert "border:1px solid var(--border)" in sort and "border-radius:8px" in sort and "background:var(--surface)" in sort
     assert "color:var(--warn)" in css_rule(CSS, ".wf-mis") and "font-weight:600" in css_rule(CSS, ".wf-sug")
@@ -2160,35 +2117,38 @@ def _tpl(iid, bucket, **kw):
     return dict(base, iid=iid, key=f"issue-{iid}", member_ids=[iid], bucket=bucket, **kw)
 
 
-def _ids(h):
-    return re.findall(r'\bid="(wf-[gp]-[a-z]+)"', h)
-
-
 def _slot_ids(h):
-    return re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h)
+    return re.findall(r'<section class="wf-(?:gp|b)[^"]*" id="wf-g-([a-z]+)"', h)
 
 
 def _slot(h, sid):
-    """칸 하나의 html — 없으면 빈 글."""
-    m = re.search(rf'<section class="wf-b" id="wf-g-{sid}".*?</section>', h, re.S)
+    """작업 탭의 묶음이나 끝남 탭의 구획 하나 — 없으면 빈 글."""
+    m = re.search(rf'<section class="wf-(?:gp|b)[^"]*" id="wf-g-{sid}".*?</section>', h, re.S)
     return m.group(0) if m else ""
 
 
-def _pill_n(h, sid):
-    sec = _slot(h, sid)
-    return int(re.search(r'<span class="pill [a-z]+">(\d+)</span>', sec[:sec.index("</h2>")]).group(1))
+def _head_n(h, sid):
+    """묶음 머리의 수 — 비어서 수가 없으면 0."""
+    m = re.search(r"data-gn>(\d+)<", _slot(h, sid))
+    return int(m.group(1)) if m else 0
 
 
 def _layout_rows():
-    """칸 갈래마다 하나 이상 — 막는 이슈가 보이는 것(21→1, 22→5), 막힌 것(23→21), 대기에 있는 것(24→4), 목록에 없는 것(25), 접이 안(26→8), 인계(27)."""
+    """묶음마다 하나 이상 — 묻는 것, 끊긴 것, 결정 답을 기다리는 것, 도는 것, 한도, 예약, 고정, 안 본 리포트, 일이 남은 닫힌 이슈 일곱."""
+    ask, work = {"group": "wait", "kind": "ask"}, {"group": "work", "kind": "working"}
+
+    def tpl(iid, bucket, g=None, **kw):
+        r = _tpl(iid, bucket, **kw)
+        return dict(r, grp=dict(r["grp"], **(g or {})))
+
     def blk(iid, by, n=1, **kw):
-        return _tpl(iid, "done", **{"blocked": True, "work_wait": True, "lead": "block", "sess_n": 1,
+        return _tpl(iid, "done", **{"closed": True, "blocked": True, "work_wait": True, "lead": "block", "sess_n": 1,
                                     "cause": {"id": by, "word": "진행 중", "rank": 5, "n": n, "title": f"막는 {by}"}, **kw})
-    return [_tpl(2, "me", asks=1), _tpl(8, "me", old_relaunch=True), _tpl(9, "me", other="dec"), _tpl(10, "me", lead="wait"),
-            _tpl(1, "run"), _tpl(11, "run", lead="wait"), _tpl(12, "run", pin=True, pin_rank=2), _tpl(3, "lim"), _tpl(5, "resv"),
-            _tpl(6, "done", unseen=[6]), _tpl(13, "done", pin=True, pin_rank=1), _tpl(4, "wait"), _tpl(14, "wait", pin=True, pin_rank=3),
+    return [tpl(2, "me", ask, asks=1), tpl(8, "me", {"cut": True}, old_relaunch=True), tpl(9, "me", {"ask_n": 1, "answer": True}, other="dec"),
+            tpl(1, "run", work), tpl(12, "run", work, pin=True, pin_rank=2), _tpl(3, "lim"), tpl(5, "resv", {"resv_on": "2026-10-15T09:00"}),
+            _tpl(6, "done", closed=True, unseen=[6]), _tpl(13, "done", closed=True, pin=True, pin_rank=1), _tpl(4, "wait"), _tpl(14, "wait", pin=True, pin_rank=3),
             blk(21, 1), blk(22, 5, pin=True, pin_rank=4, unseen=[22]), blk(23, 21), blk(24, 4), blk(25, 99), blk(26, 8),
-            _tpl(27, "done", blocked=True, handoff_block=True, lead="block", cause={"id": None, "word": "받은 이슈 모름", "rank": 3, "n": 1})]
+            _tpl(27, "done", closed=True, blocked=True, handoff_block=True, lead="block", cause={"id": None, "word": "받은 이슈 모름", "rank": 3, "n": 1})]
 
 
 def test_slot_of_table():
@@ -2200,106 +2160,72 @@ def test_slot_of_table():
         assert fv.slot_of(_tpl(1, **kw)) == want, kw
 
 
-def test_work_tab_section_order():
-    """작업 탭 칸 차례(이슈 #20619 설계 2절) — 진행 중 · 내 차례 · 계정 한도 · 기다림 · 막힘 · 대기 · 최근 끝남. 기다림이 옛 예약 칸의 id 를 이어받고,
-    `wf-g-pin` 은 짜임 `pins` 에만 맨 앞에 선다. 빈 칸은 안 선다. 뿌리 `data-layout` 이 지금 짜임이고 모르는 값은 공장값이다."""
-    names = ["run", "me", "lim", "resv", "block", "wait", "unseen"]
+def test_the_root_names_the_layout_and_every_group_stands_in_order():
+    """뿌리 `data-layout` 이 지금 짜임이고 모르는 값은 공장값이다. 빈 묶음은 안 선다(내 차례와 처리 중만 빈 채로도 선다)."""
     rows = _layout_rows()
-    for lay, want in (("state", names), ("under", names), ("pins", ["pin"] + names)):
+    for lay in fv.LAYOUTS:
         h = fv.render_list(rows, token="T", now=NOW, layout=lay)
-        assert _slot_ids(h) == want and f' data-layout="{lay}"' in h.split(">", 1)[0]
-    assert ' data-layout="state"' in fv.render_list(rows, token="T", now=NOW, layout="x").split(">", 1)[0]
-    assert _slot_ids(fv.render_list([_tpl(5, "resv")], token="T", now=NOW)) == ["resv"]
-    assert "data-wseg" not in h and "tabpanel" not in h
+        assert f' data-layout="{lay}"' in h.split(">", 1)[0] and "data-wseg" not in h and ("tabpanel" in h) == (lay == "cols")
+    assert _slot_ids(fv.render_list(rows, token="T", now=NOW)) == ["me", "run", "resv", "fresh", "pins", "tail"]
+    assert ' data-layout="list"' in fv.render_list(rows, token="T", now=NOW, layout="x").split(">", 1)[0]
+    assert _slot_ids(fv.render_list([rows[6]], token="T", now=NOW)) == ["me", "run", "resv"]
 
 
 def test_every_row_stands_exactly_once_in_every_layout():
+    """열린 이슈는 작업 탭에, 닫힌 이슈는 끝남 탭에 한 번 선다. 작업 탭의 「끝남」 줄과 접이 둘에 겹쳐 서는 닫힌 이슈도 제 열쇠(`issue-`)는 하나다. 거르는 동안은
+    한 화면에 모두 한 번씩이다."""
     rows = _layout_rows()
-    want = sorted(r["key"] for r in rows)
+    every = lambda rs: sorted(r["key"] for r in rs)       # noqa: E731
+    shut = [r for r in rows if r["closed"]]
+    mirror = fv.DoneMirror(shut, 0, 0)
     for lay in fv.LAYOUTS:
-        for kw in ({}, {"q": "이슈"}):
-            h = fv.render_list(rows, token="T", now=NOW, layout=lay, **kw)
-            assert sorted(k for k in _keys(h) if k.startswith("issue-")) == want, (lay, kw)
+        draw = lambda **kw: sorted(k for k in _keys(fv.render_list(rows, token="T", now=NOW, layout=lay, **kw)) if k.startswith("issue-"))  # noqa: B023, E731
+        assert draw(mirror=mirror) == draw(q="이슈") == draw(q="이슈", tab="done") == every(rows), lay
+        assert draw(tab="done") == every(shut), lay
 
 
-def test_pills_counts_and_subtitle_agree_in_every_layout():
-    """칸 알약 = `bucket_counts` = 부제. 수는 그 칸에 보이는 행에서 다른 칸 몫 행과 막는 이슈 밑 줄만 뺀 것이다(화면 거르기 셈과 같다)."""
+def test_heads_and_rows_agree_in_every_layout():
+    """묶음 머리의 수 = 그 묶음에 실린 행 수. 화면 거르기의 셈도 이 행들을 센다."""
     rows = _layout_rows()
-    names = {"pin": "고정", "run": "진행 중", "me": "내 차례", "lim": "계정 한도", "resv": "기다림", "block": "막힘", "wait": "대기", "done": "최근 끝남"}
+    want = {"me": 3, "run": 2, "resv": 2, "fresh": 2}      # 시간 순은 내 차례와 처리 중의 머리를 「지금」 띠가 대신한다
     for lay in fv.LAYOUTS:
-        h, n = fv.render_list(rows, token="T", now=NOW, layout=lay), fv.bucket_counts(rows, layout=lay)
-        sub = fv.subtitle(rows, layout=lay)
-        for key, name in names.items():
-            sid = "unseen" if key == "done" else key
-            if not _slot(h, sid):
-                assert n[key] == 0 and f"{name} " not in sub
-                continue
-            divs = re.findall(r'<div class="wf-row[^>]*data-key="issue-[^>]*>', _slot(h, sid))
-            seen = [d for d in divs if " data-other" not in d and " data-under" not in d]
-            assert _pill_n(h, sid) == n[key] == len(seen) and f"{name} {n[key]}" in sub, (lay, key)
-    assert fv.bucket_counts(rows) == {"pin": 0, "run": 2, "me": 2, "lim": 1, "resv": 3, "block": 7, "wait": 2, "done": 2}
-    assert fv.bucket_counts(rows, layout="under")["block"] == 5 and fv.bucket_counts(rows, layout="pins")["pin"] == 4
+        h = fv.render_list(rows, token="T", now=NOW, layout=lay)
+        for key in want:
+            seen = re.findall(r'<div class="wf-row" data-nav-item data-key="issue-\d+"', _slot(h, key))
+            assert len(seen) == want[key], (lay, key)
+            if lay == "time" and key in ("me", "run"):
+                assert f'{fv.issuegroup.NAMES[key]} {want[key]}' in re.search(r'<div [^>]*class="wf-now">.*?</div>', h).group(0)
+            else:
+                assert _head_n(h, key) == want[key], (lay, key)
+        assert (_head_n(h, "pins"), _head_n(h, "tail")) == (2, 7)
+    assert fv.subtitle(rows, "done") == "끝남 9"
 
 
-def test_under_places_a_blocked_row_right_below_a_visible_blocker():
-    """짜임 `under` — 막는 이슈가 진행 중·내 차례·계정 한도·기다림에 접이 밖으로 서 있을 때만 그 밑이다. 막혔거나(21), 대기에 있거나(4), 목록에
-    없거나(99), 내 차례 접이 안이거나(8), 받은 이슈를 모르면 막힘 칸에 남는다. 고정한 막힌 행도 밑에 선다."""
-    rows = _layout_rows()
-    h = fv.render_list(rows, token="T", now=NOW, layout="under")
-    keys = _keys(h)
-    assert keys[keys.index("issue-1") + 1] == "issue-21" and keys[keys.index("issue-5") + 1] == "issue-22"
-    assert set(_keys(_slot(h, "block"))) - {"fold-sf-block"} == {"issue-23", "issue-24", "issue-25", "issue-26", "issue-27"}
-    head = _slot(h, "block").split("</h2>")[0]
-    assert "막는 이슈 밑에 2건 더" in head and "밑에" not in _slot(fv.render_list(rows, token="T", now=NOW), "block")
-    # 막는 이슈가 사슬 구성원이면 그 구성원을 든 행 밑이다
-    chain = [dict(_tpl(1, "run"), member_ids=[1, 7]), dict(rows[13], cause={"id": 7, "word": "진행 중", "rank": 5, "n": 1})]
-    assert _keys(fv.render_list(chain, token="T", now=NOW, layout="under")) == ["issue-1", "issue-21"]
-    # 막는 이슈가 거르기에서 빠지면 막힘 칸으로 돌아간다
-    got = [_tpl(1, "run", title="사과"), dict(rows[13], title="배")]
-    q = fv.render_list([dict(r, title=t) for r, t in zip(got, ("사과", "배"))], token="T", now=NOW, layout="under", q="배")
-    assert _slot_ids(q) == ["block"] and _pill_n(q, "block") == 1
-
-
-def test_under_row_looks_like_a_kid_row_and_says_no_fact_twice():
-    """밑 줄은 자식 행 꼴이고 관계 이름이 「기다림」이다. 열쇠는 제 것이라 펼친 자식 행(`kid-…`)과 안 겹치고 판·시트·거르기가 목록 행과 같다. 위 행이 막는
-    이슈라 꼬리에 되풀이하지 않고, 막는 쪽 행도 「기다리는 이슈」·「처음 이슈」로 되풀이하지 않는다. 문제 행은 선 칸의 「문제 n」에 든다."""
-    rows = _layout_rows()
-    h = fv.render_list(rows, token="T", now=NOW, layout="under")
-    row = h[h.index('data-key="issue-22"') - 80:]
-    row = row[row.index("<div "):row.index("</a>")]
-    assert re.match(r'<div class="wf-row kid wf-under[^"]*" data-nav-item data-key="issue-22" data-under data-ids="22"[^>]* data-title="[^"]+" data-lp', row)
-    assert '<span class="wf-kr">기다림</span>' in row and '<span class="id">#22</span> <span class="wf-pi"' in row and "push_pin" in row and "data-nav-main" in row
-    assert "wf-pin-h" not in row and "data-pin-iid" not in row and "안 본 리포트" in row
-    assert "막는 이슈" not in row and "일 아직" not in row
-    many = [_tpl(1, "run"), dict(rows[13], cause=dict(rows[13]["cause"], n=3))]
-    assert '<span class="wf-v m1" data-v="cause">막는 이슈 외 2</span>' in fv.render_list(many, token="T", now=NOW, layout="under")
-    top = lambda lay: _slot(fv.render_list(rows, token="T", now=NOW, layout=lay), "run").split('data-key="issue-1"')[1].split("</a>")[0]   # noqa: E731
-    assert "기다리는 이슈 #21" in top("state") and "기다리는 이슈" not in top("under")
-    bad = [_tpl(1, "run"), dict(rows[13], lead="bad")]
-    assert "문제 1" in _slot(fv.render_list(bad, token="T", now=NOW, layout="under"), "run").split("</h2>")[0]
-
-
-def test_blocker_tail_names_the_waiting_issues():
-    """막는 쪽 행의 「기다리는 이슈 #N」 — 둘까지 적고 더 있으면 「외 n」. 가장 급한 막는 이슈가 아니어도 막는 쪽이면 단다. 처음 이슈가 그 이슈면
-    「처음 이슈」 값은 없다. 거르기에서 막힌 행이 빠져도 값은 남는다."""
+def test_the_value_table_names_the_waiting_issues():
+    """막는 쪽 행은 자기를 기다리는 닫힌 이슈를 값 표의 「기다리는 이슈」로 말한다(이슈 #20762 — 행의 꼬리에서 옮겼다). 가장 급한 막는 이슈가 아니어도 막는
+    쪽이면 다 적는다. 거르기에서 막힌 행이 빠져도 값은 남는다."""
     def blk(iid, *by):
         w = {"first": iid, "blocking": list(by), "left": [], "ids": [iid, *by], "size": 1 + len(by), "first_state": "done", "start": None, "end": None,
              "first_closed": "2026-10-14T09:00:00", "first_title": "앞 일", "blocks": False}
-        return _tpl(iid, "done", blocked=True, work_wait=True, lead="block", work=w, cause={"id": by[0], "word": "진행 중", "rank": 5, "n": len(by)})
+        return _tpl(iid, "done", closed=True, blocked=True, work_wait=True, lead="block", work=w, cause={"id": by[0], "word": "진행 중", "rank": 5, "n": len(by)})
     rows = [_tpl(1, "run"), _tpl(2, "run"), blk(31, 1, 2), blk(32, 1), blk(33, 1)]
-    tail = lambda h, n: h.split(f'data-key="issue-{n}"')[1].split("</a>")[0]                 # noqa: E731
+
+    def holds(h, n):
+        one = h.split(f'data-key="issue-{n}"')[1].split('<div class="wf-row')[0]
+        dd = re.search(r'<div data-vt="holds"><dt>기다리는 이슈</dt><dd>(.*?)</dd></div>', one)
+        assert "기다리는 이슈" not in one.split("</a>")[0]
+        return re.findall(r'<a href="/issues/(\d+)">#\1</a>', dd.group(1)) if dd else []
     h = fv.render_list(rows, token="T", now=NOW)
-    assert 'data-v="holds">기다리는 이슈 #31 #32 외 1</span>' in tail(h, 1) and 'data-v="holds">기다리는 이슈 #31</span>' in tail(h, 2)
+    assert (holds(h, 1), holds(h, 2), holds(h, 31)) == (["31", "32", "33"], ["31"], [])
     q = fv.render_list([dict(rows[0], title="사과"), *rows[1:]], token="T", now=NOW, q="사과")
-    assert "issue-31" not in _keys(q) and "기다리는 이슈 #31" in tail(q, 1)
+    assert _keys(q) == ["issue-1"] and holds(q, 1) == ["31", "32", "33"]
+    # 끝남 탭의 꼬리 — 둘까지 적고 더 있으면 「외 n」. 처음 이슈가 그 이슈면 「처음 이슈」 값은 없다
     member = dict(rows[0], work=rows[2]["work"])
     assert "처음 이슈" in fv.row_tail(member) and "처음 이슈" not in fv.row_tail(dict(member, holds=[31]))
-    assert "처음 이슈" not in fv.row_tail(dict(member, under=[rows[2]]))
-    # 바로 밑에 선 이슈는 펼친 자리에 또 서지 않는다 — 시트의 관련 이슈 목록에는 남는다
-    both = [member, _tpl(2, "run"), rows[2]]
-    state, under = (fv.render_list(both, token="T", now=NOW, layout=k) for k in ("state", "under"))
-    assert 'data-key="kid-1-31"' in state and 'data-key="kid-1-31"' not in under and _keys(under)[:2] == ["issue-1", "issue-31"]
-    assert "관련 이슈 " in under.split('data-key="issue-1"')[1].split('data-key="issue-31"')[0]
+    assert 'data-v="holds">기다리는 이슈 #31 #32 외 1</span>' in fv.row_tail(dict(member, holds=[31, 32, 33]))
+    # 관련 이슈는 펼친 자리와 시트에 선다
+    state = fv.render_list([member, _tpl(2, "run"), rows[2]], token="T", now=NOW)
+    assert 'data-key="kid-1-31"' in state and "관련 이슈 " in state.split('data-key="issue-1"')[1].split('data-key="kid-1-31"')[0]
 
 
 def test_drawing_does_not_touch_the_given_rows():
@@ -2308,101 +2234,47 @@ def test_drawing_does_not_touch_the_given_rows():
     rows = _layout_rows()
     was = copy.deepcopy(rows)
     for lay in fv.LAYOUTS:
-        fv.render_list(rows, token="T", now=NOW, layout=lay)
-        fv.bucket_counts(rows, layout=lay)
-        fv.subtitle(rows, layout=lay)
+        for tab in ("work", "done"):
+            fv.render_list(rows, token="T", now=NOW, layout=lay, tab=tab)
+    fv.render_list(rows, token="T", now=NOW, q="이슈")
+    fv.subtitle(rows, "done"), fv.tab_counts(rows)
     assert rows == was
 
 
 def test_icons_follow_the_number():
-    """고정과 「세션이 연」 표지는 번호 뒤다 — 번호가 모든 줄에서 한 자리에 선다. 목록 행과 막는 이슈 밑 줄이 같다."""
+    """고정과 「세션이 연」 표지는 번호 뒤다 — 번호가 모든 줄에서 한 자리에 선다. 작업 탭의 행에는 핀만 있다(이슈 #20762)."""
+    r = _tpl(3, "run", pin=True, pin_rank=1, auto=True, from_id=9)
+    pin = r'<span class="id">#3</span> <span class="wf-pi".*?</span></span>'
+    head = {g: h[h.index("data-wd-name>") + 13:] for g, h in ((g, fv.row_html(r, token="T", now=NOW, group=g)) for g in ("", "run"))}
+    assert re.match(pin + '<span class="wf-au"', head[""]), head[""][:300]
+    assert re.match(pin + re.escape(ui.esc(r["title"])) + "</span>", head["run"]), head["run"][:300]
+
+
+def test_a_pinned_row_heads_its_group():
+    """고정한 열린 이슈는 제 묶음의 맨 앞에 핀을 달고 서고 똑같이 센다. 고정했어도 결정 답은 「결정」으로 센다."""
     rows = _layout_rows()
-    au = dict(rows[13], pin=True, pin_rank=1, auto=True, from_id=1)
-    for h in (fv.row_html(_tpl(3, "run", pin=True, pin_rank=1, auto=True, from_id=9), token="T", now=NOW),
-              fv.under_html(au, token="T", now=NOW)):
-        head = h[h.index("data-wd-name>") + 13:]
-        assert re.match(r'<span class="id">#\d+</span> <span class="wf-pi".*?</span></span><span class="wf-au"', head), head[:300]
-
-
-def test_under_row_uses_same_cells():
-    """막는 이슈 밑 줄은 펼친 하위 줄과 칸과 차례가 같다(표지, 번호와 제목, 관계, 단계, 꼬리). 위 줄 번호만 되풀이하는 값도 똑같이 뺀다."""
-    rows = _layout_rows()
-    h = fv.render_list(rows, token="T", now=NOW, layout="under")
-    row = h[h.index('data-key="issue-21"'):]
-    row = row[:row.index("</a>")]
-    at = [row.index(f'<span class="{c}') for c in ("wf-ic", "wf-t", "wf-kr", "wf-sg", "wf-st")]
-    assert at == sorted(at) and row.count("wf-kr") == 1
-    got = dict(rows[13], beneath=True, holds=[1])
-    assert 'data-v="holds"' in fv.under_html(got, token="T", now=NOW) and 'data-v="holds"' not in fv.under_html(got, token="T", now=NOW, parent=1)
-
-
-def test_pins_box_heads_each_section():
-    """고정 행은 제 상태의 칸 맨 위 묶음에 서고 끌기 상자는 칸마다 하나다. 제목 앞 핀이 고정을 말하고, 짜임 `pins` 는 맨 위 「고정」 칸 하나라 핀이 없다."""
-    rows = [_tpl(3, "run"), _tpl(1, "run", pin=True, pin_rank=1), _tpl(5, "wait"), _tpl(2, "wait", pin=True, pin_rank=2), _tpl(4, "me", pin=True, pin_rank=3, other="dec")]
+    pinned_ask = dict(next(r for r in rows if r["iid"] == 9), pin=True, pin_rank=5)
+    rows = [pinned_ask if r["iid"] == 9 else r for r in rows if not r["closed"]]
     h = fv.render_list(rows, token="TOK", now=NOW)
-    assert h.count('<div class="wf-pins" data-pinsort data-token="TOK">') == 3 and 'id="wf-g-pin"' not in h
-    assert _keys(_slot(h, "run")) == ["issue-1", "issue-3"] and _keys(_slot(h, "wait")) == ["issue-2", "fold-sf-new", "issue-5"]
-    assert _pill_n(h, "run") == 2 and _pill_n(h, "wait") == 2
-    assert h.count('class="wf-pi"') == 3
-    assert _pill_n(h, "me") == 0 and " data-other" in _slot(h, "me")          # 고정해도 결정 몫은 결정 칸이 센다
-    pins = fv.render_list(rows, token="TOK", now=NOW, layout="pins")
-    assert _keys(_slot(pins, "pin")) == ["issue-1", "issue-2", "issue-4"] and _pill_n(pins, "pin") == 3
-    assert pins.count("data-pinsort") == 1 and 'class="wf-pi"' not in pins and " data-other" not in pins
-    plain = fv.render_list([_tpl(1, "run")], token="T", now=NOW)
-    assert "wf-pins" not in plain and "data-pinsort" not in plain and 'class="wf-pi"' not in plain
-    # 문제 수는 고정 행과 그 밖의 행을 합친다
-    bad = fv.render_list([_tpl(1, "run", pin=True, pin_rank=1, lead="bad"), _tpl(2, "run", lead="bad")], token="T", now=NOW)
-    assert "문제 2" in _slot(bad, "run").split("</h2>")[0]
+    assert {k: _keys(_slot(h, k))[0] for k in ("me", "run", "fresh")} == {"me": "issue-9", "run": "issue-12", "fresh": "issue-14"}
+    assert '<span class="wf-by" data-gby>결정 1 · 이슈 2</span>' in _slot(h, "me") and h.count('class="wf-pi"') == 3
+    assert "wf-pins" not in h and "data-pinsort" not in h                 # 끌어서 바꾸는 상자는 「고정한 끝난 이슈」에만
 
 
-def test_section_head_says_what_stands_there():
-    """칸 머리의 흐린 한 줄(`.wf-gx` — 폰은 숨긴다). 계정 한도 머리가 제 흐린 줄을 달면 겹쳐 세우지 않는다."""
-    h = fv.render_list(_layout_rows(), token="T", now=NOW)
-    for key, say in fv.SLOT_SAY.items():
-        if key not in ("pin", "pc"):        # 끊긴 PC 의 칸은 test_pclost_view
-            assert f'<span class="wf-gx">{say}</span></h2>' in _slot(h, "unseen" if key == "done" else key)
-    lim = {"why": "limit", "owner": "console", "head": "00:00 깨움 · 모든 계정 한도"}
-    one = _slot(fv.render_list([_tpl(3, "lim", lim=lim)], token="T", now=NOW), "lim").split("</h2>")[0]
-    assert one.count("wf-gx") == 1 and "모든 계정 한도" in one
-
-
-def test_blocked_rows_stand_in_their_own_section():
-    """막힌 행은 어느 구획에서 왔든 막힘 칸에 선다 — 인계 막힘도, 고정한 것도(맨 위)."""
+def test_unfinished_closed_issues_stand_in_their_own_fold():
+    """닫혔는데 일이 남은 이슈는 작업 탭의 「뒷일 남은 이슈」 접이에 늦게 닫힌 것부터 서고 무엇이 남았나를 말한다 — 인계 막힘도, 고정한 것도."""
     cause = {"id": 9, "word": "일 아직", "rank": 2, "n": 1}
-    rows = [_tpl(1, "me", blocked=True, work_wait=True, lead="block", cause=cause),
-            _tpl(2, "done", blocked=True, handoff_block=True, lead="block", cause={"id": None, "word": "받은 이슈 모름", "rank": 3, "n": 1}),
-            _tpl(3, "me", blocked=True, work_wait=True, pin=True, pin_rank=1, lead="block", cause=cause),
+    blk = dict(closed=True, blocked=True, lead="block")
+    rows = [_tpl(1, "me", work_wait=True, cause=cause, done_at="2026-10-01T00:00:00", **blk),
+            _tpl(2, "done", handoff_block=True, cause={"id": None, "word": "받은 이슈 모름", "rank": 3, "n": 1}, done_at="2026-10-05T00:00:00", **blk),
+            _tpl(3, "me", work_wait=True, pin=True, pin_rank=1, cause=dict(cause, n=3), done_at="2026-10-03T00:00:00", **blk),
             _tpl(4, "wait")]
     h = fv.render_list(rows, token="T", now=NOW)
-    assert _slot_ids(h) == ["block", "wait"]
-    assert _keys(_slot(h, "block")) == ["issue-3", "issue-1", "issue-2"] and _pill_n(h, "block") == 3
-    assert "issue-4" in _keys(_slot(h, "wait")) and _pill_n(h, "wait") == 1
-
-
-def test_blocked_rows_order_by_cause_rank_then_done_at():
-    c = lambda rank: {"id": 1, "word": "x", "rank": rank, "n": 1}       # noqa: E731
-    rows = [_tpl(1, "wait", blocked=True, work_wait=True, lead="block", cause=c(2), done_at="2026-10-01T00:00:00"),
-            _tpl(2, "wait", blocked=True, work_wait=True, lead="block", cause=c(1), done_at="2026-10-01T00:00:00"),
-            _tpl(3, "wait", blocked=True, work_wait=True, lead="block", cause=c(2), done_at="2026-10-05T00:00:00")]
-    assert _keys(fv.render_list(rows, token="T", now=NOW)) == ["issue-2", "issue-3", "issue-1"]
-
-
-def test_unseen_section_and_end_lines_on_work_tab():
-    """안 본 리포트가 남은 끝난 행이 작업 탭 `wf-g-unseen` 구획에 선다. 끝 줄 중 「안 본 리포트 더」만 거기 서고, 행이 0이어도 그 줄이 있으면 구획이 선다."""
-    h = fv.render_list([_tpl(6, "done", unseen=[1])], token="T", now=NOW, ends={"unseen_more": 2, "today": {"close": 1, "merge": 0, "report": 0}})
-    sec = h[h.index('id="wf-g-unseen"'):h.index("</section>", h.index('id="wf-g-unseen"'))]
-    assert 'aria-label="최근 끝남"' in sec and '<i class="wf-dot done"' in sec and 'data-key="issue-6"' in sec
-    assert _ends_of(h) == ["안 본 리포트 2건 더 — 할 일에서"]
-    assert 'id="wf-g-done"' not in h
-    assert "wf-g-unseen" not in fv.render_list([_tpl(1, "run")], token="T", now=NOW)
-
-
-def test_count_slot_follows_the_section():
-    assert fv.count_slot(_tpl(1, "done", blocked=True, handoff_block=True)) == "block"
-    assert fv.count_slot(_tpl(1, "wait")) == "wait"
-    assert fv.count_slot(_tpl(1, "me", pin=True)) == "me"                 # 고정도 제 칸이 센다
-    assert fv.count_slot(_tpl(1, "me", other="dec")) is None
-    assert fv.count_slot(_tpl(1, "me", other="dec", lead="wait")) == "resv"      # 다른 칸 몫은 내 차례 칸에 설 때만 뺀다
+    assert _slot_ids(h) == ["me", "run", "fresh", "pins", "tail"] and _keys(_slot(h, "me")) == []
+    tail = _slot(h, "tail")
+    assert _keys(tail) == ["issue-2", "tail-3", "issue-1"] and _head_n(h, "tail") == 3 and "data-sfbox hidden" in tail
+    assert re.findall(r'<span class="wf-fact">([^<]*)</span>', tail) == ["받은 이슈 모름", "#9 외 2건이 남았다", "#9 가 남았다"]
+    assert _keys(_slot(h, "fresh")) == ["issue-4"] and _keys(_slot(h, "pins")) == ["issue-3"]
 
 
 def test_handoff_block_row_says_missing_followup_once():
@@ -2413,110 +2285,15 @@ def test_handoff_block_row_says_missing_followup_once():
     assert fv.FU_MISSING not in fv.fu_line(dict(r, blocked=True, handoff_block=True))
 
 
-def test_row_html_other_mark_follows_the_section():
-    assert " data-other" in fv.row_html(_tpl(1, "me", other="dec")) and " data-other" in fv.row_html(_tpl(1, "me", other="dec"), pin=True)
-    assert " data-other" not in fv.row_html(_tpl(1, "me", other="dec", blocked=True, handoff_block=True))
-    assert " data-other" not in fv.row_html(_tpl(1, "me", other="dec", slot="pin"), pin=True)
-
-
-def test_auto_blocked_row_stays_in_the_block_section():
-    """세션이 연 막힌 행도 다른 막힌 행처럼 막힘 칸에 선다(이슈 #20413 — 접힌 구획을 걷고 제 구획에 합쳤다)."""
-    cause = {"id": 9, "word": "일 아직", "rank": 2, "n": 1}
-    rows = [_tpl(1, "me", blocked=True, work_wait=True, lead="block", cause=cause, auto=True),
-            _tpl(2, "wait", auto=True), _tpl(3, "wait"),
-            _tpl(4, "done", blocked=True, handoff_block=True, lead="block", cause=cause)]
+def test_a_closed_issue_with_a_problem_is_my_turn_even_when_its_work_is_left():
+    """일이 남아 접이에 드는 닫힌 이슈라도 제 머지 실패나 배포 실패가 있으면 내 차례에 편 채 선다(이슈 #20361 머지 리뷰)."""
+    rows = []
+    for iid, g in ((1, {"fail": True}), (2, {"ship": True}), (3, {})):
+        r = _tpl(iid, "done", closed=True, blocked=True, work_wait=True, lead="block", cause={"id": 9, "word": "x", "rank": 6, "n": 1})
+        rows.append(dict(r, grp=dict(r["grp"], **g)))
     h = fv.render_list(rows, token="T", now=NOW)
-    assert 'id="wf-g-auto"' not in h and _keys(_slot(h, "block")) == ["issue-1", "issue-4"]
-    assert h.index('data-key="issue-1"') < h.index('data-key="issue-4"') < h.index('data-key="issue-2"') < h.index('data-key="issue-3"')
-    assert fv.bucket_counts(rows)["wait"] == 2 and "auto" not in fv.bucket_counts(rows)
-    q = fv.render_list(rows, token="T", now=NOW, q="이슈")
-    assert q.index('data-key="issue-1"') < q.index('data-key="issue-3"')
-
-
-def test_blocked_over_cap_rows_do_not_count_against_the_twenty():
-    """대기 20건 자르기는 막힌 행을 빼고 센다 — 막힌 행이 20건 몫을 먹지 않는다."""
-    import issues
-    n = issues.WAIT_FOLD_AFTER
-    rows = [_tpl(100 + i, "wait", blocked=True, work_wait=True, lead="block", cause={"id": 1, "word": "x", "rank": 1, "n": 1}) for i in range(3)]
-    rows += [_tpl(i, "wait") for i in range(1, n + 3)]
-    h = fv.render_list(rows, token="T", now=NOW, wait_n=99)
-    assert "<span>2건 더</span>" in h and "data-wmore" in h and "대기 99건 모두" in h
-    assert re.findall(r'data-key="issue-(\d+)"', _fold_box(h, "new-more")) == [str(n + 1), str(n + 2)]
-    assert h.index('data-key="issue-100"') < h.index('data-sf="new"')
-
-
-def _cause(rank):
-    return {"id": 9, "word": "x", "rank": rank, "n": 1}
-
-
-def _s3_rows():
-    """막힘 넷(형편 0·3·4·6) + 멈춤 둘(세션을 띄운 적 있다) + 시작 전 셋."""
-    rows = [_tpl(10 + i, "wait", blocked=True, work_wait=True, lead="block", cause=_cause(rk), done_at=f"2026-10-0{i + 1}T00:00:00")
-            for i, rk in enumerate((0, 3, 4, 6))]
-    rows += [_tpl(20 + i, "wait", sess_n=2) for i in range(2)] + [_tpl(30 + i, "wait") for i in range(3)]
-    return rows
-
-
-def _fold_box(h, key):
-    """접이 상자 하나의 html — 상자 시작부터 다음 접이 손잡이·「모두」 줄·구획 끝까지(행이 div 라 닫는 태그로는 못 자른다)."""
-    at = h.index(f'id="wf-sf-{key}"')
-    rest = h[at + 1:]
-    ends = [rest.index(m) for m in ('<button type="button" class="wf-sf"', '<a class="wf-guide"', "</section>") if m in rest]
-    return h[at:at + 1 + min(ends)]
-
-
-def test_s3_folds():
-    """막힘·대기 칸 접이(설계 7.3 S3) — 막힌 행 가운데 형편 4 이상은 「막힘 k건 더」, 막히지 않은 대기 행은 띄운 적 있으면 「멈춤 k」·아니면 「시작 전 k」.
-    차례는 펼친 막힘 행 → 막힘 접이 → 멈춤 → 시작 전. 상자는 닫힌 채(`hidden`), 머리 알약은 칸마다 접이 안 행까지 센 수다."""
-    h = fv.render_list(_s3_rows(), token="T", now=NOW)
-    assert '<button type="button" class="wf-sf" data-nav-item data-key="fold-sf-block" data-sf="block" aria-expanded="false" aria-controls="wf-sf-block">' in h
-    assert "<span>막힘 2건 더</span>" in h and "<span>멈춤 2</span>" in h and "<span>시작 전 3</span>" in h
-    assert h.count("data-sfbox") == 3 and len(re.findall(r'<div id="wf-sf-(?:block|stall|new)" data-sfbox hidden>', h)) == 3
-    assert 'data-sfq' not in h
-    assert _keys(h) == [
-        "issue-10", "issue-11", "fold-sf-block", "issue-12", "issue-13", "fold-sf-stall", "issue-20", "issue-21", "fold-sf-new", "issue-30", "issue-31", "issue-32"]
-    assert re.findall(r'data-key="issue-(\d+)"', _fold_box(h, "block")) == ["12", "13"]
-    assert re.findall(r'data-key="issue-(\d+)"', _fold_box(h, "stall")) == ["20", "21"]
-    assert re.findall(r'data-key="issue-(\d+)"', _fold_box(h, "new")) == ["30", "31", "32"]
-    assert _pill_n(h, "block") == 4 and _pill_n(h, "wait") == 5
-    # 거를 때는 서버가 편 채 그린다 — 상자 hidden 없음, 기억이 닫지 않게 data-sfq
-    q = fv.render_list(_s3_rows(), token="T", now=NOW, q="이슈")
-    assert len(re.findall(r'class="wf-sf" data-nav-item data-key="fold-sf-[a-z]+" data-sf="[a-z]+" data-sfq aria-expanded="true"', q)) == 3
-    assert len(re.findall(r'<div id="wf-sf-[a-z]+" data-sfbox>', q)) == 3 and "data-sfbox hidden" not in q
-
-
-def test_s3_bad_blocked_row_stays_open_even_when_its_blocker_is_calm():
-    """막힌 행이라도 제 표지가 문제(머지 실패 따위, `lead=="bad"`)면 막는 것의 형편이 「안 띄움」(6)이어도 접이 밖에 펼친 채 선다(이슈 #20361 머지 리뷰)."""
-    rows = [_tpl(1, "wait", blocked=True, work_wait=True, lead="bad", cause=_cause(6)),
-            _tpl(2, "wait", blocked=True, work_wait=True, lead="block", cause=_cause(6))]
-    h = fv.render_list(rows, token="T", now=NOW)
-    assert re.findall(r'data-key="issue-(\d+)"', _fold_box(h, "block")) == ["2"]
-    assert _keys(h)[:2] == ["issue-1", "fold-sf-block"]
-
-
-def test_s3_fold_edge_cases():
-    """접이는 0이면 안 그린다. 형편 없는 「일 아직」 행은 펼친 채(차례 3 — 줄 세우기는 맨 뒤). 쓸 접이가 없으면 그 줄도 없다."""
-    only = [_tpl(1, "wait", blocked=True, work_wait=True, lead="block", cause=None), _tpl(2, "wait", blocked=True, work_wait=True, lead="block", cause=_cause(3))]
-    h = fv.render_list(only, token="T", now=NOW)
-    assert "data-sfbox" not in h and "wf-sf" not in h and _keys(h) == ["issue-2", "issue-1"]
-    plain = fv.render_list([_tpl(1, "wait")], token="T", now=NOW)
-    assert 'data-sf="new"' in plain and 'data-sf="stall"' not in plain and 'data-sf="block"' not in plain
-
-
-def test_s3_fold_over_cap_puts_the_rest_in_a_second_fold():
-    """접이마다 20건 뒤는 상자 안 「n건 더」에 든다(이슈 #20681) — 머리의 수와 다 폈을 때 서는 줄 수가 같다. 전에는 두 접이를 이어 20건을 세고
-    그 뒤를 말없이 숨겨 「시작 전 31」을 펴도 20줄만 섰다. 대기가 20건을 넘으면 「모두」 줄은 접이들 뒤에 선다."""
-    import issues
-    n = issues.WAIT_FOLD_AFTER
-    rows = [_tpl(100 + i, "wait", sess_n=1) for i in range(n - 2)] + [_tpl(200 + i, "wait") for i in range(n + 4)]
-    h = fv.render_list(rows, token="T", now=NOW, wait_n=99)
-    assert 'data-sf="stall-more"' not in h and f"<span>시작 전 {n + 4}</span>" in h and "<span>4건 더</span>" in h
-    first, rest = (re.findall(r'data-key="issue-(\d+)"', _fold_box(h, k)) for k in ("new", "new-more"))
-    assert len(first) == n and rest == [str(200 + i) for i in range(n, n + 4)]
-    assert '<div id="wf-sf-new-more" data-sfbox hidden>' in h
-    assert h.index('id="wf-sf-new"') < h.index('id="wf-sf-new-more"') < h.index("data-wmore") and "대기 99건 모두" in h
-    # 거르는 동안은 나누지 않는다 — 맞는 행이 다 선다
-    assert "-more" not in "".join(re.findall(r'data-sf="[^"]*"', fv.render_list(rows, token="T", now=NOW, q="이슈")))
+    assert sorted(_keys(_slot(h, "me"))) == ["issue-1", "issue-2"] and _keys(_slot(h, "tail")) == ["issue-3"]
+    assert re.findall(r'wf-fact bad">.*?</span>([^<]+)</span>', _slot(h, "me")) == ["머지 실패", "배포 실패"]
 
 
 def test_fold_scripts_on_page(monkeypatch):
@@ -2550,27 +2327,6 @@ def test_fu_line_says_receiver_for_human_and_merge_handoff():
     assert "넘김" not in fv.fu_line(r)
 
 
-def test_wait_order_line_and_fold_order():
-    """기준 한 줄(이슈 #20421 §3.1)은 대기 칸 맨 위, 「바꾸기」는 설정 그 항목. 값을 안 받으면(order=None) 줄이 없다."""
-    rows = [_tpl(20, "wait", sess_n=1), _tpl(30, "wait")]
-    assert "wf-order" not in fv.render_list(rows, token="T", now=NOW)
-    h = fv.render_list(rows, token="T", now=NOW, order=flow.WAIT_DEFAULT)
-    assert '<p class="wf-order">차례: 멈춘 것 → 급함 → 사람 몫 → 오래된 것 · <a href="/settings#set-issues_order_stall">바꾸기</a></p>' in h
-    assert h.index('id="wf-g-wait"') < h.index("wf-order") < h.index('data-sf="stall"') < h.index('data-sf="new"')
-    f = fv.render_list(rows, token="T", now=NOW, order=dict(flow.WAIT_DEFAULT, stall="fresh", urgent=False, human=False, age="new"))
-    assert "차례: 새로 시작할 것 → 최근 것 · " in f and f.index('data-sf="new"') < f.index('data-sf="stall"')
-    assert "wf-order" not in fv.render_list(rows, token="T", now=NOW, order=flow.WAIT_DEFAULT, q="이슈")
-
-
-def test_fresh_first_puts_the_new_fold_before_the_stall_fold():
-    import issues
-    n = issues.WAIT_FOLD_AFTER
-    rows = [_tpl(100 + i, "wait") for i in range(n - 2)] + [_tpl(200 + i, "wait", sess_n=1) for i in range(n + 4)]
-    h = fv.render_list(rows, token="T", now=NOW, wait_n=99, order=dict(flow.WAIT_DEFAULT, stall="fresh"))
-    assert re.findall(r'data-sf="((?:new|stall)[^"]*)"', h) == ["new", "stall", "stall-more"]
-    assert len(re.findall(r'data-key="issue-', _fold_box(h, "stall-more"))) == 4
-
-
 def test_wait_tail_has_age_and_human_word():
     tidy = fv.tail_values(_tpl(1, "wait", age=21, dg="tidy"))
     assert ("human", "사람 몫") in tidy and ("age", "21일째") in tidy
@@ -2581,72 +2337,16 @@ def test_wait_tail_has_age_and_human_word():
     assert "age" not in [k for k, _h in fv.tail_values(_tpl(5, "wait", age=5, blocked=True))]     # 막힌 행은 「닫힘 MM-DD」가 말한다
 
 
-def _stuck(iid):
-    """멈춰 다시 띄울 내 차례 행 — 「다음 처리」 카드 후보(대기 행 없이 카드를 세운다)."""
-    r = _tpl(iid, "me", wait_min=4320, rerun=True)
-    r["action"] = dict(r["action"], kind="relaunch", label="다시 띄우기", bg="abcdef0123456789")
-    return r
-
-
-def _card_ids(rows, order=flow.WAIT_DEFAULT, **kw):
-    return _ids(fv.render_list(rows, token="T", now=NOW, order=order, **kw))
-
-
-@pytest.mark.parametrize("layout", ["state", "under", "pins"])
-def test_next_card_stands_right_before_the_wait_slot(layout):
-    """공장값(`next_at == "wait"`)은 대기 칸 바로 앞(이슈 #20619 §4) — 열쇠가 없는 설정 값도 같다. 끝남 탭·거르는 동안·값을 안 받을 때는 없다."""
-    rows = [_tpl(1, "run"), _stuck(2), _tpl(3, "run", pin=True), _tpl(20, "wait"), _tpl(30, "done", unseen=[30])]
-    ids = _card_ids(rows, layout=layout)
-    assert ids.count("wf-g-next") == 1 and ids[ids.index("wf-g-next") + 1] == "wf-g-wait" and ids[0] != "wf-g-next"
-    missing = {k: v for k, v in flow.WAIT_DEFAULT.items() if k != "next_at"}
-    assert _card_ids(rows, missing, layout=layout) == ids
-    assert "wf-g-next" not in _ids(fv.render_list(rows, token="T", now=NOW, layout=layout))
-    assert "wf-g-next" not in _card_ids(rows, q="이슈", layout=layout)
-    assert "wf-g-next" not in _card_ids(rows, tab="done", layout=layout)
-
-
-def test_next_card_without_a_wait_slot_stands_before_recent_done_or_last():
-    ids = _card_ids([_stuck(2), _tpl(1, "run"), _tpl(30, "done", unseen=[30])])
-    assert ids[ids.index("wf-g-next") + 1] == "wf-g-unseen"
-    assert _card_ids([_stuck(2), _tpl(1, "run")])[-1] == "wf-g-next"
-
-
-@pytest.mark.parametrize("layout", ["state", "under", "pins"])
-def test_next_card_on_top_setting_stands_first(layout):
-    rows = [_tpl(1, "run"), _tpl(3, "run", pin=True), _tpl(20, "wait")]
-    ids = _card_ids(rows, dict(flow.WAIT_DEFAULT, next_at="top"), layout=layout)
-    assert ids[0] == "wf-g-next" and ids.count("wf-g-next") == 1
-
-
-def test_next_card_css_phone_folds_desktop_opens():
-    """데스크톱은 상자 hidden 을 CSS 가 덮어 편 채, 폰(sheet.js 와 같은 질의)은 머리 대신 접힌 한 줄이 서고 hidden 이 먹는다."""
-    css = (WD / "web" / "shell.css").read_text(encoding="utf-8")
-    assert "display:none" in css_rule(css, ".wf-sf.wf-nx-sf")
-    assert "display:block" in css_rule(css, "#wf-sf-next[hidden]")
-    own = css[css.index("/* 다음 처리 카드"):]          # 카드 규칙 덩이 뒤의 첫 폰 블록이 카드의 것이다
-    phone = media_block(own, "@media (max-width:1179px) and (pointer:coarse){")
-    for rule in (".wf-nx-h{display:none}", ".wf-sf.wf-nx-sf{display:flex}", "#wf-sf-next[hidden]{display:none}"):
-        assert rule in phone
-
-
-def test_next_card_on_top_is_folded_on_desktop_too():
-    """맨 위에 고르면 데스크톱도 폰처럼 접은 한 줄이다(이슈 #20619 §4) — 폰 블록 밖의 `.wf-nx-top` 규칙."""
-    css = (WD / "web" / "shell.css").read_text(encoding="utf-8")
-    assert "display:none" in css_rule(css, ".wf-nx-top .wf-nx-h")
-    assert "display:flex" in css_rule(css, ".wf-nx-top .wf-sf.wf-nx-sf")
-    assert "display:none" in css_rule(css, ".wf-nx-top #wf-sf-next[hidden]")
-    assert "display:flex" in css_rule(css, ".wf-nx-top .wf-nx-ask")
-
-
 @pytest.mark.parametrize("view", ["turn", "made", "list"])
 def test_filter_line_starts_folded_unless_it_is_in_use(view):
-    """폰은 필터 줄을 접고 목록 위에 단추를 두지 않는다(이슈 #20645). 글이 있거나 「내 요청」이 켜졌으면 서버가 편 채로 그린다."""
+    """폰은 필터 줄을 접고 목록 위에 단추를 두지 않는다(이슈 #20645). 글이 있으면 서버가 편 채로 그린다. 「내 요청만 보기」는 목록 맨 위
+    줄이 말하니 접힌 채다(이슈 #20762)."""
     def fold(**kw):
         h = fv.toolbar(view, **kw)
         assert "data-wf-find" not in h and h.count("data-wf-fclose aria-label") == 1 and 'data-pact="find"' in h
         return re.search(r'data-wd-fline data-wf-fold="(\w+)"', h).group(1)
     assert fold() == fold(q="  ") == "closed"
-    assert fold(q="대화") == fold(asked=True) == "open"
+    assert fold(q="대화") == "open" and fold(asked=True) == "closed"
 
 
 def test_no_fold_without_a_filter_box():
@@ -2654,30 +2354,30 @@ def test_no_fold_without_a_filter_box():
         assert "data-wf-fold=" not in h
 
 
-def test_phone_acts_open_the_filter_and_the_layout_menu():
-    """걷은 두 단추의 길은 ＋ 「이 화면」이다(이슈 #20645) — 칸마다 대신 누를 요소가 도구 줄에 있고, 없는 쪽에는 칸도 없다."""
-    acts = fv.view_acts("turn", "")
-    assert ui.FIND_ACT in acts and fv.LAYOUT_ACT in acts
-    h = fv.toolbar("turn", layout_btn=fv.layout_button("TOK", "state"))
-    assert all(f'data-pact="{a[3]}"' in h for a in (ui.FIND_ACT, fv.LAYOUT_ACT))
-    for got in (fv.view_acts("made", ""), fv.view_acts("turn", "", tab="mine"), fv.view_acts("turn", "", tab="done")):
-        assert ui.FIND_ACT in got and fv.LAYOUT_ACT not in got
-    assert not {ui.FIND_ACT, fv.LAYOUT_ACT} & set(fv.view_acts("turn", "", tools=False))
+def test_phone_acts_open_the_filter_and_the_menu():
+    """폰에서 걷은 도구줄의 길은 ＋ 「이 화면」이다(이슈 #20645) — 칸마다 대신 누를 요소가 도구줄에 있고, 없는 쪽에는 칸도 없다.
+    짜임 단추와 그 칸은 걷었다 — 짜임은 설정이 고른다(이슈 #20762)."""
+    h = fv.toolbar("turn", foldall=True)
+    for got in (fv.view_acts("turn", ""), fv.view_acts("turn", "", tab="done"), fv.view_acts("turn", "", tab="mine"), fv.view_acts("made", "")):
+        assert ui.FIND_ACT in got and fv.MORE_ACT in got and "목록 짜임" not in str(got)
+    assert all(f'data-pact="{a[3]}"' in h for a in (ui.FIND_ACT, fv.FOLDALL_ACT, fv.MORE_ACT))
+    off = fv.view_acts("turn", "", tools=False)
+    assert not {ui.FIND_ACT, fv.FOLDALL_ACT} & set(off) and fv.MORE_ACT in off
 
 
-def test_filter_fold_css_is_phone_only_and_the_desktop_box_is_narrower():
+def test_filter_fold_css_is_phone_only_and_the_desktop_box_takes_the_rest():
     css = (WD / "web" / "shell.css").read_text(encoding="utf-8")
     own = css[css.index("/* 필터 접기"):]
     phone = media_block(own, "@media (max-width:1179px) and (pointer:coarse){")
     shell = "body:not(.nochrome,.slot) .wf-bar"       # 하단 「검색」도 「이 화면」도 없는 문서에서는 접지 않는다
     assert shell + ">.fbox-line[data-wf-fold=closed]{display:none}" in phone
-    assert shell + ">.wf-lay>summary[data-pc]{display:none}" in phone
-    assert shell + ":has(>.fbox-line[data-wf-fold=closed]){min-height:0;margin:0}" in phone
+    fold = phone[phone.index(shell + ":has(>.fbox-line[data-wf-fold=closed])"):]
+    assert "position:absolute;min-height:0;margin:0" in fold[:fold.index("}")]                 # 접힌 줄은 자리를 안 차지한다
     desk = media_block(own, "@media (pointer:fine) and (min-width:1180px){")
-    assert ".wf-bar>.fbox-line>.fbox{flex:0 1 320px}" in desk
+    assert ".wf-bar>.fbox-line>.fbox{flex:1 1 0}" in desk
     assert ".fbox-line>.fbox{flex:0 1 480px}" in css          # 다른 화면이 쓰는 공용 규칙은 그대로다
     # 스크립트가 없으면 줄이 늘 선다
-    noscript = fv.toolbar("turn")[fv.toolbar("turn").index("<noscript>"):]
+    noscript = fv.toolbar_js("turn")[fv.toolbar_js("turn").index("<noscript>"):]
     assert shell + ">.fbox-line[data-wf-fold]{display:flex}" in noscript
 
 
@@ -2717,7 +2417,7 @@ def test_more_menu_name_is_the_dictionary_head_on_both_pages():
     import plan
     assert plan.MORE_NAME == fv.MORE_NAME == "더 보기 — 보기"
     h = fv.toolbar("turn")
-    assert f'aria-label="{fv.MORE_NAME}"' in h and f'data-tip="{fv.MORE_NAME} · ' in h
+    assert f'aria-label="{fv.MORE_NAME}"' in h and f'data-tip="{fv.MORE_NAME}"' in h      # 메뉴가 길어 올림 글은 항목을 세지 않는다(이슈 #20762)
     g = plan.view_bar(plan.GANTT, (), scan=False, keep="", cap="")
     assert f'aria-label="{plan.MORE_NAME}"' in g and f'data-tip="{plan.MORE_NAME} · ' in g
 

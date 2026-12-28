@@ -1,4 +1,5 @@
-// capture shot 의 Playwright 몫 — 인자는 JSON 한 개(argv[2]). 이슈 #731.
+// capture shot 의 Playwright 몫 — 인자는 JSON 한 개(argv[2]). 이슈 #731. `cookieStdin` 이면 심을 쿠키 한 건이 표준 입력으로 온다(#20757).
+import { readFileSync } from 'fs';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const a = JSON.parse(process.argv[2]);
@@ -14,7 +15,9 @@ const browser = await pw.chromium.launch(
   a.trustSpki ? { args: ['--ignore-certificate-errors-spki-list=' + a.trustSpki] } : {});
 let missed = false;
 try {
-  const page = await browser.newPage({ viewport: { width: a.width, height: a.height || 900 } });
+  const context = await browser.newContext({ viewport: { width: a.width, height: a.height || 900 } });
+  if (a.cookieStdin) await context.addCookies([JSON.parse(readFileSync(0, 'utf-8'))]);
+  const page = await context.newPage();
   // 관제소 데스크톱 창의 공장값은 탭 셸이다(이슈 #20433) — 셸로 갈아타면 화면이 iframe 속에 들어가 선택자가 안 맞는다. 화면 하나를 찍는
   // 도구라 갈아타는 부트를 막고, 셸째 찍으려면 주소에 `desk=1` 을 단다.
   if (!/[?&]desk=1(&|#|$)/.test(a.url)) await page.route(/\/assets\/deskboot/, (r) => r.abort());

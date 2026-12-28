@@ -129,7 +129,7 @@ def render_shell(target, *, stamp=None, menu_rows=False):
     html_tag = f'<html lang="ko" class="mine"{relay}{va}>' if mine else f'<html lang="ko"{relay}{va}>'
     team_boot = f'<script src="{ui.addr(ui.TEAM_BOOT_URL)}"></script>' if mine else ""
     team_css = f'<link rel="stylesheet" href="{ui.addr(ui.TEAM_CSS_URL)}">' if mine else ""
-    cred = ui._MANIFEST_CRED if config.request_is_relay() else ""
+    cred = ui.manifest_cred(config.request_is_relay())
     # 뒤로 단추 — 단계 2 이상이면 아래 단계(사슬 앞 칸)로 가는 링크, 이름은 지도의 부모 이름(껍데기 스크립트가 아래 칸 `data-stage-name` 으로
     # 고친다). 단계 1 은 감춘다.
     back_to = chain[-2] if len(chain) > 1 else ""
@@ -178,6 +178,8 @@ def render_shell(target, *, stamp=None, menu_rows=False):
             '<p id="sg-sum" hidden></p>'
             '<main id="sg-slots"></main>'
             f'{ui.nav(chain[0])}{ui.sec_html()}'
+            # 부하 띠(이슈 #20769) — 칸을 옮겨도 이 요소가 그대로 선다. 하단 줄의 높이를 재므로 그 뒤다
+            f'{ui.loadstrip_html()}<script src="{ui.addr(ui.LOADSTRIP_JS_URL)}"></script>'
             f'{menu_tpl}<div id="sg-edge" aria-hidden="true">{ui.icon("chevron_left")}</div>'
             '<div id="sg-note" role="status" aria-live="polite"></div>'
             # 보기 값 저장소(이슈 #20317 작업 3) — 몸 끝이라 토큰 자리가 선 뒤다

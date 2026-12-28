@@ -317,12 +317,31 @@
   /* 줄마다 JSON 하나인 흐름을 읽는다(`at` 이 없으면 다시 붙기). 끝 줄(`end`·`fail`, 도는 것 없는 `thread`) 없이 닫히거나 시한이 지나면 다시 붙는다 —
      콘솔이 다시 떴거나, 망이 끊겼거나, 폰이 잠든 사이 연결이 오류 없이 죽은 때다. 물음 하나에 흐름은 하나다 */
   function stream(s, path, at, tries){
-    var done = false, first = true, look = !at, ctl = new AbortController(), timer;
+    var done = false, first = true, held = false, look = !at, ctl = new AbortController(), timer;
     if (s.drop) s.drop();
-    s.drop = drop; s.heard = Date.now(); s.wake = function(){ lost(); };
+    s.drop = drop; s.heard = Date.now(); s.wake = late;
     function drop(){ done = true; clearTimeout(timer); ctl.abort(); }
-    function arm(ms){ clearTimeout(timer); timer = setTimeout(function(){ lost(); }, ms); }
+    function arm(ms){ clearTimeout(timer); timer = setTimeout(late, ms); }
     function left(){ return Math.max(WAIT.look, (s.till || 0) - Date.now()); }
+    /* 시한이 다했다. 비밀값 알림(web/secretgate.js)이 떠 있으면 사람이 답하는 중이라 세지 않고, 닫힌 뒤 처음부터 다시 센다 */
+    function late(){
+      if (done) return;
+      if (window.wdSecret && window.wdSecret.asking()) { held = true; arm(1000); return; }
+      if (held) { held = false; s.heard = s.since = Date.now(); s.till = s.since + WAIT[lastTurn(s).kind]; arm(left()); return; }
+      lost();
+    }
+    /* 콘솔이 받지 않은 물음(4xx) — 까닭을 말하고 다시 붙지 않는다. 친 물음은 칸에 되돌려 고쳐 보내게 한다 */
+    function refused(r){
+      return r.text().then(function(b){
+        var g = window.wdSecret && window.wdSecret.answered(r.status, b), j = null, q = s.req && !s.id && s.req.q;
+        if (done) return;
+        drop();
+        try { j = JSON.parse(b); } catch (e) {}
+        s.refused = true;
+        if (q && !isStock(q) && !typing(s)) { s.draft = q; s.put = true; took(s.req.rid); }
+        take(s, {t: 'fail', why: 'error', text: g && g.said || j && j.error || '콘솔이 받지 않았다(' + r.status + ')'});
+      });
+    }
     function lost(why){
       if (done) return;
       drop();
@@ -337,6 +356,7 @@
     }
     arm(look ? WAIT.look : left());
     call(path, Object.assign({signal: ctl.signal}, at)).then(function(r){
+      if (r.status >= 400 && r.status < 500) return refused(r);
       if (!r.ok || !r.body) return lost();
       var rd = r.body.getReader(), dec = new TextDecoder(), buf = '';
       (function pull(){
@@ -441,7 +461,7 @@
     var n = s.near || ['', ''];
     s.turns.push(blank(o.web ? 'web' : 'ask', o.web || q || (s.quote.length > LONG ? EASY : WORD)));
     s.step = 'wait'; s.saved = ''; s.old = false; s.typed = s.typed && s.turns.length === 1; s.menu = s.ctx = false; s.sized = false; s.jump = s.turns.length > 1; s.full = false;
-    s.id = null; s.till = 0; s.halt = false;
+    s.id = null; s.till = 0; s.halt = s.refused = false;
     s.req = {q: q || '', web: o.web || null, again: !!o.again, rid: o.rid || ticket()};
     sending[s.req.rid] = 1;
     waiting(s);
@@ -545,7 +565,7 @@
     var re = function(){ return icon('replay'); };
     if (s.step === 'limit') return notice(0, icon('token'), '계정 한도가 찼다', (s.why || '한도가 풀리면 다시 묻는다').replace(/\.?$/, '.') + ' 물음은 남겨 뒀다.', 'again', '다시 묻기', re());
     if (s.step === 'cap') return notice(0, icon('warning'), '오늘 물을 몫을 다 썼다', '내일 0시에 다시 열린다. 받아 둔 답은 볼 수 있다.', 'past', '지난 물음 보기');
-    if (s.step === 'fail') return notice(1, icon('warning'), '답을 받지 못했다', (s.why || '답을 만들지 못했다').replace(/^답을 받지 못했다:\s{0,}/, '').replace(/\.?$/, '.') + ' 물음은 남겨 뒀다.', 'again', '다시 묻기', re());
+    if (s.step === 'fail') return notice(1, icon('warning'), s.refused ? '물음을 받지 않았다' : '답을 받지 못했다', (s.why || '답을 만들지 못했다').replace(/^답을 받지 못했다:\s{0,}/, '').replace(/\.?$/, '.') + ' 물음은 남겨 뒀다.', 'again', '다시 묻기', re());
     if (s.step === 'cut') return notice(1, icon('warning'), '답이 여기서 끊겼다', '받은 데까지 남겨 뒀다.', 'again', '다시 묻기', re());
     return null;
   }
@@ -609,7 +629,7 @@
 
   /* ── 판 그리기 — 머리와 속은 다시 짓고, 쓰는 칸은 남긴다(치던 글과 한글 조합이 끊기지 않게) ── */
   function footKind(s){
-    if (/^(web|limit|fail|cap)$/.test(s.step)) return '';
+    if (/^(web|limit|fail|cap)$/.test(s.step) && !(s.step === 'fail' && s.refused)) return '';
     if (s.step !== 'home' && s.turns.slice(1).filter(function(t){ return t.kind !== 'web' && /^(run|done)$/.test(t.state); }).length >= MORE) return 'end';
     return s.step === 'home' ? 'home' : 'more';
   }
@@ -961,6 +981,7 @@
       if (v.length <= LONG && !/[?？]|[까나]$/.test(v)) { s.quote = v; s.typed = true; v = ''; }
       ask(s, v, {rid: rid}); return;
     }
+    if (s.refused) s.turns.pop();      /* 받지 않은 물음을 고쳐 보낸다 — 그 자리에 새 것이 선다 */
     ask(s, v, {rid: rid});
   }
   function wire(p){

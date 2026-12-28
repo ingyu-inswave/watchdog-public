@@ -577,7 +577,7 @@ ACTS = (
     ('[data-ra-k="done"]', "x", ""),                          # 행 ⋯ 메뉴의 「완료로」(이슈 #20619)
     ("#sec-pc details.pmenu>summary", "o", ""),               # 설정 PC 고치기 판의 빼 두기 — `.` 는 `[data-rows]` 줄 안 메뉴만 연다(`web/keys.js` menu), 판은 줄 밖이라 `o`(web/pcs.js)
     ("details.set-tm>summary", "", ""),                       # 설정 칸의 팀 ⋯(이슈 #20575) — `.` 는 설정 칸에서 안 먹는다. 키가 빈 줄이 먼저 맞아 아래 줄을 막는다(Enter 로 연다)
-    (".wf-bar>details.rowmenu>summary", "", ""),             # 도구줄의 짜임 단추와 ⋯(이슈 #20619) — `.` 는 목록 커서 행의 메뉴만 연다. 빈 줄이 아래 줄을 막는다
+    (".wf-bar>details.rowmenu>summary", "", ""),             # 도구줄의 ⋯(이슈 #20619) — `.` 는 목록 커서 행의 메뉴만 연다. 빈 줄이 아래 줄을 막는다
     ("details.rowmenu>summary", ".", ""),
     ('.pane.view label[for^="edittog"]', "e", ""),
     ('.id-head label[for^="edittog"]', "e", ""),              # 상세 머리 작은 「편집」(#1080) — 같은 토글이다

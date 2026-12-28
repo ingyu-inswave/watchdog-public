@@ -130,18 +130,18 @@ def test_row_has_expand_cell_outside_link():
     assert "wf-xp" not in hb and "data-rel" not in hb and "wf-rel" not in hb
 
 
-def test_pinned_row_puts_expand_cell_left_and_handle_right():
-    """고정 행 옆 칸 차례(이슈 #20361 판단 5) — [펼침 칸][본문 링크][손잡이]. 고정 밖 행은 [본문 링크][펼침 칸] 그대로."""
-    (r,) = _rows([_issue(5)], kids={5: [_kid(7)]})
-    h = fv.row_html(r, token="T", pin=True)
-    assert h.index('class="wf-xp"') < h.index("wf-go") < h.index("</a>") < h.index("wf-pin-h") and "wf-xs" not in h
-    assert re.match(r'<div class="[^"]*\bpin\b', h) and 'data-pin-iid="5"' in h
-    assert h.index("wf-pin-h") < h.index('<div class="rp-acts"')
-    off = fv.row_html(r, token="T")
-    assert off.index("</a>") < off.index('class="wf-xp"') and "wf-pin-h" not in off and not re.match(r'<div class="[^"]*\bpin\b', off)
+def test_a_group_row_keeps_the_expand_button_hidden_and_the_handle_outside_the_link():
+    """작업 탭의 행은 펼침 칸이 없다. `→` 가 누를 단추만 숨어 있고(이슈 #20762), 끌기 손잡이는 「고정한 끝난 이슈」 행에만 링크 밖에 선다."""
+    (r,) = _rows([_issue(5, "done", done_at="2026-10-14T09:00:00")], kids={5: [_kid(7)]})
+    h = fv.row_html(r, token="T", group="pins", pin=True)
+    assert re.search(r'<button [^>]*class="wf-xp"[^>]* hidden', h) and "wf-xs" not in h
+    assert h.index('<a class="wf-gl"') < h.index("</a>") < h.index("wf-pin-h") < h.index('<div class="rp-acts"') and 'data-pin-iid="5"' in h
+    off = fv.row_html(r, token="T", group="done")
+    assert re.search(r'<button [^>]*class="wf-xp"[^>]* hidden', off) and "wf-pin-h" not in off and "data-pin-iid" not in off
+    plain = fv.row_html(r, token="T")                      # 끝남 탭 — [본문 링크][펼침 칸]
+    assert plain.index("</a>") < plain.index('class="wf-xp"') and not re.search(r'class="wf-xp"[^>]* hidden', plain)
     (bare,) = _rows([_issue(6)])
-    hb = fv.row_html(bare, token="T", pin=True)
-    assert hb.index('class="wf-xs" aria-hidden="true"') < hb.index("wf-go") < hb.index("wf-pin-h") and "wf-xp" not in hb
+    assert "wf-xp" not in fv.row_html(bare, token="T", group="fresh")
 
 
 def test_rel_html_folds_left_and_counts_done_kids():
@@ -309,8 +309,8 @@ def test_css_expand_cell_and_kid_rows():
     assert re.search(r"@media \(prefers-reduced-motion:reduce\)\{\.wf-xp \.msr\{transition:none\}\}", css)
     assert re.search(r"\.wf-xp\{order:-1;flex:0 0 32px", css)
     # 하위 줄은 상위 줄의 제목 자리에서 시작한다 — 들임은 `--kid`, 상위 표지 밑 세로줄은 `--rail` 하나가 정한다
-    assert ".wf-rel,.wf-under{--rail:18px;--kid:36px}" in css and ".wf-rel,.wf-under{--rail:53px;--kid:76px}" in css
-    rail = re.search(r":is\(\.wf-rel,\.wf-under\)::after\{([^}]*)\}", css).group(1)
+    assert ".wf-rel{--rail:18px;--kid:36px;" in css and ".wf-rel{--rail:53px;--kid:76px}" in css
+    rail = re.search(r"\.wf-rel::after\{([^}]*)\}", css).group(1)
     assert "left:var(--rail)" in rail and "background:var(--control-border)" in rail and "pointer-events:none" in rail
     assert ".relw" not in css and "wf-under{margin-left" not in css
 

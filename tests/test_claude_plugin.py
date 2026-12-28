@@ -105,6 +105,9 @@ SETTINGS_LAYOUT = sorted([
     ("Stop", None, "ask-card.py", "", 10, False),
     # 이슈 #20339 — 모델을 안 적은 subagent 호출에 설정 모델을 채운다
     ("PreToolUse", "Agent|Task", "subagent-model.py", "", 5, False),
+    # 이슈 #20765 — 환경변수 출력의 비밀값 가리기(앞: 실패한 명령도 가려지게, 뒤: 가리기)
+    ("PreToolUse", "Bash", "env-mask.sh", "", 5, False),
+    ("PostToolUse", "Bash", "env-mask.sh", "", 15, False),
 ], key=repr)
 _SCRIPT_RE = re.compile(r'"\$\{CLAUDE_PLUGIN_ROOT\}/hooks/([\w.-]+)"')
 

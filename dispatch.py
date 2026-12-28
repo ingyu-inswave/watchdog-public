@@ -478,7 +478,7 @@ def until_seen(pc, bg):
 
 def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
                effort=None, skip_perms=False, perm_mode=None, kind=None, issue_id=None, picked=None, ctx_max=None, pc="", tie=None,
-               heir=None, placed=False):
+               heir=None, placed=False, allow=None):
     """세션 발사. (이름, rc, 출력요약). `work` 를 지난다(이슈 #1153) — 몸통은 고른 구동기(`driver.pick`)의 `start`, Claude 면
     `_launch_now`. 구동기를 못 고르면 `(label, 2, "refused: <사유>")` 다. Claude 밖의 구동기면 페이로드에 `driver` 를 싣고
     모델과 노력을 그 구동기의 목록에 맞춘다(`driver.fit`). 고른 값을 바꿔 띄웠으면 결과가 `Launched` 다 — 세션의 모델·effort 를
@@ -504,6 +504,9 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
     그때는 `cwd` 를 안 쓴다). 안 했다는 것을 아는 PC 는 넘기고, 했는지 모르면 `errand.Unsure` 가 그대로 오른다. 부르는 쪽이 한 번짜리에 `pc` 를 주면 거절이다 — `placed` 는
     그 PC 를 여기서 고른 때만 선다.
 
+    `allow`(이슈 #20743)는 `once` 세션에 열어 줄 허용 규칙의 목록이다(`claude_run.build_argv`). Claude 에만 싣는다 — 다른 구동기는 한
+    번짜리의 도구 요청을 스스로 승인한다. 규칙은 이 PC 의 경로라 다른 PC 로 가는 발사에 주면 거절이다.
+
     **담당 문턱**(이슈 #2294 판 C 3.9) — 이슈는 `issue_id`, 없으면 seq 꼴(`_issue_of`)이다. 팀 이슈이고 담당이 내가
     아니면(사람 발사 표지 안이면 넘겨받는다) 발사 없이 `(label, 2, "refused: <사유>")` 다. 사람 발사가 넘겨받는
     담당은 발사가 성공한 뒤(rc 0)에 쓴다(이월 결함 7) — 실패·거절된 발사는 담당을 바꾸지 않는다."""
@@ -512,7 +515,8 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
     if once and not pc and issue_id is not None and _far_maybe():
         res = None
         for at, there in _once_places(issue_id):
-            res = run_claude(prompt, seq, at, model, True, display, effort, skip_perms, perm_mode, kind, issue_id, picked, pc=there, placed=True)
+            res = run_claude(prompt, seq, at, model, True, display, effort, skip_perms, perm_mode, kind, issue_id, picked, pc=there, placed=True,
+                             allow=allow)
             if not isinstance(res, PutOff) or res.code == "hold":
                 break
         if res is not None:
@@ -537,8 +541,10 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
         payload["model"], payload["effort"] = driver.fit(name, model, effort)
         if name != driver.CLAUDE:
             payload.update(driver=name, **({"heir": list(heir)} if heir else {}))
-        elif ctx_max:
-            payload["ctx_max"] = int(ctx_max)
+        else:
+            payload.update({"ctx_max": int(ctx_max)} if ctx_max else {}, **({"allow": list(allow)} if allow else {}))
+        if pc and allow:
+            raise work.Refused(f"{pc} 에는 이 PC 의 허용 규칙을 보내지 않는다")
         if pc and (name != driver.CLAUDE or once and not placed):
             raise work.Refused(f"{pc} 에는 {'한 번짜리 실행을 보내지 않는다' if once else 'Claude 세션만 띄운다'}")
         if pc:                          # 첨부 절의 `curl` 줄은 놓인 자리가 된다 — 못 놓으면 안 띄운다
@@ -603,7 +609,7 @@ CTX_ENV = "ESQ_CTX_BUDGET"      # 세션이 끊을 선(토큰) — claude-home �
 
 
 def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
-                effort=None, skip_perms=False, perm_mode=None, extra_env=None, ctx_max=None):
+                effort=None, skip_perms=False, perm_mode=None, extra_env=None, ctx_max=None, allow=None):
     """`run_claude` 의 몸통 — 세션 발사 디스패치(ssh 또는 로컬 셸 — claude_run.SSH). (이름, rc, 출력요약).
     이름은 `build_argv` 가 돌려준 실제 `claude --name`(display, 비면 wrapper 라벨, 이슈 #1994).
 
@@ -614,7 +620,8 @@ def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
     계약이 아니다(그 줄만 정규식으로 찾는다). effort·skip_perms·perm_mode 는
     build_argv 로 그대로 넘긴다(이슈 #45·#197 — 검증은 그쪽 몫). `extra_env` 는 세션 env 를 래퍼의 열 번째
     자리로 싣는다 — `run_claude` 는 주지 않는다. `ctx_max`(%)는 토큰으로 바꿔 그 env 의 `CTX_ENV` 로 싣는다(이슈 #20692). 저장된
-    settings 에 남아 이어 띄우기와 `handoff-relay` 의 다음 세대도 같은 선을 쓴다. once 는 한 턴이라 싣지 않는다.
+    settings 에 남아 이어 띄우기와 `handoff-relay` 의 다음 세대도 같은 선을 쓴다. once 는 한 턴이라 싣지 않는다. `allow` 는 거꾸로
+    once 에만 싣는 허용 규칙이다(이슈 #20743).
 
     이름 있는 벌의 bg 발사는 `instance_env()` 를 `extra_env` 에 합친다(이슈 #20204 판 3 — 호출자가 준 값이 이긴다).
     페이로드가 아니라 여기서 합쳐 일 기록에 env 가 남지 않는다. once(콘솔 env 를 그대로 물려받는다)와 이어 띄우기
@@ -627,7 +634,7 @@ def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
     argv, name = claude_run.build_argv(prompt, seq, cwd, model=model, once=once,
                                        display=display, effort=effort,
                                        skip_perms=skip_perms,
-                                       perm_mode=perm_mode, extra_env=extra_env)
+                                       perm_mode=perm_mode, extra_env=extra_env, allow=allow)
     p = subprocess.run(argv, capture_output=True, text=True, timeout=20)
     out = (p.stdout or p.stderr)[:200]
     # 회의록·메모 발사는 반환값을 안 본다(302 설계) — rc 실패가 여기 말고는

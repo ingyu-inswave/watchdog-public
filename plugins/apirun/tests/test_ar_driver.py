@@ -454,6 +454,31 @@ def test_clone_runs_apart_and_dies_with_the_launcher(api, tmp_path, monkeypatch,
     assert ar_state.read(sid) is None and not os.path.exists(ar_conf.root("box", sid))
 
 
+OWNER = """import pathlib, sys
+sys.path[:0] = {path!r}
+import pytest, ar_helpers
+got = ar_helpers.api_driver(pytest.MonkeyPatch(), pathlib.Path({tmp!r})).start("SHELL", "i1x1", cwd="/tmp", skip_perms=False)
+print(got.id8, got.out, flush=True)
+sys.stdin.read()
+"""
+
+
+def test_fake_supervisor_dies_with_the_test_that_started_it(api, tmp_path):
+    """시험이 `reap()` 을 못 부르고 죽으면 시험용 감독과 상자도 끝난다(이슈 #20736). 권한 물음이 걸린 세션은 쉼 끄기를 안 타 끝없이 돌았다."""
+    code = OWNER.format(path=[HERE, os.path.dirname(HERE), os.path.dirname(claude_run.__file__)], tmp=str(tmp_path))
+    p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        id8 = p.stdout.readline().split()[0]
+        rest(api, id8, "waiting")
+        pid = ar_state.read(ar_state.sid_of(id8))["pid"]
+        box, = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+        assert ar_state.proc_start(pid) and ar_state.proc_start(box)
+    finally:
+        p.kill()
+        p.communicate()
+    until(lambda: not ar_state.proc_start(pid) and not ar_state.proc_start(box), 10, "감독과 상자가 남았다")
+
+
 def test_running_while_a_session_boots_shows_nothing(api):
     ar_state.create({"sid": "0a1b2c3d-0000-4000-8000-000000000000", "phase": "boot", "pid": 0})
     assert api.live(ended=True) == [] and not api.owns("0a1b2c3d") and api.session_row("0a1b2c3d") is None

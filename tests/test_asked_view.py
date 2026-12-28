@@ -87,7 +87,7 @@ def test_off_never_reads_my_messages_and_leaves_no_mark(view, seed, monkeypatch)
     monkeypatch.setattr(widefind, "load_asked", boom)
     _unsent(seed["a"])
     for h in (body(view, asked=False), page(view, asked=False), body(view, q="가나", asked=False)):
-        shown = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", h, flags=re.S)
+        shown = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", h, flags=re.S).replace("data-asked-set", "")      # ⋯ 의 켜는 단추
         assert "asked=1" not in shown and "data-asked" not in shown and "data-unsent-box" not in shown
     h = body(view, asked=False)
     assert {seed["a"], seed["x"]} <= keys(h) and "data-asked" not in root_tag(view, h) and "data-wd-total" not in root_tag(view, h)
@@ -151,17 +151,33 @@ def test_unreadable_says_so_and_never_an_empty_list(view, q, seed, monkeypatch):
         tag = root_tag(view, h)
         assert 'data-asked="1"' in tag and "data-wd-nozero" in tag and tag.count("data-wd-nozero") == 1 and "data-wd-total" not in tag
         assert "에 맞는 이슈가 없다" not in re.sub(r"<script>.*?</script>", "", h, flags=re.S)
-    assert 'aria-checked="true" data-fkey="asked"' in page(view, q=q)      # 칩은 켠 채다
+    assert _set_on(page(view, q=q)) == "true"                              # ⋯ 의 항목은 켠 채다
     if view == "made":
         assert mv.render_rows({"asked": ["1"], "offset": ["100"]})[0] == 500   # 빈 덩이로 「끝」이라 말하지 않는다
 
 
 # ── 주소와 자산 ─────────────────────────────────────────────────────────────────────────────────────
 
+def _set_on(h):
+    return re.search(rf'<button type="button" class="mi" data-asked-set aria-pressed="(\w+)">{fv.ASKED_ITEM}', h).group(1)
+
+
+@pytest.mark.parametrize("view", VIEWS)
+def test_a_line_on_top_of_the_list_says_the_filter_is_on(view, seed):
+    """⋯ 안의 항목은 닫으면 안 보인다 — 켜진 목록은 맨 위 한 줄이 말하고 거기서 끈다(이슈 #20762). 글과 함께 걸러 0건이어도 선다."""
+    for q in ("", "가나", "없는말"):
+        h = body(view, q=q)
+        line = re.search(r'<p class="wf-askon" data-asked-on>.*?</p>', h).group(0)
+        assert h.index("data-asked-on") - h.index(root_tag(view, h)) < len(root_tag(view, h)) + 40 and fv.ASKED_ON in line
+        go = _html.unescape(re.search(r'href="([^"]+)" data-asked-off>필터 끄기</a>', line).group(1))
+        assert "asked" not in go and ("q=" in go) is bool(q)
+        assert "data-asked-on" not in body(view, q=q, asked=False)
+
+
 @pytest.mark.parametrize("view", VIEWS)
 def test_menu_and_links_carry_the_chip(view, seed):
     on, off = page(view, q="가나"), page(view, q="가나", asked=False)
-    assert 'aria-checked="true" data-fkey="asked"' in on and 'aria-checked="false" data-fkey="asked"' in off
+    assert _set_on(on) == "true" and _set_on(off) == "false"
     for h, want in ((on, True), (off, False)):
         tabs = re.findall(r'<a role="tab"[^>]* href="([^"]+)"[^>]* data-keepq>', h)     # 작업 화면은 만든 순 탭, 그 밖은 작업·만든 순
         acts = re.findall(r'<a class="fabact" href="([^"]+)" data-fk="(?:turn|made)"', h)
@@ -176,9 +192,9 @@ def test_menu_and_links_carry_the_chip(view, seed):
 
 
 @pytest.mark.parametrize("view", VIEWS)
-def test_page_always_loads_the_menu_and_bundle_assets(view, seed):
+def test_page_always_loads_the_bundle_assets(view, seed):
     h = page(view, asked=False)
-    assert h.index(ui.FILTERBOX_JS) < h.index(ui.FBOXMENU_JS) < h.index(ui.ISSUEFIND_JS)
+    assert h.index(ui.FILTERBOX_JS) < h.index(ui.ISSUEFIND_JS) and ui.FBOXMENU_JS not in h      # 칸의 필터 메뉴는 ⋯ 로 갔다(이슈 #20762)
     assert h.count(f"<script>{ui.TALKSCHED_JS}</script>") == 1
     root = h.index(ROOT[view])
     assert h.index(ui.UNSENT_CSS) < root and h.index(ui.TALKSCHED_CSS) < root
@@ -212,23 +228,14 @@ def test_turn_list_filters_by_chain_member_and_drops_free_sessions():
 
 def test_turn_chip_is_a_filter_state_without_text():
     rows = _waits(30)
-    plain = fv.render_list(rows, token="T", halts=[("저장소", "까닭")], wait_n=30, sub="요약")
-    h = fv.render_list(rows, token="T", halts=[("저장소", "까닭")], wait_n=30, sub="요약", asked=set(range(1, 26)))
-    assert "data-wmore" in plain and 'data-sf="new-more"' in plain and 'data-key="halt-' in plain
-    assert "data-wmore" not in h and 'data-sf="new-more"' not in h and 'data-key="halt-' not in h and "data-sfq" in h
-    assert len(keys(h)) == 25
+    plain = fv.render_list(rows, token="T", halts=[("저장소", "까닭")], sub="요약")
+    h = fv.render_list(rows, token="T", halts=[("저장소", "까닭")], sub="요약", asked=set(range(1, 26)))
+    assert "data-wmore" in plain and "data-sfbox" in plain and 'data-key="halt-' in plain and 'id="wf-g-me"' in plain
+    # 거르는 중에는 접힌 것 없이 맞은 행만 선다 — 정지 줄, 비춘 묶음, 빈 묶음, 「대기 모두」 줄도 없다
+    assert "data-wmore" not in h and "data-sfbox" not in h and 'data-key="halt-' not in h and re.findall(r'id="wf-g-([a-z]+)"', h) == ["fresh"]
+    assert keys(h) == set(range(1, 26))
     cnt = re.compile(r"data-tabcount='[^']*'")
     assert cnt.search(h).group(0) == cnt.search(plain).group(0) and 'data-sub="요약"' in h      # 탭 수와 머리 줄은 거르기 전 그대로
-
-
-def test_turn_next_card_and_order_line_are_off_while_chip_is_on():
-    order = {"stall": "stall", "urgent": True, "human": True, "age": "old", "next_n": 3}
-    rows = _waits(3)
-    plain, h = (fv.render_list(rows, token="T", order=order, **kw) for kw in ({}, {"asked": {1, 2}}))
-    assert "wf-order" in plain and "wf-order" not in h
-    import nextcard
-    card = nextcard.render(rows, order, token="T")
-    assert card and card in plain and nextcard.render([r for r in rows if r["iid"] in (1, 2)], order, token="T") not in h
 
 
 def test_turn_shows_end_issue_of_a_handoff_chain(seed):
@@ -296,7 +303,7 @@ def test_made_body_carries_the_order_items_of_the_toolbar_menu(asked, qs, seed):
     tpl = re.search(r"<template data-mv-order>(.*?)</template></div>$", body("made", asked=asked, **qs)).group(1)
     items = mv.order_items(mv.params({"view": ["made"], **({"asked": ["1"]} if asked else {}), **{k: [v] for k, v in qs.items()}}))
     assert tpl == fv.menu_links(items) and tpl.count(" data-keepq>") == len(items) >= 2
-    assert f'<div class="rmenu">{tpl}' in page("made", asked=asked, **qs)
+    assert f'<hr>{tpl}' in page("made", asked=asked, **qs)                  # 앞은 목록을 보는 일(「내 요청만 보기」)이다
 
 
 def test_made_filters_pages_and_date_form_carry_the_chip(seed, monkeypatch):
@@ -322,12 +329,12 @@ def test_made_from_cuts_by_sent_day(seed):
 # ── 보내기 전 묶음 ──────────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("view", VIEWS)
-def test_unsent_box_is_the_first_child_and_only_without_text(view, seed):
+def test_unsent_box_leads_the_list_and_only_without_text(view, seed):
     assert "<div data-unsent-box" not in body(view)                      # 0건이면 안 선다
     _unsent(seed["x"]); _unsent(seed["y"], "sched", "c0000u002", "예약 글")
     h = body(view)
     tag = root_tag(view, h)
-    rest = h[h.index(tag) + len(tag):]
+    rest = re.sub(r'^\s*<p class="wf-askon".*?</p>', "", h[h.index(tag) + len(tag):])                # 켜졌다는 줄 바로 아래
     assert rest.startswith('<div data-unsent-box data-token="' ) and h.count("<div data-unsent-box") == 1
     box = rest[:rest.index("</section>")]
     assert "보내기 전 2" in box and box.count('class="rq-pre"') == 2 and "아직 안 보낸 &lt;b&gt;글" in box and "data-title" not in box

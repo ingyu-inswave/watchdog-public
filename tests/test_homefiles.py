@@ -33,6 +33,7 @@ INDIRECT = {
     "subagent-model-fills.jsonl": ("claude-plugin/hooks/subagent-model.py", '"subagent-model-fills.jsonl"'),   # 뿌리를 인자로 받는다
     # 다른 상태 파일 곁
     "issueload-far.json": ("issuelow.py", '"issueload-far.json"'),
+    "pcs-net.json": ("pcnet.py", 'FILE = "pcs-net.json"'),
     "tracker.db.*.lock": ("plainchat.py", '{tracker.DB_PATH}.talk.'),
     "usage.db.lock": ("usagescan.py", 'config.USAGE_DB_PATH + ".lock"'),
     "viewing.json": ("viewing.py", '"viewing.json"'),

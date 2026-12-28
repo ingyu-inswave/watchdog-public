@@ -45,7 +45,7 @@ def _multipart(token):
 
 def _path(route, iid):
     path = (route.label.replace("<id>", str(iid))
-            .replace("<key>", "shape-key").replace("<file-op>", "<op>"))
+            .replace("<key>", "shape-key").replace("<file-op>", "<op>").replace("<동작>", "close"))
     # 「<op>」 자리는 그 행이 받는 실제 조작 이름으로 채운다 — 글자 그대로 두면 다른 행(HTML)으로 빠진다(이슈 #20061).
     for op in ("stop", "pin", "give", *plainchat.OPS):
         cand = path.replace("<op>", op)
@@ -86,8 +86,9 @@ def test_every_table_route_is_covered():
 
 
 @pytest.mark.parametrize("route", _token_routes(), ids=lambda r: r.label)
-def test_table_route_403_and_413_share_resp_family(live, route):
+def test_table_route_403_and_413_share_resp_family(live, route, monkeypatch):
     lc, iid = live
+    monkeypatch.setenv("WATCHDOG_DOOR", "1")        # 기기 등록과 문을 다루는 주소는 문이 설 수 있는 관제소에만 있다(이슈 #20757)
     path = _path(route, iid)
     want = FAMILY[route.resp]
     s403, h403, _ = _forbidden(lc, route, path)

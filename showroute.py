@@ -9,7 +9,7 @@
 `Handler._send_bytes(…, show=True)`·`Handler._send_show_stream`·`Handler._send_media_file`)로만 낸다. 앞부분을 모르는 응답
 (꼴이 틀린 열쇠, 바깥 origin 을 모르는 표 요청, 표 없는 사외 요청)만 CSP 없는 404 다 — 접혀도 같은 글 없는 404 다.
 
-`POST` 는 중계로 왔고 표가 있는 요청만 받는다. 사내(로그인 없이 답한다)와 표 없는 사외는 404 — 대상에 한 바이트도 닿지 않는다.
+`POST` 는 중계로 왔고 표가 있는 요청만 받는다. 사내(문 `devdoor` 를 켜지 않으면 로그인 없이 답한다)와 표 없는 사외는 404 — 대상에 한 바이트도 닿지 않는다.
 
 손님(`tlsserve.relay_guest`, 판 4)에게 열린 콘솔 주소는 여기뿐이다 — 그 밖은 `console.Handler._guest_refused` 가 라우트보다 먼저
 끝낸다.
@@ -116,18 +116,19 @@ def front(handler, key):
     """그 등록 문서가 사는 바깥 절대 주소의 앞부분(끝 `/`) — 격리 CSP 의 출처다. 모르면 빈 값.
 
     표로 온 사외는 `<바깥 origin><접두>/~<표>/show/<열쇠>/`(바깥 origin 을 모르면 빈 값 — `console.screen_response` 와 같다),
-    표 없는 사외는 빈 값, 사내는 요청의 `Host` 로 짓는다(꼴이 아니면 빈 값)."""
+    표 없는 사외는 빈 값, 사내는 요청의 `Host` 로 짓는다(꼴이 아니면 빈 값, 직접 주소의 문의 표로 왔으면 그 표를 끼운다)."""
     if config.request_is_relay():
         ticket = config.request_ticket()
         outside = config.request_outside_base()
         if not ticket or not outside.startswith(("https://", "http://")):
             return ""
         return f"{outside}/~{ticket}/show/{key}/"
+    ticket = config.door_ticket()               # 직접 주소의 문(이슈 #20757)이 확인한 표 — 문서의 딸린 파일도 표 주소로 온다
     host = handler.headers.get("Host") or ""
     if not _HOST_RE.fullmatch(host):
         return ""
     scheme = "https" if isinstance(getattr(handler, "connection", None), ssl.SSLSocket) else "http"
-    return f"{scheme}://{host}{config.base_path()}/show/{key}/"
+    return f"{scheme}://{host}{config.base_path()}{f'/~{ticket}' if ticket else ''}/show/{key}/"
 
 
 def base_headers(front_url):
@@ -452,7 +453,7 @@ def handle(handler, method, u, length):
     key, rest = sp
     relay, ticket = config.request_is_relay(), config.request_ticket()
     if (relay and not ticket) or (method == "POST" and not (relay and ticket)):
-        # 표 없는 사외(로그인 쿠키로 온 화면 이동)는 격리 앞부분이 없다. 사내 POST 는 로그인 없이 대상에 닿는 길이라 닫는다
+        # 표 없는 사외(로그인 쿠키로 온 화면 이동)는 격리 앞부분이 없다. 사내 POST 는 문이 꺼져 있으면 로그인 없이 대상에 닿는 길이라 닫는다
         send_error(handler, front(handler, key), 404, "없는 주소다")
         return 404
     front_url = front(handler, key)

@@ -7,7 +7,8 @@
 열지 않고 끝점 함수도 부르지 않는다. 공유 토큰(`~/.watchdog/token`)은 `wdt_` 꼴이 아니라 401 이다 — 이슈와 알림마다
 어느 도구인지 남아야 해서다. 그래서 이 모듈은 `console` 을 싣지 않는다.
 
-답은 늘 `(HTTP 코드, JSON 객체, 덧붙일 머리)` 다. 오류 꼴은 `{"v":1,"error":<사람 글>,"code":<낱말>}` 이고 낱말은 `ERRORS` 여덟이다.
+답은 늘 `(HTTP 코드, JSON 객체, 덧붙일 머리)` 다. 오류 꼴은 `{"v":1,"error":<사람 글>,"code":<낱말>}` 이고 낱말은 `ERRORS` 아홉이다. 422 `secret` 은 글에 비밀값으로 보이는 것이
+있어 넣지 않았다는 뜻이다(이슈 #20765) — 훑는 것은 `console._do_post` 의 문이고 여기는 그 글을 `refuse` 로 받아 토큰과 판을 잰 뒤에 답한다.
 폰 파일의 이름·폴더·자리·해시는 로그와 오류 글에 싣지 않는다.
 
 v1 꼴은 `tests/test_tooldoor_contract.py` 가 박는다 — 칸을 빼거나 뜻을 바꾸면 판을 올린다(설계 5.4).
@@ -39,7 +40,7 @@ TITLE_MAX = 200
 ISSUE_BODY_MAX = 20000
 NOTE_BODY_MAX = 2000
 # HTTP → 오류 낱말(계약 v1). 405 는 머리 `Allow`, 429 는 머리 `Retry-After`(다음 자정까지 남은 초)를 단다.
-ERRORS = {401: "token", 403: "scope", 400: "input", 404: "path", 405: "method", 429: "cap", 503: "busy", 500: "fail"}
+ERRORS = {401: "token", 403: "scope", 400: "input", 404: "path", 405: "method", 429: "cap", 422: "secret", 503: "busy", 500: "fail"}
 # 모든 답에 다는 머리 — 콘솔 핸들러가 단다(이 모듈의 `extra_headers` 에는 오류 머리만 든다).
 HEADERS = {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 # 끝 → {메서드: 이 모듈의 함수 이름}. 함수는 부를 때 이름으로 찾는다(시험이 갈아 끼운다).
@@ -351,9 +352,9 @@ def _json_body(body):
     return data
 
 
-def handle(method, path, headers, body=b"", query=None):
+def handle(method, path, headers, body=b"", query=None, *, refuse=""):
     """문 하나의 입구 → `(code, obj, extra_headers)`. `path` 에 `?질의` 가 붙어 오면 떼어 `query` 로 읽는다
-    (`query` 를 따로 주면 그쪽이 이긴다 — 글이면 질의 문자열, dict 면 그대로)."""
+    (`query` 를 따로 주면 그쪽이 이긴다 — 글이면 질의 문자열, dict 면 그대로). `refuse` 는 비밀값 문이 막은 까닭이다."""
     path, _, qs = (path or "").partition("?")
     if query is None:
         query = qs
@@ -378,6 +379,8 @@ def handle(method, path, headers, body=b"", query=None):
                 return _err(403, "폰 파일 권한이 없는 토큰이다")
         elif fname in _WRITE and tool["scope"] != "write":
             return _err(403, "읽기 토큰으로는 쓸 수 없다")
+        if refuse:
+            return _err(422, refuse)
         fn = globals()[fname]
         if fname == "now":
             res = fn(conn, tool)

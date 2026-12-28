@@ -62,8 +62,9 @@ function boot(src){
   function fetch(url, o){ return new Promise(function(res, rej){ W.calls.push({url: url, o: o, res: res, rej: rej}); }); }
   /* node 의 FormData 는 폼 원소가 아닌 인자를 거절한다 — 가짜 폼의 값 글을 그대로 쥔다 */
   function FD(f){ this.form = f; }
-  function USP(fd){ this.s = fd && fd.form ? fd.form.data : ''; }
+  function USP(fd){ this.s = fd && fd.form ? fd.form.data : typeof fd === 'string' ? fd : ''; }
   USP.prototype.toString = function(){ return this.s; };
+  USP.prototype.forEach = function(f){ new URLSearchParams(this.s).forEach(f); };
   var nav = {sendBeacon: function(url, data){ if ((W.no || []).indexOf(url) >= 0) return false; W.beacons.push([url, String(data)]); return true; }, vibrate: function(ms){ (W.vib = W.vib || []).push(ms); }};
   var loc = {href: 'https://h/', pathname: '/'};
   var ss = {getItem: function(){ return '1'; }, setItem: function(){}};
@@ -455,3 +456,184 @@ def test_fail_with_nothing_waiting_is_plain_toast():
       return {toast: W.toastText(), fails: W.fails, extra: t.children.filter(function(c){ return c.className === 'nx-fail'; }).length};
     """)
     assert r == {"toast": "서버가 받지 않았다 — 행을 되살렸다", "fails": 1, "extra": 0}
+
+
+# ── 들고 있기 전에 비밀값을 묻는다(이슈 #20765 설계 4.3) ──
+_ASK = r"""
+  W.asks = [];
+  W.hook = function(win){ win.wdSecret = {check: function(u, b){ return new Promise(function(r){ W.asks.push({url: u, body: String(b), answer: r}); }); }}; };
+  var S = boot(SRC), said = [];
+  var opts = function(tag, posts){ return {keep: true, now: true, text: tag, posts: posts,
+    onUndo: function(){ said.push(tag + ' undone'); }, onSent: function(how){ said.push(tag + ' sent ' + how); }}; };
+  var typed = [{action: '/answers', data: 'token=t&d=1&d1_text=hello', dids: [1]}];
+  var picked = [{action: '/answers', data: 'token=t&d=1&d1_opt=2&d1_text=+', dids: [1]}];
+  var back = new El('FORM'); back.action = '/x'; back.data = '';
+  var ok = function(i){ W.calls[i].res({redirected: true, url: 'https://h/'}); };
+  /* 「지금 보내기」가 있는 토스트는 반 이름이 하나 더 붙어 `W.toastEl` 이 못 찾는다 */
+  var undoBtn = function(){ return W.body.children.filter(function(c){ return /nx-toast/.test(c.className); }).pop().children[1]; };
+"""
+
+
+def _ask(scenario):
+    return _run(_ASK + scenario)
+
+
+def test_held_typed_answer_is_asked_once_and_button_answer_is_not():
+    r = _ask("""
+      S.defer(back, opts('a', typed)); var one = W.asks.length, url = W.asks[0].url, body = W.asks[0].body;
+      W.asks[0].answer('ok'); await flush();
+      W.advance(10000); var sent = W.calls.length; ok(0); await flush();
+      S.defer(back, opts('b', picked)); W.advance(10000);
+      return [one, url, body, sent, W.asks.length, W.calls.length, said];
+    """)
+    assert r == [1, "/answers", "token=t&d=1&d1_text=hello", 1, 1, 2, ["a sent timer"]]
+
+
+def test_without_the_gate_script_nothing_changes():
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/x', ''), {keep: true, posts: [{action: '/a', data: 'text=hello'}]});
+      W.advance(10000);
+      return W.calls.map(function(c){ return c.url; });
+    """)
+    assert r == ["/a"]
+
+
+def test_held_answer_told_to_edit_is_withdrawn_like_undo():
+    r = _ask("""
+      S.defer(back, opts('a', typed)); W.asks[0].answer('edit'); await flush();
+      var toast = W.body.children.filter(function(c){ return /nx-toast/.test(c.className); }).length; W.advance(20000); S.leave(); await flush();
+      return [said, toast, W.calls.length, W.beacons.length, S.pending()];
+    """)
+    assert r == [["a undone"], 0, 0, 0, False]
+
+
+@pytest.mark.parametrize("answer, sent", [("ok", 1), ("allow", 1), ("edit", 0)])
+def test_time_runs_out_while_asking_waits_for_the_answer(answer, sent):
+    r = _ask("""
+      S.defer(back, opts('a', typed)); W.advance(30000); var mid = W.calls.length;
+      W.asks[0].answer('%s'); await flush();
+      return [mid, W.calls.length, said];
+    """ % answer)
+    assert r == [0, sent, [] if sent else ["a undone"]]
+
+
+def test_send_now_while_asking_waits_for_the_answer():
+    r = _ask("""
+      var p = S.defer(back, opts('a', typed)); W.advance(3000); S.now(p); var mid = W.calls.length;
+      W.asks[0].answer('ok'); await flush(); var n = W.calls.length; ok(0); await flush();
+      return [mid, n, said];
+    """)
+    assert r == [0, 1, ["a sent now"]]
+
+
+@pytest.mark.parametrize("answer, again", [("allow", 1), ("ok", 0), ("edit", 0)])
+def test_leaving_while_asking_goes_by_beacon_and_allow_sends_again(answer, again):
+    """떠나며 낸 beacon 은 비밀값이면 서버가 거절한다 — 돌아와 「그대로」를 고르면 보통 요청으로 한 번 더 낸다."""
+    r = _ask("""
+      S.defer(back, opts('a', typed)); S.leave(); await flush(); var beamed = W.beacons.length, before = W.calls.length;
+      W.asks[0].answer('%s'); await flush();
+      return [beamed, before, W.calls.length, W.calls.length ? W.calls[0].o.body.toString() : ''];
+    """ % answer)
+    assert r == [1, 0, again, "token=t&d=1&d1_text=hello" if again else ""]
+
+
+def test_shell_is_not_handed_an_answer_still_being_asked():
+    r = _ask("""
+      var handed = 0, o = opts('a', typed); o.hand = function(){ handed++; return true; };
+      S.defer(back, o); S.leave(); await flush();
+      return [handed, W.beacons.length];
+    """)
+    assert r == [0, 1]
+
+
+def test_undo_while_asking_ignores_the_late_answer():
+    r = _ask("""
+      S.defer(back, opts('a', typed)); undoBtn().listeners.click[0](); await flush();
+      W.asks[0].answer('edit'); await flush(); W.advance(20000);
+      S.defer(back, opts('b', typed)); undoBtn().listeners.click[0](); W.asks[1].answer('allow'); await flush(); W.advance(20000);
+      return [said, W.calls.length];
+    """)
+    assert r == [["a undone", "b undone"], 0]
+
+
+@pytest.mark.parametrize("first", ["edit", "ok"])
+def test_two_held_answers_are_each_settled_by_their_own_answer(first):
+    """둘째를 들면 첫째는 지금 보내는데, 묻는 중이면 답이 올 때까지 기다린다. 첫째의 답이 둘째를 건드리지 않는다."""
+    r = _ask("""
+      S.defer(back, opts('a', typed)); S.defer(back, opts('b', [{action: '/b', data: 'text=two'}]));
+      var mid = W.calls.length, asked = W.asks.length;
+      W.asks[0].answer('%s'); await flush(); var after = W.calls.map(function(c){ return c.url; }), pend = S.pending();
+      W.asks[1].answer('ok'); await flush(); W.advance(10000);
+      return [mid, asked, after, pend, W.calls.map(function(c){ return c.url; }), said];
+    """ % first)
+    a = ["/answers"] if first == "ok" else []
+    assert r == [0, 2, a, True, a + ["/b"], [] if first == "ok" else ["a undone"]]
+
+
+def test_leaving_beacons_the_one_set_aside_while_asking_too():
+    r = _ask("""
+      S.defer(back, opts('a', typed)); S.defer(back, opts('b', [{action: '/b', data: 'text=two'}])); S.leave(); await flush();
+      return W.beacons.map(function(b){ return b[0]; }).sort();
+    """)
+    assert r == ["/answers", "/b"]
+
+
+# ── 떠나며 낸 답이 막혔다 — 거절된 요청만 되돌린다(이슈 #20765 머지 전 리뷰) ──
+_LEFT = """
+  var one = [{action: '/one', data: 'd=1&d1_text=hello', dids: [1]}, {action: '/two', data: 'd=2&d2_text=hi', dids: [2]}];
+  var o = opts('a', one), dids = function(l){ return l.map(function(q){ return q.dids[0]; }); };
+  o.sentText = '이미 보냈다'; o.onBack = function(l, again){ said.push(['back', dids(l), dids(again)]); };
+  o.onFail = function(r){ said.push(['fail', dids(r.sent), dids(r.left)]); };
+  var sentTo = function(){ return W.calls.map(function(c){ return c.url; }); };
+"""
+
+
+@pytest.mark.parametrize("a, b, back, again", [
+    ("edit", "ok", [1], []), ("ok", "edit", [2], []), ("edit", "edit", [1, 2], []),
+    ("allow", "ok", [1], [1]), ("ok", "allow", [2], [2]), ("edit", "allow", [1, 2], [2]), ("allow", "edit", [2, 1], [1]), ("ok", "ok", None, [])])
+def test_left_hold_gives_back_only_the_refused_requests(a, b, back, again):
+    """비밀값 없는 요청은 떠날 때 이미 받아졌다 — 되돌리지도 다시 내지도 않는다."""
+    r = _ask(_LEFT + """
+      S.defer(back, o); S.leave(); await flush(); var was = W.toastText();
+      W.asks[0].answer('%s'); await flush(); W.asks[1].answer('%s'); await flush();
+      return [was, said, sentTo(), W.beacons.length, W.toastText()];
+    """ % (a, b))
+    assert r[0] == "이미 보냈다" and r[3] == 2, r
+    assert r[1] == ["a sent beacon"] + ([["back", back, again]] if back else []), r
+    assert r[2] == [{1: "/one", 2: "/two"}[n] for n in again], r
+    if back is None:
+        assert r[4] == "이미 보냈다"
+    else:
+        assert r[4] == (None if len(back) == 2 and not again or not [x for x in back if x not in again] else "일부만 보냈다 — 남은 답을 다시 보내라"), r
+
+
+def test_allowed_before_leaving_is_not_sent_again():
+    """앞 요청은 떠나기 전에 넘겼다 — 떠나며 낸 것이 받아졌으니 뒤 요청만 돌려준다."""
+    r = _ask(_LEFT + """
+      S.defer(back, o); W.asks[0].answer('allow'); await flush(); S.leave(); await flush();
+      W.asks[1].answer('edit'); await flush(); return [said, sentTo()];
+    """)
+    assert r == [["a sent beacon", ["back", [2], []]], []]
+
+
+@pytest.mark.parametrize("two", ["ok", "bad"])
+def test_refused_one_is_given_back_after_the_rest_has_landed(two):
+    """브라우저가 beacon 을 하나만 받았다(합 64KB) — 나머지는 보통 요청으로 간다. 그 끝(onSent·onFail)이 앞 것을 답한 것으로 치니, 돌려주는 것은 그 뒤다.
+    보통 요청으로 간 것은 `fetch` 가 스스로 묻는다."""
+    r = _ask(_LEFT + """
+      W.no = ['/two']; S.defer(back, o); S.leave(); await flush();
+      W.asks[0].answer('edit'); await flush(); var mid = said.slice();
+      W.calls[0].res({redirected: '%s' === 'ok', url: 'https://h/', status: 422, text: function(){ return Promise.resolve(''); }}); await flush();
+      return [mid, said, W.asks.length, sentTo()];
+    """ % two)
+    end = "a sent beacon" if two == "ok" else ["fail", [1], [2]]
+    assert r == [[], [end, ["back", [1], []]], 1, ["/two"]]
+
+
+def test_check_is_told_whether_the_answer_is_still_wanted():
+    r = _run(_ASK.replace("function(u, b){", "function(u, b, w){ W.want = w;") + """
+      S.defer(back, opts('a', typed)); var live = W.want(); undoBtn().listeners.click[0](); var undone = W.want();
+      S.defer(back, opts('b', typed)); S.leave(); return [live, undone, W.want()];
+    """)
+    assert r == [True, False, True]

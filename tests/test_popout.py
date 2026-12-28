@@ -285,12 +285,16 @@ def test_popout_name_matches_js():          # 서버와 popout.js 가 같은 이
 
 def test_button_drawn_on_chrome_and_slot_only(live):
     _s, body = live.get("/inbox")
-    assert ('class="toppop tipdown" href="/inbox?chrome=0" target="wd-pop-inbox" data-popout data-size="mid" data-pc'
-            in body)
+    top = re.search(r'<a [^>]*class="toppop tipdown"[^>]*>', body).group(0)
+    assert ' href="/inbox?chrome=0" target="wd-pop-inbox" data-popout data-size="mid"' in top and " data-pc" in top
     _s, body = live.get("/inbox?wdslot=1")
     assert 'data-popout' in body
     _s, body = live.get("/inbox?chrome=0")
     assert 'data-popout' not in body
+    # 이슈 화면은 ⋯ 의 끝 항목이다 — 머리에는 안 선다(이슈 #20762)
+    _s, body = live.get("/issues")
+    assert 'class="toppop' not in body and re.search(r'<a [^>]*data-popout[^>]* class="mi"[^>]*>따로 열기</a></div></details>', body)
+    assert "따로 열기</a>" not in live.get("/issues?chrome=0")[1]
     c = tracker.connect()
     try:
         iid = tracker.create(c, "대화 면 단추", size="S")

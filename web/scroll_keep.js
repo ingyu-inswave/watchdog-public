@@ -82,7 +82,7 @@
 })();
 
 /* 포커스 복원(이슈 #1077, 계획서 #1055 §3.4) — 제출 새로고침이나 조각 교체 뒤 다음 키가 첫 행부터 다시
-   시작하지 않게 한다. 항목 열쇠는 `data-key`(예: issue-1049), 없으면 포커스가 있던 링크의 주소나 접이 머리의 `data-keep-tab` 이름이다.
+   시작하지 않게 한다. 항목 열쇠는 `data-key`(예: issue-1049), 없으면 포커스가 있던 링크의 주소나 접이 머리의 `data-keep-tab` 이름, 묶음 접이 단추의 `data-sf`, 열 탭의 `data-ct` 다.
    제출 직전에 열쇠를 적고(위 스크롤 보존과 같은 자리·같은 경로 조건), 새 DOM 에서 같은 항목에
    포커스를 되돌린다. 조각 교체(frag.js)와 목록 재구성(sessions.js)은 key()/restore() 를 직접 부른다. */
 (function(){
@@ -103,6 +103,8 @@
     }
     var a=el.closest('a[href]');
     if(a)return 'h:'+a.getAttribute('href');
+    if(el.matches('button[data-sf]'))return 'f:'+el.getAttribute('data-sf');
+    if(el.matches('button[data-ct]'))return 'c:'+el.getAttribute('data-ct');
     return el.matches('details[data-keep-tab]>summary')?'t:'+el.parentNode.getAttribute('data-keep-tab'):null;
   }
   function target(el){
@@ -114,12 +116,15 @@
     if(k.charAt(0)==='k'){
       var parts=v.split('\n'),sub=parts[1]||'',it=null;
       root.querySelectorAll(ITEM).forEach(function(c){if(!it&&c.getAttribute('data-key')===parts[0])it=c;});
+      /* 같은 이슈가 아래 묶음에 한 번 더 선 줄(이슈 #20762)이 빠졌으면 남은 줄로 */
+      var tw=it?null:/^(?:done|pins|tail)-(\d+)$/.exec(parts[0]);
+      if(tw)it=root.querySelector('[data-nav-item][data-key="issue-'+tw[1]+'"]');
       if(!it)return null;
       if(sub==='s'){if(!it.hasAttribute('tabindex'))it.setAttribute('tabindex','-1');return it;}
       var hit=sub==='b'?it.querySelector('[role=button]'):sub.charAt(0)==='h'?it.querySelector('a[href="'+sub.slice(1)+'"]'):null;
       return hit||target(it);
     }
-    return root.querySelector(k.charAt(0)==='t'?'details[data-keep-tab="'+v+'"]>summary':'a[href="'+v+'"]');
+    return root.querySelector(k.charAt(0)==='c'?'button[data-ct="'+v+'"]':k.charAt(0)==='f'?'button[data-sf="'+v+'"]':k.charAt(0)==='t'?'details[data-keep-tab="'+v+'"]>summary':'a[href="'+v+'"]');
   }
   function restore(root,k){
     if(!k)return false;
@@ -127,6 +132,11 @@
     if(!t||!t.focus)return false;
     t.focus({preventScroll:true});
     return document.activeElement===t;
+  }
+  /* 되돌아온 자리로 — 그 행이 안 선 열에 있으면(이슈 목록의 「세 열」, web/flow.js) 열부터 세운다. 숨은 행은 포커스를 못 받는다 */
+  function back(k){
+    if(window._wfCol)window._wfCol(find(document,k));
+    return restore(document,k);
   }
   /* root 안에 포커스가 있을 때만 열쇠를 낸다 — 남의 자리 교체가 포커스를 끌어오면 안 된다 */
   function key(root){
@@ -169,7 +179,7 @@
     var a=document.activeElement;
     /* 화면이 스스로 포커스를 준 경우(#new 제목 칸 등)는 그쪽이 이긴다 */
     if(a&&a!==document.body&&a!==document.documentElement){want=null;return;}
-    if(restore(document,want)){
+    if(back(want)){
       want=null;
       var t=document.activeElement;
       if(view&&t&&t.scrollIntoView)t.scrollIntoView({block:'center'});
@@ -188,7 +198,7 @@
     setTimeout(function(){
       var a=document.activeElement;
       if(a&&a!==document.body&&a!==document.documentElement)return;
-      if(restore(document,v.k)){var t=document.activeElement;if(t&&t.scrollIntoView)t.scrollIntoView({block:'center'});}
+      if(back(v.k)){var t=document.activeElement;if(t&&t.scrollIntoView)t.scrollIntoView({block:'center'});}
     },0);
   }
   window.addEventListener('focus',fronted);

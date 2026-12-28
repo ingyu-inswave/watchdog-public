@@ -211,7 +211,8 @@ def test_settings_card_forms_and_fields():
     assert h.startswith('<div class="card" id="sec-pc">')
     for p in ("/settings/pc/update", "/settings/pc/delete", "/settings/pc/add", "/settings/pc/off"):
         assert f'action="{p}"' in h
-    for name in ("ssh", "slots", "jobs", "session_slots", "on_mode", "rank", "only_on_power", "only_on_net", "wd_dir"):
+    for name in ("ssh", "slots", "jobs", "session_slots", "on_mode", "rank", "only_on_power", "only_on_net", "wd_dir",
+                 "net_cap_gb", "net_hour_gb", "net_over"):
         assert f'name="{name}"' in h
     assert 'value="sometimes"' in h and "bin/pc check" in h and 'name="token" value="T"' in h
     assert "key" not in re.findall(r'name="([^"]+)"', h)
@@ -559,3 +560,101 @@ def test_route_hands_the_line_to_the_pc_tab(monkeypatch):
     with helpers.LiveConsole() as c:
         _code, body = c.get(pc_view.PATH)
     assert "<b>1</b> / 1" in _card(body, "lap")
+
+
+# ── 트래픽 한도(이슈 #20768) ─────────────────────────────────────────────────
+
+GB = 1 << 30
+CAPS = {"net_cap_gb": 20, "net_hour_gb": 5}
+
+
+def _traffic(day=21.3, hour=0.8, **kw):
+    return {"day": int(day * GB), "hour": int(hour * GB), "since": None, "at": NOW, "top_day": None, "top_hour": None, **kw}
+
+
+def _net_board(traffic, **over):
+    return pcs.board([{**ROW, **over}], {"lap": {**_st(), "traffic": traffic}}, NOW)
+
+
+def _kv(card, dt):
+    m = re.search(r'<div class="kv"><dt>%s</dt><dd>(.*?)</dd></div>' % dt, card)
+    assert m, dt
+    return m.group(1)
+
+
+def _net_lines(traffic, **over):
+    card = _card(_page(_net_board(traffic, **over)), "lap")
+    return _kv(card, "오늘 주고받은 양"), _kv(card, "최근 1시간")
+
+
+def test_card_shows_the_traffic_against_its_caps():
+    day, hour = _net_lines(_traffic(), **CAPS)
+    assert day == '<b class="over">21.3</b> / 20 <span class="u">GB · 넘음</span>'       # 색만으로 말하지 않는다
+    assert hour == '<b>0.8</b> / 5 <span class="u">GB</span>'
+    day, hour = _net_lines(_traffic(day=1.5, hour=10.4), net_cap_gb=20, net_hour_gb=10, net_over="alert")
+    assert day == '<b>1.5</b> / 20 <span class="u">GB</span>'
+    assert hour == '<b class="over">10.4</b> / 10 <span class="u">GB · 넘음</span>'       # 알리기만이어도 넘은 것은 넘은 것이다
+
+
+def test_card_traffic_without_a_cap_or_without_a_reading():
+    assert _net_lines(_traffic(day=26.6, hour=0.8)) == ('<b>26.6</b> <span class="u">GB · 한도 없음</span>',
+                                                        '<b>0.8</b> <span class="u">GB · 한도 없음</span>')
+    for caps in ({}, CAPS):
+        assert _net_lines(None, **caps) == ("<b>안 쟀음</b>", "<b>안 쟀음</b>")
+
+
+def test_card_traffic_says_from_when_and_until_when():
+    since, last = NOW - 3600, NOW - 700                        # 10분 넘게 묵었다
+    day, hour = _net_lines(_traffic(day=1.5, since=since, at=last), **CAPS)
+    assert f'{time.strftime("%H:%M", time.localtime(since))} 부터' in day
+    assert f'{time.strftime("%H:%M", time.localtime(last))} 까지' in day
+    assert "부터" not in hour and "까지" not in hour
+    day, _hour = _net_lines(_traffic(day=1.5, at=NOW - 600), **CAPS)
+    assert "까지" not in day and "부터" not in day
+
+
+@pytest.mark.parametrize("ssh, tail", [("user@pc-a.example", ""), ("local", " · 세션은 계속 뜬다")])
+def test_traffic_cap_reasons_say_what_comes_next(ssh, tail):
+    why = _why(_card(_page(_net_board(_traffic(hour=10.4), ssh=ssh, net_cap_gb=20, net_hour_gb=10)), "lap"))
+    assert "오늘 트래픽 한도를 넘었다 — 21.3 / 20 GB" in why and "1시간 트래픽 한도를 넘었다 — 10.4 / 10 GB" in why
+    assert f'<span class="h">자정에 다시 받는다 · 도는 시험은 끝까지 간다 · 한도는 설정에서 바꾼다{tail}</span>' in why
+    assert f'<span class="h">최근 1시간의 양이 한도 아래로 내려오면 다시 받는다 · 도는 시험은 끝까지 간다{tail}</span>' in why
+
+
+def _inp(panel, name):
+    m = re.search(r'<input[^>]*name="%s"[^>]*>' % name, panel)
+    assert m, name
+    return m.group(0)
+
+
+def test_cap_fields_are_blank_for_an_old_pc_and_a_new_one():
+    h = pc_view.settings_card("T", _board())
+    for panel in (_panel(h, "lap"), _new_panel(h)):
+        for name in ("net_cap_gb", "net_hour_gb"):
+            got = _inp(panel, name)
+            assert 'value=""' in got and 'placeholder="제한 없음"' in got and "required" not in got
+            assert 'type="number"' in got and 'min="1"' in got and 'max="100000"' in got
+        assert re.search(r'name="net_over" value="hold" checked', panel)
+        assert panel.index('name="rank"') < panel.index('name="net_cap_gb"') < panel.index('name="net_hour_gb"') < panel.index(
+            'name="net_over"') < panel.index('name="only_on_power"')
+        for word in ("하루 트래픽 한도(GB)", "1시간 트래픽 한도(GB)", "한도를 넘으면", "알리고 새 일을 안 보낸다", "알리기만",
+                     "받은 것과 보낸 것을 더한 양이다. 비우면 제한이 없다.", "최근 60분 동안 오간 양이다. 비우면 제한이 없다.",
+                     "하루 한도와 1시간 한도에 함께 듣는다. 알림은 한도마다 하루 한 번이다. 도는 시험은 끝까지 가고, 하던 이슈는 다음 회차도 이 PC 에 뜬다"):
+            assert word in panel, word
+        assert "가장 많이 쓴" not in panel and "최대 속도" not in panel
+    assert "required" in _inp(_new_panel(h), "rank")
+
+
+def test_cap_fields_keep_the_saved_value_and_show_the_week_top():
+    traffic = _traffic(top_day=["2026-12-24", 71 * GB], top_hour=["2026-12-24", int(33.2 * GB)])
+    h = _panel(pc_view.settings_card("T", _net_board(traffic, net_cap_gb=20, net_hour_gb=5, net_over="alert")), "lap")
+    assert 'value="20"' in _inp(h, "net_cap_gb") and 'value="5"' in _inp(h, "net_hour_gb")
+    assert re.search(r'name="net_over" value="alert" checked', h)
+    assert "비우면 제한이 없다. 최근 7일 가운데 가장 많이 쓴 날은 12-24 의 71.0 GB 다" in h
+    assert "비우면 제한이 없다. 최근 7일 가운데 가장 많이 쓴 1시간은 12-24 의 33.2 GB 다" in h
+
+
+def test_settings_list_says_the_caps():
+    assert pc_view._on_cells(ROW) == pc_view._on_cells({**ROW, "net_cap_gb": 0, "net_over": "alert"}) == ["가끔 켬"]
+    assert pc_view._on_cells({**ROW, **CAPS, "net_over": "hold"}) == ["가끔 켬", "하루 20 GB", "1시간 5 GB"]
+    assert pc_view._on_cells({**ROW, "net_hour_gb": 5, "net_over": "alert"}) == ["가끔 켬", "1시간 5 GB", "넘으면 알리기만"]

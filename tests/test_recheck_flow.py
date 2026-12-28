@@ -12,6 +12,7 @@ from helpers import new_issue
 
 import flow
 import flow_view as fv
+import issuegroup
 import menucount as mc
 import recheck
 import sessionlist as sl
@@ -108,7 +109,7 @@ def test_now_columns_are_untouched(sess):
 def test_plain_archive_coming_back_stays_in_wait():
     r = _one([rc_issue(at="2026-12-01", since="")])
     assert r["rc"] is None and r["bucket"] == "wait" and not r["rc_only"]
-    assert fv.bucket_counts([r])["me"] == 0
+    assert issuegroup.group_of(r) == "fresh" and fv.me_order([r]) == []
 
 
 def test_order_inside_my_turn():
@@ -120,25 +121,9 @@ def test_order_inside_my_turn():
                   rc_issue(7, at=TODAY, since="2026-11-01"),
                   rc_issue(8, at="2026-12-02", since="2026-09-01")],
                  [_sess(1, "wait", "ask", wait_min=5, bg="aaaaaaaa"), _sess(2, "wait", "relaunch", wait_min=30, bg="bbbbbbbb")])
-    me = [r["iid"] for r in fv.me_order(rows)]
-    assert me == [1, 2, 4, 6, 8, 5, 3, 7]
-    assert [r["iid"] for r in rows if r["bucket"] == "me"] == me
-
-
-def test_layout_folds_after_three_and_never_today():
-    past = [_one([rc_issue(i, at=f"2026-12-0{i}", since="2026-11-01")]) for i in range(1, 6)]
-    today = [_one([rc_issue(i, at=TODAY, since="2026-11-01")]) for i in (6, 7)]
-    opened, folded, now = recheck.layout(past + today, filtering=False)
-    assert [r["iid"] for r in opened] == [1, 2, 3] and [r["iid"] for r in folded] == [4, 5]
-    assert [r["iid"] for r in now] == [6, 7]
-    assert recheck.fold_label(folded) == "챙길 차례 2건 더 · 가장 오래된 것 5일 지남"
-    opened, folded, _n = recheck.layout(past[:4], filtering=False)
-    assert len(opened) == 4 and folded == []
-    opened, folded, _n = recheck.layout(past, filtering=True)
-    assert len(opened) == 5 and folded == []
-    two = [_one([rc_issue(i, at=d, since="2026-11-01")]) for i, d in ((1, "2026-12-05"), (2, "2026-12-06"),
-                                                                        (3, "2026-12-06"), (4, "2026-12-07"), (5, "2026-12-07"))]
-    assert recheck.fold_label(recheck.layout(two, filtering=False)[1]) == "챙길 차례 2건 더 · 가장 오래된 것 2일 지남"
+    assert [r["iid"] for r in rows if r["bucket"] == "me"] == [1, 2, 4, 6, 8, 5, 3, 7]
+    # 수를 세는 줄은 오래 기다린 것부터다 — 챙길 차례도 언제부터 기다렸나로 선다(이슈 #20762)
+    assert [r["iid"] for r in fv.me_order(rows)] == [6, 8, 5, 3, 4, 7, 2, 1]
 
 
 def _pile():
@@ -146,25 +131,24 @@ def _pile():
                  + [rc_issue(i, at=TODAY, since="2026-11-01") for i in (6, 7)])
 
 
-def test_counts_include_folded_recheck_rows():
+def test_recheck_rows_are_all_counted_and_none_folds():
+    """챙길 차례는 며칠 지났든 내 차례에 다 펴져 선다 — 세 건 뒤를 접던 것은 걷었다(이슈 #20762)."""
     rows = _pile()
-    assert fv.bucket_counts(rows)["me"] == 7
-    assert fv.subtitle(rows).startswith("내 차례 7 · ")
+    assert len(fv.me_order(rows)) == 7
+    me = re.search(r'id="wf-g-me".*?</section>', fv.render_list(rows, token="T"), re.S).group(0)
+    assert len(re.findall(r'data-key="issue-\d+"', me)) == 7 and "data-gn>7<" in me and "data-sfbox" not in me and 'class="fold' not in me
 
 
-def test_render_list_bold_title_and_tail_spans():
+def test_a_due_recheck_row_says_its_turn_and_the_sheet_says_the_rest():
+    """행은 「챙길 차례」와 기다린 날만 말한다. 며칠 지났나와 적어 둔 말은 시트의 값 표가 말한다. 묶음 안은 오래 기다린 것부터다."""
     rows = _rows([rc_issue(9, at="2026-12-01", since="2026-10-20", note="제품 담당 확인")]) + _pile()
-    h = fv.render_list(rows, token="T")
-    row = re.search(r'<div class="wf-row[^"]*"[^>]*data-key="issue-9".*?</a>', h, re.S).group(0)
-    assert re.match(r'<div class="wf-row rc"', row)
-    assert '<span class="nw-k st-warn">챙길 차례 8일 지남</span>' in row
-    assert '<span class="rc-n">제품 담당 확인</span>' in row and "50일째" in row
-    fold = re.search(r'<details class="fold-inline wf-fold" data-keep="wf-rc" data-keep-tab="wf-rc">\s*<summary[^>]*>([^<]*)', h)
-    assert fold and fold.group(1).startswith("챙길 차례 3건 더 · 가장 오래된 것 ")
+    h = fv.render_list(rows, token="T", now=NOW)
+    row = re.search(r'<div class="wf-row"[^>]*data-key="issue-9".*?(?=<div class="wf-row")', h, re.S).group(0)
+    line, sheet = row[row.index('<span class="wf-when">'):].split("</a>")[0], row[row.index('class="rp-info"'):]
+    assert '<span class="wf-fact warn">챙길 차례</span>' in line and '<span class="wf-when">50일째</span>' in line and "제품 담당 확인" not in line
+    assert "챙길 차례 8일 지남" in sheet and "제품 담당 확인" in sheet
     me = re.search(r'id="wf-g-me".*?</section>', h, re.S).group(0)
-    keys = re.findall(r'data-key="(issue-\d+)"', me)
-    assert keys == [f"issue-{i}" for i in (9, 1, 2, 3, 4, 5, 6, 7)]
-    assert keys[:3] == ["issue-9", "issue-1", "issue-2"] and me.index("wf-rc") < me.index('data-key="issue-6"')
+    assert re.findall(r'data-key="(issue-\d+)"', me) == [f"issue-{i}" for i in (9, 1, 2, 3, 4, 5, 6, 7)]
     over = _rows([rc_issue(1, at=TODAY, since="2026-11-25", note="배포 일정 회신")], dcounts={1: 1})
     tail = fv.tail(over[0])
     assert tail.endswith(' · <span class="nw-k st-warn">챙길 차례 오늘</span> · 배포 일정 회신')
@@ -238,4 +222,4 @@ def test_menu_rows_follow_the_screen_order(conn, monkeypatch):
     monkeypatch.setattr(mc.sessionlist, "list_state", lambda s: "ok")
     monkeypatch.setattr(mc.flow, "rows", lambda **k: rows)
     got = mc.issue_count(conn)
-    assert got.n == 8 and [r["iid"] for r in got.rows] == [9, 1, 2, 3, 4]
+    assert got.n == 8 and [r["iid"] for r in got.rows] == [r["iid"] for r in fv.me_order(rows)][:mc.ROWS] == [1, 2, 3, 4, 5]

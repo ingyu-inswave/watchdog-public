@@ -157,12 +157,11 @@ def test_prompt_block_empty_when_no_rows():
 def test_prompt_block_escapes_single_quote_in_name():
     rows = [{"id": 3, "name": "o'neil.txt", "bytes": 12}]
     block = prompt_pieces.fill_machine(project_file.prompt_block("pj", rows))
-    assert "curl -s -o 'o'\\''neil.txt'" in block
-    assert "/projects/pj/file/3" in block
+    assert "/watchdog fetch '/projects/pj/file/3' --out 'o'\\''neil.txt'" in block
 
 
-def test_session_prompt_includes_project_curl_only_when_present():
-    """무첨부 프로젝트의 프롬프트는 바이트 동일 — 첨부가 생기면 curl 절만 는다."""
+def test_session_prompt_includes_project_fetch_only_when_present():
+    """무첨부 프로젝트의 프롬프트는 바이트 동일 — 첨부가 생기면 첨부 절만 는다."""
     conn = _conn()
     pid = _proj(conn, "esq-x", "엑스")
     iid = tracker.create(conn, "일", size="M")
@@ -173,7 +172,7 @@ def test_session_prompt_includes_project_curl_only_when_present():
     after = issues.session_prompt(row)
     conn.close()
     assert "프로젝트 첨부 파일" not in before
-    assert "프로젝트 첨부 파일" in after and "curl -s -o" in prompt_pieces.fill_machine(after)
+    assert "프로젝트 첨부 파일" in after and "watchdog fetch" in prompt_pieces.fill_machine(after)
     assert f"/projects/esq-x/file/{fid}" in after
     # 프로젝트 블록 안(닫는 === 앞)에 실린다 — 이슈 본문 앞에 맥락으로 읽힌다
     assert after.index("프로젝트 첨부 파일") < after.index("관제소 이슈 #")

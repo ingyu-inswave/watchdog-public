@@ -135,7 +135,7 @@ def test_voice_waits_for_the_stopped_turn(conn, env, iid, tmp_path, monkeypatch)
     assert (row["state"], row["sid"], row["voice_dur"]) == ("after", sd.SID, 10) and env.posts == []
     assert sessionctl.marker(sd.SID) and cid in chathold._watching           # 앞 일은 되살아나지 않고, 1초마다 본다
     job = _after_job(conn, cid)
-    assert job["turn"] is True and MARKED in job["body"]
+    assert MARKED in job["body"]
     assert _idle_after(env, conn, job)
     assert env.said() == [SAID] and sessionctl.marker(sd.SID) is None and _row(conn, cid)["state"] == "sent"
     assert not _idle_after(env, conn, job) and len(env.posts) == 1

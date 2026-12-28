@@ -656,7 +656,7 @@ def _to_after(conn, iid, row, sid, body, line):
                                   only_from=row["state"], only_due=row["due"]) != 1:
         return 409, {"error": LATE_ROW, "late": True}
     try:
-        sessionchat.enqueue_after(conn, {**row, "sid": sid}, body=body, turn=True)
+        sessionchat.enqueue_after(conn, {**row, "sid": sid}, body=body)
     except (sqlite3.Error, work.Refused) as e:
         tracker.unclaim_session_chat(conn, row["id"], row, only_from="after")
         return 500, {"error": f"{sessionchat.AFTER_ENQUEUE_FAIL}: {e}"}

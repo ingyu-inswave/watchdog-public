@@ -6,6 +6,8 @@ import html as _html
 import json
 import re
 
+import pytest
+
 import issue_report
 import todos
 import todos_model
@@ -127,6 +129,14 @@ def test_mine_fold_line_shows_zero_counts(conn):
     foot = page[page.index('id="td-mine"'):]
     foot = foot[foot.index('class="td-gfoot"'):]
     assert '보류 <span class="num">0</span>건' in foot and '<a data-give href="/delegate">맡길 거리</a>' in foot
+
+
+@pytest.mark.parametrize("digits", [10, 19, 5000])
+def test_linkify_too_long_number_stays_text(digits):
+    """이슈 번호일 수 없는 긴 숫자는 글자로 남고 옆 번호는 링크다(이슈 #20732)."""
+    big = "#" + "9" * digits
+    out = todos.linkify(f"{big} 와 #12", known_ids={12})
+    assert out.startswith(big + " 와 <a ") and out.count("<a ") == 1
 
 
 def test_linkify_trailing_punct_and_quotes():

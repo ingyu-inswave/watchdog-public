@@ -932,6 +932,68 @@ def test_login_page_does_not_empty_the_composer_when_files_are_put_off():
     assert r == ["글", ["a.png"], True]
 
 
+# ---- 답이 오기 전에 새로 읽었다(이슈 #20714)
+
+_ASKED = """function part(x, k){ var p = x.body.parts.filter(function(y){ return y[0] === k; })[0]; return p ? p[1] : null; }
+  async function lost(t){ await open([]); type(t); var x = send(); x.out(); return part(x, 'once'); }
+  /* 물음은 multipart 다 — 보내기 주소는 다른 꼴을 400 으로 거절한다 */
+  function asked(){ return posts().map(function(c){ var x = {body: c.o.body}; return [c.url, part(x, 'once'), part(x, 'again'), part(x, 'text'), c.o.headers['Content-Type'] || '']; }); }
+  """
+
+
+def test_reload_before_the_answer_asks_and_empties_the_composer():
+    """보낸 글의 열쇠는 답이 올 때까지 쓰던 글과 함께 남는다 — 새로 읽으면 그 열쇠로 묻고, 서버가 받은 글이면 글 칸과 저장소를 비운다. 두 번째
+    새로 읽기는 묻지 않는다. 못 간 글로 섰거나(`failed`) 다른 대화로 옮겼어도 그 글은 기록에 있다."""
+    r = _chat(_ASKED + """var o = {}, k = await lost('글'); o.kept = [saved().t, saved().o === k];
+      await open([]); o.before = TA.value; o.ask = asked(); o.same = o.ask[0][1] === k; o.ask[0][1] = '';
+      await reply(posts()[0], 200, JSON.stringify({ok: true, again: true, state: 'sent', mid: 'm1'})); o.after = [TA.value, saved()];
+      await open([]); o.next = [TA.value, posts().length];
+      for (var j of [{state: 'failed', error: '소켓 실패'}, {state: 'withdrawn', moved: true}]) { await lost('둘'); await open([]);
+        await reply(posts()[0], 200, JSON.stringify(Object.assign({ok: true, again: true, mid: 'm2'}, j))); o[j.state] = [TA.value, saved()]; }
+      return o;""")
+    assert r == {"kept": ["글", True], "before": "글", "ask": [["/issues/7/sessionchat", "", "1", None, ""]], "same": True, "after": ["", None],
+                 "next": ["", 0], "failed": ["", None], "withdrawn": ["", None]}
+
+
+def test_reload_keeps_a_text_the_server_does_not_know_and_sends_it_with_the_same_key():
+    """서버가 모르는 글과 물음이 안 닿은 글은 글 칸에 남는다. 그대로 누르면 앞 열쇠로 가서, 그새 받아진 글이어도 두 번 안 간다. 답을 기다리는 동안
+    눌러도 같다. 고친 글, 파일을 붙인 글, 지우고 다시 쓴 글은 새 글이라 새 열쇠다."""
+    r = _chat(_ASKED + """var o = {}, k;
+      async function again(answer, act){ k = await lost('글'); await open([]); if (answer) await reply(posts()[0], answer[0], JSON.stringify(answer[1]));
+        var ta = TA.value; if (act) act(); var x = send(); return [ta, part(x, 'text'), part(x, 'once') === k]; }
+      o.unknown = await again([409, {error: '모른다', unknown: true}]); o.off = await again([0, {}]); o.early = await again(null);
+      await reply(posts()[0], 200, JSON.stringify({ok: true, again: true, state: 'sent', mid: 'm1'})); o.one = [TA.value, xhrs.length, mines()];
+      o.edit = await again([409, {}], function(){ type('글 더'); }); o.file = await again([409, {}], function(){ pick(['a.png']); });
+      o.anew = await again([409, {}], function(){ type(''); type('글'); }); o.keys = saved().o === k;
+      return o;""")
+    assert r == {"unknown": ["글", "글", True], "off": ["글", "글", True], "early": ["글", "글", True], "one": ["", 1, 1],
+                 "edit": ["글", "글 더", False], "file": ["글", "글", False], "anew": ["글", "글", False], "keys": False}
+
+
+def test_reload_after_a_cancel_elsewhere_keeps_the_text_as_new():
+    """다른 창이 취소한 글이다 — 글은 남고 열쇠는 버린다. 앞 열쇠로 보내면 서버는 「취소했다」고만 답하고 안 보낸다."""
+    r = _chat(_ASKED + """var k = await lost('글'); await open([]); await reply(posts()[0], 200, JSON.stringify({ok: true, again: true, state: 'withdrawn', mid: 'm1'}));
+      var o = [TA.value, 'o' in saved()]; o.push(part(send(), 'once') === k); return o;""")
+    assert r == ["글", False, False]
+
+
+def test_answer_after_reload_leaves_what_was_written_meanwhile():
+    """묻는 사이 글을 고쳤거나 파일을 붙였으면 그 몫은 둔다. 받아진 글 그대로에 파일만 붙였으면 글만 비운다."""
+    r = _chat(_ASKED + """var o = {}, yes = JSON.stringify({ok: true, again: true, state: 'sent', mid: 'm1'});
+      await lost('글'); await open([]); type('글 더'); await reply(posts()[0], 200, yes); o.edit = [TA.value, saved().t, 'o' in saved()];
+      await lost('글'); await open([]); pick(['a.png']); await reply(posts()[0], 200, yes); o.file = [TA.value, chips()]; return o;""")
+    assert r == {"edit": ["글 더", "글 더", False], "file": ["", ["a.png"]]}
+
+
+def test_other_window_sends_a_followed_text_with_its_key():
+    """다른 창이 보내고 답을 기다리는 글을 이 창이 따라왔다 — 여기서 그대로 눌러도 같은 열쇠다. 그 창이 받아지면 여기서도 비운다."""
+    r = _chat(_ASKED + """var ls = {}; window.addEventListener = function(t, f){ if (t === 'storage') ls.f = f; }; await open([]);
+      ss['talk:draft:7'] = JSON.stringify({t: '글', at: clock.t, o: 'ab12ab12ab12ab12ab12'}); ls.f({key: 'talk:draft:7'}); var o = [TA.value, posts().length];
+      delete ss['talk:draft:7']; ls.f({key: 'talk:draft:7'}); o.push(TA.value);
+      ss['talk:draft:7'] = JSON.stringify({t: '글', at: clock.t, o: 'ab12ab12ab12ab12ab12'}); ls.f({key: 'talk:draft:7'}); o.push(part(send(), 'once')); return o;""")
+    assert r == ["글", 0, "", "ab12ab12ab12ab12ab12"]
+
+
 def test_card_draft_and_the_text_brought_back_do_not_touch_each_other():
     """질문 카드의 남긴 답(`card:<tid>`, wdKeep)과 되가져온 글(`talk:draft:`)은 저장소가 다르다 — 취소한 글이 와도 카드의 초안을 안 지우고, 받아진
     뒤 쓰던 글이 되살아나지 않는다."""

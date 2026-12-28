@@ -115,6 +115,19 @@ def test_the_steps_stop_at_the_first_thing_that_lacks(conn, monkeypatch):
     assert "세션 0 / 2" not in card()                                                          # 못 받는 PC 의 자리는 안 센다
 
 
+@pytest.mark.parametrize("code", ["cap_day", "cap_hour"])
+def test_a_traffic_cap_stops_new_sessions_on_the_card(conn, monkeypatch, code):
+    link(monkeypatch)
+    ready(repos={"app": {"path": "/srv/app", "trust": True, "items": []}})
+    monkeypatch.setattr(pcready, "takes", lambda n, k: (True, ""))
+    there(monkeypatch, live=[], sent=0, terms=0)
+    b = board(w1=True)
+    for p in b:
+        p["reasons"] = [{"code": code, "text": "트래픽 한도를 넘었다"}]
+    p = panel(card(b))
+    assert "지금은 안 받는다" in p and "트래픽 한도를 넘었다 — 다음 이슈는 다른 PC 로 가거나 줄에 선다" in p
+
+
 def test_a_ready_pc_shows_its_sessions_and_the_way_back(conn, monkeypatch):
     link(monkeypatch)
     ready(repos={"app": {"path": "/srv/app", "trust": True, "items": []}})

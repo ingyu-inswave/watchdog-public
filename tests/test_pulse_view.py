@@ -140,23 +140,24 @@ def test_cell_without_usage_has_no_number():
     assert '<span class="wtk-bars gate">' in bare and "None" not in bare
 
 
-# ── 머리의 합 ──
+# ── ⋯ 의 「처리 중 합계」 ──
 
 def test_total_equals_rows():
     es = [entry(), entry(key="s-2", round=8655, bars=[0] * 9 + [900], live=False), entry(key="s-3", round=16000, bars=[100] * 10, live=False)]
-    h = pv.total([row(e, i) for i, e in enumerate(es)], AT)
+    h = pv.total([row(e, i) for i, e in enumerate(es)])
     n = sum(e["round"] for e in es)
     bars = [sum(x) for x in zip(*(e["bars"] for e in es))]
-    assert f'data-tka data-n="{n}"' in h and f"<span>합 <b>{pv.unit(n)}</b></span>" in h
+    assert f'data-tka data-n="{n}"' in h and f"<span>처리 중 합계</span>" in h and f"<span><b>{pv.unit(n)}</b> 토큰</span>" in h and " hidden" not in h
     assert [int(x) for x in re.findall(r"height:(\d+)%", h)] == [pv.height(b, 20000) for b in bars]
-    assert f'title="진행 중 3개 줄의 이번 회차 출력 합 {n:,}토큰 · 최근 10분 {sum(bars):,}토큰"' in h
+    assert f'title="처리 중 3개 줄의 이번 회차 출력 합 {n:,}토큰 · 최근 10분 {sum(bars):,}토큰"' in h
     assert h.count('class="now"') == 1
 
 
 def test_total_skips_rows_without_usage():
     none = entry(key="s-2", round=None, issue=None, bars=None, live=False)
-    assert "진행 중 1개 줄" in pv.total([row(entry()), row(none, 2), row(None, 3)], AT)
-    assert pv.total([row(none), row(None, 3)], AT) == "" and pv.total([], AT) == ""
+    assert "처리 중 1개 줄" in pv.total([row(entry()), row(none, 2), row(None, 3)])
+    for rows in ([row(none), row(None, 3)], []):          # 숨은 채 선다 — 도는 이슈가 생기면 web/outpulse.js 가 켠다
+        assert re.match(r'<div class="wf-tka" data-tka data-n="0"[^>]* hidden>', pv.total(rows))
 
 
 # ── 목록에 이은 자리 ──
@@ -168,14 +169,6 @@ def test_cell_only_on_running_rows():
     assert 'class="wf-tk"' not in fv.row_html(row(None), token="T", now=NOW)
     kid = fv.kid_html(1, {"id": 2, "kind": "kid", "title": "하위", "row": row(entry(), 2)})
     assert 'class="wf-tk"' not in kid and "data-tk" not in kid
-
-
-def test_total_stands_on_the_running_head_only():
-    rows = [row(entry()), row(entry(key="s-2", round=753), 2), row(None, 3, bucket="me", lead="me")]
-    secs = {re.search(r'id="wf-g-(\w+)"', s)[1]: s for s in fv._sections(rows, token="T", now=NOW)}
-    head = secs["run"][:secs["run"].index("</h2>")]
-    assert head.endswith("</span></span>") and 'data-n="130000"' in head and head.index("wf-gx") < head.index("wf-tka")
-    assert all("wf-tka" not in s for k, s in secs.items() if k != "run")
 
 
 def test_cost_drops_time_when_cell_stands():

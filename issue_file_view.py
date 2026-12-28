@@ -14,7 +14,7 @@ import issue_file
 import prompt_pieces
 import tracker
 import ui
-from config import OPS_SVC_BASE
+from config import OPS_SVC_BASE  # noqa: F401 — `issue_file.far_prompt` 가 옛 꼴의 첨부 줄을 이 주소로 알아본다
 
 
 IMG_WAIT = 10          # 그림이 팀 서버를 기다리는 상한(초) — 못 받으면 칸이 「다시 가져오기」라 요청 자리를 오래 쥐지 않는다
@@ -224,8 +224,8 @@ def prompt_block(iid, rows):
         pics = set()
     lines = "\n".join(
         f"- {prompt_label(r)} ({issue_file._size_label(r['bytes'])}) → "
-        f"{{wd_curl}} -s -o {prompt_pieces.protect(issue_file._sq(r['name']))} "
-        f"'{OPS_SVC_BASE}/issues/{int(iid)}/file/{r['id']}{'/small' if r['id'] in pics else ''}'"
+        f"{{wd_bin}}/watchdog fetch '/issues/{int(iid)}/file/{r['id']}{'/small' if r['id'] in pics else ''}' "
+        f"--out {prompt_pieces.protect(issue_file.fetch_out(r['name']))}"
         for r in rows)
     note = (". 주소가 /small 로 끝나는 그림은 큰 것을 줄인 사본이 온다. 글자가 안 읽히면 /small 을 떼고 원본을 받아 그 부분만 잘라 봐라"
             if pics else "")
@@ -284,6 +284,14 @@ UPLOAD_JS = """
       note.textContent='올리는 중… '+pct+'% ('+mb(ev.loaded)+'/'+mb(ev.total)+'MB)';
     };
     x.onload=function(){
+      var S=window.wdSecret,gate=S&&S.answered(x.status,x.responseText);
+      if(gate){                                      /* 비밀값으로 보여 막혔다(이슈 #20765) — 쪽을 갈지 않아 고른 파일과 설명이 칸에 남는다 */
+        S.ask(gate,{verb:'붙인다',token:f.elements.token&&f.elements.token.value,n:fd.getAll('file').length}).then(function(how){
+          if(how==='allow'){bar.value=0;note.textContent='올리는 중… 0%';x.open('POST',f.action);x.send(fd);return;}
+          bar.hidden=true;if(btn)btn.disabled=false;note.textContent=gate.said;
+        });
+        return;
+      }
       if(x.responseURL&&x.responseURL!==f.action){if(window.wdKeep&&!wdKeep.pure.away(x.responseURL)){noted&&noted();wdKeep.done(f);}if(window.wdShare&&new URL(x.responseURL).pathname===new URL(f.action).pathname.replace(/[/]file$/,''))wdShare.sent(f.getAttribute('data-share-at'));location.href=x.responseURL;return;}
       if(noted&&x.status===200)noted([].map.call(new DOMParser().parseFromString(x.responseText,'text/html').querySelectorAll('[data-up]'),function(r){return r.getAttribute('data-up');}));      /* 일부만 올랐다 */
       try{document.open();document.write(x.responseText);document.close();}
@@ -292,7 +300,7 @@ UPLOAD_JS = """
     x.onerror=x.onabort=function(){
       bar.hidden=true;
       if(btn)btn.disabled=false;
-      note.textContent='올리지 못했다 — 연결이 끊겼다. 다시 눌러라.';
+      note.textContent='올리지 못했다 — 연결이 끊겼다. 다시 눌러라. 고른 뒤 파일을 고쳤으면 다시 골라라.';
     };
     x.open('POST',f.action);
     x.send(fd);

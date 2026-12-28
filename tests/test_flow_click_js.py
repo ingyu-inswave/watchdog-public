@@ -10,6 +10,7 @@ import os
 import subprocess
 
 import flow_view as fv
+import group_view
 import ui
 from test_decpanel_js import PW, needs_browser
 from test_flow_page import NOW, _fact, _issue, _rows, _sess
@@ -78,7 +79,7 @@ def _three():
                  ffacts={8: {**_fact(8, "done", sess_n=2), "sid8": "88888888"}, 9: {**_fact(9, sess_n=1), "sid8": "abcd1234"}})
     rows = sorted(rows, key=lambda r: r["key"])                  # 7·8·9 차례 그대로(산 세션 행은 구획이 앞이다)
     assert [fv.taps_talk(r) for r in rows] == [False, False, True] and fv.had_session(rows[1])
-    return ('<div class="wf-list" data-pane="list">' + fv._halt_row("develop", "", NOW)
+    return ('<div class="wf-list" data-pane="list">' + group_view.made_row(group_view.halt_rows([("develop", "")])[0], now=NOW)
             + "".join(fv.row_html(r, token="T") for r in rows) + "</div>")
 
 
@@ -456,119 +457,6 @@ def test_filter_enter_goes_where_the_row_goes(tmp_path):
     want = {"일곱": "/issues/6/talk#dec", "여덟": "/issues/8/talk#s-bbbb1234", "아홉": "/issues/9",
             "열째": "/issues/10/talk#s-cccc1234"}
     assert json.loads(p.stdout.strip().splitlines()[-1]) == {f"{w} {q}": to for w in (390, 1280) for q, to in want.items()}
-
-
-# ── 누르면 대화로 바뀌었다는 한 번 알림(이슈 #20027, 앞은 #2417 판단 11) ─────────────────────────
-
-def test_render_page_carries_the_hidden_talk_hint(monkeypatch):
-    monkeypatch.setattr(fv, "_build", lambda now: ([], [], "", {}, {}))
-    monkeypatch.setattr(fv, "_halts", lambda: [])
-    monkeypatch.setattr(fv, "_sink_band", lambda: "")
-    page = fv.render_page("T")
-    assert fv.talk_hint() in page and fv.TALK_HINT in fv.talk_hint()
-    assert fv.talk_hint().startswith('<div class="wf-hint" data-talk-hint hidden><span><span class="wf-how">')
-    assert fv.talk_hint().endswith('</span><button type="button" data-hint-x>알았다</button></div>')
-    assert fv.TALK_HINT == "세션을 띄운 이슈는 누르면 대화가, 아직 안 띄웠거나 닫힌 이슈는 정보가 열린다."
-    assert page.index('<div class="wf-bar">') < page.index("data-talk-hint") < page.index('<div class="wf-cols">')
-    # 30초 조각(목록 뿌리) 밖이라 갱신이 다시 그리지 않는다
-    assert "data-talk-hint" not in fv.render_list([], token="T")
-    assert f"'{fv.HINT_KEY}'" in ui.FLOW_JS and fv.HINT_KEY == "wd:row-values-hint3" and f"'{fv.HINT_KEY_DESK}'" in ui.FLOW_JS
-
-
-_HINT_JS = r"""
-import { chromium } from '__PW__';
-import fs from 'fs';
-const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const ORIGIN = 'https://wd.test';
-const out = {};
-const b = await chromium.launch();
-async function open(opts, broken, pre){
-  const ctx = await b.newContext(opts);
-  const errs = [];
-  if (pre) await ctx.addInitScript((k) => { try { localStorage.setItem(k, '1'); } catch (e) { /* 막힘 */ } }, pre);
-  if (broken) await ctx.addInitScript(() => {
-    const no = () => { throw new Error('storage blocked'); };
-    Storage.prototype.getItem = no; Storage.prototype.setItem = no; });
-  await ctx.route('**/*', (route) => {
-    const u = new URL(route.request().url());
-    if (u.origin !== ORIGIN) return route.abort();
-    return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8',
-      body: u.pathname === '/issues' ? P.page : '<p>쪽</p>' });
-  });
-  const page = await ctx.newPage();
-  page.on('pageerror', (e) => errs.push(String(e)));
-  await page.goto(ORIGIN + '/issues');
-  await page.waitForTimeout(50);
-  return { ctx, page, errs };
-}
-const shown = (page) => page.evaluate(() => { const h = document.querySelector('[data-talk-hint]');
-  return !!h && !h.hidden && h.getBoundingClientRect().height > 0; });
-const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
-try {
-  { const { ctx, page, errs } = await open(PHONE);
-    out.first = await shown(page);
-    out.phoneHow = await page.evaluate(() => [...document.querySelectorAll('[data-talk-hint] .wf-hp, [data-talk-hint] .wf-hd')]
-      .filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.className));
-    await page.click('[data-hint-x]');
-    out.afterX = await shown(page);
-    out.stored = await page.evaluate(() => localStorage.getItem('wd:row-values-hint3'));
-    out.oldKey = await page.evaluate(() => localStorage.getItem('wd:tap-talk-hint2'));
-    await page.reload(); await page.waitForTimeout(50);
-    out.again = await shown(page);
-    out.errs = errs;
-    await ctx.close(); }
-  { const { ctx, page, errs } = await open({ viewport: { width: 1280, height: 900 } });
-    out.desk = await shown(page);
-    out.deskHow = await page.evaluate(() => [...document.querySelectorAll('[data-talk-hint] .wf-hp, [data-talk-hint] .wf-hd')]
-      .filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.className));
-    await page.click('[data-hint-x]');
-    out.deskX = await shown(page);
-    out.deskStored = await page.evaluate(() => [localStorage.getItem('wd:row-values-hint-desk2'), localStorage.getItem('wd:row-values-hint3')]);
-    await page.reload(); await page.waitForTimeout(50);
-    out.deskAgain = await shown(page);
-    out.deskText = await page.evaluate(() => document.querySelector('[data-talk-hint] .wf-hd').textContent);
-    out.deskErrs = errs;
-    await ctx.close(); }
-  /* 옛 안내(#20145 `wd:one-list-hint`, #20255 `wd:row-press-hint`)를 닫은 사람 — 글이 바뀌어(#20284) 폰·데스크톱 다 한 번 더 뜬다 */
-  { const { ctx, page } = await open({ viewport: { width: 1280, height: 900 } }, false, 'wd:row-press-hint');
-    out.deskOld = await shown(page); await ctx.close(); }
-  { const { ctx, page } = await open(PHONE, false, 'wd:one-list-hint');
-    out.phoneOld = await shown(page); await ctx.close(); }
-  { const { ctx, page, errs } = await open(PHONE, true);
-    out.brokenFirst = await shown(page);
-    await page.click('[data-hint-x]');
-    out.brokenX = await shown(page);
-    out.brokenErrs = errs;
-    await ctx.close(); }
-} finally { await b.close(); }
-console.log(JSON.stringify(out));
-"""
-
-
-@needs_browser
-def test_hint_shows_once_on_phone_and_desktop_and_remembers_dismiss(tmp_path):
-    """폰과 데스크톱에 한 번 보이고, 「알았다」가 그 폭의 열쇠(폰 `wd:row-values-hint3`, 데스크톱 `wd:row-values-hint-desk2` — 앞 안내의
-    `wd:tap-talk-hint2` 와 다르다)에 '1' 을 적어 다시 열어도 안 뜬다. 옛 안내(#20145·#20255 열쇠)를 닫은 사람에게 글이 바뀌어(이슈 #20284)
-    폰·데스크톱 다 한 번 더 뜬다. 누르는 법은 폭에 맞는 하나만 보인다. 저장소가 던지면 알림은 보이고 닫으면 그 쪽에서만 숨는다 — 오류 없이."""
-    rows = _rows([_issue(7, title="일곱")])
-    lst = '<div data-pane="list">' + "".join(fv.row_html(r, token="T") for r in rows) + "</div>"
-    hint = fv.talk_hint()
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.FLOW_JS, ui.KBDBASE_JS, ui.KEYS_JS))
-    page = (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-            f'<style>{ui.CSS}</style>{hint}<div>{lst}<div data-pane="detail" hidden></div></div>{scripts}')
-    (tmp_path / "p.json").write_text(json.dumps({"page": page}), encoding="utf-8")
-    js = tmp_path / "hint.mjs"
-    js.write_text(_HINT_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
-    p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=180)
-    assert p.returncode == 0, p.stderr
-    got = json.loads(p.stdout.strip().splitlines()[-1])
-    assert got["first"] is True and got["afterX"] is False and got["stored"] == "1" and got["again"] is False
-    assert got["oldKey"] is None and got["phoneHow"] == ["wf-hp"]
-    assert got["desk"] is True and got["deskHow"] == ["wf-hd"] and got["deskX"] is False and got["deskAgain"] is False
-    assert got["deskStored"] == ["1", None] and got["deskText"] == fv.HINT_DESK
-    assert got["deskOld"] is True and got["phoneOld"] is True
-    assert got["brokenFirst"] is True and got["brokenX"] is False
-    assert got["errs"] == [] and got["deskErrs"] == [] and got["brokenErrs"] == []
 
 
 # ── 마지막 탭 기억과 오가는 길(이슈 #20145 판 3 작업 5, r2 8.3·8.4·판단 29 → #20152 판 1 탭 둘 — 작업·내가 할 일) ─────────

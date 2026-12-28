@@ -513,7 +513,7 @@ def test_after_long_when_batch_and_session_come_in_order():
 
 def test_reason_words_cover_pcs():
     assert set(pcs.REASONS) <= set(lw._WORD)
-    assert lw._TAKEN_OUT == pcs.TAKEN_OUT
+    assert lw._TAKEN_OUT == (*pcs.TAKEN_OUT, "cap_day", "cap_hour")     # 트래픽 한도는 「다음부터」 글만이다(이슈 #20768)
 
 
 def test_unknown_reason_code_is_said_in_its_own_text():
@@ -566,3 +566,11 @@ def test_gate_reason_names_the_first_waiting_share():
     assert lw.gate_reason(halted, "edge")[0] == "시험 줄 멈춤 · 31분째"
     assert lw.gate_reason(line_of(running=[run(cls="batch", label="batch-gate x")]), "edge") is None
     assert lw.gate_reason({"unread": True}, "edge") is None
+
+
+@pytest.mark.parametrize("code,word", [("cap_day", "하루 트래픽 넘음"), ("cap_hour", "1시간 트래픽 넘음")])
+def test_over_the_traffic_cap_reads_in_the_line(code, word):
+    """한도를 넘은 PC 의 낱말, 도는 행의 꼬리 「다음부터」(이슈 #20768) — 도는 시험은 안 옮긴다."""
+    st = lw.pc_state(pc("lg", code, text="트래픽 글"), 0)
+    assert (st["word"], st["own"], st["text"]) == (word, False, f"lg {word}")
+    assert lw.state(run(), line_of(pcs=[pc("lg", code)]))["text"].endswith(f" · 다음부터 {word}")

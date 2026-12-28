@@ -33,6 +33,8 @@ const wide = (p) => p.evaluate(() => document.scrollingElement.scrollWidth - doc
 const count = (p, sel) => p.locator(sel).count();
 const dlg = (p, re) => p.waitForFunction((s) => new RegExp(s).test(document.querySelector('#gb-root [role=dialog]')?.innerText || ''), re)
   .then(() => p.locator(DLG).innerText()).catch(async (e) => { throw new Error(re + ' ← ' + await p.locator('#gb-root').innerText()); });
+// 찾기와 재기를 화면 안에서 한 번에 한다 — `$$eval` 은 둘 사이에 다시 그려지면 떨어져 나간 옛 단추(높이 0)를 잰다(이슈 #20761)
+const small = (p, sel) => p.evaluate((s) => [...document.querySelectorAll(s)].filter((x) => Math.round(x.getBoundingClientRect().height) < 44).length, sel);
 const acts = (p) => p.$$eval(DLG + ' .gb-df button', (bs) => bs.map((x) => x.innerText.trim()));
 async function open(name, how, key) {
   const ctx = await b.newContext(how), p = await ctx.newPage();
@@ -85,7 +87,7 @@ await say('sent');
 await m.tap('#gb-root [data-row="del:old"]');
 await m.tap('#gb-root [data-act="run"]:not([disabled])');
 out.phone = { text: await dlg(m, '됐는지 모른다'), acts: await acts(m), wide: await wide(m),
-  small: await m.$$eval(DLG + ' .gb-df button', (bs) => bs.filter((x) => Math.round(x.getBoundingClientRect().height) < 44).length) };
+  small: await small(m, DLG + ' .gb-df button') };
 await shot(m, 'phone-unsure');
 await say('stop');
 await m.tap(DLG + ' [data-act="look"]');
@@ -94,7 +96,7 @@ await shot(m, 'phone-away');
 await m.tap(DLG + ' [data-fk="dlgok"]');
 await m.waitForSelector(BAR);
 out.phoneBar = { text: await m.locator(BAR).innerText(), writes: await count(m, WRITES), wide: await wide(m),
-  small: await m.$$eval(BAR + ' button', (bs) => bs.filter((x) => Math.round(x.getBoundingClientRect().height) < 44).length) };
+  small: await small(m, BAR + ' button') };
 await shot(m, 'phone-bar');
 await say('start');
 await m.tap(BAR + ' [data-act="look"]');

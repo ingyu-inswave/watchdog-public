@@ -1703,6 +1703,32 @@ def test_the_same_code_is_not_sent_again(works):
     assert w.words() == ["code-conf", "code-put", "code-plugin", "code-conf", "code-plugin"]
 
 
+def test_a_changed_token_goes_once(works):
+    """관제소의 토큰만 바뀌었다(`watchdog door rotate`). 이어진 채로 `conf` 만 한 번 더 간다. 지문은 어디에도 안 적힌다."""
+    w = works()
+    code = w.ship("one")
+    b = w.bridge()
+    coded(b, code)
+    new, far = "tok-" + "0a9b" * 8, os.path.join(w.f.far, "token")
+    with open(os.path.join(w.f.home, "token.new"), "w", encoding="utf-8") as fh:
+        fh.write(new + "\n")
+    os.replace(os.path.join(w.f.home, "token.new"), os.path.join(w.f.home, "token"))
+    wait(lambda: open(far, encoding="utf-8").read() == new + "\n", 20)
+    row = coded(b, code)
+    assert row["code"]["why"] == "" and drop(NEWS[0])[0] == "done"
+    time.sleep(1.5)                                     # 다시 보는 틈(0.5초)이 세 번 지난다
+    assert w.words() == ["code-conf", "code-put", "code-plugin", "code-conf"] and len(w.f.calls()) == 1
+    b.p.terminate()
+    b.p.wait(10)
+    prints = [hashlib.sha256(t.encode()).hexdigest()[:16] for t in (SECRET, new)]
+    for d, _, names in os.walk(w.f.d):
+        for n in names:
+            with contextlib.suppress(OSError), open(os.path.join(d, n), "rb") as f:
+                raw = f.read()
+                ok = not any(p.encode() in raw for p in prints) and (new.encode() not in raw or n == "token")
+                assert ok, os.path.join(d, n)
+
+
 def test_a_deploy_while_linked_moves_the_worker(works):
     """다리는 그대로인데 보낼 것이 바뀌었다. 돌던 부탁은 옛 폴더에서 끝나고 다음 것은 새 폴더에서 돈다. 바뀌는 사이의 것은 「안 했다」다."""
     w = works()
@@ -1791,6 +1817,7 @@ class Kit:
 
     def __init__(self, path):
         self.want, self.at, self.busy = pccode.Want("new", str(path), None), 1, False
+        self.token = "aa"
         path.write_bytes(b"x")
 
     def wanted(self):
@@ -1801,6 +1828,9 @@ class Kit:
 
     def deploying(self):
         return self.busy
+
+    def token_print(self):
+        return self.token
 
     def handover(self, _facts):
         return b"{}"
@@ -1850,6 +1880,34 @@ def test_the_wait_grows_while_every_push_cuts_the_link(steps):
     c.open({"code": "old", "version": 10})
     go()
     assert c.done and c.gap == pclink.CODE_GAP_SEC and c.row["why"] == ""
+
+
+def test_a_token_the_worker_cannot_take_is_retried_more_and_more_rarely(steps):
+    """바뀐 토큰을 짝이 못 놓는다. 미루던 것을 한 번 당길 뿐 되풀이해 두드리지 않는다."""
+    c, clock, say, go = steps
+    say["code-put"] = """echo '{"ok": true, "code": "new"}'"""
+    sent = []
+    real = c.link.ssh_argv
+    c.link.ssh_argv = lambda words, more=(): sent.append(words[0]) or real(words)
+    c.open({"code": "new", "version": 10})
+    go()
+    assert sent == ["code-conf", "code-plugin"] and c.done
+    good, say["code-conf"] = say["code-conf"], """echo '{"ok": false, "reason": "못 쓴다"}'"""
+    c.kit.token, sent[:] = "bb", []
+    waits = []
+    for _ in range(4):
+        clock[0] = max(clock[0] + pclink.CODE_SAME_SEC, c.due)
+        go()
+        waits.append(c.due - clock[0])
+        go()                                                # 같은 때에 또 돌아도 안 보낸다
+    assert waits == [5, 10, 20, 40] and sent == ["code-conf"] * 4 and "못 쓴다" in c.row["why"]
+    c.kit.token = ""                                        # 못 읽었다 — 바뀐 것이 아니다
+    clock[0] += pclink.CODE_SAME_SEC
+    assert go() == "" and len(sent) == 4
+    c.kit.token, say["code-conf"] = "cc", good              # 또 바뀌었다 — 미루던 것을 당긴다
+    clock[0] += pclink.CODE_SAME_SEC
+    go()
+    assert sent == ["code-conf"] * 5 and c.conf and c.done and c.row["why"] == ""
 
 
 def test_what_was_newly_written_is_not_put_off(steps):

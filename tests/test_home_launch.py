@@ -128,6 +128,7 @@ def test_a_cut_launch_holds_the_next_until_that_pc_is_asked(site, conn, monkeypa
 def test_what_the_ledger_knows_ends_the_row(site, conn, monkeypatch, state, result, ok, text, undone):
     cut(site)
     wrote(conn, site, state, result)
+    later(site, monkeypatch, 0)          # 진짜 시계로 재면 MON 이 지난 날부터 「띄운 쪽이 적을 틈」이 이미 지난 것이 된다
     batch.settle_launching(conn)
     assert tracker.LAUNCHING in rows(conn, site)[0]["detail"]          # 띄운 쪽이 적을 틈을 준다
     later(site, monkeypatch, 90)

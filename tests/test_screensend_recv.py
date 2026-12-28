@@ -78,7 +78,8 @@ def test_a_received_request_is_my_turn(desk):
 def test_the_menu_number_counts_it_like_the_list(desk):
     """메뉴의 이슈 숫자(#20115)와 목록의 「내 차례」 머리가 같은 수다 — 받은 요청 하나가 둘을 함께 올리고, 손대면 함께 내린다."""
     def head():
-        return int(re.search(r"내 차례 (\d+)", flow_view.render_page("tok")).group(1))
+        got = re.search(r'id="wf-g-me".*?</section>', flow_view.render_page("tok"), re.S).group(0)
+        return int((re.search(r"data-gn>(\d+)<", got) or [0, 0])[1])          # 비었으면 수 없이 「없음」이다
     n, rows = menucount.issue_count(desk)[:2]
     assert n == head() and _at(desk)[0] == "me" and "받은 요청 · alice" in [r["word"] for r in rows]      # 상태 표시줄(#20109)의 「내 차례」 상자
     desk.execute("UPDATE issue SET state='hold' WHERE id=?", (REQ,))

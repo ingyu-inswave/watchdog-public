@@ -11,6 +11,7 @@ tick(`watch.gather` 의 다섯째·여섯째)에 있어서 home 을 끈 설치�
   자리를 늘 가지므로 비는 일이 없다).
 - 느려짐(이슈 #20671): 하루 한 번 저녁에 그날 새로 연 화면의 첫 바이트를 설정 `speed.alert_s` 와 견준다(`speed_round` — 점검 줄에는 없다).
 - 콘솔 파이썬(이슈 #20670): site `[console] serve_python` 을 적은 설치에서만 선다. 되돌아갔거나 GIL 이 다시 켜졌으면 실패다.
+- 비밀값 규칙(이슈 #20765): 이슈에 오는 글을 훑는 규칙이 안 읽히면 실패다. DB 파일이 없으면 막을 글도 없어 서지 않는다.
 - 사본 PC(이슈 #20676): 설정 `copy.pc` 를 고른 설치에서만 선다. 늦었으면(`copystate` 의 문턱) 실패다.
 
 상태(전이 판정)와 결과는 home 의 `state.json`·`snapshot.json` 과 따로 둔다(`config.SELFCHECK_STATE_PATH`,
@@ -18,6 +19,7 @@ tick(`watch.gather` 의 다섯째·여섯째)에 있어서 home 을 끈 설치�
 쓰면 서로의 전이를 덮는다. 화면의 점검 줄은 home 현황 제공자(`infra_view.snapshot`)가 이 결과를 자기 점검
 뒤에 이어 붙여 낸다(`checks` — 낡은 결과는 실패 줄로 바꿔서). 알림은 전이 때만, 핵심 알림 경로(`notify.emit_detail`)로 home 인프라 알림과 같은
 모양(제목·우선순위·태그, 단추 없음)으로 간다."""
+import datetime
 import json
 import os
 import statistics
@@ -298,6 +300,19 @@ def check_console_copy(st, now):
     return res
 
 
+def _secret_rules():
+    """비밀값 문(이슈 #20765)의 규칙이 읽히나. 안 읽히면 콘솔은 글을 훑지 않고 저장하니 사람이 고쳐야 한다. 문과 같은 규칙을 이 프로세스에서 한 번 읽어 본다."""
+    try:
+        import secretgate       # 함수 안 — 콘솔 쪽 모듈을 여럿 싣는다
+        why = secretgate.rules_problem()
+    except Exception as e:  # noqa: BLE001 — 못 잰 것은 정상이 아니다
+        why = f"비밀값 규칙 점검을 못 했다: {type(e).__name__}"
+    res = _result("secret_rules", not why, "high",
+                  f"{why}. 이슈에 오는 글을 검사 없이 저장하고 있다. 관제소의 secret-scrub 폴더와 이 PC 의 비밀값 파일을 본다" if why else "비밀값 규칙이 읽힌다")
+    res["say"] = {"fail": "비밀값 검사가 멈췄다", "ok": "비밀값 검사가 다시 돈다"}
+    return res
+
+
 def _console_copy(now):
     """설정 `copy.pc` 가 비었으면 None."""
     if not os.path.isfile(tracker.DB_PATH):
@@ -318,10 +333,11 @@ def _console_copy(now):
 
 
 def gather(now):
-    """켜진 점검의 결과 목록 — 트래커 DB(파일이 있을 때) 다음 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다), 그 뒤 보관 측정과 콘솔 파이썬."""
+    """켜진 점검의 결과 목록 — 트래커 DB 와 비밀값 규칙(DB 파일이 있을 때) 다음 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다), 그 뒤 보관 측정과 콘솔 파이썬."""
     out = []
     if os.path.isfile(tracker.DB_PATH):
         out.append(check_tracker_db(dbguard.check(tracker.DB_PATH)))
+        out.append(_secret_rules())
     if state_backup.BACKUP_DIR:
         out.append(check_backup_state(
             unit_status(BACKUP_SERVICE_UNIT), unit_status(BACKUP_TIMER_UNIT),
@@ -341,7 +357,9 @@ def gather(now):
     return out
 
 
-def _publish(event, res, url=None, slot="", actions=()):
+def _publish(event, res, url=None, slot="", actions=(), once=""):
+    """알림 한 장. `once` 는 다시 보내도 알림함에 한 행만 남길 열쇠다(`notify.emit_detail` 의 `dedup`·`same_row`).
+    보냈거나 게이트에 걸렸으면 True, 발송이 실패했으면 False — 다시 해 볼지는 부른 쪽이 정한다."""
     say = res.get("say")                # 있으면 제목이 말이다(PC 알림 — 이슈 #20228). 없으면 점검 이름 꼴
     if event == "to_ok":
         kind, title, prio, tags = "watch_ok", f"✅ {say['ok']}" if say else f"✅ 복구: {res['name']}", 3, ["white_check_mark"]
@@ -353,13 +371,15 @@ def _publish(event, res, url=None, slot="", actions=()):
     sent, gate = notify.emit_detail(kind, title, body=res["detail"],
                                     url=url or f"{config.OPS_SVC_BASE}/infra/check",     # 기본은 점검 탭(이슈 #20163)
                                     prio=prio, tags=tags, actions=list(actions),
-                                    about="", gist="", **({"slot": slot} if slot else {}))
+                                    about="", gist="", **({"slot": slot} if slot else {}),
+                                    **({"dedup": once, "same_row": True} if once else {}))
     if not sent and not gate:
         # 상태 파일은 이미 새 상태로 넘어가므로, 여기서 조용히 지나가면 다음 회차에도 "같은 상태 반복"으로
         # 무발행이 되어 장애가 통째로 묻힌다 — 놓친 사실만은 남긴다.
         print(f"[watch] 알림 발송 실패 — {event} {res['name']}: {res['detail']}", file=sys.stderr)
     elif gate:
         print(f"[watch] {event} {res['name']} 게이트({gate})로 미발송", file=sys.stderr)
+    return bool(sent or gate)
 
 
 # ── PC 점검(이슈 #20228 판 2) ─────────────────────────────────────────────
@@ -462,6 +482,71 @@ def pc_round(st, now, data, skip=()):
         if ev:
             _publish(ev, res, url=f"{config.OPS_SVC_BASE}/infra/pc")
     return names
+
+
+PC_CAP_SEEN = "_pc_cap"         # {PC: {까닭 코드: 마지막으로 알린 날, 또는 발송이 실패한 [날, 횟수]}} — 점검 칸이 아니라 `_streak` 과 같은 곁 칸이다
+_CAP_WORDS = {"cap_day": ("오늘", "자정까지 새 일을 안 보낸다(하던 이슈는 이어진다)"),
+              "cap_hour": ("1시간", "최근 1시간의 양이 줄 때까지 새 일을 안 보낸다(하던 이슈는 이어진다)")}
+_CAP_TRIES = 3                  # 폰에 다시 보내 보는 횟수. 켠 발송처가 없는 관제소는 늘 실패라 종일 되풀이하지 않는다
+
+
+def _within(v, top):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < top
+
+
+def _cap_hits(row, today):
+    """보드 한 줄에서 넘은 한도(`pcnet.over`). 파일에서 읽은 값이라 형이 어긋나면 안 잰 것이다. 하루 합은 마지막 표본이 오늘일 때만 믿는다."""
+    import pcnet
+    t = row.get("traffic")
+    caps = {k: v for k in ("net_cap_gb", "net_hour_gb") if type(v := row.get(k)) is int and v > 0}
+    if not isinstance(t, dict) or not all(_within(t.get(k), 1 << 80) for k in ("day", "hour")):
+        return []
+    at = t.get("at")
+    fresh = _within(at, 1 << 36) and time.strftime("%Y-%m-%d", time.localtime(at)) == today
+    return [h for h in pcnet.over(caps, t) if fresh or h["code"] != "cap_day"]
+
+
+def pc_cap_round(st, now, data):
+    """트래픽 한도를 넘은 PC 를 한도마다 하루 한 번 알린다(이슈 #20768). 이번에 알린 `"<PC>:<코드>"` 목록을 돌려준다.
+
+    `state.transition` 을 안 쓴다 — 풀림 알림이 없고, 같은 날 풀렸다 다시 넘어도 다시 안 울린다. 지금 닿는지는 안 보고(쓴 양은 남는다)
+    빼 둔 PC 만 건너뛴다. 발송이 실패하면 다음 회차에 다시 보내되 하루 `_CAP_TRIES` 번까지고 알림함에는 한 행이다.
+    1시간 한도는 자정을 걸친 한 시간을 두 날에 나눠 울리지 않는다 — 어제 알렸으면 자정 뒤 한 시간은 건너뛴다. `data` 가 없거나 낡았으면 아무것도 안 바꾼다."""
+    import pcnet
+    rows = _pc_rows(data, now)
+    if rows is None:
+        return []
+    clock = time.localtime(now)
+    today = time.strftime("%Y-%m-%d", clock)
+    eve = (datetime.date(*clock[:3]) - datetime.timedelta(days=1)).isoformat() if clock.tm_hour == 0 else None
+    was = st.get(PC_CAP_SEEN)
+    live = {r["name"] for r in rows}
+    seen = {pc: dict(v) for pc, v in (was.items() if isinstance(was, dict) else ()) if pc in live and isinstance(v, dict)}
+    told = []
+    for r in rows:
+        name, why = r["name"], r.get("reasons")
+        if any(isinstance(x, dict) and x.get("code") == "off" for x in (why if isinstance(why, list) else ())):
+            continue
+        for hit in _cap_hits(r, today):
+            code = hit["code"]
+            last = seen.get(name, {}).get(code)
+            if last == today or (code == "cap_hour" and eve and last == eve):
+                continue
+            word, held = _CAP_WORDS[code]
+            then = "알리기만 하기로 해 일은 그대로 간다" if r.get("net_over") == "alert" else held
+            res = _result(f"pc_cap:{name}", False, "high", f"{pcnet.gb(hit['used'])} / {hit['cap']} GB — {then}")
+            res["say"] = {"fail": f"PC {name} {word} 트래픽 한도 넘음"}
+            if _publish("to_fail", res, url=f"{config.OPS_SVC_BASE}/infra/pc", once=f"pc_cap:{name}:{code}:{today}"):
+                seen.setdefault(name, {})[code] = today
+                told.append(f"{name}:{code}")
+            else:
+                n = next((k + 1 for k in range(1, _CAP_TRIES) if last == [today, k]), 1)
+                seen.setdefault(name, {})[code] = today if n >= _CAP_TRIES else [today, n]
+    if seen:
+        st[PC_CAP_SEEN] = seen
+    else:
+        st.pop(PC_CAP_SEEN, None)
+    return told
 
 
 LOST_SEEN = "_lost"         # {PC: 끊긴 것을 처음 본 epoch}
@@ -732,6 +817,11 @@ def run(now=None):
         pc_round(st, now, pcs.read_state(), skip=moves)    # PC 결과는 점검 줄(`checks`)에 안 싣는다 — 알림과 전이만
     except Exception as e:  # noqa: BLE001 — PC 점검이 깨져도 핵심 점검의 상태 저장은 간다
         print(f"[watch] PC 점검 실패: {e}", file=sys.stderr)
+    try:
+        import pcs
+        pc_cap_round(st, now, pcs.read_state())     # 트래픽 한도(이슈 #20768) — 알림만
+    except Exception as e:  # noqa: BLE001 — 트래픽 점검이 깨져도 핵심 점검의 상태 저장은 간다
+        print(f"[watch] PC 트래픽 점검 실패: {type(e).__name__}: {e}", file=sys.stderr)
     try:
         rules_round(st, now, _rules_data())     # 규칙 화면의 고칠 것(이슈 #20293 판 2) — 전이·알림만
     except Exception as e:  # noqa: BLE001 — 규칙 재기가 깨져도 핵심 점검의 상태 저장은 간다

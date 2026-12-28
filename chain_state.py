@@ -10,6 +10,7 @@ git 을 돌리지 않는다. `issues`·`batch`·`flow`·`now_model` 은 이 모�
 `live` 는 산 세션이 있는 이슈 번호 집합이다. **None 은 「레지스트리를 못 읽었다」** — 그때 run·broken·past·close 는 판정하지 않고
 (거짓 끊김 방지) why 끝에 「· 세션 확인 불가」를 붙인다. 빈 집합은 「읽었고 산 것이 없다」다."""
 import contextlib
+import dataclasses
 import datetime as _dt
 import glob as _glob
 import os
@@ -367,7 +368,7 @@ def kind_of(conn, row, *, live, today=None):
     잇는 짧은 까닭(없으면 "", `row_text` 가 잇는다), `why` 는 계보 카드와 CLI 의 까닭 글이다. `broken` 은 kind 가 broken·archived·
     close 일 때만 찬다(뒤 둘은 끊김 흔적). `resv` 는 이 이슈의 예약(`reserve.Resv`)이거나 None 이고 **갈래와 상관없이** 실린다 —
     예약으로 부를지는 `kind` 로 정한다. `waits_on` 은 앞날 예약의 조건 글에 적힌 깨울 대상 가운데 아직
-    안 온 것(「#20485 판 3 착지 기다림」, 없으면 "", 이슈 #20537)이고, 있으면 예약의 `short` 도 조건 글 대신 이것이다(전문은 `why`). dep 이면 미완 선행 번호 목록 `deps` 가(`build` 가 선행을 다시 묻지 않게, #1955), wait 이면
+    안 온 것(「#20485 판 3 착지 기다림」, 없으면 "", 이슈 #20537)이고 `left` 는 그 재료(`condwake.left`, `{"failed", "wait"}`)다. `waits_on` 이 있으면 예약의 `short` 도 조건 글 대신 이것이다(전문은 `why`). dep 이면 미완 선행 번호 목록 `deps` 가(`build` 가 선행을 다시 묻지 않게, #1955), wait 이면
     기다리는 것 `wait`(`_wait_info`)가, 사람이 띄울 판이면 내 차례인가 `mine`(`manual_mine`)이, idle 이면 돈 회차 수 `ran`(세션을 못 읽었으면 0 — 끝났다고 하지 않는다)이 더 든다."""
     iid = row["id"]
     today = today or tracker.today_str()
@@ -375,12 +376,15 @@ def kind_of(conn, row, *, live, today=None):
     is_live = live is not None and iid in live
     judge = live is not None and row.get("state") != "done"
     resv = reserve.of(conn, row, today)
-    on = condwake.waiting_text(conn, resv.cond) if resv is not None and not resv.past else ""
-    resv_short = on or (reserve.tail(resv) if resv is not None else "")
+    left = condwake.left(conn, resv.cond) if resv is not None and not resv.past else (None, [])
+    on = condwake.left_text(*left)
+    resv_short = on or (condwake.strip(reserve.tail(resv)) if resv is not None else "")      # 기계가 읽는 표지는 행 글에 안 싣는다
 
     def out(kind, why, miss="", broken=None, word="", short=""):
         return {"kind": kind, "word": word or KIND_WORD[kind], "short": short, "why": why + note, "miss": miss,
-                "broken": broken, "resv": resv, "waits_on": on}
+                "broken": broken, "resv": resv, "waits_on": on,
+                # 이 dict 는 JSON 으로도 나간다 — `Target` 대신 (갈래, 번호, 판)
+                "left": {"failed": left[0] and dataclasses.astuple(left[0]), "wait": [dataclasses.astuple(t) for t in left[1]]}}
 
     def out_broken(b):
         word, short = BROKEN_WORD[b["code"]]

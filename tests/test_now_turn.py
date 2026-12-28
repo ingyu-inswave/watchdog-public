@@ -85,8 +85,8 @@ def test_list_row_says_the_same_word(sess, bucket):
     assert not cut["status"].startswith("띄울 차례") and not cut["round_said"]
 
 
-def test_fold_of_old_rows_says_the_same_word():
-    """하루 넘은 행의 접이 이름도 행과 같은 낱말이다 — 안은 「띄울 차례」인데 접이만 「끊긴 회차」라고 하지 않는다."""
+def test_old_rows_say_the_same_word_and_none_folds():
+    """하루 넘은 행도 접지 않고 내 차례에 서며, 사슬이 「띄울 차례」라고 하든 세션이 끊겼든 행의 말은 하나다(이슈 #20762)."""
     import flow_view
     import sessionlist as sl
     said = dict(_turn("idle", "띄울 차례", "4회차 끝남"), ran=4)
@@ -94,8 +94,10 @@ def test_fold_of_old_rows_says_the_same_word():
     rows = [_one([_t(1, said, "doing")], [_sess(1, "wait", "relaunch", wait_min=old)]),
             _one([_t(2, _idle(0), "doing")], [_sess(2, "wait", "relaunch", wait_min=old)])]
     assert [(r["old_relaunch"], r["round_said"]) for r in rows] == [(True, True), (True, False)]
-    folds = re.findall(r'<summary[^>]*>([^<]+)<span class="ids"> — ([^<]+)</span>', flow_view.render_list(rows, token="T"))
-    assert folds == [("1일 넘은 띄울 차례 1건", "#1"), ("오래 끊긴 회차 1건(1일 넘게)", "#2")]
+    h = flow_view.render_list(rows, token="T")
+    me = re.search(r'id="wf-g-me".*?</section>', h, re.S).group(0)
+    assert sorted(re.findall(r'data-key="(issue-\d+)"', me)) == ["issue-1", "issue-2"] and 'class="fold' not in me and "data-sfbox" not in me
+    assert re.findall(r'<span class="wf-fact[^"]*">([^<]+)</span>', me) == ["다시 띄울 차례"] * 2
 
 
 def test_list_layer_detail_and_now_share_one_word(conn):

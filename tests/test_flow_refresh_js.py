@@ -24,6 +24,7 @@ function boot(o){
   var doc = {readyState: 'complete', visibilityState: 'visible', activeElement: null, listeners: {},
     addEventListener: function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); },
     querySelector: function(s){
+      if (s === 'a[data-wtab=mine]') return W.tabEls.filter(function(a){ return a.attrs['data-wtab'] === 'mine'; })[0] || null;
       if (o.dom && s.charAt(0) === '#') return o.dom.ids[s.slice(1)] || null;
       if (s === '[data-pane=list]') return W.list;
       if (s === '[data-pane=detail]') return pane;
@@ -128,19 +129,19 @@ function boot(o){
   }});
   W.list = makeList(o.rows || 'LIST:issue-7,issue-8');
   W.pane = pane; W.doc = doc;
-  /* 제목 줄 탭(o.tabs = {work: 처음 수, …} — 키 차례대로 탭) — 서버 꼴(flow_view.tabs_html)의 뼈대: 탭 줄(`data-badtip`·`data-todayword`)
+  /* 제목 줄 탭(o.tabs = {work: 처음 수, …} — 키 차례대로 탭) — 서버 꼴(flow_view.tabs_html)의 뼈대: 탭 줄(`data-viewbar`·`data-todayword`)
      안 a[data-wtab], 수 칸은 [data-tn] 이 든 html 조각(스크립트가 insertAdjacentHTML 로 붙인다) */
   W.tabEls = [];
   if (o.tabs) {
     W.nav = El('nav');
-    W.nav.attrs['data-badtip'] = '문제 {n} — 탭을 누르면 빨간 행';
+    W.nav.attrs['data-viewbar'] = 'issues';
     W.nav.attrs['data-todayword'] = '오늘 ';
     W.tabEls = Object.keys(o.tabs).map(function(k){
       var a = El('a');
       a.attrs['data-wtab'] = k;
       a.parentNode = W.nav;
       a.focus = function(){ doc.activeElement = a; };
-      a.closest = function(s){ return s === 'a[data-wtab]' || s === 'nav[data-badtip]>a[role=tab]' ? a : s === '[data-badtip]' ? W.nav : null; };
+      a.closest = function(s){ return s === 'a[data-wtab]' || s === 'nav[data-viewbar=issues]>a[role=tab]' ? a : null; };
       a.querySelector = function(s){
         return s === '[data-tn]' ? a.children.filter(function(c){ return !c.removed && /\sdata-tn\b/.test(c.html || ''); })[0] || null : null; };
       a.insertAdjacentHTML = function(where, h){ if (where === 'beforeend') a.appendChild({html: h, remove: function(){ this.removed = true; }}); };
@@ -699,32 +700,19 @@ def test_failed_refresh_keeps_the_list_and_shows_time_retry_and_reason():
     assert got["last"]["removed"] is True and "30초 뒤" not in json.dumps(got, ensure_ascii=False)
 
 
-def test_refresh_redraws_tab_counts_from_the_fragment():
-    """제목 줄 탭(이슈 #20145 판 3 작업 3 → #20152 판 1 탭 둘) — 30초 조각 뿌리의 `data-tabcount` 로 탭 옆 수와 문제 표지를 고친다. 0 이면
-    수 칸이 사라지고, 문제가 있으면 수 앞에 채운 경고(`msr msr--fill`, 읽지 않는다)와 nav 의 `data-badtip` 올림 글."""
+def test_refresh_leaves_the_other_tabs_without_a_count():
+    """작업·끝남 탭에는 수가 없다(이슈 #20762) — 조각이 셈을 실어 와도 짓지 않는다. 목록이 아닌 조각은 「내가 할 일」의 수도 안 건드린다."""
     got = _run(r"""
-      var w = boot({tabs: {work: 1, mine: 0}}), r = {};
-      r.before = w.tabs();
+      var w = boot({tabs: {work: 0, mine: 0}}), r = {};
       w.intervals[0](); await flush();
-      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-7 TAB:work TABS:{"work":[2,1],"mine":[0,0]}'); await flush();
+      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-7 TAB:work TABS:{"work":[2,1],"mine":[1,0]}'); await flush();
       r.after = w.tabs();
-      w.intervals[0](); await flush();
-      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-7 TAB:work TABS:{"work":[3,0],"mine":[0,0]}'); await flush();
-      r.again = w.tabs();
       w.intervals[0](); await flush();
       w.reply(w.last(/\/issues\/flow$/), '<div class="alert"><b>못 받았다</b></div>'); await flush();
       r.kept = w.tabs();
       return r;
     """)
-    tn = '<span class="wf-tn" data-tn>{}</span>'.format
-    assert got["before"] == {"work": tn(1), "mine": None}
-    # 서버 `tab_num` 과 같은 꼴이다(앞 빈칸만 다르다 — 링크가 flex 라 보이는 사이는 gap 이다)
-    assert got["after"] == {"work": flow_view.tab_num({"n": 2, "bad": 1}), "mine": None}
-    assert got["after"]["work"] == ('<span class="wf-tn" data-tn title="문제 1 — 탭을 누르면 빨간 행">'
-                                    '<span class="msr msr--fill" aria-hidden="true">warning</span>2</span>')
-    assert got["again"] == {"work": tn(3), "mine": None}
-    assert tn(3) == flow_view.tab_num({"n": 3, "bad": 0})
-    assert got["kept"] == got["again"]                     # 목록이 아닌 조각은 탭도 그대로
+    assert got["after"] == got["kept"] == {"work": None, "mine": flow_view.tab_num(1)}
 
 
 def test_refresh_redraws_mine_tab_today_count():
@@ -740,9 +728,9 @@ def test_refresh_redraws_mine_tab_today_count():
       r.zero = w.tabs();
       return r;
     """)
-    assert got["after"] == {"work": None, "mine": flow_view.tab_num({"n": 3, "bad": 0}, today=True)}
+    assert got["after"] == {"work": None, "mine": flow_view.tab_num(3)}
     assert got["after"]["mine"] == '<span class="wf-tn" data-tn><span class="wf-tnw">오늘 </span>3</span>'
-    assert got["zero"] == {"work": flow_view.tab_num({"n": 1, "bad": 0}), "mine": None}
+    assert got["zero"] == {"work": None, "mine": None}
 
 
 def test_fragment_url_keeps_the_tab():

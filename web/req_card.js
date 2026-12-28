@@ -71,7 +71,7 @@
     }).catch(function(){delete form.dataset.busy;plain(form);});
   }
   document.addEventListener('submit',function(e){
-    var f=e.target;if(!f.matches||!f.matches('form[data-rq]')||f._rqPlain)return;
+    var f=e.target;if(!f.matches||!f.matches('form[data-rq]')||f._rqPlain||f.__sgGo)return;      /* 뒤의 것은 web/secretgate.js 가 묻고 다시 낸 폼 */
     if(!window.fetch||!window.nxToast||!window.URLSearchParams)return;   /* 알림을 못 띄우면 PRG 그대로 */
     e.preventDefault();run(f);
   });

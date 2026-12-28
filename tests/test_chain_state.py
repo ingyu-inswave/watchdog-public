@@ -1375,3 +1375,15 @@ def test_room_wait_beats_a_future_ledger_date(conn):
                       detail=json.dumps({"by": "date", "wake": {"k": 1, "date": _day(6), "room": 1, "cond": ""}}))
     k = _kind(conn, iid)
     assert (k["kind"], k["word"]) == ("wait", "예약 · 계정 여유가 돌아오면")
+
+
+def test_reservation_whose_failed_request_landed_again_says_the_condition(conn):      # #20757 꼴(이슈 #20762)
+    """깨울 대상이던 머지 요청이 실패했어도 같은 가지의 뒤 요청이 착지했으면 실패를 말하지 않고, 기계가 읽는 표지도 글에 안 남긴다."""
+    iid = _issue(conn, state="doing")
+    old = _merge(conn, iid, "failed", age_h=3)
+    tracker.update(conn, iid, body=_pans(DONE, _until(6, f"문이 배포됐다 [깨울 대상: 큐 {old}]")))
+    k = _kind(conn, iid)
+    assert k["short"] == f"큐 {old} 머지 실패" and k["left"] == {"failed": ("merge", old, 0), "wait": []}
+    _merge(conn, iid, "merged", age_h=2)
+    k = _kind(conn, iid)
+    assert k["kind"] == "resv" and k["short"] == "뜨면 먼저: 문이 배포됐다" and k["left"] == {"failed": None, "wait": []}

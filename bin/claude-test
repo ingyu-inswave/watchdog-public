@@ -118,7 +118,9 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
 **`--rerun <레인>=<이름> …`**(이슈 #20121 판 3): 그 시험만 그 레인의 자리와 env(`lane_place`)로 다시 돌고 인자마다
 `[claude-test] 다시 · <레인>=<이름> · 짐|통과|없음` 한 줄을 받은 차례로 찍는다. 레인은 레인 줄의 이름이고(발행 게이트는
 시험이 아니라 뺀다) 이름은 그 레인이 찍는 nodeid 다 — 첫 `=` 에서 가르고 줄은 받은 인자를 그대로 되울린다. 파라미터의
-한글은 pytest 가 찍는 이스케이프 꼴이든 풀어 쓴 꼴이든 같은 시험이다(이슈 #20363). 플러그인 훅
+한글은 pytest 가 찍는 이스케이프 꼴이든 풀어 쓴 꼴이든 같은 시험이다(이슈 #20363). **파일이나 클래스 이름만 주면 그 안의 시험을
+모두 돌아** 하나라도 지면 `짐`, 다 돌고 안 졌으면 `통과` 다(이슈 #20728). 돌 시험이 없으면 못 잰 것이다. 머지 워커와 main 전체
+시험(`gatefail.rerun`)이 부를 때만 그런 이름을 모이나로만 잰다 — import 에서 진 파일의 이름이라 안의 시험이 지는 것은 딴 일이다. 플러그인 훅
 레인은 파일 하나가 단위다. 꺼진 플러그인 레인(`off-plugins`)은 이름의 `plugins/<이름>/` 하나만 켜고 잰다. 픽스처 오류와 모듈 import 오류는 `짐`, 건너뛴 시험은 `통과`(안 진 것이다. 차례가 안 와 못 돌았다고 건너뛴 것(`NOT_RUN`)은 못 잰 것이다), 이 트리에 그 시험이
 없으면 `없음` 이다. 종료코드는 다 쟀으면 0, 하나라도 못 쟀으면 2 이고 못 잰 것은 줄이 없다(까닭은 stderr). 이 줄로 머지
 워커와 main 전체 시험이 누구 탓인지 정하므로 **짐작으로 찍지 않는다** — 수집이 깨져 있고 없고를 못 가리거나 이름을 못 읽으면
@@ -176,6 +178,7 @@ ROOT = root_of(WD)                              # 저장소 뿌리(#750 경고�
 sys.path.insert(0, WD)
 import pubgate  # noqa: E402 — 레인 (1) 목록(`lane1_runs`)은 CI·`bin/publish` 와 같이 쓴다
 from pubgate import PROJECT_PLUGINS  # noqa: E402 — 관제소 레포에 들지 않는 플러그인(레인 (2))
+import gatefail  # noqa: E402 — 파일 이름을 모이나로만 재라는 표지(`COLLECT_ENV`)와 차례를 못 받았다는 글(`NOT_RUN`)
 import wdhome  # noqa: E402 — `spk-venv` 자리(`run_spk`)
 import sitecfg  # noqa: E402 — 개인 묶음 자리 규칙(`personal_src`)의 정본. config 는 싣지 않는다(등록 표·DB 를 안 읽게)
 
@@ -1053,7 +1056,8 @@ def _print_pytest_lane(name, ok, summary, failed, flaky=()):
 # 꼴의 글을 찍을 수 있고 이름에 ` - ` 가 들 수 있다. nodeid 를 pytest 인자로 주지 않는 까닭: 없는 이름 하나가 사용법
 # 오류(rc=4)로 판 전체를 세운다 — 파일을 모은 뒤 고른다. 시험을 파일(실제 경로)과 `::` 뒤로 가리키므로 rootdir 과 무관하다.
 # 판정은 정해지는 대로 한 줄씩 덧붙인다 — 도중에 죽거나 시한을 넘겨도 그때까지 잰 것은 남고, 안 적힌 것이 못 잰 것이다.
-NOT_RUN = "시한 안에 차례가 안 와 못 쟀다"      # 이 글로 건너뛴 시험은 안 돈 것이다(`tests/vpc` 의 `NOT_RUN` 과 같은 글)
+NOT_RUN = gatefail.NOT_RUN                  # 이 글로 건너뛴 시험은 안 돈 것이다(`tests/vpc` 의 `NOT_RUN` 과 같은 글)
+NO_TESTS = "그 안에 돌 시험이 없다"
 _RERUN_CHILD = r"""
 import json, os, sys
 if sys.path[:1] == [""]:
@@ -1061,7 +1065,7 @@ if sys.path[:1] == [""]:
 import pytest
 
 with open(sys.argv[1], encoding="utf-8") as f:
-    files, want, tree, late = json.load(f)
+    files, want, tree, late, empty, collect_only = json.load(f)
 want, out = {tuple(w) for w in want}, sys.argv[2]
 # pytest 는 파라미터 이름의 ASCII 밖 글자를 이스케이프한다
 tree = {form for p in (tree, os.path.realpath(tree)) for form in (p, p.encode("unicode_escape").decode("ascii"))}
@@ -1083,13 +1087,15 @@ asked = {}                                  # 수집된 이름 → 그 시험을
 
 def say(k, verdict):
     with open(out, "a", encoding="utf-8") as f:
-        for name in asked.get(k, [k]):
+        for name in asked[k]:
             f.write(json.dumps([*name, verdict]) + "\n")
 
 
 class Judge:
     def __init__(self):
         self.collected, self.items, self.cur = {}, set(), None
+        self.sure, self.groups = set(), {}  # groups: 파일·클래스 이름 → 그 안에서 아직 안 끝난 시험들
+        self.missed = set()                 # 차례를 못 받은 시험이 든 이름
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_make_collect_report(self, collector):
@@ -1106,10 +1112,27 @@ class Judge:
             k = (p, escaped(n)) if (p, n) not in self.items and (p, escaped(n)) in self.items else (p, n)
             asked.setdefault(k, []).append((p, n))
         # ` - ` 에서 잘린 이름일 수 있으면 어느 시험을 물었는지 모른다 — 같은 이름의 시험이 따로 있어도 판정하지 않는다
-        sure = {(p, n) for p, n in asked if not any(q == p and m.startswith(n + " - ") for q, m in self.items)}
-        for k in sure - self.items:
-            self.not_an_item(k)
-        items[:] = [i for i in items if key(i) in sure]
+        self.sure = {(p, n) for p, n in asked if not any(q == p and m.startswith(n + " - ") for q, m in self.items)}
+        for k in self.sure - self.items:
+            if k in self.collected and not collect_only:
+                self.whole(k, items)
+            else:
+                self.not_an_item(k)
+        run = set().union(*self.groups.values())
+        items[:] = [i for i in items if key(i) in self.sure or i in run]
+
+    def whole(self, k, items):
+        # 파일이나 클래스의 이름 — 안의 시험을 모두 돌아야 안다. 모인 것만으로 「통과」라 하지 않는다(이슈 #20728)
+        def inside(c):
+            return c[0] == k[0] and (not k[1] or c[1].startswith(k[1] + "::"))
+        seen = {r for c, r in self.collected.items() if c == k or inside(c)}
+        tests = {i for i in items if inside(key(i))}
+        if "failed" in seen:
+            say(k, "짐")
+        elif tests:
+            self.groups[k] = tests
+        else:
+            say(k, "통과" if "skipped" in seen else empty)
 
     def not_an_item(self, k):
         path, name = k
@@ -1136,8 +1159,18 @@ class Judge:
     def pytest_runtest_protocol(self, item):
         self.cur = {"failed": False, "ended": False, "late": False}
         yield
-        if self.cur["ended"]:
-            say(key(item), "짐" if self.cur["failed"] else late if self.cur["late"] else "통과")
+        if not self.cur["ended"]:
+            return
+        verdict = "짐" if self.cur["failed"] else late if self.cur["late"] else "통과"
+        if key(item) in self.sure:
+            say(key(item), verdict)
+        for k in [k for k, left in self.groups.items() if item in left]:
+            self.groups[k].discard(item)
+            if verdict == late:
+                self.missed.add(k)
+            if verdict == "짐" or not self.groups[k]:
+                del self.groups[k]
+                say(k, late if verdict != "짐" and k in self.missed else verdict)
 
     def pytest_runtest_logreport(self, report):
         if self.cur is not None:
@@ -1163,15 +1196,15 @@ def _under_personal(path):
     return None
 
 
-def _rerun_pytest(lane, names, plugin=None, limit=None):
-    """pytest 레인 하나의 이름들 → ({이름: 짐|통과|없음}, 나머지를 못 잰 까닭). 이름은 레인이 찍는 nodeid 다(레인 cwd 기준).
-    `::` 없는 파일 이름은 수집 오류의 이름이라 **그 파일이 수집되나로만** 잰다. 파라미터를 뗀 이름은 그 시험이 아니다."""
+def _rerun_pytest(lane, names, plugin=None, limit=None, collect_only=False):
+    """pytest 레인 하나의 이름들 → ({이름: 짐|통과|없음}, {못 잰 이름: 까닭}). 이름은 레인이 찍는 nodeid 다(레인 cwd 기준).
+    파일이나 클래스의 이름은 안의 시험을 모두 돌아 재고, `collect_only` 면 모이나로만 잰다. 파라미터를 뗀 이름은 그 시험이 아니다."""
     personal = lane in ("plugin-personal", PERSONAL_PRECHECK_LANE)
     if personal and not os.path.isdir(PERSONAL or ""):
-        return {}, "개인 묶음이 없다"
+        return {}, dict.fromkeys(names, "개인 묶음이 없다")
     python = spk_python() if lane == SPK_LANE else sys.executable
     if not python:
-        return {}, "spk-venv 가 없다"
+        return {}, dict.fromkeys(names, "spk-venv 가 없다")
     cwd, env = lane_place(lane, plugin)
     got, want = {}, {}
     for name in names:
@@ -1190,13 +1223,13 @@ def _rerun_pytest(lane, names, plugin=None, limit=None):
         else:
             want[name] = (os.path.realpath(full), rest, os.path.relpath(full, cwd))
     if not want:
-        return got, "시험 이름으로 못 읽었다"
+        return got, {n: "시험 이름으로 못 읽었다" for n in names if n not in got}
     files = {real: rel for real, _rest, rel in want.values()}
     why = "이름이 시험 하나로 안 정해지거나 수집이 깨졌다"
     with tempfile.TemporaryDirectory(prefix="claude-test-rerun-") as tmp:
         req, out = os.path.join(tmp, "want.json"), os.path.join(tmp, "got.jsonl")
         with open(req, "w", encoding="utf-8") as f:
-            json.dump([list(files.values()), [w[:2] for w in want.values()], WD, NOT_RUN], f)
+            json.dump([list(files.values()), [w[:2] for w in want.values()], WD, NOT_RUN, NO_TESTS, collect_only], f)
         try:
             # 자식 출력은 버린다 — 시험이 판정 줄과 같은 꼴을 찍으면 그 줄이 판정으로 읽힌다
             p = subprocess.run([python, "-c", _RERUN_CHILD, req, out], cwd=cwd, env=_gate_env(_plugin_env(env), again=True),
@@ -1212,24 +1245,28 @@ def _rerun_pytest(lane, names, plugin=None, limit=None):
                     if line.endswith("\n"):         # 쓰다 죽은 줄은 버린다
                         path, rest, verdict = json.loads(line)
                         said[path, rest] = verdict
-    blind = {said.get(w[:2]) for w in want.values()} - {"짐", "통과", "없음"}
-    got.update({name: said[w[:2]] for name, w in want.items() if said.get(w[:2], NOT_RUN) != NOT_RUN})
-    return got, NOT_RUN if blind == {NOT_RUN} else why
+    blind = dict.fromkeys(names, why)
+    for name, w in want.items():
+        verdict = said.get(w[:2])
+        if verdict in (NOT_RUN, NO_TESTS):
+            blind[name] = verdict           # 제 까닭을 안다 — 같은 레인의 다른 시험이 시한을 넘겼어도 그것과 섞지 않는다(이슈 #20735)
+        elif verdict:
+            got[name] = verdict
+    return got, {n: said_why for n, said_why in blind.items() if n not in got}
 
 
-def _rerun_off(names):
+def _rerun_off(names, collect_only=False):
     """꺼진 플러그인 레인 → `_rerun_pytest` 와 같은 꼴. 레인처럼 이름의 `plugins/<이름>/` 하나만 켜고 플러그인마다 따로
     잰다 — 함께 켜면 레인과 다른 것을 잰다. 시한은 레인 하나에 건다."""
     groups = {}
     for name in names:
         m = re.match(r"plugins/([^/:]+)/", name)
         groups.setdefault(m[1] if m else None, []).append(name)
-    got, why, end = {}, "", time.monotonic() + RERUN_TIMEOUT_SEC
+    got, why, end = {}, {}, time.monotonic() + RERUN_TIMEOUT_SEC
     for plugin, group in groups.items():
-        done, rest = _rerun_pytest(OFF_LANE, group, plugin, max(0, end - time.monotonic()))
+        done, rest = _rerun_pytest(OFF_LANE, group, plugin, max(0, end - time.monotonic()), collect_only)
         got.update(done)
-        if len(done) < len(group):
-            why = rest
+        why.update(rest)
     return got, why
 
 
@@ -1248,10 +1285,11 @@ def _rerun_hooks(names):
             rc = subprocess.run([sys.executable, name], cwd=d, env=env, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=max(0, end - time.monotonic())).returncode
         except subprocess.TimeoutExpired:
-            return got, f"시한 {RERUN_TIMEOUT_SEC}초를 넘겼다"
+            why = f"시한 {RERUN_TIMEOUT_SEC}초를 넘겼다"
+            break
         if rc >= 0:
             got[name] = "짐" if rc else "통과"
-    return got, why
+    return got, {n: why for n in names if n not in got}
 
 
 def _one_printable_line(s):
@@ -1269,6 +1307,8 @@ def main_rerun(args):
     warn = wrong_tree_warning()
     if warn:
         print(f"[claude-test] 경고 : {warn}", file=sys.stderr)
+    # 부른 쪽이 게이트인가. 떼어 읽는다 — 물려주면 자식 시험이 부르는 `--rerun` 까지 모으기만 본다
+    collect_only = os.environ.pop(gatefail.COLLECT_ENV, "") == "1"
     lanes, why, got = {}, {}, {}
     for arg in args:
         lane, _eq, name = arg.partition("=")
@@ -1283,13 +1323,13 @@ def main_rerun(args):
             if lane == "plugin-hooks":
                 done, rest = _rerun_hooks(names)
             elif lane == OFF_LANE:
-                done, rest = _rerun_off(names)
+                done, rest = _rerun_off(names, collect_only)
             else:
-                done, rest = _rerun_pytest(lane, names)
+                done, rest = _rerun_pytest(lane, names, collect_only=collect_only)
         except Exception as e:      # noqa: BLE001 — 어떤 예외든 못 쟀다로 접는다
-            done, rest = {}, f"예외 {type(e).__name__}"
+            done, rest = {}, dict.fromkeys(names, f"예외 {type(e).__name__}")
         got.update({f"{lane}={n}": v for n, v in done.items()})
-        why.update({f"{lane}={n}": rest for n in names if n not in done})
+        why.update({f"{lane}={n}": w for n, w in rest.items()})
     for arg in args:
         if arg in got:
             print(f"[claude-test] 다시 · {arg} · {got[arg]}")

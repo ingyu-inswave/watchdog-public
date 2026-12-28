@@ -22,8 +22,7 @@ import issue_file_view
 import prompt_pieces
 import tracker
 import ui
-from config import OPS_SVC_BASE
-from issue_file import PartialSave, _size_label, _sq  # noqa: F401
+from issue_file import PartialSave, _size_label, _sq, fetch_out  # noqa: F401
 from issue_file_view import download_headers  # noqa: F401
 import wdhome
 
@@ -177,8 +176,7 @@ def prompt_block(key, rows):
         return ""
     lines = "\n".join(
         f"- {issue_file_view.prompt_label(r)} ({_size_label(r['bytes'])}) → "
-        f"{{wd_curl}} -s -o {prompt_pieces.protect(_sq(r['name']))} "
-        f"'{OPS_SVC_BASE}/projects/{key}/file/{r['id']}'"
+        f"{{wd_bin}}/watchdog fetch '/projects/{key}/file/{r['id']}' --out {prompt_pieces.protect(fetch_out(r['name']))}"
         for r in rows)
     return f'\n프로젝트 첨부 파일(참고자료 — 내려받아 확인하라):\n{lines}\n'
 

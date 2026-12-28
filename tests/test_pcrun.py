@@ -1457,3 +1457,17 @@ def test_local_fallback_writes_straight_into_out(repo, tmp_path):
     w.local = lambda argv, cwd, env, *, low_prio: seen.update(env) or 0
     rc, _ = _live(w, repo, out=str(tmp_path / "o"))
     assert rc == 0 and seen["WATCHDOG_PCRUN_OUT"] == str(tmp_path / "o") and (tmp_path / "o").is_dir()
+
+
+@pytest.mark.parametrize("code", ["cap_day", "cap_hour"])
+def test_over_the_traffic_cap_keeps_the_running_test_and_takes_no_new_one(repo, code):
+    """트래픽 한도를 넘어도 도는 시험은 끝까지 둔다(이슈 #20768) — 새 고르기에서만 빠진다."""
+    w = World([_pc("pc-b")])
+    w.polls = {"pc-b": [{"state": "running"}] * 10 + [{"state": "done", "rc": 0}]}
+    over = _pc("pc-b", takes=False, codes=(code,))
+    real = w.api
+    w.api = lambda a, f: (setattr(w, "board", [over]) if w.t > 0 else None) or real(a, f)
+    assert _go(w, repo, "batch", deadline=3600)[0] == 0
+    assert w.board == [over] and w.t >= pcrun.BOARD_S, "넘은 보드를 다시 읽은 뒤까지 돌았다"
+    assert not [c for c in w.calls if c[0] == "ssh" and c[2] == "cancel"]
+    assert [p["name"] for p in pcrun.candidates([over, _pc("pc-c", rank=2)], [], "batch")] == ["pc-c"]

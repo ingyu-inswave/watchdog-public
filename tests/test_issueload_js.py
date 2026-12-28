@@ -25,7 +25,7 @@ def _run(body):
 
 
 def test_loads_without_a_document():
-    assert _run("return Object.keys(P).sort();") == ["badge", "issueOf", "patchRow", "plan"]
+    assert _run("return Object.keys(P).sort();") == ["badge", "issueOf", "patchCell", "patchRow", "plan"]
 
 
 def test_badge_thresholds():

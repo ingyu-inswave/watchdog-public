@@ -100,7 +100,8 @@
   /* ── 이름표 자리 ── 머리 줄 높이를 안 늘리고 아무것도 안 덮는 자리를 잰다. 두 글자 폭(MIN)도 못 얻으면 감춘다.
      ① 폰 단계 껍데기(`#sg-head` 가 있는 문서): 머리가 서 있으면(둘째 단계부터) 머리 오른쪽 끝(CSS 가 108px 을 비워 두고, 제목이 짧아 더 남으면 그만큼 넓힌다), 아니면(첫 단계) 면 줄(`nav.sg-faces`)의 마지막 탭
         오른쪽 남는 자리, 모자라면 그 아래 요약 줄(`#sg-sum`)의 마지막 글줄 오른쪽 남는 자리.
-     ② 보통 화면(`.top`): 탭 머리(`.wf-tabs`, 이슈 화면)면 탭 줄 오른쪽 남는 자리(같은 줄의 칩 오른쪽 끝까지 잰다), 모자라면 요약 줄(`.sub`) 오른쪽 남는 자리.
+     ② 보통 화면(`.top`): 탭 머리(`.wf-tabs`, 이슈 화면)면 탭 줄 오른쪽 남는 자리(같은 줄의 칩 오른쪽 끝까지 잰다), 모자라면 요약 줄(`.sub`),
+        그것도 없으면 표지 줄(`data-app-name-room`, 이슈 화면 작업 탭의 첫 묶음 머리) 오른쪽 남는 자리.
         그 밖의 머리는 줄 흐름 안(`.appname`, CSS)이라 폭이 0 으로 셈해져 줄이 안 갈리고 남는 만큼만 선다.
      자리는 `data-nm`(`ab` = 잰 자리에 놓음, `head` = 껍데기 머리, 없음 = 줄 흐름)와 인라인 top·right·maxWidth·lineHeight 로 준다. */
   var MIN=26,GAP=8,HEAD=108,on=false,watched=false,paged=false,timer=0,sg=false;
@@ -136,33 +137,41 @@
     }
     return pick(c);
   }
-  /* 한 줄의 마지막 시각 줄 — `el` 안의 상자들 가운데 가장 아래에 있는 줄(세로로 겹치는 것 모두)의 {top, height, right} */
-  function lastRow(el){
+  /* 한 줄의 마지막 시각 줄 — `el` 안의 상자들 가운데 가장 아래에 있는 줄(세로로 겹치는 것 모두)의 {top, height, right}. end 가 있으면 그 앞까지만 */
+  function lastRow(el,end){
     try{
       var r=document.createRange(),l,i,b=null,right=0;
-      r.selectNodeContents(el);l=r.getClientRects();
+      r.selectNodeContents(el);if(end)r.setEndBefore(end);l=r.getClientRects();
       for(i=0;i<l.length;i++)if(l[i].width&&(!b||l[i].bottom>b.bottom))b=l[i];
       if(!b)return null;
       for(i=0;i<l.length;i++)if(l[i].width&&l[i].top<b.bottom-2&&l[i].bottom>b.top+2&&l[i].right>right)right=l[i].right;
       return {top:b.top,height:b.bottom-b.top,right:right};
     }catch(e){return null;}
   }
-  /* 폰 단계 칸 문서(`data-app-cell`) — 껍데기 첫 단계에 면 줄도 요약 줄도 없는 화면(결정·머지 큐·만든 순)은 칸 문서가 제 쪽 안에서 이미 그리는 줄 하나
+  /* 표지 줄(`data-app-name-room`)의 오른쪽 남는 자리 — 창 좌표 {top, h, lim(오른쪽 끝), room}. 줄이 없거나 안 보이면 null. 줄이 여럿이면(이슈 목록의
+     「세 열」은 열마다 하나다) 보이는 첫 줄이고, 이슈 목록의 묶음 머리는 줄 끝의 단추(「모두 보기」·「n건 더」)가 있으면 그 앞까지가 남는 자리다 */
+  function rowRoom(){
+    var row=Array.prototype.filter.call(document.querySelectorAll('[data-app-name-room]'),shown)[0],end,r,lim;
+    if(!row)return null;
+    end=row.matches('[data-pane=list] section > *')?row.querySelector(':scope > a, :scope > button'):null;if(!shown(end))end=null;
+    r=lastRow(row,end);
+    if(!r)return null;
+    lim=end?rect(end).left-GAP:rect(row).right-(parseFloat(getComputedStyle(row).paddingRight)||0);
+    return {top:r.top,h:r.height,lim:lim,room:lim-r.right-GAP};
+  }
+  /* 폰 단계 칸 문서(`data-app-cell`) — 껍데기 첫 단계에 이름이 설 자리가 없는 화면(결정·머지 큐·이슈 화면의 작업 탭과 만든 순)은 칸 문서가 제 쪽 안에서 이미 그리는 줄 하나
      (`data-app-name-room` 표지)의 오른쪽 남는 자리에 이름표를 놓는다. `wdNative` 는 위층 창(껍데기)에 있다(`T`). 껍데기 머리가 서 있거나 껍데기가 이미
      이름을 보이면(첫 단계 이슈 화면) 안 놓는다 — 이름은 하나만 보인다. 이름표는 문서(스크롤) 좌표의 `absolute` 라 그 줄과 함께 스크롤한다 */
   function cellSlot(){
-    var row=document.querySelector('[data-app-name-room]'),td,sh,sl,r,rr,pr,lim,vw,bp,b;
-    if(!row||!shown(row))return null;
+    var r=rowRoom(),td,sh,sl,b;
+    if(!r)return null;
     try{
       td=T.document;sh=td.getElementById('sg-head');sl=td.querySelector('[data-app-name]');
       if(shown(sh)||shown(sl))return null;
     }catch(e){return null;}
-    r=lastRow(row);
-    if(!r)return null;
-    rr=rect(row);pr=parseFloat(getComputedStyle(row).paddingRight)||0;lim=rr.right-pr;vw=document.documentElement.clientWidth;
-    bp=document.body&&getComputedStyle(document.body).position!=='static';
-    b=bp?rect(document.body):{top:-(window.pageYOffset||0),right:vw};
-    return pick([{m:'ab',top:r.top-b.top,h:r.height,right:b.right-lim,room:lim-r.right-GAP}]);
+    b=document.body&&getComputedStyle(document.body).position!=='static'?rect(document.body)
+      :{top:-(window.pageYOffset||0),right:document.documentElement.clientWidth};
+    return pick([{m:'ab',top:r.top-b.top,h:r.h,right:b.right-r.lim,room:r.room}]);
   }
   function topSlot(){
     var top=document.querySelector('.top'),tabs=null,sub=null,i,k,q,r,t,pr,lim,occ,l,c=[];
@@ -185,6 +194,7 @@
       c.push({m:'ab',top:r.top-t.top,h:r.height,right:pr,room:lim-occ-GAP});
     }
     if(shown(sub)&&(l=line(sub)))c.push({m:'ab',top:l.top-t.top,h:l.height,right:pr,room:lim-l.right-GAP});
+    if((l=rowRoom()))c.push({m:'ab',top:l.top-t.top,h:l.h,right:t.right-l.lim,room:l.room});
     return pick(c);
   }
   /* 줄 흐름 안의 이름표는 남는 자리가 MIN 이 안 되면 도로 감춘다. 머리가 아직 안 그려진 동안은(안 그려진 머리 안에서는 폭이 0 이다) 재지 않고 서 있게 둔다 */
@@ -234,8 +244,11 @@
       if(ro)els.forEach(function(e){ro.observe(e);});
       if(mo){
         if(sg&&document.body)mo.observe(document.body,{attributes:true,attributeFilter:['class']});
+        if(document.body&&document.querySelector('[data-app-name-room]')){
+          mo.observe(document.body,{childList:true,subtree:true});                        // 표지 줄은 화면이 다시 받아 갈아 끼운다
+          mo.observe(document.documentElement,{attributes:true,attributeFilter:['data-wc']});  // 이슈 목록의 「세 열」은 탭을 고르면 보이는 줄이 바뀐다
+        }
         if(nameEl.getAttribute('data-app-cell')!==null){
-          if(document.body)mo.observe(document.body,{childList:true,subtree:true});      // 칸 문서의 줄은 화면이 다시 받아 갈아 끼운다
           k=T!==window&&T.document&&T.document.querySelector('[data-app-name]');
           if(k)mo.observe(k,{attributes:true,attributeFilter:['hidden']});               // 껍데기의 이름표가 늦게 서거나 감춰지면 칸도 다시 잰다 — 둘이 서지도, 다 빠지지도 않게
         }
@@ -306,7 +319,7 @@
         if(!byBack()){shareSent(r.to);return;}
         delete r.up;jot(r);                              // 로그인이 풀려 로그인 화면으로 갔다가 물러났다 — 안 올랐다
       }
-      if(!form.classList.contains('upload-form'))form.addEventListener('submit',function(){var x=shared();if(x&&x.to===r.to){x.up=1;jot(x);}});
+      if(!form.classList.contains('upload-form'))window.addEventListener('submit',function(e){if(e.target!==form||e.defaultPrevented)return;var x=shared();if(x&&x.to===r.to){x.up=1;jot(x);}});      /* 창에서 듣는다 — 비밀값 문이 막은 것은 안 올랐다 */
       if(r.put)return;
       r.put=1;jot(r);
       inp=form.querySelector('input[type=file]');

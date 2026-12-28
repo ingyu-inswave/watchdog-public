@@ -127,7 +127,7 @@ def briefed(home, monkeypatch, tmp_path):  # noqa: F811
     import project_file
     import tracker
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
-    for m in (config, issues, issue_file_view, project_file):
+    for m in (config, issues, issue_file_view):
         monkeypatch.setattr(m, "OPS_SVC_BASE", BASE)
     monkeypatch.setattr(config, "_site", lambda key, default=None: BASE if key == "console.url" else default)
     said, conn = [], tracker.connect()
@@ -151,28 +151,24 @@ def briefed(home, monkeypatch, tmp_path):  # noqa: F811
     return row, said
 
 
-@pytest.mark.parametrize("at", ["관제소", "작업자"])
-def test_세션에게_주는_curl_은_그_세션이_도는_PC_의_길이다(home, briefed, at):  # noqa: F811
-    """글은 관제소가 짓고 세션이 도는 PC 가 채운다. 사람 글 속의 자리표시는 안 채워진다."""
+def test_세션에게_주는_받기_줄은_그_PC_의_명령이다(briefed):  # noqa: F811
+    """글은 관제소가 짓고 세션이 도는 PC 가 채운다. 어느 길로 콘솔에 닿을지는 그 PC 의 `watchdog fetch` 가 고른다. 사람 글 속의 자리표시는 안 채워진다."""
     import config
     import issues
     import prompt_pieces
     row, said = briefed
-    built, sock = issues.session_prompt(row), home / "run" / "console.sock"
-    if at == "작업자":
-        owner.write(False, 2, "tower")
-        os.symlink("console.none.sock", sock)
-    curl = f"curl --noproxy '*' --unix-socket {sock} -s" if at == "작업자" else "curl -s"
+    built = issues.session_prompt(row)
     for text in (prompt_pieces.fill_machine(built), prompt_pieces.fill_machine(issues.reinterpret_prompt(row))):
-        lines = [x.partition("curl")[1] + x.partition("curl")[2] for x in text.splitlines() if "curl" in x]
-        assert lines and all(x.startswith(f"{curl} ") for x in lines)
+        lines = [x for x in text.splitlines() if "watchdog fetch" in x]
+        assert lines and all(f"{config.CLI_BIN}/watchdog fetch '/" in x for x in lines) and "curl " not in text
         left = text
         for x in said:
             left = left.replace(x, "")
-        assert "{wd_" not in left and "{{wd_" not in text and config.CLI_BIN in text
+        assert "{wd_" not in left and "{{wd_" not in text
     text = prompt_pieces.fill_machine(built)
-    assert [x for x in said if x not in text] == [] and text.count("curl ") == 3
-    assert f"  {curl} {BASE}/projects/pj/brief\n" in text and f"{curl} -o '파일{MARK}' '{BASE}/issues/{row['id']}/file/" in text
+    assert [x for x in said if x not in text] == [] and text.count("watchdog fetch ") == 3
+    assert f"  {config.CLI_BIN}/watchdog fetch '/projects/pj/brief'\n" in text
+    assert f"{config.CLI_BIN}/watchdog fetch '/issues/{row['id']}/file/" in text and f"--out '파일{MARK}'\n" in text
 
 
 @pytest.mark.parametrize("kind", ["대화", "임시 조수"])
@@ -188,5 +184,5 @@ def test_첨부를_싣는_다른_글도_같다(briefed, monkeypatch, kind):
     built = plainchat.wake_prompt(row) if kind == "대화" else tempsec.build_prompt(conn, row)
     conn.close()
     text = prompt_pieces.fill_machine(built)
-    assert f"curl -s -o '파일{MARK}'" in text and f"설명{MARK} — 파일{MARK}" in text and "{{wd_" not in text and "{wd_curl}" not in text
+    assert f"--out '파일{MARK}'" in text and f"설명{MARK} — 파일{MARK}" in text and "{{wd_" not in text and "{wd_bin}/watchdog" not in text
     assert issues

@@ -36,6 +36,7 @@ import heavyline
 import mirror
 import owner
 import pcagent
+import pcnet
 import pcperf
 import pcwait
 import wdhome
@@ -45,7 +46,10 @@ ON_MODES = ("always", "sometimes")
 SEATS_MAX = 64              # 세션 자리의 위끝. 작업자 넷에 산 세션 100 이 합격선이라 한 PC 에 25 는 들어야 한다
 OFF_UNTIL_ON = -1           # off_until 의 「다시 켤 때까지」 표지
 FIELDS = ("name", "ssh", "slots", "jobs", "session_slots", "on_mode", "rank",
-          "only_on_power", "only_on_net", "wd_dir")
+          "only_on_power", "only_on_net", "wd_dir", "net_cap_gb", "net_hour_gb", "net_over")
+NET_OVER = ("hold", "alert")  # 트래픽 한도를 넘으면 — 새 일을 안 보낸다 | 알리기만(이슈 #20768)
+NET_CAP_MAX = 100000          # GB
+_NET_DEFAULTS = {"net_cap_gb": 0, "net_hour_gb": 0, "net_over": "hold"}
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
 _SSH_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
@@ -120,9 +124,15 @@ def validate(form):
     wd_dir = form.get("wd_dir", "")
     if wd_dir and not _DIR_RE.fullmatch(wd_dir):
         raise Refused("관제소 디렉터리는 `/` 로 시작하는 절대 경로여야 한다")
+    # `0` 은 저장된 「제한 없음」을 그대로 되보내는 부른 쪽의 것이다
+    caps = {key: 0 if form.get(key, "") in ("", "0") else _int(form, key, 1, NET_CAP_MAX, label)
+            for key, label in (("net_cap_gb", "하루 트래픽 한도"), ("net_hour_gb", "1시간 트래픽 한도"))}
+    net_over = form.get("net_over", "") or "hold"
+    if net_over not in NET_OVER:
+        raise Refused("한도를 넘으면 할 일은 hold 나 alert 여야 한다")
     return {"name": name, "ssh": ssh, "slots": slots, "jobs": jobs, "session_slots": session_slots,
             "on_mode": on_mode, "rank": rank, "only_on_power": 1 if form.get("only_on_power") == "1" else 0,
-            "only_on_net": net, "wd_dir": wd_dir}
+            "only_on_net": net, "wd_dir": wd_dir, **caps, "net_over": net_over}
 
 
 def rows(conn):
@@ -136,13 +146,12 @@ def get(conn, name):
 
 
 def add(conn, fields, now):
-    """`validate` 가 낸 칸 사전을 새 행으로. 있는 이름이면 `Refused`."""
-    ts = _stamp(now)
+    """`validate` 가 낸 칸 사전을 새 행으로. 있는 이름이면 `Refused`. 트래픽 한도 칸이 빠진 사전에는 공장값을 채운다."""
+    ts, fields = _stamp(now), {**_NET_DEFAULTS, **fields}
+    cols = (*FIELDS, "created", "updated")
     try:
-        conn.execute(
-            "INSERT INTO pc(name, ssh, slots, jobs, session_slots, on_mode, rank, only_on_power, only_on_net,"
-            " wd_dir, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (*(fields[k] for k in FIELDS), ts, ts))
+        conn.execute(f"INSERT INTO pc({', '.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                     (*(fields[k] for k in FIELDS), ts, ts))
         conn.commit()
     except sqlite3.IntegrityError:
         conn.rollback()
@@ -150,9 +159,9 @@ def add(conn, fields, now):
 
 
 def update(conn, name, fields, now):
-    """`name` 행의 등록 칸을 고친다(`created`·빼 두기 칸은 그대로, 이름 칸은 `name` 인자가 정한다). 행이 없으면 False."""
-    cols = [k for k in FIELDS if k != "name"]
-    cur = conn.execute(f"UPDATE pc SET {', '.join(k + '=?' for k in cols)}, updated=? WHERE name=?",
+    """`name` 행의 등록 칸 가운데 `fields` 에 있는 것을 고친다(`created`·빼 두기 칸은 그대로, 이름 칸은 `name` 인자가 정한다). 행이 없으면 False."""
+    cols = [k for k in FIELDS if k != "name" and k in fields]
+    cur = conn.execute(f"UPDATE pc SET {''.join(k + '=?, ' for k in cols)}updated=? WHERE name=?",
                        (*(fields[k] for k in cols), _stamp(now), name))
     conn.commit()
     return cur.rowcount > 0
@@ -1171,8 +1180,9 @@ AGENT_MIN = 4               # 일을 받을 수 있는 가장 낮은 PC 쪽 프�
 PERF_AGENT_MIN = 5          # 성능 탭의 `perf` 동사가 든 판
 COPY_AGENT_MIN = 6          # 관제소의 사본을 받는 `copy-*` 동사가 든 판 — 일을 받는 것과는 상관없다
 LINE_AGENT_MIN = 8          # 한 줄의 실행(submit 의 `line`, 이슈 #20701)을 아는 판 — 그 아래는 그 칸을 버린다
-REASONS = ("off", "unseen", "down", "auth", "agent", "power", "net", "closed", "busy")
+REASONS = ("off", "unseen", "down", "auth", "agent", "power", "net", "closed", *pcnet.CODES, "busy")
 TAKEN_OUT = ("off", "power", "net", "closed")      # 사람·조건이 뺀 것 — 과부하(`busy`)는 안 센다
+# 트래픽 한도(`pcnet.CODES`)는 `TAKEN_OUT` 에 안 넣는다 — 도는 시험을 취소하고 옮기면 처음부터 다시 받아 전체 양이 오히려 는다(이슈 #20768)
 
 
 def _hm(t, now):
@@ -1199,7 +1209,7 @@ def _in_net(addrs, cidr):
 
 def reasons(row, st, now):
     """이 PC 가 지금 일을 안 받는 까닭들(`REASONS` 차례). 비었으면 받는다. `st` 는 표본 상태 사전
-    `{"kind", "err", "at", "last_ok_at", "sample"}` 또는 None(아직 한 번도 안 쟀다)."""
+    `{"kind", "err", "at", "last_ok_at", "sample", "traffic"}` 또는 None(아직 한 번도 안 쟀다). `traffic` 이 없으면 트래픽은 안 잰 것이다."""
     out = []
 
     def add(code, text):
@@ -1231,6 +1241,9 @@ def reasons(row, st, now):
         add("net", "사내망 밖이다")
     if sample.get("accepting") is False:
         add("closed", "PC 에서 닫음")
+    if row.get("net_over", "hold") == "hold":
+        for hit in pcnet.over(row, st.get("traffic")):
+            add(hit["code"], hit["text"])
     if overloaded(sample):
         add("busy", "과부하")
     return out
@@ -1275,6 +1288,7 @@ def board(rows, states, now, busy=None, runs=None, busy_load=0, session_up=()):
     `queued` 는 아직 PC 에 안 올라가 자리를 안 쓴다. 안 주면 `busy` 는 `{이름: 지금 도는 일 수}` 그대로(없으면 0)이고 `"runs"` 는 빈 목록.
     `"waits"` 는 그 PC 의 자리를 기다리는 행들(`pcwait.waits`, 이슈 #20631)이다.
     `crowded` 는 바쁜 PC 인가다(`crowded`, 문턱 `busy_load` % — 안 주면 늘 거짓). `session_up` 은 세션이 뜰 수 있는 PC 인가다(`session_pcs`).
+    `traffic` 은 그 PC 의 트래픽(`pcnet.Meter.look`, 안 쟀으면 None — 이슈 #20768).
     `at` 은 그 PC 를 마지막으로 부른 벽시계 시각(안 쟀으면 None) — 닿지 않은 PC 도 언제 쟀는지 화면이 말한다(K1)."""
     out = []
     waiting = [{k: v for k, v in w.items() if k != "holders"} for w in pcwait.waits(runs or (), now)]
@@ -1286,6 +1300,7 @@ def board(rows, states, now, busy=None, runs=None, busy_load=0, session_up=()):
         out.append({**row, "takes": not why, "reasons": why, "reach": bool(st) and st["kind"] == "ok",
                     "kind": st["kind"] if st else None, "err": st["err"] if st else "", "at": st.get("at") if st else None,
                     "last_ok_at": st.get("last_ok_at") if st else None, "sample": st.get("sample") if st else None,
+                    "traffic": st.get("traffic") if st else None,
                     "crowded": crowded(st.get("sample") if st else None, busy_load), "session_up": row["name"] in session_up,
                     "busy": taken, "runs": running, "waits": [w for w in waiting if w["pc"] == row["name"]], "free": 0 if why else max(0, row["slots"] - taken)})
     return out
@@ -1355,6 +1370,12 @@ def _spawn(fn, *args):
     threading.Thread(target=fn, args=args, name="pc-fast-ssh", daemon=True).start()
 
 
+def _box_id(ssh, data):
+    """누적 바이트가 어느 기계의 것인지 가르는 글(`pcnet.Meter.feed`). 호스트 이름만으로는 이름이 같은 다른 기계로 대상을 바꾼 것을 못 가른다."""
+    host = data.get("host") if isinstance(data, dict) else None
+    return f"{ssh} {host if isinstance(host, str) else ''}"
+
+
 class Sampler:
     """PC 들을 재는 회차 둘. `tick`(온 회차)과 `fast`(빠른 회차)는 저마다 스레드 하나만 부르고, `view`·`kick`·`watch`·`remote` 는
     아무 스레드나 부른다.
@@ -1363,18 +1384,22 @@ class Sampler:
     - 빠른 회차는 성능 탭이 보는 동안만(`watch`) 돌고 `RemoteSampler` 와 그 PC 의 `sample` 만 새로 한다 — 알림과 일 고르기가 읽는
       판정을 화면을 열었는지에 매이게 하지 않는다.
     - 답은 온 대로 그 PC 몫만 들인다. 한 PC 의 ssh 가 매달려도 다른 PC 의 값이 그것을 기다리지 않는다.
+    - 트래픽(`pcnet.Meter`, 이슈 #20768)은 온 회차만 센다 — 차이를 내는 바탕이 하나여야 한다. 상태의 `traffic` 은 `sample` 밖에 둔다(빠른
+      회차가 `sample` 을 통째로 갈아 끼운다). 파일은 `state_path` 의 폴더에 두고, 정해 주지 않았으면 부를 때의 `config.PCS_STATE_PATH` 곁이다.
 
     상태 사전(`_states`)은 바꿀 때마다 통째로 갈아 끼우고 안의 사전도 고치지 않는다 — `view` 가 잠금 없이 읽는다.
     `perf` 답의 `z` 에는 명령줄 원문이 있다 — `RemoteSampler.feed` 말고는 아무 데도 넘기거나 남기지 않는다.
     `now` 는 `clock`(단조 시계)이고 상태에 적는 시각은 `wall`(epoch)이다."""
 
     def __init__(self, *, rows_fn, runner=None, key=None, box_view=None, local_stat=None,
-                 clock=time.monotonic, wall=time.time, state_path=None, runs_fn=None):
+                 clock=time.monotonic, wall=time.time, state_path=None, runs_fn=None, local_counts=None):
         self._rows_fn, self._runner, self._key = rows_fn, runner, key
         self._runs_fn = runs_fn             # `wall -> live_runs 행들` — 없으면 `busy` 는 0
         self._box_view = box_view or (lambda: boxstat.SAMPLER.view())
         self._local_stat = local_stat or pcagent.stat
         self.clock, self._wall, self._state_path = clock, wall, state_path
+        self._local_counts = local_counts or pcnet.local_counts
+        self._meter = pcnet.Meter(lambda: os.path.join(os.path.dirname(self._state_path or config.PCS_STATE_PATH), pcnet.FILE))
         self._spawn = _spawn
         self.wake, self.fast_wake = threading.Event(), threading.Event()
         self._lock = threading.Lock()       # `_rest`·`_far`·`_watch`·`_states` 갈아 끼우기 몫
@@ -1467,8 +1492,8 @@ class Sampler:
         far.bases = far.bases + 1 if base else 0
         far.soon = self.clock() + FAST_BASE_S if far.bases == 1 else None
 
-    def _apply(self, old, reply, local):
-        """앞 상태 + 이번 답 → 새 상태 사전. kind 가 ok 가 아니면 표본만 비우고 last_ok_at·hist 는 둔다."""
+    def _apply(self, name, old, reply, local):
+        """앞 상태 + 이번 답 → 새 상태 사전. kind 가 ok 가 아니면 표본만 비우고 last_ok_at·hist·traffic 은 둔다."""
         wall = self._wall()
         sample, kind, err = None, reply.kind, reply.err
         if kind == "ok":
@@ -1483,7 +1508,7 @@ class Sampler:
             hist.append({"at": wall, **{k: sample.get(k) for k in _HIST_KEYS}})
             hist = hist[-KEEP:]
         return {"kind": kind, "err": err if kind != "ok" else "", "at": wall, "last_ok_at": last_ok,
-                "sample": sample, "hist": hist}
+                "sample": sample, "hist": hist, "traffic": self._meter.look(name, wall)}
 
     def _full(self, name, far, now):
         """온 회차의 PC 하나 — 부르고 바로 들인다. → (새 상태, 답의 갈래)."""
@@ -1502,8 +1527,10 @@ class Sampler:
         with far.lock:
             if words[0] == "perf" and reply.kind == "ok":
                 self._feed(name, far, words, reply.data)
+                if not far.sick:                # `far.lock` 안이라 수집기의 누적은 방금 먹인 답의 것이다
+                    self._meter.feed(name, _box_id(far.ssh, reply.data), reply.data.get("mono"), far.sampler.net_counts(), self._wall())
             with self._lock:
-                st = self._apply(self._states.get(name), reply, False)
+                st = self._apply(name, self._states.get(name), reply, False)
                 far.full = far.tired = False
                 if st["sample"]:
                     far.version = _num(st["sample"]["version"]) or 0
@@ -1523,7 +1550,10 @@ class Sampler:
             futs = {n: pool.submit(self._full, n, far, now) for n, far in jobs}
             for r in rows:
                 if r["ssh"] == "local":
-                    st = new[r["name"]] = self._apply(new.get(r["name"]), self._local(), True)
+                    reply = self._local()
+                    if reply.kind == "ok":          # 호스트 이름이 답에 있다 — 답이 없으면 어느 기계의 누적인지 모른다
+                        self._meter.feed(r["name"], _box_id("local", reply.data), self.clock(), self._local_counts(), self._wall())
+                    st = new[r["name"]] = self._apply(r["name"], new.get(r["name"]), reply, True)
                     with self._lock:
                         self._states = {**self._states, r["name"]: st}
             for n, f in futs.items():
@@ -1534,6 +1564,8 @@ class Sampler:
         wall = self._wall()
         runs = self._runs_fn(wall) if self._runs_fn else None
         write_state(self._state_path or config.PCS_STATE_PATH, board(rows, new, wall, runs=runs, session_up=session_pcs(rows)), wall)
+        self._meter.keep(r["name"] for r in rows)
+        self._meter.save()
 
     def fast(self, now):
         """빠른 회차 — 때가 된 PC 를 띄우기만 하고 답을 기다리지 않는다. → 다음에 볼 때까지 초, 보는 이가 없으면 None."""
@@ -1737,6 +1769,9 @@ def list_lines(board, now):
             parts.append(f"메모리 {100 - s['mem_avail_pct']:.0f}%")
         if p.get("runs"):
             parts.append(f"도는 실행 {len(p['runs'])}")
+        if t := p.get("traffic"):
+            day, hour = (f"{pcnet.gb(t[k])}{f'/{cap}' if (cap := p.get(col)) else ''}GB" for k, col in (("day", "net_cap_gb"), ("hour", "net_hour_gb")))
+            parts.append(f"트래픽 오늘 {day} · 1시간 {hour}")
         out.append(f"{p['name']}  받는다  {' · '.join(parts)}  {jobs}")
     return out
 

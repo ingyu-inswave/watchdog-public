@@ -986,7 +986,8 @@ DB 의 빈 `pc` 는 관제소 PC 이고 `sessguard.elsewhere` 의 빈 글은 「
 어느 PC 의 것인지 스스로 정하지 않고 콘솔에 묻습니다(그물 `tests/test_far_cli.py`). 관제소가 작업자에 시킨 일의 몸통도 `here=True` 로 묻지 않고 합니다.
 
 콘솔에는 `config.cli_request` 나 `config.console_opener` 로 닿습니다. 작업자에서는 다리가 넘긴 `run/console.sock` 을 지납니다. 발사문과 대화 글에서
-세션에게 콘솔을 `curl` 로 부르게 하는 줄은 `{wd_curl}` 로 적습니다. `{wd_bin}` 같은 자리표시는 세션이 도는 PC 가 채우므로, 다른 PC 의 세션에 넣거나
+세션에게 콘솔의 파일이나 화면을 받게 하는 줄은 `{wd_bin}/watchdog fetch '<경로>'` 로 적습니다. 토큰 없는 `curl` 은 직접 주소의 문(이슈 #20757)에
+막힙니다. `{wd_bin}` 같은 자리표시는 세션이 도는 PC 가 채우므로, 다른 PC 의 세션에 넣거나
 부탁에 싣는 글은 채우지 않은 채 보냅니다. `bin/notify` 는 작업자에서
 관제소에 닿지 못하면 제 발송처로 보내지 않고 1 로 끝납니다.
 

@@ -1,7 +1,7 @@
 """앱 안 이름표 자리(이슈 #20594 판 2 고침 1회차) — 진짜 콘솔을 터치 폰 꼴 브라우저로 열어 잰다(`tests/live/app-name.mjs`).
 
-`wdNative.many === true` 일 때 ① 폰 단계 껍데기의 첫 단계(머리 줄 없음, 이슈 화면)에는 면 줄 오른쪽 끝 남는 자리에, ② 둘째 단계(머리가 선다)에는
-머리 오른쪽에, ③ 보통 화면의 이슈 탭 머리에는 탭 줄 오른쪽 끝(모자라면 요약 줄 오른쪽 끝)에 이름이 서고, 어느 것도 줄 높이를 늘리거나 다른 것을 덮지 않는다.
+`wdNative.many === true` 일 때 ① 이슈 화면의 작업 탭에는 첫 묶음 머리(「내 차례」) 오른쪽 끝에(폰 단계 껍데기의 첫 단계는 칸 문서가, 보통 화면은 머리의
+이름표가 놓는다. 탭 줄은 폭을 다 쓰고 부제는 없다), ② 둘째 단계(머리가 선다)에는 머리 오른쪽에 이름이 서고, 어느 것도 줄 높이를 늘리거나 다른 것을 덮지 않는다.
 짧은 이름(집·회사)은 360 에서도 통째로 선다. `many` 가 아니면 아무것도 안 선다. 브라우저가 없으면 건너뛴다."""
 import json
 import os
@@ -32,9 +32,9 @@ def test_the_name_stands_on_the_first_stage_step_the_head_and_the_plain_issue_he
     runs = []
     for w in (390, 360):
         for tag, nm in (("long", LONG), ("short", SHORT)):
-            runs += [dict(name=f"first-{w}-{tag}", w=w, path="/issues", stage=1, many=True, native_name=nm),
+            runs += [dict(name=f"first-{w}-{tag}", w=w, path="/issues", stage=1, many=True, native_name=nm, cell=1),
                      dict(name=f"plain-{w}-{tag}", w=w, path="/issues", stage=0, many=True, native_name=nm)]
-        runs += [dict(name=f"first-{w}-one", w=w, path="/issues", stage=1, many=False, native_name="A"),
+        runs += [dict(name=f"first-{w}-one", w=w, path="/issues", stage=1, many=False, native_name="A", cell=1),
                  dict(name=f"plain-{w}-one", w=w, path="/issues", stage=0, many=False, native_name="A"),
                  dict(name=f"plain-{w}-old", w=w, path="/issues", stage=0),
                  dict(name=f"head-{w}-long", w=w, path=f"/issues/{FIX['issue']}", stage=1, many=True, native_name=LONG),
@@ -44,26 +44,27 @@ def test_the_name_stands_on_the_first_stage_step_the_head_and_the_plain_issue_he
     for w in (390, 360):
         for tag, nm in (("long", LONG), ("short", SHORT)):
             for kind in ("first", "plain"):
-                r = got[f"{kind}-{w}-{tag}"]
+                r, one = got[f"{kind}-{w}-{tag}"], got[f"{kind}-{w}-one"]
+                if kind == "first":
+                    assert r["shell"]["label"] is None and r["shell"]["faces"] == one["shell"]["faces"]      # 하나만 보인다. 탭 높이가 그대로다
+                    r, one = r["cell"], one["cell"]
+                    assert (r["rowH"], r["docH"]) == (one["rowH"], one["docH"])          # 묶음 머리와 문서 높이가 안 는다
+                else:
+                    assert r["heights"] == one["heights"] and r["faces"] == one["faces"] and r["row"] == one["row"], (w, r, one)
+                    assert r["row"][1] <= r["label"]["box"][1] and r["label"]["box"][3] <= r["row"][3]      # 첫 묶음 머리 안이다(새 줄이 아니다)
                 assert r["label"], (kind, w, tag, r)                                   # 이름이 보인다
                 if tag == "short":
                     assert r["label"]["text"] == "집"                                  # 짧은 이름은 360 에서도 통째로
                 else:
-                    assert r["label"]["text"] == LONG and r["label"]["cut"]             # 스무 자까지 다 싣고, 자리가 모자라면 말줄임(CSS)
+                    assert r["label"]["text"] == LONG                                   # 스무 자까지 다 싣고, 자리가 모자라면 말줄임(CSS)
                 assert r["label"]["nm"] == "ab"
                 assert r["over"] == [], (kind, w, tag, r["over"])                      # 아무것도 안 덮는다
                 assert r["scroll"][0] == r["scroll"][1]                                # 가로 넘침 없음
-                one = got[f"{kind}-{w}-one"]
-                assert r["heights"] == one["heights"], (kind, w, r["heights"], one["heights"])    # 머리·탭 줄·요약 줄 높이가 안 는다
-                assert r["faces"] == one["faces"]                                      # 탭 높이가 그대로(눌러지는 크기를 안 줄인다)
-            # 첫 단계의 이름표는 면 줄이나 그 아래 요약 줄 안에 선다(새 줄이 아니다)
-            first, hs = got[f"first-{w}-{tag}"]["label"]["box"], got[f"first-{w}-{tag}"]["heights"]
-            assert first[1] >= 0 and first[3] <= hs[2] + hs[3]
         for k in ("one", "old"):
             for kind in ("first", "plain"):
                 r = got.get(f"{kind}-{w}-{k}")
                 if r:
-                    assert r["label"] is None, (kind, w, k)                            # many 가 아니면 아무것도 안 는다
+                    assert (r["cell"] if kind == "first" else r)["label"] is None, (kind, w, k)                            # many 가 아니면 아무것도 안 는다
         hd, one = got[f"head-{w}-long"], got[f"head-{w}-one"]
         assert hd["label"] and hd["label"]["nm"] == "head" and hd["heights"][0] == one["heights"][0] and hd["over"] == []
         assert one["label"] is None
@@ -128,4 +129,4 @@ def test_the_name_stands_in_the_count_line_of_the_made_view(live, tmp_path):
             assert (c["rowH"], c["docH"]) == (one["rowH"], one["docH"]) and c["scroll"][0] == c["scroll"][1]
             assert r["shell"]["label"] is None
         assert got[f"tap-{w}"]["cell"]["label"] and got[f"tap-{w}"]["shell"]["label"] is None, got[f"tap-{w}"]
-        assert got[f"back-{w}"]["cell"]["label"] is None and got[f"back-{w}"]["shell"]["label"] and got[f"back-{w}"]["shell"]["over"] == [], got[f"back-{w}"]
+        assert got[f"back-{w}"]["cell"]["label"] and got[f"back-{w}"]["shell"]["label"] is None and got[f"back-{w}"]["cell"]["over"] == [], got[f"back-{w}"]

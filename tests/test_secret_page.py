@@ -12,6 +12,7 @@ import retract
 import secret_page
 import secretask
 import secretstore
+import sessguard
 import tracker
 import ui
 from helpers import LiveConsole
@@ -217,3 +218,67 @@ def test_push_card_goes_to_the_value_page(conn):
     later = tracker.add_decision(conn, iid, title="고를 것", body="b", options=["가", "나"])
     (g,) = wpcard._decision_groups(conn, "2000-01-01", {}).values()
     assert g["url"] == f"/decisions?d={later}"
+
+
+def test_file_button_and_nameless_input(conn):
+    """「파일에서 읽기」는 스크립트가 켜야 보이고(`data-sec-js hidden`), 파일 칸에는 `name` 이 없어 폼에 실리지 않는다(이슈 #20765)."""
+    _iid, did = _card(conn)
+    with LiveConsole() as c:
+        page = c.get(f"/secret/{did}")[1]
+    form = re.search(r'<form[^>]*id="sec-put">.*?</form>', page, re.S)[0]
+    button = re.search(r'<button[^>]*data-sec-pick[^>]*>파일에서 읽기</button>', form)[0]
+    assert 'type="button"' in button and "data-sec-js" in button and " hidden" in button
+    pick = re.search(r'<input[^>]*type="file"[^>]*>', form)[0]
+    assert "name=" not in pick and " hidden" in pick and f'data-max="{secretstore.MAX_BYTES}"' in pick
+
+
+def _filled(conn):
+    iid, did = _card(conn)
+    with LiveConsole() as c:
+        assert _post(c, did, do="put", value=VALUE)[0] == 303
+    return iid, did
+
+
+def _idle_note(did):
+    with LiveConsole() as c:
+        page = c.get(f"/secret/{did}")[1]
+    assert "들어 있다" in page
+    return "도는 세션이 없다" in page, page
+
+
+def test_idle_note_with_link_when_no_session_runs(conn, monkeypatch):
+    iid, did = _filled(conn)
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **kw: [])
+    said, page = _idle_note(did)
+    assert said and re.search(rf'<a class="btn ghost" href="{ui.base()}/issues/{iid}">', page)
+
+
+def test_no_idle_note_while_a_session_runs(conn, monkeypatch):
+    iid, did = _filled(conn)
+    tracker.add_session(conn, iid, "t", claude_sid="FAKE-sid", bg_id="FAKEbg01")
+    row = {"sid": "FAKE-sid", "bg": "FAKEbg01", "status": "idle", "cwd": "", "sock": "", "kind": "bg", "name": ""}
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **kw: [row])
+    assert not _idle_note(did)[0]
+
+
+def test_no_idle_note_when_sessions_are_unknown(conn, monkeypatch):
+    """목록을 못 읽거나, 어디선가 돌지 모르면 말하지 않는다 — 모름을 없음으로 말하지 않는다."""
+    _iid, did = _filled(conn)
+
+    def broken(*a, **kw):
+        raise sessguard.RegistryError("등록부를 못 읽었다")
+    with monkeypatch.context() as m:
+        m.setattr(sessguard, "registry_rows", broken)
+        assert not _idle_note(did)[0]
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **kw: [])
+    for name in ("running_hold", "_broken_driver_hold"):
+        with monkeypatch.context() as m:
+            m.setattr(sessguard, name, lambda *a, **kw: "다른 PC 가 닿지 않아 모른다")
+            assert not _idle_note(did)[0], name
+
+
+def test_idle_note_only_on_the_screen_with_a_value(conn, monkeypatch):
+    _iid, did = _card(conn)
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **kw: [])
+    with LiveConsole() as c:
+        assert "도는 세션이 없다" not in c.get(f"/secret/{did}")[1]

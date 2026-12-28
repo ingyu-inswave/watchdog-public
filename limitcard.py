@@ -38,7 +38,7 @@ NAMES_MAX = 3                       # 본문 첫머리에 적는 이름 수
 FIRST = ("1′", "1″", "login")       # 첫 소리 갈래 — 한 판에 한 번
 HELP = "2"                          # 실패·상한 소리 — 한 판에 한 번 더
 QUIET_KIND, SOUND_KIND = "limit_wake", "acct_limit"
-URL_LIM, URL_ME, URL_ACCT = "/issues#wf-g-lim", "/issues#wf-g-me", "/infra/claude"
+URL_LIM, URL_ME, URL_ACCT = "/issues#wf-g-resv", "/issues#wf-g-me", "/infra/claude"
 _HUMAN_1PP = ("off", "no_switch", "unknown")       # 관제소가 안 깨우는 사람 몫(차례 1″)
 
 

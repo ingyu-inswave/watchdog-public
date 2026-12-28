@@ -16,6 +16,7 @@ _HOOK = os.path.join(_WD, "claude-plugin", "hooks", "session-issue-context.py")
 spec = importlib.util.spec_from_file_location("sic", _HOOK)
 sic = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sic)
+sic.has_thoughts = lambda: False       # 이 기계에 녹음한 생각의 폴더가 있으면 주입문 끝에 한 줄이 더 붙는다
 
 
 def test_tail_points_close_to_end_flag():

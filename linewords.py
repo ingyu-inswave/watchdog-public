@@ -16,9 +16,11 @@ ICONS = ("progress_activity", "play_arrow", "dns", "priority_high", "handyman")
 
 _CLS = {"merge": "머지", "batch": "배치", "session": "세션"}
 _WORD = {"off": "빼 둠", "unseen": "재는 중", "down": "닿지 않음", "auth": "손볼 것", "agent": "손볼 것",
-         "power": "전원에 안 꽂힘", "net": "사내망 밖", "closed": "PC 에서 닫음", "busy": "과부하"}
+         "power": "전원에 안 꽂힘", "net": "사내망 밖", "closed": "PC 에서 닫음", "busy": "과부하",
+         "cap_day": "하루 트래픽 넘음", "cap_hour": "1시간 트래픽 넘음"}
 _OWN_ICON = {"busy": "priority_high", "down": "priority_high", "auth": "handyman", "agent": "handyman"}   # 제 줄을 갖는 상태
-_TAKEN_OUT = ("off", "power", "net", "closed")      # 사람·조건이 뺀 것(`pcs.TAKEN_OUT`) — 도는 행이 「다음부터」를 말한다
+# 도는 행이 「다음부터」를 말하는 까닭 — 사람·조건이 뺀 것(`pcs.TAKEN_OUT`)과 트래픽 한도. 뒤의 것은 `TAKEN_OUT` 이 아니라 도는 시험을 안 옮긴다
+_TAKEN_OUT = ("off", "power", "net", "closed", "cap_day", "cap_hour")
 
 
 # 받침 뒤의 꼴. 판단서의 글은 받침 없는 꼴(「lg 가」, 「tower 로」)이다

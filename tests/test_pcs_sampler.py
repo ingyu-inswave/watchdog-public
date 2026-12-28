@@ -6,6 +6,7 @@ import zlib
 import config
 import helpers
 import pcagent
+import pcnet
 import pcs
 
 ROWS = [{"name": "here", "ssh": "local", "slots": 4, "jobs": "run", "session_slots": 0, "on_mode": "always", "rank": 1,
@@ -598,3 +599,132 @@ def test_fast_loop_survives_a_failing_round(tmp_path, monkeypatch):
         if done.wait(0.05):
             break
     assert len(n) >= 2
+
+
+# ── 트래픽 세기(이슈 #20768) ───────────────────────────────────────────────────
+
+GB = 1 << 30
+
+
+def _dev(rx, tx=0):
+    """`wg0` 은 실물 장치가 아니라 안 센다."""
+    row = lambda d, r, t: f"  {d}: {r} 0 0 0 0 0 0 0 {t} 0 0 0 0 0 0 0\n"
+    return "머리\n머리\n" + row("eth0", rx, tx) + row("wg0", rx * 7, tx)
+
+
+class Traffic(Far):
+    """`perf` 답에 호스트 이름과 `/proc/net/dev` 를 싣는 가짜 PC. `rx` 가 None 이면 그 글을 못 읽은 것이다."""
+
+    def __init__(self, t, version=5):
+        super().__init__(t, version)
+        self.rx = 100 * GB
+
+    def __call__(self, argv, timeout):
+        rc, out, err = super().__call__(argv, timeout)
+        if rc or not argv[-1].startswith("perf"):
+            return rc, out, err
+        data = json.loads(out)
+        snap = json.loads(zlib.decompress(base64.b64decode(data["z"])))
+        if self.rx is not None:
+            snap["files"]["/proc/net/dev"] = _dev(self.rx)
+        snap["exists"] = ["/sys/class/net/eth0/device"]
+        data.update(host="box", z=base64.b64encode(zlib.compress(json.dumps(snap).encode())).decode())
+        return 0, (json.dumps(data) + "\n").encode(), ""
+
+
+def _traffic(tmp_path, rows=(ROWS[0], ROWS[1]), version=5):
+    s, t = _sampler(tmp_path, None, rows)
+    s._runner = far = Traffic(t, version)
+    s._spawn = lambda fn, *a: fn(*a)
+    s._local_stat = lambda: {**AGENT, "host": "tower"}
+    here = {"eno1": (50 * GB, 0)}
+    s._local_counts = lambda: dict(here)
+    s.tick(t[0])                    # 첫 회차는 판을 몰라 `stat` 만 부른다 — 다음 회차부터 `perf` 다
+    t[0] += pcs.TICK_S
+    return s, t, far, here
+
+
+def _round(s, t):
+    s.tick(t[0])
+    t[0] += pcs.TICK_S
+    return {name: st.get("traffic") for name, st in s.view().items()}
+
+
+def test_full_round_counts_the_traffic_of_both_kinds_of_pc(tmp_path):
+    s, t, far, here = _traffic(tmp_path)
+    assert _round(s, t)["pc-a"]["day"] == 0
+    far.rx += 3 * GB
+    here["eno1"] = (50 * GB, 2 * GB)
+    got = _round(s, t)
+    assert (got["pc-a"]["day"], got["pc-a"]["hour"]) == (3 * GB, 3 * GB) and got["here"]["day"] == 2 * GB
+    board = {p["name"]: p for p in json.loads((tmp_path / "pcs.json").read_text())["pcs"]}
+    assert board["pc-a"]["traffic"]["day"] == 3 * GB
+    saved = json.loads((tmp_path / pcnet.FILE).read_text())["pcs"]
+    assert sorted(saved) == ["here", "pc-a"] and (saved["pc-a"]["host"], saved["here"]["host"]) == ("user@pc-a.example box", "local tower")
+
+
+def test_another_machine_with_the_same_host_name_is_a_new_base(tmp_path):
+    """ssh 대상을 바꾸면 호스트 이름이 같아도 다른 기계다 — 새 기계의 켜진 뒤 누적이 쏟아지지 않는다."""
+    rows = [dict(r) for r in ROWS[:2]]
+    s, t, far, _here = _traffic(tmp_path, rows)
+    s._rows_fn = lambda: [dict(r) for r in rows]
+    _round(s, t)
+    far.rx += GB
+    assert _round(s, t)["pc-a"]["day"] == GB
+    rows[1]["ssh"] = rows[1]["ssh"].replace("@", "2@")
+    far.rx += 700 * GB
+    _round(s, t)                    # 새 대상의 첫 회차는 판을 몰라 `stat` 만 부른다
+    assert _round(s, t)["pc-a"]["day"] == GB
+    far.rx += 2 * GB
+    assert _round(s, t)["pc-a"]["day"] == 3 * GB
+
+
+def test_fast_round_leaves_the_traffic_alone(tmp_path):
+    s, t, far, _here = _traffic(tmp_path)
+    _round(s, t)
+    far.rx += GB
+    before = _round(s, t)["pc-a"]
+    s.watch("pc-a", False)
+    far.rx += 5 * GB
+    asked = len(far.calls)
+    _run_fast(s, t, 12)
+    assert len(far.calls) > asked and s.view()["pc-a"]["traffic"] == before
+
+
+def test_unread_net_dev_is_not_counted_as_the_previous_sample(tmp_path):
+    """못 읽은 회차는 바탕을 안 옮긴다 — 다음에 읽히면 그 사이의 양이 다 든다."""
+    s, t, far, _here = _traffic(tmp_path)
+    at = _round(s, t)["pc-a"]["at"]
+    far.rx = None
+    assert _round(s, t)["pc-a"]["at"] == at
+    far.rx = 104 * GB
+    assert _round(s, t)["pc-a"]["day"] == 4 * GB
+
+
+def test_traffic_stays_when_the_pc_goes_away_and_is_dropped_with_the_row(tmp_path):
+    rows = [ROWS[0], ROWS[1]]
+    s, t, far, _here = _traffic(tmp_path, rows)
+    s._rows_fn = lambda: list(rows)
+    _round(s, t)
+    far.rx += GB
+    _round(s, t)
+    far.fail["pc-a"] = (255, b"", "ssh: connect to host pc-a.example port 22: Connection refused")
+    got = _round(s, t)
+    assert s.view()["pc-a"]["kind"] != "ok" and got["pc-a"]["day"] == GB
+    rows.pop()
+    _round(s, t)
+    assert sorted(json.loads((tmp_path / pcnet.FILE).read_text())["pcs"]) == ["here"]
+
+
+def test_a_pc_that_only_answers_stat_is_not_measured(tmp_path):
+    s, t, _far_, _here = _traffic(tmp_path, version=4)
+    _round(s, t)
+    assert _round(s, t)["pc-a"] is None
+
+
+def test_the_traffic_file_follows_the_default_state_path(tmp_path, monkeypatch):
+    s = pcs.Sampler(rows_fn=lambda: [ROWS[0]], box_view=lambda: VIEW, local_stat=lambda: {**AGENT, "host": "tower"},
+                    local_counts=lambda: {"eno1": (GB, 0)})
+    monkeypatch.setattr(config, "PCS_STATE_PATH", str(tmp_path / "other" / "pcs.json"))
+    s.tick(1000.0)
+    assert (tmp_path / "other" / pcnet.FILE).exists()

@@ -1,7 +1,7 @@
 """펼침 칸 동작과 30초 갱신 지키기(이슈 #20284 2회차 R1 · R2-11·12·14, 판단 20) — 실제 브라우저에서 web/flow.js 를 서버가 그린 진짜 쪽
 (`flow_view.render_page`, 목록 자리만 `render_list`)으로 돌린다.
 
-- 행 끝 펼침 칸(`.wf-xp`) 누름은 펼친 자리(`.wf-rel`)를 여닫고, 판도 행 링크도 부르지 않는다. 「남겨 둔 것 n건」(`.wf-rel-fold`)은 둘째 층.
+- 끝남 탭의 행 끝 펼침 칸(`.wf-xp`) 누름은 펼친 자리(`.wf-rel`)를 여닫고, 판도 행 링크도 부르지 않는다. 작업 탭의 칸은 숨어 있어 → 와 손잡이(`_wfRel`)로 편다(이슈 #20762). 「남겨 둔 것 n건」(`.wf-rel-fold`)은 둘째 층.
 - 30초 갱신(`refreshList`)이 목록을 갈아 끼워도 펼친 자리와 읽던 자리(첫 보이는 행의 화면 위치)가 남는다. 새 문서는 접혀 있다.
 - 자식 행(`kid-<부모>-<번호>`) 한 번 누름의 판은 `data-panel-iid` 의 이슈다. 「봤음」 뒤 꼬리의 「안 본 리포트」 값은 이웃 가운뎃점 하나와 함께 빠진다.
 - 화면 거르기가 부모 행을 숨기면 펼친 자리도 숨고, 자식 행은 제 번호로 걸리지 않는다. 폰 칸 위 길게 누름 뒤 click 은 칸을 토글하지 않는다.
@@ -18,6 +18,7 @@ import flow_view as fv
 import sessionlist as sl
 from test_decpanel_js import PW, needs_browser
 from test_flow_page import NOW, _issue, _rows, _sess
+from test_flow_pin import _pinned
 from test_flow_rel import _brief, _kid
 
 _JS = r"""
@@ -31,7 +32,7 @@ async function open(o = {}){
   const ctx = await b.newContext(o.phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
                                          : { viewport: { width: 1280, height: 700 } });
   const st = { list: 'base', slow: 0, gets: [], posts: [] };
-  await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });   /* 대기 접이는 펴 둔다(이슈 #20361) */
+  await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'fresh pins'); } catch (e) {} });   /* 접힌 묶음은 펴 둔다 */
   await ctx.route('**/*', async (route) => {
     const q = route.request(), u = new URL(q.url());
     if (u.origin !== ORIGIN) return route.abort();
@@ -43,16 +44,18 @@ async function open(o = {}){
     st.gets.push(u.pathname + u.search);
     const m = /^\/issues\/(\d+)\/panel$/.exec(u.pathname);
     if (m) return html(P.panels[m[1]] || `<div class="wf-panel" data-panel="${m[1]}"><p>판 ${m[1]}</p></div>`);
-    if (u.pathname === '/issues/flow') { if (st.slow) await wait(st.slow); return html(P.lists[st.list]); }
-    return u.pathname === '/issues' ? html(P.page) : route.fulfill({ status: 404, body: '' }).catch(() => {});
+    if (u.pathname === '/issues/flow') { if (st.slow) await wait(st.slow); return html(P.lists[u.searchParams.get('t') === 'done' ? 'done' : st.list]); }
+    return u.pathname === '/issues' ? html(u.searchParams.get('t') === 'done' ? P.done : P.page) : route.fulfill({ status: 404, body: '' }).catch(() => {});
   });
   const page = await ctx.newPage();
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));
-  await page.goto(ORIGIN + '/issues');
+  await page.goto(ORIGIN + '/issues' + (o.done ? '?t=done' : ''));
   await page.waitForTimeout(150);
   return { ctx, page, st, errs };
 }
 const XP = (k) => `[data-pane=list] [data-key="${k}"] .wf-xp`;
+/* 작업 탭의 행을 편다 — 칸이 숨어 있어 키가 부르는 손잡이로 */
+const flip = (page, k) => page.evaluate((k) => window._wfRel.toggle(document.querySelector(`[data-pane=list] [data-key="${k}"]`)), k);
 /* 펼친 자리의 상태 — 칸 aria-expanded, 자리 hidden, 보이나, 둘째 층 */
 const rel = (page, iid) => page.evaluate((iid) => {
   const a = document.querySelector(`[data-pane=list] [data-rel-of="${iid}"]`), row = a && a.previousElementSibling,
@@ -72,11 +75,11 @@ const swapped = (page, act) => page.evaluate(async (act) => {
 }, act);
 /* 꼬리 — 글, 값 열쇠 차례 */
 const tail = (page, k) => page.evaluate((k) => { const s = document.querySelector(`[data-pane=list] [data-key="${k}"] .wf-st`);
-  return { text: s.textContent, keys: [...s.querySelectorAll('.wf-v')].map((v) => v.getAttribute('data-v')),
+  return s && { text: s.textContent, keys: [...s.querySelectorAll('.wf-v')].map((v) => v.getAttribute('data-v')),
            m1: [...s.querySelectorAll('.wf-v.m1')].map((v) => v.getAttribute('data-v')) }; }, k);
 try {
-  /* ── 데스크톱: 칸 토글·둘째 층·자식 행 판 ── */
-  { const { ctx, page, st, errs } = await open();
+  /* ── 데스크톱, 끝남 탭: 칸 토글·둘째 층·자식 행 판 ── */
+  { const { ctx, page, st, errs } = await open({ done: true });
     out.start = await rel(page, 5);
     await page.click(XP('issue-5'));
     out.opened = { ...(await rel(page, 5)), path: new URL(page.url()).pathname, ...(await shut(page)) };
@@ -106,17 +109,22 @@ try {
     await page.mouse.move(5, 5);
     await page.waitForSelector('[data-pane=detail]:not([hidden]) [data-panel="8"]', { timeout: 5000 });
     out.row = { ...(await shut(page)), panels: st.gets.filter((g) => g.split('?')[0].endsWith('/panel')) };
+    /* 칸에 초점이 있어도 그 행이다 */
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window._wfRel.toggle(document.querySelector('[data-key="issue-5"]'), false));
+    await page.focus(XP('issue-5')); await page.keyboard.press('ArrowRight'); await page.waitForTimeout(80);
+    out.cell = { rel: await rel(page, 5), cell: await page.evaluate(() => !!document.activeElement.matches('[data-rel] > button[aria-controls]')) };
     out.errs1 = errs; await ctx.close(); }
 
   /* ── 끝난 하위 이슈(이슈 #20564) — 제자리에서 펴지고 접히며, 30초 갱신이 층마다 여닫힘을 지킨다 ── */
   { const { ctx, page, errs } = await open();
     const done = (iid) => page.evaluate((iid) => { const f = document.querySelector(`[data-pane=list] [data-rel-of="${iid}"] [data-fold=done]`), l = f.nextElementSibling;
       return [f.getAttribute('aria-expanded'), [...l.querySelectorAll('.wf-row.kid')].filter((x) => x.getClientRects().length).map((x) => x.dataset.key)]; }, iid);
-    await page.click(XP('issue-5'));
+    await flip(page, 'issue-5');
     out.done = [await done(5)];
     await page.click('[data-rel-of="5"] [data-fold=done]');
     out.done.push(await done(5), new URL(page.url()).pathname, (await rel(page, 5)).fold);
-    await page.click(XP('issue-200'));
+    await flip(page, 'issue-200');
     out.done.push(await done(200));                          /* 끝난 것뿐인 행 — 한 번 누름에 다 보인다 */
     await page.click('[data-rel-of="200"] [data-fold=done]');
     out.done.push(await done(200), await page.evaluate(() => window._wfRel.openKeys()));
@@ -126,8 +134,8 @@ try {
 
   /* ── 데스크톱: 30초 갱신이 펼침을 지키고, 새 문서는 접혀 있다 ── */
   { const { ctx, page, errs } = await open();
-    await page.click(XP('issue-5')); await page.waitForTimeout(600);
-    await page.click(XP('issue-30'));
+    await flip(page, 'issue-5'); await page.waitForTimeout(600);
+    await flip(page, 'issue-30');
     await page.click('[data-rel-of="5"] .wf-rel-fold');
     out.before = { five: await rel(page, 5), thirty: await rel(page, 30), keys: await page.evaluate(() => window._wfRel.openKeys()) };
     out.swap1 = await swapped(page, 'refresh');
@@ -161,8 +169,10 @@ try {
   /* ── 데스크톱: 「봤음」 뒤 꼬리 값 지우기 ── */
   { const { ctx, page, st, errs } = await open();
     st.slow = 20000;                                        /* 뒤따르는 목록 받기가 표지를 되살리기 전에 잰다 */
-    await page.click(XP('issue-5')); await page.waitForTimeout(600);
+    const marks = (page) => page.evaluate(() => ['issue-9', 'pins-9'].map((k) => (document.querySelector(`[data-pane=list] [data-key="${k}"] [data-unseen]`) || {}).textContent ?? null));
+    await flip(page, 'issue-5'); await page.waitForTimeout(600);
     out.t7before = { row: await tail(page, 'issue-7'), kid: await tail(page, 'kid-5-7') };
+    out.t9before = await marks(page);
     out.t8before = { row: await tail(page, 'issue-8'), kid: await tail(page, 'kid-30-8') };
     /* #7 은 자식 행이 연 판에서, #8 은 목록 행이 연 판에서 — 어느 쪽이든 목록 행과 자식 행 복사본이 함께 맞는다 */
     await page.click('[data-key="kid-5-7"] [data-nav-main]'); await page.mouse.move(5, 5);
@@ -176,11 +186,19 @@ try {
     await page.click('[data-pane=detail] form[data-pl=seen] button');
     await page.waitForFunction(() => /#8/.test([...document.querySelectorAll('.nx-toast span')].map((x) => x.textContent).join(' ')));
     out.t8 = { row: await tail(page, 'issue-8'), kid: await tail(page, 'kid-30-8') };
+    /* 두 번 선 끝난 이슈 — 아래 묶음의 줄이 연 판에서 보내도 두 줄의 표지가 함께 빠진다 */
+    await page.waitForTimeout(600);
+    await page.click('[data-key="pins-9"] [data-nav-main]'); await page.mouse.move(5, 5);
+    await page.waitForSelector('[data-pane=detail]:not([hidden]) [data-panel="9"]');
+    out.t9sel = (await shut(page)).sel;
+    await page.click('[data-pane=detail] form[data-pl=seen] button');
+    await page.waitForFunction(() => /#9/.test([...document.querySelectorAll('.nx-toast span')].map((x) => x.textContent).join(' ')));
+    out.t9 = await marks(page);
     out.posts = st.posts; out.errs4 = errs; await ctx.close(); }
 
   /* ── 데스크톱: 화면 거르기와 펼친 자리, Enter 는 자식 행으로 가지 않는다 ── */
   { const { ctx, page, errs } = await open();
-    await page.click(XP('issue-5')); await page.waitForTimeout(600);
+    await flip(page, 'issue-5'); await page.waitForTimeout(600);
     const kidShown = () => page.evaluate(() => [...document.querySelectorAll('[data-pane=list] .wf-row.kid')]
       .filter((x) => x.getClientRects().length).map((x) => x.getAttribute('data-key')));
     await page.fill('[data-wd-filter]', '8');
@@ -218,16 +236,13 @@ try {
     out.l2 = { rel: await rel(page, 5), at: await at(), ...(await shut(page)) };
     await press('ArrowLeft');                               /* 접힌 행의 ← — 할 일이 없다, 지금 동작(목록 ← 는 아무것도) */
     out.l3 = { rel: await rel(page, 5), at: await at(), ...(await shut(page)) };
-    /* 칸에 초점이 있어도 그 행이다 */
-    await page.focus(XP('issue-5'));
     await press('ArrowRight');
-    out.cell = { rel: await rel(page, 5), cell: await page.evaluate(() => !!document.activeElement.matches('[data-rel] > button[aria-controls]')) };
     /* j·k — 펼친 #5 의 보이는 자식 셋을 지나고 숨은 둘째 층(#20·#21)·접힌 #30 의 자식은 건너뛴다 */
     await focusOn('issue-7');
     out.walkJ = [await at()];
-    for (let i = 0; i < 7; i++) { await press('j'); out.walkJ.push(await at()); }   /* 접이 손잡이(`fold-sf-new`)도 한 걸음 — 일곱 번 */
+    for (let i = 0; i < 6; i++) { await press('j'); out.walkJ.push(await at()); }   /* 접이 단추는 걸음이 아니다 */
     out.walkK = [];
-    for (let i = 0; i < 7; i++) { await press('k'); out.walkK.push(await at()); }
+    for (let i = 0; i < 6; i++) { await press('k'); out.walkK.push(await at()); }
     /* 자식 행에 초점을 둔 채 부모를 접으면 초점이 부모 행으로 온다(숨은 자리에 초점이 남지 않는다) */
     await focusOn('kid-5-7');
     out.foldIn = { ret: await page.evaluate(() => window._wfRel.toggle(document.querySelector('[data-pane=list] [data-key="issue-5"]'), false)),
@@ -270,8 +285,8 @@ try {
                     .filter((x) => x.getClientRects().length).length) };
     out.errs9 = errs; await ctx.close(); }
 
-  /* ── 폰: 칸 누름은 펼침, 칸 위 길게 누름은 시트이고 그 뒤 click 은 먹는다, 시트 머리에 꼬리 글이 없다 ── */
-  { const { ctx, page, errs } = await open({ phone: true });
+  /* ── 폰, 끝남 탭: 칸 누름은 펼침, 칸 위 길게 누름은 시트이고 그 뒤 click 은 먹는다, 시트 머리에 꼬리 글이 없다 ── */
+  { const { ctx, page, errs } = await open({ phone: true, done: true });
     const fire = (type, k) => page.evaluate(([type, k]) => {
       const c = document.querySelector(`[data-pane=list] [data-key="${k}"] .wf-xp`), r = c.getBoundingClientRect();
       const o = { bubbles: true, cancelable: true, composed: true, pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0,
@@ -298,31 +313,37 @@ def _scene():
     """부모 #5(자식 #7 목록 행·#11 목록 밖, 막는 것 #12, 남겨 둔 것 #20·#21)·#30(자식 #31·#8), 안 본 리포트 #7(까닭 · 표지 · 덧말)·#8(끝 값),
     굴릴 거리 행 40개(#200~). 목록 조각 셋 — base(첫 쪽과 같다), shift(위에 120px 덧), other(shift 와 같은 높이, 겹치는 열쇠 없음)."""
     fill = [_issue(200 + i, title=f"굴림 {i}") for i in range(40)]          # 번호가 11 로 시작하지 않는다(Enter 장면)
-    rows = _rows([_issue(5), _issue(7, "doing"), _issue(8), _issue(30), *fill], sess=[_sess(7, "work", "working")],
+    rows = _rows([_issue(5), _issue(7, "doing"), _issue(8), _issue(30), _pinned(9, 1, "done", done_at="2026-10-14T13:00:00"), *fill], sess=[_sess(7, "work", "working")],
                  kids={5: [_kid(7, sess_n=1), _kid(11), _kid(13, "done")], 200: [_kid(14, "done")], 30: [_kid(31), _kid(8)]})
     for r in rows:
         if r.get("iid") == 5:
             r["work"] = _brief(5, blocking=(5, 12), left=(20, 21))
         if r.get("iid") == 7:
             r["unseen"], r["note"] = [7], ["덧말 하나"]
-        if r.get("iid") == 8:
-            r["unseen"] = [8]
-    base = fv.render_list(rows, token="T")
+        if r.get("iid") in (8, 9):
+            r["unseen"] = [r["iid"]]
+    base = fv.render_list(rows, token="T", now=NOW, mirror=fv.DoneMirror([r for r in rows if r.get("iid") == 9], 1, 1))
+    shut = _rows([_issue(n, "done", done_at=f"2026-10-14T{n:02d}:00:00") for n in (5, 8, 11)], kids={5: [_kid(7, sess_n=1), _kid(11), _kid(13, "done")]})
+    next(r for r in shut if r["iid"] == 5)["work"] = _brief(5, blocking=(12,), left=(20, 21))
+    done = fv.render_list(shut, token="T", now=NOW, tab="done")
+    assert 'data-key="pins-9"' in base and 'class="wf-xp"' in done
     assert base.startswith('<div class="wf-list') and 'data-key="kid-5-7"' in base and 'data-rel-of="30"' in base
     head = base[:base.index(">") + 1]
     shift = head + '<div style="height:120px" data-probe-fill></div>' + base[len(head):]
     other = shift.replace('data-key="', 'data-key="o')              # 같은 높이, 겹치는 열쇠 없음
     # 대기 행은 접이 안(기본 접힘)이라 기기 기억으로 펴 둔다 — 목록 바꿔치기가 첫 그림 스크립트도 지우니 목록 뒤에 다시 싣는다(이슈 #20361 작업 5)
-    page = re.sub(r'<div class="wf-list lite".*?(?=<aside class="wf-detail")', lambda _m: base + fv.FOLD_OPEN_JS,
-                  inline_assets(fv.render_page("T", now=NOW)), count=1, flags=re.S)
-    assert base in page, "목록 자리를 못 찾았다"
+    def whole(lst, **kw):
+        return re.sub(r'<div class="wf-list lite".*?(?=<aside class="wf-detail")', lambda _m: lst + fv.FOLD_OPEN_JS,
+                      inline_assets(fv.render_page("T", now=NOW, **kw)), count=1, flags=re.S)
+    page, dpage = whole(base), whole(done, t="done")
+    assert base in page and done in dpage, "목록 자리를 못 찾았다"
 
     def seen_panel(n):
         return (f'<div class="wf-panel" data-panel="{n}"><div class="wf-pb" data-wf-body><div class="wf-dh">{fv.PANEL_X}</div>'
                 f'<form data-pl="seen" action="/issues/{n}/seen" method="post"><input type="hidden" name="token" value="T">'
                 f'<button type="submit">봤음</button></form></div><div class="wf-pf" data-wf-foot></div></div>')
-    return {"page": page, "lists": {"base": base, "shift": shift, "other": other},
-            "panels": {"7": seen_panel(7), "8": seen_panel(8)}}
+    return {"page": page, "done": dpage, "lists": {"base": base, "shift": shift, "other": other, "done": done},
+            "panels": {str(n): seen_panel(n) for n in (7, 8, 9)}}
 
 
 @pytest.fixture(scope="module")
@@ -407,17 +428,19 @@ def test_kid_row_panel_id(got):
 
 @needs_browser
 def test_unmark_new_tail(got):
-    b7, b8 = got["t7before"], got["t8before"]
-    assert b7["row"]["keys"] == ["why", "unseen", "note"] and b7["kid"]["keys"] == ["why", "unseen", "note"]
-    assert b8["row"]["keys"][-1] == "unseen" and b8["kid"]["keys"] == b8["row"]["keys"]
-    assert got["posts"] == ["/issues/7/seen", "/issues/8/seen"]
-    for t in (got["t7"]["row"], got["t7"]["kid"]):
-        assert t["keys"] == ["why", "note"]
-        assert fv.UNSEEN_WORD not in t["text"] and " · " not in t["text"]            # 가운뎃점은 CSS 라 글에 없다(이슈 #20361 판단 8)
-        assert b7["row"]["m1"] == ["unseen"] and t["m1"] == ["note"]                # 까닭(「일하는 중」)은 폰에서 빠지니 안 본 리포트가 첫 값 — 지우면 덧말이 이어받는다
-    for t8 in (got["t8"]["row"], got["t8"]["kid"]):
-        assert t8["keys"] == b8["row"]["keys"][:-1] and fv.UNSEEN_WORD not in t8["text"] and " · " not in t8["text"]
-        assert b8["row"]["m1"] == ["unseen"] and t8["m1"] == []                    # 끝 값이던 첫 보이는 값을 지우면 이어받을 값이 없다(남은 값은 다 xm)
+    """「봤음」이 받아지면 그 이슈의 표지가 목록에서 바로 빠진다 — 자식 행의 꼬리 값과, 두 번 선 끝난 이슈의 두 줄(이슈 #20762)."""
+    b7, b8 = got["t7before"]["kid"], got["t8before"]["kid"]
+    assert b7["keys"] == ["why", "unseen", "note"] and b8["keys"][-1] == "unseen"
+    assert got["posts"] == ["/issues/7/seen", "/issues/8/seen", "/issues/9/seen"]
+    t = got["t7"]["kid"]
+    assert t["keys"] == ["why", "note"]
+    assert fv.UNSEEN_WORD not in t["text"] and " · " not in t["text"]                # 가운뎃점은 CSS 라 글에 없다(이슈 #20361 판단 8)
+    assert b7["m1"] == ["unseen"] and t["m1"] == ["note"]                           # 까닭(「일하는 중」)은 폰에서 빠지니 안 본 리포트가 첫 값 — 지우면 덧말이 이어받는다
+    t8 = got["t8"]["kid"]
+    assert t8["keys"] == b8["keys"][:-1] and fv.UNSEEN_WORD not in t8["text"] and " · " not in t8["text"]
+    assert b8["m1"] == ["unseen"] and t8["m1"] == []                                # 끝 값이던 첫 보이는 값을 지우면 이어받을 값이 없다(남은 값은 다 xm)
+    assert len(got["t9before"]) == 2 and all(fv.UNSEEN_WORD in x for x in got["t9before"])
+    assert got["t9sel"] == ["pins-9"] and got["t9"] == [None, None]
     assert got["errs4"] == []
 
 
@@ -478,8 +501,8 @@ def test_right_without_cell_unchanged(got):
 
 @needs_browser
 def test_jk_walks_visible_kids(got):
-    assert got["walkJ"] == ["issue-7", "fold-sf-new", "issue-5", "kid-5-12", "kid-5-7", "kid-5-11", "issue-8", "issue-30"]
-    assert got["walkK"] == ["issue-8", "kid-5-11", "kid-5-7", "kid-5-12", "issue-5", "fold-sf-new", "issue-7"]
+    assert got["walkJ"] == ["issue-7", "issue-5", "kid-5-12", "kid-5-7", "kid-5-11", "issue-8", "issue-30"]
+    assert got["walkK"] == ["issue-8", "kid-5-11", "kid-5-7", "kid-5-12", "issue-5", "issue-7"]
 
 
 @needs_browser
@@ -513,6 +536,7 @@ try {
     if (u.pathname === '/issues') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P.page });
     return route.fulfill({ status: 404, body: '' });
   });
+  await ctx.addInitScript(() => localStorage.setItem('wd.sfold', 'pins'));
   const page = await ctx.newPage();
   const errs = []; page.on('pageerror', (e) => errs.push(e.message)); page.on('dialog', (d) => { errs.push('dialog ' + d.message()); d.dismiss(); });
   await page.goto(ORIGIN + '/issues'); await page.waitForTimeout(150);
@@ -554,10 +578,9 @@ console.log(JSON.stringify(out));
 def test_pin_drag_moves_row_with_its_rel(tmp_path):
     """고정 행을 손잡이로 끌면 펼친 자리(`[data-rel-of]`)가 행과 한 덩이로 옮는다 — 행만 옮기면 자리가 이웃 행 뒤에 남아 그 행 칸이
     남의 관련 이슈를 연다(전체 리뷰 Important, 이슈 #20284). 뒤로 끄는 갈래(맨 끝)와 앞으로 끄는 갈래(행 앞) 둘 다."""
-    from test_flow_pin import _pinned
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
-        rows = _rows([_pinned(5, 1), _pinned(30, 2), *[_issue(200 + i, title=f"굴림 {i}") for i in range(5)]],
+        rows = _rows([_pinned(5, 1, "done", done_at="2026-10-14T13:00:00"), _pinned(30, 2, "done", done_at="2026-10-14T12:00:00"), *[_issue(200 + i, title=f"굴림 {i}") for i in range(5)]],
                      kids={5: [_kid(7)], 30: [_kid(31)]})
         lst = fv.render_list(rows, token="T")
         page = re.sub(r'<div class="wf-list lite".*?(?=<aside class="wf-detail")', lambda _m: lst,

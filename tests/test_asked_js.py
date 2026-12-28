@@ -1,5 +1,6 @@
-"""이슈 화면 「내 요청」 칩을 켜고 끄기(이슈 #20525 판 2 작업 3) — 진짜 콘솔(`LiveConsole`)의 두 보기(작업·만든 순)를 실제 브라우저로 연다.
+"""이슈 화면 「내 요청만 보기」를 켜고 끄기(이슈 #20525 판 2 작업 3 → #20762 에서 ⋯ 로) — 진짜 콘솔(`LiveConsole`)의 두 보기(작업·만든 순)를 실제 브라우저로 연다.
 
+- 켜는 자리는 ⋯ 의 「내 요청만 보기」이고, 켜지면 목록 맨 위에 한 줄이 서서 거기서도 끈다.
 - 켜고 끄면 쪽을 새로 열지 않고 주소와 링크의 `asked` 를 고친 뒤 목록 조각만 갈린다. 못 받으면 칩·주소·링크를 되돌리고 알린다.
   빠르게 켜고 끄면 마지막 상태가 이긴다.
 - 글이 비고 칩만 켜진 목록도 거르는 중이다 — 칸 안에 수가 서고 다른 탭 층이 남는다. 글을 치면 보내기 전 묶음이 숨는다.
@@ -58,20 +59,24 @@ async function open(path, width, extra){
   return { ctx, page, net };
 }
 const state = (page) => page.evaluate((sel) => { const r = document.querySelector(sel), box = r.querySelector('[data-unsent-box]'),
-    chip = document.querySelector('[data-wd-fchip="asked"]'), it = document.querySelector('[data-fkey="asked"]'), g = r.querySelector('[data-guides]');
-  return { asked: r.getAttribute('data-asked'), busy: r.getAttribute('aria-busy'), chip: !chip.hidden, item: it.getAttribute('aria-checked'), url: location.pathname + location.search,
+    it = document.querySelector('button[data-asked-set]'), g = r.querySelector('[data-guides]');
+  return { asked: r.getAttribute('data-asked'), busy: r.getAttribute('aria-busy'), item: it.getAttribute('aria-pressed') === 'true', line: !!r.querySelector('[data-asked-on]'), url: location.pathname + location.search,
     keys: [...r.querySelectorAll('[data-title][data-key]')].filter((x) => x.offsetParent).map((x) => +x.getAttribute('data-key').replace('issue-', '')),
-    n: document.querySelector('[data-wd-fcount]').textContent, box: box ? !box.hidden : null, guides: g ? !g.hidden : null }; }, ROOT);
-const menu = async (page) => { await page.click('[data-wd-fmenu]'); await page.click('[data-fkey="asked"]'); };
-const chipOff = (page) => page.click('[data-wd-fchip="asked"]');
+    n: document.querySelector('[data-wd-fcount]').textContent, box: box ? !box.hidden : null, guides: g ? !g.hidden : null, aside: (r.querySelector('[data-xtab] h2') || {}).textContent || null }; }, ROOT);
+/* ⋯ 의 「내 요청만 보기」 — 켜고 끄는 단추 하나다. off 는 켜진 목록 맨 위 줄의 「필터 끄기」다 */
+const press = async (page) => { await page.click('.wf-tools>summary'); await page.click('button[data-asked-set]'); };
+const off = async (page) => { await page.waitForSelector('[data-asked-on]'); await wait(450);      /* 갈린 직후 0.4초는 누름을 삼킨다(flow.js `EAT_MS`) */
+  await page.click('[data-asked-on] [data-asked-off]'); };
+/* 폰의 거르기 칸은 접혀 선다 — 하단 「검색」이 펴는 길로 편다 */
+const unfold = (page) => page.evaluate(() => window._wfUnfold(document.querySelector('[data-wd-filter]')));
 const settled = (page, on) => page.waitForFunction(([sel, on]) => { const r = document.querySelector(sel);
   return r && !r.hasAttribute('aria-busy') && (r.getAttribute('data-asked') === '1') === on; }, [ROOT, on], { timeout: 8000 });
 const toast = (page) => page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent).join('|'));
 """
 
 
-# 차례별 셋은 a·new 와, 인계로 닫혔지만 일이 남아 「일 아직」 행으로 서는 old 다(끝난 b 는 다른 탭 층이라 안 센다)
-COUNT = {"turn": "이슈 3건", "made": "이슈 4건"}
+# 작업 탭의 둘은 a·new 다. 닫힌 둘(b, 인계로 닫힌 old)은 끝남 탭의 것이라 안 세고 「끝남 탭에서 n」 층에 선다
+COUNT = {"turn": "이슈 2건", "made": "이슈 4건"}
 
 
 def _browse(tmp_path, scene, ids=None):
@@ -96,7 +101,7 @@ def test_toggle_swaps_the_list_in_place_and_fixes_every_address(tmp_path, seed):
         /* 몸통 밖 폼의 돌아올 자리 — 지금 이 쪽에는 서지 않는 때가 많아 하나 끼운다 */
         await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<form><input type="hidden" name="back" value="/issues?view=made"></form>'));
         net.plan = [{ ms: 400 }];
-        await menu(page); await wait(120);
+        await press(page); await wait(120);
         r.mid = await state(page);
         await settled(page, true);
         r.on = await state(page);
@@ -105,7 +110,7 @@ def test_toggle_swaps_the_list_in_place_and_fixes_every_address(tmp_path, seed):
             back: [...document.querySelectorAll('form input[name=back]')].filter((x) => !x.closest('[data-pane]') && /^\/issues\?/.test(x.value)).map((x) => x.value),
             opt: h('option[data-keepq]') }; });
         r.docs = net.docs;
-        await chipOff(page); await settled(page, false); await wait(150);
+        await off(page); await settled(page, false); await wait(150);
         r.off = await state(page); r.frags = net.frags;
         r.linksOff = await page.evaluate(() => [...document.querySelectorAll('a[data-keepq],a[data-wtab],a.fabact[data-fk],option[data-keepq],input[name=back]')]
           .map((x) => x.getAttribute('href') || x.value || '').filter((x) => /asked/.test(x)));
@@ -115,10 +120,10 @@ def test_toggle_swaps_the_list_in_place_and_fixes_every_address(tmp_path, seed):
     src = {"turn": "/issues/flow?asked=1", "made": "/issues/made/rows?view=made&asked=1"}
     for v, r in got.items():
         assert r["before"]["asked"] is None and r["before"]["n"] == "" and r["before"]["box"] is None, v
-        assert r["mid"]["busy"] == "true" and r["mid"]["chip"] and r["mid"]["asked"] is None, v            # 받는 동안
+        assert r["mid"]["busy"] == "true" and r["mid"]["item"] and r["mid"]["asked"] is None, v            # 받는 동안
         assert "asked=1" in r["mid"]["url"] and r["docs"] == 1, v                                        # 쪽을 새로 안 연다
         on = r["on"]
-        assert on["asked"] == "1" and on["busy"] is None and on["box"] is True, v
+        assert on["asked"] == "1" and on["busy"] is None and on["box"] is True and on["line"] and on["item"], v
         assert {seed["a"], seed["new"]} <= set(on["keys"]) and not {seed["x"], seed["y"]} & set(on["keys"]), v
         assert on["n"] == COUNT[v]
         assert on["guides"] is (v == "turn"), v                                  # 글 없이 설 길잡이는 차례별 만든 순 줄뿐이다
@@ -126,10 +131,11 @@ def test_toggle_swaps_the_list_in_place_and_fixes_every_address(tmp_path, seed):
         for k, n in (("seg", 1 if v == "turn" else 2), ("fab", 2)):      # 작업 화면의 글 싣는 탭은 만든 순, 그 밖은 작업·만든 순
             assert len(r["links"][k]) == n and all("asked=1" in h for h in r["links"][k]), (v, k, r["links"][k])
         assert all("asked=1" in h for k in ("tab", "back", "opt") for h in r["links"][k]), (v, r["links"])
-        assert not r["off"]["chip"] and r["off"]["keys"] == r["before"]["keys"] and r["off"]["n"] == "" and r["off"]["box"] is None, v
+        assert not r["off"]["item"] and not r["off"]["line"] and r["off"]["keys"] == r["before"]["keys"] and r["off"]["n"] == "" and r["off"]["box"] is None, v
         assert "asked" not in r["off"]["url"] and r["linksOff"] == [], v
     assert got["turn"]["links"]["tab"] and got["turn"]["links"]["back"] and got["made"]["links"]["opt"]
-    assert seed["b"] in got["turn"]["on"]["keys"]                                # 다른 탭 층 「끝남 탭에서 n」이 선 채다
+    assert {seed["b"], seed["old"]} <= set(got["turn"]["on"]["keys"])            # 다른 탭 층 「끝남 탭에서 2」가 선 채다
+    assert got["turn"]["on"]["aside"] == "끝남 탭에서 2" and got["made"]["on"]["aside"] is None
 
 
 def test_last_press_wins_when_answers_cross(tmp_path, seed):  # noqa: F811
@@ -137,14 +143,14 @@ def test_last_press_wins_when_answers_cross(tmp_path, seed):  # noqa: F811
       for (const v of ['turn', 'made']) {
         const { ctx, page, net } = await open(PATH[v]), r = out[v] = {};
         net.plan = [{ ms: 900 }, { ms: 500 }, { ms: 50 }];
-        await menu(page); await chipOff(page); await menu(page);
+        await press(page); await press(page); await press(page);
         await settled(page, true); await wait(1100);
         r.on = await state(page); r.toast = await toast(page); r.n = net.frags.length;
         await ctx.close();
       }
     """)
     for v, r in got.items():
-        assert r["n"] == 3 and r["on"]["asked"] == "1" and r["on"]["chip"] and "asked=1" in r["on"]["url"] and r["toast"] == "", v
+        assert r["n"] == 3 and r["on"]["asked"] == "1" and r["on"]["item"] and "asked=1" in r["on"]["url"] and r["toast"] == "", v
 
 
 def test_failure_puts_chip_address_and_links_back(tmp_path, seed):  # noqa: F811
@@ -154,7 +160,7 @@ def test_failure_puts_chip_address_and_links_back(tmp_path, seed):  # noqa: F811
         const { ctx, page, net } = await open(p), r = out[k] = {};
         r.before = await state(page);
         net.plan = [{ fail: 1, ms: 200 }];
-        await menu(page); await wait(60); r.mid = (await state(page)).url;
+        await press(page); await wait(60); r.mid = (await state(page)).url;
         await settled(page, false); await wait(100);
         r.after = await state(page); r.toast = await toast(page);
         r.links = await page.evaluate(() => [...document.querySelectorAll('a[data-keepq],a[data-wtab],a.fabact[data-fk]')].map((x) => x.getAttribute('href')).filter((h) => /asked/.test(h)));
@@ -162,7 +168,7 @@ def test_failure_puts_chip_address_and_links_back(tmp_path, seed):  # noqa: F811
       }
       /* 켠 채 끄다가 못 받으면 켠 채로 되돌아간다 */
       const { page, net } = await open('/issues?asked=1'); net.plan = [{ fail: 1 }];
-      await chipOff(page); await settled(page, true); await wait(100);
+      await off(page); await settled(page, true); await wait(100);
       out.back = await state(page);
     """, {"day": __import__("time").strftime("%Y-%m-%d")})
     for v in ("turn", "made"):
@@ -170,7 +176,7 @@ def test_failure_puts_chip_address_and_links_back(tmp_path, seed):  # noqa: F811
         assert r["after"] == r["before"], v                                      # 칩·주소(`from` 까지)·행·수가 처음 그대로다
         assert "내 요청 필터를 못 받았다" in r["toast"] and r["links"] == [], v
     assert "from=" not in got["made"]["mid"] and "asked=1" in got["made"]["mid"]
-    assert got["back"]["chip"] and got["back"]["item"] == "true" and "asked=1" in got["back"]["url"] and got["back"]["n"] == COUNT["turn"]
+    assert got["back"]["item"] and got["back"]["line"] and "asked=1" in got["back"]["url"] and got["back"]["n"] == COUNT["turn"]
 
 
 def test_a_soft_refresh_crossing_the_toggle_still_lands_the_chip(tmp_path, seed):  # noqa: F811
@@ -179,19 +185,19 @@ def test_a_soft_refresh_crossing_the_toggle_still_lands_the_chip(tmp_path, seed)
       const { page, net } = await open('/issues');
       await page.evaluate(() => { const d = document.createElement('details'); d.open = true; document.querySelector('[data-pane=list]').append(d); });
       net.plan = [{ ms: 300 }, { ms: 500 }];
-      await menu(page); await wait(60);
+      await press(page); await wait(60);
       await page.evaluate(() => { window._wfRefreshSoft(); });
       await settled(page, true); await wait(100);
       out.ok = await state(page); out.toast = await toast(page);
       /* 앞지른 받기가 지면 되돌린다 */
-      await chipOff(page); await settled(page, false);
+      await off(page); await settled(page, false);
       net.plan = [{ ms: 200 }, { ms: 400, fail: 1 }];
-      await menu(page); await wait(60); await page.evaluate(() => { window._wfRefreshSoft(); });
+      await press(page); await wait(60); await page.evaluate(() => { window._wfRefreshSoft(); });
       await settled(page, false); await wait(100);
       out.bad = await state(page); out.badToast = await toast(page);
     """)
-    assert got["ok"]["asked"] == "1" and got["ok"]["chip"] and got["toast"] == ""
-    assert not got["bad"]["chip"] and "asked" not in got["bad"]["url"] and "못 받았다" in got["badToast"]
+    assert got["ok"]["asked"] == "1" and got["ok"]["item"] and got["toast"] == ""
+    assert not got["bad"]["item"] and "asked" not in got["bad"]["url"] and "못 받았다" in got["badToast"]
 
 
 def test_typing_with_the_chip_hides_the_bundle_and_clearing_brings_it_back(tmp_path, seed):  # noqa: F811
@@ -209,7 +215,7 @@ def test_typing_with_the_chip_hides_the_bundle_and_clearing_brings_it_back(tmp_p
       }
       /* 글이 있는 채로 켠다 */
       const { page, net } = await open('/issues?q=%EA%B0%80%EB%82%98');
-      out.q0 = await state(page); await menu(page); await settled(page, true); await wait(100); out.q1 = await state(page); out.qf = net.frags;
+      out.q0 = await state(page); await press(page); await settled(page, true); await wait(100); out.q1 = await state(page); out.qf = net.frags;
     """)
     for v in ("turn", "made"):
         r = got[v]
@@ -228,7 +234,7 @@ def test_number_jump_text_is_not_sent_with_the_chip(tmp_path, seed):  # noqa: F8
       for (const v of ['turn', 'made']) {
         const { ctx, page, net } = await open(PATH[v]), r = out[v] = {};
         await page.fill('[data-wd-filter]', '#999'); await wait(250);
-        await menu(page); await settled(page, true); r.frags = net.frags; r.s = await state(page); await ctx.close();
+        await press(page); await settled(page, true); r.frags = net.frags; r.s = await state(page); await ctx.close();
       }
     """)
     for v, r in got.items():
@@ -250,27 +256,26 @@ def test_the_off_link_turns_the_chip_off_in_place(tmp_path):
     """)
     for v, r in got.items():
         assert r["on"]["keys"] == [] and r["on"]["n"] == "이슈 0건" and r["on"]["guides"] is False, v
-        assert r["rows"] == 1 and not r["off"]["chip"] and "asked" not in r["off"]["url"] and r["frags"] == 1, v
+        assert r["rows"] == 1 and not r["off"]["item"] and "asked" not in r["off"]["url"] and r["frags"] == 1, v
 
 
 def test_made_day_jump_and_order_menu_follow_the_chip(tmp_path, seed):  # noqa: F811
     got = _browse(tmp_path, r"""
       const items = (page) => page.evaluate(() => { const s = document.querySelector('[data-pact="viewmore"]');
-        return { it: [...s.parentNode.querySelectorAll('a[data-keepq]')].map((a) => [a.textContent, a.getAttribute('href')]), tip: s.getAttribute('title'),
+        return { it: [...s.parentNode.querySelectorAll('a[data-keepq]')].map((a) => [a.textContent, a.getAttribute('href')]),
           rest: s.parentNode.querySelectorAll('.rmenu a:not([data-keepq])').length }; });
       let o = await open('/issues?view=made&from=' + I.day);
       out.off = await items(o.page);
-      await menu(o.page); await settled(o.page, true); out.on = await items(o.page); out.url = (await state(o.page)).url;
+      await press(o.page); await settled(o.page, true); out.on = await items(o.page); out.url = (await state(o.page)).url;
       await o.page.fill('[data-wd-filter]', '가나'); await wait(400); out.typed = await items(o.page);
-      await o.page.fill('[data-wd-filter]', ''); await chipOff(o.page); await settled(o.page, false); await wait(400); out.again = await items(o.page);
+      await o.page.fill('[data-wd-filter]', ''); await off(o.page); await settled(o.page, false); await wait(400); out.again = await items(o.page);
       o = await open('/issues?view=made&order=asc&from=' + I.day);
-      await menu(o.page); await settled(o.page, true); out.asc = { m: await items(o.page), url: (await state(o.page)).url };
+      await press(o.page); await settled(o.page, true); out.asc = { m: await items(o.page), url: (await state(o.page)).url };
     """, {"day": __import__("time").strftime("%Y-%m-%d")})
     names = lambda m: [n for n, _h in m["it"]]
     assert names(got["off"]) == ["만든 순을 오래된 번호부터", "처리된 순으로"]
     assert names(got["on"]) == ["만든 순을 최신 번호부터", "만든 순을 오래된 번호부터", "처리된 순으로"]
     assert all("asked=1" in h for _n, h in got["on"]["it"]) and got["on"]["rest"] == got["off"]["rest"] > 2
-    assert "만든 순을 최신 번호부터 · 만든 순을 오래된 번호부터 · 처리된 순으로 · 사슬 보기" in got["on"]["tip"]
     assert got["url"] == "/issues?view=made&asked=1"                             # 날 축이 바뀌어 `from` 을 뺀다
     assert all("q=" in h for _n, h in got["typed"]["it"])
     assert names(got["again"]) == names(got["off"]) and all("asked" not in h for _n, h in got["again"]["it"])
@@ -309,6 +314,7 @@ def test_bundle_row_opens_in_place_and_binds_again_after_a_swap(view, tmp_path, 
         const hit = (s) => x.hasTouch ? page.tap(s) : page.click(s);
         r.first = await row(page); await hit('.rq-pre'); r.open = await row(page); await hit('.rq-pre'); r.shut = await row(page);
         /* 조각으로 두 번 갈린 뒤 — 새 묶음에 한 벌만 붙는다 */
+        if (x.hasTouch) await unfold(page);
         await afterSwap(page, () => page.fill('[data-wd-filter]', '가나')); await afterSwap(page, () => page.fill('[data-wd-filter]', ''));
         await hit('.rq-pre'); r.again = await row(page);
         await hit('.rq-predet [data-pact=when]'); await wait(300); r.menu = await menus(page);
@@ -328,7 +334,7 @@ def test_bundle_row_opens_in_place_and_binds_again_after_a_swap(view, tmp_path, 
         assert w != "1280" or abs(r["lead"]) <= 1, (w, r)
         assert [(p["path"], p["f"]["id"], p["f"]["due"], bool(p["f"]["token"])) for p in r["posts"]] \
             == [(f'/issues/{seed["a"]}/sessionchat/keep/when', str(cid), "", True)], w
-        assert "asked=1" in r["after"]["url"] and r["after"]["chip"] and r["after"]["box"] and r["wide"] <= 0, w
+        assert "asked=1" in r["after"]["url"] and r["after"]["item"] and r["after"]["box"] and r["wide"] <= 0, w
 
 
 @pytest.mark.parametrize("phone", [False, True])
@@ -411,13 +417,13 @@ def test_failed_off_after_another_refresh_landed_the_chip_goes_back_to_on(tmp_pa
     got = _browse(tmp_path, r"""
       const { page, net } = await open('/issues');
       net.plan = [{ ms: 1500 }, {}, { ms: 100, fail: 1 }];
-      await menu(page); await wait(60); await page.evaluate(() => window._wfRefreshSoft());
+      await press(page); await wait(60); await page.evaluate(() => window._wfRefreshSoft());
       await page.waitForFunction(() => document.querySelector('[data-pane=list]').hasAttribute('data-asked'));
-      await chipOff(page); await wait(2200);
+      await off(page); await wait(2200);
       out.s = await state(page); out.toast = await toast(page);
     """)
     s = got["s"]
-    assert s["asked"] == "1" and s["chip"] and s["item"] == "true" and "asked=1" in s["url"] and s["busy"] is None and "못 받았다" in got["toast"]
+    assert s["asked"] == "1" and s["item"] and s["line"] and "asked=1" in s["url"] and s["busy"] is None and "못 받았다" in got["toast"]
 
 
 def test_chip_off_removes_the_old_menu(tmp_path, seed):  # noqa: F811
@@ -425,7 +431,7 @@ def test_chip_off_removes_the_old_menu(tmp_path, seed):  # noqa: F811
     got = _browse(tmp_path, _ROW + r"""
       for (const v of ['turn', 'made']) {
         const { ctx, page } = await open(PATH[v] + (v === 'turn' ? '?' : '&') + 'asked=1');
-        out[v] = [await menus(page)]; await chipOff(page); await settled(page, false); out[v].push(await menus(page)); await ctx.close();
+        out[v] = [await menus(page)]; await off(page); await settled(page, false); out[v].push(await menus(page)); await ctx.close();
       }
     """)
     assert got == {"turn": [[1, 0], [0, 0]], "made": [[1, 0], [0, 0]]}
@@ -438,13 +444,13 @@ def test_stage_head_tabs_follow_the_chip(tmp_path, seed):  # noqa: F811
       await ctx.addCookies([{ name: 'wd_stage', value: '1', url: BASE }]);
       const page = await ctx.newPage(); await page.goto(BASE + '/issues');
       await page.waitForFunction(() => document.querySelectorAll('nav.sg-faces a').length > 2, null, { timeout: 8000 });
-      let f = null; for (let i = 0; i < 40 && !f; i++) { for (const x of page.frames()) if (x !== page.mainFrame() && await x.$('[data-wd-fmenu]')) f = x; await wait(100); }
+      let f = null; for (let i = 0; i < 40 && !f; i++) { for (const x of page.frames()) if (x !== page.mainFrame() && await x.$('button[data-asked-set]')) f = x; await wait(100); }
       const faces = () => page.evaluate(() => [...document.querySelectorAll('nav.sg-faces a')].map((a) => a.getAttribute('href')));
       out.before = await faces();
-      await f.evaluate(() => { document.querySelector('[data-wd-fmenu]').click(); document.querySelector('[data-fkey="asked"]').click(); });
+      await f.evaluate(() => { document.querySelector('button[data-asked-set]').click(); });
       await f.waitForFunction(() => { const r = document.querySelector('[data-pane=list]'); return r && r.hasAttribute('data-asked'); });
       out.on = await faces();
-      await f.evaluate(() => { document.querySelector('[data-wd-fchip="asked"]').click(); });
+      await f.evaluate(() => { document.querySelector('[data-asked-on] [data-asked-off]').click(); });
       await f.waitForFunction(() => { const r = document.querySelector('[data-pane=list]'); return r && !r.hasAttribute('data-asked'); });
       out.off = await faces();
     """)

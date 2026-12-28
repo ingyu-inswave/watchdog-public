@@ -26,12 +26,12 @@ def _pinned(iid, rank, state="open", **kw):
 
 
 def _section(h, key):
-    m = re.search(rf'<section class="wf-b" id="wf-g-{key}"[^>]*>.*?</section>', h, re.S)
+    m = re.search(rf'<section class="[^"]*" id="wf-g-{key}"[^>]*>.*?</section>', h, re.S)
     return m.group(0) if m else ""
 
 
 def _pin_box(h):
-    """첫 고정 묶음(`div.wf-pins`, 칸마다 하나 — 이슈 #20619) — 묶음 머리부터 그 칸 끝까지(그 뒤는 고정 밖 행)."""
+    """「고정한 끝난 이슈」의 끄는 상자(`div.wf-pins`) — 상자 머리부터 그 묶음 끝까지."""
     m = re.search(r'<div class="wf-pins" data-pinsort.*?</section>', h, re.S)
     return m.group(0) if m else ""
 
@@ -197,34 +197,32 @@ def test_pin_order_subset_keeps_hidden_tab():
         conn.close()
 
 
-def test_pins_head_their_own_section_in_pin_rank_order():
-    rows = _rows([_issue(1), _pinned(2, 2), _pinned(3, 1), _pinned(4, None),
-                  _pinned(5, 3, "done", done_at=TODAY + "T09:00:00")])
-    h = fv.render_list(rows, token="TOK")
-    assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h) == ["wait", "unseen"]     # 상태마다 칸(이슈 #20619) — 고정만의 칸은 없다
-    assert _keys(_section(h, "wait")) == ["issue-4", "issue-3", "issue-2", "issue-1"]     # 옛 고정(NULL)은 앞 — 새 고정은 끝에 붙는다
-    assert _keys(_section(h, "unseen")) == ["issue-5"]                    # 고정한 닫힌 이슈도 제 칸에
+def test_pins_head_their_own_group_in_pin_rank_order():
+    """고정한 열린 이슈는 제 묶음의 맨 앞에, 닫힌 이슈는 「고정한 끝난 이슈」 접이에 고정 차례로 선다."""
+    shut = dict(state="done", done_at=TODAY + "T09:00:00")
+    rows = _rows([_issue(1), _pinned(2, 2), _pinned(3, 1), _pinned(4, None), _pinned(5, 3, **shut), _pinned(6, None, **shut), _pinned(7, 1, **shut)])
+    h = fv.render_list(rows, token="TOK", now=NOW)
+    assert _keys(_section(h, "fresh")) == ["issue-4", "issue-3", "issue-2", "issue-1"]     # 옛 고정(NULL)은 앞 — 새 고정은 끝에 붙는다
+    assert _keys(_section(h, "pins")) == _keys(_pin_box(h)) == ["issue-6", "issue-7", "issue-5"]
+    done = fv.render_list(rows, token="TOK", now=NOW, tab="done")
+    assert sorted(_keys(_section(done, "done"))) == ["issue-5", "issue-6", "issue-7"]      # 접이는 끝남 탭의 행을 비춘 것이다
     assert not hasattr(fv, "_pin_order_key")                              # 자는 상태별 목록과 같은 tracker.pin_key 하나
-    assert _pin_box(h).startswith('<div class="wf-pins" data-pinsort data-token="TOK">') and h.count("data-pinsort") == 2
-    p = fv.render_list(rows, token="TOK", layout="pins")
-    assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', p) == ["pin", "wait"] and "wf-dot pin" in p
-    assert _keys(_section(p, "pin")) == ["issue-4", "issue-3", "issue-2", "issue-5"] and _keys(_section(p, "wait")) == ["issue-1"]
+    assert _pin_box(h).startswith('<div class="wf-pins" data-pinsort data-token="TOK">') and h.count("data-pinsort") == 1
+    assert "data-pinsort" not in done
 
 
-def test_handle_only_on_pin_section_rows():
-    rows = _rows([_issue(1), _pinned(2, 1)])
-    h = fv.render_list(rows, token="TOK")
-    pin = _section(h, "wait")
-    pin, wait = pin[:pin.index('data-sf="new"')], pin[pin.index('data-sf="new"'):]
-    assert pin.count('class="drag-h wf-pin-h"') == 1 and 'data-pin-iid="2"' in pin
-    assert "wf-pin-h" not in wait and "data-pin-iid" not in wait
-    # 손잡이는 본문 링크 밖(형제) — 링크 안이면 끌기가 누름이 된다. 차례: 펼침 칸(button.wf-xp 또는 span.wf-xs) · a.wf-go · 손잡이(오른쪽 끝, 이슈 #20361 A3)
-    row = pin[pin.index('data-pin-iid="2"'):]
-    go_at = row.index('<a class="wf-go"')
-    assert go_at < row.index('class="drag-h wf-pin-h"')
-    assert go_at < row.index('</a>', go_at) < row.index('class="drag-h wf-pin-h"')       # 링크가 닫힌 뒤(링크 밖)
-    xp = [i for i in (row.find('class="wf-xp'), row.find('class="wf-xs')) if i >= 0]
-    assert xp and min(xp) < go_at
+def test_handle_only_on_the_pinned_done_rows():
+    """끌기 손잡이는 「고정한 끝난 이슈」의 행에만 있다 — 고정한 열린 이슈에는 핀만 선다."""
+    rows = _rows([_issue(1), _pinned(2, 1), _pinned(3, 1, "done", done_at=TODAY + "T09:00:00")])
+    h = fv.render_list(rows, token="TOK", now=NOW)
+    pin, fresh = _section(h, "pins"), _section(h, "fresh")
+    assert pin.count('class="drag-h wf-pin-h"') == h.count('class="drag-h wf-pin-h"') == 1
+    assert re.findall(r'data-pin-iid="(\d+)"', h) == ["3"] and 'data-pin-iid="3"' in pin
+    assert _keys(fresh) == ["issue-2", "issue-1"] and "push_pin" in fresh.split("</a>")[0] and "push_pin" not in fresh.split("</a>")[1]
+    # 손잡이는 본문 링크 밖(형제) — 링크 안이면 끌기가 누름이 된다
+    row = pin[pin.index('data-pin-iid="3"'):]
+    go_at = row.index('<a class="wf-gl"')
+    assert go_at < row.index('</a>', go_at) < row.index('class="drag-h wf-pin-h"')
     assert "drag_indicator" in ui.icon("drag_indicator")
     assert "drag_indicator" in open(os.path.join(os.path.dirname(fv.__file__), "assets", "msr-icons.txt"),
                                     encoding="utf-8").read().split()
@@ -235,25 +233,24 @@ def test_no_pin_section_without_pins():
     assert 'id="wf-g-pin"' not in h and "data-pinsort" not in h
 
 
-def test_pins_count_in_their_own_section():
-    """고정 행은 제 칸에 센다(이슈 #20619). 짜임 `pins` 만 고정 칸으로 옮겨 센다."""
+def test_pins_count_like_the_others():
+    """고정한 열린 이슈도 제 묶음에, 고정한 닫힌 이슈는 끝남 탭에 센다."""
     rows = _rows([_issue(1), _pinned(2, 1), _pinned(3, 2, "done", done_at=TODAY + "T09:00:00")])
-    n = fv.bucket_counts(rows)
-    assert n["pin"] == 0 and n["wait"] == 2 and n["done"] == 1
-    assert fv.subtitle(rows) == "내 차례 0 · 진행 중 0 · 기다림 0 · 최근 끝남 1 · 대기 2"
-    p = fv.bucket_counts(rows, layout="pins")
-    assert p["pin"] == 2 and p["wait"] == 1 and p["done"] == 0
-    assert fv.subtitle(rows, layout="pins").startswith("고정 2 · 내 차례 0")
-    assert not fv.subtitle(_rows([_issue(1)]), layout="pins").startswith("고정")
-    assert 'id="wf-g-done"' not in fv.render_list(rows, token="TOK")
+    assert fv.subtitle(rows, "done") == "끝남 1"
+    h = fv.render_list(rows, token="TOK", now=NOW)
+    n = {k: re.search(r'data-gn>(\d+)<', _section(h, k)).group(1) for k in ("fresh", "pins")}
+    assert n == {"fresh": "2", "pins": "1"} and 'id="wf-g-done"' not in h
+    assert fv.tab_counts(rows)["done"]["n"] == 1
 
 
-def test_filter_applies_inside_the_pin_section():
-    rows = _rows([_pinned(1, 1, title="사과"), _pinned(2, 2, title="배")])
-    h = fv.render_list(rows, token="TOK", q="사과")
-    assert _keys(_pin_box(h)) == ["issue-1"]
-    h = fv.render_list(rows, token="TOK", q="없는글")
-    assert "data-pinsort" not in h
+def test_filter_applies_to_pinned_rows_too():
+    done = dict(state="done", done_at=TODAY + "T09:00:00")
+    rows = _rows([_pinned(1, 1, title="사과"), _pinned(2, 2, title="배"), _pinned(3, 3, title="사과 끝", **done), _pinned(4, 4, title="배 끝", **done)])
+    h = fv.render_list(rows, token="TOK", now=NOW, q="사과")
+    assert _keys(h) == ["issue-1", "issue-3"] and _keys(_section(h, "fresh")) == ["issue-1"] and _keys(_section(h, "xtab-done")) == ["issue-3"]
+    assert "data-pinsort" not in h                        # 거른 목록에서는 차례를 바꾸지 않는다
+    h = fv.render_list(rows, token="TOK", now=NOW, q="없는글")
+    assert "data-pinsort" not in h and _keys(h) == []
 
 
 # ── 시트 줄 ─────────────────────────────────────────────────────────────────
@@ -296,7 +293,6 @@ def test_handle_css_has_a_finger_target_and_no_touch_scroll():
     from helpers import css_rule
     rule = css_rule(ui.CSS, ".wf-pin-h")
     assert "touch-action:none" in rule and "min-width:44px" in rule and "cursor:grab" in rule
-    assert css_rule(ui.CSS, ".wf-dot.pin")
     # 거르기(issuefind.js)가 숨긴 고정 행이 flex 로 되살아나지 않게 — `.wf-row[hidden]{display:none}` 를 이기면 안 된다
     assert "\n.wf-row[data-pin-iid]{" not in ui.CSS
     assert "display:flex" in css_rule(ui.CSS, ".wf-row[data-pin-iid]:not([hidden])")

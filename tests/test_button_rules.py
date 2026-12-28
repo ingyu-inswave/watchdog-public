@@ -160,13 +160,13 @@ LINES = [
 # 동작 단추로 보는 요소(결정서 8.2절 ①의 `button, a.btn, a[role=button], summary` 에 제품이 실제로 쓰는 링크 꼴을 더했다)
 _Q = selector("button, a.btn, a.ob, a.ni-new, a.dh-body, a.db-rf, a.mt-up, a.topsearch, a.toppop, a.topsec, a.tk-back, a.tk-sec, "
               "a[role=button], label.btn, label[for].tip, summary")
-# 범위 밖(2.4·2.6절) — 최근 칩, 안 정함 수, 문서 묶음 접기, 목록 행, 판·메뉴·대화 상자 안, 본문 안내 띠
-_OUT = selector(".rchip, .wf-unl, .dh-tgl, .dh-gh, .dh-row, .row, .tk-title, .id-mpanel *, [popover] *, .menu *, .rmenu *, "
+# 범위 밖(2.4·2.6절) — 최근 칩, 문서 묶음 접기, 목록 행, 판·메뉴·대화 상자 안, 본문 안내 띠
+_OUT = selector(".rchip, .dh-tgl, .dh-gh, .dh-row, .row, .tk-title, .id-mpanel *, [popover] *, .menu *, .rmenu *, "
                 ".band *, dialog *, .tk-thm *")      # `.tk-thm` — 좁은 꼴 더 보기 메뉴 안의 「보기 설정」 줄(메뉴 항목)
 # 값 고르기(1-2)·화면 이동·단계 뒤로 — 단추 규칙 밖. `.ztools .zv` — 일정·간트 크기 무리의 가운데 값 단추(「100%」, 누르면 기본 — 2.7절)는
-# 값이다. `.wf-lay-sum` 은 이슈 목록 짜임 고르기(이슈 #20619)다 — `.topscope` 처럼 아이콘과 지금 값이고 폰은 아이콘만이다. `.fchip` 은 켜진 필터 칩(`ui.filter_box(menu=)`, 이슈 #20485 판단 90)이라 `.chip` 과 같은 값 고르기다. 그 양옆 작게·크게(`remove`·`add`)는 아이콘만 단추라 그물 ①⑤ 가 「<이름표> 작게/크게」 이름을 잰다(이슈 #20279 판 2, 어긋남 19·20)
+# 값이다. `.fchip` 은 켜진 필터 칩(`ui.filter_box(menu=)`, 이슈 #20485 판단 90)이라 `.chip` 과 같은 값 고르기다. 그 양옆 작게·크게(`remove`·`add`)는 아이콘만 단추라 그물 ①⑤ 가 「<이름표> 작게/크게」 이름을 잰다(이슈 #20279 판 2, 어긋남 19·20)
 _VALUE_SELF = selector("[role=radio], [role=tab], [role=option], [role=menuitem], [role=menuitemradio], [aria-checked], "
-                       ".chip, .fchip, a.stg-back, .topmenu, .topscope, .topother, .tk-fz1, .ztools .zv, .wf-lay-sum")
+                       ".chip, .fchip, a.stg-back, .topmenu, .topscope, .topother, .tk-fz1, .ztools .zv")
 # `.tk-fz` — 대화 글자 크기 무리(작게·100%·크게)는 크기를 고르는 값 무리다(1-2·2.7절 「지금 그대로」). `.tk-fz1` 은 좁은 꼴의 같은 무리 한 단추다
 _VALUE_UP = selector("[role=radiogroup], [role=tablist], [role=listbox], nav, .seg, .faces, .sbar, .vseg, .tk-fz, .nmore-list")      # `.nmore-list` — 「종류 더」 폼: 종류 고르기 칸과 그 제출 단추(값 고르기의 끝)
 _NOT_TEXT = selector(".msr, kbd, .cnt, .dot, .sr, .n")
@@ -335,7 +335,7 @@ def test_net_sees_the_known_lines(screens):
     assert sum(len(controls(m)) for m in screens.values()) > 100
     # 줄 이름이 아니라 단추 자체로 봐야 하는 것 — `.mt-bar` 는 `.wf-bar` 와 같은 요소라 줄 이름을 「이슈 도구 줄」이 먼저 가져간다
     for name, cls in (("/meetings", "mt-up"), ("/dashboard?chrome=0", "topdock"), ("/issues/N/talk?chrome=0", "tk-dock"),
-                      ("/issues", "toppop"), ("/issues", "topsend"), ("/issues/N/talk", "tk-win")):
+                      ("/decisions", "toppop"), ("/issues", "topsend"), ("/issues/N/talk", "tk-win")):
         assert any(cls in r["el"].classes for r in controls(screens[name])), f"{name} 의 .{cls} 단추를 못 봤다"
 
 
@@ -675,7 +675,6 @@ ONE_MEANING = {
     "inventory_2": ("보관", ["codepick.py", "flow_view.py", "issues.py", "next_view.py", "now_view.py", "plainpage.py",
                              "remoteview.py", "talkview.py"]),
     "lock_open": ("권한 승인", ["statusbar.py"]),
-    "label": ("저장소 안 정함(이름표)", ["flow_view.py"]),
     "build": ("도구·셸 작업", ["sessionchat.py", "talkview.py", "web/talkbg.js", "web/talkfind.js"]),
     "replay": ("다시 하기(재시도·다시 보내기)", ["flow_view.py", "merge_band.py", "next_view.py", "team_page.py", "web/herask.js",
                                           "plugins/meetings/web/thoughts.js"]),

@@ -6,6 +6,7 @@ import datetime as dt
 
 import flow
 import flow_view
+import issuegroup
 from test_flow import NOW, _issue, _one, _rows, _sess
 
 
@@ -60,10 +61,11 @@ def test_login_rows():
 
 
 def test_limit_rows_are_not_counted_as_my_turn():
+    """관제소가 깨울 한도는 예약, 사람이 풀 한도는 빨간 내 차례다."""
     rows = _rows([_issue(1, "doing"), _issue(2, "doing")],
                  [_ls(1, _lim(), bg="aaaa0000"), _ls(2, _lim("human", tail="계정 한도 · 00:00 풀림", head=""), bg="bbbb0000")])
-    assert flow_view.bucket_counts(rows)["lim"] == 1 and flow_view.bucket_counts(rows)["me"] == 1
-    assert [r["iid"] for r in flow_view.counted_rows(rows)] == [2]
+    assert [issuegroup.group_of(r) for r in sorted(rows, key=lambda r: r["iid"])] == ["resv", "me"]
+    assert [r["iid"] for r in flow_view.me_order(rows)] == [2]
     assert flow_view.tab_counts(rows)["work"] == {"n": 1, "bad": 1}
 
 
@@ -82,23 +84,6 @@ def test_session_without_judgement_keeps_the_old_my_turn_row():
     assert (r["bucket"], r["why"]) == ("me", "계정 한도")
 
 
-def test_section_head_says_when_the_console_wakes():
-    rows = _rows([_issue(1, "doing"), _issue(2, "doing")], [_ls(1, _lim(), bg="aaaa0000"), _ls(2, _lim(), bg="bbbb0000")])
-    assert flow_view.lim_head(rows) == "00:00 에 관제소가 깨운다 · 모든 계정 한도 · edge01 이 먼저 풀린다"
-    html = "".join(flow_view._sections(rows))
-    assert 'id="wf-g-lim"' in html and "00:00 에 관제소가 깨운다" in html
-    assert html.index('id="wf-g-lim"') < html.index("</section>", html.index('id="wf-g-lim"'))
-
-
-def test_section_head_adds_login_rows():
-    login = _lim(why="login", tail="계정 바뀌면 깨움", head="계정이 바뀌면 관제소가 깨운다")
-    rows = _rows([_issue(1, "doing"), _issue(2, "doing")], [_ls(1, _lim(), bg="aaaa0000"), _ls(2, login, bg="bbbb0000")])
-    assert flow_view.lim_head(rows) == ("00:00 에 관제소가 깨운다 · 모든 계정 한도 · edge01 이 먼저 풀린다"
-                                        " · 로그인 끊김 1개는 계정이 바뀌면")
-    only = _rows([_issue(2, "doing")], [_ls(2, login, bg="bbbb0000")])
-    assert flow_view.lim_head(only) == "계정이 바뀌면 관제소가 깨운다"
-
-
 def test_panel_shows_limit_facts_and_links():
     lim = _lim(acct="edge04 · 이번 주 100%", at=(NOW - dt.timedelta(minutes=40)).timestamp(), mode="any", tries=1)
     r = _one([_issue(1, "doing")], [_ls(1, lim)])
@@ -111,13 +96,15 @@ def test_panel_shows_limit_facts_and_links():
 
 
 def test_card_links_land_on_real_section_ids():
-    """알림 카드(`limitcard`)가 가리키는 구획 자리는 목록이 실제로 그리는 id 다 — 세션이 연 이슈의 한도 행도 접히지 않는다."""
+    """알림 카드(`limitcard`)가 가리키는 묶음 자리는 목록이 실제로 그리는 id 이고 그 한도 행이 거기 펴져 있다 — 세션이 연 이슈의 것도 같다."""
     import limitcard
     rows = _rows([dict(_issue(1, "doing"), _auto=True), _issue(2, "doing")],
                  [_ls(1, _lim(), bg="aaaa0000"), _ls(2, _lim("human", tail="계정 한도 · 00:00 풀림", head=""), bg="bbbb0000")])
-    html = "".join(flow_view._sections(rows))
-    for url in (limitcard.URL_LIM, limitcard.URL_ME):
-        assert url.startswith("/issues#") and f'id="{url.split("#", 1)[1]}"' in html, url
+    html = flow_view.render_list(rows, token="T", now=NOW)
+    for url, iid in ((limitcard.URL_LIM, 1), (limitcard.URL_ME, 2)):
+        assert url.startswith("/issues#")
+        sec = html.split(f'id="{url.split("#", 1)[1]}"')[1].split("</section>")[0]
+        assert f'data-key="issue-{iid}"' in sec and "data-sfbox" not in sec, url
 
 
 def test_chain_cut_turn_does_not_beat_the_limit_judgement():

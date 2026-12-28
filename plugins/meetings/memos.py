@@ -191,15 +191,16 @@ def launch(mid):
     title = meta.get("title", "음성 메모").replace('"', "")
     # 제목은 사람 글이다 — 실행기의 채우기가 그 속 `{wd_…}` 를 바꾸지 않게 감싼다(이슈 #1153)
     title = prompt_pieces.protect(title)
-    prompt = (PROMPT_MANY if meta.get("source") == "quick" else PROMPT).format(d=d, title=title, glossary=meetings.GLOSSARY, notify_done=prompt_pieces.notify_cmd(
-        "메모 정리: <subject>", url=f"{OPS_SVC_BASE}/memos/{mid}"))
+    line = prompt_pieces.notify_cmd("메모 정리: <subject>", url=f"{OPS_SVC_BASE}/memos/{mid}")
+    prompt = (PROMPT_MANY if meta.get("source") == "quick" else PROMPT).format(d=d, title=title, glossary=meetings.GLOSSARY, notify_done=line)
     # cwd 기본값 `~` 은 미신뢰 폴더라 세션이 trust 프롬프트에 멈춘다(meetings 실측)
     # — 저장소 없는 세션이라 중립 작업 폴더에서 띄우고(이슈 #20179) 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
     # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). 모델 공장값 opus(기본 Fable 회피,
     # 사용자 지시)·once(잔류 tmux 세션 누적 방지) 도 meetings 와 같은 판단.
     try:
         cwd, eid = dispatch.launch_place_open(kind="oneshot")
-        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, once=True, **meetings._launch_opts("memo"),
+        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, once=True, allow=meetings.tidy_allow(d, line),
+                                  **meetings._launch_opts("memo"),
                                   **({"executor": eid} if eid else {}))
     except repos.NoLaunchRepo as e:
         res = ("", 1, str(e))
@@ -393,10 +394,12 @@ def handle_to_issues(mid, form):
     return 200, "", f"/memos/{mid}"
 
 
-def _status_pill(meta):
-    return (ui.pill("ok", "완료", ic="check_circle")
-            if meta.get("status") == "완료"
-            else ui.pill("warn", "처리중", ic="hourglass_top"))
+def _status_pill(meta, failed=False):
+    if meta.get("status") == "완료":
+        return ui.pill("ok", "완료", ic="check_circle")
+    if failed:                                  # 낱말은 회의록 목록과 같다(`meetings._state`)
+        return ui.pill("bad", "정리 실패", ic="warning")
+    return ui.pill("warn", "처리중", ic="hourglass_top")
 
 
 def _subject_of(mid, meta):
@@ -429,6 +432,8 @@ def render_list_page(token):
         f'{ui.icon("note_add")} 등록 → 자동 정리</button></div></form></details>')
     if items:
         rows = ""
+        # 정리 중이 있을 때만, 한 화면에 한 번 센다(회의록 목록과 같다)
+        live = meetings._live_run_labels() if any(m.get("status") != "완료" for m in items) else None
         for m in items:
             subject = _subject_of(m["id"], m)
             name = subject or m.get("title")
@@ -438,7 +443,7 @@ def render_list_page(token):
             rows += (f'<a class="row" href="{ui.base()}/memos/{m["id"]}">'
                      f'<div class="row-main"><div class="row-name">{ui.esc(name)}'
                      f'</div><div class="row-detail">{detail}</div></div>'
-                     f'{_status_pill(m)}</a>')
+                     f'{_status_pill(m, meetings.run_failed(m, live))}</a>')
         listing = ('<div class="card"><div class="card-head">'
                    f'<span class="card-title">메모 {len(items)}</span></div>'
                    f'<div class="rows">{rows}</div></div>')
@@ -483,13 +488,15 @@ def render_detail_page(mid, token):
         return 404, ui.page("메모", ui.empty("없는 메모다"), active="/memos")
     home, home_label = _home(meta)
     back = f'<p class="meta"><a href="{ui.addr(home)}">← {home_label}</a></p>'
+    done = meta.get("status") == "완료"
+    failed = not done and meetings.run_failed(meta, meetings._live_run_labels())
     subj = _subject_of(mid, meta)
     subj_part = (f'<p class="meta">{ui.icon("push_pin")} {ui.esc(subj)}</p>'
                  if subj else "")
     # 단추 꼴은 회의록 머리 카드와 같다 — 제목 줄 오른쪽에 재정리(ghost sm) · 삭제(danger sm).
     head = ('<div class="card"><div class="card-head">'
             f'<span class="card-title">{ui.esc(meta.get("title"))}</span>'
-            f'{_status_pill(meta)}'
+            f'{_status_pill(meta, failed)}'
             '<div class="card-acts">'
             f'<form action="{ui.base()}/memos/{mid}/rerun" method="post">'
             f'{ui.hidden("token", token)}'
@@ -503,18 +510,17 @@ def render_detail_page(mid, token):
             f'<p class="meta">{" · ".join(t for t in (ui.ts(meta.get("created")), ui.esc(meetings.source_word(meta)), ui.esc(meetings.run_note(meta))) if t)}</p></div>')
     notes = read_text(mid, "notes.md")
     notes_html = (f'<div class="card">{md_html(notes)}</div>'
-                  if notes else
+                  if notes else "" if failed else
                   f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>')
     raw = read_text(mid, "raw.txt") or ""
     raw_html = (f'<div class="card">{_picked_line(meta)}<details><summary>원문 보기 ({len(raw)}자)'
                 f'</summary><div class="q">{ui.esc(raw)}</div></details></div>')
-    done = meta.get("status") == "완료"
     # 자동 갱신은 notes 없는 초기 처리에만 — 재정리 중엔 폼이 떠 있어 갱신이
     # 입력을 날린다(meetings 리뷰 I2 와 같은 이유).
-    refreshing = not done and not notes
+    refreshing = not done and not notes and not failed
     # 액션 카드는 본문보다 위 — 메모를 열고 하는 일은 '할 일을 담는 것'이다
     # (meetings 와 같은 배치 판단)
-    return 200, ui.page("메모", back + head + _to_issue_card(mid, token)
+    return 200, ui.page("메모", back + head + (meetings.fail_card(meta) if failed else "") + _to_issue_card(mid, token)
                         + notes_html + raw_html,
                         active=home,
                         refresh=30 if refreshing else None,

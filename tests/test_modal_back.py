@@ -9,6 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BACK = {
     "web/keys.js": 1,
     "web/launch.js": 1,
+    "web/secretgate.js": 1,
     "web/sessionchat.js": 1,
     "plugins/dbbench/web/dbbench.js": 1,          # 창 넷이 한 함수 `showModal(d)` 로 뜬다
 }

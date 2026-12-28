@@ -11,7 +11,7 @@ _JS = r"""
   const lines = (...l) => l.map((x) => JSON.stringify(x)).join('\n') + '\n';
   const READ = { name: '이 문서', here: '이 문서', part: false, items: [], missing: false }, wait = (ms) => new Promise((r) => setTimeout(r, ms));
   /* 가짜 서버 — 물음은 `S.asks` 에 쌓인다. `S.mode` 는 ask 의 답 꼴이고, 손에 든 답은 `S.go()` 가 보낸다. `S.has` 는 서버가 받은 표다 */
-  const S = { mode: 'ok', asks: [], has: {}, held: [] };
+  const S = { mode: 'ok', asks: [], has: {}, held: [], looks: 0 };
   const begin = (n, q) => ({ t: 'begin', id: n, root: 7, turn: turn(q), read: READ, wait: 70000 }), end = [{ t: 'text', k: 'm', s: '답이다' }, { t: 'end', state: 'done', src: [], at: '2026-12-25T10:00:00' }];
   const LOGIN = { status: 200, contentType: 'text/html', body: '<h1>로그인</h1>' };
   const serve = async (ctx) => { await ctx.route('**/here/**', async (r) => { const u = new URL(r.request().url()), nd = (body) => r.fulfill({ status: 200, contentType: 'application/x-ndjson', body }).catch(() => {});
@@ -19,15 +19,17 @@ _JS = r"""
     if (/\/here\/ask$/.test(u.pathname)) { const b = r.request().postDataJSON(), n = S.asks.push(b.q || b.quote), q = b.q || '뜻';
       if (S.mode === 'cap') return nd(lines({ t: 'fail', why: 'cap', text: '하루 몫을 다 썼다' }));
       if (S.mode === 'login') return r.fulfill(LOGIN);
+      if (S.mode === 'gate') return r.fulfill({ status: 422, json: { error: '비밀번호로 보이는 글이 있어 저장하지 않았다 — 물음 1번째 줄', secret_gate: { sum: 'a'.repeat(32), hits: [{ where: '물음', line: 1, kind: '비밀번호' }], can: 'no', issue: 0, name: '', why: '' } } });
+      if (S.mode === 'bad') return r.fulfill({ status: 400, json: { error: '본문이 JSON 이 아니다' } });
       if (S.mode === 'hold') { await new Promise((go) => S.held.push(go)); if (S.mode === 'dead') return r.abort().catch(() => {}); if (S.mode === 'cut') return nd(lines({ t: 'fail', why: 'error', text: '못 물었다' })); }
       S.has[b.rid] = n; return nd(lines(begin(n, q), ...(S.mode === 'half' ? [] : end))); }
-    const ref = u.pathname.split('/')[2], n = S.has[ref] || +ref;
+    S.looks++; const ref = u.pathname.split('/')[2], n = S.has[ref] || +ref;
     if (S.mode === 'half') { await new Promise((go) => S.held.push(go)); }
     if (!n) return nd(lines({ t: 'fail', why: 'gone', text: '물음이 콘솔에 닿지 않았다' }));
     return nd(lines({ t: 'thread', root: 7, quote: '', read: READ, old: false, turns: [turn('앞 물음', { id: n, m: '답이다', state: 'done' })], from: '', url: '', at: '2026-12-25T10:00:00' })); }); };
   const go = () => S.held.splice(0).forEach((f) => f());
   const show = async (p) => { await p.goto(BASE + DOC); await p.waitForFunction(() => window.wdHere); await p.evaluate(() => window.wdHere.home()); await p.waitForSelector(Q); await wait(500); };
-  const fresh = async () => { S.mode = 'ok'; go(); Object.assign(S, { asks: [], has: {} }); const c = await b.newContext(DESK); await serve(c); const p = await tab(c, DOC); await show(p); return p; };
+  const fresh = async () => { S.mode = 'ok'; go(); Object.assign(S, { asks: [], has: {}, looks: 0 }); const c = await b.newContext(DESK); await serve(c); const p = await tab(c, DOC); await show(p); return p; };
   const store = (p) => p.evaluate(() => window.wdKeep.names('ask-').map((n) => { const v = window.wdKeep.get(n).v; return v && v.q || v; }).sort());
   const ask = async (p, t) => { await p.fill(Q, t); await p.press(Q, 'Enter'); await wait(150); };
 """
@@ -90,3 +92,32 @@ def test_another_window_does_not_keep_a_question_that_went_through(token, tmp_pa
         if (edit) await q.fill(Q, '고친 물음은?'); S.mode = 'ok'; go(); await wait(1000); out[edit] = [seen, await q.inputValue(Q), await store(q)]; }
     """)
     assert got["false"] == ["두 창에 걸친 물음은?", "", []] and got["true"] == ["두 창에 걸친 물음은?", "고친 물음은?", ["고친 물음은?"]]
+
+
+def test_a_refusal_says_why_and_is_not_asked_again(token, tmp_path):  # noqa: F811
+    """콘솔이 받지 않은 물음(이슈 #20765) — 끊긴 것이 아니라 까닭을 말하고, 다시 붙지 않는다. 친 물음은 칸에 있어 고쳐 보낸다."""
+    got = _run(tmp_path, r"""
+      const said = (p) => p.evaluate(() => { const e = document.querySelector('.ask-b'); return e.innerText; });
+      for (const m of ['gate', 'bad']) { const p = await fresh(); S.mode = m; await ask(p, '계정이 뭔가?');
+        if (m === 'gate') { await p.locator('dialog.secgate[open]').waitFor(); await wait(3500); await p.click('dialog.secgate [data-sg=edit]'); }
+        await wait(1500); out[m] = { said: await said(p), asks: S.asks.length, looks: S.looks, box: await p.inputValue(Q) };
+        S.mode = 'ok'; await ask(p, '고친 물음은?'); await wait(300); out[m].after = [S.asks.length, (await said(p)).includes('계정이 뭔가?'), (await said(p)).includes('답이다')]; }
+      const p = await fresh(); S.mode = 'gate'; await p.route('**/secret/allow', (r) => r.fulfill({ json: { ok: true } })); await ask(p, '계정이 뭔가?');
+      await p.locator('dialog.secgate[open]').waitFor(); await wait(500); S.mode = 'ok'; await p.click('dialog.secgate [data-sg=allow]'); await wait(700); out.allow = [S.asks.length, (await said(p)).includes('답이다')];
+    """)
+    for m, why in (("gate", "비밀번호로 보이는 글이 있어 저장하지 않았다"), ("bad", "본문이 JSON 이 아니다")):
+        r = got[m]
+        assert why in r["said"] and "이어지지 않는다" not in r["said"] and r["asks"] == 1 and r["looks"] == 0 and r["box"] == "계정이 뭔가?", (m, r)
+        assert r["after"] == [2, False, True], (m, r)
+    assert got["allow"] == [2, True]
+
+
+def test_the_wait_does_not_run_while_the_person_is_being_asked(token, tmp_path):  # noqa: F811
+    """알림이 떠 있는 동안 물음의 시한이 지나도 끊긴 것으로 보지 않는다 — 「그대로」 뒤의 답이 선다."""
+    got = _run(tmp_path, r"""
+      const p = await fresh(); await p.evaluate(() => { window.wdHere.wait.ask = 400; }); S.mode = 'gate';
+      await p.route('**/secret/allow', (r) => r.fulfill({ json: { ok: true } })); await ask(p, '계정이 뭔가?');
+      await p.locator('dialog.secgate[open]').waitFor(); await wait(2500); S.mode = 'ok'; await p.click('dialog.secgate [data-sg=allow]'); await wait(1500);
+      out.got = [S.looks, await p.evaluate(() => document.querySelector('.ask-b').innerText.includes('답이다'))];
+    """)
+    assert got["got"] == [0, True]

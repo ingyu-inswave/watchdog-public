@@ -300,6 +300,31 @@ def request_ticket():
     return getattr(_RB, "ticket", "") or ""
 
 
+def set_door_ticket(value):
+    """직접 주소의 문(이슈 #20757)이 확인한 표를 이 스레드의 요청에 심는다. 중계의 표(`request_ticket`)와 따로 둔다 — 손님 판정과 중계 접두는
+    중계의 표만 본다."""
+    _RB.door = value or ""
+
+
+def door_ticket():
+    return getattr(_RB, "door", "") or ""
+
+
+def any_ticket():
+    """표로 온 요청이면 그 표(중계의 것이든 문의 것이든), 아니면 빈 값. 표는 쿠키 없이 넘어오니 격리 머리 없는 응답과 쓰기 토큰이 나가면 안 된다."""
+    return request_ticket() or door_ticket()
+
+
+def set_public_only(on):
+    """등록하지 않고도 여는 주소라서만 문을 지난 요청이라는 표시(이슈 #20757). 그 응답에는 셸도 쓰기 토큰도 싣지 않는다 — `auth.page_token` 과
+    `console.Handler._send_bytes` 가 본다."""
+    _RB.public_only = bool(on)
+
+
+def public_only():
+    return bool(getattr(_RB, "public_only", False))
+
+
 def request_is_relay():
     """이 스레드에 요청 접두가 심겨 있나 — 사외 길(중계)로 온 요청이다."""
     return getattr(_RB, "value", None) is not None
@@ -1179,6 +1204,15 @@ def _copy_console(url):
     return port != own_port or sitecfg.is_loopback(host) and not sitecfg.is_loopback(own)
 
 
+def own_console(url):
+    """`url` 이 이 설정이 띄우는 관제소의 주소인가 — 콘솔 대신 DB 를 직접 고쳐도 되는지 가른다(`bin/door`). `OPS_SVC_BASE` 는 env `WATCHDOG_OPS` 를 따라가
+    가르는 데 못 쓴다."""
+    def at(u):
+        u = urllib.parse.urlsplit(u)
+        return (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(u.scheme)
+    return at(url) in {at(u) for u in (_site("console.url", None), CONSOLE_REDIRECT, _default_base()) if u}
+
+
 def _console_via(url):
     """이 주소를 부를 때 지날 소켓의 자리, 직접 부르면 빈 글. 관제소 PC 는 주인 파일의 `stat` 한 번으로 끝난다."""
     if not owner.worker() or _copy_console(url):
@@ -1324,6 +1358,10 @@ def console_unlinked(url):
     return f"{owner.why_not(owner.state())}. 관제소로 가는 소켓({_console_sock_path()})이 없다 — 다리가 이어지면 다시 한다"
 
 
+class TokenShape(OSError):
+    """토큰 파일의 꼴이 깨졌다 — 값을 담지 않는다."""
+
+
 def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15, opener=None, resolved=None,
                 src_mid=""):
     """세션 CLI 의 콘솔 요청 한 자리. `cli_token` 의 토큰을 `X-Watchdog-Token` 에, `cli_src_headers(name)` 를
@@ -1346,6 +1384,9 @@ def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15,
     if isinstance(data, dict):
         data = urllib.parse.urlencode(data).encode("utf-8")
     h = dict(cli_src_headers(name, src_mid))
+    if token and not re.fullmatch(r"[\x21-\x7e]+", token):
+        # 그대로 두면 `http.client` 가 값이 든 예외를 던져 세션 기록에 남는다(이슈 #20757)
+        raise urllib.error.URLError(TokenShape("토큰의 꼴이 깨졌다 — 토큰 파일이 한 줄인지 본다"))
     if token:
         h["X-Watchdog-Token"] = token
     h.update(headers or {})
@@ -2160,6 +2201,12 @@ def cli_driver(text):
         else:
             rest.append(ln)
     return name, "\n".join(rest)
+
+
+def cli_get_headers(name):
+    """콘솔 화면이 열리는지 재는 GET 의 머리 — 출처 머리에 토큰을 더한다. 문이 켜진 콘솔은 토큰 없는 요청을 401 로 막아(#20757) 확인이 진다."""
+    token = cli_token()[0]
+    return {**cli_src_headers(name), **({"X-Watchdog-Token": token} if token else {})}
 
 
 def cli_src_headers(name, src_mid=""):

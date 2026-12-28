@@ -3,6 +3,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
 
 import pytest
 
@@ -65,6 +66,46 @@ def test_form_add_off_on_delete_roundtrip(lc):
     assert lc.post("/settings/pc/delete", {"name": "pc-a"}, token=TOKEN)[0] == 303
     assert _row("pc-a") is None
     assert lc.post("/settings/pc/on", {"name": "pc-a"}, token=TOKEN)[0] == 404
+
+
+class _Fields(HTMLParser):
+    """폼이 그대로 보낼 값 — 글·숫자·숨김 칸의 `value`, 고른 라디오와 체크박스."""
+
+    def __init__(self):
+        super().__init__()
+        self.got = {}
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "input" and (a.get("type") not in ("radio", "checkbox") or "checked" in a):
+            self.got[a["name"]] = a.get("value") or ""
+
+
+def _edit_form(name):
+    """설정 카드가 그린 그 PC 의 고치기 폼 — 저장을 누르면 가는 값."""
+    h = pc_view.settings_card(TOKEN, pcs.current_board())
+    h = h[h.index(f'id="pc-edit-{name}"'):]
+    start = h.index('action="/settings/pc/update"')
+    p = _Fields()
+    p.feed(h[start:h.index("</form>", start)])
+    return p.got
+
+
+@pytest.mark.parametrize("caps, saved", [
+    ({}, (0, 0, "hold")),
+    ({"net_cap_gb": "", "net_hour_gb": "", "net_over": "hold"}, (0, 0, "hold")),
+    ({"net_cap_gb": "20", "net_hour_gb": "5", "net_over": "alert"}, (20, 5, "alert")),
+    ({"net_cap_gb": "100000", "net_hour_gb": "", "net_over": "hold"}, (100000, 0, "hold"))])
+def test_the_edit_form_sends_the_saved_traffic_caps_back(lc, caps, saved):
+    """고치기 폼은 통째로 보낸다 — 저장한 한도를 그려 주지 않으면 다른 칸을 고쳐 저장할 때 지워진다(이슈 #20768)."""
+    assert lc.post("/settings/pc/add", {**FORM, **caps}, token=TOKEN)[0] == 303
+
+    def row():
+        r = _row("pc-a")
+        return r["net_cap_gb"], r["net_hour_gb"], r["net_over"]
+    assert row() == saved
+    assert lc.post("/settings/pc/update", {**_edit_form("pc-a"), "slots": "3"}, token=TOKEN)[0] == 303
+    assert row() == saved and _row("pc-a")["slots"] == 3
 
 
 def test_form_off_records_the_acting_user(lc, monkeypatch):

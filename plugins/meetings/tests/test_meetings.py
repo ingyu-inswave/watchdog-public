@@ -105,7 +105,7 @@ def test_launch_builds_prompt_and_dispatches(monkeypatch, tmp_path):
     cwd = config.NEUTRAL_DIR                  # 저장소 없는 세션 — 중립 작업 폴더(이슈 #20179)
     mid = meetings.create_meeting("녹취", "주간 스크럼", "file")
     calls = []
-    def mock_run_claude(prompt, seq, cwd="~", model=None, once=False, effort=None, picked=None):
+    def mock_run_claude(prompt, seq, cwd="~", model=None, once=False, effort=None, picked=None, allow=None):
         calls.append((prompt, cwd, model, once))
         return ("s", 0, "")
     monkeypatch.setattr(meetings.dispatch, "run_claude", mock_run_claude)
@@ -1691,3 +1691,84 @@ def test_launch_settings_stand_in_the_meetings_card(monkeypatch):
     mine = {s.key for s, _g in reg.got}             # 플러그인이 이미 실렸으면 제 키와 겹친다 — 표에서 빼고 넷을 늘 잰다
     monkeypatch.setattr(defaults, "_BY_KEY", {k: v for k, v in defaults._BY_KEY.items() if k not in mine})
     defaults.check_specs(reg.got)
+
+
+# ── 이슈 #20743 — 정리 세션의 허용 규칙과 정리 규칙 파일 ──────────────
+
+
+def test_tidy_allow_opens_only_what_the_session_uses(monkeypatch, tmp_path):
+    """그 건의 폴더, 교정표, 규칙 파일, 두 명령만 연다. `~` 로 적힌 명령은 편 꼴도, 링크를 지나는 자리는 두 경로를 다 적는다."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr(meetings, "GLOSSARY", "/w/terms.tsv")
+    monkeypatch.setenv("HOME", "/h")
+    monkeypatch.setattr(meetings, "CLI_BIN", "~/b")
+    got = meetings.tidy_allow(str(link), '~/b/notify "끝: 제목" --url "u"', ("/s/spk-identify 1",), ("/r/rules.md",))
+    assert got == [f"Read(/{link}/**)", f"Edit(/{link}/**)", f"Read(/{real}/**)", f"Edit(/{real}/**)",
+                   "Read(//w/terms.tsv)", "Read(//r/rules.md)", "Bash(/s/spk-identify 1:*)", "Bash(~/b/notify:*)", "Bash(/h/b/notify:*)"]
+
+
+@pytest.mark.parametrize("line", ['bash -c "notify x"', 'curl -s -H "Auth: x" -d "글"', '/usr/bin/curl "글"', '"/x/notify" "a"', "notify '글 <subject>'"])
+def test_plugin_notify_lines_are_never_opened(capsys, line):
+    """플러그인이 끼운 알림 줄을 열면 녹취 속 글이 바깥으로 나갈 길이 된다."""
+    assert not [r for r in meetings.tidy_allow("/d", line) if r.startswith("Bash(")]
+    assert "허용 규칙에 넣지 않는다" in capsys.readouterr().err
+
+
+def test_raised_launch_shows_its_reason(monkeypatch, tmp_path):
+    """예외로 진 발사는 부르는 쪽이 삼킨다 — 까닭은 메타에만 남는다."""
+    _use_tmp(monkeypatch, tmp_path)
+    mid = meetings.create_meeting("녹취", "t", "paste")
+    def boom(*a, **kw):
+        raise FileNotFoundError(2, "No such file or directory", "ssh")
+    monkeypatch.setattr(meetings.dispatch, "run_claude", boom)
+    assert meetings.handle_rerun(mid)[0] == 302
+    html = meetings.render_detail_page(mid, "tok")[1]
+    assert "정리 세션을 띄우지 못했다" in html and "No such file or directory" in html
+
+
+def test_launch_carries_allow_rules_for_every_path_in_the_prompt(monkeypatch, tmp_path):
+    """발사문이 시키는 읽기·쓰기·명령이 모두 규칙에 있다 — 빠지면 새로 깐 관제소에서만 멈춘다."""
+    import prompt_pieces
+    _use_tmp(monkeypatch, tmp_path)
+    mid = meetings.create_meeting("녹취", "t", "paste")
+    seen = {}
+    monkeypatch.setattr(meetings.dispatch, "run_claude", lambda prompt, seq, **kw: seen.update(kw, prompt=prompt) or ("s", 0, ""))
+    meetings.launch(mid)
+    allow, d = seen["allow"], tmp_path / mid
+    assert f"Read(/{d}/**)" in allow and f"Edit(/{d}/**)" in allow
+    assert f"Read(/{meetings.GLOSSARY})" in allow
+    assert f"Read(/{os.path.abspath(os.path.expanduser(meetings.rules_file()))})" in allow
+    runs = re.findall(r"(?:Run:|run this instead[^:]*:)\s+(\S+)", prompt_pieces.fill_machine(seen["prompt"]))
+    assert len(runs) == 3
+    for cmd in runs:
+        assert any(r.startswith(f"Bash({cmd}") for r in allow), cmd
+    assert not any(r.startswith(("Bash(:", "Bash(*", "Bash(python")) for r in allow)
+
+
+def test_rules_file_prefers_mine_only_when_it_has_the_sections(monkeypatch, tmp_path):
+    """내 파일이 없거나 이름만 같은 남의 명령이면 관제소에 든 규칙을 쓴다. 그 파일에는 발사문이 가리키는 절이 있다."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    bundled = os.path.join(config.CLI_ROOT, "plugins", "meetings", "meeting-notes.md")
+    assert meetings.rules_file() == bundled
+    mine = tmp_path / ".claude" / "commands" / "meeting-notes.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("# 내 회의 메모 명령\n정리 코어 라는 말만 있다\n", encoding="utf-8")
+    assert meetings.rules_file() == bundled
+    shipped = os.path.join(os.path.dirname(meetings.__file__), "meeting-notes.md")
+    mine.write_text(open(shipped, encoding="utf-8").read(), encoding="utf-8")
+    assert meetings.rules_file() == str(mine)
+    text = open(shipped, encoding="utf-8").read()
+    assert "### STT 오인식 보정" in text
+
+
+def test_failed_launch_shows_its_reason(monkeypatch, tmp_path):
+    """뜨지도 못한 발사는 세션 로그가 없다 — 발사가 남긴 사유를 보인다."""
+    _use_tmp(monkeypatch, tmp_path)
+    mid = meetings.create_meeting("녹취", "t", "paste")
+    monkeypatch.setattr(meetings.dispatch, "run_claude", lambda *a, **kw: ("s", 2, "refused: <까닭>"))
+    meetings.launch(mid)
+    _code, html = meetings.render_detail_page(mid, "tok")
+    assert "정리 세션을 띄우지 못했다" in html and "refused: &lt;까닭&gt;" in html and "최근 20개만" not in html

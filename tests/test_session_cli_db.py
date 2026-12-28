@@ -21,7 +21,7 @@ SESSION_CLIS = tuple(f"bin/{n}" for n in (
     "issue-owner-hint", "issue-report", "issue-scope", "issue-secret", "issue-split", "issue-wait-decision", "secret-run",
     "coord-launch", "coord-handover", "console", "merge-request", "merge-status", "merge-bump", "relay-guard",
     "project-brief", "steward", "repo", "notify", "show", "secretary-ledger", "secretary-start", "pc",
-    "pc-run"))
+    "pc-run", "fetch", "door"))
 FALLBACK = "_emit_local"
 DB_CALLS = {("tracker", "connect"), ("sqlite3", "connect")}
 

@@ -117,3 +117,51 @@ def test_off_on_and_parse_for(conn):
     assert not pcs.set_off(conn, "nope", 1, "화면", NOW)
     assert pcs.set_off(conn, "pc-a", pcs.OFF_UNTIL_ON, "화면", NOW)
     assert pcs.is_off(pcs.get(conn, "pc-a"), NOW + 10 ** 9)
+
+
+# ── 트래픽 한도 칸(이슈 #20768) ────────────────────────────────────────────────
+
+def _caps(form):
+    v = pcs.validate(form)
+    return v["net_cap_gb"], v["net_hour_gb"], v["net_over"]
+
+
+def test_validate_leaves_the_traffic_caps_off_when_blank():
+    """칸이 없거나 비었거나 `0`(저장된 값을 되보낸 것)이면 제한 없음이다."""
+    assert _caps(BASE) == (0, 0, "hold")
+    assert _caps({**BASE, "net_cap_gb": "", "net_hour_gb": "0", "net_over": ""}) == (0, 0, "hold")
+    assert _caps({**BASE, "net_cap_gb": "20", "net_hour_gb": "100000", "net_over": "alert"}) == (20, 100000, "alert")
+
+
+@pytest.mark.parametrize("field,bad", [("net_cap_gb", "100001"), ("net_cap_gb", "-1"), ("net_cap_gb", "1.5"), ("net_hour_gb", "100001"),
+                                       ("net_hour_gb", "-1"), ("net_hour_gb", "1.5"), ("net_over", "stop")])
+def test_validate_refuses_a_bad_traffic_cap(field, bad):
+    with pytest.raises(pcs.Refused):
+        pcs.validate({**BASE, field: bad})
+
+
+def test_update_without_the_cap_columns_keeps_them(conn):
+    """칸 사전을 직접 넘기는 부른 쪽이 있다 — `add` 는 빠진 칸에 공장값을 채우고 `update` 는 있는 칸만 고친다."""
+    old = {k: v for k, v in pcs.validate(BASE).items() if not k.startswith("net_")}
+    pcs.add(conn, old, NOW)
+    r = pcs.get(conn, "pc-a")
+    assert (r["net_cap_gb"], r["net_hour_gb"], r["net_over"]) == (0, 0, "hold")
+    pcs.update(conn, "pc-a", pcs.validate({**BASE, "net_cap_gb": "20", "net_hour_gb": "5", "net_over": "alert"}), NOW)
+    assert pcs.update(conn, "pc-a", {**old, "slots": 4}, LATER)
+    r = pcs.get(conn, "pc-a")
+    assert (r["slots"], r["net_cap_gb"], r["net_hour_gb"], r["net_over"]) == (4, 20, 5, "alert")
+
+
+def test_old_table_gets_the_cap_columns_with_no_limit(conn):
+    pcs.add(conn, pcs.validate(BASE), NOW)
+    for col in ("net_cap_gb", "net_hour_gb", "net_over"):
+        conn.execute(f"ALTER TABLE pc DROP COLUMN {col}")
+    conn.commit()
+    new = tracker.connect()
+    try:
+        r = pcs.get(new, "pc-a")
+        assert (r["net_cap_gb"], r["net_hour_gb"], r["net_over"]) == (0, 0, "hold")
+        cols = [c["name"] for c in new.execute("PRAGMA table_info(pc)")]
+        assert cols[-4:] == ["leaving", "net_cap_gb", "net_hour_gb", "net_over"]
+    finally:
+        new.close()

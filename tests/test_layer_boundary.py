@@ -60,8 +60,13 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 CORE_MODULES = frozenset({
     # 핵심 — 화면 뼈대·설정·인증
     "config", "sitecfg", "wdhome", "ui", "tlsserve", "routes",
+    "devdoor",                           # 직접 주소의 문 — 등록한 기기만 연다(이슈 #20757)
+    "tokenturn", "putfile",              # 토큰 바꾸기와 그것이 쓰는 통째로 갈아 끼우기(이슈 #20757)
+    "door_page",                         # 그 문이 등록하지 않은 기기에 내는 화면(이슈 #20757)
+    "door_view",                         # 설정 「등록한 기기」 카드(이슈 #20757)
     "secretstore", "secretmask",        # 비밀값 보관·출력 가리기 — 콘솔과 `bin/secret-run` 이 함께 쓴다(이슈 #20726)
     "secretask", "secret_page",          # 비밀값 카드 — 청하기·넣기·꺼내기·쓸어 지우기와 값 넣는 화면(이슈 #20726)
+    "secretgate",                        # 저장하기 앞에서 비밀값을 막는 문 — 콘솔의 모든 POST 를 훑는다(이슈 #20765)
     "instances",                         # 벌 이름·벌 목록 판정 — 한 계정 여러 벌(이슈 #20204 판 2)
     "installrec",                        # 설치 기록의 갈래(팀·공개)와 떠난 뒤 클론 자리(이슈 #20573)
     "installjoin",                       # `bin/install --join` 의 합류 준비 — 토큰·팀 버전·마지막 줄(이슈 #20573)
@@ -89,6 +94,7 @@ CORE_MODULES = frozenset({
     "perf_view",                         # 현황 성능 탭 /infra — 값 JSON·뼈대·탭 줄(#20163)
     "pcmark", "pcs",                               # PC 등록부·표본·판정 — pc 표·pcs.json(#20228)
     "pcperf",                            # 다른 PC 의 성능 값 — 받은 /proc·/sys 글을 boxstat 으로 셈한다(#20559)
+    "pcnet",                             # PC 마다 오늘과 최근 1시간에 주고받은 양 — pcs-net.json(#20768)
     "front",                             # 앞문 — 직접 주소로 온 것을 다리의 소켓으로 넘기는 유닛 넷(#20676 판 8)
     "pcagent",                           # PC 쪽 프로그램 — PC 에 한 파일만 복사된다, 표준 라이브러리만(#20228)
     "heavyline",                         # 무거운 시험 한 줄의 판정(순수) — `pcs` 가 차례를 준다(#20701)
@@ -361,7 +367,8 @@ CORE_MODULES = frozenset({
     "coord", "ledger", "preflight",
     "workledger", "sessionlist", "sessionsteps",
     "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)
-    "nextcard",                          # 작업 탭 「다음 처리」 카드 후보·그림(#20421)
+    "issuegroup",                        # 이슈 목록의 묶음 판정 — 어디에 서나·언제·사실·차례(#20762)
+    "group_view",                        # 그 묶음의 그림 — 머리·접이·행의 속(#20762)
     "donefacts",                         # 끝난 행 사실 — 후속 찾기·리포트·세션 수(#2417)
     "handdep",                           # 인계로 닫힌 선행을 받은 이슈로 옮기기(#20539)
     "made_view",                         # 이슈 화면 「만든 순」 보기(#2344 판 2)

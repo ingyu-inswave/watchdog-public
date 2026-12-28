@@ -18,6 +18,7 @@ function El(cls, attrs, text){
       if (on && !has) e.className += ' ' + c; if (!on && has) e.className = (' ' + e.className + ' ').replace(' ' + c + ' ', ' ').trim(); }};
   e.getAttribute = function(k){ return k in e.attrs ? e.attrs[k] : null; };
   e.hasAttribute = function(k){ return k in e.attrs; };
+  e.toggleAttribute = function(k, on){ if (on) e.attrs[k] = ''; else delete e.attrs[k]; };
   e.setAttribute = function(k, v){ e.attrs[k] = String(v); };
   e.appendChild = function(c){ e.children.push(c); c.parentNode = e; return c; };
   e.removeChild = function(c){ e.children.splice(e.children.indexOf(c), 1); c.parentNode = null; return c; };

@@ -1,0 +1,39 @@
+/* 설정 「등록한 기기」 카드(`/settings#sec-door`, 이슈 #20757) — 문이 설 수 있는 관제소에만 싣는다. 단추는 「폰 앱」 카드의 `.app-btn`(데스크톱 32px,
+   폰 44px)을 쓰고 색은 셸 토큰만 쓴다. 확인은 `<details>` 라 스크립트 없이 돈다 */
+.door{font-size:calc(14px * var(--uz, 1));line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}
+.door p{margin:0}
+.door form{margin:0}
+.door-st{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:12px}
+.door-st>p:first-child{flex:1 1 260px}
+.door-ok{color:var(--ok);font-weight:600}
+.door-dg{color:var(--danger);font-weight:600}
+.door-dg code{white-space:nowrap}
+.door-why{flex:1 1 100%}
+.door-list{list-style:none;margin:0;padding:0}
+.door-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--border)}
+.door-reg{display:flex;flex:1 1 100%;flex-wrap:wrap;align-items:center;gap:12px}
+.door-who{flex:1 1 220px;min-width:0}
+.door-who b{font-weight:600}
+.door-m{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.door-name{display:block;box-sizing:border-box;width:100%;max-width:320px;min-height:32px;margin-top:4px;padding:4px 8px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);font:inherit}
+.door-cut>summary,.door-on>summary{list-style:none}
+.door-cut>summary::-webkit-details-marker,.door-on>summary::-webkit-details-marker{display:none}
+.door-cut>summary{color:var(--danger)}
+.door-cut .when-open,.door-cut[open] .when-closed{display:none}
+.door-cut[open] .when-open{display:inline}
+.door-cut[open],.door-on[open]{flex-basis:100%}
+.door-cf{display:flex;flex-direction:column;align-items:flex-start;gap:8px;max-width:420px;margin-top:8px;padding:8px 12px;border-radius:8px;background:var(--surface-2)}
+.door-cut .door-cf{background:var(--danger-bg)}
+.door-cf ul{margin:0;padding-left:20px}
+.door-issue{display:flex;flex-wrap:wrap;align-items:center;gap:16px;border-top:1px solid var(--border);padding-top:16px}
+/* 그림은 어두운 화면에서도 흰 바탕이다(서버가 준 svg 의 첫 자식 rect 가 흰색) */
+.door-qr{flex:none;box-sizing:border-box;width:168px;height:168px;overflow:hidden;border:1px solid var(--border);border-radius:8px;background:#fff}
+.door-qr svg{display:block;width:100%;height:100%}
+.door-qr[hidden],.door-msg[hidden],.door-body>p[hidden],.door-body>.app-btn[hidden]{display:none}
+.door-body{display:flex;flex:1 1 220px;flex-direction:column;align-items:flex-start;gap:8px;min-width:0}
+.door-body b{font-weight:600}
+.door-code{font:600 calc(20px * var(--uz, 1))/1.4 ui-monospace,monospace;letter-spacing:.18em}
+.door-msg{color:var(--warn);font-weight:600}
+@media (pointer:coarse){.door-name{min-height:44px}}
+@media (max-width:719px){.door-name{max-width:none;min-height:44px;font-size:max(16px, calc(16px * var(--uz, 1)))}}

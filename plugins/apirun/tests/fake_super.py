@@ -3,11 +3,15 @@
     fake_super.py <sid>                     `ar_super.py` 와 같다
     fake_super.py --oc <폴더> <소켓 번호>    상자 자리에 서는 것. 부모가 죽거나 표준입력이 닫히면 끝난다(상자와 같다)
 
+띄운 시험(pytest)이 죽으면 감독도 스스로 죽는다(이슈 #20736). 누구인지는 `ar_helpers.api_driver` 가 환경변수 `AR_FAKE_OWNER` 에 적는다. 바로 위
+프로세스로 가르지 않는다 — 감독은 두 겹 떨어져 나오고, 시험이 띄운 다른 프로세스가 감독을 세우고 먼저 끝나기도 한다.
+
 환경변수 `AR_FAKE`(JSON)로 시간을 줄인다: `idle`(쉼 끄기 초), `boot_fail`(뜨다 죽는 상자), `no_jobs`(도는 명령을 못 묻는 판), `real_fetch`(브랜치를
 진짜로 가져온다), `step`(가짜 모델이 토막마다 쉬는 초), 그 밖의 대문자 이름은 `ar_super` 의 상수다."""
 import ctypes
 import json
 import os
+import select
 import signal
 import sys
 import threading
@@ -35,9 +39,31 @@ def box(folder, fd):
     fake_oc.main(["--dir", folder, "--fd", fd])
 
 
+def die_with(owner):
+    """`owner`(「pid 시작시각」)가 끝나면 이 프로세스를 죽인다. 상자는 감독과 함께 죽는다."""
+    import ar_state
+    pid, start = owner.split()
+
+    def watch():
+        try:
+            fd = os.pidfd_open(int(pid))
+            if ar_state.proc_start(pid) == start:       # 열기 앞에 죽어 번호가 남에게 갔으면 기다리지 않는다
+                select.select([fd], [], [])
+        finally:
+            os.kill(os.getpid(), signal.SIGKILL)
+    threading.Thread(target=watch, name="owner", daemon=True).start()
+
+
 def supervise():
     import ar_box
     import ar_super
+    owner, detach = os.environ["AR_FAKE_OWNER"], ar_super._detach
+
+    def detached(log):
+        out = detach(log)
+        die_with(owner)                                 # 떨어져 나오며 `fork` 하니 그 뒤에 세운다. 스레드는 `fork` 를 못 넘는다
+        return out
+    ar_super._detach = detached
 
     def command(b, fd, word, _wall):
         return ([sys.executable, os.path.abspath(__file__), "--oc", os.path.join(b.home, "oc"), str(fd)],

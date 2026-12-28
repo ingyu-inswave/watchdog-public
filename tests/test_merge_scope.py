@@ -169,17 +169,18 @@ def test_running_row_in_a_halted_lane_reads_stopped(db):
 
 @pytest.mark.parametrize("label, anchor", [("관제소", "13-관제소-저장소"), ("EdgeSquare", "14-edgesquare-저장소"),
                                            ("claude-home", "15-claude-home-저장소"),
-                                           ("EdgeSquare-vapid", "16-포크-edgesquare-vapid")])
+                                           ("EdgeSquare-vapid", "16-포크-edgesquare-vapid"),
+                                           ("관제소 앱", "110-관제소-앱-저장소")])
 def test_deploy_doc_section_per_lane(label, anchor):
-    """판단 63 — `docs/merge-and-deploy.md` 의 `## 1.` 아래 `###` 절 가운데 머리 글자의 낱말 하나가 줄 이름과 똑같은 절 하나.
-    「EdgeSquare」는 1.4 만 맞는다(1.6 의 낱말은 「EdgeSquare-vapid」)."""
+    """판단 63 — `docs/merge-and-deploy.md` 의 `## 1.` 아래 `###` 절 가운데 머리에서 번호와 「저장소」·「포크」를 뺀 글이 줄 이름과
+    똑같은 절 하나. 「EdgeSquare」는 1.4 만, 「관제소」는 1.3 만 맞는다(1.10 은 「관제소 앱」, 이슈 #20759)."""
     assert merge_queue.deploy_doc_href(label) == f"/docs/console/merge-and-deploy.md#{urllib.parse.quote(anchor)}"
 
 
 def test_deploy_doc_section_missing_lane_has_no_link():
     assert merge_queue.deploy_doc_href("새저장소") == ""
     assert merge_queue.deploy_doc_href("") == ""
-    assert merge_queue.deploy_doc_href("저장소") == ""             # 여러 절에 든 낱말 — 하나가 아니면 링크를 세우지 않는다
+    assert merge_queue.deploy_doc_href("저장소") == ""             # 절 이름이 아니라 절마다 붙는 말이다
 
 
 def test_scoped_lane_head_links_the_deploy_doc(db, monkeypatch):

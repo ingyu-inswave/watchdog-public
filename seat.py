@@ -727,7 +727,7 @@ def smoke(ask):
         while True:
             begun = time.monotonic()
             try:
-                with opener.open(urllib.request.Request(config.OPS_SVC_BASE + path, headers=config.cli_src_headers("console-move")), timeout=30) as r:
+                with opener.open(urllib.request.Request(config.OPS_SVC_BASE + path, headers=config.cli_get_headers("console-move")), timeout=30) as r:
                     size, status = len(r.read()), r.status
                 if status == 200 and size:
                     break

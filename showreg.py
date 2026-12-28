@@ -348,7 +348,8 @@ def probe_is_console(origin):
         return False
     except (OSError, http.client.HTTPException, ValueError) as e:
         raise Refused(f"{UNSURE}: {type(e).__name__}") from None
-    return heads.get("server", "").startswith(SERVER_NAME_PORTAL) or CONSOLE_MARKER in body
+    # 문이 선 관제소는 화면 대신 401 이나 503 을 낸다(이슈 #20757) — 본문에 표지가 없으니 문의 머리로 안다. 문을 끄면 이 등록으로 화면이 샌다
+    return heads.get("server", "").startswith(SERVER_NAME_PORTAL) or "x-watchdog-door" in heads or CONSOLE_MARKER in body
 
 
 def _origin(url):

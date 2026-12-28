@@ -370,6 +370,11 @@ def _sq(s):
     return "'" + str(s).replace("'", "'\\''") + "'"
 
 
+def fetch_out(name):
+    """발사문의 `watchdog fetch … --out` 에 적을 이름. `-` 로 시작하는 이름은 옵션으로 읽혀 `./` 를 앞에 붙인다(`curl -o` 는 그대로 받았다)."""
+    return _sq(("./" if str(name).startswith("-") else "") + str(name))
+
+
 # ── 다른 PC 로 가는 글의 첨부(이슈 #20676) ──────────────────────────────────
 
 PIECE = 1 << 20     # 한 번에 보내는 조각 — 다리의 말 하나가 길면 그동안 맥박과 허가의 답이 못 나간다
@@ -426,22 +431,28 @@ def place_ahead(sock, text):
 
 
 def far_prompt(pc, prompt):
-    """`pc` 로 가는 발사문 — 첨부를 내려받는 줄(`- … → curl … -o <이름> '<관제소>/issues/<iid>/file/<fid>'`, `issue_file_view.prompt_block`)의
-    명령을 첨부 자리로 바꾸고 `place` 한다. 줄은 주소로 알아본다: 발사문은 채운 `curl` 이거나 사람이 고친 글로도 온다(`inbox`, 확인 화면).
-    이 관제소의 주소만이고, 사람의 문장에 든 주소와 첨부 표에도 디스크에도 없는 첨부의 줄은 그대로 둔다. 관제소 PC 면 아무것도 안 한다."""
+    """`pc` 로 가는 발사문 — 첨부를 내려받는 줄(`- … → <CLI>/watchdog fetch '/issues/<iid>/file/<fid>' --out <이름>`, `issue_file_view.prompt_block`)의
+    명령을 첨부 자리로 바꾸고 `place` 한다. 줄은 주소로 알아본다: 발사문은 채운 값이거나 사람이 고친 글로도 온다(`inbox`, 확인 화면). 이미 지어 둔
+    발사문의 옛 꼴(`curl … -o <이름> '<관제소>/issues/<iid>/file/<fid>'`)도 받는다. 옛 꼴은 이 관제소의 주소만이고, 사람의 문장에 든 주소와 첨부 표에도 디스크에도 없는 첨부의 줄은 그대로 둔다. 관제소 PC 면 아무것도 안 한다."""
     import mirror
     if not pc or pc == mirror.LOOP:
         return prompt
     import imgcap                   # 늦은 import — imgcap·issue_file_view 가 이 모듈을 싣는다
     import issue_file_view
     import prompt_pieces
-    line = re.compile(r"(?m)^(- [^\n]*? → )(?:\{wd_curl\}|curl) [^\n]*?-o (?:'[^'\n]*'|\\'|[^\s'\\])+ "
-                      rf"'{re.escape(issue_file_view.OPS_SVC_BASE)}/issues/([0-9]{{1,18}})/file/([0-9]{{1,18}})(?:/small)?'[ \t]*$")
-    there = [ids for ids in dict.fromkeys((int(m[2]), int(m[3])) for m in line.finditer(prompt)) if _listed(pc, *ids)]
+    name = r"(?:'[^'\n]*'|\\'|[^\s'\\])+"
+    at_url = r"/issues/([0-9]{1,18})/file/([0-9]{1,18})(?:/small)?'"
+    line = re.compile(rf"(?m)^(- [^\n]*? → )(?:(?:\{{wd_curl\}}|curl) [^\n]*?-o {name} '{re.escape(issue_file_view.OPS_SVC_BASE)}{at_url}"
+                      rf"|(?:\{{wd_bin\}}|[^\s'{{}}]*)/watchdog fetch '{at_url} --out {name})[ \t]*$")
+
+    def of(m):
+        return (int(m[2] or m[4]), int(m[3] or m[5]))
+
+    there = [ids for ids in dict.fromkeys(of(m) for m in line.finditer(prompt)) if _listed(pc, *ids)]
     if there:
         paths, small = imgcap.swap([path_for(*ids) for ids in there])
         at = dict(zip(there, paths))
-        prompt = line.sub(lambda m: m[1] + prompt_pieces.protect(at[ids]) if (ids := (int(m[2]), int(m[3]))) in at else m[0], prompt)
+        prompt = line.sub(lambda m: m[1] + prompt_pieces.protect(at[ids]) if (ids := of(m)) in at else m[0], prompt)
         head = f"첨부 파일(참고자료 — 저장 이름에 확장자가 없다. 형식을 확인하고 읽어라{f'. 큰 그림은 {small}' if small else ''}):"
         prompt = re.sub(r"(?m)^첨부 파일\(참고자료 — 내려받아 확인하라[^\n]*\):$", lambda m: head, prompt)
     return place(pc, prompt)

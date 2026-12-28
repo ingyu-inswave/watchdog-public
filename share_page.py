@@ -404,7 +404,7 @@ def render_page(token, now=None):
     got = _read(lambda conn: first(conn, now), None)
     sec = got["sec"] if got else _read(secretary, None)
     vst = ui.request_view()
-    cred = ui._MANIFEST_CRED if config.request_is_relay() else ""
+    cred = ui.manifest_cred(config.request_is_relay())
     return (f'<!doctype html><html lang="ko"{ui.relay_doc_attrs()}{view.root_attrs(vst)}><meta charset="utf-8">'
             # 자판이 문서 높이를 줄이게 한다 — 찾기 칸이 자판 바로 위에 선다
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">'

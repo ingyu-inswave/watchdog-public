@@ -472,11 +472,12 @@
     var dids=meta.filter(function(m,i){return done(blocks[i]);}).map(function(m){return +m.did;});
     var plan=meta.map(function(m,i){return {did:m.did,title:on.titles[i],got:on.gots[i]};}).filter(function(_,i){return done(blocks[i]);});
     var todo=row.closest('.nw-todo');
+    var pw=null,unfold=null;      /* 건 유예, 떠나며 접은 행을 펴는 함수 */
     var fly=[];list.forEach(function(q){(q.dids||[]).forEach(function(d){flying[d]=1;fly.push(d);});});
     function addrOf(d){var f=form.querySelector('fieldset.dp-d[data-did="'+d+'"]');return iid+'.'+(f?f.getAttribute('data-seq'):'');}
     /* 다른 곳에서 먼저 답한 결정 — 초안을 걷고, 목록이 새로 올 때까지 잠근다 */
     function beaten(l){(l||[]).forEach(function(d){gone[d]=1;told[d]={at:Date.now(),text:'이미 답했다',p:null};drop(iid,d);});}
-    function land(){fly.forEach(function(d){delete flying[d];});delete waits[key];resay(key);}
+    function land(){fly.forEach(function(d){delete flying[d];});if(waits[key]===pw)delete waits[key];resay(key);}
     /* 보내는 중 표지를 걷고 다른 화면 칸에서 뺀다(되돌리기·거절·끊김·저장 — 저장은 표지를 「저장됨」으로 바꾼 뒤 칸만 뺀다) */
     function unpend(clear){if(clear)fr('mark',row,null);fly.forEach(function(d){fr('pendDone',d);});}
     var nums=[todo&&todo.querySelector('.nw-cnt')];
@@ -525,19 +526,36 @@
         if(sv){waits[key]=sv;resay(key);}
         if(window.esqRecent)window.esqRecent.add(iid,'answer',{dids:dids.filter(mine)});
         /* 떠나는 중(beacon) — 답을 못 받으니 「저장됨」이라 하지 않고 지금 접는다 */
-        if(sent==='beacon'){unpend(true);if(row.isConnected)S.fold(row,{nums:nums});return;}
+        if(sent==='beacon'){unpend(true);if(row.isConnected)unfold=S.fold(row,{nums:nums});return;}
         fr('mark',row,'saved',new Date());unpend(false);
         setTimeout(function(){
           if(waits[key]===sv){delete waits[key];resay(key);catchUp(key);}
           if(row.isConnected)S.fold(row,{nums:nums});   /* 그새 목록이 다시 그려졌으면 옛 행은 없다 */
           if(S.pending())return;   /* 다음 유예가 토스트를 쥐었다 — 그 토스트를 걷지 않는다(걷으면 그 유예가 그 자리에서 나간다) */
-          S.toast('#'+(won===fly?iid:won.map(addrOf).join(', '))+' 답을 보냈다 — '+(woke?'세션이 이어 뜬다. ':'')
+          S.toast('#'+(won.length===dids.length?iid:won.map(addrOf).join(', '))+' 답을 보냈다 — '+(woke?'세션이 이어 뜬다. ':'')
                   +'되돌리려면 이슈 정보의 기록에서 「답 고치기」');
           refetch();
         },SAVED_MS);
+      },
+      /* 떠나며 낸 답을 서버가 비밀값이라 거절했다(이슈 #20765) — 답한 것으로 쳐 둔 것을 도로 연다. 거절된 요청의 결정만이다: 함께 낸 다른 요청은
+         받아졌으니 답한 채로 둔다. `kept` 를 비워야 그새 새로 선 판에 초안이 다시 실린다 */
+      onBack:function(refused,again){
+        function ids(l){return l.reduce(function(o,q){return o.concat(q.dids||[]);},[]);}
+        var ds=ids(refused);
+        ds.forEach(function(d){delete gone[d];delete kept[d];});
+        if(window.esqRecent&&window.esqRecent.drop)window.esqRecent.drop(iid,ds);
+        if(unfold)unfold();unfold=null;
+        fly=ids(again);
+        if(fly.length){      /* 「그대로」 — 끝날 때까지 다시 나가는 중으로 잠근다 */
+          fly.forEach(function(d){flying[d]=1;fr('pendPut',iid,d);});
+          if(!waits[key])waits[key]=pw;
+          fr('mark',row,'sending');
+        }
+        catchUp(key);resay(key);
+        if(!fly.length)refetch();
       }};
-    waits[key]=window.esqSwipe.defer(form,dopt);
-    waits[key].plan=plan;
+    pw=waits[key]=window.esqSwipe.defer(form,dopt);
+    pw.plan=plan;
     delete live[key];
     resay(key);
     /* 데스크톱 지금 쪽 — 판이 같은 절의 다음 행으로 간다. 없으면 빈 판 글(판단 54 ⑥) */

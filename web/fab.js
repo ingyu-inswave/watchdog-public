@@ -22,8 +22,8 @@ b.addEventListener('click',function(e){
         끈 `{fab:1}` 도)은 사람이 다음에 뒤로 갈 때 마저 걷는다(`sheet.js` 의 stale 과 같은 셈) — 같은 화면의 칸이 뒤로 한 번을 먹지 않게.
         본문을 대신 누르는 칸(`data-fab-pact`)은 다르다 — 그 일은 이 쪽에서 시트를 열거나(제 기록 칸을 쌓는다) 조각 주소로 가므로, 남은
         칸이 그 기록과 엇갈려 시트를 닫거나 쪽을 물러선다. 그래서 우리 칸을 먼저 걷고(뒤로) 그 popstate 뒤에 누른다(이슈 #20111 판 4).
-     ③ 처음 한 번 안내 — 「누른 채 밀어서 떼도 된다」는 `localStorage` 의 `wd.fab.hint`, 고리 줄(글은 web/fabload.js `hint`, 이슈 #20679)과
-        「저장소와 인박스는 「메뉴」로 옮겼다」는 `wd.fab.moved` 가 없을 때 편다. 어느 칸이든 누르면 둘 다 적는다.
+     ③ 처음 한 번 안내 — 「누른 채 밀어서 떼도 된다」는 `localStorage` 의 `wd.fab.hint`, 「저장소와 인박스는 「메뉴」로 옮겼다」는 `wd.fab.moved` 가
+        없을 때 편다. 고리·띠 줄은 web/fabload.js `hint` 가 정한다(띠가 서는 값은 `wd.load.strip`, 이슈 #20769). 어느 칸이든 누르면 모두 적는다.
      「이 화면」 칸 가운데 `data-fab-pact` 는 본문의 `[data-pact]` 요소를 대신 누른다(`ui.page(acts=…)`). 펴져 있을 때 굴리면 닫는다. */
   if(typeof window==='undefined'||!window.matchMedia||!window.history)return;
   var t=document.getElementById('fabtog'),main=document.querySelector('label.fabmain'),box=document.querySelector('.fabacts');
@@ -41,11 +41,15 @@ b.addEventListener('click',function(e){
     var h=box.querySelector('.fabhint'),L=window.wdFabLoad,any=false;if(!h)return;
     function line(k,show){var l=h.querySelector('[data-h="'+k+'"]');if(!l)return;l.hidden=!show;if(show)any=true;if(typeof show==='string'&&show)l.textContent=show;}
     line('slide',on&&!seen(HINT));
-    line('ring',on&&!seen(MOVED)&&L&&L.hint?L.hint():'');
+    line('ring',on&&L&&L.hint?L.hint(!seen(MOVED)):'');
     line('moved',on&&!seen(MOVED)&&!box.querySelector('.fabscope'));      /* 두 칸이 남은 콘솔(내 메뉴 안 고름)은 옮긴 것이 없다 */
     h.hidden=!any;
   }
-  function learned(){try{localStorage.setItem(HINT,'1');localStorage.setItem(MOVED,'1');}catch(e){}hint(false);}
+  function learned(){
+    try{localStorage.setItem(HINT,'1');localStorage.setItem(MOVED,'1');}catch(e){}
+    var L=window.wdFabLoad;if(L&&L.learned)L.learned();
+    hint(false);
+  }
   /* 대신 누르기 — 대상이 입력 칸(필터 칸 `data-pact="find"`, 이슈 #20485 6-1)이면 누르지 않고 초점을 주고 그 자리로 굴린다(web/landing.js) */
   function fire(x){
     /* 판의 칸이 가리키는 지금 화면 안의 자리(부하 줄 `/infra#cpu`)는 링크를 누르지 않고 조각만 바꾼다 — 폰 단계 껍데기가 새로 싣는 줄 알고 켠 시계가

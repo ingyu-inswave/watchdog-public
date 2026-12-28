@@ -15,6 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import gitlog  # noqa: E402
+import pytest  # noqa: E402
 import ui  # noqa: E402
 from helpers import (calls_in, is_none_literal,  # noqa: E402
                      module_sources)
@@ -96,6 +97,23 @@ def test_existing_anchor_is_left_alone():
 def test_anchor_with_attributes_is_left_alone():
     src = '<a class="x" href="/issues/12" target="_blank">보기 #12</a>'
     assert ui.link_refs(src) == src
+
+
+# ── 이슈 번호일 수 없는 긴 숫자(이슈 #20732) ─────────────────────────────
+
+
+@pytest.mark.parametrize("digits", [10, 19, 5000])
+def test_too_long_number_stays_text(digits):
+    """5,000자리는 `int()` 가 ValueError 를 내고, 19자리부터는 SQLite 정수 범위를 넘어 조회가 통째로 진다 —
+    글자로 남기고 옆의 보통 번호는 그대로 링크한다. 앞 9자리만 번호로 읽지도 않는다."""
+    big = "9" * digits
+    src = f"보통 #12 와 #{big} 그리고 [#{big}] [#13,#{big}] 끝"
+    assert ui.issue_refs(src) == {12, 13}
+    assert ui.link_refs(src) == src.replace("#12", '<a href="/issues/12">#12</a>').replace("#13", '<a href="/issues/13">#13</a>')
+
+
+def test_nine_digit_number_is_still_a_ref():
+    assert ui.issue_refs("#999999999 [#1,123456789]") == {999999999, 1, 123456789}
 
 
 # ── gitlog 위임 ───────────────────────────────────────────────────────

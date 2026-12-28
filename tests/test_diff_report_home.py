@@ -242,9 +242,16 @@ def _kill_servers(home, *procs):
             pass
 
 
-def _serve_env(home, port):
-    env = {k: v for k, v in os.environ.items() if k != "DIFF_REPORT_ROOT"}
-    env.update(HOME=str(home), DIFF_REPORT_PORT=str(port))
+def _serve_env(home, port, wg_addr=""):
+    """`serve` 를 시험용 HOME·포트로 돌리는 환경. `ip` 를 가짜로 세워 이 머신의 wg0 주소를 읽지 않게 한다 —
+    `wg_addr` 가 비면 localhost 로 풀려 127.0.0.1 에만 묶인다."""
+    fake = home / "fakebin"
+    fake.mkdir(parents=True, exist_ok=True)
+    line = f"echo '    inet {wg_addr}/8 scope global wg0'" if wg_addr else "exit 0"
+    (fake / "ip").write_text(f"#!/bin/sh\n{line}\n", encoding="utf-8")
+    (fake / "ip").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k not in ("DIFF_REPORT_ROOT", "WATCHDOG_HOME")}
+    env.update(HOME=str(home), DIFF_REPORT_PORT=str(port), PATH=f"{fake}{os.pathsep}{env['PATH']}")
     return env
 
 
@@ -382,3 +389,283 @@ def test_serve_without_console_keeps_old_output(tmp_path):
         assert "관제소:" not in r.stdout
     finally:
         _kill_servers(home)
+
+
+# ── 임시 서버(이슈 #20757) — 주소 하나, 목록 없음, 하루 시한 ────────────────────────────────────
+
+SERVE_STATIC = os.path.join(NEW, "serve_static.py")
+
+
+def _wait(cond, seconds=10):
+    import time
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _listens(addr, port):
+    """그 주소로 연결이 되나. 127.0.0.2 가 되면 모든 망에 묶인 것이다."""
+    import socket
+    try:
+        socket.create_connection((addr, port), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
+def _raw(port, path, method="GET"):
+    """경로를 정리하지 않고 그대로 보낸다 — urllib 은 `..` 를 접는다."""
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        c.request(method, path)
+        r = c.getresponse()
+        return r.status, r.read()
+    finally:
+        c.close()
+
+
+def _static(tmp_path, ttl=None, bind="127.0.0.1"):
+    """서버를 직접 띄우고 pidfile 이 설 때까지 기다린다 → (프로세스, 포트, pidfile)."""
+    root = tmp_path / "root"
+    root.mkdir(exist_ok=True)
+    port, pidfile = _free_port(), tmp_path / "s.pid"
+    argv = [sys.executable, SERVE_STATIC, str(port), "--bind", bind, "--directory", str(root),
+            "--pidfile", str(pidfile)]
+    if ttl is not None:
+        argv += ["--ttl", str(ttl)]
+    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _wait(lambda: pidfile.exists() or proc.poll() is not None)
+    return proc, port, pidfile
+
+
+def _end(proc):
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=10)
+
+
+def test_static_serves_files_on_one_address_and_nothing_else(tmp_path):
+    root = tmp_path / "root"
+    (root / "sub").mkdir(parents=True)
+    (root / ".hidden").mkdir()
+    (root / "r.html").write_text("<p>리포트</p>", encoding="utf-8")
+    (root / "sub" / "index.html").write_text("index", encoding="utf-8")
+    (root / "sub" / "in.html").write_text("in", encoding="utf-8")
+    (root / ".env").write_text("x", encoding="utf-8")
+    (root / ".hidden" / "a.html").write_text("x", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "s.txt").write_text("바깥", encoding="utf-8")
+    (root / "out-file").symlink_to(outside / "s.txt")
+    (root / "out-dir").symlink_to(outside)
+    (root / "to-dot").symlink_to(root / ".env")
+    (root / "alias.html").symlink_to(root / "r.html")
+    proc, port, pidfile = _static(tmp_path)
+    try:
+        assert pidfile.read_text().strip() == str(proc.pid)
+        assert _raw(port, "/r.html") == (200, "<p>리포트</p>".encode())
+        assert _raw(port, "/r.html", "HEAD") == (200, b"")
+        assert _raw(port, "/sub/in.html")[0] == 200
+        assert _raw(port, "/alias.html")[0] == 200
+        for path in ("/", "", "/sub", "/sub/", "/?x=1", "/r.html/", "/.env", "/%2eenv", "/.hidden/a.html",
+                     "/../outside/s.txt", "/%2e%2e/outside/s.txt", "/sub/..%2f..%2foutside/s.txt",
+                     "/out-file", "/out-dir/s.txt", "/to-dot", "/r.html%00", "/none"):
+            if path:
+                assert _raw(port, path)[0] == 404, path
+                assert _raw(port, path, "HEAD")[0] == 404, path
+        assert _raw(port, "/r.html", "POST")[0] == 501
+        assert not _listens("127.0.0.2", port), "모든 망에 묶였다"
+    finally:
+        _end(proc)
+
+
+@pytest.mark.parametrize("bind", ["0.0.0.0", "", "::"])
+def test_static_refuses_wildcard_bind(tmp_path, bind):
+    proc, _port, pidfile = _static(tmp_path, bind=bind)
+    try:
+        assert proc.wait(timeout=10) != 0
+        assert not pidfile.exists()
+    finally:
+        _end(proc)
+
+
+def test_static_ends_at_deadline_and_removes_pidfile(tmp_path):
+    proc, _port, pidfile = _static(tmp_path, ttl=1)
+    try:
+        assert proc.wait(timeout=10) == 0
+        assert not pidfile.exists()
+    finally:
+        _end(proc)
+
+
+def test_static_touch_moves_deadline_and_missing_pidfile_ends(tmp_path):
+    import time
+    proc, _port, pidfile = _static(tmp_path, ttl=2)
+    try:
+        for _ in range(8):                      # 4초 — 시한의 두 배
+            time.sleep(0.5)
+            os.utime(pidfile)
+        assert proc.poll() is None, "mtime 을 새로 잡았는데 끝났다"
+        assert proc.wait(timeout=10) == 0       # 더 안 만지면 끝난다
+    finally:
+        _end(proc)
+    proc, _port, pidfile = _static(tmp_path)    # 기본 시한
+    try:
+        assert proc.poll() is None
+        pidfile.unlink()
+        assert proc.wait(timeout=40) == 0
+    finally:
+        _end(proc)
+
+
+def test_static_default_deadline_is_one_day():
+    with open(SERVE_STATIC, encoding="utf-8") as f:
+        assert "TTL_SEC = 24 * 60 * 60" in f.read()
+
+
+def _run_serve(env, cwd, *args):
+    r = subprocess.run(["bash", os.path.join(NEW, "serve"), *args], capture_output=True, text=True, env=env,
+                       cwd=str(cwd), timeout=60)
+    assert r.returncode == 0, r.stderr
+    return r
+
+
+def _page(tmp_path, name="page.html"):
+    page = tmp_path / name
+    page.write_text("<p>리포트</p>\n", encoding="utf-8")
+    return page
+
+
+def _pid(home, port):
+    return int((home / ".watchdog" / "diff-report" / ".run" / f"{port}.pid").read_text().strip())
+
+
+def _alive(pid):
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8") as f:
+            return "State:\tZ" not in f.read()
+    except OSError:
+        return False
+
+
+def test_serve_binds_one_address_and_reuse_renews_the_deadline(tmp_path):
+    import time
+    home = tmp_path / "home"
+    home.mkdir()
+    port = _free_port()
+    env = _serve_env(home, port)
+    try:
+        _run_serve(env, tmp_path, str(_page(tmp_path)))
+        pid = _pid(home, port)
+        assert _get(port, "page.html") == 200
+        assert _get(port, "") == 404
+        assert not _listens("127.0.0.2", port), "모든 망에 묶였다"
+        pidfile = home / ".watchdog" / "diff-report" / ".run" / f"{port}.pid"
+        old = time.time() - 3600
+        os.utime(pidfile, (old, old))
+        _run_serve(env, tmp_path, str(_page(tmp_path, "two.html")))
+        assert _pid(home, port) == pid, "떠 있는 서버를 다시 쓰지 않았다"
+        assert pidfile.stat().st_mtime > old + 3000, "시한을 새로 잡지 않았다"
+        _run_serve(env, tmp_path, "--stop", "--port", str(port))
+        assert _wait(lambda: not _alive(pid))
+        assert not pidfile.exists()
+    finally:
+        _kill_servers(home)
+
+
+def test_serve_binds_the_url_host_and_moves_when_it_changes(tmp_path):
+    """묶는 주소는 URL 의 호스트다. 다음 호출의 호스트가 다르면 같은 포트에서 새 주소로 다시 띄운다."""
+    home = tmp_path / "home"
+    home.mkdir()
+    port = _free_port()
+    try:
+        r = _run_serve(_serve_env(home, port, "127.0.0.3"), tmp_path, str(_page(tmp_path)))
+        assert f"URL:  http://127.0.0.3:{port}/page.html" in r.stdout
+        assert _listens("127.0.0.3", port) and not _listens("127.0.0.1", port)
+        first = _pid(home, port)
+        r = _run_serve(_serve_env(home, port), tmp_path, str(_page(tmp_path)))
+        assert f"URL:  http://localhost:{port}/page.html" in r.stdout
+        assert _listens("127.0.0.1", port) and not _listens("127.0.0.3", port)
+        assert not _alive(first)
+    finally:
+        _kill_servers(home)
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "no-such-host.invalid", "192.0.2.1"])
+def test_serve_falls_back_to_loopback(tmp_path, host):
+    """모든 망 주소, 못 푸는 이름, 이 머신의 것이 아닌 주소는 127.0.0.1 에만 묶고 그렇게 말한다."""
+    home, proj = tmp_path / "home", tmp_path / "proj"
+    home.mkdir()
+    (proj / "bin").mkdir(parents=True)
+    dev_host = proj / "bin" / "dev-host"
+    dev_host.write_text(f"#!/bin/sh\necho {host}\n", encoding="utf-8")
+    dev_host.chmod(0o755)
+    port = _free_port()
+    try:
+        r = _run_serve(_serve_env(home, port), proj, str(_page(tmp_path)))
+        assert _get(port, "page.html") == 200
+        assert not _listens("127.0.0.2", port)
+        assert "127.0.0.1" in r.stderr
+    finally:
+        _kill_servers(home)
+
+
+def _http_server_here(home, port):
+    """지금 떠 있는 꼴 — 새 자리의 pidfile 이 가리키는 `python -m http.server`(이슈 #20757 전)."""
+    state = home / ".watchdog" / "diff-report"
+    (state / "served").mkdir(parents=True)
+    (state / ".run").mkdir()
+    (state / "served" / "old.html").write_text("old\n", encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--directory", str(state / "served"),
+                             "--bind", "127.0.0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (state / ".run" / f"{port}.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
+    assert _wait(lambda: _listens("127.0.0.1", port))
+    return proc
+
+
+def test_serve_replaces_running_http_server_on_the_same_port(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    port = _free_port()
+    proc = _http_server_here(home, port)
+    try:
+        r = _run_serve(_serve_env(home, port), tmp_path, str(_page(tmp_path)))
+        assert f"READY diff-report {home / '.watchdog' / 'diff-report' / 'served'} {port}" in r.stdout
+        assert proc.wait(timeout=10) is not None
+        assert _pid(home, port) != proc.pid
+        assert _get(port, "") == 404 and _get(port, "old.html") == 200 and _get(port, "page.html") == 200
+    finally:
+        _kill_servers(home, proc)
+
+
+def test_serve_stop_ends_running_http_server(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    port = _free_port()
+    proc = _http_server_here(home, port)
+    try:
+        r = _run_serve(_serve_env(home, port), tmp_path, "--stop", "--port", str(port))
+        assert f"STOP diff-report port={port} pid={proc.pid}" in r.stdout
+        assert proc.wait(timeout=10) is not None
+    finally:
+        _kill_servers(home, proc)
+
+
+def test_serve_stop_leaves_a_stranger_in_its_pidfile(tmp_path):
+    """pidfile 의 pid 를 다른 프로세스가 다시 쓰면 끄지 않는다."""
+    home = tmp_path / "home"
+    (home / ".watchdog" / "diff-report" / ".run").mkdir(parents=True)
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    port = _free_port()
+    (home / ".watchdog" / "diff-report" / ".run" / f"{port}.pid").write_text(f"{other.pid}\n", encoding="utf-8")
+    try:
+        r = _run_serve(_serve_env(home, port), tmp_path, "--stop", "--port", str(port))
+        assert "아무것도 하지 않는다" in r.stdout
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait(timeout=10)

@@ -237,11 +237,12 @@ def test_find_is_in_nav_fingerprint_and_menu_ver():
     assert 'ui.set_nav_find(shell.get("find"))' in src
 
 
-# ── ＋ 단추의 부하 설정 셋(이슈 #20679) ──
+# ── 폰의 부하 설정 셋(이슈 #20679, 띠 #20769) ──
 
 @pytest.mark.parametrize("key, kind, options, default, label", [
-    ("fab.load", "select", (("all", "단추와 읽는 동안의 눈금"), ("fab", "단추에만"), ("off", "보이지 않음")), "all", "＋ 단추의 부하 표시"),
-    ("fab.breath", "bool", (), "1", "＋ 단추가 넘을 때 움직임"),
+    ("fab.load", "select", (("top", "맨 위 띠"), ("bot", "맨 아래 띠"), ("both", "위아래 띠"), ("topfab", "맨 위 띠와 ＋ 단추의 고리"),
+                            ("all", "세 군데 모두"), ("fab", "＋ 단추의 고리"), ("off", "보이지 않음")), "top", "폰의 부하 표시"),
+    ("fab.breath", "bool", (), "1", "폰의 부하가 넘을 때 알리기"),
     ("fab.users", "select", (("1", "켬(넘었을 때)"), ("0", "끔")), "1", "＋ 판에 많이 쓰는 것")])
 def test_fab_setting_spec(key, kind, options, default, label):
     s = defaults._BY_KEY[key]
@@ -256,7 +257,7 @@ def test_fab_settings_stand_right_after_nav_find():
 
 
 def test_fab_unknown_values_fall_back_to_factory():
-    factory = {"load": "all", "breath": "1", "users": "1"}
+    factory = {"load": "top", "breath": "1", "users": "1"}
     ui.set_fab("bogus", "bogus", None)
     assert ui.fab_shell() == factory
     ui.set_fab("off", False, "0")
@@ -265,9 +266,27 @@ def test_fab_unknown_values_fall_back_to_factory():
     assert ui.fab_shell() == {"load": "fab", "breath": "1", "users": "1"}
 
 
+@pytest.mark.parametrize("value", ["top", "bot", "both", "topfab", "all", "fab", "off"])
+def test_fab_load_values_pass_set_fab_as_they_are(monkeypatch, value):
+    monkeypatch.setattr(ui, "_FAB", ui.fab_shell())
+    ui.set_fab(value, "1", "1")
+    assert ui.fab_shell()["load"] == value and value in ui.FAB_LOADS
+
+
+def test_loadstrip_is_two_hidden_strips_and_only_the_top_one_carries_the_settings(monkeypatch):
+    monkeypatch.setattr(ui, "_FAB", ui.fab_shell())
+    ui.set_fab("both", "0", "1")
+    html = ui.loadstrip_html()
+    top, bot = re.findall(r'<div class="loadstrip"[^>]*>', html)
+    assert 'id="sg-load" data-at="top"' in top and 'data-load="both" data-breath="0"' in top
+    assert 'data-at="bot"' in bot and "data-load" not in bot and "data-breath" not in bot
+    assert all(' hidden>' in t and 'role="img" aria-hidden="true"' in t for t in (top, bot))
+    assert html.count("<i></i>") == 16 and html.count('<i class="ls1"></i><i class="ls2"></i>') == 2
+
+
 def test_warm_loads_fab_from_the_db(db):
     phoneslot.warm()
-    assert ui.fab_shell() == {"load": "all", "breath": "1", "users": "1"}
+    assert ui.fab_shell() == {"load": "top", "breath": "1", "users": "1"}
     for key, v in (("fab.load", "off"), ("fab.breath", "0"), ("fab.users", "0")):
         tracker.setting_set(db, key, v)
     phoneslot.warm()

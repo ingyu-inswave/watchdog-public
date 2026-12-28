@@ -82,7 +82,7 @@
   }
   /* 목록 — 보기 줄이 선 도구줄 뒤로 이어지는 것들. 문서 몸의 하단 줄부터는 틀이다 */
   function dim(b){
-    var e = b.tabs ? b.el.ownerDocument.querySelector('.wf-bar') || b.el.closest('.top') || b.el : b.el.closest('.wf-bar') || b.el, x, out = [];
+    var e = b.tabs ? b.el.closest('.top') || b.el.ownerDocument.querySelector('.wf-bar') || b.el : b.el.closest('.wf-bar') || b.el, x, out = [];
     for (; e && e !== e.ownerDocument.body; e = e.parentElement)
       for (x = e.nextElementSibling; x && x.tagName !== 'NAV'; x = x.nextElementSibling) if (!x.classList.contains('vwait')) { x.classList.add('vwait'); out.push(x); }
     return out;

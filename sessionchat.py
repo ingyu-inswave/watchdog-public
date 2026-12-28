@@ -704,7 +704,7 @@ def stop_look(sid, lookup):
     if sessionwake.halting(sid):
         return True, sessionctl.ANY
     seen = sessionctl.seen(sid)
-    return seen is not None and _busy_now(lookup, sid, turn_runs, unread=seen is sessionctl.MAYBE), seen
+    return seen is not None and _busy_now(lookup, sid, unread=seen is sessionctl.MAYBE), seen
 
 
 # ── 인계 중 받는 세션 바꾸기(이슈 #2245 설계 6.7, 계획 Task 9) ──────────────────
@@ -869,7 +869,7 @@ def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, no
     stands, seen = stop_look(new_sid, lookup)      # 첨부를 저장하는 사이 선 멈춤도 본다
     if stands and not explicit:
         code, obj = _send_after(conn, iid, new_sid, who, "after", reg, mid=mid, text=text, ok_imgs=[], ok_files=[],
-                                old=row_fids, now=now, resend_of=resend_of, stop=None, turn=True, old_row=old_row, once=once)
+                                old=row_fids, now=now, resend_of=resend_of, stop=None, old_row=old_row, once=once)
         return code, {**obj, **moved}
     try:
         post(sock, body)
@@ -1025,7 +1025,8 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
     새 세대 행 sid 를 풀 등록부 함수(기본 `sessguard.registry_rows`, `_relay_target`)다.
 
     보내는 때(`when`, 이슈 #2395) — 빈 값·`now` 는 위 그대로(지금 끼워 넣기), `after` 는 끝난 뒤 보내기, `stop` 은 멈추고
-    보내기다. 모르는 값은 400. `after`·`stop` 은 받는 세션이 소켓으로 닿고 지금 일하는 중(`turn_busy`)일 때만 다른 길이다 —
+    보내기다. 모르는 값은 400. `after`·`stop` 은 받는 세션이 소켓으로 닿고 지금 턴이 도는 중(`turn_runs`)이거나 먼저 건
+    「끝난 뒤」 글이 아직 서 있을 때만 다른 길이다 —
     행을 `after` 로 쓰고 끝난 뒤 보내기 일(`chat_after`)을 넣은 뒤 200 `state="after"`(`_send_after`). 쉬는 세션·멈춘 세션·
     깨우는 중·인계 중이면 `now` 와 같다. `stop` 은 멈춤 단추와 같은 멈춤(`stop` 주입, 기본 `_stop_now` → `sessionctl.stop`)을
     일을 넣기 전에 건다. `temp`(임시 조수에게 보내기, 이슈 #20111 판 3)는 조수 이슈에서만 받는 따로 길이다(`_send_temp`) — 고른
@@ -1160,7 +1161,9 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
         return 200, chathold.keep(conn, iid, sid, text, row_fids, sec=hold, now=now, resend_of=resend_of,
                                   reason="now" if stands and explicit else "", once=once)
     # 일하는 세션의 「끝난 뒤」는 지금 나가지 않는다(`later`) — 앞 글의 취소할 시간을 뺏지 않는다. 깨우는 중이면 그 줄에 바로 선다
-    later = (when == "after" and wake_async or halted) and not sessionwake.running(sid) and _busy_now(lookup, sid)
+    # 쉬고 있어도 먼저 건 「끝난 뒤」 글이 아직 서 있으면 그 뒤에 선다(`queued`, 이슈 #20713)
+    queued = when in ("after", "stop") and wake_async and _after_older(conn, sid)
+    later = (when == "after" and wake_async or halted) and not sessionwake.running(sid) and (queued or _busy_now(lookup, sid))
     if not holding and not later:
         ahead()
 
@@ -1220,7 +1223,7 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
         # 쉬다가 옮겨 간 대화다 — 글을 들고 새 회차를 띄운다(`_after_claim` 의 `raise_moved`). 막 떠서 번호를 아직 모르면 기다리기만 한다. 뜨면 그 회차가 받는다
         ahead()
         return _send_after(conn, iid, sid, _who(mine[sid], sid), "after", None, mid=mid, text=text, ok_imgs=ok_imgs, ok_files=ok_files, old=old,
-                           now=now, resend_of=resend_of, stop=None, reuse=reuse, turn=True, old_row=old_row, once=once)
+                           now=now, resend_of=resend_of, stop=None, reuse=reuse, old_row=old_row, once=once)
     if target is not None:
         try:
             up = None if gone else lookup(sid)      # 옮겨 간 세션은 사는지 안 묻는다 — 끊긴 PC 의 것이라 답이 없고, 살아 있어도 멈출 세션이다
@@ -1253,10 +1256,11 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
             up = lookup(sid)
         except peersock.RegistryError:
             up = None                  # 방금 `_resolve` 가 읽었다 — 못 읽으면 지금 끼워 넣기로 간다
-        if up is not None and turn_busy(up.get("status")):
-            return _send_after(conn, iid, sid, who, "after" if halted else when, up, mid=mid, text=text, ok_imgs=ok_imgs,
-                               ok_files=ok_files, old=old, now=now, resend_of=resend_of, stop=stop, reuse=reuse, via=via,
-                               turn=halted or when == "stop", old_row=old_row, once=once)
+        runs = up is not None and turn_runs(up.get("status"))
+        if runs or (queued and up is not None):
+            return _send_after(conn, iid, sid, who, when if runs and not halted else "after", up, mid=mid, text=text,
+                               ok_imgs=ok_imgs, ok_files=ok_files, old=old, now=now, resend_of=resend_of, stop=stop, reuse=reuse, via=via,
+                               old_row=old_row, once=once)
     if later:
         ahead()                    # 다시 재니 턴이 끝났다 — 지금 나간다
         if wake_async and held_id is None and sessionwake.running(sid):
@@ -1279,7 +1283,7 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
             now_stands, seen = stop_look(sid, lookup)      # 첨부를 저장하는 사이 선 멈춤도 본다 — 저장한 첨부는 그대로 쓴다
             if now_stands and not explicit and mode == "socket":
                 return _send_after(conn, iid, sid, who, "after", None, mid=mid, text=text, ok_imgs=[], ok_files=[], old=row_fids,
-                                   now=now, resend_of=resend_of, stop=None, via=via, turn=True, old_row=old_row,
+                                   now=now, resend_of=resend_of, stop=None, via=via, old_row=old_row,
                                    once=once)
         elif tracker.set_session_chat_state(conn, held_id, "sent" if mode == "socket" else "waking",
                                             only_from="held", mode=mode) != 1:
@@ -1341,8 +1345,9 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
 
 # ── 끝난 뒤 보내기·멈추고 보내기(이슈 #2395) ────────────────────────────────────
 # 일하는 세션에 보낸 글은 지금 도구가 끝나면 그 턴에 끼어 읽힌다(지금 끼워 넣기). 끝난 뒤 보내기는 관제소가 글을 행 `after` 로
-# 들고 있다가 그 세션의 턴이 끝나면(등록부 `status` 가 idle) 소켓에 넘긴다. 멈추고 보내기는 멈춤 단추와 같은 멈춤을 건 뒤 같은
-# 길이다. 들고 있는 일은 콘솔의 대기 일 고리(`work.run_queued`, 15초)가 `chat_after` 일로 돈다 — GET 은 아무것도 쓰지 않는다.
+# 들고 있다가 그 세션의 턴이 끝나면(등록부 `status` 가 idle 이나 shell) 소켓에 넘긴다. 멈추고 보내기는 멈춤 단추와 같은 멈춤을 건 뒤 같은
+# 길이다. 뒤에서 도는 셸 명령은 기다리지 않는다(`turn_runs`, 이슈 #20713). 들고 있는 일은 콘솔의 대기 일 고리(`work.run_queued`,
+# 15초)가 `chat_after` 일로 돈다 — GET 은 아무것도 쓰지 않는다.
 # 거두기는 받아 둔 글(`held`)과 같은 한 문장(`only_from="after"`)이라 일과 겨뤄도 둘 중 하나만 이긴다.
 
 WHEN = ("now", "after", "stop", "temp", *tracker.CHAT_DRAFT_STATES)
@@ -1362,24 +1367,26 @@ STOP_NOTE = {"idle": "세션이 이미 쉬고 있다 — 멈추지 않았다", "
 
 
 def turn_busy(status):
-    """등록부 `status` 로 본 「턴이 도는 중」 — 비지 않았고 idle 이 아니다(`dispatch._h_stop`·sessguard 와 같은 잣대 — `state` 는
+    """등록부 `status` 로 본 「일하는 중」 — 비지 않았고 idle 이 아니다. 턴이 끝나고 뒤에서 명령만 도는 `shell` 도 든다
+    (`dispatch._h_stop`·sessguard 와 같은 잣대 — `state` 는
     쉬는 세션도 working 으로 남아 안 본다). 빈 값(옛 CLI)은 일하는 중으로 치지 않는다 — 들고 있다가 6시간을 채우지 않게."""
     return bool(status) and status != "idle"
 
 
 def turn_runs(status):
-    """턴 자체가 도나 — `turn_busy` 에서 `shell`(턴은 끝났고 백그라운드 명령만 돈다)을 뺀다(이슈 #20705). 멈춘 턴이 끝나기를 기다리는 글이
-    쓴다. 띄워 둔 서버가 도는 동안은 `shell` 이라, 그것까지 기다리면 고쳐 쓴 글이 몇 시간을 서 있다 못 간 글이 된다."""
+    """턴 자체가 도나 — `turn_busy` 에서 `shell`(턴은 끝났고 백그라운드 명령만 돈다)을 뺀다(이슈 #20705·#20713). 턴이 끝나기를 기다리는 글은
+    모두 이것을 본다. 띄워 둔 서버가 도는 동안은 `shell` 이라, 그것까지 기다리면 글이 몇 시간을 서 있다 못 간 글이 된다. 뒤에서 도는 하위
+    작업은 `busy` 라 기다린다."""
     return turn_busy(status) and status != "shell"
 
 
-def _busy_now(lookup, sid, runs=turn_busy, unread=False):
-    """그 세션이 지금 턴을 도나(`runs` — 상태 낱말의 판정) — 등록부에 없으면 아니고, 못 읽으면 `unread` 다."""
+def _busy_now(lookup, sid, unread=False):
+    """그 세션이 지금 턴을 도나(`turn_runs`) — 등록부에 없으면 아니고, 못 읽으면 `unread` 다."""
     try:
         up = lookup(sid)
     except peersock.RegistryError:
         return unread
-    return up is not None and runs(up.get("status"))
+    return up is not None and turn_runs(up.get("status"))
 
 
 def _stop_now(conn, iid, sid, up):
@@ -1402,10 +1409,10 @@ def _stop_note(code, obj):
 
 
 def _send_after(conn, iid, sid, who, when, up, *, mid, text, ok_imgs, ok_files, old, now, resend_of, stop, reuse=(),
-                via="", turn=False, old_row=None, once=""):
+                via="", old_row=None, once=""):
     """끝난 뒤 보내기·멈추고 보내기 → (코드, 응답). 첨부는 소켓 길과 같이 저장하고 행은 `after`(mode `socket`)다. `stop` 이면
     일을 넣기 전에 멈춤을 건다 — 멈추지 못해도 행은 두고 응답에 `stop_note`. 사람 보내기의 멈춤 풀림(`_human_ok`)은 하지
-    않는다 — 글은 아직 안 갔고, 멈추고 보내기는 방금 건 멈춤을 지우면 안 된다(넘기는 일이 넘길 때 푼다). `turn` 은 `enqueue_after` 의 것."""
+    않는다 — 글은 아직 안 갔고, 멈추고 보내기는 방금 건 멈춤을 지우면 안 된다(넘기는 일이 넘길 때 푼다)."""
     try:
         row_fids, _saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse,
                                                       row=old_row)
@@ -1423,7 +1430,7 @@ def _send_after(conn, iid, sid, who, when, up, *, mid, text, ok_imgs, ok_files, 
     chat_id = tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state="after", reason=reason,
                                        resend_of=resend_of, via=via, once=once)
     try:
-        enqueue_after(conn, {"id": chat_id, "issue_id": iid, "sid": sid, "mid": mid}, body=body, turn=turn)
+        enqueue_after(conn, {"id": chat_id, "issue_id": iid, "sid": sid, "mid": mid}, body=body)
     except (sqlite3.Error, work.Refused) as e:
         tracker.set_session_chat_state(conn, chat_id, "failed", reason=f"{AFTER_ENQUEUE_FAIL}: {e}", only_from="after")
         return 500, {"error": f"{AFTER_ENQUEUE_FAIL} — 다시 보내기로 지금 보낸다: {e}", "mid": mid, "state": "failed"}
@@ -1437,26 +1444,14 @@ def _send_after(conn, iid, sid, who, when, up, *, mid, text, ok_imgs, ok_files, 
     return 200, obj
 
 
-def enqueue_after(conn, row, *, body=None, turn=False):
+def enqueue_after(conn, row, *, body=None):
     """들고 있는 글 행(`after`) 하나의 끝난 뒤 보내기 일(`chat_after`)을 넣는다 → 일 번호. 행은 `id`·`issue_id`·`sid`·`mid`
     (`body` 가 없으면 `text`·`fids` 도 — 본문을 `body_of` 로 다시 짓는다). 못 넣으면 `sqlite3.Error`·`work.Refused` 가 오른다.
-    보내기(`_send_after`)와 임시 조수 폴백(`tempsec` — 못 띄움·셋이 참·넘기기)이 같은 한 길로 넣는다. `turn`(이슈 #20705)이면 턴만
-    기다린다(`turn_runs`) — 멈춤이나 옮기기로 관제소가 「끝난 뒤」로 돌린 글이다. 사람이 고른 「끝난 뒤 보내기」는 백그라운드 명령까지
-    기다린다."""
+    보내기(`_send_after`)와 임시 조수 폴백(`tempsec` — 못 띄움·셋이 참·넘기기)이 같은 한 길로 넣는다."""
     iid = int(row["issue_id"])
     payload = {"iid": iid, "sid": row["sid"], "chat_id": int(row["id"]), "mid": row["mid"],
                "body": body if body is not None else body_of(conn, iid, dict(row)), "give_up": work._now(AFTER_MAX_SEC)}
-    if turn:
-        payload["turn"] = True
     return work.enqueue(conn, AFTER_KIND, payload, executor_id=work.LOCAL_EXECUTOR, issue_id=iid, not_before=work._now())
-
-
-def turn_only(conn, cid):
-    """새 세션으로 넘기며 `after` 글의 일을 다시 걸 때 `enqueue_after` 에 줄 `turn` — 앞 일의 것이다. 앞 일이 없으면 들고 있던 옮긴 글을 받아
-    둔 것이라 참이다."""
-    r = conn.execute("SELECT json_extract(payload,'$.turn') FROM work WHERE kind=? AND json_extract(payload,'$.chat_id')=?"
-                     " ORDER BY id DESC LIMIT 1", (AFTER_KIND, int(cid))).fetchone()
-    return r is None or bool(r[0])
 
 
 def held_to_after(conn, cid, body):
@@ -1467,7 +1462,7 @@ def held_to_after(conn, cid, body):
         return None
     try:
         r = conn.execute("SELECT id, issue_id, sid, mid FROM issue_session_chat WHERE id=?", (int(cid),)).fetchone()
-        enqueue_after(conn, dict(zip(("id", "issue_id", "sid", "mid"), tuple(r))), body=body, turn=True)
+        enqueue_after(conn, dict(zip(("id", "issue_id", "sid", "mid"), tuple(r))), body=body)
     except (sqlite3.Error, work.Refused) as e:
         tracker.set_session_chat_state(conn, cid, "failed", reason=f"{AFTER_ENQUEUE_FAIL}: {e}", only_from="after")
         return False
@@ -1669,12 +1664,12 @@ def _after_mark(sid, now):
         _AFTER_LAST[sid] = now
 
 
-def _after_older(db, sid, cid, turn=False):
-    """같은 세션에 먼저 건, 아직 넘길 일이 있는 `after` 글이 있나. 일이 없는 행은 안 센다 — 영영 안 가는 글이 뒷글을 묶지 않게. `turn` 이면
-    턴만 기다리는 글만 센다 — 백그라운드 명령까지 기다리는 앞 글은 지금 갈 차례가 아니다."""
-    return db.execute("SELECT 1 FROM issue_session_chat c WHERE c.sid=? AND c.state='after' AND c.id<? AND EXISTS (SELECT 1 FROM work w"
-                      " WHERE w.kind=? AND w.state IN ('queued','leased','started') AND json_extract(w.payload,'$.chat_id')=c.id"
-                      + (" AND json_extract(w.payload,'$.turn')" if turn else "") + ") LIMIT 1", (sid, cid, AFTER_KIND)).fetchone() is not None
+def _after_older(db, sid, cid=None):
+    """같은 세션에 먼저 건, 아직 넘길 일이 있는 `after` 글이 있나. 일이 없는 행은 안 센다 — 영영 안 가는 글이 뒷글을 묶지 않게. `cid` 를 안
+    주면 이제 적을 글의 앞이라 모두 센다."""
+    return db.execute("SELECT 1 FROM issue_session_chat c WHERE c.sid=? AND c.state='after' AND (? IS NULL OR c.id<?) AND EXISTS (SELECT 1 FROM work w"
+                      " WHERE w.kind=? AND w.state IN ('queued','leased','started') AND json_extract(w.payload,'$.chat_id')=c.id) LIMIT 1",
+                      (sid, cid, cid, AFTER_KIND)).fetchone() is not None
 
 
 def _after_fail(db, cid, why, only_from):
@@ -1709,7 +1704,7 @@ def _after_claim(db, p, sid, cid, late, registry, clock):
         if not to[0]:
             why = raise_moved(db, int(p["iid"]), p["mid"])
             return (fail(why), None) if why else wait(RELAY_NOT_UP, shut=True)
-        enqueue_after(db, {"id": cid, "issue_id": p["iid"], "sid": to[0], "mid": p["mid"]}, body=p["body"], turn=bool(p.get("turn")))
+        enqueue_after(db, {"id": cid, "issue_id": p["iid"], "sid": to[0], "mid": p["mid"]}, body=p["body"])
         tracker.set_session_chat_state(db, cid, "after", sid=to[0], only_from="after")
         return _after_done(f"다른 PC 로 옮겨 간 세션이라 새 회차 {to[0][:8]} 에 다시 건다"), None
     broken = []
@@ -1732,17 +1727,17 @@ def _after_claim(db, p, sid, cid, late, registry, clock):
         return wait(str(e), shut=isinstance(e, peersock.Elsewhere))
     if not up:
         return fail(AFTER_GONE), None
-    if (turn_runs if p.get("turn") else turn_busy)(row.get("status")):
+    if turn_runs(row.get("status")):
         return wait(f"세션 {sid[:8]} 이 아직 일한다")
     seen = sessionctl.seen(sid)    # 쉬는 것을 본 뒤에 읽는다 — 끝난 턴의 멈춤만 푼다
     if not drop and _after_recent(sid, clock()):
         return wait(f"세션 {sid[:8]} 에 방금 앞 글을 넘겼다 — 그 턴이 끝나면 넘긴다")
-    if not drop and _after_older(db, sid, cid, turn_busy(row.get("status"))):
+    if not drop and _after_older(db, sid, cid):
         return _after_held(f"세션 {sid[:8]} 에 먼저 건 글이 있다 — 그 글이 먼저 간다"), None
     # 첨부는 「보냄」으로 잡기 전에 올린다 — 올리는 동안 콘솔이 죽어도 `after` 로 남아 다시 넘긴다
     if issue_file.place_ahead(row["sock"], p["body"]):
         fresh = next((x for x in registry() if x.get("sid") == sid), None)      # 올리는 사이 턴이 다시 돌 수 있다
-        if fresh is not None and (turn_runs if p.get("turn") else turn_busy)(fresh.get("status")):
+        if fresh is not None and turn_runs(fresh.get("status")):
             return wait(f"세션 {sid[:8]} 이 아직 일한다")
     import chathold                # 늦은 import — chathold 가 이 모듈을 싣는다
     moved, left = (0, False) if drop else chathold.clear(db, int(p["iid"]), sid, before=cid)
@@ -1756,14 +1751,13 @@ def _after_claim(db, p, sid, cid, late, registry, clock):
 
 
 def run_after(p, *, connect=None, registry=None, post=None, release=None, clock=time.monotonic):
-    """`chat_after` 일 하나 → `(값, 끝 상태, 결과)`(`work.register` 꼴). 페이로드 `{iid, sid, chat_id, mid, body, give_up}` 와
-    턴만 기다리는 글이면 `turn`(`enqueue_after`).
+    """`chat_after` 일 하나 → `(값, 끝 상태, 결과)`(`work.register` 꼴). 페이로드 `{iid, sid, chat_id, mid, body, give_up}`.
     - 행이 `after` 가 아니면(거뒀다·다시 보냈다) 아무것도 안 보내고 `done`.
     - 등록부(`sessguard.registry_rows` — 산 pid 만)에 그 sid 가 없거나 소켓 파일이 없으면 행 `failed` + `AFTER_GONE`. 단 깨진
       등록부 파일(`broken`)이 있으면 그 sid 가 거기 있을 수 있어 모름 — `held` 다.
-    - 턴이 도는 중(`turn_busy`, 페이로드 `turn` 이면 `turn_runs`)이거나 방금(`IDLE_POLL_SEC` 안) 같은 세션에 다른 글을 넘겼으면 `held`(`dispatch.IDLE_POLL_SEC`
+    - 턴이 도는 중(`turn_runs`)이거나 방금(`IDLE_POLL_SEC` 안) 같은 세션에 다른 글을 넘겼으면 `held`(`dispatch.IDLE_POLL_SEC`
       뒤 다시) — `give_up` 이 지났으면 행 `failed` + `AFTER_TIMEOUT`.
-    - 쉬면 `after → sent`(1행일 때만 — 거두기와의 경합)·쉴 때 본 멈춤의 풀림(`sessionctl.release`) 뒤 소켓에 넘긴다(`dispatch.post_chat`).
+    - 쉬거나 뒤에서 명령만 돌면 `after → sent`(1행일 때만 — 거두기와의 경합)·쉴 때 본 멈춤의 풀림(`sessionctl.release`) 뒤 소켓에 넘긴다(`dispatch.post_chat`).
       못 넘기면 행 `failed` + 까닭(다시 보내기가 지금처럼 산다). 멈춤 풀림이 실패해도 넘긴다.
     - 닿지 않는 PC 의 세션이면(이슈 #20676) `held` 이고, 기한이 지나면 행 `failed` 에 그 PC 의 까닭이 선다(`AFTER_SHUT`). 넣는 순간에
       길이 닫혔으면(`put_off`) 행을 `after` 로 되돌린다.

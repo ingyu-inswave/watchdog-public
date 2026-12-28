@@ -718,7 +718,7 @@
   document.addEventListener('submit',function(e){
     var form=e.target;
     if(e.defaultPrevented||!form||!form.matches||!form.matches('form[data-stay]'))return;
-    if(form.hasAttribute('data-stay-native'))return;
+    if(form.hasAttribute('data-stay-native')||form.__sgGo)return;      /* 뒤의 것은 화면째 나가던 폼을 비밀값 문이 묻고 다시 낸 것이다(web/secretgate.js) */
     if(String(form.getAttribute('enctype')||'').toLowerCase().indexOf('multipart')>=0)return;
     if(!window.fetch||!window.URLSearchParams||!window.FormData)return;   /* 못 가로채면 원래 제출 그대로 */
     var sub=e.submitter||null;
@@ -729,10 +729,10 @@
     pend++;
     hook('before',form);
     function done(){pend=Math.max(0,pend-1);}
-    function fail(why){
+    function fail(why,all){
       done();lock(form,false);
       hook('after',form,'fail',null);
-      F.toast(F.FAIL+(why||''));
+      F.toast(all||F.FAIL+(why||''));
     }
     fetch(form.action,{method:'POST',body:body,credentials:'same-origin',redirect:'follow'}).then(function(r){
       var res=stayResult(r,post);
@@ -761,7 +761,10 @@
         return;
       }
       if(r&&r.status>=400&&r.status<500){
-        return r.text().then(function(t){fail(failWhy(t));},function(){fail('');});
+        return r.text().then(function(t){
+          var S=window.wdSecret,g=S&&S.answered(r.status,t);      /* 비밀값으로 보여 막힌 것을 사람이 「고쳐 쓴다」로 닫았다(이슈 #20765) — 다시 누르라고 하지 않는다 */
+          fail(failWhy(t),g&&g.said);
+        },function(){fail('');});
       }
       fail('');
     },function(){fail('');});

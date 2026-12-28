@@ -89,12 +89,14 @@ LINES = Kind("input", '<input type="text">', _lines, "한 줄 칸")
 
 # 한 줄 칸의 표 — 꼴은 위의 표와 같다
 LINE_EXCUSED = {
+    ("secretgate.py", "page_html"): (1, "넘길 이름은 서버가 채운다. 비밀값이 막힌 화면이라 친 것을 이 기기에 남기지 않는다(이슈 #20765)"),
     ("codeview.py", "_diff_form"): (2, "견줄 두 자리를 골라 그 화면으로 가는 GET 이다 — 고른 것은 주소에 남는다"),
     ("codeview.py", "_remote_changes"): (1, "견줄 기준을 골라 그 화면으로 가는 GET 이다"),
     ("codeview.py", "render_changes"): (1, "견줄 기준을 골라 그 화면으로 가는 GET 이다"),
     ("codeview.py", "render_search"): (2, "코드 찾기의 범위 칸이다 — GET 이라 주소에 남는다"),
     ("decisions.py", "_bundle_block"): (1, "결정의 덧붙일 글은 web/decide.js 가 결정마다 남긴다"),
     ("decisions.py", "_tail"): (1, "결정의 선택지 밖 답은 web/decide.js 가 결정마다 남긴다"),
+    ("door_page.py", "page"): (2, "셸이 없는 기기 등록 화면이라 web/keep.js 가 없다(이슈 #20757) — 등록 코드는 5분 동안 한 번 쓰는 값이라 남기지 않고, 기기 이름은 기본값이 다시 선다"),
     ("issue_file_view.py", "NOTE_JS"): (1, "파일마다의 설명은 이 스크립트가 파일 이름마다 wdKeep(`file-notes:`)으로 남긴다"),
     ("issue_vals.py", "_find"): (1, "판 안의 찾기 칸이다"),
     ("issue_vals.py", "_input"): (1, "값 판의 글과 날짜는 web/idvals.js 가 wdKeep(`issue-val:`)으로 남긴다"),
@@ -129,6 +131,7 @@ LINE_SCRIPTS = {
     "web/teamset.js": (1, "keep:'team-set:'"),
 }
 LINE_SCRIPTS_EXCUSED = {
+    "web/secretgate.js": (1, "넘길 이름은 서버가 채운다. 비밀값이 막힌 알림이라 친 것을 이 기기에 남기지 않는다(이슈 #20765)"),
     "web/sentact.js": (1, "옮길 대화를 찾기만 하는 칸이다"),
     "web/flow.js": (1, "숨은 칸이다"),
     "web/fresh.js": (1, "숨은 칸이다"),

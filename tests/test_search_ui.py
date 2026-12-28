@@ -1290,7 +1290,7 @@ try {
       return new Response(new ReadableStream({ async start(c) { for (const x of ls) if (!late(x)) c.enqueue(e.encode(x + '\n'));
         await new Promise((z) => setTimeout(z, 1500)); for (const x of ls) if (late(x)) c.enqueue(e.encode(x + '\n')); c.close(); } })); }; });
     const picked = () => page.evaluate(() => { const x = document.querySelector('#sw-win .sw-row[aria-selected=true]'); return x && x.querySelector('.sw-nm').textContent; });
-    await page.evaluate(() => window._sw.open('all', { q: '메뉴' }));
+    await page.evaluate(() => window._sw.open('all', { q: '새' }));
     await page.waitForSelector(`${W} .sw-row[aria-selected=true]`); await page.waitForTimeout(600);
     r.late = { before: await picked() };
     r.late.tap = await page.evaluate(() => new Promise((ok) => { const l = document.querySelector('#sw-win .sw-list'), m = new MutationObserver(() => {
@@ -1369,7 +1369,7 @@ def test_here_band_in_a_real_browser(tmp_path):
         assert r["turnUrl"]["here"] == "issues" and "asked" not in r["turnUrl"], (name, r["turnUrl"])
         g = r["page"]
         assert len(g["band"]) == 7 and g["line"]["t"] == "이슈 목록에서 7건 보기" and g["pf"] == r["pfN"] and int(g["tn"]) == 7 + r["pfN"], (name, g, r["pfN"])
-        assert g["pf"] > 0 if name == "desk" else "화면 글에는 없다" in g["text"], (name, g)          # 폰의 차례별은 대기 칸을 접어 둔다
+        assert g["pf"] > 0, (name, g)                                   # 폰의 작업 탭도 묶음마다 앞의 줄은 펴 둔다(이슈 #20762)
         assert (r["pageUrl"]["tab"], r["pageUrl"]["here"]) == ("page", "issues"), (name, r["pageUrl"])
         assert r["issueTab"]["head"] is None and "here" not in r["issueUrl"] and r["issueTab"]["tn"] == g["tn"], (name, r["issueTab"])
         ok = r["landed"]

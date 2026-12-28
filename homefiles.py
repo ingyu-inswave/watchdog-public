@@ -125,6 +125,7 @@ SIDES = {
     "once-*.log": "console",
     "ops.log": "console",
     "pace-log.jsonl": "console",
+    "pcs-net.json": "console",
     "pcs.json": "console",
     "people.json": "console",
     "plugins": "console",

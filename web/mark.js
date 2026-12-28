@@ -30,7 +30,7 @@
   var mail=null;
 
   function mk(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
-  function ours(el){return !!(el&&el.closest&&el.closest('.markui,.topmark,.topsend,div.ss,.ss-view,.ss-toast'));}   /* 맨 `.ss` 는 코드 색칠의 `span.ss` 까지 잡는다 */
+  function ours(el){return !!(el&&el.closest&&el.closest('.markui,.topmark,.topsend,div.ss,.ss-view,.ss-toast,dialog.secgate,[data-secgate]'));}   /* 맨 `.ss` 는 코드 색칠의 `span.ss` 까지 잡는다 */
   function squash(t){return String(t||'').replace(/\s+/g,' ').trim();}
 
   /* 선택자 — overlay.js cssPath 와 같은 꼴: id 가 있으면 거기서 끊고, 아니면 태그+클래스 하나+nth-child 를

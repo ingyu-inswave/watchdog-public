@@ -15,8 +15,8 @@
      cap 살아 있는 칸 상한 · hist 이력 칸 갈래 기본(작업 1 실측: 누름 없이 쌓은 칸은 Chrome 뒤로가 건너뛰어 'tap') ·
      inEase 들어옴 · outEase 나감 · slop 방향 판정(px) · swipe 넘김(폭의 비) · flingV 튕김(px/s) · flingMin 튕김 바닥(px) ·
      dur 들어옴(ms) · spring 놓은 뒤 스프링 · eat 끌기 뒤 click 먹기(ms) · kbd 자판 판정(가장 큰 높이에서 이만큼 넘게 줄면, px — 판 3 정한 것 6) ·
-     note 알림 줄이 떠 있는 때(ms) · noteFade 알림 줄 나타남·사라짐(ms — `stage.css` `#sg-note` 의 `--sg-note-fade`) */
-  var T={band:32, recede:0.3, dim:0.24, fade:150, slow:3000, lost:20000, cap:8, hist:'tap', kbd:120, note:2400, noteFade:200,
+     sweep 제 기록 칸이 있는 칸의 되감기를 위층 popstate 에 딸려 온 것으로 치는 때(ms, `dragged`) · note 알림 줄이 떠 있는 때(ms) · noteFade 알림 줄 나타남·사라짐(ms — `stage.css` `#sg-note` 의 `--sg-note-fade`) */
+  var T={band:32, recede:0.3, dim:0.24, fade:150, slow:3000, lost:20000, cap:8, hist:'tap', kbd:120, sweep:1000, note:2400, noteFade:200,
          inEase:'cubic-bezier(0.05,0.7,0.1,1)', outEase:'cubic-bezier(0.2,0,0,1)',
          slop:kv('slop', 8), swipe:kv('swipe', 0.5), flingV:kv('flingV', 120), flingMin:kv('flingMin', 60),
          dur:kv('dur', 300), spring:kv('spring', {stiffness:420, ratio:0.92, restDelta:0.5, restSpeed:4}), eat:kv('eat', 450)};
@@ -286,6 +286,11 @@
 
   /* 칸 문서의 navigate 가 OS 뒤로 한 번인가(이 계획이 정한 것 12) — traverse 이고 껍데기가 낸 것이 아니면(칸 안 POST 가 남긴 기록 칸을 거스름) */
   function traverseIsBack(nav, mine){ return nav==='traverse'&&!mine; }
+  /* 칸 문서의 다른 문서 traverse 가 위층 기록 이동에 딸려 온 것인가(이슈 #20703) — 칸 안 `location.replace`(보기 바꾸기 등)는 지금 기록 칸만 바꾸고
+     그 아래 칸은 옛 문서를 들고 있어, 위층이 그 칸으로 가면 브라우저가 칸까지 옛 문서로 되감는다. 칸 안 기록 칸(폼 제출)만 거스르는 이동은 위층
+     popstate 를 안 낳는다. 그래서 popstate(`swept` 시각) 뒤에 왔고 칸이 제 기록 칸(marks 개)을 안 들고 있으면 딸려 온 것이다 — 이 사건은 서버 답이
+     온 뒤에 와 느린 망에서는 몇 초 늦으니 `T.lost` 까지 본다. 제 기록 칸이 있으면 사람의 뒤로일 수 있어 바로 뒤(`T.sweep`)만. 뒤로 한 번으로 세지 않는다 */
+  function dragged(swept, now, marks){ return !!swept&&now-swept>=0&&now-swept<=(marks?T.sweep:T.lost); }
   /* 물러서던 칸(OS 뒤로가 칸 안 기록을 거슬렀다)이 다 섰나 — 그 뒤에 이력 칸을 맞춘다. 걷힌 칸과 `T.lost` 를 넘긴 칸은 기다리지 않는다 */
   function parted(e, ms){ return !!e.dropped||e.goal==null||ms>=T.lost; }
   /* 덮인 칸(지금 탭 맨 칸이 아닌 칸)의 같은 문서 traverse 가 OS 뒤로 한 번인가 — 칸이 'act' 로 닫힌 시트 칸을 남긴 채 덮이면 OS 뒤로가
@@ -568,7 +573,7 @@
   }
 
   S.pure={finds:finds, pinchFree:pinchFree, headOf:headOf, callSlot:callSlot, stageOn:stageOn, faceKey:faceKey, sumText:sumText, lostLine:lostLine, trail:trail, isMenu:isMenu, menuKey:menuKey, rootOf:rootOf, visit:visit, below:below, need:need, ladder:ladder, route:route, inApp:inApp, popoverStep:popoverStep, entryTab:entryTab, keepOf:keepOf, deep:deep, pickRest:pickRest, lock:lock,
-          release:release, retap:retap, overlayState:overlayState, OPEN_SEL:OPEN_SEL, layerOpen:layerOpen, fabLeaving:fabLeaving, traverseIsBack:traverseIsBack, parted:parted, coveredBack:coveredBack, staleDrag:staleDrag, pushNow:pushNow,
+          release:release, retap:retap, overlayState:overlayState, OPEN_SEL:OPEN_SEL, layerOpen:layerOpen, fabLeaving:fabLeaving, traverseIsBack:traverseIsBack, dragged:dragged, parted:parted, coveredBack:coveredBack, staleDrag:staleDrag, pushNow:pushNow,
           loadState:loadState, revive:revive, histMode:histMode, wakeHow:wakeHow, topAddr:topAddr, slotHref:slotHref,
           isFreshAsk:isFreshAsk, slotBack:slotBack, canon:canon, hashOf:hashOf, relayRest:relayRest, mapInfo:mapInfo,
           rewind:rewind, stays:stays, paneBack:paneBack, leaveAlone:leaveAlone, repass:repass, cutSettles:cutSettles,
@@ -961,6 +966,7 @@
     fill(true);
   }
   function onPop(ev){
+    sweep();
     if(TR.pop())return;
     cold=true;
     var s=history.state, at=s&&typeof s.wdStage==='number'?s.wdStage:0, was=hist;
@@ -1198,10 +1204,11 @@
     hereSync();
     e.paint=null;                                  /* 새 문서 — 첫 그림은 아직 */
     if(e.el)e.el.classList.add('loading');
+    restand(e, w);
   };
   S.painted=function(w, t){
     var e=byWin(w);
-    if(!e)return;
+    if(!e||w.__wdStageLeaving)return;
     e.paint=t;
     if(e.el)e.el.classList.remove('loading');
     settled(e);
@@ -1262,6 +1269,7 @@
     var nt=ev.navigationType, dest=ev.destination, url, x, src, nav, app, other, r, t0=clockOf(w, ev.timeStamp);
     if(nt==='traverse'){
       if(ev.userInitiated&&!going)cold=true;
+      if(!dest.sameDocument&&P.dragged(e.swept, Date.now(), tally(e))){ e.swept=0; if(e.goal==null)stand(e); return; }      /* goal 이 있으면 껍데기 go 가 되감는 칸 — `landed` 의 repass 몫 */
       if(!dest.sameDocument&&P.traverseIsBack(nt, going>0)){ e.goal=dest.index>=0?dest.index:null; tally(e); osTraverse(e, t0); }
       else if(P.coveredBack(nt, dest.sameDocument, e!==topOf(cur), going>0, entryNo(w), dest.index))osTraverse(e, t0);   /* 덮인 칸의 남은 시트 칸 — 그 칸 문서의 되감기 back 은 stepBack 이 삼킨다 */
       return;
@@ -1313,6 +1321,28 @@
     try{ w.__wdStagePass=1; w.location.replace(href); }
     catch(x){ if(e.frame)e.frame.src=href; }
     finally{ try{ w.__wdStagePass=0; }catch(x2){} }
+  }
+  /* 위층 기록이 움직였다 — 곧 올 칸의 traverse 는 거기 딸려 온 것이다(`dragged`). 칸마다 한 번만 친다 */
+  function sweep(){ var t=Date.now(); each(function(e){ e.swept=e.frame?t:0; }); }
+  /* 딸려 온 되감기(이슈 #20703) — iframe 의 traverse 는 막을 수 없고, 이 사건은 답이 다 온 뒤에 와 여기서 낸 replace 는 끊긴다(실측). 보던 자리를
+     적어 두면 되감긴 문서가 머리에서 보던 주소로 떠난다(`restand`) */
+  function stand(e){
+    var a=e.place||null;
+    if(!e.loading)try{ var w=win(e); a=WP.pure.anchorOf(w.document, w.scrollY); }catch(x){}
+    e.stand={place:a};
+  }
+  /* 되감긴 문서가 섰다(머리의 첫 스크립트) — 칸이 보던 주소(`e.url` — 그 사이 고른 보기면 그것)가 아니면 그리기 전에 그리로 옮긴다. 이 갈기로 지금
+     기록 칸도 보던 화면을 든다. 참이면 떠나는 문서다 */
+  function restand(e, w){
+    var s=e.stand, a=w.navigation&&w.navigation.activation, want=e.url+(e.hash||''), here=slotNorm(w.location.href);
+    e.stand=null;
+    if(!s||!a||a.navigationType!=='traverse')return false;
+    if(P.repass({want:want, here:here, nav:a.navigationType}))pass(e, want, 'back');
+    e.place=s.place;
+    if(P.canon(want)===P.canon(here))return false;  /* 조각만 다르면 같은 문서 이동이라 이 문서가 남는다 */
+    w.__wdStageLeaving=1;                          /* 늦은 착지와 첫 그림은 받지 않는다 */
+    try{ w.document.documentElement.style.visibility='hidden'; }catch(x){}
+    return true;
   }
   /* 칸 문서가 새 창으로 여는 관제소 화면을 새 단계로(이슈 #20682, `inApp`) — `target=_blank` 링크의 누름과 `window.open(주소)`. 앱에서는 새 창이 앱
      밖이라 뒤로로 못 돌아온다. 제 할 일이 있는 링크(따로 열기 `data-popout`·그림 덮개 `data-shot`)는 그 화면 몫이다. 링크는 창의
@@ -2564,7 +2594,7 @@
     each(function(e, k, i){
       var w=win(e), h=null;
       try{ h=w?!!w.document.hidden:null; }catch(x){ h=null; }
-      out.push({tab:k, i:i, url:e.url, live:!!e.frame, dark:e.dk, hidden:h, news:!!e.news, seq:e.seq, how:e.how});
+      out.push({tab:k, i:i, url:e.url, live:!!e.frame, dark:e.dk, hidden:h, news:!!e.news, seq:e.seq, how:e.how, marks:e.marks.length});
     });
     return out;
   };

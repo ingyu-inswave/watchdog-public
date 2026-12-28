@@ -22,12 +22,12 @@ function attrs(o){ return function(k){ return Object.prototype.hasOwnProperty.ca
 /* 행 — 서버가 싣는 data-ids·data-title 을 든다. 숨으면(hidden) offsetParent 가 null 이다(진짜 브라우저와 같다) */
 function row(id, shown, title, over, extra, sameTab){
   /* 여섯째 인자 — 'same' 층의 `data-same` 값(이 탭의 행이면 'tab', 아니면 '') */
-  /* 다섯째 인자 — 글이면 목록 밖 층 이름('same'·'xtab'·'xbody'), 객체면 그 밖의 서버 표식(data-first·data-under …) */
+  /* 다섯째 인자 — 글이면 목록 밖 층 이름('same'·'xtab'·'xbody'), 객체면 그 밖의 서버 표식(data-first …) */
   var layer = typeof extra === 'string' ? extra : null, more = extra && typeof extra === 'object' ? extra : null;
   var a = {'data-key': 'issue-' + id, 'data-ids': String(id), 'data-title': title || ''};
   var lay = layer ? {hidden: false, kind: layer, hasAttribute: function(k){ return k === 'data-' + layer; },
     getAttribute: function(k){ return k !== 'data-' + layer ? null : layer === 'same' ? (sameTab === undefined ? 'tab' : sameTab) : ''; }} : null;   /* 서버 조각의 두 탭 가로지르는 층(`data-same`·`data-xtab`) 안 행 */
-  Object.keys(more || {}).forEach(function(k){ a[k] = more[k]; });     /* 그 밖의 서버 표식(data-other·data-under) */
+  Object.keys(more || {}).forEach(function(k){ a[k] = more[k]; });     /* 그 밖의 서버 표식 */
   var r = {hidden: !!over, key: 'issue-' + id,
     getAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k) ? a[k] : null; },
     hasAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k); },
@@ -61,6 +61,9 @@ function boot(o){
   W.fold = fold; W.inp = inp;
   /* 칸 끝의 닫기 단추 누름 */
   W.clickFold = function(){ var t = {closest: function(s){ return s === '[data-wf-fold] [data-wd-fclear],[data-wf-fclose]' ? t : null; }};
+    doc.listeners.click({target: t, defaultPrevented: false, button: 0, preventDefault: function(){}}); };
+  /* ⋯ 의 「내 요청만 보기」 누름 — 메뉴 밖에 선 단추로 친다 */
+  W.askSet = function(){ var t = {closest: function(s){ return s === 'button[data-asked-set]' ? t : null; }};
     doc.listeners.click({target: t, defaultPrevented: false, button: 0, preventDefault: function(){}}); };
   /* 나눔 단추 — 서버 그림처럼 `data-keepq` 를 단 링크(모듈이 q 를 고친다) */
   var segs = ['/issues', '/issues?view=made'].map(function(b){
@@ -102,11 +105,10 @@ function boot(o){
       busy: null, insertAdjacentHTML: function(w, h){ var me = this; this.busy = {html: h, remove: function(){ me.busy = null; }}; },
       /* 차례별 길잡이 「끝난 이슈까지 만든 순에서 보기 — n건」의 수 자리(서버가 센 글 data-mq)와 대기 「모두」 줄 */
       mn: {hidden: false, getAttribute: function(k){ return k === 'data-mq' ? q : null; }}, wmore: {hidden: false},
-      querySelectorAll: function(s){ return s === '[data-key^="halt-"]' ? halts : s === 'details' ? []
+      querySelectorAll: function(s){ return s === '[data-noiid],[data-gsub]' ? halts : s === '[data-gby]' || s === '[data-groups] section' ? [] : s === 'details' ? []
         : s === '[data-wmore]' ? [this.wmore]
         : s === '[data-unsent-box]' ? (this.boxes || [])      /* 보내기 전 묶음(이슈 #20525 판 2) — 시험이 단다 */
-        : s === '[data-sfbox],[data-sf]' ? (this.folds || [])      /* 막힘·대기 칸 접이 상자와 단추(이슈 #20361 작업 8) — 시험이 단다 */
-        : s === '[data-under-n]' ? (this.undern || [])      /* 막힘 칸 덧말(이슈 #20619) — 시험이 단다 */
+        : s === '[data-sfbox],[data-sf]' ? (this.folds || [])      /* 묶음 접이의 상자와 단추(이슈 #20361 작업 8 → #20762) — 시험이 단다 */
         : s === '[data-sfq]' ? (this.folds || []).filter(function(x){ return x.hasAttribute('data-sfq'); }) : rows; },
       querySelector: function(s){
         if (s === '[data-wd-fzero]') return this.fzero;
@@ -576,27 +578,6 @@ def test_names_add_the_first_fragment_when_the_box_holds_the_first_number():
     assert "wissue-20059" not in got["first"]                              # 처음 이슈 행 제 조각은 칠할 자리가 아니다(제 번호는 제목 칸)
 
 
-def test_bucket_recount_skips_the_row_below_its_blocker():
-    """이슈 #20619 — 막는 이슈 밑 줄(`data-under`)은 거르는 동안 보여도 묶음 수에 안 든다(서버 `flow_view.bucket_counts` 와 같은 셈).
-    결정 칸이 세는 행(`data-other`)도 그대로 빠진다. 글을 지우면 서버가 센 처음 값으로 돌아간다."""
-    got = _run(r"""
-      var rows = [row(7, true, '처음 일 닫힘', false, {'data-under': ''}), row(8, true, '처음 일 막는 것'),
-                  row(9, true, '처음 일 결정', false, {'data-other': ''}), row(10, true, '무관')];
-      var w = boot({view: 'turn', rows: rows}), r = {};
-      var pill = {textContent: '2', at: {}, hasAttribute: function(k){ return k in this.at; },
-                  getAttribute: function(k){ return this.at[k]; }, setAttribute: function(k, v){ this.at[k] = v; }};
-      var sec = {tagName: 'SECTION', hidden: false, hasAttribute: function(){ return false; },
-                 querySelectorAll: function(s){ return s === '[data-title]' ? rows : []; },
-                 querySelector: function(s){ return s === 'h2 .pill' ? pill : null; }};
-      w.root.children = [sec];
-      w.type('처음 일'); r.typed = {pill: pill.textContent, hid: rows.map(function(x){ return x.hidden; }), sec: sec.hidden};
-      w.type(''); r.clear = pill.textContent;
-      return r;
-    """)
-    assert got["typed"] == {"pill": "1", "hid": [False, False, False, True], "sec": False}     # 셋이 보이고 #8 하나만 센다
-    assert got["clear"] == "2"
-
-
 # ── 거르기 칸 처음 번호 맞춤과 일 상태 한 줄(이슈 #20134 판단 46·56) ─────────────────────────────────────────────────
 
 _BRIEF = {"first": 20059, "first_state": "done", "first_closed": "2026-12-10T09:00:00", "start": "2026-12-09T10:00:00", "end": None,
@@ -699,72 +680,28 @@ def _run_f(scenario):
 
 
 def test_typing_opens_closed_fold_boxes_and_clearing_restores_through_wffolds():
-    """접힌 `data-sfbox` 안 맞는 행 → 거르는 동안 상자가 보이고 접이 단추는 숨는다. 글을 지우면 처음 `hidden`
+    """접힌 `data-sfbox` 안 맞는 행 → 거르는 동안 상자가 보이고 「n건 더」는 숨고, 머리가 곧 단추인 접이는 못 누르게만 된다. 글을 지우면 처음 `hidden`
     으로 돌리고, 서버가 편 채 그린 `data-sfq` 를 떼고 `_wfFolds` 를 부른다(기억은 그쪽 몫 — 이 파일은 localStorage 를 안 건드린다)."""
     got = _run_f(r"""
       var rows = [row(7, true, '막힘 abc'), row(8, true, '대기 abc'), row(9, true, '무관')];
-      var box = fel({'data-sfbox': ''}, true), btn = fel({'data-sf': 'block', 'data-sfq': ''}), open = fel({'data-sfbox': ''}, false);
+      var box = fel({'data-sfbox': ''}, true), btn = fel({'data-sf': 'fresh', 'data-sfq': ''}), head = fel({'data-sf': 'pins', 'data-sfhead': ''}), open = fel({'data-sfbox': ''}, false);
       var w = boot({view: 'turn', rows: rows}), r = {}, folds = [];
-      w.root.folds = [box, btn, open];
+      w.root.folds = [box, btn, head, open];
       w.win._wfFolds = function(root){ folds.push([root === w.root, btn.hasAttribute('data-sfq')]); };
       w.type('abc');
-      r.typed = {box: box.hidden, btn: btn.hidden, open: open.hidden, folds: folds.length, sf0: box.at['data-sf0'], open0: open.at['data-sf0']};
+      r.typed = {box: box.hidden, btn: btn.hidden, open: open.hidden, folds: folds.length, sf0: box.at['data-sf0'], open0: open.at['data-sf0'],
+                 head: [head.hidden, head.disabled], exp: [btn.at['aria-expanded'], head.at['aria-expanded']]};
       w.type('abcd');                                      // 계속 치는 동안은 처음 값을 덮어쓰지 않는다
       r.typedAgain = [box.at['data-sf0'], folds.length];
       w.type('');
       r.clear = {box: box.hidden, btn: btn.hidden, open: open.hidden, sfq: btn.hasAttribute('data-sfq'),
-                 sf0: box.hasAttribute('data-sf0'), folds: folds};
+                 sf0: box.hasAttribute('data-sf0'), folds: folds, head: [head.hidden, head.disabled]};
       return r;
     """)
-    assert got["typed"] == {"box": False, "btn": True, "open": False, "folds": 0, "sf0": "1", "open0": "0"}
+    assert got["typed"] == {"box": False, "btn": True, "open": False, "folds": 0, "sf0": "1", "open0": "0", "head": [False, True],
+                            "exp": ["true", "true"]}
     assert got["typedAgain"] == ["1", 0]
-    assert got["clear"] == {"box": True, "btn": False, "open": False, "sfq": False, "sf0": False, "folds": [[True, False]]}
-
-
-def test_block_head_more_note_hides_until_the_server_counts_it():
-    """막힘 칸 덧말 「막는 이슈 밑에 n건 더」의 n 은 서버가 센 수다 — 치는 동안은 숨고, 그 글로 거른 목록이 오거나 글을 지우면 다시 선다."""
-    got = _run_f(r"""
-      var w = boot({view: 'turn', rows: [row(7, true, 'abc')], rootQ: 'abc'}), note = fel({}), r = [];
-      w.root.undern = [note];
-      w.type('abc'); r.push(note.hidden);
-      w.type('ab'); r.push(note.hidden);
-      w.type(''); r.push(note.hidden);
-      return r;
-    """)
-    assert got == [False, True, False]
-
-
-def test_section_pills_match_the_server_counts_in_every_layout():
-    """치는 순간의 칸 수가 서버가 그 글로 센 수(`flow_view.bucket_counts`)와 같다 — 서버가 그린 목록의 행 표식(`data-other`·`data-under`·`data-pin-iid`)을
-    그대로 넣고, 모든 행에 맞는 글과 몇 행에만 맞는 글로 잰다."""
-    import flow_view as fv
-    from test_flow_view import NOW, _layout_rows, _slot, _slot_ids
-    rows = _layout_rows()
-    for r in rows:
-        r["title"] = "가지 하나" if r["iid"] in (1, 21, 5, 22, 9, 12, 24, 27) else "나무 둘"
-    for lay in fv.LAYOUTS:
-        for q in ("하나", "가지 하나", "나무"):
-            h = fv.render_list(rows, token="T", now=NOW, layout=lay)
-            secs = []
-            for sid in _slot_ids(h):
-                divs = re.findall(r'<div class="wf-row([^>]*data-key="issue-(\d+)"[^>]*)>', _slot(h, sid))
-                secs.append([sid, [[int(n), re.search(r'data-title="([^"]*)"', a).group(1),
-                                    {k: "" for k in ("data-other", "data-under", "data-pin-iid") if f" {k}" in a}] for a, n in divs]])
-            got = _run_f("var SECS = " + json.dumps(secs) + ", Q = " + json.dumps(q) + r""";
-              var all = [], pills = {}, secs = SECS.map(function(s){
-                var rs = s[1].map(function(x){ return row(x[0], true, x[1], false, x[2]); }), p = pills[s[0]] = pillEl('0');
-                all = all.concat(rs);
-                return {tagName: 'SECTION', hidden: false, hasAttribute: function(){ return false; },
-                  querySelectorAll: function(q){ return q === '[data-title]' ? rs : []; }, querySelector: function(q){ return q === 'h2 .pill' ? p : null; }};
-              });
-              var w = boot({view: 'turn', rows: all}), r = {};
-              w.root.children = secs; w.type(Q);
-              Object.keys(pills).forEach(function(k){ r[k] = +pills[k].textContent; });
-              return r;
-            """)
-            want = fv.bucket_counts([r for r in rows if q in r["title"]], filtering=True, layout=lay)
-            assert {("done" if k == "unseen" else k): v for k, v in got.items()} == {k: want[k] for k in want if k in got or k == "done"}, (lay, q)
-            assert not any(v for k, v in want.items() if k not in got and k != "done")
+    assert got["clear"] == {"box": True, "btn": False, "open": False, "sfq": False, "sf0": False, "folds": [[True, False]], "head": [False, False]}
 
 
 def test_body_layer_rows_show_only_for_the_server_text_and_are_not_counted():
@@ -889,15 +826,14 @@ def test_chip_toggle_asks_once_with_the_text_and_goes_back_when_the_list_did_not
     got = _run(r"""
       var w = boot({view: 'turn', rows: [row(1, true, '가나')]}), urls = [];
       w.type('가');
-      w.doc.listeners['wd:fmenu']({detail: {key: 'asked', on: true}});
+      w.askSet();
       var r = {url: w.url, refreshed: w.refreshed, timers: w.timers.length, busy: w.root.at['aria-busy']};
       await flush();
       r.back = w.url; r.seg = w.segs[0].href; r.busyAfter = w.root.at['aria-busy'] || null;
-      w.doc.listeners['wd:fmenu']({detail: {key: 'other', on: true}}); r.other = w.refreshed;
       return r;
     """)
     assert got == {"url": "/issues?asked=1&q=%EA%B0%80", "refreshed": 1, "timers": 0, "busy": "true", "back": "/issues?q=%EA%B0%80",
-                   "seg": "/issues?q=%EA%B0%80", "busyAfter": None, "other": 1}
+                   "seg": "/issues?q=%EA%B0%80", "busyAfter": None}
 
 
 # ── 폰의 필터 접기(이슈 #20619 §4 → #20645) — 찾기 줄의 `data-wf-fold` 를 바꾸고 CSS 가 줄을 감춘다 ─────────────
@@ -917,18 +853,18 @@ def test_close_and_clear_fold_the_line_on_phone_only():
 
 
 def test_fold_never_hides_a_filter_in_use():
+    """친 글이 있으면 접지 않는다. 「내 요청만 보기」는 목록 맨 위 줄이 말하니 칸을 펴지 않는다(이슈 #20762)."""
     got = _run(r"""
       var phone = function(w){ w.win.matchMedia = function(){ return {matches: true}; }; return w; };
       var w = phone(boot({view: 'turn', fold: 'open'}));
       w.type('ab'); w.clickFold(); var typed = w.fold.at['data-wf-fold'];
       var a = phone(boot({view: 'turn', fold: 'closed'}));
-      a.doc.listeners['wd:fmenu']({detail: {key: 'asked', on: true}});
+      a.askSet();
       var asked = a.fold.at['data-wf-fold'];
-      a.clickFold(); var stays = a.fold.at['data-wf-fold'];
       var v = boot({view: 'turn', fold: 'closed', value: '되살린 글'});
-      return {typed: typed, asked: asked, stays: stays, restored: v.fold.at['data-wf-fold']};
+      return {typed: typed, asked: asked, restored: v.fold.at['data-wf-fold']};
     """)
-    assert got == {"typed": "open", "asked": "open", "stays": "open", "restored": "open"}
+    assert got == {"typed": "open", "asked": "closed", "restored": "open"}
 
 
 def test_key_layer_opens_the_fold():

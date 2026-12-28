@@ -1,5 +1,6 @@
 """사본 보내기(`consolecopy`, 이슈 #20676) — 가짜 PC 에 진짜 rsync, git, sqlite 로 보낸다."""
 import contextlib
+import datetime
 import json
 import os
 import pathlib
@@ -24,7 +25,8 @@ from copy_fake import TARGET, FakePC
 from helpers import git_commit, git_tester as git
 
 pytestmark = pytest.mark.skipif(not shutil.which("rsync"), reason="rsync 없음")
-NOW = 1_798_000_000.0
+# 오늘 정오 — 가짜 PC 의 손질(`copy-tidy`)은 진짜 시계로 사흘 지난 trash 를 지운다. 날짜를 박으면 나흘 뒤부터 진다(이슈 #20760).
+NOW = datetime.datetime.combine(datetime.date.today(), datetime.time(12)).timestamp()
 DAY = 86400
 VALUE = "s3cr3t-VALUE-9f1c"
 PW = ":" + VALUE + "@"               # 주소에 이어 붙인다 — 한 글자열로 적으면 커밋 때 비밀값 가리기가 시험을 바꾼다
