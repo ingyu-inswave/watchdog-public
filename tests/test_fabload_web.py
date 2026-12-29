@@ -670,6 +670,7 @@ def test_a_panel_opened_before_the_first_answer_gets_the_other_pcs(panel):
     assert "모름" in panel["farLate"][2][1] and panel["farAgain"] == panel["farLate"]
 
 
+@needs_browser
 def test_desktop_pills_have_neither_row_nor_hint(panel):
     d = panel["desk"]
     assert d["on"] and d["row"] == "" and d["hint"] == [] and not d["users"] and panel["deskN"] == 0

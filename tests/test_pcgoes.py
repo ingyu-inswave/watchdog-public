@@ -17,7 +17,7 @@ BUSY = {"load5_core": 3.4, "load15_core": 1.0}
 
 
 def pc(name, ssh=None, takes=True, slots=2, runs=(), total=32 << 30, **kw):
-    return {"name": name, "ssh": ssh or f"me@{name}.example", "takes": takes, "slots": slots, "free": slots if takes else 0, "runs": list(runs), "waits": [],
+    return {"name": name, "ssh": ssh or f"me@{name}.example", "takes": takes, "slots": slots, "free": int(takes and slots > 0 and not runs), "runs": list(runs),
             "reasons": [], "jobs": "run", "sample": {"mem_total": total}, **kw}
 
 
@@ -33,8 +33,8 @@ def ck(ssh, probe=PROBE, seeds=None, lines=(), t=0):
     return {"ssh": ssh, "at": NOW + t, "lines": list(lines), "ok": True, "probe": probe, "seeds": seeds or {}, "busy": False}
 
 
-def look(board, rows, seen=None, checks=None, site=None, tower=None, busy=30, line=False):
-    return pcgoes.view(board, rows, {**SEEN, **(seen or {})}, checks or {}, NOW, site=lambda k, d=None: (site or {}).get(k, d), busy_load=busy, tower=tower, line=line)
+def look(board, rows, seen=None, checks=None, site=None, tower=None, busy=30):
+    return pcgoes.view(board, rows, {**SEEN, **(seen or {})}, checks or {}, NOW, site=lambda k, d=None: (site or {}).get(k, d), busy_load=busy, tower=tower)
 
 
 def kind(v, i=0, j=0):
@@ -52,7 +52,6 @@ def test_every_repo_has_its_own_line():
 
 
 @pytest.mark.parametrize("spec, over, checks, site, word", [
-    ({}, {"slots": 0}, None, {}, "실행 자리가 0"),
     ({"mem_mb": 40 * 1024}, {}, None, {}, "메모리가 모자란다"),
     ({"needs": ["node>=24.0"]}, {}, ck("me@a.example"), {}, "그 PC 에 없는 것: node 24.0 이상"),
     ({"needs": ["python>=3.13"]}, {}, ck("me@a.example"), {}, "python 3.13 이상"),
@@ -66,6 +65,12 @@ def test_why_a_kind_does_not_go(spec, over, checks, site, word):
     k = kind(v)
     assert k["to"] == [] and word in k["no"][0]["why"], k
     assert any(word in ln for ln in pcgoes.pc_lines("a", v, NOW)) and pcgoes.to_text(k) == "갈 PC 가 없다"
+
+
+@pytest.mark.parametrize("ssh", [None, "local"])
+def test_a_pc_set_to_take_no_heavy_tests_is_a_choice_not_a_gap(ssh):
+    v = look([pc("a", ssh, slots=0)], [repo("one", unit={})], busy=30, tower=BUSY)
+    assert kind(v)["to"] == [] and kind(v)["no"] == [] and v["pcs"]["a"]["no"] == [] and v["idle"] == []
 
 
 def test_what_the_check_cannot_see_is_unsure_not_yes():
@@ -106,19 +111,14 @@ def test_seed_and_missing_program_against_an_older_or_newer_run():
         assert kind(look([pc("a")], rows, seen=ran(600), checks={"a": check}))["to"] == ["a"]                    # 점검 뒤에 고치고 돌았다
 
 
-def test_a_single_slot_is_for_the_merge_gate():
-    """자리 하나는 머지 몫이다(`pcrun.free_for`) — 「간다」도 「전혀 못 간다」도 거짓이 되지 않게 게이트를 보내는 저장소만 가른다."""
-    plain, gate = [repo("one", unit={})], [{**repo("one", unit={}), "gate": True}]
-    checks = {"a": ck("me@a.example")}
-    assert kind(look([pc("a", slots=1)], plain, checks=checks))["no"][0]["why"] == pcgoes.MERGE_ONLY
-    k = kind(look([pc("a", slots=1)], gate, checks=checks))
-    assert k["to"] == ["a"] and k["maybe"][0]["why"] == pcgoes.MERGE_ONLY
-    assert kind(look([pc("a", slots=1)], plain, checks=checks, line=True))["maybe"] == []                     # 한 줄에서는 자리 수를 안 본다
+def test_the_line_takes_any_pc_with_a_seat_and_a_new_enough_agent():
+    """줄은 자리 수를 안 본다 — 하나라도 있으면 간다. PC 쪽 프로그램의 판이 낮으면 줄의 시험을 안 받는다."""
+    plain, checks = [repo("one", unit={})], {"a": ck("me@a.example")}
+    k = kind(look([pc("a", slots=1)], plain, checks=checks))
+    assert k["to"] == ["a"] and k["maybe"] == []
     old = {"mem_total": 32 << 30, "version": pcs.LINE_AGENT_MIN - 1}
-    assert "다시 복사한다" in kind(look([pc("a", sample=old)], plain, checks=checks, line=True))["no"][0]["why"]
-    assert kind(look([pc("a", sample=old)], plain, checks=checks))["to"] == ["a"]
-    one = [{**pc("a", slots=1), "free": 1}]
-    assert pcgoes.prompt_hint(one) == "" and "(a)" in pcgoes.prompt_hint(one, line=True) and "(a)" in pcgoes.prompt_hint([pc("a")])
+    assert "다시 복사한다" in kind(look([pc("a", sample=old)], plain, checks=checks))["no"][0]["why"]
+    assert "(a)" in pcgoes.prompt_hint([{**pc("a", slots=1), "free": 1}])
 
 
 def test_idle_says_what_the_ledger_says():

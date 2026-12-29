@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import config  # noqa: E402
+import helpers  # noqa: E402
 import merge_worker  # noqa: E402
 import repos  # noqa: E402
 import tracker  # noqa: E402
@@ -107,28 +108,21 @@ def test_remote_client_stops_at_given_budget(monkeypatch):
         assert rc == 69 and f"게이트 예산({word}초)" in text
 
 
-def test_remote_gate_passes_and_spends_the_declared_budget(monkeypatch):
-    """`_remote_gate` 는 클라이언트에 선언 예산을 넘기고, 인프라 실패 뒤 남은 예산도 같은 값에서 뺀다."""
-    now = [1000.0]
-    monkeypatch.setattr(merge_worker, "_clock", lambda: now[0])
+def test_remote_gate_passes_the_declared_budget(monkeypatch):
+    """`_remote_gate` 는 클라이언트에 선언 예산을 넘긴다."""
+    helpers.take_seat(monkeypatch, "lg", here=False)
     seen = {}
 
-    def client(argv, cwd, t0, budget=None):
+    def client(argv, cwd, t0, budget=None, env=None):
         seen["budget"] = budget
-        now[0] += 1000                                      # 클라이언트가 1000초를 쓰고 인프라로 실패
-        return "REMOTE-RUN 인프라 실패\n", 69
-
-    def after(remaining, *a, **kw):
-        seen["remaining"] = remaining
-        return "hold", 0
+        return "PC-RUN 인프라 실패\n", 69
 
     monkeypatch.setattr(merge_worker, "_run_remote_client", client)
-    monkeypatch.setattr(merge_worker, "_after_remote_failure", after)
     monkeypatch.setattr(merge_worker, "_save_gate_log", lambda *a, **kw: None)
     spec = {"gate": ["bin/esq-test"], "gate_marks": (), "gate_timeout": 1680,
             "remote": {"client": "bin/pc-run", "args": []}}
     ok, summary, _ = merge_worker._remote_gate(spec, "/tmp", ".", "b", 1, 1000.0)
-    assert seen == {"budget": 1680, "remaining": 680} and not ok and summary.startswith("보류")
+    assert seen == {"budget": 1680} and not ok and summary.startswith("보류")
 
 
 def test_drain_wall_matches_systemd_unit():

@@ -13,12 +13,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
 import gatelog  # noqa: E402
+import helpers  # noqa: E402
 import merge_queue  # noqa: E402
 import merge_worker  # noqa: E402
 import tracker  # noqa: E402
 from test_merge_worker import (  # noqa: E402,F401 — fixture·헬퍼 재사용
     CLAUDE_GREEN, GREEN_OUT, _sh, conn, repo, spec_of,
 )
+
+
+@pytest.fixture(autouse=True)
+def _seat(monkeypatch):
+    """요청은 이 머신에서 차례를 받았다 — 줄에 서는 몫은 `test_merge_worker_line.py` 가 잰다."""
+    helpers.take_seat(monkeypatch)
 
 FLAKY = "[claude-test] laptop-run flaky · tests/test_session.py::test_reconnect_after_fallback_attaches_local\n"
 
@@ -79,7 +86,7 @@ def test_run_gate_carries_flaky_in_the_gate_record(repo, monkeypatch):
     out = GREEN_OUT + "[esq-test] test flaky · com.x.FooTest > bar()\n"
     monkeypatch.setattr(merge_worker, "_run_gate_cmd",
                         lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=""))
-    ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok, summary
     assert gated["flaky"] == [("test", "com.x.FooTest > bar()")]
     assert "flaky 1건 재실행 통과" in summary
@@ -88,7 +95,7 @@ def test_run_gate_carries_flaky_in_the_gate_record(repo, monkeypatch):
 def test_red_gate_carries_no_flaky(repo, monkeypatch):
     monkeypatch.setattr(merge_worker, "_run_gate_cmd",
                         lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, stdout=GREEN_OUT + FLAKY, stderr=""))
-    ok, _summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, _summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False and gated is None
 
 
@@ -264,29 +271,19 @@ def test_record_flaky_with_nothing_is_a_noop(conn, bad):
     assert _count(conn) == 0
 
 
-# ── 원격 게이트와 원격 뒤 로컬 폴백(이슈 #803 경로) ───────────────────
+# ── 원격 게이트(이슈 #803 경로) ───────────────────
 
 from test_merge_worker_remote import (  # noqa: E402,F401 — 원격 대역 재사용
-    HEADER, _fake_local_gate, _infra_out, _remote, rr,
+    HEADER, _fake_local_gate, _remote, away, rr,
 )
 
 ESQ_FLAKY = "[esq-test] test flaky · com.x.FooTest > bar()\n"
 
 
-def test_remote_green_carries_flaky(rr, monkeypatch):
+def test_remote_green_carries_flaky(rr, away, monkeypatch):
     _remote(rr, HEADER + GREEN_OUT + ESQ_FLAKY, 0)
     local = _fake_local_gate(monkeypatch)
     ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 31)
     assert ok and local == []
     assert gated["flaky"] == [("test", "com.x.FooTest > bar()")]
     assert summary.endswith(" · flaky 1건 재실행 통과")
-
-
-def test_local_fallback_after_remote_infra_failure_carries_only_the_local_flaky(rr, monkeypatch):
-    """원격 출력에 flaky 줄이 있어도 판정은 로컬 출력만 본다 — 폴백 한 번이 한 번만 센다."""
-    _remote(rr, HEADER + ESQ_FLAKY + _infra_out("143 에 닿지 않음"), 69)
-    local = _fake_local_gate(monkeypatch, out=GREEN_OUT + "[esq-test] test flaky · L > l()\n")
-    ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 32)
-    assert ok and len(local) == 1, summary
-    assert gated["flaky"] == [("test", "L > l()")]
-    assert "로컬 폴백 게이트" in summary

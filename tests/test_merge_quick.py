@@ -17,12 +17,19 @@ import pytest  # noqa: E402
 
 import config  # noqa: E402
 import gatefail  # noqa: E402
+import helpers  # noqa: E402
 import merge_band  # noqa: E402
 import merge_lane  # noqa: E402
 import merge_progress  # noqa: E402
 import merge_worker  # noqa: E402
 import tracker  # noqa: E402
 from test_merge_worker import _sh, conn, repo  # noqa: E402,F401 — fixture·헬퍼 재사용
+
+
+@pytest.fixture(autouse=True)
+def _seat(monkeypatch):
+    """요청은 이 머신에서 차례를 받았다 — 줄에 서는 몫은 `test_merge_worker_line.py` 가 잰다."""
+    helpers.take_seat(monkeypatch)
 
 GATE = '''import os, sys
 args = sys.argv[1:]
@@ -301,14 +308,12 @@ def test_quick_check_timeout_is_held_and_third_is_contention(conn, quick, seen, 
 
 def test_full_test_timeout_is_held_and_third_fails(conn, quick, seen, monkeypatch):    # noqa: F811
     """전체 시험의 시한은 전체 게이트 선언 그대로다(다시 돌기 몫이 얹히지 않는다). 시한 초과는 바쁜 날 느린 것이라 보류하고(이슈 #20631),
-    세 번 이어지면 내린다. 도는 동안 표지 잠금은 그대로 쥔다 — 놓으면 main 점검이 타워에서 겹쳐 돈다. 보류 글에 초가 있으면
+    세 번 이어지면 내린다. 보류 글에 초가 있으면
     남은 예산이 달라질 때마다 다시 알린다."""
     _commit(quick, "feature", {"core.py": "x = 1\n"})
-    marked = []
 
     def late(argv, cwd, env, timeout):
         assert timeout == 60
-        marked.append(merge_worker.pcrun.gate_on())
         raise subprocess.TimeoutExpired(argv, timeout)
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", late)
     _iid, rid = _row(conn)
@@ -318,7 +323,7 @@ def test_full_test_timeout_is_held_and_third_fails(conn, quick, seen, monkeypatc
         row = tracker.merge_req(conn, rid)
         assert row["state"] == ("approved" if got[-1] == "held" else "failed")
         assert "전체 시험이 워커 시한에 끊겼다" in row["detail"] and "초" not in row["detail"]
-    assert got == ["held", "held", "contention"] and marked == [True] * 3
+    assert got == ["held", "held", "contention"]
     assert [title for title, _m in seen["notes"]] == ["머지 보류", "머지 경합"], "같은 까닭의 보류는 한 번만 알린다"
     assert seen["repair"] == [] and _no_halt(conn)
 

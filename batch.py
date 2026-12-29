@@ -2332,7 +2332,7 @@ def _launch_repo(job, sched, prefix=None, manual=False, claim=None, turn=None):
                       file=sys.stderr, flush=True)
                 detail = f"{detail}\n초안 표식을 못 남겼다"
         return ok, detail, burn
-    if task.line and defaults.get_or_factory("line.on"):
+    if task.line:
         return _stand_in_line(job, task, manual, home)
     slot, prev = claim if claim else ("", None)
     # push 뒤 작업은 그 대기의 끝을 자식에게 넘긴다 — 머지 락을 못 잡으면 자식이 같은 끝으로 대기를 되살린다.
@@ -2394,8 +2394,7 @@ def _stand_in_line(job, task, manual, home=""):
 
 
 def launch_line_job(jid, rid, pc, step):
-    """줄에서 불린 작업을 띄운다(`linepump`) → 띄웠나. `rid` 가 0 이면(줄이 꺼졌다) 차례표 없이, `pc` 만 비었으면(받는 PC 가 하나도 없다) 자리를
-    들고 차례 없이 띄운다. 유닛이 안 떴으면 펌프가
+    """줄에서 불린 작업을 띄운다(`linepump`) → 띄웠나. `pc` 가 비었으면(받는 PC 가 하나도 없다) 자리를 들고 차례 없이 띄운다. 유닛이 안 떴으면 펌프가
     회차마다 다시 띄우고 이력에는 부름마다 한 줄만 남긴다. 저장소가 꺼졌거나 선언에 없는 작업이면 다시 불러도 같으니 자리를 거두고 알린다."""
     with contextlib.closing(tracker.connect()) as conn:
         job = tracker.batch_job(conn, jid)
@@ -2417,11 +2416,11 @@ def launch_line_job(jid, rid, pc, step):
                 print(f"[batch] 저장소의 집을 모른다({job['key']}): {e.why}", file=sys.stderr, flush=True)
                 return False                                # 펌프가 다음 회차에 다시 띄운다
         if task is None:
-            if not rid or lineseat.drop(conn, rid, why, now=time.time()):
+            if lineseat.drop(conn, rid, why, now=time.time()):
                 tracker.batch_mark_run(conn, jid, None, "", False, LINE_FAILED + why)
                 _alert_failed(job, LINE_FAILED + why)
             return False
-        seat = f"{rid}:{pc}" if rid else ""
+        seat = f"{rid}:{pc}"
         if home:
             try:
                 _ask_repo_job(job, home, timeout=task.timeout, seat=seat, step=step)

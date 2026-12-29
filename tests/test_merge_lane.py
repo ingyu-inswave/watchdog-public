@@ -20,21 +20,21 @@ def test_hosts_of_names_by_role(monkeypatch):
     monkeypatch.setattr(config, "MERGE_REPOS", {"a": {"remote": {"client": "x"}, "gate": ["bin/esq-test"]},
                                                 "b": {"gate": ["scripts/claude-home-test"]},
                                                 "c": {"gate": ["bin/claude-test"]}})
-    assert merge_lane.hosts_of("a") == {"short": "lg", "long": "lg타워", "fallback": "원격이 안 되면 hp 로컬 한 번",
+    assert merge_lane.hosts_of("a") == {"short": "lg", "long": "lg타워",
                                         "laptop": ""}
     b = merge_lane.hosts_of("b")
-    assert b["long"] == "hp(타워)" and b["short"] == "hp" and b["fallback"] == ""
+    assert b["long"] == "hp(타워)" and b["short"] == "hp"
     assert b["laptop"] == "lt(노트북)", "노트북 이름은 대시보드 기본"
     assert merge_lane.hosts_of("c")["laptop"] == ""
     monkeypatch.setattr(merge_lane.statusline_merge, "remote_host_names", lambda k: [])
-    assert merge_lane.hosts_of("a")["short"] == "hp" and merge_lane.hosts_of("a")["fallback"] == ""
+    assert merge_lane.hosts_of("a")["short"] == "hp"
     config.MERGE_REPOS["b"]["home"] = "w1"                       # 집이 다른 PC 면 거기서 돈다
     assert merge_lane.hosts_of("b")["short"] == merge_lane.hosts_of("b")["long"] == "w1"
 
     def boom(k):
         raise OSError("x")
     monkeypatch.setattr(merge_lane.statusline_merge, "remote_host_names", boom)
-    assert merge_lane.hosts_of("a") == {"short": "", "long": "", "fallback": "", "laptop": ""}
+    assert merge_lane.hosts_of("a") == {"short": "", "long": "", "laptop": ""}
 
 
 # ── 판 3 Task 4: 겹침·장비·머지 게이트·배치 게이트·push/머지 뒤·다시 돌리기 전에 ─────────────
@@ -55,7 +55,7 @@ def test_overlaps_boundaries():
     assert merge_lane.overlaps(bar, [], None, now) is False
 
 
-HOSTS = {"short": "hp", "long": "hp(이 머신)", "fallback": "", "laptop": ""}
+HOSTS = {"short": "hp", "long": "hp(이 머신)", "laptop": ""}
 NOW4 = dt.datetime(2026, 12, 4, 15, 0)
 
 
@@ -85,8 +85,8 @@ def test_machine_step_load_states():
     assert "게이트 빠르기 pytest 보통보다 13% 느림 · 1분 부하 8%" in h
     lg = dict(fresh, running=[dict(fresh["running"][0], host="lg")])
     assert '<span class="num">lg</span>' in merge_lane.machine_html("x", HOSTS, _band(), lg, NOW4)
-    full = dict(HOSTS, laptop="lt(노트북)", fallback="원격이 안 되면 hp 로컬 한 번")
-    assert "hp(이 머신) + lt(노트북) · 원격이 안 되면 hp 로컬 한 번" in merge_lane.machine_html(
+    full = dict(HOSTS, laptop="lt(노트북)")
+    assert "hp(이 머신) + lt(노트북)" in merge_lane.machine_html(
         "x", full, None, None, NOW4)
 
 
@@ -222,30 +222,15 @@ def test_hosts_of_pcrun_gate_names_the_pc(monkeypatch):
                                                        "gate": ["bin/claude-test"]}})
     pcs.write_state(config.PCS_STATE_PATH, [{"name": "tw", "ssh": "local"}, {"name": "pc-b", "ssh": "u@h"}], 1)
     h = merge_lane.hosts_of("a")
-    assert h["short"] == "pc-b" and h["fallback"] == "원격이 안 되면 hp 로컬 한 번"
-
-
-def test_batch_step_says_the_wait_and_who_holds_the_pc():
-    """기다림은 `running_since` 가 없어도 선다 — push 회차가 띄운 게이트에는 그 값이 없다(이슈 #20631)."""
-    now = dt.datetime(2026, 12, 5, 9, 0)
-    w = {"pc": "lg", "mins": 3, "holders": [{"issue_id": 20621, "repo": "watchdog", "kind": "claude-test"},
-                                          {"issue_id": 20621, "repo": "watchdog", "kind": "precheck"},
-                                          {"issue_id": None, "repo": "edge", "kind": "esq-test"}]}
-    for since in (None, "2026-12-05T06:20:00"):
-        ans = _gate_ans(running_since=since)
-        h = merge_lane.batch_html(ans, now, w)
-        assert '<span class="num">lg 자리 기다리는 중 · 3분</span>' in h and "k-run" in h
-        assert '지금 lg 를 쓰는 실행: <a href="/issues/20621">#20621</a>, edge esq-test</p>' in h
-        assert "쓰는 실행" not in merge_lane.batch_html(ans, now, dict(w, holders=[]))
-        assert "기다리는 중" not in merge_lane.batch_html(ans, now)
-    assert merge_lane.batch_html({"push": {}}, now, w) == ""
+    assert h["short"] == "pc-b"
 
 
 def test_batch_step_says_the_line_words():
-    """줄이 켜지면 단계 값은 줄 표 배치 칸과 같은 글이다(이슈 #2669) — 한 PC 를 말할 수 없어 쓰는 실행 줄은 없다."""
+    """단계 값은 줄 표 배치 칸과 같은 글이다(이슈 #2669). `running_since` 가 없어도 선다 — push 회차가 띄운 게이트에는 그 값이 없다."""
     now = dt.datetime(2026, 12, 5, 9, 0)
     for since in (None, "2026-12-05T06:20:00"):
         h = merge_lane.batch_html(_gate_ans(running_since=since), now, said="줄 3·4번째")
-        assert '<span class="num">줄 3·4번째</span>' in h and "k-run" in h and "쓰는 실행" not in h
+        assert '<span class="num">줄 3·4번째</span>' in h and "k-run" in h
     h = merge_lane.batch_html(_gate_ans(), now, said="못 읽음")
     assert '<span class="num">못 읽음</span>' in h and "k-run" not in h
+    assert merge_lane.batch_html({"push": {}}, now, said="줄 3번째") == ""

@@ -477,6 +477,9 @@ TLS_KEY = os.environ.get("WATCHDOG_TLS_KEY") or os.path.expanduser(
 # 자리는 env `WATCHDOG_FIREBASE_KEY` → site.toml `[firebase] key_file` → 홈 아래 `firebase-key.json`. 파일이 없으면 직접 보내기만 꺼진다.
 FIREBASE_KEY = os.environ.get("WATCHDOG_FIREBASE_KEY") or os.path.expanduser(
     _site_str("firebase.key_file", wdhome.path("firebase-key.json")))
+# 관제소가 스스로 만드는 웹 푸시(VAPID) 비밀 키(이슈 #20775, `wppush`) — **비밀 파일이다**. 자리는 env `WATCHDOG_APP_PUSH_KEY` → 홈 아래
+# `app-push-key.pem`. 파일이 없으면 바로 보내기만 꺼진다.
+APP_PUSH_KEY = os.environ.get("WATCHDOG_APP_PUSH_KEY") or wdhome.path("app-push-key.pem")
 
 
 def _default_base():
@@ -1516,8 +1519,8 @@ SELFCHECK_SNAPSHOT_PATH = os.environ.get("WATCHDOG_SELFCHECK_SNAPSHOT",
 PCS_STATE_PATH = os.environ.get("WATCHDOG_PCS_STATE", wdhome.path("pcs.json"))
 PC_SSH_KEY = os.environ.get("WATCHDOG_PC_KEY") or os.path.expanduser("~/.ssh/id_watchdog_pc")
 PC_SSH_BIN = os.environ.get("WATCHDOG_PC_SSH") or "ssh"
-# 무거운 실행 보내기(`pcrun`, 이슈 #20228 판 3) — 타워 자리 잠금 파일 디렉터리(머지 몫 `M.lock` 하나와 나머지 `1.lock`…, 머지
-# 워커의 로컬 한 번도 같은 `M` 을 잡는다)와 원격 끄기 표지 파일(있으면 PC 로 안 보낸다 — 머지 워커도 본다).
+# 무거운 실행 보내기(`pcrun`, 이슈 #20228 판 3) — 이 머신의 잠금 파일 디렉터리(`heavy.lock` — 이 머신에서 도는
+# 무거운 시험이 하나씩 혼자 쥔다)와 원격 끄기 표지 파일(있으면 PC 로 안 보낸다 — 머지 워커도 본다).
 PCRUN_SLOT_DIR = os.environ.get("WATCHDOG_PCRUN_SLOTS") or wdhome.path("pcrun-slots")
 PCRUN_OFF = wdhome.path("pcrun-off")
 # 머지 게이트 `[gate.remote] client` 중 원격으로 보내는 유일한 값(이슈 #20228 판 6) — 다른 client 는 로컬로 돈다.

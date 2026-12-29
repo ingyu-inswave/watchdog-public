@@ -17,6 +17,7 @@
 항목은 빨강이다.
 """
 import ast
+import functools
 import pathlib
 import re
 
@@ -108,12 +109,17 @@ def _local_name(mods, c):
 
 
 ROWS = keytable.all_rows()
-SCAN = keyscan.scan()
 GLOBAL = set().union(*(bare_keys(r) for r in ROWS if in_layer(r) and (r.grp == "어디서나" or r.when == "bar"))) | {"g"}
 
 
+@functools.cache
+def _scan():
+    """훑개의 결과 — 5초 남짓 걸려 처음 쓰는 시험이 낸다. 모듈 머리에서 재면 시험을 모으는 xdist 워커마다 낸다(이슈 #20770)."""
+    return keyscan.scan()
+
+
 def _whole(path):
-    return [h for h in SCAN.get(path, []) if h.whole]
+    return [h for h in _scan().get(path, []) if h.whole]
 
 
 def _taken(path):
@@ -125,7 +131,7 @@ def _taken(path):
 
 
 def _files():
-    return [p for p in SCAN if p != LAYER and _whole(p)]
+    return [p for p in _scan() if p != LAYER and _whole(p)]
 
 
 def test_scanner_sees_the_known_handlers():
@@ -134,8 +140,8 @@ def test_scanner_sees_the_known_handlers():
     assert {"n", "q", "x", "c", "[", "]"} <= _taken("plugins/dbbench/web/dbbench.js")[0]
     assert {"p", "m", "s", "t", "f", "1"} <= _taken("plugins/gitbench/web/gitbench.js")[0]
     assert (frozenset({"Ctrl"}), "k") in _taken("web/palette.js")[1]
-    assert [h for h in SCAN[LAYER] if h.whole and len(h.bare) > 20]
-    unresolved = [f"{h.path}:{h.line}" for hs in SCAN.values() for h in hs if h.whole and not h.body]
+    assert [h for h in _scan()[LAYER] if h.whole and len(h.bare) > 20]
+    unresolved = [f"{h.path}:{h.line}" for hs in _scan().values() for h in hs if h.whole and not h.body]
     assert not unresolved, f"처리기 몸을 못 찾았다(이름 처리기의 정의를 훑개가 모른다): {unresolved}"
 
 
@@ -261,7 +267,7 @@ def test_r4_screen_letters_wait_for_g():
 def _layer_cases():
     """키 층 끝 처리기 `switch(c)` 의 `case` 글자."""
     src = keyscan._srcs(LAYER)[0]
-    main = max((h for h in SCAN[LAYER] if h.whole), key=lambda h: len(h.body))
+    main = max((h for h in _scan()[LAYER] if h.whole), key=lambda h: len(h.body))
     at = src.c.index(main.body)
     sw = re.search(r"\bswitch\s*\(\s*c\s*\)\s*\{", src.c[at:at + len(main.body)])
     brace = at + sw.end() - 1
@@ -275,7 +281,7 @@ def test_r5_layer_cases_and_table_agree():
     layer_keys = set().union(*(bare_keys(r) for r in ROWS if in_layer(r)))
     for c in sorted(cases - layer_keys):
         bad.append(f"R5 {LAYER} case '{c}': 키 층이 받는데 키 층 줄(by 가 빈 줄)이 없다 — keytable 에 줄을 더해라")
-    got = {p: {c for h in hs for c in h.bare} | {c for h in hs for _m, c in h.combos} for p, hs in SCAN.items()}
+    got = {p: {c for h in hs for c in h.bare} | {c for h in hs for _m, c in h.combos} for p, hs in _scan().items()}
     for r in ROWS:
         for c in sorted(bare_keys(r)):
             if not any(c in got.get(o, set()) for o in owners(r)):
@@ -299,7 +305,7 @@ def test_r6_one_owner_per_screen_key():
 def test_r7_letters_are_read_by_physical_key():
     """R7 — 처리기에서 `e.key` 를 영문 글자와 바로 비교하면 한글 자판에서 안 먹는다. 같은 줄에서 같은 글자를 `e.code` 로도 보면
     (`k === 'r' || e.code === 'KeyR'`) 물리 자리 폴백이라 된다."""
-    hits = [x for hs in SCAN.values() for h in hs if h.whole for x in h.hits]
+    hits = [x for hs in _scan().values() for h in hs if h.whole for x in h.hits]
     phys = {(x.path, x.line, x.char.lower()) for x in hits if not x.raw}
     bad = sorted({f"R7 {x.path}:{x.line} 「{x.char}」: e.key 를 글자와 바로 비교한다 — 한글 자판에서 안 먹는다. "
                   "window._kb0.ch(e)(물리 자리 e.code)로 읽어라"

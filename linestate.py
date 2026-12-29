@@ -15,7 +15,6 @@ import lineseat
 import mergebundle
 import pcrun
 import pcs
-import pcwait
 import tracker
 
 LAST_OK = {"at": 0.0}       # 마지막으로 읽은 때 — 콘솔이 다시 뜨면 모른다
@@ -24,6 +23,7 @@ SEEN_S = 1800               # 이 안에 연 이슈를 「보던 이슈」로 �
 ENDED_S = 86400
 # 앞장 행의 `note` 에 태운 요청을 적는 것은 `merge_worker._board` 다(번호를 `_queue_ids` 가 「·」로 잇는다)
 _BUNDLE = re.compile(r"묶음 — 큐 ([0-9]+(?:·[0-9]+)*)")
+_RIDES = re.compile(r"큐 ([0-9]+) 과 한 묶음이다")      # 태운 요청의 `detail` — 같은 `_board` 가 집으면서 앞장 번호를 적는다
 _MERGE_LABEL = re.compile(r"merge #([0-9]+)\b")
 SEATLESS = 10 ** 12         # 자리 없는 요청의 행 번호는 여기에 요청 번호를 더한다 — 온 때가 같으면 이미 선 자리 뒤이고, 워커가 세울 때도 그렇다
 # `pc-run` 이 원격을 안 가는 까닭 가운데 종류나 부른 쪽의 말이 아닌 것 — 원격을 잠깐 껐거나 이번 스냅숏이 안 실렸다
@@ -78,17 +78,26 @@ def _merge_no(r):
     return int(m.group(1)) if m else 0
 
 
-def _aboard(note):
-    """그 앞장 행에 마지막으로 태운 요청 번호들 — 다시 집힌 자리에는 앞 판의 글이 남는다."""
+def _boarded(note):
+    """그 앞장 행에 마지막으로 태운 요청 번호들 — 줄로 돌아온 자리에는 앞 판의 글이 남는다."""
     found = _BUNDLE.findall(note)
     return [int(n) for n in found[-1].split("·")] if found else []
+
+
+def _aboard(q, lead):
+    """요청 `q` 가 지금 앞장 요청 `lead` 의 게이트에 타 있나. 도는 요청은 집을 때 적힌 앞장으로, 올라간 요청은 `bundle` 로 안다 — `bundle` 은
+    묶음이 올라간 뒤에야 적힌다. 앞 판에서 내려 혼자 도는 요청은 자리의 글에 번호가 남아 있어도 타 있지 않다."""
+    if q["state"] == "running":
+        m = _RIDES.search(q["detail"] or "")
+        return bool(m) and int(m[1]) == lead
+    return q["state"] == "merged" and q["bundle"] == lead != 0
 
 
 def _requests(conn, ids):
     if not ids:
         return {}
     marks = ",".join("?" * len(ids))
-    return {r["id"]: r for r in conn.execute(f"SELECT id, issue_id, state FROM merge_request WHERE id IN ({marks})", sorted(ids))}
+    return {r["id"]: r for r in conn.execute(f"SELECT id, issue_id, state, detail, bundle FROM merge_request WHERE id IN ({marks})", sorted(ids))}
 
 
 def _ledger(conn, now, halted):
@@ -184,6 +193,7 @@ def _marks(r, board, now, can):
     # `skip` 은 옛 판이거나 사이트 값이 빈 PC(`pcrun.line_flags`)와 거절한 PC 다 — 거절한 PC 는 곧 다시 부르니 갈 수 있는 곳이다. `seat` 이
     # 없는 `pc-run` 의 행은 거절을 `refused` 에 안 남겨 둘을 못 가른다 — 그 `skip` 으로는 아무 PC 도 빼지 않는다
     never = set(line.get("skip") or ()) - set(line.get("refused") or ()) if isinstance(seat, dict) else set()
+    never |= {p["name"] for p in board if p.get("slots") == 0}             # 무거운 시험을 안 받게 둔 PC
     return {"cands": [p["name"] for p in board if (tower if p.get("ssh") == "local" else remote) and p["name"] not in never],
             "here_only": here_only, "refused": linepump._refused(line, now),
             "gone": gone, "none": line.get("none") or 0, "alone": bool(line.get("alone")),
@@ -235,32 +245,26 @@ def read(conn, now=None, board=None):
     import defaults
     now = time.time() if now is None else now
     board = _board(conn, now) if board is None else board
-    on = bool(defaults.get(conn, "line.on"))
     after_merge = defaults.get(conn, "line.after_merge")
     hot_wait = defaults.get(conn, "line.hot_wait") * 60
     bundle = defaults.get(conn, "line.bundle")
-    halted = _halted(conn, now) if on else 0
+    halted = _halted(conn, now)
     ledger = {r["id"]: r for r in _ledger(conn, now, halted)}
-    if on:
-        ledger.update((r["id"], r) for r in _seatless(conn, list(ledger.values()), now))
+    ledger.update((r["id"], r) for r in _seatless(conn, list(ledger.values()), now))
     rows = pcs.line_rows([_sound(r) for r in ledger.values()], board, now, hot_wait=hot_wait, join=defaults.get(conn, "line.join"))
 
     held = [r for r in rows if r["running"] or heavyline.holds(r, now)]
     running_ids = {r["id"] for r in held}
-    aboard = {r["id"]: _aboard(ledger[r["id"]]["note"]) for r in held if r["cls"] == "merge"}
+    boarded = {r["id"]: _boarded(ledger[r["id"]]["note"]) for r in held if r["cls"] == "merge"}
     numbers = {i: _merge_no(r) for i, r in ledger.items()}
-    requests = _requests(conn, {n for n in numbers.values() if n} | {n for ns in aboard.values() for n in ns})
+    requests = _requests(conn, {n for n in numbers.values() if n} | {n for ns in boarded.values() for n in ns})
 
     def waits(rid):
         """기다리는 줄에 세울 자리인가 — 묶음에 탔거나(`running`) 이미 내려간 요청의 자리는 `queued` 로 남아도 줄이 아니다."""
         req = requests.get(numbers[rid]) if ledger[rid]["waiter"] and numbers[rid] else None
         return rid not in running_ids and (req is None or req["state"] == "approved")
 
-    if on:
-        queued = [r for r in heavyline._waiting(rows, now, after_merge) if waits(r["id"])]
-    else:
-        queued = sorted(({"id": x["id"], "pc": x["pc"], "came": _epoch(x["queued"]), "can": [x["pc"]] if x["pc"] else [], "same": ""}
-                         for x in pcwait.waits(list(ledger.values()), now) if waits(x["id"])), key=lambda r: (r["came"], r["id"]))
+    queued = [r for r in heavyline._waiting(rows, now, after_merge) if waits(r["id"])]
 
     specs = {}
     for r in ledger.values():
@@ -277,8 +281,7 @@ def read(conn, now=None, board=None):
         n = numbers[r["id"]]
         reqs = []
         if r["caller"] == "merge":
-            others = [m for m in aboard.get(r["id"], ()) if m != n and m not in own
-                      and m in requests and requests[m]["state"] in ("running", "merged")]
+            others = [m for m in boarded.get(r["id"], ()) if m != n and m not in own and m in requests and _aboard(requests[m], n)]
             reqs = [{"id": m, "issue_id": requests[m]["issue_id"] if m in requests else r["issue_id"], "title": ""}
                     for m in [n, *others]]                  # 번호를 모르는 머지 실행은 0 이다
         issues = [q["issue_id"] for q in reqs] or [r["issue_id"]]
@@ -293,16 +296,8 @@ def read(conn, now=None, board=None):
 
     running = [{**row(x), "state": "run" if x["running"] else "called",
                 "started": _epoch(ledger[x["id"]]["started"]) if x["running"] else 0.0} for x in sorted(held, key=lambda x: x["id"])]
-    waiting = []
-    for i, x in enumerate(queued):
-        w = row(x)
-        if on:
-            w.update(no=i + 1, late=heavyline._late(x, now))
-        else:
-            w["cands"] = list(w["can"])
-        waiting.append(w)
-    if on:
-        _ride(conn, waiting, specs, bundle)
+    waiting = [{**row(x), "no": i + 1, "late": heavyline._late(x, now)} for i, x in enumerate(queued)]
+    _ride(conn, waiting, specs, bundle)
 
     both = running + waiting
     titles = tracker.issue_titles(conn, [i for r in both for i in r["issue_ids"]])
@@ -312,17 +307,14 @@ def read(conn, now=None, board=None):
         for q in r["reqs"]:
             q["title"] = titles.get(q["issue_id"], "")
 
-    stuck = None
-    if on:
-        try:
-            got = linepump.stuck(conn, now, board, after_merge, hot_wait)
-        except (ValueError, KeyError, TypeError) as e:          # 못 읽는 `line` 이 섞였다 — 알림 한 줄만 빠진다
-            print(f"linestate: 못 떠남을 못 쟀다({type(e).__name__}: {e})", file=sys.stderr)
-            got = None
-        if got and got["row"]["id"] in {r["id"] for r in waiting}:
-            stuck = got["row"]["id"]
+    try:
+        got = linepump.stuck(conn, now, board, after_merge, hot_wait)
+    except (ValueError, KeyError, TypeError) as e:              # 못 읽는 `line` 이 섞였다 — 알림 한 줄만 빠진다
+        print(f"linestate: 못 떠남을 못 쟀다({type(e).__name__}: {e})", file=sys.stderr)
+        got = None
+    stuck = got["row"]["id"] if got and got["row"]["id"] in {r["id"] for r in waiting} else None
 
-    line = {"on": on, "now": now, "halted": halted, "pcs": board, "hot_wait": hot_wait, "bundle": bundle,
+    line = {"now": now, "halted": halted, "pcs": board, "hot_wait": hot_wait, "bundle": bundle,
             "skip_ahead": defaults.get(conn, "line.skip") == "next", "after_merge": after_merge,
             "speed": pcs.line_speed(conn, now), "stuck": stuck, "running": running, "waiting": waiting}
     LAST_OK["at"] = now
@@ -339,11 +331,8 @@ def safe(conn, now=None, board=None):
 
 
 def for_view(conn, now=None, board=None, line=...):
-    """머지 표·내보내기 까닭·PC 탭이 겹쳐 그릴 때의 꼴 — 줄이 꺼졌으면 None(지금 글), 켜졌는데 못 읽었으면 `{"unread": True}`, 아니면
-    `line`. 같은 요청에서 이미 읽었으면 `line` 으로 넘겨받아 다시 안 읽는다(그 값이 None 이면 못 읽은 것이다)."""
-    import defaults
-    if not defaults.get(conn, "line.on"):
-        return None
+    """머지 표·PC 탭이 겹쳐 그릴 때의 꼴 — 못 읽었으면 `{"unread": True}`, 아니면 `line`. 같은 요청에서 이미 읽었으면 `line` 으로 넘겨받아
+    다시 안 읽는다(그 값이 None 이면 못 읽은 것이다)."""
     if line is ...:
         line = safe(conn, now, board)
     return {"unread": True} if line is None else line
@@ -351,7 +340,7 @@ def for_view(conn, now=None, board=None, line=...):
 
 def for_page(board):
     """`for_view` 를 연결째 — 현황 PC 탭용. `board` 는 카드가 그리는 판이라 두 수가 어긋나지 않는다. 판을 못 읽었으면 None(화면이 그 말을
-    한다). DB 를 못 열거나 설정을 못 읽으면 `{"unread": True}` — None 은 줄이 꺼진 것을 읽었을 때다. 모르는 채 「받는다」라고 하지 않는다."""
+    한다). DB 를 못 열거나 줄을 못 읽으면 `{"unread": True}` — 모르는 채 「받는다」라고 하지 않는다."""
     if board is None:
         return None
     try:
@@ -385,7 +374,7 @@ def ended(conn, iid, now):
     for r in conn.execute("SELECT * FROM pc_run WHERE (state IN ('done','failed') AND (started != '' OR rides != 0) "
                           "OR state='cancelled' AND waiter = '' AND started != '') AND ended >= ? "
                           "ORDER BY ended DESC, id DESC", (pcs._stamp(now - ENDED_S),)):
-        if r["issue_id"] != iid and not asked.intersection(_aboard(r["note"])):
+        if r["issue_id"] != iid and not asked.intersection(_boarded(r["note"])):
             continue
         said = (r["rides"] and conn.execute("SELECT rc FROM pc_run WHERE id=?", (r["rides"],)).fetchone()) or r
         word = "판정 없음" if r["state"] == "cancelled" else {0: "초록", 1: "빨강"}.get(said["rc"], "판정 없음")

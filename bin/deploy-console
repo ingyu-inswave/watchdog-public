@@ -94,7 +94,7 @@ fi
 # 돈다(`merge_worker._deploy_after_drain` 머리말). 쥐는 동안 새 워커는 뜨자마자 나가고 도는 워커는 패스를 접는다 —
 # 파일 단위 `cp` 창에 두 판이 섞인 워커가 돌지 않게. 락은 이 프로세스의 fd 9 가 닫힐 때(끝날 때) 풀린다.
 # 머지 워커는 같은 락을 쥔 채 이 스크립트를 부른다. 그래서 **락을 쥔 프로세스가 이 스크립트의 조상이면** 잡지 않는다
-# (`/proc/locks` 의 쥔 pid 를 부모 사슬과 맞춘다). 환경변수 표지로 가르지 않는 까닭: 이 판을 싣는 첫 자동 배포는 표지를
+# (`_deploy_lock_held_by_ancestor`). 환경변수 표지로 가르지 않는 까닭: 이 판을 싣는 첫 자동 배포는 표지를
 # 모르는 옛 워커가 부르고, 셸에 새어 남은 표지는 손 배포를 락 밖으로 내보낸다. 조상이 쥔 실행에서는 세대 표식도 워커가 올린다.
 # 손 실행이 락을 못 잡으면 워커가 배포 중이라고 알리고 `WATCHDOG_DEPLOY_LOCK_WAIT` 초(기본 600 — 워커 배포 시한)까지
 # 기다린다. 그래도 안 풀리면 아무것도 쓰지 않고 rc=1 로 끝난다. 기다린 끝에 치는 배포는 그새 머지된 main 을 싣는다.
@@ -106,23 +106,38 @@ command -v flock >/dev/null || { echo "실패: flock(util-linux)이 없어 배�
 mkdir -p "$(dirname "$DEPLOY_LOCK")"
 exec 9>>"$DEPLOY_LOCK"
 # 배포 락을 EX 로 쥔 프로세스가 이 스크립트($$)의 조상인가 — rc 0 이면 그렇다. 못 재면(파일·/proc 없음) 아니다로 본다(락을 잡으러 간다).
+# 조상마다 연 파일의 `/proc/<pid>/fdinfo/<fd>` 를 읽는다. `/proc/locks` 로 되돌리지 마라 — 기계 전체 목록이라 나눠 읽는 사이 다른 락이
+# 풀리면 줄이 밀려 빠지고, 그러면 제 부모의 락을 부모의 시한까지 기다린다(이슈 #20767).
 _deploy_lock_held_by_ancestor() {
     python3 - "$DEPLOY_LOCK" "$$" <<'EOF'
 import os, sys
+
+
+def holds(pid, lock):
+    """그 프로세스가 연 파일 가운데 배포 락을 EX 로 쥔 것이 있나. 읽는 사이 닫힌 fd 와 못 읽는 프로세스는 건너뛴다."""
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return False
+    for fd in fds:
+        try:
+            if not os.path.samestat(os.stat(f"/proc/{pid}/fd/{fd}"), lock):
+                continue
+            with open(f"/proc/{pid}/fdinfo/{fd}") as f:     # 쥔 fd 에만 "lock:\t1: FLOCK  ADVISORY  WRITE <pid> …" 줄이 있다
+                if any(w[:1] == ["lock:"] and w[2:3] == ["FLOCK"] and w[4:5] == ["WRITE"] for w in map(str.split, f)):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 try:
-    st = os.stat(sys.argv[1])
-    key = "%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
-    holders = set()
-    with open("/proc/locks") as f:          # "<n>: FLOCK  ADVISORY  WRITE <pid> <maj>:<min>:<inode> 0 EOF" — 기다리는 줄은 "->" 가 낀다
-        for ln in f:
-            w = ln.split()
-            if len(w) >= 6 and w[1] == "FLOCK" and w[3] == "WRITE" and w[5] == key:
-                holders.add(int(w[4]))
+    lock = os.stat(sys.argv[1])
     pid = int(sys.argv[2])
     while pid > 1:
         with open(f"/proc/{pid}/stat") as f:
             pid = int(f.read().rsplit(")", 1)[1].split()[1])
-        if pid in holders:
+        if holds(pid, lock):
             sys.exit(0)
 except (OSError, ValueError, IndexError):
     pass

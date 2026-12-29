@@ -796,18 +796,6 @@ def test_lane_today_cells_and_phone_tail():
     assert not any(t.startswith("오늘 머지") for t in gone["tail"])
 
 
-def test_lane_batch_cell_says_the_pc_wait():
-    w = {"pc": "lg", "mins": 3, "holders": []}
-
-    def lane(ans, waits):
-        return _lane(_facts(lanex={"lane": {"edge": ans}, "batch_wait": waits}), "edge")
-    for ans in (_ans(), _ans(running_since="2026-12-04T14:20:00")):
-        ln = lane(ans, {"edge": w})
-        assert ln["cells"]["batch"] == "lg 자리 기다림 · 3분" and "배치 게이트 lg 자리 기다림 · 3분" in ln["tail"]
-    assert lane(_ans(), {"claude": w})["cells"]["batch"] == lane(_ans(), {})["cells"]["batch"] == "11:20 통과"
-    assert lane(None, {"edge": w})["cells"]["batch"] == "—"
-
-
 # ── 시험 줄과 같은 자료(이슈 #2669) ──
 
 def _line(running=(), waiting=(), **kw):
@@ -847,7 +835,7 @@ def test_a_seat_whose_request_already_ended_is_not_starting():
     assert ln["kind"] != "call"
 
 
-def test_line_off_counts_every_approved_row():
+def test_no_line_counts_every_approved_row():
     rows = [_mr(1, "approved"), _mr(2, "approved")]
     off = _facts(rows=rows, line=None)
     assert _lane(off, "edge") == _lane(_facts(rows=rows), "edge") and _lane(off, "edge")["q"] == 2
@@ -855,16 +843,15 @@ def test_line_off_counts_every_approved_row():
 
 def test_batch_cell_follows_the_line():
     from test_linewords import gate, merge, run, NOW as AT
-    w = {"pc": "lg", "mins": 3, "holders": []}
 
     def cell(line, ans=None):
-        f = _facts(lanex={"lane": {"edge": _ans() if ans is None else ans}, "batch_wait": {"edge": w}}, line=line)
+        f = _facts(lanex={"lane": {"edge": _ans() if ans is None else ans}}, line=line)
         ln = _lane(f, "edge")
         assert f"배치 게이트 {ln['cells']['batch']}" in ln["tail"] or ln["cells"]["batch"] == "—"
         return ln["cells"]["batch"]
     assert cell(_line(waiting=[merge(), merge(), gate(), gate()])) == "줄 3·4번째"
     assert cell(_line(running=[run(cls="batch", label="batch-gate x", ran=480)])) == "lg 8분째"
-    assert cell(_line()) == "11:20 통과"                        # 줄에 게이트가 없으면 옛 PC 기다림 말은 안 쓴다
+    assert cell(_line()) == "11:20 통과"                        # 줄에 게이트가 없으면 마지막 회차다
     assert cell({"unread": True}) == "못 읽음"
     assert cell({"unread": True}, ans={"push": {}}) == "—"      # 게이트가 없는 저장소
 

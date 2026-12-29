@@ -2,9 +2,8 @@
 
 `pc-run` 은 붙어서 제 차례를 묻지만, 머지 워커와 배치 작업은 자리(`lineseat`)만 두고 떠난다. 펌프가 그 행들을 대신해 소식을 잇고,
 차례를 묻고, 불리면 부른 쪽을 띄운다. 띄운 부름은 `fired` 에 적는다 — 콘솔 둘이 겹쳐 돌아도 한 부름에 한 번만 띄운다.
-갈 PC 가 하나도 없는 채 `pcrun.DOWN_GRACE_S` 가 이어진 자리는 차례 없이 띄운다(`alone`) — 붙어 기다리는 `pc-run` 의 `line_blind` 와 같다.
-줄을 끄면 자리를 모두 거두고 옛 방식으로 띄운다.
-집(이슈 #20676) 때문에 머지가 `STUCK_S` 동안 선 것도 여기서 알린다(`_tell_away`) — 줄을 꺼도, 자리가 없는 요청이어도."""
+갈 PC 가 하나도 없는 채 `heavyline.grace` 가 이어진 자리는 차례 없이 띄운다(`alone`) — 붙어 기다리는 `pc-run` 의 `line_blind` 와 같다.
+집(이슈 #20676) 때문에 머지가 `STUCK_S` 동안 선 것도 여기서 알린다(`_tell_away`) — 자리가 없는 요청이어도."""
 import contextlib
 import json
 import os
@@ -64,29 +63,12 @@ def _useless(conn, row):
     return "모르는 자리다"
 
 
-def _launch(row, rid, pc, spawn_merge, launch_job):
-    """자리의 주인을 띄운다 → 띄웠나. 차례표 없이 띄우면 `rid=0`, 자리는 있는데 차례가 없으면(`alone`) `pc=""` 다."""
+def _launch(row, pc, spawn_merge, launch_job):
+    """자리의 주인을 띄운다 → 띄웠나. 차례 없이 띄우면(`alone`) `pc=""` 다."""
     what, n = lineseat.parse(row["waiter"])
     if what == "merge":
         return _try("머지 워커 띄우기", spawn_merge, row["repo"])
-    return _try("배치 작업 띄우기", launch_job, n, rid, pc, "publish" if what == "publish" else "")
-
-
-def _release(conn, now, spawn_merge, launch_job):
-    """줄이 꺼졌다 — 자리를 모두 거두고 옛 방식으로 띄운다 → 거둔 행 id 들."""
-    out, repos = [], set()
-    for r in _seats(conn):
-        useless = _useless(conn, r)
-        if not lineseat.drop(conn, r["id"], "줄이 꺼졌다", now=now):
-            continue
-        out.append(r["id"])
-        if useless or r["caller"] == "merge" and r["repo"] in repos:        # 저장소의 워커 하나가 그 저장소 요청을 모두 본다
-            continue
-        if r["caller"] == "merge":
-            repos.add(r["repo"])
-        if not _launch(r, 0, "", spawn_merge, launch_job):
-            print(f"linepump: 줄을 끄며 거둔 자리를 못 띄웠다 — {r['repo']} {r['waiter']}", file=sys.stderr)
-    return out
+    return _try("배치 작업 띄우기", launch_job, n, row["id"], pc, "publish" if what == "publish" else "")
 
 
 def _refused(line, now):
@@ -106,7 +88,7 @@ def _ask(row, board, now, beat):
     센 값으로 덮어써서, 안 두면 갈 PC 가 없던 한 회차가 그 자리를 끝까지 바꿔 놓는다. `beat` 는 이 회차 앞의 소식이다.
 
     `line` 에 함께 남기는 것: `gone` 은 다른 PC 에만 가는 머지에 받는 다른 PC 가 없기 시작한 때, `none` 은 이 머신까지 쳐도 갈 PC 가 없기
-    시작한 때다. 이어진 시간만 센다. `alone` 은 `none` 이 `pcrun.DOWN_GRACE_S` 를 넘었다는 표지다(`lineseat.seats` 의 `blind`)."""
+    시작한 때다. 이어진 시간만 센다. `alone` 은 `none` 이 `heavyline.grace` 를 넘었다는 표지다(`lineseat.seats` 의 `blind`)."""
     if row["caller"] == "merge" and (home := (config.MERGE_REPOS.get(row["repo"]) or {}).get("home")):
         import mergehome            # 함수 안 — 집이 있는 머지 행에서만 쓴다
         if not mergehome.halted(home):         # 못 도는 집의 자리는 까닭이 풀리기를 기다린다
@@ -133,7 +115,7 @@ def _ask(row, board, now, beat):
         flags["tower"] = bool(gone) and now - gone >= pcrun.DOWN_GRACE_S
     unseen = unseen or any(_unseen(p) for p in board if p.get("ssh") == "local")
     none = since("none", (far_merge or seat["tower"]) and not unseen and not goes(True))
-    alone = bool(none) and now - none >= pcrun.DOWN_GRACE_S
+    alone = bool(none) and now - none >= heavyline.grace(board, pcrun.DOWN_GRACE_S, tower=True, remote=seat["remote"])
     refused = _refused(line, now)           # 위의 셈 뒤에 뺀다 — 거절한 PC 는 없는 PC 가 아니다
     extra = {"gone": gone, "none": none, "alone": alone, "seat": seat, "refused": refused}
     return {**flags, "skip": sorted({*flags["skip"], *refused}), "extra": extra, "seat": row}
@@ -150,7 +132,7 @@ def _fire(conn, rid, spawn_merge, launch_job):
     conn.commit()
     if not won:
         return False
-    if _launch(row, rid, row["pc"], spawn_merge, launch_job):
+    if _launch(row, row["pc"], spawn_merge, launch_job):
         return True
     conn.execute("UPDATE pc_run SET fired=0 WHERE id=? AND fired=?", (rid, row["called"]))
     conn.commit()
@@ -167,7 +149,7 @@ def _fire_alone(conn, row, now, repos, spawn_merge, launch_job):
         return False
     if row["caller"] == "merge":
         repos.add(row["repo"])
-    return _launch(row, row["id"], "", spawn_merge, launch_job)
+    return _launch(row, "", spawn_merge, launch_job)
 
 
 def stuck(conn, now, board, after_merge, hot_wait):
@@ -283,12 +265,9 @@ def _tell_away(conn, now, emit):
 def tick(conn, now, *, board, spawn_merge, launch_job, emit):
     """펌프 한 회차 → `{"called": 이번에 띄운 행 id 들, "dropped": 거둔 행 id 들}`.
 
-    `spawn_merge(repo)`·`launch_job(jid, rid, pc, step)` 은 띄웠으면 참이다. 차례표가 없으면 `rid=0, pc=""`, 차례 없이 띄우는 자리면
-    `pc=""` 만이다. `step` 은 `""` 이나 `"publish"`."""
+    `spawn_merge(repo)`·`launch_job(jid, rid, pc, step)` 은 띄웠으면 참이다. 차례 없이 띄우는 자리면 `pc=""` 다. `step` 은 `""` 이나 `"publish"`."""
     import defaults
     _tell_away(conn, now, emit)
-    if not defaults.get(conn, "line.on"):
-        return {"called": [], "dropped": _release(conn, now, spawn_merge, launch_job)}
     called, dropped, beat, repos = [], [], {}, set()
     for r in _seats(conn):
         why = _useless(conn, r)
@@ -326,18 +305,16 @@ def _live_db(path):
 
 
 def one_round(now):
-    """관제소 PC 의 운영 DB 에서만 한 회차. 운영 DB 를 떠 간 사본 콘솔이 돌면 그 안의 요청으로 진짜 저장소에 머지 워커를 띄운다."""
-    import defaults
+    """관제소 PC 의 운영 DB 에서만 한 회차. `line-on` 표지도 여기서 있게 한다 — 이 저장소 밖(EdgeSquare `bin/esq-test`)이 그것으로 줄이 있는
+    관제소를 안다. 운영 DB 를 떠 간 사본 콘솔이 돌면 그 안의 요청으로 진짜 저장소에 머지 워커를 띄운다."""
     import notify
     import tracker
     if hold.why() or not owner.state().here or not _live_db(tracker.DB_PATH):
         return
     conn = tracker.connect()
     try:
-        on = defaults.get(conn, "line.on")
-        pcrun.remember_line(on)         # 콘솔을 거치지 않는 맨 `pytest`(`fullslots`)도 켜고 끈 것을 한 회차 안에 안다
-        if on or _seats(conn) or _may_stand():
-            tick(conn, now, board=pcs.current_board(now) if on else [], spawn_merge=_spawn_merge, launch_job=_launch_job, emit=notify.emit)
+        pcrun.keep_line_mark()
+        tick(conn, now, board=pcs.current_board(now), spawn_merge=_spawn_merge, launch_job=_launch_job, emit=notify.emit)
     finally:
         conn.close()
 

@@ -110,10 +110,9 @@ def gate_rows(m):
         rows.append(Row("요청마다", f"{_code(g['cmd'])} · 시한 {gt}", "gate.cmd"))
     r = g.get("remote")
     if r:
-        share = f" · 원격이 못 돌면 로컬 몫 {dur_text(r['local_share'])}" if r.get("local_share") else ""
-        if r.get("client") != config.PCRUN_CLIENT:   # 워커가 원격 없이 로컬로 돌린다(이슈 #20228 판 6)
-            share = " · 지원하지 않는 client 라 이 PC 에서 돈다"
-        rows.append(Row("원격", _code([r["client"], *r["args"]]) + share, "gate.remote"))
+        # 다른 client 는 워커가 원격 없이 로컬로 돌린다(이슈 #20228 판 6)
+        tail = "" if r.get("client") == config.PCRUN_CLIENT else " · 지원하지 않는 client 라 이 PC 에서 돈다"
+        rows.append(Row("원격", _code([r["client"], *r["args"]]) + tail, "gate.remote"))
     marks = g.get("marks") or []
     if q:
         rows.append(Row("표지", f"짧은 점검 {len(q['marks'])} · 전체 시험 {len(marks)}", "gate.quick"))

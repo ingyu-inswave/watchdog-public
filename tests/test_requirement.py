@@ -695,6 +695,18 @@ def test_log_source_is_the_thread_source(conn):
     assert (row["src_kind"], row["src_detail"], row["src_session"]) == ("cli", "issue-req", "feed0000")
 
 
+def test_candidates_never_scans_the_issue_table(conn):
+    """후손마다 묻는 두 찾기가 색인을 탄다(이슈 #20673) — 세션을 많이 띄운 이슈의 상세가 여기서 짓는 시간의 35%를 썼다."""
+    said, root = [], _new(conn, "뿌리")
+    _launch(conn, root, "aaaa1111")
+    conn.set_trace_callback(said.append)
+    requirement.candidates(conn, root)
+    conn.set_trace_callback(None)
+    asks = [q for q in said if "issue_task" in q]
+    plans = [r[3] for q in asks for r in conn.execute("EXPLAIN QUERY PLAN " + q)]
+    assert len(asks) == 2 and not [p for p in plans if p.startswith("SCAN")], plans
+
+
 def test_candidates_is_read_only(conn):
     top = _new(conn)
     kid = _new(conn, parent_id=top)

@@ -8,6 +8,7 @@
 import atexit
 import gc
 import importlib.util
+import inspect
 import os
 import pathlib
 import shutil
@@ -21,6 +22,8 @@ import pytest
 # 상태 뿌리 격리(이슈 #20204) — 시험은 늘 HOME 기준 기본 뿌리로 돈다. 이름 있는 벌의 머지 워커가 물려준
 # `WATCHDOG_HOME` 이 남으면 시험이 그 벌의 운영 뿌리(토큰·DB·site.toml)를 읽고 쓴다. 관제소 모듈 import 보다 먼저 지운다.
 os.environ.pop("WATCHDOG_HOME", None)
+# 시험 안의 표본 스레드가 PC 의 최대 속도를 보내지 않게 한다 — 이 머신의 값 파일과 진짜 PC 에 닿는다(이슈 #20768). 보내기를 재는 시험만 지운다.
+os.environ["WATCHDOG_NET_MAX"] = "off"
 # 콘솔 주소·토큰 자리 격리(이슈 #20296) — `config` 는 import 때 이 env 로 콘솔 주소(`OPS_SVC_BASE` — `WATCHDOG_OPS`, 없으면
 # 바인드 호스트·포트와 인증서 유무로 짓는다)와 토큰 파일 자리를 정한다. 사본 콘솔을 가리키려 셸에 준 값이 시험 속 콘솔이
 # 되어 평문 기본 주소를 전제한 시험이 거짓으로 진다. 같은 자리에서 지우고, 값이 필요한 시험은 제 몸에서 monkeypatch 로 준다.
@@ -125,6 +128,7 @@ import issue_triage  # noqa: E402
 import links  # noqa: E402
 import mainfix  # noqa: E402
 import merge_queue  # noqa: E402
+import merge_rows  # noqa: E402
 import merge_worker  # noqa: E402
 import mirror  # noqa: E402
 import notify  # noqa: E402
@@ -143,8 +147,11 @@ import worktree_archive  # noqa: E402
 # 패치 전 진짜 구현(`_REAL_*`)은 `tests/helpers.py` 가 붙잡는다 — autouse 가 덮기 전에
 # 붙잡히도록 여기서 먼저 싣는다(이 import 가 fixture 보다 앞선다).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests"))
+import frozenjson  # noqa: E402
 import helpers  # noqa: E402,F401
 import shortdir  # noqa: E402
+
+frozenjson.install()
 
 
 # 세션 조회의 바닥 대역(이슈 #20710) — `_no_real_agents_query` 의 대역은 시험 하나가 끝나면 걷힌다. 모듈 범위로 띄운 콘솔에는 시험과
@@ -258,7 +265,7 @@ def site_code_link(monkeypatch):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_cmdline_main(config):
-    """게이트 밖 전체 시험의 자리·워커 상한(`fullslots`). wrapper 라 xdist 의 `pytest_cmdline_main`
+    """게이트 밖 전체 시험의 거절과 워커 상한(`fullslots`). wrapper 라 xdist 의 `pytest_cmdline_main`
     (`-n` 을 워커 목록으로 바꾼다)보다 반드시 먼저 돈다 — 일반 tryfirst 끼리는 순서가 등록 순이다."""
     import fullslots
     fullslots.check(config, os.path.dirname(os.path.abspath(__file__)))
@@ -280,6 +287,13 @@ def pytest_collection_modifyitems(items):
     """가상 PC 의 시험을 맨 앞에 세운다(이슈 #20676). 한 기계에 한 벌만 서는데 파일 이름으로는 맨 끝이라, 늦게 시작해 레인의 끝을 늘리고 일이
     떨어진 워커들이 훔쳐 가 서로를 기다렸다. 앞이면 xdist 의 첫 워커가 처음부터 차례로 돈다."""
     items.sort(key=lambda it: not it.path.name.startswith("test_vpc_"))
+
+
+def pytest_collection_finish(session):
+    """모은 시험과 시험 모듈(객체 100만 개 넘게)을 순환 gc 의 눈 밖에 둔다(이슈 #20770) — 끝까지 사는 것들이라, 도는 동안 늙은 세대의
+    gc 가 그것을 훑을 까닭이 없다."""
+    gc.collect()
+    gc.freeze()
 
 
 # 안 닫은 DB 연결 거두기(이슈 #20552) — `sqlite3.Connection` 은 제 문장 캐시(`lru_cache`)와 서로 가리켜, `close()` 를 빠뜨리면 참조가 0 이
@@ -325,9 +339,10 @@ if os.environ.get("WATCHDOG_TEST_DOOR") == "1":
 # 진다. 고정물이 아니라 훅인 까닭: 모듈 범위 고정물이 띄운 것도 보고, 시험 몸에서 띄운 것은 시험의 실패(F)로 선다. 떼어 띄운 자식의 늦은
 # 기록은 뒤 시험에서 나올 수 있어, 글이 부른 시험의 이름을 함께 말한다.
 def _refuse_real_units():
-    rows = unitguard.take()
-    if rows:
-        pytest.fail(unitguard.message(rows), pytrace=False)
+    for guard in (unitguard, frozenjson):       # 뒤엣것은 캐시에서 읽은 값을 고치려 한 시험(이슈 #20673) — 접힌 예외도 기록으로 진다
+        rows = guard.take()
+        if rows:
+            pytest.fail(guard.message(rows), pytrace=False)
 
 
 @pytest.hookimpl(wrapper=True)
@@ -374,7 +389,57 @@ def monkeypatch():
     pytest.MonkeyPatch.undo(mp)
 
 
+# 시험마다 저절로 도는 준비(이슈 #20770) — 아래 `@every_test` 가 붙은 함수들을 고정물 `_every_test` **하나**가 차례로 돌린다. 쓰는 법은
+# `@pytest.fixture(autouse=True)` 와 같다(인자는 `tmp_path`·`monkeypatch`·`request`·`_page_token_file` 과 다른 `@every_test` 함수, `yield` 뒤는 치우기).
+# 저절로 도는 고정물을 이 파일에 따로 두지 않는 까닭: pytest 는 시험 함수마다 제 고정물 이름표를 따로 만들어, 고정물 84개 × 시험 5만 건이
+# xdist 워커 하나에 메모리 1.2GB 와 CPU 2분이었다. 워커 8개가 6GB 상한의 PC 에서 스왑에 갇혀 전체 시험이 한 시간을 넘겼다. 그물은 `tests/test_conftest_root.py`.
+_EVERY = {}
+
+
+def every_test(fn):
+    """`fn` 을 모든 시험 앞에 돌게 하고, 같은 이름의 고정물을 돌려준다 — 그 이름을 인자로 받는 시험은 `fn` 이 낸 값을 받는다."""
+    _EVERY[fn.__name__] = fn, tuple(inspect.signature(fn).parameters), inspect.isgeneratorfunction(fn)
+
+    def value(_every_test):
+        return _every_test[fn.__name__]
+    value.__doc__ = fn.__doc__
+    return pytest.fixture(name=fn.__name__)(value)
+
+
 @pytest.fixture(autouse=True)
+def _every_test(request, tmp_path, monkeypatch, _page_token_file):
+    """`@every_test` 함수들을 이름 차례로 돌린다(pytest 가 저절로 도는 고정물을 세우던 차례다) → 이름마다 낸 값. 치우기는 거꾸로 돌고, 하나가
+    져도 나머지를 마저 치운다."""
+    got = {"request": request, "tmp_path": tmp_path, "monkeypatch": monkeypatch, "_page_token_file": _page_token_file}
+    open_ = []
+
+    def run(name):
+        if name in got:
+            return got[name]
+        fn, needs, gen = _EVERY[name]
+        out = fn(**{n: run(n) for n in needs})
+        if gen:
+            open_.append(out)
+            out = next(out)
+        got[name] = out
+        return out
+
+    failed = []
+    try:
+        for name in sorted(_EVERY):
+            run(name)
+        yield got
+    finally:
+        for it in reversed(open_):
+            try:
+                next(it, None)
+            except BaseException as e:      # noqa: BLE001 — 나머지를 마저 치운 뒤 아래에서 다시 던진다
+                failed.append(e)
+        if failed:
+            raise failed[0] if len(failed) == 1 else BaseExceptionGroup("시험 뒤 치우기가 여럿 졌다", failed)
+
+
+@every_test
 def _needs_places(request):
     """`helpers.needs_claude_home(...)`·`helpers.needs_personal(...)` 표지가 붙은 테스트 — 그 자리가 없으면 작업
     체크아웃에서는 실패, 밖(공개 레포 클론)에서는 건너뛴다(이슈 #2294 판 A, spec 3.4)."""
@@ -390,7 +455,7 @@ def _needs_places(request):
 collect_ignore = ["tests/plugin_hooks"]
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _clear_issue_src():
     """테스트마다 스레드의 이슈 출처(`tracker.set_src`)를 비운다 — `set_src("cli", …)` 를 짝 없이 남긴 테스트 뒤에서
     `issues.handle_log` 를 직접 부르는 테스트가 세션 CLI 로 둔갑해 결정 글 검사(이슈 #1498)에 걸리지 않게."""
@@ -399,7 +464,7 @@ def _clear_issue_src():
     tracker.clear_src()
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_session_env(monkeypatch):
     """테스트마다 `CLAUDE_CODE_SESSION_ID` 를 지운다(이슈 #1556) — 시험이 세션 안에서 돌면 이 값이 들어 있어
     `bin/issue-new` 가 「묶이지 않은 세션」으로 거절되고(`requirement.resolve_new`), 값을 읽는 시험은 머신마다
@@ -411,7 +476,7 @@ def _no_session_env(monkeypatch):
     monkeypatch.delenv("WATCHDOG_BATCH_JOB", raising=False)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_real_proc_reap(tmp_path, monkeypatch):
     """지워진 워크트리 프로세스 거두기(이슈 #1635)가 이 머신의 진짜 /proc 를 훑지 않게 한다 — 머지 tick·워크트리
     제거를 부르는 시험이 사용자의 고아 프로세스를 죽인다. 자식 프로세스에도 실리게 환경변수로 돌린다.
@@ -419,7 +484,7 @@ def _no_real_proc_reap(tmp_path, monkeypatch):
     monkeypatch.setenv("WATCHDOG_PROC_ROOT", str(tmp_path / "no-proc"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_real_statusline(tmp_path, monkeypatch):
     """대화 면 statusline 줄(이슈 #2301)이 이 머신의 진짜 런타임 디렉터리를 읽지 않게 한다 — 시험의 세션 id 와 같은 파일이
     우연히 있으면 그리는 HTML 이 머신마다 갈린다. 값을 재는 시험은 이 자리에 파일을 둔다."""
@@ -429,7 +494,7 @@ def _no_real_statusline(tmp_path, monkeypatch):
         sc._SL_LAST.clear()
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _plain_window():
     """테스트마다 데스크톱 창을 한 화면씩(`desk.window` = single)으로 두고 셸 판정을 끈다(`desk.PLAIN` = True, 이슈 #20436·#20445) —
     한 화면씩도 셸(칸 하나)을 세우므로 설정값만으로는 안 막힌다. 안 막으면 폭 768 이상으로 연 브라우저 시험이 화면 대신 셸(`desk.render_shell`)을
@@ -445,7 +510,7 @@ def _plain_window():
     desk.PLAIN = plain
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _clear_halt_memo():
     """테스트마다 끝난 실패 행 정지 판정 기억(`merge_queue._HALT_MEMO`, 이슈 #20179 판 3)을 비운다 — 테스트마다 DB 가
     새라 요청 번호가 1부터 다시 서므로, 앞 테스트의 같은 번호·같은 끝난 시각 판정이 다음 테스트의 정지 줄에 새지 않게."""
@@ -454,7 +519,14 @@ def _clear_halt_memo():
     merge_queue._HALT_MEMO.clear()
 
 
-@pytest.fixture(autouse=True)
+@every_test
+def _clear_lost_plans(monkeypatch):
+    """안 닿는 집의 앞일 기억(`merge_rows._LOST`, 이슈 #20770)을 테스트마다 새로 둔다. 저장소 키로 몇 초를 기억해, 앞 테스트가 채운 답으로
+    뒤 테스트의 줄이 「모름」 대신 「멈춤」으로 섰다. 시험이 서는 차례가 바뀔 때만 드러난다."""
+    monkeypatch.setattr(merge_rows, "_LOST", {})
+
+
+@every_test
 def _pc_check_off():
     """등록 PC 의 점검(`pccheck.KEEPER`, 이슈 #20730)을 꺼 둔다 — 앞 시험이 켜 두면 뒤 시험의 PC 저장이 진짜 ssh 를 부른다."""
     yield
@@ -462,7 +534,7 @@ def _pc_check_off():
         mod.KEEPER.on = False
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _reset_sitecfg():
     """테스트마다 사이트 설정 캐시를 비운다 — `WATCHDOG_SITE` 를 바꾼 테스트가 다음 테스트에 새지 않게."""
     sitecfg.reset_for_tests()
@@ -470,7 +542,7 @@ def _reset_sitecfg():
     sitecfg.reset_for_tests()
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_cli_token_sources(tmp_path, monkeypatch):
     """세션 CLI 의 토큰 찾기(`config.cli_token`, 이슈 #1159 Task 11)가 이 머신의 진짜 개인 토큰·실행기 설정·세션
     토큰 파일을 읽지 않게 세 자리를 테스트마다 없는 임시 경로로 돌린다. 세 값은 `config` import 때 HOME 으로
@@ -483,7 +555,7 @@ def _isolate_cli_token_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SESSION_TOKEN_DIR", str(d / "session-tokens"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_merge_push(monkeypatch):
     """머지 뒤 자동 push 를 테스트 밖으로 끊는다.
 
@@ -499,7 +571,7 @@ def _isolate_merge_push(monkeypatch):
                         lambda spec: (0, "테스트 격리 — 실 push 안 함"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_low_prio_prefix(monkeypatch):
     """타워 로컬 게이트의 낮은 우선순위 접두(`merge_worker._low_prio_prefix`, 이슈 #1527 C4)를 테스트마다 빈 목록으로
     덮는다 — 안 덮으면 게이트 argv 가 `systemd-run …` 으로 시작해 `cmd == ["bin/esq-test"]` 로 가로채는 가짜들이 빗나가고,
@@ -508,13 +580,13 @@ def _no_low_prio_prefix(monkeypatch):
     monkeypatch.setattr(merge_worker, "_low_prio_prefix", lambda: [])
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _mirror_disk_has_room(monkeypatch):
     """거울의 받기와 정리(이슈 #20676)가 이 머신 디스크의 남은 몫에 갈리지 않게 한다."""
     monkeypatch.setattr(mirror, "_disk_free", lambda: (1 << 50, 1 << 50))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_ssh_alias_probe(monkeypatch):
     """ssh 별칭 판별(`repos._alias_host`, 이슈 #20089)을 테스트마다 「못 쟀다」(None)로 덮는다 — 안 덮으면 별칭 꼴 주소를 다루는
     테스트가 이 머신의 `ssh -G` 와 `~/.ssh/config` 에 따라 갈린다. None 은 옛 판 읽기(점 없는 별칭은 GitHub)다. 판별을 재는
@@ -522,7 +594,7 @@ def _no_ssh_alias_probe(monkeypatch):
     monkeypatch.setattr(repos, "_alias_host", lambda alias: None)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_ops_log(tmp_path, monkeypatch):
     """콘솔 감사 로그(`console.OPS_LOG`)를 항상 임시로 돌린다(이슈 #753) —
     `tracker.DB_PATH` 격리와 같은 계약. `console._log` 는 요청마다 한 줄을
@@ -539,7 +611,7 @@ def _isolate_ops_log(tmp_path, monkeypatch):
     monkeypatch.setattr(console, "OPS_LOG", str(tmp_path / "ops.log"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _daytime_notify_clock(monkeypatch):
     """notify 의 시계를 주간(12:00)으로 고정한다 — 벽시계 flake 차단.
 
@@ -553,7 +625,7 @@ def _daytime_notify_clock(monkeypatch):
     monkeypatch.setattr(notify, "_now", lambda: "2026-08-27T12:00:00")
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_real_agents_query(monkeypatch):
     """`dispatch.agents` 는 ssh 를 탄다 — autouse 로 막는다(독립 리뷰 I-1).
 
@@ -589,7 +661,7 @@ def _no_real_agents_query(monkeypatch):
     monkeypatch.setattr(dispatch, "stop_session", _stubbed_stop)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _fresh_agents_cache():
     """콘솔의 살아 있는 목록 캐시(`console._agents_cache`)를 테스트마다 비운다 — 흐름 상세 패널이 60초 안의 캐시를
     먼저 쓰게 되면서(`console.PANEL_AGENTS_AGE`, 이슈 #1181 리뷰) 앞 테스트가 데운 가짜 행이 `_agents_or_none` 을 갈아
@@ -600,7 +672,7 @@ def _fresh_agents_cache():
     yield
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_live_token_on_pages(monkeypatch):
     """상단 바 화면 마킹 토글(이슈 #1120)은 모든 화면에 ops 토큰을 `data-token` 으로 싣는다. 콘솔을 import 한
     프로세스에서는 그 값이 진짜 `~/.watchdog/token` 이라 테스트 실패 출력에 찍힐 수 있다 — 빈 값으로 막는다.
@@ -616,7 +688,7 @@ def _page_token_file(tmp_path_factory):
     return str(p)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _fixed_shared_token(monkeypatch, _page_token_file):
     """콘솔의 공유 토큰(`console._read_token` — 폼·fetch 에 실리고 쓰기 검사가 견준다)을 지어낸 값으로 고정한다(이슈 #2577).
     안 막으면 진짜 `~/.watchdog/token` 을 읽어, 그 파일이 없는 PC(일을 받는 노트북)에서만 폼이 빈 토큰을 싣고 쓰기가 403 이
@@ -625,12 +697,12 @@ def _fixed_shared_token(monkeypatch, _page_token_file):
     monkeypatch.setattr(console, "TOKEN_PATH", _page_token_file)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_tracker_db(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "tracker-test.db"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_run_locks(tmp_path, monkeypatch):
     """`run/gather`(받기)와 `run/bench`(Git 작업대)의 잠금 파일은 진짜 홈에 안 만든다(이슈 #20676) — 게이트가 도는 PC 에서 운영의 잠금과
     같은 파일이 된다. 부탁을 보낸 적이 있다는 표시(`errand.used`)도 같다(이슈 #20739) — 시험 하나가 진짜 홈에 만들면 그 뒤로 운영과 다른
@@ -649,7 +721,7 @@ def _isolate_run_locks(tmp_path, monkeypatch):
     monkeypatch.setattr(wdhome, "path", path)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_subbrake_file(tmp_path, monkeypatch):
     """설정 저장이 부르는 `subbrake.export`(이슈 #20341)가 진짜 `~/.watchdog/subagent-brake.json` 을 덮지 않게 한다 —
     그 파일은 사람 세션의 훅이 읽는다. 자리를 재는 시험은 `subbrake.FILE` 을 None 으로 되돌린다."""
@@ -657,14 +729,14 @@ def _isolate_subbrake_file(tmp_path, monkeypatch):
     monkeypatch.setattr(subbrake, "FILE", str(tmp_path / "subagent-brake.json"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_neutral_dir(tmp_path, monkeypatch):
     """저장소 없는 세션의 중립 작업 폴더(`config.NEUTRAL_DIR`, 이슈 #20179)를 임시로 돌린다 — 발사 자리 판정
     (`repos.launch_path`)이 그 폴더를 만들기 때문에, 덮지 않으면 진짜 `~/.watchdog/no-repo` 가 생긴다."""
     monkeypatch.setattr(config, "NEUTRAL_DIR", str(tmp_path / "no-repo"), raising=False)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_jobs_dir(tmp_path, monkeypatch):
     """`claude_run.JOBS_DIR` 을 항상 임시로 돌린다 — `tracker.DB_PATH` 와 같은
     계약이고, `_isolate_dispatch_run_claude` 와 같은 이유로 **루트**에 둔다.
@@ -691,7 +763,7 @@ def _isolate_jobs_dir(tmp_path, monkeypatch):
     monkeypatch.delenv("WATCHDOG_CLAUDE_JOBS_ARCHIVE", raising=False)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_sweep_paths(tmp_path, monkeypatch):
     """tracker.DB_PATH 와 같은 이유 — 자동 정리(2026-08-24)가 쓰는 두 자리를
     라이브 `~/.watchdog/` 에서 뗀다.
@@ -714,7 +786,7 @@ def _isolate_sweep_paths(tmp_path, monkeypatch):
                         str(tmp_path / "sweep-state.json"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_reports_dir(tmp_path, monkeypatch):
     # 이슈 삭제가 리포트 파일 디렉터리를 통째로 지운다(issues.handle_delete →
     # issue_report.delete_all_files). 격리하지 않으면 기존 삭제 테스트가 라이브
@@ -722,7 +794,7 @@ def _isolate_reports_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(issue_report, "REPORTS_DIR", str(tmp_path / "reports-test"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_files_dir(tmp_path, monkeypatch):
     # 첨부(이슈 #70 4항)도 같은 이유 — 격리 없인 업로드 테스트가 라이브
     # ~/.watchdog/files 에 쓰고, 삭제 테스트가 그걸 지운다.
@@ -734,7 +806,7 @@ def _isolate_files_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "VOICE_PRUNE_STATE_PATH", str(tmp_path / "voice-prune-state-test.json"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_session_chat(tmp_path, monkeypatch):
     """이슈 화면 세션 대화(이슈 #769 → #807) — 레지스트리·기록 폴더를 임시로 돌린다.
 
@@ -769,7 +841,7 @@ def _isolate_session_chat(tmp_path, monkeypatch):
 _LIVE_MIRROR = mirror.root()
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_mirror(tmp_path, monkeypatch):
     """다른 PC 의 거울(이슈 #20676) — `sessguard`·`transcript`·`dispatch.agents` 가 부를 때마다 읽는다. 안 막으면 이 PC 에 거울이 선 날부터
     그 세션들이 시험의 산 목록에 섞인다. `WATCHDOG_HOME` 이나 `HOME` 을 돌린 시험은 그 자리의 거울을 본다."""
@@ -777,14 +849,14 @@ def _isolate_mirror(tmp_path, monkeypatch):
     monkeypatch.setattr(mirror, "root", lambda: r if (r := real()) != _LIVE_MIRROR else str(tmp_path / "no-mirror"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_secret_dir(tmp_path, monkeypatch):
     """비밀값 폴더(이슈 #20726, `secretstore.root`)를 임시로 돌린다 — 안 돌리면 그 자리를 찾는 시험이 진다.
     env 라 자식 프로세스(`bin/secret-run`)에도 닿는다."""
     monkeypatch.setenv("WATCHDOG_SECRET_DIR", str(tmp_path / "secret-in"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_rules(tmp_path, monkeypatch):
     """규칙 화면(이슈 #20293) — 가짜 홈과 배포 자리를 없는 임시 경로로 돌린다. 안 돌리면 `/rules` 를 지나는 시험(화면 그물·폰 위쪽
     그물)이 라이브 `~/.claude` 와 배포 사본을 읽는다. `rules.paths()` 가 부를 때마다 읽으므로 env 로 돌린다."""
@@ -792,7 +864,7 @@ def _isolate_rules(tmp_path, monkeypatch):
     monkeypatch.setenv("WATCHDOG_RULES_DEPLOY", str(tmp_path / "rules-deploy"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_sessionwake(monkeypatch):
     """깨우기 일(이슈 #2112 설계 5.8, `sessionwake`) — 일 목록을 테스트마다 비우고, 기본 spawn(데몬 스레드)을 기록만 하는
     가짜로 바꾼다(F3). 진짜 스레드는 30분 상한까지 0.5초마다 레지스트리·DB 를 두드리며 다음 테스트의 임시 DB 를 잡는다.
@@ -803,7 +875,7 @@ def _isolate_sessionwake(monkeypatch):
     return spawned
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_coord_console_flag(monkeypatch):
     """조정자 호출은 콘솔 프로세스에서만 돈다(이슈 #841, `coord.IN_CONSOLE` — 콘솔 `main()` 이 켠다).
     기동 그물(test_console 이 `console.main()` 을 부른다)이 켠 표지가 뒤 테스트로 새면, 콘솔 밖
@@ -813,7 +885,7 @@ def _isolate_coord_console_flag(monkeypatch):
     monkeypatch.setattr(coord, "IN_CONSOLE", False)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_cache_dir(tmp_path, monkeypatch):
     # tracker 와 같은 이유 — fragment 렌더가 캐시를 읽는 경로가 생겨(2026-08-14),
     # 격리 없인 테스트가 라이브 ~/.watchdog/cache 를 읽고 쓴다.
@@ -843,7 +915,7 @@ def _join_cache_refreshes(timeout=10.0):
             t.join(max(0.0, end - time.monotonic()))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_sinks(monkeypatch):
     """실 발송처(Discord·웹 푸시 등)로 나가는 길을 끊는다 — 테스트가 폰을 울리면 안 된다.
 
@@ -874,7 +946,7 @@ def _isolate_sinks(monkeypatch):
     monkeypatch.setattr(notify, "sink_health", lambda conn, now=None: None)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_instance_peers(monkeypatch):
     """다른 관제소 벌 원장 읽기(`instowner.foreign_owned`, 이슈 #20204 판 3)를 빈 집합으로 막는다.
 
@@ -885,7 +957,7 @@ def _isolate_instance_peers(monkeypatch):
     monkeypatch.setattr(instowner, "foreign_owned", lambda days=7, home=None: set())
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_dispatch_run_claude(monkeypatch):
     """실 세션 발사(ssh)로 나가는 길을 항상 끊는다 — fail closed 스텁.
 
@@ -925,7 +997,7 @@ def _isolate_dispatch_run_claude(monkeypatch):
     return calls
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_issue_summary(monkeypatch):
     """요약설명(이슈 #552)의 실 호출과 스레드 발사를 끊는다 — fail closed.
 
@@ -949,7 +1021,7 @@ def _isolate_issue_summary(monkeypatch):
     return calls
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_issue_triage(tmp_path, monkeypatch):
     """이슈 분류기(이슈 #703)의 실 호출과 자식 유닛 발사를 끊는다 —
     fail closed. `_isolate_issue_summary`·`_isolate_merge_worker_spawn` 과
@@ -990,7 +1062,7 @@ def _isolate_issue_triage(tmp_path, monkeypatch):
     return calls
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_worktree_archive(tmp_path, monkeypatch):
     # 격리 없이 두면 prune 이 라이브 ~/.watchdog/worktree-archive 를 지운다 —
     # 조회가 아니라 파괴다(_isolate_reports_dir 과 같은 논거).
@@ -998,7 +1070,7 @@ def _isolate_worktree_archive(tmp_path, monkeypatch):
                         str(tmp_path / "worktree-archive-test"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_state_backup(tmp_path, monkeypatch):
     """상태 백업이 담고 **지우는** 자리를 라이브에서 뗀다(이슈 #531).
 
@@ -1019,7 +1091,7 @@ def _isolate_state_backup(tmp_path, monkeypatch):
     monkeypatch.setattr(state_backup, "DOCS_STALE_DIR", str(tmp_path / "docs-stale-test"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_selfcheck(tmp_path, monkeypatch):
     """핵심 자체 점검(`selfcheck`, 이슈 #1051)의 상태·결과 파일을 라이브에서 떼고, 사용자 매니저에 묻는
     `systemctl --user show` 를 「못 읽음」(None) 스텁으로 덮는다. `tick.main` 을 지나가는 테스트가 라이브
@@ -1032,19 +1104,20 @@ def _isolate_selfcheck(tmp_path, monkeypatch):
     monkeypatch.setattr(selfcheck, "OPS_LOG", str(tmp_path / "ops.log"))      # 느려짐 점검이 읽는 이동 기록(이슈 #20671)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_pcs_state(tmp_path, monkeypatch):
     """PC 등록부(`pcs`, 이슈 #20228)의 표본 파일을 라이브 `~/.watchdog/pcs.json` 에서 뗀다. ssh 키·실행 파일도 없는 임시 자리로
     돌린다 — 키 파일이 없으면 `pcs.call` 이 ssh 를 안 띄우고(`nokey`), 키를 만들어 준 시험도 없는 실행 파일이라 진짜 ssh 에 못 닿는다.
-    무거운 실행 보내기(`pcrun`, 판 3)의 타워 자리 잠금과 원격 끄기 표지도 임시 자리로 — 라이브 타워 자리를 잡지 않는다."""
+    무거운 실행 보내기(`pcrun`, 판 3)의 이 머신 잠금과 원격 끄기 표지도 임시 자리로 — 라이브 잠금을 쥐지 않는다."""
     monkeypatch.setattr(config, "PCS_STATE_PATH", str(tmp_path / "pcs-test.json"))
     monkeypatch.setattr(config, "PC_SSH_KEY", str(tmp_path / "no-pc-key"))
     monkeypatch.setattr(config, "PC_SSH_BIN", str(tmp_path / "no-pc-ssh"))
     monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(tmp_path / "pcrun-slots-test"))
+    monkeypatch.setenv("WATCHDOG_PCRUN_SLOTS", str(tmp_path / "pcrun-slots-test"))      # 시험이 띄운 자식도 라이브 `heavy.lock` 을 안 기다린다
     monkeypatch.setattr(config, "PCRUN_OFF", str(tmp_path / "pcrun-off-test"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_retention(tmp_path, monkeypatch):
     """보관 정책 대장(`retention`, 이슈 #2325)의 측정 기록·전이 상태를 라이브에서 떼고, 유닛 마지막 실행 시각(서비스 종료·타이머 발동)을 묻는
     `systemctl --user show` 를 「못 읽음」(None) 스텁으로 덮는다. `selfcheck.gather` 를 지나가는 테스트가 라이브
@@ -1060,7 +1133,7 @@ def _isolate_retention(tmp_path, monkeypatch):
     monkeypatch.setattr(retention_clean, "unit_alive", lambda unit: False)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_tmpsweep(tmp_path, monkeypatch):
     """임시 폴더 정리(`tmpsweep`, 이슈 #20354)의 뿌리·기록·잠금을 진짜 `/tmp` 와 라이브에서 떼고(뿌리는 만들지 않는다), 자리는 늘 넉넉하게,
     docker 는 없는 것으로 둔다 — 시험 결과가 이 머신의 빈 자리와 컨테이너에 매이지 않게."""
@@ -1072,20 +1145,20 @@ def _isolate_tmpsweep(tmp_path, monkeypatch):
     monkeypatch.setattr(tmpsweep, "_docker_bin", lambda: None)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_usage_db(tmp_path, monkeypatch):
     """토큰 사용량 DB(`usagescan`, 이슈 #20436)를 라이브 `~/.watchdog/usage.db` 에서 뗀다."""
     monkeypatch.setattr(config, "USAGE_DB_PATH", str(tmp_path / "usage-test.db"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_app_console_id(tmp_path, monkeypatch):
     """폰 앱 콘솔 표지 파일(`applink`, 이슈 #20594)을 라이브 `~/.watchdog/app-console-id` 에서 뗀다 — `set_push` 를 부르는 시험이 운영 표지를
     덮어 산 콘솔의 알림이 끊기지 않게."""
     monkeypatch.setattr(config, "APP_CONSOLE_ID_PATH", str(tmp_path / "app-console-id-test"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_firebase_key(tmp_path, monkeypatch):
     """폰 앱 직접 보내기 키(`config.FIREBASE_KEY`, 이슈 #20594 판 2)를 라이브 `~/.watchdog/firebase-key.json` 에서 뗀다 — 이 PC 에 진짜 키가
     있어도 시험이 그것을 읽거나 그 키로 진짜 폰에 보내지 않게. 키가 있는 쪽을 재는 시험은 `applink.SENDER` 를 대역으로 갈아 끼운다."""
@@ -1098,7 +1171,20 @@ def _isolate_firebase_key(tmp_path, monkeypatch):
         monkeypatch.setattr(applink, "SENDER", fcm.Sender(path))
 
 
-@pytest.fixture(autouse=True)
+@every_test
+def _isolate_app_push_key(tmp_path, monkeypatch):
+    """관제소의 웹 푸시 키(`config.APP_PUSH_KEY`, 이슈 #20775)를 라이브 `~/.watchdog/app-push-key.pem` 에서 뗀다 — 시험이 운영 키를 읽거나
+    바꾸거나 그 키로 진짜 폰에 보내지 않게."""
+    path = str(tmp_path / "app-push-key-test.pem")                   # 없는 파일 — 꺼진 채로 시작한다
+    monkeypatch.setattr(config, "APP_PUSH_KEY", path)
+    monkeypatch.delenv("WATCHDOG_APP_PUSH_KEY", raising=False)
+    applink = sys.modules.get("applink")
+    if applink is not None:                                           # 이미 실렸으면 모듈에 하나인 보내개를 갈아 끼운다
+        import wppush
+        monkeypatch.setattr(applink, "WP_SENDER", wppush.Sender(path))
+
+
+@every_test
 def _isolate_acct_room(tmp_path, monkeypatch):
     """계정 여유 스냅숏(`acctroom`, 이슈 #20259)을 라이브 `~/.watchdog/acct-room.json` 에서 뗀다 —
     라이브 스냅숏이 기준을 넘으면 자동 발사 시험이 막힌다."""
@@ -1110,7 +1196,7 @@ def _isolate_acct_room(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "LIMIT_CARD_PATH", str(tmp_path / "limit-card-test.json"))   # 한도 알림 카드 판(이슈 #20290)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_merge_worker_spawn(monkeypatch):
     """`merge_queue.spawn_worker` 로 나가는 실 프로세스 발사를 항상 끊는다 —
     fail closed 스텁.
@@ -1132,7 +1218,7 @@ def _isolate_merge_worker_spawn(monkeypatch):
     return calls
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_repo_job_spawn(monkeypatch):
     """`batch._spawn_repo_job` 의 실 `systemd-run` 발사를 항상 끊는다 — `_isolate_merge_worker_spawn` 과 같은
     급이다(이슈 #1155). 띄운 유닛은 `batch.py --repo-job` 으로 **라이브 DB** 를 연다 — 테스트의 임시 DB 는
@@ -1144,7 +1230,7 @@ def _isolate_repo_job_spawn(monkeypatch):
     return calls
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _fake_launch_cwd(monkeypatch):
     """발사 자리(`repos.launch_cwd`)를 대역으로 세운다(이슈 #1155 Task 10). 진짜 판정은 등록 저장소를 못 풀면
     `NoLaunchRepo` 로 거절하는데, 테스트의 임시 DB 는 등록 행이 0 이다 — 발사를 지나가는 수백 테스트가 모두
@@ -1156,7 +1242,7 @@ def _fake_launch_cwd(monkeypatch):
                         helpers.FAKE_LAUNCH_CWD)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _fake_merge_repos(monkeypatch):
     """머지 저장소 행을 테스트 쪽 가짜 두 행(`helpers.FAKE_MERGE_REPOS`)으로 세운다(4단계 판 A, 이슈 #1084).
 
@@ -1182,11 +1268,12 @@ def _fake_merge_repos(monkeypatch):
     monkeypatch.setattr(gitlog, "GH_TO_KEY", gh)
     monkeypatch.setattr(gitlog, "KEY_TO_GH", {v: k for k, v in gh.items()})
     # 관제소가 든 저장소(이슈 #2294 판 A) — 진짜 값은 등록 행 체크아웃을 git 으로 재는데 가짜 행의 경로는 없는
-    # 자리라 늘 `("", "")` 다. 지금 자리의 값으로 세운다. 다른 값을 재는 테스트는 자기가 덮는다.
-    monkeypatch.setattr(config, "SELF_REPO", ("claude", "tools/watchdog"))
+    # 자리라 늘 `("", "")` 다. 지금 자리의 값으로 세운다. 다른 값을 재는 테스트는 자기가 덮는다. `setattr` 로 세우면 되돌릴 옛 값을
+    # 읽다가 `config.__getattr__` 이 시험마다 git 을 세 번 띄운다(이슈 #20770) — 모듈 사전에 바로 놓는다.
+    monkeypatch.setitem(vars(config), "SELF_REPO", ("claude", "tools/watchdog"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_merge_worker_repo_and_lock(tmp_path, monkeypatch, _fake_merge_repos):
     """`merge_worker` 가 **실 EdgeSquare 메인 체크아웃**과 **실 락 파일**로
     나가는 길을 항상 끊는다 — fail closed.
@@ -1230,12 +1317,12 @@ def _isolate_merge_worker_repo_and_lock(tmp_path, monkeypatch, _fake_merge_repos
     monkeypatch.setattr(merge_worker, "_ENTRY_STAMP", None)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_remote_run(tmp_path, monkeypatch, _fake_merge_repos):
     """실제 원격 호스트에 닿는 Popen 을 막는다. 막는 호스트는 덮기 전의 진짜 설정(노트북 laptop-run)에서 읽은
     `_REAL_REMOTE_HOSTS` 와 트리 안 플러그인의 팀 서버 호스트 `_TEAM_HOSTS` 를 합친 `_GUARD_HOSTS` 다(이슈 #1054).
     선례는 #178 — 테스트가 실제 143 에 실행기를 띄웠다. 원격 게이트(#803)의 설정·킬 스위치·세마포어 자리는 판 6 에서 걷었다 —
-    덮을 상수가 없다(킬 스위치 `config.PCRUN_OFF`·타워 자리 `config.PCRUN_SLOT_DIR` 은 다른 fixture 가 덮는다)."""
+    덮을 상수가 없다(킬 스위치 `config.PCRUN_OFF`·잠금 자리 `config.PCRUN_SLOT_DIR` 은 다른 fixture 가 덮는다)."""
     base = tmp_path / "no-remote-run"
     # 세션 안에서 돈 이 스위트가 claude-test 의 main() 을 불러도 타워 설정을 보고 진짜
     # 노트북으로 exec 하지 않게 한다.
@@ -1243,7 +1330,7 @@ def _isolate_remote_run(tmp_path, monkeypatch, _fake_merge_repos):
     monkeypatch.setattr(subprocess, "Popen", helpers.guard_popen(subprocess.Popen, _GUARD_HOSTS))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_talk_and_sessions(tmp_path, monkeypatch):
     """브리핑 산출물 격리(google 플러그인 `tests/isolate.py`)와 같은 이유(이슈 #619) — 대화 갈래가 읽는
     **라이브** 자원 셋을 뗀다. `/search` 는 `find_all` 에서 `talk` 을 무조건
@@ -1257,7 +1344,7 @@ def _isolate_talk_and_sessions(tmp_path, monkeypatch):
     # `watchdog-personal/mangru/tests/isolate.py`, 아래 `_plugin_isolation` 이 부른다.
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_search_dir(tmp_path, monkeypatch):
     """본문 색인 자리(이슈 #1382) — `config.SEARCH_DIR` 를 **없는** 임시 경로로 돌린다. 격리 없이
     색인기를 지나가는 테스트는 라이브 `~/.watchdog/search/search.db` 를 지우고 다시 짓는다(판이 다르면
@@ -1266,7 +1353,7 @@ def _isolate_search_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SEARCH_DIR", str(tmp_path / "search-index"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_docs_source(tmp_path, monkeypatch):
     """본문 색인기의 관제소 문서 자리(이슈 #2203) — `docs_page.INDEX_ROOT` 를 빈 임시 폴더로 돌린다. 격리 없이
     `sync_index()` 를 지나는 시험 19곳이 실제 `docs/` 900행(절 876, 문서 23)을 회차마다 새 색인에 넣는다. 문서를
@@ -1277,7 +1364,7 @@ def _isolate_docs_source(tmp_path, monkeypatch):
     monkeypatch.setattr(docs_page, "INDEX_ROOT", str(d))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_name_index(monkeypatch):
     """이름 색인(이슈 #1409 T4) — 저장소 밖 허용 자리(`config.SEARCH_PLACES`)를 비우고, 내건 색인과 색인기의 원천
     기억을 테스트마다 비운다. 격리 없이 색인기 회차(`sync_index()`)를 지나가는 테스트는 실 `~/Documents`·
@@ -1298,7 +1385,7 @@ def _isolate_name_index(monkeypatch):
     monkeypatch.setattr(indexer, "_GC_FULL_AT", None)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_branch_changes(monkeypatch):
     """브랜치·워크트리 변경분(이슈 #1722) — 색인기 원천 `changes` 의 회차 기억(잰 브랜치·워크트리, 순회)과 검색 쪽의
     목록 기억을 테스트마다 비운다. 안 비우면 앞 테스트가 잰 슬롯을 다음 테스트의 회차가 다시 쓴다."""
@@ -1310,7 +1397,7 @@ def _isolate_branch_changes(monkeypatch):
     monkeypatch.setattr(branchsearch, "_LOADED", [None])
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_batch_tables(monkeypatch, tmp_path):
     """배치 표 넷과 지연 등록 상태를 테스트마다 핵심 기준으로 돌린다(판 D, Task 1+2 리뷰).
 
@@ -1385,7 +1472,7 @@ def _isolate_batch_tables(monkeypatch, tmp_path):
     monkeypatch.setattr(prompt_pieces, "_LAZY_LOADED", True)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _plugin_isolation(tmp_path, monkeypatch):
     """켜진 플러그인의 `tests/isolate.py::isolate(monkeypatch, tmp_path)` 를 모두 부른다.
     루트 conftest 가 플러그인 모듈을 import 하지 않게 하는 자리다(경계 그물)."""
@@ -1400,7 +1487,7 @@ def _plugin_isolation(tmp_path, monkeypatch):
         mod.isolate(monkeypatch, tmp_path)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _fresh_drivers(monkeypatch):
     """구동기 표(`driver._TABLE`, 이슈 #20632)를 테스트마다 비우고 콘솔 밖 싣기는 「이미 했다」로 둔다 — 구동기가 필요한 테스트는
     스스로 넣는다(`helpers.fake_driver`). 가짜 구동기가 이 프로세스에서 띄운 `sleep` 은 테스트가 져도 여기서 거둔다."""
@@ -1414,7 +1501,7 @@ def _fresh_drivers(monkeypatch):
         core.reap()
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_merge_push_probes(monkeypatch):
     """「지금 push」 카드(이슈 #240 B2)가 `/merge` 렌더마다 두 subprocess 를
     탄다 — `git fetch origin`(실 저장소·네트워크)과 `holiday_guard.py`(휴일
@@ -1430,7 +1517,7 @@ def _isolate_merge_push_probes(monkeypatch):
     monkeypatch.setattr(merge_queue, "_holiday_rc", lambda: 0)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _fresh_fetchstate():
     """받기 번호·상태(`fetchstate`, 이슈 #1374)는 모듈 메모리다 — `/merge` 렌더를 지나는 앞 테스트가 센 번호와
     실패 기록이 다음 테스트의 상태 글·결과 문장으로 새지 않게 테스트마다 콘솔 재시작처럼 비운다."""
@@ -1440,7 +1527,7 @@ def _fresh_fetchstate():
     fetchstate._reset()
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _fresh_code_memos():
     """`/code` 첫 화면의 기억(이슈 #20060 판 4) — 브랜치 줄(`codeview._ROW_MEMO`)·커밋 메타(`_META_MEMO`)·`user.name`·git
     common dir(`remotebranch.reset_memos`)도 모듈 메모리다. 같은 경로·같은 키를 쓰는 테스트끼리 앞 값이 새지 않게 비운다
@@ -1457,7 +1544,7 @@ def _fresh_code_memos():
     clear()
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _fresh_codeseen():
     """본 뒤 셈 캐시(`codeseen._COUNTS`, 이슈 #1374)도 모듈 메모리다 — 키가 (저장소 키, sha, sha) 라 임시 저장소를
     갈아 쓰는 테스트끼리 같은 키 `edge` 의 앞 값이 새지 않게 비운다."""
@@ -1467,7 +1554,7 @@ def _fresh_codeseen():
     codeseen._reset()
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_code_cache(tmp_path, monkeypatch):
     """코드 스냅샷 캐시(이슈 #341)는 실 디스크 `~/.watchdog/code-cache` 에 340MB
     를 푼다 — 테스트가 그 자리를 건드리면 안 된다."""
@@ -1491,7 +1578,7 @@ def _isolate_code_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CODE_LATEST_WORKTREE", str(tmp_path / "no-latest-develop"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_code_preview_cache(tmp_path, monkeypatch):
     """재생성한 wpack 모듈 캐시(이슈 #380 Task 15)도 같은 이유로 뗀다.
 
@@ -1503,14 +1590,14 @@ def _isolate_code_preview_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CODE_PREVIEW_ROOT", str(tmp_path / "code-preview"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _isolate_gatelog_dir(tmp_path, monkeypatch):
     # 격리 없이 두면 prune 이 라이브 ~/.watchdog/merge-gate 를 지운다 — 조회가 아니라
     # 파괴다(_isolate_worktree_archive 와 같은 논거).
     monkeypatch.setattr(gatelog, "DIR", str(tmp_path / "merge-gate-test"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_live_worktree_probe(monkeypatch):
     """화면 입구 빌더(이슈 #715)가 **살아 있는 저장소의 git 을 치는 길**을 막는다.
 
@@ -1582,7 +1669,7 @@ def tls_pki(tmp_path_factory):
     return make_test_pki(tmp_path_factory.mktemp("pki"))
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_temp_give_thread(monkeypatch):
     """임시 조수 넘기기 스레드(`tempsec._spawn`, 이슈 #20111 판 3)를 띄우지 않고 받은 글 행 번호만 쌓는다. 진짜 스레드는 시험이
     끝난 뒤에도 돌 수 있고 그때는 발사 대역이 풀려 진짜 세션을 띄운다. 넘기기를 재는 시험은 `tempsec.give` 를 직접 부르거나
@@ -1596,7 +1683,7 @@ def _no_temp_give_thread(monkeypatch):
     return got
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_chat_hold_thread(monkeypatch):
     """들고 있던 글을 넘기는 타이머(`chathold._spawn`, 이슈 #20705)를 띄우지 않고 받은 몸통만 쌓는다 — 진짜 스레드는 다음 시험의 임시
     DB 를 열고 진짜 소켓에 보낸다. 넘기기를 재는 시험은 `chathold.tick` 을 직접 부른다. 타이머의 기억도 시험마다 비운다."""
@@ -1609,7 +1696,7 @@ def _no_chat_hold_thread(monkeypatch):
     return got
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_force_relay_thread(monkeypatch):
     """새 세션으로 넘어가기 스레드(`forcerelay._spawn`, 이슈 #20300)를 띄우지 않고 받은 relay 행 번호만 쌓는다. 진짜 스레드는
     시험이 끝난 뒤에도 돌 수 있고 그때는 대역이 풀려 진짜 세션을 끄고 띄운다. 넘기기를 재는 시험은 `forcerelay.run` 을 직접
@@ -1620,7 +1707,7 @@ def _no_force_relay_thread(monkeypatch):
     return got
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_force_relay_deliver(monkeypatch):
     """받아 둔 글 넘기기 스레드(`forcerelay._spawn_deliver`, 발사 길의 `adopt`)를 띄우지 않고 받은 (이슈, bg) 만 쌓는다 — 진짜
     스레드는 등록부를 60초 기다리고 진짜 소켓에 보낸다. 넘기기를 재는 시험은 `forcerelay.deliver_when_up` 을 직접 부른다."""
@@ -1630,7 +1717,7 @@ def _no_force_relay_deliver(monkeypatch):
     return got
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_force_relay_kill(monkeypatch):
     """넘기기의 프로세스 끝내기 신호(`forcerelay._kill`)는 시험에서 늘 실패다 — 진짜 pid 에 SIGTERM·SIGKILL 이 가지 않게.
     `os.kill` 자체를 덮지 않는 까닭은 그 이름이 모든 모듈이 함께 쓰는 하나라서다(subprocess 의 끝내기까지 막는다)."""
@@ -1641,7 +1728,7 @@ def _no_force_relay_kill(monkeypatch):
     monkeypatch.setattr(forcerelay, "_kill", _boom)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_coord_poke(monkeypatch):
     """조각 사건 찌르기(이슈 #841)는 운영 콘솔로 HTTP 를 보낸다 — 테스트는 부른 횟수만 센다."""
     pokes = []
@@ -1649,7 +1736,7 @@ def _no_coord_poke(monkeypatch):
     return pokes
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_coord_call_via_console(monkeypatch):
     """콘솔 밖 조정자 호출(이슈 #841, `coord.call_via_console`)도 `coord.poke` 처럼 운영 콘솔
     (`OPS_SVC_BASE`)에 진짜 토큰(`config.TOKEN_PATH`)으로 HTTP 를 보낸다 — 안 막으면 콘솔 밖 갈래를
@@ -1664,7 +1751,7 @@ def _no_coord_call_via_console(monkeypatch):
     return calls
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_coord_deliver_thread(monkeypatch):
     """배달 스레드(`coord.deliver_async`, 이슈 #841)를 띄우지 않고 부른 횟수만 센다. 진짜 스레드는
     테스트가 끝난 뒤에도 돌 수 있다 — 그때는 monkeypatch 가 풀려 `tracker.DB_PATH` 가 라이브 DB 라,
@@ -1675,7 +1762,7 @@ def _no_coord_deliver_thread(monkeypatch):
     return started
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _no_console_threads(monkeypatch):
     """콘솔이 뜰 때 띄우는 데몬 스레드들 — 대기 일 고리(`console._local_queue`, 15초)·본문 색인기
     (`console._search_indexer`, 이슈 #1382)·화면 신선도 감시기(`console._fresh_watcher`, 이슈 #20004)·타워 수집기
@@ -1726,7 +1813,7 @@ def _no_console_threads(monkeypatch):
     return started
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _menu_caches(monkeypatch):
     """내 메뉴·첫 화면·「도구 모두」 차례와 묶음(`_TOOLS`, 이슈 #20514) 캐시와 그것에서 파생한 manifest 를 시험마다 되돌린다(이슈 #20203). `console.main()` 을 부르는 시험은
     빈 DB 로 `mymenu.warm` 을 돌아 기본 메뉴(행 없음 → `mymenu.DEFAULT_MENU`)를 캐시에 남기는데, 안 되돌리면 같은 일꾼의
@@ -1744,7 +1831,7 @@ def _menu_caches(monkeypatch):
     monkeypatch.setattr(ui, "_MY_LINKS", ui._MY_LINKS)
 
 
-@pytest.fixture(autouse=True)
+@every_test
 def _fresh_commit_memo(monkeypatch):
     """커밋 발견분 메모(`commits.remember`, 이슈 #2245 설계 6.6)는 콘솔(시험 프로세스) 메모리이고 이슈 번호가 열쇠라, 한 시험의
     정보 면·대화 면 GET 이 남긴 값이 같은 번호를 쓰는 다른 시험의 `talkflow.build` 로 새지 않게 시험마다 비운다."""

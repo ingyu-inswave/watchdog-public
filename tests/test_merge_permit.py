@@ -11,6 +11,7 @@ import time
 import pytest
 
 import config
+import helpers
 import merge_queue
 import merge_worker
 import tracker
@@ -614,12 +615,12 @@ def test_the_rule_is_the_one_the_session_hook_uses(far, lab):  # noqa: F811
         assert merge_worker.permit_late() == ("", False)
 
 
-# ── 무거운 시험 줄이 켜진 집 ────────────────────────────────────────────────
+# ── 무거운 시험 줄에 서는 집 ────────────────────────────────────────────────
 
 @pytest.fixture
 def lined(far, q, lab):  # noqa: F811
-    """줄이 켜졌다. `call(rid)` 는 펌프 대신 그 요청을 이 PC 로 부른다."""
-    tracker.setting_set(q.conn, "line.on", "1")
+    """요청이 줄에 선다. `call(rid)` 는 펌프 대신 그 요청을 이 PC 로 부른다."""
+    helpers.take_seat(q.mp, None)
 
     def call(rid):
         called = q.conn.execute("UPDATE pc_run SET pc=?, called=? WHERE waiter=? AND state='queued'", (PC, time.time(), f"merge:{rid}"))
@@ -676,8 +677,8 @@ def test_the_hold_tail_stays_last_over_a_wait(far, q, lab):  # noqa: F811
     rid, _before = ask(q, lab)
     was = "대기: 까닭 — 올리지 않았다 · 못 올림 1번째 · 워커 멈춤 2/3 · 보류 1/3 유지"
     tracker.merge_req_mark(q.conn, rid, "running", was)
-    merge_worker._wait_held(q.conn, rid, q.req(rid), merge_worker.HEAVY_WAIT, was)
-    assert q.req(rid)["detail"] == merge_worker.HEAVY_WAIT + " · 못 올림 1번째 · 워커 멈춤 2/3 · 보류 1/3 유지"
+    merge_worker._wait_held(q.conn, rid, q.req(rid), merge_worker.ROOM_WAIT_PREFIX + "2GB", was)
+    assert q.req(rid)["detail"] == merge_worker.ROOM_WAIT_PREFIX + "2GB" + " · 못 올림 1번째 · 워커 멈춤 2/3 · 보류 1/3 유지"
 
 
 # ── 밀 일이 없어진 행과 거듭 말하지 않기 ────────────────────────────────────

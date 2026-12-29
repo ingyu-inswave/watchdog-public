@@ -479,7 +479,7 @@ def test_time_words():
     assert cs.hm("") == "" and cs.when("", NOW) == "" and cs.when("bad", NOW) == ""
 
 
-# ── 배치 게이트의 PC 자리 기다림(이슈 #20631) ─────────────────────────────────
+# ── 배치 게이트가 시험 줄에서 기다림(이슈 #20631·#2669) ─────────────────────────────────
 
 def test_running_gate_says_what_it_waits_for():
     before = _req(2185, 2407, "edge", "merged", E1, updated="2026-12-05T17:00:00")
@@ -488,8 +488,8 @@ def test_running_gate_says_what_it_waits_for():
     def judge(req, waiting):
         return cs.judge(req, _rf("edge", pre=frozenset({E1}), push_next="2026-12-07T07:00:00", gate=_gate(
             running_since="2026-12-05T17:20:00", next="2026-12-07T06:20:00", waiting=waiting)), NOW)
-    it = judge(before, "lg 자리 기다림 · 3분")
-    assert (it["k"], it["word"], it["det"]) == ("run", "배치 게이트 도는 중", "EdgeSquare 배치 게이트가 lg 자리 기다림 · 3분")
-    assert any("lg 자리 기다림 · 3분" in s[2] for s in it["steps"] if s[1] == "배치 게이트")
+    it = judge(before, "시험 줄 1번째 · 3분째")
+    assert (it["k"], it["word"], it["det"]) == ("run", "배치 게이트 도는 중", "EdgeSquare 배치 게이트가 시험 줄 1번째 · 3분째")
+    assert any("시험 줄 1번째 · 3분째" in s[2] for s in it["steps"] if s[1] == "배치 게이트")
     assert judge(before, "")["det"] == "EdgeSquare 17:20 시작 · 월 07:00 push 예정"
-    assert judge(after, "lg 자리 기다림 · 3분") == judge(after, "")
+    assert judge(after, "시험 줄 1번째 · 3분째") == judge(after, "")

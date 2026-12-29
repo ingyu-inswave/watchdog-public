@@ -1,13 +1,20 @@
 """cache — fragment 캐시의 계약: 없음/깨짐/만료를 전부 None 하나로, 저장은
 원자, cached() 는 fresh 로만 우회. conftest 의 _isolate_cache_dir 가 라이브
 ~/.watchdog/cache 를 지킨다."""
+import collections
+import copy
+import json
 import os
 import sys
 import threading
 import time
+import types
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import cache
+import frozenjson
 
 
 def test_roundtrip_returns_rows_and_age():
@@ -443,3 +450,91 @@ def test_pytest_temp_cache_dir_is_removed_when_process_ends(tmp_path):
     assert os.path.basename(out[0]).startswith("watchdog-cache-pytest-") and out[0].startswith(str(tmp))
     assert out[1] == "True"                          # 자식이 끝나도 부모의 자리는 남는다
     assert os.listdir(tmp) == []                     # 부모가 끝나면 지워진다
+
+
+# ── 안 바뀐 큰 파일은 다시 풀지 않는다(이슈 #20673) ──
+
+@pytest.fixture
+def parses(monkeypatch):
+    """`cache` 가 JSON 을 푼 수 — 시험 그물(`frozenjson`)을 걷고 빈 기억에서 센다."""
+    monkeypatch.setattr(cache, "read_json", frozenjson._real)
+    monkeypatch.setattr(cache, "_PARSED", collections.OrderedDict())
+    real, n = json.load, []
+    monkeypatch.setattr(cache, "json", types.SimpleNamespace(load=lambda f: n.append(f.name) or real(f), dump=json.dump))
+    return n
+
+
+BIG = [{"n": i, "pad": "가" * 40} for i in range(1000)]
+
+
+def test_unchanged_big_file_is_parsed_once(parses):
+    cache.save("big", BIG)
+    assert os.path.getsize(cache._path("big")) >= cache.KEEP_MIN
+    got = [cache.load("big")[0] for _ in range(3)]
+    assert got == [BIG] * 3 and len(parses) == 1
+    cache.cached("big", lambda: 1 / 0, ttl=60)
+    assert len(parses) == 1
+
+
+def test_expired_file_is_parsed_once_too(parses, monkeypatch):
+    """만료된 캐시는 신선 판정과 낡은 값 읽기로 두 번 불렸다."""
+    cache.save("big", BIG)
+    monkeypatch.setattr(cache, "_refresh_async", lambda *_a, **_k: None)
+    real = time.time
+    monkeypatch.setattr(cache.time, "time", lambda: real() + 500)
+    rows, age, _err, refreshing = cache.cached("big", lambda: 1 / 0, ttl=60)
+    assert rows == BIG and age >= 500 and refreshing and len(parses) == 1
+
+
+def test_changed_file_is_parsed_again(parses):
+    """같은 크기로 바뀌어도, 시각까지 같아도(inode 가 다르다) 새 값을 준다."""
+    cache.save("big", BIG)
+    cache.load("big")
+    st = os.stat(cache._path("big"))
+    new = [dict(BIG[0], pad="나" * 40)] + BIG[1:]
+    cache.save("big", new)
+    os.utime(cache._path("big"), ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert cache.load("big")[0] == new and len(parses) == 2
+
+
+def test_age_still_grows_on_a_kept_file(parses, monkeypatch):
+    cache.save("big", BIG)
+    cache.load("big")
+    real = time.time
+    monkeypatch.setattr(cache.time, "time", lambda: real() + 100)
+    assert cache.load("big")[1] in (100, 101)
+    assert cache.load("big", ttl=50) is None
+
+
+def test_removed_file_is_forgotten(parses):
+    cache.save("big", BIG)
+    cache.load("big")
+    cache.invalidate("big")
+    assert cache.load("big") is None and not cache._PARSED
+
+
+def test_small_files_are_not_kept_and_big_ones_are_capped(parses, monkeypatch):
+    cache.save("small", [1])
+    cache.load("small")
+    assert not cache._PARSED
+    monkeypatch.setattr(cache, "KEEP_MAX", 2)
+    for n in ("a", "b", "c"):
+        cache.save(n, BIG)
+    for n in ("a", "b", "a", "c"):          # 오래 안 읽은 b 가 밀린다
+        cache.load(n)
+    assert [os.path.basename(p) for p in cache._PARSED] == ["a.json", "c.json"]
+
+
+def test_rows_read_from_cache_refuse_a_change():
+    """시험의 그물 — 받은 값을 고치면 그 자리를 적고 진다. 베낀 것은 고쳐도 된다."""
+    cache.save("x", {"rows": [{"a": 1}]})
+    got = cache.load("x")[0]
+    dict(got["rows"][0])["a"] = 2
+    copy.deepcopy(got)["rows"].append(1)
+    list(got["rows"]).clear()
+    assert json.loads(json.dumps(got)) == {"rows": [{"a": 1}]} == got
+    for change in (lambda: got["rows"][0].update(a=2), lambda: got["rows"].append(1), lambda: got.pop("rows"), lambda: got["rows"].sort()):
+        with pytest.raises(frozenjson.SharedJsonChanged):
+            change()
+    said = frozenjson.take()
+    assert len(said) == 4 and all("test_cache.py" in r for r in said)

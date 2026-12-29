@@ -16,6 +16,7 @@ import time
 import traceback
 import urllib.parse
 
+import config
 import consolecopy_restore
 import copystate
 import heavyline
@@ -118,10 +119,10 @@ def status(p):
 
 
 # ── 시험 줄 ──────────────────────────────────────────────────────────────────
-# `line` 은 `linestate.for_view` 의 것이다 — None 이면 줄이 꺼져 카드가 등록 값 그대로고, `{"unread": True}` 면 받는지와 비었는지를 모른다.
+# `line` 은 `linestate.for_view` 의 것이다 — `{"unread": True}` 거나 안 넘겼으면(None) 받는지와 비었는지를 모른다.
 
 def _lined(line):
-    """겹쳐 그릴 줄이 있나 — 켜졌고 읽었다."""
+    """줄을 읽었나."""
     return bool(line) and not line.get("unread")
 
 
@@ -133,21 +134,23 @@ def _on_pc(p, line):
 def _state(p, line):
     """카드와 한눈 줄의 상태 → `(낱말, 아이콘, 색)` — 받는 PC 만 줄이 덮어쓴다. 까닭이 있는 PC 의 낱말은 `status` 그대로다."""
     got = status(p)
-    if got[0] != "받는다" or not line:
+    if got[0] != "받는다":
         return got
-    if line.get("unread"):
+    if not _lined(line):
         return linewords.UNREAD, "sync", "mut"
     return ("시험 도는 중", "progress_activity", "mut") if _on_pc(p, line) else got
 
 
-def _seats(p, line):
-    """`(빈 실행 자리, 자리 수)` — 줄이 켜진 동안은 PC 마다 하나다. 못 읽으면 `(None, None)`."""
-    if not line:
-        return p["free"], p["slots"]
-    if line.get("unread"):
-        return None, None
+def _heavy(p, line):
+    """무거운 시험 한 마디 — PC 마다 한 번에 하나라 수가 없다."""
+    if not p["slots"]:
+        return "안 받는다"
+    if not _lined(line):
+        return linewords.UNREAD
+    if _on_pc(p, line):
+        return "도는 중"
     # 열린 PC 인지는 줄이 보내는 규칙 그대로다 — 과부하만인 PC 에는 줄이 그래도 보낸다
-    return (max(0, 1 - len(_on_pc(p, line))) if heavyline.open_pcs([p]) else 0), 1
+    return "비었다" if heavyline.open_pcs([p]) else "안 받는다"
 
 
 # ── 글 조각 ───────────────────────────────────────────────────────────────────
@@ -209,6 +212,8 @@ def hint(code, p, now):
         return f"사내망({p.get('only_on_net')})에 붙으면 30초 안에 다시 받는다"
     if code == "closed":
         return "PC 앞에서 python3 ~/.local/share/watchdog-pc/pcagent.py open 으로 연다"
+    if code == "noheavy":
+        return "설정의 이 PC 고치기에서 「무거운 시험」을 「받는다」로 바꾸면 다시 받는다"
     if code == "busy":
         return _busy_hint(p.get("sample") or {})
     if code in pcnet.CODES:                 # 관제소 PC 가 넘으면 무거운 실행만 멈춘다(`pcpick._LATE` 는 작업자 몫, 이슈 #20768)
@@ -654,7 +659,7 @@ def _session_body(token, p, got, now, v, f):
             + step(3, "이어진 뒤 확인", "", "확인하는 중", back) + _rung("wait", "세션을 받는다", "아직 — 새 세션을 안 보낸다") + "</ol>" + dial
             + (f'<h4 class="pc-h4">막지 않는 알림 {len(notes)}</h4>{_notes(notes)}' if notes and at == 3 else "")
             + (_repo_list(p, f["repos"]) if at == 3 and st["repos"] else "") + tail
-            + ('<p class="pc-at">그동안에도 무거운 실행은 그대로 받는다.</p>' if p["takes"] else ""))
+            + ('<p class="pc-at">그동안에도 무거운 실행은 그대로 받는다.</p>' if p["takes"] and p["slots"] else ""))
 
 
 def _stop_box(token, p, f, delete=False):
@@ -669,7 +674,7 @@ def _stop_box(token, p, f, delete=False):
             f'<div class="pc-ask{cls}" role="group" aria-label="{ui.esc(what)} 확인"><p><b>{ui.esc(name)} 에 새 세션을 띄우지 않는다.</b> '
             f'{"정리가 끝나면 등록에서 지운다." if delete else "정리가 끝나면 무거운 실행만 받는다."}</p><p>{live}</p>'
             f'<p class="s12">그 뒤 {ui.esc(homes)}다리와 작업 허가를 거둔다. 관제소가 보낸 Claude 로그인도 거두고, 거기서 따로 한 로그인은 그대로 둔다. 워크트리와 커밋은 {ui.esc(name)} 에 남는다.'
-            f'{" PC 쪽 키 줄과 pcagent 는 그 PC 에서 따로 지운다(설치 안내 「되돌리기」)." if delete else ""}</p>'
+            f'{" PC 쪽 키 줄과 pcagent 는 그 PC 에서 따로 지운다(설치 안내 「되돌리기」)." if delete else ""}</p>{_net_max_after(p) if delete else ""}'
             + _far_form("leave", token, name, f'<button class="pbtn{cls}" type="submit">{ui.icon(ic)}{go}</button>', **fields) + "</div></details>")
 
 
@@ -856,6 +861,21 @@ def _perf_link(p, back):
     return f'<a class="perf-go" href="{ui.esc(ui.addr(perf_view.PATH + "?pc=" + p["name"]))}">성능 보기</a>'
 
 
+def _net_max(p):
+    """카드의 최대 속도(이슈 #20768) → `(값 줄, 그 아래의 까닭과 명령)`. 정하지 않았고 걸려 있지도 않으면 둘 다 빈 글이다."""
+    v = pcs.net_max_view(p, p.get("sample"), config.WD_DIR)
+    if not v:
+        return "", ""
+    head, _, tail = v["text"].removeprefix("최대 속도 ").partition(" · ")
+    hot = ' class="over"' if v["state"] in ("wait", "left") else ""
+    row = (f'<div class="kv"><dt>최대 속도</dt><dd><b{hot}>{ui.esc(head)}</b>'
+           + (f' <span class="u">{ui.esc(tail)}</span>' if tail else "") + "</dd></div>")
+    if not v["why"]:
+        return row, ""
+    cmd = f'<code class="cmd">{ui.esc(v["cmd"])}</code>' if v["cmd"] else ""          # 점검 칸의 명령과 같은 꼴이다
+    return row, f'<ul class="ck"><li class="{"no" if cmd else "note"}"><p>{ui.esc(v["why"])}</p>{cmd}</li></ul>'
+
+
 def _vals(p, now, line=None, f=None):
     s = p["sample"]
     l15 = s.get("load15_core")
@@ -886,10 +906,10 @@ def _vals(p, now, line=None, f=None):
         cap, hot = p.get(col) or 0, code in capped
         notes = ["GB", *([] if cap else ["한도 없음"]), *(["넘음"] if hot else []), *tail]      # 넘은 것은 색만으로 말하지 않는다
         return f'{b(pcnet.gb(t[key]), hot)}{f" / {cap}" if cap else ""} <span class="u">{" · ".join(notes)}</span>'
-    free, slots = _seats(p, line)
+    top, why = _net_max(p)
     return ('<dl class="vals">'
             + ("" if not _receives(f) else kv("빈 세션 자리", f'{b("모름" if _blind(p, f) else max(0, p["session_slots"] - f["n"]))} / {p["session_slots"]}'))
-            + kv("빈 실행 자리", b(linewords.UNREAD) if free is None else f'{b(free)} / {slots}')
+            + kv("무거운 시험", b(_heavy(p, line)))
             + kv('부하 <span class="u">코어당</span>',
                  f'{b(_num(s.get("load5_core"), "{:.2f}"))} <span class="u">5분{" 바쁨" if p.get("crowded") else ""}</span> · '
                  f'<span{over if over15 else ""}>{_num(l15, "{:.2f}")}</span> <span class="u">15분</span>')
@@ -898,7 +918,7 @@ def _vals(p, now, line=None, f=None):
             + kv("메모리 기다림", f'{b(_pct(pm), over_pm)} <span class="u">1분</span>')
             + kv("오늘 주고받은 양", used("cap_day", "day", "net_cap_gb", seen))
             + kv("최근 1시간", used("cap_hour", "hour", "net_hour_gb"))
-            + "</dl>")
+            + top + "</dl>" + why)
 
 
 def _why(p, now):
@@ -920,7 +940,7 @@ def _jobs_tag(p):
 
 
 def _line_pruns(p, line, board):
-    """줄이 켜진 카드의 아래쪽(판단서 9절) — 도는 것, 이 PC 가 받을 수 있는 기다림, 「줄에서 보기」."""
+    """줄을 읽은 카드의 아래쪽(판단서 9절) — 도는 것, 이 PC 가 받을 수 있는 기다림, 「줄에서 보기」."""
     name = p["name"]
     here = next((x["name"] for x in board if x.get("ssh") == "local"), "tower")
 
@@ -954,22 +974,18 @@ def _line_pruns(p, line, board):
 
 
 def _pruns(p, now):
-    """도는 실행 줄(이슈 #20228 판 3) — 오래 돈 순 셋까지 `<저장소> <종류> · #<이슈> · <n>분째`, 넘으면 `… 그리고 n건`. 그 아래 이 PC 의
-    자리를 기다리는 실행 셋까지 `기다림 · <저장소> <종류> · #<이슈> · <n>분`(이슈 #20631). 둘 다 없으면 빈 글."""
+    """줄을 못 읽은 카드의 도는 실행 줄(이슈 #20228 판 3) — 오래 돈 순 셋까지 `<저장소> <종류> · #<이슈> · <n>분째`, 넘으면 `… 그리고 n건`.
+    없으면 빈 글."""
     runs = sorted(p.get("runs") or [], key=lambda r: pcs.run_started(r, now))
-    waits = sorted(p.get("waits") or [], key=lambda w: -w["mins"])
-    if not runs and not waits:
+    if not runs:
         return ""
 
-    def line(r, tail, head=""):
-        bits = [head, f'{r.get("repo") or ""} {r.get("kind") or ""}'.strip(), f'#{r["issue_id"]}' if r.get("issue_id") else "", tail]
+    def line(r):
+        bits = [f'{r.get("repo") or ""} {r.get("kind") or ""}'.strip(), f'#{r["issue_id"]}' if r.get("issue_id") else "", f"{pcs.run_mins(r, now)}분째"]
         return f'<li>{ui.esc(" · ".join(b for b in bits if b))}</li>'
-    lis = [line(r, f"{pcs.run_mins(r, now)}분째") for r in runs[:_RUNS_SHOWN]]
+    lis = [line(r) for r in runs[:_RUNS_SHOWN]]
     if len(runs) > _RUNS_SHOWN:
         lis.append(f"<li>… 그리고 {len(runs) - _RUNS_SHOWN}건</li>")
-    lis += [line(w, f'{w["mins"]}분' if w["mins"] else "", "기다림") for w in waits[:_RUNS_SHOWN]]
-    if len(waits) > _RUNS_SHOWN:
-        lis.append(f"<li>… 그리고 기다림 {len(waits) - _RUNS_SHOWN}건</li>")
     return '<ul class="pruns">' + "".join(lis) + "</ul>"
 
 
@@ -1001,6 +1017,9 @@ def _card(p, now, token, line=None, board=(), v=None, f=None):
         h += _vals(p, now, line, f)
     elif p.get("kind") is not None and p.get("kind") != "ok":
         h += '<p class="novals">값 없음 — 닿으면 다음에 잴 때 찬다</p>'
+    if not p.get("sample"):
+        top, why = _net_max(p)
+        h += f'<dl class="vals">{top}</dl>{why}' if top else ""
     tail = _line_pruns(p, line, board) if _lined(line) else _pruns(p, now)
     if _receives(f):
         tail += ('<dl class="goes"><div><dt>세션을 받는 저장소</dt><dd>'
@@ -1013,8 +1032,7 @@ def _glance(board, line=None):
     out = []
     for p in board:
         word, ic, tone = _state(p, line)
-        free, slots = _seats(p, line)
-        seats = linewords.UNREAD if free is None else f"{free} / {slots}"
+        heavy = _heavy(p, line)
         s = p.get("sample") or {}
         if p["takes"] and s:
             l2 = f'부하 {_num(s.get("load5_core"), "{:.2f}")} · 메모리 {_gib(s.get("mem_avail"))} GiB 쓸 수 있음'
@@ -1023,7 +1041,7 @@ def _glance(board, line=None):
         out.append(f'<li><a href="#pc-{ui.esc(p["name"])}" data-jump>'
                    f'<span class="msr st {tone}" aria-hidden="true">{ic}</span>'
                    f'<span class="l1"><b>{ui.esc(_nm(p))}</b><span class="st {tone}">{word}</span></span>'
-                   f'<span class="fr">빈 자리 {seats}</span><span class="l2">{ui.esc(l2)}</span></a></li>')
+                   f'<span class="fr">{"" if heavy in word else "무거운 시험 " + heavy}</span><span class="l2">{ui.esc(l2)}</span></a></li>')
     return '<ul class="glance" aria-label="PC 한눈에">' + "".join(out) + "</ul>"
 
 
@@ -1060,9 +1078,9 @@ def _body(board, now, token, error, line=None, v=None, far=None):
     taking = [p for p in board if p["takes"]]
     nots = [p for p in board if not p["takes"]]
     h = _lost_bands(token, board, now, "pc") + _stale_band(board, now) + _idle_band(v)
-    frees = [_seats(p, line)[0] for p in (board if line else taking)]     # 줄이 켜지면 닫힌 PC 는 0 이라 다 더해도 열린 PC 의 수다
+    free = sum(_heavy(p, line) == "비었다" for p in board) if _lined(line) else linewords.UNREAD
     h += (f'<div class="sum"><p>일을 받는 PC <b class="num">{len(taking)}</b> / {len(board)} · '
-          f'빈 실행 자리 <b class="num">{linewords.UNREAD if None in frees else sum(frees)}</b></p>')
+          f'비어 있는 PC <b class="num">{free}</b></p>')
     if nots:
         h += ('<p class="sumwhy">안 받는 PC — '
               + " · ".join(f'<a href="#pc-{ui.esc(p["name"])}" data-jump>{ui.esc(_nm(p))}</a> {status(p)[0]}' for p in nots)
@@ -1070,7 +1088,7 @@ def _body(board, now, token, error, line=None, v=None, far=None):
     h += _glance(board, line) + "</div>"
     h += '<div class="pgrid" data-rows>' + "".join(_card(p, now, token, line, board, v, _far(far, p)) for p in board) + "</div>" + _repos(v, now, why=False)
     h += (f'<p class="foot">과부하 — 15분 부하 코어당 {pcs.LOAD15_PER_CORE_MAX:g} · 메모리 기다림(1분) {pcs.PSI_MEM60_MAX:g}% · '
-          f'쓸 수 있는 메모리 {pcs.MEM_AVAIL_MIN_PCT:g}% 가운데 하나를 넘으면. 바쁨으로 뜬 PC 도 일을 받지만 도는 실행이 없는 PC, 안 바쁜 PC 순으로 먼저 받는다. '
+          f'쓸 수 있는 메모리 {pcs.MEM_AVAIL_MIN_PCT:g}% 가운데 하나를 넘으면. 바쁨으로 뜬 PC 도 일을 받는다. '
           f'늘 켜 둔 PC 가 닿지 않으면 5분 점검에서 두 번 이어진 뒤 '
           f'알린다. 등록은 {_settings_link()}.</p>')
     return h
@@ -1142,8 +1160,6 @@ def render_page(board, *, bad, warn, now, token, error="", line=None, goes=None,
     """현황 PC 탭 한 장. `board` 는 `pcs.current_board` 꼴, 못 읽었으면 None(그때 `error` 가 까닭 글). `bad`·`warn` 은 다른 두 탭의
     표지(`perf_view.tabs`). `line` 은 `linestate.for_view` 의 것이다(시험 줄, 이슈 #2669), `goes` 는 `goes_of`, `far` 는 `far_of` 의 답이다. 쪽 전체가 `REFRESH_S` 마다 다시 그려지고 메뉴가 열려 있으면 `web/fresh.js` 가 미룬다.
     키(`o`·메뉴 `1~4`)와 한눈 줄 누름의 포커스 옮기기는 `web/pcs.js`, 메뉴 바깥 누름·Esc·화살표는 `web/rowmenu.js` 다."""
-    if line and line.get("on") is False:      # 꺼진 줄은 겹쳐 그릴 것이 없다
-        line = None
     body = (f"<style>{ui.INFRA_CSS}{ui.PCS_CSS}</style>"
             + perf_view.tabs("pc", bad=bad, warn=warn, sub=f"{REFRESH_S}초마다 · {_when(now, now, secs=True)}", pc_bad=trouble(board))
             + f'<div class="pcs" data-pcs>{_copy_band(board, now)}{_failed_band(far)}{_body(board, now, token, error, line, goes, far)}</div>'
@@ -1162,7 +1178,7 @@ _PAT_SSH = r"local|([A-Za-z0-9][A-Za-z0-9._\-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9.\-]
 _PAT_NET = r"[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?"
 _PAT_DIR = r"\/[A-Za-z0-9._\/\-]{1,200}"   # 앞 `\/` — `/` 로 시작하는 속성값은 「접두 없는 주소」 그물(test_base_path)이 센다
 _NEW_DEFAULTS = {"ssh": "", "slots": 1, "jobs": "run", "session_slots": 0, "on_mode": "always", "only_on_power": 0,
-                 "only_on_net": "", "wd_dir": "", "net_cap_gb": 0, "net_hour_gb": 0, "net_over": "hold"}
+                 "only_on_net": "", "wd_dir": "", "net_cap_gb": 0, "net_hour_gb": 0, "net_over": "hold", "net_max_mbps": 0}
 
 
 def _hid(token, back=SETTINGS_BACK):
@@ -1255,8 +1271,8 @@ def _form(token, row, *, new, rank, far=None):
               "키와 토큰은 이 폼이 받지 않는다", fid=f"{p}-ssh")
     jobs, seats = _session_fields(p, v, far)
     h += jobs + seats
-    h += _fld("실행 자리", _num_input(f"{p}-slots", "slots", 0, 64, v["slots"]),
-              "동시에 돌 무거운 실행 수(0~64). <code>bin/pc check</code> 가 코어·메모리로 자리 수를 제안한다", fid=f"{p}-slots")
+    h += _fld("무거운 시험", _radios("slots", "1" if int(v["slots"]) else "0", [("1", "받는다"), ("0", "안 받는다")]),
+              "받으면 전체 시험이나 빌드가 차례대로 한 번에 하나씩 온다", gid=f"{p}-slots-l")
     h += _fld("켜 두는 방식", _radios("on_mode", v["on_mode"], [("always", "늘 켜 둠"), ("sometimes", "가끔 켬")]),
               "늘 켜 둠 — 닿지 않으면 5분 점검 두 번 뒤 알린다 · 가끔 켬 — 꺼져도 알리지 않는다", gid=f"{p}-on-l")
     h += _fld("차례", _num_input(f"{p}-rank", "rank", 1, 999, v["rank"]),
@@ -1268,6 +1284,9 @@ def _form(token, row, *, new, rank, far=None):
         if top:                                 # 한도를 고르는 근거 — `[날, 바이트]`
             say += f" 최근 7일 가운데 가장 많이 쓴 {unit}은 {top[0][5:]} 의 {pcnet.gb(top[1])} GB 다"
         h += _fld(label, _num_input(f"{p}-{name}", name, 1, pcs.NET_CAP_MAX, v[name], optional=True), say, fid=f"{p}-{name}")
+    h += _fld("최대 속도(Mbps)", _num_input(f"{p}-net_max_mbps", "net_max_mbps", 1, pcs.NET_MAX_TOP, v["net_max_mbps"], optional=True),
+              "받는 속도와 보내는 속도에 저마다 듣는다. 비우면 제한이 없다. PC 전체가 느려지고, 너무 낮으면 시험이 시한을 넘길 수 있다. "
+              "그 PC 에서 관리자 명령을 한 번 쳐야 듣는다", fid=f"{p}-net_max_mbps")
     h += _fld("한도를 넘으면", _radios("net_over", v["net_over"], [("hold", "알리고 새 일을 안 보낸다"), ("alert", "알리기만")]),
               "하루 한도와 1시간 한도에 함께 듣는다. 알림은 한도마다 하루 한 번이다. 도는 시험은 끝까지 가고, 하던 이슈는 다음 회차도 이 PC 에 뜬다", gid=f"{p}-over-l")
     net = _text_input(f"{p}-net", "only_on_net", v["only_on_net"], pat=_PAT_NET, extra=' aria-label="사내망 대역"')
@@ -1283,7 +1302,15 @@ def _form(token, row, *, new, rank, far=None):
             f'<a class="pbtn" href="#sec-pc">그만</a></div></form>')
 
 
-def _delete_box(token, name, call=""):
+def _net_max_after(p):
+    """지우기 확인에 붙는 최대 속도의 뒤처리(이슈 #20768) — 정하지 않은 PC 면 빈 글이다. 지운 뒤에는 말할 카드가 없다."""
+    if not p.get("net_max_mbps"):
+        return ""
+    return (f'<p class="s12">최대 속도({p["net_max_mbps"]} Mbps)도 함께 푼다. 지금 꺼져 있거나 안 닿는 PC 는 안 풀리고 제한이 남는다. '
+            f'관리자 프로그램까지 걷으려면 그 PC 에서 <code>sudo python3 /usr/local/sbin/watchdog-netmax net-max-remove</code> 를 친다.</p>')
+
+
+def _delete_box(token, name, call="", more=""):
     """지우기 확인(결정 20) — `<details>` 요약이 「지우기」 ↔ 「그만」으로 바뀌고, 펼치면 한 문장과 한 단추. 도는 것 잠금은 판 3 몫이다. `call` 은 화면이 부르는 이름(`_nm`)이다, 안 주면 `name` 이다."""
     import repo_state       # 함수 안 — 조사 도우미만 쓴다
     call = call or name
@@ -1292,7 +1319,7 @@ def _delete_box(token, name, call=""):
     return (f'<details class="pc-del"><summary class="pbtn dg"><span class="when-closed">{ui.icon("delete")}{n} 지우기</span>'
             f'<span class="when-open">그만</span></summary>'
             f'<div class="pc-cf" role="group" aria-label="{n} 지우기 확인"><p><b>{n}</b> {eul} 등록에서 지운다. '
-            f'PC 쪽 키 줄과 pcagent 는 그 PC 에서 따로 지운다(설치 안내 「되돌리기」).</p>'
+            f'PC 쪽 키 줄과 pcagent 는 그 PC 에서 따로 지운다(설치 안내 「되돌리기」).</p>{more}'
             f'<form method="post" action="{ui.esc(ui.addr(FORM_PATHS[FORM_OPS.index("delete")]))}">'
             f'{_hid(token)}<input type="hidden" name="name" value="{ui.esc(name)}">'
             f'<button class="pbtn dg" type="submit">{ui.icon("delete")}{n} {eul} 지운다</button></form></div></details>')
@@ -1307,13 +1334,14 @@ def _on_cells(p):
     caps = [f"{word} {p[col]} GB" for col, word in (("net_cap_gb", "하루"), ("net_hour_gb", "1시간")) if p.get(col)]
     if caps and p.get("net_over") == "alert":
         caps.append("넘으면 알리기만")
-    return cond + caps
+    top = [f"최대 {p['net_max_mbps']} Mbps"] if p.get("net_max_mbps") else []
+    return cond + caps + top
 
 
 def _jobs_slots(p, f=None):
-    """받는 일과 자리 한 줄. 아직 세션을 못 받는 PC 의 세션 자리 수는 싣지 않는다 — 되는 것처럼 읽힌다."""
+    """받는 일 한 줄 — 무거운 시험은 안 받을 때만 말한다. 아직 세션을 못 받는 PC 의 세션 자리 수는 싣지 않는다 — 되는 것처럼 읽힌다."""
     seats = f' · {_hub_seats(p)}' if p["jobs"] == "session" and p["ssh"] == "local" else f' · 세션 {"모름" if _blind(p, f) else f["n"]} / {p["session_slots"]}' if _receives(f) else ""
-    return f'{_jobs_tag(p)} · 실행 {p["slots"]}{seats}'
+    return f'{_jobs_tag(p)}{"" if p["slots"] else " · 무거운 시험 안 받는다"}{seats}'
 
 
 def _bad_note(p, v):
@@ -1356,7 +1384,7 @@ def _edit_panel(p, now, token, rank, got=None, v=None, far=None):
             f'<div class="pcs pc-now">{_st_html(p)}{_why(p, now)}{_acts(p, now, token, SETTINGS_BACK)}</div>'
             + check_box(token, p, got, now, v, f) + (f'<div class="pc-acts">{_stop_box(token, p, f)}</div>' if f and not f["leave"] else "")
             + _form(token, p, new=False, rank=rank, far=far)
-            + ("" if f and f["leave"] else f'<div class="pc-delwrap">{_stop_box(token, p, f, delete=True) if f else _delete_box(token, p["name"], _nm(p))}</div>') + "</div>")
+            + ("" if f and f["leave"] else f'<div class="pc-delwrap">{_stop_box(token, p, f, delete=True) if f else _delete_box(token, p["name"], _nm(p), _net_max_after(p))}</div>') + "</div>")
 
 
 def _new_panel(token, rank):

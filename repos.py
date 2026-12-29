@@ -17,7 +17,6 @@
 """
 import copy
 import functools
-import json
 import os
 import re
 import signal
@@ -28,6 +27,7 @@ import sys
 import time
 import tomllib
 
+import cache
 import config
 import driver
 import mirror
@@ -1618,7 +1618,7 @@ def _check(m, base):
               "비지 않은 문자열")
         _type(_str_list(r["args"]), "gate.remote.args", "문자열 목록")
         if "local_share" in r:
-            # 원격 게이트 예산 안에서 로컬 폴백이 쓸 몫(초, 이슈 #1527)
+            # 아무도 읽지 않는다. 옛 선언에 남아 있을 수 있어 받아만 둔다 — 거절하면 그 저장소의 큐가 선다
             _type(_is_int(r["local_share"]) and r["local_share"] > 0, "gate.remote.local_share",
                   "양의 정수")
     if "skip_check" in g:
@@ -1905,11 +1905,11 @@ def trusted(path, claude_json):
 
 
 def trusts(claude_json):
-    """`.claude.json` 의 폴더별 기록 — 파일이 없으면 빈 사전이고, 못 읽었으면 None 이다. `trusted_by` 에 준다."""
+    """`.claude.json` 의 폴더별 기록 — 파일이 없으면 빈 사전이고, 못 읽었으면 None 이다. `trusted_by` 에 준다. 받은 사전은 고치지 않는다
+    (수백 KB 라 안 바뀌었으면 앞서 푼 값을 나눠 쓴다, `cache.read_json`)."""
     for wait in (TRUST_RETRY_S, 0):
         try:
-            with open(claude_json or _default_claude_json(), encoding="utf-8") as f:
-                projects = json.load(f).get("projects") or {}
+            projects = cache.read_json(claude_json or _default_claude_json()).get("projects") or {}
             return projects if isinstance(projects, dict) else None
         except FileNotFoundError:
             return {}
@@ -2039,7 +2039,7 @@ def _overrides_remote(overrides):
 
 def spec_of(repo_row, er_row, overrides):
     """등록 행 + 실행기 행(선언 사본) + 덮기 → 지금 명세 사전 모양(`label`·`path`·`github`·`base`·
-    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`gate_bundle`(선언에 있을 때만, 이슈 #20701)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`hold_paths`(선언에 있을 때만, 이슈 #20114)·`gate_all`·`gate_rerun`·`quick`(선언에 있을 때만, 이슈 #20121)·`slots`·`submit`·`push`·`deploy`·`home`(집이 작업자 PC 일 때만, 이슈 #20676)). `(명세, "")` 또는 `(None, 사유)`.
+    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`gate_bundle`(선언에 있을 때만, 이슈 #20701)·`remote`·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`hold_paths`(선언에 있을 때만, 이슈 #20114)·`gate_all`·`gate_rerun`·`quick`(선언에 있을 때만, 이슈 #20121)·`slots`·`submit`·`push`·`deploy`·`home`(집이 작업자 PC 일 때만, 이슈 #20676)). `(명세, "")` 또는 `(None, 사유)`.
     `code`·`jobs`·`on` 은 명세에 넣지 않는다(P1 은 검증만)."""
     repo_row = dict(repo_row)
     er_row = dict(er_row) if er_row else None
@@ -2078,8 +2078,6 @@ def spec_of(repo_row, er_row, overrides):
         spec["gate_bundle"] = g["bundle"]
     if "remote" in g:
         spec["remote"] = {"client": g["remote"]["client"], "args": list(g["remote"]["args"])}
-        if "local_share" in g["remote"]:
-            spec["remote"]["local_share"] = g["remote"]["local_share"]
     if "skip_check" in g:
         sc = g["skip_check"]
         spec["skip_check"] = {"cmd": list(sc["cmd"]), "cwd": sc.get("cwd", ""), "marks": tuple(sc["marks"]),

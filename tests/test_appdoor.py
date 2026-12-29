@@ -14,11 +14,13 @@ import applink
 import config
 import console
 import fcm
+import menucount
 import plugin_registry
 import teamapi
 import tlsserve
 import tracker
 from helpers import LiveConsole
+from test_pushrules import _decision, _issue
 
 TOKEN_HEADER = "X-WD-App-Token"
 
@@ -44,6 +46,13 @@ def _call(conn, path, data=None, token=None, body=None):
     if body is None:
         body = b"" if data is None else json.dumps(data).encode("utf-8")
     return appdoor.handle(conn, path, {TOKEN_HEADER: token} if token else {}, body)
+
+
+def _answer(got):
+    """등록 답에서 결정 수 두 칸을 확인하고 뗀다(결정 없는 DB)."""
+    code, obj = got
+    assert obj.pop("dec") == 0 and obj.pop("dec_at") > 0
+    return code, obj
 
 
 def _link(conn, label="폰"):
@@ -159,20 +168,21 @@ def test_push_input_errors(conn, tok):
 
 def test_push_tells_a_dead_addr_only_to_an_app_that_renews(conn, tok):
     push = lambda **kw: _call(conn, "/api/app/push", {"addr": "fcm-1", **kw}, token=tok)      # noqa: E731
-    assert push(renew=True) == (200, {"own": False})
+    answer = lambda **kw: _answer(push(**kw))      # noqa: E731
+    assert answer(renew=True) == (200, {"own": False})
     conn.execute("UPDATE app_phone SET addr=?, push_err='gone'", (fcm.dead_mark("fcm-1"),))
     conn.commit()
-    assert push(renew=True) == (200, {"own": False, "gone": True})
-    assert push(renew=True, addr="fcm-2") == (200, {"own": False})
+    assert answer(renew=True) == (200, {"own": False, "gone": True})
+    assert answer(renew=True, addr="fcm-2") == (200, {"own": False})
     conn.execute("UPDATE app_phone SET addr=?, push_err='gone'", (fcm.dead_mark("fcm-1"),))
     conn.commit()
-    assert push() == (200, {"own": False})                                                # 옛 앱 — 답도 뒤도 전과 같다
+    assert answer() == (200, {"own": False})                                                # 옛 앱 — 답도 뒤도 전과 같다
     assert push(renew=1)[1]["error"] == "input"
 
 
 def test_push_sets_row_and_switch(conn, tok):
     assert tracker.setting_get(conn, "app.push") == ""
-    assert _call(conn, "/api/app/push", {"server": "https://t.example/", "permit": "wdn_abc"}, token=tok) == (200, {"own": False})
+    assert _answer(_call(conn, "/api/app/push", {"server": "https://t.example/", "permit": "wdn_abc"}, token=tok)) == (200, {"own": False})
     r = conn.execute("SELECT server, permit, push_err FROM app_phone").fetchone()
     assert (r["server"], r["permit"], r["push_err"]) == ("https://t.example", "wdn_abc", "")   # 끝 `/` 는 뗀다
     assert tracker.setting_get(conn, "app.push") == "1"
@@ -377,11 +387,11 @@ def _routes(conn):
 def test_push_routes(conn, tok, monkeypatch):
     """본문이 이 폰의 길 전부다 — 빠진 길은 지운다. 짝이 하나 빠지면 400. 답의 own 은 키 유무다."""
     push = lambda data: _call(conn, "/api/app/push", data, token=tok)      # noqa: E731
-    assert push({"addr": "fcm-A_b:1"}) == (200, {"own": False})
+    assert _answer(push({"addr": "fcm-A_b:1"})) == (200, {"own": False})
     assert _routes(conn) == ("", "", "fcm-A_b:1", "")
     assert tracker.setting_get(conn, "app.push") == "1"                        # 주소만 있어도 보낼 폰이다
     monkeypatch.setattr(applink, "SENDER", _Sender(True))
-    assert push({"server": "https://t.example/", "permit": "wdn_a"}) == (200, {"own": True})
+    assert _answer(push({"server": "https://t.example/", "permit": "wdn_a"})) == (200, {"own": True})
     assert _routes(conn) == ("https://t.example", "wdn_a", "", "")             # 빠진 주소는 지운다
     assert push({"server": "https://t.example", "permit": "wdn_a", "addr": "fcm-x"})[0] == 200
     assert _routes(conn) == ("https://t.example", "wdn_a", "fcm-x", "")
@@ -389,7 +399,7 @@ def test_push_routes(conn, tok, monkeypatch):
     assert _routes(conn) == ("", "", "fcm-y", "")                              # 서버·허가증이 빠졌으니 지운다
     assert push({"server": None, "permit": None, "addr": "fcm-z"})[0] == 200   # null 은 빠진 것과 같다
     assert _routes(conn) == ("", "", "fcm-z", "")
-    assert push({}) == (200, {"own": True})
+    assert _answer(push({})) == (200, {"own": True})
     assert _routes(conn) == ("", "", "", "")
     assert tracker.setting_get(conn, "app.push") == ""
 
@@ -413,6 +423,53 @@ def test_link_says_own(conn, monkeypatch):
     assert _link(conn)[1]["own"] is True
     monkeypatch.setattr(applink, "SENDER", _Sender(False))
     assert _link(conn)[1]["own"] is False
+
+
+class _WpKey:
+    def __init__(self, public):
+        self._public = public
+
+    def public(self):
+        return self._public
+
+
+def test_link_and_push_answers_carry_vapid(conn, tok, monkeypatch):
+    """공개 키 칸은 켰을 때만 답에 실린다(키를 못 읽으면 빈 글) — 끈 관제소의 답은 지금과 글자까지 같다."""
+    def push(data):
+        code, obj = _call(conn, "/api/app/push", data, token=tok)
+        return code, {k: v for k, v in obj.items() if k not in ("dec", "dec_at")}
+    monkeypatch.setattr(applink, "WP_SENDER", _WpKey("PUB"))
+    assert push({"addr": "wp:a", "renew": True}) == (200, {"own": False}) and "vapid" not in _link(conn)[1]
+    assert _routes(conn) == ("", "", "", "")
+    tracker.setting_set(conn, applink.DIRECT_KEY, "1")
+    assert push({"server": "https://t.example", "permit": "wdn_a"}) == (200, {"own": False, "vapid": "PUB"})
+    assert _link(conn)[1]["vapid"] == "PUB"
+    assert push({"addr": "wp:a", "renew": True, "server": "https://t.example", "permit": "wdn_a"}) == (200, {"own": False, "vapid": "PUB"})
+    assert _routes(conn) == ("", "", "wp:a", "")
+    conn.execute("UPDATE app_phone SET addr=?, push_err='gone' WHERE addr='wp:a'", (applink.wppush.dead_mark("wp:a"),))
+    conn.commit()
+    assert push({"addr": "wp:a", "renew": True}) == (200, {"own": False, "vapid": "PUB", "gone": True})
+    for data in ({"server": "https://t.example", "permit": "wdn_a", "renew": True}, {"server": "https://t.example", "permit": "wdn_a"}, {"addr": "fcm"}):
+        assert push(data) == (200, {"own": False, "vapid": "PUB", "moved": True})      # 알린 것은 버렸다 — 앱이 켜졌다고 말하지 않게
+    tracker.setting_set(conn, applink.FALLBACK_KEY, "1")
+    assert push({"server": "https://t.example", "permit": "wdn_a"}) == (200, {"own": False, "vapid": "PUB"})      # 허가증 길로 온다
+    tracker.setting_set(conn, applink.FALLBACK_KEY, "")
+    monkeypatch.setattr(applink, "WP_SENDER", _WpKey(""))
+    for data in ({"addr": "wp:b"}, {"server": "https://t.example", "permit": "wdn_a", "renew": True}):      # 켰는데 키를 못 읽는다 — 끈 것과 갈리고, 새 주소를 받으라고 안 한다
+        assert push(data) == (200, {"own": False, "vapid": "", **({} if "addr" in data else {"moved": True})})
+    assert _link(conn)[1]["vapid"] == ""
+    assert push({"addr": "wp:b", "vapid": 3})[0] == push({"addr": "wp:b", "vapid": ""})[0] == 400
+
+
+def test_link_reads_the_public_key_before_the_phone_is_made(conn, monkeypatch):
+    """공개 키를 읽다 지면 폰이 안 생기고 코드도 산다 — 토큰을 못 받은 폰이 남지 않게."""
+    def boom(_conn):
+        raise tracker.sqlite3.OperationalError("database is locked")
+    tracker.setting_set(conn, applink.DIRECT_KEY, "1")
+    monkeypatch.setattr(applink, "vapid", boom)
+    code = applink.new_code()
+    assert _call(conn, "/api/app/link", {"code": code})[0] == 503
+    assert conn.execute("SELECT COUNT(*) FROM app_phone").fetchone()[0] == 0 and code in applink._CODES
 
 
 def test_off_clears_addr_through_unlink(conn, tok):
@@ -845,3 +902,21 @@ def test_full_disk_is_507_disk(conn, tok, rec, capsys, no):
     assert (code, obj["error"]) == (507, "disk")
     err = capsys.readouterr().err
     assert "secret-name" not in err + json.dumps(obj, ensure_ascii=False) and "Traceback" not in err
+
+
+def test_push_answer_carries_the_open_decision_count(conn, tok):
+    """앱이 앞으로 나올 때마다 하는 등록의 답에 열린 결정의 수와 센 때가 온다(이슈 #20766)."""
+    iid = _issue(conn)
+    _decision(conn, iid)
+    before = time.time_ns() // 1_000_000
+    code, obj = _call(conn, "/api/app/push", {}, token=tok)
+    assert code == 200 and set(obj) == {"own", "dec", "dec_at"} and obj["dec"] == 1
+    assert before <= obj["dec_at"] <= time.time_ns() // 1_000_000
+
+
+def test_push_answers_without_the_count_when_counting_fails(conn, tok, monkeypatch):
+    def boom(c):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(menucount, "decision_count", boom)
+    assert _call(conn, "/api/app/push", {}, token=tok) == (200, {"own": False})

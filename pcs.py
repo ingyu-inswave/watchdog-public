@@ -21,6 +21,7 @@ import math
 import os
 import re
 import shlex
+import socket
 import sqlite3
 import statistics
 import subprocess
@@ -38,7 +39,6 @@ import owner
 import pcagent
 import pcnet
 import pcperf
-import pcwait
 import wdhome
 
 JOBS = ("run", "session")
@@ -46,10 +46,11 @@ ON_MODES = ("always", "sometimes")
 SEATS_MAX = 64              # 세션 자리의 위끝. 작업자 넷에 산 세션 100 이 합격선이라 한 PC 에 25 는 들어야 한다
 OFF_UNTIL_ON = -1           # off_until 의 「다시 켤 때까지」 표지
 FIELDS = ("name", "ssh", "slots", "jobs", "session_slots", "on_mode", "rank",
-          "only_on_power", "only_on_net", "wd_dir", "net_cap_gb", "net_hour_gb", "net_over")
+          "only_on_power", "only_on_net", "wd_dir", "net_cap_gb", "net_hour_gb", "net_over", "net_max_mbps")
 NET_OVER = ("hold", "alert")  # 트래픽 한도를 넘으면 — 새 일을 안 보낸다 | 알리기만(이슈 #20768)
 NET_CAP_MAX = 100000          # GB
-_NET_DEFAULTS = {"net_cap_gb": 0, "net_hour_gb": 0, "net_over": "hold"}
+NET_MAX_TOP = pcagent.NET_MAX_TOP     # 최대 속도의 위끝(Mbps)
+_NET_DEFAULTS = {"net_cap_gb": 0, "net_hour_gb": 0, "net_over": "hold", "net_max_mbps": 0}
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
 _SSH_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
@@ -110,7 +111,7 @@ def validate(form):
     on_mode = form.get("on_mode", "")
     if on_mode not in ON_MODES:
         raise Refused("켜 두는 방식은 always 나 sometimes 여야 한다")
-    slots = _int(form, "slots", 0, 64, "실행 자리")
+    slots = _int(form, "slots", 0, 64, "무거운 시험")          # 0 은 안 받는다, 1 이상은 하나를 받는다
     session_slots = _int(form, "session_slots", 0, SEATS_MAX, "세션 자리")
     if jobs == "run":
         session_slots = 0
@@ -130,9 +131,10 @@ def validate(form):
     net_over = form.get("net_over", "") or "hold"
     if net_over not in NET_OVER:
         raise Refused("한도를 넘으면 할 일은 hold 나 alert 여야 한다")
+    net_max = 0 if form.get("net_max_mbps", "") in ("", "0") else _int(form, "net_max_mbps", 1, NET_MAX_TOP, "최대 속도")
     return {"name": name, "ssh": ssh, "slots": slots, "jobs": jobs, "session_slots": session_slots,
             "on_mode": on_mode, "rank": rank, "only_on_power": 1 if form.get("only_on_power") == "1" else 0,
-            "only_on_net": net, "wd_dir": wd_dir, **caps, "net_over": net_over}
+            "only_on_net": net, "wd_dir": wd_dir, **caps, "net_over": net_over, "net_max_mbps": net_max}
 
 
 def rows(conn):
@@ -146,7 +148,7 @@ def get(conn, name):
 
 
 def add(conn, fields, now):
-    """`validate` 가 낸 칸 사전을 새 행으로. 있는 이름이면 `Refused`. 트래픽 한도 칸이 빠진 사전에는 공장값을 채운다."""
+    """`validate` 가 낸 칸 사전을 새 행으로. 있는 이름이면 `Refused`. 트래픽 한도와 최대 속도 칸이 빠진 사전에는 공장값을 채운다."""
     ts, fields = _stamp(now), {**_NET_DEFAULTS, **fields}
     cols = (*FIELDS, "created", "updated")
     try:
@@ -165,6 +167,30 @@ def update(conn, name, fields, now):
                        (*(fields[k] for k in cols), _stamp(now), name))
     conn.commit()
     return cur.rowcount > 0
+
+
+def hub_net_max(conn, mbps, now):
+    """관제소 PC 의 행에 최대 속도를 적고 그 이름을 돌려준다(`bin/install --net-max`, 이슈 #20768). 행이 없으면 등록 폼의 처음 값으로 만든다."""
+    if type(mbps) is not int or not 0 <= mbps <= NET_MAX_TOP:
+        raise Refused(f"최대 속도 는 0~{NET_MAX_TOP} 의 정수여야 한다")
+    table = rows(conn)
+    here = next((r["name"] for r in table if r["ssh"] == "local"), None)
+    if here:
+        conn.execute("UPDATE pc SET net_max_mbps=?, updated=? WHERE ssh='local'", (mbps, _stamp(now)))
+        conn.commit()
+        return here
+    base = re.sub(r"[^a-z0-9]+", "-", socket.gethostname().split(".")[0].lower()).strip("-")[:20] or "console"
+    taken = {r["name"] for r in table} | {mirror.LOOP}
+    name, n = base, 1
+    while name in taken:
+        name, n = f"{base}-{(n := n + 1)}", n
+    import pcpick
+    import tracker
+    # 행이 없던 관제소 PC 는 세션을 받고 있었다 — 처음 값 「무거운 실행만」이 사람이 고른 것으로 읽힐 자리에서는 「세션까지」로 만든다(`pcpick.plant_local`)
+    jobs = "session" if tracker.setting_get(conn, pcpick.PLANTED) or any(r["jobs"] == "session" for r in table) else "run"
+    add(conn, validate({"name": name, "ssh": "local", "slots": "1", "jobs": jobs, "session_slots": "0", "on_mode": "always",
+                        "rank": str(min(999, max((r["rank"] for r in table), default=0) + 1)), "net_max_mbps": str(mbps)}), now)
+    return name
 
 
 def delete(conn, name):
@@ -228,7 +254,6 @@ def run_begin(conn, *, repo, kind, caller, label, sha, issue_id, now, came=None,
 
 def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, note=None, sha=None):
     """준 칸만 고친다 → 행이 있으면 True. `note` 는 앞 글 뒤에 ` · ` 로 잇는다(앞 글이 비면 그대로). `beat` 는 늘 `now` 로 — 부른 쪽이 살아 있다는 표지.
-    `queued` 인 행의 `pc` 는 자리를 기다리는 PC 다 — 다른 PC 로 바뀔 때만 `queued` 칸을 그때로 고친다(기다리기 시작한 시각, 이슈 #20631).
     `queued` 행의 `pc` 를 비우면 부른 때(`called`)도 지운다 — PC 가 거절해 줄로 돌아온 행이 제 탓도 없이 뒤로 물러서지 않게(`came` 은 그대로).
     자리(`waiter`)면 돌려보낸 PC 와 그때를 `line` 의 `refused` 에 남긴다 — 펌프가 그 PC 를 잠깐 뺀다."""
     row = conn.execute("SELECT pc, state, started, note, came, line, waiter FROM pc_run WHERE id=?", (rid,)).fetchone()
@@ -255,16 +280,13 @@ def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, not
                 sets["waited"] = max(0, int(now) - row["came"])
         elif state in ("done", "failed", "cancelled"):
             sets["ended"] = _stamp(now)
-    if (state or row["state"]) == "queued":
-        if pc == "":
-            sets["called"] = 0
-            if row["line"]:                 # 돌다가 줄로 돌아왔다 — 다시 돌 때의 시각으로 재야 빠르기(`line_speed`)와 기다린 초가 맞다
-                sets.update(started="", waited=0)
-                if row["waiter"] and row["pc"]:
-                    line = json.loads(row["line"])
-                    sets["line"] = json.dumps({**line, "refused": {**line.get("refused", {}), row["pc"]: int(now)}})
-        elif pc and pc != row["pc"]:
-            sets["queued"] = _stamp(now)
+    if (state or row["state"]) == "queued" and pc == "":
+        sets["called"] = 0
+        if row["line"]:                 # 돌다가 줄로 돌아왔다 — 다시 돌 때의 시각으로 재야 빠르기(`line_speed`)와 기다린 초가 맞다
+            sets.update(started="", waited=0)
+            if row["waiter"] and row["pc"]:
+                line = json.loads(row["line"])
+                sets["line"] = json.dumps({**line, "refused": {**line.get("refused", {}), row["pc"]: int(now)}})
     conn.execute(f"UPDATE pc_run SET {', '.join(k + '=?' for k in sets)} WHERE id=?", (*sets.values(), rid))
     conn.commit()
     return True
@@ -284,11 +306,6 @@ def live_runs(conn, now):
         if not r["src_pc"]:
             del r["src_pc"]
     return rows
-
-
-def live_waits(conn, now):
-    """지금 PC 자리를 기다리는 실행(`pcwait.waits`) — `now` 는 epoch 초."""
-    return pcwait.waits(live_runs(conn, now), now)
 
 
 def runs_from_db(now):
@@ -574,8 +591,8 @@ def _caller_pc():
 
 
 def line_rows(runs, board, now, *, hot_wait, join=False):
-    """`live_runs` 행 → `heavyline` 행. 도는 행은 모두 든다(옛 방식도 PC 를 쥔다). 기다리는 행은 줄에 선 것(`line` 이 있는 것)만 —
-    옛 방식의 기다림은 아무도 막지 않는다. 앞 호출에 매인 행(`rides`)도 빠진다 — PC 를 쓰지 않으니 줄에 선 것이 아니다. `hot_wait` 은 초.
+    """`live_runs` 행 → `heavyline` 행. 도는 행은 모두 든다. 기다리는 행은 줄에 선 것(`line` 이 있는 것)만 —
+    아직 차례를 안 물은 행은 아무도 막지 않는다. 앞 호출에 매인 행(`rides`)도 빠진다 — PC 를 쓰지 않으니 줄에 선 것이 아니다. `hot_wait` 은 초.
     `join` 은 설정 `line.join` 이다 — 거짓이면 같은 시험도 저마다 불린다."""
     here = next((p["name"] for p in board if p.get("ssh") == "local"), "")
     out = []
@@ -637,9 +654,9 @@ def _untie(conn, now, *, join):
 def run_fix(conn, rid, *, now):
     """불린 행 `rid` 가 이제 코드를 읽는다(스냅숏을 뜨거나 이 머신에서 시작한다) → 지금 줄에서 기다리는 같은 시험을 매고 그 수, 그런 `queued` 행이 없으면
     None. 부른 쪽은 이 답을 받은 **뒤에** 코드를 읽는다 — 그래서 매인 호출은 모두 그 코드보다 먼저 왔고, 뒤에 온 호출은 제 차례를 기다린다.
-    줄이나 설정 `line.join` 이 꺼졌으면 0 이다."""
+    설정 `line.join` 이 꺼졌으면 0 이다."""
     import defaults
-    on = defaults.get(conn, "line.on") and defaults.get(conn, "line.join")
+    on = defaults.get(conn, "line.join")
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -771,23 +788,10 @@ def _api_run_update(flat, now):
             raise Refused("sha 꼴이 맞지 않는다")
     conn = tracker.connect()
     try:
-        first = fields.get("state") == "running" and conn.execute(
-            "SELECT 1 FROM pc_run WHERE id=? AND started=''", (int(rid),)).fetchone() is not None
         ok = run_update(conn, int(rid), now=now, **fields)
-        if ok and first:
-            _shadow(conn, int(rid), now)
     finally:
         conn.close()
     return ok
-
-
-def _shadow(conn, rid, now):
-    """처음 돌기 시작한 실행을 한 줄의 그림자 기록에 남긴다(`lineshadow`, 줄이 꺼진 동안). 기록이 실패해도 답은 그대로다."""
-    try:
-        import lineshadow
-        lineshadow.note(conn, rid, now=now, board=current_board(now))
-    except Exception as exc:
-        print(f"lineshadow: 한 줄 기록을 못 남겼다({type(exc).__name__}: {exc})", file=sys.stderr)
 
 
 def _api_run_fix(flat, now):
@@ -821,15 +825,9 @@ def _api_run_turn(flat, now):
     unread = _text(flat, "unread")
     if unread and not _INT_RE.fullmatch(unread):
         raise Refused("unread 는 숫자여야 한다")
-    import defaults
     board = current_board(now)          # 차례를 주는 트랜잭션 앞에서 읽는다
     conn = tracker.connect()
     try:
-        if not defaults.get(conn, "line.on"):       # 기다리는 사이 줄이 꺼졌다 — 줄의 표시를 떼고 옛 방식으로 보낸다
-            cur = conn.execute("UPDATE pc_run SET beat=?, line='', called=0, pc='', waiter='', rides=0 WHERE id=? AND state='queued'",
-                               (int(now), int(rid)))
-            conn.commit()
-            return {"pc": "", "ahead": 0, "why": "", "off": True} if cur.rowcount else None
         # `pc-run` 이 붙어 기다린다 — 펌프의 자리가 아니다. 차례를 받기 앞에 비워야 펌프가 그 부름으로 또 띄우지 않는다.
         # 묻는 쪽이 돌릴 쪽이라 부른 PC 도 여기서 맞춘다 — 관제소가 세운 자리를 작업자가 받아 줄로 돌아온 행이 있다
         src = _caller_pc()
@@ -895,9 +893,9 @@ def _leaving_seen(shown):
 
 
 def handle_api(action, form, session, *, now):
-    """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도, `goes=1` 이면 저장소마다 갈 일도 — `pcgoes.look`, `merge_soon` 은 머지 몫으로 비워 둘 때인가, `batch_wait` 는 배치가 자리를 기다리는 초, 실행마다 `yields` 는 머지 게이트에 비켜 줄 실행인가) · `off`(`name`·`for`) · `on`(`name`) ·
+    """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도, `goes=1` 이면 저장소마다 갈 일도 — `pcgoes.look`) · `off`(`name`·`for`) · `on`(`name`) ·
     `home`(`repo`·`pc` — 저장소의 집을 보거나 바꾼다, `repohome`) · `leave…`(`LEAVE_OPS`) · `leave-look`(`name`·`del`·`force` — 빼면 거둘 것과 남을 것의 `lines`) · `run-begin`(`repo`|`root`·`kind`·`caller`·`label`·`sha`·`issue`·`same`) · `run-update`(`id`·고칠 칸) · `run-fix`(`id` — 이제 코드를 읽는다, 답의 `riders` 는 맨 수, `run_fix`) · `full-ask`(`root`·`why`·`issue`, 답은 `_api_full_ask`) · `run-turn`(`id`·`tower`·`remote`·
-    `skip`·`unread` — 한 줄의 차례, `run_turn`. 줄이 꺼졌으면 `off` 가 참이고 부른 쪽은 옛 방식으로 돈다). `list` 의 `line` 은 한 줄이 켜졌나(설정 `line.on`). 작업자 PC 가 부른 `list` 의 `pcs` 는
+    `skip`·`unread` — 한 줄의 차례, `run_turn`). `list` 의 `line` 은 늘 참이다 — 콘솔이 바뀌기 앞에 뜬 `pc-run` 이 이 칸으로 줄에 선다. 작업자 PC 가 부른 `list` 의 `pcs` 는
     그 PC 에서 본 등록부다(`_seen_from`). 거절 400·없는 이름·행 404·모르는 동작 404.
 
     이름을 모르는 작업자(부른 PC 가 `?`)의 `list`·`run-begin`·`run-turn` 은 `no_name` 을 단 400 이다 — 관제소 PC 의 자리로 적지 않는다.
@@ -908,23 +906,17 @@ def handle_api(action, form, session, *, now):
         if tracker.src_pc_now() == "?":
             return 400, {"error": NO_NAME, "no_name": True}
     if action == "list":
-        import defaults
         import tracker
         flat = _flat(form)
         root = flat.get("root", "")
         conn = tracker.connect()
         try:
             runs = live_runs(conn, now)
-            keep = bool(defaults.get(conn, "pc.keep_for_merge")) and merge_soon(conn)
-            wait = defaults.get(conn, "pc.batch_wait") * 60
-            line = defaults.get(conn, "line.on")
         finally:
             conn.close()
-        for r in runs:
-            r["yields"] = keep and r["caller"] != "merge" and not r["line"] and can_use_tower(r["repo"], r["kind"])
         shown, src = current_board(now), _caller_pc()
-        out = {"ts": int(now), "pcs": _seen_from(shown, src) if src else shown, "runs": runs, "merge_soon": keep, "batch_wait": wait,
-               "line": line, "repo": repo_key_at(root) if isinstance(root, str) else ""}
+        out = {"ts": int(now), "pcs": _seen_from(shown, src) if src else shown, "runs": runs,
+               "line": True, "repo": repo_key_at(root) if isinstance(root, str) else ""}
         if any(leaving := _leaving_seen(shown)):    # 세션을 그만 받는 중이거나 로그인이 남은 PC(이슈 #20676) — 없으면 칸도 없다
             out["leaving"] = dict(zip(("lines", "logins"), leaving))
         if flat.get("goes") == "1":                 # 청할 때만 — `pc-run` 이 몇 초마다 부르는 길이다
@@ -1091,7 +1083,7 @@ def _div(a, b, scale=1):
 
 def _num(v):
     """수로 읽을 수 있으면 그 수(int 는 int 로, 소수는 float 로), 아니면 None — bool·글·NaN·무한대는 못 읽은 칸이다
-    (PC 가 보낸 값은 믿지 않는다). int 를 float 로 바꾸지 않는다 — 자리 수 제안 같은 정수 몫 계산이 `2.0` 으로 샌다."""
+    (PC 가 보낸 값은 믿지 않는다). int 를 float 로 바꾸지 않는다 — 세션 자리 어림 같은 정수 몫 계산이 `2.0` 으로 샌다."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
     return v if isinstance(v, int) or math.isfinite(v) else None
@@ -1103,6 +1095,20 @@ def _dict(v):
 
 def _psi(st, res, avg):
     return _num(_dict(_dict(st.get("psi")).get(res)).get(avg))
+
+
+_NET_MAX_WHY = ("", "none", "stopped", "other", "error")
+
+
+def _net_max(v):
+    """`stat` 의 `net_max` 칸 — 하나라도 꼴이 어긋나면 None 이다(다른 PC 의 답은 믿지 않는다)."""
+    if not isinstance(v, dict) or type(v.get("unit")) is not bool:
+        return None
+    nums, texts = [v.get(k) for k in ("set", "on", "ver")], [v.get(k) for k in ("by", "why", "what")]
+    if not all(type(n) is int and 0 <= n <= NET_MAX_TOP for n in nums) or not all(isinstance(t, str) for t in texts) or v["why"] not in _NET_MAX_WHY:
+        return None
+    by, what = ("".join(c for c in v[k][:200] if c.isprintable()) for k in ("by", "what"))      # 터미널에도 찍는 글이다
+    return {"set": v["set"], "by": by[:120], "unit": v["unit"], "ver": v["ver"], "on": v["on"], "why": v["why"], "what": what}
 
 
 def normalize(st):
@@ -1124,7 +1130,7 @@ def normalize(st):
         "psi_mem10": _psi(st, "memory", "avg10"), "psi_mem60": _psi(st, "memory", "avg60"),
         "home_free": _num(home.get("free")), "home_size": _num(home.get("size")),
         "mains": st.get("mains"), "addrs": st.get("addrs"), "accepting": st.get("accepting"),
-        "version": st.get("version"), "python": st.get("python")}
+        "version": st.get("version"), "python": st.get("python"), "net_max": _net_max(st.get("net_max"))}
 
 
 def local_sample(view, agent):
@@ -1166,12 +1172,88 @@ def overloaded(sample):
 
 def crowded(sample, busy_load):
     """바쁜가(이슈 #20545) — 5분 부하가 코어당 `busy_load` % 이상이면. 15분 부하는 안 본다: 실행이 끝난 PC 가 그 뒤로도 20분쯤
-    바쁨으로 남아 놀게 된다. 과부하(`overloaded`)와 달리 일은 그대로 받고,
-    고르기(`pcrun.candidates`)에서 뒤로 밀릴 뿐이다(도는 실행이 있나가 먼저다, 이슈 #2596). 0 이면 끔, 못 쟀으면 안 바쁜 것으로 본다."""
+    바쁨으로 남아 놀게 된다. 과부하(`overloaded`)와 달리 줄의 시험은 그대로
+    받고, 작은 시험을 보낼 한가한 PC(`pcrun.idle_pc`)에서만 빠진다. 0 이면 끔, 못 쟀으면 안 바쁜 것으로 본다."""
     if not busy_load or sample is None:
         return False
     load = _num(sample.get("load5_core"))
     return load is not None and load * 100 >= busy_load
+
+
+# ── 최대 속도(이슈 #20768) ────────────────────────────────────────────────────
+
+def _net_max_want(row):
+    v = row.get("net_max_mbps")
+    return v if type(v) is int and v > 0 else 0
+
+
+def net_max_owner():
+    """PC 의 값 파일에 적는 이 관제소의 이름 — PC 쪽이 받는 글자만 남긴다."""
+    return re.sub(r"[^A-Za-z0-9._/-]+", "-", owner.mine()[1])[:120] or "console"
+
+
+def net_max_due(row, sample, by):
+    """PC 에 보낼 최대 속도(0 은 걷기), 보낼 것이 없으면 None. 저장한 값이 0 이면 이 관제소 `by` 가 적은 것만 걷는다 — 한 PC 를 두 관제소가
+    등록했을 때 빈 칸 쪽이 남의 값을 걷지 않게."""
+    s = _dict(sample)
+    got = _net_max(s.get("net_max"))
+    if got is None or (_num(s.get("version")) or 0) < NET_MAX_AGENT_MIN:
+        return None
+    want = _net_max_want(row)
+    if want:
+        return want if (got["set"], got["by"]) != (want, by) else None
+    return 0 if got["set"] and got["by"] in ("", by) else None
+
+
+def net_max_view(row, sample, wd_dir):
+    """최대 속도를 사람에게 뭐라 말하나 — 카드, `bin/pc list`, `check` 가 이 하나를 읽는다. 할 말이 없으면 None.
+
+    저장한 값이 아니라 PC 에서 읽은 값(`sample["net_max"]`)으로 판정한다. `state` 는 on(걸렸다)|wait(아직)|unseen(안 쟀다)|left(비웠는데 걸려 있다),
+    `cmd` 는 사람이 칠 명령 하나(없으면 빈 글)이고 `on` 은 그것을 칠 곳(`HUB` 나 PC 이름)이다. `wd_dir` 는 관제소 디렉터리다."""
+    want, s, local = _net_max_want(row), _dict(sample), row.get("ssh") == "local"
+    got, pc = _net_max(s.get("net_max")), HUB if local else row.get("name", "")
+
+    def say(state, mbps, tail="", why="", cmd="", on=""):
+        text = f"최대 속도 {mbps} Mbps" + (f" · {tail}" if tail else "")
+        return {"state": state, "mbps": mbps, "text": text, "why": why, "cmd": cmd, "on": on if cmd else ""}
+
+    if want:
+        if not s:
+            return say("unseen", want, "안 쟀음")
+        if (_num(s.get("version")) or 0) < NET_MAX_AGENT_MIN:
+            return say("wait", want, "아직 안 걸림", "PC 쪽 프로그램이 옛것이라 못 건다. 관제소 PC 에서 다시 복사한다",
+                       "" if local else _scp_cmd(row.get("ssh", ""), wd_dir), HUB)
+        if got is None:
+            return say("unseen", want, "안 쟀음")
+        state, mbps, tail = "wait", want, "아직 안 걸림"
+    elif got and got["on"]:
+        if got["set"] and got["by"] not in ("", net_max_owner()):        # 이 관제소가 비운 것이 아니다 — 걷지도 않는다(`net_max_due`)
+            return say("left", got["on"], "다른 관제소가 정함", f"{got['by']} 의 값이라 이 관제소는 걷지 않는다. 걷으려면 여기서 값을 한 번 저장했다가 비운다")
+        state, mbps, tail = "left", got["on"], "비웠는데 아직 걸려 있음"
+    else:
+        return None
+    agent = f"{shlex.quote(wd_dir)}/pcagent.py" if local else f"{_AGENT_DIR}/pcagent.py"
+    what = f": {got['what']}" if got["what"] else ""
+    cmd = ""
+    if want and (not got["unit"] or got["why"] == "none"):
+        why, cmd = "속도를 묶는 관리자 프로그램이 이 PC 에 없다. 이 PC 에서 아래 명령을 한 번 친다", f"sudo python3 {agent} net-max-install"
+    elif got["why"] == "stopped":
+        why, cmd = "속도를 묶는 관리자 프로그램이 멈췄다. 이 PC 에서 아래 명령으로 다시 띄운다", "sudo systemctl restart watchdog-netmax"
+    elif want and got["set"] != want:
+        why = "값을 보내는 중"
+    elif not want and got["set"]:
+        why = "곧 걷힌다"
+    elif got["why"] == "other":
+        why, cmd = f"다른 프로그램의 제한이 걸린 장치가 있어 비켰다{what}. 그 제한을 걷으면 저절로 걸린다. 무엇인지는 이 PC 에서 아래 명령으로 본다", "tc qdisc show"
+    elif got["why"] == "error":
+        why, cmd = f"거는 데 실패했다{what}. 30초마다 다시 해 본다. 되풀이되면 이 PC 에서 아래 명령으로 기록을 본다", "sudo journalctl -u watchdog-netmax -n 20"
+    elif not want:
+        why = "걷는 중"
+    elif got["on"] != want:
+        why = "거는 중"
+    else:
+        return say("on", want)
+    return say(state, mbps, tail, why, cmd, pc)
 
 
 # ── 일을 받나 ─────────────────────────────────────────────────────────────────
@@ -1180,8 +1262,10 @@ AGENT_MIN = 4               # 일을 받을 수 있는 가장 낮은 PC 쪽 프�
 PERF_AGENT_MIN = 5          # 성능 탭의 `perf` 동사가 든 판
 COPY_AGENT_MIN = 6          # 관제소의 사본을 받는 `copy-*` 동사가 든 판 — 일을 받는 것과는 상관없다
 LINE_AGENT_MIN = 8          # 한 줄의 실행(submit 의 `line`, 이슈 #20701)을 아는 판 — 그 아래는 그 칸을 버린다
-REASONS = ("off", "unseen", "down", "auth", "agent", "power", "net", "closed", *pcnet.CODES, "busy")
-TAKEN_OUT = ("off", "power", "net", "closed")      # 사람·조건이 뺀 것 — 과부하(`busy`)는 안 센다
+NET_MAX_AGENT_MIN = 12      # 최대 속도의 `net-max` 동사와 `stat` 의 `net_max` 칸이 든 판(이슈 #20768)
+REASONS = ("off", "unseen", "down", "auth", "agent", "power", "net", "closed", "noheavy", *pcnet.CODES, "busy")
+TAKEN_OUT = ("off", "power", "net", "closed")      # 사람·조건이 뺀 것 — 과부하(`busy`)는 안 센다. 무거운 시험을 안 받게 둔 것(`noheavy`)도 안 센다:
+# 여기 든 까닭은 도는 실행도 다른 PC 로 옮긴다(`pcrun`)
 # 트래픽 한도(`pcnet.CODES`)는 `TAKEN_OUT` 에 안 넣는다 — 도는 시험을 취소하고 옮기면 처음부터 다시 받아 전체 양이 오히려 는다(이슈 #20768)
 
 
@@ -1241,6 +1325,8 @@ def reasons(row, st, now):
         add("net", "사내망 밖이다")
     if sample.get("accepting") is False:
         add("closed", "PC 에서 닫음")
+    if row["jobs"] == "run" and not row["slots"]:           # 세션까지 받는 PC 는 세션을 받는다
+        add("noheavy", "무거운 시험을 안 받게 해 뒀다")
     if row.get("net_over", "hold") == "hold":
         for hit in pcnet.over(row, st.get("traffic")):
             add(hit["code"], hit["text"])
@@ -1285,13 +1371,13 @@ def tower_sample(board_rows):
 def board(rows, states, now, busy=None, runs=None, busy_load=0, session_up=()):
     """등록 행마다 판정을 붙인 목록(차례는 `rows` 그대로) — 화면·알림·발사 고르기가 같이 읽는다.
     `runs`(`live_runs` 행들)를 주면 `busy` 는 그 PC 의 `state == "running"` 행 수이고 항목에 `"runs"`(그 도는 행들)가 붙는다 —
-    `queued` 는 아직 PC 에 안 올라가 자리를 안 쓴다. 안 주면 `busy` 는 `{이름: 지금 도는 일 수}` 그대로(없으면 0)이고 `"runs"` 는 빈 목록.
-    `"waits"` 는 그 PC 의 자리를 기다리는 행들(`pcwait.waits`, 이슈 #20631)이다.
+    안 주면 `busy` 는 `{이름: 지금 도는 일 수}` 그대로(없으면 0)이고 `"runs"` 는 빈 목록.
+    `free` 는 무거운 시험을 지금 하나 받을 수 있으면 1, 아니면 0 이다 — 받는 PC 이고, 도는 것도 줄이 방금 부른 것도 없다.
     `crowded` 는 바쁜 PC 인가다(`crowded`, 문턱 `busy_load` % — 안 주면 늘 거짓). `session_up` 은 세션이 뜰 수 있는 PC 인가다(`session_pcs`).
     `traffic` 은 그 PC 의 트래픽(`pcnet.Meter.look`, 안 쟀으면 None — 이슈 #20768).
     `at` 은 그 PC 를 마지막으로 부른 벽시계 시각(안 쟀으면 None) — 닿지 않은 PC 도 언제 쟀는지 화면이 말한다(K1)."""
     out = []
-    waiting = [{k: v for k, v in w.items() if k != "holders"} for w in pcwait.waits(runs or (), now)]
+    called = {r["pc"] for r in runs or () if heavyline.holds({"pc": r.get("pc"), "called": r.get("called") or 0, "running": False}, now)}
     for row in rows:
         st = states.get(row["name"])
         why = reasons(row, st, now)
@@ -1302,7 +1388,8 @@ def board(rows, states, now, busy=None, runs=None, busy_load=0, session_up=()):
                     "last_ok_at": st.get("last_ok_at") if st else None, "sample": st.get("sample") if st else None,
                     "traffic": st.get("traffic") if st else None,
                     "crowded": crowded(st.get("sample") if st else None, busy_load), "session_up": row["name"] in session_up,
-                    "busy": taken, "runs": running, "waits": [w for w in waiting if w["pc"] == row["name"]], "free": 0 if why else max(0, row["slots"] - taken)})
+                    "busy": taken, "runs": running,
+                    "free": int(not why and row["slots"] > 0 and not taken and row["name"] not in called)})
     return out
 
 
@@ -1392,13 +1479,16 @@ class Sampler:
     `now` 는 `clock`(단조 시계)이고 상태에 적는 시각은 `wall`(epoch)이다."""
 
     def __init__(self, *, rows_fn, runner=None, key=None, box_view=None, local_stat=None,
-                 clock=time.monotonic, wall=time.time, state_path=None, runs_fn=None, local_counts=None):
+                 clock=time.monotonic, wall=time.time, state_path=None, runs_fn=None, local_counts=None, net_put=None):
         self._rows_fn, self._runner, self._key = rows_fn, runner, key
         self._runs_fn = runs_fn             # `wall -> live_runs 행들` — 없으면 `busy` 는 0
         self._box_view = box_view or (lambda: boxstat.SAMPLER.view())
         self._local_stat = local_stat or pcagent.stat
         self.clock, self._wall, self._state_path = clock, wall, state_path
         self._local_counts = local_counts or pcnet.local_counts
+        self._net_put = net_put or (lambda mbps, by: pcagent.net_max_put(pcagent.ROOT, mbps, by))     # 이 머신의 값 파일
+        self._net_busy, self._net_sick = set(), set()      # 최대 속도를 보내는 중인 PC, 실패를 이미 적은 PC
+        self._net_was = {}                  # ssh 대상 → 이름. 앞 회차에 최대 속도가 정해져 있던 PC
         self._meter = pcnet.Meter(lambda: os.path.join(os.path.dirname(self._state_path or config.PCS_STATE_PATH), pcnet.FILE))
         self._spawn = _spawn
         self.wake, self.fast_wake = threading.Event(), threading.Event()
@@ -1566,6 +1656,45 @@ class Sampler:
         write_state(self._state_path or config.PCS_STATE_PATH, board(rows, new, wall, runs=runs, session_up=session_pcs(rows)), wall)
         self._meter.keep(r["name"] for r in rows)
         self._meter.save()
+        self._send_net_max(rows, new)
+
+    def _send_net_max(self, rows, states):
+        """저장한 최대 속도를 PC 의 값 파일에 맞춘다 — 이번 답이 말한 것과 다를 때만. 보낸 것은 다음 회차의 표본이 확인한다. 판정을 다 적은
+        뒤에 따로 도는 스레드로 보내, 느린 PC 가 회차를 늦추지 않는다. `WATCHDOG_NET_MAX=off` 는 사본 콘솔과 시험의 것이다."""
+        if os.environ.get("WATCHDOG_NET_MAX") == "off":
+            return
+        by, here = None, {r["ssh"] for r in rows}
+        for ssh, name in self._net_was.items():
+            if ssh not in here:             # 등록을 지웠거나 ssh 대상을 바꿨다 — 카드가 없어지니 한 번 풀어 본다. 꺼진 PC 의 몫은 지우기 글이 말한다
+                self._spawn(self._put_net_max, name, ssh, 0, net_max_owner())
+        self._net_was = {r["ssh"]: r["name"] for r in rows if _net_max_want(r)}
+        for r in rows:
+            st = states.get(r["name"])
+            if not st or st["kind"] != "ok":
+                continue
+            by = by or net_max_owner()
+            mbps = net_max_due(r, st["sample"], by)
+            with self._lock:
+                if mbps is None or r["name"] in self._net_busy:
+                    continue
+                self._net_busy.add(r["name"])
+            self._spawn(self._put_net_max, r["name"], r["ssh"], mbps, by)
+
+    def _put_net_max(self, name, ssh, mbps, by):
+        try:
+            if ssh == "local":
+                why = "" if self._net_put(mbps, by).get("ok") else "거절"
+            else:
+                reply = call(ssh, ["net-max", str(mbps), by], runner=self._runner, key=self._key)
+                why = "" if reply.kind == "ok" else reply.kind
+        except Exception as exc:  # noqa: BLE001 — PC 하나의 실패는 그 PC 몫으로 가둔다
+            why = type(exc).__name__
+        with self._lock:
+            self._net_busy.discard(name)
+            first = why and name not in self._net_sick
+            self._net_sick = self._net_sick | {name} if why else self._net_sick - {name}
+        if first:                                           # 이어지는 실패는 한 줄이다
+            print(f"pc-net-max {name}: 값을 못 보냈다 — {why}", file=sys.stderr)
 
     def fast(self, now):
         """빠른 회차 — 때가 된 PC 를 띄우기만 하고 답을 기다리지 않는다. → 다음에 볼 때까지 초, 보는 이가 없으면 None."""
@@ -1664,24 +1793,6 @@ def _setting(key):
         conn.close()
 
 
-def merge_soon(conn):
-    """게이트를 PC 로 보내는 저장소(선언 `[gate.remote] client` 가 `bin/pc-run`)의 머지 요청이 큐에 있거나 돌고 있나(이슈 #20545).
-    참이면 타워에서도 도는 종류는 다른 PC 한 대를 머지 게이트 몫으로 비워 둔다(`pcrun.reserved`). 멈춘 큐의 기다리는 요청은 안 센다 —
-    정지를 건 이슈의 수리 요청만 게이트를 돈다(결정 20545.4)."""
-    import merge_worker      # 지연 import — 무거운 모듈
-    import tracker
-    halted = {}
-
-    def runs(r):
-        repo = r["repo"]
-        if repo not in halted:
-            halted[repo] = (bool(merge_worker._halt_reason(conn, repo)), merge_worker._halt_issue(conn, repo))
-        stop, issue = halted[repo]
-        return not stop or r["state"] == "running" or r["issue_id"] == issue
-    return any(((config.MERGE_REPOS.get(r["repo"]) or {}).get("remote") or {}).get("client") == config.PCRUN_CLIENT and runs(r)
-               for r in tracker.merge_reqs_live(conn))
-
-
 def can_use_tower(repo, kind):
     """그 저장소 선언의 종류가 타워에서도 도나(`tower`) — 선언에 없는 종류는 거짓."""
     kinds = ((config.MERGE_REPOS.get(repo) or {}).get("pcrun") or {}).get("kinds") or {}
@@ -1743,9 +1854,9 @@ def jobs_text(p):
     return "세션까지" if p.get("session_up") else f"무거운 실행만({SESSION_NOT_YET})"
 
 
-def suggest_slots(nproc, mem_total):
-    """등록할 자리 수 제안 — 코어 넷에 한 자리, 메모리 6 GiB 에 한 자리, 둘 중 작은 쪽(최소 1)."""
-    return max(1, min(nproc // 4, mem_total // (6 << 30)))
+def heavy_text(p):
+    """보드 항목이 무거운 시험을 받는 형편 한 마디 — PC 마다 한 번에 하나라 수가 없다. `bin/pc`·발사문이 쓴다."""
+    return "무거운 시험은 안 받는다" if not p["slots"] else "비었다" if p["free"] else "도는 중"
 
 
 def list_lines(board, now):
@@ -1753,35 +1864,34 @@ def list_lines(board, now):
     if not board:
         return ["등록한 PC 가 없다 — 설정 화면 「PC」 카드에서 더한다"]
     taking = [p for p in board if p["takes"]]
-    out = [f"PC {len(board)}대 — 일을 받는 PC {len(taking)} · 빈 자리 {sum(p['free'] for p in taking)}"]
+    out = [f"PC {len(board)}대 — 일을 받는 PC {len(taking)} · 비어 있는 PC {sum(p['free'] for p in taking)}"]
     for p in board:
-        jobs = jobs_text(p)
+        jobs, top = jobs_text(p), net_max_view(p, p.get("sample"), "")
         if not p["takes"]:
-            out.append(f"{p['name']}  안 받는다 — {' · '.join(r['text'] for r in p['reasons'])}  {jobs}")
+            out.append(f"{p['name']}  안 받는다 — {' · '.join(r['text'] for r in p['reasons'])}  {jobs}" + (f"  {top['text']}" if top else ""))
             continue
         s = p.get("sample") or {}
-        parts = [f"빈 자리 {p['free']}/{p['slots']}"]
+        parts = [heavy_text(p)]
         if s.get("load15_core") is not None:
             parts.append(f"부하 {s['load15_core']:.2f}/코어")
         if p.get("crowded"):
             parts.append(f"바쁨(5분 {s['load5_core']:.2f})")
         if s.get("mem_avail_pct") is not None:
             parts.append(f"메모리 {100 - s['mem_avail_pct']:.0f}%")
-        if p.get("runs"):
-            parts.append(f"도는 실행 {len(p['runs'])}")
         if t := p.get("traffic"):
             day, hour = (f"{pcnet.gb(t[k])}{f'/{cap}' if (cap := p.get(col)) else ''}GB" for k, col in (("day", "net_cap_gb"), ("hour", "net_hour_gb")))
             parts.append(f"트래픽 오늘 {day} · 1시간 {hour}")
+        if top:
+            parts.append(top["text"])
         out.append(f"{p['name']}  받는다  {' · '.join(parts)}  {jobs}")
     return out
 
 
 def prompt_section(board, kinds, now):
-    """발사문의 「쓸 수 있는 PC」 절(설계 2.6) — `kinds` 가 비거나 `board` 가 None 이면 빈 글. 받는 PC(`takes`)만 줄을 싣고,
-    빈 자리는 세션이 실제로 잡을 수 있는 수다(`pcrun.free_for` 의 session 우선순위 — 머지 몫을 뺀다). 위치 글자는 자리표시자로 둔다."""
+    """발사문의 「쓸 수 있는 PC」 절(설계 2.6) — `kinds` 가 비거나 `board` 가 None 이면 빈 글. 받는 PC(`takes`)만 줄을 싣는다.
+    위치 글자는 자리표시자로 둔다."""
     if not kinds or board is None:
         return ""
-    import pcrun        # 늦은 import — pcrun 이 pcs 를 import 한다
     out = ["", "## 쓸 수 있는 PC", "",
            f"발사 때({time.strftime('%H:%M', time.localtime(now))}) 등록 PC 다. 노는 PC 가 있으면 무거운 실행을 "
            "`{wd_bin}/pc-run <종류>` 로 그리로 보낸다 — 이 저장소의 종류: " + ", ".join(kinds)
@@ -1796,7 +1906,7 @@ def prompt_section(board, kinds, now):
                        + "`" + (f" — {note}" if note else ""))
     taking = [p for p in board if p.get("takes")]
     for p in taking:
-        parts = [f"빈 실행 자리 {pcrun.free_for(p, 'session', p.get('runs') or [])}/{p['slots']}"]
+        parts = [heavy_text(p)]
         load = (p.get("sample") or {}).get("load15_core")
         if load is not None:
             parts.append(f"부하 {load:.2f}/코어")
@@ -2087,8 +2197,11 @@ def check_items(row, reply, probe, *, key_path, pub_key, wd_dir, via="", own=Non
         ok("agent-version", f"PC 쪽 프로그램 판 {version} — 관제소의 사본은 판 {COPY_AGENT_MIN} 부터 받는다. 사본을 둘 PC 면 다시 복사한다", **copy)
     else:
         ok("agent-version", f"PC 쪽 프로그램 판 {version}")
-    if AGENT_MIN <= version < LINE_AGENT_MIN:            # 옛 방식 일은 받으니 막지는 않는다
-        ok("agent-line", f"줄로 보내는 시험은 판 {LINE_AGENT_MIN} 부터 받는다", **({} if out[-1]["cmd"] else copy))
+    if AGENT_MIN <= version < LINE_AGENT_MIN:            # 세션은 이 판에서도 뜬다 — 막지는 않는다
+        out.append(item("agent-line", "notice", f"무거운 시험은 판 {LINE_AGENT_MIN} 부터 받는다 — 다시 복사할 때까지 이 PC 로 안 간다", **({} if out[-1]["cmd"] else copy)))
+    if top := net_max_view(row, s, wd_dir):              # 안 걸려도 일은 받는다
+        out.append(item("net-max", "ok" if top["state"] == "on" else "notice", top["text"] + (f" — {top['why']}" if top["why"] else ""),
+                        cmd=top["cmd"], on=top["on"]))
     if probe is None:
         out.append(item("probe", "unknown", "probe 답을 못 받았다", fix=f"bin/pc check {name} 을 다시 돌린다 — 되풀이되면 PC 쪽 프로그램을 다시 복사한다(docs/deploy.md 「PC 등록」)"))
     else:
@@ -2114,14 +2227,8 @@ def check_items(row, reply, probe, *, key_path, pub_key, wd_dir, via="", own=Non
            "그 PC 에서 큰 것을 찾아 비운다 — du -xh --max-depth=2 ~ | sort -h | tail")
     else:
         ok("disk", f"홈 디스크 여유 {free / (1 << 30):.0f} GiB")
-    if s.get("nproc") and s.get("mem_total"):
-        want = suggest_slots(s["nproc"], s["mem_total"])
-        ok("slots", f"제안 자리 수 {want}" + (f" (등록은 {row['slots']})" if want != row["slots"] else ""))
-    else:
-        ok("slots", "제안 자리 수 — 코어·메모리를 못 읽어 못 낸다")
-    if target != "local" and int(row["slots"]) == 1:
-        out.append(item("one-slot", "notice", "실행 자리가 1 이면 머지 게이트 몫뿐이라 세션과 배치가 부른 것은 안 온다 — 2 이상으로 올린다"
-                                              "(설정 「무거운 시험을 한 줄로 세우기」가 켜져 있으면 상관없다)"))
+    if not int(row["slots"]):
+        out.append(item("no-heavy", "notice", "무거운 시험을 안 받게 두었다 — 받게 하려면 설정 › PC 에서 「무거운 시험」을 받는다로 바꾼다"))
     if row.get("only_on_power"):
         if s.get("mains") is True:
             ok("power", "지금 전원에 꽂혀 있다")

@@ -3678,9 +3678,7 @@ PHONE_TOP = {
               (".calnav .fchips a", 4, "갈래 넷 — 남는다")),
     "/decisions": (("div.chips:not([data-subnav]) > a.chip", 4, "열림·되돌릴 수 있음·만료·전체 — 남는다. 지금 거르기를 말한다"),
                    (".fbox-bar input", 1, "이슈 번호·물음 필터 — " + _FILTER)),
-    "/merge": (("button.mq-row", 2, "저장소마다의 줄 — 남는다. 목록의 행이고 아래로 이어진다"),
-               (".mq-line .ln-note a", 1, "설정에서 줄 켜기 — 남는다. 「무거운 시험 줄」 본문의 글 링크이고 줄이 꺼진 때만 선다. 도는 시험이 없으면 위로 "
-                                          "올라온다(이슈 #2669 시안)")),
+    "/merge": (("button.mq-row", 2, "저장소마다의 줄 — 남는다. 목록의 행이고 아래로 이어진다"),),
     "/live": ((".fbox-bar input", 1, "워크트리·브랜치 필터 — " + _FILTER),),
     "/merge/<n>/gate": ((".gl-back a", 2, "이슈로·원문 — 남는다. 기기의 뒤로가 이슈로 돌아간다"),
                         (".gl-pick > summary", 1, "단계 고르기 — 남는다")),
@@ -4463,6 +4461,7 @@ MYLINKS_CSS = _web("mylinks.css")
 MYLINKS_JS = _web("mylinks.js")
 # 설정 화면 「폰 앱」 카드의 「폰 잇기」(이슈 #20594 판 2) — 펼치면 `POST /api/app/qr` 로 그림·코드를 받고 60초마다 바꾼다. `settings_page.render_page` 가 그 화면에만 싣는다
 APPQR_JS = _web("appqr.js")
+APPTEST_JS = _web("apptest.js")
 # 설정 화면 「등록한 기기」 카드(이슈 #20757) — 꼴과 「코드 받기」. `settings_page.render_page` 가 문이 설 수 있는 관제소에만 싣는다
 DOORCARD_CSS = _web("doorcard.css")
 DOORCARD_JS = _web("doorcard.js")

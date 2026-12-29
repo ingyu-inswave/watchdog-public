@@ -364,9 +364,10 @@ def test_marks_block_and_work_names():
     assert issuestage.MARKS["work"][1] == "진행 중" and issuestage.WORKING == "일하는 중"
 
 
-# ── PC 자리 기다림(이슈 #20631) ───────────────────────────────────────────────
+# ── 시험 줄에서 기다림(이슈 #20631·#2669) ───────────────────────────────────────────────
 
-_PCW = {"id": 3, "pc": "lg", "mins": 3, "issue_id": 1, "caller": "session", "kind": "esq-test", "repo": "edge", "holders": []}
+_TURN = "시험 줄 4번째 · lg 가 비면 시작 · 3분째"
+_PCW = {"text": _TURN, "phone": "시험 4번째 · 3분째", "work": False, "iid": 1, "rank": 0}
 
 
 def _pcw(*a, **kw):
@@ -375,10 +376,10 @@ def _pcw(*a, **kw):
 
 def test_pc_wait_beats_working_and_gate_running():
     r = _pcw([_issue(1, "doing")], [_sess(1, "work", "working", status="시험을 돌리는 중")])
-    assert L(r) == ("wait", "lg 자리 기다림 · 3분", ["시험을 돌리는 중"])
+    assert L(r) == ("wait", _TURN, ["시험을 돌리는 중"])
     r = _pcw([_issue(1, "doing")], [_sess(1, "work", "quiet", status="조용함 28분")])
-    assert L(r) == ("wait", "lg 자리 기다림 · 3분", ["조용함 28분"])
-    assert L(_pcw([_issue(1, "doing")], [], [_req(5, 1, "running")])) == ("wait", "lg 자리 기다림 · 3분", [])
+    assert L(r) == ("wait", _TURN, ["조용함 28분"])
+    assert L(_pcw([_issue(1, "doing")], [], [_req(5, 1, "running")])) == ("wait", _TURN, [])
     assert L(_one([_issue(1, "doing")], [_sess(1, "work", "working", status="시험을 돌리는 중")], pc_waits={2: _PCW}))[0] == "work"
 
 
@@ -397,17 +398,17 @@ def test_pc_wait_of_a_live_session_is_not_replaced_by_the_shipped_code():
     """앞 판이 push 를 기다려도 지금 회차가 기다리는 것이 까닭이다 — 일하는 중과 같은 규칙."""
     code = {"k": "run", "word": "배치 게이트 도는 중", "det": "EdgeSquare 17:20 시작", "none": False,
             "worst": {"k": "run", "fix": ""}}
-    row = {"lead": "wait", "why": "lg 자리 기다림 · 3분", "note": [], "pc_wait": "lg 자리 기다림 · 3분", "closed": False,
+    row = {"lead": "wait", "why": _TURN, "note": [], "pc_wait": _TURN, "closed": False,
            "closed_text": "", "stage": {"name": "내보내기"}, "own_code": code}
-    assert issuestage.finish(dict(row))["why"] == "lg 자리 기다림 · 3분"
+    assert issuestage.finish(dict(row))["why"] == _TURN
     assert issuestage.finish(dict(row, pc_wait="", why="선행 #7 기다림"))["why"] == "EdgeSquare 17:20 시작"
 
 
 @pytest.mark.parametrize("running,lead", [(True, "work"), (False, "wait")])
-def test_line_words_stand_where_the_pc_wait_stood(running, lead):
-    """시험 줄의 글(이슈 #2669)은 `pcwait` 글 자리에 선다 — 도는 시험이면 표지가 일하는 중이다."""
+def test_line_words_are_the_reason(running, lead):
+    """시험 줄의 글(이슈 #2669)이 까닭이다 — 도는 시험이면 표지가 일하는 중이다."""
     words = {"text": "시험 줄의 글", "phone": "폰 글", "work": running, "iid": 1}
-    r = _one([_issue(1, "doing")], [_sess(1, "work", "working", status="시험을 돌리는 중")], pc_waits={1: words})
+    r = _one([_issue(1, "doing")], [_sess(1, "work", "working", status="시험을 돌리는 중")], pc_waits={1: {**words, "rank": 0}})
     assert L(r) == (lead, "시험 줄의 글", ["시험을 돌리는 중"]) and r["line_words"] == words
-    asked = _one([_issue(1, "doing")], [_sess(1, "wait", "ask", wait_min=17)], pc_waits={1: words})
+    asked = _one([_issue(1, "doing")], [_sess(1, "wait", "ask", wait_min=17)], pc_waits={1: {**words, "rank": 0}})
     assert (asked["lead"], asked["why"]) == ("me", "물음 17분")

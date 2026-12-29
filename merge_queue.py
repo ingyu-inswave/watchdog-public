@@ -66,8 +66,6 @@ import movedrow      # 다른 PC 로 옮겨 간 회차(이슈 #20676) — movedr
 import mirror        # PC 이름의 꼴(이슈 #20676) — mirror 는 이 모듈을 안 부른다
 import notify
 import pcmark
-import pcs           # 배치 게이트의 PC 자리 기다림(이슈 #20631) — pcs 는 이 모듈을 안 부른다
-import pcwait
 import pan_ledger   # 판 번호 검사·승계(이슈 #1779) — pan_ledger 는 tracker·config·gitlog 만 부른다
 import scope  # 알림 주소에 저장소 낱말을 잇는다(판 6) — scope 는 config 만 부른다
 import sessguard     # 수리 세션이 살았나(이슈 #1217 마크 1) — sessguard 는 이 모듈을 안 부른다
@@ -1247,10 +1245,10 @@ def line_talk(r):
 
 
 def line_spot(r, line):
-    """승인된 요청 `r` 이 시험 줄의 어디 있나 → `("call"|"wait", 글, 이어진 시간)`. 줄에 없거나 줄이 꺼졌거나 못 읽었으면(`linestate.for_view`)
+    """승인된 요청 `r` 이 시험 줄의 어디 있나 → `("call"|"wait", 글, 이어진 시간)`. 줄에 없거나 못 읽었으면(`linestate.for_view`)
     None 이고, 기다리는 자리가 있어도 진짜 보류면 None 이다 — 그 행은 지금처럼 보류를 말한다. 글은 `linewords` 의 것이라 맨 위 블록과 같다.
     자리가 돌기 시작한 뒤에도 요청이 잠깐 approved 로 남는다 — 그 틈도 「시작하는 중」이다."""
-    if r["state"] != "approved" or not line or line.get("unread") or not line["on"]:
+    if r["state"] != "approved" or not line or line.get("unread"):
         return None
     for x in line["running"]:
         if any(q["id"] == r["id"] for q in x["reqs"]):
@@ -2155,7 +2153,7 @@ def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=No
     `only` 는 보는 저장소의 줄 키(`lane_scope`, 이슈 #20179 판 4) — 주면 행·정지가 그 줄 것만 남고 `facts["only"]` 로 줄 행
     (`merge_rows.lane_rows`)도 그 줄 하나다. 오늘 정지 요약은 행 전부로 센다 — 끝난 실패의 판정 기억(`_HALT_MEMO`)이 범위를 바꿀
     때마다 버려지지 않게. 그 줄 조각만 고르는 것은 정지 줄(`_halts_html` 의 `only`)이다. `line` 은 부른 쪽이 이미 읽은 시험 줄
-    (`linestate.safe` 의 것)이고, 안 넘기면 줄이 켜졌을 때만 여기서 읽는다(이슈 #2669). 수리 판정(`repair_map`)도 거르기 전 행
+    (`linestate.safe` 의 것)이고, 안 넘기면 여기서 읽는다(이슈 #2669). 수리 판정(`repair_map`)도 거르기 전 행
     전부로 짓는다 — 해소 판정은 다른 저장소의 머지를 본다(`superseded_fn`, 이슈 #1760)."""
     import linestate    # 지연 import — 순환 피하기
     import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다(순환 피하기)
@@ -2247,14 +2245,9 @@ def _lane_answer(key, spec, now):
 
 
 def _lane_extras(conn, now):
-    """줄 곁 값(판 3) — 저장소마다 merge.lane 답·다음 push 시각·머지 뒤 훅 마지막 실행·장비 이름·배치 게이트의 PC 자리 기다림. 칸마다 접는다
+    """줄 곁 값(판 3) — 저장소마다 merge.lane 답·다음 push 시각·머지 뒤 훅 마지막 실행·장비 이름. 칸마다 접는다
     (그 칸만 None·빈 글·빈 목록·빈 이름 — 화면을 죽이지 않는다). **30초 화면 길에서만** 부른다(`_lane_extras_for`)."""
-    out = {"lane": {}, "push_next": {}, "hooks": {}, "hosts": {}, "batch_wait": {}}
-    try:
-        waits = pcs.live_waits(conn, now.timestamp())
-        out["batch_wait"] = {key: pcwait.batch_of(waits, key) for key in config.MERGE_REPOS}
-    except Exception:   # noqa: BLE001
-        pass
+    out = {"lane": {}, "push_next": {}, "hooks": {}, "hosts": {}}
     for key, spec in config.MERGE_REPOS.items():
         try:
             out["lane"][key] = _lane_answer(key, spec, now)
@@ -2273,7 +2266,7 @@ def _lane_extras(conn, now):
         try:
             out["hosts"][key] = merge_lane.hosts_of(key)
         except Exception:   # noqa: BLE001
-            out["hosts"][key] = {"short": "", "long": "", "fallback": "", "laptop": ""}
+            out["hosts"][key] = {"short": "", "long": "", "laptop": ""}
     return out
 
 
@@ -3222,7 +3215,6 @@ def _lane_detail(token, lane, facts, window=(True, ""), running="", load=None):
         push_next=(lx.get("push_next") or {}).get(key) or "", hooks=(lx.get("hooks") or {}).get(key) or [],
         load=load, now=facts["now"], pace=merge_rows.pace_text(band) if band else "",
         normal_text=merge_rows._normal_text(normal), push_how=(push_spec(key) or {}).get("how", ""),
-        batch_wait=None if facts.get("line") else (lx.get("batch_wait") or {}).get(key),
         batch_said=linewords.gate_cell(facts.get("line"), key), lost=lost)
     rows = []
     if push_spec(key):
@@ -3242,7 +3234,7 @@ def _lane_detail(token, lane, facts, window=(True, ""), running="", load=None):
 
 
 def _turn_note(after):
-    """도움말의 차례 규칙 한 줄. `after` 는 `line.after_merge` 의 값이고 줄이 꺼졌으면 빈 글이다 — 차례가 없어 말하지 않는다."""
+    """도움말의 차례 규칙 한 줄. `after` 는 `line.after_merge` 의 값이고 못 읽었으면 빈 글이다 — 그때는 말하지 않는다."""
     if not after:
         return ""
     rest = (" 돈다. 머지가 먼저이고 나머지는 온 차례다." if after == "came"
@@ -3601,11 +3593,11 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None, p
                        active="/merge", refresh=None, acts=(ui.SCOPE_ACT,))
     if only is not None:
         halts = {k: v for k, v in halts.items() if k == only}
-    after = ""                                              # 도움말의 차례 규칙 — 줄이 꺼졌거나 못 읽으면 빈 글
+    after = ""                                              # 도움말의 차례 규칙 — 못 읽으면 빈 글
     try:
         conn = tracker.connect()
         try:
-            after = defaults.get(conn, "line.after_merge") if defaults.get(conn, "line.on") else ""
+            after = defaults.get(conn, "line.after_merge")
             live, done = _page_parts(conn, token, rows, halts, now, show_all, agents=agents, page=page, at=at,
                                      only=only, q=q, line=line)
         finally:

@@ -3,7 +3,7 @@
 #
 #   bin/install [--yes] [--webhook-file <경로>] [--name <이름>] [--email <메일>] [--join <팀 서버 주소> [--code <설치 코드>]]
 #               [--no-systemd] [--no-claude-plugin] [--dry-run] [--instance <이름>]
-#               [--update]
+#               [--update] [--net-max <Mbps>]
 #
 # 발행본을 `git clone` 한 자리에서 돌린다(트리 뿌리 = 관제소 디렉터리). 갱신은 공개 갈래면 `git pull --ff-only` 뒤
 # `bin/install --update`, 팀 갈래면 `bin/install --update` 하나(클론을 팀 버전으로 맞추는 일을 0-1 이 한다).
@@ -39,6 +39,11 @@
 #               --join 이면 `watchdog team check` → `watchdog team join`(이미 합류여도 부른다 — 서버는 새 연결 토큰의 첫 받기로
 #               「이어짐」을 안다)이 모두 0 이어야 성공이다. 실패해도 9 기록까지 하고 마지막 줄 「실패: 깔렸지만 …」과 1 로 끝난다.
 #               --join 이 아니면 팀 갈래에서 team check 와 안내만 하고, 합류는 부르지 않으며, 실패해도 0 이다
+#   8-1 최대 속도  --net-max 를 줬거나 아래 물음에 답했을 때만(이슈 #20768). 배포 사본의 pcagent.py net-max-install 을 sudo 로 불러
+#               이 PC 에 관리자 유닛(watchdog-netmax)을 깔고(터미널이 아니거나 --yes 면 `sudo -n` — 암호를 묻지 않고 진다), 값이 1 이상이면
+#               이 PC 의 등록 행에 적는다(pcs.hub_net_max, 행이 없으면 만든다). 유닛을 못 깔거나 값을 못 적어도 설치는 끝까지 가고
+#               까닭과 나중에 할 일을 찍는다. 물음은 처음 설치이고 표준 입력이 터미널이고 tc 와 sudo 가 있을 때만 한 번이다
+#               (--yes·--update·--dry-run·--no-systemd 면 묻지 않는다). --update 는 깔린 유닛의 판(NET_MAX_VER)이 다르면 다시 깔 명령만 찍는다
 #   9 기록      ~/.watchdog/install.json(600) — {"src": 클론 자리, "release": "호환.발행", "at": 시각, "channel": "team"|"public",
 #               "flags": 깃발(있을 때만)}. 콘솔 띠가 갱신 명령을 적을 때 읽는다. at 말고 모두 같으면 다시 쓰지 않는다.
 #               갈래(channel)는 이 설치가 어느 쪽 코드를 받는지다 — --join 이면 team, 아니면 installrec.derive
@@ -57,6 +62,8 @@
 #   --join <주소>       팀 서버에 잇는다(이슈 #20573) — 위 0-1 과 8. 이미 깐 관제소에도 같은 명령을 다시 친다. --update 와 함께 못 쓴다
 #   --code <설치 코드>  포털 「관제소 설치」가 준 일회용 코드 — --join 과 함께만. 저장된 연결 토큰이 있으면 없어도 된다. 찍지 않는다
 #   --team-url·--team-token-file  걷었다 — 팀에 드는 길은 포털의 명령 하나라 rc 2 로 그렇게 말한다
+#   --net-max <Mbps>    이 PC 가 받는 속도와 보내는 속도의 위끝(0~100000 의 정수, 아니면 아무것도 쓰기 전에 rc 2). 0 은 유닛만 깔아
+#                       두고 값은 설정 화면에서 정한다. --no-systemd 와 함께면 유닛은 건너뛰고 값만 적는다(위 8-1).
 #   --no-team           아무 일도 하지 않는다 — 옛 문서와 스크립트에 남아 있어 받기만 한다
 #   --no-systemd       6단계와 8단계의 콘솔 기동·200 확인을 건너뛴다(systemd 를 못 쓰는 자리, 테스트).
 #                       시험 알림과 도착 질문은 그대로 한다 — 알림은 콘솔 없이 이 프로세스에서 나간다.
@@ -91,6 +98,9 @@ WEBHOOK_FILE="" ME_NAME="" ME_EMAIL="" NAME_SET=0 EMAIL_SET=0 INSTANCE_ARG=""
 # 팀 연결(0-1) — 설치 코드는 비밀값이라 셸 변수로만 들고 찍지 않는다. 부모가 같은 이름을 내보냈어도 자식에게 물려주지 않게 먼저 지운다.
 unset JOIN_CODE WD_INSTALL_CODE
 JOIN=0 JOIN_URL="" CODE_SET=0 JOIN_CODE="" JOIN_LOGIN=""
+NET_MAX="" NET_MAX_SET=0                  # 8-1 — 최대 속도(Mbps)
+# 8-1 이 보는 관리자 유닛 자리의 앞 — 시험만 바꾼다(빈 값이면 진짜 /etc 와 /usr/local). 읽기만 하고, 찍는 명령에는 안 붙는다.
+NETMAX_ROOT="${WD_NETMAX_ROOT:-}"
 # 0-1 이 클론을 옮기고 이 스크립트를 다시 시작했나 — 한 번만 다시 시작한다(join_prepare). 값만 읽고 환경에서는 지운다.
 RESTARTED="${WD_INSTALL_RESTARTED:-}"
 unset WD_INSTALL_RESTARTED
@@ -116,6 +126,7 @@ while [ $# -gt 0 ]; do
             echo "install: ${1%%=*} 은 걷었다 — 팀에 들려면 포털의 「관제소 설치」에서 명령을 받는다" >&2; exit 2 ;;
         --no-team) ;;
         --instance) [ $# -ge 2 ] || { usage >&2; exit 2; }; INSTANCE_ARG="$2"; shift ;;
+        --net-max) [ $# -ge 2 ] || { usage >&2; exit 2; }; NET_MAX="$2"; NET_MAX_SET=1; shift ;;
         -h|--help) usage; exit 0 ;;
         # 값은 찍지 않는다 — `--code=wdi_…` 나 떨어져 나온 코드일 수 있다
         *) bad="${1%%=*}"; case "$bad" in wd[a-z]_*) bad="${bad:0:4}…" ;; esac
@@ -125,6 +136,11 @@ while [ $# -gt 0 ]; do
     [ "${left[0]}" = --code ] || RERUN+=("${left[@]:0:${#left[@]}-$#}")
 done
 unset left
+net_max_ok() { [[ "$1" =~ ^[0-9]{1,6}$ ]] && [ "$((10#$1))" -le 100000 ]; }
+if [ "$NET_MAX_SET" -eq 1 ]; then
+    net_max_ok "$NET_MAX" || { echo "install: --net-max 는 0~100000 의 정수(Mbps)다: $NET_MAX" >&2; exit 2; }
+    NET_MAX="$((10#$NET_MAX))"
+fi
 if [ "$CODE_SET" -eq 1 ] && [ "$JOIN" -eq 0 ]; then
     echo "install: --code 는 --join <팀 서버 주소> 와 함께 쓴다" >&2
     exit 2
@@ -947,6 +963,68 @@ else
     run_fence claude-plugin
 fi
 
+# ── 8-1 에서 쓰는 것 ──────────────────────────────────────────────────
+# 관리자 유닛을 깔고 값을 적는다. 어느 것이 져도 설치를 멈추지 않는다 — 부르는 것마다 `if` 나 `||` 로 받는다.
+net_max_step() {
+    local sudo_n=() cmd
+    printf -v cmd 'sudo python3 %q net-max-install' "$DST/pcagent.py"
+    if [ "$NO_SYSTEMD" -eq 1 ]; then
+        say "  관리자 유닛은 건너뛴다(--no-systemd) — 값만 적는다. 유닛은 systemd 가 되는 자리에서: $cmd"
+    else
+        { [ -t 0 ] && [ "$YES" -eq 0 ]; } || sudo_n=(-n)
+        if sudo ${sudo_n[@]+"${sudo_n[@]}"} python3 "$DST/pcagent.py" net-max-install | sed 's/^/  /'; then
+            say "  관리자 유닛(watchdog-netmax)을 깔았다"
+        else
+            echo "  경고: 관리자 유닛(watchdog-netmax)을 못 깔았다(위 사유) — 설치는 이어 간다. 나중에 이 PC 에서 친다: $cmd" >&2
+        fi
+    fi
+    if [ "$NET_MAX" -eq 0 ]; then
+        say "  값은 적지 않았다(0) — 설정 화면 「PC」 카드의 「최대 속도」에서 정한다"
+    elif python3 - "$DST" "$NET_MAX" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import dbdoor, pcs, tracker
+dbdoor.beside("install")     # 4-3 과 같다 — 설치는 DB 파일 곁에서 돈다
+c = tracker.connect()
+try:
+    pcs.hub_net_max(c, int(sys.argv[2]), time.time())     # 스스로 commit 한다
+finally:
+    c.close()
+PY
+    then
+        say "  이 PC 의 최대 속도를 $NET_MAX Mbps 로 적었다 — 실제로 걸렸는지는 설정 화면 「PC」 카드가 말한다"
+    else
+        echo "  경고: 최대 속도를 못 적었다(위 사유) — 설치는 이어 간다. 설정 화면 「PC」 카드의 「최대 속도」에 $NET_MAX 를 적는다" >&2
+    fi
+}
+# 「지금 업데이트」는 관리자 명령을 못 치므로, 깔린 유닛의 판이 새 pcagent.py 와 다르면 칠 명령만 알린다.
+net_max_stale() {
+    local num='s/^NET_MAX_VER[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' new old cmd
+    [ -e "$NETMAX_ROOT/etc/systemd/system/watchdog-netmax.service" ] || return 0
+    new="$(sed -n "$num" "$DST/pcagent.py" 2>/dev/null | head -1 || true)"
+    [ -n "$new" ] || return 0
+    old="$(sed -n "$num" "$NETMAX_ROOT/usr/local/sbin/watchdog-netmax" 2>/dev/null | head -1 || true)"
+    [ "$new" != "$old" ] || return 0
+    printf -v cmd 'sudo python3 %q net-max-install' "$DST/pcagent.py"
+    say "8-1 최대 속도"
+    say "  깔린 관리자 유닛(watchdog-netmax)의 판이 새 것과 다르다(깔린 ${old:-모름}, 새 $new) — 이 PC 에서 다시 친다: $cmd"
+}
+# 깃발 없이 터미널에서 처음 설치할 때만 한 번 묻는다. 답을 NET_MAX·NET_MAX_SET 에 둔다.
+net_max_ask() {
+    local ans=""
+    [ "$NET_MAX_SET" -eq 0 ] && [ "$YES" -eq 0 ] && [ "$UPDATE" -eq 0 ] && [ "$NO_SYSTEMD" -eq 0 ] \
+        && [ ! -f "$INSTALL_JSON" ] && [ -t 0 ] || return 0
+    # tc 는 sbin 에 있어 사용자 PATH 에 없는 배포판이 있다
+    { PATH="$PATH:/usr/sbin:/sbin" command -v tc && command -v sudo; } >/dev/null 2>&1 || return 0
+    read -r -p "  이 PC 의 최대 속도를 정할까요? Mbps 숫자, 안 정하려면 Enter: " ans || ans=""
+    [ -n "$ans" ] || return 0
+    if net_max_ok "$ans"; then
+        NET_MAX="$((10#$ans))" NET_MAX_SET=1
+    else
+        say "  0~100000 의 정수가 아니다 — 최대 속도는 정하지 않았다. 나중에 설정 화면 「PC」 카드에서 정한다"
+    fi
+}
+
 # ── 8 확인 ────────────────────────────────────────────────────────────
 WD="$DST/bin/watchdog"
 if [ "$DRY" -eq 1 ]; then
@@ -961,6 +1039,15 @@ if [ "$DRY" -eq 1 ]; then
         plan "watchdog team check → watchdog team join — 하나라도 실패하면 9 기록까지 하고 1 로 끝난다"
     elif [ "$TEAM_READY" -eq 1 ]; then
         plan "watchdog team check"
+    fi
+    if [ "$NET_MAX_SET" -eq 1 ]; then
+        say "8-1 최대 속도"
+        if [ "$NO_SYSTEMD" -eq 1 ]; then
+            plan "관리자 유닛은 건너뛴다(--no-systemd)"
+        else
+            plan "sudo python3 $DST/pcagent.py net-max-install"
+        fi
+        [ "$NET_MAX" -eq 0 ] || plan "이 PC 의 등록 행에 최대 속도 $NET_MAX Mbps 를 적는다"
     fi
     say "9 기록 $INSTALL_JSON"
     plan "{\"src\": \"$SRC\", \"release\": \"$CLONE_REL\", \"channel\": \"$CHANNEL\", \"at\": <시각>} 을 쓴다(600) — 시각 말고 모두 같으면 다시 쓰지 않는다"
@@ -1100,6 +1187,16 @@ fi
 if [ ! -f "$SITE_STAMP" ] || [ "$(cat -- "$SITE_STAMP")" != "$(site_hash)" ]; then
     ( umask 077; site_hash >"$SITE_STAMP.new.$$" )
     mv -T -- "$SITE_STAMP.new.$$" "$SITE_STAMP"
+fi
+
+# ── 8-1 최대 속도 ─────────────────────────────────────────────────────
+# 9 기록 앞이다 — 처음 설치인지를 install.json 이 있나로 가른다.
+net_max_ask
+if [ "$NET_MAX_SET" -eq 1 ]; then
+    say "8-1 최대 속도"
+    net_max_step
+elif [ "$UPDATE" -eq 1 ]; then
+    net_max_stale
 fi
 
 # ── 9 기록 ────────────────────────────────────────────────────────────

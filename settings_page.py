@@ -752,6 +752,7 @@ def _app_card(token):
     (예외 글에 폰 행의 값이 섞여 화면에 갈 길을 막는다)."""
     try:
         import app_view                                         # 함수 안 — 설정 화면을 열 때만 싣는다
+        import appdirect
         import applink
         import phonefiles
         import teamapi
@@ -759,6 +760,8 @@ def _app_card(token):
         conn = tracker.connect()
         try:
             phones = applink.phones(conn)
+            on = applink.direct_on(conn)                        # 꺼진 관제소는 키 파일을 만지지 않는다
+            wp = {"on": on, "key": on and applink.WP_SENDER.fault() in ("", "push"), "fallback": applink.fallback_on(conn), "copy": appdirect.is_copy(), "fail": appdirect.fail(conn)}
             only_test = defaults.get(conn, "app.files_scope") == "test"
             for p in phones:
                 try:
@@ -770,7 +773,7 @@ def _app_card(token):
             conn.close()
         return _mark_card(app_view.settings_card(token, phones, head_tail=LIVE_TAG + HEAD_N,
                                                  join=applink.join_info(), own=applink.own_push(), team=teamapi.url(),
-                                                 direct=not config.request_is_relay()), "sec-app")
+                                                 direct=not config.request_is_relay(), wp=wp), "sec-app")
     except Exception as e:  # noqa: BLE001
         return ('<div class="card" id="sec-app"><div class="card-head"><span class="card-title">폰 앱</span></div>'
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
@@ -1078,7 +1081,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         # 필터 엔진(이슈 #20485 6-1)은 저장 줄 앞 — 저장 줄의 첫 셈이 가린 칸을 안다
         f'<script>{ui.SETTINGSFIND_JS}</script><script>{ui.SETTINGS_JS}</script><script>{ui.MODEWHY_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>'
         f'<script>{ui.MERGESET_JS}</script><script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>'
-        f'<script>{ui.MYLINKS_JS}</script><script>{ui.APPQR_JS}</script><script>{ui.SETROW_JS}</script>'
+        f'<script>{ui.MYLINKS_JS}</script><script>{ui.APPQR_JS}</script><script>{ui.APPTEST_JS}</script><script>{ui.SETROW_JS}</script>'
         + (f'<script>{ui.DOORCARD_JS}</script>' if door else "")
         + ("" if tctx is None else f'{teamset_view.specs_json(tctx, skip=(() if st["drivers"] else defaults.keys(DRIVER_GROUP)) + tuple(st["off"]), options=st["options"])}{pjs}<script>{ui.TEAMSET_JS}</script>')
         + f'<script>{ui.FACTORY_JS}</script>'

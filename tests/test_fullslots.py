@@ -1,4 +1,4 @@
-"""게이트 밖 전체 시험의 자리 제한(`fullslots`, 루트 conftest 의 wrapper 훅) 그물."""
+"""게이트 밖 전체 시험을 줄로 보내는 막이(`fullslots`, 루트 conftest 의 wrapper 훅) 그물."""
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -13,8 +13,8 @@ import pytest
 import fullslots
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_GUARD_ENVS = (fullslots.GATE_ENV, fullslots.OUTER_ENV, fullslots.WAIT_ENV, fullslots.SLOTS_ENV,
-               fullslots.WORKERS_ENV, fullslots.DIR_ENV, "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT",
+_GUARD_ENVS = (fullslots.GATE_ENV, fullslots.OUTER_ENV, fullslots.WAIT_ENV,
+               fullslots.WORKERS_ENV, "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT",
                "WATCHDOG_PCRUN_INSIDE", "WATCHDOG_LINE_TURN")
 
 
@@ -64,75 +64,17 @@ def test_exemptions_by_env():
 
 
 @pytest.mark.parametrize("opts", [{"collectonly": True}, {"keyword": "foo"}, {"markexpr": "slow"}, {"lf": True}])
-def test_narrowed_runs_take_no_slot(opts, tmp_path, held_reset):
-    env = {fullslots.DIR_ENV: str(tmp_path), fullslots.SLOTS_ENV: "1"}
-    held = fullslots.try_acquire(str(tmp_path), 1, "other")
-    try:
-        assert fullslots.guard(_config(["tests"], ROOT, **opts), ROOT, env=env) is None
-    finally:
-        held.close()
+def test_narrowed_runs_pass(opts, tmp_path, held_reset):
+    assert fullslots.guard(_config(["tests"], ROOT, **opts), ROOT, env=_line(tmp_path)) is None and fullslots._held is None
 
 
-def test_slots_fill_up_and_free_when_the_holder_closes(tmp_path):
-    a = fullslots.try_acquire(str(tmp_path), 2, "/x/wt-a")
-    b = fullslots.try_acquire(str(tmp_path), 2, "/x/wt-b")
-    assert a and b
-    assert fullslots.try_acquire(str(tmp_path), 2, "/x/wt-c") is None
-    holders = fullslots._holders(str(tmp_path), 2)
-    assert [h.split(" · ")[1] for h in holders] == ["wt-a", "wt-b"]
-    assert all(h.startswith(f"pid {os.getpid()} ") for h in holders)
-    a.close()                                                   # 쥔 프로세스가 죽은 것과 같다 — 잠금이 풀린다
-    c = fullslots.try_acquire(str(tmp_path), 2, "/x/wt-c")
-    assert c is not None
-    b.close(), c.close()
-
-
-def test_full_run_with_no_free_slot_is_refused_with_holders_and_way_out(tmp_path, held_reset):
-    held = fullslots.try_acquire(str(tmp_path), 1, "/x/i2342-talk")
-    env = {fullslots.DIR_ENV: str(tmp_path), fullslots.SLOTS_ENV: "1"}
-    try:
-        msg = fullslots.guard(_config(["tests/"], ROOT), ROOT, env=env)
-    finally:
-        held.close()
-    assert msg.startswith("[전체 시험 자리 없음]")
-    assert "i2342-talk" in msg and "1벌" in msg
-    assert "바꾼 곳의 시험 파일만" in msg and fullslots.WAIT_ENV in msg
-    assert env[fullslots.OUTER_ENV] == "1"
-
-
-def test_full_run_with_a_free_slot_holds_it_and_caps_workers(tmp_path, held_reset):
-    env = {fullslots.DIR_ENV: str(tmp_path)}
-    cfg = _config(["tests"], ROOT, maxprocesses=None)
-    assert fullslots.guard(cfg, ROOT, env=env) is None
-    assert cfg.option.maxprocesses == fullslots.WORKERS
-    assert fullslots._held is not None
-    assert fullslots.try_acquire(str(tmp_path), 1, "other") is None   # slot0 을 쥐고 있다
-    fullslots._held.close()
-
-
-def test_targeted_run_takes_no_slot_but_marks_nested_runs(tmp_path, held_reset):
-    d = tmp_path / "slots"
-    env = {fullslots.DIR_ENV: str(d)}
+def test_targeted_run_takes_no_lock_but_marks_nested_runs(tmp_path, held_reset):
+    env = _line(tmp_path)
     cfg = _config(["tests/test_tracker.py"], ROOT)
     assert fullslots.guard(cfg, ROOT, env=env) is None
     assert cfg.option.maxprocesses is None
     assert env[fullslots.OUTER_ENV] == "1"                      # 이 판이 띄우는 pytest 는 면제
-    assert not d.exists()
-
-
-def test_wait_mode_waits_for_a_slot(tmp_path, held_reset, monkeypatch):
-    held = fullslots.try_acquire(str(tmp_path), 1, "/x/busy")
-    lines, sleeps = [], []
-
-    def fake_sleep(s):
-        sleeps.append(s)
-        held.close()                                            # 기다리는 동안 앞 판이 끝났다
-    monkeypatch.setattr(fullslots.time, "sleep", fake_sleep)
-    env = {fullslots.DIR_ENV: str(tmp_path), fullslots.SLOTS_ENV: "1", fullslots.WAIT_ENV: "1"}
-    assert fullslots.guard(_config(["tests"], ROOT), ROOT, env=env, out=lines.append) is None
-    assert sleeps == [fullslots.WAIT_POLL_SEC]
-    assert lines and lines[0].startswith("[전체 시험 자리 대기]")
-    fullslots._held.close()
+    assert not (tmp_path / "pcrun").exists()
 
 
 @pytest.mark.parametrize("given, cap, want", [(None, 6, 6), (3, 6, 3), (10, 6, 6)])
@@ -152,24 +94,6 @@ def test_bad_env_numbers_fall_back_to_defaults():
     assert fullslots._int_env({"X": "abc"}, "X", 2) == 2
     assert fullslots._int_env({"X": "0"}, "X", 2) == 2
     assert fullslots._int_env({"X": "3"}, "X", 2) == 3
-
-
-def test_real_conftest_refuses_a_full_run_before_collecting(tmp_path):
-    """실제 루트 conftest 배선 — 자리를 다 채워 두고 `pytest tests/` 를 띄우면 수집 전에 rc=4 로 끝나고
-    안내가 stdout 마지막 쪽에 있다(`| tail -3` 으로 보는 세션)."""
-    held = fullslots.try_acquire(str(tmp_path), 1, "/x/holder-wt")
-    try:
-        p = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q", "-p", "no:cacheprovider"],
-                           cwd=ROOT, capture_output=True, text=True, timeout=120,
-                           env=_clean_env(**{fullslots.DIR_ENV: str(tmp_path), fullslots.SLOTS_ENV: "1",
-                                            "WATCHDOG_PCRUN_SLOTS": str(tmp_path / "pcrun")}))
-    finally:
-        held.close()
-    assert p.returncode == 4, p.stdout + p.stderr
-    tail = "\n".join(p.stdout.strip().splitlines()[-3:])
-    assert "[전체 시험 자리 없음]" in p.stdout and "holder-wt" in p.stdout
-    assert fullslots.WAIT_ENV in tail
-    assert "passed" not in p.stdout and "collected" not in p.stdout
 
 
 def test_wrapper_runs_before_xdist_so_the_worker_cap_holds(tmp_path):
@@ -195,8 +119,7 @@ def test_wrapper_runs_before_xdist_so_the_worker_cap_holds(tmp_path):
             open(os.path.join({str(out)!r}, os.environ["PYTEST_XDIST_WORKER"]), "w").write(
                 os.environ["PYTEST_XDIST_WORKER_COUNT"])
     """))
-    env = _clean_env(**{fullslots.DIR_ENV: str(tmp_path / "slots"), fullslots.WORKERS_ENV: "2",
-                        "PYTHONPATH": ROOT, "WATCHDOG_PCRUN_SLOTS": str(tmp_path / "pcrun")})
+    env = _clean_env(**{fullslots.WORKERS_ENV: "2", fullslots.WAIT_ENV: "1", "PYTHONPATH": ROOT}, **_line(tmp_path))
     p = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q", "-p", "no:cacheprovider", "-n", "5"],
                        cwd=tree, capture_output=True, text=True, timeout=120, env=env)
     assert p.returncode == 0, p.stdout + p.stderr
@@ -204,18 +127,14 @@ def test_wrapper_runs_before_xdist_so_the_worker_cap_holds(tmp_path):
     assert seen and set(seen) == {"2"}
 
 
-# ── 무거운 시험 한 줄(이슈 #20701) ── 줄이 켜졌으면(`line-on` 표지) 게이트 밖 맨 전체 시험은 두 자리 대신 줄로 보낸다
+# ── 무거운 시험 한 줄(이슈 #20701) ──
 
 PCRUN_SLOTS = "WATCHDOG_PCRUN_SLOTS"
 
 
-def _line(tmp_path, *, on=True, **extra):
-    """자리 둘 다 임시 자리인 env — 표지가 있으면 줄이 켜진 것이다."""
-    d = tmp_path / "pcrun"
-    d.mkdir(exist_ok=True)
-    if on:
-        (d / "line-on").touch()
-    return {fullslots.DIR_ENV: str(tmp_path / "slots"), PCRUN_SLOTS: str(d), **extra}
+def _line(tmp_path, **extra):
+    """잠금 자리가 임시 자리인 env."""
+    return {PCRUN_SLOTS: str(tmp_path / "pcrun"), **extra}
 
 
 def _heavy_free(tmp_path, mode):
@@ -227,27 +146,19 @@ def _heavy_free(tmp_path, mode):
     return True
 
 
-def test_line_on_refuses_a_bare_full_run_and_says_where_to_send_it(tmp_path, held_reset):
+def test_a_bare_full_run_is_refused_and_told_where_to_go(tmp_path, held_reset):
     env = _line(tmp_path)
     cfg = _config(["tests"], ROOT)
     msg = fullslots.guard(cfg, ROOT, env=env)
     assert msg.startswith("[전체 시험 자리 없음]")
     assert "bin/pc-run claude-test" in msg and fullslots.WAIT_ENV in msg and "바꾼 곳" in msg
     assert cfg.option.maxprocesses is None
-    assert not (tmp_path / "slots").exists()                    # 자리는 안 잡는다
+    assert not (tmp_path / "pcrun").exists()                    # 잠금은 안 본다
 
 
-def test_line_on_targeted_and_narrowed_runs_pass(tmp_path, held_reset):
-    env = _line(tmp_path)
-    assert fullslots.guard(_config(["tests/test_tracker.py"], ROOT), ROOT, env=dict(env)) is None
-    assert fullslots.guard(_config(["tests"], ROOT, keyword="x"), ROOT, env=dict(env)) is None
-    assert fullslots.guard(_config(["tests"], ROOT), ROOT, env={**env, fullslots.GATE_ENV: "1"}) is None
-
-
-def test_line_on_wait_takes_the_heavy_lock(tmp_path, held_reset, monkeypatch):
+def test_waiting_takes_the_heavy_lock_alone(tmp_path, held_reset, monkeypatch):
     env = _line(tmp_path, **{fullslots.WAIT_ENV: "1"})
-    other = open(tmp_path / "pcrun" / "heavy.lock", "a+")
-    fcntl.flock(other, fcntl.LOCK_SH)                           # 옛 자리나 게이트가 함께 쥔 것도 기다린다
+    other = fullslots._try_heavy(fullslots.heavy_path(env))     # 자리가 아직 없으면 만든다
     lines, sleeps = [], []
 
     def fake_sleep(s):
@@ -266,47 +177,31 @@ def test_line_on_wait_takes_the_heavy_lock(tmp_path, held_reset, monkeypatch):
 
 @pytest.mark.parametrize("mark", ["WATCHDOG_PCRUN_INSIDE", "WATCHDOG_LINE_TURN"])
 def test_inside_pcrun_passes(tmp_path, held_reset, mark):
-    """`pc-run` 이 돌리는 실행과 차례를 받고 도는 발행은 이미 `heavy.lock` 을 쥔 쪽 아래다 — 줄은 안 막고 옛 자리만 잡는다."""
-    env = _line(tmp_path, **{mark: "1"})
-    held = open(tmp_path / "pcrun" / "heavy.lock", "a+")
-    fcntl.flock(held, fcntl.LOCK_EX)
+    """`pc-run` 이 돌리는 실행과 차례를 받고 도는 발행은 이미 `heavy.lock` 을 쥔 쪽 아래다 — 그대로 지나고 워커 상한만 건다."""
+    env, cfg = _line(tmp_path, **{mark: "1"}), _config(["tests"], ROOT)
+    held = fullslots._try_heavy(fullslots.heavy_path(env))
     try:
-        assert fullslots.guard(_config(["tests"], ROOT), ROOT, env=env) is None
-        assert fullslots._held is not None
+        assert fullslots.guard(cfg, ROOT, env=env) is None
+        assert fullslots._held is None and cfg.option.maxprocesses == fullslots.WORKERS
     finally:
         held.close()
-        fullslots._held.close()
-
-
-def test_line_off_is_the_old_two_slots(tmp_path, held_reset):
-    env = _line(tmp_path, on=False)
-    a = fullslots.try_acquire(str(tmp_path / "slots"), 2, "/x/wt-a")
-    b = fullslots.try_acquire(str(tmp_path / "slots"), 2, "/x/wt-b")
-    try:
-        msg = fullslots.guard(_config(["tests"], ROOT), ROOT, env=dict(env))
-        assert msg.startswith("[전체 시험 자리 없음]") and "2벌" in msg and "pc-run" not in msg
-        b.close()
-        assert fullslots.guard(_config(["tests"], ROOT), ROOT, env=dict(env)) is None
-    finally:
-        a.close(), b.close()
-        fullslots._held.close()
 
 
 @pytest.mark.parametrize("override", [True, False], ids=["override", "home"])
-def test_line_paths_are_the_ones_pcrun_uses(tmp_path, override):
+def test_the_lock_is_the_one_pcrun_uses(tmp_path, override):
     env = _clean_env()
     env.pop(PCRUN_SLOTS, None)
     env.update({PCRUN_SLOTS: str(tmp_path / "s")} if override else {"WATCHDOG_HOME": str(tmp_path / "home")})
     code = ("import os, fullslots, pcrun\n"
-            "print(pcrun.line_mark()); print(pcrun.slot_path('heavy'))\n"
-            "print(*fullslots.line_paths(os.environ), sep='\\n')")
+            "print(pcrun.heavy_path()); print(fullslots.heavy_path(os.environ))")
     p = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60, env=env)
     assert p.returncode == 0, p.stderr
-    a, b, c, d = p.stdout.split()
-    assert (c, d) == (a, b) and a.startswith(str(tmp_path))
+    a, b = p.stdout.split()
+    assert a == b and a.startswith(str(tmp_path))
 
 
-def test_real_conftest_refuses_a_full_run_while_the_line_is_on(tmp_path):
+def test_real_conftest_refuses_a_full_run_before_collecting(tmp_path):
+    """실제 루트 conftest 배선 — 수집 전에 rc=4 로 끝나고 안내가 stdout 마지막 쪽에 있다(`| tail -3` 으로 보는 세션)."""
     p = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q", "-p", "no:cacheprovider"],
                        cwd=ROOT, capture_output=True, text=True, timeout=120, env=_clean_env(**_line(tmp_path)))
     assert p.returncode == 4, p.stdout + p.stderr

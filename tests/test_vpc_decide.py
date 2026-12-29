@@ -20,6 +20,7 @@ import time
 
 import pytest
 
+import pcrun
 import test_vpc_home as home
 import test_vpc_launch as launch
 import vpc
@@ -485,24 +486,27 @@ class Stage(home.Stage):
         self.sh("w1", f"kill -9 -{pid} || kill -9 {pid}", s=s)
 
     def heavy(self):
-        """w1 의 세션이 부른 `pc-run` — 원장이 부른 PC 를 w1 로 적고 관제소의 자리는 빈다. w1 은 전체 시험의 자리가 0 이라 자리를 안 기다리고
-        곧바로 부른 자리에서 돈다."""
+        """w1 의 세션이 부른 `pc-run` — 작업자는 모두 무거운 시험을 안 받고(자리 0), w1 에서 관제소 PC 로 갈 길은 없다. 줄은 아무 데도 안 부르고,
+        받게 둔 PC 가 등록부에 없으니(`heavyline.grace`) w1 이 제 `heavy.lock` 을 쥐고 바로 차례 없이 돈다. 원장은 부른 PC 를 w1 로 적고 관제소에는 아무것도 안 돈다."""
         s = self.start("push", "w1")
         self.w["w1"].write("fake/hold-heavy", "")
         t = time.monotonic()
-        self.sh("w1", f"cd {PROJ}; (setsid {BIN}/pc-run heavy > ~/fake/heavy.out 2>&1; echo rc=$? >> ~/fake/heavy.out) > /dev/null 2>&1 & echo 띄움", s=s)
+        self.sh("w1", f"cd {PROJ}; (setsid {vpc.PYTHON} {vpc.CODE}/bin/pc-run heavy > ~/fake/heavy.out 2>&1; echo rc=$? >> ~/fake/heavy.out) > /dev/null 2>&1 & echo 띄움", s=s)
         try:
             try:
-                vpc.wait(lambda: self.w["w1"].read("fake/heavy"), 30, "w1 에서 무거운 시험이 도는 것")
+                vpc.wait(lambda: self.w["w1"].read("fake/heavy"), 60, "w1 에서 무거운 시험이 도는 것")
             except AssertionError as e:
                 raise AssertionError(f"{e}\n{self.w['w1'].read('fake/heavy.out')}\n{self.sql('SELECT * FROM pc_run')}") from None
             self.told["heavy_sec"] = round(time.monotonic() - t, 1)
             row = self.sql("SELECT * FROM pc_run ORDER BY id DESC LIMIT 1")[0]
             self.told["pc_run"] = {k: row[k] for k in ("pc", "src_pc", "state", "kind", "caller", "issue_id")}
-            assert row["src_pc"] == "w1" and row["kind"] == "heavy" and row["pc"] != "tower" and row["issue_id"] == s["iid"], row
-            self.told["board"] = said = self.tower.run([vpc.PYTHON, vpc.CODE + "/bin/pc", "list"], env=self.door()).stdout
-            assert any(ln.startswith("tower ") and "빈 자리 1/1" in ln for ln in said.splitlines()), said
-            assert not self.tower.read("fake/heavy")
+            assert row["src_pc"] == "w1" and row["kind"] == "heavy" and row["pc"] == "w1" and row["issue_id"] == s["iid"], row
+            said = self.w["w1"].read("fake/heavy.out")
+            assert not row["called"] and self.told["heavy_sec"] < pcrun.DOWN_GRACE_S and f"PC-RUN {pcrun.NO_PC} — 차례 없이" in said, (row, said)
+            assert self.w["w1"].py("import pcrun\nprint(pcrun.heavy_slot(wait_s=0))").strip() == "None"      # 도는 동안 혼자 쥔다
+            assert not self.tower.read("fake/heavy") and not self.sql("SELECT id FROM pc_run WHERE pc='tower' AND state='running'")
+            self.told["board"] = board = self.tower.run([vpc.PYTHON, vpc.CODE + "/bin/pc", "list"], env=self.door()).stdout
+            assert any(ln.startswith("tower ") and "도는 중" not in ln for ln in board.splitlines()), board      # 「받는다」는 이 기계의 부하에 따라 갈린다
         finally:
             os.unlink(self.w["w1"].path("fake/hold-heavy"))
         vpc.wait(lambda: "rc=" in self.w["w1"].read("fake/heavy.out"), 60, "무거운 시험이 끝나는 것")
@@ -510,7 +514,7 @@ class Stage(home.Stage):
         assert self.sql("SELECT src_pc, rc FROM pc_run WHERE id=?", row["id"]) == [{"src_pc": "w1", "rc": 0}]
 
     def fail(self):
-        """집인 w1 의 게이트가 빨강이면 관제소의 알림 하나다."""
+        """집인 w1 의 게이트가 빨강이면 관제소의 알림 하나다 — 막 띄운 w2 의 쉬는 세션을 멈추고 그 자리에서 수리를 띄웠다는 것이다(이슈 #20779)."""
         self.to("w1")
         job = self.fork("fail", "fail.py", "# 빨강")
         self.ask(job)
@@ -521,7 +525,7 @@ class Stage(home.Stage):
         self.idle()
         got = self.sql(ask, job["iid"])
         self.told["fail"] = got
-        assert len(got) == 1 and "red" in got[0]["title"], got
+        assert len(got) == 1 and "red" in got[0]["title"] and re.search(r"수리 세션 \w+ 발사", got[0]["body"]), got
         assert not self.sql("SELECT key FROM setting WHERE key LIKE '%notify.%' AND value LIKE '%proj%'")
 
     def unit(self):

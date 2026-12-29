@@ -20,12 +20,19 @@ import pytest  # noqa: E402
 
 import config  # noqa: E402
 import gatelog  # noqa: E402
+import helpers  # noqa: E402
 import merge_progress  # noqa: E402
 import merge_queue  # noqa: E402
 import merge_worker  # noqa: E402
 import tracker  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
 from test_merge_worker import _sh, conn, use_repo  # noqa: E402,F401
+
+
+@pytest.fixture(autouse=True)
+def _seat(monkeypatch):
+    """요청은 이 머신에서 차례를 받았다 — 줄에 서는 몫은 `test_merge_worker_line.py` 가 잰다."""
+    helpers.take_seat(monkeypatch)
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "gate-logs")
 
@@ -355,11 +362,12 @@ def test_timeout_is_recorded_as_timeout(conn, claude_gate, monkeypatch):
 
 
 def test_remote_gate_parses_stages_after_the_fact(conn, claude_gate, monkeypatch):
+    helpers.take_seat(monkeypatch, "lg", here=False)
     monkeypatch.setattr(merge_worker, "_remote_enabled", lambda spec, temp: True)
     monkeypatch.setitem(config.MERGE_REPOS["claude"], "remote", {"client": "x", "args": []})
     seen = {}
 
-    def client(argv, cwd, t0, budget=None):
+    def client(argv, cwd, t0, budget=None, env=None):
         c = _fresh()
         try:
             seen["mid"] = tracker.merge_progress_map(c, [rid])[rid]

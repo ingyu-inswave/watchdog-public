@@ -35,8 +35,6 @@ import merge_queue
 import mine as mine_model          # `rows` 안의 지역 이름 `mine`(그 사슬의 세션 행)과 갈라 둔다
 import pan_ledger
 import pcmark
-import pcs
-import pcwait
 import recheck
 import repos
 import reserve
@@ -1320,10 +1318,8 @@ def _place_waits(rest, waits):
 def _pc_waits(conn, now):
     """이슈 id → PC 기다림 — `rows` 의 `pc_waits` 재료. 목록과 상세가 같은 값을 받는다.
 
-    줄이 켜졌으면 값이 `linewords.issue_words` 에 그 이슈 번호 `iid` 를 더한 사전이다(도는 것도 든다, 이슈 #2669). 줄은 여기서 한 번만 읽고,
-    못 읽으면 비운다 — 행은 다음 까닭을 말한다. 줄이 꺼졌으면 `pcwait.by_issue` 의 기다림 그대로다."""
-    if not defaults.get(conn, "line.on"):
-        return pcwait.by_issue(pcs.live_waits(conn, now.timestamp()))
+    값은 `linewords.issue_words` 에 그 이슈 번호 `iid` 를 더한 사전이다(도는 것도 든다, 이슈 #2669). 줄은 여기서 한 번만 읽고, 못 읽으면
+    비운다 — 행은 다음 까닭을 말한다."""
     line = linestate.safe(conn, now.timestamp())
     if line is None:
         return {}
@@ -1369,10 +1365,10 @@ def _attach_lead(out, stages, pc_waits=None):
                 _say_lost(r)
             continue
         x["deferred"] = bool(r.get("deferred"))
-        w = min((pc_waits[m] for m in r["member_ids"] if m in pc_waits), key=lambda w: w.get("rank", 0), default=None) if pc_waits else None
-        r["line_words"] = {k: v for k, v in w.items() if k != "rank"} if w and "text" in w else None      # `pcwait` 의 기다림에는 `text` 가 없다
-        x["pc_wait"] = r["pc_wait"] = r["line_words"]["text"] if r["line_words"] else pcwait.words(w) if w else ""
-        x["pc_run"] = bool(r["line_words"]) and r["line_words"]["work"]
+        w = min((pc_waits[m] for m in r["member_ids"] if m in pc_waits), key=lambda w: w["rank"], default=None) if pc_waits else None
+        r["line_words"] = {k: v for k, v in w.items() if k != "rank"} if w else None
+        x["pc_wait"] = r["pc_wait"] = w["text"] if w else ""
+        x["pc_run"] = bool(w) and w["work"]
         r["lead"], r["why"], r["note"] = issuestage.lead(x)
         r["asks"] = issuestage.asks(x)
         r["grp"]["pc"] = ("run" if x["pc_run"] else "wait") if x["pc_wait"] else ""

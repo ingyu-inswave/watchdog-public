@@ -1,12 +1,11 @@
 """머지 워커가 무거운 시험 줄에 선다(이슈 #20701 판 2) — 전체 시험이 드는 요청은 자리(`lineseat`)를 두고 `approved` 로 남고, 불리면 돈다.
 
 그물의 축: ① 기다리는 요청은 워커를 붙잡지 않고 뒤의 짧은 점검을 막지 않는다 ② 불린 요청은 원장의 자리와 `heavy.lock` 을 쥐고 돈다
-③ 못 돌면 온 때를 지닌 채 줄로 돌아가고 보류로 세지 않는다 ④ 돌 필요가 없으면 줄에 안 선다 ⑤ 줄이 꺼졌으면 자리를 읽지도 않는다.
+③ 못 돌면 온 때를 지닌 채 줄로 돌아가고 보류로 세지 않는다 ④ 돌 필요가 없으면 줄에 안 선다.
 
 저장소와 게이트 명령은 진짜다. 게이트는 `gate.sh` 이고 받은 인자를 적어 무엇이 돌았나 안다. 차례는 펌프 대신 `pcs.run_turn` 을
 시험이 부른다."""
 import datetime
-import fcntl
 import json
 import os
 import sqlite3
@@ -107,7 +106,7 @@ def call(conn, rid, pc):                                          # noqa: F811
 
 @pytest.fixture
 def line(repo, conn, tmp_path, monkeypatch):                      # noqa: F811
-    """줄이 켜진 저장소 — develop 에 게이트와 가짜 `bin/pc-run`. 등록 PC 는 이 머신(tower)과 lg 다."""
+    """줄에 서는 저장소 — develop 에 게이트와 가짜 `bin/pc-run`. 등록 PC 는 이 머신(tower)과 lg 다."""
     d = tmp_path / "line"
     d.mkdir()
     monkeypatch.setenv("LINE_DIR", str(d))
@@ -122,7 +121,6 @@ def line(repo, conn, tmp_path, monkeypatch):                      # noqa: F811
     for i, p in enumerate((TOWER, LG)):
         conn.execute("INSERT INTO pc(name,ssh,rank,created,updated) VALUES(?,?,?,'','')", (p["name"], p["ssh"], i))
     conn.commit()
-    tracker.setting_set(conn, "line.on", "1")
     monkeypatch.setattr(pcrun, "LINE_LOCK_S", 0)
     w = Line(conn, repo, d, monkeypatch)
     monkeypatch.setattr(merge_worker, "_notify", lambda row, title, msg, **kw: w.notes.append((title, msg)))
@@ -145,10 +143,9 @@ def _epoch(text):
     return int(datetime.datetime.fromisoformat(text).timestamp())
 
 
-def _old_style():
+def _outside():
     """줄 밖에서 시작한 시험이 쥔 잠금."""
-    os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
-    return pcrun._flock("heavy", fcntl.LOCK_SH)
+    return pcrun.heavy_slot(wait_s=0)
 
 
 # ── 줄에 선다 ─────────────────────────────────────────────
@@ -206,7 +203,7 @@ def test_called_request_runs_with_the_heavy_lock_and_merges(line, monkeypatch):
     real = merge_worker._run_gate_cmd
 
     def during(*a, **kw):
-        seen.append((pcrun._flock("heavy", fcntl.LOCK_SH), line.seat(rid)["state"], line.req(rid)["state"]))
+        seen.append((pcrun.heavy_slot(wait_s=0), line.seat(rid)["state"], line.req(rid)["state"]))
         return real(*a, **kw)
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", during)
     assert line.drain()["merged"] == 1
@@ -242,12 +239,12 @@ def test_worker_error_still_frees_the_seat(line, monkeypatch):
     pcrun.heavy_slot(wait_s=0).close()
 
 
-def test_old_style_run_sends_it_back_to_the_line(line):
+def test_outside_run_sends_it_back_to_the_line(line):
     line.local()
     rid = line.request()
     line.drain()
     sid = line.call(rid)
-    old = _old_style()
+    old = _outside()
     try:
         assert line.drain()["merged"] == 0
     finally:
@@ -258,6 +255,24 @@ def test_old_style_run_sends_it_back_to_the_line(line):
     assert "줄 밖에서 시작한 시험이 돌고 있다" in seat["note"] and '"refused": {"tower"' in seat["line"] and not line.notes
 
 
+def test_the_quick_check_holds_no_lock(quick):
+    """짧은 점검은 이 머신에서 무거운 시험이 도는 동안에도 돌고, 제가 도는 동안 잠금을 쥐지 않는다."""
+    rid, held, real = quick.request("two", ["x.txt"]), [], merge_worker._run_gate_cmd
+
+    def look(*a, **kw):
+        held.append(_outside())
+        held[-1].close()
+        return real(*a, **kw)
+    quick.mp.setattr(merge_worker, "_run_gate_cmd", look)
+    quick.drain()
+    assert quick.req(rid)["state"] == "merged" and quick.gates() == ["light"] and len(held) == 1
+    rid, other = quick.request("three", ["y.txt"]), _outside()
+    quick.mp.setattr(merge_worker, "_run_gate_cmd", real)
+    quick.drain()
+    other.close()
+    assert quick.req(rid)["state"] == "merged"
+
+
 def test_second_full_run_and_base_rerun_share_one_seat(quick, monkeypatch):
     """앞 판이 짧은 점검에서 멈추고 그 빨강이 base 탓이면 끝까지 한 번 더 돈다 — 셋 다 한 잠금 안이다."""
     rid = quick.request("one", ["core.txt"])
@@ -266,7 +281,7 @@ def test_second_full_run_and_base_rerun_share_one_seat(quick, monkeypatch):
     held = []
 
     def base(*a):
-        held.append(pcrun._flock("heavy", fcntl.LOCK_SH))
+        held.append(pcrun.heavy_slot(wait_s=0))
         return ["t"], ""
     monkeypatch.setattr(merge_worker, "_against_base", base)
     monkeypatch.setattr(merge_worker.gatefail, "ran_all", lambda *a: len(quick.gates()) == 2)
@@ -391,7 +406,7 @@ def test_blind_seat_runs_here_only_when_nothing_else_does(line):
     line.drain()
     line.conn.execute("UPDATE pc_run SET beat=beat-?", (int(pcrun.LINE_BLIND_S) + 5,))
     line.conn.commit()
-    old = _old_style()
+    old = _outside()
     line.drain()
     assert line.req(rid)["state"] == "approved" and line.seat(rid)["state"] == "queued" and not line.gates()
     old.close()
@@ -418,7 +433,7 @@ def test_a_request_without_any_pc_runs_here_out_of_turn(line, monkeypatch, name)
         line.drain()
         tick(now - ago, off)
     assert woke == ["edge"]
-    old = _old_style()
+    old = _outside()
     line.drain()
     assert (line.req(rid)["state"], line.seat(rid)["state"], line.gates()) == ("approved", "queued", [])
     old.close()
@@ -469,29 +484,6 @@ def test_a_called_request_of_a_halted_repo_waits(line):
     tracker.setting_set(line.conn, merge_worker.halt_key("edge"), "게이트 red")
     assert line.drain()["stopped"] is True
     assert line.req(rid)["state"] == "approved" and line.seat(rid)["state"] == "queued" and not line.gates()
-
-
-def test_line_off_never_reads_seats(line, monkeypatch):
-    line.local()
-    tracker.setting_set(line.conn, "line.on", "0")
-    monkeypatch.setattr(lineseat, "seats", lambda *a, **kw: pytest.fail("자리를 읽었다"))
-    monkeypatch.setattr(lineseat, "stand", lambda *a, **kw: pytest.fail("줄에 섰다"))
-    line.request()
-    assert line.drain()["merged"] == 1 and line.gates() == ["full"]
-
-
-def test_line_off_waits_for_the_last_run_of_the_line(line, monkeypatch):
-    """줄을 끈 뒤에도 차례를 받아 도는 시험은 끝까지 간다 — 그동안 이 머신에서 겹쳐 돌지 않는다."""
-    line.local()
-    tracker.setting_set(line.conn, "line.on", "0")
-    real = pcrun.gate_mark
-    monkeypatch.setattr(pcrun, "gate_mark", lambda: real(wait_s=0))
-    held = pcrun.heavy_slot(wait_s=0)
-    rid = line.request()
-    line.drain()
-    held.close()
-    assert line.req(rid)["state"] == "approved" and line.req(rid)["detail"] == merge_worker.HEAVY_WAIT and not line.gates()
-    assert line.drain()["merged"] == 1
 
 
 def test_the_single_run_button_stands_in_line_too(line):
@@ -562,7 +554,7 @@ def spawned(monkeypatch):
     return out
 
 
-@pytest.mark.parametrize("stop,want", [("", ["edge"]), ("halt", []), ("mine", ["edge"]), ("off", [])])
+@pytest.mark.parametrize("stop,want", [("", ["edge"]), ("halt", []), ("mine", ["edge"])])
 def test_a_call_during_the_deploy_starts_a_new_worker(line, monkeypatch, spawned, stop, want):
     line.local()
     rid = line.request()
@@ -572,8 +564,6 @@ def test_a_call_during_the_deploy_starts_a_new_worker(line, monkeypatch, spawned
         line.call(rid)
         if stop in ("halt", "mine"):
             tracker.setting_set(line.conn, merge_worker.halt_key("edge"), "게이트 red")
-        if stop == "off":
-            tracker.setting_set(line.conn, "line.on", "0")
     monkeypatch.setattr(merge_worker, "_deploy_after_drain", deploy)
     if stop == "mine":
         monkeypatch.setattr(merge_worker, "_halt_issue", lambda conn, repo: line.req(rid)["issue_id"])

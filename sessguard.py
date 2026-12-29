@@ -1071,7 +1071,7 @@ def _asking():
 def _sent(conn, iid, rows, bound, skip, wake, *, hub=True):
     """다리로 보낸 띄우기 가운데 떴는지 모르는 것(`unsure`), 도는 중인 것, 떴는데 아직 이 이슈의 회차가 아닌 것(거울에 보여도 산 세션으로 못
     센다. 부른 쪽이 적거나 정산이 끝낼 때까지다), 막 떠서 아직 거울에 안 보이는 것 → `_Away`. 거울에 없다는 것만으로는 「안 떴다」가 아니다. 이어 띄우기는 이 이슈의 세션을 깨운 것만 센다. 같은 세션을 다시 깨우는 것은 `skip` 이
-    뺀다. 관제소 PC 의 띄우기와 이어 띄우기(`_hub_hold`)도 센다: 옮긴 이슈의 회차와 사람의 띄우기가 겹친다. `hub=False` 는 다른 PC 가 없을 때이고, 그때 `wake` 면 새로 띄우기만 본다."""
+    뺀다. 띄운 뒤에 관제소가 멈춘 세션(`tracker.stopped_after`)은 목록에 없는 것이 끝난 것이다. 관제소 PC 의 띄우기와 이어 띄우기(`_hub_hold`)도 센다: 옮긴 이슈의 회차와 사람의 띄우기가 겹친다. `hub=False` 는 다른 PC 가 없을 때이고, 그때 `wake` 면 새로 띄우기만 본다."""
     now, just = _dt.datetime.now(), (_dt.datetime.now() - _dt.timedelta(seconds=SEEN_SEC)).isoformat(timespec="seconds")
     if (page := _page()) is None:
         got = tracker.errands_open(conn, iid, just)
@@ -1108,7 +1108,7 @@ def _sent(conn, iid, rows, bound, skip, wake, *, hub=True):
         if r["state"] == "done":
             if not woke and r["loose"] and bg not in mine:
                 return _Away("unsure", p["pc"], f"{name} 에 방금 띄웠다 — 이 이슈의 회차로 적을 때까지{WAIT_TAIL}")
-            if bg in seen or p["pc"] == mirror.LOOP and (not hub or _ended(bg, r["created"])):
+            if bg in seen or p["pc"] == mirror.LOOP and (not hub or _ended(bg, r["created"])) or tracker.stopped_after(conn, bg, r["id"]):
                 continue
             return _Away("unsure", p["pc"], f"{name} 에 방금 {did}웠다 — 산 목록에 보일 때까지{WAIT_TAIL}")
         if r["state"] != "uncertain" and (r["lease_until"] or "") > now.isoformat(timespec="seconds"):

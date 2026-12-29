@@ -153,7 +153,7 @@ def test_a_dead_waiter_leaves_the_line(conn):
 
 
 def test_a_run_without_a_pc_name_holds_this_machine(conn):
-    """옛 방식의 「여기서 돈다」는 원장에 PC 이름 없이 남는다 — 이 머신을 쥔 것으로 세야 빈 다른 PC 로 간다."""
+    """등록 이름 없이 도는 것은 원장에 PC 이름 없이 남는다 — 이 머신을 쥔 것으로 세야 빈 다른 PC 로 간다."""
     here = _begin(conn)
     pcs.run_update(conn, here, now=NOW, state="running")
     asker, second = _begin(conn), _begin(conn)
@@ -163,7 +163,7 @@ def test_a_run_without_a_pc_name_holds_this_machine(conn):
 def test_an_old_style_run_holds_its_pc(conn):
     running = _begin(conn)
     pcs.run_update(conn, running, now=NOW, pc="lg", state="running")
-    waiting = _begin(conn, "merge", came=NOW - 500)          # 옛 방식의 기다림은 아무도 막지 않는다
+    waiting = _begin(conn, "merge", came=NOW - 500)          # 아직 차례를 안 물은 행은 아무도 막지 않는다
     pcs.run_update(conn, waiting, now=NOW, pc="tower", state="queued")
     asker, next_one = _begin(conn), _begin(conn)
     assert _turn(conn, asker)["pc"] == "tower"
@@ -266,7 +266,7 @@ def test_running_stamps_waited(conn):
 
 
 def test_back_in_line_forgets_the_run_that_was_cut(conn):
-    """돌던 PC 가 빠져 줄로 돌아온 행은 다시 돌 때의 시각으로 잰다. 옛 방식 행은 첫 시작을 지닌다."""
+    """돌던 PC 가 빠져 줄로 돌아온 행은 다시 돌 때의 시각으로 잰다. 차례를 안 물은 행은 첫 시작을 지닌다."""
     rid, old = _begin(conn), _begin(conn)
     _turn(conn, rid)
     for r in (rid, old):
@@ -279,7 +279,6 @@ def test_back_in_line_forgets_the_run_that_was_cut(conn):
 
 def test_run_turn_api(conn, monkeypatch):
     monkeypatch.setattr(pcs, "current_board", lambda now=None: BOARD)
-    tracker.setting_set(conn, "line.on", "1")
     rid = _begin(conn)
 
     def turn(**fields):
@@ -292,27 +291,16 @@ def test_run_turn_api(conn, monkeypatch):
     for bad in ({"tower": "2"}, {"remote": ""}, {"skip": "../x"}, {"skip": "lg,"}, {"id": "a"}):
         assert turn(**bad)[0] == 400, bad
 
-    def listed():
-        return pcs.handle_api("list", {}, "", now=NOW)[1]["line"]
-
-    assert listed() is True
-    tracker.setting_set(conn, "line.on", "0")
-    assert listed() is False
-    assert turn() == (200, {"pc": "", "ahead": 0, "why": "", "off": True})     # 기다리는 사이 꺼졌다 — 줄의 표시를 뗀다
-    row = _row(conn, rid)
-    assert (row["line"], row["called"], row["pc"], row["state"]) == ("", 0, "", "queued") and turn(id="999999")[0] == 404
 
 
 def test_asking_makes_the_row_an_attached_one(conn, monkeypatch):
-    """`pc-run` 이 붙어 묻기 시작한 자리는 펌프의 것이 아니다 — 줄이 켜졌든 꺼졌든 `waiter` 를 비운다."""
+    """`pc-run` 이 붙어 묻기 시작한 자리는 펌프의 것이 아니다 — `waiter` 를 비운다."""
     monkeypatch.setattr(pcs, "current_board", lambda now=None: BOARD)
-    for on in ("1", "0"):
-        tracker.setting_set(conn, "line.on", on)
-        rid = _begin(conn, "batch")
-        conn.execute("UPDATE pc_run SET waiter='job:3' WHERE id=?", (rid,))
-        conn.commit()
-        assert pcs.handle_api("run-turn", {"id": str(rid), "tower": "1", "remote": "1", "skip": ""}, "", now=NOW)[0] == 200
-        assert _row(conn, rid)["waiter"] == ""
+    rid = _begin(conn, "batch")
+    conn.execute("UPDATE pc_run SET waiter='job:3' WHERE id=?", (rid,))
+    conn.commit()
+    assert pcs.handle_api("run-turn", {"id": str(rid), "tower": "1", "remote": "1", "skip": ""}, "", now=NOW)[0] == 200
+    assert _row(conn, rid)["waiter"] == ""
 
 
 def test_a_bumped_merge_request_goes_first_for_everyone(conn):
@@ -380,7 +368,6 @@ def two(conn, monkeypatch, tmp_path):
     """관제소(`tower`)와 작업자 `lg` 가 등록된 등록부, 등록 저장소 `demo`."""
     monkeypatch.setitem(config.MERGE_REPOS, "demo", {**config.MERGE_REPOS["edge"], "path": str(tmp_path)})
     monkeypatch.setattr(pcs, "current_board", lambda now: [dict(p) for p in BOARD])
-    tracker.setting_set(conn, "line.on", "1")
     return conn
 
 

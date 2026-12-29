@@ -64,7 +64,7 @@ def _row(w, board, *, running, i=0):
             "cands": _cands(w, board), "here_only": w["label"].endswith("타워 몫"), "refused": {}, "fallback": False, "alone": False, "late": False, "ride": 0}
 
 
-def line_of(name, *, on=True):
+def line_of(name):
     s = DATA["scenes"][name]
     board = [{**p, "last_ok_at": 0} for p in s["board"]]
     waiting = [_row(w, board, running=False, i=i) for i, w in enumerate(s["waiting"])]
@@ -72,10 +72,7 @@ def line_of(name, *, on=True):
     for k, r in enumerate(mates):
         if 0 < k < 4:
             r["ride"] = mates[0]["no"]
-    if not on:
-        for r in waiting:
-            r.update(no=0, pc=(r["cands"] or [""])[0])
-    return {"on": on, "now": NOW, "halted": 0, "pcs": board, "hot_wait": 1200, "bundle": 4, "skip_ahead": True,
+    return {"now": NOW, "halted": 0, "pcs": board, "hot_wait": 1200, "bundle": 4, "skip_ahead": True,
             "after_merge": "came", "speed": dict(SPEED), "stuck": waiting[0]["id"] if name == "stuck" else None,
             "running": [_row(w, board, running=True) for w in s["running"]], "waiting": waiting}
 
@@ -199,7 +196,7 @@ def test_asked_issue_outside_scope_is_shown():
     assert re.search(r'<div class="mq-item is-mine"[^>]*?data-issues="20653"', run)
 
 
-# ── 알림·꺼짐·못 읽음 ───────────────────────────────────────────────────────────
+# ── 알림·못 읽음 ───────────────────────────────────────────────────────────
 
 def test_gone_issue_line():
     L = line_of("empty")
@@ -235,18 +232,6 @@ def test_halted_and_stuck_alarms():
     for p in L["pcs"]:
         p["reasons"] = [{"code": "down", "text": "닿지 않음"}] if p["reasons"] else []
     assert 'href="/infra/pc">PC 보기</a>' in block(L) and "다시 쓰기" not in block(L)
-
-
-def test_off_block():
-    h = block(line_of("busy", on=False))
-    assert head_of(h).startswith("꺼짐")
-    assert 'class="ln-k num' not in h and "tie" not in h
-    assert "기다리는 시험" in h and "차례 없이 함께 돈다" in h
-    assert 'href="/settings#set-line_on">설정에서 줄 켜기</a>' in h
-    assert "schedule</span>" in h and "자리 기다림" in h
-    more3 = more_of(h, 3)
-    assert "4건 더" in more3 and "<b>4</b>" not in more3, "차례가 없어 번호도 없다"
-    assert "차례 없이 함께 돈다" not in block(line_of("busy"))
 
 
 def test_empty_line_rests():
@@ -357,7 +342,7 @@ def test_slot_poll_seconds(conn, monkeypatch):
 
 
 def test_a_drawing_failure_is_the_unreadable_block(conn, monkeypatch, capsys):
-    monkeypatch.setattr(linestate, "safe", lambda *a: {"on": True})
+    monkeypatch.setattr(linestate, "safe", lambda *a: {"now": 0})
     h = mb.line_slot(conn)
     assert "줄을 못 읽었다" in h and 'data-mppoll="4"' in h and "Traceback" not in h
     assert "line_slot" in capsys.readouterr().err

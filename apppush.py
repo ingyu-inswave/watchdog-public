@@ -1,7 +1,8 @@
-"""발송처 `app`(이슈 #20594) — 핵심 note 한 건을 폰마다 잠가 보낸다. 길은 둘이다: 이 관제소에 Firebase 키가 있으면 폰 주소로 직접, 없거나 지면 팀 서버
-`/api/app/send` 로(폰의 허가증). 팀 서버와 Firebase 는 글을 못 읽는다. 어느 폰이 어느 길로 가나는 `_routes`, 물러서기는 `_one` 이 정한다.
+"""발송처 `app`(이슈 #20594) — 핵심 note 한 건을 폰마다 잠가 보낸다. 길은 셋이다. ① `wp:` 주소를 알린 폰(옮긴 폰, 이슈 #20775)에는 관제소 자기 키로 바로 — 팀 서버는
+`applink.fallback_on` 일 때만 부른다. ② 이 관제소에 Firebase 키가 있으면 폰 주소로 직접. ③ 그 키가 없거나 ② 가 지면 팀 서버 `/api/app/send` 로(폰의 허가증).
+팀 서버와 구글은 글을 못 읽는다. 어느 폰이 어느 길로 가나는 `_routes`, 물러서기는 `_one` 이 정한다. ①과 ②를 함께 「직접 길」이라 부른다.
 
-흐름은 `send_note` → `compose`(note 를 푼 글로) → `_deliver`(폰마다 스레드 하나: `seal` 로 잠그고 길마다 한 번) → `applink.push_results`(폰마다
+흐름은 `send_note` → `compose`(note 를 푼 글로) → `plan`(폰마다 갈 길을 고른다) → `send`(폰마다 스레드 하나: `seal` 로 잠그고 길마다 한 번) → `applink.push_results`(폰마다
 결과)와 `app_tag`(폰에 서 있는 장)를 한 트랜잭션에 적기다. 울림·표지·갈아 끼우기 규칙은 웹 푸시(`plugins/webpush/wpsend.py` 의 `send_note`)와 같고, 함께 쓰는 판정은
 `pushrules` 가 든다. 맨 위 카드(`wd.status`)는 만들지 않는다 — 앱은 글 없는 메시지로 바로 거둘 수 있어 그 자리가 필요 없다.
 
@@ -12,9 +13,13 @@
 1 거둘 차례, 2 거뒀지만 결정 장의 울린 때(`rang_at`)가 아직 15분 간격에 든다. 2 가 없으면 답하자마자 온 다음 결정이 또 울린다.
 다시 쓰는 표지(`wd.*`)는 거둘 장의 때를 함께 보낸다(`_close_item`) — 거두기가 늦게 닿거나 새 장을 적기 전에 나가도 새 장은 남는다.
 
+`note` 와 `clear` 에는 열린 결정의 수와 센 때(`dec`·`dec_at`, `dec_count`)를 싣는다(이슈 #20766). 마지막에 폰이 받은 수(`app.dec_sent`)와
+달라졌으면 거둘 것이 없어도 `flush` 가 `close` 가 빈 `clear` 를 보낸다.
+
 비밀(잠그는 열쇠·허가증·폰 주소)과 서버가 준 글은 stderr·DB 어디에도 남기지 않는다. 남는 것은 폰 번호와 오류 낱말뿐이다.
 `notify` 는 이 모듈을 함수 안에서 싣는다(이 모듈이 `applink` 를 거쳐 `notify` 를 싣는다)."""
 import base64
+import dataclasses
 import datetime
 import hashlib
 import hmac
@@ -37,8 +42,10 @@ import pushrules
 import sitecfg
 import teamapi
 import tracker
+import wppush
 
 SEND_PATH = "/api/app/send"
+FIREBASE_ENV, WP_ENV = "WATCHDOG_FIREBASE_KEY", "WATCHDOG_APP_PUSH_KEY"      # 시험 콘솔이 그 길을 일부러 켜는 환경변수(`_own_gate`)
 SEND_SEC = 5                 # 폰 하나의 시한 — 폰은 함께 보내므로 한 건 전체의 시한이기도 하다
 OWN_SHARE = 0.6              # 직접 보내기가 쓰는 시한의 몫(허가증 길이 남은 폰만) — Firebase 가 막힌 망에서 시한을 다 써 허가증 길까지 죽지 않게
 OPENSSL_SEC = 5
@@ -56,6 +63,9 @@ TAG_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 MODES = ("quiet", "sound", "banner")
 ACCT_ALWAYS_RING = "acct_switch_fail"
 ACCT_SOUND_KIND = "acct_limit"      # 소리 표지(`notify.ACCT_SOUND_TAG`)가 실렸을 때만 울린다
+DEC_SENT_KEY = "app.dec_sent"     # 마지막에 폰이 받은 열린 결정의 수 — 달라졌으면 쓸기 끝에 수만 싣는다(이슈 #20766)
+DEC_TRY_KEY = "app.dec_try"        # 아무 폰도 못 받은 수와 그 때 — `<수> <때>`
+DEC_RETRY_MIN = 60                 # 거둘 것 없이 수만 보내는 것은 같은 수를 이보다 자주 다시 안 보낸다
 MAGIC = b"Salted__"
 _MAC_LEN = 32
 
@@ -358,41 +368,52 @@ def _loopback(server):
         return False
 
 
-def _own_gate(marked):
-    """이 콘솔이 폰에 직접 보내도 되나 — 빈 글이면 된다, `skip` 은 말없이 건너뛴다, `relink` 는 폰 행에 적는다. 루프백이 아닌 서버로 보내는 것과 같게 본다.
+def _own_gate(marked, env=FIREBASE_ENV):
+    """이 콘솔이 폰에 직접 보내도 되나(`env` 가 어느 직접 길인지 가른다 — 하나를 줬다고 다른 길이 열리지 않는다) — 빈 글이면 된다, `skip` 은 말없이 건너뛴다, `relink` 는 폰 행에 적는다. 루프백이 아닌 서버로 보내는 것과 같게 본다.
 
-    사본 DB(운영 자리가 아닌 DB)는 건너뛴다. 예외는 `WATCHDOG_FIREBASE_KEY` 를 준 프로세스(시험 콘솔이 일부러 켠다)인데, 그래도 표지가 **제 것**이어야
-    한다 — 상태 뿌리에 다른 DB(`teamapi.LIVE_DB`)가 있으면 그 표지는 그 DB 의 것이고, 운영 DB 를 베낀 DB 는 이름표까지 같아 견주기로는 못 가른다."""
-    if not teamapi.is_live_db(tracker.DB_PATH):
-        if not os.environ.get("WATCHDOG_FIREBASE_KEY"):
+    사본 DB(운영 자리가 아닌 DB)는 건너뛴다. 예외는 `env` 를 준 프로세스(시험 콘솔이 일부러 켠다)인데, 그래도 표지가 **제 것**이어야
+    한다 — 상태 뿌리에 다른 DB(`teamapi.LIVE_DB`)가 있으면 그 표지는 그 DB 의 것이고, 운영 DB 를 베낀 DB 는 이름표까지 같아 견주기로는 못 가른다.
+
+    사본에서 세운 상태 뿌리(표지 `copy-of`)도 사본이다(`teamapi.is_copy`) — 거기엔 DB 와 표지와 비밀 키가 모두 제자리에 놓인다."""
+    if teamapi.is_copy(tracker.DB_PATH, wppush.AUDIENCE):
+        if not os.environ.get(env):
             return "skip"
         marked = marked and not os.path.exists(teamapi.LIVE_DB)
     return "" if marked else "relink"
 
 
-def _routes(conn, sender):
-    """`(보낼 폰, 표지 탓에 안 보내는 폰)` — 보낼 폰의 행에 갈 길 `own`(직접)·`team`(허가증)을 적는다. 둘 다 막혔고 하나라도 `relink` 면 뒤의 것이다.
+def _routes(conn, sender, only=None):
+    """`(보낼 폰, 표지 탓에 안 보내는 폰)` — 보낼 폰의 행에 갈 길 `own`(직접)·`team`(허가증)과 직접 길의 보내는 이 `sender` 를 적는다. `only` 는 폰 번호 하나. 둘 다 막혔고 하나라도 `relink` 면 뒤의 것이다.
 
     행이 `held` 인 폰(`applink.set_push` 가 다른 폰을 이으며 붙든 것)은 표지가 맞아도 두 길 모두 붙든다 — 루프백 서버의 면제만 그대로다. `relink` 가 적힌
     폰은 표지가 다시 맞으면 저절로 나간다(파일을 한순간 못 읽은 것으로 모든 폰이 멎지 않게).
 
-    직접 길은 키가 있을 때 간다. 키가 없어도 다른 길이 없는 폰은 직접 길로 보내 본다 — 네트워크 앞에서 바로 지고 그 까닭(`no_key`·`key`)이 폰 행에
+    옮긴 폰(`wp:` 주소, 죽은 표지 `!wp:` 도)의 허가증 길은 `applink.fallback_on` 일 때만 연다. 산 `wp:` 주소는 늘 직접 길로 간다 — 키를 못 읽어도 보내 보아
+    까닭이 폰 행에 남는다. 보내는 이는 지금 키를 쥔 사본(`frozen`)이다.
+
+    그 밖의 폰(Firebase 주소)의 직접 길은 키가 있을 때 간다. 키가 없어도 다른 길이 없는 폰은 직접 길로 보내 본다 — 네트워크 앞에서 바로 지고 그 까닭(`no_key`·`key`)이 폰 행에
     남아, 알림이 말없이 빠지지 않는다. 허가증이 있는 폰은 오류 없이 그 길로만 간다."""
-    rows = [dict(r) for r in applink.push_targets(conn)]
+    rows = [dict(r) for r in applink.push_targets(conn) if only is None or r["id"] == only]
     if not rows:
         return [], []
     marked = applink.marker_ok(conn)
-    own = _own_gate(marked) if any(p["addr"] for p in rows) else "skip"
+    own = _own_gate(marked) if any(p["addr"] and not wppush.is_wp(p["addr"]) for p in rows) else "skip"
     ready = own == "" and sender.ready()
+    own_wp = _own_gate(marked, WP_ENV) if any(wppush.is_wp(p["addr"]) for p in rows) else "skip"
+    wp_sender = applink.WP_SENDER.frozen() if own_wp == "" else None
+    back = applink.fallback_on(conn)
     phones, held = [], []
     for p in rows:
         team = mine = "skip"
+        wp = wppush.is_wp(p["addr"])
+        gate = own_wp if wp else own
         sure = marked and p["push_err"] != "held"                  # 붙든 폰(`applink.set_push` 가 건 것)은 표지가 맞아도 제 `set_push` 가 풀 때까지 붙든다
-        if p["permit"] and not teamapi.is_copy(tracker.DB_PATH, p["server"]):
+        if p["permit"] and (back or not wp) and not teamapi.is_copy(tracker.DB_PATH, p["server"]):
             team = "" if sure or _loopback(p["server"]) else "relink"
         if p["addr"] and not fcm.is_dead(p["addr"]):
-            mine = own if sure or own == "skip" else "relink"
-        p["team"], p["own"] = team == "", mine == "" and (ready or team != "")
+            mine = gate if sure or gate == "skip" else "relink"
+        p["team"], p["own"] = team == "", mine == "" and (wp or ready or team != "")
+        p["sender"] = wp_sender if wp else sender
         if p["team"] or p["own"]:
             phones.append(p)
         elif "relink" in (team, mine):
@@ -400,29 +421,37 @@ def _routes(conn, sender):
     return phones, held
 
 
-def _deliver(doc, high):
-    """보낼 폰 모두에 한 건씩 함께 보내고 `[(폰 번호, 허가증, 폰 주소, 낱말, 직접 길로 주소가 죽었다고 들었나)]`(빈 낱말이 성공)을 돌려준다. DB 에 적기는 부르는 쪽 몫이다(`_record`).
-    보낼 폰이 없으면 빈 목록.
+@dataclasses.dataclass(frozen=True, repr=False)      # 폰 행에 비밀이 들어 글로 찍히면 안 된다
+class Plan:
+    """고른 길 한 벌 — 폰 행과 보내는 이를 쥐고 있어, 뒤에 키가 바뀌거나 폰 주소가 비워져도 고른 때의 길로 간다."""
+    phones: list      # 보낼 폰(`_routes`)
+    stuck: list       # 표지 탓에 안 보내는 폰
+    cid: str          # 이 관제소의 이름표
+
+
+def plan(conn, only=None):
+    """지금 폰마다 갈 길을 골라 둔다 → `Plan`. `only` 는 폰 번호 하나(그 폰에만).
 
     막이 둘이다. ① 사본 DB(`teamapi.is_copy`)는 루프백이 아닌 서버로도, 폰에 직접으로도 보내지 않는다 — 운영 폰에 산 콘솔 행세를 하게 된다(말없이 건너뛴다).
     ② 보낼 자격(허가증·폰 주소·열쇠)이 DB 안에 있어 운영 DB 가 다른 PC·뿌리에 통째로 놓이면 ①을 피한다 — DB 밖 표지 파일(`applink.marker_ok`)이
     이 DB 의 이름표와 다르면 루프백 서버 말고는 한 건도 안 보내고 그 폰에 `relink` 를 적는다(보내기·거두기·시험 알림이 모두 이 길이다).
     앱을 열면 폰이 길을 다시 알리고(`applink.set_push`) 표지가 다시 쓰여 풀린다. 직접 길의 예외 하나는 `_own_gate` 에 있다."""
-    sender = applink.SENDER
-    conn = tracker.connect()
-    try:
-        phones, stuck = _routes(conn, sender)
-        cid = applink.console_id(conn) if phones else ""
-    finally:
-        conn.close()
-    held = [(p["id"], p["permit"], p["addr"], "relink", False) for p in stuck]
+    phones, stuck = _routes(conn, applink.SENDER, only)
+    return Plan(phones, stuck, applink.console_id(conn) if phones else "")
+
+
+def send(plan, doc, high):
+    """고른 길로 보낼 폰 모두에 한 건씩 함께 보내고 `[(폰 번호, 허가증, 폰 주소, 낱말, 직접 길로 주소가 죽었다고 들었나)]`(빈 낱말이 성공)을 돌려준다. DB 에 적기는 부르는 쪽 몫이다(`record`).
+    보낼 폰이 없으면 빈 목록. 같은 계획으로 여러 번 보내도 된다."""
+    phones = [dict(p) for p in plan.phones]      # `_one` 이 행에 결과를 적는다 — 계획은 그대로 둔다
+    held = [(p["id"], p["permit"], p["addr"], "relink", False) for p in plan.stuck]
     if not phones:
         return _held(held)
     plain, start, done = _plain(doc), time.monotonic(), {}
     end = start + SEND_SEC
 
     def run(p):
-        done[p["id"]] = _one(p, sender, cid, plain, high, start)
+        done[p["id"]] = _one(p, p["sender"], plan.cid, plain, high, start)
 
     threads = [threading.Thread(target=run, args=(p,), name="app-push", daemon=True) for p in phones]
     for t in threads:
@@ -434,6 +463,16 @@ def _deliver(doc, high):
         if word:
             print(f"[app] 폰 {pid}: {word}", file=sys.stderr)
     return got + _held(held)
+
+
+def _deliver(doc, high):
+    """지금 길을 골라 바로 보낸다 — `plan` 과 `send` 를 잇는다."""
+    conn = tracker.connect()
+    try:
+        chosen = plan(conn)
+    finally:
+        conn.close()
+    return send(chosen, doc, high)
 
 
 def _held(held):
@@ -458,15 +497,52 @@ def _db(what, fn):
         return False
 
 
-def _record(results, fn):
-    """폰마다 결과와 선 장(`fn(conn)`)을 한 트랜잭션에 적는다 — 잠긴 DB 를 두 번 기다리지 않는다."""
+def record(results, fn=None):
+    """폰마다 결과와 선 장(`fn(conn)`, 없으면 결과만)을 한 트랜잭션에 적는다 — 잠긴 DB 를 두 번 기다리지 않는다."""
     shown = [(i, p, a, "net" if w == "unreached" else w, d) for i, p, a, w, d in results]       # 안쪽 낱말은 사람 눈에 가지 않는다
 
     def write(conn):
         applink.push_results(conn, shown)
-        fn(conn)
+        if fn is not None:
+            fn(conn)
     if results:
         _db("보낸 결과를 못 적었다", write)
+
+
+_record = record
+
+
+# ── 열린 결정의 수 ───────────────────────────────────────────────────────────────────────────
+
+def dec_count(conn):
+    """폰이 위젯에 보일 열린 결정의 수(이슈 #20766) → `{"dec": 수, "dec_at": 에포크 밀리초}`. 결정 메뉴의 수와 같은 셈이다. 때는 세기
+    전에 잰다 — 폰은 더 늦게 센 것만 받는데, 뒤에 재면 세는 사이의 변화를 모르는 수가 더 새것이 된다. 못 세면 `{}` 다."""
+    try:
+        import menucount
+        at = time.time_ns() // 1_000_000
+        return {"dec": menucount.decision_count(conn).n, "dec_at": at}
+    except Exception as e:  # noqa: BLE001 — 세기가 알림을 막지 않는다
+        print(f"[app] 결정 수를 못 셌다: {type(e).__name__}", file=sys.stderr)
+        return {}
+
+
+def _count_for_phones():
+    """보낼 폰이 있을 때만 센다. 어디서 지든 `{}` — 그 뒤의 보내기는 수 없이 간다."""
+    try:
+        conn = tracker.connect()
+        try:
+            return dec_count(conn) if _routes(conn, applink.SENDER)[0] else {}
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[app] 결정 수를 셀지 못 정했다: {type(e).__name__}", file=sys.stderr)
+        return {}
+
+
+def _sent_count(conn, count):
+    """폰이 받은 수를 적는다. 커밋은 부르는 쪽."""
+    if count:
+        conn.execute(tracker._SETTING_PUT, (DEC_SENT_KEY, str(count["dec"]), tracker._now()))
 
 
 # ── 발송처 ───────────────────────────────────────────────────────────────────────────────────
@@ -486,7 +562,9 @@ def send_note(note):
     """알림 발송처 `app` — `notify._dispatch` 가 부른다. 폰 하나라도 서버가 받았으면 True. 보내기가 끝나야 돌아온다
     (배치처럼 바로 끝나는 프로세스는 남은 스레드를 버린다). `net` 뿐이면 False 지만 선 장은 적는다 — 서버가 받고 답만 늦었을 수 있고,
     안 적으면 폰에 뜬 그 장을 아무도 안 거둔다."""
-    doc = compose(note)
+    doc, count = compose(note), _count_for_phones()
+    if count:
+        doc = _fit({**doc, **count})
     results = _deliver(doc, doc["ring"])
     words = {r[3] for r in results}
 
@@ -497,6 +575,7 @@ def send_note(note):
             marks = ",".join("?" * len(doc["close"]))
             conn.execute((f"DELETE FROM app_tag WHERE tag IN ({marks})" if words == {""}
                           else f"UPDATE app_tag SET closing=1 WHERE closing=0 AND tag IN ({marks})"), doc["close"])
+            _sent_count(conn, count)
     _record(results, write)
     return "" in words
 
@@ -530,22 +609,30 @@ def _close_item(tag, at):
 
 def flush():
     """쓸기 끝에 한 번 — 거둘 표지를 `CLEAR_MAX` 개, `PLAIN_MAX` 바이트까지 모아 `op: clear` 한 건으로 보낸다(남은 것은 다음 쓸기). 폰 하나라도 받으면 그 행을 지우고(울린 때가 아직
-    쓰이는 결정 장은 `closing=2`), 아니면 다음 쓸기가 다시 보낸다."""
+    쓰이는 결정 장은 `closing=2`), 아니면 다음 쓸기가 다시 보낸다. 거둘 표지가 없어도 열린 결정의 수가 마지막에 폰이 받은 것과 다르면
+    `close` 가 빈 `clear` 를 보낸다 — 이슈 하나의 결정 둘 가운데 하나만 답하면 결정 장은 남아 거둘 것이 없다(이슈 #20766). 아무도 못 받은
+    같은 수는 `DEC_RETRY_MIN` 뒤에 다시 보낸다 — 허가증이 거두어진 폰은 보낼 대상에 남아, 쓸기마다 되풀이하면 끝이 없다."""
     conn = tracker.connect()
     try:
         with applink.tx(conn):
             _mark_over(conn)
         rows = [(r["tag"], r["at"]) for r in conn.execute(
             "SELECT tag, at FROM app_tag WHERE closing=1 ORDER BY at, tag LIMIT ?", (CLEAR_MAX,))]
+        sent = tracker.setting_get(conn, DEC_SENT_KEY)
+        tried, _, tried_at = tracker.setting_get(conn, DEC_TRY_KEY).partition(" ")
     finally:
         conn.close()
 
+    count = _count_for_phones()
+
     def doc():
-        return {"v": 1, "op": "clear", "close": [_close_item(*r) for r in rows]}
+        return {"v": 1, "op": "clear", "close": [_close_item(*r) for r in rows], **count}
     while len(_plain(doc())) > PLAIN_MAX:
         rows.pop()
     if not rows:
-        return
+        n = str(count.get("dec", sent))
+        if n == sent or (n == tried and tried_at > _ago(minutes=DEC_RETRY_MIN)):
+            return
     results = _deliver(doc(), False)
     gone = rows if any(not r[3] for r in results) else ()
     gap = _ago(minutes=pushrules.RING_GAP_MIN)
@@ -554,6 +641,10 @@ def flush():
         for tag, at in gone:                                 # 보내는 사이 다시 선 장(closing=0)은 건드리지 않는다
             c.execute("UPDATE app_tag SET closing=2 WHERE tag=? AND at=? AND closing=1 AND tag LIKE 'wd.dec.%' AND rang_at>?", (tag, at, gap))
             c.execute("DELETE FROM app_tag WHERE tag=? AND at=? AND closing=1", (tag, at))
+        if any(not r[3] for r in results):
+            _sent_count(c, count)
+        elif count and results:
+            c.execute(tracker._SETTING_PUT, (DEC_TRY_KEY, f"{count['dec']} {_ago()}", tracker._now()))
     _record(results, write)
 
 

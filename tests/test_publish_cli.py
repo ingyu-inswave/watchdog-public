@@ -78,7 +78,7 @@ def env(tmp_path):
     tmpdir = tmp_path / "tmpdir"
     tmpdir.mkdir()
     e = {k: v for k, v in os.environ.items()
-         if not k.startswith(("WATCHDOG_", "PYTEST_", "GIT_"))}
+         if not k.startswith(("WATCHDOG_", "PYTEST_", "GIT_")) and k != "CLAUDECODE"}         # 세션에서 돌려도 시험의 발행은 줄에 안 선다
     # 사용자 site 는 HOME 에서 떼어 둔다 — pytest 가 `~/.local` 에만 있는 머신(노트북 게이트)에서 빈 HOME 이면
     # `bin/publish` 가 띄우는 `python3 -m pytest` 가 "No module named pytest" 로 진다(큐 853 실측).
     e.update(HOME=str(home), GIT_CONFIG_GLOBAL=str(gitcfg), GIT_CONFIG_NOSYSTEM="1",
@@ -1355,3 +1355,19 @@ def test_a_test_that_fails_again_alone_stays_red(tmp_path, capsys, monkeypatch):
     got, line = publish._pytest("diff-report", str(tmp_path), ["test_s.py"], {}, str(tmp_path / "w"), 0)
     assert got is False and "재실행도 빨강 · 첫 실패 test_s.py::test_bad" in line and "FAILED test_s.py::test_bad" in capsys.readouterr().out
     assert publish.red_reason([line]) == "pytest diff-report test_s.py::test_bad"
+
+
+def test_a_session_publish_takes_a_turn_of_this_machine(tmp_path, monkeypatch):
+    """세션이 부른 발행의 전체 시험도 무거운 시험 줄에 선다(이슈 #2669) — 줄 밖에서 돌아 머지 게이트와 네 번 겹쳤다. 차례를 이미 받은 자리와 시험
+    안, 사람의 터미널, git 저장소의 뿌리가 아닌 자리는 그대로 돈다."""
+    publish = _load_publish()
+    wd = tmp_path / "wd"
+    (wd / ".git").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    me = {"CLAUDECODE": "1"}
+    got = publish.line_argv(["--dry-run", "--repo-dir", "clone", "--site=s.toml", "--ref", "main"], me, str(wd))
+    assert got[1:] == [f"{wd}/bin/pc-run", "publish", "--only-here", "--label", "발행 시험 main", "--", "--dry-run", "--repo-dir", f"{tmp_path}/clone",
+                       f"--site={tmp_path}/s.toml", "--ref", "main"]
+    for env in ({}, *({**me, k: "1"} for k in ("WATCHDOG_LINE_TURN", "WATCHDOG_PCRUN_INSIDE", "WATCHDOG_GATE_RUN", "PYTEST_CURRENT_TEST"))):
+        assert publish.line_argv(["--dry-run"], env, str(wd)) is None, env
+    assert publish.line_argv(["--dry-run"], me, str(tmp_path)) is None

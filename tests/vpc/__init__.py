@@ -265,13 +265,17 @@ def _turn(f):
 
 # ── 한 벌 ─────────────────────────────────────────────────────────────────
 
+SEAT_ENV = "WATCHDOG_VPC_SEAT"          # 전체 시험이 사슬마다 주는 자리 번호(`bin/claude-test` 의 `_parts`). 없으면 0 이다
+
+
 class Lab:
-    """가상 PC 한 벌. 이 PC 에서 한 번에 하나만 선다 — 전체 시험이 겹쳐도 `sshd` 와 PC 가 배로 늘지 않게 앞의 것을 기다린다.
+    """가상 PC 한 벌. 이 PC 에서 한 자리에 하나만 선다 — 전체 시험이 겹쳐도 `sshd` 와 PC 가 배로 늘지 않게 앞의 것을 기다린다.
     시한 안에 차례가 안 오면 `Busy` 다."""
 
     def __init__(self, sweep=False):
         self.pcs, self.wires, self.closed, self._sweep = {}, {}, False, None
-        self._lock = open(os.path.join(tempfile.gettempdir(), f"watchdog-vpc-{os.getuid()}.lock"), "w")
+        seat = int(os.environ.get(SEAT_ENV) or 0)
+        self._lock = open(os.path.join(tempfile.gettempdir(), f"watchdog-vpc-{os.getuid()}{f'-{seat}' if seat else ''}.lock"), "w")
         _turn(self._lock)
         self.dir = shortdir.make("vpc-")
         self._env = {k: os.environ.get(k) for k in (*SEAL, "WATCHDOG_PLUGINS")}

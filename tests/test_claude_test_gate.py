@@ -34,6 +34,9 @@ def gate(monkeypatch):
     spec = importlib.util.spec_from_loader("claude_test_gate", loader)
     m = importlib.util.module_from_spec(spec)
     loader.exec_module(m)
+    # 관제소 레인은 묶음 여럿으로 나뉘어 돈다(이슈 #20770). 대역 subprocess 로 레인 하나의 판정을 재는 시험이 대부분이라 한 판으로 둔다 — 묶음은
+    # 아래 「관제소 레인의 묶음」 절이 `real_parts` 로 잰다.
+    m.real_parts, m._parts = m._parts, lambda: [([], {})]
     return m
 
 
@@ -467,6 +470,9 @@ def repo_pair(tmp_path):
     other = tmp_path / "other"
     other.mkdir()
     _git(other, "init", "-q")
+    for tree in (main, wt):             # 종류를 선언하는 파일 — 없으면 `send_argv` 가 안 보낸다
+        (tree / ".watchdog").mkdir()
+        (tree / ".watchdog" / "repo.toml").touch()
     return main, wt, other
 
 
@@ -923,7 +929,7 @@ def test_one_request_of_this_repo_fits_a_pass(gate, monkeypatch):
 
 def test_main_check_fits_its_job_and_the_push_slots(gate):
     """3시간 전체 시험(이슈 #20631) — PC 마감이 PC 레인 시한과 나머지 레인을 담고, 작업 시한은 edge 배치 push(07·12·18시) 앞에서 끝난다.
-    그 천장 때문에 PC 마감을 다 쓴 뒤의 타워 판은 게이트 시한을 다 못 받는다 — 남은 몫이 지금 통과하는 판(최대 22분)은 담아야 한다."""
+    기다림은 줄이 맡아 안 센다. 전체 시험 한 번(`MEASURE_SEC`)이 그 안이고, PC 에 못 보낸 뒤의 이 머신 판은 남은 만큼만 받고, 절반이 안 되면 안 돈다."""
     import maincheck
     import merge_worker
     import repo_jobs
@@ -939,20 +945,20 @@ def test_main_check_fits_its_job_and_the_push_slots(gate):
     starts = [int(at[:2]) * 60 + int(at[3:]) for _, at in pub.when]
     for push in (7 * 60, 12 * 60, 18 * 60):
         assert max(s for s in starts if s < push) * 60 + pub.timeout <= push * 60
-    import pcrun
-    assert maincheck.PCRUN_WAIT_S == pcrun.GATE_WAIT_S      # pc-run 이 마감 밖에서 기다리는 몫을 보낸 명령의 시한이 담는다(이슈 #20687)
-    late = maincheck.here_timeout(m["gate"]["timeout"], maincheck.MAINCHECK_PC_DEADLINE_S + maincheck.PCRUN_GRACE_S)
-    assert 22 * 60 < late < m["gate"]["timeout"]
-    assert maincheck.here_timeout(m["gate"]["timeout"], 60) == m["gate"]["timeout"]
-    assert maincheck.MAINCHECK_PC_DEADLINE_S + maincheck.PCRUN_GRACE_S + late + merge_worker.BASE_RERUN_TIMEOUT_SEC <= pub.timeout
+    sent = maincheck.MAINCHECK_PC_DEADLINE_S + maincheck.PCRUN_GRACE_S
+    assert maincheck.MEASURE_SEC == sent + merge_worker.BASE_RERUN_TIMEOUT_SEC == 4320 + 60 + 600 <= maincheck.MAINCHECK_WALL_SEC
+    full = m["gate"]["timeout"]
+    assert maincheck.here_timeout(full, 60) == full and maincheck.here_timeout(full, 3600) == full // 2
+    with pytest.raises(maincheck.Unsure):
+        maincheck.here_timeout(full, sent)                 # PC 마감을 다 쓴 뒤
 
 
 def test_lane_timeout_grows_only_inside_a_pc_run(gate):
     assert gate.lane_timeout({}) == gate.PYTEST_TIMEOUT_SEC == 2100
-    assert gate.lane_timeout({"WATCHDOG_PCRUN_PC": "1"}) == gate.PYTEST_TIMEOUT_PC_SEC == 2700
+    assert gate.lane_timeout({"WATCHDOG_PCRUN_PC": "1"}) == gate.PYTEST_TIMEOUT_PC_SEC == 3600
     # 되보내기 막이만 있는 실행(타워 자리·부른 자리의 `pcrun.run_local`)은 타워 시한 — 머지 게이트 예산(`[gate] timeout`) 안이다
     assert gate.lane_timeout({"WATCHDOG_PCRUN_INSIDE": "1"}) == gate.PYTEST_TIMEOUT_SEC == 2100
-    assert gate.lane_timeout({"WATCHDOG_PCRUN_INSIDE": "1", "WATCHDOG_PCRUN_PC": "1"}) == 2700   # `pcagent.run_env` 꼴
+    assert gate.lane_timeout({"WATCHDOG_PCRUN_INSIDE": "1", "WATCHDOG_PCRUN_PC": "1"}) == 3600   # `pcagent.run_env` 꼴
 
 
 def test_pc_runs_keep_tmp_path_short_enough_for_a_socket(gate, tmp_path, monkeypatch):
@@ -1478,7 +1484,6 @@ def test_here_is_stripped_everywhere(gate, monkeypatch, capsys):
     (["--skip", "plugin-personal"], {"CLAUDECODE": "1"}, True),
     (["--here"], {"CLAUDECODE": "1"}, True),                           # 세션의 --here 는 막이가 아니다(이슈 #20545)
     (["--here", "--no-stop"], {"CLAUDECODE": "1"}, True),
-    ([], {"CLAUDECODE": "1", "WATCHDOG_TEST_HERE": "1"}, False),
     (["--here"], {}, False),
     (["--here", "--no-stop"], {"CLAUDECODE": "1", "WATCHDOG_GATE_RUN": "1"}, False),
     (["--here"], {"CLAUDECODE": "1", "WATCHDOG_PCRUN_INSIDE": "1"}, False),
@@ -1498,6 +1503,52 @@ def test_send_only_from_a_session_full_run(gate, argv, env, sends, repo_pair, mo
     else:
         assert got == ["/usr/bin/python3", os.path.join(str(main), "bin", "pc-run"), "claude-test", "--priority",
                        "session", "--", *[a for a in argv if a != "--here"]]
+
+
+@pytest.mark.parametrize("argv", [[], ["--here"], ["--no-stop"], ["--here", "--skip", "plugin-personal"]])
+@pytest.mark.parametrize("env", [{}, {"CLAUDECODE": "1"}])
+def test_a_full_run_kept_here_takes_the_turn_of_this_machine(gate, argv, env, repo_pair, monkeypatch):
+    """`WATCHDOG_TEST_HERE=1` — 바로 돌면 줄이 이 머신에 부른 시험과 겹친다(이슈 #2669). 누가 불러도 `--only-here` 로 차례를 받는다."""
+    main, _wt, _other = repo_pair
+    monkeypatch.chdir(main)
+    env = {**env, "WATCHDOG_TEST_HERE": "1"}
+    assert gate.send_argv(argv, env, str(main), python="/p") == [
+        "/p", os.path.join(str(main), "bin", "pc-run"), "claude-test", "--priority", "session", "--only-here", "--", *[a for a in argv if a != "--here"]]
+    for part in (["--only", "precheck"], ["--only", "pubgate"], ["--rerun", "pytest=a"]):
+        assert gate.send_argv(part, env, str(main)) is None, part
+
+
+@pytest.mark.parametrize("mark", ["WATCHDOG_PCRUN_INSIDE", "WATCHDOG_GATE_RUN", "PYTEST_CURRENT_TEST", "WATCHDOG_LINE_TURN"])
+def test_a_run_already_under_the_lock_is_never_sent(gate, mark, repo_pair, monkeypatch):
+    main, _wt, _other = repo_pair
+    monkeypatch.chdir(main)
+    for who in ({"CLAUDECODE": "1"}, {"WATCHDOG_TEST_HERE": "1"}, {"CLAUDECODE": "1", "WATCHDOG_TEST_HERE": "1"}):
+        assert gate.send_argv(["--here"], {**who, mark: "1"}, str(main)) is None, who
+
+
+def test_the_gate_command_of_the_merge_worker_is_never_sent(gate, repo_pair, monkeypatch):
+    """워커는 `heavy.lock` 을 쥔 채 `bin/claude-test --here` 를 부른다 — 보내면 제 잠금을 기다린다. 세션이 손으로 띄운 워커도 같다."""
+    import merge_worker
+    main, _wt, _other = repo_pair
+    monkeypatch.chdir(main)
+    for k in ("CLAUDECODE", "WATCHDOG_TEST_HERE"):
+        monkeypatch.setenv(k, "1")
+    marks = {"WATCHDOG_PCRUN_INSIDE", "WATCHDOG_GATE_RUN", "PYTEST_CURRENT_TEST", "WATCHDOG_LINE_TURN"}
+    for k in marks:                                 # 이 시험이 게이트 안에서 돌면 서 있다
+        monkeypatch.delenv(k, raising=False)
+    env = merge_worker._gate_env()
+    assert not marks & set(env)
+    for argv in (["--here"], ["--here", "--no-stop"]):
+        assert gate.send_argv(argv, env, str(main)) is None
+
+
+def test_a_tree_without_the_declaration_runs_here(gate, repo_pair, monkeypatch):
+    """공개본은 `.watchdog/` 를 뺀다 — 종류를 모르는 pc-run 으로 보내면 아무것도 못 돌고 2 로 끝난다."""
+    main, _wt, _other = repo_pair
+    monkeypatch.chdir(main)
+    (main / ".watchdog" / "repo.toml").unlink()
+    for env in ({"CLAUDECODE": "1"}, {"WATCHDOG_TEST_HERE": "1"}):
+        assert gate.send_argv([], env, str(main)) is None, env
 
 
 def test_send_only_when_called_from_inside_the_measured_repo(gate, monkeypatch, repo_pair):
@@ -2088,19 +2139,21 @@ def test_skip_with_an_unknown_lane_prints_usage_and_exits_2(gate, monkeypatch, c
 
 @pytest.mark.parametrize("has_xdist", [True, False])
 def test_console_lane_goes_parallel_only_when_xdist_is_there(gate, monkeypatch, has_xdist):
-    """xdist 가 있으면 `-n auto`, 없으면 직렬로 돌고 요약이 그렇다고 말한다 — 없는 기계에서 게이트가
+    """xdist 가 있으면 묶음마다 `-n 4`(가상 PC 사슬만 직렬), 없으면 한 판이 직렬로 돌고 요약이 그렇다고 말한다 — 없는 기계에서 게이트가
     서면 안 되고, 직렬로 돈 것이 조용하면 '왜 느리냐' 를 다시 재야 한다."""
-    seen = {}
+    seen = []
 
     def spy(argv, *a, **k):
-        seen["argv"] = argv
+        seen.append(argv)
         return _cp(0, "1 passed in 1.0s\n")
     monkeypatch.setattr(gate.subprocess, "run", spy)
+    monkeypatch.setattr(gate, "_parts", gate.real_parts)
     monkeypatch.setattr(gate.importlib.util, "find_spec",
                         lambda name: object() if has_xdist and name == "xdist" else None)
     ok, summary, _f, _flaky = gate.run_pytest()
     assert ok
-    assert ("-n" in seen["argv"] and "auto" in seen["argv"]) is has_xdist
+    assert len(seen) == (gate.PARTS + gate.VPC_CHAINS if has_xdist else 1)
+    assert sum(a[a.index("-n") + 1] == str(gate.PART_WORKERS) for a in seen if "-n" in a) == (gate.PARTS if has_xdist else 0)
     assert ("직렬(xdist 없음)" in summary) is (not has_xdist)
 
 
@@ -2121,6 +2174,137 @@ def test_console_lane_steals_work_only_when_xdist_knows_how(gate, monkeypatch, v
     args = gate.xdist_args()
     assert args[:2] == ["-n", "auto"]
     assert (args[2:] == ["--dist", "worksteal"]) is steals and (args[2:] == []) is (not steals)
+
+
+# ── 관제소 레인의 묶음(이슈 #20770) ──────────────────────────────────
+
+def _many(tmp_path, bodies):
+    d = tmp_path / "many"
+    (d / "tests" / "deep").mkdir(parents=True)
+    (d / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    for name, body in bodies.items():
+        (d / "tests" / name).write_text(body, encoding="utf-8")
+    return str(d)
+
+
+def _some_parts(gate, monkeypatch, parts=3, chains=2):
+    monkeypatch.setattr(gate, "PARTS", parts)
+    monkeypatch.setattr(gate, "VPC_CHAINS", chains)
+    monkeypatch.setattr(gate, "PART_WORKERS", 1)
+    return gate.real_parts()
+
+
+def test_every_file_runs_in_exactly_one_part_and_the_lane_reads_like_one_run(gate, monkeypatch, tmp_path):
+    ran = tmp_path / "ran"
+    ran.mkdir()
+    body = ("import os, pathlib\n\ndef test_a():\n    p = pathlib.Path(os.environ['RAN'], pathlib.Path(__file__).name)\n    assert not p.exists()\n"
+            "    p.write_text(os.environ.get('WATCHDOG_VPC_SEAT', '-'))\n")
+    names = [f"test_{x}.py" for x in "abcdefg"] + ["deep/test_h.py", "test_vpc_one.py", "test_vpc_two.py", "test_vpc_three.py"]
+    cwd = _many(tmp_path, dict.fromkeys(names, body))
+    ok, summary, failed, flaky = gate._pytest_lane(cwd, "tests/", env={**os.environ, "RAN": str(ran)}, parts=_some_parts(gate, monkeypatch))
+    assert (ok, failed, flaky) == (True, [], []), summary
+    assert re.fullmatch(r"11 passed in [\d.]+s", summary)
+    seats = {p.name: p.read_text() for p in ran.iterdir()}
+    assert sorted(seats) == sorted(os.path.basename(n) for n in names)
+    assert {n: s != "-" for n, s in seats.items()} == {n: "vpc" in n for n in seats}        # 가상 PC 사슬만 제 자리를 쥔다
+
+
+def test_placing_tables_name_real_files_and_never_drop_one(gate):
+    """묶음이나 사슬 수를 줄여도 표에 적힌 파일이 어디에도 안 드는 일은 없다 — 그러면 돌지 않은 채 초록이다."""
+    assert {n for n in {**gate.VPC_CHAIN, **gate.HEAVY_PART} if not os.path.isfile(os.path.join(gate.WD, "tests", n))} == set()
+    assert set(gate.VPC_CHAIN.values()) == set(range(gate.VPC_CHAINS))
+    ns = {}
+    exec(gate._TIMELINE_PLUGIN, ns)
+    for chains in (1, 2, gate.VPC_CHAINS):
+        assert {ns["part_of"](n, 16, chains) for n in gate.VPC_CHAIN} <= {f"vpc{i}" for i in range(chains)}
+        assert {ns["part_of"](n, chains, 1) for n in gate.HEAVY_PART} <= {str(i) for i in range(chains)}
+
+
+def test_failures_are_counted_over_the_whole_lane_and_retried_once(gate, monkeypatch, tmp_path):
+    bad = "import os\n\ndef test_x():\n    m = __file__ + '.seen'\n    if not os.path.exists(m):\n        open(m, 'w').close()\n        assert 0, '처음만'\n"
+    parts = _some_parts(gate, monkeypatch)
+    cwd = _many(tmp_path / "a", {f"test_{x}.py": bad for x in "abc"} | {"test_ok.py": "def test_ok(): pass\n"})
+    ok, summary, failed, flaky = gate._pytest_lane(cwd, "tests/", parts=parts)
+    assert ok and "3 failed, 1 passed" in summary and "flaky 3건" in summary and failed == []
+    assert {why for _n, why in flaky} == {"AssertionError: 처음만"}
+    cwd = _many(tmp_path / "b", {f"test_{x}.py": bad for x in "abcd"})           # 묶음마다는 셋 아래여도 레인으로는 넷이다
+    ok, summary, failed, _flaky = gate._pytest_lane(cwd, "tests/", parts=parts)
+    assert not ok and len(failed) == 4 and summary.startswith("rc=1 · 4 failed in ")
+
+
+def test_a_part_that_broke_or_was_cut_is_not_covered_by_the_green_ones(gate, monkeypatch, tmp_path):
+    parts = _some_parts(gate, monkeypatch)
+    cwd = _many(tmp_path / "a", {"test_a.py": "def test_a(): pass\n", "test_b.py": "import no_such_thing\n"})
+    ok, summary, failed, _f = gate._pytest_lane(cwd, "tests/", parts=parts)
+    assert not ok and "1 passed" in summary and "1 errors" in summary and "재실행" not in summary and failed[0].startswith("ERROR tests/test_b.py")
+    slow = "import time\n\ndef test_slow():\n    time.sleep(60)\n"
+    cwd = _many(tmp_path / "b", {"test_a.py": "def test_a(): pass\n", "test_b.py": slow})
+    ok, summary, failed, _f = gate._pytest_lane(cwd, "tests/", timeout=6, parts=parts)
+    assert gate.lane_result(not ok, summary) == "late" and "돌던 시험 1개: tests/test_b.py::test_slow" in summary and failed == []
+    cwd = _many(tmp_path / "c", {"test_a.py": "def test_a():\n    assert 0\n", "test_b.py": slow})      # 진 시험이 있으면 시한이 가리지 않는다
+    ok, summary, failed, _f = gate._pytest_lane(cwd, "tests/", timeout=6, parts=parts)
+    assert gate.lane_result(not ok, summary) == "red" and len(failed) == 1 and "시한 6초에 끊긴 묶음 1개" in summary
+
+
+def test_a_cut_part_never_reads_as_a_whole_run(gate, monkeypatch, tmp_path, capsys):
+    """진 시험만 다시 재서 초록을 내는 쪽(main 점검, base 와 견주는 머지 워커)은 `gatefail.parse` 의 「다 읽었나」를 믿는다. 끊긴 묶음에는 안 돈
+    시험이 있으니 그 답이 참이면 안 된다. 진 것이 흔들림이면 시한만 남아 보류다."""
+    import gatefail
+    parts = _some_parts(gate, monkeypatch)
+    slow = "import time\n\ndef test_slow():\n    time.sleep(60)\n"
+    cwd = _many(tmp_path / "a", {"test_a.py": "def test_a():\n    assert 0\n", "test_b.py": slow})
+    ok, summary, failed, flaky = gate._pytest_lane(cwd, "tests/", timeout=6, parts=parts)
+    gate._print_pytest_lane("pytest", ok, summary, failed, flaky)
+    print("[claude-test] 판정 : RED")
+    names, whole = gatefail.parse(capsys.readouterr().out)
+    assert names == [("pytest", "tests/test_a.py::test_a")] and whole is False and "재실행도 빨강" in summary
+    once = "import os\n\ndef test_x():\n    m = __file__ + '.seen'\n    if not os.path.exists(m):\n        open(m, 'w').close()\n        assert 0\n"
+    cwd = _many(tmp_path / "b", {"test_a.py": once, "test_b.py": slow})
+    ok, summary, failed, _f = gate._pytest_lane(cwd, "tests/", timeout=6, parts=parts)
+    assert gate.lane_result(not ok, summary) == "late" and failed == [] and "다시 돌려 통과한 시험 1건: tests/test_a.py::test_x" in summary
+
+
+@pytest.mark.parametrize("other", ["def test_ok(): pass\n", "def test_bad():\n    assert 0\n"])
+def test_a_part_that_vanished_midway_is_red(gate, monkeypatch, tmp_path, other):
+    """가상 PC 사슬은 xdist 없이 돈다 — 시험이 pytest 째로 끝내면(종료코드 0) 뒤 시험은 안 돌았고, 그 말을 할 워커도 없다."""
+    cwd = _many(tmp_path, {"test_a.py": other, "test_vpc_one.py": "import os\n\ndef test_1():\n    os._exit(0)\n\ndef test_2():\n    assert 0\n"})
+    ok, summary, _failed, _f = gate._pytest_lane(cwd, "tests/", parts=_some_parts(gate, monkeypatch))
+    assert not ok and summary.startswith("rc=3 · ") and "재실행" not in summary and gate.lane_result(not ok, summary) == "red"
+
+
+def test_slots_let_in_as_many_as_there_are_and_in_order(gate):
+    import threading
+    import time
+    slots, seen, live = gate._Slots(2), [], []
+
+    def one(i):
+        with slots:
+            live.append(i)
+            seen.append((i, len(live)))
+            time.sleep(0.05)
+            live.remove(i)
+    ts = [threading.Thread(target=one, args=(i,)) for i in range(6)]
+    for t in ts:
+        t.start()
+        time.sleep(0.005)
+    for t in ts:
+        t.join()
+    assert [i for i, _ in seen] == list(range(6)) and max(n for _, n in seen) == 2
+
+
+def test_the_other_lanes_run_beside_the_console_lane(gate, monkeypatch, capsys):
+    import threading
+    met = threading.Barrier(3, timeout=10)
+
+    def lane():
+        met.wait()
+        return True, "1 passed", [], []
+    _all_lanes_green(gate, monkeypatch)
+    for name in ("run_pytest", "run_plugin_project", "run_diff_report"):
+        monkeypatch.setattr(gate, name, lane)
+    assert gate.main() == 0
+    names = [ln.split(" : ")[0].removeprefix("[claude-test] ") for ln in capsys.readouterr().out.splitlines() if " : " in ln]
+    assert names[4:] == ["pytest", gate.project_lane(), "plugin-personal", "plugin-hooks", "diff-report", "off-plugins", "door", "판정"]
 
 
 def test_pubgate_lane_overlaps_the_precheck(gate, monkeypatch, capsys):

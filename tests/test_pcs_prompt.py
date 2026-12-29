@@ -1,9 +1,7 @@
 """발사문의 「쓸 수 있는 PC」 절(이슈 #20228 판 3, 설계 2.6 「세션에게 알린다」)."""
 import time
 
-import pytest
-
-import config, defaults, issues, pcs, tracker
+import config, issues, pcs, tracker
 
 NOW = 1_765_335_600.0
 KINDS = {"claude-test": {"cmd": ["bin/claude-test", "--here"]}}
@@ -15,36 +13,33 @@ def _p(name, takes=True, free=1, slots=2, load=0.25, jobs="run"):
 def test_section_lists_taking_pcs_with_placeholders():
     s = pcs.prompt_section([_p("pc-b"), _p("pc-c", takes=False), _p("y", load=None, jobs="session")], KINDS, NOW)
     assert s.startswith("\n## 쓸 수 있는 PC\n") and "`{wd_bin}/pc-run <종류>`" in s and "`{wd_bin}/pc`" in s
-    assert "- pc-b — 빈 실행 자리 1/2 · 부하 0.25/코어 · 무거운 실행만" in s
-    assert "- y — 빈 실행 자리 1/2 · 무거운 실행만(「세션까지」는 아직 안 된다)" in s and "pc-c" not in s and "claude-test" in s
+    assert "- pc-b — 비었다 · 부하 0.25/코어 · 무거운 실행만" in s
+    assert "- y — 비었다 · 무거운 실행만(「세션까지」는 아직 안 된다)" in s and "pc-c" not in s and "claude-test" in s
 
 def test_section_empty_without_kinds_or_board():
     assert pcs.prompt_section([_p("pc-b")], {}, NOW) == "" and pcs.prompt_section(None, KINDS, NOW) == ""
     assert "지금 일을 받는 PC 가 없다" in pcs.prompt_section([_p("pc-b", takes=False)], KINDS, NOW)
 
-def test_section_free_is_what_a_session_can_take():
-    """세션이 잡을 수 있는 자리는 머지 몫 한 칸을 뺀다 — 카드의 날 빈 자리(2/2)와 다르다."""
-    p = {**_p("pc-b", free=2, slots=2), "runs": []}
-    assert "- pc-b — 빈 실행 자리 1/2" in pcs.prompt_section([p], KINDS, NOW)
-    busy = {**_p("pc-b", free=1, slots=2), "runs": [{"pc": "pc-b", "state": "running", "caller": "session"}]}
-    assert "- pc-b — 빈 실행 자리 0/2" in pcs.prompt_section([busy], KINDS, NOW)
-    merge = {**_p("pc-b", free=1, slots=2), "runs": [{"pc": "pc-b", "state": "running", "caller": "merge"}]}
-    assert "- pc-b — 빈 실행 자리 1/2" in pcs.prompt_section([merge], KINDS, NOW)
+def test_section_says_empty_running_or_not_taking():
+    def said(**over):
+        return pcs.prompt_section([{**_p("pc-b"), **over}], KINDS, NOW)
+    assert "- pc-b — 비었다" in said(free=1, slots=4) and "- pc-b — 도는 중" in said(free=0, slots=4)
+    assert "- pc-b — 무거운 시험은 안 받는다" in said(free=0, slots=0)
 
 def test_prompt_carries_the_section_only_for_repos_that_can_send(monkeypatch):
     row = {"id": 7, "title": "t", "body": "b", "kind": "normal"}
     monkeypatch.setattr(issues, "_pc_board_now", lambda: [_p("pc-b")])
-    monkeypatch.setattr(issues, "_pc_kinds_for", lambda r: (KINDS, False))
+    monkeypatch.setattr(issues, "_pc_kinds_for", lambda r: KINDS)
     with_pc = issues._pc_block(row, "do")
     assert "## 쓸 수 있는 PC" in with_pc and issues._pc_block(row, "probe") == ""
     assert "## 쓸 수 있는 PC" in issues._pc_block(row, "design")
-    monkeypatch.setattr(issues, "_pc_kinds_for", lambda r: (None, False))          # 저장소나 선언을 모른다 — 「정해져 있지 않다」고 하지 않는다
+    monkeypatch.setattr(issues, "_pc_kinds_for", lambda r: None)          # 저장소나 선언을 모른다 — 「정해져 있지 않다」고 하지 않는다
     assert issues._pc_block(row, "do") == ""
 
 def test_prompt_of_a_repo_without_kinds_tells_of_the_idle_pc(monkeypatch):
     """선언이 없는 저장소의 세션도 노는 PC 가 있다는 것과 선언하면 보낼 수 있다는 것을 안다(이슈 #20730)."""
     row = {"id": 7}
-    monkeypatch.setattr(issues, "_pc_kinds_for", lambda r: ({}, False))
+    monkeypatch.setattr(issues, "_pc_kinds_for", lambda r: {})
     monkeypatch.setattr(issues, "_pc_board_now", lambda: [{**_p("pc-b"), "ssh": "me@pc-b.example"}, {**_p("tower"), "ssh": "local"}])
     s = issues._pc_block(row, "do")
     assert "일을 받을 수 있는 PC 가 있다(pc-b)" in s and "[pcrun.kinds.<종류>]" in s and "{wd_bin}/pc-run" in s and "tower" not in s
@@ -54,19 +49,14 @@ def test_prompt_of_a_repo_without_kinds_tells_of_the_idle_pc(monkeypatch):
         monkeypatch.setattr(issues, "_pc_board_now", lambda b=board: b)
         assert issues._pc_block(row, "do") == "", board
 
-@pytest.mark.parametrize("on", [False, True])
-def test_the_hint_reads_the_line_setting_with_the_repo(monkeypatch, on):
-    """자리 하나짜리 PC 는 한 줄이 꺼져 있으면 머지 몫이라 말하지 않고, 켜져 있으면 말한다. 설정은 저장소를 고르는 그 연결로 읽는다."""
-    conn = tracker.connect()
-    with conn:
-        defaults.put(conn, "line.on", "1" if on else "0")
-    conn.close()
+def test_the_hint_names_a_pc_with_one_seat_and_opens_one_connection(monkeypatch):
+    """자리 하나짜리 PC 도 줄의 시험을 받는다. 이슈 상세가 그릴 때마다 지나는 길이라 연결은 한 번만 연다."""
     opened, real = [], tracker.connect
     monkeypatch.setattr(tracker, "connect", lambda *a, **k: opened.append(1) or real(*a, **k))
     monkeypatch.setattr(issues.repos, "repo_key_for", lambda conn, iid: "r")
     monkeypatch.setattr(config, "merge_repo", lambda key: {})
     monkeypatch.setattr(issues, "_pc_board_now", lambda: [{**_p("pc-b", free=1, slots=1), "ssh": "me@pc-b.example", "runs": []}])
-    assert ("(pc-b)" in issues._pc_block({"id": 7}, "do")) is on and len(opened) == 1
+    assert "(pc-b)" in issues._pc_block({"id": 7}, "do") and len(opened) == 1
 
 def test_prompt_block_swallows_failures(monkeypatch):
     def boom(*a):

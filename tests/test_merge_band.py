@@ -465,13 +465,10 @@ def test_a_called_merge_says_it_is_starting(w, monkeypatch):
     assert "게이트 로그 시작하는 중 · " in t and not [x for x in _PROMISE if x in t], t
 
 
-@pytest.mark.parametrize("how", ["off", "unread", "held"])
-def test_off_unread_and_held_bands_are_todays(w, monkeypatch, how):
+@pytest.mark.parametrize("how", ["unread", "held"])
+def test_unread_and_held_bands_are_todays(w, monkeypatch, how):
     iid, rid = _line_req(w, monkeypatch)
-    if how == "off":
-        tracker.setting_set(w.conn, "line.on", "0")
-        monkeypatch.setattr(linestate, "safe", lambda *a, **k: pytest.fail("꺼진 줄은 안 읽는다"))
-    elif how == "unread":
+    if how == "unread":
         monkeypatch.setattr(linestate, "safe", lambda *a, **k: None)
     else:
         w.conn.execute("UPDATE merge_request SET detail='대기: 메인 체크아웃이 dirty' WHERE id=?", (rid,))

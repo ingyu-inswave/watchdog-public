@@ -257,7 +257,7 @@ def _lead(x):
         return "lim", x.get("wait_text") or "", []
     group = x.get("group")
     if x.get("pc_wait"):                   # 세션은 시험을 기다릴 뿐이라 무엇을 기다리나가 까닭, 하는 일은 덧말이다
-        mark = "work" if x.get("pc_run") else "wait"       # 줄이 켜졌으면 도는 시험도 여기로 온다(이슈 #2669)
+        mark = "work" if x.get("pc_run") else "wait"       # 도는 시험도 여기로 온다(이슈 #2669)
         return mark, x["pc_wait"], [work_words(x.get("work_text"))] if group == "work" else []
     if group == "work":
         w = x.get("work_text") or ""

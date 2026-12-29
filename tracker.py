@@ -1099,7 +1099,7 @@ CREATE TABLE IF NOT EXISTS show (
 --   대역(빈 값 = 안 본다). off_until 은 빼 두기 끝 epoch(0 = 안 빼 둠, -1 = 다시 켤 때까지), off_by·off_at 은 누가·언제(로컬 `_now()` 꼴).
 --   leaving 은 세션을 그만 받게 하는 중이면 그 걸음의 JSON, 아니면 ''(이슈 #20676, `pcleave`).
 --   net_cap_gb·net_hour_gb 는 하루·1시간 트래픽 한도(GB, 0 은 제한 없음), net_over 는 넘었을 때 hold(새 일을 안 보낸다)|alert(알리기만)
---   (이슈 #20768).
+--   (이슈 #20768). net_max_mbps 는 그 PC 의 받는 속도와 보내는 속도의 위끝(Mbps, 0 은 제한 없음) — `pcs.Sampler` 가 PC 의 값 파일에 맞춘다.
 -- pc_move: 끊긴 작업자의 이슈를 옮기는 장부(이슈 #20676 판 7, `pcmove`). 끊긴 한 번에 PC 와 이슈마다 한 행이고 issue_id 0 은 그 PC 전체다. choice 는
 --   사람이 고른 것(wait|move|seen, 안 골랐으면 ''. seen 은 꺼진 것을 봤다는 말이 든 「옮긴다」), done_at 은 옮긴 때(세션 행의 moved_at 과 같은 커밋), back_at 은 그 PC 가 돌아온 때다. back_at 이
 --   비어 있는 행이 지금의 것이다. to_pc 의 빈 글은 관제소 PC 다. head·wip 은 옮길 때 쓴 커밋으로, 돌아온 것과 견준다.
@@ -1140,14 +1140,15 @@ CREATE TABLE IF NOT EXISTS pc (
   leaving TEXT NOT NULL DEFAULT '',
   net_cap_gb INTEGER NOT NULL DEFAULT 0,
   net_hour_gb INTEGER NOT NULL DEFAULT 0,
-  net_over TEXT NOT NULL DEFAULT 'hold');
+  net_over TEXT NOT NULL DEFAULT 'hold',
+  net_max_mbps INTEGER NOT NULL DEFAULT 0);
 -- pc_run: 무거운 실행 원장(이슈 #20228 판 3, `pcs`·`bin/pc-run`). 부른 한 번에 한 행 — 고른 PC 가 바뀌면(거절·끊김·안 받게 됨)
 --   같은 행의 pc 를 고치고 note 에 까닭을 잇는다(note 가 비지 않으면 대체). pc '' 는 아직 안 고름, caller merge|batch|session,
 --   state queued|running|done|failed|cancelled(failed = 기반 실패로 판정 없음). rc 는 종류 명령의 종료코드(없으면 NULL). beat 는 부른
 --   쪽이 마지막으로 알린 epoch — RUN_STALE_S 넘게 묵은 queued·running 행은 도는 것으로 세지 않는다(부른 쪽이 죽었다).
---   queued 행의 pc 는 자리를 기다리는 PC 이고 그때 queued 는 그 PC 를 기다리기 시작한 시각이다(이슈 #20631).
---   한 줄(이슈 #20701, `heavyline`): came 은 처음 온 epoch(머지는 요청을 만든 때) — queued 칸은 고쳐져 차례로 못 쓴다. called 는 부른
---   epoch(0 은 안 부름), waited 는 came 부터 처음 돌기까지 초, line 은 JSON {"tower","remote","skip"} 이고 '' 면 줄에 안 선 옛 방식 행이다.
+--   queued 행의 pc 는 줄이 부른 PC 다(called). queued 칸은 그 행을 세운 시각이다.
+--   한 줄(이슈 #20701, `heavyline`): came 은 처음 온 epoch(머지는 요청을 만든 때) — queued 칸은 줄에 선 때라 차례로 못 쓴다. called 는 부른
+--   epoch(0 은 안 부름), waited 는 came 부터 처음 돌기까지 초, line 은 JSON {"tower","remote","skip"} 이고 '' 면 아직 차례를 안 물은 행이다.
 --   waiter 는 붙어 기다릴 수 없는 쪽이 두고 간 자리다(`lineseat`) — merge:<요청>·job:<배치 작업>·publish:<배치 작업>, '' 면 `pc-run` 이 붙어
 --   기다린다. fired 는 콘솔 펌프(`linepump`)가 부른 쪽을 이미 띄운 부름의 called 값이다(같으면 다시 안 띄운다).
 --   same 은 같은 워크트리의 같은 시험인지 가르는 열쇠(`pcrun` 이 짓는다, '' 면 안 묶인다), rides 는 매인 앞 행의 id 다(0 은 안 매임) — 앞 행이
@@ -1206,7 +1207,7 @@ CREATE TABLE IF NOT EXISTS tool_token (
   n_ask   INTEGER NOT NULL DEFAULT 0
 );
 -- 모바일 앱에 이은 폰(이슈 #20594) — 폰마다 한 행. 앱 토큰은 해시만(`hash`), 허가증(`permit`)과 잠그는 열쇠(`seal_key`)는 관제소가
--- 보낼 때 써야 해서 원문이다(끊으면 비운다). `addr` 는 폰의 FCM 주소(판 2, 직접 보내기 — 비밀, 끊으면 비우고 죽으면 `!`+해시 `fcm.dead_mark` 로 바꾼다). `push_err` 는 보내기 실패 낱말(gone·permit·old_server·net·limit·no_key·push·size·relink·held), 비면 정상. applink.py.
+-- 보낼 때 써야 해서 원문이다(끊으면 비운다). `addr` 는 폰의 FCM 주소나 웹 푸시 주소 `wp:…`(이슈 #20775, 직접 보내기 — 비밀, 끊으면 비우고 죽으면 `!`+해시, `!wp:`+해시 `wppush.dead_mark` 로 바꾼다). `push_err` 는 보내기 실패 낱말(gone·permit·old_server·net·limit·no_key·push·size·relink·held), 비면 정상. applink.py.
 CREATE TABLE IF NOT EXISTS app_phone (
   id       INTEGER PRIMARY KEY AUTOINCREMENT,
   label    TEXT NOT NULL,
@@ -1237,6 +1238,7 @@ CREATE TABLE IF NOT EXISTS door_device (
   off_at  TEXT DEFAULT ''
 );
 -- 앱이 쓰이면서 스스로 확인한 것(이슈 #20594) — 폰과 낱말마다 한 행, 처음 본 때와 마지막으로 본 때. 폰을 끊어도 남긴다. applink.marks.
+-- `sent`(알림을 보낸 때)만은 관제소가 적는다(applink.push_results).
 CREATE TABLE IF NOT EXISTS app_mark (
   phone_id INTEGER NOT NULL,
   k        TEXT NOT NULL,
@@ -1386,7 +1388,8 @@ _MIGRATE_COLS = {
     "pc": (("leaving", "TEXT NOT NULL DEFAULT ''"),         # 세션을 그만 받게 하는 중(이슈 #20676)
            ("net_cap_gb", "INTEGER NOT NULL DEFAULT 0"),    # 트래픽 한도 셋(이슈 #20768) — 뜻은 `pc` 표의 주석
            ("net_hour_gb", "INTEGER NOT NULL DEFAULT 0"),
-           ("net_over", "TEXT NOT NULL DEFAULT 'hold'")),
+           ("net_over", "TEXT NOT NULL DEFAULT 'hold'"),
+           ("net_max_mbps", "INTEGER NOT NULL DEFAULT 0")),
     # 무거운 시험 한 줄(이슈 #20701) — 뜻은 `pc_run` 표의 주석.
     "pc_run": (
         ("came", "INTEGER NOT NULL DEFAULT 0"),
@@ -1934,6 +1937,9 @@ def _migrate(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_issue_parent ON issue(parent_id)")
     # 처음 쪽 이슈에서 이어 생긴 것 찾기 `WHERE from_id=?`(이슈 #20134 판 2) — from_id 도 ALTER 로 붙은 칸이라 위와 같은 까닭으로 여기서 세운다
     conn.execute("CREATE INDEX IF NOT EXISTS idx_issue_from ON issue(from_id)")
+    # 세션이 만든 이슈 찾기 `WHERE src_session IN (…)`(`requirement.candidates`, 이슈 #20673) — 후손마다 물어, 세션을 많이 띄운 이슈의 상세를
+    # 짓는 시간의 35%가 표를 훑는 데 들었다. src_session 도 ALTER 로 붙은 칸이다
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_issue_src_session ON issue(src_session)")
     # 세션의 이슈 찾기 `WHERE bg_id=?`(`issues_of_session`) — 세션 목록이 행마다 부른다(이슈 #20676). bg_id 도 ALTER 로 붙은 칸이다
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sess_bg ON issue_session(bg_id)")
     # `claude_sid IN (…) OR bg_id IN (…)` — 상태 표시줄이 산 세션의 이슈를 5초마다 찾는다(이슈 #20676). 한쪽만 색인이 있으면 표를 다 훑는다
@@ -9919,6 +9925,12 @@ def errands_open(conn, iid, since):
            *conn.execute(q.format("id > (SELECT MAX(id) FROM work) - 500 AND state='done' AND kind='resume' AND updated>=?"), (since,))]
     return [{**dict(r), "payload": json.loads(r["payload"]), "result": json.loads(r["result"] or "{}")}
             for r in sorted(got, key=lambda r: -r["id"])]
+
+
+def stopped_after(conn, bg, wid):
+    """일 `wid` 뒤에 관제소가 그 세션을 멈췄나 — 멈춘 정지만 `done` 이다. 때가 아니라 일의 번호로 견주어, 멈춘 뒤 다시 깨운 것은 안 걸린다(이슈 #20779)."""
+    return bool(conn.execute("SELECT 1 FROM work WHERE id>? AND kind='stop' AND state='done' AND json_valid(payload) AND json_extract(payload,'$.bg_id')=? LIMIT 1",
+                             (wid, bg)).fetchone())
 
 
 def pc_moves(conn, pc=None):

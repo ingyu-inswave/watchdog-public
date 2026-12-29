@@ -19,18 +19,16 @@ push 가 새로 둔다, 이슈 #20229), 파일·DB 쓰기 없음, 머지·배포
 흐름·저장소 행 함수는 `tracker.merge_reqs` 를 **한 번** 읽고(해소 판정은 전체 행 — `merge_queue.superseded_fn`
 머리말), 이슈 함수(`for_issues`)는 그 이슈의 요청만 읽는다. 어느 쪽이든 묶어서 `gather` 를 한 번 부른다."""
 import datetime as _dt
+import functools
 import os
 import re
 
 import codestage
 import config
-import defaults
 import deploymark
 import linewords
 import links
 import pcmark
-import pcs
-import pcwait
 import plugin_registry
 import tracker
 
@@ -82,10 +80,11 @@ def gather(conn, reqs, now, *, only_requested=False):
     keys += [k for k in by_repo if k and k not in keys]
     if only_requested:
         keys = [k for k in keys if k in by_repo]
-    return {key: _repo_facts(conn, key, by_repo.get(key, []), now) for key in keys}
+    read = _line_reader(conn, now)
+    return {key: _repo_facts(conn, key, by_repo.get(key, []), now, read) for key in keys}
 
 
-def _repo_facts(conn, key, reqs, now):
+def _repo_facts(conn, key, reqs, now, read):
     spec = config.merge_repo(key)
     if spec is None:
         rf = _blank(key, key, "", codestage.steps_of(None), "")
@@ -114,28 +113,25 @@ def _repo_facts(conn, key, reqs, now):
     else:
         _push_facts(rf, path, base, merged, lane, lgate, now)
         if rf["gate"] is not None:
-            _gate_wait(conn, rf["gate"], key, now)
+            _gate_wait(conn, rf["gate"], key, read)
     return rf
 
 
-def _gate_wait(conn, gate, key, now):
-    """배치 게이트가 기다리는 PC 자리의 글을 `waiting` 에 싣는다(이슈 #20631). 산 기다림은 게이트가 도는 증거다 — `running_since` 는 미리
-    돌리기 작업이 띄운 회차만 알려서, 비었으면 기다리기 시작한 때를 회차 시작으로 친다. 시험 줄이 켜졌으면 PC 가 아니라 줄의 순번이다."""
-    if defaults.get(conn, "line.on"):
-        _line_wait(conn, gate, key, now)
-        return
-    w = pcwait.batch_of(pcs.live_waits(conn, now.timestamp()), key)
-    if w is not None:
-        gate["waiting"] = pcwait.words(w)
-        gate["running_since"] = gate["running_since"] or _naive(w["queued"])
+def _line_reader(conn, now):
+    """시험 줄을 처음 물을 때 한 번만 읽는 함수 — 한 번 모으는 동안 저장소들이 나눠 쓴다. 못 읽으면 None."""
+    def read():
+        import linestate                              # 지연 import — 순환 피하기, 기다리는 배치가 있을 때만
+        return linestate.safe(conn, now.timestamp())
+    return functools.cache(read)
 
 
-def _line_wait(conn, gate, key, now):
-    """`_gate_wait` 의 줄 몫(이슈 #2669) — 「시험 줄 4번째 · 11분째」. 기다리는 배치 행이 있을 때만 줄을 읽는다(화면이 자주 부른다)."""
+def _gate_wait(conn, gate, key, read):
+    """배치 게이트가 줄에서 기다리면 그 글(「시험 줄 4번째 · 11분째」)을 `waiting` 에 싣는다(이슈 #20631·#2669). 산 기다림은 게이트가 도는
+    증거다 — `running_since` 는 미리 돌리기 작업이 띄운 회차만 알려서, 비었으면 기다리기 시작한 때를 회차 시작으로 친다. 기다리는 배치 행이
+    있을 때만 줄을 읽는다(화면이 자주 부른다). `read` 는 `_line_reader` 의 것이다."""
     if not conn.execute("SELECT 1 FROM pc_run WHERE repo=? AND caller='batch' AND state='queued' LIMIT 1", (key,)).fetchone():
         return
-    import linestate                                  # 지연 import — 순환 피하기, 기다리는 배치가 있을 때만
-    got = linewords.gate_reason(linestate.safe(conn, now.timestamp()), key)
+    got = linewords.gate_reason(read(), key)
     if got:
         gate["waiting"], since = got
         gate["running_since"] = gate["running_since"] or _dt.datetime.fromtimestamp(since).strftime(ISO)

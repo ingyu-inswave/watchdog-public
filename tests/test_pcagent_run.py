@@ -61,22 +61,11 @@ def test_validate_submit_requires_the_pc_name():
 def test_validate_submit_normalizes():
     assert pcagent.validate_submit(dict(REQ))["cmd"] == ["bin/claude-test", "--here"]
 
-def test_admit_keeps_one_merge_place():
-    m, s = {"priority": "merge"}, {"priority": "session"}
-    assert pcagent.admit([], "session", 1) == "busy"                 # 자리 1 이면 머지 몫만
-    assert pcagent.admit([], "merge", 1) is None
-    assert pcagent.admit([s], "batch", 3) is None and pcagent.admit([s, s], "batch", 3) == "busy"
-    assert pcagent.admit([s, s], "merge", 3) is None and pcagent.admit([m], "merge", 3) == "busy"
-    assert pcagent.admit([m, s, s], "merge", 3) == "busy"
-
-
-def test_line_runs_take_the_whole_pc():
-    """한 줄의 실행은 PC 를 통째로 쓴다(이슈 #20701) — 급도 자리 수도 안 본다."""
+def test_admit_takes_one_at_a_time():
+    """무거운 실행은 PC 를 통째로 쓴다(이슈 #20701) — 누가 부른 것이든 도는 것이 있으면 안 받는다."""
+    assert pcagent.admit([]) is None
     for prio in pcagent.PRIORITIES:
-        assert pcagent.admit([], prio, 3, line=True) is None
-        for other in pcagent.PRIORITIES:
-            assert pcagent.admit([{"priority": other}], prio, 3, line=True) == "busy"
-            assert pcagent.admit([{"priority": other, "line": True}], prio, 3) == "busy"
+        assert pcagent.admit([{"priority": prio}]) == "busy"
 
 
 def test_submit_line_is_a_bool_and_optional():
@@ -227,7 +216,7 @@ def test_submit_launches_one_unit_and_poll_closes_it(pc):
     assert len(sd.calls) == 1 and sd.calls[0][-2:] == ["_run", REQ["id"]]
     assert _submit(root, sha, tree, sd)["state"] == "running" and len(sd.calls) == 1     # 같은 id 는 poll 처럼
     rid2 = "r261211-101010-000002"
-    assert _submit(root, sha, tree, sd, id=rid2)["code"] == "busy"                         # 자리 2 = 머지 몫 + 하나
+    assert _submit(root, sha, tree, sd, id=rid2)["code"] == "busy"                         # 도는 것이 있으면 안 받는다
     assert pcagent.run_unit(str(root), REQ["id"], runner=sd) == 0
     sd.units["watchdog-pc-" + REQ["id"]] = "inactive"
     p = pcagent.poll(str(root), REQ["id"], runner=sd)

@@ -69,6 +69,13 @@ def test_overload_alone_keeps_a_pc_in_the_line():
     assert hl.open_pcs(board) == [T, L]
 
 
+def test_a_pc_set_to_take_no_heavy_tests_is_not_in_the_line():
+    shut = {"slots": 0, "takes": False, "reasons": [{"code": "noheavy"}, {"code": "busy"}]}
+    assert hl.open_pcs([{**_pc(L), **shut}]) == []                              # 과부하가 겹쳐도 열리지 않는다
+    board = [{**_pc(T, local=True), "slots": 0}, {**_pc(L), "slots": 4}, {**_pc("x1"), "slots": 1}]
+    assert hl.open_pcs(board) == [L, "x1"] == list(hl.eligible(_row(1), board, NOW))
+
+
 def test_hot_tower_waits_for_another_pc_first():
     hot, cool = _pc(T, takes=False, codes=("busy",), local=True), _pc(T, local=True)
     can = lambda row, board, **kw: hl.eligible(row, board, NOW, hot_wait=1200, **kw)

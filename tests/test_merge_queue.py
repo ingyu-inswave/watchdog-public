@@ -2090,7 +2090,9 @@ def test_page_rows_have_bodies_and_keep_existing_controls(conn, monkeypatch):
     assert f'action="/merge/{ids["q"]}/cancel"' in mq_item(html, ids["q"])
     lane = mq_item(html, "lane-edge")
     assert 'action="/merge/push"' in lane and 'name="repo" value="edge"' in lane
-    # 워커가 없으면 「지금 처리」가 자동 차례 몸통과 그 줄 몸통에 선다 — 화면 토큰을 싣고(옛 조각 몫)
+    # 줄을 못 읽었고 워커가 없으면 「지금 처리」가 자동 차례 몸통과 그 줄 몸통에 선다 — 화면 토큰을 싣고(옛 조각 몫)
+    import linestate
+    monkeypatch.setattr(linestate, "safe", lambda *a, **k: None)
     monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
     html = merge_queue.render_page("TOK")
     for part in (mq_item(html, ids["q"]), mq_item(html, "lane-edge")):
@@ -2482,7 +2484,7 @@ def test_lane_extras_fold_each_failure(conn, monkeypatch):
     monkeypatch.setattr(batch, "next_run_at", boom)
     monkeypatch.setitem(plugin_registry.FRAGMENTS, "merge.lane", [("fake", boom)])
     lx = merge_queue._lane_extras(conn, NOW_1217)
-    assert set(lx) == {"lane", "push_next", "hooks", "hosts", "batch_wait"}
+    assert set(lx) == {"lane", "push_next", "hooks", "hosts"}
     for key in config.MERGE_REPOS:
         assert lx["push_next"][key] == "" and lx["lane"][key] is None
         assert isinstance(lx["hooks"][key], list) and isinstance(lx["hosts"][key], dict)
@@ -3104,43 +3106,16 @@ def test_main_check_read_failures_do_not_break_the_page(conn, monkeypatch):
     assert _checks(html) == {} and '<section class="mq-sec" data-sec="lanes"' in html
 
 
-def test_lane_extras_carry_each_repos_batch_wait(monkeypatch):
-    """줄 곁 값이 저장소마다 배치 실행의 자리 기다림을 싣고(이슈 #20631), 못 읽으면 그 칸만 빈다."""
-    import pcs
-    conn = tracker.connect()
-    now = _dt1217.datetime(2026, 12, 22, 20, 50)
-    try:
-        for repo, caller in (("edge", "batch"), ("claude", "session")):
-            rid = pcs.run_begin(conn, repo=repo, kind="nightly-full", caller=caller, label="t", sha="a" * 40, issue_id=None,
-                                now=now.timestamp() - 180)
-            pcs.run_update(conn, rid, now=now.timestamp(), state="queued")
-            conn.execute("UPDATE pc_run SET pc='lg' WHERE id=?", (rid,))
-        got = merge_queue._lane_extras(conn, now)["batch_wait"]
-        assert (got["edge"]["pc"], got["edge"]["mins"]) == ("lg", 3)
-        assert not any(v for k, v in got.items() if k != "edge")
-
-        def boom(*_a):
-            raise OSError("x")
-        monkeypatch.setattr(pcs, "live_waits", boom)
-        assert merge_queue._lane_extras(conn, now)["batch_wait"] == {}
-    finally:
-        conn.close()
-
-
-def test_queue_facts_carry_the_line_only_when_it_is_on(monkeypatch):
-    """저장소별 머지 표는 시험 줄과 같은 자료를 읽는다(이슈 #2669) — 꺼졌으면 없고, 못 읽으면 그 말만 싣고, 받은 것은 다시 안 읽는다."""
-    import defaults
+def test_queue_facts_carry_the_line(monkeypatch):
+    """저장소별 머지 표는 시험 줄과 같은 자료를 읽는다(이슈 #2669) — 못 읽으면 그 말만 싣고, 받은 것은 다시 안 읽는다."""
     import linestate
     conn = tracker.connect()
     now = _dt1217.datetime(2026, 12, 25, 7, 0)
     calls = []
     monkeypatch.setattr(linestate, "safe", lambda *a, **k: calls.append(1))
     try:
-        assert merge_queue.queue_facts(conn, now)["line"] is None and not calls
-        defaults.put(conn, "line.on", "1")
-        conn.commit()
         assert merge_queue.queue_facts(conn, now)["line"] == {"unread": True} and calls == [1]
-        given = {"on": True, "now": 0.0, "halted": 0, "pcs": [], "speed": {}, "running": [], "waiting": []}
+        given = {"now": 0.0, "halted": 0, "pcs": [], "speed": {}, "running": [], "waiting": []}
         assert merge_queue.queue_facts(conn, now, line=given)["line"] is given and calls == [1]
         assert merge_queue.queue_facts(conn, now, line=None)["line"] == {"unread": True} and calls == [1]
     finally:
@@ -3148,13 +3123,8 @@ def test_queue_facts_carry_the_line_only_when_it_is_on(monkeypatch):
 
 
 def test_the_line_is_read_once_per_fragment_and_per_page(monkeypatch):
-    import defaults
     import linestate
     import merge_band
-    conn = tracker.connect()
-    defaults.put(conn, "line.on", "1")
-    conn.commit()
-    conn.close()
     calls, real = [], linestate.safe
     monkeypatch.setattr(linestate, "safe", lambda *a, **k: calls.append(1) or real(*a, **k))
     merge_band.render_fragment(["queue", "line"], "T")
@@ -3163,16 +3133,14 @@ def test_the_line_is_read_once_per_fragment_and_per_page(monkeypatch):
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize("on,after,want", [
-    ("0", "batch", ""),                                   # 줄이 꺼지면 차례가 없다 — 그 말을 안 한다
-    ("1", "batch", "무거운 시험은 PC 마다 하나씩, 머지·배치·세션 차례로 돈다. 같은 급은 온 차례다."),
-    ("1", "came", "무거운 시험은 PC 마다 하나씩 돈다. 머지가 먼저이고 나머지는 온 차례다."),
+@pytest.mark.parametrize("after,want", [
+    ("batch", "무거운 시험은 PC 마다 하나씩, 머지·배치·세션 차례로 돈다. 같은 급은 온 차례다."),
+    ("came", "무거운 시험은 PC 마다 하나씩 돈다. 머지가 먼저이고 나머지는 온 차례다."),
 ])
-def test_help_says_the_turn_rule_only_while_the_line_is_on(conn, on, after, want):
+def test_help_says_the_turn_rule(conn, after, want):
     import defaults
-    defaults.put(conn, "line.on", on)
     defaults.put(conn, "line.after_merge", after)
     conn.commit()
     html = merge_queue.render_page("T")
     got = re.findall(r"무거운 시험은 [^<]*", html[html.index('data-fold="help"'):])
-    assert got == ([want] if want else [])
+    assert got == [want]

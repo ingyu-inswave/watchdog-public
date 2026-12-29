@@ -7,10 +7,14 @@
 
 `app.push` 설정은 「보낼 폰이 하나라도 있나」의 스위치라 폰이 바뀌는 자리(`set_push`·`off`·`push_results`)마다 같은 트랜잭션에서 맞춘다. 보내기 실패로
 죽은 폰(`push_err == "gone"`)은 보낼 대상(`push_targets`)에서 빠지고 `set_push` 가 다시 쓰면 살아난다. 직접 길로 죽었다고 들은 폰 주소는 `addr` 칸에
-죽은 표지(`fcm.dead_mark`)로 남고 그 길로는 안 보낸다. `renew` 를 실은 앱이 같은 주소를 다시 알리면 `set_push` 가 참을 내 앱이 새 주소를 받게 한다(판 4). `set_push` 는 콘솔 표지 파일(DB 밖, `marker_path`)도 쓴다 —
+죽은 표지(`wppush.dead_mark`)로 남고 그 길로는 안 보낸다. `renew` 를 실은 앱이 같은 주소를 다시 알리면 `set_push` 가 참을 내 앱이 새 주소를 받게 한다(판 4). `set_push` 는 콘솔 표지 파일(DB 밖, `marker_path`)도 쓴다 —
 `apppush` 는 그 파일이 DB 의 이름표와 같을 때만 사외 서버로 보낸다. 이 모듈은 `console` 을 싣지 않는다.
 
-판 2: 폰의 알림 길이 둘이다(팀 서버 허가증, 직접 보낼 폰 주소 `addr`). 폰을 QR 로도 잇는다 — `qr_answer` 가 코드와 그림을 한 벌로 낸다. 폰 주소·허가증·QR 글·코드는 비밀이라
+폰의 알림 길은 셋이다 — 팀 서버 허가증(`permit`), Firebase 키로 직접 보낼 폰 주소(`addr`), 관제소 자기 키로 바로 보낼 웹 푸시 주소(`addr` 의
+`wp:…`, 이슈 #20775). 바로 보내기(`direct_on`)를 켠 관제소에 `wp:` 주소를 한 번 알린 폰은 **옮긴 폰**(`moved`)이다. 그 폰은 죽은 표지(`!wp:…`)만
+남아도 옮긴 폰이고, 물러서기(`fallback_on`)를 켜지 않은 한 허가증을 적지도 쓰지도 않는다 — 알림이 말없이 팀 서버로 돌아가지 않게.
+
+폰을 QR 로도 잇는다 — `qr_answer` 가 코드와 그림을 한 벌로 낸다. 폰 주소·허가증·QR 글·코드는 비밀이라
 로그·예외 글·화면 목록에 싣지 않는다."""
 import contextlib
 import datetime
@@ -34,6 +38,7 @@ import sitecfg
 import teamapi
 import tlsserve
 import tracker
+import wppush
 
 TOKEN_HEADER = "X-WD-App-Token"
 PREFIX = "wdp_"
@@ -49,10 +54,12 @@ SEEN_KEEP_DAYS = 14      # 치운 알림 기록을 두는 날수 — 웹 푸시�
 SEEN_TAG_RE = re.compile(r"^(?:[ni][0-9]{1,12}|wd\.(?:dec|talk|chat)\.[0-9]{1,12}|wd\.acct)\Z")
 SEEN_HOW = ("click", "close")
 # 앱이 쓰이면서 확인하는 낱말 — 카드의 글은 `app_view.MARKS`
-MARK_KINDS = ("open", "drop", "stay", "qr", "names", "rec", "night", "boot", "late")      # `late` 는 카드의 확인 수에 안 든다
+MARK_KINDS = ("open", "drop", "stay", "qr", "names", "rec", "night", "boot", "late", "got")      # `late`·`got` 은 카드의 확인 수에 안 든다
+
+SENT_MARK = "sent"       # 알림을 받을 서버가 받은 때 — `push_results` 만 적는다(폰이 알려도 안 받는다). 폰이 받은 때는 `got` 이다
 
 # 보낼 폰의 조건 — `push_targets` 와 스위치(`_SWITCH_SQL`)가 이 한 글을 같이 쓴다(갈라지면 스위치가 거짓말을 한다).
-# 길은 둘이다 — 팀 서버 허가증(`permit`)이나 직접 보낼 산 폰 주소(`addr`) 중 하나라도 있으면 된다(이슈 #20594 판 2)
+# 팀 서버 허가증(`permit`)이나 산 폰 주소(`addr` — Firebase 든 `wp:` 든) 중 하나라도 있으면 된다
 TARGET_WHERE = f"off_at='' AND (permit<>'' OR (addr<>'' AND substr(addr, 1, 1)<>'{fcm.DEAD}')) AND push_err<>'gone'"
 QR_HEAD = "WDAPP1"       # QR 글의 머리 — 앱이 이 머리를 모르면 「앱을 업데이트한다」로 말한다
 QR_FIXED = len(f"{QR_HEAD}    ") + CODE_LEN + 43 + 16      # 주소 말고 QR 글에 드는 바이트 — 머리, 빈칸 넷, 코드 8, 지문 43, console_id 16
@@ -61,6 +68,11 @@ _WHY = {"loopback": "관제소 주소가 이 PC 안에서만 닿는 주소(루�
         "long": "관제소 주소가 너무 길어 QR 에 들어가지 않는다. 더 짧은 https 주소를 관제소 주소로 정해야 한다",
         "cert": "이 관제소가 싣고 있는 인증서를 읽지 못해 폰이 확인할 지문을 만들 수 없다. 관제소가 인증서를 싣고 뜬 뒤에 다시 한다"}
 SENDER = fcm.Sender(config.FIREBASE_KEY)      # 모듈에 하나 — 접근 토큰 캐시가 한 벌이어야 한다. 시험이 갈아 끼운다
+WP_SENDER = wppush.Sender(config.APP_PUSH_KEY)      # 관제소 자기 키의 웹 푸시(이슈 #20775) — 마찬가지로 하나
+# 「이 관제소가 폰으로 바로 보내기」와 「바로 보내기가 지면 팀 서버로」 — `defaults.SPECS` 밖이다. 켜고 끄는 일에 키와 신호가 따라야 해서
+# 일반 설정 폼이나 팀 값이 켜면 안 된다(`devdoor.SETTING` 과 같다)
+DIRECT_KEY = "app.direct"
+FALLBACK_KEY = "app.direct_fallback"
 # 스위치를 한 문장으로 쓴다 — 보낼 폰이 있나를 읽는 것과 적는 것이 한 문장이라 사이에 다른 연결이 끼지 못한다
 _SWITCH_SQL = ("INSERT INTO setting(key,value,updated) "
                f"SELECT 'app.push', CASE WHEN EXISTS(SELECT 1 FROM app_phone WHERE {TARGET_WHERE}) THEN '1' ELSE '' END, ? "
@@ -249,10 +261,16 @@ def who(conn, raw):
     return row
 
 
-def set_push(conn, phone_id, server="", permit="", addr="", renew=False):
+def set_push(conn, phone_id, server="", permit="", addr="", renew=False, key=""):
     """폰의 푸시 길(팀 서버 주소·허가증, 직접 보낼 폰 주소)을 적고 보내기 실패 표시를 지운다 — 셋을 함께 적고 빈 값은 지운다(빠진 길은 없는 길이다).
     `renew`(앱이 새 주소를 받을 줄 안다)인데 `addr` 가 죽었다고 들은 그 주소면 죽은 표지를 그대로 두고 참을 낸다 — 허가증은 적고, 허가증도 없으면 폰은 죽은
     채다. `renew` 가 없는 옛 앱의 주소는 그대로 받는다(한 번 더 보내 본다). 앞 판은 `push_err='gone'` 만 적고 주소를 글자 그대로 남겼다 — 그 주소도 죽은 것으로 보고 표지로 바꾼다.
+
+    바로 보내기(이슈 #20775)가 꺼져 있으면 `wp:` 주소는 버린다. 켜져 있고 물러서기가 꺼졌으면 `wp:` 주소를 적는 그 트랜잭션에서 허가증을 지운다. 옮긴 폰이
+    `wp:` 없이 알리면(옛 앱이거나 새 주소를 못 받았다) 적힌 `wp:` 주소나 그 죽은 표지를 그대로 두고, 허가증은 물러서기를 켰을 때만 적는다. 이때 적힌 것이 죽은
+    표지면 `renew` 인 앱에 참을 낸다. 설정과 지금 주소는 쓰기 락을 쥔 뒤에 읽는다 — 그 사이 다른 연결이 끄고 주소를 비워도 `wp:` 주소를 뒤늦게 적지 않는다.
+    `key` 는 폰이 그 `wp:` 주소를 받을 때 쓴 공개 키다. 지금 키와 다르면(폰이 알리는 사이 갈렸다) 그 주소로는 못 보내니 안 알린 것으로 친다.
+
     끊은 폰이면 아무것도 안 한다. 값 검사는 부르는 쪽 몫이다. 행 고침과 스위치는 한 트랜잭션이다 — 잠긴 DB 가 행만 고치고 스위치를 못 쓴 채 끝나지 않는다.
 
     산 폰이면 DB 를 고친 **뒤에** 콘솔 표지 파일(`marker_path`)을 이 DB 의 이름표로 다시 쓴다 — 앱이 이 관제소에 다시 닿았다는 뜻이라,
@@ -270,32 +288,46 @@ def set_push(conn, phone_id, server="", permit="", addr="", renew=False):
     cid = console_id(conn) if live else ""
     fresh = live and not marker_ok(conn) and not _marker_refused(cid)
     with tx(conn):
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         if fresh:
             conn.execute(f"UPDATE app_phone SET push_err='held' WHERE id<>? AND {TARGET_WHERE}", (phone_id,))
-        mark = fcm.dead_mark(addr) if renew and addr else ""
-        gone = bool(mark) and conn.execute("SELECT 1 FROM app_phone WHERE id=? AND off_at='' AND (addr=? OR (addr=? AND push_err='gone'))",
-                                           (phone_id, mark, addr)).fetchone() is not None
+        on, back = direct_on(conn), fallback_on(conn)
+        row = conn.execute("SELECT addr, push_err FROM app_phone WHERE id=? AND off_at=''", (phone_id,)).fetchone()
+        had, err = (row["addr"], row["push_err"]) if row else ("", "")
+        if wppush.is_wp(addr) and (not on or (key and key != vapid(conn))):
+            addr = ""
+        if on and wppush.is_wp(had) and not wppush.is_wp(addr):      # 옮긴 폰이 새 주소 없이 알렸다
+            addr = mark = had
+            gone = fcm.is_dead(had)
+        else:
+            mark = wppush.dead_mark(addr) if renew and addr else ""
+            gone = bool(mark) and (had == mark or (had == addr and err == "gone"))
+        if on and wppush.is_wp(addr) and not back:
+            server = permit = ""
         conn.execute("UPDATE app_phone SET server=?, permit=?, addr=?, push_at=?, push_err=? WHERE id=? AND off_at=''",
                      (server, permit, mark if gone else addr, _now(), "gone" if gone and not permit else "", phone_id))
         _write_switch(conn)
     if live:
         _write_marker(cid)
-    return gone
+    return gone and renew
 
 
 def push_results(conn, results):
     """보낸 결과를 폰 행에 적는다 — `(폰 번호, 보낼 때 쓴 허가증, 보낼 때 쓴 폰 주소, 오류 낱말[, 직접 길이 그 주소가 죽었다고 들었나])` 묶음, 빈 낱말이
     성공이다(길이 허가증뿐이면 주소는 빈 글). 죽었다고 들은 주소는 낱말과 상관없이 죽은 표지로 바꾼다 — 허가증 길이 되거나 다른 까닭으로 졌어도 그 주소는 죽었다.
-    성공은 `push_err` 를 지우고 `push_at` 을 적는다. 죽은 폰(`gone`)이 있으면 스위치도 같은 트랜잭션에서 맞춘다. 그 사이 길(허가증·주소 짝)이
+    성공은 `push_err` 를 지우고 `push_at` 을 적고, 보낸 때를 `app_mark` 의 `sent` 에 적는다(어느 길이든 — 길이 그새 바뀌었어도 간 것은 간 것이다). 죽은 폰(`gone`)이 있으면 스위치도 같은 트랜잭션에서 맞춘다. 그 사이 길(허가증·주소 짝)이
     바뀌었거나 끊겼거나 이미 죽은 폰, 붙든 폰(`held` — `set_push` 가 푸는 것이라 늦은 답이 덮지 않는다)은 건드리지 않는다 — 옛 길에 온 답이 새로 이은 폰을 죽이거나, 늦은 답이 죽은 폰을 스위치 모르게 살리지
     않는다. 커밋은 부르는 쪽(`tx`)."""
     for phone_id, permit, addr, word, *dead in results:
         conn.execute("UPDATE app_phone SET push_err=?, push_at=CASE WHEN ?='' THEN ? ELSE push_at END "
                      f"WHERE id=? AND permit=? AND addr=? AND {TARGET_WHERE} AND push_err<>'held'",
                      (word, word, _now(), phone_id, permit, addr))
+        if not word:
+            _mark(conn, phone_id, SENT_MARK, _now())
         if any(dead):
             conn.execute("UPDATE app_phone SET addr=? WHERE id=? AND permit=? AND addr=? AND off_at='' AND push_err<>'held'",
-                         (fcm.dead_mark(addr), phone_id, permit, addr))
+                         (wppush.dead_mark(addr), phone_id, permit, addr))
     if any(r[3] == "gone" for r in results):
         _write_switch(conn)
 
@@ -340,8 +372,11 @@ def phones(conn):
     `marks` 는 앱이 쓰면서 확인한 것(`{낱말: {"first", "last"}}`),
     `push_err` 는 마지막 보내기 실패 낱말(비면 정상)이라 화면이 까닭을 말할 수 있다. `has_addr` 는 산 폰 주소를 알렸나(주소 자체는 안 낸다) — 주소만 있고
     이 관제소에 키가 없는 폰은 `push` 가 `none` 이고 아직 한 번도 안 보냈으면 `push_err` 도 비어, 이것이 없으면 「주소를 안 알렸다」와 가를 수 없다. `way` 는 알림이 갈 길 — `own`(이 관제소가 직접: 키가 있고 폰 주소가
-    있다), `server`(팀 서버 허가증), 둘 다 아니면 빈 글."""
-    own = own_push()
+    있다), `wp`(이 관제소가 자기 키로 바로: `wp:` 주소가 살아 있고 `vapid` 가 있다), `server`(팀 서버 허가증), 모두 아니면 빈 글.
+
+    `moved` 는 옮긴 폰인가다(`wp:` 주소가 죽었어도 참). 옮긴 폰의 허가증은 물러서기를 켰을 때만 길로 친다. 키를 못 읽어 보낼 길이 없으면 아직 안 보냈어도 `push_err` 를
+    `no_key` 로 채워 낸다(행에는 안 적는다). `sent_at`·`got_at` 은 마지막으로 보낸 때와 폰이 받은 때이고 `marks` 에는 안 넣는다."""
+    own, wp_ok, back = own_push(), bool(vapid(conn)), fallback_on(conn)
     got = {}
     for r in conn.execute("SELECT phone_id,k,first_at,last_at FROM app_mark"):
         got.setdefault(r["phone_id"], {})[r["k"]] = {"first": r["first_at"], "last": r["last_at"]}
@@ -349,11 +384,18 @@ def phones(conn):
     for r in conn.execute("SELECT id,label,created,last_at,permit,addr,push_at,push_err FROM app_phone WHERE off_at='' ORDER BY id"):
         # 주소만 있는 폰은 이 관제소에 키가 있어야 보낼 길이 있다 — 키가 없으면 길 없는 폰과 같은 낱말이다
         addr = bool(r["addr"]) and not fcm.is_dead(r["addr"])
-        push = "dead" if r["push_err"] == "gone" else ("on" if r["permit"] or (addr and own) else "none")
-        way = "own" if own and addr else ("server" if r["permit"] else "")
+        moved, err, ticks = wppush.is_wp(r["addr"]), r["push_err"], got.get(r["id"], {})
+        if moved:
+            way = "wp" if addr and wp_ok else ("server" if r["permit"] and back else "")
+        else:
+            way = "own" if own and addr else ("server" if r["permit"] else "")
+        push = "dead" if err == "gone" or (moved and not addr and not way) else ("on" if way else "none")
+        if moved and push == "none":
+            err = err or "no_key"
+        sent, came = (ticks.pop(k, {}).get("last", "") for k in (SENT_MARK, "got"))
         out.append({"id": r["id"], "label": r["label"], "created": r["created"], "last_at": r["last_at"],
-                    "push": push, "way": way, "has_addr": addr, "push_at": r["push_at"], "push_err": r["push_err"],
-                    "marks": got.get(r["id"], {})})
+                    "push": push, "way": way, "has_addr": addr, "push_at": r["push_at"], "push_err": err,
+                    "moved": moved, "sent_at": sent, "got_at": came, "marks": ticks})
     return out
 
 
@@ -365,6 +407,30 @@ def push_targets(conn):
 def own_push():
     """이 관제소가 폰에 직접 보낼 키를 가졌나 — 키 파일이 있고 네 칸이 찼다. 네트워크는 기다리지 않는다."""
     return SENDER.ready()
+
+
+def direct_on(conn):
+    """「이 관제소가 폰으로 바로 보내기」가 켜졌나 — 설정만 본다. 키 파일이 없어도 참이라, 키를 잃은 관제소가 말없이 팀 서버로 돌아가지 않는다."""
+    return tracker.setting_get(conn, DIRECT_KEY) == "1"
+
+
+def stayed(conn, phone_id, addr):
+    """폰이 방금 알린 것(`addr` 는 그 주소)이 옮긴 폰의 길을 못 바꿨나 — 새 `wp:` 주소가 없고 물러서기도 꺼져 허가증까지 버렸다. 앱이 이것을 모르면
+    알림이 안 오는데 켜졌다고 말한다."""
+    if wppush.is_wp(addr) or fallback_on(conn) or not direct_on(conn):
+        return False
+    row = conn.execute("SELECT addr FROM app_phone WHERE id=? AND off_at=''", (phone_id,)).fetchone()
+    return row is not None and wppush.is_wp(row["addr"])
+
+
+def fallback_on(conn):
+    """바로 보내기가 지면 팀 서버로 돌리나 — 바로 보내기와 함께 켜졌을 때만 참이다."""
+    return direct_on(conn) and tracker.setting_get(conn, FALLBACK_KEY) == "1"
+
+
+def vapid(conn):
+    """앱에 줄 공개 키 — 바로 보내기가 켜졌고 키를 읽을 수 있을 때만, 아니면 빈 글. 꺼진 관제소는 키 파일을 만지지 않는다."""
+    return WP_SENDER.public() if direct_on(conn) else ""
 
 
 def cert_mark():
@@ -459,6 +525,12 @@ def seen(conn, items):
     return n
 
 
+def _mark(conn, phone_id, k, at):
+    """확인한 것 한 행 — 처음 때는 가장 이른 것, 마지막 때는 가장 늦은 것이 남는다. 커밋은 부르는 쪽."""
+    conn.execute("INSERT INTO app_mark(phone_id,k,first_at,last_at) VALUES(?,?,?,?) ON CONFLICT(phone_id,k) "
+                 "DO UPDATE SET first_at=min(first_at,excluded.first_at), last_at=max(last_at,excluded.last_at)", (phone_id, k, at, at))
+
+
 def marks(conn, phone_id, items):
     """앱이 쓰이면서 확인한 것을 `app_mark` 에 적는다 — 폰과 낱말마다 한 행이고, 처음 때는 가장 이른 것, 마지막 때는 가장 늦은 것이 남는다.
     모르는 낱말(앱이 먼저 새 낱말을 보낼 수 있다)과 꼴이 틀린 항목은 건너뛴다. 적은 수를 돌려준다. 시각 규칙은 `seen` 과 같다."""
@@ -470,8 +542,7 @@ def marks(conn, phone_id, items):
         k, at = it.get("k"), _seen_at(it.get("at"), now)
         if not isinstance(k, str) or k not in MARK_KINDS or at is None:
             continue
-        conn.execute("INSERT INTO app_mark(phone_id,k,first_at,last_at) VALUES(?,?,?,?) ON CONFLICT(phone_id,k) "
-                     "DO UPDATE SET first_at=min(first_at,excluded.first_at), last_at=max(last_at,excluded.last_at)", (phone_id, k, at, at))
+        _mark(conn, phone_id, k, at)
         n += 1
     conn.commit()
     return n

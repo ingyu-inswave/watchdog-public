@@ -1,4 +1,4 @@
-"""이슈 행이 무거운 시험 줄의 순번과 까닭을 말한다(이슈 #2669). 줄이 켜지면 `linewords.issue_words` 가 `pcwait` 글을 대신한다.
+"""이슈 행이 무거운 시험 줄의 순번과 까닭을 말한다(이슈 #2669). 글은 `linewords.issue_words` 의 것이다.
 
 원장은 `test_linestate` 의 도우미로 임시 DB 에 심고, 행은 `flow.one`(상세 패널 — 목록과 같은 재료)로 받는다."""
 import datetime
@@ -134,8 +134,8 @@ def bundle(w):
     _, rider = w.merge(issue=b)
     pcs.run_update(w.conn, rid, now=NOW, pc="lg", state="running")
     began(w, rid, 9 * 60)
-    for m in (mr, rider):
-        state(w, m, "running")
+    state(w, mr, "running")
+    assert tracker.merge_req_claim(w.conn, rider, f"처리 중 — 큐 {mr} 과 한 묶음이다")       # `merge_worker._board` 가 적는 글
     lineseat.note(w.conn, rid, "묶음 — 큐 " + merge_worker._queue_ids([rider]), now=NOW)
     return a, b, rid, mr
 
@@ -154,7 +154,7 @@ def test_a_finishing_bundle_is_not_a_wait(w):
     assert (r["lead"], r["why"], r["pc_wait"], r["line_words"]) == ("work", "게이트 도는 중", "", None)
 
 
-# ── 앞서는 까닭, 꺼진 줄, 못 읽은 줄 ──────────────────────────────────────────
+# ── 앞서는 까닭, 못 읽은 줄 ──────────────────────────────────────────
 
 
 def test_a_person_waiting_comes_first(w):
@@ -164,18 +164,6 @@ def test_a_person_waiting_comes_first(w):
     tracker.add_decision(w.conn, iid, title="물음", body="b", options=["가", "나"])
     r = row(w, iid)
     assert (r["lead"], r["why"]) == ("me", "결정 1건 답 기다림") and r["line_words"]["iid"] == iid
-
-
-def test_line_off_keeps_todays_words_and_reads_no_line(w, monkeypatch):
-    tracker.setting_set(w.conn, "line.on", "0")
-    monkeypatch.setattr(linestate, "safe", lambda *a, **k: pytest.fail("꺼진 줄은 안 읽는다"))
-    iid = issue(w)
-    pcs.run_begin(w.conn, repo="demo", kind="k", caller="session", label="t", sha="", issue_id=iid, now=NOW - 180)
-    w.conn.execute("UPDATE pc_run SET pc='lg', beat=?", (int(NOW),))
-    w.conn.commit()
-    r = row(w, iid)
-    assert (r["lead"], r["why"], r["line_words"]) == ("wait", "lg 자리 기다림 · 3분", None)
-    assert "/merge#line" not in fv.value_table(r)
 
 
 def test_an_unread_line_falls_to_the_next_reason(w, monkeypatch):

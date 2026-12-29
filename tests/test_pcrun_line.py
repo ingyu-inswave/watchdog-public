@@ -22,10 +22,10 @@ def tower(**kw):
 
 
 class Line(World):
-    """줄이 켜진 콘솔. `turns` 는 `run-turn` 답 목록(사전이나 `ApiDown`)이고 마지막 것은 되풀이한다. `down` 이 참이면 콘솔이 통째로 안 닿는다."""
+    """차례를 시험이 정하는 콘솔. `turns` 는 `run-turn` 답 목록(사전이나 `ApiDown`)이고 마지막 것은 되풀이한다. `down` 이 참이면 콘솔이 통째로 안 닿는다."""
     def __init__(self, board, turns=()):
         super().__init__(board)
-        self.turns, self.on, self.down, self.reqs, self.lose = list(turns), True, False, [], 0
+        self.turns, self.down, self.reqs, self.lose = list(turns), False, [], 0
 
     def api(self, action, form):
         if self.down:
@@ -41,17 +41,16 @@ class Line(World):
             self.lose -= 1
             self.calls.append(("lost", action, dict(form)))
             raise DOWN
-        got = super().api(action, form)
-        return {**got, "line": self.on} if action == "list" else got
+        return super().api(action, form)
 
     def ssh(self, target, words, input=None, raw=False):
         if words[0] == "submit":
             self.reqs.append(json.loads(base64.urlsafe_b64decode(words[1] + "==")))
         return super().ssh(target, words, input=input, raw=raw)
 
-    def local(self, argv, cwd, env, *, low_prio):
+    def local(self, argv, cwd, env):
         self.locked = pcrun.heavy_slot(wait_s=0) is None      # 도는 동안 `heavy.lock` 을 쥐고 있나
-        return super().local(argv, cwd, env, low_prio=low_prio)
+        return super().local(argv, cwd, env)
 
     def forms(self, action):
         return [c[2] for c in self.calls if c[0] == "api" and c[1] == action]
@@ -75,7 +74,7 @@ def test_waits_for_its_turn_then_runs_there(repo):
     assert rc == 0 and w.t >= 1000 and w.ran() == ["t"] and w.locked
     assert [ln for ln in out.splitlines() if "줄에서 기다린다" in ln] == [
         "PC-RUN 줄에서 기다린다 — 앞에 2개, 앞 까닭", "PC-RUN 줄에서 기다린다 — 앞에 1개, t 가 비면 시작한다"]
-    assert [c for c in w.calls if c[0] == "local"] == [("local", ("bin/claude-test", "--here"), True)]
+    assert [c for c in w.calls if c[0] == "local"] == [("local", ("bin/claude-test", "--here"))]
     assert w.ledger["state"] == "done" and w.ledger["pc"] == "t"
     _locks_free()
 
@@ -87,6 +86,15 @@ def test_only_the_time_in_line_is_free(repo):
     rc, out = _go(w, repo, "merge", deadline=600)
     assert rc == 69 and "마감 600초에 닿았다" in out and 1600 <= w.t < 1700
     assert 580 <= w.reqs[0]["deadline_s"] <= 600
+
+
+def test_a_console_slow_to_answer_does_not_eat_the_deadline(repo):
+    """콘솔이 매달려 한 번 묻는 데 30초가 들어도 기다린 시간이다."""
+    w = Line([far()], [turn(ahead=1, why="x")] * 30 + [turn("pc-b")])
+    real = w.api
+    w.api = lambda a, f: (setattr(w, "t", w.t + 30) if a == "run-turn" else None) or real(a, f)
+    assert _go(w, repo, "batch", deadline=600)[0] == 0 and w.t >= 1000
+    assert 560 <= w.reqs[0]["deadline_s"] <= 600
 
 
 # ── 계약 2 — 갈 수 있는 곳 ──────────────────────────────────────────────────
@@ -188,7 +196,7 @@ def test_a_lost_return_is_sent_again_before_asking(repo):
 
 def test_old_style_run_on_the_tower_sends_it_back(repo):
     os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
-    old = open(pcrun.slot_path("heavy"), "a+")
+    old = open(pcrun.heavy_path(), "a+")
     fcntl.flock(old, fcntl.LOCK_SH)
     w = Line([tower()], [turn("t")])
     sleep = w.sleep
@@ -204,7 +212,7 @@ def test_old_style_run_on_the_tower_sends_it_back(repo):
 def test_a_busy_tower_is_skipped_while_another_pc_is_open(repo):
     """원장에 없는 시험이 타워를 쥐고 있으면 다음 물음은 타워를 뺀다 — 안 빼면 빈 PC 를 두고 타워로만 되풀이해 불린다."""
     os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
-    with open(pcrun.slot_path("heavy"), "a+") as old:
+    with open(pcrun.heavy_path(), "a+") as old:
         fcntl.flock(old, fcntl.LOCK_SH)
         w = Line([tower(), far()], [turn("t"), turn("pc-b")])
         assert _go(w, repo, "session")[0] == 0 and w.ran() == ["pc-b"]
@@ -214,7 +222,7 @@ def test_a_busy_tower_is_skipped_while_another_pc_is_open(repo):
 def test_a_busy_tower_keeps_its_place_while_the_other_pc_is_full(repo):
     """다른 PC 가 시험을 돌고 있으면 타워를 빼지 않는다 — 빼면 곧 빌 타워를 뒤의 것에 내준다."""
     os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
-    old = open(pcrun.slot_path("heavy"), "a+")
+    old = open(pcrun.heavy_path(), "a+")
     fcntl.flock(old, fcntl.LOCK_SH)
     w = Line([tower(), far()], [turn("t")])
     w.runs = [{"id": 99, "pc": "pc-b", "caller": "batch", "state": "running"}]
@@ -319,11 +327,19 @@ def test_a_merge_outlives_the_short_skip_of_its_only_pc(repo):
 
 
 def test_session_with_no_pc_and_no_tower_row_runs_here_with_the_lock(repo):
-    """등록부에 이 머신이 없거나 빼 둔 관제소 — 끝없이 기다리지 않고 잠금만 쥐고 이 머신에서 돈다(옛 방식의 「여기서 돈다」)."""
+    """등록부에 이 머신이 없거나 빼 둔 관제소 — 끝없이 기다리지 않고 잠금만 쥐고 이 머신에서 돈다."""
     for board in ([far(takes=False, codes=("down",))], [tower(takes=False, codes=("off",))]):
         w = Line(board, [NO_PC])
         assert _go(w, repo, "session", deadline=600)[0] == 0
         assert w.ran() == ["t"] and w.locked and pcrun.DOWN_GRACE_S <= w.t < 200 and w.ledger["state"] == "done"
+
+
+def test_a_session_that_no_registered_pc_could_ever_take_runs_here_at_once(repo):
+    """처음 깐 관제소(PC 0대)와 모두 「안 받는다」로 둔 관제소 — 기다려도 올 PC 가 없다."""
+    for board in ([], [{**tower(takes=False, codes=("noheavy",)), "slots": 0}, {**far(takes=False, codes=("noheavy",)), "slots": 0}]):
+        w = Line(board, [NO_PC])
+        assert _go(w, repo, "session", deadline=600)[0] == 0
+        assert w.ran() == ["t"] and w.locked and w.t < pcrun.POLL_S and w.ledger["state"] == "done"
 
 
 def test_ref_with_no_pc_is_infra_even_for_a_session(repo, monkeypatch):
@@ -410,33 +426,41 @@ def test_unregistered_repo_has_no_row_and_goes_by_the_lock(repo):
 
 # ── 계약 7 — 처음부터 못 닿는다 ─────────────────────────────────────────────
 
-def _mark():
-    return os.path.join(config.PCRUN_SLOT_DIR, "line-on")
-
-
-def test_first_list_down_uses_the_last_known_mode(repo):
-    assert _go(Line([tower()], [turn("t")]), repo, "session")[0] == 0 and os.path.exists(_mark())
+@pytest.mark.parametrize("priority", ["session", "batch", "merge"])
+def test_a_console_down_from_the_start_is_asked_then_the_lock_is_enough(repo, priority):
+    """처음부터 못 닿아도 줄은 있다 — 다시 묻다가 끝내 안 닿으면 `heavy.lock` 만 혼자 쥐고 여기서 돈다."""
+    heavy = pcrun.heavy_slot(wait_s=0)
     w = Line([tower()], [turn("t")])
     w.down = True
-    rc, _out = _go(w, repo, "session")                           # 끝내 안 닿는다 — 잠금만으로
-    assert rc == 0 and w.t >= pcrun.LINE_BLIND_S and w.locked and w.ran() == ["t"]
+    sleep = w.sleep
+    w.sleep = lambda s: (sleep(s), heavy.close() if w.t >= pcrun.LINE_BLIND_S + 200 else None)
+    rc, out = _go(w, repo, priority, deadline=600)
+    assert rc == 0 and w.locked and w.ran() == ["t"] and "차례 없이" in out and "인프라 실패" not in out
+    assert out.count("줄의 자리를 지키며 10분까지 다시 묻는다") == 1
+    assert pcrun.LINE_BLIND_S + 200 <= w.t < pcrun.LINE_BLIND_S + 220           # 남이 쥔 동안은 안 돈다
+    _locks_free()
+
+
+def test_a_console_that_comes_back_gives_the_turn(repo):
     w = Line([tower()], [turn("t")])
     w.down = True
     sleep = w.sleep
     w.sleep = lambda s: (sleep(s), setattr(w, "down", w.t < 60))
-    rc, out = _go(w, repo, "session")                            # 돌아왔다 — 행을 열고 차례를 받는다
+    rc, out = _go(w, repo, "session")
     assert rc == 0 and 60 <= w.t < 100 and w.forms("run-turn") and w.ledger["state"] == "done" and "차례 없이" not in out
 
-    off = Line([tower()])
-    off.on = False
-    assert _go(off, repo, "session")[0] == 0 and not os.path.exists(_mark())
+
+@pytest.mark.parametrize("said", [{}, {"line": True}, {"line": False}])
+def test_every_console_has_the_line(repo, said):
+    """등록부 답의 `line` 칸은 안 읽는다. 표지 파일은 저장소 밖이 본다."""
     w = Line([tower()], [turn("t")])
-    w.down = True
-    rc, out = _go(w, repo, "session")                            # 꺼져 있었다 — 지금처럼 여기서
-    assert rc == 0 and w.t == 0 and "PC-RUN 여기서 돈다 — 콘솔에 못 닿음" in out
+    real = w.api
+    w.api = lambda a, f: {**real(a, f), **said} if a == "list" else real(a, f)
+    assert _go(w, repo, "session")[0] == 0 and len(w.forms("run-turn")) == 1 and w.locked
+    assert os.path.exists(os.path.join(config.PCRUN_SLOT_DIR, "line-on"))
 
 
-# ── 계약 8 — 끊김, 그리고 꺼진 줄 ───────────────────────────────────────────
+# ── 계약 8 — 끊김 ───────────────────────────────────────────
 
 @pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
 def test_interrupt_while_waiting_closes_the_row(repo, stop):
@@ -465,44 +489,6 @@ def test_interrupt_during_a_slow_start_ends_cancelled_after_the_beats(repo, monk
         _go(w, repo, "merge")
     ups = w.forms("run-update")
     assert len(ups) > 1 and ups[-1] == {"id": "1", "state": "cancelled"} and w.ran() == []
-
-
-def test_line_off_is_the_old_loop(repo):
-    for board in ([tower()], [far()], []):
-        w = Line(board)
-        w.on = False
-        assert _go(w, repo, "session")[0] == 0 and not w.forms("run-turn")
-        assert all("line" not in r for r in w.reqs)
-
-
-def test_line_turned_off_while_waiting_goes_back_to_the_old_loop(repo):
-    """탈이 나 줄을 끄면 기다리던 실행도 빠져나온다. 남으면 옛 방식 실행이 `heavy.lock` 을 이어 쥐어 끝내 못 돈다."""
-    os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
-    with open(pcrun.slot_path("heavy"), "a+") as old:
-        fcntl.flock(old, fcntl.LOCK_SH)
-        w = Line([tower()], [turn(ahead=1, why="x")] * 100 + [{"pc": "", "ahead": 0, "why": "", "off": True}])
-        rc, out = _go(w, repo, "session", deadline=600)
-    assert rc == 0 and w.ran() == ["t"] and out.count("한 줄이 꺼졌다") == 1 and w.ledger["state"] == "done"
-    assert len(w.forms("run-turn")) == 101 and len(w.forms("run-begin")) == 1
-
-
-@pytest.mark.parametrize("priority", ["session", "merge"])
-def test_leaving_the_line_forgets_the_pcs_it_skipped_for_a_while(repo, priority):
-    """줄에서 잠깐 뺀 타워를 옛 고리가 영영 뺀 것으로 읽지 않는다 — 머지는 69 로 접히고 세션은 타워 자리를 두고 부른 자리에서 돈다."""
-    os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
-    old = open(pcrun.slot_path("heavy"), "a+")
-    fcntl.flock(old, fcntl.LOCK_SH)
-    w = Line([tower(), far()], [turn("t"), turn(ahead=1, why="x"), {"pc": "", "ahead": 0, "why": "", "off": True}])
-    real = w.api
-
-    def api(action, form):
-        if action == "run-turn" and len(w.forms("run-turn")) == 2:
-            old.close()
-            w.runs = [{"id": 98, "pc": "pc-b", "caller": "merge", "state": "running"}]
-        return real(action, form)
-    w.api = api
-    rc, out = _go(w, repo, priority)
-    assert rc == 0 and w.ran() == ["t"] and w.forms("run-turn")[1]["skip"] == "t" and "타워 자리" in out
 
 
 def test_picked_pc_is_the_only_one_it_waits_for(repo):
@@ -582,9 +568,9 @@ def test_ticket_is_not_passed_to_the_test(repo):
     seen = []
     local = w.local
 
-    def spy(argv, cwd, env, *, low_prio):
+    def spy(argv, cwd, env):
         seen.append(env)
-        return local(argv, cwd, env, low_prio=low_prio)
+        return local(argv, cwd, env)
     w.local = spy
     env = {**_ticket("t"), "WATCHDOG_LINE_STEP": "publish", "WATCHDOG_LINE_JOB": "3", "KEEP": "1"}
     assert _go(w, repo, "batch", env=env)[0] == 0
@@ -761,7 +747,6 @@ def test_tower_ticket_never_runs_the_working_tree_for_a_ref(repo, monkeypatch):
 
 BRANCH = "refs/heads/develop"
 PRIORITIES = ("session", "batch", "merge")
-OFF = "한 줄이 꺼져 있다"
 
 
 class Late(Line):
@@ -775,9 +760,9 @@ class Late(Line):
         for at in [a for a in self.then if a <= self.t]:
             self.then.pop(at)()
 
-    def local(self, argv, cwd, env, *, low_prio):
+    def local(self, argv, cwd, env):
         self.envs.append(env)
-        return super().local(argv, cwd, env, low_prio=low_prio)
+        return super().local(argv, cwd, env)
 
     def argvs(self):
         return [c[1] for c in self.calls if c[0] == "local"]
@@ -884,9 +869,9 @@ def test_a_run_that_never_got_the_machine_pins_nothing(repo, late):
     assert seen == [False] and w.envs[0]["WATCHDOG_PCRUN_REF"] == _sha(repo) == _pinned(late)
 
     os.remove(late["pin"])
-    w = Late([far()], [turn("pc-b"), {"off": True}])
+    w = Late([far()], [turn("pc-b"), NO_PC])
     w.seeds = {"pc-b": pcs.Reply("ok", {"ok": True, "has": False, "shas": []}, "")}
-    assert _go(w, repo, "batch", **late)[0] == 69 and not os.path.exists(late["pin"])
+    assert _go(w, repo, "merge", **late)[0] == 69 and not os.path.exists(late["pin"])
 
 
 @pytest.mark.parametrize("priority", PRIORITIES)
@@ -927,10 +912,29 @@ def test_only_here_never_asks_for_another_pc(repo, late):
 
 
 @pytest.mark.parametrize("priority, rc", [("session", 2), ("batch", 2), ("merge", 69)])
-def test_only_here_needs_a_command_for_this_machine(repo, priority, rc):
+def test_only_here_needs_a_kind_that_runs_on_this_machine(repo, priority, rc):
+    _no_tower(repo)
     w = Late([tower()], [turn("t")])
     got, out = _go(w, repo, priority, only_here=True)
     assert got == rc and "사용법" in out and "here_cmd" in out and not w.calls
+
+
+@pytest.mark.parametrize("priority, rc", [("session", 2), ("batch", 2), ("merge", 69)])
+def test_only_here_with_a_commit_needs_the_command_for_it(repo, late, priority, rc):
+    """`tower` 는 작업본을 도는 `cmd` 의 칸이다 — 커밋을 정해 부르면 그것으로는 못 돈다."""
+    toml = repo / ".watchdog" / "repo.toml"
+    toml.write_text(toml.read_text().replace("here_cmd", "# here_cmd").replace("tower = false", "tower = true"))
+    w = Late([tower()], [turn("t")])
+    got, out = _go(w, repo, priority, only_here=True, **late)
+    assert got == rc and "사용법" in out and "here_cmd" in out and not w.calls
+
+
+@pytest.mark.parametrize("priority", PRIORITIES)
+def test_only_here_takes_a_tower_kind_with_its_own_command(repo, priority):
+    w = Late([tower(), far()], [turn("t")])
+    assert _go(w, repo, priority, only_here=True)[0] == 0
+    assert {(f["tower"], f["remote"]) for f in w.forms("run-turn")} == {("1", "0")}
+    assert w.argvs() == [("bin/claude-test", "--here")] and "WATCHDOG_PCRUN_REF" not in w.envs[0] and w.locked
 
 
 def test_a_branch_that_is_not_here_is_usage(repo, late):
@@ -957,45 +961,7 @@ def test_a_pin_that_cannot_be_written_is_infra(repo, late, tmp_path):
     assert rc == 69 and w.ran() == [] and "인프라 실패" in out.splitlines()[-1]
 
 
-def _off_line(out):
-    last = out.splitlines()[-1]
-    return last.startswith("PC-RUN 인프라 실패 — ") and OFF in last and last.endswith(". 빨강이 아니다. (exit 69)")
-
-
-@pytest.mark.parametrize("priority", PRIORITIES)
-def test_line_off_refuses_what_only_the_line_can_do(repo, late, priority):
-    sha = _sha(repo)
-    for opts in (late, {**late, "only_here": True}, {"only_here": True}, {"only_here": True, "ref": sha}):
-        w = Late([tower(), far()])
-        w.on = False
-        rc, out = _go(w, repo, priority, **opts)
-        assert rc == 69 and _off_line(out) and w.ran() == [] and not w.forms("run-begin") and not os.path.exists(late["pin"]), opts
-        w.down = True                                                      # 콘솔에 못 닿고 켜졌다는 표지도 없다
-        rc, out = _go(w, repo, priority, **opts)
-        assert rc == 69 and _off_line(out) and w.ran() == [], opts
-
-
-@pytest.mark.parametrize("priority", PRIORITIES)
-def test_line_turned_off_while_waiting_refuses_too(repo, late, priority):
-    for opts in (late, {"only_here": True}):
-        w = Late([tower(), far()], [turn(ahead=1, why="x"), {"off": True}])
-        rc, out = _go(w, repo, priority, **opts)
-        assert rc == 69 and _off_line(out) and w.ran() == [] and w.ledger["state"] == "failed" and not os.path.exists(late["pin"])
-
-
-def test_line_off_keeps_a_fixed_ref_on_the_pcs(repo, late):
-    """꺼진 줄의 `--ref` 는 `here_cmd` 가 있어도 전처럼 PC 에만 간다 — 이 머신의 자리는 옛 실행끼리 겹쳐 돈다."""
-    w = Late([tower(), far()])
-    w.on = False
-    assert _go(w, repo, "batch", ref=_sha(repo))[0] == 0 and w.ran() == ["pc-b"]
-    w = Late([tower()])
-    w.on = False
-    rc, out = _go(w, repo, "batch", ref=_sha(repo))
-    assert rc == 69 and w.ran() == [] and OFF not in out
-
-
-def test_blind_ref_run_goes_here_by_the_lock_when_the_line_was_on(repo, late):
-    pcrun.remember_line(True)
+def test_blind_ref_run_goes_here_by_the_lock(repo, late):
     for opts in ({"ref": _sha(repo)}, late, {**late, "only_here": True}):
         w = Late([tower()])
         w.down = True
@@ -1016,3 +982,13 @@ def test_a_vanished_row_is_opened_again_with_the_fixed_commit(repo, late):
     w.then = {5: lambda: _move(repo)}
     assert _go(w, repo, "batch", **late)[0] == 0
     assert [f["sha"] for f in w.forms("run-begin")] == [first, first]
+
+
+def test_publish_is_a_kind_of_this_machine_only(repo):
+    """세션이 부른 `bin/publish` 의 전체 시험(이슈 #2669) — 선언 없이도 이 머신의 차례를 받아 돌고, 다른 PC 로 보내는 종류는 아니다."""
+    w = Late([tower(), far()], [turn("t")])
+    assert _go(w, repo, only_here=True, kind="publish", extra=["--dry-run"])[0] == 0
+    assert {(f["tower"], f["remote"]) for f in w.forms("run-turn")} == {("1", "0")} and w.forms("run-begin")[0]["kind"] == "publish"
+    assert w.argvs() == [("bin/publish", "--dry-run")] and w.locked
+    got, out = _go(w := Late([tower()], [turn("t")]), repo, kind="publish")
+    assert got == 2 and "종류 publish 가 없다" in out and not w.calls

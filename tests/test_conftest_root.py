@@ -79,6 +79,83 @@ def test_no_test_calls_undo_on_the_shared_monkeypatch():
     assert hits == [], f"conftest 의 가림까지 푼다 — `with monkeypatch.context() as mp:` 로: {hits}"
 
 
+# ── 시험마다 도는 준비는 고정물 하나다(이슈 #20770) ─────────────────────────
+
+def _root_module(config):
+    return next(p for p in config.pluginmanager.get_plugins()
+                if getattr(p, "__file__", None) and pathlib.Path(p.__file__).resolve() == WD / "conftest.py")
+
+
+def test_only_one_fixture_runs_by_itself_from_the_root_conftest():
+    """저절로 도는 고정물은 시험 하나하나의 이름표에 따로 적힌다 — 84개일 때 xdist 워커마다 1.2GB 와 CPU 2분이었다. `@every_test` 로 써라."""
+    import ast
+    tree = ast.parse((WD / "conftest.py").read_text(encoding="utf-8"))
+    own = [n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+           for d in n.decorator_list if "autouse=True" in ast.unparse(d)]
+    assert own == ["_every_test"], f"루트 conftest 에서 저절로 도는 고정물은 하나다 — `@every_test` 로 바꿔라: {own}"
+
+
+def test_every_test_functions_all_run_and_their_names_still_give_values(request, _every_test, _no_coord_poke):
+    root = _root_module(request.config)
+    assert len(root._EVERY) > 80 and set(root._EVERY) <= set(_every_test)
+    assert _no_coord_poke is _every_test["_no_coord_poke"]        # 이름을 인자로 받는 시험은 그 함수가 낸 값을 받는다
+
+
+def test_every_test_runs_needs_first_and_cleans_up_backwards_even_after_a_failure(request, monkeypatch):
+    root, said = _root_module(request.config), []
+
+    def b(a):
+        said.append(f"b({a})")
+        yield "B"
+        said.append("b 치움")
+        raise ValueError("치우다 짐")
+
+    def c(tmp_path):
+        said.append(tmp_path)
+        yield
+        said.append("c 치움")
+
+    def z():
+        said.append("z")
+        return "Z"
+    monkeypatch.setattr(root, "_EVERY", {})
+    for fn, needs, gen in ((b, ("z",), True), (c, ("tmp_path",), True), (z, (), False)):
+        root._EVERY[fn.__name__] = (lambda f: lambda **kw: f(*kw.values()))(fn), needs, gen
+    it = root._every_test.__wrapped__(None, "자리", None, None)
+    got = next(it)
+    assert (got["b"], got["z"], said) == ("B", "Z", ["z", "b(Z)", "자리"])
+    with pytest.raises(ValueError, match="치우다 짐"):
+        next(it)
+    assert said[3:] == ["c 치움", "b 치움"]
+
+
+def test_a_step_that_fails_midway_leaves_nothing_open(request, monkeypatch):
+    root, said = _root_module(request.config), []
+
+    def a():
+        yield
+        said.append("a 치움")
+
+    def b():
+        raise RuntimeError("준비하다 짐")
+    monkeypatch.setattr(root, "_EVERY", {"a": (a, (), True), "b": (b, (), False)})
+    with pytest.raises(RuntimeError, match="준비하다 짐"):
+        next(root._every_test.__wrapped__(None, None, None, None))
+    assert said == ["a 치움"]
+
+
+def test_masking_the_console_repo_starts_no_git(monkeypatch, request):
+    """옛 값을 읽어 가면 `config.__getattr__` 이 git 을 세 번 띄운다 — 시험 5만 건에 15만 번이었다."""
+    import config
+    root = _root_module(request.config)
+    monkeypatch.setattr(config, "_git_rev_parse", lambda *a: pytest.fail("git 을 띄웠다"))
+    monkeypatch.delitem(vars(config), "SELF_REPO")
+    with monkeypatch.context() as mp:
+        root._EVERY["_fake_merge_repos"][0](mp)
+        assert config.SELF_REPO == ("claude", "tools/watchdog")
+    assert "SELF_REPO" not in vars(config)
+
+
 # ── 안 닫은 연결 거두기(이슈 #20552) ─────────────────────────────────────────
 
 def test_unclosed_connections_are_collected_before_the_fd_limit(request, tmp_path):

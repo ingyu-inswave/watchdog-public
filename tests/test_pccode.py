@@ -156,6 +156,7 @@ def test_a_tree_that_moves_while_it_is_packed_is_not_named_by_the_old_print(home
 def _secrets(home, monkeypatch):
     """`consolecopy.secret_files` 가 드는 것 전부를 이 뿌리에 놓는다 → `[Secret]`."""
     for name, at in (("TLS_CERT", "tls/console.crt"), ("TLS_KEY", "tls/console.key"), ("FIREBASE_KEY", "firebase-key.json"),
+                     ("APP_PUSH_KEY", "app-push-key.pem"),
                      ("PC_SSH_KEY", "ssh/id_watchdog_pc")):
         monkeypatch.setattr(config, name, _put(home, at, f"비밀 {name}\n", 0o600))
     _put(home, "ssh/id_watchdog_pc.pub", "비밀 pub\n")
@@ -169,7 +170,7 @@ def _secrets(home, monkeypatch):
         got = [s for s in consolecopy.secret_files(conn) if s.text is None]
     finally:
         conn.close()
-    assert len(got) == 12
+    assert len(got) == 13
     return got
 
 

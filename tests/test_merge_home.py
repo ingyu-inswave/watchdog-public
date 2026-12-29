@@ -373,7 +373,7 @@ def _one_pc(s):
             mp.setattr(mergehome.gather, sub, lambda *a, **k: pytest.fail("모음에 물었다"))
         got = [merge_queue.spawn_worker("edge"), merge_worker.drain(repo="edge"), merge_queue.push_pending("edge"), merge_queue.push_direct("edge"),
                merge_queue.worker_alive("edge"), merge_queue.worker_lanes()]
-    return got, [re.sub(r"\d{4}-\d\d-\d\d[T ][\d:.]+", "때", str(x)) for x in did]
+    return got, [re.sub(r"\d{4}-\d\d-\d\d[T ][\d:.]+|beat>=\d+", "때", str(x)) for x in did]
 
 
 HERE = merge_queue.spawn_here

@@ -94,6 +94,7 @@ def test_off_pc_counts_neither_up_nor_busy_and_other_taken_out_still_counts_up()
     assert _names([_pc("a", reach=False, codes=("off", "down"))]) == []        # 빼 두고 끄는 일은 안 울린다
     for code in ("power", "net", "closed"):                                    # 안 받는 PC 는 pc_busy 만 안 센다
         assert _names([_pc("a", sample=HOT, codes=(code,))]) == ["pc_up:a", "pc_setup:a"], code
+    assert _names([_pc("a", sample=HOT, codes=("noheavy", "busy"))]) == ["pc_up:a", "pc_setup:a", "pc_busy:a"]      # 닿는 PC 라 앞의 둘은 초록이다
     assert _names([_pc("a", sample=HOT, codes=("busy",))]) == ["pc_up:a", "pc_setup:a", "pc_busy:a"]
     busy = [r for r in selfcheck.pc_results({"ts": NOW, "pcs": [_pc("a", sample=HOT)]}, NOW) if r["name"] == "pc_busy:a"][0]
     assert busy["ok"] is False and busy["severity"] == "info"

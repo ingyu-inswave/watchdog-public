@@ -6,6 +6,8 @@ install 은 원본 트리(이 워크트리)를 그대로 원본으로 쓰고, �
 - `claude` — PATH 앞의 가짜가 argv 를 로그에 적고 마켓·플러그인 목록을 상태 파일에서 답한다.
 - `systemctl` — PATH 앞의 가짜. 기본은 무엇이든 실패(불리면 안 되는 자리에서 불렸는지 드러난다),
   systemd 시험에서는 상태를 파일에 들고 답한다.
+- `sudo`·`tc` — PATH 앞의 가짜(8-1 최대 속도). 가짜 sudo 는 아무것도 실행하지 않고 argv 를 적은 뒤, 상태 자리에 `sudo.ok` 가
+  있을 때만 0 이다. 관리자 유닛을 찾는 자리는 `WD_NETMAX_ROOT` 로 임시 자리에 둔다(이 머신에 깔린 유닛을 읽지 않게).
 - Discord — 웹훅을 127.0.0.1 의 작은 HTTP 서버로 돌린다. 같은 서버가 관제소 주소(`WATCHDOG_OPS`)로도 서서
   `/` → `/issues` 302 와 200 을 낸다.
 
@@ -15,6 +17,7 @@ import hashlib
 import http.server
 import json
 import os
+import pty
 import re
 import shutil
 import socket
@@ -95,6 +98,15 @@ esac
 '''
 
 
+# 가짜 sudo — 진짜 sudo 를 부르는 일이 없게 모든 세계에 놓는다.
+FAKE_SUDO = r'''#!/usr/bin/env bash
+echo "$*" >> "$FAKE_STATE/sudo.log"
+[ -e "$FAKE_STATE/sudo.ok" ] && exit 0
+echo "sudo: a password is required" >&2
+exit 1
+'''
+
+
 class _Stub(http.server.BaseHTTPRequestHandler):
     posts = []
 
@@ -148,6 +160,10 @@ class World:
             (fbin / "claude").chmod(0o755)
         (fbin / "systemctl").write_text(systemctl, encoding="utf-8")
         (fbin / "systemctl").chmod(0o755)
+        for name, body in (("sudo", FAKE_SUDO), ("tc", "#!/bin/sh\nexit 1\n")):
+            (fbin / name).write_text(body, encoding="utf-8")
+            (fbin / name).chmod(0o755)
+        self.netroot = root / "netroot"
         self.path = str(fbin) + os.pathsep + _path_without("claude")
         self.hook_url = f"{stub}/api/webhooks/192.0.2.1/secret-{os.urandom(4).hex()}"
         self.hook_file = root / "hook.txt"
@@ -164,11 +180,12 @@ class World:
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("WATCHDOG_", "OPS_SVC_", "XDG_", "CLAUDE_", "PLAYWRIGHT_"))}
-        env.update(HOME=str(self.home), PATH=self.path, FAKE_STATE=str(self.state))
+        env.update(HOME=str(self.home), PATH=self.path, FAKE_STATE=str(self.state), WD_NETMAX_ROOT=str(self.netroot))
         env.update(extra)
         return env
 
-    def run(self, *args, stdin="", env=None, install=None):
+    def run(self, *args, stdin="", env=None, install=None, tty=False):
+        """`tty` 면 표준 입력을 가짜 터미널로 주고 `stdin` 의 줄을 미리 쳐 둔다."""
         install = install or self.install
         env = dict(env or self.env())
         if str(install) == INSTALL:
@@ -176,8 +193,15 @@ class World:
             env.setdefault("GIT_CONFIG_COUNT", "1")
             env.setdefault("GIT_CONFIG_KEY_0", "remote.origin.url")
             env.setdefault("GIT_CONFIG_VALUE_0", str(self.root / "no-origin"))
-        r = subprocess.run(["bash", str(install), *args], input=stdin, env=env,
-                           cwd=str(self.root), capture_output=True, text=True, timeout=240)
+        fds = pty.openpty() if tty else ()
+        try:
+            if fds:
+                os.write(fds[0], stdin.encode())
+            r = subprocess.run(["bash", str(install), *args], env=env, cwd=str(self.root), capture_output=True,
+                               text=True, timeout=240, **({"stdin": fds[1]} if fds else {"input": stdin}))
+        finally:
+            for fd in fds:
+                os.close(fd)
         self.outputs.append(r.stdout + r.stderr)
         for v in self.secrets:
             assert v not in r.stdout + r.stderr, "비밀값이 출력에 나왔다"

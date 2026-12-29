@@ -30,8 +30,8 @@ from typing import NamedTuple
 
 import issuegroup
 import issuestage
+import linewords
 import pcmark
-import pcwait
 import mine
 import oldissues
 import outpulse
@@ -820,7 +820,7 @@ _AGE = re.compile(r"^닫힘 (\d+(?:일|시간|분))(?: .+)? 전$")     # 끝남 
 def _phone(row, k, text):
     """꼬리 값의 폰 몫 `(폰 html 또는 None, 폰에서 뺄까)`(이슈 #20361 판단 9) — None 이면 데스크톱과 같은 글. 뺄 값: 처음 이슈·일 끝남·까닭
     「일하는 중」(표지 「진행 중」이 같은 말)·「뜨면 먼저」·「안 닫힘」, 막는 이슈 형편을 아는 막힌 행의 「일 아직」·「막는 것」(그 형편이 이미
-    첫 값이다). 시험 줄의 글은 `line_words["phone"]` 이다(이슈 #2669). 배치 게이트의 자리 기다림은 저장소 이름과 게이트 이름을 뗀다 — 폰 한 줄에서 기다리는 까닭이 잘린다(이슈 #20631). 빠진 값은
+    첫 값이다). 시험 줄의 글은 `line_words["phone"]` 이다(이슈 #2669). 배치 게이트의 기다림은 저장소 이름과 게이트 이름을 뗀다 — 폰 한 줄에서 기다리는 까닭이 잘린다(이슈 #20631). 빠진 값은
     시트 값 표에 다 있다."""
     if k in ("first", "end"):
         return None, True
@@ -831,7 +831,7 @@ def _phone(row, k, text):
         line = row.get("line_words")
         if line and text == line["text"]:           # 시험 줄의 폰 글(이슈 #2669)
             return f'<span class="nw-k st-{lead_tone(row)}">{ui.esc(line["phone"])}</span>', False
-        w = pcwait.gate_words(text)
+        w = linewords.gate_phone(text)
         return (f'<span class="nw-k st-{lead_tone(row)}">{ui.esc(w)}</span>' if w else None), text == issuestage.WORKING
     if k == "pc" and row.get("lost"):          # 폰 한 줄에는 전체 글이 안 선다 — 어느 PC 가 얼마나 안 닿았나만
         return ("" if row.get("why") == pcmark.UNKNOWN else f"{pcmark.UNKNOWN} · ") + ui.esc(row["pc_short"]), False

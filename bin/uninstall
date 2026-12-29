@@ -18,6 +18,8 @@
 #   5 배포 사본 배포 자리를 통째로 지운다(1단계 검사를 통과했을 때만)
 #   6 기록      ~/.watchdog 의 설치 기록 둘(install.json, .site.installed)을 지운다
 #   7 데이터    ~/.watchdog(이슈 DB·토큰·사이트 설정·웹훅) — 지울지 묻는다. 기본은 남긴다. --yes 면 묻지 않고 남긴다
+#   8 최대 속도 관리자 유닛(watchdog-netmax, 이슈 #20768)이 있을 때만 걷는 명령을 찍는다 — sudo 를 스스로 부르지 않는다.
+#               PC 에 하나뿐이라 다른 관제소(벌)가 쓸 수 있다
 #
 # 이름 있는 벌(이슈 #20204 판 2): `WATCHDOG_HOME=<그 벌 뿌리> bin/uninstall` — 벌 이름은 그 뿌리의 site.toml [instance] name,
 # 없으면 벌 목록(~/.config/watchdog/instances.toml)에서 찾는다. 그 벌 몫만 걷는다: 배포 자리를 가리키는 유닛(-<이름> 접미),
@@ -458,6 +460,14 @@ PY
             *) say "  남겼다 — 다시 설치하면 이슈와 설정을 그대로 이어 쓴다" ;;
         esac
     fi
+fi
+
+# ── 8 최대 속도 ───────────────────────────────────────────────────────
+# 관리자 유닛은 배포 사본을 지워도 /usr/local/sbin 의 사본으로 계속 돈다. WD_NETMAX_ROOT 는 시험만 쓴다(유닛을 찾는 자리의 앞).
+if [ -e "${WD_NETMAX_ROOT:-}/etc/systemd/system/watchdog-netmax.service" ]; then
+    say "8 최대 속도 — 관리자 유닛(watchdog-netmax)이 남아 있다. 걸어 둔 제한도 그대로 듣는다"
+    say "  걷으려면: sudo python3 /usr/local/sbin/watchdog-netmax net-max-remove"
+    say "  이 PC 를 다른 관제소(다른 벌)도 쓰면 함께 쓰는 유닛이니 그대로 둔다"
 fi
 
 if [ "$DRY" -eq 1 ]; then

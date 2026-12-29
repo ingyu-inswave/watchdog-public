@@ -417,7 +417,7 @@ def pc_results(data, now):
     결과마다 `say = {"fail", "ok"}` 가 붙어 알림 제목이 점검 이름이 아니라 말이 된다(`_publish`).
     - `pc_up`   : 늘 켜 둠(`on_mode == "always"`)인 PC. ok 는 ssh 가 닿는가(`down` 까닭이 없음). 아직 안 잰 PC 는 안 낸다.
     - `pc_setup`: `pc_up` 과 같은 PC 중 `down` 이 아닌 것. ok 는 설정이 갖춰짐(`auth`·`agent` 까닭이 없음) — 손볼 것은 닿는 것과 따로 울린다.
-    - `pc_busy` : 닿고 표본이 있는 PC. ok 는 과부하가 아님. 일을 안 받는 PC(`pcs.TAKEN_OUT` 까닭)는 안 센다.
+    - `pc_busy` : 닿고 표본이 있는 PC. ok 는 과부하가 아님. 사람·조건이 뺀 PC(`pcs.TAKEN_OUT` 까닭)는 안 센다.
     - `pc_disk` : 닿고 디스크를 잰 세션 PC(이슈 #20676). ok 는 홈 디스크가 관제소 디스크의 주의 문턱(`statusbar.LIMITS`) 안. 일을 안 받는 동안에도
       센다 — 워크트리와 기록은 거기 쌓여 있다. 관제소 PC 의 디스크는 제 점검이 있다.
     - 사람이 빼 둔 PC(`off`)는 모두 안 낸다 — 빼 두고 끄는 일이 울리면 안 된다. 전원·사내망·PC 에서 닫음은 `pc_up`·`pc_setup` 만 센다

@@ -437,9 +437,9 @@ def test_for_issues_gathers_only_requested_repos(conn, monkeypatch, tmp_path):
     seen = []
     real = cf._repo_facts
 
-    def spy(conn_, key, reqs, now):
+    def spy(conn_, key, reqs, now, read):
         seen.append(key)
-        return real(conn_, key, reqs, now)
+        return real(conn_, key, reqs, now, read)
     monkeypatch.setattr(cf, "_repo_facts", spy)
     assert cf.for_issues(conn, [iid], NOW)[iid]["word"] == "쓸 수 있음"
     assert seen == ["claude"]
@@ -468,14 +468,14 @@ def test_log_lines_like(conn):
     assert tracker.log_lines_like(conn, [b], ("100%x",)) == {}
 
 
-# ── 배치 게이트의 PC 자리 기다림(이슈 #20631) ─────────────────────────────────
+# ── 배치 게이트가 시험 줄에서 기다림(이슈 #20631·#2669) ───────────────────────
 
 def _wait_row(conn, repo="edge", caller="batch", *, start=NOW - dt.timedelta(minutes=3), beat=NOW, state=None):
     import pcs
-    rid = pcs.run_begin(conn, repo=repo, kind="nightly-full", caller=caller, label="t", sha="a" * 40, issue_id=None,
+    rid = pcs.run_begin(conn, repo=repo, kind="nightly-full", caller=caller, label="batch-gate develop", sha="a" * 40, issue_id=None,
                         now=start.timestamp())
-    pcs.run_update(conn, rid, now=start.timestamp(), pc="lg")
-    pcs.run_update(conn, rid, now=beat.timestamp(), state=state)
+    conn.execute("UPDATE pc_run SET line=?, came=? WHERE id=?", ('{"tower": true, "remote": true}', start.timestamp(), rid))
+    pcs.run_update(conn, rid, now=beat.timestamp(), state=state, **({"pc": "lg"} if state == "running" else {}))
     return rid
 
 
@@ -497,7 +497,7 @@ def _edge_gate(conn, monkeypatch, tmp_path, *, running=None, gate=True):
     return judge
 
 
-def test_batch_wait_is_proof_that_the_gate_runs(conn, monkeypatch, tmp_path):
+def test_a_waiting_batch_is_proof_that_the_gate_runs(conn, monkeypatch, tmp_path):
     """미리 돌리기 말고 push 회차가 띄운 게이트는 `running_since` 가 없다 — 기다리는 행이 도는 중의 증거다."""
     import pcs
     judge = _edge_gate(conn, monkeypatch, tmp_path)
@@ -505,24 +505,24 @@ def test_batch_wait_is_proof_that_the_gate_runs(conn, monkeypatch, tmp_path):
     assert plain[0]["word"] == plain[1]["word"] == "배치 게이트 대기" and plain[2]["gate"]["waiting"] == ""
     rid = _wait_row(conn)
     a, b, _rf = judge()
-    assert (a["k"], a["word"], a["det"]) == ("run", "배치 게이트 도는 중", "EdgeSquare 배치 게이트가 lg 자리 기다림 · 3분")
+    assert (a["k"], a["word"], a["det"]) == ("run", "배치 게이트 도는 중", "EdgeSquare 배치 게이트가 시험 줄 1번째 · 3분째")
     assert b == plain[1]                                     # 기다리기 시작한 뒤의 머지는 이 회차에 안 든다
     pcs.run_update(conn, rid, now=NOW.timestamp(), pc="lg", state="running")
     assert judge()[:2] == plain[:2]                          # 기다림이 끝나면 오늘 글
 
 
-def test_batch_wait_keeps_the_known_gate_start(conn, monkeypatch, tmp_path):
+def test_a_waiting_batch_keeps_the_known_gate_start(conn, monkeypatch, tmp_path):
     since = (NOW - dt.timedelta(minutes=30)).strftime(cf.ISO)
     judge = _edge_gate(conn, monkeypatch, tmp_path, running=since)
     _wait_row(conn)
     a, _b, rf = judge()
-    assert rf["gate"]["running_since"] == since and a["det"].endswith("배치 게이트가 lg 자리 기다림 · 3분")
+    assert rf["gate"]["running_since"] == since and a["det"].endswith("배치 게이트가 시험 줄 1번째 · 3분째")
 
 
 @pytest.mark.parametrize("over", [
     {"repo": "watchdog"}, {"caller": "session"}, {"caller": "merge"}, {"state": "running"},
     {"beat": NOW - dt.timedelta(seconds=121)}])
-def test_only_this_repos_live_batch_wait_counts(conn, monkeypatch, tmp_path, over):
+def test_only_this_repos_live_waiting_batch_counts(conn, monkeypatch, tmp_path, over):
     judge = _edge_gate(conn, monkeypatch, tmp_path)
     plain = judge()
     _wait_row(conn, **over)
@@ -536,20 +536,16 @@ def test_repo_without_a_gate_gains_none(conn, monkeypatch, tmp_path):
     assert rf["gate"] is None and a["word"] == "push 대기"
 
 
-def test_batch_wait_says_the_place_in_the_line(conn, monkeypatch, tmp_path):
-    """줄이 켜지면 내보내기 까닭은 PC 가 아니라 시험 줄의 순번을 말한다(이슈 #2669)."""
-    import defaults
-    import pcs
-    judge = _edge_gate(conn, monkeypatch, tmp_path)
-    plain = judge()
-    defaults.put(conn, "line.on", "1")
-    assert judge()[:2] == plain[:2]                          # 줄에 게이트가 없으면 오늘 글
-    ts = NOW.timestamp()
-    rid = pcs.run_begin(conn, repo="edge", kind="nightly-full", caller="batch", label="batch-gate develop", sha="a" * 40,
-                        issue_id=None, now=ts - 660)
-    conn.execute("UPDATE pc_run SET state='queued', line=?, came=?, beat=? WHERE id=?",
-                 ('{"tower": true, "remote": true}', ts - 660, ts, rid))
-    conn.commit()
-    a, b, rf = judge()
-    assert (a["k"], a["det"]) == ("run", "EdgeSquare 배치 게이트가 시험 줄 1번째 · 11분째")
-    assert rf["gate"]["waiting"] == "시험 줄 1번째 · 11분째" and b == plain[1]
+def test_repositories_share_one_reading_of_the_line(conn, monkeypatch, tmp_path):
+    """저장소마다 다시 읽으면 배치 게이트가 여럿 기다릴 때 이슈 목록이 그만큼 느려진다."""
+    import linestate
+    _edge_gate(conn, monkeypatch, tmp_path)
+    monkeypatch.setitem(config.MERGE_REPOS, "two", {**config.MERGE_REPOS["edge"], "label": "Two"})
+    seen, real = [], linestate.read
+    monkeypatch.setattr(linestate, "read", lambda *a, **k: seen.append(1) or real(*a, **k))
+    assert [rf["gate"]["waiting"] for rf in cf.gather(conn, [], NOW).values()] == ["", ""] and seen == []     # 기다리는 배치가 없으면 안 읽는다
+    _wait_row(conn)
+    _wait_row(conn, repo="two")
+    got = cf.gather(conn, [], NOW)
+    assert [got[k]["gate"]["waiting"] for k in ("edge", "two")] == ["시험 줄 1번째 · 3분째", "시험 줄 2번째 · 3분째"]
+    assert len(seen) == 1

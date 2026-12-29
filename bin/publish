@@ -546,7 +546,7 @@ def _pytest(name, cwd, targets, env, work, idx):
     base = os.path.join(work, f"b{idx}")
     tmp = os.path.join(work, f"t{idx}")
     os.makedirs(tmp, exist_ok=True)
-    # 발행은 차례를 받고 `heavy.lock` 을 쥔 채 불린다(이슈 #20701) — 표지가 없으면 줄이 켜진 동안 발행본의 전체 시험이 `fullslots` 에 막힌다
+    # 발행은 차례를 받고 `heavy.lock` 을 쥔 채 불린다(이슈 #20701) — 표지가 없으면 발행본의 전체 시험이 `fullslots` 에 막힌다
     full = {**os.environ, **env, "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1", "WATCHDOG_LINE_TURN": "1"}
     limit = _lane_limit()
     try:
@@ -1003,6 +1003,22 @@ def _on_term(*_):
     sys.exit(128 + signal.SIGTERM)
 
 
+def line_argv(argv, env, wd):
+    """Claude 세션이 부른 발행이면 이 머신의 차례를 받아 돌 `bin/pc-run` 명령, 아니면 None(그대로 돈다) — 발행의 pytest 는 전체 시험 한 벌이라 줄 밖에서
+    돌면 머지 게이트와 겹친다(이슈 #2669). 이미 차례 아래거나 시험 안이면 또 서지 않는다. `pc-run` 은 저장소 뿌리에서 돌므로 상대 경로를 편다."""
+    if env.get("CLAUDECODE") != "1" or any(env.get(k) for k in ("WATCHDOG_LINE_TURN", "WATCHDOG_PCRUN_INSIDE", "WATCHDOG_GATE_RUN", "PYTEST_CURRENT_TEST")):
+        return None
+    if not os.path.exists(os.path.join(wd, ".git")):
+        return None
+    a = parse(argv)
+    paths = {p for p in (a.to, a.source, a.repo_dir, a.customer_names, a.state_file, a.site) if p}
+
+    def full(word):
+        flag, eq, value = word.partition("=")
+        return os.path.abspath(word) if word in paths else f"{flag}={os.path.abspath(value)}" if eq and value in paths else word
+    return [sys.executable, os.path.join(wd, "bin", "pc-run"), "publish", "--only-here", "--label", f"발행 시험 {a.ref}", "--", *map(full, argv)]
+
+
 def main(argv=None):
     global _tests_end
     a = parse(argv)
@@ -1015,5 +1031,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if _line := line_argv(sys.argv[1:], os.environ, WD):
+        say("이 머신의 차례를 받아 돈다(pc-run)")
+        os.chdir(WD)
+        os.execv(_line[0], _line)
     signal.signal(signal.SIGTERM, _on_term)
     sys.exit(main())

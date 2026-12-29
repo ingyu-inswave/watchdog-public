@@ -108,6 +108,14 @@ def test_the_edit_form_sends_the_saved_traffic_caps_back(lc, caps, saved):
     assert row() == saved and _row("pc-a")["slots"] == 3
 
 
+@pytest.mark.parametrize("sent, saved", [({}, 0), ({"net_max_mbps": ""}, 0), ({"net_max_mbps": "20"}, 20)])
+def test_the_edit_form_sends_the_saved_max_speed_back(lc, sent, saved):
+    assert lc.post("/settings/pc/add", {**FORM, **sent}, token=TOKEN)[0] == 303
+    assert _row("pc-a")["net_max_mbps"] == saved
+    assert lc.post("/settings/pc/update", {**_edit_form("pc-a"), "slots": "3"}, token=TOKEN)[0] == 303
+    assert _row("pc-a")["net_max_mbps"] == saved
+
+
 def test_form_off_records_the_acting_user(lc, monkeypatch):
     """로그인한 사람이 있는 콘솔이면 빼 둔 이로 그 사람이 남는다(개인 콘솔은 None 이라 「화면」)."""
     monkeypatch.setattr(auth, "acting_user", lambda: "dana")

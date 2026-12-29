@@ -39,14 +39,21 @@ data = sys.argv[2].encode()
 print(errand.call("w1", "put", {"path": "7/" + sys.argv[1], "off": 0, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                                 "data": base64.b64encode(data).decode()})["done"])
 """
-KILL = """
+# 도는 부탁 — 짧은 호출(`say`)이 부르는 가짜 `claude -p` 는 시험이 `slow-go` 를 놓을 때까지 돈다. 길이가 정해진 부탁을 쓰면 기계가 밀려 새 코드가
+# 그보다 늦게 놓일 때 옛 자식이 먼저 끝나, 둘이 함께 있는 때가 아예 안 온다(이슈 #20778)
+SLOW_CLAUDE = CLAUDE + """elif a.startswith("-p "):
+    import time
+    open(os.path.join(home, "slow-on"), "w").close()
+    while not os.path.exists(os.path.join(home, "slow-go")):
+        time.sleep(0.1)
+"""
+SAY = """
 import errand
 try:
-    print("answer", errand.call("w1", "kill", {"pid": int(sys.argv[2]), "start": sys.argv[3]}, id=sys.argv[1]))
+    print("answer", errand.call("w1", "say", {"what": "summary", "model": "haiku", "effort": "", "prompt": "느린 것", "limit": 600}, id=sys.argv[1], timeout=600))
 except errand.Unsure:
     print("unsure")
 """
-DEAF = "import signal, time\nsignal.signal(15, signal.SIG_IGN)\nimport pcagent\nprint(os.getpid(), pcagent._who(os.getpid())[2], flush=True)\ntime.sleep(300)"
 SLOW_ID = "a" * 32
 
 
@@ -62,7 +69,8 @@ def _coded(b, code, sec=90):
 
 def _errands(w1):
     """w1 에서 도는 부탁의 자식들의 폴더 이름."""
-    out = w1.run("for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q 'errand[.]py serve' && readlink $p/cwd; done; true").stdout
+    # `2>/dev/null` 이 앞이다 — 뒤면 훑는 사이 끝난 프로세스를 못 연 셸의 말이 이름에 섞인다
+    out = w1.run("for p in /proc/[0-9]*; do tr '\\0' ' ' 2>/dev/null < $p/cmdline | grep -q 'errand[.]py serve' && readlink $p/cwd; done; true").stdout
     return sorted(os.path.basename(x) for x in out.split())
 
 
@@ -85,7 +93,7 @@ def _scene(lab, told):
     w1.start_sshd()
     with open(os.path.join(vpc.WD, "pcagent.py"), encoding="utf-8") as f:
         w1.write(TOP + "/pcagent.py", f.read(), 0o755)
-    w1.write(".local/bin/claude", CLAUDE, 0o755)
+    w1.write(".local/bin/claude", SLOW_CLAUDE, 0o755)
     wire = lab.wire(tower, w1, agent=f"{vpc.HOME}/{TOP}/pcagent.py")
     for pc, here in ((tower, True), (w1, False)):
         pc.py("import owner\nowner.write(sys.argv[1] == 'True', 3, 'tower')", here)
@@ -115,23 +123,21 @@ def _scene(lab, told):
 
     # 둘째 묶음 — 도는 부탁이 있는 가운데 온다
     tower.py("import tarfile\ntarfile.open(os.path.expanduser(sys.argv[1])).extractall(os.path.expanduser('~/dep'), filter='data')", f"~/.watchdog/run/pc-code/{one}.tgz")
-    deaf = w1.spawn(w1.py_argv(DEAF), "deaf")
-    vpc.wait(lambda: deaf.text().strip(), 30, "SIGTERM 을 안 듣는 프로세스")
     tower.write("dep/code/CLAUDE.md", "둘째\n")
     want = tower.path(".watchdog/run/pc-code/want.json")
     two = _hidden(tower, want)
-    slow = tower.spawn(tower.py_argv(KILL, SLOW_ID, *deaf.text().split()), "slow")
-    vpc.wait(lambda: b.row()["errand"]["running"] == 1, 30, "느린 부탁이 도는 것")
+    slow = tower.spawn(tower.py_argv(SAY, SLOW_ID), "slow")
+    vpc.wait(lambda: b.row()["errand"]["running"] == 1 and w1.exists("slow-on"), 30, "느린 부탁이 도는 것")
     os.replace(want + ".two", want)
     vpc.wait(lambda: _errands(w1) == sorted(["code-" + one, "code-" + two]), 60, "옛 자식과 새 자식이 함께 있는 것")
+    w1.write("slow-go", "")
     told["second_sec"] = _coded(b, two)
     assert tower.py(CALL, "2", "둘째") == "True"
     vpc.wait(lambda: _errands(w1) == ["code-" + two], 40, "옛 자식이 끝나는 것")
     assert slow.wait(30) == 0
-    state = tower.py("import errand\nprint(errand.ask_what('w1', sys.argv[1])[0])", SLOW_ID)
-    told["slow"] = [slow.text().split()[0], state]
-    assert state in ("done", "failed"), "돌던 부탁이 옛 폴더에서 끝까지 안 갔다"
-    assert deaf.poll() is not None
+    end = tower.py("import errand, json\nprint(json.dumps(errand.ask_what('w1', sys.argv[1])))", SLOW_ID)
+    told["slow"] = [slow.text().split()[0], *json.loads(end)]
+    assert told["slow"][1:] == ["done", {"rc": 0}], f"돌던 부탁이 옛 폴더에서 끝까지 안 갔다: {end}"
     assert len([ln for ln in b.text().splitlines() if "] 이어짐" in ln]) == 1        # 다리는 그대로다
 
     # 셋째 — 받는 가운데 w1 의 전원이 나간다

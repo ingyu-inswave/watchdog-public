@@ -114,7 +114,7 @@ class _Turn:
     # -- 등록 표 --
 
     def registry(self, ssh_old, sessions, seats):
-        """두 행의 `ssh` 와 세션 칸만 바꾼다. 실행 자리, 차례, 빼 두기, 전원과 망의 조건은 그 PC 의 것이라 남는다."""
+        """두 행의 `ssh` 와 세션 칸만 바꾼다. 무거운 시험을 받는지, 차례, 빼 두기, 전원과 망의 조건은 그 PC 의 것이라 남는다."""
         conn, old, new = self.conn, self.old, self.new
         a, b = pcs.get(conn, old), pcs.get(conn, new)
         first, kept = a is None, self.rows.pop(old, None) or {}

@@ -75,7 +75,6 @@ class World:
 @pytest.fixture
 def conn():
     c = tracker.connect()
-    tracker.setting_set(c, "line.on", "1")
     yield c
     c.close()
 
@@ -105,12 +104,6 @@ def test_second_slot_joins_the_waiting_seat(w):
     w.conn.commit()
     batch.run_one(w.jid)
     assert len(w.seats()) == 1                               # 도는 것에도 붙는다
-
-
-def test_line_off_starts_right_away(w):
-    tracker.setting_set(w.conn, "line.on", "0")
-    assert w.fire("03:00") is True
-    assert w.seats() == [] and [j for j, _kw in w.spawned] == [w.jid] and w.runs() == [(1, batch.REPO_SPAWNED)]
 
 
 def test_the_pump_starts_the_job_with_its_ticket(w):
@@ -245,16 +238,6 @@ def test_a_launch_that_fails_is_told_once_per_call_and_tried_again(w):
     assert w.tick(now + 20)["called"] == [w.seats()[0]["id"]]
 
 
-def test_turning_the_line_off_starts_the_waiting_job_the_old_way(w):
-    w.fire("03:00")
-    tracker.setting_set(w.conn, "line.on", "0")
-    w.tick()
-    (_jid, kw), = w.spawned
-    assert kw["seat"] == "" and w.seats()[0]["state"] == "cancelled"
-    assert batch.run_repo_job(w.jid, "")[0] is True
-    assert (w.clone / "env.txt").read_text().strip() == "//"      # 차례표 없이 돈다
-
-
 def test_the_unit_gets_the_seat_and_the_step(monkeypatch):
     seen = []
 
@@ -266,6 +249,9 @@ def test_the_unit_gets_the_seat_and_the_step(monkeypatch):
     assert seen[0][-6:] == ["--slot", "", "--seat", "3:tower", "--step", "publish"]
 
 
+TOWER_OFF = {**TOWER, "takes": False, "reasons": [{"code": "off"}]}
+
+
 def _stranded(w, step="job", ok=True):
     """받는 PC 가 없는 채 2분이 지나 펌프가 차례 없이 띄운 자리 → 유닛에 준 `--seat`."""
     w.called(step)
@@ -273,7 +259,7 @@ def _stranded(w, step="job", ok=True):
     w.conn.commit()
     w.ok, now = ok, time.time()
     for ago in (125, 60, 0):
-        w.tick(now - ago, board=[])
+        w.tick(now - ago, board=[TOWER_OFF])
     return w.spawned[-1][1]["seat"]
 
 
@@ -326,9 +312,9 @@ def test_a_stranded_launch_that_fails_is_told_once_per_try(w):
     _stranded(w, ok=False)
     now = time.time()
     for sec in (10, 20, 30, 100):
-        w.tick(now + sec, board=[])
+        w.tick(now + sec, board=[TOWER_OFF])
     assert len(w.spawned) == 1 and [ok for ok, _d in w.runs()] == [0]
-    w.tick(now + 200, board=[])
+    w.tick(now + 200, board=[TOWER_OFF])
     assert len(w.spawned) == 2
 
 

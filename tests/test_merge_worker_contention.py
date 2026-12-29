@@ -12,13 +12,20 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import pytest  # noqa: E402,F401 — fixture 재수출
+import pytest  # noqa: E402
 
+import helpers  # noqa: E402
 import merge_worker  # noqa: E402
 import tracker  # noqa: E402
 from test_merge_worker import (  # noqa: E402,F401 — fixture·헬퍼 재사용
     GREEN_OUT, _LOCK_ERR, _sh, conn, repo, spec_of,
 )
+
+
+@pytest.fixture(autouse=True)
+def _seat(monkeypatch):
+    """요청은 이 머신에서 차례를 받았다 — 줄에 서는 몫은 `test_merge_worker_line.py` 가 잰다."""
+    helpers.take_seat(monkeypatch)
 
 
 def _temp_of(repo):
@@ -62,7 +69,7 @@ def test_run_gate_premerge_retries_past_transient_index_lock(repo, monkeypatch):
     옛 코드는 단발 subprocess.run 이라 첫 실패에서 요청을 떨어뜨렸다."""
     gate_calls = _fake_gate_green(monkeypatch)
     merges = _flaky_premerge(monkeypatch, fail_times=2)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is True, summary
     assert len(merges) == 3, "실패 2회 뒤 세 번째가 성공해야 한다"
     assert gate_calls, "선병합이 풀렸으면 게이트가 돌아야 한다"
@@ -75,7 +82,7 @@ def test_run_gate_persistent_index_lock_is_contention_not_conflict(
         repo, monkeypatch):
     gate_calls = _fake_gate_green(monkeypatch)
     merges = _flaky_premerge(monkeypatch, fail_times=99)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     assert summary.startswith("경합:"), summary
     assert "충돌" not in summary, "경합을 충돌로 적으면 사람이 없는 결함을 찾는다"
@@ -95,7 +102,7 @@ def test_run_gate_real_conflict_still_reports_conflict(repo, monkeypatch):
     (repo / "a.txt").write_text("develop 변경\n")
     _sh(repo, "add", "."); _sh(repo, "commit", "-m", "develop edits a")
     merges = _flaky_premerge(monkeypatch, fail_times=0)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     assert summary.startswith("충돌:")
     assert len(merges) == 1, "충돌은 재시도하지 않는다"
@@ -112,7 +119,7 @@ def test_run_gate_premerge_timeout_keeps_conflict_class(repo, monkeypatch):
         return real_git(repo_path, *args)
 
     monkeypatch.setattr(merge_worker, "_git", timing_out)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     assert summary.startswith("충돌:")
     assert str(merge_worker.GIT_TIMEOUT_SEC) in summary

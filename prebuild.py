@@ -63,8 +63,9 @@ START_TIMEOUT_S = 60.0        # 첫 틀(지문) 기한 — 콘솔 모듈을 싣�
 GATE_WAIT_S = 1.0             # 요청이 짓기 프로세스 차례를 기다리는 한도 — 다른 짓기가 오래 걸리면 직접 그린다
 ASK_WAIT_S = 3.0              # 화면이 아닌 부탁이 차례를 기다리는 한도 — 화면 짓기가 이어지면 물러서고 다음에 다시 온다
 # GIL 을 뺀 파이썬은 같은 화면을 짓고도 약 1.2배를 쓴다(178MB → 215MB, 이슈 #20670) — 한도를 그대로 두면 하루에 189번 다시 떴다
+# 푼 캐시 파일을 쥐는 몫(`cache.KEEP_MAX`, 이슈 #20673) 40MB 를 더했다 — 화면 90번을 이어 지으면 가운데 값이 249MB 에서 280MB 로 는다
 def rss_limit():
-    return (312 if sysconfig.get_config_var("Py_GIL_DISABLED") else 250) << 20
+    return (352 if sysconfig.get_config_var("Py_GIL_DISABLED") else 290) << 20
 
 
 RSS_LIMIT = rss_limit()

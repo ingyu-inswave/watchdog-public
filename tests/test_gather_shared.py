@@ -13,6 +13,7 @@ import config
 import errand
 import farside
 import gather
+import helpers
 import merge_worker
 import repos
 from test_farside import commit, git
@@ -282,6 +283,7 @@ def test_the_join_waits_for_a_running_merge_worker(both, monkeypatch):
 
 def test_a_worker_joined_while_the_gate_ran_does_not_stop_the_merge_queue(conn, repo, gate, monkeypatch):  # noqa: F811
     """작업자의 커밋과 합친 커밋이 게이트 도중에 기준 브랜치에 섰다. 제목이 모두 `auto-sync` 라 보류도 결정 카드도 없이 그 위에 올라간다."""
+    helpers.take_seat(monkeypatch)
     _advance_base(repo)
     base = git(repo, "rev-parse", "HEAD").stdout.strip()
     real = merge_worker._run_gate_cmd

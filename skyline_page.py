@@ -186,7 +186,7 @@ def render_page(token="", q=None, conn=None):
     last = _last()
     if last:   # 지난 값의 판 줄은 처음 만든 요청의 링크 접두를 든다 — 이 요청에서 다시 짓는다
         try:
-            last["rows"] = rows_html(last["model"])
+            last = {**last, "rows": rows_html(last["model"])}        # 캐시에서 읽은 값은 다음 화면과 나눠 쓴다 — 베낀다(이슈 #20673)
         except Exception:  # noqa: BLE001 — 모형 꼴이 안 맞으면 그대로 둔다
             pass
     # `<` 를 모두 \u003c 로 — `</script>` 닫기와 `<!--<script>` 이중 이스케이프 상태 둘 다 막는다(저장소 관례 `fieldstart.py`)

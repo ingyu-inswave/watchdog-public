@@ -220,6 +220,29 @@ def test_부분_POST_의_bool_은_명시값으로만_바뀐다():
     assert _vals("merge.auto") == ("1",)
 
 
+def test_values_of_deleted_settings_stay_unread():
+    """지운 설정의 행과 팀 사본, 담긴 공장값이 DB 에 남아 있어도 화면·저장·기동의 정리·팀 목록이 그대로 돈다."""
+    import factory_basket
+    import teamset
+    from team_fixture import joined
+    gone = {"line.on": "1", "pc.keep_for_merge": "1", "pc.batch_wait": "30"}
+    _seed(**gone, **{defaults.OWN_PREFIX + "line.on": "1", "launch.model": "opus"})
+    conn = tracker.connect()
+    joined(conn, login="alice")
+    for k, v in gone.items():
+        tracker.setting_set(conn, defaults.TEAM_PREFIX + k, json.dumps({"value": v, "mode": "lock", "by": "a", "at": "t", "seq": 3}))
+    tracker.setting_set(conn, factory_basket.BASKET_KEY, json.dumps([{"kind": "spec", "key": "line.on", "old": "0", "new": "1", "at": "t"}]))
+    assert not set(gone) & {s.key for s in defaults.SPECS} and not set(gone) & set(teamset.rows(conn))
+    assert not set(gone) & set(defaults.sweep_legacy(conn)) and factory_basket.ready(conn) == []
+    conn.close()
+    html = settings_page.render_page("T")
+    assert "line_on" not in html and "keep_for_merge" not in html and "batch_wait" not in html
+    code, _b, loc = settings_page.handle_save(_f(token="T", line_on="0", pc_batch_wait="0", launch_model="sonnet"))
+    assert (code, loc) == (200, "/settings") and _vals("launch.model", "line.on") == ("sonnet", "1")
+    code, _b, loc = settings_page.handle_save(_f(token="T", _form="settings", _changed="line_on,launch_model", line_on="0", launch_model="opus"))
+    assert code == 200 and _vals("launch.model", "line.on") == ("opus", "1")
+
+
 
 
 # ── Claude 를 안 쓰면 Claude 전용 칸은 감춘 줄이다(이슈 #20632) ──

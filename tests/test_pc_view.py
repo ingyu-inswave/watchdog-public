@@ -40,7 +40,7 @@ def test_card_per_pc_with_reason_and_off_form():
     assert "빼 둠 — 다시 켤 때까지" in _why(card) and "다시 쓰기 전까지 안 받는다" in _why(card)
     assert 'action="/settings/pc/on"' in card and 'name="back" value="/infra/pc"' in card and 'name="token" value="T"' in card
     assert "기한 바꾸기" in card and 'action="/settings/pc/off"' in card
-    h = _page(_board())
+    h = _lined(_line())
     card = _card(h, "lap")
     assert 'action="/settings/pc/off"' in card and 'name="for"' in card and 'action="/settings/pc/on"' not in card
     assert _why(card) == "" and "받는다" in card                      # 받는 PC 는 까닭 칸이 없다
@@ -62,7 +62,7 @@ def test_card_values_and_threshold_marks():
     h = _page(pcs.board([ROW], {"lap": _st(load5_core=0.3, load15_core=1.8, psi_cpu60=3.4, psi_mem60=0.7,
                                              mem_total=64 << 30, mem_avail=24 << 30, mem_avail_pct=37.5)}, NOW))
     card = _card(h, "lap")
-    assert "빈 실행 자리" in card and "CPU 기다림" in card and "쓸 수 있는 메모리" in card and "메모리 기다림" in card
+    assert "무거운 시험" in card and "CPU 기다림" in card and "쓸 수 있는 메모리" in card and "메모리 기다림" in card
     assert "<b>0.30</b>" in card and '<span class="over">1.80</span>' in card    # 15분 부하가 문턱(1.5)을 넘었다
     assert "<b>24.0</b> / 64.0" in card and "<b>3.4%</b>" in card and "<b>0.7%</b>" in card
     assert "과부하" in _why(card) and "15분 부하 코어당 1.80 — 1.5 를 넘었다" in _why(card)
@@ -85,9 +85,9 @@ def test_states_icons_and_colors():
 
 
 def test_summary_names_pcs_not_taking():
-    rows = [{**ROW, "name": "a"}, {**ROW, "name": "b", "slots": 2}]
-    h = _page(pcs.board(rows, {"a": _st(accepting=False), "b": _st()}, NOW))
-    assert re.search(r"일을 받는 PC <b[^>]*>1</b> / 2 · 빈 실행 자리 <b[^>]*>2</b>", h)
+    rows = [{**ROW, "name": "a"}, {**ROW, "name": "b", "slots": 4}]
+    h = _lined(_line(), pcs.board(rows, {"a": _st(accepting=False), "b": _st()}, NOW))
+    assert re.search(r"일을 받는 PC <b[^>]*>1</b> / 2 · 비어 있는 PC <b[^>]*>1</b>", h)
     assert re.search(r'안 받는 PC — <a href="#pc-a"[^>]*>a</a> 안 받는다', h)
     assert 'class="glance"' in h and h.count('<li><a href="#pc-') == 2       # 폰 한눈 줄 — PC 마다 한 줄
 
@@ -212,7 +212,7 @@ def test_settings_card_forms_and_fields():
     for p in ("/settings/pc/update", "/settings/pc/delete", "/settings/pc/add", "/settings/pc/off"):
         assert f'action="{p}"' in h
     for name in ("ssh", "slots", "jobs", "session_slots", "on_mode", "rank", "only_on_power", "only_on_net", "wd_dir",
-                 "net_cap_gb", "net_hour_gb", "net_over"):
+                 "net_cap_gb", "net_hour_gb", "net_over", "net_max_mbps"):
         assert f'name="{name}"' in h
     assert 'value="sometimes"' in h and "bin/pc check" in h and 'name="token" value="T"' in h
     assert "key" not in re.findall(r'name="([^"]+)"', h)
@@ -277,7 +277,7 @@ def test_settings_card_list_and_table_rows():
 def test_settings_card_new_pc_defaults():
     new = pc_view.settings_card("T", pcs.board([{**ROW, "rank": 7}, {**ROW, "name": "x", "rank": 998}], {}, NOW))
     new = _new_panel(new)
-    assert re.search(r'name="rank"[^>]*value="999"', new) and re.search(r'name="slots"[^>]*value="1"', new)
+    assert re.search(r'name="rank"[^>]*value="999"', new) and re.search(r'name="slots" value="1" checked', new)
     assert re.search(r'name="session_slots"[^>]*value="2"', new)              # 0 이면 켜도 세션이 안 온다. 못 잰 PC 라 어림한 수다
     assert re.search(r'value="run" checked', new) and re.search(r'value="always" checked', new)
     top = pc_view.settings_card("T", pcs.board([{**ROW, "rank": 999}], {}, NOW))
@@ -297,7 +297,7 @@ def test_settings_card_browser_rules_match_validate():
     """칸마다 브라우저가 먼저 막는다(결정 39) — 범위가 `pcs.validate` 와 같다."""
     new = _new_panel(pc_view.settings_card("T", _board()))
     assert re.search(r'<input[^>]*name="name"[^>]*required', new) and re.search(r'<input[^>]*name="ssh"[^>]*required', new)
-    assert re.search(r'name="slots"[^>]*min="0"[^>]*max="64"', new) and re.search(r'name="session_slots"[^>]*min="0"[^>]*max="64"', new)
+    assert re.findall(r'name="slots" value="(\d+)"', new) == ["1", "0"] and re.search(r'name="session_slots"[^>]*min="0"[^>]*max="64"', new)
     up = _panel(pc_view.settings_card("T", pcs.board([{**ROW, "jobs": "session"}], {}, NOW, session_up={"lap"})), "lap")
     assert re.search(r'name="session_slots"[^>]*min="0"[^>]*max="64"', up)
     assert re.search(r'name="rank"[^>]*min="1"[^>]*max="999"', new)
@@ -309,7 +309,7 @@ def test_settings_card_words():
     text = re.sub(r"<[^>]+>", " ", h)
     for bad in ("쉬는 중", "받는 중", "머지 몫", "표본", "순번", "꺼짐"):
         assert bad not in text, bad
-    for word in ("받는 일", "실행 자리", "세션 자리", "켜 두는 방식", "쓸 조건", "차례", "ssh 대상", "PC 쪽 관제소 디렉터리",
+    for word in ("받는 일", "무거운 시험", "세션 자리", "켜 두는 방식", "쓸 조건", "차례", "ssh 대상", "PC 쪽 관제소 디렉터리",
                  "무거운 실행만", "세션까지", "늘 켜 둠", "가끔 켬", "전원에 꽂혔을 때만"):
         assert word in text, word
 
@@ -415,24 +415,10 @@ def test_card_runs_oldest_first_capped_at_three_and_no_runs_no_list():
     assert "pruns" not in _card(_page(_board()), "lap") and "도는 실행" not in _card(_page(_board()), "lap")
 
 
-def test_card_lists_who_waits_for_the_pc():
-    """기다리는 실행은 도는 실행 아래 줄이고 자리를 쓰지 않는다(이슈 #20631)."""
-    def run(i, state, age, **over):
-        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW - age))
-        return {"id": i, "pc": "lap", "state": state, "caller": "session", "repo": "edge", "kind": "esq-test", "issue_id": None,
-                "queued": at, "started": at, **over}
-    runs = [run(1, "running", 600), run(2, "queued", 180, kind="nightly-full"), run(3, "queued", 30, issue_id=9)]
-    b = pcs.board([ROW], {"lap": _st()}, NOW, runs=runs)
-    assert b[0]["busy"] == 1 and [w["id"] for w in b[0]["waits"]] == [2, 3]
-    h = _card(_page(b), "lap")
-    assert h.index("edge esq-test · 10분째") < h.index("기다림 · edge nightly-full · 3분<") < h.index("기다림 · edge esq-test · #9<")
-    many = _card(_page(pcs.board([ROW], {"lap": _st()}, NOW, runs=[run(i, "queued", 60 * i) for i in range(1, 6)])), "lap")
-    assert many.count("<li>기다림 · edge") == 3 and "… 그리고 기다림 2건" in many
-    other = pcs.board([ROW], {"lap": _st()}, NOW, runs=[run(4, "queued", 180, pc="other"), run(5, "queued", 180, pc="")])
-    assert other[0]["waits"] == [] and "기다림 ·" not in _card(_page(other), "lap")
+# ── 카드의 시험 줄(이슈 #2669) ─────────────────────────────────────────────
 
+HEAVY = "<dt>무거운 시험</dt><dd><b>{}</b></dd>"
 
-# ── 시험 줄이 켜진 카드(이슈 #2669) ─────────────────────────────────────────────
 
 def _line(waiting=(), running=(), **kw):
     """`linestate.read` 꼴 — PC 이름은 이 파일의 `lap`."""
@@ -454,43 +440,69 @@ def _lined(line, board=None, **kw):
     return _page(_board() if board is None else board, line=line, **kw)
 
 
-def test_running_pc_says_so_and_has_one_seat():
+def test_running_pc_says_so():
     card = _card(_lined(_line(running=[_run()])), "lap")
     assert '<span class="st mut">' in card and "시험 도는 중" in card and "받는다</span>" not in card
     assert '<span class="msr" aria-hidden="true">progress_activity</span>시험 도는 중</span>' in card      # 멈춘 그림
-    assert "<b>0</b> / 1" in card
+    assert HEAVY.format("도는 중") in card
 
 
-def test_idle_pc_with_the_line_on_keeps_the_word_and_one_seat():
+def test_idle_pc_keeps_the_word_and_is_empty():
     card = _card(_lined(_line()), "lap")
-    assert "받는다" in card and "<b>1</b> / 1" in card and "pruns" not in card and "줄에서 보기" not in card
+    assert "받는다" in card and HEAVY.format("비었다") in card and "pruns" not in card and "줄에서 보기" not in card
 
 
-@pytest.mark.parametrize("running,free", [(False, 1), (True, 0)])
-def test_overloaded_pc_keeps_its_one_seat_because_the_line_still_sends_work(running, free):
+@pytest.mark.parametrize("running,word,free", [(False, "비었다", 1), (True, "도는 중", 0)])
+def test_overloaded_pc_counts_as_empty_because_the_line_still_sends_work(running, word, free):
     board = pcs.board([ROW], {"lap": _st(load5_core=0.3, load15_core=1.8)}, NOW)
     assert {r["code"] for r in board[0]["reasons"]} == {"busy"}
     h = _lined(_line(running=[_run()] if running else []), board)
     card = _card(h, "lap")
-    assert "과부하" in card and f"<b>{free}</b> / 1" in card
-    assert f'빈 실행 자리 <b class="num">{free}</b>' in h, "요약의 합은 카드와 같은 PC 를 센다"
-    assert f"빈 자리 {free} / 1" in h
+    assert "과부하" in card and HEAVY.format(word) in card
+    assert f'비어 있는 PC <b class="num">{free}</b>' in h, "요약의 합은 카드와 같은 PC 를 센다"
+    assert f'<span class="fr">무거운 시험 {word}</span>' in h
 
 
-def test_a_taken_out_pc_has_no_free_seat_with_the_line_on():
+def test_a_taken_out_pc_is_not_an_empty_one():
     board = pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW)
     h = _lined(_line(), board)
-    assert "<b>0</b> / 1" in _card(h, "lap") and '빈 실행 자리 <b class="num">0</b>' in h
+    assert HEAVY.format("안 받는다") in _card(h, "lap") and '비어 있는 PC <b class="num">0</b>' in h
+    assert '<span class="fr"></span>' in h                          # 앞의 상태 낱말이 이미 같은 말을 한다
+
+
+@pytest.mark.parametrize("slots", [1, 2, 3, 4])
+def test_a_pc_takes_one_whatever_number_was_saved(slots):
+    """자리 수로 저장한 행도 하나로 센다 — 화면 어디에도 그 수가 안 나온다."""
+    board = pcs.board([{**ROW, "slots": slots}], {"lap": _st()}, NOW)
+    h = _lined(_line(), board)
+    assert HEAVY.format("비었다") in _card(h, "lap") and '비어 있는 PC <b class="num">1</b>' in h
+    card = pc_view.settings_card("T", board, now=NOW)
+    assert 'name="slots" value="1" checked' in _panel(card, "lap") and not re.search(r"실행 \d", card)
+
+
+def test_a_pc_that_does_not_take_heavy_tests_says_so():
+    board = pcs.board([{**ROW, "slots": 0}], {"lap": _st()}, NOW)
+    h = _lined(_line(), board)
+    assert HEAVY.format("안 받는다") in _card(h, "lap") and '비어 있는 PC <b class="num">0</b>' in h
+    assert '<span class="fr">무거운 시험 안 받는다</span>' in h
+    card = pc_view.settings_card("T", board, now=NOW)
+    assert 'name="slots" value="0" checked' in _panel(card, "lap") and card.count("무거운 시험 안 받는다") == 2      # 표의 행과 폰 목록
+
+
+def test_a_pc_that_takes_nothing_says_so_in_every_place():
+    board = pcs.board([{**ROW, "slots": 0, "jobs": "run", "session_slots": 0}], {"lap": _st()}, NOW)
+    h = _lined(_line(), board)
+    card = _card(h, "lap")
+    assert pc_view.status(board[0]) == ("안 받는다", "pause_circle", "mut") and "받는다</span></div>" in card and "check_circle" not in card
+    assert "무거운 시험을 안 받게 해 뒀다" in card and pc_view.hint("noheavy", board[0], NOW) in card
+    assert '일을 받는 PC <b class="num">0</b> / 1' in h and "안 받는 PC — " in h and '<span class="fr"></span>' in h
+    assert "무거운 시험을 안 받게 해 뒀다" in pc_view.settings_card("T", board, now=NOW)
+    assert pc_view.trouble(board) == {"down": 0, "fix": 0}
 
 
 def test_unread_line_leaves_the_total_unread_even_when_no_pc_takes():
     board = pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW)
-    assert '빈 실행 자리 <b class="num">못 읽음</b>' in _lined({"unread": True}, board)
-
-
-def test_line_off_keeps_the_registered_seats_and_words():
-    off = _line(running=[_run()], on=False)
-    assert _lined(off) == _page(_board()) and "<b>3</b> / 3" in _card(_lined(off), "lap")
+    assert '비어 있는 PC <b class="num">못 읽음</b>' in _lined({"unread": True}, board)
 
 
 def test_running_lines_name_the_caller_issues_and_time():
@@ -516,7 +528,7 @@ def test_off_pc_counts_what_it_would_take_again():
     rows = [_wait(can=["x1"], cands=["lap", "x1"]) for _ in range(5)] + [_wait(can=["x1"], cands=["x1"])]
     card = _card(_lined(_line(waiting=rows), board), "lap")
     assert '<li class="h">다시 쓰면 받을 기다림 5건</li>' in card and "번째</b>" not in card
-    assert "<b>0</b> / 1" in card and "줄에서 보기" in card
+    assert HEAVY.format("안 받는다") in card and "줄에서 보기" in card
 
 
 def test_halted_line_drops_the_wait_list():
@@ -528,8 +540,7 @@ def test_unread_line_says_so_instead_of_taking():
     h = _lined({"unread": True})
     card = _card(h, "lap")
     assert "못 읽음</span>" in card and ">sync</span>" in card and "받는다</span>" not in card
-    assert "<b>못 읽음</b></dd>" in card and "CPU 기다림" in card and "빈 실행 자리 <b class=\"num\">못 읽음</b>" in h
-    assert "빈 자리 못 읽음" in h
+    assert "<b>못 읽음</b></dd>" in card and "CPU 기다림" in card and "비어 있는 PC <b class=\"num\">못 읽음</b>" in h
     off = _card(_lined({"unread": True}, pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW)), "lap")
     assert "안 받는다" in off and "빼 둠" in _why(off)
 
@@ -537,8 +548,8 @@ def test_unread_line_says_so_instead_of_taking():
 def test_glance_and_summary_follow_the_line():
     h = _lined(_line(running=[_run()]))
     glance = h.split('<ul class="glance"', 1)[1].split("</ul>", 1)[0]
-    assert "시험 도는 중" in glance and "빈 자리 0 / 1" in glance and "spin" not in glance
-    assert '빈 실행 자리 <b class="num">0</b>' in h
+    assert "시험 도는 중" in glance and '<span class="fr"></span>' in glance and "spin" not in glance
+    assert '비어 있는 PC <b class="num">0</b>' in h
 
 
 def test_line_link_carries_the_address_prefix(monkeypatch):
@@ -549,17 +560,11 @@ def test_line_link_carries_the_address_prefix(monkeypatch):
 
 def test_route_hands_the_line_to_the_pc_tab(monkeypatch):
     import console
-    import defaults
-    import tracker
     monkeypatch.setattr(console, "_load_snapshot", lambda: None)
     monkeypatch.setattr(pcs, "current_board", lambda now=None: _board())
-    conn = tracker.connect()
-    defaults.put(conn, "line.on", "1")
-    conn.commit()
-    conn.close()
     with helpers.LiveConsole() as c:
         _code, body = c.get(pc_view.PATH)
-    assert "<b>1</b> / 1" in _card(body, "lap")
+    assert HEAVY.format("비었다") in _card(body, "lap")
 
 
 # ── 트래픽 한도(이슈 #20768) ─────────────────────────────────────────────────
@@ -641,7 +646,11 @@ def test_cap_fields_are_blank_for_an_old_pc_and_a_new_one():
                      "받은 것과 보낸 것을 더한 양이다. 비우면 제한이 없다.", "최근 60분 동안 오간 양이다. 비우면 제한이 없다.",
                      "하루 한도와 1시간 한도에 함께 듣는다. 알림은 한도마다 하루 한 번이다. 도는 시험은 끝까지 가고, 하던 이슈는 다음 회차도 이 PC 에 뜬다"):
             assert word in panel, word
-        assert "가장 많이 쓴" not in panel and "최대 속도" not in panel
+        assert "가장 많이 쓴" not in panel
+        got = _inp(panel, "net_max_mbps")
+        assert 'value=""' in got and 'placeholder="제한 없음"' in got and 'min="1"' in got and 'max="100000"' in got and "required" not in got
+        assert panel.index('name="net_hour_gb"') < panel.index('name="net_max_mbps"') < panel.index('name="net_over"')
+        assert "최대 속도(Mbps)" in panel and "그 PC 에서 관리자 명령을 한 번 쳐야 듣는다" in panel
     assert "required" in _inp(_new_panel(h), "rank")
 
 
@@ -658,3 +667,56 @@ def test_settings_list_says_the_caps():
     assert pc_view._on_cells(ROW) == pc_view._on_cells({**ROW, "net_cap_gb": 0, "net_over": "alert"}) == ["가끔 켬"]
     assert pc_view._on_cells({**ROW, **CAPS, "net_over": "hold"}) == ["가끔 켬", "하루 20 GB", "1시간 5 GB"]
     assert pc_view._on_cells({**ROW, "net_hour_gb": 5, "net_over": "alert"}) == ["가끔 켬", "1시간 5 GB", "넘으면 알리기만"]
+
+
+# ── 최대 속도(이슈 #20768) ─────────────────────────────────────────────────
+
+def _top(net, want=20, version=12, st=None, **over):
+    st = {**_st(), "traffic": None} if st is None else st
+    if st.get("sample") is not None:
+        st = {**st, "sample": {**st["sample"], "version": version, "net_max": net}}
+    return _card(_page(pcs.board([{**ROW, "net_max_mbps": want, **over}], {"lap": st}, NOW)), "lap")
+
+
+def _nm(**kw):
+    return {"set": 20, "by": "tower", "unit": True, "ver": 1, "on": 20, "why": "", "what": "", **kw}
+
+
+def test_card_shows_the_max_speed_that_is_applied():
+    card = _top(_nm())
+    assert _kv(card, "최대 속도") == "<b>20 Mbps</b>"
+    assert card.index("<dt>최근 1시간</dt>") < card.index("<dt>최대 속도</dt>") and 'class="ck"' not in card
+
+
+def test_card_shows_why_the_max_speed_is_not_applied_and_the_command():
+    card = _top(_nm(unit=False, on=0))
+    assert _kv(card, "최대 속도") == '<b class="over">20 Mbps</b> <span class="u">아직 안 걸림</span>'
+    assert ('<ul class="ck"><li class="no"><p>속도를 묶는 관리자 프로그램이 이 PC 에 없다. 이 PC 에서 아래 명령을 한 번 친다</p>'
+            '<code class="cmd">sudo python3 ~/.local/share/watchdog-pc/pcagent.py net-max-install</code></li></ul>') in card
+    card = _top(_nm(why="error", what="<b>x", on=0))
+    assert '<li class="no"><p>거는 데 실패했다: &lt;b&gt;x. 30초마다' in card and "journalctl -u watchdog-netmax" in card
+
+
+def test_card_max_speed_without_a_reading():
+    for card in (_top(None), _top("garbage"), _top(_nm(), st={"kind": "conn", "err": "", "at": NOW, "last_ok_at": None,
+                                                              "sample": None, "hist": [], "traffic": None})):
+        assert _kv(card, "최대 속도") == '<b>20 Mbps</b> <span class="u">안 쟀음</span>'
+    assert "<dt>최대 속도</dt>" not in _top(_nm(on=0, set=0), want=0) and "<dt>최대 속도</dt>" not in _top(None, want=0)
+
+
+def test_delete_box_says_the_max_speed_stays_on_a_pc_that_is_off():
+    h = _panel(pc_view.settings_card("T", pcs.board([{**ROW, "net_max_mbps": 35}], {}, NOW)), "lap")
+    assert "최대 속도(35 Mbps)도 함께 푼다" in h and "sudo python3 /usr/local/sbin/watchdog-netmax net-max-remove" in h
+    assert "net-max-remove" not in _panel(pc_view.settings_card("T", pcs.board([ROW], {}, NOW)), "lap")
+
+
+def test_card_shows_a_limit_left_after_clearing(monkeypatch):
+    monkeypatch.setattr(pcs, "net_max_owner", lambda: _nm()["by"])
+    assert _kv(_top(_nm(), want=0), "최대 속도") == '<b class="over">20 Mbps</b> <span class="u">비웠는데 아직 걸려 있음</span>'
+
+
+def test_settings_list_and_form_say_the_max_speed():
+    assert pc_view._on_cells({**ROW, "net_max_mbps": 20}) == ["가끔 켬", "최대 20 Mbps"]
+    assert pc_view._on_cells({**ROW, **CAPS, "net_max_mbps": 20, "net_over": "alert"}) == ["가끔 켬", "하루 20 GB", "1시간 5 GB", "넘으면 알리기만", "최대 20 Mbps"]
+    h = _panel(pc_view.settings_card("T", pcs.board([{**ROW, "net_max_mbps": 35}], {}, NOW)), "lap")
+    assert 'value="35"' in _inp(h, "net_max_mbps")

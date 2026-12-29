@@ -653,3 +653,12 @@ def test_customer_names_env_wins_over_site(tmp_path, monkeypatch):
     assert pubgate._site_customer_file() == str(f)
     monkeypatch.setenv("WATCHDOG_CUSTOMER_NAMES", "")
     assert pubgate._site_customer_file() != str(f)
+
+
+def test_the_ci_lane_waits_for_the_machine_instead_of_being_refused(tmp_path, monkeypatch):
+    """맨 pytest 의 전체 시험은 루트 conftest 가 거절한다 — CI 와 새 클론이 부르는 이 레인은 기다려 돈다(이슈 #2669)."""
+    seen = []
+    monkeypatch.setattr(pubgate, "lane1_runs", lambda wd: [pubgate.Run("core", str(tmp_path), ["tests"], {"X": "1"})])
+    monkeypatch.setattr(pubgate.subprocess, "run", lambda argv, cwd, env: seen.append(env) or subprocess.CompletedProcess(argv, 0))
+    assert pubgate.run_lane1(str(tmp_path)) == 0
+    assert seen[0]["WATCHDOG_FULL_TEST_WAIT"] == "1" and seen[0]["X"] == "1"

@@ -82,6 +82,8 @@ def test_held_row_keeps_its_reason_visible_and_offers_no_kick(conn, monkeypatch)
 
 
 def test_card_shows_wait_reason_and_small_kick_only_for_approved(conn, monkeypatch):
+    import linestate
+    monkeypatch.setattr(linestate, "safe", lambda *a, **k: None)          # 줄을 읽었으면 줄의 말이 앞선다
     monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
     iid = tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, "feature", "초록")

@@ -36,7 +36,7 @@
     `off-plugins : 건너뜀` 줄만 찍고 판정은 그대로다 — 그래서 선언 marks 에 넣지 않는다
   · DB 문(이슈 #20676) — `door : 실행됨`. DB 를 가장 많이 쓰는 시험 몇 파일(`DOOR_TESTS`)을 진짜 문(`dbdoor.py`)을 거쳐 한 번 더
     돈다(`WATCHDOG_TEST_DOOR=1`, `tests/testdoor.py`). 관제소가 다른 PC 에 있을 때의 길이라 한 PC 에서만 돌면 깨져도 모른다.
-    전체 시험의 맨 끝에서만 돌고 1분 안이다. `--door` 를 준 판은 이미 전부 문을 지나니 `door : 건너뜀` 줄만 찍는다
+    전체 시험에서만 돌고 1분 남짓이다. `--door` 를 준 판은 이미 전부 문을 지나니 `door : 건너뜀` 줄만 찍는다
 
 claude-home 자리를 재는 레인(훅 `hooks/test_*.py`, `tools/laptop-run/tests/`)과 세션 호출을 노트북으로 넘기던 이음매는
 claude-home 게이트로 갔다(이슈 #2294 판 A 작업 4). laptop-run 은 claude-home 도구이고 2026-10-19 부터 꺼져 있다.
@@ -58,9 +58,11 @@ claude-home 게이트로 갔다(이슈 #2294 판 A 작업 4). laptop-run 은 cla
 그물은 게이트 밖이라, #731 판의 합격선 그물(항목표 거절·상태 표·출처 확인·증거판)이
 자동 레인에서 한 번도 안 돌았다. 스위트 전체가 20초 남짓이다.
 
-**병렬**: 관제소 레인은 `pytest-xdist` 가 있으면 `-n auto` 로 돈다(없으면 직렬 — 요약 끝에 그렇다고
-적는다). 직렬일 때 게이트 약 8~10분 중 6분이 이 레인이었고 코어는 평균 0.7개만 썼다(2026-10-15
-노트북 실측). 발행 게이트는 맨 앞에서 스레드로 띄워 짧은 점검과 겹치고, 둘이 끝난 뒤 나머지 레인이 돈다.
+**병렬**(이슈 #20770): 짧은 점검이 끝나면 나머지 레인이 모두 함께 뜨고, 줄은 정해진 차례로 찍는다. 관제소 레인은 `pytest-xdist` 가
+있으면 시험 파일을 `PARTS` 묶음으로 나눠 묶음마다 pytest 를 따로 띄운다(없으면 한 판을 직렬로 돌고 요약 끝에 그렇다고 적는다).
+한 판에 다 모으지 않는 까닭은 메모리다. xdist 는 워커마다 시험을 모두 모아 들고 있어, 워커를 늘릴수록 메모리가 작은 PC 가 스왑에
+갇힌다(12-28 의 lg 는 33분에 35% 를 돌았다). 가상 PC 시험은 묶음 밖에서 `VPC_CHAINS` 사슬로 돈다. 발행 게이트는 맨 앞에서 스레드로
+띄워 짧은 점검과 겹친다.
 
 **큐는 이 레인도 제 줄로 읽는다**: `diff-report : 실행됨` 이 다른 두 레인의 줄처럼
 `gate_marks` 에 있다. 이 판보다 먼저 갈라진 브랜치도 막히지 않는다 — 머지 워커는
@@ -91,7 +93,8 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
 
 **시한에만 끊긴 판은 종료코드 124 다**(이슈 #20631). 진 레인이 모두 처음 판의 pytest 시한에 끊긴 것이면 `판정 : RED(시한에 끊김)` 을
 찍고 124 로 끝난다 — 바쁜 때 느린 것이지 시험이 진 것이 아니라서, 머지 워커는 보류하고(`merge_worker.GATE_LATE_RC`) main 점검은
-못 쟀다고 읽는다. 다른 까닭으로 진 레인이 하나라도 있으면 1 이다. 재실행이 시한에 끊긴 레인은 처음 판에 진 시험이 있으니 1 이고,
+못 쟀다고 읽는다. 다른 까닭으로 진 레인이 하나라도 있으면 1 이다. 묶음 하나가 끊기고 다른 묶음에서
+진 시험이 있으면 그것만 한 번 더 돌려, 통과하면 끊긴 것이고 또 지면 요약 머리가 `rc=124` 인 빨강이다(이슈 #20770). 재실행이 시한에 끊긴 레인은 처음 판에 진 시험이 있으니 1 이고,
 훅 그물 파일의 시한도 1 이다.
 
 **짧은 점검을 먼저 돈다**(이슈 #20121): 발행 게이트와 `PRECHECK` 의 시험 파일(레인 줄 `짧은점검`), 개인 플러그인 시험
@@ -134,18 +137,21 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
 **`--here`**(이슈 #20228 판 3): 이 머신에서 그대로 돈다는 표지다. 어디에 있든 다 떼고(`strip_here`) 나머지는 그 인자가 없을
 때와 똑같이 돈다. 왜 있나 — Claude 세션이 부른 **전체 시험**(인자 없음·`--no-stop`·`--skip plugin-personal`)은 몇 분 동안 코어를 다 쓰므로
 등록 PC 로 보낸다(`send_argv` → `bin/pc-run claude-test --priority session -- <원래 인자>`). 보내는 것은 `__main__` 이 `os.execv` 로
-넘기는 한 자리뿐이고 `main` 은 보내지 않는다. **보내지 않는 경우**: env `WATCHDOG_TEST_HERE` 가 `1` 이다 · env `CLAUDECODE` 가 `1` 이 아니다(사람 터미널·
+넘기는 한 자리뿐이고 `main` 은 보내지 않는다. **보내지 않는 경우**: env `CLAUDECODE` 도 `WATCHDOG_TEST_HERE` 도 `1` 이 아니다(사람 터미널·
 배치·머지 워커) · 전체 시험이 아니다(`--only`·`--rerun`) · 부른 자리(cwd)의 저장소 뿌리가 이 관제소의 저장소 뿌리와 다르다(pc-run 은
-종류를 부른 자리 저장소의 선언에서 찾는다 — 다른 저장소에서 부르면 종류가 없고, 다른 워크트리에서 부르면 #750 경고가 와야 한다) · **고리를 막는 표지 셋** — `WATCHDOG_PCRUN_INSIDE`(pc-run 이 돌릴 때 PC 에서도 타워 자리·부른 자리에서도
-세운다)·`WATCHDOG_GATE_RUN`(게이트 안)·`PYTEST_CURRENT_TEST`(시험 안)(PC 에서만 붙는
+종류를 부른 자리 저장소의 선언에서 찾는다 — 다른 저장소에서 부르면 종류가 없고, 다른 워크트리에서 부르면 #750 경고가 와야 한다) · **이미 자리를 받은 표지** — `WATCHDOG_PCRUN_INSIDE`(pc-run 이 돌릴 때 PC 에서도 이 머신에서도
+세운다)·`WATCHDOG_GATE_RUN`(게이트 안)·`PYTEST_CURRENT_TEST`(시험 안)·`WATCHDOG_LINE_TURN`(발행)·`ESQ_TEST_LOW_PRIO`(머지 워커와 main 점검이 `heavy.lock` 을 쥔 채
+제 손으로 부른 명령 — 보내면 제 잠금을 기다린다)(PC 에서만 붙는
 `WATCHDOG_PCRUN_PC` 는 고리 막이가 아니라 레인 시한 표지다 — `lane_timeout`). 머지 게이트 선언(`.watchdog/repo.toml`)의 명령에
 `--here` 가 이미 들어 있어(게이트가 `pc-run` 으로 보내면 PC 쪽 명령이 또 `--here` 를 붙인다 — 두 번 와도 같다) 게이트·main 전체
 시험은 이 길로 다시 보내지 않는다. **세션의 `--here` 는 막이가 아니다**(이슈 #20545) — 게이트 선언의 명령을 그대로 옮겨 적은
-세션이 노는 PC 를 두고 타워에서 돌던 자리라, 세션이 부른 전체 시험은 `--here` 여도 pc-run 이 고르고(타워가 한가하면 타워 자리에서 돈다) 한 줄로
-알린다. pc-run 이 69(인프라 실패)로 끝나면 `WATCHDOG_TEST_HERE=1` 을 앞에 붙여 여기서 돈다.
+세션이 노는 PC 를 두고 타워에서 돌던 자리라, 세션이 부른 전체 시험은 `--here` 여도 pc-run 이 줄에 세우고(타워 차례가 오면 타워에서 돈다) 한 줄로
+알린다. `WATCHDOG_TEST_HERE=1` 을 앞에 붙인 전체 시험은 이 머신에서 돈다 — 바로 돌지 않고 `pc-run --only-here` 로 이 머신의 차례를 받는다(이슈 #2669. 줄이
+부른 시험과 겹치지 않는다). pc-run 이 69(인프라 실패)로 끝났으면 잰 것이 없다: 끝 줄의 까닭이 다른 PC 면 이것으로 다시 부르고, 이 머신의 시험이 안
+끝난 것이면 끝난 뒤에 다시 부른다. 일부만 도는 것(`--only`·`--rerun`)은 이 표지와 상관없이 바로 돈다.
 
     python3 bin/claude-test        # 관제소 디렉터리에서
-    WATCHDOG_TEST_HERE=1 python3 bin/claude-test  # 세션에서 — 보내지 않고 여기서. 세션은 넓게 바꾼 일에서 한 번만(이슈 #20708)
+    WATCHDOG_TEST_HERE=1 python3 bin/claude-test  # 이 머신의 차례를 받아 여기서. 세션은 넓게 바꾼 일에서 한 번만(이슈 #20708)
     python3 bin/claude-test --only precheck
     python3 bin/claude-test --only pubgate
     python3 bin/claude-test --skip plugin-personal
@@ -153,9 +159,11 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
     python3 bin/claude-test --door
     python3 bin/claude-test --rerun 'pytest=tests/test_keys.py::test_x[a - b]' plugin-hooks=test_code_inbox.py
 """
+import contextlib
 import glob
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -196,16 +204,16 @@ def personal_dir(wd=None):
 
 PERSONAL = personal_dir()                       # 개인 플러그인 자리(레인 (3)) — 빈 값이면 「건너뜀」
 PLUGIN_HOOKS = os.path.join("tests", "plugin_hooks")    # 플러그인 훅 그물 자리(관제소 디렉터리 기준)
-# 타워 pytest 레인 시한(안전 상수). 통과한 판이 바쁜 날 13~22분이라(이슈 #20631, 12-22 실측) 그보다 넉넉하다 — 우선순위를 낮춘
+# 타워 pytest 레인 시한(안전 상수). 통과한 판의 이 레인이 약 19분이라(이슈 #20770, 12-29 실측) 그보다 넉넉하다 — 우선순위를 낮춘
 # 게이트(`claude_run.low_prio_prefix`)는 바쁜 때 더 느리다. 정말 멈춘 시험을 끊는 몫만 한다. 이 값을 올리면 `.watchdog/repo.toml`
-# `[gate] timeout` 도 함께 본다 — 앞 레인(약 50초)과 뒤 레인 넷(약 150초)을 더해 게이트 시한 안이어야 워커가 통째로 끊기 전에
+# `[gate] timeout` 도 함께 본다 — 앞의 짧은 점검(약 70초)을 더해 게이트 시한 안이어야 워커가 통째로 끊기 전에
 # 레인이 끊겨 돌던 시험이 로그에 남는다(`tests/test_claude_test_gate.py`).
 PYTEST_TIMEOUT_SEC = 2100
 # PC 안(`WATCHDOG_PCRUN_PC=1`, pc-run 이 PC 로 보낸 실행 — `pcagent.run_env` 만 붙인다)의 pytest 레인 시한(이슈 #20228 판 4,
-# 안전 상수). PC 는 타워보다 느리다. 올리면 main 점검의 PC 마감(`maincheck.MAINCHECK_PC_DEADLINE_S`)도 함께 본다.
-# 되보내기 막이인 `WATCHDOG_PCRUN_INSIDE` 로 가르지 않는다 — 타워 자리·부른 자리로 돌 때(`pcrun.run_local`)도 붙어, 타워의
+# 안전 상수). PC 는 타워보다 느리다 — 2700초로는 lg 로 간 main 시험이 사흘 동안 하나도 못 끝났다(이슈 #2669). 올리면 main 점검의 PC 마감(`maincheck.MAINCHECK_PC_DEADLINE_S`)도 함께 본다.
+# 되보내기 막이인 `WATCHDOG_PCRUN_INSIDE` 로 가르지 않는다 — 이 머신에서 돌 때(`pcrun.run_local`)도 붙어, 타워의
 # 머지 게이트가 이 값을 받으면 게이트 시한(`[gate] timeout`)을 넘겨 끊긴 레인의 기록이 안 남는다.
-PYTEST_TIMEOUT_PC_SEC = 2700
+PYTEST_TIMEOUT_PC_SEC = 3600
 # 재실행 한 번의 시한(이슈 #1322) — 몇 개만 돈다. 처음 판의 시한을 그대로 주면 재실행이 걸려 서는 순간 게이트 전체가
 # 머지 워커의 게이트 시한을 넘긴다. 넘기면 레인은 빨강 그대로다.
 RERUN_TIMEOUT_SEC = 300
@@ -242,19 +250,49 @@ def verdict(lanes):
 # 컨트롤러가 워커의 시작·끝을 같은 훅으로 받는다. 요약 꼴: `pytest 타임아웃(900초) · 돌던 시험 N개: <nodeid>(<초>초째), … ·
 # 오래 걸린 시험: <nodeid>(<초>초), … · 끝난 시험 M개`. 머지 워커(`gatefail.timed_out`)가 이 꼴을 읽어 실패 줄에 싣는다.
 TIMELINE_MODULE = "_wd_gate_timeline"
-TIMELINE_RUNNING_MAX = 8        # 요약에 싣는 돌던 시험 상한 — 워커(최대 6)보다 넉넉하게
+TIMELINE_RUNNING_MAX = 8        # 요약에 싣는 돌던 시험 상한 — 오래 돈 차례라 멈춘 것이 앞에 선다
 TIMELINE_SLOWEST_MAX = 3        # 요약에 싣는 오래 걸린 시험 수
 STACK_AFTER_SEC = 600           # 시험 하나가 이만큼 안 끝나면 그 프로세스의 모든 스레드가 선 자리를 적어 둔다 — 판이 시한에 끊기면 로그에 낸다(이슈 #20676).
                                 # 큐 3391·3393 은 시험 하나가 868초·1,126초 멈춘 채 끊겼는데 이름만 남아 어디서 멈췄는지 알 길이 없었다
 STACK_LINES_MAX = 120
-_TIMELINE_PLUGIN = r'''
-import faulthandler, json, os, time
+# 관제소 레인의 묶음(이슈 #20770). xdist 는 워커마다 시험 5만 건을 모두 모으고 들고 있어(CPU 15초·0.6GB — 고정물 표를 줄인 뒤의 값이다) 메모리가
+# 모자란 PC 는 스왑에 갇힌다. 그래서 시험 파일을 이름의 지문으로 `PARTS` 묶음에 나누고, 묶음마다 따로 뜬 pytest 가 `PART_WORKERS` 워커로 제 파일만
+# 모은다. 파일은 빠짐없이 한 묶음에 든다 — 목록을 짓지 않고 pytest 가 파일을 만날 때 제 것인지 셈한다(`part_of`). 나란히 도는 수는 `_slots` 다.
+# 가상 PC 시험(`test_vpc_*`)은 `VPC_CHAINS` 사슬이 묶음 밖에서 처음부터 함께 돈다: 한 사슬 안에서는 한 벌씩 서고 대부분 기다리는 시험이라 코어를
+# 안 먹는데, 하나로 이으면 한가한 기계에서도 18분이라 레인의 바닥이 된다. 사슬마다 제 자리(`tests/vpc` 의 `SEAT_ENV`)를 쥔다.
+PARTS = 16
+PART_WORKERS = 4
+VPC_CHAINS = 3
+VPC_SEAT_ENV = "WATCHDOG_VPC_SEAT"
+# 사슬 셋의 길이를 맞춘 표(12-29 lg 에서 잰 초: 0번 533, 1번 543, 2번 528). 여기 없는 새 파일은 이름의 지문으로 간다.
+VPC_CHAIN = {"test_vpc_home.py": 0, "test_vpc_seat.py": 0, "test_vpc_code.py": 0,
+             "test_vpc_decide.py": 1, "test_vpc_repos.py": 1, "test_vpc_launch.py": 1,
+             "test_vpc_move.py": 2, "test_vpc_links.py": 2, "test_vpc_mirror.py": 2, "test_vpc_door.py": 2}
+# 이름의 지문이 무거운 파일 셋을 한 묶음에 몰아, 그 묶음만 990초를 돌았다(12-29 타워, 다른 묶음은 181~502초). 가장 무거운 것을 가벼운 묶음으로 옮긴다.
+HEAVY_PART = {"test_hold_js.py": 1}
+_TIMELINE_PLUGIN = f"CHAIN, HEAVY = {VPC_CHAIN!r}, {HEAVY_PART!r}\n" + r'''
+import faulthandler, json, os, time, zlib
 
 _path, _out, _stack, _after = "", None, None, 0.0
 
 
+def part_of(name, parts, chains):
+    if name.startswith("test_vpc_"):
+        return "vpc%d" % (CHAIN.get(name, zlib.crc32(name.encode())) % chains)
+    return str(HEAVY.get(name, zlib.crc32(name.encode())) % parts)
+
+
+def pytest_ignore_collect(collection_path, config):
+    want = config.getoption("--wd-gate-part")
+    if want and collection_path.suffix == ".py":
+        me, parts, chains = want.split("/")
+        if part_of(collection_path.name, int(parts), int(chains)) != me:
+            return True
+
+
 def pytest_addoption(parser):
     parser.addoption("--wd-gate-timeline", default="", help="claude-test 가 끊긴 판의 시험 기록을 읽는 파일")
+    parser.addoption("--wd-gate-part", default="", help="이 묶음의 파일만 모은다 — <묶음>/<묶음 수>/<가상 PC 사슬 수>")
     parser.addoption("--wd-gate-stack", default=0.0, type=float, help="시험 하나가 이 초를 넘기면 스레드마다의 자리를 적는다")
 
 
@@ -627,20 +665,121 @@ def _plugin_env(env):
     return base
 
 
+class _Slots:
+    """이 기계에서 나란히 돌 xdist 판의 수 — 코어 `PART_WORKERS` 개에 하나. 기다리는 차례는 온 차례다."""
+
+    def __init__(self, n=None):
+        n = n or max(1, len(os.sched_getaffinity(0)) // PART_WORKERS)
+        self.n, self._free, self._line, self._mu = n, n, [], threading.Condition()
+
+    def __enter__(self):
+        me = object()
+        with self._mu:
+            self._line.append(me)
+            self._mu.wait_for(lambda: self._free and self._line[0] is me)
+            self._line.pop(0)
+            self._free -= 1
+            self._mu.notify_all()
+
+    def __exit__(self, *_):
+        with self._mu:
+            self._free += 1
+            self._mu.notify_all()
+
+
+_slots = _Slots()
+
+
+def _parts():
+    """관제소 레인의 묶음 → `(더할 pytest 인자, 더할 env)` 들. 가상 PC 사슬은 xdist 없이 돈다(`_slots` 를 안 쥔다)."""
+    par = xdist_args()
+    par = ["-n", str(PART_WORKERS), *par[2:]]
+    out = [([f"--wd-gate-part=vpc{i}/{PARTS}/{VPC_CHAINS}"], {VPC_SEAT_ENV: str(i)}) for i in range(VPC_CHAINS)]
+    return out + [([f"--wd-gate-part={i}/{PARTS}/{VPC_CHAINS}", *par], {}) for i in range(PARTS)]
+
+
+_COUNT = re.compile(r"(\d+) ([a-z]+(?: [a-z]+)?)")
+
+
+def merged(ps, sec):
+    """나란히 돈 묶음의 결과들 → 한 판이 돈 것과 같은 꼴의 `CompletedProcess`. 끝줄은 건수를 더한 결과 줄이다. 모을 것이 없던 묶음(rc=5)은 다른
+    묶음이 돌았으면 진 것이 아니다. 시험이 진 것(1) 말고 다른 까닭으로 선 묶음이 있으면 그 종료코드가 판의 것이다 — 안 돈 시험이 있다."""
+    if len(ps) == 1:
+        return ps[0]
+    rcs = [p.returncode for p in ps]
+    if any(rc != 5 for rc in rcs):
+        rcs = [rc for rc in rcs if rc != 5]
+    sums, loose = {"failed": 0}, []
+    for p in ps:
+        said = lane_summary(p.stdout, p.stderr)
+        line = _RESULT_LINE.match(said.split(" · ")[0])
+        for n, what in _COUNT.findall(line.group(1).rpartition(" in ")[0]) if line else ():
+            what = {"error": "errors", "warning": "warnings", "subtest passed": "subtests passed"}.get(what, what)
+            sums[what] = sums.get(what, 0) + int(n)
+        # 결과 줄이 없거나(죽은 pytest) 시험이 진 것 말고 다른 까닭으로 선 묶음은 제 말을 원인으로 남긴다
+        if p.returncode not in (0, 1, 5) or not line:
+            loose.append(said)
+        # 결과 줄 없이 0·1 로 끝난 pytest 는 도중에 사라진 것이다(시험이 `os._exit` 를 불렀다) — 남은 시험이 안 돌았는데 다른 묶음의 초록이 덮지 않게
+        if p.returncode in (0, 1) and not line:
+            rcs.append(3)
+    rc = next((r for r in rcs if r not in (0, 1)), max(rcs))
+    counts = ", ".join(f"{n} {what}" for what, n in sums.items() if n) or "no tests ran"
+    err = "".join(f"ERROR: {' '.join(x.split())}\n" for x in loose[:3])
+    return subprocess.CompletedProcess(ps[0].args, rc, "\n".join(p.stdout or "" for p in ps) + f"\n{counts} in {sec:.2f}s\n",
+                                       err + "\n".join(p.stderr or "" for p in ps))
+
+
+def _run_parts(argv, parts, place, end, **kw):
+    """`argv` 를 묶음마다 하나씩 나란히 돌린다 → (끝난 것들, 시한에 끊긴 수, 기록 파일들). `parts` 는 `(더할 인자, 더할 env)` 들이고 하나뿐이면 예전의
+    한 판이다. `end`(단조 시각)가 모든 묶음의 시한이다 — 그때까지 차례가 안 온 묶음도 끊긴 것이다."""
+    got, lines = [None] * len(parts), [os.path.join(place, f"timeline-{i}.jsonl") for i in range(len(parts))]
+
+    def one(i):
+        more, env = parts[i]
+        cmd = [*argv, f"--wd-gate-timeline={lines[i]}", *more]
+        with _slots if "-n" in cmd else contextlib.nullcontext():
+            left = end - time.monotonic()
+            if left <= 0:
+                return None
+            try:
+                return subprocess.run([*cmd, *_short_base()], capture_output=True, text=True, timeout=math.ceil(left), **{**kw, "env": {**kw["env"], **env}})
+            except subprocess.TimeoutExpired:
+                return None
+
+    def keep(i):
+        try:
+            got[i] = one(i)
+        except Exception as e:      # noqa: BLE001 — 스레드에서 난 예외는 아래에서 부른 쪽으로 던진다
+            got[i] = e
+    ts = [threading.Thread(target=keep, args=(i,), daemon=True) for i in range(len(parts))]
+    for t in ts:
+        t.start()
+        time.sleep(0.01 if len(ts) > 1 else 0)       # 줄은 온 차례다 — 적은 차례대로 세운다
+    for t in ts:
+        t.join()
+    for x in got:
+        if isinstance(x, Exception):
+            raise x
+    done = [p for p in got if p is not None]
+    return done, len(got) - len(done), lines
+
+
 def _secs(x):
     return f"{x:.0f}" if x >= 10 else f"{x:.1f}"
 
 
-def timeline_note(path, now=None):
-    """기록 파일 → 끊긴 레인 요약에 덧붙일 글(` · ` 로 시작, 이슈 #20218). 끝나지 않은 시험은 오래 돈 차례로 `<nodeid>(<초>초째)`,
+def timeline_note(*paths, now=None):
+    """기록 파일들 → 끊긴 레인 요약에 덧붙일 글(` · ` 로 시작, 이슈 #20218). 끝나지 않은 시험은 오래 돈 차례로 `<nodeid>(<초>초째)`,
     끝난 시험 가운데 가장 오래 걸린 것은 `<nodeid>(<초>초)` 다. 기록이 없으면 그렇다고 적는다 — 수집 중에 끊긴 판이다."""
     now = time.time() if now is None else now
     started, spent, done = {}, {}, set()
-    try:
-        with open(path, encoding="utf-8") as f:
-            rows = [json.loads(ln) for ln in f if ln.strip()]
-    except (OSError, ValueError):
-        rows = []
+    rows = []
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as f:
+                rows += [json.loads(ln) for ln in f if ln.strip()]
+        except (OSError, ValueError):
+            pass
     for kind, nodeid, dur, at in (r for r in rows if isinstance(r, list) and len(r) == 4):
         if kind == "start":
             started.setdefault(nodeid, at)
@@ -676,7 +815,7 @@ def say_stacks(path):
                 print(f"[claude-test] 멈춘 자리 · {ln}", flush=True)
 
 
-def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
+def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None, parts=None):
     """(초록?, 요약, 진 테스트 줄들, flaky (nodeid, 처음 사유) 쌍들). **수집 0건은 초록이 아니다** — 경로
     오타·수집 오류가 'nothing to do' 로 접혀 통과로 읽히는 걸 막는다(pytest
     는 수집 0건에 rc=5 를 내지만, 그 값에만 기대면 설정 한 줄로 뒤집힌다).
@@ -686,7 +825,8 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
     pytest 레인 전부(관제소·프로젝트 플러그인·개인 플러그인·diff-report)가 이 한 벌을 쓴다 — claude-home 게이트
     (`scripts/claude-home-test`)도 모듈로 실어 빌려 쓴다(이름과 꼴을 지켜라). `env` 를 주면 자식이 그 env 로 돈다(없으면
     물려받는다). `timeout` 은 처음 판의 시한(초), 없으면 `lane_timeout`(PC 안 — `WATCHDOG_PCRUN_PC=1` — 이면 `PYTEST_TIMEOUT_PC_SEC`, 타워 pc-run 을 포함해 그 밖은 `PYTEST_TIMEOUT_SEC`)이다.
-    `python` 은 자식 인터프리터다(없으면 이 파이썬) — `spk` 레인만 제 venv 를 준다.
+    `python` 은 자식 인터프리터다(없으면 이 파이썬) — `spk` 레인만 제 venv 를 준다. `parts`(`_parts`)를 주면 같은 대상을 묶음으로 나눠 나란히
+    돌고, 판정과 재실행은 다 끝난 뒤 합친 결과(`merged`)로 한 번 한다 — 진 것이 몇 건인지는 묶음이 아니라 레인으로 센다.
 
     넷째 값은 재실행이 초록이면 넘긴 것 전부다. 졌으면(많이 져서 재실행하지 않은 판도, 이슈 #20723) 진 줄이 처음 사유를 다 못 말한 것만이다(이슈 #20621) — 단문 요약이
     사유를 자르거나 빼는데 출력은 여기서 버려진다. 진 줄에 사유를 이어 붙이지 않는다: `gatefail._nodeid` 가 사유 속 `]` 를
@@ -701,16 +841,18 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
         return False, f"테스트 디렉토리가 없다 — {cwd} 경로를 확인해라", [], []
     timeout = timeout or lane_timeout(os.environ)
     with tempfile.TemporaryDirectory(prefix="claude-test-timeline-") as place:
-        timeline = os.path.join(place, "timeline.jsonl")
-        try:
-            p = subprocess.run(
-                [python or sys.executable, "-m", "pytest", *targets, "-q", "-rfE",
-                 "--color=no", "-p", TIMELINE_MODULE, f"--wd-gate-timeline={timeline}", f"--wd-gate-stack={STACK_AFTER_SEC}", *_short_base()],
-                cwd=cwd, capture_output=True, text=True,
-                timeout=timeout, env=_gate_env(_plugin_env(env)))
-        except subprocess.TimeoutExpired:
-            say_stacks(timeline)
-            return False, f"{_LATE_HEAD}{timeout}초){timeline_note(timeline)}", [], []
+        t0 = time.monotonic()
+        done, late, lines = _run_parts(
+            [python or sys.executable, "-m", "pytest", *targets, "-q", "-rfE", "--color=no", "-p", TIMELINE_MODULE,
+             f"--wd-gate-stack={STACK_AFTER_SEC}"], parts or [([], {})], place, t0 + timeout, cwd=cwd, env=_gate_env(_plugin_env(env)))
+        cut = ""
+        if late:
+            for path in lines:
+                say_stacks(path)
+            if not any(p.returncode not in (0, 5) for p in done):
+                return False, f"{_LATE_HEAD}{timeout}초){timeline_note(*lines)}", [], []
+            cut = f" · 시한 {timeout}초에 끊긴 묶음 {late}개{timeline_note(*lines)}"       # 진 시험이 있으면 시한이 그것을 가리지 않는다
+        p = merged(done, time.monotonic() - t0)
     text = (p.stdout or "") + (p.stderr or "")
     summary = lane_summary(p.stdout, p.stderr)
     failed = failed_lines(text)
@@ -719,13 +861,17 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
         ids = _rerun_targets(failed, text, reasons=why) if p.returncode == 1 else None
         said = {_nodeid(l): l for l in failed}
         untold = [(i, w) for i, w in why.items() if w and w.split(" / ")[0] not in said.get(i, "")]
+        # 끊긴 묶음이 있으면 rc 를 1 로 적지 않는다: 읽는 쪽(`gatefail.parse`)은 rc=1 을 「다 돌고 졌다」로 읽어, 진 것만 다시 재서 통과하면 초록으로 친다
+        rc = LATE_RC if cut and p.returncode == 1 else p.returncode
         if ids is None:
-            return False, f"rc={p.returncode} · {summary}", failed, untold[:FAILED_LINES_MAX]
+            return False, f"rc={rc} · {summary}{cut}", failed, untold[:FAILED_LINES_MAX]
         ok, last = _rerun(cwd, ids, env, python)
+        if ok and cut:          # 진 것은 흔들림이었고 남은 것은 시한뿐이다 — 안 돈 시험이 있으니 초록은 아니다
+            return False, f"{_LATE_HEAD}{timeout}초){timeline_note(*lines)} · 다시 돌려 통과한 시험 {len(ids)}건: {', '.join(ids)}", [], []
         if ok:
             return (True, f"{summary} · 재실행 초록(flaky {len(ids)}건)", [],
                     [(i, why.get(i, "")) for i in ids])
-        return (False, f"rc={p.returncode} · {summary} · 재실행도 빨강({last})", failed, [u for u in untold if u[0] in ids])
+        return (False, f"rc={rc} · {summary}{cut} · 재실행도 빨강({last})", failed, [u for u in untold if u[0] in ids])
     if "passed" not in text:
         return False, (f"통과 건수를 못 읽었다 — 수집 0건일 수 있다 · "
                        f"{summary}"), failed, []
@@ -799,11 +945,11 @@ def lane_place(lane, plugin=None):
 
 def run_pytest():
     """레인 (1) 관제소 — `tests/`, 관제소 트리로 옮긴 커밋 마스커 `secret-scrub/tests`(결정 1083.6), 일반
-    팀 플러그인 테스트(이슈 #929). 프로젝트 플러그인은 켜지 않고 바깥 경로도 없다(발행본이 받는 꼴). 한
-    프로세스로 돌고 게이트 줄은 `pytest : 실행됨` 이다."""
+    팀 플러그인 테스트(이슈 #929). 프로젝트 플러그인은 켜지 않고 바깥 경로도 없다(발행본이 받는 꼴). xdist 가
+    있으면 묶음(`_parts`)으로 나눠 돌고, 없으면 한 프로세스로 돈다. 게이트 줄은 어느 쪽이든 `pytest : 실행됨` 하나다."""
     cwd, env = lane_place("pytest")
     par = xdist_args()
-    ok, summary, failed, flaky = _pytest_lane(cwd, *_lane1("core").targets, *par, env=env)
+    ok, summary, failed, flaky = _pytest_lane(cwd, *_lane1("core").targets, env=env, parts=_parts() if par else None)
     return ok, summary if par else f"{summary} · 직렬(xdist 없음)", failed, flaky
 
 
@@ -869,8 +1015,9 @@ def run_off_plugins():
     if not runs:
         return "건너뜀", "시험이 있는 기본으로 꺼진(OFF_BY_DEFAULT) 플러그인이 없다", [], []
     green, summaries, failed, flaky = True, [], [], []
+    par = ["-n", str(PART_WORKERS), *xdist_args()[2:]] if xdist_args() else []
     for r in runs:
-        ok, summary, bad, shaky = _pytest_lane(r.cwd, *r.targets, env=_core_env(r.env))
+        ok, summary, bad, shaky = _pytest_lane(r.cwd, *r.targets, *par, env=_core_env(r.env))
         green = green and ok
         summaries.append(f"{r.name.removeprefix('off-')}: {summary}")
         failed += bad
@@ -1438,9 +1585,9 @@ def python_argv(path, rest, me=os.path.abspath(__file__), running=sys.executable
     return [full, me, PYTHON_FLAG, path, *rest]
 
 
-# 이 env 가 하나라도 있으면 이미 보내진 뒤이거나 게이트·시험 안이다 — 또 보내면 고리다(머리말 `--here`).
-HERE_ENV = "WATCHDOG_TEST_HERE"      # `1` 이면 세션의 전체 시험도 보내지 않고 이 자리에서 돈다(이슈 #20545)
-_NO_SEND_ENV = ("WATCHDOG_PCRUN_INSIDE", "WATCHDOG_GATE_RUN", "PYTEST_CURRENT_TEST")
+HERE_ENV = "WATCHDOG_TEST_HERE"      # `1` 이면 전체 시험이 이 머신의 차례를 받아 여기서 돈다(이슈 #20545·#2669)
+# 이 env 가 하나라도 있으면 이미 보내진 뒤이거나 게이트·시험 안이다 — 또 보내면 고리이거나 제가 쥔 잠금을 기다린다(머리말 `--here`).
+_NO_SEND_ENV = ("WATCHDOG_PCRUN_INSIDE", "WATCHDOG_GATE_RUN", "PYTEST_CURRENT_TEST", "WATCHDOG_LINE_TURN", "ESQ_TEST_LOW_PRIO")
 
 
 def _same_repo_top(cwd, wd):
@@ -1450,17 +1597,20 @@ def _same_repo_top(cwd, wd):
 
 
 def send_argv(argv, env, wd, python=sys.executable, cwd=None):
-    """Claude 세션이 부른 전체 시험이면 `bin/pc-run` 으로 보낼 명령, 아니면 None(여기서 돈다). env·인자를 먼저 보고,
+    """Claude 세션이 부르거나 `HERE_ENV` 를 붙인 전체 시험이면 `bin/pc-run` 으로 보낼 명령(뒤의 것은 이 머신의 차례만 받는다), 아니면 None(여기서 돈다). env·인자를 먼저 보고,
     마지막에 부른 자리(`cwd`, 기본 지금 자리)의 저장소 뿌리가 `wd` 의 뿌리와 같을 때만 보낸다 — pc-run 은 종류를 부른 자리
     저장소의 선언에서 찾으므로, 다른 저장소·다른 워크트리에서 부르면 여기서 돈다(#750 경고도 그때 산다)."""
     rest, _here = strip_here(list(argv))      # 세션의 전체 시험은 `--here` 여도 보낸다(머리말 `--here`)
-    if env.get(HERE_ENV) == "1" or env.get("CLAUDECODE") != "1" or any(env.get(k) for k in _NO_SEND_ENV):
+    only_here = env.get(HERE_ENV) == "1"
+    if not only_here and env.get("CLAUDECODE") != "1" or any(env.get(k) for k in _NO_SEND_ENV):
         return None
     if rest not in ([], ["--no-stop"]) and _skip_arg(rest) is None:
         return None
     if not _same_repo_top(cwd or os.getcwd(), wd):
         return None
-    return [python, os.path.join(wd, "bin", "pc-run"), "claude-test", "--priority", "session", "--", *rest]
+    if not os.path.isfile(os.path.join(wd, ".watchdog/repo.toml")):      # 공개본에는 선언이 없다 — pc-run 이 종류를 못 찾는다
+        return None
+    return [python, os.path.join(wd, "bin", "pc-run"), "claude-test", "--priority", "session", *(["--only-here"] if only_here else []), "--", *rest]
 
 
 def main_pubgate_only():
@@ -1549,30 +1699,32 @@ def main(argv=()):
         word, rc = verdict(lanes)
         print(f"[claude-test] 판정 : {word}")
         return rc
-    ok_py, sum_py, failed_py, flaky_py = run_pytest()
-    _print_pytest_lane("pytest", ok_py, sum_py, failed_py, flaky_py)
-    # 새 줄 이름에 `pytest` 를 넣지 마라(아래 diff-report 와 같은 이유 — 마크는 부분 글자로 읽힌다).
-    ok_pp, sum_pp, failed_pp, flaky_pp = run_plugin_project()
-    _print_pytest_lane(project_lane(), ok_pp, sum_pp, failed_pp, flaky_pp)
-    ok_ps, sum_ps = True, ""                      # `--skip` 한 레인·개인 묶음 없음은 판정에서 빠진다
-    if "plugin-personal" not in skip:
-        if PERSONAL:
-            ok_ps, sum_ps, failed_ps, flaky_ps = run_plugin_personal()
-            _print_pytest_lane("plugin-personal", ok_ps, sum_ps, failed_ps, flaky_ps)
+    # 레인을 함께 돌리고 줄은 정해진 차례로 찍는다(이슈 #20770). xdist 로 도는 판은 `_slots` 를 나눠 쓰고, 짧은 레인이 앞에 서야 끝에 혼자 남지 않아
+    # 관제소 레인을 맨 뒤에 띄운다. 새 줄 이름에 `pytest` 를 넣지 마라(마크는 부분 글자로 읽힌다).
+    # `--skip` 한 레인과 개인 묶음이 없는 체크아웃의 개인 레인은 판정에서 빠진다.
+    personal = "plugin-personal" not in skip
+    run = {OFF_LANE: lambda: run_off_plugins(), "plugin-personal": lambda: run_plugin_personal(), DOOR_LANE: lambda: run_door(),
+           project_lane(): lambda: run_plugin_project(), "plugin-hooks": lambda: run_plugin_hooks(), "diff-report": lambda: run_diff_report(),
+           "pytest": lambda: run_pytest()}
+    if not (personal and PERSONAL):
+        del run["plugin-personal"]
+    waits = {}
+    for name, fn in run.items():
+        skippable = name in (OFF_LANE, DOOR_LANE)
+        waits[name] = _in_thread(f"{name}-lane", fn, lambda why, no="실패" if skippable else False: (no, why, [], []))
+    for name in ("pytest", project_lane(), "plugin-personal", "plugin-hooks", "diff-report", OFF_LANE, DOOR_LANE):
+        if name not in waits:
+            if personal:
+                print("[claude-test] plugin-personal : 건너뜀 · 개인 묶음이 없는 체크아웃(config.PERSONAL_SRC 빈 값)"
+                      " — 큐 마크를 찍지 않는다")
+            continue
+        state, summary, failed, flaky = waits[name]()
+        if name in (OFF_LANE, DOOR_LANE):
+            _print_skippable_lane(name, state, summary, failed, flaky)
+            state = state != "실패"
         else:
-            print("[claude-test] plugin-personal : 건너뜀 · 개인 묶음이 없는 체크아웃(config.PERSONAL_SRC 빈 값)"
-                  " — 큐 마크를 찍지 않는다")
-    ok_ph, sum_ph, failed_ph, flaky_ph = run_plugin_hooks()
-    _print_pytest_lane("plugin-hooks", ok_ph, sum_ph, failed_ph, flaky_ph)
-    ok_dr, sum_dr, failed_dr, flaky_dr = run_diff_report()
-    _print_pytest_lane("diff-report", ok_dr, sum_dr, failed_dr, flaky_dr)
-    off = run_off_plugins()
-    _print_skippable_lane(OFF_LANE, *off)
-    door = run_door()
-    _print_skippable_lane(DOOR_LANE, *door)
-    lanes += [lane_result(not ok, summary) for ok, summary in (
-        (ok_py, sum_py), (ok_pp, sum_pp), (ok_ps, sum_ps), (ok_ph, sum_ph), (ok_dr, sum_dr), (off[0] != "실패", off[1]),
-        (door[0] != "실패", door[1]))]
+            _print_pytest_lane(name, state, summary, failed, flaky)
+        lanes.append(lane_result(not state, summary))
     if warn:
         print(f"[claude-test] 경고 : {warn}")
     word, rc = verdict(lanes)
@@ -1600,8 +1752,10 @@ if __name__ == "__main__":
     if _send and _door:
         _send.append(DOOR_FLAG)
     if _send:
-        if strip_here(sys.argv[1:])[1]:
-            print(f"[claude-test] 안내 - 세션의 전체 시험이라 --here 를 무시하고 pc-run 이 PC 를 고른다. 꼭 여기서 돌려야 하면 {HERE_ENV}=1 을 앞에 붙인다",
+        if os.environ.get(HERE_ENV) == "1":
+            print("[claude-test] 안내 - 이 머신의 차례를 받아 여기서 돈다(pc-run --only-here)", flush=True)
+        elif strip_here(sys.argv[1:])[1]:
+            print(f"[claude-test] 안내 - 세션의 전체 시험이라 --here 를 무시하고 pc-run 이 PC 를 고른다. 꼭 이 머신에서 돌려야 하면 {HERE_ENV}=1 을 앞에 붙인다",
                   flush=True)
         os.execv(_send[0], _send)
     if _py:

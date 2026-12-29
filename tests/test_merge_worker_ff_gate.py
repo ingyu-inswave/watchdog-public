@@ -22,9 +22,16 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
+import helpers  # noqa: E402
 import merge_worker  # noqa: E402
 import tracker  # noqa: E402
 from test_merge_worker import GREEN_OUT, _sh, conn, repo  # noqa: E402,F401
+
+
+@pytest.fixture(autouse=True)
+def _seat(monkeypatch):
+    """요청은 이 머신에서 차례를 받았다 — 줄에 서는 몫은 `test_merge_worker_line.py` 가 잰다."""
+    helpers.take_seat(monkeypatch)
 
 MERGE_SIDE = "Merge branch 'develop'"
 

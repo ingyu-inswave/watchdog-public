@@ -203,10 +203,23 @@ def test_taken_out_leaves_busy_out():
     assert set(pcs.TAKEN_OUT) <= set(pcs.REASONS) and "busy" not in pcs.TAKEN_OUT
 
 
-def test_board_free_slots_and_busy_seam():
+def test_a_pc_left_with_nothing_to_take_does_not_take():
+    """무거운 실행만 받는 PC 가 무거운 시험을 안 받게 되면 받는 것이 없다. 세션까지 받는 PC 는 그대로 받는다."""
+    run = {**ROW, "jobs": "run", "session_slots": 0, "slots": 0}
+    assert pcs.reasons(run, _st(), NOW) == [{"code": "noheavy", "text": "무거운 시험을 안 받게 해 뒀다"}]
+    assert codes({**run, "slots": 1}, _st()) == [] == codes({**ROW, "slots": 0}, _st())
+    assert codes(run, _st(load15_core=9.0)) == ["noheavy", "busy"] and codes(run, _st("conn")) == ["down"] and codes(run, None) == ["unseen"]
+    b = pcs.board([run, {**ROW, "name": "s", "slots": 0}], {"lap": _st(), "s": _st()}, NOW)
+    assert [(p["takes"], p["free"]) for p in b] == [(False, 0), (True, 0)]
+    assert pcs.list_lines(b, NOW)[0].startswith("PC 2대 — 일을 받는 PC 1 ·")
+    assert pcs.list_lines(b, NOW)[1] == "lap  안 받는다 — 무거운 시험을 안 받게 해 뒀다  무거운 실행만"
+    assert not pcs.alerting({**b[0], "on_mode": "always"}) and "noheavy" not in pcs.TAKEN_OUT       # 도는 시험은 끝까지 돈다
+
+
+def test_board_free_and_busy_seam():
     rows = [ROW, {**ROW, "name": "pc-a", "slots": 2, "jobs": "run", "session_slots": 0}]
     b = pcs.board(rows, {"lap": _st(), "pc-a": _st("conn")}, NOW, busy={"lap": 1})
-    assert [(x["name"], x["takes"], x["free"], x["busy"], x["reach"]) for x in b] == [("lap", True, 2, 1, True), ("pc-a", False, 0, 0, False)]
+    assert [(x["name"], x["takes"], x["free"], x["busy"], x["reach"]) for x in b] == [("lap", True, 0, 1, True), ("pc-a", False, 0, 0, False)]
     assert pcs.board(rows, {}, NOW)[0]["reasons"][0]["code"] == "unseen"
     assert b[0]["slots"] == 3 and b[0]["kind"] == "ok" and b[1]["kind"] == "conn" and b[0]["sample"]["nproc"] == 20
     unseen = pcs.board(rows, {}, NOW)[0]
@@ -254,7 +267,7 @@ def test_non_numeric_psi_is_unread_not_a_crash():
 
 
 def test_version_three_is_taken_out_but_four_still_takes_work():
-    assert pcagent.AGENT_VERSION == 11 and pcs.AGENT_MIN == 4     # 5 는 `perf`, 6 은 `copy-*` 동사, 7 은 `link` 동사, 8 은 submit 의 `line`, 9 는 `link` 의 `feed=`, 10 은 `errand=` — 일 경로는 4 와 같다
+    assert pcagent.AGENT_VERSION == 12 and pcs.AGENT_MIN == 4     # 5 는 `perf`, 6 은 `copy-*` 동사, 7 은 `link` 동사, 8 은 submit 의 `line`, 9 는 `link` 의 `feed=`, 10 은 `errand=`, 12 는 `net-max` — 일 경로는 4 와 같다
     assert pcs.LINE_AGENT_MIN == 8
     assert codes(ROW, _st(version=6)) == []                      # 판 6 PC 는 옛 방식 일을 그대로 받는다
     assert codes(ROW, _st(version=3)) == ["agent"] and codes(ROW, _st(version=2)) == ["agent"] and codes(ROW, _st()) == []

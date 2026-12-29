@@ -19,7 +19,7 @@
 초록으로 잰 커밋의 발행이 남은 채 main 이 앞으로 갔으면 다음 차례는 그 발행부터 한 번 더 한다(`owed`, 이슈 #20689). 바쁜 날에는 3시간 안에 늘
 머지가 있어서, 새 커밋부터 재면 발행이 계속 밀린다. 한 번만이다 — 발행이 늘 멈추는 고장이어도 재는 일은 한 차례만 밀린다.
 
-무거운 시험 줄이 켜졌으면(설정 `line.on`, 이슈 #20701) 배치가 차례표(`Called`)를 들려 부른다. 전체 시험은 그 자리로 `pc-run` 이 돌고, 발행은
+배치는 무거운 시험 줄에서 차례가 온 뒤 차례표(`Called`)를 들려 부른다(이슈 #20701). 전체 시험은 그 자리로 `pc-run` 이 돌고, 발행은
 기록에 `todo` 로 둔 채 제 자리(`publish:<작업>`)를 따로 잡아 다시 불린다. 이 머신에서 직접 도는 것(여기서 재기, 발행)은 `heavy.lock` 을 혼자
 쥐어야 한다(`Turn.heavy`).
 """
@@ -34,7 +34,6 @@ import subprocess
 import sys
 import time
 
-import defaults
 import gatefail
 import lineseat
 import merge_worker
@@ -52,6 +51,7 @@ UNSURE_LIMIT = 3
 # 내보내기 전에 전체 시험을 따로 한 번 더 돌고 그 상한은 3건 그대로다. 더 많이 졌으면 한꺼번에 돌 때만 나는 고장일 수 있어 「못 쟀다」다.
 SHAKY_MAX = 10
 BLAME_SEC = 600
+RECORD_SEC = 60            # 탓 찾기 뒤에 빨강을 적고 이슈를 여는 몫
 # 발행 한 번에 드는 시간(초, 안전 상수, 이슈 #20689) — 12-24 한밤의 발행이 2,450초였다(core 2,064 와 작은 레인 둘, 트리 짓기). 이만큼 안 남은
 # 차례는 시작하지 않는다. 시작해도 못 끝내고 타워만 40분 쓴다.
 PUBLISH_MIN_SEC = 2700
@@ -175,34 +175,36 @@ def _tree(repo, sha):
 
 
 PCRUN_INFRA_RC = 69        # `bin/pc-run` 의 종료코드: 69 는 PC 에서 못 돌렸다(인프라), 그 밖은 명령 자신의 결과
-# PC 로 보낸 전체 시험의 마감(초, 안전 상수) — PC 의 pytest 레인 시한 2700(`bin/claude-test` `PYTEST_TIMEOUT_PC_SEC`)과 나머지 레인
-# 약 200초를 담는다. 보낸 명령의 시한은 이것 + `PCRUN_WAIT_S` + `PCRUN_GRACE_S` 다.
-MAINCHECK_PC_DEADLINE_S = 3000
-PCRUN_WAIT_S = 1200        # 과부하인 타워를 두고 PC 자리를 기다리는 몫(`pcrun.GATE_WAIT_S` 와 같다) — pc-run 은 이것을 마감에 세지 않는다(이슈 #20687)
+# PC 로 보낸 전체 시험의 마감(초, 안전 상수) — PC 의 pytest 레인 시한 3600(`bin/claude-test` `PYTEST_TIMEOUT_PC_SEC`)과 나머지 레인
+# 약 200초를 담는다. 보낸 명령의 시한은 이것 + `PCRUN_GRACE_S` 다 — 차례는 줄이 작업을 띄우기 앞에서 기다린다.
+MAINCHECK_PC_DEADLINE_S = 4320
 PCRUN_GRACE_S = 60
 LINE_HAND_WAIT_S = 3600    # 손으로 부른 것이 줄에서, 또 이 머신이 비기를 기다리는 한도 — 작업 시한이 없어 길게 준다(이슈 #20701)
 # 이 작업의 시한(초) — 선언 `public-publish` 의 `timeout` 과 같다. 더 올리면 10:30·16:30 회차가 12시·18시 배치 push 와 겹친다.
 MAINCHECK_WALL_SEC = 5400
 # 전체 시험 한 번이 쓸 수 있는 가장 긴 시간(초). 발행부터 한 차례는 이만큼 남았을 때만 새 커밋까지 잰다.
-MEASURE_SEC = MAINCHECK_PC_DEADLINE_S + PCRUN_WAIT_S + PCRUN_GRACE_S + merge_worker.BASE_RERUN_TIMEOUT_SEC
+MEASURE_SEC = MAINCHECK_PC_DEADLINE_S + PCRUN_GRACE_S + merge_worker.BASE_RERUN_TIMEOUT_SEC
 
 
-def _pcrun_argv(gate, sha):
-    """선언 `gate.all_kind` 가 있으면 전체 시험을 그 pc-run 종류로 배치로 보낼 명령, 아니면 None(여기서 잰다). 명령은 `gate.all` 에서
-    실행 파일만 떼어 넘긴다 — `gate.all` 은 `--here` 를 달고 있어 PC 쪽이 되받아 또 보내지 않는다. 머지 게이트의 `[gate.remote]` 는
+def _pcrun_argv(gate, sha, here=0):
+    """선언 `gate.all_kind` 가 있으면 전체 시험을 그 pc-run 종류로 배치로 보낼 명령, 아니면 None(여기서 잰다). `here` 는 이 머신의 차례만 받아
+    돌 때의 마감(초)이다 — PC 에서 못 재 물러난 판이 쓴다. 명령은 `gate.all` 에서 실행 파일만 떼어 넘긴다 — `gate.all` 은 `--here` 를 달고 있어 PC 쪽이 되받아 또 보내지 않는다. 머지 게이트의 `[gate.remote]` 는
     보지 않는다 — 게이트를 타워에 두어도 main 점검은 PC 로 간다."""
     kind = gate.get("all_kind")
     if not kind:
         return None
-    return [merge_worker.PCRUN_CLIENT, kind, "--priority", "batch", "--deadline", str(MAINCHECK_PC_DEADLINE_S),
-            "--label", f"main-check {sha[:8]}", "--", *gate["all"][1:]]
+    return [merge_worker.PCRUN_CLIENT, kind, "--priority", "batch", "--deadline", str(here or MAINCHECK_PC_DEADLINE_S),
+            "--label", f"main-check {sha[:8]}", *(["--only-here"] if here else []), "--", *gate["all"][1:]]
 
 
 def here_timeout(timeout, spent):
     """PC 에 못 보내 여기서 도는 판의 시한(초). `spent` 는 이 차례가 이미 쓴 시간이다. PC 마감을 다 쓴 뒤에 게이트 시한을 그대로 주면
-    작업 시한을 넘긴다(3060 + 2400 > 5400) — 그 시한은 SIGKILL 이라 못 쟀다는 기록도 안 남으니, 진 시험을 다시 잴 몫까지 빼고 남은
-    만큼만 준다. 마감을 다 썼어도 1740초라 지금 통과하는 판(최대 22분)은 담는다(이슈 #20631). PC 자리까지 다 기다린 뒤면 540초다."""
-    return min(timeout, max(1, int(MAINCHECK_WALL_SEC - merge_worker.BASE_RERUN_TIMEOUT_SEC - spent)))
+    작업 시한을 넘긴다(4380 + 2400 > 5400) — 그 시한은 SIGKILL 이라 못 쟀다는 기록도 안 남으니, 진 시험을 다시 잴 몫까지 빼고 남은
+    만큼만 준다(이슈 #20631). 그것이 게이트 시한의 절반이 안 되면 `Unsure` 다 — 못 끝낼 시험으로 이 머신을 붙잡지 않는다."""
+    left = int(MAINCHECK_WALL_SEC - merge_worker.BASE_RERUN_TIMEOUT_SEC - spent)
+    if left * 2 < timeout:
+        raise Unsure(f"PC 에서 못 쟀고, 남은 {max(0, left)}초로는 여기서 못 끝낸다")
+    return min(timeout, left)
 
 
 class Called:
@@ -243,14 +245,10 @@ class Called:
     def back(self):
         """발행하러 불렸는데 지금 못 한다 → 제 자리를 줄로 돌려보냈나. 같은 행이라 온 때와 선 때가 남고(한 시간 넘게 못 떠나면 펌프가
         알린다), 못 받은 이 머신은 잠깐 빠진다(`pcs.run_update` 의 `refused`)."""
-        if self.step != PUBLISH_STEP or not self.rid or not _line_on():
+        if self.step != PUBLISH_STEP or not self.rid:
             return False
         rid, self.rid = self.rid, 0                     # 돌려보낸 자리를 `leave` 가 거두지 않게
         return bool(_in_db("줄로 못 돌아갔다", lambda conn: lineseat.back(conn, rid, "", now=time.time()) or True))
-
-
-def _line_on():
-    return bool(defaults.get_or_factory("line.on"))
 
 
 def _in_db(what, fn):
@@ -305,10 +303,7 @@ class Turn:
 
     @contextlib.contextmanager
     def heavy(self):
-        """이 머신에서 무거운 것을 돌아도 되나. 줄이 켜졌으면 `heavy.lock` 을 혼자 쥔 동안만 참이다. 꺼졌으면 늘 참이고 아무것도 안 쥔다."""
-        if not _line_on():
-            yield True
-            return
+        """이 머신에서 무거운 것을 돌아도 되나 — `heavy.lock` 을 혼자 쥔 동안만 참이다."""
         f = None
         with contextlib.suppress(OSError):
             f = pcrun.heavy_slot(wait_s=pcrun.LINE_LOCK_S if self.called.job else 0)
@@ -356,20 +351,17 @@ class Turn:
                 got = once(some) if some and len(some) < len(names) else None
             return got, late - idle - set(got or ()), idle - set(got or ())
 
-    def _pcrun_argv(self):
-        return _pcrun_argv(self.gate, self.sha)
-
     def measure(self):
         """(진 시험들, 이름 없이 진 레인 `{레인: 요약}`, 이번 커밋에서 다시 잰 값, 차례가 안 와 못 잰 시험들). 앞 둘이 비면 초록이다.
         못 쟀으면 `Unsure`."""
         timeout = self.gate.get("timeout") or merge_worker.GATE_TIMEOUT_SEC
         limit = timeout                                  # 지금 도는 명령에 준 시한 — 넘긴 까닭 줄이 이 값을 말한다
-        hand = not self.called.job and _line_on()       # `pc-run` 이 줄에 붙어 차례를 기다린다. 작업 시한이 없어 넉넉히 준다
+        hand = not self.called.job                      # `pc-run` 이 줄에 붙어 차례를 기다린다. 작업 시한이 없어 넉넉히 준다
         with _tree(self.repo, self.sha) as temp:
             try:
-                cwd, p, sent = os.path.join(temp, self.gate["cwd"]), None, self._pcrun_argv()
+                cwd, p, sent = os.path.join(temp, self.gate["cwd"]), None, _pcrun_argv(self.gate, self.sha)
                 if sent:
-                    limit = MAINCHECK_PC_DEADLINE_S + (LINE_HAND_WAIT_S if hand else PCRUN_WAIT_S) + PCRUN_GRACE_S
+                    limit = MAINCHECK_PC_DEADLINE_S + (LINE_HAND_WAIT_S if hand else 0) + PCRUN_GRACE_S
                     p = self.command(sent, cwd, limit, **({pcrun.TICKET_ENV: self.called.ticket} if self.called.ticket else {}))
                     if p.returncode == pcrun.BACK_RC:        # 자리를 못 지켰고 되돌리는 알림도 못 갔다 — 잰 것이 없다
                         raise Unsure("시험이 줄로 돌아갔다")
@@ -379,15 +371,24 @@ class Turn:
                     else:
                         self.called.used = True
                 if p is None:
+                    ends, spent = not hand and bool(sent), _clock() - self.t0        # 작업 시한 안에서 PC 가 쓰고 남긴 만큼만 돈다
+                    left = here_timeout(timeout, spent) if ends else timeout
                     short = tmpsweep.room_for_full()     # PC 로 보낸 갈래는 이 머신의 자리를 안 쓴다
                     if short:
                         raise Unsure(short)
-                    with self.heavy() as free:
-                        if not free:
-                            raise Unsure("이 머신에서 도는 무거운 시험이 안 끝났다")
+                    if sent:                             # 물러난 판도 이 머신의 차례를 새로 받는다(설계 4.3) — 줄 밖에서 돌면 줄이 이 머신을 비었다고 본다
+                        limit = (int(MAINCHECK_WALL_SEC - merge_worker.BASE_RERUN_TIMEOUT_SEC - spent) if ends
+                                 else left + LINE_HAND_WAIT_S + PCRUN_GRACE_S)          # 마감은 도는 시간, 이것은 기다릴 몫까지다
+                        p = self.command(_pcrun_argv(self.gate, self.sha, here=left), cwd, limit)
+                        if p.returncode in (pcrun.BACK_RC, PCRUN_INFRA_RC):
+                            raise Unsure("이 머신의 차례를 못 받았다")
                         self.called.used = True
-                        limit = timeout if hand or not sent else here_timeout(timeout, _clock() - self.t0)
-                        p = self.command(self.gate["all"], cwd, limit)
+                    else:
+                        with self.heavy() as free:
+                            if not free:
+                                raise Unsure("이 머신에서 도는 무거운 시험이 안 끝났다")
+                            limit, self.called.used = left, True
+                            p = self.command(self.gate["all"], cwd, limit)
                 rc, text = p.returncode, (p.stdout or "") + (p.stderr or "")
             except subprocess.TimeoutExpired as e:
                 rc, text = None, merge_worker._as_text(e.stdout) + merge_worker._as_text(e.stderr)
@@ -448,8 +449,7 @@ class Turn:
 
     def left(self):
         """이 차례에 남은 시간(초). 줄에 붙어 손으로 돌린 것은 작업 시한이 없어 늘 처음 그대로다."""
-        hand = not self.called.job and _line_on()
-        return MAINCHECK_WALL_SEC - (0 if hand else int(_clock() - self.t0))
+        return MAINCHECK_WALL_SEC - (int(_clock() - self.t0) if self.called.job else 0)
 
     def owed(self, last):
         """잰 커밋의 발행이 남았는데 main 이 앞으로 갔다 → 그 발행을 먼저 한 종료코드, 할 것이 없거나 이미 한 번 이렇게 했으면 None."""
@@ -492,7 +492,7 @@ class Turn:
     def hand_over(self):
         """발행할 것이 남았다 → 종료코드. 줄에서 불린 작업이면 발행은 제 자리를 따로 잡는다 — 이어서 하면 전체 시험의 차례 하나로 타워를
         두 번 쓰고, 차례를 기다리는 시간이 작업 시한을 먹는다."""
-        if not (self.publish and self.called.job and _line_on()):
+        if not (self.publish and self.called.job):
             return self.release()
         self.note("발행은 줄에 따로 섰다 — 차례가 오면 한다" if self.called.stand(self.sha) else "발행은 다음 차례가 한다")
         return 0
@@ -524,7 +524,7 @@ class Turn:
                 self.called.used = True
                 p = merge_worker._run_gate_cmd([os.path.join(self.repo, "bin", "publish"), "--push", "--ref", self.sha,
                                                 "--tests-within", str(left - PUBLISH_TAIL_SEC)],
-                                               cwd=self.repo, env=dict(os.environ), timeout=left - 60)
+                                               cwd=self.repo, env={**os.environ, "WATCHDOG_LINE_TURN": "1"}, timeout=left - 60)
             rc, text = p.returncode, (p.stdout or "") + (p.stderr or "")
         except subprocess.TimeoutExpired as e:
             rc, text = None, merge_worker._as_text(e.stdout) + f"\n시한 {int(e.timeout)}초를 넘겼다"
@@ -552,7 +552,7 @@ class Turn:
 
     def red(self, red, lanes, again, idle):
         good = self.state().get("green")
-        end = _clock() + BLAME_SEC
+        end = _clock() + max(0, min(BLAME_SEC, self.left() - RECORD_SEC))      # 작업 시한은 SIGKILL 이다 — 탓을 못 찾아도 빨강은 적는다
 
         def ask(sha, names):
             try:

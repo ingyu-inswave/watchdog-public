@@ -1,7 +1,7 @@
 """기다리던 머지를 한 게이트로 묶는다(이슈 #20701 판 3) — 차례가 온 요청(앞장)이 뒤의 요청을 태워 사슬을 재고 한 번에 올린다.
 
 그물의 축: ① 셋이 게이트 하나로 들어가고 요청마다 제 머지 커밋이 적힌다 ② 못 합치는 것은 빼고, 빨강이면 갈라서 하나 남은 것만 진다
-③ 도는 사이 무엇이라도 움직이면 아무것도 안 올라간다 ④ 어디서 죽어도 올라간 것은 머지됨, 아닌 것은 대기다 ⑤ 줄이 꺼졌거나 선언이 없거나
+③ 도는 사이 무엇이라도 움직이면 아무것도 안 올라간다 ④ 어디서 죽어도 올라간 것은 머지됨, 아닌 것은 대기다 ⑤ 선언이 없거나
 정지한 저장소는 안 묶는다.
 
 저장소와 게이트 명령은 진짜다. 게이트는 사슬의 길이(base 뒤의 머지 커밋 수)를 적고 `bad.txt` 가 있으면 빨강이다. 차례는 펌프 대신
@@ -475,13 +475,6 @@ def test_no_bundle_without_the_declaration_or_setting(pack, monkeypatch, off):
     rids = pack.stand("one", "two")
     pack.run(rids[0])
     assert pack.sizes() == [1] and pack.states(rids) == ["merged", "approved"] and pack.req(rids[0])["bundle"] == 0
-
-
-def test_no_bundle_with_the_line_off(pack):
-    tracker.setting_set(pack.conn, "line.on", "0")
-    rids = [pack.request(b, [f"{b}.txt"]) for b in ("one", "two")]
-    pack.drain()
-    assert pack.sizes() == [1, 1] and pack.states(rids) == ["merged"] * 2 and not any(pack.req(r)["bundle"] for r in rids)
 
 
 def test_no_bundle_in_a_halted_repo(pack):

@@ -16,7 +16,7 @@ ICONS = ("progress_activity", "play_arrow", "dns", "priority_high", "handyman")
 
 _CLS = {"merge": "머지", "batch": "배치", "session": "세션"}
 _WORD = {"off": "빼 둠", "unseen": "재는 중", "down": "닿지 않음", "auth": "손볼 것", "agent": "손볼 것",
-         "power": "전원에 안 꽂힘", "net": "사내망 밖", "closed": "PC 에서 닫음", "busy": "과부하",
+         "power": "전원에 안 꽂힘", "net": "사내망 밖", "closed": "PC 에서 닫음", "noheavy": "무거운 시험 안 받음", "busy": "과부하",
          "cap_day": "하루 트래픽 넘음", "cap_hour": "1시간 트래픽 넘음"}
 _OWN_ICON = {"busy": "priority_high", "down": "priority_high", "auth": "handyman", "agent": "handyman"}   # 제 줄을 갖는 상태
 # 도는 행이 「다음부터」를 말하는 까닭 — 사람·조건이 뺀 것(`pcs.TAKEN_OUT`)과 트래픽 한도. 뒤의 것은 `TAKEN_OUT` 이 아니라 도는 시험을 안 옮긴다
@@ -92,7 +92,7 @@ def _codes(p):
 def _word(p):
     """PC 상태 낱말 — 까닭이 여럿이면 앞의 것 하나다."""
     if not p["reasons"]:
-        return "비어 있음"
+        return "비어 있음" if p.get("slots") != 0 else _WORD["noheavy"]       # 세션만 받는 PC
     code = p["reasons"][0]["code"]
     if code == "off":
         until = re.search(r"— (.+) 까지", p["reasons"][0]["text"])
@@ -109,14 +109,12 @@ def _gates(rows, repo):
 
 
 def gate_cell(line, repo):
-    """저장소별 머지 표의 배치 게이트 칸(9절) — 도는 몫 「lg 8분째」, 기다리는 몫 「줄 3·4번째」. 줄이 꺼졌거나 그 게이트가 줄에 없으면 빈 글
-    (칸은 지금 글을 쓴다)."""
+    """저장소별 머지 표의 배치 게이트 칸(9절) — 도는 몫 「lg 8분째」, 기다리는 몫 「줄 3·4번째」. 그 게이트가 줄에 없으면 빈 글
+    (칸은 마지막 회차를 말한다)."""
     if not line:
         return ""
     if line.get("unread"):
         return UNREAD
-    if not line["on"]:
-        return ""
     got = [f"{r['pc']} " + ("시작하는 중" if r["state"] == "called" else ago(line["now"] - r["started"]))
            for r in _gates(line["running"], repo)]
     waits = _gates(line["waiting"], repo)
@@ -126,8 +124,8 @@ def gate_cell(line, repo):
 
 
 def gate_reason(line, repo):
-    """내보내기 까닭의 기다림 → `(「시험 줄 4번째 · 11분째」, 온 때 epoch)`, 그 저장소 게이트가 줄에서 기다리지 않으면 None."""
-    if not line or line.get("unread") or not line["on"]:
+    """내보내기 까닭의 기다림 → `(「시험 줄 4번째 · 11분째」, 온 때 epoch)`, 그 저장소 게이트가 줄에서 기다리지 않거나 줄을 못 읽었으면 None."""
+    if not line or line.get("unread"):
         return None
     waits = _gates(line["waiting"], repo)
     if not waits:
@@ -135,6 +133,16 @@ def gate_reason(line, repo):
     r = waits[0]
     said = "멈춤" if line["halted"] else f"{r['no']}번째"
     return f"시험 줄 {said} · {ago(line['now'] - r['came'])}", r["came"]
+
+
+_PLACE = re.compile(r"\S가 시험 (?:줄 (\d+번째)|(줄 멈춤))( · (?:방금|(?:\d+시간 ?)?(?:\d+분)?째))?")
+
+
+def gate_phone(text):
+    """「EdgeSquare 배치 게이트가 시험 줄 4번째 · 11분째」(`codestage._push` 가 `gate_reason` 을 끼운 까닭)의 폰 꼴 「시험 4번째 · 11분째」 —
+    이슈 행의 폰 글과 같은 꼴이다. 그 까닭이 아니면 빈 글."""
+    m = _PLACE.search(text or "")
+    return f"시험 {m[1] or m[2]}{m[3] or ''}" if m else ""
 
 
 def pc_state(p, now, *, hot_wait=1200):
@@ -245,7 +253,7 @@ def _reason(row, line):
         if row["alone"]:
             return _said("alone", f"{_group(out)} · {josa(here, '가')} 비면 그래도 시작",
                          f"받는 PC 가 없어 {here} 에서 도는 시험이 끝나면 차례 없이 시작한다", phone="갈 PC 없음")
-        rest = [p["name"] for p in pcs if p["takes"] and p["name"] not in row["cands"]]
+        rest = [p["name"] for p in pcs if p["takes"] and p.get("slots") != 0 and p["name"] not in row["cands"]]
         text = " · ".join(filter(None, [_group(out), rest and f"{'·'.join(rest)} 에선 안 돈다"]))
         # 갈 수 있는 PC 가 등록부에 하나도 없으면 이름을 댈 문장이 없다
         long = f"이 시험은 {_and(names)} 에서만 돈다. {'하나라도 ' if len(names) > 1 else ''}다시 받으면 시작한다" if names else ""
@@ -293,7 +301,8 @@ def _tail(row, line, names):
     if row["same"] and any(r["state"] == "run" and r["same"] == row["same"] for r in line["running"]):
         return "도는 것보다 늦게 옴", "도는 시험은 이 호출보다 먼저 시작해 그 뒤에 고친 코드를 재지 않았다. 그래서 따로 돈다"
     busy = {r["pc"] for r in line["running"]}
-    idle = "·".join(p["name"] for p in line["pcs"] if p["takes"] and p["name"] not in busy and p["name"] not in row["cands"])
+    idle = "·".join(p["name"] for p in line["pcs"]
+                    if p["takes"] and p.get("slots") != 0 and p["name"] not in busy and p["name"] not in row["cands"])
     if idle:
         return f"{idle} 에선 안 돈다", f"{josa(idle, '는')} 비어 있지만 이 시험은 {_and(names)} 에서만 돈다"
     return "", ""
@@ -321,9 +330,7 @@ def _pc_lines(row, line):
 
 def why(row, line):
     """기다리는 행이 왜 서 있나 → `{"code", "text": 줄의 글, "vf": 데스크톱에만 붙는 덧글, "phone": 이슈 행 폰 꼬리에 끼우는 말,
-    "long": 펼친 자리의 문장, "pcs": [(이름, 글)]}`. 줄이 꺼졌으면 차례가 없어 행의 글이 다다."""
-    if not line["on"]:
-        return {**_said("seat", f"{row['pc'] or '시험'} 자리 기다림", ""), "pcs": []}
+    "long": 펼친 자리의 문장, "pcs": [(이름, 글)]}`."""
     return {**_reason(row, line), "pcs": _pc_lines(row, line)}
 
 
@@ -332,7 +339,7 @@ def state(row, line):
     now = line["now"]
     code = next((p["reasons"][0]["code"] for p in line["pcs"] if p["name"] == row["pc"] and p["reasons"]), "")
     # 과부하는 안 덧붙인다 — 도는 시험이 낸 부하일 때가 많다
-    end = f" · 다음부터 {_WORD[code]}" if code in _TAKEN_OUT else " · 지금 닿지 않음" if code == "down" else ""
+    end = f" · 다음부터 {_WORD[code]}" if code in (*_TAKEN_OUT, "noheavy") else " · 지금 닿지 않음" if code == "down" else ""
     if row["state"] == "called":
         return {"code": "called", "icon": "play_arrow", "text": CALLED + end, "time": ago(now - row["called"])}
     ran = now - row["started"]
@@ -353,11 +360,9 @@ def turn(row, line, said=None):
 
 
 def issue_words(iid, line):
-    """이슈 행의 꼬리 → `{"text": 데스크톱, "phone", "work": 도나}`. 줄이 꺼졌거나 그 이슈가 줄에 없으면 None.
+    """이슈 행의 꼬리 → `{"text": 데스크톱, "phone", "work": 도나}`. 그 이슈가 줄에 없으면 None.
 
     대표는 도는 것, 시작하는 것, 가장 앞의 기다림 차례다."""
-    if not line["on"]:
-        return None
     runs = sorted((r for r in line["running"] if iid in r["issue_ids"]), key=lambda r: r["state"] != "run")
     waits = [r for r in line["waiting"] if iid in r["issue_ids"]]
     if runs:
@@ -387,7 +392,7 @@ def head(line, only=""):
     called = len(line["running"]) - ran
     total = len(line["waiting"])
     shown = sum(not only or r["repo"] == only for r in line["waiting"])
-    parts = [] if line["on"] else ["꺼짐"]
+    parts = []
     if ran:
         parts.append(f"도는 중 {ran}")
     if called:

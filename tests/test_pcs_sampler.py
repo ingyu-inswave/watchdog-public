@@ -728,3 +728,137 @@ def test_the_traffic_file_follows_the_default_state_path(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PCS_STATE_PATH", str(tmp_path / "other" / "pcs.json"))
     s.tick(1000.0)
     assert (tmp_path / "other" / pcnet.FILE).exists()
+
+
+# ── 최대 속도 값 보내기(이슈 #20768) ──────────────────────────────────────────
+
+def _net_stat(set_=0, by="", version=12, **kw):
+    return {**AGENT, "version": version, "host": "box",
+            "net_max": {"set": set_, "by": by, "unit": True, "ver": 1, "on": set_, "why": "", "what": "", **kw}}
+
+
+class _NetRunner:
+    """`stat`·`perf` 에는 PC 의 답을, `net-max` 에는 `put` 을 돌려준다."""
+
+    def __init__(self, stat, put=(0, b'{"ok": true}\n', "")):
+        self.stat, self.put, self.puts = stat, put, []
+
+    def __call__(self, argv, timeout):
+        words = argv[-1].split()
+        if words[0] == "net-max":
+            self.puts.append(words)
+            return self.put
+        return 0, (json.dumps(self.stat) + "\n").encode(), ""
+
+
+def _net_sampler(tmp_path, monkeypatch, *, far, here, want_far=0, want_here=0):
+    monkeypatch.delenv("WATCHDOG_NET_MAX", raising=False)
+    monkeypatch.setattr(pcs.owner, "mine", lambda: (0, "tower"))
+    rows = [{**ROWS[0], "net_max_mbps": want_here}, {**ROWS[1], "net_max_mbps": want_far}]
+    puts = []
+    key = tmp_path / "k"
+    key.write_text("k")
+    r = _NetRunner(far)
+
+    def put(mbps, by):
+        puts.append((mbps, by))
+        return {"ok": True, "set": mbps, "by": by}
+    s = pcs.Sampler(rows_fn=lambda: rows, runner=r, key=str(key), box_view=lambda: VIEW, local_stat=lambda: dict(here),
+                    local_counts=lambda: {}, clock=lambda: 1000.0, wall=lambda: 5e6, state_path=str(tmp_path / "pcs.json"), net_put=put)
+    s._spawn = lambda fn, *a: fn(*a)
+    return s, r, puts, rows
+
+
+def test_tick_sends_a_max_speed_that_differs(tmp_path, monkeypatch):
+    s, r, puts, _rows = _net_sampler(tmp_path, monkeypatch, far=_net_stat(), here=_net_stat(50, "tower"), want_far=20, want_here=30)
+    s.tick(1000.0)
+    assert r.puts == [["net-max", "20", "tower"]] and puts == [(30, "tower")]
+    assert s.view()["pc-a"]["kind"] == "ok" and s.view()["pc-a"]["sample"]["net_max"]["set"] == 0     # 보낸 것은 다음 회차가 확인한다
+
+
+def test_tick_sends_nothing_when_the_pc_already_has_the_value(tmp_path, monkeypatch):
+    s, r, puts, _rows = _net_sampler(tmp_path, monkeypatch, far=_net_stat(20, "tower"), here=_net_stat(), want_far=20)
+    s.tick(1000.0)
+    assert not r.puts and not puts
+
+
+def test_tick_clears_only_what_this_console_set(tmp_path, monkeypatch):
+    s, r, puts, _rows = _net_sampler(tmp_path, monkeypatch, far=_net_stat(20, "other"), here=_net_stat(40, "tower"))
+    s.tick(1000.0)
+    assert not r.puts and puts == [(0, "tower")]
+
+
+def test_tick_sends_nothing_to_an_old_or_unreachable_pc(tmp_path, monkeypatch):
+    s, r, puts, _rows = _net_sampler(tmp_path, monkeypatch, far=_net_stat(version=11), here={**AGENT, "version": 12}, want_far=20, want_here=20)
+    s.tick(1000.0)
+    assert not r.puts and not puts
+    r.stat = None
+    s._runner = lambda argv, timeout: (255, b"", "ssh: connect to host pc-a.example port 22: Connection refused")
+    s.tick(1030.0)
+    assert not puts and s.view()["pc-a"]["kind"] != "ok"
+
+
+def test_a_deleted_or_retargeted_pc_is_released_once(tmp_path, monkeypatch):
+    s, r, puts, rows = _net_sampler(tmp_path, monkeypatch, far=_net_stat(20, "tower"), here=_net_stat(30, "tower"), want_far=20, want_here=30)
+    s.tick(1000.0)
+    assert not r.puts and not puts
+    asked = []
+    s._runner = lambda argv, timeout: asked.append(argv) or r(argv, timeout)
+    rows[1] = {**rows[1], "ssh": "me@pc-b.example"}                 # 대상이 바뀌면 옛 PC 를 푼다
+    s.tick(1030.0)
+    assert r.puts == [["net-max", "0", "tower"]] and any(ROWS[1]["ssh"] in a for a in asked[-1:][0] if isinstance(a, str))
+    del rows[0]                                                     # 등록을 지우면 이 머신도 푼다
+    s.tick(1060.0)
+    s.tick(1090.0)
+    assert puts == [(0, "tower")] and len(r.puts) == 1
+
+
+def test_the_off_switch_stops_sending(tmp_path, monkeypatch):
+    s, r, puts, _rows = _net_sampler(tmp_path, monkeypatch, far=_net_stat(), here=_net_stat(), want_far=20, want_here=20)
+    monkeypatch.setenv("WATCHDOG_NET_MAX", "off")
+    s.tick(1000.0)
+    assert not r.puts and not puts
+
+
+def test_a_failed_send_stays_with_that_pc_and_is_logged_once(tmp_path, monkeypatch, capsys):
+    s, r, puts, _rows = _net_sampler(tmp_path, monkeypatch, far=_net_stat(), here=_net_stat(), want_far=20, want_here=20)
+    r.put = (1, b'{"ok": false, "why": "x"}\n', "")
+
+    def boom(mbps, by):
+        raise OSError("읽기 전용")
+    s._net_put = boom
+    s.tick(1000.0)
+    s.tick(1030.0)
+    assert len(r.puts) == 2 and s.view()["pc-a"]["kind"] == "ok" and s.view()["here"]["kind"] == "ok"
+    err = capsys.readouterr().err
+    assert err.count("pc-net-max pc-a:") == 1 and err.count("pc-net-max here: 값을 못 보냈다 — OSError") == 1
+
+
+def test_a_send_still_on_its_way_is_not_sent_again_and_holds_no_lock(tmp_path, monkeypatch):
+    s, r, puts, _rows = _net_sampler(tmp_path, monkeypatch, far=_net_stat(), here=_net_stat(), want_far=20)
+    held = []
+    s._spawn = lambda fn, *a: held.append((fn, a))
+    s.tick(1000.0)
+    s.tick(1030.0)
+    assert len(held) == 1
+    seen = []
+
+    def runner(argv, timeout):
+        seen.append(s._lock.locked())
+        return 0, b'{"ok": true}\n', ""
+    s._runner = runner
+    fn, args = held[0]
+    fn(*args)
+    assert seen == [False]
+    s._spawn = lambda fn, *a: held.append((fn, a))
+    s._runner = r
+    s.tick(1060.0)
+    assert len(held) == 2
+
+
+def test_the_fast_round_does_not_send(tmp_path, monkeypatch):
+    s, r, puts, _rows = _net_sampler(tmp_path, monkeypatch, far=_net_stat(), here=_net_stat(), want_far=20, want_here=20)
+    s._sync(_rows)
+    s.watch("pc-a", False)
+    s.fast(1000.0)
+    assert not r.puts and not puts

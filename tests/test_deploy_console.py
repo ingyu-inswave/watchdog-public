@@ -871,6 +871,29 @@ def test_worker_called_deploy_does_not_wait_for_its_own_lock(tmp_path, wd_templa
     assert not (box.home / STAMP_REL).exists()
 
 
+# `/proc/locks` 에 배포 락 줄이 빠진 채 읽히는 꼴 — 읽는 사이 다른 락이 풀리면 커널 목록이 밀려 줄이 샌다(이슈 #20767). 파이썬의 `open` 을 갈아 만든다.
+BLIND_LOCKS = '''import builtins, io
+_open = builtins.open
+builtins.open = lambda p, *a, **k: io.StringIO("") if p == "/proc/locks" else _open(p, *a, **k)
+'''
+
+
+def test_worker_called_deploy_knows_its_parent_when_the_kernel_lock_list_drops_a_line(tmp_path, wd_template, tls_pki):
+    """`/proc/locks` 목록에서 제 부모의 락 줄이 빠져도 부모가 쥔 락을 알아본다 — 못 알아보면 그 락을 600초 기다리다 워커의 시한에 죽는다."""
+    box = _spy_box(tmp_path, wd_template, tls_pki)
+    blind = tmp_path / "blind"
+    blind.mkdir()
+    (blind / "sitecustomize.py").write_text(BLIND_LOCKS, encoding="utf-8")
+    held = _hold_deploy_lock(box)
+    try:
+        r = box.run(rules=box.rules("https://192.0.2.8:8097"),
+                    env_extra={"WATCHDOG_DEPLOY_LOCK_WAIT": "1", "PYTHONPATH": str(blind)})
+    finally:
+        held.close()
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "머지 워커가 배포 중" not in r.stdout + r.stderr
+
+
 def _hold(box, text='{"why": "관제소를 w1 로 옮기는 중"}'):
     run = box.home / ".watchdog" / "run"
     run.mkdir(parents=True, exist_ok=True)

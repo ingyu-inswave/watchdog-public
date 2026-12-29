@@ -896,15 +896,13 @@ def test_gate_ledger_default_false():
     assert err == "" and spec["gate_ledger"] is False
 
 
-def test_remote_local_share_accepted():
+def test_remote_local_share_is_accepted_and_read_by_no_one():
+    """EdgeSquare 의 선언에 남아 있다 — 거절하면 그 저장소의 큐가 선다. 명세에는 안 싣는다."""
     text = MINIMAL + REMOTE_TAIL + "local_share = 1560\n"
     m, err = repos.validate_manifest(text, base="develop")
     assert err == "" and m["gate"]["remote"]["local_share"] == 1560
     spec, err = repos.spec_of(*_rows(text, base="develop"), {})
-    assert err == "" and spec["remote"]["local_share"] == 1560
-    # 선언하지 않으면 키가 없다
-    spec, err = repos.spec_of(*_rows(MINIMAL + REMOTE_TAIL, base="develop"), {})
-    assert err == "" and "local_share" not in spec["remote"]
+    assert err == "" and set(spec["remote"]) == {"client", "args"}
 
 
 @pytest.mark.parametrize("bad", ["0", "-1", "true", '"1560"', "1.5"])

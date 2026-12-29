@@ -91,7 +91,6 @@ def w(monkeypatch, tmp_path):
     for repo in ("demo", "two", "three"):
         monkeypatch.setitem(config.MERGE_REPOS, repo, {**config.MERGE_REPOS["edge"], "path": str(tmp_path), "pcrun": {"kinds": KINDS}})
     c = tracker.connect()
-    tracker.setting_set(c, "line.on", "1")
     yield World(c)
     c.close()
 
@@ -244,7 +243,7 @@ def _call(w, rid, now):
     return {r["id"]: r["call"] for r in lineseat.seats(w.conn, now=now).values()}[rid]
 
 
-GONE_BOARDS = [pytest.param([], id="등록부가 비었다"), pytest.param([TOWER_OFF], id="타워를 빼 뒀다"),
+GONE_BOARDS = [pytest.param([TOWER_OFF], id="타워를 빼 뒀다"),
                pytest.param([TOWER_OFF, LG_DOWN], id="둘 다 안 받는다")]
 
 
@@ -263,6 +262,30 @@ def test_a_seat_without_any_pc_is_started_out_of_turn_after_two_minutes(w, board
     w.tick(NOW + 120 + heavyline.CALL_S, board=board)
     assert started() == 2
     assert w.merges[:1] == ["demo"] if what in ("merge", "edge") else w.jobs[0] == (n, rid, "", "publish" if what == "publish" else "")
+
+
+SHUT = {"slots": 0, "takes": False, "reasons": [{"code": "noheavy"}]}
+NEVER_BOARDS = [pytest.param([], id="등록부가 비었다"), pytest.param([{**TOWER, **SHUT}, {**LG, **SHUT}], id="모두 안 받게 뒀다")]
+
+
+@pytest.mark.parametrize("board", NEVER_BOARDS)
+@pytest.mark.parametrize("what", ["merge", "edge", "job", "publish"])
+def test_a_seat_that_no_registered_pc_could_ever_take_does_not_wait(w, board, what):
+    """2분은 잠깐 안 닿는 PC 를 기다리는 시간이다 — 받게 둔 PC 가 등록부에 없으면 기다려도 차례가 없다."""
+    edge = {"kind": "far", "tower": False} if what == "edge" else {}
+    rid, _ = w.merge(**edge) if what in ("merge", "edge") else w.job(what, remote=what == "job")
+    assert w.tick(board=board)["called"] == [rid] and _call(w, rid, NOW) == "blind"
+    for sec in range(10, heavyline.CALL_S, 10):
+        w.tick(NOW + sec, board=board)
+    assert len(w.merges) + len(w.jobs) == 1 and w.told == []
+
+
+def test_only_the_pcs_a_seat_may_use_keep_it_waiting(w):
+    """이 머신에만 가는 자리는 다른 PC 가 있어도 갈 데가 없다. 다른 PC 에도 가는 자리는 그 PC 를 기다린다."""
+    board = [{**TOWER, **SHUT}, LG_DOWN]
+    here, far = w.merge(remote=False)[0], w.job()[0]
+    assert w.tick(board=board)["called"] == [here]
+    assert (_call(w, here, NOW), _call(w, far, NOW)) == ("blind", "waiting")
 
 
 @pytest.mark.parametrize("board", [[_pc("tower", local=True, takes=False, codes=("busy",))],
@@ -317,14 +340,14 @@ def test_one_worker_for_all_the_stranded_requests_of_a_repo(w):
 def test_two_consoles_start_a_stranded_seat_once(w):
     w.job()
     for sec in (0, 60):
-        w.tick(NOW + sec, board=[])
+        w.tick(NOW + sec, board=[TOWER_OFF])
     start, errors = threading.Barrier(4), []
 
     def go():
         c = tracker.connect()
         try:
             start.wait(10)
-            w.tick(NOW + 120, board=[], conn=c)
+            w.tick(NOW + 120, board=[TOWER_OFF], conn=c)
         except BaseException as e:                       # 스레드의 예외는 시험에 안 닿는다
             errors.append(e)
         finally:
@@ -380,20 +403,6 @@ def test_an_old_agent_and_the_off_switch_keep_a_seat_home(w):
     pcs.run_update(w.conn, busy, now=NOW + 20, state="done", rc=0)
     w.tick(NOW + 20)
     assert w.row(rid)["pc"] == "tower"
-
-
-def test_turning_the_line_off_releases_everyone(w):
-    a, _ = w.merge()
-    b, _ = w.merge(issue=2)
-    c, jid = w.job()
-    d, _ = w.job("publish", kind="publish", remote=False)
-    attached = w.attached(board=[])
-    tracker.setting_set(w.conn, "line.on", "0")
-    assert w.tick() == {"called": [], "dropped": [a, b, c, d]}
-    assert [w.row(r)["state"] for r in (a, b, c, d, attached)] == ["cancelled"] * 4 + ["queued"]
-    assert w.row(a)["note"] == "줄이 꺼졌다"
-    assert w.merges == ["demo"] and w.jobs == [(jid, 0, "", ""), (jid, 0, "", "publish")]
-    assert w.tick(NOW + 10) == {"called": [], "dropped": []} and len(w.jobs) == 2
 
 
 def test_an_attached_run_first_in_line_keeps_its_pc(w):
@@ -479,16 +488,6 @@ def test_a_seat_that_changed_hands_mid_round_is_left_alone(w, monkeypatch, chang
     monkeypatch.setattr(linepump, "_ask", ask)
     assert w.tick() == {"called": [], "dropped": []}
     assert seen == [w.row(rid)] and w.jobs == []
-
-
-def test_a_failed_release_leaves_a_line(w, capsys):
-    w.merge()
-    _, jid = w.job("publish", kind="publish", remote=False)
-    tracker.setting_set(w.conn, "line.on", "0")
-    w.ok = False
-    w.tick()
-    lines = [x for x in capsys.readouterr().err.splitlines() if x.startswith("linepump:")]
-    assert len(lines) == 2 and "demo" in lines[0] and f"publish:{jid}" in lines[1]
 
 
 def test_the_stuck_mark_waits_for_the_alert(w):
@@ -579,20 +578,14 @@ def _here(monkeypatch, *, live=True):
     return calls
 
 
-def test_a_round_reads_the_board_only_when_the_line_is_on(w, monkeypatch, _isolate_merge_worker_spawn):
-    asked = _here(monkeypatch)
-    tracker.setting_set(w.conn, "line.on", "0")
-    linepump.one_round(NOW)
-    rid, _ = w.merge()
-    linepump.one_round(NOW)
-    assert asked == [] and w.row(rid)["state"] == "cancelled" and len(_isolate_merge_worker_spawn) == 1
-    assert not os.path.exists(pcrun.line_mark())
-    tracker.setting_set(w.conn, "line.on", "1")
-    linepump.one_round(NOW)
-    assert asked == [NOW] and os.path.exists(pcrun.line_mark())      # 맨 `pytest` 가 보는 표지
-    tracker.setting_set(w.conn, "line.on", "0")
-    linepump.one_round(NOW)
-    assert not os.path.exists(pcrun.line_mark())
+def test_every_round_keeps_the_mark_other_repos_look_for(w, monkeypatch):
+    """EdgeSquare 의 `bin/esq-test` 는 이 파일로 줄이 있는 관제소를 안다 — 지워져도 다음 회차에 다시 선다."""
+    asked, mark = _here(monkeypatch), os.path.join(config.PCRUN_SLOT_DIR, "line-on")
+    for now in (NOW, NOW + 10):
+        linepump.one_round(now)
+        assert os.path.exists(mark)
+        os.remove(mark)
+    assert asked == [NOW, NOW + 10]
 
 
 @pytest.mark.parametrize("why", ["다른 PC", "사본 DB"])
@@ -660,6 +653,14 @@ def test_a_home_that_takes_no_tests_merges_out_of_turn_even_while_the_hub_does(w
     for sec in (0, 60, 119):
         assert w.tick(NOW + sec, board=board)["called"] == []
     assert w.tick(NOW + 120, board=board)["called"] == [rid] and w.merges == ["demo"]
+
+
+def test_a_home_set_to_take_no_heavy_tests_still_merges_at_once(w, monkeypatch):
+    """집의 머지는 그 PC 에서만 돈다 — 관제소 PC 가 받는다고 기다릴 데가 있는 것이 아니다."""
+    monkeypatch.setitem(config.MERGE_REPOS, "demo", {**config.MERGE_REPOS["demo"], "home": "w1", "deploy": None})
+    monkeypatch.setattr(sessguard, "away_why", lambda pc: "")
+    rid, _ = w.merge(remote=False)
+    assert w.tick(board=(TOWER, {**_pc("w1"), **SHUT}))["called"] == [rid] and w.merges == ["demo"] and _call(w, rid, NOW) == "blind"
 
 
 def test_an_away_front_does_not_hide_a_stuck_seat_behind_it(w, monkeypatch):

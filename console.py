@@ -214,6 +214,7 @@ import tracker  # noqa: E402
 import tokenturn  # noqa: E402 — 토큰 바꾸기(이슈 #20757)
 import tooldoor  # noqa: E402 — 바깥 도구 문 `/api/tool/v1/`(이슈 #20434 판 2)
 import applink  # noqa: E402 — 모바일 앱에 폰 잇기(이슈 #20594): 코드 받기
+import appdirect  # noqa: E402 — 바로 보내기 켜기·끄기·시험 알림(이슈 #20775)
 import appdoor  # noqa: E402 — 앱 문 `/api/app/`(이슈 #20594)
 import secret_page  # noqa: E402 — 비밀값 넣는 화면(이슈 #20726)
 import secretgate  # noqa: E402 — 저장하기 앞에서 비밀값을 막는 문(이슈 #20765)
@@ -3392,6 +3393,11 @@ POST_ROUTES = routes.Registry([
                  auth="header", body="none", resp="json", name="/api/app/code"),
     routes.Route("POST", "exact", "/api/app/qr", "_post_api_app_qr",
                  auth="header", body="none", resp="json", name="/api/app/qr"),
+    # 「시험 알림」 둘(이슈 #20775) — 화면 토큰 머리, 본문 `{"id": n}`. 아래 앱 문 접두보다 먼저 맞아야 한다
+    routes.Route("POST", "exact", "/api/app/test", "_post_api_app_test",
+                 auth="header", body="json", resp="json", max_bytes=1024, name="/api/app/test"),
+    routes.Route("POST", "exact", "/api/app/test/got", "_post_api_app_test_got",
+                 auth="header", body="json", resp="json", max_bytes=1024, name="/api/app/test/got"),
     # 녹음 조각(판 3) — 날 바이트라 아래 접두 행(16KB)보다 먼저 맞는 정확 주소다. 토큰은 같은 `appdoor.handle` 이 잰다
     routes.Route("POST", "exact", "/api/app/rec/part", "_app_door_post",
                  auth="tool", body="raw", resp="json", max_bytes=lambda: appdoor.PART_MAX, name="/api/app/rec/part"),
@@ -3627,6 +3633,9 @@ POST_ROUTES = routes.Registry([
     # 설정 화면 「폰 앱」 카드의 끊기(이슈 #20594) — 폼 하나, 성공은 303 으로 그 카드에 돌아온다
     routes.Route("POST", "exact", app_view.OFF_PATH, "_post_app_off",
                  auth="field", body="form", resp="html", max_bytes=2 * 1024, name=app_view.OFF_PATH),
+    # 같은 카드의 바로 보내기 켜기·끄기·키 갈기·팀 서버로 물러서기(이슈 #20775) — 폼의 `act`
+    routes.Route("POST", "exact", app_view.DIRECT_PATH, "_post_app_direct",
+                 auth="field", body="form", resp="html", max_bytes=2 * 1024, name=app_view.DIRECT_PATH),
     # 설정 화면 「등록한 기기」 카드(이슈 #20757) — 끊기·켜기·끄기 폼과 화면·명령이 부르는 JSON 끝점. 손님은 `_guest_refused` 가 먼저 끊는다
     routes.Route("POST", "pred", _door_form_path, "_post_door_form",
                  auth="field", body="form", resp="html", max_bytes=2 * 1024, name="/settings/door/<동작>"),
@@ -4889,7 +4898,7 @@ def _pb_first():
 # 모두 버려진다(이틀에 「봤다」 2,168번, 사람의 답 51번). 이슈 목록의 「봤음」 단추(`/issues/<번호>/seen`)는 사람이 누르고 행이 바뀌니 여기 없다.
 # 하나를 빠뜨려도 한 번 더 지을 뿐 옛 화면이 서지는 않는다. 「여기서 묻기」(`/here/ask`)는 답을 흘리는 몇 분 내내 처리 중이라 세면 그동안 아무 화면도
 # 먼저 못 나간다 — 문답은 그 판이 스스로 그리고 이 화면들에는 안 보인다
-_MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push|files/(?:beat|list|done))|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/seen|/search/open"
+_MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push|test/got|files/(?:beat|list|done))|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/seen|/search/open"
                            r"|/keys/used|/here/ask|/thoughts/seen|/secret/check")
 
 
@@ -8710,6 +8719,69 @@ class Handler(BaseHTTPRequestHandler):
         _log("POST", u.path, True, code)
         self._app_door_send(code, obj, as_written=True)      # `url` 은 사람이 폰에 옮겨 적는 이 콘솔의 직접 주소다 — 도메인으로 열어도 그대로
 
+    def _post_api_app_test(self, u, length):
+        """POST /api/app/test `{"id": n}` — 그 폰 하나에 시험 알림을 보내고 결과를 준다(`appdirect.test`). 화면 토큰은 표가 이미 쟀다."""
+        self._app_test_answer(u, length, appdirect.test)
+
+    def _post_api_app_test_got(self, u, length):
+        """POST /api/app/test/got `{"id": n}` — 그 폰이 마지막으로 받았다고 알린 때 `{"got"}`. 화면이 1초마다 묻는다."""
+        self._app_test_answer(u, length, lambda conn, pid: {"got": appdirect.got(conn, pid)})
+
+    def _app_test_answer(self, u, length, ask):
+        """본문의 폰 번호로 `ask(conn, 번호)` 를 부른 답. 번호가 정수가 아니면 400, 없는 폰이면 404. 감사 줄에는 경로와 상태만 남긴다."""
+        raw = self.rfile.read(length) if length else b""
+        try:
+            pid = json.loads(raw.decode("utf-8"))["id"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            pid = None
+        conn = None
+        if type(pid) is not int:
+            code, obj = 400, {"error": "input", "message": "폰 번호가 없다"}
+        else:
+            try:
+                conn = tracker.connect()
+                code, obj = 200, ask(conn, pid)
+            except KeyError:
+                code, obj = 404, {"error": "phone", "message": "그런 폰이 없다"}
+            except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
+                code, obj = appdoor.error_for(e)
+                if code == 500:
+                    traceback.print_exc(file=sys.stderr)
+            finally:
+                if conn is not None:
+                    conn.close()
+        _log("POST", u.path, True, code)
+        self._app_door_send(code, obj)
+
+    def _post_app_direct(self, u, length):
+        """POST /settings/app/direct — 「폰 앱」 카드의 바로 보내기 조작(이슈 #20775). 토큰은 본문 필드라 여기서 잰다. 할 수 없는 일(`Refused`)과
+        모르는 `act` 도 카드로 돌아온다 — 까닭(사본·키 없음)은 카드가 말한다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code = 403
+            self._send(code, _page("토큰 불일치", active="/settings"))
+        else:
+            code = 303
+            run = {"on": appdirect.turn_on, "off": appdirect.turn_off, "new-key": appdirect.new_key,
+                   "fallback-on": lambda c: appdirect.set_fallback(c, True),
+                   "fallback-off": lambda c: appdirect.set_fallback(c, False)}.get((form.get("act") or [""])[0])
+            if run is not None:
+                conn = tracker.connect()
+                try:
+                    run(conn)
+                    appdirect.note_fail(conn, "")
+                except appdirect.Refused as e:
+                    print(f"[app] 바로 보내기: {e.args[0]}", file=sys.stderr)
+                    if not appdirect.is_copy():      # 사본은 카드가 늘 말한다
+                        appdirect.note_fail(conn, e.args[0])
+                finally:
+                    conn.close()
+            self.send_response(303)
+            self.send_header("Location", app_view.BACK)
+            self.end_headers()
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
     def _post_api_tooltoken(self, u, length):
         """POST /api/tooltoken/<add|list|off|phone> — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`). 원문 토큰은 `add` 의 201 답에만 실린다 —
         `_log` 에는 경로만 남기고 본문·답은 적지 않는다."""
@@ -11450,7 +11522,7 @@ def main():
     _issue_low()        # 낮춘 이슈 지키기(이슈 #20268) — 낮춘 이슈가 없으면 /proc 도 안 읽는다
     _stage_log()        # 단계 바뀜 기록(이슈 #20328) — 첫 회차에 표가 비었으면 지난 30일을 한 번 되살린다
     _pc_sampler()       # 등록 PC 표본(이슈 #20228) — pcs.json 을 쓴다
-    _line_pump()        # 무거운 시험 줄(이슈 #20701) — 표본 스레드 뒤. 줄이 꺼졌고 자리가 없으면 아무것도 안 읽는다
+    _line_pump()        # 무거운 시험 줄(이슈 #20701) — 표본 스레드 뒤
     _timerless()        # systemd 없는 자리에서만 타이머 유닛을 대신 돌린다(이슈 #20097)
     _prebuild_start()   # 미리 짓기(이슈 #20060 판 3) — 감시기의 「DB 바뀜」에 매단다. 짓기 프로세스는 관리 스레드가 띄운다
     _menu_count()       # 메뉴 숫자(이슈 #20115) — 이슈 셈을 위 짓기 프로세스에 맡긴다

@@ -41,7 +41,7 @@ def run_pc(lc, *args, env=None, cwd=WD):
 def test_list_prints_reason(lc):
     p = run_pc(lc)
     assert p.returncode == 0, p.stderr
-    assert p.stdout.splitlines()[0] == "PC 1대 — 일을 받는 PC 0 · 빈 자리 0"
+    assert p.stdout.splitlines()[0] == "PC 1대 — 일을 받는 PC 0 · 비어 있는 PC 0"
     assert "pc-a  안 받는다 — 아직 안 쟀다" in p.stdout
 
 def test_off_on(lc):
@@ -55,7 +55,7 @@ def test_off_on(lc):
 def test_check_green(lc, tmp_path):
     p = run_pc(lc, "check", "pc-a", env=fake_ssh(tmp_path, {"stat": STAT, "probe": PROBE}))
     assert p.returncode == 0, p.stdout + p.stderr
-    assert "✘" not in p.stdout and "제안 자리 수 2" in p.stdout
+    assert "✘" not in p.stdout and "✔ 사용자 매니저" in p.stdout
 
 def test_check_auth_failure_prints_install_commands(lc, tmp_path):
     p = run_pc(lc, "check", "pc-a", env=fake_ssh(tmp_path, {}))
@@ -122,12 +122,15 @@ def test_the_key_line_goes_in_whole_and_once(tmp_path, there):
     assert at.read_text().splitlines().count(pcs._key_line(hub)) == 1
     assert (at.stat().st_mode & 0o777, at.parent.stat().st_mode & 0o777) == (0o600, 0o700)
 
-def test_integer_stat_keeps_integers_in_the_suggested_slots_line():
+def test_integer_stat_stays_integer():
     s = pcs.normalize(STAT)
-    assert type(s["nproc"]) is int and type(s["mem_total"]) is int and type(pcs.suggest_slots(s["nproc"], s["mem_total"])) is int
-    row = {**FORM, "slots": 2, "session_slots": 0, "only_on_power": 0, "rank": 2}
-    lines, _ = pcs.check_report(row, pcs.Reply("ok", STAT, ""), dict(PROBE), key_path="/k", pub_key="PUB", wd_dir="/wd")
-    assert "✔ 제안 자리 수 2" in lines and not any("2.0" in x for x in lines)
+    assert type(s["nproc"]) is int and type(s["mem_total"]) is int
+
+@pytest.mark.parametrize("slots, said", [(0, True), (1, False), (3, False)])
+def test_check_says_when_the_pc_does_not_take_heavy_tests(slots, said):
+    row = {**FORM, "slots": slots, "session_slots": 0, "only_on_power": 0, "rank": 2}
+    lines, ok = pcs.check_report(row, pcs.Reply("ok", STAT, ""), dict(PROBE), key_path="/k", pub_key="PUB", wd_dir="/wd")
+    assert ok and any(x.startswith("· 무거운 시험을 안 받게 두었다") for x in lines) == said and not any("자리" in x for x in lines)
 
 def test_unreachable_console_is_rc2(tmp_path):
     e = {**os.environ, "WATCHDOG_OPS": "https://127.0.0.1:9", "WATCHDOG_TOKEN": TOKEN}
@@ -141,22 +144,19 @@ def test_list_lines_taking_and_empty():
              {"name": "pc-b", "jobs": "session", "slots": 2, "free": 0, "takes": False, "sample": None,
               "reasons": [{"code": "off", "text": "빼 둠 — 다시 켤 때까지"}, {"code": "unseen", "text": "아직 안 쟀다"}]}]
     assert pcs.list_lines(board, 0.0) == [
-        "PC 2대 — 일을 받는 PC 1 · 빈 자리 1",
-        "pc-a  받는다  빈 자리 1/2 · 부하 0.20/코어 · 메모리 50%  무거운 실행만",
+        "PC 2대 — 일을 받는 PC 1 · 비어 있는 PC 1",
+        "pc-a  받는다  비었다 · 부하 0.20/코어 · 메모리 50%  무거운 실행만",
         "pc-b  안 받는다 — 빼 둠 — 다시 켤 때까지 · 아직 안 쟀다  무거운 실행만(「세션까지」는 아직 안 된다)"]
     board[1]["session_up"] = True                                     # 작업자로 이어진 PC 면 저절로 풀린다
     assert pcs.list_lines(board, 0.0)[2].endswith("아직 안 쟀다  세션까지")
 
-def test_list_lines_carry_running_run_count():
+def test_list_lines_say_running_and_not_taking_heavy_tests():
     sample = pcs.normalize(dict(STAT, load=[0.1, 0.2, 1.6]))
     board = [{"name": "pc-a", "jobs": "run", "slots": 2, "free": 0, "takes": True, "reasons": [], "sample": sample,
               "runs": [{"id": 1}]}]
-    assert pcs.list_lines(board, 0.0)[1] == "pc-a  받는다  빈 자리 0/2 · 부하 0.20/코어 · 메모리 50% · 도는 실행 1  무거운 실행만"
-
-def test_suggest_slots_follows_the_smaller_of_cores_and_memory():
-    assert pcs.suggest_slots(8, 16 << 30) == 2 and pcs.suggest_slots(32, 12 << 30) == 2
-    assert pcs.suggest_slots(2, 4 << 30) == 1
-
+    assert pcs.list_lines(board, 0.0)[1] == "pc-a  받는다  도는 중 · 부하 0.20/코어 · 메모리 50%  무거운 실행만"
+    board[0].update(slots=0, runs=[])
+    assert pcs.list_lines(board, 0.0)[1].startswith("pc-a  받는다  무거운 시험은 안 받는다 · ")
 
 def _rep(row, reply):
     return pcs.check_report(row, reply, None, key_path="/opt/k", pub_key="ssh-ed25519 AAAA", wd_dir="/opt/wd")[0]
@@ -295,10 +295,10 @@ def test_version_five_copy_works_but_says_the_console_copy_needs_six():
     assert any("$ scp " in x for x in lines) and not any("성능 탭" in x for x in lines)
 
 @pytest.mark.parametrize("version", [4, 5, 6])
-def test_old_copy_works_but_says_the_line_needs_seven(version):
+def test_old_copy_is_not_stopped_but_says_heavy_tests_need_eight(version):
     lines, ok = _check(dict(PROBE), stat=dict(STAT, version=version))
     assert ok and not any(x.startswith("✘") for x in lines)
-    assert "✔ 줄로 보내는 시험은 판 8 부터 받는다" in lines
+    assert "· 무거운 시험은 판 8 부터 받는다 — 다시 복사할 때까지 이 PC 로 안 간다" in lines
     assert sum("$ scp " in x for x in lines) == 1
 
 
@@ -423,6 +423,6 @@ def test_list_lines_show_the_traffic_of_a_taking_pc():
     def line(**over):
         p = {"name": "pc-a", "jobs": "run", "slots": 2, "free": 2, "takes": True, "reasons": [], "sample": None, **over}
         return pcs.list_lines([p], 0.0)[1]
-    assert line(traffic=got, net_cap_gb=20, net_hour_gb=5) == "pc-a  받는다  빈 자리 2/2 · 트래픽 오늘 21.3/20GB · 1시간 0.8/5GB  무거운 실행만"
-    assert line(traffic=got, net_cap_gb=0, net_hour_gb=0) == "pc-a  받는다  빈 자리 2/2 · 트래픽 오늘 21.3GB · 1시간 0.8GB  무거운 실행만"
-    assert line(traffic=None, net_cap_gb=20) == "pc-a  받는다  빈 자리 2/2  무거운 실행만"
+    assert line(traffic=got, net_cap_gb=20, net_hour_gb=5) == "pc-a  받는다  비었다 · 트래픽 오늘 21.3/20GB · 1시간 0.8/5GB  무거운 실행만"
+    assert line(traffic=got, net_cap_gb=0, net_hour_gb=0) == "pc-a  받는다  비었다 · 트래픽 오늘 21.3GB · 1시간 0.8GB  무거운 실행만"
+    assert line(traffic=None, net_cap_gb=20) == "pc-a  받는다  비었다  무거운 실행만"

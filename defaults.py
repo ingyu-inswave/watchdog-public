@@ -233,8 +233,6 @@ UPDATE_EVERY_RANGE = range(10, 1441)
 # 바쁜 PC 로 볼 부하(이슈 #20545) — 코어당 %. 0 은 끔. 위 끝은 과부하 문턱(`pcs.LOAD15_PER_CORE_MAX` 1.5)이다 — 그 위는 어차피 안 받는다.
 PC_BUSY_LOAD_CHOICES = (0, 20, 30, 50, 75, 100)
 PC_BUSY_LOAD_RANGE = range(0, 151)
-PC_BATCH_WAIT_CHOICES = (0, 10, 20, 30, 45)      # 배치 게이트가 PC 자리를 기다리는 분(이슈 #20631) — 0 은 안 기다림
-PC_BATCH_WAIT_RANGE = range(0, 46)
 LINE_HOT_WAIT_CHOICES = (0, 5, 10, 20, 30, 60)  # 과부하인 이 머신 대신 다른 PC 를 기다리는 분(이슈 #20701) — 0 은 바로
 LINE_HOT_WAIT_RANGE = range(0, 61)
 LINE_BUNDLE_CHOICES = (1, 2, 3, 4)   # 한 게이트로 묶는 머지 수(이슈 #20701 판 3) — 1 은 안 묶기
@@ -960,25 +958,12 @@ SPECS = (
     Spec("search.find.live", "search", "검색 창에 싣기 — 관전 워크트리",
          "관전 화면의 워크트리 이름을 싣는다. 워크트리가 자주 생기고 지워져 결과가 자주 바뀐다",
          "bool", (), "0", _is_one),
-    # ---- 무거운 실행 고르기(이슈 #20545, 결정 20545.1) ---- 독자는 `pcs.current_board`(→ `pcrun.candidates`)와 `pcs.handle_api`.
+    # ---- 무거운 실행 고르기(이슈 #20545, 결정 20545.1) ---- 독자는 `pcs.current_board`(→ `crowded`)와 `pcgoes.look`.
     Spec("pc.busy_load", "pcpick", "바쁜 PC 로 볼 부하",
-         "5분 부하가 코어 수의 이 % 이상이면 바쁜 PC 다. 무거운 실행(전체 시험 등)은 도는 실행이 없는 PC 로 먼저 가고, 비기면 "
-         "안 바쁜 PC, 그래도 비기면 PC 카드의 차례대로 간다. 이 머신은 바쁘면 도는 실행이 있는 것으로 친다. 바쁜 PC 도 일은 받는다. 0 이면 부하는 보지 않는다",
+         "5분 부하가 코어 수의 이 % 이상이면 바쁜 PC 다. PC 카드에 「바쁨」이 서고, 이 머신이 바쁠 때 작은 시험을 보낼 한가한 PC(`bin/pc idle`)에서 "
+         "빠진다. 줄에 선 무거운 시험은 바쁜 PC 도 받는다. 0 이면 부하는 보지 않는다",
          "int", tuple((n, "0 (끔)" if n == 0 else f"{n}%") for n in PC_BUSY_LOAD_CHOICES), 30, PC_BUSY_LOAD_RANGE),
-    Spec("pc.keep_for_merge", "pcpick", "머지 몫으로 비워 두기",
-         "게이트를 PC 로 보내는 저장소의 머지 요청이 큐에 있으면, 이 머신에서도 돌 수 있는 실행(전체 시험 등)은 다른 PC "
-         "한 대를 비워 둔 채로만 보낸다. 받는 다른 PC 가 한 대면 보내지 않는다. 이미 다른 PC 에서 도는 것은 게이트가 메모리가 모자라 못 들어올 때 멈추고 이 머신에서 처음부터 다시 돈다",
-         "bool", (), "1", _is_one),
-    Spec("pc.batch_wait", "pcpick", "배치 게이트가 PC 자리를 기다리는 시간",
-         "배치 push 의 게이트처럼 이 머신에서 못 도는 배치 실행은, 받는 PC 에 자리나 메모리가 없으면 이만큼 기다렸다가 간다. 그동안 나중에 온 세션 시험은 "
-         "그 PC 로 가지 않고, 머지 게이트는 그대로 먼저 간다. main 전체 시험처럼 이 머신에서도 도는 배치는 이 머신이 과부하일 때만, 20분까지 기다린다. 시간을 넘기거나 받는 PC 가 하나도 없으면 물러나고, 부른 쪽이 이 머신에서 돌린다",
-         "int", tuple((n, "안 기다림" if n == 0 else f"{n}분") for n in PC_BATCH_WAIT_CHOICES), 30, PC_BATCH_WAIT_RANGE),
-    # ---- 무거운 시험 한 줄(이슈 #20701, 설계 5장) ---- 독자는 `pcs.run_turn` 과 `pcs.handle_api`(`list` 의 `line`).
-    Spec("line.on", "pcpick", "무거운 시험을 한 줄로 세우기",
-         "켜면 PC 로 보내는 무거운 시험과 머지의 전체 시험, main 전체 시험, 공개 발행이 머지·배치·세션 차례의 한 줄에서 기다려 "
-         "PC 마다 하나씩 돈다. 이 머신에서 pytest 전체 시험을 바로 치면 거절한다. "
-         "끄면 다음 실행과 기다리던 실행이 지금처럼 PC 카드의 자리 수만큼 함께 돈다",
-         "bool", (), "0", _is_one),
+    # ---- 무거운 시험 한 줄(이슈 #20701, 설계 5장) ---- 독자는 `pcs.run_turn`.
     Spec("line.skip", "pcpick", "맨 앞 시험이 빈 PC 에서 못 돌 때",
          "줄의 맨 앞 것이 빈 PC 에서 못 도는 종류일 때다. 뒤의 것을 먼저 보내도 맨 앞 것은 자리를 잃지 않는다",
          "select", (("next", "뒤의 것을 먼저 보낸다"), ("wait", "기다린다")), "next", None),
@@ -991,11 +976,11 @@ SPECS = (
          "int", tuple((n, "안 기다림" if n == 0 else f"{n}분") for n in LINE_HOT_WAIT_CHOICES), 20, LINE_HOT_WAIT_RANGE),
     # 묶기 두 칸(판 3) — `line.bundle` 의 독자는 머지 워커가 요청을 태우는 `merge_worker._board`, `line.join` 은 `pcs.run_turn`.
     Spec("line.bundle", "pcpick", "기다리던 머지를 한 게이트로 묶는 수",
-         "한 줄이 켜졌고 저장소 선언이 묶기를 허락한 곳에서, 차례가 온 머지가 뒤에서 기다리던 같은 저장소·기준 브랜치의 머지를 "
+         "저장소 선언이 묶기를 허락한 곳에서, 차례가 온 머지가 뒤에서 기다리던 같은 저장소·기준 브랜치의 머지를 "
          "이 수까지 함께 태워 게이트를 한 번만 돈다. 빨강이면 반씩 갈라 다시 돈다. 1 이면 묶지 않는다",
          "int", tuple((n, "안 묶음" if n == 1 else f"{n}건") for n in LINE_BUNDLE_CHOICES), 4, LINE_BUNDLE_RANGE),
     Spec("line.join", "pcpick", "같은 워크트리의 같은 시험은 한 번만 돌기",
-         "한 줄이 켜졌을 때 같은 워크트리에서 같은 시험을 다시 부르면, 새로 돌지 않고 앞에 선 것의 결과를 함께 받는다. "
+         "같은 워크트리에서 같은 시험을 다시 부르면, 새로 돌지 않고 앞에 선 것의 결과를 함께 받는다. "
          "끄면 부를 때마다 따로 돈다",
          "bool", (), "1", _is_one),
     # ---- 세션의 전체 시험(이슈 #20708, 결정 20708.1) ---- 독자는 `pcs._api_full_ask`. 8분과 24시간은 `pcs` 의 상수다(`FULL_MIN_S`·`FULL_WINDOW_S`).

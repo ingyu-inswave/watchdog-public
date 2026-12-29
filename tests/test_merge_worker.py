@@ -24,6 +24,13 @@ import merge_worker
 import notify
 import tracker
 
+
+@pytest.fixture(autouse=True)
+def _seat(monkeypatch):
+    """요청은 이 머신에서 차례를 받았다 — 줄에 서는 몫은 `test_merge_worker_line.py` 가 잰다."""
+    helpers.take_seat(monkeypatch)
+
+
 # conftest 의 autouse `_isolate_merge_worker_spawn` 이 merge_queue.spawn_worker
 # 를 스텁으로 덮기 전, 수집 시점(모듈 로드)에 붙잡아 둔 진짜 구현 — setsid 호출
 # 자체를 검증하는 테스트가 이걸로 되돌린다(conftest 의 _REAL_RUN_CLAUDE 와 같은
@@ -530,7 +537,7 @@ def test_run_gate_conflict_aborts_and_cleans_temp_worktree(repo):
     (repo / "a.txt").write_text("develop 변경\n")
     _sh(repo, "add", "."); _sh(repo, "commit", "-m", "develop edits a")
 
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     assert summary.startswith("충돌:"), \
         "Task 5 가 이 접두로 충돌과 게이트 red 를 가른다"
@@ -554,7 +561,7 @@ def test_run_gate_gate_red_cleans_up_temp_worktree(repo, monkeypatch):
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake_run)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     assert "종료코드 1" in summary
     temp = os.path.join(str(repo), ".worktrees", "_gate-feature")
@@ -571,7 +578,7 @@ def test_run_gate_success_cleans_up_temp_worktree(repo, monkeypatch):
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake_run)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is True
     temp = os.path.join(str(repo), ".worktrees", "_gate-feature")
     assert not os.path.exists(temp), "성공 경로에서도 임시 워크트리는 지워야 한다"
@@ -590,7 +597,7 @@ def test_run_gate_gate_timeout_cleans_up_temp_worktree_and_is_not_conflict(repo,
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake_run)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     assert "타임아웃" in summary
     assert str(merge_worker.gate_budget(spec_of())) in summary, \
@@ -614,7 +621,7 @@ def test_run_gate_premerge_timeout_gets_conflict_prefix_and_right_duration(repo,
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(merge_worker.subprocess, "run", fake_run)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     assert summary.startswith("충돌:"), \
         "선병합 타임아웃은 그 브랜치 고유 문제 — 충돌과 같은 계열로 다뤄야 한다"
@@ -650,7 +657,7 @@ def test_run_gate_gate_red_leaves_branch_ref_unchanged(repo, monkeypatch):
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake_run)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     after = _sh(repo, "rev-parse", "feature")
     assert after == before, \
@@ -713,7 +720,7 @@ def test_run_gate_does_not_touch_live_worktree_of_branch(repo, tmp_path, monkeyp
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake_run)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is True
 
     after = {p: (live / p).read_bytes() for p in os.listdir(live)
@@ -748,7 +755,7 @@ def test_run_gate_worktree_add_reported_failure_does_not_leak_registration(repo,
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(merge_worker.subprocess, "run", fake_run)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     assert "워크트리를 못 만들었다" in summary
 
@@ -778,7 +785,7 @@ def test_run_gate_clears_locked_registration_left_by_killed_worktree_add(repo, m
     monkeypatch.setattr(merge_worker, "_run_gate_cmd",
                         lambda cmd, *a, **kw: subprocess.CompletedProcess(cmd, 0, stdout=GREEN_OUT,
                                                                          stderr=""))
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is True, summary
     assert "_gate-feature" not in _sh(repo, "worktree", "list"), \
         "게이트가 끝난 뒤 잠긴 등록도, 새 등록도 남지 않는다"
@@ -811,7 +818,7 @@ def test_run_gate_worktree_add_timeout_is_hold_not_red(repo, monkeypatch):
     """이슈 #1980 — 기계 부하로 `worktree add` 가 `GIT_TIMEOUT_SEC` 을 넘긴 것은 브랜치 결함이
     아니다. 빨강(접두 없음)으로 내면 저장소 큐가 정지하니 `보류:` 로 낸다."""
     _time_out_worktree_add(monkeypatch)
-    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok is False
     assert summary.startswith("보류:"), summary
     assert "워크트리" in summary and "timeout" in summary, summary
@@ -2807,7 +2814,7 @@ def test_run_gate_green_does_not_move_live_worktree_head(repo, tmp_path, monkeyp
         return real_run(argv, **kw)
 
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake_run)
-    ok, _summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop")
+    ok, _summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
     assert ok and gated
     assert _sh(live, "rev-parse", "HEAD") == head0
     assert _sh(live, "status", "--porcelain") == ""
@@ -3223,7 +3230,7 @@ def test_run_gate_runs_that_repos_gate_in_its_gate_cwd(claude_repo,
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake_run)
-    ok, summary, _gated = merge_worker.run_gate(spec, "feature", "main")
+    ok, summary, _gated = merge_worker.run_gate(spec, "feature", "main", 1)
     assert ok is True, summary
     temp = os.path.join(str(claude_repo), ".worktrees", "_gate-feature")
     assert seen.get("cwd") == os.path.join(temp, "tools/watchdog"), \
@@ -3244,7 +3251,7 @@ def test_run_gate_reds_when_the_gate_command_is_missing(claude_repo):
     _sh(claude_repo, "merge", "--no-ff", "main", "-m", "선병합")
     _sh(claude_repo, "checkout", "main")
     spec = spec_of("claude")          # gate = ["bin/claude-test"] — 이 저장소엔 없다
-    ok, summary, _gated = merge_worker.run_gate(spec, "feature", "main")
+    ok, summary, _gated = merge_worker.run_gate(spec, "feature", "main", 1)
     assert ok is False
     assert " ".join(spec["gate"]) in summary, "무엇을 못 돌렸는지 말해야 한다"
     assert "FileNotFoundError" in summary or "NotADirectory" in summary, summary
@@ -3746,20 +3753,6 @@ def test_run_gate_saves_timeout_partial_output(repo, monkeypatch, tmp_path):
     assert gatelog.read(43) == "한글 �"
 
 
-def test_run_gate_without_rid_writes_nothing(repo, monkeypatch, tmp_path):
-    monkeypatch.setattr(gatelog, "DIR", str(tmp_path / "mg"))
-    real_run = subprocess.run
-
-    def fake_run(cmd, *args, **kwargs):
-        if cmd == ["bin/esq-test"]:
-            return subprocess.CompletedProcess(cmd, 0, stdout=GREEN_OUT, stderr="")
-        return real_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake_run)
-    ok, _s, _g = merge_worker.run_gate(spec_of(), "feature", "develop")
-    assert ok is True and not os.path.exists(gatelog.DIR)
-
-
 def test_process_passes_rid_to_run_gate(conn, repo, monkeypatch):
     _sh(repo, "checkout", "develop")
     (repo / "c.txt").write_text("base 전진\n")
@@ -3987,6 +3980,22 @@ def test_run_deploy_timeout_becomes_rc_124(monkeypatch, tmp_path):
     spec["path"] = str(tmp_path)
     rc, tail = merge_worker.run_deploy(spec)
     assert rc == 124 and "시간 초과" in tail
+
+
+def test_run_deploy_timeout_keeps_what_the_command_said(tmp_path):
+    """시한에 걸려도 그때까지의 출력이 남는다(이슈 #20767) — 이슈 로그에 실리는 마지막 줄에 두 흐름의 끝 줄이 있어 어디서 멈췄는지 읽힌다."""
+    tools = tmp_path / "tools" / "watchdog" / "bin"
+    tools.mkdir(parents=True)
+    script = tools / "deploy-console"
+    script.write_text('#!/bin/sh\necho "첫 줄"\necho "끝나기를 기다린다"\necho "주의: 낡은 것" >&2\nexec sleep 60\n')
+    script.chmod(0o755)
+    spec = config.merge_repo("claude")
+    spec["path"] = str(tmp_path)
+    spec["deploy"]["timeout"] = 2
+    rc, tail = merge_worker.run_deploy(spec)
+    assert rc == 124 and "첫 줄" in tail, tail
+    said = merge_worker._deploy_headline(rc, tail)
+    assert said.startswith("시간 초과(2초)") and "끝나기를 기다린다" in said and "낡은 것" in said, said
 
 
 def test_deploy_timeout_reaches_the_person_as_blocked(conn, monkeypatch,

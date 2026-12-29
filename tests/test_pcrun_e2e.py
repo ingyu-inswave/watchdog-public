@@ -104,8 +104,19 @@ def world(tmp_path, monkeypatch):
         assert p.returncode == 0 and "pc-a: 씨앗을 심었다 — " in p.stdout, p.stdout + p.stderr
         yield {"repo": repo, "env": env, "home": home, "rc": tmp_path / "rc"}
 
+# 묻는 간격과 받는 PC 를 기다리는 시간만 줄여 진짜 `bin/pc-run` 을 띄운다 — 10초 간격이면 셋이 차례로 도는 데 1분이 든다.
+FAST_CLI = """import runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+import pcrun
+pcrun.POLL_S = 0.5
+pcrun.DOWN_GRACE_S = 2
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 def _pcrun(w, *args):
-    return subprocess.run([sys.executable, CLI, "demo-test", *args], cwd=w["repo"],
+    return subprocess.run([sys.executable, "-c", FAST_CLI, WD, CLI, "demo-test", *args], cwd=w["repo"],
                           env=w["env"], capture_output=True, text=True, timeout=120)
 
 def _rows():
@@ -201,21 +212,8 @@ def test_merge_usage_error_is_69_and_session_usage_is_2(world):
     assert p.returncode == 2
 
 
-# 묻는 간격만 줄여 진짜 `bin/pc-run` 을 띄운다 — 10초 간격이면 셋이 차례로 도는 데 1분이 든다.
-FAST_CLI = """import runpy, sys
-sys.path.insert(0, sys.argv.pop(1))
-import pcrun
-pcrun.POLL_S = 0.5
-sys.argv = sys.argv[1:]
-runpy.run_path(sys.argv[0], run_name="__main__")
-"""
-
-
 def test_two_heavy_runs_never_overlap_on_one_pc(world, tmp_path):
-    """한 줄(설정 `line.on`, 이슈 #20701) — 자리가 셋인 PC 하나에 함께 띄운 세 실행이 하나씩 돈다."""
-    c = tracker.connect()
-    tracker.setting_set(c, "line.on", "1")
-    c.close()
+    """한 줄(이슈 #20701) — 자리가 셋인 PC 하나에 함께 띄운 세 실행이 하나씩 돈다."""
     times = tmp_path / "times"
     _exe(world["repo"] / "bin" / "job", f"#!/bin/sh\nb=$(date +%s.%N)\nsleep 1\necho \"$b $(date +%s.%N)\" >> {times}\n")
     ps = [subprocess.Popen([sys.executable, "-c", FAST_CLI, WD, CLI, "demo-test", "--priority", who], cwd=world["repo"],
@@ -257,8 +255,7 @@ def test_cli_is_executable():
     assert os.access(CLI, os.X_OK)
 
 
-@pytest.mark.parametrize("low_prio, want", [(True, ["PREFIX", "nice", "bin/job", "a"]), (False, ["bin/job", "a"])])
-def test_local_adds_the_low_prio_prefix_only_for_tower_runs(monkeypatch, low_prio, want):
+def test_local_adds_the_low_prio_prefix(monkeypatch):
     mod = _load_cli()
     seen = []
 
@@ -273,9 +270,9 @@ def test_local_adds_the_low_prio_prefix_only_for_tower_runs(monkeypatch, low_pri
 
     monkeypatch.setattr(mod.claude_run, "low_prio_prefix", lambda: ["PREFIX", "nice"])
     monkeypatch.setattr(mod.subprocess, "Popen", FakeProc)
-    assert mod.local(["bin/job", "a"], "/w", {"K": "v"}, low_prio=low_prio) == 3
+    assert mod.local(["bin/job", "a"], "/w", {"K": "v"}) == 3
     argv, kw = seen[0]
-    assert argv == want
+    assert argv == ["PREFIX", "nice", "bin/job", "a"]
     assert kw["cwd"] == "/w" and kw["env"] == {"K": "v"} and kw["start_new_session"] is True
 
 
@@ -296,10 +293,11 @@ def test_local_stops_the_child_group_when_interrupted(monkeypatch):
                 raise SystemExit(69)
             return -15
 
+    monkeypatch.setattr(mod.claude_run, "low_prio_prefix", lambda: [])
     monkeypatch.setattr(mod.subprocess, "Popen", FakeProc)
     monkeypatch.setattr(mod.os, "killpg", lambda pgid, sig: sent.append((pgid, sig)))
     with pytest.raises(SystemExit):
-        mod.local(["bin/job"], "/w", {}, low_prio=False)
+        mod.local(["bin/job"], "/w", {})
     assert sent == [(4242, mod.signal.SIGTERM)]
 
 

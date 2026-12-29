@@ -34,9 +34,15 @@ def _late(row, now):
 
 
 def open_pcs(board):
-    """줄이 시험을 보낼 수 있는 PC 이름들, 등록부 차례. 자리 수와 도는 실행은 안 본다(`next_calls` 가 본다)."""
-    return [p["name"] for p in board
-            if p.get("takes") or {r.get("code") for r in p.get("reasons") or []} == HOT_CODES]
+    """줄이 시험을 보낼 수 있는 PC 이름들, 등록부 차례. 무거운 시험을 안 받게 둔 PC(`slots` 0)는 뺀다. 도는 실행은 안 본다(`next_calls` 가 본다)."""
+    return [p["name"] for p in board if p.get("slots") != 0
+            and (p.get("takes") or {r.get("code") for r in p.get("reasons") or []} == HOT_CODES)]
+
+
+def grace(board, limit, *, tower, remote):
+    """받는 PC 가 하나도 없을 때 기다려 볼 초 — `limit` 은 잠깐 안 닿거나 빼 둔 PC 를 기다리는 시간이다. 그 시험을 받게 둔 PC 가 등록부에
+    아예 없으면(PC 를 안 등록했거나 모두 `slots` 0) 기다려도 차례가 안 오니 0 이다."""
+    return limit if any(p.get("slots") != 0 and (tower if p.get("ssh") == "local" else remote) for p in board) else 0
 
 
 def eligible(row, board, now, *, tower=True, remote=True, skip=(), hot_wait=0):

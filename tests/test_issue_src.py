@@ -6,6 +6,7 @@
 행은 만들어지지 않는다.
 """
 import os
+import sqlite3
 import sys
 
 import pytest
@@ -47,27 +48,32 @@ def test_migration_adds_three_columns(tmp_path):
     c.close()
 
 
-def test_old_row_keeps_empty_src(tmp_path, monkeypatch):
+def _old_db(path):
+    """세 칸이 없던 시절의 DB — 정적 `SCHEMA` 만 깐다. `_MIGRATE_COLS` 에서 칸을 뺀 채 `connect` 를 부르면 그 칸에 색인을 세우는
+    줄(`idx_issue_src_session`, 이슈 #20673)에서 진다. 실제 옛 DB 는 칸이 붙은 뒤에 그 줄을 지난다."""
+    old = sqlite3.connect(path)
+    old.row_factory = sqlite3.Row
+    old.executescript(tracker.SCHEMA)
+    return old
+
+
+def test_old_row_keeps_empty_src(tmp_path):
     """이 칸이 없던 시절의 행은 빈 값이다 — 소급은 판 밖(사용자 결정
     "앞으로 것만")이라, 화면은 그 빈 값을 '출처 미상'으로 읽는다.
 
-    옛 DB 는 `_MIGRATE_COLS` 에서 세 칸을 뺀 채로 만든다 — 세 칸이 정적
-    SCHEMA 가 아니라 **마이그레이션 경로로만** 붙는다는 것까지 함께 잰다
-    (`test_lineage` 의 gh_repo 와 같은 관례)."""
+    옛 DB 는 정적 SCHEMA 로만 만든다 — 세 칸이 SCHEMA 가 아니라
+    **마이그레이션 경로로만** 붙는다는 것까지 함께 잰다. 세션 칸의 색인도
+    칸이 붙은 뒤에 선다(이슈 #20673)."""
     p = str(tmp_path / "old.db")
-    cols = dict(tracker._MIGRATE_COLS)
-    cols["issue"] = tuple((c, d) for c, d in cols["issue"]
-                          if not c.startswith("src_"))
-    with monkeypatch.context() as mp:
-        mp.setattr(tracker, "_MIGRATE_COLS", cols)
-        old = tracker.connect(p)
-        assert "src_kind" not in {r["name"]
-                                  for r in old.execute("PRAGMA table_info(issue)")}
-        old.execute("INSERT INTO issue(title,created,updated)"
-                    " VALUES('옛 이슈','2026-01-01T00:00:00','2026-01-01T00:00:00')")
-        old.commit()
-        old.close()
+    old = _old_db(p)
+    assert not {"src_kind", "src_detail", "src_session"} & {
+        r["name"] for r in old.execute("PRAGMA table_info(issue)")}
+    old.execute("INSERT INTO issue(title,created,updated)"
+                " VALUES('옛 이슈','2026-01-01T00:00:00','2026-01-01T00:00:00')")
+    old.commit()
+    old.close()
     c = tracker.connect(p)
+    assert "idx_issue_src_session" in {r["name"] for r in c.execute("PRAGMA index_list(issue)")}
     row = c.execute("SELECT * FROM issue WHERE title='옛 이슈'").fetchone()
     assert (row["src_kind"], row["src_detail"], row["src_session"]) == ("", "", "")
     c.close()
@@ -306,22 +312,17 @@ def test_set_src_mid_validates_and_clears():
     assert tracker.src_mid_now() == ""
 
 
-def test_old_rows_keep_empty_src_mid(tmp_path, monkeypatch):
+def test_old_rows_keep_empty_src_mid(tmp_path):
     """칸이 없던 옛 DB 의 행은 마이그레이션 뒤 빈 값이다(기록이 빠진 넘김의 사후 채우기는 판 밖)."""
     p = str(tmp_path / "old.db")
-    cols = dict(tracker._MIGRATE_COLS)
+    old = _old_db(p)
     for t in ("issue", "issue_log"):
-        cols[t] = tuple((c, d) for c, d in cols[t] if not c.startswith("src_"))
-    with monkeypatch.context() as mp:
-        mp.setattr(tracker, "_MIGRATE_COLS", cols)
-        old = tracker.connect(p)
-        for t in ("issue", "issue_log"):
-            assert "src_mid" not in {r["name"] for r in old.execute(f"PRAGMA table_info({t})")}
-        old.execute("INSERT INTO issue(title,created,updated)"
-                    " VALUES('옛 이슈','2026-01-01T00:00:00','2026-01-01T00:00:00')")
-        old.execute("INSERT INTO issue_log(issue_id,at,text) VALUES(1,'2026-01-01T00:00:00','옛 줄')")
-        old.commit()
-        old.close()
+        assert "src_mid" not in {r["name"] for r in old.execute(f"PRAGMA table_info({t})")}
+    old.execute("INSERT INTO issue(title,created,updated)"
+                " VALUES('옛 이슈','2026-01-01T00:00:00','2026-01-01T00:00:00')")
+    old.execute("INSERT INTO issue_log(issue_id,at,text) VALUES(1,'2026-01-01T00:00:00','옛 줄')")
+    old.commit()
+    old.close()
     c = tracker.connect(p)
     assert c.execute("SELECT src_mid FROM issue WHERE title='옛 이슈'").fetchone()[0] == ""
     assert c.execute("SELECT src_mid FROM issue_log WHERE text='옛 줄'").fetchone()[0] == ""

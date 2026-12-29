@@ -30,7 +30,6 @@ def w(monkeypatch, tmp_path):
         monkeypatch.setitem(config.MERGE_REPOS, repo, spec)
     monkeypatch.setitem(config.MERGE_REPOS, "pack", {**config.MERGE_REPOS["demo"], "gate_bundle": True})
     c = tracker.connect()
-    tracker.setting_set(c, "line.on", "1")
     yield World(c)
     c.close()
 
@@ -61,13 +60,19 @@ def packed(w, n):
         sql(w, "UPDATE merge_request SET branch=? WHERE id=?", f"b{i}", mr)
 
 
+def board_on(w, mr, front):
+    """앞장 요청 `front` 의 게이트에 `mr` 을 태운다 — `merge_worker._board` 가 적는 글 그대로다."""
+    assert tracker.merge_req_claim(w.conn, mr, f"처리 중 — 큐 {front} 과 한 묶음이다")
+
+
 def lead(w, pc="lg", *, repo="demo", riders=0, now=NOW, **kw):
     """도는 앞장 하나와 태운 요청 `riders` 개 → `(앞 자리 id, [요청 번호…])`. 태운 요청의 자리는 `queued` 로 남는다."""
     seats = [w.merge(repo=repo, now=now, **kw) for _ in range(riders + 1)]
     rid = seats[0][0]
     pcs.run_update(w.conn, rid, now=now, pc=pc, state="running")
-    for _, mr in seats:
-        state(w, mr, "running")
+    state(w, seats[0][1], "running")
+    for _, mr in seats[1:]:
+        board_on(w, mr, seats[0][1])
     if riders:
         lineseat.note(w.conn, rid, "묶음 — 큐 " + merge_worker._queue_ids(mr for _, mr in seats[1:]), now=now)
     return rid, [mr for _, mr in seats]
@@ -82,7 +87,7 @@ def tie(w, front, issue_id=None, now=NOW):
 def test_the_line_shape(w):
     w.merge()
     L = read(w)
-    assert (L["on"], L["now"], L["halted"], L["stuck"], L["hot_wait"], L["bundle"], L["skip_ahead"]) == (True, NOW, 0, None, 1200, 4, True)
+    assert (L["now"], L["halted"], L["stuck"], L["hot_wait"], L["bundle"], L["skip_ahead"]) == (NOW, 0, None, 1200, 4, True)
     assert L["after_merge"] == "batch"
     assert [p["name"] for p in L["pcs"]] == ["tower", "lg"] and linestate.LAST_OK["at"] == NOW
     (r,) = L["waiting"]
@@ -107,9 +112,48 @@ def test_the_note_of_the_last_boarding_counts(w):
 
 def test_a_merged_rider_stays_while_the_leader_finishes(w):
     lead(w, riders=1)
-    state(w, 2, "merged")
+    landed(w, 2, 1)
     L = read(w)
     assert [q["id"] for q in L["running"][0]["reqs"]] == [1, 2] and L["waiting"] == []
+
+
+def landed(w, mr, front):
+    """묶음이 올라가 `mr` 의 끝맺기가 끝났다 — `merge_worker._finish_bundle` 은 묶음의 앞장을 먼저 적는다."""
+    tracker.merge_req_set_bundle(w.conn, mr, bundle=front)
+    state(w, mr, "merged")
+
+
+@pytest.mark.parametrize("now_is", ["running", "merged"])
+def test_a_request_that_got_off_is_not_aboard_the_same_seat(w, now_is):
+    """태운 채 PC 가 거절해 같은 자리로 돌아간 앞장에는 앞 판의 글이 남는다. 그새 내려 자리 없이 혼자 돌거나 머지된 요청은 함께 돌지 않는다."""
+    rid, _ = lead(w, riders=1)
+    lineseat.back(w.conn, rid, "lg needs(memory)", now=NOW)
+    for mr in (1, 2):
+        state(w, mr, "approved")
+    sql(w, "DELETE FROM pc_run WHERE waiter='merge:2'")
+    sql(w, "UPDATE pc_run SET pc='lg', called=? WHERE id=?", int(NOW), rid)
+    assert "묶음 — 큐 2" in w.conn.execute("SELECT note FROM pc_run WHERE id=?", (rid,)).fetchone()[0]
+    assert tracker.merge_req_claim(w.conn, 2, "처리 중")
+    state(w, 2, now_is)
+    (r,) = read(w)["running"]
+    assert (r["state"], [q["id"] for q in r["reqs"]]) == ("called", [1])
+    assert linewords.who(r) == "Demo 머지"
+
+
+def test_the_worker_writes_what_aboard_reads(w, monkeypatch):
+    """태운 요청의 글은 `merge_worker._board` 가 짓는다 — 그 글이 바뀌면 여기서 안다."""
+    monkeypatch.setattr(merge_worker, "_pull", lambda r, wait: ("", ""))
+    monkeypatch.setattr(merge_worker, "precheck", lambda r: ("", ""))
+    monkeypatch.setattr(merge_worker, "_halt_reason", lambda conn, repo: "")
+    packed(w, 2)
+    rid = w.conn.execute("SELECT id FROM pc_run WHERE waiter='merge:1'").fetchone()[0]
+    pcs.run_update(w.conn, rid, now=NOW, pc="lg", state="running")
+    state(w, 1, "running")
+    row = tracker.merge_req(w.conn, 1)
+    seat = types.SimpleNamespace(rid=rid, riders=[])
+    merge_worker._board(w.conn, row, "", seat)
+    assert [r.row["id"] for r in seat.riders] == [2]
+    assert [q["id"] for q in read(w)["running"][0]["reqs"]] == [1, 2]
 
 
 def test_finishing_bundle_is_not_waiting(w):
@@ -267,19 +311,6 @@ def test_join_off_blanks_same(w):
     assert read(w)["waiting"][0]["same"] == "abc"
     tracker.setting_set(w.conn, "line.join", "0")
     assert read(w)["waiting"][0]["same"] == ""
-
-
-def test_line_off_shows_the_pc_waits_oldest_first(w):
-    tracker.setting_set(w.conn, "line.on", "0")
-    w.running("lg")
-    young, old = (pcs.run_begin(w.conn, repo="demo", kind="k", caller="session", label=n, sha="", issue_id=None, now=NOW) for n in "ab")
-    for rid, ago in ((young, 120), (old, 600)):
-        pcs.run_update(w.conn, rid, now=NOW, pc="lg")
-        sql(w, "UPDATE pc_run SET queued=? WHERE id=?", pcs._stamp(NOW - ago), rid)
-    L = read(w)
-    assert L["on"] is False and (L["halted"], L["stuck"]) == (0, None)
-    assert [(r["id"], r["no"], r["pc"], r["came"]) for r in L["waiting"]] == [(old, 0, "lg", NOW - 600), (young, 0, "lg", NOW - 120)]
-    assert len(L["running"]) == 1 and linewords.why(L["waiting"][0], L)["text"] == "lg 자리 기다림"
 
 
 def test_reads_only(w):
@@ -489,17 +520,6 @@ def test_a_solo_failure_of_the_branch_keeps_the_request_alone(w):
     assert [r["ride"] for r in read(w)["waiting"]] == [0, 0, 1]
 
 
-def test_line_off_keeps_a_running_merge_that_waits_for_a_pc(w):
-    """줄이 꺼지면 요청이 `running` 인 채 게이트의 `pc-run` 이 PC 자리를 기다린다 — 그 행은 기다림에 선다."""
-    tracker.setting_set(w.conn, "line.on", "0")
-    _, mr = w.merge(state="running")
-    sql(w, "DELETE FROM pc_run")                   # 줄이 꺼지면 큐의 자리는 없고 게이트의 실행 행만 있다
-    rid = pcs.run_begin(w.conn, repo="demo", kind="k", caller="merge", label=f"merge #{mr}", sha="", issue_id=1, now=NOW)
-    pcs.run_update(w.conn, rid, now=NOW, pc="lg")
-    (r,) = read(w)["waiting"]
-    assert (r["id"], r["pc"], r["reqs"][0]["id"]) == (rid, "lg", mr)
-
-
 # ── 표본 스레드가 없는 프로세스(미리 짓기) ────────────────────────────────────
 
 
@@ -520,8 +540,16 @@ def test_a_process_without_a_sampler_reads_the_saved_samples(w, monkeypatch, tmp
     w.running("lg")
     L = linestate.read(w.conn, now=NOW)
     assert {p["name"]: [x["code"] for x in p["reasons"]] for p in L["pcs"]} == {"tower": [], "lg": []}
-    assert {p["name"]: (p["busy"], p["free"]) for p in L["pcs"]} == {"tower": (0, 3), "lg": (1, 2)}     # 자리는 지금 원장에서 센다
+    assert {p["name"]: (p["busy"], p["free"]) for p in L["pcs"]} == {"tower": (0, 1), "lg": (1, 0)}     # 비었나는 지금 원장에서 센다
     assert L["waiting"][0]["can"] and linewords.why(L["waiting"][0], L)["code"] != "unseen"
+
+
+def test_a_pc_set_to_take_no_heavy_tests_is_never_a_candidate(w):
+    w.merge(), w.running("tower")
+    L = read(w, board=(TOWER, {**LG, "slots": 0}))
+    row = L["waiting"][0]
+    assert "lg" not in row["cands"] and "lg" not in row["can"]
+    assert dict(linewords.why(row, L)["pcs"])["lg"] == "이 시험은 안 돈다"
 
 
 @pytest.mark.parametrize("ts", [NOW - pcs.STATE_FRESH_S - 1, "어제"])
@@ -547,18 +575,13 @@ def test_the_sampler_of_this_process_beats_the_file(w, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("broken", ["connect", "setting"])
-def test_for_page_says_unread_not_off_when_it_cannot_read(w, monkeypatch, broken):
+def test_for_page_says_unread_when_it_cannot_read(w, monkeypatch, broken):
     import defaults
 
     def boom(*a, **k):
         raise sqlite3.OperationalError("locked")
     monkeypatch.setattr(*((tracker, "connect") if broken == "connect" else (defaults, "get")), boom)
     assert linestate.for_page([TOWER]) == {"unread": True}
-
-
-def test_for_page_is_none_only_when_the_line_is_read_as_off(w):
-    tracker.setting_set(w.conn, "line.on", "0")
-    assert linestate.for_page([TOWER]) is None
 
 
 # ── 세 화면이 한 원장에서 같은 차례와 수를 말한다 ──────────────────────────
@@ -665,8 +688,6 @@ def test_requests_that_the_worker_would_not_stand_stay_out(w, monkeypatch):
     assert read(w)["waiting"] == []
     back = asked(w, detail=merge_worker.LINE_WAIT)
     assert [r["key"] for r in read(w)["waiting"]] == [f"ln-mq{back}"]
-    tracker.setting_set(w.conn, "line.on", "0")
-    assert read(w)["waiting"] == []
 
 
 def test_seatless_requests_are_read_in_one_query(w):

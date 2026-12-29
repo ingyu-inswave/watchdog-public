@@ -60,6 +60,11 @@ cd ~/git/watchdog-public && bin/install
    `--join` 으로 깔았으면 이어서 `watchdog team check` 로 연결을 재고 `watchdog team join` 으로 합류한다
 9. 기록. `~/.watchdog/install.json` 에 클론 자리와 버전과 갈래(`channel`)를 적는다. 관제소 화면의 갱신 띠가 이것으로 갱신 명령을 적는다
 
+이 PC 의 최대 속도(Mbps)를 정해 두려면 8 과 9 사이의 8-1 단계를 쓴다. `bin/install --net-max 50` 처럼 주거나, 터미널에서 처음 설치할 때
+한 번 묻는 말에 숫자를 답한다(그냥 Enter 면 정하지 않는다). 이때 `sudo` 가 암호를 물을 수 있다. 받는 속도와 보내는 속도가 저마다 그 값을
+넘지 않게 PC 전체에 걸린다. 값 `0` 은 거는 준비만 해 두고 값은 나중에 설정 화면에서 정한다. 준비에 실패해도 설치는 끝까지 가고 나중에 칠
+명령을 찍는다. 걷는 법과 주의는 [`docs/deploy.md`](docs/deploy.md) 「최대 속도」에 있다.
+
 **웹훅이 없으면 4단계에서 멈춘다.** 알림은 관제소의 필수 기능이라서다. 이미 된 단계는 건드리지 않고 그렇다고만 찍으므로,
 멈춘 자리를 고치고 같은 명령을 다시 돌리면 된다.
 
@@ -188,6 +193,7 @@ cd ~/git/watchdog-public && bin/uninstall
 ```
 
 설치가 깐 것(관제소와 timer, `watchdog` 명령, 세션 쪽 플러그인, 배포 사본)을 걷는다. 다른 자리를 가리키는 것은 건드리지 않는다.
+최대 속도를 건 적이 있으면 관리자 유닛(`watchdog-netmax`)은 남고 걷는 명령만 찍는다. `bin/uninstall` 은 `sudo` 를 스스로 부르지 않는다.
 이슈와 토큰, 설정이 든 `~/.watchdog` 는 지울지 묻고, Enter 면 남긴다. 남겨 두면 다시 설치할 때 그대로 이어 쓴다.
 팀 서버에 등록된 사람과 연결 토큰은 서버에 남으니 그만 쓸 거면 팀 운영자에게 말한다.
 
@@ -234,7 +240,8 @@ mkcert -cert-file ~/.watchdog/tls/console.crt -key-file ~/.watchdog/tls/console.
 
 ```text
 bin/install [--yes] [--webhook-file <경로>] [--name <이름>] [--email <메일>] [--join <팀 서버 주소> [--code <설치 코드>]]
-            [--no-systemd] [--no-claude-plugin] [--dry-run] [--instance <이름>] [--update]
+            [--no-systemd] [--no-claude-plugin] [--dry-run] [--instance <이름>]
+            [--update] [--net-max <Mbps>]
 ```
 
 | 플래그 | 뜻 |
@@ -247,6 +254,7 @@ bin/install [--yes] [--webhook-file <경로>] [--name <이름>] [--email <메일
 | `--team-url`, `--team-token-file` | 걷었다. 주면 2 로 끝나며 포털에서 명령을 받으라고 말한다 |
 | `--no-team` | 받기만 하고 아무 일도 하지 않는다. 옛 문서와 스크립트에 남아 있어서다 |
 | `--instance <이름>` | 이름 있는 벌로 깐다 |
+| `--net-max <Mbps>` | 이 PC 의 최대 속도(0~100000 의 정수). 거는 준비를 `sudo` 로 깔고 값을 이 PC 의 등록 칸에 적는다. 0 은 준비만 한다 |
 | `--update` | 지난 설치 기록이 있는 설치를 갱신한다. 묻지 않고 시험 알림을 보내지 않는다. 팀 갈래를 바꾸지 않고 떠난 팀에 다시 합류하지 않는다. 팀 갈래면 먼저 클론을 팀 버전으로 맞춘다(낮추지 않는다) |
 | `--no-systemd` | 유닛 설치와 관제소 기동을 건너뛴다. 시험 알림은 그대로 보낸다. systemd 사용자 인스턴스가 없는 자리(컨테이너, systemd 를 끈 WSL)에서는 세션과 머지 일꾼을 콘솔이 직접 떼어 띄우고, 타이머 유닛의 주기 일(배치·감시 점검·머지 재시도·대화 색인·백업)도 콘솔이 떠 있는 동안 같은 일정으로 돌린다(`python3 timerless.py plan` 으로 확인). 콘솔이 꺼진 동안 놓친 회차는 따라잡지 않는다 |
 | `--no-claude-plugin` | claude 가 없어도 멈추지 않는다. 세션 쪽 플러그인은 복사만 하고 등록하지 않는다 |

@@ -10,7 +10,7 @@ halts 저장소→사유 · halt_meta 저장소→dict 또는 None · repairs �
 저장소→보통 · briefs 요청 id→(stage, kind) 사전 · titles 이슈 id→제목 · alive 저장소→True·False·None · owned 저장소
 모음 또는 None · deploying bool · pending 저장소→(수 또는 None, 오류 글) · marks 저장소→deploy_marks 값 · auto bool · uncertain 요청 id→확인 불가 시각(판 2) ·
 lanex 줄 곁 값(판 3 — lane 저장소→merge.lane 답, push_next 저장소→다음 push ISO, hooks 저장소→머지 뒤 훅 목록, hosts
-저장소→장비 이름, batch_wait 저장소→배치 게이트의 PC 자리 기다림. 화면 길이 재고 조각은 남긴 값을 다시 쓴다 — `merge_queue._lane_extras_for`) · halts_today 오늘 정지
+저장소→장비 이름. 화면 길이 재고 조각은 남긴 값을 다시 쓴다 — `merge_queue._lane_extras_for`) · halts_today 오늘 정지
 요약(`merge_halts.today_halts`, 셈 실패면 None) · today 저장소→오늘 머지·정지 수·분(이슈 #20179 판 3, 셈 실패면 빈 값).
 (사전 글자 꼴로 적지 않는다 — `tests/test_css_hygiene.py` 가 docstring 의 중괄호를 CSS 규칙으로 읽는다.)
 
@@ -30,7 +30,6 @@ import merge_queue
 import merge_worker
 import linewords
 import pcmark
-import pcwait
 import tracker
 import ui
 
@@ -733,17 +732,15 @@ def _queue_lane(facts, key, queued):
     return f"{head}(보류 중 — 워커가 다시 집는다) · 그 뒤 큐 {int(plain['id'])} · {text}", kick, cell
 
 
-def batch_word(ans, now, wait=None, said=""):
+def batch_word(ans, now, said=""):
     """배치 게이트 짧은 글(판 3 — 줄 칸·꼬리) — 「14:20부터 도는 중」·「11:20 통과」·「11:20 실패」·「11:20 판정 못 함」·
-    「회차 없음」, PC 자리를 기다리면(`wait`, 이슈 #20631) 「lg 자리 기다림 · 3분」. `merge.lane` 답이 없거나 `gate` 가 없으면 None.
-    시험 줄이 켜졌으면 `said`(`linewords.gate_cell` — 「lg 8분째」·「줄 3·4번째」·「못 읽음」)가 앞서고, 비었으면 위 글이다."""
+    「회차 없음」. `merge.lane` 답이 없거나 `gate` 가 없으면 None. 시험 줄의 글 `said`(`linewords.gate_cell` — 「lg 8분째」·「줄 3·4번째」·
+    「못 읽음」)가 앞서고, 비었으면 위 글이다."""
     gate = (ans or {}).get("gate")
     if not gate:
         return None
     if said:
         return said
-    if wait:
-        return pcwait.words(wait)
     if gate.get("running_since"):
         return f"{codestage.when(gate['running_since'], now)}부터 도는 중"
     runs = gate.get("runs") or []
@@ -807,12 +804,11 @@ def lane_rows(facts):
     `kick` 은 옛 요약 카드의 「지금 처리」가 가리키던 큐 번호(차례 기다림 줄에서 워커가 없을 때만), 없으면 None."""
     out = []
     lx = facts.get("lanex") or {}
-    # 시험 줄(이슈 #2669, `linestate.for_view`) — 꺼졌으면 None, 못 읽었으면 `{"unread": True}`. 값은 맨 위 블록과 같은 것을 읽는다
+    # 시험 줄(이슈 #2669, `linestate.for_view`) — 못 읽었으면 `{"unread": True}`. 값은 맨 위 블록과 같은 것을 읽는다
     line = facts.get("line")
     for key in _lane_keys(facts):
         host = ((lx.get("hosts") or {}).get(key) or {}).get("short") or ""
-        wait = None if line else (lx.get("batch_wait") or {}).get(key)     # 줄이 켜지면 옛 PC 기다림 말은 안 쓴다
-        bw = batch_word((lx.get("lane") or {}).get(key), facts["now"], wait, linewords.gate_cell(line, key))
+        bw = batch_word((lx.get("lane") or {}).get(key), facts["now"], linewords.gate_cell(line, key))
         # 불렸거나 도는 게이트의 머지(태운 것까지)는 대기가 아니다
         held = [x for x in (line or {}).get("running", ()) if x["cls"] == "merge" and x["repo"] == key]
         aboard = {q["id"] for x in held for q in x["reqs"]}

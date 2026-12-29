@@ -23,7 +23,6 @@ import functools
 import json
 import sys
 
-import defaults
 import merge_progress as mp
 import pcmark
 import tracker
@@ -324,11 +323,11 @@ def line_reader(conn, now=None):
 
 
 def attach_spot(conn, bands, read):
-    """승인된 요청의 띠에 시험 줄의 자리 `spot`(`merge_queue.line_spot`)을 싣는다(이슈 #2669). 줄이 꺼졌거나 못 읽었거나 진짜 보류면
+    """승인된 요청의 띠에 시험 줄의 자리 `spot`(`merge_queue.line_spot`)을 싣는다(이슈 #2669). 줄에 없거나 못 읽었거나 진짜 보류면
     띠는 그대로다. `read` 는 `line_reader` 의 것이다."""
     try:
         waiting = [b for b in bands if b["state"] == "approved"]
-        if not waiting or not defaults.get(conn, "line.on"):
+        if not waiting:
             return
         import merge_queue
         for b in waiting:

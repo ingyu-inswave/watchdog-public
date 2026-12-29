@@ -1,8 +1,11 @@
 """설정 화면 「폰 앱」 카드(이슈 #20594 판 1 Task 6) — 그리기와 `POST /settings/app/off`."""
 import datetime as dt
+import json
 import os
 import pathlib
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -16,6 +19,7 @@ import settings_page
 import teamapi
 import tracker
 import ui
+import wppush
 from helpers import LiveConsole, relay_request
 
 NOW = dt.datetime(2026, 12, 21, 18, 0, 0)
@@ -519,7 +523,7 @@ def test_marks_fold_counts_and_five_lines(conn):
 
 
 def test_marks_and_the_door_know_the_same_words_in_the_same_order():
-    assert tuple(k for k, _text in app_view.MARKS) + ("late",) == applink.MARK_KINDS          # `late` 는 셈 밖의 한 줄이다
+    assert tuple(k for k, _text in app_view.MARKS) + ("late", "got") == applink.MARK_KINDS   # `late` 는 셈 밖의 한 줄, `got` 은 폰 줄의 때다
 
 
 def test_mark_from_a_fast_phone_clock_reads_as_now(conn):
@@ -837,3 +841,242 @@ def test_a_failing_summary_only_costs_that_phones_line(conn, monkeypatch, capsys
     assert card.count("옮긴 파일 지우기 · 지금 못 읽었다") == 1 and "폴더 0개" in card
     err = capsys.readouterr().err
     assert "RuntimeError" in err and "secret-file" not in err and "secret-file" not in card
+
+
+# ── 바로 보내기(이슈 #20775) ────────────────────────────────────────────────────────────────
+
+WP_OFF = {"on": False, "key": False, "fallback": False, "copy": False}
+WP_ON = {"on": True, "key": True, "fallback": False, "copy": False}
+
+
+def _p(**kw):
+    base = {"id": 7, "label": "폰7", "created": "2026-12-01T10:00:00", "last_at": "", "push": "on", "way": "wp",
+            "has_addr": True, "push_at": "", "push_err": "", "moved": True, "sent_at": "", "got_at": "", "marks": {}}
+    base.update(kw)
+    return base
+
+
+def _wcard(phones, wp, **kw):
+    return app_view.settings_card(TOKEN, phones, now=NOW, wp=wp, **kw)
+
+
+def _push_part(html):
+    return html.split("data-app-push>", 1)[1]
+
+
+def test_card_unchanged_words_when_off():
+    server = _p(way="server", moved=False)
+    for own in (False, True):
+        before = _push_part(_wcard([server], None, own=own))
+        after = _push_part(_wcard([server], WP_OFF, own=own))
+        status, ok, note, _ = app_view.push_line([server], own)
+        for part in (before, after):
+            assert status in part and note in part
+        assert "이 관제소가 폰으로 바로 보내기" in after and "팀 서버를 거치지 않는다. 폰에서 앱을 한 번 열면 바뀐다" in after
+        assert 'name="act" value="on"' in after and 'action="/settings/app/direct"' in after
+        assert "바로 보내기" not in before and "폰에서 앱을 열면 바로 보내기로 바뀐다" not in _wcard([server], WP_OFF, own=own)
+
+
+def test_card_on_has_status_confirms_and_the_switch():
+    html = _push_part(_wcard([_p()], WP_ON))
+    assert "이 관제소가 바로 보낸다" in html and "팀 서버가 보낸다" not in html and "이 PC 가 직접 보낸다" not in html
+    assert html.count('<details class="app-off">') == 2
+    for act in ("new-key", "off", "fallback-on"):
+        assert f'name="act" value="{act}"' in html
+    assert "키 새로 만들기" in html and "끄고 키 지우기" in html and "바로 보내기가 지면 팀 서버로" in html
+    assert 'role="switch" aria-checked="false"' in html
+    assert html.count(f'name="token" value="{TOKEN}"') == 3
+    on = _push_part(_wcard([_p()], dict(WP_ON, fallback=True)))
+    assert 'role="switch" aria-checked="true"' in on and 'value="fallback-off"' in on
+
+
+def test_card_on_without_a_key_file_says_so():
+    html = _push_part(_wcard([_p(way="", push="none", push_err="no_key", has_addr=True)], dict(WP_ON, key=False)))
+    assert "알림 키 파일이 없다. 키를 새로 만들면 폰이 앱을 열 때 돌아온다" in html
+    assert 'name="act" value="new-key"' in html and 'name="act" value="off"' in html
+    assert "이 관제소가 바로 보낸다" not in html
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_card_in_a_copy_has_no_buttons(on):
+    html = _push_part(_wcard([_p()], dict(WP_ON, on=on, copy=True)))
+    assert "사본 관제소에서는 켤 수 없다" in html and "<button" not in html and "<form" not in html
+
+
+@pytest.mark.parametrize("sent,got,said", [(1, 9, True), (1, 1, False), (9, 1, False), (1, None, False), (None, 1, False)])
+def test_late_receipt_does_not_read_as_missed(sent, got, said):
+    at = lambda m: "" if m is None else (NOW - dt.timedelta(minutes=m)).isoformat(timespec="seconds")      # noqa: E731
+    assert ("(앱을 열면 새로 적힌다)" in _wcard([_p(way="wp", moved=True, sent_at=at(sent), got_at=at(got))], WP_ON)) is said
+
+
+@pytest.mark.parametrize("way,label", [("wp", "이 관제소가 바로"), ("own", "이 PC 의 Firebase 키로 바로"), ("server", "팀 서버를 거쳐")])
+def test_row_says_the_way_and_the_times(way, label):
+    ago = (NOW - dt.timedelta(minutes=3)).isoformat(timespec="seconds")
+    row = _wcard([_p(way=way, moved=way == "wp", sent_at=ago)], WP_ON)
+    assert label in row and re.search(r'보낸 때 <span class="num">3분 전</span>', row)
+    assert re.search(r'폰이 받은 때 <span class="num">아직</span>', row)
+    hint = "폰에서 앱을 열면 바로 보내기로 바뀐다. 안 바뀌면 앱을 업데이트한다"
+    assert (hint in row) == (way != "wp")
+    assert hint not in _wcard([_p(way=way, moved=False)], WP_OFF)
+
+
+def test_row_has_the_test_button_and_a_status_place():
+    html = _wcard([_p()], WP_ON)
+    assert re.search(r'<button type="button" class="app-btn" data-app-test aria-label="폰7 시험 알림">', html)
+    assert re.search(r'<span class="app-test-out" role="status" data-app-test-out></span>', html)
+    assert f'data-app-tests data-token="{TOKEN}"' in html
+
+
+def test_row_without_a_route_has_no_way_word():
+    html = _wcard([_p(way="", push="none", moved=False, has_addr=False)], WP_OFF)
+    assert "이 관제소가 바로" not in html and "팀 서버를 거쳐" not in html and "Firebase 키로 바로" not in html
+    assert "시험 알림" in html
+
+
+@pytest.mark.parametrize("word,head", [
+    ("key", "구글이 이 관제소의 알림 키를 거절했다. 키를 새로 만들고 폰에서 앱을 연다"),
+    ("no_key", "이 관제소의 알림 키 파일이 없다. 키를 새로 만든다"),
+    ("push", "구글 푸시 서버가 받지 않았다. 다음 알림 때 다시 해 본다"),
+    ("limit", "구글 푸시 서버"), ("net", "구글 푸시 서버"), ("size", "구글 푸시 서버"),
+    ("gone", None),
+])
+def test_why_splits_by_way(word, head):
+    push = "dead" if word == "gone" else "on"
+    p = _p(push=push, push_err=word)
+    status, why = app_view.push_text(p, fallback=True)
+    assert status == "알림이 안 온다" and why == app_view.why_text("wp", word, True, True)
+    assert why == app_view.WHY["gone"] if word == "gone" else head in why
+    assert "팀 서버로 돌리지 않았다" not in why
+    assert app_view.push_text(p)[1] == why + ". 팀 서버로 돌리지 않았다"
+    assert "Firebase" not in why
+    old = app_view.push_text(_p(push=push, push_err=word, moved=False, way="server"))[1]
+    assert old == app_view.WHY[word]                                     # 팀 서버·Firebase 길의 글은 그대로
+
+
+def test_moved_phone_with_no_key_reads_as_this_console():
+    p = _p(way="", push="none", push_err="no_key")
+    html = _wcard([p], dict(WP_ON, key=False))
+    assert "이 관제소의 알림 키 파일이 없다" in html and app_view.WHY_OWN_KEY not in html and "놓는 방법" not in html
+
+
+def test_card_never_shows_secret(conn, monkeypatch):
+    public = wppush.make_key(config.APP_PUSH_KEY)
+    monkeypatch.setattr(applink, "WP_SENDER", wppush.Sender(config.APP_PUSH_KEY))
+    tracker.setting_set(conn, applink.DIRECT_KEY, "1")
+    pid = _phone(conn)
+    applink.set_push(conn, pid, "", "", "wp:SECRETADDR")
+    pem = pathlib.Path(config.APP_PUSH_KEY).read_text()
+    monkeypatch.setattr(teamapi, "LIVE_DB", tracker.DB_PATH)
+    card = settings_page._app_card(TOKEN)
+    assert "이 관제소가 바로 보낸다" in card and "이 관제소가 바로" in card
+    for secret in (public, "SECRETADDR", "PRIVATE KEY", pem.splitlines()[1]):
+        assert secret not in card
+
+
+def test_settings_page_passes_the_state_and_the_script(live, conn):
+    page = live.get("/settings")[1]
+    assert "이 관제소가 폰으로 바로 보내기" in page or "사본 관제소에서는 켤 수 없다" in page
+    assert ui.APPTEST_JS in page
+
+
+def test_direct_route(live, conn, monkeypatch):
+    monkeypatch.setattr(teamapi, "LIVE_DB", tracker.DB_PATH)
+    assert live.post("/settings/app/direct", {"act": "on"}, token="wrong")[0] == 403
+    assert live.post("/settings/app/direct", {"act": "on"})[0] == 403
+    assert not os.path.exists(config.APP_PUSH_KEY)
+    for act, direct, back in (("on", "1", ""), ("fallback-on", "1", "1"), ("fallback-off", "1", ""), ("new-key", "1", ""), ("zz", "1", ""), ("off", "", "")):
+        code, loc, _ = live.post("/settings/app/direct", {"act": act}, token=TOKEN)
+        assert (code, loc) == (303, "/settings#sec-app"), act
+        assert (tracker.setting_get(conn, applink.DIRECT_KEY), tracker.setting_get(conn, applink.FALLBACK_KEY)) == (direct, back), act
+    assert not os.path.exists(config.APP_PUSH_KEY)
+
+
+def test_a_press_that_failed_says_why_until_one_works(live, conn, monkeypatch):
+    monkeypatch.setattr(teamapi, "LIVE_DB", tracker.DB_PATH)
+    said = "방금 누른 것이 안 됐다. 알림 키를 만들지 못했다"
+    with monkeypatch.context() as m:
+        m.setattr(wppush, "make_key", lambda path: (_ for _ in ()).throw(OSError("disk")))
+        assert live.post("/settings/app/direct", {"act": "on"}, token=TOKEN)[0] == 303
+        assert said in live.get("/settings")[1]
+    live.post("/settings/app/direct", {"act": "on"}, token=TOKEN)
+    assert said not in live.get("/settings")[1] and applink.direct_on(conn)
+
+
+def test_direct_route_in_a_copy_goes_back_without_a_key(live, conn, monkeypatch, tmp_path):
+    monkeypatch.setattr(teamapi, "LIVE_DB", str(tmp_path / "root" / "tracker.db"))
+    code, loc, _ = live.post("/settings/app/direct", {"act": "on"}, token=TOKEN)
+    assert (code, loc) == (303, "/settings#sec-app") and not os.path.exists(config.APP_PUSH_KEY)
+
+
+def _api(live, path, body, token=TOKEN):
+    hdr = {"Content-Type": "application/json"}
+    if token:
+        hdr["X-Watchdog-Token"] = token
+    code, _, text = live.request("POST", path, hdr, body.encode() if isinstance(body, str) else json.dumps(body).encode())
+    return code, text
+
+
+def test_test_routes(live, conn):
+    pid = _new_phone(permit="")
+    code, text = _api(live, "/api/app/test", {"id": pid})
+    got = json.loads(text)
+    assert code == 200 and got["ok"] is False and got["why"] and got["got"] == "" and got["way"] == ""
+    assert _api(live, "/api/app/test/got", {"id": pid}) == (200, '{"got": ""}')
+    for path in ("/api/app/test", "/api/app/test/got"):
+        assert _api(live, path, {"id": 999})[0] == 404
+        for bad in ({}, {"id": "1"}, {"id": True}, "[", "[1]"):
+            assert _api(live, path, bad)[0] == 400, (path, bad)
+        assert _api(live, path, {"id": pid}, token="")[0] == 403
+        assert _api(live, path, {"id": pid}, token="wrong")[0] == 403
+
+
+def test_test_routes_work_through_the_domain_relay(conn, monkeypatch, relay_srv):
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    pid = _new_phone(permit="")
+    hdr = {"X-Watchdog-Token": TOKEN, "Content-Type": "application/json"}
+    for path in ("/api/app/test", "/api/app/test/got"):
+        code, _, body = relay_request(relay_srv, "POST", path, hdr, json.dumps({"id": pid}).encode())
+        assert code == 200, (path, body)
+
+
+def test_got_poll_is_not_a_human_press():
+    """1초마다 묻는 `test/got` 가 「사람이 눌렀다」로 세지면 지어 둔 화면이 모두 버려진다."""
+    assert console._human_press("/api/app/test/got", {"X-Watchdog-Token": "t", "Sec-Fetch-Site": "same-origin"}) is False
+
+
+# ── 확인 칸을 편 모양을 진짜 브라우저로 — 「그만」이 확인 단추를 덮으면 가운데를 눌러도 취소된다 ──────────────
+
+PW = os.environ.get("PLAYWRIGHT_MODULE") or os.path.expanduser("~/git/EdgeSquare/tests/e2e/node_modules/playwright")
+
+_OPEN_CONFIRMS = r"""
+const { chromium } = require(__PW__);
+(async () => {
+  const b = await chromium.launch(), out = [];
+  for (const width of [1280, 390]) {
+    const p = await b.newPage({ viewport: { width, height: 900 } });
+    await p.setContent(__HTML__);
+    out.push(...await p.evaluate((width) => [...document.querySelectorAll('.app-off')].map((d) => {
+      document.querySelectorAll('.app-off').forEach((x) => { x.open = x === d; });
+      const s = d.querySelector('summary').getBoundingClientRect(), t = d.querySelector('button[type=submit]').getBoundingClientRect();
+      const name = d.querySelector('button[type=submit]').textContent.trim();
+      return { width, name, shown: t.width > 40 && s.width > 40, over: s.left < t.right && t.left < s.right && s.top < t.bottom && t.top < s.bottom };
+    }), width));
+  }
+  console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
+def test_cancel_does_not_cover_the_confirm_button(tmp_path):
+    phone = {"id": 1, "label": "폰 A", "created": None, "last_at": None, "push": "on", "push_err": ""}
+    card = app_view.settings_card(TOKEN, [phone], now=NOW, wp={"on": True, "key": True, "fallback": False, "copy": False})
+    css = (pathlib.Path(app_view.__file__).parent / "web" / "settings.css").read_text(encoding="utf-8")
+    html = f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>{css}</style><body>{card}</body>'
+    js = tmp_path / "t.js"
+    js.write_text(_OPEN_CONFIRMS.replace("__PW__", json.dumps(PW)).replace("__HTML__", json.dumps(html).replace("</", "<\\/")), encoding="utf-8")
+    r = subprocess.run(["node", str(js)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    rows = json.loads(r.stdout)
+    assert len(rows) == 6 and all(x["shown"] for x in rows), rows                       # 끊기·키 새로 만들기·끄고 키 지우기 × 두 폭
+    assert [x for x in rows if x["over"]] == []

@@ -31,7 +31,7 @@
 .mq .mq-item.is-mine>.mq-row{background:var(--sel-bg);box-shadow:inset 4px 0 0 var(--accent)}
 .mq .is-mine .ln-n,.mq .is-mine .ln-2{color:var(--text)}
 .mq .is-mine .ln-t .ln-n.me{font-weight:600}
-/* 나머지 PC 한 줄 · 차례 머리 · 더 보기 · 알림 · 줄 꺼짐 */
+/* 나머지 PC 한 줄 · 차례 머리 · 더 보기 · 알림 */
 .mq .ln-rest{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr);column-gap:12px;align-items:center;min-height:40px;padding:8px 16px;border-top:1px solid var(--border);
   color:var(--muted);text-decoration:none;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1))}
 .mq .ln-rest b{color:var(--text);font-weight:600}
@@ -48,8 +48,6 @@
 .mq .ln-more b{color:var(--text);font-weight:600}
 .mq .ln-more .ln-in{font-size:calc(12px * var(--uz, 1));font-variant-numeric:tabular-nums}
 .mq .ln-more .nb{white-space:nowrap}
-.mq .ln-note{margin:0;padding:8px 16px 12px;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));color:var(--muted)}
-.mq .ln-note a{color:var(--accent);font-weight:600}
 .mq .ln-al{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr);column-gap:12px;padding:8px 16px;border-top:1px solid var(--border);background:var(--danger-bg);color:var(--text)}
 .mq .ln-al b{font-weight:600}
 .mq .ln-al p{margin:0;line-height:calc(21px * var(--uz, 1))}
@@ -74,8 +72,8 @@
 .mq .ln-w a{color:var(--accent)}
 .mq .ln-p{margin:4px 0 0;line-height:calc(21px * var(--uz, 1))}
 @media (pointer:fine){.mq .ln-rest:hover,.mq .ln-more:hover,.mq .ln-row:hover{background:var(--surface-2)}.mq .ln-li a:hover{text-decoration:underline}}
-.mq :is(.ln-w,.ln-note,.ln-al.quiet) a{display:inline-flex;align-items:center;min-height:32px}
-@media (pointer:coarse){.mq :is(.ln-w,.ln-note,.ln-al.quiet) a{min-height:44px}.mq .ln-al:not(.quiet) a{min-height:44px}.mq .ln-al.quiet{align-items:center;min-height:44px}.mq .ln-rest,.mq .ln-more{min-height:44px}.mq .ln-li li{min-height:44px}.mq .ln-li a{line-height:max(44px,calc(21px * var(--uz, 1)))}.mq .ln-li a.ln-q{min-width:44px;text-align:right}}
+.mq :is(.ln-w,.ln-al.quiet) a{display:inline-flex;align-items:center;min-height:32px}
+@media (pointer:coarse){.mq :is(.ln-w,.ln-al.quiet) a{min-height:44px}.mq .ln-al:not(.quiet) a{min-height:44px}.mq .ln-al.quiet{align-items:center;min-height:44px}.mq .ln-rest,.mq .ln-more{min-height:44px}.mq .ln-li li{min-height:44px}.mq .ln-li a{line-height:max(44px,calc(21px * var(--uz, 1)))}.mq .ln-li a.ln-q{min-width:44px;text-align:right}}
 /* 접는 수 — 좁은 꼴 셋, 넓은 꼴 여덟. 보던 이슈의 행은 접히지 않는다 */
 @container (max-width:859px){
   .mq .mq-line:not(.is-open) .mq-item[data-at]:not(.top3,.is-mine){display:none}

@@ -602,7 +602,9 @@ def lane1_runs(wd, project=PROJECT_PLUGINS):
 
 
 def run_lane1(wd):
-    """레인 (1) 을 차례로 돌린다(출력은 그대로 흘린다). 모두 rc=0 이면 0."""
+    """레인 (1) 을 차례로 돌린다(출력은 그대로 흘린다). 모두 rc=0 이면 0.
+
+    맨 pytest 의 전체 시험은 루트 conftest 가 거절한다(`fullslots`). 여기는 CI 와 새 클론이 부르는 자리라 이 머신이 빌 때까지 기다려 돈다."""
     bad = 0
     for r in lane1_runs(os.path.abspath(wd)):
         if not os.path.isdir(r.cwd):
@@ -611,7 +613,7 @@ def run_lane1(wd):
             continue
         print(f"[pubgate] {r.name} · 시작 — {' '.join(r.targets)}", flush=True)
         p = subprocess.run([sys.executable, "-m", "pytest", *r.targets, "-q", "-rfE", "--color=no"],
-                           cwd=r.cwd, env={**os.environ, **r.env})
+                           cwd=r.cwd, env={**os.environ, "WATCHDOG_FULL_TEST_WAIT": "1", **r.env})
         print(f"[pubgate] {r.name} · {'초록' if p.returncode == 0 else '빨강'} (rc={p.returncode})",
               flush=True)
         bad += p.returncode != 0

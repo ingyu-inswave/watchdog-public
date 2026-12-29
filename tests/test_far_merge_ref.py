@@ -5,9 +5,16 @@ import subprocess
 
 import pytest
 
+import helpers
 import merge_worker
 import tracker
 from test_merge_worker_ff_gate import _advance_base, _row, _sh, conn, gate, repo  # noqa: F401 — 픽스처
+
+
+@pytest.fixture(autouse=True)
+def _seat(monkeypatch):
+    """요청은 이 머신에서 차례를 받았다 — 줄에 서는 몫은 `test_merge_worker_line.py` 가 잰다."""
+    helpers.take_seat(monkeypatch)
 
 
 @pytest.fixture

@@ -92,7 +92,7 @@ DB 스키마를 고친 요청만 전체 시험을 먼저 받는다(`.watchdog/re
 점검에 드는 시험은 `bin/claude-test` 의 `PRECHECK`, 빨강과 끄는 법은 [`docs/deploy.md`](docs/deploy.md) 「머지와 전체 시험」에 있다.
 루트 conftest 를 빼고 돌리면(`-c /dev/null`, 다른 디렉터리에서 `PYTHONPATH` 로 싣기) 운영 트래커 DB·토큰 파일에 닿는 순간 `wdhome.LiveStateInTest` 로 진다(이슈 #20411).
 시험 안에서 진짜 `systemd-run` 을 부르면 그 시험이 진다(이슈 #20710, `tests/unitguard.py`). 꼭 필요한 시험만 `@pytest.mark.real_systemd("<까닭>")` 로 연다.
-게이트 밖 전체 시험은 루트 conftest 가 기계 전체 동시 2벌·워커 6으로 묶고 자리가 없으면 rc=4 로 거절한다(`fullslots.py`).
+맨 `pytest` 로 친 전체 시험은 루트 conftest 가 rc=4 로 거절한다(`fullslots.py`). 전체 시험은 `bin/pc-run claude-test` 로 무거운 시험 줄에 세운다(워커는 6까지).
 
 루트 conftest 의 바깥(개인) 플러그인 경로 기본값은 빈 값이다. 핵심
 테스트는 플러그인을 켰든 껐든 같은 결과여야 한다 — 머지 행은 가짜 두 행(`tests/helpers.py` `FAKE_MERGE_REPOS`),

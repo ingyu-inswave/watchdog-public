@@ -101,6 +101,7 @@ def w(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TLS_CERT", str(put(w.wd / "tls" / "box.crt", "cert")))
     monkeypatch.setattr(config, "TLS_KEY", str(put(w.wd / "tls" / "box.key", VALUE, 0o600)))
     monkeypatch.setattr(config, "FIREBASE_KEY", str(w.wd / "firebase-key.json"))
+    monkeypatch.setattr(config, "APP_PUSH_KEY", str(w.wd / "app-push-key.pem"))
     monkeypatch.setattr(cc.sitecfg, "site_path", lambda: str(w.wd / "site.toml"))
     monkeypatch.setattr(cc.teamapi, "token_file", lambda: str(w.wd / "team-token"))
     monkeypatch.setattr(showreg, "PROOF_ROOT", str(w.home / ".cache" / "session-proof"))
@@ -224,7 +225,7 @@ def test_unreachable_pc_stops_early(w):
 
 
 def test_old_agent_stops_with_how_to_fix(w):
-    w.pc.patch_agent("AGENT_VERSION = 11 ", "AGENT_VERSION = 5 ")
+    w.pc.patch_agent("AGENT_VERSION = 12 ", "AGENT_VERSION = 5 ")
     ok, line = w.send()
     assert not ok and "판 5" in line and "bin/pc check lg" in line and list(w.steps()) == ["PC"]
 
@@ -735,6 +736,7 @@ def test_the_copy_holds_what_turning_it_into_a_console_needs(w, monkeypatch, tmp
     w.set_pc("lg")
     put(w.wd / "site.local.toml", '[console]\nbind = "127.0.0.1"\n')
     put(w.wd / "app-console-id", "app-1")
+    put(w.wd / "app-push-key.pem", VALUE, 0o600)
     put(w.wd / "jira-cred", "JIRA=" + VALUE, 0o600)
     put(tmp_path / "far" / "c.json", "{}")
     put(w.wd / "google" / "gcal_token.json", VALUE, 0o600)
@@ -753,7 +755,7 @@ def test_the_copy_holds_what_turning_it_into_a_console_needs(w, monkeypatch, tmp
     ok, line = w.send()
     assert ok, line
     m, c = w.manifest(), w.pc.copy
-    assert {"site.local.toml", "app-console-id", "jira-cred", "google-gcal_token.json", "google-config.json"} <= {s["name"] for s in m["secrets"]}
+    assert {"site.local.toml", "app-console-id", "app-push-key.pem", "jira-cred", "google-gcal_token.json", "google-config.json"} <= {s["name"] for s in m["secrets"]}
     assert "192.0.2.99 ssh-ed25519 AAAAhub\n" in (c / "secrets" / "known_hosts").read_text()
     assert (c / "state" / "loose" / "timers-off.json").exists() and not (c / "state" / "loose" / "viewing.json").exists()
     assert (c / "state" / "plugins-0" / "mine" / "plugin.py").exists() and (c / "bin" / "copywatch.py").exists()

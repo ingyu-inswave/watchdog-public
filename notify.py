@@ -820,6 +820,7 @@ def preload_sinks():
     부를 때 싣는 모듈이라 폰이 있든 없든 같이 싣는다(폰은 워커가 사는 동안 이어질 수 있다)."""
     names = enabled_sinks()
     import apppush  # noqa: F401 — 폰이 없어도 싣는다: 오래 사는 워커는 배포 뒤에 이어진 폰을 새 판 파일로 읽지 않게
+    import menucount  # noqa: F401 — `apppush` 가 결정 수를 셀 때 늦게 싣는 모듈이라 같은 까닭으로 함께 싣는다
     if any(n not in _SINKS for n in names):
         _load_plugin_sinks()
 

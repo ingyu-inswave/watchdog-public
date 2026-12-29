@@ -587,6 +587,17 @@ a.app-btn{text-decoration:none}
 .app-acts{display:flex;flex-wrap:wrap;gap:8px}
 .app-push{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
 .app-push .app-note{flex:1 1 240px}
+/* 바로 보내기의 조작(이슈 #20775) — 줄 하나를 통째로 쓴다. 폼은 단추만큼만 */
+.app-wp{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px 16px}
+.app-wp .app-off{justify-self:auto}
+.app-wp>form{margin:0}
+.app-wp>.app-note{align-self:center}
+.app-push .app-bad{flex:1 1 100%;margin:0}
+.app-sw b{margin-left:4px}
+.app-sw[aria-checked="true"]{border-color:var(--accent)}
+.app-way,.app-hint{grid-column:1}
+.app-test{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin-top:4px}
+.app-test-out{font-size:calc(12px * var(--uz, 1));min-width:0;overflow-wrap:anywhere}
 .app-why .app-fix{white-space:nowrap}
 @media (max-width:719px){
   .app-row{grid-template-columns:minmax(0,1fr)}

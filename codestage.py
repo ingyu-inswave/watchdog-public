@@ -11,7 +11,7 @@
   「쓸 수 있음」이 아니다(판단 16).
 - **꼬리 낱말**(13절 닫힌 표, R13)은 글자 그대로다. 「줄 정지」 갈래는 이 판에서 그리지 않는다.
 - 시각은 모두 로컬 naive `YYYY-MM-DDTHH:MM:SS`. 지난 일 「21:08 배포」, 앞으로 「월 07:00 push 예정」, 도는 것
-  「18:18 시작」(판단 28) — 경과 「n분째」는 쓰지 않는다(R19, 자동 갱신 없는 조각이라 낡는다). 배치 게이트의 PC 자리 기다림만
+  「18:18 시작」(판단 28) — 경과 「n분째」는 쓰지 않는다(R19, 자동 갱신 없는 조각이라 낡는다). 배치 게이트가 시험 줄에서 기다리는 것만
   예외로 분을 단다(이슈 #20631 — 기다림이 길어지나를 보는 글이다).
 
 `RepoFacts` 꼴(`codestage_facts.gather` 가 만든다)::
@@ -19,7 +19,7 @@
     {"key", "label", "base", "steps": tuple, "push_how": "direct"|"batch"|"", "err": str,
      "landed": {sha: iso}, "pre": frozenset, "deploy": None | {"running", "pending", "bad", "logs": {iid: [(at, text)]}},
      "gate": None | {"name", "cover": {sha: {"start", "finish", "ok", "failed_lanes"}}, "running_since",
-                     "last_start", "next", "repair_next", "waiting": 「lg 자리 기다림 · 3분」 | ""},
+                     "last_start", "next", "repair_next", "waiting": 「시험 줄 1번째 · 3분째」 | ""},
      "push_next": iso | "", "progress": {rid: {"stage", "idx", "total", "start_hm", "remote"}},
      "lost": 집이 안 닿는 까닭(도는 요청이 있을 때만 싣는다)}
 

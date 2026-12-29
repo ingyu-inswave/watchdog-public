@@ -1475,16 +1475,15 @@ def _pc_board_now():
 
 
 def _pc_kinds_for(row):
-    """`(kinds, line)` — 이 이슈의 저장소가 선언한 `pcrun.kinds`(종류 → 명세)와 한 줄(설정 `line.on`)이 켜졌나. 선언에 종류가 없으면 `{}`, 저장소를
-    못 골랐거나 선언을 못 읽었으면 None(「없다」가 아니라 「모른다」다, 이슈 #20730). 설정은 같은 연결로 읽는다 — 이슈 상세가 그릴 때마다 지난다."""
+    """이 이슈의 저장소가 선언한 `pcrun.kinds`(종류 → 명세). 선언에 종류가 없으면 `{}`, 저장소를 못 골랐거나 선언을 못 읽었으면
+    None(「없다」가 아니라 「모른다」다, 이슈 #20730)."""
     conn = tracker.connect()
     try:
         key = repos.repo_key_for(conn, row["id"])
-        line = bool(defaults.get(conn, "line.on"))
     finally:
         conn.close()
     spec = config.merge_repo(key) if key else None
-    return (None if spec is None else (spec.get("pcrun") or {}).get("kinds") or {}), line
+    return None if spec is None else (spec.get("pcrun") or {}).get("kinds") or {}
 
 
 def _pc_block(row, mode):
@@ -1493,12 +1492,12 @@ def _pc_block(row, mode):
     if mode == "probe":
         return ""
     try:
-        kinds, line = _pc_kinds_for(row)
+        kinds = _pc_kinds_for(row)
         if kinds is None:
             return ""
         if not kinds:                       # 선언이 없는 저장소의 세션도 노는 PC 가 있다는 것은 안다(이슈 #20730)
             import pcgoes
-            return pcgoes.prompt_hint(_pc_board_now(), line=line)
+            return pcgoes.prompt_hint(_pc_board_now())
         return pcs.prompt_section(_pc_board_now(), kinds, time.time())
     except Exception:  # noqa: BLE001
         return ""

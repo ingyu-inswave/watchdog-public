@@ -1038,3 +1038,215 @@ def test_marks_take_the_recording_words(conn):
     at = dt.datetime.now().isoformat(timespec="seconds")
     assert applink.marks(conn, pid, [{"k": k, "at": at} for k in ("rec", "night", "boot", "late", "charge")]) == 4
     assert sorted(applink.phones(conn)[0]["marks"]) == ["boot", "late", "night", "rec"]
+
+
+# ── 바로 보내기 — 관제소 자기 키의 웹 푸시(이슈 #20775) ──────────────────────────────────────
+
+class _WpKey:
+    """`wppush.Sender` 대역 — 공개 키만 답한다. 빈 글이면 키를 못 읽는 관제소다."""
+
+    def __init__(self, public="PUB"):
+        self._public = public
+
+    def ready(self):
+        return bool(self._public)
+
+    def public(self):
+        return self._public
+
+
+def _direct(conn, monkeypatch, on="1", back="", public="PUB"):
+    tracker.setting_set(conn, applink.DIRECT_KEY, on)
+    tracker.setting_set(conn, applink.FALLBACK_KEY, back)
+    monkeypatch.setattr(applink, "WP_SENDER", _WpKey(public))
+
+
+def test_vapid_only_when_on_and_key(conn, monkeypatch):
+    monkeypatch.setattr(applink, "WP_SENDER", _WpKey())
+    assert (applink.direct_on(conn), applink.fallback_on(conn), applink.vapid(conn)) == (False, False, "")
+    _direct(conn, monkeypatch, on="", back="1")
+    assert (applink.direct_on(conn), applink.fallback_on(conn), applink.vapid(conn)) == (False, False, "")      # 물러서기만 켜진 것은 꺼진 것이다
+    _direct(conn, monkeypatch)
+    assert (applink.direct_on(conn), applink.fallback_on(conn), applink.vapid(conn)) == (True, False, "PUB")
+    _direct(conn, monkeypatch, back="1", public="")
+    assert (applink.direct_on(conn), applink.fallback_on(conn), applink.vapid(conn)) == (True, True, "")        # 켜짐은 설정만 본다
+
+
+def test_direct_settings_are_outside_the_form_specs():
+    import defaults
+    assert not {applink.DIRECT_KEY, applink.FALLBACK_KEY} & set(defaults.SPECS)
+
+
+def test_tests_never_resolve_the_live_app_push_key():
+    import os
+    assert not os.path.exists(applink.config.APP_PUSH_KEY) and applink.WP_SENDER._path == applink.config.APP_PUSH_KEY
+    assert applink.WP_SENDER.ready() is False
+
+
+def test_wp_addr_dropped_when_off(conn, monkeypatch):
+    monkeypatch.setattr(applink, "WP_SENDER", _WpKey())
+    pid = _one_phone(conn)
+    assert applink.set_push(conn, pid, "https://t.example", "wdn_a", "wp:a", True) is False
+    assert _route(conn, pid) == ("https://t.example", "wdn_a", "", "")
+    applink.set_push(conn, pid, addr="wp:a")
+    assert _route(conn, pid) == ("", "", "", "") and applink.push_targets(conn) == []
+
+
+def test_wp_addr_clears_permit_same_tx(conn, monkeypatch):
+    _direct(conn, monkeypatch)
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "fcm-a")
+
+    class Boom(_Hooked):
+        def execute(self, sql, *a, **k):
+            if "app.push" in sql:
+                raise tracker.sqlite3.OperationalError("database is locked")
+            return super().execute(sql, *a, **k)
+
+    with pytest.raises(tracker.sqlite3.OperationalError):
+        applink.set_push(Boom(conn, 0, lambda: None), pid, "https://t.example", "wdn_a", "wp:a")
+    assert _route(conn, pid) == ("https://t.example", "wdn_a", "fcm-a", "")            # 주소와 허가증은 함께 바뀌거나 함께 남는다
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "wp:a")
+    assert _route(conn, pid) == ("", "", "wp:a", "")
+    assert tracker.setting_get(conn, "app.push") == "1"
+
+
+def test_the_direct_setting_is_read_under_the_write_lock(conn, monkeypatch):
+    """폰이 길을 알리는 동안 다른 연결이 바로 보내기를 끄고 주소를 비워도, 켜진 줄 알고 `wp:` 주소를 뒤늦게 적지 않는다."""
+    _direct(conn, monkeypatch)
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid)                                                        # 표지가 선 보통 폰 — 붙들기가 락을 먼저 잡아 주지 않는다
+    assert applink.marker_ok(conn)
+    real, seen = applink.direct_on, []
+
+    def spy(c):
+        seen.append(c.in_transaction)
+        other = tracker.sqlite3.connect(tracker.DB_PATH, timeout=0)
+        try:
+            with pytest.raises(tracker.sqlite3.OperationalError):
+                other.execute("UPDATE setting SET value='' WHERE key='app.direct'")
+        finally:
+            other.close()
+        return real(c)
+    monkeypatch.setattr(applink, "direct_on", spy)
+    applink.set_push(conn, pid, addr="wp:a")
+    assert seen and all(seen) and _route(conn, pid)[2] == "wp:a"
+
+
+def test_addr_made_with_an_old_key_is_not_stored(conn, monkeypatch):
+    """폰이 주소를 받아 알리는 사이 키가 갈렸다 — 그 주소로는 못 보내니 적지 않는다. 옮긴 폰은 앞의 것이 남는다."""
+    _direct(conn, monkeypatch)
+    pid, now = _one_phone(conn), applink.vapid(conn)
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "wp:old", renew=True, key="K-old")
+    assert _route(conn, pid)[:3] == ("https://t.example", "wdn_a", "")
+    applink.set_push(conn, pid, addr="wp:a", renew=True, key=now)
+    assert _route(conn, pid)[2] == "wp:a"
+    applink.set_push(conn, pid, addr="wp:old", renew=True, key="K-old")
+    assert _route(conn, pid)[2] == "wp:a"
+
+
+@pytest.mark.parametrize("told", [("https://t.example", "wdn_a", ""), ("", "", "fcm-a"), ("https://t.example", "wdn_a", "fcm-a"), ("", "", "")])
+def test_moved_phone_keeps_addr_and_refuses_permit(conn, monkeypatch, told):
+    _direct(conn, monkeypatch)
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, addr="wp:a")
+    conn.execute("UPDATE app_phone SET push_err='held', server='https://t.example', permit='wdn_old' WHERE id=?", (pid,))
+    conn.commit()
+    assert applink.set_push(conn, pid, *told, renew=True) is False
+    assert _route(conn, pid) == ("", "", "wp:a", "")                                   # 남아 있던 허가증도 지우고, 폰이 닿았으니 붙든 것은 풀린다
+    _direct(conn, monkeypatch, public="")                                              # 키 파일이 사라져도 설정이 켜져 있으면 같다
+    applink.set_push(conn, pid, *told)
+    assert _route(conn, pid) == ("", "", "wp:a", "")
+
+
+def test_moved_phone_with_a_dead_addr_is_told_and_stays_moved(conn, monkeypatch):
+    _direct(conn, monkeypatch)
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, addr="wp:a")
+    _kill(conn, pid, addr="wp:a")
+    dead = applink.wppush.dead_mark("wp:a")
+    for renew in (True, False):                                                        # 새 주소를 받을 줄 모르는 앱에는 말하지 않는다
+        assert applink.set_push(conn, pid, "https://t.example", "wdn_a", "fcm-a", renew) is renew
+        assert _route(conn, pid) == ("", "", dead, "gone") and applink.push_targets(conn) == []
+    _direct(conn, monkeypatch, back="1")
+    assert applink.set_push(conn, pid, "https://t.example", "wdn_a", "", True) is True
+    assert _route(conn, pid) == ("https://t.example", "wdn_a", dead, "")               # 물러설 길이 있으면 산 폰이다
+
+
+def test_unmoved_phone_keeps_permit_while_on(conn, monkeypatch):
+    _direct(conn, monkeypatch)
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "fcm-a")
+    assert _route(conn, pid) == ("https://t.example", "wdn_a", "fcm-a", "")
+    applink.set_push(conn, pid, "https://t.example", "wdn_b")
+    assert _route(conn, pid) == ("https://t.example", "wdn_b", "", "")
+
+
+def test_fallback_keeps_permit_with_wp(conn, monkeypatch):
+    _direct(conn, monkeypatch, back="1")
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "wp:a")
+    assert _route(conn, pid) == ("https://t.example", "wdn_a", "wp:a", "")
+    applink.set_push(conn, pid, "https://t.example", "wdn_b", "fcm-b")                 # `wp:` 없이 알려도 주소는 남고 허가증만 바뀐다
+    assert _route(conn, pid) == ("https://t.example", "wdn_b", "wp:a", "")
+    applink.set_push(conn, pid)
+    assert _route(conn, pid) == ("", "", "wp:a", "")
+
+
+def test_wp_dead_mark_and_renew(conn, monkeypatch):
+    _direct(conn, monkeypatch)
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, addr="wp:a")
+    _kill(conn, pid, addr="wp:a")
+    dead = applink.wppush.dead_mark("wp:a")
+    assert dead.startswith("!wp:") and _route(conn, pid) == ("", "", dead, "gone")
+    assert applink.set_push(conn, pid, addr="wp:a", renew=True) is True
+    assert _route(conn, pid) == ("", "", dead, "gone")
+    assert applink.set_push(conn, pid, addr="wp:b", renew=True) is False               # 새 주소는 살아난다
+    assert _route(conn, pid) == ("", "", "wp:b", "")
+    _kill(conn, pid, addr="wp:b")
+    assert applink.set_push(conn, pid, addr="wp:b") is False                           # 옛 앱의 주소는 지금 규칙대로 그대로 받는다
+    assert _route(conn, pid) == ("", "", "wp:b", "")
+
+
+def test_phones_way_and_times(conn, monkeypatch):
+    _direct(conn, monkeypatch)
+    monkeypatch.setattr(applink, "SENDER", _Sender(True))
+    a, b, c = (_one_phone(conn) for _ in range(3))
+    applink.set_push(conn, a, addr="wp:secret-a")
+    applink.set_push(conn, b, "https://t.example", "wdn_b")
+    applink.set_push(conn, c, addr="fcm-c")
+    applink.push_results(conn, [(a, "", "wp:secret-a", "")])
+    conn.commit()
+    applink.marks(conn, a, [{"k": "got", "at": "2026-12-20T10:00:00"}, {"k": "got", "at": "2026-12-21T10:00:00"}])
+    got = applink.phones(conn)
+    assert [(p["way"], p["push"], p["moved"]) for p in got] == [("wp", "on", True), ("server", "on", False), ("own", "on", False)]
+    assert got[0]["sent_at"] and got[0]["got_at"] == "2026-12-21T10:00:00" and got[0]["marks"] == {}      # 두 때는 확인한 것의 셈에 안 든다
+    assert got[1]["sent_at"] == got[1]["got_at"] == ""
+    assert "secret-a" not in repr(got) and "PUB" not in repr(got)
+
+
+def test_phones_of_a_moved_phone_without_a_key(conn, monkeypatch):
+    _direct(conn, monkeypatch, public="")
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, addr="wp:a")
+    see = lambda: tuple(applink.phones(conn)[0][k] for k in ("way", "push", "push_err", "has_addr", "moved"))      # noqa: E731
+    assert see() == ("", "none", "no_key", True, True) and _route(conn, pid)[3] == ""      # 화면에만 채운다
+    conn.execute("UPDATE app_phone SET push_err='key'")
+    assert see() == ("", "none", "key", True, True)
+    conn.execute("UPDATE app_phone SET push_err='', server='https://t.example', permit='wdn_a'")
+    assert see() == ("", "none", "no_key", True, True)                                 # 남은 허가증은 물러서기를 켰을 때만 길이다
+    _direct(conn, monkeypatch, back="1", public="")
+    assert see() == ("server", "on", "", True, True)
+    conn.execute("UPDATE app_phone SET addr=?", (applink.wppush.dead_mark("wp:a"),))
+    assert see() == ("server", "on", "", False, True)
+    _direct(conn, monkeypatch)
+    assert see() == ("", "dead", "", False, True)
+
+
+def test_got_mark_accepted_sent_refused(conn):
+    pid = _one_phone(conn)
+    at = dt.datetime.now().isoformat(timespec="seconds")
+    assert applink.marks(conn, pid, [{"k": "got", "at": at}, {"k": "sent", "at": at}]) == 1
+    p = applink.phones(conn)[0]
+    assert (p["got_at"], p["sent_at"]) == (at, "")

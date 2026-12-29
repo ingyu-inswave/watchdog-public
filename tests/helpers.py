@@ -1,5 +1,6 @@
 """테스트 공용 헬퍼."""
 import ast
+import contextvars
 import json
 import os
 import pathlib
@@ -1028,10 +1029,8 @@ FAKE_MERGE_REPOS = {
         "github": "inswave/EdgeSquare",
         "base": "develop",
         "gate": ["bin/esq-test"],
-        # 게이트 명령 1800 < 로컬 몫 1860, 원격 마감 2100 + 여유 30 ≤ 예산 3390 (이슈 #1527·#2596, 실제 선언의 관계는 EdgeSquare 쪽 테스트가 지킨다)
         "remote": {"client": "bin/pc-run",
-                   "args": ["esq-test", "--priority", "merge", "--wait", "--deadline", "2100"],
-                   "local_share": 1860},
+                   "args": ["esq-test", "--priority", "merge", "--wait", "--deadline", "2100"]},
         "gate_timeout": 3390,
         "gate_cwd": "",
         "gate_marks": ("test task : 실행됨", "jsTest task : 실행됨", "warInitBuild : 실행됨"),
@@ -1184,6 +1183,14 @@ _REAL_STOP_SESSION = dispatch.stop_session
 _REAL_TMUX_SESSIONS = dispatch.tmux_sessions
 # 다른 벌 원장 읽기(이슈 #20204) — 루트 conftest 가 빈 집합으로 막고, 벌 가르기 시험이 임시 HOME 을 둔 뒤 되돌린다.
 import instowner  # noqa: E402
+
+
+def take_seat(monkeypatch, pc="tower", here=True):
+    """머지 요청의 게이트가 줄에서 이미 불린 채로 돈다 — 줄을 재지 않는 시험이 게이트까지 간다(`merge_worker.run_gate`). `here=False` 면
+    다른 PC 로 불린 것이고 `pc` 가 None 이면 자리가 없다. 잠금은 안 쥔다. 진짜로 불린 요청(`_run_in_seat`)은 제 자리를 덮어쓴다."""
+    seat = merge_worker.Seat(0, pc, here) if pc else None
+    monkeypatch.setattr(merge_worker, "_SEAT", contextvars.ContextVar("test_seat", default=seat))
+    return seat
 _REAL_FOREIGN_OWNED = instowner.foreign_owned
 # 요약설명(이슈 #552) 데몬 스레드 발사 — 진짜 스레드를 재는 테스트가 되돌릴 때 쓴다.
 _REAL_SUMMARY_SPAWN = issue_summary._spawn

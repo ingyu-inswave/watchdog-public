@@ -30,7 +30,7 @@ AHEAD = "같은 시험이 앞에서 기다린다"
 # ── 원장 ─────────────────────────────────────────────────────────────────────
 
 class Ledger:
-    """줄이 켜진 원장. `now` 를 옮겨 가며 부른다."""
+    """줄의 원장. `now` 를 옮겨 가며 부른다."""
     def __init__(self, conn):
         self.conn, self.now = conn, NOW
 
@@ -64,7 +64,6 @@ class Ledger:
 @pytest.fixture
 def led():
     conn = tracker.connect()
-    tracker.setting_set(conn, "line.on", "1")
     yield Ledger(conn)
     conn.close()
 
@@ -204,14 +203,6 @@ def test_with_the_setting_off_nobody_is_tied(led):
     assert led.ask(a)["pc"] == "tower" and led.ask(b)["pc"] == "lg" and led.fix(a) == 0
 
 
-def test_with_the_line_off_nobody_is_tied_and_a_tied_one_leaves(led, monkeypatch):
-    a, b = led.tied()
-    led.set("line.on", "0")
-    code, got = pcs.handle_api("run-turn", {"id": str(b), "tower": "1", "remote": "1", "skip": ""}, "", now=led.now)
-    assert code == 200 and got["off"] and led.row(b)["rides"] == 0
-    assert led.fix(a) == 0
-
-
 def test_a_tied_row_that_ran_by_itself_is_no_longer_tied(led):
     """콘솔에 못 닿아 차례 없이 돈 매인 호출 — 돈 행이니 겹침과 빠르기에 센다."""
     _a, b = led.tied()
@@ -306,13 +297,13 @@ class Join(Line):
             self.files.append((form["state"], _saved(self.lid)))
         return got
 
-    def local(self, argv, cwd, env, *, low_prio, sink=None):
+    def local(self, argv, cwd, env, *, sink=None):
         self.order.append("local")
         if sink:
             sink(b"job out\n")
             if self.cut:
                 sink(None)
-        return super().local(argv, cwd, env, low_prio=low_prio)
+        return super().local(argv, cwd, env)
 
 
 def _saved(rid):
@@ -391,13 +382,6 @@ def test_only_a_sessions_working_tree_run_is_keyed(repo, monkeypatch, priority, 
     w = Join([far()], [turn("pc-b")])
     assert _go(w, repo, priority, **kw)[0] == 0
     assert "same" not in w.forms("run-begin")[0] and not w.forms("run-fix")
-
-
-def test_with_the_line_off_nothing_is_keyed(repo):
-    w = Join([tower()])
-    w.on = False
-    assert _go(w, repo)[0] == 0
-    assert "same" not in w.forms("run-begin")[0] and not w.forms("run-fix") and not os.path.exists(wdhome.path("pcrun-out"))
 
 
 @pytest.mark.parametrize("board, name", [([tower()], "t"), ([far()], "pc-b")])
@@ -546,9 +530,6 @@ class Procs:
 
 @pytest.fixture
 def procs(world, tmp_path):
-    c = tracker.connect()
-    tracker.setting_set(c, "line.on", "1")
-    c.close()
     p = Procs(world, tmp_path)
     yield p
     for x in p.ps:
@@ -601,17 +582,19 @@ def test_local_hands_the_output_to_the_sink(monkeypatch):
     """`bin/pc-run` 의 `local` — 받는 이가 있으면 표준 출력을 그대로 넘기고, 명령이 끝나면 손자가 관을 쥐고 있어도 돌아온다."""
     from test_pcrun_e2e import _load_cli
     mod, got = _load_cli(), []
+    monkeypatch.setattr(mod.claude_run, "low_prio_prefix", lambda: [])
     start = time.time()
-    rc = mod.local(["/bin/sh", "-c", "printf 'a\\000b'; sleep 8 & printf end; exit 3"], "/", dict(os.environ), low_prio=False, sink=got.append)
+    rc = mod.local(["/bin/sh", "-c", "printf 'a\\000b'; sleep 8 & printf end; exit 3"], "/", dict(os.environ), sink=got.append)
     assert rc == 3 and b"".join(got) == b"a\0bend" and time.time() - start < 6
 
 
-def test_local_does_not_follow_a_grandchild_that_keeps_writing():
+def test_local_does_not_follow_a_grandchild_that_keeps_writing(monkeypatch):
     """명령이 끝난 뒤에도 쉬지 않고 쓰는 손자가 있어도 돌아온다. 관이 잠깐이라도 비면 거기서, 끝내 안 비면 `TAIL_MAX` 에서 잘렸다고(`None`) 알리며 멈춘다."""
     from test_pcrun_e2e import _load_cli
     mod, got = _load_cli(), []
+    monkeypatch.setattr(mod.claude_run, "low_prio_prefix", lambda: [])
     start = time.time()
-    rc = mod.local(["/bin/sh", "-c", "echo head; timeout 20 yes & exit 1"], "/", dict(os.environ), low_prio=False, sink=got.append)
+    rc = mod.local(["/bin/sh", "-c", "echo head; timeout 20 yes & exit 1"], "/", dict(os.environ), sink=got.append)
     assert rc == 1 and time.time() - start < 10
 
     class Over:                                     # 끝난 명령, 늘 읽을 것이 있는 관
@@ -625,10 +608,11 @@ def test_local_does_not_follow_a_grandchild_that_keeps_writing():
     assert got[-1] is None and sum(map(len, got[:-1])) == mod.TAIL_MAX
 
 
-def test_local_keeps_what_the_child_says_while_it_is_stopped():
+def test_local_keeps_what_the_child_says_while_it_is_stopped(monkeypatch):
     """끊기면 자식이 뒷정리하며 쓴 글까지 받은 뒤에 관을 닫는다 — 관을 먼저 닫으면 자식은 EPIPE 로 뒷정리를 못 마친다."""
     from test_pcrun_e2e import _load_cli
     mod, got = _load_cli(), []
+    monkeypatch.setattr(mod.claude_run, "low_prio_prefix", lambda: [])
 
     def sink(data):
         got.append(data)
@@ -639,5 +623,5 @@ def test_local_keeps_what_the_child_says_while_it_is_stopped():
             "signal.signal(signal.SIGTERM, bye); print('up', flush=True)\nwhile True: time.sleep(0.05)\n")
     start = time.time()
     with pytest.raises(SystemExit):
-        mod.local([sys.executable, "-c", code], "/", dict(os.environ), low_prio=False, sink=sink)
+        mod.local([sys.executable, "-c", code], "/", dict(os.environ), sink=sink)
     assert b"".join(got).endswith(b"x\nbye\n") and time.time() - start < mod.STOP_GRACE_S

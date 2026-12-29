@@ -51,6 +51,12 @@ ssh 키의 `command=` 로 이 파일을 묶어 두면 관제소는 아래 ssh �
     code-put <번호> <지문>    예  —  표준 입력의 tar.gz 를 `code-<지문>/` 에 풀고 지문을 견준 뒤 `code` 링크를 바꾼다
     code-plugin <번호>        예  —  그 코드의 `plugin-register.sh` 로 세션 쪽 플러그인을 등록하고 `~/.local/bin/watchdog` 을 놓는다
 
+최대 속도(판 12, 이슈 #20768). 거는 것은 관리자 유닛 `watchdog-netmax` 이고 관제소는 숫자만 적는다::
+
+    net-max <Mbps> <이름>  예  예    `state/net-max` 에 값과 정한 관제소를 적는다. 0 은 지우기이고 남이 적은 것은 안 지운다
+    net-max-install 아니  예    root 만 — 이 파일을 `/usr/local/sbin/watchdog-netmax` 로 놓고 유닛을 깐다. 몇 번 쳐도 같다
+    net-max-remove  아니  예    root 만 — 건 것을 걷고 유닛과 그 파일을 지운다
+
 **이 파일은 그 길로 안 바뀐다.** 열쇠가 묶인 하나뿐인 문이라, 잘못된 것이 놓이면 관제소가 고치러 들어올 길까지 없어진다. 사람이 다시 복사하고, 관제소는
 판과 첫 줄의 `code` 칸으로 옛것을 알아본다.
 
@@ -65,7 +71,7 @@ ssh 키의 `command=` 로 이 파일을 묶어 두면 관제소는 아래 ssh �
 따라가면 폴더 밖이 나온다. 받은 내용도 살피지 않는다. 열쇠를 쥔 쪽이 일부러 해치는 것도 이 막이로는 못 막는다(받기가 켜진
 PC 에서는 `submit` 으로 명령을 돌릴 수 있는 열쇠다). `close` 는 일만 막고 사본은 계속 받는다.
 
-**ssh 로는 open·close·_run·_maint·_copy-tidy 를 받지 않는다** — `_` 로 시작하는 것은 유닛 안에서만 돈다. 받을지 말지는 PC 앞의 사람이 정한다. 관제소가 원격으로 켜고 끌 수
+**ssh 로는 open·close·net-max-install·net-max-remove·_run·_maint·_copy-tidy·_net-max-* 를 받지 않는다** — `_` 로 시작하는 것은 유닛 안에서만 돈다. 받을지 말지는 PC 앞의 사람이 정한다. 관제소가 원격으로 켜고 끌 수
 있으면 사람이 닫아 둔 PC 에 일이 간다.
 
 **`state/accepting` 파일이 없으면 받는다** — EdgeSquare 의 remote-run 은 파일이 없으면 안 받는 쪽이지만,
@@ -89,6 +95,7 @@ import io
 import ipaddress
 import json
 import os
+import pwd
 import re
 import shlex
 import select
@@ -106,7 +113,7 @@ import time
 import urllib.request
 import zlib
 
-AGENT_VERSION = 11                                   # 11: `link` 이 `preview.sock` 도 받는다(앞문, 이슈 #20676). 10: `link` 의 `errand=`(부탁과 작업 허가, 이슈 #20676). 9: `link` 의 `feed=`(거울, 이슈 #20676). 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
+AGENT_VERSION = 12                                   # 12: 최대 속도 `net-max` 와 stat 의 `net_max`(이슈 #20768). 11: `link` 이 `preview.sock` 도 받는다(앞문, 이슈 #20676). 10: `link` 의 `errand=`(부탁과 작업 허가, 이슈 #20676). 9: `link` 의 `feed=`(거울, 이슈 #20676). 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
 PROTO = 1
 PROTO_RUN = 1                                        # submit 요청 꼴의 판
 MEM_FLOOR_MB = 2048
@@ -187,6 +194,19 @@ CODE_KEEP = 3                                        # 지금 것까지
 CODE_LOCK_S = 30                                     # 앞의 놓기가 끝나기를 기다리는 시간
 CODE_QUIET_S = 30                                    # 보내는 쪽이 이만큼 조용하면 끊긴 것이다
 CODE_PLUGIN_S = 360                                  # 울타리의 claude 호출 다섯이 저마다 60초까지다
+# 최대 속도(이슈 #20768) — 모두 안전 상수다. 판은 유닛이나 거는 꼴이 바뀔 때 올린다(깔린 파일의 이 줄을 `bin/install` 이 읽는다).
+NET_MAX_VER = 1
+NET_MAX_TOP = 100000
+NET_MAX_PREF = 20768                                 # 우리가 단 필터의 표지
+NET_MAX_IN, NET_MAX_OUT = "wdcap-in", "wdcap-out"
+NET_MAX_LOOK_S, NET_MAX_FIX_S, NET_MAX_STALE_S = 5, 30, 90
+NET_MAX_CMD_S = 10
+NET_MAX_BIN = "/usr/local/sbin/watchdog-netmax"
+NET_MAX_UNIT = "/etc/systemd/system/watchdog-netmax.service"
+NET_MAX_STATE = "/run/watchdog-netmax/state.json"
+NET_MAX_PY = "/usr/bin/python3"
+# ifb 는 따로 부른다 — 그냥 실리면 안 쓰는 ifb0·ifb1 이 선다
+NET_MAX_MODS = (("modprobe", "ifb", "numifbs=0"), ("modprobe", "-a", "sch_cake", "act_mirred", "cls_matchall", "sch_ingress"))
 SLIM_MARK = b"WDSL"                                  # 작은 사본의 표지(`slimdb.APP_ID`) — SQLite 머리의 application_id 자리
 
 # 동사 → (최소, 최대) 인자 수. ssh 로 부르는 동사만 든다 — open·close·_run 은 사람과 유닛만.
@@ -194,10 +214,11 @@ VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "perf": (0, 1), "probe": (0, 1),
              "log": (1, 2), "results": (1, 1), "sync-has": (3, 3), "sync-put": (3, 3), "seed-has": (1, 1),
              "copy-begin": (0, 0), "copy-rsync": (4, 24), "copy-keep": (1, 1), "copy-put": (1, 1), "copy-done": (0, 0),
              "copy-tidy": (0, 0), "link": (2, 5), "code-conf": (1, 1), "code-put": (2, 2), "code-plugin": (1, 1),
-             "owner": (0, 0)}
+             "owner": (0, 0), "net-max": (2, 2)}
 VERBS_SSH = tuple(VERB_ARGS)
-VERBS_LOCAL = VERBS_SSH + ("open", "close", "_run", "_maint", "_copy-tidy")
-_LOCAL_ARGS = {"open": (0, 0), "close": (0, 0), "_run": (1, 1), "_maint": (1, 1), "_copy-tidy": (0, 0)}
+_LOCAL_ARGS = {"open": (0, 0), "close": (0, 0), "net-max-install": (0, 0), "net-max-remove": (0, 0), "_run": (1, 1), "_maint": (1, 1),
+               "_copy-tidy": (0, 0), "_net-max-loop": (1, 1), "_net-max-clear": (0, 0)}
+VERBS_LOCAL = VERBS_SSH + tuple(_LOCAL_ARGS)
 
 # 신뢰할 수 없는 입력을 거르는 식이라 모두 fullmatch 이고 숫자는 `[0-9]` 로 적는다(`\d` 는 다른 문자 체계의 숫자도 맞는다).
 RUN_ID_RE = re.compile(r"r[0-9]{6}-[0-9]{6}-[0-9a-f]{6}")
@@ -227,6 +248,9 @@ _ERRAND_ID_RE = re.compile(r"[0-9a-f]{32}")
 _CODE_RE = re.compile(r"[0-9a-f]{32}")
 _CODE_TOKEN_RE = re.compile(r"[!-~]{1,4096}")
 _LINK_BLOB_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,31}")
+_MBPS_RE = re.compile(r"0|[1-9][0-9]{0,5}")
+_NET_MAX_BY_RE = re.compile(r"[A-Za-z0-9._/-]{1,120}")
+_UID_RE = re.compile(r"0|[1-9][0-9]{0,9}")
 _SECRET_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 # `-a`(파일 목록을 주면 r 이 빠지고 R 이 붙는다)와 `-b` 뿐이다. `e.` 뒤는 원격 셸이 아니라 보내는 쪽이 할 줄 아는 것의 글자다.
 _RSYNC_FLAGS_RE = re.compile(r"-b?logDtpr?R?e\.[A-Za-z]{0,16}")
@@ -375,6 +399,10 @@ def _args_ok(verb, args, table):
         raise Refusal("bad-request", "probe 인자는 https 주소 하나만 받는다")
     if verb == "perf" and args and args[0] != "procs":
         raise Refusal("bad-request", "perf 인자는 procs 하나만 받는다")
+    if verb == "net-max" and not (_MBPS_RE.fullmatch(args[0]) and int(args[0]) <= NET_MAX_TOP and _NET_MAX_BY_RE.fullmatch(args[1])):
+        raise Refusal("bad-request", "net-max 인자는 0~%d 의 정수와 정한 관제소의 이름이다" % NET_MAX_TOP)
+    if verb == "_net-max-loop" and not _UID_RE.fullmatch(args[0]):
+        raise Refusal("bad-request", "uid 모양이 아니다")
     if verb == "copy-rsync":
         rsync_plan(args)
     if verb == "copy-keep" and not (_WHEN_RE.fullmatch(args[0]) and _stamp_ok(args[0], "%Y%m%d-%H%M%S")):
@@ -457,6 +485,7 @@ def validate_submit(req):
     prio = req.get("priority")
     _need(isinstance(prio, str) and prio in PRIORITIES, "priority 가 아니다")
     out["priority"] = prio
+    # `line` 과 아래 `slots` 는 꼴만 본다 — 이 칸으로 받을지 정하는 판이 아직 깔려 있어 부른 쪽이 계속 싣는다
     line = req.get("line", False)
     _need(isinstance(line, bool), "line 이 참거짓이 아니다")
     out["line"] = line
@@ -578,21 +607,9 @@ def needs_missing(needs, *, version=None, which=shutil.which, find_spec=None, to
     return missing
 
 
-def admit(live, priority, slots, line=False):
-    """도는 실행(`live`)에 견줘 지금 받을 수 있나. 못 받으면 `"busy"`. 머지 한 자리는 늘 비워 둔다.
-    한 줄의 실행(`line`, 이슈 #20701)은 PC 를 통째로 쓴다 — 급도 자리 수도 안 보고, 도는 것이 있으면 거절한다.
-    줄의 실행이 도는 PC 는 옛 방식 요청도 거절한다 — 줄을 켜고 끄는 사이에 둘이 겹치지 않게."""
-    if line:
-        return "busy" if live else None
-    if any(r.get("line") for r in live):
-        return "busy"
-    if priority == "merge":
-        if any(r.get("priority") == "merge" for r in live) or len(live) >= slots:
-            return "busy"
-        return None
-    if sum(1 for r in live if r.get("priority") != "merge") >= slots - 1:
-        return "busy"
-    return None
+def admit(live):
+    """도는 실행(`live`)이 있으면 `"busy"`, 없으면 None. 무거운 실행은 PC 를 통째로 쓴다(이슈 #20701)."""
+    return "busy" if live else None
 
 
 def cond_refusal(cond, mains, addrs):
@@ -653,6 +670,7 @@ def stat(*, proc="/proc", sys="/sys", home=None, root=None, now=None):
         "addrs": _try(lambda: local_ipv4(_read(os.path.join(proc, "net", "fib_trie")))),
         "accepting": accepting(root),
         "python": _python(),
+        "net_max": net_max_row(root),
     }
 
 
@@ -1319,8 +1337,8 @@ def submit(root, req, *, runner, now, stat_fn=stat, disk_free=None, mem_fn=None,
         missing = needs_missing(req["needs"], env=req["env"])
         if missing:
             return _rejected("needs", "없다: " + ", ".join(missing))
-        if admit(_live(root, runner, now), req["priority"], req["slots"], req["line"]):
-            return _rejected("busy", "빈 자리가 없다")
+        if admit(_live(root, runner, now)):
+            return _rejected("busy", "도는 것이 있다")
         avail = (mem_fn or _mem_avail_mb)()
         if avail is not None and avail - req["mem_mb"] < MEM_FLOOR_MB:
             return _rejected("memory", "쓸 수 있는 메모리가 %d MB 다" % avail)
@@ -3155,6 +3173,473 @@ def code_plugin(root, state, gen, env):
     return out
 
 
+# ── 최대 속도(이슈 #20768) ──────────────────────────────────────────────────
+#
+# 관리자 유닛이 값 파일을 보고 실물 장치의 받기와 보내기를 가상 장치 둘(`ifb`)로 돌려 거기에 `cake` 를 건다. 장치마다 걸지 않는 것은
+# 유선과 무선을 함께 쓰면 합이 두 배가 되기 때문이다.
+#
+# **필터가 가리키는 가상 장치가 없거나 꺼져 있으면 커널이 그 장치의 패킷을 모두 버린다** — 그 PC 로 들어갈 길까지 없어진다. 그래서 어느
+# 명령 뒤에 멈춰도 「필터가 있으면 가리키는 가상 장치가 켜져 있다」가 지켜지게 차례를 둔다. 걸 때는 필터가 맨 끝이고 걷을 때는 맨 처음이다.
+
+class NetMaxError(Exception):
+    """`tc`·`ip` 가 졌거나 답을 읽을 수 없다. 글은 사람이 읽는 까닭."""
+
+
+_NM_SIDES = (("ingress", NET_MAX_IN), ("egress", NET_MAX_OUT))
+_NmSide = collections.namedtuple("_NmSide", "ours good other")       # 우리 것이 있나 · 그것이 온전한가 · 남의 것이 있나
+_NmView = collections.namedtuple("_NmView", "devs links rates hooks sides")
+
+
+def net_max_path(root):
+    return os.path.join(root, "state", "net-max")
+
+
+def _small_text(path, top):
+    """보통 파일의 글. 심링크·FIFO·장치 파일·`top` 바이트를 넘는 것·못 읽는 것은 None — 남이 쓰는 자리를 root 가 읽는다."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat_mod.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, top + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return data.decode("utf-8", "replace") if len(data) <= top else None
+
+
+def net_max_read(path):
+    """값 파일 → `(Mbps, 정한 관제소)`. 없거나 이상하면 `(0, "")` 이고 그때는 걷는다."""
+    words = (_small_text(path, 200) or "").split()
+    if not words or not _MBPS_RE.fullmatch(words[0]) or not 1 <= int(words[0]) <= NET_MAX_TOP:
+        return 0, ""
+    return int(words[0]), words[1] if len(words) == 2 and _NET_MAX_BY_RE.fullmatch(words[1]) else ""
+
+
+def net_max_put(root, mbps, by):
+    """값 파일을 맞춘다. 0 은 지우기인데 다른 이름이 적은 것은 남긴다 — 한 PC 를 두 관제소가 등록했을 때 빈 칸 쪽이 남의 값을 걷지 않게.
+    답의 `set`·`by` 는 끝난 뒤 파일에 있는 것이다."""
+    if isinstance(mbps, bool) or not isinstance(mbps, int) or not 0 <= mbps <= NET_MAX_TOP \
+            or not isinstance(by, str) or not _NET_MAX_BY_RE.fullmatch(by):
+        raise Refusal("bad-request", "net-max 인자는 0~%d 의 정수와 정한 관제소의 이름이다" % NET_MAX_TOP)
+    path = net_max_path(root)
+    with _locked(root, "net-max"):
+        if mbps:
+            _write_atomic(path, ("%d %s\n" % (mbps, by)).encode("ascii"))
+        elif net_max_read(path)[1] in ("", by):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+        now, who = net_max_read(path)
+    return {"ok": True, "set": now, "by": who}
+
+
+def _boottime():
+    """켜진 뒤의 초. 잠든 동안도 센다 — 깨어나면 곧 다시 맞춘다."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def _net_max_said(now=None):
+    """유닛이 마지막에 남긴 것. 90초보다 묵었거나 꼴이 이상하면 None."""
+    got = _try(json.loads, _small_text(NET_MAX_STATE, 4096) or "")
+    if not isinstance(got, dict):
+        return None
+    at, now = got.get("at"), _boottime() if now is None else now
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 <= now - at <= NET_MAX_STALE_S:
+        return None
+    if any(isinstance(got.get(k), bool) or not isinstance(got.get(k), int) for k in ("ver", "on")) \
+            or not all(isinstance(got.get(k), str) for k in ("why", "what")):
+        return None
+    return got
+
+
+def net_max_row(root, now=None):
+    """`stat` 의 `net_max` 칸. `on` 은 값 파일이 아니라 유닛이 `tc` 에서 다시 읽은 값이다."""
+    mbps, by = net_max_read(net_max_path(root))
+    row = {"set": mbps, "by": by, "unit": os.path.isfile(NET_MAX_UNIT), "ver": 0, "on": 0, "why": "none", "what": ""}
+    if row["unit"]:
+        said = _net_max_said(now)
+        row.update({k: said[k] for k in ("ver", "on", "why", "what")} if said else {"why": "stopped"})
+    return row
+
+
+def _nm_run(run, argv):
+    rc, out, err = run(list(argv), timeout=NET_MAX_CMD_S)
+    if rc:
+        raise NetMaxError("%s: %s" % (" ".join(argv), _first_line(err) or "rc=%d" % rc))
+    return out
+
+
+def _nm_list(run, *argv):
+    text = _nm_run(run, argv)
+    try:
+        rows = json.loads(text) if text.strip() else []
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list):
+        raise NetMaxError("%s: 답을 읽을 수 없다" % " ".join(argv))
+    return [x for x in rows if isinstance(x, dict)]
+
+
+def _nm_devs(sys_root="/sys"):
+    """실물 네트워크 장치. 다리나 터널 같은 가상 장치에는 `device` 가 없다."""
+    top = os.path.join(sys_root, "class", "net")
+    return sorted(x for x in os.listdir(top) if os.path.exists(os.path.join(top, x, "device")))
+
+
+def _nm_alive(sys_root="/sys"):
+    """두 가상 장치가 켜져 있나. 명령을 안 부르니 5초마다 봐도 된다."""
+    flags = [_try(lambda x=x: int(_read(os.path.join(sys_root, "class", "net", x, "flags")), 16)) for x in (NET_MAX_IN, NET_MAX_OUT)]
+    return all(f is not None and f & 1 for f in flags)
+
+
+def _nm_hooks(qdiscs):
+    """장치 → `clsact`(우리가 쓸 수 있다)나 `other`(남의 것이라 못 쓴다)."""
+    hooks = {}
+    for q in qdiscs:
+        if q.get("kind") in ("clsact", "ingress"):
+            mine = q["kind"] == "clsact" and not q.get("ingress_block") and not q.get("egress_block")
+            hooks[q.get("dev")] = "clsact" if mine else "other"
+    return hooks
+
+
+def _nm_side(run, dev, side, to):
+    ours, other = [], False
+    for row in _nm_list(run, "tc", "-j", "filter", "show", "dev", dev, side):
+        if row.get("pref") == NET_MAX_PREF and row.get("kind") == "matchall":
+            ours.append(row.get("options"))              # 필터마다 첫 줄에는 options 가 없다
+        else:
+            other = True
+    rules = [x for x in ours if isinstance(x, dict)]
+    acts = rules[0].get("actions") if len(rules) == 1 else None
+    act = acts[0] if isinstance(acts, list) and len(acts) == 1 and isinstance(acts[0], dict) else {}
+    # 가리키던 장치가 지워졌으면 `to_dev` 가 `*` 다. 같은 이름으로 다시 만들어도 이어지지 않는다
+    good = (act.get("kind"), act.get("mirred_action"), act.get("to_dev")) == ("mirred", "redirect", to)
+    return _NmSide(bool(ours), good, other)
+
+
+def _nm_sides(run, dev, devs):
+    """한 장치의 두 방향. 읽는 사이에 뽑혔으면 None."""
+    try:
+        return {side: _nm_side(run, dev, side, to) for side, to in _NM_SIDES}
+    except NetMaxError:
+        if dev in devs():
+            raise
+        return None
+
+
+def _nm_rate(q):
+    """우리가 거는 꼴의 `cake` 면 그 속도(초당 바이트), 아니면 0."""
+    opt = q.get("options")
+    if q.get("kind") != "cake" or not q.get("root") or not isinstance(opt, dict) or opt.get("diffserv") != "besteffort" \
+            or bool(opt.get("ingress")) != (q.get("dev") == NET_MAX_IN) or not isinstance(opt.get("bandwidth"), int):
+        return 0
+    return opt["bandwidth"]
+
+
+def _nm_links(run):
+    found = {}
+    for x in _nm_list(run, "ip", "-j", "-d", "link", "show"):
+        if x.get("ifname") in (NET_MAX_IN, NET_MAX_OUT):
+            info = x.get("linkinfo")
+            found[x["ifname"]] = (info.get("info_kind") if isinstance(info, dict) else None, "UP" in (x.get("flags") or ()))
+    return found
+
+
+def _nm_view(run, devs, only=None):
+    names = [x for x in devs() if only is None or x in only]
+    links, qdiscs = _nm_links(run), _nm_list(run, "tc", "-j", "qdisc", "show")
+    hooks, sides = _nm_hooks(qdiscs), {}
+    for dev in [x for x in names if hooks.get(x) == "clsact"]:
+        got = _nm_sides(run, dev, devs)
+        if got is None:
+            names.remove(dev)
+        else:
+            sides[dev] = got
+    rates = {q["dev"]: _nm_rate(q) for q in qdiscs if q.get("dev") in links and q.get("root")}
+    return _NmView(names, links, rates, hooks, sides)
+
+
+def _nm_whole(view, dev):
+    return dev in view.sides and all(x.good for x in view.sides[dev].values())
+
+
+def _nm_on(view):
+    """걸린 Mbps. 받기나 보내기가 하나라도 새는 장치가 있으면 0 이다."""
+    rates = {view.rates.get(x, 0) if view.links.get(x) == ("ifb", True) else 0 for _side, x in _NM_SIDES}
+    whole = bool(view.devs) and all(_nm_whole(view, x) for x in view.devs)
+    return rates.pop() * 8 // 10**6 if whole and len(rates) == 1 else 0
+
+
+def _nm_put(view, do, devs, mbps):
+    """`view` 에서 모자란 것만 채운다. 이미 맞으면 아무것도 안 부른다. 남이 쓰는 장치의 이름을 돌려준다."""
+    def at(dev, *argv):
+        try:
+            do(*argv)
+            return True
+        except NetMaxError:
+            if dev in devs():
+                raise
+            return False                                 # 그 사이에 뽑혔다
+
+    def lift(name):
+        with contextlib.suppress(NetMaxError):           # IPv6 를 끈 커널이면 진다
+            do("ip", "link", "set", name, "addrgenmode", "none")
+        do("ip", "link", "set", name, "up")
+
+    for name, (kind, up) in sorted(view.links.items()):
+        if kind != "ifb":
+            raise NetMaxError("%s 라는 이름의 다른 장치가 있다" % name)
+        if not up:                                       # 필터가 이미 이것을 가리키면 그 PC 는 지금 끊겨 있다 — 가장 먼저 켠다
+            lift(name)
+    skipped, todo = [], []
+    for dev in view.devs:
+        if view.hooks.get(dev) == "other":
+            skipped.append(dev)
+            continue
+        sides = view.sides.get(dev, {})
+        foreign = any(x.other for x in sides.values())   # 우리 뒤에 온 것이어도 비킨다 — 우리 필터가 패킷을 먼저 가져가 남의 것이 안 듣는다
+        for side, x in sorted(sides.items()):
+            if x.ours and (foreign or not x.good):
+                at(dev, "tc", "filter", "del", "dev", dev, side, "pref", str(NET_MAX_PREF))
+        if foreign:
+            skipped.append(dev)
+        elif not _nm_whole(view, dev):
+            todo.append(dev)
+    for _side, name in _NM_SIDES:
+        if name not in view.links:
+            do("ip", "link", "add", name, "type", "ifb")
+            lift(name)
+        if view.rates.get(name) != mbps * 125000:
+            do("tc", "qdisc", "replace", "dev", name, "root", "cake", "bandwidth", "%dmbit" % mbps, "besteffort",
+               *(("ingress",) if name == NET_MAX_IN else ()))
+    for dev in todo:
+        if dev not in view.hooks and not at(dev, "tc", "qdisc", "add", "dev", dev, "clsact"):
+            continue
+        for side, name in _NM_SIDES:
+            if not (dev in view.sides and view.sides[dev][side].good):
+                if not at(dev, "tc", "filter", "add", "dev", dev, side, "pref", str(NET_MAX_PREF), "matchall",
+                          "action", "mirred", "egress", "redirect", "dev", name):
+                    break
+    return skipped
+
+
+def _nm_strip(run, dev, devs, mine):
+    """장치 하나에서 우리 필터를 뗀다. 다 떼었으면 True. `mine`(가상 장치가 있다)이면 못 읽는 장치에서도 우리 표지의 것을 떼어 보고, 빈
+    `clsact` 도 치운다 — 가상 장치가 처음에 서고 끝에 지워지니, 그동안의 빈 자리는 걸거나 걷다 만 우리 것이다."""
+    def drop(*argv):
+        with contextlib.suppress(NetMaxError):
+            _nm_run(run, argv)
+
+    def look():
+        try:
+            return _nm_sides(run, dev, devs)
+        except NetMaxError:
+            return False
+
+    sides = look()
+    if sides is None or (sides is False and not mine):
+        return True
+    ours = [side for side, _to in _NM_SIDES if sides is False or sides[side].ours]
+    for side in ours:
+        drop("tc", "filter", "del", "dev", dev, side, "pref", str(NET_MAX_PREF))
+    if not ours and not mine:
+        return True
+    sides = look()
+    if sides and not any(x.other for x in sides.values()):
+        drop("tc", "qdisc", "del", "dev", dev, "clsact")  # 필터가 안 떨어졌을 때는 이것이 둘째 길이다
+        if any(x.ours for x in sides.values()):
+            sides = look()
+    return sides is None or (sides is not False and not any(x.ours for x in sides.values()))
+
+
+def net_max_clear(run, devs):
+    """우리가 건 것을 걷는다. 걸린 것이 없으면 바꾸는 명령을 안 부른다. 필터가 하나라도 남았거나 모르면 가상 장치를 두고 `NetMaxError`."""
+    mine = sorted(name for name, (kind, _up) in _nm_links(run).items() if kind == "ifb")
+    hooks = _nm_hooks(_nm_list(run, "tc", "-j", "qdisc", "show"))
+    left = [dev for dev in devs() if hooks.get(dev) == "clsact" and not _nm_strip(run, dev, devs, bool(mine))]
+    if left:
+        for name in mine:
+            with contextlib.suppress(NetMaxError):
+                _nm_run(run, ("ip", "link", "set", name, "up"))
+        raise NetMaxError("필터가 안 떨어져 가상 장치를 남겼다: " + ", ".join(left))
+    for name in mine:
+        _nm_run(run, ("ip", "link", "del", name))
+
+
+def net_max_fix(run, devs, mbps):
+    """지금 걸린 것을 `mbps`(0 은 걷기)에 맞추고 다시 읽어 `{"on", "why", "what"}` 로 답한다. 도중에 지면 모두 걷는다."""
+    did, why, what = [], "", ""
+
+    def do(*argv):
+        did.append(argv)
+        _nm_run(run, argv)
+
+    try:
+        if not mbps:
+            net_max_clear(run, devs)
+            return {"on": 0, "why": "", "what": ""}
+        view = _nm_view(run, devs)
+        if not view.devs:
+            raise NetMaxError("실물 네트워크 장치가 없다")
+        skipped = _nm_put(view, do, devs, mbps)
+        if did:
+            view = _nm_view(run, devs, view.devs)        # 그 사이에 선 장치는 다음에 단다
+        on = _nm_on(view)
+        if skipped:
+            return {"on": on, "why": "other", "what": ", ".join(skipped)[:300]}
+        if view.devs and on != mbps:
+            raise NetMaxError("건 뒤에 다시 읽은 것이 다르다")
+        return {"on": on, "why": "", "what": ""}
+    except Exception as exc:                             # 무엇에 졌든 반쯤 건 채로 두지 않는다
+        why, what = "error", str(exc) if isinstance(exc, NetMaxError) else "%s: %s" % (type(exc).__name__, exc)
+    if did:
+        try:
+            net_max_clear(run, devs)
+        except Exception as exc:
+            what += " · 걷다가: %s" % exc
+    on = 0
+    with contextlib.suppress(Exception):
+        view = _nm_view(run, devs)
+        if any(x.good for sides in view.sides.values() for x in sides.values()):       # 못 걷은 것이 있다
+            on = max(view.rates.values(), default=0) * 8 // 10**6
+    return {"on": on, "why": why, "what": what[:300]}
+
+
+def net_max_loop(home, *, run=default_runner, devs=_nm_devs, alive=_nm_alive, clock=_boottime, sleep=time.sleep, rounds=None):
+    """유닛이 도는 고리. 5초마다 값·장치 목록·가상 장치가 켜져 있나를 보고, 달라졌거나 30초가 지났으면 맞춘다.
+
+    `home` 은 값 파일 주인의 홈을 답하는 함수다 — 켜질 때 사용자 이름 서비스가 아직이면 다음에 다시 묻는다."""
+    path, last, at, said = None, None, 0, None
+    while rounds is None or rounds > 0:
+        try:
+            path = path or net_max_path(os.path.join(home(), ".local", "share", "watchdog-pc"))
+            want = net_max_read(path)[0]
+            if (want, devs(), alive()) != last or clock() - at >= NET_MAX_FIX_S:
+                got = net_max_fix(run, devs, want)
+                last, at = (want, devs(), alive()), clock()
+            else:
+                got = None
+        except Exception as exc:
+            got, last = {"on": 0, "why": "error", "what": ("%s: %s" % (type(exc).__name__, exc))[:300]}, None
+        if got is not None:
+            if got != said:
+                sys.stdout.write(json.dumps(got, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+                said = got
+            with contextlib.suppress(OSError):
+                _write_atomic(NET_MAX_STATE, json.dumps(dict(got, ver=NET_MAX_VER, at=clock())).encode("ascii"), 0o644)
+        sleep(NET_MAX_LOOK_S)
+        rounds = None if rounds is None else rounds - 1
+    return 0
+
+
+def net_max_unit_text(uid):
+    """유닛 글. 주인은 숫자로만 싣는다 — 경로 글자를 넣으면 사용자가 정한 글이 관리자 유닛에 들어간다.
+
+    멈추면(죽어도) 걷는다. 커널 모듈은 관리자 권한 전부로 도는 준비 줄이 싣고, 도는 고리에는 네트워크 관리와 읽기만 남긴다."""
+    lines = ["[Unit]", "Description=watchdog 최대 속도(이 PC 가 받고 보내는 속도를 정한 값으로 묶는다)", "After=network-pre.target",
+             "StartLimitIntervalSec=0", "", "[Service]"]
+    lines += ["ExecStartPre=-+" + " ".join(x) for x in NET_MAX_MODS]
+    lines += ["ExecStart=%s -I %s _net-max-loop %d" % (NET_MAX_PY, NET_MAX_BIN, uid),
+              "ExecStopPost=%s -I %s _net-max-clear" % (NET_MAX_PY, NET_MAX_BIN),
+              "Restart=always", "RestartSec=5",
+              "RuntimeDirectory=watchdog-netmax", "RuntimeDirectoryMode=0755",
+              "CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH", "NoNewPrivileges=yes",
+              "ProtectSystem=strict", "ProtectHome=read-only", "PrivateTmp=yes",
+              "", "[Install]", "WantedBy=multi-user.target", ""]
+    return "\n".join(lines)
+
+
+def _net_max_root(verb):
+    if os.geteuid() != 0:
+        raise Refusal("not-root", "관리자 권한이 있어야 한다 — sudo python3 %s %s" % (os.path.abspath(__file__), verb))
+
+
+def _net_max_must(run, argv, timeout=60):
+    rc, _out, err = run(list(argv), timeout=timeout)
+    if rc:
+        raise Refusal("failed", "%s: %s" % (" ".join(argv), _first_line(err) or "rc=%d" % rc))
+
+
+def _net_max_owner(env):
+    """값 파일의 주인 uid — 이 파일의 주인이다. `sudo` 를 친 사람은 관제소가 ssh 로 들어오는 계정이 아닐 수 있다. 주인이 root 면(놓은 사본에서 쳤다)
+    `sudo` 를 친 사람이다."""
+    text = env.get("SUDO_UID") or ""
+    uid = os.stat(os.path.abspath(__file__)).st_uid
+    if uid == 0 and _UID_RE.fullmatch(text):
+        uid = int(text)
+    try:
+        pwd.getpwuid(uid)
+    except (KeyError, OverflowError):
+        raise Refusal("failed", "uid %d 인 사용자가 없다" % uid)
+    return uid
+
+
+def net_max_install(env, *, run=default_runner, which=shutil.which, clock=_boottime, sleep=time.sleep):
+    """관리자 유닛을 깐다. 되는지를 먼저 다 보고, 하나라도 안 되면 아무것도 안 놓는다. 다시 치면 바꿔 끼우고 다시 띄운다."""
+    _net_max_root("net-max-install")
+    uid = _net_max_owner(env)
+    lost = [x for x in ("tc", "ip", "modprobe", "systemctl") if not which(x)] + ([] if os.access(NET_MAX_PY, os.X_OK) else [NET_MAX_PY])
+    if lost:
+        raise Refusal("failed", "없는 명령: %s — 우분투면 iproute2, kmod, python3 꾸러미다" % ", ".join(lost))
+    src = os.path.abspath(__file__)
+    _net_max_must(run, (NET_MAX_PY, "-I", src, "version"))
+    for argv in NET_MAX_MODS:
+        _net_max_must(run, argv)
+    with open(src, "rb") as fh:
+        code = fh.read()
+    began = clock()
+    _write_atomic(NET_MAX_BIN, code, 0o755)
+    _write_atomic(NET_MAX_UNIT, net_max_unit_text(uid).encode("utf-8"), 0o644)
+    name = os.path.basename(NET_MAX_UNIT)
+    for argv in (("systemctl", "daemon-reload"), ("systemctl", "enable", name), ("systemctl", "restart", name)):
+        _net_max_must(run, argv, 120)
+    for _ in range(40):                                  # 첫 회차가 남길 때까지. 걸기의 결과를 그 자리에서 보인다
+        said = _net_max_said()
+        if said and said["at"] >= began:
+            return {"ok": True, "uid": uid, "ver": said["ver"], "on": said["on"], "why": said["why"], "what": said["what"]}
+        sleep(0.5)
+    raise Refusal("failed", "깔았지만 유닛이 답하지 않는다 — journalctl -u watchdog-netmax -n 20")
+
+
+def net_max_remove(*, run=default_runner, devs=_nm_devs):
+    """건 것을 걷고 유닛과 놓은 파일을 지운다. 못 걷으면 파일을 남긴다 — 그 파일로 다시 칠 수 있게."""
+    _net_max_root("net-max-remove")
+    if os.path.lexists(NET_MAX_UNIT):                    # 고리가 산 채로 걷으면 5초 뒤에 다시 건다
+        _net_max_must(run, ("systemctl", "disable", "--now", os.path.basename(NET_MAX_UNIT)), 120)
+    try:
+        net_max_clear(run, devs)
+    except NetMaxError as exc:
+        raise Refusal("failed", str(exc))
+    gone = []
+    for path in (NET_MAX_UNIT, NET_MAX_BIN):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+            gone.append(path)
+    if NET_MAX_UNIT in gone:
+        _net_max_must(run, ("systemctl", "daemon-reload"))
+    return {"ok": True, "removed": gone}
+
+
+def _net_max_do(verb, rest, env):
+    if verb == "net-max":
+        return _answer(net_max_put(ROOT, int(rest[0]), rest[1]))
+    if verb == "net-max-install":
+        return _answer(net_max_install(env))
+    if verb == "net-max-remove":
+        return _answer(net_max_remove())
+    if verb == "_net-max-clear":
+        try:
+            net_max_clear(default_runner, _nm_devs)
+        except NetMaxError as exc:
+            raise Refusal("failed", str(exc))
+        return {"ok": True}, 0
+    return None, net_max_loop(lambda: pwd.getpwuid(int(rest[0])).pw_dir)          # _net-max-loop
+
+
 def b64_decode(text):
     """base64url 로 싼 JSON 을 푼다. 모양이 틀리면 ValueError(깊은 중첩의 RecursionError 도)."""
     if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_\-]+={0,2}", text):
@@ -3217,6 +3702,11 @@ def _do(verb, rest, env, stdin, stdout):
     if verb in ("open", "close"):
         set_accepting(ROOT, verb == "open")
         return {"ok": True, "accepting": accepting(ROOT)}, 0
+    if verb.lstrip("_").startswith("net-max"):
+        try:
+            return _net_max_do(verb, rest, env)
+        except Refusal as exc:
+            return _refused(exc)
     if verb == "log":
         log_bytes(ROOT, rest[0], int(rest[1]) if len(rest) > 1 else 0, stdout)
         return None, 0

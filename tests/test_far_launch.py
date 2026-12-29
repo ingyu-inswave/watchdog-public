@@ -398,6 +398,54 @@ def test_방금_띄운_세션을_사람이_멈추고_띄워도_끝난_것으로_
     road.say = lambda name, args: there() and ("done", {"stopped": True, "out": "stopped"})
     assert issues._stop_for_manual(conn, iid, pick="w1") == (True, "")
     assert road.names() == ["launch", "stop"]
+    again(road)
+    assert press(conn, iid, pc="w1").kind == "ok" and bound(conn, iid)[0][0] == C[:8]
+
+
+def again(road):
+    """다음 띄우기는 새 세션 `C` 를 낸다."""
+    road.say = lambda name, args: ("done", {"launch": {**OUT, "id8": C[:8], "out": f"backgrounded · {C[:8]} · 이름"}, "stop": {"stopped": there() and True, "out": "stopped"}}[name])
+
+
+@pytest.mark.parametrize("way", ["저절로", "머지 수리"])
+def test_방금_띄운_세션을_가드가_멈추면_그_자리에서_띄운다(conn, road, local, way):
+    """띄우기 직전의 재확인도 가드가 멈춘 세션을 「아직 안 보인다」로 안 센다(이슈 #20779) — 세면 세션만 끄고 보류한 뒤 다음 tick 이 띄워 알림이 둘이다."""
+    iid = new(conn)
+    there()
+    assert press(conn, iid, pc="w1").kind == "ok"
+    there(far_row(A))
+    again(road)
+    if way == "저절로":
+        assert auto(conn, iid).startswith("launched")
+    else:
+        mark = sessguard.launch_mark(conn, iid)
+        assert sessguard.clear_for_launch(conn, iid, pick="w1") == (True, "stopped")
+        assert sessguard.launch_alone(conn, iid, lambda: "떴다", mark=mark) == ("", "떴다")
+    assert road.names() == ["launch", "stop", "launch"][:3 if way == "저절로" else 2] and local == []
+
+
+def test_멈춘_뒤에_다시_이어_띄운_세션은_보일_때까지_기다린다(conn, road, local):
+    iid = new(conn)
+    there()
+    assert press(conn, iid, pc="w1").kind == "ok"
+    there(far_row(A))
+    again(road)
+    assert sessguard.clear_for_launch(conn, iid, pick="w1") == (True, "stopped")
+    assert sessguard.check_start(conn, iid, there=None, pick="w1").ok
+    conn.execute("INSERT INTO work(executor_id,kind,payload,state,created,updated) VALUES('local','resume',?,'done',?,?)",
+                 (json.dumps({"session_id": A, "pc": "w1", "ask": "a" * 32}), work._now(), work._now()))
+    conn.commit()
+    v = sessguard.check_start(conn, iid, there=None, pick="w1")
+    assert not v.ok and "이어 띄웠다" in v.reason
+
+
+def test_못_멈춘_정지는_끝난_것으로_안_본다(conn, road, local):
+    iid = new(conn)
+    there()
+    assert press(conn, iid, pc="w1").kind == "ok"
+    road.say = lambda name, args: ("done", {"stopped": False, "out": "No job matching"})
+    assert dispatch.stop_session(A[:8])[0] is False
+    assert "방금 띄웠다" in sessguard.check_start(conn, iid, there=None, pick="w1").reason
 
 
 def test_일하는_세션이_그_PC_에_있으면_안_띄운다(conn, road, local):

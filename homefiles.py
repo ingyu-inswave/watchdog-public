@@ -76,7 +76,6 @@ SIDES = {
     "session-ctl": "pc>mirror",
     "spk-venv": "pc",
     "subagent-model-fills.jsonl": "pc",
-    "test-slots": "pc",
     "tmp-sweep.jsonl": "pc",
     "tmp-sweep.lock": "pc",
     "worktree-archive": "pc",
@@ -85,6 +84,7 @@ SIDES = {
     "executor": "secret",
     "executor.toml": "secret",
     "firebase-key.json": "secret",
+    "app-push-key.pem": "secret",
     "github-login-secret": "secret",
     "jira-cred": "secret",
     "mobile-signing.properties": "secret",
@@ -108,7 +108,6 @@ SIDES = {
     "console-copy": "console",
     "copy-of": "console",               # 사본에서 세운 자리의 표지 — 바깥 서버에 안 잇는다(`teamapi.is_copy`)
     "docs-stale": "console",
-    "heavyline": "console",
     "google": "console",
     "herask": "console",
     "install.json": "console",

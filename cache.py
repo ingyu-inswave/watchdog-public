@@ -11,6 +11,7 @@
   만든 일정이 TTL 동안 안 보여 '안 들어갔다'로 읽힌다.
 """
 import atexit
+import collections
 import json
 import os
 import shutil
@@ -88,13 +89,53 @@ def _path(name):
     return os.path.join(CACHE_DIR, f"{name}.json")
 
 
+# 푼 큰 JSON 파일(이슈 #20673) — 경로 → ((시각 ns, 크기, inode), 푼 값), 오래 안 읽은 것부터 버린다. 이슈 상세 한 장이 2~3MB 짜리
+# 넷을 두 번씩, 세션 목록을 열세 번 풀었다. 작은 파일은 푸는 값이 여는 값과 비슷해 담지 않는다 — 수만 개라 큰 것을 밀어낸다.
+# 메모리는 파일 크기의 약 2.7배다(2026-12-28 파일 넷 10.3MB → 26.6MB).
+KEEP_MIN = 64 << 10
+KEEP_MAX = 16
+_PARSED = collections.OrderedDict()
+_PARSED_LOCK = threading.Lock()
+
+
+def _stamp(st):
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def read_json(path):
+    """JSON 파일의 값 — `KEEP_MIN` 이 넘는 파일은 안 바뀌었으면 앞서 푼 값을 그대로 준다. 못 읽으면 `OSError`, 못 풀면 `ValueError`.
+
+    **받은 값을 고치지 않는다** — 같은 객체를 다음 화면도 받는다. 고칠 것이면 부른 쪽이 베낀다(그물은 `tests/frozenjson.py`)."""
+    try:
+        now = _stamp(os.stat(path))
+    except FileNotFoundError:
+        with _PARSED_LOCK:
+            _PARSED.pop(path, None)
+        raise
+    with _PARSED_LOCK:
+        hit = _PARSED.get(path)
+        if hit is not None and hit[0] == now:
+            _PARSED.move_to_end(path)
+            return hit[1]
+    with open(path, encoding="utf-8") as f:
+        now = _stamp(os.fstat(f.fileno()))        # 읽기 전에 연 파일에서 잰다 — 그새 바뀌면 도장이 옛것이라 다음에 다시 푼다
+        data = json.load(f)
+    with _PARSED_LOCK:
+        _PARSED.pop(path, None)
+        if now[1] >= KEEP_MIN:
+            _PARSED[path] = now, data
+            while len(_PARSED) > KEEP_MAX:
+                _PARSED.popitem(last=False)
+    return data
+
+
 def load(name, ttl=TTL_SEC):
     """(rows, age_sec) 또는 None. 없음·깨짐·TTL 초과를 전부 None 으로 접는다 —
     호출자는 '캐시 없음' 하나만 다루면 된다. 미래 ts(시계 역행)도 낡은 것으로
-    친다: 신선하다고 믿으면 시계가 돌아올 때까지 영원히 낡은 rows 를 낸다."""
+    친다: 신선하다고 믿으면 시계가 돌아올 때까지 영원히 낡은 rows 를 낸다.
+    rows 는 다음 화면과 나눠 쓴다 — 고칠 것이면 베낀다(`read_json`)."""
     try:
-        with open(_path(name), encoding="utf-8") as f:
-            data = json.load(f)
+        data = read_json(_path(name))
         ts, rows = data["ts"], data["rows"]
         age = time.time() - float(ts)
     except (OSError, ValueError, KeyError, TypeError):

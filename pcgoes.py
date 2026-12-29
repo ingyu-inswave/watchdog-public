@@ -4,7 +4,7 @@ PC 를 등록해도 저장소가 선언(`.watchdog/repo.toml` 의 `[pcrun.kinds.
 「받는다」라서 사람은 다 된 줄 안다. 그래서 저장소마다 갈 일과 못 가는 까닭, PC 마다 마지막으로 받은 일을 낸다.
 
 - `look(board, now)` 가 화면과 API 의 재료 한 벌이다(DB·설정·점검 결과를 읽는다). `view` 는 순수 함수다.
-- 못 가는 까닭은 `pc-run` 이 거절할 것과 같은 것만 적는다: 원격 끔·사이트 값(`pcrun.remote_blocker`·`resolve_env`), 자리 0, 메모리, 필요한 것
+- 못 가는 까닭은 `pc-run` 이 거절할 것과 같은 것만 적는다: 원격 끔·사이트 값(`pcrun.remote_blocker`·`resolve_env`), 무거운 시험을 받게 뒀나, 메모리, 필요한 것
   (`pcagent.needs_missing` 에 점검(`pccheck`)의 답을 먹인다), 씨앗. 지금 잠깐 못 받는 것(과부하·빼 둠)은 PC 의 까닭(`pcs.reasons`)이 말한다.
 - **모르는 것은 「간다」고 하지 않는다.** 점검이 답하지 못하는 프로그램은 「확인 못 함」이고, 지난 거절이 원장에 있으면 그것을 까닭으로 쓴다.
 - 무엇이 무거운 일인지 짐작하지 않는다. 선언하지 않은 저장소에는 선언하는 이슈로 가는 길(`TODO_PATH`)만 놓는다.
@@ -21,11 +21,10 @@ import repos
 UNDECLARED = "이 저장소는 PC 로 보낼 일이 정해져 있지 않다"
 REFUSED_S = 3600                # 「지난 1시간」 — 이 안에 거절된 것을 노는 까닭으로 말한다
 TODO_ID = "pcrun"               # 새 이슈 판의 이름(`newissue.preset` 의 `want`)
-_CODES = (("memory", "쓸 수 있는 메모리가 모자랐다"), ("busy", "빈 자리가 없었다"), ("needs", "필요한 프로그램이 없었다"), ("닿지", "닿지 않았다"),
+_CODES = (("memory", "쓸 수 있는 메모리가 모자랐다"), ("busy", "도는 것이 있었다"), ("needs", "필요한 프로그램이 없었다"), ("닿지", "닿지 않았다"),
           ("씨앗", "저장소 씨앗이 없거나 못 봤다"), ("auth", "관제소 키를 안 받았다"), ("hostkey", "관제소 키를 안 받았다"), ("push", "작업본을 못 보냈다"),
           ("sync", "딸린 파일을 못 보냈다"), ("안", "안 받는 때였거나 쓸 값이 없었다"))
 _OTHER = "그 밖의 까닭"         # 모르는 거절도 센다 — 0번으로 세면 「부른 곳이 없다」는 거짓말이 된다
-MERGE_ONLY = "실행 자리가 1 이면 머지 게이트 몫뿐이다 — 세션과 배치가 부른 것은 안 온다. 2 이상으로 올린다"
 _NEEDS_NOTE = r"(?:^| · ){} needs(?:\(([^)]*)\))?"
 _KNOWN = ("git", "node", "openssl")        # 점검의 답(`pcagent.probe`)에 자리가 있는 실행 파일
 
@@ -43,8 +42,8 @@ def has_remote(board):
 # ── 재료 읽기 ────────────────────────────────────────────────────────────────
 
 def repo_rows():
-    """등록한 저장소마다 `{"key", "name", "kinds", "gate", "gate_kind", "home", "why"}`, 등록 순. `gate` 는 머지 게이트를 PC 로 보내는 저장소인가고
-    `gate_kind` 는 그때 부르는 종류, `home` 은 머지가 도는 작업자(빈 글이면 관제소 PC)다. `why` 는 선언을 못 읽은 까닭이다(그때 「정해져 있지 않다」고 하지 않는다)."""
+    """등록한 저장소마다 `{"key", "name", "kinds", "gate_kind", "home", "why"}`, 등록 순. `gate_kind` 는 머지 게이트를 PC 로 보내는 저장소에서 그때
+    부르는 종류(안 보내면 빈 글), `home` 은 머지가 도는 작업자(빈 글이면 관제소 PC)다. `why` 는 선언을 못 읽은 까닭이다(그때 「정해져 있지 않다」고 하지 않는다)."""
     import tracker
     conn = tracker.connect()
     try:
@@ -60,7 +59,7 @@ def repo_rows():
         gate = remote.get("client") == config.PCRUN_CLIENT
         out.append({"key": r["key"], "name": (spec or {}).get("label") or r["label"] or r["key"],
                     "kinds": ((spec or {}).get("pcrun") or {}).get("kinds") or {},
-                    "gate": gate, "gate_kind": next(iter(remote.get("args") or ()), "") if gate else "", "home": (spec or {}).get("home") or "",
+                    "gate_kind": next(iter(remote.get("args") or ()), "") if gate else "", "home": (spec or {}).get("home") or "",
                     "why": "" if spec else config.repo_problem(r["key"]).removesuffix("선언 오류: ") or "아직 읽지 않았다"})
     return out
 
@@ -101,7 +100,7 @@ def look(board, now):
     finally:
         conn.close()
     return view(board, repo_rows(), seen, pccheck.KEEPER.view(), now, site=sitecfg.get, busy_load=pcs._setting("pc.busy_load"),
-                tower=pcs.tower_sample(board), line=bool(pcs._setting("line.on")))
+                tower=pcs.tower_sample(board))
 
 
 # ── 판정(순수) ───────────────────────────────────────────────────────────────
@@ -136,19 +135,17 @@ def _stamp(t):
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t))
 
 
-def gap(key, kind, spec, p, seen, check, site, *, line=False, gate=False):
+def gap(key, kind, spec, p, seen, check, site):
     """그 종류가 이 PC 로 못 가는 까닭과 아직 모르는 것 → `(까닭, 모르는 것)`. 둘 다 빈 글이면 간다."""
+    if not p["slots"]:
+        return "무거운 시험을 안 받게 둔 PC 다", ""
     if p["ssh"] == "local":
         return ("" if spec.get("tower", True) else "관제소 PC 에서는 안 돌리는 일이다"), ""
     why = pcrun.remote_blocker({"sync": spec.get("sync") or (), "env": spec.get("env") or {}}, key, site)
     if why:
         return why, ""
-    if not p["slots"]:
-        return "실행 자리가 0 이다", ""
-    if p["slots"] == 1 and not line and not gate:        # `pcrun.free_for` — 자리 하나는 늘 머지 몫이다. 한 줄이 켜지면 자리 수를 안 본다
-        return MERGE_ONLY, ""
     version = (p.get("sample") or {}).get("version")
-    if line and version is not None and version < pcs.LINE_AGENT_MIN:
+    if version is not None and version < pcs.LINE_AGENT_MIN:
         return f"PC 쪽 프로그램 판이 낮아 한 줄의 시험을 안 받는다({version} < {pcs.LINE_AGENT_MIN}) — 다시 복사한다", ""
     env, missing = pcrun.resolve_env(spec.get("env") or {}, site("pcrun.env", {}), p["name"])
     if missing:
@@ -173,15 +170,14 @@ def gap(key, kind, spec, p, seen, check, site, *, line=False, gate=False):
     seed = (check.get("seeds") or {}).get(key)
     if seed in ("none", "foreign") and looked > ran:
         return f"저장소 씨앗이 없다 — 그 저장소에서 bin/pc seed {p['name']} 를 한 번 친다", ""
-    only = MERGE_ONLY if p["slots"] == 1 and not line else ""
     if ran and not old:                                       # 돌아 본 적이 있으면 점검이 못 본 것도 있는 것이다
-        return "", only
+        return "", ""
     if not looked:
-        return "", only or "아직 점검하지 못했다"
-    return "", " · ".join(t for t in (only, f"확인 못 한 것: {needs_text(blind)}" + (f"({old})" if old else "") if blind else "") if t)
+        return "", "아직 점검하지 못했다"
+    return "", f"확인 못 한 것: {needs_text(blind)}" + (f"({old})" if old else "") if blind else ""
 
 
-def view(board, rows, seen, checks, now, *, site, busy_load=0, tower=None, line=False):
+def view(board, rows, seen, checks, now, *, site, busy_load=0, tower=None):
     """`look` 의 순수 몫 — JSON 으로 그대로 나간다.
 
     `repos`: 저장소마다 `{"key", "name", "why", "kinds": [{"kind", "to": [PC], "no": [{"pc", "why"}], "maybe": [{"pc", "why"}],
@@ -199,12 +195,11 @@ def view(board, rows, seen, checks, now, *, site, busy_load=0, tower=None, line=
             row = {"kind": kind, "to": [], "no": [], "maybe": [], "shut": [], "home": home}
             for p in board:
                 me, check = per[p["name"]], checks.get(p["name"])
-                why, unsure = gap(r["key"], kind, spec, p, seen, check if check and check.get("ssh") == p["ssh"] else None, site,
-                                  line=line, gate=r.get("gate", False))
+                why, unsure = gap(r["key"], kind, spec, p, seen, check if check and check.get("ssh") == p["ssh"] else None, site)
                 if why:
                     if home == p["name"]:
                         why += " (머지 게이트는 이 PC 에서 바로 돈다)"
-                    if p["ssh"] != "local":              # 관제소 PC 에서 안 도는 것은 못 가는 것이 아니라 그렇게 정한 것이다
+                    if p["ssh"] != "local" and p["slots"]:      # 관제소 PC 에서 안 도는 것과 안 받게 둔 PC 는 못 가는 것이 아니라 그렇게 정한 것이다
                         row["no"].append({"pc": p["name"], "why": why})
                         me["no"].append({"repo": r["name"], "kind": kind, "why": why})
                     continue
@@ -256,7 +251,7 @@ def idle_lines(board, repos, per, seen, tower, busy_load, now):
     declared, refused = any(r["kinds"] for r in repos), seen["refused"]
     out = []
     for p in board:
-        if p["ssh"] == "local" or not p["takes"] or p.get("runs") or p.get("waits"):
+        if p["ssh"] == "local" or not p["takes"] or not p["slots"] or p.get("runs"):
             continue
         me = per[p["name"]]
         if not repos:
@@ -337,11 +332,9 @@ def repo_lines(v, base):
     return out
 
 
-def prompt_hint(board, line=False):
-    """종류를 선언하지 않은 저장소의 발사문에 싣는 절 — 놀고 있는 다른 PC 가 없으면 빈 글. `line` 은 한 줄(설정 `line.on`)이 켜졌나다 —
-    꺼져 있으면 세션 몫의 빈 자리(`pcrun.free_for`)가 있어야 한다. 위치 글자는 자리표시자다(실행기가 채운다)."""
-    idle = [p["name"] for p in board or () if p.get("ssh", "") != "local" and p.get("takes") and p.get("free")
-            and (line or pcrun.free_for(p, "session", p.get("runs") or []))]
+def prompt_hint(board):
+    """종류를 선언하지 않은 저장소의 발사문에 싣는 절 — 놀고 있는 다른 PC 가 없으면 빈 글. 위치 글자는 자리표시자다(실행기가 채운다)."""
+    idle = [p["name"] for p in board or () if p.get("ssh", "") != "local" and p.get("takes") and p.get("free")]
     if not idle:
         return ""
     return ("\n## 쓸 수 있는 PC\n\n"

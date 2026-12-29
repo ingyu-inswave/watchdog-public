@@ -14,7 +14,7 @@
 <article>
 <h1>머지 큐 다루기</h1>
 <p class="lede">세션이 작업 공간에서 만든 브랜치는 머지 큐에 올라가고, 워커(관제소 뒤에서 머지를 실제로 하는 작업)가 그 요청을 들어온 순서대로 검사한 뒤 머지합니다. 사람은 이 화면에서 요청이 어디까지 갔는지 보고, 필요하면 직접 승인하거나 순서를 바꾸고, 실패와 정지를 정리하고, 머지 뒤의 기록을 확인합니다.</p>
-<p class="meta">2026-12-07 관제소 화면으로 확인했고, 이슈 상세의 기록과 폰에서 요청을 누른 그림은 2026-12-09 화면으로, 메뉴 이름은 2026-12-16 화면으로, 이슈 상세의 기록 그림과 머리의 코드 줄 설명은 2026-12-23 화면으로 다시 확인했습니다. 캡처는 같은 코드를 예시 기록으로 띄운 사본에서 찍었습니다. 그래서 이슈 제목, 브랜치 이름, 시각은 지어낸 값입니다.</p>
+<p class="meta">2026-12-07 관제소 화면으로 확인했고, 이슈 상세의 기록과 폰에서 요청을 누른 그림은 2026-12-09 화면으로, 메뉴 이름은 2026-12-16 화면으로, 이슈 상세의 기록 그림과 머리의 코드 줄 설명은 2026-12-23 화면으로, 머지 큐 화면과 승인, 차례 당기기의 그림은 2026-12-28 화면으로 다시 확인했습니다. 캡처는 같은 코드를 예시 기록으로 띄운 사본에서 찍었습니다. 그래서 이슈 제목, 브랜치 이름, 시각은 지어낸 값입니다.</p>
 
 <div class="tbl"><table class="paths">
 <thead><tr><th>독자</th><th>하려는 일</th><th>읽을 곳</th></tr></thead>
@@ -59,7 +59,7 @@
 
 <h2 id="card">화면 읽기</h2>
 <p>화면은 위에서부터 <code class="ui">무거운 시험 줄</code>(지금 어느 PC 에서 어떤 시험이 돌고 무엇이 기다리는지), <code class="ui">저장소별 머지</code>, <code class="ui">손댈 것</code>, <code class="ui">도는 중 · 차례</code>, <code class="ui">오늘 끝남</code> 입니다. 손댈 것이 없으면 그 절은 나오지 않으니, <code class="ui">손댈 것</code> 이 보이지 않으면 사람이 할 일도 없습니다.</p>
-<figure class="shot"><img alt="머지 큐 화면, 위의 저장소별 머지 표와 손댈 것, 도는 중과 차례, 오늘 끝남 목록, 오른쪽에 고른 요청의 판" src="guide-img/console-guide-3-merge/card-1.webp" width="1240" height="1190"><figcaption>머지 큐 화면입니다. 왼쪽 목록에서 고른 행의 내용이 오른쪽 판에 나옵니다.</figcaption></figure>
+<figure class="shot"><img alt="머지 큐 화면, 맨 위의 무거운 시험 줄과 저장소별 머지 표, 그 아래 손댈 것, 도는 중과 차례, 오늘 끝남 목록, 오른쪽에 고른 요청의 판" src="guide-img/console-guide-3-merge/card-1.webp" width="1240" height="1290"><figcaption>머지 큐 화면입니다. 왼쪽 목록에서 고른 행의 내용이 오른쪽 판에 나옵니다.</figcaption></figure>
 <ul>
 <li><code class="ui">저장소별 머지</code> 는 저장소마다 한 행인 표입니다. 지금 하는 일, 기다리는 요청 수, 머지 전 검사에 보통 걸리는 시간, push 를 기다리는 커밋 수를 보여 줍니다.</li>
 <li><code class="ui">손댈 것</code> 은 사람을 기다리는 요청입니다. 승인 대기, 수리 세션이 고치고 있지 않은 실패, 결과를 알 수 없게 된 요청이 여기 모입니다.</li>
@@ -76,7 +76,7 @@
 <thead><tr><th>상태</th><th>뜻</th><th>누를 수 있는 단추</th></tr></thead>
 <tbody>
 <tr><td>승인 대기</td><td>승인 모드에서 사람의 승인을 기다린다</td><td>승인, 취소</td></tr>
-<tr><td>등록, 자동 차례</td><td>줄에 서서 워커를 기다린다. 옆에 <code class="ui" data-example>줄 2째</code> 처럼 차례가 붙는다</td><td>다음 차례로(두 번째부터), 취소</td></tr>
+<tr><td>등록, 자동 차례</td><td>줄에 서서 워커를 기다린다. 옆에 <code class="ui" data-example>대기 2째</code> 처럼 차례가 붙는다</td><td>다음 차례로(두 번째부터), 취소</td></tr>
 <tr><td>진행 중</td><td>워커가 검사하고 머지하는 중이다</td><td>없음</td></tr>
 <tr><td>머지됨</td><td>머지가 끝났다</td><td>없음</td></tr>
 <tr><td>취소</td><td>사람이 내렸다. <code class="ui">전부 보기</code> 에서만 보인다</td><td>없음</td></tr>
@@ -106,7 +106,7 @@
 <li><p><code class="ui">승인</code> 을 누릅니다. 같은 자리에 확인 상자가 열립니다. <code class="ui" data-example>승인 확인</code> 을 누르면 승인되고, <code class="ui">그만</code> 을 누르면 아무 일도 일어나지 않습니다.</p>
 <figure class="shot half"><img alt="승인 대기 요청의 판, 승인 확인과 그만이 있는 확인 상자" src="guide-img/console-guide-3-merge/approve-1.webp" width="540" height="519"><figcaption>승인을 누른 뒤 열린 확인 상자입니다.</figcaption></figure></li>
 <li><p>승인한 요청은 <code class="ui">도는 중 · 차례</code> 로 옮겨 가고 상태가 <code class="ui">등록, 자동 차례</code> 로 바뀝니다.</p>
-<figure class="shot half"><img alt="승인한 뒤의 판, 등록 자동 차례와 줄 1째 표지, 취소 단추" src="guide-img/console-guide-3-merge/approve-2.webp" width="540" height="366"><figcaption>승인한 뒤 같은 요청을 다시 누른 모습입니다.</figcaption></figure></li>
+<figure class="shot half"><img alt="승인한 뒤의 판, 등록 자동 차례와 대기 1째 표지, 시험 줄의 차례와 까닭, 취소 단추" src="guide-img/console-guide-3-merge/approve-2.webp" width="540" height="365"><figcaption>승인한 뒤 같은 요청을 다시 누른 모습입니다.</figcaption></figure></li>
 <li><p>워커가 요청을 집으면 행에 지금 단계와 걸린 시간이 나옵니다. 머지가 끝나면 <code class="ui">오늘 끝남</code> 으로 옮겨 갑니다.</p>
 <figure class="shot half"><img alt="머지된 요청의 판, 머지됨 표지와 머지 커밋 링크" src="guide-img/console-guide-3-merge/approve-3.webp" width="540" height="273"><figcaption>머지된 요청입니다. 짧은 번호가 머지 커밋 링크입니다.</figcaption></figure></li>
 </ol>
@@ -119,10 +119,10 @@
 <p>한 줄의 요청은 번호가 낮은 것부터 처리됩니다. 급한 요청이 뒤에 있으면 그 줄의 맨 앞으로 당길 수 있습니다. 지금 도는 요청은 멈추지 않습니다.</p>
 <ol class="steps">
 <li><p><code class="ui">도는 중 · 차례</code> 에서 당길 요청을 누르고 <code class="ui">다음 차례로</code> 를 누릅니다. 이미 맨 앞인 요청에는 이 단추가 없습니다.</p>
-<figure class="shot half"><img alt="두 번째 차례 요청의 판, 다음 차례로와 취소 단추" src="guide-img/console-guide-3-merge/bump-1.webp" width="540" height="387"><figcaption>두 번째로 기다리는 요청입니다.</figcaption></figure></li>
+<figure class="shot half"><img alt="두 번째 차례 요청의 판, 다음 차례로와 취소 단추" src="guide-img/console-guide-3-merge/bump-1.webp" width="540" height="446"><figcaption>두 번째로 기다리는 요청입니다.</figcaption></figure></li>
 </ol>
 <h3 class="confirm">적용 확인</h3>
-<p>상태 옆 표지가 <code class="ui" data-example>줄 1째</code> 로 바뀌고 <code class="ui" data-example>당김 · 사람 · 방금</code> 표지가 붙습니다.</p>
+<p>상태 옆 표지가 <code class="ui" data-example>대기 1째</code> 로 바뀌고 <code class="ui" data-example>당김 · 사람 · 방금</code> 표지가 붙습니다.</p>
 <h3 class="undo">되돌리기</h3>
 <p>당기기를 무르는 단추는 없습니다. 원래 앞에 있던 요청을 눌러 <code class="ui">다음 차례로</code> 로 다시 당기면 그 요청이 먼저 처리됩니다.</p>
 

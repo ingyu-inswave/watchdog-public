@@ -510,11 +510,10 @@ class Stage(repos.Stage):
         self.cleared(job)
 
     def pair(self):
-        """줄을 켜면 기다리던 둘(w2 와 관제소 PC 의 것)이 w1 에서 한 게이트로 함께 오른다."""
+        """기다리던 둘(w2 와 관제소 PC 의 것)이 w1 에서 한 게이트로 함께 오른다."""
         self.to("w1")
         jobs = [self.fork("pair1", "pair1.py", "묶음 하나"), self.hub_fork("pair2", "pair2.py", "묶음 둘")]
         was = self.gates("w1"), self.gates("tower")
-        self.tower.py("import defaults, tracker\nc = tracker.connect()\ndefaults.put(c, 'line.on', '1')\nc.commit()")
         t = time.monotonic()
         for job in jobs:
             self.ask(job)

@@ -6,7 +6,6 @@
   없다. 펼침·시트·더 보기 누름은 화면 스크립트 몫이고 여기 없어도 블록은 읽힌다.
 - 접기는 마크업 하나에 class 로만 한다(`top3`·`top8`, 블록의 `is-open`, 표시한 `is-mine`) — 좁은 꼴·넓은 꼴은 `web/line.css` 가 가른다.
 - 펼친 자리의 모든 링크는 `ui.url` 로 접두를 붙인다. 큐 요청 링크(`#mq<id>`)만 이 화면 안 조각이다."""
-import defaults
 import linestate
 import linewords
 import merge_rows_view
@@ -115,7 +114,7 @@ def _when(row, line):
 
 
 def _detail(row, line, title, *, why=None, state=None):
-    """펼친 자리 = 폰 시트의 내용. `state` 는 도는 행의 상태, `why` 는 기다리는 행의 까닭이다(줄이 꺼졌으면 둘 다 없이 때만)."""
+    """펼친 자리 = 폰 시트의 내용. `state` 는 도는 행의 상태, `why` 는 기다리는 행의 까닭이다."""
     waited = linewords.ago(line["now"] - row["came"]) if row["came"] else ""
     wait = f"{waited} 기다림" if waited else ""
     h = []
@@ -130,9 +129,6 @@ def _detail(row, line, title, *, why=None, state=None):
         elif row["cls"] == "merge" and row["reqs"] and row["reqs"][0]["id"]:
             path = f"/merge/{int(row['reqs'][0]['id'])}/gate"
             h.append(f'<p class="ln-w"><a href="{ui.url(path)}">게이트 로그 보기</a></p>')
-    elif not line["on"]:
-        meta = [linewords.who(row), wait]
-        h += [_facts(row), _when(row, line)]
     else:
         meta = [f"{row['no']}번째", linewords.who(row), wait]
         if why["long"]:
@@ -167,14 +163,10 @@ def _item(row, line, mine, here, only, *, at=0, why=None, cls=(), tie=""):
         time_ = linewords.ago(line["now"] - row["came"]) if row["came"] else ""
         if why["phone"]:
             classes.append("stuck")
-        if line["on"]:
-            pc = "·".join(row["can"])
-            k = f'<span class="ln-k num{tie}">{row["no"]}</span>'
-        else:
-            pc = row["pc"]
-            k = f'<span class="ln-k">{_ic(ui.icon("schedule"), "k-queue")}</span>'
+        pc = "·".join(row["can"])
+        k = f'<span class="ln-k num{tie}">{row["no"]}</span>'
     key = ui.esc(row["key"])
-    say = " ".join(p for p in ((row["pc"] if running else f"{row['no']}번째" if line["on"] else ""), title, said) if p)
+    say = " ".join(p for p in (row["pc"] if running else f"{row['no']}번째", title, said) if p)
     return (f'<div class="{" ".join(classes)}" id="{key}" data-mpkeep="{key}" '
             f'data-issues="{" ".join(str(int(i)) for i in row["issue_ids"])}" data-kind="{kind}"'
             + (f' data-at="{at}"' if at else "") + (' aria-current="true"' if own else "") + ">"
@@ -235,7 +227,7 @@ def _runs(line, mine, here, only):
 
 def _waits(line, mine, here, only):
     """기다리는 시험 — 머리, 행, 「N건 더」."""
-    waiting, on = line["waiting"], line["on"]
+    waiting = line["waiting"]
     inside = [not only or r["repo"] == only for r in waiting]
     shown = [i for i, r in enumerate(waiting) if inside[i] or (mine and mine in r["issue_ids"])]
     if not shown:
@@ -249,7 +241,7 @@ def _waits(line, mine, here, only):
     def tied(i):
         """바로 이어진 번호끼리만 점선으로 잇는다 — 함께 갈 수 있는 같은 저장소 머지."""
         r = waiting[i]
-        if not on or r["cls"] != "merge":
+        if r["cls"] != "merge":
             return ""
         def joins(a, b):
             return (0 <= a and b < len(waiting) and waiting[a]["cls"] == "merge"
@@ -274,13 +266,13 @@ def _waits(line, mine, here, only):
         rest = hidden[cap]
         if not rest:
             continue
-        names = "".join(' · <span class="nb">' + (f"<b>{i + 1}</b> " if on else "") + f"{ui.esc(_short(waiting[i], here))}</span>"
+        names = "".join(f' · <span class="nb"><b>{i + 1}</b> {ui.esc(_short(waiting[i], here))}</span>'
                         for i in rest[:NAMES_MAX])
         if len(rest) > NAMES_MAX:
             names += f" · 외 {len(rest) - NAMES_MAX}건"
         more.append(f'<button type="button" class="ln-more m{cap}" data-mpkeep="ln-more{cap}" aria-expanded="false">'
                     f'{ui.icon("expand_more")}<span><b class="lb">{len(rest)}건 더</b><span class="ln-in">{names}</span></span></button>')
-    return (f'<div class="ln-sub"><span class="b">{"기다리는 차례" if on else "기다리는 시험"}</span><span>기다린 시간</span></div>'
+    return ('<div class="ln-sub"><span class="b">기다리는 차례</span><span>기다린 시간</span></div>'
             + "".join(rows) + "".join(more))
 
 
@@ -300,7 +292,7 @@ def _alarm(line):
     if line["halted"]:
         return _al(ui.icon("report_problem"), "k-halt", f"줄이 {linewords.hm(line['halted'], now)} 부터 멈춰 있다",
                    f'<a href="{ui.url("/infra/check")}">관제소 점검 보기</a>')
-    row = next((r for r in line["waiting"] if r["id"] == line["stuck"]), None) if line["on"] and line["stuck"] else None
+    row = next((r for r in line["waiting"] if r["id"] == line["stuck"]), None) if line["stuck"] else None
     if row is None:
         return ""
     off = [p["name"] for p in line["pcs"]
@@ -322,12 +314,9 @@ def block_html(line, *, only="", mine=0, asked=False, ended=None, now):
         h.append(_gone(mine, ended, now))
     h.append(_alarm(line))
     if running or waiting:
-        h.append(f'<div class="ln-head" aria-hidden="true"><span>{"차례" if line["on"] else ""}</span><span>PC</span>'
+        h.append('<div class="ln-head" aria-hidden="true"><span>차례</span><span>PC</span>'
                  '<span>시험</span><span>부른 쪽</span><span>지금 · 까닭</span>'
                  f'<span class="r">{"돈 시간" if running else ""}</span><span></span></div>')
     h.append(_runs(line, mine, here, only))
     h.append(_waits(line, mine, here, only))
-    if not line["on"]:
-        h.append(f'<p class="ln-note">차례 없이 함께 돈다 · <a href="{ui.url("/settings")}#set-{defaults.form_name("line.on")}">'
-                 '설정에서 줄 켜기</a></p>')
     return _section(linewords.head(line, only), "".join(h))

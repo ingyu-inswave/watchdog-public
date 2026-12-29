@@ -7,6 +7,7 @@ import os
 import pathlib
 import threading
 import time
+import types
 
 import pytest
 
@@ -14,7 +15,9 @@ import app_view
 import applink
 import apppush
 import fcm
+import menucount
 import notify
+import pushrules
 import retract
 import tracker
 from test_pushrules import _chat, _decision, _iso, _issue, _note
@@ -1069,7 +1072,7 @@ def test_clear_batches(conn, team):
     apppush.flush()
     (_, body), = team.got
     doc = json.loads(apppush.unseal(key, body["s"]))
-    assert body["high"] is False and set(doc) == {"v", "op", "close"} and doc["op"] == "clear" and len(doc["close"]) == 100
+    assert body["high"] is False and set(doc) == {"v", "op", "close", "dec", "dec_at"} and doc["op"] == "clear" and len(doc["close"]) == 100
     assert sum(_tags(conn).values()) == 20
     apppush.flush()
     assert _tags(conn) == {f"n{i}": 0 for i in range(121, 131)}
@@ -1212,11 +1215,12 @@ def test_older_card_written_last_does_not_hide_the_newer(conn, team):
 
 
 def test_flush_forgets_old_sheets(conn, team):
-    _phone(conn, team.url, "wdn_a")
+    _, key = _phone(conn, team.url, "wdn_a")
     _stand(conn, "n1", "i2", at=_iso(days=retract.WINDOW_DAYS + 1))
     _stand(conn, "i3")
     apppush.flush()
-    assert _tags(conn) == {"i3": 0} and team.got == []
+    assert _tags(conn) == {"i3": 0}
+    assert [d["close"] for _, d in _docs(team, key)] == [[]]      # 지운 행은 안 보낸다 — 나간 것은 처음 알리는 결정 수뿐이다
 
 
 # ── 알림 쪽에 잇기 ───────────────────────────────────────────────────────────────────────────
@@ -1320,3 +1324,376 @@ def test_a_marker_lost_for_a_moment_heals_by_itself(conn, own):
     os.replace(aside, path)
     assert apppush.send_note(_n(seq="n6", slot="i6")) is True
     assert [a for a, *_ in own.got] == ["addr-a"] and _err(conn, pid) == ""
+
+
+# ── 바로 보내기 — 관제소 자기 키의 웹 푸시(이슈 #20775) ──────────────────────────────────────
+
+class _Wp(_Own):
+    """가짜 `wppush.Sender`. `frozen()` 은 그때의 키를 쥔 사본이고 기록(`got`, 어느 키로 보냈나 `keys`)은 함께 쓴다. 빈 키는 못 읽는 키다."""
+
+    def __init__(self, key="K1"):
+        super().__init__()
+        self.key, self.keys = key, []
+
+    def public(self):
+        return self.key
+
+    def frozen(self):
+        one = _Wp(self.key)
+        one.answers, one.got, one.keys = self.answers, self.got, self.keys
+        return one
+
+    def send(self, addr, data, **kw):
+        self.keys.append(self.key)
+        super().send(addr, data, **kw)
+
+    @property
+    def used(self):
+        return [g[0] for g in self.got]
+
+
+@pytest.fixture
+def wp(conn, own, monkeypatch):
+    """바로 보내기를 켠 운영 콘솔(물러서기는 끔). Firebase 키 파일도 있다(`own`)."""
+    w = _Wp()
+    monkeypatch.setattr(applink, "WP_SENDER", w)
+    tracker.setting_set(conn, applink.DIRECT_KEY, "1")
+    return w
+
+
+def _keep_permit(conn, pid, server):
+    """물러서기를 켰다 끈 관제소에 남은 허가증 — 길을 막는 것이 빈 칸이 아니라 규칙인지 보려고 손으로 심는다."""
+    conn.execute("UPDATE app_phone SET server=?, permit='wdn_left' WHERE id=?", (server, pid))
+    conn.commit()
+
+
+def test_wp_beats_firebase_key(conn, team, own, wp, capfd):
+    pid, key = _phone(conn, team.url, "wdn_a", "wp:a")
+    assert apppush.send_note(_n(mode="sound")) is True
+    (addr, data, high, timeout), = wp.got
+    assert addr == "wp:a" and high is True and 0 < timeout <= apppush.SEND_SEC and own.got == [] and team.got == []
+    assert set(data) == {"c", "s"} and json.loads(apppush.unseal(key, data["s"]))["title"] == "제목"
+    assert _err(conn, pid) == "" and _tags(conn) == {"i5": 0} and "wp:a" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("ans,err", [(None, ""), ("push", "push"), ("unreached", "net"), ("gone", "gone"), ("size", "size"),
+                                     (fcm.FcmError("push", maybe=True), "net"), ("키 없음", "no_key")])
+def test_wp_never_posts_to_team(conn, team, own, wp, capfd, ans, err):
+    """옮긴 폰의 알림은 되든 지든 팀 서버로 안 간다 — 허가증이 행에 남아 있어도 그렇다."""
+    pid, _ = _phone(conn, team.url, "wdn_a", "wp:a")
+    _keep_permit(conn, pid, team.url)
+    if ans == "키 없음":
+        wp.key = ""
+    else:
+        wp.answers["wp:a"] = ans
+    assert apppush.send_note(_n()) is (err == "")
+    assert _err(conn, pid) == err and _tags(conn) == ({"i5": 0} if err in ("", "net") and ans != "unreached" else {})
+    assert conn.execute("SELECT addr FROM app_phone").fetchone()[0] == (applink.wppush.dead_mark("wp:a") if ans == "gone" else "wp:a")
+    apppush.send_note(_n(seq="n6", slot="i6"))                                         # 죽은 표지만 남은 폰도 허가증으로 돌아가지 않는다
+    _stand(conn, "n1", closing=1)
+    apppush.flush()
+    assert team.got == [] and own.got == []
+    out = capfd.readouterr().err
+    assert (f"폰 {pid}: " in out) == bool(err) and "wp:a" not in out and "wdn_left" not in out
+
+
+@pytest.mark.parametrize("word", ["push", "unreached", "gone", "키 없음"])
+def test_fallback_posts_to_team_when_wp_fails(conn, team, own, wp, word):
+    tracker.setting_set(conn, applink.FALLBACK_KEY, "1")
+    pid, _ = _phone(conn, team.url, "wdn_a", "wp:a")
+    assert apppush.send_note(_n()) is True and team.got == [] and len(wp.got) == 1      # 되면 팀 서버는 안 부른다
+    if word == "키 없음":
+        wp.key = ""
+    else:
+        wp.answers["wp:a"] = word
+    assert apppush.send_note(_n(seq="n6", slot="i6")) is True
+    assert [b["permit"] for _, b in team.got] == ["wdn_a"] and own.got == [] and _err(conn, pid) == ""
+
+
+def test_copy_db_gate_is_per_env(conn, own, wp, monkeypatch, tmp_path):
+    """한 길의 키 자리를 줬다고 다른 길이 열리지 않는다."""
+    _copy(monkeypatch, tmp_path)
+    a, _ = _phone(conn, addr="wp:a")
+    b, _ = _phone(conn, addr="addr-b")
+    assert applink.marker_ok(conn)
+    assert apppush.send_note(_n()) is False and wp.got == own.got == []
+    monkeypatch.setenv("WATCHDOG_FIREBASE_KEY", str(tmp_path / "k.json"))
+    assert apppush.send_note(_n()) is True
+    assert wp.got == [] and [g[0] for g in own.got] == ["addr-b"]
+    monkeypatch.delenv("WATCHDOG_FIREBASE_KEY")
+    monkeypatch.setenv("WATCHDOG_APP_PUSH_KEY", str(tmp_path / "k.pem"))
+    assert apppush.send_note(_n()) is True
+    assert wp.used == ["wp:a"] and len(own.got) == 1
+    assert _err(conn, a) == _err(conn, b) == ""                                        # 막힌 길은 말없이 건너뛴다
+
+
+def test_restored_copy_root_does_not_wake_phones(conn, own, wp, monkeypatch, tmp_path):
+    """사본에서 세운 자리(`console-copy --restore`)는 DB·표지·키가 모두 제자리라 운영으로 보인다 — 표지 `copy-of` 가 두 직접 길을 막는다."""
+    _phone(conn, addr="wp:a")
+    _phone(conn, addr="b")
+    mark = tmp_path / "copy-of"
+    monkeypatch.setattr(apppush.teamapi, "COPY_OF", str(mark))      # 절대 경로라 상태 뿌리와 잇지 않는다 — 운영 자리의 표지를 만지지 않게
+    mark.write_text("x", encoding="utf-8")
+    assert apppush.send_note(_n()) is False and wp.got == [] and own.got == []
+    mark.unlink()
+    assert apppush.send_note(_n()) is True and len(wp.got) == len(own.got) == 1
+
+
+def test_missing_marker_holds_wp(conn, team, own, wp):
+    pid, _ = _phone(conn, addr="wp:a")
+    _keep_permit(conn, pid, team.url)                                                  # 루프백 서버의 면제도 옮긴 폰에는 길이 아니다
+    _lose_marker()
+    assert apppush.send_note(_n()) is False
+    assert wp.got == [] and team.got == [] and _err(conn, pid) == "relink" and _tags(conn) == {}
+    applink.set_push(conn, pid, addr="wp:a")
+    assert apppush.send_note(_n()) is True and wp.used == ["wp:a"]
+
+
+def test_two_ways_together(conn, team, own, wp):
+    a, ka = _phone(conn, team.url, "wdn_a", "wp:a")
+    b, kb = _phone(conn, team.url, "wdn_b")
+    assert apppush.send_note(_n()) is True
+    assert wp.used == ["wp:a"] and [x["permit"] for _, x in team.got] == ["wdn_b"]
+    assert json.loads(apppush.unseal(ka, wp.got[0][1]["s"])) == json.loads(apppush.unseal(kb, team.got[0][1]["s"]))
+    assert _err(conn, a) == _err(conn, b) == ""
+
+
+def test_sent_mark_any_way(conn, team, own, wp):
+    a, _ = _phone(conn, addr="wp:a")
+    b, _ = _phone(conn, team.url, "wdn_b")
+    c, _ = _phone(conn, addr="addr-c")
+    d, _ = _phone(conn, addr="wp:d")
+    wp.answers["wp:d"] = "push"
+    before = datetime.datetime.now().isoformat(timespec="seconds")
+    assert apppush.send_note(_n()) is True
+    sent = {p["id"]: p["sent_at"] for p in applink.phones(conn)}
+    assert all(sent[i] >= before for i in (a, b, c)) and sent[d] == ""
+    assert {r[0] for r in conn.execute("SELECT k FROM app_mark")} == {"sent"}
+
+
+def test_sent_mark_and_result_commit_together(conn, wp, monkeypatch):
+    """결과를 못 적으면 보낸 때도 안 남는다."""
+    pid, _ = _phone(conn, addr="wp:a")
+
+    def boom(_conn):
+        raise tracker.sqlite3.OperationalError("database is locked")
+    apppush.record([(pid, "", "wp:a", "", False)], boom)
+    assert conn.execute("SELECT COUNT(*) FROM app_mark").fetchone()[0] == 0
+    apppush.record([(pid, "", "wp:a", "", False)])
+    assert conn.execute("SELECT push_at FROM app_phone").fetchone()[0] and applink.phones(conn)[0]["sent_at"]
+
+
+def test_plan_survives_key_change(conn, team, own, wp):
+    """길을 고른 뒤에 키를 갈고 주소를 비워도 그 길로 가고, 늦은 결과는 새 길의 폰 행을 안 바꾼다."""
+    a, ka = _phone(conn, addr="wp:a")
+    b, _ = _phone(conn, addr="wp:b")
+    plan = apppush.plan(conn)
+    wp.key = "K2"
+    conn.execute("UPDATE app_phone SET addr=''")
+    conn.commit()
+    wp.answers["wp:b"] = "gone"
+    got = apppush.send(plan, {"v": 1, "op": "x"}, True)
+    assert sorted(wp.used) == ["wp:a", "wp:b"] and wp.keys == ["K1", "K1"]
+    assert sorted(r[3] for r in got) == ["", "gone"]
+    apppush.record(got)
+    assert [tuple(r) for r in conn.execute("SELECT addr, push_err FROM app_phone")] == [("", ""), ("", "")]
+    wp.answers.clear()
+    assert [r[3:] for r in apppush.send(plan, {"v": 1, "op": "x"}, True)] == [("", False)] * 2      # 같은 계획을 두 번 써도 앞 결과가 안 섞인다
+    assert "wp:a" not in repr(plan) and ka not in repr(plan)
+
+
+def test_plan_for_one_phone(conn, team, own, wp):
+    a, _ = _phone(conn, addr="wp:a")
+    b, _ = _phone(conn, team.url, "wdn_b")
+    assert [r[0] for r in apppush.send(apppush.plan(conn, only=a), {"v": 1}, True)] == [a] and team.got == []
+    assert [r[0] for r in apppush.send(apppush.plan(conn, only=b), {"v": 1}, True)] == [b] and len(wp.got) == 1
+    assert apppush.send(apppush.plan(conn, only=999), {"v": 1}, True) == []
+
+
+def test_clear_goes_by_wp(conn, team, own, wp):
+    _, key = _phone(conn, team.url, "wdn_a", "wp:a")
+    _stand(conn, "n1", closing=1)
+    apppush.flush()
+    (addr, data, high, _), = wp.got
+    assert addr == "wp:a" and high is False and json.loads(apppush.unseal(key, data["s"]))["op"] == "clear"
+    assert _tags(conn) == {} and team.got == []
+
+
+def test_consoles_with_direct_off_never_touch_the_wp_key(conn, team, own, monkeypatch):
+    class No:
+        def __getattr__(self, name):
+            pytest.fail(f"끈 관제소가 웹 푸시 키를 만졌다: {name}")
+    monkeypatch.setattr(applink, "WP_SENDER", No())
+    _phone(conn, team.url, "wdn_a", "addr-a")
+    _phone(conn, team.url, "wdn_b", "wp:b")
+    assert apppush.send_note(_n()) is True
+    assert [g[0] for g in own.got] == ["addr-a"] and [b["permit"] for _, b in team.got] == ["wdn_b"]
+    assert [p["way"] for p in applink.phones(conn)] == ["own", "server"]
+
+
+def test_wp_through_the_real_sender(conn, team, own, monkeypatch, tmp_path):
+    """대역이 아니라 진짜 보내개로 — 만든 키로 서명한 요청이 폰 주소로 나가고 팀 서버는 조용하다."""
+    path, seen = str(tmp_path / "k.pem"), []
+    public = applink.wppush.make_key(path)
+
+    class Ok:
+        def read(self):
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(applink, "WP_SENDER", applink.wppush.Sender(path, urlopen=lambda req, timeout=None: seen.append(req) or Ok()))
+    tracker.setting_set(conn, applink.DIRECT_KEY, "1")
+    assert applink.vapid(conn) == public
+    pid, key = _phone(conn, addr="wp:a:b")
+    assert apppush.send_note(_n()) is True and team.got == []
+    assert seen[0].full_url.endswith("/a:b") and seen[0].headers["Authorization"].endswith("k=" + public)
+    assert json.loads(apppush.unseal(key, json.loads(seen[0].data)["s"]))["title"] == "제목"
+    os.remove(path)
+    assert apppush.send_note(_n()) is False and _err(conn, pid) == "no_key" and len(seen) == 1
+
+
+# ── 열린 결정의 수(이슈 #20766) ──────────────────────────────────────────────────────────────
+
+SENT_KEY = "app.dec_sent"
+
+
+def _docs(team, key):
+    return [(b["high"], json.loads(apppush.unseal(key, b["s"]))) for _, b in team.got]
+
+
+def _answer_one(conn, iid):
+    conn.execute("UPDATE issue_decision SET state='answered' WHERE id=(SELECT MIN(id) FROM issue_decision WHERE issue_id=? AND state='open')", (iid,))
+    conn.commit()
+
+
+def test_note_carries_the_open_decision_count(conn, team):
+    _, key = _phone(conn, team.url, "wdn_a")
+    iid = _issue(conn)
+    _decision(conn, iid)
+    _decision(conn, iid)
+    before = time.time_ns() // 1_000_000
+    assert apppush.send_note(_dec(iid)) is True
+    (_, doc), = _docs(team, key)
+    assert doc["dec"] == 2 and before <= doc["dec_at"] <= time.time_ns() // 1_000_000
+    assert tracker.setting_get(conn, SENT_KEY) == "2"
+
+
+def test_deferred_decision_is_not_counted(conn, team):
+    _, key = _phone(conn, team.url, "wdn_a")
+    iid = _issue(conn)
+    _decision(conn, iid)
+    _decision(conn, iid, deferred="2026-12-14T11:00:00")
+    apppush.send_note(_n())
+    assert _docs(team, key)[0][1]["dec"] == 1
+
+
+def test_count_is_taken_before_it_is_stamped(conn, monkeypatch):
+    seen = []
+
+    def count(c):
+        seen.append(time.time_ns() // 1_000_000)
+        time.sleep(0.02)
+        return types.SimpleNamespace(n=3)
+
+    monkeypatch.setattr(menucount, "decision_count", count)
+    got = apppush.dec_count(conn)
+    assert got["dec"] == 3 and got["dec_at"] <= seen[0]
+
+
+def test_one_of_two_answered_sends_a_count_only_clear_once(conn, team):
+    _, key = _phone(conn, team.url, "wdn_a")
+    iid = _issue(conn)
+    _decision(conn, iid)
+    _decision(conn, iid)
+    apppush.send_note(_dec(iid))
+    team.got.clear()
+    _answer_one(conn, iid)
+    apppush.flush()
+    (high, doc), = _docs(team, key)
+    assert high is False and set(doc) == {"v", "op", "close", "dec", "dec_at"}
+    assert (doc["op"], doc["close"], doc["dec"]) == ("clear", [], 1)
+    assert tracker.setting_get(conn, SENT_KEY) == "1" and _tags(conn) == {f"wd.dec.{iid}": 0}
+    team.got.clear()
+    apppush.flush()
+    assert team.got == []
+
+
+def test_count_clear_is_sent_again_until_a_phone_takes_it(conn, team, monkeypatch):
+    """아무도 못 받은 수는 다시 보내되, 같은 수를 쓸기마다 되풀이하지 않는다. 수가 바뀌면 바로 보낸다."""
+    _, key = _phone(conn, team.url, "wdn_a")
+    iid = _issue(conn)
+    _decision(conn, iid)
+    team.answers["wdn_a"] = (401, {"error": "permit"})
+    for _ in range(3):
+        apppush.flush()
+    assert len(team.got) == 1 and tracker.setting_get(conn, SENT_KEY) == ""
+    apppush.send_note(_n())                                  # 아무도 못 받은 알림도 적지 않는다
+    assert tracker.setting_get(conn, SENT_KEY) == ""
+    team.got.clear()
+    _decision(conn, iid)
+    apppush.flush()
+    apppush.flush()
+    assert len(team.got) == 1
+    team.answers.clear()
+    team.got.clear()
+    apppush.flush()
+    assert team.got == []                                    # 아직 한 시간이 안 됐다
+    later = pushrules.now_dt() + datetime.timedelta(minutes=apppush.DEC_RETRY_MIN + 1)
+    monkeypatch.setattr(pushrules, "now_dt", lambda: later)
+    apppush.flush()
+    assert _docs(team, key)[0][1]["dec"] == 2 and tracker.setting_get(conn, SENT_KEY) == "2"
+
+
+def test_retract_sweep_reaches_the_count_clear(conn, team, monkeypatch):
+    """결정 둘 가운데 하나를 답한 직후의 쓸기 — 거둘 결정 장이 없어도 수는 나간다."""
+    _, key = _phone(conn, team.url, "wdn_a")
+    monkeypatch.setattr(notify, "enabled_sinks", lambda env=None: ["app"])
+    monkeypatch.setattr(notify, "_CLEARERS", {"app": notify._app_clear})      # conftest 가 비워 둔다
+    iid = _issue(conn)
+    _decision(conn, iid)
+    _decision(conn, iid)
+    apppush.send_note(_dec(iid))
+    team.got.clear()
+    _answer_one(conn, iid)
+    retract.sweep(conn, agents_state={}, kinds=("decision",))
+    assert [(d["op"], d["close"], d["dec"]) for _, d in _docs(team, key)] == [("clear", [], 1)]
+
+
+def test_failed_count_leaves_the_note_and_the_clear_as_before(conn, team, monkeypatch, capfd):
+    _, key = _phone(conn, team.url, "wdn_a")
+
+    def boom(c):
+        raise KeyError("비밀 글")
+
+    monkeypatch.setattr(menucount, "decision_count", boom)
+    assert apppush.send_note(_n()) is True
+    (_, doc), = _docs(team, key)
+    assert "dec" not in doc and "dec_at" not in doc
+    err = capfd.readouterr().err
+    assert "KeyError" in err and "비밀 글" not in err
+    team.got.clear()
+    apppush.flush()
+    assert team.got == []                                    # 못 셌고 거둘 것도 없다
+    _stand(conn, "n1", closing=1)
+    apppush.flush()
+    assert set(_docs(team, key)[0][1]) == {"v", "op", "close"}
+    assert tracker.setting_get(conn, SENT_KEY) == ""
+
+
+def test_no_phone_means_no_counting(conn, monkeypatch):
+    called = []
+    monkeypatch.setattr(menucount, "decision_count", lambda c: called.append(1) or types.SimpleNamespace(n=1))
+    apppush.send_note(_n())
+    apppush.flush()
+    assert called == []
+
+
+def test_count_fields_stay_within_the_byte_limit(conn, team):
+    _, key = _phone(conn, team.url, "wdn_a")
+    apppush.send_note(_n(body="가" * 3000))
+    raw = apppush.unseal(key, team.got[0][1]["s"])
+    assert len(raw) <= 2800 and json.loads(raw)["dec"] == 0 and json.loads(raw)["body"].endswith("…")

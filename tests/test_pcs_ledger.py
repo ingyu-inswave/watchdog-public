@@ -1,7 +1,7 @@
-"""무거운 실행 원장(`pc_run`, 이슈 #20228 판 3) — 시작·옮김·끝·낡음, 등록부 판정의 빈 자리, 콘솔 API."""
+"""무거운 실행 원장(`pc_run`, 이슈 #20228 판 3) — 시작·옮김·끝·낡음, 등록부 판정의 비었나, 콘솔 API."""
 import json, time, urllib.error, urllib.parse, urllib.request
 import pytest
-import config, console, merge_worker, pcs, tracker
+import config, console, pcs, tracker
 from helpers import LiveConsole
 
 NOW = 1_765_335_600.0
@@ -31,27 +31,6 @@ def test_begin_move_and_end(conn):
     assert r["started"] and r["ended"] and r["beat"] == int(NOW + 9)
     assert not pcs.run_update(conn, rid + 99, now=NOW, state="done")
 
-def test_run_update_stamps_queued_when_wait_starts(conn):
-    """`queued` 행의 `pc` 는 기다리는 PC 다(이슈 #20631) — 그 PC 를 기다리기 시작한 때를 `queued` 칸에 남긴다."""
-    def queued(rid):
-        return conn.execute("SELECT queued FROM pc_run WHERE id=?", (rid,)).fetchone()[0]
-    rid = _begin(conn)
-    steps = [(60, {"pc": "pc-a", "state": "queued"}, 60), (70, {"pc": "pc-a", "state": "queued"}, 60), (80, {}, 60),
-             (90, {"pc": "pc-b"}, 90), (100, {"pc": ""}, 90), (110, {"pc": "pc-b"}, 110),
-             (120, {"pc": "pc-c", "state": "running"}, 110), (130, {"pc": "", "state": "queued"}, 110)]
-    for at, fields, want in steps:
-        assert pcs.run_update(conn, rid, now=NOW + at, **fields) and queued(rid) == pcs._stamp(NOW + want), at
-
-
-def test_list_carries_the_batch_wait_in_seconds(conn):
-    def wait():
-        return pcs.handle_api("list", {}, "", now=NOW)[1]["batch_wait"]
-    assert wait() == 1800
-    for raw, want in (("0", 0), ("45", 2700), ("46", 1800)):                 # 폭 밖은 공장값
-        tracker.setting_set(conn, "pc.batch_wait", raw)
-        assert wait() == want
-
-
 def test_stale_rows_do_not_hold_slots(conn):
     a, b = _begin(conn), _begin(conn, caller="merge")
     pcs.run_update(conn, a, now=NOW, pc="pc-a", state="running")
@@ -65,8 +44,14 @@ def test_board_counts_running_rows_as_busy():
     st = {"kind": "ok", "err": "", "at": NOW, "last_ok_at": NOW,
           "sample": {"version": pcs.pcagent.AGENT_VERSION, "accepting": True, "mains": None, "addrs": []}}
     b = pcs.board([ROW], {"pc-a": st}, NOW, runs=runs)[0]
-    assert (b["busy"], b["free"], [r["id"] for r in b["runs"]]) == (1, 2, [1])
+    assert (b["busy"], b["free"], [r["id"] for r in b["runs"]]) == (1, 0, [1])
     assert pcs.board([ROW], {"pc-a": st}, NOW)[0]["runs"] == []
+
+    def free(runs, **over):
+        return pcs.board([{**ROW, **over}], {"pc-a": st}, NOW, runs=runs)[0]["free"]
+    assert [free([], slots=n) for n in (0, 1, 2, 3, 4)] == [0, 1, 1, 1, 1]          # 저장한 수가 몇이든 하나를 받는다
+    assert free([{**runs[1], "called": int(NOW) - 5}]) == 0                          # 줄이 방금 부른 것이 그 PC 를 쥐었다
+    assert free([{**runs[1], "called": 0}]) == 1
 
 def test_delete_is_refused_while_a_run_is_live(conn):
     pcs.add(conn, pcs.validate({**{k: str(v) for k, v in ROW.items()}, "only_on_power": ""}), NOW)
@@ -108,45 +93,19 @@ def test_api_begin_update_list(monkeypatch, tmp_path):
         assert _api(lc.base, "run-update", {"id": "999999", "state": "done"})[0] == 404
 
 
-def test_list_says_when_a_merge_gate_is_about_to_need_a_pc(monkeypatch, tmp_path):
-    """`merge_soon`(이슈 #20545) — 게이트를 PC 로 보내는 저장소의 열린 머지 요청만 센다. 설정을 끄면 늘 거짓이고,
-    바쁨 문턱은 설정 값이 `current_board` 에 닿는다."""
-    edge = config.MERGE_REPOS["edge"]
-    monkeypatch.setitem(config.MERGE_REPOS, "far", {**edge, "path": str(tmp_path), "remote": {"client": config.PCRUN_CLIENT, "args": []}})
-    monkeypatch.setitem(config.MERGE_REPOS, "near", {**edge, "path": str(tmp_path), "remote": None})
-    conn = tracker.connect()
-    try:
-        def put(repo, state):
-            conn.execute("INSERT INTO merge_request(issue_id,repo,branch,base,state,created,updated) VALUES(1,?,?,'main',?,'','')",
-                         (repo, f"{repo}-{state}", state))
-            conn.commit()
+def test_busy_load_setting_reaches_the_board(conn, monkeypatch):
+    seen = []
+    monkeypatch.setattr(pcs, "board", lambda *a, **k: seen.append(k["busy_load"]) or [])
+    pcs.current_board(NOW)
+    tracker.setting_set(conn, "pc.busy_load", "50")
+    pcs.current_board(NOW)
+    assert seen == [30, 50]
 
-        def soon():
-            return pcs.handle_api("list", {}, "", now=NOW)[1]["merge_soon"]
-        put("near", "approved"), put("far", "merged")
-        assert soon() is False
-        put("far", "approved")
-        assert soon() is True
-        tracker.setting_set(conn, merge_worker.halt_key("far"), "빨강으로 멈췄다")
-        assert soon() is False                                               # 멈춘 큐는 게이트가 안 돈다
-        tracker.setting_set(conn, merge_worker.halt_meta_key("far"), json.dumps({"issue": 1, "row": 9, "branch": "b", "reds": 1}))
-        assert soon() is True                                                # 정지를 건 이슈의 수리 요청은 돈다
-        for key in (merge_worker.halt_key("far"), merge_worker.halt_meta_key("far")):
-            tracker.setting_set(conn, key, "")
 
-        def yields():
-            return [r["yields"] for r in pcs.handle_api("list", {}, "", now=NOW)[1]["runs"]]
-        config.MERGE_REPOS["near"]["pcrun"] = {"kinds": {"claude-test": {"tower": True}, "esq-test": {"tower": False}}}
-        for kind, caller in (("claude-test", "session"), ("claude-test", "merge"), ("esq-test", "session"), ("gone", "batch")):
-            pcs.run_begin(conn, repo="near", kind=kind, caller=caller, label="", sha="", issue_id=None, now=NOW)
-        assert yields() == [True, False, False, False]
-        tracker.setting_set(conn, "pc.keep_for_merge", "0")
-        assert soon() is False and not any(yields())
-        seen = []
-        monkeypatch.setattr(pcs, "board", lambda *a, **k: seen.append(k["busy_load"]) or [])
-        pcs.current_board(NOW)
-        tracker.setting_set(conn, "pc.busy_load", "50")
-        pcs.current_board(NOW)
-        assert seen == [30, 50]
-    finally:
-        conn.close()
+def test_list_keeps_the_mark_that_an_older_pc_run_reads(conn):
+    """콘솔이 바뀌기 앞에 뜬 `pc-run` 은 `line` 이 참일 때만 줄에 선다. 남은 설정 값은 답을 바꾸지 않는다."""
+    for left in ("0", "1"):
+        tracker.setting_set(conn, "line.on", left)
+        got = pcs.handle_api("list", {}, "", now=NOW)[1]
+        assert got["line"] is True and not {"merge_soon", "batch_wait"} & set(got)
+

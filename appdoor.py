@@ -113,14 +113,23 @@ def _link(conn, data):
     code, label = data.get("code"), data.get("label", "")
     if not isinstance(code, str) or not isinstance(label, str):
         raise _Bad("input")
+    pub = _vapid(conn)                            # 잇기 전에 — 이은 뒤에는 질 것이 없어야 토큰을 못 받은 폰이 안 남는다
     out = applink.link(conn, code, label)
-    return _err(403, "code") if out is None else (201, {**out, "own": applink.own_push()})
+    return _err(403, "code") if out is None else (201, {**out, "own": applink.own_push(), **pub})
+
+
+def _vapid(conn):
+    """답에 더할 공개 키 칸 — 바로 보내기(이슈 #20775)를 안 켰으면 칸 자체가 없고, 켰는데 키를 못 읽으면 빈 글이다. 앱은 칸이 없을 때만 받은
+    주소를 버린다 — 키를 잠깐 못 읽은 것으로 버리면 키가 돌아와도 알림이 안 간다."""
+    return {"vapid": applink.vapid(conn)} if applink.direct_on(conn) else {}
 
 
 def _push(conn, phone, data):
     """폰의 푸시 길 전부 — 본문이 길을 통째로 바꾼다(빠진 길은 지운다, `{}` 는 모두 지우기). 팀 서버 길은 `server`·`permit` 짝이라 하나만 있으면
-    400 `input`. `null` 은 빠진 것과 같다. 답은 이 관제소가 직접 보낼 키를 가졌나(`own`).
-    `renew: true` 는 「새 폰 주소를 받을 줄 안다」는 앱의 말이다 — 그 앱이 죽었다고 들은 주소를 다시 알리면 답에 `gone: true` 를 더한다(`applink.set_push`)."""
+    400 `input`. `null` 은 빠진 것과 같다. 답은 이 관제소가 직접 보낼 키를 가졌나(`own`)와,
+    바로 보내기를 켰으면 앱이 웹 푸시 주소를 받을 공개 키(`vapid`), 열린 결정의 수(`dec`·`dec_at`, 못 세면 둘 다 없다)다. 옮긴 폰(`wp:` 주소를 한 번 알린 폰)은 빠진 길을 지우지 않는다(`applink.set_push`).
+    `renew: true` 는 「새 폰 주소를 받을 줄 안다」는 앱의 말이다 — 그 앱이 죽었다고 들은 주소를 다시 알리면 답에 `gone: true` 를 더한다. 옮긴 폰이 `wp:`
+    없이 알려 아무것도 안 바뀌었으면 `moved: true` 다 — 새 `wp:` 주소를 알릴 때까지 알림이 안 온다. `vapid` 는 폰이 그 `wp:` 주소를 받을 때 쓴 공개 키다."""
     server, permit, addr = (data.get(k) for k in ("server", "permit", "addr"))
     if (server is None) != (permit is None):
         raise _Bad("input")
@@ -132,11 +141,19 @@ def _push(conn, phone, data):
             raise _Bad("server")
     if addr is not None and (not isinstance(addr, str) or not ADDR_RE.match(addr)):
         raise _Bad("input")
+    key = data.get("vapid")
+    if key is not None and (not isinstance(key, str) or not ADDR_RE.match(key)):
+        raise _Bad("input")
     renew = data.get("renew", False)
     if not isinstance(renew, bool):
         raise _Bad("input")
-    gone = applink.set_push(conn, phone["id"], server or "", permit or "", addr or "", renew)
-    return 200, {"own": applink.own_push(), **({"gone": True} if gone else {})}
+    gone = applink.set_push(conn, phone["id"], server or "", permit or "", addr or "", renew, key or "")
+    pub = _vapid(conn)
+    kept = applink.stayed(conn, phone["id"], addr or "")
+    if kept or pub.get("vapid") == "":                      # 죽은 것은 이 폰이 알린 주소가 아니거나, 새 주소를 받을 키가 없다
+        gone = False
+    import apppush                                          # 늦게 싣는다 — 알림 발송 쪽 모듈은 이 끝만 쓴다
+    return 200, {"own": applink.own_push(), **pub, **({"gone": True} if gone else {}), **({"moved": True} if kept else {}), **apppush.dec_count(conn)}
 
 
 def _seen(conn, phone, data):

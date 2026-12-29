@@ -121,30 +121,11 @@ BASE_RERUN_TIMEOUT_SEC = 600
 # 원격 게이트(이슈 #803, spec 9.2) — 무거운 게이트를 원격(등록 PC)에서 돌린다. 켜는 조건은 `_remote_enabled`, 원격
 # 마감은 `config.MERGE_REPOS[*]["remote"]["args"]` 의 `--deadline` 이다. 클라이언트는 `PCRUN_CLIENT`(관제소의
 # 등록 PC 보내기, 이슈 #20228 판 3) 하나뿐이다 — 트리에 실행 파일로 있고 끄기 표지(`config.PCRUN_OFF`)가 없으면 켜진다.
-# 옛 remote-run(EdgeSquare 호스트 실행기) 갈래는 판 6(이슈 #20228)에서 걷었다 — 설정 파일·킬 스위치·세마포어 a 를
+# 옛 remote-run(EdgeSquare 호스트 실행기) 갈래는 판 6(이슈 #20228)에서 걷었다 — 설정 파일·킬 스위치를
 # 더 읽지 않고, `PCRUN_CLIENT` 가 아닌 클라이언트를 선언한 저장소는 원격 없이 로컬로 돈다(`_foreign_client_warning`).
-# 원격 실패 뒤 로컬 한 번은 타워의 머지 자리(`pcrun.slot_path("M")`)를 잡는다 — `bin/pc-run` 이 타워에서 돌 때 쥐는
-# 그 자리다. 이 갈래의 예산은 마감 + 여유 = 게이트 시한(1170 + 30 = 1200)이고, 로컬 몫 600 은 실패가 600초보다
-# 많이 남겼을 때만 쓰인다.
+# 원격이 인프라로 지면 이 머신에서 이어 돌지 않는다 — 보류하거나 줄로 돌아간다(`_remote_gate`).
 # 관제소의 등록 PC 보내기 클라이언트(이슈 #20228 판 3) — 저장소 선언 `[gate.remote] client` 가 이 값이어야 원격이다.
 PCRUN_CLIENT = config.PCRUN_CLIENT
-# 게이트 예산(GATE_TIMEOUT_SEC)은 셋으로 쓴다. 로컬 한 번의 몫이 450초(타워 p90 334초에 여유)고,
-# 원격 마감(config 의 `--deadline`)은 예산에서 그 몫과 여유 30초를 뺀 720초다. 원격이 인프라로
-# 실패했을 때 남은 예산이 이 몫보다 크면 로컬로 한 번 돌고, 아니면 보류한다(`_after_remote_failure`).
-# 이 450 은 몫을 선언하지 않은 저장소의 기본값이다. 로컬 게이트가 더 긴 저장소는 선언 `[gate.remote]
-# local_share` 로 제 몫을 말한다(edge 3060, 이슈 #1527·#20631) — 전역을 올리면 claude-home 게이트가 늘 보류다.
-# 읽는 자리는 `remote_local_share(spec)` 하나다.
-REMOTE_LOCAL_SHARE_SEC = 450
-# 원격 마감과 로컬 몫 사이의 여유(P72). 마감에 닿은 클라이언트는 cancel 을 10초 시한으로 보내고
-# 끝내며, 클라이언트의 t0 는 워커의 t0(머지 커밋 M 을 만든 직후)보다 늦다. 그래서 69 가 워커에 닿는 때는 늘
-# 마감보다 몇 초 뒤다. 여유 없이 마감을 예산 − 몫에 딱 맞추면 마감 갈래의 남은 예산이 늘 몫
-# 아래라 로컬 한 번이 서지 않고 세 번 보류 뒤 경합이 된다. 코드는 이 이름을 읽지 않는다. 몫을 선언하지 않은 저장소의
-# 마감 + 여유 + 몫 = 예산을 테스트(test_remote_deadline_is_gate_budget_minus_local_share)가 지킨다.
-# edge 는 일부러 이 식을 안 따른다(이슈 #2596·#20631): 마감 3300 + 여유 30 + 몫 3060 이 예산 3390 을 넘어, 시한을 다 쓴 원격 뒤에는
-# 로컬 없이 보류하고 다음 차례에 PC 를 새로 고른다. 예산을 늘리면 한 패스(`DRAIN_WALL_SEC`)에 둘째 요청이 못 들어간다.
-# 그 관계는 EdgeSquare `tests/bin/test-gate-timeouts.sh` 가 지킨다.
-# 저장소 선언 `[gate] timeout` 이 이 예산보다 길면(edge 1680, 이슈 #1456) 마감은 그대로라 여유만 는다.
-REMOTE_DEADLINE_MARGIN_SEC = 30
 # 게이트 예산을 넘긴 클라이언트에게 SIGTERM 뒤 주는 유예 — 그동안 클라이언트가 원격 실행을
 # 취소한다. 지나도 살아 있으면 SIGKILL 이다.
 REMOTE_KILL_GRACE_SEC = 15
@@ -168,23 +149,17 @@ _HOLD_RE = re.compile(rf'^보류\(([0-9]+)/{HOLD_LIMIT}\): (.*)\Z', re.S)
 # 말하지 않는다: 게이트 도중 브랜치가 움직인 보류는 원격이 없는 저장소(claude-home)에서도 난다.
 _HOLDS_PREFIX = f"경합: 게이트가 {HOLD_LIMIT}회 연속 보류됐다"
 _SYNC_HOLDS_PREFIX = f"경합: 따라 받기가 {HOLD_LIMIT}회 연속 보류됐다"      # 이슈 #2420
-# 원격 인프라 실패 뒤 타워 로컬 한 번이 게이트를 판정했다는 표지의 머리(`_fallback_note`).
-# 머지 워커의 로컬 폴백은 따로 기록 파일을 두지 않고 머지 큐에 남는다 — 이 표지가 없으면
-# 원격이 계속 실패해 모든 머지가 타워에서 돌아도 머지 큐와 이슈 로그만으로는 알 수 없다.
-_FALLBACK_HEAD = "로컬 폴백 게이트(원격 인프라 실패: "
 # 트리 단위 게이트 기록(이슈 #1527, 설계 4.4·5장) — `gate_ledger` 저장소(edge)만 쓴다. 기록 CLI 는 게이트 워크트리
 # (M) 안의 것이다 — 메인 체크아웃은 core.bare 라 작업 파일이 없다. 쓰는 동사는 plan·beat·finish 셋뿐이다.
 LEDGER_CLI = "bin/gate-ledger"
 LEDGER_BEAT_SEC = 60            # 주인 생존 표시 간격 — 기록이 낡았다고 보는 300초(STALE_SEC)보다 넉넉히 짧게
-LEDGER_POLL_SEC = 10            # 남의 실행을 기다리며 plan 을 다시 부르는 간격
 LEDGER_PLAN_TIMEOUT_SEC = 120   # plan 은 스냅샷(트리 계산)을 떠서 beat·finish 보다 길다
-# 기다림이 예산을 다 썼거나 전체 시험의 임시 자리가 모자라다 — 보류와 달리 `HOLD_LIMIT` 에 세지 않는다(이 요청 탓이 아니다).
+# 남이 같은 트리를 돌리는 중이거나 전체 시험의 임시 자리가 모자라다 — 보류와 달리 `HOLD_LIMIT` 에 세지 않는다(이 요청 탓이 아니다).
 WAIT_PREFIX = "대기:"
 ROOM_WAIT_PREFIX = f"{WAIT_PREFIX} 자리 부족 — "      # 뒤는 `tmpsweep.room_for_full` 의 글(이슈 #20354)
-# 무거운 시험 한 줄(이슈 #20701)의 대기 글. 앞의 둘은 줄이 제 할 일을 하는 것이라 알리지 않는다(`_wait_held`).
+# 무거운 시험 한 줄(이슈 #20701)의 대기 글. 줄이 제 할 일을 하는 것이라 알리지 않는다(`_wait_held`).
 LINE_WAIT = f"{WAIT_PREFIX} 무거운 시험 줄에서 차례를 기다린다"
 LINE_BACK = f"{WAIT_PREFIX} 줄로 돌아갔다 — "            # 뒤는 불린 PC 에서 못 돈 까닭
-HEAVY_WAIT = f"{WAIT_PREFIX} 줄에서 차례를 받은 시험이 이 머신에서 돌고 있다"
 # plan 의 skip evidence 머리(EdgeSquare `lines.ledger_evidence`). 이 머리로 시작하지 않는 skip 은 계약 밖이라 믿지 않는다.
 LEDGER_REUSE_HEAD = "게이트 기록 재사용"
 # 기록 CLI 가 없거나 깨져 옛 규칙으로 물러났는데 브랜치가 base 를 담았다 — run_gate 가 이 요약을 내면 process 는
@@ -364,8 +339,7 @@ def gate_timeout(spec):
 def gate_budget(spec):
     """그 저장소 게이트의 워커 시한(초) — `gate_timeout`.
 
-    원격 마감(`[gate.remote]` args 의 `--deadline`)은 따로다 — 원격 갈래의 예산 셈(`remote_local_share`)은
-    이 값 위에서 돈다(이슈 #1456).
+    원격 마감(`[gate.remote]` args 의 `--deadline`)은 따로다. 원격 클라이언트도 이 값에서 끊는다(이슈 #1456).
 
     `[gate.quick]` 저장소는 base 에서 다시 돌기 몫을 더한 한 요청의 예산이다(이슈 #20121). 게이트 명령 하나의 시한은
     `quick` 을 뗀 명세 사본(`_gate_copy`)으로 부를 때의 값이다."""
@@ -898,6 +872,11 @@ def deploy_spec(spec):
     return (spec or {}).get("deploy") or None
 
 
+def _said(out):
+    """시한에 끊긴 명령이 그때까지 한 말 → 글. `TimeoutExpired` 는 `text=True` 여도 bytes 를 싣고, 한 말이 없으면 None 이다."""
+    return (out.decode("utf-8", "replace") if isinstance(out, bytes) else out or "").strip()
+
+
 def run_deploy(spec):
     """(rc, 출력 꼬리) — 저장소의 배포 명령을 친다. **예외를 밖으로 안 낸다.**
 
@@ -911,7 +890,9 @@ def run_deploy(spec):
 
     **stderr 는 성공이어도 뒤에 둔다** — 앞에 두면 `갱신:` 줄이 많은 큰 배포에서
     `주의:` 경고가 꼬리 자르기에 먼저 잘려 조용히 사라진다(이슈 #708 리뷰).
-    성공 줄이 그 경고로 끝나 실패처럼 읽히는 문제는 `_deploy_headline` 이 푼다."""
+    성공 줄이 그 경고로 끝나 실패처럼 읽히는 문제는 `_deploy_headline` 이 푼다.
+
+    **시한에 걸려도 그때까지의 출력을 남긴다**(이슈 #20767) — 이슈 로그는 마지막 줄만 실으므로 두 흐름의 끝 줄을 그 줄에 함께 적는다."""
     dep = deploy_spec(spec) or {}
     cmd = list(dep.get("cmd") or ())
     if not cmd:
@@ -922,8 +903,11 @@ def run_deploy(spec):
     try:
         p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return 124, f"시간 초과({timeout}초) — {' '.join(cmd)}"
+    except subprocess.TimeoutExpired as e:
+        out, err = (_said(x) for x in (e.stdout, e.stderr))
+        ends = [f"{name} {x.splitlines()[-1][:n]}" for name, x, n in (("끝 줄:", out, 70), ("stderr:", err, 30)) if x]
+        last = f"시간 초과({timeout}초) — {' '.join(cmd)} · {' · '.join(ends) or '출력 없음'}"
+        return 124, f"{out}\n{err}"[-(599 - len(last)):].strip() + "\n" + last
     except (OSError, subprocess.SubprocessError) as e:
         return 1, f"{e.__class__.__name__}: {e}"[:600]
     text = ((p.stdout or "") + (p.stderr or "")).strip() or "출력 없음"
@@ -1036,7 +1020,7 @@ def _deploy_after_drain(conn, merged, out, lock=None):
     표식은 배포 rc 와 무관하게 올린다 — 헬스체크 실패는 `cp` **뒤**라 파일이 이미 바뀌었다.
     헛 올림의 값은 패스 한 번 접고 다시 뜨는 것뿐이다. 사람이 손으로 친 `bin/deploy-console`
     도 같은 락을 EX 로 잡고 세대 표식을 올린다(이슈 #20167). 이 함수가 쥔 채 부른 실행은 스크립트가 「락을 쥔
-    프로세스가 내 조상이다」(`/proc/locks`)로 알아보고 잡지 않는다 — 그래서 **배포 명령을 이 프로세스의 자손으로
+    프로세스가 내 조상이다」(`/proc/<pid>/fdinfo`)로 알아보고 잡지 않는다 — 그래서 **배포 명령을 이 프로세스의 자손으로
     부르는 꼴을 바꾸지 마라**(분리 유닛·원격 실행으로 옮기면 스크립트가 제 부모의 락을 600초 기다리다 시한에 걸린다).
     손 배포가 락을 `DEPLOY_LOCK_WAIT_SEC` 넘게 쥐면 이쪽 배포는 위의 「못 잡았다」 실패 갈래로 알린다.
 
@@ -1978,11 +1962,6 @@ class Seat:
 _SEAT = contextvars.ContextVar("merge_line_seat", default=None)
 
 
-def _line_on(conn=None):
-    import defaults
-    return bool(defaults.get_or_factory("line.on", conn))
-
-
 def _called(conn, repo, seats, calls):
     """이 저장소의 불린 요청들 → `(행, 자리)`. `calls` 에 든 부름은 뺀다."""
     for name, s in seats.items():
@@ -2001,8 +1980,6 @@ def _called_late(repo, calls):
     나갔고 그 부름으로는 다시 띄우지 않아, 두면 불린 PC 가 부름 한도까지 논다. 정지한 저장소는 정지를 건 이슈의 요청만 센다."""
     try:
         with contextlib.closing(tracker.connect()) as conn:
-            if not _line_on(conn):
-                return False
             seats = lineseat.seats(conn, prefix="merge:", now=time.time())
             return any(not _halt_reason(conn, repo) or _halt_issue(conn, repo) == row["issue_id"]
                        for row, _s in _called(conn, repo, seats, calls))
@@ -2015,7 +1992,7 @@ def _next_row(conn, held, repo, calls):
     """다음에 볼 행과 그 자리 → `(행, 자리)`. 줄에서 불린 요청이 먼저고(이번 패스에 보류로 넣어 둔 것이라도), 기다리는 요청은 건너뛴다.
 
     `calls` 는 이번 패스에 집어 본 부름들이다 — 부름마다 한 번만 앞세운다. 안 그러면 정지한 저장소의 불린 행을 끝없이 집는다."""
-    seats = lineseat.seats(conn, prefix="merge:", now=time.time()) if _line_on(conn) else {}
+    seats = lineseat.seats(conn, prefix="merge:", now=time.time())
     for row, s in _called(conn, repo, seats, calls):
         calls.add(_call_key(s))
         return row, s
@@ -2075,12 +2052,12 @@ def _put_back(conn, rid, detail, note=None):
 
 
 def _board(conn, row, prev_detail, seat):
-    """차례가 온 요청(앞장)의 게이트에 기다리던 요청을 태운다 — 집은 것을 `seat.riders` 에 담는다. 줄이 켜졌고 저장소 선언이 묶기를 켰고
+    """차례가 온 요청(앞장)의 게이트에 기다리던 요청을 태운다 — 집은 것을 `seat.riders` 에 담는다. 저장소 선언이 묶기를 켰고
     정지하지 않았을 때만이다. 고르는 규칙은 `mergebundle.riders`. 태우다 던져도 앞장은 태운 데까지로 돈다."""
     import defaults
     repo = _repo_key(row)
     try:
-        if not _line_on(conn) or not (_spec(row) or {}).get("gate_bundle") or _halt_reason(conn, repo):
+        if not (_spec(row) or {}).get("gate_bundle") or _halt_reason(conn, repo):
             return
         room = defaults.get(conn, "line.bundle") - 1
         if room < 1:
@@ -2129,7 +2106,7 @@ def _get_off(conn, riders):
 
 
 def _run_in_seat(conn, row, prev_detail, call, riders):
-    """`run_local` 을 자리와 잠금을 쥔 채 돈다. `call` 이 없으면(줄이 꺼졌거나 아직 줄에 안 선 요청) 그대로 부른다. 자리를 못 집었으면
+    """`run_local` 을 자리와 잠금을 쥔 채 돈다. `call` 이 없으면(아직 줄에 안 선 요청) 그대로 부른다. 자리를 못 집었으면
     행을 집기 전으로 되돌리고 보류로 친다. 함께 태운 요청은 부른 쪽의 빈 목록 `riders` 에 담긴다 — 던지고 끝나도 올라간 것을 셀 수 있게."""
     if call is None:
         return run_local(row, prev_detail=prev_detail)
@@ -2155,7 +2132,7 @@ def _run_in_seat(conn, row, prev_detail, call, riders):
         _get_off(conn, riders)
         try:
             _seat_end(conn, seat)
-            if seat.again and _line_on(conn):
+            if seat.again:
                 lineseat.again(conn, seat.rid, now=time.time(), came=pcs._came(conn, f'merge #{row["id"]} {row["branch"]}'))
         except sqlite3.Error as e:                     # 소식이 끊겨 저절로 빠진다 — 끝난 머지를 실패로 만들지 않는다
             print(f"[merge_worker] 줄의 자리를 못 닫았다({row['id']}): {e}", file=sys.stderr, flush=True)
@@ -2950,8 +2927,8 @@ def _forget_log(conn, row):
 #
 # 원격 클라이언트(관제소 `bin/pc-run esq-test --priority merge …`)는 스스로 로컬로
 # 폴백하지 않는다. esq-test 의 0·1·2 는 그대로 돌려주고, 그 밖은 모두 69 와 인프라 끝 줄
-# `PC-RUN 인프라 실패 — <사유>. 빨강이 아니다. …` 이다. 69 는 빨강이 아니므로 run_gate 가
-# 남은 예산으로 로컬 한 번과 보류를 가른다. 보류는 `보류:` 요약으로 process 에 가서 행을
+# `PC-RUN 인프라 실패 — <사유>. 빨강이 아니다. …` 이다. 69 는 빨강이 아니라
+# 보류다. 보류는 `보류:` 요약으로 process 에 가서 행을
 # approved 로 되돌리고(다음 tick 에 다시 집는다), 세 번 연속이면 경합으로 내린다.
 
 # 게이트 명령이 제 시한(`bin/esq-test --timeout`, `bin/claude-test` 의 pytest 레인 시한)에 스스로 끊긴 종료코드 — 타워가 바빠 못 끝낸 것이지 빨강이 아니라 보류한다
@@ -2968,21 +2945,6 @@ def _remote_reason(text, rc):
     if head:
         last = _INFRA_TAIL.sub('', last[len(head):])
     return (last or '클라이언트 종료코드 %s' % rc)[:200]
-
-
-def remote_local_share(spec):
-    """그 저장소가 원격 실패 뒤 로컬 폴백 한 번에 따로 떼 두는 몫(초) — 선언 `[gate.remote] local_share`
-    (spec `remote["local_share"]`), 없으면 `REMOTE_LOCAL_SHARE_SEC`. 양의 정수만 받고 나머지는 기본값이다."""
-    v = ((spec or {}).get("remote") or {}).get("local_share")
-    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else REMOTE_LOCAL_SHARE_SEC
-
-
-def _after_remote_failure(remaining_sec, local_share=REMOTE_LOCAL_SHARE_SEC):
-    """원격이 0·1·2 밖으로 끝난 뒤 남은 예산으로 할 일(spec 9.2).
-    ('hold', None) — 로컬 한 번의 몫이 없다 / ('local', 세마포어 대기 상한 초)."""
-    if remaining_sec <= local_share:
-        return 'hold', None
-    return 'local', remaining_sec - local_share
 
 
 def _next_hold(prev_detail, summary):
@@ -3016,19 +2978,6 @@ def _wait_kept_holds(detail):
     return 0
 
 
-def _fallback_note(reason):
-    """로컬 폴백이 판정한 게이트의 표지. run_gate 가 그 판정의 요약 끝에 ` — <표지>` 로
-    붙인다 — 빨강은 요약째 failed detail·`[머지 실패]` 줄·수리 프롬프트로 가고, 초록은
-    process 가 `[머지 완료]` 줄로 옮긴다(`_fallback_tail`)."""
-    return f"{_FALLBACK_HEAD}{reason})"
-
-
-def _fallback_tail(summary):
-    """run_gate 요약 끝의 로컬 폴백 표지 — 없으면 빈 문자열(폴백이 아닌 경로)."""
-    i = summary.find(" — " + _FALLBACK_HEAD)
-    return summary[i + len(" — "):] if i >= 0 else ""
-
-
 def _foreign_client_warning(spec):
     """`[gate.remote]` 의 client 가 `PCRUN_CLIENT` 가 아니면 게이트 로그에 적을 경고 한 줄(끝 개행 포함), 아니면 빈 문자열.
     선언 오류가 아니다 — fork 저장소가 옛 클라이언트(`bin/remote-run`)를 아직 선언해도 큐는 선다. 원격 없이 이 머신에서 돈다."""
@@ -3051,31 +3000,6 @@ def _remote_enabled(spec, gate_root):
     if not (os.path.isfile(client) and os.access(client, os.X_OK)):
         return False
     return not os.path.exists(config.PCRUN_OFF)
-
-
-def _acquire_sem_a(timeout_sec, path):
-    """`path` 의 잠금 파일을 `LOCK_EX | LOCK_NB` 로 1초마다 잡아 본다 → 열린 파일(닫으면 놓인다)
-    또는 None(`_clock()` 이 시한을 넘겼다).
-
-    부르는 쪽이 타워의 머지 자리(`pcrun.slot_path("M")`)를 넘긴다. 파이썬이 연 fd 는
-    자식에게 물려주지 않으므로 로컬 게이트가 남긴 gradle 데몬이 잠금을 붙잡지 않는다."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    f = open(path, "a")
-    try:
-        end = _clock() + timeout_sec
-        while True:
-            try:
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return f
-            except BlockingIOError:
-                pass
-            if _clock() >= end:
-                f.close()
-                return None
-            time.sleep(1)
-    except BaseException:
-        f.close()
-        raise
 
 
 def _killpg(pgid, sig):
@@ -3132,8 +3056,7 @@ def _run_remote_client(argv, cwd, t0, budget=None, env=None):
 # contextvar 인 이유: 테스트가 `_run_gate_cmd` 를 (argv, cwd, env, timeout) 꼴 가짜로 덮는다 — 인자를 늘리면 그 가짜들이
 # 깨진다. 가짜로 덮이면 덧붙임이 없을 뿐이고, 단계는 끝난 뒤 최종 파일로 다시 잰다(`_live_end`).
 _LIVE = contextvars.ContextVar("merge_gate_live", default=None)
-# 한 게이트 실행의 표지 — `run_gate` 가 걸고 `_local_gate` 가 「로컬로 돌았다」를 적는다(원격 뒤 로컬 한 번이면 원격
-# 출력을 뒤늦게 가르지 않는다).
+# 한 게이트 실행의 표지 — `run_gate` 가 걸고 `_judge` 가 판정한 출력을 적는다.
 _GATE_STATE = contextvars.ContextVar("merge_gate_state", default=None)
 # 도는 동안 받은 줄을 단계 사건으로 옮기는 간격(초) — 화면 갱신(4초, 결정 14)보다 촘촘하면 된다.
 GATE_POLL_SEC = 0.5
@@ -3143,7 +3066,7 @@ def _run_gate_cmd(argv, cwd, env, timeout):
     """게이트 명령을 제 세션(프로세스 그룹)으로 띄워 시한 안에서 기다린다 → CompletedProcess.
 
     `subprocess.run(timeout=)` 을 쓰지 않는 이유(이슈 #823): 시한에 직계 자식(bash)만 SIGKILL
-    이라 그 아래 `timeout … gradle` 은 산 채로 남는데, 호출자는 돌아오자마자 세마포어 a 를
+    이라 그 아래 `timeout … gradle` 은 산 채로 남는데, 호출자는 돌아오자마자 `heavy.lock` 을
     놓으므로 다음 로컬 실행이 그 gradle 과 겹친다. 그래서 시한이면 그룹째 SIGTERM 을 보내고
     `REMOTE_KILL_GRACE_SEC` 뒤에도 살아 있으면 그룹째 SIGKILL 한 뒤에 TimeoutExpired 를 낸다
     (`_run_remote_client` 와 같은 순서). 그때의 output·stderr 는 거둘 때까지 읽은 글이다.
@@ -3464,59 +3387,37 @@ def _low_prio_prefix():
     return claude_run.low_prio_prefix()
 
 
-def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None, warn=""):
-    """게이트 명령을 타워에서 돌린다 → (초록?, 요약). 원격이 꺼진 경로와 원격 인프라 실패 뒤의
-    로컬 한 번이 함께 쓴다.
+def _local_gate(spec, gate_cwd, rid, warn=""):
+    """게이트 명령을 이 머신에서 돌린다 → (초록?, 요약, flaky 쌍들). 짧은 점검이 아니면 줄의 자리(`_seat_take`)가 `heavy.lock` 을 이미 쥐었다.
 
     env 에 늘 `ESQ_TEST_LOCAL=1` 을 둔다 — 사람이 세션 안에서 워커를 손으로 돌려
     `CLAUDECODE=1` 이 새어 들어와도 esq-test 가 143 으로 위임하지 않게 한다. 콘솔의 플러그인
     변수는 뺀다(`_gate_env`).
 
-    `warn` 은 gatelog 머리의 맨 앞에 붙는 경고 줄이다(`_foreign_client_warning`) — 원격 폴백 표지(`head`)와 달리
-    진행 표시를 폴백으로 바꾸지 않는다.
-    `head` 는 gatelog 머리에만 붙는다(원격 사유 줄). **판정은 로컬 출력만 본다** — 원격 사유는
-    클라이언트 출력의 끝 줄에서 뗀 글이라, 클라이언트가 원격 로그 본문을 찍다 죽으면 판정
-    문자열(`gate_marks`)이 든 줄이 사유가 될 수 있다. 그 줄이 판정에 섞이면 로컬이 돌지 않은
-    것을 돈 것으로 읽는다. 게이트 명령이 제 시한에 끊겼으면(`GATE_LATE_RC`) 판정하지 않고 보류한다. `late` 는 시한을 넘겼을 때의 요약이다(없으면 옛 게이트 타임아웃). 명세 사본의 `late_holds`
-    표지(`_gate_copy`)가 있으면 그 요약은 `보류:` 다. 문안에 초를 넣지 않는 까닭은 `GATE_LATE_RC` 와 같다."""
-    timeout = gate_budget(spec) if timeout is None else timeout
+    `warn` 은 gatelog 머리에 붙는 경고 줄이다(`_foreign_client_warning`). 판정은 게이트의 출력만 본다. 게이트 명령이 제 시한에
+    끊겼으면(`GATE_LATE_RC`) 판정하지 않고 보류한다. 워커 시한을 넘기면 게이트 타임아웃이고, 명세 사본의 `late_holds` 표지(`_gate_copy`)가
+    있으면 `보류:` 다. 그 문안에 초를 넣지 않는 까닭은 `GATE_LATE_RC` 와 같다."""
+    late = f"게이트 타임아웃({gate_budget(spec)}초)"
     if spec.get("late_holds"):
         # 부하지 이 브랜치의 결함이 아니다(이슈 #20121·#20631)
         late = f"보류: {QUICK_WHAT if spec.get('light') else '전체 시험'}이 워커 시한에 끊겼다(시험 실패로 치지 않는다)"
     live = None
     if rid is not None:
-        # 받는 대로 게이트 로그에 덧붙이고 단계를 가른다(이슈 #1328). 원격 실패 뒤의 로컬 한 번(`head` 가 있다)은
-        # 이 순간부터 로컬로 받는다 — 화면이 「원격 — 끝나면 한꺼번에」 대신 따라가기를 보이게 자리를 고친다.
-        st = _GATE_STATE.get()
-        if st is not None:
-            st["local"] = True
-        if head:
-            _progress_conn(None, lambda c: tracker.merge_progress_set(c, rid, gate_where="local",
-                                                                       gate_note="fallback"))
-        live = _start_live(rid, warn + head, spec)
-    head = warn + head
+        live = _start_live(rid, warn, spec)            # 받는 대로 게이트 로그에 덧붙이고 단계를 가른다(이슈 #1328)
     token = _LIVE.set(live)
     try:
-        # 짧은 점검(`light`)이 아니면 표지를 쥔다 — main 점검이 같은 때 타워에서 겹쳐 돌지 않게(이슈 #20545, `pcrun.gate_on`).
-        # 줄에서 불린 요청은 `heavy.lock` 을 이미 혼자 쥐었다 — 또 쥐려 하면 제 잠금에 막힌다.
-        with contextlib.nullcontext() if spec.get("light") or _SEAT.get() is not None else pcrun.gate_mark():
-            g = _run_gate_cmd([*_low_prio_prefix(), *spec["gate"]], cwd=gate_cwd, timeout=timeout, env=_gate_env())
+        g = _run_gate_cmd([*_low_prio_prefix(), *spec["gate"]], cwd=gate_cwd, timeout=gate_budget(spec), env=_gate_env())
     except subprocess.TimeoutExpired as e:
         # 타임아웃도 남긴다(spec 4-1) — 20분 뒤 어디서 멈췄는지가 곧 원인이다. 시한을 넘긴
         # 게이트는 `_run_gate_cmd` 가 그룹째 거둔 뒤에야 여기로 온다 — 그래서 호출자가
-        # 세마포어를 놓을 때 gradle 이 남아 있지 않다. `stdout` 은 가짜가 bytes 로 줄 수 있다.
+        # 잠금을 놓을 때 gradle 이 남아 있지 않다. `stdout` 은 가짜가 bytes 로 줄 수 있다.
         _LIVE.reset(token)
         text = _as_text(e.stdout) + _as_text(e.stderr)
         if live is not None:
             live.close()
-        _save_gate_log(rid, head + text)
-        _live_end(live, head, text, ok=False, timed_out=True)
-        return False, late or f"게이트 타임아웃({gate_budget(spec)}초)", []
-    except pcrun.HeavyBusy:
-        _LIVE.reset(token)
-        _live_end(live, head, "", ok=False)
-        _save_gate_log(rid, f"{head}{HEAVY_WAIT}\n")
-        return False, HEAVY_WAIT, []
+        _save_gate_log(rid, warn + text)
+        _live_end(live, warn, text, ok=False, timed_out=True)
+        return False, late, []
     except OSError as e:
         # **게이트 명령이 그 저장소에 없다** — 실행 파일이 없거나 실행
         # 권한이 없다. 안 잡으면 `FileNotFoundError` 가 `process` 를 뚫고
@@ -3527,7 +3428,7 @@ def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None, warn=""):
         # 저장소에서 곧장 재현됐다). red 로 접는 것이 맞다: 그 조합이
         # 검증됐다고 말할 근거가 없고, 정지가 걸려 사람이 본다.
         _LIVE.reset(token)
-        _live_end(live, head, "", ok=False)
+        _live_end(live, warn, "", ok=False)
         return False, (f'게이트 명령을 못 돌렸다: {" ".join(spec["gate"])} '
                        f'(cwd {spec["gate_cwd"] or "."}) — '
                        f'{e.__class__.__name__}: {e}'), []
@@ -3540,13 +3441,13 @@ def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None, warn=""):
     text = (g.stdout or "") + (g.stderr or "")
     if live is not None:
         live.close()                                   # 받은 파일 손잡이를 놓고 정본으로 덮는다
-    _save_gate_log(rid, head + text)                   # 판정 **전에**, 판정과 무관하게
+    _save_gate_log(rid, warn + text)                   # 판정 **전에**, 판정과 무관하게
     if g.returncode == GATE_LATE_RC:
         # 판정으로 넘기지 않는다 — `judged` 가 비어야 게이트 기록이 infra 이고, 짧은 점검 저장소가 base 와 견주지 않는다
-        _live_end(live, head, text, ok=False, timed_out=True)
+        _live_end(live, warn, text, ok=False, timed_out=True)
         return False, GATE_LATE_HOLD, []
     res = _judge(spec, text, g.returncode)
-    _live_end(live, head, text, ok=res[0])
+    _live_end(live, warn, text, ok=res[0])
     return res
 
 
@@ -3564,66 +3465,26 @@ def _remote_gate(spec, temp, gate_cwd, branch, rid, t0):
     """원격 게이트 한 번 → (초록?, 요약, flaky 쌍들). 예산은 t0(M 을 만든 순간)부터 센다.
 
     - 클라이언트가 0·1·2 면 그 출력이 곧 게이트 텍스트다(gatelog 첫 줄이 원격 헤더).
-    - 그 밖은 빨강이 아니다. 남은 예산에 로컬 한 번의 몫이 없으면 보류, 있으면 세마포어 a 를
-      (남은 − 몫)초까지 기다려 잡고 로컬 게이트를 남은 예산으로 한 번 돈다. 못 잡거나 시한을
-      넘기면 보류다. 보류도 원격 출력은 gatelog 에 남긴다 — 사람이 왜 보류됐는지 읽을 자리다.
-    - 로컬 한 번이 판정하면(초록이든 빨강이든) 그 요약 끝에 로컬 폴백 표지와 원격 사유를
-      붙인다(`_fallback_note`) — 머지 큐에 폴백이 남는 자리는 이 요약뿐이다.
-    - 줄에서 불린 요청(`_SEAT`, 이슈 #20701)은 차례표를 넘기고 로컬로 물러나지 않는다 — 75 면 줄로 돌아간 것이고 그 밖은 보류다."""
+    - 75 는 줄로 돌아간 것이고, 그 밖은 보류다. 빨강이 아니고, 이 머신의 차례를 받은 것이 아니라 여기서 이어 돌지도 않는다. 보류도
+      원격 출력은 gatelog 에 남긴다 — 사람이 왜 보류됐는지 읽을 자리다.
+
+    부르는 요청은 줄에서 다른 PC 로 불린 것이라 늘 자리(`_SEAT`, 이슈 #20701)가 있다. 클라이언트에 그 차례표를 넘긴다."""
     remote = spec["remote"]
     argv = [os.path.join(temp, remote["client"]), *remote["args"],
             "--label", f"merge #{rid} {branch}"]
     if spec["gate"][1:]:
         argv += ["--", *spec["gate"][1:]]              # `bin/pc-run` 은 `--` 뒤를 PC 쪽 명령 끝에 잇는다(`--no-stop` 등)
     seat = _SEAT.get()
-    ticket = {"env": dict(os.environ, **{pcrun.TICKET_ENV: f"{seat.rid}:{seat.pc}"})} if seat is not None else {}
-    text, rc = _run_remote_client(argv, gate_cwd, t0, gate_budget(spec), **ticket)
+    text, rc = _run_remote_client(argv, gate_cwd, t0, gate_budget(spec), env=dict(os.environ, **{pcrun.TICKET_ENV: f"{seat.rid}:{seat.pc}"}))
+    _save_gate_log(rid, text)                          # 판정 **전에**, 판정과 무관하게
     if rc in (0, 1, 2):
-        _save_gate_log(rid, text)                      # 판정 **전에**, 판정과 무관하게
         # pc-run 이 PC 를 바꿔 다시 보냈으면 앞 시도의 출력은 로그에만 — 판정·base 다시 돌기·flaky 는 마지막 시도 몫이다
         return _judge(spec, pcrun.last_attempt(text), rc)
     reason = _remote_reason(text, rc)
-    if seat is not None:
-        # 이 머신의 차례를 받은 것이 아니라 여기서 이어 돌지 않는다
-        _save_gate_log(rid, text)
-        if rc == pcrun.BACK_RC:
-            seat.back = True
-            return False, LINE_BACK + reason.removeprefix("PC-RUN 줄로 돌아간다 — "), []
-        return False, f"보류: 원격 게이트 인프라 실패 — {reason}", []
-    remaining = gate_budget(spec) - (_clock() - t0)
-    action, wait_cap = _after_remote_failure(remaining, local_share=remote_local_share(spec))
-    if action == "hold":
-        # 남은 초는 로그에만 적는다 — 요약에 넣으면 회차마다 문안이 달라 같은 보류를 다시 알린다(이슈 #2596).
-        # 유예까지 쓰고 돌아온 클라이언트는 예산을 이미 넘겼다 — 음수로 찍지 않는다.
-        _save_gate_log(rid, f"{text.rstrip()}\n머지 워커: 보류 — 남은 예산 {max(0, int(remaining))}초, "
-                            f"로컬 한 번 몫 {remote_local_share(spec)}초\n")
-        return False, f"보류: 원격 게이트 인프라 실패, 로컬 한 번 몫의 예산이 없다 — {reason}", []
-    try:
-        # pc-run 갈래는 타워의 머지 자리 — `bin/pc-run` 이 타워에서 돌 때 쥐는 그 잠금이다(이슈 #20228 판 3)
-        sem = _acquire_sem_a(wait_cap, pcrun.slot_path("M"))
-    except OSError as e:
-        # 파일을 못 열었다(디렉터리 자리에 파일이 있다, 권한 등). 새면 drain 이 이 행을
-        # 「워커 예상 못 한 오류」 로 내린다 — 보류가 맞다, 사람이 자리를 고치면 풀린다.
-        _save_gate_log(rid, text)
-        return False, (f"보류: 로컬 세마포어 파일을 못 열었다({e.__class__.__name__}: {e})"
-                       f" — {reason}"), []
-    if sem is None:
-        _save_gate_log(rid, text)
-        return False, f"보류: 로컬 세마포어를 못 잡았다 — {reason}", []
-    late = f"보류: 원격 실패 뒤 로컬 게이트가 남은 예산 안에 끝나지 않았다 — {reason}"
-    try:
-        ok, summary, flaky = _local_gate(
-            spec, gate_cwd, rid,
-            timeout=max(1, gate_budget(spec) - (_clock() - t0)),
-            head=f"PC-RUN 인프라 실패 — {reason}\n", late=late)
-    finally:
-        sem.close()
-    if summary == late:
-        return False, late, []              # 판정이 없다 — 보류 요약이 이미 폴백과 사유를 말한다
-    # 로컬 한 번이 판정했다 — 초록이든 빨강이든 그 사실과 원격 사유를 요약 끝에 싣는다.
-    # 앞머리는 판정의 요약 그대로라 process 의 갈래(충돌·경합·보류·gate_red)가 바뀌지 않는다. 제 시한에 끊긴 보류
-    # (`GATE_LATE_HOLD`)도 여기로 와 원격이 왜 못 받았는지를 함께 싣는다.
-    return ok, f"{summary} — {_fallback_note(reason)}", flaky
+    if rc == pcrun.BACK_RC:
+        seat.back = True
+        return False, LINE_BACK + reason.removeprefix("PC-RUN 줄로 돌아간다 — "), []
+    return False, f"보류: 원격 게이트 인프라 실패 — {reason}", []
 
 
 # ── 트리 단위 게이트 기록(이슈 #1527, 설계 4.4·5장) ─────────────────────────────
@@ -3770,53 +3631,34 @@ def _ledger_finish(temp, key, token, state, text, where):
                 pass
 
 
-def _ledger_decide(spec, temp, rid, base_tip, t0, wait=True):
+def _ledger_decide(spec, temp, rid, base_tip):
     """M 을 만든 뒤 기록으로 할 일을 정한다 → 다음 하나.
 
     - ("old",)            CLI 를 못 쓴다 — 옛 규칙(부른 쪽이 브랜치가 base 를 담았는지로 가른다)
-    - ("plain", waited)   기록 없이 돈다(off·run-unrecorded, 기다리는 중 CLI 가 깨짐)
+    - ("plain",)          기록 없이 돈다(off·run-unrecorded)
     - ("skip", evidence, kind)  같은 트리(kind "same-tree") 또는 허용 목록(kind "allow") 초록 기록이 있고 워커가
-      `_ledger_skip_refusal` 로 대조했다. 대조에 어긋나면 skip 대신 ("plain", waited) 다
-    - ("run", key, token, waited)  claim 을 이겼다 — 돌고 닫는다
-    - ("wait", 요약)      `대기:` — 남의 실행을 예산 끝까지 기다렸거나, 기다린 뒤 로컬 한 번 몫이 없다
-
-    `wait` 가 거짓이면(무거운 시험 줄이 켜졌다) 남의 실행을 기다리지 않고 바로 `대기:` 다 — 기다리는 동안 불린 PC 가 놀지 않게.
-    기다림은 t0 기준 게이트 예산 안에서 하고, 기다린 시간은 예산에서 빠진다. `_clock` 은 기다림이 있을 때만 읽는다."""
-    budget, share = gate_budget(spec), remote_local_share(spec)
-    waited = False
-    while True:
-        got = _ledger_plan(temp, spec, rid, base_tip)
-        if got is None and not waited:
-            return ("old",)
-        action = got.get("action") if got else "off"
-        if action == "skip":
-            refused = _ledger_skip_refusal(spec, temp, got, base_tip)
-            if refused is None:
-                kind = "same-tree" if got.get("why") == "same-tree" else "allow"
-                return ("skip", _ledger_text(spec, got["evidence"], cap=300), kind)
-            # 믿지 못한 skip 은 기록 없이 돈다 — ("old",) 로 보내면 base 를 담은 브랜치가 옛 규칙으로 무게이트 머지된다
-            print(f"[merge_worker] 게이트 기록 skip 을 믿지 않는다(큐 {rid}): {refused} — 기록 없이 게이트를 돈다",
-                  file=sys.stderr, flush=True)
-            return ("plain", waited)
-        if action == "wait":
-            owner = _ledger_text(spec, got["record"].get("owner") or "?", cap=120)
-            if not wait:
-                return ("wait", f"{WAIT_PREFIX} 같은 트리를 {owner} 가 돌리는 중 — 다음 차례에 다시 본다")
-            remaining = budget - (_clock() - t0)
-            if remaining <= 0:
-                return ("wait", f"{WAIT_PREFIX} 같은 트리를 {owner} 가 돌리는 중 — 게이트 예산({budget}초)을 "
-                                "다 기다렸다, 다음 차례에 다시 본다")
-            waited = True
-            _sleep(min(LEDGER_POLL_SEC, remaining))
-            continue
-        if waited and budget - (_clock() - t0) < share:
-            if action == "run":
-                _ledger_finish(temp, got["key"], got["token"], "infra", "", f"머지 큐 {rid}")
-            return ("wait", f"{WAIT_PREFIX} 남의 실행 뒤 예산 부족 — 남은 예산이 로컬 한 번 몫({share}초)보다 "
-                            "작다, 다음 차례에 다시 돈다")
-        if action == "run":
-            return ("run", got["key"], got["token"], waited)
-        return ("plain", waited)
+      `_ledger_skip_refusal` 로 대조했다. 대조에 어긋나면 skip 대신 ("plain",) 이다
+    - ("run", key, token)  claim 을 이겼다 — 돌고 닫는다
+    - ("wait", 요약)      `대기:` — 남이 같은 트리를 돌리는 중이다. 여기서 기다리면 불린 PC 가 놀아 다음 차례에 다시 본다"""
+    got = _ledger_plan(temp, spec, rid, base_tip)
+    if got is None:
+        return ("old",)
+    action = got.get("action")
+    if action == "skip":
+        refused = _ledger_skip_refusal(spec, temp, got, base_tip)
+        if refused is None:
+            kind = "same-tree" if got.get("why") == "same-tree" else "allow"
+            return ("skip", _ledger_text(spec, got["evidence"], cap=300), kind)
+        # 믿지 못한 skip 은 기록 없이 돈다 — ("old",) 로 보내면 base 를 담은 브랜치가 옛 규칙으로 무게이트 머지된다
+        print(f"[merge_worker] 게이트 기록 skip 을 믿지 않는다(큐 {rid}): {refused} — 기록 없이 게이트를 돈다",
+              file=sys.stderr, flush=True)
+        return ("plain",)
+    if action == "wait":
+        owner = _ledger_text(spec, got["record"].get("owner") or "?", cap=120)
+        return ("wait", f"{WAIT_PREFIX} 같은 트리를 {owner} 가 돌리는 중 — 다음 차례에 다시 본다")
+    if action == "run":
+        return ("run", got["key"], got["token"])
+    return ("plain",)
 
 
 # 빨강으로 적는 게이트 종료코드 — esq-test 의 0(판정 줄 모자람)과 1(시험 실패)뿐이다. 그 밖(69·124·76·75 등, 게이트가
@@ -3870,7 +3712,7 @@ def _couple(spec, temp, base, chain, riders):
     return dropped, ""
 
 
-def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, riders=(), pc=""):
+def run_gate(spec, branch, base, rid, msg=None, *, merged_base=False, riders=(), pc=""):
     """base 끝에서 최종 머지 커밋 M 을 미리 만들어 그 저장소의 게이트를 돌린다.
     (초록?, 요약, 게이트 기록) — 기록은 초록일 때만 `{"merge": M, "base": 게이트한 base 끝,
     "branch": 게이트한 브랜치 끝}` 이고 그 밖은 None 이다. 게이트가 재실행으로 넘긴 테스트가 있으면 기록에
@@ -3904,21 +3746,20 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
     정리하고, `worktree add` 자체도 finally 로 감싸 실패해도 등록이 새지
     않게 한다.
 
-    rid 가 있으면 게이트 출력을 gatelog 에 판정과 무관하게 남긴다(spec 4-1) —
+    게이트 출력은 판정과 무관하게 요청 `rid` 의 gatelog 에 남긴다(spec 4-1) —
     위치 인자다(테스트 스텁 `lambda *a` 호환). `msg` 가 없으면 git 기본 문구다.
 
-    **게이트는 143 이나 타워에서 돈다**(이슈 #803, spec 9.2). `_remote_enabled` 가 참이면
-    원격 클라이언트(`_remote_gate`), 아니면 지금의 로컬 경로(`_local_gate`)다. 예산
-    `GATE_TIMEOUT_SEC` 은 M 을 만든 순간부터 센다. 원격의 인프라 실패는 빨강이 아니라
-    남은 예산으로 도는 로컬 한 번이거나 `보류:` 다 — `보류:` 는 process 가 행을 approved 로
-    되돌리고 세 번 연속이면 경합으로 내린다.
+    **게이트는 다른 PC 나 이 머신에서 돈다**(이슈 #803, spec 9.2). 다른 PC 로 불렸으면
+    원격 클라이언트(`_remote_gate`), 아니면 로컬 경로(`_local_gate`)다. 원격의 예산
+    (`gate_budget`)은 M 을 만든 순간부터 센다. 원격의 인프라 실패는 빨강이 아니라
+    `보류:` 다 — process 가 행을 approved 로 되돌리고 세 번 연속이면 경합으로 내린다.
 
     **`gate_ledger` 저장소는 M 을 만든 뒤 트리 기록을 본다**(이슈 #1527, `_ledger_decide`). 초록 기록이면 게이트 없이
-    plan 의 evidence 를 요약으로 M 을 돌려주고, claim 을 이기면 beat 하며 돌고 green·red·infra 로 닫는다. 남의 실행을
-    기다리다 예산이 다하면 `대기:` 다. CLI 를 못 쓰면 옛 규칙이다 — `merged_base`(브랜치가 base 를 담았다, process
+    plan 의 evidence 를 요약으로 M 을 돌려주고, claim 을 이기면 beat 하며 돌고 green·red·infra 로 닫는다. 남이 같은
+    트리를 돌리는 중이면 `대기:` 다. CLI 를 못 쓰면 옛 규칙이다 — `merged_base`(브랜치가 base 를 담았다, process
     가 키워드로만 넘긴다)면 `_LEDGER_OLD_SKIP` 을 돌려 process 가 옛 생략 갈래를 타게 한다.
 
-    **무거운 시험 줄이 켜졌으면**(이슈 #20701) 전체 시험은 자리(`_SEAT`)를 받은 요청만 돈다. 없으면 줄에 세우고 `LINE_WAIT` 다. 불린 PC 가
+    **전체 시험은 무거운 시험 줄의 자리(`_SEAT`)를 받아야 돈다**(이슈 #20701). 없으면 줄에 세우고 `LINE_WAIT` 다. 불린 PC 가
     이 머신인지가 로컬과 원격을 가른다. 짧은 점검(`light`)과 기록이 초록인 요청은 줄에 서지 않는다.
 
     **태운 요청 `riders`(`Rider` 들)가 있으면** M 위에 그 브랜치들을 차례로 합친 사슬의 끝에서 트리 기록과 게이트를 한 번 돈다(`_couple`).
@@ -3991,13 +3832,11 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
                 return False, stuck, None
             extra = {"chain": chain, "dropped": dropped}
 
-        t0 = _clock()                                  # 게이트 예산은 M 을 만든 뒤부터 센다
+        t0 = _clock()                                  # 원격의 예산은 M 을 만든 뒤부터 센다
         # 트리 단위 기록(이슈 #1527) — M 의 워크트리 안 CLI 로만 부를 수 있어 여기서 본다. `gate_ledger` 가 아닌
         # 저장소(claude-home)는 부르지 않는다.
         heavy, seat = not spec.get("light"), _SEAT.get()
-        lined = rid is not None and (seat is not None or (heavy or bool(spec.get("gate_ledger"))) and _line_on())
-        led = (_ledger_decide(spec, temp, rid, base_tip, t0, **({"wait": False} if lined else {}))
-               if spec.get("gate_ledger") else ("old",))
+        led = _ledger_decide(spec, temp, rid, base_tip) if spec.get("gate_ledger") else ("old",)
         if led[0] == "old" and merged_base and len(chain) < 2:
             return True, _LEDGER_OLD_SKIP, None        # CLI 없음·깨짐 — 옛 규칙: 브랜치가 base 를 담았으면 건너뛴다
         if led[0] == "wait":
@@ -4008,16 +3847,14 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
             if rc != 0 or not merge_sha:
                 return False, f"게이트 기록은 초록인데 머지 커밋 SHA 를 못 읽었다: {err[:200]}", None
             _save_gate_log(rid, led[1] + "\n")         # 증적 한 줄만 — 기록의 판정 줄은 옮기지 않는다
-            if rid is not None:
-                _progress_skip(None, rid)
+            _progress_skip(None, rid)
             # `skip` 은 생략 종류다 — 허용 목록 생략은 정지 해제 근거가 아니다(설계 6장, R13, process 가 본다)
             return True, led[1], {"merge": merge_sha, "base": base_tip, "branch": branch_tip, "skip": led[2], **extra}
         claim = led[1:3] if led[0] == "run" else None
-        waited = led[-1] if led[0] in ("run", "plain") else False
         gate_cwd = os.path.join(temp, spec.get("gate_cwd") or "")
         remote = _remote_enabled(spec, temp)
-        if lined and heavy and (seat is None or not seat.here and not remote):
-            # 줄이 켜졌다(이슈 #20701) — 차례를 받기 전에는 전체 시험을 돌지 않는다. 다른 PC 로 불렸는데 원격이 그새 꺼졌어도 다시 선다.
+        if heavy and (seat is None or not seat.here and not remote):
+            # 차례를 받기 전에는 전체 시험을 돌지 않는다(이슈 #20701). 다른 PC 로 불렸는데 원격이 그새 꺼졌어도 다시 선다.
             if claim:
                 _ledger_finish(temp, *claim, "infra", "", f"머지 큐 {rid}")
             if seat is not None:
@@ -4029,31 +3866,23 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
             remote, seat.ran = not seat.here, True
         warn = _foreign_client_warning(spec)           # 원격 없이 로컬로 돈다는 한 줄(고른 client 가 `PCRUN_CLIENT` 가 아닐 때)
         profile = gate_stages.profile_of(spec.get("gate"))
-        if rid is not None:
-            _progress_gate_start(rid, profile, "remote" if remote else "local")   # 20분 시한의 시작(이슈 #1328)
-        state = {"local": False, "judged": None}
+        _progress_gate_start(rid, profile, "remote" if remote else "local")       # 20분 시한의 시작(이슈 #1328)
+        state = {"judged": None}
         token = _GATE_STATE.set(state)
         beat_stop = _ledger_beater(temp, *claim) if claim else None
         ok = False
         try:
-            if remote:
-                ok, summary, flaky = _remote_gate(spec, temp, gate_cwd, branch, rid, t0)
-            elif waited:
-                # 남의 실행을 기다렸으면 그 시간은 예산에서 빠진다(원격 갈래는 t0 로 이미 잰다).
-                ok, summary, flaky = _local_gate(
-                    spec, gate_cwd, rid, timeout=max(1, gate_budget(spec) - (_clock() - t0)), warn=warn,
-                    late="보류: 같은 트리의 다른 실행을 기다린 뒤 로컬 게이트가 남은 예산 안에 끝나지 않았다")   # 빨강이 아니다(이슈 #2596)
-            else:
-                ok, summary, flaky = _local_gate(spec, gate_cwd, rid, warn=warn)
+            ok, summary, flaky = (_remote_gate(spec, temp, gate_cwd, branch, rid, t0) if remote
+                                  else _local_gate(spec, gate_cwd, rid, warn=warn))
         finally:
             _GATE_STATE.reset(token)
             if seat is not None and seat.ran:
                 seat.rc = state["judged"][2] if state["judged"] is not None else None
             if beat_stop is not None:
                 beat_stop.set()
-                where = f"머지 큐 {rid} · " + ("타워 로컬" if state["local"] or not remote else "원격")
+                where = f"머지 큐 {rid} · " + ("원격" if remote else "타워 로컬")
                 _ledger_finish(temp, *claim, *_ledger_state(ok, state["judged"]), where)
-        if remote and rid is not None and not state["local"]:
+        if remote:
             # 원격은 출력을 끝에 한꺼번에 받는다 — 단계는 뒤늦게 위치·결과만 가른다(시각은 모른다, 결정 33).
             try:
                 final = gate_stages.parse_text(profile, gatelog.read(rid) or "")
@@ -4067,21 +3896,15 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
             rc, merge_sha, _e = _git(temp, "rev-parse", "HEAD")
             return False, summary, {"merge": merge_sha, "base": base_tip, "branch": branch_tip,
                                     "text": state["judged"][1]} if rc == 0 and merge_sha else None
-        # 초록 뒤의 실패·보류도 폴백 표지를 잃지 않는다(이슈 #823) — 아래 두 요약은 초록
-        # 요약을 버리므로 여기서 떼어 끝에 되붙인다. `보류:` 머리는 그대로 앞이라 갈래가 안 바뀐다.
-        note = _fallback_tail(summary)
-        note_tail = f" — {note}" if note else ""
-
         rc, merge_sha, err = _git(temp, "rev-parse", "HEAD")
         if rc != 0 or not merge_sha:
-            return False, ("게이트는 초록인데 머지 커밋 SHA 를 못 읽었다: "
-                           f"{err[:200]}{note_tail}"), None
+            return False, f"게이트는 초록인데 머지 커밋 SHA 를 못 읽었다: {err[:200]}", None
         # 게이트 도중 그 브랜치에 커밋이 들어왔으면 M 은 그 커밋을 안 담는다 — 올리면
         # 그 커밋이 머지된 줄 알고 큐가 끝난다. 보류로 돌려 다음 tick 이 새 끝으로 다시
         # 게이트를 돈다.
         rc_n, now, _e = _git(repo_path, "rev-parse", ref)
         if len(chain) < 2 and (rc_n != 0 or now != branch_tip):
-            return False, f"보류: 게이트 도중 {mergebundle.MOVED}{note_tail}", None
+            return False, f"보류: 게이트 도중 {mergebundle.MOVED}", None
         gated = {"merge": merge_sha, "base": base_tip, "branch": branch_tip, **extra}
         if flaky:
             gated["flaky"] = flaky                     # 재실행으로 넘긴 테스트(이슈 #1322) — process 가 적는다
@@ -4147,7 +3970,7 @@ def run_skip_check(spec, branch, rid=None, *, pc=""):
 def _gate_copy(spec, cmd, marks, timeout, *, light=False):
     """`run_gate` 에 넘길 명세 사본 — 돌릴 명령과 그 마크, 시한만 바꾼다. `red_record` 는 빨강에도 잰 기록을 달라는 표지,
     `late_holds` 는 시한 초과를 `보류:` 로 내라는 표지다. `quick` 을 떼어야 시한에 다시 돌기 몫이 안 얹힌다.
-    `light` 는 짧은 점검이다 — 전체 시험의 표지 잠금(`pcrun.gate_mark`)을 쥐지 않고, `remote` 를 떼어 타워에서만 돈다(전체 시험만
+    `light` 는 짧은 점검이다 — 줄에 서지 않고 `heavy.lock` 도 쥐지 않으며, `remote` 를 떼어 타워에서만 돈다(전체 시험만
     원격으로 간다, 이슈 #20228 판 3)."""
     out = dict(spec, gate=list(cmd), gate_marks=tuple(marks), gate_timeout=timeout, red_record=True, late_holds=True, light=light)
     del out["quick"]
@@ -4931,7 +4754,7 @@ def _process(rid, prev_detail=_UNSET):
                 return _halt_and_repair(conn, rid, row, summary, "sync_conflict")
             sync_note = summary
         seat = _SEAT.get()                             # 태운 요청은 자리에 있다(이슈 #20701)
-        gate_note = ""                                 # 로컬 폴백 표지 — 폴백이 아니면 빈 값
+        gate_note = ""                                 # 완료 줄과 실패 행의 꼬리 — 무엇으로 초록이라 봤나
         gated = None                                   # 게이트한 M(run_gate) — 게이트를 건너뛰면 None
         msg = _merge_msg(row)
         # **기록 저장소는 브랜치가 base 를 담아도 M 에서 기록을 본다**(이슈 #1527, 설계 5장) — 세션이 전체 시험을
@@ -4989,12 +4812,12 @@ def _process(rid, prev_detail=_UNSET):
         if gate_ran:
             if not ok:
                 if summary.startswith(WAIT_PREFIX):
-                    # **남의 실행을 기다리다 예산을 다 썼거나**(이슈 #1527) **임시 자리가 모자라다**(이슈 #20354) — 빨강도
+                    # **남이 같은 트리를 돌리는 중이거나**(이슈 #1527) **임시 자리가 모자라다**(이슈 #20354) — 빨강도
                     # 경합도 아니고, 이 행 탓도 아니라 보류 계수(`HOLD_LIMIT`)에 넣지 않는다. 같은 문안이면 다시 알리지 않는다.
                     return _wait_held(conn, rid, row, summary, prev_detail)
                 if summary.startswith("보류:"):
                     # **게이트가 판정을 못 낸 것이지 빨강이 아니다**(이슈 #803, spec
-                    # 9.2) — 원격 인프라 실패에 로컬 한 번의 몫이 없었거나, 게이트
+                    # 9.2) — 원격이 인프라로 졌거나, 게이트
                     # 도중 브랜치가 움직였다. approved 로 되돌려 다음 tick 에 맡긴다.
                     # 연속 횟수는 detail 의 `보류(k/3):` 로 센다(표에 칸이 없다).
                     # 기준은 claim 이 detail 을 「처리 중」 으로 덮기 전에 drain 이
@@ -5040,8 +4863,6 @@ def _process(rid, prev_detail=_UNSET):
                          f'재등록하라: {summary[:120]}')
                     note(owed=owed)
                     return False, summary, verdict
-                # 400 은 폴백 red 몫이다(이슈 #823, controller 결정) — 원격 사유(200자 상한)를
-                # 실은 표지가 150 에서 잘려 닫는 괄호를 잃었다.
                 _log(conn, row["issue_id"],
                      f'[머지 실패] {row["branch"]} — {summary[:400]}')
                 if verdict == "gate_red" and quick:
@@ -5050,15 +4871,11 @@ def _process(rid, prev_detail=_UNSET):
                     return _halt_and_repair(conn, rid, row, summary, verdict)
                 launch_repair(row, verdict, summary)
                 return False, summary, verdict
-            # 초록 — 로컬 폴백이 판정했으면 그 표지를 `[머지 완료]` 줄까지 옮긴다(이슈
-            # #803). 초록 요약은 여기서 버려지므로 옮기지 않으면 머지 큐에 폴백이 안
-            # 남는다. 행의 merged detail(sha)과 머지 커밋 메시지는 그대로 둔다.
-            gate_note = _fallback_tail(summary)
             if summary.startswith(LEDGER_REUSE_HEAD):
                 gate_note = summary                    # 기록 재사용 증적(plan 의 evidence 그대로, R5)
             if quick:
                 gate_note = quick_note                 # 무엇을 돌았고 왜 머지했나
-            # flaky 는 초록 게이트 하나에 한 번 적는다(이슈 #1322) — 원격·로컬·원격 뒤 로컬 폴백이 모두 run_gate
+            # flaky 는 초록 게이트 하나에 한 번 적는다(이슈 #1322) — 원격과 로컬이 모두 run_gate
             # 하나로 모여 판정 하나를 내는 자리가 여기다. 뒤의 보류로 같은 요청이 다시 게이트를 돌아도 표의 유일
             # 제약이 같은 머지를 두 번 세지 않는다.
             _record_flaky(conn, row, (gated or {}).get("flaky"))
@@ -5068,9 +4885,8 @@ def _process(rid, prev_detail=_UNSET):
         else:
             _progress_skip(conn, rid)                  # 게이트 건너뜀(이슈 #1328 D7)
         done_tail = "".join(f" · {n}" for n in (sync_note, gate_note) if n)
-        # 실패 행 몫(이슈 #823 8.1). 재시도는 게이트를 새로 돌아 새 표지를 얻지만 이 실패의
-        # 표지는 여기서 잃으면 어디에도 없다. 옛 failed 행의 표지를 DB 에서 찾아 재시도의
-        # [머지 완료] 에 되살리는 것은 판 밖이다.
+        # 실패 행 몫(이슈 #823 8.1). 재시도는 게이트를 새로 돌아 새 글을 얻지만 이번에 무엇으로 초록이라
+        # 봤는지는 여기서 잃으면 어디에도 없다.
         #
         # **게이트 초록 뒤의 보류·실패는 재시도에서 게이트를 통째로 다시 돈다**(이슈 #1137,
         # 받아들인 비용) — 옛 경로는 초록이면 브랜치를 base 를 담은 커밋으로 밀어 재시도의
@@ -5580,7 +5396,7 @@ def _red_one(conn, rid, row, summary):
 
 
 def _wait_held(conn, rid, row, summary, prev_detail):
-    """`대기:` — 같은 트리를 남이 돌리는 중이라 예산 안에 판정을 못 얻었거나(이슈 #1527) 전체 시험의 임시 자리가 모자라 안 돌았다
+    """`대기:` — 같은 트리를 남이 돌리는 중이거나(이슈 #1527) 전체 시험의 임시 자리가 모자라 안 돌았다
     (`ROOM_WAIT_PREFIX`, 이슈 #20354). approved 로 되돌리고 detail 에 그 문안을 쓴다. 보류 계수는 늘리지도 지우지도 않는다 — 직전 연속 보류 k 를 꼬리(` · 보류 k/N 유지`)로 실어
     다음 보류가 k+1 로 잇게 한다(`_next_hold`). 끊긴 횟수와 워커가 죽은 횟수(`_send_back`)도 나른다 — 게이트가 판정을 낸 것이 아니다. 같은 detail 이면 다시 알리지 않고, 무거운 시험 줄에 서거나 돌아간 것(이슈 #20701)은 아예 알리지 않는다. 반환 모양은 `_hold_next` 와 같다."""
     last = row["detail"] if prev_detail is _UNSET else prev_detail
@@ -5589,7 +5405,6 @@ def _wait_held(conn, rid, row, summary, prev_detail):
     if detail != (last or "") and not summary.startswith((LINE_WAIT, LINE_BACK)):
         note = _note(row, "머지 대기", detail, about="",
                      gist="임시 폴더 자리가 모자라 전체 시험을 못 돌고 머지가 대기한다" if summary.startswith(ROOM_WAIT_PREFIX)
-                     else "이 머신에서 다른 전체 시험이 돌고 있어 머지가 대기한다" if summary.startswith(HEAVY_WAIT)
                      else "같은 트리를 남이 돌리는 중이라 머지가 대기한다")
     owed = _mark(conn, rid, "approved", detail, note=note)
     if note:

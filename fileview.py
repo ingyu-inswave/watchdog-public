@@ -57,7 +57,8 @@ EDGE_MARK = "@edge/"
 # 그 프로세스의 SQLite 잠금이 풀려 운영 DB 가 어긋난다(2026-11-16 장애, #1837) — 내려받기 자체가 위험하다.
 SECRET_NAMES = frozenset({".env", ".netrc", ".pgpass", ".git-credentials", ".htpasswd", ".ssh", ".gnupg",
                           "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials.json", "people.json",
-                          "firebase-key.json"})      # 팀 서버의 Firebase 서비스 계정 키(이슈 #20594)
+                          "firebase-key.json",      # 팀 서버의 Firebase 서비스 계정 키(이슈 #20594)
+                          "app-push-key.pem"})      # 관제소의 웹 푸시 비밀 키(이슈 #20775)
 SECRET_GLOBS = ("*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.env", "*-secret*", "*_secret*",
                 "*-token", "*_token", "*_token.json", "*.token", "*-cred", "*_cred", "*.cred", "*_pw", "*-pw",
                 "*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.db.*")
@@ -79,7 +80,7 @@ def _secret_paths():
     tls_home = os.path.expanduser(os.path.join("~", os.path.dirname(config.TLS_KEY_REL)))
     raw = (config.TLS_KEY, tls_home, config.wdhome.path("tls"), config.TOKEN_PATH, config.EXECUTOR_CONF_PATH,
            os.path.dirname(config.SESSION_TOKEN_DIR), config.sitecfg.site_path(),
-           (config.GITHUB_LOGIN or {}).get("secret_file"), _firebase_key(), config.FIREBASE_KEY)
+           (config.GITHUB_LOGIN or {}).get("secret_file"), _firebase_key(), config.FIREBASE_KEY, config.APP_PUSH_KEY)
     out = set()
     for p in raw:
         if p:

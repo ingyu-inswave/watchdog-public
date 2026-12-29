@@ -1379,7 +1379,7 @@ def test_first_setting_is_read_again_only_when_the_db_moves(live, monkeypatch):
     assert mgr.first() == 0.0
 
 
-@pytest.mark.parametrize("flag, mb", [(None, 250), (0, 250), (1, 312)])
+@pytest.mark.parametrize("flag, mb", [(None, 290), (0, 290), (1, 352)])
 def test_rss_limit_follows_the_python(monkeypatch, flag, mb):
     """GIL 을 뺀 파이썬은 메모리를 더 쓴다 — 지금 파이썬의 한도를 그대로 쓰면 하루에 189번 다시 떴다(이슈 #20670)."""
     monkeypatch.setattr(prebuild.sysconfig, "get_config_var", lambda name: flag if name == "Py_GIL_DISABLED" else None)

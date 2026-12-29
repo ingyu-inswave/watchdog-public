@@ -92,8 +92,8 @@ SCOPES = {
     "stagemap.window_h": "team", "stagemap.replay_s": "team", "stagemap.skip_lead": "team",     # 다시 보기·전광판 순환(판 3)
     "stagemap.age_step_min": "team", "stagemap.wall_cycle": "team", "stagemap.wall_now_s": "team",
     "stagemap.wall_replay_s": "team", "mark.to": "team", "mark.quiet": "team",
-    "mark.portal": "team", "pc.busy_load": "team", "pc.keep_for_merge": "team", "pc.batch_wait": "team", "pc.procs": "team",
-    "line.on": "team", "line.skip": "team", "line.after_merge": "team", "line.hot_wait": "team",   # 무거운 시험 한 줄(#20701)
+    "mark.portal": "team", "pc.busy_load": "team", "pc.procs": "team",
+    "line.skip": "team", "line.after_merge": "team", "line.hot_wait": "team",   # 무거운 시험 한 줄(#20701)
     "line.bundle": "team", "line.join": "team",
     "test.session_full": "team",                                 # 세션이 다시 부르는 전체 시험(이슈 #20708)
     "ask.draft_mode": "person", "ask.draft_from": "person", "ask.draft_model": "person", "ask.draft_effort": "person",   # 답 초안 세션(#20494 판 3)

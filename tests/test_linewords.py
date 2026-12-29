@@ -52,7 +52,7 @@ def line_of(waiting=(), running=(), **kw):
     waiting = list(waiting)
     for n, r in enumerate(waiting, 1):
         r["no"] = n
-    base = {"on": True, "now": NOW, "halted": 0, "pcs": board(), "hot_wait": 1200, "bundle": 4, "skip_ahead": True,
+    base = {"now": NOW, "halted": 0, "pcs": board(), "hot_wait": 1200, "bundle": 4, "skip_ahead": True,
             "speed": {("esq-test", "lg"): 21.1}, "stuck": None,
             "after_merge": "batch", "running": list(running), "waiting": waiting}
     base.update(kw)
@@ -221,12 +221,6 @@ def test_after_two_pcs():
     both = dict(can=["lg", "tower"], cands=["lg", "tower"])
     w = why(line_of([row(**both), row(**both)], [held("lg"), held("tower")], pcs=[pc("lg"), pc("tower")]))
     assert w["text"] == "앞 1건 다음 빈 PC 에서 시작"
-
-
-def test_seat_when_the_line_is_off():
-    w = why(line_of([row(pc="lg")], on=False, halted=NOW - 600))
-    assert (w["code"], w["text"], w["phone"], w["long"], w["pcs"]) == ("seat", "lg 자리 기다림", "", "", [])
-    assert why(line_of([row()], on=False))["text"] == "시험 자리 기다림"
 
 
 # ── 덧말 ──
@@ -418,7 +412,6 @@ def test_bundle_counts_every_issue():
 
 def test_issue_words_none():
     assert lw.issue_words(1, line_of()) is None
-    assert lw.issue_words(1, line_of([], [run(issue_ids=[1])], on=False)) is None
 
 
 # ── 머리 ──
@@ -430,11 +423,9 @@ def test_head_scope():
     assert lw.head(line, only="edge") == "도는 중 2 · 기다림 4 (전체 7)"
 
 
-def test_head_called_idle_and_off():
+def test_head_called_and_idle():
     assert lw.head(line_of([row()], [run(state="called")])) == "시작하는 중 1 · 기다림 1"
     assert lw.head(line_of()) == "쉼"
-    assert lw.head(line_of(on=False)) == "꺼짐"
-    assert lw.head(line_of([], [run()], on=False)) == "꺼짐 · 도는 중 1"
 
 
 def test_icons_table_covers_what_is_returned():
@@ -511,6 +502,19 @@ def test_after_long_when_batch_and_session_come_in_order():
 
 # ── `pcs` 와 어긋나지 않게 ──
 
+def test_a_pc_that_takes_no_heavy_tests_is_never_called_empty():
+    """줄 화면에서 「비어 있음」은 시험을 받을 수 있다는 말이다 — 세션만 받는 PC 도 그 말을 안 듣는다."""
+    word = "무거운 시험 안 받음"
+    shut = pc("x1", "noheavy")
+    for p in (shut, {**pc("x1"), "slots": 0}):
+        assert lw.pc_state(p, NOW) == {"word": word, "own": False, "icon": "dns", "text": f"x1 {word}"}
+        line = line_of([row(cands=["lg"], can=["lg"])], [held()], pcs=[pc("tower"), pc("lg"), p])
+        assert "x1" not in why(line)["text"]
+    shut["name"] = "lg"
+    line = line_of([], [held()], pcs=[pc("tower"), shut])
+    assert lw.state(line["running"][0], line)["text"].endswith("다음부터 " + word)
+
+
 def test_reason_words_cover_pcs():
     assert set(pcs.REASONS) <= set(lw._WORD)
     assert lw._TAKEN_OUT == (*pcs.TAKEN_OUT, "cap_day", "cap_hour")     # 트래픽 한도는 「다음부터」 글만이다(이슈 #20768)
@@ -555,7 +559,6 @@ def test_gate_cell_is_empty_without_a_gate_in_the_line():
     other = [gate(repo="watchdog"), row("batch", label="main-check"), merge()]
     assert lw.gate_cell(line_of(waiting=other), "edge") == ""
     assert lw.gate_cell(None, "edge") == ""
-    assert lw.gate_cell(line_of(waiting=[gate()], on=False), "edge") == ""
     assert lw.gate_cell({"unread": True}, "edge") == "못 읽음"
 
 
@@ -566,6 +569,22 @@ def test_gate_reason_names_the_first_waiting_share():
     assert lw.gate_reason(halted, "edge")[0] == "시험 줄 멈춤 · 31분째"
     assert lw.gate_reason(line_of(running=[run(cls="batch", label="batch-gate x")]), "edge") is None
     assert lw.gate_reason({"unread": True}, "edge") is None
+
+
+def test_phone_tail_keeps_only_the_place_in_the_line():
+    """폰 한 줄 꼬리(390)에 저장소와 게이트 이름까지 서면 기다리는 까닭이 잘린다 — 실제 `codestage` 글로 잰다."""
+    import codestage
+    import flow_view
+    from test_codestage import E1, _gate, _req, _rf, NOW as AT
+    for waiting, phone in (("시험 줄 4번째 · 11분째", "시험 4번째 · 11분째"), ("시험 줄 2번째 · 2시간 5분째", "시험 2번째 · 2시간 5분째"),
+                           ("시험 줄 1번째 · 방금", "시험 1번째 · 방금"), ("시험 줄 멈춤 · 31분째", "시험 줄 멈춤 · 31분째")):
+        det = codestage.judge(_req(1, 2, "edge", "merged", E1, updated="2026-12-05T17:00:00"), _rf(
+            "edge", pre=frozenset({E1}), gate=_gate(running_since="2026-12-05T17:20:00", waiting=waiting)), AT)["det"]
+        assert lw.gate_phone(det) == phone
+        html, gone = flow_view._phone({"lead": "work"}, "why", det + " · 관제소 배포 전")
+        assert f">{phone}</span>" in html and not gone
+    for other in ("시험 줄 4번째 · 11분째", "EdgeSquare 17:20 시작", ""):
+        assert lw.gate_phone(other) == "" and flow_view._phone({"lead": "work"}, "why", other) == (None, False)
 
 
 @pytest.mark.parametrize("code,word", [("cap_day", "하루 트래픽 넘음"), ("cap_hour", "1시간 트래픽 넘음")])

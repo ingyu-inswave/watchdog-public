@@ -9,7 +9,6 @@ green·red·infra 로 닫으며 도는 동안 beat 한다 ④ 남의 실행은 �
 plan 의 n 번째 응답(`plan.<n>`, 없으면 `plan.default`), plan 종료코드(`plan-rc`). 모든 호출의 argv 는 `log` 에 한 줄씩,
 finish 의 출력 파일은 `finish-out.<n>` 으로 남긴다.
 """
-import itertools
 import json
 import os
 import subprocess
@@ -22,12 +21,19 @@ import pytest  # noqa: E402
 
 import config  # noqa: E402
 import gatelog  # noqa: E402
+import helpers  # noqa: E402
 import merge_worker  # noqa: E402
 import tracker  # noqa: E402
 from test_merge_worker import (  # noqa: E402,F401 — fixture·헬퍼 재사용
     GREEN_OUT, _sh, claude_repo, conn, repo, spec_of,
 )
-from test_merge_worker_remote import HEADER, _infra_out, _remote, rr  # noqa: E402,F401 — 원격 게이트 가짜
+from test_merge_worker_remote import HEADER, _remote, away, rr  # noqa: E402,F401 — 원격 게이트 가짜
+
+
+@pytest.fixture(autouse=True)
+def _seat(monkeypatch):
+    """요청은 이 머신에서 차례를 받았다 — 줄에 서는 몫은 `test_merge_worker_line.py` 가 잰다."""
+    helpers.take_seat(monkeypatch)
 
 FAKE_LEDGER = r"""#!/bin/sh
 d="$FAKE_LEDGER_DIR"
@@ -76,7 +82,6 @@ def led(tmp_path, monkeypatch):
     d.mkdir()
     monkeypatch.setenv("FAKE_LEDGER_DIR", str(d))
     monkeypatch.setitem(config.MERGE_REPOS["edge"], "gate_ledger", True)
-    monkeypatch.setattr(merge_worker, "LEDGER_POLL_SEC", 0)
     return d
 
 
@@ -395,27 +400,11 @@ def test_beater_event_stops_thread(tmp_path, monkeypatch):
 
 # ── 기다림 ─────────────────────────────────────────────────────────────────
 
-def test_ledger_wait_then_skip(repo, conn, led, monkeypatch):
-    _commit_cli(repo)
-    _plans(led, WAIT, WAIT, SKIP)
-    gate = _gate(monkeypatch)
-    _side_effects(monkeypatch)
-    monkeypatch.setattr(merge_worker, "_clock", itertools.count(0, 1).__next__)
-    rid = _approved_row(conn)
-    _ok, summary, verdict = merge_worker.process(rid)
-    assert verdict == "ok", summary
-    assert gate == []
-    assert sum(1 for ln in _log(led) if ln.startswith("plan ")) == 3
-
-
-def test_ledger_wait_budget_exhausted_is_wait_not_hold(repo, conn, led, monkeypatch):
+def test_another_run_of_the_same_tree_is_a_wait_not_a_hold(repo, conn, led, monkeypatch):
     _commit_cli(repo)
     _plans(led, default=WAIT)
     gate = _gate(monkeypatch)
     notes, launched = _side_effects(monkeypatch)
-    budget = merge_worker.gate_budget(spec_of())
-    # 부를 때마다 예산의 절반씩 간다 — 세 번째 확인에서 예산이 다한다
-    monkeypatch.setattr(merge_worker, "_clock", itertools.count(0, budget // 2 + 1).__next__)
     rid = _approved_row(conn)
     seen = []
     for _ in range(4):
@@ -430,50 +419,6 @@ def test_ledger_wait_budget_exhausted_is_wait_not_hold(repo, conn, led, monkeypa
     assert [t for t, _m in notes] == ["머지 대기"], "같은 문안이면 다시 알리지 않는다"
     assert gate == [] and launched == []
     assert not tracker.setting_get(conn, merge_worker.halt_key("edge"), "")
-
-
-def test_ledger_wait_then_run_without_share_is_wait(repo, led, monkeypatch):
-    _commit_cli(repo)
-    _plans(led, WAIT, RUN)
-    gate = _gate(monkeypatch)
-    budget = merge_worker.gate_budget(spec_of())
-    share = merge_worker.remote_local_share(spec_of())
-    # 첫 확인 뒤 남은 예산이 몫보다 작아진다
-    monkeypatch.setattr(merge_worker, "_clock",
-                        itertools.chain([0, 0], itertools.repeat(budget - share + 5)).__next__)
-    ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 3)
-    assert ok is False and summary.startswith("대기: 남의 실행 뒤 예산 부족"), summary
-    assert gated is None and gate == []
-    fin = _finishes(led)
-    assert len(fin) == 1 and "--state infra" in fin[0], "잡은 claim 은 놓는다 — 남이 300초 기다리지 않게"
-
-
-def test_ledger_wait_then_run_with_share_runs_with_remaining(repo, led, monkeypatch):
-    _commit_cli(repo)
-    _plans(led, WAIT, RUN)
-    gate = _gate(monkeypatch)
-    budget = merge_worker.gate_budget(spec_of())
-    share = merge_worker.remote_local_share(spec_of())
-    back = budget - share - 100
-    monkeypatch.setattr(merge_worker, "_clock",
-                        itertools.chain([0, 0], itertools.repeat(back)).__next__)
-    ok, summary, _g = merge_worker.run_gate(spec_of(), "feature", "develop", 3)
-    assert ok is True, summary
-    assert len(gate) == 1 and gate[0]["timeout"] == budget - back, "기다린 시간은 예산에서 빠진다"
-    assert "--state green" in _finishes(led)[0]
-
-
-def test_ledger_wait_then_worker_timeout_holds(repo, led, monkeypatch):
-    """남의 실행을 기다리고 난 로컬 게이트는 몫에 여유가 몇 초뿐이라 워커 시한에 먼저 걸릴 수 있다 — 빨강이 아니라 보류다(이슈 #2596)."""
-    _commit_cli(repo)
-    _plans(led, WAIT, RUN)
-
-    def late(kw):
-        raise subprocess.TimeoutExpired("bin/esq-test", kw["timeout"])
-    _gate(monkeypatch, action=late)
-    ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 3)
-    assert ok is False and summary.startswith("보류: 같은 트리의 다른 실행을 기다린 뒤") and gated is None, summary
-    assert "--state infra" in _finishes(led)[0]
 
 
 # ── 옛 규칙으로 물러남 ───────────────────────────────────────────────────────
@@ -651,7 +596,7 @@ def test_wait_kept_holds_tail_roundtrip():
     assert merge_worker._wait_kept_holds("처리 중 · 보류 2/3 유지") == 0, "대기 detail 만 꼬리를 읽는다"
 
 
-def test_ledger_remote_green_records_green(rr, repo, led, monkeypatch):
+def test_ledger_remote_green_records_green(rr, away, repo, led, monkeypatch):
     _commit_cli(repo)
     _plans(led, RUN)
     _remote(rr, HEADER + GREEN_OUT, 0)
@@ -665,24 +610,3 @@ def test_ledger_remote_green_records_green(rr, repo, led, monkeypatch):
     out = (led / "finish-out.1").read_text()
     for mark in config.MERGE_REPOS["edge"]["gate_marks"]:
         assert mark in out
-
-
-def test_ledger_remote_infra_then_local_fallback_single_finish(rr, repo, led, monkeypatch):
-    _commit_cli(repo)
-    _plans(led, RUN, RUN)
-    _remote(rr, HEADER + _infra_out("143 에 닿지 않음"), 69)
-    local = _gate(monkeypatch, out=RED_OUT, rc=1)
-    ok, summary, _g = merge_worker.run_gate(spec_of(), "feature", "develop", 22)
-    assert ok is False and "로컬 폴백 게이트" in summary, summary
-    assert len(local) == 1
-    fin = _finishes(led)
-    assert len(fin) == 1 and "--state red" in fin[0] and fin[0].endswith("--where 머지 큐 22 · 타워 로컬"), fin
-    out = (led / "finish-out.1").read_text()
-    assert "REMOTE-RUN 인프라 실패" not in out, "판정한 로컬 출력만 넘긴다 — 원격 사유 머리는 섞지 않는다"
-    # 폴백 로컬이 초록이면 green 하나
-    _remote(rr, HEADER + _infra_out("143 에 닿지 않음"), 69)
-    _gate(monkeypatch)
-    ok, summary, _g = merge_worker.run_gate(spec_of(), "feature", "develop", 23)
-    assert ok is True, summary
-    fin = _finishes(led)
-    assert len(fin) == 2 and "--state green" in fin[1]

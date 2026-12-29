@@ -43,6 +43,8 @@ MESSAGES = {
     "gone": "폰 푸시 주소가 더는 쓸 수 없다",
     "limit": "Firebase 가 보내기 한도를 알렸다",
     "push": "Firebase 로 보내지 못했다",
+    "size": "알림 글이 너무 크다",              # 아래 둘은 웹 푸시(`wppush`, #20775)가 쓴다
+    "unreached": "푸시 서버에 닿지 못했다",
 }
 
 
@@ -59,7 +61,7 @@ def is_dead(text):
 
 
 class FcmError(Exception):
-    """`code` 는 no_key | key | gone | limit | push. 글은 코드별 고정 문구다(비밀이 들어갈 틈이 없다).
+    """`code` 는 no_key | key | gone | limit | push | size | unreached. 글은 코드별 고정 문구다(비밀이 들어갈 틈이 없다).
     `maybe` 는 보내기 요청이 나간 뒤 답만 못 읽었다는 표시다 — Firebase 가 받았을 수 있다."""
 
     def __init__(self, code, maybe=False):

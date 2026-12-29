@@ -12,6 +12,7 @@ import pytest
 import config
 import farside
 import gather
+import helpers
 import issues
 import launchmode
 import links
@@ -101,6 +102,7 @@ def q(conn, lab, monkeypatch):  # noqa: F811
         bad = set(q.red) & q.gates[-1]
         return subprocess.CompletedProcess(argv, int(bool(bad)), stdout="" if bad else GREEN_OUT, stderr="")
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", run)
+    helpers.take_seat(monkeypatch)
     return q
 
 
@@ -327,7 +329,7 @@ def test_the_repair_of_a_worker_branch_does_not_open_the_hubs_worktree(q, lab, m
 
 @pytest.fixture
 def pack(q, lab):  # noqa: F811
-    """줄과 묶기를 켜고 요청 셋(관제소, w1, 관제소)을 한 게이트에 태운다. 앞장은 `lead` 가 고른다."""
+    """묶기를 켜고 요청 셋(관제소, w1, 관제소)을 한 게이트에 태운다. 앞장은 `lead` 가 고른다."""
     import linepump
     import lineseat
     import pcrun
@@ -336,7 +338,7 @@ def pack(q, lab):  # noqa: F811
     q.mp.delitem(config.MERGE_REPOS["edge"], "remote", raising=False)
     q.conn.execute("INSERT INTO pc(name,ssh,rank,created,updated) VALUES(?,?,0,'','')", (TOWER["name"], TOWER["ssh"]))
     q.conn.commit()
-    tracker.setting_set(q.conn, "line.on", "1")
+    helpers.take_seat(q.mp, None)
     q.mp.setattr(pcrun, "LINE_LOCK_S", 0)
 
     def stand(*names):

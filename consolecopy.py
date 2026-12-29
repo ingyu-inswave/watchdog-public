@@ -284,6 +284,7 @@ def secret_files(conn):
         ("team-token", teamapi.token_file()),
         ("service-token", wdhome.path("service-token")),
         ("firebase-key.json", config.FIREBASE_KEY),
+        ("app-push-key.pem", config.APP_PUSH_KEY),
         ("watchdog-mobile.jks", wdhome.path("watchdog-mobile.jks")),
         ("mobile-signing.properties", wdhome.path("mobile-signing.properties")),
         ("pc-ssh-key", config.PC_SSH_KEY),

@@ -21,6 +21,7 @@ import config
 import gatefail
 import maincheck
 import mainfix
+import pcrun
 import tracker
 
 GATE = '''import os, sys, time
@@ -366,7 +367,7 @@ def test_green_is_recorded_and_that_commit_is_published(world, cli, monkeypatch)
 PCRUN = '''import os, subprocess, sys
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write("pc-run " + " ".join(sys.argv[1:]) + "\\n")
-if os.environ.get("FAKE_PCRUN_69"):
+if os.environ.get("FAKE_PCRUN_69") == ("here" if "--only-here" in sys.argv else "1") or os.environ.get("FAKE_PCRUN_69") == "all":
     print("PC-RUN 인프라 실패 — PC 자리 없음. 빨강이 아니다. (exit 69)")
     sys.exit(69)
 rest = sys.argv[sys.argv.index("--") + 1:]
@@ -393,7 +394,7 @@ def test_full_check_goes_through_pc_run_as_batch(repo, cli, tmp_path, monkeypatc
     w = _pc_world(repo, cli, tmp_path, monkeypatch)
     assert w.check() == 0
     ran = w.ran()
-    assert ran[0].startswith("pc-run claude-test --priority batch --deadline 3000 ") and ran[0].endswith("-- gate.py --no-stop")
+    assert ran[0].startswith("pc-run claude-test --priority batch --deadline 4320 ") and ran[0].endswith("-- gate.py --no-stop")
     assert ran[1] == "gate --no-stop"                                  # 가짜 pc-run 이 그 자리에서 돈 것
 
 
@@ -401,7 +402,9 @@ def test_pc_run_infra_falls_back_to_one_local_run(repo, cli, tmp_path, monkeypat
     w = _pc_world(repo, cli, tmp_path, monkeypatch)
     monkeypatch.setenv("FAKE_PCRUN_69", "1")
     assert w.check() == 0
-    assert [ln.split()[0] for ln in w.ran()][:2] == ["pc-run", "gate"]
+    far, here, gate, *_ = w.ran()
+    assert "--only-here" not in far and gate == "gate --no-stop"
+    assert here.startswith("pc-run claude-test --priority batch --deadline 30 ") and " --only-here " in here and here.endswith("-- gate.py --no-stop")
 
 
 def test_cut_on_the_pc_is_unsure_and_not_measured_here(repo, cli, tmp_path, monkeypatch, capsys):
@@ -411,41 +414,6 @@ def test_cut_on_the_pc_is_unsure_and_not_measured_here(repo, cli, tmp_path, monk
     assert w.check() == 0 and [ln.split()[0] for ln in w.ran()] == ["pc-run", "gate"]
     assert "게이트가 제 시한에 끊겼다(종료코드 124)" in capsys.readouterr().out
     assert "last" not in w.saved() and w.saved()["unsure"] == 1 and cli.calls == []
-
-
-@pytest.mark.parametrize("took,want", [(60, 2400), (3060, 1740), (4260, 540)])
-def test_fallback_here_gets_only_what_the_job_has_left(repo, cli, tmp_path, monkeypatch, took, want):
-    """작업 시한은 SIGKILL 이라 넘기면 못 쟀다는 기록도 안 남는다 — PC 에서 쓴 시간과 다시 돌기 몫을 뺀 만큼만 여기서 돈다(이슈 #20631)."""
-    w = _pc_world(repo, cli, tmp_path, monkeypatch)
-    repo.commit("시한", **{".watchdog/repo.toml": (repo.path / ".watchdog/repo.toml").read_text(encoding="utf-8")
-                         .replace("timeout = 30", "timeout = 2400")})
-    now, seen = [0.0], []
-    monkeypatch.setattr(maincheck, "_clock", lambda: now[0])
-    real = maincheck.merge_worker._run_gate_cmd
-
-    def run(argv, cwd, env, timeout):
-        if any(a.endswith("pc-run") for a in argv):
-            now[0] += took
-            return maincheck.subprocess.CompletedProcess(argv, 69, stdout="", stderr="")
-        if "--no-stop" in argv:
-            seen.append(timeout)
-        return real(argv, cwd=cwd, env=env, timeout=timeout)
-    monkeypatch.setattr(maincheck.merge_worker, "_run_gate_cmd", run)
-    assert w.check() == 0 and seen == [want]
-
-
-def test_late_pc_run_names_the_limit_it_was_given(repo, cli, tmp_path, monkeypatch, capsys):
-    """보낸 명령의 시한은 PC 마감에 자리를 기다리는 몫을 더한 것이고, 못 쟀다는 줄은 게이트 시한이 아니라 그 값을 말한다(이슈 #20687)."""
-    import pcrun
-    w = _pc_world(repo, cli, tmp_path, monkeypatch)
-    limit = maincheck.MAINCHECK_PC_DEADLINE_S + pcrun.GATE_WAIT_S + maincheck.PCRUN_GRACE_S
-
-    def run(argv, cwd, env, timeout):
-        assert timeout == limit
-        raise maincheck.subprocess.TimeoutExpired(argv, timeout, output="")
-    monkeypatch.setattr(maincheck.merge_worker, "_run_gate_cmd", run)
-    assert w.check() == 0 and f"시한 {limit}초를 넘겼다" in capsys.readouterr().out
-    assert limit + maincheck.merge_worker.BASE_RERUN_TIMEOUT_SEC < maincheck.MAINCHECK_WALL_SEC
 
 
 def test_short_temp_place_is_unsure_not_red(world, cli, monkeypatch, capsys):
@@ -524,19 +492,15 @@ def _spend(monkeypatch, clock, **sec):
 
 
 def test_stopped_publish_goes_first_when_main_moved(world, monkeypatch):
-    """발행이 멈춘 뒤 머지가 들어왔다 — 다음 차례는 새 커밋을 재기 앞에 초록이던 커밋을 발행하고, 시간이 모자라면 재기는 그다음 차례다."""
-    clock, old = Clock(monkeypatch), world.repo.tip()
-    _spend(monkeypatch, clock, gate=2400, publish=2500)
+    """발행이 멈춘 뒤 머지가 들어왔다 — 손으로 다시 부르면 새 커밋을 재기 앞에 초록이던 커밋을 발행한다."""
+    old = world.repo.tip()
     monkeypatch.setenv("FAKE_PUBLISH", "1")
     monkeypatch.setenv("FAKE_PUBLISH_SAYS", "[publish] 판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: pytest core 타임아웃(2700초)")
     assert world.check() == 3 and world.saved()["last"]["publish"] == "stop"
     new = world.repo.commit("그새 온 머지") or world.repo.tip()
     world.ran()
     monkeypatch.setenv("FAKE_PUBLISH", "0")
-    assert world.check() == 0 and world.ran() == [f"publish --push --ref {old}"]
-    assert world.saved()["published"] == old and world.saved()["last"]["sha"] == old
-    assert world.within == [maincheck.MAINCHECK_WALL_SEC - maincheck.PUBLISH_TAIL_SEC]     # 한 차례를 통째로 쓴다
-    assert world.check() == 0 and world.ran() == ["gate --no-stop", f"publish --push --ref {new}"]
+    assert world.check() == 0 and world.ran() == [f"publish --push --ref {old}", "gate --no-stop", f"publish --push --ref {new}"]
     assert world.saved()["published"] == new
 
 
@@ -573,22 +537,6 @@ def test_a_dead_first_publish_does_not_hold_measuring_again(world, monkeypatch):
         world.check()
     monkeypatch.setattr(maincheck.merge_worker, "_run_gate_cmd", real)
     assert world.check() == 0 and world.ran()[0] == "gate --no-stop"
-
-
-def test_publish_gets_what_the_turn_has_left_or_waits(world, monkeypatch, capsys):
-    """재는 데 쓰고 남은 시간이 발행 시험의 시한이다. 한 번 할 만큼이 안 남았으면 시작하지 않는다."""
-    clock, wall = Clock(monkeypatch), maincheck.MAINCHECK_WALL_SEC
-    took = wall - maincheck.PUBLISH_MIN_SEC
-    _spend(monkeypatch, clock, gate=took, publish=0)
-    assert world.check() == 0 and len(world.ran()) == 2
-    assert world.within == [maincheck.PUBLISH_MIN_SEC - maincheck.PUBLISH_TAIL_SEC]
-    old = world.repo.commit("둘째") or world.repo.tip()
-    _spend(monkeypatch, clock, gate=1, publish=0)               # 1초가 더 든다
-    capsys.readouterr()
-    assert world.check() == 0 and world.ran() == ["gate --no-stop"]
-    assert "남은 2699초로는" in capsys.readouterr().out and world.saved()["last"]["publish"] == "todo"
-    world.repo.commit("셋째")
-    assert world.check() == 0 and world.ran()[0] == f"publish --push --ref {old}"
 
 
 def test_the_red_commit_leaves_nothing_owed(world, cli, monkeypatch):
@@ -640,6 +588,18 @@ def test_red_blames_the_merge_and_opens_one_issue(world, cli, monkeypatch, capsy
     assert f"흔들림 · {B}" in log and "다시" not in title
     assert f"#{n}" in capsys.readouterr().out.strip().splitlines()[-1]
     assert world.check() == 0 and len(cli.named("issue-new")) == 1   # 같은 커밋은 다시 안 잰다
+
+
+def test_red_is_written_before_the_job_limit(world, cli, monkeypatch):
+    """작업 시한은 SIGKILL 이다 — 탓을 찾을 시간이 안 남았으면 찾지 않고 범위로 적는다."""
+    assert world.check() == 0
+    good = world.repo.tip()
+    world.repo.commit("[#31] 머지: 앞")
+    tip = world.repo.commit("[#32] 머지: 깬 것", t__a=f"{A}\nred\n")
+    monkeypatch.setattr(maincheck.Turn, "left", lambda self: maincheck.RECORD_SEC)
+    assert world.check() == 1
+    last = world.saved()["last"]
+    assert last["verdict"] == "red" and last["blame"] == {A: {"commit": None, "why": "range", "range": [good, tip]}}
 
 
 def test_red_where_the_good_commit_fails_too(world, cli):
@@ -1177,12 +1137,11 @@ def test_gate_lines_without_names_are_told_apart():
 
 @pytest.fixture
 def lined(repo, cli, tmp_path, monkeypatch):
-    """줄이 켜졌고 배치 작업이 불려 자리를 집은 뒤 — `w.turn(…)` 이 배치가 띄우는 한 번이다."""
+    """배치 작업이 불려 자리를 집은 뒤 — `w.turn(…)` 이 배치가 띄우는 한 번이다."""
     import lineseat
     import pcrun
     w = _pc_world(repo, cli, tmp_path, monkeypatch)
     conn = tracker.connect()
-    tracker.setting_set(conn, "line.on", "1")
     job = conn.execute("INSERT INTO batch_job(key,name,repo_key,created,updated) VALUES('repo.wd.pub','p','wd','','')").lastrowid
     conn.commit()
     monkeypatch.setattr(pcrun, "LINE_LOCK_S", 0)
@@ -1246,7 +1205,7 @@ def test_publish_turn_publishes_what_was_measured_not_the_new_tip(lined, repo, m
 
     def run(argv, cwd, env, timeout):
         held.append(_busy() is None)
-        assert not any(k.startswith("WATCHDOG_LINE") for k in env)
+        assert [k for k in env if k.startswith("WATCHDOG_LINE")] == ["WATCHDOG_LINE_TURN"]       # 이미 차례 아래다 — 발행이 또 줄에 서면 제 잠금을 기다린다
         return real(argv, cwd=cwd, env=env, timeout=timeout)
     monkeypatch.setattr(maincheck.merge_worker, "_run_gate_cmd", run)
     rc, row = lined.turn("publish")
@@ -1324,16 +1283,18 @@ def test_going_back_to_the_line_is_unsure_not_red(lined, cli, monkeypatch, capsy
 
 
 @pytest.mark.parametrize("hand", [False, True])
-def test_measuring_here_needs_the_machine_to_itself(lined, monkeypatch, hand):
-    monkeypatch.setenv("FAKE_PCRUN_69", "1")
+def test_measuring_here_takes_a_turn_of_this_machine(lined, monkeypatch, capsys, hand):
+    """PC 에서 못 재 물러난 판도 줄에서 이 머신의 차례를 받아 돈다(설계 4.3) — 줄 밖에서 돌면 원장에 안 보여 줄이 이 머신을 비었다고 본다.
+    차례를 못 받으면 빨강이 아니라 못 잰 것이다."""
+    monkeypatch.setattr(pcrun, "heavy_slot", lambda **kw: pytest.fail("줄 밖에서 잠금을 쥐려 했다"))
 
     def go():
         return lined.check(publish=False) if hand else lined.turn(publish=False)[0]
-    old = _busy()
-    assert go() == 0 and [ln.split()[0] for ln in lined.ran()] == ["pc-run"]
-    assert lined.saved()["unsure"] == 1 and "last" not in lined.saved()
-    old.close()
-    assert go() == 0 and [ln.split()[0] for ln in lined.ran()] == ["pc-run", "gate"]
+    monkeypatch.setenv("FAKE_PCRUN_69", "all")
+    assert go() == 0 and ["--only-here" in ln for ln in lined.ran()] == [False, True]
+    assert lined.saved()["unsure"] == 1 and "last" not in lined.saved() and "이 머신의 차례를 못 받았다" in capsys.readouterr().out
+    monkeypatch.setenv("FAKE_PCRUN_69", "1")
+    assert go() == 0 and [ln.split()[0] for ln in lined.ran()] == ["pc-run", "pc-run", "gate"]
     assert lined.saved()["last"]["verdict"] == "green"
 
 
@@ -1352,25 +1313,89 @@ def test_second_run_gives_its_seat_back(lined, capsys):
     assert rc == 0 and row["state"] == "cancelled" and lined.ran() == [] and "이미 도는 것이 있다" in capsys.readouterr().out
 
 
-def test_line_off_publishes_right_after_even_from_the_batch(lined):
-    """줄이 꺼진 동안은 지금 그대로다 — 잠금도 보지 않는다."""
-    tracker.setting_set(lined.conn, "line.on", "0")
-    old = _busy()
-    assert lined.turn()[0] == 0 and [ln.split()[0] for ln in lined.ran()] == ["pc-run", "gate", "publish"]
-    old.close()
-    assert lined.waiting() == []
+@pytest.mark.parametrize("took,want", [(60, 2400), (3600, 1200)])
+def test_fallback_here_gets_only_what_the_job_has_left(lined, repo, monkeypatch, took, want):
+    """작업 시한은 SIGKILL 이라 넘기면 못 쟀다는 기록도 안 남는다 — PC 에서 쓴 시간과 다시 돌기 몫을 뺀 만큼만 여기서 돈다(이슈 #20631)."""
+    repo.commit("시한", **{".watchdog/repo.toml": (repo.path / ".watchdog/repo.toml").read_text(encoding="utf-8")
+                         .replace("timeout = 30", "timeout = 2400")})
+    now, seen = [0.0], []
+    monkeypatch.setattr(maincheck, "_clock", lambda: now[0])
+    real = maincheck.merge_worker._run_gate_cmd
+
+    def run(argv, cwd, env, timeout):
+        if "--only-here" in argv:                       # 마감은 도는 시간, 명령의 시한은 줄에서 기다릴 몫까지다
+            seen.append((int(argv[argv.index("--deadline") + 1]), timeout))
+        elif any(a.endswith("pc-run") for a in argv):
+            now[0] += took
+            return maincheck.subprocess.CompletedProcess(argv, 69, stdout="", stderr="")
+        return real(argv, cwd=cwd, env=env, timeout=timeout)
+    monkeypatch.setattr(maincheck.merge_worker, "_run_gate_cmd", run)
+    assert lined.turn()[0] == 0 and seen == [(want, maincheck.MAINCHECK_WALL_SEC - maincheck.merge_worker.BASE_RERUN_TIMEOUT_SEC - took)]
+
+
+def test_a_fallback_that_cannot_finish_is_not_started(lined, repo, monkeypatch, capsys):
+    """남은 시간이 게이트 시한의 절반이 안 되면 `heavy.lock` 도 안 쥐고 바로 못 쟀다고 적는다. 자리는 닫힌다."""
+    import pcrun
+    repo.commit("시한", **{".watchdog/repo.toml": (repo.path / ".watchdog/repo.toml").read_text(encoding="utf-8")
+                         .replace("timeout = 30", "timeout = 2400")})
+    now, ran = [0.0], []
+    monkeypatch.setattr(maincheck, "_clock", lambda: now[0])
+    monkeypatch.setattr(pcrun, "heavy_slot", lambda **kw: pytest.fail("잠금을 쥐려 했다"))
+
+    def run(argv, cwd, env, timeout):
+        ran.append(argv)
+        now[0] += 3601
+        return maincheck.subprocess.CompletedProcess(argv, 69, stdout="", stderr="")
+    monkeypatch.setattr(maincheck.merge_worker, "_run_gate_cmd", run)
+    rc, row = lined.turn()
+    assert rc == 0 and len(ran) == 1 and row["state"] == "cancelled"
+    assert lined.saved()["unsure"] == 1 and "last" not in lined.saved()
+    assert "못 쟀다(1번째 잇달아) — PC 에서 못 쟀고, 남은 1199초로는" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("hand", [False, True])
+def test_late_pc_run_names_the_limit_it_was_given(lined, monkeypatch, capsys, hand):
+    """불려서 도는 명령의 시한은 PC 마감에 여유를 더한 것이고, 손으로 부르면 줄에서 기다릴 몫이 더 든다. 못 쟀다는 줄은 게이트 시한이 아니라 그
+    값을 말한다(이슈 #20687)."""
+    monkeypatch.setattr(maincheck, "LINE_HAND_WAIT_S", 3600)
+    limit = maincheck.MAINCHECK_PC_DEADLINE_S + maincheck.PCRUN_GRACE_S + 3600 * hand
+
+    def run(argv, cwd, env, timeout):
+        assert timeout == limit
+        raise maincheck.subprocess.TimeoutExpired(argv, timeout, output="")
+    monkeypatch.setattr(maincheck.merge_worker, "_run_gate_cmd", run)
+    assert (lined.check() if hand else lined.turn()[0]) == 0 and f"시한 {limit}초를 넘겼다" in capsys.readouterr().out
+    assert hand or limit + maincheck.merge_worker.BASE_RERUN_TIMEOUT_SEC == maincheck.MEASURE_SEC <= maincheck.MAINCHECK_WALL_SEC
+
+
+def test_publish_gets_what_the_turn_has_left_or_waits(lined, monkeypatch, capsys):
+    """발행 차례에 쓰고 남은 시간이 발행 시험의 시한이다. 한 번 할 만큼이 안 남았으면 시작하지 않는다."""
+    import pcrun
+    clock, real = Clock(monkeypatch), pcrun.heavy_slot
+    spent = maincheck.MAINCHECK_WALL_SEC - maincheck.PUBLISH_MIN_SEC + 1
+
+    def slow(**kw):
+        clock.now += spent
+        return real(**kw)
+    lined.turn()
+    monkeypatch.setattr(pcrun, "heavy_slot", slow)
+    lined.ran()
+    assert lined.turn("publish")[0] == 0 and lined.ran() == []
+    assert "남은 2699초로는" in capsys.readouterr().out and lined.saved()["last"]["publish"] == "todo"
+    spent -= 1
+    assert lined.turn("publish")[0] == 0 and [ln.split()[0] for ln in lined.ran()] == ["publish"]
+    assert lined.within == [maincheck.PUBLISH_MIN_SEC - maincheck.PUBLISH_TAIL_SEC]
 
 
 def test_a_locked_db_leaves_publishing_to_the_next_turn(lined, monkeypatch, capsys):
     import sqlite3
-    monkeypatch.setattr(maincheck.defaults, "get_or_factory", lambda key: True)
     monkeypatch.setattr(maincheck.tracker, "connect", lambda: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")))
     assert lined.turn()[0] == 0
     assert lined.saved()["last"]["publish"] == "todo" and "발행은 다음 차례가 한다" in capsys.readouterr().out
 
 
 def test_owed_publish_takes_its_seat_before_the_new_tip_is_measured(lined, repo):
-    """줄이 켜졌으면 남은 발행은 제 자리를 먼저 받는다. 그 자리가 안 불려도 재는 일은 한 차례만 밀린다."""
+    """남은 발행은 제 자리를 먼저 받는다. 그 자리가 안 불려도 재는 일은 한 차례만 밀린다."""
     lined.turn()
     old = lined.saved()["last"]["sha"]
     lined.conn.execute("DELETE FROM pc_run")
