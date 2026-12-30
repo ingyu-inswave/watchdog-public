@@ -107,6 +107,7 @@ def _promoted(conn, old, new):
         pairs[d["id"]] = got
     conn.commit()
     migrate.seal_one(conn, old, new, f"/issues/{new}")
+    teampromote.settle_moved(conn, old, new)
     teampromote._move_launch(conn, old, new)
     teampromote.rebind_after_promote(conn, old, new)
     return pairs

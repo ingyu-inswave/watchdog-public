@@ -13,6 +13,11 @@
   담긴 바구니에서 짓고, 폼에는 숨은 칸 `factory`(올리는 항목 JSON)가 선다. `handle_post` 는 그 칸을 믿지 않는 입력으로 꼴을 재고,
   이슈를 만든 바로 뒤에 무엇을 올렸는지만 적는다(`factory_basket.file`) — 그 칸에서 글을 짓지 않는다. 모두 이미 열린 이슈로 올린 것이면
   만들지 않고 그 번호를 말한다. 다듬어 담기는 이 창에 없고 서버도 거절한다(다듬는 세션이 원 이슈를 닫아 올린 벌이 번호를 잃는다).
+- 셋째 채운 조각은 `frag` 의 `seed=<ref>`(이슈 #20856) — 글은 플러그인의 제공자 `issue_seed` 가 지금 자료에서 만들고 주소에는 고른
+  것의 이름만 있다. `then`(따로 만들기의 남은 것)과 `of`(처음의 건수)는 믿지 않는 입력이라 꼴을 잰다. 저장소 줄은 여느 새 이슈처럼
+  고르고, 다듬어 담기와 보던 화면 줄은 없다. `handle_post` 는 숨은 칸 `seed` 를 만들기와 같은 잠금 안에서 다시 물어, 이미 간 것이면
+  409 와 그 번호를 주고 만들지 않는다. 본문은 `text` 칸에서만 온다. 만든 바로 뒤에 제공자가 적는다(실패하면 `warn`). 같은 제목 10초
+  가드는 안 쓴다.
 - `handle_post(fields, files)` — `POST /issues/new` 의 multipart 한 번 길: 담기 → 첨부 올리기 → (모두 올랐을 때만) 띄우기·다듬기.
   urlencoded(빠른등록 폼·CLI `bin/issue-new`)는 종전 `issues.handle_create` 가 그대로 받는다(`console._post_issue_new` 가 가른다).
 - 같은 길의 `to=keeper` 는 화면 보내기 창이 관제소 담당자에게 보낸 요청이다(이슈 #20110, `_to_keeper`) — 담당자에게 맡긴 팀 이슈만 만들고 아무것도 안 띄운다.
@@ -39,6 +44,7 @@ import issue_file
 import issues
 import launchmode
 import pcgoes
+import plugin_registry
 import repo_pick
 import repos
 import screensend
@@ -79,6 +85,15 @@ FACTORY_FILED = "이미 이슈로 올렸다"
 FACTORY_CLOSE = "/settings"
 FACTORY_RAW_MAX = 100_000
 FACTORY_SIZE = "S"
+SEED_MISSING = "채울 글을 찾지 못했다 — 아이디어 화면에서 다시 연다"
+SEED_UNREAD = "채울 글을 읽지 못했다 — 아이디어 화면에서 다시 연다"
+SEED_REFINE = "정리한 것에서 만드는 이슈는 다듬어 담지 못한다 — 「담기만」으로 만든다"
+SEED_OTHER = "정리한 것에서 만드는 창에 없는 칸이 함께 왔다 — 아무것도 만들지 않았다"
+SEED_WARN = "이슈는 만들었고 아이디어 쪽 표시만 못 했다"
+SEED_NOTE = "클로드에게는 처리 주체를 클로드로 정한다."
+SEED_NOTE_SESSION = "세션에 맡기면 처리 주체를 세션으로 정한다."
+SEED_MAX = 50
+_SEED_REF = re.compile(rf"[A-Za-z0-9_-]{{1,120}}(?:,[A-Za-z0-9_-]{{1,120}}){{0,{SEED_MAX - 1}}}")
 REFINE_NOTE = ("다듬어 담기는 담은 뒤 AI 세션이 명확한 이슈로 다시 써 계보에 올리고 원 이슈를 닫는다. 클로드에게는 처리 주체를 "
                "클로드로 정한다. 둘 다 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다.")
 FACTORY_NOTE = "클로드에게는 처리 주체를 클로드로 정한다. 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다."
@@ -338,7 +353,14 @@ def _home(conn, fields, iid):
     return f"{REPOS_PATH}?added={int(iid)}" + (f"#repo-{key}" if key and repos.get(conn, key) else "")
 
 
-def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *, win=False, primary="launch", after="talk", where=None, seed=""):
+def _fit(text):
+    """채운 글에 맞춘 글 칸의 줄 수와 제목 귀띔."""
+    lines = text.split("\n")
+    return max(6, min(len(lines) + 1, 14)), f"제목: {ui.esc(lines[0][:60])}"
+
+
+def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *, win=False, primary="launch", after="talk", where=None,
+          seed=None, name=""):
     """판 폼 한 벌(시안 `composePane` 그대로). `launch` 는 `defaults.load(conn, "launch")` 꼴이다. `projects` 는
     `project_field` 의 접이(합류 안 했으면 빈 글)다. `preset` 은 같은 이름 함수의 값, `tails` 는 그때의 팀 꼬리다. `pick` 은 `preset`
     없는 판의 저장소 접이(`pick_row`)다 — 둘 다 안 주면 저장소 줄이 없고 HTML 이 종전과 바이트까지 같다.
@@ -350,13 +372,18 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *,
 
     `win` 이 참이면 새 이슈 창의 조각이다(이슈 #20485 판 2 3-1, `frag`) — 폼 머리(`.ni-h`)와 가림막이 없고(창 머리가 대신한다), 채운
     단추 갈래 `primary`(`save`·`launch`)와 띄운 뒤 갈래 `after`(`stay`·`talk`)를 폼 데이터 속성에 싣는다. `where` 가 `{"on": bool}` 이면
-    「보던 화면 함께 적기」 체크 줄이 선다. `seed` 는 글 칸에 먼저 넣을 말이고 쓰던 글이 있으면 그것이 이긴다(`data-ni-seed`). `win` 이 거짓이면 HTML 이 종전과 바이트까지 같다."""
+    「보던 화면 함께 적기」 체크 줄이 선다. `win` 이 거짓이면 HTML 이 종전과 바이트까지 같다.
+
+    `seed` 는 정리한 글로 채운 창이다(이슈 #20856, `frag`) — `ref`·`text`·`line`·`n`·`then`(남은 것)·`queue`(하나씩 만드는 차례의 글).
+    글 칸 위에 한 줄이 서고, 여럿이면 「따로 만들기」가 붙는다. 다듬어 담기는 없다. 안 주면 HTML 이 종전과 같다.
+
+    `name` 은 글 칸에 먼저 넣을 고객 이름이고 쓰던 글이 있으면 그것이 이긴다(`data-ni-seed`, 이슈 #20796)."""
     ic = ui.icon
-    attrs = hidden = filled = ""
+    attrs = hidden = filled = seed_row = ""
     repo = pick
     close, tip, rows, hint, lead = "#", CLOSE_TIP, 6, TITLE_MISSING, "세션이 처음 읽을 말"
-    if seed:
-        attrs, filled = " data-ni-seed", ui.esc(seed) + " "
+    if name:
+        attrs, filled = " data-ni-seed", ui.esc(name) + " "
     if preset:
         if preset.get("factory") is None:
             close = REPOS_PATH + (f"#repo-{preset['key']}" if preset["key"] else "")
@@ -371,17 +398,27 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *,
                     else pick_row(preset["judged"], tails or {}))          # 관제소가 등록 전이면 고르게 한다
         filled, tip = ui.esc(preset["text"]), PRESET_CLOSE_TIP
         if preset["text"]:
-            lines = preset["text"].split("\n")
-            rows, hint = max(6, min(len(lines) + 1, 14)), f"제목: {ui.esc(lines[0][:60])}"
+            rows, hint = _fit(preset["text"])
         if preset["pc"]:
             lead = "할 말"
+    then = seed["then"] if seed else ""
+    if seed:
+        attrs = f' data-ni-preset="seed/{ui.esc(seed["ref"])}"' + (f' data-ni-then="{ui.esc(then)}"' if then else "")
+        hidden = ui.hidden("seed", seed["ref"])
+        filled, tip = ui.esc(seed["text"]), PRESET_CLOSE_TIP
+        rows, hint = _fit(seed["text"])
+        each = (' <button class="ni-btn" type="button" data-ni-each>따로 만들기</button>'
+                if seed["n"] >= 2 and not seed["queue"] else "")
+        seed_row = f'<p class="ni-seed" data-ni-from>{ui.esc(seed["queue"] or seed["line"])}{each}</p>'
     ks = ' aria-keyshortcuts="Control+Enter"' if win else ""
     fac = bool(preset) and preset.get("factory") is not None
     claude = driver.uses_claude()
     give_word = "클로드에게 맡기고 담기" if claude else "세션에 맡기고 담기"
-    note = (FACTORY_NOTE if fac else REFINE_NOTE) if claude else (FACTORY_NOTE_SESSION if fac else REFINE_NOTE_SESSION)
-    refine = "" if fac else '<button class="ni-btn" type="submit" name="refine" value="1" data-ni-act="refine">다듬어 담기</button>'
-    fold_head = (f'<span class="ni-fl">다른 방식으로 담기<span class="ni-fh"> — {"" if fac else "다듬어 담기 · "}{give_word}</span></span>'
+    note = ((FACTORY_NOTE if fac else SEED_NOTE if seed else REFINE_NOTE) if claude
+            else (FACTORY_NOTE_SESSION if fac else SEED_NOTE_SESSION if seed else REFINE_NOTE_SESSION))
+    no_refine = fac or bool(seed)
+    refine = "" if no_refine else '<button class="ni-btn" type="submit" name="refine" value="1" data-ni-act="refine">다듬어 담기</button>'
+    fold_head = (f'<span class="ni-fl">다른 방식으로 담기<span class="ni-fh"> — {"" if no_refine else "다듬어 담기 · "}{give_word}</span></span>'
                  if win else "다른 방식으로 담기")
     if preset and preset["pc"]:
         other, meta = "", PC_NOTE
@@ -390,7 +427,7 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *,
         other = (f'<details class="ni-fold"><summary>{ic("expand_more")}{fold_head}</summary><div class="ni-fb">'
                  f'{refine}<button class="ni-btn" type="submit" name="to_claude" value="1" data-ni-act="toclaude">{give_word}</button>'
                  f'</div><p class="ni-hint">{note}</p></details>')
-        meta = _launch_line(launch, stay=win and after != "talk")
+        meta = _launch_line(launch, stay=win and (after != "talk" or bool(then)))   # 남은 것이 있으면 대화로 안 간다
         if not win:
             buttons = ('<button class="ni-btn" type="submit" data-ni-act="save">담기만</button>'
                        f'<button class="ni-btn pri" type="submit" name="launch" value="1" data-ni-act="launch">{ic("play_arrow")}'
@@ -424,8 +461,8 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *,
         f' data-note-max="{tracker.FILE_NOTE_MAX}"{attrs}>'
         + ui.hidden("token", token) + ui.hidden("back", back) + hidden
         + head
-        + '<div class="ni-b">'
-          '<label class="ni-vh" for="ni-text">새 이슈 글</label>'
+        + '<div class="ni-b">' + seed_row
+        + '<label class="ni-vh" for="ni-text">새 이슈 글</label>'
           f'<textarea id="ni-text" name="text" rows="{rows}" data-wd-compose autocomplete="off"'
           f' placeholder="첫 줄 — 할 일 한 줄&#10;둘째 줄부터 — 세션에게 할 말">{filled}</textarea>'
           f'<p class="ni-hint" data-ni-title>{hint}</p>{where_row}{repo}'
@@ -498,18 +535,52 @@ def _no_where(seen):
     return (seen or "").split("?")[0].split("#")[0] == "/issues"
 
 
+def _seed_fill(ref):
+    """제공자의 `fill` — 제공자가 없으면 None, 제공자가 죽으면 `broke` 를 든 까닭 한 줄이다."""
+    fill = plugin_registry.provider_method("issue_seed", "fill")
+    if fill is None:
+        return None
+    try:
+        got = fill(ref)
+        return got if "why" in got else {"text": str(got["text"]), "line": str(got["line"]), "n": int(got["n"])}
+    except Exception as e:  # noqa: BLE001 — 예외 글에 녹음 글이 섞일 수 있어 갈래 이름만 남긴다
+        print(f"[newissue] 채울 글을 읽지 못했다 — {type(e).__name__}", file=sys.stderr)
+        return {"why": SEED_UNREAD, "issue": None, "broke": True}
+
+
+def _seed_queue(then, of):
+    """「따로 만들기」의 남은 것과 차례 글 — 주소에서 온 값이라 꼴이 틀리면 버린다."""
+    then = then if _SEED_REF.fullmatch(then) else ""
+    total = int(of) if re.fullmatch(r"[1-9][0-9]?", of) else 0
+    nth = total - (len(then.split(",")) if then else 0)
+    queue = f"{total}건을 하나씩 만든다 · {nth}번째" if total <= SEED_MAX and nth >= 1 else ""
+    return {"then": then, "queue": queue}
+
+
 def frag(token, q):
     """`GET /issues/new?frag=1` — 새 이슈 창 속 폼 조각 `(code, html)`(이슈 #20485 판 2 3-1, 설계서 6절). `q` 는 `parse_qs` 꼴이다.
     `back` 은 보던 화면 경로 — 폼 칸에는 `issues.safe_back` 로 접은 값이 가고, 보던 화면 줄을 세울지는 접기 전 값으로 가른다.
     `new`·`for` 가 있으면 저장소 화면의 채운 조각이고 모르는 이름이면 404 와 까닭 한 줄이다. `factory=1` 은 담은 공장값을
-    올리는 채운 조각이고(발행하는 관제소만) 올릴 것이 없으면 404 다(이슈 #20509). `customer=<번호>` 는 제목을 그 고객 이름으로 시작해 연다."""
+    올리는 채운 조각이고(발행하는 관제소만) 올릴 것이 없으면 404 다(이슈 #20509). `customer=<번호>` 는 제목을 그 고객 이름으로 시작해 연다. `seed` 는 정리한 글로 채운 조각이다(이슈 #20856) —
+    못 채우면 까닭 한 줄과 404, 이미 이슈로 간 것이면 409(번호는 `data-filed`, 여럿 가운데 어느 것인지는 `data-gone`), 제공자가 죽었으면 500 이다. 404 도 없어진 것을 `data-gone` 으로 말한다."""
     def one(k):
         return (q.get(k) or [""])[0]
     seen = one("back")
     back = issues.safe_back(seen)
     key, want = one("new"), one("for")
     factory = one("factory") == "1"
-    p = tails = None
+    p = tails = seed = None
+    if one("seed") and not (factory or key or want):
+        ref = one("seed")
+        got = _seed_fill(ref)
+        if got is None or "why" in got:
+            got = got or {"why": SEED_MISSING}
+            code = 409 if got.get("issue") else 500 if got.get("broke") else 404
+            went = f' data-filed="{int(got["issue"])}"' if code == 409 else ""       # 창 속이 그 이슈로 가는 길을 세운다
+            if got.get("gone"):
+                went += f' data-gone="{ui.esc(",".join(got["gone"]))}"'
+            return code, f'<p class="ni-hint" role="alert"{went}>{ui.esc(got["why"])}</p>'
+        seed = {"ref": ref, **got, **_seed_queue(one("then"), one("of"))}
     if factory or key or want:
         import repos_page            # 늦은 import — repos_page 가 newissue 를 늦게 싣는다
         if factory:
@@ -532,14 +603,15 @@ def frag(token, q):
     if factory:
         where = {"on": False}        # 줄은 서되 꺼진 채 — 올리는 글에 설정 화면 주소가 저절로 붙지 않게
     else:
-        where = None if p or _no_where(seen) else {"on": st.get("newissue.where") in (True, 1, "1")}
+        where = None if p or seed or _no_where(seen) else {"on": st.get("newissue.where") in (True, 1, "1")}
     kw = {"win": True, "primary": primary, "after": after, "where": where}
     if p:
         form = sheet(token, back, _launch_defaults(), _project_field(), p, tails, **kw)
         return 200, f"<style>{ui.REPOPICK_CSS}</style>" + form
     parts = _pick_parts()
-    name, project = _customer_seed(one("customer"))
-    form = sheet(token, back, _launch_defaults(), _project_field(project), pick=pick_row(*parts, ui.shown_scope()) if parts else "", seed=name, **kw)
+    name, project = _customer_seed(one("customer")) if not seed else ("", "")
+    form = sheet(token, back, _launch_defaults(), _project_field(project), pick=pick_row(*parts, ui.shown_scope()) if parts else "",
+                 seed=seed, name=name, **kw)
     css = f'<link rel="stylesheet" href="{ui.addr(ui.REPOPICK_CSS_URL)}">' if parts else ""
     return 200, css + form
 
@@ -583,9 +655,9 @@ def upfail_alert(log_entries):
     return ""
 
 
-def _refused(js, why, code=400):
+def _refused(js, why, code=400, **more):
     if js:
-        return code, {"ok": False, "why": why}, ""
+        return code, {"ok": False, "why": why, **more}, ""
     return code, ui.page("이슈", ui.alert("만들지 않았다", why), active="/issues"), ""
 
 
@@ -739,15 +811,40 @@ def _late_pictures(conn, iid, out):
 
 
 _FACTORY_LOCK = threading.Lock()      # 이미 올렸나 보기·이슈 만들기·올린 벌 적기가 한 덩이다. 팀 이슈면 서버를 기다리므로 담기의 자물쇠와 따로 둔다
+_SEED_LOCK = threading.Lock()         # 같은 덩이의 씨앗 것 — 창 둘에서 담아도 이슈가 둘 생기지 않게(이슈 #20856)
+
+
+def _filed(js, why, no, gone=()):
+    """이미 이슈로 간 것이라는 409 — 그 이슈로 가는 길을 준다. `gone` 은 여럿 가운데 이미 간 씨앗 것이다."""
+    if js:
+        return 409, {"ok": False, "why": why, "filed": no, **({"gone": list(gone)} if gone else {})}, ""
+    go = f'<a class="btn sm" href="{ui.base()}/issues/{int(no)}">이슈 열기</a>'
+    return 409, ui.page("이슈", ui.alert("만들지 않았다", why, act=go), active="/issues"), ""
+
+
+def _seed_refused(js, got):
+    """담을 때 씨앗을 못 채우면 — 이미 간 것은 409, 제공자가 죽었으면 500, 그 밖은 400."""
+    got = got or {"why": SEED_MISSING}
+    if got.get("issue"):
+        return _filed(js, got["why"], got["issue"], got.get("gone") or ())
+    more = {"gone": list(got["gone"])} if got.get("gone") else {}
+    return _refused(js, got["why"], 500 if got.get("broke") else 400, **more)
+
+
+def _seed_made(ref, iid):
+    """생긴 이슈를 제공자에 적는다. 못 적었으면 거짓 — 이슈는 이미 있으니 만들기의 답은 그대로다."""
+    made = plugin_registry.provider_method("issue_seed", "made")
+    try:
+        made(ref, iid)
+        return True
+    except Exception as e:  # noqa: BLE001 — 예외 글에 녹음 글이 섞일 수 있어 갈래 이름만 남긴다
+        print(f"[newissue] #{iid} 가 온 곳을 적지 못했다 — {type(e).__name__}", file=sys.stderr)
+        return False
 
 
 def _factory_filed(js, nos):
     """모두 이미 올린 공장값이라는 409 — 여럿이면 새 이슈로 가는 길을 준다."""
-    why = f"{FACTORY_FILED} #" + ", #".join(str(n) for n in nos)
-    if js:
-        return 409, {"ok": False, "why": why, "filed": nos[0]}, ""
-    go = f'<a class="btn sm" href="{ui.base()}/issues/{nos[0]}">이슈 열기</a>'
-    return 409, ui.page("이슈", ui.alert("만들지 않았다", why, act=go), active="/issues"), ""
+    return _filed(js, f"{FACTORY_FILED} #" + ", #".join(str(n) for n in nos), nos[0])
 
 
 def _file_factory(conn, iid, items):
@@ -781,7 +878,11 @@ def handle_post(fields, files):
     칸 `factory` 는 공장값 바꾸기 채운 조각이 싣는다(이슈 #20509). 꼴이 깨졌으면 아무것도 안 만든다. 성하면 크기 S 로 만들고 번호를
     받은 바로 뒤에 올린 항목을 적는다 — 적기가 실패해도 이슈는 남는다. 글은 이 칸이 아니라 `text` 에서만 온다. 항목이 모두 열린 이슈에 같은
     값으로 올라 있으면 만들지 않고 409 `{ok:false, why, filed:N}` 이다(창 둘에서 보냈거나, 답이 끊겨 다시 보냈다). `refine=1` 과 함께 오면
-    거절한다."""
+    거절한다.
+
+    칸 `seed` 는 정리한 글로 채운 창이 싣는다(이슈 #20856). 만들기와 같은 잠금 안에서 제공자에게 다시 물어 못 채우면 만들지 않는다 —
+    이미 간 것은 409 `{ok:false, why, filed:N, gone:[이미 간 것]}`, 그 밖은 400 이다(없어진 것이 있으면 `gone:[없어진 것]`). 글은 `text` 에서만 오고 보던 화면 줄은 안 붙인다. 번호를 받은 바로
+    뒤에 제공자가 적고, 못 적으면 JSON 답에 `warn` 이 선다(이슈는 남는다). `refine=1`·`factory`·`to=keeper` 와 함께 오면 거절한다."""
     js = _f(fields, "fmt") == "json"
     back = issues.safe_back(_f(fields, "back"))
     if "text" in fields:
@@ -790,7 +891,16 @@ def handle_post(fields, files):
         title, body = _f(fields, "title").strip(), issues._norm_text(_f(fields, "body")).strip()
     if not title:
         return _refused(js, TITLE_MISSING)
-    line = where_line(_f(fields, "where_path"), _f(fields, "where_title"))   # 새 이슈 창의 보던 화면(#20485 판 2)
+    seeded, seed = "seed" in fields, _f(fields, "seed")
+    if seeded:
+        if _f(fields, "refine") == "1":
+            return _refused(js, SEED_REFINE)
+        if "factory" in fields or _f(fields, "to") == "keeper":
+            return _refused(js, SEED_OTHER)
+        if not seed or plugin_registry.provider_method("issue_seed", "fill") is None:
+            return _refused(js, SEED_MISSING)
+    # 새 이슈 창의 보던 화면(#20485 판 2) — 씨앗 창에는 그 줄이 없다
+    line = "" if seeded else where_line(_f(fields, "where_path"), _f(fields, "where_title"))
     if line:
         body = (body + "\n\n" if body else "") + line
     factory = None
@@ -827,17 +937,24 @@ def handle_post(fields, files):
                     return _refused(js, repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code)
             elif repo is not None:
                 form["tags"] = [repos.swap_tag(defaults.load(conn, "issue")["issue.tags"], "")]
-            with _FACTORY_LOCK if factory else contextlib.nullcontext():
+            with _FACTORY_LOCK if factory else _SEED_LOCK if seeded else contextlib.nullcontext():
                 filed = factory_basket.filed_open(conn, factory) if factory else []
                 if filed:
                     return _factory_filed(js, filed)
-                iid, why, _hint = issues.create_core(conn, form, src_detail=tracker.SCREEN_SEND_SRC[1] if to else SRC_DETAIL, repo=repo)
+                if seeded:
+                    got = _seed_fill(seed)
+                    if got is None or "why" in got:
+                        return _seed_refused(js, got)
+                iid, why, _hint = issues.create_core(conn, form, src_detail=tracker.SCREEN_SEND_SRC[1] if to else SRC_DETAIL, repo=repo,
+                                                     dedup=not seeded)
                 if why:
                     return _refused(js, why)
                 if not iid:
                     return _refused(js, "이슈를 만들지 못했다 — 등록 기본값(크기)을 확인해라", 500)
                 if factory:
                     _file_factory(conn, iid, factory)
+                if seeded and not _seed_made(seed, iid):
+                    out["warn"] = SEED_WARN
             out["issue"] = iid
             out["loc"] = issues.detail_loc(iid, back)
             if _f(fields, "home") == "repos":

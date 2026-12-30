@@ -12,6 +12,7 @@
 """
 import html
 
+import settle
 import tracker
 
 # 시안이 실제 데이터로 눈 검증한 좌표계다 — W 는 viewBox 의 좌표계라
@@ -89,17 +90,17 @@ def _resolve_carried(conn, by):
 
 def _resolve_flips(conn, by):
     """사람이 뒤집은 것(이슈 #20794)을 뒤집은 결정의 주소로 푼다 — 결정이면 `flipped_to`(주소 글자), 승인 묶음 속 갈림길이면
-    `flipped_subs`([(물음 번호, 주소)]). 뒤집은 결정은 후속 이슈에 있을 수 있어 사슬이 아니라 DB 에서 찾는다."""
+    `flipped_subs`([(물음 번호, 주소)]). 세션이 고쳐 남겨 물러난 것(`settle.replaced`)은 사람이 뒤집은 것이 아니라 `replaced_by` 다. 뒤집은 결정은 후속 이슈에 있을 수 있어 사슬이 아니라 DB 에서 찾는다."""
     all_ = {d["id"]: d for ds in by.values() for d in ds}
     if not all_:
         return
-    for r in conn.execute("SELECT s.did, s.q, d.issue_id, d.seq FROM settled s JOIN issue_decision d ON d.id=s.flip_did"
+    for r in conn.execute("SELECT s.did, s.q, s.kind, s.mode, s.flip_did, d.issue_id, d.seq FROM settled s JOIN issue_decision d ON d.id=s.flip_did"
                           f" WHERE s.did IN ({','.join('?' * len(all_))}) ORDER BY s.did, s.q", list(all_)).fetchall():
         to = f"{r['issue_id']}.{r['seq']}"
         if r["q"]:
             all_[r["did"]].setdefault("flipped_subs", []).append((r["q"], to))
         else:
-            all_[r["did"]]["flipped_to"] = to
+            all_[r["did"]]["replaced_by" if settle.replaced(r) else "flipped_to"] = to
 
 
 def _carry_off(dec, by_id):
@@ -131,7 +132,7 @@ def outcome(d):
             return ("auto", "기본값으로 흘렀다", "▽")
         return ("auto", "답 없이 닫혔다", "▽")
     if by == "session-decided":
-        return ("session", "세션이 정했다", "●")
+        return ("session", f"세션이 고쳐 남겼다 → 결정 {d['replaced_by']}" if d.get("replaced_by") else "세션이 정했다", "●")
     if by in ("default-auto", "session-default"):
         return ("auto", "기본값으로 흘렀다", "▽")
     if by in ("user", "user-via-session"):
@@ -452,7 +453,7 @@ def _legend(answered=False, flipped=False):
             '</div>')
 
 
-def fragment(conn, root, *, fold="open"):
+def fragment(conn, root, *, fold="open", skip_said=False):
     """리포트·이슈 화면이 그대로 박을 조각. 결정도 후속도 없으면 None 을 낸다.
 
     접힘=스트립(사슬 한눈에), 펼침=SVG 갈래. 접기 단위를 이슈가 아니라 그림
@@ -461,6 +462,15 @@ def fragment(conn, root, *, fold="open"):
     chain = load(conn, root)
     if not chain:
         return None
+    if skip_said:       # 리포트가 「시킨 말과 다르게 한 것」 절에 이미 실은 것(이슈 #20836) — 뿌리 이슈 몫만이다
+        ids = tracker.talk_ids(conn, root)
+        lines = conn.execute(f"SELECT did, kind, flip_did FROM settled WHERE issue_id IN ({','.join('?' * len(ids))})", ids).fetchall()
+        # 그 줄과 사람이 뒤집은 결정(`flip_did`) — 절이 줄의 지금 상태를 말한다. 다시 뒤집어 물러난 뒤집기(`settleflip._supersede`, 종류 없음)도 따라간다
+        told = {did for r in lines if r["kind"] == "said" for did in (r["did"], r["flip_did"]) if did}
+        while more := {r["did"] for r in lines if not r["kind"] and r["flip_did"] in told} - told:
+            told |= more
+        for r in chain:
+            r["decisions"] = [d for d in r["decisions"] if d["id"] not in told]
     nd = sum(len(r["decisions"]) for r in chain)
     if nd == 0 and len(chain) == 1:
         return None          # 그릴 것이 없다 — 절을 통째로 안 그린다(spec §3.3)

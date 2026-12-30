@@ -228,7 +228,27 @@ def handle_upload(iid, title, data, ctype="", *, commit="", no_change=""):
         return 500, f"저장 실패: {e or e.__class__.__name__}"
     if rid is None:
         return 404, f"없는 이슈: #{iid}"
-    return 200, f"{OPS_SVC_BASE}/issues/{int(iid)}/report/{rid}"
+    return 200, f"{OPS_SVC_BASE}/issues/{int(iid)}/report/{rid}" + _bare_warning(iid)
+
+
+def _bare_warning(iid):
+    """처리를 안 남긴 사람 말이 있으면 URL 뒤에 붙는 경고 줄(이슈 #20836, 설계 8.4) — 리포트는 붙이고 막는 것은 닫기가 한다.
+    `bin/issue-report` 가 첫 줄(URL)만 stdout 에 내고 나머지는 stderr 로 낸다. 리포트를 저장한 뒤라 무엇이 터져도 던지지 않는다 —
+    500 이 가면 세션이 같은 리포트를 또 올린다."""
+    try:
+        import said
+        conn = tracker.connect()
+        try:
+            mids = [a.mid for a in said.bare(conn, iid)]
+        finally:
+            conn.close()
+    except Exception as e:      # noqa: BLE001 — 경고 한 줄 때문에 올리기가 실패하면 안 된다
+        print(f"리포트 업로드: 처리를 안 남긴 사람 말을 못 읽었다: {e!r}", file=sys.stderr)
+        return ""
+    if not mids:
+        return ""
+    return (f"\n경고: 처리를 안 남긴 사람 말이 있다({', '.join(mids)}). "
+            f"닫기 전에 `issue-said {int(iid)} <대화 번호> <처리> \"<한 줄>\"` 로 남긴다")
 
 # 열람 응답 앞에 얹는 복귀 바(이슈 #240 E3-5, #189 1항) — 리포트는 한 화면을
 # 통째로 차지해 "어느 이슈의 몇 번째 결과인가"와 돌아갈 길이 없었다. 저장본은

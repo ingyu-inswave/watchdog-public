@@ -87,6 +87,7 @@ _FREE_TEXT = [
     ("issue-answer", ["1728.1"], []),
     ("issue-decided", ["1728"], ["--chose", "y"]),
     ("issue-new", [], ["--size", "S"]),
+    ("issue-said", ["1728", "c0000abcd", "그대로"], []),
     ("issue-merge", ["1,2"], []),
 ]
 

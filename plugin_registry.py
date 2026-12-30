@@ -155,6 +155,10 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   # 메일 초안(이슈 #20788) — `available() -> bool` 은 싸다(파일만 본다). `save(제목, 본문) -> str` 은 받는 사람 없이
                   # 임시보관함에 넣고 여는 주소를 돌려준다(모르면 빈 글). 못 넣으면 `RuntimeError`(글은 사람이 읽을 한 줄).
                   "mail_draft": ("available", "save"),
+                  # 새 이슈 창을 채우는 씨앗(이슈 #20856) — `fill(ref) -> {"text", "line", "n"}` 또는 `{"why", "issue": 이미 간 번호|None}`,
+                  # `made(ref, iid)` 는 이슈가 생긴 바로 뒤에 적고 실패는 올린다(`newissue`), `origin(iid) -> [{"label", "href"}]` 는 그 이슈가
+                  # 온 곳이고 `href` 가 빈 글이면 링크가 없다(`issues._src_frag`). `ref` 의 꼴은 제공자가 정한다.
+                  "issue_seed": ("fill", "made", "origin"),
                   # 고객 화면의 메일(이슈 #20796) — `available() -> bool` 은 싸다(파일만 본다). `fetch(이름들, 날 수, 상한) -> {"rows": [dict], "full":
                   # bool}` 은 제목에 이름이 든 대화마다 한 줄, 새것부터다. 줄은 `{"key"(대화 묶음 id),"title","who","addr","mine"(내가 보냄),"auto"
                   # (자동 발송 주소),"own"(우리 회사 도메인),"at"(이 머신의 때, 초까지),"url","n"(통 수)}` 이고 마지막 글의 것이다. `full` 은 상한에 닿았나.

@@ -86,6 +86,7 @@ GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`
           ("pccopy", "사본 PC"),        # 관제소 자료의 사본을 둘 PC(이슈 #20676)
           ("issue", "이슈 등록 기본값"),
           ("steward", "이슈 정리"),
+          ("said", "시킨 말 처리"),       # 독자는 `said.on`(이슈 #20836)
           ("settle", "묻지 않고 정하기"),
           ("dispose", "위임 처분"),
           ("tmpsweep", "임시 폴더 정리"),
@@ -960,6 +961,10 @@ SPECS = (
     Spec("settle.brake_pct", "settle", "다시 묻는 비율",
          "사람이 본 것에서 뒤집은 비율이 이 값을 넘으면 그 종류를 끄고 다시 묻는다",
          "select", tuple((n, f"{n}퍼센트") for n in ("10", "15", "20", "30")), "20", None, "person"),
+    # 사람 말의 처리(이슈 #20836) — 독자는 `said.on`(멈춤 훅의 조회와 닫기)
+    Spec("said.gate", "said", "시킨 말 처리 확인",
+         "내가 보낸 말마다 세션이 어떻게 했는지 남기게 한다. 남기지 않은 말이 있으면 세션을 턴 끝에 한 번 되돌리고 이슈를 닫지 못하게 한다",
+         "bool", (), "1", _is_one),
     # 판 밖 위임 처분(이슈 #1963) — 켜고 끔과 하루 상한 둘(독자 `disposition.check`), 주 1회 표본 수(독자
     # `disposition.run_sample`).
     Spec("dispose.on", "dispose", "위임 처분",
@@ -1592,6 +1597,14 @@ def is_locked(conn, key):
     return t is not None and t["mode"] == "lock"
 
 
+def said_since(conn, key):
+    """`key` 를 쓰는 동안 두르는 것 — 「시킨 말 처리 확인」이면 켠 때를 남긴다(`said.gate_write`, 이슈 #20836), 다른 칸이면 아무것도 안 한다."""
+    if key != "said.gate":
+        return contextlib.nullcontext()
+    import said    # 함수 안 — said 가 이 모듈을 부른다
+    return said.gate_write(conn)
+
+
 def put(conn, key, raw, user=None):
     """설정 값을 쓰는 길 하나 — 값 행과 「내가 고른 칸」 표지 `team.own.<키>` 를 한 커밋으로 쓴다. 잠긴 칸이면 `Locked`
     (아무 행도 안 바뀐다). 값이 공장값과 같아도 표지가 있어 내 값이다(설계 7.4). 값의 꼴 검사는 부르는 쪽(`accepts`) 몫이다."""
@@ -1605,8 +1618,9 @@ def put(conn, key, raw, user=None):
     was = kind and get(conn, key)
     up = ("INSERT INTO setting(key,value,updated) VALUES(?,?,?) "
           "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated")
-    conn.execute(up, (key, str(raw), now))
-    conn.execute(up, (OWN_PREFIX + key, "1", now))
+    with said_since(conn, key):
+        conn.execute(up, (key, str(raw), now))
+        conn.execute(up, (OWN_PREFIX + key, "1", now))
     if kind:
         settle.stamp_on(conn, kind, was)     # 꺼진 종류를 켠 때를 남긴다(이슈 #20794)
     if seen:
@@ -1624,7 +1638,8 @@ def follow_team(conn, key, user=None):
     import settle    # 함수 안 — settle 이 이 모듈을 부른다
     kind = settle.kind_of(key)
     was = kind and get(conn, key)
-    gone = conn.execute("DELETE FROM setting WHERE key IN (?,?)", (key, OWN_PREFIX + key)).rowcount
+    with said_since(conn, key):
+        gone = conn.execute("DELETE FROM setting WHERE key IN (?,?)", (key, OWN_PREFIX + key)).rowcount
     if seen:
         if gone:
             view.keep_known(conn, [key], seen[0])       # 안 적으면 오래 안 연 기기가 옛 값을 다시 내 값으로 올린다

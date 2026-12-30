@@ -329,6 +329,7 @@ PLAIN = frozenset((
     "rules.fix_launch",
     "rules.memory_index_target",
     "rules.near_ratio",
+    "said.gate",
     "search.find.batch",
     "search.find.customers",
     "search.find.keys",

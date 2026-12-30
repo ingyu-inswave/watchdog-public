@@ -672,7 +672,9 @@ ONE_MEANING = {
                                             "retention_clean_page.py", "talklist.py", "update_page.py", "usage_page.py", "web/mark.js",
                                             "web/screensend.js", "web/talkbg.js", "web/issuefind.js"]),
     "flag": ("내 차례·챙길 차례", ["<상수 테이블>", "issue_report_view.py", "recheck_view.py", "statusbar.py", "talkview.py"]),
+    # 아이디어의 「일 아님」(이슈 #20856)도 지우지 않고 넣어 두는 것이고 그 행에서 되돌린다
     "inventory_2": ("보관", ["codepick.py", "flow_view.py", "issues.py", "next_view.py", "now_view.py", "plainpage.py",
+                             "plugins/meetings/thoughts_page.py", "plugins/meetings/thoughts_work.py",
                              "remoteview.py", "talkview.py"]),
     "lock_open": ("권한 승인", ["statusbar.py"]),
     "build": ("도구·셸 작업", ["sessionchat.py", "talkview.py", "web/talkbg.js", "web/talkfind.js"]),

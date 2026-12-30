@@ -8,6 +8,8 @@
      화면이 가려지거나 떠나면 남은 것을 그 자리에서 `sendBeacon` 으로 낸다.
    - 서버가 답하면 그 날의 장을 다시 받아 달라진 행만 갈아 끼운다 — 뒤집으면 같은 이슈의 다른 행도 받는 곳이 바뀐다. 못 전했거나 받아졌는지 모르는
      표(`S`)는 그 장의 행에 견줘(`judge`) 정한다. 서버가 안 든 것을 든 것처럼 그리지 않고, 사람이 마지막에 고른 것을 말없이 버리지 않는다.
+   - 주소의 `row=` 가 가리킨 줄(뿌리의 `data-open-row`)은 처음 한 번만 연다 — 접힌 묶음이면 묶음도 편다. 연 뒤에는 주소의 `row=` 를
+     `keep=` 으로 바꾼다 — 다시 읽거나 뒤로 오면 판은 안 열고 목록에 서며, 저장소 밖의 줄도 남는다(서버가 `keep` 으로 세운다). 내가 한 말(`.ev-tx`)은 그린 뒤 재서 넘칠 때만 「다 보기」를 세운다(`clip`).
    - 본 것은 펴진 묶음의 행이 화면에 든 때 모아서 `data-seen` 에 한 번씩 알린다.
 
    S 의 `k`                              그리는 보기      그 날의 새 장을 받으면(답이 온 뒤에 청한 장만 믿는다)
@@ -25,7 +27,7 @@
   var W = window, D = document, H = D.documentElement;
   var WIDE = W.matchMedia('(min-width:1000px)');
   var WAIT = 60000;                              /* 답을 이만큼 기다리고, 받아졌는지 모르는 것을 이만큼 본다 — 서버가 잠금을 기다리는 한도(`settleflip.WAIT_SEC` 40초)보다 길게 */
-  var S = {}, cur = '', sheetOn = false, top0 = 0, notes = {}, tick = 0, ate = 0, clock = 0;
+  var S = {}, cur = '', allOf = '', sheetOn = false, top0 = 0, notes = {}, tick = 0, ate = 0, clock = 0;
   H.classList.add('evs');
 
   function root(){ return D.querySelector('[data-ev]'); }
@@ -80,7 +82,7 @@
   function paintRow(li){
     var key = keyOf(li), s = S[key], o = over(s), pk = li.querySelector('.ev-pick .ev-el'), rs = li.querySelector('.ev-rs'), st = li.getAttribute('data-state'), h;
     if (!li._ev) li._ev = {pick: pk.textContent, rs: rs ? rs.innerHTML : ''};
-    pk.textContent = !o ? li._ev.pick : o.opt ? head(li, o.opt) : '글로 적음 — ' + o.text;
+    pk.textContent = !o ? li._ev.pick : o.opt ? li.hasAttribute('data-how') && o.opt === num(li, 'first') ? li.getAttribute('data-how') : head(li, o.opt) : '글로 적음 — ' + o.text;
     h = s ? stat(key, true) + (s.k === 'grace' ? '<button type="button" class="ev-lnk" data-ev-undo="' + key + '">되돌리기</button>' : s.k === 'fail' ? again(key, 'ev-lnk') : '')
       : li._ev.rs + (st === 'failed' ? again(key, 'ev-lnk') : '');
     if (h && !rs) { rs = D.createElement('div'); rs.className = 'ev-rs'; li.querySelector('.ev-rm').insertAdjacentElement('afterend', rs); }
@@ -93,7 +95,7 @@
     each(p.querySelectorAll('.ev-opt,[data-textflip]'), function(b){ if (shut) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled'); });      /* 보내는 동안에는 새로 고르지 못한다 */
     each(p.querySelectorAll('.ev-opt'), function(b){
       var n = +b.getAttribute('data-opt'), on = n === pick, was = b.getAttribute('aria-pressed') === 'true';
-      b.querySelector('.ev-act').textContent = on ? (n === first ? '세션이 정함' : o && o.k !== 'done' ? '고름' : '뒤집음') : n === first ? '되뒤집기' : '뒤집기';
+      b.querySelector('.ev-act').textContent = on ? (n === first ? li.hasAttribute('data-how') ? '지금' : '세션이 정함' : o && o.k !== 'done' ? '고름' : '뒤집음') : n === first ? '되뒤집기' : '뒤집기';
       if (on === was) return;
       b.classList.toggle('ev-on', on); b.classList.toggle('ev-can', !on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -106,6 +108,7 @@
       if (v) { ta.value = v; ta.closest('details').open = true; }
       if (W.wdKeep) W.wdKeep.own(p, true);
     }
+    clip(p, key);
     if (p._foot === undefined) p._foot = foot.innerHTML;
     var had = foot.contains(D.activeElement), h, close = WIDE.matches ? '' : '<button type="button" class="btn" data-ev-close>닫기</button>';
     if (s && s.k === 'grace') h = stat(key) + '<button type="button" class="btn" data-ev-undo="' + key + '">되돌리기</button><button type="button" class="btn ev-pri" data-ev-now="' + key + '">지금 보내기</button>';
@@ -117,6 +120,18 @@
     if (foot._h !== sign) { foot._h = sign; foot.innerHTML = h; }
     foot.hidden = !h;
     if (had && !foot.contains(D.activeElement)) home(li);
+  }
+  /* 넉 줄에서 접은 내 말 — 넘친 것에만 「다 보기」를 세운다. 편 것은 그 판이 다시 그려져도 편 채다. 폭이 바뀌면 다시 잰다 */
+  function clip(p, key){
+    each(p.querySelectorAll('.ev-said'), function(box){
+      var t = box.querySelector('.ev-tx'), b = box.querySelector('[data-ev-all]'), all = allOf === key;
+      if (all && !t.classList.contains('ev-cut')) return;      /* 이미 편 글은 접어 재지 않는다 — 접는 순간 판이 짧아져 굴린 자리를 잃는다 */
+      t.classList.add('ev-cut');
+      b.hidden = t.scrollHeight <= t.clientHeight + 1;
+      if (all) t.classList.remove('ev-cut');
+      b.setAttribute('aria-expanded', all ? 'true' : 'false');
+      b.textContent = all ? '줄이기' : '다 보기';
+    });
   }
   function hints(li, p){
     var kb = function(k, w){ return '<span>' + k + ' ' + w + '</span>'; }, n = p.querySelectorAll('.ev-opt').length;
@@ -387,7 +402,7 @@
     loading = true; clearTimeout(poll); poll = 0;
     day = Object.keys(want)[0]; delete want[day];
     var t = ++clock, tks = ready.splice(0), url = new URL(W.location.href), C = W.AbortController ? new AbortController() : null, lim = C && setTimeout(function(){ C.abort(); }, 15000), here = null;
-    url.searchParams.set('day', day);
+    url.searchParams.set('day', day); url.searchParams.delete('row');
     fetch(url.href, {credentials: 'same-origin', cache: 'no-store', signal: C ? C.signal : undefined}).then(function(r){
       if (r.status !== 200) throw new Error(r.status);
       return r.text();
@@ -499,7 +514,13 @@
     if ((x = t.closest('[data-ev-again]'))) { resend(x.getAttribute('data-ev-again')); return; }
     if ((x = t.closest('[data-ev-step]'))) { step(+x.getAttribute('data-ev-step')); return; }
     if (t.closest('[data-ev-close]') || (sheetOn && t.closest('.sheet .shandle'))) { if (W.esqSheet) W.esqSheet.close(); return; }
-    if ((x = t.closest('.ev-rm'))) { show(keyOf(x.closest('.ev-row'))); return; }
+    if (t.closest('.ev-pan [data-ev-all]')) { allOf = allOf === cur ? '' : cur; clip(pan(), cur); return; }
+    if ((x = t.closest('.ev-rm'))) {
+      show(keyOf(x.closest('.ev-row')));
+      /* 넓은 화면에서 Tab 은 행마다 판을 갈아, 가운데 행의 판에 든 링크와 「다 보기」에 못 닿는다 — 글쇠로 누른 행(`detail` 0)은 판으로 들어간다. Esc 가 되돌린다 */
+      if (WIDE.matches && !e.detail && (v = pan())) v.querySelector('h2').focus({preventScroll: true});
+      return;
+    }
     if ((x = t.closest('.ev-pan .ev-opt'))) { flip(cur, +x.getAttribute('data-opt'), ''); return; }
     if ((x = t.closest('.ev-pan [data-textflip]'))) {
       x = x.closest('.ev-note').querySelector('textarea'); v = x.value.trim();
@@ -534,7 +555,7 @@
     /* 시트가 닫힌 좁은 화면의 행 — Enter 는 그 행을 연다. 유예 중인 행이면 그 행의 것을 보낸다 */
     var on = !WIDE.matches && a.matches && a.matches('.ev-rm') ? keyOf(a.closest('.ev-row')) : '';
     if (on && S[on] && S[on].k === 'grace') g = on;
-    if (e.key === 'Escape') { if (g) { undo(g); hit = true; } }
+    if (e.key === 'Escape') { if (g) { undo(g); hit = true; } else if (WIDE.matches && p && li && p.contains(a)) { home(li); hit = true; } }
     else if (!H.classList.contains('hkon') || e.repeat && !/^Key[JK]$/.test(e.code)) return;
     /* 보기에 선 Enter 는 그 보기를 누른다. 이미 고른 보기면 지금 보낸다 */
     else if (e.key === 'Enter') { if (g && (!on || on === g) && (a === D.body || a.matches('.ev-rm,.ev-pan h2') || g === cur && a.matches('.ev-pan .ev-opt.ev-on'))) { send(g); hit = true; } }
@@ -570,7 +591,21 @@
     else { side().textContent = ''; side()._key = ''; }
     mark(); seat();
   });
-  W.addEventListener('resize', measure);
-  function begin(){ measure(); follow(); settle(false, ''); }
+  W.addEventListener('resize', function(){ measure(); if (cur && pan()) clip(pan(), cur); });
+  /* 알림이 가리킨 줄을 연다. 주소에는 그 날을 남긴다 — 줄 표지만 지우면 다시 받을 때 오늘 장이 온다. `row=` 는 `keep=` 이 된다 */
+  function arrive(){
+    var key = at('open-row'), li = row(key), g = li && li.closest('details.ev-g'), u;
+    if (!li) return;
+    try {
+      u = new URL(W.location.href);
+      u.searchParams.set('keep', u.searchParams.get('row')); u.searchParams.delete('row'); u.searchParams.set('day', at('day'));
+      W.history.replaceState(W.history.state, '', u.pathname + u.search + u.hash);
+    } catch (x) {}
+    if (g) g.open = true;
+    show(key);
+    if (WIDE.matches) { var b = li.querySelector('.ev-rm'); b.focus({preventScroll: true}); }
+    li.scrollIntoView({block: 'nearest'});
+  }
+  function begin(){ measure(); follow(); settle(false, ''); arrive(); }
   if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', begin); else begin();
 })();

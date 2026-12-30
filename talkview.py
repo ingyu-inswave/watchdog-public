@@ -35,6 +35,7 @@ import forcerelay       # 새 세션으로 넘어가기 단계·받아 둔 글(�
 import issue_file
 import issue_report
 import secretary_ledger  # 조수·임시 조수 이슈 판정과 이름(이슈 #20111 판 3)
+import said as said_mod  # 말풍선 아래 「다르게 한 것」 줄의 도장(이슈 #20836) — `said` 는 여기서 턴 끝 값의 이름이다
 import sessguard
 import sessionchat
 import sessionctl
@@ -262,7 +263,7 @@ DEC_MINE_WHO = "결정 {iid}.{seq} 답"     # 결정 카드에 쓴 내 글 말�
 DEC_MINE_PICK = "고른 보기 {label}"
 
 
-def dec_mine_html(iid, d, text, *, key):
+def dec_mine_html(iid, d, text, *, key, told=None):
     """결정 카드에 사람이 쓴 글 한 줄(이슈 #20260) — 대화 글과 같은 내 말풍선(`ln mine`)이다. 머리는 「결정 <이슈>.<번호> 답 ·
     제목」(결정 기록 화면 링크), 보기도 골랐으면 그 아래 작은 줄 「고른 보기 1) 머리」, 글, 답에 붙은 그림·파일 줄(`answer_got_html`).
     전달 사다리는 없다 — 결정 답은 세션에 글로 넘긴 것이 아니라 결정 기록에 남은 것이다."""
@@ -276,7 +277,7 @@ def dec_mine_html(iid, d, text, *, key):
     got = decisions.answer_got_html(iid, d.get("answer") or "")
     inner = (ui.icon("person") + f'<div><span class="who">{who}</span>{sub}'
              + f'<div class="txt">{ui.esc(text)}</div>' + (f'<div class="files">{got}</div>' if got else "") + fix + "</div>"
-             + f'<time>{ui.esc(timeline.norm(d.get("answered_at") or "")[11:19])}</time>')
+             + f'<time>{ui.esc(timeline.norm(d.get("answered_at") or "")[11:19])}</time>' + sessionchat.said_html(told))
     return _keyed(key, "div", "ln mine decmine", inner, f' data-decmine="{did}"')
 
 
@@ -644,7 +645,8 @@ def render_items(iid, f, *, token, keys=None):
             icon, tone, tx = got
             out.append(_hist_line(keys(_hist_key(ev)), ev["kind"], icon, tx, ev.get("at"), tone=tone, attrs=_attrs(it)))
         elif kind == "decmine":
-            out.append(_with_attrs(_times(dec_mine_html(iid, it["row"], it["text"], key=keys(it["key"]))), _attrs(it)))
+            out.append(_with_attrs(_times(dec_mine_html(iid, it["row"], it["text"], key=keys(it["key"]),
+                                                        told=(f.get("said_lines") or {}).get(f"dec-{int(it['row']['id'])}"))), _attrs(it)))
         elif kind == "attach":
             r = it["row"]
             href = f"/issues/{int(iid)}/file/{int(r['id'])}"
@@ -1024,6 +1026,7 @@ def _issue_rows(conn, iid, memo):
         memo["rows"] = tracker.sessions_for(conn, iid)
         memo["leases"] = tracker.leases_open(conn, iid)
         memo["hist"] = _history(conn, iid, memo)
+        memo["said"] = said_mod.stamp(conn)     # 말풍선 아래 「다르게 한 것」 줄(이슈 #20836)
 
 
 def _path_fn(memo):
@@ -1267,6 +1270,7 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
              # 회차마다 세션 목록이 뭐라 하나 — 끈 직후에는 목록 캐시가 비어(모름) 「n회차 끝남」이 못 서고(`timeline.round_ends`), 채워지면
              # 선다. 모름과 없음을 가르지 않으면 도장이 그대로라 그 줄이 새로 열 때까지 안 선다
              None if agents is None else [str((agents.get(t["bg"]) or {}).get("state") or "") for t in ths if t["bg"]])
+    parts += (memo.get("said"),)                   # 맨 끝 — 창 모드 `steady` 가 앞 칸을 번호로 집는다(이슈 #20836)
     if is_plain(tracker.get(conn, iid)):           # 이슈 없는 대화 — 못 띄움·여유 기다림·거둠(이슈 #20544)
         parts += (_card_stamp(conn, iid, memo),)
     away = _away_stamp(ths, recv, registry)

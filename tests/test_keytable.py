@@ -209,10 +209,10 @@ def test_desk_rows():
 
 def test_face_switch_row():
     """이슈 정보 면 ↔ 대화 면 `i`(이슈 #20197) — 면 전환(`nav.faces`)이 있는 화면에서만 서고, 툴팁 끝 키는 지금 면이 아닌 탭에만 단다.
-    `i` 는 코드 화면의 「구현」 줄(접이)과 따로다 — 큰 표의 `i` 는 이 줄 하나."""
-    rows = [r for r in keytable.ROWS if r.keys == ("i",)]
-    assert len(rows) == 1
-    r = rows[0]
+    `i` 는 코드 화면의 「구현」 줄(접이)과 따로다 — 큰 표의 `i` 는 이 줄과 아이디어의 「이슈로」(이슈 #20856) 둘이고
+    두 화면은 겹치지 않는다."""
+    idea, r = [r for r in keytable.ROWS if r.keys == ("i",)]
+    assert (idea.when, idea.where) == (keytable._THOUGHTS, "아이디어")
     assert (r.grp, r.when, r.where, r.since, r.chg) == ("화면 꼴", "nav.faces", "이슈 화면", "2026-12-10", "")
     assert ("nav.faces a:not([aria-current])", "i", "") in keytable.ACTS
     assert any(c.keys == ("i",) and c.when == keytable._CODE for c in keytable._CODE_ROWS)

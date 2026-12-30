@@ -28,7 +28,7 @@ GATE_LABEL = {"quiet": "조용시간", "mute": "끔",
               "superseded": "완주 알림 대체",
               "notice": "낮 묶음", "burst": "몰림 묶음",
               "backoff": "간격 늘림", "seen": "보는 중",
-              "lane": "알림함만", "tool": "알림함만(바깥 도구)"}
+              "lane": "알림함만", "tool": "알림함만(바깥 도구)", "many": "하루 상한"}
 # 게이트를 지났는데 못 보낸 알림의 꼬리 낱말(`--danger`) — 보낸 알림(옛 「발송」 알약)에는 아무것도 안 단다.
 SEND_FAIL_WORD = "못 보냄"
 
@@ -57,6 +57,7 @@ KIND_LABEL = {"watch_fail": "감시", "watch_ok": "복구", "blocked": "막힘",
               "work_done": "일 끝남",
               "sched_fail": "글 보내기 실패", "voice_fail": "음성 메시지 실패",
               "merge_fail": "머지 실패", "notice_digest": "통지 묶음",
+              "said_off": "시킨 말과 다르게",
               "report_done": "완료 리포트", "report_ask": "확인 요청 리포트",
               "quiet_digest": "밤사이", "other": "기타"}
 
@@ -373,6 +374,8 @@ def shaped(r, titles=None):
     if not out.get("shaped"):
         return None
     lines = out["body"].split("\n")
+    if r["kind"] in notifshape.OWN_SHAPE:            # 첫 줄(종류와 이슈 번호)은 상세 줄이 이미 말한다. 갈래 머리도 없다
+        return out["title"], " ".join(lines[1:]), ""
     gist = lines[0] if len(lines) > 1 else ""        # 마지막 줄은 늘 「→ 갈 곳」이다 — 행이 링크라 화면엔 안 싣는다
     return out["title"], gist, notify.LANE_HEAD.get(ln, "")
 
@@ -481,6 +484,9 @@ def _row(r, known=frozenset(), *, grouped=False, titles=None):
     거르기 칸이 보는 재료(`data-title`·`data-wd-name`, 이슈 #20007 판 4)는 묶음 밖 행에만 단다 — 묶음은 통째로 한 줄이다."""
     ln = r.get("lane") or notify.lane_of(r["kind"], prio=int(r.get("prio") or 3), url=r.get("url") or "")
     name, icon = LANE_ICON.get(ln, LANE_ICON["alert"])
+    mark_of = f"갈래: {name}"
+    if r["kind"] in notifshape.OWN_SHAPE:       # 답 필요 갈래의 설정으로 울리지만 답할 것은 아니다(이슈 #20836) — 종류 이름과 뒤집기 아이콘을 쓴다
+        mark_of, icon = _label(r["kind"]), "undo"
     r = dict(r, lane=ln)
     sh = shaped(r, titles)
     title = ui.esc(shown_title(r, titles, grouped=grouped))
@@ -491,13 +497,13 @@ def _row(r, known=frozenset(), *, grouped=False, titles=None):
         label = _label(r["kind"])
     else:
         gist = sh[1]
-        body = "" if grouped else _gist_html(gist, known)     # 묶음 안은 요지가 제목 줄에 섰다
+        body = "" if grouped and sh[2] else _gist_html(gist, known)     # 묶음 안은 요지가 제목 줄에 섰다(제 꼴인 종류만 빼고)
         label = _label(r["kind"])
         if gist.startswith(label):                          # 요지 머리가 같은 말이면(「세션 종료 — …」) 종류 낱말을 겹쳐 세우지 않는다
             label = ""
     st = status_word(r)
     return (f'<div class="row nrow{unread}" id="n{r["id"]}" data-lane="{ln}"{find}>'
-            f'<span class="nic" title="갈래: {name}">{ui.icon(icon)}</span>'
+            f'<span class="nic" title="{ui.esc(mark_of)}">{ui.icon(icon)}</span>'
             f'<a class="row-main" href="{ui.base()}/notifications/read?id={r["id"]}">'
             f'<div class="row-name"{mark}>{title}{_fold_badge(r)}</div></a>'
             f'<div class="row-detail">{ui.ts(r["at"])}'
@@ -721,6 +727,8 @@ def render_page(token, *, kind="", lane="", n=PAGE, q="", read=""):
             pref = notify.load_pref(conn, me)
             total = notify.unread_count(conn, lanes=notify.LANES, user=me, fold=True)
             heed = notify.unread_count(conn, lanes=("ask", "alert"), user=me, fold=True) if total else 0
+            # 답할 것도 이상도 아닌데 그 갈래로 울리는 종류(이슈 #20836) — 「답 필요·이상」 수에서 뺀다
+            own = notify.unread_count(conn, lanes=("ask", "alert"), user=me, fold=True, kinds=notifshape.OWN_SHAPE) if heed else 0
             found = (_unread_of(hits[0]) if q else _found_unread(conn, kinds, me, lane) if kinds or lane else total)
             base = _found_unread(conn, kinds, me) if kinds else total      # 글을 지웠을 때의 대상 수
             undone = notify.bulk_count(conn, read, me) if read else 0
@@ -730,7 +738,7 @@ def render_page(token, *, kind="", lane="", n=PAGE, q="", read=""):
         return _load_fail(kinds, e, q, lane)
     # 「모두 읽음」은 **머리**에 있다(이슈 #240 E3-17) — 200건 아래 y=20,533
     # 에 있던 버튼은 있어도 없는 것이었다. 미확인이 없으면 버튼도 없다.
-    body = [_CSS, _undo_line(token, undone, read, kinds, q, lane), _head(token, heed, total, q, kinds, lane, base, found),
+    body = [_CSS, _undo_line(token, undone, read, kinds, q, lane), _head(token, heed - own, total, q, kinds, lane, base, found, own),
             '<div class="fbox-bar">', ui.filter_box("이슈 번호·제목", "알림 묶음", q=q, lst="[data-wd-nlist]"), '</div>',
             _filter_line(kinds, q, lane), _chips(kinds, q, lane, clear=token if lane and found else None),
             f'<div data-wd-nlist>{listing}</div>',
@@ -796,7 +804,7 @@ def _keep_filter(kinds, q, lane):
             + f'<input type="hidden" name="q" value="{ui.esc(q)}" data-keepq>')
 
 
-def _head(token, heed, total, q="", kinds=(), lane="", base=None, found=None):
+def _head(token, heed, total, q="", kinds=(), lane="", base=None, found=None, own=0):
     """머리 카드 — 「답 필요·이상 N건」 옆에 「모두 읽음」(44px). 302 계약은 종전 `/notifications/read` + `all=1` 그대로다
     (`handle_read`).
 
@@ -804,13 +812,13 @@ def _head(token, heed, total, q="", kinds=(), lane="", base=None, found=None):
     요구」(통지 아닌 종류, 이슈 #534)를 갈래가 대신한다. 「모두 읽음」이 미는 범위는 **지금 거른 것**이고(`found`,
     이슈 #20680 — 0건을 걸고 눌러 전부가 읽음이 되던 것), 안 걸렀으면 전부(네 갈래 합 `total`)다. 갈래를 골랐으면 칩 줄의 「이 갈래 읽음」이
     같은 일을 해 여기 단추는 안 선다. 카드는 안 읽은 것이 하나라도 있으면 선다(두 갈래가 0건이어도
-    결과·기록을 한 번에 읽을 단추가 있어야 한다).
+    결과·기록을 한 번에 읽을 단추가 있어야 한다). `own` 은 `heed` 에서 뺀, 답할 것이 아닌데 답 필요 갈래인 줄 수(「시킨 말과 다르게」)다.
 
     제목 옆 알약은 뺐다(#760 G1-12) — 제목과 같은 수를 한 번 더 말할 뿐이었다."""
     if not total:
         return ""
     # 답 필요·이상이 0건인데 안 읽은 것이 있으면(결과·기록뿐) 「0건」만으로는 「모두 읽음」 단추가 왜 서 있는지 안 보인다 — 알약이 그 수를 말한다.
-    only_rest = ui.pill("idle", f"결과·기록 {total}건 안 읽음") if not heed else ""
+    only_rest = ui.pill("idle", f"{'그 밖' if own else '결과·기록'} {total}건 안 읽음") if not heed else ""
     return ('<div class="card"><div class="card-head">'
             f'<span class="card-title">답 필요·이상 {heed}건</span>{only_rest}</div>'
             + ("" if lane else _read_all_form(token, total if base is None else base, q, kinds, found)) + '</div>')
@@ -849,7 +857,7 @@ KNOWN_PRIO = {
     "decision": 4, "launch_blocked": 4, "coord": 4, "ci": 4, "merge_fail": 4,
     "next_round": 3, "plan_ready": 3, "dep_unblocked": 3, "remind": 3, "cal_soon": 3,
     "mail_draft": 3, "ddl_drift": 3, "hz_advisory": 3, "steward": 3, "briefing": 3, "pan_check": 3,
-    "dispose": 3, "recheck": 3,
+    "dispose": 3, "recheck": 3, "said_off": 4,
     "acct_switch_fail": 4, "acct_limit": 4,
     "perm_ask": 4, "perm_auto": 2,
     "team_link": 4,

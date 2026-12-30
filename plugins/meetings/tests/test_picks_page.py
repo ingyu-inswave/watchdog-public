@@ -197,11 +197,13 @@ def test_head_does_not_repeat_the_count():
     assert "확인함 " in re.sub(r"<[^>]+>", "", _head(page)) and "/reviewed" not in _head(page) and 'class="mt-seen"' not in page
 
 
-def test_old_card_is_gone_and_memos_keep_theirs():
+def test_old_card_is_gone_and_memos_have_no_card_either():
     page = _page(_mk())
     assert "mt-take" not in page and "to-issues" not in page and "고른 아이템 담기" not in page
     assert "mt-act" not in meetings.CSS and "mt-take" not in meetings.CSS
-    assert "data-pickmin" in meetings._PICK_JS and "_PICK_JS" in open(memos.__file__, encoding="utf-8").read()
+    # 메모 상세의 카드도 걷었다(이슈 #20856) — 그 자리는 「아이디어」와 같은 행이다
+    src = open(memos.__file__, encoding="utf-8").read()
+    assert "_to_issue_card" not in src and "_PICK_JS" not in src and "memo_part" in src
 
 
 def test_keys_are_in_the_table():

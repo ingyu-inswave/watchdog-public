@@ -591,7 +591,7 @@ def test_issue_ask_goes_on_when_old_console_has_no_check(monkeypatch, note, path
 def test_log_check_db_error_is_not_a_pass(monkeypatch):
     import sqlite3
 
-    def locked(*_a):
+    def locked(*_a, **_kw):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(issues, "_cli_decision_refusal", locked)
     assert issues.handle_log_check(7, {"text": [GOOD_NUM]})[0] == 500

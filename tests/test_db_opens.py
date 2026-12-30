@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import around_page  # noqa: E402
 import dash_collect  # noqa: E402
+import sessionlist  # noqa: E402
 import tracker  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
 
@@ -170,8 +171,10 @@ def test_screen_stays_under_its_db_budget(path, counted):
     counted["ro"] = path.endswith("/around")
     with LiveConsole() as c:
         assert c.get(url)[0] == 200          # 첫 번은 빈 캐시를 채운다
+        # 세션 목록은 뒤에서 모은다. 다 모이기 전의 이슈 상세는 흐름 행을 안 읽어 문장이 50개쯤 적다 — 운영은 늘 모인 뒤라 기다렸다 잰다(이슈 #20862)
+        sessionlist._assembled(False, None)
         seen = []
-        for _ in range(2):                   # 짧게 사는 캐시가 다한 뒤의 값(이슈 목록 863, 상세 268)까지 상한 안이다 — 바쁜 머신에서도 안 진다
+        for _ in range(2):                   # 짧게 사는 캐시가 다한 뒤의 값까지 상한 안이다 — 바쁜 머신에서도 안 진다
             around_page.forget()             # 둘레는 읽은 그림을 3초 든다 — 다시 읽는 값을 잰다
             counted.update(opens=0, sql=0)
             assert c.get(url)[0] == 200

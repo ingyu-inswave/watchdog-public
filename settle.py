@@ -252,7 +252,8 @@ def record_forks(conn, did, iid, row):
 
 
 def _over_cap(conn, iid, day):
-    sql = "SELECT COUNT(*) FROM settled WHERE mode='settled' AND q=0 AND kind<>'' AND substr(at,1,10)=?"
+    sql = "SELECT COUNT(*) FROM settled WHERE mode='settled' AND q=0 AND kind IN ({}) AND substr(at,1,10)=?".format(
+        ",".join(f"'{k}'" for k in KINDS))         # 시킨 말과 다르게 한 것(`said`)은 묻지 않고 정한 것이 아니다
     if conn.execute(sql, (day,)).fetchone()[0] >= DAY_CAP:
         return f"오늘 묻지 않고 정한 것이 관제소 상한 {DAY_CAP}건에 닿았다"
     if conn.execute(sql + " AND issue_id=?", (day, iid)).fetchone()[0] >= ISSUE_CAP:
@@ -268,6 +269,27 @@ class Refused(Exception):
     def __init__(self, code, why):
         super().__init__(why)
         self.code = code
+
+
+def replaced(line):
+    """세션이 고쳐 남겨 물러난 「시킨 말과 다르게」 줄인가(`said._off`) — `flip_did` 가 사람이 뒤집은 결정이 아니라 그 줄을 이은 새 결정이다.
+    `flip_did` 를 사람의 뒤집기로 읽는 곳은 이것부터 본다. `line` 은 `kind`·`mode`·`flip_did` 를 가진 `settled` 줄이다."""
+    return line["kind"] == "said" and line["mode"] == "asked" and line["flip_did"] is not None
+
+
+def replaced_dids(conn):
+    """물러난 줄(`replaced`)의 결정 번호들 — 그 줄을 이은 새 결정이 따로 있어, 정한 것을 셀 때 빼야 두 번 안 센다."""
+    return {r["did"] for r in conn.execute("SELECT did, kind, mode, flip_did FROM settled WHERE flip_did IS NOT NULL AND q=0") if replaced(r)}
+
+
+def newest(conn, line):
+    """물러난 줄(`replaced`)을 이은 지금 결정의 번호 — 여러 번 고쳐 남겼으면 끝까지 따라간다. 안 물러났으면 그 줄의 결정이다."""
+    did, seen = line["did"], set()
+    while line is not None and replaced(line) and did not in seen:
+        seen.add(did)
+        did = line["flip_did"]
+        line = conn.execute("SELECT * FROM settled WHERE did=? AND q=0", (did,)).fetchone()
+    return did
 
 
 def flip(conn, did, *, opt=0, text="", q=0):
@@ -301,8 +323,13 @@ def next_step(kind, title, option, addr, bin_):
 def record(conn, did, iid, kind, rec, mode, *, q=0, now=None):
     """종류가 달린 물음 하나 — `mode` 는 `settled`(묻지 않고 정했다)나 `asked`(물었다). 커밋한다."""
     with conn:
-        conn.execute("INSERT OR REPLACE INTO settled(did, q, issue_id, kind, rec, mode, at) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                     (did, q, iid, kind, rec, mode, now or tracker._now()))
+        put(conn, did, iid, kind, rec, mode, q=q, now=now)
+
+
+def put(conn, did, iid, kind, rec, mode, *, q=0, now=None):
+    """`record` 의 쓰기만 — 커밋은 부른 쪽 몫이다(다른 표와 함께 남기는 `said._off` 가 쓴다)."""
+    conn.execute("INSERT OR REPLACE INTO settled(did, q, issue_id, kind, rec, mode, at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                 (did, q, iid, kind, rec, mode, now or tracker._now()))
 
 
 def note_answer(conn, did, picks, *, folded=(), back=False, now=None):

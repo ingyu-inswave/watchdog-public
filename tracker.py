@@ -502,6 +502,16 @@ CREATE TABLE IF NOT EXISTS settled (
   kind TEXT NOT NULL DEFAULT '', rec INTEGER NOT NULL, mode TEXT NOT NULL, pick INTEGER,
   seen_at TEXT NOT NULL DEFAULT '', flip_did INTEGER, flip_state TEXT NOT NULL DEFAULT '', made_issue INTEGER, at TEXT NOT NULL,
   PRIMARY KEY (did, q));
+CREATE INDEX IF NOT EXISTS idx_settled_flip ON settled(flip_did) WHERE flip_did IS NOT NULL;
+-- 사람 말의 처리(이슈 #20836, `said`) — 말 하나에 다르게 한 부탁마다 한 줄. mid 는 대화 번호(`c…`·`dec-<결정 번호>`)이고 원문은 여기
+-- 베끼지 않는다. act 는 `said.ACTS`, what 은 무엇을, line 은 어떻게 했나 한 줄, why 는 까닭, to_issue 는 맡은 이슈, did 는 다르게 한 것을
+-- 남긴 결정, kept 는 그 뒤에 말한 대로 했으면 그 한 줄, sid 는 남긴 세션이다. 팀 서버로 보내지 않는다.
+CREATE TABLE IF NOT EXISTS said_mark (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, mid TEXT NOT NULL, issue_id INTEGER NOT NULL, act TEXT NOT NULL,
+  what TEXT NOT NULL DEFAULT '', line TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '', to_issue INTEGER,
+  did INTEGER, kept TEXT NOT NULL DEFAULT '', sid TEXT NOT NULL DEFAULT '', at TEXT NOT NULL,
+  UNIQUE(mid, issue_id, what));
+CREATE INDEX IF NOT EXISTS idx_said_issue ON said_mark(issue_id);
 CREATE TABLE IF NOT EXISTS issue_report (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   issue_id INTEGER NOT NULL, title TEXT NOT NULL,
@@ -960,6 +970,7 @@ CREATE TABLE IF NOT EXISTS issue_session_chat (
 -- 배율 — (걸린 시간 − 늘 드는 15초) ÷ 길이(0 은 안 잼). 받아쓰는 중·보내기를 기다리는 행은 state stt 이고 이것도 「보낸 글」이 아니다.
 -- fate·fate_row(이슈 #20705) — 그 글이 뒤에 어떻게 됐나(빈 값·stop·drop·swap·move)와, 대신한 글이나 옮겨 간 글의 행 번호.
 CREATE INDEX IF NOT EXISTS idx_session_chat_issue_sid ON issue_session_chat(issue_id, sid);
+CREATE INDEX IF NOT EXISTS idx_session_chat_mid ON issue_session_chat(mid);   -- 옮긴 말의 원문 찾기(이슈 #20836)
 -- 인계 잠금(이슈 #841 spec 9.3) — 일부러 겹치는 인계 셋(handoff-relay·합격선 안
 -- 이어가기·이슈 조정자 세대 교체)이 새 세대 발사에 성공하면 남긴다. 열려 있는 동안 그
 -- 이슈의 다른 시작·깨움은 거절이다. 정리는 `sessguard.resolve_leases`.
@@ -2035,6 +2046,11 @@ def _migrate(conn):
     # 로 붙는 칸이라 위와 같은 까닭으로 여기서 세운다. 빈 값(열쇠 없는 보통 글)은 묶지 않는다
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_session_chat_once ON issue_session_chat(issue_id, once)"
                  " WHERE once <> ''")
+    # 처리가 빠진 사람 말 찾기(`said._unmarked`, 이슈 #20836) — 「세션이 정한 것」 화면과 저녁 알림이 모든 이슈에서 그 시각 뒤의 글, 글로 적은 답,
+    # 옮긴 기록만 읽는다. 색인이 없으면 세 표를 통째로 훑는다. src_mid 가 ALTER 로 붙는 칸이라 여기서 세운다
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_session_chat_created ON issue_session_chat(created)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_decision_typed ON issue_decision(answered_at) WHERE answered_by='user'")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_log_src_mid ON issue_log(at) WHERE src_mid<>''")
     # **붙인** (이슈, 세션) 쌍은 하나다(이슈 #378, 독립 리뷰 Important 7).
     # `attach_session` 의 멱등 계약이 SELECT→INSERT 라 그 사이가 원자적이지
     # 않은데, 콘솔은 ThreadingHTTPServer(console.py:3512)이고 커밋 훅은
@@ -2100,6 +2116,11 @@ def _migrate(conn):
     teamschema.ensure_confirmed(conn)
     teamschema.ensure_tjob(conn)        # 팀 작업 사본 표(이슈 #20223 판 3) — 같은 까닭
     teamschema.ensure_ask(conn)         # 팀원 요청 사본 표(이슈 #20494 판 2) — 같은 까닭
+    # 사람 말의 처리를 이때부터 센다(이슈 #20836, `said.SINCE`) — 옛 말까지 세면 배포한 날 모든 세션이 되돌려지고 닫기가 막힌다. 읽고 나서
+    # 쓴다: 정착한 DB 의 접속은 읽기 전용이어야 한다
+    if conn.execute("SELECT 1 FROM setting WHERE key='said.since'").fetchone() is None:
+        conn.execute("INSERT OR IGNORE INTO setting(key, value, updated) VALUES('said.since', ?, ?)", (_now(), _now()))
+        conn.commit()
 
 
 # 정렬: 완료는 뒤로 → 손으로 정한 순번(rank, 없으면 뒤로) → 높은 우선순위 →
@@ -3996,6 +4017,8 @@ def delete(conn, iid):
     conn.execute("DELETE FROM secret_ask WHERE issue_id=?", (iid,))        # 남은 값은 `secretask.sweep` 이 지운다(이슈 #20726)
     conn.execute("DELETE FROM settled WHERE issue_id=?", (iid,))           # 묻지 않고 정한 기록(이슈 #20794)
     conn.execute("UPDATE settled SET made_issue=NULL WHERE made_issue=?", (iid,))
+    conn.execute("DELETE FROM said_mark WHERE issue_id=?", (iid,))         # 사람 말의 처리(이슈 #20836)
+    conn.execute("UPDATE said_mark SET to_issue=NULL WHERE to_issue=?", (iid,))
     conn.execute("DELETE FROM plain_chat WHERE issue_id=?", (iid,))        # 일반 대화의 값(이슈 #20544) — 없는 번호를 가리키지 않게
     # 열람 기록(이슈 #1327) — 없는 이슈의 시각은 뜻이 없다
     conn.execute("DELETE FROM issue_seen WHERE issue_id=?", (iid,))
@@ -5790,10 +5813,11 @@ def last_answer_source(conn, iid):
 
     `state='answered'` 행만 본다. 시각이 같으면 id 가 큰 행이다 — 같은 초에
     사람 답과 자동 확정이 겹칠 수 있다. 보류 해제 tick 이 "마지막 답이 사람
-    답인가" 를 가를 때 쓴다(설계서 7절)."""
+    답인가" 를 가를 때 쓴다(설계서 7절). 세션이 스스로 정한 것
+    (`session-decided`)은 물음이 없었으니 세지 않는다(이슈 #20836)."""
     row = conn.execute(
         "SELECT answered_by FROM issue_decision"
-        " WHERE issue_id=? AND state='answered'"
+        " WHERE issue_id=? AND state='answered' AND COALESCE(answered_by,'')<>'session-decided'"
         " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid,)).fetchone()
     return (row["answered_by"] or "") if row else ""
 

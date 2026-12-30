@@ -52,6 +52,8 @@ GOOD = {
                                          "requester": "가", "recipient": "나"}),
     "POST /issues/<n>/log/check": (f"/issues/{ME}/log/check", {"token": "box", "text": "[결정 필요] 무엇"}),
     "POST /issues/<n>/settle": (f"/issues/{ME}/settle", {"token": "box", "kind": "fork", "text": "[결정 필요] 무엇"}),
+    "POST /issues/<n>/said": (f"/issues/{ME}/said", {"token": "box", "mid": "c0000abcd", "act": "넘김", "what": "게이트", "to": str(OTHER),
+                                                     "why": "그쪽 일이다"}),
     "POST /issues/<n>/approve-ask": (f"/issues/{ME}/approve-ask", {"token": "box", "kind": "design", "repo": "", "branch": "",
                                                                   "text": "글"}),
     "POST /issues/<n>/attach": (f"/issues/{ME}/attach?bg={SELF8}&origin=attach", b""),
@@ -170,6 +172,18 @@ def test_body_where_none_belongs_and_too_large():
     assert R.target("POST", f"/issues/{ME}/owner-hint") == 0 == R.target("POST", f"/issues/{ME}/spawn") == R.target("POST", "/x")
     assert R.target("POST", "/issues/new") == R.TEXT_MAX
     assert R.target("POST", f"/issues/{ME}/scope") == R.TEXT_MAX
+
+
+def test_not_same_crosses_the_box():
+    """합격선의 「밖」 검사를 지나는 번호(이슈 #20836) — 상자 세션도 같은 길로 지난다."""
+    for tail in ("log", "log/check", "settle", "approve-ask"):
+        fields = {"token": "box", "text": "[결정 필요] 무엇", "not_same": "2684,2690"}
+        if tail == "settle":
+            fields["kind"] = "fork"
+        if tail == "approve-ask":
+            fields["kind"] = "design"
+        assert b"not_same=2684" in ok("POST", f"/issues/{ME}/{tail}", fields).body
+    assert ok("POST", f"/issues/{ME}/scope?not_same=2684,2690", b"a")
 
 
 def test_raw_body_kinds():

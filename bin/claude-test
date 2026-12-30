@@ -406,6 +406,7 @@ PRECHECK = {
     "tests/test_button_rules.py": "단추·아이콘 규칙 표와 화면이 맞는지(12-21~23 세션 전체 시험이 잡음, 이슈 #20708)",
     "tests/test_css_pygments_names.py": "css 클래스가 pygments 토큰 이름과 겹치는지(12-23 세션 전체 시험이 잡음, 이슈 #20708)",
     "tests/test_settings_scope.py": "설정 키 전수 표에 빠진 키가 있는지(main 빨강 2번과 세션 전체 시험, 이슈 #20708)",
+    "tests/test_db_opens.py::test_screen_stays_under_its_db_budget": "화면마다 DB 를 여는 횟수와 문장 수가 상한 안인지 — 따로 초록인 두 머지가 합쳐져 넘는다(main 빨강 2번, 이슈 #20862)",
     "tests/test_css_hygiene.py": "css 규칙 몸에 문장이 섞였는지(main 빨강 1번과 세션 전체 시험, 이슈 #20708)",
 }
 # 짧은 점검에 드는 개인 플러그인 시험(레인 줄 `개인점검`, 이슈 #20121 판 3) — 개인 묶음 기준 경로와 이유. `PRECHECK` 가 못

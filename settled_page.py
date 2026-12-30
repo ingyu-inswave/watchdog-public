@@ -1,12 +1,18 @@
 """저녁 한 장(이슈 #20794, 설계 6) — `/decisions?f=revert` 「세션이 정한 것」의 목록과 판. 배치와 글은 시안의 `decisions.md` 가 정본이다.
 
 하루치는 전날 저녁 알림 뒤부터 그날 저녁 알림까지고, 오늘 것은 지금까지다(`window`). 자정으로 자르면 저녁 알림 뒤에 정한 것이 다음 날의
-알림에도 그날의 화면에도 안 선다. 묶음은 넷이다(`groups`).
+알림에도 그날의 화면에도 안 선다. 묶음은 여섯이다(`groups`).
 
+- `said` 시킨 말과 다르게 한 것(이슈 #20836, 설계 8.2) — `settled` 줄의 종류가 `said` 인 결정. 무엇을, 어떻게, 까닭은 결정이 아니라 처리 줄
+  (`said_mark`)에서 읽는다 — 세션이 그 글만 고치면 결정은 안 바뀐다. 세션이 고쳐 남겨 물러난 줄(`settle.replaced`)은 안 선다.
 - `settled` 묻지 않고 정한 것 — `settled` 줄에 종류가 있는 결정(판 밖 등록 말고).
 - `outside` 판 밖 발견 — 종류가 판 밖 등록인 결정과 위임 처분(`issue-dispose`). 처분의 결정 행은 제목으로 안다(`_is_disposed`).
 - `small` 작은 갈림길 — 세션이 스스로 남긴 결정(`issue-decided`)과 승인 카드에 접혔던 물음(`q>0`).
 - `auto` 답이 없어 제안대로 된 것.
+- `bare` 어떻게 했는지 안 적힌 말(`said.late_rows`) — 정한 것이 아니라 뒤집을 보기가 없고, 그날 것이 아니라 지금 남은 것이라 오늘 장에만 선다.
+
+주소의 `row=<결정 번호>`(「시킨 말과 다르게」 알림)는 그 줄의 판을 연 채로 세운다(`_target`). 화면은 연 뒤 `row=` 를 `keep=` 으로 바꿔 둔다 —
+다시 받은 장에서도 저장소 밖의 그 줄이 남되, 판을 다시 열거나 날을 끌어오지 않는다.
 
 그리기는 아무것도 쓰지 않는다. 본 것은 행이 화면에 든 때 화면이 `POST /decisions/seen` 으로 알린다. 행의 판은 `<template>` 으로 함께
 싣고, 뒤집기와 유예는 화면 스크립트 몫이다. `decisions` 는 함수 안에서만 import 한다 — 그쪽이 이 모듈을 부른다."""
@@ -18,6 +24,7 @@ import disposition
 import launchgate
 import projects
 import repo_state
+import said
 import settle
 import settleflip
 import textlinks
@@ -27,9 +34,15 @@ import ui
 JOB = "dispose-digest"          # 저녁 알림 작업의 카탈로그 키(`batch.CATALOG`) — 하루를 가르는 시각은 이 작업의 시각이다
 EVENING = "18:30"               # 그 작업이 없을 때
 RELEASE_JOB, MORNING = "dispose-release", "09:10"       # 띄우기로 정한 이슈를 풀어 띄우는 아침 작업과 그것이 없을 때의 시각
-GROUPS = {"settled": "묻지 않고 정한 것", "outside": "판 밖 발견", "small": "작은 갈림길", "auto": "답이 없어 제안대로 된 것"}
+GROUPS = {"said": "시킨 말과 다르게 한 것", "settled": "묻지 않고 정한 것", "outside": "판 밖 발견", "small": "작은 갈림길", "auto": "답이 없어 제안대로 된 것",
+          "bare": "어떻게 했는지 안 적힌 말"}
 KIND_NAMES = {"outside": "판 밖 발견", "small": "작은 갈림길", "auto": "답이 없어 제안대로"}     # 종류가 없는 행의 판 머리 이름
-FOLDED = ("small", "auto")
+FOLDED = ("small", "auto", "bare")
+BIG = ("said", "settled")       # 두 줄로 서는 행
+AS_IS = "세션이 한 대로 둔다"      # 「시킨 말과 다르게」의 보기 1 — 보기 2 는 `said.AS_SAID`
+# 보기 둘을 고르면 어떻게 되나 — 처리마다 정해 둔 글이다. `넘김` 은 맡은 이슈를 봐야 해 `_said_opts` 가 짓는다
+SAID_OPTS = {"일부": ("뺀 것은 뺀 채로 둔다", "뺀 것까지 한다"), "미룸": ("늦춘 대로 둔다", "늦추지 않고 지금 한다"), "안함": ("하지 않은 채로 둔다", "하지 않은 것을 한다")}
+_SAID_LOOK = {"kept": ("check_circle", "ok"), "started": ("check_circle", "ok"), "again": ("warning", "wait")}
 SOON = ("오늘 아침 뜸", "내일 아침 뜸", "모레 아침 뜸")
 _REG_RE = re.compile(r"^\s*" + re.escape(disposition.SELF_TITLE).replace(r"\ ", r"\s*") + r"\s*")
 _APPROVED_RE = re.compile(re.escape(disposition.APPROVE_TITLE).replace(r"\{\}", r"안\d+"))      # 이슈 조정자의 자가 승인
@@ -70,10 +83,15 @@ def window(conn, day, now):
     return f"{day - datetime.timedelta(days=1)}T{at}:00", now if day == _date(now) else f"{day}T{at}:00"
 
 
+def day_of(conn, at):
+    """`at` 에 정한 것이 서는 장의 날짜 — `window` 의 거꾸로다. 저녁 뒤에 정한 것은 다음 날 장에 선다(그날 밤에는 오늘 장에도 보인다)."""
+    return _date(at) + datetime.timedelta(days=at[11:19] > evening(conn) + ":00")
+
+
 def launch_day(conn, at, now):
     """`at` 에 띄우기로 정한 이슈가 뜰 날 — 그때나 그 뒤의 첫 저녁에 알리고, 알린 날이 지난 뒤의 아침 작업(`disposition.release`)이 띄운다.
     그 아침이 이미 지났는데 아직 안 떴으면 다음 아침이다."""
-    day = _date(at) + datetime.timedelta(days=1 if at[11:] <= evening(conn) + ":00" else 2)
+    day = day_of(conn, at) + datetime.timedelta(days=1)
     today = _date(now)
     left = now[11:16] < _job_ats(conn, RELEASE_JOB, MORNING)[0]       # 오늘 아침 작업이 아직 남았나
     return max(day, today if left else today + datetime.timedelta(days=1))
@@ -88,6 +106,8 @@ def _is_disposed(row):
 def _group_of(row, line):
     if row["answered_by"] != "session-decided":
         return "auto"
+    if line is not None and line["kind"] == said.KIND:
+        return "said"
     if line is not None and line["kind"] in settle.KINDS:
         return "outside" if line["kind"] == "outside" else "settled"
     return "outside" if _is_disposed(row) else "small"
@@ -126,11 +146,38 @@ def _row_of(conn, row, q, group, line):
     title = ask.title if ask else row["title"]
     return {"key": f"{row['id']}.{q}" if q else str(row["id"]), "did": row["id"], "q": q, "issue_id": row["issue_id"], "group": group,
             "kind": line["kind"] if line is not None else "", "row": row, "ask": ask, "made": made,
-            "title": _REG_RE.sub("", title) or title, "pick": pick, "at": row["answered_at"], "flipped": prev is not None}
+            "title": _REG_RE.sub("", title) or title, "pick": pick, "at": row["answered_at"], "flipped": prev is not None,
+            **(_said_of(conn, line, ask, pick) if group == "said" and ask else {})}
 
 
-def groups(conn, day, inside, *, now=None):
-    """`day`(`YYYY-MM-DD`)에 설 행을 `GROUPS` 의 차례로 묶는다. `inside` 는 이슈가 보는 저장소 안인가를 재는 함수(None 이면 모두).
+def _said_of(conn, line, ask, pick):
+    """「시킨 말과 다르게」 행이 더 말할 것 — 무엇을(`title`), 지금 어떻게(`pick`), 처음에 어떻게 했나(`how`), 지금 상태(`now`), 받은 세션의 답(`got`),
+    처리 이름과 까닭, 처음 시킨 말(`words`)이다. 뒤집은 것을 또 다르게 한 줄이면 뒤집으며 한 말도 뒤에 선다."""
+    m, now = said.mark_of(conn, line), said.result(conn, line)
+    short, _sep, got = now["text"].partition(" — ")
+    how = m["line"] if m else ask.said
+    first = said.first_word(conn, line)
+    mids = [first] + ([m["mid"]] if m and m["mid"] != first else [])
+    prev = ask.prev
+    if prev is not None:
+        pick = f"글로 적음 — {prev['answer']}" if not prev["answer_opt"] else how if prev["answer_opt"] == ask.now else said.AS_SAID
+    else:
+        pick = how
+    return {"title": m["what"] if m else ask.title.removeprefix(said.TITLE_HEAD + ": "), "pick": got or pick, "how": how, "got": got, "mark": m,
+            "now": dict(now, text=short), "words": [said.word(conn, i) for i in mids if i]}
+
+
+def _bare_rows(conn, now, inside):
+    """처리가 안 적힌 말의 행 — 결정이 아니라 뒤집을 것도 본 것도 없다(`did` 0)."""
+    return [{"key": a.mid, "did": 0, "q": 0, "issue_id": iid, "group": "bare", "kind": "", "row": None, "ask": None, "made": None,
+             "title": said.head(a, 80), "pick": "세션이 끝남" if ended else f"{said.LATE_HOURS}시간 지남", "at": a.at, "flipped": False,
+             "ended": ended, "words": [said.word(conn, a.mid)]}
+            for iid, a, ended in said.late_rows(conn, now) if inside is None or inside(iid)]
+
+
+def groups(conn, day, inside, *, now=None, keep=0):
+    """`day`(`YYYY-MM-DD`)에 설 행을 `GROUPS` 의 차례로 묶는다. `inside` 는 이슈가 보는 저장소 안인가를 재는 함수(None 이면 모두)이고, 결정 `keep`
+    (알림이 가리킨 줄)은 그 밖이어도 선다.
 
     묶음 안은 열린 이슈가 먼저고 같은 이슈끼리 붙는다 — 도는 세션은 틀린 결정 위에 계속 쌓는다. 그 안은 늦게 정한 것이 위다. 사람이 뒤집은
     것은 그대로 서고, 다시 물은 것(열림)과 승인하며 사람이 바꾼 갈림길은 안 선다."""
@@ -138,14 +185,16 @@ def groups(conn, day, inside, *, now=None):
     lo, hi = window(conn, _date(day), now)
     lines = {r["did"]: r for r in conn.execute(
         "SELECT s.* FROM settled s JOIN issue_decision d ON d.id=s.did WHERE s.q=0 AND d.answered_at>?", (lo,))}
-    picked = [(r, 0, _group_of(r, lines.get(r["id"])), lines.get(r["id"])) for r in tracker.unpicked_answers(conn, lo)]
+    picked = [(r, 0, _group_of(r, lines.get(r["id"])), lines.get(r["id"])) for r in tracker.unpicked_answers(conn, lo)
+              if r["id"] not in lines or not settle.replaced(lines[r["id"]])]
     for s in conn.execute("SELECT s.* FROM settled s JOIN issue_decision d ON d.id=s.did WHERE s.q>0 AND s.mode='settled' AND d.state='answered'"
                           " AND d.answered_at>? AND (s.flip_did IS NOT NULL OR s.pick IS NULL OR s.pick=s.rec)", (lo,)).fetchall():
         picked.append((tracker.get_decision(conn, s["did"]), s["q"], "small", s))
     memo = {}
     rows = [_row_of(conn, r, q, g, line) for r, q, g, line in picked
-            if lo < r["answered_at"] <= hi and (inside is None or inside(r["issue_id"])) and not _moved_away(conn, r, memo)]
+            if lo < r["answered_at"] <= hi and (inside is None or r["id"] == keep or inside(r["issue_id"])) and not _moved_away(conn, r, memo)]
     rows += [r for r in _orphans(conn, lo, hi) if inside is None or inside(r["issue_id"])]
+    rows += _bare_rows(conn, now, inside) if _date(day) == _date(now) else []
     ids = sorted({r["issue_id"] for r in rows})
     info = {r["id"]: r for r in conn.execute(
         f"SELECT id, title, state FROM issue_live WHERE id IN ({','.join('?' * len(ids))})", ids)}
@@ -188,10 +237,28 @@ def _waits(conn, r, today):
 
 def _state(r):
     """뒤집은 행의 `(아이콘, 색, 글, 가서 볼 이슈)`. 아직 안 뒤집었으면 None."""
+    if r["group"] == "said" and r.get("now"):
+        return _said_state(r)
     if not r["flipped"]:
         return None
     prev, made, st = r["ask"].prev, r["made"], r["ask"].line["flip_state"]
     to = made["id"] if made and st in ("issue", "wait") else prev["issue_id"]
+    return sent(st, to) if st != "issue" or not made else _changed(r, prev, made, to)
+
+
+def _said_state(r):
+    """「시킨 말과 다르게」 행의 상태 — 글은 `said.result` 의 것이고, 아직 안 뒤집었고 세션도 그대로면 None 이다."""
+    now, prev = r["now"], r["ask"].prev
+    if now["state"] == "off":
+        return None
+    to = prev["issue_id"] if prev is not None else r["issue_id"]
+    if now["state"] == "sent":
+        return sent(r["ask"].line["flip_state"], to)
+    return (*_SAID_LOOK[now["state"]], now["text"], to)
+
+
+def sent(st, to):
+    """뒤집은 것을 전한 결과(`settled.flip_state`)의 `(아이콘, 색, 글, 가서 볼 이슈)` — `to` 가 받은 이슈다."""
     num = f"#{to}"
     if st == "session":
         return "check_circle", "ok", "세션이 받음", to
@@ -200,26 +267,30 @@ def _state(r):
     if st == "followup":
         return "arrow_right_alt", "go", f"후속 이슈 {repo_state.josa(num, '이', '가')} 뜸", to
     if st == "issue":
-        if not made:
-            return "check_circle", "ok", f"{repo_state.josa(num, '이', '가')} 받음", to
-        want = settle._want(r["ask"].opts[prev["answer_opt"] - 1]) if prev["answer_opt"] else ""
-        if made["state"] == "done" and (want != "drop" or made["end_kind"] != "절단"):
-            return "check_circle", "ok", f"{repo_state.josa(num, '은', '는')} 이미 끝남", to
-        if made["state"] == "done":
-            said = "기다리던 이슈를 닫음" if r["kind"] == "launch" else f"{repo_state.josa(num, '을', '를')} 닫음"
-            return "check_circle", "ok", said, to
-        if disposition.is_held(made):
-            return "check_circle", "ok", "기다리는 이슈를 바꿈", to
-        if want == "launch":
-            return "play_circle", "go", f"{repo_state.josa(num, '이', '가')} 뜸", to
-        if want == "register":
-            return "check_circle", "ok", f"{repo_state.josa(num, '을', '를')} 남겨 둠", to
-        return "check_circle", "ok", f"{repo_state.josa(num, '이', '가')} 받음" if prev["answer_opt"] else f"{num} 에 글을 더함", to
+        return "check_circle", "ok", f"{repo_state.josa(num, '이', '가')} 받음", to
     if st == "wait":
         return "schedule", "wait", "기다리는 중", to
     if st == "failed":
         return "warning", "bad", "전하지 못함", to
     return "hourglass_top", "wait", "보내는 중", to
+
+
+def _changed(r, prev, made, to):
+    """이미 생긴 이슈 `made` 를 고른 보기대로 바꾼 뒤의 상태(`_state`)."""
+    num = f"#{to}"
+    want = settle._want(r["ask"].opts[prev["answer_opt"] - 1]) if prev["answer_opt"] else ""
+    if made["state"] == "done" and (want != "drop" or made["end_kind"] != "절단"):
+        return "check_circle", "ok", f"{repo_state.josa(num, '은', '는')} 이미 끝남", to
+    if made["state"] == "done":
+        said = "기다리던 이슈를 닫음" if r["kind"] == "launch" else f"{repo_state.josa(num, '을', '를')} 닫음"
+        return "check_circle", "ok", said, to
+    if disposition.is_held(made):
+        return "check_circle", "ok", "기다리는 이슈를 바꿈", to
+    if want == "launch":
+        return "play_circle", "go", f"{repo_state.josa(num, '이', '가')} 뜸", to
+    if want == "register":
+        return "check_circle", "ok", f"{repo_state.josa(num, '을', '를')} 남겨 둠", to
+    return "check_circle", "ok", f"{repo_state.josa(num, '이', '가')} 받음" if prev["answer_opt"] else f"{num} 에 글을 더함", to
 
 
 def _back_here(r):
@@ -318,13 +389,92 @@ def _stat(st):
 def _opt(n, option, r):
     ask = r["ask"]
     now = (ask.prev["answer_opt"] or 0) if r["flipped"] else ask.now
-    head, detail, _why = _split(option)
+    head, detail, _why = option if isinstance(option, tuple) else _split(option)
     on = n == now
-    word = ("세션이 정함" if n == ask.now else "뒤집음") if on else "되뒤집기" if n == ask.now else "뒤집기"
+    word = (("지금" if r["group"] == "said" else "세션이 정함") if n == ask.now else "뒤집음") if on else "되뒤집기" if n == ask.now else "뒤집기"
     mark = ui.icon("check") if on else f'<span class="ev-k num" aria-hidden="true">{n}</span>'
     return (f'<button type="button" class="ev-opt {"ev-on" if on else "ev-can"}" data-opt="{n}" aria-pressed="{"true" if on else "false"}">{mark}'
             f'<span><span class="ev-h">{ui.esc(head)}</span>' + (f'<span class="ev-d">{ui.esc(detail)}</span>' if detail else "")
             + f'</span><span class="ev-act">{word}</span></button>')
+
+
+def _said_opts(conn, r):
+    """「시킨 말과 다르게」의 보기 둘 — `(이름, 고르면 생기는 일, "")`. 세션이 적은 글이 아니라 처리마다 정해 둔 글이다(설계 8.2)."""
+    m = r["mark"]
+    act, to = (m["act"], m["to_issue"]) if m else ("", None)
+    keep, do = SAID_OPTS.get(act, ("", ""))
+    if act == "넘김" and to:
+        taker = tracker.get(conn, to)
+        title = taker["title"] if taker else ""
+        keep = (f"#{to} 「{title}」{repo_state.josa(title, '이', '가')[len(title):].strip()} 한다" if title else said.moved_now(to))
+        ended = taker is None or taker["state"] == "done"
+        do = f"{repo_state.josa(f'#{to}', '은', '는')} {'이미 끝났다' if ended else '멈추지 않는다'}. 어떻게 합칠지는 받은 세션이 정한다"
+    return [(AS_IS, keep, ""), (said.AS_SAID, do, "")]
+
+
+def _refs(conn, text):
+    """판의 글 — 주소와 경로, 이 관제소에 있는 이슈 번호(`#2684`)에 링크를 건다."""
+    ids = sorted(ui.issue_refs(text))
+    known = {r[0] for r in conn.execute(f"SELECT id FROM issue_task WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else set()
+    return ui.link_refs(textlinks.esc(text), known)
+
+
+def _word_html(conn, w, label="내가 한 말"):
+    """사람이 한 말 하나 — 넉 줄에서 접고, 넘쳤는지는 그린 뒤 화면이 재서 「다 보기」를 세운다(web/settled.js `clip`)."""
+    at = f'{w.at[5:10]} {w.at[11:16]}' if w.at else ""
+    talk = f'<a class="ev-lnk" href="{ui.base()}{ui.esc(w.href)}">대화에서 보기</a>' if w.href else ""
+    return (f'<div class="ev-said"><div class="ev-sh"><span class="ev-lab">{label} <span class="num">{at}</span></span>{talk}</div>'
+            f'<p class="ev-tx ev-cut">{_refs(conn, w.text)}</p>'
+            '<button type="button" class="ev-lnk" data-ev-all aria-expanded="false" hidden>다 보기</button></div>')
+
+
+@textlinks.one_text()
+def _bare_panel(conn, r):
+    """처리가 안 적힌 말의 판 — 원문과 왜 안 적혔나뿐이다. 이어 말할 자리는 대화다(시안 L12)."""
+    iid, w = r["issue_id"], r["words"][0]
+    why = ("받은 세션이 끝났는데, 이 말을 어떻게 했는지 남기지 않았다." if r["ended"]
+           else f"{said.LATE_HOURS}시간이 지나도록 이 말을 어떻게 했는지 남기지 않았다.")
+    return (f'<div class="ev-pan"><div class="ev-pb"><div class="ev-pm"><span class="num">#{iid}</span><span class="num">{w.at[5:10]} {w.at[11:16]}</span></div>'
+            f'<h2 tabindex="-1">{GROUPS["bare"]}</h2>'
+            f'<a class="ev-el" href="{ui.base()}/issues/{iid}?back=/decisions">{ui.esc(r["issue"] or f"#{iid}")}</a>'
+            + _word_html(conn, w) + f'<div><p class="ev-lab">{ui.esc(r["pick"])}</p><p>{why}</p></div>'
+            '</div><div class="ev-pf" role="status"></div></div>')
+
+
+def _note(r, name):
+    """글로 적어 뒤집는 칸. `name` 은 칸의 이름이고 안내 글은 그 끝에 「적는다」를 붙인 것이다."""
+    ask = r["ask"]
+    wrote = ask.prev["answer"] if r["flipped"] and not ask.prev["answer_opt"] else ""
+    return (f'<details class="ev-note"{" open" if wrote else ""}><summary>{ui.icon("edit_note")}글로 적어 뒤집기{ui.icon("expand_more")}</summary>'
+            f'<textarea aria-label="{name}" placeholder="{name} 적는다">{ui.esc(wrote)}</textarea>'
+            '<button type="button" class="btn sm ghost" data-textflip>이 글로 뒤집기</button></details>')
+
+
+@textlinks.one_text()
+def _said_panel(conn, r, *, live, st):
+    """「시킨 말과 다르게」의 판 — 내가 한 말, 까닭, 받는 곳, 보기 둘, 글 칸 차례다(시안 L5). 「다시 묻게 하기」는 없다: 이미 한 말을 또 묻게 된다."""
+    iid, m = r["issue_id"], r["mark"]
+    who, what = _receiver(conn, r, live)
+    out = (f'<div class="ev-pm"><span class="num">#{iid}.{r["row"]["seq"]}</span><span>{ui.esc(m["act"] if m else "")}</span>'
+           f'<span class="num">{ui.esc(r["at"][11:16])}</span></div>'
+           f'<h2 tabindex="-1">{ui.esc(said.title(r["title"], r["how"]))}</h2>'
+           f'<a class="ev-el" href="{ui.base()}/issues/{iid}?back=/decisions">{ui.esc(r["issue"] or f"#{iid}")}</a>')
+    if r["got"]:
+        out += f'<div><p class="ev-lab">세션의 답</p><p>{_refs(conn, r["got"])}</p></div>'
+    out += "".join(_word_html(conn, w, label) for w, label in zip(r["words"], ("내가 한 말", "뒤집으며 한 말")))
+    if m and m["why"]:
+        with textlinks.by_decision(r["row"]):
+            out += f'<div><p class="ev-lab">다르게 한 까닭</p><p>{_refs(conn, m["why"])}</p></div>'
+    out += (f'<div><p class="ev-lab">뒤집으면 받는 곳</p><p><b>{ui.esc(who)}</b> — {ui.esc(what)}</p></div>'
+            '<div class="ev-opts" role="group" aria-label="보기">' + "".join(_opt(n, o, r) for n, o in enumerate(_said_opts(conn, r), 1)) + '</div>'
+            f'<div class="ev-more">{_note(r, "어떻게 할지")}</div>')
+    foot = ""
+    if st:
+        to, name = f"/issues/{st[3]}", "열기"
+        if new := r["now"]["row"] and tracker.get_decision(conn, r["now"]["row"]):
+            to, name = said.href(new["id"], day_of(conn, new["answered_at"])), "새 줄 보기"
+        foot = _stat(st) + f'<a class="ev-lnk" href="{ui.base()}{ui.esc(to)}">{name}</a>'
+    return f'<div class="ev-pan"><div class="ev-pb">{out}</div><div class="ev-pf" role="status">{foot}</div></div>'
 
 
 @textlinks.one_text()
@@ -344,10 +494,7 @@ def _panel(conn, token, r, *, live, reask, gone, st):
         who, what = _receiver(conn, r, live)
         out += (f'<div><p class="ev-lab">다른 보기를 누르면 받는 곳</p><p><b>{ui.esc(who)}</b> — {ui.esc(what)}</p></div>'
                 '<div class="ev-opts" role="group" aria-label="보기">' + "".join(_opt(n, o, r) for n, o in enumerate(ask.opts, 1)) + '</div>')
-        wrote = ask.prev["answer"] if r["flipped"] and not ask.prev["answer_opt"] else ""
-        more = (f'<details class="ev-note"{" open" if wrote else ""}><summary>{ui.icon("edit_note")}글로 적어 뒤집기{ui.icon("expand_more")}</summary>'
-                f'<textarea aria-label="어떻게 바꿀지" placeholder="어떻게 바꿀지 적는다">{ui.esc(wrote)}</textarea>'
-                '<button type="button" class="btn sm ghost" data-textflip>이 글로 뒤집기</button></details>')
+        more = _note(r, "어떻게 바꿀지")
         if reask:
             more += (f'<form class="rev" action="{ui.base()}/decisions/{r["did"]}/reopen" method="post">' + ui.hidden("token", token)
                      + f'<button type="submit" class="ev-lnk">{ui.icon("call_split")}다시 묻게 하기</button></form>')
@@ -368,7 +515,7 @@ def _panel(conn, token, r, *, live, reask, gone, st):
 
 def _row(conn, token, r, *, today, live, reask, gone, now):
     st, ask, prev = _state(r), r["ask"], r["ask"].prev if r["ask"] else None
-    big = r["group"] == "settled"
+    big, told = r["group"] in BIG, r["group"] == "said" and bool(ask)
     soon = SOON[(launch_day(conn, r["at"], now) - _date(now)).days] if _waits(conn, r, today) else ""
     attrs = {"data-row": r["key"], "data-did": r["did"], "data-q": r["q"], "data-reask": int(reask)}
     if ask:
@@ -376,14 +523,18 @@ def _row(conn, token, r, *, today, live, reask, gone, now):
                   "data-pick": (prev["answer_opt"] or 0) if prev is not None else ask.now,
                   "data-text": prev["answer"] if prev is not None and not prev["answer_opt"] else "",
                   "data-state": ask.line["flip_state"] if st else ""}
-    find = ui.find_attrs(f"{ask.addr if ask else r['issue_id']} {r['title']} {r['issue']}", (r["issue_id"],), r["key"])
+    if told:
+        attrs |= {"data-how": r["how"]}
+    find = ui.find_attrs(" ".join([ask.addr if ask else str(r["issue_id"]), r["title"], r["issue"], *(w.text for w in r.get("words", ()))]),
+                         (r["issue_id"],), r["key"])
     end = _stat(st) if st else f'<span class="ev-dk">{soon}</span>' if soon else ""
     return (f'<li class="ev-row{" ev-big" if big else ""}"' + "".join(f' {k}="{ui.esc(str(v))}"' for k, v in attrs.items()) + find + '>'
             f'<button type="button" class="ev-rm" data-nav-item><span class="ev-q ev-el"><span class="ev-no num">#{r["issue_id"]}</span>{ui.esc(r["title"])}</span>'
-            f'<span class="ev-pick">{ui.icon("check") if big else ""}<span class="ev-el">{ui.esc(r["pick"])}</span>'
+            f'<span class="ev-pick">{ui.icon("check") if big and not told else ""}<span class="ev-el">{ui.esc(r["pick"])}</span>'
             + (f'<span class="ev-ph ev-mut">{soon}</span>' if soon else "") + '</span></button>'
             + (f'<div class="ev-rs">{end}</div>' if end else "")
-            + f'<template>{_panel(conn, token, r, live=live, reask=reask, gone=gone, st=st)}</template></li>')
+            + '<template>' + (_bare_panel(conn, r) if r["group"] == "bare" else _said_panel(conn, r, live=live, st=st) if told
+                              else _panel(conn, token, r, live=live, reask=reask, gone=gone, st=st)) + '</template></li>')
 
 
 def _numbers(conn, lo, hi, today):
@@ -440,14 +591,33 @@ def _bands(conn, today, lo, hi):
     return out
 
 
-def render(conn, token, *, day, inside, now):
-    """`day`(주소의 글 그대로, 비면 오늘)의 한 장. 칩 줄과 필터 칸은 `decisions.render_page` 가 그린다."""
+def _target(conn, raw):
+    """주소의 `row`·`keep`(「시킨 말과 다르게」 알림이 가리킨 결정 번호) → 지금 결정 행. 번호가 바뀌었으면 새 행이고, 세션이 고쳐 남겨 물러난 줄이면 그 줄을
+    이은 지금 것이다. 숫자가 아니면 False(없던 셈 친다), 못 찾으면 None."""
+    if not re.fullmatch(r"[0-9]{1,12}", raw or ""):
+        return False
+    row = said.decision(conn, int(raw))
+    if row is None:
+        return None
+    line = conn.execute("SELECT * FROM settled WHERE did=? AND q=0", (row["id"],)).fetchone()
+    return tracker.get_decision(conn, settle.newest(conn, line)) if line is not None else row
+
+
+def render(conn, token, *, day, inside, now, row="", keep=""):
+    """`day`(주소의 글 그대로, 비면 오늘)의 한 장. `row` 가 가리킨 줄이 있으면 그 줄이 서는 날을 열고 그 판을 열 표식(`data-open-row`)을 단다.
+    `keep` 은 저장소 밖이어도 세울 줄만 말한다.
+    칩 줄과 필터 칸은 `decisions.render_page` 가 그린다."""
     import decisions
     today = _date(now)
+    want = _target(conn, row)
     d = pick_day(day, today)
+    if want and want["answered_at"]:
+        d = pick_day(min(day_of(conn, want["answered_at"]), today).isoformat(), today)
     is_today, (lo, hi) = d == today, window(conn, d, now)
-    gs = groups(conn, d.isoformat(), inside, now=now)
+    held_row = want or _target(conn, keep)
+    gs = groups(conn, d.isoformat(), inside, now=now, keep=held_row["id"] if held_row else 0)
     rows = [r for g in gs.values() for r in g]
+    spot = next((r["key"] for r in rows if want and r["did"] == want["id"]), "")
     live = decisions._live_issues(conn, sorted({r["issue_id"] for r in rows}))
     gone = decisions.gone_map(conn, [r["row"] for r in rows if r["row"]])
 
@@ -455,22 +625,23 @@ def render(conn, token, *, day, inside, now):
         return "/decisions?f=revert" + ("" if to == today else f"&amp;day={to}")
     prev, nxt = d - datetime.timedelta(days=1), d + datetime.timedelta(days=1)
     has_prev = prev >= today - datetime.timedelta(days=decisions.REVERT_DAYS)
-    back = "어제" if is_today else f"{prev:%m-%d}"
+    back = "어제" if is_today else f"{prev.month}월 {prev.day}일"
 
     def step(to, name, ic):
         return f'<a class="ev-ib" href="{ui.base()}{href(to)}" aria-label="{name}" title="{name}" data-keepq>{ui.icon(ic)}</a>'
-    flipped = sum(1 for r in rows if r["flipped"])
-    count = f"{len(rows)}건" + (f" 가운데 {flipped}건 뒤집음" if flipped else " — 틀린 것만 뒤집는다")
-    head = (f'<div class="ev-day ev-dk"><h2>{d.month}월 {d.day}일 저녁</h2>' + (step(prev, "앞 날", "chevron_left") if has_prev else "")
+    flipped, settled = sum(1 for r in rows if r["flipped"]), sum(r["group"] != "bare" for r in rows)     # 안 적힌 말은 뒤집을 것이 없다
+    count = f"{settled}건" + (f" 가운데 {flipped}건 뒤집음" if flipped else " — 틀린 것만 뒤집는다")
+    head = (f'<div class="ev-day ev-dk"><h2>{d.month}월 {d.day}일</h2>' + (step(prev, "앞 날", "chevron_left") if has_prev else "")
             + ("" if is_today else step(nxt, "다음 날", "chevron_right"))
-            + (f'<span class="ev-mut num" data-count>{count}</span>' if rows else "") + '</div>')
-    body = _bands(conn, today, lo, hi)
+            + (f'<span class="ev-mut num" data-count>{count}</span>' if settled else "") + '</div>')
+    lost = "" if want is False or spot else f'<p class="ev-lost" role="status">{ui.icon("info")}알림이 가리킨 줄을 못 찾았다</p>'
+    body = lost + _bands(conn, today, lo, hi)
     if not rows:
         when = "오늘" if is_today else f"{d.month}월 {d.day}일"
         body += (f'<div class="ev-void"><p>{ui.icon("check_circle")}{repo_state.josa(when, "은", "는")} 그대로 두면 된다.</p>'
-                 '<p class="ev-mut">세션이 묻지 않고 정한 것이 생기면 저녁에 여기로 모인다.</p>'
-                 + (f'<a class="btn sm ghost" href="{ui.base()}{href(prev)}" data-keepq>{back} 저녁 것 보기</a>' if has_prev else "") + '</div>')
-    mark = f'<span class="ev-end ev-ph ev-mut num">{d:%m-%d} 저녁</span>'          # 폰은 날짜 줄이 없어 첫 묶음 머리가 날을 말한다
+                 '<p class="ev-mut">세션이 묻지 않고 정한 것이 생기면 여기로 모인다.</p>'
+                 + (f'<a class="btn sm ghost" href="{ui.base()}{href(prev)}" data-keepq>{back} 것 보기</a>' if has_prev else "") + '</div>')
+    mark = f'<span class="ev-end ev-ph ev-mut num">{d:%m-%d}</span>'          # 폰은 날짜 줄이 없어 첫 묶음 머리가 날을 말한다
     made = {r["made"]["id"] for r in rows if r["made"]}
     for g, items in gs.items():
         tail = _numbers_html(_numbers(conn, lo, hi, is_today), made, inside, bool(items)) if g == "outside" else ""
@@ -481,18 +652,18 @@ def render(conn, token, *, day, inside, now):
                  + (f'<span class="ev-mut" data-flipped>뒤집음 <span class="num">{ch}</span></span>' if ch else "") + mark)
         mark = ""
         ul = "<ul>" + "".join(_row(conn, token, r, now=now, today=is_today, live=live, gone=gone.get(r["did"], ()),
-                                   reask=bool(r["ask"]) and not r["q"] and not _locked(conn, r["row"])) for r in items) + "</ul>" if items else ""
+                                   reask=bool(r["ask"]) and not r["q"] and g != "said" and not _locked(conn, r["row"])) for r in items) + "</ul>" if items else ""
         if g in FOLDED:
             body += (f'<details class="ev-g" data-group="{g}" data-wd-fgroup data-keep-tab="ev-{g}"><summary class="ev-gh" data-nav-item>{title}'
                      f'{ui.icon("expand_more")}</summary>{ul}</details>')
         else:
             body += f'<section class="ev-g" data-group="{g}" data-wd-fgroup><h3 class="ev-gh">{title}</h3>{ul}{tail}</section>'
-    links = f'<a class="ev-lnk" href="{ui.base()}{href(prev)}" data-keepq>{back} 저녁 것 보기</a>' if rows and has_prev else ""     # 빈 날은 위 단추가 간다
+    links = f'<a class="ev-lnk" href="{ui.base()}{href(prev)}" data-keepq>{back} 것 보기</a>' if rows and has_prev else ""     # 빈 날은 위 단추가 간다
     if not is_today:
-        links += f'<a class="ev-lnk" href="{ui.base()}{href(today)}" data-keepq>오늘 저녁 것 보기</a>'
+        links += f'<a class="ev-lnk" href="{ui.base()}{href(today)}" data-keepq>오늘 것 보기</a>'
     body += f'<p class="ev-tail ev-ph">{links}</p>' if links else ""
     return (f'<div class="ev" data-ev data-day="{d}" data-grace="{decisions.BULK_GRACE_SECONDS}" data-token="{ui.esc(token)}"'
-            f' data-seen="{ui.base()}/decisions/seen">{head}<div class="ev-two"><div class="ev-col" data-ev-list>{body}</div>'
+            f' data-seen="{ui.base()}/decisions/seen"' + (f' data-open-row="{spot}"' if spot else "") + f'>{head}<div class="ev-two"><div class="ev-col" data-ev-list>{body}</div>'
             '<aside class="ev-col" data-ev-pane aria-label="정한 것 하나"></aside></div></div>')
 
 

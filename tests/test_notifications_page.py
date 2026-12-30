@@ -1042,3 +1042,29 @@ def test_route_pref_round_trip_preserves_old_mutes(monkeypatch):
         assert tracker.setting_get(conn, "notify.mute_kinds") == ""
     finally:
         conn.close()
+
+
+# ---- 「시킨 말과 다르게」(이슈 #20836) — 결정처럼 울리지만 답할 것은 아니다 ----
+
+def _said_off(conn, n=1):
+    import json
+    conn.execute("INSERT INTO notification(at, kind, title, body, prio, sent, refs) VALUES(?,?,?,?,?,1,?)",
+                 (f"2026-08-21T12:0{n}:00", "said_off", f"게이트 {n}은 안 한다", "시킨 말과 다르게 · #7\n까닭", 4, json.dumps({})))
+    conn.commit()
+
+
+def test_said_off_row_does_not_ask_for_an_answer(conn):
+    _said_off(conn)
+    html = notifications.render_page("tok")
+    row = html[html.index('class="row nrow'):].split("</div></div>")[0]
+    assert "갈래: 답 필요" not in row and 'title="시킨 말과 다르게"' in row and ">undo<" in row
+    assert 'data-lane="ask"' in row                         # 갈래(받는 방식과 거르기)는 그대로다
+
+
+def test_said_off_is_not_counted_as_something_to_answer(conn):
+    _said_off(conn)
+    html = notifications.render_page("tok")
+    assert "답 필요·이상 0건" in html and "그 밖 1건 안 읽음" in html and "결과·기록" not in html.split("data-wd-readall")[0].split("card-title")[-1]
+    assert 'data-wd-readall data-n="1"' in html
+    notify.emit("decision", "결정 필요", now="2026-08-21T12:08:00", conn=conn)
+    assert "답 필요·이상 1건" in notifications.render_page("tok")

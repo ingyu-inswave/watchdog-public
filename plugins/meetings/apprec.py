@@ -664,6 +664,9 @@ def doc_at(meta):
     return at_of(name) if isinstance(name, str) else ""
 
 
+DOC_MARKS = ("rec_at", "rec_size", "rec_name")      # 글을 새로 쓸 때 함께 옮기는 `doc_marks` 의 칸 — 빠지면 사본을 못 알아본다
+
+
 def doc_marks(rec):
     """앱 녹음으로 만드는 글의 메타에 적을 칸 — `rec.json` 이 지워진 뒤에도 같은 녹음의 사본을 알아본다. `rec_name` 은 폰의
     원래 파일 이름이다(`orig_name` 은 id 가 붙은 inbox 이름이라 전사 백업 글과 이름으로 못 견준다)."""

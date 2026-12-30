@@ -80,7 +80,7 @@ def _bare_net_calls(path):
 def test_there_are_scripts_to_check():
     """대상이 0건이면 아래 전수 검사가 조용히 통과한다(fail-open)."""
     assert len(_python_scripts()) >= 30
-    assert len(SESSION_CLIS) == 38          # 판 B(#2294)가 `executor`·`submit` 을 걷고 `merge-bump`(이슈 #2362)로 29, `show`(이슈 #20059)로 30, 조수 둘(이슈 #20111)로 32, `pc`(이슈 #20228)로 33, `pc-run`(이슈 #20228 판 3)으로 34, `issue-secret`·`secret-run`(이슈 #20726)으로 36, `fetch`·`door`(이슈 #20757)로 38
+    assert len(SESSION_CLIS) == 39          # 판 B(#2294)가 `executor`·`submit` 을 걷고 `merge-bump`(이슈 #2362)로 29, `show`(이슈 #20059)로 30, 조수 둘(이슈 #20111)로 32, `pc`(이슈 #20228)로 33, `pc-run`(이슈 #20228 판 3)으로 34, `issue-secret`·`secret-run`(이슈 #20726)으로 36, `fetch`·`door`(이슈 #20757)로 38, `issue-said`(이슈 #20836)로 39
 
 
 def test_no_private_token_reader():
@@ -248,6 +248,7 @@ def form_console():
     ("issue-answer", ["7.1", "2"]),
     ("issue-answer", ["7", "--all-default"]),
     ("issue-decided", ["7", "갈림길", "--chose", "가"]),
+    ("issue-said", ["7", "c0000abcd", "그대로", "고쳤다"]),
     ("issue-wait-decision", ["7"]),
     ("issue-log", ["7", "한 줄"]),
     ("issue-new", ["새 이슈", "--size", "S", "--owner", "me"]),

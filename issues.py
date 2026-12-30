@@ -85,6 +85,7 @@ import condwake  # 기다림의 깨울 대상 표지(이슈 #20348) — condwake
 import farwait     # 다른 PC 를 기다리며 맡겨 둔 것(이슈 #20676) — farwait 는 tracker 만 싣는다
 import pan_ledger  # 판 장부(이슈 #1779) — 다시 등록 때 상태 줄을 옮긴다. pan_ledger 는 issues 를 안 부른다
 import plugin_registry  # 이슈 채팅 카드 조각(⑦ `issue.chat_card`, 판 G)
+import scopeout  # 합격선의 「밖」 맞추기(이슈 #20836)
 import secretary_ledger  # 조수 원장(이슈 #20111) — 표준 라이브러리만 싣는다
 import sessionchat
 import sessguard
@@ -273,7 +274,22 @@ def _src_frag(row):
     if row["source_url"].startswith(_LINK_PREFIXES):
         orig = (f' · 원본 <a href="{ui.addr(ui.esc(row["source_url"]))}">'
                 f'{ui.esc(row["source"])}</a>')
-    return f" · 출처 {body}{orig}{_auto_frag(row)}"
+    return f" · 출처 {body}{orig}{_auto_frag(row)}{_origin_frag(row)}"
+
+
+def _origin_frag(row):
+    """「 · 온 곳 …」(이슈 #20856 설계 4.3) — 정리한 글에서 온 이슈의 메모와 녹음. 제공자 `issue_seed` 가 없거나 죽으면 빈 글이라
+    상세 쪽은 그대로 선다. `href` 가 빈 글이면 지운 것이라 링크가 없다."""
+    origin = plugin_registry.provider_method("issue_seed", "origin")
+    if origin is None:
+        return ""
+    try:
+        parts = [f'<a href="{ui.addr(ui.esc(o["href"]))}">{ui.esc(o["label"])}</a>' if o["href"] else ui.esc(o["label"])
+                 for o in origin(row["id"])]
+    except Exception as e:  # noqa: BLE001 — 예외 글에 메모 글이 섞일 수 있어 갈래 이름만 남긴다
+        print(f"[issues] #{row['id']} 의 온 곳을 읽지 못했다 — {type(e).__name__}", file=sys.stderr)
+        return ""
+    return " · 온 곳 " + " · ".join(parts) if parts else ""
 
 
 def _auto_frag(row):
@@ -992,7 +1008,8 @@ _FRAG_SPAWN = (
 _SRC_MID_BLOCK = (
     '\n## 사람 글 번호\n'
     '- 사람 글 때문에 `issue-new`·`issue-followup` 을 부르면 그 글 머리 「[관제소 이슈 #… 대화 c…… · 사용자가 보냄 · …]」의 '
-    '대화 번호를 `--src-mid <대화 번호>` 로 붙인다 — 안 붙이면 그 이슈는 사람이 바란 일이 아니라 세션이 연 이슈로 갈린다.\n')
+    '대화 번호를 `--src-mid <대화 번호>` 로 붙인다 — 안 붙이면 그 이슈는 사람이 바란 일이 아니라 세션이 연 이슈로 갈린다.\n'
+    '- 사람 글과 글로 적은 결정 답은 받은 턴에 `issue-said` 로 처리를 남긴다. 다른 이슈로 넘김, 일부만, 미룸, 안 함이면 까닭을 적는다.\n')
 
 
 def _frag_no_continue(iid, cid, bin_=None):
@@ -1529,10 +1546,19 @@ def _pc_block(row, mode):
 def session_prompt(row, mode="do", coming=False):
     """`_session_prompt` 의 글. 다른 PC 에서 옮겨 온 뒤 첫 회차면 그 사정을 적은 절이 뒤에 붙는다(이슈 #20676, `pcmove.moved_note`)."""
     import pcmove       # 함수 안 — 다른 PC 가 있을 때만 읽을 것이 있다
-    return _session_prompt(row, mode, coming) + pcmove.moved_note(row)
+    try:                # 절마다 여닫지 않고 하나를 같이 쓴다 — 상세 화면이 이 글을 그린다(`tests/test_db_opens.py`, 이슈 #20862)
+        conn = tracker.connect()
+    except sqlite3.Error:
+        conn = None     # 못 열면 절마다 스스로 열어 보고, 안 되면 그 절만 빠진다
+    try:
+        text = _session_prompt(row, mode, coming, conn)
+    finally:
+        if conn is not None:
+            conn.close()
+    return text + pcmove.moved_note(row)
 
 
-def _session_prompt(row, mode="do", coming=False):
+def _session_prompt(row, mode="do", coming=False, conn=None):
     """사람 발사 폼(이슈 상세 머리 줄 아래 「옵션 바꿔 띄우기」 접이) textarea 기본값 — spec 템플릿 그대로. 부류 라벨은
     tracker.KIND_LABEL, 없는 값(태그·마감·약속일)은 '-'.
 
@@ -1591,7 +1617,7 @@ def _session_prompt(row, mode="do", coming=False):
     # 이어달리기 회차(이슈 #1674)는 최신 `[잔여 본문]` 을 줄바꿈 그대로 본문 **앞**에 세운다 — 로그 목록 한 줄에 묻으면
     # 이번 회차의 가장 중요한 지시가 가장 안 보이고, 1회차 본문(「새 워크트리를 만든다」)과 어긋날 때 무엇이 우선인지
     # 말하는 자리가 없다(#1654 2회차 실측). 회차가 아니면 종전 머리 그대로다.
-    cur = _current_handoff(row["id"])
+    cur = _current_handoff(row["id"], conn)
     import tooltoken   # 함수 안 — 바깥 도구가 넣은 이슈의 본문 머리(이슈 #20434 판 2). 나머지 이슈는 본문 그대로
     lead = (f'## 이번 회차 — 아래 이슈 본문보다 이 지시가 우선\n\n{cur["body"]}\n\n'
             '## 이슈 본문 (처음 발사 때 글 — 위 「이번 회차」 지시가 우선)\n\n') if cur else ''
@@ -1672,15 +1698,15 @@ def _session_prompt(row, mode="do", coming=False):
             '- 리포트가 한 건도 없으면 닫히지 않는다 — 리포트가 어울리지 않는 작은 작업만 `--no-report "<사유>"` 로 닫는다.\n'
             '- 중간에 막혔거나 사용자 결정을 기다리는 상태면 닫지 말고 그대로 두어라.'
         )
-    ctx, tail = _projects_context(row)
+    ctx, tail = _projects_context(row, conn)
     # 머리(제목·본문·태그)와 블록(로그·채팅·상류·의존)은 사람 글이다 — `protect` 로
     # 감싸 그 속 `{wd_…}` 가 실행기의 채우기를 지나도 글자 그대로 남게 한다(이슈 #1153). 지침과 꼬리, 프로젝트 맥락과
     # 첨부 절은 기계 자리표시를 담는다 — 뒤의 둘은 그 안의 사람 글을 스스로 감싼다.
     P = prompt_pieces.protect
-    return (ctx + P(head) + _files_block(row["id"]) + P(_logs_block(row["id"], lifted=cur["id"] if cur else None)
+    return (ctx + P(head) + _files_block(row["id"], conn) + P(_logs_block(row["id"], lifted=cur["id"] if cur else None, conn=conn)
                                  + _chat_block(row["id"])
-                                 + _upstream_block(row["id"]) + _deps_block(row["id"]))
-            + instr + _pc_block(row, mode) + tail)
+                                 + _upstream_block(row["id"], conn) + _deps_block(row["id"], conn))
+            + _said_block(row["id"], conn) + instr + _pc_block(row, mode) + tail)
 
 
 # 발사 프롬프트에 싣는 결정 로그 상한 — 로그는 한 줄 필드라 보통 짧지만,
@@ -1888,17 +1914,24 @@ SCOPE_ECHO_MAX = 600
 PROMPT_SIBS_MAX = 5
 
 
-def _files_block(iid):
+@contextlib.contextmanager
+def _conn_or_open(conn):
+    """발사문의 절이 쓸 연결 — 받은 것은 그대로 쓰고 닫지 않는다. 안 받았으면 열고 닫는다."""
+    if conn is not None:
+        yield conn
+        return
+    with contextlib.closing(tracker.connect()) as own:
+        yield own
+
+
+def _files_block(iid, conn=None):
     """발사 프롬프트의 첨부 절(이슈 #70 4항 — '' 또는 '\\n첨부 파일…\\n').
     사람 글(설명·이름)은 감싸져 나온다 — 받는 자리가 또 감싸면 `{wd_curl}` 이 안 채워진다. 첨부를 올리는 목적이 "세션이 참고하라"는 것이라, 내려받기 명령을
     프롬프트에 그대로 싣는다. 조회 실패는 '' — 첨부가 없어도 발사는 되어야
     한다(_logs_block 과 같은 격리 원칙)."""
     try:
-        conn = tracker.connect()
-        try:
+        with _conn_or_open(conn) as conn:
             rows = tracker.files_for(conn, iid)
-        finally:
-            conn.close()
     except sqlite3.Error:
         return ""
     return issue_file_view.prompt_block(iid, rows)
@@ -1930,7 +1963,7 @@ def _req_check_instr(row):
 HANDOFF_MOVED_PREFIX = "[인계] 잔여를 후속 #"
 
 
-def _current_handoff(iid):
+def _current_handoff(iid, conn=None):
     """이어달리기 이번 회차의 인계문(이슈 #1674) — 가장 최근 `[잔여 본문]` 로그 행 `{"id", "body"}`, 없으면 None.
 
     그 뒤에 닫기 줄(`[완료]`·`[절단]`·`[인계]` — `tracker.END_KINDS` 머리)이 있으면 그 인계문은 이미 지나간 회차라 None 이다
@@ -1941,12 +1974,9 @@ def _current_handoff(iid):
     결정 로그 절에 감싸여 실린다."""
     import askcopy     # 함수 안 — `_logs_block` 과 같은 까닭
     try:
-        conn = tracker.connect()
-        try:
+        with _conn_or_open(conn) as conn:
             entries = tracker.logs(conn, iid)
             me = askcopy.me(conn)
-        finally:
-            conn.close()
     except sqlite3.Error:
         return None
     ends = tuple(f"[{k}]" for k in tracker.END_KINDS)
@@ -1970,7 +2000,7 @@ def _current_handoff(iid):
     return None
 
 
-def _logs_block(iid, lifted=None):
+def _logs_block(iid, lifted=None, conn=None):
     """발사 프롬프트의 결정 로그 절('' 또는 '\\n결정 로그…\\n'). 최근이 위
     (화면과 같은 순서), PROMPT_LOG_MAX 초과분은 건수만 밝힌다 — 세션은
     이슈 URL 로 전체를 볼 수 있다. 조회 실패는 '' — 로그가 없어도 발사는
@@ -1998,13 +2028,10 @@ def _logs_block(iid, lifted=None):
     import askcopy     # 함수 안 — `session_prompt` 의 tooltoken 과 같은 까닭
     import tooltoken
     try:
-        conn = tracker.connect()
-        try:
+        with _conn_or_open(conn) as conn:
             entries = tracker.logs(conn, iid)
             ask = askcopy.row(conn, iid) if entries else None
             me = askcopy.me(conn) if entries else ""
-        finally:
-            conn.close()
     except sqlite3.Error:
         return ""
     if not entries:
@@ -2110,7 +2137,7 @@ def _chat_block(iid):
 PROMPT_UPSTREAM_MAX = 10
 
 
-def _upstream_block(iid):
+def _upstream_block(iid, conn=None):
     """발사 프롬프트의 상류 지침 절(이슈 #107 1항 — '' 또는 '\\n상류 지침…\\n').
 
     부모 사슬은 대개 이미 닫혀 있어 _projects_context 의 열린 형제 목록에 안
@@ -2121,13 +2148,10 @@ def _upstream_block(iid):
     등가 테스트가 고정한 성질, _logs_block 과 같은 격리 원칙). 다른 팀원이 쓴 줄은 `_logs_block` 처럼 감싼다(이슈 #20519)."""
     import askcopy     # 함수 안 — `_logs_block` 과 같은 까닭
     try:
-        conn = tracker.connect()
-        try:
+        with _conn_or_open(conn) as conn:
             entries = tracker.upstream_guidance(conn, iid)
             asks = {a: askcopy.row(conn, a) for a in {e["issue_id"] for e in entries}}
             me = askcopy.me(conn) if entries else ""
-        finally:
-            conn.close()
     except sqlite3.Error:
         return ""
     if not entries:
@@ -2142,15 +2166,12 @@ def _upstream_block(iid):
             '유효한 맥락이다):\n' + "\n".join(lines) + '\n')
 
 
-def _deps_block(iid):
+def _deps_block(iid, conn=None):
     """발사 프롬프트의 선행 절('' 또는 '\n선행 이슈…\n' — 이슈 #192).
     무선행·조회 실패는 '' — 종전 프롬프트와 바이트 동일(_upstream_block 계약)."""
     try:
-        conn = tracker.connect()
-        try:
+        with _conn_or_open(conn) as conn:
             deps = tracker.deps_of(conn, iid)
-        finally:
-            conn.close()
     except sqlite3.Error:
         return ""
     if not deps:
@@ -2161,6 +2182,17 @@ def _deps_block(iid):
     return ('\n선행 이슈(이 이슈가 기다리는 것 — 미완 선행에 걸린 부분은 '
             '착수 불가일 수 있다, 그 부분은 건너뛰고 보고하라):\n'
             + "\n".join(lines) + '\n')
+
+
+def _said_block(iid, conn=None):
+    """발사문의 「처리를 남길 사람 말」 절(이슈 #20836, `said.prompt_block`). 사람 글은 그 안에서 감싸고 명령은 `{wd_bin}` 을 담아
+    `protect` 밖에 둔다. 조회 실패는 '' — 발사를 막지 않는다."""
+    import said       # 함수 안 — said 가 이 모듈을 부른다
+    try:
+        with _conn_or_open(conn) as conn:
+            return said.prompt_block(conn, iid)
+    except sqlite3.Error:
+        return ""
 
 
 # ── 발사 전 이정표(이슈 #107 5항 b층) ──────────────────────────────────
@@ -2426,15 +2458,14 @@ def parse_split_plan(text):
     return out
 
 
-def _projects_context(row):
+def _projects_context(row, conn=None):
     """(헤더, 꼬리 지침) — 연결 프로젝트 **전부**(2026-08-14 사용자 결정)를
     블록으로 잇는다. 헤더는 base 앞(맥락 → 이슈 → 지침 순서로 읽히게), 갱신
     지침은 base 의 지침 뒤 꼬리. 연결 없음·조회 실패는 ('','') — 프로젝트
     맥락이 없어도 발사는 되어야 한다(카드 격리와 같은 원칙)."""
     bin_ = "{wd_bin}"  # 발사문 — 실행기가 채운다(이슈 #1153)
     try:
-        conn = tracker.connect()
-        try:
+        with _conn_or_open(conn) as conn:
             projs = tracker.projects_of_issue(conn, row["id"])
             if not projs:
                 return "", ""
@@ -2447,8 +2478,6 @@ def _projects_context(row):
                     tracker.persons(conn, proj["id"]),
                     files=tracker.project_files_for(conn, proj["id"])))
                 keys.append(proj["key"])
-        finally:
-            conn.close()
     except sqlite3.Error:
         return "", ""
     lines = "\n".join(
@@ -5045,8 +5074,9 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 작성칸(이슈 #1080)은 기록 머리 바로 아래의 접이 「기록 쓰기」다(이슈 #20621 결정 10) — 새것이 위라 쓰는 칸도 위다. 댓글·결정 기록 /
     # 후속 등록 탭 둘, 기록이 기본. 세션이 있으면 글 칸 아래 「대화 열기」(이슈 #2245 — 세션에 보내기는 대화 면이 맡는다).
     found, found_note = commits.discover(row["id"])     # 화면 한 장에 한 번 — 타임라인과 문서 칸이 같이 쓴다
+    src = _src_frag(row)                                # 화면 한 장에 한 번 — 타임라인과 머리의 ⋯ 가 같이 쓴다(온 곳이 파일을 읽는다)
     tl_html, n_records = timeline.section(token, row["id"], log_item=log_item, dec_log=dec_log, found=(found, found_note),
-                                          src_frag=_src_frag(row), editlog=editlog, agents=agents,
+                                          src_frag=src, editlog=editlog, agents=agents,
                                           keep=(("back", "issue"), ("iback", back)))
     tl_sec = ('<section class="card isec tlsec" aria-label="기록" data-foldbox="tl">' + timeline.head(n_records)
               + _composer(token, row, back, talkview.talk_go(row["id"], sessions, agents))
@@ -5055,7 +5085,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 머지 띠. 나머지 정보 줄은 ⋯ 안이다. 꼬리 줄의 기록 수가 타임라인 셈이라 여기서 짓는다.
     work = _work_of(chain_st)
     start_line = f'<p class="meta">일 시작 {ui.esc(workspan.span_lines(work)["start"])}</p>' if work else ""
-    metas = (f'<p class="meta">등록 {ui.ts(row["created"], both=True)} · 수정 {ui.ts(row["updated"], both=True)}{_src_frag(row)}</p>'
+    metas = (f'<p class="meta">등록 {ui.ts(row["created"], both=True)} · 수정 {ui.ts(row["updated"], both=True)}{src}</p>'
              + start_line + plan_line + branch_line + proj_line + ms_line + support_line + parent_line + _usage_line(row["id"]))
     panels = _value_panels(token, row, team=team_side, projs=projs, linked=linked, repo=repo, judged=judged, rows=reg[0])
     head = ('<div class="card id-head"><div class="id-hrow">'
@@ -5307,7 +5337,7 @@ def _bound_assignee(conn, sid):
     return who.pop() if len(who) == 1 else tracker.console_login(conn)
 
 
-def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
+def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None, dedup=True):
     """`handle_create` 의 담기 알맹이 → (iid, 거절 사유, 귀띔). 사유가 있으면 아무것도 안 만들었다(iid None).
 
     다듬어 담기(`refine`)의 재해석 발사는 여기서 하지 않는다 — 부르는 쪽 몫이다. 새 이슈 판의 한 번 길
@@ -5315,7 +5345,8 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
     (r1 점검 문항 23). `parent`+`now` 거절은 `handle_create` 가 연결 앞에서 먼저 잰다(새 이슈 판은 두 칸을 싣지 않는다).
     `src_detail` 은 화면 폼이 심는 출처 글(`web`) — CLI 가 헤더로 심은 `cli` 는 덮지 않는다. `repo` 는 저장소를 정해 주는
     화면이 준 키다(이슈 #20028, 빈 글은 「어느 저장소도 아니다」) — 주면 폼의 태그가 빈 글이어도 등록 기본 태그로 안 돌아가고, 제목이 같아도
-    저장소가 다른 이슈는 다른 일이라 10초 가드가 안 잡는다. None 이면 그런 화면이 아니다."""
+    저장소가 다른 이슈는 다른 일이라 10초 가드가 안 잡는다. None 이면 그런 화면이 아니다. `dedup` 이 거짓이면 10초 가드를 안 쓴다 —
+    정리한 글에서 만드는 창(이슈 #20856)은 고른 주제가 다르면 제목이 같아도 다른 이슈이고, 두 번 누름은 제 열쇠로 막는다."""
     # API 구동기의 상자가 보낸 등록(이슈 #20643) — 띄우지 않는 새 이슈 하나만 만든다. 다른 요청은 `box` 가 거짓이라 그대로다
     box = bool(driver.pins())
     box_from = None
@@ -5356,7 +5387,7 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
         return None, why, "프로젝트 키를 확인해라"
     if box and (why := disposition.box_team_why(conn, box_sid, tags)):
         return None, why, ""
-    iid = tracker.recent_by_title(conn, _f(form, "title"))
+    iid = tracker.recent_by_title(conn, _f(form, "title")) if dedup else None
     if iid is not None and repo is not None and repos.issue_tag_repo(conn, iid) != repo:
         iid = None
     if box and iid is not None:     # 이미 있는 이슈의 번호를 알려 주지도, 담당을 바꾸지도 않는다
@@ -5389,7 +5420,14 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
         row = tracker.get(conn, iid)
         if row is not None and row["owner"] == "":
             tracker.update(conn, iid, owner="claude")
+    _entrusted(conn, iid)
     return iid, "", ""
+
+
+def _entrusted(conn, iid):
+    """조수가 사람 글(`--src-mid`)을 이슈 `iid` 에 맡겼으면 그 글의 처리를 남긴다(이슈 #20836, `said.entrusted`)."""
+    import said    # 함수 안 — said 가 이 모듈을 부른다
+    said.entrusted(conn, iid)
 
 
 def _open_child(conn, iid):
@@ -6693,6 +6731,9 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
     잰다). 닫히는 순간 덧붙인 말이 묻히지 않게 한다. 통과하면 조수 이슈(부모)에 `[임시 조수 결과] #<자식> <닫기 글 첫 줄>` 을
     남기고 알림 「임시 조수가 끝냈다」 하나를 낸다(여는 주소 `/secretary/<자식>`). 사슬 완주·다음 판 알림은 그 알림이 대신한다.
 
+    **사람 말의 처리(이슈 #20836):** 처리가 없는 사람 말이 있으면 409 로 거절한다(`said.close_gate`). 이미 끝난 이슈의 다시 닫기와 재해석
+    세션의 닫기(발사 기록 `[재해석]` 이 있는 이슈)는 안 막고, 설정 `said.gate` 를 끄면 안 잰다.
+
     **받은 이슈(이슈 #20414):** `to=<N>` 은 인계로 닫을 때 이미 있는 이슈 #N 이 일을 받았다는 기록이다. `--end 인계` 와만 받고,
     있는 다른 이슈여야 한다(아니면 409). 닫기 줄 끝에 `donefacts.recv_mark`(「(받은 이슈 #N)」)를 붙여 목록이 그 번호를
     후속으로 잇는다 — 없으면 「막힘 · 받은 이슈 모름」이다. 인계로 닫는데 자식도 `[인계]` 줄의 번호도 없으면 막지 않고
@@ -6877,6 +6918,14 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                 # 판 장부(이슈 #1779) — 남은 판이 있으면 세션 길로 닫지 않는다. 문지기 순서는 미응답 결정 → 등록
                 # 물음 → 판 장부다(답 없는 `[판 안 함]` 결정도 결정 거절문에 먼저 걸린다 — 순서를 바꾸지 않는다).
                 refused = pan_ledger.close_gate(conn, iid, bin_)
+                if refused:
+                    return 409, refused
+                # 사람 말의 처리(이슈 #20836). 재해석 세션은 그 말을 받은 세션이 아니고 `issue-said` 를 칠 허가도 없다(`reinterpret_allow`) — 막으면
+                # 새 번호만 생기고 원 이슈가 열린 채 남는다. 안 적힌 말은 사람 화면이 드러낸다.
+                import said    # 함수 안 — said 가 이 모듈을 부른다
+                # 사유 글은 아무나 칠 수 있어 발사 기록(`_launch_reinterpret` 의 `[재해석]` 줄)까지 본다.
+                redo = (no_report, end) == (REDO_WHY, "인계") and any(e["text"].startswith("[재해석]") for e in tracker.logs(conn, iid))
+                refused = "" if redo else said.close_gate(conn, iid, bin_)
                 if refused:
                     return 409, refused
             if row["state"] != "done" and end not in tracker.END_KINDS:
@@ -7360,6 +7409,7 @@ def handle_followup(iid, form):
 REINTERPRET_GUARD_SEC = 600
 
 
+REDO_WHY = "재해석 재등록"       # 재해석 세션이 원 이슈를 닫을 때의 리포트 생략 사유 — `handle_close_api` 가 이 글로 그 닫기를 알아본다
 # 재해석·판 짜기 세션이 채우는 자리 — 허용 규칙에서만 `*` 가 된다
 ONCE_HOLES = ("<새 제목>", "<NEW>", "<배경 / 할 일 / 합격선>")
 # 두 세션은 `claude -p` 라 물을 사람이 없다. 새로 깐 관제소에서는 여기 적힌 것만 열린다(이슈 #20771)
@@ -7379,10 +7429,10 @@ def _redo_cmds(row, tmp):
     bin_, iid, cid = "{wd_bin}", row["id"], _fragment_of(row)
     if cid:
         return (f'{bin_}/issue-log {cid} "[조각 #{iid} 발견] <새 제목> — <배경 / 할 일 / 합격선>"',
-                f'{bin_}/issue-close {iid} "재해석 재등록 → 조정 #{cid} 발견" --keep-session --no-report "재해석 재등록" --end 인계',
+                f'{bin_}/issue-close {iid} "재해석 재등록 → 조정 #{cid} 발견" --keep-session --no-report "{REDO_WHY}" --end 인계',
                 prompt_pieces.notify_cmd(f"재해석 발견 등록: #{iid} → 조정 #{cid}", url=f"{OPS_SVC_BASE}/issues/{cid}"))
     return (f'{bin_}/issue-followup {iid} "<새 제목>" --body-file {tmp} --no-launch --replace "재해석 재등록 — 원 이슈를 닫고 새 번호로 갈아탄다"',
-            f'{bin_}/issue-close {iid} "재해석 재등록 → #<NEW>" --keep-session --no-report "재해석 재등록" --end 인계',
+            f'{bin_}/issue-close {iid} "재해석 재등록 → #<NEW>" --keep-session --no-report "{REDO_WHY}" --end 인계',
             prompt_pieces.notify_cmd(f"재해석 등록: #{iid} → #<NEW>", url=f"{OPS_SVC_BASE}/issues/<NEW>"))
 
 
@@ -7720,14 +7770,15 @@ def handle_milestone_launch(iid, form):
     return 302, "", f"/issues/{iid}"
 
 
-def handle_scope_api(iid, text):
+def handle_scope_api(iid, text, *, not_same=""):
     """POST /issues/<id>/scope — 착수 세션이 승인받은 이번 판 합격선을 이슈
     본문에 박는다(이슈 #487, CLI `bin/issue-scope`). milestone 과 같은 계약
     (헤더 토큰 + raw 본문).
 
     이 구획의 유무가 `handle_handoff_api` 의 갈림길이다 — 있으면 합격선 안
     잔여를 새 번호 없이 이어붙이고, 없으면 종전대로 후속 이슈를 만든다.
-    받은 글의 표지 줄은 `marked_text` 가 고른다(이슈 #2173 — 맨 앞·끝 한 쌍은 벗기고 남으면 400)."""
+    받은 글의 표지 줄은 `marked_text` 가 고른다(이슈 #2173 — 맨 앞·끝 한 쌍은 벗기고 남으면 400).
+    `- 밖:` 칸(`issue-scope --out`)이 열린 이슈가 이미 하는 일이면 422 다(이슈 #20836, `not_same` 은 지나는 번호 `2684,2690`)."""
     text, refused = marked_text(text, SCOPE_BEGIN, SCOPE_END)
     if not text:
         return 400, "합격선이 비었다 — 아무것도 바꾸지 않았다"
@@ -7739,6 +7790,9 @@ def handle_scope_api(iid, text):
             row = tracker.get(conn, iid)
             if row is None:
                 return 404, f"없는 이슈다: #{iid}"
+            done = scopeout.scope_refusal(conn, iid, text, not_same=_not_same(not_same))
+            if done:
+                return 422, done
             new_body = apply_scope(row["body"], text)
             if not tracker.update(conn, iid, body=new_body):
                 return 500, f"본문을 바꾸지 못했다: #{iid}"
@@ -11764,9 +11818,20 @@ def _show_refusal_message(bad):
     return "\n".join(lines)
 
 
-def _cli_decision_refusal(iid, text, *, approve=""):
+def _not_same(value):
+    """`not_same` 칸(`2684,2690`) → 번호 튜플. 세션이 「같은 일이 아니다」로 지나는 번호다(이슈 #20836)."""
+    return tuple(int(n) for n in re.findall(r"\d{1,9}", value or ""))
+
+
+def _scope_card(text):
+    """합격선 결정인가 — 제목이나 원문 머리(첫 「 — 」 앞)에 「합격선」이 있다(이슈 #20836)."""
+    head = text[len(tracker.DECISION_PREFIX):].strip().split("\n", 1)[0].split(" — ", 1)[0]
+    return "합격선" in head or "합격선" in tracker.parse_decision(text)["title"]
+
+
+def _cli_decision_refusal(iid, text, *, approve="", not_same=()):
     """세션 CLI 가 올린 `[결정 필요]` 글의 검사 한 벌 → 거절문(422 본문), 받으면 ''. 결정이 아닌 글과 사람 폼(`web`)·배치
-    (`merge_worker` 의 선택지 없는 카드)는 대상 밖이라 '' 이다. `approve` 는 승인 카드의 종류(`decisions.lint_decision`)다. DB 오류(`sqlite3.Error`)는 부르는 쪽이 받는다. 로그 추가(`handle_log`)와 미리 검사(`handle_log_check`)가 함께 쓴다.
+    (`merge_worker` 의 선택지 없는 카드)는 대상 밖이라 '' 이다. `approve` 는 승인 카드의 종류(`decisions.lint_decision`)다. `not_same` 은 합격선의 「밖」 검사(`scopeout`)를 지나는 번호다. DB 오류(`sqlite3.Error`)는 부르는 쪽이 받는다. 로그 추가(`handle_log`)와 미리 검사(`handle_log_check`)가 함께 쓴다.
 
     출처는 `console.do_POST` 가 `tracker.set_src` 로 심은 값을 읽기만 한다. 로그와 결정은 쓰지 않는다 — 다만 마지막 검사가 카드에 실린
     이 머신 포트 주소를 `show` 표에 등록한다(그것이 검사다)."""
@@ -11787,6 +11852,11 @@ def _cli_decision_refusal(iid, text, *, approve=""):
         gone = _section_problems(conn, text)
         if gone:
             return dmod.lint_message(gone)
+        # 합격선의 「밖」이 열린 이슈가 이미 하는 일인가(이슈 #20836). 포트를 등록하기 전에 거른다.
+        if _scope_card(text):
+            done = scopeout.refusal(conn, iid, text, not_same=not_same)
+            if done:
+                return done
         # 카드에 실린 이 머신 포트 주소를 사내 망 밖에서도 열리게 등록해 본다(이슈 #20059 판 3, 설계 4.4).
         bad = showreg.card_refusals(conn, text, issue=iid, told=tracker.src_pc_now(), session=tracker._src_now()[2])
     finally:
@@ -11832,7 +11902,7 @@ def handle_log_check(iid, form):
     남기지 않는다. `bin/issue-ask` 가 알릴 말(`--note`)을 먼저 올리기 전에 부른다 — 결정이 거절되면 알릴 말만 남고, 고쳐 다시
     부르면 겹친다. 토큰 검증은 console 라우팅 몫."""
     try:
-        refusal = _cli_decision_refusal(iid, _norm_text(_f(form, "text")).strip())
+        refusal = _cli_decision_refusal(iid, _norm_text(_f(form, "text")).strip(), not_same=_not_same(_f(form, "not_same")))
     except sqlite3.Error as e:
         return 500, f"검사하지 못했다 — {e}"       # `_db_fail` 은 200 화면이라 CLI 가 통과로 읽는다
     return (422, refusal) if refusal else (200, "ok")
@@ -11869,6 +11939,8 @@ def _save_log(conn, iid, text):
         # 기술지원·조수 이슈(이슈 #2022·#20111) — 사람이 화면에서 남긴 기록은 산 세션에 새 턴으로 넘긴다. 세션이 CLI 로 남긴
         # `[현장]` 기록은 출처가 `cli` 라 되돌아 들어가지 않는다. 실패는 `forward` 가 로그 한 줄로 삼킨다.
         sessionchat.forward(conn, iid, text=text)
+    if not text.startswith(tracker.DECISION_PREFIX):        # 물은 것은 맡긴 것이 아니다
+        _entrusted(conn, iid)
     return lid, did, title
 
 
@@ -11906,7 +11978,7 @@ def handle_log(iid, form):
         # 메모가 사라진 것처럼 보이니 아예 안 남긴다. 결정 줄(`[결정 필요]`)도 이 길로는 안 온다 — 메모 칸은 그 머리를 안 쓴다.
         return _state_json(400, False, LOG_BRACKET)
     try:
-        refusal = _cli_decision_refusal(iid, text)      # 걸리면 로그도 결정도 남기지 않는다
+        refusal = _cli_decision_refusal(iid, text, not_same=_not_same(_f(form, "not_same")))      # 걸리면 로그도 결정도 남기지 않는다
     except sqlite3.Error as e:
         return _log_db_fail(e, as_json)
     if refusal:
@@ -11950,7 +12022,7 @@ def handle_settle(iid, form, caller_sid, *, agents=None):
         try:
             if tracker.get(conn, iid) is None:
                 return 400, f"없는 이슈다: #{iid}"
-            refusal = _cli_decision_refusal(iid, text)
+            refusal = _cli_decision_refusal(iid, text, not_same=_not_same(_f(form, "not_same")))
             if refusal:
                 return 422, refusal
             q = tracker.parse_decision(text)
@@ -11984,6 +12056,27 @@ def handle_settle(iid, form, caller_sid, *, agents=None):
         return 500, f"남기지 못했다 — {e}"       # `_db_fail` 은 200 화면이라 CLI 가 올린 것으로 읽는다
     _notify_new_decision(iid, did, title, text)
     return 200, f"물었다 {iid}.{seq}: {why} — 답을 기다려라"
+
+
+def handle_said(iid, form, caller_sid):
+    """POST /issues/<id>/said — 사람이 보낸 말 하나를 어떻게 받았는지 남긴다(이슈 #20836, `bin/issue-said`) → (코드, 평문).
+
+    칸은 `mid`(대화 번호나 결정 주소)·`act`(처리)·`line`·`what`·`now`·`why`·`to`·`for`·`not_moved` 다. 뜻과 거절은 `said.mark` 가 정한다.
+    `caller_sid` 는 부른 세션의 id8 이다. 토큰 검증은 console 라우팅 몫."""
+    import said
+    try:
+        conn = tracker.connect()
+        try:
+            got = said.mark(conn, iid, _f(form, "mid"), _f(form, "act").strip(), line=_f(form, "line"), what=_f(form, "what"),
+                            now=_f(form, "now"), why=_f(form, "why"), to=_f(form, "to"), for_=_f(form, "for"),
+                            not_moved=_f(form, "not_moved") == "1", sid=caller_sid)
+        finally:
+            conn.close()
+    except said.Refused as e:
+        return e.code, str(e)
+    except sqlite3.Error as e:
+        return 500, f"남기지 못했다. 다시 부른다 — {e}"
+    return 200, got["text"]
 
 
 # 기록 칸 JSON 길의 말(이슈 #20152 판 1 — 「내가 할 일」 메모 칸). `said` 에 「#n」 을 안 싣는다 — 브라우저가 붙인다.
@@ -12141,7 +12234,8 @@ def handle_approve_ask(iid, form):
         problems = dmod.lint_decision(text, approve=kind)
         if kind == "merge" and not problems and not dmod.same_choice(text, launchmode.card_text(None, text, kind, repo, branch, pc)):
             problems = [f"승인 카드: 브랜치 이름 {branch} 을 넣으면 카드의 보기가 다르게 읽힌다 — 브랜치 이름을 바꾼다."]
-        refusal = dmod.lint_message(problems) if problems else _cli_decision_refusal(iid, text, approve=kind)
+        refusal = dmod.lint_message(problems) if problems else _cli_decision_refusal(
+            iid, text, approve=kind, not_same=_not_same(_f(form, "not_same")))
         if refusal:
             return 422, refusal, ""
         conn = tracker.connect()
@@ -13199,6 +13293,7 @@ def _launch_core(conn, iid, row, opts, prompt):
             tracker.add_log(conn, iid, f"{LAUNCH_REQ_HEAD} 대화 {mid}", src_mid=mid)
         except sqlite3.Error:
             pass
+        _entrusted(conn, iid)
     keep_if_secretary(conn, iid, row, bg_id)
     if not tracker.is_chat(row):
         plainchat.launched(conn, iid)       # 이슈가 된 대화면 이 발사문이 곧 이슈 글이다(이슈 #20544)
@@ -14288,7 +14383,24 @@ def handle_req_check_api(iid, data):
     return 200, "\n".join(out)
 
 
-def handle_api_decision_graph(iid, fold="open"):
+def handle_api_said(iid):
+    """GET /api/issues/<id>/said — 이 이슈가 사람 말과 다르게 한 것과 처리를 안 남긴 말의 수(이슈 #20836). `diff-report` 가 리포트의
+    「시킨 말과 다르게 한 것」 절을 그리며 읽는다 — `diff-report` 는 다른 머신에서도 돌아 DB 를 못 읽는다."""
+    import said
+    try:
+        conn = tracker.connect()
+        try:
+            if tracker.get(conn, iid) is None:
+                return _json(404, {"error": f"없는 이슈다: #{iid}"})
+            got = {"off": said.listed(conn, iid), "bare": len(said.bare(conn, iid))}
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return _json(500, {"error": str(e)})
+    return _json(200, got)
+
+
+def handle_api_decision_graph(iid, fold="open", said=""):
     """GET /api/issues/<id>/decision-graph — 결정 흐름 조각(이슈 #457).
 
     **JSON 데이터가 아니라 렌더된 조각을 낸다.** diff-report 는 워크트리·다른
@@ -14302,7 +14414,7 @@ def handle_api_decision_graph(iid, fold="open"):
         try:
             if tracker.get(conn, iid) is None:
                 return _json(404, {"error": f"없는 이슈다: #{iid}"})
-            frag = decision_graph.fragment(conn, iid, fold=fold)
+            frag = decision_graph.fragment(conn, iid, fold=fold, skip_said=said == "out")
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -14712,6 +14824,22 @@ def handle_session_issues_api(bg_id):
                 origin=r["origin"], attached_at=r["attached_at"]) for r in rows]
     return _json(200, dict(bg_id=bg_id,
                            primary=(out[0]["id"] if out else None), issues=out))
+
+
+def handle_session_said_api(bg_id):
+    """GET /api/session/<id8>/said — 그 세션이 받았는데 처리를 안 남긴 사람 말(이슈 #20836). 멈춤 훅(`claude-plugin/hooks/said-gate.py`)이 턴
+    끝마다 부른다. `{"issue": 그 세션의 이슈, "bare": [{"mid", "head", "issue"}]}` 이고, 꺼져 있거나 일반 대화거나 이슈가 없으면 `issue` 가 null 이다.
+    어느 세션이 어느 말을 맡나는 `said.unsaid` 가 정한다."""
+    import said
+    try:
+        conn = tracker.connect()
+        try:
+            iid, got = said.unsaid(conn, bg_id) if defaults.get(conn, said.GATE) else (None, [])
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return _json(500, {"error": str(e)})
+    return _json(200, {"issue": iid, "bare": [{"mid": a.mid, "head": said.head(a), "issue": i} for i, a in got]})
 
 
 def _relay_by_ledger(conn, iids, caller, ledger):

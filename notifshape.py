@@ -12,6 +12,8 @@
 
 **여러 줄 예외**(이슈 #20795): `gist` 를 줄 묶음(tuple·list)으로 주면 다섯 줄까지 줄마다 60자로 세운다. 쓰는 곳은 아침의 「내가 풀 이슈」 하나다
 (사람이 이슈마다 한 줄인 글을 결정 20795.3 으로 골랐다). 글로 주면 늘 한 줄이다.
+
+**제 꼴**(이슈 #20836): `OWN_SHAPE` 의 종류는 원장의 제목과 본문이 곧 꼴이다. 폰 제목은 한 줄이라 머리 말을 앞에 두면 읽을 것이 잘린다.
 """
 import re
 import unicodedata
@@ -22,6 +24,7 @@ ABOUT_MAX = 40
 GIST_MAX = 60
 GIST_LINES_MAX = 5          # 요지를 줄 묶음으로 준 알림의 줄 수
 GIST_JOIN_MAX = 12          # 제목 남은 말이 이 길이 이하이고 본문 첫 줄이 있으면 「남은 말 — 본문 첫 줄」
+OWN_SHAPE = ("said_off",)   # 호출부가 지은 제목과 본문 두 줄을 그대로 쓰는 종류
 TODO_HEAD = "할 일 · "
 ARROW = "→ "
 
@@ -170,6 +173,8 @@ def _remainder(t, issue_id_in_title, issue_title, about):
 
 def shape(lane, kind, title, body, url, *, about="", gist="", issue_id=None, issue_title="", heads=None, base=""):
     """표준 꼴의 `(제목, 본문)` — 머리 말은 `heads[lane]`(기본 `notify.LANE_HEAD`). 규칙은 이 모듈 머리말과 계획 「꼴 규칙」."""
+    if kind in OWN_SHAPE:
+        return one_line(title), "\n".join([cut(x.strip(), GIST_MAX) for x in str(body or "").splitlines() if x.strip()][:2])
     if heads is None:
         import notify
         heads = notify.LANE_HEAD

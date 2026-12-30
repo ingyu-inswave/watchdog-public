@@ -1069,10 +1069,12 @@ LEAVE_RESET_KEYS = ("team.cursor", "team.head", "team.caught_up", "team.orphans"
 
 def _set_many(conn, pairs, clear=(), prefix=""):
     """설정 여럿을 한 커밋으로 — `prefix` 로 시작하는 것을 모두 지운 뒤 `pairs` 를 적고 `clear` 를 지운다."""
+    import defaults    # 함수 안 — 맨 위는 뿌리 모듈만
     now = now_str()
     with conn:
         if prefix:
-            conn.execute("DELETE FROM setting WHERE substr(key, 1, ?)=?", (len(prefix), prefix))
+            with defaults.said_since(conn, "said.gate"):        # 팀 값 사본(`team.srv.cs.`)도 이 머리다
+                conn.execute("DELETE FROM setting WHERE substr(key, 1, ?)=?", (len(prefix), prefix))
         for key, value in pairs:
             conn.execute("INSERT INTO setting(key, value, updated) VALUES(?, ?, ?)"
                          " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
@@ -1229,7 +1231,7 @@ def _team_copy(conn, first, last):
 # 붙는다(남은 `launch_sched` 는 없는 이슈로 발사를 시도한다) — 그래서 여기서는 모두 걷는다(판 5 결함 3).
 PURGE_ISSUE_TABLES = ("issue_log", "issue_decision", "issue_report", "issue_file", "human_todo", "issue_commit",
                       "issue_project", "issue_milestone", "issue_seen", "sync_outbox", "team_fetch",
-                      "issue_session", "launch_sched", "launch_ask", "launch_ok", "secret_ask", "settled", "issue_session_chat",
+                      "issue_session", "launch_sched", "launch_ask", "launch_ok", "secret_ask", "settled", "said_mark", "issue_session_chat",
                       "issue_summary",
                       "notification", "pc_move")
 

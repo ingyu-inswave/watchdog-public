@@ -1,0 +1,358 @@
+"""「아이디어」의 「정리한 것」과 「이슈가 된 것」 — 목록과 주제 한 행의 HTML(이슈 #20856, `specs/2026-12-30-ideas-to-issue-20856-design.md` 4.5).
+어디로 갔나는 `went` 가 말하고 여기는 그리기만 한다. 주제 행은 메모 상세도 쓴다(`detail`).
+
+`web/thoughts.js` 와의 계약 — 고를 수 있는 것은 녹음이든 주제든 `.th-it` 이고 `data-rid`(주제는 `memounits.uid`)·`data-kind`·`data-pick`·`data-at`·
+`data-when`(고른 것 줄에 적는 이름)을 든다. 묶음은 `section.th-g[data-g]`, 머리의 체크 칸은 `[data-th-day][data-ids]` 다. 단추는 `data-do` 의
+`issue`(이슈로)·`off`(일 아님)·`on`(되돌리기)·`copy` 다. 글은 로그와 예외 글에 싣지 않는다."""
+import contextlib
+import dataclasses
+import datetime
+import json
+import re
+import sqlite3
+import time
+
+import meetings
+import memos
+import memounits
+import thoughts
+import tracker
+import ui
+import went
+from mdrender import md_html
+
+BROKEN = "이슈로 간 기록을 읽지 못했다 — 녹음과 정리한 글은 그대로다"
+TIMES = 6               # 한 행에 적는 녹음 시각의 수. 넘으면 「외 n건」
+_WEEK = "월화수목금토일"
+_BULLET = re.compile(r"\s*[-*+]\s+(?=\S)")
+
+
+# ── 시각과 글의 말 ──────────────────────────────────────────────────────────
+
+
+def day(ts, now):
+    """날짜의 두 이름 `("오늘", "12월 26일 (토)")`. 오늘·어제가 아니면 앞이 빈다."""
+    d, today = datetime.date.fromtimestamp(ts), datetime.date.fromtimestamp(now)
+    return {0: "오늘", 1: "어제"}.get((today - d).days, ""), f"{d.month}월 {d.day}일 ({_WEEK[d.weekday()]})"
+
+
+def hm(ts):
+    return time.strftime("%H:%M", time.localtime(ts))
+
+
+def when(ts, now):
+    """`14:32`, 오늘이 아니면 `12/25 22:14`."""
+    t = time.localtime(ts)
+    return ("" if time.localtime(now)[:3] == t[:3] else f"{t.tm_mon}/{t.tm_mday} ") + hm(ts)
+
+
+def day_words(ts, now):
+    """날짜로 거를 때 견주는 글."""
+    t = time.localtime(ts)
+    return " ".join((*day(ts, now), hm(ts), f"{t.tm_mon:02d}-{t.tm_mday:02d}", f"{t.tm_mon}/{t.tm_mday}"))
+
+
+def mark(text, words):
+    """글을 이스케이프하고 필터에 맞은 자리를 칠한다. 날것에서 찾고 조각마다 이스케이프한다."""
+    if not words:
+        return ui.esc(text)
+    parts = re.split("(" + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) + ")", text, flags=re.I)
+    return "".join(f"<mark>{ui.esc(p)}</mark>" if n % 2 else ui.esc(p) for n, p in enumerate(parts))
+
+
+def _hit(hay, words):
+    hay = hay.lower()
+    return all(w in hay for w in words)
+
+
+def _body(text, words):
+    """주제의 글. 목록 표시는 따로 싸서 접힌 행이 감춘다(펼치거나 복사하면 있다)."""
+    out = []
+    for line in text.splitlines():
+        m = _BULLET.match(line)
+        head = m.group(0) if m else ""
+        out.append((f'<i class="th-li">{ui.esc(head)}</i>' if m else "") + mark(meetings.strip_emphasis(line[len(head):]), words))
+    return "\n".join(out)
+
+
+def _ats(rids):
+    """녹음한 때들(오래된 것부터)과 지운 녹음의 수."""
+    ats, lost = [], 0
+    for rid in dict.fromkeys(rids):
+        meta = None
+        with contextlib.suppress(OSError):
+            meta = thoughts.load_meta(rid)
+        if meta is None:
+            lost += 1
+        else:
+            ats.append(meta["at"])
+    return sorted(ats), lost
+
+
+def _times(rids):
+    """`녹음 12/29 18:52, …` — 지운 녹음은 지웠다고 적는다."""
+    ats, lost = _ats(rids)
+    # 해가 바뀌어도 읽히게 오늘 것도 날짜를 적는다 — 묶음 머리는 메모의 날이지 녹음의 날이 아니다
+    said = ", ".join(f"{t.tm_mon}/{t.tm_mday} {t.tm_hour:02d}:{t.tm_min:02d}" for t in map(time.localtime, ats[:TIMES]))
+    more = f" 외 {len(ats) - TIMES}건" if len(ats) > TIMES else ""
+    return " · ".join(filter(None, (f"녹음 {said}{more}" if ats else "", ("지운 녹음" + (f" {lost}건" if lost > 1 else "")) if lost else "")))
+
+
+# ── 읽기 ────────────────────────────────────────────────────────────────────
+
+
+def book():
+    """어디로 갔나의 지금(`went.View`). 못 읽으면 None 이고, 그때 화면은 고치는 단추를 세우지 않는다. 기다리던 묶어 정리도 여기서 맞춘다."""
+    with contextlib.suppress(went.Broken, OSError, ValueError):
+        went.settle()
+    try:
+        conn = tracker.connect()
+        try:
+            return went.view(conn)
+        finally:
+            conn.close()
+    except (went.Broken, sqlite3.Error):
+        return None
+
+
+def made_of(made):
+    """`View.made()` → {녹음: [이슈, …]}. 행마다 기록을 다시 훑지 않는다."""
+    out = {}
+    for issue, rows in made:
+        for rid in _rids_of(rows):
+            out.setdefault(rid, []).append(issue)
+    return out
+
+
+@dataclasses.dataclass
+class Memo:
+    """정리한 메모 하나와 그 단위들이 간 곳."""
+    mid: str
+    meta: dict
+    units: list
+    state: dict         # key → `View.of` 의 답
+
+    def left(self):
+        """남은 주제. 할 일은 주제의 되풀이라 안 센다."""
+        return [u for u in self.units if u.kind != "todo" and not self.state.get(u.key)]
+
+    def open(self):
+        """남은 일이 있나. 할 일만 있는 메모는 할 일로 본다."""
+        return bool(self.left()) or (all(u.kind == "todo" for u in self.units) and any(not self.state.get(u.key) for u in self.units))
+
+
+def tidied(view):
+    """바로 녹음에서 나온 다 된 메모 — 새것부터."""
+    out = []
+    for meta in memos.list_memos():
+        if meta.get("source") == "quick" and meta.get("status") == "완료" and (units := went.of_memo(meta["id"])):
+            out.append(Memo(meta["id"], meta, units, {u.key: view.of(meta["id"], u) for u in units} if view else {}))
+    return out
+
+
+def _at(mid, meta):
+    """정리한 때(초). 적힌 것이 없는 옛 메모는 번호의 시각이다."""
+    run = meta.get("run") if isinstance(meta.get("run"), dict) else {}
+    at = run.get("at") or meta.get("at")
+    if isinstance(at, (int, float)):
+        return int(at)
+    try:
+        return int(time.mktime(time.strptime(mid[:15], "%Y%m%d-%H%M%S")))
+    except (ValueError, OverflowError):
+        return 0
+
+
+# ── 행 ──────────────────────────────────────────────────────────────────────
+
+
+def tag(issue):
+    """이슈 번호와 열림·닫힘. 누르면 그 이슈다."""
+    return f'<a class="th-is" href="{ui.addr("/issues/" + str(issue["id"]))}">{_mark_of(issue)[0]}<b>#{issue["id"]}</b><span>{_mark_of(issue)[1]}</span></a>'
+
+
+def _mark_of(issue):
+    done = issue["state"] == "done"
+    return ui.icon("check_circle" if done else "circle"), "닫힘" if done else "열림"
+
+
+def pick(rid, name, at, kind, issues=()):
+    """`data-ids` 의 한 칸 — 화면 밖에 있어도 이름과 갈래(1 글이 된 녹음 · 0 글이 없는 녹음 · 2 주제), 만든 이슈를 안다."""
+    return [rid, name, at, kind] + ([[i["id"] for i in issues]] if issues else [])
+
+
+BACK = '<button type="button" class="th-lk" data-do="on">되돌리기</button>'
+
+
+def _gone(state):
+    """간 주제의 행 끝."""
+    if state["act"] == "issue":
+        return tag(state["issue"])
+    if state["act"] == "into":
+        say = f'{ui.icon("merge")}<span>묶어 정리함</span>'
+        here = memos.load_meta(state["into"]) is not None
+        return (f'<a class="th-is" href="{ui.addr("/memos/" + state["into"])}">{say}</a>' if here else f'<span class="th-is">{say}</span>') + BACK
+    return f'<span class="th-is">{ui.icon("inventory_2")}<span>일 아님</span></span>{BACK}'
+
+
+def unit_row(mid, meta, unit, went_of, words, now, *, ok=True, link=True, full=False, note=""):
+    """주제(할 일) 한 행. `went_of` 는 `View.of` 의 답이다 — 어디로든 갔으면 한 줄로 물러서고 고를 수 없다. `ok` 가 거짓이면(기록을 못 읽었다)
+    고르는 칸과 단추를 안 세운다. `link` 는 펼친 자리의 「메모에서 보기」다(메모 상세는 끈다). `full` 은 글을 접지 않고 markdown 으로 다
+    보이는 꼴이고(메모 상세), 그때 「글 복사」는 그린 글이 아니라 적힌 글을 싣는다. `note` 는 녹음 시각이 없는 행의 끝 줄이다."""
+    rid, name = memounits.uid(mid, unit.key), ui.esc(unit.title)
+    can = ok and not went_of
+    cls = (" todo" if unit.kind == "todo" else "") + (" gone" if went_of else "") + (" full" if full else "")
+    box = (f'<label class="th-pk"><input type="checkbox" name="pick" value="{rid}" tabindex="-1" aria-label="{name} 고르기"></label>'
+           if can else '<span class="th-pk"></span>')
+    acts = ((f'<a class="th-lk" href="{ui.addr("/memos/" + mid)}">메모에서 보기</a>' if link else "")
+            + '<button type="button" class="th-lk" data-do="copy"'
+            + (f' data-copy="{ui.esc(chr(10).join(filter(None, (unit.title, unit.body))))}"' if full else "") + '>글 복사</button>'
+            + ('<button type="button" class="th-lk" data-do="off">일 아님</button>' if can else ""))
+    said = (_times(went.rids(meta, unit)) if unit.kind != "todo" else "") or note
+    if full:
+        body = f'<div class="th-tx th-md">{md_html(unit.body)}</div>' if unit.body else ""
+    else:
+        body = f'<p class="th-tx">{_body(unit.body, words)}</p>' if unit.body else ""
+    end = '<button type="button" class="th-lk th-mk" data-do="issue">이슈로</button>' if can else _gone(went_of) if ok and went_of else ""
+    return (f'<article class="th-it th-u{cls}" id="{rid}" data-rid="{rid}" data-kind="unit" data-pick="{int(can)}" data-at="{_at(mid, meta)}" '
+            f'data-when="{name}" data-nav-item tabindex="-1">{box}'
+            f'<details class="th-op" data-keep-tab="{rid}"><summary aria-label="{name}"></summary><div class="th-pl">{acts}</div></details>'
+            f'<div class="th-bd"><h3 class="th-ti">{mark(unit.title, words)}</h3>' + body
+            + (f'<p class="th-sr">{said}</p>' if said else "") + f'</div><div class="th-en">{end}</div></article>')
+
+
+def _before(view, meta):
+    """다시 정리한 메모면 앞 메모들에서 이미 만든 이슈 — 같은 생각이 새 주제로 한 번 더 선다."""
+    out, seen, prev = {}, set(), meta.get("redo_of")
+    while view and isinstance(prev, str) and prev and prev not in seen:
+        seen.add(prev)
+        out.update((i["id"], i) for i in view.issues_of_memo(prev))
+        prev = (memos.load_meta(prev) or {}).get("redo_of")
+    return list(out.values())
+
+
+def _day_box(label, got):
+    """머리의 「모두 고르기」 칸. `got` 이 비면 잠긴다."""
+    return (f'<label class="th-pk{"" if got else " off"}"><input type="checkbox" data-th-day tabindex="-1" '
+            f'data-ids="{ui.esc(json.dumps(got, ensure_ascii=False))}" aria-label="{ui.esc(label)} 모두 고르기"{"" if got else " disabled"}></label>')
+
+
+def _was(before):
+    """「앞 글에서 이미 이슈가 된 것 #…」 한 줄. 없으면 빈 글."""
+    if not before:
+        return ""
+    return ('<p class="th-was" data-k="was">앞 글에서 이미 이슈가 된 것 '
+            + ", ".join(f'<a href="{ui.addr("/issues/" + str(i["id"]))}">#{i["id"]}</a>' for i in before) + "</p>")
+
+
+def detail(mid, meta, units, view, now):
+    """메모 상세의 주제 행 — 주제(글 전부)와 할 일이 접히지 않고 선다. `view` 가 None 이면(기록을 못 읽었다) 고르는 칸과 단추가 없다."""
+    ok, at = view is not None, _at(mid, meta)
+    state = {u.key: view.of(mid, u) for u in units} if ok else {}
+    topics, todos = [u for u in units if u.kind != "todo"], [u for u in units if u.kind == "todo"]
+    done = {it["idx"] for it in meetings.parse_action_items(memos.read_text(mid, "notes.md") or "") if it["done"]}
+    row = lambda u: unit_row(mid, meta, u, state.get(u.key), [], now, ok=ok, link=False, full=True,  # noqa: E731
+                             note="메모에 완료 표시" if u.idx in done else "")
+    out = f'<section class="th-g" data-g="{mid}">'
+    if topics:
+        free = [pick(memounits.uid(mid, u.key), u.title, at, 2) for u in topics if ok and not state.get(u.key)]
+        name = "메모 전체" if topics[0].kind == "all" else f"주제 {len(topics)}"
+        out += (f'<div class="th-day th-mh">{_day_box("주제", free)}<h2>{name}</h2>'
+                '<span class="th-gm">고른 것을 이슈로 만든다</span></div>')
+    out += _was(_before(view, meta)) + "".join(map(row, topics))
+    if todos:
+        out += f'<div class="th-day th-mh" data-k="todos"><h2>할 일 {len(todos)}</h2></div>' + "".join(map(row, todos))
+    return out + "</section>"
+
+
+def group(mid, meta, topics, todos, state, words, now, *, ids=None, before=(), ok=True, unfold=False, link=True):
+    """메모 하나의 묶음 — 머리(남은 주제를 모두 고르는 칸, 제목, 때, 녹음 수), 주제 행, 접힌 「할 일 n줄」. `ids` 는 머리의 칸이 고를 주제이고(쪽이
+    갈려도 전부), 안 주면 `topics` 가운데 남은 것이다. `state` 는 {key: `View.of` 의 답}."""
+    title, at = went._memo_title(mid, meta), _at(mid, meta)
+    if ids is None:
+        ids = [u for u in topics if not state.get(u.key)]
+    got = [pick(memounits.uid(mid, u.key), u.title, at, 2) for u in ids] if ok else []
+    n = len(meta.get("thoughts") or ())
+    row = lambda u: unit_row(mid, meta, u, state.get(u.key), words, now, ok=ok, link=link)  # noqa: E731
+    out = (f'<section class="th-g" data-g="{mid}"><div class="th-day th-mh">{_day_box(title, got)}'
+           f'<h2><a href="{ui.addr("/memos/" + mid)}">{mark(title, words)}</a></h2>'
+           f'<span class="th-gm">{when(at, now)}{f" · 녹음 {n}건" if n else ""}</span></div>')
+    out += _was(before) + "".join(map(row, topics))
+    if todos:
+        out += (f'<details class="th-fold" data-k="fold" data-keep-tab="td-{mid}"{" open" if unfold else ""}><summary>{ui.icon("expand_more")}'
+                f'<span>할 일 {len(todos)}줄</span></summary></details>' + "".join(map(row, todos)))
+    return out + "</section>"
+
+
+def _notes_of(rows):
+    """이슈가 온 메모 `[(mid, 지금 제목, 있나)]`. 지웠으면 적어 둔 제목이다."""
+    kept = {}
+    for r in rows:
+        if r.get("mid"):
+            kept.setdefault(r["mid"], r.get("memo", ""))
+    metas = [(mid, memos.load_meta(mid), was) for mid, was in kept.items()]
+    return [(mid, (went._memo_title(mid, meta) if meta else "") or was or "지운 메모", bool(meta)) for mid, meta, was in metas]
+
+
+def _rids_of(rows):
+    return list(dict.fromkeys(x for r in rows for x in ([r["rid"]] if "rid" in r else r.get("rids", ()))))
+
+
+def _issue_row(issue, rows, words):
+    n = issue["id"]
+    came = [f'<a href="{ui.addr("/memos/" + mid)}">{mark(name, words)}</a>' if here else mark(name, words) for mid, name, here in _notes_of(rows)]
+    said = _times(_rids_of(rows))
+    ic, state = _mark_of(issue)
+    return (f'<article class="th-it th-i{" gone" if issue["state"] == "done" else ""}" id="wi-{n}" data-rid="wi-{n}" data-kind="issue" data-pick="0" '
+            f'data-nav-item tabindex="-1"><b class="th-nb">{mark(f"#{n}", words)}</b><div class="th-bd"><h3 class="th-ti"><a class="th-hit" '
+            f'href="{ui.addr(f"/issues/{n}")}">{mark(issue["title"], words)}</a></h3>'
+            f'<p class="th-sr">{" · ".join(filter(None, (", ".join(came), said)))}</p></div>'
+            f'<div class="th-en"><span class="th-is">{ic}<span>{state}</span></span></div></article>')
+
+
+# ── 목록 ────────────────────────────────────────────────────────────────────
+
+
+def _cut(rows, page, size, keep):
+    """(쪽, 이 쪽의 것). 밀려 다음 쪽으로 넘어간 것도 화면에 있던 것(`keep`)이면 남긴다."""
+    span = ui.page_span(len(rows), page, size)
+    return span, rows[span["start"]:span["end"]] + [r for r in rows[span["end"]:] if keep(r)]
+
+
+def done_list(memos_, view, words, now, page, size, stay=frozenset()):
+    """「정리한 것」 → `(쪽, 묶음들의 HTML)`. 쪽은 주제로 나누고 머리는 쪽마다 다시 선다. 할 일은 그 메모의 끝 주제를 따라간다."""
+    flat, todos, ids = [], {}, {}
+    for m in memos_:
+        if not m.open() and not any(memounits.uid(m.mid, u.key) in stay for u in m.units):
+            continue
+        hay = went._memo_title(m.mid, m.meta) + " " + day_words(_at(m.mid, m.meta), now)
+        hits = [u for u in m.units if _hit(f"{u.title} {u.body} {hay}", words)]
+        topics = [u for u in hits if u.kind != "todo"]
+        todos[m.mid] = [u for u in hits if u.kind == "todo"]
+        ids[m.mid] = [u for u in topics if not m.state.get(u.key)]
+        flat += [(m, u) for u in topics] or ([(m, None)] if todos[m.mid] else [])
+    span, shown = _cut(flat, page, size, lambda e: e[1] is not None and memounits.uid(e[0].mid, e[1].key) in stay)
+    by, out = {}, []
+    for m, u in shown:
+        by.setdefault(m.mid, (m, []))[1].append(u)
+    ends = {m.mid: u for m, u in flat}
+    for mid, (m, topics) in by.items():
+        out.append(group(mid, m.meta, [u for u in topics if u], todos[mid] if ends[mid] is topics[-1] else [], m.state, words, now, ids=ids[mid],
+                         before=_before(view, m.meta), ok=view is not None, unfold=bool(words)))
+    return span, "".join(out)
+
+
+def issue_list(made, words, now, page, size, stay=frozenset()):
+    """「이슈가 된 것」 → `(쪽, HTML)`. `made` 는 `View.made()` 라 이미 열린 것이 위다. 거르는 말은 행에 보이는 것에만 걸린다."""
+    def hay(issue, rows):
+        return " ".join((f"#{issue['id']}", issue["title"], *(name for _mid, name, _here in _notes_of(rows)),
+                         *(day_words(at, now) for at in _ats(_rids_of(rows))[0])))
+    hits = [(i, rows) for i, rows in made if not words or _hit(hay(i, rows), words)]
+    span, shown = _cut(hits, page, size, lambda e: f"wi-{e[0]['id']}" in stay)
+    out = ""
+    for name, done in (("열린 것", False), ("닫힌 것", True)):
+        mine = [e for e in shown if (e[0]["state"] == "done") == done]
+        if mine:
+            n = sum((i["state"] == "done") == done for i, _rows in hits)
+            out += (f'<section class="th-g" data-g="{int(done)}"><div class="th-day th-mh"><h2>{name}</h2><span class="th-gm">{n:,}건</span></div>'
+                    + "".join(_issue_row(i, rows, words) for i, rows in mine) + "</section>")
+    return span, out

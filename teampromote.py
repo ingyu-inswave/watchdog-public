@@ -439,6 +439,7 @@ def settle_moved(conn, old, new):
     새 행도 밀어 둔다. 보낸 뒤 봉하기 전에 옛 카드로 들어온 답은 새 행에 옮긴다(로컬 답이 보낼 칸을 세워 서버로 간다) — 새 행이
     이미 답을 받았으면 그 답이 이긴다. 짝이 없는 행은 건드리지 않는다(`resend_stragglers` 가 보낸 뒤 다음 부름이 맞춘다).
     멱등. 커밋한다."""
+    import said  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
     moved = []
     for r in tracker.decisions(conn, old):
         if r["state"] not in ("open", "answered"):
@@ -459,6 +460,9 @@ def settle_moved(conn, old, new):
         moved.append(f"{old}.{r['seq']} → {new}.{to['seq']}")
     if moved:
         tracker.add_log(conn, old, f"{CARRIED_LOG}{len(moved)}건을 팀 이슈 #{new} 로 옮겼다 — {', '.join(moved)}")
+    # 사람 말의 처리(이슈 #20836)도 새 번호로 — 답을 가리키는 `dec-<번호>` 가 결정과 함께 바뀐다. 여기가 올리기와 묵은 결정 정리가 함께 지나는 자리다
+    pairs = {r["id"]: _mapped(conn, "decision", r["id"]) for r in tracker.decisions(conn, old)}
+    said.move(conn, old, new, {o: int(n) for o, n in pairs.items() if n is not None})
     return len(moved)
 
 

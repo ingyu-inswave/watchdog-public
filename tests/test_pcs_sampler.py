@@ -128,7 +128,7 @@ def test_default_state_path_is_read_at_call_time(tmp_path, monkeypatch):
 def test_current_board_joins_registry_and_view(tmp_path, monkeypatch):
     s, t = _sampler(tmp_path, Runner(OK))
     s.tick(t[0])
-    monkeypatch.setattr(pcs, "rows_from_db", lambda: list(ROWS))
+    monkeypatch.setattr(pcs, "rows", lambda conn: list(ROWS))
     monkeypatch.setattr(pcs, "SAMPLER", s)
     b = pcs.current_board(5e6 + 1000.0)
     assert [p["name"] for p in b] == ["here", "pc-a"] and all(p["takes"] for p in b)

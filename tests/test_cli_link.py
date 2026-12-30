@@ -23,7 +23,7 @@ def console():
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             seen.append(self.path)
-            self.send_response(200 if self.path.endswith(("/check", "/log")) else 303)
+            self.send_response(200 if self.path.endswith(("/check", "/log", "/said")) else 303)
             self.send_header("Location", "/issues/7")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -46,7 +46,7 @@ def run(base, link, name, *args):
 
 
 CALLS = [("issue-log", "7", "글"), ("issue-ask", "7", "--short", "어느 사이트인가요?"), ("issue-launch", "7"),
-         ("issue-decided", "7", "제목", "--chose", "고른 것"), ("issue-wait-decision", "7"), ("issue-wait-decision", "7", "--off")]
+         ("issue-decided", "7", "제목", "--chose", "고른 것"), ("issue-said", "7", "c0000abcd", "그대로", "고쳤다"), ("issue-wait-decision", "7"), ("issue-wait-decision", "7", "--off")]
 
 
 @pytest.mark.parametrize("link", [PUBLIC, PUBLIC + "/", ""])

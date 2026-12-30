@@ -70,6 +70,9 @@
             짐작하지 않고 묻는다.
   --note    사람에게 알릴 말 한 줄(여러 번). 결정 바로 앞 줄로 남아 카드의 「세션이 함께 남긴 글」에 선다 — 만들 것,
             안 할 것, 고친 사실, 답하기 전에 알아 둘 것.
+  --not-same <번호>
+            합격선 결정의 「밖」이 열린 이슈가 이미 하는 일로 보여 거절될 때, 같은 일이 아닌 번호를 준다(여러 번, 이슈 #20836).
+            같은 일이면 이 인자 대신 그 번호를 카드에 적는다.
   --approve 사람의 승인을 청한다. design 은 만들기 전에 방법을, merge 는 원래 코드에 합치기(머지) 전에 만든 것을, launch 는
             「위임대기」 이슈를 세션이 띄워도 되는지, thoughts 는 폰에서 녹음한 것을 지워도 되는지 묻는다. 제목 머리에 [설계 승인]·
             [머지 승인]·[띄우기 승인]·[녹음 지우기 승인] 이 붙고, 권하는 보기도 기본값도 없이 답을 기다린다. 사람이 관제소 화면에서 고른
@@ -139,6 +142,7 @@ def _parser():
     p.add_argument("--evidence", default="")
     p.add_argument("--no-look", default="")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--not-same", action="append", default=[], type=int)
     return p
 
 
@@ -380,8 +384,13 @@ def _with_notes(a, text, hints):
     return text, hints, notes
 
 
-def _post(iid, text, token, base):
-    with cli_request("issue-ask", f"/issues/{iid}/log", data={"token": token, "text": text}, method="POST",
+def _form(a, data):
+    """결정 글을 싣는 폼에 `--not-same` 을 더한다(이슈 #20836). 안 준 물음에는 칸을 안 싣는다."""
+    return {**data, "not_same": ",".join(map(str, a.not_same))} if a.not_same else data
+
+
+def _post(iid, text, token, base, a):
+    with cli_request("issue-ask", f"/issues/{iid}/log", data=_form(a, {"token": token, "text": text}), method="POST",
                      timeout=30, resolved=(token, base), headers=here_headers()):
         pass
 
@@ -392,11 +401,11 @@ def _look(a, text, notes, base):
     seelook.stop_if_bad(" — ".join([text, *notes]), base, a.no_look)
 
 
-def _check(iid, text, token, base):
+def _check(iid, text, token, base, a):
     """결정이 거절될지 먼저 묻는다(`/log/check`, 로그도 결정도 안 남는다). 거절(422)은 `HTTPError` 로 올라간다. 이 길이 없는 옛
     콘솔(404)이면 지금까지처럼 그냥 올린다."""
     try:
-        with cli_request("issue-ask", f"/issues/{iid}/log/check", data={"token": token, "text": text}, method="POST",
+        with cli_request("issue-ask", f"/issues/{iid}/log/check", data=_form(a, {"token": token, "text": text}), method="POST",
                          timeout=30, resolved=(token, base), headers=here_headers()):
             pass
     except urllib.error.HTTPError as e:
@@ -404,11 +413,11 @@ def _check(iid, text, token, base):
             raise
 
 
-def _post_settle(iid, kind, text, token, base):
+def _post_settle(iid, kind, text, token, base, a):
     """정하는 길(`/settle`)로 올린다 → 콘솔이 답한 글(첫 낱말 「정했다」·「물었다」). 이 길이 없는 옛 콘솔(404)이면 None."""
     try:
-        with cli_request("issue-ask", f"/issues/{iid}/settle", data={"token": token, "text": text, "kind": kind},
-                         method="POST", timeout=60, resolved=(token, base), headers=here_headers()) as r:
+        with cli_request("issue-ask", f"/issues/{iid}/settle",
+                         data=_form(a, {"token": token, "text": text, "kind": kind}), method="POST", timeout=60, resolved=(token, base), headers=here_headers()) as r:
             return r.read().decode("utf-8", "replace").strip()
     except urllib.error.HTTPError as e:
         if e.code != 404:
@@ -425,7 +434,7 @@ def _post_approve(a, repo, text, token, base, *, check=False):
         data["ids"] = a.ids
     if check:
         data["check"] = "1"
-    with cli_request("issue-ask", f"/issues/{a.issue}/approve-ask", data=data, method="POST", timeout=60,
+    with cli_request("issue-ask", f"/issues/{a.issue}/approve-ask", data=_form(a, data), method="POST", timeout=60,
                      resolved=(token, base), headers=here_headers()) as r:
         return r.read().decode("utf-8", "replace").strip()
 
@@ -474,20 +483,20 @@ def main(argv):
     try:
         # 알릴 말이 먼저다 — 결정 바로 앞 같은 세션 줄이라야 카드의 「세션이 함께 남긴 글」에 선다(decisions.context_lines)
         if notes:                                  # 결정이 거절되면 알릴 말만 남고 다시 부를 때 겹친다(이슈 #20059)
-            _post_approve(a, repo, text, token, base, check=True) if a.approve else _check(a.issue, text, token, base)
+            _post_approve(a, repo, text, token, base, check=True) if a.approve else _check(a.issue, text, token, base, a)
         _look(a, text, notes, base)
         for n in notes:
-            _post(a.issue, n, token, base)
+            _post(a.issue, n, token, base, a)
         if a.approve:
             print(_post_approve(a, repo, text, token, base))
             return
         if kind:
-            said = _post_settle(a.issue, kind, text, token, base)
+            said = _post_settle(a.issue, kind, text, token, base, a)
             if said is not None:
                 print(said)
                 print(f"{cli_link(base)}/issues/{a.issue}")
                 return
-        _post(a.issue, text, token, base)
+        _post(a.issue, text, token, base, a)
         if kind:
             print(f"물었다 #{a.issue}: 이 관제소에는 묻지 않고 정하는 길이 없어 카드로 올렸다 — 답을 기다려라")
     except urllib.error.HTTPError as e:

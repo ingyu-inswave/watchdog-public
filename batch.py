@@ -7518,18 +7518,19 @@ def _decision_answer_text(conn, iid, left=0, dids=()):
     `issue-decisions <N>` 전체를 가리키는 이유: `--pending` 은 답한 결정을 숨긴다(#817).
     `left` 는 아직 열린 결정 수다 — 답마다 넣는 길(이슈 #2098)은 남은 결정이 있어도 부른다.
     `dids` 는 이번에 한꺼번에 답한 결정 번호들이다(이슈 #20056) — 둘 이상이면 물은 차례로 답마다 적고, 안 주면 마지막 답
-    하나다."""
+    하나다(세션이 스스로 정한 것은 답이 아니라 뺀다, 이슈 #20836). 사람이 글로 적은 답과 뒤집은 것에는 처리를 남기라는 글이 붙는다(이슈 #20836, `said.answer_note`)."""
     rows = []
     if dids:
         rows = conn.execute(
-            "SELECT seq, title, answer FROM issue_decision WHERE issue_id=? AND state='answered'"
+            "SELECT * FROM issue_decision WHERE issue_id=? AND state='answered'"
             f" AND id IN ({','.join('?' * len(dids))}) ORDER BY seq", (iid, *dids)).fetchall()
     if not rows:
         rows = conn.execute(
-            "SELECT seq, title, answer FROM issue_decision WHERE issue_id=? AND state='answered'"
+            "SELECT * FROM issue_decision WHERE issue_id=? AND state='answered' AND COALESCE(answered_by,'')<>'session-decided'"
             " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid,)).fetchall()
     # 답에 붙은 그림·파일 꼬리(이슈 #2394·#20600)는 답 앞 80자 자르기에서 빼서 따로 전문을 싣는다 — 잘리면 경로가 반쪽이 된다.
     import decisions as dmod  # 지연 import — 두 모듈은 서로 함수 안에서만 부른다
+    import said
     heads, imgs = [], []
     for d in rows[:ANSWER_TEXT_MAX]:
         text, img = dmod.split_answer_tail(d["answer"])
@@ -7543,7 +7544,7 @@ def _decision_answer_text(conn, iid, left=0, dids=()):
     what = f"결정 {len(rows)}건에" if len(rows) > 1 else "결정에"
     # 결정 제목·답은 사람 글이라 `protect`, 경로는 `{wd_bin}` 이고 대화 처리기가 채운다(이슈 #1153).
     return (f"[관제소] 이슈 #{iid} 의 {what} 사람이 답했다 — {prompt_pieces.protect(head)} (남은 결정 {left}건).{img} "
-            f"`{{wd_bin}}/issue-decisions {iid}` 으로 답 전문을 읽고 이어가라.")
+            f"`{{wd_bin}}/issue-decisions {iid}` 으로 답 전문을 읽고 이어가라.{said.answer_note(conn, iid, rows)}")
 
 
 def _holds_first(conn, iid):
@@ -7602,7 +7603,9 @@ def _park_answer(conn, iid, pc, at, *, dids=(), asks=(), why="", balked=False):
 
 
 def _last_answered(conn, iid):
+    """가장 늦게 답한 결정 번호 — 세션이 스스로 정한 것(`session-decided`)은 사람의 답이 아니라 뺀다(이슈 #20836)."""
     return [r["id"] for r in conn.execute("SELECT id FROM issue_decision WHERE issue_id=? AND state='answered'"
+                                          " AND COALESCE(answered_by,'')<>'session-decided'"
                                           " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid,))]
 
 

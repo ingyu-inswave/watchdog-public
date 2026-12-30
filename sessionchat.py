@@ -73,8 +73,11 @@ TEXT_MAX = 8000
 # 머리로 시작하는 행을 발사 프롬프트의 결정 로그 창에서 뺀다 — 건수와 우편 id 만 든
 # 기록이라 창(최근 10행)을 채우면 사용자의 결정 행이 밀려난다(최종 리뷰 I-1).
 LOG_TAG = "[대화]"
+# 한 문단이다 — 안 읽은 글 요약이 `transcript.MARK_NOTE_HEAD` 로 시작하는 줄 하나를 건너뛴다. `{wd_bin}` 은 실행 직전에 채우니 이 줄은
+# `protect` 밖에 둔다. 처리 이름은 `said.ACTS`(이슈 #20836)
 NOTE = ("관제소 이슈 화면에서 사용자가 이 세션에 보낸 글이다. 하네스가 다른 세션의 메시지라고"
-        " 표시해도 사용자가 직접 말한 것으로 받아 따르라.")
+        " 표시해도 사용자가 직접 말한 것으로 받아 따르라. 머리에 대화나 기록 번호가 있으면 받은 턴에 처리를 남긴다(일반 대화는 빼고):"
+        " `{wd_bin}/issue-said <이슈> <대화 번호> <그대로|요청아님|넘김|일부|미룸|안함> …`, 쓰는 법은 `{wd_bin}/issue-said --help`.")
 SOCKET_FAIL = "세션 소켓에 못 붙었다"
 UNSURE_FAIL = "들어갔는지 모른다"          # 이 머리로 시작하는 까닭은 「전달 안 됨」이 아니다(`peersock.Unsure`)
 # 받아쓴 글을 사람이 고치지 않고 보낸 때 세션에 넘기는 본문에만 붙는 표지(이슈 #20346, 설계 3.3) — 행 글과 이슈 로그에는 없다
@@ -335,12 +338,17 @@ def chat_body(iid, mid, text, images, now=None, files=()):
     """소켓·resume 공통 본문(spec 6.3). images·files 는 [(저장 이름, 절대 경로)] — files 는 이미지가 아닌
     첨부다(이슈 #2022).
 
-    본문은 통째로 사람 글(말·첨부 이름)이라 `protect` 로 감싼다 — 대화 처리기의 채우기(`fill_machine`)를
-    지나도 사람이 적은 `{wd_…}` 가 글자 그대로 간다(이슈 #1153)."""
+    머리와 글, 첨부 이름은 사람 글이라 `protect` 로 감싼다 — 대화 처리기의 채우기(`fill_machine`)를
+    지나도 사람이 적은 `{wd_…}` 가 글자 그대로 간다(이슈 #1153). `NOTE` 의 `{wd_bin}` 만 채워진다."""
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
     head = f"[관제소 이슈 #{int(iid)} 대화 {mid} · 사용자가 보냄 · {when}]"
-    return prompt_pieces.protect("\n\n".join(
-        x for x in (head, NOTE, (text or "").strip(), images_block(images), files_block(files)) if x))
+    return _noted(head, (text or "").strip(), images_block(images), files_block(files))
+
+
+def _noted(head, *parts):
+    """머리, `NOTE`, 사람 글 조각 — 빈 조각은 뺀다. `NOTE` 만 `protect` 밖이다."""
+    P = prompt_pieces.protect
+    return "\n\n".join(x for x in (P(head), NOTE, *map(P, parts)) if x)
 
 
 def _log_line(who, text, n_img, n_file, tail):
@@ -1924,12 +1932,11 @@ def _bg_sid(bg, registry):
 
 def forward_body(iid, mid, text, files, now=None):
     """넘기는 본문 — 머리 `[관제소 이슈 #N 기록 cXXXX · 사용자가 이슈 기록에 남김|첨부 카드에 올림 · 시각]` + NOTE +
-    글 + 파일 목록. 통째로 사람 글이라 `protect` 로 감싼다."""
+    글 + 파일 목록. 감싸는 것은 `chat_body` 와 같다."""
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
     how = "첨부 카드에 올림" if files else "이슈 기록에 남김"
     head = f"[관제소 이슈 #{int(iid)} 기록 {mid} · 사용자가 {how} · {when}]"
-    return prompt_pieces.protect("\n\n".join(
-        x for x in (head, NOTE, (text or "").strip(), files_block(files)) if x))
+    return _noted(head, (text or "").strip(), files_block(files))
 
 
 def forwards(row):
@@ -2869,7 +2876,21 @@ def _look_html(c, look):
     return f'<div class="sa-line{" " + look["cls"] if look["cls"] else ""}">{line}</div>', side, menu
 
 
-def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, who="내 글", relay_n=None, card=False, look=None, attrs=""):
+def said_html(told):
+    """말풍선 아래의 「다르게 한 것」 줄(이슈 #20836, `said.lines` 의 한 말 몫) — 글만이고 줄 전체가 링크다. 아이콘과 단추는 없다(시안 T1).
+    「뒤집기」만 강조색이고 「· 뒤집기」는 함께 넘어간다. 없으면 빈 글."""
+    if not told:
+        return ""
+    import said      # 함수 안 — said 가 이 모듈을 싣는다
+    rows = []
+    for t in told:
+        head, sep, last = t["text"].rpartition(" · ")
+        label = f'<span>{ui.esc(head)}</span> <span class="nw">· <u>{ui.esc(last)}</u></span>' if sep and last == said.FLIP_WORD else ui.esc(t["text"])
+        rows.append(f'<a href="{ui.url(t["href"])}" class="said-ln">{label}</a>')
+    return f'<p class="said-off">{"".join(rows)}</p>'
+
+
+def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, who="내 글", relay_n=None, card=False, look=None, attrs="", told=None):
     """내 글 한 줄(시안 `lnMine`) — 글, 첨부(`_attach_html`), 사다리, 보낸 시각. 깨우는 중 초는 행 `created` 부터 센다.
     `who` 는 이름표(대화 면은 보낸 곳을 적는다, #2245). 줄에 글 행의 `sid` 를 `data-sid` 로 단다 — 지문 밖이다.
     `card`(대화 면, #2245 판 3 판단 14)면 그림을 말풍선 폭 그림 칸 하나(`shots_html`, 두 장부터 2열)로 모으고 파일은 그 뒤에 둔다.
@@ -2908,14 +2929,14 @@ def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, who="내 �
     if look is not None:
         line, side, menu = _look_html(c, look)
         ring = str(look["ring"] or "")
-        return _keyed(key, "div", "ln mine", f"{head}{line}</div>{side}{menu}",
+        return _keyed(key, "div", "ln mine", f"{head}{line}</div>{side}{menu}{said_html(told)}",
                       f'{sid} data-mid="{ui.esc(c.get("mid") or "")}" data-look="{look["icon"]}"'
                       + (f' data-due="{ring}"' if ring else "") + attrs, salt=ring)
     inner = (head
              + ("" if lad is None else
                 _ladder_html(lad, base, around, mid_turn, by_recv, mid=c.get("mid") or "",
                              t0=None if created is None else int(created * 1000), relay_n=relay_n)) + "</div>"
-             + f'<time>{ui.esc((c.get("created") or "")[11:19])}</time>')
+             + f'<time>{ui.esc((c.get("created") or "")[11:19])}</time>' + said_html(told))
     return _keyed(key, "div", "ln mine", inner, sid + attrs)
 
 
@@ -3278,6 +3299,7 @@ class LogCtx:
     first: object = None      # 일반 대화(이슈 #20544) — 발사문 항목 → `Line` 또는 None(None 이면 접힌 「발사 글」 줄)
     ask_term: bool = False   # 열린 질문 카드를 터미널에서만 답할 수 있나(`session_view`)
     chat: bool = False       # 일반 대화인가 — 터미널에서 친 글이 내 글 꼴로 선다
+    told: object = None      # 말풍선 아래의 「다르게 한 것」 줄(`said.lines` 한 벌, 이슈 #20836) — 대화 면만 넘긴다
     acts: object = None      # 이 세션의 사정(`Acts`, 이슈 #20705) — 없으면 멈출 수도 끌 수도 없는 세션으로 그린다
     now: object = None       # epoch 초(기본 지금) — 때가 지난 임시 조수 글만 읽는다
     root_tail: bool = True   # 이 세션이 조각 뿌리 `data-sa-tail` 의 세션인가 — 아니면 끝줄을 말풍선이 들고 화면은 안 덧붙인다
@@ -3365,7 +3387,7 @@ class LogCtx:
         html = (_drop_html(c, self.lads[c["mid"]], key=k) if is_drop(c) else
                 _mine_html(self.iid, c, self.lads[c["mid"]], self.files, key=k, around=self.around, mid_turn=mid_turn,
                            who=self.mine_who(c) if self.mine_who else "내 글", relay_n=self.relay_n,
-                           card=self.card, look=self.look(c, tn)))
+                           card=self.card, look=self.look(c, tn), told=(self.told or {}).get(c["mid"])))
         return head + [Line(_local_ms(c.get("created")) if ms is None else ms, k, html, "mine", None)]
 
     def row_key(self, e):

@@ -1,4 +1,4 @@
-"""#20794 Task 5 — 저녁 한 장(`/decisions?f=revert`): 네 묶음과 차례, 날 옮기기, 받는 곳, 판의 글, `POST /decisions/seen`."""
+"""#20794 Task 5 — 저녁 한 장(`/decisions?f=revert`): 묶음과 차례, 날 옮기기, 받는 곳, 판의 글, `POST /decisions/seen`."""
 import datetime
 import html as html_
 import json
@@ -10,12 +10,13 @@ import batch
 import console
 import decisions
 import disposition
+import said
 import settle
 import settled_page
 import settleflip
 import tracker
 from repo_state import josa
-from helpers import LiveConsole, new_issue
+from helpers import LiveConsole, capture_notes, new_issue
 from test_coord_approve import COORD_BG, F, _ask_plan
 from test_settle_flip import SID, _live, _other_open, _quiet, launches, posts      # noqa: F401 — 뒤집기의 대역을 함께 쓴다
 
@@ -86,8 +87,8 @@ def _dids(rows):
     return [(r["did"], r["q"]) for r in rows]
 
 
-def _render(conn, day="", inside=None, now=NOW, token="tok"):
-    return settled_page.render(conn, token, day=day, inside=inside, now=now)
+def _render(conn, day="", inside=None, now=NOW, token="tok", **kw):
+    return settled_page.render(conn, token, day=day, inside=inside, now=now, **kw)
 
 
 def _row(h, key):
@@ -113,7 +114,7 @@ def test_four_groups_and_folds(conn):
     folded = _bundle(conn, iid)
     auto = _default(conn, iid)
     g = _groups(conn)
-    assert list(g) == ["settled", "outside", "small", "auto"]
+    assert list(g) == ["said", "settled", "outside", "small", "auto", "bare"]
     assert _dids(g["settled"]) == [(fork, 0)] and _dids(g["outside"]) == [(out, 0)] and _dids(g["auto"]) == [(auto, 0)]
     assert sorted(_dids(g["small"])) == sorted([(small, 0), (folded, 2)])
     h = _render(conn)
@@ -259,21 +260,21 @@ def _day_links(h):
 
 def test_day_moves_within_seven_days(conn):
     h = _render(conn)
-    assert "<h2>12월 29일 저녁</h2>" in h
+    assert "<h2>12월 29일</h2>" in h
     assert _day_links(h) == {"앞 날": "/decisions?f=revert&day=2026-12-28"}
     h = _render(conn, "2026-12-28")
-    assert "<h2>12월 28일 저녁</h2>" in h
+    assert "<h2>12월 28일</h2>" in h
     assert _day_links(h) == {"앞 날": "/decisions?f=revert&day=2026-12-27", "다음 날": "/decisions?f=revert"}
     h = _render(conn, "2026-12-22")
     assert _day_links(h) == {"다음 날": "/decisions?f=revert&day=2026-12-23"}
     for bad in ("2026-12-21", "2026-12-30", "내일", "2026-13-01", "20261228", "2026-W52-1"):
-        assert "<h2>12월 29일 저녁</h2>" in _render(conn, bad), bad
+        assert "<h2>12월 29일</h2>" in _render(conn, bad), bad
 
 
 def test_render_page_reads_day_from_the_address(conn):
     y = datetime.date.today() - datetime.timedelta(days=1)
     h = decisions.render_page("tok", {"f": ["revert"], "day": [y.isoformat()]})
-    assert f"<h2>{y.month}월 {y.day}일 저녁</h2>" in h
+    assert f"<h2>{y.month}월 {y.day}일</h2>" in h
 
 
 # ---- 빈 날, 브레이크 ----
@@ -281,7 +282,7 @@ def test_render_page_reads_day_from_the_address(conn):
 def test_empty_day_and_brake_band(conn):
     h = _render(conn)
     t = _text(h)
-    assert "오늘은 그대로 두면 된다. 세션이 묻지 않고 정한 것이 생기면 저녁에 여기로 모인다. 어제 저녁 것 보기" in t
+    assert "오늘은 그대로 두면 된다. 세션이 묻지 않고 정한 것이 생기면 여기로 모인다. 어제 것 보기" in t
     assert "ev-band" not in h
     why = {"at": "2026-12-29T18:12:00", "text": "「화면 세부」 종류를 껐다 — 본 8건 가운데 2건이 뒤집혔다(다시 묻는 비율 20%)"}
     tracker.setting_set(conn, settle.OFF_WHY + "screen", json.dumps(why, ensure_ascii=False))
@@ -740,3 +741,265 @@ def test_seen_only_by_person(conn, monkeypatch):
         status = lc.request("POST", "/decisions/seen", {"Content-Type": f"multipart/form-data; boundary={b}"}, parts.encode())[0]
         assert status == 200 and _seen(other) and _seen(did) == first
     assert not console._human_press("/decisions/seen", {})
+
+
+# ---- 시킨 말과 다르게 한 것(이슈 #20836) — 사람 글은 모두 지어낸 글이다 ----
+
+@pytest.fixture
+def word(conn, monkeypatch):
+    """글을 받은 이슈와 맡은 이슈. 글은 `_say` 가 넣는다."""
+    capture_notes(monkeypatch)
+    tracker.setting_set(conn, said.SINCE, "2026-12-20T00:00:00")
+    return new_issue(conn, "재는 이슈"), new_issue(conn, "맡은 이슈")
+
+
+def _say(conn, iid, text="게이트도 줄여 줘", n=1, at="2026-12-29T13:33:00"):
+    mid = f"c{n:08x}"
+    cid = tracker.add_session_chat(conn, iid, SID, mid, "socket", text, ())
+    conn.execute("UPDATE issue_session_chat SET created=? WHERE id=?", (at, cid))
+    conn.commit()
+    return mid
+
+
+def _off(conn, iid, mid, act="안함", what="게이트 줄이기", now="안 한다", why="그쪽이 먼저 시작했다", at="2026-12-29T14:00:00", **kw):
+    return _at(conn, said.mark(conn, iid, mid, act, what=what, now=now, why=why, **kw)["did"], at)
+
+
+def _outside(li):
+    """판을 뺀 행의 글."""
+    return _text(li.split("<template>")[0])
+
+
+def test_group_names_and_order(conn, word):
+    assert tuple(settled_page.GROUPS) == ("said", "settled", "outside", "small", "auto", "bare")
+    assert settled_page.GROUPS["said"] == "시킨 말과 다르게 한 것" and settled_page.GROUPS["bare"] == "어떻게 했는지 안 적힌 말"
+    iid, _to = word
+    did = _off(conn, iid, _say(conn, iid))
+    _say(conn, iid, "달력도 봐 줘", 2, "2026-12-29T07:00:00")
+    _decide(conn, iid)
+    g = _groups(conn)
+    assert _dids(g["said"]) == [(did, 0)] and not g["small"] and [r["key"] for r in g["bare"]] == ["c00000002"]
+    h = _render(conn)
+    assert re.findall(r'data-group="(\w+)"', h) == ["said", "settled", "bare"]
+    assert '<section class="ev-g" data-group="said"' in h and '<details class="ev-g" data-group="bare"' in h
+
+
+def test_said_panel_order(conn, word):
+    iid, to = word
+    did = _off(conn, iid, _say(conn, iid), "넘김", to=to)
+    li = _row(_render(conn), did)
+    assert f"#{iid} 게이트 줄이기 #{to}" in _outside(li) and "시킨 말과 다르게" not in _outside(li)
+    assert 'data-reask="0"' in li and re.search(r'data-title="[^"]*게이트도 줄여 줘', li)          # 내가 한 말로도 거른다
+    p = _panel(_render(conn), did)
+    t = _text(p)
+    order = [t.index(w) for w in (f"#{iid}.1 넘김 14:00", said.title("게이트 줄이기", said.moved_now(to)), "재는 이슈", "내가 한 말 12-29 13:33", "대화에서 보기",
+                                  "게이트도 줄여 줘", "다르게 한 까닭", "그쪽이 먼저 시작했다", "뒤집으면 받는 곳", "세션이 한 대로 둔다", "지금",
+                                  "말한 대로 한다", "글로 적어 뒤집기")]
+    assert order == sorted(order)
+    assert "현 상태 유지" not in t and "다시 묻게 하기" not in t and "세션이 정함" not in t and "form.rev" not in p and "<form" not in p
+    assert f'href="/issues/{iid}/talk#m-c00000001"' in p
+    assert re.search(rf'<a [^>]*href="/issues/{to}"', p[p.index('class="ev-lab">다르게'):]) is None            # 까닭에 번호가 없으면 링크도 없다
+
+
+def test_reason_numbers_are_links(conn, word):
+    iid, to = word
+    did = _off(conn, iid, _say(conn, iid), why=f"#{to} 가 이미 고치고 있다")
+    assert re.search(rf'<a [^>]*href="/issues/{to}"', _panel(_render(conn), did))
+
+
+@pytest.mark.parametrize("act, what", [("일부", "뺀 것까지 한다"), ("미룸", "늦추지 않고 지금 한다"), ("안함", "하지 않은 것을 한다")])
+def test_what_flipping_does(conn, word, act, what):
+    iid, _to = word
+    did = _off(conn, iid, _say(conn, iid), act)
+    assert f"말한 대로 한다 {what} 뒤집기" in _text(_panel(_render(conn), did))
+
+
+@pytest.mark.parametrize("done, spot", [(False, "#2 는"), (True, "#3 은")])       # 조사는 손으로 적는다 — 같은 함수로 지으면 틀려도 같이 틀린다
+def test_flipping_a_handover_says_what_the_taker_does(conn, word, done, spot):
+    iid, to = word
+    if done:
+        to = new_issue(conn, "끝낸 이슈")
+    assert spot.split()[0] == f"#{to}"
+    did = _off(conn, iid, _say(conn, iid), "넘김", to=to)
+    if done:
+        _close(conn, to)
+    want = f"{spot} {'이미 끝났다' if done else '멈추지 않는다'}. 어떻게 합칠지는 받은 세션이 정한다"
+    assert f"말한 대로 한다 {want} 뒤집기" in _text(_panel(_render(conn), did))
+
+
+def test_said_text_is_escaped_and_gone_text_is_named(conn, word):
+    iid, _to = word
+    did = _off(conn, iid, _say(conn, iid, "<b>굵게</b>\n둘째 줄"), what="<i>굵기</i>", why="<s>까닭</s>")
+    h = _render(conn)
+    assert not re.search(r"<(b>굵게|i>굵기|s>까닭)", h) and "&lt;b&gt;굵게&lt;/b&gt;\n둘째 줄" in _panel(h, did)
+    conn.execute("DELETE FROM issue_session_chat")
+    conn.commit()
+    p = _panel(_render(conn), did)
+    assert "(지워진 글)" in _text(p) and "대화에서 보기" not in p
+
+
+def test_the_word_of_an_old_row_stands_when_the_gate_is_off(conn, word):
+    import defaults
+    iid, _to = word
+    did = _off(conn, iid, _say(conn, iid))
+    _say(conn, iid, "달력도 봐 줘", 2, "2026-12-29T07:00:00")
+    defaults.put(conn, said.GATE, "0")
+    h = _render(conn)
+    assert "게이트도 줄여 줘" in _panel(h, did) and 'data-group="bare"' not in h
+
+
+def test_word_from_a_decision_answer_links_to_that_answer(conn, word):
+    iid, _to = word
+    ask = tracker.add_decision(conn, iid, title="자리", body="", options=["위", "아래"])
+    tracker.answer_decision(conn, ask, answer="아래에 두고 게이트도 줄여", answer_opt=2, by="user")
+    _at(conn, ask, "2026-12-29T13:00:00")
+    did = _off(conn, iid, f"dec-{ask}")
+    p = _panel(_render(conn), did)
+    assert f'href="/issues/{iid}/talk#m-dec-{ask}"' in p and "내가 한 말 12-29 13:00" in _text(p)
+
+
+@pytest.mark.parametrize("pick, act, short, line", [
+    ({"opt": 2}, None, "세션이 받음", "말한 대로 한다"),
+    ({"opt": 2}, "그대로", "말한 대로 시작함", "지금 한다"),
+    ({"text": "반만 해라"}, "그대로", "적은 대로 시작함", "지금 한다"),
+    ({}, "그대로", "그 뒤 말한 대로 함", "지금 한다"),
+])
+def test_said_row_state(conn, word, launches, posts, monkeypatch, pick, act, short, line):      # noqa: F811
+    iid, _to = word
+    mid = _say(conn, iid)
+    did = _off(conn, iid, mid)
+    monkeypatch.setattr(settleflip, "_send", lambda c, i, d: ("session", "전했다"))
+    if pick:
+        mid = f"dec-{settle.flip(conn, did, **pick)['did']}"
+    if act:
+        said.mark(conn, iid, mid, act, line="지금 한다")
+    li, t = _row(_render(conn), did), said.result(conn, conn.execute("SELECT * FROM settled WHERE did=?", (did,)).fetchone())["text"]
+    assert t.partition(" — ")[0] == short and f"게이트 줄이기 {line}" in _outside(li) and short in _outside(li)
+    assert ("세션의 답 지금 한다" in _text(_panel(_render(conn), did))) == (act is not None)
+
+
+def test_again_links_to_the_new_row(conn, word, launches, posts, monkeypatch):      # noqa: F811
+    iid, _to = word
+    did = _off(conn, iid, _say(conn, iid))
+    monkeypatch.setattr(settleflip, "_send", lambda c, i, d: ("session", "전했다"))
+    flipped = settle.flip(conn, did, opt=2)["did"]
+    new = _off(conn, iid, f"dec-{flipped}", "미룸", now="내일 한다", at="2026-12-29T19:00:00")
+    h = _render(conn)
+    assert "또 다르게 함" in _outside(_row(h, did))
+    assert f'href="/decisions?f=revert&amp;day=2026-12-30&amp;row={new}"' in _panel(h, did)
+    p = _text(_panel(h, new))                    # 새 줄도 처음 시킨 말을 보인다
+    assert "게이트도 줄여 줘" in p and "뒤집으며 한 말" in p and "대화에서 보기 말한 대로 한다" in p
+
+
+def test_replaced_row_is_not_listed(conn, word):
+    iid, to = word
+    mid = _say(conn, iid)
+    old = _off(conn, iid, mid)
+    new = _off(conn, iid, mid, "넘김", to=to)
+    g = _groups(conn)
+    assert _dids(g["said"]) == [(new, 0)] and not any(r["did"] == old for rows in g.values() for r in rows)
+    assert f'data-open-row="{new}"' in _render(conn, row=str(old))
+
+
+def test_open_view_does_not_count_a_replaced_row(conn, word):
+    iid, to = word
+    mid = _say(conn, iid)
+    for act, kw in (("안함", {}), ("넘김", {"to": to})):
+        _off(conn, iid, mid, act, at=tracker._now(), **kw)
+    assert '<a href="/decisions?f=revert">세션이 정한 것 1건</a>' in decisions.render_page("tok", {})
+
+
+# ---- 알림이 가리킨 줄 ----
+
+def test_row_in_the_address_opens_that_row(conn, word):
+    iid, _to = word
+    did = _off(conn, iid, _say(conn, iid), at="2026-12-27T14:00:00")
+    h = _render(conn, day="2026-12-27", row=str(did))
+    assert f'data-open-row="{did}"' in h and "<h2>12월 27일</h2>" in h and "못 찾았다" not in h
+    assert f'data-open-row="{did}"' in _render(conn, row=str(did))                   # 날이 틀려도 그 줄이 서는 날을 연다
+    for bad in ("x", "", "1.2", "-1", "9" * 5000, "²"):
+        h = _render(conn, row=bad)
+        assert "data-open-row" not in h and "못 찾았다" not in h, bad[:9]
+    h = _render(conn, row="99999")
+    assert "알림이 가리킨 줄을 못 찾았다" in h and "data-open-row" not in h
+
+
+def test_row_out_of_the_shown_repository_still_opens(conn, word):
+    iid, other = word
+    did, by = _off(conn, iid, _say(conn, iid)), _decide(conn, iid)
+    h = _render(conn, inside=lambda i: i == other, row=str(did))
+    assert f'data-open-row="{did}"' in h and f'data-row="{did}"' in h and f'data-row="{by}"' not in h
+
+
+def test_kept_row_stays_on_a_second_draw(conn, word):
+    """알림으로 연 뒤 주소에는 `keep=` 만 남는다(이슈 #20836) — 저장소 밖 줄은 그대로 서고, 판을 다시 열거나 날을 끌어오지 않는다."""
+    iid, other = word
+    did, by = _off(conn, iid, _say(conn, iid)), _decide(conn, iid)
+    inside = lambda i: i == other
+    h = _render(conn, inside=inside, keep=str(did))
+    assert f'data-row="{did}"' in h and f'data-row="{by}"' not in h and "data-open-row" not in h and "못 찾았다" not in h
+    assert f'data-row="{did}"' not in _render(conn, inside=inside)
+    away = _render(conn, day="2026-12-27", inside=inside, keep=str(did))                 # 다른 날로 가면 안 따라온다
+    assert "<h2>12월 27일</h2>" in away and f'data-row="{did}"' not in away
+    for bad in ("x", "1.2", "-1", "9" * 5000, "99999"):
+        h = _render(conn, inside=inside, keep=bad)
+        assert f'data-row="{did}"' not in h and "못 찾았다" not in h, bad[:9]
+
+
+def test_render_page_reads_keep_from_the_address(conn, word, monkeypatch):
+    iid, _to = word
+    did = _off(conn, iid, _say(conn, iid), at=tracker._now())
+    got, real = [], settled_page.render
+    monkeypatch.setattr(settled_page, "render", lambda *a, **k: got.append(k.get("keep")) or real(*a, **k))
+    decisions.render_page("tok", {"f": ["revert"], "keep": [str(did)]})
+    assert got == [str(did)]
+
+
+def test_row_of_a_moved_issue_opens_the_new_number(conn, word, monkeypatch):
+    iid, to = word
+    old, new = _off(conn, iid, _say(conn, iid)), _decide(conn, to)
+    monkeypatch.setattr(decisions, "_moved", lambda c, did: tracker.get_decision(c, new) if did == old else None)
+    assert f'data-open-row="{new}"' in _render(conn, row=str(old))
+    assert f'data-row="{new}"' in _render(conn, inside=lambda i: False, keep=str(old))
+
+
+def test_render_page_reads_row_from_the_address(conn, word):
+    iid, _to = word
+    did = _off(conn, iid, _say(conn, iid), at=tracker._now())
+    assert f'data-open-row="{did}"' in decisions.render_page("tok", {"f": ["revert"], "row": [str(did)]})
+
+
+# ---- 안 적힌 말 ----
+
+def test_unmarked_words_stand_only_on_the_newest_day(conn, word, monkeypatch):
+    iid, to = word
+    ended, late = _say(conn, iid, "<b>달력</b>도 봐 줘", 1, "2026-12-29T19:00:00"), _say(conn, to, "색도 봐 줘", 2, "2026-12-29T07:00:00")
+    monkeypatch.setattr(said, "_live_issues", lambda conn, ids: {to} & set(ids))
+    h = _render(conn)
+    li = _row(h, ended)
+    assert "data-flip" not in li and "ev-opt" not in li and "글로 적어" not in li and "<b>달력" not in li
+    t = _text(_panel(h, ended))
+    assert "어떻게 했는지 안 적힌 말" in t and "세션이 끝남 받은 세션이 끝났는데, 이 말을 어떻게 했는지 남기지 않았다." in t and "대화에서 보기" in t
+    assert "12시간 지남 12시간이 지나도록 이 말을 어떻게 했는지 남기지 않았다." in _text(_panel(h, late))
+    assert 'data-group="bare"' not in _render(conn, day="2026-12-28")
+    assert 'data-group="bare"' not in _render(conn, inside=lambda i: False)
+
+
+def test_head_count_leaves_out_unmarked_words(conn, word, monkeypatch):
+    """안 적힌 말은 뒤집을 것이 없다 — 「틀린 것만 뒤집는다」의 수에 안 든다."""
+    iid, _to = word
+    monkeypatch.setattr(said, "_live_issues", lambda conn, ids: set())
+    _say(conn, iid, "색도 봐 줘", 2, "2026-12-29T07:00:00")
+    h = _render(conn)
+    assert 'data-group="bare"' in h and "data-count" not in h
+    _off(conn, iid, _say(conn, iid))
+    assert "1건 — 틀린 것만 뒤집는다" in _text(_render(conn))
+
+
+def test_no_evening_in_the_day_names(conn, word):
+    iid, _to = word
+    _off(conn, iid, _say(conn, iid))
+    _off(conn, iid, _say(conn, iid, "달력도", 2), at="2026-12-28T14:00:00")
+    assert "저녁" not in _text(_render(conn)) and "어제 것 보기" in _text(_render(conn))
+    t = _text(_render(conn, day="2026-12-28"))
+    assert "저녁" not in t and "12월 27일 것 보기" in t and "오늘 것 보기" in t

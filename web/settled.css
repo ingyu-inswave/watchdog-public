@@ -85,6 +85,8 @@ details.ev-g[open]>.ev-gh>.msr,.ev-note[open]>summary>.msr:last-child,.ev-rej[op
 .ev-band{display:flex;align-items:flex-start;gap:8px;padding:12px;background:var(--warn-bg);border-bottom:1px solid var(--border)}
 .ev-band>.msr{color:var(--warn)}
 .ev-band>div{flex:1}
+.ev .ev-lost{display:flex;align-items:center;gap:8px;padding:12px;border-bottom:1px solid var(--border)}
+.ev-lost .msr{color:var(--muted)}
 .ev-void{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:24px 16px}
 .ev-void p{display:flex;align-items:center;gap:8px}
 .ev-void .msr{color:var(--ok)}
@@ -98,6 +100,15 @@ details.ev-g[open]>.ev-gh>.msr,.ev-note[open]>summary>.msr:last-child,.ev-rej[op
 .ev-pm{display:flex;align-items:center;flex-wrap:wrap;gap:0 8px;color:var(--muted);font-size:var(--ev-f4)}
 .ev-lab{color:var(--muted);font-size:var(--ev-f4)}
 .ev-bg{display:flex;flex-direction:column;gap:4px}
+/* 내가 한 말(이슈 #20836) — 넉 줄에서 접는다. 접힌 글의 아래 여백은 줄임표 뒤로 다섯째 줄이 비치지 않게 테두리로 낸다 */
+.ev-said{display:flex;flex-direction:column}
+.ev-sh{display:flex;align-items:center;gap:8px;min-height:var(--ev-tap)}
+.ev-sh .ev-lab{flex:1;min-width:0}
+.ev-pan .ev-tx{padding:8px 12px;border-radius:8px;background:var(--surface-2);white-space:pre-line}
+.ev-pan .ev-tx.ev-cut{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;padding-bottom:0;border-bottom:8px solid var(--surface-2)}
+.ev-said .ev-lnk{font-size:var(--ev-f4)}
+.ev-said>.ev-lnk{align-self:flex-start}
+.ev-pan .ev-lnk[hidden]{display:none}
 .ev-opts{border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .ev-opt{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:0 12px;box-sizing:border-box;width:100%;min-height:48px;margin:0;padding:12px;border:0;border-top:1px solid var(--border);
   background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}

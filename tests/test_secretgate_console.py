@@ -526,6 +526,7 @@ def test_commands_say_why_and_exit_1(lc, conn, iid, tmp_path):
         ("issue-dispose", iid, "등록만", "제목", "--size", "S", "--body-file", brief, "--why", "까닭"),
         ("issue-attach", iid, "--bg", "aaaaaaaa", "--origin", PW_LINE),
         ("issue-pan", iid, "1", "기다림", "2099-01-01", "—", PW_LINE),
+        ("issue-said", iid, "c0000abcd", "그대로", PW_LINE),
         ("issue-decided", iid, "정한 것", "--chose", "가", "--over", "나", "--why", PW_LINE),
         ("issue", "set", iid, "--body", BAD),
         ("project-brief", "set", "gate-key", brief),

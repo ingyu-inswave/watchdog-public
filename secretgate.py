@@ -69,7 +69,7 @@ ROUTES = (
      " /issues/<id>/unarchive /issues/<id>/delete /issues/<id>/log /issues/<id>/log/* /issues/<id>/session /issues/<id>/session/kill"
      " /issues/<id>/attach-form /issues/<id>/followup /issues/<id>/parent /issues/<id>/dep /issues/<id>/reinterpret"
      " /issues/<id>/milestone-launch /issues/<id>/split /issues/<id>/pin /issues/<id>/move /issues/<id>/week /issues/<id>/promote"
-     " /issues/<id>/promote-ask /issues/<id>/approve-ask /issues/<id>/settle /issues/<id>/secret-ask /issues/<id>/proof-ask /issues/<id>/req /issues/<id>/merge-rollback"
+     " /issues/<id>/promote-ask /issues/<id>/approve-ask /issues/<id>/settle /issues/<id>/said /issues/<id>/secret-ask /issues/<id>/proof-ask /issues/<id>/req /issues/<id>/merge-rollback"
      " /issues/<id>/owner /issues/<id>/summary /issues/<id>/seen /issues/<id>/resv /issues/<id>/recheck /issues/<id>/asker"
      " /issues/<id>/lower /issues/<id>/restore /issues/<id>/decided /issues/<id>/wait-decision /issues/<id>/ask-turn"
      " /issues/<id>/ask-draft /issues/<id>/report/<id>/delete /issues/<id>/file /issues/<id>/file/<id>/note"

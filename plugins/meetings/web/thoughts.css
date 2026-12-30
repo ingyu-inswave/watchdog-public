@@ -23,7 +23,7 @@
 .th-list{border:1px solid var(--border);border-radius:8px;background:var(--surface)}
 .th-day{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:0 8px;min-height:calc(32px * var(--uz, 1));padding:0 16px 0 0;
   border-bottom:1px solid var(--border);background:var(--surface-2);font-size:calc(12px * var(--uz, 1))}
-.th-day:first-child{border-radius:8px 8px 0 0}
+.th-list>.th-day:first-child,.th-g:first-child>.th-day{border-radius:8px 8px 0 0}
 .th-day h2{margin:0;font-size:calc(12px * var(--uz, 1))}
 .th-day>span{color:var(--muted)}
 .th-day>.r,.th-day>.th-pk>span{display:none}
@@ -51,7 +51,7 @@
 .th-tm span{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .th-tm .ln{display:block}
 .th-tm .th-new{margin-left:8px;color:var(--accent);font-weight:600}
-.th-it:has(>.th-pk>input:checked) :is(.th-new,.th-lk,.th-m){color:var(--text)}
+.th-it:has(>.th-pk>input:checked) :is(.th-new,.th-lk,.th-m,.th-is b){color:var(--text)}
 .th-bd{grid-area:2/3;min-width:0;padding:4px 16px 4px 0}
 .th-tx{margin:0;line-height:1.6;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .th-it.tidied .th-tx{-webkit-line-clamp:1;color:var(--muted)}
@@ -75,6 +75,99 @@
 .th-m.run>span:last-child{text-decoration:none}
 .th-x{flex:none}
 .th-x~.th-m{display:none}
+
+/* 그 녹음에서 나온 이슈 — 메모 뒤에 잇는다. 많으면 다음 줄로 접힌다 */
+.th-ms:has(>.th-iss){flex-wrap:wrap}
+.th-iss{display:inline-flex;flex-wrap:wrap;align-items:center;gap:0 8px}
+.th-iss>.msr{font-size:calc(16px * var(--uz, 1))}
+.th-is{position:relative;z-index:1;display:inline-flex;align-items:center;gap:4px;min-height:32px;font-size:calc(12px * var(--uz, 1));color:var(--muted);
+  text-decoration:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.th-ms .th-is{min-height:24px}
+.th-is>.msr{font-size:calc(16px * var(--uz, 1))}
+a.th-is b{color:var(--accent);text-decoration:underline}
+a.th-is:not(:has(b))>span:last-child{text-decoration:underline}
+.th-off{display:flex;align-items:center;gap:4px;margin-top:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.th-off>.msr{font-size:calc(16px * var(--uz, 1))}
+.th-off>.th-lk{position:relative;z-index:1;font-size:calc(14px * var(--uz, 1))}
+
+/* ── 정리한 것과 이슈가 된 것(이슈 #20856) ── 메모가 묶음 머리, 주제가 행이다. 펼친 단추는 글 아래에 선다 */
+.th-g:not(:last-child)>.th-it:last-child{border-bottom:1px solid var(--border);border-radius:0}
+.th-g:not(:last-child)>.th-fold:last-child{border-bottom:1px solid var(--border)}
+.th-mh{min-height:calc(36px * var(--uz, 1))}
+.th-mh>.th-pk{margin-right:-8px}
+.th-mh h2{flex:0 1 auto;min-width:0;font-size:calc(14px * var(--uz, 1));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.th-mh>h2:first-child{padding-left:16px}
+.th-mh h2 a{display:block;min-height:24px;align-content:center;overflow:hidden;text-overflow:ellipsis;color:var(--text);text-decoration:none}
+.th-mh h2 a:hover{text-decoration:underline}
+.th-day>.th-gm{flex:none;font-variant-numeric:tabular-nums}
+.th-was{margin:0;padding:4px 16px 4px 48px;border-bottom:1px solid var(--border);font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.th-was a{display:inline-flex;align-items:center;min-height:24px;color:var(--accent)}
+.th-u{grid-template-columns:48px minmax(0,1fr) auto;grid-template-rows:auto auto}
+.th-u>.th-bd{grid-area:1/2;padding-bottom:0}
+.th-u>.th-op{grid-area:2/2}
+.th-u>.th-en{grid-area:1/3}
+.th-u .th-pl{flex-wrap:wrap;gap:0 4px;margin-left:-8px;padding:4px 16px 0 0}
+.th-pl>a.th-lk{display:inline-flex;align-items:center;text-decoration:none}
+.th-ti{margin:0;font-size:inherit;line-height:1.5}
+.th-u .th-tx{color:var(--muted)}
+.th-it.todo .th-ti{font-weight:400}
+.th-li{font-style:normal}
+.th-it:not(:has(>.th-op[open])) .th-li{display:none}
+.th-sr{margin:4px 0 0;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.th-en>:is(.th-lk,.th-is){position:relative;z-index:1}
+.th.has .th-mk{visibility:hidden}
+/* 간 주제 — 한 줄로 물러선다. 펼치면 글이 그대로 있다 */
+.th-it.gone{padding-block:0;align-items:center}
+.th-it.gone .th-ti{color:var(--muted);font-weight:400}
+.th-u.gone>.th-en{gap:0 8px;min-height:40px}
+.th-u.gone:not(:has(>.th-op[open])) .th-ti{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.th-u.gone:not(:has(>.th-op[open])) :is(.th-tx,.th-sr){display:none}
+.th-u.gone:has(>.th-op[open]){padding-block:0 8px;align-items:start}
+.th-u.gone>.th-bd{padding-top:0}
+.th-u.gone:has(>.th-op[open])>.th-bd{padding-top:8px}
+/* 메모 상세의 행(이슈 #20856) — 글을 접지도 자르지도 않고 markdown 으로 다 보인다. 펼치면 단추만 더 선다. 링크와 옆으로 긴 것은 행을 덮은
+   자리 위로 올려야 눌리고 굴러간다 */
+.th .th-it.th-u.full .th-tx.th-md{display:block;overflow:visible;white-space:normal;color:var(--text)}
+.th-md>.md>:first-child{margin-top:0}
+.th-md>.md>:last-child{margin-bottom:0}
+.th-md :is(h1,h2,h3,h4,h5,h6){margin:8px 0 4px;font-size:inherit}
+.th-md :is(p,ul,ol,blockquote,pre){margin:4px 0}
+.th-md :is(ul,ol){padding-left:20px}
+.th-md :is(a,pre,.mdt){position:relative;z-index:1}
+/* 마우스로 긁을 수 있게 글 전체를 덮은 자리 위로 올린다 — 누르면 펴지는 것은 스크립트가 받는다. 손가락의 누름은 전처럼 덮은 자리가 받는다 */
+@media (pointer:fine){.th .th-u.full .th-md{position:relative;z-index:1}}
+.th .th-it.th-u.full .th-sr{display:block}
+.th .th-u.full.gone{padding-block:8px;align-items:start}
+.th .th-u.full.gone .th-ti{white-space:normal}
+.th .th-u.full.gone>.th-bd{padding-top:4px}
+.th-g>.th-day~.th-day{border-radius:0}      /* 묶음 가운데의 「할 일」 머리는 모서리를 안 둥글린다 */
+.th~.card{margin-top:12px}
+.th>.card>.md>:first-child{margin-top:0}
+.th>.card>.md>:last-child{margin-bottom:0}
+/* 접힌 「할 일 n줄」 — 행은 뒤에 잇고 접힌 동안 화면에서 뺀다 */
+.th-fold{border-bottom:1px solid var(--border)}
+.th-fold>summary{display:flex;align-items:center;gap:4px;min-height:32px;padding:0 16px 0 14px;color:var(--muted);list-style:none;cursor:pointer}
+.th-fold>summary::-webkit-details-marker{display:none}
+.th-fold>summary>.msr{font-size:calc(20px * var(--uz, 1))}
+.th-fold[open]>summary>.msr{transform:rotate(180deg)}
+.th-fold:not([open])~.th-it{display:none}
+.th-g:last-child:has(>.th-fold:not([open]))>.th-fold{border-bottom:0}
+/* 이슈 행 — 제목 링크가 행을 덮는다 */
+.th-i{grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:auto;padding-left:16px}
+.th-it.th-i{padding-block:8px;align-items:start}
+.th-i>.th-bd{grid-area:1/2}
+.th-i>.th-en{grid-area:1/3}
+.th-it.th-i>.th-en{min-height:32px}
+.th-nb{min-width:calc(64px * var(--uz, 1));padding-top:4px;padding-right:8px;color:var(--accent);font-variant-numeric:tabular-nums}
+.th-hit{color:inherit;text-decoration:none;outline:0}
+.th-hit::after{content:"";position:absolute;inset:0}
+.th-it:has(.th-hit:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+.th-i .th-sr a{position:relative;z-index:1;color:inherit}
+
+/* 못 옮긴 녹음의 한 줄 */
+.th-fl{display:flex;align-items:center;gap:8px;margin:0 0 12px;color:var(--muted)}
+.th-fl>.msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--warn)}
+.th-fl>.th-lk{display:inline-flex;align-items:center;margin-left:-4px;text-decoration:none}
 
 /* 펼친 행 — 글을 골라 베낄 수 있게 덮은 자리 위로 올린다(접기는 시각 자리와 행 여백이 받는다) */
 .th-it:has(>.th-op[open]) .th-tx:not(.st){display:block;overflow:visible;color:var(--text);white-space:pre-line}
@@ -102,7 +195,7 @@
 .th-mn .rmenu .mi:hover{background:var(--surface-2)}
 .th-mn .rmenu button.mi.th-ph{display:none}
 .th-mn .th-no{margin:8px 12px;white-space:nowrap}
-.th :is(.th-ib,.th-lk,.th-m,.th-mn .mi):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.th :is(.th-ib,.th-lk,.th-m,.th-is,.th-mn .mi,.th-day a,.th-was a,.th-sr a,.th-fold>summary):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 
 /* 폰의 시트 머리 아래 — 어느 녹음인지 글 두 줄 */
 .th-sd{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--muted);overflow-wrap:anywhere}
@@ -114,18 +207,22 @@
 .th-blank{padding:40px 16px;text-align:center}
 .th-blank>.msr{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
 .th-blank p{max-width:420px;margin:8px auto 0}
-.th-blank .btn{display:inline-flex;align-items:center;margin-top:16px;text-decoration:none}
+.th-blank .btn{display:inline-flex;align-items:center;min-height:32px;margin-top:16px;text-decoration:none}
 
 /* ── 고른 것 줄 ── 목록 끝에 붙어 서서(sticky) 떠도 목록이 안 밀리고 마지막 행도 안 가린다 */
-.th-bar{position:sticky;bottom:16px;z-index:20;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto;align-items:center;gap:4px 16px;margin-top:16px;
+.th-bar{position:sticky;bottom:16px;z-index:20;display:grid;grid-template-columns:auto minmax(160px,1fr) auto auto auto;align-items:center;gap:4px 16px;margin-top:16px;
   padding:12px 16px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);box-shadow:var(--pop-shadow)}
-.th-bar[hidden],.th-err[hidden]{display:none}
+.th-bar[hidden],.th-err[hidden],.th-who[hidden],.th-bar>.btn[hidden]{display:none}
+.th-bar.two>.th-stop{grid-column:4}
+.th-bar.two:has(>.th-aside[hidden])>.th-stop{grid-column:5}
+.th-bar.two>.th-aside{grid-column:5}      /* 단추가 둘뿐이면 오른쪽 끝에 붙인다 */
 .th-cnt{min-width:0}
 .th-cnt b{display:block}
 .th-cnt span{display:block;max-width:240px;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .th-who{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-width:0}
 .th-who>.msr{font-size:calc(20px * var(--uz, 1))}
+.th-say{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .th-used{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
 .th-used.w{color:var(--warn)}
 .th-who a{display:inline-flex;align-items:center;min-height:24px;font-size:calc(12px * var(--uz, 1))}
@@ -140,7 +237,8 @@
 @media (pointer:fine) and (min-width:1180px){.th-tools .fbox-line>.fbox{flex:0 1 360px}}
 
 @media (max-width:1179px) and (pointer:coarse){
-  .th-tools>.wf-seg>.chip{flex:1 1 auto}
+  .th-tools>.wf-seg>.chip{flex:1 1 auto;padding:0 4px;gap:0}
+  .th-tools>.wf-seg>.chip>.msr{display:none}      /* 칸 넷이 한 줄에 — 켜진 칸은 바탕과 굵기가 말한다 */
   .th-last{display:none}
   .th-note a{min-height:44px}
   .th-day{padding:0 12px}
@@ -174,6 +272,45 @@
   .th-mn .rmenu button.mi.th-ph{display:flex}
   .th-blank .btn,.th-cmd .btn,.th-only .btn{min-height:44px}
 
+  .th-off>.th-lk,.th-fl>.th-lk{min-height:44px}
+  .th-it:not(:has(>.th-op[open])) .th-ms .th-is{z-index:auto;pointer-events:none}
+  .th-it:not(:has(>.th-op[open])) .th-ms .th-is b{color:inherit;text-decoration:none}
+  .th-it:has(>.th-op[open]) .th-ms .th-is{min-height:44px}
+
+  .th-u{grid-template-columns:auto minmax(0,1fr) auto}
+  .th-u>.th-op{grid-area:2/2/2/4}
+  .th-u>.th-en{display:flex;margin:-8px -8px 0 0}
+  .th-u>.th-bd{padding:0 4px 0 0}
+  .th-u .th-tx{-webkit-line-clamp:2}
+  .th-en>:is(.th-lk,.th-is){min-width:44px;min-height:44px;justify-content:center}
+  .th-u.gone>.th-en{margin-top:0;min-height:44px}
+  .th-u>.th-en:has(>.th-is:last-child){margin-right:0}
+  .th-mh{min-height:44px;padding-left:0}
+  .th-mh h2 a{min-height:44px}
+  .th-mh>.th-pk+h2,.th-mh>h2:first-child{padding-left:12px}
+  .th-day>.th-gm{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
+  .th-was{padding:4px 12px}
+  .th-was a{min-height:44px}
+  .th-fold>summary{min-height:44px;padding:0 12px}
+  .th-i{grid-template-columns:minmax(0,1fr) auto;padding-left:12px}
+  .th-i>.th-nb{grid-area:1/1;padding:0;min-height:24px}
+  .th-i>.th-bd{grid-area:2/1/3/3}
+  .th-it.th-i>.th-en{display:flex;grid-area:1/2;min-height:24px}
+  .th-i>.th-en>.th-is{min-height:24px}
+  .th-i .th-sr a{z-index:auto;pointer-events:none;text-decoration:none}
+
+  /* 메모 상세의 「일 아님 · 되돌리기」는 글 아래에 선다 — 옆에 두면 글의 폭이 반으로 준다 */
+  .th .th-u.full:has(>.th-en>[data-do=on])>.th-en{grid-area:3/2/4/4;margin:0 0 0 -8px}
+
+  /* 일감을 고르는 보기 둘 — 체크 칸이 늘 선다. 떠 있는 ＋ 가 마지막 행의 「이슈로」를 안 가리게 끝을 비운다 */
+  .th.cb .th-it>.th-pk{display:grid;place-items:center;width:44px;min-height:44px;margin:-8px 0 -12px -12px}
+  .th.cb:not(.pick) .th-day:not(.th-mh)>.th-pk{display:grid;order:9;width:44px;min-height:44px;margin:0 -12px 0 auto}
+  .th.cb:not(.pick) .th-day:has(>.r)>.th-pk{margin-left:0}
+  .th.cb .th-day.th-mh>.th-pk{display:grid;order:0;width:44px;min-height:44px;margin:0 -8px 0 0}
+  .th.cb .th-u.gone>.th-pk{margin-block:0}
+  .th.cb .th-mh>.th-pk+h2{padding-left:0}
+  .th.cb:not(.pick){padding-bottom:72px}
+
   /* 고르는 동안 — 체크 칸이 서고, 고른 것 줄이 하단 메뉴 자리를 빌린다 */
   .th.pick .th-pk{display:grid;place-items:center start;width:32px;min-height:24px}
   .th.pick .th-day>.th-pk{order:9;grid-auto-flow:column;place-items:center;gap:8px;width:auto;min-height:44px;margin-left:auto}
@@ -183,10 +320,12 @@
   .th.pick{padding-bottom:104px}
   .th-bar{position:fixed;left:0;right:0;bottom:0;margin:0;grid-template-columns:auto minmax(0,1fr) auto auto;gap:0 8px;
     padding:4px 8px calc(8px + var(--sab));border-width:1px 0 0;border-radius:0;box-shadow:none}
+  .th-bar>.th-aside{grid-area:3/3}
+  .th-bar.two>.th-aside{grid-area:3/4}
   .th-err{padding:8px 8px 0}
   .th-who{grid-area:2/1/2/5;min-height:44px;padding:0 8px}
   .th-who a{min-height:44px;margin-left:auto}
-  .th-stop{grid-area:3/1}
+  .th-bar>.th-stop,.th-bar.two>.th-stop{grid-area:3/1!important}
   .th-cnt{grid-area:3/2}
   .th-del{grid-area:3/3}
   .th-go{grid-area:3/4;min-width:72px}

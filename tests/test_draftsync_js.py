@@ -506,6 +506,23 @@ def test_lost_answer_of_an_upload_does_not_undo_a_deletion():
     assert o["v"] == ["가", "가", None]
 
 
+@pytest.mark.parametrize("left", ["", "쓰던"])
+def test_deletion_right_after_a_reload_is_not_undone_by_ones_own_last_upload(left):
+    """치자마자 떠난 창의 마지막 올리기는 답 없이 닿는다. 다시 연 창이 첫 상태를 받기 전에 지운 글자는 되살아나지도, 진 글로 남지도 않는다(이슈 #20860)."""
+    o = _world(TWO + """
+      A.set('쓰던 글'); await run(100); var st = A.store; A.mute = true; A.hide(true); await run(1000); A.close(); o.up = [srv.st.t, JSON.parse(st.v).g];
+      A = screen('phone', {store: st}); A.set(LEFT); await run(8000); o.v = [A.ta.value, B.ta.value, srv.st.t, srv.st.alt];""".replace("LEFT", json.dumps(left)))
+    assert o == {"up": ["쓰던 글", '["","",[]]'], "v": [left, left, left, None]}
+
+
+def test_reload_still_follows_another_screens_later_text():
+    """떠난 뒤 다른 기기가 이어 쓴 글은 제 마지막 올리기가 아니다 — 안 고친 채 다시 연 창은 그 글을 따른다."""
+    o = _world(TWO + """
+      A.set('쓰던 글'); await run(100); var st = A.store; A.mute = true; A.hide(true); await run(3000); A.close(); B.set('쓰던 글 이어'); await run(3000);
+      A = screen('phone', {store: st}); await run(8000); o.v = [A.ta.value, B.ta.value, srv.st.t];""")
+    assert o == {"v": ["쓰던 글 이어"] * 3}
+
+
 def test_reload_restart_and_foreign_draft():
     o = _world(TWO + """
       A.set('쓰던 글'); await run(3000); var st = A.store; A.hide(true); B.set('쓰던 글 더'); await run(3000); A = screen('phone', {store: st}); await run(500); o.reload = A.ta.value;

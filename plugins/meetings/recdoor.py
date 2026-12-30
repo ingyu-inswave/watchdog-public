@@ -44,7 +44,6 @@ _later = threading.Timer        # 시험이 갈아 끼운다
 _wake = {"at": float("-inf"), "due": False}     # 마지막으로 깨운 때(단조 시계) · 미룬 깨우기가 하나 걸려 있나
 _WAKE_LOCK = threading.Lock()
 _CONVERT_LOCK = threading.Lock()    # 겹쳐 누른 바꾸기가 글을 둘 만들지 않게
-_DOC_MARKS = ("rec_at", "rec_size", "rec_name")     # 바꿀 때 함께 옮긴다(`apprec.doc_marks`) — 빠지면 사본을 못 알아본다
 
 
 def _bad():
@@ -281,7 +280,7 @@ def _convert(doc, kind):
                                  else (meetings, meetings.create_meeting, "meetings"))
     new_mid = make_doc(text, meta.get("title") or "", meta.get("source") or "", orig_name=meta.get("orig_name") or "",
                        orig_encoding=meta.get("orig_encoding") or "",
-                       extra={k: meta[k] for k in _DOC_MARKS if k in meta})
+                       extra={k: meta[k] for k in apprec.DOC_MARKS if k in meta})
     new = f"{folder}/{new_mid}"
     for rec in apprec.all_recs():       # 앞의 것을 지우기 전에 — 그 사이에 물으면 「지운 글」로 읽힌다
         if rec["doc"] == doc:

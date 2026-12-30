@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""issue-said — 사람이 보낸 말 하나를 어떻게 받았는지 관제소에 남긴다(이슈 #20836).
+
+    bin/issue-said <이슈> <대화 번호> 그대로 "<어떻게 했나>" [--for <이슈>.<순번>] [--not-moved]
+    bin/issue-said <이슈> <대화 번호> 요청아님
+    bin/issue-said <이슈> <대화 번호> 넘김 "<무엇을>" --to <이슈> --why "<까닭>"
+    bin/issue-said <이슈> <대화 번호> 일부|미룸|안함 "<무엇을>" --now "<지금 어떻게 하나>" --why "<까닭>"
+
+대화 번호는 사람 글 머리의 `c…` 나 `dec-<번호>` 이고, 결정 답은 `<이슈>.<순번>` 으로도 받는다. 결정 카드로 되물은 말은
+`그대로 "<이슈>.<순번> 로 물었다"` 로 남긴다.
+
+아래 넷(넘김, 일부, 미룸, 안함)은 관제소가 바로 사람에게 알린다. 알림 제목이 「<무엇을>은 <어떻게>」 한 줄이라 둘을 합쳐
+22자를 넘으면 거절한다. 넷의 글은 팀 서버에도 나가니 사람 말을 베끼지 않는다(20자 이상 이어 같으면 거절한다). 한 글에 부탁이 여럿이면 다르게 한 부탁마다 한 번씩 부른다.
+
+`--for` 는 다르게 한 줄이 둘 이상인 말을 뒤에 말한 대로 했을 때 어느 줄인지 가리킨다. `--not-moved` 는 한 줄에 적은 다른 이슈
+번호가 곁말이거나 사람이 새 이슈를 만들라고 한 것일 때 붙인다.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS` — issue-decided 와 같은 관례다. **토큰을 명령줄 인자로
+주지 마라.**"""
+import os
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_link, cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+from said import ACTS, OFF  # noqa: E402 — said import 는 DB 를 열지 않는다
+
+USAGE = ('usage: issue-said <이슈> <대화 번호> 그대로 "<어떻게 했나>" [--for <이슈>.<순번>] [--not-moved]\n'
+         '       issue-said <이슈> <대화 번호> 요청아님\n'
+         '       issue-said <이슈> <대화 번호> 넘김 "<무엇을>" --to <이슈> --why "<까닭>"\n'
+         '       issue-said <이슈> <대화 번호> 일부|미룸|안함 "<무엇을>" --now "<지금 어떻게 하나>" --why "<까닭>"')
+OPTS = {"--to": "to", "--why": "why", "--now": "now", "--for": "for"}
+
+
+def parse_args(argv):
+    """→ (이슈 번호, 폼 dict) 또는 오류 글. argparse 를 안 쓰는 이유는 issue-decided 와 같다 — 글이 `-` 로 시작하면 옵션으로 오인한다."""
+    pos, form, rest = [], {}, list(argv)
+    while rest:
+        a = rest.pop(0)
+        if a in OPTS:
+            if not rest:
+                return f"{a} 에 값이 없다"
+            form[OPTS[a]] = rest.pop(0)
+        elif a == "--not-moved":
+            form["not_moved"] = "1"
+        elif cli_option_shaped(a):
+            return f"모르는 옵션이다: {a}\n{USAGE}"
+        else:
+            pos.append(a)
+    if len(pos) < 3:
+        return USAGE
+    iid, mid, act, text = pos[0].lstrip("#"), pos[1], pos[2], pos[3:]
+    if not iid.isdecimal():
+        return f"이슈 번호가 아니다: {pos[0]!r}"
+    if act not in ACTS:
+        return f"모르는 처리다: {act!r} — {', '.join(ACTS)} 중 하나다"
+    takes = {"그대로": {"for", "not_moved"}, "요청아님": set(), "넘김": {"to", "why"}}.get(act, {"now", "why"})
+    if extra := [k for k in form if k not in takes]:
+        return f"`{act}` 에는 --{extra[0].replace('_', '-')} 를 안 쓴다\n{USAGE}"
+    if len(text) != (act != "요청아님"):
+        return f"`{act}` 의 글은 {'한 덩이다 — 따옴표로 묶는다' if act != '요청아님' else '없다'}\n{USAGE}"
+    if text:
+        form["what" if act in OFF else "line"] = text[0]
+    return int(iid), {"mid": mid, "act": act, **form}
+
+
+def main(argv):
+    if cli_wants_help(argv):        # 자유 글 자리에 온 `-h`·`--help` 를 보내지 않는다(이슈 #1734)
+        print(__doc__.strip())
+        return 0
+    got = parse_args(argv)
+    if isinstance(got, str):
+        print(got, file=sys.stderr)
+        return 2
+    iid, form = got
+    token, base = cli_token()                  # 한 실행 한 출처 — 본문·헤더 토큰과 출력 주소
+    base = base.rstrip("/")
+    try:
+        # 사람이 같은 이슈의 줄을 뒤집는 중이면 그것이 끝날 때까지 기다린다(`settleflip.lock`)
+        with cli_request("issue-said", f"/issues/{iid}/said", data={"token": token, **form}, method="POST", timeout=60,
+                         resolved=(token, base)) as r:
+            said = r.read().decode("utf-8", "replace").strip()
+    except urllib.error.HTTPError as e:
+        print(f"거절: {e.code} {e.read().decode('utf-8', 'replace').strip()[:900]}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, TimeoutError) as e:
+        print(f"관제소에 못 닿았다: {e}", file=sys.stderr)
+        return 1
+    print(f"{said}  {cli_link(base)}/issues/{iid}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

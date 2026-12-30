@@ -125,6 +125,8 @@ def _ask(conn, did, q):
     if tracker.is_ask(conn, row["issue_id"]):
         raise Refused(409, decisions.ask_refusal(row["issue_id"]))
     line = conn.execute("SELECT * FROM settled WHERE did=? AND q=?", (row["id"], q)).fetchone()
+    if line is not None and (why := replaced_why(conn, line)):
+        raise Refused(409, why)
     prev = tracker.get_decision(conn, line["flip_did"]) if line and line["flip_did"] else None
     if q:
         bundle = decisions.parse_bundle(row)
@@ -143,6 +145,14 @@ def _ask(conn, did, q):
     if row["state"] != "answered" or row["answered_by"] not in tracker.UNPICKED_BY:
         raise Refused(409, "사람이 답했거나 답을 기다리는 결정이라 뒤집을 것이 없다")
     return _Ask(row, 0, row["title"], tracker.decision_options(row), row["answer_opt"] or 0, tracker._answer_label(row), line, prev)
+
+
+def replaced_why(conn, line):
+    """세션이 고쳐 남겨 물러난 줄이면 뒤집지도 다시 열지도 못하는 까닭, 아니면 "" — 옛 알림과 열어 둔 화면이 그 줄을 든다."""
+    if not settle.replaced(line):
+        return ""
+    now = tracker.get_decision(conn, settle.newest(conn, line))
+    return "세션이 고쳐 남겨 물러난 줄이다 — " + (f"지금 것은 결정 {now['issue_id']}.{now['seq']} 이다" if now is not None else "지금 것은 지워졌다")
 
 
 def look(conn, did, q=0):
@@ -222,7 +232,7 @@ def _wrap_up(conn, ask, state, flipped):
         if flipped or ask.line["flip_state"] == "going":
             with conn:
                 conn.execute("UPDATE settled SET flip_state=? WHERE did=? AND q=?", (state, ask.row["id"], ask.q))
-        if flipped and ask.line["kind"] and ask.line["mode"] == "settled":
+        if flipped and ask.line["kind"] in settle.KINDS and ask.line["mode"] == "settled":      # `said` 는 켜고 끄는 종류가 아니다
             return settle.brake(conn, ask.line["kind"])
     except Exception as e:  # noqa: BLE001
         if conn.in_transaction:
@@ -324,6 +334,7 @@ class _Run:
         """`home` 이슈에 「[뒤집음]」 결정을 만들고 사람 답으로 닫아 `settled` 줄에 잇는다. 다시 전하는 것이고 그 결정이 `home` 에 있으면 그대로
         쓴다(전하는 사이 이슈가 닫혔으면 후속에 새로 만든다). `wake` 가 거짓이면 적기만 한다 — 담당 PC 가 띄울 표식을 안 단다."""
         import decisions
+        import said
         conn, ask = self.conn, self.ask
         self.where = home
         if self.new is not None and self.new["issue_id"] == home:
@@ -331,6 +342,7 @@ class _Run:
         head = f"{ask.addr} 에서 정한 것을 사람이 뒤집었다 — 정한 것: {ask.said}"
         if ask.prev is not None:
             head += f" (앞서 「{tracker._answer_label(ask.prev)}」 쪽으로 뒤집었던 것이다)"
+        head += self._first_word(". ")
         rest = "" if ask.q else decisions._strip_head(ask.row)      # 묶음 본문을 실으면 새 결정까지 묶음으로 읽힌다
         # 담당이 남이면 그 PC 의 재개가 답을 받을 때 이 표식을 봐야 띄운다 — 답보다 먼저 보낸다
         flag = (wake and not tracker.is_mine(conn, home) and _live(conn, home) is None
@@ -362,6 +374,14 @@ class _Run:
         self.new = tracker.get_decision(conn, did)
         if home != ask.row["issue_id"]:
             tracker.add_log(conn, ask.row["issue_id"], f"{TITLE_HEAD} {ask.addr} 에서 정한 것을 사람이 뒤집었다 → #{home}")
+        if ask.line["kind"] == said.KIND:
+            said.note_taker(conn, ask.line, did, home, keep=not self.text and ask.opts[self.opt - 1] != said.AS_SAID)
+
+    def _first_word(self, lead):
+        """「시킨 말과 다르게」를 뒤집은 것이면 무엇을 말한 대로 하라는 것인지 — 처음 시킨 말의 대화 번호. 원문은 안 베낀다."""
+        import said
+        mid = said.first_word(self.conn, self.ask.line) if self.ask.line["kind"] == said.KIND else ""
+        return f"{lead}처음 시킨 말은 {mid} 다" if mid else ""
 
     def _followup(self, iid):
         """닫힌 이슈 `iid` 의 뒤집은 것을 받을 후속 — 열린 것이 있으면 그것, 없으면 원래 물음·정한 것·바꿀 것을 본문에 적어 만든다."""
@@ -372,10 +392,10 @@ class _Run:
             return kid
         parent, model = tracker.get(conn, iid), decisions.decision_model(ask.row)
         why = "\n".join(str(model.get(k) or "") for k in ("goal", "pre") if model.get(k))
-        opts = "\n".join(f"{n}) {o}" for n, o in enumerate(ask.opts, 1))
+        opts, gap = "\n".join(f"{n}) {o}" for n, o in enumerate(ask.opts, 1)), "\n\n"
         body = (f"닫힌 이슈 #{iid} 에서 세션이 정한 것을 사람이 뒤집었다. 고른 대로 고친다. 뒤에 더 뒤집은 것은 이 이슈의 "
                 f"「{TITLE_HEAD}」 결정에 있다.\n\n## 원래 물음 — 결정 {ask.addr}\n\n{ask.title}\n\n" + (f"{why}\n\n" if why else "")
-                + f"{opts}\n\n## 정한 것\n\n{ask.said}\n\n## 바꿀 것\n\n{self.said}\n")
+                + f"{opts}\n\n## 정한 것\n\n{ask.said}\n\n## 바꿀 것\n\n{self.said}{self._first_word(gap)}\n")
         kid = tracker.create(conn, f"{parent['title']} — {FOLLOW_SRC}", body=body, parent_id=iid, size=parent["size"] or "M",
                              tags=issues._strip_wait(parent["tags"]), projects=issues._parent_pids(conn, iid),
                              src=("child", f"#{iid} {FOLLOW_SRC}"))
@@ -612,15 +632,18 @@ def _plain(line):
 def kept_from_session(conn, did):
     """지금 부른 것이 세션이고 사람이 그 결정(묶음이면 그 안의 물음)을 뒤집었나 — 다시 열면 `reopened` 가 뒤집은 것을 지운다."""
     import disposition
-    return disposition.from_session() and conn.execute(
-        "SELECT 1 FROM settled WHERE did=? AND flip_did IS NOT NULL", (did,)).fetchone() is not None
+    return disposition.from_session() and any(not settle.replaced(r) for r in conn.execute(
+        "SELECT kind, mode, flip_did FROM settled WHERE did=? AND flip_did IS NOT NULL", (did,)))
 
 
 def reopened(conn, did):
     """다시 연 결정(「다시 묻게 하기」)을 기록에 적는다. 사람이 정한 것을 다시 열면 뒤집은 것으로 센다(`pick=0`, 새 답이 오면 그 답으로
-    바뀐다). 물었던 것과 세션이 연 것은 고른 보기만 잊는다. 승인 묶음의 갈림길은 답하기 전으로 돌아간다. 커밋한다."""
+    바뀐다). 물었던 것과 세션이 연 것은 고른 보기만 잊는다. 승인 묶음의 갈림길은 답하기 전으로 돌아간다. 세션이 고쳐 남겨 물러난 줄은
+    안 건드린다 — 이은 결정까지 물러난다. 커밋한다."""
     import disposition
     line = conn.execute("SELECT * FROM settled WHERE did=? AND q=0", (did,)).fetchone()
+    if line is not None and settle.replaced(line):
+        return
     counts = line is not None and line["mode"] == "settled" and not disposition.from_session()
     old = tracker.get_decision(conn, line["flip_did"]) if line is not None and line["flip_did"] else None
     with conn:
@@ -633,5 +656,5 @@ def reopened(conn, did):
             _supersede(conn, old, did)
     if line is not None and line["made_issue"]:       # 다시 묻는 동안 옛 답으로 뜨지 않게
         tracker.claim_issue_tag(conn, line["made_issue"], tracker.DISPOSE_LAUNCH_TAG)
-    if counts and line["kind"]:
+    if counts and line["kind"] in settle.KINDS:
         settle.brake(conn, line["kind"])

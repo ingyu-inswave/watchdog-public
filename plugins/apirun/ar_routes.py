@@ -226,7 +226,7 @@ def _answer_why(a):
 # 열쇠는 「메서드 주소꼴」이다. `<n>` 은 이 세션의 이슈, `<d>` 는 그 이슈의 결정, `<s>` 는 이 세션의 id8 이어야 한다.
 # 값이 글이면 거절하는 끝점과 그 까닭이다 — `bin/issue-*` 가 부르는 주소는 어느 쪽이든 여기 있어야 한다(tests/test_ar_routes.py).
 
-_LOG = Rule(form=_f("text"), check=_log_why)
+_LOG = Rule(form=_f("text", "not_same"), check=_log_why)
 _MERGE = "머지는 상자에서 등록하지 못한다. 게이트가 이 브랜치의 코드를 상자 밖에서 돌린다 — 사람이 상자 밖에서 올린다"
 _SECRET = "비밀값은 상자에서 청하거나 꺼내지 못한다 — 이 판은 API 구동기 세션에 값을 넘기지 않는다"
 _PRESS = "확인자를 띄우고 안 띄우는 것은 사람이 관제소 화면에서만 정한다. 청하는 것은 `watchdog proof prompt`, 결과는 `watchdog proof wait` 다"
@@ -243,8 +243,10 @@ TABLE = {
                                        no={"name": "다음 세션의 이름은 관제소가 이슈 제목으로 짓는다 — --name 을 빼라"}),
     "POST /issues/<n>/log": _LOG._replace(done302=True),
     "POST /issues/<n>/log/check": _LOG,
-    "POST /issues/<n>/settle": Rule(form=_f("text", "kind"), check=_log_why),
-    "POST /issues/<n>/approve-ask": Rule(form=_f("kind", "repo", "branch", "issues", "text", "check"), check=_approve_why,
+    "POST /issues/<n>/settle": Rule(form=_f("text", "kind", "not_same"), check=_log_why),
+    # 넘김이 짚는 다른 이슈 번호(`to`)는 적기만 한다 — 그 이슈는 안 바뀌고, 사람이 바로 알림을 받아 뒤집을 수 있다
+    "POST /issues/<n>/said": Rule(form=_f("mid", "act", "line", "what", "now", "why", "to", "for", "not_moved")),
+    "POST /issues/<n>/approve-ask": Rule(form=_f("kind", "repo", "branch", "issues", "text", "check", "not_same"), check=_approve_why,
                                          no={"ids": _THOUGHTS}),
     "POST /issues/<n>/attach": Rule(query=_f("bg", "origin"), me="bg", fill_me=True),
     "POST /issues/<n>/close": Rule(query=_f("note", "no_report", "drop_decisions", "end", "stop", "to"), me="stop", launch=True,
@@ -268,7 +270,7 @@ TABLE = {
     "POST /issues/<n>/report": Rule(query=_f("title", "commit", "no_change"), raw=(HTML, TAR), timeout=120,
                                     max_body=48 * 1024 * 1024),
     "POST /issues/<n>/req": Rule(form=_f("op", "req", "requester", "recipient", "set", "back"), many=_f("set"), check=_req_why),
-    "POST /issues/<n>/scope": Rule(raw=(TEXT,), check=lambda a: _wait_text_why(a.text)),
+    "POST /issues/<n>/scope": Rule(query=_f("not_same"), raw=(TEXT,), check=lambda a: _wait_text_why(a.text)),
     "POST /issues/<n>/session": Rule(form=_f("notify", "skip_perms", "pf_force", "decision", "reading"), launch=True, timeout=120),
     "POST /issues/<n>/wait-decision": Rule(form=_f("on", "by", "back"), check=_wait_decision_why),
     "POST /decisions/<d>/answer": Rule(form=_f("opt", "text", "via", "sq"), check=_answer_why),
@@ -303,7 +305,7 @@ TABLE = {
 CLI_NAMES = frozenset({"issue", "issue-answer", "issue-ask", "issue-attach", "issue-close", "issue-commit", "issue-decided",
                        "issue-decisions", "issue-dispose", "issue-followup", "issue-launch", "issue-ledger", "issue-log",
                        "issue-merge", "issue-milestone", "issue-new", "issue-owner-hint", "issue-pan", "issue-promote-ask",
-                       "issue-report", "issue-req", "issue-scope", "issue-secret", "issue-split", "issue-wait-decision",
+                       "issue-report", "issue-req", "issue-said", "issue-scope", "issue-secret", "issue-split", "issue-wait-decision",
                        "merge-bump", "merge-request", "merge-status", "relay-guard"})
 SRC_BOX = "apirun-box"
 

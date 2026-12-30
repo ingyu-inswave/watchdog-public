@@ -675,3 +675,57 @@ def test_post_form_carries_settled(conn, origin_bound):
     code, text = disposition.handle_api(origin_bound.iid, form, origin_bound.sid, agents=origin_bound.agents)
     assert code == 200, text
     assert _line(conn, did)["made_issue"]
+
+
+# ---- 처리 안 적힌 말(이슈 #20836) ----
+
+def _word(conn, iid, n, at):
+    cid = tracker.add_session_chat(conn, iid, "0f0f0f0f-1111-4222-8333-444444444444", f"c{n:08x}", "socket", "글자를 키워 줘", ())
+    conn.execute("UPDATE issue_session_chat SET created=? WHERE id=?", (at, cid))
+    conn.commit()
+
+
+@pytest.fixture
+def words(conn, monkeypatch):
+    import said
+    monkeypatch.setattr(said, "_live_issues", lambda conn, ids: set())
+    tracker.setting_set(conn, said.SINCE, _t(days=-5))
+    return new_issue(conn, "말을 받은 이슈")
+
+
+def test_unmarked_words_alone_send_the_evening_note(conn, words):
+    _word(conn, words, 1, _t(minutes=-60))
+    _word(conn, words, 2, _t(minutes=-90))
+    _word(conn, words, 3, _t(days=-2))
+    emit = Emit()
+    ok, line = disposition.run_digest(conn, emit=emit)
+    [(_kind, title, kw)] = emit.calls
+    assert ok and "보냄" in line and "처리 안 적힌 말 2" in kw["body"].splitlines()[0]
+    assert title == "세션이 정한 것 — 처리 안 적힌 말 2" and kw["gist"] == "처리 안 적힌 말 2건" and "정한 것 0" not in kw["body"]
+
+
+def test_word_that_was_not_late_last_evening_is_told_the_next_one(conn, words):
+    """어제 저녁에 아직 안 늦었던 말(세션이 돌고 12시간 전)은 오늘 저녁엔 24시간이 넘었다 — 그래도 실린다(이슈 #20836)."""
+    _word(conn, words, 1, _t(days=-1, minutes=-11 * 60))
+    emit = Emit()
+    disposition.run_digest(conn, emit=emit)
+    assert [kw["gist"] for _kind, _title, kw in emit.calls] == ["처리 안 적힌 말 1건"]
+
+
+def test_old_unmarked_words_do_not_ring_again(conn, words):
+    _word(conn, words, 1, _t(days=-1, minutes=-12 * 60 - 10))
+    emit = Emit()
+    assert disposition.run_digest(conn, emit=emit)[0] and emit.calls == []
+
+
+def test_unmarked_words_join_what_was_settled(conn, words):
+    import said
+    _word(conn, words, 1, _t(minutes=-60))
+    _word(conn, words, 2, _t(minutes=-60))
+    _decide(conn, words)
+    said.mark(conn, words, "c00000002", "안함", what="글자", now="안 키운다", why="좁다")       # 그때 따로 알렸다
+    emit = Emit()
+    disposition.run_digest(conn, emit=emit)
+    [(_kind, title, kw)] = emit.calls
+    assert title == "세션이 정한 것 1건" and "처리 안 적힌 말 1" in kw["body"] and "글자" not in kw["body"]
+    assert "처리 안 적힌 말" not in disposition.digest(conn, _t(days=-1), _t())["body"]       # 화면이 부르는 셈에는 없다

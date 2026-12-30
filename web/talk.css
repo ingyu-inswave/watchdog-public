@@ -22,6 +22,17 @@
 #sessionchat.talk .ln.mine.decmine .who a{color:inherit;text-decoration:none}
 #sessionchat.talk .ln.mine.decmine .who a:hover,#sessionchat.talk .ln.mine.decmine .who a:focus-visible{text-decoration:underline}
 #sessionchat.talk .ln.mine.decmine .dec-pick{font-size:var(--fs-meta);color:var(--muted);margin:calc(var(--zk,1px) * -2) 0 calc(var(--zk,1px) * 4)}
+/* 말풍선 아래 「다르게 한 것」 줄(이슈 #20836, 시안 T1·T2) — 글만이고 줄 전체가 링크다. `p` 라서 말풍선 칸(`>div`) 규칙에 안 든다 */
+#sessionchat.talk .ln.mine>.said-off{grid-column:1;justify-self:end;min-width:0;max-width:min(85%,560px);margin:0;text-align:right}
+#sessionchat.talk .ln.mine .said-ln{display:block;padding-block:calc(var(--zk,1px) * 8);font-size:var(--fs-meta);line-height:1.5;color:var(--muted);text-decoration:none;overflow-wrap:anywhere;text-wrap:pretty}
+/* 「뒤집기」만 강조색이다(시안). 「· 뒤집기」는 함께 넘어간다 */
+#sessionchat.talk .ln.mine .said-ln u{color:var(--accent);text-decoration:none}
+#sessionchat.talk .ln.mine .said-ln:is(:hover,:focus-visible) u{text-decoration:underline;text-underline-offset:4px}
+#sessionchat.talk .ln.mine .said-ln .nw{white-space:nowrap}
+/* 손가락 화면의 누르는 높이는 44px 이다(시안 6절). 글은 칸의 위쪽에 둬 말풍선에 붙는다 */
+@media (pointer:coarse){
+  #sessionchat.talk .ln.mine .said-ln{min-height:44px}
+}
 #sessionchat.talk .ln.say{margin:calc(var(--zk,1px) * 4) 0;font-size:var(--fs-body)}
 #sessionchat.talk .ln.say .who{display:block;font-size:var(--fs-meta);font-weight:400;color:var(--muted)}
 /* 좁은 창(#2335) — 세션 글·패널 밖 글(터미널 글·다른 세션 글·접힌 글 몸)은 아이콘·이름표·시각을 한 줄에 두고 본문은 그 아래
@@ -872,7 +883,7 @@ body:has(#sessionchat.talk){--colcap:none}
 :root[data-talk-font=pretendard]:not([data-theme^=term]) #sessionchat.talk[data-width=short]{--talkw:51.5em}
 @media (min-width:1180px),(pointer:fine){
   #sessionchat.talk .ln.say .md>:not(pre):not(.cblk):not(.mdt),#sessionchat.talk .ln.hist .tx,#sessionchat.talk .ln.other>div,#sessionchat.talk details.more .full,#sessionchat.talk details.ln.fold .fbody,#sessionchat.talk .seam .ho .full{max-width:var(--talkw,160ch)}
-  #sessionchat.talk .ln.mine>div:not([class^=sa-]){max-width:min(85%,var(--talkw,160ch))}
+  #sessionchat.talk .ln.mine>.said-off,#sessionchat.talk .ln.mine>div:not([class^=sa-]){max-width:min(85%,var(--talkw,160ch))}
 }
 
 /* 작성 줄 — 글 칸이 남은 폭, 클립·보내기는 오른쪽. 미리보기·오류·잠금 안내는 그 위 한 줄 */
@@ -1044,6 +1055,7 @@ body:has(#sessionchat.talk){--colcap:none}
 :root[data-theme^=term] #sessionchat.talk .ln.mine>div:not([class^=sa-]){justify-self:stretch;max-width:none;position:relative;border-radius:4px;padding:4px 12px 4px 28px;box-shadow:inset 4px 0 0 var(--mine-edge)}
 :root[data-theme^=term] #sessionchat.talk .ln.mine>div:not([class^=sa-])::before{content:"›";position:absolute;left:12px;top:4px;color:var(--accent);font-weight:700}
 :root[data-theme^=term] #sessionchat.talk .ln.mine .lad{justify-content:flex-start}
+:root[data-theme^=term] #sessionchat.talk .ln.mine>.said-off{justify-self:start;max-width:none;text-align:left}
 
 /* 보기 설정 단추(이슈 #20317 판단 9) — 넓은 창은 머리 줄 글자 크기 칸 왼쪽 `tune` 단추가 관제소 보기 설정 판(`web/view.js` `.vpop`)을
    연다. 좁은 창·폰은 단추를 숨기고 글자 크기 뜬 칸(`fzpop`)이 열릴 때 그 바로 아래에 「보기 설정」 줄(`.tk-thm`)을 함께 띄운다 — 머리 줄

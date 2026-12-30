@@ -23,6 +23,7 @@ import notify
 import pan_ledger
 import preflight
 from helpers import capture_notes, notices_to_phone
+import said
 import tracker
 
 
@@ -205,6 +206,7 @@ def test_close_passes_when_decision_answered(conn):
     issues.handle_log(iid, _form(text="[결정 필요] A or B?", back=""))
     did = tracker.decisions(conn, iid)[0]["id"]
     tracker.answer_decision(conn, did, answer="A", by="user")
+    said.mark(conn, iid, f"dec-{did}", "그대로", line="A 로 했다")      # 글로 적은 답은 처리도 남겨야 닫힌다(이슈 #20836)
     code, text = issues.handle_close_api(iid, "끝", end="완료")
     assert code == 200 and "decisions-carried" not in text
     assert tracker.get(conn, iid)["state"] == "done"

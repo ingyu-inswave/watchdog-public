@@ -12,8 +12,10 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 
+import apprec
 import dispatch
 import driver
 import meetings
@@ -23,6 +25,7 @@ import thoughts
 import tracker
 import ui
 import wdhome
+import went
 from mdrender import md_html
 from config import OPS_SVC_BASE
 
@@ -141,7 +144,7 @@ memo (single speaker: the user) titled "{title}".
 """
 
 # 바로 녹음 여럿을 한 메모로 묶는 지시문(`source` 가 `quick`, 이슈 #20744). 산출물의 약속은 `PROMPT` 와 같다 — 메모 화면과
-# 「액션 아이템 → 이슈」 카드가 같은 꼴을 읽는다.
+# 메모의 할 일 행(`memounits.read`)이 같은 꼴을 읽는다.
 PROMPT_MANY = """Read {d}/raw.txt — Korean STT transcripts of several short voice recordings
 (single speaker: the user), collected under the title "{title}". Each recording
 starts with a `## YYYY-MM-DD HH:MM (N초)` line giving when it was recorded (the
@@ -248,11 +251,79 @@ def handle_upload(form):
     return 302, "", f"/memos/{mid}"
 
 
+def _went_split(mid):
+    """(간 주제가 있나, 남은 단위) — 간 것은 이슈·묶어 정리함·일 아님이다(이슈 #20856)."""
+    units = went.of_memo(mid)
+    conn = tracker.connect()
+    try:
+        view = went.view(conn)
+    finally:
+        conn.close()
+    left = [u for u in units if view.of(mid, u) is None]
+    return len(left) < len(units), left
+
+
+_REDO_LOCK = threading.Lock()   # 겹쳐 누른 새 메모 재정리를 줄 세운다. `tidy` 처럼 발사까지 쥔다
+
+
+def _not_redone(meta, why):
+    return 200, ui.page("메모", ui.alert("재정리하지 않았다", why), active=_home(meta)[0]), None
+
+
+def _redo_running(mid):
+    """이 메모를 다시 정리하는 새 메모 가운데 아직 도는 것의 id, 없으면 빈 글. 도는지는 화면과 같은 잣대로 잰다."""
+    import tidy                         # tidy 가 이 모듈을 import 한다
+    return next((m["id"] for m in list_memos()
+                 if m.get("redo_of") == mid and (tidy.memo_state(m["id"]) or {}).get("state") == "run"), "")
+
+
+def _rerun_anew(mid, meta, left):
+    """같은 재료로 새 메모를 만들어 띄운다. 정리는 글을 통째로 다시 써서 주제의 제목이 바뀌기 때문이다. 앞 메모는 손대지 않는다.
+    앞서 만든 새 메모가 아직 돌면 그리로 보낸다. (code, html, location)."""
+    with _REDO_LOCK:
+        running = _redo_running(mid)
+        if running:
+            return 302, "", f"/memos/{running}"
+        raw = read_text(mid, "raw.txt")
+        if not raw:                     # 빈 새 메모는 만들지 않는다
+            return _not_redone(meta, "원문이 없어 재정리하지 않았다")
+        extra = {k: meta[k] for k in ("thoughts", "who", "who_kind", *apprec.DOC_MARKS) if k in meta}
+        rids = extra.get("thoughts") or ()
+        # `source_key` 를 비운다 — 올리기 중복 거르기는 계속 앞 메모를 가리킨다
+        new = create_memo(raw, meta.get("title", ""), meta.get("source", ""), orig_name=meta.get("orig_name", ""),
+                          orig_encoding=meta.get("orig_encoding", ""), extra={**extra, "source_key": "", "redo_of": mid})
+        try:
+            if left:                    # 녹음에 적기 전에 — 그 사이에 죽어도 남은 주제가 두 번 서지 않는다
+                went.wait(new, [went.row(mid, meta, u, "into", into=new) for u in left])
+            for rid in rids:
+                thoughts.add_memo(rid, new, meta.get("who", ""))
+        except BaseException:
+            with contextlib.suppress(went.Broken, OSError):
+                went.unwait(new)
+            for rid in rids:
+                with contextlib.suppress(OSError):
+                    thoughts.drop_memo(rid, new)
+            shutil.rmtree(os.path.join(MEMOS_DIR, new), ignore_errors=True)
+            raise
+        try:
+            launch(new)
+        except Exception:
+            pass
+        return 302, "", f"/memos/{new}"
+
+
 def handle_rerun(mid):
-    """POST /memos/<id>/rerun. status 되돌린 뒤 재발사. (code, html, location)."""
+    """POST /memos/<id>/rerun. status 되돌린 뒤 재발사. 간 주제가 있는 메모는 고쳐 쓰지 않고 새 메모를 만든다.
+    (code, html, location)."""
     meta = load_meta(mid)
     if meta is None:
         return 404, ui.page("메모", ui.empty("없는 메모다"), active="/memos"), None
+    try:
+        gone, left = _went_split(mid)
+        if gone:
+            return _rerun_anew(mid, meta, left)
+    except (went.Broken, sqlite3.Error):
+        return _not_redone(meta, "기록을 읽지 못해 바꾸지 않았다")
     meta["status"] = "처리중"
     meta.pop("run", None)       # `meetings.handle_rerun` 과 같은 까닭
     _write_meta(mid, meta)
@@ -268,11 +339,15 @@ def handle_delete(mid):
 
     ID_RE 검증을 통과한 서버 생성 슬러그만 지우므로 경로 조작 불가. 원본 녹음은
     폰에 남아 있어 손실 반경이 정리본뿐이다(meetings.handle_delete 와 동일).
-    바로 녹음을 묶은 메모면 녹음 쪽의 줄도 뺀다 — 녹음과 글은 그대로다."""
+    바로 녹음을 묶은 메모면 녹음 쪽의 줄도 뺀다 — 녹음과 글은 그대로다. 어디로 갔는지의 기록도 남고, 이 메모를 기다리던
+    것과 이 메모로 묶었던 줄만 버린다(`went.forget`)."""
     meta = load_meta(mid)
     if meta is None:
         return 404, ui.page("메모", ui.empty("없는 메모다"), active="/memos"), None
     shutil.rmtree(os.path.join(MEMOS_DIR, mid))
+    # 못 버린 것은 `went.settle` 과 `went.View` 가 지운 메모로 보고 버린다
+    with contextlib.suppress(went.Broken, OSError, sqlite3.Error):
+        went.forget(mid)
     if meta.get("source") != "quick":
         return 302, "", "/memos"
     for rid in meta.get("thoughts") or ():
@@ -290,57 +365,6 @@ def _taken_idx_map(conn, mid):
             if part:
                 out[part] = iid
     return out
-
-
-def _to_issue_card(mid, token):
-    """액션 아이템 → 이슈 카드. 실패 격리는 meetings 와 같은 이유 — DB 예외가
-    새면 메모 본문까지 통째로 500 이 된다."""
-    try:
-        return _to_issue_card_inner(mid, token)
-    except Exception as e:  # noqa: BLE001 — 이 카드 하나만 접는다
-        return ui.alert("액션 아이템 카드를 그리지 못했다",
-                        str(e) or e.__class__.__name__,
-                        "메모 본문은 이 실패와 무관하다.")
-
-
-def _to_issue_card_inner(mid, token):
-    items = meetings.parse_action_items(read_text(mid, "notes.md") or "")
-    if not items:
-        # 메모엔 액션이 없는 게 보통이다 — 회의록과 달리 빈 카드를 그리지 않는다
-        # (읽기 실패는 위 격리가 alert 로 드러내므로 '없음'과 섞이지 않는다)
-        return ""
-    conn = tracker.connect()
-    try:
-        taken = _taken_idx_map(conn, mid)
-    finally:
-        conn.close()
-    rows, pending = "", 0
-    for it in items:
-        key = str(it["idx"])
-        owner = f'{ui.esc(it["owner"])} · ' if it["owner"] else ""
-        if key in taken:
-            tag, mark = "div", f'<a href="{ui.base()}/issues/{taken[key]}">#{taken[key]}</a>'
-        else:
-            tag, pending = "label", pending + 1
-            mark = f'<input type="checkbox" name="pick" value="{it["idx"]}">'
-        rows += (f'<{tag} class="row"><div class="row-main">'
-                 f'<div class="row-name">{ui.esc(it["text"])}</div>'
-                 f'<div class="row-detail">{owner}'
-                 f'{"메모에 완료 표시" if it["done"] else "미완"}</div></div>'
-                 f'{mark}</{tag}>')
-    # 단추 꼴은 회의록 액션 카드와 같다(`meetings._to_issue_card_inner` 주석).
-    one = ('<button type="submit" name="mode" value="one" class="btn sm ghost" '
-           'data-pickmin="2">한 건으로 묶어 담기</button>') if pending >= 2 else ""
-    btn = ('<div class="btns end" data-pickbar>'
-           '<button type="submit" name="mode" value="each" class="btn sm" '
-           'data-pickmin="1"><span>선택 <span data-pickn>0</span>건 담기</span></button>'
-           f'{one}</div>{meetings._PICK_JS}') if pending else ""
-    return ('<div class="card"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("push_pin")} 액션 아이템 → 이슈</span>'
-            f'{ui.pill("idle", f"{len(items)}건")}</div>'
-            f'<form action="{ui.base()}/memos/{mid}/to-issues" method="post">'
-            f'{ui.hidden("token", token)}'
-            f'<div class="rows">{rows}</div>{btn}</form></div>')
 
 
 def handle_to_issues(mid, form):
@@ -485,46 +509,84 @@ def _picked_line(meta):
     return f'<p class="meta">{" · ".join(out)}</p>' if out else ""
 
 
-def render_detail_page(mid, token):
+def _rows_part(mid, meta, view, token):
+    """주제 행(`thoughts_page.memo_part`). 그리다 난 예외는 여기서 끝낸다 — 새면 메모 본문까지 통째로 500 이 된다. 못 그렸거나 단위가 없으면
+    빈 글이거나 알림이고, 그때 부르는 쪽이 글을 그대로 보인다. 둘째 값이 참이면 행이 섰다."""
+    import thoughts_page                # thoughts_page 가 이 모듈을 import 한다
+    try:
+        part = thoughts_page.memo_part(mid, meta, view, token)
+        return part, bool(part)
+    except Exception as e:  # noqa: BLE001 — 행만 접는다
+        return ui.alert("주제 행을 그리지 못했다", str(e) or e.__class__.__name__, "메모 본문은 이 실패와 무관하다."), False
+
+
+def _book():
+    """어디로 갔나의 지금(`thoughts_work.book`). 못 읽으면 None."""
+    import thoughts_work                # thoughts_work 가 이 모듈을 import 한다
+    try:
+        return thoughts_work.book()
+    except Exception:  # noqa: BLE001 — 기록 하나 때문에 메모가 안 열리면 안 된다
+        return None
+
+
+def render_detail_page(mid, token, frag=False):
+    """GET /memos/<id> → (code, html). 다 된 메모는 글의 절이 「아이디어」와 같은 행이다(이슈 #20856). `frag` 는 그 행의 조각만이고, 행이 설 수
+    없는 메모면 빈 글이다 — 화면은 앞의 것을 둔다."""
     meta = load_meta(mid)
     if meta is None:
         return 404, ui.page("메모", ui.empty("없는 메모다"), active="/memos")
+    done = meta.get("status") == "완료"
+    notes = read_text(mid, "notes.md")
+    if frag and not (done and notes):
+        return 200, ""
+    view = _book()
+    part, rows = _rows_part(mid, meta, view, token) if done and notes else ("", False)
+    if frag:
+        return 200, part if rows else ""
     home, home_label = _home(meta)
     back = f'<p class="meta"><a href="{ui.addr(home)}">← {home_label}</a></p>'
-    done = meta.get("status") == "완료"
     failed = not done and meetings.run_failed(meta, meetings._live_run_labels())
     subj = _subject_of(mid, meta)
+    # 다 된 메모는 카드 제목이 메모의 제목이고, 붙어 온 이름(「아이디어 2건」)은 작은 글씨로 간다
+    title, small = meta.get("title"), ""
+    if done and subj:
+        title, small = subj, ui.esc(title) if title != subj else ""
     subj_part = (f'<p class="meta">{ui.icon("push_pin")} {ui.esc(subj)}</p>'
-                 if subj else "")
+                 if subj and not done else "")
+    made = sorted(i["id"] for i in view.issues_of_memo(mid)) if view else []
+    ask = "이 메모를 삭제할까요? 되돌릴 수 없습니다"
+    if made:
+        ask += f". 이미 만든 이슈 {', '.join(f'#{i}' for i in made)} 는 남습니다"
     # 단추 꼴은 회의록 머리 카드와 같다 — 제목 줄 오른쪽에 재정리(ghost sm) · 삭제(danger sm).
     head = ('<div class="card"><div class="card-head">'
-            f'<span class="card-title">{ui.esc(meta.get("title"))}</span>'
+            f'<span class="card-title">{ui.esc(title)}</span>'
             f'{_status_pill(meta, failed)}'
             '<div class="card-acts">'
             f'<form action="{ui.base()}/memos/{mid}/rerun" method="post">'
             f'{ui.hidden("token", token)}'
             f'<button type="submit" class="btn sm ghost">{ui.icon("refresh")} 재정리</button></form>'
             f'<form action="{ui.base()}/memos/{mid}/delete" method="post" '
-            "onsubmit=\"return confirm('이 메모를 삭제할까요? 되돌릴 수 없습니다')\">"
+            f"onsubmit=\"return confirm('{ask}')\">"
             f'{ui.hidden("token", token)}'
             f'<button type="submit" class="btn sm danger">{ui.icon("delete")} 삭제</button></form>'
             '</div></div>'
             f'{subj_part}'
-            f'<p class="meta">{" · ".join(t for t in (ui.ts(meta.get("created")), ui.esc(meetings.source_word(meta)), ui.esc(meetings.run_note(meta))) if t)}</p></div>')
-    notes = read_text(mid, "notes.md")
-    notes_html = (f'<div class="card">{md_html(notes)}</div>'
-                  if notes else "" if failed else
-                  f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>')
+            f'<p class="meta">{" · ".join(t for t in (small, ui.ts(meta.get("created")), ui.esc(meetings.source_word(meta)), ui.esc(meetings.run_note(meta))) if t)}</p></div>')
+    if rows:
+        import thoughts_page
+        style, scripts = thoughts_page.assets()
+        notes_html = style + part + scripts
+    else:
+        notes_html = part + (f'<div class="card">{md_html(notes)}</div>'
+                             if notes else "" if failed else
+                             f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>')
     raw = read_text(mid, "raw.txt") or ""
     raw_html = (f'<div class="card">{_picked_line(meta)}<details><summary>원문 보기 ({len(raw)}자)'
                 f'</summary><div class="q">{ui.esc(raw)}</div></details></div>')
     # 자동 갱신은 notes 없는 초기 처리에만 — 재정리 중엔 폼이 떠 있어 갱신이
     # 입력을 날린다(meetings 리뷰 I2 와 같은 이유).
     refreshing = not done and not notes and not failed
-    # 액션 카드는 본문보다 위 — 메모를 열고 하는 일은 '할 일을 담는 것'이다
-    # (meetings 와 같은 배치 판단)
-    return 200, ui.page("메모", back + head + (meetings.fail_card(meta) if failed else "") + _to_issue_card(mid, token)
-                        + notes_html + raw_html,
+    return 200, ui.page("메모", back + head + (meetings.fail_card(meta) if failed else "") + notes_html + raw_html,
                         active=home,
                         refresh=30 if refreshing else None,
                         subtitle="30초 갱신" if refreshing else "")

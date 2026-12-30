@@ -1350,8 +1350,8 @@ def kept_text(iid, seq):
 
 
 def last_answer(conn, iid, card):
-    """`card`(답한 결정 행)가 이 이슈에서 가장 최근에 답한 결정인가."""
-    d = conn.execute("SELECT id FROM issue_decision WHERE issue_id=? AND state='answered'"
+    """`card`(답한 결정 행)가 이 이슈에서 가장 최근에 답한 결정인가. 세션이 스스로 정한 것(`session-decided`)은 답이 아니라 뺀다(이슈 #20836)."""
+    d = conn.execute("SELECT id FROM issue_decision WHERE issue_id=? AND state='answered' AND COALESCE(answered_by,'')<>'session-decided'"
                      " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid,)).fetchone()
     return d is not None and d["id"] == card["id"]
 

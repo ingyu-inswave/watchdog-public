@@ -70,19 +70,21 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # (`plain`·`scope`·`spawned`·`scope_below`·`auto_next`)을 #20517 이 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
 # #20794 가 「사람에게 물을 때」 절에 `--kind` 줄을 더하고 위임 처분 근거의 「위임 처분 요약」을 「세션이 정한 것」 알림으로 바꿔 열두 값을 모두 다시 쟀다 —
 # 그 줄을 빼고 근거 말을 되돌리면 앞 값과 같다.
+# #20836 이 「사람 글 번호」 절에 `issue-said` 줄을 더해 그 절이 실리는 여덟 값(`fragment`·`plan`·`probe`·`design` 밖 전부)을 다시 쟀다 —
+# 그 줄을 빼면 앞 값과 같다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "6514436278ba662f"),
-    "scope": ({"scope": "- 안: x"}, "8f6a2fc11b6ff6c1"),
-    "next_pan": ({"next_pan": 8}, "26b86e66c19db9c0"),
+    "plain": ({}, "4bc17ed09550d7e0"),
+    "scope": ({"scope": "- 안: x"}, "e30023ae4c25309e"),
+    "next_pan": ({"next_pan": 8}, "fdb75ac6311f5b95"),
     "fragment": ({"fragment_of": 900}, "c1fff20da6aa3af7"),
     "plan": ({"perm_mode": "plan"}, "1086bcd9c11a2d74"),
     "probe": ({"mode": "probe"}, "4652a32f17348570"),
     "design": ({"mode": "design"}, "573d948d4cbaf6dd"),
-    "spawned": ({"spawned": True}, "d8f28271ab7824b9"),
-    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "f8e40e4874f96e57"),
-    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "05ae517188e600df"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "342c3f36f84e36f0"),
-    "auto_next": ({"auto_next": True}, "6514436278ba662f"),
+    "spawned": ({"spawned": True}, "80529fe8d894cd73"),
+    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "11717d691a475b2d"),
+    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "f32925eb64540ec1"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "ef2bba8fc9a6fd6c"),
+    "auto_next": ({"auto_next": True}, "4bc17ed09550d7e0"),
 }
 
 

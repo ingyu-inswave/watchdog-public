@@ -1325,25 +1325,6 @@ def _taken_idx_map(conn, mid):
     return out
 
 
-# 액션 아이템 고른 수(메모 화면이 쓴다, `memos.py`) — 라벨의 N 과 단추 잠금(pickmin 미만이면 disabled). 뒤로 가기로
-# 돌아오면 브라우저가 체크를 되살리므로 처음과 pageshow 에서 센다. 즉시 실행 함수 — `_UPLOAD_JS` 와 같은 이유.
-_PICK_JS = """
-<script>
-(function(){
-  var bar = document.currentScript.previousElementSibling, f = bar && bar.closest('form');
-  if (!f) return;
-  function upd(){
-    var n = f.querySelectorAll('input[name=pick]:checked').length;
-    bar.querySelectorAll('[data-pickn]').forEach(function(e){ e.textContent = n; });
-    bar.querySelectorAll('[data-pickmin]').forEach(function(b){ b.disabled = n < +b.dataset.pickmin; });
-  }
-  // 뒤로 가기: 브라우저가 체크를 `</form>` 파싱 때 되살리고 change 를 안 쏴서, form 안에서 도는
-  // 이 스크립트의 첫 upd() 는 0건으로 잠근다 — pageshow 에서 다시 센다(#1180 리뷰 실측).
-  f.addEventListener('change', upd); window.addEventListener('pageshow', upd); upd();
-})();
-</script>"""
-
-
 def _back_link(mid):
     return f'<p class="meta"><a href="{ui.base()}/meetings/{ui.esc(str(mid))}">← 회의록으로</a></p>'
 

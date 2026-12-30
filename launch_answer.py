@@ -116,9 +116,11 @@ def _asked(title):
 
 
 def _newer(conn, d, iid):
-    """결정 `d` 의 답과 같은 때나 그 뒤에 `iid` 를 띄울지 답한 다른 결정의 주소, 없으면 "" — 사람이 뜻을 바꿨을 수 있다."""
+    """결정 `d` 의 답과 같은 때나 그 뒤에 `iid` 를 띄울지 답한 다른 결정의 주소, 없으면 "" — 사람이 뜻을 바꿨을 수 있다.
+    세션이 스스로 정한 것(`session-decided`)은 사람의 뜻이 아니라 안 본다(이슈 #20836)."""
     for r in conn.execute("SELECT d.id, d.issue_id, d.seq, d.title, a.kind, a.branch FROM issue_decision d LEFT JOIN launch_ask a ON a.did=d.id"
-                          " WHERE d.state='answered' AND d.answered_at>=? AND d.id<>? ORDER BY d.answered_at DESC", (d["answered_at"], d["id"])):
+                          " WHERE d.state='answered' AND d.answered_at>=? AND d.id<>? AND COALESCE(d.answered_by,'')<>'session-decided'"
+                          " ORDER BY d.answered_at DESC", (d["answered_at"], d["id"])):
         ns = launchmode.launch_numbers(r["branch"]) if r["kind"] == "launch" else numbers(r["title"]) if _LAUNCH_RE.search(r["title"]) else []
         if iid in (launchmode._live(conn, n) for n in ns):
             return f"{r['issue_id']}.{r['seq']}"

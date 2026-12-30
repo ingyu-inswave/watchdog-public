@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import time
 import urllib.error
 import urllib.parse
@@ -14,10 +15,13 @@ import pytest
 import apprec
 import console
 import memos
+import memounits
 import recdoor
 import thoughts
 import thoughts_page as tp
 import tidy
+import tracker
+import went
 from helpers import LiveConsole
 from test_recdoor import tool  # noqa: F401 — 글로 바꾸는 도구가 깔린 자리(자동)
 from test_thoughts import OGG, ogg_page
@@ -102,7 +106,7 @@ def test_a_recording_in_both_places_is_listed_once():
     assert apprec.load(rid)["state"] != "done"
     html = draw()
     assert rows(html) == [rid] and "생각" in row(html, rid)
-    assert chips(html) == ["모두", "정리 안 한 것 1"]
+    assert chips(html) == ["모두", "정리 안 한 것 1", "정리한 것 0", "이슈가 된 것 0"]
 
 
 def test_views_count_everything_not_just_the_page():
@@ -110,7 +114,7 @@ def test_views_count_everything_not_just_the_page():
         thought(f"생각 {n}", time.strftime("%y%m%d_%H%M%S", time.localtime(NOW - 600 * n)))
     bad = pending("261220_090000", "failed", why="empty")
     html = draw()
-    assert len(rows(html)) == 50 and chips(html) == ["모두", "정리 안 한 것 120", "못 옮긴 것 1"]
+    assert len(rows(html)) == 50 and chips(html)[:2] == ["모두", "정리 안 한 것 120"]
     assert "1–50" in html and re.search(r'전체 <span class="num">121<', html)
     assert len(rows(draw(page=3))) == 21 and rows(draw(view="fail")) == [bad]
     assert 'href="/thoughts?view=todo&amp;page=2"' in draw(view="todo")
@@ -120,6 +124,20 @@ def test_failed_view_falls_back_when_nothing_failed():
     rid = thought("생각")
     html = draw(view="fail")
     assert rows(html) == [rid] and 'data-view=""' in html
+
+
+def test_failed_line_stands_above_the_list_only_when_something_failed():
+    """못 옮긴 녹음은 보기 칸이 아니라 「모두」 위의 한 줄이다(이슈 #20856)."""
+    thought("생각")
+    assert "th-fl" not in draw().split("data-th-list")[0].rsplit("</style>", 1)[1]
+    bad = pending("261220_090000", "failed", why="empty")
+    html = draw()
+    assert "글로 못 옮긴 녹음 1건" in html and '<a class="th-lk" href="/thoughts?view=fail">그것만 보기</a>' in html
+    assert all("못 옮긴 것" not in c for c in chips(html)) and "글로 못 옮긴 녹음 1건" not in draw(view="todo")
+    html = draw(view="fail", q="못")
+    assert "글로 못 옮긴 녹음만 보인다" in html and 'href="/thoughts?q=%EB%AA%BB">모두 보기</a>' in html
+    html = draw(view="fail")
+    assert rows(html) == [bad] and re.search(r'<a class="chip on" href="/thoughts" data-keepq data-view=""', html)
 
 
 def test_failed_rows_offer_again_but_not_without_the_tool(tool, monkeypatch):  # noqa: F811
@@ -183,7 +201,7 @@ def test_memo_states_in_the_row(monkeypatch):
     html = draw()
     r = row(html, rid)
     assert "tidied" in r.split(">")[0] and r.index("뒤 메모") < r.index("외 1") < r.index("앞 메모") and f'href="/memos/{new}"' in r
-    assert chips(html) == ["모두", "정리 안 한 것 1"] and rows(draw(view="todo")) == [plain]
+    assert chips(html)[:2] == ["모두", "정리 안 한 것 1"] and rows(draw(view="todo")) == [plain]
     assert rows(draw(view="todo", stay=rid)) == [rid, plain]          # 방금 정리한 것은 그 보기에서 바로 사라지지 않는다
 
     run = memo("처리중", run={"label": "s", "at": stamp("261226_162200")})
@@ -200,7 +218,7 @@ def test_memo_states_in_the_row(monkeypatch):
 def test_deleted_memo_returns_the_row_to_todo():
     rid, mid = thought("생각"), memo()
     thoughts.add_memo(rid, mid, "edge03")
-    assert chips(draw()) == ["모두", "정리 안 한 것 0"]
+    assert chips(draw())[:2] == ["모두", "정리 안 한 것 0"]
     assert "쌓인 것을 모두 정리했다" in draw(view="todo")
     shutil.rmtree(os.path.join(memos.MEMOS_DIR, mid))
     html = draw(view="todo")
@@ -289,6 +307,15 @@ def test_phone_acts_only_with_a_list():
     thought("생각")
     html = draw()
     assert 'data-fab-pact="pick"' in html and 'data-pact="pick"' in html and 'data-pact="find"' in html and "정리 안 한 것" in html
+    assert re.search(r'<a [^>]*href="/thoughts\?view=done"[^>]*>(?:<span[^>]*>)?stacks<', html)
+    html = draw(view="issue")               # 이슈 행은 고를 수 없다
+    assert 'data-fab-pact="pick"' not in html and "stacks" in html
+
+
+def test_picking_views_mark_the_root():
+    """폰에서도 체크 칸이 늘 서는 보기 둘 — 꼴은 `thoughts.css` 의 `.cb` 다(이슈 #20856)."""
+    thought("생각")
+    assert [f'class="th{c}" id="th"' in draw(view=v) for v, c in (("", ""), ("todo", " cb"), ("done", " cb"), ("issue", ""))] == [True] * 4
 
 
 def test_fragment_is_the_same_body_without_the_shell():
@@ -450,3 +477,121 @@ def test_again_queues_and_stays_in_place(live):
 def test_seen_is_a_mark_not_a_press(live):
     assert call(f"{live}/thoughts/seen", {"at": str(int(NOW))})[0] == 200 and thoughts.seen_at() == int(NOW)
     assert console._human_press("/thoughts/seen", {}) is False and console._human_press("/thoughts/tidy", {}) is True
+
+
+# ── 일 아님과 되돌리기(이슈 #20856) ─────────────────────────────────────────
+
+
+def topic():
+    """녹음 하나를 정리한 메모의 주제 하나. (mid, rid, uid)."""
+    rid = thought("생각")
+    mid = memo(thoughts=[rid])
+    with open(os.path.join(memos.MEMOS_DIR, mid, "notes.md"), "w", encoding="utf-8") as f:
+        f.write("# 폰\n\n## 제목이 잘린다\n두 줄까지\n")
+    return mid, rid, memounits.uid(mid, "제목이 잘린다")
+
+
+def now_of(u):
+    mid, _meta, unit = went.find(u)
+    conn = tracker.connect()
+    try:
+        view = went.view(conn)
+    finally:
+        conn.close()
+    return view.of(mid, unit), view
+
+
+def press(base, what, ids):
+    code, _h, body = call(f"{base}/thoughts/{what}", {"pick": ids} if ids else {})
+    return code, json.loads(body)
+
+
+def ledger():
+    with open(os.path.join(thoughts.QUICK_DIR, "went.json"), "rb") as f:
+        return f.read()
+
+
+def test_일_아님과_되돌리기(live):
+    _mid, rid, u = topic()
+    patch(rid, memos=[])                    # 정리한 녹음에는 「일 아님」이 없다
+    gone = [f"u-{_mid}-0000000000", "e" * 32, "../x"]
+    for _ in range(2):      # 다시 눌러도 같은 답이고 줄이 늘지 않는다
+        assert press(live, "off", [u, rid, u, *gone]) == (200, {"done": [u, rid]})
+        was, view = now_of(u)
+        assert was["act"] == "off" and view.off(rid)
+        assert len(json.loads(ledger())["rows"]) == 2
+    for _ in range(2):
+        assert press(live, "back", [u, rid, *gone]) == (200, {"done": [u, rid]})
+        was, view = now_of(u)
+        assert was is None and not view.off(rid)
+
+
+def test_일_아님은_화면이_단추를_둔_녹음에만_적는다(live, monkeypatch):
+    """여럿을 골라 보내도 행의 단추와 같은 잣대다 — 정리했거나 정리하는 중이거나 아직 글이 아닌 것은 건너뛴다."""
+    monkeypatch.setattr(tp.meetings, "_live_run_labels", lambda: {"도는 것"})
+    monkeypatch.setattr(tp.tidy, "memo_state", lambda mid, live_: {"mid": mid, "title": "t", "who": "", "kind": "acct", "at": 0,
+                                                                  "state": {"완료": "done", "정리중": "run"}.get(memos.load_meta(mid)["status"], "fail")})
+    plain, done, run, broke = (thought(t, f"261230_09{n:02d}00") for n, t in enumerate(("가", "나", "다", "라")))
+    for rid, state in ((done, "완료"), (run, "정리중"), (broke, "실패")):
+        thoughts.add_memo(rid, memo(state), "edge03")
+    failed, queued = pending("261226_094800", "failed", why="empty"), pending("261226_094900", n=1)
+    every = [plain, done, run, broke, failed, queued]
+    html = draw()
+    assert [r for r in every if 'data-do="off"' in row(html, r)] == [plain, broke]
+    assert press(live, "off", every) == (200, {"done": [plain, broke]})
+    assert [r["rid"] for r in json.loads(ledger())["rows"]] == [plain, broke]
+    assert press(live, "off", [done, failed]) == (200, {"done": []})
+
+
+def test_묶어_정리함도_되돌린다(live):
+    mid, _rid, u = topic()
+    went.add([went.row(mid, memos.load_meta(mid), went.of_memo(mid)[0], "into", into="20260101-000000")])
+    assert press(live, "back", [u]) == (200, {"done": [u]})
+    assert now_of(u)[0] is None
+
+
+def test_이슈가_된_것은_일_아님이_안_된다(live):
+    mid, rid, u = topic()
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "제목이 잘린다", size="S")
+    finally:
+        conn.close()
+    went.add([went.row(mid, memos.load_meta(mid), went.of_memo(mid)[0], "issue", issue=iid)])
+    before = ledger()
+    assert press(live, "off", [u, rid]) == (200, {"done": []})
+    assert press(live, "back", [u]) == (200, {"done": []})
+    assert now_of(u)[0]["act"] == "issue" and ledger() == before
+
+
+@pytest.mark.parametrize("what", ["off", "back"])
+def test_고른_것이_없거나_기록이_깨졌으면_바꾸지_않는다(live, what):
+    _mid, rid, u = topic()
+    assert press(live, what, [])[0] == 409
+    assert press(live, what, ["e" * 32, "u-x"])[0] == 409
+    path = os.path.join(thoughts.QUICK_DIR, "went.json")
+    with open(path, "wb") as f:
+        f.write(b"{not json")
+    assert press(live, what, [u, rid]) == (409, {"message": "기록을 읽지 못해 바꾸지 않았다"})
+    assert ledger() == b"{not json"
+
+
+def test_묶어_정리함은_일_아님이_안_된다(live):
+    """새 메모로 가는 이음이 지워지지 않는다."""
+    mid, _rid, u = topic()
+    os.makedirs(os.path.join(memos.MEMOS_DIR, "20260101-000000"))
+    went.add([went.row(mid, memos.load_meta(mid), went.of_memo(mid)[0], "into", into="20260101-000000")])
+    before = ledger()
+    assert press(live, "off", [u]) == (200, {"done": []})
+    assert now_of(u)[0]["into"] == "20260101-000000" and ledger() == before
+
+
+@pytest.mark.parametrize("what", ["off", "back"])
+def test_트래커를_못_읽으면_바꾸지_않는다(live, what, monkeypatch):
+    _mid, _rid, u = topic()
+
+    def boom(conn):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(went, "view", boom)
+    assert press(live, what, [u]) == (409, {"message": "기록을 읽지 못해 바꾸지 않았다"})
+    assert not os.path.exists(os.path.join(thoughts.QUICK_DIR, "went.json"))

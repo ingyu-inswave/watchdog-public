@@ -334,6 +334,7 @@ OpenCode 는 `WATCHDOG_HOME` 아래 `apirun/` 에 남는다. 상자 안에서 �
 | 세션 시작(새 세션·`/clear`·압축 뒤)과 subagent 시작 | 관제소 팀 규칙 한 겹(`rules/team-rules.md`)을 맥락에 넣는다. subagent 에는 짧은 판(`rules/team-rules-subagent.md`, 이슈 #20340 — 이슈 흐름은 controller 몫이라 뺐다)을 싣는다. 첫 줄이 「관제소 팀 규칙(플러그인 <판>)」(짧은 판은 「…, subagent 짧은 판)」)이라 실렸는지 대화 기록에서 보인다. 끄려면 환경변수 `WATCHDOG_TEAM_RULES=off` |
 | subagent 띄우기 전(Agent 도구) | 모델이나 effort 를 적지 않고 띄운 subagent 에 설정 화면 「subagent 모델」 카드의 역할별 값(모델 기본 sonnet, 머지 리뷰·독립 확인은 opus)을 채운다. effort 는 그 칸을 정했을 때만 채운다. 둘은 따로 보며 호출에 적은 값과 표에 없는 종류(Explore·fork 등)는 그대로 둔다. 권한 모드 auto 에서는 채우지 않고 인자를 적어 다시 부르라고 되돌린다 — 훅 없이도 그 값으로 돌 호출(정의가 같은 값을 박은 역할, 전역 기본 `CLAUDE_CODE_SUBAGENT_MODEL` 이 같은 general-purpose)은 그대로 보낸다. 채운 기록은 관제소 홈의 `subagent-model-fills.jsonl`. 끄려면 환경변수 `WATCHDOG_SUBAGENT_MODEL=off`. 설계는 `specs/2026-12-12-subagent-models.md` |
 | 멈춤 | 이슈에 붙은 백그라운드 세션이 대화 글로만 물었으면(보기 나열, 「~할까요?」, 「정해 주세요」) 한 번 되돌려 결정 카드로 올리게 한다. 이번 턴에 올린 결정이 있으면 그냥 지나간다. 끄려면 환경변수 `WATCHDOG_ASK_CARD=off` |
+| 멈춤 | 이슈에 붙은 백그라운드 세션이 받은 사람 말 가운데 어떻게 했는지 안 남긴 것이 있으면 그 말을 보이며 한 번 되돌린다. 끄려면 설정 화면의 「시킨 말 처리 확인」 |
 
 훅은 관제소를 찾지 못하면 조용히 끝난다. 관제소가 없는 머신에서 이 플러그인이 세션을 막지 않는다.
 팀 규칙 훅만은 관제소가 없어도 규칙을 낸다 — 규칙 글이 플러그인 안에 있다.

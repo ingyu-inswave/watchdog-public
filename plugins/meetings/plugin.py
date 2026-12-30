@@ -2,15 +2,16 @@
 
 고를 할 일의 JSON 동작(`pickroute`)과 그 알림의 거두기 판정도 여기서 잇는다.
 
-라우트는 정확 여덟(목록, 업로드 둘, 아이디어와 그 정리·본 때·골라 지우기·승인받아 지우기), 접두 셋(상세·녹음 조각, 메모 상세, 바로 녹음의 소리), 술어 여섯(회의록·메모 동작,
+라우트는 정확 열(목록, 업로드 둘, 아이디어와 그 정리·본 때·골라 지우기·승인받아 지우기·일 아님·되돌리기), 접두 셋(상세·녹음 조각, 메모 상세, 바로 녹음의 소리), 술어 여섯(회의록·메모 동작,
 앱 녹음의 글·단추, 바로 녹음의 글·단추)이다.
-검색 갈래 둘, 번호 점프 제공자, 폰 앱 녹음 제공자(`recdoor`), 받아쓰기 제공자(`sttdoor`), 승인 카드에 적을 녹음의 제공자(`thoughtdrop`), 지난 회의 요점 제공자(`meetsheet`), 백업 대상 셋, 보관 대장 한 줄, 메뉴 두 줄(「기록」 그룹 맨 앞의 회의록과 그 뒤의 아이디어)을 등록한다.
+검색 갈래 둘, 번호 점프 제공자, 폰 앱 녹음 제공자(`recdoor`), 받아쓰기 제공자(`sttdoor`), 승인 카드에 적을 녹음의 제공자(`thoughtdrop`), 지난 회의 요점 제공자(`meetsheet`), 새 이슈 창의 씨앗 제공자(`ideaseed`), 백업 대상 셋, 보관 대장 한 줄, 메뉴 두 줄(「기록」 그룹 맨 앞의 회의록과 그 뒤의 아이디어)을 등록한다.
 
 동작 술어는 옛 콘솔 사슬의 허용 목록 그대로다 — 목록 밖 꼬리(`…/rerun/`)는 표가 모르는 주소라
 토큰 검사 전에 404 다(라우트 골든). 동작 이름은 꼬리로 가른다(옛 사슬과 같이 `endswith`) — 앞을
 `/` 로 쪼개면 id 자리에 `/` 가 든 주소가 500 이 된다. 토큰 검사는 콘솔의 플러그인 POST 어댑터가 한다."""
 import json
 
+import ideaseed
 import meetings
 import meetsheet
 import memos
@@ -23,6 +24,7 @@ import thoughtdrop
 import thoughts
 import thoughts_page
 import ui
+import went
 
 # (꼬리, 처리) — 옛 사슬의 갈래 순서 그대로다. 꼬리끼리 겹치지 않는다. 처리 함수는 부를 때 모듈에서
 # 찾는다(옛 사슬처럼) — 테스트가 `meetings.handle_*` 를 갈아 끼우면 라우트도 따라간다.
@@ -105,7 +107,7 @@ def _meeting_get(path, q, token=""):
 
 
 def _memo_get(path, q, token=""):
-    code, body = memos.render_detail_page(path[len("/memos/"):], token)
+    code, body = memos.render_detail_page(path[len("/memos/"):], token, frag=bool((q.get("frag") or [""])[0]))
     return code, body, None
 
 
@@ -136,6 +138,9 @@ def register(reg):
     reg.post("/thoughts/delete", thoughts_page.post_delete, resp="json")
     reg.post("/thoughts/drop", thoughtdrop.post_drop, resp="plain")
     reg.post("/thoughts/seen", thoughts_page.post_seen, resp="json")
+    # 「일 아님」과 되돌리기(이슈 #20856) — 처리 함수는 부를 때 찾는다
+    reg.post("/thoughts/off", lambda p, f, token="": thoughts_page.post_off(p, f, token), resp="json")
+    reg.post("/thoughts/back", lambda p, f, token="": thoughts_page.post_back(p, f, token), resp="json")
     reg.post("/meetings/upload", _wrap(lambda p, f: meetings.handle_upload(f)),
              max_bytes=lambda: meetings.UPLOAD_MAX_BYTES)
     reg.post("/memos/upload", _wrap(lambda p, f: memos.handle_upload(f)))
@@ -163,7 +168,9 @@ def register(reg):
         reg.setting(spec, group=("meetings", "회의록"))
     reg.notify_resolver(pickroute.DEDUP, pickroute.settled)     # 다 고른 「답 필요」 알림은 폰에서 거둔다
     reg.tick("meeting_reply", reply.sweep)       # 말없이 끝난 회신 세션을 「못 썼다」로 적는다
+    reg.tick("idea_settle", lambda now: went.settle())      # 묶어 정리가 끝난 주제를 「묶어 정리함」으로 적는다(이슈 #20856)
     reg.provider("meeting_jump", _Jump)
+    reg.provider("issue_seed", ideaseed.Door)   # 정리한 글로 새 이슈 창을 채운다(이슈 #20856)
     reg.provider("meeting_sheet", meetsheet)    # 지난 회의의 요점과 할 일(이슈 #20789)
     reg.provider("app_rec", recdoor.Door)       # 폰 앱의 녹음 끝점(이슈 #20594)
     reg.provider("stt", sttdoor.Door)           # 음성 메시지 받아쓰기(이슈 #20346)

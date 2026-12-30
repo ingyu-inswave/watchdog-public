@@ -5,12 +5,15 @@
 import datetime
 import json
 
+import onelook
+
 JSON_COLS = ("items", "viewers", "files")
 
 
 def has_table(conn):
     """이 DB 에 `team_ask` 표가 있나 — 합류하지 않았거나 옛 사본이면 거짓."""
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_ask'").fetchone() is not None
+    return onelook.once("has_team_ask", lambda: conn.execute(          # 상세 화면 하나가 열네 번 묻는다(이슈 #20862)
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_ask'").fetchone() is not None)
 
 
 def _loads(text):

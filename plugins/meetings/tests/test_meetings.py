@@ -1229,7 +1229,7 @@ def _first_close(js):
     return -1
 
 
-@pytest.mark.parametrize("name", ["_UPLOAD_JS", "_PICK_JS"])
+@pytest.mark.parametrize("name", ["_UPLOAD_JS"])
 def test_page_script_is_one_iife(name):
     """스크립트 전체가 즉시 실행 함수 하나다. 앞뒤 글자만 보면 `})(); var x;`
     처럼 감싼 뒤에 이어 붙인 선언을 놓친다. 그래서 맨 앞 괄호가 **맨 끝 `})();`
@@ -1239,7 +1239,7 @@ def test_page_script_is_one_iife(name):
     assert _first_close(js) == len(js) - len("();") - 1, name
 
 
-@pytest.mark.parametrize("name", ["_UPLOAD_JS", "_PICK_JS"])
+@pytest.mark.parametrize("name", ["_UPLOAD_JS"])
 def test_page_script_parses(name, tmp_path):
     node = shutil.which("node")
     if not node:

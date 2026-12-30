@@ -615,21 +615,6 @@ def test_anchors_open_every_fold_and_land_again_on_the_same_link():
     assert got["bad"] == ["0000", 0]
 
 
-def test_picked_count_covers_every_box_and_is_retaken_on_return():
-    """세는 것은 폼 안 체크 칸 전부다(보이는지 묻지 않는다). 뒤로 가기는 change 없이 체크를 되살린다."""
-    js = meetings._PICK_JS.strip()[len("<script>"):-len("</script>")]
-    got = _node(r"""
-      var n = 0, ev = {}, wev = {}, num = {textContent: ''}, each = {dataset: {pickmin: '1'}}, one = {dataset: {pickmin: '2'}}, asked = [];
-      var form = {querySelectorAll: function(s){ asked.push(s); return {length: n}; }, addEventListener: function(t, f){ ev[t] = f; }};
-      var bar = {closest: function(){ return form; }, querySelectorAll: function(s){ return s === '[data-pickn]' ? [num] : [each, one]; }};
-      var window = {addEventListener: function(t, f){ wev[t] = f; }}, document = {currentScript: {previousElementSibling: bar}};
-      new Function('window', 'document', %s)(window, document);
-      function st(){ return [num.textContent, each.disabled, one.disabled]; }
-      var out = [st()]; n = 1; ev.change(); out.push(st()); n = 3; wev.pageshow(); out.push(st());
-      console.log(JSON.stringify({out: out, asked: asked[0]}));""" % json.dumps(js))
-    assert got == {"out": [[0, True, True], [1, False, True], [3, False, False]], "asked": "input[name=pick]:checked"}
-
-
 def test_open_tool_row_holds_the_auto_refresh():
     """정리 중 화면은 30초마다 다시 받는다 — 손질의 줄(화자 이름 폼)을 편 동안은 쉬어야 쓰던 글과 펼친 줄이 남는다(web/fresh.js·slot.js 가 표지를 본다)."""
     got = _node(f"var JS = {json.dumps(meetings.JS)};" + r"""

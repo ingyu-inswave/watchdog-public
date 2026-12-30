@@ -91,6 +91,8 @@ KINDS = ("watch_fail", "watch_ok", "blocked", "session_end", "chain_done",
          "sched_fail",
          # 음성 메시지 받아쓰기·보내기 실패(이슈 #20346). 예약 발송 실패와 같은 까닭으로 **요구**다.
          "voice_fail",
+         # 세션이 사람 말과 다르게 처리했다(이슈 #20836, `said`). **요구**다 — 보고 틀리면 뒤집는다. 답할 것은 아니라 `TODO_KINDS` 에는 없다.
+         "said_off",
          "briefing", "other")
 
 # 알림 두 갈래 — **통지**(일어난 일)와 **요구**(사람이 할 일이 남은 것).
@@ -271,6 +273,8 @@ LANE_HEAD = {"ask": "답 필요", "alert": "이상", "result": "결과", "log": 
 INTEREST = {
     # 답 필요 — `blocked` 는 세션 막힘이 기본이고 머지 보류·경합은 호출부가 `lane="alert"` 로 덮는다
     "decision": "ask", "perm_ask": "ask", "report_ask": "ask", "blocked": "ask", "recheck": "ask",
+    # 답할 것은 아니지만 결정과 같은 설정으로 울려야 한다(이슈 #20836). 제목은 갈래 머리 없이 제 꼴이다(`notifshape.OWN_SHAPE`)
+    "said_off": "ask",
     # 이상 신호 — `team` 은 팀 받기 멈춤이 기본이고 넘어온 이슈·내 답이 짐은 호출부가 `lane="result"` 로 덮는다
     "merge_fail": "alert", "watch_fail": "alert", "ci": "alert", "sched_fail": "alert", "voice_fail": "alert", "team": "alert",
     "hz_advisory": "alert", "license": "alert", "ddl_drift": "alert", "coord": "alert",
@@ -601,6 +605,7 @@ def _burst(conn, kind, prio, issue_id, url, at):
     묶으면 무관한 둘이 서로를 삼킨다."""
     # 완료 리포트(`report_done`)는 다른 종류를 삼키지 않는다 — 세션은 리포트 링크를 먼저 보내고 몇 초 뒤 같은
     # 이슈의 「봐 달라」(`report_ask`)를 보낸다. 끝났다는 소식이 할 일을 접으면 사람에게 할 일이 안 온다.
+    # 시킨 말과 다르게 한 것(`said_off`)도 삼키지 않는다 — 누르면 뒤집는 화면이라 곧이어 온 결정은 거기서 안 보인다.
     if kind == "watch_fail" or prio >= URGENT or is_notice(kind):
         return False
     if issue_id is not None:
@@ -613,7 +618,7 @@ def _burst(conn, kind, prio, issue_id, url, at):
              - datetime.timedelta(minutes=BURST_MIN)).isoformat(timespec="seconds")
     return conn.execute(
         f"SELECT 1 FROM notification WHERE sent=1 AND at>=? AND {col}=? AND prio>=?"
-        f" AND kind NOT IN ({_CLASS_PH}) AND (kind<>'report_done' OR ?='report_done') LIMIT 1",
+        f" AND kind NOT IN ({_CLASS_PH}) AND (kind<>'report_done' OR ?='report_done') AND kind<>'said_off' LIMIT 1",
         (since, key, prio, *NOTICE_KINDS, kind)).fetchone() is not None
 
 
@@ -662,7 +667,8 @@ def _backoff(conn, kind, title, prio, at, issue_id=None):
 # 호출부가 스스로 판단해 접는 사유 — `seen` 은 그 이슈 대화 면을 보는 중이라 결정 카드가 화면에 이미 열린 새 결정이다
 # (이슈 #20173, `batch.push_new_decision`). 사람이 고른 게이트처럼 거두기·폰 상태 카드(`retract.SYSTEM_GATES`)에 넣지 않는다 —
 # 떠나면 미룬 알림이 따로 나간다.
-SUPPRESS_REASONS = ("superseded", "seen", "tool")   # tool — 바깥 도구 알림을 알림함에만(설정 `tool.notify`, 이슈 #20434)
+# tool — 바깥 도구 알림을 알림함에만(설정 `tool.notify`, 이슈 #20434). many — 「시킨 말과 다르게」가 그 이슈에서 하루 상한을 넘었다(`said.RING_MAX`, 이슈 #20836)
+SUPPRESS_REASONS = ("superseded", "seen", "tool", "many")
 
 # 보내지 않았어도 「알렸다」(True)로 치는 사유 — 같은 이슈·같은 제목 알림이 이미 닿아 사람이 보러 온다.
 # False 면 `pushed` 일 때만 알림 시각을 찍는 호출부(결정 깨우기)가 tick 마다 다시 보낸다.

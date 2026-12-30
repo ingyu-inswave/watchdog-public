@@ -469,7 +469,8 @@
     } catch (err) { /* 다른 출처 — 그 iframe 까지만 */ }
     return {el: e && e !== d.body && e !== d.documentElement ? e : null, fr: fr};
   }
-  function shown(e){ return !!(e && e.isConnected && e.ownerDocument.defaultView && (!e.checkVisibility || e.checkVisibility())); }
+  /* visibility:hidden 인 것(접힌 빠른 액션 판의 줄)은 `checkVisibility()` 만으로는 보이는 것으로 나온다 — 거기에 초점을 주면 바탕에 떨어진다 */
+  function shown(e){ return !!(e && e.isConnected && e.ownerDocument.defaultView && (!e.checkVisibility || e.checkVisibility({visibilityProperty: true}))); }
   /* 대화가 실렸다 — 바란 초점을 글 칸에 준다. 실리는 동안 사람이 다른 곳으로 옮겼으면 그대로 두고 바란 것을 거둔다 */
   function landed(){
     if (!focusWant || !on || loading) return;            /* 실리는 중이면 아직 앞 대화의 글 칸이다 */
@@ -1125,10 +1126,15 @@
     if (!(on && kind === 'new')) return;
     if (W.WdNewIssue && W.WdNewIssue.files) W.WdNewIssue.files(fs); else nPend = fs;      /* 창 속이 아직 실리는 중 — 붙을 때 건넨다 */
   }
+  var nShown = false;
   /* 「새 이슈」 단추를 칠한다 — 열린 동안 눌린 꼴(`aria-pressed`·`on`). 채운 링크(`data-ni-q`)는 켬끔이 아니라 칠하지 않는다 */
   function paintNew(){
     var hw = hostW(), open = false;
     try { open = !!(hw && hw.wdSecWin.isNewOpen()); } catch (e) { open = false; }
+    if (open !== nShown) {                       /* 화면마다 제 문서에서 듣는다 — 창은 셸 문서에 있을 수 있다 */
+      nShown = open;
+      try { D.dispatchEvent(new CustomEvent('wd:newwin', {detail: {open: open}})); } catch (e) { /* 알릴 곳이 없다 */ }
+    }
     Array.prototype.forEach.call(D.querySelectorAll('[data-wd-new]:not([data-ni-q])'), function(a){
       a.setAttribute('role', 'button');
       a.setAttribute('aria-pressed', open ? 'true' : 'false');

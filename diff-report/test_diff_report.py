@@ -2002,12 +2002,19 @@ def dg_server():
     import json as _json
     import threading
 
-    state = {"body": DG, "code": 200, "hits": []}
+    state = {"body": DG, "code": 200, "hits": [], "said": {"off": [], "bare": 0}, "said_code": 200}
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             state["hits"].append((self.path,
                                   self.headers.get("X-Watchdog-Token")))
+            if self.path.endswith("/said"):
+                data = _json.dumps(state["said"]).encode()
+                self.send_response(state["said_code"])
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if state["code"] == 204:
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
@@ -2038,6 +2045,73 @@ def dg_server():
     state["issue_url"] = f"http://127.0.0.1:{state['port']}/issues/1"
     yield state
     srv.shutdown()
+
+
+# ── 시킨 말과 다르게 한 것(이슈 #20836) ────────────────────────────────────
+SAID = {"off": [{"title": "게이트는 안 한다", "why": "<b>까닭</b> 글", "state": "", "href": "/decisions?f=revert&day=2026-01-02&row=7"},
+                {"title": "야간 시험은 미룬다", "why": "자리가 없다", "state": "뒤집음 — 세션이 받음",
+                 "href": "/decisions?f=revert&day=2026-01-02&row=8"}], "bare": 0}
+
+
+def _with_issue(mini_repo, tmp_path, dg_server, extra=()):
+    return _build(mini_repo, tmp_path / 'r.html', extra=['--issue-url', dg_server["issue_url"], *extra])
+
+
+def test_다르게_한_것_절은_판정_카드_바로_아래다(mini_repo, tmp_path, dg_server):
+    dg_server["said"] = SAID
+    h = _with_issue(mini_repo, tmp_path, dg_server, CARD)
+    origin = f"http://127.0.0.1:{dg_server['port']}"
+    assert h.index('class="verdict"') < h.index('class="card said"') < h.index('class="tiles"')
+    block = h[h.index('class="card said"'):h.index('class="tiles"')]
+    assert '시킨 말과 다르게 한 것 2' in block and '게이트는 안 한다' in block
+    assert '&lt;b&gt;까닭&lt;/b&gt; 글' in block and '<b>까닭' not in block
+    assert f'href="{origin}/decisions?f=revert&amp;day=2026-01-02&amp;row=7"' in block
+    assert block.index('뒤집기') < block.index('야간 시험') < block.index('뒤집음 — 세션이 받음') < block.index('열기')
+    [(path, token)] = [x for x in dg_server["hits"] if x[0].endswith('/said')]
+    assert path == '/api/issues/1/said'
+
+
+def test_다르게_한_것이_없으면_절도_없다(mini_repo, tmp_path, dg_server):
+    h = _with_issue(mini_repo, tmp_path, dg_server, CARD)
+    assert '시킨 말과 다르게' not in h
+
+
+def test_옛_관제소의_404_는_절이_없다(mini_repo, tmp_path, dg_server):
+    dg_server["said_code"] = 404
+    assert '시킨 말과 다르게' not in _with_issue(mini_repo, tmp_path, dg_server, CARD)
+
+
+@pytest.mark.parametrize("code,body", [(500, {}), (403, {}), (200, {"html": "x"}), (200, {"off": [1]})])
+def test_못_읽으면_못_읽었다고_적는다(mini_repo, tmp_path, dg_server, code, body):
+    dg_server["said_code"], dg_server["said"] = code, body
+    h = _with_issue(mini_repo, tmp_path, dg_server, CARD)
+    assert '관제소가 답하지 않아 못 읽었다' in h
+    assert f'href="http://127.0.0.1:{dg_server["port"]}/decisions?f=revert"' in h
+
+
+def test_닿지_않아도_못_읽었다고_적고_리포트는_난다(mini_repo, tmp_path):
+    h = _build(mini_repo, tmp_path / 'r.html', extra=CARD + ['--issue-url', 'http://127.0.0.1:1/issues/1'])
+    assert '관제소가 답하지 않아 못 읽었다' in h
+
+
+def test_issue_url_이_없으면_절도_조회도_없다(mini_repo, tmp_path, dg_server):
+    dg_server["said"] = SAID
+    h = _build(mini_repo, tmp_path / 'r.html', extra=CARD + ['--decision-graph', dg_server["url"]])
+    assert '시킨 말과 다르게' not in h
+    assert not [x for x in dg_server["hits"] if x[0].endswith('/said')]
+
+
+def test_판정이_없어도_절은_선다(mini_repo, tmp_path, dg_server):
+    dg_server["said"] = SAID
+    assert 'class="card said"' in _with_issue(mini_repo, tmp_path, dg_server)
+
+
+@pytest.mark.parametrize("said_body,told", [(SAID, True), ({"off": [], "bare": 0}, False)])
+def test_절에_실은_결정은_결정_절에서_뺀다(mini_repo, tmp_path, dg_server, said_body, told):
+    dg_server["said"] = said_body
+    _with_issue(mini_repo, tmp_path, dg_server, CARD + ['--decision-graph', 'auto'])
+    [path] = [x[0] for x in dg_server["hits"] if 'decision-graph' in x[0]]
+    assert path == '/api/issues/1/decision-graph' + ('?said=out' if told else '')
 
 
 def test_decision_graph_절이_박힌다(mini_repo, tmp_path, dg_server):

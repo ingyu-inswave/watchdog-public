@@ -1843,10 +1843,16 @@ SAMPLER = Sampler(rows_fn=rows_from_db, runs_fn=runs_from_db)     # 스레드를
 
 
 def current_board(now=None):
-    """지금 등록 행 + 표본 상태로 낸 판정 목록 — 콘솔 화면·API 가 읽는다."""
+    """지금 등록 행 + 표본 상태로 낸 판정 목록 — 콘솔 화면·API 가 읽는다. DB 는 한 번만 연다."""
+    import defaults
+    import tracker
     now = time.time() if now is None else now
-    rows = rows_from_db()
-    return board(rows, SAMPLER.view(), now, runs=runs_from_db(now), busy_load=_setting("pc.busy_load"), session_up=session_pcs(rows))
+    conn = tracker.connect()
+    try:
+        listed, runs, busy_load = rows(conn), live_runs(conn, now), defaults.get(conn, "pc.busy_load")
+    finally:
+        conn.close()
+    return board(listed, SAMPLER.view(), now, runs=runs, busy_load=busy_load, session_up=session_pcs(listed))
 
 
 def _setting(key):

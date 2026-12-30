@@ -38,10 +38,11 @@ HTML_CTYPE = "text/html"
 
 # 바꿔 달기가 고치는 참조 칸(spec 10절) — 결정·로그·리포트·첨부 번호를 가리키는 칸. 새 칸이 생기면 시험
 # (`test_reference_columns_inventory`)이 빨갛게 된다. 보낼 칸 줄(`sync_outbox.row_id`)은 entity 마다 손으로 고친다.
+# 글자 속의 번호(`said_mark.mid` 의 `dec-<번호>`)는 이 목록에 못 서서 `said.renumber` 가 `did` 와 함께 고친다.
 RENUMBER_REFS = frozenset({"issue_decision.log_id", "issue_decision.carried_from", "issue_decision.carried_to",
                            "human_todo.report_id", "issue_session_chat.fids", "issue_stage_log.ref",
                            "launch_ask.did", "launch_ok.did", "secret_ask.did",
-                           "settled.did", "settled.flip_did"})
+                           "settled.did", "settled.flip_did", "said_mark.did"})
 
 _LIVE = ("pending", "sending")
 _FOLD_BY_ROW = ("decision_state",)                 # 같은 행의 줄을 하나로 접는다
@@ -770,6 +771,9 @@ def renumber_log(conn, iid, old_id, new_row):
     if old_id != new_id:
         if _exists(conn, "issue_log", old_id):
             if _exists(conn, "issue_log", new_id):
+                # 옮긴 말의 번호는 이 PC 의 칸이라 받은 행에 없다 — 안 이으면 그 말이 목록에서 사라진다(이슈 #20836)
+                conn.execute("UPDATE issue_log SET src_mid=(SELECT src_mid FROM issue_log WHERE id=?) WHERE id=? AND src_mid=''",
+                             (old_id, new_id))
                 conn.execute("DELETE FROM issue_log WHERE id=?", (old_id,))
             else:
                 conn.execute("UPDATE issue_log SET id=? WHERE id=?", (new_id, old_id))
@@ -787,6 +791,7 @@ def renumber_log(conn, iid, old_id, new_row):
 def renumber_decision(conn, iid, old_id, new_row):
     """임시 결정 → 서버 번호·주소. `carried_from`·`carried_to`, 승인 표의 `did`, 답·상태 줄의 `row_id` 를 함께 바꾸고 대응표
     `decision`(`data` = `{"issue_id", "seq_old", "seq_new"}`)에 적는다 — 옛 주소 `404.1001` 이 새 결정으로 넘어간다."""
+    import said  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
     new_id, old = int(new_row["id"]), tracker.get_decision(conn, old_id)
     if old_id != new_id:
         if old is not None and _exists(conn, "issue_decision", new_id):
@@ -806,6 +811,7 @@ def renumber_decision(conn, iid, old_id, new_row):
         conn.execute("UPDATE OR REPLACE secret_ask SET did=? WHERE did=?", (new_id, old_id))   # 비밀값 카드(이슈 #20726)
         conn.execute("UPDATE OR REPLACE settled SET did=? WHERE did=?", (new_id, old_id))      # 묻지 않고 정한 기록(이슈 #20794)
         conn.execute("UPDATE settled SET flip_did=? WHERE flip_did=?", (new_id, old_id))
+        said.renumber(conn, old_id, new_id)                                                    # 사람 말의 처리(이슈 #20836)
         conn.execute("UPDATE sync_outbox SET row_id=? WHERE row_id=? AND entity IN ('decision_answer','decision_state')",
                      (new_id, old_id))
     row, local = dict(new_row), tracker.get_decision(conn, new_id)

@@ -13,6 +13,7 @@ import issues
 import notify
 import prompt_pieces
 import repos
+import said
 import secretary
 import secretary_ledger
 import sessguard
@@ -266,6 +267,8 @@ def test_close_refused_with_unread(conn, sent, tmp_path, monkeypatch):
     assert sent == []
     sd.rows_file(tmp_path, monkeypatch, [td.user("시작", ts=ts), enq,
                                          td.queue_op("remove", body, ts=ts, reason="absorbed_mid_turn")])
+    for a in said.bare(conn, cid):                      # 읽은 말은 처리도 남겨야 닫힌다(이슈 #20836)
+        said.mark(conn, cid, a.mid, "요청아님")
     assert close()[0] == 200 and tracker.get(conn, cid)["state"] == "done"
 
 

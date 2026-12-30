@@ -26,6 +26,7 @@ import posixpath
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -940,6 +941,53 @@ def fetch_decision_graph(url, token=''):
     if not all(isinstance(body.get(k), str) for k in ('html', 'css')):
         return None
     return body
+
+
+# ── 시킨 말과 다르게 한 것(이슈 #20836) ────────────────────────────────────
+# 검토를 시작하는 자리라 판정 카드 바로 아래에 선다. 뒤집는 자리는 관제소 화면 하나라 여기는 링크만이다.
+SAID_HEAD = '시킨 말과 다르게 한 것'
+SAID_UNREAD = '관제소가 답하지 않아 못 읽었다.'
+
+
+def said_urls(issue_url):
+    """`--issue-url` → `(읽을 주소, 관제소 오리진)`, 이슈 주소 꼴이 아니면 None — 그러면 절도 조회도 없다."""
+    m = re.match(r'^(https?://[^/?#]+)/issues/(\d+)/?$', issue_url or '')
+    return (f'{m.group(1)}/api/issues/{m.group(2)}/said', m.group(1)) if m else None
+
+
+def fetch_said(url, token=''):
+    """이 이슈가 사람 말과 다르게 한 줄들 — 없으면 [], **못 읽었으면 None**. 404 는 이 길이 없는 옛 관제소나 없는 이슈라 「없음」이다.
+
+    `fetch_decision_graph` 와 같은 계약이다: 예외를 밖으로 내보내지 않고(리포트는 난다), 리다이렉트를 따라가지 않는다(토큰이 함께 간다)."""
+    req = urllib.request.Request(url)
+    if token:
+        req.add_header('X-Watchdog-Token', token)
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=5) as r:
+            rows = json.loads(r.read().decode('utf-8'))['off']
+        if not all(isinstance(row[k], str) for row in rows for k in ('title', 'why', 'state', 'href')):
+            return None
+        return [row for row in rows if row['href'].startswith('/') and not row['href'].startswith('//')]
+    except urllib.error.HTTPError as e:
+        return [] if e.code == 404 else None
+    except Exception:
+        return None
+
+
+def render_said(rows, origin):
+    """절 하나 — 줄은 제목(「<무엇을>은 <어떻게>」), 까닭과 지금 상태, 화면으로 가는 링크. `rows` 가 [] 면 절이 없고 None 이면 못 읽었다."""
+    if rows == []:
+        return ''
+    if rows is None:
+        link = html.escape(f'{origin}/decisions?f=revert', quote=True)
+        return (f'<div class="card said"><div class="blk-h">{SAID_HEAD}</div>'
+                f'<div class="none">{SAID_UNREAD} <a href="{link}" target="_blank" rel="noreferrer">관제소에서 보기</a></div></div>')
+    items = ''.join(
+        '<li><div><b>%s</b><p>%s</p></div><a href="%s" target="_blank" rel="noreferrer">%s</a></li>'
+        % (html.escape(r['title']), html.escape(r['why'] + (f' — {r["state"]}' if r['state'] else '')),
+           html.escape(origin + r['href'], quote=True), '열기' if r['state'] else '뒤집기')
+        for r in rows)
+    return f'<div class="card said"><div class="blk-h">{SAID_HEAD} {len(rows)}</div><ul>{items}</ul></div>'
 
 
 # ── 세션 메타 ──────────────────────────────────────────────────────────────
@@ -2271,6 +2319,13 @@ h2{font-size:16px;margin:26px 0 8px;padding-bottom:6px;border-bottom:1px solid v
 .card{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--accent);
  border-radius:8px;padding:14px 16px;margin:0 0 14px}
 .verdict{font-size:15.5px;font-weight:700;line-height:1.45}
+.card.said{border-left-color:var(--warn)}
+.card.said ul{list-style:none;margin:0;padding:0}
+.card.said li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 16px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.card.said li:last-child{padding-bottom:0}
+.card.said li p{margin:0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.card.said li>a{display:inline-flex;align-items:center;min-height:44px;white-space:nowrap}
+@media (max-width:640px){.card.said li{grid-template-columns:minmax(0,1fr)}}
 .blk{margin-top:11px;padding-top:10px;border-top:1px solid var(--line)}
 .blk-h{font-size:11.5px;font-weight:700;color:var(--muted);letter-spacing:.04em;margin:0 0 6px}
 .row{display:flex;gap:10px;font-size:13.5px;padding:3px 0}
@@ -2639,6 +2694,12 @@ def build(args):
     summary = None
     board_n, board_bytes, per = 0, 0, None
     media, board_at = {}, None
+    # 시킨 말과 다르게 한 것(이슈 #20836) — 판정 카드 바로 아래, 카드가 없으면 그 자리다. `--issue-url` 이 없으면 묻지도 않는다
+    said_at = said_urls(args.issue_url)
+    said_rows = fetch_said(said_at[0], read_watchdog_token()) if said_at else []
+    said_html = render_said(said_rows, said_at[1]) if said_at else ''
+    if not args.verdict:
+        parts.append(said_html)
     if args.verdict:
         verdict = check_verdict(args.verdict)
         stage = lad['stage'] if lad else '코드 변경 없음'
@@ -2654,6 +2715,7 @@ def build(args):
             check_verdict_words(verdict, others=heads)
             parts.append(render_card(verdict, nexts, verifies, line=P.tail_line(stage),
                                      ladder=ladder_html, legacy=True))
+            parts.append(said_html)
             if fig:
                 parts.append(render_figure(fig['html'], fig['viewboxes']))
             summary = P.summary_line(verdict, stage)
@@ -2665,6 +2727,7 @@ def build(args):
                                      line=P.tail_line(stage, ev['counts']), ladder=ladder_html,
                                      nocheck=not ev['checked'], todo_auto=todo, show_verify=False,
                                      cells=render_cells(ev['items'], ev['counts'])))
+            parts.append(said_html)
             if fig:
                 parts.append(render_figure(fig['html'], fig['viewboxes']))
             media, board_n, board_bytes, per = encode_board(ev)
@@ -2705,9 +2768,10 @@ def build(args):
 
     # 결정 흐름은 캡처와 통계 사이다(렌더 순서 계약, spec §3.5). 판정·라이브·캡처는
     # '지금 하라는 행동'이고 이건 '왜 이렇게 됐나'라 행동 유도 뒤·세부 앞에 온다.
-    dg = fetch_decision_graph(
-        decision_graph_url(args.decision_graph, args.issue_url),
-        read_watchdog_token())
+    dg_url = decision_graph_url(args.decision_graph, args.issue_url)
+    if dg_url and said_rows:        # 위 절에 실은 결정은 흐름에서 뺀다(이슈 #20836) — 두 번 안 적는다
+        dg_url += ('&' if '?' in dg_url else '?') + 'said=out'
+    dg = fetch_decision_graph(dg_url, read_watchdog_token())
     if dg:
         # 조각의 escape 는 관제소가 책임진다(spec §3.6) — 여기서 다시 escape 하면
         # 그림이 문자열로 보인다. 클래스는 전부 dg- 접두라 리포트 CSS 와 안 부딪힌다.

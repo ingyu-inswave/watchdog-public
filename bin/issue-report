@@ -165,8 +165,10 @@ def main(argv):
         with cli_request("issue-report", path, data=data, method="POST",
                          headers={"Content-Type": ctype}, timeout=60,
                          resolved=(token, base)) as resp:
-            out = resp.read().decode("utf-8", "replace").strip()
+            out, _, warn = resp.read().decode("utf-8", "replace").strip().partition("\n")
             print(out)
+            if warn:        # 처리를 안 남긴 사람 말(이슈 #20836) — stdout 은 URL 한 줄 계약이다
+                print(warn, file=sys.stderr)
             if files:
                 # 묶음 주소를 함께 낸다 — 링크가 정말 열리는지 바로 curl 로 재 볼 자리.
                 # stdout 은 「리포트 URL 한 줄」 계약이라(`notify --url "$(…)"`) stderr 로 낸다.

@@ -622,6 +622,8 @@
 
     var d0 = api.stored(true), b0 = d0 && d0.g ? unsig(d0.g) : null;
     if (b0) base = {rev: d0.r || 0, k: d0.k || '', t: b0.t, s: b0.s, f: b0.f.filter(function(x){ return (api.held || []).indexOf(String(x.id)) < 0; })};      /* 말풍선의 기록에서 되살린 첨부는 이 창의 것이다 — 그 창이 가져가며 관제소에서 빠졌어도 안 버린다 */
+    /* 앞 문서가 떠나며 올린 것은 답을 못 듣는다 — 적어 둔 그 꼴이 관제소에 서 있으면 남이 고친 것이 아니다. 첫 상태를 받기 전에 지운 글자를 되살리지 않는다(이슈 #20860) */
+    if (d0 && b0 && sig(d0) !== d0.g) lostSig = sig(d0);
     if (d0 && d0.a) { owe = d0.a.o || null; keep = d0.a.l || null; }
     typed = Math.max(d0 ? d0.e === undefined ? d0.at || 0 : d0.e : 0, api.since || 0);
     last = api.get().t;

@@ -4818,6 +4818,9 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .ni textarea{display:block;width:100%;box-sizing:border-box;min-height:144px;margin:0;padding:12px;resize:vertical;
   border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font-family:inherit;font-size:inherit;font-weight:inherit;font-style:inherit;line-height:1.5}
 .ni textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
+/* 정리한 글로 채운 창의 한 줄(이슈 #20856) — 어디서 왔나와 「따로 만들기」. 초점은 읽어 주려고만 받는다 */
+.ni-seed{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.ni-seed:focus{outline:none}
 .ni-hint{margin:4px 0 0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .ni-hint[hidden]{display:none}
 .ni-drop{margin-top:12px;padding:8px 0;border:1px dashed var(--control-border);border-radius:8px}

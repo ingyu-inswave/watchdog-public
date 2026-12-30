@@ -16,6 +16,7 @@ import decisions
 import plainchat       # 일반 대화의 첫 글(이슈 #20544)
 import plainoutside    # 관제소 밖에서 연 대화의 표지(판 2)
 import plaindiff       # 그 대화의 「바뀐 파일」 손잡이와 「코드를 고치기 시작했다」 줄
+import said as said_mod     # 말풍선 아래의 「다르게 한 것」 줄(이슈 #20836) — `said` 는 여기서 턴 끝 값의 이름이다
 import screensend
 import secretary_ledger
 import sessionchat
@@ -694,6 +695,9 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         return rows
 
     heard(chats)
+    # 말풍선 아래의 「다르게 한 것」 줄(이슈 #20836) — 화면 하나에 한 번만 묻고 사람 말이 없으면 묻지 않는다
+    mids = [c["mid"] for c in chats if c.get("mid")] + [f"dec-{d['id']}" for ev in evs if ev["kind"] == "dec_a" for d in ev["rows"]]
+    told = said_mod.lines(conn, mids) if mids else {}
     paired = pair({"logs": logs, "events": evs, "chats": chats, "threads": ths, "leases": tracker.leases_of(conn, iid),
                    "decisions": tracker.decisions(conn, iid),
                    "field": field_issue(issue)})
@@ -824,7 +828,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                         now_tool_id=(nl.get("tool") or {}).get("id"), reg=v["reg_rows"],
                         names=v["names"], is_console=v["is_console"], ctls=v["ctls"],
                         say_who=SAY_ONE if chat and len(ths) < 2 else SAY_WHO.format(n=t["n"]), prompt_head=PROMPT_HEAD, mine_who=mine_who, card=True, gist=gist,
-                        sid=sid, sent=reads, first=first_of(sid) if first_id else None, chat=chat,
+                        sid=sid, sent=reads, first=first_of(sid) if first_id else None, chat=chat, told=told,
                         ask_term=bool(nl.get("ask_term")))
                     lines = sessionchat.session_lines(v["rows"], ctx)
                     shown |= ctx.drawn
@@ -905,12 +909,12 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         relaying = relay is not None and bool(t["bg"]) and t["bg"] == relay["lease"]["new_bg"]
         stand(sessionchat.LogCtx(iid=iid, chats=sent, lads=lads, files=files, alive=v["alive"], keys=keys, acts=v["acts"], now=now,
                                  root_tail=sid == recv, now_kind="relay" if relaying else "", relay_n=relay["n"] if relaying else None,
-                                 card=True, mine_who=mine_who, sid=sid, sent=reads, chat=chat), t["n"])
+                                 card=True, mine_who=mine_who, sid=sid, sent=reads, chat=chat, told=told), t["n"])
     # 그 밖의 안 그려진 실(접힌 지난 실 등)도 들고 있는 글은 선다 — 취소할 길이 이 말풍선뿐이다
     loose = [c for c in holds if c["mid"] not in shown]
     if loose:
         stand(sessionchat.LogCtx(iid=iid, chats=loose, lads=transcript.ladders([], loose, alive=None), alive=None, keys=keys, card=True,
-                                 files=sessionchat.chat_files(conn, iid, loose), mine_who=mine_who,
+                                 files=sessionchat.chat_files(conn, iid, loose), mine_who=mine_who, told=told,
                                  root_tail=all(c["sid"] == recv for c in loose)), 99)
     # 취소한 글은 말풍선도 로그 줄도 안 선다(이슈 #20705)
     shown |= {c["mid"] for c in chats if sessionchat.cancelled(c)}
@@ -949,7 +953,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     stt = [c for c in allc if c["state"] == "stt" or tracker.stt_failed(c)
            or (c["state"] == "failed" and c["voice_dur"] and c.get("via") != "sched" and c["sid"] not in thread_sids)]
     return {"items": items, "threads": ths, "window": win, "cuts": cuts, "relay": relay, "views": views, "pre": heard(pre),
-            "stt": heard(stt), "parked": parked, "said": said}
+            "stt": heard(stt), "parked": parked, "said": said, "said_lines": told}
 
 
 def _mark_relay(v, n, held_of):

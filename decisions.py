@@ -1392,6 +1392,9 @@ def handle_reopen(did, form):
             with settleflip.lock(row["issue_id"]), settleflip.hold(settleflip.made_id(conn, did)) as mine:
                 if not mine:
                     return 409, settleflip.BUSY, None
+                line = conn.execute("SELECT * FROM settled WHERE did=? AND q=0", (did,)).fetchone()
+                if line is not None and (why := settleflip.replaced_why(conn, line)):
+                    return 409, why, None
                 if settleflip.kept_from_session(conn, did):
                     return 409, "사람이 뒤집은 결정이다 — 다시 여는 것도 사람이 한다. 새로 물을 것이 있으면 새 결정을 올린다", None
                 tracker.reopen_decision(conn, did)
@@ -3108,12 +3111,17 @@ def render_page(token, q):
             rows = [r for _iid, rs in shown for r in rs]
             ids = sorted(iid for iid, _rs in shown)
         # 사람이 그 자리에서 고르지 않은 답(`tracker.UNPICKED_BY`) — 열림 보기는 건수와 길만 낸다
-        unpicked = (sum(1 for r in tracker.unpicked_answers(conn, _cutoff_iso(REVERT_DAYS)) if inside(r["issue_id"])) if f == "" else 0)
+        unpicked = 0
+        if f == "":
+            import settle           # 함수 안 — settle 이 이 모듈을 부른다
+            gone_did = settle.replaced_dids(conn)
+            unpicked = sum(1 for r in tracker.unpicked_answers(conn, _cutoff_iso(REVERT_DAYS)) if inside(r["issue_id"]) and r["id"] not in gone_did)
         sheet = ""
         if f == "revert":
             import settled_page     # 함수 안 — settled_page 가 이 모듈을 부른다
             sheet = settled_page.render(conn, token, day=(q.get("day") or [""])[0], inside=None if sc is None else inside,
-                                        now=tracker._now())
+                                        now=tracker._now(), row=(q.get("row") or [""])[0],
+                                        keep=(q.get("keep") or [""])[0])
         fixes = fixables(conn, rows) if f == "all" else {}
         # 최종 리뷰 finding 2 — `all` 보기에 섞이는 `carried` 행의 이월
         # 주소를 conn 이 살아 있는 여기서 미리 구한다(닫힌 뒤엔 못 뗀다).

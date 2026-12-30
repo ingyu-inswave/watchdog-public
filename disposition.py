@@ -860,6 +860,9 @@ def handle_approve_api(iid, form, caller_sid):
 DIGEST_KEY = "dispose.last_digest"   # 설정 행 — JSON {"at", "sent", "gate", "counts"}. `at` 은 마지막으로 보낸 실행 시각
 DIGEST_KIND = "dispose"              # 알림 종류(요구 — `notify.NOTICE_KINDS` 에 넣지 않는다, 설계 6.3)
 DIGEST_NAME = "세션이 정한 것"       # 저녁 작업의 이름이자 알림 제목
+# 저녁 알림에 더하는 줄과, 온 지 이만큼 안의 말만 센다는 창. 36시간 — 아침 6시 반부터 저녁 6시 반 사이에 와 그 저녁엔 세션이 돌아 아직 안 늦은
+# 말은 다음 저녁엔 24시간이 넘어, 하루 창이면 한 번도 안 실린다(이슈 #20836). 한 말은 많아야 두 번의 알림에 든다
+UNSAID, UNSAID_HOURS = "처리 안 적힌 말", 36
 RELEASE_NAME = "위임대기 풀기"       # 아침 작업의 이름
 DIGEST_MAX_ITEMS = 20                # 본문에 한 줄씩 싣는 정한 것과 효과 줄의 상한 — 넘치면 `(외 N건 — 목록 링크)`
 REVERT_DROP_DAYS = 7                 # 보고 뒤 이 날수 안에 착수 전 절단으로 닫히면 되돌림으로 센다(설계 6.7)
@@ -954,13 +957,13 @@ def _effect_kind(text):
 
 
 def _settled_since(conn, since):
-    """`since` 뒤에 묻지 않고 정해 지금도 그대로인 결정(`settled`, 종류가 있는 것) — 작은 갈림길과 승인 묶음 속 물음, 그새 사람이 뒤집거나
+    """`since` 뒤에 묻지 않고 정해 지금도 그대로인 결정(`settled`, 종류가 `settle.KINDS` 인 것) — 시킨 말과 다르게 한 것(`said`)은 그때 따로 알렸고, 작은 갈림길과 승인 묶음 속 물음, 그새 사람이 뒤집거나
     다시 연 것은 안 센다. `(이슈, 제목, 보기 머리, 종류, 만든 이슈)` 목록이다."""
     import settle
     return [(r["issue_id"], r["title"], settle.label(tracker._answer_label(r)), r["kind"], r["made_issue"]) for r in conn.execute(
         "SELECT s.kind, s.made_issue, d.* FROM settled s JOIN issue_decision d ON d.id=s.did"
-        " WHERE s.q=0 AND s.kind<>'' AND s.mode='settled' AND s.at>=? AND s.flip_did IS NULL AND d.state='answered'"
-        " AND d.answered_by='session-decided' ORDER BY s.at, s.did", (since,))]
+        " WHERE s.q=0 AND s.kind IN ({}) AND s.mode='settled' AND s.at>=? AND s.flip_did IS NULL AND d.state='answered'"
+        " AND d.answered_by='session-decided' ORDER BY s.at, s.did".format(",".join("?" * len(settle.KINDS))), (*settle.KINDS, since))]
 
 
 def _will_launch(conn, iid):
@@ -975,12 +978,12 @@ def _braked_since(conn, since):
     return [got["text"] for got in settle.off_whys(conn).values() if got["at"] >= since]
 
 
-def digest(conn, since, now):
+def digest(conn, since, now, *, unsaid=0):
     """`since` 뒤에 세션이 정한 것과 위임 처분을 **센 값**으로 요약한다 — 세션이 쓴 문장을 근거로 쓰지 않는다(`steward.digest` 꼴).
 
     제목의 N 은 묻지 않고 정한 결정(`_settled_since`)과 효과 줄의 합이다. 정한 대로 만든 이슈(`--settled`)는 효과 줄이 없어 한 번만 센다.
     본문 차례: 브레이크로 꺼진 종류, 종류별 수, 처분·거절·표본 줄(하나라도 있거나 정한 것이 없을 때), 정한 것과 효과 줄, 앞서 알린 결정으로
-    뒤늦게 만든 이슈. 아침에 저절로 뜰 이슈의 줄은 맨 앞에 모은다 — 상한에 잘리면 사람이 모르는 새 뜬다.
+    뒤늦게 만든 이슈. `unsaid` 는 어떻게 했는지 안 적힌 사람 말의 수(이슈 #20836)로, 있으면 맨 앞 줄이다 — 화면이 부르는 셈에는 없다. 아침에 저절로 뜰 이슈의 줄은 맨 앞에 모은다 — 상한에 잘리면 사람이 모르는 새 뜬다.
 
     효과 줄은 출처가 `dispose` 인 `[위임 처분]` 줄만 센다(같은 줄머리를 `issue-log` 로 흉내 내도 출처가 `cli` 라 안
     센다). 거절은 요청의 출처로 남으므로 줄머리로 세고 사유 키(`REFUSE_KEYS`)별로 나눈다. 풀림은 창 안의 `[위임 풀림]`
@@ -1017,7 +1020,9 @@ def digest(conn, since, now):
     if mine:
         by_kind = [(name, sum(1 for m in mine if m[3] == k)) for k, name in settle.KINDS.items()]
         lines.append(" · ".join(f"{name} {n}" for name, n in by_kind if n))
-    if items or n_rej or rev or released or not mine:
+    if unsaid:
+        lines.insert(0, f"{UNSAID} {unsaid}")
+    if items or n_rej or rev or released or not (mine or unsaid):
         lines += [" · ".join(f"{k} {counts[k]}" for k in ("등록만", "기록만", "이어서", "자가 승인")),
                   f"{rej_part} · 되돌림 {rev} · 풀림 {released}"]
     if score[0]:
@@ -1039,12 +1044,23 @@ def digest(conn, since, now):
     if len(rows) > DIGEST_MAX_ITEMS:
         lines.append(f"(외 {len(rows) - DIGEST_MAX_ITEMS}건 — 목록 링크)")
     total = len(mine) + len(items)
-    return {"title": f"{DIGEST_NAME} {total}건" if total or not held else f"{DIGEST_NAME} — 다음 날 아침 풀릴 이슈 {len(held)}건",
+    alone = f"다음 날 아침 풀릴 이슈 {len(held)}건" if held else f"{UNSAID} {unsaid}" if unsaid else ""
+    return {"title": f"{DIGEST_NAME} {total}건" if total or not alone else f"{DIGEST_NAME} — {alone}",
             "body": "\n".join(lines),
             # 정한 것을 뒤집는 자리. 날을 실어 다음 날 아침에 열어도 알린 그 장이 선다
             "url": f"{config.OPS_SVC_BASE}/decisions?f=revert&day={_day(now)}",
             "settled": total, "counts": counts, "rejected": rejected, "reversed": rev, "released": released,
-            "items": len(items), "held_unreported": held, "sample": score}
+            "items": len(items), "held_unreported": held, "sample": score, "unsaid": unsaid}
+
+
+def _unsaid(conn, now):
+    """지난 `UNSAID_HOURS` 에 와서 어떻게 했는지 안 적힌 사람 말의 수(설계 7의 4). 창 안의 것만 세어 같은 말로 날마다 안 울린다. 못 세면 0 — 저녁 알림은 간다."""
+    import said
+    try:
+        return len(said.late(conn, now, within=UNSAID_HOURS))
+    except Exception as e:  # noqa: BLE001
+        print(f"[disposition] 처리 안 적힌 말을 못 셌다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return 0
 
 
 def _summary_line(d):
@@ -1073,7 +1089,7 @@ def run_digest(conn, now=None, *, emit=None):
 def _run_digest(conn, now=None, *, emit=None):
     """저녁 알림 한 번 — `(ok, 한 줄)`. `emit` 이 None 이면 `notify.emit_detail`. 보류는 풀지 않는다 — 그것은 아침 작업(`run_release`) 몫이다.
 
-    순서가 계약이다: ① `digest(since=마지막으로 보낸 시각)`(설정 행이 없으면 하루 전) ② 정한 것·효과·보고 안 된 보류가 있으면 알림
+    순서가 계약이다: ① `digest(since=마지막으로 보낸 시각)`(설정 행이 없으면 하루 전) ② 정한 것·효과·보고 안 된 보류·처리 안 적힌 말이 있으면 알림
     하나(`dedup_sent_only=True` — 게이트에만 막힌 앞 시도를 「이미 도착」으로 치지 않는다). 거절이나 되돌림만으로는 안 보낸다 — 거절은
     이미 카드로 갔고 되돌림은 사람이 했다. 창이 그대로라 다음에 보낼 때 함께 실린다 ③ 보냈으면 보고 안 된 보류 이슈마다 `[위임 보고]` 줄, 설정 행 `at = now`
     ④ 못 보냈으면 `at` 은 창의 시작 그대로 두고(처음이면 이번 창의 시작을 적는다) `gate` 만 적는다 — 다음 실행이 같은
@@ -1089,16 +1105,17 @@ def _run_digest(conn, now=None, *, emit=None):
     except ValueError:
         last = {}
     since = (last.get("at") if isinstance(last, dict) else "") or _shift(now, -1)
-    d = digest(conn, since, now)
-    line = _summary_line(d)
-    has = d["settled"] or d["held_unreported"]
+    d = digest(conn, since, now, unsaid=_unsaid(conn, now))
+    line = _summary_line(d) + (f" · {UNSAID} {d['unsaid']}" if d["unsaid"] else "")
+    has = d["settled"] or d["held_unreported"] or d["unsaid"]
     sent, gate, ok = False, "", True
     if not has:
         line += " · 실을 것 없음"
     else:
         sent, gate = emit(DIGEST_KIND, d["title"], body=d["body"], url=d["url"], prio=3,
                           dedup=f"settled-{today}", dedup_sent_only=True, about=DIGEST_NAME,
-                          gist=f"{d['settled']}건 · 틀린 것만 뒤집는다" if d["settled"] else f"아침에 풀릴 이슈 {len(d['held_unreported'])}건")
+                          gist=f"{d['settled']}건 · 틀린 것만 뒤집는다" if d["settled"]
+                          else f"아침에 풀릴 이슈 {len(d['held_unreported'])}건" if d["held_unreported"] else f"{UNSAID} {d['unsaid']}건")
         sent = bool(sent)
         if sent:
             for iid in d["held_unreported"]:

@@ -1067,6 +1067,8 @@ def parse_issue_path(path):
                                         "secret-ask",
                                         # 이슈 #20794 — 묻지 않고 정하기(bin/issue-ask --kind). 제 갈래(`/settle`)가 받는다.
                                         "settle",
+                                        # 이슈 #20836 — 사람 말의 처리(bin/issue-said). 제 갈래(`/said`)가 받는다.
+                                        "said",
                                         # 이슈 #20731 — 상자가 독립 확인을 청한다(제 라우트가 받는다).
                                         "proof-ask",
                                         # 이슈 #20494 판 2 — 팀원 요청 카드 조각(GET)과 그 폼(POST, 사람 화면만 — 명령·세션 머리는 403).
@@ -7729,6 +7731,9 @@ class Handler(BaseHTTPRequestHandler):
                             code, text = 404, '{"error": "잘못된 경로"}'
                         else:
                             code, text = issues.handle_api_relay_facts(fid)
+                    elif tail == "said" and num.isdecimal() and len(num) <= 9:
+                        # 이 이슈가 사람 말과 다르게 한 것(이슈 #20836, `diff-report` 의 절) — 접두 안 갈래
+                        code, text = issues.handle_api_said(int(num))
                     elif tail == "chain" and num.isdecimal() and len(num) <= 9:
                         # 사슬 상태(이슈 #1947) — `bin/chain <N>` 이 부른다. 라우트 표 행은 늘리지 않는다(relay-facts 와 같이 접두 안 갈래).
                         # 9자리 상한 — sqlite 가 Python int 범위를 넘는 번호에 OverflowError 를 던진다(req-digest 와 같은 방어).
@@ -7758,7 +7763,7 @@ class Handler(BaseHTTPRequestHandler):
                             code, text = 404, '{"error": "잘못된 경로"}'
                         else:
                             code, text = issues.handle_api_decision_graph(
-                                gid, (q.get("fold") or ["open"])[0])
+                                gid, (q.get("fold") or ["open"])[0], (q.get("said") or [""])[0])
                     else:
                         code, text = 404, '{"error": "잘못된 경로"}'
                 _log("GET", self.path, True, code)
@@ -7818,6 +7823,16 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 bg = u.path[len("/api/session/"):-len("/issues")]
                 code, text = issues.handle_session_issues_api(bg)
+                _log("GET", self.path, True, code)
+                self._send_json(code, text)
+                return
+            elif u.path.startswith("/api/session/") and u.path.endswith("/said"):
+                # 그 세션이 받았는데 처리를 안 남긴 사람 말(이슈 #20836, 멈춤 훅 `said-gate.py`) — 위와 같은 계약이다
+                if not auth.header_ok(self.headers):
+                    _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 403)
+                    self._send_json(403, '{"error": "토큰 불일치"}')
+                    return
+                code, text = issues.handle_session_said_api(u.path[len("/api/session/"):-len("/said")])
                 _log("GET", self.path, True, code)
                 self._send_json(code, text)
                 return
@@ -8299,7 +8314,8 @@ class Handler(BaseHTTPRequestHandler):
                                   " — 저장되지 않았다")
             return
         code, text = issues.handle_scope_api(
-            iid, data.decode("utf-8", "replace"))
+            iid, data.decode("utf-8", "replace"),
+            not_same=(urllib.parse.parse_qs(u.query).get("not_same") or [""])[0])
         _log("POST", self.path, True, code)
         self._send_plain(code, text)
 
@@ -11102,6 +11118,19 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 404, "없는 경로"
                 else:
                     code, body = issues.handle_settle(iid, form, self._req_src()[2])
+                _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                self._send_plain(code, body)
+                return
+            elif u.path.endswith("/said") and u.path.startswith("/issues/"):
+                # 사람 말의 처리(이슈 #20836) — `/settle` 처럼 세션 셸이 읽으니 거절도 평문이다.
+                provided = (form.get("token") or [""])[0]
+                iid, _action = parse_issue_path(u.path)
+                if not auth.form_ok(provided):
+                    code, body = 403, "토큰 불일치"
+                elif iid is None:
+                    code, body = 404, "없는 경로"
+                else:
+                    code, body = issues.handle_said(iid, form, self._req_src()[2])
                 _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
                 self._send_plain(code, body)
                 return

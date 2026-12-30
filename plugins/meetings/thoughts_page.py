@@ -1,13 +1,16 @@
 """「아이디어」 화면(`/thoughts`, 이슈 #20744, 옛 이름 「녹음한 생각」) — 폰의 바로 녹음이 글로 쌓이는 자리다. 쌓인 것(`thoughts`)과 아직 글이 아닌 것
-(`apprec`)을 녹음한 시각의 새것부터 날짜로 묶는다. 화면 판단은 `specs/2026-12-26-quick-rec-20744-mockups/decisions.md` 다.
+(`apprec`)을 녹음한 시각의 새것부터 날짜로 묶는다. 화면 판단은 `specs/2026-12-26-quick-rec-20744-mockups/decisions.md` 다. 정리한 것과 이슈가 된
+것의 목록은 `thoughts_work` 가 그리고, 어디로 갔나는 `went` 가 말한다(이슈 #20856).
 
 스크립트 없이도 읽힌다 — 펼침은 `details`, 필터는 GET 폼, 다시 옮기기와 지우기는 POST 폼이다. 고르기와 「정리」, 여럿 지우기, 저절로 다시 받기는
 `web/thoughts.js` 몫이다. 조각(`frag=1`)은 껍데기 없는 같은 몸통이다. 녹음 글은 로그와 예외 글에 싣지 않는다."""
+import contextlib
 import datetime
 import json
 import os
 import pathlib
 import re
+import sqlite3
 import time
 import urllib.parse
 
@@ -15,17 +18,22 @@ import acctroom
 import apprec
 import meetings
 import memos
+import memounits
 import recdoor
 import thoughts
+import thoughts_work
 import tidy
 import tracker
 import ui
+import went
+from mdrender import md_html
 
 PATH = "/thoughts"
 TITLE = "아이디어"
 PAGE_SIZE = 50
 LATE_S = 600                    # 녹음이 끝나고 이만큼 넘게 지나 온 것은 「도착」 시각을 단다
-VIEWS = (("", "모두"), ("todo", "정리 안 한 것"), ("fail", "못 옮긴 것"))
+VIEWS = (("", "모두"), ("todo", "정리 안 한 것"), ("done", "정리한 것"), ("issue", "이슈가 된 것"), ("fail", "못 옮긴 것"))
+PICKING = ("todo", "done")      # 일감을 고르는 보기 — 폰에서도 체크 칸이 늘 선다
 ONLY_RE = re.compile(r"[0-9a-f]{12,32}")
 TYPES = {".ogg": "audio/ogg", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
 # 지운 소리가 브라우저 캐시에서 다시 들리지 않게 남기지 않는다
@@ -33,8 +41,9 @@ SOUND_HEAD = (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store
 CSS = meetings._web("thoughts.css")
 JS = meetings._web("thoughts.js")
 # 폰 ＋ 「이 화면」 — 폰 위쪽에 누르는 것을 더 두지 않는다. 목록이 있을 때만 선다
-ACTS = (("pick", "여러 개 고르기", "check", "pick"), ("todo", "정리 안 한 것", "sticky_note_2", PATH + "?view=todo"), ui.FIND_ACT)
-_WEEK = "월화수목금토일"
+ACTS = (("pick", "여러 개 고르기", "check", "pick"), ("todo", "정리 안 한 것", "sticky_note_2", PATH + "?view=todo"),
+        ("done", "정리한 것", "stacks", PATH + "?view=done"), ui.FIND_ACT)
+_day, _hm, _when, _mark = thoughts_work.day, thoughts_work.hm, thoughts_work.when, thoughts_work.mark
 _now = time.time
 
 
@@ -45,23 +54,7 @@ def _href(view="", q="", page=1, **more):
     return PATH + (f"?{qs}" if qs else "")
 
 
-# ── 시각과 길이의 말 ────────────────────────────────────────────────────────
-
-
-def _day(ts, now):
-    """날짜의 두 이름 `("오늘", "12월 26일 (토)")`. 오늘·어제가 아니면 앞이 빈다."""
-    day, today = datetime.date.fromtimestamp(ts), datetime.date.fromtimestamp(now)
-    return {0: "오늘", 1: "어제"}.get((today - day).days, ""), f"{day.month}월 {day.day}일 ({_WEEK[day.weekday()]})"
-
-
-def _hm(ts):
-    return time.strftime("%H:%M", time.localtime(ts))
-
-
-def _when(ts, now):
-    """`14:32`, 오늘이 아니면 `12/25 22:14`."""
-    t = time.localtime(ts)
-    return ("" if time.localtime(now)[:3] == t[:3] else f"{t.tm_mon}/{t.tm_mday} ") + _hm(ts)
+# ── 길이의 말 ────────────────────────────────────────────────────────
 
 
 def _long(secs):
@@ -119,22 +112,12 @@ def _collect(seen):
 
 
 def _in_view(item, view):
-    return not view or (item["kind"] == "failed" if view == "fail" else item["kind"] == "text" and not item["tidied"])
+    return not view or (item["kind"] == "failed" if view == "fail" else item["kind"] == "text" and not item["tidied"] and not item["off"])
 
 
 def _hit(item, words, now):
-    t = time.localtime(item["at"])
-    hay = " ".join((item["text"], *_day(item["at"], now), _hm(item["at"]), f"{t.tm_mon:02d}-{t.tm_mday:02d}", f"{t.tm_mon}/{t.tm_mday}",
-                    *(m["title"] for m in item["memos"]))).lower()
+    hay = " ".join((item["text"], thoughts_work.day_words(item["at"], now), *(m["title"] for m in item["memos"]))).lower()
     return all(w in hay for w in words)
-
-
-def _mark(text, words):
-    """글을 이스케이프하고 필터에 맞은 자리를 칠한다. 날것에서 찾고 조각마다 이스케이프한다."""
-    if not words:
-        return ui.esc(text)
-    parts = re.split("(" + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) + ")", text, flags=re.I)
-    return "".join(f"<mark>{ui.esc(p)}</mark>" if n % 2 else ui.esc(p) for n, p in enumerate(parts))
 
 
 # ── 행 ──────────────────────────────────────────────────────────────────────
@@ -144,8 +127,9 @@ def _reads(who, kind):
     return f"{who} {'모델' if kind == 'model' else '계정'}" if who else ""
 
 
-def _memo_lines(ms, words, now):
-    """정리한 메모 — 접힌 행에는 첫 줄과 「외 n」만 보이고, 펼치면 모두 보인다. 가장 최근이 앞이고 도는 것이 있으면 그것이 먼저다."""
+def _memo_lines(ms, words, now, issues=()):
+    """정리한 메모와 그 뒤의 이슈 번호 — 접힌 행에는 메모의 첫 줄과 「외 n」만 보이고, 펼치면 모두 보인다. 가장 최근이 앞이고 도는 것이 있으면
+    그것이 먼저다."""
     lines = []
     for m in sorted(ms, key=lambda m: m["state"] != "run"):
         link = f'href="{ui.addr("/memos/" + m["mid"])}"'
@@ -158,7 +142,14 @@ def _memo_lines(ms, words, now):
             lines.append(f'<a class="th-m" {link}>{ui.icon("sticky_note_2")}<span>{_mark(m["title"], words)}</span></a>')
     if len(lines) > 1:
         lines.insert(1, f'<span class="th-x">외 {len(lines) - 1}</span>')
+    if issues:
+        lines.append(f'<span class="th-iss">{ui.icon("chevron_right") if lines else ""}{"".join(map(thoughts_work.tag, issues))}</span>')
     return f'<div class="th-ms">{"".join(lines)}</div>' if lines else ""
+
+
+def _may_off(item):
+    """「일 아님」을 둘 자리인가 — 「정리 안 한 것」에 서 있고 정리하는 중도 이슈가 된 것도 아닌 글이다. 여럿을 고른 「일 아님」도 이 잣대다(`_off`)."""
+    return _in_view(item, "todo") and not item["issues"] and all(m["state"] != "run" for m in item["memos"])
 
 
 def _path(item, act):
@@ -177,10 +168,12 @@ def _end(item, name, token, back):
     # 「고르기」는 폰에만 보인다 — 데스크톱에는 체크 칸이 늘 있다
     copy = (f'<button type="button" class="mi th-ph" data-do="pick">{ui.icon("check")}고르기</button>') if not item["getting"] else ""
     copy += f'<button type="button" class="mi" data-do="copy">{ui.icon("content_copy")}글 복사</button>' if item["kind"] == "text" else ""
+    copy += f'<button type="button" class="mi" data-do="off">{ui.icon("inventory_2")}일 아님</button>' if item["can_off"] else ""
     if item["getting"]:
         drop = '<p class="th-no">다 받은 뒤에 지울 수 있다</p>'
     else:
         ask = f"{name} 녹음을 지울까요?\n글과 소리를 함께 지운다. 되돌릴 수 없다." + (" 이미 정리한 메모는 남는다." if item["memos"] else "")
+        ask += f" 이미 만든 이슈 {', '.join('#' + str(i['id']) for i in item['issues'])} 는 남는다." if item["issues"] else ""
         drop = _form(item, "delete", f'<button type="submit" class="mi danger" data-do="del">{ui.icon("delete")}지우기</button>', token, back,
                      f' id="del-{item["id"]}" data-ask="{ui.esc(ask)}" onsubmit="return confirm(this.dataset.ask)"')
     return (f'<div class="th-en">{again}<details class="rowmenu th-mn"><summary aria-label="더 보기"{ui.tip("더 보기")}>{ui.icon("more_horiz")}</summary>'
@@ -203,19 +196,23 @@ def _row(item, words, now, token, back, opened):
         play = (f'<audio controls preload="none" src="{ui.addr(_path(item, "audio"))}" aria-label="{full} 녹음 소리"></audio>{copy}')
     else:
         play = f'<span class="th-no">{"다 받으면 여기서 들을 수 있다" if item["getting"] else "소리가 없다"}</span>'
+    if item["can_off"]:
+        play += '<button type="button" class="th-lk" data-do="off">일 아님</button>'
     if can:                               # 펼치면 바로 보이는 지우기(이슈 #20838) — ⋯ 의 폼을 함께 써 묻는 글이 하나다
         play += f'<button type="submit" form="del-{item["id"]}" class="th-lk th-rm" data-do="drop">지우기</button>'
     off = "" if can else ' title="다 받은 뒤에 고를 수 있다"'
     late = item["arrived"] - item["at"] - (item["secs"] or 0) > LATE_S
-    return (f'<article class="th-it{" tidied" if item["tidied"] else ""}" id="{item["id"]}" data-rid="{item["id"]}" data-kind="{item["kind"]}" '
-            f'data-pick="{int(can)}" data-at="{item["at"]}" data-when="{_when(item["at"], now)}" data-nav-item tabindex="-1">'
+    made = f' data-made="{",".join(str(i["id"]) for i in item["issues"])}"' if item["issues"] else ""
+    aside = (f'<div class="th-off">{ui.icon("inventory_2")}<span>일 아님</span>{thoughts_work.BACK}</div>') if item["off"] else ""
+    return (f'<article class="th-it{" tidied" if item["tidied"] or item["off"] else ""}" id="{item["id"]}" data-rid="{item["id"]}" data-kind="{item["kind"]}" '
+            f'data-pick="{int(can)}" data-at="{item["at"]}" data-when="{_when(item["at"], now)}"{made} data-nav-item tabindex="-1">'
             f'<label class="th-pk{"" if can else " off"}"{off}><input type="checkbox" name="pick" value="{item["id"]}" tabindex="-1" '
             f'aria-label="{_hm(item["at"])} 고르기"{"" if can else " disabled"}></label>'
             f'<div class="th-tm"><b>{_hm(item["at"])}</b>{"<span class=th-new>새로</span>" if item["new"] else ""}'
             + (f'<span class="ln">{_long(item["secs"])}</span>' if item["secs"] is not None else "")
             + (f'<span class="ln">{_when(item["arrived"], item["at"])} 도착</span>' if late else "")
             + f'</div><details class="th-op"{" open" if opened else ""} data-keep-tab="{item["id"]}"><summary aria-label="{full} 녹음"></summary><div class="th-pl">{play}</div></details>'
-            f'<div class="th-bd">{body}{_memo_lines(item["memos"], words, now)}</div>{_end(item, full, token, back)}</article>')
+            f'<div class="th-bd">{body}{_memo_lines(item["memos"], words, now, item["issues"])}{aside}</div>{_end(item, full, token, back)}</article>')
 
 
 # ── 목록 밖 ─────────────────────────────────────────────────────────────────
@@ -234,6 +231,20 @@ def _note(why_not):
     else:
         return ""
     return f'<div class="th-note">{ui.icon("warning_amber")}<div>{say}</div></div>'
+
+
+def _lost(book):
+    return "" if book else f'<div class="th-note th-lost">{ui.icon("warning_amber")}<div><p>{thoughts_work.BROKEN}</p></div></div>'
+
+
+def _failed(n, view, q):
+    """못 옮긴 녹음의 한 줄 — 이 흐름의 단계가 아니라 고장이라 보기 칸에 안 세우고, 있을 때만 「모두」 위에 선다."""
+    if view == "fail":
+        return f'<p class="th-fl"><span>글로 못 옮긴 녹음만 보인다</span><a class="th-lk" href="{ui.esc(ui.addr(_href("", q)))}">모두 보기</a></p>'
+    if view or not n:
+        return ""
+    return (f'<p class="th-fl">{ui.icon("warning_amber")}<span>글로 못 옮긴 녹음 {n:,}건</span>'
+            f'<a class="th-lk" href="{ui.esc(ui.addr(_href("fail", q)))}">그것만 보기</a></p>')
 
 
 def _blank(ic, say, act="", more="", role=""):
@@ -269,17 +280,46 @@ def who_html(reader, now):
     return f'{ui.icon("person")}<span><b>{ui.esc(reader["name"])}</b> 계정이 읽는다</span>{used}{swap}'
 
 
-def _bar(reader, now, token):
-    """고른 것 줄. 고르기는 스크립트가 해서 숨은 채 나간다. 안 보이는 단추 둘은 다른 자리가 대신 누른다 — ＋ 의 「여러 개 고르기」와 폰의
-    당겨서 다시 읽기(`data-ptr-press` — 화면을 새로 싣지 않아 펼친 것과 듣던 소리가 남는다)."""
-    return ('<div class="th-bar" data-th-bar data-wd-foot role="region" aria-label="고른 녹음" hidden><div class="th-err" data-th-err role="alert" hidden></div>'
+def bar_html(reader, now, token):
+    """고른 것 줄. 고르기는 스크립트가 해서 숨은 채 나간다. 무엇을 골랐나에 따라 서는 단추도 스크립트가 고른다(녹음이면 지우기·정리, 주제면 일
+    아님·이슈로). 안 보이는 단추 둘은 다른 자리가 대신 누른다 — ＋ 의 「여러 개 고르기」와 폰의
+    당겨서 다시 읽기(`data-ptr-press` — 화면을 새로 싣지 않아 펼친 것과 듣던 소리가 남는다). `reader` 가 None 이면 「정리」가 설 일이 없는
+    화면(메모 상세)이라 계정 줄이 빈다."""
+    return ('<div class="th-bar" data-th-bar data-wd-foot role="region" aria-label="고른 것" hidden><div class="th-err" data-th-err role="alert" hidden></div>'
             f'{ui.hidden("token", token)}<button type="button" data-pact="pick" data-do="mode" hidden>여러 개 고르기</button>'
             '<button type="button" data-ptr-press data-do="reload" hidden>다시 읽기</button>'
             '<div class="th-cnt" data-th-cnt aria-live="polite"><b>녹음을 고른다</b><span>행을 누르면 골라진다</span></div>'
-            f'<div class="th-who" data-th-who>{who_html(reader, now)}</div>'
+            f'<div class="th-who" data-th-who>{who_html(reader, now) if reader else ""}</div>'
+            '<div class="th-who th-say" data-th-say hidden></div>'
             '<button type="button" class="btn sm ghost th-stop" data-do="stop">그만</button>'
             '<button type="button" class="btn sm danger th-del" data-do="wipe" disabled>지우기</button>'
-            '<button type="button" class="btn sm th-go" data-do="go" disabled>정리</button></div>')
+            '<button type="button" class="btn sm ghost th-aside" data-do="offall" hidden>일 아님</button>'
+            '<button type="button" class="btn sm th-go" data-do="go" disabled>정리</button>'
+            '<button type="button" class="btn sm th-go" data-do="issueall" hidden>이슈로</button></div>')
+
+
+def assets():
+    """(꼴, 스크립트) — 행이 서는 화면이 싣는다. 행 메뉴와 필터 칸, 길게 누르기 엔진이 먼저다(`thoughts.js` 는 서자마자 쓴다)."""
+    scripts = "".join(f"<script>{js}</script>" for js in (ui.ROWMENU_JS, ui.FILTERBOX_JS))
+    return f"<style>{CSS}</style>", scripts + f'<script src="{ui.addr(ui.SWIPE_JS_URL)}"></script><script>{JS}</script>'
+
+
+def memo_part(mid, meta, view, token):
+    """메모 상세의 `#th`(이슈 #20856) — 「정리한 것」과 같은 행과 고른 것 줄이고, 행이 안 되는 글은 위아래에 그대로 선다. 단위가 없으면 빈 글.
+    `frag=1` 로 다시 받는 것도 이 조각이다."""
+    units = went.of_memo(mid)
+    if not units:
+        return ""
+    now = _now()
+    above, below = memounits.rest(memos.read_text(mid, "notes.md"))
+    # 카드 제목과 같은 `# ` 한 줄뿐이면 제목이 두 번 선다 — 안 그린다
+    if above.startswith("# ") and "\n" not in above and above[2:].strip() == went._memo_title(mid, meta).strip():
+        above = ""
+    head, tail = (f'<div class="card">{md_html(t)}</div>' if t else "" for t in (above, below))
+    return (f'<div class="th cb" id="th" data-th data-now="{int(now)}" data-view="" data-q="" data-page="1" data-total="{len(units)}" data-reader="" '
+            f'data-keep="memo-{mid}"' + ("" if view else ' data-broken="1"') + f'>{head}{_lost(view)}'
+            f'<div class="th-list" data-th-list data-fresh-ignore>{thoughts_work.detail(mid, meta, units, view, now)}</div>'
+            f'{tail}{bar_html(None, now, token)}</div>')
 
 
 # ── 화면 ────────────────────────────────────────────────────────────────────
@@ -296,49 +336,33 @@ def _only_note(n, only):
             + f'</span>{_go(PATH, "모두 보기")}</div>')
 
 
-def _body(token, view, q, page, at, seen, stay, only=()):
-    now = _now()
-    root = lambda attrs, inner: f'<div class="th" id="th" data-th data-now="{int(now)}"{attrs}>{inner}</div>'  # noqa: E731
-    try:
-        items, why_not = _collect(seen)
-    except OSError as e:
-        return root("", '<div class="th-list">' + _blank("warning_amber", f"쌓인 녹음을 못 읽었다 · {type(e).__name__}", _go(
-            _href(view, q, page), "다시 읽기", ""), "녹음과 글은 그대로 있다. 이 화면이 읽지 못한 것이다.", ' role="alert"') + "</div>")
-    if not items:
-        return root(' data-empty="1"', _note(why_not) + '<div class="th-list">' + _blank(
-            "lightbulb", "폰에서 「바로 녹음」으로 말하면 여기에 글로 쌓인다", _go("/settings#sec-app", "폰 앱 잇기", ""),
-            "폰에 앱이 없으면 먼저 잇는다. 이은 폰이면 녹음한 뒤 이 화면이 저절로 채워진다.") + "</div>")
-    if only:
-        items, view, q, at = _picked(items, only), "", "", ""
-        if not items:
-            return root(' data-empty="1"', '<div class="th-list">' + _blank("check", "이 녹음은 이미 지웠다", _go(PATH, "모두 보기")) + "</div>")
-    n = {v: sum(_in_view(i, v) for i in items) for v, _name in VIEWS}
-    if view == "fail" and not n["fail"] and not stay:
-        view = ""
-    if at in {i["id"] for i in items}:          # 다른 쪽에 있는 녹음으로 온 링크 — 보기와 필터를 풀고 그 쪽을 연다
-        view, q, page = "", "", next(k for k, i in enumerate(items) if i["id"] == at) // PAGE_SIZE + 1
-    words = q.lower().split()
-    vis = [i for i in items if (_in_view(i, view) or i["id"] in stay) and _hit(i, words, now)]
-    span = ui.page_span(len(vis), page, PAGE_SIZE)
-    # 새 녹음에 밀려 다음 쪽으로 넘어간 것도 화면에 있던 것이면 남긴다 — 읽거나 듣던 것이 사라지지 않는다
-    page, shown = span["n"], vis[span["start"]:span["end"]] + [i for i in vis[span["end"]:] if i["id"] in stay]
-    came = max(i["arrived"] for i in items)
-    last = f"마지막 도착 {_day(came, now)[0] or _day(came, now)[1]} {_hm(came)}"
-    # 켜진 보기는 수가 0 이어도 선다 — 방금 다시 옮긴 것이 아직 여기 남아 있다
-    segs = [(_href(v, q), name + (f" {n[v]:,}" if v else ""), v == view, f'data-keepq data-view="{v}"')
-            for v, name in VIEWS if v != "fail" or n[v] or v == view]
-    bar = (f'<div class="wf-bar th-tools">{ui.view_bar(segs)}'
-           f'<form class="fbox-line" data-wf-fold="{"open" if q else "closed"}" action="{ui.addr(PATH)}" method="get">'
-           + (ui.hidden("view", view) if view else "")
-           + ui.filter_box("말한 내용·날짜", "녹음", q=q, name="find", pact=True, fold="open" if q else "closed")
-           + f'</form><span class="th-last">{last}</span></div>')
-    if only:
-        bar = _only_note(len(items), only)
-    back, out, day = (("view", view), ("q", q), ("page", page if page > 1 else "")), [], None
+_NONE = {"todo": ("sticky_note_2", "쌓인 것을 모두 정리했다", ""), "fail": ("sticky_note_2", "못 옮긴 것이 없다", ""), "": ("lightbulb", "쌓인 녹음이 없다", "")}
+
+
+def _nothing(view, q, memos_, book):
+    """보기가 비었을 때 — 까닭과 다음 걸음."""
+    what = {"done": "정리한 것을", "issue": "이슈를"}.get(view, "녹음을")
+    if q:
+        return _blank("filter_list_off", f"「{ui.esc(q)}」이 든 {what} 못 찾았다", _go(_href(view), "필터 지우기"))
+    if view == "done":
+        if memos_:
+            return _blank("sticky_note_2", "정리한 것이 모두 갈 곳을 찾았다", _go(_href("todo"), "정리 안 한 것 보기"), "이슈가 되었거나 「일 아님」이다.")
+        return _blank("sticky_note_2", "아직 정리한 것이 없다", _go(_href("todo"), "정리 안 한 것 보기"), "녹음을 골라 「정리」를 누르면 주제로 나뉘어 여기에 선다.")
+    if view == "issue":
+        if book is None:
+            return _blank("warning_amber", "이슈가 된 것을 보일 수 없다", _go(_href("done"), "정리한 것 보기"))
+        return _blank("add_task", "아직 이슈로 만든 것이 없다", _go(_href("done"), "정리한 것 보기"), "정리한 것에서 「이슈로」를 누르면 여기에 번호가 선다.")
+    ic, say, more = _NONE[view]
+    return _blank(ic, say, _go(PATH, "모두 보기") if view else "", more)
+
+
+def _rec_rows(vis, shown, words, now, token, back, at, last):
+    """날짜로 묶은 녹음 행."""
+    out, day = [], None
     for i in shown:
         names = _day(i["at"], now)
         if names != day:
-            ids = [[x["id"], _when(x["at"], now), x["at"], int(x["kind"] == "text")] for x in vis
+            ids = [thoughts_work.pick(x["id"], _when(x["at"], now), x["at"], int(x["kind"] == "text"), x["issues"]) for x in vis
                    if not x["getting"] and _day(x["at"], now) == names]
             out.append(f'<div class="th-day"><label class="th-pk{"" if ids else " off"}"><span>모두</span><input type="checkbox" data-th-day tabindex="-1" '
                        f"data-ids='{json.dumps(ids, ensure_ascii=False)}' aria-label=\"{names[1]} 모두 고르기\"{'' if ids else ' disabled'}></label>"
@@ -346,15 +370,66 @@ def _body(token, view, q, page, at, seen, stay, only=()):
                        + (f'<span class="r">{last}</span>' if day is None else "") + "</div>")
             day = names
         out.append(_row(i, words, now, token, back, i["id"] == at))
-    if not out and q:
-        out.append(_blank("filter_list_off", f"「{ui.esc(q)}」이 든 녹음을 못 찾았다", _go(_href(view), "필터 지우기")))
-    elif not out:
-        out.append(_blank("sticky_note_2", "쌓인 것을 모두 정리했다" if view == "todo" else "못 옮긴 것이 없다", _go(PATH, "모두 보기")))
+    return "".join(out)
+
+
+def _body(token, view, q, page, at, seen, stay, only=()):
+    now = _now()
+    root = lambda attrs, inner: (f'<div class="th{" cb" if view in PICKING else ""}" id="th" data-th data-now="{int(now)}"{attrs}>{inner}</div>')  # noqa: E731
+    try:
+        items, why_not = _collect(seen)
+    except OSError as e:
+        return root("", '<div class="th-list">' + _blank("warning_amber", f"쌓인 녹음을 못 읽었다 · {type(e).__name__}", _go(
+            _href(view, q, page), "다시 읽기", ""), "녹음과 글은 그대로 있다. 이 화면이 읽지 못한 것이다.", ' role="alert"') + "</div>")
+    book = thoughts_work.book()
+    memos_, made = thoughts_work.tidied(book), book.made() if book else []
+    if not items and not memos_ and not made:
+        return root(' data-empty="1"', _note(why_not) + '<div class="th-list">' + _blank(
+            "lightbulb", "폰에서 「바로 녹음」으로 말하면 여기에 글로 쌓인다", _go("/settings#sec-app", "폰 앱 잇기", ""),
+            "폰에 앱이 없으면 먼저 잇는다. 이은 폰이면 녹음한 뒤 이 화면이 저절로 채워진다.") + "</div>")
+    if only:
+        items, view, q, at = _picked(items, only), "", "", ""
+        if not items:
+            return root(' data-empty="1"', '<div class="th-list">' + _blank("check", "이 녹음은 이미 지웠다", _go(PATH, "모두 보기")) + "</div>")
+    issues = thoughts_work.made_of(made)
+    for i in items:
+        i.update(off=bool(book) and book.off(i["id"]), issues=issues.get(i["id"], []))
+        i["can_off"] = bool(book) and _may_off(i)
+    n = {v: sum(_in_view(i, v) for i in items) for v in ("todo", "fail")}
+    if view == "fail" and not n["fail"] and not stay:
+        view = ""
+    if at in {i["id"] for i in items}:          # 다른 쪽에 있는 녹음으로 온 링크 — 보기와 필터를 풀고 그 쪽을 연다
+        view, q, page = "", "", next(k for k, i in enumerate(items) if i["id"] == at) // PAGE_SIZE + 1
+    words = q.lower().split()
+    came = max((i["arrived"] for i in items), default=None)
+    last = f"마지막 도착 {_day(came, now)[0] or _day(came, now)[1]} {_hm(came)}" if came is not None else ""
+    if view == "done":
+        span, rows = thoughts_work.done_list(memos_, book, words, now, page, PAGE_SIZE, stay)
+    elif view == "issue":
+        span, rows = thoughts_work.issue_list(made, words, now, page, PAGE_SIZE, stay)
+    else:
+        vis = [i for i in items if (_in_view(i, view) or i["id"] in stay) and _hit(i, words, now)]
+        span = ui.page_span(len(vis), page, PAGE_SIZE)
+        # 새 녹음에 밀려 다음 쪽으로 넘어간 것도 화면에 있던 것이면 남긴다 — 읽거나 듣던 것이 사라지지 않는다
+        shown = vis[span["start"]:span["end"]] + [i for i in vis[span["end"]:] if i["id"] in stay]
+        back = ("view", view), ("q", q), ("page", span["n"] if span["n"] > 1 else "")
+        rows = _rec_rows(vis, shown, words, now, token, back, at, last)
+    page = span["n"]
+    many = {"todo": f" {n['todo']:,}", "done": f" {sum(len(m.left()) for m in memos_):,}" if book else "", "issue": f" {len(made):,}" if book else ""}
+    segs = [(_href(v, q), name + many.get(v, ""), v == ("" if view == "fail" else view), f'data-keepq data-view="{v}"') for v, name in VIEWS if v != "fail"]
+    bar = (f'<div class="wf-bar th-tools">{ui.view_bar(segs)}'
+           f'<form class="fbox-line" data-wf-fold="{"open" if q else "closed"}" action="{ui.addr(PATH)}" method="get">'
+           + (ui.hidden("view", view) if view else "")
+           + ui.filter_box("말한 내용·날짜", "녹음", q=q, name="find", pact=True, fold="open" if q else "closed")
+           + f'</form><span class="th-last">{last}</span></div>' + _failed(n["fail"], view, q))
+    if only:
+        bar = _only_note(len(items), only)
     reader = tidy.reader()
     pages = ui.pager(span, lambda k: ui.esc(_href(view, q, k)), label=TITLE, empty="") if span["pages"] > 1 else ""
-    asked = ' data-only="' + ",".join(only) + '"' if only else ""
-    return root(f' data-view="{view}" data-q="{ui.esc(q)}" data-page="{page}"{asked} data-total="{len(vis)}" data-seen="{seen}" data-reader="{ui.esc(reader["key"])}"',
-                f'{_note(why_not)}{bar}<div class="th-list" data-th-list data-fresh-ignore>{"".join(out)}</div>{pages}{_bar(reader, now, token)}')
+    asked = (' data-only="' + ",".join(only) + '"' if only else "") + ("" if book else ' data-broken="1"')
+    return root(f' data-view="{view}" data-q="{ui.esc(q)}" data-page="{page}"{asked} data-total="{span["total"]}" data-seen="{seen}" data-reader="{ui.esc(reader["key"])}"',
+                f'{_note(why_not)}{_lost(book)}{bar}<div class="th-list" data-th-list data-fresh-ignore>{rows or _nothing(view, q, memos_, book)}</div>'
+                f'{pages}{bar_html(reader, now, token)}')
 
 
 def _num(value):
@@ -374,11 +449,9 @@ def page(path, q, token=""):
                  thoughts.seen_at() if seen is None else seen, frozenset(ask.get("stay", "").split(",")) - {""}, only)
     if ask.get("frag"):
         return 200, body, None
-    # 행 메뉴와 필터 칸, 길게 누르기 엔진이 먼저다 — `thoughts.js` 는 서자마자 쓴다
-    scripts = "".join(f"<script>{js}</script>" for js in (ui.ROWMENU_JS, ui.FILTERBOX_JS))
-    scripts += f'<script src="{ui.addr(ui.SWIPE_JS_URL)}"></script><script>{JS}</script>'
-    return 200, ui.page(TITLE, f"<style>{CSS}</style>{body}{scripts}", active=PATH,
-                        acts=() if "data-th-list" not in body else ACTS[:1] if only else ACTS), None
+    style, scripts = assets()
+    return 200, ui.page(TITLE, style + body + scripts, active=PATH,
+                        acts=() if "data-th-list" not in body else ACTS[:1] if only else ACTS[1:] if view == "issue" else ACTS), None      # 이슈 행은 못 고른다
 
 
 def sound(path, q, token=""):
@@ -431,6 +504,88 @@ def post_delete(path, form, token=""):
         except OSError:
             left.append(rid)
     return _json(200 if done or left else 409, {"done": done, "left": left} if done or left else {"message": "고른 녹음이 없다"})
+
+
+def _recorded(rid):
+    """글이 된 녹음이거나 아직 글이 아닌 바로 녹음인가."""
+    with contextlib.suppress(OSError):
+        if thoughts.load_meta(rid) is not None:
+            return True
+    rec = apprec.load(rid)
+    return rec is not None and rec["kind"] == apprec.QUICK
+
+
+def _found(ids):
+    """고른 것 가운데 있는 것 `[(id, 주제면 `went.find` 의 것 · 녹음이면 None)]`."""
+    out = []
+    for i in dict.fromkeys(ids):
+        if memounits.split_uid(i):
+            got = went.find(i)
+            if got:
+                out.append((i, got))
+        elif thoughts.ID_RE.fullmatch(i) and _recorded(i):
+            out.append((i, None))
+    return out
+
+
+def _mark_went(form, change):
+    """고른 것을 찾아 `change(view, 찾은 것)` 으로 고치고 `{"done": [그 상태가 된 id]}` 를 답한다."""
+    found = _found(form.get("pick", []))
+    if not found:
+        return _json(409, {"message": "고른 것이 없다"})
+    try:
+        conn = tracker.connect()
+        try:
+            view = went.view(conn)
+        finally:
+            conn.close()
+        return _json(200, {"done": change(view, found)})
+    except (went.Broken, sqlite3.Error, OSError):
+        return _json(409, {"message": "기록을 읽지 못해 바꾸지 않았다"})
+
+
+def _act(view, got):
+    """그 주제가 간 곳(`issue`·`into`·`off`), 안 갔으면 빈 글."""
+    mid, _meta, unit = got
+    return (view.of(mid, unit) or {}).get("act", "")
+
+
+def _off(view, found):
+    done, new = [], []
+    recs = {r["id"]: r for r in _collect(0)[0]} if any(got is None for _i, got in found) else {}
+    for i, got in found:
+        if got is None:
+            if not view.off(i):
+                if i not in recs or not _may_off({**recs[i], "off": False, "issues": view.issues_of(i)}):
+                    continue
+                new.append({"rid": i, "act": "off"})
+        else:
+            act = _act(view, got)
+            if act in ("issue", "into"):
+                continue
+            if act != "off":
+                new.append(went.row(*got, "off"))
+        done.append(i)
+    if new:
+        went.add(new)
+    return done
+
+
+def _on(view, found):
+    back = [(i, got) for i, got in found if got is None or _act(view, got) != "issue"]
+    went.undo([i for i, got in back if got], [i for i, got in back if got is None])
+    return [i for i, _got in back]
+
+
+def post_off(path, form, token=""):
+    """POST /thoughts/off — 고른 주제와 녹음(`pick` 여럿)을 「일 아님」으로 적는다. 이미 이슈가 됐거나 「묶어 정리함」인 것은
+    건너뛴다 — 새 메모로 가는 이음이 남는다. 녹음은 행에 그 단추가 서는 것만 적는다(`_may_off`). 다시 눌러도 같은 답이다."""
+    return _mark_went(form, _off)
+
+
+def post_back(path, form, token=""):
+    """POST /thoughts/back — 「일 아님」과 「묶어 정리함」을 되돌린다. 이슈 줄은 그대로다."""
+    return _mark_went(form, _on)
 
 
 def post_seen(path, form, token=""):

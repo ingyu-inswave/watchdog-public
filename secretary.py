@@ -106,7 +106,8 @@ def build_prompt(conn, row, *, gen, handed=""):
     table = secretary_ledger.section((tracker.get(conn, iid) or row)["body"]) or secretary_ledger.EMPTY
     swap = (f"교체는 앞 세대({handed})가 이미 했다 — 다시 넘기지 말고 아래 「첫 턴」부터 한다.\n" if handed else "")
     return (f"관제소 이슈 #{iid} 「{protect(row['title'])}」 — 조수 {gen}세대.\n{swap}\n{guide.strip()}\n\n"
-            f"{secretary_ledger.HEAD}\n\n{protect(table)}\n" + protect(issues._logs_block(iid)))
+            f"{secretary_ledger.HEAD}\n\n{protect(table)}\n" + protect(issues._logs_block(iid))
+            + issues._said_block(iid))
 
 
 # ── 교체 ────────────────────────────────────────────────────────────────
@@ -157,14 +158,16 @@ def ledger_stale(conn, iid, caller):
     """세션 `caller`(bg id)가 조수 이슈 `iid` 를 넘기기에 원장이 낡았나 → 사유 글(조수가 읽고 스스로 고친다), 최신이면 "".
 
     마지막 `[조수 원장]` 로그보다 새롭거나 같은 초인 사람 말·결정 답·`[임시 조수 결과]` 가 있으면 낡았다 — 시각이 초 단위라 같은 초는
-    어느 쪽이 먼저인지 모른다. 사람 말은 부른 세션이 받은 것만 본다(`_texts`)."""
+    어느 쪽이 먼저인지 모른다. 사람 말은 부른 세션이 받은 것만 본다(`_texts`). 세션이 스스로 정한 것(`session-decided`)은 결정 답이
+    아니다(이슈 #20836)."""
     unread, reached = _texts(conn, iid, caller)
     if unread:
         return f"아직 안 읽은 사람 말이 있다({unread}건) — 턴을 끝내면 들어온다. 읽고 원장에 옮긴 뒤 다시 넘겨라"
     at = tracker.log_last_at(conn, iid, secretary_ledger.LOG_HEAD)
     if not at:
         return "원장부터 갱신하라 — 갱신한 기록이 없다"
-    answered = conn.execute("SELECT MAX(answered_at) FROM issue_decision WHERE issue_id=?", (int(iid),)).fetchone()[0]
+    answered = conn.execute("SELECT MAX(answered_at) FROM issue_decision WHERE issue_id=? AND COALESCE(answered_by,'')<>'session-decided'",
+                            (int(iid),)).fetchone()[0]
     newer = [f"{name}({t[11:19]})" for name, t in (("사람 말", max(reached, default="")), ("결정 답", answered),
                                                    (RESULT_HEAD, tracker.log_last_at(conn, iid, RESULT_HEAD)))
              if t and t[:19] >= at[:19]]

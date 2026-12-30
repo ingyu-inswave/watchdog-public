@@ -255,10 +255,11 @@ def _pinned_outputs():
 
 # 방향을 더하기 전 커밋(1fd0c01c6) 트리에서 같은 함수로 잰 값 — 처리·설계까지·조사만의 발사문은 글자 그대로다. 그 뒤 main 이
 # 발사문 글을 바꾸면 그 트리에서 다시 잰다.
+# #20836 이 꼬리 「사람 글 번호」 절에 `issue-said` 줄을 더해 `tail.scope`·`tail.next_pan`·`tail.ledger` 를 다시 쟀다 — 그 줄을 빼면 앞 값과 같다.
 _PINNED = {
     "body.do": "966d5a5bfa10597c", "body.design": "69d9eb0af4879187", "body.probe": "f6ceb050792e59a7",
-    "tail.scope": "8f6a2fc11b6ff6c1", "tail.next_pan": "26b86e66c19db9c0", "tail.fragment": "c1fff20da6aa3af7",
-    "tail.ledger": "46f5ce5446ee77b8", "tail.design": "573d948d4cbaf6dd", "tail.probe": "4652a32f17348570",
+    "tail.scope": "e30023ae4c25309e", "tail.next_pan": "fdb75ac6311f5b95", "tail.fragment": "c1fff20da6aa3af7",
+    "tail.ledger": "fa5966fb2452be07", "tail.design": "573d948d4cbaf6dd", "tail.probe": "4652a32f17348570",
 }
 
 

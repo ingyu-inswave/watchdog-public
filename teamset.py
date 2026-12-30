@@ -71,9 +71,10 @@ def _put_row(conn, key, d):
     cur = _read(conn, key) or {"mode": ""}
     same = (cur.get("mode"), cur.get("value")) == (d["mode"], d.get("value"))
     seen = view.shot(conn) if key in view.KEYS else None
-    conn.execute("INSERT INTO setting(key, value, updated) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
-                 + ("" if same else ", updated=excluded.updated"),
-                 (PREFIX + key, json.dumps(d, ensure_ascii=False), "" if same else tracker._now()))
+    with defaults.said_since(conn, key):
+        conn.execute("INSERT INTO setting(key, value, updated) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                     + ("" if same else ", updated=excluded.updated"),
+                     (PREFIX + key, json.dumps(d, ensure_ascii=False), "" if same else tracker._now()))
     if seen:
         view.settle(conn, seen)
 
@@ -165,7 +166,8 @@ def swap(conn, held, head):
                 if new is not None and new["mode"]:
                     _put_row(conn, key, new)
                 else:
-                    conn.execute("DELETE FROM setting WHERE key=?", (PREFIX + key,))
+                    with defaults.said_since(conn, key):
+                        conn.execute("DELETE FROM setting WHERE key=?", (PREFIX + key,))
             view.settle(conn, seen)
             _set_raw(conn, HEAD_KEY, head)
     except teamsync.Left:
@@ -241,8 +243,9 @@ def forget(conn):
     (`view.settle`) — 안 남기면 브라우저가 기기 사본의 팀 테마를 계속 쓴다. 커밋한다."""
     with _writing(conn, staying=False):
         seen = view.shot(conn)
-        conn.execute("DELETE FROM setting WHERE (key >= ? AND key < ?) OR key IN (?, ?)",
-                     (PREFIX, _prefix_end(), API_KEY, HEAD_KEY))
+        with defaults.said_since(conn, "said.gate"):
+            conn.execute("DELETE FROM setting WHERE (key >= ? AND key < ?) OR key IN (?, ?)",
+                         (PREFIX, _prefix_end(), API_KEY, HEAD_KEY))
         view.settle(conn, seen)
 
 

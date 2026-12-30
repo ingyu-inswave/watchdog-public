@@ -132,7 +132,7 @@ def build_prompt(conn, row):
     body = (tracker.get(conn, iid) or row)["body"] or ""
     return (f"관제소 이슈 #{iid} 「{protect(row['title'])}」 — {NAME}({secretary.NAME} 이슈 #{parent} 의 부탁 하나).\n\n"
             f"{guide.strip()}\n\n## 부탁(사람이 보낸 글 원문)\n\n{protect(body.strip())}\n"
-            + issues._files_block(iid))
+            + issues._files_block(iid) + issues._said_block(iid))
 
 
 def launch(conn, child_iid, *, launch=None):

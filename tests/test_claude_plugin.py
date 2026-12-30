@@ -103,6 +103,7 @@ SETTINGS_LAYOUT = sorted([
     ("SubagentStart", None, "team-rules.py", "", 5, False),
     # 이슈 #20153 — 대화 글로만 물은 턴을 결정 카드로 되돌린다
     ("Stop", None, "ask-card.py", "", 10, False),
+    ("Stop", None, "said-gate.py", "", 10, False),          # 처리를 안 남긴 사람 말(이슈 #20836)
     # 이슈 #20339 — 모델을 안 적은 subagent 호출에 설정 모델을 채운다
     ("PreToolUse", "Agent|Task", "subagent-model.py", "", 5, False),
     # 이슈 #20765 — 환경변수 출력의 비밀값 가리기(앞: 실패한 명령도 가려지게, 뒤: 가리기)
