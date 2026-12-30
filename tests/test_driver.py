@@ -284,9 +284,9 @@ def test_short_route_refuses_instead_of_falling_back():
 
 
 def test_limits_cover_the_contract():
-    """새 메서드는 시한을 두거나(`READS`·`ACTS`) 시한이 없는 셋(`start`·`resume`·`short`)이어야 한다."""
+    """새 메서드는 시한을 두거나(`READS`·`ACTS`) 시한이 없는 넷(`start`·`resume`·`short`·`work`)이어야 한다."""
     assert (driver.READ_SEC, driver.ACT_SEC) == (2, 30)
-    assert sorted([*driver.READS, *driver.ACTS, "start", "resume", "short"]) == sorted(driver.METHODS)
+    assert sorted([*driver.READS, *driver.ACTS, "start", "resume", "short", "work"]) == sorted([*driver.METHODS, *driver.MAY])
 
 
 @pytest.mark.parametrize("ask, name", [(lambda: driver.owner("a" * 8), "owns"), (lambda: driver.live_rows(), "live")])
@@ -409,6 +409,12 @@ class TestFakeContract(driver_contract.Contract):
 
     def child_env(self):
         return {"WATCHDOG_PLUGIN_PATH": str(helpers.FAKE_DRIVER_ROOT), "WATCHDOG_PLUGINS": "fakedrv"}
+
+
+def test_fake_does_not_take_the_recommended_side_for_a_permission(fake):
+    """발사문의 「권한 쪽으로 이어 가라」는 권한 요청이 아니다(이슈 #20794) — 읽으면 쉬는 세션이 일하는 중으로 선다."""
+    _got, row = _start(fake, "「정했다」 답이면 권한 쪽으로 이어 가라. 권한 대로 둔다")
+    assert (row["state"], row["status"]) == ("working", "idle")
 
 
 def test_fake_permission(fake, monkeypatch):
@@ -925,7 +931,7 @@ def test_claude_fit_replaces_only_other_drivers_values(fake):
 
 
 def test_claude_launch_of_an_api_model_uses_claude_default(fake, monkeypatch):
-    _put(on="both", default="claude")
+    _put(on="claude")
     seen = {}
     monkeypatch.setattr(dispatch, "_launch_now", lambda **kw: seen.update(kw) or ("l", 0, ""))
     assert helpers._REAL_RUN_CLAUDE("안녕", "i1x1", cwd="/tmp", model="fake-big", effort="low")[1] == 0

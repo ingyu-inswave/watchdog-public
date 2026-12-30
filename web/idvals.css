@@ -29,6 +29,10 @@
   .id-tail .iv[data-v=repo]{flex:1 1 0;max-width:max-content}
   .id-tail .iv:is([data-v=assignee],[data-v=proj]){display:none}
   .id-tail .ivb{padding:0 4px;overflow:hidden}
+  /* 상태 글이 길면(「예약 · API 자리가 나면」) 저장소가, 그래도 모자라면 담당이 통째로 빠진다. 44px 가 안 남은 단추는 빈 첫 줄 아래로 넘어가 잘린다 */
+  .id-tail .iv:is([data-v=repo],[data-v=owner]){flex-wrap:wrap;align-content:flex-start;height:44px;min-width:0;overflow:hidden}
+  .id-tail .iv:is([data-v=repo],[data-v=owner])::before{content:"";height:44px}
+  .id-tail .iv:is([data-v=repo],[data-v=owner])>.ivb{flex:1 1 0}
   .id-tail .ivb .pill{gap:0;padding-right:4px}
   .id-tail .iv[data-v=repo] .ivk{display:none}
   .id-tail .ivb>.msr{display:inline-block}

@@ -5,9 +5,10 @@
   function app(p){var b=window.WD_BASE||'';if(b){if(p!==b&&p.indexOf(b+'/')!==0)return null;p=p.slice(b.length)||'/';}return p;}
   function secPath(p){p=app(p);return p!==null&&/^\/secretary(\/|$)/.test(p);}
   /* 이슈 창·따로 창 안 이슈 문서(이슈 #20445 — 주소에 `wdiw=1`)는 `chrome=0` 을 잇지 않는다(붙으면 web/popout.js `isPop`·web/keys.js
-     `panelFrame` 이 따로 창·알림 판으로 읽는다). 이슈 경로(`/issues/<n>`·`/issues/<n>/talk`)면 표지를 이어 같은 틀에서 가고, 그 밖은
+     `panelFrame` 이 따로 창·알림 판으로 읽는다). 이슈 경로(`/issues/<n>` 과 그 `/talk`·`/around`)면 표지를 이어 같은 틀에서 가고, 그 밖은
      표지 없이 바깥(온전한 화면)으로 간다. POST 는 늘 표지를 단다 — 302 착지가 표지를 잇고(console.py `_slot_location`) 판 안에 선다 */
-  function issuePath(p){p=app(p);return p!==null&&/^\/issues\/\d+(\/talk)?$/.test(p);}
+  function issuePath(p){p=app(p);return p!==null&&/^\/issues\/\d+(\/talk|\/around)?$/.test(p);}
+  function picture(p){p=app(p);return p!==null&&/^\/issues\/\d+\/around$/.test(p);}   /* 이슈 둘레(이슈 #20806) */
   function off(u,post){try{var x=new URL(u,location.href);if(x.origin!==location.origin)return u;
     if(iw){if(post||issuePath(x.pathname))x.searchParams.set('wdiw','1');else x.searchParams.delete('wdiw');}
     else if(x.searchParams.get('chrome')!=='0')x.searchParams.set('chrome','0');
@@ -47,6 +48,8 @@
     try{x=new URL(h,location.href);}catch(err){return;}
     if(x.origin!==location.origin)return;
     e.preventDefault();
-    if(h[0]==='#'||issuePath(x.pathname))location.replace(h);else w.leave(x.pathname+x.search+x.hash);
+    /* 그림과 이슈 사이는 칸을 쌓는다 — 그림은 가운데를 옮길 때마다 뒤로 갈 자리를 남기므로, 여기서 칸을 바꿔 쓰면 뒤로가 보던 그림이나 이슈를 건너뛴다 */
+    if(issuePath(x.pathname)&&picture(x.pathname)!==picture(location.pathname))location.assign(h);
+    else if(h[0]==='#'||issuePath(x.pathname))location.replace(h);else w.leave(x.pathname+x.search+x.hash);
   });
 })();

@@ -1,6 +1,6 @@
 """다른 PC 가 없을 때의 `/show`·`/offsite/`·`/f/`(이슈 #20676) — 다른 PC 를 여는 길이 생기기 앞과 같은 답이고, SQL 과 프로세스(git)가 안 는다.
 
-`WAS` 는 그 길이 없던 판(16c82ad21 의 앞)에서 `walk` 로 잰 값이다. 그때 글도 글자까지 견줬고, 여기서는 PC 의 흔적이 없는 것만 본다."""
+`WAS` 는 그 길이 없던 판(16c82ad21 의 앞)에서 `walk` 로 잰 값이다. `list` 의 SQL 하나는 지울 때가 된 행을 찾는 것이다(`showreg._cited`, 이슈 #20827). 그때 글도 글자까지 견줬고, 여기서는 PC 의 흔적이 없는 것만 본다."""
 import datetime
 import http.client
 import http.server
@@ -144,7 +144,7 @@ def walk(tmp_path, monkeypatch, relay_srv, port):
 WAS = {
     "folder": (200, "", 5, 0), "listing": (200, "", 2, 0), "slash": (302, "pics/?a=1", 2, 0), "video": (206, "", 2, 0), "none": (404, "", 2, 0),
     "lost": (502, "", 1, 0), "port": (302, "http://127.0.0.1:PORT/x?y=1", 5, 0), "offsite": (302, "/show/K/a?b=1", 1, 0),
-    "place": (200, "", 0, 0), "picture": (200, "", 0, 0), "download": (200, "", 0, 0), "outside the place": (403, "", 0, 0), "list": (200, "", 5, 0),
+    "place": (200, "", 0, 0), "picture": (200, "", 0, 0), "download": (200, "", 0, 0), "outside the place": (403, "", 0, 0), "list": (200, "", 6, 0),
     "relayed folder": (200, "", 2, 0), "relayed port": (200, "", 2, 0), "offsite unregistered": (200, "", 1, 0), "closed link": (200, "", 0, 0),
     "text": (200, "", 0, 0), "unknown writer": (200, "", 0, 0)}
 

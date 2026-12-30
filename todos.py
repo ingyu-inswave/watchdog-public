@@ -4,7 +4,8 @@
 사람 몫이 함께 묻혔다. 이제 `issue_report.save` 가 줄마다 `human_todo` 한 행을 넣고, 이 화면의 「리포트 할 일」
 묶음이 그 행을 이슈별로 붙여 한 줄 행으로 낸다(펼침에 합격선·판정·이슈). 「했다」를 누르면 목록에서 빠지고 묶음 끝
 「끝낸 할 일」에서 되살린다. 이슈를 닫거나 지워도 행은 남는다(`tracker.human_todo` 표 머리말). 이슈 #2145 가 이 화면을
-일곱 갈래(답 기다림·머지 실패·멈춤·계정·리포트 할 일·안 본 리포트·내 차례 이슈)로 넓혔다 — 아래 「화면」 절.
+일곱 갈래(답 기다림·머지 실패·멈춤·계정·리포트 할 일·안 본 리포트·내 차례 이슈)로 넓혔다 — 아래 「화면」 절. 이슈 #20787 이 「내가 할 일」을
+리포트 할 일 앞에 더하고, 닫힌 이슈와 오래된 줄을 묶음 끝에 접었다(`todos_model.split_todos`).
 
 `card_lines` 는 같은 세 줄을 알림 본문용 글로 낸다 — 세션 종료(`tick.check_agents`)와 완료 리포트
 (`console._post_api_notify`) 알림이 무엇에 관한 것이었는지 사람이 떠올리게 하는 자리다. 알림은 이 카드 때문에
@@ -123,7 +124,7 @@ def age_text(created, now=None):
     return f"{days}일째" if days >= 1 else "오늘"
 
 
-# ── 화면(이슈 #2145) — 사람 몫 일곱 갈래를 한 화면에. 이 판(골격)은 리포트 할 일·끝낸 할 일·내 차례 이슈를 그리고,
+# ── 화면(이슈 #2145) — 사람 몫 여덟 갈래를 한 화면에. 이 판(골격)은 리포트 할 일·끝낸 할 일·내 차례 이슈를 그리고,
 # 다섯 갈래(답 기다림·머지 실패·멈춤·계정·안 본 리포트)는 조각 `/todos/next` 두 자리가 채운다. 시안 계약은
 # specs/2026-11-27-todos-hub-2145-mockups/decisions.md 7·9·12절, 마크업·문구는 그 폴더 index.html 을 `.td-` 접두로 옮겼다.
 
@@ -131,16 +132,18 @@ def age_text(created, now=None):
 NEXT_PATH = "/todos/next"
 # 갈래 아이콘(시안 9절) — 앞 넷과 안 본 리포트는 옛 「지금」 카드(`next_view._ic`)와 같은 얼굴
 _KIND_ICON = {"ask": "contact_support", "fail": "report_problem", "stall": "pause_circle", "acct": "perm_identity",
-              "todo": "assignment", "rep": "description", "mine": "notifications"}
+              "own": "person", "todo": "assignment", "rep": "description", "mine": "notifications"}
 TODO_DESC = "세션 리포트의 「당신이 할 일」 — 끝냈으면 「했다」"
 HOLD_HREF = "/issues?view=made&amp;state=hold"       # 만든 순의 「보류」 칩(이슈 #20619) — 속성에 바로 싣는 꼴
+OWN_DESC = "직접 맡은 일과 메모에서 고른 일 — 최근에 바뀐 것 먼저"
 MINE_DESC = "판정할 차례 → 사람이 띄울 판 → 내가 함 → 보류 풀림 기다림, 안에서는 최근에 바뀐 것 먼저"
 # 내 차례 사유 → 할 것(판단 26) — 펼침과 단추 `title` 에 선다
 _MINE_HOW = {"위임 처분 요약 대기": "위임 처분이 등록만 해 둔 판 — 맡길 거리에서 맡기거나, 이슈를 열어 담당을 정하거나 닫는다",
              "사람이 띄울 판": "내가 띄울 때까지 안 뜬다 — 상세의 발사 줄에서 경고를 보고 띄운다",
              "내가 함": "담당이 나다 — 상세에서 이어 한다",
+             "메모에서 고른 일": "메모에서 이슈로 담았다 — 직접 하거나 상세에서 세션에 맡긴다",
              # 안내 행(이슈 #20306 결정 2) — 맡기기도 완료도 없다
-             tracker.COORD_HOLD_WORD: "이슈 조정자가 스스로 승인한 하위 이슈 — 위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다. "
+             tracker.COORD_HOLD_WORD: "이슈 조정자가 스스로 승인한 하위 이슈 — 위임대기가 풀리면 이슈 조정자가 띄운다. "
                                       "할 것은 없다"}
 _FAILED = "failed"     # `band_html` counts 값 — 그 골격 묶음을 못 읽었다(「못 읽음」)
 _SPIN = '<span class="msr spin" aria-hidden="true">progress_activity</span>'
@@ -397,8 +400,8 @@ def mine_close_form(token, iid, state, *, field=False):
             + f'<button type="submit" class="{_btn_cls(True)}"{ui.tip(tip)}>{ui.icon("check_circle")} 완료</button></form>')
 
 
-def _mine_row(m, now, token=""):
-    """내 차례 이슈 행 — 사유 말 + 이슈 제목, 단추는 판단 12, 펼침은 사유 원문·할 것·이슈 링크.
+def _mine_row(m, now, token="", kind="mine"):
+    """내 차례 이슈 행(「내가 할 일」 묶음도 `kind="own"` 으로 같은 행이다) — 사유 말 + 이슈 제목, 단추는 판단 12, 펼침은 사유 원문·할 것·이슈 링크.
     판정할 차례(위임 처분 요약 대기)가 아니면 줄 「완료」와 왼쪽 밀기 완료가 선다(이슈 #20074) — 그 행은 판정이 할 일이라 닫기를 두지 않는다.
     스스로 승인한 조각(보류 풀림 기다림, 이슈 #20306)은 안내 행이다 — 「열기」만 서고 닫기도 판정도 없다."""
     iid = int(m["iid"])
@@ -420,7 +423,7 @@ def _mine_row(m, now, token=""):
                 f'#{iid} {ui.esc(m.get("title") or "")}</a>'
               '</dd></dl>')
     wait, wait_title = _wait(m.get("updated"), now, "이슈가 마지막으로 바뀐 때")
-    return hub_row(kind="mine", key=f"mine-{iid}", lead=m.get("say") or why, text_html=ui.esc(m.get("title") or ""),
+    return hub_row(kind=kind, key=f"{kind}-{iid}", lead=m.get("say", why), text_html=ui.esc(m.get("title") or ""),
                    iid=iid, wait=wait, wait_title=wait_title, main_html=main, sec_html=sec, detail_html=detail,
                    swipe_l="close" if closable else "", title=m.get("title") or "")
 
@@ -470,7 +473,8 @@ def _done_section(token, rows):
             + "".join(items) + "</details>")
 
 
-def _todo_section(token, rows, done, now, known_ids):
+def _todo_rows(token, rows, now, known_ids):
+    """리포트 할 일 행들 — 붙어 선 같은 이슈의 행이 한 묶음이다(「모두 했다」가 그 묶음만 싣는다)."""
     groups, cur = [], None
     for r in rows:
         if cur is None or r.get("issue_id") != cur[0]:
@@ -481,7 +485,32 @@ def _todo_section(token, rows, done, now, known_ids):
     for iid, rs in groups:
         ids = [int(r["id"]) for r in rs] if iid is not None else []
         out.extend(_todo_row(token, r, now, ids, known_ids) for r in rs)
-    lead = ""
+    return "".join(out)
+
+
+def _fold_box(kind, name, n, note, inner):
+    """접은 줄(이슈 #20787) — 묶음 끝의 접이 하나. 줄은 접힌 채 문서에 다 있어 한 번에 펴지고, 필터에 맞거나 주소 `at` 이 가리키면
+    저절로 열린다(`data-wd-fgroup`, web/rowfind.js). `n` 은 앞의 수에 안 든다."""
+    if not n:
+        return ""
+    return (f'<details class="td-done td-old" id="td-{kind}-old" data-wd-fgroup data-keep-tab="td-{kind}-old"><summary>'
+            f'{ui.icon("unfold_more")}<span>{ui.esc(name)} <span class="td-n num">{int(n)}</span> — {ui.esc(note)}</span>'
+            f'<span class="td-chev">{ui.icon("expand_more")}</span></summary><div class="td-rows">{inner}</div></details>')
+
+
+def _old_todos(token, folded, rule, now, known_ids):
+    """접은 할 일 — 까닭마다 수를 말하고 새것이 먼저다."""
+    import todos_model
+    n_old = sum(1 for r in folded if r["fold"] == todos_model.FOLD_OLD)
+    n_closed = len(folded) - n_old
+    note = " · ".join(x for x in (f"닫힌 이슈 {n_closed}" if n_closed else "", f"{rule[0]}일 지남 {n_old}" if n_old else "") if x)
+    return _fold_box("todo", "접은 할 일", len(folded), note,
+                     _todo_rows(token, todos_model.group_todos(folded, newest=True), now, known_ids))
+
+
+def _todo_section(token, rows, done, now, known_ids, old=""):
+    """`rows` 는 앞에 선 행, `old` 는 접은 할 일 접이(`_old_todos`)."""
+    inner, lead = _todo_rows(token, rows, now, known_ids), ""
     if rows:
         lead = rowpanel.hint(TODO_HINT_PHONE, TODO_HINT_DESK).replace('class="rp-hint"', 'class="rp-hint td-hint"', 1)
         # 행 꼬리와 같은 술어(같은 `known_ids`) — 있는 이슈 `#N` 링크만 든 줄은 행에서 링크가 서니 세지 않는다(리뷰 I4)
@@ -489,31 +518,40 @@ def _todo_section(token, rows, done, now, known_ids):
         if n_np:
             lead += (f'<p class="td-npl" title="{ui.esc(NO_PLACE_HEAD_TIP)}">'
                      f'{ui.esc(NO_PLACE_HEAD.format(n=n_np))}</p>')
-    return _section("todo", len(rows), TODO_DESC, "".join(out), _done_section(token, done), lead=lead)
+    return _section("todo", len(rows), TODO_DESC, inner, old + _done_section(token, done), lead=lead)
+
+
+def _own_section(rows, now, token=""):
+    """「내가 할 일」(이슈 #20787) — 직접 맡은 일과 메모에서 고른 일. 끝 줄이 이슈 목록의 같은 이름 탭으로 잇는다(메모·한 줄 담기는 거기 있다)."""
+    import todos_model
+    if not rows:
+        return ""
+    foot = (f'<div class="td-gfoot"><span><a href="{ui.esc(ui.addr(todos_model.DIRECT_HREF))}">이슈의 「내가 할 일」 탭</a>'
+            '에서 메모를 쓰고 새로 적는다</span></div>')
+    return _section("own", len(rows), OWN_DESC, "".join(_mine_row(m, now, token, "own") for m in rows), foot)
 
 
 def _mine_section(mine, now, token=""):
-    import todos_model
-    direct_n = int(mine.get("direct_n") or 0)
-    if not mine["rows"] and not direct_n:
+    if not mine["rows"]:
         return ""
-    # 걷은 「내가 함」(이슈 #20152 판 1) — 행이 0 이어도 이 줄이 있으면 묶음이 선다. 0 이면 줄이 없다
-    tail = (f'<span><a href="{ui.esc(ui.addr(todos_model.DIRECT_HREF))}">'
-            f'{ui.esc(todos_model.DIRECT_TAIL.format(n=direct_n))}</a></span>') if direct_n else ""
     # 보류·맡길 거리는 0 이어도 선다(시안 index.html 접는 줄) — 「없다」도 그 묶음이 답하는 말이다. 맡길 거리 수는 위 조각이 와야 붙는다
-    foot_html = (f'<div class="td-gfoot">{tail}<span>보류 <span class="num">{int(mine.get("hold_n") or 0)}</span>건 — '
+    foot_html = (f'<div class="td-gfoot"><span>보류 <span class="num">{int(mine.get("hold_n") or 0)}</span>건 — '
                  f'<a href="{ui.base()}{HOLD_HREF}">이슈에서</a></span>'
                  f'<span><a data-give href="{ui.base()}/delegate">맡길 거리</a>(위 행 일부 포함)</span></div>')
     return _section("mine", len(mine["rows"]), MINE_DESC, "".join(_mine_row(m, now, token) for m in mine["rows"]), foot_html)
 
 
 def _folded_links(folded):
-    """접어 둠 링크 — 보류·맡길 거리·밀어 둔 결정(판단 13, 이슈 #20619). 앞 둘의 수는 그 링크가 여는 화면과 같은 셈이다. 맡길 거리 수는
+    """접어 둠 링크 — 접은 할 일(이슈 #20787)·보류·맡길 거리·밀어 둔 결정(판단 13, 이슈 #20619). 보류와 맡길 거리의 수는 그 링크가 여는 화면과 같은 셈이다. 맡길 거리 수는
     작업 흐름을 모아야 알아서 링크만 세우고, 위 조각의 `data-give` 로 `web/todos.js` 가 수를 붙이거나 0 이면 링크를 걷는다.
     밀어 둔 결정 수는 답 기다림 행에 선 이슈의 것을 뺀 수라(`data-dfr`) 결정 화면의 「밀어 둔 결정」보다 작을 수 있다."""
     if not folded:
         return []
     out = []
+    if folded.get("old_n"):
+        # `data-old` — 「했다」로 접은 줄이 빠지면 `web/todos.js` 가 수를 줄인다. 누르면 접이를 펴고 그리로 간다
+        out.append(f'<a data-old href="#td-todo-old" title="닫힌 이슈의 것과 오래된 것 — 누르면 편다">'
+                   f'접은 할 일 <span class="num">{int(folded["old_n"])}</span></a>')
     if folded.get("hold_n"):
         out.append(f'<a href="{ui.base()}{HOLD_HREF}" title="만든 순의 보류 — 같은 수">'
                    f'보류 <span class="num">{int(folded["hold_n"])}</span></a>')
@@ -576,14 +614,14 @@ def band_html(counts, folded, find=""):
 
 
 def _empty_block(folded):
-    """빈 화면(판단 20, 시안 12절 9) — 숨긴 채 골격에 둔다. 일곱 갈래가 모두 0이고 세션 상태가 `ok` 이고 두 조각을 다 읽었을
+    """빈 화면(판단 20, 시안 12절 9) — 숨긴 채 골격에 둔다. 여덟 갈래가 모두 0이고 세션 상태가 `ok` 이고 두 조각을 다 읽었을
     때만 `web/todos.js` 가 편다(그 셋은 조각이 와야 안다). 접어 둔 것이 남으면 그 수와 링크를 문장에 잇는다(띠의 접어 둠과 같은
     링크). 다음 행동은 옛 「지금」 빈 카드와 같던 [맡길 거리 고르기] 하나."""
     import delegate_view
     import next_view
     fold = _folded_links(folded)
     tail = f"<span data-fold> 접어 둔 것은 남아 있다: {' · '.join(fold)}.</span>" if fold else ""     # `web/todos.js` 가 띠와 같이 고친다
-    return (f'<div class="td-empty" hidden><p>지금 손댈 것이 없다 — 일곱 갈래 모두 0건이다.{tail}</p>'
+    return (f'<div class="td-empty" hidden><p>지금 손댈 것이 없다 — 여덟 갈래 모두 0건이다.{tail}</p>'
             + next_view._link(delegate_view.PATH, "맡길 거리 고르기", ui.icon("outbox"),
                               "맡길 거리 화면에서 세션에 맡길 일을 고른다", filled=True)
             + "</div>")
@@ -596,27 +634,36 @@ def _frag(part, wait):
 
 
 def render_page(token, now=None, q=""):
-    """`/todos` 골격 — 갈래 띠 → 조각 위 자리 → 리포트 할 일 묶음(끝낸 할 일 접이 포함) → 조각 아래 자리 → 내 차례 이슈
+    """`/todos` 골격 — 갈래 띠 → 조각 위 자리 → 내가 할 일 묶음 → 리포트 할 일 묶음(접은 할 일·끝낸 할 일 접이 포함) → 조각 아래 자리 → 내 차례 이슈
     묶음. 골격 묶음 하나가 예외를 내면 그 묶음 자리에만 경고가 서고 나머지는 선다."""
     import todos_model
     now = now or datetime.datetime.now()
-    counts, folded = {}, None
+    counts, folded, old_n = {}, {}, 0
     conn = tracker.connect()
     try:
         try:
-            rows = todos_model.group_todos(tracker.open_todos(conn))
-            refs = {int(m.group(2)) for r in rows for m in _REF_RE.finditer(ui.esc(r.get("text") or "")) if m.group(2)}
+            own = todos_model.own_issues(conn)
+            own_html, counts["own"] = _own_section(own, now, token), len(own)
+        except Exception as e:  # noqa: BLE001 — 이 묶음만 경고로
+            own_html, counts["own"] = _failed_section("own", e), _FAILED
+        try:
+            rule = todos_model.fold_rule(conn)
+            rows, old = todos_model.split_todos(tracker.open_todos(conn), rule, now)
+            rows, old_n = todos_model.group_todos(rows), len(old)
+            refs = {int(m.group(2)) for r in rows + old for m in _REF_RE.finditer(ui.esc(r.get("text") or "")) if m.group(2)}
             known = tracker.issue_meta_map(conn, sorted(refs)) if refs else {}
-            todo_html = _todo_section(token, rows, tracker.done_todos(conn, DONE_LIMIT), now, set(known))
+            todo_html = _todo_section(token, rows, tracker.done_todos(conn, DONE_LIMIT), now, set(known),
+                                      _old_todos(token, old, rule, now, set(known)))
             counts["todo"] = len(rows)
         except Exception as e:  # noqa: BLE001 — 이 묶음만 경고로(시안 12절 4)
-            todo_html, counts["todo"] = _failed_section("todo", e), _FAILED
+            todo_html, counts["todo"], old_n = _failed_section("todo", e), _FAILED, 0
         try:
             mine = todos_model.mine_issues(conn)
             mine_html = _mine_section(mine, now, token)
-            counts["mine"], folded = len(mine["rows"]), mine
+            counts["mine"], folded = len(mine["rows"]), {**mine, "old_n": old_n}
         except Exception as e:  # noqa: BLE001
             mine_html, counts["mine"] = _failed_section("mine", e), _FAILED
+            folded = {"old_n": old_n} if old_n else None
     finally:
         conn.close()
     body = (f'<style>{ui.TODOS_CSS}</style><div class="td" data-wd-rows>'
@@ -624,7 +671,7 @@ def render_page(token, now=None, q=""):
             + band_html(counts, folded, find=ui.row_find_bar("사유·이슈 번호·제목", "할 일", q=q))
             + _empty_block(folded)
             + _frag("top", "답 기다림·머지 실패·멈춤·계정 불러오는 중…")
-            + todo_html
+            + own_html + todo_html
             + _frag("rep", "안 본 리포트 불러오는 중…")
             + mine_html + ui.filter_zero("할 일이", q) + "</div>")
     # 손짓·유예 — 밀기 엔진이 먼저(쓰는 쪽이 읽자마자 `esqSwipe` 를 쓴다), 행 ⋯ 메뉴 닫기는 rowmenu.js
@@ -673,13 +720,18 @@ def _gather(kw, now):
         card = next_action.card(facts)
         halted = list(recent.merge_signal(conn)[1])
         deferred = todos_model.deferred_decisions(conn)
+        # 닫힌 이슈의 안 본 리포트도 같은 규칙으로 접는다(이슈 #20787) — 수는 앞에 선 것만이다
+        rule, at, rep = todos_model.fold_rule(conn), now or facts["at"], card["rows"]["rep"]
+        rep_old = [d for d in rep if todos_model.closed_fold(d["hit"].get("state"), d["hit"].get("done_at"), rule, at)]
+        card["rows"]["rep"] = [d for d in rep if d not in rep_old]
+        card["counts"]["rep"] = len(card["rows"]["rep"])
         try:
             give = sorted(delegate_model.shown_ids(conn, now_of=facts.get("now_of") or {}))
         except Exception:  # noqa: BLE001 — 수 하나 때문에 다섯 갈래가 죽으면 안 된다
             give = None
     finally:
         conn.close()
-    return {"card": card, "halted": halted, "deferred": deferred, "give": give}
+    return {"card": card, "halted": halted, "deferred": deferred, "give": give, "rep_old": rep_old}
 
 
 def _stamp_at(at):
@@ -899,7 +951,10 @@ def _draw(part, m, token, stale_err=None):
         body = _draw_top(m, token, stale_err)
         again = stale_err is not None or (c.get("sess") or "ok") != "ok"
     else:
-        body = _kind_section("rep", c, "".join(_rep_row(d, token, c.get("at")) for d in c["rows"]["rep"]))
+        old = m.get("rep_old") or []
+        box = _fold_box("rep", "접은 리포트", len(old), "닫힌 이슈의 것", "".join(_rep_row(d, token, c.get("at")) for d in old))
+        inner = "".join(_rep_row(d, token, c.get("at")) for d in c["rows"]["rep"])
+        body = _kind_section("rep", c, inner, foot=box) or (_section("rep", 0, _DESC["rep"], "", box) if box else "")
         again = stale_err is not None
     if again:
         attrs += f' data-refetch="{ui.esc(src)}"'

@@ -252,12 +252,12 @@ def test_toolbar_menu_items():
     """⋯ 의 차례(이슈 #20762) — 앞은 목록을 보는 일, 뒤는 다른 화면으로 가는 것이고 「따로 열기」가 끝이다."""
     h = fv.toolbar("turn", foldall=True, unpicked=fv.unpicked_link(None, 3, "T", 1))
     menu = h[h.index('class="rowmenu wf-tools"'):]
-    said = ["모두 펼치기", fv.ASKED_ITEM, "안 정함 3 · 어긋남 1", "행 읽는 법", "<hr>", "사슬 보기", "기술지원 시작", "조수 시작", "맡길 거리", "머지 큐 열기"]
+    said = ["모두 펼치기", fv.ASKED_ITEM, "안 정함 3 · 어긋남 1", "행 읽는 법", "<hr>", "막힌 이슈", "사슬 보기", "기술지원 시작", "조수 시작", "맡길 거리", "머지 큐 열기"]
     assert [menu.index(x) for x in said] == sorted(menu.index(x) for x in said)
     menu = menu[menu.index("<hr>"):]
     # 항목에 속성이 더 붙을 수 있다 — 「조수 시작」은 `data-sec`(조수 창이 가로챈다, 이슈 #20243)
     assert re.findall(r'<a class="mi" href="([^"]+)"[^>]*>([^<]+)</a>', menu) == [
-        ("/issues?view=chains", "사슬 보기"), ("/field", "기술지원 시작"), ("/secretary/start", "조수 시작"),
+        ("/issues/stuck", "막힌 이슈"), ("/issues?view=chains", "사슬 보기"), ("/field", "기술지원 시작"), ("/secretary/start", "조수 시작"),
         ("/delegate", "맡길 거리"), ("/merge", "머지 큐 열기")]     # 맡길 거리는 「지금」 묶음에서 왔다(#20145 판 2 판단 20)
     menu = h
     assert "<kbd>n</kbd> 새 이슈" in menu and "<kbd>f</kbd> 필터 칸" in menu and "<kbd>j</kbd>" in menu

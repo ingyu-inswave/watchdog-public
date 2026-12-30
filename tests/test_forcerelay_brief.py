@@ -227,7 +227,7 @@ def test_an_api_session_hands_over_the_handoff_it_saved(boxed, repo):  # noqa: F
 @pytest.mark.parametrize("old", ["claude", "api"])
 def test_the_old_chat_is_offered_only_to_a_session_that_can_open_it(conn, boxed, monkeypatch, name, old):  # noqa: F811
     """새 세션이 어디서 도는지로 가른다. 옛 세션이 API 여도 Claude 로 넘기면 이 머신의 기록을 읽을 수 있다."""
-    monkeypatch.setattr(forcerelay.driver, "pick", lambda conn=None: name)
+    monkeypatch.setattr(forcerelay.driver, "pick", lambda *a, **kw: name)
     if old == "claude":
         conn.execute("UPDATE bg_launch SET driver='' WHERE bg_id='aaaaaaaa'")
         conn.commit()

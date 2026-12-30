@@ -193,7 +193,7 @@ def test_최근_화면은_채운_새_이슈_판을_기억하지_않는다(url, w
     js = ("var box={};var localStorage={getItem:function(k){return box[k]||null},setItem:function(k,v){box[k]=v}};"
           "var top={querySelector:function(){return {textContent:'저장소'}},getAttribute:function(){return ''},appendChild:function(){}};"
           "var document={querySelector:function(){return top}};"
-          f"var location=new URL({json.dumps(url)});(function(){{" + (ui_web / "recent.js").read_text(encoding="utf-8")
+          f"var window={{}},location=new URL({json.dumps(url)});(function(){{" + (ui_web / "recent.js").read_text(encoding="utf-8")
           + "})();console.log(JSON.parse(box['wd.recent'])[0].p);")
     p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr

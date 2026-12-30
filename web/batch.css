@@ -194,6 +194,7 @@
 @media (min-width:701px){
   .bt-form .row-main{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
   .bt-form .row-main>select,.bt-form .row-main>input[type=time]{width:auto;min-width:9em;flex:none}
+  .bt-form .row-main>select{max-width:100%}      /* 긴 모델 이름이 카드 밖으로 안 나가게 */
   .bt-form .row-main>details,.bt-form .row-main>.row-detail,.bt-form .row-main>.flabel{flex-basis:100%}
   .bt-form .btns{justify-content:flex-start}
 }

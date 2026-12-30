@@ -239,7 +239,7 @@ def fail_hit(req, issue, now):
 def rep_hit(rep):
     return {"kind": "rep", "iid": rep["issue_id"], "title": rep.get("title_issue") or "", "rid": rep["id"],
             "rtitle": rep.get("title") or "", "verdict": rep.get("verdict") or "", "at": rep.get("created") or "",
-            "closed": rep.get("state") == "done"}
+            "closed": rep.get("state") == "done", "state": rep.get("state") or "", "done_at": rep.get("issue_done_at") or ""}
 
 
 def _pct(v):

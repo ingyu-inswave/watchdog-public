@@ -81,9 +81,9 @@ def test_정하는_자리도_다른_PC_의_기록은_거울에서_읽는다(lag)
 
 
 # 자기 자신의 거울을 읽어도 되는 자리 — 그리기만 하고, 다음에 다시 그린다. 읽은 것으로 무엇을 보내거나 끄거나 띄우거나 적으면 여기 넣지 말고
-# `transcript.path_sure` 를 써라.
+# `transcript.path_sure` 를 써라. `newround.note` 는 `session-tail`(`forcerelay.tail_main`)이 찍을 것이 있나만 묻는다 — 같은 길로 찾아야 맞다.
 DRAWS = {
-    "forcerelay.tail_main", "merge_queue._session_last", "next_action._transcript_rows", "outpulse.facts", "permask.card_waits",
+    "forcerelay.tail_main", "merge_queue._session_last", "newround.note", "next_action._transcript_rows", "outpulse.facts", "permask.card_waits",
     "plainlist._path", "secretary_board._tail_rows", "sessionchat.issue_glance", "sessionchat.render_fragment", "sessionchat.head_kind", "sessionchat.issue_stamp",
     "sessionchat.session_view", "sessionlist._block_of", "sessionlist._limit_info", "sessionlist._sub_min", "sessionlist._term_of", "sessionlist._transcript_last",
     "sessionlist.collect",

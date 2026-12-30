@@ -1,0 +1,156 @@
+/* 고객 하나의 화면(이슈 #20796, `customer_page.py` 가 그 화면에만 싣는다). 꼴의 정본은 `specs/2026-12-30-customer-20796-mockups/` 다.
+   색은 토큰만, 여백은 4의 배수, 글자는 16·14·12 셋이다. 누르는 자리는 손가락 44px 이 바탕이고 마우스 기기에서만 32px 로 줄인다. */
+#cu,.cu-empty{font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere;outline:0}
+:is(#cu,.cu-empty) :where(:is(h2,h3,p):not(.cu-pan *)){margin:0;padding:0;font-size:inherit;font-weight:inherit;line-height:inherit}
+:is(#cu,.cu-empty) :where(a:not(.cu-pan *)){color:inherit;text-decoration:none}
+#cu :where(b){font-weight:600}
+/* 판(`.cu-pan`)은 폰에서 `#cu` 밖의 시트에 서니 제 바탕을 따로 든다 — 여기 것이 이기면 두 자리의 꼴이 갈린다 */
+#cu :where(button:not(.cu-pan *)){margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#cu [hidden]{display:none}
+#cu :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#cu .msr:where(:not(.cu-pan *)){flex:none;font-size:calc(20px * var(--uz, 1));vertical-align:top}
+:is(#cu,.cu-empty) .cu-meta{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* 메일의 형편 — 서버가 셋을 모두 그리고 뿌리의 `data-mail` 이 하나를 고른다 */
+[data-cu-on]{display:contents}
+#cu[data-mail=wait] [data-cu-on]:not([data-cu-on~=wait]),
+#cu[data-mail=lost] [data-cu-on]:not([data-cu-on~=lost]),
+#cu[data-mail=still] [data-cu-on]:not([data-cu-on~=still]){display:none}
+
+/* ── 카드와 절 ── */
+.cu-back>a{display:inline-flex;align-items:center;gap:2px;max-width:100%;min-height:32px;margin:-4px 0 4px -4px;text-decoration:none}
+.cu-card.card{margin:0 0 12px;padding:0;border-radius:8px;box-shadow:none}
+.cu-sh{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 16px}
+#cu h2{flex:none;font-weight:600}
+.cu-st{display:inline-flex;align-items:center;gap:4px}
+#cu .cu-st .msr,#cu .cu-gh .msr{font-size:calc(16px * var(--uz, 1))}
+#cu .cu-gh{display:flex;align-items:center;gap:4px;min-height:32px;padding:0 16px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);
+  font-variant-numeric:tabular-nums}
+#cu .cu-gh.cu-need{color:var(--warn)}
+.cu-gh .cu-lt,.cu-gh .cu-st{font-weight:400}
+#cu .cu-gh .cu-st{margin-left:8px;vertical-align:middle}
+.cu-sub,.cu-miss{border-top:1px solid var(--border)}
+.cu-sh+.cu-sub,.cu-sh+.cu-miss,.cu-clr+.cu-miss,.cu-clr+.cu-sub,.cu-sh+.cu-w+.cu-sub:has(>.cu-need){border-top:0}
+/* 형편마다 갈리는 글은 `[data-cu-on]` 에 싸여 위의 이웃 고르기에 안 걸린다. `.cu-clr` 는 안 끝난 것이 없을 때만 선다 */
+:is(.cu-clr,[data-cu-on]:has(>.cu-clr))~[data-cu-on]>:is(.cu-miss,.cu-sub),
+.cu-card:not(:has(>.cu-sub,>.cu-w))>[data-cu-on]>:is(.cu-miss,.cu-sub){border-top:0}
+#cu .cu-clr{display:flex;align-items:flex-start;gap:4px;padding:0 16px 12px;color:var(--muted)}
+.cu-clr .msr{color:var(--ok)}
+.cu-card.cu-flat{display:flex;align-items:flex-start;gap:8px;padding:12px 16px}
+.cu-flat>.cu-sh{flex:none;min-height:0;padding:0}
+#cu .cu-flat>.cu-clr{padding:0}
+.cu-miss,.cu-note{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) auto;gap:0 12px;align-items:center;min-height:56px;padding:4px 4px 4px 16px}
+.cu-note{min-height:44px;border-bottom:1px solid var(--border)}
+#cu .cu-note{padding:0 4px 0 16px}
+/* 기록이 하나도 없으면 알림이 카드의 마지막 줄이다 — 카드 테두리와 두 겹이 되지 않게 */
+#cu-past:not(:has([data-cu-pane]))>.cu-note:last-child,#cu-past:not(:has([data-cu-pane],>.cu-note))>[data-cu-on]>.cu-note:last-child{border-bottom:0}
+.cu-note>span:only-child{grid-column:1/-1}
+.cu-miss>.msr,.cu-note>.msr{color:var(--danger)}
+.cu-miss .cu-meta{display:block}
+:is(#cu,.cu-empty) .cu-txb{display:inline-flex;align-items:center;gap:4px;min-height:44px;padding:0 12px;color:var(--accent);font-weight:600;white-space:nowrap}
+#cu .cu-none:where(:not(.cu-pan *)){padding:0 16px 12px;color:var(--muted)}
+#cu .cu-cap:where(:not(.cu-pan *)){padding:12px 16px;border-top:1px solid var(--border)}
+.cu-card.cu-empty{padding:16px}
+.cu-empty .cu-txb{margin:4px 0 -8px -12px}
+
+/* ── 줄 ── 가름줄은 글 앞에서 시작한다 */
+.cu-w{position:relative}
+.cu-w+.cu-w::before,.cu-w+.cu-in>.cu-w:first-child::before,.cu-in+.cu-w::before,[data-cu-chunk]+[data-cu-chunk]>.cu-w:first-child::before,
+.cu-plain+.cu-plain::before{content:"";position:absolute;left:48px;right:0;top:0;border-top:1px solid var(--border)}
+#cu .cu-row{position:relative;display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) auto;gap:0 12px;align-items:center;box-sizing:border-box;
+  width:100%;min-height:56px;padding:8px 16px}
+#cu .cu-plain{grid-template-columns:minmax(0,1fr)}
+.cu-plain+.cu-plain::before{left:16px}
+.cu-row>.msr{color:var(--muted)}
+.cu-row .cu-meta{display:block}
+.cu-row .cu-meta b{color:var(--text)}
+#cu .cu-tl{grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr)}
+.cu-dc{display:none}
+.cu-t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.cu-tl .cu-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 글자를 키워 한 줄에 몇 자 안 들어가면 자르지 않고 늘린다 — 390 폭에서 145% 쯤부터다(em 은 카드의 글자 크기) */
+.cu-card{container:cu-card/inline-size}
+@container cu-card (max-width:18em){
+  .cu-tl .cu-meta{white-space:normal}
+  .cu-t{-webkit-line-clamp:none}
+}
+[data-cu-run] .cu-t{display:flex;align-items:center;gap:4px;overflow:visible}
+#cu [data-cu-run] .cu-t>.msr{color:var(--muted)}
+[data-cu-fold] .msr:last-child{transition:rotate .15s}
+#cu [data-cu-run][aria-expanded=true] .cu-t>.msr,.cu-fold[aria-expanded=true]>.msr{rotate:180deg}
+.cu-runin{background:var(--surface-2)}
+#cu .cu-mon{position:sticky;top:0;z-index:2;display:flex;align-items:center;min-height:32px;padding:0 16px;font-size:calc(12px * var(--uz, 1));font-weight:600;
+  color:var(--muted);background:var(--surface);border-top:1px solid var(--border)}
+#cu [data-cu-chunk]:first-child>.cu-mon:first-child,#cu .cu-note+[data-cu-chunk]>.cu-mon:first-child{border-top:0}
+#cu .cu-fold{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:44px;padding:0 16px;border-top:1px solid var(--border);color:var(--muted)}
+#cu .cu-more{justify-content:center;color:var(--accent)}
+.cu-more>span:first-child{font-weight:600}
+.cu-kinds{display:flex;padding:0 4px;border-bottom:1px solid var(--border);overflow-x:auto;scrollbar-width:none}
+#cu .cu-kinds>button{flex:none;min-width:44px;min-height:44px;padding:0 8px;color:var(--muted);text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
+#cu .cu-kinds>[aria-pressed=true]{color:var(--text);font-weight:600;box-shadow:inset 0 -2px var(--accent)}
+
+/* ── 줄 끝의 단추와 되돌리기 줄 ── */
+#cu .cu-ib{display:grid;place-items:center;width:calc(44px * var(--uz, 1));height:calc(44px * var(--uz, 1));border-radius:8px;color:var(--muted)}
+#cu .cu-new{margin:0 -12px 0 auto}
+.cu-flat>.cu-sh{display:contents}
+#cu .cu-flat .cu-new{order:1;margin-block:-12px}
+.cu-has>.cu-ib{position:absolute;right:4px;top:50%;translate:0 -50%}
+#cu .cu-has>.cu-row{padding-right:calc(56px * var(--uz, 1))}
+#cu .cu-gone{background:var(--surface-2)}
+#cu .cu-gone .cu-row>.msr{color:var(--ok)}
+#cu .cu-row .cu-ud{color:var(--accent)}
+.cu-w .cu-row[aria-busy=true]{opacity:.6}
+#cu .cu-say{padding:4px 16px 8px 48px;background:var(--surface)}
+#cu .cu-say[role=status]{color:var(--muted)}
+#cu .cu-src{padding:0 16px 8px}
+.cu-ph{display:none}
+.cu-w.cu-note::before{content:none}
+#cu .cu-note>.cu-txb{grid-column:3}
+#cu .cu-note>span:has(+.cu-txb){grid-column:1/3}
+
+/* 뜨는 판의 꼴은 `web/cupan.css` 다 — 여기는 이 화면의 줄에 매달리는 자리만 */
+[data-k=todo]>.cu-pop{left:44px;right:auto}
+.cu-card:has(.cu-pop){position:relative;z-index:5}
+.cu-w:has(>.cu-pop){z-index:6}
+.cu-has{-webkit-touch-callout:none}
+@media (pointer:coarse){
+  #cu .cu-has{user-select:none;-webkit-user-select:none}
+}
+
+@media (max-width:1179px) and (pointer:coarse){
+  .cu-pc,#cu .cu-has>.cu-ib,#cu .cu-new{display:none}
+  .cu-ph{display:inline}
+  #cu .cu-has>.cu-row{padding-right:16px}
+  body:has(.top>.stg-back) .cu-back{display:none}
+  .cu-miss{grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr);padding:8px 16px 0}
+  .cu-miss>.msr{align-self:start}
+  #cu .cu-miss>.cu-txb{grid-column:2;justify-self:start;padding:0 12px 0 0}
+}
+body.stage .cu-back{display:none}
+@media (pointer:fine){
+  .cu-sh{min-height:40px}
+  #cu .cu-ib{width:calc(32px * var(--uz, 1));height:calc(32px * var(--uz, 1))}
+  #cu .cu-new{margin-right:-8px}
+  #cu .cu-has>.cu-row{padding-right:calc(44px * var(--uz, 1))}
+  .cu-has>.cu-ib{opacity:0}
+  .cu-has:is(:hover,:focus-within)>.cu-ib,.cu-has>.cu-ib[aria-expanded=true]{opacity:1}
+  #cu .cu-ib:hover{background:var(--surface-2)}
+  .cu-miss,#cu .cu-note{min-height:40px}
+  #cu .cu-row{min-height:48px}
+  #cu .cu-fold{min-height:40px}
+  :is(#cu,.cu-empty) .cu-txb,#cu .cu-kinds>button{min-height:32px}
+  #cu .cu-kinds>button{padding:0 12px}
+  #cu :is(a.cu-row,button.cu-row,.cu-fold,.cu-txb):hover{background:var(--surface-2)}
+  #cu .cu-runin a.cu-row:hover{background:var(--surface)}
+  #cu .cu-kinds>button:hover{color:var(--text)}
+}
+@media (min-width:1180px){
+  .cu-two{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:0 16px;align-items:start}
+  #cu .cu-tl{grid-template-columns:calc(64px * var(--uz, 1)) calc(20px * var(--uz, 1)) minmax(0,1fr)}
+  .cu-dc{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+  .cu-tl .cu-dm{display:none}
+  .cu-t{-webkit-line-clamp:1}
+  [data-cu-run] .cu-t,#cu .cu-fold:not(.cu-more){justify-content:space-between}
+  #cu-past .cu-w::before{left:16px}
+}

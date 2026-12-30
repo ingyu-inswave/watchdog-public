@@ -1,7 +1,12 @@
 """보관 현황 비우기 화면(이슈 #20485 6-2) — 목록·확인·기록·404."""
+import fcntl
+import hashlib
 import json
+import os
 import pathlib
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -10,6 +15,8 @@ import retention
 import retention_clean as rc
 import retention_clean_page as page
 import retention_clean_states as states
+import retention_hand_place as hand_place
+import retention_page
 import ui
 from test_retention_clean import _ready, place  # noqa: F401 — fixture
 
@@ -401,3 +408,261 @@ def test_record_table_names_the_folder_column_only_when_moving(monkeypatch, tmp_
         s = states.Scene(monkeypatch, tmp_path, **spec)
         html = s.record(s.apply())
         assert f"<th>이름</th>{head}<th>결과" in html and other not in html
+
+
+# ── 손 자리가 아닌 자리는 그대로다(이슈 #20846) ────────────────────────────────
+
+PIN = FIXTURES / "retention_clean_delete_markup.json"
+
+
+def test_job_places_render_byte_for_byte_as_before(monkeypatch, tmp_path):
+    """정리 잡이 있는 자리의 몸통(`states.markup`)과 두 CSS 의 지문. 일부러 화면을 바꿨으면 `WD_REPIN=1` 로 이 시험을 돌려 다시 뜬다."""
+    s = states.Scene(monkeypatch, tmp_path)
+    every = states.every_state(s)
+    got = {name: hashlib.sha256(states.markup(s, h).encode()).hexdigest()[:16] for name, h in every.items()}
+    got["CSS 비우기"] = hashlib.sha256(page.CSS.encode()).hexdigest()[:16]
+    got["CSS 보관 현황"] = hashlib.sha256(retention_page.CSS.encode()).hexdigest()[:16]
+    assert all(h.count("<style>") == every["목록 · 선 목록"].count("<style>") for n, h in every.items() if n.startswith("목록"))
+    if os.environ.get("WD_REPIN"):
+        PIN.write_text(json.dumps(got, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    assert got == json.loads(PIN.read_text(encoding="utf-8"))
+
+
+# ── 사람이 고를 때만 지우는 자리(이슈 #20846) ──────────────────────────────────
+
+BANNED = ("정리 잡", "기다리면", "다음 정리")
+
+
+@pytest.fixture
+def hand(monkeypatch, tmp_path):
+    return hand_place.setup(monkeypatch, tmp_path)
+
+
+def _body(html):
+    """화면 글 — 껍데기·CSS·스크립트를 뺀 본문(제목 포함)."""
+    title = re.search(r"<title>(.*?)</title>", html)
+    html = re.sub(r"<style>.*?</style>", "", html, flags=re.S)
+    i = html.index('<div class="rc')
+    return (title.group(1) if title else "") + html[i:html.index("<script", i)]
+
+
+def _text(html):
+    return " ".join(re.sub(r"<[^>]+>", " ", _body(html)).split())
+
+
+def _list(lid):
+    return page.handle_get(f"/retention/clean/vm/{lid}", TOK)[1]
+
+
+def _confirm(lid, **params):
+    return page.confirm_page(TOK, {"key": "vm", "list": lid, **params})
+
+
+def _record(no):
+    return page.handle_get(f"/retention/cleaned/{no}", TOK)[1]
+
+
+def _danger_locked(html):
+    buttons = re.findall(r'<button[^>]*class="btn[^"]*\bdanger\b[^>]*>', html)
+    assert len(buttons) == 1
+    return " disabled" in buttons[0]
+
+
+def test_hand_list_starts_with_nothing_picked(hand):
+    html = _list(hand_place.ready())
+    text = _text(html)
+    assert "가상 PC 디스크 — 지울 것 고르기" in html
+    assert len(_rows(html)) == 2 and len(re.findall(r'<input type="checkbox"[^>]*aria-label="지움', html)) == 2
+    assert not re.search(r'<input type="checkbox"[^>]*\bchecked\b', html)
+    assert '<input type="hidden" name="skip" value="0,1">' in html
+    assert re.search(r'<button type="submit" class="btn rc-go" data-rc-go[^>]*\bdisabled>고른 것 지우기 확인으로</button>', html)
+    for s in ("지울 수 있는 것 2개 · 46.9GB", "가상 PC 1개, 디스크 3개", "여기 서는 것은 " + hand_place.CRITERIA,
+              "안 고르면 그대로 남는다. 관제소가 저절로 지우지 않는다.",
+              "사용 83% · 323.1GB 남음. 모두 지우면 사용 81% · 370.0GB 남음(예상)",
+              "지울 줄의 칸을 켜면 눌린다. 안 고른 것은 그대로 남는다.",
+              "가상 PC win11-studio-t2003 · 디스크 t2003-os 27.2GB · 디스크 t2003a 4.2GB", "디스크 t1866 15.5GB", hand_place.NOTE,
+              "닫힌 지", "36일", "지금은 고를 수 없는 것 2개 · 47.6GB", "다른 가상 PC 가 이 디스크 위에 서 있다 — t2663"):
+        assert s in text, s
+    assert "<th>id</th>" not in html and 'data-needs="0"' in html
+
+
+def test_hand_row_with_a_missing_need_cannot_be_picked(hand):
+    plan = hand_place.plan_of()
+    plan["todo"][0]["needs"] = ["목록에 없는 것"]                      # #2003 이 못 고르면 #1866 도 못 고른다
+    hand[2]["plan"] = plan
+    html = _list(hand_place.ready())
+    assert len(re.findall(r'<input type="checkbox"[^>]*\bdisabled\b', html)) == 2
+    assert "지울 수 있는 것 0개" in _text(html)
+
+
+def test_hand_confirm_names_the_picks_and_the_rest(hand):
+    lid = hand_place.ready()
+    html = _confirm(lid, skip="1")
+    text = _text(html)
+    assert not _danger_locked(html) and '<input type="hidden" name="skip" value="1">' in html
+    assert "1개 · 31.4GB 를 지운다" in text and "안 고른 것 1개 — 그대로 남는다" in text
+    assert "고른 것 #2003 스튜디오 시험 가상 PC win11-studio-t2003 · 디스크 t2003-os 27.2GB" in text
+    assert "되돌릴 수 없다. 휴지통을 거치지 않고 바로 지운다. " + hand_place.HAND["lost"] in text
+    html = _confirm(lid, skip="none")
+    assert not _danger_locked(html) and '<input type="hidden" name="skip" value="none">' in html
+    assert "2개 · 46.9GB 를 지운다" in _text(html)
+
+
+def test_hand_confirm_without_skip_locks_the_button(hand):
+    lid = hand_place.ready()
+    for params in ({}, {"skip": ""}, {"skip": "0,1"}, {"skip": "7"}, {"skip": "x"}):
+        html = _confirm(lid, **params)
+        assert _danger_locked(html), params
+        assert "0개 · 0B 를 지운다" in _text(html), params
+    assert _danger_locked(_confirm(lid, skip="0")) and rc.HAND_NEEDS in _confirm(lid, skip="0")
+
+
+def test_hand_pick_over_http(hand, monkeypatch):
+    """콘솔은 빈 값을 버린다 — 주소와 폼에서 「모두 고름」이 살아남고, 값 없는 누름은 아무것도 못 지우는가."""
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: TOK)
+    lid = hand_place.ready()
+    with LiveConsole() as c:
+        for q in ("", "&skip=", "&skip=0,1"):
+            assert _danger_locked(c.get(f"/confirm?name=retention-clean&key=vm&list={lid}{q}")[1]), q
+        assert not _danger_locked(c.get(f"/confirm?name=retention-clean&key=vm&list={lid}&skip=none")[1])
+        for form in ({"confirm": "1"}, {"confirm": "1", "skip": ""}, {"confirm": "1", "skip": "0"}):
+            assert c.post(f"/op?name=retention-clean&key=vm&list={lid}", form, token=TOK)[0] == 409, form
+        assert len(hand[1]["spawn"]) == 1 and rc.read_record(1) is None          # 재기 하나뿐이다
+        code, loc, _b = c.post(f"/op?name=retention-clean&key=vm&list={lid}", {"confirm": "1", "skip": "none"}, token=TOK)
+    assert code == 303 and loc.endswith("/retention/cleaned/1")
+    assert [i["key"] for i in rc.read_record(1)["start"]["items"]] == ["t2003", "t1866"]
+
+
+def _hand_every_page(monkeypatch, tmp_path, hand):
+    """손 자리의 화면 상태 모두 → {이름: html}."""
+    state = hand[2]
+
+    def ready(**kw):
+        state["plan"] = hand_place.plan_of(**kw)
+        return hand_place.ready()
+
+    def done(skip, results=None, res=None):
+        state["results"], state["res"] = results or {}, res or {}
+        no = int(rc.op_apply("vm", ready(), skip)[0].rsplit("/", 1)[1])
+        rc.run_apply(no)
+        return no
+
+    every = rc.parse_skip("none")
+    out = {"재는 중": _list(rc.op_plan("vm")[0].rsplit("/", 1)[1]), "선 목록": _list(ready())}
+    lid = ready()
+    rc.write_list({**rc.read_list(lid), "ready_at": rc.read_list(lid)["ready_at"] - 601})
+    out["10분 지남"], out["확인 10분 지남"] = _list(lid), _confirm(lid, skip="1")
+    out["0개"] = _list(ready(todo=[]))
+    out["재기 막힘"] = _list(ready(blocked="libvirt 를 못 읽었다"))
+    out["넘침과 못 봄"] = _list(ready(over={"n": 3, "bytes": 10 ** 9}, unseen=2, kept_counts={"켜져 있다": 1},
+                                  early={"n": 1, "bytes": 10 ** 9, "by_horizon": {"n": 1, "bytes": 10 ** 9}}))
+    lid = ready()
+    rc.write_list({**rc.read_list(lid), "status": "failed", "err": "까닭"})
+    out["재기 멈춤"] = _list(lid)
+    lid = ready()
+    out["확인"], out["확인 모두"] = _confirm(lid, skip="1"), _confirm(lid, skip="none")
+    out["확인 값 없음"], out["확인 함께"] = _confirm(lid), _confirm(lid, skip="0")
+    out["확인 목록 없음"] = _confirm("vm-20261221-152400-ffff", skip="1")
+    with open(tmp_path / "vm.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        out["확인 잠금"] = _confirm(lid, skip="1")
+    no = int(rc.op_apply("vm", lid, (1,))[0].rsplit("/", 1)[1])
+    out["확인 이미 씀"] = _confirm(lid, skip="1")
+    monkeypatch.setattr(rc, "unit_alive", lambda unit: True)
+    out["도는 중"] = _record(no)
+    monkeypatch.setattr(rc, "unit_alive", lambda unit: False)
+    out["중간에 멈춤"] = _record(no)
+    out["끝남"] = _record(done((1,)))
+    out["남김과 없음"] = _record(done(every, {"t2003": ("kept", "켜져 있다"), "t1866": ("gone", "벌써 없다")}))
+    out["일부 실패"] = _record(done(every, {"t2003": ("failed", "지우지 못했다")}))
+    out["물러섬"] = _record(done(every, {"t2003": ("", ""), "t1866": ("", "")}, {"busy": True}))
+    out["막힘"] = _record(done(every, {"t2003": ("", ""), "t1866": ("", "")}, {"blocked": "이음을 못 읽었다"}))
+    out["막힘, 일부 한 뒤"] = _record(done(every, {"t1866": ("", "")}, {"blocked": "이음을 못 읽었다"}))
+    return out
+
+
+def test_hand_pages_never_promise_a_sweep(hand, monkeypatch, tmp_path):
+    every = _hand_every_page(monkeypatch, tmp_path, hand)
+    for name, html in every.items():
+        for word in BANNED:
+            assert word not in _body(html), (name, word)
+    said = {name: _text(html) for name, html in every.items()}
+    assert "지워도 되는지 가릴 것을 못 읽어 멈췄다 — libvirt 를 못 읽었다" in said["재기 막힘"] and "아무것도 지우지 않았다." in said["재기 막힘"]
+    assert "본 2개가 모두 남겨 둘 것이다" in said["0개"] and "기준에 닿으면 여기에 줄로 선다. 그때도 관제소가 저절로 지우지 않는다." in said["0개"]
+    assert said["확인 잠금"].count("이 자리를 지우는 일이 이미 돌고 있어 아무것도 지우지 않았다") == 1
+    assert "이 자리를 지우는 일이 이미 돌고 있어 아무것도 지우지 않았다" in said["물러섬"]
+    assert "하나씩 지운다." in said["도는 중"] and "큰 것부터" not in said["도는 중"]
+    assert "본 목록 2개 = 지움 1 + 안 고름 1" in said["끝남"]
+    assert "안 고른 것 1개 — #1866 설치 시험(그대로 있다)" in said["끝남"]
+    assert "남김 — 켜져 있다" in said["남김과 없음"] and "벌써 없다" not in said["남김과 없음"]
+    assert "못 지운 것은 표 맨 위에 까닭과 함께 있다. 다시 재면 아직 남은 것이 목록에 선다." in said["일부 실패"]
+    assert "sudo" not in said["일부 실패"]
+
+
+def test_retention_rows_for_a_hand_place(hand, monkeypatch, tmp_path):
+    html = retention_page.render(token=TOK)
+    text = " ".join(re.sub(r"<[^>]+>", " ", re.sub(r"<style>.*?</style>", "", html, flags=re.S)).split())
+    assert "name=retention-plan&amp;key=vm" in html and "지울 것 고르기</button>" in html and "재 보기만 한다" in text
+    assert "고른 것만 지운다 관제소가 저절로 지우지 않는다." in text
+    assert "「지울 것 고르기」가 있는 자리는 정리 잡이 없다. 고르고 확인한 것만 지운다." in text
+    monkeypatch.setattr(retention, "places", lambda errors=None, known=None: [])
+    assert "지울 것 고르기" not in retention_page.render(token=TOK)
+
+
+def test_hand_record_rows_never_name_a_sweep():
+    def row(start):
+        return retention_page._rec_row({"no": 1, "state": "busy", "counts": {"skipped": 2}, "end": {},
+                                        "start": {"key": "vm", "label": "자리", **start}}, 0, "개수")
+    hand, job = row({"clean_hand": {"lost": "디스크"}}), row({})
+    assert rc.HAND_BUSY in hand and "안 고름 2" in hand and "정리 잡" not in hand and "뺌" not in hand
+    assert "정리 잡이 도는 중" in job and "뺌 2" in job and "안 고름" not in job
+
+
+HAND_JS = r"""
+const { chromium } = require(process.argv[2]);
+const fs = require('fs');
+(async () => {
+  const b = await chromium.launch(), page = await b.newPage(), out = [];
+  await page.setContent(fs.readFileSync(process.argv[3], 'utf8').replace(/<script[\s\S]*?<\/script>/g, ''));
+  await page.addScriptTag({ path: process.argv[4] });
+  const read = () => page.evaluate(() => ({
+    skip: document.querySelector('input[name="skip"]').value, locked: document.querySelector('[data-rc-go]').disabled,
+    label: document.querySelector('[data-rc-go]').textContent, why: document.querySelector('[data-rc-why]').textContent,
+    disk: document.querySelector('[data-rc-disk]').textContent,
+    on: [...document.querySelectorAll('tr.rc-row')].map((r) => r.hasAttribute('data-on')),
+    need: [...document.querySelectorAll('tr.rc-row')].map((r) => r.hasAttribute('data-need')),
+    off: document.querySelectorAll('tr[data-off]').length }));
+  const box = (i) => page.locator('tr.rc-row input').nth(i);
+  out.push(await read());
+  await box(1).check(); out.push(await read());
+  await box(0).check(); out.push(await read());
+  await box(1).uncheck(); out.push(await read());
+  await box(0).uncheck(); out.push(await read());
+  console.log(JSON.stringify(out)); await b.close();
+})();
+"""
+
+PW = os.environ.get("PLAYWRIGHT_MODULE") or os.path.expanduser("~/git/EdgeSquare/tests/e2e/node_modules/playwright")
+
+
+@pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
+def test_hand_script_keeps_the_rules(hand, tmp_path):
+    (tmp_path / "list.html").write_text(_list(hand_place.ready()), encoding="utf-8")
+    (tmp_path / "run.js").write_text(HAND_JS, encoding="utf-8")
+    js = pathlib.Path(__file__).resolve().parent.parent / "web" / "retention_clean.js"
+    r = subprocess.run(["node", str(tmp_path / "run.js"), PW, str(tmp_path / "list.html"), str(js)],
+                       capture_output=True, text=True, timeout=90)
+    assert r.returncode == 0, r.stderr
+    none, under, both, over, again = json.loads(r.stdout)
+    zero = "사용 83% · 323.1GB 남음. 모두 지우면 사용 81% · 370.0GB 남음(예상)"
+    idle = "지울 줄의 칸을 켜면 눌린다. 안 고른 것은 그대로 남는다."
+    ok = "다음 화면에서 한 번 더 확인한다. 안 고른 것은 그대로 남는다."
+    assert none == {"skip": "0,1", "locked": True, "label": "고른 것 지우기 확인으로", "why": idle, "disk": zero,
+                    "on": [False, False], "need": [False, False], "off": 0}
+    assert again == none
+    assert under["locked"] and under["why"] == "함께 골라야 하는 줄이 남았다 — 표시된 줄을 본다."
+    assert under["skip"] == "0" and under["on"] == [False, True] and under["need"] == [True, False]
+    assert both == {"skip": "none", "locked": False, "label": "2개 · 46.9GB 지우기 확인으로", "why": ok,
+                    "disk": "사용 83% · 323.1GB 남음에서 사용 81% · 370.0GB 남음으로(예상)", "on": [True, True], "need": [False, False], "off": 0}
+    assert not over["locked"] and over["label"] == "1개 · 31.4GB 지우기 확인으로" and over["skip"] == "1"

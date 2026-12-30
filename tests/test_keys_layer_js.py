@@ -772,7 +772,7 @@ def _run_prop(parts, body):
 def test_shift_shift_sees_keys_swallowed_at_window_capture():
     """#20257 — Git 화면 행 메뉴는 window 잡기 단계에서 F10·Tab 을 stopPropagation 한다(gitbench.js onKey). 판정이 그 뒤
     자리(document)에서 들으면 다른 글쇠를 못 봐 Shift+F10 → Shift+Tab 이 「Shift 두 번」이 되어 검색 창이 열렸다.
-    Shift 를 홀로 두 번 누르면 지금처럼 연다. Shift 를 누른 채 마우스를 누른 것도 수정키로 쓴 것이다(이슈 #20744 — 「녹음한 생각」에서
+    Shift 를 홀로 두 번 누르면 지금처럼 연다. Shift 를 누른 채 마우스를 누른 것도 수정키로 쓴 것이다(이슈 #20744 — 「아이디어」에서
     사이까지 고르기를 잇달아 하면 검색 창이 떴다)."""
     want = (ui.SEARCH_JS, ui.KBDBASE_JS)
     parts = [p for p in ui.SHELL_JS_PARTS if p in want]

@@ -15,6 +15,7 @@
 - `trusted` 는 DB 를 열지 않는다 — DB 없이 도는 CLI(`bin/repo bind`)도 부른다.
 - 이 파일에는 특정 저장소 키나 개인 경로를 적지 않는다(새 핵심 파일 그물).
 """
+import contextlib
 import copy
 import functools
 import os
@@ -936,6 +937,7 @@ UNDECIDED_NAME = "안 정함"                                       # 빈 키를
 PICK_FIRST = "저장소를 안 정한 이슈다 — 저장소를 먼저 고른다"          # 사람 앞 띄우기의 거절 글(갈림길 2, 카드 없이)
 
 
+@driver.asks_issue
 def launch_cwd(conn, issue_id=None, *, repo=None, executor_id="local", claude_json=None):
     """세션을 띄울 폴더 — 이슈가 있으면 `repo_key_for` 가 고른 저장소, 없으면 부른 쪽이 밝힌 `repo`(없으면 「저장소 없음」의
     중립 작업 폴더)의 `launch_path`. 이슈 없는 발사는 사이트 기본 저장소로 떨어지지 않는다(이슈 #20179). 이슈와 `repo` 를 함께
@@ -1107,17 +1109,20 @@ def names(conn):
     return display_names([(row, declared_label(er)) for row, er in pairs(conn)])
 
 
-def check_pick(conn, key):
+def check_pick(conn, key, model=None):
     """골라도 되는 저장소인가 — 모르는 키이거나 거기서 세션을 못 띄우면 `PickRefused`. 「저장소 없음」(`NO_REPO`)은 등록 행이
-    없어도 모르는 키가 아니다 — 중립 작업 폴더에서 못 띄울 때만 거절한다."""
+    없어도 모르는 키가 아니다 — 중립 작업 폴더에서 못 띄울 때만 거절한다. `model` 은 거기서 띄울 모델이다(`driver.pick`) — 폴더 신뢰는
+    Claude 로 뜰 때만 묻는다."""
     if key != NO_REPO and get(conn, key) is None:
         raise PickRefused(400, key, key, UNKNOWN)
     try:
-        launchable(conn, key)
+        with driver.choosing(None, model) if model else contextlib.nullcontext():
+            launchable(conn, key)
     except NoLaunchRepo as e:
         raise PickRefused(409, key, NO_REPO_NAME if key == NO_REPO else names(conn).get(key, key), e.why) from None
 
 
+@driver.asks_issue
 def check_launch(conn, iid):
     """이슈(인박스 조각도)가 지금 풀리는 저장소에서 세션을 띄울 수 있나 — 못 띄우면 `PickRefused`(409). 이슈를 만들거나 올린 **뒤에**
     거절하면 반쪽이 남으므로 그런 길은 쓰기 앞에서 부른다. 「안 정함」 이슈는 카드 없이 「저장소를 먼저 고른다」(`PICK_FIRST`, 이슈 규칙의

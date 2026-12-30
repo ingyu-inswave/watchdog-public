@@ -193,7 +193,7 @@ def test_beating_survives_a_broken_db(monkeypatch):
         tried.release()
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(lineseat, "BEAT_S", 0.01)
-    monkeypatch.setattr(tracker, "connect", broken)
+    monkeypatch.setattr(tracker, "connect_plain", broken)
     with lineseat.beating(1):
         assert tried.acquire(timeout=10) and tried.acquire(timeout=10)      # 한 번 실패해도 다시 친다
 

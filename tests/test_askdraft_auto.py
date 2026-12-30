@@ -343,7 +343,7 @@ def test_start_replaces_a_queued_auto_row_of_the_same_ask(bob, monkeypatch):
     other = _queue(bob, 6002)
     spawned = []
     monkeypatch.setattr(askdraft, "spawn", lambda rid, runner=None: spawned.append(rid))
-    monkeypatch.setattr(askdraft, "_stop_why", lambda conn, iid: None)
+    monkeypatch.setattr(askdraft, "_stop_why", lambda *a: None)
     rid = askdraft.start(bob, 6001, how="manual")
     assert rid not in (q, other) and spawned == [rid]
     assert (rows(bob, id=q)[0]["state"], rows(bob, id=q)[0]["error"]) == ("error", askdraft.REPLACED)
@@ -357,7 +357,7 @@ def test_start_that_hits_busy_keeps_the_queued_row(bob, monkeypatch):
     put(bob, 6001), put(bob, 6002)
     q = _queue(bob, 6001)
     askdraft._open_running(bob, 6002, how="manual", model="sonnet", now=tracker._now())
-    monkeypatch.setattr(askdraft, "_stop_why", lambda conn, iid: None)
+    monkeypatch.setattr(askdraft, "_stop_why", lambda *a: None)
     with pytest.raises(RuntimeError):
         askdraft.start(bob, 6001, how="manual")
     assert rows(bob, id=q)[0]["state"] == "queued"

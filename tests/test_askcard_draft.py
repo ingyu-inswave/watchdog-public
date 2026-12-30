@@ -12,7 +12,7 @@ import askcard
 import askdraft
 import askcopy
 import tracker
-from test_askcard import _post, _view, ask, bob, card_of, handler, srv  # noqa: F401 — 픽스처를 이 파일에서도 쓴다
+from test_askcard import _op, _post, _view, ask, bob, call, card_of, handler, seqs_of, srv  # noqa: F401 — 픽스처를 이 파일에서도 쓴다
 
 
 def _ago(seconds):
@@ -184,6 +184,27 @@ def test_fragment_draws_the_row_from_the_run_table(bob_page, monkeypatch):
     bob_page.put("error", error="팀 서버에서 요청을 못 읽었다", how="auto")
     d = _draft(bob_page.get())
     assert "팀 서버에서 요청을 못 읽었다" in _text(d) and "저절로" in d and "다시 띄우기" in d
+
+
+def test_lines_an_api_model_wrote_are_not_marked_claude(bob_page, srv, ask):
+    s1 = seqs_of(srv, ask)[0]
+    code, out = call(srv, "bob", "POST", f"/asks/{ask}/draft", {"op_id": _op(), "answers": [{"seq": s1, "answer": "있다 — a.sql 1행"}]})
+    assert code in (200, 201), out
+    bob_page.put("done", model="fake-small")
+    html = bob_page.get()
+    assert ">API 초안</span>" in html and "Claude 초안" not in html
+    bob_page.put("error", model="fake-small", error="서버가 쉰다")          # 다시 띄운 것이 져도 칸의 글은 앞 실행의 것이다
+    assert ">API 초안</span>" in bob_page.get()
+    bob_page.put("done", model="opus")
+    html = bob_page.get()
+    assert ">Claude 초안</span>" in html and ">API 초안</span>" not in html
+
+
+def test_the_changed_draft_message_names_who_changed_it():
+    err = {"text": askcard.WHY["rev_changed"]}
+    show = lambda run: askcard.card(_view("waiting"), me="bob", token="tok", back="", err=err, run=run)
+    assert "그사이 API 모델이 답 초안을 고쳤다" in show({**_run(), "wrote": "fake-small"})
+    assert "그사이 Claude 가 답 초안을 고쳤다" in show(_run())
 
 
 def test_draft_post_refuses_cli_and_session_headers(ask, bob, handler, monkeypatch):

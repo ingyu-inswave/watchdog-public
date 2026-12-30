@@ -18,6 +18,7 @@ import argparse
 import ast
 import fnmatch
 import glob
+import hashlib
 import json
 import os
 import re
@@ -41,6 +42,10 @@ IMAGE_KINDS = ('screen', 'guide')
 TEXT_SUFFIXES = ('.md', '.markdown', '.txt', '.rst', '.adoc')
 # diff_report.IMAGE_SUFFIXES 와 같다(순환을 피하려고 복사했다) — 바꾸면 함께.
 IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp')
+# 「내 PC」를 가리키는 주소(#20826) — 다른 기기에서는 안 열린다. 관제소는 `config.says_here` 로 잰다.
+LOOP_URL_RE = re.compile(r'https?://(?:127(?:\.\d{1,3}){3}|(?:[\w-]+\.)*localhost|0\.0\.0\.0|\[::1?\])(?![\w.-])', re.I)
+# 스킴 없이 포트만 붙인 꼴(`127.0.0.1:8123/x`)까지 — place 글에서만 잰다
+_LOOP_PORT_RE = re.compile(r'(?<![\w.-])(?:127(?:\.\d{1,3}){3}|localhost|0\.0\.0\.0|\[::1?\]):\d', re.I)
 # 전후 칸 요약 한 줄(#1070) — 리포트가 칸 맨 위에 크게 그린다
 SUMMARY_MAX = 120
 RUN_KEYS = ('cmd', 'cwd', 'exit', 'output', 'at', 'head')
@@ -519,6 +524,10 @@ def _pos_int(v):
     return isinstance(v, int) and not isinstance(v, bool) and v > 0
 
 
+def widths_ok(w):
+    return isinstance(w, list) and bool(w) and all(_pos_int(x) for x in w)
+
+
 def repo_widths(repo):
     """저장소 선언 `[proof] widths` → 화면 항목이 잴 폭 목록. 선언이 없으면 None(이슈 #20292).
 
@@ -543,9 +552,66 @@ def repo_widths(repo):
     if sec is None:
         return None
     w = sec.get('widths') if isinstance(sec, dict) else None
-    if not (isinstance(w, list) and w and all(_pos_int(x) for x in w)):
+    if not widths_ok(w):
         raise ProofError([f'{path}: [proof] widths 는 비지 않은 양의 정수 목록이어야 한다'])
     return list(w)
+
+
+def _ask_items(doc, errs):
+    """요청 원문과 항목 목록의 겉모양 → 항목 목록(틀렸으면 빈 목록)."""
+    if not _text(doc.get('request')):
+        errs.append('request: 사용자 원문이 비었다')
+    items = doc.get('items')
+    if not isinstance(items, list) or not items:
+        errs.append('items: 항목이 하나도 없다')
+        return []
+    return items
+
+
+def _ask_item(it, pos, seen, errs):
+    """항목 하나에서 확인자에게 가는 칸(`_ITEM_KEYS`)을 잰다(`one_width` 는 `_one_width`) → 오류 줄 머리, 객체가 아니면 None."""
+    if not isinstance(it, dict):
+        errs.append(f'items[{pos}]: 객체가 아니다')
+        return None
+    iid = it.get('id')
+    if not isinstance(iid, int) or isinstance(iid, bool):
+        tag = f'items[{pos}]'
+        errs.append(f'{tag}: id 는 정수여야 한다')
+    else:
+        tag = f'{iid}번'
+        if iid in seen:
+            errs.append(f'{tag}: id 가 겹친다')
+        seen.add(iid)
+    for key in ('ask', 'where'):
+        if not _text(it.get(key)):
+            errs.append(f'{tag}: {key} 가 비었다')
+    wb = it.get('where_before')
+    if wb is not None and not _text(wb):
+        errs.append(f'{tag}: where_before 는 비울 거면 null 로 둬라')
+    kind = it.get('kind')
+    if not isinstance(kind, str) or kind not in KINDS:
+        errs.append(f'{tag}: 모르는 kind {kind!r} — {", ".join(KINDS)} 중 하나')
+    return tag
+
+
+def _one_width(it, tag, errs):
+    one_w = it.get('one_width')
+    if one_w is not None and not isinstance(one_w, str):
+        errs.append(f'{tag}: one_width 는 한쪽 폭만 잰 까닭(문자열)이어야 한다')
+        return None
+    return one_w
+
+
+def validate_ask(doc):
+    """확인자에게 가는 것(요청 원문과 `_ITEM_KEYS`)만 `validate` 와 같은 규칙으로 잰다 — 세션의 판정과 증거가 없는 항목표가 받는 검사다."""
+    errs, seen = [], set()
+    for pos, it in enumerate(_ask_items(doc, errs), 1):
+        tag = _ask_item(it, pos, seen, errs)
+        if tag is not None:
+            _one_width(it, tag, errs)
+    if errs:
+        raise ProofError(errs)
+    return doc
 
 
 def validate(doc, pdir, stage_keys=None, widths=None):
@@ -555,35 +621,14 @@ def validate(doc, pdir, stage_keys=None, widths=None):
     (사다리가 없거나 줄어든 리포트) stages 키를 재지 않는다. `widths` 는 저장소가 선언한
     화면 폭(`repo_widths`)이다. None 이면 거절 7 을 재지 않는다."""
     errs = []
-    if not _text(doc.get('request')):
-        errs.append('request: 사용자 원문이 비었다')
-    items = doc.get('items')
-    if not isinstance(items, list) or not items:
-        errs.append('items: 항목이 하나도 없다')
-        items = []
+    items = _ask_items(doc, errs)
     seen = set()
     for pos, it in enumerate(items, 1):
-        if not isinstance(it, dict):
-            errs.append(f'items[{pos}]: 객체가 아니다')
+        tag = _ask_item(it, pos, seen, errs)
+        if tag is None:
             continue
-        iid = it.get('id')
-        if not isinstance(iid, int) or isinstance(iid, bool):
-            tag = f'items[{pos}]'
-            errs.append(f'{tag}: id 는 정수여야 한다')
-        else:
-            tag = f'{iid}번'
-            if iid in seen:
-                errs.append(f'{tag}: id 가 겹친다')
-            seen.add(iid)
-        for key in ('ask', 'where'):
-            if not _text(it.get(key)):
-                errs.append(f'{tag}: {key} 가 비었다')
-        wb = it.get('where_before')
-        if wb is not None and not _text(wb):
-            errs.append(f'{tag}: where_before 는 비울 거면 null 로 둬라')
+        _place_errors(it, tag, errs)
         kind, verdict = it.get('kind'), it.get('verdict')
-        if kind not in KINDS:
-            errs.append(f'{tag}: 모르는 kind {kind!r} — {", ".join(KINDS)} 중 하나')
         if verdict not in VERDICTS:
             errs.append(f'{tag}: 모르는 verdict {verdict!r} — {", ".join(VERDICTS)} 중 하나')
         before = _side_files(pdir, it, 'before', tag, errs)
@@ -609,13 +654,11 @@ def validate(doc, pdir, stage_keys=None, widths=None):
             errs.append(f'{tag}: 됨인데 전 증거도, 없는 이유(before.none_reason)도 없다(거절 3)')
         if verdict in ('not_done', 'unverified') and not _text(it.get('reason')):
             errs.append(f'{tag}: {VERDICTS[verdict]}인데 이유(reason)가 없다(거절 4)')
-        got_w, one_w = it.get('widths'), it.get('one_width')
+        got_w = it.get('widths')
         if got_w is not None and not (isinstance(got_w, list) and all(_pos_int(x) for x in got_w)):
             errs.append(f'{tag}: widths 는 잰 폭(양의 정수) 목록이어야 한다')
             got_w = []
-        if one_w is not None and not isinstance(one_w, str):
-            errs.append(f'{tag}: one_width 는 한쪽 폭만 잰 까닭(문자열)이어야 한다')
-            one_w = None
+        one_w = _one_width(it, tag, errs)
         if widths and kind == 'screen' and verdict == 'done' and not _text(one_w):
             missing = [w for w in widths if w not in (got_w or [])]
             if missing:
@@ -647,6 +690,38 @@ def validate(doc, pdir, stage_keys=None, widths=None):
     if errs:
         raise ProofError(errs)
     return doc
+
+
+# 사용자 자리 `place`(#20826) — 리포트의 「어디서 보나」에 서는 글이다. `where` 는 확인자에게 주는 자리(작업하는 동안만 뜨는
+# 사본의 주소, 인증서와 캡처 지시)라 리포트에 싣지 않는다. 발사문에도 `place` 는 안 실린다(`_ITEM_KEYS`).
+PLACE_SEP = ' => '
+PLACE_FORMS = ('"이슈 목록 => /issues"(관제소 화면), "단말 목록 => https://…"(웹 주소), "이슈 => #<번호>", '
+               '"$ watchdog pc"(칠 명령), "설정 > 알림"(글만). 사용자가 열 자리가 없으면 그렇게 적는다: '
+               '"열 화면이 없다. 아래 출력으로 본다"')
+
+
+def split_place(place):
+    """`<글> => <주소>` → (글, 주소). 주소가 없으면 (글, '')."""
+    text, sep, addr = place.rpartition(PLACE_SEP)
+    return (text.strip(), addr.strip()) if sep else (place.strip(), '')
+
+
+def _place_errors(it, tag, errs):
+    place = it.get('place')
+    if not _text(place):
+        errs.append(f'{tag}: place 가 비었다 — 배포 뒤 사용자가 이 결과를 볼 자리를 적어라(where 는 확인자 몫이라 '
+                    f'리포트에 안 나온다). 꼴: {PLACE_FORMS}(거절 8)')
+        return
+    if LOOP_URL_RE.search(place) or _LOOP_PORT_RE.search(place):
+        errs.append(f'{tag}: place 에 이 PC 에서만 열리는 주소(127.0.0.1·localhost)가 있다 — 사용자는 다른 기기에서 본다. '
+                    f'운영 관제소의 같은 화면이면 "<화면 이름> => /<경로>", 사본에만 있는 자리면 주소 없이 글로 적어라(거절 8)')
+        return
+    text, addr = split_place(place)
+    if not text:
+        errs.append(f'{tag}: place 의 => 앞 글이 비었다(거절 8)')
+    if addr and not (re.fullmatch(r'https?://\S+|#\d+', addr)
+                     or re.fullmatch(r'/(?!(?:home|tmp|var|etc|usr|opt|root|mnt)/)[A-Za-z][A-Za-z0-9_\-./?=&#%]*', addr)):
+        errs.append(f'{tag}: place 의 => 뒤 주소 꼴을 모른다({addr}) — 꼴: {PLACE_FORMS}(거절 8)')
 
 
 STATE_LABEL = {'confirmed': '확인됨', 'conflict': '엇갈림', 'session_only': '세션만 확인',
@@ -758,7 +833,8 @@ def _checker_view(it, rnd, prov):
         return 'unverified', view
     asked = {p.get('id'): p for p in (rnd['prompt'] or {}).get('items') or []
              if isinstance(p, dict)}
-    if any(asked.get(it['id'], {}).get(k) != it.get(k) for k in _ITEM_KEYS):
+    judged = rnd.get('judged')      # 상자 밖의 관제소가 출처와 증거를 이미 쟀다(`proof_box`)
+    if not judged and any(asked.get(it['id'], {}).get(k) != it.get(k) for k in _ITEM_KEYS):
         view['why'] = f'{rnd["n"]}회차 뒤에 요청이나 자리가 바뀌었다'
         return 'unverified', view
     entry = next((e for e in rnd['result']['items'] if e.get('id') == it['id']), None)
@@ -769,6 +845,9 @@ def _checker_view(it, rnd, prov):
     view.update(raw=raw, saw=entry.get('saw'), reason=entry.get('reason'),
                 before=_abs_files(rnd['dir'], entry.get('before')),
                 after=_abs_files(rnd['dir'], entry.get('after')))
+    if judged:
+        view['why'] = entry.get('why')
+        return raw if raw in VERDICTS else 'unverified', view
     if raw not in VERDICTS:
         view['why'] = f'확인자 판정 {raw!r} 을 모른다'
         return 'unverified', view
@@ -880,12 +959,21 @@ PROMPT_TEMPLATE_VERSION = 1
 CAPTURE_CMD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'capture')
 
 
+def ask_doc(doc):
+    """항목표에서 확인자에게 가는 것만 — 요청 원문과 `_ITEM_KEYS`. 세션의 판정과 증거는 없다."""
+    return {'request': doc['request'], 'items': [{k: it.get(k) for k in _ITEM_KEYS} for it in doc['items']]}
+
+
+def ask_sum(doc):
+    """`ask_doc` 의 sha256 — 상자(API 세션)가 확인받은 항목표와 리포트의 항목표가 같은지 댄다."""
+    return prompt_sum(json.dumps(ask_doc(doc), ensure_ascii=False, sort_keys=True))
+
+
 def prompt_data(doc, pdir, n, widths=None):
     """발사문을 다시 그릴 재료. capture 경로까지 담는다 — 리포트를 머지 뒤 다른
     자리의 도구로 다시 만들어도 같은 글이 나와야 출처 확인이 선다. 저장소가 화면 폭을
     선언했으면(`repo_widths`) `widths` 도 싣는다 — 선언이 없으면 키가 없고 글은 예전 그대로다."""
-    data = {'template': PROMPT_TEMPLATE_VERSION, 'round': n, 'request': doc['request'],
-            'items': [{k: it.get(k) for k in _ITEM_KEYS} for it in doc['items']],
+    data = {'template': PROMPT_TEMPLATE_VERSION, 'round': n, **ask_doc(doc),
             'result_dir': os.path.join(os.path.realpath(pdir), 'check', str(n)),
             'capture': CAPTURE_CMD}
     if widths:
@@ -986,6 +1074,11 @@ def make_prompt(pdir, widths=None):
     doc = load_items(pdir)
     _warn_where(doc, pdir)
     doc = validate(doc, pdir, widths=widths)
+    return write_round(doc, pdir, widths)
+
+
+def write_round(doc, pdir, widths=None):
+    """잰 항목표로 다음 회차 폴더와 prompt.json 을 만든다 → (N, 발사문)."""
     rounds = list_rounds(pdir)
     n = rounds[-1] + 1 if rounds else 1
     d = os.path.join(pdir, 'check', str(n))
@@ -1022,8 +1115,9 @@ def _epoch(ts):
 def read_record(jsonl):
     """subagent 기록 → 첫 메시지 글, 첫/끝 시각(epoch), 도구 호출 [(이름, 입력, cwd)].
 
-    cwd 는 그 호출을 담은 줄에 기록이 적은 작업 자리다 — 상대경로를 풀 때 쓴다(없으면 None)."""
-    rec = {'path': jsonl, 'first_text': None, 'first': None, 'last': None, 'uses': []}
+    cwd 는 그 호출을 담은 줄에 기록이 적은 작업 자리다 — 상대경로를 풀 때 쓴다(없으면 None). agent 는 `claude --agent` 로 뜬
+    세션의 기록에만 있는 에이전트 이름이다."""
+    rec = {'path': jsonl, 'first_text': None, 'first': None, 'last': None, 'uses': [], 'agent': None}
     with open(jsonl, encoding='utf-8', errors='replace') as f:
         for line in f:
             try:
@@ -1036,6 +1130,8 @@ def read_record(jsonl):
             if t is not None:
                 rec['first'] = t if rec['first'] is None else rec['first']
                 rec['last'] = t
+            if d.get('type') == 'agent-setting':
+                rec['agent'] = d.get('agentSetting')
             msg = d.get('message')
             if not isinstance(msg, dict):
                 continue
@@ -1083,6 +1179,36 @@ def find_records(prompt_text, session_id=None):
         if hits:
             return sorted(hits, key=lambda r: r['last'] or 0, reverse=True)
     return []
+
+
+# 관제소가 상자(API 세션)에서 받은 항목표를 두는 자리(`proofask`) — `<뿌리>/<이슈>/<회차>/` 하나가 증거 자리 하나다. 그 확인자는
+# subagent 가 아니라 관제소가 `claude --agent` 로 띄운 세션이고, 어느 세션인지는 관제소가 `launch.json` 에 적는다.
+ASK_DIR, LAUNCH = 'proof-ask', 'launch.json'
+_SID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+
+def ask_root():
+    return os.path.join(os.environ.get('WATCHDOG_HOME') or os.path.expanduser('~/.watchdog'), ASK_DIR)
+
+
+def is_asked(pdir):
+    """관제소가 만든 증거 자리인가. `launch.json` 은 여기서만 믿는다 — 다른 증거 자리의 것은 세션이 손으로 쓸 수 있다."""
+    rel = os.path.relpath(os.path.realpath(pdir), os.path.realpath(ask_root())).split(os.sep)
+    return len(rel) == 2 and all(p.isdigit() for p in rel)
+
+
+def prompt_sum(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def launched_records(pdir, n, prompt_text):
+    """`launch.json` 이 가리키는 세션의 기록 — 이 회차의 이 발사문으로, 확인자 정의로 떴고 첫 메시지가 발사문과 같을 때만."""
+    d, _err = _read_json(os.path.join(pdir, LAUNCH))
+    if not isinstance(d, dict) or d.get('n') != n or d.get('sum') != prompt_sum(prompt_text) \
+            or not isinstance(d.get('sid'), str) or not _SID.fullmatch(d['sid']):
+        return []
+    recs = [read_record(p) for p in glob.glob(os.path.join(projects_dir(), '*', d['sid'] + '.jsonl'))]
+    return [r for r in recs if r['agent'] in CHECKER_TYPES and (r['first_text'] or '').strip() == prompt_text.strip()]
 
 
 def _written(rec, result_path):
@@ -1281,13 +1407,17 @@ _PATH_KEYS = {'Read': ('file_path',), 'Write': ('file_path',), 'Edit': ('file_pa
 class _Reach:
     """증거 자리 뿌리와 자기 회차 — 경로가 뿌리 안이면서 회차 밖(닿으면 안 되는 곳)인지 잰다.
 
-    뿌리는 받은 모양과 실경로 두 벌로 잰다 — 조상에 심링크가 끼면 둘이 다르다."""
+    뿌리는 받은 모양과 실경로 두 벌로 잰다 — 조상에 심링크가 끼면 둘이 다르다. 관제소가 만든 증거 자리는 회차마다 폴더가 따로라
+    그 묶음(`ask_root`) 전체를 뿌리로 본다 — 앞 회차의 결과도 읽으면 안 된다."""
 
     def __init__(self, pdir, n):
         self.home = os.path.expanduser('~')
-        self.n = str(n)
-        self.roots = sorted({os.path.abspath(pdir), os.path.realpath(pdir)})
-        self.pairs = [(r, os.path.join(r, 'check', self.n)) for r in self.roots]
+        roots, self.own = {os.path.abspath(pdir), os.path.realpath(pdir)}, ['check', str(n)]
+        if is_asked(pdir):
+            self.own = os.path.realpath(pdir).split(os.sep)[-2:] + self.own
+            roots = {os.path.abspath(ask_root()), os.path.realpath(ask_root())}
+        self.roots = sorted(roots)
+        self.pairs = [(r, os.path.join(r, *self.own)) for r in self.roots]
         self.tails = {}                         # thin 이 이미 잰 자리
         forms = set(self.roots)
         for h in {self.home, os.path.realpath(self.home)}:
@@ -1361,9 +1491,9 @@ class _Reach:
             if not all(fnmatch.fnmatchcase(a, p) for a, p in zip(rs, parts)):
                 continue                        # 갈라졌다 — 이 뿌리에는 안 닿는다
             rest = parts[len(rs):]
-            if rest in ([], ['check']):
+            if len(rest) < len(self.own) and rest == self.own[:len(rest)]:
                 return None
-            touch, out = True, out or rest[:2] != ['check', self.n]
+            touch, out = True, out or rest[:len(self.own)] != self.own
         return touch, out
 
     def judge(self, path, deep=False):
@@ -1400,7 +1530,7 @@ class _Reach:
             if (i, j) not in memo:
                 if j == len(rs):
                     rest = ps[i:]
-                    res = not (len(rest) >= 2 and rest[0] == 'check' and rest[1] == self.n)
+                    res = rest[:len(self.own)] != self.own
                 elif i == len(ps):
                     res = None                  # 뿌리의 조상에서 끝났다 — 뿌리 안에 안 닿는다
                 elif ps[i] == '**':
@@ -2822,7 +2952,8 @@ def provenance(pdir, n, session_id=None):
         return fail('출처 확인 안 됨 — prompt.json 이 없다')
     if rnd['result'] is None:
         return fail('독립 확인 없음 — ' + (rnd['error'] or '결과 파일이 없다'))
-    recs = find_records(render_prompt(rnd['prompt']), session_id)
+    text = render_prompt(rnd['prompt'])
+    recs = launched_records(pdir, n, text) if is_asked(pdir) else find_records(text, session_id)
     if not recs:
         return fail('출처 확인 안 됨 — 발사문이 같은 확인자 기록을 못 찾았다')
     result_path = os.path.join(rnd['dir'], 'result.json')
@@ -2853,6 +2984,10 @@ def assess(pdir, session_id=None, stage_keys=None, widths=None):
     """증거 자리 하나 → evaluate 결과. 리포트와 `proof status` 가 이것 하나를 부른다.
     `widths` 는 저장소 선언 폭(`repo_widths`) — 거절 7 을 잰다."""
     doc = validate(load_items(pdir), pdir, stage_keys, widths)
+    import proof_box
+    if proof_box.here():
+        rounds, prov, asked = proof_box.round_of(pdir, doc)
+        return {**evaluate(doc, pdir, rounds, prov), 'asked': asked}
     rounds = [load_round(pdir, n) for n in list_rounds(pdir)]
     prov = provenance(pdir, rounds[-1]['n'], session_id) if rounds else {}
     return evaluate(doc, pdir, rounds, prov)
@@ -2901,6 +3036,11 @@ def main(argv=None):
     sp = sub.add_parser('prompt', help='다음 회차를 만들고 독립 확인자 발사문을 찍는다')
     sp.add_argument('dir')
     sp.add_argument('--repo', default='.', help='화면 폭 선언([proof] widths)을 읽을 저장소')
+    sp.add_argument('--issue', help='API 세션의 상자에서만: 청할 이슈 번호(기본: 증거 자리의 이름)')
+    sw = sub.add_parser('wait', help='API 세션의 상자에서만: 관제소에 청한 독립 확인의 답을 받는다')
+    sw.add_argument('dir')
+    sw.add_argument('--sec', type=int, default=600, help='기다릴 초(기본 600, 1800 까지)')
+    sw.add_argument('--issue', help='이슈 번호(기본: 증거 자리의 이름)')
     ss = sub.add_parser('status', help='상태 표, 출처 확인, 공통 한 줄을 리포트 없이 본다')
     ss.add_argument('dir')
     ss.add_argument('--verdict', default='(판정 미기재)', help='공통 한 줄에 넣을 판정 문장')
@@ -2913,7 +3053,13 @@ def main(argv=None):
             for side in ('before', 'after'):
                 os.makedirs(os.path.join(path, side), exist_ok=True)
             print(path)
+        elif a.cmd == 'wait':
+            import proof_box
+            return proof_box.wait(os.path.expanduser(a.dir), a.sec, a.issue)
         elif a.cmd == 'prompt':
+            import proof_box
+            if proof_box.here():
+                return proof_box.ask(os.path.expanduser(a.dir), repo_widths(os.path.abspath(a.repo)), a.issue)
             n, text = make_prompt(os.path.expanduser(a.dir), repo_widths(os.path.abspath(a.repo)))
             print(text)
             print(f'(회차 {n}) 위 글을 한 글자도 고치지 말고 Agent 도구 prompt 로 넘겨라 — '
@@ -2927,4 +3073,5 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    sys.modules['proof'] = sys.modules['__main__']      # `proof_box` 가 이 모듈을 다시 싣지 않게(두 벌이면 `ProofError` 를 못 받는다)
     sys.exit(main())

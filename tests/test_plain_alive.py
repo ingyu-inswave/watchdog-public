@@ -200,6 +200,7 @@ def test_failed_merge_target_is_told_to_the_chat(conn, chat, quiet):
     src = tracker.create(conn, "머지될 이슈", size="S")
     rid = tracker.merge_req_create(conn, src, "b", "초록", repo="claude")
     tracker.merge_req_mark(conn, rid, "failed", "")
+    tracker.add_log(conn, src, f"[머지 수리 넘김] b (큐 {rid}) — 다시 띄우지 못했다")     # 수리가 넘어가야 알린다(이슈 #20837)
     tracker.add_dep(conn, chat, src)
     _tag(conn, chat, batch.WAIT_MERGE_TAG)
     assert batch.notice_failed_merge_waits(conn) == {"waiters": 1, "requests": 1}

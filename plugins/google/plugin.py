@@ -6,7 +6,9 @@
   조각 둘, 폼 POST 셋, 이슈 상세 채팅 카드 조각, 발사 프롬프트 조각.
 - 달력: 표 하나(`cal_event`)와 이슈 삭제 정리 훅, 화면 하나(일정 상세 — 옛 `/calendar` 는 콘솔이 `/plan` 으로 302), 일정 화면
   `/plan` 의 보기 셋(월·주·일, `reg.view` — #2348 판 3), 폼 POST 둘(이슈 등록, 일정 이동·새로·삭제),
-  전 화면 스크립트(`web/caldrag.js`), 일정 임박 tick, 설정 둘. 메뉴 칸은 없다.
+  전 화면 스크립트(`web/caldrag.js`), 일정 임박 tick, 설정 셋. 메뉴 칸은 없다.
+- 지난번 이야기: 표 하나(`premeet`)와 설정 넷, 일정 한 장(접두 `/assist/meet/`), 기록과 고객 이름(`/assist/meet`), 그 조각 넷,
+  고치는 JSON POST 셋, 설정 카드의 링크 한 줄, 5분 일이 부르는 JSON POST 둘(이슈 #20789).
 - 비서·브리핑: 화면 조각 열(비서 일정·메일·채팅과 메일 본문), 비서 화면과
   메일 상세(접두), 브리핑 목록과 보기(접두 — 리포트 바이트는 `REPORT_VIEW_HEADERS` 머리로), 폼 POST 넷
   (메모, 비서 일정 둘, 메일→이슈), 배치 잡 다섯(`gjobs.py`), 메뉴 한 줄(「챙기기」 묶음의 알림 뒤 비서, 단축키 `s`).
@@ -33,17 +35,23 @@ import cal_source  # noqa: E402
 import calendar_page  # noqa: E402
 import calsync  # noqa: E402
 import chat  # noqa: E402
+import custprov  # noqa: E402
+import draftbox  # noqa: E402
 import gjobs  # noqa: E402
 import gscreens  # noqa: E402
+import premeet  # noqa: E402
+import premeet_page  # noqa: E402
 
 # 설정 그룹(⑥) — 핵심 GROUPS 에 없어 플러그인이 낸다. 핵심 그룹 뒤에 선다.
 _CAL_GROUP = ("cal", "달력·동기화")
+_PREMEET_GROUP = ("premeet", "지난번 이야기")
 
 
-# 달력 설정 둘의 정의는 읽는 쪽(`cal_source`)이 든다 — 읽는 모듈이 이 모듈(`calsync` 를 부른다)을 못 부르니
+# 달력 설정의 정의는 읽는 쪽(`cal_source`)이 든다 — 읽는 모듈이 이 모듈(`calsync` 를 부른다)을 못 부르니
 # 정의를 한 단계 아래에 두고 여기서는 이름만 건다(이슈 #20575: 값은 `defaults.resolve_spec` 으로 읽는다).
 CAL_OVERLAY = cal_source.CAL_OVERLAY
 CAL_WORK_ID = cal_source.CAL_WORK_ID
+CAL_LEAD = cal_source.CAL_LEAD
 
 
 def register(reg):
@@ -66,6 +74,9 @@ def register(reg):
     reg.post("/chat/unsubscribe", gscreens.form(lambda f: chat.handle_unsubscribe(f)))
     reg.fragment("issue.chat_card", lambda token, iid: chat.issue_card(token, iid))
     reg.prompt_piece("issue_chat", lambda iid: chat.prompt_block(iid))
+    reg.provider("mail_draft", draftbox)     # 회의록 회신 초안을 임시보관함에(이슈 #20788)
+    reg.provider("customer_mail", custprov)          # 고객 화면의 메일과 다가오는 일정(이슈 #20796)
+    reg.provider("customer_event", custprov.event)
     # ── 달력(이사 커밋 2) ──
     reg.schema(calsync.SCHEMA, on_issue_delete=lambda conn, iid: calsync.purge_issue(conn, iid))
     for v in calendar_page.plan_views():            # 월·주·일 — 일정 화면의 보기 셋(이슈 #2348 판 3)
@@ -84,6 +95,23 @@ def register(reg):
     reg.tick("calendar", lambda now: cal_soon.calendar_tick(now))
     reg.setting(CAL_OVERLAY, group=_CAL_GROUP)
     reg.setting(CAL_WORK_ID, group=_CAL_GROUP)
+    reg.setting(CAL_LEAD, group=_CAL_GROUP)
+    # ── 지난번 이야기(이슈 #20789) ──
+    reg.schema(premeet.SCHEMA)
+    for spec in (premeet.ON, premeet.LEAD_MIN, premeet.ALLDAY_AT, premeet.MAIL_DAYS):
+        reg.setting(spec, group=_PREMEET_GROUP)
+    reg.prefix("/assist/meet/", premeet_page.sheet_page)
+    reg.get("/assist/meet", premeet_page.log_page)
+    reg.get("/fragment/premeet", premeet_page.sheet_fragment)
+    reg.get("/fragment/premeet-log", premeet_page.log_fragment)
+    reg.get("/fragment/premeet-pick", premeet_page.pick_fragment)
+    reg.get("/fragment/premeet-mail", premeet_page.mail_fragment)
+    reg.post("/assist/meet/fix", premeet_page.fix_post, "json")
+    reg.post("/assist/meet/names", premeet_page.names_post, "json")
+    reg.post("/assist/meet/names/delete", premeet_page.drop_post, "json")
+    reg.fragment("settings.tail", lambda gid: premeet_page.settings_link() if gid == _PREMEET_GROUP[0] else "")
+    reg.post("/assist/meet/make", premeet_page.make_post, "json")
+    reg.post("/assist/meet/told", premeet_page.told_post, "json")
     # ── 비서·브리핑(이사 커밋 3) ──
     for name, fn in gscreens.FRAG_ROUTES.items():       # 조각 열 — 이름 → 페이지 함수 표
         reg.get(f"/fragment/{name}", fn)

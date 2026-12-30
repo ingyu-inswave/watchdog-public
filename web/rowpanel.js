@@ -33,7 +33,8 @@
   var GUARD_MS=1000;      /* 같은 행의 주 동작을 다시 받지 않는 시간 — 접힘(300ms)이 끝나기 전에 오는 연타·반복 */
   function phone(){return !!(window.matchMedia&&matchMedia(PHONE).matches);}
   function sheetMode(){return phone()&&!!window.esqSwipe&&!!window.esqSheet;}
-  function shown(el){return !!el&&el.getClientRects().length>0;}
+  /* 닫힌 접이 안의 행은 좌표가 살아 있어 checkVisibility 로도 본다(web/kbdbase.js 와 같은 판정) */
+  function shown(el){return !!el&&el.getClientRects().length>0&&(!el.checkVisibility||el.checkVisibility());}
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function units(row){return [].slice.call(row.querySelectorAll(UNITS));}
   function hits(el){return [el].concat([].slice.call(el.querySelectorAll(HIT))).filter(function(x){return x.matches(HIT);});}

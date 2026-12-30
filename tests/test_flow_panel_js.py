@@ -26,6 +26,10 @@ import fs from 'fs';
 const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), ORIGIN = 'https://wd.test', out = {};
 const b = await chromium.launch();
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/* 늦추지 않은 진단은 「전환 안에 온 것」이다 — web/flow.js 의 300ms 를 실제 시계로 재면 느린 기계에서는 늘 늦은 것이 된다(이슈 #20816). 그 문턱을 넓힌
+   쪽을 주고, 300ms 자체는 `late` 를 준 장면이 원래 쪽으로 잰다 */
+const QUICK = P.page.replace(/var FAST = 300;/, 'var FAST = 1e9;');
+if (QUICK === P.page) throw new Error('web/flow.js 에 FAST = 300 이 없다');
 /* o: {late 진단이 오는 ms, fail 진단을 처음 몇 번 실패시키나, phone} */
 async function open(o = {}){
   const ctx = await b.newContext(o.phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1280, height: 700 } });
@@ -43,7 +47,7 @@ async function open(o = {}){
     let m = /^\/issues\/(\d+)\/(panel|diag)$/.exec(u.pathname);
     if (m && m[2] === 'diag') { if (o.late) await wait(o.late); return fails-- > 0 ? html('x', 500) : html(P.diags[m[1]]); }
     if (m) return html(P.panels[m[1]]);
-    return u.pathname === '/issues' ? html(P.page) : u.pathname === '/issues/flow' ? html(P.list) : html('', 404);
+    return u.pathname === '/issues' ? html(o.late ? P.page : QUICK) : u.pathname === '/issues/flow' ? html(P.list) : html('', 404);
   });
   const page = await ctx.newPage();
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));

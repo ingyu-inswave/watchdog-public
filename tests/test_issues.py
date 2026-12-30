@@ -120,7 +120,7 @@ def test_detail_escapes_and_renders_body():
     code, html = issues.render_issue_detail("TOK", iid)
     assert code == 200
     # md_html 은 '#' 를 <h3> 로 낸다(2026-08-11 실측 — <h1> 아님)
-    assert "<h3>머리말</h3>" in html
+    assert '<h3 id="sec-머리말" data-lv="1">머리말</h3>' in html
     assert "<b>x</b>" not in html      # 본문 안 HTML 은 escape-first 로 죽는다
     assert "&lt;b&gt;x&lt;/b&gt;" in html
 

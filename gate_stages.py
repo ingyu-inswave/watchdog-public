@@ -11,15 +11,15 @@
 실패가 아니다 — 개인 묶음이 없는 사본의 `plugin-personal`. 발행 게이트 `pubgate` 의 건너뜀만 실패로 친다: 고객사 대조를
 못 해 큐 마크가 빠지고 머지가 빨강이다 — `_SKIP_IS_FAIL`) 은 그 레인이 **끝난 뒤** 한 번
 찍힌다(레인 안에서는 아무것도 안 찍는다). 그래서 레인 줄을 받은 때가 그 단계의 끝이고, 다음 번호 단계의 시작이다.
-첫 번호 단계(claude 는 `짧은점검`)는 게이트 명령 시작에 연다. `짧은점검` 이나 발행 게이트가 지면 claude-test 는 나머지
-레인을 돌지 않는다 — 미리 연 다음 칸은 줄이 안 와서 「안 함」(`close`)으로 닫힌다. 같이 도는 레인만 졌으면 실패한 단계는
+첫 번호 단계(claude 는 `짧은점검`)는 게이트 명령 시작에 연다. `짧은점검` 이나 발행 게이트가 지면 claude-test 는 나란히 돌던 나머지
+레인을 끊고 그 줄을 찍지 않는다 — 미리 연 다음 칸은 줄이 안 와서 「안 함」(`close`)으로 닫힌다. 같이 도는 레인만 졌으면 실패한 단계는
 첫 번호 단계 `짧은점검` 이다(그 레인들이 짧은 점검의 몫이다 — 안 그러면 머지 화면이 「단계 모름」이다, 이슈 #20121).
 레인 사이 순서는 기본 목록(결정 6)을 따른다 — 목록 밖 이름(프로젝트 플러그인이 늘어 `plugin-a-b` 가 된 경우)이 오면
 미리 연 칸의 시작을 넘겨받는다. 같이 도는 레인(발행 게이트 `pubgate` 와 `개인점검`, 화자 식별 시험 `spk` — claude-home 갈래는 `laptop-run` 과 `pubgate`)은 게이트
 시작에 열고, 줄은 겹쳐 돈 레인이 끝난 뒤(join) 찍히므로 끝은 받은 때가 아니라
 「시작 + 그 줄의 `in N s`」(받은 때보다 늦으면 받은 때)다. 건너뛴 레인은 잰 시간이 없어 시작이 곧 끝이다. 정직한 근사다: 레인 줄 사이 시각은 claude-test 가
 줄을 내보낸 때이고, 머지 워커가 `PYTHONUNBUFFERED=1` 로 띄워야 레인이 끝날 때마다 줄이 온다(`merge_worker._gate_env`).
-짧은 점검 뒤의 레인은 모두 함께 돌고 줄만 정해진 차례로 온다(이슈 #20770). 그래서 관제소 레인 `pytest` 의 칸이 곧 전체 시험의 시간이고,
+짧은 점검까지 모든 레인이 함께 돌고 줄만 정해진 차례로 온다(이슈 #20770·#20816). 그래서 관제소 레인 `pytest` 의 칸은 짧은 점검이 끝난 뒤 남은 시간이고,
 그 뒤 칸들은 관제소 레인보다 먼저 끝났으면 0초에 가깝다. 그 레인이 실제로 돈 시간은 줄의 `in N s` 다.
 
 **claude-quick**(`bin/claude-test --only precheck`, 이슈 #20121 판 3): claude 와 같은 줄이고 번호 단계가 `짧은점검` 하나다.
@@ -40,6 +40,14 @@ claude 갈래로 읽으면 돌지도 않은 `pytest` 칸이 초록 게이트에�
 뒤 단계 표지가 오면 건너뛴 단계는 시작=끝인 끝남으로 둔다(태스크가 돌았는지 출력으로는 모른다).
 `> Task … FAILED` 는 그 태스크의 단계를, 다른 `FAILED` 태스크는 도는 단계를 실패로 표시한다. `BUILD FAILED` 인데
 실패 표시가 하나도 없으면 도는 단계가 실패다.
+`[esq-test] 옆줄에서 함께 돈다` 줄이 있는 로그(EdgeSquare #2684, 이슈 #20819)는 규칙이 다르다. gradle 둘이 함께 돌고, 옆줄(jsTest 와
+4.2.1 컴파일)의 출력은 앞줄(Java 시험)이 끝난 뒤 한꺼번에 붙는다. 그 줄이 없는 로그는 위 규칙 그대로 읽는다.
+  - `test` 는 `:webapp-manager:test` 만 연다(`--parallel` 이라 다른 모듈의 시험이 컴파일 도중에 나온다). 다른 모듈의 시험이
+    지면 실패 단계는 `test` 다.
+  - `BUILD …` 줄은 gradle 마다 나오니 보지 않는다. `앞줄 rc=<n>` 이 앞줄의 도는 단계를, `jsTest rc=<n>` 이 jsTest 를 닫는다.
+    판정 블록의 머리는 `esq-test 요약` 줄이다.
+  - jsTest 의 시각은 `[task-time]` 줄의 것이다(받은 때로는 0초다). 그래서 앞 단계들과 겹친다. 받은 때를 모르는 자리(원격
+    게이트)에서는 다른 단계처럼 비워 둔다.
 
 그 밖의 게이트 명령은 단계를 못 가른다(빈 갈래) — 화면은 「준비 · 게이트 · 올리기」 셋으로 접는다(결정 33).
 """
@@ -50,7 +58,7 @@ PREP, UPLOAD = "준비", "올리기"
 GENERIC_GATE = "게이트"
 DEFAULT_STAGES = {
     # 관제소 작업 레포 게이트(이슈 #2294 판 A 작업 4, spec 3.4) — 훅·laptop-run 레인은 claude-home 게이트로 갔다
-    # 짧은 점검이 맨 앞이고 지면 나머지는 돌지 않는다(이슈 #20121)
+    # 짧은 점검이 맨 앞이고 지면 나머지는 끊긴다(이슈 #20121·#20816)
     "claude": (PREP, "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report",
                "off-plugins", "door", UPLOAD),
     "claude-quick": (PREP, "짧은점검", UPLOAD),
@@ -77,9 +85,14 @@ _CLAUDE_NOT_STAGE = ("판정", "경고")
 # 건너뜀이 곧 실패인 레인(머리말) — 그 밖 레인의 건너뜀은 끝남으로 친다(이슈 #2294 판 A 작업 4 리뷰 Important 1)
 _SKIP_IS_FAIL = ("pubgate",)
 _SECS = re.compile(r"\bin ([0-9]+(?:\.[0-9]+)?)s\b")
-_TASK = re.compile(r"^> Task :(?:[\w.-]+:)*([\w.-]+)(?:\s+(\S+))?\s*$")
+_TASK = re.compile(r"^> Task :((?:[\w.-]+:)*)([\w.-]+)(?:\s+(\S+))?\s*$")
 _EDGE_TASK_STAGE = {"warInitBuild": "warInitBuild", "test": "test", "npmInstallForTests": "jsTest", "jsTest": "jsTest"}
 _EDGE_VERDICT = re.compile(r"^(BUILD (?:SUCCESSFUL|FAILED)\b|─+ esq-test 요약)")
+_SIDE_ON = re.compile(r"^\[esq-test\] 옆줄에서 함께 돈다")
+_SIDE_VERDICT = re.compile(r"^─+ esq-test 요약")
+_SIDE_RC = re.compile(r"^\[esq-test\] (앞줄|jsTest) rc=(\d+)")
+_SIDE_TEST_PROJECT = "webapp-manager:"           # 이 프로젝트의 `test` 만 test 단계를 연다
+_TASK_TIME = re.compile(r"^\[task-time\] :webapp-manager:(npmInstallForTests|jsTest) start=(\d+) end=(\d+)\b")
 
 
 def strip_ansi(text):
@@ -116,6 +129,7 @@ class StageParser:
         self._pos = 0                   # 기본 목록에서 다음에 열 자리
         self._fail_marked = False
         self._build_failed = False
+        self._side = False              # edge — 옆줄이 함께 도는 로그인가
 
     # ── 칸 다루기 ────────────────────────────────────────────────────────────
     def _slot(self, name, lane=False):
@@ -231,7 +245,72 @@ class StageParser:
             self._open(self._plan[self._pos], t)
             self._pos += 1
 
+    def _feed_side(self, text, offset, t):
+        """옆줄이 함께 도는 edge 로그의 한 줄(머리말의 다른 규칙)."""
+        if self.verdict_offset is not None:
+            return
+        if _SIDE_VERDICT.match(text):
+            self.verdict_offset = offset
+            return
+        m = _SIDE_RC.match(text)
+        if m:
+            name = "jsTest" if m.group(1) == "jsTest" else self._cur
+            unmarked = not any(s["result"] == "fail" for s in self.stages.values())
+            if name is not None:
+                self._close(name, t, "fail" if m.group(2) != "0" and unmarked else None)
+            return
+        m = _TASK_TIME.match(text)
+        if m:
+            js = self.stages.get("jsTest")
+            if js is not None and t is not None:
+                start, end = int(m.group(2)) / 1000, int(m.group(3)) / 1000
+                js["started"] = min(js["started"], start)
+                if m.group(1) == "jsTest":
+                    js["ended"] = end
+            return
+        m = _TASK.match(text)
+        if not m:
+            return
+        project, task, failed = m.group(1), m.group(2), m.group(3) == "FAILED"
+        stage = _EDGE_TASK_STAGE.get(task)
+        if stage == "test" and project != _SIDE_TEST_PROJECT:
+            if failed:                              # 그 시험의 실패만 적는다 — 도는 단계는 그대로 간다
+                s = self._slot("test")
+                s["started"] = t if s["started"] is None else s["started"]
+                s["offset"] = offset if s["offset"] is None else s["offset"]
+                s["result"] = "fail"
+            return
+        if stage == "jsTest":                       # 앞줄이 어디까지 갔든 제 칸만 연다
+            if stage not in self.stages:
+                self._open(stage, t, offset)
+        elif stage is not None:
+            self._advance(stage, offset, t)
+        if failed:
+            target = stage if stage in self.stages else self._cur
+            if target is not None:
+                self.stages[target]["result"] = "fail"
+
+    def _advance(self, stage, offset, t):
+        """번호 단계 `stage` 의 표지가 왔다 — 뒤 단계면 도는 단계를 닫고 연다. 앞 단계면 그대로 둔다."""
+        idx = self._plan.index(stage)
+        cur_idx = self._plan.index(self._cur) if self._cur in self._plan else self._pos - 1
+        if idx <= cur_idx:
+            return
+        if self._cur is not None:
+            self._close(self._cur, t)
+        for skipped in self._plan[max(cur_idx + 1, 0):idx]:
+            if skipped not in self.stages:           # 표지 없이 지나간 단계 — 돌았는지는 모른다, 시작=끝
+                self._open(skipped, t, offset)
+                self._close(skipped, t, "done")
+        self._open(stage, t, offset)
+        self._pos = idx + 1
+
     def _feed_edge(self, text, offset, t):
+        if self.verdict_offset is None and _SIDE_ON.match(text):
+            self._side = True
+        if self._side:
+            self._feed_side(text, offset, t)
+            return
         if _EDGE_VERDICT.match(text):
             if self.verdict_offset is None:
                 self.verdict_offset = offset
@@ -246,20 +325,10 @@ class StageParser:
         m = _TASK.match(text)
         if not m:
             return
-        task, status = m.group(1), (m.group(2) or "")
+        task, status = m.group(2), (m.group(3) or "")
         stage = _EDGE_TASK_STAGE.get(task)
         if stage is not None:
-            idx = self._plan.index(stage)
-            cur_idx = self._plan.index(self._cur) if self._cur in self._plan else self._pos - 1
-            if idx > cur_idx:
-                if self._cur is not None:
-                    self._close(self._cur, t)
-                for skipped in self._plan[max(cur_idx + 1, 0):idx]:
-                    if skipped not in self.stages:   # 표지 없이 지나간 단계 — 돌았는지는 모른다, 시작=끝
-                        self._open(skipped, t, offset)
-                        self._close(skipped, t, "done")
-                self._open(stage, t, offset)
-                self._pos = idx + 1
+            self._advance(stage, offset, t)
         if status == "FAILED":
             target = stage if stage in self.stages else self._cur
             if target is not None:

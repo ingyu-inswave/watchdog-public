@@ -1,4 +1,5 @@
 """보관 현황 비우기(이슈 #20485 6-2) — 목록 파일·기록 파일·자식 유닛·ops 두 동작. 자리는 tmp_path, 유닛은 대역이다."""
+import fcntl
 import json
 import os
 import time
@@ -10,6 +11,7 @@ import console
 import ops
 import retention
 import retention_clean as rc
+import retention_hand_place as hand_place
 import wdhome
 
 GB = 10 ** 9
@@ -259,3 +261,126 @@ def test_old_unfinished_record_reads_cut_without_asking_systemd(place, monkeypat
 def test_precheck_does_not_create_the_record_file(place):
     lid = _ready(place)
     assert rc.precheck_apply("cj", lid, ()) == "" and not os.path.exists(rc.log_path())
+
+
+# ── 사람이 고를 때만 지우는 자리(이슈 #20846) ──────────────────────────────────
+
+@pytest.fixture
+def hand(monkeypatch, tmp_path):
+    return hand_place.setup(monkeypatch, tmp_path)
+
+
+def test_hand_place_needs_no_job(hand):
+    p, calls, _s = hand
+    assert retention.CLEAN_API == 4 and p["runner"] == "" and p["clean_hand"] == hand_place.HAND
+    assert rc.precheck_plan("vm") == ""
+    path, code = rc.op_plan("vm")
+    assert code == 0 and path.startswith("/retention/clean/vm/") and len(calls["spawn"]) == 1
+
+
+def test_hand_place_rejects_bad_specs(tmp_path):
+    good = hand_place.spec(tmp_path)
+    make = lambda **kw: retention.make_place("vm", {**good, **kw}, source="core")  # noqa: E731
+    assert make(clean_hand={"lost": " 사라진다. "})["clean_hand"] == {"lost": "사라진다.", "age": ""}
+    assert retention.make_place("j", {"label": "잡", "path": "/x"}, source="core")["clean_hand"] == {}
+    far = {**good["clean"], "far": lambda given: {}}
+    to = {"name": "HDD", "root": "/mnt/hdd/x", "days": 14, "min_days": 7}
+    for bad in (dict(clean=None), dict(runner="batch:cj-sweep"), dict(runner="unit:a.service"), dict(clean=far),
+                dict(clean_hand=True), dict(clean_hand={}), dict(clean_hand={"lost": " "}), dict(clean_hand={"lost": 3}),
+                dict(clean_hand={"lost": "x", "age": 3}), dict(clean_hand={"lost": "x", "gone": "y"}),
+                dict(clean_verb="옮기기", clean_to=to)):
+        with pytest.raises(ValueError):
+            make(**bad)
+    for spec_ in (good, {"label": "비", "path": "/x", "clean_hand": {"lost": "x"}}):
+        with pytest.raises(ValueError):
+            retention.make_place("vm", spec_, source="site")
+    with pytest.raises(ValueError):          # 손 자리가 아니면 여전히 배치 잡이 있어야 한다
+        retention.make_place("vm", {**{k: v for k, v in good.items() if k != "clean_hand"}}, source="core")
+
+
+def test_hand_list_has_no_next_time(hand):
+    doc = rc.read_list(hand_place.ready())
+    assert doc["status"] == "ready" and doc["next_at"] is None and doc["job_name"] == ""
+    assert doc["clean_hand"] == hand_place.HAND
+
+
+def test_hand_picks_decide_what_is_removed(hand):
+    lid = hand_place.ready()
+    doc = rc.read_list(lid)
+    for skip in ((), rc.parse_skip(""), (0, 1)):                    # 칸이 없거나 비었으면 아무것도 안 고른 것이다
+        assert rc.precheck_apply("vm", lid, skip) == rc.HAND_NONE
+        assert rc.op_apply("vm", lid, skip) == (rc.HAND_NONE, 1)
+    assert rc.precheck_apply("vm", lid, (0,)) == rc.HAND_NEEDS        # 위의 것을 남기고 밑의 것만
+    assert rc.op_apply("vm", lid, (0,)) == (rc.HAND_NEEDS, 1)
+    with pytest.raises(ValueError):
+        rc.start_record(doc, (0,), time.time())
+    assert hand[1]["apply"] == [] and rc.read_list(lid)["status"] == "ready"
+    assert rc.precheck_apply("vm", lid, rc.parse_skip("none")) == ""
+    assert rc.precheck_apply("vm", lid, (1,)) == ""
+    assert rc.op_apply("vm", lid, (1,)) == ("/retention/cleaned/1", 0)
+    start = rc.read_record(1)["start"]
+    assert [i["key"] for i in start["items"]] == ["t2003"] and start["items"][0]["parts"] == hand_place.TODO[0]["parts"]
+    assert [i["key"] for i in start["skipped"]] == ["t1866"] and start["clean_hand"] == hand_place.HAND
+    rc.run_apply(1)
+    assert hand[1]["apply"] == [["t2003"]]
+
+
+def test_hand_pick_with_unknown_need_is_never_allowed(hand):
+    plan = hand_place.plan_of()
+    plan["todo"][0]["needs"] = ["목록에 없는 것"]                      # #1866 은 그 #2003 을 함께 골라야 한다
+    hand[2]["plan"] = plan
+    lid = hand_place.ready()
+    for skip in (rc.parse_skip("none"), (1,), (0,)):
+        assert rc.precheck_apply("vm", lid, skip) == rc.HAND_NEEDS
+    for bad in ("t2003", 1, {"t2003": 1}, [["t2003"]]):
+        plan = hand_place.plan_of()
+        plan["todo"][1]["needs"] = bad
+        hand[2]["plan"] = plan
+        assert rc.precheck_apply("vm", hand_place.ready(), (0,)) == rc.HAND_NEEDS, bad
+
+
+def test_way_changed_sees_hand(hand, monkeypatch):
+    p, calls, _s = hand
+    lid = hand_place.ready()
+    changed = {**p, "clean_hand": {**p["clean_hand"], "lost": "다른 말"}}
+    monkeypatch.setattr(retention, "places", lambda errors=None: [changed])
+    assert rc.precheck_apply("vm", lid, (1,)) == rc.CHANGED_WHY
+    job = {**p, "clean_hand": {}, "runner": "batch:vm-sweep"}
+    monkeypatch.setattr(retention, "places", lambda errors=None: [job])
+    monkeypatch.setattr(retention, "job_views", lambda pl: {"vm": {"enabled": True}})
+    assert rc.precheck_apply("vm", lid, (1,)) == rc.CHANGED_WHY
+    monkeypatch.setattr(retention, "places", lambda errors=None: [p])
+    assert rc.op_apply("vm", lid, (1,))[1] == 0
+    monkeypatch.setattr(retention, "places", lambda errors=None: [job])
+    rc.run_apply(1)
+    assert calls["apply"] == [] and rc.read_record(1)["end"]["blocked"] == rc.CHANGED_WHY
+
+
+def test_hand_lock_and_record_overlap_speak_without_the_job(hand, tmp_path):
+    lid = hand_place.ready()
+    with open(tmp_path / "vm.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        assert rc.precheck_apply("vm", lid, (1,)) == rc.HAND_BUSY == "이 자리를 지우는 일이 이미 돌고 있어 아무것도 지우지 않았다"
+
+
+def test_old_record_without_the_field_reads_as_before(place):
+    """`clean_hand` 칸이 생기기 전에 쓴 목록과 시작 줄."""
+    lid = _ready(place)
+    rc.write_list({k: v for k, v in rc.read_list(lid).items() if k != "clean_hand"})
+    assert rc.precheck_apply("cj", lid, ()) == ""
+    assert rc.op_apply("cj", lid, ())[1] == 0
+    lines = [json.loads(ln) for ln in open(rc.log_path(), encoding="utf-8")]
+    with open(rc.log_path(), "w", encoding="utf-8") as f:
+        f.writelines(json.dumps({k: v for k, v in ln.items() if k != "clean_hand"}, ensure_ascii=False) + "\n" for ln in lines)
+    rc.run_apply(1)
+    assert len(place[1]["apply"]) == 1 and rc.read_record(1)["state"] == "done"
+    assert not rc.read_record(1)["end"]["blocked"]
+
+
+def test_nothing_skipped_has_its_own_word(place):
+    assert rc.parse_skip("none") == () == rc.parse_skip("")
+    op = ops.get("retention-clean", {"key": "cj", "list": "cj-20261218-075200-ab12", "skip": "none"})
+    assert op["tier"] == "hard"
+    for bad in ("none,1", "None", "all"):
+        with pytest.raises(ValueError):
+            rc.parse_skip(bad)

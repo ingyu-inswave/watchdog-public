@@ -139,7 +139,7 @@ def test_the_issue_head(run):
 
     assert run["f"] is True
     said = [x.split(" ")[0] if x.startswith("안 정함") else x for x in run["items"]]
-    assert said[:5] == ["모두 펼치기", fv.ASKED_ITEM, "안", "행 읽는 법", "—"] and said[5:10] == ["사슬 보기", "기술지원 시작", "조수 시작", "맡길 거리", "머지 큐 열기"]
+    assert said[:5] == ["모두 펼치기", fv.ASKED_ITEM, "안", "행 읽는 법", "—"] and said[5:11] == [fv.STUCK_NAME, "사슬 보기", "기술지원 시작", "조수 시작", "맡길 거리", "머지 큐 열기"]
     assert said[-1] == "따로 열기"
     assert run["legend"] == [True, True, 0]
     assert run["all"] == [False, "모두 접기", 0, True]                                    # 메뉴가 닫히고 접힌 것이 다 펴진다
@@ -158,5 +158,5 @@ def test_the_issue_head(run):
         a = m["at"]
         assert m["over"] <= 0 and m["hits"] == [] and a["box"] is None and a["neu"] is None
         assert abs(a["scope"]["r"] - m["top"]["r"]) < 2 and a["scope"]["h"] >= 44 and abs(m["lines"]["scope"] - m["lines"]["tabs"]) <= 3, m
-    assert run["pitems"] == [x for x in run["items"] if x not in ("모두 펼치기", "맡길 거리", "따로 열기")]      # 앞 둘은 「이 화면」의 칸이 맡고 폰에는 따로 창이 없다
+    assert run["pitems"] == [x for x in run["items"] if x not in ("모두 펼치기", fv.STUCK_NAME, "맡길 거리", "따로 열기")]      # 앞 셋은 「이 화면」의 칸이 맡고 폰에는 따로 창이 없다
     assert run["pin"] and run["pon"]

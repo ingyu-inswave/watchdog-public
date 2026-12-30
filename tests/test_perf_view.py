@@ -508,7 +508,7 @@ def test_rows_follow_the_registry_and_this_machine_reads_boxstat(box, pool):
     got = _ask()
     assert [r["name"] for r in got["pcs"]] == ["x1", "here", "lg"] and got["pc"] == "here"
     r = _by(got)["here"]
-    assert set(r) == {"name", "local", "state", "alert", "off", "dry", "ncpu", "cpu", "hist", "mem", "mem_hist", "load", "psi", "runs", "last", "home"}
+    assert set(r) == {"name", "local", "state", "alert", "lost", "off", "dry", "ncpu", "cpu", "hist", "mem", "mem_hist", "load", "psi", "runs", "last", "home"}
     assert (r["local"], r["state"], r["cpu"], r["ncpu"], r["last"]) == (True, "ok", got["cpu"]["now"], 4, AT)
     assert r["load"] == got["cpu"]["load"] == [2.5, 2.0, 1.5] and r["psi"] == got["psi"] and r["hist"] == got["cpu"]["hist"]
     assert r["mem"] == {"used": got["mem"]["used"], "total": got["mem"]["total"]} and r["home"] == [1000 * GB, 380 * GB]

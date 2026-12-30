@@ -1177,7 +1177,7 @@ def test_wave_gap_follows_first_and_hurries_after_a_press():
     ("/api/app/files/beat", {}, False), ("/api/app/files/list", {}, False), ("/api/app/files/done", {}, False),     # 미리 짓는 화면에 안 선다
     ("/here/ask", {"X-Watchdog-Token": "t", "Sec-Fetch-Site": "same-origin"}, False),            # 답을 몇 분 흘린다
     ("/secretary/7/seen", {}, False), ("/issues/7/talk/seen", {}, False), ("/search/open?x=1", {}, False), ("/keys/used", {}, False),
-    ("/thoughts/seen", {}, False), ("/secret/check?for=/issues/7/log", {}, False), ("/thoughts/tidy", {}, True),
+    ("/thoughts/seen", {}, False), ("/decisions/seen", {}, False), ("/secret/check?for=/issues/7/log", {}, False), ("/thoughts/tidy", {}, True),
     ("/issues/7/seen", {}, True),                                                                # 목록의 「봤음」 단추 — 행이 바뀐다
     ("/secretary/7/pass", {}, True),
 ])
@@ -1358,7 +1358,7 @@ def test_unread_own_marks_and_field_are_never_served_first(live, monkeypatch):
 
 def test_first_setting_is_read_again_only_when_the_db_moves(live, monkeypatch):
     lc, iid, mgr, proc = live
-    monkeypatch.setattr(console, "_PB_FIRST", [(None, 0.0)])
+    monkeypatch.setattr(console, "_PB_FIRST", [(None, 0.0, 0.0)])
     changes._W.poll()
     opened, real = [], console.auth.light_connect
     monkeypatch.setattr(console.auth, "light_connect", lambda: opened.append(1) or real())
@@ -1379,8 +1379,159 @@ def test_first_setting_is_read_again_only_when_the_db_moves(live, monkeypatch):
     assert mgr.first() == 0.0
 
 
-@pytest.mark.parametrize("flag, mb", [(None, 290), (0, 290), (1, 352)])
+@pytest.mark.parametrize("flag, mb", [(None, 290), (0, 290), (1, 448)])
 def test_rss_limit_follows_the_python(monkeypatch, flag, mb):
     """GIL 을 뺀 파이썬은 메모리를 더 쓴다 — 지금 파이썬의 한도를 그대로 쓰면 하루에 189번 다시 떴다(이슈 #20670)."""
     monkeypatch.setattr(prebuild.sysconfig, "get_config_var", lambda name: flag if name == "Py_GIL_DISABLED" else None)
     assert prebuild.rss_limit() == mb << 20
+
+
+# ── 오래 안 연 목록(이슈 #20853) ─────────────────────────────────────────────────────────────────────
+
+LIST, PHONE = ("/issues", None, True, None), ("/issues", None, "stage", None)
+_KIND = lambda key: "issues" if key[0] == "/issues" else "detail"          # noqa: E731
+
+
+def _keeper(proc=None, clock=None, **kw):
+    kw = {"state": _st(), "first": lambda: 60.0, "keep": lambda: 600.0, "kind": _KIND, **kw}
+    return _mgr(proc or FakeProc(), clock or Clock(), **kw)
+
+
+def _idle(m, clock, seconds, step=10.0, dv=None):
+    """사람이 안 여는 동안 — 관리 스레드를 `step` 초마다 한 바퀴씩 돌린다. `dv` 를 주면 바퀴마다 DB 가 움직인다."""
+    for n in range(int(seconds / step)):
+        clock.t += step
+        if dv is not None:
+            m.box.st = (_st(dv=(1, dv + n), stamp=("b", dv + n)), "-")
+            m.on_change()
+        m.tick(wait=False)
+
+
+def test_a_list_not_opened_for_long_still_stands_first():
+    """40분 만에 연 목록 — DB 가 내내 움직였어도 지어 둔 것이 바로 나가고, 짓기는 5분에 한 번꼴이다."""
+    clock, proc = Clock(), FakeProc()
+    m = _keeper(proc, clock)
+    _get(m, LIST)
+    _idle(m, clock, 660, dv=10)                 # 10분 동안은 앞의 다시 짓기가 돈다
+    n = len(proc.calls)
+    _idle(m, clock, 1800, dv=1000)
+    assert 5 <= len(proc.calls) - n <= 7
+    n = len(proc.calls)
+    m.box.st = (_st(dv=(1, 9999), stamp=("b", 9999)), "-")
+    assert _get(m, LIST) == (200, f"built-{n}") and len(proc.calls) == n and m.stats()["first"] == 1
+    assert _get(m, LIST) == (200, f"built-{n + 1}")          # 같은 신선도 번호에 두 번은 안 낸다
+
+
+def test_details_are_not_kept_and_old_ones_are_built():
+    clock, proc = Clock(), FakeProc()
+    m = _keeper(proc, clock)
+    key = ("/issues/7", None, True, None)
+    _get(m, key)
+    _idle(m, clock, 1800)
+    assert len(proc.calls) == 1
+    clock.t += 1
+    m.box.st = (_st(dv=(1, 2)), "-")
+    assert _get(m, key) == (200, "built-2")
+
+
+@pytest.mark.parametrize("first, keep", [(60.0, 0.0), (0.0, 600.0)])
+def test_keep_off_waits_as_before(first, keep):
+    clock, proc = Clock(), FakeProc()
+    m = _keeper(proc, clock, first=lambda: first, keep=lambda: keep)
+    _get(m, LIST)
+    _idle(m, clock, 1800)
+    assert len(proc.calls) == 1 and "build_keep" not in m.stats()
+
+
+def test_a_list_older_than_the_setting_is_not_shown():
+    clock, proc = Clock(), FakeProc()
+    m = _keeper(proc, clock, keep=lambda: 180.0)
+    _get(m, LIST)
+    clock.t += 179
+    m.box.st = (_st(dv=(1, 2)), "-")
+    assert _get(m, LIST) == (200, "built-1")
+    clock.t += 2
+    m.box.st = (_st(dv=(1, 3)), "-")
+    assert _get(m, LIST) == (200, "built-2")
+
+
+@pytest.mark.parametrize("what", ["press", "epoch"])
+def test_a_kept_list_that_cannot_go_out_is_built_again_soon(what):
+    """딴 화면에서 누르거나 캐시를 지우면 지어 둔 목록은 못 나간다 — 5분을 기다리지 않고 다시 짓는다."""
+    clock, proc = Clock(), FakeProc()
+    m = _keeper(proc, clock)
+    _get(m, LIST)
+    _idle(m, clock, 700)
+    n = len(proc.calls)
+    if what == "press":
+        m.press_begin()
+        m.press_end()
+        m._hurry = None                         # 앞의 다시 짓기는 최근 연 것이 없어 어차피 쉰다
+    else:
+        m.box.st = (_st(epoch=5), "-")
+    _idle(m, clock, 40)
+    assert len(proc.calls) == n + 1
+    m.box.st = (m.box.st[0]._replace(dv=(1, 9)), "-")
+    assert _get(m, LIST) == (200, f"built-{n + 1}")
+
+
+def test_kept_keys_come_back_after_a_restart():
+    """배포로 콘솔이 다시 떴다 — 아무도 안 열었어도 앞 콘솔이 남긴 목록을 지어 둔다. 사흘 안 연 것은 버린다."""
+    saved, clock = [], Clock(1e6)
+    m = _keeper(clock=clock, keep_save=saved.append)
+    _get(m, LIST)
+    _get(m, PHONE)
+    _get(m, PHONE)
+    assert [k for k, _t in saved[-1]] == [LIST, PHONE] and len(saved) == 2      # 같은 열쇠는 한 시간에 한 번만 적는다
+    clock.t += 3601
+    _get(m, LIST)
+    assert len(saved) == 3
+    proc = FakeProc()
+    old = ("/issues", "/wd", "slot", None)
+    m2 = _keeper(proc, clock, kept=[*saved[-1], (old, clock.t - prebuild.KEEP_FOR_S)])
+    _idle(m2, clock, 30)
+    assert [tuple(c["key"]) for c in proc.calls] == [LIST, PHONE]
+    assert _get(m2, PHONE) == (200, "built-2")
+
+
+def test_only_the_latest_lists_are_kept():
+    clock = Clock()
+    m = _keeper(clock=clock)
+    keys = [("/issues", None, True, f"r{i}") for i in range(prebuild.KEEP_MAX + 2)]
+    for k in keys:
+        clock.t += 1
+        _get(m, k)
+    assert list(m._kept) == keys[-prebuild.KEEP_MAX:]
+    m.get(LIST, {"ctx": 1}, *m.box.st, nav=False)                   # 스스로 다시 받는 것은 「열었다」가 아니다
+    m.get(LIST, {"ctx": 1}, *m.box.st, human=False)
+    assert LIST not in m._kept
+
+
+def test_a_new_worker_is_warmed_with_the_latest_list_once():
+    clock, proc = Clock(), FakeProc()
+    m = _keeper(proc, clock)
+    _get(m, LIST)
+    m.tick(wait=False)
+    assert len(proc.calls) == 1
+    due = [True]
+    proc.due = lambda mono=None: bool(due and due.pop())
+    _idle(m, clock, 60)
+    assert len(proc.calls) == 2
+
+
+def test_a_list_missing_a_cache_is_drawn_once_by_the_console():
+    warmed, clock = [], Clock()
+    proc = FakeProc(lambda obj, n: {"ok": False, "miss": "x", "error": "캐시 없음", "fp": "f"})
+    m = _keeper(proc, clock, kept=[(LIST, 1000.0)], warm=lambda key, done: warmed.append(key))
+    _idle(m, clock, 300)
+    assert warmed == [LIST] and len(proc.calls) <= 300 / prebuild.KEEP_LOOK_S + 1
+
+
+def test_console_keeps_the_keys_in_a_file(live):
+    lc, iid, mgr, proc = live
+    assert console._pb_kept() == []
+    _fetch(lc, "/issues", NAV)
+    (key, at), = console._pb_kept()
+    assert key[0] == "/issues" and at > 0 and mgr.keep() == 600.0
+    console.cache.save(console._PB_KEPT, [[["/merge", None, True, None], 1], [["/issues", None, True], 1], [["/issues", 3, True, None], 1]])
+    assert console._pb_kept() == []

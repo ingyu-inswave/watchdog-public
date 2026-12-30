@@ -2,11 +2,12 @@
 
 방향은 이슈 행의 `launch_mode` 에 적혀 다음 회차로 이어진다. 이 모듈은 값을 읽고 적는 일과 「이번 회차는 어느 방향인가」를 고르는
 규칙을 든다. 승인을 묻고(`ask`) 사람의 답을 적고(`approve_on_answer`) 머지 등록을 막는(`refusal`) 일, 거둔 승인의 머지 요청을
-큐에서 내리는(`_pull`) 일, 승인을 받는 방향의 「멈추는 자리」 절 글도 여기 있다. 승인 표 `launch_ok` 에 쓰는 곳은 이 모듈뿐이다
+큐에서 내리는(`_pull`) 일, 녹음을 지워도 된다는 승인(이슈 #20838), 승인을 받는 방향의 「멈추는 자리」 절 글도 여기 있다. 승인 표 `launch_ok` 에 쓰는 곳은 이 모듈뿐이다
 (지우기와 결정 번호 바꾸기는 `tracker`·`teamsync`·`teampush`). 보기와 공장값은 `defaults`, 발사와 발사문의 나머지는 `issues` 몫이다. `issues` 가 이 모듈을 부르므로 여기서
 `issues` 를 싣지 않는다.
 """
 import os
+import re
 import shlex
 import sqlite3
 import sys
@@ -175,7 +176,7 @@ def _spent(conn, ok):
 # ── 승인을 묻고 적는다 ────────────────────────────────────────────────
 
 YES = 1                     # 「승인한다」 — 답의 보기 번호(1부터). 보기 글은 `decisions.APPROVE_CARDS`
-KIND_TAG = {"design": "[설계 승인]", "merge": "[머지 승인]", "launch": "[띄우기 승인]"}
+KIND_TAG = {"design": "[설계 승인]", "merge": "[머지 승인]", "launch": "[띄우기 승인]", "thoughts": "[녹음 지우기 승인]"}
 
 
 def _current(conn, did):
@@ -190,7 +191,8 @@ def _current(conn, did):
 
 
 def card_text(conn, text, kind, repo, branch, pc=""):
-    """머지 승인 카드의 글에 「합칠 것」 줄을, 띄우기 승인 카드에 「띄울 것」 줄을 넣는다(설계 승인이면 그대로). 승인이 적히는 것을
+    """머지 승인 카드의 글에 「합칠 것」 줄을, 띄우기 승인 카드에 「띄울 것」 줄을, 녹음 지우기 승인 카드에 「지울 것」 줄을 넣는다(설계 승인이면
+    그대로). 녹음 가운데 지금 못 지우는 것이 있으면 `NoThoughts` 다. 승인이 적히는 것을
     관제소가 적는 줄이라 세션이 쓴 배경과 어긋나면 사람이 알아본다. 다른 PC 의 브랜치면 그 PC 의 이름(`pc`)도 적는다."""
     if not branch:
         return text
@@ -198,6 +200,8 @@ def card_text(conn, text, kind, repo, branch, pc=""):
     if kind == "launch":
         rows = [(n, tracker.get(conn, n)) for n in launch_numbers(branch)]
         return decisions.with_launch_targets(text, [(n, r["title"] if r else "") for n, r in rows])
+    if kind == "thoughts":
+        return decisions.with_thought_targets(text, [(c["id"], c["at"]) for c in thought_cards(branch.split(","))])
     label = (config.merge_repo(repo) or {}).get("label") or repo
     return decisions.with_merge_target(text, label, branch, pc)
 
@@ -243,6 +247,13 @@ def approve_on_answer(conn, did, opt, by):
     if a["kind"] == "launch" and hand:
         _answer_launch(conn, a, opt == YES, addr)
         return opt == YES
+    if a["kind"] == "thoughts" and hand:
+        # 되돌릴 수 없는 지우기라 덧붙인 글(「하나는 남겨 둬」)이나 파일이 있으면 승인으로 치지 않는다 — 세션이 읽고 다시 청한다
+        bare = opt == YES and d["answer"].strip() == f"{YES}) {tracker.decision_options(d)[YES - 1]}".strip()
+        _answer_thoughts(conn, a, bare, addr)
+        if opt == YES and not bare:
+            tracker.add_log(conn, a["issue_id"], f"{tag} 결정 {addr} 의 답에 글이 붙어 승인으로 치지 않았다 — 글을 읽고 지울 것을 고쳐 다시 청한다")
+        return bare
     if opt != YES:
         if hand:
             with conn:
@@ -267,8 +278,10 @@ def reopened(conn, did, oks):
     d = tracker.get_decision(conn, did)
     if d and (ns := [ok["issue_id"] for ok in oks if ok["kind"] == "launch"]):
         tracker.add_log(conn, d["issue_id"], f"{KIND_TAG['launch']} 결정 {d['issue_id']}.{d['seq']} 의 답을 다시 열어 {_named(ns)} 의 승인을 거뒀다")
+    if d and any(ok["kind"] == "thoughts" for ok in oks):
+        tracker.add_log(conn, d["issue_id"], f"{KIND_TAG['thoughts']} 결정 {d['issue_id']}.{d['seq']} 의 답을 다시 열어 녹음을 지우는 승인을 거뒀다")
     for ok in oks:
-        if ok["kind"] == "launch":            # 띄우면 행이 지워진다 — 남은 행은 아직 안 쓴 승인이고 머지 큐와 상관없다
+        if ok["kind"] in ("launch", "thoughts"):   # 쓰면 행이 지워진다 — 남은 행은 아직 안 쓴 승인이고 머지 큐와 상관없다
             continue
         iid, kind, repo, branch = key = (ok["issue_id"], ok["kind"], ok["repo"], ok["branch"])
         pc = _ok_pc(conn, ok)
@@ -435,6 +448,112 @@ def spend_launch(conn, iid, *, commit=True):
     if r["branch"] == ANSWER:
         return f"{KIND_TAG['launch']} {cite}세션이 띄웠다 — {r['tip']}"
     return f"{KIND_TAG['launch']} {cite}사람이 승인해 세션이 띄웠다"
+
+
+# ── 녹음을 지워도 된다는 승인(이슈 #20838) ─────────────────────────────
+
+THOUGHTS_MAX = 20                     # 카드 하나에 적는 녹음 수 — 때를 빠짐없이 적어도 사람이 훑을 만큼
+_RID_RE = re.compile(r"[0-9a-f]{32}")
+_CARD_ADDR_RE = re.compile(r"#?([0-9]{1,12})\.([0-9]{1,6})")
+
+
+class NoThoughts(ValueError):
+    """그 녹음으로는 카드를 못 올린다 — 글은 사람이 읽을 까닭이다. 녹음의 글은 싣지 않는다."""
+
+
+def thoughts_door():
+    """녹음 저장소의 제공자 — 그것을 넣는 플러그인이 꺼졌으면 None."""
+    import plugin_registry  # 함수 안 — 녹음 카드를 올릴 때만 쓴다
+    return plugin_registry.PROVIDERS.get("thoughts")
+
+
+def thought_ids(text):
+    """`<id>,<id> <id>` → id 목록(겹친 것은 하나). 비었거나, 꼴이 다르거나, 너무 많으면 `NoThoughts`."""
+    ids = list(dict.fromkeys((text or "").replace(",", " ").split()))
+    if not ids:
+        raise NoThoughts("지울 녹음의 id 가 없다 — --ids <id>,<id>")
+    if bad := [i for i in ids if not _RID_RE.fullmatch(i)]:
+        raise NoThoughts(f"녹음 id 가 아니다: {', '.join(i[:40] for i in bad[:THOUGHTS_MAX])} — `watchdog thoughts` 가 찍는 서른두 자리다")
+    if len(ids) > THOUGHTS_MAX:
+        raise NoThoughts(f"한 카드에 녹음 {THOUGHTS_MAX}건까지다(받은 {len(ids)}건) — 나눠 올린다")
+    return ids
+
+
+def thought_cards(ids):
+    """그 녹음들의 `{"id", "at", "getting"}` — 녹음한 때의 오래된 것부터. 없거나 아직 받는 것이 섞였으면 `NoThoughts`."""
+    door = thoughts_door()
+    if door is None:
+        raise NoThoughts("녹음을 드는 플러그인이 꺼져 있다")
+    rows = {c["id"]: c for c in door.cards(ids)}
+    if gone := [i for i in ids if i not in rows]:
+        raise NoThoughts(f"없는 녹음이다: {', '.join(gone)}")
+    if getting := [i for i in ids if rows[i]["getting"]]:
+        raise NoThoughts(f"아직 폰에서 받고 있는 녹음이다: {', '.join(getting)} — 다 받은 뒤에 청한다")
+    return sorted((rows[i] for i in ids), key=lambda c: (c["at"], c["id"]))
+
+
+def _answer_thoughts(conn, a, yes, addr):
+    """녹음 지우기 승인 카드에 사람이 답했다. 승인이면 한 행을 적는다. 다른 답이면 이 카드의 녹음이 하나라도 든 안 쓴 승인을 모두 거둔다 —
+    지우면 되돌릴 수 없으니 딴 카드로 먼저 승인한 것도 남기지 않는다. 거둔 것은 물은 이슈의 로그에 남긴다. 커밋한다."""
+    if yes:
+        with conn:
+            conn.execute("DELETE FROM launch_ok WHERE did=? AND kind='thoughts'", (a["did"],))
+            conn.execute("INSERT INTO launch_ok(issue_id, kind, repo, branch, did, tip, at) VALUES(?, 'thoughts', '', ?, ?, '', ?)",
+                         (a["issue_id"], a["branch"], a["did"], tracker._now()))
+        return
+    mine = set(a["branch"].split(","))
+    with conn:
+        cut = [r for r in conn.execute("SELECT * FROM launch_ok WHERE kind='thoughts'").fetchall() if mine & set(r["branch"].split(","))]
+        conn.executemany("DELETE FROM launch_ok WHERE id=?", [(r["id"],) for r in cut])
+    if cut:
+        tracker.add_log(conn, a["issue_id"], f"{KIND_TAG['thoughts']} 결정 {addr} 의 답으로 먼저 받은 승인을 거뒀다: "
+                                             + ", ".join(_dec(conn, r["did"]) for r in cut))
+
+
+def thoughts_card(conn, addr):
+    """지우기에 댄 결정 `<이슈>.<순번>` → `(launch_ask 의 행, "")`, 안 쓴 승인이 없으면 `(None, 까닭)`. 지울 id 는 그 행의 것뿐이다."""
+    m = _CARD_ADDR_RE.fullmatch((addr or "").strip())
+    if not m:
+        return None, "승인받은 결정을 <이슈>.<순번> 으로 댄다"
+    iid = _live(conn, int(m[1]))
+    how = (f"녹음은 사람이 카드에서 승인한 것만 지운다. 승인을 청한다:\n{config.CLI_BIN}/issue-ask {iid} --approve thoughts --ids <id>,<id> "
+           '--goal "<이 이슈가 하려는 것>" --bg "<왜 지워도 되나>"')
+    d = next((d for d in tracker.decisions(conn, iid) if d["seq"] == int(m[2])), None)
+    if d is None:
+        return None, f"없는 결정이다: {m[1]}.{m[2]}. {how}"
+    a = conn.execute("SELECT * FROM launch_ask WHERE did=? AND kind='thoughts'", (d["id"],)).fetchone()
+    if a is None:
+        return None, f"결정 {iid}.{d['seq']} 은 {KIND_TAG['thoughts']} 카드가 아니다. {how}"
+    if conn.execute("SELECT 1 FROM launch_ok WHERE did=? AND kind='thoughts'", (d["id"],)).fetchone():
+        return a, ""
+    if d["state"] == "open":
+        return None, f"결정 {iid}.{d['seq']} 에 사람이 아직 답하지 않았다 — 답을 기다린다"
+    if d["answer_opt"] == YES:
+        return None, f"결정 {iid}.{d['seq']} 의 승인은 이미 썼거나 거둬졌거나 사람이 화면에서 고른 것이 아니다. {how}"
+    return None, f"결정 {iid}.{d['seq']} 에서 사람이 승인하지 않았다. {how}"
+
+
+def _dec(conn, did):
+    return _cite(conn, did).removesuffix(" 로 ") or f"결정 {did}"
+
+
+def spend_thoughts(conn, card, n, gone):
+    """승인 `card`(`thoughts_card` 의 행)를 쓰고 지운 수를 이슈 로그에 적는다 → 그 줄. `n` 은 지운 것, `gone` 은 이미 없던 것이다. 커밋한다."""
+    with conn:
+        conn.execute("DELETE FROM launch_ok WHERE did=? AND kind='thoughts'", (card["did"],))
+    line = (f"{KIND_TAG['thoughts']} {_dec(conn, card['did'])} 사람이 승인해 녹음 {n}건을 지웠다"
+            + (f"(이미 없던 것 {gone}건)" if gone else ""))
+    tracker.add_log(conn, card["issue_id"], line)
+    return line
+
+
+def thoughts_stopped(conn, card, n, left, why):
+    """지우다 멈췄다 — 승인은 두어 다시 부르면 이어 지운다 → 부른 쪽에 줄 글. 지운 것이 있으면 이슈 로그에도 적는다. 커밋한다."""
+    line = (f"{KIND_TAG['thoughts']} {_dec(conn, card['did'])} 녹음 {n}건을 지우고 멈췄다({why}). {left}건이 남았고 "
+            "승인은 그대로다")
+    if n:
+        tracker.add_log(conn, card["issue_id"], line)
+    return line
 
 
 # ── 머지 등록의 막이 ──────────────────────────────────────────────────

@@ -231,8 +231,9 @@ def test_shell_bundle_holds_every_script_the_page_used_to_inline():
         # · 하단 「검색」 칸의 두 단계 누름 FINDPRESS_JS #20619 로 34 · 뜬 것의 기록 칸 BACKLAYER_JS #20682 로 35
         # · 폰 ＋ 단추의 타워 부하 FABLOAD_JS #20679 로 36 · 쓰던 글을 남기는 KEEP_JS #20683 으로 37
         # · 폰 부하 띠 LOADSTRIP_JS #20769 로 38
-        # · 비밀값으로 보여 막힌 알림 SECRETGATE_JS #20765 로 39)
-    assert len(ui.SHELL_JS_PARTS) == 39
+        # · 비밀값으로 보여 막힌 알림 SECRETGATE_JS #20765 로 39
+        # · 결정 카드의 볼 것을 제자리에서 펼치는 SEESEC_JS #20839 로 40)
+    assert len(ui.SHELL_JS_PARTS) == 40
 
 
 def test_assets_are_immutable_and_revalidate_to_304():

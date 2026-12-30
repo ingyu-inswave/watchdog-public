@@ -44,7 +44,9 @@ def nav_icons():
 
 def _constant_icons(nav=True):
     """상수 테이블의 아이콘 열. `nav=False` 면 `nav_icons()` 를 뺀 나머지 테이블만 본다(그물 ④)."""
+    import around_page
     import codeview
+    import customer_page
     import dash_model
     import factory_view
     import flow_view
@@ -61,6 +63,7 @@ def _constant_icons(nav=True):
     import plainlist
     import repos_page
     import retention_clean_page
+    import river_page
     import rules_page
     import searchui
     import sessionchat
@@ -88,6 +91,8 @@ def _constant_icons(nav=True):
             # 대화 면 도구 보기 셋(이슈 #2245) — `VIEWS` 튜플의 셋째 열을 `ui.icon(ic)` 로
             # 돌려 쓴다. 리터럴이 아니라 위 정규식이 못 본다(재생성이 떨구면 글자로 찍힌다).
             | {ic for _v, _n, ic in talkview.VIEWS}
+            # 음성 대화 모드 줄의 상태·손잡이 아이콘(이슈 #20349) — `web/talkvoice.js` 가 표에서 골라 그려 정규식이 못 본다.
+            | set(talkview.LOOP_ICONS)
             # 내 말풍선의 그림 셋과 「다른 대화로」(이슈 #20705) — `SA_ONE` 딕트의 첫 열과 상수라 정규식이 못 본다
             | {ic for ic, _f, _n in sessionchat.SA_ONE.values()} | {sessionchat.MOVE_ICON}
             # 통합검색 창의 아이콘 표(이슈 #1409, UX 10절) — 딕트 값이라 같은 성격이다.
@@ -117,10 +122,14 @@ def _constant_icons(nav=True):
             | {flow_view.AUTO_ICON}
             # 이슈 상세 「이 화면」 칸 일곱(이슈 #20111 판 4 결정 47) — `(열쇠, 이름, 아이콘)` 튜플의 아이콘 열
             | {ic for _k, _n, ic in issues.DETAIL_ACTS}
+            # 고객 하나의 화면(이슈 #20796) — 종류마다의 (이름, 아이콘)과 할 일·이름 줄. 줄 함수가 변수로 그린다
+            | {ic for _n, ic in customer_page.KINDS.values()} | set(customer_page.ICONS.values())
             # 규칙 화면(이슈 #20293) — 「이 화면」 칸 표 `ACTS` 의 아이콘 열과 상태 아이콘 딕트(`ICON` 룩업으로 그린다)
             | {ic for _k, _n, ic, _t in rules_page.ACTS} | set(rules_page.ICON.values()) | {rules_page.OK_ICON}
             # 보관 현황 비우기 화면 「이 화면」 칸(이슈 #20485 6-2) — `ACTS` 튜플의 아이콘 열
             | {ic for _k, _n, ic, _t in retention_clean_page.ACTS}
+            # 이슈 둘레와 최근 2주(이슈 #20806)의 「이 화면」 칸 — `ACTS` 튜플의 아이콘 열
+            | {ic for _k, _n, ic, _t in (*around_page.ACTS, *river_page.ACTS)}
             # 설정 화면 필터 메뉴 「절로 가기」와 폰 ＋ 칸(이슈 #20485 6-1) — `FMenuItem` 의 아이콘 열과 `acts` 튜플의 셋째 열이라 정규식이 못 본다.
             | {settings_page.ACT_TOC[2]}
             # 설정 화면 칸의 팀 줄(이슈 #20575) — 폰 「이 화면」 두 칸은 `acts` 튜플의 셋째 열이고, 팀 줄의 상태 아이콘은 `teamset_view.line` 이 변수로 그린다.

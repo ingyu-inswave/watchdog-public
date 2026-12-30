@@ -257,8 +257,8 @@ def _pinned_outputs():
 # 발사문 글을 바꾸면 그 트리에서 다시 잰다.
 _PINNED = {
     "body.do": "966d5a5bfa10597c", "body.design": "69d9eb0af4879187", "body.probe": "f6ceb050792e59a7",
-    "tail.scope": "2b789ec8f26e2636", "tail.next_pan": "90c193f72de5791e", "tail.fragment": "bf9f89a9143c8525",
-    "tail.ledger": "b033cb634d5b93a0", "tail.design": "8d7f95323d261487", "tail.probe": "12991b6449cc0d2a",
+    "tail.scope": "8f6a2fc11b6ff6c1", "tail.next_pan": "26b86e66c19db9c0", "tail.fragment": "c1fff20da6aa3af7",
+    "tail.ledger": "46f5ce5446ee77b8", "tail.design": "573d948d4cbaf6dd", "tail.probe": "4652a32f17348570",
 }
 
 

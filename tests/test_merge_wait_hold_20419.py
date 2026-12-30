@@ -104,6 +104,11 @@ def _logs(conn, iid):
     return [r["text"] for r in tracker.logs(conn, iid)]
 
 
+def _hand(conn, iid, rid, branch):
+    """진 요청의 수리가 사람에게 넘어갔다는 줄 — 그때에야 대기자에게 알린다(이슈 #20837)."""
+    tracker.add_log(conn, iid, f"[머지 수리 넘김] {branch} (큐 {rid}) — 다시 띄우지 못했다")
+
+
 def _re_raise_and_land(conn, rival, first, branch="i20190-p1"):
     """#20223 의 순서 — 기다리던 요청이 실패하고 같은 브랜치로 다시 올린 요청이 착지한다."""
     tracker.merge_req_mark(conn, first, "failed", "")
@@ -296,6 +301,7 @@ def test_20223_no_stale_failure_notice_after_same_branch_landed(conn, monkeypatc
     first = _req(conn, rival, "i20190-p1")
     assert _wait(conn, monkeypatch, me, rival, first, "i20190-p1")[0] == 200
     _re_raise_and_land(conn, rival, first)       # 산 세션이 없어 태그가 남는다 — 실측과 같은 자리
+    _hand(conn, rival, first, "i20190-p1")       # 앞 요청의 수리가 넘어갔어도 착지가 앞선다
     assert "wait:merge" in _tags(conn, me)
     notes.clear()
 
@@ -311,6 +317,7 @@ def test_failure_notice_stays_when_only_another_branch_landed(conn, monkeypatch,
     assert _wait(conn, monkeypatch, me, rival, first, "i20190-p1")[0] == 200
     tracker.merge_req_mark(conn, first, "failed", "")
     _req(conn, rival, "i20190-other", state="merged")
+    _hand(conn, rival, first, "i20190-p1")
 
     assert batch.notice_failed_merge_waits(conn) == {"waiters": 1, "requests": 1}
     assert any(t.startswith(batch.MERGE_WAIT_FAIL_TAG) and f"큐 {first}" in t for t in _logs(conn, me))

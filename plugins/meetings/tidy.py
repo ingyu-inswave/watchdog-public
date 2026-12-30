@@ -56,9 +56,9 @@ def reader():
     """지금 정리하면 글을 읽을 계정이나 모델. `kind` 는 acct·model·none(모른다), `used` 는 이번 주 쓴 %(모르면 None), `tight` 는
     계정 여유 기준에 닿았나, `key` 는 화면이 `start` 에 되돌려 주는 글이다."""
     try:
-        name = driver.pick()
+        opts = meetings._launch_opts("memo")
+        name = driver.pick(model=opts["model"] or "-")
         if name != driver.CLAUDE:
-            opts = meetings._launch_opts("memo")
             return _reader("model", driver.fit(name, opts["model"], opts["effort"])[0] or driver.LABELS[name])
     except (driver.DriverError, driver.Refused):
         return _reader("none")          # 띄우면 `dispatch.run_claude` 가 그 까닭으로 거절한다
@@ -162,7 +162,7 @@ def _start(ids, who, once):
     if who != seen["key"]:
         raise NoTidy("who", "글을 읽을 계정이나 모델이 바뀌었다 — 확인하고 다시 누른다", {"reader": seen})
     try:
-        mid = memos.create_memo(text, f"녹음한 생각 {len(ids)}건", "quick",
+        mid = memos.create_memo(text, f"아이디어 {len(ids)}건", "quick",
                                 extra={"thoughts": ids, "source_key": "", "who": seen["name"], "who_kind": seen["kind"], "at": now,
                                        "once": once})
     except OSError as e:

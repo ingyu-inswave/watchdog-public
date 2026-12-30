@@ -10,6 +10,8 @@
     QUIZ    사람에게 묻는 말로 답한다. 사람 글이 아닌 것을 받은 뒤에는 묻지 않는다
     NAG     무엇을 받든 다음 사람 글이 올 때까지 묻는 말로 답한다
     TOK 500 그 부름의 토큰이 500개다
+    LOOP 9  같은 셸 명령을 아홉 번 잇달아 부르고 답한다. VARY 와 함께면 부를 때마다 명령이 다르다
+    CROWD   이 글부터는 글마다 대화를 줄이다 진다
     AMP     `cmd &` 처럼 명령을 떼어 놓고 답한다. 목록에 없다
     그 밖   「끝났다」
 
@@ -281,12 +283,17 @@ class FakeOc:
 
     def step(self, s, ev):
         """모델을 한 번 부른다 → 도구를 불렀으면 참, 답을 마쳤으면 거짓, 실패했으면 `idle` 에 적을 것."""
-        text, called = "", False
+        if any(m["type"] == "user" and "CROWD" in m["text"] for m in s["messages"]):
+            err = {"type": "compaction.failed", "message": "Compaction summary did not match the required template"}
+            with self.edit(s):
+                self.add(s, "compaction", status="failed", reason="auto", error=err)
+            return {"outcome": "failed", "error": err}
+        text, called = "", 0
         for m in reversed(s["messages"]):
             if m["type"] in ("user", "synthetic"):
                 text = m["text"] if m["type"] == "user" else ""
                 break
-            called = called or m["type"] == "assistant"
+            called += m["type"] == "assistant"
         words = set(re.findall(r"[A-Z]+", text))
         nag = "NAG" in next((x["text"] for x in reversed(s["messages"]) if x["type"] == "user"), "")
         with self.edit(s):
@@ -300,6 +307,8 @@ class FakeOc:
                 m.update(finish="error", error=err)
                 m["time"]["completed"] = self.now()
             return {"outcome": "failed", "error": err}
+        if (loop := re.search(r"LOOP (\d+)", text)) and called < int(loop[1]):
+            return self.tool(s, m, ev, "shell", {"command": f"echo {called if 'VARY' in words else 'ran'}"}, words)
         if not called and "SUB" in words:
             return self.tool(s, m, ev, "subagent", {"agent": "helper", "description": "하위 일", "prompt": text.split("SUB", 1)[1].strip()}, words)
         if not called and words & {"JOB", "AMP"}:

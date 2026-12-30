@@ -1161,7 +1161,7 @@ def test_deploy_copies_release_json(tmp_path, published):
     assert (dst / "release.json").exists() == published
     assert release.number(str(dst)) == (5 if published else 0)
     install = open(os.path.join(WD, "bin", "install"), encoding="utf-8").read()
-    assert 'for f in "${files[@]}" "${top_files[@]}" "${static_assets[@]}"' in install    # 드리프트도 같은 목록
+    assert '_differ "$DST" "${files[@]}" "${top_files[@]}" "${static_assets[@]}"' in install    # 드리프트도 같은 목록
 
 
 # ── CI 워크플로 ───────────────────────────────────────────────────────────────

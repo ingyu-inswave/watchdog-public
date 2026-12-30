@@ -33,7 +33,7 @@ def test_talk_face_carries_the_dock_form_with_the_script_once(conn, monkeypatch)
     # 파일도 받는다(#2022) — 클립 칸(`name="img"`)과 ＋ 서랍의 「파일」 칸은 형식을 거르지 않는다. 그림만 고르는 칸은 서랍의
     # 「사진」·「카메라」 둘뿐이다(#2395)
     import re
-    assert 'name="img" multiple hidden' in html
+    assert 'name="img" multiple class="sc-pick"' in html          # hidden 이면 키보드로 못 고른다(이슈 #20799)
     files = re.findall(r'<input type="file"[^>]*>', html)
     img = next(f for f in files if 'name="img"' in f)
     assert "accept=" not in img

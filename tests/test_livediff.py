@@ -1458,7 +1458,7 @@ def test_stream_section_head_is_still_a_row_with_a_link(wt):
     자리를 계속 잰다."""
     body = h("/live/feat-wt").body
     assert '<div class="rows lvstream">' in body
-    assert body.count('<div class="row lvhead">') == len(_secs(body))
+    assert body.count('<div class="row lvhead" tabindex="0">') == len(_secs(body))
     assert set(_paths(body, "feat-wt")) == {p for p, _l in _secs(body)}
 
 
@@ -1497,7 +1497,7 @@ def test_the_swap_restore_only_carries_sections_the_person_opened():
     assert "open:opened()" not in js, "서버가 편 절까지 되살리면 그 집합이 다시 자란다"
     # 표는 **사람이 여는 자리**에서만 붙는다 — 접힌 절 펴기와 「전문 보기」 둘
     assert "stamp(n);marks();count();return n;});" in js
-    assert "fetchSec(sec,sec.dataset.lvfull).then(function(n){stamp(n);marks();});" in js
+    assert "fetchSec(sec,sec.dataset.lvfull).then(function(n){stamp(n);marks();toHead(n);});" in js
     assert "n.setAttribute('data-lvopen','1')" in js
     # 「펼친 N / M」 셈은 전수 그대로다(사람이 편 것만 세면 그 숫자가 거짓말이 된다)
     assert "function opened(){" in js and "pos(T.op+o+T.sep+n);" in js

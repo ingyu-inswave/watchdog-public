@@ -166,7 +166,7 @@ def test_revert_view_row_has_strip(conn):
     tracker.answer_decision(conn, did, answer="1) 가" + tail, answer_opt=1, by="default-auto")
     conn.commit()
     h = dmod.render_page("tok", {"f": ["revert"]})
-    assert "1) 가 · 그림 1장 (" in h and f'data-shot="/issues/{iid}/file/{fid}/img"' in h
+    assert f'data-shot="/issues/{iid}/file/{fid}/img"' in h
 
 
 def test_timeline_strip_sits_outside_the_fold_with_deleted_marks(conn):

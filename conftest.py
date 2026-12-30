@@ -12,6 +12,7 @@ import inspect
 import os
 import pathlib
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,8 @@ import pytest
 os.environ.pop("WATCHDOG_HOME", None)
 # 시험 안의 표본 스레드가 PC 의 최대 속도를 보내지 않게 한다 — 이 머신의 값 파일과 진짜 PC 에 닿는다(이슈 #20768). 보내기를 재는 시험만 지운다.
 os.environ["WATCHDOG_NET_MAX"] = "off"
+# 머지 워커를 부르는 시험이 이 머신의 진짜 세션 프로세스를 낮은 칸으로 옮기지 않게 한다(`gateroom.OFF_ENV`, 이슈 #20816)
+os.environ["WATCHDOG_GATE_ROOM"] = "0"
 # 콘솔 주소·토큰 자리 격리(이슈 #20296) — `config` 는 import 때 이 env 로 콘솔 주소(`OPS_SVC_BASE` — `WATCHDOG_OPS`, 없으면
 # 바인드 호스트·포트와 인증서 유무로 짓는다)와 토큰 파일 자리를 정한다. 사본 콘솔을 가리키려 셸에 준 값이 시험 속 콘솔이
 # 되어 평문 기본 주소를 전제한 시험이 거짓으로 진다. 같은 자리에서 지우고, 값이 필요한 시험은 제 몸에서 monkeypatch 로 준다.
@@ -45,6 +48,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tes
 import unitguard  # noqa: E402
 
 unitguard.install()
+# 시험이 띄운 파이썬들이 컴파일 결과를 나눠 쓴다(이슈 #20816, `tests/pycshare/sitecustomize.py`). 이 프로세스에는 이미 늦어 시험 파일의 몫만
+# 같은 자리를 쓴다(`tests/rewriteshare.py`) — xdist 워커마다, 게이트의 새 워크트리마다 시험 파일 1,500여 개의 단언을 다시 고쳐 쓰던 몫이다.
+os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests", "pycshare"),
+                                                       os.environ.get("PYTHONPATH", "")) if p)
+import rewriteshare  # noqa: E402
+
+rewriteshare.install()
 # 플러그인 환경 고정(결정 947.8·947.14) — 콘솔은 프로세스에서 한 번만 import 되고 그때
 # `WATCHDOG_PLUGIN_PATH` 아래 플러그인을 전부 켠다. 아래 모듈 import(console 을 끌어오는 것이
 # 있다)보다 먼저 세워야 한다.
@@ -147,11 +157,17 @@ import worktree_archive  # noqa: E402
 # 패치 전 진짜 구현(`_REAL_*`)은 `tests/helpers.py` 가 붙잡는다 — autouse 가 덮기 전에
 # 붙잡히도록 여기서 먼저 싣는다(이 import 가 fixture 보다 앞선다).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests"))
+import dbquick  # noqa: E402
 import frozenjson  # noqa: E402
 import helpers  # noqa: E402,F401
 import shortdir  # noqa: E402
 
 frozenjson.install()
+dbquick.install()
+
+# 시험이 띄운 서버를 끄는 데 걸리는 시간(이슈 #20816) — `shutdown()` 은 `serve_forever` 가 다음에 깰 때까지 기다리고 기본 간격은 0.5초다. 서버를
+# 띄웠다 끄는 시험마다 아무 일 없이 그만큼 서 있었다(12-29 표본에서 시험 시간의 10%). 간격을 스스로 주는 시험은 그 값 그대로다.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 
 # 세션 조회의 바닥 대역(이슈 #20710) — `_no_real_agents_query` 의 대역은 시험 하나가 끝나면 걷힌다. 모듈 범위로 띄운 콘솔에는 시험과
@@ -510,13 +526,30 @@ def _plain_window():
     desk.PLAIN = plain
 
 
+# 설정을 저장하면 `teamset.warm`·`hotkeys.warm` 이 갈아 끼우는 `ui` 캐시 — 하나로 끝나는 값만이다(메뉴·이름은 manifest 도 함께 바뀐다)
+_SETTING_CACHES = ("_POP", "_PHONE_SLOT", "_NAV_RETAP", "_NAV_FIND", "_FAB", "_HK")
+
+
+@every_test
+def _keep_setting_caches(monkeypatch, _isolate_batch_tables):
+    """설정에 기댄 `ui` 캐시를 시험마다 앞 값으로 되돌린다(이슈 #20847). DB 는 시험마다 새것인데 이 캐시는 프로세스에 남는다 — 설정 폼을
+    통째로 저장한 시험 뒤에 같은 워커에서 도는 화면 시험이 「따로 열기」가 꺼진 화면을 받았다. `_isolate_batch_tables` 를 먼저 받는 까닭은
+    거기서 콘솔이 실리며 단축키 표가 서기 때문이다."""
+    import ui
+    for name in _SETTING_CACHES:
+        monkeypatch.setattr(ui, name, getattr(ui, name))
+
+
 @every_test
 def _clear_halt_memo():
     """테스트마다 끝난 실패 행 정지 판정 기억(`merge_queue._HALT_MEMO`, 이슈 #20179 판 3)을 비운다 — 테스트마다 DB 가
-    새라 요청 번호가 1부터 다시 서므로, 앞 테스트의 같은 번호·같은 끝난 시각 판정이 다음 테스트의 정지 줄에 새지 않게."""
+    새라 요청 번호가 1부터 다시 서므로, 앞 테스트의 같은 번호·같은 끝난 시각 판정이 다음 테스트의 정지 줄에 새지 않게.
+    「브랜치가 base 에 들었나」의 기억(`_IN_BASE_MEMO`)도 같다 — 같은 이름의 브랜치와 같은 번호가 앞 테스트의 「들었다」를 읽는다."""
     merge_queue._HALT_MEMO.clear()
+    merge_queue._IN_BASE_MEMO.clear()
     yield
     merge_queue._HALT_MEMO.clear()
+    merge_queue._IN_BASE_MEMO.clear()
 
 
 @every_test
@@ -659,6 +692,13 @@ def _no_real_agents_query(monkeypatch):
         # 그 우연이 깨진다 — 그날 테스트가 타워의 진짜 세션을 멈춘다.
         raise RuntimeError(f"dispatch.stop_session stubbed — {bg_id}")
     monkeypatch.setattr(dispatch, "stop_session", _stubbed_stop)
+
+
+@every_test
+def _short_wait_for_far_session(monkeypatch):
+    """다른 PC 에 띄운 세션이 거울에 서기를 기다리는 상한(`dispatch.SHOW_SEC` 3초)을 줄인다(이슈 #20816). 거울을 안 채운 시험은 세션이 끝내 안 서
+    발사마다 3초를 꼬박 섰다. 서는 것을 재는 시험은 제 몸에서 값을 준다."""
+    monkeypatch.setattr(dispatch, "SHOW_SEC", 0.2)
 
 
 @every_test
@@ -1112,6 +1152,7 @@ def _isolate_pcs_state(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PCS_STATE_PATH", str(tmp_path / "pcs-test.json"))
     monkeypatch.setattr(config, "PC_SSH_KEY", str(tmp_path / "no-pc-key"))
     monkeypatch.setattr(config, "PC_SSH_BIN", str(tmp_path / "no-pc-ssh"))
+    monkeypatch.setenv("WATCHDOG_PC_ADDR", str(tmp_path / "pc-addr-test.json"))
     monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(tmp_path / "pcrun-slots-test"))
     monkeypatch.setenv("WATCHDOG_PCRUN_SLOTS", str(tmp_path / "pcrun-slots-test"))      # 시험이 띄운 자식도 라이브 `heavy.lock` 을 안 기다린다
     monkeypatch.setattr(config, "PCRUN_OFF", str(tmp_path / "pcrun-off-test"))
@@ -1421,6 +1462,11 @@ def _isolate_batch_tables(monkeypatch, tmp_path):
     대상(`BACKUPS`)과 보관 대장 자리(`RETENTIONS`, 이슈 #2325)도 같다(판 E). 판 G 의 표·이슈 삭제 훅·설정 셋도 같다."""
     import console  # noqa: F401 — import 때의 load_all 을 덮기 전에 끝낸다
     import plugin_registry
+    import ui
+    ui.set_voice(False)     # 콘솔 import 는 이 PC 에 받아쓰기 도구가 있으면 음성을 켠다(#20347) — 시험은 PC 를 가리지 않고 끈 채로 잰다
+    import chatstt
+    for kept in (chatstt._EARLY, chatstt._BURIED):      # 지운 녹음의 열쇠 — 시험들이 같은 열쇠를 쓴다
+        kept.clear()
     for name, base in _CORE_BATCH_TABLES.items():
         monkeypatch.setattr(batch, name, dict(base))
     monkeypatch.setattr(batch, "_PLUGIN_JOBS_LOADED", True)
@@ -1734,6 +1780,14 @@ def _no_coord_poke(monkeypatch):
     pokes = []
     monkeypatch.setattr(coord, "poke", lambda: pokes.append(1) or True)
     return pokes
+
+
+@every_test
+def _no_stuck_ask(monkeypatch):
+    """아침 알림의 막힌 이슈 물음(이슈 #20795, `tick.stuck_now`)도 콘솔로 HTTP 를 보낸다 — 시험에서는 「못 물었다」다. 진짜 함수는
+    `tests/test_tick_stuck.py` 가 모을 때 붙잡아 잰다."""
+    import tick
+    monkeypatch.setattr(tick, "stuck_now", lambda: None)
 
 
 @every_test

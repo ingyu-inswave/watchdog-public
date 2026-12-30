@@ -41,7 +41,7 @@ def test_a_dead_pc_is_asked_once(monkeypatch):
     seen = []
     monkeypatch.setattr(pcs, "call", lambda t, w, **k: seen.append(w) or pcs.Reply("conn", None, "No route to host"))
     got = pccheck.check(ROW, [("one", "/x")])
-    assert seen == [["stat"]] and got["stat"] == "conn" and got["probe"] is None and "닿지 않는다" in got["lines"][1]
+    assert seen == [["stat"]] and got["stat"] == "conn" and got["probe"] is None and "PC 가 답이 없다" in got["lines"][1]
 
 
 def test_every_failure_carries_a_fix(calls, monkeypatch):
@@ -202,7 +202,7 @@ def test_a_pc_linked_through_another_worker_is_asked_the_same_way(tmp_path, monk
         links(tmp_path, monkeypatch, **over)
         seen.clear()
         got = pccheck.check(W1)
-        assert seen == [("stat", "")] and not got["ok"] and "닿지 않는다" in got["lines"][1], over
+        assert seen == [("stat", "")] and not got["ok"] and "PC 가 답이 없다" in got["lines"][1], over
     links(tmp_path, monkeypatch)
     assert pccheck.hop({**W1, "jobs": "run"}) == ("", "")
 

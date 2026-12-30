@@ -10,6 +10,12 @@
     쪽 아래라 그대로 지난다.
   · xdist 워커 상한 `WORKERS`(기본 6) — `-n auto` 는 코어 수(24)만큼 띄웠다. 줄을 지나 도는 실행에도 건다.
 
+**Claude 세션의 시험은 게이트보다 뒤에 선다**(이슈 #20816, `step_aside`). 세션의 pytest 와 `bin/claude-test` 는 사용자 systemd 의
+`wdtest.slice`(`CPUWeight=5`)로 저를 옮기고 시작한다. 12-29 낮에 머지 게이트는 24코어 가운데 10코어만 받았고, 세션들이 제 시험을 포함해 11코어를 썼다.
+세션이 도는 로그인 칸(가중치 100)과 게이트가 든 사용자 매니저 칸(100)이 똑같이 나눠 가지기 때문이다. 옮기면 둘이 같은 층에서 게이트 20 대 5 로 나눈다. 가중치는
+다툴 때만 먹어서 게이트가 안 돌면 세션의 시험은 예전 속도 그대로다. 사람이 터미널에서 친 것(`CLAUDECODE` 없음), 게이트, 이미 제 칸이 있는 것(서비스, 낮춘
+이슈)은 옮기지 않는다. 옮기지 못하면 말없이 그 자리에서 돈다. 끄려면 `WATCHDOG_TEST_LOW=0`.
+
 nice 는 걸지 않는다 — 시험이 띄운 브라우저까지 물려받는다. nice 10 을 건 첫 판(load 75)에서 실제 브라우저 시험
 15건이 30초 대기 시간 초과로 졌고(단독으로는 통과), nice 의 몫을 가르지 못해 뺐다. 세션이 그 실패를 다시 돌리면
 줄이려던 부하가 도로 는다.
@@ -23,6 +29,7 @@ xdist 워커, 그리고 pytest 안에서 띄운 pytest(`WATCHDOG_TEST_OUTER` —
 """
 import fcntl
 import os
+import subprocess
 import time
 
 GATE_ENV = "WATCHDOG_GATE_RUN"
@@ -31,6 +38,9 @@ WAIT_ENV = "WATCHDOG_FULL_TEST_WAIT"
 WORKERS_ENV = "WATCHDOG_FULL_TEST_WORKERS"
 INSIDE_ENV = "WATCHDOG_PCRUN_INSIDE"    # `pc-run` 이 돌리는 실행
 TURN_ENV = "WATCHDOG_LINE_TURN"         # 부른 쪽이 `heavy.lock` 을 쥐고 띄운 실행(`bin/publish`)
+LOW_ENV = "WATCHDOG_TEST_LOW"           # `0` 이면 세션의 시험을 낮은 칸으로 옮기지 않는다
+LOW_SLICE = "wdtest.slice"
+LOW_WEIGHT = 5                          # 게이트 칸(`esqgate.slice`)은 20 이다. 더 낮추면 게이트가 도는 동안 세션의 브라우저 시험이 30초 대기에 걸린다
 WORKERS = 6
 WAIT_POLL_SEC = 5
 
@@ -54,6 +64,28 @@ def exempt_reason(env):
     if env.get(OUTER_ENV):
         return "pytest 안의 pytest"
     return None
+
+
+def _run(argv):
+    return subprocess.run(argv, capture_output=True, timeout=10).returncode
+
+
+def step_aside(env, run=_run, cgroup=None):
+    """Claude 세션이 부른 시험이면 이 프로세스를 `LOW_SLICE` 로 옮긴다 → 옮겼나(머리말). 자식은 물려받으니 워커를 띄우기 전에 부른다."""
+    if env.get("CLAUDECODE") != "1" or env.get(LOW_ENV) == "0" or exempt_reason(env):
+        return False
+    try:
+        import issuelow                 # 지연 import — 세션의 시험일 때만 쓴다
+        cg = issuelow.cgroup_of("/proc", os.getpid()) if cgroup is None else cgroup
+        if not os.path.basename(cg).startswith("session-"):     # 로그인 칸(`session-<N>.scope`)이 아니면 이미 제 칸이 있다
+            return False
+        # 가중치를 먼저 건다 — 재부팅 뒤의 빈 칸은 100 이라, 옮기기만 되면 세션의 시험이 게이트(20)를 앞선다
+        if run(["systemctl", "--user", "set-property", "--runtime", LOW_SLICE, f"CPUWeight={LOW_WEIGHT}"]) != 0:
+            return False
+        unit = f"wdtest-p{os.getpid()}-{time.time_ns()}.scope"
+        return run(issuelow.CgroupBackend.start_argv(unit, LOW_SLICE, [os.getpid()])) == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def is_full_run(args, invocation_dir, root):
@@ -130,8 +162,11 @@ def guard(config, root, env=None, out=print):
 
 
 def check(config, root):
-    """루트 conftest 의 wrapper 훅 본문 — 거절이면 안내를 stdout 에 찍고(`| tail` 로도 보이게) UsageError(rc=4)."""
+    """루트 conftest 의 wrapper 훅 본문 — 거절이면 안내를 stdout 에 찍고(`| tail` 로도 보이게) UsageError(rc=4). 돌 것이면 낮은 칸으로 옮긴다."""
+    was = dict(os.environ)              # `guard` 가 「pytest 안의 pytest」 표지를 단다
     msg = guard(config, root)
+    if not msg:
+        step_aside(was)
     if msg:
         import pytest
         print(msg, flush=True)

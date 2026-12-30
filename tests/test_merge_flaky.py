@@ -1,7 +1,7 @@
 """머지 게이트 flaky 누적(이슈 #1322) — 재실행으로 넘긴 테스트를 적고, 문턱에서 이슈를 한 번 올리고, `/merge` 에 낸다.
 
 그물의 축: ① 게이트 출력의 flaky 줄을 읽고 초록 요약에 그 수를 붙인다(머리는 그대로) ② 초록 게이트 하나에 한 번씩
-적는다 — 같은 요청의 재게이트는 두 번 세지 않는다 ③ 한 테스트가 30일 안에 3번이면 이슈를 정확히 한 번 올린다
+적는다 — 같은 요청의 재게이트는 두 번 세지 않는다 ③ 한 테스트가 30일 안에 3번이거나 서로 다른 이슈의 요청 2개를 흔들면(이슈 #20837) 이슈를 올리고, 열려 있는 동안에는 더 안 올린다
 ④ 기록이 터져도 머지는 그대로 간다
 ⑤ 화면 표는 글을 이스케이프하고 큐 번호를 게이트 로그로 잇는다.
 """
@@ -30,8 +30,8 @@ def _seat(monkeypatch):
 FLAKY = "[claude-test] laptop-run flaky · tests/test_session.py::test_reconnect_after_fallback_attaches_local\n"
 
 
-def _req(conn, branch="feature"):
-    iid = tracker.create(conn, "이슈", size="M")
+def _req(conn, branch="feature", iid=None):
+    iid = iid or tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, branch, "초록")
     return tracker.merge_req(conn, rid)
 
@@ -148,7 +148,8 @@ def test_same_request_regated_counts_once(conn):
 
 def test_issue_is_raised_once_at_the_third_occurrence(conn):
     test = "tests/test_session.py::test_reconnect"
-    rows = [_req(conn, f"b{i}") for i in range(4)]
+    mine = tracker.create(conn, "이슈", size="M")          # 한 이슈의 요청만 흔든다
+    rows = [_req(conn, f"b{i}", mine) for i in range(4)]
     for r in rows[:2]:
         assert merge_worker._record_flaky(conn, r, [("laptop-run", test)]) == []
     assert _flaky_issues(conn) == []
@@ -163,11 +164,19 @@ def test_issue_is_raised_once_at_the_third_occurrence(conn):
     ids = ", ".join(str(r["id"]) for r in reversed(rows[:3]))
     for want in ("laptop-run", "edge", "횟수: 3", f"머지 큐 번호: {ids}("):
         assert want in body, want
-    import re
-    assert not re.search(rf"#{rows[0]['id']}\b", body), "큐 번호에 # 를 붙이면 이슈 번호로 이어진다"
+    queue_line, = [ln for ln in body.splitlines() if ln.startswith("- 머지 큐 번호")]
+    assert "#" not in queue_line, "큐 번호에 # 를 붙이면 이슈 번호로 이어진다"
     assert tracker.merge_flaky_issue(conn, "edge", test) == iid
     log = [r[0] for r in conn.execute("SELECT text FROM issue_log WHERE issue_id=?", (rows[2]["issue_id"],))]
     assert any(f"이슈 #{iid}" in t for t in log)
+
+
+def test_issue_is_raised_at_the_second_of_two_issues(conn):
+    test = "tests/t.py::across"
+    assert merge_worker._record_flaky(conn, _req(conn, "x0"), [("pytest", test)]) == []
+    iid, = merge_worker._record_flaky(conn, _req(conn, "x1"), [("pytest", test)])
+    assert merge_worker._record_flaky(conn, _req(conn, "x2"), [("pytest", test)]) == []
+    assert [r[0] for r in _flaky_issues(conn)] == [iid]
 
 
 def test_flaky_issue_carries_the_repo_of_the_gate_that_saw_it(conn):
@@ -176,7 +185,7 @@ def test_flaky_issue_carries_the_repo_of_the_gate_that_saw_it(conn):
     for repo in ("edge", "claude"):
         test = f"tests/t.py::{repo}"
         iid = None
-        for i in range(merge_worker.FLAKY_ISSUE_AT):
+        for i in range(merge_worker.FLAKY_ACROSS_AT):
             iid = tracker.create(conn, "이슈", size="M")
             row = tracker.merge_req(conn, tracker.merge_req_create(conn, iid, f"{repo}{i}", "초록", repo=repo))
             got = merge_worker._record_flaky(conn, row, [("pytest", test)])

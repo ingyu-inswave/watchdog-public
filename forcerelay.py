@@ -229,7 +229,7 @@ def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.pat
         "logs": _log_lines(conn, iid, cur["id"] if cur else None),
         "texts": last_texts(rows, since=since), "texts_held": since is not None, "transcript": path,
         "more": "{wd_bin}/session-tail " + sid + " --n 40",
-        "to_box": not driver.launches_claude(conn),     # 새 세션이 상자에서 돌면 이 머신의 대화 기록을 못 연다. 옛 세션이 어디서 돌았나와 상관없다
+        "to_box": not driver.launches_claude(conn, iid),     # 새 세션이 상자에서 돌면 이 머신의 대화 기록을 못 연다. 옛 세션이 어디서 돌았나와 상관없다
     }
 
 
@@ -1028,6 +1028,9 @@ _BEFORE_LAUNCH = ("asked", "stopping", "killing")
 
 
 def _run(conn, row, deps):
+    if row["d"].get("round"):              # 끌 옛 세션이 없다 — 대화 화면의 글이 새 회차를 띄운다(이슈 #20808)
+        import newround                    # 늦은 import — newround 가 이 모듈을 싣는다
+        return newround.run(conn, row, deps)
     rid, iid, d = row["id"], int(row["issue_id"]), dict(row["d"])
     stage = [row["state"]]
     restoring = [False]
@@ -1331,11 +1334,12 @@ def stage_of(conn, iid):
     if r is None:
         return None
     d = r["d"]
-    base = {"id": r["id"], "n_old": d.get("n_old"), "n_new": d.get("n_new"), "sec": bool(d.get("sec"))}
+    base = {"id": r["id"], "n_old": d.get("n_old"), "n_new": d.get("n_new"), "sec": bool(d.get("sec")),
+            **({"round": 1} if d.get("round") else {})}
     if r["state"] in tracker.RELAY_ACTIVE:
         return dict(base, st=r["state"]) if tracker.relay_active(conn, iid) else None
-    if r["state"] != "failed":
-        return None
+    if r["state"] != "failed" or d.get("round") and not tracker.parked_chats(conn, iid):
+        return None                        # 새 회차를 못 띄운 줄(이슈 #20808)은 받아 둔 글이 기다리는 동안만 선다 — 글이 이미 갔으면 다시 띄울 것이 없다
     upd, own = str(r.get("updated") or ""), d.get("new_bg") or ""
     if any(str(s.get("created") or "") >= upd and (not own or s.get("bg_id") != own) for s in tracker.sessions_for(conn, iid)):
         return None

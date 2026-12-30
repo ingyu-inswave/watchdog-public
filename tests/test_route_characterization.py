@@ -72,6 +72,10 @@ ALLOW = {
     # ── 이슈 #835: 팔레트 데이터에 번호 문법(`jump`) 키가 든다 ──
     "GET /palette/items [anon]": ("#835 — jump 키 추가",
                                   {"marker": "keys:issues,jump,screens"}),
+    # ── 이슈 #20808: 세션 번호가 빈 글은 새 회차가 받는다 — 띄운 적 없는 열린 이슈면 여전히 400 이고 까닭만 다르다 ──
+    **{f"POST /issues/{{id}}/sessionchat{s} [token]": ("#20808 — 빈 세션 번호는 꼴 오류가 아니라 보낼 세션이 없는 것",
+                                                      {"status": 400, "ctype": "text/html",
+                                                       "marker": "관제소 | 보낼 세션이 없다 — 이슈 정보에서 세션을 띄운다"}) for s in ("", "/")},
 }
 
 # ── Task 4 · 발견 7: 403·413 을 라우트의 resp 한 칸으로 고른다 ──
@@ -144,6 +148,9 @@ ALLOW["GET /assist/chat [anon]"] = ("#2348 판 2 — 채팅 방 화면 이사",
                                     {"status": 200, "ctype": "text/html", "marker": "관제소 · 채팅"})
 
 # ── 이슈 #20059 판 4: 보여 주는 화면 신설 — 들이기 전엔 GET·POST 다 404 였다. `POST /show/`(열쇠 주소의 몫)와 413 은 그대로다 ──
+# 목록이 고객부터 서면서 화면 이름이 바뀌었다
+for _k in ("GET /projects [anon]", "POST /projects/new [token]"):
+    ALLOW[_k] = ("#20796 — 「고객과 프로젝트」", {"status": 200, "ctype": "text/html", "marker": "관제소 · 고객과 프로젝트"})
 ALLOW["GET /show [anon]"] = ("#20059 — 보여 주는 화면", {"status": 200, "ctype": "text/html", "marker": "관제소 · 보여 주는 화면"})
 ALLOW["POST /show [anon]"] = ("#20059 — 끄기는 폼 토큰", {"status": 403, "ctype": "text/html", "marker": "관제소 | 토큰 불일치"})
 
@@ -201,6 +208,12 @@ for _k, _t, _st in (("archive", "이슈", 400), ("archive/", "이슈", 400), ("a
     ALLOW[f"POST /issues/{{id}}/{_k} [token]"] = (
         "#1180 — 돌아가기는 글 링크", {"status": _st, "ctype": "text/html", "marker": f"관제소 · {_t}"})
 
+# ── 이슈 #20808: 이슈에 묶인 세션이 없으면 세션 번호의 꼴을 보기 전에 「보낼 세션이 없다」로 답한다 — 상태와 형식은 그대로다 ──
+for _k in ("sessionchat", "sessionchat/"):
+    ALLOW[f"POST /issues/{{id}}/{_k} [token]"] = (
+        "#20808 — 보낼 세션이 없다는 까닭이 먼저", {"status": 400, "ctype": "text/html",
+                                                    "marker": "관제소 | 보낼 세션이 없다 — 이슈 정보에서 세션을 띄운다"})
+
 # ── 이슈 #20619: 옛 「상태별」 목록의 쓰기 주소 셋 — 화면을 걷어 아무것도 바꾸지 않고 410 을 낸다(`oldissues.py`) ──
 for _k in ("/issues/merge-launch", "/issues/owner-propose-launch", "/issues/{id}/verdict", "/issues/{id}/verdict/"):
     ALLOW[f"POST {_k} [token]"] = ("#20619 — 걷은 화면의 쓰기 주소는 410", {"status": 410, "ctype": "text/html"})
@@ -218,7 +231,7 @@ GET_PATHS = [
     "/calendar/event/", "/calendar/event/a/b", "/plan", "/projects",
     "/projects/", "/projects/index.txt", "/projects/{pk}", "/projects/{pk}/",
     "/projects/{pk}/brief", "/projects/{pk}/file/1", "/projects/{pk}/nope",
-    "/projects/no-such-key", "/projects/x", "/batch", "/merge", "/merge/",
+    "/projects/no-such-key", "/projects/x", "/customers/", "/customers/99999", "/customers/99999/body", "/customers/99999/mail", "/batch", "/merge", "/merge/",
     "/merge/1/log", "/merge/x/log", "/search", "/go", "/search/hits", "/issues",
     "/issues/", "/issues/{id}", "/issues/{id}/", "/issues/{id}/file/1",
     "/issues/{id}/file/1/img", "/issues/{id}/report/1",
@@ -238,7 +251,7 @@ GET_PATHS = [
     "/api/decisions", "/api/session/abcdef12/issues", "/settings", "/keys",
     "/notifications", "/notifications/read", "/assist/mail/x", "/favicon.ico",
     "/assets/msr.woff2", "/assets/{css}", "/assets/no-such.css", "/meetings",
-    "/meetings/m1", "/meetings/m1/clip/1", "/docs", "/docs/", "/docs/x",
+    "/meetings/m1", "/meetings/m1/clip/1", "/meetings/m1/picks", "/docs", "/docs/", "/docs/x",
     "/memos", "/memos/m1", "/ai", "/claude-run", "/verdict", "/relay", "/sessions",
     "/work", "/o/x", "/pending", "/confirm", "/confirm?name=no-such",
     "/no-such-route", "/op",
@@ -255,6 +268,12 @@ GET_PATHS = [
     "/sw.js",
     # 이슈 #20059 판 4 — 보여 주는 화면(정확 경로). 골든 값은 들이기 전 코드의 응답(404)이다
     "/show",
+    # 이슈 #20789 — 지난번 이야기 한 장과 조각 넷, 기록과 고객 이름. 골든 값은 들인 때의 응답이다(한 장은 없는 일정이라 404 안내)
+    "/assist/meet/ev1", "/fragment/premeet", "/fragment/premeet-mail",
+    "/assist/meet", "/fragment/premeet-log", "/fragment/premeet-pick",
+    # 이슈 #20795 — 막힌 이슈의 쪽과 목록 조각. 골든 값은 들인 때의 응답이다. `/issues/stuck.json` 은 세션 목록을 모았느냐로 200·503 이 갈려 여기 두지 않는다
+    # (`tests/test_stuck_page.py` 가 잰다)
+    "/issues/stuck", "/issues/stuck/list",
 ]
 
 # GET 인데 헤더 토큰으로 갈리는 경로 — 토큰 있음/없음 둘 다 잰다.
@@ -314,6 +333,11 @@ POST_FORM = [
     "/meetings/upload", "/meetings/m1/rerun", "/meetings/m1/delete",
     "/meetings/m1/speakers/name", "/meetings/m1/terms/add",
     "/meetings/m1/to-issues", "/meetings/m1/share", "/meetings/m1/reviewed",
+    # 이슈 #20788 — 고를 할 일의 JSON 동작 넷. 골든 값은 들인 때의 응답이다(없는 회의록이라 404 JSON)
+    "/meetings/m1/picks", "/meetings/m1/me", "/meetings/m1/tidied", "/meetings/m1/fielded",
+    # 이슈 #20789 — 지난번 이야기의 JSON POST 셋. 골든 값은 들인 때의 응답이다
+    "/assist/meet/fix", "/assist/meet/make", "/assist/meet/told",
+    "/assist/meet/names", "/assist/meet/names/delete",
     "/memos/upload", "/memos/m1/rerun", "/memos/m1/delete",
     "/memos/m1/to-issues", "/calendar/issue/new", "/calendar/event/new",
     "/calendar/event/move", "/calendar/event/e1/delete",

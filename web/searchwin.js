@@ -702,6 +702,7 @@
     var repo = repoOf(key) || (r.places && r.places.length ? 'edge' : '');
     if (repo) bits.push(repo);
     if (r._rq || r._goall || r._gotab) return '';
+    if (r.src === 'customers') return esc(r.loc || '').replace(/안 끝났다 \d+/, '<b class="sw-need">$&</b>').replace(/끝났는지 모름 \d+/, '<b>$&</b>');
     if (r.src) return esc(r.loc || '');                     /* 화면 목록 행 — 보조 글이 화면 이름으로 시작한다(#20485 판단 33) */
     if (r._act) return esc(bits.concat(r.tail ? [r.tail] : []).join(' · '));   /* 「이 행」·「이 화면」 동작의 키 글자(옛 팔레트 오른쪽 kbd) */
     if (r._recent) return esc(bits.concat(r.href && k !== 'file' && S.classOf(k) !== 'name' ? [] : [tail3(String(r.key || '').replace(/^[a-z]:[^:]*:/, ''))]).filter(Boolean).join(' · '));

@@ -1,0 +1,48 @@
+/* 고객 이름을 고치는 폼(`customer_page.name_form`)과 그 판의 바탕 — 고객 화면(`/customers/<번호>`)과 「지난번 이야기」(`/assist/meet`)가 제 꼴보다 먼저
+   싣는다. 이름 `pm-` 은 먼저 쓰던 쪽의 것이다. */
+.pm-body,.pm-pan{font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+:is(.pm-body,.pm-pan) :where(h2,h3,h4,p,ul){margin:0;padding:0;font-size:inherit;font-weight:inherit;line-height:inherit}
+:is(.pm-body,.pm-pan) :where(ul){list-style:none}
+:is(.pm-body,.pm-pan) :where(b){font-weight:600}
+:is(.pm-body,.pm-pan) :where(a){text-decoration:none}
+:is(.pm-body,.pm-pan) :where(button){margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+:is(.pm-body,.pm-pan) [hidden]{display:none}
+:is(.pm-body,.pm-pan) :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+:is(.pm-body,.pm-pan) .msr{flex:none;font-size:calc(20px * var(--uz, 1));vertical-align:top}
+.pm-meta{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.pm-mut{color:var(--muted)}
+.pm-need{color:var(--warn)}
+.pm-bad{display:flex;align-items:flex-start;gap:4px;color:var(--danger)}
+.pm-pan{display:flex;flex-direction:column;min-height:0}
+.pm-shd{flex:none;display:block;padding:0 16px 8px}
+.pm-shd h2{font-size:calc(16px * var(--uz, 1));font-weight:600}
+.pm-fi{flex:none;display:flex;align-items:center;gap:8px;margin:0 16px 8px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;color:var(--muted)}
+.pm-fi:focus-within{outline:2px solid var(--accent);outline-offset:-1px}
+.pm-fi>input:is([type=search],[type=text]){flex:1;width:auto;min-width:0;min-height:44px;margin:0;padding:0;border:0;outline:0;background:none;color:var(--text)}
+/* ── 고객 하나를 고치는 판 ── */
+.pm-ed{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;margin:0}
+.pm-card>.pm-pan{padding-top:12px}
+.pm-ed>.kp-line{flex:none;margin:0;padding:0 16px}      /* 되살린 줄(web/keep.js) — 칸의 글자 줄에 맞춘다 */
+.pm-ed .kp-x{color:var(--accent);font-size:inherit;text-decoration:underline}      /* 위의 `:where(button)` 이 지운 것 */
+.pm-edb{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 16px 12px}
+.pm-edb label,.pm-edb .pm-lb{display:block;margin:8px 0 4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pm-edb .pm-fi{margin:0 0 4px;padding-right:0}
+.pm-chips{display:flex;flex-wrap:wrap;gap:8px}
+.pm-chips:empty{display:none}
+.pm-pan .pm-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-height:44px;padding:0 8px 0 12px;border:1px solid var(--control-border);border-radius:8px}
+.pm-pan .pm-chip .msr{font-size:calc(16px * var(--uz, 1));color:var(--muted)}
+.pm-pan .pm-txb{display:inline-flex;align-items:center;gap:4px;min-height:44px;padding:0 12px;color:var(--accent);font-weight:600;white-space:nowrap}
+.pm-edb .pm-bad{font-size:calc(12px * var(--uz, 1))}
+.pm-edb .pm-bad .msr{font-size:calc(16px * var(--uz, 1));line-height:calc(18px * var(--uz, 1))}
+.pm-edb .pm-line>span:first-child{flex:1;min-width:0}
+.pm-btns{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-top:1px solid var(--border)}
+.pm-pan .pm-txb.pm-dg{padding:0 4px;color:var(--danger)}
+.pm-pan .pm-cta{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 24px;border-radius:8px;font-weight:600;
+  background:var(--accent);color:var(--accent-ink)}
+@media (pointer:fine){
+  .pm-fi>input:is([type=search],[type=text]){min-height:32px;font-size:inherit}
+  .pm-pan .pm-cta{padding:4px 12px}
+  .pm-pan :is(.pm-txb,.pm-chip,.pm-cta){min-height:32px}
+  .pm-pan :is(.pm-txb,.pm-chip):hover{background:var(--surface-2)}
+}

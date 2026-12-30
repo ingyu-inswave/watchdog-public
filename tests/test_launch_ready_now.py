@@ -763,12 +763,12 @@ def test_an_unknown_failure_line_counts_as_maybe_spawned():
 
 @pytest.mark.parametrize("face, ruled_out", [
     ("chain", True), ("guard", True), ("preflight", True), ("rc-failed", True),
-    ("rc0-no-id", False), ("raised", False),
+    ("rc0-no-id", False), ("raised", False), ("place-raised", True), ("name-raised", True),
 ])
 def test_the_spawn_judge_reads_the_lines_the_real_launch_writes(conn, monkeypatch, face, ruled_out):
     """표식 쓰기가 죽었을 때 선점을 되돌릴지는 `_spawn_ruled_out` 가 실패 줄로 정하고, 그 줄은 `_auto_launch` 가
     만든다 — 실제 경로가 내는 줄로 잰다(줄 모양이 바뀌면 여기서 빨개진다). `run_claude` 앞에서 돌아온 줄(사슬
-    백스톱·가드·프리플라이트)과 0 아닌 rc 는 안 띄웠다. rc 0 인데 id 를 못 읽었거나 `run_claude` 가 예외로 끝나면
+    백스톱·가드·프리플라이트·발사 자리 읽기·세션 이름 짓기)과 0 아닌 rc 는 안 띄웠다. rc 0 인데 id 를 못 읽었거나 `run_claude` 가 예외로 끝나면
     떴을 수도 있다(수동 발사가 같은 두 경우를 「세션이 떠 있을 수도 있다」로 다룬다)."""
     iid = _ready(conn)
     if face == "chain":
@@ -783,6 +783,13 @@ def test_the_spawn_judge_reads_the_lines_the_real_launch_writes(conn, monkeypatc
         return ("n", 255 if face == "rc-failed" else 0, "ssh: connect to host tower port 22"
                 if face == "rc-failed" else "ok")                   # rc 0 인데 backgrounded 줄이 없다
     monkeypatch.setattr(dispatch, "run_claude", run)
+
+    def broken(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    if face == "place-raised":
+        monkeypatch.setattr(dispatch, "launch_place", broken)
+    if face == "name-raised":
+        monkeypatch.setattr(issues, "_session_display", broken)
     line = issues._auto_launch(conn, iid, None, auto_next=False, why="t", skip_perms_override=True)
     assert line.startswith(("launch-skipped", "launch-blocked", "launch-failed"))
     assert issues._spawn_ruled_out(line) is ruled_out

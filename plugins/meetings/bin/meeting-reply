@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""meeting-reply <회의 id> <초안 번호> [--fail "<까닭>"] — 회신 초안 세션의 끝 명령(이슈 #20788, 설계 3.5).
+
+콘솔의 `POST /meetings/<id>/replied` 를 부른다. 임시보관함에 넣고 알리는 것은 콘솔이다. 콘솔이 거절했거나 닿지 못하면 까닭을
+stderr 에 적고 0 아닌 값으로 끝난다 — 세션의 마지막 말에 남는다. 보고가 끝내 안 닿은 초안은 콘솔의 5분 일이 거둔다."""
+import json
+import os
+import re
+import sys
+import urllib.error
+
+_PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path[:0] = [os.path.dirname(os.path.dirname(_PLUGIN)), _PLUGIN]
+
+import config  # noqa: E402
+import meetings  # noqa: E402
+
+_TIMEOUT = 90  # 초 — 콘솔이 임시보관함에 넣는 시한(60초)보다 길게
+_USAGE = 'usage: meeting-reply <회의 id> <초안 번호> [--fail "<까닭>"]'
+
+
+def _refusal(e):
+    try:
+        why = json.loads(e.read())["why"]
+    except (OSError, ValueError, KeyError, TypeError):
+        why = ""
+    return f"{e.code} {why}".strip()
+
+
+def main(argv):
+    args, why = argv[1:], ""
+    if len(args) == 4 and args[2] == "--fail":
+        args, why = args[:2], args[3].strip() or "까닭 없음"
+    if len(args) != 2 or not meetings.ID_RE.match(args[0]) or not re.fullmatch(r"[0-9]{1,6}", args[1]):
+        print(_USAGE, file=sys.stderr)
+        return 2
+    mid, n = args
+    token, base = config.cli_token()
+    if not token:
+        print("[meeting-reply] 관제소 토큰이 없어 못 알렸다", file=sys.stderr)
+        return 1
+    data = {"token": token, "n": n, **({"why": why} if why else {})}
+    try:
+        with config.cli_request("meeting-reply", f"/meetings/{mid}/replied", data=data, method="POST", timeout=_TIMEOUT,
+                                resolved=(token, base)) as r:
+            state = json.load(r).get("state")
+    except urllib.error.HTTPError as e:
+        print(f"[meeting-reply] 관제소가 거절했다: {_refusal(e)}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as e:      # URLError 도 여기다
+        print(f"[meeting-reply] 관제소에 못 알렸다: {getattr(e, 'reason', e)}", file=sys.stderr)
+        return 1
+    print(f"ok — {state}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

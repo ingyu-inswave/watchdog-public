@@ -23,6 +23,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 import ar_box  # noqa: E402
 import ar_conf  # noqa: E402
 import ar_relay  # noqa: E402
+import ar_rules  # noqa: E402
+import driver  # noqa: E402
 import wdhome  # noqa: E402
 
 REAL_SCOPE = pytest.mark.real_systemd("상자의 메모리 상한이 진짜 scope 에 걸린다 — 자리는 tmp 이고 명령은 가짜 OpenCode 다")
@@ -144,7 +146,7 @@ for p in os.listdir('/proc'):
 hits=[]
 for top,ds,fs in os.walk('/'):
     if top=='/': ds[:]=[d for d in ds if d not in ('proc','usr','dev','bin','lib','lib64','sbin','lib32')]
-    if top=={ar_box._code_root()!r}: ds[:]=[]
+    if top=={ar_box._code_root()!r}: ds[:]=[]; continue
     for f in [f for f in fs if f!='probe.py']:
         try: b=open(os.path.join(top,f),'rb').read(1<<20)
         except OSError: continue
@@ -159,10 +161,10 @@ print(json.dumps(dict(home=sorted(os.listdir(H)), git=os.listdir(H+'/git'), secr
     assert not r["secret"] and r["hits"] == [] and r["sys"] == [] and r["real"] == []
     assert set(r["env"]) <= {"HOME", "PATH", "LANG", "PWD", "OPENCODE_PASSWORD", "CLAUDE_CODE_SESSION_ID", "WATCHDOG_OPS", "WATCHDOG_TOKEN", "WATCHDOG_LINK",
                              "OPENCODE_CONFIG", "OPENCODE_DISABLE_MODELS_FETCH", "PYTHONDONTWRITEBYTECODE", "LC_CTYPE", "WATCHDOG_CTX_FILE",
-                             "WATCHDOG_NAME_FILE", "WATCHDOG_DRIVER"}
+                             "WATCHDOG_NAME_FILE", "WATCHDOG_DRIVER", "WATCHDOG_CLONE"}
     assert r["env"]["HOME"] == str(world.home) and r["env"]["CLAUDE_CODE_SESSION_ID"] == box.sid
     assert r["env"]["WATCHDOG_TOKEN"] == "box" and r["env"]["WATCHDOG_OPS"] == "http://127.0.0.1:4097"
-    assert r["cwd"] == str(world.repo) and r["a"] == "one\n"
+    assert r["cwd"] == r["env"]["WATCHDOG_CLONE"] == str(world.repo) and r["a"] == "one\n"
     assert len(r["passwd"].splitlines()) == 1 and r["pids"] <= 4 and r["host"] == "box"
     assert not {"sda", "nvme0", "kvm", "fuse", "input", "dri", "mem"} & set(r["devs"])
 
@@ -204,6 +206,41 @@ print(json.dumps([w(p) for p in ({code!r}+'/wdhome.py',{code!r}+'/new.py',{code!
 """)
     assert "wrote" not in r
     assert not os.path.exists(os.path.join(code, "new.py"))
+
+
+def test_given_files_are_copies_that_can_only_be_read(world, tmp_path):
+    """팀원의 첨부(이슈 #20731). 그 폴더도, 폴더의 이웃도, 폴더 안의 링크가 가리키는 것도 상자에 없다."""
+    top = tmp_path / "files"
+    (top / "7" / "deep").mkdir(parents=True)
+    (top / "7" / "file-1.txt").write_text("첨부")
+    (top / "7" / "deep" / "x").write_text("깊은 것")
+    (top / "8").mkdir()
+    (top / "8" / "other.txt").write_text("".join(("NEIGH", "BOR")))      # 붙여 적거나 `+` 로 이으면(`.pyc` 에 합쳐진다) `/tmp` 에 푼 발행본에서는 상자에 실린 이 파일이 걸린다(이슈 #20847)
+    os.symlink(top / "8" / "other.txt", top / "7" / "link.txt")
+    box = ar_box.prepare(sid(), str(world.repo))
+    ar_box.put_files(box, str(top / "7"))
+    r = inside(box, f"""
+def w(p, mode):
+    try:
+        with open(p, mode) as f: f.write('x')
+        return ''
+    except OSError as e: return type(e).__name__
+at={driver.WORK_FILES!r}
+kids=lambda p: sorted(os.listdir(p)) if os.path.isdir(p) else None
+print(json.dumps(dict(names=kids(at), text=open(at+'/file-1.txt').read(), over=w(at+'/file-1.txt','w'), new=w(at+'/new','w'),
+    top=[os.path.lexists(p) for p in ({str(top)!r}, {str(top / "7")!r}, {str(top / "8")!r}, {str(world.home / "files")!r})],
+    seen=subprocess.run(['grep','-rls','NEIGH'+'BOR',at,os.path.expanduser('~'),'/run','/tmp'],capture_output=True,text=True).stdout)))
+""")
+    assert (r["names"], r["text"], r["top"], r["seen"]) == (["file-1.txt"], "첨부", [False] * 4, "")
+    assert r["over"] and r["new"] and (top / "7" / "file-1.txt").read_text() == "첨부"
+    ar_box.discard(box.sid)
+    assert (top / "7" / "file-1.txt").exists() and not ar_box.remains(box.sid)
+
+
+def test_files_that_cannot_be_copied_are_a_box_error(world, tmp_path):
+    box = ar_box.prepare(sid(), str(world.repo))
+    with pytest.raises(ar_box.BoxError, match="첨부"):
+        ar_box.put_files(box, str(tmp_path / "none"))
 
 
 def test_console_code_is_there_without_dot_entries_and_on_path(world):
@@ -314,6 +351,94 @@ print(json.dumps(dict(b=g('branch','--show-current'), who=g('log','-1','--format
     assert git(world.repo, "rev-parse", "HEAD") == box.base
 
 
+def test_first_box_excludes_handoff(world):
+    box = ar_box.prepare(sid(), str(world.repo))
+    assert open(os.path.join(box.work, ".git", "info", "exclude")).read() == "/HANDOFF.md\n"
+    got = inside(box, """
+open('HANDOFF.md','w').write('x')
+print(json.dumps(subprocess.run(['git','status','--porcelain'],capture_output=True,text=True).stdout))
+""")
+    assert got == ""
+
+
+def test_first_box_exclude_does_not_hide_tracked_handoff(world):
+    (world.repo / "HANDOFF.md").write_text("추적\n")
+    git(world.repo, "add", "HANDOFF.md")
+    git(world.repo, "commit", "-qm", "추적")
+    box = ar_box.prepare(sid(), str(world.repo))
+    assert open(os.path.join(box.work, ".git", "info", "exclude")).read() == "/HANDOFF.md\n"
+    got = inside(box, """
+open('HANDOFF.md','w').write('바뀜\\n')
+print(json.dumps(subprocess.run(['git','status','--porcelain'],capture_output=True,text=True).stdout))
+""")
+    assert got.strip() == "M HANDOFF.md"
+
+
+def test_box_sets_local_base_branch_from_anywhere(world):
+    base = git(world.repo, "rev-parse", "main")
+    wt = world.home / "wt"
+    git(world.repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    (wt / "f").write_text("f")
+    git(wt, "add", "f")
+    git(wt, "commit", "-qm", "f")
+    head = git(wt, "rev-parse", "HEAD")
+    box = ar_box.prepare(sid(), str(wt))
+    assert git(box.work, "rev-parse", "refs/heads/main") == git(box.work, "rev-parse", "refs/remotes/origin/main") == base
+    assert git(box.work, "symbolic-ref", "HEAD") == "refs/heads/feat" and box.base == head
+    git(wt, "checkout", "-q", "--detach", "main")
+    box = ar_box.prepare(sid(), str(wt))
+    assert git(box.work, "rev-parse", "refs/heads/main") == base and git(box.work, "rev-parse", "HEAD") == base
+    git(world.repo, "checkout", "-q", "main")
+    box = ar_box.prepare(sid(), str(world.repo))
+    assert git(box.work, "symbolic-ref", "HEAD") == "refs/heads/main" and git(box.work, "rev-parse", "refs/heads/main") == box.base
+
+
+def test_base_branch_follows_origin_head(world):
+    git(world.repo, "branch", "trunk")
+    git(world.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    git(world.repo, "checkout", "-q", "-b", "feat")
+    box = ar_box.prepare(sid(), str(world.repo))
+    assert git(box.work, "rev-parse", "refs/heads/trunk") == git(world.repo, "rev-parse", "main")
+    assert subprocess.run(["git", "show-ref", "--verify", "--quiet", "refs/heads/main"], cwd=box.work, env=GIT).returncode != 0
+
+
+def test_no_local_base_branch_when_usual_names_are_ambiguous(world):
+    git(world.repo, "branch", "master")
+    git(world.repo, "checkout", "-q", "-b", "feat")
+    box = ar_box.prepare(sid(), str(world.repo))
+    assert git(box.work, "for-each-ref", "--format=%(refname:short)", "refs/heads").split() == ["feat"]
+
+
+def test_base_branch_local_name_is_not_new_work(world):
+    git(world.repo, "checkout", "-q", "-b", "feat")
+    (world.repo / "f").write_text("f")
+    git(world.repo, "add", "f")
+    git(world.repo, "commit", "-qm", "f")
+    box = ar_box.prepare(sid(), str(world.repo))
+    assert ar_box.fetch_back(box) == [] and refs(world, box) == {} and ar_box.leftover(box) == ""
+    mine = inside(box, COMMIT + "g('checkout','-q','main'); print(json.dumps(c('m')))")
+    assert ar_box.fetch_back(box) == [f"api/{box.sid[:8]}/main"]
+    assert refs(world, box) == {"main": mine} and ar_box.leftover(box) == ""
+
+
+@pytest.mark.parametrize("how", ["push", "update-ref"])
+def test_a_moved_origin_ref_does_not_hide_new_work(world, how):
+    """`refs/remotes/origin/*` 는 상자가 옮길 수 있다. 상자가 제 저장소에 올렸어도 원래 저장소에 없는 커밋이면 가져온다."""
+    box = ar_box.prepare(sid(), str(world.repo))
+    move = """g('init','-q','--bare','/tmp/o.git'); g('remote','add','origin','/tmp/o.git'); g('push','-q','-u','origin','work')""" if how == "push" \
+        else "g('update-ref','refs/remotes/origin/work',s)"
+    mine = inside(box, COMMIT + f"g('checkout','-q','-b','work'); s=c('w'); {move}; print(json.dumps(s))")
+    assert git(box.work, "rev-parse", "refs/remotes/origin/work") == mine and "work" in ar_box.leftover(box)
+    assert ar_box.fetch_back(box) == [f"api/{box.sid[:8]}/work"] and refs(world, box) == {"work": mine} and ar_box.leftover(box) == ""
+
+
+def test_an_unsaved_handoff_is_something_to_lose(world):
+    """가려 두어 `git status` 에 안 보여도, 저장하기 전에 끝난 세션의 인계문은 이 상자에만 있다."""
+    box = ar_box.prepare(sid(), str(world.repo))
+    inside(box, "open('HANDOFF.md','w').write('# HANDOFF — 저장 전'); print(1)")
+    assert ar_box.leftover(box) == "저장하지 않은 HANDOFF.md 가 있다"
+
+
 def test_worktree_and_detached_and_borrowed_sources(world):
     wt = world.home / "wt"
     git(world.repo, "worktree", "add", "-q", "-b", "feat", str(wt))
@@ -374,7 +499,7 @@ def test_prepare_load_and_failures(world):
 
 def test_failed_clone_leaves_nothing(world, monkeypatch):
     s = sid()
-    monkeypatch.setattr(ar_box, "_clone", lambda *a: (_ for _ in ()).throw(ar_box.BoxError("졌다")))
+    monkeypatch.setattr(ar_box, "_clone", lambda *a, **k: (_ for _ in ()).throw(ar_box.BoxError("졌다")))
     with pytest.raises(ar_box.BoxError):
         ar_box.prepare(s, str(world.repo))
     assert not os.path.exists(ar_conf.root("box", s))
@@ -965,6 +1090,23 @@ def test_write_text_leaves_the_same_text_alone(world):
         assert f.read() == "나"
 
 
+def test_opencode_config_gives_the_helpers_their_own_model():
+    box = types.SimpleNamespace(repo="/srv/x")
+    own = ar_conf.Place("lab", "https://x.example/v1", ("a",), 1000, {}, {}, (), "KEYVALUE", "")
+    spot = ar_conf.Place("spot", "https://y.example/v1", ("t",), 2000, {"in": 3.0, "out": 4.0}, {}, (), "SPOTKEY", "")
+    plain = ar_box.opencode_config(box, "lab/a", own)
+    assert json.dumps(ar_box.opencode_config(box, "lab/a", own, None)) == json.dumps(plain)
+    c = ar_box.opencode_config(box, "lab/a", own, ("spot/t", spot))
+    text = json.dumps(c)
+    assert "SPOTKEY" not in text and "y.example" not in text
+    models = c["providers"]["wd"]["models"]
+    assert models["spot/t"] == {"name": "spot/t", "limit": {"context": 2000}, "cost": {"input": 3.0, "output": 4.0}}
+    assert c["model"] == "wd/lab/a" and models["lab/a"] == plain["providers"]["wd"]["models"]["lab/a"]
+    assert {n: a["model"] for n, a in c["agents"].items()} == {n: "wd/spot/t" for n in ("general", "explore", ar_rules.REVIEWER)}
+    assert {k: v for k, v in c["agents"][ar_rules.REVIEWER].items() if k != "model"} == plain["agents"][ar_rules.REVIEWER]
+    assert {k: v for k, v in c.items() if k not in ("agents", "providers")} == {k: v for k, v in plain.items() if k not in ("agents", "providers")}
+
+
 # ---------------------------------------------------------------- 막이와 명령
 
 def options(box):
@@ -1294,8 +1436,9 @@ def test_heir_starts_on_the_branch_with_the_handoff(world):
     got = inside(new, """g=lambda *a: subprocess.run(['git',*a],capture_output=True,text=True).stdout.strip()
 print(json.dumps([g('symbolic-ref','HEAD'), g('rev-parse','HEAD'), g('for-each-ref','--format=%(refname)','refs/heads'),
  g('status','--porcelain','--ignored'), open('HANDOFF.md',newline='').read(), sorted(os.listdir('.')), os.environ['WATCHDOG_DRIVER']]))""")
-    assert got == ["refs/heads/feat/x", head, "refs/heads/feat/x", "!! HANDOFF.md", NOTE,
+    assert got == ["refs/heads/feat/x", head, "refs/heads/feat/x\nrefs/heads/main", "!! HANDOFF.md", NOTE,
                    [".git", "HANDOFF.md", "a.txt", "done.txt", "sub"], "api"]
+    assert git(new.work, "rev-parse", "refs/heads/main") == git(world.repo, "rev-parse", "main")
     # 받은 그대로면 가져올 것도 잃을 것도 없다. 새 커밋은 새 세션의 이름으로 온다
     assert ar_box.fetch_back(new) == [] and refs(world, new) == {} and ar_box.leftover(new) == ""
     mine = inside(new, COMMIT + "print(json.dumps(c('more')))")
@@ -1369,6 +1512,48 @@ def test_not_brought_says_what_is_wrong(world):
     assert "저장소 없이" in ar_box.not_brought(box._replace(repo=""), "feat", head)
 
 
+def test_standing_is_the_branch_and_commit_of_the_clone(world):
+    box = ar_box.prepare(sid(), str(world.repo))
+    assert ar_box.standing(box) == ("main", box.base)
+    head = commit_in_box(box, "feat/x", "x")
+    assert ar_box.standing(box) == ("feat/x", head)
+    for how in ("g('checkout','-q','--detach')", "g('checkout','-q','--orphan','new')", "g('symbolic-ref','HEAD','refs/remotes/origin/main')"):
+        inside(box, COMMIT + how + "; print(1)")
+        with pytest.raises(ar_box.BoxError, match="브랜치"):
+            ar_box.standing(box)
+
+
+def test_a_bundle_holds_only_what_is_new_and_the_box_can_only_read_it(world, monkeypatch):
+    monkeypatch.setattr(ar_box, "BUNDLES", 2)
+    box = ar_box.prepare(sid(), str(world.repo))
+    base = commit_in_box(box, "feat", "x")
+    ar_box.fetch_back(box)
+    mine = f"api/{box.sid[:8]}/feat"
+    git(world.repo, "checkout", "-q", "-b", "api/0a0a0a0a/feat", mine)
+    (world.repo / "y").write_text("일꾼\n")
+    git(world.repo, "add", "y")
+    git(world.repo, "commit", "-qm", "일꾼의 커밋")
+    git(world.repo, "checkout", "-q", "main")
+    new = "api/0a0a0a0a/feat"
+    at = ar_box.bundle(box, "0011aabb", base, [mine, new])
+    assert at == "/run/wd/side/0011aabb.bundle"
+    r = inside(box, COMMIT + f"""
+heads=g('bundle','list-heads','{at}')
+g('fetch','{at}','refs/heads/api/*:refs/remotes/side/*')
+try: open('{at}','a'); w='썼다'
+except OSError as e: w=type(e).__name__
+print(json.dumps([heads, g('log','--format=%s %H','side/0a0a0a0a/feat','-2').splitlines(), w]))""")
+    top = git(world.repo, "rev-parse", new)
+    assert r == [f"{top} refs/heads/{new}", [f"일꾼의 커밋 {top}", f"x {base}"], "OSError"]
+    assert ar_box.bundle(box, "22222222", base, [mine]) == ""           # 새 커밋이 없다
+    for n in ("33333333", "44444444"):
+        os.utime(os.path.join(box.run, "side", os.path.basename(at)), (1, 1))
+        ar_box.bundle(box, n, base, [new])
+    assert sorted(os.listdir(os.path.join(box.run, "side"))) == ["33333333.bundle", "44444444.bundle"]
+    with pytest.raises(ar_box.BoxError, match="꾸러미"):
+        ar_box.bundle(box, "55555555", base, ["api/없다"])
+
+
 SAVE = COMMIT + """def save(text='# HANDOFF — x'):
     open('HANDOFF.md','w').write(text)
     p=subprocess.run(['handoff-relay','save'],capture_output=True,text=True); assert p.returncode==0, p.stderr
@@ -1410,7 +1595,7 @@ def test_a_handoff_name_that_is_no_branch_goes_nowhere(world, name, seen):
     안의 git 도 없는 것으로 치는 이름이다."""
     box = ar_box.prepare(sid(), str(world.repo))
     inside(box, SAVE + f"""s=save(); g('update-ref','-d','refs/handoff/main')
-open('.git/packed-refs','a').write(s+' refs/handoff/'+{name!r}+'\\n'); print(1)""")
+open('.git/packed-refs','a').write(s+' refs/handoff/'+{name!r}+'\\n'); os.remove('HANDOFF.md'); print(1)""")
     was = git(world.repo, "for-each-ref")
     with contextlib.suppress(ar_box.BoxError):
         ar_box.fetch_back(box)

@@ -124,6 +124,7 @@ SIDES = {
     "once-*.log": "console",
     "ops.log": "console",
     "pace-log.jsonl": "console",
+    "pc-addr.json": "console",
     "pcs-net.json": "console",
     "pcs.json": "console",
     "people.json": "console",
@@ -139,9 +140,12 @@ SIDES = {
     "selfcheck.json": "console",
     "serve-python.hold": "console",
     "serve-python.json": "console",
+    "proof-ask": "console",             # 상자가 청한 독립 확인 — 항목표, 발사 기록, 확인자의 판정과 캡처(`proofask`)
+    "side-run": "console",              # 일꾼의 보고 — 관제소 PC 에서만 부른다(`siderun`)
     "sweep-keep": "console",
     "sweep-state.json": "console",
     "talk": "console",
+    "talk-draft": "console",            # 대화 글 칸에 쓰던 글과 첨부(이슈 #20783)
     "timerless.lock": "console",
     "timerless.log": "console",
     "timers-cache.json": "console",
@@ -167,8 +171,8 @@ def plugin_table(folder):
 
 
 # 관제소의 것이지만 새 자리로 안 나른다(이슈 #20676 판 8) — 그 PC 만의 값이거나, 새 자리가 다시 재거나 받는다
-FRESH = frozenset({"owner.json", "copy-of", "site.local.toml", ".site.installed", ".site.local.toml.new.*", ".site.toml.new.*", "mirror", "code-cache", "console-copy",
-                   "pcs.json", "viewing.json", "timers-cache.json", "serve-python.json", "serve-python.hold", "issueload-far.json", "timerless.lock",
+FRESH = frozenset({"talk-draft", "owner.json", "copy-of", "site.local.toml", ".site.installed", ".site.local.toml.new.*", ".site.toml.new.*", "mirror", "code-cache", "console-copy",
+                   "pcs.json", "pc-addr.json", "viewing.json", "timers-cache.json", "serve-python.json", "serve-python.hold", "issueload-far.json", "timerless.lock",
                    "issue-triage.lock", "tracker.db.*.lock", "usage.db.lock"})
 STAY = frozenset({"files", "reports", "usage.db", "usage.db.lock", "owner.json"})        # 관제소를 넘긴 PC 에 그대로 둔다 — 되돌릴 때 바뀐 것만 온다
 DB_TAILS = ("-wal", "-shm", "-journal")

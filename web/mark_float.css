@@ -49,6 +49,7 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   background:var(--mk-accent);color:var(--mk-accent-ink);font-size:12px;font-weight:600;line-height:1}
 .mkfr>.mkno{position:absolute;left:10px;top:-24px}
 .mkfr.nb>.mkno{top:auto;bottom:-24px}
+.mkfr.re>.mkno{left:auto;right:0}
 .mkh{position:fixed;z-index:1;width:24px;height:24px;margin:-12px 0 0 -12px;padding:0;border:0;background:none;cursor:nwse-resize;touch-action:none}
 .mkh[data-c=ne],.mkh[data-c=sw]{cursor:nesw-resize}
 .mkh::after{content:"";position:absolute;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;box-sizing:border-box;border-radius:50%;

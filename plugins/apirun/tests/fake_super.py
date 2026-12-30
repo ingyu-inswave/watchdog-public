@@ -69,9 +69,13 @@ def supervise():
         return ([sys.executable, os.path.abspath(__file__), "--oc", os.path.join(b.home, "oc"), str(fd)],
                 {**os.environ, **dict([("OPENCODE_PASSWORD", word)])})
     ar_super.command = command
+    import ar_driver                                    # 세션이 시킨 일꾼은 이 감독이 띄운다. 그것도 가짜다
+    ar_driver.SUPER, ar_driver.scope, ar_driver.why_not = os.path.abspath(__file__), lambda sid: [], lambda: ""
     import permask
     permask._notify_ask = lambda conn, rid, key: (True, "")     # 폰에 안 보낸다. 간 것으로 쳐야 열린 채 남는다
     permask._later = lambda fn, *a: None
+    import notify
+    notify._dispatch = lambda note: True                # 원장에는 적힌다
 
     def fetch_back(b):                                  # 가져오기는 `test_ar_box` 가 실제 bwrap 으로 잰다. 못 가져온 꼴만 여기서 읽는다
         with open(os.path.join(os.path.dirname(b.home), "fetched"), "a", encoding="utf-8") as f:

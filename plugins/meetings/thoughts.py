@@ -174,7 +174,7 @@ def make(rec, text):
 
 
 def seen_at():
-    """「녹음한 생각」 화면을 마지막으로 본 때(초). 본 적이 없으면 0. 관제소에 하나다 — 폰에서 봤으면 데스크톱에서도 본 것이다."""
+    """「아이디어」 화면을 마지막으로 본 때(초). 본 적이 없으면 0. 관제소에 하나다 — 폰에서 봤으면 데스크톱에서도 본 것이다."""
     try:
         with open(os.path.join(QUICK_DIR, "seen"), encoding="utf-8") as f:
             return int(f.read())

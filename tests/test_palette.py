@@ -73,6 +73,19 @@ def test_items_shape_order_and_states(monkeypatch):
     assert ids["done"] not in [i["id"] for i in got["issues"]]
 
 
+def test_a_renamed_factory_screen_is_found_by_its_old_name(monkeypatch):
+    """공장 이름이 바뀐 화면은 옛 이름을 `was` 로 싣는다(이슈 #20838). 사람이 바꾼 이름의 `alias`(지금 공장 이름)와 함께 선다."""
+    monkeypatch.setattr(ui, "WAS_NAMES", {"/issues": "옛 이슈 이름"})
+    conn = tracker.connect()
+    try:
+        got = palette.items(conn)["screens"]
+    finally:
+        conn.close()
+    assert [s["path"] for s in got if "was" in s] == ["/issues"] and next(s for s in got if s["path"] == "/issues")["was"] == "옛 이슈 이름"
+    js = _web_js("search.js")
+    assert "if (!add(row, s.name) && !(s.alias && add(row, s.alias)) && s.was) add(row, s.was);" in js
+
+
 def test_unassigned_screen_key_is_empty(monkeypatch):
     m = dict(ui.HOTKEY_DEFAULTS)
     m["/issues"] = ""

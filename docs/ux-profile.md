@@ -109,6 +109,7 @@ Material Symbols Rounded 한 벌을 self-host subset 으로 쓴다([`icons.md`](
 - [`console-screens.md`](console-screens.md): 화면별 계약. fragment 비동기와 SWR 캐시 규칙도 여기 있다.
 - 폰 제스처 층: `web/sheet.js`(하단 시트, 가장자리 밴드, `haptic`), `web/reorder.js`(포인터 끌기). 새 제스처는 이 둘의 포인터 처리 방식을 따른다(1213 설계 4).
 - 통합 검색 창(`web/searchwin.js`, 계약은 [`console-screens.md`](console-screens.md) 「통합검색 `/search`」): 폰은 하단 줄 「검색」 한 번에 열린다(설정 `nav.find`). 대소문자·낱말 단위·정규식 단추는 동작 탭 밖 모든 탭에 서고 폰은 검색 칸 오른쪽이다. 찾기는 시간으로 끊지 않는다 — 1초가 넘으면 목록과 바닥 줄 사이에 「찾는 중」 줄과 「그만 찾기」가 서고, 결과 위에 안내를 더 세워 목록을 밀지 않는다. 이슈 목록에서 연 창은 맨 위 「화면 안」이 그 목록의 이슈다.
+- 끌고 키우는 그림: `web/graphkit.js`(`window.GK`, 손님은 「이슈 둘레」와 「최근 2주」). 손짓, 카드, 화면의 층, 찾기 칸, 색을 들고 있으니 새 그림 화면은 여기에 얹고 제 손짓을 만들지 않는다.
 - 메뉴: `ui.py` `SUBNAV`(547행), 단축키 기본값 `HOTKEY_DEFAULTS`(618행)와 `hotkeys.py`. 메뉴를 바꾸는 판의 대응표 분모가 이 둘이다.
 - 행 묶음: `flow.py` `BUCKETS`(25행).
 - 폰 위쪽 규칙(이슈 #20111 판 3, 시안 `specs/2026-12-09-secretary-20111-mockups/decisions.md` 8절): 「폰 화면의 위쪽은 보는 자리다. 누르는 것을 새로 만들면 `ui.page(acts=…)` 에 한 줄을 더한다. 그러면 떠 있는 메뉴의 「이 화면」에 선다. 위에 둘 까닭이 있으면 `ui.PHONE_TOP` 에 까닭을 적는다.」 기계가 막는 꼴은 [`console-screens.md`](console-screens.md) 「머리 줄」 절. 8절 표의 「나」 처분은 판 4 가 마쳤다. 폰 머리의 화면 보내기·검색·마킹, 이슈 목록의 ⋯, 이슈 상세 머리의 완료·편집·고정·⋯ 는 폰 위쪽에서 걷혔고, 보기 셋·면 탭·설정 줄은 위에 남으면서 「이 화면」에도 선다.

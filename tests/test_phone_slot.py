@@ -322,7 +322,7 @@ def test_nav_cells_carry_views_in_the_canonical_order(monkeypatch):
     assert 'aria-description="길게 누르면 보기를 고른다"' in issues
     dec = _cell(html, "/decisions")
     assert _views(dec) == [[ui.addr("/decisions" + ("?f=" + v if v else "")), label] for v, label in decisions._FILTERS]
-    assert [n for _a, n in _views(dec)] == ["열림", "되돌릴 수 있음", "만료", "전체"]
+    assert [n for _a, n in _views(dec)] == ["열림", "세션이 정한 것", "만료", "전체"]
     # 보기 줄이 없는 칸은 아무것도 달지 않는다
     for p in ("/merge", "/sessions"):
         c = _cell(html, p)

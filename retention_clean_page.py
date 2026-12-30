@@ -16,6 +16,10 @@
 다른 PC 의 자리(이슈 #20676)도 같은 화면이다. 키와 기록 번호 앞에 `<PC>:` 가 붙고, 목록·기록·디스크·때는 그 PC 에 창구로 물은 답이다(`_Far`). 못 읽으면
 「모른다」이고 아무것도 못 누른다. 답이 끊긴 지우기는 `…/<목록 id>/sent` 가 「시작됐는지 모른다」로 받아 기록이 보이면 그리로 넘긴다.
 
+사람이 고를 때만 지우는 자리(이슈 #20846, 목록·시작 줄의 `clean_hand` — 글의 정본은 `specs/2026-12-30-stale-copies-20846-mockups/
+decisions.md`)는 같은 차례이고 처음 상태와 글이 다르다. 모든 칸이 꺼진 채 서고, 숨은 `skip` 에 모든 줄 번호를 넣어 단추를 잠근 채 낸다
+(스크립트가 없으면 아무것도 안 골라진다). 정리 잡, 기다리면, 다음 정리를 말하지 않는다. 그 화면에만 `HAND_CSS` 를 더 싣는다.
+
 디스크 글은 `retention.disk_text`·`disk_change_text`, 다음 정리 때는 `retention.when_text` 한 꼴이다. 확인 화면의
 `report_problem` 은 「되돌릴 수 없다」 하나뿐이라 거절 띠는 `history`(10분 지남)·`block`(그 밖)이다.
 """
@@ -209,6 +213,33 @@ table.rc-t{width:100%;border-collapse:collapse;background:var(--surface);border-
 @media (max-width:1179px) and (pointer:coarse){.rc .rc-replan{display:none}}
 </style>"""
 
+# 손 자리의 화면에만 더 싣는다(이슈 #20846) — 다른 자리의 글은 그대로다. 고른 줄은 `data-on`, 함께 골라야 하는데 남은 줄은 `data-need`
+HAND_CSS = """<style>
+.rc .rc-lb,.rc .rc-parts,.rc .rc-need{display:block}
+.rc .rc-parts,.rc .rc-need{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.rc .rc-picks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.rc [data-rc-hand] tr[data-on] td{background:var(--surface-2)}
+.rc [data-rc-hand] tr[data-on] td.rc-chk{box-shadow:inset 3px 0 0 var(--accent),inset 0 -1px 0 var(--border)}
+.rc [data-rc-hand] tr[data-need] td.rc-chk{box-shadow:inset 3px 0 0 var(--warn),inset 0 -1px 0 var(--border)}
+.rc [data-rc-hand] tr[data-need] .rc-lb{font-weight:600}
+@media (max-width:900px){
+  .rc [data-rc-hand] .rc-t tr.rc-row{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:0 8px}
+  .rc [data-rc-hand] .rc-t tr.rc-row::after{content:none}
+  .rc [data-rc-hand] .rc-t tr.rc-row td{background:transparent}   /* 칸의 바탕이 줄의 왼쪽 띠를 덮지 않게 */
+  .rc [data-rc-hand] .rc-t tr.rc-row td.rc-chk{grid-area:1/1}
+  .rc [data-rc-hand] .rc-t tr.rc-row td.rc-name{display:contents}
+  .rc [data-rc-hand] .rc-t tr.rc-row .rc-lb{grid-area:1/2;min-width:0}
+  .rc [data-rc-hand] .rc-t tr.rc-row td.rc-size{grid-area:1/3}
+  .rc [data-rc-hand] .rc-t tr.rc-row .rc-parts{grid-area:2/2/auto/-1}
+  .rc [data-rc-hand] .rc-t tr.rc-row .rc-need{grid-area:3/2/auto/-1}
+  .rc [data-rc-hand] .rc-t tr.rc-row td.rc-age{grid-area:4/2/auto/-1;text-align:left}
+  .rc [data-rc-hand] .rc-t tr.rc-row td.rc-age::before{content:attr(data-k) " "}
+  .rc [data-rc-hand] .rc-t tr.rc-row[data-on]{background:var(--surface-2);box-shadow:inset 3px 0 0 var(--accent),inset 0 -1px 0 var(--border)}
+  .rc [data-rc-hand] .rc-t tr.rc-row[data-need]{box-shadow:inset 3px 0 0 var(--warn),inset 0 -1px 0 var(--border)}
+  .rc [data-rc-hand] .rc-t tr.rc-row[data-on] td.rc-chk,.rc [data-rc-hand] .rc-t tr.rc-row[data-need] td.rc-chk{box-shadow:none}
+}
+</style>"""
+
 
 # ── 작은 꼴 ───────────────────────────────────────────────────────────
 
@@ -250,8 +281,14 @@ def _back_link(href=BACK, text="보관 현황으로"):
     return f'<p class="rc-back"><a href="{ui.esc(ui.url(href))}">{ui.icon("arrow_back")} {ui.esc(text)}</a></p>'
 
 
-def _wrap(body):
-    return f'{CSS}<div class="rc">{body}</div><script src="{ui.addr(ui.RETENTION_CLEAN_JS_URL)}" defer></script>'
+def _go_button(label, attrs=""):
+    """목록 끝의 채운 단추 — 목록 화면의 유일한 채운 단추이고, 손 자리의 목록도 같은 것을 쓴다."""
+    return f'<button type="submit" class="btn rc-go" data-rc-go{attrs}>{label}</button>'
+
+
+def _wrap(body, *, hand=False):
+    css = CSS + HAND_CSS if hand else CSS
+    return f'{css}<div class="rc">{body}</div><script src="{ui.addr(ui.RETENTION_CLEAN_JS_URL)}" defer></script>'
 
 
 def _not_found(text, src=HERE):
@@ -270,15 +307,116 @@ def _disk_head(row):
 
 def _criteria(doc, plan, now):
     """기준 한 줄(정리 잡 이름·다음 때 앞머리 + 실행기의 요지)과 접힌 「정확한 기준」."""
-    when = _when(doc.get("next_at"), now)
-    job = doc.get("job_name") or ""
-    head = " ".join(x for x in (when, f"정리 잡 「{job}」과" if job else "정리 잡과") if x) + " 같은 기준이다."
     lines = " ".join(str(c) for c in plan.get("criteria") or ())
+    if doc.get("clean_hand"):
+        head = "여기 서는 것은"
+    else:
+        when = _when(doc.get("next_at"), now)
+        job = doc.get("job_name") or ""
+        head = " ".join(x for x in (when, f"정리 잡 「{job}」과" if job else "정리 잡과") if x) + " 같은 기준이다."
     exact = " · ".join(f'<span class="rc-id">{ui.esc(e[0])}</span> = {ui.esc(e[1])}'
                        for e in plan.get("exact") or () if isinstance(e, (list, tuple)) and len(e) == 2)
     inner = f'<div>정확한 기준 — {exact}</div>' if exact else ""
     return (f'<details class="rc-crit"><summary>{ui.icon("info")}<span>{ui.esc(head)} {ui.esc(lines)}</span>'
             f'{ui.icon("expand_more")}</summary>{inner}</details>')
+
+
+# ── 손 자리의 조각(이슈 #20846) ───────────────────────────────────────
+
+_NO_NEED_KEY = "함께 골라야 하는 줄이 목록에 없어 고를 수 없다"
+_IDLE_WHY = "지울 줄의 칸을 켜면 눌린다. 안 고른 것은 그대로 남는다."
+_PICKED_WHY = "다음 화면에서 한 번 더 확인한다. 안 고른 것은 그대로 남는다."
+_IDLE_GO = "고른 것 지우기 확인으로"
+
+
+def _name(t):
+    return str(t.get("label") or t.get("key") or "")
+
+
+def _parts(t):
+    """항목에 든 것 — 꼴이 틀린 줄은 뺀다."""
+    parts = t.get("parts")
+    return [p for p in parts if isinstance(p, dict) and p.get("kind")] if isinstance(parts, list) else []
+
+
+def _parts_line(t):
+    """「가상 PC <이름> · 디스크 <이름> 27.2GB」 — 크기가 없는 것은 이름까지다. 든 것이 없으면 빈 글."""
+    line = " · ".join(f"{p['kind']} {p.get('name') or ''}".rstrip()
+                      + (f" {_size(p['bytes'])}" if isinstance(p.get("bytes"), (int, float)) else "")
+                      for p in _parts(t))
+    return f'<span class="rc-parts">{ui.esc(line)}</span>' if line else ""
+
+
+def _named_cell(t, note=""):
+    return (f'<span class="rc-lb">{ui.esc(_name(t))}</span>{_parts_line(t)}'
+            + (f'<span class="rc-need">{ui.esc(note)}</span>' if note else ""))
+
+
+def _hand_table(doc, todo, ok):
+    """지울 줄 — 모두 꺼진 채 선다. `data-needs` 는 함께 골라야 할 줄 번호이고, 고를 수 없는 줄의 칸은 잠근다."""
+    age_head = doc["clean_hand"].get("age") or "손댄 지"
+    at = {t.get("key"): i for i, t in enumerate(todo)}
+    rows = []
+    for i, t in enumerate(todo):
+        note = str(t.get("note") or "") or ("" if i in ok else _NO_NEED_KEY)
+        needs = ",".join(str(at[k]) for k in rc.needs_of(t)) if i in ok else ""
+        age = t.get("age_days")
+        age_td = (f'<td class="rc-sub num rc-age" data-k="{ui.esc(age_head)}">{int(age)}일</td>' if isinstance(age, (int, float))
+                  else '<td class="rc-sub num"></td>')
+        rows.append(f'<tr class="rc-row" data-i="{i}" data-bytes="{int(t.get("bytes") or 0)}"'
+                    + (f' data-needs="{needs}"' if needs else "") + ">"
+                    f'<td class="rc-chk"><label><input type="checkbox" autocomplete="off" aria-label="지움 — {ui.esc(_name(t))}"'
+                    f'{"" if i in ok else " disabled"}></label></td>'
+                    f'<td class="num rc-size">{_size(t.get("bytes"))}</td><td class="rc-name">{_named_cell(t, note)}</td>{age_td}</tr>')
+    head = (f'<th><span class="rc-meta">지움</span></th><th class="num">크기</th><th>이름</th>'
+            f'<th class="num">{ui.esc(age_head)}</th>')
+    return f'<div class="rc-tw"><table class="rc-t"><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+
+
+def _hand_summary(doc, todo, ok, row, replan):
+    total = sum(int(todo[i].get("bytes") or 0) for i in ok)
+    kinds = {}
+    for i in sorted(ok):
+        for p in _parts(todo[i]):
+            kinds[str(p["kind"])] = kinds.get(str(p["kind"]), 0) + 1
+    kind_line = ", ".join(f"{k} {_n(c)}개" for k, c in kinds.items())
+    if row:
+        none = f"{retention.disk_text(row)}. 모두 지우면 {retention.disk_text(retention.disk_after(row, total))}(예상)"
+        disk = (f'<span data-rc-disk data-before="{ui.esc(retention.disk_text(row))}" data-used="{int(row["used"])}"'
+                f' data-avail="{int(row["avail"])}" data-none="{ui.esc(none)}">{ui.esc(none)}</span>')
+    else:
+        disk = ui.esc(retention.disk_text(None))
+    listed = _iso(doc["ready_at"]) if doc.get("ready_at") else ""
+    return (f'<section class="rc-sum" aria-label="요약">'
+            f'<div><span class="rc-k">지울 수 있는 것</span><b class="rc-big">{_n(len(ok))}개 · {_size(total)}</b>'
+            + (f'<span class="rc-meta">{ui.esc(kind_line)}</span>' if kind_line else "") + "</div>"
+            f'<div><span class="rc-k">{ui.esc(_disk_head(row))}</span><span>{disk}</span></div>'
+            '<div><span class="rc-k">안 고르면</span><span>그대로 남는다. 관제소가 저절로 지우지 않는다.</span></div>'
+            f'<div class="rc-foot"><span class="rc-meta">목록은 {ui.ts(listed)} 잰 것 · 10분 동안 쓴다</span>{replan}</div>'
+            '</section>')
+
+
+def _hand_go(list_id, mark, count, expired):
+    """목록 끝 단추. 숨은 `skip` 은 모든 줄 번호이고 단추는 잠겨 있다 — 켠 것은 스크립트만 옮겨 적는다."""
+    if expired:
+        return (f'<div class="rc-goform"><button type="button" class="btn sm ghost" disabled>{_IDLE_GO}</button>'
+                '<p class="rc-meta">잰 지 10분이 지나 이 목록으로는 지울 수 없다 — 위에서 다시 잰다.</p></div>')
+    every = ",".join(str(i) for i in range(count))
+    go = _go_button(_IDLE_GO, f' data-idle="{_IDLE_GO}" data-picked="지우기 확인으로" disabled')
+    return (f'<form class="rc-goform" data-rc-goform method="get" action="{ui.url("/confirm")}">'
+            f'{ui.hidden("name", "retention-clean")}{ui.hidden("key", mark)}{ui.hidden("list", list_id)}{ui.hidden("skip", every)}'
+            f'{go}'
+            f'<p class="rc-meta" data-rc-why data-idle="{_IDLE_WHY}" data-picked="{_PICKED_WHY}" data-need="{rc.HAND_NEEDS}.">'
+            f'{_IDLE_WHY}</p></form>')
+
+
+def _hand_list(doc, todo, row, replan, list_id, mark, expired, over_line):
+    ok = rc.pickable(todo)
+    total = sum(int(todo[i].get("bytes") or 0) for i in ok)
+    return (_hand_summary(doc, todo, ok, row, replan),
+            f'<section data-rc-list data-rc-hand><h2 class="rc-h">지울 수 있는 것 {_n(len(ok))}개 · {_size(total)} '
+            '<span class="rc-meta">큰 것부터 · 모두 보인다</span></h2>'
+            + _hand_table(doc, todo, ok) + over_line + _hand_go(list_id, mark, len(todo), expired) + "</section>")
 
 
 # ── 목록 화면 ─────────────────────────────────────────────────────────
@@ -351,6 +489,8 @@ def _id_head(doc):
 def _kept(plan, doc, now):
     """「정리 잡도 남기는 것」 — 이름이 있는 남김은 까닭별 접힌 묶음, /tmp 는 까닭별 수만, 기준 나이 전은 한 줄."""
     w = rc.wording(doc)
+    hand = bool(doc.get("clean_hand"))
+    title = "지금은 고를 수 없는 것" if hand else "정리 잡도 남기는 것"
     kept = plan.get("kept") or []
     counts = plan.get("kept_counts") or {}
     early = plan.get("early") or {}
@@ -360,18 +500,20 @@ def _kept(plan, doc, now):
         for k in kept:
             groups.setdefault((k.get("why_key") or "", k.get("why") or ""), []).append(k)
         total = sum(int(k.get("bytes") or 0) for k in kept)
-        parts.append(f'<h2 class="rc-h">정리 잡도 남기는 것 {_n(len(kept))}개 · {_size(total)}</h2>')
+        parts.append(f'<h2 class="rc-h">{title} {_n(len(kept))}개 · {_size(total)}</h2>')
         for (why_key, why), ks in groups.items():
             ic = ui.icon("block") + " " if why_key == "foreign" else ""
-            rows = "".join(f'<tr><td class="num rc-size">{_size(k.get("bytes"))}</td><td class="rc-name">{ui.esc(k.get("label") or k.get("key"))}</td>'
-                           f'<td class="rc-sub rc-sub1"><span class="rc-id">{ui.esc(k.get("key"))}</span></td></tr>' for k in ks)
+            rows = "".join(f'<tr><td class="num rc-size">{_size(k.get("bytes"))}</td>'
+                           + (f'<td class="rc-name">{_named_cell(k)}</td></tr>' if hand else
+                              f'<td class="rc-name">{ui.esc(k.get("label") or k.get("key"))}</td>'
+                              f'<td class="rc-sub rc-sub1"><span class="rc-id">{ui.esc(k.get("key"))}</span></td></tr>') for k in ks)
             parts.append(f'<details class="rc-fold"><summary>{ic}<span>{_n(len(ks))}개 · '
                          f'{_size(sum(int(k.get("bytes") or 0) for k in ks))} — {ui.esc(why)}</span>{ui.icon("expand_more")}</summary>'
-                         f'<div class="rc-tw"><table class="rc-t"><thead><tr><th class="num">크기</th><th>이름</th>{_id_head(doc)}</tr></thead>'
+                         f'<div class="rc-tw"><table class="rc-t"><thead><tr><th class="num">크기</th><th>이름</th>{"" if hand else _id_head(doc)}</tr></thead>'
                          f'<tbody>{rows}</tbody></table></div></details>')
     if counts:
         if not kept:
-            parts.append('<h2 class="rc-h">정리 잡도 남기는 것</h2>')
+            parts.append(f'<h2 class="rc-h">{title}</h2>')
         line = " · ".join(f"{ui.esc(w)} {_n(c)}개" for w, c in counts.items())
         parts.append(f'<p>{line} — {w("기준 안이거나 쓰는 중이라 지우지 않는다.")}</p>')
     if early.get("n"):
@@ -405,10 +547,11 @@ def _list_page(key, list_id, token, now, src=HERE):
     label = src.named(doc.get("label") or place.get("label") or key)
     plan = doc.get("plan") or {}
     w = rc.wording(doc)
-    head = f"{label} — {w('지울 것')}"
+    hand = bool(doc.get("clean_hand"))
+    head = f"{label} — 지울 것 고르기" if hand else f"{label} — {w('지울 것')}"
 
     def done(body, *, refresh=None, replan=True):
-        return 200, ui.page(head, _wrap(body), active=BACK, refresh=refresh, acts=ACTS if replan else ())
+        return 200, ui.page(head, _wrap(body, hand=hand), active=BACK, refresh=refresh, acts=ACTS if replan else ())
 
     if view == "used":
         return done(_band("block", "이 목록은 이미 썼다", f"기록 번호를 읽지 못했다 — 보관 현황의 「손으로 {'비운' if rc.is_move(doc) else '지운'} 기록」에서 찾는다.")
@@ -435,7 +578,8 @@ def _list_page(key, list_id, token, now, src=HERE):
             title, detail = "재기가 끝나지 않고 멈췄다", (doc.get("err") or "") + f" — {none}"
         return done(_band("report_problem", title, detail.strip(" —"), tone="rc-bad", extra=replan) + _back_link(src.back))
     if plan.get("blocked"):
-        return done(_band("report_problem", f"보호 목록을 못 떠 재지 못했다 — {plan['blocked']}", none,
+        cannot = "지워도 되는지 가릴 것을 못 읽어 멈췄다" if hand else "보호 목록을 못 떠 재지 못했다"
+        return done(_band("report_problem", f"{cannot} — {plan['blocked']}", none,
                           tone="rc-bad", extra=replan) + _back_link(src.back))
     todo = plan.get("todo") or []
     row = src.df(doc.get("path") or place.get("path") or "")
@@ -463,8 +607,11 @@ def _list_page(key, list_id, token, now, src=HERE):
             whys.append(f"기준 나이 전 {_n(plan['early']['n'])}개")
         when = _when(doc.get("next_at"), now)
         nxt = f"{when} 정리가 다시 본다." if when else "다음 정리 때를 모른다."
+        verdict = "모두 기준 안이다"
+        if hand:
+            nxt, verdict = "기준에 닿으면 여기에 줄로 선다. 그때도 관제소가 저절로 지우지 않는다.", "모두 남겨 둘 것이다"
         body = (" ".join(bands) + crit
-                + f'<div class="rc-zero">{ui.icon("check_circle_outline")}<div><b>본 {_n(total)}개가 모두 기준 안이다</b>'
+                + f'<div class="rc-zero">{ui.icon("check_circle_outline")}<div><b>본 {_n(total)}개가 {verdict}</b>'
                 f'<p>{ui.esc(" · ".join(whys))}{". " if whys else ""}{ui.esc(nxt)}</p>'
                 f'<p class="rc-meta">{ui.esc(_disk_head(row))} {ui.esc(retention.disk_text(row))}</p>'
                 f'<div class="rc-foot">{replan_in_sum}</div></div></div>' + _back_link(src.back))
@@ -474,14 +621,18 @@ def _list_page(key, list_id, token, now, src=HERE):
     over = plan.get("over") or {}
     over_line = (f'<p class="rc-over">이번 목록 밖 {_n(over.get("n"))}개 · {_size(over.get("bytes"))} — {w("지우지 않는다.")} '
                  f'큰 것부터 {rc.CLEAN_LIST_MAX}개만 이 목록에 든다.</p>' if over.get("n") else "")
+    if hand:
+        summary, listed_rows = _hand_list(doc, todo, row, replan_in_sum, list_id, src.mark(key), expired, over_line)
+        return done("".join(bands) + summary + crit + listed_rows + _kept(plan, doc, now) + _back_link(src.back))
     label_n = f'<span data-rc-n>{_n(n)}</span>개 · <span data-rc-size>{_size(b)}</span>'
     if expired:
         go = (f'<div class="rc-goform"><button type="button" class="btn sm ghost" disabled>{label_n} {w("지우기")} 확인으로</button>'
               f'<p class="rc-meta">{w("잰 지 10분이 지나 이 목록으로는 지울 수 없다")} — 위에서 다시 잰다.</p></div>')
     else:
+        button = _go_button(f'{label_n} {w("지우기")} 확인으로')
         go = (f'<form class="rc-goform" data-rc-goform method="get" action="{ui.url("/confirm")}">'
               f'{ui.hidden("name", "retention-clean")}{ui.hidden("key", src.mark(key))}{ui.hidden("list", list_id)}{ui.hidden("skip", "")}'
-              f'<button type="submit" class="btn rc-go" data-rc-go>{label_n} {w("지우기")} 확인으로</button>'
+              f'{button}'
               f'<p class="rc-meta">다음 화면에서 한 번 더 확인한다. {w("칸을 끈 항목은 이번에 지우지 않는다.")}</p></form>')
     body = ("".join(bands) + _summary(doc, plan, row, n, b, now, replan_in_sum) + crit
             + f'<section data-rc-list><h2 class="rc-h">{w("지울 것")} {label_n} <span class="rc-meta">큰 것부터 · 모두 보인다</span></h2>'
@@ -558,6 +709,7 @@ def confirm_page(token, params, refused=""):
     safe_key = key if retention.KEY_RE.fullmatch(key) else ""
     line = doc if doc is not None else rc.place_of(safe_key)          # 목록이 없으면 지금 대장의 자리가 말을 정한다
     w, moving = rc.wording(line), rc.is_move(line)
+    hand = bool((line or {}).get("clean_hand"))
     cls, ic_do = ("btn sm", "shortcut") if moving else ("btn sm danger", "delete")
     band = ""
     if refused:
@@ -567,18 +719,25 @@ def confirm_page(token, params, refused=""):
         elif safe_key and doc is not None and not refused.startswith(("이 자리는", "정리 잡이 꺼져", "기록을 남길")):
             extra = _replan(src.mark(safe_key), token, pact=False)
         ic = "history" if refused.startswith("목록을 잰 지") else "block"
-        band = _band(ic, refused, w("이번 누름으로는 아무것도 지우지 않았다." if pc else "아무것도 지우지 않았다."), tone="rc-bad", extra=extra)
+        nothing = "" if refused == rc.HAND_BUSY else w("이번 누름으로는 아무것도 지우지 않았다." if pc else "아무것도 지우지 않았다.")
+        band = _band(ic, refused, nothing, tone="rc-bad", extra=extra)
     lock = " disabled" if refused else ""
     if doc is None:
         body = (f'<div class="rc-cf">{band}<h1 tabindex="-1" data-rc-first>{f"{ui.esc(pc)} 의 목록을 못 읽었다" if unread else w("지울 목록이 없다")}</h1>'
                 f'<div class="rc-cf-btns"><a class="btn sm ghost" href="{ui.esc(ui.url(src.back))}">{ui.icon("arrow_back")} 보관 현황으로</a>'
                 f'<button type="button" class="{cls}" disabled>{ui.icon(ic_do)} {w("지우기")}</button></div></div>')
-        return ui.page("확인 필요", _wrap(body), active=BACK)
+        return ui.page("확인 필요", _wrap(body, hand=hand), active=BACK)
     try:
         items, skipped = rc.selected(doc, skip)
     except ValueError:
         items, skipped = rc.selected(doc, ())
     n, b = len(items), sum(int(t.get("bytes") or 0) for t in items)
+    todo = ((doc.get("plan") or {}).get("todo")) or []
+    # 손 자리는 빈 값이 「모두 뺌」이라, 뺀 줄은 받은 글이 아니라 실제로 고른 결과에서 적고 뺀 것이 없으면 낱말로 적는다
+    off = [i for i, t in enumerate(todo) if t in skipped] if hand else skip
+    skip_field = ",".join(str(i) for i in off) or (rc.SKIP_NONE if hand else "")
+    if hand and not items:
+        lock = " disabled"
     row = src.df(doc.get("path") or "")
     disk = (retention.disk_change_text(row, retention.disk_after(row, b), estimate=True) if row
             else retention.disk_text(None))
@@ -592,6 +751,14 @@ def confirm_page(token, params, refused=""):
     left = int((doc.get("ready_at") or 0) + rc.CLEAN_LIST_TTL_SEC - now) // 60 if doc.get("ready_at") else -1
     left_text = f" · 약 {left}분 남았다" if left >= 1 and rc.list_view(doc, now) == "ready" else ""
     size = _size(b)
+    if hand:
+        picks = "".join(f"<li>{_named_cell(t)}</li>" for t in items)
+        chosen = (f'<dt>고른 것</dt><dd>{f"<ul class=rc-picks>{picks}</ul>" if picks else "없음"}</dd>'
+                  f'<dt>안 고른 것</dt><dd>{f"{_n(len(skipped))}개 — 그대로 남는다" if skipped else "없음"}</dd>')
+        note = (f'<p class="rc-irrev">{ui.icon("report_problem")}<span><b>되돌릴 수 없다. 휴지통을 거치지 않고 바로 지운다.</b><br>'
+                f'{ui.esc(doc["clean_hand"].get("lost") or "")}</span></p>')
+    else:
+        chosen = f'<dt>뺀 것</dt><dd>{ui.esc(skip_text)}</dd>'
     move = rc.move_of(doc, now)
     to_name = f"{move['name']} 로 " if move else ""
     body = (f'<div class="rc-cf">{band}<h1 tabindex="-1" data-rc-first>{_n(n)}개 · {size} 를 {ui.esc(to_name)}{w("지운다")}</h1>'
@@ -601,18 +768,18 @@ def confirm_page(token, params, refused=""):
             f'{f" — {ui.esc(crit)}" if crit else ""}</dd>'
             f'<dt>디스크</dt><dd>{ui.esc(_disk_head(row))} {ui.esc(disk)}</dd>'
             f'{_move_target(move, b, row, doc.get("path") or "", src) if move else ""}'
-            f'<dt>뺀 것</dt><dd>{ui.esc(skip_text)}</dd>'
+            f'{chosen}'
             f'<dt>목록</dt><dd>{ui.ts(listed)} 잰 것 · 잰 뒤 10분 동안 쓴다{left_text}</dd>'
             '</dl>'
-            f'{_confirm_note(doc, move)}'
+            f'{note if hand else _confirm_note(doc, move)}'
             f'<form method="post" action="{ui.url("/op")}?name=retention-clean&amp;key={ui.esc(src.mark(key))}&amp;list={ui.esc(list_id)}">'
-            f'{ui.hidden("token", token)}{ui.hidden("confirm", "1")}{ui.hidden("skip", ",".join(str(i) for i in skip))}'
+            f'{ui.hidden("token", token)}{ui.hidden("confirm", "1")}{ui.hidden("skip", skip_field)}'
             f'<div class="rc-cf-btns"><a class="btn sm ghost" href="{ui.esc(ui.url(rc.list_href(src.mark(doc["key"]), doc["id"])))}">'
             f'{ui.icon("arrow_back")} 목록으로</a>'
             f'<button type="submit" class="{cls}"{lock}>{ui.icon(ic_do)} {_n(n)}개 · {size} {w("지우기")}</button></div></form>'
             f'<p class="rc-meta">{w("지우기")} 직전에 항목마다 같은 기준으로 다시 잰다. 그 사이 기준에서 빠진 것은 남기고, 결과 화면에 이름과 까닭을 적는다.</p>'
             '</div>')
-    return ui.page("확인 필요", _wrap(body), active=BACK)
+    return ui.page("확인 필요", _wrap(body, hand=hand), active=BACK)
 
 
 # ── 기록 화면 ─────────────────────────────────────────────────────────
@@ -630,14 +797,16 @@ def _count_line(rec):
     """셈 줄(계획이 정한 것 10) — 「본 목록 N개 = 지움 a + 이미 없음 g + 남김 k + 못 지움 f + 결과 모름 u + 뺌 s」, 0 인 항은 뺀다."""
     c, say = rec["counts"], rc.wording(rec["start"])
     listed = len(rec["start"].get("items") or ()) + int(c.get("skipped") or 0)
+    left = "안 고름" if rec["start"].get("clean_hand") else "뺌"
     terms = [(w, int(c.get(k) or 0)) for w, k in (("지움", "removed"), ("이미 없음", "gone"), ("남김", "kept"),
-                                                  ("못 지움", "failed"), ("결과 모름", "unknown"), ("뺌", "skipped"))]
+                                                  ("못 지움", "failed"), ("결과 모름", "unknown"), (left, "skipped"))]
     rhs = " + ".join(f"{say(w)} {v}" for w, v in terms if v)
     return f"본 목록 {listed}개" + (f" = {rhs}" if rhs else "")
 
 
 def _record_rows(rec):
     items, w, moving = rec["items"], rc.wording(rec["start"]), rc.is_move(rec["start"])
+    hand = bool(rec["start"].get("clean_hand"))
     rows = []
     for it in rec["start"].get("items") or ():
         ln = items.get(it.get("key"))
@@ -647,16 +816,17 @@ def _record_rows(rec):
         nbytes = (ln or {}).get("bytes") if res == "removed" else it.get("bytes")
         rows.append((res, it, (ln or {}).get("why") or "", nbytes))
     rows.sort(key=lambda r: (0 if _RESULT.get(r[0], ("", "", "", False))[3] else 1))
-    show_id = any(it.get("key") != it.get("label") for _r, it, _w, _b in rows)
+    show_id = not hand and any(it.get("key") != it.get("label") for _r, it, _w, _b in rows)
     out = []
     for res, it, why, nbytes in rows:
         word, ic, tone, _top = _RESULT.get(res, (res, "", "", False))
         mark = f"{ui.icon(ic)} " if ic else ""
-        why_html = f' <span class="rc-meta">— {ui.esc(why)}</span>' if why else ""
+        why_html = f' <span class="rc-meta">— {ui.esc(why)}</span>' if why and (not hand or res in ("kept", "failed")) else ""
         if moving and res == "removed":                          # 옮긴 항목의 까닭 칸은 받는 디스크의 폴더 경로다(설계 14.2)
             why_html = f'<span class="rc-dest">{ui.esc(why)}</span>' if why else ""
         idtd = f'<td class="rc-sub rc-sub1"><span class="rc-id">{ui.esc(it.get("key"))}</span></td>' if show_id else ""
-        out.append(f'<tr><td class="num rc-size">{_size(nbytes)}</td><td class="rc-name">{ui.esc(it.get("label") or it.get("key"))}</td>'
+        name = _named_cell(it) if hand else ui.esc(it.get("label") or it.get("key"))
+        out.append(f'<tr><td class="num rc-size">{_size(nbytes)}</td><td class="rc-name">{name}</td>'
                    f'{idtd}<td class="rc-res {tone}">{mark}{ui.esc(w(word))}{why_html}</td></tr>')
     if not out:
         return ""
@@ -688,6 +858,7 @@ def _record_page(no, token, now, src=HERE):
         return _not_found("이 번호의 기록은 없다", src)
     start, end, state, c = rec["start"], rec["end"] or {}, rec["state"], rec["counts"]
     w, moving = rc.wording(start), rc.is_move(start)
+    hand = bool(start.get("clean_hand"))
     key = str(start.get("key") or "")
     label = src.named(start.get("label") or key)
     total = len(start.get("items") or ())
@@ -701,21 +872,23 @@ def _record_page(no, token, now, src=HERE):
                  f"목록은 {ui.ts(start.get('listed_at'))} 잰 것" if start.get("listed_at") else ""]
     meta = " · ".join(x for x in meta_bits if x)
     skipped = start.get("skipped") or []
-    skip_line = (f'<p class="rc-meta">뺀 것 {_n(len(skipped))}개 — '
-                 f'{ui.esc(" · ".join(str(s.get("label") or s.get("key")) for s in skipped))}{w("(다음 정리가 지운다)")}</p>'
+    skip_word, skip_fate = ("안 고른 것", "(그대로 있다)") if hand else ("뺀 것", w("(다음 정리가 지운다)"))
+    skip_line = (f'<p class="rc-meta">{skip_word} {_n(len(skipped))}개 — '
+                 f'{ui.esc(" · ".join(str(s.get("label") or s.get("key")) for s in skipped))}{skip_fate}</p>'
                  if skipped else "")
     page_kw = {"active": BACK}
     if state == "running":
         done_n = len(rec["items"])
-        how = ("큰 것부터 복사해 견준 뒤 원래 자리를 비운다. 지우기보다 오래 걸린다." if moving else "큰 것부터 지운다.")
+        how = ("큰 것부터 복사해 견준 뒤 원래 자리를 비운다. 지우기보다 오래 걸린다." if moving
+               else "하나씩 지운다." if hand else "큰 것부터 지운다.")
         body = (sub + f'<div class="rc-band" role="status">{ui.icon("hourglass_top")}<div>'
                 f'<b class="rc-big">{w("지우는 중")} {_n(done_n)} / {_n(total)}</b>'
                 f'<p>{how} 화면을 닫아도 계속되고, 끝나면 이 화면이 결과가 된다.</p></div></div>' + _back_link(src.back))
-        return 200, ui.page(f"{label} — {w('지우는 중')}", _wrap(body), refresh=rc.CLEAN_POLL_SEC, **page_kw)
+        return 200, ui.page(f"{label} — {w('지우는 중')}", _wrap(body, hand=hand), refresh=rc.CLEAN_POLL_SEC, **page_kw)
     if state in ("busy", "blocked"):
         why = str(end.get("blocked") or "")
         if state == "busy":
-            title = w("정리 잡이 도는 중이라 아무것도 지우지 않았다")
+            title = rc.HAND_BUSY if hand else w("정리 잡이 도는 중이라 아무것도 지우지 않았다")
             detail = w("둘이 한 자리를 함께 지우지 않게 물러섰다. 끝난 뒤 다시 재서 남은 것을 본다.")
         elif removed:
             title = w(f"지우다 멈췄다 — {_n(removed)}개 · {_size(rbytes)} 는 지웠다")
@@ -726,7 +899,7 @@ def _record_page(no, token, now, src=HERE):
         body = (sub + _band("report_problem", title, detail, tone="rc-bad", extra=replan)
                 + f'<p>{ui.esc(_count_line(rec))}{" · " + meta if meta else ""}</p>' + skip_line
                 + _record_note(rec, now) + _record_rows(rec) + _back_link(src.back))
-        return 200, ui.page(f"{label} — {w('지우지 않음')}", _wrap(body), acts=ACTS if replan else (), **page_kw)
+        return 200, ui.page(f"{label} — {w('지우지 않음')}", _wrap(body, hand=hand), acts=ACTS if replan else (), **page_kw)
     failed, fbytes, kept = int(c.get("failed") or 0), int(c.get("failed_bytes") or 0), int(c.get("kept") or 0)
     if state == "cut":
         unknown = int(c.get("unknown") or 0)
@@ -739,9 +912,11 @@ def _record_page(no, token, now, src=HERE):
         title = f"{label} — 중간에 멈춤"
     else:
         where = "까닭과 함께 있다. 원본이나 온전한 사본 가운데 하나는 남아 있다." if moving else "있다."
+        top = ("못 지운 것은 표 맨 위에 까닭과 함께 있다. 다시 재면 아직 남은 것이 목록에 선다." if hand
+               else w(f"못 지운 것은 표 맨 위에 {where} 관제소는 관리자 권한(sudo)으로 지우지 않는다."))
         band = (_band("report_problem",
                       w(f"{_n(failed)}개 · {_size(fbytes)} 를 못 지웠다 — 나머지 {_n(removed)}개 · {_size(rbytes)} 는 지웠다"),
-                      w(f"못 지운 것은 표 맨 위에 {where} 관제소는 관리자 권한(sudo)으로 지우지 않는다."), tone="rc-bad", extra=replan)
+                      top, tone="rc-bad", extra=replan)
                 if failed else "")
         after, after_note = end.get("after"), w("지운 뒤 잰 값")
         title = f"{label} — {w('일부 못 지움' if failed else '지운 결과')}"
@@ -753,7 +928,7 @@ def _record_page(no, token, now, src=HERE):
             f'<p>{ui.esc(_count_line(rec))}{" · " + meta if meta else ""}</p>{skip_line}</div></div>')
     use_acts = bool(replan) and bool(band)
     body = sub + band + head + _record_note(rec, now) + _record_rows(rec) + _back_link(src.back)
-    return 200, ui.page(title, _wrap(body), acts=ACTS if use_acts else (), **page_kw)
+    return 200, ui.page(title, _wrap(body, hand=hand), acts=ACTS if use_acts else (), **page_kw)
 
 
 # ── 들머리 ────────────────────────────────────────────────────────────

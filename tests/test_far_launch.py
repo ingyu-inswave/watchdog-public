@@ -832,6 +832,22 @@ def test_feeder_는_등록_저장소_가운데_있는_것과_신뢰를_잰다(tm
     assert look([(names[0], "")]) == {"repos": [names[0]], "trust": []}
 
 
+def test_등록_표를_한_번_못_읽어도_아는_폴더를_잃지_않는다(tmp_path, monkeypatch):
+    """등록 표는 다리 너머의 문으로 읽어 기계가 밀리면 1초 안에 안 온다. 그때 비우면 다음에 잴 때까지 관제소가 그 PC 에 아무것도 못 띄운다(이슈 #20770)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for n in ("aa", "bb"):
+        (tmp_path / n / ".git").mkdir(parents=True)
+    a, b = str(tmp_path / "aa"), str(tmp_path / "bb")
+    (tmp_path / ".claude.json").write_text(json.dumps({"projects": {a: {"hasTrustDialogAccepted": True}}}))
+    says = [None, [(a, "main"), (b, "main")], None, None, [(a, "main")], None]
+    p = feeder.Places(registered=lambda: says.pop(0))
+    assert p.look() == {}                               # 아직 한 번도 못 읽었다 — 모른다
+    assert p.look() == p.look() == {"repos": [a, b], "trust": [a]}
+    (tmp_path / "bb").rename(tmp_path / "gone")
+    assert p.look() == {"repos": [a], "trust": [a]}     # 폴더와 신뢰는 늘 새로 잰다
+    assert p.look() == p.look() == {"repos": [a], "trust": [a]}
+
+
 # ── 이어달리기의 승계 ──────────────────────────────────────────────────────
 
 def test_인계로_뜬_세션은_거울에_없어도_그_PC_의_것으로_붙는다(conn, road):

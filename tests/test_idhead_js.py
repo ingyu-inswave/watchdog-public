@@ -219,6 +219,30 @@ const S = {
     }
     return out;
   },
+  /* 본문의 한 절(이슈 #20839) — 접힌 본문이 펴지고 그 절이 위쪽에 칠해져 선다. 굴리면 칠이 걷힌다. 없는 절이면 그렇게 말한다 */
+  async section() {
+    const out = {}, name = encodeURIComponent('보낼-글');
+    for (const desk of [false, true]) {
+      const k = desk ? 'desk' : 'phone';
+      let p = await open('#sec-' + name, desk);
+      await p.waitForFunction(() => { const s = document.querySelector('.sec-hit'), r = s && s.getBoundingClientRect(); return r && r.height > 0 && r.top >= 0 && r.top < innerHeight / 3; }, null, { timeout: 10000 }).catch(() => {});
+      const st = () => p.evaluate(() => { const s = document.querySelector('.sec-hit'), r = s.getBoundingClientRect(); return [r.top >= 0 && r.top < innerHeight / 3, s.firstElementChild.textContent, s.lastElementChild.textContent, s.classList.contains('read')]; });
+      out[k] = await st();
+      await snap(p, 'section-' + k);
+      await p.evaluate(() => dispatchEvent(new Event(matchMedia('(pointer:coarse)').matches ? 'touchmove' : 'wheel'))); out[k + 'Read'] = (await st())[3];
+      await p.evaluate(() => scrollBy(0, -60)); await p.waitForTimeout(300);
+      const y0 = await p.evaluate(() => scrollY);
+      await p.reload(); await p.waitForTimeout(700);
+      out[k + 'Reload'] = await p.evaluate(y => [Math.abs(scrollY - y) < 40, location.hash, document.querySelectorAll('.sec-hit.read').length, document.querySelector('.id-clip').scrollHeight <= document.querySelector('.id-clip').clientHeight + 1], y0);
+      await p.evaluate(() => { location.hash = '#sec-' + encodeURIComponent('배경'); });
+      await p.waitForFunction(() => (document.querySelector('.sec-hit') || document.body).firstElementChild.textContent === '배경');
+      out[k + 'Next'] = await p.evaluate(() => [document.querySelectorAll('.sec-hit').length, document.querySelector('.sec-hit').lastElementChild.textContent]);
+      p = await open('#sec-' + encodeURIComponent('없는-절'), desk);
+      await p.waitForSelector('.sec-gone');
+      out[k + 'Gone'] = await p.evaluate(() => { const g = document.querySelector('.sec-gone'), r = g.getBoundingClientRect(); return [g.children[1].textContent, r.top >= 0 && r.bottom <= innerHeight, document.querySelectorAll('.sec-hit').length]; });
+    }
+    return out;
+  },
   /* 옛 링크 — `#iset` 은 시트로 열리고 주소에서 빠지며 닫아도 떠 있지 않는다. `#irepo` 는 저장소 판의 시트다 */
   async links() {
     let p = await open('#iset'), out = {};
@@ -283,18 +307,18 @@ const S = {
     const p = await open('', true), out = {};
     const st = () => p.evaluate(() => { const d = document.querySelector('details.logw'), a = document.activeElement, s = d.firstElementChild;
       return { open: d.open, focus: a === s ? 'summary' : (a.name || a.tagName.toLowerCase()), label: s.innerText.replace(/\s+/g, ' ').trim().replace(/^edit_note /, ''), text: d.querySelector('textarea').value }; });
-    const reloads = async () => { await p.evaluate(() => { window._same = 1; wdFresh.check('push', false, true); }); await p.waitForTimeout(700); return p.evaluate(() => window._same !== 1); };
+    /* 다시 실려 스크립트가 다 설 때까지 — 시간으로 기다리면 느린 기계에서는 떠나는 문서에 묻다가 진다. 전에 누르면 글쇠도 안 듣는다 */
+    const reloads = async () => { await p.evaluate(() => { window._same = 1; wdFresh.check('push', false, true); }); await p.waitForFunction(() => window._same !== 1 && document.readyState === 'complete'); return true; };
     out.start = await st();
     /* 빈 채로 편 칸은 다시 받기를 막지 않는다 */
     await p.keyboard.press('r'); out.r = await st();
     await p.evaluate(() => document.activeElement.blur());
     out.emptyReload = await reloads();
-    await p.waitForLoadState('load');      /* 다시 받은 쪽의 스크립트가 서기 전에 누르면 글쇠가 안 듣는다 */
     await p.keyboard.press('r'); await p.keyboard.type('쓰던 글');
     await p.evaluate(() => document.querySelector('.logw textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })));
     out.composing = (await st()).open;
     await p.keyboard.press('Escape'); out.esc = await st();
-    out.keptReload = await reloads(); await p.waitForLoadState('load'); out.kept = await st();
+    out.keptReload = await reloads(); out.kept = await st();
     await p.keyboard.press('r'); out.again = await st();
     await p.click('.logw .cp-log [data-logw-close]'); out.button = await st();
     /* 다른 탭을 고른 채 접었으면 `r` 은 그 탭의 칸으로 */
@@ -444,6 +468,17 @@ def test_ledger_link_opens_the_folded_body_at_the_ledger(live, conn, tmp_path):
         tracker.add_log(conn, iid, f"기록 {n}")
     got = _run(live, "ledger", iid, tmp_path)
     assert got["phone"] == got["desk"] == ["조수 원장", True, True, True]
+
+
+def test_section_link_marks_that_part_of_the_body(live, conn, tmp_path):
+    long = "\n\n".join(f"{n}번째 문단이다. 이 글은 화면을 넘기려고 길게 적었다." for n in range(40))
+    iid = _issue(conn, body=f"## 배경\n\n{long}\n\n끝 문단\n\n## 보낼 글\n\n안녕하세요.\n\n### 덧붙임\n\n감사합니다.\n\n## 뒤\n\n한 줄")
+    got = _run(live, "section", iid, tmp_path)
+    for k in ("phone", "desk"):
+        assert got[k] == [True, "보낼 글", "감사합니다.", False] and got[k + "Read"] is True and got[k + "Next"] == [1, "끝 문단"], got
+        assert got[k + "Reload"] == [True, "", 1, True], got          # 읽던 자리와 편 본문이 그대로다
+        said, seen, marks = got[k + "Gone"]
+        assert said.startswith("「없는 절」 절이 지금 이슈 본문에 없다") and seen and marks == 0
 
 
 def test_old_links_never_land_on_hidden_content(live, w, tmp_path):  # noqa: F811

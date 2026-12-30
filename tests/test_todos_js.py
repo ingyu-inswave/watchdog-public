@@ -92,10 +92,10 @@ def _block(page):
 
 
 def test_empty_block_rendered_hidden(conn):
-    """빈 화면(판단 20)은 골격에 숨긴 채 선다 — 일곱 갈래 0·세션 ok·조각 성공은 조각이 와야 알아서 스크립트가 편다."""
+    """빈 화면(판단 20)은 골격에 숨긴 채 선다 — 여덟 갈래 0·세션 ok·조각 성공은 조각이 와야 알아서 스크립트가 편다."""
     page = todos.render_page("tok")
     block = _block(page)
-    assert block.startswith('<div class="td-empty" hidden><p>지금 손댈 것이 없다 — 일곱 갈래 모두 0건이다.<span data-fold> 접어 둔 것은')
+    assert block.startswith('<div class="td-empty" hidden><p>지금 손댈 것이 없다 — 여덟 갈래 모두 0건이다.<span data-fold> 접어 둔 것은')
     assert 'href="/delegate"' in block and "outbox" in block and "맡길 거리 고르기" in block
     assert '남아 있다: <a data-give href="/delegate"' in block      # 수는 위 조각이 채우고, 0 이면 이 말째 걷는다(이슈 #20619)
     assert page.index('class="td-band"') < page.index('class="td-empty"') < page.index("part=top")
@@ -112,7 +112,7 @@ def test_empty_block_names_folded(conn):
         tracker.clear_src()
     tracker.update(conn, iid, state="hold")
     block = _block(todos.render_page("tok"))
-    assert "일곱 갈래 모두 0건이다.<span data-fold> 접어 둔 것은 남아 있다: " in block
+    assert "여덟 갈래 모두 0건이다.<span data-fold> 접어 둔 것은 남아 있다: " in block
     assert 'href="/issues?view=made&amp;state=hold"' in block and '보류 <span class="num">1</span>' in block
 
 
@@ -124,16 +124,16 @@ def _run_harness(scenario, **kw):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — todos.js 실행 시험을 건너뛴다")
-    band = todos.band_html({"todo": 0, "mine": 0}, None)     # 서버가 싣는 갈래 표(`data-k`)를 그대로 쓴다
+    band = todos.band_html({"own": 0, "todo": 0, "mine": 0}, None)     # 서버가 싣는 갈래 표(`data-k`)를 그대로 쓴다
     k = json.loads(html.unescape(re.search(r"data-k='([^']*)'", band).group(1)))
-    cfg = dict(scenario=scenario, k=k, base={"todo": 0, "mine": 0}, **kw)
+    cfg = dict(scenario=scenario, k=k, base={"own": 0, "todo": 0, "mine": 0}, **kw)
     p = subprocess.run([node, HARNESS, json.dumps(cfg)], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
 def test_empty_screen_opens_when_all_zero_and_queue_running():
-    """일곱 갈래 0 · 두 조각 성공 · 머지 큐 정상이면 빈 화면 문장이 펴진다(짝 시험 — 아래 정지 시험의 기준선)."""
+    """여덟 갈래 0 · 두 조각 성공 · 머지 큐 정상이면 빈 화면 문장이 펴진다(짝 시험 — 아래 정지 시험의 기준선)."""
     out = _run_harness("empty", halt="")
     assert out["emptyHidden"] is False and out["isEmpty"] is True
 
@@ -146,7 +146,7 @@ def test_empty_screen_stays_closed_while_a_count_is_unknown():
 
 
 def _folded_li(deferred, hold_n=0):
-    band = todos.band_html({"todo": 0, "mine": 0}, {"hold_n": hold_n, "deferred": deferred})
+    band = todos.band_html({"own": 0, "todo": 0, "mine": 0}, {"hold_n": hold_n, "deferred": deferred})
     m = re.search(r"<li data-folded>.*?</li>", band)
     return m.group(0)
 

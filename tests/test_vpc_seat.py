@@ -34,7 +34,7 @@ KEPT = ("issue", "issue_decision", "issue_file", "issue_report", "issue_log", "s
 
 BOOT_SEC = 5.5                              # 묻는 시한 5초에 스레드를 거두는 틈
 
-LIVE_SETTINGS = ("relay.reach",)             # 콘솔이 돌며 스스로 고쳐 적는 것
+LIVE_SETTINGS = ("relay.reach", "stagelog.cursor.")     # 콘솔이 돌며 스스로 고쳐 적는 것(머리 글자) — 단계 기록의 커서는 머지 2분 뒤(`stagelog.LAG_S`) 나아간다
 
 
 class Scenes(seats.Seats):
@@ -288,6 +288,22 @@ class Scenes(seats.Seats):
     def asks(self):
         return [{**r, "pc": n} for n in self.box for r in self.fake(n, "asks")]
 
+    def once_allowed(self):
+        """재해석과 판 짜기가 세션 PC 에 뜨고, 싣고 간 허용 규칙이 그 PC 의 경로로 채워져 있다(이슈 #20771)."""
+        iid = self.new("once", tags="repo:none")
+        for name, act, cmd in (("재해석", "reinterpret", "issue-close"), ("판 짜기", "milestone-launch", "issue-milestone")):
+            code, page = self.post(f"/issues/{iid}/{act}")
+            assert code == 302, (name, code, page[-600:])
+
+            def came():
+                return [(w, m[1]) for w in self.box for r in self.fake(w, "calls") if "--settings" in r["argv"]
+                        for m in re.finditer(rf"Bash\((\S+)/{cmd} {iid} ", r["argv"][r["argv"].index("--settings") + 1])]
+            got = vpc.wait(came, 30, f"{name} 세션이 규칙을 싣고 뜨는 것")
+            assert {w for w, _at in got} <= set(self.box) - {"w1"} and "{wd_" not in str(got), got
+            for w, at in got:
+                assert self.box[w].run(f"test -x {at}/{cmd}", check=False).returncode == 0, (w, at)
+            self.show(f"[이슈 20771] 관제소만 도는 w1 에서 「{name}」 단추를 누른다", f"세션이 {got[0][0]} 에 뜨고 허용 규칙이 {got[0][1]}/{cmd} 를 연다. 그 파일이 거기 있다")
+
     def hubonly(self):
         """관제소만 도는 w1 에서는 세션도 짧은 Claude 호출도 안 뜬다."""
         past = {"loose": self.new("loose", tags="repo:none"), "tree": self.new("tree")}              # w1 이 작업자일 때 거기서 돈 이슈 둘
@@ -309,6 +325,7 @@ class Scenes(seats.Seats):
         assert len(where["bare"]) == 1 and "w1" not in where["bare"] and where["loose"][0] != where["loose"][1] and where["loose"].count("w1") == 1, where
         # 저장소 이슈만 예외다 — 앞 회차의 워크트리가 거기 있어 거기서 잇고, 그 까닭을 로그에 적는다(`pcpick.STAYS`)
         assert where["tree"] == ["w1", "w1"] and "앞 회차의 워크트리가 관제소 PC 에 있다" in str(self.rows(past["tree"])["logs"]), (where, self.rows(past["tree"])["logs"][-3:])
+        self.once_allowed()
         rows = self.ask_here("무엇인가")
         text = "".join(str(r) for r in rows)
         assert "조각0" in text and "조각3" in text, rows[-5:]
@@ -525,7 +542,7 @@ class Scenes(seats.Seats):
         for t in a:
             if t == "setting":
                 was, now = ({r[0]: r[1] for r in x[t]} for x in (a, b))
-                bad = {k: (v, now.get(k)) for k, v in was.items() if now.get(k) != v and k not in LIVE_SETTINGS}
+                bad = {k: (v, now.get(k)) for k, v in was.items() if now.get(k) != v and not k.startswith(LIVE_SETTINGS)}
             else:
                 now = {r[0]: r for r in b[t]}
                 bad = [r for r in a[t] if now.get(r[0]) is None]

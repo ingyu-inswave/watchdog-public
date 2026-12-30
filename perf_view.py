@@ -295,7 +295,7 @@ def _seat(p, now):
     if state == "down":                             # 끊기기 전 그래프만 남긴다
         vals.update(load=None, mem=None, psi=None)
     runs = p.get("runs") or []
-    row = {"name": p["name"], "local": local, "state": state, "alert": pcs.alerting(p),
+    row = {"name": p["name"], "local": local, "state": state, "alert": pcs.alerting(p), "lost": pcs.lost_word(p) if p.get("kind") in pcs.LOST else "",
            "dry": not local and state == "wait" and pcs.SAMPLER.dry(p["name"]), "off": any(r["code"] == "off" for r in p.get("reasons") or ()), **vals,
            "cpu": v["cpu"] if state == "ok" else None, "hist": list(v["cpu_hist"]), "mem_hist": list(v["mem_hist"]),
            "runs": [{**{k: r.get(k) for k in ("repo", "kind", "issue_id", "label")}, "mins": pcs.run_mins(r, now)} for r in runs],

@@ -668,8 +668,9 @@ def test_the_count_of_cuts_crosses_the_line(lined, q, lab, cord):  # noqa: F811
 @pytest.mark.parametrize("tail, hold", [("", False), (" · 못 올림 1번째", False), (" · 워커 멈춤 2/3", False),
                                         (" · 못 올림 2번째 · 워커 멈춤 1/3", False), (" · 보류 1/3 유지", True),
                                         (" · 못 올림 1번째 · 보류 1/3 유지", True)])
-def test_the_counts_are_not_a_hold_on_the_screen(tail, hold):
-    row = {"state": "approved", "detail": merge_worker.LINE_WAIT + tail}
+@pytest.mark.parametrize("said", [merge_worker.LINE_WAIT, merge_worker.AGAIN_WAIT + "진 시험 이름을 다 못 읽었다"])
+def test_the_counts_are_not_a_hold_on_the_screen(said, tail, hold):
+    row = {"state": "approved", "detail": said + tail}
     assert merge_queue.real_hold(row) is hold and merge_queue.line_talk(row) is not hold
 
 

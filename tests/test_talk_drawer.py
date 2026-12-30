@@ -41,12 +41,12 @@ def test_load_tolerant():
 def test_order_tolerates_broken_pref():
     assert talkdrawer.order([], TILES) == list(TILES)
     assert talkdrawer.order([], (k for k in TILES)) == list(TILES)       # 한 번만 도는 반복자도 칸을 잃지 않는다
-    assert TILES == ("pic", "cam", "file", "sid", "fz", "info", "menu", "find", "list", "last", "wake", "screen", "when", "ask", "to") and talkdrawer.EDIT == "edit"
+    assert TILES == ("pic", "cam", "file", "sid", "fz", "info", "menu", "find", "list", "last", "wake", "screen", "when", "ask", "to", "voice", "vtalk") and talkdrawer.EDIT == "edit"
 
 
 def test_order_rule():
     assert talkdrawer.order(["last", "gone", "menu", "pic"], TILES) == \
-        ["last", "menu", "pic", "cam", "file", "sid", "fz", "info", "find", "list", "wake", "screen", "when", "ask", "to"]
+        ["last", "menu", "pic", "cam", "file", "sid", "fz", "info", "find", "list", "wake", "screen", "when", "ask", "to", "voice", "vtalk"]
     # 칸 묶음을 좁히면 그 안에서만 — 모르는 열쇠와 묶음 밖 칸은 그리지 않는다
     assert talkdrawer.order(["last", "pic"], ("pic", "cam")) == ["pic", "cam"]
 
@@ -135,7 +135,7 @@ def test_drawer_html_order_and_edit_last():
     assert 'data-d="sid" data-act="sheet"' in h and 'data-d="fz" data-fzopen' in h and '<a class="tk-dt" data-d="info" data-face-go href="/issues/7#info">' in h
     box = re.search(r'<div class="tk-drawer"[^>]*>', h).group(0)
     assert json.loads(html.unescape(re.search(r'data-order="([^"]*)"', box).group(1))) == ["last"]
-    assert 'data-save="/talk/drawer"' in box and 'data-dflt="pic,cam,file,sid,fz,info,menu,find,list,last,wake,screen,when,ask,to"' in box
+    assert 'data-save="/talk/drawer"' in box and 'data-dflt="pic,cam,file,sid,fz,info,menu,find,list,last,wake,screen,when,ask,to,voice"' in box
     assert 'id="tk-drawer-7"' in box and box.endswith(" hidden>")
 
 
@@ -206,6 +206,6 @@ def test_secretary_row_closes_the_drawer_after_the_fixed_tile():
 
 
 def test_drawer_new_tile_goes_last():
-    """저장해 둔 차례는 안 바뀌고 새 칸 「다른 대화로」는 끝에 붙는다(이슈 #20705)."""
+    """저장해 둔 차례는 안 바뀌고 새 칸 「다른 대화로」(#20705)·「음성 메시지」(#20347)는 끝에 붙는다."""
     saved = ["ask", "when", "screen", "wake", "last", "list", "find", "menu", "info", "fz", "sid", "file", "cam", "pic"]
-    assert talkdrawer.order(saved, TILES) == saved + ["to"]
+    assert talkdrawer.order(saved, TILES) == saved + ["to", "voice", "vtalk"]

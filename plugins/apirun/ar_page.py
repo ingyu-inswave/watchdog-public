@@ -1,9 +1,11 @@
-"""API 모델 화면(이슈 #20686) — 계정 화면의 카드(`accounts_section`), 자세히 `/infra/api`, `/usage` 의 실제 금액 한 줄(`usage_real`).
+"""API 모델 화면(이슈 #20686) — 계정 화면의 카드(`accounts_section`), 자세히 `/infra/api`, `/usage` 의 실제 금액 한 줄(`usage_real`),
+설정 화면 「API 모델」 카드의 서버 줄과 곁글(`settings_card`, 이슈 #20731).
 
 결정은 시안의 `specs/2026-12-24-api-cost-20686-mockups/decisions.md` 가 정한다. 금액은 장부(`ar_ledger`), 남은 한도는 `ar_limit`, 서버는
 사이트 설정(`ar_conf`)에서 읽는다. 화면에서는 「곳」을 「API 서버」라 부른다.
 
 - **그리는 길은 네트워크를 타지 않는다.** 마지막 한도(`ar_limit.last`)로 그리고, 카드가 제 조각(`/fragment/api-models`)으로 새 값을 받는다.
+- 서버가 지금 답하는지(`ar_alive`)는 설정 카드만 잰다. 그것도 조각에서 잰다.
 - **모르는 금액은 0달러가 아니다**: 금액 글은 `money`, 그 아래 덧글은 `source` 하나로 짓는다. 값이 없는 칸은 「모름」과 「안 불렀다」뿐이다.
 - **짧은 부름은 세션이 아니다**(이슈 #20643): `sid` 가 `short:<무엇>` 인 줄은 이슈나 세션을 찾지 않고 「짧은 호출」로 모은다. 합계에는 한 번 든다.
 - 장부를 못 읽으면 금액만 「모름」이고 서버와 한도는 남는다.
@@ -15,9 +17,14 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+import ar_alive
 import ar_conf
+import ar_day
 import ar_ledger
 import ar_limit
+import ar_rest
+import ar_set
+import ar_state
 import driver
 import tracker
 import ui
@@ -103,19 +110,24 @@ def _shorts(rows):
 # ── 읽기 ────────────────────────────────────────────────
 
 class Facts:
-    """한 번 그리는 데 쓰는 것. `rows`(고른 달)와 `today` 는 `Bucket` 목록이고 장부를 못 읽었으면 None 이다. `ask` 면 한도를 새로 받는다."""
+    """한 번 그리는 데 쓰는 것. `rows`(고른 달)와 `today` 는 `Bucket` 목록이고 장부를 못 읽었으면 None 이다. `ask` 면 한도를 새로 받는다. `alive` 면
+    서버가 답하는지도 본다(`seen` 에 물을 서버마다, 모르면 None. 새로 묻는 것은 `ask` 일 때뿐이다)."""
 
-    def __init__(self, back=0, ask=False, force=False):
+    def __init__(self, back=0, ask=False, force=False, alive=False):
         self.now, self.back, self.asked = _now(), back, ask
         self.word = "지난달" if back else "이번 달"
         self.places = ar_conf.places()
         asks = [p for p in self.places if ar_limit.asks(p)]
-        if ask and asks:
-            with ThreadPoolExecutor(len(asks)) as pool:         # 하나가 시한(10초)을 다 써도 나머지가 줄을 서지 않게
-                got = list(pool.map(lambda p: ar_limit.fresh(p, force=force), asks))
+        up = [p for p in self.places if alive and not p.why_off and not ar_rest.resting(p.name)]
+        if ask and asks + up:
+            with ThreadPoolExecutor(len(asks + up)) as pool:    # 하나가 시한(10초)을 다 써도 나머지가 줄을 서지 않게
+                seen = pool.map(ar_alive.fresh, up)
+                got, seen = list(pool.map(lambda p: ar_limit.fresh(p, force=force), asks)), list(seen)
         else:
-            got = [ar_limit.last(p) for p in asks]
+            got, seen = [ar_limit.last(p) for p in asks], [ar_alive.last(p) for p in up]
+        self.day = ar_day.read()[1]
         self.limits = {p.name: x for p, x in zip(asks, got)}    # 묻는 서버만. 물어본 적이 없으면 None
+        self.alive, self.seen = alive, {p.name: x for p, x in zip(up, seen)}
         self.on, self.rows, self.today, self.earlier, self.told = True, None, None, False, {}
         self.issues, self.gone, self.loose, self.shorts = [], (0, None), None, []
         with contextlib.suppress(sqlite3.Error), contextlib.closing(tracker.connect()) as conn:
@@ -142,15 +154,15 @@ class Facts:
                 for b in self.rows:
                     if ar_ledger.short_what(b.sid):
                         continue
-                    bg = b.sid[:8]
-                    if r := shared.primary(conn, bg):
-                        by.setdefault(r["issue_id"], []).append(b)
+                    who = ar_state.payer(b.sid)             # 일꾼이 쓴 돈은 부른 세션의 이슈에 붙는다
+                    if (iid := _issue_of(conn, shared, who)) is not None:
+                        by.setdefault(iid, []).append(b)
                         continue
-                    if bg not in dead:
-                        dead[bg] = _dead_issue(conn, bg)
-                    (loose if dead[bg] is None else gone).append(b)
+                    if who not in dead:
+                        dead[who] = driver.issue_of(who) or _dead_issue(conn, who[:8])
+                    (loose if dead[who] is None else gone).append(b)
                 self.issues = [(iid, shared.name(conn, iid)[0], ar_ledger.total(bs)) for iid, bs in by.items()]
-                self.gone = len({dead[b.sid[:8]] for b in gone}), ar_ledger.total(gone) if gone else None
+                self.gone = len({dead[ar_state.payer(b.sid)] for b in gone}), ar_ledger.total(gone) if gone else None
                 self.loose = ar_ledger.total(loose) if loose else None
         except sqlite3.Error:
             self.rows = self.today = None
@@ -160,6 +172,14 @@ class Facts:
         if self.rows is None:
             return None, None
         return tuple(ar_ledger.total(b for b in bs if b.place == name) for bs in (self.rows, self.today))
+
+
+def _issue_of(conn, shared, who):
+    """`who`(`ar_state.payer`)가 쓴 돈이 붙을 산 이슈의 번호, 없으면 None."""
+    if iid := driver.issue_of(who):
+        return iid if conn.execute("SELECT 1 FROM issue WHERE id=?", (iid,)).fetchone() else None
+    r = shared.primary(conn, who[:8])
+    return r["issue_id"] if r else None
 
 
 def _dead_issue(conn, bg):
@@ -180,8 +200,13 @@ def _st(icon, word, tone="", tip=""):
     return f'<span class="am-st{" am-" + tone if tone else ""}"{ui.tip(tip)}>{ui.icon(icon)}{word}</span>'
 
 
-def _state(p, x, on):
-    """지금 이 서버에 맡길 수 있나를 한 낱말로 — 겹치면 키(설정), 꺼 둠, 한도의 차례로 하나만(판단 12)."""
+def _clock(at):
+    return f"{datetime.fromtimestamp(at):%H:%M}"
+
+
+def _state(p, x, on, asked=False, seen=None, spent=""):
+    """지금 이 서버에 맡길 수 있나를 한 낱말로 — 겹치면 키(설정), 꺼 둠, 한도, 하루 금액, 쉼, 응답, 맥락의 차례로 하나만(판단 12). `asked` 는 응답을 재는
+    화면인가이고 `seen` 은 잰 것(`ar_alive.Seen`, 아직이면 None), `spent` 는 오늘 쓸 돈을 다 써 안 부르는 까닭(`ar_day.why`)이다."""
     if p.off_kind == "key":
         return _st("warning", "키 없음", "warn")
     if p.why_off:
@@ -190,6 +215,17 @@ def _state(p, x, on):
         return _st("pause_circle", "꺼 둠")
     if x and x.left is not None and x.left <= 0:
         return _st("block", "한도 다 씀", "danger")
+    if spent:
+        return _st("block", "하루 금액 다 씀" if spent.startswith("오늘") else "하루 금액 0달러", "danger", tip=spent)
+    if ar_rest.resting(p.name):
+        return _st("hourglass_top", "쉬는 중", "warn")
+    if seen and not seen.ok:
+        return _st("cloud_off", "키 거절됨" if seen.code == 401 else "응답 없음", "danger")
+    if ar_conf.short_only(p):
+        return _st("warning", "맥락이 작음", "warn")
+    if asked:
+        return (_st("check_circle_outline", "응답함", tip="1분 안에 서버의 모델 목록을 불러 답을 받았다") if seen
+                else '<span class="am-st" data-am-wait="응답을 못 쟀다">확인하는 중…</span>')
     return _st("check_circle_outline", "쓸 수 있음", tip="API 모델이 켜져 있고 키를 읽었고 아는 한도가 남았다. 서버가 지금 응답하는지는 재지 않는다")
 
 
@@ -197,10 +233,15 @@ def _models(names):
     return ", ".join(names[:2]) + (f" 외 {len(names) - 2}개" if len(names) > 2 else "")
 
 
-def _meta(p):
+def _meta(p, seen=None):
     if p.off_kind == "key":
         return f"{p.key_file}에 키를 넣고 권한을 600으로 둔다"
-    return p.why_off or f"{'키 있음' if p.key_file else '키 필요 없음'} · {_models(p.models)}"
+    if p.why_off:
+        return p.why_off
+    end = ar_rest.resting(p.name)
+    more = (f"{_clock(end)}까지 쉰다" if end else "", seen.why if seen else "",
+            f"맥락이 {p.context:,}토큰이라 짧은 호출만 맡는다. 세션은 {ar_conf.SESSION_MIN:,}토큰부터다" if ar_conf.short_only(p) else "")
+    return " · ".join(filter(None, ("키 있음" if p.key_file else "키 필요 없음", _models(p.models), *more)))
 
 
 def _refill(x, now):
@@ -269,8 +310,9 @@ def _row(f, name, state, meta, limit, off=False):
 
 
 def _rows(f):
-    out = [_row(f, p.name, _state(p, f.limits.get(p.name), f.on), _meta(p), _limit(p, f.limits.get(p.name), f.now), p.off_kind == "key")
-           for p in f.places]
+    # 설정 카드는 꺼 두었어도 서버의 상태를 보인다. 꺼 둔 것은 줄 위의 글이 말한다
+    out = [_row(f, p.name, _state(p, f.limits.get(p.name), f.on or f.alive, f.alive, f.seen.get(p.name), ar_day.why(p, f.day)), _meta(p, f.seen.get(p.name)),
+                _limit(p, f.limits.get(p.name), f.now), p.off_kind == "key") for p in f.places]
     here = {p.name for p in f.places}
     for name in sorted({b.place for b in f.rows or ()} - here):         # 설정에서 지워도 나간 돈은 합계에 남는다
         models = sorted({b.model for b in f.rows if b.place == name})
@@ -322,6 +364,11 @@ def _refills(f):
     return out
 
 
+def _columns(f):
+    return (f'<div class="am-ch am-gr" aria-hidden="true"><span>API 서버</span><span class="am-r">{f.word} 내가 쓴 돈</span>'
+            + ("" if f.back else '<span class="am-r">오늘</span>') + '<span class="am-r">키에 남은 한도</span></div>')
+
+
 def _section(f, view):
     """서버 카드 한 장. `view` 는 `card`(계정 화면) 나 `detail`(자세히) — 골격과 조각이 같은 함수를 쓴다. 뿌리는 하나다(`JS` 가 첫 요소만 갈아 끼운다)."""
     card = view == "card"
@@ -339,8 +386,7 @@ def _section(f, view):
     elif card and f.rows is None:
         head = f'<span class="am-sum">{f.word} 내가 쓴 돈 <b>모름</b></span>'
     rows = _rows(f)
-    table = (f'<div class="am-ch am-gr" aria-hidden="true"><span>API 서버</span><span class="am-r">{f.word} 내가 쓴 돈</span>'
-             + ("" if f.back else '<span class="am-r">오늘</span>') + f'<span class="am-r">키에 남은 한도</span></div>{rows}'
+    table = (f'{_columns(f)}{rows}'
              '<div class="am-ft am-fine"><p>쓴 돈은 이 관제소를 거친 호출만 센 내 몫이다. 같은 키를 다른 사람이 쓴 몫과 관제소 밖에서 쓴 몫은 들어 있지 않다. '
              f'남은 한도는 그 키를 쓰는 모두의 것이다.</p>{"" if card else _refills(f)}</div>') if rows else ""
     link = (f'<a class="am-go" data-nav-item data-key="am-go" href="{ui.addr(PATH)}">모델과 이슈마다 보기{ui.icon("chevron_right")}</a>'
@@ -351,6 +397,42 @@ def _section(f, view):
     return (f'<section class="card am-card{" am-prev" if f.back else ""}" id="{ANCHOR}" tabindex="-1" aria-labelledby="am-h"{wait}>'
             f'<div class="am-lh"><h2 id="am-h">{name}</h2><span class="am-fine" data-am-when>{bits}</span>{again}<span class="am-sp"></span>{head}</div>'
             + (_no_place() if not n else "" if f.on else _paused()) + (_error() if card and f.rows is None else "") + table + link + "</section>")
+
+
+# ── 설정 화면의 카드 ────────────────────────────────────
+
+def _set_section(f, place, model):
+    """설정 카드의 서버 줄. 모델을 안 고른 세션이 안 뜰 때는 그 까닭이 맨 위다. `_section` 처럼 골격과 조각이 함께 쓴다."""
+    why = ar_set.choose(f.places, place, model)[1] if f.places else ""
+    warn = f'<div class="am-err">{ui.icon("report_problem")}<p>모델을 안 고른 API 세션이 안 뜬다. {esc(why)}</p></div>' if why else ""
+    rows = _rows(f)
+    ask = f' data-am-first="{esc(ui.addr(FRAG + "?view=set"))}"' if (f.limits or f.seen) and not f.asked else ""
+    return (f'<div class="am-card am-set"{ask}>{warn}{"" if f.places else _no_place()}{"" if f.on else _paused()}'
+            f'{_columns(f) + rows if rows else ""}</div>')
+
+
+def _daily_note(f):
+    """「하루 금액」 칸 밑 — 이 금액으로 못 막는 것."""
+    if f.today is None:
+        return '<div class="meta">쓴 돈의 기록을 못 열어 오늘 쓴 돈을 모른다</div>'
+    out, t = "", ar_ledger.total(f.today)
+    if n := t.calls - t.known:
+        out += f'<div class="meta">오늘 금액을 모르는 호출 {n:,}번은 여기에 안 들어간다</div>'
+    # `openrouter.ai` 는 청구액을 준다. 다른 서버는 불러 봐야 안다
+    lost = [p.name for p in f.places if not (p.why_off or {"in", "out"} <= set(p.price) or ar_limit.asks(p) or f.of(p.name)[0].bill)]
+    if lost:
+        out += (f'<div class="meta">{esc(", ".join(lost))}: 단가를 안 적었고 청구액을 받은 적도 없어 이 금액으로 못 막는다. '
+                "사이트 설정에 price를 적으면 센다</div>")
+    return out
+
+
+def settings_card(group, key, vals):
+    """조각 자리 `settings.card` — 설정 카드 「API 모델」의 서버 줄(카드 머리)과 「하루 금액」 칸의 곁글."""
+    if group != ar_set.GROUP or key not in ("", "api.daily_usd"):
+        return ""
+    if key:
+        return _daily_note(Facts())
+    return f'{CSS}<div class="am" data-am-host>{_set_section(Facts(alive=True), vals["api.place"], vals["api.model"])}</div>{JS}'
 
 
 # ── 자세히 ──────────────────────────────────────────────
@@ -462,7 +544,11 @@ def page(path, q, token=None):
 
 
 def fragment(path, q, token=None):
-    """`/fragment/api-models?view=card|detail` — 한도를 새로 받은 서버 카드. `fresh=1` 은 3분 안이어도 받는다."""
+    """`/fragment/api-models?view=card|detail|set` — 한도를 새로 받은 서버 카드. `fresh=1` 은 3분 안이어도 받는다. `set` 은 설정 카드의 서버
+    줄이고 서버가 답하는지도 잰다."""
+    if (q.get("view") or [""])[0] == "set":
+        now = ar_set.values() or ar_set.factory()
+        return 200, _set_section(Facts(ask=True, alive=True), now["api.place"], now["api.model"]), None
     view = "detail" if (q.get("view") or [""])[0] == "detail" else "card"
     f = Facts(_back(q) if view == "detail" else 0, ask=True, force=(q.get("fresh") or [""])[0] == "1")
     return 200, _section(f, view), None
@@ -487,7 +573,8 @@ def usage_real(since, until, iid, label):
             if iid is not None:
                 shared = uc.Shared()
                 bgs = {bg for bg, rs in shared.rows(conn).items() if any(r["issue_id"] == iid for r in rs)}
-                rows = [b for b in rows if b.sid[:8] in bgs and shared.primary(conn, b.sid[:8])["issue_id"] == iid]
+                rows = [b for b in rows if (who := ar_state.payer(b.sid)) == driver.for_issue(iid)
+                        or who[:8] in bgs and _issue_of(conn, shared, who) == iid]
     except sqlite3.Error:
         return '<p class="us-fine">API 모델로 쓴 돈의 기록을 못 열었다. 이 화면의 금액에는 그 돈이 없다.</p>'
     b = ar_ledger.total(rows)
@@ -603,6 +690,8 @@ CSS = """<style>
   body:has(.top>.stg-back) .am-back{display:none}
 }
 body.stage .am-back{display:none}
+.set-main[data-team] .am,.set-main[data-filtering] .am{display:none}
+.am .am-set,.am .am-set>.am-err{margin:0;border-radius:0}
 </style>"""
 
 # 다시 읽기는 카드만 갈아 끼운다(`_focusKeep` 이 단추의 초점을 되돌린다). 골격의 첫 읽기도 같은 길이라, 못 받아도(콘솔이 다시 뜨는 중,
@@ -631,7 +720,7 @@ JS = """<script>(function(){
       if(k)K.restore(n,k);
     }).catch(function(){
       say('한도를 새로 못 읽었다');
-      host.querySelectorAll('[data-am-wait]').forEach(function(e){e.textContent='한도를 못 읽었다';});
+      host.querySelectorAll('[data-am-wait]').forEach(function(e){e.textContent=e.getAttribute('data-am-wait')||'한도를 못 읽었다';});
     }).then(function(){host.removeAttribute('data-am-busy');});
   }
   function copy(b){

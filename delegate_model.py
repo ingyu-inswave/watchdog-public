@@ -13,6 +13,7 @@ import datetime as dt
 import re
 import sqlite3
 
+import driver
 import flow
 import now_model
 import repo_pick
@@ -106,7 +107,7 @@ def tidy_order(rows):
 
 
 def hint_label(row):
-    return tracker.HINT_LABEL.get(row.get("owner_hint") or "", HINT_NONE)
+    return tracker.hint_labels().get(row.get("owner_hint") or "", HINT_NONE)
 
 
 def hint_summary(rows):
@@ -242,9 +243,12 @@ def place(conn, rows):
     `place["to_team"]` 은 이 행이 든 묶음이 팀 이슈가 되나다 — 묶음은 `bundle_repo` 대로 판정 키를 그대로 다니 풀린 키가 팀 꼬리를 받는
     저장소인지만 본다(「안 정함」이면 묶음도 「안 정함」이라 팀 이슈가 아니다)."""
     judged = repo_state.judge_all(conn)
+    split, by = driver.by_model(conn), {}           # 구동기가 모델로 갈리면 폴더 신뢰의 답이 이슈마다 다르다. 판정은 답마다 한 번만 잰다
     tails = repo_pick.team_tails(conn, judged)
     for r in rows:
-        st = repo_pick.resolve(conn, r, judged)
+        if split and (asks := driver.launches_claude(conn, r["id"])) not in by:
+            by[asks] = repo_state.judge_all(conn, asks_trust=asks)
+        st = repo_pick.resolve(conn, r, by[asks] if split else judged)
         r["place"] = {**st, "to_team": st["key"] in tails}
 
 

@@ -79,7 +79,8 @@ def _body(when, title, facts, repo, said=""):
 
 def row_body(row, group, *, now, names=False):
     """이슈와 세션 행의 속 — 언제 · 번호와 제목 · 사실 · 저장소. 이슈 없는 세션은 번호 자리 없이 제목이 앞에 선다."""
-    title = ui.esc(row["title"]) if row["free"] else f'<span class="id">#{int(row["iid"])}</span> {flow_view.pin_icon(row)}{ui.esc(row["title"])}'
+    mark = ui.driver_mark(row.get("drv"))
+    title = mark + ui.esc(row["title"]) if row["free"] else f'<span class="id">#{int(row["iid"])}</span> {flow_view.pin_icon(row)}{mark}{ui.esc(row["title"])}'
     return _body(issuegroup.when(row, group, now), title, _facts(row, group, now), flow_view.repo_cell(row) if names else "",
                  flow_view.said_html(row.get("said")))
 

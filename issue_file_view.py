@@ -214,6 +214,19 @@ def prompt_label(r):
     return f"{prompt_pieces.protect(note)} — {name}"
 
 
+def fetch_cmd(iid, r, small=False):
+    """첨부 하나를 받는 명령 — `small` 이면 줄인 사본. `issue_file.far_prompt` 가 이 꼴로 알아본다."""
+    return (f"{{wd_bin}}/watchdog fetch '/issues/{int(iid)}/file/{r['id']}{'/small' if small else ''}' "
+            f"--out {prompt_pieces.protect(issue_file.fetch_out(r['name']))}")
+
+
+def prompt_rules(iid, rows):
+    """`prompt_block` 이 시키는 받기만 여는 허용 규칙(이슈 #20771). 다른 PC 에서는 첨부가 이미 놓여 있어 그 이슈의 첨부 폴더 읽기도 연다."""
+    if not rows:
+        return []
+    return [prompt_pieces.rule(fetch_cmd(iid, r, small)) for r in rows if "\n" not in r["name"] for small in (False, True)] + [f"Read(/{{wd_home}}/files/{int(iid)}/**)"]
+
+
 def prompt_block(iid, rows):
     """발사 프롬프트의 첨부 절('' 또는 '\\n첨부 파일…\\n'). 첨부 없는 이슈는
     빈 문자열 — 종전 프롬프트와 바이트 동일(전문 등가 테스트가 고정)."""
@@ -222,11 +235,7 @@ def prompt_block(iid, rows):
     pics = {r["id"] for r in rows if (r["name"] or "").rpartition(".")[2].lower() in imgcap.IMAGE_EXTS}
     if pics and imgcap.cap() <= 0:
         pics = set()
-    lines = "\n".join(
-        f"- {prompt_label(r)} ({issue_file._size_label(r['bytes'])}) → "
-        f"{{wd_bin}}/watchdog fetch '/issues/{int(iid)}/file/{r['id']}{'/small' if r['id'] in pics else ''}' "
-        f"--out {prompt_pieces.protect(issue_file.fetch_out(r['name']))}"
-        for r in rows)
+    lines = "\n".join(f"- {prompt_label(r)} ({issue_file._size_label(r['bytes'])}) → {fetch_cmd(iid, r, r['id'] in pics)}" for r in rows)
     note = (". 주소가 /small 로 끝나는 그림은 큰 것을 줄인 사본이 온다. 글자가 안 읽히면 /small 을 떼고 원본을 받아 그 부분만 잘라 봐라"
             if pics else "")
     return f'\n첨부 파일(참고자료 — 내려받아 확인하라{note}):\n{lines}\n'

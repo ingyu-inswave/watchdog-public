@@ -12,7 +12,10 @@ from test_install import (BASIC, DEPLOY_NAME, FAKE_SYSTEMCTL_LIVE, World, _snaps
                           stub)
 from test_uninstall import FAKE_SYSTEMCTL_UN, _state, _un, _un_ok, _world
 
-NAMED_SKIP = re.compile(r"^\.watchdog(-pub)?/tracker\.db")     # 시험 알림이 실행마다 원장에 한 줄을 쓴다
+# DB 파일 곁의 프로그램이 남기는 표지(`dbdoor.beside`) — 이름이 pid 라 실행마다 다르고, 끝나도 다음 프로그램이 걷을 때까지 남는다(이슈 #20676)
+MARKS = r"run/beside/\d+$"
+MARK_SKIP = re.compile(r"^\.watchdog(-pub)?/" + MARKS)
+NAMED_SKIP = re.compile(r"^\.watchdog(-pub)?/(tracker\.db|" + MARKS + ")")     # 시험 알림이 실행마다 원장에 한 줄을 쓴다
 
 
 def _root(w):
@@ -233,9 +236,9 @@ def test_named_uninstall_leaves_default(tmp_path, stub):
     assert (_root(w) / "site.toml").exists(), "--yes 는 데이터를 남긴다"
 
     # 두 번째 — 바꿀 것이 없다
-    snap = _snapshot(w.home, skip=None)
+    snap = _snapshot(w.home, skip=MARK_SKIP)
     r = _un_ok(w, "--yes", env=_named_env(w))
-    assert _snapshot(w.home, skip=None) == snap
+    assert _snapshot(w.home, skip=MARK_SKIP) == snap
     assert "벌 목록 — 이미 없다: pub" in r.stdout
 
 

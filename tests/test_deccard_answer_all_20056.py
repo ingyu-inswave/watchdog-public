@@ -199,6 +199,13 @@ const S = {
     await k('Control+Enter'); r.review = await t.st(); await k('1'); await k('d'); r.idle = await t.st();
     await k('Control+Enter'); r.sent = await t.st(); r.posts = t.log.posts.length; return t;
   },
+  async ask(r) {                                   /* 접은 화면에서 빈 글로 대화 보내기를 눌렀다(이슈 #20825) — 카드를 펴고, 이어진 둘째 누름은 답을 보내지 않는다 */
+    const t = await open(), ask = () => t.page.evaluate(() => document.getElementById('sessionchat').dcApi.ask());
+    r.openAsk = await ask(); await t.hit('[data-dc-fold]'); r.untouched = await t.st(); r.took0 = await ask(); await t.settle(); await t.run(700);
+    await t.pick(0, 'opt', 1); r.picked = await t.st(); await t.hit('[data-dc-fold]'); r.folded = await t.st();
+    r.took = await ask(); await t.settle(); await t.hit('[data-dc-go]'); r.fast = await t.st(); await t.run(700);
+    await t.hit('[data-dc-go]'); r.sent = await t.st(); r.pend = await ask(); await t.run(10100); await t.run(2100); r.end = await t.st(); r.posts = t.log.posts; return t;
+  },
   async bundle(r) {                                /* 하나뿐인 묶음 — 제안으로 채우면 보낼 답을 거치고, 손으로 다 고르면 그 장에서 바로 */
     const t = await open(); r.first = await t.st(); await t.tap(ALL); r.review = await t.st(); await t.tap(ALL); r.cleared = await t.st();
     await t.page.keyboard.press('d'); await t.run(700); r.d = await t.st(); r.none = t.log.posts.length;
@@ -356,7 +363,7 @@ def test_pick_each_then_send_once(seed):
     ((path, body),) = r["posts"]
     assert path == seed.answers() and _q(body)["d"] == [str(a), str(b), str(c)]
     assert seed.got() == [1, 1, 1] and len(seed.told) == 1
-    assert r["end"]["end"] == "결정 3건 답함 — 답하면 세션이 이어 뜬다" and r["end"]["beacons"] == []
+    assert r["end"]["end"] == "결정 3건 답함 — 새 세션이 이어 뜬다" and r["end"]["beacons"] == []
 
 
 def test_fill_keeps_touched_answers_and_survives_fold_and_reload(seed):
@@ -409,6 +416,18 @@ def test_one_left_becomes_the_single_form_and_untouched_default_is_cleared_again
     assert (r["kept"]["did"], r["kept"]["rev"]) == (d, False)                      # 그 장에서 보낸 것은 그 장으로
     assert r["kept2"]["rev"] and r["kept2"]["picks"] == [f"d{a}_opt=2", f"d{d}_opt=1"]
     assert seed.got() == [None, None]
+
+
+def test_empty_chat_send_opens_the_folded_card(seed):
+    """이슈 #20825 — 세션이 끝난 이슈의 결정 하나: 보내기 곁이 새 세션이 뜬다고 말하고, 접으면 띠가 안 보냈다고 말한다. 접은 화면에서 빈 글로
+    대화 보내기를 누르면 카드가 펴지고, 그 누름은 답을 보내지 않는다."""
+    r = seed.run("ask", [R1], wait=True)
+    assert r["openAsk"] is False and r["took0"] is True and r["took"] is True and r["pend"] is False
+    assert "아직 안 보냄" not in r["untouched"]["band"] and r["folded"]["band"].endswith("남은 결정 1건 · 아직 안 보냄")
+    assert r["picked"]["now"].startswith("보낼 답") and r["picked"]["now"].endswith("세션이 끝났어도 보내면 새 세션이 이어 뜬다")
+    assert r["fast"]["on"] and r["fast"]["outs"] == [] and r["fast"]["go"] == "제안대로 답하기"
+    assert not r["sent"]["on"] and r["sent"]["outs"] == [f"결정 {seed.iid}.1 제안대로 답함 10초 뒤 보냄"]
+    assert len(r["posts"]) == 1 and seed.got() == [1] and r["end"]["end"] == "결정 1건 답함 — 새 세션이 이어 뜬다"
 
 
 def test_partial_failure_leaves_only_the_failed_with_its_reason(seed):

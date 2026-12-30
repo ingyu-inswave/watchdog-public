@@ -60,14 +60,19 @@
     return [ND.TEXT + tail, ND.FILES + tail];
   }
   /* 담은 뒤 두 줄 알림(설계서 10절) — 첫 줄은 무엇을 담았나(제목만 40자에서 자른다), 둘째 줄은 세션 결과이고 자르지 않는다.
-     `kind` 는 save·launch·refine·toclaude·failclose. `r` 은 답({issue, title, talk}), `n` 은 올린 첨부 수(실패 닫기면 못 올린 수),
-     `where` 는 보던 화면을 적었나, `now` 는 띄우기 기본값 글(「opus · high」) → {head, line, href, label} */
-  function doneLines(kind, r, n, where, now){
+     `kind` 는 save·launch·waiting(API 자리를 기다린다)·refine·toclaude·failclose. `r` 은 답({issue, title, talk}), `n` 은 올린 첨부 수(실패 닫기면 못 올린 수),
+     `where` 는 보던 화면을 적었나, `now` 는 띄우기 기본값 글(「opus · high」), `agent` 는 화면이 부르는 주체 이름(기본 「클로드」) → {head, line, href, label} */
+  function doneLines(kind, r, n, where, now, agent){
     var t = String(r && r.title || ''), iid = r && r.issue, head = '#' + iid + ' 「' + (t.length > 40 ? t.slice(0, 40) + '…' : t) + '」';
     var open = /*app*/'/issues/' + iid;
     if (kind === 'launch') return {head: head, line: '세션을 띄웠다 — 띄우기 기본값(' + (now || '설정값') + ')', href: r.talk || open, label: '대화 열기'};
+    if (kind === 'waiting') return {head: head, line: '담았다 · API 자리가 나면 세션을 띄운다', href: open, label: '이슈 열기'};
     if (kind === 'refine') return {head: head, line: '담았다 · 다듬는 세션이 돈다. 다 다듬으면 원 이슈는 닫히고 새 이슈가 선다', href: open, label: '열기'};
-    if (kind === 'toclaude') return {head: head, line: '담았다 · 처리 주체를 클로드로 맡겼다', href: open, label: '열기'};
+    if (kind === 'toclaude') {
+      var w = agent || '클로드', c = w.charCodeAt(w.length - 1) - 0xAC00;
+      var josa = (c >= 0 && c < 11172 && c % 28) ? '으로' : '로';
+      return {head: head, line: '담았다 · 처리 주체를 ' + w + josa + ' 맡겼다', href: open, label: '열기'};
+    }
     if (kind === 'failclose') return {head: head, line: '담겼다 — 파일 ' + n + '개는 못 올렸고 세션은 띄우지 않았다', href: open, label: '이슈 열기'};
     return {head: head, line: '담았다 · 세션은 띄우지 않았다' + (n ? ' · 첨부 ' + n : '') + (where ? ' · 보던 화면 적음' : ''), href: open, label: '열기'};
   }
@@ -149,6 +154,8 @@
     var B = (F.getAttribute('action') || '').replace(/\/issues\/new$/, '');
     var $ = function(s){ return F.querySelector(s); };
     /* 사람이 쓴 글이 있나 — 채워 온 글을 손대지 않았으면 없다 */
+    /* 지금 글의 제목 — 넣어 준 고객 이름만 있으면 아직 없는 것이다(이슈 #20796) */
+    function headOf(){ return F.hasAttribute('data-ni-seed') && T.value.trim() === T.defaultValue.trim() ? '' : titleOf(T.value); }
     function typed(){ return !!titleOf(T.value) && T.value !== T.defaultValue; }
     var T = $('textarea[name=text]'), hintT = $('[data-ni-title]'), nEl = $('[data-ni-n]'), list = $('[data-ni-files]');
     var lost = $('[data-ni-lost]'), pick = $('[data-ni-pick]'), steps = $('[data-ni-steps]'), drop = $('[data-ni-drop]');
@@ -182,7 +189,10 @@
       files.forEach(function(x){ if (x.note && !x.up) v[x.name] = x.note; });
       ND.set(KN, Object.keys(v).length ? JSON.stringify(v) : null);
     }
-    var d0 = preset || !T.value ? seen : ''; if (d0) T.value = d0;
+    var seed = F.hasAttribute('data-ni-seed');        /* 고객 화면이 넣어 준 고객 이름 — 쓰던 글이 있으면 그것이 이긴다 */
+    var d0 = preset || seed || !T.value ? seen : ''; if (d0) T.value = d0;
+    if (seed && d0) unproject();                      /* 고객의 프로젝트도 고객 이름과 함께 물러난다 */
+    else if (seed) T.setSelectionRange(T.value.length, T.value.length);
     if (whereC && wh && wh.off) whereC.checked = false;
     /* 글은 사람이 여기서 칠 때(typing)만 적는다 — 파일을 넣거나 보내기를 누른 것은 새 글이 아니라, 다른 창의 글을 밀어내지도 이미 담긴 글을 되살리지도
        않는다. 이 창을 비웠다고 다른 창의 글을 지우지도 않는다. 첨부 수는 저장된 글이 이 창의 것일 때만 적는다 */
@@ -284,7 +294,7 @@
       return save ? go + sv : sv + go;          /* 채운 것이 끝(오른쪽)에 선다 */
     }
     function draw(){
-      var lim = limits(files.map(function(x){ return x.size; }), MAXF, MAXT, MAXN), title = titleOf(T.value), busy = mode === 'sending', fl = mode === 'fail';
+      var lim = limits(files.map(function(x){ return x.size; }), MAXF, MAXT, MAXN), title = headOf(), busy = mode === 'sending', fl = mode === 'fail';
       nEl.textContent = files.length;
       list.innerHTML = files.map(function(x, k){
         var nm = midName(x.name, 12), err = lim.errs[k] ? '올리지 못했다 — ' + lim.errs[k] : x.why ? '올리지 못했다 — ' + x.why : '';
@@ -355,7 +365,9 @@
       files = []; T.value = ''; T.readOnly = false; iid = 0; want = ''; mode = 'edit'; say(''); drawSteps(null);
       wipe(); seen = ND.get(KD); mine = wh = sent = null; lostN = 0; touched = false; moved();
       if (whereC) whereC.checked = whereC.defaultChecked;
-      /* 프로젝트 체크도 푼다 — 남으면 다음 이슈가 말없이 팀 이슈가 된다(서버에 지우기가 없다) */
+      unproject();                /* 남으면 다음 이슈가 말없이 팀 이슈가 된다(서버에 지우기가 없다) */
+    }
+    function unproject(){
       Array.prototype.forEach.call(F.querySelectorAll('input[name="project"]'), function(c){ c.checked = false; });
       var pf = F.querySelector('[data-ni-projects]'); if (pf) pf.open = false;
     }
@@ -405,7 +417,7 @@
       clearDraft();
       draw();
       if (env) env.close('done');
-      var dl = doneLines(kind, {issue: r.issue, title: t, talk: r.talk || ''}, n, wh, launchNow(metaText));
+      var dl = doneLines(kind, {issue: r.issue, title: t, talk: r.talk || ''}, n, wh, launchNow(metaText), F.getAttribute('data-ni-agent') || '클로드');
       dl.href = B + dl.href;
       toast(dl);
       if (home && env) {
@@ -458,7 +470,7 @@
         var u = new URLSearchParams(); u.set('token', token()); u.set('fmt', 'json'); u.set('back', back());
         return W.fetch(B + '/issues/' + iid + '/session', {method: 'POST', body: u, credentials: 'same-origin', headers: {'Accept': 'application/json'}})
           .then(function(x){ return x.json(); }).then(function(s){
-            if (s.launched) launched({issue: iid, title: r.title, talk: s.talk || s.loc}); else launchFail({issue: iid, title: r.title, why: s.why, loc: s.loc});
+            if (s.launched) launched({issue: iid, title: r.title, talk: s.talk || s.loc}); else if (s.waiting) finish('waiting', {issue: iid, title: r.title}); else launchFail({issue: iid, title: r.title, why: s.why, loc: s.loc});
           }, function(){
             /* 답이 없다 — 이슈는 이미 있다. 다시 보내면 둘째 세션이 뜰 수 있어 이슈로 보낸다 */
             launchFail({issue: iid, title: r.title, why: '답을 받지 못했다 — 세션이 떴는지 이슈에서 확인한다'});
@@ -531,8 +543,8 @@
         if (files.length) st[1][1] = (r.failed || []).length ? -1 : 1;
         if ((r.failed || []).length) { remember(r, r.failed.length); drawSteps(st); failState(); return; }
         if (a === 'launch') {
-          st[st.length - 1][1] = r.launched ? 1 : -1; drawSteps(st);
-          if (r.launched) launched(r); else launchFail(r);
+          st[st.length - 1][1] = r.launched || r.waiting ? 1 : -1; drawSteps(st);
+          if (r.launched) launched(r); else if (r.waiting) finish('waiting', r); else launchFail(r);
           return;
         }
         drawSteps(st);
@@ -569,7 +581,7 @@
       if (a === 'skipfail') { skipFail(); return; }
       if (a === 'resend') { mode = 'edit'; send(lastAct || 'save'); return; }
       if (mode !== 'edit') return;
-      if (!titleOf(T.value)) { say('첫 줄(제목)을 먼저 적는다'); draw(); say(''); try { T.focus(); } catch (e) {} return; }
+      if (!headOf()) { say('첫 줄(제목)을 먼저 적는다'); draw(); say(''); try { T.focus(); } catch (e) {} return; }
       var lim = limits(files.map(function(x){ return x.size; }), MAXF, MAXT, MAXN);
       if (lim.over || lim.count) { draw(); return; }
       /* 200MB 넘는 줄은 판에서 뺀다 — 넣는 순간 「올리지 못했다」로 보였고 보내지 않는다 */

@@ -1,7 +1,7 @@
-"""#1963 판 2 Task 4 — 위임 처분 요약 잡(설계 6.3·6.4·6.7).
+"""#1963 판 2 Task 4 — 저녁 알림의 위임 처분 몫과 아침 풀기(설계 6.3·6.4·6.7, 둘로 나눈 것은 #20794).
 
-하루 한 번 지난 「보낸」 요약 뒤의 위임 처분·거절·되돌림을 센 값으로 알림 하나에 싣는다. 보낸 경우에만 보류 중인
-위임 이슈에 `[위임 보고]` 를 찍고, 보고 줄의 날짜가 오늘보다 앞선 이슈만 다음 실행이 두 표식을 떼어 푼다. 게이트에
+하루 한 번 지난 「보낸」 알림 뒤의 위임 처분·거절·되돌림을 센 값으로 알림 하나에 싣는다. 보낸 경우에만 보류 중인
+위임 이슈에 `[위임 보고]` 를 찍고, 보고 줄의 날짜가 오늘보다 앞선 이슈만 아침 작업이 두 표식을 떼어 푼다. 게이트에
 막혀 못 보낸 날은 아무것도 찍지 않고 창(`dispose.last_digest` 의 `at`)도 그대로 둔다."""
 import datetime
 import json
@@ -105,9 +105,9 @@ def test_sent_marks_held_issues_reported_once(conn, origin_bound):
     ok, line = disposition.run_digest(conn, _t(), emit=emit)
     assert ok and line.endswith("· 보냄"), line
     today = _t()[:10]
-    assert _reports(conn) == [(new, f"[위임 보고] {today} 위임 처분 요약에 실었다")]
+    assert _reports(conn) == [(new, f"[위임 보고] {today} 「세션이 정한 것」 알림에 실었다")]
     kind, _title, kw = emit.calls[0]
-    assert kind == "dispose" and kw["prio"] == 3 and kw["dedup"] == f"dispose-{today}"
+    assert kind == "dispose" and kw["prio"] == 3 and kw["dedup"] == f"settled-{today}"
     assert kw["dedup_sent_only"] is True
     assert _last(conn)["sent"] is True
     # 같은 날 다시(새 처분이 있어 보낸다) — 이미 보고한 이슈를 다시 보고하지 않는다
@@ -122,11 +122,11 @@ def test_release_happens_on_a_later_day_only(conn, origin_bound):
     new = _register(conn, origin_bound, "가 오타")
     assert disposition.run_digest(conn, _t(), emit=Emit())[0]
     assert {tracker.NO_LAUNCH_TAG, disposition.HOLD_TAG} <= _tags(conn, new)
-    ok, line = disposition.run_digest(conn, _t(days=1), emit=Emit())
+    ok, line = disposition.run_release(conn, _t(days=1))
     assert ok and "풀림 1" in line, line
     assert not ({tracker.NO_LAUNCH_TAG, disposition.HOLD_TAG} & _tags(conn, new))
     texts = [r["text"] for r in tracker.logs(conn, new)]
-    assert "[위임 풀림] 위임 처분 요약 뒤 하루가 지나 보통 재고로 돌린다" in texts
+    assert "[위임 풀림] 저녁에 보고하고 하루가 지나 보통 재고로 돌린다" in texts
     # 다시 돌아도 두 번 풀지 않는다
     assert disposition.release(conn, _t(days=2)) == []
 
@@ -144,7 +144,7 @@ def test_rerun_same_day_does_not_release(conn, origin_bound):
     """Review Focus 1 — 배치 화면 「지금 실행」으로 같은 날 다시 돌아도 몇 분 전에 보고한 이슈를 풀지 않는다."""
     new = _register(conn, origin_bound, "가 오타")
     assert disposition.run_digest(conn, _t(), emit=Emit())[0]
-    ok, line = disposition.run_digest(conn, _t(minutes=3), emit=Emit())
+    ok, line = disposition.run_release(conn, _t(minutes=3))
     assert ok and "풀림 0" in line, line
     assert disposition.release(conn, _t(minutes=4)) == []
     assert {tracker.NO_LAUNCH_TAG, disposition.HOLD_TAG} <= _tags(conn, new)
@@ -216,7 +216,7 @@ def test_report_line_from_cli_neither_hides_nor_releases(conn, origin_bound):
     """리뷰 반영 I2 — `[위임 보고]` 는 글자만으로 믿지 않는다. `issue-log` 로 흉내 낸 줄(출처 cli)은 보류 목록에서
     빼지도, 다음 날 풀게 하지도 못한다."""
     new = _register(conn, origin_bound, "가 오타")
-    tracker.add_log(conn, new, f"[위임 보고] {_t(days=-1)[:10]} 위임 처분 요약에 실었다", src=("cli", "issue-log"))
+    tracker.add_log(conn, new, f"[위임 보고] {_t(days=-1)[:10]} 「세션이 정한 것」 알림에 실었다", src=("cli", "issue-log"))
     conn.execute("UPDATE issue_log SET at=? WHERE issue_id=? AND text LIKE '[위임 보고]%'", (_t(days=-1), new))
     conn.commit()
     assert new in disposition._held_unreported(conn)
@@ -243,7 +243,7 @@ def test_digest_lines_carry_batch_source_and_source_is_restored(conn, origin_bou
     new = _register(conn, origin_bound, "가 오타")
     tracker.set_src("web", "POST /batch/run")
     assert disposition.run_digest(conn, _t(), emit=Emit())[0]
-    assert disposition.run_digest(conn, _t(days=1), emit=Emit())[0]
+    assert disposition.run_release(conn, _t(days=1))[0]
     kinds = {r["text"].split("]")[0] + "]": r["src_kind"] for r in conn.execute(
         "SELECT text, src_kind FROM issue_log WHERE issue_id=? AND (text LIKE '[위임 보고]%' OR text LIKE '[위임 풀림]%')",
         (new,))}
@@ -289,12 +289,12 @@ def test_dispose_digest_still_reports_under_factory(conn, origin_bound, monkeypa
     ok, line = disposition._run_digest(conn, _t(), emit=None)
     assert ok and line.endswith("· 보냄"), line
     assert sent and sent[-1]["kind"] == "dispose" and sent[-1]["lane"] == "result"
-    assert _reports(conn, new) == [(new, f"[위임 보고] {_t()[:10]} 위임 처분 요약에 실었다")]
+    assert _reports(conn, new) == [(new, f"[위임 보고] {_t()[:10]} 「세션이 정한 것」 알림에 실었다")]
 
 
-def test_url_opens_the_delegate_screen(conn):
+def test_url_opens_the_evening_it_announced(conn):
     d = disposition.digest(conn, _t(minutes=-1), _t())
-    assert d["url"] == config.OPS_SVC_BASE + "/delegate"      # 상태별을 없앴다(이슈 #20619)
+    assert d["url"] == f"{config.OPS_SVC_BASE}/decisions?f=revert&day={_t()[:10]}"
 
 
 def test_body_caps_effect_lines(conn, origin_bound):
@@ -308,13 +308,13 @@ def test_body_caps_effect_lines(conn, origin_bound):
 def test_run_batch_uses_isolated_db(origin_bound, monkeypatch):
     monkeypatch.setattr(notify, "emit_detail", Emit())
     ok, line = disposition.run_batch()
-    assert ok and line.startswith("등록만 0 · 기록만 0 · 이어서 0 · 자가 승인 0")
+    assert ok and line.startswith("정한 것 0 · 등록만 0 · 기록만 0 · 이어서 0 · 자가 승인 0")
 
 
 def test_catalog_job_and_kind_registered():
     job = batch.CATALOG["dispose-digest"]
-    assert job["action"] == "command" and job["run"] == "dispose_digest" and job["seed"] == [("*", "09:10")]
-    assert job["name"] == "위임 처분 요약"
+    assert job["action"] == "command" and job["run"] == "dispose_digest" and job["seed"] == [("*", "18:30")]
+    assert job["name"] == "세션이 정한 것"
     assert batch.RUNNERS["dispose_digest"] is disposition.run_batch
     assert "dispose" in notify.KINDS and "dispose" not in notify.NOTICE_KINDS
-    assert notifications.KIND_LABEL["dispose"] == "위임 처분" and notifications.KNOWN_PRIO["dispose"] == 3
+    assert notifications.KIND_LABEL["dispose"] == "세션이 정한 것" and notifications.KNOWN_PRIO["dispose"] == 3

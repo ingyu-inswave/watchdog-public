@@ -66,11 +66,17 @@ CORE_MODULES = frozenset({
     "door_view",                         # 설정 「등록한 기기」 카드(이슈 #20757)
     "secretstore", "secretmask",        # 비밀값 보관·출력 가리기 — 콘솔과 `bin/secret-run` 이 함께 쓴다(이슈 #20726)
     "secretask", "secret_page",          # 비밀값 카드 — 청하기·넣기·꺼내기·쓸어 지우기와 값 넣는 화면(이슈 #20726)
+    "settle",                           # 묻지 않고 정하기 — 정할지 물을지, 기록, 브레이크(이슈 #20794)
+    "settleflip",                       # 정한 것을 뒤집는 길(이슈 #20794)
+    "settled_page",                     # 저녁 한 장 — 세션이 정한 것을 하루씩 모아 보인다(이슈 #20794)
+    "proofask", "proof_page",            # 상자가 청한 독립 확인 — 받기·카드·띄우기·판정과 그 화면(이슈 #20731)
+    "boxreport",                         # API 세션이 올린 리포트의 확인 수와 열람 화면(이슈 #20731)
     "secretgate",                        # 저장하기 앞에서 비밀값을 막는 문 — 콘솔의 모든 POST 를 훑는다(이슈 #20765)
     "instances",                         # 벌 이름·벌 목록 판정 — 한 계정 여러 벌(이슈 #20204 판 2)
     "installrec",                        # 설치 기록의 갈래(팀·공개)와 떠난 뒤 클론 자리(이슈 #20573)
     "installjoin",                       # `bin/install --join` 의 합류 준비 — 토큰·팀 버전·마지막 줄(이슈 #20573)
     "driver",                            # 세션 구동기 자리와 계약 — Claude 는 핵심이, API 는 플러그인이 넣는다(이슈 #20632)
+    "siderun",                           # 일 하나를 일꾼에게 맡기고 보고 받기 — `bin/side-run`(이슈 #20731)
     "qr",                                # QR 칸 표·SVG 그리기 — 폰 앱 이음 카드(이슈 #20594 판 2, 표준 라이브러리만)
     "teamtake",                          # 팀 버전 묻기·견주기·클론 옮기기(이슈 #20574)
     "instowner",                         # 세션 소속 판정 — 다른 벌 원장 읽기 전용(이슈 #20204 판 3)
@@ -80,6 +86,11 @@ CORE_MODULES = frozenset({
     "stagelog", "stagereplay",           # 이슈 단계 바뀜 기록·원래 기록 굴리기(이슈 #20328 덩어리 ①)
     "view",                              # 보기 설정 — 테마·글자 크기 정본 값과 문서 뿌리 값 굽기(이슈 #20317)
     "cache", "defaults", "settings_page",
+    "customer",                          # 고객 이름표와 제목 판정 — 프로젝트 화면과 google 플러그인이 함께 쓴다(#20789)
+    "customer_log",                      # 고객 하나의 기록 모으기 — 고객 화면, 목록, 검색과 google 플러그인이 함께 쓴다(#20796)
+    "customer_edit",                     # 그 화면의 고치기와 끝내기를 받는 주소(#20796)
+    "customer_doors",                    # 다른 화면에서 고객 기록으로 들어오는 길 — 이슈 상세, 회의록, 비서(#20796)
+    "customer_page",                     # 고객 하나의 화면 `/customers/<번호>` — 안 끝난 것과 지난 기록(#20796)
     "herask",                            # 「여기서 묻기」 인자·발사문·답 읽기(이슈 #20628)
     "herask_db",                         # 「여기서 묻기」 저장 — 표·상한·정리(이슈 #20628)
     "herask_run",                        # 「여기서 묻기」 돌리기 — 부름·구독·끊기(이슈 #20628)
@@ -96,6 +107,7 @@ CORE_MODULES = frozenset({
     "pcperf",                            # 다른 PC 의 성능 값 — 받은 /proc·/sys 글을 boxstat 으로 셈한다(#20559)
     "pcnet",                             # PC 마다 오늘과 최근 1시간에 주고받은 양 — pcs-net.json(#20768)
     "front",                             # 앞문 — 직접 주소로 온 것을 다리의 소켓으로 넘기는 유닛 넷(#20676 판 8)
+    "pcaddr",                            # 이름이 안 풀리면 마지막으로 닿은 주소로 — `bin/pc-ssh` 가 부른다(#20797)
     "pcagent",                           # PC 쪽 프로그램 — PC 에 한 파일만 복사된다, 표준 라이브러리만(#20228)
     "heavyline",                         # 무거운 시험 한 줄의 판정(순수) — `pcs` 가 차례를 준다(#20701)
     "linewords",                         # 무거운 시험 줄의 글(순수) — 머지 큐·이슈 행·PC 카드가 함께 읽는다(#2669)
@@ -187,6 +199,7 @@ CORE_MODULES = frozenset({
     "teamapply",                         # 받은 변경을 로컬 사본에 넣기·레포·프로젝트 부딪힘(#2294 판 C 3.7)
     "askcopy",                           # 팀원 요청 사본 표 읽기 — 출처 글이 아니라 `team_ask` 행으로 요청을 안다(#20494 판 2)
     "askweb",                            # 팀원 요청 — 화면 폼이 팀 서버 요청 끝점을 부르는 얇은 층·이 PC 비밀값 훑기(#20494 판 2 Task 6)
+    "around_page",                       # 이슈 둘레 화면 /issues/<번호>/around 의 쪽과 JSON(#20806)
     "askcard",                           # 팀원 요청 — 이슈 화면 첫머리의 요청 카드 조각과 그 폼(공 넘기기, #20494 판 2 Task 6)
     "asks_page",                         # 팀원 요청 — 목록 `/asks` 와 보내기 전 화면·보내기 폼(#20494 판 2 Task 7)
     "teamjobs",                          # 팀 작업 사본·읽기·손잡이 — 서버가 일정과 장부를 들고 실행기가 돌린다(#20223 판 3)
@@ -225,10 +238,12 @@ CORE_MODULES = frozenset({
     "markonce",                          # 같은 마크는 한 번만 담는다 — 답을 못 듣고 떠난 화면의 되풀이 막이(#20568)
     "verdict", "recent", "plan",
     "timeline",                          # 이슈 상세 시간순 기록(#1081)
+    "talkdraft",                         # 대화 글 칸에 쓰던 글과 첨부를 기기 사이에 잇는다(#20783)
     "viewing",                           # 대화 면을 보는 중이면 새 결정 알림을 미룬다(#20173)
     "issue_docs",                        # 이슈 상세 「이 판의 문서」 칸(#1331)
     "issue_face",                        # 이슈 상세 정보 면의 작은 사실(#20621)
     "issue_rel",                         # 이슈 상세 옆 칸의 「관계」 — 요건·계보·선행·병합(#20621)
+    "issuegraph",                        # 이슈 둘레 그림의 자료 — 이음 다섯·찾기·들머리 판정(#20806)
     "issue_vals",                        # 이슈 상세 꼬리 줄에서 값 바꾸기 — 고르는 판의 속(#20621)
     "requirement",                       # 요건 줄 — 새 이슈를 어느 요건에 달지 정한다(#1556)
     "req_card",                          # 요건 — 이슈 상세 「관계」 칸의 요건 접이 속·폼·지정 제안 줄(#1556)
@@ -292,6 +307,7 @@ CORE_MODULES = frozenset({
     "merge_queue", "merge_worker", "worktree_archive", "worktree_procs",
     "gatelog",
     "gatefail",                          # 게이트 로그의 진 시험 이름 읽기와 그 시험만 다시 돌기(#20121)
+    "flakyfix",                          # 흔들리는 시험의 이슈를 세션에 맡기고 수리 세션에게 알린다(#20837)
     "maincheck",                         # main 전체 시험 한 차례 — 탓 찾기와 발행(#20121)
     "mainfix",                           # main 빨강과 배포 되돌림의 수리 이슈 하나, 그 기록 파일(#20121)
     "autorepair",                        # 배치 세션과 자동 수리 이슈의 지금 — 잡 줄·「main 점검」·막힘 알림의 한 판정(#20277)
@@ -302,6 +318,7 @@ CORE_MODULES = frozenset({
     "merge_halts",                                   # 오늘 머지 큐 정지 집계 한 줄(#20102)
     "merge_gate_view",                   # 게이트 로그 보기 화면(#1328 라운드 2)
     "merge_predict",                     # 등록 전 대기열 충돌 예측(#1539)
+    "deployhold",                        # 관제소 배포를 main 전체 시험이 끝날 때까지 멈춰 둔다(#20816)
     "deploymark",                        # 배포 표 읽기·판정 — 머지 카드 배포됨·배포 전(#2298)
     "updateinfo",                        # 이 관제소 버전·최신 버전·업데이트 기록 읽기, 새 버전 확인(#20310)
     "updaterun",                         # 「지금 업데이트」 실행 기록·실행 전 검사·실행기 몸통(#20311)
@@ -323,6 +340,7 @@ CORE_MODULES = frozenset({
     "update_page",                       # 「업데이트」 화면 /update — 버전·최신 버전·업데이트 기록(#20310)
     "skyline_model",                     # 이슈 스카이라인 모형 — 단계 칸·건물 높이·기준선·병목·문제 표지(#20328 판 2)
     "skyline_replay",                    # 이슈 스카이라인 재생 모형 — 처음 상태 + 덮어쓰기 사건, 창 끝 맞춤·칸 폭 최대·시간 띠(#20328 판 3)
+    "river_page",                        # 「최근 2주」 화면 /river·값 /river/data(#20806 판 2)
     "skyline_page",                      # 「이슈 스카이라인」 화면 /skyline·값 /skyline/data(#20328 판 2)
     "work",                              # 일 표와 내장 실행기(팀 콘솔 P1, #1153)
     "repo_jobs",                         # 저장소 선언 작업 해석·command 일(팀 콘솔 P2, #1155)
@@ -331,7 +349,8 @@ CORE_MODULES = frozenset({
     "sessionchat", "peersock", "transcript",
     "bgtasks",                           # 세션 기록에서 읽은 도는 백그라운드 작업 표(이슈 #20124)
     "sessionctl",                        # 세션 대화의 멈춤·끄기 — 표식 파일·session_ctl 표·정리 쓸기(#2112)
-    "showreg",                           # 세션이 보여 줄 것 등록부 — show 표·허용 자리·포트 검사(#20059)
+    "seelook",                           # 결정 카드에 단 주소를 올리기 전에 폰 폭으로 열어 보기(#20827)
+    "showkept", "showreg",               # 세션이 보여 줄 것 등록부 — show 표·허용 자리·포트 검사(#20059)
     "showroute",                         # 콘솔 `/show/<열쇠>/` — 등록한 폴더·서버 내기(#20059)
     "showpage",                          # 「보여 주는 화면」 /show — 등록한 것의 목록·끄기·팀에 보여 주기 링크(#20059)
     "showproxy",                         # `/show/` 사외 대리 — 쿠키 자리·주소 바꾸기·메서드 되돌리기(#20059)
@@ -341,6 +360,7 @@ CORE_MODULES = frozenset({
     "chathold",                          # 보낸 글을 몇 초 들고 있다가 넘기기(#20705)
     "sentact",                           # 보낸 글의 지금 상태와 취소·멈춤(#20705)
     "chatstt",                           # 음성 메시지 받아쓰기와 보내기(#20346)
+    "chatstt_view",                      # 음성 메시지 화면 조각 — 재생 줄·받아쓰는 말풍선(#20347)
     "chatsched_view",                    # 보내기 전 글 화면 조각 — 「보내는 때」 메뉴·말풍선(#20289 판 2)
     "talkflow",                          # 이슈 대화 면의 데이터 — 세션 실·회차·이음매 종류(#2245)
     "talkhl",                            # 이슈 대화 면의 칠하기 — 렉서·줄 단위 칠하기·내용 지문 메모(#2245 판 2)
@@ -357,6 +377,7 @@ CORE_MODULES = frozenset({
     "fieldwin",                          # 기술지원 창 묶기·상태 낱말·지난 창(#20243 판 3)
     "connectstart",                      # 내 도구 이어 붙이기 세션 시작 — 이슈·지침·발사 한 번에(#20434 판 4)
     "connect_view",                      # 설정 화면 「내 도구 잇기」 카드(#20434 판 4)
+    "newround",                          # 이어 띄울 수 없는 대화에서 보낸 글이 새 회차를 띄운다(#20808)
     "forcerelay",                        # 새 세션으로 넘어가기 — 기록으로 짓는 인계문·session-tail(#20300)
     "claudedirs",                        # 계정 문맥 — 세션 루트와 발사 env 를 계정 디렉터리로(무인 계정 풀, #1163)
     "oauthusage",                        # 사용량 읽기·읽기용 사슬 갱신 — 개인 /infra/claude 와 공용 실행기 계정 풀이 함께(무인 계정 풀, #1163)
@@ -368,6 +389,8 @@ CORE_MODULES = frozenset({
     "coord", "ledger", "preflight",
     "workledger", "sessionlist", "sessionsteps",
     "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)
+    "stucksheet",                        # 막힌 이슈 한 장의 판정 — 내가 풀 것·저절로 풀릴 것·까닭·단추(#20795)
+    "stuck_page",                        # 막힌 이슈 화면의 쪽·목록 조각·JSON(#20795)
     "issuegroup",                        # 이슈 목록의 묶음 판정 — 어디에 서나·언제·사실·차례(#20762)
     "group_view",                        # 그 묶음의 그림 — 머리·접이·행의 속(#20762)
     "donefacts",                         # 끝난 행 사실 — 후속 찾기·리포트·세션 수(#2417)
@@ -379,6 +402,7 @@ CORE_MODULES = frozenset({
     "oldissues",                         # 없앤 상태별 목록의 옛 주소 표(#20619)
     "delegate_model", "delegate_view",   # 맡길 거리 모델과 그림(#1228)
     "prebuild",                          # 미리 짓기 저장소·판정·짓기 프로세스 관리(#20060 판 3)
+    "onelook",                           # 화면 하나를 짓는 동안 같은 것을 한 번만 읽기(#20853)
     "prebuild_worker",                   # 미리 짓기 프로세스 — 파이프로 받아 대상 화면을 읽기 전용으로 그린다(#20060 판 3)
     # 핵심 — 관제소 PC 와 작업자 PC 나누기
     "hubturn",                           # 관제소를 옮길 때 DB 의 관점 뒤집기 — 칸·저장소 자리·일·번호(#20676 판 8)
@@ -420,6 +444,7 @@ CORE_MODULES = frozenset({
     # 핵심 — 플러그인 등록부와 자리
     "plugin_registry",
     "pubgate",                           # 발행 경계 상수 — 프로젝트 플러그인 목록(4단계 판 A·B)
+    "gateroom",                          # 머지 게이트가 도는 동안 세션의 무거운 실행을 뒤로(이슈 #20816)
     "fullslots",                         # 게이트 밖 전체 시험의 자리·nice·워커 상한(루트 conftest 훅, 2026-12-04)
     "release",                           # 발행 번호·호환 번호 읽기(#2294 판 A spec 3.7)
     "relayproto",                        # 사외 길 중계 규약 — 서버 허브와 콘솔 나가는 연결이 함께 쓴다(#2294 판 F 3.2)
@@ -444,6 +469,7 @@ CORE_MODULES = frozenset({
     "sessionref",                        # 세션 제공자 자리(⑦)
     "docs_page",                         # 문서 목록·관제소 묶음(브랜드 매뉴얼은 esq_docs 제공자)
     "docsections",                       # 관제소 문서 절 가르기·절 주소(허브·md 화면, 판 2 색인기가 함께 부른다 — #1619)
+    "issuesec",                          # 이슈 본문의 절 주소와 그 절만의 조각 — 결정 카드의 「볼 것」(이슈 #20839)
     "sinks",
     "units",                             # 유닛 템플릿 렌더(#1053)
     "timerless",                         # systemd 없는 자리의 주기 일(#20097)
@@ -674,8 +700,10 @@ def test_core_files_do_not_reference_project_plugin():
         d = PLUGINS / name
         owned = _owned_names(d) if d.is_dir() else set()
         for p in _boundary_files([pathlib.Path("plugins", name)]):
-            for line, what in _project_plugin_refs(ast.parse(p.read_text(encoding="utf-8")),
-                                                   name, owned):
+            src = p.read_text(encoding="utf-8")
+            if name not in src and not any(m in src for m in owned):       # 세 꼴 모두 이 이름 가운데 하나를 글자로 품는다 — 없는 파일은 안 푼다
+                continue
+            for line, what in _project_plugin_refs(ast.parse(src), name, owned):
                 bad.append(f"{p.relative_to(WD)}:{line} → {name}: {what}")
     assert not bad, ("프로젝트 플러그인 밖 파일이 그 플러그인을 가리킨다:\n  " + "\n  ".join(bad)
                      + "\n그 플러그인의 동작을 재는 테스트는 그 플러그인 tests/ 로 옮기고, 핵심 동작을 재면서 그"

@@ -84,6 +84,12 @@ def test_recalled_text_travels_with_its_undo_time():
     assert call("P.undoLeft(JSON.stringify({id:7,title:'가',until:9000,back:{text:'글'}}),1000)") == {"id": 7, "title": "가", "ms": 8000, "back": {"text": "글"}}
 
 
+def test_file_that_went_up_meanwhile_is_still_the_same_content():
+    """올리는 중에 눌러 답을 잃은 사이 사진이 미리 올라가 자리가 바뀌어도(이슈 #20783) 같은 내용이라 앞 열쇠로 간다. 다른 첨부면 새 열쇠다."""
+    assert call("(function(){var a={name:'a',size:1,lastModified:2},b={name:'b',size:3,lastModified:4},S=P.sameFiles,x=S({files:[a,b],kf:[{id:5}]});"
+                "return [x===S({files:[a],kf:[{id:5},{id:'d1',src:'b|3|4'}]}), x===S({files:[],kf:[{id:'d1',src:'b|3|4'},{id:'d2',src:'a|1|2'},{id:5}]}), x===S({files:[a,b],kf:[]}), x===S({files:[a,a],kf:[{id:5}]})]})()") == [True, True, False, False]
+
+
 def test_send_key_is_kept_for_the_same_content_and_new_for_a_changed_one():
     """덧붙이기·새로 시작의 열쇠(Task 11b 리뷰 M2) — 답이 유실돼 같은 내용을 다시 보내면 앞 열쇠, 글을 고쳤으면 새 열쇠."""
     assert call("(function(){var n=0,mk=function(){return 'k'+(++n)},a=P.sendKey(null,'x',mk),b=P.sendKey(a,'x',mk),c=P.sendKey(b,'y',mk);"

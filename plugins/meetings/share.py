@@ -148,11 +148,13 @@ def build_mail_html(meta, notes_md):
 
 def send_mail(recipients, subject, txt_path, html_path):
     """gmail CLI 발송. 반환 (rc, tail). Timeout 은 그대로 올린다 — 죽인 자식이
-    이미 SMTP 를 마쳤을 수 있어 호출자가 '불명'으로 다뤄야 한다."""
+    이미 SMTP 를 마쳤을 수 있어 호출자가 '불명'으로 다뤄야 한다. 본인이 이미 받는
+    사람이면 참조에 또 넣지 않는다(이슈 #20802)."""
+    cc = CC_SELF if CC_SELF.lower() not in {r.lower() for r in recipients} else ""
     # `--opt=값` 한 토큰으로 — 제목·주소가 `-` 로 시작해도 argparse 가 옵션으로
     # 오인하지 않는다(리뷰 Minor, `-` 접두 계열을 통째로 닫는다)
     argv = ["python3", "gmail.py", "send", "--to=" + ",".join(recipients),
-            *(["--cc=" + CC_SELF] if CC_SELF else []), "--subject=" + subject,
+            *(["--cc=" + cc] if cc else []), "--subject=" + subject,
             "--file=" + txt_path, "--html=" + html_path]
     p = subprocess.run(argv, capture_output=True, text=True,
                        timeout=SEND_TIMEOUT, cwd=GMAIL_DIR)
@@ -185,13 +187,19 @@ def render_card(mid, meta, names, token):
     # (#760 G6-25). ui.ts 가 이스케이프까지 한다.
     last = (f' — 최근 발송 {ui.ts(str(shared[-1].get("at", "")))}'
             if shared else "")
+    # 아무도 안 고르면 본인에게만 간다(`handle_share`) — 확인 물음이 그렇게 묻는다. 비었는지는 `parse_recipients` 와 같게 본다(고른 칸이
+    # 없고, 추가 칸에 쉼표·빈칸 말고는 없다). 식을 폼 안에 두는 까닭: 바깥 스크립트가 없으면 onsubmit 이 터져 묻지 않고 나간다.
+    ask = "'선택한 수신자에게 발송할까요?'"
+    if CC_SELF:
+        ask = ("this.querySelector('[name^=\"pick:\"]:checked')||/[^,\\s]/.test(this.elements.extra.value)?" + ask + ":"
+               + json.dumps(f"받는 사람을 고르지 않았습니다. 나({CC_SELF})에게만 보낼까요?", ensure_ascii=False))
     # 「회의록 손질」의 한 줄이다(이슈 #2310) — 꼴은 `meetings._tool` 과 같다. 글을 한 칸(span)에 담는 이유:
     # 관용구의 summary 는 flex 라 글 조각·시각이 따로 떨어져 사이가 벌어진다.
     return (
         '<details class="fold-inline mt-tool" id="share">'
         f'<summary>{ui.icon("mail")} <span>메일 공유{last}</span></summary><div class="mt-in">'
         f'<form action="{ui.base()}/meetings/{mid}/share" method="post" data-draft="share:{mid}" '
-        "onsubmit=\"return confirm('선택한 수신자에게 발송할까요?')\">"
+        f'onsubmit="return confirm({ui.esc(ask)})">'
         f'{ui.hidden("token", token)}'
         + "".join(rows) +
         '<input type="text" name="extra" placeholder="추가 수신자 (콤마 구분)" '
@@ -200,8 +208,9 @@ def render_card(mid, meta, names, token):
         'style="width:100%;margin:0 0 6px">'
         f'<button type="submit" class="btn wide">{ui.icon("send")} 발송</button>'
         '<p class="meta">'
-        + (f'본인({ui.esc(CC_SELF)})은 항상 참조로 들어간다. ' if CC_SELF else '')
-        + '빈칸을 채워 보내면 다음부터 자동 제안된다.</p>'
+        + (f'본인({ui.esc(CC_SELF)})은 항상 참조로 들어간다. '
+           '아무도 고르지 않고 추가 수신자도 비우면 본인에게만 간다. ' if CC_SELF else '')
+        + '이메일 빈칸을 채워 보내면 다음부터 자동 제안된다.</p>'
         '</form></div></details>')
 
 
@@ -228,6 +237,8 @@ def handle_share(mid, form):
             "발송하지 않았다", " / ".join(bad),
             "이메일을 고쳐 다시 보내라 — 아무에게도 가지 않았다.")
             + _back_btn(mid), active="/meetings"), None
+    if not recipients and CC_SELF:
+        recipients = [CC_SELF]      # 비우고 보내면 나에게(이슈 #20802). 고른 사람의 이메일이 틀린 것은 위에서 이미 거절했다
     if not recipients:
         return 200, ui.page("회의록", ui.alert(
             "발송하지 않았다", "선택된 수신자가 없다", "") + _back_btn(mid),

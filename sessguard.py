@@ -890,6 +890,7 @@ def _home_full(conn, iid, home, rows, bound=None):
     return _by_facts(conn, iid, rows, lambda m, f, tags, key: m.full(conn, iid, home, f, own, repo=key, tags=tags))
 
 
+@driver.asks_issue
 def _by_facts(conn, iid, rows, ask):
     """`ask(pcpick, 형편, 태그 글, 저장소 키)` 의 답 — 뒤의 둘은 목록이 이미 읽은 것이고, 이슈 하나를 볼 때는 None 이다."""
     import pcpick               # 함수 안 — 다른 PC 가 있을 때만 쓴다. pcpick 이 이 모듈을 싣는다

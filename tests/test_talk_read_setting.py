@@ -27,19 +27,19 @@ def test_width_choice_reaches_the_talk_root(tmp_path):
     conn = tracker.connect(str(tmp_path / "t.db"))
     s = defaults.spec("talk.width")
     assert (s.group, s.scope, s.default, [k for k, _n in s.options]) == ("ui", "person", "wide", ["short", "mid", "wide"])
-    assert talkview.read_prefs(conn) == 'data-width="wide" data-focus-line="always" '
+    assert talkview.read_prefs(conn) == 'data-width="wide" data-focus-line="always" data-sync="1" data-sync-mb="30" '
     for v in ("short", "mid", "wide"):
         tracker.setting_set(conn, "talk.width", v)
-        assert talkview.read_prefs(conn) == f'data-width="{v}" data-focus-line="always" '
+        assert talkview.read_prefs(conn) == f'data-width="{v}" data-focus-line="always" data-sync="1" data-sync-mb="30" '
     tracker.setting_set(conn, "talk.width", 'x" onload="')
-    assert talkview.read_prefs(conn) == 'data-width="wide" data-focus-line="always" '
+    assert talkview.read_prefs(conn) == 'data-width="wide" data-focus-line="always" data-sync="1" data-sync-mb="30" '
 
 
 def test_unreadable_width_falls_back_to_factory():
     class Broken:
         def execute(self, *a, **k):
             raise RuntimeError("깨짐")
-    assert talkview.read_prefs(Broken()) == 'data-width="wide" data-focus-line="always" '
+    assert talkview.read_prefs(Broken()) == 'data-width="wide" data-focus-line="always" data-sync="1" data-sync-mb="30" '
 
 
 # ── 줄 간격·글꼴: 서버와 머리 인라인 ─────────────────────────────────────────

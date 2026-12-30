@@ -201,11 +201,17 @@ def _push_mark(conn, spec):
 
 
 def _taken(conn, key):
-    """집어 둔 머지 요청이 있으면 그 까닭. 잠금이 비었는데 남은 행은 멈춘 워커의 것이라, 옛 집에서 재야 결과를 안다."""
+    """집어 둔 머지 요청이나 배포를 기다리는 머지가 있으면 그 까닭. 잠금이 비었는데 남은 행은 멈춘 워커의 것이라, 옛 집에서 재야 결과를 안다."""
+    import deployhold
+    import mainfix
     import tracker
     where, args = tracker._merge_repo_where(key)
     ids = [str(r[0]) for r in conn.execute(f"SELECT id FROM merge_request WHERE state='running'{where} ORDER BY id", args)]
-    return f"{key} 의 머지 큐 {', '.join(ids)} 이 집힌 채 남아 있다 — 끝나거나 머지 화면에서 정리한 뒤 다시 한다" if ids else ""
+    if ids:
+        return f"{key} 의 머지 큐 {', '.join(ids)} 이 집힌 채 남아 있다 — 끝나거나 머지 화면에서 정리한 뒤 다시 한다"
+    if key == mainfix.REPO_KEY and deployhold.any_held(conn):       # 다른 PC 의 착지는 이 멈춤을 안 보고 배포한다 — 재지 않은 것이 딸려 나간다
+        return f"{key} 의 배포가 main 전체 시험을 기다린다 — 머지 화면에서 멈춤이 풀린 뒤 다시 한다"
+    return ""
 
 
 @contextlib.contextmanager

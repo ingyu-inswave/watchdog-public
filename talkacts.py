@@ -167,6 +167,10 @@ def relaunch_kind(conn, iid, issue, *, registry, now):
     import sessionlist     # 함수 안 — sessionlist 가 이 모듈을 함수 안에서 싣는다(대칭)
     if registry is None:
         return ""
+    import forcerelay      # 함수 안 — forcerelay 가 issues 를 거쳐 이 모듈을 싣는다
+    fr = forcerelay.stage_of(conn, iid)
+    if fr and fr.get("round") and fr["st"] == "failed" and not any(r["bg"] in {s.get("bg_id") for s in tracker.sessions_for(conn, iid)} for r in registry):
+        return "next"      # 대화에서 보낸 글의 새 회차가 안 떴다(이슈 #20808) — 닫힌 이슈라도 받아 둔 글이 기다린다
     rounds = sessionlist.rounds_of(conn, iid)
     if not rounds:
         # 조각(`kind='idea'`)은 이슈가 아니다 — 승격 없이 세션만 붙으면 어느 화면에서도 못 닿는다(`handle_session_launch`

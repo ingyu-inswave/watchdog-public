@@ -33,6 +33,7 @@ import dbdoor
 import dbguard
 import driver
 import mineweek  # 매주 하는 일의 날짜 셈(이슈 #20152 판 3) — 표준 라이브러리만 싣는다
+import onelook  # 화면 하나를 짓는 동안 한 번만 읽기(이슈 #20853) — 표준 라이브러리만 싣는다
 import recheck  # 다시 챙길 날 판정(이슈 #20147) — 표준 라이브러리만 싣는다
 import secretary_ledger  # 조수 판별(이슈 #20111) — 표준 라이브러리만 싣는다
 import teamrange
@@ -127,6 +128,35 @@ WAIT_SLOT_TAG = "wait:slot"
 # 계정 여유 대기 표식(이슈 #20259) — 계정 여유 브레이크에 걸린 자동 회차가 여유를
 # 기다린다. `batch.resume_on_acct` 가 떼고 다시 띄우고, 완료 전이도 뗀다(아래 튜플).
 WAIT_ACCT_TAG = "wait:acct"
+# API 자리 대기 표식(이슈 #20731) — 살아 있는 API 세션이 상한(구동기의 `full`)이거나 서버가 쉬어(`driver.paused`) 못 뜬 회차다. 계정 여유와 같은 줄에 서고(같은 사건, 같은 재개)
+# 한 이슈에는 둘 가운데 하나만 달린다. 무엇을 기다리는지 적는 글만 다르다.
+WAIT_API_TAG = "wait:api"
+LINE_TAGS = (WAIT_ACCT_TAG, WAIT_API_TAG)
+
+
+def in_line(row):
+    """계정 여유나 API 자리를 기다리는 줄에 선 이슈인가."""
+    return any(t in LINE_TAGS for t in ((row["tags"] if row else "") or "").split(","))
+
+
+def line_mark(conn, iid, tag, *, commit=True):
+    """줄에 선 이슈의 표식을 `tag` 하나로 맞춘다."""
+    add_issue_tag(conn, iid, tag, commit=False)
+    for t in LINE_TAGS:
+        if t != tag:
+            claim_issue_tag(conn, iid, t, commit=False)
+    if commit:
+        conn.commit()
+
+
+def press_forget(conn, iid, *, commit=True):
+    """줄을 떠난 이슈의 맡긴 사건에서 사람이 고친 발사문을 비운다(이슈 #20731) — 뜰 때 한 번 쓰는 글이다."""
+    conn.execute("UPDATE session_event SET detail=json_set(detail,'$.press.prompt','') WHERE issue_id=? AND kind=?"
+                 " AND json_extract(CASE WHEN json_valid(detail) THEN detail END,'$.press.prompt')<>''", (iid, ACCT_WAIT_EV))
+    if commit:
+        conn.commit()
+
+
 # 계정 여유 대기 사건 — 이슈 행 예약 읽기(`reserve.room`)가 `issues` 를 못 싣는다(이슈 #20485 3-2). `issues.ACCT_WAIT_EV` 가 다시 내보낸다.
 ACCT_WAIT_EV = "acct_wait"
 # 다른 PC 대기 표식과 사건(이슈 #20676) — 그 PC 에 못 전한 답이나 못 띄운 회차가 맡겨져 있다. 적고 고치는 것은 `farwait`, 다시 미는 것은
@@ -182,12 +212,14 @@ NO_LAUNCH_TAG = "hold:no-launch"
 # 스스로 띄울 때의 구동기를 못 박는 표식(이슈 #20637) — `driver:api` 면 API 세션의 상자가 글을 쓴 이슈다. 사람이 안 누른 발사는 그 구동기로만
 # 뜬다(`driver.pin_refusal` 을 `launchgate` 가 묻는다). 자식 판도 물려받는다 — 상자의 글이 그 판의 지시문에 든다.
 DRIVER_TAG_PREFIX = "driver:"
-# 위임 처분 「등록만」으로 만든 이슈의 표식(이슈 #1963, 설계 6.3) — `NO_LAUNCH_TAG` 와 함께 붙고 다음 위임 처분 요약
-# 뒤에 풀린다. 이름의 정본은 `disposition.HOLD_TAG` 이고 값은 여기 하나다 — `triage_chip` 이 이 글자를 보는데
+# 위임 처분 「등록만」으로 만든 이슈의 표식(이슈 #1963, 설계 6.3) — `NO_LAUNCH_TAG` 와 함께 붙고 저녁 알림에 실린 다음
+# 날 아침에 풀린다. 이름의 정본은 `disposition.HOLD_TAG` 이고 값은 여기 하나다 — `triage_chip` 이 이 글자를 보는데
 # tracker 는 disposition 을 import 할 수 없다(disposition 이 tracker 를 읽는다).
 DISPOSE_HOLD_TAG = "위임대기"
+# 「위임대기」가 풀릴 때 띄울 이슈의 표식(이슈 #20794) — 사람이 정한 것을 「띄운다」로 뒤집으면 단다(`settleflip`). 자식은 물려받지 않는다.
+DISPOSE_LAUNCH_TAG = "위임발사"
 # 이슈 조정자가 스스로 승인한 조각(`disposition.approve`, 부모가 조정 이슈)의 보류 — 두 표식이 붙지만 사람이 띄울 판도 판정할 차례도
-# 아니다. 위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다(이슈 #20306). 「등록만」 이슈는 부모가 없어 가른다
+# 아니다. 「위임대기」가 풀리면 이슈 조정자가 띄운다(이슈 #20306). 「등록만」 이슈는 부모가 없어 가른다
 COORD_HOLD_WORD = "보류 풀림 기다림"
 
 
@@ -211,7 +243,7 @@ def coord_held(row):
 # 세션 목록이 `sessionlist.WAIT_TAGS` 로 받아 세션 판정의 기계 대기(`machine`)로도 읽는다. 그래서
 # `hold:no-launch` 판의 끝난 회차는 다음 회차 후보(`sessionlist.NEXT_ROUND`)에서 빠진다(이슈 #1487 결정 30 ③).
 WAIT_TAGS_DROPPED_ON_DONE = (WAIT_DECISION_TAG, "wait:push", "wait:merge",
-                             WAIT_SLOT_TAG, WAIT_ACCT_TAG, WAIT_PC_TAG, NO_LAUNCH_TAG)
+                             WAIT_SLOT_TAG, *LINE_TAGS, WAIT_PC_TAG, NO_LAUNCH_TAG)
 # 열린 결정에 종착지를 준다(이슈 #659). 「아무것도 안 함」이 선택지에 없어
 # 기본값을 번호로 못 적은 결정이 네 배치 레인 모두에서 빠졌다 — 그 자리를
 # 스키마를 바꾸지 않고 메운다. 접두로 계열을 가르는 이유: 일회성 마이그레이션이
@@ -224,11 +256,18 @@ STATUS_QUO_LABEL = f"{STATUS_QUO_PREFIX} — 아무것도 안 함"
 APPROVE_FIX_LABEL = "고칠 곳을 적는다 — 적은 대로 고친 뒤 다시 묻는다. 그때까지 아무것도 합치지 않는다"
 # 띄우기 승인 카드(이슈 #20693)의 둘째 보기 — 뜻이 같은 자리지만 합칠 것이 아니라 띄울 것을 말한다.
 APPROVE_FIX_LAUNCH = "고칠 곳을 적는다 — 적은 대로 고친 뒤 다시 묻는다. 그때까지 세션이 띄우지 않는다"
+# 녹음 지우기 승인 카드(이슈 #20838)의 둘째 보기.
+APPROVE_FIX_THOUGHTS = "고칠 곳을 적는다 — 적은 대로 고친 뒤 다시 묻는다. 그때까지 아무것도 지우지 않는다"
 # 비밀값 카드(이슈 #20726, `secretask`)의 보기 둘. 첫 보기 글이 곧 그 카드의 표시다 — 청하지 않은 관제소와 팀 서버는 표
 # `secret_ask` 에 줄이 없어도 이 글을 보고 글 답을 거절한다. 답 글의 머리는 `SECRET_IN`·`SECRET_OUT` 둘뿐이다.
 SECRET_PUT_LABEL = "값을 넣는다 — 값 넣는 화면에서만 받는다. 세션은 값을 못 보고 명령에만 쓴다"
 SECRET_NO_LABEL = "안 넣는다 — 세션이 값 없이 할 길을 찾거나 멈춘다"
 SECRET_IN, SECRET_OUT = "값이 들어왔다", "안 넣는다"
+# 확인자 카드(이슈 #20731, `proofask`)의 보기 둘 — 상자(API 세션)가 청한 독립 확인을 사람이 발사문을 읽고 띄운다. 비밀값 카드처럼 첫 보기 글이
+# 표시이고 답은 제 화면에서만 받는다.
+PROOF_GO_LABEL = "확인자 띄우기 — 발사문에 적힌 명령이 상자 밖에서 돈다"
+PROOF_NO_LABEL = "안 띄운다 — 리포트에 「독립 확인 없음」으로 남는다"
+PROOF_IN, PROOF_OUT = "확인자를 띄웠다", "안 띄운다"
 SIZES = ("S", "M", "L")
 SIZE_LABEL = {"S": "반나절", "M": "하루", "L": "이틀+"}
 STALE_DAYS = 28
@@ -247,6 +286,20 @@ OWNER_LABEL = {"": "미정", "me": "직접", "claude": "클로드"}
 # drop` 이 통과한다.
 HINTS = ("me", "claude", "drop")
 HINT_LABEL = {"me": "내가", "claude": "클로드", "drop": "안 함"}
+
+
+def owner_labels(conn=None):
+    """화면의 담당 값 글 — Claude 를 안 쓰는 관제소(`driver.on` 이 api)는 「클로드」 대신 「세션」."""
+    if driver.uses_claude(conn):
+        return OWNER_LABEL
+    return {**OWNER_LABEL, "claude": "세션"}
+
+
+def hint_labels(conn=None):
+    """화면의 분류 제안 글 — Claude 를 안 쓰는 관제소는 「클로드」 대신 「세션」."""
+    if driver.uses_claude(conn):
+        return HINT_LABEL
+    return {**HINT_LABEL, "claude": "세션"}
 
 # 보관 기본 기간(일, 이슈 #712) — 화면이 한 번 눌러 고르는 값이다.
 # **30 을 다른 자리에 박지 마라**: 기본값이 두 곳에 살면 화면이 말하는 날짜와
@@ -430,6 +483,7 @@ CREATE INDEX IF NOT EXISTS idx_lsched_issue ON launch_sched(issue_id);
 -- 기록이다. 머지 막이는 `launch_ok` 만 읽는다. kind 는 방법 승인과 머지 승인을 가르고, tip 은 승인할 때 본 브랜치 끝이다.
 -- 띄우기 승인(kind `launch`, 이슈 #20693)은 `launch_ask.branch` 에 띄울 번호를 쉼표로 적고, `launch_ok` 는 번호마다 한 행이다
 -- (`issue_id` 가 띄울 이슈). 띄우면 그 행을 지운다.
+-- 녹음 지우기 승인(kind `thoughts`, 이슈 #20838)은 두 표의 `branch` 에 녹음 id 전부를 쉼표로 적는다. 지우면 `launch_ok` 의 행을 지운다.
 CREATE TABLE IF NOT EXISTS launch_ask (
   did INTEGER PRIMARY KEY, issue_id INTEGER, kind TEXT, repo TEXT, branch TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS launch_ok (
@@ -439,6 +493,15 @@ CREATE TABLE IF NOT EXISTS launch_ok (
 -- 보내지 않는다 — 값이 이 관제소에만 있어서다.
 CREATE TABLE IF NOT EXISTS secret_ask (
   did INTEGER PRIMARY KEY, issue_id INTEGER, name TEXT, slot TEXT, at TEXT);
+-- 묻지 않고 정하기(이슈 #20794, `settle`) — 종류를 단 물음마다 한 줄(묶음은 물음마다). q 는 묶음 속 물음 번호(보통 결정은 0),
+-- kind 는 종류(빈 것은 비율에 안 든다), mode 는 `settled`(묻지 않고 정했다)나 `asked`(물었다). rec·pick 은 1부터 세는 보기 번호이고
+-- pick=0 은 글 답이다. seen_at 은 사람이 본 시각, flip_did 는 뒤집은 결정, made_issue 는 그 결정으로 만든 이슈다. 팀 서버로 보내지 않는다.
+-- flip_state 는 그 뒤집기를 전한 결과다 — `going`(전하는 중)·`failed` 면 다시 누를 때 전하기만 다시 한다(`settleflip`).
+CREATE TABLE IF NOT EXISTS settled (
+  did INTEGER NOT NULL, q INTEGER NOT NULL DEFAULT 0, issue_id INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT '', rec INTEGER NOT NULL, mode TEXT NOT NULL, pick INTEGER,
+  seen_at TEXT NOT NULL DEFAULT '', flip_did INTEGER, flip_state TEXT NOT NULL DEFAULT '', made_issue INTEGER, at TEXT NOT NULL,
+  PRIMARY KEY (did, q));
 CREATE TABLE IF NOT EXISTS issue_report (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   issue_id INTEGER NOT NULL, title TEXT NOT NULL,
@@ -521,6 +584,26 @@ CREATE TABLE IF NOT EXISTS project (
   state   TEXT NOT NULL DEFAULT 'active',
   brief   TEXT NOT NULL DEFAULT '',
   created TEXT NOT NULL, updated TEXT NOT NULL);
+-- 고객 이름표와 사람이 고친 연결(이슈 #20789, `customer.py`). 이 관제소에만 있고 팀 서버로 안 보낸다. `norm` 은 비교꼴(NFKC·소문자·
+-- 빈칸 없음)이라 두 고객이 같은 이름을 못 갖는다. `customer_fix.customer_id` 0 은 「고객 아님」이고 `was` 는 그때 빠진 고객이다.
+CREATE TABLE IF NOT EXISTS customer (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  name    TEXT NOT NULL,
+  created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS customer_name (
+  norm TEXT PRIMARY KEY, customer_id INTEGER NOT NULL, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS customer_fix (
+  kind TEXT NOT NULL, key TEXT NOT NULL, customer_id INTEGER NOT NULL,
+  was INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', at TEXT NOT NULL,
+  PRIMARY KEY (kind, key));
+-- 고객 화면의 메일(이슈 #20796) — 고객마다 마지막으로 받은 줄. `names`·`days` 는 받을 때 쓴 이름들과 날 수다. 이름이 바뀌거나 날 수가
+-- 늘면 줄은 남겨 읽을 때 다시 가리고, `at`·`since` 는 말하지 않는다. `since` 는 상한에 닿았을 때 가장 오래된 줄의 날짜(아니면 빈
+-- 글). `customer_mail_quiet` 는 답을 안 기다려도 된다고 한 대화다. 팀 서버로 안 간다.
+CREATE TABLE IF NOT EXISTS customer_mail (
+  customer_id INTEGER PRIMARY KEY, rows TEXT NOT NULL DEFAULT '[]', names TEXT NOT NULL DEFAULT '',
+  days INTEGER NOT NULL DEFAULT 0, since TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '', err TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS customer_mail_quiet (
+  thread TEXT PRIMARY KEY, last_at TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS project_rev (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL,
@@ -650,6 +733,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_stage_log_ref ON issue_stage_log(issue_id,
 -- 생기는 순간 두 DB 가 갈린다.
 -- 묶기(이슈 #20701, `mergebundle`) 두 칸은 _MIGRATE_COLS 가 붙인다. pack 은 함께 묶일 수 있는 요청 번호들("3301,3302", 오름차순)이고
 --   '' 면 제한 없음, 제 번호뿐이면 혼자 돈다. bundle 은 마지막으로 탄 묶음의 앞장 번호(앞장도 제 번호), 안 묶였으면 0.
+-- again(이슈 #20837)도 _MIGRATE_COLS 가 붙인다. 누구 탓인지 못 가린 빨강이 한 번 다시 줄을 섰다는 표시다 — JSON
+--   {"why": 까닭, "tests": [[레인, 이름], …]}, '' 면 아직 안 섰다. detail 로 세지 않는 까닭은 무거운 시험 줄이 그 글을 새로 쓰기 때문이다.
 CREATE TABLE IF NOT EXISTS merge_request (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   issue_id INTEGER NOT NULL,
@@ -698,8 +783,8 @@ CREATE TABLE IF NOT EXISTS merge_stage (
   result TEXT NOT NULL DEFAULT 'run', log_offset INTEGER,
   PRIMARY KEY (mr_id, name));
 CREATE INDEX IF NOT EXISTS idx_merge_flaky_at ON merge_flaky(at);
--- merge_flaky_issue: flaky 테스트 하나에 올린 이슈(이슈 #1322) — (저장소, 테스트) 마다 한 번만 올린다. 이슈를
---   지우거나 닫아도 행은 남는다 — 다시 올리지 않는 것이 이 표의 일이다.
+-- merge_flaky_issue: flaky 테스트 하나에 올린 가장 새 이슈(이슈 #1322) — (저장소, 테스트) 마다 한 행이다. 그 이슈가
+--   열려 있는 동안은 더 올리지 않고, 닫힌 뒤 다시 문턱에 닿으면 새 번호로 갈아 끼운다(이슈 #20837). 이슈를 지워도 행은 남는다.
 CREATE TABLE IF NOT EXISTS merge_flaky_issue (
   repo TEXT NOT NULL, test TEXT NOT NULL, issue_id INTEGER NOT NULL, at TEXT NOT NULL,
   PRIMARY KEY (repo, test));
@@ -1730,6 +1815,8 @@ _MIGRATE_COLS = {
         ("pc", "TEXT NOT NULL DEFAULT ''"),
         # 게이트 로그가 있는 작업자의 이름과 끝 글의 지문(이슈 #20676, `gatelog.mark`), ''=관제소 PC 의 것이거나 없다.
         ("gate_log", "TEXT NOT NULL DEFAULT ''"),
+        # 누구 탓인지 못 가려 다시 줄을 섰나(이슈 #20837) — 뜻은 `merge_request` 표의 주석.
+        ("again", "TEXT NOT NULL DEFAULT ''"),
     ),
     "issue_commit": (
         # GitHub 저장소 슬러그(이슈 #139 후속) — `org/repo` 만 담는다.
@@ -2263,6 +2350,22 @@ def connect(path=None, factory=None):
             conn.close()
             dbguard.alarm(e)
             raise
+
+
+def connect_plain(path=None):
+    """쓰기까지 하는 연결이되 표를 만들거나 고치지 않는다(`_prepare` 를 안 지난다). 없는 DB 는 `sqlite3.OperationalError` 다.
+
+    배포 전의 코드로 도는 것(`main-check` 와 그것이 부른 시험 줄)이 쓴다 — `connect` 로 열면 아직 재지 않은 스키마가 운영 DB 에 깔린다."""
+    p = path or DB_PATH
+    wdhome.refuse_live_in_test(p, "트래커 DB")
+    if p == DB_PATH and not wdhome.in_pytest():
+        dbguard.guard(p)
+    if dbdoor.side(p) == "door":
+        conn = dbdoor.connect(p, busy=BUSY_TIMEOUT_SEC)
+    else:
+        conn = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(p))}?mode=rw", uri=True, timeout=BUSY_TIMEOUT_SEC)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def connect_ro(path=None, busy=None):
@@ -3697,6 +3800,7 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
     if cur.rowcount > 0 and "state" in fields and prev_state != fields["state"]:
         if fields["state"] == "done":
             _event(conn, "close", iid)
+            press_forget(conn, iid, commit=False)
         elif prev_state == "done":
             _event(conn, "reopen", iid)
             # 매주 하는 일은 다시 열면 기한을 오늘부터 센다(이슈 #20152 판 3, 계획이 정한 것 2·3). 모든 다시 열기
@@ -3890,10 +3994,13 @@ def delete(conn, iid):
     for table in ("launch_ask", "launch_ok"):                               # 그 결정에 매인 승인(이슈 #20611)
         conn.execute(f"DELETE FROM {table} WHERE issue_id=?", (iid,))
     conn.execute("DELETE FROM secret_ask WHERE issue_id=?", (iid,))        # 남은 값은 `secretask.sweep` 이 지운다(이슈 #20726)
+    conn.execute("DELETE FROM settled WHERE issue_id=?", (iid,))           # 묻지 않고 정한 기록(이슈 #20794)
+    conn.execute("UPDATE settled SET made_issue=NULL WHERE made_issue=?", (iid,))
     conn.execute("DELETE FROM plain_chat WHERE issue_id=?", (iid,))        # 일반 대화의 값(이슈 #20544) — 없는 번호를 가리키지 않게
     # 열람 기록(이슈 #1327) — 없는 이슈의 시각은 뜻이 없다
     conn.execute("DELETE FROM issue_seen WHERE issue_id=?", (iid,))
     conn.execute("DELETE FROM share_log WHERE issue_id=?", (iid,))         # 공유로 보낸 기록(이슈 #20652)
+    conn.execute("DELETE FROM customer_fix WHERE kind='issue' AND key=?", (str(iid),))   # 고객 연결(이슈 #20796)
     # 매주 반복 줄(이슈 #20152 판 3) — 닫기와 달리 지우기는 줄도 지운다(한 줄 담기 되돌리기 포함). 남으면 작업 키를 쥔 채 남는다
     conn.execute("DELETE FROM issue_repeat WHERE issue_id=?", (iid,))
     # 남긴 dep 행은 id 재사용이 없어도(AUTOINCREMENT) 유령 알약을 그린다.
@@ -4531,7 +4638,7 @@ def launch_queue(conn, limit=2, as_claude=None, pinned=None):
     구동기 표식(`driver.pin_refusal`, 이슈 #20637)에 막힌 것은 빼고, 목록 `pinned` 를 주면 거기에 (행, 까닭)으로 담는다 — 고른 뒤 막히면
     tick 마다 선점했다 되돌린다. 갈 PC 에 갖출 것이 모자란 것(`farwait.short_of`)도 거기 담는다. 부르는 쪽이 `issues.tell_pin` 에 준다."""
     # 보관분은 이 큐에 안 든다(이슈 #712). **여기가 유일한 자리는 아니다** —
-    # 저장소에서 `issues._auto_launch` 를 부르는 자리는 열셋이다(호출문 기준).
+    # 저장소에서 `issues._auto_launch` 를 부르는 자리는 열다섯이다(호출문 기준 — ⑬ 은 부르지 않아 세지 않는다).
     # 자리마다 자동 발사 문(`launchgate.block`, 이슈 #20018)에 댈 길 `by` 가 다르다. 문이 길마다 무엇을
     # 보는지는 `launchgate._SEES` 가 정본이고, 여기는 **어느 자리가 어느 길인지**를
     # 센다. 개수와 자리별 게이트는 이 목록 한 곳에 적고 다른 주석은 여기를 가리킨다
@@ -4579,6 +4686,10 @@ def launch_queue(conn, limit=2, as_claude=None, pinned=None):
     #      사람이 누르는 시작과 같은 길(`secretary.start`)로 띄운다. 조수 이슈가 없으면 만들지 않는다.
     #   ⑭ `by="event"` 선행 해제 발사 `issues._wake_unblocked`(이슈 #1763) — 머지 요청이 한 건도 없는 선행이 닫혀 마지막
     #      선행이 풀린 `wait:merge` 대기자를 닫기 꼬리(`_emit_unblocked`)가 띄운다. 고르는 것은 ③ 과 같은 `merge_waiters` 다.
+    #   ⑮ `by="answer"` 뒤집기 `settleflip._launch`(이슈 #20794) — 사람이 정한 것을 뒤집어 한 번도 안 뜬 이슈를 띄운다. 「위임대기」인
+    #      이슈는 띄우지 않고 표식만 단다. 뜬 적이 있는 이슈는 ④ 로 간다.
+    #   ⑯ `by="queue"` 아침 발사 `disposition._launch_one`(이슈 #20794, 배치 잡 `dispose-release`) — 띄우기로 정한 채 풀린 「위임발사」
+    #      이슈를 ① 과 같은 동시 상한 안에서 띄운다. 못 뜬 것은 표식이 남아 다음 날 아침에 다시 간다.
     #   세션 목록 「띄우기 ▸」(`sessionlist.handle_launch`)와 이슈 상세의 한 번 누름은 이 함수가 아니라 손 발사 길
     #   `issues._quick_launch` 를 탄다(이슈 #1487) — 문을 지나지 않는다.
     arch, arch_day = archive_visible()
@@ -4609,7 +4720,7 @@ def launch_queue(conn, limit=2, as_claude=None, pinned=None):
     for row in rows:
         chip, _ = triage_chip(row, decisions.get(row["id"], []),
                               blockers.get(row["id"], []))
-        if chip != "ready":
+        if chip != "ready" or WAIT_API_TAG in (row["tags"] or "").split(","):       # API 자리를 기다리는 줄이 띄운다(`batch.resume_on_acct`)
             continue
         far = _far_blocker(conn, ids) if far is None else far
         if held := far(row["id"]):
@@ -4622,7 +4733,8 @@ def launch_queue(conn, limit=2, as_claude=None, pinned=None):
             continue           # 다른 PC 가 띄울 팀 이슈(이슈 #20524) — 거른 행이 `limit` 도 순번도 먹지 않는다
         if DRIVER_TAG_PREFIX in (row["tags"] or ""):
             import driver      # 함수 안 — driver 가 이 모듈을 부른다
-            if why := driver.pin_refusal(conn, row):
+            import issues
+            if why := driver.pin_refusal(conn, row, lambda row=row: issues.auto_model(conn, row)):
                 if pinned is not None:
                     pinned.append((dict(row), why))
                 continue
@@ -5247,6 +5359,10 @@ def chain_index(conn):
     파이썬에서 같은 규칙으로 걷는다 — 순환·끊긴 참조는 그 자리에서 멈춰 현재 id 를 시작점으로 본다.
     `issue_task` 뷰를 읽으므로 조각(kind='idea')은 구성원이 아니다(`chain_of` 가 자식을 그 뷰에서 찾는 것과
     같다). 조각이 이슈의 부모인 사슬은 없다고 본다 — 있다면 그 이슈에서 멈춘다(`chain_root_id` 는 조각까지 걷는다)."""
+    return dict(onelook.once("chain_index", lambda: _chain_index(conn)))
+
+
+def _chain_index(conn):
     rows = {r["id"]: (r["parent_id"], r["state"], r["done_at"])
             for r in conn.execute("SELECT id, parent_id, state, done_at FROM issue_task")}
     out = {}
@@ -5656,8 +5772,9 @@ def _needs_done_line(label):
 
 def unregistered_register_answers(conn, iid):
     """「등록」이나 「이 판에서 고친다」로 답했는데 처리 줄(`REGISTER_DONE_TAG` + `<iid>.<seq>`)이 이 이슈 로그에
-    없는 등록 물음."""
-    rows = conn.execute("SELECT * FROM issue_decision WHERE issue_id=? AND state='answered' ORDER BY seq",
+    없는 등록 물음. 뒤집힌 결정은 뺀다 — 뒤집은 결정이 대신 처리 줄을 요구한다(이슈 #20794)."""
+    rows = conn.execute("SELECT * FROM issue_decision WHERE issue_id=? AND state='answered'"
+                        " AND id NOT IN (SELECT did FROM settled WHERE q=0 AND flip_did IS NOT NULL) ORDER BY seq",
                         (iid,)).fetchall()
     rows = [r for r in rows if REGISTER_ASK_RE.search(f'{r["title"] or ""} {r["body"] or ""}')
             and _needs_done_line(_answer_label(r))]
@@ -5709,8 +5826,8 @@ DECISION_STATES = ("open", "answered", "expired", "dropped", "carried")
 
 
 def is_approve_opts(opts):
-    """보기가 둘로 정해진 승인 카드인가(`APPROVE_FIX_LABEL`·`APPROVE_FIX_LAUNCH`)."""
-    return len(opts) > 1 and opts[1] in (APPROVE_FIX_LABEL, APPROVE_FIX_LAUNCH)
+    """보기가 둘로 정해진 승인 카드인가(`APPROVE_FIX_LABEL`·`APPROVE_FIX_LAUNCH`·`APPROVE_FIX_THOUGHTS`)."""
+    return len(opts) > 1 and opts[1] in (APPROVE_FIX_LABEL, APPROVE_FIX_LAUNCH, APPROVE_FIX_THOUGHTS)
 
 
 def is_secret_opts(opts):
@@ -5718,26 +5835,40 @@ def is_secret_opts(opts):
     return bool(opts) and opts[0] == SECRET_PUT_LABEL
 
 
+def is_proof_opts(opts):
+    """확인자 카드인가(`PROOF_GO_LABEL`) — 비밀값 카드처럼 보기가 둘이고 글 답을 받지 않는다."""
+    return bool(opts) and opts[0] == PROOF_GO_LABEL
+
+
+def is_page_opts(opts):
+    """답을 제 화면에서만 받는 카드인가 — 비밀값 카드와 확인자 카드. 결정 화면과 답 길은 이 카드에 답 칸 대신 그 화면의 링크를 둔다."""
+    return is_secret_opts(opts) or is_proof_opts(opts)
+
+
 def decision_path(row):
-    """알림이 데려갈 앱 주소 — 비밀값 카드는 값 넣는 화면, 그 밖은 결정 화면에서 그 결정이다. `row` 는 `id` 와 `options` 를 든다."""
-    return f"/secret/{row['id']}" if is_secret_opts(decision_options(row)) else f"/decisions?d={row['id']}"
+    """알림이 데려갈 앱 주소 — 제 화면이 있는 카드(`is_page_opts`)는 그 화면, 그 밖은 결정 화면에서 그 결정이다. `row` 는 `id` 와 `options` 를 든다."""
+    opts = decision_options(row)
+    head = "/secret/" if is_secret_opts(opts) else "/proof-ask/" if is_proof_opts(opts) else "/decisions?d="
+    return f"{head}{row['id']}"
 
 
-def secret_answer_ok(opt, answer):
-    """비밀값 카드의 답으로 받아도 되는 꼴인가 — `secretask` 가 적는 두 답뿐이다. 팀 서버가 다른 글을 이 자로 거절한다."""
-    return any(opt == n and (answer or "").startswith(head) for n, head in ((1, SECRET_IN), (2, SECRET_OUT)))
+def page_answer_ok(opts, opt, answer):
+    """제 화면이 있는 카드(`is_page_opts`)의 답으로 받아도 되는 꼴인가 — 관제소(`secretask`·`proofask`)가 적는 두 답뿐이다. 팀 서버가 다른
+    글을 이 자로 거절한다."""
+    heads = (SECRET_IN, SECRET_OUT) if is_secret_opts(opts) else (PROOF_IN, PROOF_OUT)
+    return any(opt == n and (answer or "").startswith(head) for n, head in enumerate(heads, 1))
 
 
 def decision_options(row):
     """options JSON → 목록. 깨진 값은 빈 목록으로 접는다 — 결정 자체를
-    못 읽는 것보다 선택지 없는 자유답변형으로 보이는 편이 낫다. 승인 카드와 비밀값 카드는 옛 판 팀 서버가 「현 상태 유지」를 붙여
+    못 읽는 것보다 선택지 없는 자유답변형으로 보이는 편이 낫다. 승인 카드와 제 화면이 있는 카드는 옛 판 팀 서버가 「현 상태 유지」를 붙여
     돌려줘도 보기 둘만 낸다."""
     try:
         v = json.loads(row["options"] or "[]")
     except (ValueError, TypeError):
         return []
     opts = [str(x) for x in v] if isinstance(v, list) else []
-    return opts[:2] if is_approve_opts(opts) or is_secret_opts(opts) else opts
+    return opts[:2] if is_approve_opts(opts) or is_page_opts(opts) else opts
 
 
 SEQ_FLOOR = "decision.floor."      # `setting` 의 열쇠 머리. 뒤는 이슈, 값은 그 이슈의 다음 결정이 넘어야 할 `seq` — 묵은 사본으로 켠 관제소가 적는다(`hubturn.skip`)
@@ -5757,7 +5888,7 @@ def add_decision(conn, issue_id, *, log_id=None, title, body,
     # `default_opt` 는 **건드리지 않는다** — 그 칸이 비어 있어야
     # `_decision_blocks_launch` 가 기한 뒤 발사를 막고 사람에게 넘긴다.
     options = list(options)
-    if not (is_approve_opts(options) or is_secret_opts(options)) and not any(o.startswith(STATUS_QUO_PREFIX) for o in options):
+    if not (is_approve_opts(options) or is_page_opts(options)) and not any(o.startswith(STATUS_QUO_PREFIX) for o in options):
         options.append(STATUS_QUO_LABEL)
     now = at or _now()
     # 서버 먼저(이슈 #2294 판 C 3.5) — 팀 이슈의 결정은 주소(`404.2`)가 밖으로 나가므로 서버 번호로 먼저 만든다.
@@ -6153,8 +6284,9 @@ def merge_reqs(conn, state=None):
         return [dict(r) for r in conn.execute(
             "SELECT * FROM merge_request WHERE state=? ORDER BY id DESC",
             (state,))]
-    return [dict(r) for r in conn.execute(
-        "SELECT * FROM merge_request ORDER BY id DESC")]
+    # 부르는 쪽이 행에 칸을 더하기도 한다 — 나눠 쥔 행은 베껴 준다
+    return [dict(r) for r in onelook.once("merge_reqs", lambda: [dict(r) for r in conn.execute(
+        "SELECT * FROM merge_request ORDER BY id DESC")])]
 
 
 def merge_counts(conn, since):
@@ -6269,7 +6401,8 @@ def merge_flaky_add(conn, mr_id, repo, lane, test, at=None):
 
 def merge_flaky_since(conn, since, repo=None, test=None):
     """`since`(같은 꼴의 시각 글) 이후 flaky 를 (저장소, 테스트) 로 묶는다 → 많은 순 사전 목록. 칸: repo · test ·
-    lanes(쉼표) · n · last · mr_ids(최근 순) · issue_id(올렸으면). `repo`·`test` 를 주면 그 하나만."""
+    lanes(쉼표) · n · last · mr_ids(최근 순) · issues(그 요청들의 서로 다른 이슈, 최근 순. 이슈 #20837) · issue_id(올렸으면).
+    `repo`·`test` 를 주면 그 하나만."""
     where, args = ["f.at >= ?"], [since]
     if repo is not None:
         where.append("f.repo = ?")
@@ -6278,19 +6411,22 @@ def merge_flaky_since(conn, since, repo=None, test=None):
         where.append("f.test = ?")
         args.append(test)
     rows = conn.execute(
-        "SELECT f.repo, f.test, f.lane, f.mr_id, f.at, i.issue_id FROM merge_flaky f"
+        "SELECT f.repo, f.test, f.lane, f.mr_id, f.at, i.issue_id, m.issue_id AS req_issue FROM merge_flaky f"
         " LEFT JOIN merge_flaky_issue i ON i.repo = f.repo AND i.test = f.test"
+        " LEFT JOIN merge_request m ON m.id = f.mr_id"
         f" WHERE {' AND '.join(where)} ORDER BY f.at DESC, f.id DESC", args).fetchall()
     out = {}
     for r in rows:
         g = out.setdefault((r["repo"], r["test"]), {
             "repo": r["repo"], "test": r["test"], "lanes": [], "n": 0, "last": r["at"],
-            "mr_ids": [], "issue_id": r["issue_id"]})
+            "mr_ids": [], "issues": [], "issue_id": r["issue_id"]})
         g["n"] += 1
         if r["lane"] not in g["lanes"]:
             g["lanes"].append(r["lane"])
         if r["mr_id"] not in g["mr_ids"]:
             g["mr_ids"].append(r["mr_id"])
+        if r["req_issue"] is not None and r["req_issue"] not in g["issues"]:
+            g["issues"].append(r["req_issue"])
     for g in out.values():
         g["lanes"] = ",".join(g["lanes"])
     # 많은 순, 같으면 최근 순 — 행은 이미 최근 순으로 왔고 sorted 는 안정 정렬이다.
@@ -6305,16 +6441,24 @@ def merge_flaky_issue(conn, repo, test):
 
 
 def merge_flaky_issue_set(conn, repo, test, issue_id):
-    """올린 이슈를 적는다 → 새로 적었나(이미 있으면 그대로 둔다 — 한 번만 올린다)."""
-    cur = conn.execute(
-        "INSERT OR IGNORE INTO merge_flaky_issue(repo, test, issue_id, at) VALUES(?,?,?,?)",
+    """올린 이슈를 적는다. 같은 (저장소, 테스트)면 새 번호로 갈아 끼운다 — 표는 그 시험의 가장 새 이슈를 든다(이슈 #20837).
+    앞 이슈는 새 이슈의 본문과 출처 글이 든다."""
+    conn.execute(
+        "INSERT INTO merge_flaky_issue(repo, test, issue_id, at) VALUES(?,?,?,?)"
+        " ON CONFLICT(repo, test) DO UPDATE SET issue_id=excluded.issue_id, at=excluded.at",
         (repo, test, issue_id, _now()))
     conn.commit()
-    return cur.rowcount > 0
 
 
 def merge_reqs_for(conn, iid):
     """그 이슈의 머지 요청 — 등록 순(요약 입력 묶음이 시간순으로 읽는다)."""
+    if onelook.looking():               # 목록은 이슈마다 묻는다 — 이미 읽은 표에서 고른다
+        def by_issue():
+            out = {}
+            for r in reversed(merge_reqs(conn)):
+                out.setdefault(r["issue_id"], []).append(r)
+            return out
+        return [dict(r) for r in onelook.once("merge_reqs_for", by_issue).get(iid, ())]
     return [dict(r) for r in conn.execute(
         "SELECT * FROM merge_request WHERE issue_id=? ORDER BY id", (iid,))]
 
@@ -6470,6 +6614,12 @@ def merge_req_set_log(conn, rid, mark):
     conn.commit()
 
 
+def merge_req_set_again(conn, rid, text):
+    """`again` 칸(이슈 #20837, 뜻은 `merge_request` 표의 주석)을 적는다. 상태·사유는 안 건드린다."""
+    conn.execute("UPDATE merge_request SET again=? WHERE id=?", (text, rid))
+    conn.commit()
+
+
 def merge_req_claim(conn, rid, detail="처리 중"):
     """approved → running 조건부 전이(compare-and-swap) — 워커 전용.
 
@@ -6508,11 +6658,11 @@ def merge_req_mark_if(conn, rid, allowed, state, detail="", clear_bump=False, al
     안 된다.
 
     `clear_bump` 는 당김(이슈 #2362)을 지운다 — 재시도(failed→approved)가 쓴다. 당긴 채 실패한 요청의 옛 당김이
-    남으면 재시도한 행이 줄 맨 앞에 끼어든다. `also` 는 함께 적을 `setting` 행이다(`_commit_with`)."""
+    남으면 재시도한 행이 줄 맨 앞에 끼어든다. 다시 줄을 섰다는 표시(`again`, 이슈 #20837)도 함께 지운다 — 사람이 새로 시작한 판이다. `also` 는 함께 적을 `setting` 행이다(`_commit_with`)."""
     if state not in MERGE_STATES:
         return False
     marks = ",".join("?" * len(allowed))
-    unbump = ", bump=0, bumped_at='', bumped_by=''" if clear_bump else ""
+    unbump = ", bump=0, bumped_at='', bumped_by='', again=''" if clear_bump else ""
     cur = conn.execute(
         f"UPDATE merge_request SET state=?, detail=?, updated=?{unbump} "
         f"WHERE id=? AND state IN ({marks})",
@@ -6560,6 +6710,13 @@ _SETTING_PUT = ("INSERT INTO setting(key,value,updated) VALUES(?,?,?) "
 def setting_set(conn, key, value):
     conn.execute(_SETTING_PUT, (key, str(value), _now()))
     conn.commit()
+
+
+def setting_swap(conn, key, old, new):
+    """값이 `old` 인 때만 `new` 로 바꾼다 → 내가 바꿨나. 둘이 함께 불러도 하나만 참이다."""
+    n = conn.execute("UPDATE setting SET value=?, updated=? WHERE key=? AND value=?", (str(new), _now(), key, str(old))).rowcount
+    conn.commit()
+    return n == 1
 
 
 def deploy_say(conn, unit, at, sha=""):
@@ -8139,7 +8296,7 @@ def unseen_reports(conn, user_id, since, *, iid=None, seen_override=None):
         where = " AND r.issue_id=?"
         args.append(int(iid))
     rows = [dict(r) for r in conn.execute(
-        "SELECT r.*, t.title AS title_issue, t.state AS state FROM issue_report r"
+        "SELECT r.*, t.title AS title_issue, t.state AS state, t.done_at AS issue_done_at FROM issue_report r"
         " JOIN issue_task t ON t.id=r.issue_id"
         " WHERE r.id IN (SELECT MAX(id) FROM issue_report GROUP BY issue_id)"
         " AND r.created>=?" + where + " ORDER BY r.created DESC, r.id DESC", args)]
@@ -8199,7 +8356,7 @@ def _todo_select():
     이슈의 할 일이 「지워진 이슈」로 그려진다. 할 일은 사람 몫이라 이슈 종류와 무관하게 선다(그물
     `test_no_new_raw_list_queries` 의 `allow` 항목이 이 함수 이름을 지목한다). 일반 대화의 할 일은 뺀다(이슈 #20544) — 대화에는
     리포트가 없고, 대화 제목이 이슈 사이에 서면 안 된다. 이슈가 된 대화의 할 일은 선다."""
-    return ("SELECT h.*, t.title AS issue_title, t.state AS issue_state, t.body AS issue_body,"
+    return ("SELECT h.*, t.title AS issue_title, t.state AS issue_state, t.done_at AS issue_done_at, t.body AS issue_body,"
             " r.title AS report_title, r.verdict AS report_verdict"
             " FROM human_todo h"
             " LEFT JOIN issue t ON t.id=h.issue_id"
@@ -8282,7 +8439,8 @@ def drop_report_todos(conn, rid):
 
 
 def open_todo_count(conn, older_than=None):
-    """안 끝낸 할 일 수 — 목록(`open_todos`)처럼 일반 대화의 것은 뺀다. `older_than`(`_now()` 꼴 시각)을 주면 그보다 먼저 생긴 것만 센다."""
+    """안 끝낸 할 일 수(접힌 것까지) — 목록(`open_todos`)처럼 일반 대화의 것은 뺀다. `older_than`(`_now()` 꼴 시각)을 주면 그보다 먼저 생긴 것만
+    센다. 사람에게 보이는 수(띠·메뉴·낮 묶음)는 접힌 것을 뺀 `todos_model.front_todos` 의 것이다(이슈 #20787)."""
     sql = ("SELECT COUNT(*) FROM human_todo h WHERE done_at IS NULL"
            f" AND {_not_chat('h.issue_id')}")
     if older_than is None:
@@ -8290,6 +8448,14 @@ def open_todo_count(conn, older_than=None):
     else:
         r = conn.execute(sql + " AND created<?", (older_than,)).fetchone()
     return r[0]
+
+
+def open_todo_facts(conn):
+    """안 끝낸 할 일의 접기 재료만 — `{id, issue_id, created, issue_state, issue_done_at}`. 메뉴 숫자가 5초마다 세므로 본문을 싣지 않는다."""
+    return [dict(r) for r in conn.execute(
+        "SELECT h.id, h.issue_id, h.created, t.state AS issue_state, t.done_at AS issue_done_at"
+        " FROM human_todo h LEFT JOIN issue t ON t.id=h.issue_id"
+        f" WHERE COALESCE(t.kind,'')<>'{CHAT_KIND}' AND h.done_at IS NULL")]
 
 
 # --------------------------------------------------- 첨부 파일(이슈 #70 4항)
@@ -8674,6 +8840,22 @@ def stt_to_kept(conn, cid):
     """받아쓴 음성 행을 임시저장으로(`then=edit`) — 글이 있고 지움 대기가 아닐 때만. `created` 도 지금이다."""
     return _stt_update(conn, "state='kept', reason='', created=?", (_now(),),
                        "id=? AND state='stt' AND text<>'' AND reason<>?", (int(cid), STT_DROP))
+
+
+def stt_want_edit(conn, iid, cid):
+    """받아쓰는 중에 누른 「고치기」(이슈 #20347) — 아직 글이 없고 지움 대기가 아닌 `stt` 행의 할 일을 `edit` 로. 글이 선 뒤에는 0 이다.
+    `updated` 는 안 건드린다 — 화면이 늦어짐을 재는 때이고 상태가 바뀐 것이 아니다(도장은 `sessionchat.links_stamp` 가 `stt_then` 을 본다)."""
+    cur = conn.execute("UPDATE issue_session_chat SET stt_then='edit' WHERE id=? AND issue_id=? AND state='stt' AND text='' AND reason=''",
+                       (int(cid), int(iid)))
+    conn.commit()
+    return cur.rowcount
+
+
+def stt_mark_edit(conn, cid):
+    """「고치기」로 임시저장이 된 행의 할 일을 `edit` 로 — 그대로 보내도 「고치지 않은 받아쓰기」 표지가 안 붙고, 두 번 누른 「고치기」가
+    늦은 조작이 되지 않는다."""
+    conn.execute("UPDATE issue_session_chat SET stt_then='edit' WHERE id=? AND state='kept'", (int(cid),))
+    conn.commit()
 
 
 def stt_to_sched(conn, cid, due, reason):
@@ -9145,7 +9327,7 @@ def merge_register(conn, src_ids, title, body):
     # tick 이 사람 심사 없이 그걸 띄운다. 계정 여유 대기 `wait:acct`(이슈 #20259)와 다른 PC 대기 `wait:pc`(이슈 #20676)도 같은 까닭으로 뺀다.
     tags = ",".join(dict.fromkeys(
         t for r in rows for t in (r["tags"] or "").split(",")
-        if t and t not in (*SPAWN_TAGS, WAIT_SLOT_TAG, WAIT_ACCT_TAG, WAIT_PC_TAG, NO_LAUNCH_TAG)))
+        if t and t not in (*SPAWN_TAGS, WAIT_SLOT_TAG, *LINE_TAGS, WAIT_PC_TAG, NO_LAUNCH_TAG)))
     # 병합 크기(이슈 #703 크기 게이트 — brief 표 밖의 14번째 자리, AST 그물이
     # 실측으로 잡았다) — 원본 중 가장 큰 값을 쓴다. 합친 일이 부분집합보다
     # 작을 리는 없다는 가정이고, 원본이 전부 미지정(게이트 이전 구버전
@@ -9606,9 +9788,10 @@ def batch_sched_add(conn, job_id, dow, at, last_run=None):
     return rid
 
 
-def batch_sched_set(conn, sid, dow, at):
-    conn.execute("UPDATE batch_schedule SET dow=?,at=?,updated=? WHERE id=?",
-                 (dow, at, _now(), sid))
+def batch_sched_set(conn, sid, dow, at, *, last_run=None):
+    """요일과 시각을 바꾼다. `last_run` 을 주면 소진 슬롯도 한 문장에 적는다 — 따로 적으면 그 틈에 다른 tick 이 지난 몫을 돌린다."""
+    conn.execute("UPDATE batch_schedule SET dow=?,at=?,last_run=COALESCE(?,last_run),updated=? WHERE id=?",
+                 (dow, at, last_run, _now(), sid))
     conn.commit()
 
 
@@ -9845,6 +10028,12 @@ def driver_of_bg(conn, bg_id):
     """발사 원장이 적은 구동기. 원장에 없으면 ''(Claude) — 발사 기록이 세션 행보다 먼저 커밋된다(`dispatch._record_bg_id`)."""
     r = conn.execute("SELECT driver FROM bg_launch WHERE bg_id=?", (bg_id or "",)).fetchone()
     return r["driver"] if r else ""
+
+
+def drivers_of_bgs(conn, bgs):
+    """`driver_of_bg` 를 여러 세션에 한 번에 — {bg: 구동기}, Claude 와 원장에 없는 것은 빠진다."""
+    return {r["bg_id"]: r["driver"] for r in conn.execute(
+        "SELECT bg_id, driver FROM bg_launch WHERE driver<>'' AND bg_id IN (SELECT value FROM json_each(?))", (json.dumps(list(bgs)),))}
 
 
 def box_bgs(conn, iid):
@@ -10583,6 +10772,8 @@ def project_delete(conn, pid):
                        ("project_file", "project_id"),
                        ("issue_project", "project_id")):
         conn.execute(f"DELETE FROM {table} WHERE {col}=?", (pid,))
+    # 고객 연결(이슈 #20796) — key 로 매여 있어 남기면 같은 key 로 다시 만든 프로젝트가 옛 고객을 물려받는다. 행보다 먼저.
+    conn.execute("DELETE FROM customer_fix WHERE kind='project' AND key IN (SELECT key FROM project WHERE id=?)", (pid,))
     cur = conn.execute("DELETE FROM project WHERE id=?", (pid,))
     conn.commit()
     return cur.rowcount > 0
@@ -10717,7 +10908,7 @@ LEASE_KINDS = ("relay", "continue", "coord", "force")   # force — 새 세션�
 _LEASE_MARKS = ("stop_sent_at", "alerted_at", "closed_at")
 # 조각 사건 종류(`coord.EVENT_LABEL` 이 같은 키로 이름을 붙인다) — `finding` 은 조정 이슈 로그의
 # `[조각 #N 발견]` 줄이고(`issues.handle_log`), `stall` 은 머지됐는데 열린 채 산 세션이 없는 조각을 tick.py
-# 5분 점검이 남긴 것이다(`coord.check_stalled`, 이슈 #883). `release` 는 위임 처분 요약 잡이 자가 승인 조각의
+# 5분 점검이 남긴 것이다(`coord.check_stalled`, 이슈 #883). `release` 는 아침 「위임대기 풀기」가 자가 승인 조각의
 # 띄움 막기 표식을 뗐을 때다(`disposition.release`, 이슈 #1963). 이 밖의 종류는 `coord_event_add` 가 거절한다.
 COORD_EVENT_KINDS = ("close", "merge", "merge_fail", "decision", "finding", "stall", "release")
 # 콘솔이 사건을 선점한 채 죽으면 그 행은 영영 안 나간다 — 이만큼 묵은 선점은 푼 것으로 본다.

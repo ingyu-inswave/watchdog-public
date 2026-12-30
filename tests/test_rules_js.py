@@ -476,3 +476,18 @@ def test_card_says_why_when_the_issue_was_made_but_no_session_started(screen, tm
     """.replace("__OVER__", OVER))
     assert "비비 이슈 #7 「제목」를 만들었다" in got["card"]
     assert "세션을 띄우지 못했다 — 세션 자리가 없다" in got["card"] and "세션이 떴다" not in got["card"]
+
+
+@needs_browser
+def test_card_says_the_session_waits_for_a_slot(screen, tmp_path):
+    got = _drive(tmp_path, r"""
+      const { ctx, page } = await open(DESK), ta = PANEL + ' textarea[name=text]';
+      await ctx.route('**/rules/fix', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(
+        { ok: true, issue: 7, repo: 'bb', repo_name: '비비', title: '제목', launched: false, queued: false, waiting: true, why: 'x', loc: '/issues/7' }) }));
+      await page.click(ROW('__OVER__') + ' .rp-t'); await page.clock.runFor(100);
+      await page.focus(ta); await page.keyboard.press('Control+Enter'); await page.clock.runFor(700); await page.keyboard.press('Control+Enter');
+      await until(async () => await page.evaluate(() => !!document.querySelector('.ru-sent')));
+      out.card = await page.evaluate((s) => document.querySelector(s + ' .ru-sent').textContent, PANEL);
+    """.replace("__OVER__", OVER))
+    assert "비비 이슈 #7 「제목」를 만들었다" in got["card"]
+    assert "API 자리가 나면 세션을 띄운다" in got["card"] and "못했다" not in got["card"]

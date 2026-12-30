@@ -40,8 +40,9 @@ function doc(o, opt){
   win.addEventListener = function(t, f){ (lis[t] = lis[t] || []).push(f); };
   var document = {addEventListener: function(){}, getElementById: function(i){ return i === 'share' ? root : null; }, createElement: function(){ return new El(); }, createTextNode: function(t){ return t; }, createDocumentFragment: function(){ return new El(); }};
   var loc = {replace: function(u){ w.went = u; }}; Object.defineProperty(loc, 'href', {set: function(u){ w.went = u; }});
-  var fetch = function(u){
+  var fetch = function(u, q){
     w.asked.push(u);
+    if (opt.srv && /talk\/draft$/.test(u)) { var a = opt.srv(q && q.method ? JSON.parse(decodeURIComponent(q.body.split('&d=')[1])) : null); return Promise.resolve({status: a[0], json: function(){ return Promise.resolve(a[1]); }}); }
     if (/\/share\/ok/.test(u)) return Promise.resolve({ok: true, json: function(){ return Promise.resolve(opt.ok || {ok: true}); }});
     return Promise.resolve({ok: !(opt.bad && opt.bad(+u.split('/').pop())), blob: function(){ return Promise.resolve(new Blob(['abc'])); }});
   };
@@ -79,6 +80,25 @@ def test_talk_appends_after_the_draft_and_back_takes_only_that_out():
     assert r["back"] == [["old.txt"], "쓰던 글", False]
 
 
+@pytest.mark.parametrize("raced", [False, True])
+def test_back_takes_what_was_already_uploaded_out_of_the_console_draft_too(raced):
+    """대화 화면이 열려 파일을 올리고 글을 맞춘 뒤 뒤로 왔다(이슈 #20783) — 이 기기의 초안과 관제소의 초안에서 넣은 것만 빠지고, 맞춘 표시는 남는다."""
+    r = _run("""var o = origin(), w = doc(o, {share: held({text: '이 줄'})}); await w.press(w.row('12'));
+      var m = JSON.parse(o.ss['wd:share']).marks, up = [{id: 'd1', name: 'a.png'}, {id: 'd2', name: 'b.pdf'}], mine = {id: 'd3', name: 'c.png'};
+      delete o.pics['12']; o.ls['talk:draft:12'] = JSON.stringify({t: '이 줄', at: 1, r: 5, g: 'x', k: 'k', f: [Object.assign({src: m[0].join('|')}, up[0]), Object.assign({src: m[1].join('|')}, up[1]), mine]});
+      var st = {rev: 5, t: '이 줄', s: '', f: up.concat(mine)}, sent = [], raced = RACED;
+      doc(o, {share: held({text: '이 줄'}), srv: function(d){ if (!d) return [200, st]; sent.push(d); if (raced) { raced = false; st.rev = 6; st.t = '앞에 씀\\n\\n이 줄'; return [409, {now: st}]; } return [200, {ok: true}]; }}); await settle(); await settle();
+      var d = JSON.parse(o.ls['talk:draft:12']), z = sent[sent.length - 1]; return [d.t, d.f.map(function(x){ return x.id; }), d.g, sent.length, z.rev, z.t, z.f.map(function(x){ return x.id; }), 'wd:share' in o.ss];""".replace("RACED", str(raced).lower()))
+    assert r[:3] == ["", ["d3"], "x"] and r[-1] is False
+    assert r[3:7] == ([2, 6, "앞에 씀", ["d3"]] if raced else [1, 5, "", ["d3"]])
+
+
+def test_back_asks_the_console_nothing_when_the_talk_was_never_matched():
+    r = _run("""var o = origin(), w = doc(o, {share: held({text: '이 줄'})}); await w.press(w.row('12')); var n = 0;
+      doc(o, {share: held({text: '이 줄'}), srv: function(){ n++; return [200, {}]; }}); await settle(); return [n, 'talk:draft:12' in o.ls];""")
+    assert r == [0, False]
+
+
 def test_new_issue_undo_takes_only_what_was_lent_out_of_the_kept_draft():
     """새 이슈 창을 둔 채 문서를 새로 읽었다 — 기기에 남은 새 이슈 초안(web/newdraft.js)에서 공유로 넣은 글과 파일 수만 뺀다."""
     keep = ("window.wdKeep = {get: function(k){ var v = window.localStorage.getItem('k:' + k); return v === null ? null : {v: v, at: 1}; },"
@@ -92,6 +112,14 @@ def test_new_issue_undo_takes_only_what_was_lent_out_of_the_kept_draft():
       };
       return [await one('쓰던 글\\n\\n이 줄', '3'), await one('이 줄', '2')];""")
     assert r == [["쓰던 글", "1", False], [None, None, False]]
+
+
+def test_back_takes_the_files_out_of_the_windows_that_opened_the_talk():
+    """대화를 연 창은 넣은 파일을 제 칸(`<이슈>:<창의 열쇠>`)으로 옮긴다(이슈 #20783) — 뒤로 오면 그 칸에서 넣은 것만 빠지고, 고르는 줄은 그 칸의 파일까지 센다."""
+    r = _run("""var o = origin(), w = doc(o); await w.press(w.row('12')); var got = o.pics['12'], K = '12:11111111111111111111', K2 = '12:22222222222222222222'; delete o.pics['12'];
+      o.pics[K] = {at: 1, f: [old('mine.png'), got[0]], up: [{id: 'd1', f: got[1]}]}; o.pics[K2] = {at: 1, f: [], up: [{id: 'd1', f: got[1]}]}; o.pics['120:33333333333333333333'] = {at: 1, f: [got[0]], up: []};
+      doc(o); await settle(); return [names(o.pics[K].f), o.pics[K].up.length, K2 in o.pics, Object.keys(o.pics).length];""")
+    assert r == [["mine.png"], 0, False, 2]
 
 
 def test_same_file_already_there_stays_when_undone():

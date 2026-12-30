@@ -399,7 +399,7 @@ def main(a):
     if a[:1] == ["session"]:
         spec, text, how = json.load(sys.stdin)
         return Session(spec).run(text, how)
-    note("calls", argv=[x[:200] for x in a])
+    note("calls", argv=[x if x.startswith('{"permissions"') else x[:200] for x in a])
     with open(os.path.join(HOME, "claude-calls"), "a", encoding="utf-8") as f:
         f.write(f"{int(time.time())} {' '.join(a)[:300]}\n".replace("\n", " ").rstrip() + "\n")
     if a[:1] == ["agents"]:

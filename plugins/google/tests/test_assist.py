@@ -2,6 +2,8 @@ import os, re, sys
 import ghelpers  # noqa: F401 — 플러그인·관제소 루트·핵심 tests 를 sys.path 에 얹는다
 import pytest
 import assist
+import customer
+import customer_doors
 import tracker
 
 
@@ -493,3 +495,23 @@ def test_mail_date_header_becomes_console_time():
     import inspect
     src = inspect.getsource(assist.render_mail_body_fragment)
     assert '_mail_ts(m["date"])' in src and 'ui.esc(m["date"])' not in src
+
+
+def test_mail_row_offers_the_customer_record_only_when_recognised():
+    """비서의 메일 줄 「가온물산 기록 보기」(이슈 #20796) — 알아본 메일에만 서고, 이름표가 비면 어디에도 없다."""
+    rows = [{"uid": "1", "msgid": "<a@b>", "thread": "t1", "subject": "Re: 가온물산 단말 목록", "frm": "배 과장", "when": ""},
+            {"uid": "2", "msgid": "<c@d>", "thread": "t2", "subject": "주차 안내", "frm": "배 과장", "when": ""}]
+    conn = tracker.connect()
+    try:
+        assert "기록 보기" not in assist._mail_rows(rows, {}, "TOK", customer_doors.book(conn))
+        cid = customer.save(conn, 0, "가온물산", [])
+        names = customer_doors.book(conn)
+        html = assist._mail_rows(rows, {}, "TOK", names)
+        assert html.count("기록 보기") == 1 and f'href="/customers/{cid}"' in html and "가온물산 기록 보기" in html
+        left_out = [dict(rows[0], uid="3", thread="t3", subject="Re: [회의록] 가온물산 단말 회의"),
+                    dict(rows[0], uid="4", thread="t4", subject="초대: 가온물산 점검 @ 수 오후 2시")]
+        assert "기록 보기" not in assist._mail_rows(left_out, {}, "TOK", names)      # 고객 화면이 안 싣는 메일
+        customer.fix(conn, "mail", "t1", 0)                 # 사람이 뺀 대화는 알아본 것이 아니다
+        assert "기록 보기" not in assist._mail_rows(rows, {}, "TOK", customer_doors.book(conn))
+    finally:
+        conn.close()

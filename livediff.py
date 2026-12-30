@@ -777,7 +777,7 @@ LIVE_JS = """
         if(hk)hk.pre(box);
         return fetch(box.dataset.lvfrag,{cache:'no-store'})
           .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text();})
-          .then(function(h){swap(h);if(hk)hk.post(box);say('ok','방금 바뀌었다');});
+          .then(function(h){if(hk)hk.last();swap(h);if(hk)hk.post(box);say('ok','방금 바뀌었다');});
       })
       .catch(function(e){
         fails++;
@@ -936,12 +936,22 @@ STREAM_JS = """
         return a.concat([].slice.call(s.querySelectorAll('.diff .l.h')));},[]);
     if(S.mi>=S.marks.length)S.mi=Math.max(0,S.marks.length-1);
   }
+  /* 파일 절의 머리로 포커스를 옮긴다(이슈 #20799) — 머리의 Enter 가 마우스로 누른 것과 같다. 절은 서버 조각으로 통째 갈리므로 갈린 뒤마다 부른다 */
+  function toHead(sec){
+    var h=sec&&sec.querySelector('.lvhead'),a=document.activeElement;
+    /* 다른 데 선 초점은 안 빼앗는다 — 받는 사이 글 칸이나 단추로 옮겨 갔을 수 있다 */
+    if(h&&(!a||a===document.body||a.closest('.lvsec')))h.focus({preventScroll:true});
+  }
+  function atHead(){                                   /* 지금 포커스가 든 절의 경로 — 없으면 '' */
+    var a=document.activeElement,s=a&&a.closest&&a.closest('.lvsec');
+    return s?s.dataset.lvpath:'';
+  }
   function land(el){
     if(!el)return;
     el.scrollIntoView({block:'start',behavior:'smooth'});
     all('.lvsec').forEach(function(s){s.classList.remove('lvcur');});
     var sec=el.classList&&el.classList.contains('lvsec')?el:el.closest('.lvsec');
-    if(sec)sec.classList.add('lvcur');
+    if(sec){sec.classList.add('lvcur');toHead(sec);}
     pos((S.unit==='file'?T.uft:T.uht)+(S.mi+1)+T.sep+S.marks.length);
   }
   function jump(d){
@@ -987,7 +997,7 @@ STREAM_JS = """
     var u=id('lvunfocus');if(u)u.hidden=false;
     pos(T.foc);
     fetchSec(sec,sec.dataset.lvfull).then(function(n){
-      n.hidden=false;n.classList.add('lvfocus');
+      n.hidden=false;toHead(n);n.classList.add('lvfocus');
       all('.lvsec').forEach(function(s){if(s!==n)s.hidden=true;});
       marks();window.scrollTo(0,0);
     });
@@ -1027,6 +1037,8 @@ STREAM_JS = """
       return false;
     },
     pre:function(){if(!box())return;S.prev={sig:sigmap(),open:mine()};},
+    /* 갈기 바로 앞의 초점 자리 — 조각을 청할 때 적으면 받는 사이 옮겨 간 초점을 되돌려 놓는다 */
+    last:function(){if(box()&&S.prev)S.prev.at=atHead();},
     post:function(){
       if(!box())return;
       var st=S.prev||{sig:null,open:[]};
@@ -1037,7 +1049,8 @@ STREAM_JS = """
       st.open.forEach(function(p){want[p]=1;});
       all('.lvsec').forEach(function(s){
         if(!want[s.dataset.lvpath])return;
-        if(s.dataset.lvlazy)expand(s);else stamp(s);});
+        if(s.dataset.lvlazy)expand(s).then(function(n){if(n.dataset.lvpath===st.at&&document.activeElement===document.body)toHead(n);});else stamp(s);});
+      if(st.at&&document.activeElement===document.body)toHead(all('.lvsec').filter(function(s){return s.dataset.lvpath===st.at;})[0]);
       setUnit(S.unit);count();
       window.scrollTo(0,0);
     }};
@@ -1063,7 +1076,7 @@ STREAM_JS = """
     if(mo){
       e.preventDefault();
       var sec=mo.closest('.lvsec');
-      if(sec)fetchSec(sec,sec.dataset.lvfull).then(function(n){stamp(n);marks();});
+      if(sec)fetchSec(sec,sec.dataset.lvfull).then(function(n){stamp(n);marks();toHead(n);});
       return;
     }
     var h=t.closest('.lvhead');
@@ -1072,7 +1085,7 @@ STREAM_JS = """
     e.preventDefault();
     var s2=h.closest('.lvsec');
     if(!s2)return;
-    if(s2.dataset.lvlazy){expand(s2);return;}
+    if(s2.dataset.lvlazy){expand(s2).then(toHead);return;}
     if(S.focus)unfocus();else focus(s2);
   });
   document.addEventListener('keydown',function(e){
@@ -1082,6 +1095,7 @@ STREAM_JS = """
     var el=e.target;
     if(el&&el.closest&&el.closest('input,textarea,select,[contenteditable]'))return;
     if(!box())return;
+    if(e.key==='Enter'&&!e.shiftKey&&el&&el.matches&&el.matches('.lvhead')){e.preventDefault();el.click();return;}
     var K0=window._kb0,k=K0&&K0.ch?K0.ch(e):e.key;
     if(e.shiftKey){if(k==='n')e.preventDefault();return;}   /* Shift+N 은 키 표가 이 화면에서 가린 키다 — 새 대화로 새지 않게 먹는다(이슈 #20544) */   /* 한글 자판(ㅜ·ㅔ)과 Caps Lock 도 같은 키다 — 흘리면 키 층의 새 이슈·화면 보내기가 받는다 */
     if(k==='j'||k==='k'){e.preventDefault();setUnit('file');jump(k==='j'?1:-1);return;}
@@ -1142,12 +1156,13 @@ CSS = """
   background:var(--surface);overflow:hidden}
 .lvsec[hidden]{display:none}
 .lvsec>.lvhead{border-top:0;cursor:pointer;background:var(--surface-2)}
+.lvsec>.lvhead:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .lvsec.lvcur{border-color:var(--accent)}
 .lvsec.lvfocus{border-color:var(--accent)}
 .lvbody{padding:0}
 .lvbody .diff{padding:2px 0}
 .lvbody .lvpair{padding:8px}
-.lvmore{padding:7px 12px;font-size:calc(12px * var(--uz, 1));color:var(--accent);cursor:pointer;
+.lvmore{display:block;width:100%;text-align:left;font-family:inherit;border:0;padding:7px 12px;font-size:calc(12px * var(--uz, 1));color:var(--accent);cursor:pointer;
   border-top:1px dashed var(--border);background:var(--surface)}
 .lvcut{margin:14px 0 8px;font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:center;
   border-top:1px dashed var(--border);padding-top:8px}
@@ -1484,7 +1499,7 @@ def _sec_head(wt, ch, c, kind):
         nums = '<span class="lvnum">줄 셈 없음</span> · '
     orig = f' · <span class="lvkind">← {ui.esc(c.orig)}</span>' if c.orig else ""
     href = url(wt.slug, "f", c.path, view=(None if ch.view == VIEW_ALL else ch.view))
-    return (f'<div class="row lvhead"><div class="row-main"><div class="row-name">'
+    return (f'<div class="row lvhead" tabindex="0"><div class="row-main"><div class="row-name">'
             f'<a href="{ui.addr(ui.esc(href))}">{ui.esc(c.path)}</a></div>'
             f'<div class="row-detail">'
             f'<span title="{ui.esc(c.raw)}">{ui.pill(tone, label)}</span> · {nums}'
@@ -1565,7 +1580,7 @@ def section(wt, ch, c, *, kind=None, full=False, collapsed=False):
         # 「N줄 더」는 **눌러서 실제로 나오는 양**이다. 그 뒤가 더 있으면 여기서
         # 말한다 — 어디까지 볼 수 있는지를 누르기 전에 알아야 한다.
         tail = f' · 그 뒤 {beyond:,}줄은 raw 로만' if beyond > 0 else ""
-        more = f'<div class="lvmore">전문 보기 — {rest:,}줄 더{tail}</div>'
+        more = f'<button type="button" class="lvmore">전문 보기 — {rest:,}줄 더{tail}</button>'
     return (f'<div class="lvsec"{attrs}>{head}'
             f'<div class="lvbody">{body}</div>{more}</div>', shown)
 

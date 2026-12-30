@@ -157,7 +157,7 @@ def test_leaving_with_a_fold_open_takes_the_entry_first():
 
 
 def test_panel_that_stays_is_left_as_it_is():
-    """`stay` 로 연 판(「녹음한 생각」의 고르기) — 링크를 눌러 떠나도 닫지 않고, 돌아와 새로 실린 문서는 남은 칸을 새로 쌓지 않고 물려받는다."""
+    """`stay` 로 연 판(「아이디어」의 고르기) — 링크를 눌러 떠나도 닫지 않고, 돌아와 새로 실린 문서는 남은 칸을 새로 쌓지 않고 물려받는다."""
     pre = """var n = 0, p = {hidden: false}, A = {target: '', click: function(){ n += 10; }};
       function sit(){ window.wdBack.panel(p, function(){ n++; p.hidden = true; }, null, true); }
       function tap(){ var e = {held: 0, preventDefault: function(){ this.held++; }, stopImmediatePropagation: function(){}, target: {closest: function(){ return A; }}}; DS.click(e); return e.held; }"""

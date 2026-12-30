@@ -165,7 +165,7 @@ def test_reinterpret_prompt_of_a_non_fragment_keeps_the_followup_path():
     for row in rows:
         p = issues.reinterpret_prompt(row)
         # `--replace` 다(이슈 #1799) — `--outside` 면 대체 이슈가 판 밖 후속이 되어 원 이슈의 다음 판·결정 이월에서 빠진다
-        assert f'issue-followup {row["id"]} "<새 제목>" --body-file <file> --no-launch --replace' in p, row["id"]
+        assert f'issue-followup {row["id"]} "<새 제목>" --body-file /tmp/watchdog-redo.md --no-launch --replace' in p, row["id"]
         assert "--outside \"" not in p, row["id"]
         assert "<NEW>" in p and "[조각 #" not in p and "발견]" not in p, row["id"]
 

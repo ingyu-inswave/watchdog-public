@@ -26,8 +26,8 @@ T_LATE = "2026-12-18T13:20:00"
 CHAT, ISSUE, OTHER = "aaaaaaaa", "bbbbbbbb", "cccccccc"
 
 
-def _agent(bg, state="blocked", pid="123"):
-    return {"id": bg, "sid": f"{bg}-x", "name": bg, "kind": "background", "cwd": "~", "state": state, "status": "", "pid": pid}
+def _agent(bg, state="blocked", pid="123", status="idle"):
+    return {"id": bg, "sid": f"{bg}-x", "name": bg, "kind": "background", "cwd": "~", "state": state, "status": status, "pid": pid}
 
 
 def _ask(conn, sid, *, question, ago=0, ttl_extra=0):
@@ -123,6 +123,22 @@ def test_chat_that_woke_before_the_stop_is_skipped(world, monkeypatch):
     reads = iter([[_agent(CHAT)], [_agent(CHAT)]])      # 첫 tick, 둘째 tick 의 목록 — 멈추기 직전 읽기는 일하는 중이다
     last = [_agent(CHAT, state="working")]
     monkeypatch.setattr(dispatch, "agents", lambda: next(reads, last))
+    batch.sweep_finished(T0)
+    assert batch.sweep_finished(T_LATE)[0] == 0 and world.stops == []
+
+
+def test_blocked_chat_busy_in_the_registry_is_not_stopped(world):
+    """잡 상태는 글을 받고도 몇 초 늦게 바뀐다 — 등록부가 `busy` 라고 말하면 `blocked` 여도 안 끈다."""
+    world.agents([_agent(CHAT, status="busy")])
+    batch.sweep_finished(T0)
+    batch.sweep_finished(T_LATE)
+    assert world.stops == []
+
+
+def test_chat_that_became_busy_before_the_stop_is_skipped(world, monkeypatch):
+    """고른 뒤 멈추기 직전에 등록부가 `busy` 라고 말하면 잡 상태가 그대로여도 안 끈다."""
+    reads = iter([[_agent(CHAT)], [_agent(CHAT)], [_agent(CHAT, status="busy")]])
+    monkeypatch.setattr(dispatch, "agents", lambda: next(reads))
     batch.sweep_finished(T0)
     assert batch.sweep_finished(T_LATE)[0] == 0 and world.stops == []
 

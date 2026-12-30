@@ -606,11 +606,12 @@ def _lifecycle_marks(row, start, days, bar_l, bar_r, cls, extra="",
         left = ((d - start).days + 0.5) / days * 100
         # data-lab 은 **함께 움직일 날짜 글자**의 key — 안 달면 ○ 는 8/30 위에, 글자는 8/20 위에
         # 서서 화면이 두 날짜를 동시에 말한다(독립 리뷰 I1).
-        drag = (f' data-duedrag="1" data-rid="{row["id"]}"'
+        drag = (f' data-duedrag="1" data-rid="{row["id"]}" tabindex="0" role="button"'
+                f' aria-label="마감 {ui.esc(row[field])}, 화살표로 옮기고 Enter 로 저장"'
                 f' data-lab="due{row["id"]}" data-day="{(d - start).days}"'
                 if field == "due" and due_drag else "")
         out.append(f'<b class="gmark {c}"{drag} style="left:{left:.2f}%" '
-                   f'title="{word} {ui.esc(row[field])}">{glyph}</b>')
+                   f'title="{word} {ui.esc(row[field])}{" · 끌거나 ← → 로 옮기고 Enter" if drag else ""}">{glyph}</b>')
         if field == "due":
             # 날짜를 **글자로도** 낸다 — 폰엔 hover 가 없어 title 만으로는
             # "언제까지"가 화면에 없는 것과 같다(이 이슈의 요건 그 자체).
@@ -625,9 +626,10 @@ def _lifecycle_marks(row, start, days, bar_l, bar_r, cls, extra="",
         at = (f"max({gl:.2f}%, {hnd_l:.2f}% + var(--gbar-floor, 0px))"
               if hnd_l is not None and ghost_at == bar_r else f"{gl:.2f}%")
         out.append(f'<b class="gmark du ghost" data-duedrag="1"'
-                   f' data-rid="{row["id"]}"'
+                   f' data-rid="{row["id"]}" tabindex="0" role="button"'
+                   f' aria-label="마감 지정, 화살표로 날을 고르고 Enter 로 저장"'
                    f' style="left:calc({at} + {GHOST_OFFSET_PX:g}px)"'
-                   f' title="끌어서 마감 지정">○</b>')
+                   f' title="끌거나 ← → 로 마감 지정 · Enter 로 저장">○</b>')
     out.append(extra)
     return "".join(out)
 
@@ -769,12 +771,10 @@ _JS = ui.BasedJS("""
     var d=new Date(Date.UTC(+p[0],+p[1]-1,+p[2]+day));
     return isNaN(d)?'':d.toISOString().slice(0,10);
   }
-  document.addEventListener('pointerdown',function(e){
-    if(g||e.button||e.isPrimary===false)return;
-    var el=e.target.closest('[data-duedrag]');
-    if(!el)return;
+  /* ○ 하나를 잡는다 — 포인터(pid 번호)와 키(pid null)가 같은 상태로 시작한다 */
+  function grab(el,pid){
     var track=el.closest('.gtrack'),gantt=el.closest('.gantt');
-    if(!track||!gantt)return;
+    if(!track||!gantt)return false;
     var days=+gantt.dataset.days||42;
     var tip=document.createElement('i');
     tip.className='dragtip';
@@ -783,17 +783,51 @@ _JS = ui.BasedJS("""
        동시에 말한다(독립 리뷰 I1). key 로 찾아 함께 옮기고 글자도 갱신한다. */
     var lab=el.dataset.lab
       ? track.querySelector('[data-key="'+el.dataset.lab+'"]') : null;
-    g={el:el,track:track,gantt:gantt,days:days,tip:tip,pid:e.pointerId,
+    g={el:el,track:track,gantt:gantt,days:days,tip:tip,pid:pid,
        lab:lab,lab0:lab?lab.textContent:'',
        day0:el.dataset.day===undefined?null:+el.dataset.day,
        day:null,left0:el.style.left,labLeft0:lab?lab.style.left:''};
     el.classList.add('dragging');
+    return true;
+  }
+  document.addEventListener('pointerdown',function(e){
+    if(e.button||e.isPrimary===false)return;
+    if(g&&g.pid===null)abort();
+    if(g)return;
+    var el=e.target.closest('[data-duedrag]');
+    if(!el||!grab(el,e.pointerId))return;
     move(e);
-    try{track.setPointerCapture(g.pid)}catch(_){}
+    try{g.track.setPointerCapture(g.pid)}catch(_){}
     e.preventDefault();
   });
+  /* 키로 옮기기(이슈 #20799) — ← → 하루, Shift 와 함께 이레. 끄는 것과 같은 미리 보기를 그리고 Enter 가 놓기, Esc 와 자리 떠나기가 취소다 */
+  document.addEventListener('keydown',function(e){
+    var el=e.target;
+    if(e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||!el.matches||!el.matches('[data-duedrag]'))return;
+    var d=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0;
+    if(d){
+      if(!g&&!grab(el,null))return;
+      if(g.pid!==null)return;
+      var b=el.getBoundingClientRect(),x=b.left+b.width/2;
+      if(g.day===null)g.day=g.day0===null?dayAt(g.track,x,g.days)-(d>0?1:0):g.day0;
+      place(Math.min(g.days-1,Math.max(0,g.day+d*(e.shiftKey?7:1))));
+      b=el.getBoundingClientRect();tipAt(b.left+b.width/2,b.top);
+    }else if(e.key==='Enter'){if(g&&g.pid===null)put();}
+    else if(e.key==='Escape'&&g&&g.pid===null){if(window._kb0&&_kb0.takeEsc(e))abort();e.stopPropagation();return;}
+    else return;
+    e.preventDefault();e.stopPropagation();
+  });
+  document.addEventListener('focusout',function(e){if(g&&g.pid===null&&e.target===g.el)abort();});
   function move(e){
-    g.day=dayAt(g.track,e.clientX,g.days);
+    place(dayAt(g.track,e.clientX,g.days));
+    tipAt(e.clientX,e.clientY);
+  }
+  function tipAt(x,y){
+    g.tip.style.left=Math.min(Math.max(x,52),innerWidth-52)+'px';
+    g.tip.style.top=Math.max(y-34,4)+'px';
+  }
+  function place(day){
+    g.day=day;
     var pc=((g.day+0.5)*100/g.days).toFixed(2)+'%';
     g.el.style.left=pc;
     var d=iso(g.gantt.dataset.start,g.day);
@@ -801,8 +835,6 @@ _JS = ui.BasedJS("""
     if(g.lab){g.lab.style.left=pc;
       g.lab.textContent=(+d.slice(5,7))+'/'+(+d.slice(8,10))}
     g.tip.textContent=d;
-    g.tip.style.left=Math.min(Math.max(e.clientX,52),innerWidth-52)+'px';
-    g.tip.style.top=Math.max(e.clientY-34,4)+'px';
   }
   document.addEventListener('pointermove',function(e){
     if(!g||e.pointerId!==g.pid)return;
@@ -810,6 +842,9 @@ _JS = ui.BasedJS("""
   });
   function drop(e){
     if(!g||e.pointerId!==g.pid)return;
+    put();
+  }
+  function put(){
     var s=g;g=null;
     s.el.classList.remove('dragging');
     s.tip.remove();
@@ -864,7 +899,7 @@ _JS = ui.BasedJS("""
        끝을 넘기는 순간 드래그가 조용히 취소돼 저장이 안 됐다), 이 백스톱이
        정상 드래그를 잡아먹었다. 창 끝을 넘겨 끄는 건 폰에서 자연스러운
        동작이라 그 자리를 막으면 기능이 안 먹는 것으로 보인다. */
-    try{if(s.track&&s.track.hasPointerCapture(s.pid))return}catch(_){}
+    try{if(s.pid!==null&&s.track&&s.track.hasPointerCapture(s.pid))return}catch(_){}
     g=null;
     s.el.classList.remove('dragging');
     restore(s);

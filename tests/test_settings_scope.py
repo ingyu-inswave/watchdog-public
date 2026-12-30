@@ -25,7 +25,7 @@ FREE = next(ch for ch in "abcdefhijklmnopqrstuvwxyz0123456789" if ch not in hotk
 # 설정 키 전수 표 — (키, scope). `defaults.SPECS` 와 글자 그대로 같아야 한다(한쪽만 늘면 여기서 선다).
 SCOPES = {
     "merge.auto": "team",
-    "search.find.settings": "team", "search.find.keys": "team", "search.find.batch": "team",   # 검색 창에 싣기(이슈 #20485 6-1)
+    "search.find.customers": "team", "search.find.settings": "team", "search.find.keys": "team", "search.find.batch": "team",   # 검색 창에 싣기(이슈 #20485 6-1)
     "search.find.todos": "team", "search.find.merge": "team", "search.find.live": "team",
     "launch.mode": "team", "launch.model": "team", "launch.effort": "team", "launch.perm_mode": "team",
     "launch.next_model": "team", "launch.next_effort": "team",          # 회차 성격 갈래(이슈 #20336)
@@ -39,6 +39,7 @@ SCOPES = {
     "launch.queue_low": "team", "launch.queue_high": "team", "launch.spawn_low": "team", "launch.spawn_high": "team", "launch.high_open": "team", "launch.pc_order": "team", "link.alert_min": "team", "link.move": "team",   # 단계마다의 수(이슈 #20610)
     "launch.acct_floor": "team", "launch.team_auto": "team", "launch.limit_wake": "team", "launch.limit_wake_batch": "team",
     "driver.on": "team", "driver.default": "team",                        # 구동기(이슈 #20632)
+    "driver.role.impl": "team", "driver.role.review": "team",             # 일꾼의 구동기(이슈 #20731)
     "chat.start_dir": "team", "chat.model": "team", "chat.effort": "team",   # 대화(이슈 #20544)
     "chat.outside": "team", "chat.promote_hint": "team", "chat.answer_push": "team", "chat.phone_slot": "person",
     "nav.find": "person",                                            # 하단 「검색」 칸을 누르면(이슈 #20619)
@@ -53,10 +54,13 @@ SCOPES = {
     "issue.prio": "team", "issue.kind": "team", "issue.owner": "team", "issue.size": "team",
     "issue.tags": "team", "issue.channel": "team",
     "steward.mode": "team", "steward.daily_cap": "team", "steward.focus": "team",
+    "settle.fork": "person", "settle.outside": "person", "settle.launch": "person", "settle.screen": "person",
+    "settle.method": "person", "settle.brake_pct": "person",   # 묻지 않고 정하기(이슈 #20794)
     "dispose.on": "team", "dispose.daily_cap": "team", "dispose.issue_cap": "team", "dispose.sample_k": "team",
     "tmpsweep.pytest_hours": "team", "tmpsweep.days": "team", "tmpsweep.pressure_pct": "team", "tmpsweep.pressure_days": "team",
     "rules.claude_md_limit": "team", "rules.near_ratio": "team", "rules.memory_index_target": "team",
     "rules.fix_launch": "team",
+    "sweep.wait_hours": "team",                                          # 배경 명령을 기다려 주는 시간(이슈 #20818)
     "secret.keep": "team",                                               # 비밀값을 지우는 때(이슈 #20726)
     "update.auto_check": "team", "update.check_every": "team",
     "subagent.brake_cut": "team", "subagent.brake_step": "team", "subagent.brake_scope": "team",   # subagent 맥락(이슈 #20341)
@@ -67,8 +71,12 @@ SCOPES = {
     "usage.period": "person",                                   # 사용량 화면 첫 기간(이슈 #20436)
     "sessions.cost_view": "person", "issues.row_title_lines": "person", "issues.log_fold": "person",
     "issues.open_in": "person",
+    "around.entry_min": "person",
+    "river.big_min": "person",                                  # 「최근 2주」의 큰 갈래 크기(이슈 #20806)
+    "stuck.late_days": "team", "stuck.morning": "team",         # 막힌 이슈 한 장(이슈 #20795)
     "issues.layout": "person",                                  # 이슈 목록 짜임(이슈 #20762)
     "talk.hold_s": "person",                                          # 보내기 취소 시간(이슈 #20705)
+    "talk.sync": "person", "talk.sync_mb": "person",                  # 쓰던 글을 기기 사이에 잇기(이슈 #20783)
     "talk.width": "person", "talk.focus_line": "person", "view.talk_gap": "person", "view.talk_font": "person",   # 대화 글 줄 길이·줄 간격·글꼴(이슈 #20662)
     "issues.pulse_quiet_min": "person",                         # 진행 중 줄의 「출력 없음」 기준(이슈 #20699)
     "newissue.primary": "person", "newissue.after_launch": "person", "newissue.where": "person",   # 새 이슈 창(#20485 판 2)
@@ -76,10 +84,17 @@ SCOPES = {
     "desk.code_open": "team",                                   # 파일 링크 열기(이슈 #20581)
     "desk.link_open": "team",                                   # 새 창 링크 열기(이슈 #20665)
     "talk.voice_keep": "team",                                  # 음성 메시지 소리 두는 날(이슈 #20346)
+    "talk.voice_read": "person", "talk.voice_rate": "person", "talk.voice_listen": "person",   # 음성 대화의 들려주기(이슈 #20349)
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)
     "prebuild.first_s": "team",                                 # 방금 지은 화면을 먼저 보이기(이슈 #20669)
+    "prebuild.keep_s": "team",                                  # 오래 안 연 이슈 목록도 먼저 보이기(이슈 #20853)
     "speed.alert_s": "team",                                    # 화면이 느려지면 알리기(이슈 #20671)
+    "gate.alert_min": "team",                                   # 머지 게이트가 길어지면 알리기(이슈 #20816)
+    "gate.shaky": "team",                                       # 흔들린 시험만 남은 머지 요청(이슈 #20837)
+    "flaky.launch": "team",                                     # 여러 요청을 흔든 시험의 이슈(이슈 #20837)
     "repo.pick_advance": "person",
+    "todos.fold_days": "team", "todos.fold_closed": "team",      # 할 일 접기(이슈 #20787) — 낮 묶음은 보는 사람이 없다
+    "customer.run_min": "team", "customer.rows": "team", "customer.mail_days": "team", "customer.reply_days": "team",   # 고객 기록(이슈 #20796)
     "share.recent": "person", "share.often": "person",          # 공유 화면의 줄 수(이슈 #20652)
     "here.chip": "person", "here.model": "person", "here.effort": "person", "here.scope": "person",   # 여기서 묻기(이슈 #20628)
     "here.web": "person", "here.keep": "person",
@@ -95,6 +110,8 @@ SCOPES = {
     "mark.portal": "team", "pc.busy_load": "team", "pc.procs": "team",
     "line.skip": "team", "line.after_merge": "team", "line.hot_wait": "team",   # 무거운 시험 한 줄(#20701)
     "line.bundle": "team", "line.join": "team",
+    "gate.full_when": "team",                                    # 머지와 배포를 돌리는 파일을 고친 관제소 머지의 전체 시험(이슈 #20816)
+    "gate.room": "team",                                         # 머지 시험이 도는 동안 세션의 무거운 실행을 뒤로(이슈 #20816)
     "test.session_full": "team",                                 # 세션이 다시 부르는 전체 시험(이슈 #20708)
     "ask.draft_mode": "person", "ask.draft_from": "person", "ask.draft_model": "person", "ask.draft_effort": "person",   # 답 초안 세션(#20494 판 3)
     "mark.shot": "team",                                        # 마킹 자리의 그림(이슈 #20485 판 2)
@@ -107,7 +124,7 @@ SCOPES = {
 # ── 표 대조 ─────────────────────────────────────────────────────────────────
 
 def test_every_spec_has_the_expected_scope():
-    core = {s.key: s.scope for s in defaults.SPECS if not s.key.startswith(("cal.", "meetings."))}   # 플러그인 칸은 뺀다
+    core = {s.key: s.scope for s in defaults.SPECS if not s.key.startswith(("cal.", "meetings.", "premeet."))}   # 플러그인 칸은 뺀다
     assert core == SCOPES
 
 

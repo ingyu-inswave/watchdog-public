@@ -51,6 +51,8 @@ import coord  # noqa: E402
 import dbguard  # noqa: E402 — DB 깨짐 바로 알림(이슈 #1837)
 import decisions  # noqa: E402
 import defaults  # noqa: E402
+import around_page  # noqa: E402 — 이슈 둘레 화면 `/issues/<번호>/around`(이슈 #20806)
+import stuck_page  # noqa: E402 — 막힌 이슈 화면 `/issues/stuck`(이슈 #20795)
 import askcard  # noqa: E402 — 팀원 요청 카드 조각과 공 넘기기 폼(이슈 #20494 판 2 Task 6)
 import asks_page  # noqa: E402 — 팀원 요청 목록과 보내기 폼 `/asks`(이슈 #20494 판 2 Task 7)
 import devdoor  # noqa: E402 — 직접 주소의 문: 등록한 기기만 연다(이슈 #20757)
@@ -92,6 +94,7 @@ import teamver  # noqa: E402 — 팀 서버 판 상태 띠(이슈 #2294 판 D)
 import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 판 C 3.10)
 import indexer  # noqa: E402 — 본문 색인기 스레드(이슈 #1382)
 import changes  # noqa: E402 — 화면 신선도 감시기·`/fresh`(이슈 #20004)
+import boxreport  # noqa: E402 — API 세션이 올린 리포트의 띠와 틀(이슈 #20731)
 import boxstat  # noqa: E402 — 타워 수집기 스레드(이슈 #20109)
 import stagelog  # noqa: E402 — 단계 바뀜 기록 일꾼(이슈 #20328)
 import pccheck  # noqa: E402 — 등록한 PC 의 점검(이슈 #20730)
@@ -112,6 +115,7 @@ import issue_file_view  # noqa: E402
 import issue_report  # noqa: E402
 import issue_report_view  # noqa: E402
 import issue_summary  # noqa: E402
+import issuesec  # noqa: E402
 import isolate  # noqa: E402 — 격리 머리 한 벌(이슈 #20059)
 import showpage  # noqa: E402 — 「보여 주는 화면」 `/show` 목록(이슈 #20059 판 4)
 import showroute  # noqa: E402 — `/show/<열쇠>/` 등록한 폴더·서버 내기(이슈 #20059 판 2)
@@ -135,10 +139,14 @@ import recheck_view  # noqa: E402 — 다시 챙길 날 창(이슈 #20147)
 import retention  # noqa: E402 — 현황 「디스크」 절이 보관 측정 기록을 읽는다(#2350)
 import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
 import retention_clean_page  # noqa: E402 — 보관 현황 비우기의 목록·확인·기록 화면(이슈 #20485 6-2)
+import customer_doors  # noqa: E402 — 다른 화면에서 고객 기록으로 들어오는 길(#20796)
+import customer_edit  # noqa: E402 — 고객 화면의 고치기와 끝내기(#20796)
+import customer_page  # noqa: E402 — 고객 하나의 화면(#20796)
 import usage_page  # noqa: E402 — 토큰 사용량 화면(#20436)
 import rules_fix  # noqa: E402 — 규칙 화면 맡기기 POST(#20293 판 2)
 import rules_page  # noqa: E402 — 규칙 화면(#20293)
 import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
+import river_page  # noqa: E402 — 「최근 2주」 화면 `/river`·값 `/river/data`(#20806 판 2)
 import skyline_page  # noqa: E402 — 이슈 스카이라인 `/skyline`·값 `/skyline/data`(#20328 판 2)
 import repo_pick  # noqa: E402 — 이슈의 저장소 고르기(#20028)
 import repo_panel  # noqa: E402 — 「안 정함」 정리 칸의 고르는 판 조각(#20179 판 5)
@@ -153,6 +161,7 @@ import notify  # noqa: E402
 import next_action  # noqa: E402 — 다음 할 일 판정·열람 기록(이슈 #1327)
 import next_view  # noqa: E402 — 다음 할 일 카드·상세 머리 한 줄(이슈 #1327)
 import delegate_view  # noqa: E402 — 맡길 거리(이슈 #1228)
+import onelook  # noqa: E402 — 화면 하나를 짓는 동안 한 번만 읽기(이슈 #20853)
 import oldissues  # noqa: E402 — 없앤 상태별 목록의 옛 주소 표(이슈 #20619)
 import outpulse  # noqa: E402 — 진행 중 줄의 출력 토큰 `/issues/pulse`(이슈 #20699)
 import palette  # noqa: E402
@@ -190,6 +199,7 @@ import talklist  # noqa: E402
 import talkmine  # noqa: E402 — 대화 면 내 글 목록 GET(이슈 #20071)
 import talkfind  # noqa: E402 — 대화 면 이 대화에서 찾기 GET(이슈 #20301)
 import talkdrawer  # noqa: E402 — 대화 면 ＋ 서랍 칸 차례 저장(이슈 #20071)
+import talkdraft  # noqa: E402 — 쓰던 글과 첨부를 기기 사이에 잇기(이슈 #20783)
 import talkacts  # noqa: E402 — 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기(이슈 #20061)
 import settings_page  # noqa: E402
 import factory_basket  # noqa: E402 — 올린 공장값 기록 정리(기동 때, 이슈 #20509)
@@ -217,6 +227,7 @@ import applink  # noqa: E402 — 모바일 앱에 폰 잇기(이슈 #20594): 코
 import appdirect  # noqa: E402 — 바로 보내기 켜기·끄기·시험 알림(이슈 #20775)
 import appdoor  # noqa: E402 — 앱 문 `/api/app/`(이슈 #20594)
 import secret_page  # noqa: E402 — 비밀값 넣는 화면(이슈 #20726)
+import proof_page  # noqa: E402 — 확인자 띄우기 화면(이슈 #20731)
 import secretgate  # noqa: E402 — 저장하기 앞에서 비밀값을 막는 문(이슈 #20765)
 import share_page  # noqa: E402 — 폰 공유로 온 파일을 넣을 자리 고르기(이슈 #20652)
 import app_view  # noqa: E402 — 설정 「폰 앱」 카드의 끊기 주소와 돌아갈 곳(이슈 #20594)
@@ -416,6 +427,8 @@ def _log(method, path, tok_hdr, code):
     if path.partition("?")[0] == changes.PATH:
         # 신선도 묻기는 질의를 적지 않는다 — 번호·기동 id 는 쓸모가 없고 재는 값은 꼬리로만 남긴다(이슈 #20060)
         path = changes.PATH
+    if path.startswith((customer_page.PREFIX, "/search")):
+        path = path.partition("?")[0]            # 찾는 글에 고객 이름이 든다(이슈 #20796)
     if path.startswith(tooldoor.PREFIX):
         # 바깥 도구 문의 질의에는 폰 폴더 이름이 실린다 — 예외 갈래가 `self.path` 를 그대로 넘겨도 가린다(이슈 #20704)
         path = path.partition("?")[0]
@@ -616,6 +629,21 @@ def _voice_recover():
         conn = tracker.connect()
         try:
             return chatstt.recover(conn)
+        finally:
+            conn.close()
+    except Exception:                                           # noqa: BLE001
+        traceback.print_exc()
+        return None
+
+
+def _flip_recover():
+    """콘솔이 뜰 때 한 번 — 뒤집은 것을 전하는 중에 내려가 「보내는 중」으로 남은 줄을 정리한다(`settleflip.recover`, 이슈 #20794). 요청을
+    받기 전에 돈다. 실패해도 콘솔은 뜬다."""
+    import settleflip                                           # 함수 안 — `decisions` 를 거쳐 이 모듈로 돌아온다
+    try:
+        conn = tracker.connect()
+        try:
+            return settleflip.recover(conn)
         finally:
             conn.close()
     except Exception:                                           # noqa: BLE001
@@ -1037,6 +1065,10 @@ def parse_issue_path(path):
                                         "approve-ask",
                                         # 이슈 #20726 — 세션이 비밀값을 청한다(bin/issue-secret).
                                         "secret-ask",
+                                        # 이슈 #20794 — 묻지 않고 정하기(bin/issue-ask --kind). 제 갈래(`/settle`)가 받는다.
+                                        "settle",
+                                        # 이슈 #20731 — 상자가 독립 확인을 청한다(제 라우트가 받는다).
+                                        "proof-ask",
                                         # 이슈 #20494 판 2 — 팀원 요청 카드 조각(GET)과 그 폼(POST, 사람 화면만 — 명령·세션 머리는 403).
                                         "ask-card", "ask-turn",
                                         # 이슈 #20494 판 3 — 답 초안 세션 띄우기(POST, 사람 화면만 — 명령·세션 머리는 403).
@@ -1047,6 +1079,10 @@ def parse_issue_path(path):
                                         # 이슈 #142)은 이슈 #354 에서 예약
                                         # 발사 기능 자체가 접히며 제거됐다.
                                         "merge-rollback", "file",
+                                        # 이슈 #20806 — 둘레 화면과 그 JSON(GET 만, 동작 표에 칸이 없어 POST 는 404).
+                                        "around", "around.json",
+                                        # 이슈 #20839 — 본문의 한 절만 떼어 낸 조각(GET 만).
+                                        "sec",
                                         # 이슈 #107 — 여기 없는 액션은 라우트
                                         # 표(POST_ROUTES 의 is_*_call)와 동작
                                         # 표(ISSUE_FORM_ACTIONS)가 아예 못
@@ -2012,7 +2048,7 @@ def _agents_refresh_bg(min_gap=0.0):
 _WAIT_SLOTS = threading.BoundedSemaphore(sessionchat.WAIT_MAX)
 
 
-def _wait_reply(q, *, stamp, draw, look, valid=True):
+def _wait_reply(q, *, stamp, draw, look, valid=True, stop=None):
     """기다릴 수 있는 조각 GET 의 세 갈래 → (코드, HTML) — 세션 대화 조각(`sessionchat`)과 대화 면 흐름(`talk/flow`, 이슈 #2245)이
     함께 쓴다(판정 C12). **아무것도 쓰지 않는다.** `stamp(conn, agents=, registry=)` 는 도장, `draw(conn, agents=, agents_err=,
     registry=, reg_err=, stamp_in=, can_wait=)` 는 조각, `look(conn, agents=, registry=)` 는 도장을 다시 잴지 정하는 앞 단이다
@@ -2022,7 +2058,7 @@ def _wait_reply(q, *, stamp, draw, look, valid=True):
     `draw` 가 304. 기다림 갈래는 `valid` 가 거짓이면 404(자리·glob 앞에서 거른다), 자리(`_WAIT_SLOTS`, 두 화면이 8개를 나눠 쓴다)를
     못 잡으면 곧바로 200 + `can_wait=False`(5초 폴링으로 내린다), 잡으면 도장이 바뀔 때까지 0.2초마다 다시 보고 최대 20초
     기다린다(`sessionchat.wait_fragment`). 그 갈래는 agents 를 묻지 않고 캐시만 60초 지평으로 본다 — 캐시가 8초보다 낡았거나
-    busy→idle 이면 요청 밖 스레드가 다시 묻는다(R23). 연결은 갈래마다 하나다."""
+    busy→idle 이면 요청 밖 스레드가 다시 묻는다(R23). `stop()` 이 참이 되면 도장이 그대로여도 곧바로 304 다. 연결은 갈래마다 하나다."""
     stamp_in = (q.get("stamp") or [""])[0]
     if (q.get("wait") or [""])[0] != "1":
         agents, agents_err = _agents_shown()
@@ -2065,7 +2101,7 @@ def _wait_reply(q, *, stamp, draw, look, valid=True):
             def render():
                 return draw(conn, agents=got["agents"], agents_err="", registry=got["reg"], reg_err=got["reg_err"],
                             stamp_in="", can_wait=True)
-            return sessionchat.wait_fragment(measure, render, stamp_in=stamp_in, look=glance, on_idle=_agents_refresh_bg)
+            return sessionchat.wait_fragment(measure, render, stamp_in=stamp_in, look=glance, on_idle=_agents_refresh_bg, stop=stop)
         finally:
             conn.close()
     finally:
@@ -2170,6 +2206,9 @@ def _launch_for_comment(conn, iid, text=""):
     except Exception as e:  # noqa: BLE001
         return False, str(e) or e.__class__.__name__
     r = str(r or "")
+    import launchgate
+    if launchgate.is_slot(held := launchgate.held_why(r)):      # 줄에 섰다 — 자리가 나면 이 코멘트를 읽는 세션이 뜬다
+        return True, f"{held} — {launchgate.when(held)} 관제소가 띄운다"
     return not r.startswith("launch-"), r
 
 
@@ -2851,6 +2890,7 @@ DECISION_ANSWERS_MAX_POST_BYTES = 1024 * 1024
 # 이슈 화면 세션 대화 보내기(이슈 #769) — 이미지는 첨부와 같은 총량 상한이고, 글
 # 8,000자(UTF-8 최대 32KB)와 multipart 경계 몫을 64KB 로 더 얹는다.
 SESSIONCHAT_MAX_POST_BYTES = issue_file.MAX_UPLOAD_BYTES + 64 * 1024
+TALK_DRAFT_MAX_POST_BYTES = 4 * 1024 * 1024      # 쓰던 글(`talkdraft.TEXT_MAX` 자)과 진 글을 폼 글자(한글 한 자에 9바이트)로 싣는 폭
 
 
 def is_report_upload(path):
@@ -3000,6 +3040,44 @@ def talk_seen(path):
 def is_talk_seen(path):
     """POST /issues/<id>/talk/seen — 대화 면이 15초마다 보내는 「보는 중」 신호(`viewing.mark`). 본문은 `token=…` 폼이다."""
     return talk_seen(path) is not None
+
+
+_TALK_DRAFT_RE = re.compile(r"/issues/([0-9]{1,9})/talk/draft(?:/(file|move))?")
+_TALK_DRAFT_FILE_RE = re.compile(r"/issues/([0-9]{1,9})/talk/draft/file/(d[0-9a-f]{16})")
+
+
+def talk_draft_op(path):
+    """`/issues/<id>/talk/draft[/file|/move]`(이슈 #20783) → `(이슈 번호, "" | "file" | "move")`, 아니면 None."""
+    m = _TALK_DRAFT_RE.fullmatch(path or "")
+    return (int(m[1]), m[2] or "") if m else None
+
+
+def is_talk_draft(path):
+    """쓰던 글 읽기와 기다리기(GET), 쓰기(POST)."""
+    return (talk_draft_op(path) or (0, None))[1] == ""
+
+
+def is_talk_draft_upload(path):
+    """POST …/talk/draft/file — 쓰던 글의 첨부 하나를 미리 올린다."""
+    return (talk_draft_op(path) or (0, None))[1] == "file"
+
+
+def is_talk_draft_move(path):
+    """POST …/talk/draft/move — 닫힌 임시 조수의 쓰던 글을 조수로 옮긴다."""
+    return (talk_draft_op(path) or (0, None))[1] == "move"
+
+
+def is_talk_draft_file(path):
+    """GET …/talk/draft/file/<d…> — 미리 올린 첨부."""
+    return _TALK_DRAFT_FILE_RE.fullmatch(path or "") is not None
+
+
+def _drafted(iid, fields, files, run, name="img"):
+    """글 칸의 글이 나가는 길의 몸통 `run(fields, files)` 을 쓰던 글의 열쇠로 감싼다(`talkdraft.sending`) → (코드, 답)."""
+    with talkdraft.sending(iid, fields, files, name) as s:
+        got = s.refused or s.done(*run(s.fields, s.files))
+    talkdraft.tidy()                                 # 잇기를 끄면 쓰는 요청이 없다 — 기한 지우기는 여기서도 돈다
+    return got
 
 
 _ACCEPT_RE = re.compile(r"/issues/(\d{1,9})/decisions/accept-proposals")
@@ -3200,6 +3278,12 @@ def is_commit_call(path):
     return iid is not None and action == "commits"
 
 
+def is_proof_ask_call(path):
+    """POST /issues/<id>/proof-ask — 상자(API 세션)가 독립 확인을 청한다(이슈 #20731). 헤더 토큰, 본문은 JSON 이다."""
+    iid, action = parse_issue_path(path)
+    return iid is not None and action == "proof-ask"
+
+
 def is_owner_hint_call(path):
     """POST /issues/<id>/owner-hint — 분류 제안 세션이 부르는 CLI 평문 경로
     (`bin/issue-owner-hint`, 이슈 #200). merge-request 와 같은 계약(헤더
@@ -3257,6 +3341,9 @@ GET_ROUTES = routes.Registry([
     routes.Route("GET", "pred", plainpage.ITEM_RE.fullmatch, "_get_plain_item", resp="html", name="/talk/<id>"),
     # 다른 대화로 보낼 곳(이슈 #20705) — 읽기만 한다
     routes.Route("GET", "exact", "/talk/dests", "_get_talk_dests", resp="json", name="/talk/dests"),
+    # 쓰던 글과 미리 올린 첨부(이슈 #20783) — 읽기만 한다. 쓰는 길은 아래 POST 표에 있다
+    routes.Route("GET", "pred", is_talk_draft, "_get_talk_draft", resp="json", name="/issues/<id>/talk/draft"),
+    routes.Route("GET", "pred", is_talk_draft_file, "_get_talk_draft_file", resp="html", name="/issues/<id>/talk/draft/file/d0123456789abcdef"),
     # 폰 공유로 온 파일을 넣을 자리 고르기(이슈 #20652). 하위는 CORE_SUBTREES 가 덮는다 — 파일 주소(`/app/share/file/…`)는 앱이 가로채고 여기는 404 다
     routes.Route("GET", "exact", share_page.PATH, "_get_share", resp="html", name=share_page.PATH),
     routes.Route("GET", "exact", share_page.LIST_PATH, "_get_share", resp="html", name=share_page.LIST_PATH),
@@ -3269,6 +3356,10 @@ GET_ROUTES = routes.Registry([
     routes.Route("GET", "exact", door_page.PATH, "_get_device", resp="html", name=door_page.PATH),
     # 비밀값 넣는 화면(이슈 #20726)
     routes.Route("GET", "pred", secret_page.PATH_RE.fullmatch, "_get_secret", resp="html", name="/secret/<id>"),
+    # 확인자 띄우기 화면(이슈 #20731)
+    routes.Route("GET", "pred", proof_page.PATH_RE.fullmatch, "_get_proof_ask", resp="html", name="/proof-ask/<id>"),
+    # 상자가 청한 확인의 결과와 캡처(이슈 #20731) — 중계만 부른다. 그 이슈에 묶인 세션의 머리가 있어야 한다
+    routes.Route("GET", "pred", proof_page.TOLD_RE.fullmatch, "_get_proof_told", auth="header", resp="json", name="/issues/<id>/proof-ask"),
 ])
 
 # 본문을 읽기 **전에** 갈리는 POST 16갈래(이슈 #737). 넷째 칸은 Handler 메서드
@@ -3434,6 +3525,9 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "prefix", "/api/steward/", "_post_api_steward",
                  auth="header", body="form", resp="json",
                  name="/api/steward/<action>"),
+    # 고객 화면의 고치기와 끝내기(이슈 #20796) — 답은 늘 JSON, 스크립트 없이 고객을 뺀 때만 목록으로 302
+    routes.Route("POST", "exact", customer_page.PREFIX + "save", "_post_customer", auth="field", body="form", resp="json", name="/customers/save"),
+    routes.Route("POST", "prefix", customer_page.PREFIX, "_post_customer", auth="field", body="form", resp="json", name="/customers/<id>/*"),
     routes.Route("POST", "pred", is_merge_request_call, "_post_merge_request",
                  auth="header", body="none", resp="plain",
                  name="/issues/<id>/merge-request"),
@@ -3441,6 +3535,9 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", is_merge_bump_call, "_post_merge_bump",
                  auth="header", body="none", resp="json",
                  name="/api/merge/<id>/bump"),
+    routes.Route("POST", "pred", is_proof_ask_call, "_post_proof_ask",
+                 auth="header", body="json", resp="json", max_bytes=lambda: issues.PROOF_ASK_MAX,
+                 name="/issues/<id>/proof-ask"),
     routes.Route("POST", "pred", is_owner_hint_call, "_post_owner_hint",
                  auth="header", body="none", resp="plain",
                  name="/issues/<id>/owner-hint"),
@@ -3478,6 +3575,8 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", secret_page.PATH_RE.fullmatch, "_post_secret",
                  auth="field", body="multipart", resp="html", max_bytes=lambda: secret_page.MAX_BODY,
                  name="/secret/<id>"),
+    # 확인자 띄우기와 안 띄우기(이슈 #20731)
+    routes.Route("POST", "pred", proof_page.PATH_RE.fullmatch, "_post_proof_press", auth="field", body="form", resp="html", name="/proof-ask/<id>"),
     # 비밀값 문(이슈 #20765) — 미리 묻기(본문은 그 길에 보낼 것 그대로라 상한도 가장 큰 폼의 것이다), 「그대로 저장」, 값 카드 만들기
     routes.Route("POST", "exact", "/secret/check", "_post_secret_check", auth="field", body="multipart", resp="json",
                  max_bytes=lambda: issue_file.MAX_UPLOAD_BYTES, name="/secret/check"),
@@ -3534,6 +3633,16 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", is_talk_seen, "_post_talk_seen",
                  auth="field", body="form", resp="plain",
                  name="/issues/<id>/talk/seen"),
+    # 쓰던 글과 첨부를 기기 사이에 잇기(이슈 #20783) — 폼 토큰, JSON 응답. 비밀값은 `talkdraft` 가 스스로 훑는다.
+    routes.Route("POST", "pred", is_talk_draft, "_post_talk_draft",
+                 auth="field", body="form", resp="json", max_bytes=TALK_DRAFT_MAX_POST_BYTES,
+                 name="/issues/<id>/talk/draft"),
+    routes.Route("POST", "pred", is_talk_draft_upload, "_post_talk_draft_file",
+                 auth="field", body="multipart", resp="json", max_bytes=lambda: issue_file.MAX_FILE_BYTES + 64 * 1024,
+                 name="/issues/<id>/talk/draft/file"),
+    routes.Route("POST", "pred", is_talk_draft_move, "_post_talk_draft_move",
+                 auth="field", body="form", resp="json", max_bytes=TALK_DRAFT_MAX_POST_BYTES,
+                 name="/issues/<id>/talk/draft/move"),
     # 보는 저장소 고르기(이슈 #20179 판 4) — 폼 `repo`(낱말)·`token`, 빈 204 + `Set-Cookie`. DB 를 안 쓰고(읽기만) 감사 줄도 안 남긴다.
     routes.Route("POST", "exact", "/scope", "_post_repo_scope",
                  auth="field", body="form", resp="plain", max_bytes=4 * 1024, name="/scope"),
@@ -3568,6 +3677,9 @@ POST_ROUTES = routes.Registry([
     # (`keyuse.record`, 같은 날 두 번째부터는 아무 일 없음). 사람 칸은 `auth.acting_user()`(개인 모드 0).
     routes.Route("POST", "exact", "/keys/used", "_post_keys_used",
                  auth="field", body="form", resp="json", max_bytes=4 * 1024, name="/keys/used"),
+    # 저녁 한 장에서 본 것(이슈 #20794) — 화면이 행이 든 때 sendBeacon(FormData)으로 결정 번호들을 보낸다(`decisions.handle_seen`).
+    routes.Route("POST", "exact", "/decisions/seen", "_post_decisions_seen",
+                 auth="field", body="form", resp="json", max_bytes=16 * 1024, name="/decisions/seen"),
     # 「지금 받기」(이슈 #1374 — spec 5.3) — 받기가 끝날 때까지 기다린 뒤 303 으로 `back` + `fetched=`.
     routes.Route("POST", "exact", "/code/fetch", "_post_code_fetch",
                  auth="field", body="form", resp="html", name="/code/fetch"),
@@ -3800,7 +3912,7 @@ CORE_HAND_ADDRS = frozenset({
     "/f", "/claude-run", "/o", share_page.PATH,
     changes.PATH, statusbar.PATH, menucount.PATH, scope_picker.PATH, issueload.DATA_PATH, outpulse.DATA_PATH, relay_client.LAN_LOGIN_PATH,
     perf_view.PATH, perf_view.OLD_PATH, perf_view.DATA_PATH, perf_view.CHECK_PATH, pc_view.PATH, pc_view.DATA_PATH, pc_view.CHECK_PATH,
-    skyline_page.PATH, skyline_page.DATA_PATH, dashboard_page.PATH, dashboard_page.BODY_PATH,
+    skyline_page.PATH, skyline_page.DATA_PATH, river_page.PATH, river_page.DATA_PATH, dashboard_page.PATH, dashboard_page.BODY_PATH,
     rules_page.PATH, rules_page.LIST_PATH, usage_page.PATH, usage_page.CLEAR_PATH, usage_page.PACE_PATH,
     update_page.PATH, updaterun.RUN_PATH,
 }) | frozenset(ABSORBED)
@@ -3821,6 +3933,7 @@ CORE_SUBTREES = (
     "/git/",            # 커밋 화면
     "/merge/",          # 머지 큐 줄·로그(`merge_queue.parse_merge_path`)
     "/projects/",       # 프로젝트 화면·파일(`projects.parse_project_path`)
+    customer_page.PREFIX,       # 고객 하나의 화면과 그 조각(이슈 #20796)
     "/batch/",          # 배치 팀 실행(`/batch/team/<…>/runs`)·`/batch/new`
     "/docs/",           # 문서 묶음 정적 산출(`docs_page`)
     "/sessions/",       # 세션 대화·단계·목록·발사·정리 폼
@@ -3840,6 +3953,7 @@ CORE_SUBTREES = (
     "/talk/",           # 대화 하나와 목록 조각, 새 대화 보내기(이슈 #20544)
     share_page.PATH + "/",      # 공유로 온 파일을 넣을 자리의 목록 조각·확인·보낸 기록과 앱이 가로채는 파일 주소(이슈 #20652)
     "/secret/",         # 비밀값 넣는 화면(이슈 #20726)
+    "/proof-ask/",      # 확인자 띄우기 화면(이슈 #20731)
     "/here/",           # 여기서 묻기 — 묻기·끊기·다시 열기·목록(`herask_run`, 이슈 #20628)
     "/team/",           # 팀 보류
     "/o/",              # 사외 길 안내·`/o/remote-view/`
@@ -3906,6 +4020,7 @@ PLUGINS = plugin_registry.load_all(plugin_registry.Host(
     # 플러그인이 콘솔 값을 받아야 하면 여기 더한다 — 값은 부를 때 이 모듈 전역을 찾는 람다로 두면 테스트가
     # 바꿔 끼운 것이 플러그인 호출에도 그대로 먹는다.
     context={}))
+ui.set_voice(chatstt.ready())     # 받아쓰기 제공자는 플러그인이라 여기서야 안다 — 앱 바로가기 「음성 메시지 — 조수」(이슈 #20347)
 
 
 # 이슈 동작 표(이슈 #737 발견 5) — `/issues/<id>/<동작>` 폼 POST 의 동작 → issues
@@ -4572,6 +4687,7 @@ def _locals_restore(saved):
                 setattr(obj, n, v)
 
 
+@onelook.look()          # 읽기만 한다 — 같은 것은 한 번만 읽는다(이슈 #20853)
 def render_target(key, ctx, q=None, *, adopt_shell=False):
     """미리 짓기 대상 하나를 그린다 → (상태, 본문 str). `key = (경로, 사외 접두 | None, 꼴, 범위)`. 꼴은 크롬 켬 `True`,
     패널 `False`, 한 창 여러 칸의 칸 `"slot"`(이슈 #20088 — 크롬 켬의 한 꼴이다), 폰 단계 칸 `"stage"`(이슈 #20200 판 2 — 역시 크롬 켬의
@@ -4748,7 +4864,7 @@ _PB_OWN_SQL = (
     "SELECT project_id FROM issue_project WHERE issue_id=? ORDER BY 1",
     "SELECT milestone_id FROM issue_milestone WHERE issue_id=? ORDER BY 1",
     "SELECT * FROM team_ask WHERE issue_id=?", "SELECT op_id, state FROM team_pending WHERE issue_id=? ORDER BY 1",
-)
+) + customer_doors.OWN_SQL      # 머리의 고객 줄(이슈 #20796)
 
 
 def _pb_rows(conn, q, iid):
@@ -4869,41 +4985,72 @@ def _pb_detail_key(iid, like):
 # 먼저 내기 시간(`prebuild.first_s`, 이슈 #20669) — 요청마다 읽으니 DB 번호가 그대로면 앞 값을 쓴다(설정 저장도 팀 동기화도 커밋이라 번호가
 # 오른다). 번호와 값은 한 튜플로 갈아 끼우고 잠금 안에서만 만진다.
 _PB_FIRST_LOCK = threading.Lock()
-_PB_FIRST = [(None, 0.0)]
+_PB_FIRST = [(None, 0.0, 0.0)]
 
 
-def _pb_first():
-    """먼저 내기 시간(초) — 끔이거나 못 읽으면 0(#20669 앞의 판정 그대로)."""
+def _pb_times():
+    """(먼저 내기 시간, 오래 안 연 목록을 먼저 낼 나이) 초 — 끔이거나 못 읽으면 0(#20669 앞의 판정 그대로)."""
     dv = changes.dv_key()
     if dv is None:
-        return 0.0                          # DB 번호를 모르면 지어 둔 것을 어차피 안 낸다
+        return 0.0, 0.0                     # DB 번호를 모르면 지어 둔 것을 어차피 안 낸다
     with _PB_FIRST_LOCK:
-        at, v = _PB_FIRST[0]
+        at, *got = _PB_FIRST[0]
     if at == dv:
-        return v
+        return tuple(got)
     try:
         conn = auth.light_connect()
         try:
-            v = float(defaults.get(conn, "prebuild.first_s"))
+            got = tuple(float(defaults.get(conn, k)) for k in ("prebuild.first_s", "prebuild.keep_s"))
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 — 설정을 못 읽어도 화면은 뜬다
-        return 0.0
+        return 0.0, 0.0
     with _PB_FIRST_LOCK:
-        _PB_FIRST[0] = (dv, v)
-    return v
+        _PB_FIRST[0] = (dv, *got)
+    return got
+
+
+def _pb_first():
+    return _pb_times()[0]
+
+
+def _pb_keep():
+    return _pb_times()[1]
+
+
+# 안 여는 동안에도 지어 두는 목록의 열쇠(이슈 #20853) — 콘솔이 다시 떠도(배포가 하루 몇 번이다) 첫 목록이 지어져 있게 캐시 폴더에 남긴다. 지워져도 한 번 기다릴 뿐이다
+_PB_KEPT = "prebuild-kept"
+
+
+def _pb_kept():
+    """앞 콘솔이 남긴 `[(열쇠, 연 때)…]` — 꼴이 지금 열쇠와 다른 것은 버린다."""
+    out = []
+    try:
+        got = cache.load(_PB_KEPT, ttl=float("inf"))
+        for key, at in (got[0] if got else ()):
+            path, base, form, scope_key = key
+            if (isinstance(path, str) and target_kind(path) == "issues" and isinstance(form, (bool, str))
+                    and all(x is None or isinstance(x, str) for x in (base, scope_key))):
+                out.append(((path, base, form, scope_key), float(at)))
+    except (TypeError, ValueError):
+        return []
+    return out
+
+
+def _pb_keep_save(rows):
+    cache.save(_PB_KEPT, [[list(key), at] for key, at in rows])
 
 
 # 화면이 스스로 보내는 기록(이슈 #20669) — 화면에 보이는 것을 바꾸지 않으니 「사람이 눌렀다」로 치지 않는다. 세면 화면을 볼 때마다 지어 둔 것이
 # 모두 버려진다(이틀에 「봤다」 2,168번, 사람의 답 51번). 이슈 목록의 「봤음」 단추(`/issues/<번호>/seen`)는 사람이 누르고 행이 바뀌니 여기 없다.
 # 하나를 빠뜨려도 한 번 더 지을 뿐 옛 화면이 서지는 않는다. 「여기서 묻기」(`/here/ask`)는 답을 흘리는 몇 분 내내 처리 중이라 세면 그동안 아무 화면도
 # 먼저 못 나간다 — 문답은 그 판이 스스로 그리고 이 화면들에는 안 보인다
-_MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push|test/got|files/(?:beat|list|done))|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/seen|/search/open"
-                           r"|/keys/used|/here/ask|/thoughts/seen|/secret/check")
+_MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push|test/got|files/(?:beat|list|done))|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/(?:seen|draft(?:/(?:file|move))?)|/search/open"
+                           r"|/keys/used|/here/ask|/thoughts/seen|/secret/check|/decisions/seen")
 
 
 # 결정 답을 보내는 길 — 화면을 떠나며 보내면(`sendBeacon`) 막혀도 말할 화면이 없다(`_gate_lost_answer`)
-_DECISION_SEND_RE = re.compile(r"/decisions/\d+/(?:answer|defer|reopen)|/issues/\d+/decisions/(?:answers|accept-proposals)")
+_DECISION_SEND_RE = re.compile(r"/decisions/\d+/(?:answer|defer|reopen|flip)|/issues/\d+/decisions/(?:answers|accept-proposals)")
 
 
 def _human_press(path, headers):
@@ -4932,7 +5079,7 @@ def prebuild_manager(spawn=None, *, fp=None, **kw):
     return prebuild.Manager(
         proc, snapshot=_pb_ctx, direct=_pb_direct, ready=target_ready, kick=_pb_kick, busy=cache.refreshing,
         warm=_pb_warm, kind=lambda key: target_kind(key[0]), extra=_pb_extra, detail_key=_pb_detail_key, log=_pb_log,
-        first=_pb_first, **kw)
+        first=_pb_first, **{"keep": _pb_keep, "kept": _pb_kept(), "keep_save": _pb_keep_save, **kw})
 
 
 def _prebuild_start():
@@ -4979,7 +5126,8 @@ def menu_counter(**kw):
     return menucount.Counter({menucount.ISSUES: _menu_issues,
                               menucount.DECISIONS: lambda: _menu_db(menucount.decision_count),
                               menucount.MERGE: lambda: _menu_db(menucount.merge_count),
-                              menucount.TALK: lambda: _menu_db(menucount.talk_count)},
+                              menucount.TALK: lambda: _menu_db(menucount.talk_count),
+                              menucount.TODOS: lambda: _menu_db(menucount.todo_count)},
                              mark=lambda: _menu_db(menucount.issue_mark), lists=menucount.SessionList(),
                              seq=changes.stamp, **kw)
 
@@ -5505,8 +5653,9 @@ class Handler(BaseHTTPRequestHandler):
     def _gate_lost_answer(self, path, iid, found):
         """화면을 떠나며 보낸 결정 답(`sendBeacon`)이 막혔다 — 알릴 화면이 없으니 알림 한 건을 보낸다. 결정은 열린 채다."""
         m = re.match(r"/decisions/(\d+)/", path)
+        flip = path.endswith("/flip")
         # 방금 온 결정 알림과 같은 이슈라 몰림 거르기(`burst`)를 끈다 — 다른 소식이다
-        notify.emit_detail("other", "결정 답을 저장하지 않았다", body=f"비밀값으로 보이는 글이 있다({secretgate.spots(found)}). 결정은 열려 있으니 값을 빼고 다시 답한다",
+        notify.emit_detail("other", "결정 답을 저장하지 않았다", body=f"비밀값으로 보이는 글이 있다({secretgate.spots(found)}). {'정한 것은 그대로니 값을 빼고 다시 뒤집는다' if flip else '결정은 열려 있으니 값을 빼고 다시 답한다'}",
                            url=config.OPS_SVC_BASE + (f"/decisions?d={m[1]}" if m else f"/issues/{iid}" if iid else "/decisions"),
                            issue_id=iid, prio=4, dedup=f"secretgate:{found.sum}", lane="alert", burst=False, backoff=False,
                            about="", gist="비밀값으로 보이는 글이 있어 답을 저장하지 않았다 — 빼고 다시 답한다")
@@ -6101,6 +6250,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
                                  (("Cache-Control", "no-store"),))
                 return
+            elif u.path == river_page.DATA_PATH:
+                # 「최근 2주」의 두 주 하나와 찾기(이슈 #20806) — 읽기만 한다. 옮길 때와 다시 볼 때마다 묻는다. 그래서 감사 줄을 남기지 않는다.
+                # 표로 온 요청은 글 없는 404 다 — 이슈 제목이 남에게 보이지 않게.
+                _REQ.logged = True
+                if config.request_ticket():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                code, got = river_page.json_reply(urllib.parse.parse_qs(u.query, keep_blank_values=True))     # 빈 `find=` 도 찾기다
+                self._send_bytes(code, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                return
             elif u.path == pc_view.DATA_PATH:
                 # PC 탭의 값(이슈 #20228) — 보이는 동안 주기로 묻는다. 그래서 감사 줄을 남기지 않는다(`perf_view.DATA_PATH` 와 같다).
                 # 표로 온 요청은 글 없는 404 다 — PC 주소·표본이 남에게 보이지 않게.
@@ -6236,6 +6396,12 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == skyline_page.PATH:
                 # 이슈 스카이라인(이슈 #20328 판 2) — 셸과 지난 값. 값은 쪽 스크립트가 `/skyline/data` 에서 곧바로 받는다
                 code, body = 200, skyline_page.render_page(auth.page_token(), q)
+            elif u.path == river_page.PATH:
+                # 「최근 2주」 화면(이슈 #20806) — 쪽에 첫 두 주의 제목이 실려, 표로 온 요청에는 위의 JSON 처럼 글 없는 404 다
+                if config.request_ticket():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                code, body = 200, river_page.page_reply(q)
             elif u.path == dashboard_page.BODY_PATH:
                 # 대시보드 본문 — 요청 때마다 tracker.db 를 읽기 전용으로 다시 센다. 예외는 아래 500 으로 떨어지고 셸 자리
                 # (`data-fail`)가 「대시보드를 그리지 못했다」로 바뀐다
@@ -6254,7 +6420,8 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == secretary_board.PATH:
                 # 조수 입구(이슈 #20111 판 3, 시안 결정 10·37) — 안 끝난 임시 조수가 있으면 고르기 화면, 아니면 조수 대화나 시작
                 # 화면으로 302 다. `?repo=<키>` 면 그 저장소 조수(#20243). 아무것도 쓰지 않는다. 사외 길에서도 열린다(폰).
-                code, body, loc = self._secretary_home((q.get("repo") or [None])[0] or None)
+                # 바로가기 「음성 메시지 — 조수」(`?voice=1`, 이슈 #20347)의 녹음은 대화 화면이 시작한다.
+                code, body, loc = self._secretary_home((q.get("repo") or [None])[0] or None, (q.get("voice") or [""])[0] == "1")
                 if loc:
                     self._redirect(loc)
                     return
@@ -6389,6 +6556,9 @@ class Handler(BaseHTTPRequestHandler):
                         code, body = 200, _page(f"프로젝트 조회 실패: {e}",
                                                 title="프로젝트",
                                                 active="/projects")
+            elif u.path.startswith(customer_page.PREFIX):
+                # 고객 하나의 화면(이슈 #20796) — `/body` 는 다시 그린 몸, `/mail` 은 메일을 받은 뒤의 몸이라 몇 초 걸린다
+                code, body = customer_edit.panel(u.path, q) or customer_page.answer(u.path, q, auth.page_token())
             elif u.path.startswith("/batch/team/") and u.path.endswith("/runs"):
                 # 팀 작업 지난 실행(이슈 #20223 판 3, 결정서 P5·P14) — 화면이 펼칠 때 5줄, 「이력 더」에 `limit` 을 키워 묻는다. JSON.
                 jid, action = teamjobs.parse_path(u.path)
@@ -6631,6 +6801,20 @@ class Handler(BaseHTTPRequestHandler):
                 # 사슬 보기 목록 조각(이슈 #1956 D12) — 캐시·자동 갱신 없음, 부를 때마다 `chain_state.open_chains`. 판정
                 # 실패도 200 + 실패 상자(frag.js 는 200 이 아니면 자리를 안 바꾼다). `/issues/` 접두 갈래(숫자 id) 앞에 둔다.
                 code, body = 200, chain_view.render_fragment()
+            elif u.path == stuck_page.PATH:
+                # 막힌 이슈 화면(이슈 #20795) — 쪽은 바로 서고 목록은 아래 조각이 채운다. 셋 다 `/issues/` 접두 갈래(숫자 id) 앞에 둔다.
+                _agents_warm()
+                code, body = 200, stuck_page.render_page()
+            elif u.path == stuck_page.LIST_PATH:
+                # 이슈마다 진단을 읽어 몇 초가 걸린다. 못 읽어도 200 에 까닭 상자다(frag.js 는 200 이 아니면 자리를 안 바꾼다)
+                _agents_warm()
+                code, body = 200, stuck_page.render_list(auth.page_token())
+            elif u.path == stuck_page.JSON_PATH:
+                _agents_warm()
+                code, got = stuck_page.json_reply()
+                self._send_json(code, json.dumps(got, ensure_ascii=False))
+                _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                return
             elif u.path == "/issues/flow":
                 # 작업 흐름 목록 조각(이슈 #1082 태스크 8) — web/flow.js 가 30초마다, 거르기 칸이 치는 대로(`q`, 이슈 #2344)
                 # 받아 간다. `/issues/` 접두 갈래(숫자 id) 앞에 둔다. 실패는 조각 모양 경고 하나(flow.js 는 목록 뿌리가
@@ -6638,8 +6822,9 @@ class Handler(BaseHTTPRequestHandler):
                 # 30초마다 오니 낡은 받기도 여기서 건다(이슈 #20145 판 2 작업 8 — 옛 「지금」 몫).
                 _agents_warm()
                 _kick_stale_fetch()
-                code, body = 200, flow_view.render_list_fragment(auth.page_token(), q=(q.get("q") or [""])[0],
-                                                                  t=flow_view.tab_param(q), asked=flow_view.asked_param(q), pc=flow_view.pc_param(q))
+                with onelook.look():            # 먼저 낸 옛 목록을 고치는 길이다 — 짓기 프로세스를 안 거치니 여기서도 한 번만 읽는다(이슈 #20853)
+                    code, body = 200, flow_view.render_list_fragment(auth.page_token(), q=(q.get("q") or [""])[0], t=flow_view.tab_param(q),
+                                                                     asked=flow_view.asked_param(q), pc=flow_view.pc_param(q))
             elif (u.path.startswith("/issues/") and "/report/" in u.path
                   and parse_report_asset_path(u.path)[0] is not None):
                 # 리포트에 딸린 시안 묶음(이슈 #1216) — 헤더는 REPORT_ASSET_HEADERS 가 SOT.
@@ -6654,7 +6839,10 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 404, _page("없는 시안 — 리포트에 함께 올린 묶음에 그 파일이 없다",
                                             active="/issues")
                 else:
-                    self._send_bytes(200, got[0], got[1], REPORT_ASSET_HEADERS)
+                    # 대역은 상자의 틀 안 문서에 들어가야 스크립트가 만난다 — 먼저 끼우고(이슈 #20827) 띠를 두른다(이슈 #20731)
+                    data = showroute.with_store(got[0]) if got[1].startswith("text/html") else got[0]
+                    data, ctype, more = boxreport.asset(aiid, arid, data, got[1])
+                    self._send_bytes(200, data, ctype, REPORT_ASSET_HEADERS + more)
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), 200)
                     return
@@ -7000,9 +7188,13 @@ class Handler(BaseHTTPRequestHandler):
                                                     session=args["session"], token=token, agents=agents, registry=registry,
                                                     reg_err=reg_err, stamp_in=stamp_in, can_wait=can_wait,
                                                     memo=memo)
-                    code, html = _wait_reply(q, stamp=talk_stamp, draw=talk_draw, look=talk_look)
+                    # 쓰던 글(이슈 #20783) — 본 판(`dv`)과 달라지면 기다림을 끝내고, 지금 판은 머리로만 말한다(조각은 안 흔들린다)
+                    synced, dv = talkdraft.on(), talkdraft.num((q.get("dv") or [""])[0])
+                    code, html = _wait_reply(q, stamp=talk_stamp, draw=talk_draw, look=talk_look,
+                                             stop=(lambda: talkdraft.rev_of(iid) != dv) if synced and dv is not None else None)
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
-                                     (("Cache-Control", "no-store"),))
+                                     (("Cache-Control", "no-store"),
+                                      *((("X-Draft", str(talkdraft.rev_of(iid))),) if synced and code in (200, 304) else ())))
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), code)
                     return
@@ -7183,6 +7375,33 @@ class Handler(BaseHTTPRequestHandler):
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == issuesec.ACTION:
+                    # 결정 카드의 「볼 것」을 카드 안에서 펼쳐 읽는 조각(이슈 #20839) — 읽기만 한다. 없는 절은 없어졌다는 한 줄을 200 으로 낸다
+                    code, html = issues.section_reply(iid, (q.get("at") or [""])[0])
+                    self._send_bytes(code, html.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+                    _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == "around":
+                    # 이슈 둘레 화면(이슈 #20806) — 읽기만 한다. 쪽에 첫 둘레의 제목이 실려, 표로 온 요청에는 아래 JSON 처럼 글 없는 404 다
+                    if config.request_ticket():
+                        self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                        return
+                    code, got = around_page.page_reply(iid)
+                    if code == 302:
+                        self._redirect(f"/issues/{got}/around" + (f"?{u.query}" if u.query else ""))     # 접두는 `send_header` 가 붙인다
+                        return
+                    body = got if code == 200 else _page("없는 이슈", title="이슈", active="/issues")
+                elif iid is not None and action == "around.json":
+                    # 둘레 하나와 찾기 — 점을 누를 때마다(미리 받기까지) 묻는다. 그래서 감사 줄을 남기지 않는다(`skyline_page.DATA_PATH` 와 같다)
+                    _REQ.logged = True
+                    if config.request_ticket():
+                        self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                        return
+                    find = urllib.parse.parse_qs(u.query, keep_blank_values=True).get("find")     # 빈 글도 찾기다
+                    code, got = around_page.json_reply(iid, None if find is None else find[0])
+                    self._send_bytes(code, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
                     return
                 elif iid is None or action:
                     code, body = 404, _page("없는 경로", active="/issues")
@@ -8205,6 +8424,25 @@ class Handler(BaseHTTPRequestHandler):
         return urllib.parse.parse_qs(data.decode("utf-8", "replace"),
                                      keep_blank_values=True)
 
+    def _post_customer(self, u, length):
+        """POST /customers/… — 폼 필드 토큰. 나머지는 `customer_edit.post` 가 정한다."""
+        form = self._read_form(length, json.dumps({"ok": False, "why": "글이 끊겨 왔다. 다시 누른다"}, ensure_ascii=False))
+        if form is None:
+            return
+        go = ""
+        if auth.form_ok((form.get("token") or [""])[0]):
+            code, body, go = customer_edit.post(u.path, form)
+        else:
+            code, body = 403, json.dumps({"ok": False, "why": "토큰 불일치"}, ensure_ascii=False)
+        if go:
+            code = 302
+            self.send_response(code)
+            self.send_header("Location", ui.url(go))
+            self.end_headers()
+        else:
+            self._send_json(code, body)
+        _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
     def _post_api_secret_take(self, u, length):
         """POST /api/secret/take — `bin/secret-run` 이 명령에 넣을 값을 받아 간다(이슈 #20726). 헤더 토큰은 표가 이미 쟀다.
         폼 칸은 `issue`·`name`·`cmd`(명령의 첫 낱말). 사외 길에서는 없는 주소다. 감사 줄에는 경로만 남는다."""
@@ -9154,6 +9392,45 @@ class Handler(BaseHTTPRequestHandler):
         self._send_bytes(code, html.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
         _log("GET", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
+    def _get_proof_ask(self, u, q):
+        """GET /proof-ask/<결정 번호> — 확인자 띄우기 화면(이슈 #20731). 되살린 화면이 옛 발사문을 보이지 않게 늘 `no-store` 다. 직접 답했으니 None."""
+        code, html = proof_page.handle_get(int(proof_page.PATH_RE.fullmatch(u.path)[1]), auth.page_token(), moved=bool(q.get("moved")))
+        self._send_bytes(code, html.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+        _log("GET", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _get_proof_told(self, u, q):
+        """GET /issues/<id>/proof-ask[/<회차>/<캡처>] — 청한 확인의 지금과 캡처(이슈 #20731). 직접 답했으니 None."""
+        iid, n, name = proof_page.TOLD_RE.fullmatch(u.path).groups()
+        code, ctype, data = proof_page.handle_told(int(iid), self._req_src()[2], int(n or 0), name)
+        self._send_bytes(code, data, ctype, _NOSNIFF + (("Cache-Control", "no-store"),))
+        _log("GET", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_proof_press(self, u, length):
+        """POST /proof-ask/<결정 번호> — 확인자 띄우기·안 띄우기(이슈 #20731). 사람 화면만이고 명령과 세션의 머리를 단 요청은 403 이다."""
+        did, form = int(proof_page.PATH_RE.fullmatch(u.path)[1]), self._gate_form(length)
+        if form is None:
+            code, body = 400, _page("본문이 끊겼거나 폼이 아니다 — 아무것도 하지 않았다")
+        elif not auth.form_ok(form.get("token", "")):
+            code, body = 403, _page("토큰 불일치")
+        elif not self._gate_by_hand():
+            code, body = 403, _page(proof_page.proofask.HAND_ONLY)
+        else:
+            code, body = proof_page.handle_post(did, form, auth.page_token())
+        if code == 303:
+            self.send_response(303)
+            self.send_header("Location", body)
+            self.end_headers()
+        else:
+            self._send(code, body)
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_proof_ask(self, u, length):
+        """POST /issues/<id>/proof-ask — 항목표를 받아 카드를 올린다(이슈 #20731). 헤더 토큰은 표가 이미 쟀다(`_run_post_route`)."""
+        data = self.rfile.read(length) if length else b""
+        code, obj = (400, {"error": "본문이 끊겼다 — 청하지 않았다"}) if len(data) != length else issues.handle_proof_ask(parse_issue_path(u.path)[0], data)
+        _log("POST", self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
     def _post_secret(self, u, length):
         """POST /secret/<결정 번호> — 값 넣기·안 넣기·지우기(이슈 #20726). multipart 만 받는다. 되면 303 으로 같은 화면, 거절이면 그 코드로
         화면을 다시 그린다. 응답과 감사 줄에는 온 글을 싣지 않는다."""
@@ -9228,8 +9505,8 @@ class Handler(BaseHTTPRequestHandler):
         if not auth.form_ok((fields.get("token") or [""])[0]):
             self._sessionchat_reply(iid, want_json, 403, {"error": "토큰 불일치"})
             return
-        code, obj = sessionchat_send(
-            iid, fields, [f for f in ffiles if f["name"] == "img"])
+        code, obj = _drafted(iid, fields, [f for f in ffiles if f["name"] == "img"],
+                             lambda fields, files: sessionchat_send(iid, fields, files))
         self._sessionchat_reply(iid, want_json, code, obj)
 
     def _post_sessionchat_voice(self, u, length):
@@ -9268,7 +9545,8 @@ class Handler(BaseHTTPRequestHandler):
         if not auth.form_ok((fields.get("token") or [""])[0]):
             self._relay_json(u.path, 403, {"error": "토큰 불일치"})
             return
-        code, obj = forcerelay.handle_post(iid, fields, [f for f in ffiles if f["name"] == "img"])
+        code, obj = _drafted(iid, fields, [f for f in ffiles if f["name"] == "img"],
+                             lambda fields, files: forcerelay.handle_post(iid, fields, files))
         self._relay_json(u.path, code, obj)
 
     def _post_talk_new(self, u, length):
@@ -9329,7 +9607,10 @@ class Handler(BaseHTTPRequestHandler):
             code, obj = 403, {"ok": False, "error": "토큰 불일치"}
         else:
             iid, op = plainchat.op_path(u.path)
-            code, obj = plainchat.handle_op(iid, op, fields, files)
+            if op in plainchat.FILE_OPS:     # 글 칸의 글이 나가는 두 동작이다(`web/plainops.js` `sendHere`)
+                code, obj = _drafted(iid, fields, files, lambda fields, files: plainchat.handle_op(iid, op, fields, files), name="files")
+            else:
+                code, obj = plainchat.handle_op(iid, op, fields, files)
             if obj.get("ok") and op in plainchat.LAUNCH_OPS:
                 invalidate_agents()          # `_post_talk_new` 와 같은 까닭
         self._relay_json(u.path, code, obj)
@@ -9452,8 +9733,9 @@ class Handler(BaseHTTPRequestHandler):
         elif not auth.form_ok((fields.get("token") or [""])[0]):
             code, obj = 403, {"error": "토큰 불일치"}
         else:
-            code, obj = sessionchat_act(sessionchat_move_iid(u.path), "mine/move", fields,
-                                        files=[f for f in files if f["name"] == "img"])
+            iid = sessionchat_move_iid(u.path)
+            code, obj = _drafted(iid, fields, [f for f in files if f["name"] == "img"],
+                                 lambda fields, files: sessionchat_act(iid, "mine/move", fields, files=files))
         self._relay_json(u.path, code, obj)
 
     def _post_talk_op(self, u, length):
@@ -9485,6 +9767,92 @@ class Handler(BaseHTTPRequestHandler):
             self._send_bytes(code, b"", None, (("Cache-Control", "no-store"),))
             return      # 보는 탭 하나가 15초마다 보낸다(시간당 240줄) — 감사 로그 ops.log 에는 거절만 남긴다
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _get_talk_draft(self, u, q):
+        """GET /issues/<id>/talk/draft?rev=&wait=1(이슈 #20783) — 쓰던 글의 지금 상태, `rev` 와 같으면 304. `wait=1` 이면 달라질 때까지
+        20초 잠들어 기다린다. 아무것도 쓰지 않는다. 설정이 꺼졌으면 빈 상태에 `off` 를 실어 곧바로 답한다. 직접 답했으니 None."""
+        iid, _op = talk_draft_op(u.path)
+        rev = talkdraft.num((q.get("rev") or [""])[0])
+        if not talkdraft.on():
+            obj = {**talkdraft.NOTHING, "off": True}
+        elif (q.get("wait") or [""])[0] == "1" and rev is not None:
+            obj = talkdraft.wait(iid, rev)
+        else:
+            obj = talkdraft.look(iid)
+            obj = None if obj["rev"] == rev else obj
+        code = 304 if obj is None else 200
+        self._send_bytes(code, b"" if obj is None else json.dumps(obj).encode("ascii"), "application/json; charset=utf-8",
+                         (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")))
+        _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _get_talk_draft_file(self, u, q):
+        """GET /issues/<id>/talk/draft/file/<d…>[?small=1](이슈 #20783) — 그림은 인라인(`_send_image`, `/file/<fid>/img` 와 같은 머리), 그 밖은
+        내려받기다. 직접 답했으니 None."""
+        m = _TALK_DRAFT_FILE_RE.fullmatch(u.path)
+        got = talkdraft.file(int(m[1]), m[2], small=(q.get("small") or [""])[0] == "1")
+        code = 200 if got else 404
+        if got is None:
+            self._send(404, _page("없는 첨부 — 뺐거나 지워졌다", active="/issues"))
+        elif not self._send_image(got[0]):
+            self._send_bytes(200, got[0], headers=issue_file_view.download_headers(got[1], 0))
+        _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _draft_answer(self, u, run):
+        """쓰던 글을 적는 세 길의 답 — 못 적었으면 500 과 까닭이다(화면은 기기에 든 채 다시 올린다). 치는 동안 2초마다 오는 요청이라 감사 줄은
+        거절에만 남긴다(`/talk/seen` 과 같다)."""
+        try:
+            code, obj = run()
+        except (OSError, sqlite3.Error) as e:
+            code, obj = 500, {"error": f"쓰던 글을 두지 못했다({type(e).__name__})"}
+        self._send_bytes(code, json.dumps(obj).encode("ascii"), "application/json; charset=utf-8",
+                         (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        if code != 200:
+            _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+        talkdraft.tidy()
+
+    def _draft_form(self, length):
+        """폼 → (칸들, None) 또는 (None, 거절). 토큰은 폼 필드라 여기서 잰다. 빈 칸을 살린다 — 지운 글과 안 실린 글은 다르다(`talkdraft.move`)."""
+        data = self.rfile.read(length) if length else b""
+        if len(data) != length:
+            return None, (400, {"error": "본문이 끊겼다"})
+        form = {k: v[0] for k, v in urllib.parse.parse_qs(data.decode("utf-8", "replace"), keep_blank_values=True).items()}
+        return (form, None) if auth.form_ok(form.get("token", "")) else (None, (403, {"error": "토큰 불일치"}))
+
+    def _post_talk_draft(self, u, length):
+        """POST /issues/<id>/talk/draft(이슈 #20783) — 칸 `d` 가 JSON 이다. 몸통은 `talkdraft.write` 하나다."""
+        form, no = self._draft_form(length)
+
+        def run():
+            try:
+                d = json.loads(form.get("d", ""))
+            except (ValueError, RecursionError):
+                return 400, {"error": "d 가 JSON 이 아니다"}
+            return talkdraft.write(talk_draft_op(u.path)[0], d)
+        self._draft_answer(u, lambda: no or run())
+
+    def _post_talk_draft_move(self, u, length):
+        """POST /issues/<id>/talk/draft/move(이슈 #20783) — 칸 `to`(조수 번호)·`rev`·`text`. 몸통은 `talkdraft.move` 하나다."""
+        form, no = self._draft_form(length)
+
+        def run():
+            to, rev = talkdraft.num(form.get("to")), talkdraft.num(form.get("rev"))
+            if to is None or rev is None:
+                return 400, {"error": "to 나 rev 가 수가 아니다"}
+            return talkdraft.move(talk_draft_op(u.path)[0], to, rev, form.get("text"))
+        self._draft_answer(u, lambda: no or run())
+
+    def _post_talk_draft_file(self, u, length):
+        """POST /issues/<id>/talk/draft/file(이슈 #20783) — multipart `token`·`f`. 몸통은 `talkdraft.upload` 하나다."""
+        data = self.rfile.read(length) if length else b""
+        fields, files = issue_file.parse_multipart(data, self.headers.get("Content-Type", "")) if len(data) == length else (None, None)
+        got = next((f for f in files or () if f["name"] == "f"), None)
+        if fields is None:
+            no = 400, {"error": "본문이 끊겼거나 multipart 폼이 아니다"}
+        elif not auth.form_ok((fields.get("token") or [""])[0]):
+            no = 403, {"error": "토큰 불일치"}
+        else:
+            no = None if got else (400, {"error": "파일(f)이 없다"})
+        self._draft_answer(u, lambda: no or talkdraft.upload(talk_draft_op(u.path)[0], got["filename"], got["data"]))
 
     def _post_repo_scope(self, u, length):
         """POST /scope(이슈 #20179 판 4) — 이 기기의 보는 저장소를 쿠키로 기억한다. 폼 `repo`(낱말 — `scope.parse`)·`token`.
@@ -9544,19 +9912,27 @@ class Handler(BaseHTTPRequestHandler):
                          (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
-    def _post_keys_used(self, u, length):
-        """POST /keys/used — 키 사용 날 한 줄(이슈 #2346). 토큰은 본문 필드다. 본문은 multipart(`sendBeacon(FormData)`)
-        또는 urlencoded. 응답 JSON 은 beacon 이 읽지 않는다 — 대체 길(fetch)과 시험이 읽는다."""
+    def _mark_form(self, length):
+        """화면이 스스로 보내는 기록의 본문 → 칸 하나를 읽는 함수. multipart(`sendBeacon(FormData)`) 또는 urlencoded 다."""
         data = self.rfile.read(length) if length else b""
         ctype = self.headers.get("Content-Type", "")
         if ctype.startswith("multipart/form-data"):
-            form, _files = issue_file.parse_multipart(data, ctype)
-            form = form or {}
+            form = issue_file.parse_multipart(data, ctype)[0] or {}
         else:
             form = urllib.parse.parse_qs(data.decode("utf-8", "replace"))
+        return lambda k: (form.get(k) or [""])[0]
 
-        def one(k):
-            return (form.get(k) or [""])[0]
+    def _post_decisions_seen(self, u, length):
+        """POST /decisions/seen — 저녁 한 장에서 본 결정(이슈 #20794). 토큰은 본문 필드다."""
+        one = self._mark_form(length)
+        code, obj = decisions.handle_seen(one("dids")) if auth.form_ok(one("token")) else (403, {"error": "토큰 불일치"})
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_keys_used(self, u, length):
+        """POST /keys/used — 키 사용 날 한 줄(이슈 #2346). 토큰은 본문 필드다. 응답 JSON 은 beacon 이 읽지 않는다 — 대체 길(fetch)과
+        시험이 읽는다."""
+        one = self._mark_form(length)
         if not auth.form_ok(one("token")):
             code, obj = 403, {"error": "토큰 불일치"}
         else:
@@ -10716,6 +11092,19 @@ class Handler(BaseHTTPRequestHandler):
                         _log("POST", self.path,
                              bool(self.headers.get("X-Watchdog-Token")), 302)
                         return
+            elif u.path.endswith("/settle") and u.path.startswith("/issues/"):
+                # 묻지 않고 정하기(이슈 #20794) — 세션 셸이 첫 줄을 읽으니 거절도 평문이다.
+                provided = (form.get("token") or [""])[0]
+                iid, _action = parse_issue_path(u.path)
+                if not auth.form_ok(provided):
+                    code, body = 403, "토큰 불일치"
+                elif iid is None:
+                    code, body = 404, "없는 경로"
+                else:
+                    code, body = issues.handle_settle(iid, form, self._req_src()[2])
+                _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                self._send_plain(code, body)
+                return
             elif (u.path.endswith("/wait-decision")
                   and u.path.startswith("/issues/")):
                 # 결정 재개 표식(이슈 #580) — CLI 와 두 화면의 토글이 같은 폼
@@ -10758,6 +11147,14 @@ class Handler(BaseHTTPRequestHandler):
                     iid, action = parse_issue_path(u.path)
                     if iid is None:
                         code, body = 404, _page("없는 경로")
+                    elif (form.get("fmt") or [""])[0] == "json" and (form.get("quick") or [""])[0] == "1":
+                        # 화면을 떠나지 않는 한 번 누름(이슈 #20795) — 띄우는 길은 아래와 같고 이번 누름의 결과를 JSON 으로 답한다
+                        code, obj = issues.handle_session_press(iid, form)
+                        invalidate_agents()
+                        changes.begin()         # 방금 쓴 것까지 센 번호 — 화면이 제 쓰기를 「새 변경」으로 읽지 않게 한다(web/fresh.js `adopt`)
+                        _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                        self._send_json(code, json.dumps({**obj, "fresh": list(changes.stamp())}, ensure_ascii=False))
+                        return
                     elif (form.get("fmt") or [""])[0] == "json":
                         # 새 이슈 판의 띄우기 이어 하기(이슈 #2344 판 3, 문항 7) — 설정 기본값으로 띄우고 JSON 으로 답한다
                         code, obj = issues.handle_session_json(iid, form)
@@ -10988,10 +11385,16 @@ class Handler(BaseHTTPRequestHandler):
                 # 새던 자리다(parse_issue_path·batch.parse_batch_path 가 같은
                 # 교훈을 남겼다).
                 provided = (form.get("token") or [""])[0]
+                did, action = decisions.parse_decision_path(u.path)
+                if action == "flip":
+                    # 세션이 정한 것을 뒤집기(이슈 #20794) — 화면이 그 자리에서 읽는 JSON 이다(거절과 403 까지)
+                    code, got = decisions.handle_flip(did, form) if auth.form_ok(provided) else (403, {"error": "토큰 불일치"})
+                    self._send_json(code, json.dumps(got, ensure_ascii=False))
+                    _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
                 if not auth.form_ok(provided):
                     code, body = 403, _page("토큰 불일치")
                 else:
-                    did, action = decisions.parse_decision_path(u.path)
                     loc = ""
                     if did is None:
                         code, body = 404, _page("없는 경로")
@@ -11440,8 +11843,8 @@ class Handler(BaseHTTPRequestHandler):
         reg, _reg_err = _registry_shown()
         return secretary_board.board(conn, next_action.reader(conn, auth.acting_user()), reg, time.time())
 
-    def _secretary_home(self, repo=None):
-        """GET /secretary[?repo=<키>] → (code, body, 302 목적지). 갈 곳은 `secretary_board.dest` 하나가 정한다(결정 10·37) —
+    def _secretary_home(self, repo=None, voice=False):
+        """GET /secretary[?repo=<키>] → (code, body, 302 목적지). `voice` 는 `?voice=1` 을 조수 대화로 잇는다(이슈 #20347). 갈 곳은 `secretary_board.dest` 하나가 정한다(결정 10·37) —
         `repo` 가 있으면 그 저장소 조수의 대화나 그 저장소의 시작 화면이다(이슈 #20243). 없으면 판을 한 번 지어 `dest` 에 넘긴다 —
         단추(`web/secretary.js`)가 읽는 판의 `sec` 와 같은 조수로 가고(볼 것이 가장 늦게 생긴 조수 포함), 고르기 화면도 그 판으로 그린다."""
         conn = tracker.connect()
@@ -11454,8 +11857,8 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         if kind == "go":
-            return 302, "", loc
-        return 200, secretary_board.render_pick(auth.page_token(), b if b is not None else self._secretary_state()), ""
+            return 302, "", loc + "?voice=1" if voice and _SEC_TALK_RE.fullmatch(loc) else loc
+        return 200, secretary_board.render_pick(auth.page_token(), b if b is not None else self._secretary_state(), voice), ""
 
     def _record_view(self, iid):
         """사람이 이슈 상세나 그 이슈의 리포트를 연 GET 이면 열람 시각을 적는다(이슈 #1327 결정 6, B4). 토큰 머리
@@ -11507,6 +11910,7 @@ def main():
     mymenu.apply_site_hide()
     _factory_sweep()    # 공장값과 같은 옛 설정 행·메뉴 이름 지우기(이슈 #20509) — 공장 이름을 알아야 해 플러그인을 실은 뒤, 요청 전
     _temp_recover()     # 임시 조수 「띄우는 중」 정리(이슈 #20111 판 3) — 대기 일 고리와 요청보다 먼저
+    _flip_recover()     # 전하다 남은 뒤집기 정리(이슈 #20794) — 요청보다 먼저
     chathold.DEPS = _hold_deps      # 들고 있던 글을 콘솔의 목록 캐시로 넘긴다(이슈 #20705) — 넘기기 정리가 글을 되돌리기 전에
     _voice_recover()    # 받아쓰던 음성 메시지의 일 다시 넣기(이슈 #20346) — 같은 까닭
     _relay_recover()    # 넘기는 중에 내려간 relay 행 정리·받아 둔 글 넘기기(이슈 #20300) — 같은 까닭으로 대기 일 고리보다 먼저

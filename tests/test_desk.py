@@ -48,6 +48,8 @@ def _reset(monkeypatch):
 def test_screen_key():
     assert desk.screen_key("/issues/20060", MENU) == "issue"
     assert desk.screen_key("/issues/20060/talk", MENU) == "issue"
+    assert desk.screen_key("/issues/20060/around", MENU) == "issue"      # 이슈 둘레(#20806) — 새로 읽어도 그림이 남는다
+    assert desk.screen_key("/issues/20060/around.json", MENU) is None
     assert desk.screen_key("/issues/20060/att/x", MENU) is None     # 첨부·리포트 같은 하위 주소는 셸에 싸지 않는다
     assert desk.screen_key("/issues/20060/report/3", MENU) is None
     assert desk.screen_key("/issues/20060/talk/x", MENU) is None

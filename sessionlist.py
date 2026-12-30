@@ -86,6 +86,7 @@ class Round(NamedTuple):
     label: str = ""          # 발사 기록의 표시 이름(`issue_session.tmux`) — 수리 세션은 `merge-<큐>-<브랜치>`(이슈 #20277)
     pc: str = ""             # 그 세션이 있는 다른 PC, 이 PC 면 빈 글(이슈 #20676)
     moved: str = ""          # 그 이슈를 옮겨 이어 가는 PC 의 이름 — 옮겨 간 회차에만 있다
+    drv: str = ""            # Claude 밖 구동기의 이름, Claude 면 빈 글
 
 
 def rounds_of(conn, iid):
@@ -119,7 +120,7 @@ def rounds_of(conn, iid):
         chain = chain + 1 if r.get("origin") == "inherit" else 0
         out.append(Round(iid, n, chain + 1, r.get("bg_id") or "", r.get("claude_sid") or "",
                          r.get("origin") or "launch", r["created"],
-                         mine[n]["created"] if n < len(mine) else "", r.get("tmux") or "", r.get("pc") or "", to if movedrow.left(r, away) else ""))
+                         mine[n]["created"] if n < len(mine) else "", r.get("tmux") or "", r.get("pc") or "", to if movedrow.left(r, away) else "", r.get("driver") or ""))
     return out
 
 
@@ -449,8 +450,7 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
     ours = mine is None or mine(rnd.bg)
     idle = bool(live) and reg.get("status") == "idle" and driver.name_of(conn, rnd.sid or rnd.bg) != driver.CLAUDE
     # 다른 구동기의 행은 쉬어도 `state` 가 `working` 이고(`driver` 계약) 백그라운드 작업 칸이 없다 — `idle` 이 곧 턴을 마친 것이다
-    flight = (job.get("inFlight") or {}) if isinstance(job, dict) else {}
-    halt = bool(live) and isinstance(job, dict) and reg.get("status") == "idle" and not flight.get("tasks") and not flight.get("queued")
+    halt = bool(live) and isinstance(job, dict) and reg.get("status") == "idle" and not claude_run.in_flight(job)
     rest = free and (idle or (jst == "done" and halt))
     term = _term_of(rnd, reg) if live and sessguard.in_terminal(reg) else None
     if term and free:
@@ -495,7 +495,7 @@ def _closed(conn, rnd, issue):
 # 이슈 상세 까닭 줄과 같은 말로 적게 둔다(이슈 #1487).
 _WAIT_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림",
               "wait:decision": "결정 기다림", "wait:slot": "자리 기다림",
-              "wait:acct": "계정 여유 기다림", "wait:pc": "다른 PC 대기",
+              "wait:acct": "계정 여유 기다림", "wait:api": "API 자리 기다림", "wait:pc": "다른 PC 대기",
               tracker.NO_LAUNCH_TAG: "사람이 띄울 판"}
 ENDED_DAYS, MORE_DAYS = 3, 14
 LIST_TTL_S = 10
@@ -1049,6 +1049,8 @@ def _row(conn, c, now, cwd="", name=""):
     if v.kind == "decision":
         # 열린 결정이 없었다면의 판정(이슈 #20762) — 결정은 세션이 일하면서도 열려 있어, 이슈 목록이 도는 것과 멈춘 것을 이것으로 가른다
         row["under"] = list(verdict(sig._replace(open_decisions=())))
+    if rnd.drv:
+        row["drv"] = rnd.drv
     if sig.pc or rnd.pc:
         row["pc"] = sig.pc or rnd.pc        # 닿는지는 캐시 밖에서 잰다(`with_pcs`)
     if rnd.iid is None:
@@ -1184,6 +1186,7 @@ def list_rows_with_hidden(conn, *, now=None, more=False):
     live_bgs = {r["bg"]: r for r in registry or ()}
     bgs = list(tracker.session_bgs_since(conn, _iso(now - dt.timedelta(days=MORE_DAYS))))
     bgs += [b for b in live_bgs if b not in bgs]
+    drvs = tracker.drivers_of_bgs(conn, live_bgs) if live_bgs else {}        # 이슈 없는 회차의 것 — 회차 행이 없어 발사 원장에서 한 번에 읽는다
     rounds, issues, cand = {}, {}, []
     for bg in bgs:
         iid = primary_issue(conn, bg)
@@ -1198,7 +1201,7 @@ def list_rows_with_hidden(conn, *, now=None, more=False):
                 continue
         # 이슈가 없거나, 주 이슈에 회차가 없는 세션(배치 잡이 띄운 세션 — 이슈 #1031). 살아 있을 때만 행이다.
         if bg in live_bgs:
-            rnd = Round(None, 0, 0, bg, live_bgs[bg]["sid"], "", "", "")
+            rnd = Round(None, 0, 0, bg, live_bgs[bg]["sid"], "", "", "", drv=drvs.get(bg, ""))
             cand.append((rnd, None, [rnd]))
     # 이슈 행은 전 회차 합을 내므로 그 이슈의 모든 회차 세션을 한 번에 묻는다(이슈 #20209)
     mangru = sessionref_by_id(list(dict.fromkeys(s for rnd, _i, mine in cand for s in mine_sids(mine, rnd))))
@@ -1270,7 +1273,7 @@ def context_for(conn, key, *, now=None):
     live = next((r for b, r in live_bgs.items() if b.startswith(key)), None)
     if live is None:
         return None
-    rnd = Round(None, 0, 0, live["bg"], live["sid"], "", "", "")
+    rnd = Round(None, 0, 0, live["bg"], live["sid"], "", "", "", drv=tracker.driver_of_bg(conn, live["bg"]))
     mangru = sessionref_by_id([rnd.sid] if rnd.sid else [])
     return _context(conn, rnd, None, [rnd], registry=registry, live_bgs=live_bgs,
                     mangru=mangru, now=pcmark.as_of(live.get("pc"), now), owner=_mine(conn)), notes
@@ -1338,7 +1341,7 @@ def _row_html(r, open_html=None):
             f'<div class="sl-row" role="button" tabindex="0" aria-expanded="{"true" if op else "false"}">'
             f'{dot}<span class="sl-t" data-wd-name>{head}</span>'
             f'<span class="sl-cost"{cost_title}>{ui.esc(r["cost"])}</span>'
-            f'<span class="sl-s">{"" if lost else pcmark.label(r.get("pc"))}{ui.esc(nth)}{status}</span>'
+            f'<span class="sl-s">{"" if lost else pcmark.label(r.get("pc"))}{ui.driver_mark(r.get("drv"))}{ui.esc(nth)}{status}</span>'
             f'<span class="sl-run">{ui.esc(r["run"])}</span>'
             f'<span class="sl-bar">{bar}</span></div>'
             + (f'<div class="sl-ex">{open_html}</div></div>' if op else '<div class="sl-ex" hidden></div></div>'))
@@ -1545,6 +1548,12 @@ def list_taken():
     부른다 — 그 사이 새로 모아도 더 이른 시각이라 「모른다」 쪽으로만 틀린다."""
     hit = cache.load("sl-list-0", ttl=float("inf"))
     return None if hit is None else dt.datetime.now() - dt.timedelta(seconds=hit[1] + ASSEMBLE_SLACK_S)
+
+
+def list_old():
+    """세션 목록 캐시가 신선 기한(`LIST_TTL_S`)을 넘겼거나 없는가 — 파일만 읽는다. 목록을 읽기 **전에** 부른다. 읽고 나면 뒤 갱신이
+    이미 새 값을 썼을 수 있다."""
+    return cache.load("sl-list-0", ttl=LIST_TTL_S) is None
 
 
 def _list_stat():
@@ -1903,6 +1912,10 @@ def handle_launch(form):
         if held:
             # 옮기는 중(이슈 #1165 A8) — 어느 발사 길로도 띄우지 않는다. 글 한 줄은 지금 그대로다.
             return 409, held, ""
+        import newround    # 함수 안 — newround 가 issues 를 싣는다
+        if talk and newround.retry(conn, iid):
+            # 대화에서 보낸 글의 새 회차가 안 떴던 것이다(이슈 #20808) — 받아 둔 글을 들고 같은 길로 다시 띄운다
+            return 200, "", f"/issues/{iid}/talk"
         opts = issues.manual_launch_opts(conn, iid, issue, carry=True)
         try:                    # 단추가 말한 PC(이슈 #20676) — 칸이 없으면 앞 회차가 돈 PC 다
             opts["pc"] = dispatch.pick_pc(conn, (form.get("pc") or [""])[0], iid)

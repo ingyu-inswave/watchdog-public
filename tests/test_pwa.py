@@ -10,6 +10,8 @@ import os
 import struct
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import console  # noqa: E402
 import ui  # noqa: E402
@@ -62,6 +64,37 @@ def test_shortcuts_follow_the_nav_instead_of_a_second_hand_written_list():
     assert got == [("조수", "/secretary")] + [(label, path) for path, label, _ic in ui.NAV][:3]
     # 「지금」(`/`)이 메뉴에서 빠져도(#20145 판 2) 넷이다 — `/` 는 start_url 이라 바로가기에 서지 않는다
     assert len(got) == 4 and all(url != "/" for _n, url in got)
+
+
+@pytest.fixture
+def voice():
+    ui.set_voice(True)
+    yield
+    ui.set_voice(False)
+
+
+def test_voice_adds_the_second_shortcut_and_drops_one_of_my_menu(voice):
+    """음성을 받을 수 있으면 조수 다음에 「음성 메시지 — 조수」가 서고 내 메뉴 칸은 둘이 된다(이슈 #20347, 시안 판단 54)."""
+    got = [(s["name"], s["url"]) for s in ui.MANIFEST["shortcuts"]]
+    assert got == [("조수", "/secretary"), ("음성 메시지 — 조수", "/secretary?voice=1")] + [(label, path) for path, label, _ic in ui.NAV][:2]
+    assert [s["url"] for s in ui.manifest("/wd")["shortcuts"]][:2] == ["/wd/secretary", "/wd/secretary?voice=1"]
+    assert _manifest_of(ui.MANIFEST_URL)["shortcuts"] == ui.MANIFEST["shortcuts"]
+
+
+def test_set_voice_off_restores_and_repeats_do_nothing():
+    off = [s["url"] for s in ui.MANIFEST["shortcuts"]]
+    url = ui.MANIFEST_URL
+    ui.set_voice(False)
+    assert ui.MANIFEST_URL == url
+    try:
+        ui.set_voice(True)
+        on = ui.MANIFEST_URL
+        m = ui.MANIFEST
+        ui.set_voice(True)
+        assert ui.MANIFEST is m and ui.MANIFEST_URL == on != url
+    finally:
+        ui.set_voice(False)
+    assert [s["url"] for s in ui.MANIFEST["shortcuts"]] == off and ui.MANIFEST_URL == url
 
 
 def test_icons_are_served_and_are_the_size_they_claim():
@@ -422,6 +455,20 @@ def test_outside_assets_are_cached_per_prefix():
     finally:
         config.set_request_base(None)
     assert a == b and a[0] != ui.MANIFEST_URL and a[1] != ui.SHELL_CSS_URL     # 사외 한 벌, 사내와 다른 내용주소
+
+
+def test_set_voice_rebuilds_the_outside_manifest():
+    """도메인으로 깐 앱의 바로가기도 음성 켬끔을 따른다 — 접두마다 캐시한 manifest 를 비운다(이슈 #20347)."""
+    config.set_request_base(OUTSIDE)
+    try:
+        before = _manifest_of(ui.manifest_url())["shortcuts"]
+        ui.set_voice(True)
+        after = _manifest_of(ui.manifest_url())["shortcuts"]
+    finally:
+        ui.set_voice(False)
+        config.set_request_base(None)
+    assert OUTSIDE + "/secretary?voice=1" not in [s["url"] for s in before]
+    assert after[1] == {"name": "음성 메시지 — 조수", "url": OUTSIDE + "/secretary?voice=1"}
 
 
 def test_set_mine_clears_prefix_cache(monkeypatch):

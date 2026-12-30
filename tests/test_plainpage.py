@@ -7,6 +7,7 @@ import sqlite3
 import pytest
 
 import claude_run
+import driver
 import plainchat
 import plainlist
 import plainpage
@@ -397,3 +398,10 @@ def test_form_post_from_that_note_opens_the_conversation_without_a_script(conn, 
                                body=f"token={auth.page_token()}&sid={sid}".encode())
     assert st == 303 and re.fullmatch(r"/talk/\d+", h["location"])
     assert conn.execute("SELECT COUNT(*) FROM plain_chat WHERE nonce=?", (f"out:{sid}",)).fetchone()[0] == 1
+
+
+def test_effort_cells_carry_the_levels_only_another_driver_takes():
+    """다른 구동기의 모델만 받는 단계는 Claude 의 다섯 단계 뒤에 선다. Claude 만이면 다섯 그대로다."""
+    claude, mini = driver.Row("opus", "Opus", "claude", ("low", "max")), driver.Row("mini", "mini", "api", ("minimal", "low"))
+    cells = lambda *rows: re.findall(r'data-effort="([^"]*)"', plainpage._efforts("low", rows))
+    assert cells(claude) == list(plainpage._levels()) and cells(claude, mini) == [*plainpage._levels(), "minimal"]

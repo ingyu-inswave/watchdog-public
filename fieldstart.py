@@ -200,7 +200,7 @@ def _check_repo(conn, repo, row):
         if not key:
             raise Refused(NO_FIELD_REPO, 409)
     try:
-        repos.check_pick(conn, key)
+        repos.check_pick(conn, key, LAUNCH_OPTS["model"])
     except repos.PickRefused as e:
         kept = row is not None and e.code == 409
         raise Refused(repo_pick.refusal_text(e, "아무것도 바꾸지 않았다" if kept else "아무것도 만들지 않았다"), e.code) from None

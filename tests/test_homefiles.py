@@ -36,6 +36,7 @@ INDIRECT = {
     "pcs-net.json": ("pcnet.py", 'FILE = "pcs-net.json"'),
     "tracker.db.*.lock": ("plainchat.py", '{tracker.DB_PATH}.talk.'),
     "usage.db.lock": ("usagescan.py", 'config.USAGE_DB_PATH + ".lock"'),
+    "talk-draft": ("talkdraft.py", 'DIR_NAME = "talk-draft"'),
     "viewing.json": ("viewing.py", '"viewing.json"'),
     "remote-view": ("remoteview.py", 'os.path.dirname(tracker.DB_PATH), "remote-view"'),
 }

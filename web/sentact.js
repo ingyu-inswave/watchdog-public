@@ -326,7 +326,7 @@
     function source(ctx, rec){
       var mid = rec ? (rec.mid && /^[\w-]+$/.test(rec.mid) && rec.state !== 'up' ? rec.mid : '') : ctx.mid || '';
       if (mid) return {mid: mid};
-      if (rec) return rec.state === 'bad' ? {local: {text: rec.text, kf: rec.kf, files: rec.files, sid: rec.sid}, rec: true} : {wait: true};
+      if (rec) return rec.state === 'bad' ? {local: {text: rec.text, kf: rec.kf, files: rec.files, sid: rec.sid, n: rec.n, dr: rec.dr}, rec: true} : {wait: true};
       return {local: api.parts(), compose: true};
     }
     function about(ctx, rec){

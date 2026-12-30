@@ -82,7 +82,7 @@ def test_menu_sheet_keeps_an_entry_like_the_detail_sheet():
         body = s.split(f"function {name}(", 1)[1].split("\n  function ", 1)[0]
         assert "claim();" in body, name
     assert s.count("history.pushState(") == 2                     # claim 하나와 걸음(stepIn) 하나
-    assert "esqSheet:'.sheet.on'" in _code(ROOT / "web/stage.js")
+    assert "esqSheet:'.sheet.on'" in _code(ROOT / "web/stageback.js")
 
 
 def test_sheet_swaps_the_conversation_after_its_layers_left():

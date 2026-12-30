@@ -1046,3 +1046,196 @@ def test_brief_textarea_keeps_raw_text(tmp_path, monkeypatch):
     ta = ta[:ta.index("</textarea>")]
     assert "<a href=" not in ta
     assert f"#{iid}" in ta
+
+
+# ── 「고객과 프로젝트」 목록, 상세의 고객, 편집 폼(이슈 #20796) ──────────────────────
+
+import customer
+import customer_log
+import plugin_registry
+
+
+class _Sites:
+    """납품 제공자 대역."""
+
+    def __init__(self, *got):
+        self.got = [{"site": site, "key": at, "at": at, "tag": "v1", "title": "판", "sent": True, "withdrawn": False, "url": "/x"}
+                    for site, at in got]
+
+    def rows(self):
+        return self.got
+
+
+@pytest.fixture
+def bare(monkeypatch):
+    for name in ("meeting_sheet", "customer_mail", "customer_event", "deliveries"):
+        monkeypatch.delitem(plugin_registry.PROVIDERS, name, raising=False)
+
+
+def _card(html, title):
+    """그 머리를 단 카드 하나의 글."""
+    cards = re.findall(r'<(?:div|details) class="card[^"]*".*?(?=<(?:div|details) class="card|\Z)', html, re.S)
+    return next((c for c in cards if title in c.split("</summary>")[0].split('<div class="rows">')[0]), "")
+
+
+def test_list_without_names_is_the_old_list_under_one_sentence(db, bare):
+    _proj(db, "gaon-wms", name="가온물산 창고 단말")
+    html = projects.render_projects_page("tok")
+    assert "고객 이름을 적으면 그 이름이 든 회의록, 이슈, 메일이 한 화면에 모인다." in html and "고객 더하기" in html
+    assert "프로젝트 1 · 마지막 활동 순" in html and list(_rows(html)) == ["gaon-wms"]
+    assert "고객이 없는 프로젝트" not in html and 'data-cu-site="' not in html
+    assert re.search(r"<title>[^<]*고객과 프로젝트", html)
+
+
+def test_list_puts_customers_first_then_sites_projects_closed(db, bare, monkeypatch):
+    cid = customer.save(db, 0, "가온물산", ["가온"])
+    customer.save(db, 0, "마루운수", [])
+    _proj(db, "gaon-wms", name="가온물산 창고 단말")
+    _proj(db, "shell", name="현장 단말 공통 틀")
+    _proj(db, "maru-old", name="마루운수 옛 배차", state="done")
+    iid = tracker.create(db, "가온물산 수량표", size="S")
+    monkeypatch.setitem(plugin_registry.PROVIDERS, "deliveries", _Sites(("srn-app", "2026-01-03"), ("srn-app", "2026-01-09")))
+    html = projects.render_projects_page("tok")
+    assert html.index(f'href="/customers/{cid}"') < html.index("고객을 안 정한 납품 사이트 <span data-cu-left>1</span>") < html.index("고객이 없는 프로젝트")
+    assert list(_rows(html)) == ["shell", "maru-old"] and "종결 1건" in html
+    assert re.search(rf'href="/customers/{cid}".*?안 끝났다 1', html, re.S) and iid
+    assert 'data-cu-site="srn-app"' in html and "납품 2건 · 마지막 " in html and "1월 9일" in html
+    assert 'data-kind="site" data-key="srn-app"' in html
+    assert "없다</" not in _card(html, ">고객<")
+
+
+def test_list_says_what_it_could_not_read(db, bare, monkeypatch):
+    customer.save(db, 0, "가온물산", [])
+
+    class Broke:
+        def titles(self):
+            raise OSError("x")
+
+        def rows(self):
+            raise RuntimeError("edge 저장소를 못 읽는다")
+    monkeypatch.setitem(plugin_registry.PROVIDERS, "meeting_sheet", Broke())
+    monkeypatch.setitem(plugin_registry.PROVIDERS, "deliveries", Broke())
+    html = projects.render_projects_page("tok")
+    assert "회의록을 못 읽었다" in html and "납품 기록을 못 읽었다" in html and "고객을 안 정한 납품 사이트" not in html
+
+
+def test_list_survives_a_broken_name_table(db, bare, monkeypatch):
+    _proj(db, "shell")
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("no such table")
+    monkeypatch.setattr(customer_log, "overview", boom)
+    html = projects.render_projects_page("tok")
+    assert "고객 기록을 못 읽었다" in html and list(_rows(html)) == ["shell"]
+
+
+def _sel(html):
+    body = re.search(r'<select name="customer">(.*?)</select>', html, re.S)
+    return body and re.findall(r'<option value="([^"]*)"( selected)?>([^<]*)</option>', body[1])
+
+
+def test_detail_links_its_customer_and_edit_form_picks_one(db, bare):
+    gaon = customer.save(db, 0, "가온물산", [])
+    maru = customer.save(db, 0, "마루운수", [])
+    _proj(db, "gaon-wms", name="가온물산 창고 단말")
+    _proj(db, "both", name="가온물산 마루운수 공용")
+    html = projects.render_project_detail("tok", "gaon-wms")
+    assert re.search(rf'고객 <a[^>]*href="/customers/{gaon}">가온물산</a>', html)
+    assert _sel(html) == [("", " selected", "이름으로 정함(가온물산)"), ("0", "", "고객이 없다"),
+                          (str(gaon), "", "가온물산"), (str(maru), "", "마루운수")]
+    both = projects.render_project_detail("tok", "both")
+    assert "/customers/" not in both and _sel(both)[0][2] == "이름으로 정함"
+
+
+def test_edit_form_has_no_customer_field_without_names(db, bare):
+    _proj(db, "shell")
+    assert _sel(projects.render_project_detail("tok", "shell")) is None
+
+
+def _save_form(key, **over):
+    return {k: [v] for k, v in {"name": "가온물산 창고 단말", "state": "active", "brief": "", "token": "tok", **over}.items()}
+
+
+def _fix(db):
+    return [tuple(r) for r in db.execute("SELECT key, customer_id, was FROM customer_fix WHERE kind='project'")]
+
+
+def test_edit_saves_the_picked_customer(db, bare):
+    gaon = customer.save(db, 0, "가온물산", [])
+    maru = customer.save(db, 0, "마루운수", [])
+    _proj(db, "gaon-wms", name="가온물산 창고 단말")
+    assert projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer=""))[2] and _fix(db) == []
+    projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer=str(maru)))
+    assert _fix(db) == [("gaon-wms", maru, 0)]
+    projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer=""))
+    assert _fix(db) == []
+    projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer="0"))
+    assert _fix(db) == [("gaon-wms", 0, gaon)]                              # 빠진 고객의 「뺀 기록」에 선다
+    projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer="0"))
+    assert _fix(db) == [("gaon-wms", 0, gaon)]                              # 같은 값을 다시 저장해도 빠진 고객이 남는다
+    projects.handle_edit("gaon-wms", _save_form("gaon-wms"))               # 칸이 없는 저장(고객이 없던 화면)은 그대로 둔다
+    assert _fix(db) == [("gaon-wms", 0, gaon)]
+    projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer="999"))
+    assert _fix(db) == [("gaon-wms", 0, gaon)]
+
+
+def test_refused_edit_keeps_the_picked_customer_and_writes_nothing(db, bare):
+    customer.save(db, 0, "가온물산", [])
+    maru = customer.save(db, 0, "마루운수", [])
+    _proj(db, "gaon-wms", name="가온물산 창고 단말")
+    code, html, _go = projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer=str(maru), support_url="ftp://x"))
+    assert code == 200 and (str(maru), " selected", "마루운수") in _sel(html) and _fix(db) == []
+
+
+def test_edit_leaves_an_untouched_customer_alone_when_it_changed_meanwhile(db, bare):
+    gaon = customer.save(db, 0, "가온물산", [])
+    maru = customer.save(db, 0, "마루운수", [])
+    _proj(db, "gaon-wms", name="가온물산 창고 단말")
+    html = projects.render_project_detail("tok", "gaon-wms")
+    assert 'name="customer_was" value=""' in html
+    customer.fix(db, "project", "gaon-wms", maru)                           # 폼을 그린 뒤 고객 화면에서 옮겼다
+    projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer="", customer_was=""))
+    assert _fix(db) == [("gaon-wms", maru, 0)]
+    projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer=str(gaon), customer_was=""))
+    assert _fix(db) == []                                                   # 사람이 바꾼 것은 적는다(이름이 정하는 고객)
+
+
+@pytest.mark.parametrize("over", [{"support_url": "ftp://x"}, {"brief": "가" * (tracker.MAX_BRIEF_CHARS + 1)}])
+def test_refused_edit_carries_what_the_form_was_drawn_with(db, bare, over):
+    customer.save(db, 0, "가온물산", [])
+    maru = customer.save(db, 0, "마루운수", [])
+    _proj(db, "gaon-wms", name="가온물산 창고 단말")
+    html = projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer=str(maru), customer_was="", **over))[1]
+    assert (str(maru), " selected", "마루운수") in _sel(html) and 'name="customer_was" value=""' in html
+    customer.fix(db, "project", "gaon-wms", maru)                           # 안 바꾼 거절은 지금 값을 다시 싣는다
+    customer.fix(db, "project", "gaon-wms", 0)
+    html = projects.handle_edit("gaon-wms", _save_form("gaon-wms", customer="", customer_was="", **over))[1]
+    assert ("0", " selected", "고객이 없다") in _sel(html) and 'name="customer_was" value="0"' in html
+
+
+def test_list_does_not_call_an_unreadable_mail_row_a_failed_fetch(db, bare, monkeypatch):
+    cid = customer.save(db, 0, "가온물산", [])
+    with db:
+        db.execute("INSERT INTO customer_mail (customer_id, at, err, names, days, rows) VALUES (?,?,?,?,?,?)",
+                   (cid, "2026-12-29T10:00:00", "", "[]", 90, "{깨짐"))
+
+    class Mail:
+        def available(self):
+            return True
+    monkeypatch.setitem(plugin_registry.PROVIDERS, "customer_mail", Mail())
+    html = projects.render_projects_page("tok")
+    assert "메일을 확인하지 못했다" in html and "메일을 못 받았다" not in html
+
+
+def test_add_customer_is_the_shared_name_form(db, bare):
+    """「고객 더하기」는 고객 화면의 이름 폼 하나다 — 이름표가 비어도, 지난번 이야기가 있어도 이 화면에서 더한다."""
+    html = projects.render_projects_page("tok")
+    assert html.count("data-pm-name data-draft=") == 1 and 'name="cid" value="0"' in html and "wdNameForm" in html
+    assert 'data-fab-pact="pj-cust"' in html and "/assist/meet?tab=names" not in html
+
+
+def test_brief_and_index_text_do_not_name_the_customer(db, bare):
+    customer.save(db, 0, "가온물산", [])
+    _proj(db, "gaon-wms", name="창고 단말")
+    customer.fix(db, "project", "gaon-wms", 1)
+    assert "가온물산" not in projects.index_text()[1] and "가온물산" not in projects.brief_text("gaon-wms")[1]

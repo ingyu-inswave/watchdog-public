@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """OpenCode 실행 파일 받기(이슈 #20637) — npm 등록부에서 이 머신에 맞는 꾸러미를 받아 상태 자리의 `opencode/<판>/` 에 둔다.
 
-    apirun-opencode install [--version X] [--no-probe]   받고, 실물 점검이 초록이면 쓰는 판을 바꾼다
+    apirun-opencode install [--version X] [--no-probe] [--probe-deadline 초]   받고, 실물 점검이 초록이면 쓰는 판을 바꾼다
+    apirun-opencode check                                등록부의 가장 새 판 번호만 낸다. 받지 않는다
+    apirun-opencode probe                                쓰는 판을 다시 점검한다. 아무것도 바꾸지 않는다(지면 rc 3)
     apirun-opencode status                               쓰는 판과 받아 둔 판(쓰는 판이 없으면 rc 1)
+
+`install` 의 종료 코드: 0 은 바꿨다, 3 은 받은 판이 점검에서 졌다, 1 은 그 밖에 못 했다(등록부, 받기, 다른 받기가 도는 중, 점검 파일 없음).
+밤의 새 판 따라가기(`ar_follow`)가 3 만 이슈로 낸다.
 
 등록부가 적은 sha512(`integrity`)와 맞는 것만 풀고, 꾸러미에서 실행 파일 하나만 꺼낸다. 받은 것은 이 머신에서 바로 실행하지 않는다 —
 처음 도는 자리는 점검(`probe.py`)이 띄우는 상자 안이다. 점검이 지면 받은 판은 남고 쓰는 판(`current`)은 그대로다.
-도는 세션은 뜬 판으로 끝까지 간다. 묵은 판은 지우지 않는다.
+도는 세션은 뜬 판으로 끝까지 간다. 묵은 판은 여기서 지우지 않는다 — 밤의 따라가기가 판을 올린 뒤에 치운다(`ar_follow.prune`).
 """
 import argparse
 import base64
@@ -38,7 +43,9 @@ MEMBER = "package/bin/opencode"
 META_MAX, TGZ_MAX, BIN_MAX = 4 << 20, 500 << 20, 1 << 30
 TIMEOUT = 60                # 한 번 읽기가 멎어 있는 시간
 PROBE_SEC = 120
+PROBE_SPARE_SEC = 75        # `--probe-deadline` 에 더하는 준비와 치우기의 시간
 PROBE_STOP_SEC = 20          # 끊긴 점검이 띄운 것을 치우는 시간
+PROBE_RC = 3                # 점검에서 졌을 때의 종료 코드
 _VER_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
 
 
@@ -162,15 +169,16 @@ def fetch(top, registry, version):
         print(f"{ver} 은 이미 받았다")
         return ver
     print(f"{name} {ver} 을 받는다", flush=True)
-    tmp = tempfile.mkdtemp(prefix=".new-", dir=top)
-    try:
-        tgz = os.path.join(tmp, "p.tgz")
-        download(url, digest, tgz)
-        os.mkdir(os.path.join(tmp, "d"), 0o755)
-        unpack(tgz, os.path.join(tmp, "d", "opencode"))
-        os.rename(os.path.join(tmp, "d"), os.path.join(top, ver))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    with _stoppable():                       # 받다가 SIGTERM 을 받아도 받던 것을 치운다
+        tmp = tempfile.mkdtemp(prefix=".new-", dir=top)
+        try:
+            tgz = os.path.join(tmp, "p.tgz")
+            download(url, digest, tgz)
+            os.mkdir(os.path.join(tmp, "d"), 0o755)
+            unpack(tgz, os.path.join(tmp, "d", "opencode"))
+            os.rename(os.path.join(tmp, "d"), os.path.join(top, ver))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     return ver
 
 
@@ -178,27 +186,37 @@ def _stop(signum, _frame):
     raise SystemExit(128 + signum)
 
 
-def probe(binary):
-    """실물 점검의 종료 코드. 점검 글은 그대로 보인다. 시한을 넘기거나 이 받기가 끊기면 점검에 SIGTERM 을 보내 띄운 것을 치울 틈을 준다."""
-    p = subprocess.Popen([sys.executable, PROBE, "--opencode", binary])
+@contextlib.contextmanager
+def _stoppable():
+    """SIGTERM 을 예외로 바꿔 `finally` 가 돌게 한다."""
     old = None
     with contextlib.suppress(ValueError):               # 주 스레드가 아니면 처리기를 못 단다
         old = signal.signal(signal.SIGTERM, _stop)
     try:
-        return p.wait(PROBE_SEC)
-    except subprocess.TimeoutExpired:
-        print(f"점검이 {PROBE_SEC}초 안에 끝나지 않았다", file=sys.stderr)
-        return 1
+        yield
     finally:
-        if p.poll() is None:
-            p.terminate()
-            try:
-                p.wait(PROBE_STOP_SEC)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait()
         if old is not None:
             signal.signal(signal.SIGTERM, old)
+
+
+def probe(binary, deadline=None):
+    """실물 점검의 종료 코드. 점검 글은 그대로 보인다. `deadline` 은 점검에 줄 시한이다. 넘기거나 이 받기가 끊기면 점검에 SIGTERM 을 보내 띄운 것을 치울 틈을 준다."""
+    p = subprocess.Popen([sys.executable, PROBE, "--opencode", binary, *(["--deadline", str(deadline)] if deadline else [])])
+    limit = deadline + PROBE_SPARE_SEC if deadline else PROBE_SEC
+    with _stoppable():
+        try:
+            return p.wait(limit)
+        except subprocess.TimeoutExpired:
+            print(f"점검이 {limit}초 안에 끝나지 않았다", file=sys.stderr)
+            return 1
+        finally:
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(PROBE_STOP_SEC)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
 
 
 def current(top):
@@ -216,14 +234,28 @@ def install(a):
         raise Fail(f"실물 점검이 없어 쓰는 판을 바꾸지 않는다 — {PROBE}. 점검 없이 바꾸려면 --no-probe")
     with _locked(top):
         ver = fetch(top, a.registry, a.version)
-        if not a.no_probe and (rc := probe(os.path.join(top, ver, "opencode"))):
-            raise Fail(f"{ver} 이 점검에서 졌다(rc={rc}). 쓰는 판은 그대로다({current(top) or '없음'})")
+        if not a.no_probe and (rc := probe(os.path.join(top, ver, "opencode"), a.probe_deadline)):
+            print(f"apirun-opencode: {ver} 이 점검에서 졌다(rc={rc}). 쓰는 판은 그대로다({current(top) or '없음'})", file=sys.stderr)
+            return PROBE_RC
         tmp = os.path.join(top, ".current-new")
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
         os.symlink(ver, tmp)
         os.replace(tmp, os.path.join(top, "current"))
     print(f"이제 {ver} 을 쓴다. 새로 띄우는 세션부터다")
+    return 0
+
+
+def probe_current(a):
+    top = ar_conf.root("opencode")
+    ver = current(top)
+    if not ver or not os.path.isfile(PROBE):
+        raise Fail("쓰는 판이 없다" if not ver else f"실물 점검이 없다 — {PROBE}")
+    return PROBE_RC if probe(os.path.join(top, ver, "opencode"), a.probe_deadline) else 0
+
+
+def check(a):
+    print(meta(a.registry, package(), "latest")[0])
     return 0
 
 
@@ -252,6 +284,13 @@ def main(argv=None):
     p.add_argument("--no-probe", action="store_true", help="실물 점검 없이 바꾼다")
     p.add_argument("--registry", default=REGISTRY, help="npm 등록부 주소")
     p.set_defaults(run=install)
+    c = sub.add_parser("check", help="등록부의 가장 새 판 번호")
+    c.add_argument("--registry", default=REGISTRY, help="npm 등록부 주소")
+    c.set_defaults(run=check)
+    again = sub.add_parser("probe", help="쓰는 판을 다시 점검한다")
+    again.set_defaults(run=probe_current)
+    for x in (p, again):
+        x.add_argument("--probe-deadline", type=int, help="점검이 도는 시간의 상한(초, 기본은 점검의 것)")
     sub.add_parser("status", help="쓰는 판과 받아 둔 판").set_defaults(run=status)
     a = ap.parse_args(argv)
     try:

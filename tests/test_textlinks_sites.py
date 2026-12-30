@@ -207,15 +207,18 @@ def test_decisions_page_all_view_links_handled_row(conn):
     _linked(row[:row.index('</div></div>')])
 
 
-def test_decision_revert_row_links_title_and_answer(conn):
-    """되돌림 행 — 제목·답이 링크, 「되돌림」 버튼 안엔 없다."""
+def test_evening_sheet_panel_links_title_and_reason_not_buttons(conn):
+    """저녁 한 장의 판 — 제목과 배경 글이 링크, 행과 보기 단추 안엔 없다."""
     import decisions
-    iid, _did = _answered(conn, "default-auto")
-    row = [r for r in tracker.decisions(conn, iid)][0]
-    h = decisions._revert_row("tok", row)
-    _linked(h)
-    name = h[h.index('<div class="row-name">'):]
-    _linked(name[:name.index("</div>")])
+    _answered(conn, "default-auto")
+    h = decisions.render_page("tok", {"f": ["revert"]})
+    li = h[h.index('<li class="ev-row'):]
+    li = li[:li.index("</template>")]
+    _linked(li)
+    _linked(li[li.index('<div class="ev-bg">'):])
+    name = li[li.index('<h2 tabindex="-1">'):]
+    _linked(name[:name.index("</h2>")])
+    assert not any("<a " in b for b in re.findall(r"<button.*?</button>", li, re.S))
 
 
 def test_decision_open_row_title_and_option_text(conn):

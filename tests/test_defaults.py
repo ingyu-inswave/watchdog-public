@@ -305,6 +305,9 @@ def test_every_key_has_a_reader_outside_registry():
     # 키를 지어 읽는 자리(`issues._once_opts`)는 글자가 없다 — 짓는 줄과 부르는 줄이 둘 다 있어야 읽는 것이다
     built = {f"once.{which}_{what}": ('f"once.{which}_{what}"', f'_once_opts(conn, "{which}")')
              for which in ("plan", "redo") for what in ("model", "effort")}
+    # 종류마다의 켬·끔(`settle.key_of`, 이슈 #20794)도 지어 읽는다
+    built.update({f"settle.{kind}": ('f"settle.{kind}"', "defaults.get(conn, key_of(kind))")
+                  for kind in ("fork", "outside", "launch", "screen", "method")})
     for key in defaults.keys():
         needles = built.get(key, (f'"{key}"',))
         assert all(any(n in t for t in texts) for n in needles), f"독자 없는 설정 키: {key}"
@@ -484,7 +487,7 @@ def test_coerce_spec_works_on_unregistered_spec_and_matches_coerce():
 
 def test_search_find_keys_are_team_bools_in_search_group():
     """검색 창에 싣기(이슈 #20485 6-1, 판단 19·38) — 색인이 콘솔에 하나라 사람 칸이 아니고, 카드는 「화면·동작」 바로 뒤다."""
-    for k in ("search.find.settings", "search.find.keys", "search.find.batch"):
+    for k in ("search.find.customers", "search.find.settings", "search.find.keys", "search.find.batch"):
         s = defaults.spec(k)
         assert (s.kind, s.group, s.scope, s.default, s.validate) == ("bool", "search", "team", "1", defaults._is_one)
     ids = [g for g, _t in defaults.GROUPS]

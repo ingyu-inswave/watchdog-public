@@ -6,6 +6,7 @@ import html
 import re
 import sys
 
+import boxreport
 import codestage as cs
 import issue_report
 import tracker
@@ -19,25 +20,28 @@ _UN = re.compile(r"확인 못 한 것 (\d+)")
 
 
 def _sumline(iid, rid):
-    """저장된 리포트의 (확인됨, 전체, 확인 못 한 것). 파일이 없거나 줄이 없거나 글이 다르면 셋 다 None. 이 콘솔에 있는 파일만
-    읽는다 — 팀 서버에서 새로 받지 않는다."""
+    """저장된 리포트의 (확인됨, 전체, 확인 못 한 것, API 세션의 리포트인데 독립 확인이 없나). 파일이 없거나 줄이 없거나 글이 다르면 앞 셋이
+    None. API 세션의 리포트는 첫 줄이 관제소가 센 것이다(`boxreport`). 이 콘솔에 있는 파일만 읽는다 — 팀 서버에서 새로 받지 않는다."""
     try:
         with open(issue_report.path_for(iid, rid), "rb") as f:
-            head = f.read(HEAD_BYTES).decode("utf-8", "replace")
+            raw = f.read(HEAD_BYTES)
     except OSError:
-        return None, None, None
+        return None, None, None, False
+    strip, _rest = boxreport.split(raw)
+    head = (raw if strip is None else strip).decode("utf-8", "replace")
     m = _SUMLINE.search(head)
     text = html.unescape(_TAG.sub("", m.group(1))) if m else ""
     ok = _OK.search(text)
     if not ok:
-        return None, None, None
+        return None, None, None, raw.startswith(boxreport.HEAD)
     un = _UN.search(text)
-    return int(ok.group(1)), int(ok.group(2)), int(un.group(1)) if un else 0
+    return int(ok.group(1)), int(ok.group(2)), int(un.group(1)) if un else 0, False
 
 
 def report_facts(conn, iid, reports, *, read=1):
     """{리포트 id: {"ok", "n", "un", "todo", "first"}} — `reports` 는 새것부터(`tracker.reports_for`)다. 파일은 앞 `read` 건만
-    읽고 나머지의 확인 수는 None 이다. `todo` 는 그 리포트의 안 끝난 「당신이 할 일」 수, `first` 는 그 첫 행의 id(링크의 착지)다."""
+    읽고 나머지의 확인 수는 None 이다. `todo` 는 그 리포트의 안 끝난 「당신이 할 일」 수, `first` 는 그 첫 행의 id(링크의 착지)다. API 세션의
+    리포트인데 독립 확인이 없으면 `none` 이 참이고, 그 밖에는 그 칸이 없다."""
     reports = list(reports or [])
     if not reports:
         return {}
@@ -47,9 +51,9 @@ def report_facts(conn, iid, reports, *, read=1):
         f" AND report_id IN ({','.join('?' * len(ids))}) GROUP BY report_id", ids)}
     out = {}
     for i, rid in enumerate(ids):
-        ok, n, un = _sumline(iid, rid) if i < read else (None, None, None)
+        ok, n, un, none = _sumline(iid, rid) if i < read else (None, None, None, False)
         todo, first = todos.get(rid, (0, None))
-        out[rid] = {"ok": ok, "n": n, "un": un, "todo": todo, "first": first}
+        out[rid] = {"ok": ok, "n": n, "un": un, "todo": todo, "first": first, **({"none": True} if none else {})}
     return out
 
 

@@ -166,7 +166,9 @@ def test_check_failures_carry_a_next_step():
     row = {"name": "pc-a", "ssh": "user@pc-a.example", "slots": 2, "jobs": "run", "only_on_power": 1,
            "only_on_net": "192.0.2.0/24"}
     lines = _rep(row, pcs.Reply("conn", None, "No route to host"))
-    assert lines[-1] == "  → PC 가 켜졌는지, 이 머신에서 그 이름이 풀리는지 본다 — 켠 뒤 bin/pc check pc-a"
+    assert lines[-1] == "  → PC 가 켜졌는지와 망을 본다 — 켠 뒤 bin/pc check pc-a"
+    lines = _rep(row, pcs.Reply("resolve", None, "ssh: Could not resolve hostname pc-a.example: Name or service not known"))
+    assert "getent hosts pc-a.example" in lines[-1] and lines[-1].endswith("bin/pc check pc-a")      # 이름 문제면 PC 를 켜라고 하지 않는다
     st = {**STAT, "mains": False, "addrs": ["198.51.100.7"]}
     lines = _rep(row, pcs.Reply("ok", st, ""))
     i = next(i for i, ln in enumerate(lines) if ln.startswith("✘ 전원에 안 꽂혔다"))
@@ -269,10 +271,17 @@ def test_live_lines_are_informational():
     assert "· Google Chrome 이 없다 — channel chrome 하네스(8개)는 타워에서" in lines
     none = {"node": None, "playwright": None, "openssl": "", "chrome": ""}
     lines, ok = _check(dict(PROBE, live=none))
-    assert ok and "· Playwright 가 없다 — live 는 이 PC 로 안 간다" in lines
+    assert ok and "· Playwright 가 없다 — live 와 전체 시험은 이 PC 로 안 간다" in lines
     assert any("npm install --prefix ~/.local/share/watchdog-pc/node playwright@1.59.1" in x for x in lines)
     assert not any("install --only-shell" in x for x in lines)
     assert not any("Playwright" in x for x in _check(dict(PROBE, live=none), ssh="local")[0])
+
+def test_live_lines_name_the_missing_full_chromium():
+    """headless shell 만 있으면 전체 시험의 되살아난 화면 시험이 그 PC 에서 진다(이슈 #20785, lg)."""
+    said = lambda full, shell=True: [x for x in _check(dict(PROBE, live=dict(LIVE_OK, playwright=dict(LIVE_OK["playwright"], full=full, shell=shell))))[0]
+                                     if "전체 Chromium" in x or "--no-shell chromium" in x]
+    assert len(said(False)) == 2 and said(True) == [] and said(False, shell=False) == []      # headless shell 이 없으면 그 줄이 먼저다
+
 
 def test_version_two_copy_asks_for_a_new_copy():
     lines, ok = _check(dict(PROBE), stat=dict(STAT, version=2))
@@ -333,7 +342,7 @@ def test_check_says_which_kinds_the_site_values_let_through():
 def test_live_node_line_needs_version_22_or_newer():
     for node in ({"path": "/usr/bin/node", "version": "18.19.0"}, {"path": "/usr/bin/node", "version": None}, None):
         lines, ok = _check(dict(PROBE, live=dict(LIVE_OK, node=node)))
-        assert ok and "· Node 22 이상이 없다 — live 는 이 PC 로 안 간다" in lines
+        assert ok and "· Node 22 이상이 없다 — live 와 전체 시험은 이 PC 로 안 간다" in lines
         assert not any(x.startswith("✔ Node") for x in lines)
     assert "✔ Node 22.22.1" in _check(dict(PROBE, live=LIVE_OK))[0]
 
@@ -341,8 +350,8 @@ def test_live_lines_never_print_none_for_unknown_versions():
     pw = {"path": "/opt/pw", "version": None, "shell_rev": None, "shell": False, "full_rev": None, "full": False}
     lines, ok = _check(dict(PROBE, live=dict(LIVE_OK, playwright=pw)))
     assert ok and not any("None" in x for x in lines)
-    assert "· Playwright 판을 못 읽었다(/opt/pw) — live 는 이 PC 로 안 간다" in lines     # PC 쪽도 판 없음은 거절한다
-    assert "· Chromium headless shell 가 없다 — live 는 이 PC 로 안 간다" in lines
+    assert "· Playwright 판을 못 읽었다(/opt/pw) — live 와 전체 시험은 이 PC 로 안 간다" in lines     # PC 쪽도 판 없음은 거절한다
+    assert "· Chromium headless shell 가 없다 — live 와 전체 시험은 이 PC 로 안 간다" in lines
     assert any("install --only-shell chromium" in x for x in lines)
     assert any("PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64" in x for x in lines)   # Ubuntu 26.04 PC 의 길
     assert not any(x.startswith("✔ Playwright") for x in lines)
@@ -358,7 +367,7 @@ def test_live_playwright_line_agrees_with_the_pc_side_refusal(ver, takes):
     if takes:
         assert f"✔ Playwright {ver} (/opt/pw)" in lines and not hint
     else:
-        assert f"· Playwright {ver} 은 1.59 보다 낮다 — live 는 이 PC 로 안 간다" in lines and hint
+        assert f"· Playwright {ver} 은 1.59 보다 낮다 — live 와 전체 시험은 이 PC 로 안 간다" in lines and hint
         assert not any(x.startswith("✔ Playwright") for x in lines)
 
 def test_live_playwright_floor_matches_the_live_kind():

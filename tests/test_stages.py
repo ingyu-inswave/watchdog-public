@@ -10,16 +10,22 @@ MENU = [("/", "지금", "radar"), ("/issues", "이슈", "sync"), ("/decisions", 
 
 # 단계 지도 표(index.src.html MAP)의 줄마다 한 주소 — (주소, 단계, 부모, 꼴)
 TABLE = [
+    ("/issues/stuck", 2, "/issues", "stuck"),
     ("/issues/12", 2, "/issues", "issue"), ("/issues/12/talk", 2, "/issues", "talk"),
     ("/issues/12/report/3", 3, "/issues/12", "report"), ("/issues/12/file/9", 3, "/issues/12", "file"),
     ("/issues/12/split", 3, "/issues/12", "issue-doc"), ("/issues/12/summary", 3, "/issues/12", "issue-doc"),
     ("/issues/12/handoff", 3, "/issues/12", "issue-doc"), ("/issues/12/session", 3, "/issues/12", "issue-doc"),
     ("/issues/12/anything", 3, "/issues/12", "issue-doc"),
     ("/merge/40/gate", 2, "/merge", "gate"), ("/secretary/7", 2, "/secretary", "secretary"),
-    ("/assist/chat", 2, "/assist", "assist-chat"), ("/ai/s/ab12cd34", 2, "/sessions", "session"),
+    ("/assist/chat", 2, "/assist", "assist-chat"), ("/assist/meet", 2, "/assist", "assist-meet"),
+    ("/assist/meet/ev1", 2, "/assist", "assist-meet"),
+    ("/ai/s/ab12cd34", 2, "/sessions", "session"),
     ("/docs/console/x.md", 2, "/docs", "doc"), ("/code/edge/main/blob/a.py", 2, "/code", "code"),
     ("/meetings/2026-12-10", 2, "/meetings", "menu-child"), ("/projects/5", 2, "/issues", "project"),
-    ("/search", 2, "/issues", "search"), ("/secret/7", 2, "/decisions", "secret"),
+    ("/projects/gaon-wms", 2, "/issues", "project"), ("/projects/newer", 2, "/issues", "project"),
+    ("/search", 2, "/issues", "search"), ("/river", 2, "/issues", "river"), ("/skyline", 2, "/issues", "skyline"), ("/secret/7", 2, "/decisions", "secret"),
+    ("/customers/3", 3, "/projects", "customer"),
+    ("/proof-ask/7", 2, "/decisions", "proof"),
 ]
 APART = ["/issues/12/report/3/a/x.html", "/code/edge/main/preview/a.html", "/show/k1/proto.html",
          "/screen/s/" + "0" * 40 + "/i.png", "/offsite/x"]
@@ -32,9 +38,16 @@ def test_table_rows(path, level, parent, kind):
     assert s.parent_label                                    # 빈 이름 없음
 
 
+@pytest.mark.parametrize("path", ["/projects/new", "/projects/index.txt", "/projects/gaon-wms/brief", "/projects/gaon-wms/file", "/projects/gaon-wms/file/3"])
+def test_only_the_project_itself_is_a_project(path):
+    """폼을 받는 곳과 파일은 프로젝트 화면이 아니다."""
+    assert stages.of(path, MENU).kind == "other"
+
+
 def test_parent_labels_and_names():
     assert stages.of("/issues/12/report/3", MENU).parent_label == "#12 정보"
     assert stages.of("/issues/12", MENU).parent_label == "이슈"
+    assert stages.of("/customers/3", MENU).parent_label == "고객과 프로젝트"
     assert stages.of("/ai/s/x", MENU).parent_label == "세션"
     assert stages.of("/issues/12", MENU).name == "#12 정보"
     assert stages.of("/issues/12/talk", MENU).name == "#12 대화"
@@ -51,6 +64,22 @@ def test_roots_are_level_one():
 @pytest.mark.parametrize("path", APART)
 def test_apart_is_level_zero(path):
     assert stages.of(path, MENU) == stages.Stage(0, "", "", "", "apart")
+
+
+def _browser_apart(path):
+    import re
+    return any(re.search(rx, path) for rx in stages.table(MENU, ["/issues"])["apart"])
+
+
+ROOTS = ["/issues/12/report/3/a/", "/code/edge/main/preview/", "/show/k1/", "/screen/s/" + "0" * 40 + "/", "/offsite/"]
+
+
+@pytest.mark.parametrize("path", APART + ROOTS + [r[0] for r in TABLE] + [
+    "/show", "/show/k1", "/issues/12/report/3/a", "/code/edge/main/preview", "/screen/s/" + "0" * 40])
+def test_browser_and_server_agree_on_apart(path):
+    """칸 밖 문서인가를 서버(`of`)와 브라우저 표(`apart`)가 같게 가른다(이슈 #20827). 끝이 `/` 인 뿌리 주소에서 갈려, 폰 껍데기가 시안 폴더
+    (`/show/<열쇠>/`)를 칸에 싣고 격리 문서라 못 읽자 「이 화면을 불러오지 못했다」로 지웠다."""
+    assert _browser_apart(path) == (stages.of(path, MENU).kind == "apart")
 
 
 def test_unknown_path_falls_back_to_home():
@@ -71,6 +100,7 @@ def test_chain_from_root():
     assert stages.chain("/issues/12/report/3", MENU) == ("/issues", "/issues/12", "/issues/12/report/3")
     assert stages.chain("/issues/12/talk", MENU) == ("/issues", "/issues/12/talk")
     assert stages.chain("/ai/s/x", MENU) == ("/sessions", "/ai/s/x")
+    assert stages.chain("/customers/3", MENU) == ("/issues", "/projects", "/customers/3")
     assert stages.chain("/code/e/main/blob/a.py", MENU) == ("/code", "/code/e/main/blob/a.py")
     assert stages.chain("/merge", MENU) == ("/merge",)
     assert stages.chain("/show/k/p.html", MENU) == ()

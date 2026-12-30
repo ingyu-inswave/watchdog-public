@@ -412,6 +412,111 @@ def test_quick_keeps_the_doors_that_refuse_before_the_guard(conn, alive, monkeyp
     assert code == 404 and loc == ""
 
 
+# ── 3-2. 누른 자리로 돌려주는 답(`quick=1`·`fmt=json`, 이슈 #20795) ─────────────
+
+def _press(iid, **kw):
+    code, r = issues.handle_session_press(iid, _qform(fmt="json", back="/issues/stuck", **kw))
+    assert r["ok"] is (r["how"] == "launched") and "look=" not in r["said"]
+    return code, r
+
+
+def test_press_says_which_round_it_launched(conn, alive, launches):
+    iid = tracker.create(conn, "띄울 판", size="M")
+    tracker.add_session(conn, iid, "lbl", SID_A, SID_A[:8])
+    conn.execute("UPDATE issue_session SET created='2026-01-01T00:00:00' WHERE issue_id=?", (iid,))
+    conn.commit()
+    code, r = _press(iid)
+    assert (code, r["how"], r["said"], r["round"]) == (200, "launched", "2회차를 띄웠다", 2) and len(launches) == 1
+
+
+@pytest.mark.parametrize("run,code,how,said", [
+    (lambda *a, **k: ("nm", 1, "ssh: refused"), 502, "no", "띄우지 못했다(rc=1) — ssh: refused"),
+    (lambda *a, **k: ("nm", 0, "옛 wrapper\n출력"), 502, "unsure",
+     "띄우기를 확정하지 못했다 — 세션 id 를 못 읽었다 — 옛 wrapper 출력. 세션이 떠 있을 수도 있다"),
+])
+def test_press_carries_its_own_reason_not_the_head_lines(conn, alive, monkeypatch, run, code, how, said):
+    """머리 줄이 안 본 리포트인 이슈다. 머리 줄은 실패를 안 적지만 누른 자리의 답은 까닭을 든다."""
+    monkeypatch.setattr(dispatch, "run_claude", run)
+    iid = tracker.create(conn, "리포트가 있는 이슈", size="M")
+    tracker.add_report(conn, iid, "지난 결과", 10)
+    assert _press(iid)[0] == code
+    c, r = _press(iid)
+    assert (c, r["how"], r["said"]) == (code, how, said)
+
+
+def test_press_launched_survives_a_back_that_drops_the_query(conn, alive, launches):
+    """`back=now` 는 돌아갈 주소가 고정이라 `launched=` 가 빠진다. 그래도 뜬 것은 떴다고 답한다."""
+    iid = tracker.create(conn, "지금에서 띄움", size="M")
+    code, r = issues.handle_session_press(iid, _qform(fmt="json", back="now"))
+    assert (code, r["ok"], r["how"], r["said"], r["round"]) == (200, True, "launched", "1회차를 띄웠다", 1)
+    assert r["loc"] == "/issues" and len(launches) == 1
+
+
+def test_press_far_unsure_is_unsure(conn, alive, monkeypatch):
+    def boom(*a, **k):
+        raise errand.Unsure("launch", 30, "w1: 보낸 뒤에 끊겼다. 됐는지 모른다")
+    monkeypatch.setattr(dispatch, "run_claude", boom)
+    iid = tracker.create(conn, "모름", size="M")
+    _c, r = _press(iid)
+    assert r["how"] == "unsure" and r["said"].startswith("띄우기를 확정하지 못했다 — w1: 보낸 뒤에 끊겼다")
+
+
+def test_press_refusals_before_the_launch(conn, alive, monkeypatch):
+    """띄워 보지도 않은 거절 — 산 세션, 등록되지 않은 PC, 닿지 않는 PC 의 세션, 옮기는 중, 없는 이슈, 잠긴 DB."""
+    _no_launch(monkeypatch)
+    live = tracker.create(conn, "도는 판", size="M")
+    _add_live(conn, alive, live, SID_A, 11, status="busy")
+    assert _press(live) == (409, {**_press(live)[1], "how": "no", "said": nv.LOOK_TEXT["live"], "round": 0})
+    iid = tracker.create(conn, "누를 판", size="M")
+    code, r = _press(iid, pc="nope")
+    assert code == 409 and r["how"] == "no" and r["said"].startswith("띄우지 못했다 — nope")
+    monkeypatch.setattr(sessguard, "far_block", lambda *a, **k: "w1 이 안 닿는다")
+    assert _press(iid)[1]["said"] == "w1 이 안 닿는다. 그래서 띄우지 않았다"
+    held = tracker.create(conn, "옮김", tags=tracker.MIGRATE_HOLD_TAG, size="M")
+    code, r = _press(held)
+    assert code == 409 and r["how"] == "no" and r["said"].startswith("발사를 거절했다 — ")
+    code, r = _press(999999)
+    assert code == 404 and r["how"] == "no" and r["said"] == "없는 이슈다"
+
+    def locked():
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(tracker, "connect", locked)
+    code, r = _press(iid)
+    assert code == 409 and r["how"] == "no" and "database is locked" in r["said"]
+
+
+def test_press_unseen_warning_points_to_the_head_line(conn, alive, monkeypatch):
+    """화면이 말하지 않은 경고 — 갈 자리는 이슈 머리 줄이다. 접이 표식(`fold`)이 실려도 확인 화면의 HTML 을 답에 싣지 않는다."""
+    monkeypatch.setattr(preflight, "check_body", lambda b: PF_FAIL)
+    _no_launch(monkeypatch)
+    iid = tracker.create(conn, "닿지 않음", body="http://x/", size="M")
+    code, r = _press(iid, fold="1")
+    assert code == 200 and r["how"] == "confirm" and r["loc"] == f"/issues/{iid}?back=/issues/stuck&look=pf#launch"
+
+
+def test_press_through_the_route(conn, alive, launches, monkeypatch):
+    """같은 주소, 같은 토큰 막이다. `quick` 이 없는 `fmt=json` 은 새 이슈 판의 것 그대로이고, `fmt` 가 없으면 302 다."""
+    import auth
+    import helpers
+    monkeypatch.setattr(auth, "form_ok", lambda t: t == "tok")
+    a, b, c, d = (tracker.create(conn, t, size="M") for t in ("하나", "둘", "셋", "넷"))
+    head = {"Content-Type": "application/x-www-form-urlencoded"}
+    with helpers.LiveConsole() as lc:
+        def post(iid, body):
+            st, h, text = lc.request("POST", f"/issues/{iid}/session", head, body)
+            return st, h, text
+        st, _h, text = post(a, b"token=tok&quick=1&fmt=json&back=%2Fissues%2Fstuck")
+        r = json.loads(text)
+        assert st == 200 and r["how"] == "launched" and r["said"] == "1회차를 띄웠다"
+        assert isinstance(r["fresh"][0], str) and isinstance(r["fresh"][1], int)
+        st, _h, text = post(b, b"token=tok&fmt=json")
+        assert st == 200 and json.loads(text)["launched"] is True
+        st, h, _t = post(c, b"token=tok&quick=1&back=%2Fissues%2Fstuck")
+        assert st == 302 and "launched=" in h["location"]
+        st, _h, text = post(d, b"token=old&quick=1&fmt=json")
+        assert st == 403 and "토큰 불일치" in text and tracker.sessions_for(conn, d) == []
+
+
 def test_old_path_without_quick_keeps_its_screens(conn, alive, monkeypatch):
     """`quick` 없는 제출은 거절 화면(409)·확인 화면(200)을 그대로 낸다."""
     iid = tracker.create(conn, "옛 길", size="M")

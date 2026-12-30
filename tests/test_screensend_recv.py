@@ -17,6 +17,7 @@ import flow
 import flow_view
 import issue_file
 import issues
+import issuesec
 import menucount
 import newissue
 import notifications
@@ -377,10 +378,10 @@ def test_only_a_request_waiting_for_me_is_shown_as_written(desk, who, body):
         with teamschema.applying(desk, "t"):
             desk.execute("UPDATE issue SET state=?, assignee=? WHERE id=?", (state, to, REQ))
     html = _detail()
-    assert issues.md_html(body) in html and "sp-text" not in html
+    assert issuesec.body_html({"body": body}) in html and "sp-text" not in html
     assert "alice 님이 보낸 화면" in html and "/file/700/img" in html and "가로 1280, 세로 760" in html
     assert html.index("/file/700/img") < html.index('<div class="md">')
-    assert ("<h4>합격선</h4>" in html) == (body is QUOTED)
+    assert (">합격선</h4>" in html) == (body is QUOTED)
 
 
 def _plain_body(iid, body):
@@ -393,7 +394,7 @@ def _plain_body(iid, body):
             + ui.tip("제목·본문과 분류·날짜·연결을 이 자리에서 고친다") + f'>{ui.icon("edit")} 편집</label></div>')
     return (f'<div class="card bodycard"><input type="checkbox" class="edittog" id="edittog{iid}"><div class="pane view">{head}'
             f'<input type="checkbox" class="bodytog" id="bodytog{iid}" data-keep-tab="body" data-fresh-ignore autocomplete="off" '
-            f'aria-label="본문 모두 보기"><div class="id-clip">{issues.md_html(body)}</div>')
+            f'aria-label="본문 모두 보기"><div class="id-clip">{issuesec.body_html({"body": body})}</div>')
 
 
 def test_a_waiting_request_is_never_clipped(desk):

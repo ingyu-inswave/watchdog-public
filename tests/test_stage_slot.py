@@ -15,6 +15,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import console  # noqa: E402
+import desk  # noqa: E402
+import stages  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
 from helpers import LiveConsole, fake_ops, media_block  # noqa: E402
@@ -82,6 +84,13 @@ def test_stage_slot_page_parts():
     assert ui.STAGESLOT_JS_URL not in full and ui.STAGE_CSS_URL not in full
 
 
+def test_a_customer_says_the_name_of_the_screen_below_it():
+    """주소로 바로 열면 껍데기가 아래 칸의 이름을 모른다 — 이 화면만 스스로 말한다(이슈 #20796)."""
+    of = lambda path: "<body" + ui._stage_head_attrs("가온물산", None, path, stages.of(path, desk.menu_rows()), (None, "고객 기록", None)) + ">"  # noqa: E731
+    assert json.loads(_attr(of("/customers/3"), "data-stage-parent")) == ["/projects", "고객과 프로젝트"]
+    assert "data-stage-parent" not in of("/projects")
+
+
 def test_head_attrs_from_head_kwarg():
     iid = _issue("머리 글 <이슈> & 제목")
     with LiveConsole() as c:
@@ -126,7 +135,7 @@ def test_faces_are_subnav_only_at_level_one():
 
 
 def test_issues_faces_carry_the_work_and_mine_tabs():
-    """`/issues` 칸 문서의 면 줄(최종 리뷰 Important 3) — 껍데기가 칸의 `.top` 을 감춰 제목 줄 탭(#20145 판 3 → #20152 판 1 → #20619 탭 다섯,
+    """`/issues` 칸 문서의 면 줄(최종 리뷰 Important 3) — 껍데기가 칸의 `.top` 을 감춰 제목 줄 탭(#20145 판 3 → #20152 판 1 → #20619 탭 다섯 → #20806 탭 여섯,
     기술지원은 `/field`)이 안 보이므로 탭이 면 줄 맨 앞에 선다. 작업 탭 주소는 `t=work` 를 달아(껍데기 면 누름은 칸의 `a[data-wtab]` click 을 안 거쳐
     기억이 안 바뀐다) 탭 맞춤이 기억(mine)으로 되돌려 보내지 않게 한다. 나머지는 서브탭 칩 가운데 `/issues` 아닌 것. 칸 문서가 아니면 면 줄이 없다."""
     with LiveConsole() as c:
@@ -135,9 +144,10 @@ def test_issues_faces_carry_the_work_and_mine_tabs():
         _s, mine = c.get("/issues?t=mine&wdstage=1")
     rest = [[n, p, 0] for n, p, _on in ui.subnav_items("/issues") if p != "/issues"]
     tabs = [["작업", "/issues?t=work"], ["내가 할 일", "/issues?t=mine"], ["끝남", "/issues?t=done"]]   # 끝남 = 셋째 탭(#20361)
-    sky = [["만든 순", "/issues?view=made", 0], ["스카이라인", "/skyline", 0]]   # 넷째·다섯째(이슈 #20619 — 만든 순이 탭 줄로 올랐다, #20328 판 2)
-    assert json.loads(_attr(work, "data-faces")) == [t + [int(n == 0)] for n, t in enumerate(tabs)] + sky + rest
-    assert json.loads(_attr(mine, "data-faces")) == [t + [int(n == 1)] for n, t in enumerate(tabs)] + sky + rest
+    # 넷째부터 여섯째(이슈 #20619 — 만든 순이 탭 줄로 올랐다, #20328 판 2 스카이라인, #20806 최근 2주)
+    later = [["만든 순", "/issues?view=made", 0], ["스카이라인", "/skyline", 0], ["최근 2주", "/river", 0]]
+    assert json.loads(_attr(work, "data-faces")) == [t + [int(n == 0)] for n, t in enumerate(tabs)] + later + rest
+    assert json.loads(_attr(mine, "data-faces")) == [t + [int(n == 1)] for n, t in enumerate(tabs)] + later + rest
     assert all("t=field" not in f[1] for f in json.loads(_attr(work, "data-faces")))
     assert _attr(work, "data-stage-title") == "이슈"
     assert _attr(plain, "data-faces") is None and 'data-wtab="work"' in plain

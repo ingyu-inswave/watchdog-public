@@ -41,6 +41,11 @@
   대상은 그 사이 요청된 열쇠(조각 포함, 토큰 머리 요청 제외)다. `DETAIL_CAP` 을 0 보다 크게 하면 상세에 최근 본 다섯 + 손댈
   이슈(열린 결정·도는 세션, `extra` 손잡이)를 합 `DETAIL_CAP` 까지 덧붙인다 — 기본은 끈다. 다시 짓기는 낡은 캐시 갱신을 걸지
   않는다(지금도 사람이 볼 때만 건다).
+- 오래 안 연 목록(`_keep_tick`, 이슈 #20853) — 위의 다시 짓기는 사람이 10분 안에 연 때만 돈다. 그래서 쉬다 돌아온 첫 목록과 배포 뒤 첫 목록은 새로
+  짓기를 기다렸다. 최근 `KEEP_FOR_S` 안에 연 이슈 목록 열쇠 `KEEP_MAX` 개는 안 여는 동안에도 `keep()`(설정 `prebuild.keep_s`)의 절반마다 짓고, 지은 지
+  `keep()` 안이면 번호가 달라도 먼저 낸다. 목록은 선 뒤 스스로 고치는 화면이라 된다 — 상세와 머지 화면은 하지 않는다. 먼저 내기의 규칙 셋과 `HARD_AGE_S`
+  는 그대로다. 그 사이 사람이 눌렀거나 캐시를 지웠으면(그 판은 못 나간다) `KEEP_LOOK_S` 안에 다시 짓는다. 열쇠는 부르는 쪽이 파일에 남겨(`keep_save`) 콘솔이
+  다시 떠도 잇는다. 짓기 프로세스가 다시 뜨면 가장 최근 열쇠를 한 번 지어 데운다 — 뜬 뒤 첫 짓기는 두세 배 걸린다.
 """
 import collections
 import json
@@ -64,14 +69,20 @@ GATE_WAIT_S = 1.0             # 요청이 짓기 프로세스 차례를 기다�
 ASK_WAIT_S = 3.0              # 화면이 아닌 부탁이 차례를 기다리는 한도 — 화면 짓기가 이어지면 물러서고 다음에 다시 온다
 # GIL 을 뺀 파이썬은 같은 화면을 짓고도 약 1.2배를 쓴다(178MB → 215MB, 이슈 #20670) — 한도를 그대로 두면 하루에 189번 다시 떴다
 # 푼 캐시 파일을 쥐는 몫(`cache.KEEP_MAX`, 이슈 #20673) 40MB 를 더했다 — 화면 90번을 이어 지으면 가운데 값이 249MB 에서 280MB 로 는다
+# 목록과 상세를 번갈아 이어 지으면 250~420MB 를 오르내린다(12-30, 이슈 #20853) — 쌓이는 객체가 아니라 할당기가 쥔 몫이다. 352MB 로는 하루 38번 다시 떴고 그때마다
+# 다음 짓기가 두세 배 걸렸다
 def rss_limit():
-    return (352 if sysconfig.get_config_var("Py_GIL_DISABLED") else 290) << 20
+    return (448 if sysconfig.get_config_var("Py_GIL_DISABLED") else 290) << 20
 
 
 RSS_LIMIT = rss_limit()
 RECENT_S = 600.0              # 사람이 대상 화면을 연 지 이 안이어야 뒤에서 다시 짓는다
 COALESCE_S = 1.0              # 「DB 바뀜」을 묶는 시간 — 먼저 내기를 껐을 때와 사람이 누른 뒤
 FIRST_WAVES = 3               # 먼저 내기를 켰으면 그 시간을 이만큼 나눈 간격으로 다시 짓는다(60초면 20초) — 판이 낼 수 있는 나이를 넘기 전에 새것이 선다
+KEEP_MAX = 3                  # 안 여는 동안에도 지어 두는 목록 열쇠 — 데스크톱·폰·사외 길이면 셋이다
+KEEP_FOR_S = 3 * 86400.0      # 연 지 이만큼 지난 열쇠는 그만 짓는다
+KEEP_LOOK_S = 30.0            # 지어 둔 목록이 아직 나갈 수 있는 판인지 보는 간격 — 못 짓는 열쇠를 다시 해 보는 간격이기도 하다
+KEEP_SAVE_S = 3600.0          # 같은 열쇠의 연 때를 다시 적는 간격
 DETAIL_CAP = 0                # 다시 짓는 상세 열쇠 합 — 0(기본)이면 최근 `RECENT_S` 안에 요청된 열쇠만 짓는다. 늘리면 최근 본
                               # 상세(나이 무관)·손댈 이슈를 덧붙인다 — 계획의 CPU 예산(「최근 요청된 열쇠만이 기본」) 밖이라 기본은 끈다
 DETAIL_RECENT = 5             # 최근 본 상세(나이 무관) 몇 개를 늘 짓나
@@ -493,11 +504,13 @@ class Manager:
     - `extra()` → 손댈 이슈 번호들(열린 결정·도는 세션) — 상세 열쇠로 지어 둔다.
     - `detail_key(iid, like)` → 그 이슈 상세 열쇠(`like` 는 최근 상세 열쇠 — 접두·꼴을 빌린다, 없으면 None).
     - `first()` → 먼저 내기 시간(초, 0 이면 끔). 요청마다·관리 스레드 바퀴마다 부르니 가벼워야 한다.
+    - `keep()` → 오래 안 연 목록을 먼저 낼 나이(초, 0 이면 끔). 먼저 내기가 꺼졌으면 이것도 꺼진 것이다. `kept` 는 앞 콘솔이 남긴 `[(열쇠, 연 때)…]`,
+      `keep_save([(열쇠, 연 때)…])` 는 그것을 적는다.
     """
 
     def __init__(self, proc, *, snapshot, direct, ready, kick=None, busy=None, warm=None, kind=None, extra=None,
                  detail_key=None, store=None, clock=time.time, log=None, coalesce=COALESCE_S, recent=RECENT_S,
-                 detail_cap=DETAIL_CAP, gate_wait=GATE_WAIT_S, first=None):
+                 detail_cap=DETAIL_CAP, gate_wait=GATE_WAIT_S, first=None, keep=None, kept=(), keep_save=None):
         self.proc = proc
         self.snapshot, self.direct, self.ready = snapshot, direct, ready
         self.kick = kick or (lambda names: [])
@@ -512,6 +525,12 @@ class Manager:
         self.coalesce, self.recent, self.detail_cap, self.gate_wait = coalesce, recent, detail_cap, gate_wait
         self._gap = coalesce            # 지금 묶는 시간 — 관리 스레드가 바퀴마다 다시 잰다
         self.first = first or (lambda: 0.0)
+        self.keep = keep or (lambda: 0.0)
+        self._keep_save = keep_save or (lambda rows: None)
+        self._kept = collections.OrderedDict(sorted(kept, key=lambda x: x[1])[-KEEP_MAX:])     # 목록 열쇠 → 연 때(오래된 것부터), `_cv` 로 지킨다
+        self._kept_saved = dict(self._kept)
+        self._keep_look = {}            # 목록 열쇠 → 다음에 볼 때(관리 스레드만)
+        self._cold = False              # 짓기 프로세스가 막 (다시) 떴다 — 관리 스레드만
         self.flights, self.gate = Flights(), Gate()
         self.off = None
         self._plock = threading.Lock()  # 누름 세대와 판의 `shown` — 요청 스레드들이 함께 읽고 쓴다
@@ -540,13 +559,14 @@ class Manager:
             self._touch(key, now)
             if nav:
                 self._nav_at = now
+                self._keep_note(key, now)
         if self.off is not None or self.proc.disabled is not None:
             self._disable(self.proc.disabled or self.off)
             self._inc("direct")
             return self.direct(key, ctx)
         entry = self.store.get(key)
         # 먼저 내기는 쪽 이동에만 — 머지 화면의 30초 갱신처럼 화면이 스스로 다시 받는 것(fetch)에 옛 판을 내면 늘 한 박자 늦은 것을 받는다
-        d = decide(entry, state, agents_gen, now, first=self.first() if nav else 0.0, press=self._press_now())
+        d = decide(entry, state, agents_gen, now, first=self._first_of(key) if nav else 0.0, press=self._press_now())
         moved = d != BUILD and entry.state != state
         if moved and not self._claim(entry, state):
             d = BUILD
@@ -568,6 +588,68 @@ class Manager:
         self._inc("build_req")
         self._after_serve(key, entry, now, rebuild=False, human=human)
         return entry.code, entry.body
+
+    # 오래 안 연 목록
+    def _keep_s(self):
+        """오래 안 연 목록을 먼저 낼 나이(초) — 먼저 내기를 껐으면 0."""
+        return min(float(self.keep()), HARD_AGE_S) if self.first() > 0 else 0.0
+
+    def _first_of(self, key):
+        first = self.first()
+        return max(first, self._keep_s()) if first > 0 and self.kind(key) == "issues" else first
+
+    def _keep_note(self, key, now):
+        """사람이 목록을 열었다 — 지어 둘 열쇠로 적고, 새 열쇠거나 적은 지 오래면 파일에도 남긴다."""
+        if self.kind(key) != "issues":
+            return
+        with self._cv:
+            self._kept.pop(key, None)
+            self._kept[key] = now
+            while len(self._kept) > KEEP_MAX:
+                self._kept.popitem(last=False)
+            if set(self._kept) == set(self._kept_saved) and now - self._kept_saved[key] < KEEP_SAVE_S:
+                return
+            self._kept_saved = dict(self._kept)
+            rows = list(self._kept.items())
+        try:
+            self._keep_save(rows)
+        except Exception:  # noqa: BLE001 — 못 적어도 화면은 나간다. 콘솔이 다시 뜬 뒤 첫 목록만 기다린다
+            traceback.print_exc()
+
+    def _keep_tick(self, now):
+        """지어 둔 목록이 나갈 수 있는 판인지 보고 아니면 짓는다. 하나 지었으면 True."""
+        keep = self._keep_s()
+        if keep <= 0:
+            return False
+        with self._cv:
+            for k in [k for k, t in self._kept.items() if now - t >= KEEP_FOR_S]:
+                del self._kept[k]
+            keys = list(reversed(self._kept))
+        self._cold = self._cold and bool(keys)
+        for k in [k for k in self._keep_look if k not in keys]:
+            del self._keep_look[k]
+        for key in keys:
+            cold = self._cold and key == keys[0]
+            if not cold and now < self._keep_look.get(key, 0.0):
+                continue
+            self._keep_look[key] = now + KEEP_LOOK_S
+            if cold:
+                self._cold = False
+            ctx, state, agents_gen = self.snapshot(key)
+            had = self.store.get(key)
+            if not cold and had is not None and now - had.built_at < keep / 2 and self._press_now() in (None, had.press) \
+                    and decide(had, state, agents_gen, now, first=keep, press=had.press) != BUILD:
+                continue
+            if state is None or not self.ready(key, ctx) or self._failing(key, now):
+                continue
+            if self.flights.run(key, state, lambda: self._build(key, ctx, state, agents_gen, now, hi=False), hi=False) is not None:
+                self._inc("build_keep")
+            elif self.warm is not None and now - self._warmed.get(key, -keep) >= keep:      # 없는 캐시가 있다 — 콘솔이 한 번 그려 모은다
+                self._warmed[key] = now
+                self._inc("warm")
+                self.warm(key, lambda: None)
+            return True
+        return False
 
     # 누름(사람이 브라우저로 보낸 쓰기)
     def press_begin(self):
@@ -784,6 +866,7 @@ class Manager:
         """관리 스레드 한 바퀴 — 다시 띄우기, 묶음 끝난 「DB 바뀜」을 대상 열쇠로, 줄에서 하나 짓기. 할 일이 없으면 기다린다."""
         if self.off is None and self.proc.due():
             self.proc.start()
+            self._cold = True
         if self.off is None and self.proc.disabled is not None:
             self._disable(self.proc.disabled)               # 첫 틀 지문·답 지문·RSS 잇단 넘김 — 어디서 껐든 저장소를 비운다
         if self.off is not None:
@@ -809,6 +892,8 @@ class Manager:
         item = self._pop(self.clock()) if self.proc.ready() else None
         if item is not None:
             self._rebuild(*item)
+            return
+        if self.proc.ready() and self._keep_tick(now):
             return
         self._maybe_log(now)
         if wait:
@@ -840,7 +925,7 @@ class Manager:
 
     # 재기
     def stats(self):
-        """재는 값 — 판정 수(serve·serve_rebuild·build_req·build_bg·direct·miss·fail·gate_busy·warm, serve_rebuild 가운데 먼저 낸 것 first), 화면이 아닌
+        """재는 값 — 판정 수(serve·serve_rebuild·build_req·build_bg·build_keep·direct·miss·fail·gate_busy·warm, serve_rebuild 가운데 먼저 낸 것 first), 화면이 아닌
         부탁(asks·ask_busy), 짓기 수·누적 초, 짓기 프로세스 CPU·RSS·띄운 수·시간 초과·죽음·RSS 다시 띄우기, 저장소 건수·바이트, 꺼진 사유."""
         with self._nlock:
             out, build_s = dict(self._n), self._build_s

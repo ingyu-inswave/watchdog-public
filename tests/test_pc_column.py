@@ -16,7 +16,7 @@ from test_dbdoor import door, make, short  # noqa: F401 — 문 픽스처
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TABLES = ("issue_session", "bg_launch", "launch_sched", "merge_request", "show")
-MORE = {"issue_session": ("moved_at", "moved_to"), "merge_request": ("gate_log",)}     # `pc` 뒤에 더한 칸
+MORE = {"issue_session": ("moved_at", "moved_to"), "merge_request": ("gate_log", "again")}     # `pc` 뒤에 더한 칸
 
 # 이 칸이 생기기 바로 앞(0845b0dea) DB 에 저장된 정의에 #20701 의 두 칸을 더한 것.
 OLD = """

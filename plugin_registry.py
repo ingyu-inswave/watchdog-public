@@ -28,7 +28,8 @@
 
 보관 대장 자리(`reg.retention`, 이슈 #2325): 플러그인이 지우거나 옮기는 자리를 보관 정책 대장(`retention`)의 한 줄로
 더한다. spec 의 계약은 `retention.make_place` 다. 측정은 콘솔 밖(배치가 띄우는 `retention.py measure`)에서도 돌므로
-`load_headless` 의 `"retention"` 종류다.
+`load_headless` 의 `"retention"` 종류다. 콘솔 밖 싣기는 칸 검사를 그 종류를 넣을 때 한다 — 검사가 보관 대장과 화면을 끌어와,
+설정만 읽는 프로세스(API 세션의 감독)가 그만큼 무거워지지 않게.
 
 타이머 자리(`reg.timer`, 이슈 #20223 판 2): 플러그인이 화면(`/batch`)에 보일 systemd 타이머를 허용 목록(`timers.allowlist`)에
 더한다. 핵심 여섯은 `timers.CORE_TIMERS` 가 든다. 보기 갈래는 user·system 뿐이고(engine 은 핵심만), 화면 글이 명령이 되지
@@ -137,12 +138,35 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   "infra": ("snapshot",),
                   # 회의록 번호 점프(판 E) — `find(n) -> (제목, 설명, 주소) | None`(`jump._meeting`).
                   "meeting_jump": ("find",),
+                  # 지난 회의의 요점과 할 일(이슈 #20789) — `titles() -> [dict]` 새것부터, `sheets(mids, conn) -> [dict]`(`mids`
+                  # 차례, 모르는 id 는 빠진다). 칸의 뜻은 meetings 의 `meetsheet` 머리말이 정본이다. `choose(mid, key, act, conn) ->
+                  # {"ok","why","issue","rev"}` 와 `undo(mid, key, rev, conn) -> {"ok","why"}` 는 할 일 한 줄을 고르고 되돌린다
+                  # (고객 화면, 이슈 #20796 — 계약은 meetings 의 `picks`).
+                  "meeting_sheet": ("titles", "sheets", "choose", "undo"),
                   # 폰 앱의 녹음 끝점(이슈 #20594) — `call(끝, 본문, 질의, 폰 id) -> (HTTP 코드, 객체)`. 끝은 `new`·`part`·
                   # `state`·`kind`·`drop` 이고 `part` 의 본문만 바이트다. 부르는 쪽은 `appdoor`(토큰을 잰 뒤).
                   "app_rec": ("call",),
                   # 음성 메시지 받아쓰기(이슈 #20346) — `available() -> bool` 은 싸다(파일만 본다). `transcribe(path, timeout) ->
                   # str` 은 말이 없으면 빈 글, 못 하면 `RuntimeError`(글은 사람이 읽을 까닭 한 줄), 시한이면 `TimeoutError`.
                   "stt": ("available", "transcribe"),
+                  # 폰에서 바로 녹음한 것(이슈 #20838) — `cards(ids) -> [{"id", "at": 녹음한 때(초), "getting": 아직 받는 중인가}]`, 없는 id 는
+                  # 빠진다. 녹음의 글은 내지 않는다: 부르는 쪽(`launchmode`)이 팀 서버로 가는 카드를 짓는다. 지우는 길은 그 플러그인의 라우트다.
+                  "thoughts": ("cards",),
+                  # 메일 초안(이슈 #20788) — `available() -> bool` 은 싸다(파일만 본다). `save(제목, 본문) -> str` 은 받는 사람 없이
+                  # 임시보관함에 넣고 여는 주소를 돌려준다(모르면 빈 글). 못 넣으면 `RuntimeError`(글은 사람이 읽을 한 줄).
+                  "mail_draft": ("available", "save"),
+                  # 고객 화면의 메일(이슈 #20796) — `available() -> bool` 은 싸다(파일만 본다). `fetch(이름들, 날 수, 상한) -> {"rows": [dict], "full":
+                  # bool}` 은 제목에 이름이 든 대화마다 한 줄, 새것부터다. 줄은 `{"key"(대화 묶음 id),"title","who","addr","mine"(내가 보냄),"auto"
+                  # (자동 발송 주소),"own"(우리 회사 도메인),"at"(이 머신의 때, 초까지),"url","n"(통 수)}` 이고 마지막 글의 것이다. `full` 은 상한에 닿았나.
+                  # 달력 초대장과 「[회의록]」 메일은 뺀다. 어느 고객 것인지는 가리지 않는다 — `customer_log` 가 읽을 때마다 가린다. 못 받으면
+                  # `RuntimeError`(글은 사람이 읽을 한 줄이고 고객 이름을 담지 않는다).
+                  "customer_mail": ("available", "fetch"),
+                  # 고객의 다가오는 일정 하나(이슈 #20796) — `next(고객 id, conn) -> {"id","title","start","until","allday","place","url"} | None`.
+                  # 받아 둔 것만 읽고 바깥 망에 가지 않는다.
+                  "customer_event": ("next",),
+                  # 납품 기록(이슈 #20796) — `rows() -> [{"site","key"(파일 이름),"at"(YYYY-MM-DD),"tag","title","sent": bool,"withdrawn": bool,
+                  # "url"}]`. 고객은 `customer_log` 가 `site` 로 정한다. 못 읽으면 `RuntimeError`(글은 사람이 읽을 한 줄 — 화면에 그대로 선다).
+                  "deliveries": ("rows",),
                   # 터미널(이슈 #1051) — `base()` 가 ttyd 주소(`https://<호스트>`, 포트 없이). 핵심 화면의 세션
                   # 「터미널」 링크는 걷었다(이슈 #2395) — home 플러그인이 아직 이 자리에 등록해 자리만 남긴다
                   # (모르는 자리는 등록을 거절한다).
@@ -170,6 +194,9 @@ FRAGMENT_SLOTS = ("infra.row",     # `ui.kv_row` 행(들)을 낸다 — 현황 �
                   # 않으면 이슈 상세의 빈 카드 묶음으로 간다. 값이 글이 아니라 `fragment_results` 로 읽는다.
                   "issue.chat_card",
                   "batch.footer",      # 이슈 #1051: 배치 화면 맨 아래 줄 — fn() -> html
+                  # 이슈 #20789: 설정 화면의 그룹 카드 끝 줄 — fn(gid) -> html. 카드마다 부르니 제 그룹이 아니면 빈 글을 낸다. 저장 폼 안이라 링크나
+                  # 글만 낸다(폼을 두지 않는다)
+                  "settings.tail",
                   # 이슈 #20223 판 1: 배치 화면 자리 판 안 조각 — fn() -> {"place": 저장소 키, "at": "server" | "end", "html": html} | None.
                   # `server` 는 그 판 「공용 · 팀 서버가 돌린다」 갈래 안 한 줄(상자·아이콘·거르기 글은 핵심이 단다), `end` 는 그 판 끝.
                   # 그 키가 이 관제소에 등록되지 않았거나 판이 안 서면 바닥(`batch.footer` 자리)에 선다. 값이 글이 아니라 `fragment_results` 로 읽는다
@@ -212,6 +239,10 @@ FRAGMENT_SLOTS = ("infra.row",     # `ui.kv_row` 행(들)을 낸다 — 현황 �
                   # 없는 도메인 주소, `direct` 는 직접 주소로 연 화면이면 True. 도메인이 지금 열릴 때만 부른다. 첫 걸음(앱 깔기) 뒤, 「사람이
                   # 여는 주소」 걸음 앞에 선다
                   "settings.domain",
+                  # 이슈 #20731: 설정 화면의 카드에 붙는 글 — fn(group, key, vals) -> html(없으면 ""). `key` 가 빈 글이면 카드 `group` 의 칸들 앞이고,
+                  # 아니면 그 칸의 값 밑이다. 카드마다, 칸마다 부르므로 제 것이 아니면 바로 빈 글을 낸다. `vals` 는 화면이 읽은 모든 칸의 값이다.
+                  # 화면을 그리는 길이라 네트워크를 타지 않고, 저장 폼 안이라 이름 달린 입력 칸을 넣지 않는다
+                  "settings.card",
                   # 이슈 #20686: 계정 화면(`/infra/claude`)의 목록 아래 카드 하나 — fn(token) -> {"html": str, "sub": str, "acts": tuple} | None.
                   # `html` 은 카드, `sub` 는 화면 부제 뒤에 이을 HTML, `acts` 는 `ui.page(acts=)` 꼴의 「이 화면」 칸들. 값이 글이 아니라
                   # `fragment_results` 로 읽는다. 화면을 그리는 길이라 네트워크를 타지 않는다(가진 값만 낸다). None 이면 화면은 등록이 없을 때와 같다
@@ -237,7 +268,7 @@ def screen_views(screen):
     """화면 `screen` 의 보기 목록(나눔 단추 순서) — 없는 화면이면 빈 목록. 부를 때 모듈 전역을 읽는다."""
     return list(SCREEN_VIEWS.get(screen, ()))
 # 콘솔 밖 프로세스의 지연 등록(판 D) — 플러그인은 프로세스당 한 번 싣고, 자리 종류마다 한 번 넣는다.
-HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention", "timers", "resolvers",
+HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "settings", "retention", "timers", "resolvers",
                   "far_reads", "far_dos", "far_jobs", "drivers")
 # 창구 읽기(이슈 #20676) {동사 이름: 함수} — 작업자 PC 의 창구가 `far_read` 로 읽는다. 콘솔(`load_all`)에서는 안 찬다.
 FAR_READS = {}
@@ -345,8 +376,9 @@ def _links_ignore(items):
 class Reg:
     """플러그인 하나가 `register(reg)` 에서 받는 창구. 받기만 하고 바로 넣지 않는다."""
 
-    def __init__(self, name):
+    def __init__(self, name, places_later=False):
         self.name = name
+        self.places_later = places_later    # 참이면 보관 자리 검사를 `_retention_check` 로 미룬다(콘솔 밖 싣기)
         self.pages = []
         self.menus = []
         self.links = []         # [LinkItem] — 드로어 바로가기(이슈 #1051)
@@ -422,9 +454,11 @@ class Reg:
         불러 재고, 대장을 지을 때마다(`retention.plugin_places`) 다시 부른다(테스트 격리가 그 시점 값을 받게).
         핵심 전용 칸(`age_filter`)은 받지 않는다. 이름으로 맞는 형제 폴더 여럿이 한 자리면 `members`(경로 목록 함수)를
         적고, 지우지 않고 다른 디스크로 옮기는 자리면 `clean_verb`(「옮기기」)와 `clean_to`(`retention.check_clean_to`)를 적는다 —
-        셋 다 `retention.CLEAN_API >= 2` 인 관제소에만 있는 칸이라, 플러그인은 그 값을 먼저 보고 싣는다."""
-        import retention
-        retention.make_place(key, spec, source=f"plugin:{self.name}")
+        셋 다 `retention.CLEAN_API >= 2` 인 관제소에만 있는 칸이라, 플러그인은 그 값을 먼저 보고 싣는다. 정리 잡 없이 사람이 고른 것만
+        지우는 자리는 `clean` 에 `clean_hand`(`{"lost", "age"}`)를 더하고 `runner` 를 비운다 — `retention.CLEAN_API >= 4` 일 때만 싣는다."""
+        if not self.places_later:
+            import retention
+            retention.make_place(key, spec, source=f"plugin:{self.name}")
         if any(k == key for k, _s in self.retentions):
             raise ValueError(f"보관 대장 키가 겹친다: {key}")
         self.retentions.append((key, dict(spec)))
@@ -643,7 +677,7 @@ class Reg:
     def scope_skip(self, path_prefix):
         """`repo=` 질의를 다른 뜻으로 읽는 경로 접두(이슈 #20179 판 6 — 예: `/<화면>?repo=<첫 저장소>`). 사외 길에서 보는 저장소는
         주소의 `repo=` 가 탭의 기억이라, 이 경로는 핵심 `scope.OTHER_REPO` 처럼 탭 범위를 `wdscope=` 로 싣고 제 `repo=` 는 탭 범위로 읽지 않는다.
-        접두는 `/` 로 시작하고 `/` 로 끝나지 않는 앱 경로이고(그 아래 경로 포함) 따라가는 세 화면이 아니다(`scope.check_prefix`).
+        접두는 `/` 로 시작하고 `/` 로 끝나지 않는 앱 경로이고(그 아래 경로 포함) 따라가는 화면이 아니다(`scope.check_prefix`).
         넣는 곳은 `scope.add_other_repo`."""
         scope.check_prefix(path_prefix)
         if any(p == path_prefix or p.startswith(path_prefix + "/") for p, _ in self.scope_follows):
@@ -794,12 +828,16 @@ def _backups_check(entries, taken=None):
             raise ValueError(f"백업 이름을 이미 누가 쓴다: {n}")
 
 
-def _retention_check(entries, taken=None):
+def _retention_check(entries, taken=None, unchecked=""):
     """보관 대장 키가 핵심 자리 키(`retention.is_core_key`)나 이미 실린 플러그인 키와 겹치면 거절한다. 사이트 설정의
-    같은 키는 겹침이 아니다 — 그쪽은 상한 칸만 덮는다(`retention.merge_places`)."""
+    같은 키는 겹침이 아니다 — 그쪽은 상한 칸만 덮는다(`retention.merge_places`). `unchecked` 는 등록 때 칸 검사를 미룬
+    플러그인의 이름이다 — 여기서 `retention.make_place` 로 잰다."""
     if not entries:
         return
     import retention
+    if unchecked:
+        for key, spec in entries:
+            retention.make_place(key, spec, source=f"plugin:{unchecked}")
     names = [k for _p, k, _s in (RETENTIONS if taken is None else taken)]
     for key, _spec in entries:
         if retention.is_core_key(key):
@@ -1324,7 +1362,8 @@ def load_headless(kinds, env=None, plugins_dir=None, only=None):
     못 본다. 발송처는 `notify._dispatch` 가, 배치 잡은 `batch.run_due` 가, tick 은 `tick.main` 이
     필요할 때 부른다. 동작(`"ops"`)은 동작을 쓰는 별도 프로세스가, 프롬프트 조각(`"pieces"`)은 배치 잡과 함께 `batch.run_due` 가
     (머지 워커에서는 `prompt_pieces.issue_chat` 이 처음 불릴 때) 부른다. 표(`"schema"`, 판 G)는 플러그인 표를
-    쓰는 콘솔 밖 프로세스(calsync)가 부른다. 알림 해소 판정(`"resolvers"`, 이슈 #2355)은 거두기 쓸기(`retract.sweep`)를
+    쓰는 콘솔 밖 프로세스(calsync)가 부른다. 설정 항목(`"settings"`, 이슈 #20731)은 그 칸을 읽는 플러그인이 부르고, 구동기와는 함께
+    실린다(`load_drivers`) — 넣은 뒤에는 `defaults.get` 이 콘솔과 같은 값을 낸다. 알림 해소 판정(`"resolvers"`, 이슈 #2355)은 거두기 쓸기(`retract.sweep`)를
     도는 tick 이 `tick.HEADLESS` 로 싣는다. 플러그인은 프로세스당 한 번 싣고(`_HEADLESS`), 종류마다 한 번 넣는다
     (`_APPLIED`) — 먼저 부른 쪽이 발송처만 원했어도 뒤에 배치를 원하면 그때 배치를 넣는다.
     `load_all` 이 실은 플러그인과 `load_all` 이 끈 플러그인(`_FAILED`)은 건너뛴다. 플러그인 하나의
@@ -1370,7 +1409,7 @@ def load_headless(kinds, env=None, plugins_dir=None, only=None):
                     _backups_check(reg.backups)
                     BACKUPS.extend((name, *b) for b in reg.backups)
                 elif kind == "retention":
-                    _retention_check(reg.retentions)
+                    _retention_check(reg.retentions, unchecked=name)
                     RETENTIONS.extend((name, *r) for r in reg.retentions)
                 elif kind == "timers":
                     _timers_check(reg.timers)
@@ -1380,6 +1419,10 @@ def load_headless(kinds, env=None, plugins_dir=None, only=None):
                     schemas = [(name, sql, hook) for sql, hook in reg.schemas]
                     _schema_check(schemas)
                     _schema_add(schemas)
+                elif kind == "settings":
+                    _settings_check(reg.settings)
+                    _settings_add(reg.settings)
+                    SETTING_OWNER.update({spec.key: (name, found[name]) for spec, _group in reg.settings})
                 elif kind == "resolvers":
                     # 종류가 발송처와 갈라져 있어 접두가 겹쳐도 이 종류만 실패로 남는다(발송처는 제 종류에서 따로 든다)
                     notify.register_resolvers(reg.notify_resolvers)
@@ -1444,13 +1487,13 @@ def _far_of(name, table, kind, mark):
 
 
 def load_drivers(env=None, plugins_dir=None):
-    """콘솔 밖 프로세스에서 구동기 플러그인만 싣는다(이슈 #20632) — `driver.others()` 가 처음 불릴 때 한 번 부른다. 넣은 플러그인
-    이름 목록. 표식이 든 것이 없으면 폴더 목록만 읽고 끝나고, 표식 없는 플러그인의 `plugin.py` 는 실행하지 않는다. `load_all` 이 돈
+    """콘솔 밖 프로세스에서 구동기 플러그인만 싣는다(이슈 #20632) — `driver.others()` 가 처음 불릴 때 한 번 부른다. 그 플러그인의 설정 항목도
+    먼저 넣는다 — 구동기는 물음마다 다른 스레드에서 도니 그때 실으면 싣는 잠금을 쥔 쪽을 기다린다. 구동기를 넣은 플러그인 이름 목록. 표식이 든 것이 없으면 폴더 목록만 읽고 끝나고, 표식 없는 플러그인의 `plugin.py` 는 실행하지 않는다. `load_all` 이 돈
     콘솔에서는 하지 않는다 — 그쪽이 이미 넣었거나 껐다."""
     if _ALL_RAN:
         return []
     only = set(_driver_dirs(env, plugins_dir))
-    return [n for n, _k in load_headless(("drivers",), env, plugins_dir, only=only)] if only else []
+    return [n for n, k in load_headless(("settings", "drivers"), env, plugins_dir, only=only) if k == "drivers"] if only else []
 
 
 def _unmarked_driver(name, d):
@@ -1522,7 +1565,7 @@ def _exec_register(name, d):
             register = getattr(mod, "register", None)
             if not callable(register):
                 raise TypeError("plugin.py 에 register(reg) 가 없다")
-            reg = Reg(name)
+            reg = Reg(name, places_later=True)     # `retention` 을 안 넣는 프로세스는 보관 대장을 싣지 않는다
             register(reg)
             _check_shadow(d)
             _mark_check(reg, d)

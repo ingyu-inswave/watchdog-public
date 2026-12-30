@@ -216,7 +216,7 @@ def bad_head(n):
 TITLE = "이슈"                            # 보기들이 같은 화면이라 제목도 같다(spec 1113 §4.6, D4)
 CHAINS_HREF = "/issues?view=chains"      # 사슬 보기(이슈 #1956 — `chain_view.CHAINS_HREF` 와 같은 값)
 MADE_HREF = "/issues?view=made"         # 만든 순 보기(이슈 #2344 판 2 — `made_view`)
-# 탭 줄의 만든 순·사슬 칸(이슈 #20619 §8) — 목록 탭(`TABS`)·「스카이라인」과 한 줄이다. 사슬은 사슬 보기를 연 동안만 끝에 선다
+# 탭 줄의 만든 순·사슬 칸(이슈 #20619 §8) — 목록 탭(`TABS`)·「스카이라인」·「최근 2주」와 한 줄이다. 사슬은 사슬 보기를 연 동안만 끝에 선다
 MADE_TAB, MADE_NAME = "made", "만든 순"
 CHAINS_TAB, CHAINS_NAME = "chains", "사슬"
 TURN_HREF = "/issues?t=work"            # 다른 보기에서 작업 탭으로 — `t` 가 없으면 탭 맞춤이 기억한 탭(내가 할 일·끝남)으로 되돌린다
@@ -228,6 +228,7 @@ ui.set_nav_views("/issues", NAV_VIEWS)
 # 판은 지금 것 그대로이고 칸에 이미 있는 「맡길 거리」 줄만 폰에서 숨긴다. 아이콘 열은 `icon_scan._constant_icons` 가 읽는다. 「더 보기」
 # 대상 이름은 `wf-more` 가 아니다 — 그 이름은 최근 끝남 「최근 처리에서 더 보기」 링크의 것이다(`test_toolbar_menu_button_is_an_icon_button_not_the_done_more_link`).
 VIEW_ICONS = {"turn": "flag", "made": "format_list_numbered", "delegate": "outbox"}
+STUCK_HREF, STUCK_NAME = "/issues/stuck", "막힌 이슈"      # 이슈 #20795 — `stuck_page.PATH`·`TITLE` 과 같은 값
 MORE_ACT = ("more", "더 보기", "more_horiz", "viewmore")
 # 「내가 할 일」 탭의 한 줄 담기 칸(이슈 #20152 판 2 계획이 정한 것 2) — 이 탭에서만 맨 앞(`ui.seat` 의 아랫줄 오른쪽 끝, 엄지 자리).
 # 본문의 숨은 `[data-pact="oneline"]`(`mine_view.oneline_form`)을 누르고 `web/mineline.js` 가 시트를 연다
@@ -436,6 +437,7 @@ def _more_menu(view, extra=None, *, tab="work", asked=False, unpicked="", total=
     items += unpicked + total + (_legend(tab) if view == "turn" else "")
     items += "<hr>" if items else ""
     items += menu_links(extra)
+    items += f'<a class="mi" href="{ui.addr(STUCK_HREF)}"{" data-in-acts" if view in _ACT_VIEWS else ""}>{STUCK_NAME}</a>'
     items += (f'<a class="mi" href="{ui.addr(CHAINS_HREF)}">사슬 보기</a>' if view != "chains" else "")
     items += (f'<a class="mi" href="{ui.addr(fieldstart.PATH)}">기술지원 시작</a>'
               # 값 없는 `data-sec` — 누르면 조수 창이 열린다(조수가 없으면 빈 꼴의 시작 단추, 이슈 #20243 판단 20). 스크립트가 없으면 시작 화면
@@ -506,7 +508,7 @@ _TOOLS_NOSCRIPT = ('<noscript><style>@media (max-width:1179px) and (pointer:coar
 
 
 def view_acts(view, q="", asked=False, *, tab="work", tools=True):
-    """이슈 화면의 「이 화면」 칸(`ui.page(acts=…)`, 이슈 #20111 판 4 결정 48 → #20619) — 작업·만든 순·맡길 거리·필터 칸·모두 펼치기(작업·끝남 탭)·더 보기. 작업·만든 순
+    """이슈 화면의 「이 화면」 칸(`ui.page(acts=…)`, 이슈 #20111 판 4 결정 48 → #20619) — 작업·만든 순·맡길 거리·막힌 이슈·필터 칸·모두 펼치기(작업·끝남 탭)·더 보기. 작업·만든 순
     주소는 거르기 글 `q` 와 켜진 「내 요청」 칩을 싣고, 「더 보기」는 도구줄 ⋯(`data-pact`)를 대신 누른다. 지금 보기는
     `ui.page(act_on=view)` 로 켜진 칸이 된다. 끝 칸 「보는 저장소」는 폰 머리 이름표를 대신
     누른다(`ui.SCOPE_ACT`, 이슈 #20179 판 4 판단 58). tools=False 면 필터 칸이 없는 쪽(목록을 못 만든 경고 쪽)이라 그 칸과 모두 펼치기를 뺀다.
@@ -518,6 +520,7 @@ def view_acts(view, q="", asked=False, *, tab="work", tools=True):
     if ui.nav_cell_views("/issues"):      # 하단 「이슈」 칸이 보기를 싣는 콘솔은 작업·만든 순을 또 세우지 않는다(이슈 #20679)
         cells = cells[2:]
     return (lead + tuple((key, name, VIEW_ICONS[key], href) for key, name, href in cells)
+            + (("stuck", STUCK_NAME, "block", STUCK_HREF),)
             + ((ui.FIND_ACT,) if tools else ())
             + ((FOLDALL_ACT,) if tools and view == "turn" and tab != mine.TAB else ())
             + (MORE_ACT, ui.SCOPE_ACT))
@@ -1309,20 +1312,20 @@ STAGE_TAB_HREF = {"work": TURN_HREF, mine.TAB: "/issues?t=mine", "done": "/issue
 
 def _face_href(k, tab, q, asked):
     """탭 `k` 가 `tab` 화면에서 가리키는 주소. 목록 탭 화면(`TABS`)의 목록 탭은 맨 주소(`TAB_HREF`)이고 글을 싣지 않는다. 그 밖의
-    화면(만든 순·사슬·스카이라인)에는 탭 맞춤이 없어 `t` 를 단 주소이고, 작업 탭은 거르기 글 `q` 를 싣는다(이슈 #20619)."""
+    화면(만든 순·사슬·스카이라인·최근 2주)에는 탭 맞춤이 없어 `t` 를 단 주소이고, 작업 탭은 거르기 글 `q` 를 싣는다(이슈 #20619)."""
     listing = tab in TAB_NAME
     return _with_q(TAB_HREF[k] if listing else STAGE_TAB_HREF[k], q if k == "work" and not listing else "", asked)
 
 
 def stage_head(tab, asked=False, q=""):
-    """`ui.page(head=…)` 의 칸 문서 머리 — 제목·부제는 기본값(None), 면 줄은 목록 탭 셋·만든 순·스카이라인(사슬 보기에는 끝에
+    """`ui.page(head=…)` 의 칸 문서 머리 — 제목·부제는 기본값(None), 면 줄은 목록 탭 셋·만든 순·스카이라인·최근 2주(사슬 보기에는 끝에
     「사슬」) 뒤에 서브탭 칩 가운데 `/issues` 아닌 것(「이슈」 칩 자리를 탭이 맡는다). 칸 문서가 아니면 `ui.page` 가 `head` 를 보지
     않는다(스위치 끔 바이트 그대로). tab: 켜진 칸(`TABS` 의 열쇠·`MADE_TAB`·`CHAINS_TAB`, 그 밖의 값은 아무것도 안 켠다).
     asked: 「내 요청」 칩이 켜졌으면 주소도 `asked=1` 을 싣는다(`tabs_html` 과 같다, 이슈 #20525 판 2). q: 거르기 글 — 만든 순과,
     목록 탭 화면이 아닌 데서의 작업 면이 싣는다. 치는 동안의 글은 `issuefind.js` 가 `data-faces` 를 고친다."""
     faces = [(name, _with_q(STAGE_TAB_HREF[k], q if k == "work" and tab not in TAB_NAME else "", asked), k == tab)
              for k, name in TABS]
-    faces += [(MADE_NAME, _with_q(MADE_HREF, q, asked), tab == MADE_TAB), (SKY_NAME, SKY_HREF, False)]
+    faces += [(MADE_NAME, _with_q(MADE_HREF, q, asked), tab == MADE_TAB), (SKY_NAME, SKY_HREF, False), (RIVER_NAME, RIVER_HREF, False)]
     if tab == CHAINS_TAB:
         faces.append((CHAINS_NAME, CHAINS_HREF, True))
     faces += [(n, p, False) for n, p, _on in ui.subnav_items("/issues") if p.split("?")[0] != "/issues"]
@@ -1340,14 +1343,16 @@ def done_ids(rows):
     return sorted({r["iid"] for r in rows if not r.get("free") and list_tab(r) == "done"})
 
 
-# 셋째 탭 「스카이라인」(이슈 #20328 판 2 눈 점검 — 사용자 답 「이슈 화면 안에 탭으로」) — 목록이 아니라 다른 쪽(`/skyline`)으로 가는 링크다.
-# `data-wtab` 을 달지 않는다: 탭 맞춤 기억(`wd.itab`)과 30초 수 갱신은 두 목록 탭의 일이고, 적히면 「내가 할 일」 기억을 덮는다.
-# 스카이라인 쪽에서 그릴 때(`tab == SKY`)는 두 목록 탭이 `t` 를 단 주소다 — 그 쪽에는 탭 맞춤이 없어 맨 `/issues` 면 기억(mine)이 되돌려 보낸다.
+# 다섯째 탭 「스카이라인」(이슈 #20328 판 2 눈 점검 — 사용자 답 「이슈 화면 안에 탭으로」)과 여섯째 「최근 2주」(이슈 #20806) — 목록이 아니라
+# 다른 쪽(`/skyline`, `/river`)으로 가는 링크다. `data-wtab` 을 달지 않는다: 탭 맞춤 기억(`wd.itab`)과 30초 수 갱신은 목록 탭의 일이고, 적히면
+# 「내가 할 일」 기억을 덮는다. 그 쪽에서 그릴 때(`tab == SKY`·`RIVER`)는 목록 탭 셋이 `t` 를 단 주소다 — 그 쪽에는 탭 맞춤이 없어 맨 `/issues`
+# 면 기억(mine)이 되돌려 보낸다.
 SKY, SKY_NAME, SKY_HREF = "sky", "스카이라인", "/skyline"
+RIVER, RIVER_NAME, RIVER_HREF = "river", "최근 2주", "/river"
 
 
 def tabs_html(counts, tab, *, mines=None, dones=None, asked=False, q=""):
-    """제목 줄의 이슈 탭 — 작업 · 내가 할 일 · 끝남 · 만든 순 · 스카이라인, 사슬 보기를 연 동안만 끝에 「사슬」(이슈 #20145 r2 판단
+    """제목 줄의 이슈 탭 — 작업 · 내가 할 일 · 끝남 · 만든 순 · 스카이라인 · 최근 2주, 사슬 보기를 연 동안만 끝에 「사슬」(이슈 #20145 r2 판단
     24·8.3 → #20152 판 1 → #20619). `ui.page(head_tabs=…)` 가 `<h1>` 바로 뒤에 세운다. 누름은 링크 이동이라 스크립트 없이도 산다.
     ← → 와 Enter(판단 30), 30초 조각의 수 갱신은 `web/flow.js` 다. `data-wtab` 은 탭 맞춤
     스크립트(`tab_fit`)가 읽는 이름과 주소다. counts: `tab_counts` 꼴 — 「내가 할 일」 몫만 쓴다(못 셌으면 빈 dict). mines: 「내가 할 일」 행의 이슈 번호(`mine_ids`) —
@@ -1355,7 +1360,8 @@ def tabs_html(counts, tab, *, mines=None, dones=None, asked=False, q=""):
     탭 맞춤이 `#sel` 을 못 건네 「내가 할 일」 탭 주소에 선 작업 이슈가 그 탭에 남는다(#20145 판 3 리뷰). None(행을 못 셌다)만 뺀다.
     「내가 할 일」 수 칸은 「오늘 n」이고 그 낱말을 `data-todayword` 로도 실어 30초 갱신(`web/flow.js` `tabNums`)이 같은 꼴을 짓는다.
     dones: 「끝남」 탭 행의 이슈 번호(`done_ids`) — `data-doneids` 로 같은 일을 한다(이슈 #20361).
-    넷째 「만든 순」, 다섯째 「스카이라인」(`SKY` — 위 주석). 켜진 칸은 `tab`(`TABS` 의 열쇠·`MADE_TAB`·`SKY`·`CHAINS_TAB`)이다. 「만든 순」·「사슬」에는 `data-wtab` 을 달지 않는다 — 기억하는 탭은 목록 탭 셋뿐이다.
+    넷째 「만든 순」, 다섯째 「스카이라인」(`SKY`), 여섯째 「최근 2주」(`RIVER` — 위 주석). 켜진 칸은 `tab`(`TABS` 의 열쇠·`MADE_TAB`·`SKY`·
+    `RIVER`·`CHAINS_TAB`)이다. 「만든 순」·「사슬」에는 `data-wtab` 을 달지 않는다 — 기억하는 탭은 목록 탭 셋뿐이다.
     `data-view-tab` 둘(작업·만든 순)은 폰 하단 「이슈」 칸을 다시 누를 때 도는 보기다(`web/navviews.js`, nav 의 `data-viewbar`).
     q: 거르기 글. 만든 순 탭과(어느 화면에서든), 목록 탭 화면이 아닌 데서의 작업 탭이 싣고 `data-keepq` 라 치는 동안 거르기
     모듈이 글을 고친다. asked: 「내 요청」 칩이 켜졌으면 주소가 `asked=1` 을 싣는다(이슈 #20525 판 2). 켜고 끄는 스크립트는
@@ -1374,6 +1380,7 @@ def tabs_html(counts, tab, *, mines=None, dones=None, asked=False, q=""):
         out.append(link(name, _face_href(k, tab, q, asked), k == tab, attrs, num))
     out.append(link(MADE_NAME, _with_q(MADE_HREF, q, asked), tab == MADE_TAB, " data-view-tab data-keepq"))
     out.append(link(SKY_NAME, SKY_HREF, tab == SKY, " data-sky-tab"))
+    out.append(link(RIVER_NAME, RIVER_HREF, tab == RIVER, " data-river-tab"))
     if tab == CHAINS_TAB:
         out.append(link(CHAINS_NAME, CHAINS_HREF, True, ""))
     ids = f' data-mineids="{" ".join(str(int(i)) for i in mines)}"' if mines is not None else ""
@@ -1481,7 +1488,7 @@ def row_html(row, *, token="", now=None, pin=False, hide=False, names=False, by_
             key = row.get("sec_key")
             sec_at += f' data-sec-open="{int(row["iid"])}"' + (f' data-sec-repo="{ui.esc(key)}"' if key is not None else "")
     if row["free"]:
-        head = f'<span class="free">이슈 없음</span> {ui.esc(title)}'   # 띄움은 글자로 — 시트 머리(복제)엔 행 CSS 여백이 없다
+        head = f'<span class="free">이슈 없음</span> {ui.driver_mark(row.get("drv"))}{ui.esc(title)}'   # 띄움은 글자로 — 시트 머리(복제)엔 행 CSS 여백이 없다
         full = title
     else:
         head = _head(row, row["iid"], title)
@@ -1562,7 +1569,7 @@ def acts_cell(row, place="work", *, drag=False):
 
 def _head(row, n, title):
     """제목 칸의 글 — 번호 · 고정과 세션이 연 표지 · 제목. 표지가 번호 뒤라 번호가 모든 줄에서 한 자리에 선다."""
-    return f'<span class="id">#{int(n)}</span> {pin_icon(row)}{auto_icon(row)}{ui.esc(title)}'
+    return f'<span class="id">#{int(n)}</span> {pin_icon(row)}{auto_icon(row)}{ui.driver_mark(row.get("drv"))}{ui.esc(title)}'
 
 
 def pin_icon(row):

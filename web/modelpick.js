@@ -5,18 +5,18 @@
   'use strict';
   function rowOf(data, model) { return (data.rows || []).filter(function (r) { return r[0] === model; })[0] || null; }
   function ro(s) { return s + (/(medium|sonnet)$/i.test(s) ? ' 으로' : ' 로'); }
-  function eul(s) { return s + (s === 'medium' ? ' 을' : ' 를'); }
+  function eul(s) { return s + (/^(medium|minimal|none)$/.test(s) ? ' 을' : ' 를'); }
 
   /* 고른 짝이 실제로 도는 값 → {model, effort, off: [못 고르는 단계], note: 안내 글}. 고른 값을 바꾸지는 않는다.
-     `use` 가 `session` 이면 새 세션을 띄울 구동기(`data.pick`)가 안 받는 모델을 `data.instead` 로 바꿔 잰다 — 다른 구동기의 줄, 켜지 않은
+     `use` 가 `session` 이면 새 세션을 띄울 구동기(`data.pick`)가 안 받는 모델을 `data.instead` 로 바꿔 잰다 — 다른 구동기의 줄(둘 다 켰으면 제 구동기로 떠 안 바꾼다), 켜지 않은
      구동기의 것(`data.off`), 그리고 기본이 claude 가 아닐 때의 목록 밖 이름이다. claude 는 아무 구동기의 것도 아닌 이름을 그대로 띄운다.
      구동기를 못 골랐으면(빈 글) 안 바꾼다. 표에 없는 모델은 모든 단계를 받는다 */
   function fit(data, use, model, effort) {
-    var out = { model: model, effort: effort, off: [], note: '' }, notes = [], levels = data.levels || [], row, takes, low;
+    var out = { model: model, effort: effort, off: [], note: '' }, notes = [], levels = data.levels || [], row, takes, low, all;
     var chosen = !!effort && effort !== '-' && effort !== 'inherit';      /* 「앞 회차·역할 정의대로」는 고른 단계가 아니다 */
     if (!model || model === '-' || model === 'inherit') return out;
     row = rowOf(data, model);
-    var alien = row ? row[2] !== data.pick : data.pick !== 'claude' || (data.off || []).indexOf(model) >= 0;
+    var alien = row ? !data.both && row[2] !== data.pick : data.pick !== 'claude' || (data.off || []).indexOf(model) >= 0;
     if (use === 'session' && data.pick && data.instead && data.instead !== model && alien) {
       out.model = data.instead;
       row = rowOf(data, data.instead);
@@ -24,7 +24,10 @@
     }
     takes = row ? row[3] : null;
     if (takes) {
-      out.off = levels.filter(function (v) { return takes.indexOf(v) < 0; });
+      /* effort 칸은 켠 구동기의 단계를 이은 것이다 — Claude 에 없는 단계(다른 구동기의 모델이 받는 것)도 못 고르면 흐린다 */
+      all = levels.slice();
+      (data.rows || []).forEach(function (r) { (r[3] || []).forEach(function (v) { if (all.indexOf(v) < 0) all.push(v); }); });
+      out.off = all.filter(function (v) { return takes.indexOf(v) < 0; });
       if (!takes.length) {
         if (chosen) out.effort = '';
         notes.push('이 모델은 effort 를 안 받아 모델 기본으로 돈다');

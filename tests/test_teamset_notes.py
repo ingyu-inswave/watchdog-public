@@ -33,10 +33,11 @@ def test_every_core_spec_is_in_exactly_one_group():
 
 
 def test_asked_count():
-    """시안의 33칸에 조수 낮 교체 둘(이슈 #20568)과 단계마다의 동시 수 다섯(이슈 #20610), 방향 셋(이슈 #20611), 구동기 둘(이슈 #20632),
+    """시안의 33칸에 조수 낮 교체 둘(이슈 #20568)과 단계마다의 동시 수 다섯(이슈 #20610), 방향 셋(이슈 #20611), 구동기 둘(이슈 #20632)과
+    일꾼의 구동기 둘(이슈 #20731),
     녹음 소리를 지우는 날 하나(이슈 #20346) — 사람이 안 눌러도 관제소가 세션에 일을 시키거나 팀원의 것을 지우는 칸이다.
-    폰에서 받을 폴더 하나(이슈 #20704)는 받아 적는 자료를 정한다."""
-    assert len(tn.ASK) == 48
+    폰에서 받을 폴더 하나(이슈 #20704)는 받아 적는 자료를 정한다. 묻지 않고 정하기 여섯(이슈 #20794)은 세션이 승인 없이 정하는 폭이다."""
+    assert len(tn.ASK) == 56
     assert {"secretary.swap_at", "secretary.swap_idle"} <= set(tn.ASK)
     assert {"launch.queue_low", "launch.queue_high", "launch.spawn_low", "launch.spawn_high", "launch.high_open"} <= set(tn.ASK)
     assert {"launch.mode", "launch.auto_mode", "launch.spawn_mode"} <= set(tn.ASK)

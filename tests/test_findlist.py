@@ -110,10 +110,10 @@ def test_register_refuses_the_same_key():
 def test_turning_a_source_off_drops_it(conn):
     memo = {}
     assert findlist.sync(memo, conn) is True
-    assert tuple(findlist.current().entries) == findlist.enabled(conn) == ("settings", "keys", "batch")
+    assert tuple(findlist.current().entries) == findlist.enabled(conn) == ("customers", "settings", "keys", "batch")
     tracker.setting_set(conn, "search.find.keys", "0")
     assert findlist.sync(memo, conn) is True
-    assert tuple(findlist.current().entries) == ("settings", "batch")
+    assert tuple(findlist.current().entries) == ("customers", "settings", "batch")
 
 
 def test_one_failing_source_keeps_its_old_entries_and_is_retried(conn, monkeypatch):
@@ -158,7 +158,7 @@ def test_indexer_round_builds_the_table_over_the_read_only_connection(conn):
     sync_index(["names"])
     t = findlist.current()
     assert t is not None and t.error is None
-    assert tuple(t.entries) == ("settings", "keys", "batch")
+    assert tuple(t.entries) == ("customers", "settings", "keys", "batch")
     assert f"job-{jid}" in {e.at for e in t.entries["batch"]}
     (key, rows, n), = findlist.search("읽기 전용 점검")
     assert key == "batch" and n == 1
@@ -251,7 +251,7 @@ def test_list_sources_are_off_by_default_and_land(conn):
     assert not {"todos", "merge", "live"} & set(findlist.enabled(conn))
     for k in ("todos", "merge"):
         tracker.setting_set(conn, f"search.find.{k}", "1")
-    assert findlist.enabled(conn) == ("settings", "keys", "batch", "todos", "merge")
+    assert findlist.enabled(conn) == ("customers", "settings", "keys", "batch", "todos", "merge")
     todos = findlist.SOURCES["todos"].items(conn)
     ids = [r["id"] for r in tracker.open_todos(conn)]
     assert [e.at for e in todos] == [f"todo-{i}" for i in ids] and findlist.count(conn, "todos") == 2
@@ -328,3 +328,24 @@ def test_live_source_lists_the_worktrees_of_other_pcs(conn, monkeypatch):
     e, = [e for e in src.items(conn) if e.at == "w1:i7"]
     assert e.sub == "관전 · feat" and e.fields[:3] == (findlist.norm("w1:i7"), "feat", "edge")
     assert findlist.count(conn, "live") == n + 1 and src.version(conn) != v
+
+
+def test_customers_match_name_and_alias_and_version_follows_renames():
+    import customer
+    conn = tracker.connect()
+    try:
+        cid = customer.save(conn, 0, "가온물산", ["한들상사"])
+        src = findlist.SOURCES["customers"]
+        entries = src.items(conn)
+        assert [(e.at, e.title, e.sub) for e in entries] == [(str(cid), "가온물산", "고객")]
+        table = findlist.Table(0.0, {"customers": tuple(entries)}, None)
+        for q in ("가온", "한들"):
+            assert [(k, hits[0][1]) for k, hits, _n in findlist.search(q, table=table)] == [("customers", 0)]
+        assert src.open(str(cid)) == f"/customers/{cid}" and src.count(conn) == 1
+        was = src.version(conn)
+        assert src.version(conn) == was
+        customer.save(conn, cid, "가온물산", ["가온"])
+        assert src.version(conn) != was
+    finally:
+        conn.close()
+    assert findlist.ORDER[0] == "customers"

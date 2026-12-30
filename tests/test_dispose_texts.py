@@ -11,9 +11,11 @@ import os
 import pytest
 
 import issues
+import settle
 from helpers import skip_without_claude_home
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SETTLE_SPEC = os.path.join(WD, "specs", "2026-12-29-settle-20794-design.md")
 
 # 룰 SOT 2 항목의 근거 문장 — 설계 6.6 이 #768 과 같은 꼴로 정한 글자 그대로다.
 REASON = ("확정을 건너뛰어도 되는 것은 위임 처분 요약이 하루 안에 사용자에게 보여 이 룰이 막는 사고가 나지 않아서다. "
@@ -39,7 +41,7 @@ def test_spawn_rule_teaches_dispose_before_asking():
     assert t.index("issue-dispose") < t.index("issue-ask <이슈> --register")   # 묻는 길은 issue-ask(#2373)
     for kind in ("이어서", "등록만", "기록만"):
         assert f"issue-dispose <이슈> {kind}" in t
-    assert "위임 처분 요약이 하루 한 번" in t             # 등록만·기록만을 묻지 않아도 되는 근거(설계 6.1)
+    assert "「세션이 정한 것」이 하루 한 번" in t            # 등록만·기록만을 묻지 않아도 되는 근거(설계 6.1)
     assert "{wd_bin}/issue-dispose" in t                  # 관제소 위치 글자 대신 자리표시자(#1052)
 
 
@@ -84,3 +86,38 @@ def test_task_boundary_rule_has_dispose_step_and_reason():
 def test_global_claude_md_exception_names_dispose_and_fits():
     t = skip_without_claude_home("CLAUDE.md").read_text(encoding="utf-8")
     assert "판 밖 발사와 서버 정책 아래의 위임 처분" in t and len(t) < 12000
+
+
+# ---- #20794 묻지 않고 정하기 — 팀 규칙, 발사문, 도움말 --------------------------------
+
+@pytest.mark.skipif(not os.path.exists(SETTLE_SPEC), reason="발행 트리 — specs/ 없음")
+def test_team_rules_carry_the_two_approved_sentences():
+    """설계서 9절의 사람이 승인한 문장 — 글자 그대로다."""
+    spec = _read(SETTLE_SPEC)
+    sec = spec[spec.index("## 9. 고칠 규칙 문장"):]
+    first = next(ln for ln in sec.splitlines() if ln.startswith("> "))[2:]
+    second = sec[sec.index("「(관제소가") + 1:sec.index("친다)」") + len("친다)")]
+    rules = _read("claude-plugin", "rules", "team-rules.md")
+    head = rules.index("## 9. 사람에게 물을 때")
+    assert rules[head:].splitlines()[2] == "- " + first          # 9절 첫 줄 뒤
+    assert "사람 확정 없이 티켓을 만들지 않는다" + second + "." in rules[rules.index("## 3."):rules.index("## 4.")]
+
+
+@pytest.mark.parametrize("kw", [{}, {"fragment_of": 900}, {"perm_mode": "plan"}, {"mode": "probe"}, {"mode": "design"},
+                                {"spawned": True}], ids=lambda kw: next(iter(kw), "plain"))
+def test_every_launch_tail_that_asks_names_the_kind_flag(kw):
+    tail = issues.followup_block(7, 70, False, **kw)
+    assert "## 사람에게 물을 때" in tail
+    assert tail.count("`--kind <종류>`") == 1
+
+
+def test_issue_ask_help_lists_kinds_in_order_and_the_option_heads():
+    """`--help` 는 모듈 docstring 이라 종류와 보기 머리가 글로 박혀 있다 — `settle` 과 갈리면 진다."""
+    help_text = _read("bin", "issue-ask").split('"""')[1]
+    assert "|".join(settle.KINDS) in help_text
+    line = help_text[help_text.index("  --kind "):help_text.index("  --note ")]
+    at = [line.index(f"{kind}({name})") for kind, name in settle.KINDS.items()]
+    assert at == sorted(at)
+    flat = " ".join(line.split())
+    heads = [flat.index(f"「{head}」") for head in settle.OPTION_HEADS.values()]
+    assert heads == sorted(heads)

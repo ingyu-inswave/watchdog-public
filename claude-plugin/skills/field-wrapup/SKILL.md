@@ -55,6 +55,15 @@ those dates. Pick the meetings of this visit by title and subject (site name, �
 words) — calls from other customers on the same day are not this visit. List what you picked and what
 you dropped with one reason each; that list goes into the report so the person can correct it.
 
+Each meeting also lists its action items as `열쇠 · 글 · 고른 것` (`items` with `--json`). The person picks
+those on the meeting screen (`/meetings/<id>`), so the same to-do must not be asked twice:
+
+- `안 고름` with nothing after it — still open. You may ask about it.
+- anything else (`이슈로 #N`, `내 할 일로 #N`, `회신 초안`, `버림`, `끝났다고 적음`, `회의록에 완료 표시`, `안 고름(이슈 #N 남음)`,
+  `현장 마무리 #M 에서 정한다`) — already chosen. It goes into the table as 「이미 고름」 and is not asked.
+
+If a line 「고른 것을 못 읽었다」 prints, go on as before and say so in the report.
+
 A meeting marked `정리 중` is still being processed. Wait for it (re-run gather every few minutes, up to
 30 minutes); if it does not finish, go on without it and say so in the report.
 
@@ -91,7 +100,12 @@ becomes one item with both references). Every item gets a number, a kind and evi
 
 Evidence is `#N 로그 HH:MM` for field lines and `M83:236` for transcript lines. No evidence, no item.
 
-For each item also propose one disposition:
+Match each item against the action items gather printed. Where it is the same to-do, keep the meeting id and
+key with the item (a merged item may carry several). If you are not sure it is the same to-do, give it no key.
+An item whose matched action item is already chosen is listed as 「이미 고름」 with what was chosen, gets no
+proposal, and is left out of the counts in the decision.
+
+For each other item propose one disposition:
 
 - **지금 이슈로** — only when waiting would hurt: a product defect blocking the customer, a promised
   date, a security issue. Expect a few, not most.
@@ -113,12 +127,51 @@ Then one decision on the wrap-up issue — one line, no per-item questions:
 
     watchdog issue-log <W> '[결정 필요] 현장 후속 처분 — 리포트 표의 항목 <n>건에 처분을 제안했다(지금 이슈로 <a> · 요건에 적어 둠 <b> · 버림 <c>) — 1) 제안대로 — 지금 이슈 <a>건을 요건 #<N> 에 달아 만들고 <b>건은 요건 본문에 적는다 (권장, <one reason>) 2) 고칠 번호를 적는다 — 예: 「지금 3,7 · 버림 12」처럼 적으면 그 번호만 바꿔 처리한다 · 기본값(답 없으면): 없음 — 기다린다'
 
+Right after raising the decision, mark the asked items on each meeting, so that the meeting screen shows
+「현장 마무리 #<W> 에서 정한다」 instead of asking the person again:
+
+    watchdog field-wrapup mark <meeting folder id> --issue <W> --keys <열쇠,…>
+
+Pass only the keys of the items in this decision — items you did not ask about must stay open. A skipped key
+was either chosen by the person in the meantime or no longer exists (typo, re-tidied meeting); run gather
+again to tell which. A choice means the item now counts as 「이미 고름」. Keep every number in the table as it
+is — the person answers with those numbers. If mark fails, go on; the meeting screen simply keeps the item open.
+
+Then record which table number belongs to which key, in one line on the wrap-up issue. The answer may be
+handled by a new session that has only the report, and the report has no keys:
+
+    watchdog issue-log <W> '[현장 마무리] 회의 할 일 열쇠 — 3 → <meeting folder id>:<열쇠> (표시함), 5 → <meeting folder id>:<열쇠> (표시 실패)'
+
+List every keyed item of the decision, with 「표시함」 or 「표시 실패」.
+
 Creating issues is shared state, so the default is to wait. Then `watchdog issue-wait-decision <W>` and
 stop with `blocked: 관제소 결정 답 대기 — <W URL>`.
 
 ### 6. Apply the answer
 
-When the session is relaunched with the answer:
+When the session is relaunched with the answer, first read the key line you left on the wrap-up issue, then run
+the same `gather` command again:
+
+    watchdog field-wrapup keys <W>
+
+If it prints no line, match the table items against the printed action items again as in step 3 and say so in
+the closing log line.
+
+The person can change an item on the meeting screen while the decision waits. Drop a keyed item (no issue, not
+in the noted list, not counted as 버림) only when its line shows that it was taken care of elsewhere:
+
+- a real choice: `이슈로 #N`, `내 할 일로 #N`, `회신 초안`, `버림`, `끝났다고 적음`
+- `현장 마무리 #M 에서 정한다` with M other than `<W>`
+- `회의록에 완료 표시`, or `안 고름(이슈 #N 남음)` — the to-do is finished or already has an issue
+
+`현장 마무리 #<W> 에서 정한다` and a bare `안 고름` are still yours (the mark may have failed). An item with
+several keys is dropped if any of them shows one of the above. Name the dropped numbers in the closing log line.
+
+If this gather prints 「고른 것을 못 읽었다」 for a meeting, do not create or note that meeting's keyed items.
+Whenever that happens, or an item you were to create could not be made, write the remaining numbers to the
+log of the wrap-up issue and do **not** close the wrap-up issue as 완료.
+
+Then:
 
 1. **지금 이슈로** — one `issue-new` per item, attached to the requirement and *not launched*:
    `watchdog issue-new "<제목>" --size <S|M|L> --req <N> --body-file <본문>` (no `--now`). The body states
@@ -133,7 +186,7 @@ When the session is relaunched with the answer:
 3. **상급자 보고** — if the person asked for it in the answer, draft (never send) a mail with the gmail
    tool's `--draft`.
 4. `watchdog issue-log <N> "[현장 마무리] 처리 — 이슈 #a,#b · 적어 둠 <b>건 · 버림 <c>건"`, add a second
-   report to the wrap-up issue, and close the wrap-up issue (`--end 완료`). Leave #N open — the person
+   report to the wrap-up issue, and close the wrap-up issue (`--end 완료`) — unless numbers remain (above). Leave #N open — the person
    closes the visit.
 
 ### Site reply draft

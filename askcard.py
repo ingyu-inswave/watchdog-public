@@ -20,6 +20,7 @@ import urllib.parse
 
 import askcopy
 import askweb
+import claude_run
 import teamapi
 import teamsync
 import tracker
@@ -233,9 +234,9 @@ def _q_head(q):
 
 
 def _q_answer(q, row, ai):
-    """열린 물음 하나의 답 칸 — `row` 는 친 글이나 답 초안의 줄, `ai` 는 그것이 사람이 안 고친 Claude 의 글인가."""
+    """열린 물음 하나의 답 칸 — `row` 는 친 글이나 답 초안의 줄, `ai` 는 그것이 사람이 안 고친 초안이면 달 표의 글(「Claude 초안」·「API 초안」), 아니면 빈 값."""
     s, opts = int(q["seq"]), [str(o) for o in q.get("options") or ()]
-    mark = " " + ui.pill("acc", "Claude 초안") if ai and any((row.get("answer"), row.get("basis"))) else ""
+    mark = " " + ui.pill("acc", ai) if ai and any((row.get("answer"), row.get("basis"))) else ""
     out = [_q_head(q), ui.hidden("q", str(s))]
     if opts:
         picked = row.get("opt")
@@ -404,16 +405,18 @@ def _run_state(ask, row):
 
 
 def _draft_line(st, row, n, model, held=""):
+    import launchgate       # 늦은 import — `_draft_row` 와 같은 까닭
     if st == "none":
         return f"사실 물음 {n}개를 저장소에서 찾아 초안을 쓴다 · {model}"
     if st == "running":
         return f"{DRAFT_BUSY} · {_nth_minute(row.get('started'))}분째"
     if st == "queued" and held:
-        return f"{DRAFT_HELD} — {held} · 여유가 돌아오면 띄운다"
+        return f"{DRAFT_HELD} — {held} · {launchgate.when(held)} 띄운다"
     if st == "queued":
         return f"{DRAFT_BUSY} · 곧 시작한다"
     if st == "done":
-        bits = ["Claude 초안", row.get("model") or model]
+        used = row.get("model") or model
+        bits = ["Claude 초안" if used in claude_run.SHORT_MODELS else "API 초안", used]
         if isinstance(row.get("duration_ms"), int):
             bits.append(_took(row["duration_ms"]))
         if isinstance(row.get("cost_usd"), (int, float)):
@@ -430,14 +433,15 @@ def _draft_row(ask, run, *, token, back, down):
     import launchgate       # 늦은 import — `draft_run` 의 askdraft 와 같은 까닭
     iid, row = int(ask.get("issue_id") or 0), run.get("row")
     st, n, model = _run_state(ask, row), len(_open_facts(ask)), run.get("model") or "sonnet"
-    held = run.get("why") if st == "queued" and launchgate.is_acct(run.get("why")) else ""
+    held = next((w for w in (run.get("held"), run.get("why")) if st == "queued" and launchgate.is_acct(w)), "")
     tag = " " + ui.pill("idle", DRAFT_AUTO) if st != "none" and (row or {}).get("how") == "auto" else ""
     head = f'<p class="ak-dh"><span class="ak-dt">{ui.icon("edit_note")} {DRAFT_TITLE}</span>{tag}</p>'
     line = f'<p class="ak-dl{" bad" if st in ("error", "abandoned") else ""}">{ui.esc(_draft_line(st, row, n, model, held))}</p>'
     form = ""
-    if st in ("none", "done", "error", "abandoned"):
+    # API 를 기다리는 줄에서는 모델을 바꿔 고르고 다시 눌러야 나온다 — 줄 선 행은 제 모델을 지킨다
+    if st in ("none", "done", "error", "abandoned") or launchgate.is_slot(held) and row.get("model") != model:
         why = DOWN if down else (run.get("why") or "")
-        label, ic = (DRAFT_START, "play_arrow") if st == "none" else (DRAFT_AGAIN, "refresh")
+        label, ic = (DRAFT_START, "play_arrow") if st == "none" else (DRAFT_AGAIN if not held else f"{DRAFT_AGAIN} · {model}", "refresh")
         tip = ("사실 물음의 답 초안을 읽기 전용 세션이 저장소에서 찾아 칸에 넣는다 — 보내기는 내가 누른다" if st == "none"
                else "이 차례의 초안을 새로 쓴다 — 내가 고친 초안은 덮지 않는다")
         form = (f'<form class="ak-dform{" has-why" if why else ""}" method="post" action="{ui.base()}/issues/{iid}/{DRAFT_ACTION}">'
@@ -460,6 +464,9 @@ def card(ask, *, me, token, back, names=None, draft=None, down=False, err=None, 
     acts = _acts(ask, role)
     answering = "answer" in acts
     rows, marks = {}, {}
+    wrote = (run or {}).get("wrote")            # 마지막으로 초안을 낸 것이 API 의 모델이면 그 이름
+    if wrote and err and err.get("text") == WHY["rev_changed"]:
+        err = {**err, "text": err["text"].replace("Claude 가", "API 모델이")}
     if answering:
         have = {a.get("seq"): a for a in ((draft or {}).get("body") or {}).get("answers", []) if isinstance(a, dict)}
         for q in ask.get("questions") or ():
@@ -467,7 +474,7 @@ def card(ask, *, me, token, back, names=None, draft=None, down=False, err=None, 
             if "answers" in typed:
                 rows[s], marks[s] = typed["answers"].get(s, {}), False
             else:
-                rows[s], marks[s] = have.get(s, {}), bool(have.get(s, {}).get("ai"))
+                rows[s], marks[s] = have.get(s, {}), ("API 초안" if wrote else "Claude 초안") if have.get(s, {}).get("ai") else ""
     due = ""
     if state in ("waiting", "asked_back") and ask.get("due_at"):
         due = f"기한 지남({askcopy._due_text(ask['due_at'])})" if ask.get("overdue") else askcopy._due_text(ask["due_at"])
@@ -614,12 +621,18 @@ def render(token, iid, *, back):
 
 
 def draft_run(conn, iid, why=None):
-    """답 초안 세션 줄의 재료 — `{"row": askdraft.last, "why": 못 띄우는 까닭, "model"}`. 기록 표가 없는 콘솔(합류 전)은 None(줄이 없다).
+    """답 초안 세션 줄의 재료 — `{"row": askdraft.last, "why": 못 띄우는 까닭, "model"}`. API 를 기다리는 줄이면 그 까닭이 `held` 다. 기록 표가 없는 콘솔(합류 전)은 None(줄이 없다).
+    마지막으로 끝난 실행이 API 의 모델이면 `wrote` 에 그 이름을 싣는다(칸의 표가 누가 썼는지 말한다).
     `why` 를 주면(누름이 거절된 까닭) 판정 대신 그것을 단다. 읽기만 한다 — 묵은 running 도 닫지 않는다(`askdraft.blocked_why`)."""
     import askdraft         # 늦은 import — askdraft 가 싣는 계정·저장소 모듈이 이 모듈을 싣는 issues 를 거꾸로 실을 수 있다
     if not askdraft.has_table(conn):
         return None
-    return {"row": askdraft.last(conn, iid), "why": why or askdraft.blocked_why(conn, iid) or "", "model": askdraft.model_of(conn)}
+    row, model = askdraft.last(conn, iid), askdraft.model_of(conn)
+    held = askdraft.held_why(conn, row) if row and row["state"] == "queued" else ""
+    done = conn.execute("SELECT model FROM ask_draft_run WHERE ask_id=? AND state='done' ORDER BY id DESC LIMIT 1", (int(iid),)).fetchone()
+    wrote = done[0] if done and done[0] and done[0] not in claude_run.SHORT_MODELS else ""
+    return {**({"wrote": wrote} if wrote else {}), "row": row, "why": why or askdraft.blocked_why(conn, iid) or "", "model": "API 모델" if model == "-" else model,
+            **({"held": held} if held else {})}
 
 
 # ── 폼(공 넘기기) ──────────────────────────────────────────────────────────

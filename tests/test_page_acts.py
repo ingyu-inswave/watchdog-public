@@ -68,11 +68,11 @@ def test_fab_rare_buttons_follow_the_cells_in_their_own_box():
 def test_issue_view_cells_drop_only_when_the_bottom_issue_cell_carries_views(monkeypatch):
     """하단 줄에 「이슈」 칸(`data-views`)이 있는 콘솔은 작업·만든 순이 「이 화면」에서 빠진다(이슈 #20679). 다른 콘솔은 그대로다."""
     import flow_view as fv
-    full = ["turn", "made", "delegate", "find", "foldall", "more", "scope"]
+    full = ["turn", "made", "delegate", "stuck", "find", "foldall", "more", "scope"]
     monkeypatch.setattr(ui, "_MINE", ("/decisions", "/issues"))
     work = fv.view_acts("turn", "")
     assert [a[0] for a in work] == full[2:] and fv.view_on("turn", work) == fv.view_on("made", work) == ""
-    assert [a[0] for a in fv.view_acts("turn", "", tab="mine")] == ["oneline", "delegate", "find", "more", "scope"]
+    assert [a[0] for a in fv.view_acts("turn", "", tab="mine")] == ["oneline", "delegate", "stuck", "find", "more", "scope"]
     pages = _issue_pages(monkeypatch)
     for html in pages.values():
         here = _sec(_fab(html), "fabhere")[2]
@@ -316,7 +316,7 @@ def test_issue_list_views_get_view_cells_and_more(monkeypatch):
     for view, html in _issue_pages(monkeypatch).items():
         here = _sec(_fab(html), "fabhere")
         # 「보는 저장소」 칸(이슈 #20179 판 4 판단 58)은 「어디서나」 맨 앞 칸으로 옮겼다(이슈 #20420 ①) — 「이 화면」은 셋과 필터 칸·더 보기, 작업 탭은 모두 펼치기(이슈 #20681)까지다. 넷이 넘으면 `ui.seat` 대로 첫 칸이 아랫줄 오른쪽 끝(엄지 자리)이다
-        assert here and _names(here[2]) == ["더 보기"] + ["모두 펼치기"] * (view == "turn") + ["필터 칸", "맡길 거리", "만든 순", "작업"], view
+        assert here and _names(here[2]) == ["더 보기"] + ["모두 펼치기"] * (view == "turn") + ["필터 칸", "막힌 이슈", "맡길 거리", "만든 순", "작업"], view
         assert 'data-fk="scope"' not in here[2]
         assert html.count('data-pact="scope"') == 1                      # 폰 머리 이름표 하나를 대신 누른다
         cells = re.findall(r'<(a|button) (?:type="button" )?class="fabact"([^>]*)>', here[2])
@@ -345,11 +345,11 @@ def test_mine_tab_acts_lead_with_oneline():
     work = fv.view_acts("turn", "", tab="work")
     assert fv.view_acts("turn", "") == work and tuple(a for a in work if a != fv.FOLDALL_ACT) == acts[1:]
     assert fv.FOLDALL_ACT in fv.view_acts("turn", "", tab="done")          # 「내가 할 일」 보드에는 펼칠 행이 없다
-    assert len(ui._check_acts(acts)) == 7
+    assert len(ui._check_acts(acts)) == 8
     rows = ui.seat(acts)
     assert rows[-1][-1] == fv.ONELINE_ACT
     assert [a[1] for a in rows[-1]] == ["맡길 거리", "만든 순", "작업", "할 일 담기"]
-    assert [a[1] if a else None for a in rows[0]] == [None, "보는 저장소", "더 보기", "필터 칸"]
+    assert [a[1] if a else None for a in rows[0]] == ["보는 저장소", "더 보기", "필터 칸", "막힌 이슈"]
     assert fv.ONELINE_ACT[2] in icon_scan._constant_icons()
 
 

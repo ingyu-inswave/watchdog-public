@@ -308,13 +308,16 @@ def test_a_card_does_not_swap_under_a_press(conn, tmp_path):
 
 # ── 예약 창 ──
 
+# 갓 뜬 콘솔의 첫 쪽에는 세션을 모으는 동안 「예약 띄우기」가 없다 — `a[data-resv]` 의 첫째는 그때 다시 챙길 날의 「날짜 잡기」다(이슈 #20816)
+_BOOK = "const BOOK = 'a[data-resv][href*=\"/resv?\"]';"
+
 def test_reservation_window_comes_back_with_what_was_picked(conn, tmp_path, monkeypatch):
     """예약 창을 닫았다 열면 고른 날과 글이 서고, 단추의 말도 그 날을 따른다. 걸리면 초안이 없다."""
     monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: (None, []))
     iid = tracker.create(conn, "예약 이슈", size="S")
-    got = _drive(tmp_path, r"""
+    got = _drive(tmp_path, _BOOK + r"""
       const W = 'dialog.rsv ', C = W + 'textarea[name=cond]', LAB = W + '[data-rs-lab]', key = 'resv:N';
-      const go = async (p) => { await p.evaluate(() => { const a = document.querySelector('a[data-resv]'); for (let d = a; d; d = d.parentElement) if (d.tagName === 'DETAILS') d.open = true; a.click(); }); await p.waitForSelector(C); await p.waitForTimeout(400); };
+      const go = async (p) => { await p.waitForSelector(BOOK, { state: 'attached' }); await p.evaluate((s) => { const a = document.querySelector(s); for (let d = a; d; d = d.parentElement) if (d.tagName === 'DETAILS') d.open = true; a.click(); }, BOOK); await p.waitForSelector(C); await p.waitForTimeout(400); };
       for (const [k, o] of Object.entries(SIZES)) {
         const p = await open(o, '/issues/N'); await go(p); const lab0 = await p.textContent(LAB);
         await p.click(W + 'label:has-text("한 주 뒤")'); await p.fill(C, '먼저 잴 것'); const lab = await p.textContent(LAB);
@@ -328,6 +331,23 @@ def test_reservation_window_comes_back_with_what_was_picked(conn, tmp_path, monk
     for k in ("desk", "phone"):
         assert got[k] == {"moved": True, "same": True, "cond": "먼저 잴 것", "lines": 1, "over": 0}, (k, got[k])
     assert got["cleared"] == [True, None] and got["sent"] is None
+
+
+def test_reservation_window_opened_before_the_page_finished_loading_stays(conn, tmp_path, monkeypatch):
+    """쪽이 다 실리기 전에 연 창은 실림이 끝날 때 오는 `pageshow` 가 닫지 않는다 — 그 처리기는 연 채 떠났다 돌아온 쪽의 것이다."""
+    monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: (None, []))
+    iid = tracker.create(conn, "예약 이슈", size="S")
+    got = _drive(tmp_path, _BOOK + r"""
+      const p = await (await b.newContext(DESK)).newPage(); let go;
+      await p.addInitScript(() => { window.addEventListener('pageshow', () => { window.__shown = 1; }); document.addEventListener('DOMContentLoaded', () => { const i = new Image(); i.src = '/late.png'; document.body.appendChild(i); }); });
+      await p.route('**/late.png', async (r) => { await new Promise((q) => { go = q; }); await r.fulfill({ status: 404, body: '' }); });
+      await p.goto(BASE + '/issues/N', { waitUntil: 'domcontentloaded' }); while (!go) await p.waitForTimeout(20);
+      await p.waitForSelector(BOOK, { state: 'attached' }); await p.evaluate((s) => { const a = document.querySelector(s); for (let d = a; d; d = d.parentElement) if (d.tagName === 'DETAILS') d.open = true; a.click(); }, BOOK);
+      await p.waitForSelector('dialog.rsv textarea[name=cond]'); out.early = await p.evaluate(() => !window.__shown);
+      go(); await p.waitForFunction(() => window.__shown); await p.waitForTimeout(100);
+      out.open = await p.evaluate(() => [document.querySelector('dialog.rsv').open, !!document.querySelector('dialog.rsv textarea[name=cond]')]);
+    """.replace("issues/N", f"issues/{iid}"))
+    assert got == {"early": True, "open": [True, True]}
 
 
 # ── 규칙 화면 ──

@@ -1263,7 +1263,10 @@ def resolve_next(pairs, code_base=None, console_base=None, account=None):
             else:
                 out.append((label, f'{text} → {gmail_search_url(q, account)}'))
             continue
-        if re.fullmatch(r'https?://\S+', place) or re.fullmatch(r'#\d+', place):
+        if dead_loop(place):
+            errs.append(f'{label}={val} — 이 PC 에서만 열리는 주소다(127.0.0.1·localhost). 관제소 화면은 => /경로, '
+                        '띄워 둔 자리는 `watchdog show` 가 찍는 주소로 적어라')
+        elif re.fullmatch(r'https?://\S+', place) or re.fullmatch(r'#\d+', place):
             out.append((label, f'{text} → {place}'))
         elif re.fullmatch(r'/[A-Za-z][A-Za-z0-9_\-./?=&#%]*', place):
             out.append((label, f'{text} → {console_base.rstrip("/") + place if console_base else place}'))
@@ -1313,15 +1316,37 @@ def warn_summary_words(items):
 
 
 URL_RE = re.compile(r'https?://[^\s<>"]+')
+# `--console` 의 스킴+호스트+포트 — 관제소를 루프백 주소로 쓰는 PC(혼자 쓰는 설치)에서는 그 주소만 열리는 링크다.
+# `build` 가 부를 때마다 놓는다.
+_CONSOLE_ORIGIN = ''
+
+
+def dead_loop(url):
+    """다른 기기에서 안 열리는 「내 PC」 주소인가(#20826) — 관제소 자신의 주소는 뺀다."""
+    if not _proof().LOOP_URL_RE.match(url):
+        return False
+    u = urllib.parse.urlsplit(url)
+    return not _CONSOLE_ORIGIN or f'{u.scheme}://{u.netloc}' != _CONSOLE_ORIGIN
+
+
+def check_live_loop(live):
+    """`--live` 의 「내 PC」 주소를 거절한다 — 사용자는 다른 기기에서 누른다."""
+    bad = [f'{label}={url}' for label, url in live if dead_loop(url)]
+    if bad:
+        raise SystemExit('--live 주소가 이 PC 에서만 열린다(127.0.0.1·localhost) — '
+                         '`watchdog show <주소나 폴더> --issue <이슈번호>` 가 찍는 주소로 바꿔라:\n'
+                         + '\n'.join(f'  - {b}' for b in bad))
 
 
 def linkify(escaped):
     """escape 된 텍스트 안의 URL 을 앵커로. 값이 URL 하나든, 설명이 붙었든
-    링크가 살아야 한다 — 확인방법은 눌러서 가는 것이 요점이다."""
+    링크가 살아야 한다 — 확인방법은 눌러서 가는 것이 요점이다. 「내 PC」 주소는 글자로 둔다(#20826)."""
     def rep(m):
         url, trail = m.group(0), ''
         while url and url[-1] in '.,):':
             trail, url = url[-1] + trail, url[:-1]
+        if dead_loop(html.unescape(url)):
+            return url + trail
         return f'<a href="{url}">{url}</a>{trail}'
     return URL_RE.sub(rep, escaped)
 
@@ -1335,6 +1360,21 @@ def render_value(val, flag='--verify'):
             raise SystemExit(f"{flag} 에 명령이 없다('$ ' 뒤가 비었다).")
         return f'<code class="cmd">{html.escape(cmd)}</code>'
     return linkify(html.escape(val))
+
+
+def render_place(place, console_base=None):
+    """항목의 사용자 자리(`place`) → HTML. 관제소 경로는 `--console` 이 있을 때만 링크이고, 없으면(메일 사본) 경로 글자다."""
+    text, addr = _proof().split_place(place)
+    if not addr:
+        return render_value(text, 'items.json place')
+    if addr.startswith('#'):
+        addr = f'/issues/{addr[1:]}'
+    label = html.escape(text)
+    if addr.startswith('/'):
+        if not console_base:
+            return f'{label} ({html.escape(addr)})'
+        addr = console_base.rstrip('/') + addr
+    return f'<a href="{html.escape(addr)}">{label}</a>'
 
 
 def render_rows(pairs, flag):
@@ -1732,12 +1772,12 @@ def render_board(ev, media=None, ctx=None):
     if meta:
         out.append(f'<div class="pv-meta">{" · ".join(meta)}</div>')
     for it in ev['items']:
-        where = render_value(it['where'], 'items.json where')
+        place = render_place(it['place'], (ctx or {}).get('console'))
         body = item_body(it, media, ctx) if media is not None else _files_line(it)
         why = f'<div class="pv-why">{html.escape(it["why"])}</div>' if it['why'] else ''
         out.append(f'<div class="pv-item" id="pv-{it["id"]}"><div class="pv-h">'
                    f'<div class="pv-q">{it["id"]}. {html.escape(it["ask"])}'
-                   f'<span class="pv-kind">{html.escape(P.KINDS[it["kind"]])} · 어디서 보나: {where}</span></div>'
+                   f'<span class="pv-kind">{html.escape(P.KINDS[it["kind"]])} · 어디서 보나: {place}</span></div>'
                    f'<span class="chip {CHIP[it["state"]]}">{P.STATE_LABEL[it["state"]]}</span></div>'
                    f'<div class="pv-b">{body}</div>{why}</div>')
     return ''.join(out)
@@ -2474,6 +2514,11 @@ def build(args):
         key = console_repo_key(repo, registry)
         a_sha, b_sha, mb_sha = range_endpoints(repo, args.range)
         console = {'base': base, 'key': key, 'a': a_sha, 'b': b_sha, 'mb': mb_sha}
+    global _CONSOLE_ORIGIN
+    # diff 없는 리포트(`--range` 없음)는 `--console` 을 못 준다 — 그때 관제소 주소는 이슈 주소에서 온다(#20826)
+    m = re.match(r'(https?://[^/?#]+)/issues/\d+/?$', args.issue_url or '')
+    place_base = console['base'] if console else m.group(1) if m else None
+    _CONSOLE_ORIGIN = place_base or ''
     # 처리 자리 풀기(이슈 #2154) — 카드와 dr-next 가 같은 글을 쓰게 한 번만 푼다
     next_pairs = resolve_next(parse_pairs(args.next, '--next'), args.code_base,
                               console['base'] if console else None,
@@ -2561,6 +2606,8 @@ def build(args):
         # 「당신이 할 일」(--next)도 데이터로 박는다(이슈 #1478) — 관제소 issue_report.extract_next 가
         # 「내 할 일」(/todos) 항목으로 올린다. 값은 [라벨, 할 일] 쌍의 JSON 목록이다. 카드가 판정과 함께만
         # 그려지므로 meta 도 판정이 있을 때만 낸다. 문자열을 바꾸면 issue_report.NEXT_RE 도 함께 고쳐라.
+        if ev and ev.get('asked'):          # 상자의 리포트만 — 관제소가 확인받은 항목표와 댄다(`boxreport`)
+            parts.append('<meta name="dr-ask" content="%s">' % html.escape(ev['asked'], quote=True))
         if args.next:
             parts.append('<meta name="dr-next" content="%s">' % html.escape(
                 json.dumps([list(p) for p in next_pairs], ensure_ascii=False),
@@ -2622,7 +2669,7 @@ def build(args):
                 parts.append(render_figure(fig['html'], fig['viewboxes']))
             media, board_n, board_bytes, per = encode_board(ev)
             board_at = len(parts)          # 최종 8MB 를 넘기면 옛 규칙으로 다시 그릴 자리(#2251)
-            parts.append(render_board(ev, media, {'repo': repo, 'rng': rng}))
+            parts.append(render_board(ev, media, {'repo': repo, 'rng': rng, 'console': place_base}))
             parts.append(render_limits(ev['rows']))
             summary = P.summary_line(verdict, stage, ev['counts'])
 
@@ -2635,6 +2682,7 @@ def build(args):
               'tools/diff-report/FIGURE.md 를 따라 그려 넣어라', file=sys.stderr)
 
     live = parse_live(args.live)
+    check_live_loop(live)
     if live:
         rows = ''.join(render_live_row(label, url) for label, url in live)
         # 경고는 떠 있는 자리(슬롯·임시 서버)에만 맞는 말이다. 묶음은 리포트와 함께
@@ -2879,7 +2927,7 @@ def build(args):
     if size > MAX_REPORT_BYTES and board_at is not None and board_fallback(
             media, f'리포트 {size // 1024}KB > 상한 {MAX_REPORT_BYTES // 1024}KB'):
         # 원본 크기 캡처가 넘긴 것이면 옛 규칙으로 다시 그린다 — 지금 통과하던 리포트를 새로 거절하지 않게
-        parts[board_at] = render_board(ev, media, {'repo': repo, 'rng': rng})
+        parts[board_at] = render_board(ev, media, {'repo': repo, 'rng': rng, 'console': place_base})
         with open(out, 'w', encoding='utf-8') as f:
             f.write('\n'.join(parts))
         size = os.path.getsize(out)

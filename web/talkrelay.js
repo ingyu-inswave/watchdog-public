@@ -200,6 +200,7 @@
       p.files.forEach(function(f){ fd.append('img', f, f.name || 'image.png'); });
       if (p.kf.length) fd.append('fids', p.kf.map(function(f){ return f.id; }).join(','));
       fd.append('confirm_state', c.state);
+      if (some && api.press) api.press(fd, p);
       c.going = true; c.err = '';
       draw();
       if (window.esqFeel && window.esqFeel.buzz) window.esqFeel.buzz(K().buzz);
@@ -213,6 +214,7 @@
           /* 받아들였다 — 그새 칸이 닫혔어도(조각이 단계를 먼저 그렸다) 보낸 글은 걷는다 */
           /* 초점은 취소처럼 글 칸으로 — 눌렀던 확인 단추가 없어지며 body 로 떨어지지 않게 */
           if (a.act === 'stage') { api.clearSent(p); if (cf === c) close(); api.refresh(); return; }
+          if (api.unsent) api.unsent(p, res);
           if (cf !== c) return;
           if (a.act === 'moved') {
             var was = c.state;

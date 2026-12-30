@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""pc-ssh — 관제소가 등록 PC 로 가는 `ssh`(`config.PC_SSH_BIN`, 이슈 #20797). 인자는 `ssh` 와 같다.
+
+이름이 풀리면 `ssh` 그대로이고, 안 풀리면 그 PC 에 마지막으로 닿은 주소로 간다. 호스트 키는 원래 이름으로 엄격히 대조한다. 규칙과 까닭은 `pcaddr.py` 다.
+끝에 `ssh` 가 되므로(exec) 번호와 신호와 종료코드가 `ssh` 의 것이다."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def main(argv):
+    more = []
+    try:
+        import pcaddr
+        try:
+            more = pcaddr.plan(argv)
+        except pcaddr.NoName as e:
+            print(f"ssh: Could not resolve hostname {e}: Name or service not known", file=sys.stderr)       # `ssh` 의 글과 같아야 한다(`pcs._RESOLVE`)
+            return 255
+    except Exception:  # noqa: BLE001 — 장부나 이름 묻기가 터져도 `ssh` 는 된다
+        more = []
+    os.execvp("ssh", ["ssh", *more, *argv])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

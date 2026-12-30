@@ -270,13 +270,14 @@ def test_popout_href_and_name():
     assert ui.popout_href("/issues/5?wdstage=1&desk=1&stage=2#c3") == "/issues/5?chrome=0"
     assert ui.popout_name("/issues/20060") == "wd-pop-i20060"
     assert ui.popout_name("/issues/20060/talk") == "wd-talk-20060"
+    assert ui.popout_name("/issues/20060/around") == "wd-pop-issues-20060-around"      # 이슈의 창과 갈린다 — 같으면 하나가 다른 하나를 바꿔 싣는다
     assert ui.popout_name("/inbox") == "wd-pop-inbox"
     assert ui.popout_name("/issues/7/report/3") == "wd-pop-issues-7-report-3"
     assert ui._TALK_PATH_RE.fullmatch("/secretary/12") and not ui._TALK_PATH_RE.fullmatch("/issues/12")
 
 
 def test_popout_name_matches_js():          # 서버와 popout.js 가 같은 이름을 짓는다
-    paths = ["/issues/20060", "/issues/20060/talk", "/inbox", "/issues/7/report/3", "/infra/check", "/secretary/9"]
+    paths = ["/issues/20060", "/issues/20060/talk", "/issues/20060/around", "/inbox", "/issues/7/report/3", "/infra/check", "/secretary/9"]
     menu = [m for m, _l, _i in desk.menu_rows()]
     keys = [desk.screen_key(p, menu) for p in paths]
     assert _pop("[" + ",".join(f"P.name({json.dumps(p)}, {json.dumps(k)})" for p, k in zip(paths, keys)) + "]") == [
@@ -548,13 +549,15 @@ def test_link_win_screens():
     here = "https://x/wd/decisions?wdslot=1"
     r = _links([(u, here) for u in (
         "https://x/wd/issues/7?wdslot=1#log", "https://x/wd/issues/7/talk#m3", "https://x/wd/secretary/9", "https://x/wd/talk/9",
-        "https://x/wd/decisions?all=1#d5", "https://x/wd/decisions", "https://x/wd/docs/watchdog/deploy.md", "https://x/wd/code/edge/main/tree/docs")])
+        "https://x/wd/decisions?all=1#d5", "https://x/wd/decisions", "https://x/wd/docs/watchdog/deploy.md", "https://x/wd/code/edge/main/tree/docs",
+        "https://x/wd/issues/7/around?wdslot=1#t=5")])
     assert [(x["name"], x["size"], x["href"].removeprefix("https://x/wd")) for x in r] == [
         ("wd-pop-i7", None, "/issues/7?chrome=0#log"), ("wd-talk-7", "narrow", "/issues/7/talk?chrome=0#m3"),
         ("wd-talk-9", "narrow", "/secretary/9?chrome=0"), ("wd-pop-talk-9", "narrow", "/talk/9?chrome=0"),
         ("wd-pop-decisions?all=1", None, "/decisions?all=1&chrome=0#d5"), ("wd-pop-decisions", None, "/decisions?chrome=0"),
         ("wd-pop-docs-watchdog-deploy-md", None, "/docs/watchdog/deploy.md?chrome=0"),
-        ("wd-pop-code-edge-main-tree-docs", None, "/code/edge/main/tree/docs?chrome=0")]
+        ("wd-pop-code-edge-main-tree-docs", None, "/code/edge/main/tree/docs?chrome=0"),
+        ("wd-pop-issues-7-around", None, "/issues/7/around?chrome=0#t=5")]
 
 
 def test_link_win_leaves_the_rest():
@@ -562,8 +565,8 @@ def test_link_win_leaves_the_rest():
     here = "https://x/wd/decisions"
     assert _links([(u, here) for u in (
         "https://else/wd/issues/7", "http://x/wd/issues/7", "https://x/portal/ask/7", "https://x/wd", "https://x/wd/", "mailto:a@b",
-        "https://x/wd/issues/7/report/3", "https://x/wd/issues/7/file/2/img", "https://x/wd/issues/7/report/3/a/m.html",
-        "https://x/wd/show/k1/index.html", "https://x/wd/offsite/https/h/1/", "https://x/wd/o/remote", "https://x/wd/login")]) == [None] * 13
+        "https://x/wd/issues/7/report/3", "https://x/wd/issues/7/file/2/img", "https://x/wd/issues/7/around.json", "https://x/wd/issues/7/report/3/a/m.html",
+        "https://x/wd/show/k1/index.html", "https://x/wd/offsite/https/h/1/", "https://x/wd/o/remote", "https://x/wd/login")]) == [None] * 14
 
 
 def test_link_win_file_links():

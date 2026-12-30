@@ -305,9 +305,10 @@ def index(conn):
     `first_title`·`last_closer`·`reopen` 도 싣는다 — 이미 걸은 나무에서 나오는 값이라 읽기가 늘지 않는다. `requested`·`members` 는 싣지 않는다(상세의 몫)."""
     rows = {r["id"]: dict(r) for r in conn.execute(f"SELECT {ROW_COLS} FROM issue_task")}
     groups = defaultdict(list)
-    for i in rows:
-        groups[_climb(rows.get, i)].append(i)
     kids, sess = _kids(rows), _sessions(conn)
+    for i, r in rows.items():
+        if r["parent_id"] or r["from_id"] or i in kids:         # 아무와도 안 이어진 이슈는 혼자다 — 어차피 안 넣는다
+            groups[_climb(rows.get, i)].append(i)
     out = {}
     for first, got in groups.items():
         if len(got) < 2:

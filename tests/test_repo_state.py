@@ -176,7 +176,7 @@ def test_계약_열쇠가_상태와_무관하게_같다(w):
     w.repo("bb", "x = = 1")
     w.repo("cc", bind=False)
     want = {"key", "name", "github", "base", "path", "team", "enabled", "trusted", "redirect", "state", "word", "more",
-            "tail", "can_launch", "caps", "fixes", "auto", "probed_at", "open_issues", "folder", "manifest_ok", "absent", "sha",
+            "tail", "can_launch", "other", "caps", "fixes", "auto", "probed_at", "open_issues", "folder", "manifest_ok", "absent", "sha",
             "projects"}
     for j in repo_state.judge_all(w.conn, claude_json=str(w.cj)):
         assert set(j) == want

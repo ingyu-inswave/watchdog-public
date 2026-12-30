@@ -807,3 +807,14 @@ def test_the_summary_says_where_each_ssh_target_leads(w, monkeypatch):
     assert m["ssh"] == {"lg": {"host": "192.0.2.5", "user": "me", "port": "22", "odd": ""}, "w2": {"host": "192.0.2.9", "user": "dev", "port": "2222", "odd": "proxy"},
                         "w3": {"host": "192.0.2.8", "user": "dev", "port": "22", "odd": "hostkeyalias"}}
     assert VALUE not in json.dumps(m)
+
+
+def test_a_copy_sent_by_the_last_address_still_says_how_to_come_back(monkeypatch):
+    """이름이 안 풀려도 회차는 마지막 주소로 간다(이슈 #20797). 돌아올 길을 빈 글로 덮으면 사본으로 켠 관제소가 옛 관제소를 못 찾는다."""
+    monkeypatch.setattr(cc, "chosen", lambda conn: "lg")
+    monkeypatch.setattr(cc.pcs, "get", lambda conn, name: {"name": "lg", "ssh": "me@lg"})
+    monkeypatch.setattr(cc, "_ssh_conf", lambda target: {"hostname": "nowhere.invalid"})
+    monkeypatch.setattr(cc.pcaddr, "look", lambda target: None)
+    assert cc.reach(None) == ""
+    monkeypatch.setattr(cc.pcaddr, "look", lambda target: {"host": "nowhere.invalid", "addr": "127.0.0.1"})
+    assert cc.reach(None).endswith("@127.0.0.1")

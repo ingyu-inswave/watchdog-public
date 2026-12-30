@@ -10,6 +10,8 @@ tick(`watch.gather` 의 다섯째·여섯째)에 있어서 home 을 끈 설치�
   기록이 한 줄도 없는데 측정 배치 잡이 꺼졌거나 아직 한 번도 안 돌았으면 점검이 서지 않는다(대장은 측정 기록
   자리를 늘 가지므로 비는 일이 없다).
 - 느려짐(이슈 #20671): 하루 한 번 저녁에 그날 새로 연 화면의 첫 바이트를 설정 `speed.alert_s` 와 견준다(`speed_round` — 점검 줄에는 없다).
+- 게이트 시간(이슈 #20816): 하루 한 번 저녁에 저장소마다 지난 7일 머지 게이트의 가운데값을 설정 `gate.alert_min` 과 견준다(`gate_round` — 점검
+  줄에는 없다). 시험이 조금씩 늘어 앞서 줄인 것이 말없이 묻히던 것을 알린다.
 - 콘솔 파이썬(이슈 #20670): site `[console] serve_python` 을 적은 설치에서만 선다. 되돌아갔거나 GIL 이 다시 켜졌으면 실패다.
 - 비밀값 규칙(이슈 #20765): 이슈에 오는 글을 훑는 규칙이 안 읽히면 실패다. DB 파일이 없으면 막을 글도 없어 서지 않는다.
 - 사본 PC(이슈 #20676): 설정 `copy.pc` 를 고른 설치에서만 선다. 늦었으면(`copystate` 의 문턱) 실패다.
@@ -433,9 +435,10 @@ def pc_results(data, now):
         reach = bool(r.get("reach"))
         if r.get("on_mode") == "always" and "unseen" not in codes:
             down = "down" in codes
+            word = next((x["word"] for x in why if x.get("word")), "닿지 않음")
             detail = ((why[0].get("text") if why else None) or f"{name} 에 닿지 않는다") if down else f"{name} 에 닿는다"
             res = _result(f"pc_up:{name}", not down, "high", detail)
-            res["say"] = {"fail": f"PC {name} 닿지 않음", "ok": f"PC {name} 다시 닿음"}
+            res["say"] = {"fail": f"PC {name} {word}", "ok": f"PC {name} 다시 닿음"}
             out.append(res)
             if not down:
                 fix = [x.get("text") for x in why if x.get("code") in ("auth", "agent") and x.get("text")]
@@ -797,6 +800,84 @@ def speed_round(st, now, limit_s, moves):
     return res
 
 
+GATE_PREFIX = "gate_time:"
+GATE_DAY = "_gate_day"                      # 마지막으로 본 날 — `SPEED_DAY` 와 같은 곁 칸이다
+GATE_TOLD = "_gate_told"                    # {점검 이름: 마지막으로 알린 때} — 길어진 채면 한 주 뒤 다시 알린다
+GATE_DAYS, GATE_MIN_RUNS, GATE_AGAIN_SEC = 7, 8, 7 * 86400
+GATE_PATH = "/settings?at=gate.alert_min&gate="
+
+
+def gate_result(key, name, mins, limit_min):
+    """한 저장소의 게이트 시간(분) 목록 → 점검 결과, `GATE_MIN_RUNS` 에 못 미치면 None(관찰 없음)."""
+    if len(mins) < GATE_MIN_RUNS:
+        return None
+    med, over = statistics.median(mins), sum(m > limit_min for m in mins)
+    res = _result(GATE_PREFIX + key, med <= limit_min, "high",
+                  f"지난 {GATE_DAYS}일 {name} {len(mins)}번의 시간 가운데 값이 {med:.1f}분이다(기준 {limit_min:g}분). 기준을 넘긴 것은 {over}번이다")
+    res["say"] = {"fail": f"{name} 시간이 길어졌다", "ok": f"{name} 시간이 다시 짧아졌다"}
+    return res
+
+
+def _gate_limit():
+    """설정 `gate.alert_min`(분) — 0 이면 끔."""
+    import defaults
+    conn = tracker.connect()
+    try:
+        return float(defaults.get(conn, "gate.alert_min"))
+    finally:
+        conn.close()
+
+
+def _gate_runs(now):
+    """`{열쇠: (이름, 분 목록)}` — 지난 `GATE_DAYS` 일에 끝난 머지 게이트. 짧은 점검이 따로 있는 저장소는 전체 시험과 짧은 점검을 가른다. 건너뛴
+    게이트와 앞 요청에 함께 탄 요청(시작 때가 빈 것)은 뺀다. 전체 시험이 짧은 점검에서 멈춘 판도 뺀다 — 몇 분 만에 끝나 가운데값을 낮춘다."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - GATE_DAYS * 86400))
+    conn = tracker.connect()
+    try:
+        rows = conn.execute(
+            "SELECT r.repo, p.gate_profile, (julianday(p.gate_end_at) - julianday(p.gate_start_at)) * 1440 AS mins FROM merge_progress p"
+            " JOIN merge_request r ON r.id=p.mr_id WHERE p.gate_end_at>=? AND p.gate_start_at<>'' AND COALESCE(p.gate_skipped, 0)=0"
+            " AND (p.gate_profile LIKE '%-quick' OR NOT EXISTS (SELECT 1 FROM merge_stage s WHERE s.mr_id=p.mr_id AND s.result='fail'"
+            " AND s.name IN ('짧은점검', 'pubgate', '개인점검', 'spk')))"
+            " ORDER BY r.repo, p.gate_profile", (since,)).fetchall()
+    finally:
+        conn.close()
+    out = {}
+    for repo, profile, mins in rows:
+        spec = config.MERGE_REPOS.get(repo)
+        if spec is None or mins is None:
+            continue
+        quick = (profile or "").endswith("-quick")
+        what = "짧은 점검" if quick else "전체 시험 게이트" if spec.get("quick") else "머지 게이트"
+        out.setdefault(repo + ("-quick" if quick else ""), (f"{spec.get('label') or repo} {what}", []))[1].append(mins)
+    return out
+
+
+def gate_round(st, now, limit_min, runs):
+    """하루 한 번 `SPEED_HOUR` 뒤 첫 회차에 저장소마다의 게이트 시간(`runs(now)`)을 견주어 전이 때 알리고, 길어진 채면 한 주에 한 번 다시
+    알린다 → 본 결과들. 끄면 칸을 지운다(`speed_round` 와 같은 까닭)."""
+    if not limit_min:
+        state.forget(st, [k for k in st if k.startswith(GATE_PREFIX)])
+        st.pop(GATE_DAY, None)
+        st.pop(GATE_TOLD, None)
+        return []
+    at = time.localtime(now)
+    day = time.strftime("%Y-%m-%d", at)
+    if at.tm_hour < SPEED_HOUR or st.get(GATE_DAY) == day:
+        return []
+    got = [r for r in (gate_result(key, name, mins, limit_min) for key, (name, mins) in runs(now).items()) if r]
+    st[GATE_DAY] = day
+    told = st.setdefault(GATE_TOLD, {})
+    for res in got:
+        ev, name = state.transition(st, res["name"], res["ok"], now), res["name"]
+        if not ev and not res["ok"] and now - told.get(name, now) >= GATE_AGAIN_SEC:
+            ev = "to_fail"
+        if ev:
+            told[name] = now
+            _publish(ev, res, url=config.OPS_SVC_BASE + GATE_PATH + name.removeprefix(GATE_PREFIX))
+    return got
+
+
 def run(now=None):
     """점검 한 회차 — 전이 때만 알리고, 결과를 `config.SELFCHECK_SNAPSHOT_PATH` 에 `{ts, checks}` 로 남긴다."""
     now = int(time.time()) if now is None else now
@@ -834,6 +915,10 @@ def run(now=None):
         speed_round(st, now, _speed_limit(), _speed_moves)      # 화면이 느려졌나(이슈 #20671) — 전이·알림만
     except Exception as e:  # noqa: BLE001 — 이동 기록을 못 읽어도 핵심 점검의 상태 저장은 간다
         print(f"[watch] 느려짐 점검 실패: {e}", file=sys.stderr)
+    try:
+        gate_round(st, now, _gate_limit(), _gate_runs)          # 머지 게이트가 길어졌나(이슈 #20816) — 전이·알림만
+    except Exception as e:  # noqa: BLE001 — 게이트 기록을 못 읽어도 핵심 점검의 상태 저장은 간다
+        print(f"[watch] 게이트 시간 점검 실패: {e}", file=sys.stderr)
     state.save(config.SELFCHECK_STATE_PATH, st)
     path = config.SELFCHECK_SNAPSHOT_PATH
     os.makedirs(os.path.dirname(path), exist_ok=True)

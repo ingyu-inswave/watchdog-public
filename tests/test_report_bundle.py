@@ -239,7 +239,7 @@ def test_asset_route_sits_before_file_route_live(conn):
                                         {"file/x.html": b"in-bundle"})
     with LiveConsole() as live:
         st, _h, body = _fetch(live.base + f"/issues/{iid}/report/{rid}/a/file/x.html")
-    assert st == 200 and body == b"in-bundle"
+    assert st == 200 and body.endswith(b"in-bundle")      # 앞에 저장소 대역이 붙는다(이슈 #20827)
 
 
 def test_rewrite_keeps_console_prefix(monkeypatch):

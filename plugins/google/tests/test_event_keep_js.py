@@ -35,8 +35,9 @@ try {
     await p.waitForSelector(F + '[name=title]', { state: 'hidden' }); await p.waitForTimeout(400);
     if (!/\/assist$/.test(p.url())) r.left = p.url();
     await show(); const box = await p.locator(F + '.kp-x').boundingBox();
+    /* 시트가 오르는 동안 재면 44px 이 43.99997 로 나온다 — `h` 는 반올림한다 */
     r.back = [await p.inputValue(F + '[name=title]'), await p.inputValue(F + '[name=time_start]'), await p.isChecked(F + '[name=allday]'), await p.locator(F + '.kp-line').count()];
-    r.h = box.height; r.raw = await raw(); r.kept = await kept(); r.typing = await p.evaluate(() => window.wdPopout.typing());
+    r.h = Math.round(box.height); r.raw = await raw(); r.kept = await kept(); r.typing = await p.evaluate(() => window.wdPopout.typing());
     /* 「비우기」는 시트를 닫지 않는다 */
     await p.click(F + '.kp-x'); await p.waitForTimeout(400); r.cleared = [await p.isVisible(F + '[name=title]'), await p.inputValue(F + '[name=title]'), await p.isChecked(F + '[name=allday]'), await kept()];
     /* 제목 없이는 보내지 않는다 */

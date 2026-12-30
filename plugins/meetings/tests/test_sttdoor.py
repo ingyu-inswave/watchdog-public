@@ -218,11 +218,11 @@ def test_runs_the_real_entry_point(cache, tmp_path):
     fakes.mkdir()
     (fakes / "faster_whisper.py").write_text(
         "class _Seg:\n"
-        "    def __init__(self, t):\n        self.text = t\n"
-        "def decode_audio(path):\n    return path\n"
+        "    def __init__(self, t, start, end):\n        self.text, self.start, self.end, self.seek = t, start, end, 0\n"
+        "def decode_audio(path):\n    return path.ljust(8 * 16000)\n"      # 8초 소리 — 표본 자리에 경로와 빈칸을 싣는다
         "class WhisperModel:\n"
         "    def __init__(self, *a, **k):\n        pass\n"
-        "    def transcribe(self, path, **k):\n        return iter([_Seg(' 하나 '), _Seg(path)]), None\n",
+        "    def transcribe(self, path, **k):\n        return iter([_Seg(' 하나 ', 0.0, 2.0), _Seg(path, 2.0, 8.0)]), None\n",
         encoding="utf-8")
     fake_python(f"PYTHONPATH=\"$PYTHONPATH\":{shlex.quote(str(fakes))} exec {shlex.quote(sys.executable)} \"$@\"")
     assert sttdoor.Door.transcribe("/x/소리.webm", 60) == "하나 /x/소리.webm"

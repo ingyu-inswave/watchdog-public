@@ -142,7 +142,7 @@
       if(d.open)see();
     },
     /* `up` 은 열렸는지 묻는 함수다(닫는 움직임 동안 `hidden` 이 늦는 판). 없으면 `hidden` 을 본다. `stay` 면 링크나 폼을 눌러 떠나도 닫지 않는다 —
-       돌아온 문서가 다시 세우고 남은 칸을 물려받는 것(「녹음한 생각」의 고르기, 이슈 #20744)이 준다 */
+       돌아온 문서가 다시 세우고 남은 칸을 물려받는 것(「아이디어」의 고르기, 이슈 #20744)이 준다 */
     panel:function(el, shut, up, stay){
       if(!el)return;
       up=up||function(){ return !el.hidden; };

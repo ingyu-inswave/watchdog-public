@@ -267,10 +267,11 @@
     if(skip>0){skip--;return;}
     if(open&&!mine())hide(true);
   });
-  /* 창을 연 채 떠났다가(지금 띄우기) 뒤로 가기로 돌아왔다 — 창 없는 빈 칸이라 걷는다 */
-  window.addEventListener('pageshow',function(){
+  /* 창을 연 채 떠났다가(지금 띄우기) 뒤로 가기로 돌아왔다 — 창 없는 빈 칸이라 걷는다. 쪽이 처음 실릴 때도 오는 사건이라, 되살아난 쪽이 아닌데
+     열려 있으면 다 실리기 전에 사람이 연 창이다 — 둔다(이슈 #20816) */
+  window.addEventListener('pageshow',function(e){
     if(!mine())return;
-    if(open)hide(false,true);else{skip++;history.back();}
+    if(!open){skip++;history.back();}else if(e.persisted)hide(false,true);
   });
 
   document.addEventListener('click',function(e){

@@ -82,7 +82,8 @@ def _between(h, a, b):
     return h[i:h.index(b, i)]
 
 
-def test_decision_screen_puts_link_in_its_question_head():
+def test_decision_screen_puts_link_in_its_question_head(monkeypatch):
+    monkeypatch.setattr("settle.foldable", lambda *_a: [])      # 갈림길을 접지 않는 카드 — 접는 카드는 test_settle_bundle.py
     h = decisions.decision_area("tok", 2580, [_row(_bundle(f"볼 것: 설계서 {DOC}", *ALL_Q))], on=False)
     head = _between(h, '<div class="sub-l">3) 도구 이름', 'role="radiogroup"')
     assert LINK3 in head and "open_in_new" in head and "<span>3번 절</span>" in head

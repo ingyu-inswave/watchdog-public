@@ -11,10 +11,11 @@ import subprocess
 import sys
 
 WD = pathlib.Path(__file__).resolve().parent.parent
+RUN = str(WD / "tests" / "scriptrun.py")                  # 스크립트를 부를 때마다 다시 컴파일하지 않게 한다
 TARGET = "fakepc"                                        # 가짜 ssh 는 대상 이름을 안 본다
 
 # 진짜 ssh 처럼 대상 뒤의 낱말을 빈칸으로 이어 한 글로 보낸다. `-o`·`-i`·`-p`·`-l` 만 값을 하나 먹는다.
-_SSH = """#!{py}
+_SSH = """#!{py} -IS
 import json, os, sys
 args, i = sys.argv[1:], 0
 while i < len(args) and args[i].startswith("-"):
@@ -33,10 +34,10 @@ for prefix, rc, err in fails:
 env = {{k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DBUS_", "GIT_", "RSYNC_"))}}
 env.update(HOME={home!r}, SSH_ORIGINAL_COMMAND=cmd, SSH_CONNECTION="x", PATH={bin!r} + ":" + env["PATH"])
 os.chdir({home!r})
-os.execve({py!r}, [{py!r}, {agent!r}], env)
+os.execve({py!r}, [{py!r}, {run!r}, {agent!r}], env)
 """
 # 유닛을 띄우는 대신 그 자리에서 끝까지 돈다 — 시험이 기다릴 것이 없다.
-_SYSTEMD_RUN = """#!{py}
+_SYSTEMD_RUN = """#!{py} -IS
 import json, os, subprocess, sys
 args, i = sys.argv[1:], 0
 with open(os.path.join({base!r}, "units.log"), "a") as fh:
@@ -64,7 +65,7 @@ class FakePC:
         tools.mkdir()
         self.ssh = str(self.base / "ssh")
         names = {"py": sys.executable, "base": str(self.base), "home": str(self.home), "bin": str(tools),
-                 "agent": str(self.agent)}
+                 "agent": str(self.agent), "run": RUN}
         self._exe(self.ssh, _SSH.format(**names))
         self._exe(tools / "systemd-run", _SYSTEMD_RUN.format(**names))
         self._exe(tools / "systemctl", "#!/bin/sh\necho ActiveState=inactive\n")

@@ -19,6 +19,7 @@ import devdoor
 import door_page
 import helpers
 import showreg
+import showroute
 import tracker
 import ui
 from helpers import LiveConsole, relay_request
@@ -448,7 +449,8 @@ def test_report_mock_opens_by_ticket(door, monkeypatch):
     monkeypatch.setattr(console.issue_report, "read_asset", lambda *_a: ("<p>시안</p>".encode(), "text/html; charset=utf-8"))
     loc = door.get(f"/issues/{iid}/report/1/a/x.html", {"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate"}, cookie=cookie).loc
     r = door.get(loc)
-    assert (r.code, r.text) == (200, "<p>시안</p>") and r.headers["Content-Security-Policy"].startswith("sandbox")
+    # 격리 문서의 저장소 대역이 앞에 붙는다(이슈 #20827)
+    assert (r.code, r.text) == (200, showroute.STORE_TAG.decode() + "<p>시안</p>") and r.headers["Content-Security-Policy"].startswith("sandbox")
     assert "Access-Control-Allow-Origin" not in r.headers
 
 

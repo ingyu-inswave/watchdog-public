@@ -173,6 +173,12 @@ def test_shown_number_follows_the_remembered_scope():
     assert _pure(f"(function(h){{ delete h.by['/issues']; return P.shown(h, null, '/issues') === undefined; }})({held})") is True
 
 
+def test_todos_number_ignores_the_scope():
+    """할 일 화면은 보는 저장소를 따르지 않는다(이슈 #20787) — 범위를 골라도 화면과 같은 전체 수고, 다른 칸은 그 범위 몫이다."""
+    held = '{at:1,t:1,s:"edge",n:{"/todos":14,"/issues":5},by:{"/todos":{edge:4,none:10},"/issues":{edge:2,none:3}}}'
+    assert _pure(f"[P.shown({held}, null, '/todos'), P.shown({held}, null, '/issues')]") == [14, 2]
+
+
 def test_other_count_is_issues_and_decisions_outside_the_scope():
     """「다른 저장소 n」(판단 64) — 이슈·결정 두 칸의 `n - by[경로][s]` 합. 전체면 0, 못 센 칸이 있으면 null, 아직 모르면 undefined."""
     held = ('{at: 1, t: 0, n: {"/issues": 5, "/decisions": 3, "/merge": 4}, by: {"/issues": {"aa": 3, "bb": 2}, "/decisions": {"bb": 2, "aa": 1}, '

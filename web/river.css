@@ -1,0 +1,115 @@
+/* river — 「최근 2주」 화면(이슈 #20806). graphkit.css 뒤에 싣는다. 짝은 web/river.js 다.
+   그림은 머리 밑에서 하단 탭 위까지를 채우고 쪽은 구르지 않는다 — 높이는 river.js 의 `fit` 이 잰다(여기 값은 그전까지다).
+   `.gk-main` 의 data-mode 는 whole(두 주 전체), day(벌린 하루), list(안 끝난 목록), none(그릴 것이 없다), data-near 는 다가갔거나 벌렸다는 뜻이다.
+   `#rv-root` 의 data-sheet 는 그림이 서 있다(위가 지금)는 뜻이다 — 그때만 목록이 바닥 판이고 아니면 옆 판이다. */
+body:has(> #rv-root){padding-bottom:0;overflow:hidden}
+.rv{position:relative;max-width:none;height:calc(100vh - 60px);height:calc(100dvh - 60px);margin:0 calc(-1 * var(--gut, 10px));overflow:hidden;
+  --rv-water:#2670a8;--rv-stem:#1d5f95}   /* 물빛 하나를 옅기로만 나눠 쓴다. 주황은 안 끝난 이슈, 강조색은 고른 것 */
+:root[data-scheme=dark] .rv{--rv-water:#5fa3da;--rv-stem:#6fb0e4}
+.rv-msg{margin:0;padding:24px 16px;color:var(--muted)}
+/* 화면 스크립트가 그림 위로 옮기기 전, 그리고 폰에서는 늘 감춘다 */
+.rv > [data-pact]{display:none}
+.rv .msr{font-size:calc(20px * var(--uz, 1))}
+
+/* 이 그림이 답하는 한 문장 */
+.rv .gk-cap{max-width:calc(372px * var(--uz, 1))}
+.rv .gk-cap p{line-height:1.45;font-weight:600}
+.rv .gk-cap .rv-cut{color:var(--muted);font-weight:400}
+
+/* 안 끝난 이슈의 표 — 열림과 보류는 빈 점, 진행은 찬 점. 크기는 온 px 다(소수면 브라우저가 가로세로를 달리 맞춰 찌그러진다) */
+.rv-mark{flex:none;box-sizing:border-box;display:inline-block;width:12px;height:12px;border:2.5px solid var(--gk-live);border-radius:50%;background:var(--bg)}
+.rv-mark[data-s=doing]{background:var(--gk-live)}
+
+/* 떠 있는 단추. 좁은 창에서 한 줄에 안 들면 접힌다 */
+.rv .gk-tools{flex-wrap:wrap;justify-content:flex-end}
+.rv .gk-tools > .rv-open[aria-pressed=true]{color:var(--gk-live-ink)}
+.rv .gk-tools > .rv-done{cursor:default}
+.rv .gk-tools > .rv-all{display:none}
+/* 앞뒤로 가는 두 단추 — 데스크톱은 그림 위 오른쪽 줄, 폰은 오른쪽 아래의 둥근 것. 누운 그림에서는 시간이 왼쪽에서 오른쪽으로 흘러 화살표를 돌린다 */
+.rv-steps{display:flex;gap:4px}
+.rv-steps button{background:var(--surface);box-shadow:var(--shadow);color:var(--text)}
+.rv-steps button[aria-disabled=true]{cursor:default}
+.rv-steps button[aria-disabled=true] .msr{opacity:.4}
+.rv:not([data-sheet]) .rv-steps .msr{transform:rotate(90deg)}
+
+/* 옆 두 주를 읽는 중, 못 읽었다 */
+.rv-note{position:absolute;z-index:10;left:12px;right:12px;top:48px;width:fit-content;margin:0 auto;display:flex;align-items:center;gap:8px;min-height:32px;box-sizing:border-box;padding:0 12px;border-radius:16px;
+  background:var(--surface);box-shadow:var(--shadow);font-size:calc(14px * var(--uz, 1));line-height:1.45}
+.rv-note[hidden]{display:none}
+.rv-note .gk-tool{color:var(--accent);white-space:nowrap}
+
+/* 그림 읽는 법 */
+.rv-key{position:absolute;z-index:6;left:16px;right:16px;bottom:calc(40px * var(--uz, 1));display:flex;flex-wrap:wrap;gap:0 20px;margin:0;color:var(--muted);
+  font-size:calc(12px * var(--uz, 1));line-height:1.4;pointer-events:none}
+.rv-key span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.rv-key i{flex:none;box-sizing:border-box;display:inline-block}
+.rv-key .rv-mark{width:10px;height:10px;border-width:2px}
+.rv-key .rv-mark ~ .rv-mark{margin-left:4px}
+.rv-band{width:16px;height:12px;border-radius:4px;background:linear-gradient(var(--rv-water) 0 0) center/100% 4px no-repeat,color-mix(in srgb,var(--rv-water) 24%,transparent)}
+.rv-big{width:12px;height:12px;border:1px solid var(--text);border-radius:50%;background:color-mix(in srgb,var(--rv-water) 28%,var(--surface))}
+
+/* 벌린 하루의 머리 */
+.rv-day{position:absolute;z-index:7;left:16px;top:12px;margin:0;pointer-events:none;color:var(--muted);font-size:calc(12px * var(--uz, 1));line-height:1.65;
+  text-shadow:0 0 3px var(--bg),0 0 3px var(--bg),0 0 6px var(--bg)}
+.rv-day b{display:block;color:var(--text);font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5}
+/* 낮은 화면(눕힌 폰)에서 두 줄이 그림을 덮을 때는 한 줄이다 — river.js 가 단다 */
+.rv .rv-day[data-one]{box-sizing:border-box;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rv .rv-day[data-one] b{display:inline;margin-right:8px}
+.rv-day em,.rv-list em{font-style:normal;font-weight:600;color:var(--gk-live-ink)}
+.gk-main:not([data-mode=day]) > .rv-day,.gk-main:is([data-near],[data-mode=none]) > .rv-key,.gk-main[data-mode=none] > .gk-cap > .rv-key{display:none}
+
+/* 안 끝난 이슈 목록 — 그림이 누워 있으면 오른쪽, 서 있으면 아래. 폭과 높이는 river_layout.js 가 그림에서 비워 둔 만큼이다. 카드가 서면 그 자리를 내준다 */
+.rv-list{position:absolute;z-index:9;right:0;top:0;bottom:0;width:calc(360px * var(--uz, 1));box-sizing:border-box;display:flex;flex-direction:column;background:var(--surface);
+  border-left:1px solid var(--border);transform:translateX(105%);visibility:hidden;transition:transform var(--t-med) var(--ease-std),visibility 0s var(--t-med)}
+.gk-main[data-mode=list]:not(:has(> .gk-card[data-on])) > .rv-list{transform:none;visibility:visible;transition:transform var(--t-med) var(--ease-in)}
+.gk-main[data-mode=list]:not(:has(> .gk-card[data-on])) > .gk-tools{margin-right:calc(360px * var(--uz, 1))}
+.rv-list header{flex:none;display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--border)}
+.rv-list header .gk-tool{margin-left:auto}
+.rv-list h2{margin:0;font-size:calc(16px * var(--uz, 1));line-height:1.5;font-weight:600}
+.rv-list header p{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;margin:0;color:var(--muted);font-size:calc(12px * var(--uz, 1));line-height:1.65}
+.rv-list header span{display:inline-flex;align-items:center;gap:4px}
+.rv-rows{position:relative;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding-bottom:calc(16px + var(--sab, 0px))}
+.rv-rows h3{position:sticky;top:0;z-index:1;display:flex;gap:8px;margin:0;padding:8px 16px 4px;background:var(--surface);font-size:calc(14px * var(--uz, 1));line-height:1.45;font-weight:600}
+.rv-rows h3 span{color:var(--muted);font-weight:400}
+.rv-rows h3 span:last-child{margin-left:auto}
+.rv-rows p{margin:0;padding:4px 16px 0;color:var(--muted);font-size:calc(12px * var(--uz, 1));line-height:1.65;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rv-rows button{display:flex;align-items:flex-start;gap:12px;width:100%;min-height:32px;padding:8px 16px;border:0;background:none;color:var(--text);text-align:left;font-size:calc(14px * var(--uz, 1));line-height:1.45;
+  cursor:pointer;word-break:keep-all;overflow-wrap:anywhere}
+.rv-rows button .rv-mark{margin-top:calc(4px * var(--uz, 1));background:var(--surface)}
+.rv-rows button .rv-mark[data-s=doing]{background:var(--gk-live)}
+.rv-rows button span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.rv-rows button:hover{background:var(--surface-2)}
+.rv-list .rv-rows button:focus-visible{outline-offset:-2px}
+
+/* 이슈가 없는 두 주, 못 읽은 두 주 */
+.rv-none{position:absolute;inset:0;z-index:7;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center}
+.rv-none p{margin:0;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.rv-none .gk-tool{min-height:44px;color:var(--accent)}
+
+@media (max-width:1179px) and (pointer:coarse){
+  /* 이슈 찾기와 전체 보기는 ＋ 메뉴에 있다 */
+  .rv .gk-tools > [data-pact]{display:none}
+  .rv .gk-tools,.rv .gk-main:has(> .gk-card[data-on]) > .gk-tools{right:calc(12px + var(--rv-clear, 0px));bottom:12px}
+  .rv .gk-tools > .rv-open,.rv .gk-tools > .rv-done,.rv .gk-tools > .rv-all{margin-right:auto}
+  .rv .gk-main[data-near] > .gk-tools > .rv-all{display:inline-flex}
+  .rv .gk-main[data-near] > .gk-tools > :is(.rv-open,.rv-done,.rv-now){display:none}
+  .rv-steps{gap:8px}
+  .rv-steps button{width:44px;height:44px;padding:0;border-radius:50%}
+  .rv .gk-main[data-mode=list] > .gk-tools{display:none}
+  .rv-note{top:8px;min-height:44px;border-radius:22px}
+  .rv .gk-main:has(> .rv-note:not([hidden])) > :is(.gk-cap,.rv-day){visibility:hidden}   /* 같은 자리다 — 글이 알림의 양옆으로 비어져 나온다 */
+  /* 첫 줄과 범례는 한 덩이다. 손을 대면 함께 걷힌다 */
+  .rv .gk-cap{left:0;right:0;top:0;max-width:none;padding:8px 16px 6px;background:linear-gradient(var(--bg) 88%,transparent);text-shadow:none}
+  .rv .gk-cap p{margin:0 0 2px;line-height:1.35}
+  .rv .gk-cap .rv-key{position:static;gap:0 12px;margin:0;font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:1.35}
+  .rv-day{left:0;right:0;top:0;padding:8px 16px 4px;background:var(--bg)}
+  .rv-list{width:min(calc(320px * var(--uz, 1)),46%);border:0;border-radius:16px 0 0 16px;box-shadow:var(--pop-shadow)}
+  .rv[data-sheet] .rv-list{left:0;top:auto;width:auto;height:56%;border-radius:16px 16px 0 0;transform:translateY(105%)}
+  .rv-list header .gk-tool{min-width:44px;min-height:44px}
+  .rv-rows button{min-height:44px;padding:12px 16px}
+}
+@media (max-width:1179px) and (pointer:coarse) and (max-height:500px) and (orientation:landscape){
+  .rv .gk-tools,.rv .gk-main:has(> .gk-card[data-on]) > .gk-tools{bottom:calc(40px * var(--uz, 1))}
+  .rv-day{right:auto;background:none}
+}
+@media (prefers-reduced-motion:reduce){.rv-list{transition-duration:.01ms !important}}

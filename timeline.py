@@ -57,7 +57,7 @@ TAG_ICON = {"[완료]": "check_circle", "[절단]": "do_not_disturb_alt", "[인�
             "[진행]": "edit_note", "[현장]": "edit_note", "[현장 메모]": "edit_note", "[메모]": "edit_note"}
 # 뒷정리 — 제 줄을 앞세우지 않고 바로 앞 시각의 뜻 있는 사건에 딸리는 로그 머리표와 사건 종류(이슈 #20621 결정 8, 답 7).
 # 목록에 없는 새 머리표는 펴진 채로 선다.
-CLEANUP_TAGS = ("[워크트리 정리]", "[워크트리 보관]", "[워크트리 프로세스]", "[push]", "[배포]", "[커밋 기록]", "[머지 대기]",
+CLEANUP_TAGS = ("[워크트리 정리]", "[워크트리 보관]", "[워크트리 프로세스]", "[push]", "[배포]", "[배포 대기]", "[커밋 기록]", "[머지 대기]",
                 "[머지 완료]", "[머지 재개]", "[머지 큐 정지 자동 해제]", "[인계 잠금]", "[발사 옵션]", "[결정 재개]",
                 "[결정 재개 표식]", "[위임 풀림]", "[리포트 생략]", "[합격선 종료]")
 CLEANUP_KINDS = ("round", "round_end")
@@ -727,7 +727,7 @@ def _group(u, day, one, opened):
     tags = {_head(e) for e in evs}
     says = [f'{"뒤이어 " if main else ""}뒷정리 {len(evs)}줄',
             f'회차 시작 {len(rounds)}' if len(rounds) > 1 else f'{rounds[0]["round"]}회차 시작' if rounds else "",
-            "배포" if "[배포]" in tags else "", "push" if "[push]" in tags else "", f"실패 {bad}" if bad else ""]
+            "배포" if "[배포]" in tags else "배포 대기" if "[배포 대기]" in tags else "", "push" if "[push]" in tags else "", f"실패 {bad}" if bad else ""]
     rows = []
     for e in evs:       # 묶음은 앞줄보다 뒤에 있은 일이라 날이 넘어갈 수 있다
         d = e["at"][:10]

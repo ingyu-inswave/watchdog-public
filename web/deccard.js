@@ -60,6 +60,7 @@
         s.picked++; s.fields['b' + i] = v;
         if (sugs[i] !== v) s.changed = true;
       }
+      X.foldState(s, m.asks, m.sets, s.text || s.imgs > 0);
     } else if (m.kind === 'opt') {
       var o1 = get(entries, p + 'opt');
       if (o1) { s.picked = 1; s.fields.opt = o1; if (sug !== o1) s.changed = true; }
@@ -84,6 +85,7 @@
     if (s.sq) return {t: '현 상태 유지로 답하기', off: false};
     if (s.need) return {t: '고칠 곳을 적는다', off: true};
     if (s.kind === 'free') return {t: '글·파일로 답하기', off: true};
+    if (s.fold) return X.foldLabel(s);
     if (s.picked < s.n) return {t: '물음 ' + s.n + '개 중 ' + s.picked + '개 골랐다', off: true};
     var c = s.n > 1 ? ' (물음 ' + s.n + ')' : '';
     return {t: (same(s) && !o.draft ? '제안대로 답하기' : '고른 대로 답하기') + c, off: false};
@@ -103,8 +105,9 @@
     o = o || {};
     var heads = o.heads || [];
     if (s.sq) return o.sqHead || '';
-    if (s.need) return heads[0] || '';
+    if (s.need) return heads.join(' · ');
     if (!s.picked) return '';
+    if (s.fold) return s.picked < s.n ? '물음 ' + s.fold.n + '개 중 ' + s.fold.k + '개 골랐다' : heads.concat(X.foldSay(s.fold.chg)).join(' · ');
     if (s.kind === 'bundle') return s.picked < s.n ? '물음 ' + s.n + '개 중 ' + s.picked + '개 골랐다' : heads.join(' · ');
     return heads[0] + (s.fields.opt === s.propv ? ' (제안)' : '');
   }
@@ -119,8 +122,8 @@
   }
   /* 하나짜리 글 칸의 안 글(이슈 #20562 판단 11, 서버 `card_hint` 와 같다) */
   function hintOf(s){
-    if (s.need) return '고칠 곳';
-    return complete(s) ? '덧붙일 글' : s.kind === 'free' ? '글이나 파일로 답한다' : s.kind === 'bundle' ? '다 고르거나 글로 답한다' : '보기를 고르거나 글로 답한다';
+    if (s.need || X.foldFix(s)) return '고칠 곳';
+    return complete(s) ? '덧붙일 글' : s.kind === 'free' ? '글이나 파일로 답한다' : s.kind === 'bundle' && !(s.fold && s.fold.n < 2) ? '다 고르거나 글로 답한다' : '보기를 고르거나 글로 답한다';
   }
   /* 「제안대로 n건 고르기」가 채울 결정(이슈 #20056 판단 15·16) — items: 장마다 {m(장 메타, parked 포함), entries(고른 라디오), text·imgs,
      todo(아직 답하지 않은 장)}. 돌려줌 [{did, f({필드: 값} — web/decsend.js `fills`)}], 장 차례 */
@@ -138,6 +141,13 @@
     if (live) return '세션이 답을 기다린다';
     if (!wait) return '답은 다음 회차가 읽는다';
     return parked ? '밀어 둔 ' + parked + '건도 답해야 이어 뜬다' : '답하면 세션이 이어 뜬다';
+  }
+  /* 나갈 답 바로 아래 줄(이슈 #20825) — 산 세션이 없을 때 지금 보내면 어떻게 되나. 화면 위쪽이 「세션이 끝났다」고 해서 보낼 수 없는 줄 안다.
+     산 세션이 있으면 빈 글 */
+  function afterOf(live, wait, parked){
+    if (live) return '';
+    if (!wait) return '세션이 끝났어도 답은 남는다 — 다음 회차가 읽는다';
+    return parked ? '세션이 끝났어도 답은 남는다 — 밀어 둔 ' + parked + '건도 답해야 새 세션이 뜬다' : '세션이 끝났어도 보내면 새 세션이 이어 뜬다';
   }
   /* 고른 수 줄(판단 11) — o: {n(고를 결정 — 밀어 두지 않은 것과 골라 둔 밀어 둔 것), k(고른 것), done(이미 답한 것), one(하나뿐인 묶음
      결정의 물음 수, 여럿이면 0)} */
@@ -220,7 +230,7 @@
     return (dids || []).map(Number).filter(function(n){ return n > base && s.indexOf(String(n)) >= 0 && all.indexOf(String(n)) < 0; });
   }
   window.esqDecCard = {pick: pick, complete: complete, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText, nowOf: nowOf, hintOf: hintOf, bulkOf: bulkOf,
-                       wordOf: wordOf, keyOf: keyOf, foldKeyOf: foldKeyOf, hashOf: hashOf, sumText: sumText, allText: allText, whatText: whatText,
+                       wordOf: wordOf, afterOf: afterOf, keyOf: keyOf, foldKeyOf: foldKeyOf, hashOf: hashOf, sumText: sumText, allText: allText, whatText: whatText,
                        freshOf: freshOf, driftOf: driftOf, missOf: missOf};
 
   /* ── 화면 ── */
@@ -481,7 +491,7 @@
     todos().forEach(function(a){
       if (st(didOf(a)).sel) return;
       var m = metaOf(a), want = a === one && a.hasAttribute('data-dflt') ? sugOf(m) : {}, n = ('d' + m.did + '_').length;
-      $$('input[type=radio]', a).forEach(function(r){ var on = want[r.name.slice(n)] === r.value; if (r.checked !== on) r.checked = on; });
+      $$('input[type=radio]', a).forEach(function(r){ var on = X.onOf(r, want, r.name.slice(n)); if (r.checked !== on) r.checked = on; });
     });
   }
   /* 제안 값을 칸으로 — {b0: '0', b1: '1'} · {opt: '2'} · {sq: '3'} */
@@ -500,7 +510,7 @@
   function metaOf(a){
     return {did: a.getAttribute('data-did'), kind: a.getAttribute('data-kind'), sug: a.getAttribute('data-sug') || '', sq: a.getAttribute('data-sq') || '',
             nq: +a.getAttribute('data-nq') || 1, parked: parked(a), addr: a.getAttribute('data-addr') || '',
-            fix: a.getAttribute('data-fix') || ''};
+            fix: a.getAttribute('data-fix') || '', asks: a.getAttribute('data-asks') || '', sets: X.foldSets(a)};
   }
   function entriesOf(a){ return $$('input[type=radio]', a).filter(function(r){ return r.checked; }).map(function(r){ return [r.name, r.value]; }); }
   function draftOf(d){ return !!String(d.text || '').trim() || d.imgs.length > 0; }
@@ -525,7 +535,7 @@
   function heads(a){
     var out = [], sqHead = '';
     $$('input[type=radio]', a).forEach(function(r){
-      if (!r.checked) return;
+      if (!r.checked || r.closest('[data-sfold]')) return;      /* 접힌 갈림길은 한마디로 말한다(`sendText`) */
       if (/_sq$/.test(r.name)) sqHead = r.getAttribute('data-head') || ''; else out.push(r.getAttribute('data-head') || '');
     });
     return {heads: out, sqHead: sqHead};
@@ -559,7 +569,7 @@
       if (!ok) { d.sel = null; d.fill = {}; return; }
       /* 제안으로 채운 뒤 밀어 둔 결정 — 사람이 고른 것이 아니니 밀어 두면서 비운다(나머지와 함께 나가지 않게) */
       if (parked(a)) unfillOne(a, d);
-      rs.forEach(function(r){ r.checked = d.sel[r.name] === r.value; });
+      rs.forEach(function(r){ r.checked = X.onOf(r, d.sel, r.name); });
     });
   }
   /* 채운 물음만 `sel` 에서 뺀다 */
@@ -569,7 +579,7 @@
   }
   function keepSel(a){
     var d = st(a.getAttribute('data-did')), sel = {};
-    entriesOf(a).forEach(function(kv){ sel[kv[0]] = kv[1]; });
+    $$('input[type=radio]', a).forEach(function(r){ if (r.checked && !X.sealed(r)) sel[r.name] = r.value; });
     d.sel = sel;
   }
 
@@ -581,12 +591,14 @@
   /* 접기 단추는 답 칸과 「보낼 답」 쪽에 하나씩 있고 보이는 것은 하나다 — 초점은 보이는 쪽으로 */
   function foldBtn(){ return $((rev ? '.dc-rans' : '.dc-ans') + ' [data-dc-fold]'); }
   /* 머리 — 넘길 장이 있거나 일괄 단추가 섰을 때만 한 줄(이슈 #20562 판단 5). 남은 수와 세션 낱말(`leftWord`)은 접기 줄과 장 맨 아래 줄이 말한다 */
-  var leftWord = '';
+  var leftWord = '', nextWord = '';
   function head(){
     var all = arts(), a = cur(), i = all.indexOf(a), n = all.length, left = todos().length, done = n - left, z = todos().filter(parked).length;
     var one = rv(), nav = n > 1 || rev, h = $('.dc-head');
     txt('.dc-i', i + 1); txt('.dc-n', n); txt('.dc-pg .dc-done', done);
-    leftWord = '남은 ' + left + '건 · ' + wordOf(flag('live'), flag('wait'), z < left ? z : 0);
+    if (z >= left) z = 0;
+    leftWord = '남은 ' + left + '건 · ' + wordOf(flag('live'), flag('wait'), z);
+    nextWord = afterOf(flag('live'), flag('wait'), z);
     $$('.dc-foot .dc-w').forEach(function(el){ if (el.textContent !== leftWord) el.textContent = leftWord; });
     card.setAttribute('aria-label', '결정 카드 — 남은 ' + left + '건');
     hide('.dc-pg .done', !done || one);
@@ -688,7 +700,8 @@
     el.title = now && !done ? now.a : '';
     el.classList.toggle('done', !!done);
     setHtml(el, done ? icon('check_circle') + '<span>답한 결정이다</span>' : !now ? icon('priority_high') + '<span class="num">' + esc(leftWord) + '</span>'
-      : (now.l ? '<span class="dc-l">' + now.l + '</span>' : '') + '<span class="dc-a">' + esc(now.a) + '</span>' + (now.p ? '<span class="dc-p">' + esc(now.p) + '</span>' : ''));
+      : '<span class="dc-nl">' + (now.l ? '<span class="dc-l">' + now.l + '</span>' : '') + '<span class="dc-a">' + esc(now.a) + '</span>' + (now.p ? '<span class="dc-p">' + esc(now.p) + '</span>' : '') + '</span>'
+        + (now.l && nextWord ? '<span class="dc-nx">' + esc(nextWord) + '</span>' : ''));      /* 덜 고른 묶음(앞말 없음)은 아직 못 보낸다 */
   }
   /* 카드를 지금 상태로 — 머리와, 지금 장의 답 칸(알림·고른 그림·갈래·접기 줄·답 줄) 또는 「보낼 답」 쪽. 이미 답한 장이면 알림과 접기
      줄만 남는다 — 접을 길은 늘 있다(이슈 #20562). 「보낼 답」을 보던 중 거칠 일이 없어졌으면(하나만 남았거나 채운 것을 비웠다) 남은 결정의 장으로 간다(문항 14) —
@@ -697,6 +710,7 @@
     var ans = $('.dc-ans');
     if (!ans) return;
     preset();
+    arts().forEach(X.foldPaint);
     if (rev && !rv()) {
       var left1 = mains()[0] || todos()[0];
       if (left1) { if (open) lastGo = Date.now(); show(didOf(left1)); return; }
@@ -863,10 +877,10 @@
   }
   function stayHtml(a, k){
     var ov = over(k.d);
-    if (secret(a)) return '<span class="a">' + (parked(a) ? '밀어 둔 결정 — 그대로 둔다' : '값 넣는 화면에서 넣는다') + '</span>';
+    if (secret(a)) return '<span class="a">' + (parked(a) ? '밀어 둔 결정 — 그대로 둔다' : a.getAttribute('data-say') || '값 넣는 화면에서 넣는다') + '</span>';
     if (parked(a) && !(multi() && (ov || k.s.picked))) return '<span class="a">밀어 둔 결정 — 그대로 둔다</span>';
     if (ov) return badLine(ov);
-    return '<span class="a">' + (k.s.picked ? '물음 ' + k.s.n + '개 중 ' + k.s.picked + '개만 골랐다' : k.s.prop ? '아직 안 골랐다' : '아직 안 골랐다 — 세션 제안이 없다') + '</span>';
+    return '<span class="a">' + (k.s.picked ? '물음 ' + (k.s.fold ? k.s.fold.n : k.s.n) + '개 중 ' + k.s.picked + '개만 골랐다' : k.s.prop ? '아직 안 골랐다' : '아직 안 골랐다 — 세션 제안이 없다') + '</span>';
   }
   function rowHtml(a, goes){
     var k = look(a), nm = nameOf(k.m.did);
@@ -1030,8 +1044,10 @@
     band();
   }
 
+  /* 하나짜리에서 사람이 고르거나 쓴 답이 안 나가고 있나 — 기계가 미리 고른 기본값은 치지 않는다(이슈 #20825) */
+  function waiting1(){ var a = card && !rv() ? solo() : null, d = a ? st(didOf(a)) : null; return !!d && chosen(a) && some(d); }
   /* 머리 띠(판단 28) — 「남은 결정 n건 · m건 중 k건 답함」, 골라 두고 안 보냈으면 「고른 k건은 아직 안 보냈다」(이슈 #20056 판단 13 — 다
-     골라 놓고 보낸 줄 안다). 카드가 펴진 동안은 숨고(web/talk.css) 같은 자리에 접기 줄이 선다(이슈 #20562) */
+     골라 놓고 보낸 줄 안다). 하나짜리면 「아직 안 보냄」(폰에서 한 줄에 선다, 이슈 #20825). 카드가 펴진 동안은 숨고(web/talk.css) 같은 자리에 접기 줄이 선다(이슈 #20562) */
   function band(){
     var b = root.querySelector('a.tk-dec');
     if (!b) return;
@@ -1041,7 +1057,7 @@
     var dn = b.querySelector('.tk-decn'), dd = b.querySelector('.tk-decd');
     if (dn && dn.firstChild && dn.firstChild.nodeType === 3) dn.firstChild.nodeValue = '남은 결정 ' + n + '건';
     if (dd) dd.textContent = (done ? ' · ' + all.length + '건 중 ' + done + '건 답함' : '')
-      + (held ? ' · 고른 ' + held + '건은 아직 안 보냈다' : '');
+      + (held ? ' · 고른 ' + held + '건은 아직 안 보냈다' : waiting1() ? ' · 아직 안 보냄' : '');
   }
   function clearHash(){
     try { if (hashOf(location.hash)) history.replaceState(history.state, '', location.pathname + location.search); } catch (x) {}
@@ -1057,6 +1073,7 @@
     if (!nc) return false;
     var said = [].filter.call(nc.querySelectorAll('.dc-cards>article.dc-d'), isOpen).map(didOf);
     var ans = card && card.isConnected ? card.querySelector('.dc-ans') : null;
+    var unshut = $$('details[data-sfold][open]').map(function(x){ return x.getAttribute('data-wf-fold'); });
     if (ans) {
       /* soft(뒤에서 맞추기): 사람이 읽거나 고르던 장은 그대로 두고 둘레만 간다 — 굴린 자리·펼친 글·초점을 잃지 않게 */
       var keep = soft && open && isOpen(cur()) ? cur() : null, box = $('.dc-cards'), nb = nc.querySelector('.dc-cards');
@@ -1088,6 +1105,7 @@
       slotEl.appendChild(nc);
       card = nc;
     }
+    $$('details[data-sfold]').forEach(function(x){ if (unshut.indexOf(x.getAttribute('data-wf-fold')) >= 0) x.open = true; });      /* 펴 둔 갈림길은 새 조각에서도 편 채다 */
     lastN = arts().length;
     lastNext = card.getAttribute('data-next') || '';
     lastWord = wordOf(flag('live'), flag('wait'), 0);
@@ -1143,6 +1161,13 @@
       return {n: n, did: did, title: did ? nameOf(did).title : ''};
     },
     fold: function(){ if (open) fold(false); },
+    /* 접은 화면에서 빈 글로 대화 보내기를 눌렀다(이슈 #20825) — 카드의 보내기와 같은 자리에 같은 꼴이라 답을 보내려던 손이다. 카드를 편다. 답은
+       보내지 않고, 두 번 누름의 둘째가 답을 보내지도 않는다(`lastGo`). 폈으면 참 */
+    ask: function(){
+      if (open || !card || focused() || !todos().length) return false;
+      openCard('', true, 0, function(){ lastGo = Date.now(); });
+      return true;
+    },
     /* 집중 보기를 나갔다 — 아래 줄을 눌렀으면 그 결정을 펴고, 글을 쓰러 갔으면 띠로 두고, 그 밖은 오늘의 규칙대로다 */
     rest: function(how){
       var did = how === 'line' ? newest() : '';
@@ -1189,7 +1214,7 @@
     fold(false);
     card = null; lastN = 0;
     var word = lastWord, live = word === wordOf(true);
-    var w = live ? '산 세션에 전했다' : word;
+    var w = live ? '산 세션에 전했다' : word === wordOf(false, true, 0) ? '새 세션이 이어 뜬다' : word;      /* 다 답한 뒤에 「답하면」이라 하지 않는다 */
     var nx = /^\d+$/.test(lastNext) && lastNext !== String(iid) ? lastNext : '';
     menuNext(nx);
     clearTimeout(lineT);
@@ -1462,7 +1487,7 @@
       var d = st(didOf(a));
       unfillOne(a, d);
       d.hand = true;
-      $$('input[type=radio]', a).forEach(function(r){ r.checked = !!d.sel && d.sel[r.name] === r.value; });
+      $$('input[type=radio]', a).forEach(function(r){ r.checked = X.onOf(r, d.sel, r.name); });
       if (many && d.sel && !Object.keys(d.sel).length) d.sel = null;
     });
     store(); paint();

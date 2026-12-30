@@ -13,6 +13,7 @@
 import datetime
 
 import chatsched
+import chatstt_view
 import sessionchat
 import ui
 
@@ -44,6 +45,7 @@ TO = "다른 대화로 보내기"     # 넘어가기 줄 아래(이슈 #20705)
 AT = "{md} 에 보낸다"
 AT_LIM = " · 그때 계정 여유가 없으면 미룬다"
 KEPT = "임시저장 · {at} 씀"
+KEPT_VOICE = "임시저장 · 받아쓴 글 · {at}"
 FAILED = "{at} 에 못 보냈다 — {why}"
 RESEND, EDIT = "다시 보내기", "고치기"
 FOLD = "보내기 전 {n}"
@@ -198,7 +200,8 @@ def _md(iso):
 
 def meta(r, now, lim=False):
     """말풍선 뜻 줄 → (아이콘 HTML, 글, 실패인가). 예약 「12-12 09:00 에 보낸다」(한도 중이면 「· 그때 계정 여유가 없으면 미룬다」),
-    한도로 미룸 `chatsched.LIMIT_HELD`, 임시저장 「임시저장 · 08:18 씀」, 실패 「18:00 에 못 보냈다 — <까닭>」."""
+    한도로 미룸 `chatsched.LIMIT_HELD`, 임시저장 「임시저장 · 08:18 씀」(음성이면 「임시저장 · 받아쓴 글 · 08:18」), 실패
+    「18:00 에 못 보냈다 — <까닭>」."""
     st = r.get("state")
     if st == "failed":
         why = r.get("reason") or ""
@@ -208,7 +211,8 @@ def meta(r, now, lim=False):
         return ui.icon("token"), chatsched.LIMIT_HELD, False
     if st == "sched":
         return ui.icon("schedule_send"), AT.format(md=_md(r.get("due"))) + (AT_LIM if lim else ""), False
-    return ui.icon("draft"), KEPT.format(at=_at(r.get("created"), now)), False
+    said = KEPT_VOICE if r.get("voice_dur") else KEPT
+    return ui.icon("draft"), said.format(at=_at(r.get("created"), now)), False
 
 
 def _mid(r):
@@ -237,13 +241,17 @@ def _bubble(iid, r, *, keys, now, lim, files, fold):
         acts = (f'<button type="button" class="btn ghost" data-pact="when" aria-haspopup="menu" aria-expanded="false">{HEAD}'
                 f'{ui.icon("expand_less")}</button>')
     acts += f'<button type="button" class="btn ghost" data-pact="edit">{ui.icon("edit")}{EDIT}</button>'
+    voice = bool(r.get("voice_dur")) and r.get("state") == "kept"     # 음성 임시저장 — 보내기 전에 내 말을 다시 듣는다(#20347)
     inner = ("<div>" + (f'<div class="txt">{ui.esc(r.get("text") or "")}</div>' if r.get("text") else "")
+             + (chatstt_view.play_html(iid, r) if voice else "")
              + (f'<div class="files">{thumbs}</div>' if thumbs else "")
              + f'<div class="tk-prem"><span class="st">{ic}<span>{ui.esc(text)}</span></span>'
              + f'<span class="acts">{acts}</span></div></div>')
     cls = "ln mine pre" + (" bad" if bad else "") + (" tk-pf" if fold else "")
     attrs = (f' id="m-{ui.esc(mid)}" data-pre="{int(r["id"])}" data-st="{ui.esc(r.get("state") or "")}"'
              f' data-due="{ui.esc(r.get("due") or "")}"')
+    if voice:
+        attrs += f' data-voice="{int(r["voice_dur"])}"{chatstt_view.once_attr(r)}'
     return sessionchat._keyed(k, "div", cls, inner, attrs)
 
 

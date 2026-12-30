@@ -17,12 +17,14 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from typing import NamedTuple
 
 import claudedirs
 import driver
 import mirror
+import onelook
 
 TAIL_BYTES = 512 * 1024
 DEFAULT_PROJECTS = "~/.claude/projects"
@@ -66,7 +68,7 @@ _PATH_MEMO_MAX = 4096
 def path_for(sid):
     """기록 파일 자리. 찾은 자리는 기억하고 파일이 그대로 있는지만 확인한다 — 세션 목록이 회차마다 물어
     프로젝트 폴더 230여 개를 훑던 glob(2.3ms)이 목록 한 번에 0.15초였다(#1024 spec 6.4).
-    못 찾은 것은 기억하지 않는다(곧 생길 수 있다). 파일이 옮겨졌으면 다시 훑는다.
+    못 찾은 것은 기억하지 않는다(곧 생길 수 있다, `_Where`). 파일이 옮겨졌으면 다시 훑는다.
     Claude 에 없을 때만 그 세션의 구동기에 묻고, 찾은 자리는 같은 기억에 담는다(이슈 #20632).
 
     이 PC 에 없으면 다른 PC 의 거울(이슈 #20676)이고, 두 곳에 있으면 그 번호가 산 목록에 있는 PC 의 것이다(이 PC 의 등록부가 먼저다). 거울의 자리는 기억하지
@@ -86,7 +88,7 @@ def path_sure(sid):
 def _path(sid, first, last):
     if first is not None:
         return first
-    hit = path_here(sid)
+    hit = _claude_path(sid)
     if hit is None:
         hit = last
     return hit if hit is not None else _driver_path(sid)
@@ -226,18 +228,88 @@ def _remember(key, path):
     _PATH_MEMO[key] = path
 
 
+_YOUNG_NS = 1_000_000_000       # 고친 지 이만큼 안 된 폴더는 다음에 또 읽는다 — 같은 눈금 안에 한 파일이 더 생기면 수정 시각이 그대로다
+_WHERE = {}             # projects 루트 → `_Where`
+_WHERE_LOCK = threading.Lock()
+
+
+class _Where:
+    """프로젝트 폴더마다 든 기록의 이름(이슈 #20853). 없는 세션을 하나 찾을 때마다 폴더 1,300여 개를 훑던 glob(10ms)이 이슈 목록 한 번에
+    백 번 넘게 돌았다. 폴더의 수정 시각이 그대로면 그 안의 이름도 그대로라, 다시 볼 때는 폴더마다 stat 한 번이면 된다."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.at = float("-inf")         # 마지막으로 훑기 시작한 때(monotonic)
+        self.dirs = {}                  # 폴더 이름 → ((수정 시각, 번호), 기록 이름들)
+        self.first = {}                 # 기록 이름 → 이름 순으로 첫 폴더
+
+    def find(self, root, name):
+        """`name` 이 든 첫 폴더의 자리나 None — 부른 뒤에 훑은 것으로만 답한다. 짓기 프로세스가 한 화면을 짓는 동안만 한 번 훑은 것을 쓴다(`onelook`)."""
+        onelook.once(("transcript-where", root), lambda: self._fresh(root))
+        d = self.first.get(name)
+        if d is None:
+            return None
+        path = os.path.join(root, d, name)
+        if not os.path.isfile(path):            # 훑은 뒤에 지워졌거나 옮겨졌다
+            self._fresh(root)
+            d = self.first.get(name)
+            path = None if d is None else os.path.join(root, d, name)
+        return path
+
+    def _fresh(self, root):
+        asked = time.monotonic()
+        with self.lock:                 # 기다린 사이 다른 스레드가 새로 훑었으면 그것을 쓴다
+            if self.at < asked:
+                self._look(root)
+
+    def _look(self, root):
+        at, now, dirs, moved = time.monotonic(), time.time_ns(), {}, False
+        try:
+            with os.scandir(root) as it:
+                names = [e.name for e in it if not e.name.startswith(".")]
+        except OSError:
+            names = []
+        for d in names:
+            path = os.path.join(root, d)
+            try:
+                st = os.stat(path)
+                mtime = (st.st_mtime_ns, st.st_ino)         # 폴더째 바꿔치기한 것은 번호가 다르다
+                had = self.dirs.get(d)
+                if had is None or had[0] != mtime:
+                    had = (mtime if now - mtime[0] > _YOUNG_NS else None,
+                           tuple(n for n in os.listdir(path) if n.endswith(".jsonl")))
+                    moved = True
+            except OSError:             # 폴더가 아니거나 그 사이 지워졌다
+                continue
+            dirs[d] = had
+        if moved or len(dirs) != len(self.dirs):
+            first = {}
+            for d in sorted(dirs, key=lambda d: d + "/"):       # 옛 glob 의 줄 차례(자리 글자 순) 그대로
+                for n in dirs[d][1]:
+                    first.setdefault(n, d)
+            self.first = first
+        self.dirs, self.at = dirs, at
+
+
+def _where(root):
+    with _WHERE_LOCK:
+        if root not in _WHERE and len(_WHERE) >= 8:
+            _WHERE.clear()
+        return _WHERE.setdefault(root, _Where())
+
+
 def _claude_path(sid):
     """`path_for` 의 Claude 몫 — `projects/*/<sid>.jsonl`(이슈 #20632)."""
     key = (projects_root(), sid)
     hit = _PATH_MEMO.get(key)
     if hit is not None and os.path.isfile(hit):
         return hit
-    hits = sorted(glob.glob(os.path.join(key[0], "*", f"{sid}.jsonl")))
-    if not hits:
+    path = _where(key[0]).find(key[0], f"{sid}.jsonl") if sid else None
+    if path is None:
         _PATH_MEMO.pop(key, None)
         return None
-    _remember(key, hits[0])
-    return hits[0]
+    _remember(key, path)
+    return path
 
 
 HEAD_BYTES = 64 * 1024
@@ -353,6 +425,44 @@ def look_fresh(sid="", bg="", young=False):
             _MISS_MEMO.clear()
         _MISS_MEMO[key] = now
     return found
+
+
+_BG_SIDS = {}                     # (프로젝트 루트, bg) → 세션 번호. 짝은 안 바뀐다
+_BG_SIDS_MAX = 4000
+
+
+def sid_of_bg(bg, young=False):
+    """bg id8 → 기록 파일 이름으로 찾은 세션 번호, 없으면 빈 글(이슈 #20808). 번호를 모른 채 적힌 회차(머지 수리 등)는 끝나면 산 목록에서도 못
+    푼다 — 기록이 남아 있으면 그 이름이 답이다. 찾은 짝은 기억하고, 못 찾은 것은 `look_fresh` 가 잠시 기억한다."""
+    if not re.fullmatch(r"[0-9a-f]{8}", bg or ""):
+        return ""
+    key = (projects_root(), bg)
+    sid = _BG_SIDS.get(key, "")
+    if not sid:
+        sid = look_fresh("", bg, young)
+        if sid:
+            if len(_BG_SIDS) >= _BG_SIDS_MAX:
+                _BG_SIDS.clear()
+            _BG_SIDS[key] = sid
+    return sid
+
+
+_CWDS = {}                        # 기록 자리 → 시작 폴더. 기록의 머리는 안 바뀐다
+
+
+def start_cwd(sid):
+    """`home_cwd` 를 기억해 둔 것 — 대화 화면이 조각마다 묻는다. 아직 폴더가 안 적힌 기록은 기억하지 않는다."""
+    path = path_here(sid)
+    if not path:
+        return ""
+    if path not in _CWDS:
+        cwd = home_cwd(sid)
+        if not cwd:
+            return ""
+        if len(_CWDS) >= _BG_SIDS_MAX:
+            _CWDS.clear()
+        _CWDS[path] = cwd
+    return _CWDS[path]
 
 
 def stamp(path, status):

@@ -36,6 +36,7 @@ import config
 import heavyline
 import mirror
 import owner
+import pcaddr
 import pcagent
 import pcnet
 import pcperf
@@ -839,9 +840,22 @@ def _api_run_turn(flat, now):
         conn.close()
 
 
+def _gate_runs_full(repo, root):
+    """`root` 의 커밋된 브랜치를 등록하면 전체 시험이 따라붙는 까닭(머지 게이트에서, 또는 `deployhold.wanted` 면 머지 뒤 main 에서),
+    짧은 점검만 받거나 못 쟀으면 빈 글."""
+    import merge_worker
+    spec = config.MERGE_REPOS[repo]
+    if not spec.get("quick"):
+        return ""                       # 요청마다 전체 게이트를 도는 저장소는 제 기록(`gate_ledger`)으로 겹침을 던다
+    why = merge_worker.full_first_reason({**spec, "path": root}, spec.get("base") or "main", "HEAD")
+    return "" if why.startswith(merge_worker.FULL_UNKNOWN) else why
+
+
 def _api_full_ask(flat, session, now):
-    """세션이 전체 시험을 또 부를 때의 판정 → `{"verdict", "issue", "runs", "noted"}`. 등록 밖 저장소·설정 `off`·
-    이슈 없는 세션·지난 24시간에 끝까지 돈 것이 없으면 `pass`. 까닭(`why`)이 `WHY_MIN` 자 이상이면 마지막 행의 `note` 에
+    """세션이 전체 시험을 부를 때의 판정 → `{"verdict", "issue", "runs", "gate", "noted"}`. 묻는 때는 둘이다 — 지난 24시간에 끝까지 돈 것이
+    있거나, 이 브랜치를 등록하면 전체 시험이 따라붙어 같은 시험을 두 번 돌게 되거나(`gate` 가 그 까닭, 이슈 #20816). 그 시험이 머지
+    뒤 main 에서 도는 브랜치(`deployhold.wanted`)는 답에 `after` 를 더해 훅이 말을 가른다. 등록 밖
+    저장소·설정 `off`·이슈 없는 세션·둘 다 아니면 `pass`. 까닭(`why`)이 `WHY_MIN` 자 이상이면 마지막 행의 `note` 에
     적고 `pass`, 그 밖은 설정 `test.session_full` 값(`ask`·`tell`)이다."""
     import defaults
     import tracker
@@ -849,7 +863,7 @@ def _api_full_ask(flat, session, now):
     why = " ".join(_text(flat, "why").split())
     if raw and not _INT_RE.fullmatch(raw):
         raise Refused("issue 는 숫자여야 한다")
-    out = {"verdict": "pass", "issue": None, "runs": [], "noted": False}
+    out = {"verdict": "pass", "issue": None, "runs": [], "gate": "", "noted": False}
     repo = _checkout_repo(root)
     if repo not in config.MERGE_REPOS:
         return out
@@ -862,11 +876,18 @@ def _api_full_ask(flat, session, now):
         if out["issue"] is None:
             return out
         out["runs"] = full_runs_recent(conn, out["issue"], repo, now)
-        if not out["runs"]:
+        out["gate"] = _gate_runs_full(repo, root)
+        if out["gate"]:
+            import deployhold
+            if deployhold.wanted(conn, repo, config.MERGE_REPOS[repo]):
+                out["after"] = True
+        if not out["runs"] and not out["gate"]:
             return out
         if len(why) < WHY_MIN:
             out["verdict"] = mode
             return out
+        if not out["runs"]:
+            return out                  # 까닭을 적을 앞 행이 없다
         rid, line = out["runs"][-1]["id"], WHY_HEAD + why[:WHY_MAX]
         note = conn.execute("SELECT note FROM pc_run WHERE id=?", (rid,)).fetchone()["note"]
         if f" · {line} · " not in f" · {note} · ":
@@ -1038,7 +1059,8 @@ def call(target, words, *, runner=None, key=None, timeout=20, via=""):
     """PC 에 ssh 로 `words` 를 한 번 부른다(`via` 가 있으면 그 PC 를 거쳐). 키 파일이 없으면 ssh 를 띄우지 않고 `nokey`.
 
     이름 풀이가 막 실패했을 때만 그 자리에서 한 번 더 부른다(공유기 DNS 가 깜박이는 흔한 경우). 인증·호스트 키 실패는
-    다시 부르지 않는다 — 부를수록 sshd 벌점만 쌓인다."""
+    다시 부르지 않는다 — 부를수록 sshd 벌점만 쌓인다. 답이 오면 그 주소를 적어 두고, 이름이 안 풀려 마지막 주소로 갔는데 호스트 키가 다르면
+    「이름이 안 풀린다」(`resolve`)다 — 거기 앉은 것은 그 PC 가 아니다(`pcaddr`, 이슈 #20797)."""
     key = key or config.PC_SSH_KEY
     if not os.path.isfile(key):
         return Reply("nokey", None, "")
@@ -1047,6 +1069,12 @@ def call(target, words, *, runner=None, key=None, timeout=20, via=""):
     reply = _classify(*run(argv, timeout))
     if reply.kind == "resolve":
         reply = _classify(*run(argv, timeout))
+    if via:
+        return reply                                    # 그 PC 의 이름을 푼 것이 이 머신이 아니다
+    if reply.kind == "ok" and "addrs" in reply.data:
+        pcaddr.met(target, reply.data["addrs"])
+    elif reply.kind == "hostkey" and pcaddr.mark_other(target):
+        return Reply("resolve", None, reply.err)
     return reply
 
 
@@ -1291,13 +1319,51 @@ def _in_net(addrs, cidr):
     return False
 
 
+LOST = ("resolve", "conn", "timeout")       # ssh 가 PC 까지 못 간 `Reply.kind`
+_NO_NAME = re.compile(r"Could not resolve hostname ([^\s:]+)")
+
+
+def lost_name(p):
+    """이름이 안 풀려 못 닿는 것이면 그 이름, 아니면 빈 글. `p` 는 표본 상태나 보드 항목이다(`kind`·`err`·`way`).
+
+    이름이 안 풀려 마지막 주소로 갔는데 거기서도 답이 없는 것도 이름 쪽이다 — 그새 PC 의 주소가 바뀌었으면 PC 는 켜져 있다."""
+    if p.get("kind") not in LOST:
+        return ""
+    if way := p.get("way"):
+        return way["host"]
+    return ((m := _NO_NAME.search(p.get("err") or "")) and m[1]) or ("모르는 이름" if p["kind"] == "resolve" else "")
+
+
+def lost_text(p):
+    """못 닿는 까닭 한 마디 — 「이름이 안 풀린다」와 「PC 가 답이 없다」를 가른다(이슈 #20797). 앞의 것은 PC 가 켜져 있을 수 있다."""
+    host, way = lost_name(p), p.get("way") or {}
+    if not host:
+        return "PC 가 답이 없다"
+    if not way.get("addr"):
+        return f"이름이 안 풀린다({host})"
+    if way["other"]:
+        return f"이름이 안 풀린다({host}) · 마지막 주소 {way['addr']} 에는 다른 기기가 있다"
+    return f"이름이 안 풀리고({host}) 마지막 주소 {way['addr']} 도 답이 없다"
+
+
+def lost_word(p):
+    """`lost_text` 의 낱말 — 칩과 표가 쓴다."""
+    return "이름 안 풀림" if lost_name(p) else "답 없음"
+
+
+def way_text(p):
+    """이름이 안 풀려도 마지막 주소로 닿고 있으면 그 말, 아니면 빈 글."""
+    way = p.get("way")
+    return f"이름({way['host']})이 안 풀려 마지막 주소 {way['addr']} 로 간다" if way and way["addr"] and p.get("kind") == "ok" else ""
+
+
 def reasons(row, st, now):
-    """이 PC 가 지금 일을 안 받는 까닭들(`REASONS` 차례). 비었으면 받는다. `st` 는 표본 상태 사전
-    `{"kind", "err", "at", "last_ok_at", "sample", "traffic"}` 또는 None(아직 한 번도 안 쟀다). `traffic` 이 없으면 트래픽은 안 잰 것이다."""
+    """이 PC 가 지금 일을 안 받는 까닭들(`REASONS` 차례). 비었으면 받는다. 못 닿은 것(`down`)에는 짧은 낱말 `word` 가 붙는다. `st` 는 표본 상태 사전
+    `{"kind", "err", "at", "last_ok_at", "sample", "traffic", "way"}` 또는 None(아직 한 번도 안 쟀다). `traffic` 이 없으면 트래픽은 안 잰 것이다."""
     out = []
 
-    def add(code, text):
-        out.append({"code": code, "text": text})
+    def add(code, text, **more):
+        out.append({"code": code, "text": text, **more})
 
     if is_off(row, now):
         add("off", _off_text(row, now))
@@ -1307,9 +1373,9 @@ def reasons(row, st, now):
         add("unseen", "아직 안 쟀다")
         return out
     check = f"bin/pc check {row['name']}"
-    if kind in ("resolve", "conn", "timeout"):
+    if kind in LOST:
         last = st.get("last_ok_at")
-        add("down", "닿지 않는다 — 마지막 닿음 " + _hm(last, now) if last else "닿지 않는다")
+        add("down", lost_text(st) + (f" — 마지막 닿음 {_hm(last, now)}" if last else ""), word=lost_word(st))
         return out
     if kind in ("nokey", "auth", "hostkey"):
         add("auth", {"nokey": f"관제소 키가 없다 — {check}",
@@ -1375,6 +1441,7 @@ def board(rows, states, now, busy=None, runs=None, busy_load=0, session_up=()):
     `free` 는 무거운 시험을 지금 하나 받을 수 있으면 1, 아니면 0 이다 — 받는 PC 이고, 도는 것도 줄이 방금 부른 것도 없다.
     `crowded` 는 바쁜 PC 인가다(`crowded`, 문턱 `busy_load` % — 안 주면 늘 거짓). `session_up` 은 세션이 뜰 수 있는 PC 인가다(`session_pcs`).
     `traffic` 은 그 PC 의 트래픽(`pcnet.Meter.look`, 안 쟀으면 None — 이슈 #20768).
+    `way` 는 그 PC 의 이름이 지금 안 풀리면 `pcaddr.look` 의 값이다(이슈 #20797).
     `at` 은 그 PC 를 마지막으로 부른 벽시계 시각(안 쟀으면 None) — 닿지 않은 PC 도 언제 쟀는지 화면이 말한다(K1)."""
     out = []
     called = {r["pc"] for r in runs or () if heavyline.holds({"pc": r.get("pc"), "called": r.get("called") or 0, "running": False}, now)}
@@ -1386,7 +1453,7 @@ def board(rows, states, now, busy=None, runs=None, busy_load=0, session_up=()):
         out.append({**row, "takes": not why, "reasons": why, "reach": bool(st) and st["kind"] == "ok",
                     "kind": st["kind"] if st else None, "err": st["err"] if st else "", "at": st.get("at") if st else None,
                     "last_ok_at": st.get("last_ok_at") if st else None, "sample": st.get("sample") if st else None,
-                    "traffic": st.get("traffic") if st else None,
+                    "traffic": st.get("traffic") if st else None, "way": st.get("way") if st else None,
                     "crowded": crowded(st.get("sample") if st else None, busy_load), "session_up": row["name"] in session_up,
                     "busy": taken, "runs": running,
                     "free": int(not why and row["slots"] > 0 and not taken and row["name"] not in called)})
@@ -1620,7 +1687,7 @@ class Sampler:
                 if not far.sick:                # `far.lock` 안이라 수집기의 누적은 방금 먹인 답의 것이다
                     self._meter.feed(name, _box_id(far.ssh, reply.data), reply.data.get("mono"), far.sampler.net_counts(), self._wall())
             with self._lock:
-                st = self._apply(name, self._states.get(name), reply, False)
+                st = {**self._apply(name, self._states.get(name), reply, False), "way": pcaddr.look(far.ssh)}
                 far.full = far.tired = False
                 if st["sample"]:
                     far.version = _num(st["sample"]["version"]) or 0
@@ -1883,6 +1950,8 @@ def list_lines(board, now):
             parts.append(f"트래픽 오늘 {day} · 1시간 {hour}")
         if top:
             parts.append(top["text"])
+        if way := way_text(p):
+            parts.append(way)
         out.append(f"{p['name']}  받는다  {' · '.join(parts)}  {jobs}")
     return out
 
@@ -1931,29 +2000,32 @@ def _live_lines(target, live):
     out = []
     ver = (live.get("node") or {}).get("version")
     m = re.match(r"v?(\d+)\.", ver) if isinstance(ver, str) else None
-    out.append(f"✔ Node {ver}" if m and int(m.group(1)) >= 22 else "· Node 22 이상이 없다 — live 는 이 PC 로 안 간다")
+    out.append(f"✔ Node {ver}" if m and int(m.group(1)) >= 22 else "· Node 22 이상이 없다 — live 와 전체 시험은 이 PC 로 안 간다")
     pw = live.get("playwright")
     install = f"  $ ssh {target} 'npm install --prefix {_LIVE_NODE_DIR} playwright@{LIVE_PLAYWRIGHT}'"
     if not pw:
-        out.append("· Playwright 가 없다 — live 는 이 PC 로 안 간다")
+        out.append("· Playwright 가 없다 — live 와 전체 시험은 이 PC 로 안 간다")
         out.append(install)
     else:
         floor = LIVE_PLAYWRIGHT_NEED.split(">=", 1)[1]
         if not pcagent.needs_missing([LIVE_PLAYWRIGHT_NEED], tools=live):   # PC 쪽 입장 판정과 같은 함수로 견준다
             out.append(f"✔ Playwright {pw['version']} ({pw.get('path')})")
         elif pw.get("version"):
-            out.append(f"· Playwright {pw['version']} 은 {floor} 보다 낮다 — live 는 이 PC 로 안 간다")
+            out.append(f"· Playwright {pw['version']} 은 {floor} 보다 낮다 — live 와 전체 시험은 이 PC 로 안 간다")
             out.append(install)
         else:                              # 판을 못 읽으면 PC 쪽도 거절한다(`needs_missing` — 판 없음은 없음)
-            out.append(f"· Playwright 판을 못 읽었다({pw.get('path')}) — live 는 이 PC 로 안 간다")
+            out.append(f"· Playwright 판을 못 읽었다({pw.get('path')}) — live 와 전체 시험은 이 PC 로 안 간다")
             out.append(install)
         rev = f" {pw['shell_rev']}" if pw.get("shell_rev") else ""     # browsers.json 을 못 읽으면 판을 모른다
         if pw.get("shell"):
             out.append(f"✔ Chromium headless shell{rev}")
         else:
-            out.append(f"· Chromium headless shell{rev} 가 없다 — live 는 이 PC 로 안 간다")
+            out.append(f"· Chromium headless shell{rev} 가 없다 — live 와 전체 시험은 이 PC 로 안 간다")
             out.append(f"  $ ssh {target} '{_LIVE_NODE_DIR}/node_modules/.bin/playwright install --only-shell chromium'")
             out.append(f"  → OS 판을 모른다며 거절하면(Ubuntu 26.04) 그 명령 앞에 {LIVE_PLATFORM_OVERRIDE} 를 붙인다")
+        if pw.get("shell") and not pw.get("full"):      # 되살아난 화면(뒤로 가기 캐시)은 headless shell 에 없다(이슈 #20785)
+            out.append("· 전체 Chromium 이 없다 — 전체 시험의 되살아난 화면 시험(tests/test_screensend_js.py)이 이 PC 에서 진다")
+            out.append(f"  $ ssh {target} '{_LIVE_NODE_DIR}/node_modules/.bin/playwright install --no-shell chromium'")
     out.append("✔ openssl" if live.get("openssl") else "· openssl 이 없다 — live 는 이 PC 로 안 간다")
     out.append("✔ Google Chrome — channel chrome 하네스도 돈다" if live.get("chrome")
                else "· Google Chrome 이 없다 — channel chrome 하네스(8개)는 타워에서")
@@ -2132,9 +2204,13 @@ def _unreached(row, reply, key_path, pub_key, wd_dir, own=None):
     also = f". 그 앞에 {OWN_FIX}" if own else ""
     if kind == "nokey":
         return item("hub-key", "block", "관제소 키가 없다", cmd=f"ssh-keygen -t ed25519 -N '' -f {key_path}", on=HUB)
-    if kind in ("resolve", "conn", "timeout"):
-        return item("reach", "block", f"ssh 가 닿지 않는다 — {reply.err or kind}",
-                    fix=f"PC 가 켜졌는지, 이 머신에서 그 이름이 풀리는지 본다 — 켠 뒤 bin/pc check {row['name']}")
+    if kind in LOST:
+        st = {"kind": kind, "err": reply.err, "way": row.get("way")}
+        host, again = lost_name(st), f"bin/pc check {row['name']}"
+        if host:
+            return item("reach", "block", lost_text(st),
+                        fix=f"PC 는 켜져 있을 수 있다. 이 머신에서 getent hosts {host} 이 답하는지와 두 PC 가 붙은 공유기를 본다 — 이름이 풀리면 {again}")
+        return item("reach", "block", f"{lost_text(st)} — {reply.err or kind}", fix=f"PC 가 켜졌는지와 망을 본다 — 켠 뒤 {again}")
     if kind == "hostkey":
         return item("host-key", "block", "호스트 키를 모른다 — 한 번 받는다", cmd=f"ssh {target} true", on=HUB)
     if kind == "auth":
@@ -2185,6 +2261,8 @@ def check_items(row, reply, probe, *, key_path, pub_key, wd_dir, via="", own=Non
             out.append(item("reach", "notice", f"곧은 ssh 는 안 닿고 {via} 경유로 닿는다 — 세션은 돌지만 무거운 실행은 이 PC 로 안 간다"))
         else:
             ok("reach", "ssh 가 닿는다")
+            if way := way_text({"kind": reply.kind, "way": row.get("way")}):
+                out.append(item("name", "notice", f"{way} — 이름이 다시 풀리면 이름으로 돌아간다"))
         if own and said:
             out.append(_own_item(target, wd_dir, own, said, row["name"]))
     s = normalize(reply.data)

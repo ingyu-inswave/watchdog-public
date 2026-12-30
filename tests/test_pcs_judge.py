@@ -180,8 +180,8 @@ def test_reason_texts():
 def test_down_text_names_last_contact():
     last = NOW - 86400 * 2
     st = {"kind": "timeout", "err": "", "at": NOW, "last_ok_at": last, "sample": None}
-    assert pcs.reasons(ROW, st, NOW)[0]["text"] == "닿지 않는다 — 마지막 닿음 " + time.strftime("%m-%d %H:%M", time.localtime(last))
-    assert pcs.reasons(ROW, {**st, "last_ok_at": None}, NOW)[0]["text"] == "닿지 않는다"
+    assert pcs.reasons(ROW, st, NOW)[0]["text"] == "PC 가 답이 없다 — 마지막 닿음 " + time.strftime("%m-%d %H:%M", time.localtime(last))
+    assert pcs.reasons(ROW, {**st, "last_ok_at": None}, NOW)[0]["text"] == "PC 가 답이 없다"
 
 
 def test_off_window_expires_by_itself():
@@ -308,3 +308,39 @@ def test_board_carries_the_traffic():
     got = pcs.board([CAPPED], {"lap": st}, NOW)[0]
     assert got["traffic"] == st["traffic"] and not got["takes"]
     assert pcs.board([CAPPED], {}, NOW)[0]["traffic"] is None
+
+
+# ── 이름이 안 풀리는 것과 PC 가 답이 없는 것(이슈 #20797) ──
+
+WAY = {"host": "lap.local", "addr": "192.0.2.7", "at": NOW - 60, "since": NOW - 30, "other": False}
+NO_NAME = "ssh: Could not resolve hostname lap.local: Name or service not known"
+
+
+@pytest.mark.parametrize("st,word,text", [
+    ({"kind": "resolve", "err": NO_NAME}, "이름 안 풀림", "이름이 안 풀린다(lap.local)"),
+    ({"kind": "resolve", "err": NO_NAME, "way": {**WAY, "addr": ""}}, "이름 안 풀림", "이름이 안 풀린다(lap.local)"),
+    ({"kind": "timeout", "err": "", "way": WAY}, "이름 안 풀림", "이름이 안 풀리고(lap.local) 마지막 주소 192.0.2.7 도 답이 없다"),
+    ({"kind": "resolve", "err": "Host key verification failed.", "way": {**WAY, "other": True}}, "이름 안 풀림",
+     "이름이 안 풀린다(lap.local) · 마지막 주소 192.0.2.7 에는 다른 기기가 있다"),
+    ({"kind": "conn", "err": "ssh: connect to host 192.0.2.7 port 22: No route to host", "way": None}, "답 없음", "PC 가 답이 없다")])
+def test_a_lost_name_and_a_dead_pc_say_different_things(st, word, text):
+    st = {"at": NOW, "last_ok_at": None, "sample": None, **st}
+    got = pcs.reasons(ROW, st, NOW)
+    assert [(r["code"], r["word"], r["text"]) for r in got] == [("down", word, text)]
+    p = pcs.board([ROW], {"lap": st}, NOW)[0]
+    assert pcs.list_lines([p], NOW)[1].startswith(f"lap  안 받는다 — {text}") and pcs.way_text(p) == ""
+
+
+def test_a_pc_reached_by_its_last_address_takes_work_and_says_so():
+    p = pcs.board([ROW], {"lap": {**_st(), "way": WAY}}, NOW)[0]
+    assert p["takes"] and "이름(lap.local)이 안 풀려 마지막 주소 192.0.2.7 로 간다" in pcs.list_lines([p], NOW)[1]
+
+
+def test_another_machine_on_the_last_address_is_a_lost_name(key, monkeypatch):
+    """이름으로 갔는데 호스트 키가 다르면 사람이 볼 일이고, 마지막 주소로 간 것이면 이름의 일이다."""
+    bad = (255, b"", "Host key verification failed.")
+    assert pcs.call("user@pc-a.example", ["stat"], runner=Runner(bad), key=key).kind == "hostkey"
+    seen = []
+    monkeypatch.setattr(pcs.pcaddr, "mark_other", lambda t: seen.append(t) or True)
+    assert pcs.call("user@pc-a.example", ["stat"], runner=Runner(bad), key=key).kind == "resolve" and seen == ["user@pc-a.example"]
+    assert pcs.call("user@pc-a.example", ["stat"], runner=Runner(bad), key=key, via="u@h").kind == "hostkey" and len(seen) == 1

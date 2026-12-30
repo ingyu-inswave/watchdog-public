@@ -18,6 +18,7 @@ import threading
 import urllib.parse
 
 import delegate_model as dm
+import driver
 import issues
 import mineweekact
 import preflight
@@ -35,6 +36,8 @@ TITLE = "맡길 거리"
 
 _HINT_ABBR = ("자동 분류가 붙인 제안 — 클로드: 클로드에게 맡길 일 · 내가: 내가 직접 할 일 · "
               "안 함: 할 필요가 없어 보이는 일 · 제안 없음: 아직 분류 전")
+_HINT_ABBR_SESSION = ("자동 분류가 붙인 제안 — 세션: 세션에 맡길 일 · 내가: 내가 직접 할 일 · "
+                      "안 함: 할 필요가 없어 보이는 일 · 제안 없음: 아직 분류 전")
 _DESC_READY = ("크기 S, 「정리자:사람」 꼬리표 없음, 분류 제안 「내가」 아님. "
                "위임 큐에 넣은 이슈가 있으면 맨 앞에 선다(지금 {n}건)")
 _DESC_TIDY = "「정리자:사람」 꼬리표가 붙은 것 — 범위·크기를 사람이 정한 뒤 맡긴다"
@@ -43,6 +46,7 @@ _DESC_OTHER = ("크기가 M·L 이거나 아직 없는 것, 내가 직접 하기
 _TIP_DEP = "먼저 끝낼 이슈를 자동 분류가 제안했다 — 이슈를 열어 확정하거나 지운다"
 _PENDING = "세션 상태를 모으는 중 — 끊긴 회차가 섞여 있을 수 있다"
 _TIP_GIVE = "세션 하나를 띄워 클로드에게 맡긴다"
+_TIP_GIVE_SESSION = "세션 하나를 띄워 맡긴다"
 _TIP_TIDY = "이슈 상세의 편집 칸을 열어 범위·크기를 정한다"
 _TIP_OPEN = "이슈 상세에서 크기·범위를 본다"
 _TIP_READY = "이슈 상세의 띄우기 줄에서 저장소를 바꾸거나 고칠 것을 본다"
@@ -130,7 +134,7 @@ def _give_form(r, token, *, label=GIVE_LABEL):
     iid = r["id"]
     return (f'<form class="dlg-give" method="post" action="{ui.addr(f"/delegate/give/{iid}")}"'
             f' data-open="{ui.addr(_talk_href(iid))}" data-id="{iid}">'
-            f'{ui.hidden("token", token)}<button type="submit" class="mi"{ui.tip(_TIP_GIVE)}>'
+            f'{ui.hidden("token", token)}<button type="submit" class="mi"{ui.tip(_TIP_GIVE if driver.uses_claude() else _TIP_GIVE_SESSION)}>'
             f'{ui.icon("outbox")}{ui.esc(label)}</button></form>')
 
 
@@ -248,7 +252,7 @@ def _thead():
     return ('<colgroup><col class="c-num"><col><col class="c-size"><col class="c-age"><col class="c-hint">'
             '<col class="c-cue"></colgroup><thead><tr><th class="num" scope="col">번호</th><th scope="col">제목</th>'
             '<th scope="col">크기</th><th class="num" scope="col">대기</th>'
-            f'<th scope="col"><abbr title="{ui.esc(_HINT_ABBR)}">분류 제안</abbr></th>'
+            f'<th scope="col"><abbr title="{ui.esc(_HINT_ABBR if driver.uses_claude() else _HINT_ABBR_SESSION)}">분류 제안</abbr></th>'
             '<th class="cue" scope="col"><span class="sr">동작</span></th></tr></thead>')
 
 
@@ -404,8 +408,9 @@ def _ready(m, token, bundle, fill):
 
 
 def _ready_foot(m):
+    who = "클로드가" if driver.uses_claude() else "세션이"
     return (f'<p class="dlg-foot">위임 큐 {int(m.get("queue_n") or 0)}건 · '
-            f'<a href="{ui.addr("/issues?t=work")}">클로드가 진행 중·보류 {int(m.get("active_n") or 0)}건</a></p>')
+            f'<a href="{ui.addr("/issues?t=work")}">{who} 진행 중·보류 {int(m.get("active_n") or 0)}건</a></p>')
 
 
 def _rows_block(rows, kind, token, *, sid, more, cap=None, empty=""):
@@ -448,6 +453,7 @@ def _total(m):
     return len({r["id"] for r in rows})
 
 
+@driver.asked_once
 def render_list(m, *, token, more=False, bundle=None):
     """목록 뿌리 — 머리 줄·세 묶음·끝 줄. 조각 `/delegate/list` 도 같은 글이다."""
     counts = m.get("counts") or {}
@@ -474,9 +480,11 @@ def render_list(m, *, token, more=False, bundle=None):
     if sess == "pending":
         hint = " · 묶기는 상태가 모인 뒤에 된다 — 잠시 뒤 다시 읽기" if confirm_open else ""
         pending = f'<p class="dlg-pending">{_PENDING}{hint}</p>'
+    hint_foot = ("(클로드: 클로드에게 · 내가: 내가 직접 · 안 함: 할 필요가 없어 보임)" if driver.uses_claude()
+                 else "(세션: 세션에 · 내가: 내가 직접 · 안 함: 할 필요가 없어 보임)")
     foot = (f'<p class="dlg-foot">보관 중 {int(m.get("archived_n") or 0)}건 — 기한이 지나면 여기로 돌아온다 · '
             f'<a href="{ui.esc(ui.addr("/issues?view=made&archived=1"))}">보관 목록</a> · 분류 제안은 자동 분류가 붙인 것이다'
-            '(클로드: 클로드에게 · 내가: 내가 직접 · 안 함: 할 필요가 없어 보임)</p>')
+            f'{hint_foot}</p>')
     ready_rows = (m.get("queue") or []) + (m.get("singles") or []) + [r for c in m.get("chunks") or () for r in c["rows"]]
     tidy_rows, other_rows = m.get("tidy") or [], m.get("other") or []
     tail = _direct_tail(counts)
@@ -505,6 +513,7 @@ def _viewer():
     return flow_view._viewer()
 
 
+@driver.asked_once
 def _build(conn):
     """목록 화면의 재료 — 맡기는 단추가 설 행에 저장소를 단다."""
     m = dm.build(conn, **_viewer())
@@ -546,6 +555,7 @@ ACTS = (("refresh", "다시 읽기", "refresh", PATH),)
 PAGE_ACTS = ACTS + (ui.FIND_ACT,)
 
 
+@driver.asked_once
 def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=None, q=""):
     """쪽 `/delegate`. 머리에는 제목만 선다 — h1 옆 총수(셸 `subtitle`)는 걷었다(이슈 #2308 판단 1·2): 목록 머리 줄이 이미
     「바로 N · 정리 N · 그 밖 N · 시각 기준」으로 같은 수를 나눠 싣고, 목록을 다시 받으면 그 줄째 바뀐다."""
@@ -567,9 +577,9 @@ def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=No
     body = (f"<style>{ui.REPOPICK_CSS}</style>" + recent_slot(PATH) + ui.row_find_bar("번호·제목", "이슈", q=q, total=_total(m) or None)
             + f'<div data-wd-rows>{lst}</div>' + ui.filter_zero("이슈가"))
     if gave:
-        body += ui.toast(f"#{int(gave)} 세션을 띄웠다 — 대화 보기", _talk_href(int(gave)))
+        body += ui.toast(f"#{int(gave)} {_launched_word(gave)} — 대화 보기", _talk_href(int(gave)))
     elif bundled:
-        body += ui.toast(f"묶음 #{int(bundled)} 세션을 띄웠다 — 대화 보기", _talk_href(int(bundled)))
+        body += ui.toast(f"묶음 #{int(bundled)} {_launched_word(bundled)} — 대화 보기", _talk_href(int(bundled)))
     # 「방금 처리」 목록·밀기 엔진이 먼저(이슈 #1229) — delegate.js 가 읽자마자 둘을 쓴다. 행 → 판(이슈 #2308)은 엔진 뒤
     body += (ui.ROWFIND_SCRIPTS + f"<script>{ui.ROWMENU_JS}</script><script>{ui.RECENT_DONE_JS}</script>"
              f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.RESV_JS}</script><script>{ui.RECHECK_JS}</script>"
@@ -648,6 +658,17 @@ def _place_refusal(conn, iid, after):
     return ""
 
 
+def _launched_word(iid):
+    """맡긴 이슈에 할 말 — 세션이 떴거나, API 자리가 없어 줄에 섰다(`issues._wait_slot`)."""
+    conn = tracker.connect()
+    try:
+        row = tracker.get(conn, int(iid))
+    finally:
+        conn.close()
+    waits = row is not None and tracker.WAIT_API_TAG in (row["tags"] or "").split(",")
+    return "API 자리가 나면 띄운다" if waits else "세션을 띄웠다"
+
+
 def handle_give(iid, form):
     """맡기기(계획 D2) — 도달성 실패와 세션을 못 띄우는 저장소만 막고 `handle_session_launch` 로 띄운다. 성공은 `/delegate?gave=<id>`.
 
@@ -659,7 +680,7 @@ def handle_give(iid, form):
     if _first(form, "fmt") != "json":
         return code, html, loc
     if loc:
-        return 200, json.dumps({"ok": True, "said": "세션을 띄웠다"}, ensure_ascii=False), ""
+        return 200, json.dumps({"ok": True, "said": _launched_word(iid)}, ensure_ascii=False), ""
     title, detail, _why = _alert_parts(html)
     said = " — ".join(x for x in (title, detail) if x) or "서버가 받지 않았다"
     return (code if code >= 400 else 409), json.dumps({"ok": False, "error": f"#{int(iid)} {said}"}, ensure_ascii=False), ""

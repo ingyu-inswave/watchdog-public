@@ -56,6 +56,7 @@ LATE_ROW = "그 글은 그새 바뀌었다 — 화면을 다시 그린다"
 NO_SESSION = "받을 세션이 없다 — 이 이슈에 세션이 없다"
 GONE_SESSION = "받을 세션이 없다 — 마지막 회차 기록이 보관 기한을 지났다"
 CLOSED = "이슈가 닫혔다"
+TAKE_OUT = "「고치기」로 글 칸에 꺼내 「보내기」로 보낸다"
 LATE = "예약 시각을 6시간 넘겨 지났다 — 콘솔이 그동안 꺼져 있었다"
 LATE_SHUT = "예약 시각을 6시간 넘겨 지났다 — {why}"         # 닿지 않는 PC 의 세션(이슈 #20676)
 LIMIT_HELD = "계정 한도로 미룸 — 계정 여유가 생기면 보낸다"
@@ -670,7 +671,7 @@ def fire_now(conn, iid, row, d, *, now, limit=limit_held):
     고르고(`pick_sid`), 계정 한도로 막히면 `sched`/`limit`(`due`=지금)로 두고 10분 뒤 일을 넣는다(시안 판단 27). 그 밖은 `deliver`
     (사람이 지금 보낸 글이라 「예약 발송」 표지가 없다). 실패는 다시 시도하지 않는다 — 사람이 응답을 본다."""
     if closed(tracker.get(conn, iid)):
-        return 409, {"error": CLOSED}
+        return 409, {"error": f"{CLOSED} — {TAKE_OUT}"}
     sid, why = pick_sid(conn, iid, row["sid"], agents=d.agents, registry=d.registry)
     if not sid:
         return 409, {"error": why}
@@ -691,7 +692,14 @@ def fire_now(conn, iid, row, d, *, now, limit=limit_held):
         return 200, {"ok": True, "state": "sched", "reason": LIMIT, "due": due, "chat_id": row["id"]}
     import chathold                # 늦은 import — chathold 가 이 모듈을 싣는다
     chathold.flush(conn, iid, deps=d, now=now)     # 먼저 보내 들고 있는 글(이슈 #20705)이 이 글보다 먼저 간다
-    return deliver(conn, iid, row, sid, d, now=now, mark=False, human=True, alert=False)
+    code, obj = deliver(conn, iid, row, sid, d, now=now, mark=False, human=True, alert=False)
+    if code == 409 and not obj.get("late"):
+        # 이어 띄울 수 없는 세션이다(이슈 #20808) — 새 회차는 「보내기」만 띄운다. 까닭과 다음에 누를 것을 말한다
+        import newround
+        nd = newround.of_send(conn, iid, sid, agents=d.agents, registry=lambda: d.registry if d.registry is not None else sessguard.registry_rows())
+        if nd is not None:
+            return 409, {"error": f"{nd.why} — " + (nd.shut or TAKE_OUT)}
+    return code, obj
 
 
 def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resume, lookup=peersock.lookup,
@@ -708,7 +716,8 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         return 409, {"error": NO_ROW, "gone": True}
     loose = row["state"] in PRE or (row["state"] == "failed" and row["via"] == VIA)
     if op in ("keep/delete", "keep/take"):
-        if not loose or tracker.delete_pre_chat(conn, iid, row["id"]) != 1:
+        import chatstt             # 늦은 import — chatstt 가 이 모듈을 싣는다
+        if not loose or chatstt.bury(row, lambda: tracker.delete_pre_chat(conn, iid, row["id"]), now) != 1:
             return 409, {"error": LATE_ROW, "late": row["state"]}
         fids = sessionchat._fid_list(row["fids"])
         if row["voice_dur"]:

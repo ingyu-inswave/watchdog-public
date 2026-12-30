@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import urllib.parse
 
+import boxreport
 import issue_report
 import requirement
 import tracker
@@ -62,6 +63,65 @@ def with_bundle_links(iid, rid, data):
         lambda m: b'href="' + base + urllib.parse.quote(
             html.unescape(m.group(1).decode("utf-8", "replace"))).encode() + b'"',
         data)
+
+
+# 옛 리포트의 「어디서 보나」 줄(이슈 #20826) — 독립 확인자에게 준 글(`where`)이 그대로 실렸다: 작업하는 동안만 뜬 사본의
+# 주소와 인증서·캡처 지시다. 2026-12-16~30 의 리포트 479장 가운데 262장이 이랬다. 새 리포트는 사용자 자리(`place`)만 싣는다.
+_WHERE_LINE = re.compile('(<span class="pv-kind">([^<]*?) · 어디서 보나: )(.*?)(</span>)'.encode(), re.DOTALL)
+_A_WHOLE = re.compile(issue_report.A_OPEN.pattern + rb'(.*?)</a>', re.IGNORECASE | re.DOTALL)
+# 메뉴 모집단(`ui.factory_names`)에 없는 하위 화면의 이름
+_SUB_SCREENS = {"/settings/menu": "내 메뉴", "/infra/pc": "PC 현황", "/infra/claude": "계정", "/search": "검색"}
+
+
+_ISSUE_PLACE = re.compile(r"/issues/(\d{1,9})(/talk|/around)?")
+_PLACE_TAIL = {"/talk": " 대화", "/around": " 둘레"}
+
+
+def _seed_no(n):
+    """시험 사본이 지어 쓰는 이슈 번호인가 — 새 DB 의 첫 번호들과 개인 번호대(20001~)의 첫 열이다. 운영에 같은 번호가 있어도
+    딴 이슈다. 2026-12-30 에 옛 리포트의 이슈 주소 593개를 세어 보니 그 밖의 번호는 운영 DB 사본에서 연 진짜 이슈였다."""
+    return n < 1000 or 20000 < n <= 20010
+
+
+def _open_place(iid, url, names, known):
+    """사본의 주소 → 운영 관제소의 같은 자리 `(경로, 이름)`, 없으면 None. 질의는 사본의 시험 자료라 버리고 설정 카드(`#sec-…`)만
+    잇는다. 이슈 번호는 이 리포트의 것이거나, 운영에 있고(`known`) 시험이 지어 쓰는 번호가 아닐 때만 잇는다."""
+    p = urllib.parse.urlsplit(url)
+    path = p.path.rstrip("/")
+    if m := _ISSUE_PLACE.fullmatch(path):
+        n = int(m[1])
+        if n != int(iid) and (_seed_no(n) or not known(n)):
+            return None
+        return path, f"#{n}" + _PLACE_TAIL.get(m[2], "")
+    if path not in names:
+        return None
+    frag = f"#{p.fragment}" if path == "/settings" and re.fullmatch(r"sec-[a-z0-9-]+", p.fragment) else ""
+    return path + frag, ui.screen_name(path, names[path])
+
+
+def with_open_links(iid, data, known=lambda n: False):
+    """열람 응답에서 「내 PC」 주소로 가는 링크를 고친다(이슈 #20826). 저장본은 그대로다.
+
+    「어디서 보나」 줄은 통째로 바꾼다 — 운영에 같은 화면이 있으면 그 링크로, 없으면 증거로 본다는 글로. 그 밖의 자리에 남은
+    링크는 글자로 푼다. 그런 링크가 없는 리포트는 바이트까지 그대로다. `known(번호)` 는 그 이슈가 운영에 있나다."""
+    if not issue_report.loop_links(data):
+        return data
+    names = {**_SUB_SCREENS, **ui.factory_names()}
+
+    def line(m):
+        urls = issue_report.loop_links(m[3])
+        if not urls:
+            return m[0]
+        see = "캡처" if m[2].decode("utf-8", "replace") in ("화면", "고객 가이드") else "증거"
+        got = dict.fromkeys(x for u in urls if (x := _open_place(iid, u, names, known)))
+        if got:
+            links = ", ".join(f'<a href="{ui.url(path)}">{ui.esc(name)}</a>' for path, name in got)
+            text = f"관제소 {links}. 확인은 시험 자리에서 했으니 그때 장면은 아래 {see}로 본다"
+        else:
+            text = f"확인하는 동안만 띄운 시험 자리라 지금은 열 수 없다. 아래 {see}로 본다"
+        return m[1] + text.encode("utf-8") + m[4]
+    data = _WHERE_LINE.sub(line, data)
+    return _A_WHOLE.sub(lambda m: m[3] if issue_report.loop_url(m[2]) else m[0], data)
 
 # 거절 이유 한 조각의 글자 수 — 거절문 전체가 300자 안이어야 CLI 의 `body[:300]` 에서 안 잘린다.
 _GATE_WHY_CHARS = 90
@@ -119,7 +179,7 @@ def handle_upload(iid, title, data, ctype="", *, commit="", no_change=""):
     `ctype` 이 `TAR_CTYPE` 이면 본문은 리포트 + 시안 묶음 한 벌이다(이슈 #1216,
     `bin/issue-report --assets`). 한 요청으로 받는 이유는 원자성이다 — 리포트를 먼저
     올리고 묶음을 따로 올리면 둘째가 실패했을 때 죽은 링크를 든 리포트가 남는다.
-    묶음 링크(`bundle:`)가 묶음에 없으면 어느 쪽이든 400 이다.
+    묶음 링크(`bundle:`)가 묶음에 없으면 어느 쪽이든 400 이다. 「내 PC」 주소로 가는 링크가 있어도 400 이다(이슈 #20826).
 
     요건에 속한 이슈면 저장 앞에서 `requirement_gate` 를 지난다(쿼리 `?commit=`·`?no_change=`). 그 이슈에 점검이
     있었는지(`requirement.check_rounds`)는 행을 읽은 연결로 재서 넘긴다. 이유로 지나면 이슈 로그에
@@ -138,7 +198,7 @@ def handle_upload(iid, title, data, ctype="", *, commit="", no_change=""):
     if len(data) > issue_report.MAX_REPORT_BYTES:
         return 413, (f"리포트가 상한을 넘는다: {len(data) // 1024}KB > "
                      f"{issue_report.MAX_REPORT_BYTES // 1024}KB")
-    why = issue_report.check_bundle_links(data, files)
+    why = issue_report.check_bundle_links(data, files) or issue_report.check_loop_links(data)
     if why:
         return 400, why
     try:
@@ -149,6 +209,9 @@ def handle_upload(iid, title, data, ctype="", *, commit="", no_change=""):
                 return 404, f"없는 이슈: #{iid}"
             had_check = requirement.req_of(row) is not None and requirement.check_rounds(conn, iid) > 0
             why, commit_sha, reason = requirement_gate(row, files, commit, no_change, had_check)
+            if why:
+                return 400, why
+            why, data = boxreport.receive(conn, iid, title, data)
             if why:
                 return 400, why
             rid = issue_report.save_with_bundle(conn, iid, title, data, files,
@@ -385,6 +448,9 @@ def with_view_bar(conn, iid, rid, data, nonce=None):
     """열람 응답용 — 이슈·회차 제목을 DB 에서 읽어 바를 얹는다. 행이 없으면
     (read 가 통과했으니 실제론 없다) 바 없이 원문.
 
+    API 세션의 상자가 올린 리포트면 본문이 틀 안에 서고 그 위에 관제소가 센 확인 띠가 선다(`boxreport.page`, 이슈 #20731). 마킹과 묻기는 틀 안의
+    글을 못 짚어 싣지 않는다.
+
     `nonce` 가 오면 바 뒤에 화면 마킹 묶음(`ui.mark_float`, 이슈 #1132)과 여기서 묻기(`ui.ask_float`, 이슈 #20628)도 얹는다 — 응답 헤더는
     같은 nonce 로 `report_view_headers` 를 써야 스크립트가 돈다. 바·마킹이 본문 앞(`<body>` 바로 뒤)에
     서고, mark.js 는 `.topmark.markfloat` 를 먼저 집으므로 본문의 `.topmark` 를 토글로 잡지 않는다."""
@@ -396,10 +462,16 @@ def with_view_bar(conn, iid, rid, data, nonce=None):
     reports = tracker.reports_for(conn, iid)
     if len(reports) > 1:
         bar += sibling_nav(iid, rid, reports, report_rounds(conn, iid, reports))
+    strip, inner = boxreport.split(data)
+    if strip is not None:
+        if nonce:
+            bar = ui.stageboot_script(nonce) + bar + ui.stageback_script(nonce)
+        inner = with_open_links(iid, with_bundle_links(iid, rid, inner), lambda n: tracker.get(conn, n) is not None)
+        return boxreport.page(bar.encode(), strip, inner)
     if nonce:
         bar = ui.stageboot_script(nonce) + bar          # 맨 앞 — 갈아탈 문서면 나머지를 그리기 전에 떠난다
         bar += ui.mark_float(nonce) + ui.ask_float(nonce, f"#{iid} 결과 리포트 「{rep['title']}」") + ui.stageback_script(nonce)
-    return inject_bar(with_bundle_links(iid, rid, data), bar)
+    return inject_bar(with_open_links(iid, with_bundle_links(iid, rid, data), lambda n: tracker.get(conn, n) is not None), bar)
 
 
 def _size_label(n):
@@ -420,6 +492,8 @@ def _confirm_bits(iid, facts):
         more = f' · 확인 못 한 것 {facts["un"]}' if facts["un"] else ""
         bits.append(f'<span class="rp-ck {"ok" if all_ok else "warn"}">{ui.icon("check_circle" if all_ok else "priority_high")}'
                     f'확인됨 {int(facts["ok"])}/{int(facts["n"])}{more}</span>')
+    elif facts.get("none"):
+        bits.append(f'<span class="rp-ck warn">{ui.icon("priority_high")}{boxreport.NONE}</span>')
     if facts.get("todo"):
         at = f'?at=todo-{int(facts["first"])}' if facts.get("first") else ""
         bits.append(f'<a class="rp-todo" href="{ui.base()}/todos{at}"{ui.tip("할 일 화면의 이 리포트 줄로 간다")}>'

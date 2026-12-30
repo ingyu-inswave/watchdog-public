@@ -68,19 +68,21 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # #20432 가 `--now` 로 뜬 세션의 금지 줄(`issues._SPAWN_FORBID`)에서 「판 밖 발사」를 걷어 `spawned` 를 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
 # #20485 판 2 가 날짜 기다림 줄(`issues._wait_line`)에 시각(`<날짜[THH:MM]>`)·「그때」·`--wait-room` 안내를 더해 그 줄이 실리는 다섯 값
 # (`plain`·`scope`·`spawned`·`scope_below`·`auto_next`)을 #20517 이 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
+# #20794 가 「사람에게 물을 때」 절에 `--kind` 줄을 더하고 위임 처분 근거의 「위임 처분 요약」을 「세션이 정한 것」 알림으로 바꿔 열두 값을 모두 다시 쟀다 —
+# 그 줄을 빼고 근거 말을 되돌리면 앞 값과 같다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "02633e35a275d7fa"),
-    "scope": ({"scope": "- 안: x"}, "2b789ec8f26e2636"),
-    "next_pan": ({"next_pan": 8}, "90c193f72de5791e"),
-    "fragment": ({"fragment_of": 900}, "bf9f89a9143c8525"),
-    "plan": ({"perm_mode": "plan"}, "d024834622a8b898"),
-    "probe": ({"mode": "probe"}, "12991b6449cc0d2a"),
-    "design": ({"mode": "design"}, "8d7f95323d261487"),
-    "spawned": ({"spawned": True}, "3caf5b2923d3574e"),
-    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "f4a94a7bed83d6fa"),
-    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "6e9222611739b478"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "1eb6dfda8864cea0"),
-    "auto_next": ({"auto_next": True}, "02633e35a275d7fa"),
+    "plain": ({}, "6514436278ba662f"),
+    "scope": ({"scope": "- 안: x"}, "8f6a2fc11b6ff6c1"),
+    "next_pan": ({"next_pan": 8}, "26b86e66c19db9c0"),
+    "fragment": ({"fragment_of": 900}, "c1fff20da6aa3af7"),
+    "plan": ({"perm_mode": "plan"}, "1086bcd9c11a2d74"),
+    "probe": ({"mode": "probe"}, "4652a32f17348570"),
+    "design": ({"mode": "design"}, "573d948d4cbaf6dd"),
+    "spawned": ({"spawned": True}, "d8f28271ab7824b9"),
+    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "f8e40e4874f96e57"),
+    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "05ae517188e600df"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "342c3f36f84e36f0"),
+    "auto_next": ({"auto_next": True}, "6514436278ba662f"),
 }
 
 

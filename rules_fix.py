@@ -453,7 +453,7 @@ def handle_post(form):
                    "launched": False, "queued": not launch, "why": "", "loc": issues.detail_loc(iid, "/rules")}
             if launch:
                 got_l = issues.launch_new(conn, iid, back="/rules", mode="probe" if kind == "audit" else None)
-                res.update(launched=got_l.launched, why="" if got_l.launched else got_l.why)
+                res.update(launched=got_l.launched, why="" if got_l.launched else got_l.why, **({"waiting": True} if got_l.waiting else {}))
             return 200, res
         finally:
             conn.close()

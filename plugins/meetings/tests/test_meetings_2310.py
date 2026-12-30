@@ -377,13 +377,15 @@ def _seen(html):
     return re.sub(r"\s+", " ", _text(re.sub(r'<span class="msr[^"]*"[^>]*>.*?</span>', "", html)))
 
 
-def test_one_meeting_reads_summary_first(one):
+def test_one_meeting_reads_picks_then_summary(one):
+    """문서의 차례는 폰의 차례다(#20788) — 머리, 고를 할 일, 요약, 요약의 스크립트, 손질, 원문."""
     _full(NEED, anon=1)
     page = _page(NEED)
-    marks = ['<header class="card mt-head">', '<div class="mt-two">', '<div class="card mt-sum" data-mt-sum>', "넥사브릿지",
-             f"<script>{meetings.JS}</script>", "액션 아이템 — 이슈로 담기", '<details class="card mt-tools" id="tools"', "원문 보기"]
+    marks = ['<header class="card mt-head">', '<div class="mt-two">', 'id="pick"', '<div class="card mt-sum" data-mt-sum>',
+             f"<script>{meetings.JS}</script>", '<details class="card mt-tools" id="tools"', "원문 보기"]
     at = [page.index(m) for m in marks]
     assert at == sorted(at), at
+    assert page.index("data-mt-sum") < page.index("넥사브릿지", page.index("data-mt-sum")) < page.index(f"<script>{meetings.JS}</script>")
     assert page.count(f"<style>{meetings.CSS}</style>") == 1 and page.count(f"<script>{meetings.JS}</script>") == 1
     assert page.count('<button type="button" class="mt-rest" hidden>요약 나머지 읽기</button>') == 1     # 스크립트가 없으면 접지도 않고 단추도 없다
     assert 'class="pill' not in page[page.index('<header class="card mt-head">'):page.index("원문 보기")]
@@ -392,16 +394,17 @@ def test_one_meeting_reads_summary_first(one):
 def test_failed_meeting_says_so_before_the_old_summary(one):
     _full(NEED, status="처리중", run={"label": "gone", "at": 1, "rc": 1})
     page = _page(NEED)
-    at = [page.index(m) for m in ('<header class="card mt-head">', "정리 세션을 띄우지 못했다", '<div class="mt-two">', 'id="tools"')]
+    at = [page.index(m) for m in ('<header class="card mt-head">', "정리 세션을 띄우지 못했다", '<div class="mt-two mt-one">', 'id="tools"')]
     assert at == sorted(at), at
 
 
 @pytest.mark.parametrize("kw,issues,cls,icon,word,button", [
-    ({}, False, "mt-need", "priority_high", "확인 필요", ("reviewed", "확인함으로")),
+    ({}, False, "mt-need", "priority_high", "확인 필요", ("reviewed", "ghost", "확인함으로")),      # 고를 것이 있어도 옛 회의록의 상태는 그대로다
+    ({"notes": "# 제목뿐\n"}, False, "mt-need", "priority_high", "확인 필요", ("reviewed", "ghost", "확인함으로")),
     ({"reviewed": {"at": "2026-12-05 12:00"}}, False, "mt-done", "check_circle", "확인함 2026-12-05 12:00", None),
     ({}, True, "mt-done", "check_circle", "이슈로 확인", None),
     ({"status": "처리중", "run": {"label": "live", "at": 1, "rc": 0}}, False, "mt-run", "hourglass_top", "정리 중", None),
-    ({"status": "처리중", "run": {"label": "gone", "at": 1, "rc": 1}}, False, "mt-fail", "warning", "정리 실패", ("rerun", "재정리")),
+    ({"status": "처리중", "run": {"label": "gone", "at": 1, "rc": 1}}, False, "mt-fail", "warning", "정리 실패", ("rerun", "", "재정리")),
 ])
 def test_head_shows_state_and_only_the_next_action(one, monkeypatch, kw, issues, cls, icon, word, button):
     _full(NEED, orig_name="통화 1.m4a", **kw)
@@ -409,11 +412,12 @@ def test_head_shows_state_and_only_the_next_action(one, monkeypatch, kw, issues,
     monkeypatch.setattr(ui, "ts", lambda raw, **k: f"<i>{raw}</i>")
     head = _head(_page(NEED))
     assert '<h2 class="mt-t">가람은행 연동 협의</h2>' in head
-    assert f'<span class="{cls}">{ui.icon(icon)}' in head
     tail = re.search(r'<p class="mt-tail">(.*?)</p>', head, re.S).group(1)
-    assert _seen(tail) == f"{word} · M41 · 2026-12-01 10:00 · 통화 · 파일_{NEED}"
-    forms = re.findall(r'<form action="/meetings/[0-9-]+/(\w+)" method="post">.*?<button type="submit" class="btn sm">(.*?)</button></form>',
-                       head, re.S)
+    rest = f"M41 · 2026-12-01 10:00 · 통화 · 파일_{NEED}"
+    assert f'<span class="{cls}">{ui.icon(icon)}' in head
+    assert _seen(tail) == f"{word} · {rest}"
+    forms = re.findall(r'<form(?: class="[\w-]*")? action="/meetings/[0-9-]+/(\w+)" method="post">.*?'
+                       r'<button type="submit" class="btn sm ?(\w*)">(.*?)</button></form>', head, re.S)
     assert forms == ([button] if button else [])
     assert head.count("<button") == len(forms)                                   # 삭제는 머리에 없다
 
@@ -439,8 +443,12 @@ def test_head_does_not_repeat_the_title_as_file_name(one):
 def test_one_meeting_escapes_what_people_and_files_wrote(one):
     _full(NEED, subject='<b>"주제"', title="<i>파일", orig_encoding="<u>x", source="<s>x")
     page = _page(NEED)
+    # 고르는 판은 script 안의 JSON 이라 HTML 로 읽히지 않는다 — 닫는 꼬리표만 못 쓰게 하고 글은 그대로 싣는다
+    board = re.search(r'<script type="application/json" id="mp-board">(.*?)</script>', page, re.S)
+    assert "</" not in board.group(1) and json.loads(board.group(1))["items"][0]["text"] == "첫째 <b>할 일</b>"
+    outside = page[:board.start(1)] + page[board.end(1):]
     for raw in ('<b>"', "<i>파일", "<u>x", "<s>x", "<b>할 일"):
-        assert raw not in page, raw
+        assert raw not in outside, raw
 
 
 # ── 손질 ──
@@ -510,82 +518,11 @@ def test_raw_says_where_it_came_from(one):
     assert "audio" not in _head(page)
 
 
-# ── 액션 아이템 ──
+# ── 요약과 고르는 칸 ──
 
-def _acts(page):
-    f = page[page.index('<form class="mt-take"'):page.index('<details class="card mt-tools"')]
-    body = f[f.index('<div class="card rows mt-acts">'):f.index("data-pickbar") if "data-pickbar" in f else len(f)]
-    return f, re.split(r'(?=<(?:label|div) class="row mt-act">)', body)[1:]
-
-
-def test_action_rows_are_read_before_they_are_picked(one):
-    _full(NEED)
-    f, rows = _acts(_page(NEED))
-    assert _seen(re.search(r'<div class="mt-h">(.*?)</div>', f, re.S).group(1)) == "액션 아이템 — 이슈로 담기 5 · 미완 4"
-    assert len(rows) == 5
-    r = rows[0]
-    assert r.startswith('<label class="row mt-act"><input type="checkbox" name="pick" value="0">')       # 체크 칸이 왼쪽
-    full = "첫째 &lt;b&gt;할 일&lt;/b&gt;"
-    assert f'<div class="row-name" title="{full}">{full}</div>' in r                                     # 두 줄에서 잘려도 전문이 남는다
-    assert _seen(re.search(r'<div class="row-detail">(.*?)</div>', r, re.S).group(1)) == "담당 · 미완 · 01:15 원문"
-    assert 'href="#t70"' in r                                                                            # 그 발화가 시작된 블록
-    assert "회의록에 완료 표시" in rows[1]
-
-
-def test_taken_rows_link_to_their_issue(one):
-    _full(NEED)
-    meetings.handle_to_issues(NEED, {"pick": ["0"]})
-    f, rows = _acts(_page(NEED))
-    assert "5 · 미완 4 · 담음 1" in _seen(f)
-    assert rows[0].startswith(f'<div class="row mt-act"><span class="mt-done">{ui.icon("check_circle")}</span>')
-    assert 'name="pick"' not in rows[0] and '<a href="/issues/1">담음 #1</a>' in rows[0]
-
-
-@pytest.mark.parametrize("n,phone,wide", [(2, None, None), (3, "1개 더", None), (4, "2개 더", None), (5, "3개 더", "1개 더"), (13, "11개 더", "9개 더")])
-def test_long_action_lists_fold_by_width(one, n, phone, wide):
-    """폰은 둘, 그 밖은 넷을 보인다. 남는 것이 없는 폭에는 펴는 줄도 없다."""
-    _full(NEED, notes="## 액션 아이템\n\n" + "".join(f"- [ ] 할 일 {i}\n" for i in range(n)))
-    f, rows = _acts(_page(NEED))
-    assert len(rows) == n                                                      # 접힌 것도 폼 안에 있다 — 고른 채 접어도 담긴다
-    m = re.search(r'<details class="mt-more( mt-pmore)?" data-keep-tab="acts"><summary>(.*?)</summary></details></div>', f, re.S)
-    if phone is None:
-        assert m is None and "mt-more" not in f
-        return
-    assert bool(m.group(1)) == (wide is None)
-    assert re.findall(r'<span class="mt-mp">(.*?)</span>', m.group(2)) == [phone]
-    assert re.findall(r'<span class="mt-mw">(.*?)</span>', m.group(2)) == ([wide] if wide else [])
-    assert '<span class="mt-mo">접기</span>' in m.group(2)
-
-
-def test_action_fold_rules_hide_rows_only_while_closed():
-    css = re.sub(r"/\*.*?\*/", "", meetings.CSS, flags=re.S)
-    phone = "".join(re.findall(r"@media \(max-width:1179px\) and \(pointer:coarse\)\{\n(.*?)\n\}", css, re.S))
-    rule = ".mt-acts:not(:has(>.mt-more[open]))>.mt-act:nth-child(n+%d){display:none}"
-    assert rule % 5 in css and rule % 3 in phone and rule % 5 not in phone
-    assert ".mt-take:has(input[name=pick]:checked) .mt-hint{display:none}" in css      # 고르면 안내 글이 사라진다
-
-
-def test_take_buttons_say_how_many_and_why_they_are_locked(one):
-    _full(NEED)
-    f, _r = _acts(_page(NEED))
-    assert re.findall(r'<button type="submit" name="mode" value="(\w+)" class="([^"]+)" data-pickmin="(\d)">', f) == [
-        ("each", "btn sm", "1"), ("one", "btn sm ghost", "2")]
-    assert "고른 아이템 담기 (0)" in _seen(f) and "한 건으로 묶어 담기" in f
-    assert '<p class="mt-hint">고르면 단추가 켜진다</p>' in f and meetings._PICK_JS in f
-
-
-def test_side_column_never_stretches_to_the_summary(one, monkeypatch):
-    """액션이 없거나 트래커가 안 열려 카드·실패 상자가 대신 서도 요약 높이만큼 늘어나지 않는다. 요약은 그대로 읽힌다."""
-    _full(NEED, notes="# 제목뿐\n\n- 내용\n")
-    _full(DONE)
-
-    def boom():
-        raise sqlite3.OperationalError("database is locked")
-    assert "액션 아이템 섹션이 없다" in _page(NEED)
-    monkeypatch.setattr(tracker, "connect", boom)
-    page = _page(DONE)
-    assert page.index("넥사브릿지") < page.index("database is locked") < page.index('id="tools"')
-    assert re.search(r"\.mt-sum~\*\{align-self:start;", meetings.CSS)
+def test_summary_never_stretches_to_the_picks():
+    """고르는 칸이 요약보다 길어도 요약 카드는 제 높이다."""
+    assert re.search(r"\.mt-two:not\(\.mt-one\)>\.mt-sum\{[^}]*align-self:start", meetings.CSS)
 
 
 def test_meeting_without_notes_is_one_card(one):
@@ -593,7 +530,7 @@ def test_meeting_without_notes_is_one_card(one):
     _full(RUN, notes=None, status="처리중", run={"label": "live", "at": 1, "rc": 0})
     page = _page(RUN)
     assert "정리 중 — 완료되면 폰 알림이 온다" in page and "30초 갱신" in page
-    assert '<div class="mt-two">' not in page and '<form class="mt-take"' not in page and "섹션이 없다" not in page
+    assert '<div class="mt-two' not in page and 'id="mp-board"' not in page and 'id="pick"' not in page
     assert page.count(f"<script>{meetings.JS}</script>") == 1                  # 앵커 착지는 여기서도 산다
 
 

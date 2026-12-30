@@ -1,14 +1,18 @@
 """머지 큐 — 짧은 점검으로 머지하고 빨강은 기준 브랜치와 견준다(`[gate.quick]`, 이슈 #20121).
 
 그물의 축: ① 요청마다 짧은 점검이 돌고(브랜치가 base 를 담았어도), 선언한 경로나 스키마를 고친 요청은 전체 시험을 먼저 받는다
-② 빨강이면 진 시험만 base 에서 다시 돈다 — 거기서도 다 지면 머지하고, 하나라도 아니거나 못 쟀으면 이 요청 탓이다 ③ 이 저장소의
-빨강은 큐를 세우지 않는다 ④ 올리는 것은 게이트가 잰 커밋뿐이다 — 그사이 브랜치나 base 가 움직이면 보류한다 ⑤ 같은 이슈가 세 번
-이어 빨강이면 사람을 부른다 ⑥ `quick` 이 없는 저장소의 글과 셈은 그대로다.
+② 빨강이면 진 시험만 머지 커밋과 base 에서 다시 돈다(이슈 #20837) — 이 요청 탓이 하나라도 있으면 실패, 흔들림과 base 탓뿐이면 머지, 못
+가렸으면 한 번만 다시 줄을 세운다 ③ 이 저장소의 빨강은 큐를 세우지 않는다 ④ 올리는 것은 게이트가 잰 커밋뿐이다 — 그사이 브랜치나
+base 가 움직이면 보류한다 ⑤ 같은 이슈가 제 탓으로 세 번, 까닭을 가리지 않고 여섯 번 이어 지면 사람을 부른다 ⑥ `quick` 이 없는 저장소의 글과 셈은 그대로다.
 
 게이트 명령은 저장소 안의 가짜 스크립트(`gate.py`)다. `t/` 의 파일 하나가 시험 하나이고 첫 줄이 `레인=이름`, 둘째 줄이 그 트리에서의
-결과다. 진짜 `bin/claude-test` 의 줄 꼴은 `test_claude_test_gate.py` 가, 그 줄을 읽는 법은 `test_gatefail.py` 가 지킨다.
+결과다: `red` 늘 진다, `green` 늘 통과, `once` 첫 게이트와 다시 돌기에서만 진다, `first` 첫 게이트에서만 진다,
+`shaky` 게이트에서만 진다, `later` 게이트와 첫 다시 돌기에서 진다, `blind` 늘 지고 다시 돌기가 못 잰다.
+진짜 `bin/claude-test` 의 줄 꼴은 `test_claude_test_gate.py` 가, 그 줄을 읽는 법은 `test_gatefail.py` 가 지킨다.
 """
+import json
 import os
+import sqlite3
 import subprocess
 import sys
 
@@ -16,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
 import config  # noqa: E402
+import defaults  # noqa: E402
 import gatefail  # noqa: E402
 import helpers  # noqa: E402
 import merge_band  # noqa: E402
@@ -36,7 +41,10 @@ args = sys.argv[1:]
 log = os.environ["FAKE_GATE_LOG"]
 with open(log, "a") as f:
     f.write(" ".join(a.partition("=")[0] if "=" in a else a for a in args) + "\\n")
-nth = len([ln for ln in open(log) if "--rerun" not in ln])
+calls = open(log).read().splitlines()
+again = "--rerun" in args
+nth = len([ln for ln in calls if "--rerun" not in ln])
+nagain = len(calls) - nth
 
 
 def say(s):
@@ -46,12 +54,17 @@ def say(s):
 tests = {}
 for n in sorted(os.listdir("t")):
     head, state = open(os.path.join("t", n), encoding="utf-8").read().split("\\n")[:2]
-    tests[head] = state != "green" and (state != "once" or nth == 1 or "--rerun" in args)
+    tests[head] = {"green": False, "once": nth == 1 or again, "first": nth == 1 and not again, "shaky": not again,
+                   "later": not again or nagain == 1, "idle": not again or "안 돎"}.get(state, state)
 if args[:1] == ["--rerun"]:
     if os.path.exists("norerun"):
         sys.exit("[claude-test] 못 잼 · 수집이 깨졌다")
     for a in args[1:]:
-        say(f"다시 · {a} · " + ("없음" if a not in tests else "짐" if tests[a] else "통과"))
+        if tests.get(a) != "blind":
+            say(f"다시 · {a} · " + ("없음" if a not in tests else tests[a] if tests[a] == "안 돎" else "짐" if tests[a] else "통과"))
+    if any(tests.get(a) == "blind" for a in args[1:]):
+        print("[claude-test] 못 잼 · 시한 300초를 넘겼다", file=sys.stderr)
+        sys.exit(2)
     sys.exit(0)
 
 
@@ -94,6 +107,7 @@ GREP = r'(CREATE|ALTER|DROP) +(TABLE|INDEX|TRIGGER|UNIQUE)|^ *\("[a-z_]+", *"(TE
 A = "짧은점검=tests/test_a.py::test_가[a - b]"
 B = "짧은점검=tests/test_b.py::test_b"
 P = "pytest=tests/test_p.py::test_p"
+R = "--rerun 짧은점검"
 TAIL = merge_worker.NO_HALT_TAIL
 
 
@@ -174,6 +188,25 @@ def _logs(conn, iid, head):                                    # noqa: F811
 def _no_halt(conn):                                            # noqa: F811
     return (tracker.setting_get(conn, merge_worker.halt_key("edge"), "") == ""
             and tracker.setting_get(conn, merge_worker.halt_meta_key("edge"), "") == "")
+
+
+def _again(conn, rid):                                         # noqa: F811
+    """다시 줄을 세운 표시 — 아직 안 세웠으면 빈 사전."""
+    return json.loads(tracker.merge_req(conn, rid)["again"] or "{}")
+
+
+def _flaky(conn):                                              # noqa: F811
+    return [tuple(r) for r in conn.execute("SELECT mr_id, lane, test FROM merge_flaky ORDER BY id")]
+
+
+def _requeued(conn, rid, seen):                                # noqa: F811
+    """한 판 돌리고, 알림도 수리 세션도 없이 줄로 돌아갔는지 본다 → 행의 글."""
+    before = len(seen["notes"])
+    ok, summary, verdict = merge_worker.process(rid)
+    row = tracker.merge_req(conn, rid)
+    assert (ok, verdict, row["state"]) == (False, "held", "approved"), summary
+    assert row["detail"].startswith("대기: 다시 재기 1/1 — ") and len(seen["notes"]) == before and seen["repair"] == []
+    return row["detail"]
 
 
 def _clean(repo):                                              # noqa: F811
@@ -347,7 +380,7 @@ def test_red_that_base_also_fails_is_merged(conn, quick, seen):                 
     iid, rid = _row(conn)
     ok, summary, verdict = merge_worker.process(rid)
     assert (ok, verdict) == (True, "ok"), summary
-    assert _calls() == ["--only precheck", "--rerun 짧은점검 짧은점검"]
+    assert _calls() == ["--only precheck", R + " 짧은점검", R + " 짧은점검"], "머지 커밋에서 한 번, base 에서 한 번"
     assert _sh(quick, "rev-parse", "develop") == seen["gated"][0]["merge"], "올라간 것은 게이트가 잰 커밋이다"
     done, = _logs(conn, iid, "[머지 완료]")
     assert "develop 에서도 진다" in done and A.partition("=")[2] in done and B.partition("=")[2] in done
@@ -358,7 +391,8 @@ def test_red_that_base_also_fails_is_merged(conn, quick, seen):                 
 
 @pytest.mark.parametrize("on_base,word", [("green", "develop 에서 통과"), (None, "develop 에 없음")])
 def test_red_of_its_own_fails_without_stopping_the_queue(conn, quick, seen, on_base, word):       # noqa: F811
-    """base 에서도 지는 시험이 섞여 있어도 하나가 이 요청 탓이면 이 요청이 실패다. 큐는 같은 패스에서 다음 요청을 민다."""
+    """base 에서도 지는 시험이 섞여 있어도 하나가 이 요청 탓이면 이 요청이 실패다. 큐는 같은 패스에서 다음 요청을 민다. 이 요청 탓은 머지
+    커밋에서 한 번 더 돌아 또 진 것이다."""
     _commit(quick, "develop", {"t/a": A + "\nred\n", **({"t/b": B + f"\n{on_base}\n"} if on_base else {})})
     _sh(quick, "branch", "other", "develop")
     _commit(quick, "other", {"o.txt": "o\n"})
@@ -371,7 +405,8 @@ def test_red_of_its_own_fails_without_stopping_the_queue(conn, quick, seen, on_b
     assert (out["merged"], out["failed"], out["stopped"]) == (1, 1, False), out
     row = tracker.merge_req(conn, rid)
     assert row["state"] == "failed" and row["detail"].endswith(TAIL)
-    assert f"tests/test_b.py::test_b({word})" in row["detail"] and "test_a.py" not in row["detail"]
+    assert f"{merge_worker.MINE_HEAD}tests/test_b.py::test_b({word})" in row["detail"] and "test_a.py" not in row["detail"]
+    assert _calls()[:4] == ["--only precheck", R + " 짧은점검", R + " 짧은점검", R]
     assert [(r, v) for r, v, _d in seen["repair"]] == [(rid, "gate_red")]
     assert seen["repair"][0][2] == row["detail"], "수리 세션이 사유를 그대로 받는다"
     assert _no_halt(conn)
@@ -388,20 +423,149 @@ def test_process_verdict_of_own_red_is_failed(conn, quick, seen):               
     assert summary.endswith(TAIL)
 
 
-@pytest.mark.parametrize("flag", ["many", "norerun"])
-def test_red_that_could_not_be_compared_is_this_requests(conn, quick, seen, flag):  # noqa: F811
-    """이름을 다 못 읽었거나 다시 돌기가 못 쟀으면, base 가 같은 시험에서 져도 머지하지 않는다."""
-    _commit(quick, "develop", {"t/a": A + "\nred\n", flag: "x\n"})
-    dev0 = _sh(quick, "rev-parse", "develop")
+def _tests(state, n, lane="짧은점검", at=0):
+    return {f"t/{state}{i}": f"{lane}=tests/test_{state}{i}.py::t\n{state}\n" for i in range(at, at + n)}
+
+
+@pytest.mark.parametrize("state,calls", [("shaky", [R]), ("later", [R, R, R])])
+def test_red_that_passes_again_is_merged_and_written_down(conn, quick, seen, state, calls):      # noqa: F811
+    """머지 커밋에서 다시 돌아 통과하면 흔들림이다 — 처음에 또 졌어도 한 번 더 돌 때 통과하면 그렇다. 게이트 안에서 넘긴 줄도 함께 적는다."""
+    _commit(quick, "feature", {**_tests(state, 1), "flaky": "x\n"})
+    iid, rid = _row(conn)
+    ok, summary, verdict = merge_worker.process(rid)
+    assert (ok, verdict) == (True, "ok"), summary
+    assert _calls() == ["--only precheck", *calls]
+    assert _sh(quick, "rev-parse", "develop") == seen["gated"][0]["merge"]
+    done, = _logs(conn, iid, "[머지 완료]")
+    assert f"짧은 점검 빨강 — 다시 도니 통과: tests/test_{state}0.py::t" in done and "에서도 진다" not in done
+    assert (rid, "짧은점검", f"tests/test_{state}0.py::t") in _flaky(conn)
+    assert seen["repair"] == [] and _no_halt(conn) and _clean(quick) and _again(conn, rid) == {}
+
+
+def test_flaky_line_of_a_red_gate_is_written_down_when_merged(conn, quick, seen):   # noqa: F811
+    """진 게이트의 로그에도 그 안에서 다시 돌아 넘긴 시험이 있을 수 있다 — 머지하면 함께 적는다."""
+    _commit(quick, "develop", {"flaky": "x\n", "t/p": P + "\ngreen\n", "t/a": A + "\nred\n"})
+    _commit(quick, "feature", {"core.py": "x = 1\n"})
+    _iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "ok"
+    assert _flaky(conn) == [(rid, "pytest", "tests/test_f.py::test_f")]
+
+
+def test_shaky_and_base_red_together_are_merged(conn, quick, seen):                 # noqa: F811
+    """이슈 #20830 — 흔들린 시험이 섞였다고 base 탓인 빨강이 이 요청 탓이 되지 않는다."""
+    _commit(quick, "develop", {"t/a": A + "\nred\n", **_tests("shaky", 1)})
+    iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "ok"
+    done, = _logs(conn, iid, "[머지 완료]")
+    assert f"짧은 점검 빨강 — 다시 도니 통과: tests/test_shaky0.py::t · develop 에서도 진다: {A.partition('=')[2]}" in done
+    assert _calls() == ["--only precheck", R + " 짧은점검", R] and _flaky(conn) == [(rid, "짧은점검", "tests/test_shaky0.py::t")]
+
+
+@pytest.mark.parametrize("files", [_tests("shaky", 1), _tests("shaky", 11), _tests("blind", 1), {"many": "x\n"}, {"nopub": "x\n"}])
+def test_own_red_wins_over_everything_else(conn, quick, seen, files):               # noqa: F811
+    """이 요청 탓이 하나라도 있으면 나머지가 흔들렸든, 못 쟀든, 안 돌았든 바로 실패다 — 까닭에는 이 요청 탓만 있다."""
+    _commit(quick, "feature", {"t/b": B + "\nred\n", **files})
     _iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "failed"
     detail = tracker.merge_req(conn, rid)["detail"]
-    assert "다시 돌기를 못 했다" in detail and detail.endswith(TAIL)
-    assert flag == "many" or "못 잼 · 수집이 깨졌다" in detail, "다시 돌기가 남긴 까닭이 사람과 수리 세션에 간다"
-    assert seen["repair"][0][2] == detail
-    assert _sh(quick, "rev-parse", "develop") == dev0
-    assert _calls() == ["--only precheck"] + (["--rerun 짧은점검"] if flag == "norerun" else [])
-    assert len(seen["repair"]) == 1 and _no_halt(conn) and _clean(quick)
+    assert detail.endswith(f"{merge_worker.MINE_HEAD}tests/test_b.py::test_b(develop 에 없음){TAIL}")
+    assert len(seen["repair"]) == 1 and _flaky(conn) == [] and _again(conn, rid) == {} and _clean(quick)
+
+
+def test_ten_shaky_are_merged_and_eleven_go_back_once(conn, quick, seen):           # noqa: F811
+    """11건부터는 한꺼번에 돌 때만 나는 고장일 수 있다 — 다시 서고, 또 11건이면 수리 세션이다. 머지하지 않은 판은 표에 안 적는다."""
+    assert gatefail.SHAKY_MAX == 10
+    _commit(quick, "feature", _tests("shaky", 11))
+    dev0 = _sh(quick, "rev-parse", "develop")
+    _iid, rid = _row(conn)
+    assert "11건" in _requeued(conn, rid, seen)
+    got = _again(conn, rid)
+    assert "11건" in got["why"] and len(got["tests"]) == 11 and ["짧은점검", "tests/test_shaky0.py::t"] in got["tests"]
+    assert merge_worker.process(rid)[2] == "failed"
+    detail = tracker.merge_req(conn, rid)["detail"]
+    assert "가리지 못했다(다시 재기 1번 뒤): " in detail and "11건" in detail and detail.endswith(TAIL)
+    assert merge_worker.MINE_HEAD not in detail and [v for _r, v, _d in seen["repair"]] == ["gate_red"]
+    assert _flaky(conn) == [] and _sh(quick, "rev-parse", "develop") == dev0 and _clean(quick)
+    _sh(quick, "checkout", "feature")
+    _sh(quick, "rm", "t/shaky10")
+    _sh(quick, "commit", "-m", "하나 뺀다")
+    _sh(quick, "checkout", "develop")
+    _iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "ok" and len(_flaky(conn)) == 10
+
+
+@pytest.mark.parametrize("flag,calls,why", [
+    ("many", [R, R], "진 시험 이름을 다 못 읽었다"),
+    ("norerun", [R], "진 시험 1개를 다시 재지 못했다: 종료코드 1 · [claude-test] 못 잼 · 수집이 깨졌다"),
+    ("nopub", [R, R], "안 돈 시험이 있다"),
+])
+def test_unsure_red_goes_back_once_then_to_repair(conn, quick, seen, flag, calls, why):          # noqa: F811
+    """이름을 다 못 읽었거나, 다시 돌기가 못 쟀거나, 선언한 레인이 안 돌았으면 base 가 같은 시험에서 져도 머지하지 않는다. 한 번 다시 서고
+    두 번째에는 수리 세션이다."""
+    _commit(quick, "develop", {"t/a": A + "\nred\n", flag: "x\n"})
+    dev0 = _sh(quick, "rev-parse", "develop")
+    _iid, rid = _row(conn)
+    assert _requeued(conn, rid, seen) == f"대기: 다시 재기 1/1 — {why}" and _again(conn, rid)["why"] == why
+    assert merge_worker.process(rid)[2] == "failed"
+    detail = tracker.merge_req(conn, rid)["detail"]
+    assert detail.endswith(f"가리지 못했다(다시 재기 1번 뒤): {why}{TAIL}") and seen["repair"] == [(rid, "gate_red", detail)]
+    assert _calls() == ["--only precheck", *calls] * 2
+    assert _sh(quick, "rev-parse", "develop") == dev0 and _no_halt(conn) and _clean(quick)
+
+
+def test_one_test_that_could_not_be_measured_keeps_the_rest(conn, quick, seen):     # noqa: F811
+    """못 재는 시험 하나가 잰 것을 가리지 않는다 — 흔들림과 base 탓은 갈렸고, 못 잰 하나 때문에 머지만 안 한다."""
+    _commit(quick, "develop", {"t/a": A + "\nred\n", **_tests("shaky", 1), **_tests("blind", 1)})
+    _iid, rid = _row(conn)
+    assert "진 시험 1개를 다시 재지 못했다: [claude-test] 못 잼 · 시한 300초를 넘겼다" in _requeued(conn, rid, seen)
+    assert _calls() == ["--only precheck", R + " 짧은점검 짧은점검", R]
+
+
+def test_red_that_only_collects_when_asked_again_is_not_merged(conn, quick, seen):   # noqa: F811
+    """`tests/` 와 이름이 같은 플러그인 시험 파일처럼 함께 모을 때만 지는 파일 — 다시 불러도 안의 시험은 안 돈다. 흔들림이 섞여도 못 잰 것이다."""
+    _commit(quick, "feature", {**_tests("idle", 1), **_tests("shaky", 1)})
+    dev0 = _sh(quick, "rev-parse", "develop")
+    _iid, rid = _row(conn)
+    why = "진 시험 1개를 다시 재지 못했다: 다시 불러도 모이기만 하거나 건너뛰어 시험이 안 돌았다"
+    assert _requeued(conn, rid, seen) == f"대기: 다시 재기 1/1 — {why}"
+    assert merge_worker.process(rid)[2] == "failed" and f"뒤): {why}" in tracker.merge_req(conn, rid)["detail"]
+    assert _flaky(conn) == [] and _sh(quick, "rev-parse", "develop") == dev0
+
+
+def test_unsure_reason_is_never_empty(conn, quick, seen, monkeypatch):              # noqa: F811
+    """머지 커밋에서 「없음」이면 못 잰 까닭이 비어 온다 — 그래도 무엇을 못 쟀는지는 말한다."""
+    _commit(quick, "feature", {"t/b": B + "\nred\n"})
+    monkeypatch.setattr(gatefail, "measure", lambda argv, cwd, names, **kw: ({n: "없음" for n in names}, ""))
+    _iid, rid = _row(conn)
+    assert _requeued(conn, rid, seen) == "대기: 다시 재기 1/1 — 진 시험 1개를 다시 재지 못했다"
+    assert merge_worker.process(rid)[2] == "failed"
+    assert tracker.merge_req(conn, rid)["detail"].endswith(f"진 시험 1개를 다시 재지 못했다{TAIL}")
+
+
+def test_reruns_share_one_time_limit(conn, quick, seen, monkeypatch):               # noqa: F811
+    """다시 도는 시간은 다 합쳐 `BASE_RERUN_TIMEOUT_SEC` 안이다 — 남은 만큼만 주고, 없으면 부르지 않는다."""
+    now, got, real = [0.0], [], merge_worker._run_gate_cmd
+    monkeypatch.setattr(merge_worker, "_clock", lambda: now[0])
+
+    def run(argv, cwd, env, timeout):
+        if "--rerun" in argv:
+            got.append(timeout)
+            now[0] += 350
+        return real(argv, cwd=cwd, env=env, timeout=timeout)
+    monkeypatch.setattr(merge_worker, "_run_gate_cmd", run)
+    _commit(quick, "feature", {"t/b": B + "\nred\n"})
+    _iid, rid = _row(conn)
+    assert "진 시험 1개를 다시 재지 못했다: 다시 도는 시간 600초를 다 썼다" in _requeued(conn, rid, seen)
+    assert got == [600, 250] and _clean(quick)
+
+
+def test_worktree_that_cannot_be_made_for_a_rerun_is_not_measured(conn, quick, seen, monkeypatch):      # noqa: F811
+    real = merge_worker._git
+    monkeypatch.setattr(merge_worker, "_git", lambda path, *a, **kw: (128, "", "자리가 없다")
+                        if a[:2] == ("worktree", "add") and "_base-" in a[3] else real(path, *a, **kw))
+    _commit(quick, "develop", {"t/a": A + "\nred\n"})
+    _iid, rid = _row(conn)
+    assert "임시 워크트리를 못 만들었다: 자리가 없다" in _requeued(conn, rid, seen)
 
 
 def test_timed_out_lane_names_what_it_was_running(conn, quick, seen):                # noqa: F811
@@ -409,20 +573,89 @@ def test_timed_out_lane_names_what_it_was_running(conn, quick, seen):           
     (이슈 #20218: 큐 2549 는 `다시 돌기를 못 했다` 만 남겨 어느 시험을 볼지 몰랐다)."""
     _commit(quick, "develop", {"late": "x\n"})
     _iid, rid = _row(conn)
-    assert merge_worker.process(rid)[2] == "failed"
+    _requeued(conn, rid, seen)
+    assert merge_worker.process(rid)[2] == "failed" and _calls() == ["--only precheck"] * 2
     detail = tracker.merge_req(conn, rid)["detail"]
-    assert ("다시 돌기를 못 했다 — 진 시험 이름을 다 못 읽었다 · 짧은점검 시한에 끊김 — 돌던 시험 1개: "
+    assert ("가리지 못했다(다시 재기 1번 뒤): 진 시험 이름을 다 못 읽었다 · 짧은점검 시한에 끊김 — 돌던 시험 1개: "
             "tests/test_h.py::test_h(29초째) · 오래 걸린 시험: tests/test_s.py::test_s(12초) · 끝난 시험 4개") in detail
     assert seen["repair"][0][2] == detail and detail.endswith(TAIL)
 
 
-def test_red_with_a_lane_that_never_ran_is_this_requests(conn, quick, seen):        # noqa: F811
-    """진 시험은 base 탓이어도 선언한 레인 하나가 안 돌았으면 그 레인은 아무도 안 쟀다."""
-    _commit(quick, "develop", {"t/a": A + "\nred\n", "nopub": "x\n"})
+# ── 다시 줄 세우기 ─────────────────────────────────────────────────────
+
+def test_setting_runs_the_gate_once_more_then_merges(conn, quick, seen):            # noqa: F811
+    """설정 `gate.shaky` 가 「한 번 더 돈다」면 흔들린 시험만 남은 요청도 한 번 다시 선다. 그다음에는 또 흔들려도 머지한다."""
+    defaults.put(conn, "gate.shaky", "again")
+    _commit(quick, "develop", {"t/a": A + "\nred\n"})
     _iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "ok", "흔들린 시험이 없으면 설정과 상관없다"
+    _commit(quick, "feature", _tests("shaky", 1))
+    _iid, rid = _row(conn)
+    assert "tests/test_shaky0.py::t" in _requeued(conn, rid, seen) and _flaky(conn) == []
+    assert merge_worker.process(rid)[2] == "ok"
+    assert _flaky(conn) == [(rid, "짧은점검", "tests/test_shaky0.py::t")]
+
+
+def test_unreadable_setting_merges(conn, quick, seen, monkeypatch):                 # noqa: F811
+    real = defaults.get
+
+    def get(c, key):
+        if key == "gate.shaky":
+            raise sqlite3.OperationalError("database is locked")
+        return real(c, key)
+    monkeypatch.setattr(defaults, "get", get)
+    _commit(quick, "feature", _tests("shaky", 1))
+    _iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "ok"
+
+
+def test_mark_is_written_before_the_row_goes_back(conn, quick, seen, monkeypatch):  # noqa: F811
+    """거꾸로면 그 사이에 죽은 워커의 요청이 처음부터 다시 서서 끝없이 돈다. 회수된 행의 글에는 다시 섰다는 말이 없다."""
+    _commit(quick, "develop", {"many": "x\n", "t/a": A + "\nred\n"})
+    _iid, rid = _row(conn)
+
+    def die(*a, **kw):
+        raise SystemExit("죽었다")
+    with monkeypatch.context() as m, pytest.raises(SystemExit):
+        m.setattr(merge_worker, "_wait_held", die)
+        merge_worker.process(rid)
+    assert tracker.merge_req(conn, rid)["state"] == "running" and _again(conn, rid)["why"]
+    tracker.merge_req_mark(conn, rid, "approved", "워커가 멈춰 회수했다 — 다시 집는다")
     assert merge_worker.process(rid)[2] == "failed"
-    detail = tracker.merge_req(conn, rid)["detail"]
-    assert "안 돈 시험이 있다" in detail and detail.endswith(TAIL)
+
+
+def test_hold_count_is_carried_over_the_second_run(conn, quick, seen):              # noqa: F811
+    _commit(quick, "develop", {"many": "x\n", "t/a": A + "\nred\n"})
+    _iid, rid = _row(conn)
+    tracker.merge_req_mark(conn, rid, "approved", "보류(2/3): 앞 사유")
+    assert _requeued(conn, rid, seen).endswith(" · 보류 2/3 유지")
+
+
+def test_retry_by_a_person_starts_over(conn, quick, seen):                          # noqa: F811
+    _commit(quick, "develop", {"many": "x\n", "t/a": A + "\nred\n"})
+    _iid, rid = _row(conn)
+    _requeued(conn, rid, seen)
+    assert merge_worker.process(rid)[2] == "failed" and _again(conn, rid)
+    assert tracker.merge_req_mark_if(conn, rid, ("failed",), "approved", "사람이 재시도", clear_bump=True)
+    assert _again(conn, rid) == {}
+    seen["repair"].clear()
+    _requeued(conn, rid, seen)
+
+
+def test_shaky_of_a_stopped_first_run_is_counted_too(conn, quick, seen):            # noqa: F811
+    """짧은 점검에서 멈춘 앞 판과 끝까지 돈 판의 흔들림을 함께 센다 — 여섯과 다섯이면 11건이다."""
+    _commit(quick, "feature", {"core.py": "x = 1\n", **_tests("shaky", 6),
+                               **{k.replace("shaky", "p"): v for k, v in _tests("shaky", 5, "pytest", 20).items()}})
+    _iid, rid = _row(conn)
+    assert "11건" in _requeued(conn, rid, seen)
+    assert [c for c in _calls() if "--rerun" not in c] == ["", "--no-stop"]
+
+
+def test_shaky_of_a_stopped_first_run_is_written_when_the_second_is_green(conn, quick, seen):    # noqa: F811
+    _commit(quick, "feature", {"core.py": "x = 1\n", "t/a": A + "\nfirst\n"})
+    _iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "ok"
+    assert _calls() == ["", R, "--no-stop"] and _flaky(conn) == [(rid, "짧은점검", A.partition("=")[2])]
 
 
 def test_gate_command_that_cannot_run_is_this_requests_red(conn, quick, seen, monkeypatch):       # noqa: F811
@@ -442,8 +675,8 @@ def test_worktree_that_cannot_be_made_is_held_not_red(conn, quick, seen):       
 # ── 전체 시험을 먼저 받는 요청이 짧은 점검에서 멈췄다 ────────────────────────────
 
 @pytest.mark.parametrize("extra,state,again,done", [
-    ({}, "merged", ["--rerun 짧은점검"], "develop 에서도 진다"),                                 # 남은 것도 base 탓
-    ({"t/p": P + "\nred\n"}, "failed", ["--rerun 짧은점검 pytest"], "tests/test_p.py::test_p(develop 에 없음)"),
+    ({}, "merged", [R, R], "develop 에서도 진다"),                                              # 남은 것도 base 탓
+    ({"t/p": P + "\nred\n"}, "failed", [R + " pytest", R + " pytest", "--rerun pytest"], "tests/test_p.py::test_p(develop 에 없음)"),
 ])
 def test_stopped_full_test_runs_to_the_end(conn, quick, seen, extra, state, again, done):        # noqa: F811
     """짧은 점검에서 멈춘 전체 시험은 나머지를 안 쟀다 — 그 빨강이 base 탓이면 끝까지 도는 명령으로 다시 돌아 그 결과로 정한다."""
@@ -451,7 +684,7 @@ def test_stopped_full_test_runs_to_the_end(conn, quick, seen, extra, state, agai
     _commit(quick, "feature", {"core.py": "x = 1\n", **extra})
     iid, rid = _row(conn)
     merge_worker.process(rid)
-    assert _calls() == ["", "--rerun 짧은점검", "--no-stop", *again]
+    assert _calls() == ["", R, R, "--no-stop", *again]
     row = tracker.merge_req(conn, rid)
     assert row["state"] == state, row["detail"]
     line, = _logs(conn, iid, "[머지 완료]" if state == "merged" else "[머지 실패]")
@@ -496,7 +729,7 @@ def test_stopped_full_test_that_turns_green_is_merged_as_green(conn, quick, seen
     _commit(quick, "feature", {"core.py": "x = 1\n"})
     iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "ok"
-    assert _calls() == ["", "--rerun 짧은점검", "--no-stop"]
+    assert _calls() == ["", R, R, "--no-stop"]
     done, = _logs(conn, iid, "[머지 완료]")
     assert "초록" in done and "에서도 진다" not in done
     assert tracker.merge_progress_map(conn, [rid])[rid]["gate_ok"] == 1
@@ -506,18 +739,18 @@ def test_stopped_full_test_of_its_own_is_not_run_again(conn, quick, seen):      
     _commit(quick, "feature", {"core.py": "x = 1\n", "t/b": B + "\nred\n"})
     _iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "failed"
-    assert _calls() == ["", "--rerun 짧은점검"]
+    assert _calls() == ["", R, R, R]
 
 
 # ── 그사이 움직였다 ────────────────────────────────────────────────────
 
 def _while_comparing(monkeypatch, act):
-    real = gatefail.rerun
+    real = gatefail.measure
 
-    def rerun(*a, **kw):
+    def measure(*a, **kw):
         act()
         return real(*a, **kw)
-    monkeypatch.setattr(gatefail, "rerun", rerun)
+    monkeypatch.setattr(gatefail, "measure", measure)
 
 
 @pytest.mark.parametrize("on_base", ["red", "green"])
@@ -526,7 +759,8 @@ def test_branch_moving_while_comparing_is_held(conn, quick, seen, monkeypatch, o
     _commit(quick, "develop", {"t/a": A + f"\n{on_base}\n"})
     _sh(quick, "branch", "-f", "feature", "develop")
     _commit(quick, "feature", {"t/a": A + "\nred\n\n"})
-    _while_comparing(monkeypatch, lambda: _commit(quick, "feature", {"late.txt": "late\n"}))
+    n = []
+    _while_comparing(monkeypatch, lambda: (n.append(1), _commit(quick, "feature", {"late.txt": f"{len(n)}\n"})))
     dev0 = _sh(quick, "rev-parse", "develop")
     _iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "held"
@@ -562,7 +796,7 @@ def test_comparison_uses_the_gated_base_not_its_new_tip(conn, quick, seen, monke
     _iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "held" and seen["repair"] == []
     assert merge_worker.process(rid)[2] == "ok"
-    assert _calls() == ["--only precheck", "--rerun 짧은점검", "--only precheck"]
+    assert _calls() == ["--only precheck", R, R, "--only precheck"]
 
 
 def test_branch_moving_after_the_choice_is_held(conn, quick, seen, monkeypatch):    # noqa: F811
@@ -623,6 +857,61 @@ def test_a_merge_in_between_starts_the_count_again(conn, quick, seen):          
     assert len(seen["repair"]) == 4 and _logs(conn, iid, "[머지 수리 미발사]") == []
 
 
+def _failed(conn, iid, *details):                              # noqa: F811
+    """이미 진 요청들 — 글만 다르다."""
+    for d in details:
+        rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+        tracker.merge_req_mark(conn, rid, "failed", d)
+
+
+OLD_MINE = f"게이트 종료코드 1 — 짧은 점검 · 이 요청 탓: a.py::t(develop 에서 통과){TAIL}"       # 머지 커밋에서 다시 재 보기 전의 글
+UNSURE = f"게이트 종료코드 1 — 짧은 점검 · 가리지 못했다(다시 재기 1번 뒤): 안 돈 시험이 있다{TAIL}"
+
+
+@pytest.mark.parametrize("before,called", [
+    ([UNSURE] * 2, False), ([OLD_MINE] * 4, False), ([UNSURE, "충돌: x", "경합: y", OLD_MINE], False),
+    ([OLD_MINE] * 5, True), ([UNSURE, "충돌: x", "경합: y", OLD_MINE, UNSURE], True)])
+def test_only_own_reds_count_to_three_and_any_failure_to_six(conn, quick, seen, before, called):       # noqa: F811
+    """세 번은 이 요청 탓만 센다. 못 가린 것, 충돌, 옛 글로 진 것은 까닭을 가리지 않는 여섯 번에만 든다."""
+    _commit(quick, "feature", {"t/b": B + "\nred\n"})
+    iid = tracker.create(conn, "이슈", size="M")
+    _failed(conn, iid, *before)
+    rid = _own_red(conn, quick, iid, 0)
+    lines = _logs(conn, iid, "[머지 수리 미발사]")
+    assert (len(lines), len(seen["repair"])) == ((1, 0) if called else (0, 1))
+    if called:
+        assert f"큐 {rid}" in lines[0] and "까닭을 가리지 않고 6회 이어 못 들어갔다" in lines[0] and "사람 판단 필요" in lines[0]
+        assert [(t, "6회" in m) for t, m in seen["notes"]] == [("머지 연속 실패", True)]
+
+
+def test_unsure_red_counts_only_to_six(conn, quick, seen):                          # noqa: F811
+    _commit(quick, "develop", {"many": "x\n", "t/a": A + "\nred\n"})
+    iid = tracker.create(conn, "이슈", size="M")
+    for n in range(6):
+        _i, rid = _row(conn, iid=iid)
+        assert [merge_worker.process(rid)[2] for _ in range(2)] == ["held", "failed"]
+        assert len(seen["repair"]) == min(n + 1, 5)
+    line, = _logs(conn, iid, "[머지 수리 미발사]")
+    assert "까닭을 가리지 않고 6회" in line
+
+
+@pytest.mark.parametrize("quick_repo", [True, False])
+def test_sixth_conflict_calls_a_person(conn, quick, seen, monkeypatch, quick_repo):              # noqa: F811
+    """충돌에는 상한이 없었다 — 풀어 온 것이 또 충돌하기를 되풀이하면 수리 세션이 끝없이 떴다."""
+    if not quick_repo:
+        monkeypatch.delitem(config.MERGE_REPOS["edge"], "quick")
+    _commit(quick, "develop", {"b.txt": "develop 판\n"})
+    iid = tracker.create(conn, "이슈", size="M")
+    other = tracker.create(conn, "다른 이슈", size="M")
+    _failed(conn, other, *["충돌: x"] * 6)
+    _failed(conn, iid, *["충돌: x"] * 4)
+    for launched in (1, 1):
+        _i, rid = _row(conn, iid=iid)
+        assert merge_worker.process(rid)[2] == "conflict" and len(seen["repair"]) == launched
+    line, = _logs(conn, iid, "[머지 수리 미발사]")
+    assert f"큐 {rid}" in line and "까닭을 가리지 않고 6회" in line and _no_halt(conn)
+
+
 def test_conflict_is_as_before(conn, quick, seen):                                  # noqa: F811
     _commit(quick, "develop", {"b.txt": "develop 판\n"})
     _iid, rid = _row(conn)
@@ -633,11 +922,12 @@ def test_conflict_is_as_before(conn, quick, seen):                              
 
 # ── 정지가 남아 있던 줄 ──────────────────────────────────────────────────
 
-@pytest.mark.parametrize("red,left", [(False, False), (True, True)])
-def test_old_halt_is_released_by_green_only(conn, quick, seen, red, left):          # noqa: F811
-    """`[gate.quick]` 을 켜기 전에 걸린 정지 — 그 이슈의 초록 머지가 풀고, 빨간 채로 올린 머지는 풀지 않는다."""
-    if red:
-        _commit(quick, "develop", {"t/a": A + "\nred\n"})
+@pytest.mark.parametrize("states,left", [([], False), (["red"], True), (["shaky"], False), (["shaky", "red"], True)])
+def test_old_halt_is_released_by_green_only(conn, quick, seen, states, left):       # noqa: F811
+    """`[gate.quick]` 을 켜기 전에 걸린 정지 — 그 이슈의 초록 머지가 풀고, base 도 지는 채로 올린 머지는 풀지 않는다. 흔들린 시험만 남은
+    머지는 게이트 안의 재실행이 넘긴 초록과 같다(이슈 #20837)."""
+    if states:
+        _commit(quick, "develop", {f"t/{i}": f"짧은점검=tests/test_{i}.py::t\n{st}\n" for i, st in enumerate(states)})
     iid, rid = _row(conn)
     merge_worker._set_halt(conn, tracker.merge_req(conn, rid), "게이트 종료코드 1")
     assert merge_worker.process(rid)[2] == "ok"
@@ -650,10 +940,13 @@ def test_repair_prompt_says_the_queue_goes_on(conn, quick):                     
     _iid, rid = _row(conn)
     row = tracker.merge_req(conn, rid)
     text = merge_worker.repair_prompt(row, "gate_red", f"게이트 종료코드 1 — {merge_worker.MINE_HEAD}a.py::t{TAIL}")
-    assert "이 요청만 내렸고 큐는 계속 돈다" in text and "develop 에서는 통과하는 시험이다" in text
+    assert "이 요청만 내렸고 큐는 계속 돈다" in text and "머지 커밋에서 다시 돌아도 졌고 develop 에서는 통과하는 시험이다" in text
     assert "정지" not in text and "gate.py --only precheck" in text
-    blind = merge_worker.repair_prompt(row, "gate_red", f"게이트 종료코드 1 — 다시 돌기를 못 했다{TAIL}")
+    blind = merge_worker.repair_prompt(row, "gate_red", f"게이트 종료코드 1 — {merge_worker.UNSURE_HEAD}안 돈 시험이 있다{TAIL}")
     assert "이 요청만 내렸고 큐는 계속 돈다" in blind and "통과하는 시험이다" not in blind and "정지" not in blind
+    assert "한 번 더 돌고도 누구 탓인지 못 가렸다" in blind
+    bare = merge_worker.repair_prompt(row, "gate_red", f"게이트를 못 돌렸다 — 짧은 점검{TAIL}")      # 견줄 이름이 없어 다시 돌지 않은 것
+    assert "통과하는 시험이다" not in bare and "한 번 더 돌고도" not in bare and "이 브랜치 탓인지부터 가려라" in bare
     clash = merge_worker.repair_prompt(row, "conflict", "충돌: a.py")                # 충돌마다 세션이 전체 시험을 돌지 않게
     assert "충돌을 해결" in clash and "gate.py --only precheck` 를 돌려" in clash
 

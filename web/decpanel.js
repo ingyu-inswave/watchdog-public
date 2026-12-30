@@ -42,6 +42,7 @@
         s.picked++;s.fields['b'+i]=v;
         if(sugs[i]!==v)s.changed=true;
       }
+      window.esqDecSend.foldState(s,m.asks,m.sets,!!note||s.imgs>0);
     }else if(kind==='opt'){
       var o=get(entries,p+'opt');
       if(o){s.picked=1;s.fields.opt=o;if(sug!==o)s.changed=true;}
@@ -78,6 +79,7 @@
       if(b.instead&&(b.kind!=='free'||b.imgs>0))return {text:'글·파일로 답하기',disabled:false};
       if(b.sq)return {text:'현 상태 유지로 답하기',disabled:false};
       if(b.need)return {text:'고칠 곳을 적는다',disabled:true};
+      if(b.fold){var fl=window.esqDecSend.foldLabel(b);return {text:fl.t,disabled:fl.off};}
       if(b.imgs>0)return {text:'고른 대로 답하기'+(b.n>1?' (물음 '+b.n+')':''),disabled:false};
       if(b.kind==='free')return {text:'답 보내기',disabled:!b.text};
       if(b.picked<b.n)return {text:'물음 '+b.n+'개 중 '+b.picked+'개 골랐다',disabled:true};
@@ -141,7 +143,7 @@
     return [].map.call(form.querySelectorAll('fieldset.dp-d'),function(f){
       var did=f.getAttribute('data-did'),q=PICS[did],X=window.esqDecSend;
       return {did:did,fix:f.getAttribute('data-fix')||'',kind:f.getAttribute('data-kind'),sug:f.getAttribute('data-sug')||'',sq:f.getAttribute('data-sq')||'',
-              nq:+f.getAttribute('data-nq')||1,parked:f.hasAttribute('data-parked'),el:f,
+              nq:+f.getAttribute('data-nq')||1,parked:f.hasAttribute('data-parked'),el:f,asks:f.getAttribute('data-asks')||'',sets:X&&X.foldSets(f),
               imgs:q?q.imgs.length:0,got:q&&X?X.gotText(pfiles(q)):'',failed:!!(q&&q.failed),sending:!!q&&held(q),reading:locked(did),unread:!!(q&&q.unread),mode:f.getAttribute('data-mode')||'',touched:f.hasAttribute('data-touched'),
               over:!!(q&&q.imgs.length&&X&&X.overText(pfiles(q),X.limitsOf(f.querySelector('[data-dp-tray]'))))};
     });
@@ -200,8 +202,9 @@
     var heads=[];
     if(b.sq){var c=m.el.querySelector('input[name="d'+m.did+'_sq"]');heads.push(c?c.getAttribute('data-head')||'':'');}
     else if(m.kind==='free'){if(b.text)heads.push(b.fields.text);}
-    else [].forEach.call(m.el.querySelectorAll('input[type=radio]'),function(r){if(r.checked)heads.push(r.getAttribute('data-head')||'');});
+    else [].forEach.call(m.el.querySelectorAll('input[type=radio]'),function(r){if(r.checked&&!r.closest('[data-sfold]'))heads.push(r.getAttribute('data-head')||'');});
     var got=heads.length?heads.map(function(h){return '<b>'+esc(h)+'</b>';}).join(' · '):'고른 보기 없음';
+    if(b.fold&&b.picked===b.n)got+=' · '+window.esqDecSend.foldSay(b.fold.chg);
     if(b.need&&!many)got+=' — 고칠 곳을 적어야 나간다';
     /* 그림이 붙은 블록 — 「보기 대신」이면 고른 보기 대신 글·파일, 「덧붙임」이면 고른 보기에 붙인 것(`b.got` — 「그림 n장 · 파일 m개」)을 덧붙인다 */
     if(b.imgs>0)got=(b.instead?'<b>글·파일</b>':got)+' · '+b.got;
@@ -688,7 +691,7 @@
     var key=form.getAttribute('data-dkey'),L=look(form);if(key)sync(key);
     var sl=form.querySelector('[data-send]');if(sl)sl.innerHTML=sendLine(form,L);
     paintHead(form,L);
-    L.meta.forEach(function(m,i){paintMode(m,L.blocks[i]);});
+    L.meta.forEach(function(m,i){window.esqDecSend.foldPaint(m.el);paintMode(m,L.blocks[i]);});
   }
   /* 같은 결정의 모든 폼에 그 결정의 파일 줄을 다시 그린다 */
   function drawPics(key,did){
@@ -725,7 +728,7 @@
     var b=blockEl(form,did),p='d'+did+'_',sel={},fill={},same0=true,touched=b.hasAttribute('data-touched'),sq=null;
     boxes(b).forEach(function(x){
       if(x.checked!==x.defaultChecked)same0=false;
-      if(!x.checked)return;
+      if(!x.checked||window.esqDecSend.sealed(x))return;
       var f=x.name.slice(p.length);sel[f]=x.value;if(f==='sq')sq=x.value;
       if(x.closest('.dp-q[data-filled]'))fill[f]=1;
     });
@@ -739,7 +742,7 @@
     var p='d'+did+'_',nt=noteEl(form,did),an=answerEl(form,did),t=g?g.text:'';
     boxes(b).forEach(function(x){
       var f=x.name.slice(p.length);
-      x.checked=g&&g.sel?g.sel[f]===x.value:x.defaultChecked;
+      x.checked=g&&g.sel?window.esqDecSend.onOf(x,g.sel,f):x.defaultChecked;
       if(x.checked||!x.closest('.dp-q').querySelector('input:checked'))flag(x.closest('.dp-q'),'data-filled',x.checked&&g&&g.fill[f]?'1':'');
       if(f==='sq')dim(x);
     });
@@ -748,6 +751,7 @@
     else if(from!==form)words(from,form,did);
     flag(b,'data-mode',g?g.mode:'');
     fixHint(form,b);
+    window.esqDecSend.foldPaint(b);
   }
   function words(of,nf,did){
     var a=noteEl(of,did),b=noteEl(nf,did),c=answerEl(of,did),e=answerEl(nf,did);

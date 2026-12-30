@@ -103,7 +103,7 @@ def _writers():
     라우트의 출처 판정 재료다. `field-start` 는 기술지원 이슈를 만들고 띄운다(이슈 #2022). `merge-bump` 는 당긴 쪽·밀린
     쪽 이슈에 로그 줄을 남기고, 헤더가 그 줄의 「누가」다(이슈 #2362). `secretary-ledger` 는 조수 이슈에
     `[조수 원장]` 줄을 남기고, `secretary-start` 는 그 이슈를 만들고 띄운다(이슈 #20111). `connect` 는 이어 붙이기 이슈를 만들고 띄우고,
-    `mylink` 는 「내 링크」를 더한다(이슈 #20434 판 4)."""
+    `mylink` 는 「내 링크」를 더한다(이슈 #20434 판 4). `thoughts --delete` 는 승인한 이슈에 지운 수를 남긴다(이슈 #20838)."""
     out = []
     for p in sorted(glob.glob(os.path.join(BIN, "issue*"))
                     + [os.path.join(BIN, "merge-request"), os.path.join(BIN, "merge-bump"),
@@ -111,7 +111,7 @@ def _writers():
                        os.path.join(BIN, "field-start"), os.path.join(BIN, "secretary-ledger"), os.path.join(BIN, "secretary-start"),
                        os.path.join(BIN, "coord-launch"), os.path.join(BIN, "coord-handover"),
                        os.path.join(BIN, "steward"), os.path.join(BIN, "tool"),
-                       os.path.join(BIN, "connect"), os.path.join(BIN, "mylink")]):
+                       os.path.join(BIN, "connect"), os.path.join(BIN, "mylink"), os.path.join(BIN, "thoughts")]):
         name = os.path.basename(p)
         if name in EXEMPT:
             continue

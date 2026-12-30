@@ -341,7 +341,7 @@ def test_background_bundle_card_preselects_and_explains(conn):
     assert r.count('role="radiogroup"') == 6
     for i in range(6):
         assert f'<input type="radio" name="b{i}" value="0" checked required>' in r
-    assert "제안대로 답</button>" in r and "why-out" not in r       # 물음마다 권장이 하나씩이라 제안이 있는 결정이다(#20056)
+    assert "승인 보내기</button>" in r and "why-out" not in r       # 승인 카드는 갈림길을 접고 보내기 이름이 나갈 것을 말한다(#20794)
     # 배경은 문장마다 한 줄이다(이슈 #2373) — 두 문장이라 목록으로 선다
     assert ('<div class="bgfull"><span class="lbl2">배경</span> <ul class="bgl">'
             '<li>지난 열흘 세션이 올린 결정 172건') in r

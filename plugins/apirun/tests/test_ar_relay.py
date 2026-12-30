@@ -23,6 +23,10 @@ sys.path.insert(0, _WD)                 # 핵심
 
 import ar_ledger  # noqa: E402
 import ar_relay  # noqa: E402
+import ar_day  # noqa: E402
+import ar_helpers  # noqa: E402
+import ar_rest  # noqa: E402
+import ar_routes  # noqa: E402
 import decisions  # noqa: E402
 import driver  # noqa: E402
 import ar_conf  # noqa: E402
@@ -94,9 +98,13 @@ class Rig:
         conf.resolve = self._resolve
         monkeypatch.setitem(sys.modules, "ar_conf", conf)
         self.conf, self.why_off = conf, ""
+        monkeypatch.setenv("WATCHDOG_HOME", str(tmp / "home"))
+        monkeypatch.setattr(ar_relay, "GAPS", (0.02, 0.04))
+        self.told = []
+        monkeypatch.setattr(ar_rest, "tell", lambda title, body, gist, **kw: self.told.append(body) or True)
         monkeypatch.setenv("WATCHDOG_TOKEN", TOKEN)
-        monkeypatch.setattr(driver, "pick", lambda conn=None: self.driver)
-        self.driver = driver.API
+        monkeypatch.setattr(driver, "pick", lambda conn=None, model=None, iid=None: self.asked.append(model) or self.driver)
+        self.driver, self.asked = driver.API, []
         conn = tracker.connect()
         self.mine = tracker.create(conn, "내 이슈", size="M")
         self.other = tracker.create(conn, "남의 이슈", size="M")
@@ -266,6 +274,84 @@ def test_launching_waits_for_the_api_driver(rig):
     assert rig.ask("POST", path, b"rest")[0] == 200
     assert rig.console.seen[0].path == path + f"&bg={ID8}" and rig.console.seen[0].body == b"rest"
     assert rig.console.seen[0].headers[driver.REQUIRE_HEADER] == "api"      # 그사이 설정이 바뀌면 콘솔이 거절한다
+    assert rig.asked == [rig.relay.model_name] * 2                        # 이 세션의 모델로 뜰 것을 묻는다
+
+
+def test_a_worker_reaches_no_console_address(rig):
+    rig.relay.close()
+    rig.relay = ar_relay.Relay(rig.sock, sid=SID, model_name=NAME, console_base=rig.console.base, ledger=ar_ledger.Ledger(), worker=True).start()
+    assert any(getattr(r, "new", False) for r in ar_routes.TABLE.values())
+    for key in ar_routes.TABLE:             # 이 세션에 이슈가 붙어 있어도 마찬가지다
+        method, path = key.split(" ", 1)
+        path = path.replace("<n>", str(rig.mine)).replace("<d>", "1").replace("<m>", "1").replace("<s>", ID8)
+        code, _head, body = rig.ask(method, path, {"text": "가"} if method == "POST" else b"")
+        assert (code, body.decode()) == (403, ar_relay.WORKER_WHY), key
+    assert rig.console.seen == [] and rig.chat()[0] == 200
+
+
+class FakeSide:
+    def __init__(self):
+        self.asked = []
+
+    def start(self, q):
+        self.asked.append(q)
+        return {"id": "0011aabb"}
+
+    def look(self, jid):
+        self.asked.append(jid)
+        if jid != "0011aabb":
+            raise ar_relay.Refuse(404, "모르는 일이다")
+        return {"id": jid, "state": "done", "text": "\ud800가"}
+
+
+JSON = "Content-Type: application/json"
+
+
+def side_ask(rig, line, body=b"", ctype=JSON):
+    head = f"{line} HTTP/1.1\r\nHost: x\r\n{ctype}\r\nContent-Length: {len(body)}\r\n\r\n"
+    code, _head, got = rig.raw(head.encode() + body)
+    return code, got.decode()
+
+
+def test_the_relay_answers_side_run_itself(rig):
+    side = rig.relay.side = FakeSide()
+    code, body = side_ask(rig, "POST /side-run", '{"role": "impl", "prompt": "가"}'.encode())
+    assert (code, json.loads(body)) == (200, {"id": "0011aabb"}) and side.asked == [{"role": "impl", "prompt": "가"}]
+    code, body = side_ask(rig, "GET /side-run/0011aabb")
+    assert code == 200 and json.loads(body)["text"] == "\ud800가" and side_ask(rig, "GET /side-run/ffffffff") == (404, "모르는 일이다")
+    assert rig.console.seen == [] == rig.model.seen
+
+
+@pytest.mark.parametrize("line, body, ctype, code", [
+    ("GET /side-run", b"", JSON, 404), ("POST /side-run/0011aabb", b"{}", JSON, 404), ("POST /side-run?x=1", b"{}", JSON, 404),
+    ("GET /side-run/../issues", b"", JSON, 404), ("GET /side-run/0011aabb?x", b"", JSON, 404), ("GET /side-run/0011AABB", b"", JSON, 404),
+    ("GET /side-run/0011aabb", b"{}", JSON, 400), ("POST /side-run", b"{}", "Content-Type: text/plain", 415), ("POST /side-run", b"{}", "X-A: b", 415),
+    ("POST /side-run", b"[]", JSON, 400), ("POST /side-run", b"{", JSON, 400), ("POST /side-run", b"\xff", JSON, 400), ("POST /side-run", b"[" * 99999, JSON, 400),
+    ("POST /side-run", b'"' + b"a" * ar_relay.SIDE_BODY_MAX + b'"', JSON, 413), ("POST /side%2drun", b"{}", JSON, 403), ("POST /side-runs", b"{}", JSON, 403)])
+def test_side_run_out_of_shape_is_refused(rig, line, body, ctype, code):
+    side = rig.relay.side = FakeSide()
+    assert side_ask(rig, line, body, ctype)[0] == code and side.asked == [] and rig.console.seen == []
+
+
+def test_a_worker_and_a_relay_without_a_side_refuse_side_run(rig):
+    assert side_ask(rig, "POST /side-run", b"{}")[0] == 404
+    rig.relay.worker, rig.relay.side = True, FakeSide()
+    for line in ("POST /side-run", "GET /side-run/0011aabb"):
+        assert side_ask(rig, line, b"{}" if line[0] == "P" else b"") == (403, ar_relay.WORKER_WHY)
+    assert rig.relay.side.asked == []
+
+
+@pytest.mark.parametrize("code, ours", [(500, True), (401, True), (402, True), (404, True), (429, True), (400, False), (413, False)])
+def test_a_lost_call_says_whether_the_server_is_to_blame(rig, code, ours):
+    good = rig.model.reply
+    rig.model.reply = lambda h, r: say(h, code, "{}", "application/json")
+    rig.chat()
+    assert bool(rig.relay.fault) is ours and rig.relay.trouble()[0]
+    rig.relay.turn_over()
+    assert bool(rig.relay.fault) is ours                # 감독은 턴이 끝난 뒤에 읽는다
+    if code < 500:                                      # 500 은 그 서버를 쉬게 한다
+        rig.model.reply = good
+        assert rig.chat()[0] == 200 and rig.relay.fault == ""
 
 
 def test_redirects_are_not_followed_or_shown(rig):
@@ -479,18 +565,120 @@ def test_generation_id(rig, sent, kept):
 
 def test_trouble_counts_failures_in_a_row(rig):
     """감독이 「모델 서버가 오류를 되풀이한다」를 적는 근거다. 되면 지워진다."""
-    rig.model.reply = lambda h, r: say(h, 503, "x")
+    rig.model.reply = lambda h, r: say(h, 429, "x")
     rig.chat()
     rig.chat()
     rig.calls(2)
-    assert rig.relay.trouble() == (2, "추론 서버가 HTTP 503 로 답했다")
+    assert rig.relay.trouble() == (2, "추론 서버가 HTTP 429 로 답했다")
     rig.model.reply = lambda h, r: say(h, 200, "{}", "application/json")
     rig.chat()
     rig.calls(3)
     assert rig.relay.trouble() == (0, "")
-    rig.model.close()
-    rig.chat()
-    assert rig.relay.trouble()[0] == 1 and "닿지 못했다" in rig.relay.trouble()[1]
+
+
+def _in_turn(*codes):
+    """부를 때마다 다음 코드로 답한다. 마지막 것은 되풀이한다."""
+    left = list(codes)
+
+    def reply(h, r):
+        code = left.pop(0) if len(left) > 1 else left[0]
+        say(h, code, "{}", "application/json")
+    return reply
+
+
+def test_a_failed_call_is_tried_again_and_each_try_is_a_row(rig):
+    rig.model.reply = _in_turn(500, 503, 200)
+    assert rig.chat()[0] == 200
+    assert [r["code"] for r in rig.calls(3)] == [500, 503, 200]
+    assert rig.relay.trouble() == (0, "") and not ar_rest.resting("lab") and rig.told == []
+
+
+def test_three_failures_rest_the_place_and_end_the_turn(rig, monkeypatch):
+    rig.model.reply = _in_turn(500)
+    code, _head, body = rig.chat()
+    assert code == ar_relay.STOP_CODE and "까지 쉰다" in body.decode() and "HTTP 500" in body.decode() and KEY not in body.decode()
+    assert len(rig.calls(3)) == 3 and len(rig.told) == 1
+    rig.model.reply = _in_turn(200)
+    assert rig.chat()[0] == ar_relay.STOP_CODE and len(rig.model.seen) == 3       # 쉬는 동안에는 묻지 않는다
+    assert "까지 쉰다" in rig.relay.turn_over() and rig.relay.turn_over() == ""
+    later = time.time() + ar_rest.REST_SEC + 1
+    monkeypatch.setattr(ar_rest, "clock", lambda: later)
+    assert ar_rest.resting("lab") == 0.0 and rig.chat()[0] == 200
+    rig.settled()
+    assert ar_rest.noted("rest") == {} and len(rig.told) == 1                      # 되면 적은 것도 지운다
+
+
+def test_a_spent_day_ends_the_next_turn_not_this_one(rig, monkeypatch):
+    ar_helpers.api_specs()
+    monkeypatch.setattr(ar_day, "_SEEN", ("", 0.0))
+    rig.model.reply = lambda h, r: say(h, 200, json.dumps({"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 3, "cost": 0.6}}),
+                                       "application/json")
+    assert rig.chat()[0] == 200 and rig.told == []
+    assert rig.chat()[0] == 200                             # 여기서 1달러를 넘었다
+    rig.calls(2)
+    ar_helpers.until(lambda: len(rig.told) == 1)            # 넘긴 부름이 알린다. 누가 막히기를 기다리지 않는다
+    assert rig.chat()[0] == 200 and rig.relay.turn_over() == ""     # 도는 턴은 끝까지 간다
+    n = len(rig.model.seen)
+    code, _head, body = rig.chat()
+    assert code == ar_relay.STOP_CODE and "하루 금액 1달러에 닿았다" in body.decode() and len(rig.model.seen) == n
+    assert rig.chat()[0] == ar_relay.STOP_CODE              # 막힌 턴의 되풀이도 막힌다
+    assert "하루 금액 1달러에 닿았다" in rig.relay.turn_over() and len(rig.told) == 1
+    rig.place = rig.place._replace(price={"in": 0.0, "out": 0.0})
+    assert rig.chat()[0] == 200                             # 돈이 안 드는 서버는 부른다
+
+
+def test_two_sessions_that_lose_together_alert_once(rig, tmp_path):
+    other = ar_relay.Relay(str(tmp_path / "r2.sock"), sid=SID, model_name=NAME, ledger=ar_ledger.Ledger()).start()
+    both = threading.Barrier(2)
+
+    def reply(h, r):
+        try:
+            both.wait(1)
+        except threading.BrokenBarrierError:
+            pass
+        say(h, 500)
+    rig.model.reply = reply
+    first = rig.sock
+    try:
+        def chat(sock):
+            body = json.dumps({"model": NAME, "messages": []}).encode()
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(10)
+                s.connect(sock)
+                s.sendall(_req("POST /v1/chat/completions HTTP/1.1", f"Content-Length: {len(body)}", body=body))
+                while s.recv(65536):
+                    pass
+        ts = [threading.Thread(target=chat, args=(p,)) for p in (first, other.path)]
+        [t.start() for t in ts]
+        [t.join(10) for t in ts]
+    finally:
+        other.close()
+    assert len(rig.told) == 1 and ar_rest.resting("lab")
+
+
+@pytest.mark.parametrize("code", [400, 401, 402, 429])
+def test_4xx_is_not_tried_again(rig, code):
+    rig.model.reply = _in_turn(code, 200)
+    assert rig.chat()[0] == code and len(rig.calls()) == 1 and not ar_rest.resting("lab")
+
+
+def test_leaving_in_the_gap_stops_the_tries(rig, monkeypatch):
+    monkeypatch.setattr(ar_relay, "GAPS", (30, 30))
+    rig.model.reply = _in_turn(500)
+    body = json.dumps({"model": NAME, "messages": []}).encode()
+    with rig.connect() as s:
+        s.sendall(_req("POST /v1/chat/completions HTTP/1.1", f"Content-Length: {len(body)}", body=body))
+        rig.calls()
+    assert len(rig.settled()) == 1 and not ar_rest.resting("lab")
+
+
+def test_calls_that_keep_failing_end_the_turn(rig, monkeypatch):
+    """OpenCode 는 429 를 끝없이 다시 부른다. 정한 번 수를 넘으면 묻지 않고 턴을 끝낸다."""
+    monkeypatch.setattr(ar_relay, "LOST_MAX", 2)
+    rig.model.reply = _in_turn(429)
+    assert [rig.chat()[0] for _ in range(3)] == [429, 429, ar_relay.STOP_CODE] and len(rig.model.seen) == 2
+    assert "2번 이어 졌다" in rig.relay.turn_over()
+    assert rig.chat()[0] == 429                                                    # 다음 턴은 새로 센다
 
 
 def test_model_error_passes_without_the_key(rig):
@@ -509,7 +697,7 @@ def test_place_off_and_server_down(rig):
     rig.why_off = ""
     assert rig.chat({"model": "lab/big"})[0] == 403
     rig.model.close()
-    assert rig.chat()[0] == 502
+    assert rig.chat()[0] == ar_relay.STOP_CODE and "닿지 못했다" in rig.relay.turn_over()
     assert rig.settled() == []                  # 추론 서버로 떠나지 않은 것은 적지 않는다
 
 
@@ -591,8 +779,8 @@ def test_cut_stream_is_seen_as_cut(rig):
     rig.model.reply = lambda h, r: _stream(h, [b"data: a\n\n"], end=False)
     out, done = _dechunk(rig.chat({"stream": True})[2])
     assert out == b"data: a\n\n" and not done
-    (row,) = rig.calls()
-    assert (row["code"], row["why"]) == (502, "fail")
+    (row,) = rig.calls()                        # 답이 나가던 중이면 다시 부르지 않는다
+    assert (row["code"], row["why"]) == (502, "fail") and len(rig.model.seen) == 1 and not ar_rest.resting("lab")
 
 
 def test_bill_received_before_the_break_counts(rig):
@@ -641,6 +829,27 @@ def test_bill_received_before_the_box_leaves_counts(rig):
             got += s.recv(65536)
     (row,) = rig.calls()
     assert (row["code"], row["usd"], row["src"], row["why"]) == (499, 0.25, "bill", "")
+
+
+def test_box_that_leaves_after_the_last_piece_got_a_whole_answer(rig):
+    """OpenCode 는 `[DONE]` 을 받으면 곧 끊는다. 서버가 그 뒤에 연결을 늦게 닫아도 된 부름이다 — 앞서 진 횟수도 지운다."""
+    part = _usage(prompt_tokens=7, completion_tokens=2, cost=0.25)
+
+    def reply(h, r):
+        _stream(h, [part, b"data: [DONE]\n\n"], end=False)
+        h.connection.settimeout(5)
+        h.connection.recv(1)
+    rig.model.reply = reply
+    rig.relay._bad = (2, "앞서 졌다")
+    body = json.dumps({"model": NAME, "messages": [], "stream": True}).encode()
+    with rig.connect() as s:
+        s.sendall(_req("POST /v1/chat/completions HTTP/1.1", f"Content-Length: {len(body)}", body=body))
+        got = b""
+        while b"[DONE]" not in got:
+            got += s.recv(65536)
+    (row,) = rig.calls()
+    assert (row["code"], row["usd"], row["why"]) == (200, 0.25, "")
+    assert rig.relay.trouble() == (0, "")
 
 
 # ── 소켓과 끄기 ──────────────────────────────────────────────────────────
@@ -803,3 +1012,75 @@ def test_real_commands_through_the_relay(rig):
     assert got["ask"][2] == 0 and any(x["text"].startswith("[결정 필요]") for x in logs), got["ask"]
     assert {r.headers["X-Watchdog-Session"] for r in rig.console.seen} == {ID8}
     assert not [r for r in rig.console.seen if re.search(rf"\b{rig.other}\b", r.path)]
+
+
+# ── 하위 일꾼의 모델 ─────────────────────────────────────
+
+SPOT = "spot/tiny"
+
+
+def with_helper(rig, effort="low"):
+    """하위 일꾼은 다른 곳의 모델을 쓴다. 세션의 곳은 `rig.place` 그대로다."""
+    spot = Place("spot", rig.model.base + "/v1", ("tiny",), 1000, {}, {}, ("low", "high"), "sk-spot-0123456789", "")
+    own = rig.conf.resolve
+
+    def resolve(name):
+        return (spot, "tiny-real") if name == SPOT else own(name)
+    rig.conf.resolve = resolve
+    rig.relay.helper, rig.relay.helper_effort = SPOT, effort
+    return spot
+
+
+def sent(rig):
+    return [(json.loads(r.body)["model"], r.headers["Authorization"], json.loads(r.body).get("reasoning_effort")) for r in rig.model.seen]
+
+
+def test_the_helper_goes_to_its_own_server_with_its_own_key_and_effort(rig):
+    with_helper(rig)
+    assert rig.chat({"model": SPOT, "reasoning_effort": "max"})[0] == 200
+    assert rig.chat()[0] == 200
+    assert sent(rig) == [("tiny-real", "Bearer sk-spot-0123456789", "low"), ("fast-real-id", "Bearer " + KEY, "high")]
+    assert [(r["place"], r["model"]) for r in rig.calls(2)] == [("spot", "tiny"), ("lab", "fast")]
+
+
+def test_a_helper_without_an_effort_carries_none(rig):
+    with_helper(rig, effort="")
+    assert rig.chat({"model": SPOT})[0] == 200
+    assert sent(rig) == [("tiny-real", "Bearer sk-spot-0123456789", None)]
+
+
+@pytest.mark.parametrize("model", ["lab/big", "tiny-real", "", [SPOT], None])
+def test_a_third_model_reaches_nobody(rig, model):
+    with_helper(rig)
+    code, _head, body = rig.chat({"model": model})
+    assert code == 403 and NAME in body.decode() and SPOT in body.decode()
+    assert rig.model.seen == [] and rig.settled() == []
+
+
+def test_without_a_helper_only_the_sessions_model_passes(rig):
+    code, _head, body = rig.chat({"model": SPOT})
+    assert code == 403 and json.loads(body)["error"]["message"] == f"이 세션에 허용한 모델은 {NAME} 하나다"
+
+
+def test_a_helper_server_that_keeps_failing_does_not_end_the_sessions_turn(rig):
+    spot = with_helper(rig)
+    good = rig.model.reply
+    rig.model.reply = lambda h, r: say(h, 500, "x") if spot.key in r.headers["Authorization"] else good(h, r)
+    code, _head, body = rig.chat({"model": SPOT})
+    assert code == ar_relay.STOP_CODE and "spot" in body.decode()
+    assert (rig.relay.trouble(), rig.relay.fault, rig.relay.turn_over()) == ((0, ""), "", "")
+    assert rig.chat()[0] == 200
+
+
+def test_money_is_judged_per_server_and_once_a_turn(rig, monkeypatch):
+    with_helper(rig)
+    looked, spent = [], set()
+    monkeypatch.setattr(ar_day, "shut", lambda place: looked.append(place.name) or ("돈을 다 썼다" if place.name in spent else ""))
+    assert rig.chat()[0] == 200 and rig.chat()[0] == 200 and rig.chat({"model": SPOT})[0] == 200
+    assert looked == ["lab", "spot"]
+    rig.relay.turn_over()
+    spent.add("spot")
+    assert rig.chat()[0] == 200
+    code, _head, body = rig.chat({"model": SPOT})
+    assert (code, json.loads(body)["error"]["message"]) == (ar_relay.STOP_CODE, "돈을 다 썼다")
+    assert rig.chat()[0] == 200 and rig.relay.turn_over() == ""

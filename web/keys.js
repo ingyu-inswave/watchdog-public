@@ -117,6 +117,7 @@
     for(var i=0;i<ls.length;i++)if(!(skip&&skip.contains(ls[i]))&&ls[i].getClientRects().length)return true;
     return false;
   }
+  K0.hintTargets=function(){return hintTargets();};      /* 키보드 길 시험(tests/live/key-reach.mjs)이 표지를 받는 것을 여기서 묻는다 */
   K0.layered=layered;      /* 화면 스크립트의 키(`web/pace.js` 의 t)도 같은 층 판정을 쓴다 — 한 곳에 둔다 */
   /* t — 고정·고정 풀기(이슈 #20252 판 4). 대화 면은 ⋮ 메뉴 「이슈 고정」과 같은 길(web/talkmenu.js `tkMenu.pin` — 알림 줄과 되돌리기),
      이슈 목록은 포커스한 행(없으면 판을 연 행 `.sel`)의 「고정」 줄 폼을 낸다 — 판이 그 행 것이면 판의 줄, 아니면 행에 실린 숨은 시트 줄
@@ -293,6 +294,8 @@
   function arrow(k){
     if(document.querySelector('details.rowmenu[open]')||document.querySelector(ARROW_OWN))return false;
     var a=document.activeElement,body=!a||a===document.body||a===document.documentElement;
+    /* 결정 행의 묶음 라디오(이슈 #20794) — 라디오 묶음은 방향키로만 다른 보기에 닿는다. 행 걷기가 먹으면 키보드로 못 바꾼다 */
+    if(a&&a.type==='radio'&&a.closest('.bund'))return false;
     var tab=a&&a.closest&&a.closest('.chips .chip');
     if((k==='ArrowUp'||k==='ArrowDown')&&a&&a.closest&&(tab||a.closest('.wf-tabs a'))){
       var bc=bars().chip;
@@ -668,7 +671,8 @@
     var ol=document.querySelector('[data-mol] [data-mol-text]');
     if(ol&&vis(ol)){ol.focus();return;}
     /* 새 이슈 창(이슈 #20485 판 2) — 창 주인 문서(셸·이 쪽)의 오른쪽 열 창. 열려 있으면 글 칸으로만 간다. 창 틀이 없으면 종전 길 */
-    var sw=window.wdSecWin;if(sw&&sw.newIssue){sw.newIssue({origin:document.activeElement,how:'key'});return;}
+    var sw=window.wdSecWin,of=document.querySelector('[data-new-issue]');      /* 그 화면이 채워 여는 질의 — 고객 화면의 `customer=<번호>` */
+    if(sw&&sw.newIssue){sw.newIssue({origin:document.activeElement,how:'key',q:of?of.getAttribute('data-new-issue'):''});return;}
     if(!focusTitle())go(WDB+'/issues#new');
   }
   /* Shift+N — 새 대화(이슈 #20544 판단 3). 대화 화면이면(오른쪽 대화 칸 문서에서도) 쪽을 다시 싣지 않고 새 대화 칸의 글 칸으로, 아니면 /talk#new 로
@@ -913,7 +917,7 @@
       if(r.height>window.innerHeight*0.4)r=t.getBoundingClientRect();      /* 글 칸이 든 큰 폼(새 이슈 화면)은 글 칸만 피한다 */
       if(r.width&&r.height)out.push({left:r.left+dx,right:r.right+dx,top:r.top+dy,bottom:r.bottom+dy});
     });
-    /* 대화 집중 보기의 아래 줄(이슈 #20741)은 부르는 결정을, `data-wd-foot` 줄(「녹음한 생각」의 고른 것 줄, 이슈 #20744)은 읽을 계정을 말한다 */
+    /* 대화 집중 보기의 아래 줄(이슈 #20741)은 부르는 결정을, `data-wd-foot` 줄(「아이디어」의 고른 것 줄, 이슈 #20744)은 읽을 계정을 말한다 */
     each('.tk-fln,[data-wd-foot]',function(t){
       var r=t.getBoundingClientRect();
       if(r.width&&r.height)out.push({left:r.left+dx,right:r.right+dx,top:r.top+dy,bottom:r.bottom+dy});
@@ -1072,8 +1076,12 @@
      지어 차례대로 준다: 레일 → 머리 → 동작 판 밖 본문 → 판의 글 칸·그 폼 단추 → 판의 채운 단추·대화 열기 → 판 나머지. 늘 있는 자리의
      글자가 내용(결정 수 등)에 밀리지 않게(판단 12, 시안 확인 30) — 채운 단추는 결정이 있으면 결정마다 서므로 글 칸 뒤다(이슈 #20145).
      스크롤·창 크기·클릭이면 거둔다. */
-  var HINT_CHARS='sadfjklewcmpgh',HINT_SLOTS=40,
-      HINT_MORE='input[type=search], input[type=text], textarea, a.ditem, a.drfoot, a.chip, .ib, a.topsearch, label.topmenu, a[data-pl], nav.faces a, nav.wf-tabs a';
+  var HINT_CHARS='sadfjklewcmpgh',HINT_HEADS='uiontrvbxzyq',HINT_SLOTS=40,
+      HINT_MORE='input[type=search], input[type=text], textarea, a.ditem, a.drfoot, a.chip, .ib, a.topsearch, label.topmenu, a[data-pl], nav.faces a, nav.wf-tabs a',
+      /* 나머지 누를 것(이슈 #20799) — 링크·고르기 칸·체크박스·제 손으로 포커스를 받는 것. 표지는 앞 대상이 안 쓰는 머리글자(HINT_HEADS)로 시작하는
+         두 글자라 앞 대상의 글자가 안 밀리고, 수가 많아도 길어지지 않는다.
+         셸(칸 문서의 부모)의 레일·탭 줄·표시줄·조수 창 머리도 여기 든다 — 칸 안에서 `;` 한 번이면 창 전체에 닿는다 */
+      HINT_REST='a[href], select, input:not([type=hidden]), audio[controls], video[controls], [contenteditable]:not([contenteditable=false]), [tabindex]:not([tabindex="-1"])';
   /* 글자는 대상 수와 무관하다(판단 12) — 40칸 기준으로 지은 (길이, 글자) 차례의 앞 39칸이 그대로 앞 대상의 글자이고, 40칸째의
      글자는 표지로 쓰지 않고 앞자리로 남겨 그 뒤 대상을 한 글자 더 긴 글자로 잇는다(그 띠의 마지막도 다시 앞자리). 옛 꼴은 40칸을
      넘으면 대상 수로 다시 지어 띠(41~53·54~66)를 건널 때마다 모든 글자가 바뀌었다. */
@@ -1084,43 +1092,98 @@
     while(out.length<n){var lv=c.map(function(x){return pre+x;}).sort(by);pre=lv.pop();out=out.concat(lv);}
     return out.slice(0,n);
   }
-  var hints=null,typed='';
+  /* 나머지 대상의 글자 — 머리글자 열둘 × 글자 열넷. 168 을 넘으면 모두 한 글자 더 길게(앞자리가 겹치지 않게 한 길이로 맞춘다) */
+  function restLabels(n){
+    var h=HINT_HEADS.split(''),c=HINT_CHARS.split(''),out=[],i,j,k;
+    for(i=0;i<h.length;i++)for(j=0;j<c.length;j++){
+      if(n<=h.length*c.length)out.push(h[i]+c[j]);
+      else for(k=0;k<c.length;k++)out.push(h[i]+c[j]+c[k]);
+    }
+    return out.slice(0,n);
+  }
+  var hints=null,typed='',hintRestAt=0;
+  /* 누르는 자리 — 숨은 칸(체크박스·파일·날짜)은 그 이름표가 그려진다 */
+  function hintBox(el){
+    if(el.tagName!=='INPUT')return el;
+    var r=el.getBoundingClientRect();
+    if(r.width>=4&&r.height>=4&&(r.bottom<=0||r.top>=el.ownerDocument.defaultView.innerHeight||getComputedStyle(el).opacity!=='0'))return el;
+    return [].filter.call(el.labels||[],function(x){return x.getClientRects().length;})[0]||el;
+  }
+  /* 창 밖인 것을 먼저 거른다 — 설정처럼 누를 것이 수백인 화면에서 보이나(`visible`)와 맨 위인가를 다 물으면 1초가 든다 */
+  function hintNear(b,win){
+    var r=b.getBoundingClientRect();
+    return r.width>0&&r.height>0&&r.bottom>0&&r.top<win.innerHeight&&r.right>0&&r.left<win.innerWidth;
+  }
+  function hintSeen(el,win){
+    /* 줄이 넘어간 링크는 온 상자의 가운데가 빈 자리일 수 있다 — 줄마다 본다. 보이는 첫 줄의 자리를 돌려준다 */
+    var b=hintBox(el),rs=b.getClientRects(),W=win.innerWidth,H=win.innerHeight,d=el.ownerDocument;
+    for(var i=0;i<rs.length;i++){
+      var r=rs[i];
+      if(!r.width||!r.height||r.bottom<=0||r.top>=H||r.right<=0||r.left>=W)continue;
+      var t=d.elementFromPoint((Math.max(r.left,0)+Math.min(r.right,W))/2,(Math.max(r.top,0)+Math.min(r.bottom,H))/2);
+      if(t&&(t===b||b.contains(t)||t===el))return r;
+    }
+    return null;
+  }
+  /* 나머지 가운데 표지를 받을 것 — 목록 행의 것은 뺀다(행은 j·k 로 가고 행 안은 거기서 Tab 이다). 이름표·접이 머리 안의 것은 그 단추가 이미 받는다 */
+  function hintRest(el){
+    if(el.matches('html,body,iframe,dialog,main')||el.closest('[inert]')||rowHolding(el))return false;
+    var up=el.parentElement&&el.parentElement.closest('button,summary,a[href]');
+    return !up&&(el.tagName==='INPUT'||getComputedStyle(el).opacity!=='0');      /* 올리거나 초점이 서야 드러나는 것에는 빈 자리에 표지가 서지 않게 */
+  }
+  /* 셸 문서 — 이 문서가 셸의 칸(또는 조수 창 속)이면 그 셸의 창. 다른 출처나 셸이 아니면 null */
+  function hintShell(){
+    try{var p=window.parent;return p&&p!==window&&p.document.body.classList.contains('desk')?p:null;}catch(x){return null;}
+  }
   function hintTargets(){
     var pal=window._palette;if(!pal)return [];
     var dp=document.querySelector('[data-pane=detail]'),cm=dp&&dp.querySelector('[data-wd-compose]'),cf=cm&&cm.form,
-        W=window.innerWidth,H=window.innerHeight,bins=[[],[],[],[],[],[]];
-    Array.prototype.forEach.call(document.querySelectorAll(pal.act+', '+HINT_MORE),function(el){
-      if(el.disabled||!pal.visible(el))return;
-      var r=el.getBoundingClientRect();
-      if(!r.width||!r.height||r.bottom<=0||r.top>=H||r.right<=0||r.left>=W)return;
-      var t=document.elementFromPoint((Math.max(r.left,0)+Math.min(r.right,W))/2,(Math.max(r.top,0)+Math.min(r.bottom,H))/2);
-      if(!t||(t!==el&&!el.contains(t)))return;
+        bins=[[],[],[],[],[],[],[],[]],first=pal.act+', '+HINT_MORE;
+    Array.prototype.forEach.call(document.querySelectorAll(first+', '+HINT_REST),function(el){
+      if(el.disabled)return;
+      var bx=hintBox(el);
+      if(!hintNear(bx,window)||!pal.visible(bx)||!hintSeen(el,window))return;
+      if(!el.matches(first)){if(hintRest(el))bins[6].push(el);return;}
       var rw=rowHolding(el),pn=!!dp&&dp.contains(el);            /* 동작 판의 줄은 그 자체가 항목이지만 단추다 */
       if(rw&&!pn&&(rw===el||rowEntry(rw).link===el))return;
       var k=el.closest('aside.drawer')?0:el.closest('.top')?1:!pn?2:
             (el===cm||(cf&&cf.contains(el)))?3:el.matches('[data-wf-pri], [data-pl="talk"]')?4:5;
       bins[k].push(el);
     });
-    return bins[0].concat(bins[1],bins[2],bins[3],bins[4],bins[5]);
+    var sh=hintShell();
+    if(sh)Array.prototype.forEach.call(sh.document.querySelectorAll(first+', '+HINT_REST),function(el){
+      if(!el.disabled&&hintNear(hintBox(el),sh)&&pal.visible(hintBox(el))&&hintSeen(el,sh)&&hintRest(el))bins[7].push(el);
+    });
+    var out=bins[0].concat(bins[1],bins[2],bins[3],bins[4],bins[5]);
+    hintRestAt=out.length;
+    return out.concat(bins[6],bins[7]);
   }
   function hintsOff(){
     if(!hints)return;
     hints.forEach(function(h){if(h.node.parentNode)h.node.parentNode.removeChild(h.node);});
     hints=null;typed='';document.body.classList.remove('hinting');
+    var sh=hintShell();if(sh&&sh.wdHintSweep)sh.wdHintSweep(true);
     statusOff();G.paint();
   }
   function showHints(){
     hintsOff();
+    var sh=hintShell();if(sh&&sh.wdHintSweep)sh.wdHintSweep(true);
     var els=hintTargets();if(!els.length)return;
-    var ls=labels(els.length),W=window.innerWidth;
-    hints=[];document.body.classList.add('hinting');
-    els.forEach(function(el,i){
-      var r=el.getBoundingClientRect(),d=document.createElement('span');
+    var ls=labels(hintRestAt).concat(restLabels(els.length-hintRestAt));
+    /* 재기와 그리기를 섞지 않는다 — 표지 하나마다 붙이고 재면 그때마다 온 화면의 자리를 다시 잡아, 설정에서 표지 60개에 몇 초가 든다(이슈 #20799) */
+    var rs=els.map(function(el){return hintSeen(el,el.ownerDocument.defaultView)||hintBox(el).getBoundingClientRect();});
+    document.body.classList.add('hinting');if(sh)sh.document.body.classList.add('hinting');
+    var ds=els.map(function(el,i){
+      var d=el.ownerDocument.createElement('span');
       d.className='hkhint';d.setAttribute('aria-hidden','true');d.textContent=ls[i];
-      document.body.appendChild(d);
-      var w=d.offsetWidth,x=r.left-6,y=r.top-10;
+      el.ownerDocument.body.appendChild(d);
+      return d;
+    }),wh=ds.map(function(d){return [d.offsetWidth,d.offsetHeight];});
+    hints=[];
+    els.forEach(function(el,i){
+      var d=ds[i],r=rs[i],W=el.ownerDocument.defaultView.innerWidth,w=wh[i][0],x=r.left-6,y=r.top-10;
       /* 레일 칸은 오른쪽 끝 — 「g i」 글자가 서던 자리(표지 동안 그 글자는 숨는다) */
-      if(el.matches('a.ditem, .drfoot')&&el.closest('aside.drawer')){x=r.right-w-8;y=r.top+(r.height-d.offsetHeight)/2;}
+      if(el.matches('a.ditem, .drfoot')&&el.closest('aside.drawer')){x=r.right-w-8;y=r.top+(r.height-wh[i][1])/2;}
       d.style.left=Math.round(Math.max(0,Math.min(x,W-w)))+'px';d.style.top=Math.round(Math.max(0,y))+'px';
       hints.push({el:el,lab:ls[i],node:d});
     });
@@ -1139,12 +1202,17 @@
   }
   /* 글 칸은 포커스(들어오기 전 자리는 kbdbase 가 기억한다), 나머지는 마우스로 누를 때와 똑같이(판단 13) */
   function hintPress(el){
-    if(el.matches('input,textarea')){el.focus();return;}
+    var D=el.ownerDocument,tick=/^(checkbox|radio)$/.test(el.type||'')&&el.tagName==='INPUT';
+    if(!tick&&el.matches('input:not([type=submit]):not([type=button]):not([type=file]),textarea,select,audio,video,[contenteditable],[role=separator],[role=slider]')){el.focus();return;}
+    if(!el.matches('a[href],button,summary,label'))el.focus({preventScroll:true});
+    if(D!==document){if(D.contains(el))el.click();return;}      /* 셸의 것 — palette.run 은 제 문서의 것만 누른다 */
     if(window._palette)window._palette.run(el);
   }
   window.addEventListener('scroll',hintsOff,true);
   window.addEventListener('resize',hintsOff);
+  window.addEventListener('blur',hintsOff);      /* 초점이 셸이나 다른 칸으로 갔다 — 남은 표지는 글자를 못 받는다 */
   document.addEventListener('pointerdown',hintsOff,true);
+  K0.hintsOff=hintsOff;                           /* 셸이 제 누름·굴림에 부른다(web/desk.js `wdHintSweep`) */
   /* g 글자 표(#2345 판단 4·5·31·48) — g 뒤 0.4초 안에 다음 글자가 없으면 화면 가운데 위에 뜬다(막 없음). 뜬 뒤에는 시간 제한이
      없다 — Esc·글자로만 닫힌다(WCAG 2.2.1). 재료는 드로어 DOM 이다(목록을 두 곳에 두지 않는다 — 폰 시트 sheet.js 와 같은 까닭,
      ESQD-141): aside.drawer 의 직계 자식 차례로 .dsect 가 묶음을 열고(이름은 그 글자 — 아이콘 글자는 뺀다), 첫 .dsect 앞 칸은
@@ -1258,7 +1326,7 @@
           e.preventDefault();
           if(e.key==='Escape'){hintsOff();return;}
           var hc=ch(e);
-          if(hc.length===1&&HINT_CHARS.indexOf(hc)>=0)hintKey(hc);
+          if(hc.length===1&&(HINT_CHARS+HINT_HEADS).indexOf(hc)>=0)hintKey(hc);
           return;
         }
       }
@@ -1401,7 +1469,7 @@
     linkOf:linkOf,
     ch:ch,
     newIssue:newIssue,
-    used:used,   /* 키 사용 날(#2346) — 키 이름 ';'·'r'·'?'·'num'·'g:<간 곳>', 한 창 여러 칸 셸(#20156)이 부르는 'desk:group'·'desk:pane'·'desk:move'·'desk:count'·'desk:menu' */
+    used:used,   /* 키 사용 날(#2346) — 키 이름 ';'·'r'·'?'·'num'·'g:<간 곳>', 한 창 여러 칸 셸(#20156)이 부르는 'desk:group'·'desk:pane'·'desk:move'·'desk:count'·'desk:menu', 조수 창(web/secwin.js, #20799)의 'sec:pick' */
     graceOn:function(){return G.on();},   /* 숫자 키 답 유예 중인가 — 화면 신선도(web/fresh.js, #20004)가 그동안 다시 받기를 미룬다 */
     /* DOM 없는 글 짓기·표지 글자·유예 상태 기계(#2345) — tests/test_keys_layer_js.py 가 node 로 잰다 */
     pure:{missText:missText,rText:rText,labels:labels,graceText:graceText,ch:ch,graceMachine:graceMachine,

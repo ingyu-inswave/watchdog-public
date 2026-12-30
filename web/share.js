@@ -136,13 +136,46 @@
     });
   }
   function list(v){return Array.isArray(v)?v:[];}
-  function some(a){return a.length?a:undefined;}
+  /* 대화의 작성 칸에 든 파일 — 여기서 넣는 `<이슈>` 칸(목록)과, 그 대화를 연 창마다의 칸(`<이슈>:<창의 열쇠>`, {f, up}, web/sessionchat.js `fkey`). 칸마다 `f(열쇠, 값)` */
+  function eachFiles(st,key,f){
+    var q=st.getAllKeys();
+    q.onsuccess=function(){list(q.result).map(String).forEach(function(k){if(k===key||k.indexOf(key+':')===0){var g=st.get(k);g.onsuccess=function(){f(k,g.result);};}});};
+  }
+  /* 표와 맞는 파일을 그 칸들에서 뺀다 */
+  function dropTalk(key,marks){
+    return store('readwrite',function(st){eachFiles(st,key,function(k,v){
+      if(!v)return;
+      var a=Array.isArray(v),f=dropMarks(list(a?v:v.f),marks),up=a?[]:list(v.up).filter(function(x){return dropMarks([x.f],marks).length;});
+      if(!f.length&&!up.length)st['delete'](k);else st.put(a?f:{at:v.at,f:f,up:up},k);
+    });});
+  }
 
   /* ── 넣기와 되돌리기 ── 둘이 같은 자리를 만진다 */
-  function setTalk(key,f){
+  /* `ids` 는 뺄 첨부 번호들. 관제소와 맞춘 적이 있으면(`g`) 다 비어도 남긴다 — 지우면 그 대화를 열 때 관제소의 옛 글이 다시 선다(이슈 #20783) */
+  function setTalk(key,f,ids){
     var o=talkOf(read(HK+key));
-    o.t=f(o.t);o.at=Date.now();
-    write(HK+key,o.t||o.f&&o.f.length?JSON.stringify(o):null);
+    o.t=f(o.t);o.at=Date.now();delete o.e;      /* 지금 고쳤다 — 앞서 친 때(`e`)로 읽히지 않게 */
+    if(ids&&o.f)o.f=o.f.filter(function(x){return ids.indexOf(x.id)<0;});
+    write(HK+key,o.t||o.f&&o.f.length||o.g?JSON.stringify(o):null);
+  }
+  /* 대화 화면이 이미 관제소로 올린 첨부 가운데 표와 맞는 것의 번호 — 신원 `src` 는 web/sessionchat.js `srcOf` 의 꼴이다 */
+  function upIds(key,marks){
+    return list(talkOf(read(HK+key)).f).filter(function(x){return x.src&&marks.some(function(m){return m.join('|')===x.src;});}).map(function(x){return x.id;});
+  }
+  /* 관제소의 초안에서도 뺀다(이슈 #20783) — 그 대화를 다시 안 열어도 다른 기기에 안 남게. 못 닿으면 다음에 그 대화를 열 때 맞춰진다. 새로 넣는
+     글과 엇갈리지 않게 끝나기를 기다리되 3초까지다 */
+  function unsync(key,cut,ids){
+    var url=B+'/issues/'+key+'/talk/draft',c=window.AbortController?new window.AbortController():null,sig=c?c.signal:undefined,t=setTimeout(function(){if(c)c.abort();},3000);
+    function json(r){return r.json().then(function(j){return {status:r.status,j:j};});}
+    function put(st,again){
+      var text=cut(String(st.t||'')),f=list(st.f).filter(function(x){return ids.indexOf(x.id)<0;});
+      if(!st.rev||text===st.t&&f.length===st.f.length)return null;
+      return fetch(url,{method:'POST',credentials:'same-origin',signal:sig,headers:{'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'},
+        body:'token='+encodeURIComponent(root.getAttribute('data-token')||'')+'&d='+encodeURIComponent(JSON.stringify({rev:st.rev,t:text,s:text||f.length?st.s:'',f:f,ago:0,kind:'phone'}))})
+        .then(json).then(function(r){return r.status===409&&r.j.now&&!again?put(r.j.now,true):null;});
+    }
+    return fetch(url,{credentials:'same-origin',cache:'no-store',signal:sig,headers:{'Accept':'application/json'}}).then(json)
+      .then(function(r){return r.status===200?put(r.j):null;}).catch(function(){}).then(function(){clearTimeout(t);});
   }
   /* 새 대화 — 글이 바뀌면 보내기 열쇠 `n` 도 새로 짓는다. 같은 열쇠면 서버가 앞 답을 준다 */
   function setFresh(f,names){
@@ -177,7 +210,7 @@
   /* 적어 둔 것만 도로 뺀다. 다시 불러도 같다 */
   function undo(r){
     if(!r||!r.to)return Promise.resolve();
-    var p=place(r.to),marks=r.marks||[],cut=function(t){return cutText(t,r.text);},left=null,done=Promise.resolve();
+    var p=place(r.to),marks=r.marks||[],cut=function(t){return cutText(t,r.text);},left=null,done=Promise.resolve(),ids=p.k==='talk'?upIds(p.key,marks):[],synced=p.k==='talk'&&!!talkOf(read(HK+p.key)).g;
     function fail(){}
     if(p.k==='newissue'){
       if(!lent)dropNew(r);
@@ -187,14 +220,15 @@
     if(p.k==='file')done=store('readwrite',function(st){st['delete']('share:file');}).catch(fail);
     else if(marks.length&&p.k==='newtalk')done=turn('new',function(v){left=dropMarks(v&&list(v.files),marks);return left.length?{at:v.at,files:left}:undefined;}).catch(fail);
     else if(marks.length&&p.k==='dec')done=DR.putFiles(p.key,r.did,function(v){return dropMarks(v,marks);}).catch(fail);
-    else if(marks.length)done=turn(p.key,function(v){return some(dropMarks(list(v),marks));}).catch(fail);
+    else if(marks.length)done=dropTalk(p.key,marks).catch(fail);
     return done.then(function(){
       try{
         if(p.k==='newtalk'&&(left||r.text)&&read(NEWK))setFresh(cut,function(n){return left?left.map(function(f){return f.name;}):n;});
         else if(r.text&&p.k==='dec')setDec(p.key,r.did,cut);
-        else if(r.text&&p.k==='talk')setTalk(p.key,cut);
+        else if((r.text||ids.length)&&p.k==='talk')setTalk(p.key,cut,ids);
       }catch(e){}
       forget();
+      if(synced&&(r.text||ids.length))return unsync(p.key,cut,ids);
     });
   }
   function unlend(){var N=window.WdNewIssue;return !N||N.unlend();}
@@ -356,8 +390,10 @@
     rows.forEach(function(b){b.setAttribute('data-had','');});
     store('readonly',function(st){
       rows.forEach(function(b,i){
-        var p=place(b.getAttribute('data-to')),g=st.get(p.key);
-        g.onsuccess=function(){var v=g.result;n[i]=p.k==='dec'?list(v&&v[b.getAttribute('data-did')]).length:list(v).length+list(talkOf(read(HK+p.key)).f).length;};
+        var p=place(b.getAttribute('data-to')),g;
+        if(p.k!=='dec'){n[i]=list(talkOf(read(HK+p.key)).f).length;eachFiles(st,p.key,function(k,v){n[i]+=list(Array.isArray(v)?v:v&&v.f).length;});return;}
+        g=st.get(p.key);
+        g.onsuccess=function(){var v=g.result;n[i]=list(v&&v[b.getAttribute('data-did')]).length;};
       });
     }).then(function(){
       rows.forEach(function(b,i){var s=q('.sh-s',b);if(n[i]&&s&&!b._was)s.appendChild(document.createTextNode(' · 붙여 둔 파일 '+n[i]+'개'));else if(n[i]&&s)b._was+=' · 붙여 둔 파일 '+n[i]+'개';});

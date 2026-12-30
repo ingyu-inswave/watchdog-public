@@ -18,9 +18,11 @@ import time
 import pytest
 
 import config
+import deployhold
 import gatefail
 import maincheck
 import mainfix
+import merge_queue
 import pcrun
 import tracker
 
@@ -55,7 +57,7 @@ if args[:1] == ["--rerun"]:
             say(f"못 잼 · {a!r} · " + {"slow": "시한 300초를 넘겼다", "turn": "시한 안에 차례가 안 와 못 쟀다",
                                        "odd": "파라미터를 못 읽었다"}[st], file=sys.stderr)
         else:
-            say(f"다시 · {a} · " + ("없음" if st is None else "짐" if st == "red" else "통과"))
+            say(f"다시 · {a} · " + ("없음" if st is None else {"red": "짐", "idle": "안 돎"}.get(st, "통과")))
     sys.exit(rc)
 assert args == ["--no-stop"]
 if os.environ.get("FAKE_DURING"):
@@ -575,7 +577,7 @@ def test_red_blames_the_merge_and_opens_one_issue(world, cli, monkeypatch, capsy
     assert world.full() == ["gate --no-stop"]                       # 발행은 없다
     got = world.saved()
     assert got["last"]["sha"] == tip and got["last"]["verdict"] == "red" and got["green"] == good
-    assert got["last"]["blame"] == {A: {"commit": bad, "why": "found", "range": None}}
+    assert got["last"]["blame"] == {A: {"commit": bad, "why": "found", "range": None}} and got["last"]["sure"] is True
     title, body = _issue(cli)
     assert title == f"main 전체 시험 빨강 — {NAME_A}"                # 혼자 돌려 통과한 B 는 빠진다
     assert bad[:12] in body and "#32" in body and NAME_B not in body and "gate.py --rerun" in body
@@ -646,6 +648,90 @@ def test_ending_asks_about_the_short_check(world, cli):
     _title, body = _issue(cli)
     todo = body.split("## 할 일")[1]
     assert "짧은 점검" in todo and "PRECHECK" in todo and "브라우저" in todo
+
+
+def _held(monkeypatch, world, held=True, wake=None):
+    """배포를 멈춰 둔 것이 있나(`deployhold.any_held`)를 정하고, 깨운 워커는 게이트·발행과 같은 호출 기록에 적는다."""
+    def spawn():
+        with open(world.log, "a", encoding="utf-8") as f:
+            f.write("wake\n")
+        return True
+    monkeypatch.setattr(deployhold, "any_held", lambda conn: held)
+    monkeypatch.setattr(merge_queue, "spawn_deployed", wake or spawn)
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_green_wakes_the_worker_before_publishing_only_while_a_deploy_is_held(world, monkeypatch, held):
+    """발행은 40분이 걸릴 수 있다 — 멈춰 둔 배포는 판정을 적자마자 깨운다(이슈 #20816)."""
+    _held(monkeypatch, world, held)
+    assert world.check() == 0
+    woke = ["wake"] if held else []
+    assert world.ran() == ["gate --no-stop", *woke, f"publish --push --ref {world.repo.tip()}"]
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_red_says_whether_the_console_deploy_is_stopped(world, cli, monkeypatch, held):
+    _held(monkeypatch, world, held)
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check() == 1
+    assert world.full() == ["gate --no-stop", *(["wake"] if held else [])]
+    _title, body = _issue(cli)
+    head, todo = body.split("## 진 시험")[0], body.split("## 할 일")[1]
+    assert ("이 빨강은 관제소 배포를 막지 않는다" in head) is not held
+    assert ("머지는 계속되지만 관제소 배포가 멈춰 있다" in head) is held
+    assert ("bin/deploy-console" in head) is held and ("bin/deploy-console" in todo) is held
+    assert ("다음 3시간 차례" in todo) is not held
+
+
+def test_a_lane_that_did_not_run_leaves_the_red_unsure(world, cli, monkeypatch):
+    """건너뛴 레인의 시험은 아무도 안 쟀다 — 초록이 못 되는 판이면 멈춰 둔 배포를 풀 빨강도 못 된다."""
+    monkeypatch.setattr(maincheck.gatefail, "ran_all", lambda text, marks: False)
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check() == 1 and world.saved()["last"]["sure"] is False
+
+
+def test_the_check_never_lays_its_own_schema_on_the_live_db(world, cli, monkeypatch):
+    """배포 전의 코드로 도는 것이라, 표를 까는 `tracker.connect` 를 부르지 않는다."""
+    tracker.connect().close()
+    monkeypatch.setattr(tracker, "_PREPARED", {})
+    monkeypatch.setattr(tracker, "_prepare", lambda conn: pytest.fail("스키마를 깔았다"))
+    assert maincheck._deploy_held() is False
+    assert maincheck._in_db("못 읽었다", lambda conn: conn.execute("UPDATE setting SET value=value").rowcount) is not None
+    maincheck.lineseat._beat(1)
+
+
+def test_a_probe_of_the_run_lock_does_not_end_the_turn(world, monkeypatch):
+    """도는지 재 보는 쪽이 락을 잠깐 쥔 것은 도는 것이 아니다."""
+    real, seen = maincheck.merge_worker._try_flock, []
+
+    def once(path, *a):
+        seen.append(path)
+        return None if len(seen) == 1 else real(path, *a)
+    monkeypatch.setattr(maincheck.merge_worker, "_try_flock", once)
+    assert world.check() == 0 and world.saved()["last"]["verdict"] == "green"
+
+
+def test_red_of_another_merge_does_not_claim_the_deploy_is_stopped(world, cli, monkeypatch):
+    """멈춰 둔 배포가 있어도, 이 빨강이 배포를 막지 않으면 그 말을 적지 않는다(결정 20816.5)."""
+    _held(monkeypatch, world)
+    asked = []
+    monkeypatch.setattr(deployhold, "red_by", lambda spec, last: asked.append(last) and None)
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check() == 1
+    _title, body = _issue(cli)
+    assert "이 빨강은 관제소 배포를 막지 않는다" in body and "bin/deploy-console" not in body
+    assert asked[0]["verdict"] == "red" and set(asked[0]["blame"]) == {A} and asked[0]["sure"] is True
+
+
+@pytest.mark.parametrize("broken", ["any_held", "spawn_deployed"])
+def test_a_failed_wake_changes_neither_the_verdict_nor_the_exit_code(world, monkeypatch, capsys, broken):
+    def boom(*_a, **_k):
+        raise RuntimeError("못 깨운다")
+    _held(monkeypatch, world, wake=boom)
+    if broken == "any_held":
+        monkeypatch.setattr(deployhold, "any_held", boom)
+    assert world.check() == 0 and world.saved()["last"]["verdict"] == "green"
+    assert world.ran()[-1].startswith("publish ") and "못 깨운다" in capsys.readouterr().out
 
 
 def test_first_run_red_does_not_blame(world, cli):
@@ -752,11 +838,25 @@ def test_one_real_failure_among_shaky_ones_is_red(world, cli):
     assert world.check() == 1 and world.saved()["last"]["tests"] == [NAME_A] and "published" not in world.saved()
 
 
+def test_a_file_that_only_collects_when_asked_again_is_red(world, cli, capsys):
+    """함께 모을 때만 지는 시험 파일은 다시 불러도 안의 시험이 안 돈다 — 흔들림으로 넘기면 안 돈 채 초록으로 발행된다(이슈 #20837)."""
+    assert world.check() == 0
+    world.repo.commit("머지", t__a="pytest=tests/test_a.py\nidle\n")
+    assert world.check() == 1
+    last = world.saved()["last"]
+    assert last["tests"] == ["tests/test_a.py"] and last["blame"]["pytest=tests/test_a.py"]["why"] == "range"
+    # 혼자 부르면 고치기 전에도 통과한다 — 수리 세션에 그 명령을 주지 않는다
+    assert f"안 돌았다 · pytest=tests/test_a.py — {maincheck.NOT_ALONE}" in capsys.readouterr().out
+    rows, cmds = _issue(cli)[1].split("## 다시 도는 명령")
+    assert maincheck.NOT_ALONE in rows and "--no-stop" in cmds and "--rerun" not in cmds
+
+
 def test_timed_out_gate_with_names_is_judged_by_those(world, cli):
     """시한을 넘겼어도 그전에 진 이름을 읽었으면 그것으로 정한다."""
     assert world.check() == 0
     bad = world.repo.commit("머지", t__a=f"{A}\nred\n", f__hang="", **{".watchdog/repo.toml": _toml(timeout=1)})
     assert world.check() == 1 and world.saved()["last"]["blame"][A]["commit"] == bad
+    assert world.saved()["last"]["sure"] is False                   # 끊긴 뒤의 시험은 안 돌았다 — 멈춰 둔 배포를 풀 근거가 아니다
 
 
 def test_remeasure_that_hits_the_callers_limit_is_unsure(world, cli, monkeypatch):
@@ -781,7 +881,7 @@ def test_a_test_that_never_got_its_turn_is_told_apart_from_the_red_ones(world, c
     bad = world.repo.commit("[#60] 머지", t__a=f"{A}\nred\n", t__b=f"{B}\nturn\n")
     assert world.check() == 1
     last = world.saved()["last"]
-    assert last["tests"] == [NAME_A] and list(last["blame"]) == [A] and last["blame"][A]["commit"] == bad
+    assert last["tests"] == [NAME_A] and list(last["blame"]) == [A] and last["blame"][A]["commit"] == bad and last["sure"] is False
     assert NAME_B not in world.saved()["seen"]["tests"]
     title, body = _issue(cli)
     red, unrun = body.split("## 다시 도는 명령")[0].split("## 못 잰 시험")
@@ -792,7 +892,7 @@ def test_a_test_that_never_got_its_turn_is_told_apart_from_the_red_ones(world, c
 
 def test_a_turnless_test_beside_a_red_lane_without_names_is_told_apart(world, cli):
     world.repo.commit("머지", f__pub="", t__b=f"{B}\nturn\n")
-    assert world.check() == 1 and world.saved()["last"]["tests"] == ["pubgate 레인"]
+    assert world.check() == 1 and world.saved()["last"]["tests"] == ["pubgate 레인"] and world.saved()["last"]["sure"] is False
     assert NAME_B in _issue(cli)[1].split("## 못 잰 시험")[1]
 
 
@@ -1389,7 +1489,7 @@ def test_publish_gets_what_the_turn_has_left_or_waits(lined, monkeypatch, capsys
 
 def test_a_locked_db_leaves_publishing_to_the_next_turn(lined, monkeypatch, capsys):
     import sqlite3
-    monkeypatch.setattr(maincheck.tracker, "connect", lambda: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")))
+    monkeypatch.setattr(maincheck.tracker, "connect_plain", lambda: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")))
     assert lined.turn()[0] == 0
     assert lined.saved()["last"]["publish"] == "todo" and "발행은 다음 차례가 한다" in capsys.readouterr().out
 

@@ -201,7 +201,7 @@ def test_fill_answers_and_resumes(conn, woke):
     row = tracker.get_decision(conn, did)
     assert row["state"] == "answered" and row["answer_opt"] == 1 and row["answered_by"] == "user"
     assert row["answer"] == f"값이 들어왔다 — watchdog secret-run {iid} DB_PW -- <명령> 으로 쓴다"
-    assert tracker.secret_answer_ok(row["answer_opt"], row["answer"])
+    assert tracker.page_answer_ok(tracker.decision_options(row), row["answer_opt"], row["answer"])
     assert woke == [iid]
     st = secretask.state(conn, did)
     assert st["kind"] == "in" and st["info"]["keep"] == "8h"
@@ -350,7 +350,7 @@ def test_decline_then_take_says_so(conn, woke):
     assert "아직 안 들어왔다" in secretask.take(conn, iid, "DB_PW", "psql")[1]["error"]
     assert secretask.decline(conn, did) == (200, "") and woke == [iid]
     row = tracker.get_decision(conn, did)
-    assert _kind(conn, did) == "no" and tracker.secret_answer_ok(row["answer_opt"], row["answer"])
+    assert _kind(conn, did) == "no" and tracker.page_answer_ok(tracker.decision_options(row), row["answer_opt"], row["answer"])
     code, out = secretask.take(conn, iid, "DB_PW", "psql")
     assert code == 409 and "사람이 안 넣기로 했다" in out["error"]
     code, why = secretask.fill(conn, did, VALUE)

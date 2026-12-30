@@ -39,6 +39,7 @@ SET_LINK = "/settings#set-" + defaults.form_name("launch.acct_floor")
 EARLY_HELP = "#번호 · #번호 판 k · 큐 번호를 쉼표로 잇는다. 모두 끝나면 5분 안에 뜬다"
 MW_OFF = "머지 워커가 돌지 않아 더 일찍 조건은 안 본다 — 고른 때에만 뜬다"
 HELD_ACCT = "계정 여유가 없어 미뤄 둔 예약이다 — 여유가 돌아오면 뜬다"
+HELD_API = "API 자리가 없어 미뤄 둔 예약이다 — 자리가 나면 뜬다"
 UNKNOWN_NOTE = "사용량을 못 읽는 채 건다 — 그때도 못 읽으면 바로 띄운다"
 TIME_NOTE, TIME_KEYS, TIME_ROOM = "24시간 · 1830 처럼 써도 된다", " · 위아래 키 10분", "24시간 · 고치면 날짜 줄로 옮긴다"
 
@@ -110,7 +111,7 @@ def _room_state(conn, iid):
     """창이 그릴 계정 여유. 그 PC 의 계정이 관제소가 쓴 양을 모르는 것이면(`acctroom.strange`, 이슈 #20676) `unknown` 이 아니라 `strange` 다 — 읽힐
     날이 없어 서버가 예약을 받고 배치가 안 기다리고 띄운다(`resvact._write_room`)."""
     pc = launchgate.acct_pc(conn, iid)
-    st = launchgate.room_state(conn, pc=pc)
+    st = launchgate.room_state(conn, pc=pc, iid=iid, model=launchgate.model_of(conn, iid, "date"))
     return st._replace(state="strange") if st.state == "unknown" and launchgate.acctroom.strange(pc) else st
 
 
@@ -297,8 +298,8 @@ def _book(conn, ctx, p, token, back):
         warn[0] += ". 먼저 날짜를 지운다"
     if _keeps(p):
         warn.append(f"오늘 {_hm(p)} 은 지났다. 날짜를 그대로 두면 {reserve.NEXT}에 뜬다")
-    if p.room is None and tracker.WAIT_ACCT_TAG in chain_state._tags(c.row):
-        warn.append(HELD_ACCT)
+    if p.room is None and tracker.in_line(c.row):
+        warn.append(HELD_API if tracker.WAIT_API_TAG in chain_state._tags(c.row) else HELD_ACCT)
     if ctx.get("live"):
         warn.append("지금 세션이 살아 있다. 그때까지 살아 있으면 새로 띄우지 않고 그 세션에 전한다")
     warn += [x for x in (diagnose._pf_block(c),) if x] + warns

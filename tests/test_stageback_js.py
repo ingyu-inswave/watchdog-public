@@ -76,6 +76,11 @@ var el = {href: '/watchdog/c/a/issues'};
 """
 
 
+def test_name_survives_a_changed_query():
+    """검색 화면은 실린 뒤 주소의 질의를 바꾼다 — 경로가 같으면 그 이름이다."""
+    assert _call("[P.nameFor({'/search?q=a':'검색'},'/search?q=a&tab=all','x'), P.nameFor({'/search?q=a':'검색'},'/issues?q=a','x')]") == ["검색", "x"]
+
+
 def _go(hlen, ref, extra=""):
     return _run(_FAKE % {"hlen": hlen, "ref": json.dumps(ref)} + extra
                 + "S.go(ev, el);\nconsole.log(JSON.stringify(calls));", base="/watchdog/c/a")
@@ -90,6 +95,18 @@ def test_direct_entry_replaces_to_parent():
 def test_same_origin_goes_back():
     got = _go(3, "https://h/watchdog/c/a/issues?view=made")
     assert got == {"back": 1, "replace": [], "prevented": 1, "shut": 0}
+
+
+def test_the_button_closes_what_is_up_first():
+    """제 기록 칸을 쌓은 겹침(조수 창, ＋ 판, 메뉴 시트)이 떠 있으면 단추는 그것부터 닫는다 — 바로 들어온 화면이어도 부모로 안 간다(이슈 #20835).
+    칸만 남고 이미 닫혔거나 겹침의 칸이 아니면 전처럼 부모로 간다."""
+    def at(state, up):
+        return _go(2, "", f"window.history.state={state}; window.document.querySelector=function(s){{ return s==={up} ? {{}} : null; }};\n")
+    for state, key in (("{sheet:1,n:3}", "sheet"), ("{fab:1}", "fab"), ("{esqSheet:1}", "esqSheet"), ("{bk:2}", "bk")):
+        got = at(state, f"S.pure.LAYERS.{key}")
+        assert got["back"] == 1 and got["replace"] == [], key
+    for state, up in (("{sheet:1}", "null"), ("null", "S.pure.LAYERS.sheet"), ("{other:1}", "S.pure.LAYERS.sheet")):
+        assert at(state, up)["replace"] == ["/watchdog/c/a/issues"], state
 
 
 def test_other_origin_or_single_entry_replaces():
@@ -155,6 +172,7 @@ function visit(v){
     querySelectorAll: function(s){ return s === '[data-stage-back]' ? [shellBack, talkBack] : []; }};
   eval(SRC);
   wins.push(window);
+  if (v.go) window.wdStage.go(null, {href: 'https://h/watchdog/c/a' + v.go});   /* 실린 뒤 뒤로 단추를 누른다 */
   seen.push({href: shellBack.a.href, talkHref: talkBack.a.href, label: bl.textContent, aria: shellBack.a['aria-label'],
              talkTitle: talkBack.a.title});
 }
@@ -174,6 +192,56 @@ def _visit(*steps):
 
 
 INFO, TALK = "/issues/12", "/issues/12/talk"
+
+
+def _restaged(first, *ats, shell=False):
+    """한 화면을 싣고 `restage` 를 차례로 부른 뒤마다 단추 모습, 누르면 하는 일, 문서의 이름들을 읽는다. first 는 `_visit` 의 한 걸음."""
+    v = {"path": first[0], "hash": "", "hlen": first[1], "ref": first[2], "name": first[3], "via": None}
+    js = ("var window;\nvar SRC = " + json.dumps(str(ui.STAGEBACK_JS)) + ";\n" + _DOC + f"visit({json.dumps(v, ensure_ascii=False)});\n"
+          + """var calls = [], out = [], S = window.wdStage, d = window.document, b = new El({'data-stage-name': '', 'data-stage-title': ''}), backs = d.querySelectorAll('[data-stage-back]');
+El.prototype.hasAttribute = function(k){ return k in this.a; };
+d.body = b;
+window.history.back = function(){ calls.push('back'); };
+window.location.replace = function(u){ calls.push('replace ' + u); };
+window.wdBack = {leave: function(f){ calls.push('leave'); f(); }};
+window.parent = SHELL ? {wdStage: {reread: function(w){ calls.push(w === window ? 'reread' : '?'); }}} : window;
+ATS.forEach(function(at){ calls = []; S.restage(at); S.go(null, {href: backs[0].a.href}); out.push({label: backs[0].bl.textContent, href: backs[0].a.href, calls: calls, body: b.a}); b.a = Object.assign({}, b.a); });
+console.log(JSON.stringify(out));""".replace("SHELL", json.dumps(shell)).replace("ATS", json.dumps(ats, ensure_ascii=False)))
+    return _node(js)
+
+
+def _around(iid, back=""):
+    return {"name": f"#{iid} 둘레", "sub": f"제목 {iid}", "back": back, "parent": [f"/issues/{iid}", f"#{iid} 정보"]}
+
+
+AROUND = "/issues/12/around"
+
+
+def test_restage_names_the_step_inside_the_document_and_goes_there():
+    """문서를 안 바꾸고 옮겨 다니는 화면(이슈 #20806) — 안에 물러설 칸이 있으면 그 이름이고 누르면 뜬 것을 닫고 한 칸 물러선다. 없으면 들어온 곳."""
+    went, home = _restaged((AROUND, 3, INFO, "#12 둘레"), _around(20, "#12 둘레"), _around(12))
+    assert (went["label"], went["calls"]) == ("#12 둘레", ["leave", "back"])
+    assert (home["label"], home["calls"]) == ("#12 정보", ["back"])
+    assert went["body"] == {"data-stage-name": "#20 둘레", "data-stage-title": "#20 둘레", "data-stage-sub": "제목 20", "data-stage-inner": "#12 둘레",
+                            "data-stage-parent": '["/issues/20","#20 정보"]'}
+    assert home["body"]["data-stage-inner"] == ""
+
+
+def test_restage_after_direct_entry_follows_the_issue_on_screen():
+    """바로 들어왔으면 부모는 지금 보는 이슈의 정보다 — 단추 이름과 가는 곳이 함께 바뀐다."""
+    (got,) = _restaged((AROUND, 1, "", "#12 둘레"), _around(20))
+    assert (got["label"], got["calls"]) == ("#20 정보", ["replace /watchdog/c/a/issues/20"])
+
+
+def test_restage_tells_the_phone_shell_to_read_the_head_again():
+    (got,) = _restaged((AROUND, 3, INFO, "#12 둘레"), _around(20, "#12 둘레"), shell=True)
+    assert got["calls"][0] == "reread"
+
+
+def test_an_issue_opened_from_a_moved_picture_names_that_picture():
+    """이름 표에는 처음 연 번호만 있다 — 옮긴 가운데에서 연 이슈의 뒤로는 주소로 이름을 짓는다."""
+    r = _visit((AROUND, "", 2, INFO, "#12 둘레"), ("/issues/20", "", 4, "/issues/20/around", "#20 정보"))
+    assert r["seen"][1]["label"] == "#20 둘레" and "/issues/20/around" not in r["store"]["wd.stage.names"]
 
 
 def test_load_direct_hash_entry_points_to_decisions_with_prefix():
@@ -337,7 +405,7 @@ def test_face_go_hands_the_swap_before_replacing():
 # ── 다시 실린 면(새로 고침·뒤로 가기 — referrer 는 그대로인데 swap 은 지워졌다, 이슈 #20722) ─────────────
 
 def _again(*steps, nav=True):
-    """`_visit` 과 같은 걸음에 기록 칸 열쇠와 이동 꼴을 더한다 — 각 걸음 (칸, 이동 꼴, 경로, 조각, history.length, referrer, 이름[, 넘긴 걸음]).
+    """`_visit` 과 같은 걸음에 기록 칸 열쇠와 이동 꼴을 더한다 — 각 걸음 (칸, 이동 꼴, 경로, 조각, history.length, referrer, 이름[, 넘긴 걸음, 누른 뒤로 단추의 주소]).
     `nav` 가 거짓이면 Navigation API 가 없는 브라우저다. 걸음을 떠날 때 그 창의 `pagehide` 가 돈다."""
     js = ("var window;\nvar SRC = " + json.dumps(str(ui.STAGEBACK_JS)) + ";\n" + _DOC
           .replace("window = {WD_BASE: '/watchdog/c/a'};",
@@ -346,7 +414,7 @@ def _again(*steps, nav=True):
                    "  if (v.key) window.navigation = {currentEntry: {key: v.key}};"))
     for st in steps:
         v = {"key": st[0] if nav else None, "type": st[1], "path": st[2], "hash": st[3], "hlen": st[4], "ref": st[5], "name": st[6],
-             "via": st[7] if len(st) > 7 else None}
+             "via": st[7] if len(st) > 7 else None, "go": st[8] if len(st) > 8 else None}
         js += f"visit({json.dumps(v, ensure_ascii=False)});\n"
     return [b["label"] for b in _node(js + "console.log(JSON.stringify(seen));")]
 
@@ -396,3 +464,24 @@ def test_go_follows_the_named_place():
     ref = "https://h/watchdog/c/a/issues/12"
     assert _go(3, ref, "S.ref = '';\n") == {"back": 0, "replace": ["/watchdog/c/a/issues"], "prevented": 1, "shut": 0}
     assert _go(3, ref, "S.ref = '/merge';\n")["back"] == 1
+
+
+# ── 부모로 바꿔 간 면(이슈 #20806) — referrer 는 바뀌어 없어진 화면이다 ─────────
+
+# 그림을 주소로 바로 열고(밑에는 남의 기록 한 칸) 「‹ #12 정보」를 누른다
+_PIC = ("a", "navigate", AROUND, "", 2, "", "#12 둘레", None, INFO)
+
+
+@pytest.mark.parametrize("nav", [True, False])
+def test_a_parent_reached_by_replace_is_as_if_entered_directly(nav):
+    """바꿔 간 정보 면의 뒤로는 서버가 그린 부모다 — referrer 를 앞 화면으로 읽으면 history.back() 이 콘솔 밖으로 나간다. 새로 고쳐도 같다."""
+    got = _again(_PIC, ("a", "navigate", INFO, "", 2, AROUND, "#12 정보"), ("a", "reload", INFO, "", 2, AROUND, "#12 정보"), nav=nav)
+    assert got[1:] == ["이슈", "이슈"]
+
+
+@pytest.mark.parametrize("nav", [True, False])
+def test_the_hand_over_to_a_parent_does_not_outlive_the_next_page(nav):
+    """바꿔 가기가 닿지 않았으면(망 끊김 등) 나중에 링크로 온 같은 정보 면은 제 앞 화면(그림)을 말한다 — 다른 화면이 먼저 실려도 그렇다."""
+    assert _again(_PIC, ("b", "navigate", INFO, "", 3, AROUND, "#12 정보"), nav=nav)[-1] == "#12 둘레"
+    assert _again(_PIC, ("c", "navigate", "/merge", "", 3, AROUND, "머지 큐"), ("d", "navigate", INFO, "", 2, AROUND, "#12 정보"),
+                  nav=nav)[-1] == "#12 둘레"

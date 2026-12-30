@@ -6,7 +6,7 @@
 
 지키는 것:
 - 던지지 않는다. 장부에 적는 시간까지 `timeout` 안에 끝낸다. 한 번만 부르고 되풀이하지 않는다.
-- `stop` 은 다음 부름도 똑같이 질 때다: 곳이나 키를 못 쓴다, 연결이 안 된다, 다른 주소로 넘긴다, `STOPS` 의 HTTP 코드. 나머지 실패는 그 부름의
+- `stop` 은 다음 부름도 똑같이 질 때다: 곳이나 키를 못 쓴다, 곳이 쉰다(`ar_rest`), 오늘 쓸 돈을 다 썼다(`ar_day`), 연결이 안 된다, 다른 주소로 넘긴다, `STOPS` 의 HTTP 코드. 나머지 실패는 그 부름의
   일이라 `error` 만 찬다.
 - 남이 준 글은 다듬은 뒤에 키를 지운다. 다듬기 전에 지우면 글자 사이에 끼운 것이 빠지며 키가 다시 이어진다.
 - 추론 서버로 떠난 부름은 어떻게 끝나든 장부 한 줄이고 `sid` 는 `ar_ledger.SHORT` + `what` 이다. 못 적어도 부름은 지지 않는다."""
@@ -16,8 +16,10 @@ import threading
 import time
 
 import ar_conf
+import ar_day
 import ar_ledger
 import ar_relay
+import ar_rest
 import driver
 
 ANSWER_MAX = ar_relay.TAIL_MAX      # `Usage` 가 스트리밍 아닌 답에서 읽을 수 있는 크기다
@@ -157,6 +159,8 @@ def _book(row, sec):
     _BOOK.hold(row)
     if left := _BOOK.last(sec):
         print(f"[apirun] 금액 장부에 {left}줄을 아직 못 적었다 — {row}", file=sys.stderr, flush=True)
+    elif row["usd"]:
+        ar_day.look()
 
 
 def short(system, text, *, what, model, effort, timeout):
@@ -174,9 +178,11 @@ def _short(system, text, what, model, effort, timeout):
     except ar_conf.ConfError as e:
         why = f"이 모델을 지금 쓸 수 없다 — {e}"
         return driver.Short("", why, why, None, None)
+    if why := ar_rest.why(place.name) or ar_day.shut(place):
+        return driver.Short("", why, why, None, None)
     raw = json.dumps({"model": model, "stream": False, "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]})
     try:
-        body = ar_relay.model_body(raw.encode("ascii"), model_name=model, model=real, effort=effort, efforts=place.efforts_of(real),
+        body = ar_relay.model_body(ar_relay.asked(raw.encode("ascii")), model=real, effort=effort, efforts=place.efforts_of(real),
                                    extra={k: v for k, v in place.extra.items() if k not in ("stream", "stream_options")})
     except ar_relay.Refuse as e:
         return driver.Short("", e.why, "", None, None)
@@ -191,6 +197,8 @@ def _short(system, text, what, model, effort, timeout):
         return driver.Short("", why, why, None, None)
     answer, why, again, whole = _judge(c, late, timeout, place.key)
     use = {}
+    if answer:
+        ar_rest.ok(place.name)
     if whole:
         tap = ar_relay.Usage(False)
         tap.feed(c.data)

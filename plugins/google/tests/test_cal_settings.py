@@ -1,4 +1,4 @@
-"""달력 설정 둘(cal.overlay_personal·cal.work_id) — google 플러그인 설정 자리(⑥, 판 G #1022).
+"""달력 설정 셋(cal.overlay_personal·cal.work_id·cal.lead_min) — google 플러그인 설정 자리(⑥, 판 G #1022).
 
 `tests/test_defaults.py`·`tests/test_settings_page.py` 의 달력 건을 옮겼다. 판정의 주인은 그대로다 —
 `cal.overlay_personal` 은 `calsync.overlay_on`. `defaults.coerce` 는 그 판정과 동치일 뿐 대신하지 않는다.
@@ -33,13 +33,15 @@ def _vals(*keys):
 
 # ---- 자리 배선 ----------------------------------------------------------------
 
-def test_plugin_registers_the_two_cal_settings_with_their_groups():
-    """둘은 플러그인 그룹 「달력·동기화」(cal)에 선다 — 「달력 기본 뷰」(`cal.view`)는 판 3 에서 걷혔다.
+def test_plugin_registers_its_settings_with_their_groups():
+    """셋은 플러그인 그룹 「달력·동기화」(cal)에, 넷은 「지난번 이야기」(premeet)에 선다 — 「달력 기본 뷰」(`cal.view`)는 판 3 에서 걷혔다.
     플러그인 칸은 핵심 칸 뒤, 플러그인 그룹은 핵심 그룹 뒤다."""
     reg = ghelpers.register()
     got = [(s.key, s.group, g) for s, g in reg.settings]
     assert got == [("cal.overlay_personal", "cal", ("cal", "달력·동기화")),
-                   ("cal.work_id", "cal", ("cal", "달력·동기화"))]
+                   ("cal.work_id", "cal", ("cal", "달력·동기화")),
+                   ("cal.lead_min", "cal", ("cal", "달력·동기화")),
+                   *((f"premeet.{k}", "premeet", ("premeet", "지난번 이야기")) for k in ("on", "lead_min", "allday_at", "mail_days"))]
     # 콘솔이 실은 표에서: 핵심 칸 뒤, 핵심 그룹 뒤
     keys = defaults.keys()
     assert "cal.view" not in keys
@@ -55,7 +57,7 @@ def test_plugin_registers_the_two_cal_settings_with_their_groups():
 def test_factory_cal_equals_owner_defaults():
     f = defaults.factory()
     assert f["cal.overlay_personal"] is True
-    assert f["cal.work_id"] == ""
+    assert f["cal.work_id"] == "" and f["cal.lead_min"] == 15
 
 
 def test_overlay_truthiness_is_explicit_zero_only():

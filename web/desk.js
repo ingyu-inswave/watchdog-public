@@ -10,7 +10,7 @@
    `web/pane.js`(`window.wdPane`, 이슈 #20200 판 2)에 있다 — 이 파일 앞에 이어 붙어 실린다(`ui.DESK_JS_URL`). */
 (function(){
   var D=window.wdDesk=window.wdDesk||{};
-  var WP=window.wdPane, rel=WP.pure.rel, pathOf=WP.pure.pathOf, menuPath=WP.pure.menuPath, keyOf=WP.pure.keyOf, apart=WP.pure.apart;
+  var WP=window.wdPane, rel=WP.pure.rel, pathOf=WP.pure.pathOf, menuPath=WP.pure.menuPath, keyOf=WP.pure.keyOf, apart=WP.pure.apart, aroundNo=WP.pure.aroundNo;
   var labelOf=WP.pure.labelOf, anchorOf=WP.pure.anchorOf, anchorEl=WP.pure.anchorEl, unwindCore=WP.pure.unwindCore;
 
   /* ── 순수 판정 ── */
@@ -37,14 +37,14 @@
     return false;
   }
 
-  /* 이슈 한 건 주소의 번호(문자열). 이슈 한 건이 아니면 null */
-  function gIssueNo(url){ var m=/^\/issues\/(\d+)(\/|$)/.exec(pathOf(url));return m?m[1]:null; }
+  /* 이슈 한 건 주소의 번호(문자열). 이슈 한 건이 아니면 null — 이슈 둘레(#20806)도 null 이다. 가운데가 옮겨 다녀 그 번호의 탭이 아니다 */
+  function gIssueNo(url){ var m=aroundNo(url)?null:/^\/issues\/(\d+)(\/|$)/.exec(pathOf(url));return m?m[1]:null; }
 
-  /* 칸 열쇠는 갈려도 화면 하나인 주소의 이름(없으면 '') — 이슈 화면의 안쪽 탭(작업·끝남·만든 순은 `/issues`, 스카이라인만 `/skyline`)과
-     일정의 상세(`/calendar/event/<id>`). 앞 칸에서 바뀐다(이슈 #20682) */
+  /* 칸 열쇠는 갈려도 화면 하나인 주소의 이름(없으면 '') — 이슈 화면의 안쪽 탭(작업·끝남·만든 순은 `/issues`, 스카이라인은 `/skyline`,
+     최근 2주는 `/river`)과 일정의 상세(`/calendar/event/<id>`). 앞 칸에서 바뀐다(이슈 #20682) */
   function screenOf(url){
     var p=pathOf(url);
-    if(p==='/'||p===/*app*/'/issues'||p===/*app*/'/skyline')return 'issues';
+    if(p==='/'||p===/*app*/'/issues'||p===/*app*/'/skyline'||p===/*app*/'/river')return 'issues';
     return p===/*app*/'/plan'||p.indexOf(/*app*/'/calendar/event/')===0?'plan':'';
   }
 
@@ -55,20 +55,26 @@
      「2~3칸 묶음에 들었나」다. 지금 칸이 아닌 이슈 칸은 다른 번호로 빌리지 않는다(결정 20156.14). 이슈가 아니면 판 1 규칙 그대로다 */
   function decide(tabs, frontId, url, how, menu){
     tabs=tabs||[];
-    var u=rel(url), no=gIssueNo(u), front=find(tabs, frontId);
+    var u=rel(url), no=gIssueNo(u), pic=aroundNo(u), front=find(tabs, frontId), mate=!!front&&!!(gIssueNo(front.url)||aroundNo(front.url));
     function numbered(t){ return gIssueNo(t.url)===no; }
+    function pictured(t){ return aroundNo(t.url)===pic; }
     if(how==='behind'){                                   /* 이슈는 같은 번호, 그 밖은 주소가 같은 탭(지금 칸이어도) */
-      var open=latest(tabs, no?numbered:function(t){ return rel(t.url)===u; });
+      var open=latest(tabs, no?numbered:pic?pictured:function(t){ return rel(t.url)===u; });
       return open?{act:'flash', id:open.id}:{act:'new', behind:true};
     }
     var NEW={act:'new', behind:false};
     var inner=!!front&&!!screenOf(u)&&screenOf(u)===screenOf(front.url), rail=how==='menu';
     if(how!=='menu'&&isMenuPress(u, menu))how='menu';
+    if(pic){                                              /* 이슈 둘레 — 이슈에서 부르면 그 칸에서 열린다(뒤로 한 번이 그 이슈다). 뒤의 이슈 칸은 안 빌린다 */
+      if(mate)return front.dirty?NEW:{act:'stay', id:front.id, behind:false};
+      var seen=latest(tabs, pictured);
+      return seen?{act:'front', id:seen.id, behind:false}:NEW;
+    }
     if(no){
       var mine=front&&numbered(front)?front:latest(tabs, numbered);
       if(mine&&mine===front)return {act:front.dirty?'front':'stay', id:front.id, behind:false};   /* 쓰던 글이면 면을 안 바꾼다(10절 물음 1) */
       if(mine)return {act:how==='menu'||rel(mine.url)===u||/^\/issues\/\d+$/.test(u)||mine.dirty?'front':'nav', id:mine.id, behind:false};
-      if(front&&gIssueNo(front.url)&&!front.multi)return front.dirty?NEW:{act:'stay', id:front.id, behind:false};   /* 쓰던 글 보호(판단 6) */
+      if(mate&&!front.multi)return front.dirty?NEW:{act:'stay', id:front.id, behind:false};   /* 쓰던 글 보호(판단 6) */
       return NEW;   /* 뒤의 이슈 칸은 빌리지 않는다 — 열어 둔 이슈가 말없이 빠진다(결정 20156.14) */
     }
     if(inner&&!rail)return front.dirty?NEW:{act:'stay', id:front.id, behind:false};          /* 같은 열쇠의 다른 칸이 있어도 안 빌린다 */
@@ -375,10 +381,17 @@
     if(out.length&&out.length>=ids.length)out=out.slice(0, -1);
     return {ids:out, kept:kept};
   }
+  /* 같은 이슈 둘레인가(#20806) — 그림이 서기 전에 제 주소에 자리(`#c=…`)를 적는다. 그것을 떠난 주소로 쌓으면 뒤로 한 번이 헛돈다 */
+  function sameAround(a, b){ var no=aroundNo(a); return no!==null&&no===aroundNo(b); }
+  /* 위층 주소의 길 — `topOf` 가 쓴다 */
+  function topPath(u){
+    var m=/^\/issues\/(\d+)\//.exec(pathOf(u));
+    return m&&!popKey(u, [])?/*app*/'/issues/'+m[1]:u;
+  }
   /* 창으로 떼기의 창 이름 열쇠 — 서버 `desk.screen_key` 와 같은 규칙(칸 열쇠 keyOf 와 달리 첨부·리포트와 메뉴 밖 경로는 null) */
   function popKey(url, menu){
     var p=pathOf(url), best=null;
-    if(/^\/issues\/\d+(\/talk)?$/.test(p))return 'issue';
+    if(/^\/issues\/\d+(\/(talk|around))?$/.test(p))return 'issue';
     if(/^\/issues\/\d+\//.test(p))return null;
     if(p==='/')return /*app*/'/issues';
     for(var i=0;i<(menu||[]).length;i++){
@@ -456,7 +469,7 @@
           downloading:downloading, keyOf:keyOf, apart:apart, seatKey:seatKey, labelOf:labelOf, restorable:restorable, decide:decide, insertAt:insertAt, nextFront:nextFront,
           pickRest:pickRest, fitOf:fitOf, anchorOf:anchorOf, anchorEl:anchorEl, turnWhy:turnWhy, turnStep:turnStep,
           gTidy:gTidy, gAt:gAt, gNum:gNum, gStep:gStep, gNth:gNth, gShown:gShown, gCands:gCands, gOpenAt:gOpenAt,
-          gMove:gMove, gDetach:gDetach, gAttach:gAttach, gShrink:gShrink, gDrop:gDrop, gFromOld:gFromOld, bulkPick:bulkPick, popKey:popKey,
+          gMove:gMove, gDetach:gDetach, gAttach:gAttach, gShrink:gShrink, gDrop:gDrop, gFromOld:gFromOld, bulkPick:bulkPick, popKey:popKey, topPath:topPath, sameAround:sameAround,
           CAP:CAP, MAX:MAX, MIN_W:MIN_W};
 
   /* 대화 주소 — `/secretary/<n>` 은 이슈 대화와 같은 화면이다(이슈 #20111 결정 12). 조수 대화는 보통 칸에 선다 — 칸을 덮던 조수 칸은
@@ -549,6 +562,7 @@
   function nameOf(t){
     var w=win(t), d=null;
     try{ d=w&&w.document; }catch(e){ d=null; }
+    if(aroundNo(t.url))return labelOf(t.url, menu);          /* 이슈 둘레 — 이름은 지금 가운데다(주소가 든다) */
     var m=ISSUE_RE.exec(pathOf(t.url));
     if(m){
       var ti='';
@@ -668,7 +682,7 @@
     if(list.join()===asks.join())return;
     asks=list;draw();
   };
-  function asked(t){ var m=ISSUE_RE.exec(pathOf(t.url)); return !!m&&asks.indexOf(+m[1])>=0; }
+  function asked(t){ var m=aroundNo(t.url)?null:ISSUE_RE.exec(pathOf(t.url)); return !!m&&asks.indexOf(+m[1])>=0; }
   /* 뒤 대화 칸의 신호(#20156 판 2) — 상태 표시줄이 받은 `turns`({"<이슈 번호>": {sid, state, n}})를 넘긴다(객체일 때만, 못 지은 답 null 은 안 넘긴다).
      마지막 지도를 들고 있다가 대화 칸이 안 보이게 되는 순간 그 이슈 값을 t.mark 에 적고(arrange), 뒤에 있는 동안 받은 값과 견줘 까닭이 서면
      「새 변경」과 t.why 를 단다. 적어 둔 값이 없는 뒤 칸(셸이 새로 읽혔거나 뒤에서 열었다)은 받은 지도를 기준으로 적기만 한다(turnStep).
@@ -1130,11 +1144,9 @@
   }
   /* 위층에 적을 주소 — 서버가 셸을 내는 주소여야 새로 읽어도 셸이 돌아온다. 질의 `desk=1` 이 셸 표지라 어느 화면이든 늘 단다(이슈 #20219) —
      안 달면 F5 나 배포 뒤 셸이 스스로 새로 읽을 때 칸 줄이 사라진다. 이슈 하위 주소(첨부·리포트 등)는 칸 안에서는 그 이슈 칸에 머물지만
-     셸 허용 목록 밖이라(`desk.screen_key`: 상세·대화 면만) 위층에는 그 이슈 상세를 적는다 */
+     셸 허용 목록 밖이라(`desk.screen_key`: 상세·대화 면·이슈 둘레만) 위층에는 그 이슈 상세를 적는다(topPath) */
   function topOf(u){
-    var m=/^\/issues\/(\d+)\/(.*)$/.exec(pathOf(u));
-    if(m&&m[2]!=='talk')u=/*app*/'/issues/'+m[1];
-    var x=new URL(u, location.origin);
+    var x=new URL(topPath(u), location.origin);
     x.searchParams.set('desk','1');
     return x.pathname+x.search+x.hash;
   }
@@ -1328,7 +1340,7 @@
   /* 이동이 끝났다(섰거나 못 열었거나) — 칸 기록을 그 주소로 맞춘다. 못 연 칸의 뒤로는 앞 주소다(앞 문서가 쌓은 것은 버린다) */
   function arrive(t, u){
     if(u!==null&&u!==t.url){
-      if(t.mode!=='back'&&t.mode!=='swap'&&t.url)leaveUrl(t);          /* swap — 조수 대화끼리 옮기기는 기록을 안 쌓는다(결정 14) */
+      if(t.mode!=='back'&&t.mode!=='swap'&&t.url&&!sameAround(t.url, u))leaveUrl(t);          /* swap — 조수 대화끼리 옮기기는 기록을 안 쌓는다(결정 14) */
       t.url=u;t.key=keyOf(u, menu);
     }
     if(t.fail)t.past=[];
@@ -1352,6 +1364,7 @@
     if(u===t.url)return;
     if(how==='push')leaveUrl(t);
     t.url=u;
+    if(aroundNo(u)&&t.name!==labelOf(u, menu)){ t.name=labelOf(u, menu); if(t.frame)t.frame.title=t.name; draw(); }          /* 이슈 둘레의 가운데가 바뀌었다 */
     navGo(t, how);
     if(t.id===frontId)sync();
     save();
@@ -1912,7 +1925,20 @@
     else{ arrange();draw();save();cap(); if(held){ var ft=tabById(frontId); rove(ft||tabs[Math.min(k, tabs.length-1)]); } }        /* 탭 줄에서 키로 닫은 뒤 칸 — 포커스는 탭 줄의 지금 칸 탭에 남는다(판단 94 — 테두리가 곧 탭 줄 키의 대상이라 다른 묶음 탭으로 가지 않는다) */
     navTidy();
   }
-  function strike(t){ drop(t);shed(t); if(t.frame)t.frame.remove(); t.frame=null; peel(t, 'pb'); peel(t, 'pf'); }
+  /* 칸이 셸에 그린 `;` 표지를 거둔다(이슈 #20799) — 칸이 통째로 사라지면 그 칸의 키 층은 못 거두니 셸이 제 것을 지운다. `mine` 이면 부른 칸의
+     키 층이 이미 거두는 중이라 되부르지 않는다 */
+  function hintSweep(mine){
+    if(!mine)tabs.forEach(function(t){ var k=(win(t)||{})._kb0; if(k&&k.hintsOff)k.hintsOff(); });
+    var x=document.querySelectorAll('.hkhint'),i;
+    for(i=0;i<x.length;i++)x[i].remove();
+    document.body.classList.remove('hinting');
+  }
+  window.wdHintSweep=hintSweep;
+  function hintOut(){ if(document.body.classList.contains('hinting'))hintSweep(); }
+  document.addEventListener('pointerdown', hintOut, true);
+  window.addEventListener('resize', hintOut);
+  window.addEventListener('scroll', hintOut, true);
+  function strike(t){ hintOut(); drop(t);shed(t); if(t.frame)t.frame.remove(); t.frame=null; peel(t, 'pb'); peel(t, 'pf'); }
   /* 탭 줄 안에서 포커스만 옮긴다(판단 50) */
   function rove(t){ tabs.forEach(function(x){ x.el.tabIndex=x===t?0:-1; }); if(pickEl)pickEl.tabIndex=t===PICK?0:-1; t.el.focus(); reveal(t); }
   /* 사람이 닫는다(닫기 단추·가운데 클릭·Delete) — 쓰던 글이 있으면 묻는다(판단 13). Esc 는 「닫지 않기」다 */
@@ -2307,6 +2333,12 @@
   var NAV_KEY='wd.desk.nav', NAV_MAX=50, HOP_WAIT=1500;          /* Chrome 은 창 하나에 50칸까지 두고 앞엣것부터 버린다 */
   var V=[], vAt=0, vOff=0, navOn=false, hush=0, vHop=null, vOut=0, frameNo=0, going=0, unloading=0;
   function depthOf(t){ return unwind(t, Infinity).took; }
+  /* 칸 문서가 제 바로 아래 단계의 앱 경로를 묻는다 — `wdStage.under` 와 같은 약속이다. 이슈 둘레(#20806)가 새로 실린 뒤 앞 가운데로 돌아갈 때 쓴다.
+     한 화면씩은 칸 창의 기록이 진짜라 답하지 않는다 */
+  D.under=function(w){
+    var t=SOLO?null:byWin(w), r=t&&win(t)===w?unwind(t, 1):null;
+    return r&&r.took?pathOf(r.p?r.p.href:r.u):'';
+  };
   /* 지금 자리 — 옮기는 중이면 갈 곳이다. 되돌리는 중(back)은 더미를 이미 꺼냈고 바꿔 끼우는 것(swap)은 깊이가 그대로다 */
   function hereNow(){
     var t=tabById(frontId), fwd;
@@ -2897,6 +2929,7 @@
   function blocked(){
     return !!((askBox&&askBox.open)||(menuEl&&menuEl.isConnected&&!menuEl.hidden)||(D.bar&&D.bar.isOpen&&D.bar.isOpen())||dialogOn());
   }
+  D.blocked=blocked;          /* 조수 고르기 키(web/secwin.js `pick`)가 같은 판정으로 비킨다 */
   /* 키 쓴 날(설계 6.6) — 지금 칸 문서의 키 층이 같은 날 한 번만 보낸다 */
   function used(name){ try{ var w=win(tabById(frontId)||(pickAt&&tabById(pickAt.prev))); if(w&&w._keyActs)w._keyActs.used(name); }catch(e){} }
   function groupKey(e, tabEl){
@@ -2997,7 +3030,7 @@
       /* s — 상태 표시줄(#20109)은 셸 것이라 칸으로 넘기지 않는다. 단축키 끔은 앞 칸에 키 층(`_hk`)이 없는 것으로 안다. 반복은 버린다 — 칸에서
          s 를 누르고 있으면 판이 포커스를 쥔 뒤의 반복이 여기로 와 다시 닫는다 */
       if(c==='s'&&!mod&&!e.altKey&&D.bar&&D.bar.here()&&(win(tabById(frontId))||{})._hk){ e.preventDefault(); if(!e.repeat)D.bar.toggle(); return; }
-      var fwd=(!mod&&!e.altKey&&(c==='g'||c==='/'||c==='?'||((c==='p'||c==='y')&&!e.repeat)))||(mod&&!e.altKey&&!e.shiftKey&&c==='k')
+      var fwd=(!mod&&!e.altKey&&(c==='g'||c==='/'||c==='?'||c===';'||((c==='p'||c==='y')&&!e.repeat)))||(mod&&!e.altKey&&!e.shiftKey&&c==='k')
         ||(!mod&&e.altKey&&/^(Equal|Minus|NumpadAdd|NumpadSubtract)$/.test(e.code||''));   /* 대화 줄 간격(#20662) */
       if(!fwd)return;
       e.preventDefault();

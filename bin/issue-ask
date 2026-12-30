@@ -5,7 +5,10 @@
         --bg "<배경 한 줄>" [--bg "<다음 줄>" …] [--see "<라벨> => <주소|파일 절대경로[:줄|#닻]>" …] \\
         --opt "<보기> => <고르면 생기는 일>" --opt "<보기> => <고르면 생기는 일>" [--opt …] \\
         --pick <권하는 보기 번호> --why "<권하는 이유>" [--wait] \\
-        [--note "<사람에게 알릴 말>" …] [--dry-run]
+        [--kind fork|outside|launch|screen|method] [--note "<사람에게 알릴 말>" …] [--dry-run]
+
+    되돌릴 수 있는 물음이면 --kind 를 단다(이슈 #20794). 출력 첫 줄이 「정했다」면 관제소가 권하는 보기로 정한 것이니 이어 가고,
+    「물었다」면 지금처럼 답을 기다린다. 정할지 물을지는 관제소 설정이 고른다.
 
     짧은 되묻기(「어느 사이트인가요?」처럼 답만 들으면 되는 물음)는 한 줄로 올린다(이슈 #20153):
         issue-ask <이슈번호> --short "<물음>" [--bg "<배경 한 줄>" …] [--opt "<보기>" --opt "<보기>" …] \\
@@ -17,6 +20,9 @@
 
     「위임대기」 이슈(위임 처분으로 등록만 해 둔 것)를 띄워도 되는지 승인받을 때도 같다. 번호는 여럿을 한 카드로 묻는다(이슈 #20693):
         issue-ask <이슈번호> --approve launch --issues <번호,번호,…> [--title "<제목>"] [--goal …] --bg "<왜 지금 띄우나>" [--bg …]
+
+    폰에서 녹음한 것을 이슈로 옮긴 뒤 지워도 되는지 승인받을 때도 같다(이슈 #20838). 승인이 오면 `thoughts --delete <이슈>.<순번>` 으로 지운다:
+        issue-ask <이슈번호> --approve thoughts --ids <id,id,…> [--title "<제목>"] [--goal …] --bg "<왜 지워도 되나>" [--bg …]
 
     판 밖 등록이면 수치 칸을 함께 준다(제목 머리에 [판 밖 등록] 이 붙는다):
         --register --size <S|M|L> --spots <고칠 자리 수> \\
@@ -47,33 +53,48 @@
             선다. 파일 뒤에 `:<줄>`(그 줄로 가는 `#L<줄>`) 이나 `#<닻>`(설계서 머리글 주소)을 붙이면 그 자리로 간다.
             결정 글이 사람이 미리 알아야 하는 것(설계서의 절·문단, 코드의 파일·함수)을 언급하면 그 자리로 가는
             --see 를 단다 — 파일 전체나 설계서 전체 링크로 대신하지 않는다.
+            이슈 본문의 한 절이면 `/issues/<번호>#<절 이름>` 이다(예: "보낼 글 => /issues/12#보낼 글"). 사람은 카드를 떠나지 않고 그 절만
+            펼쳐 읽는다. `#` 없이 이슈만 적어도 라벨이 본문의 절 이름과 같으면 그 절로 잇는다. 적은 절이 본문에 없으면 올리지 않고 있는
+            절을 알려 준다.
   --bg      배경 한 줄. 줄마다 한 문장 — 결정 카드에서 줄마다 한 칸으로 선다. 왜 지금 묻는지, 어디서 봤는지,
             왜 이 판 밖인지를 줄을 나눠 적는다.
   --opt     보기 하나. 「=>」 앞이 보기, 뒤가 고르면 생기는 일이다. 둘 이상.
   --pick    권하는 보기 번호. --wait 가 없으면 이 번호가 기본값이라 답이 없으면 기한 뒤 이 보기로 확정된다.
   --why     권하는 이유 한 줄.
   --wait    기본값 없이 사람 답을 기다린다 — 눈 승인, 되돌리기 어려운 실행 승인, 합격선·원칙·규칙·예외 결정.
+  --kind    물음의 종류 — fork(설계 갈림길)·outside(판 밖 등록)·launch(이슈 띄우기)·screen(화면 세부)·method(동작 방식).
+            --wait·--short·--approve·--register 와 함께 쓰지 않는다. --register 는 저절로 outside 로 올라간다.
+            합격선, 승인, 원칙·규칙·예외, 되돌리기 어렵거나 바깥에 닿는 실행에는 달지 않는다.
+            outside·launch 는 권하는 보기의 머리(「 => 」 앞)를 「이 판에서 이어서 고친다」·「후속 이슈로 등록하고 이 판 머지
+            뒤 바로 띄운다」·「후속 이슈로 등록만 해 둔다」·「기록만 남긴다」 가운데 하나로 적는다 — 그 밖의 글은 뜻을
+            짐작하지 않고 묻는다.
   --note    사람에게 알릴 말 한 줄(여러 번). 결정 바로 앞 줄로 남아 카드의 「세션이 함께 남긴 글」에 선다 — 만들 것,
             안 할 것, 고친 사실, 답하기 전에 알아 둘 것.
   --approve 사람의 승인을 청한다. design 은 만들기 전에 방법을, merge 는 원래 코드에 합치기(머지) 전에 만든 것을, launch 는
-            「위임대기」 이슈를 세션이 띄워도 되는지 묻는다. 제목 머리에 [설계 승인]·[머지 승인]·[띄우기 승인] 이 붙고, 권하는 보기도 기본값도 없이 답을 기다린다. 사람이 관제소 화면에서 고른
+            「위임대기」 이슈를 세션이 띄워도 되는지, thoughts 는 폰에서 녹음한 것을 지워도 되는지 묻는다. 제목 머리에 [설계 승인]·
+            [머지 승인]·[띄우기 승인]·[녹음 지우기 승인] 이 붙고, 권하는 보기도 기본값도 없이 답을 기다린다. 사람이 관제소 화면에서 고른
             「승인한다」만 승인이다 — 세션이 issue-answer 로 답해도 승인이 되지 않는다. --opt·--pick·--why·--wait·--short·
             --register 와 함께 쓰지 않는다. --title 을 안 주면 정해진 제목이 선다.
   --branch  --approve merge 로 승인받을 브랜치(꼭 준다). merge-request 에 줄 이름과 같아야 한다.
   --repo    그 브랜치의 저장소 키. 안 주면 merge-request 와 같은 판별로 브랜치가 있는 등록 저장소를 고른다.
   --issues  --approve launch 로 승인받을 이슈 번호(꼭 준다, 쉼표로 여럿). 관제소가 번호와 제목을 카드에 「띄울 것」 줄로 적는다. 승인이
             오면 그 번호만 issue-launch 로 한 번씩 띄울 수 있다.
+  --ids     --approve thoughts 로 승인받을 녹음의 id(꼭 준다, 쉼표로 여럿, 20건까지). `thoughts` 가 찍는 서른두 자리다. 관제소가 녹음한 때를
+            카드에 「지울 것」 줄로 적고 그 녹음만 보이는 화면을 잇는다. 녹음의 글은 카드에 옮겨 적지 않는다.
   --size    판 밖 일의 크기 S·M·L.
   --spots   고칠 자리(파일·함수) 수.
   --impact  안 하면 생기는 일 — 빈도와 영향(예: 「보류 행이 있을 때마다 다음 차례를 잘못 읽는다」).
   --basis   실측(로그·DB·재현으로 센 값) 또는 추정.
   --evidence 수치의 근거 한 마디(예: 「12-04 큐 로그 3번」).
+  --no-look "<까닭>"  올리기 전 화면 점검을 건너뛴다. 이 명령은 카드에 단 시안·캡처·내 포트 주소를 폰 폭(390)으로 열어 보고, 문서 오류·빈 화면·
+            빈 iframe·깨진 그림이 있으면 올리지 않는다(이슈 #20827). 일부러 비운 자리일 때만 까닭을 적어 쓴다.
   --dry-run 조립한 한 줄과 카드에 설 배경 줄만 찍고 올리지 않는다. 관제소에 닿지 못하면 목적 물려받기를 건너뛰고
             그 사실을 찍는다.
 
 묶음 결정(spec·plan 승인 묶음)은 이 명령 밖이다 — `issue-log` 로 올린다(watchdog:session-report ⑤).
 결정을 올린 뒤 멈출 때 표식은 `issue-wait-decision <이슈번호>` 다."""
 import argparse
+import http.client
 import importlib.machinery
 import importlib.util
 import json
@@ -95,8 +116,9 @@ def _parser():
     p = _Parser(prog="issue-ask", add_help=False)
     p.add_argument("issue", type=int)
     p.add_argument("--short")
-    p.add_argument("--approve", choices=("design", "merge", "launch"))
+    p.add_argument("--approve", choices=("design", "merge", "launch", "thoughts"))
     p.add_argument("--issues", default="")
+    p.add_argument("--ids", default="")
     p.add_argument("--branch", default="")
     p.add_argument("--repo", default="")
     p.add_argument("--title")
@@ -107,6 +129,7 @@ def _parser():
     p.add_argument("--pick", type=int)
     p.add_argument("--why")
     p.add_argument("--wait", action="store_true")
+    p.add_argument("--kind")
     p.add_argument("--note", action="append", default=[])
     p.add_argument("--register", action="store_true")
     p.add_argument("--size", default="")
@@ -114,8 +137,21 @@ def _parser():
     p.add_argument("--impact", default="")
     p.add_argument("--basis", default="")
     p.add_argument("--evidence", default="")
+    p.add_argument("--no-look", default="")
     p.add_argument("--dry-run", action="store_true")
     return p
+
+
+def _check_kind(p, a):
+    """`--kind` 를 올리기 전에 거른다 — 종류 이름과, 사람이 답해야 하는 꼴(`--wait`·`--short`·`--approve`)·`--register` 와의 겹침."""
+    import settle
+    if a.kind not in settle.KINDS:
+        p.error(f"--kind 는 {'·'.join(settle.KINDS)} 중 하나다 — 「{a.kind}」 은 모르는 종류다")
+    if a.register:
+        p.error("--kind 는 --register 와 함께 못 쓴다 — 판 밖 등록은 저절로 outside 로 올라간다. --kind 를 빼라")
+    extra = [f for f, v in (("--wait", a.wait), ("--short", a.short is not None), ("--approve", a.approve)) if v]
+    if extra:
+        p.error(f"--kind 는 {', '.join(extra)} 와 함께 못 쓴다 — 사람이 답해야 하는 물음이다. --kind 를 빼고 올린다")
 
 
 def parse_args(args):
@@ -123,6 +159,8 @@ def parse_args(args):
     여기서 가른다."""
     p = _parser()
     a = p.parse_args(args)
+    if a.kind is not None:
+        _check_kind(p, a)
     if a.approve:
         extra = [f for f, v in (("--opt", a.opt or None), ("--pick", a.pick), ("--why", a.why), ("--wait", a.wait or None),
                                 ("--short", a.short), ("--register", a.register or None), ("--size", a.size or None),
@@ -141,9 +179,17 @@ def parse_args(args):
             p.error("--approve launch 는 --issues 가 있어야 한다 — 띄울 이슈 번호를 쉼표로 준다")
         if a.approve != "launch" and a.issues:
             p.error("--issues 는 --approve launch 에만 쓴다")
+        if a.approve == "thoughts" and (a.branch or a.repo):
+            p.error("--branch·--repo 는 --approve merge 에만 쓴다 — 지울 녹음은 --ids 로 준다")
+        if a.approve == "thoughts" and not a.ids.strip():
+            p.error("--approve thoughts 는 --ids 가 있어야 한다 — 지울 녹음의 id 를 쉼표로 준다")
+        if a.approve != "thoughts" and a.ids:
+            p.error("--ids 는 --approve thoughts 에만 쓴다")
         return a
     if a.issues:
         p.error("--issues 는 --approve launch 에만 쓴다")
+    if a.ids:
+        p.error("--ids 는 --approve thoughts 에만 쓴다")
     if a.branch or a.repo:
         p.error("--branch·--repo 는 --approve merge 에만 쓴다")
     if a.short is None:
@@ -179,6 +225,51 @@ def _script(name):
 def _esq_view():
     """`bin/esq-view` 모듈 — 파일 경로 → 관제소 `/code` 보기 주소 변환(`resolve`)."""
     return _script("esq-view")
+
+
+def _issue_body(iid, resolved):
+    """그 이슈의 본문(`GET /api/issues/<번호>`) → (본문 또는 None, 못 읽은 까닭 또는 ''). 없는 이슈면 (None, '')."""
+    try:
+        with cli_request("issue-ask", f"/api/issues/{int(iid)}", timeout=15, resolved=resolved) as r:
+            return json.loads(r.read().decode("utf-8")).get("body") or "", ""
+    except urllib.error.HTTPError as e:
+        return None, "" if e.code == 404 else f"조회 실패 {e.code}"
+    except (urllib.error.URLError, OSError, ValueError, AttributeError) as e:
+        return None, f"관제소에 닿지 못했다: {e}"
+
+
+def section_items(items, resolved, read=_issue_body):
+    """이슈 본문의 절을 가리키는 `--see` 를 절 주소로 바꾼다(이슈 #20839) → (목록, 힌트 목록, 경고 목록). `/issues/<번호>#<절 이름>` 의 절이
+    본문에 없으면 힌트, 절 없이 이슈만 적었는데 라벨이 절 이름과 같으면 그 절로 잇는다. 본문을 못 읽으면 적은 대로 둔다(서버가 올릴 때 다시 본다)."""
+    import issuesec      # `ui` 를 싣는 모듈이라 --help 길에서는 안 싣는다
+    out, hints, warns, seen = [], [], [], {}
+    for k, v in enumerate(items or [], 1):
+        label, sep, target = (v or "").partition("=>")
+        label, target = label.strip(), target.strip()
+        base, _, frag = target.partition("#")
+        got = issuesec.ref(base.strip(), bases=(resolved[1] or "", cli_link(resolved[1] or ""))) if sep else None
+        if got is None or not (frag.strip() or label):
+            out.append(v)
+            continue
+        iid = got[0]
+        if iid not in seen:
+            seen[iid] = read(iid, resolved)
+        body, why = seen[iid]
+        if body is None:
+            if why and frag:
+                warns.append(f"--see {k}번째: #{iid} 본문을 읽지 못해 절이 있는지 못 봤다({why})")
+            out.append(f"{label} => {base.strip()}#{issuesec.PREFIX}{issuesec.slug(frag)}" if " " in frag.strip() else v)
+            continue
+        sid = issuesec.resolve(body, frag) if frag.strip() else issuesec.find(body, label)
+        if sid:
+            out.append(f"{label} => {base.strip()}#{sid}")
+            if not frag:
+                warns.append(f"--see {k}번째: 라벨이 #{iid} 본문의 절 이름과 같아 그 절로 이었다")
+        elif frag.strip() and sid is not None:
+            hints.append(f"--see {k}번째: " + issuesec.missing_line(label, iid, frag, body))
+        else:
+            out.append(v)          # 이슈 화면의 다른 자리(`#log12`·`#docs`)거나 절과 이름이 다른 라벨
+    return out, hints, warns
 
 
 def see_items(raw):
@@ -235,15 +326,24 @@ def prior_goal(iid, resolved):
     return goal, addr, len(rows), ""
 
 
-def build(a, *, goal="", require_goal=False, goal_from="", has_prior=False):
+def _see(a, resolved):
+    """`--see` → (목록, 힌트 목록). 경고는 여기서 찍는다. `resolved` 가 없으면(칸 조립만 볼 때) 이슈 본문은 안 읽는다."""
+    see, hints, warns = see_items(a.see)
+    if resolved:
+        see, more, said = section_items(see, resolved)
+        hints, warns = hints + more, warns + said
+    for w in warns:
+        print(w, file=sys.stderr)
+    return see, hints
+
+
+def build(a, *, goal="", require_goal=False, goal_from="", has_prior=False, resolved=None):
     """인자 → (결정 한 줄, 힌트 목록, 알릴 말 목록). `goal` 은 `--goal` 이 없을 때 앞 결정에서 물려받은 목적(`goal_from` 은
     그 결정 주소), `require_goal` 이면 둘 다 비었을 때 거절한다(물려받기를 해 본 `main` 만 켠다). `has_prior` 는 그 이슈에
     앞 결정이 있었나 — 거절 말을 가른다."""
     import decisions    # 무거운 모듈이라 --help 길에서는 안 싣는다
     if a.short is not None:
-        see, see_hints, warns = see_items(a.see)
-        for w in warns:
-            print(w, file=sys.stderr)
+        see, see_hints = _see(a, resolved)
         text, hints = decisions.compose_short(ask=a.short, bg=a.bg, opts=a.opt, goal=_given_goal(a) or goal, see=see)
         return _with_notes(a, "" if see_hints else text, see_hints + hints)
     reg = ({"size": a.size, "spots": a.spots, "impact": a.impact, "basis": a.basis, "why": a.evidence}
@@ -251,9 +351,7 @@ def build(a, *, goal="", require_goal=False, goal_from="", has_prior=False):
     if not a.register and (a.size or a.spots or a.impact or a.basis or a.evidence):
         return "", ["--register: 수치 칸(--size·--spots·--impact·--basis·--evidence)은 판 밖 등록 결정에만 쓴다 — "
                     "판 밖 등록이면 --register 를 더한다"], []
-    see, see_hints, warns = see_items(a.see)
-    for w in warns:
-        print(w, file=sys.stderr)
+    see, see_hints = _see(a, resolved)
     given = _given_goal(a)
     if a.approve:
         text, hints = decisions.compose_approve(a.approve, title=a.title or "", bg=a.bg, goal=given or goal, see=see,
@@ -288,6 +386,12 @@ def _post(iid, text, token, base):
         pass
 
 
+def _look(a, text, notes, base):
+    """볼 것을 폰 폭으로 열어 본다(`seelook`, 이슈 #20827) — 안 보이는 자리가 있으면 여기서 끝난다(종료 코드 1)."""
+    import seelook
+    seelook.stop_if_bad(" — ".join([text, *notes]), base, a.no_look)
+
+
 def _check(iid, text, token, base):
     """결정이 거절될지 먼저 묻는다(`/log/check`, 로그도 결정도 안 남는다). 거절(422)은 `HTTPError` 로 올라간다. 이 길이 없는 옛
     콘솔(404)이면 지금까지처럼 그냥 올린다."""
@@ -300,11 +404,25 @@ def _check(iid, text, token, base):
             raise
 
 
+def _post_settle(iid, kind, text, token, base):
+    """정하는 길(`/settle`)로 올린다 → 콘솔이 답한 글(첫 낱말 「정했다」·「물었다」). 이 길이 없는 옛 콘솔(404)이면 None."""
+    try:
+        with cli_request("issue-ask", f"/issues/{iid}/settle", data={"token": token, "text": text, "kind": kind},
+                         method="POST", timeout=60, resolved=(token, base), headers=here_headers()) as r:
+            return r.read().decode("utf-8", "replace").strip()
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        return None
+
+
 def _post_approve(a, repo, text, token, base, *, check=False):
     """승인 카드를 올린다 → 콘솔이 답한 글. `check` 면 거절될지만 본다."""
     data = {"token": token, "kind": a.approve, "repo": repo, "branch": a.branch, "text": text}
     if a.approve == "launch":      # 다른 승인에는 안 싣는다 — API 구동기 상자의 중계표가 모르는 칸을 거절한다
         data["issues"] = a.issues
+    if a.approve == "thoughts":
+        data["ids"] = a.ids
     if check:
         data["check"] = "1"
     with cli_request("issue-ask", f"/issues/{a.issue}/approve-ask", data=data, method="POST", timeout=60,
@@ -333,10 +451,15 @@ def main(argv):
                   file=sys.stderr)
         else:
             sys.exit(f"목적을 물려받으려 앞 결정을 읽지 못했다({why}) — --goal 을 주거나 관제소에 닿을 때 다시 부른다")
-    text, hints, notes = build(a, goal=goal, require_goal=require, goal_from=addr, has_prior=n_prior > 0)
+    text, hints, notes = build(a, goal=goal, require_goal=require, goal_from=addr, has_prior=n_prior > 0, resolved=resolved)
     if hints:
         sys.exit("결정을 올리지 않았다 — 아래 칸을 고쳐 같은 명령으로 다시 불러라.\n"
                  + "\n".join(f"- {h}" for h in hints) + "\n칸 안내는 issue-ask --help")
+    kind = "outside" if a.register else a.kind
+    if kind:
+        import tracker
+        if tracker.is_secret_opts(tracker.parse_decision(text)["options"]):
+            sys.exit("--kind 는 비밀값 카드와 함께 못 쓴다 — 비밀값은 issue-secret 으로 청한다")
     if a.dry_run:
         print(text)
         for n in notes:
@@ -352,16 +475,25 @@ def main(argv):
         # 알릴 말이 먼저다 — 결정 바로 앞 같은 세션 줄이라야 카드의 「세션이 함께 남긴 글」에 선다(decisions.context_lines)
         if notes:                                  # 결정이 거절되면 알릴 말만 남고 다시 부를 때 겹친다(이슈 #20059)
             _post_approve(a, repo, text, token, base, check=True) if a.approve else _check(a.issue, text, token, base)
+        _look(a, text, notes, base)
         for n in notes:
             _post(a.issue, n, token, base)
         if a.approve:
             print(_post_approve(a, repo, text, token, base))
             return
+        if kind:
+            said = _post_settle(a.issue, kind, text, token, base)
+            if said is not None:
+                print(said)
+                print(f"{cli_link(base)}/issues/{a.issue}")
+                return
         _post(a.issue, text, token, base)
+        if kind:
+            print(f"물었다 #{a.issue}: 이 관제소에는 묻지 않고 정하는 길이 없어 카드로 올렸다 — 답을 기다려라")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace").strip()
         sys.exit(body if e.code == 422 else f"남기지 못했다 {e.code}: {body[:300]}")
-    except (urllib.error.URLError, OSError) as e:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         sys.exit(f"관제소에 닿지 못했다({base}): {e}")
     print(f"asked #{a.issue} — {cli_link(base)}/issues/{a.issue}")
 

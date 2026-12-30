@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 
 WRAPPER = Path(__file__).resolve().parents[1] / "bin" / "subexec-claude-run"
+# 다 쓴 뒤 이름을 바꾼다 — `>` 는 빈 파일부터 만들어, once 의 setsid 자식을 기다리는 쪽이 빈 글을 읽고 진다(이슈 #20845).
+STUB_RAN = '#!/bin/sh\necho "$@" > "$HOME/stub-ran.tmp"\nmv "$HOME/stub-ran.tmp" "$HOME/stub-ran"\n'
 ACCEPT = '--settings {"crossSessionInbound":"accept","permissions":{"deny":["AskUserQuestion"]}}'
 
 
@@ -26,7 +28,7 @@ def _run_once(home, label, extra=()):
     extra: 7·8번째 위치 인자(effort·perms, 이슈 #45) — 생략하면 옛 6인자 호출
     그대로라, 옛 호출자 하위 호환도 이 헬퍼를 지나는 테스트 전부가 잰다."""
     stub = home / "claude-stub"
-    stub.write_text("#!/bin/sh\necho \"$@\" > \"$HOME/stub-ran\"\n")
+    stub.write_text(STUB_RAN)
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     env = dict(os.environ, HOME=str(home), SUBEXEC_CLAUDE=str(stub))
     return subprocess.run(
@@ -116,7 +118,7 @@ def _run_bg(home, label, model="-", disp="-", effort="-", perms="-", resume="-",
     로 스텁을 그대로 이어받는다(once 처럼 setsid 로 안 뗀다) — `subprocess.run`
     이 돌아오면 스텁도 이미 끝나 있다."""
     stub = home / "claude-stub"
-    stub.write_text("#!/bin/sh\necho \"$@\" > \"$HOME/stub-ran\"\n")
+    stub.write_text(STUB_RAN)
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     env = dict(os.environ, HOME=str(home), SUBEXEC_CLAUDE=str(stub))
     return subprocess.run(
@@ -154,7 +156,7 @@ def test_eight_slot_call_still_works(tmp_path):
     """옛 콘솔(9번째 인자 없는 8칸 호출)도 그대로 받는다 — 머지와 배포 사이
     틈(판정 P23)."""
     stub = tmp_path / "claude-stub"
-    stub.write_text("#!/bin/sh\necho \"$@\" > \"$HOME/stub-ran\"\n")
+    stub.write_text(STUB_RAN)
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     env = dict(os.environ, HOME=str(tmp_path), SUBEXEC_CLAUDE=str(stub))
     (tmp_path / ".watchdog").mkdir()
@@ -317,3 +319,21 @@ def test_bad_allow_rules_are_refused(tmp_path):
                        env=dict(os.environ, HOME=str(tmp_path), SUBEXEC_CLAUDE=str(stub)), capture_output=True, text=True, timeout=10)
     assert p.returncode == 2 and "once" in p.stderr
     assert not (tmp_path / "stub-ran").exists()
+
+
+def test_once_carries_agent_and_session_id(tmp_path):
+    """열두·열세 번째 자리(이슈 #20731) — 확인자를 정의 이름과 미리 정한 번호로 띄운다."""
+    (tmp_path / ".watchdog").mkdir()
+    p = _run_once(tmp_path, "t-agent", extra=("-", "-", "-", "-", "-", "watchdog:independent-checker", SID))
+    assert p.returncode == 0, p.stderr
+    assert _wait_for(tmp_path / "stub-ran")
+    assert f"--agent watchdog:independent-checker --session-id {SID} -p hello" in (tmp_path / "stub-ran").read_text()
+
+
+def test_bad_agent_or_session_id_is_refused(tmp_path):
+    (tmp_path / ".watchdog").mkdir()
+    for i, bad in enumerate((("-", SID), ("a", "-"), ("a;b", SID), ("a", "0f0e0d0c"))):
+        assert _run_once(tmp_path, f"t-bad{i}", extra=("-", "-", "-", "-", "-", *bad)).returncode == 2, bad
+    p = subprocess.run([str(WRAPPER), "t-bg", _b64("hello"), str(tmp_path), "-", "bg", "-", "-", "-", "-", "-", "-", "a", SID],
+                       env=dict(os.environ, HOME=str(tmp_path), SUBEXEC_CLAUDE=str(tmp_path / "claude-stub")), capture_output=True, text=True, timeout=10)
+    assert p.returncode == 2 and "once" in p.stderr and not (tmp_path / "stub-ran").exists()

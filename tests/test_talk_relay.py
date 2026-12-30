@@ -215,6 +215,7 @@ def test_new_generation_after_lease_closes_wakes_as_before(monkeypatch):
     conn.commit()
     calls, agents_all, resume = _wake_spies(monkeypatch, new, listed=True)
     monkeypatch.setattr("os.path.isdir", lambda p: True)
+    monkeypatch.setattr(sessionchat.transcript, "path_sure", lambda s: f"/rec/{s}.jsonl")     # 기록이 없으면 이어 띄울 수 없다(이슈 #20808)
     code, obj = sessionchat.send(conn, iid, {"sid": [new], "text": ["이어"]}, [], agents={}, agents_err="",
                                  agents_all=agents_all, resume=resume, lookup=lambda s: None,
                                  post=lambda sock, body: None, sock_exists=lambda p: True)

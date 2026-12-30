@@ -45,8 +45,10 @@
 `RELAY_FRAG`·`parse_n`·`_cut_notice` 를 지우고 `handle_verdict` +
 `_already_judged`(재판정 거절 로직이 실제 자산이다)만 남겨라.
 """
+import collections
 import html
 import re
+import threading
 import urllib.parse
 
 import commits
@@ -123,6 +125,35 @@ def _verified_base(key, rows):
         spec = gitlog.repo_spec(key)
     except gitlog.NotFound:
         return None
+    return _once(("base", spec["path"], *((r.get("sha") or "").lower() for r in rows)), lambda: _range_base(spec, rows)) or None
+
+
+_GIT_MEMO = collections.OrderedDict()       # 커밋 번호로만 정해지는 git 답(이슈 #20853) — 한 회차를 그릴 때 링크와 파일 목록이 같은 것을 물었다
+_GIT_MEMO_MAX = 2048
+_GIT_LOCK = threading.Lock()
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _once(key, ask):
+    """`ask()` 의 답을 기억한다. 열쇠의 커밋 번호가 모두 전체 sha 이고 답을 얻었을 때만이다 — 줄인 번호는 뜻이 바뀔 수 있고, 못 얻은 답과
+    「부모가 없다」(빈 트리)는 커밋을 받아 오면 달라진다."""
+    if not all(_FULL_SHA.fullmatch(x) for x in key[2:]):
+        return ask()
+    with _GIT_LOCK:
+        if key in _GIT_MEMO:
+            _GIT_MEMO.move_to_end(key)
+            return _GIT_MEMO[key]
+    got = ask()
+    if got is not None and got != gitlog.EMPTY_TREE:
+        with _GIT_LOCK:
+            _GIT_MEMO[key] = got
+            while len(_GIT_MEMO) > _GIT_MEMO_MAX:
+                _GIT_MEMO.popitem(last=False)
+    return got
+
+
+def _range_base(spec, rows):
+    """`_verified_base` 의 git 물음 — 기준, 연속이 아니면 빈 글, 못 물었으면 None."""
     first, last = rows[0]["sha"], rows[-1]["sha"]
     # 저장소 뿌리(부모 없음)면 `first^` 가 해석 안 된다 — git 의 빈 트리를
     # 기준으로 쓴다(`committed_paths` 가 먼저 겪은 문제, 코드리뷰 Important-1).
@@ -143,7 +174,7 @@ def _verified_base(key, rows):
     except (gitlog.NotFound, gitlog.GitError):
         return None
     want = {(r.get("sha") or "").lower() for r in rows}
-    return base if got == want else None
+    return base if got == want else ""
 
 
 def range_url(rows):
@@ -177,9 +208,10 @@ def claimed_paths(report_html, limit=40):
     다만 **잡음은 비교를 죽인다**(#760 G2-5) — `<style>`·`<script>` 블록과
     태그(속성 안의 data: URI·링크 주소 포함)를 걷은 글자에서만 뽑고, 경로이거나
     소스 확장자인 것만 남긴다(`_SRC_EXTS`)."""
-    text = html.unescape(_TAG_RE.sub(" ", _BLOCK_RE.sub(" ", report_html or "")))
+    text = _TAG_RE.sub(" ", _BLOCK_RE.sub(" ", report_html or ""))
     seen, out = set(), []
-    for m in _PATH_RE.finditer(text):
+    # 글자 참조는 줄마다 푼다(이슈 #20853) — 리포트는 diff 를 통째로 실어 참조가 수만 개인데 앞의 몇 줄에서 `limit` 이 찬다. 경로도 참조도 줄을 안 넘는다
+    for m in (m for line in text.split("\n") for m in _PATH_RE.finditer(html.unescape(line))):
         v = m.group(0).strip("./")
         if v.lower().endswith((".png", ".jpg", ".gif", ".svg", ".css")):
             continue                      # 리포트 자신의 자원
@@ -217,11 +249,13 @@ def committed_paths(rows):
     if base is None:
         return []
     try:
-        spec = gitlog.repo_spec(key)
-        status = gitlog.name_status(spec["path"], [base, rows[-1]["sha"]])
+        path, last = gitlog.repo_spec(key)["path"], rows[-1]["sha"]
+        # 기준이 첫 커밋의 부모면 두 번호로 정해진다. 빈 트리면 기억하지 않는다
+        ask = lambda: tuple(sorted(gitlog.name_status(path, [base, last])))      # noqa: E731
+        return list(ask() if base == gitlog.EMPTY_TREE else
+                    _once(("files", path, rows[0]["sha"].lower(), last.lower()), ask))
     except (gitlog.NotFound, gitlog.GitError):
         return []
-    return sorted(status.keys())
 
 
 def _report_texts(conn, iid, rows):

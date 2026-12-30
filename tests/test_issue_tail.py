@@ -461,6 +461,48 @@ await b.close();
 """
 
 
+_LONG_JS = r"""
+import { chromium } from '__PW__';
+import fs from 'fs';
+const A = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), font = fs.readFileSync(A.font), b = await chromium.launch(), out = {};
+for (const w of [320, 344, 360, 375, 390, 412, 430, 480]) {
+  const ctx = await b.newContext({ viewport: { width: w, height: 844 }, hasTouch: true, isMobile: true, javaScriptEnabled: false }), page = await ctx.newPage();
+  await ctx.route('**/*', r => r.fulfill({ document: { contentType: 'text/html', body: A.html }, stylesheet: { contentType: 'text/css', body: A.css },
+    font: { contentType: 'font/woff2', body: font } }[r.request().resourceType()] || { status: 200, body: '' }));
+  await page.goto('http://t/issues/1');
+  out[w] = await page.evaluate(async () => { await document.fonts.ready;
+    const set = document.querySelector('.id-set').getBoundingClientRect(), at = (x, y) => document.elementFromPoint(x, y), y = set.top + 22;
+    // 값마다 가운데를 짚어 그 값이 나오면 보이는 것이다. 보이는 것의 오른쪽 끝이 「설정」을 넘으면 겹친다
+    const vals = [...document.querySelectorAll('.id-tail .iv')].filter(e => e.getClientRects().length).map(e => { const i = e.querySelector('.ivb').getBoundingClientRect(),
+      hit = at((i.left + i.right) / 2, y); return { v: e.dataset.v, seen: !!hit && e.querySelector('.ivb').contains(hit), left: i.left, right: i.right, w: i.width }; }).filter(x => x.seen);
+    return { shown: vals.map(x => x.v), over: Math.max(...vals.map(x => x.right)) - set.left, least: Math.min(...vals.map(x => x.w)),
+      set: !!at((set.left + set.right) / 2, y).closest('.id-set'), page: document.documentElement.scrollWidth - innerWidth }; });
+  await ctx.close();
+}
+console.log(JSON.stringify(out)); await b.close();
+"""
+
+
+@needs_browser
+def test_a_long_state_never_pushes_the_values_over_the_settings_button(conn, tmp_path, monkeypatch):  # noqa: F811
+    """폰에서 상태 글이 길면(「예약 · API 자리가 나면」) 44px 를 못 지키는 저장소가, 더 좁으면 담당까지 통째로 빠진다. 「설정」의 아이콘에는 아무것도 안 겹친다."""
+    monkeypatch.setattr(issues, "repo_facts", _REAL_FACTS)
+    repos.add(conn, "aa", github="x/y", base="main", label="proj")
+    iid = _mk(conn, "자리를 기다린다", size="S", tags="repo:aa,wait:api")
+    page = issues.render_issue_detail("T", iid)[1]
+    assert "예약 · API 자리가 나면" in page
+    (tmp_path / "p.json").write_text(json.dumps({"css": str(ui.CSS), "font": str(WD / "assets" / "msr.woff2"), "html": page}), encoding="utf-8")
+    js = tmp_path / "s.mjs"
+    js.write_text(_LONG_JS.replace("__PW__", PW + "/index.mjs"), encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=240)
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    for w, r in got.items():
+        assert r["over"] <= (12 if w == "320" else 0) and r["set"] and r["least"] >= 43.5 and r["page"] == 0, (w, got)
+    assert {w: r["shown"][3:] for w, r in got.items()} == {
+        "320": [], "344": [], "360": [], "375": ["owner"], "390": ["owner"], "412": ["owner"], "430": ["owner"], "480": ["owner", "repo"]}
+
+
 @needs_browser
 def test_side_is_redrawn_after_a_requirement_change_and_keeps_open_folds(tmp_path):
     """요건을 달고 떼면 옆 칸이 그 자리에서 다시 그려지고 펴 둔 접이가 이어진다(`web/req_card.js` `refresh`)."""

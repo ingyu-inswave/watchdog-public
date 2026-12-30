@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""폰에서 바로 녹음한 생각을 읽는다(이슈 #20744) — 세션이 「이번 주에 녹음한 생각을 정리해 줘」를 받았을 때 부른다.
+"""폰에서 녹음한 아이디어를 읽는다(이슈 #20744) — 세션이 「이번 주 아이디어를 정리해 줘」를 받았을 때 부른다.
 
-읽기만 한다. 고치고 지우는 것은 사람이 「녹음한 생각」 화면에서 한다. 콘솔에 묻지 않고 폴더를 바로 읽어 콘솔이 꺼져 있어도 된다."""
+읽을 때는 콘솔에 묻지 않고 폴더를 바로 읽어 콘솔이 꺼져 있어도 된다. 고치는 것은 사람이 「아이디어」 화면에서 한다.
+
+지우는 것은 사람이 카드에서 승인한 것뿐이다(`--delete`, 이슈 #20838). `issue-ask <이슈> --approve thoughts --ids <id>,<id>` 로 승인을 청하고,
+답이 오면 그 결정의 번호를 댄다. 무엇을 지우는지는 콘솔이 카드에서 읽는다 — 여기서 id 를 받지 않는다."""
 import argparse
 import datetime
 import json
 import os
 import sys
 import time
+import urllib.error
 
 WD = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, WD)
@@ -61,15 +65,41 @@ def _block(item):
     return f"## {time.strftime('%Y-%m-%d %H:%M', time.localtime(item['at']))}{length} · {item['id']}\n{body}\n"
 
 
+def _delete(decision):
+    token, base = config.cli_token()
+    if not token:
+        print("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)", file=sys.stderr)
+        return 1
+    try:
+        with config.cli_request("thoughts", "/thoughts/drop", data={"token": token, "decision": decision}, method="POST", timeout=60,
+                                resolved=(token, base)) as r:
+            print(r.read().decode("utf-8", "replace").strip())
+        return 0
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace").strip()
+        plain = e.headers.get_content_type() == "text/plain"
+        print(body if plain else "회의록 플러그인이 꺼져 있다 — 이 관제소에는 폰에서 녹음한 것이 없다" if e.code == 404
+              else f"지우지 못했다 {e.code}: {body[:300]}", file=sys.stderr)
+    except (urllib.error.URLError, OSError) as e:
+        print(f"관제소에 닿지 못했다({base}): {e}", file=sys.stderr)
+    return 1
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="watchdog thoughts", description="폰에서 바로 녹음한 생각을 오래된 것부터 찍는다")
+    ap = argparse.ArgumentParser(prog="watchdog thoughts", description="폰에서 녹음한 아이디어를 오래된 것부터 찍는다")
     ap.add_argument("--since", type=_day, metavar="YYYY-MM-DD", help="이 날 0시부터")
     ap.add_argument("--until", type=_day, metavar="YYYY-MM-DD", help="이 날 끝까지")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--delete", metavar="<이슈>.<순번>",
+                    help="사람이 이 결정에서 승인한 녹음을 지운다(issue-ask <이슈> --approve thoughts --ids … 로 청한다). 읽는 옵션과 함께 안 쓴다")
     args = ap.parse_args(argv)
+    if args.delete is not None:
+        if args.since or args.until or args.json:
+            ap.error("--delete 는 --since·--until·--json 과 함께 못 쓴다")
+        return _delete(args.delete)
     folder = config.enabled_plugin_dirs().get("meetings")
     if not folder:
-        print("회의록 플러그인이 꺼져 있다 — 이 관제소에는 녹음한 생각이 없다", file=sys.stderr)
+        print("회의록 플러그인이 꺼져 있다 — 이 관제소에는 녹음한 아이디어가 없다", file=sys.stderr)
         return 1
     sys.path.append(folder)
     start = _midnight(args.since) if args.since else float("-inf")
@@ -82,7 +112,7 @@ def main(argv=None):
     elif items:
         print("\n".join(_block(i) for i in items), end="")
     else:
-        print("그 사이에 녹음한 생각이 없다")
+        print("그 사이에 녹음한 아이디어가 없다")
     return 0
 
 

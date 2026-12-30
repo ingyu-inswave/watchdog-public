@@ -234,7 +234,7 @@ def _board(conn, now):
         data = pcs.read_state() or {}
         ts = data.get("ts")
         if isinstance(ts, (int, float)) and abs(now - ts) <= pcs.STATE_FRESH_S:
-            states = {p["name"]: {k: p.get(k) for k in ("kind", "err", "at", "last_ok_at", "sample")}
+            states = {p["name"]: {k: p.get(k) for k in ("kind", "err", "at", "last_ok_at", "sample", "way")}
                       for p in data.get("pcs") or () if p.get("kind")}
             return pcs.board(pcs.rows(conn), states, now, runs=pcs.live_runs(conn, now), busy_load=defaults.get(conn, "pc.busy_load"))
     return pcs.current_board(now)

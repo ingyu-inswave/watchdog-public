@@ -937,7 +937,9 @@ class RelayClient:
         self._link = link
         self._set("up", outside_url=link.outside)
         t0 = self._clock()
-        threading.Thread(target=self._monitor, args=(link, _token_fp()), name="relay-monitor", daemon=True).start()
+        # 견줄 지문은 맞잡을 때 쓴 토큰의 것이다 — 여기서 파일을 다시 읽으면 그 사이의 바뀜을 영영 못 본다(이슈 #20816)
+        threading.Thread(target=self._monitor, args=(link, relayproto.token_hash(token)), name="relay-monitor",
+                         daemon=True).start()
         try:
             link.run()
         finally:

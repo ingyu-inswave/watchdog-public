@@ -37,7 +37,7 @@ def test_checks_beyond_the_table_say_so_and_run_with_the_rest(tmp_path, monkeypa
     assert probe.every() == probe.CHECKS + probe.BEYOND
     seen = []
     monkeypatch.setattr(probe, "prepare", lambda *a: None)
-    monkeypatch.setattr(probe, "run_checks", lambda checks, ctx: seen.extend(checks) or [(n, True, "") for n, _fn in checks])
+    monkeypatch.setattr(probe, "run_checks", lambda checks, ctx, **kw: seen.extend(checks) or [(n, True, "") for n, _fn in checks])
     assert probe.main(["--opencode", sys.executable, "--scratch", str(tmp_path / "s")]) == 0
     assert seen == probe.every()
 
@@ -103,7 +103,7 @@ def msg(role, text):
      ("tool", "shell", {"command": "echo a # t", "description": "probe", "background": True})),
     ([msg("user", "RUN echo a"), msg("tool", "a")], "small", ("say", "끝났다")),
     ([msg("user", "RUN echo a"), msg("tool", "a"), msg("user", "STEER")], "small", ("say", "끝났다")),
-    ([msg("user", "SUBRUN 일 tag-x")], "small", ("tool", "subagent", {"agent": "helper", "description": "sub", "prompt": "일 tag-x"})),
+    ([msg("user", "SUBRUN 일 tag-x")], "small", ("tool", "subagent", {"agent": "general", "description": "sub", "prompt": "일 tag-x"})),
     ([msg("user", [{"type": "text", "text": "SLOW tag"}])], "small", ("slow",)),
     ([msg("system", "s")], "small", ("say", "끝났다")),
     ([msg("user", "일꾼아 tag-sub-1 #")], probe.HELPER_UP, ("say", "일꾼 답 tag-sub-1")),
@@ -150,6 +150,16 @@ def test_site_toml_is_a_usable_place(tmp_path, monkeypatch):
     place, = ar_conf.places()
     assert place.why_off == "" and place.models == ("small", "big", "helper") and place.price == probe.PRICE
     assert probe.HELPER == "probe/helper" and "probe/helper" in ar_conf.model_names()
+
+
+def test_the_scratch_console_can_launch_every_check(tmp_path):
+    """점검의 관제소는 플러그인을 켜고, 모델을 안 고른 세션을 띄우고, 점검이 다 떠도 자리와 하루 금액에 안 막힌다."""
+    (tmp_path / "site.toml").write_text(probe.site_toml(1234), encoding="utf-8")
+    code = (f"import sys\nsys.path[:0] = [{probe.PLUGIN_DIR!r}, {probe.CODE_ROOT!r}]\nimport probe, driver, ar_set\nprobe.open_console()\n"
+            "print(driver.get('api').models().default, ar_set.value('api.slots'), ar_set.value('api.daily_usd'))")
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=probe.scratch_env(str(tmp_path)))
+    name, slots, usd = (p.stdout.split() or ["", 0, 0])[:3]
+    assert name == "probe/small" and int(slots) >= 2 * len(probe.every()) and int(usd) >= 10, p.stderr[-600:]
 
 
 def test_cleanup_kills_what_names_the_scratch_and_removes_it(tmp_path):

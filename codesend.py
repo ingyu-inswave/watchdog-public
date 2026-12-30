@@ -59,6 +59,7 @@ RESUME_OK = True
 # 안의 끝난(pid 없는) 세션을 후보로 얹는 상한 — 끝난 세션은 수백 건이 실릴 수
 # 있어(claude_run.agents_argv 문서) 전부 얹으면 목록이 못 쓸 만큼 길어진다.
 ENDED_MAX = 3
+RESTED_MAX = 10          # 쉬는 API 세션은 상자가 남은 사흘 동안 모두 쉬는 것이라 따로 자른다
 _STOPPED_SUFFIX = " (멈춤)"          # P22·P34·P51 — 끝난(pid 없는) 세션의 **이름** 표식.
 # **why 에는 안 붙인다**(재리뷰 M2) — "이 워크트리에서 도는 중" + " (멈춤)" 이
 # 이어지면 "도는 중" 과 "멈춤" 이 한 문장에서 스스로 모순된다. 멈춘 행은 처음부터
@@ -296,8 +297,14 @@ def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), age
             started = 0
         ended_candidates.append((started, sid, bg, a))
     if RESUME_OK:
-        ended_candidates.sort(key=lambda x: x[0], reverse=True)     # 새것부터
-        for _started, sid, bg, a in ended_candidates[:ENDED_MAX]:
+        # 이슈 #20731 — 쉬어 내려간 API 세션은 다음 글이 오면 같은 대화로 다시 뜨므로 끝난 세션 상한 밖에서도
+        # 후보에 얹는다. 진짜 끝난 세션(stopped·working·resumable=False 포함)만 최신 ENDED_MAX 개로 자른다.
+        rested, ended = [], []
+        for item in ended_candidates:
+            (rested if driver.rested(item[3]) else ended).append(item)
+        for group in (rested, ended):
+            group.sort(key=lambda x: x[0], reverse=True)           # 새것부터
+        for _started, sid, bg, a in rested[:RESTED_MAX] + ended[:ENDED_MAX]:
             rows.append({"sid": sid, "bg": bg,
                         "name": (a.get("name") or bg) + _STOPPED_SUFFIX,
                         "state": _STOPPED_STATE,

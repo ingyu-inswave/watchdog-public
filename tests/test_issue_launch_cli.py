@@ -51,7 +51,7 @@ class _Stub:
                 payload = body.encode()
                 self.send_response(status)
                 if status == 302:
-                    self.send_header("Location", "/issues/7")
+                    self.send_header("Location", body or "/issues/7")
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
@@ -98,6 +98,13 @@ def test_launches_with_screen_defaults_in_one_post(monkeypatch, capsys):
     assert req["path"] == "/issues/7/session" and req["src"] == "cli:issue-launch"
     assert req["form"] == {"token": "t", "skip_perms": "1", "notify": "1",
                            "model": "opus", "effort": "high"}
+
+
+def test_a_launch_that_waits_for_a_slot_says_queued(monkeypatch, capsys):
+    """API 자리를 기다리는 것은 뜬 것도 실패도 아니다 — 다시 보내지 않게 0 이다(이슈 #20731)."""
+    code, s = _run(monkeypatch, [(302, "/issues/7?look=queued#launch")], "7")
+    assert code == 0 and len(s.seen) == 1
+    assert capsys.readouterr().out.strip() == f"queued #7 {s.base}/issues/7 — API 자리가 나면 관제소가 띄운다"
 
 
 def test_advice_only_card_is_passed_without_asking(conn, monkeypatch, capsys):

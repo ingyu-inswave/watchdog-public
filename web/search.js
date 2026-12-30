@@ -12,7 +12,7 @@
   /* 화면 목록 행(이슈 #20485 6-1, 서버 `searchstream.list_rows`) — 「전체」 탭 위쪽 목록이 보장하는 줄 수(판단 72)와 「동작」 탭의
      원천 머리 이름. 이름 표의 차례가 원천이 서는 차례다(판단 34, 파이썬 `findlist.ORDER` 와 한 벌) */
   var LIST_ALL_MIN = 2;
-  var LIST_NAMES = {settings: '설정', keys: '단축키', batch: '배치', todos: '할 일', merge: '머지 큐 요청', live: '관전 워크트리'};
+  var LIST_NAMES = {customers: '고객', settings: '설정', keys: '단축키', batch: '배치', todos: '할 일', merge: '머지 큐 요청', live: '관전 워크트리'};
   function isSeeAll(row){ return /^l:[^:]*:all$/.test(String(row && row.key || '')); }
   function comma(n){ return num(n, 0).toLocaleString('en-US'); }
   var PICKED_MIN = 3, PREFIX_MIN = 2, Q_MAX = 200;          // searchrecent 의 같은 이름 상수
@@ -288,11 +288,11 @@
   }
   function topKey(row, st){
     var ph = st.tab === 'all' && !!row.phrase;
-    return [row.kind === 'jump' ? 0 : 1, ph ? 0 : 1, ph ? phraseRank(row) : 0].concat(rankKey(row, st.qs, st.promoted));
+    return [row.kind === 'jump' ? 0 : 1, row.src === 'customers' ? 0 : 1, ph ? 0 : 1, ph ? phraseRank(row) : 0].concat(rankKey(row, st.qs, st.promoted));
   }
 
   /* 위쪽 목록: 고정한 행은 그 순서 그대로 맨 앞에 두고, 고정 밖의 바로 가기·정확 일치·구 행만 열쇠 자리를 찾아 그
-     사이에 끼운다(B6 — 250ms 에 늦게 오는 코드 구 행도 맨 앞에 닿는다). 나머지는 그 뒤에 열쇠 순. 맨 아래 묶음(본문 →
+     사이에 끼운다(B6 — 250ms 에 늦게 오는 코드 구 행도 맨 앞에 닿는다). 고객 행(#20796)은 바로 가기 다음이 제자리다. 나머지는 그 뒤에 열쇠 순. 맨 아래 묶음(본문 →
      브랜치·워크트리 → 대화, 이슈 #1722 B1)은 위쪽 목록 밑이다(결정 5·16) — 전체 탭의 구 행만 예외로 위쪽 목록에 선다. */
   /* 문서 행(#2203): 전체 탭은 보인 문서 행과 같은 파일의 파일 행을 뺀다(결정 13 — 파일 탭·코드 이름 탭은 그대로). 문서 탭도
      본문 맞음은 아래 「본문」 묶음이다(결정 41). 문서 행 아래에 펼친 절(`doc.of`)은 맞음 등급과 무관하게 그 문서 행 바로 뒤에
@@ -350,7 +350,7 @@
     st.pin.forEach(function(k){ if (st.rows[k]) pinned[k] = 1; });
     st.pin.forEach(function(k){ var r = st.rows[k]; if (r && top.indexOf(r) >= 0) head.push(r); });
     top.filter(function(r){ return !pinned[r.key]; }).sort(function(a, b){ return cmpKey(tk[a.key], tk[b.key]); }).forEach(function(r){
-      if (!st.pin.length || !(r.kind === 'jump' || isExact(r, st.qs) || (all && r.phrase))) { rest.push(r); return; }
+      if (!st.pin.length || !(r.kind === 'jump' || r.src === 'customers' || isExact(r, st.qs) || (all && r.phrase))) { rest.push(r); return; }
       var rk = tk[r.key], i = 0;
       while (i < head.length && cmpKey(tk[head[i].key], rk) <= 0) i++;
       head.splice(i, 0, r);
@@ -978,7 +978,8 @@
       ((l0 && l0.screens) || []).forEach(function(s){
         var row = {kind: 'act', key: 'a:' + s.path, title: s.name, href: s.path, loc: s.path, tail: s.group && s.group !== s.name ? s.group : null, _hk: s.key || null};
         /* 바꾼 화면은 공장 이름(alias)으로도 걸린다 — 줄 제목은 내 이름 그대로(이슈 #20485) */
-        if (!add(row, s.name) && s.alias) add(row, s.alias);
+        /* 옛 공장 이름(was)도 같다 — 외운 이름으로 찾는 사람이 있다(이슈 #20838) */
+        if (!add(row, s.name) && !(s.alias && add(row, s.alias)) && s.was) add(row, s.was);
       });
     }
     /* 열린 이슈는 전체 탭에서만 — 이슈 탭은 서버의 한 이슈 한 줄을 기다린다(#20646) */

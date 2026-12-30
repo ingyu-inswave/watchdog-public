@@ -395,13 +395,13 @@ def test_toolbar_has_no_view_chips_and_more_sits_left_of_new_issue():
 
 
 def test_view_acts_are_work_made_and_delegate():
-    """「이 화면」 칸 — 작업 · 만든 순 · 맡길 거리 · 더 보기(상태별 칸 자리가 맡길 거리다, 이슈 #20619 §8). 작업 주소는 탭 맞춤이 되돌리지
+    """「이 화면」 칸 — 작업 · 만든 순 · 맡길 거리 · 막힌 이슈 · 더 보기(상태별 칸 자리가 맡길 거리다, 이슈 #20619 §8). 작업 주소는 탭 맞춤이 되돌리지
     않게 `t=work` 이고, 작업·만든 순은 거르기 글을 싣는다. 하단 「이슈」 칸의 보기는 작업·만든 순 둘이다."""
     acts = fv.view_acts("made", "결제")
     assert [a[:2] for a in acts[:3]] == [("turn", "작업"), ("made", "만든 순"), ("delegate", "맡길 거리")]
     q = "q=%EA%B2%B0%EC%A0%9C"
     assert [a[3] for a in acts[:3]] == [f"/issues?t=work&{q}", f"/issues?view=made&{q}", "/delegate"]
-    assert acts[3:] == (ui.FIND_ACT, fv.MORE_ACT, ui.SCOPE_ACT) and "상태별" not in [a[1] for a in acts]
+    assert acts[3][:2] == ("stuck", "막힌 이슈") and acts[4:] == (ui.FIND_ACT, fv.MORE_ACT, ui.SCOPE_ACT) and "상태별" not in [a[1] for a in acts]
     assert ui.nav_views("/issues") == [("/issues?t=work", "작업"), ("/issues?view=made", "만든 순")]
 
 

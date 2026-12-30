@@ -165,7 +165,7 @@ def test_앞차례가_띄운_뒤_던져도_같은_tick_에_또_안_띄운다(con
 def test_예약_창은_서버가_받는_여유_줄을_켠다(conn, lost, monkeypatch, strange):  # noqa: F811
     lg = resv_view.launchgate
     monkeypatch.setattr(lg, "acct_pc", lambda c, iid: "w1")
-    monkeypatch.setattr(lg, "room_state", lambda c, pc="": lg.Room("unknown", None, "", 90, None))
+    monkeypatch.setattr(lg, "room_state", lambda c, pc="", **kw: lg.Room("unknown", None, "", 90, None))
     monkeypatch.setattr(lg.acctroom, "strange", lambda pc: pc == "w1" and strange)
     st = resv_view._room_state(conn, lost)
     assert st.state == ("strange" if strange else "unknown")

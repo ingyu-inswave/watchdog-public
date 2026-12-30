@@ -43,6 +43,7 @@ HITS_MAX = 20                                # 글 하나에서 화면에 말하
 HAND_WHY = "사람이 먼저 넣는 값"
 
 # ── 길 표 ─────────────────────────────────────────────────────────────
+SELF_WHY = "치는 동안 오는 초안이라 묻지 않는다 — 저장하기 앞에서 `talkdraft` 가 `scan_parts` 로 스스로 훑는다"
 # (까닭, 길들) — 까닭이 비면 훑는다. `<이름>` 은 한 토막, 끝의 `*` 는 그 아래 전부다. 글자 그대로인 줄이 먼저 맞는다.
 ROUTES = (
     ("비밀값을 넣고 꺼내는 길이다", "/secret/* /api/secret/take"),
@@ -54,10 +55,12 @@ ROUTES = (
     ("소스 diff 가 들어 오탐이 많고, 팀으로 올릴 때 따로 훑는다", "/issues/<id>/report"),
     ("저장소에 이미 든 글이다", "/issues/<id>/commits"),
     ("등록한 서버가 받을 글이라 관제소에 남지 않는다", "/show/*"),
+    # `/issues/<id>/talk/<op>` 보다 앞에 둔다 — `<>` 든 줄은 앞에 적힌 것이 이긴다
+    (SELF_WHY, "/issues/<id>/talk/draft /issues/<id>/talk/draft/file /issues/<id>/talk/draft/move"),
     ("글이 없는 길이다 — 번호, 차례, 켜고 끄기뿐이다",
      "/scope /code/seen/undo /code/seen/mark /code/fetch /team/sync /relay/on /relay/off /usage/clear /usage/pace"
      " /notifications/read /notifications/pref /talk/slot /talk/drawer /issues/<id>/talk/seen /issues/<id>/talk/<op> /here/<id>/stop"
-     " /issues/reorder /issues/pin-order /repos/check /update/check /api/merge/<id>/bump /api/guard/* /api/coord/*"),
+      " /customers/<id>/* /proof-ask/<id> /issues/reorder /issues/pin-order /decisions/seen /repos/check /update/check /api/merge/<id>/bump /api/guard/* /api/coord/*"),
     # ── 여기부터 훑는다 ──
     ("",
      # 이슈 — 본문, 로그, 결정, 장부, 첨부, 대화
@@ -66,7 +69,7 @@ ROUTES = (
      " /issues/<id>/unarchive /issues/<id>/delete /issues/<id>/log /issues/<id>/log/* /issues/<id>/session /issues/<id>/session/kill"
      " /issues/<id>/attach-form /issues/<id>/followup /issues/<id>/parent /issues/<id>/dep /issues/<id>/reinterpret"
      " /issues/<id>/milestone-launch /issues/<id>/split /issues/<id>/pin /issues/<id>/move /issues/<id>/week /issues/<id>/promote"
-     " /issues/<id>/promote-ask /issues/<id>/approve-ask /issues/<id>/secret-ask /issues/<id>/req /issues/<id>/merge-rollback"
+     " /issues/<id>/promote-ask /issues/<id>/approve-ask /issues/<id>/settle /issues/<id>/secret-ask /issues/<id>/proof-ask /issues/<id>/req /issues/<id>/merge-rollback"
      " /issues/<id>/owner /issues/<id>/summary /issues/<id>/seen /issues/<id>/resv /issues/<id>/recheck /issues/<id>/asker"
      " /issues/<id>/lower /issues/<id>/restore /issues/<id>/decided /issues/<id>/wait-decision /issues/<id>/ask-turn"
      " /issues/<id>/ask-draft /issues/<id>/report/<id>/delete /issues/<id>/file /issues/<id>/file/<id>/note"
@@ -75,6 +78,7 @@ ROUTES = (
      " /issues/<id>/dispose /issues/<id>/approve /issues/<id>/merge-request /issues/<id>/owner-hint /issues/<id>/repo"
      " /issues/<id>/relay-now /issues/<id>/sessionchat /issues/<id>/sessionchat/* /issues/<id>/decisions/accept-proposals"
      " /issues/<id>/decisions/answers /api/issues/* /decisions/<id>/answer /decisions/<id>/reopen /decisions/<id>/defer"
+     " /decisions/<id>/flip"
      # 대화, 조수, 여기서 묻기, 세션 띄우기
      " /talk/new /talk/open /talk/<id>/<op> /secretary/start /secretary/<id>/<op> /here/ask /claude-run /sessions/launch /sessions/stop"
      " /sessions/cleanup /code-inbox/send /pending /op /rules/fix /field/start /api/field/start /api/connect/start /api/secretary/start"
@@ -84,7 +88,7 @@ ROUTES = (
      " /inbox/<id>/launch /mark/add /mark/op /projects/new /projects/<key>/brief /projects/<key>/file /projects/<key>/file/<id>/note"
      " /projects/<key>/file/<id>/delete /projects/<key>/edit /projects/<key>/context /projects/<key>/revert /projects/<key>/milestone"
      " /projects/<key>/milestone/delete /projects/<key>/milestone/date /projects/<key>/person /projects/<key>/person/delete"
-     " /projects/<key>/delete /todos/done /todos/undone /delegate/* /team/held /batch/new /batch/team/* /batch/timer/* /batch/<id>/toggle"
+     " /projects/<key>/delete /customers/save /todos/done /todos/undone /delegate/* /team/held /batch/new /batch/team/* /batch/timer/* /batch/<id>/toggle"
      " /batch/<id>/run /batch/<id>/schedules /batch/<id>/delete /merge/auto /merge/push /merge/resume /merge/<id>/run /merge/<id>/cancel"
      " /merge/<id>/approve /merge/<id>/retry /merge/<id>/dismiss /merge/<id>/kick /merge/<id>/bump /merge/<id>/repair"
      " /merge/<id>/uncertain-clear"
@@ -478,20 +482,30 @@ def scan(path, query, ctype, body):
     """요청 하나 → `Found`. 안 걸렸거나 훑지 않는 길이면 `hits` 가 비고, 규칙을 못 읽으면 None 이다(`last_error`)."""
     if skip_reason(path):
         return _CLEAN
+    if _rules() is None:                                 # 규칙이 없으면 본문을 풀지 않는다
+        return None
+    fields, files = _fields(query, ctype, body)
+    if _intake(path, fields):
+        return _CLEAN
+    found = scan_parts(path, fields, files)
+    if found is not None and found.hits:
+        _parsed.last = (body, query, ctype, fields)      # 막힌 요청은 곧 `issue_of` 가 같은 본문을 묻는다
+    return found
+
+
+def scan_parts(path, fields, files=()):
+    """이미 푼 칸 [(이름, 글, 되풀이인가)]과 파일 [{"filename", "data"}] → `scan` 과 같은 답. 길 표를 안 보니, 문이 안 훑는 길 가운데
+    저장하기 앞에서 스스로 훑는 것(`SELF_WHY`)이 부른다."""
     rules = _rules()
     if rules is None:
         return None
     s = _Scan(rules)
-    fields, files = _fields(query, ctype, body)
-    if _intake(path, fields):
-        return _CLEAN
     for where, text, again in _texts(path, fields):
         s.text(where, text, again=again)
     for f in files:
         s.file(f)
     if not s.hits:
         return _CLEAN
-    _parsed.last = (body, query, ctype, fields)          # 막힌 요청은 곧 `issue_of` 가 같은 본문을 묻는다
     return Found(tuple(s.hits), _sum(_place_key(path, fields), s.pieces), s.binary)
 
 

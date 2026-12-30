@@ -228,3 +228,13 @@ def test_allow_rules_do_not_go_to_another_pc():
     """규칙은 이 PC 의 경로다 — 다른 PC 로 가는 발사에 실리면 뜻이 없어 거절한다."""
     name, rc, out = dispatch.run_claude("p", 3, once=True, allow=["Read(//가/**)"], pc="w1", placed=True)
     assert rc == 2 and "허용 규칙" in out
+
+
+def test_agent_and_session_id_reach_the_claude_launch(monkeypatch):
+    """`run_claude(agent=…, sid=…)`(이슈 #20731) — 발사까지 그대로 가고, 안 주면 페이로드에 칸이 없다."""
+    seen = []
+    monkeypatch.setattr(dispatch, "_launch_now", lambda **kw: seen.append(kw) or ("s", 0, ""))
+    assert dispatch.run_claude("p", 3, once=True, agent="a", sid="s")[1] == 0 and dispatch.run_claude("p", 4, once=True)[1] == 0
+    assert (seen[0]["agent"], seen[0]["sid"]) == ("a", "s") and "agent" not in seen[1] and "sid" not in seen[1]
+    rc, out = dispatch.run_claude("p", 3, once=True, agent="a", sid="s", pc="w1", placed=True)[1:]
+    assert rc == 2 and "에이전트" in out and len(seen) == 2

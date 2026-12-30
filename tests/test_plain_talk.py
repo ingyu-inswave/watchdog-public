@@ -382,7 +382,7 @@ def test_chat_whose_session_has_no_record_yet_is_still_starting(tmp_path, monkey
     assert 'data-card=""' in _flow(conn, iid)
     other = tracker.create(conn, "보통 이슈", size="S", tags="repo:none")
     tk.session(conn, other, 0, n=2)
-    assert 'data-lock="expired"' in _flow(conn, other) and "새 회차 띄우기" in _page(other)      # 이슈는 앞과 같다
+    assert "보내면 2회차가 새로 뜬다" in _flow(conn, other) and "보내면 2회차가 새로 뜬다" in _page(other)      # 이슈는 회차를 말한다(이슈 #20808)
     conn.close()
 
 

@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(_PLUGIN)))   # 핵심 — 플
 
 import config
 import meetings
+import picks
 import tracker
 
 
@@ -114,14 +115,11 @@ def test_launch_builds_prompt_and_dispatches(monkeypatch, tmp_path):
     p, captured_cwd, model, once = calls[0]
     assert captured_cwd == cwd, f"Expected cwd={cwd!r} but got {captured_cwd!r}"
     assert model == "opus" and once is True   # 기본 모델(Fable) 회피 + 세션 잔류 방지
-    assert f"/meetings/{mid}" in p            # 알림 줄의 링크
+    assert f"meeting-done {mid}" in p         # 끝 명령 — 알림은 콘솔이 짓는다(이슈 #20788)
     assert "raw.txt" in p and "notes.md" in p
     assert "주간 스크럼" in p
     assert "meeting-notes.md" in p            # 정리 원칙 참조
     assert "mail" in p.lower()                # 메일 금지 지시
-    import prompt_pieces                      # 알림 줄은 켠 조각의 줄 그대로(조각이 절대 경로를 낸다)
-    assert prompt_pieces.notify_cmd("회의록 정리 완료: 주간 스크럼",
-                                    url=meetings.OPS_SVC_BASE + f"/meetings/{mid}") in p
 
 
 def test_launch_refused_without_neutral_folder_trust(monkeypatch, tmp_path):
@@ -882,38 +880,6 @@ def test_parse_action_src_marker():
     assert items[2]["text"] == "마커 없는 구 회의록 항목"
 
 
-NOTES_SRC = NOTES.replace(
-    "알파은행의 통합 요청 배경 확인 — 재개발까지 고려한 요청인지",
-    "알파은행의 통합 요청 배경 확인 — 재개발까지 고려한 요청인지 [⏱ 10:05]")
-RAW_TS = "00:00\n첫 발화다.\n\n10:00\n알파은행 요청 배경 얘기가 나온 블록이다.\n"
-
-
-def _fake_read(notes, raw):
-    return lambda mid, name: notes if name == "notes.md" else raw
-
-
-def test_to_issue_card_links_src_to_raw_block(tmp_path, monkeypatch):
-    """src 는 정확히 같은 블록이 없어도(10:05 vs 10:00) 발화가 시작된 블록으로
-    스냅해 링크한다. 마커 없는 항목은 링크가 없다."""
-    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setattr(meetings, "read_text", _fake_read(NOTES_SRC, RAW_TS))
-    html = meetings._to_issue_card("M1", "TOK")
-    assert 'href="#t600"' in html                 # 10:05 → 블록 10:00 스냅
-    assert 'schedule</span> 10:05 원문' in html
-    assert html.count('href="#t') == 1            # 마커 없는 항목엔 링크 없음
-    assert "[⏱" not in html                       # 마커 원문 노출 금지
-
-
-def test_to_issue_card_pending_rows_are_labels(tmp_path, monkeypatch):
-    """미담김 행은 label — 행 전체가 체크 탭 타깃이다. 담긴 행은 div 유지."""
-    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setattr(meetings, "read_text", _fake_read(NOTES, ""))
-    meetings.handle_to_issues("M1", {"pick": ["0"]})
-    html = meetings._to_issue_card("M1", "TOK")
-    assert html.count('<label class="row mt-act">') == 3  # 미담 3건
-    assert html.count('<div class="row mt-act">') == 1    # 담긴 1건은 div
-
-
 def test_plain_raw_html_anchors_ts_lines():
     html = meetings._plain_raw_html("머리말\n00:00\n첫 발화\n\n10:00\n둘째 발화\n")
     assert '<span id="t0">00:00</span>' in html
@@ -1165,66 +1131,26 @@ def test_to_issues_post_shows_db_failure(tmp_path, monkeypatch):
     assert "database is locked" in html
 
 
-def test_to_issue_card_marks_merged_items_taken(tmp_path, monkeypatch):
-    """묶음으로 담긴 항목도 체크박스가 사라지고 같은 이슈 링크를 단다."""
-    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setattr(meetings, "read_text", lambda mid, name: NOTES)
-    meetings.handle_to_issues("M1", {"pick": ["0", "3"], "mode": ["one"]})
-    html = meetings._to_issue_card("M1", "TOK")
-    assert 'name="pick" value="0"' not in html
-    assert 'name="pick" value="3"' not in html
-    assert html.count("/issues/1") == 2
-    assert 'name="pick" value="1"' in html      # 안 담은 것은 그대로
+def test_old_form_merges_into_one_issue_and_skips_taken_ones(tmp_path, monkeypatch):
+    """열어 둔 옛 화면의 「한 건으로」는 고른 것을 이슈 하나로 담고, 이미 담긴 것은 다시 담지 않는다."""
+    mid = _make_done(monkeypatch, tmp_path)
+    with open(os.path.join(meetings.MEETINGS_DIR, mid, "notes.md"), "w") as f:
+        f.write(NOTES)
 
+    def issues():
+        conn = tracker.connect()
+        try:
+            return [it["issue"] for it in picks.board(mid, conn)["items"]]
+        finally:
+            conn.close()
 
-def test_to_issue_card_hides_merge_button_for_single_pending(tmp_path, monkeypatch):
-    """남은 항목이 1건이면 '한 건으로 담기'는 각각 담기와 같다 — 버튼을 숨긴다."""
-    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setattr(meetings, "read_text", lambda mid, name: NOTES)
-    html = meetings._to_issue_card("M1", "TOK")
-    assert 'value="one"' in html                # 미담 4건 — 묶음 버튼 있음
-    meetings.handle_to_issues("M1", {"pick": ["0", "1", "2"]})
-    html = meetings._to_issue_card("M1", "TOK")
-    assert 'value="one"' not in html            # 남은 1건 — 묶음 버튼 숨김
-    assert 'value="each"' in html
-
-
-def test_to_issue_card_buttons_are_not_wide(tmp_path, monkeypatch):
-    """.btn.wide 는 width:100% — 담기 버튼 둘이 나란이면 합 200% 로 폰에서 가로
-    스크롤이 생긴다(390px 뷰포트 실측: scrollWidth 719, 오버플로 329px).
-    .btn 기본 flex:1 이 나란히면 반반, 혼자면 가득이라 wide 가 필요 없다."""
-    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setattr(meetings, "read_text", lambda mid, name: NOTES)
-    html = meetings._to_issue_card("M1", "TOK")
-    assert "btn wide" not in html
-
-
-def test_to_issue_card_marks_already_taken(tmp_path, monkeypatch):
-    """이미 담은 항목이 체크박스로 다시 나오면 두 번 담았는지 알 수 없다."""
-    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setattr(meetings, "read_text", lambda mid, name: NOTES)
-    meetings.handle_to_issues("M1", {"pick": ["0"]})
-    html = meetings._to_issue_card("M1", "TOK")
-    assert 'value="0"' not in html          # 담은 것은 체크박스가 사라지고
-    assert "/issues/1" in html              # 이슈 링크로 바뀐다
-    assert 'value="3"' in html              # 안 담은 것은 그대로 체크박스
-
-
-def test_to_issue_card_says_when_no_section(tmp_path, monkeypatch):
-    """조용히 빈 카드를 그리면 '액션이 없다'와 '못 읽었다'가 구분되지 않는다."""
-    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setattr(meetings, "read_text", lambda mid, name: "# 제목뿐\n")
-    html = meetings._to_issue_card("M1", "TOK")
-    assert "액션 아이템 섹션이 없다" in html
-
-
-def test_action_item_text_is_escaped(tmp_path, monkeypatch):
-    """회의 발언이 STT 를 거쳐 들어오는 자리 — 외부 유래 텍스트."""
-    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setattr(meetings, "read_text", lambda mid, name:
-                        "## 액션 아이템\n\n- [ ] <script>alert(1)</script>\n")
-    html = meetings._to_issue_card("M1", "TOK")
-    assert "<script>alert(1)</script>" not in html
+    meetings.handle_to_issues(mid, {"pick": ["0", "3"], "mode": ["one"]})
+    first = issues()
+    assert first[0] and first[0] == first[3] and not first[1]
+    meetings.handle_to_issues(mid, {"pick": ["0", "1", "3"], "mode": ["one"]})
+    then = issues()
+    assert (then[0], then[3]) == (first[0], first[3])
+    assert then[1] and then[1] != first[0]          # 남은 하나는 따로 선다
 
 
 def test_strip_emphasis_keeps_content():
@@ -1243,9 +1169,9 @@ def test_action_item_text_has_no_markdown_markup():
     assert any("로그 다운로드 우선" in i["text"] for i in items)
 
 
-def test_issue_card_comes_before_speakers(tmp_path, monkeypatch):
-    """회의록을 열고 실제로 하는 일은 되짚어 읽고 '내 몫을 담는 것' — 화자·용어 뒤로 밀면
-    스크롤 끝에 있어 안 쓰게 된다. 요약이 그보다 먼저다(이슈 #2310 판단 9)."""
+def test_picks_come_before_speakers(tmp_path, monkeypatch):
+    """회의록을 열고 실제로 하는 일은 되짚어 읽고 내 몫을 고르는 것 — 화자·용어 뒤로 밀면
+    스크롤 끝에 있어 안 쓰게 된다."""
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
     _use_tmp(monkeypatch, tmp_path)
     mid = meetings.create_meeting("본문", "회의", "test")
@@ -1254,28 +1180,13 @@ def test_issue_card_comes_before_speakers(tmp_path, monkeypatch):
         f.write(NOTES)
     _make_speakers(tmp_path, mid, [{"cid": 0, "minutes": 5.0, "name": "본부장", "score": 0.9, "emb": [1.0], "quotes": [], "turns": []}])
     _code, html = meetings.render_detail_page(mid, "TOK")
-    at = [html.index(s) for s in ("결정 사항", "액션 아이템 — 이슈로 담기", 'id="spk"', 'id="terms"')]
+    at = [html.index(s) for s in ('id="pick"', "data-mt-sum", 'id="spk"', 'id="terms"')]
     assert at == sorted(at), at
 
 
-def test_issue_card_isolates_tracker_failure(tmp_path, monkeypatch):
-    """DB 장애가 회의록 전체를 500 으로 만들면 안 된다 — 화자·용어·정리본은
-    트래커와 무관한데 같이 사라진다(리뷰 I2). 디스크가 차거나 권한이 틀어지면
-    실제로 발화하는 경로다."""
-    _use_tmp(monkeypatch, tmp_path)
-
-    def boom(*a, **kw):
-        raise OSError("attempt to write a readonly database")
-    monkeypatch.setattr(tracker, "connect", boom)
-    monkeypatch.setattr(meetings, "read_text", lambda mid, name: NOTES)
-
-    html = meetings._to_issue_card("M1", "TOK")
-    assert '<span class="msr" aria-hidden="true">warning</span>' in html
-    assert "readonly database" in html
-    assert "무관하다" in html
-
-
 def test_detail_page_survives_tracker_failure(tmp_path, monkeypatch):
+    """DB 장애가 회의록 전체를 500 으로 만들면 안 된다 — 화자·용어·정리본은 트래커와 무관하다.
+    디스크가 차거나 권한이 틀어지면 실제로 발화하는 경로다."""
     _use_tmp(monkeypatch, tmp_path)
     mid = meetings.create_meeting("본문", "회의", "test")
     meetings._write_meta(mid, dict(meetings.load_meta(mid), status="완료"))
@@ -1288,8 +1199,8 @@ def test_detail_page_survives_tracker_failure(tmp_path, monkeypatch):
 
     code, html = meetings.render_detail_page(mid, "TOK")
     assert code == 200
-    assert "결정 사항" in html        # 정리본은 그대로 보인다
-    assert "disk I/O error" in html   # 실패는 실패로 보인다
+    assert "결정 사항" in html                       # 정리본은 그대로 보인다
+    assert "무엇을 골랐는지 읽지 못했다" in html      # 실패는 실패로 보인다
 
 
 # ── 페이지 스크립트가 전역 이름을 흘리지 않는다(이슈 #735 발견 9) ──────────────
@@ -1520,40 +1431,6 @@ def test_failed_numbering_still_saves_the_meeting(monkeypatch, tmp_path, capsys)
     assert ".seq 를 못 연다" in capsys.readouterr().err    # 조용히 삼키지 않는다
 
 
-def test_meeting_prompt_uses_notify_piece(monkeypatch, tmp_path):
-    """정리 세션의 알림 줄은 조각에서 온다(결정 947.31) — 안 꽂으면 핵심 기본(`bin/notify --url`),
-    꽂으면 그 조각의 줄이다. 익명 화자 문구도 같은 조각을 거치고 `N` 은 세션이 바꾼다."""
-    import prompt_pieces
-    from config import OPS_SVC_BASE
-    _use_tmp(monkeypatch, tmp_path)
-    monkeypatch.setattr(prompt_pieces, "PIECES", {})
-    mid = meetings.create_meeting("녹취", '주간 "스크럼"', "file")
-    url = f"{OPS_SVC_BASE}/meetings/{mid}"
-    calls = []
-    monkeypatch.setattr(meetings.dispatch, "run_claude",
-                        lambda prompt, seq, **kw: calls.append(prompt) or ("s", 0, ""))
-    meetings.launch(mid)
-    p = prompt_pieces.fill_machine(calls[0])   # 세션이 받는 꼴 — 실행기가 채운다(이슈 #1153)
-    assert f'{config.CLI_BIN}/notify "회의록 정리 완료: 주간 스크럼" --url "{url}"' in p
-    assert (f'{config.CLI_BIN}/notify "회의록 정리 완료: 주간 스크럼 · 익명 화자 N명 — 듣고 이름 등록" '
-            f'--url "{url}"') in p
-    assert "phone-say" not in p
-
-    seen = []
-
-    def piece(msg, url="", alert=False):
-        seen.append((msg, url, alert))
-        return f"SAY[{url}] {msg}"
-
-    prompt_pieces.add([("notify_cmd", piece)])
-    meetings.launch(mid)
-    p = calls[1]
-    assert f"SAY[{url}] 회의록 정리 완료: 주간 스크럼" in p
-    assert f"SAY[{url}] 회의록 정리 완료: 주간 스크럼 · 익명 화자 N명 — 듣고 이름 등록" in p
-    assert "bin/notify" not in p and "phone-say" not in p
-    assert {s[2] for s in seen} == {False}
-
-
 # ── 관제소 위치(이슈 #1052 판 C) — spk-identify 경로는 `config.CLI_ROOT` 에서, 스크립트는 제 자리에서 ──
 
 _WD = os.path.dirname(os.path.dirname(_PLUGIN))
@@ -1566,8 +1443,7 @@ def test_prompt_runs_spk_identify_from_cli_root(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "OPS_SVC_", "PYTEST_"))}
     env.update(HOME=str(tmp_path), WATCHDOG_SITE=str(site))
     code = ("import json, sys; sys.path.insert(0, 'plugins/meetings'); import meetings\n"
-            "print(json.dumps(meetings.prompt_text(d='/D', title='T', mid='M',"
-            " notify_done='a', notify_anon='b')))\n")
+            "print(json.dumps(meetings.prompt_text(d='/D', title='T', mid='M')))\n")
     p = subprocess.run([sys.executable, "-c", code], cwd=_WD, env=env,
                        capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr[-3000:]
@@ -1664,7 +1540,7 @@ def test_launch_records_swapped_value(monkeypatch, tmp_path):
 
 
 def test_launch_settings_stand_in_the_meetings_card(monkeypatch):
-    """칸 넷은 「회의록」 카드에 서고 팀에 걸 때 묻지 않는다."""
+    """발사 칸 여섯과 고를 할 일의 칸 둘(이슈 #20788)은 「회의록」 카드에 선다. 발사 칸은 팀에 걸 때 묻지 않는다."""
     import importlib.util
 
     import defaults
@@ -1686,9 +1562,10 @@ def test_launch_settings_stand_in_the_meetings_card(monkeypatch):
     plugin.register(reg)
     assert [(s.key, s.default, s.pick, s.team_ask, g) for s, g in reg.got] == [
         (f"meetings.{use}_{what}", default, f"session.{what}", False, ("meetings", "회의록"))
-        for use in ("tidy", "memo")
-        for what, default in (("model", "opus"), ("effort", "-"))]
-    mine = {s.key for s, _g in reg.got}             # 플러그인이 이미 실렸으면 제 키와 겹친다 — 표에서 빼고 넷을 늘 잰다
+        for use in ("tidy", "memo", "reply")
+        for what, default in (("model", "opus"), ("effort", "-"))] + [
+        (key, default, "", None, ("meetings", "회의록")) for key, default in (("meetings.me", ""), ("meetings.pick_ask", "mine"))]
+    mine = {s.key for s, _g in reg.got}             # 플러그인이 이미 실렸으면 제 키와 겹친다 — 표에서 빼고 늘 잰다
     monkeypatch.setattr(defaults, "_BY_KEY", {k: v for k, v in defaults._BY_KEY.items() if k not in mine})
     defaults.check_specs(reg.got)
 
@@ -1741,8 +1618,8 @@ def test_launch_carries_allow_rules_for_every_path_in_the_prompt(monkeypatch, tm
     assert f"Read(/{d}/**)" in allow and f"Edit(/{d}/**)" in allow
     assert f"Read(/{meetings.GLOSSARY})" in allow
     assert f"Read(/{os.path.abspath(os.path.expanduser(meetings.rules_file()))})" in allow
-    runs = re.findall(r"(?:Run:|run this instead[^:]*:)\s+(\S+)", prompt_pieces.fill_machine(seen["prompt"]))
-    assert len(runs) == 3
+    runs = re.findall(r"Run:\s+(\S+)", prompt_pieces.fill_machine(seen["prompt"]))
+    assert len(runs) == 2
     for cmd in runs:
         assert any(r.startswith(f"Bash({cmd}") for r in allow), cmd
     assert not any(r.startswith(("Bash(:", "Bash(*", "Bash(python")) for r in allow)

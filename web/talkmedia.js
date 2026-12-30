@@ -539,8 +539,14 @@
   document.addEventListener('loadedmetadata', onMeta, true);
   document.addEventListener('durationchange', onMeta, true);
   document.addEventListener('timeupdate', function(e){
-    var m = e.target, b = box(m), p = b && b.querySelector('.tm-prog');
-    if (p && m.duration > 0 && isFinite(m.duration)) p.value = m.currentTime / m.duration;
+    var m = e.target, b = box(m), p = b && b.querySelector('.tm-prog'), d = span(m, b);
+    if (p && d > 0) p.value = Math.min(1, m.currentTime / d);
+  }, true);
+  /* 브라우저가 녹음한 webm 은 길이를 안 적어 끝까지 틀기 전에는 `duration` 이 무한이다(음성 메시지, 이슈 #20347) — 서버가 적은 초(`data-len`)로 */
+  function span(m, b){ return m.duration > 0 && isFinite(m.duration) ? m.duration : parseFloat(b && b.getAttribute('data-len')) || 0; }
+  document.addEventListener('ended', function(e){
+    var b = box(e.target), p = b && b.getAttribute('data-len') ? b.querySelector('.tm-prog') : null;
+    if (p) p.value = 1;                                 /* 적힌 초는 반올림이라 끝에서 모자랄 수 있다 */
   }, true);
   function sync(e){
     var b = box(e.target), btn = b && b.classList.contains('tm-audio') ? b.querySelector('.tm-play') : null;

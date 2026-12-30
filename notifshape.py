@@ -9,6 +9,9 @@
 `notify.emit_detail` 이 note 를 지을 때 `notify.shape_note` 로 한 번 부른다. 원장 행의 제목·본문은 호출부가 준 그대로고
 손질은 발송 note 에만 닿는다. 코어 파일이라 플러그인을 import 하지 않는다(`tests/test_layer_boundary.py`) — 갈래 머리 말
 (`notify.LANE_HEAD`)은 `heads` 인자나 지연 import 로 받는다(`notify` 가 이 모듈을 import 해 순환을 피한다).
+
+**여러 줄 예외**(이슈 #20795): `gist` 를 줄 묶음(tuple·list)으로 주면 다섯 줄까지 줄마다 60자로 세운다. 쓰는 곳은 아침의 「내가 풀 이슈」 하나다
+(사람이 이슈마다 한 줄인 글을 결정 20795.3 으로 골랐다). 글로 주면 늘 한 줄이다.
 """
 import re
 import unicodedata
@@ -17,6 +20,7 @@ import urllib.parse
 HEAD_SEP = " · "
 ABOUT_MAX = 40
 GIST_MAX = 60
+GIST_LINES_MAX = 5          # 요지를 줄 묶음으로 준 알림의 줄 수
 GIST_JOIN_MAX = 12          # 제목 남은 말이 이 길이 이하이고 본문 첫 줄이 있으면 「남은 말 — 본문 첫 줄」
 TODO_HEAD = "할 일 · "
 ARROW = "→ "
@@ -33,11 +37,14 @@ PLACES = (
     (r"^/issues/\d+/talk(?:/|$)", "대화"),
     (r"^/talk(?:/|$)", "대화"),            # 일반 대화(이슈 #20544) — 이슈 아닌 대화 화면
     (r"^/issues/\d+(?:/|$)", "이슈"),
+    (r"^/issues/stuck(?:/|$)", "막힌 이슈"),
     (r"^/issues(?:/|$)", "이슈 목록"),     # 위 `/issues/<N>…` 줄들 뒤 — 처음 맞는 것이 이긴다
     (r"^/notifications(?:/|$)", "알림함"),
     (r"^/retention(?:/|$)", "보존"),
     (r"^/todos(?:/|$)", "할 일"),
+    (r"^/meetings/[^/]+", "회의록"),
     (r"^/webpush(?:/|$)", "웹 푸시"),
+    (r"^/assist/meet(?:/|$)", "지난번 이야기"),
     (r"^/team(?:/|$)", "팀 연결"),
     (r"^/settings(?:/|$)", "설정"),
 )
@@ -183,8 +190,10 @@ def shape(lane, kind, title, body, url, *, about="", gist="", issue_id=None, iss
         a = scrub(t)
     a = cut(a or scrub(t) or t or place_of(url, base), ABOUT_MAX)       # 제목이 비거나 기호뿐이면 갈 곳 이름이 대상이다
 
-    if gist:
-        g = one_line(gist)      # 호출부 요지가 여러 줄이면 한 줄로 — 본문은 「요지 한 줄 + 갈 곳 줄」 두 줄이다
+    if gist and isinstance(gist, (list, tuple)):    # 줄 묶음을 준 호출부만 여러 줄이다(머리말 「여러 줄 예외」)
+        g = "\n".join([x for x in (cut(one_line(s), GIST_MAX) for s in gist) if x][:GIST_LINES_MAX])
+    elif gist:
+        g = cut(one_line(gist), GIST_MAX)   # 호출부 요지가 여러 줄이면 한 줄로 — 본문은 「요지 한 줄 + 갈 곳 줄」 두 줄이다
     else:
         first = str(body or "").strip().split("\n", 1)[0]
         b1 = "" if first.strip() == t or first.strip() == str(title or "").strip() else scrub(first)
@@ -196,7 +205,7 @@ def shape(lane, kind, title, body, url, *, about="", gist="", issue_id=None, iss
             g = f"{rem} — {b1}" if len(rem) <= GIST_JOIN_MAX else rem
         else:
             g = rem or b1
-    g = cut(g, GIST_MAX)
+        g = cut(g, GIST_MAX)
 
     place = place_of(url, base)
     line = ARROW + place

@@ -56,7 +56,7 @@ def context(conn, res=None):
     """공장값 사정 한 벌. `res` 는 이미 읽은 `{열쇠: Resolved}`(팀 사정의 `res`)이고, 없으면 여기서 읽는다."""
     pub = fb.publisher()
     if res is None:
-        res = {s.key: defaults.resolve_spec(conn, s) for s in defaults.SPECS}
+        res = defaults.resolve_all(conn)
     filed = [dict(b, no=tracker.forward_sealed(conn, b["iid"])) for b in fb.load_filed(conn)] if pub else []
     return Ctx(pub, pub and fb.repo_missing(), fb.load(conn) if pub else [], filed, res)
 

@@ -31,6 +31,7 @@ R = {"issue": 42, "title": "가" * 45, "talk": "/issues/42/talk"}
     ("save", 0, False, "담았다 · 세션은 띄우지 않았다", "/issues/42", "열기"),
     ("save", 2, True, "담았다 · 세션은 띄우지 않았다 · 첨부 2 · 보던 화면 적음", "/issues/42", "열기"),
     ("launch", 0, False, "세션을 띄웠다 — 띄우기 기본값(opus · high)", "/issues/42/talk", "대화 열기"),
+    ("waiting", 0, False, "담았다 · API 자리가 나면 세션을 띄운다", "/issues/42", "이슈 열기"),
     ("refine", 0, False, "담았다 · 다듬는 세션이 돈다. 다 다듬으면 원 이슈는 닫히고 새 이슈가 선다", "/issues/42", "열기"),
     ("toclaude", 0, False, "담았다 · 처리 주체를 클로드로 맡겼다", "/issues/42", "열기"),
     ("failclose", 3, False, "담겼다 — 파일 3개는 못 올렸고 세션은 띄우지 않았다", "/issues/42", "이슈 열기"),
@@ -46,6 +47,11 @@ def _expr(expr):
     """`P` 가 순수 조각인 식 하나."""
     return _run("var W = {}; (new Function('window', 'document', %s))(W, undefined); var P = W.WdNewIssuePure;"
                 "console.log(JSON.stringify(%s));" % (json.dumps(ui.NEWDRAFT_JS + ui.NEWISSUE_JS), expr))
+
+
+def test_done_lines_agent_word_follows_driver():
+    got = _pure("doneLines('toclaude', %s, 0, false, '', '세션')" % json.dumps(R))
+    assert got["line"] == "담았다 · 처리 주체를 세션으로 맡겼다"
 
 
 def test_swap_ok_only_for_an_untouched_form():

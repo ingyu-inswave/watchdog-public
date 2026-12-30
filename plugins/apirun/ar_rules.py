@@ -22,6 +22,7 @@ PLUG = os.path.join(ROOT, "claude-plugin")
 MAIN, SUB, MAIN_ID = "rules-main.md", "rules-sub.md", "main-session"      # `/run/wd` 안의 이름. 플러그인도 이 이름으로 읽는다
 ANSWER_MAX = 4000       # 마지막 글을 끝에서 이만큼만 본다. 상자가 준 글이고, 빈 줄만 2만 개면 물음을 가르는 데 15초가 든다(4천 글자면 1초 아래)
 REVIEWER = "watchdog:code-reviewer"     # 팀 규칙이 부르는 이름 그대로다
+BUILTIN = ("general", "explore")      # OpenCode 에 든 하위 일꾼
 
 
 @functools.lru_cache(maxsize=None)
@@ -63,11 +64,23 @@ def links(conn, id8):
     return _attach()["link_lines"]({"primary": rows[0]["id"], "issues": rows}) if rows else []
 
 
-def texts(linked):
-    """{파일 이름: 글}. `linked` 는 `links` 가 준 줄들이다."""
+# `side-run` 의 일꾼에게 하는 말
+WORKER = ("You are a worker that another session started with `side-run` for one bounded job. Do exactly what the message asks, then stop. "
+          "Nobody reads along and nobody can answer you: do not ask questions, state the assumption you made instead. The console refuses "
+          "every command here (`issue-*`, `handoff-relay`, `side-run`), so do not call them. Your last message is handed back word for word as "
+          "the report: make it complete on its own (what you did, how you checked it, what is left). ")
+ROLES = {"impl": "Commit your work on a branch in this clone. Only commits are brought back to the original repository.",
+         "review": "This is a review: read and report only. Do not change or commit anything. Nothing in this clone is brought back."}
+
+
+def texts(linked, role=""):
+    """{파일 이름: 글}. `linked` 는 `links` 가 준 줄들이다. `role` 을 주면 일꾼이다. 이슈 흐름은 부른 세션의 몫이라 하위 일꾼의 글을 읽는다."""
     rules = _hook("team-rules").text_for
     with open(os.path.join(PLUG, "rules", "api-session.md"), encoding="utf-8") as f:
         words = f.read().strip()
+    if role:
+        sub = "\n\n".join(x for x in (rules("SubagentStart"), words) if x)
+        return {MAIN: f"{sub}\n\n{WORKER}{ROLES[role]}\n", SUB: sub + "\n"}
     issue = _hook("session-issue-context").build_context("\n".join(linked))
     return {MAIN: "\n\n".join(x for x in (rules("SessionStart"), words, issue) if x) + "\n",
             SUB: "\n\n".join(x for x in (rules("SubagentStart"), words) if x) + "\n"}
@@ -112,13 +125,23 @@ def over_line(used, cut, heir):
             f"it again. Do not start new work. {end} The user did not write this message. It is said once; do not answer it by itself.")
 
 
-def agents():
-    """OpenCode 설정의 `agents` — 팀 규칙이 부르는 리뷰어 하나. 모델과 도구 제한은 Claude 의 것이라 싣지 않는다. 글을 못 읽으면 빈 것이다."""
+def agents(helper=""):
+    """OpenCode 설정의 `agents` — 팀 규칙이 부르는 리뷰어 하나. 모델과 도구 제한은 Claude 의 것이라 싣지 않는다. 글을 못 읽으면 빈 것이다.
+    `helper`(`<제공자>/<모델>`)를 주면 그 리뷰어와 OpenCode 에 든 하위 일꾼들이 그 모델로 돈다."""
     try:
         with open(os.path.join(PLUG, "agents", "code-reviewer.md"), encoding="utf-8") as f:
             _, head, body = f.read().split("---\n", 2)
     except (OSError, ValueError):
-        return {}
+        got = {}
+    else:
+        got = {REVIEWER: _reviewer(head, body)}
+    if helper:
+        for name in (*got, *BUILTIN):
+            got[name] = {**got.get(name, {}), "model": helper}
+    return got
+
+
+def _reviewer(head, body):
     m = re.search(r"^description:[ \t]*(?:[|>][+-]?[ \t]*\n((?:[ \t]+.*\n|\n)+)|(.+))", head, re.M)
     about = " ".join((m[1] or m[2]).split()) if m else "Independent code reviewer"
-    return {REVIEWER: {"description": about, "mode": "subagent", "system": body.strip()}}
+    return {"description": about, "mode": "subagent", "system": body.strip()}

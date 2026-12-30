@@ -545,12 +545,12 @@ def test_plugin_scope_skip_rejects_a_bad_prefix(tmp_path):
 
 
 def test_plugin_scope_skip_refuses_the_following_routes(tmp_path):
-    """fix23 M-2 — 따라가는 세 화면(`/issues`·`/decisions`·`/merge`)과 그 아래는 `repo=` 가 탭 범위라 플러그인이 SKIP 으로 못 가져간다. 그 플러그인만
+    """fix23 M-2 — 따라가는 화면(`scope.FOLLOW`)과 그 아래는 `repo=` 가 탭 범위라 플러그인이 SKIP 으로 못 가져간다. 그 플러그인만
     꺼진다. 형식 검사와 이 거절은 `scope.check_prefix` 하나가 등록부·`add_other_repo` 둘에 같이 선다(fix23 M-3)."""
-    for i, bad in enumerate(("/issues", "/merge/x", "/decisions")):
+    for i, bad in enumerate(("/issues", "/merge/x", "/decisions", "/river")):
         res = _skip_plugin(tmp_path / str(i), f"def register(reg):\n    reg.scope_skip({bad!r})\n")
         assert res["fakebench"].state == "failed" and scope._PLUGIN_OTHER == [], bad
-    for bad in ("/issues", "/merge/x", "x/", "/a/"):
+    for bad in ("/issues", "/merge/x", "/river/data", "x/", "/a/"):
         with pytest.raises(ValueError):
             scope.check_prefix(bad)
         with pytest.raises(ValueError):
@@ -563,7 +563,7 @@ def test_plugin_scope_skip_refuses_the_following_routes(tmp_path):
 
 def test_plugin_scope_follow_joins_the_picker_text(tmp_path):
     """플러그인이 `reg.scope_follow('/fakebench', '가짜 작업대')` 로 둔 화면은 고르개 판 「따라가는 화면」 줄의 머지 큐 뒤에 이름이 든다.
-    (「저장소를 가리지 않는다」 줄은 이슈 #20485 4-1 로 모든 화면에서 걷었다.) 핵심 `FOLLOW` 셋과 사외 길의 `repo=` 뜻(탭 범위)은 그대로다."""
+    (「저장소를 가리지 않는다」 줄은 이슈 #20485 4-1 로 모든 화면에서 걷었다.) 핵심 `FOLLOW` 와 사외 길의 `repo=` 뜻(탭 범위)은 그대로다."""
     res = _skip_plugin(tmp_path, "def register(reg):\n    reg.scope_follow('/fakebench', '가짜 <작업대>')\n")
     assert res["fakebench"].state == "loaded"
     assert scope.plugin_follow() == (("/fakebench", "가짜 <작업대>"),)
@@ -573,7 +573,7 @@ def test_plugin_scope_follow_joins_the_picker_text(tmp_path):
 
 
 def test_plugin_scope_follow_refuses_bad_shapes(tmp_path):
-    """따라가는 세 화면·형식 밖 경로·빈 이름·같은 플러그인의 `scope_skip` 아래 경로·핵심 `OTHER_REPO` 경로는 거절된다 — 플러그인이 꺼진다."""
+    """따라가는 화면·형식 밖 경로·빈 이름·같은 플러그인의 `scope_skip` 아래 경로·핵심 `OTHER_REPO` 경로는 거절된다 — 플러그인이 꺼진다."""
     for body in ("reg.scope_follow('/issues/x', 'a')", "reg.scope_follow('fakebench', 'a')", "reg.scope_follow('/fakebench', '  ')",
                  "reg.scope_skip('/fakebench')\n    reg.scope_follow('/fakebench/x', 'a')",
                  "reg.scope_follow('/fakebench', 'a')\n    reg.scope_follow('/fakebench', 'b')"):

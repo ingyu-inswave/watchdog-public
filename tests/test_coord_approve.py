@@ -2,7 +2,7 @@
 
 계획 승인(사람이 1번으로 답한 가장 최근 「계획 승인」 결정) 뒤 이슈 조정자는 원장 밖에서 나온 새 조각 `안k` 를 묻지
 않고 만든다 — S·M 만, 위험 표지가 없을 때만, 하루 상한 안에서만. 만든 조각은 두 표식(`hold:no-launch`·`위임대기`)이
-박혀 위임 처분 요약 뒤 보류 풀림 전에는 뜨지 않는다. 같은 이슈 조정자는 조정 이슈의 판 밖 발견을 「등록만」·「기록만」
+박혀 보류 풀림 전에는 뜨지 않는다. 같은 이슈 조정자는 조정 이슈의 판 밖 발견을 「등록만」·「기록만」
 으로 처분할 수 있지만 「이어서」는 못 한다(조정자는 코드를 고치지 않는다 — #841)."""
 import importlib.machinery
 import importlib.util
@@ -463,7 +463,7 @@ def test_coord_launch_of_held_fragment_is_refused(conn, coord_ready, _isolate_di
     tracker.update(conn, new, body=issues.apply_scope(tracker.get(conn, new)["body"], "로그 화면 정렬"))
     code, obj = issues.handle_coord_launch_api(new, COORD_BG)
     assert code == 409 and not obj["ok"], obj
-    assert obj["msg"] == f"조정 하위 이슈 #{new} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 띄운다", obj
+    assert obj["msg"] == f"조정 하위 이슈 #{new} 은 위임대기가 풀리면 띄운다 — 보류 풀림 사건이 온다", obj
     assert _isolate_dispatch_run_claude == []
     tracker.claim_issue_tag(conn, new, disposition.HOLD_TAG)
     tracker.claim_issue_tag(conn, new, tracker.NO_LAUNCH_TAG)

@@ -37,6 +37,7 @@ import codeopen
 import config
 import fileview
 import relayproto
+import showkept
 import teamapi
 import tracker
 import wdhome
@@ -518,14 +519,39 @@ def measure(target):
 
 def purge(conn, now):
     """`last_opened`(없으면 `created`)가 `PURGE_DAYS` 보다 오래된 행을 지운다 → 지운 수. 다른 PC 의 것이면 그 PC 의 열쇠도 거둔다. 내 링크가 쓰는 행은 안 열었어도
-    남긴다 — 메뉴에 선 링크가 404 가 되지 않게(이슈 #20434)."""
+    남긴다 — 메뉴에 선 링크가 404 가 되지 않게(이슈 #20434). 이슈 기록이나 결과 리포트가 가리키는 행도 남긴다 — 지난 결정의 시안 주소가 닫히지
+    않게(이슈 #20827)."""
     import mylinks              # 늦은 import — mylinks 가 이 모듈을 쓴다(고리)
-    keep = sorted(mylinks.show_keys(conn))
+    keep = sorted(mylinks.show_keys(conn) | _cited(conn, now))
     rows = conn.execute("DELETE FROM show WHERE COALESCE(NULLIF(last_opened,''), created) < ?"
                         f" AND key NOT IN ({','.join('?' * len(keep))}) RETURNING key, pc", (_cutoff(now), *keep)).fetchall()
     conn.commit()
     _take_back(rows)
     return len(rows)
+
+
+_CITE_RE = re.compile(r"/show/([0-9a-f]{32})/")
+
+
+def _cited(conn, now):
+    """지울 때가 된 행 가운데 이슈 기록이나 그 이슈의 결과 리포트가 주소를 적은 열쇠. 지울 때가 된 행이 없으면 아무것도 안 읽는다."""
+    import issue_report
+    old = conn.execute("SELECT key, issue FROM show WHERE COALESCE(NULLIF(last_opened,''), created) < ?", (_cutoff(now),)).fetchall()
+    if not old:
+        return set()
+    cited = {k for (text,) in conn.execute("SELECT text FROM issue_log WHERE text LIKE '%/show/%'") for k in _CITE_RE.findall(text)}
+    by_issue = {}
+    for r in old:
+        if r["issue"] is not None and r["key"] not in cited:
+            by_issue.setdefault(r["issue"], set()).add(r["key"])
+    for iid, keys in by_issue.items():
+        for rep in tracker.reports_for(conn, iid):
+            try:
+                with open(issue_report.path_for(iid, rep["id"]), encoding="utf-8", errors="replace") as f:
+                    cited |= keys & set(_CITE_RE.findall(f.read()))
+            except OSError:
+                continue
+    return cited
 
 
 def _take_back(rows):
@@ -806,20 +832,23 @@ def forget(key):
 
 def locate(row):
     """폴더·파일 행의 지금 실제 경로 또는 None. 그 자리에 없고 `JOBS_ROOT` 아래였으면 같은 상대 경로를
-    `JOBS_ARCHIVE_ROOT` 아래에서 찾는다(끝난 잡이 옮겨진다). 링크로 바뀌었거나 종류가 다르면 없는 것이다."""
+    `JOBS_ARCHIVE_ROOT` 아래에서 찾는다(끝난 잡이 옮겨진다). 아무 데도 없고 워크트리 아래였으면 커밋에서 되살린다(`showkept`, 이슈 #20827).
+    링크로 바뀌었거나 종류가 다르면 없는 것이다."""
     want = stat.S_ISDIR if row.get("kind") == "folder" else stat.S_ISREG
     target = row.get("target") or ""
     cands = [target]
     jobs, archive = _job_roots()
     if target.startswith(jobs + os.sep):
         cands.append(os.path.join(archive, os.path.relpath(target, jobs)))
+    there = False
     for p in cands:
         try:
             if want(os.lstat(p).st_mode):
                 return p
+            there = True
         except OSError:
             continue
-    return None
+    return None if there else showkept.find(row)
 
 
 def _natural(name):
@@ -864,7 +893,7 @@ def file_sibling(root, name):
     if any(p.lower() == ".git" for p in parts):
         return None
     try:
-        folder = check_folder(os.path.dirname(root))
+        folder = os.path.dirname(root) if showkept.inside(root) else check_folder(os.path.dirname(root))
     except (Refused, OSError):
         return None
     code, path = fileview.resolve_under(folder, parts)

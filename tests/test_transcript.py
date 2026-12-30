@@ -24,14 +24,12 @@ def test_path_for_finds_the_file_under_any_project_slug(tmp_path, monkeypatch):
 def test_path_for_remembers_a_found_file_without_globbing_again(tmp_path, monkeypatch):
     """세션 목록은 회차마다 기록 자리를 묻는다 — 찾은 자리는 기억해 프로젝트 폴더 230여 개를 다시 훑지
     않는다(#1024 spec 6.4 실측 glob 2.3ms × 70여 회). 못 찾은 것은 기억하지 않는다."""
-    import glob as _glob
     p = _proj(tmp_path, monkeypatch, [td.user("hi")])
     other = "33333333-2222-4333-8444-555555555555"
     assert transcript.path_for(td.SID) == str(p)
     assert transcript.path_for(other) is None
-    calls = []
-    real = _glob.glob
-    monkeypatch.setattr(transcript.glob, "glob", lambda *a, **k: calls.append(a) or real(*a, **k))
+    calls, real = [], transcript._Where._look
+    monkeypatch.setattr(transcript._Where, "_look", lambda self, root: calls.append(root) or real(self, root))
     assert transcript.path_for(td.SID) == str(p)
     assert calls == []
     q = tmp_path / "projects" / "-home-y" / f"{other}.jsonl"

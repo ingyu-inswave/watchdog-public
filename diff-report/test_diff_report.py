@@ -2351,7 +2351,7 @@ def _proof_dir(tmp_path, items=None, **extra):
     _png(d / 'after' / '1.png', 390, 700, color=(40, 160, 60))
     if items is None:
         items = [{'id': 1, 'ask': '목록에서 판정 한 줄이 보인다', 'kind': 'screen',
-                  'where': 'http://h:8123/issues', 'verdict': 'done',
+                  'place': '이슈 목록', 'where': 'http://h:8123/issues', 'verdict': 'done',
                   'before': {'files': ['before/1.png'], 'ref': '8097'},
                   'after': {'files': ['after/1.png'], 'ref': 'HEAD'}}]
     doc = {'request': '판정 한 줄을 목록에서 보이게', 'items': items, **extra}
@@ -2455,7 +2455,7 @@ def test_confirmed_word_only_warns_on_a_legacy_call(mini_repo, tmp_path):
 
 
 def _two_screen_items():
-    return [{'id': i, 'ask': f'요청 {i}', 'kind': 'screen', 'where': 'http://h:8123/issues',
+    return [{'id': i, 'ask': f'요청 {i}', 'kind': 'screen', 'place': '이슈 목록', 'where': 'http://h:8123/issues',
              'verdict': 'done', 'before': {'files': ['before/1.png'], 'ref': '8097'},
              'after': {'files': ['after/1.png'], 'ref': 'HEAD'}} for i in (1, 2)]
 
@@ -2565,7 +2565,7 @@ def test_console_and_range_images_need_a_range(mini_repo, tmp_path):
 
 
 def test_proof_escapes_item_text(mini_repo, tmp_path, monkeypatch):
-    items = [{'id': 1, 'ask': '<b>굵게</b> & "따옴표"', 'kind': 'tool', 'where': '<i>x</i>',
+    items = [{'id': 1, 'ask': '<b>굵게</b> & "따옴표"', 'kind': 'tool', 'place': '이슈 목록', 'where': '<i>x</i>',
               'verdict': 'unverified', 'reason': '<script>x</script>'}]
     d = _proof_dir(tmp_path, items=items, limits=['<u>밑줄</u>'])
     h = _build_proof(mini_repo, tmp_path / 'r.html', d, ['--verdict', '판정.'], monkeypatch)
@@ -2608,7 +2608,7 @@ def test_board_embeds_each_capture_once_without_thumbs(mini_repo, tmp_path, monk
 
 
 def _pair_item(d, before_out, after_out, before_run=None, after_run=None):
-    items = [{'id': 1, 'ask': '명령 출력이 바뀐다', 'kind': 'tool', 'where': '$ bin/x', 'verdict': 'done',
+    items = [{'id': 1, 'ask': '명령 출력이 바뀐다', 'kind': 'tool', 'place': '이슈 목록', 'where': '$ bin/x', 'verdict': 'done',
               'before': {'files': ['before/1.json'], 'summary': '실패 표식 3개'},
               'after': {'files': ['after/1.json'], 'summary': '실패 표식 0개'}}]
     d = _proof_dir(d, items=items)
@@ -2661,7 +2661,7 @@ def test_run_pair_caps_visible_changed_lines(mini_repo, tmp_path, monkeypatch):
 
 def test_unpaired_runs_are_folded_under_the_summary(mini_repo, tmp_path, monkeypatch):
     d = _proof_dir(tmp_path, items=[
-        {'id': 1, 'ask': '실측 수치', 'kind': 'research', 'where': '$ bin/x', 'verdict': 'done',
+        {'id': 1, 'ask': '실측 수치', 'kind': 'research', 'place': '이슈 목록', 'where': '$ bin/x', 'verdict': 'done',
          'after': {'files': ['after/1.json', 'after/2.json'], 'summary': '평균 2초'}}])
     _run_file(d / 'after' / '1.json', 'r1\nr2\nr3\n')
     _run_file(d / 'after' / '2.json', 'q1\n')
@@ -2818,10 +2818,10 @@ def test_board_layout_phone_and_desktop(mini_repo, tmp_path, monkeypatch):
     """폰 390px 과 데스크톱 1280px — 가로 넘침 0, 캡처는 잘리지 않고 비율 유지,
     누르면 전후 짝이 popover 로 열린다(spec §4.4, §6.2)."""
     d = _proof_dir(tmp_path, items=[
-        {'id': 1, 'ask': '목록에서 판정 한 줄이 보인다', 'kind': 'screen', 'where': 'http://h:8123/issues',
+        {'id': 1, 'ask': '목록에서 판정 한 줄이 보인다', 'kind': 'screen', 'place': '이슈 목록', 'where': 'http://h:8123/issues',
          'verdict': 'done', 'before': {'files': ['before/1.png'], 'ref': '8097'},
          'after': {'files': ['after/1.png'], 'ref': 'HEAD'}},
-        {'id': 2, 'ask': '명령이 된다', 'kind': 'tool', 'where': '$ bin/x', 'verdict': 'done',
+        {'id': 2, 'ask': '명령이 된다', 'kind': 'tool', 'place': '이슈 목록', 'where': '$ bin/x', 'verdict': 'done',
          'before': {'files': ['before/2.json'], 'summary': '긴 줄 x'},
          'after': {'files': ['after/2.json'], 'summary': '긴 줄 y'}}])
     _png(d / 'after' / '1.png', 810, 2485, color=(40, 160, 60))      # 세로로 긴 캡처(가이드 한 절, #2251)
@@ -2958,7 +2958,7 @@ def test_run_head_is_escaped(mini_repo, tmp_path, monkeypatch):
     """capture run JSON 은 세션도 확인자도 쓴다 — head 가 태그로 풀리면 뒤 절(「확인 못 한 것」까지)이
     주석이나 스크립트 글로 먹힌다(리뷰 실측, Chromium). 세션 쪽 <script>, 확인자 쪽 <!--."""
     d = _proof_dir(tmp_path, items=[
-        {'id': 1, 'ask': '명령이 된다', 'kind': 'tool', 'where': '$ bin/x', 'verdict': 'done',
+        {'id': 1, 'ask': '명령이 된다', 'kind': 'tool', 'place': '이슈 목록', 'where': '$ bin/x', 'verdict': 'done',
          'before': {'files': ['before/1.json'], 'summary': 'a'},
          'after': {'files': ['after/1.json'], 'summary': 'b'}}])
     _run_file(d / 'before' / '1.json', 'a\n', head='<script>x')
@@ -2974,7 +2974,7 @@ def test_run_head_is_escaped(mini_repo, tmp_path, monkeypatch):
 
 def test_null_verdict_voids_only_its_item(mini_repo, tmp_path, monkeypatch):
     """확인자가 한 항목의 판정을 비워도 회차 전체가 날아가지 않는다 — 1번은 확인됨 그대로(리뷰 실측)."""
-    one = {'ask': '목록에서 판정 한 줄이 보인다', 'kind': 'screen', 'where': 'http://h:8123/issues',
+    one = {'ask': '목록에서 판정 한 줄이 보인다', 'kind': 'screen', 'place': '이슈 목록', 'where': 'http://h:8123/issues',
            'verdict': 'done', 'before': {'files': ['before/1.png'], 'ref': '8097'},
            'after': {'files': ['after/1.png'], 'ref': 'HEAD'}}
     d = _proof_dir(tmp_path, items=[{'id': 1, **one}, {'id': 2, **one, 'ask': '상세에서도 보인다'}])
@@ -3420,7 +3420,7 @@ def test_dstat_in_tiles(mini_repo, tmp_path):
 
 # ── 이슈 #1063: diff 칸 → 하단 「변경 내용」 링크 ──────────────────────────────
 def _text_item(diff, iid=2):
-    return {'id': iid, 'ask': '설명서가 새 규칙을 적는다', 'kind': 'text', 'where': 'one.txt',
+    return {'id': iid, 'ask': '설명서가 새 규칙을 적는다', 'kind': 'text', 'place': '이슈 목록', 'where': 'one.txt',
             'verdict': 'done', 'diff': diff}
 
 
@@ -3571,7 +3571,7 @@ def test_same_exit_and_command_draw_no_notice(mini_repo, tmp_path, monkeypatch):
 ])
 def test_summary_without_files_is_still_drawn(mini_repo, tmp_path, monkeypatch, kind, extra, empty_note):
     d = _proof_dir(tmp_path, items=[
-        {'id': 1, 'ask': '수치', 'kind': kind, 'where': '$ bin/x', 'verdict': 'done',
+        {'id': 1, 'ask': '수치', 'kind': kind, 'place': '이슈 목록', 'where': '$ bin/x', 'verdict': 'done',
          'before': {'files': [], 'summary': '  평균 9초  ', **extra},
          'after': {'files': ['after/1.json'], 'summary': '평균 2초'}}])
     _run_file(d / 'after' / '1.json', 'avg=2\n')
@@ -3713,7 +3713,7 @@ def _board_ev(tmp_path, shapes, extra_items=()):
     items = []
     for i, (name, w, h) in enumerate(shapes, 1):
         _noise(d / 'after' / name, w, h)
-        items.append({'id': i, 'ask': f'{i}번 화면이 보인다', 'kind': 'screen', 'where': 'http://h:8123/x',
+        items.append({'id': i, 'ask': f'{i}번 화면이 보인다', 'kind': 'screen', 'place': '이슈 목록', 'where': 'http://h:8123/x',
                       'verdict': 'done', 'before': {'files': [], 'none_reason': '새 화면'},
                       'after': {'files': [f'after/{name}'], 'ref': 'HEAD'}})
     items += list(extra_items)
@@ -3756,7 +3756,7 @@ def test_board_falls_back_to_1600_when_native_total_overflows(tmp_path, monkeypa
 
 def test_board_counts_bytes_per_embedding(tmp_path, monkeypatch, capsys):
     """같은 경로가 두 칸에 박히면 두 번 센다 — HTML 은 칸마다 다시 박는다."""
-    shared = {'id': 2, 'ask': '같은 캡처를 다시 쓴다', 'kind': 'screen', 'where': 'http://h:8123/y',
+    shared = {'id': 2, 'ask': '같은 캡처를 다시 쓴다', 'kind': 'screen', 'place': '이슈 목록', 'where': 'http://h:8123/y',
               'verdict': 'done', 'before': {'files': [], 'none_reason': '새 화면'},
               'after': {'files': ['after/tall.png'], 'ref': 'HEAD'}}
     _, once = _board_ev(tmp_path / 'a', [('tall.png', 300, 2400)])
@@ -3789,3 +3789,36 @@ def test_board_open_css_draws_native_size():
     assert 'calc(100vh - 120px)' not in dr.CSS
     assert '.pv-pair:popover-open .pv-shot img{max-width:none;max-height:none}' in dr.CSS
     assert '@media(max-width:640px){.pv-pair:popover-open .pv-shot img{max-width:100%}}' in dr.CSS
+
+
+# ── 다른 기기에서 안 열리는 주소는 링크가 아니다(#20826) ─────────────────────
+
+def test_linkify_leaves_loopback_as_text(monkeypatch):
+    monkeypatch.setattr(dr, '_CONSOLE_ORIGIN', '')
+    got = dr.linkify('https://127.0.0.1:8361/issues 와 http://localhost:8182/esq. 와 https://a.b/c')
+    assert got == ('https://127.0.0.1:8361/issues 와 http://localhost:8182/esq. 와 '
+                   '<a href="https://a.b/c">https://a.b/c</a>')
+    assert '<a' in dr.linkify('http://localhost.example.com/x')
+
+
+def test_linkify_keeps_a_console_that_lives_on_loopback(monkeypatch):
+    monkeypatch.setattr(dr, '_CONSOLE_ORIGIN', 'https://127.0.0.1:8097')
+    assert '<a href="https://127.0.0.1:8097/issues/1">' in dr.linkify('https://127.0.0.1:8097/issues/1')
+    assert '<a' not in dr.linkify('https://127.0.0.1:8361/issues/1')
+
+
+def test_place_links_only_with_a_console():
+    assert dr.render_place('이슈 목록 => /issues', 'https://c:8097') == '<a href="https://c:8097/issues">이슈 목록</a>'
+    assert dr.render_place('이슈 => #12', 'https://c:8097') == '<a href="https://c:8097/issues/12">이슈</a>'
+    assert dr.render_place('이슈 목록 => /issues') == '이슈 목록 (/issues)'
+    assert dr.render_place('$ watchdog pc') == '<code class="cmd">watchdog pc</code>'
+    assert dr.render_place('<b> => https://a.b/?x=1&y=2') == '<a href="https://a.b/?x=1&amp;y=2">&lt;b&gt;</a>'
+
+
+def test_live_and_next_refuse_loopback(monkeypatch):
+    monkeypatch.setattr(dr, '_CONSOLE_ORIGIN', '')
+    with pytest.raises(SystemExit, match='watchdog show'):
+        dr.check_live_loop([('슬롯', 'http://localhost:8182/esq/')])
+    dr.check_live_loop([('시안', 'bundle:a.html'), ('슬롯', 'https://c:8097/show/x/')])
+    with pytest.raises(SystemExit, match='이 PC 에서만'):
+        dr.resolve_next([('보기', '연다 => http://127.0.0.1:8361/issues')])

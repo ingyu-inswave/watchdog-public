@@ -156,6 +156,26 @@ def test_masking_the_console_repo_starts_no_git(monkeypatch, request):
     assert "SELF_REPO" not in vars(config)
 
 
+# ── 설정에 기댄 ui 캐시는 다음 시험으로 안 샌다(이슈 #20847) ────────────────
+
+def test_a_full_settings_save_leaves_no_ui_cache_behind(request, monkeypatch):
+    """전체 폼 저장은 안 실린 확인 칸을 끔으로 적고 `ui` 캐시를 데운다. 준비 함수가 건 되돌리기만으로 앞 값이 서야 한다."""
+    import settings_page
+    import ui
+    root = _root_module(request.config)
+
+    def now():
+        return {n: getattr(ui, n) for n in root._SETTING_CACHES}
+    was = now()
+    with monkeypatch.context() as mp:
+        root._EVERY["_keep_setting_caches"][0](mp, None)
+        settings_page.handle_save({"token": ["T"], "_form": ["settings"]})
+        ui.set_hotkeys({}, False, False)
+        changed = {n for n, v in now().items() if v != was[n]}
+        assert {"_POP", "_FAB", "_HK"} <= changed and not ui.popout_btn_on()
+    assert now() == was
+
+
 # ── 안 닫은 연결 거두기(이슈 #20552) ─────────────────────────────────────────
 
 def test_unclosed_connections_are_collected_before_the_fd_limit(request, tmp_path):

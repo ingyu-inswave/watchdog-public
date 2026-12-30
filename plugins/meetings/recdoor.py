@@ -21,6 +21,7 @@ import apprec
 import config
 import meetings
 import memos
+import reply
 import thoughts
 import timers
 import tracker
@@ -271,6 +272,8 @@ def _convert(doc, kind):
         return doc
     if _working(mod, mid, meta):
         raise Refused(409, "busy", "정리하는 동안은 종류를 바꿀 수 없습니다")
+    if old_kind == "meeting" and reply.running(mid):
+        raise Refused(409, "busy", "회신 초안을 쓰는 중이다 — 끝난 뒤에 바꿉니다")
     text = mod.read_text(mid, "raw.txt")
     if text is None:
         raise Refused(404, "rec", "원문이 없어 바꿀 수 없습니다")

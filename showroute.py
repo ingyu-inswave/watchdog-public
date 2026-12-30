@@ -31,6 +31,7 @@ import isolate
 import mdrender
 import pcmark
 import relayproto
+import showkept
 import showproxy
 import showreg
 import tlsserve
@@ -66,6 +67,12 @@ MD_EXTS = ("md", "markdown")
 # 문서가 관제소와 같은 출처가 되어 `isolate` 머리말의 사슬(콘솔 DOM → 토큰 → 상태 변경 POST)이 되열린다.
 STORE_TAG = f"<script>{ui.SHOWSTORE_JS}</script>".encode("utf-8")
 
+
+def with_store(data):
+    """격리 문서로 낼 HTML 바이트에 저장소 대역을 끼운 것. 격리 문서는 저장소에 닿으면 던져 시안·시제품 스크립트가 그 줄에서 멈춘다. 콘솔이 직접
+    읽어 내는 세 자리가 함께 쓴다 — `/show/` 의 폴더·파일(#20166), `/code/…/preview/` 와 리포트의 시안 묶음(#20827)."""
+    return showproxy.inject_tag(data, STORE_TAG)
+
 # 렌더한 마크다운 화면의 꼴 — 콘솔 CSS 가 닿지 않는 격리 문서라 스스로 완결한다(표는 `md_html(email=True)` 가 인라인 스타일을 박는다).
 _MD_STYLE = (
     "body{margin:0 auto;max-width:860px;padding:16px 18px 48px;font:16px/1.65 system-ui,-apple-system,'Noto Sans KR',sans-serif;"
@@ -84,7 +91,7 @@ _MD_STYLE = (
 _WHY = {
     "down": "미리보기 서버(포트 {port})가 꺼져 있다",
     "moved": "포트 {port} 를 다른 폴더의 프로그램이 쥐고 있다",
-    "gone": "등록한 폴더(파일)가 그 자리에서 지워졌다 — 워크트리·잡 폴더를 정리하면 이렇게 된다(관제소 고장이 아니다)",
+    "gone": "등록한 폴더(파일)가 그 자리에서 지워졌다 — 워크트리·잡 폴더를 정리하면 이렇게 된다. 이 주소로는 되살리지 못했다(관제소 고장이 아니다)",
     "far": "포트 {port} 의 등록 주소가 {here} 가리키지 않는다",
     "console": "포트 {port} 를 관제소(사본 포함)·팀 포털이 쥐고 있다 — 열지 않는다",
     "unsure": "포트 {port} 를 새로 쥔 서버가 관제소인지 확인하지 못했다 — 열지 않는다",
@@ -169,9 +176,9 @@ def why_text(row, why, guest=False):
                                               here="그 PC 를" if pc else "이 머신을")
 
 
-def fail_page(row, why, guest=False):
-    """열 수 없을 때의 단독 HTML(셸·쓰기 토큰 없음) — 무엇이 왜 안 되는지와 누가(이슈) 언제 등록했는지. 손님에게는 까닭 한 줄만
-    낸다 — 이슈와 제목, 등록한 때는 공유한 것이 아니다."""
+def fail_page(row, why, guest=False, reports=()):
+    """열 수 없을 때의 단독 HTML(셸·쓰기 토큰 없음) — 무엇이 왜 안 되는지와 누가(이슈) 언제 등록했는지, 대신 볼 자리(그 이슈의 최근 결과
+    리포트 `reports` 와 이슈, 이슈 #20827). 손님에게는 까닭 한 줄만 낸다 — 이슈와 제목, 등록한 때는 공유한 것이 아니다."""
     msg = why_text(row, why, guest)
     head = tail = link = mark = ""
     if not guest:
@@ -180,7 +187,17 @@ def fail_page(row, why, guest=False):
         when = _when(row.get("created"))
         issue = row.get("issue")
         tail = f" · #{int(issue)} 이 {when} 에 등록" if issue else f" · {when} 에 등록"
-        link = (f'<p><a href="{html.escape(ui.addr(_issue_link(issue)))}">#{int(issue)} 이슈 보기</a></p>' if issue else "")
+        spots = [(f"/report/{int(r['id'])}", f"결과 리포트 — {r['title']} ({_when(r['created'])})") for r in reports] + [("", f"#{int(issue)} 이슈 보기")] \
+            if issue else []
+        seen = ""
+        old = showkept.last_seen(row) if why == "gone" else None
+        if old:
+            ext = old[2].rpartition(".")[2].lower()
+            kind = "preview" if ext in codeview.PREVIEW_TYPES and "." in old[2] else "blob" if row.get("kind") == "file" else "tree"
+            spots.insert(0, (None, "지우기 전 모습 — 커밋에서 연다"))
+            seen = f"/code/{urllib.parse.quote(old[0], safe='')}/{old[1]}/{kind}/{urllib.parse.quote(old[2])}"
+        link = "".join(f'<li><a href="{html.escape(ui.addr(seen if at is None else _issue_link(issue) + at))}">{html.escape(name)}</a></li>' for at, name in spots)
+        link = f"<p>대신 볼 자리</p><ul>{link}</ul>" if link else ""
         title = html.escape(row.get("title") or "")
         head = f"<h1>{title}</h1>" if title else ""
         if why == "gone" and row.get("target"):
@@ -189,14 +206,29 @@ def fail_page(row, why, guest=False):
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>미리보기를 열 수 없다</title>'
             '<style>body{font:15px/1.6 system-ui,sans-serif;margin:2rem 1rem;color:#222;background:#fff}'
-            'h1{font-size:1.1rem}a{color:#0b57d0}code{overflow-wrap:anywhere;word-break:break-all}'
+            'h1{font-size:1.1rem}a{color:#0b57d0}ul{padding-left:1.2rem;margin:0}li{padding:.4rem 0}code{overflow-wrap:anywhere;word-break:break-all}'
             '@media (prefers-color-scheme:dark){body{color:#ddd;background:#16181c}a{color:#8ab4f8}}</style>'
             f'</head><body>{head}<p>{mark}{html.escape(msg + tail)}</p>{link}</body></html>')
 
 
+def _reports(row):
+    """그 등록의 이슈에 붙은 최근 결과 리포트 — 이슈가 없거나 못 읽으면 빈 목록."""
+    if not row.get("issue"):
+        return []
+    try:
+        conn = tracker.connect()
+        try:
+            return tracker.recent_reports(conn, row["issue"])[0]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+
+
 def send_fail_page(handler, row, why, front_url):
     """문서 요청의 502 — `fail_page` 를 격리 머리와 `no-store` 로 낸다(폴더·파일·대리가 함께 쓴다)."""
-    handler._send_bytes(502, fail_page(row, why, guest=tlsserve.relay_guest(handler)).encode("utf-8"),
+    guest = tlsserve.relay_guest(handler)
+    handler._send_bytes(502, fail_page(row, why, guest, () if guest else _reports(row)).encode("utf-8"),
                         "text/html; charset=utf-8", base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
 
 
@@ -388,8 +420,7 @@ def _serve_local(handler, method, row, rest, front_url, query=""):
     if md:
         data, ctype = _md_page(os.path.basename(path), data, query)
     elif ctype == TYPES["html"]:
-        # 격리 문서는 저장소에 닿으면 던져 시안·시제품 스크립트가 멈춘다 — 메모리 저장소 대역을 머리 첫 자리에(이슈 #20166)
-        data = showproxy.inject_tag(data, STORE_TAG)
+        data = with_store(data)
     handler._send_bytes(200, data, ctype, base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
     return 200
 
@@ -467,7 +498,8 @@ def handle(handler, method, u, length):
         if why:
             send_fail_page(handler, row, why, front_url)
             return 502
-        _touch(key)
+        if row.get("pc") or row.get("kind") == "port" or not showkept.inside(showreg.locate(row) or ""):
+            _touch(key)         # 되살린 것은 안 적는다 — 「마지막으로 연 때」가 어느 커밋을 되살릴지 정한다(`showkept._until`)
     if row.get("kind") in ("folder", "file"):
         return _serve_local(handler, method, row, rest, front_url, u.query)
     # 직접 주소를 앞문이 가졌으면(`[console] redirect`) 이 PC 의 포트로 302 해도 브라우저는 앞문의 PC 로 간다 — 다른 PC 의 것처럼 대리한다

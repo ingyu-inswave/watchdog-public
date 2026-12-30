@@ -72,17 +72,27 @@ def test_pinch_free_when_front_is_not_app_document():
 
 
 def test_head_of_reads_the_marks():
-    """칸 문서 `<body>` → 머리 사실(#20420 ③④) — 제목·부제·면 줄과 표지 둘(`data-stage-more`·`data-stage-body` 가 "1" 일 때만 참)."""
+    """칸 문서 `<body>` → 머리 사실(#20420 ③④) — 제목·부제·면 줄과 표지 둘(`data-stage-more`·`data-stage-body` 가 "1" 일 때만 참),
+    그 문서 안의 뒤로가 서는 곳의 이름(`data-stage-inner`, 이슈 #20806)."""
     pre = r"""
 function B(a){ return {getAttribute:function(k){ return k in a ? a[k] : null; }}; }
 """
     got = _many(["P.headOf(B({'data-stage-title':'제목','data-stage-sub':'#3','data-faces':'[[\"정보\",\"/issues/3\",0]]',"
                  "'data-stage-more':'1','data-stage-body':'1','data-stage-step':'{\"n\":2,\"of\":5,\"prev\":true,\"next\":false}'}))",
-                 "P.headOf(B({'data-stage-title':'t','data-faces':'깨짐','data-stage-more':'0','data-stage-step':'깨짐'}))",
+                 "P.headOf(B({'data-stage-title':'t','data-faces':'깨짐','data-stage-more':'0','data-stage-inner':'#7 둘레','data-stage-step':'깨짐','data-stage-parent':'[\"/issues/7\",\"#7 정보\"]'}))",
                  "P.headOf(null)"], pre=pre)
-    assert got[0] == {"t": "제목", "s": "#3", "faces": [["정보", "/issues/3", 0]], "more": True, "body": True, "step": {"n": 2, "of": 5, "prev": True, "next": False}}
-    assert got[1] == {"t": "t", "s": "", "faces": [], "more": False, "body": False, "step": None}
+    assert got[0] == {"t": "제목", "s": "#3", "faces": [["정보", "/issues/3", 0]], "more": True, "body": True, "back": "", "up": None, "step": {"n": 2, "of": 5, "prev": True, "next": False}}
+    assert got[1] == {"t": "t", "s": "", "faces": [], "more": False, "body": False, "back": "#7 둘레", "up": ["/issues/7", "#7 정보"], "step": None}
     assert got[2] is None
+
+
+def test_the_step_below_takes_the_name_the_page_gave_its_parent_until_it_has_its_own():
+    """주소로 바로 연 폰은 아래 단계를 아직 안 실었다(이슈 #20806) — 화면이 말한 부모가 그 칸이면 그 이름, 제 이름이 있으면 그것."""
+    got = _many(["P.nameOf({url:'/issues/7', name:''}, ['/issues/7','#7 정보'])",
+                 "P.nameOf({url:'/issues/7', name:'제 이름'}, ['/issues/7','#7 정보'])",
+                 "P.nameOf({url:'/issues/3', name:''}, ['/issues/7','#7 정보'])",
+                 "P.nameOf({url:'/issues/7', name:''}, null)", "P.nameOf(undefined, null)"])
+    assert got == ["#7 정보", "제 이름", "", "", ""]
 
 
 def test_call_slot_reaches_the_front_window_api():
@@ -100,6 +110,14 @@ def test_face_key_and_sum_text():
     got = _many(["P.faceKey('/issues?t=work')", "P.faceKey('/w/c/a/issues?repo=x&t=mine#s')", "P.faceKey('/field')", "P.faceKey('/x?at=work')",
                  "P.faceKey(null)", "P.sumText(1,' 내 차례 7 ·\\n 대기 2 ')", "P.sumText(2,'#3 · 진행 중')", "P.sumText(1,null)"])
     assert got == ["work", "mine", "", "", "", "내 차례 7 · 대기 2", "", ""]
+
+
+def test_the_face_strip_marks_the_hidden_sides_and_brings_the_lit_tab_in():
+    """면 줄이 넘치면(이슈 #20806) 더 밀 수 있는 쪽을 알리고, 켜진 탭이 밖이면 가운데로 오는 만큼 민다. 다 들면 아무것도 안 한다."""
+    got = _many(["P.stripOver(0, 390, 390)", "P.stripOver(0, 390, 468)", "P.stripOver(40, 390, 468)", "P.stripOver(77.5, 390, 468)",
+                 "P.stripShift({left:0, right:390, width:390}, {left:388, right:452, width:64})", "P.stripShift({left:0, right:390, width:390}, {left:-30, right:20, width:50})",
+                 "P.stripShift({left:0, right:390, width:390}, {left:100, right:160, width:60})"])
+    assert got == ["", "r", "lr", "l", 225, -200, 0]
 
 
 def test_counts_are_copied_from_the_front_slot():
@@ -646,7 +664,7 @@ def test_map_info_follows_stages_of():
     m = stageshell.stage_map()
     tabs = set(m["tabs"])
     probe = ([p for p, _l, _i in menu] + ["/", "/issues/12", "/issues/12/talk", "/issues/12/report/3", "/merge/40/gate",
-             "/ai/s/ab12cd34", "/code/edge/main/blob/a.py", "/search", "/nowhere/x", "/show/k1/proto.html", "/offsite/x"]
+             "/ai/s/ab12cd34", "/code/edge/main/blob/a.py", "/search", "/river", "/skyline", "/nowhere/x", "/show/k1/proto.html", "/offsite/x"]
              + [p + "/child" for p, _l, _i in menu if p != "/"])
     got = _run("var I=P.mapInfo(" + json.dumps(m) + ");out(" + json.dumps(probe) + ".map(function(p){ return I(p+'?q=1#f'); }));")
     for path, g in zip(probe, got):
@@ -683,6 +701,14 @@ def test_rewind_counts_pane_entries_above_the_target():
         {"k": 1, "t": 1, "cut": 2}, {"k": 2, "t": 1, "cut": 1},
         {"k": 1, "t": 1, "cut": None}, {"k": 3, "t": 0, "cut": 1}, {"k": 0, "t": 0, "cut": None},
     ]
+
+
+def test_a_reload_rewinds_the_entries_the_old_pane_left():
+    """다시 읽으면 칸 iframe 은 새것인데 앞 iframe 이 쌓은 기록 칸은 남는다 — 되살린 표가 그 수만큼 물러서게 한다. 새로 연 껍데기(번호 없음)는 되살리지 않는다."""
+    got = _many(["(function(){ var l=P.orphans([{g:1,q:1},{g:2,q:2},{g:2,q:3,dead:true},{g:3,q:4}],2); return [l, P.rewind(l,2,2).k, P.rewind(l,2,1).k]; })()",
+                 "P.orphans([{g:0,q:1}],undefined)", "P.orphans(undefined,2)", "P.rewind(P.orphans([],2),2,2).k"])
+    assert got[0] == [[{"g": 1, "q": 1, "dead": True}, {"g": 2, "q": 2, "dead": True}, {"g": 2, "q": 3, "dead": True}], 2, 4]
+    assert got[1:] == [[], [], 0]
 
 
 def test_rewind_stays_keeps_marks_below_the_cut():
@@ -788,7 +814,7 @@ def test_chain_of_matches_server_chain():
     menu = desk.menu_rows()
     m = stageshell.stage_map()
     probe = ([p for p, _l, _i in menu] + ["/issues/12", "/issues/12/talk", "/issues/12/report/3", "/merge/40/gate",
-             "/ai/s/ab12cd34", "/code/edge/main/blob/a.py", "/search", "/nowhere/x", "/show/k1/proto.html"])
+             "/ai/s/ab12cd34", "/code/edge/main/blob/a.py", "/search", "/river", "/skyline", "/nowhere/x", "/show/k1/proto.html"])
     got = _run("var I=P.mapInfo(" + json.dumps(m) + ");out(" + json.dumps(probe) + ".map(function(p){ return P.chainOf(p+'?q=1#f', I); }));")
     for path, g in zip(probe, got):
         assert g == list(stages.chain(path, menu)), path
@@ -1542,7 +1568,7 @@ back('os').then(function(){ snap(); return back('os'); }).then(function(){ snap(
 def test_one_back_that_drops_two_slots_steps_back_until_they_match():
     """누름이 쌓은 칸까지 뒤로 한 번에 두 칸이 내려오면(이슈 #20682 안드로이드 실측) 쌓인 칸과 need 가 맞을 때까지 화면도 물러선다 —
     한 단계만 물러서면 다음 뒤로가 관제소를 떠난다. 한 칸만 내려왔으면 칸이 모자라도 한 단계만, 두 칸이어도 맞으면 거기서 멈춘다."""
-    fns = "".join(_fn(n) for n in ("heldTop", "refind", "reopen", "shut", "atEnd", "back", "needNow", "onPop"))
+    fns = "".join(_fn(n) for n in ("heldTop", "refind", "reopen", "shut", "atEnd", "back", "needNow", "onPop")) + "\nfunction secStep(){ return false; }"
     got = _run(r"""
 var HOME='/issues', cur, order, stacks, guard, hist, cold=false, floor=null, said, synced, r=[], last;
 var history={state:null}, TR={pop:function(){ return false; }};
@@ -1570,6 +1596,55 @@ go({cur:'/decisions', order:['/issues'], stacks:two(), was:2, at:0})
                    ["/issues", 2, False, 0, 1, 0, 1],       # 앞서 모자랐던 칸은 뒤로 한 번에 몰아 물러서지 않는다
                    ["/issues", 2, True, 2, 2, 0, 1],        # 검색으로 돌아온 칸도 한 칸으로 센다
                    ["/issues", 1, False, 0, 0, 1, 1]]       # 화면이 먼저 맞으면 멈춘다
+
+
+def test_a_press_lays_the_missing_slots_under_the_push_it_makes():
+    """화면이 손가락을 떼는 때나 키를 누른 때 스스로 칸을 쌓으면(「이슈 둘레」의 옮겨 가기, 이슈 #20806) 껍데기의 모자란 칸은 그 칸 밑에 놓인다 —
+    위에 놓이면 뒤로 한 번이 화면의 칸 대신 껍데기의 칸을 걷는다. 누름이 아닌 쌓기(타이머), Esc, 가려진 칸, 겹침이 열린 때는 이 길로 안 쌓는다."""
+    got = _run(r"""
+var cur='/issues', stacks, guard, hist, cold, floor=null, mode='tap', started=true, inflight=0, going=0, pressing=null, layer=0, joint, r=[], timers=[];
+var location={pathname:'/', search:'', hash:'', href:'', origin:'https://a.test'};
+var history={pushState:function(s){ joint.push('껍데기'+s.wdStage); }};
+function setTimeout(f){ timers.push(f); } function tasks(){ timers.splice(0).forEach(function(f){ f(); }); }
+function st(){ return stacks[cur]; } function topOf(t){ var s=stacks[t]; return s&&s[s.length-1]; } function under(){ return 0; }
+function lent(){ return false; } function win(e){ return e?e.w:null; } function openLayer(){ return layer; } function fabGoing(){ return false; }
+function active(){ return true; } function atEnd(){ return st().length===1; } function addr(){ return '/'; } function clockOf(){ return 0; } function base(){ return ''; }
+""" + "".join(_fn(n) for n in ("needNow", "fill", "tapped", "pressIn", "navigate")) + r"""
+function lift(){}
+function pane(){
+  var on={}, e={w:{location:location, addEventListener:function(t, f){ on[t]=f; }}};
+  pressIn(e.w);
+  e.press=function(t, then, key){ on[t]({type:t, key:key}); then(); };
+  e.push=function(){
+    navigate(e, e.w, {navigationType:'push', destination:{sameDocument:true, url:'https://a.test/issues/2/around'}, cancelable:true});
+    joint.push('화면');
+  };
+  return e;
+}
+function go(o, f){
+  var top=pane(), below=pane();
+  stacks={'/issues':o.one?[top]:[below, pane(), top]}; guard=!o.one; hist=0; cold=!!o.cold; layer=o.layer||0; joint=[];
+  f(top, below); tasks(); r.push(joint.join(' '));
+}
+go({cold:true}, function(e){ e.press('pointerup', e.push); tasks(); tapped(); });      /* 뒤이은 click 은 더 안 쌓는다 */
+go({}, function(e){ e.press('keydown', e.push, 'Enter'); });
+go({one:true}, function(e){ e.press('pointerup', e.push); });                          /* 집 첫 단계의 지킴 칸 */
+go({}, function(e){ e.push(); });
+go({}, function(e){ e.press('pointerup', function(){}); tasks(); e.push(); });
+go({}, function(e){ e.press('keydown', e.push, 'Escape'); });
+go({}, function(e, below){ below.press('pointerup', below.push); });
+go({layer:1}, function(e){ e.press('pointerup', e.push); });
+out(r);
+""")
+    assert got == ["껍데기1 껍데기2 화면", "껍데기1 껍데기2 화면", "껍데기1 화면", "화면", "화면", "화면", "화면", "화면"]
+
+
+def test_top_mark_reads_the_joint_order():
+    """칸 문서의 지금 기록 칸이 합쳐진 기록의 맨 위인가(이슈 #20835) — 위층 번호가 같아도 다른 칸의 것이 나중에 쌓였으면 맨 위가 아니다."""
+    m = "{g:3, q:7}"
+    got = _many([f"(function(){{ var m={m}; return P.topMark(m, {marks.replace('M', 'm')}, {top}); }})()" for marks, top in (
+        ("[M]", 3), ("[{g:1, q:2}, M, {g:3, q:5}]", 3), ("[M]", 4), ("[M, {g:3, q:8}]", 3), ("[M, {g:4, q:1}]", 4), ("[]", 3))])
+    assert got == [True, True, False, False, False, True]
 
 
 def test_view_pick_without_history_move_still_stands_the_guard_slot():

@@ -904,7 +904,7 @@ def _reinterpret_followup_argv(prompt, title, body_path):
     흉내낸다 — 프롬프트 글자만 grep 하면 "명령에 `--replace` 가 있다" 는 참인데
     **그 명령이 새 번호를 따는지**는 안 재게 된다."""
     line = next(l for l in prompt.splitlines() if "bin/issue-followup" in l)
-    return [a.replace("<새 제목>", title).replace("<file>", body_path)
+    return [a.replace("<새 제목>", title).replace("/tmp/watchdog-redo.md", body_path)
             for a in shlex.split(line.strip())]
 
 

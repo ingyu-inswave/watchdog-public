@@ -361,10 +361,39 @@ def test_when_the_live_sessions_cannot_be_read(fake, conn, old, monkeypatch):
     assert code == 409 and "FAKEDRV_FAIL" in obj["msg"] and trace(conn) == was and ids(fake) == {old.bg}
 
 
+@pytest.mark.parametrize("scoped", [True, False])
+@pytest.mark.parametrize("waits", [True, False])
+def test_a_rest_is_said_once_and_names_the_way_that_waits(fake, conn, old, monkeypatch, waits, scoped):
+    """쉬는 서버나 다 쓴 하루 금액 — 이 길은 상자의 커밋을 그 자리에서 건네야 해 줄에 못 선다. 줄에 서는 길을 말한다. 합격선이 없는 이슈의 `issue-followup` 은
+    새 번호를 등록만 하므로 권하지 않는다."""
+    kind = type(fake)
+    models = kind.models
+    monkeypatch.setattr(kind, "models", lambda self: models(self)._replace(refused={"fake-big": "서버가 21:30까지 쉰다"},
+                                                                           waits=frozenset(["fake-big"] if waits else [])))
+    if scoped:
+        tracker.update(conn, old.iid, body=f"{issues.SCOPE_BEGIN}\n{issues.SCOPE_HEAD}\n파일 하나를 만든다\n{issues.SCOPE_END}")
+    said = refused(fake, conn, lambda: relay(old), "서버가 21:30까지 쉰다")["msg"]
+    assert said.startswith("refused: 구동기 「API」: 서버가 21:30까지 쉰다")
+    assert (f"issue-followup {old.iid} " in said) is (waits and scoped)
+
+
 def test_a_console_set_to_claude_refuses_before_stopping_anyone(fake, conn, old, monkeypatch):
     defaults.put(conn, "driver.on", "claude")
     monkeypatch.setattr(sessguard, "clear_for_launch", lambda *a, **k: pytest.fail("못 띄울 것인데 쉬는 세션을 멈추는 자리에 왔다"))
     refused(fake, conn, lambda: relay(old), "구동기")
+
+
+@pytest.mark.parametrize("wrote", ["fake-big", "", "gone-model"])
+def test_with_both_drivers_on_the_heir_stays_on_the_api(fake, conn, old, wrote, monkeypatch):
+    """「둘 다」이고 기본이 Claude 인 관제소 — 옛 세션의 모델이 비었거나 목록에서 없어졌어도 Claude 로 새지 않는다."""
+    conn.execute("UPDATE issue_session SET model=? WHERE bg_id=?", (wrote, old.bg))
+    conn.commit()
+    monkeypatch.setattr(dispatch, "_claude_agents", list)       # Claude 세션은 하나도 없다
+    defaults.put(conn, "driver.on", "both")
+    defaults.put(conn, "driver.default", "claude")
+    code, got = relay(old)
+    assert code == 200 and tracker.driver_of_bg(conn, got["new_id8"]) == driver.API, got
+    assert ids(fake) == {old.bg, got["new_id8"]}
 
 
 def test_the_driver_changed_between_the_check_and_the_launch(fake, conn, old, monkeypatch):

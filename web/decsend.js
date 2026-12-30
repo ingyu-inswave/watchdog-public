@@ -149,7 +149,7 @@
      제안이 현 상태 유지면 그 상자({sq: 번호})다. m: {sq, parked}, b: {kind, n, prop(제안이 있다), propv(제안 값 — 서버 `data-sug`),
      picked, fields(고른 칸), sq, text, imgs} — 공유 판 `state`, 대화 카드 `pick` 이 짓는다 */
   function fills(m, b){
-    if (m.parked || !b.prop || b.text || b.imgs > 0 || b.sq || (b.kind !== 'free' && b.picked >= b.n)) return null;
+    if (m.parked || !b.prop || b.text || b.imgs > 0 || b.sq || (b.fold && b.need) || (b.kind !== 'free' && b.picked >= b.n)) return null;
     if (b.kind === 'bundle') {
       var out = {}, v = b.propv.split(',');
       for (var i = 0; i < b.n; i++) if (b.fields['b' + i] == null) out['b' + i] = v[i];
@@ -191,6 +191,64 @@
       if (t) out.push(['note', t]);
     } else if (s.kind === 'opt') { out.push(['opt', s.fields.opt]); if (t) out.push(['text', t]); }
     return out;
+  }
+
+  /* ── 접힌 승인 카드(이슈 #20794 설계 4.2, 시안 2절 B) ── 「세션이 정한 것 N」 안의 물음은 서버(`decisions.fold_html`)가 세션이 정한 보기를 켜서
+     그린다. 그 보기는 라디오의 `defaultChecked` 가 안다. 이슈 상세, 결정 판, 대화 카드가 함께 쓰고 글은 서버의 `FOLD_*`·`*_SEND` 와 같다 */
+  function foldSay(n){ return n ? '바꾼 ' + n + '건도 함께 간다' : '나머지는 세션이 정한 대로 간다'; }
+  /* 보내기 이름 — asks: 'b0:0:1'(승인 물음의 칸, 승인 보기, 고칠 곳 보기 — 여럿이면 빈칸으로 잇는다), f: 고른 칸 */
+  var APPROVE_WAIT = '승인이나 고칠 곳을 고른다', FIX_SEND = '고칠 곳 보내기', FIX_WAIT = '고칠 곳을 적는다';
+  function foldGo(asks, f){
+    var l = String(asks).split(' ').map(function(x){ x = x.split(':'); return {v: f[x[0]], yes: x[1], fix: x[2]}; });
+    if (l.some(function(q){ return q.v == null; })) return APPROVE_WAIT;
+    if (l.some(function(q){ return q.v === q.fix; })) return FIX_SEND;
+    return l.every(function(q){ return q.v === q.yes; }) ? '승인 보내기' : '고른 답 보내기';
+  }
+  /* 접힌 물음에서 세션이 정한 보기인가. 초안에는 적지 않는다 — 사람이 고른 것이 아니다 */
+  function sealed(r){ return !!(r && r.defaultChecked && r.closest && r.closest('[data-sfold]')); }
+  /* 초안 `sel` 을 라디오에 얹을 때 이 보기를 켜나 — 초안에 없는 접힌 물음은 세션이 정한 보기다. 비워 두면 접힌 채 빠진 답이 나간다 */
+  function onOf(r, sel, key){ return sel && sel[key] != null ? sel[key] === r.value : sealed(r); }
+  /* 결정 블록 → 접힌 물음의 {칸: 세션이 정한 값}, 안 접은 카드면 null */
+  function foldSets(el){
+    var fo = el && el.querySelector ? el.querySelector('[data-sfold]') : null, out = {};
+    if (!fo) return null;
+    [].forEach.call(fo.querySelectorAll('input[type=radio]'), function(r){ if (r.defaultChecked) out[/b\d+$/.exec(r.name)[0]] = r.value; });
+    return out;
+  }
+  /* 상태 s(카드 `pick`, 판 `state`)에 접힌 카드의 셈을 단다 — `fold` {asks, n(서 있는 물음), k(그 가운데 고른 것), chg(바꾼 갈림길)}. 접힌 것은 늘
+     골라져 있어 `picked` 는 서 있는 것만 센다. 다 골랐으면 물음 수와 같다. own: 쓴 글이나 붙인 파일이 있다 — 없이 「고칠 곳」을 골랐으면 한 물음
+     승인 카드처럼 아직 고르는 중이다(`need`, 이슈 #20611) */
+  function foldState(s, asks, sets, own){
+    if (!sets) return s;
+    var ks = Object.keys(sets), k = Object.keys(s.fields).filter(function(f){ return !(f in sets); }).length;
+    s.fold = {asks: asks, n: s.n - ks.length, k: k, chg: ks.filter(function(f){ return s.fields[f] !== sets[f]; }).length};
+    s.picked = k === s.fold.n ? s.n : k;
+    if (!own && !s.sq && s.picked === s.n && foldFix(s)) { s.need = true; s.picked = 0; }
+    return s;
+  }
+  /* 접힌 카드의 보내기 이름과 잠김 */
+  function foldLabel(s){
+    var t = foldGo(s.fold.asks, s.fields), off = s.picked < s.n;
+    return {t: off && t !== APPROVE_WAIT ? '물음 ' + s.fold.n + '개 중 ' + s.fold.k + '개 골랐다' : t, off: off};
+  }
+  function foldFix(s){ return !!s.fold && foldGo(s.fold.asks, s.fields) === FIX_SEND; }
+  /* 지금 고른 것을 접힌 줄에 — 물음마다 고른 보기 머리와 「바꿈」, 줄에 「바꿈 n」(B3). 바꾼 수를 준다 */
+  function foldPaint(el){
+    var fo = el && el.querySelector ? el.querySelector('[data-sfold]') : null, n = 0;
+    if (!fo) return 0;
+    [].forEach.call(fo.querySelectorAll('[data-sf-q]'), function(q){
+      var on = q.querySelector('input:checked');
+      /* 현 상태 유지를 고르면 카드가 다른 보기를 다 끈다 — 접힌 물음까지 비면 다시 승인했을 때 빠진 답이 나간다 */
+      if (!on) { on = [].filter.call(q.querySelectorAll('input[type=radio]'), sealed)[0]; if (on) on.checked = true; }
+      var chg = !!on && !on.defaultChecked;
+      var l = fo.querySelector('[data-sf="' + q.getAttribute('data-sf-q') + '"]'), p = l && l.querySelector('.sf-p');
+      if (chg) n++;
+      [q, l].forEach(function(x){ if (x) x.classList.toggle('chg', chg); });
+      if (p && on) { var t = JSON.parse(q.getAttribute('data-sf-h'))[+on.value]; if (p.textContent !== t) p.textContent = t; }
+    });
+    var c = fo.querySelector('.sf-c');
+    if (c) { c.hidden = !n; c.querySelector('.sf-n').textContent = n; }
+    return n;
   }
 
   /* 다른 창의 초안을 받아 그리는 일(`draw`)이 보이는 보기나 글(`look` 이 내는 글)을 바꿨나. 바꿨으면 부른 화면은 그때부터 `esqFeel.K.again`(0.6초) 동안
@@ -578,7 +636,8 @@
     try { for (;;) { if (w.document.visibilityState === 'hidden') return true; if (!w.parent || w.parent === w) return false; w = w.parent; } } catch (x) { return false; }
   }
 
-  window.esqDecSend = {hold: hold, settled: settled, unseen: unseen, fills: fills, headLabel: headLabel, complete: complete, modeOf: modeOf, fields: fields, moved: moved, landed: landed, lost: lost, causeOf: causeOf, check: check, upload: upload, failText: failText, isImage: isImage, gotText: gotText, fileHtml: fileHtml,
+  window.esqDecSend = {hold: hold, settled: settled, unseen: unseen, fills: fills, headLabel: headLabel, complete: complete, modeOf: modeOf, fields: fields, moved: moved,
+                       FIX_SEND: FIX_SEND, FIX_WAIT: FIX_WAIT, foldSay: foldSay, foldGo: foldGo, sealed: sealed, onOf: onOf, foldSets: foldSets, foldState: foldState, foldLabel: foldLabel, foldFix: foldFix, foldPaint: foldPaint, landed: landed, lost: lost, causeOf: causeOf, check: check, upload: upload, failText: failText, isImage: isImage, gotText: gotText, fileHtml: fileHtml,
                        mb: mb, STOP: STOP, GONE: GONE, CUT: CUT, limitsOf: limitsOf, overText: overText, countText: countText,
                        isHeic: isHeic, fmtOf: fmtOf, heicNote: heicNote, npHtml: npHtml, NOPREV: NOPREV, draft: draft};
 })();

@@ -52,6 +52,7 @@ def load(conn, root):
         d["options"] = tracker.decision_options(d)
         by.setdefault(d["issue_id"], []).append(d)
     _resolve_carried(conn, by)
+    _resolve_flips(conn, by)
     for r in chain:
         r["decisions"] = by.get(r["id"], [])
         r["kids"] = [x["id"] for x in chain if x["parent_id"] == r["id"]]
@@ -86,6 +87,21 @@ def _resolve_carried(conn, by):
             d["carried_issue"] = dest.get(d["carried_to"])
 
 
+def _resolve_flips(conn, by):
+    """사람이 뒤집은 것(이슈 #20794)을 뒤집은 결정의 주소로 푼다 — 결정이면 `flipped_to`(주소 글자), 승인 묶음 속 갈림길이면
+    `flipped_subs`([(물음 번호, 주소)]). 뒤집은 결정은 후속 이슈에 있을 수 있어 사슬이 아니라 DB 에서 찾는다."""
+    all_ = {d["id"]: d for ds in by.values() for d in ds}
+    if not all_:
+        return
+    for r in conn.execute("SELECT s.did, s.q, d.issue_id, d.seq FROM settled s JOIN issue_decision d ON d.id=s.flip_did"
+                          f" WHERE s.did IN ({','.join('?' * len(all_))}) ORDER BY s.did, s.q", list(all_)).fetchall():
+        to = f"{r['issue_id']}.{r['seq']}"
+        if r["q"]:
+            all_[r["did"]].setdefault("flipped_subs", []).append((r["q"], to))
+        else:
+            all_[r["did"]]["flipped_to"] = to
+
+
 def _carry_off(dec, by_id):
     """이 그림에 밴드가 없는 이월 도착 이슈 번호 — 안이면(또는 못 풀었으면) None.
 
@@ -97,9 +113,11 @@ def _carry_off(dec, by_id):
 
 
 def outcome(d):
-    """결정의 '귀결' 4종 — 이것이 곧 "이쪽/저쪽"의 실체다(spec §3.2)."""
+    """결정의 '귀결' — 이것이 곧 "이쪽/저쪽"의 실체다(spec §3.2). 뒤집힌 것이 먼저다: 누가 정했든 지금은 그 답이 아니다."""
     st = d["state"]
     by = d.get("answered_by") or ""
+    if d.get("flipped_to") and st == "answered":
+        return ("flipped", f"뒤집혔다 → 결정 {d['flipped_to']}", "↺")
     if st == "carried":
         return ("carried", "다음 이슈로 이월", "→")
     if st == "open":
@@ -261,12 +279,12 @@ def _svg(chain):
                             if (via_default or kind in ("auto", "expired"))
                             else "var(--dg-session)" if kind == "session"
                             else "var(--dg-backfill)" if kind == "backfill"
-                            else "var(--dg-dim)" if kind == "answered"
+                            else "var(--dg-dim)" if kind in ("answered", "flipped")
                             else "var(--dg-user)")
                     dash, weight, tcol = "", "600", "var(--dg-ink)"
                 else:
                     ocol, dash, weight, tcol = "var(--dg-line)", ' stroke-dasharray="3 3"', "400", "var(--dg-auto)"
-                filled = picked and kind != "answered"
+                filled = picked and kind not in ("answered", "flipped")
                 oy = y + 9
                 parts.append(
                     f'<path d="M{dx} {top} V{oy-8} q0 8 8 8 H{dx+18}" fill="none" '
@@ -298,6 +316,9 @@ def _svg(chain):
                     "open": "var(--dg-open)"}.get(kind, "var(--dg-dim)")
             parts.append(f'<text x="{dx+32}" y="{y+8}" font-size="11" fill="{wcol}" '
                          f'font-weight="{"600" if kind in ("carried","open","user","session") else "400"}">↳ {esc(why)}</text>')
+            for n, to in dec.get("flipped_subs", ()):
+                y += 15
+                parts.append(f'<text x="{dx+32}" y="{y+8}" font-size="11" fill="var(--dg-dim)">↳ 물음 {n} 은 뒤집혔다 → 결정 {to}</text>')
             if kind == "carried" and dec.get("carried_to"):
                 carry_src.append((y + 4, dx + 22, dec.get("carried_issue")))
             y += 16
@@ -356,6 +377,8 @@ CSS = """
 /* 세션이 정했다(spec §3.2) — outcome() 이 새로 가른 귀결이라, 색을 안 주면
    스트립의 점이 배경 없이 사라진다. */
 .dg-dot.dg-session{background:var(--dg-session)}
+/* 사람이 뒤집었다(이슈 #20794) — 지금은 그 답이 아니라 속을 비우고, 「기록 없음」 고리와는 점선으로 가른다 */
+.dg-dot.dg-flipped,.dg-sw.dg-flipped{box-sizing:border-box;background:transparent;border:2px dotted var(--dg-dim)}
 .dg-row .dg-st{flex:none;font-size:11px;min-width:30px;text-align:right}
 .dg-st.dg-done{color:var(--dg-done)} .dg-st.dg-open{color:var(--dg-open)}
 .dg-fold{border:1px solid var(--dg-line);border-radius:10px;background:var(--dg-bg);overflow:hidden}
@@ -407,8 +430,8 @@ CSS = """
 """
 
 
-def _legend(answered=False):
-    """`answered`(누가 골랐는지 기록 없는 답) 견본은 그 점이 사슬에 있을 때만 단다 —
+def _legend(answered=False, flipped=False):
+    """`answered`(누가 골랐는지 기록 없는 답)와 `flipped`(뒤집혔다) 견본은 그 점이 사슬에 있을 때만 단다 —
     옛 잔여 버킷이라 모든 리포트에 달면 설명할 점이 없는 칸이 는다."""
     return ('<div class="dg-legend">'
             '<span><i class="dg-sw" style="background:var(--dg-user)"></i>'
@@ -421,6 +444,7 @@ def _legend(answered=False):
             '사람이 안 골랐다</span>'
             + ('<span><i class="dg-sw dg-ring"></i>누가 골랐는지 기록 없음</span>'
                if answered else '')
+            + ('<span><i class="dg-sw dg-flipped"></i>뒤집혔다</span>' if flipped else '')
             + '<span><i class="dg-sw" style="background:var(--dg-carry)"></i>'
             '다음 이슈로 이월</span>'
             '<span><i class="dg-sw" style="background:var(--dg-open)"></i>'
@@ -471,8 +495,8 @@ def fragment(conn, root, *, fold="open"):
            + (f' · 그중 {ncar}건이 다음 이슈로 넘어갔다' if ncar else '') +
            f'</span><span class="dg-sp"></span><span class="dg-hint"></span></div>')
 
-    answered = any(outcome(d)[0] == "answered" for r in order for d in r["decisions"])
-    h = (_legend(answered)
+    kinds = {outcome(d)[0] for r in order for d in r["decisions"]}
+    h = (_legend("answered" in kinds, "flipped" in kinds)
          + f'<details class="dg-fold"{" open" if fold == "open" else ""}>'
            f'<summary>{bar}'
            f'<div class="dg-strip">{"".join(rows)}</div></summary>'

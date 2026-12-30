@@ -70,6 +70,7 @@ def net(monkeypatch):
 @pytest.fixture
 def conn(tmp_path, monkeypatch, net):
     """서버 넷이 적힌 관제소. 구동기는 둘 다 켰고 지금은 2026-12-24 10:00 이다."""
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wdhome"))       # 세션 파일을 진짜 상태 자리에서 읽거나 거기 쓰지 않는다
     monkeypatch.setattr(cache, "CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(ar_page, "_now", lambda: NOW)
     key = tmp_path / "key-or"
@@ -333,6 +334,35 @@ def test_detail_models_and_issues(conn):
     assert "14만" in models and models.index("flash") < models.index("qwen")
     lab = text(models[models.index("qwen"):])
     assert "2번 · 입력 4만 · 캐시 모름 · 출력 6" in lab        # 안 준 토큰은 0 이 아니다
+
+
+def test_a_workers_money_goes_to_the_callers_issue(conn):
+    import ar_state
+    iid = _issue(conn, "부른 일", "dddddddd-1", 1.0)
+    assert ar_state.folder().startswith(os.environ["WATCHDOG_HOME"])
+    for sid, caller in (("11111111-1111-4111-8111-111111111111", "dddddddd-1"), ("22222222-2222-4222-8222-222222222222", "")):
+        ar_state.create({"sid": sid, "phase": "up", "pid": 0, "work": {"role": "impl", "caller": caller}})
+        call(conn, sid=sid, usd=2.0)
+    assert "$3.00" in text(ar_page.usage_real("2000-01-01T00", "2026-12-24T11", iid, ""))
+    html = detail()
+    mine, loose = html[html.index("이슈마다"):].split("이슈 없이 부른 것")
+    assert "부른 일" in mine and "$3.00" in text(mine) and "$2.00" in text(loose)
+
+
+def test_money_of_a_draft_goes_to_its_request(conn):
+    """세션 없이 관제소가 이슈의 일로 부른 일꾼(답 초안). 이슈를 지우면 지운 이슈의 몫이다."""
+    import ar_state
+    import driver
+    iid, gone = (tracker.create(conn, t, size="S") for t in ("온 요청", "지울 요청"))
+    for n, i in enumerate((iid, gone), 1):
+        sid = f"{n}" * 8 + "-1111-4111-8111-111111111111"
+        ar_state.create({"sid": sid, "phase": "up", "pid": 0, "work": {"role": "review", "caller": driver.for_issue(i)}})
+        call(conn, sid=sid, usd=float(n))
+    assert "$1.00" in text(ar_page.usage_real("2000-01-01T00", "2026-12-24T11", iid, ""))
+    assert tracker.delete(conn, gone)
+    said = text(detail())
+    assert "온 요청" in said and "$1.00" in said and "지운 이슈에서 부른 것 이슈 1건 · 1번 1 $2.00" in said
+    assert "이슈 없이" not in said
 
 
 def test_deleted_issues_have_their_own_line(conn):

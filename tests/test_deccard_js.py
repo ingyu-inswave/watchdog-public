@@ -302,6 +302,15 @@ def test_word_of_matches_server_session_word():
                 assert _call(f"C.wordOf({json.dumps(live)}, {json.dumps(wait)}, {n})") == dp.session_word(live, wait, n)
 
 
+def test_after_line_says_what_sending_does_without_a_live_session():
+    """나갈 답 아래 줄(이슈 #20825) — 산 세션이 없을 때만 선다. 이어 발사가 켜졌으면 새 세션이 뜬다고, 꺼졌거나 밀어 둔 결정이 남았으면 답이
+    남는다고 말한다."""
+    assert _call("C.afterOf(true, true, 0)") == "" and _call("C.afterOf(true, false, 2)") == ""
+    assert _call("C.afterOf(false, true, 0)") == "세션이 끝났어도 보내면 새 세션이 이어 뜬다"
+    assert _call("C.afterOf(false, false, 0)") == "세션이 끝났어도 답은 남는다 — 다음 회차가 읽는다"
+    assert _call("C.afterOf(false, true, 2)") == "세션이 끝났어도 답은 남는다 — 밀어 둔 2건도 답해야 새 세션이 뜬다"
+
+
 def test_sum_and_send_words():
     """고른 수 줄(판단 11)과 보내기 단추(판단 20) — 밀어 둔 것이라도 남으면 「고른 n건만」이다."""
     import decision_panel as dp
@@ -455,11 +464,14 @@ def test_fold_key_a_is_free_in_shell_and_listed():
     """`a` 는 셸 키(keys.js switch)가 안 쓰는 글자이고, 「이 화면 단축키」 표(keytable)의 결정 묶음에 대화 화면 조건으로 실린다."""
     import re
     import keytable
+    import river_page
     shell = ui._web("keys.js")
     assert not re.search(r"case 'a':", shell)
-    rows = [r for r in keytable.ROWS if r.keys == ("a",)]
-    assert len(rows) == 1 and rows[0].grp == "결정" and "#sessionchat" in rows[0].when
-    assert all(not (r.keys == ("a",) and r.grp != "결정") for r in keytable.all_rows())
+    rows = [r for r in keytable.all_rows() if r.keys == ("a",)]
+    assert rows[0].grp == "결정" and "#sessionchat" in rows[0].when
+    # 둘째는 최근 2주의 안 끝난 이슈 목록(이슈 #20806)이다 — 그 화면의 문서에는 대화가 없어 결정 카드의 `a` 와 만나지 않는다
+    assert [(r.grp, r.when) for r in rows[1:]] == [("화면 꼴", "#rv-root")]
+    assert "sessionchat" not in river_page.render_page(None)
 
 
 def test_card_script_pan3_taskd_pieces():

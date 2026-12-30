@@ -774,12 +774,13 @@ def answer_push(conn):
     return defaults.get(conn, "chat.answer_push") == "1"
 
 
-def _usable(conn, key):
-    """거기서 지금 세션을 띄울 수 있나 — 등록·켜짐·폴더·폴더 신뢰를 잰다. 「저장소 없음」은 늘 고를 수 있다(폴더는 띄울 때 만든다)."""
+def _usable(conn, key, issue=None):
+    """거기서 지금 `issue`(안 주면 새 대화)의 세션을 띄울 수 있나 — 등록·켜짐·폴더·폴더 신뢰를 잰다. 「저장소 없음」은 늘 고를 수 있다(폴더는 띄울 때 만든다)."""
     if key == repos.NO_REPO:
         return True
     try:
-        repos.launchable(conn, key, make=False)
+        with driver.choosing(None, lambda: _model(conn, issue)):
+            repos.launchable(conn, key, make=False)
     except repos.NoLaunchRepo:
         return False
     return True
@@ -944,6 +945,11 @@ def _opts(conn, issue):
     for key, setting in (("model", "chat.model"), ("effort", "chat.effort")):
         opts[key] = issue[f"launch_{key}"] or setting_value(conn, setting) or opts[key]
     return opts
+
+
+def _model(conn, issue=None):
+    """대화가 뜰 모델, `issue` 가 없으면 아무것도 안 고른 새 대화의 것 — 발사 앞의 물음이 `driver.pick` 에 준다."""
+    return _opts(conn, issue or {"launch_model": "", "launch_effort": ""})["model"]
 
 
 def _record(conn, issue, bg, opts):
@@ -1184,16 +1190,28 @@ def _wake_off(conn):
     return bool(batch.catalog_off(conn, "pan-wake"))
 
 
-def room(conn, now=None, iid=0):
+def _woken_model(conn, iid):
+    """멈춘 대화 `iid` 에 글을 보내면 깨어날 세션의 구동기를 말하는 모델 — 그 구동기의 아무 모델이다(깨우기는 앞 세션의 구동기로 간다,
+    `driver.for_resume`). 앞 세션이 없으면 새로 시작할 모델이다."""
+    last = next((s for s in tracker.sessions_for(conn, iid) if s["origin"] != "commit"), None)
+    if last is None:
+        return _model(conn, tracker.get(conn, iid))
+    return next(iter(driver.get(driver.name_of(conn, last["claude_sid"] or last["bg_id"])).models().names), "-")
+
+
+def room(conn, now=None, iid=0, of=0, wakes=False):
     """계정 여유와 화면에 적을 글. 잣대는 자동 발사와 같다(`launchgate.room_state`) — 여유가 없다는 것은 쓴 양이 기준 이상일 때뿐이고, 쓴
-    양을 못 읽거나 기준을 껐으면 막을 근거가 없어 `ok` 다. `iid` 를 주면 그 대화의 세션이 뜰 PC 의 계정이다.
+    양을 못 읽거나 기준을 껐으면 막을 근거가 없어 `ok` 다. `iid` 를 주면 그 대화의 세션이 뜰 PC 의 계정이다. Claude 로 뜨는지는 `iid` 나 `of` 의
+    대화가 뜰 모델로 보고, 둘 다 없으면 새 대화의 것이다. `wakes` 면 새로 시작하지 않고 멈춘 세션을 깨우는 것이다.
 
     `state`(`room`·`full`·`unknown`·`off`) · `at` 늦어도 시작하는 때, `reset` 새로 채워지는 때(둘 다 「오늘 16:00」 꼴, 여유가 있거나
     모르면 빈 글) · `strange` 는 쓴 양이 읽힐 날이 없는 계정이라 안 기다리나(`acctroom.strange`) · `at_ts` 그 epoch 초 · `name`·`used`·`floor` 계정 이름·쓴 %·기준 % · `wake_off` 기다리는 글을 띄우는 배치가 꺼졌나 · `head`·`new`·`send` 글 칸 위의 말(새 대화/멈춘
     대화에 보내기) · `fact` 「계정」 줄 · `label` 보내기 단추."""
     now = now or dt.datetime.now()
-    pc = launchgate.acct_pc(conn, iid) if iid else ""
-    st = launchgate.room_state(conn, now=now.timestamp(), pc=pc)
+    who = int(iid or of) or None
+    with driver.choosing(who, lambda: _woken_model(conn, who) if wakes and who else _model(conn, tracker.get(conn, who) if who else None)):
+        pc = launchgate.acct_pc(conn, iid) if iid else ""
+        st = launchgate.room_state(conn, now=now.timestamp(), pc=pc, iid=who)
     out = {"ok": st.state != "full", "state": st.state, "strange": st.state == "unknown" and launchgate.acctroom.strange(pc), "wake_off": _wake_off(conn), "at": "", "reset": "", "at_ts": 0, "name": st.name, "used": st.pct or 0,
            "floor": st.floor, "head": "", "new": "", "send": "", "fact": "", "label": "보내기"}
     if out["ok"]:
@@ -1282,8 +1300,9 @@ def start_held(conn, on_start=None):
     for r in conn.execute("SELECT issue_id FROM plain_chat WHERE hold_at<>'' ORDER BY hold_at, issue_id").fetchall():
         if tried >= HELD_MAX:
             break
-        pc = launchgate.acct_pc(conn, r["issue_id"])
-        state = launchgate.room_state(conn, pc=pc).state
+        with driver.choosing(r["issue_id"], lambda: _model(conn, tracker.get(conn, r["issue_id"]))):
+            pc = launchgate.acct_pc(conn, r["issue_id"])
+            state = launchgate.room_state(conn, pc=pc, iid=r["issue_id"]).state
         if state == "full" or state == "unknown" and not launchgate.acctroom.strange(pc):
             continue
         try:
@@ -1305,7 +1324,7 @@ def room_wait(conn, iid, alive, now):
     드는 것이 여유라, 세션이 떠 있으면(`alive`) 바로 들어간다(판단 38). 이슈의 글은 이 막이를 안 탄다."""
     if alive or not tracker.is_chat(tracker.get(conn, iid)):
         return 0
-    r = room(conn, dt.datetime.fromtimestamp(now), iid)
+    r = room(conn, dt.datetime.fromtimestamp(now), iid, wakes=True)
     if r["state"] not in ("full", "unknown") or r.get("strange"):
         return 0
     most = resvtime.TICK_MIN * 60
@@ -1441,9 +1460,9 @@ def place(conn, iid, repo):
         row = _need(conn, iid)
         if row["kind"] != tracker.CHAT_KIND or row["turn"] == "work" or (tracker.sessions_for(conn, int(iid)) and not row["fail_kind"]):
             raise Refused("시작한 대화의 폴더는 바꿀 수 없다")
-        if not _usable(conn, repo):
+        if not _usable(conn, repo, tracker.get(conn, int(iid))):
             raise Refused("그 폴더에서는 지금 세션이 안 뜬다 — 다른 폴더를 고른다")
-        if row["fail_kind"] and (why := driver.refusal(conn, iid)):      # 끄기 앞이다 — 뒤에서 거절하면 그 세션만 잃는다
+        if row["fail_kind"] and (why := driver.refusal(conn, iid, lambda: _model(conn, tracker.get(conn, int(iid))))):      # 끄기 앞이다 — 뒤에서 거절하면 그 세션만 잃는다
             raise Refused(f"{why} — 폴더는 그대로다")
         olds = _stop_old(conn, iid, row) if row["fail_kind"] else []
         _retag(conn, iid, row, repo)
@@ -1561,7 +1580,7 @@ def start_card(conn, iid):
     foot = _FOOT
     if row["hold_at"]:
         kind, ops, foot = "hold", ("edit", "recall", "startnow"), ""
-        title, body = _wait_facts(room(conn), _far_wait(conn, iid))
+        title, body = _wait_facts(room(conn, of=iid), _far_wait(conn, iid))
     elif row["fail_kind"] == "trust":
         kind, ops, why = "trust", ("place", "retry"), row["fail_text"]
         title, body = "이 폴더에서는 아직 세션이 안 뜬다", "쓴 글은 위에 그대로 있으니 폴더만 바꾸면 바로 간다."

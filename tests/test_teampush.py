@@ -783,7 +783,8 @@ NOT_REFS = {
     "issue_merge_src.issue_id", "issue_milestone.issue_id", "issue_project.issue_id", "issue_repeat.issue_id",
     "issue_report.issue_id",
     "issue_seen.issue_id", "issue_session.issue_id", "issue_session_chat.issue_id", "issue_session_chat.child_id", "issue_summary.issue_id",
-    "launch_sched.issue_id", "launch_ask.issue_id", "launch_ok.issue_id", "secret_ask.issue_id", "ledger_copy.issue_id", "merge_flaky_issue.issue_id", "merge_request.issue_id",
+    "launch_sched.issue_id", "launch_ask.issue_id", "launch_ok.issue_id", "secret_ask.issue_id", "settled.issue_id",
+    "ledger_copy.issue_id", "merge_flaky_issue.issue_id", "merge_request.issue_id",
     "notification.issue_id", "session_ctl.issue_id", "session_event.issue_id", "session_lease.issue_id",
     "session_status.issue_id", "session_token.issue_id", "work.issue_id", "sync_outbox.issue_id", "issue_stage_log.issue_id",
     "team_fetch.issue_id", "team_pending.issue_id", "team_pending.new_id", "pc_run.issue_id", "pc_move.issue_id",
@@ -813,6 +814,8 @@ NOT_REFS = {
     "plain_chat.issue_id",
     # 공유로 보낸 기록(이슈 #20652) — 이 콘솔 안의 셈이다. 옛 번호의 행은 읽는 쪽이 새 번호로 잇는다(`share_page.often`)
     "share_log.issue_id",
+    # 고객 번호와 구글 달력의 일정 id(이슈 #20789) — 이 관제소의 `customer.id` 와 바깥 달력의 것이고 팀 서버로 안 간다
+    "customer_name.customer_id", "customer_fix.customer_id", "customer_mail.customer_id", "premeet.customer_id", "premeet.event_id",
     # 개인 번호 이슈의 결정만 가리킨다 — 임시 번호는 팀 이슈의 결정에만 선다
     "promote_ask.did",
     # 글 칸 — 번호가 아니다
@@ -829,7 +832,7 @@ def test_reference_columns_inventory(conn):
     for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"):
         for col in conn.execute(f"PRAGMA table_info('{table}')"):
             name = col[1]
-            if name.endswith("_id") or name in ("fids", "ref", "did") or name.startswith("carried_"):
+            if name.endswith(("_id", "_did")) or name in ("fids", "ref", "did") or name.startswith("carried_"):
                 found.add(f"{table}.{name}")
     # 플러그인 표는 켠 플러그인에 따라 있다 없다 하므로 「없어진 칸」은 RENUMBER_REFS 만 잰다
     assert not found - set(teampush.RENUMBER_REFS) - NOT_REFS, \
@@ -837,7 +840,8 @@ def test_reference_columns_inventory(conn):
     assert set(teampush.RENUMBER_REFS) <= found
     assert teampush.RENUMBER_REFS == {"issue_decision.log_id", "issue_decision.carried_from",
                                       "issue_decision.carried_to", "human_todo.report_id",
-                                      "issue_session_chat.fids", "issue_stage_log.ref", "launch_ask.did", "launch_ok.did", "secret_ask.did"}
+                                      "issue_session_chat.fids", "issue_stage_log.ref", "launch_ask.did", "launch_ok.did", "secret_ask.did",
+                                      "settled.did", "settled.flip_did"}
 
 
 # ── 커밋·다시 보내기·버리기 ───────────────────────────────────────────

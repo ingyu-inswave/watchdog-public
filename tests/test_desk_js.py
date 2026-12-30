@@ -67,6 +67,7 @@ KEY_ROWS = [
     # 작업 1 `test_screen_key` 표 — 서버가 None 인 자리는 JS 쪽 대체 값(이슈 하위는 이슈 칸, 그 밖은 첫 마디)
     ("/issues/20060", "issue"),
     ("/issues/20060/talk", "issue"),
+    ("/issues/20060/around", "issue"),
     ("/issues/20060/att/x", "issue"),
     ("/issues/20060/report/3", "issue"),
     ("/issues/20060/talk/x", "issue"),
@@ -117,10 +118,10 @@ ROWS = [["/issues", "이슈", "sync"], ["/decisions", "결정", "call_split"], [
 
 def test_label_of_uses_menu_rows():
     r = json.dumps(ROWS, ensure_ascii=False)
-    got = _many([f'P.labelOf("/issues/20060", {r})', f'P.labelOf("/issues/20060/talk", {r})',
+    got = _many([f'P.labelOf("/issues/20060", {r})', f'P.labelOf("/issues/20060/talk", {r})', f'P.labelOf("/issues/20060/around#t=5", {r})',
                  f'P.labelOf("/issues?bucket=done", {r})', f'P.labelOf("/decisions/7", {r})',
                  f'P.labelOf("/infra/claude/x", {r})', f'P.labelOf("/?x=1", {r})', f'P.labelOf("/ai/s/abc", {r})'])
-    assert got == ["#20060", "#20060", "이슈", "결정", "Claude 계정", "이슈", "/ai/s/abc"]
+    assert got == ["#20060", "#20060", "#20060 둘레", "이슈", "결정", "Claude 계정", "이슈", "/ai/s/abc"]
     assert _call(f'P.labelOf("/wd/merge", {r})', base="/wd") == "머지 큐"
 
 
@@ -197,22 +198,63 @@ def test_decide_picks_most_recently_seen_tab_of_the_key():        # (i)
 
 
 def test_decide_issue_screen_tabs_stay_in_front():                # (i2) 이슈 #20682
-    """이슈 화면의 안쪽 탭(작업·내가 할 일·끝남·만든 순·스카이라인)은 주소의 칸 열쇠가 갈려도 앞 칸에서 바뀐다. 쓰던 글이 있으면 새 탭이다.
+    """이슈 화면의 안쪽 탭(작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주)은 주소의 칸 열쇠가 갈려도 앞 칸에서 바뀐다. 쓰던 글이 있으면 새 탭이다.
     그 열쇠의 다른 탭이 있어도 빌리지 않는다."""
-    urls = ["/issues", "/issues?t=mine", "/issues?t=done", "/issues?view=made", "/skyline"]
+    urls = ["/issues", "/issues?t=mine", "/issues?t=done", "/issues?view=made", "/skyline", "/river"]
+    apart = ("/skyline", "/river")                                    # 칸 열쇠가 `/issues` 와 갈리는 주소
     other = _tab("t2", "/issues", "/issues?t=done", 3)
     pairs = [(a, b) for a in urls for b in urls if a != b]
 
     def front(url, dirty=False):
-        return _tab("t1", "/skyline" if url == "/skyline" else "/issues", url, 10, dirty=dirty)
+        return _tab("t1", url if url in apart else "/issues", url, 10, dirty=dirty)
     got = _many([f"P.decide({json.dumps(t)}, 't1', {json.dumps(b)}, 'link', M)"
                  for a, b in pairs for t in ([front(a)], [front(a), other], [front(a, True)])])
     for n, (a, b) in enumerate(pairs):
         stay, beside, dirty = got[n * 3:n * 3 + 3]
         assert stay["act"] in ("stay", "nav") and stay["id"] == "t1", (a, b, stay)
         assert beside["id"] == "t1", (a, b, beside)
-        if "/skyline" in (a, b):                                      # 열쇠가 갈리는 짝
+        if a in apart or b in apart:                                  # 열쇠가 갈리는 짝
             assert dirty == {"act": "new", "behind": False}, (a, b, dirty)
+
+
+PIC = _tab("t1", "issue", "/issues/20663/around#c=1,2,1&t=5", 10)
+
+
+def test_decide_picture_opens_in_the_issue_tab():                 # (i5) 이슈 #20806 — 이슈에서 「그림으로 보기」
+    """이슈 둘레는 이슈 탭 안에서 열린다. 같은 번호의 그림이나 이슈가 다른 탭에 있어도, 나란히 둔 묶음 안이어도 그렇다. 쓰던 글이 있으면 새 탭이다."""
+    issue = _tab("t1", "issue", "/issues/20663", 10)
+    stay = {"act": "stay", "id": "t1", "behind": False}
+    assert _decide([issue], "t1", "/issues/20663/around", "link") == stay
+    assert _decide([issue, _tab("t2", "issue", "/issues/20663/around", 3)], "t1", "/issues/20663/around", "link") == stay
+    assert _decide([dict(issue, multi=True)], "t1", "/issues/20663/around", "link") == stay
+    assert _decide([dict(issue, dirty=True)], "t1", "/issues/20663/around", "link") == {"act": "new", "behind": False}
+
+
+def test_decide_picture_link_from_elsewhere_takes_no_issue_tab():
+    """이슈 탭이 아닌 데서 부르면 뒤의 이슈 탭을 그림으로 바꾸지 않는다 — 그 이슈의 그림을 든 탭이 있으면 그것을, 없으면 새 탭이다."""
+    home = _tab("t0", "/merge", "/merge", 20)
+    assert _decide([home, _tab("t2", "issue", "/issues/20663", 3)], "t0", "/issues/20663/around", "link") == {"act": "new", "behind": False}
+    assert _decide([home, PIC], "t0", "/issues/20663/around", "link") == {"act": "front", "id": "t1", "behind": False}
+
+
+def test_decide_issue_and_its_picture_are_two_things():
+    """그림 탭의 가운데를 #20195 로 옮겨도 #20195 의 이슈 탭과 섞이지 않는다. 그림에서 이슈를 열면 열어 둔 탭으로 가고, 없으면 그 자리에서 연다."""
+    pic = dict(PIC, url="/issues/20195/around#c=1,2,1&t=20663")
+    issue = _tab("t2", "issue", "/issues/20195", 3)
+    assert _decide([pic, issue], "t1", "/issues/20195", "link") == {"act": "front", "id": "t2", "behind": False}
+    assert _decide([pic], "t1", "/issues/20195", "link") == {"act": "stay", "id": "t1", "behind": False}
+    assert _decide([_tab("t0", "/merge", "/merge", 20), pic], "t0", "/issues/20195", "link") == {"act": "new", "behind": False}
+    # Ctrl+누름 — 이슈는 이슈끼리, 그림은 그림끼리 견준다(그림은 자리와 배율이 달라도 같은 그림이다)
+    assert _decide([pic], "t1", "/issues/20195", "behind") == {"act": "new", "behind": True}
+    assert _decide([issue], "t2", "/issues/20195/around", "behind") == {"act": "new", "behind": True}
+    assert _decide([pic, issue], "t2", "/issues/20195/around", "behind") == {"act": "flash", "id": "t1"}
+
+
+def test_top_address_keeps_the_picture():
+    """위층 주소 — 그림은 자리(#)까지 그대로 적어 새로 읽어도 남는다. 셸 허용 목록 밖의 하위 주소만 그 이슈 상세다."""
+    got = _many([f"P.topPath({json.dumps(u)})" for u in [
+        "/issues/5/around#c=1,2,1&t=7", "/issues/5/talk", "/issues/5/report/3#x", "/issues/5#info", "/merge?x=1"]])
+    assert got == ["/issues/5/around#c=1,2,1&t=7", "/issues/5/talk", "/issues/5", "/issues/5#info", "/merge?x=1"]
 
 
 def test_decide_calendar_detail_stays_in_front():                  # (i3) 이슈 #20682(D17) — 일정의 「열기」
@@ -851,7 +893,8 @@ def test_bulk_pick_keeps_last_tab():          # 살필 곳 3
 def test_pop_key_matches_server_screen_key():
     """창으로 떼기의 창 이름 열쇠 — 서버 `desk.screen_key` 와 같아야 머리 「따로 열기」와 같은 이름 창을 다시 잡는다."""
     menu = [m[0] if isinstance(m, (list, tuple)) else m for m in MENU]
-    paths = ["/issues/20060", "/issues/20060/talk", "/issues/7/report/3", "/inbox", "/secretary/9"] + [p for p in menu if p != "/"][:4]
+    paths = ["/issues/20060", "/issues/20060/talk", "/issues/20060/around", "/issues/20060/around.json", "/issues/7/report/3", "/inbox",
+             "/secretary/9"] + [p for p in menu if p != "/"][:4]
     got = _many([f"P.popKey({json.dumps(p)}, M)" for p in paths])
     assert got == [desk.screen_key(p, menu) for p in paths]
 
@@ -972,3 +1015,11 @@ def test_icon_rail_has_no_rename_button():
     mid = ui.DESK_CSS[ui.DESK_CSS.index("@media (min-width:768px) and (max-width:1179px)"):]
     assert "body.desk:where(:not([data-desk-solo])) .dren{display:none}" in mid
     assert "html.navfold .dren{display:none}" in ui.SHELL_CSS
+
+
+def test_the_picture_writing_its_own_place_is_not_a_step():
+    """그림은 서기 전에 제 주소에 자리를 적는다 — 그 주소 바뀜을 떠난 것으로 세면 뒤로 한 번이 같은 그림에서 헛돈다(#20806)."""
+    got = _many([f"P.sameAround({json.dumps(a)}, {json.dumps(b)})" for a, b in [
+        ("/issues/5/around", "/issues/5/around#c=1,2,1"), ("/issues/5/around", "/issues/6/around"), ("/issues/5", "/issues/5/around"),
+        ("/issues/5", "/issues/5#info"), ("/merge", "/merge")]])
+    assert got == [True, False, False, False, False]

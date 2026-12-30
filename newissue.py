@@ -23,11 +23,13 @@
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
 import time
 
+import customer
 import defaults
 import driver
 import factory_basket
@@ -80,6 +82,9 @@ FACTORY_SIZE = "S"
 REFINE_NOTE = ("다듬어 담기는 담은 뒤 AI 세션이 명확한 이슈로 다시 써 계보에 올리고 원 이슈를 닫는다. 클로드에게는 처리 주체를 "
                "클로드로 정한다. 둘 다 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다.")
 FACTORY_NOTE = "클로드에게는 처리 주체를 클로드로 정한다. 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다."
+REFINE_NOTE_SESSION = ("다듬어 담기는 담은 뒤 AI 세션이 명확한 이슈로 다시 써 계보에 올리고 원 이슈를 닫는다. 세션에 맡기면 처리 주체를 "
+                       "세션으로 정한다. 둘 다 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다.")
+FACTORY_NOTE_SESSION = "세션에 맡기면 처리 주체를 세션으로 정한다. 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다."
 
 
 def _mb(n):
@@ -139,35 +144,35 @@ def _launch_defaults():
         return defaults.factory("launch")
 
 
-def project_field(conn):
+def project_field(conn, chosen=0):
     """판의 「프로젝트」 접이(이슈 #2294 판 C 3.6·3.10) — **합류한 콘솔에만** 선다(합류하지 않았으면 빈 글 — 판 모양 그대로).
     「팀」 묶음(팀 프로젝트, `project.team=1`)이 맨 위이고 그 아래 「개인」 묶음이다. 칸 이름은 `project`(값은 id) —
-    `issues.create_core` 가 읽어 만들 때 팀 판정을 한 번에 세운다. 팀 프로젝트를 고르면 팀 이슈로(서버 번호) 생긴다."""
-    if tracker._teamsync(conn) is None:
-        return ""
-    projs = tracker.project_list(conn)
+    `issues.create_core` 가 읽어 만들 때 팀 판정을 한 번에 세운다. 팀 프로젝트를 고르면 팀 이슈로(서버 번호) 생긴다.
+    `chosen` 은 미리 고른 프로젝트다(고객 화면에서 연 창, 이슈 #20796) — 접이가 펴져 있고, 합류하지 않은 콘솔이면 그 하나만 선다."""
+    team_on = tracker._teamsync(conn) is not None
+    projs = [p for p in tracker.project_list(conn) if team_on or p["id"] == chosen]
     if not projs:
         return ""
 
     def group(key, label, rows):
         if not rows:
             return ""
-        boxes = "".join(f'<label class="ni-pick"><input type="checkbox" name="project" value="{int(p["id"])}"> '
+        boxes = "".join(f'<label class="ni-pick"><input type="checkbox" name="project" value="{int(p["id"])}"{" checked" if p["id"] == chosen else ""}> '
                         f'{ui.esc(p["name"])}</label>' for p in rows)
         return f'<div class="ni-pg" data-ni-pgroup="{key}"><h3 class="ni-sh">{label}</h3>{boxes}</div>'
     team = [p for p in projs if p.get("team")]
     own = [p for p in projs if not p.get("team")]
-    return (f'<details class="ni-fold" data-ni-projects><summary>{ui.icon("expand_more")}프로젝트</summary>'
+    return (f'<details class="ni-fold" data-ni-projects{" open" if any(p["id"] == chosen for p in projs) else ""}><summary>{ui.icon("expand_more")}프로젝트</summary>'
             '<div class="ni-fb ni-proj">' + group("team", "팀", team) + group("own", "개인", own) + '</div>'
-            '<p class="ni-hint">팀 프로젝트를 고르면 팀 이슈로 만든다 — 팀 서버가 번호를 준다.</p></details>')
+            + ('<p class="ni-hint">팀 프로젝트를 고르면 팀 이슈로 만든다 — 팀 서버가 번호를 준다.</p>' if team_on else "") + '</details>')
 
 
-def _project_field():
+def _project_field(chosen=0):
     """`project_field` — 연결을 스스로 열고 닫는다. 못 읽으면 칸 없이 판이 선다."""
     try:
         conn = tracker.connect()
         try:
-            return project_field(conn)
+            return project_field(conn, chosen)
         finally:
             conn.close()
     except sqlite3.Error:
@@ -285,8 +290,14 @@ _PICK_MEMO = {"key": None, "at": 0.0, "val": None}
 _PICK_LOCK = threading.Lock()
 
 
+def _model(conn):
+    """새 이슈를 바로 띄울 때의 모델."""
+    import issues
+    return issues.launch_opts_default(conn)["model"]
+
+
 def _pick_key(conn):
-    """접이 재료의 지문 — 이 DB 파일, 등록과 묶음(켜짐·팀·경로·선언), `.claude.json` 의 시각과 크기, 그 신뢰를 묻나(설정 「구동기」), 팀 합류 여부. 폴더가 생기고 없어지는 것은 TTL 이 맡는다."""
+    """접이 재료의 지문 — 이 DB 파일, 등록과 묶음(켜짐·팀·경로·선언), `.claude.json` 의 시각과 크기, 그 신뢰를 묻나(새 이슈가 뜰 구동기), 팀 합류 여부. 폴더가 생기고 없어지는 것은 TTL 이 맡는다."""
     db = tuple(r[2] for r in conn.execute("PRAGMA database_list"))
     regs = tuple((r["key"], r["enabled"], r.get("team"), r.get("label"), (er or {}).get("local_path"), (er or {}).get("manifest_sha"))
                  for r, er in repos.pairs(conn))
@@ -295,7 +306,7 @@ def _pick_key(conn):
         trust = (st.st_mtime_ns, st.st_size)
     except OSError:
         trust = None
-    return db, regs, trust, driver.launches_claude(conn), teamrange.joined(conn)         # 합류하면 팀 꼬리(와 안내 줄)가 선다
+    return db, regs, trust, driver.launches_claude(conn, model=lambda: _model(conn)), teamrange.joined(conn)         # 합류하면 팀 꼬리(와 안내 줄)가 선다
 
 
 def _pick_parts():
@@ -327,7 +338,7 @@ def _home(conn, fields, iid):
     return f"{REPOS_PATH}?added={int(iid)}" + (f"#repo-{key}" if key and repos.get(conn, key) else "")
 
 
-def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *, win=False, primary="launch", after="talk", where=None):
+def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *, win=False, primary="launch", after="talk", where=None, seed=""):
     """판 폼 한 벌(시안 `composePane` 그대로). `launch` 는 `defaults.load(conn, "launch")` 꼴이다. `projects` 는
     `project_field` 의 접이(합류 안 했으면 빈 글)다. `preset` 은 같은 이름 함수의 값, `tails` 는 그때의 팀 꼬리다. `pick` 은 `preset`
     없는 판의 저장소 접이(`pick_row`)다 — 둘 다 안 주면 저장소 줄이 없고 HTML 이 종전과 바이트까지 같다.
@@ -339,11 +350,13 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *,
 
     `win` 이 참이면 새 이슈 창의 조각이다(이슈 #20485 판 2 3-1, `frag`) — 폼 머리(`.ni-h`)와 가림막이 없고(창 머리가 대신한다), 채운
     단추 갈래 `primary`(`save`·`launch`)와 띄운 뒤 갈래 `after`(`stay`·`talk`)를 폼 데이터 속성에 싣는다. `where` 가 `{"on": bool}` 이면
-    「보던 화면 함께 적기」 체크 줄이 선다. `win` 이 거짓이면 HTML 이 종전과 바이트까지 같다."""
+    「보던 화면 함께 적기」 체크 줄이 선다. `seed` 는 글 칸에 먼저 넣을 말이고 쓰던 글이 있으면 그것이 이긴다(`data-ni-seed`). `win` 이 거짓이면 HTML 이 종전과 바이트까지 같다."""
     ic = ui.icon
     attrs = hidden = filled = ""
     repo = pick
     close, tip, rows, hint, lead = "#", CLOSE_TIP, 6, TITLE_MISSING, "세션이 처음 읽을 말"
+    if seed:
+        attrs, filled = " data-ni-seed", ui.esc(seed) + " "
     if preset:
         if preset.get("factory") is None:
             close = REPOS_PATH + (f"#repo-{preset['key']}" if preset["key"] else "")
@@ -364,16 +377,19 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *,
             lead = "할 말"
     ks = ' aria-keyshortcuts="Control+Enter"' if win else ""
     fac = bool(preset) and preset.get("factory") is not None
+    claude = driver.uses_claude()
+    give_word = "클로드에게 맡기고 담기" if claude else "세션에 맡기고 담기"
+    note = (FACTORY_NOTE if fac else REFINE_NOTE) if claude else (FACTORY_NOTE_SESSION if fac else REFINE_NOTE_SESSION)
     refine = "" if fac else '<button class="ni-btn" type="submit" name="refine" value="1" data-ni-act="refine">다듬어 담기</button>'
-    fold_head = (f'<span class="ni-fl">다른 방식으로 담기<span class="ni-fh"> — {"" if fac else "다듬어 담기 · "}클로드에게 맡기고 담기</span></span>'
+    fold_head = (f'<span class="ni-fl">다른 방식으로 담기<span class="ni-fh"> — {"" if fac else "다듬어 담기 · "}{give_word}</span></span>'
                  if win else "다른 방식으로 담기")
     if preset and preset["pc"]:
         other, meta = "", PC_NOTE
         buttons = f'<button class="ni-btn pri" type="submit" data-ni-act="save"{ks}>담기만</button>'
     else:
         other = (f'<details class="ni-fold"><summary>{ic("expand_more")}{fold_head}</summary><div class="ni-fb">'
-                 f'{refine}<button class="ni-btn" type="submit" name="to_claude" value="1" data-ni-act="toclaude">클로드에게 맡기고 담기</button>'
-                 f'</div><p class="ni-hint">{FACTORY_NOTE if fac else REFINE_NOTE}</p></details>')
+                 f'{refine}<button class="ni-btn" type="submit" name="to_claude" value="1" data-ni-act="toclaude">{give_word}</button>'
+                 f'</div><p class="ni-hint">{note}</p></details>')
         meta = _launch_line(launch, stay=win and after != "talk")
         if not win:
             buttons = ('<button class="ni-btn" type="submit" data-ni-act="save">담기만</button>'
@@ -385,6 +401,8 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *,
             go = (f'<button class="ni-btn{"" if save_pri else " pri"}" type="submit" name="launch" value="1" data-ni-act="launch"'
                   f'{"" if save_pri else ks}>{ic("play_circle")}담고 세션 시작</button>')
             buttons = go + save if save_pri else save + go     # 채운 것이 끝(오른쪽)에 선다
+    if not claude:
+        attrs += ' data-ni-agent="세션"'
     if not win:
         head = ('<div class="ni-h"><div class="ni-hx"><h2>새 이슈</h2>'
                 f'<div class="ni-t2">첫 줄은 제목, 둘째 줄부터는 {lead}</div></div>'
@@ -459,6 +477,22 @@ def _person_settings():
         return {k: f.get(k) for k in keys}
 
 
+def _customer_seed(cid):
+    """고객 화면에서 연 창의 `(제목에 넣을 고객 이름, 고를 프로젝트 id)`(이슈 #20796). 프로젝트가 꼭 하나이고 팀 것이 아닐 때만
+    고른다 — 고객 이름이 든 제목이 고르지도 않았는데 팀 서버로 가지 않게. 모르는 번호거나 못 읽으면 `("", 0)` —
+    여느 새 창이 선다."""
+    if not re.fullmatch("[0-9]{1,18}", cid):
+        return "", 0
+    try:
+        with contextlib.closing(tracker.connect()) as conn:
+            book = customer.book(conn)
+            name = book.name(int(cid))
+            own = [p for p in tracker.project_list(conn) if customer.project_of(book, p).customer_id == int(cid)] if name else []
+            return name, own[0]["id"] if len(own) == 1 and not own[0]["team"] else 0
+    except sqlite3.Error:
+        return "", 0
+
+
 def _no_where(seen):
     """보던 화면 줄이 서지 않는 화면 — 이슈 목록(`/issues`, 쿼리 무엇이든)."""
     return (seen or "").split("?")[0].split("#")[0] == "/issues"
@@ -468,7 +502,7 @@ def frag(token, q):
     """`GET /issues/new?frag=1` — 새 이슈 창 속 폼 조각 `(code, html)`(이슈 #20485 판 2 3-1, 설계서 6절). `q` 는 `parse_qs` 꼴이다.
     `back` 은 보던 화면 경로 — 폼 칸에는 `issues.safe_back` 로 접은 값이 가고, 보던 화면 줄을 세울지는 접기 전 값으로 가른다.
     `new`·`for` 가 있으면 저장소 화면의 채운 조각이고 모르는 이름이면 404 와 까닭 한 줄이다. `factory=1` 은 담은 공장값을
-    올리는 채운 조각이고(발행하는 관제소만) 올릴 것이 없으면 404 다(이슈 #20509)."""
+    올리는 채운 조각이고(발행하는 관제소만) 올릴 것이 없으면 404 다(이슈 #20509). `customer=<번호>` 는 제목을 그 고객 이름으로 시작해 연다."""
     def one(k):
         return (q.get(k) or [""])[0]
     seen = one("back")
@@ -504,7 +538,8 @@ def frag(token, q):
         form = sheet(token, back, _launch_defaults(), _project_field(), p, tails, **kw)
         return 200, f"<style>{ui.REPOPICK_CSS}</style>" + form
     parts = _pick_parts()
-    form = sheet(token, back, _launch_defaults(), _project_field(), pick=pick_row(*parts, ui.shown_scope()) if parts else "", **kw)
+    name, project = _customer_seed(one("customer"))
+    form = sheet(token, back, _launch_defaults(), _project_field(project), pick=pick_row(*parts, ui.shown_scope()) if parts else "", seed=name, **kw)
     css = f'<link rel="stylesheet" href="{ui.addr(ui.REPOPICK_CSS_URL)}">' if parts else ""
     return 200, css + form
 
@@ -558,7 +593,7 @@ def _repo_tags(conn, key, *, launches):
     """고른 저장소를 단 새 이슈의 태그 — 등록 기본 태그의 `repo:` 는 고른 것으로 바뀐다(첫 것이 이긴다). 모르는 키이거나, 세션을 띄울
     (`launches`) 것인데 거기서 못 뜨면 `repos.PickRefused`. 담기만이면 못 띄우는 저장소여도 된다."""
     if launches:
-        repos.check_pick(conn, key)
+        repos.check_pick(conn, key, lambda: _model(conn))
     elif key != repos.NO_REPO and repos.get(conn, key) is None:       # 「저장소 없음」은 등록 행이 없어도 모르는 키가 아니다
         raise repos.PickRefused(400, key, key, repos.UNKNOWN)
     return repos.swap_tag(defaults.load(conn, "issue")["issue.tags"], key)
@@ -732,7 +767,7 @@ def handle_post(fields, files):
     **모두** 올랐을 때만 띄우기(`launch=1` → `issues.launch_new`) 또는 다듬기(`refine=1` → 재해석 세션, 첨부 줄이 프롬프트에
     실린다). 하나라도 못 올리면 이슈는 남기고 세션은 띄우지 않으며 로그에 `[첨부 실패]` 한 줄을 남긴다(판단 28).
 
-    JSON 답 `{ok, issue, title, uploaded, failed, launched, talk, loc, why}` — `ok` 는 요청한 일이 다 됐나(담기만이면 첨부까지,
+    JSON 답 `{ok, issue, title, uploaded, failed, launched, talk, loc, why}`(API 자리를 기다리면 `waiting` 도) — `ok` 는 요청한 일이 다 됐나(담기만이면 첨부까지,
     띄우기면 세션까지). 제목이 비면 400 `{ok:false, why}` 이고 아무것도 안 만든다. JS 없는 답: 띄우기 성공 302 대화 면, 담기만
     성공 302 `back?added=N`(빠른등록과 같다), 첨부 실패 302 상세 `?upfail=1#files`, 띄우기 거절·실패 302 그 이슈 머리 줄(`look=`).
 
@@ -820,8 +855,8 @@ def handle_post(fields, files):
                 out.update(ok=False, why=f"파일 {len(out['failed'])}개를 올리지 못했다")
             elif want_launch:
                 got = issues.launch_new(conn, iid, back=back)
-                out.update(ok=got.launched, launched=got.launched, why=got.why, loc=got.loc,
-                           talk=got.loc if got.launched else "")
+                out.update(ok=got.launched or got.waiting, launched=got.launched, why=got.why, loc=got.loc,
+                           talk=got.loc if got.launched else "", **({"waiting": True} if got.waiting else {}))
             else:
                 if want_refine:
                     row = tracker.get(conn, iid)

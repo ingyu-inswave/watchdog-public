@@ -378,7 +378,7 @@ def screen_items():
     # 프로젝트는 메뉴에 서지 않는다(이슈 #2348 판 2) — 입구는 이 행과 상세 머리 「모든 프로젝트」 줄이다. 화면 모듈
     # (`projects`)을 import 하지 않도록 아래 「내 메뉴」처럼 글자로 적는다.
     if "/projects" not in seen:
-        out.append(Item("a:/projects", "act", "screen", "프로젝트", "/projects", ui.group_label_of("/projects"), "/projects"))
+        out.append(Item("a:/projects", "act", "screen", "고객과 프로젝트", "/projects", ui.group_label_of("/projects"), "/projects"))
     # 메뉴 밖 화면(이슈 #20436 토큰 사용량) — 검색 창이 입구다. 목록은 팔레트와 같은 `hotkeys.search_only()`
     out += [Item(f"a:{p}", "act", "screen", label, p, group, p) for p, label, group in hotkeys.search_only() if p not in seen]
     # 「지금」은 이슈 화면으로 합쳐 메뉴에서 빠졌다(#20145 판 2 판단 45) — 손에 밴 「지금」으로 찾으면 이슈가 나온다.

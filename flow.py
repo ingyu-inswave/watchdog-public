@@ -127,7 +127,7 @@ _WAIT_TEXT = {"decision": "결정 답 기다림", "card": "질문 카드", "perm
               "held": "글 승인 기다림", "limit": "계정 한도", "blocked": "막힘", "relaunch": "끊김",
               "acct": sl.ACCT_LINE}
 _TAG_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림", "wait:decision": "결정 기다림",
-             "wait:slot": "자리 기다림", "wait:acct": "계정 여유 기다림", "wait:pc": (PC_WAIT := "다른 PC 대기")}
+             "wait:slot": "자리 기다림", "wait:acct": "계정 여유 기다림", "wait:api": "API 자리 기다림", "wait:pc": (PC_WAIT := "다른 PC 대기")}
 _STILL = re.compile(r"((?:\d+일 )?(?:\d+시간 )?\d+(?:분|시간|일))째")
 
 # 행 동작 폼의 `back` 값(태스크 5). 받는 쪽 넷(`decisions._back`, `merge_queue._transition`, `sessionlist.handle_launch`,
@@ -827,7 +827,7 @@ def _sess(srow):
     # stop: 화면에서 끌 수 있는 이슈 없는 세션(이슈 #20052·#20729). talk: 대화로 열 수 있는 이슈 없는 세션(이슈 #20544)
     # term: 터미널에서 연 세션의 확인 글 재료(`termend.facts`)
     return {**{k: srow.get(k) for k in ("key", "iid", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "want", "perm", "stop", "talk", "term")},
-            **_pc_cells(srow)}
+            **({"drv": srow["drv"]} if srow.get("drv") else {}), **_pc_cells(srow)}
 
 
 def _pc_cells(srow):
@@ -1471,8 +1471,13 @@ def _attach_model(out, models, model_dflt):
         r["model"], r["model_dflt"] = None, False
         iid = r["iid"]
         if iid is None:
+            if drv := (r.get("session") or {}).get("drv"):
+                r["drv"] = drv
             continue
-        last = max((models[m]["last"] for m in r["member_ids"] if m in models and models[m]["last"]), default=None)
+        ran = max((models[m] for m in r["member_ids"] if m in models and models[m]["last"]), key=lambda x: x["last"], default=None)
+        last = ran and ran["last"]
+        if ran and ran.get("drv"):
+            r["drv"] = ran["drv"]           # Claude 밖 구동기로 돈 행만 단다
         if last is not None:
             m, e, src = last[2], last[3], "last"
         else:
@@ -1679,13 +1684,14 @@ def models_of(conn, ids):
         return {}
     marks = ",".join("?" * len(ids))
     out = {i: {"last": None, "preset": ("", "")} for i in ids}
-    for iid, created, sid, model, effort, origin in conn.execute(
-            f"SELECT issue_id, created, id, model, effort, origin FROM issue_session WHERE issue_id IN ({marks}) ORDER BY created, id",
+    for iid, created, sid, model, effort, origin, drv in conn.execute(
+            f"SELECT issue_id, created, id, model, effort, origin, driver FROM issue_session WHERE issue_id IN ({marks}) ORDER BY created, id",
             ids):
         prev = out[iid]["last"]
         if origin == "inherit" and not model and prev:              # 승계 회차는 앞 세대 모델·effort 로 돈다
             model, effort = prev[2], prev[3]
         out[iid]["last"] = (created or "", sid, model or "", effort or "")
+        out[iid]["drv"] = drv or ""
     for iid, m, e in conn.execute(f"SELECT id, launch_model, launch_effort FROM issue_task WHERE id IN ({marks})", ids):
         out[iid]["preset"] = (m or "", e or "")
     return out
@@ -1697,7 +1703,7 @@ def _model_material(conn, ids, works):
     return {"models": models_of(conn, ids),
             "block_sess": donefacts.sessions(conn, {b for w in (works or {}).values() for b in (w.get("blocking") or ())}),
             # 켜지 않은 구동기의 저장값이면 실제로 뜨는 값이 기본이다. 목록마다 한 번만 푼다(행마다 아니다).
-            "model_dflt": driver.launch_values(defaults.get(conn, "launch.model"), defaults.get(conn, "launch.effort"))}
+            "model_dflt": driver.launch_values(*(driver.launch_settings(conn)[k] for k in ("launch.model", "launch.effort")))}
 
 
 def _done_material(conn, issues, *, today, exceptions=True):

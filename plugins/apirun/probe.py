@@ -2,15 +2,15 @@
 """OpenCode 실물 점검(이슈 #20637, 설계서 `specs/2026-12-22-inhouse-llm-20627-design.md` 3.2) — 그 표의 줄마다 점검 하나,
 그리고 표에는 없지만 감독이 기대는 동작의 점검(`BEYOND`, 이름이 「표 밖: 」으로 시작한다).
 
-    probe.py [--opencode <실행 파일>]     없으면 쓰는 판. 줄마다 「통과」나 「실패」를 내고 하나라도 지면 종료 코드 1
+    probe.py [--opencode <실행 파일>] [--deadline <초>]     없으면 쓰는 판. 줄마다 「통과」나 「실패」를 내고 하나라도 지면 종료 코드 1
 
 `bin/apirun-opencode install` 이 새로 받은 판을 쓰는 판으로 바꾸기 전에 부른다. 구동기가 실제로 쓰는 길(`ar_driver` → `ar_super` → 상자
 → 중계)을 그대로 타고, 모델만 이 점검이 띄우는 가짜 서버다. 상태는 모두 스크래치 `WATCHDOG_HOME` 에 있고 끝나면 지운다. 점검은 세션을
-따로 띄워 나란히 돌고, `DEADLINE_SEC` 안에 안 끝난 것은 실패다. 끊겨도(SIGINT, SIGTERM) 띄운 것을 죽이고 지운다. 점검 자신이 `kill -9`
+따로 띄워 나란히 돌고, `--deadline`(기본 `DEADLINE_SEC`) 안에 안 끝난 것은 실패다. 끊겨도(SIGINT, SIGTERM) 띄운 것을 죽이고 지운다. 점검 자신이 `kill -9`
 로 죽으면 감독이 그것을 알아채고 스스로 죽고, 남은 스크래치 폴더는 다음 점검이 지운다.
 
-감독은 점검용으로 세 곳만 갈아 끼운다(`supervise`): 서버 비밀번호를 스크래치에 적고(바깥에서 API 를 직접 불러야 잰다), 설정과 중계가
-일꾼 모델 하나를 더 받게 하고(운영 중계는 세션의 모델 하나만 받는다), 점검이 죽으면 함께 죽는다.
+감독은 점검용으로 두 곳만 갈아 끼운다(`supervise`): 서버 비밀번호를 스크래치에 적고(바깥에서 API 를 직접 불러야 잰다), 점검이 죽으면
+함께 죽는다. 하위 일꾼의 모델은 설정 `api.helper_model` 로 준다.
 """
 import argparse
 import base64
@@ -40,7 +40,7 @@ SLOW_SEC = 25              # 가짜 모델의 느린 답
 PRICE = {"in": 3.0, "out": 15.0, "cached": 0.3}        # 100만 토큰당
 USAGE = {"prompt": 10000, "cached": 4000, "completion": 500}
 HELPER = "probe/helper"     # 일꾼 모델의 관제소 이름
-HELPER_UP = "helper-upstream"
+HELPER_UP = "helper"        # 추론 서버가 받는 그 이름
 RULE_MARK = "APIRUN_RULE_7f3a"
 CTX_MARK = "APIRUN_CTX_9c1d"
 DENIED = "APIRUN 점검 플러그인이 이 명령을 막았다"
@@ -93,7 +93,6 @@ NOT_MEASURED += [
     ("바깥 접속의 「새 판 확인」", "상자에 망이 없어 확인을 시도해도 보이지 않는다. 설정에 「update: disable」 이 적혔는지만 본다"),
     ("상태의 「끊긴 동안의 사건은 놓친다」", "관제소가 사건에 기대지 않고 `active` 를 묻는다"),
     ("턴 끝 훅의 「없다」", "없는 것은 못 잰다. 관제소가 쓰는 대신(끝남을 보고 글을 넣으면 새 턴)을 잰다"),
-    ("하위 일꾼의 「다른 모델」", "운영 중계는 세션의 모델 하나만 받는다. 점검에서만 일꾼 모델 하나를 더 받게 풀고 잰다"),
 ]
 
 
@@ -166,7 +165,7 @@ def plan_reply(req):
         return "say", "일꾼 답 " + " ".join(re.findall(r"tag-[a-z0-9-]+", text))
     if not done and req.get("tools"):
         if m := re.search(r"SUBRUN (.*)", text, re.S):
-            return "tool", "subagent", {"agent": "helper", "description": "sub", "prompt": m[1]}
+            return "tool", "subagent", {"agent": "general", "description": "sub", "prompt": m[1]}
         if m := re.search(r"RUNIN (\S+) :: (.*)", text, re.S):
             return "tool", "shell", {"command": m[2], "workdir": m[1], "description": "probe"}
         if m := re.search(r"(BG)?RUN (.*)", text, re.S):
@@ -904,30 +903,16 @@ def handed_over(ctx):
 # ---------------------------------------------------------------- 감독
 
 def supervise():
-    """점검의 감독 — 진짜 감독에 비밀번호 적기, 일꾼 모델, 점검이 죽으면 함께 죽기를 끼운다."""
-    import ar_box
-    import ar_relay
+    """점검의 감독 — 진짜 감독에 비밀번호 적기와 점검이 죽으면 함께 죽기를 끼운다."""
     import ar_super
     scratch, owner = os.environ["APIRUN_PROBE_DIR"], int(os.environ["APIRUN_PROBE_PID"])
-    command, config, body, boot = ar_super.command, ar_box.opencode_config, ar_relay.model_body, ar_super.Supervisor.boot
+    command, boot = ar_super.command, ar_super.Supervisor.boot
 
     def keeping(box, fd, word, wall):
         fd2 = os.open(os.path.join(scratch, "words", box.sid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.write(fd2, word.encode())
         os.close(fd2)
         return command(box, fd, word, wall)
-
-    def with_helper(box, model_name, place):
-        got = config(box, model_name, place)
-        models = got["providers"][ar_box.PROVIDER]["models"]
-        models[HELPER] = {**next(iter(models.values())), "name": HELPER}
-        return got
-
-    def also_helper(raw, *, model_name, model, **more):
-        with contextlib.suppress(ValueError, AttributeError):
-            if json.loads(raw).get("model") == HELPER:
-                model_name, model = HELPER, HELPER_UP
-        return body(raw, model_name=model_name, model=model, **more)
 
     def watched(self, *a):
         def watch():
@@ -937,8 +922,8 @@ def supervise():
         threading.Thread(target=watch, daemon=True).start()
         return boot(self, *a)
 
-    ar_super.command, ar_box.opencode_config, ar_relay.model_body, ar_super.Supervisor.boot = keeping, with_helper, also_helper, watched
-    ar_super.IDLE_SEC = 120          # 점검 도중에 쉬어 내려가지 않게
+    ar_super.command, ar_super.Supervisor.boot = keeping, watched
+    ar_super.IDLE_SEC = 900          # 점검 도중에 쉬어 내려가지 않게
     code = ar_super.main()
     sys.stderr.flush()
     os._exit(code)
@@ -964,7 +949,7 @@ def scratch_env(scratch, base=None, port=0):
 
 
 def site_toml(model_port):
-    return ("[plugins.apirun.places.probe]\n"
+    return ("[plugins.apirun]\nenabled = true\n\n[plugins.apirun.places.probe]\n"
             f'base_url = "http://127.0.0.1:{model_port}/v1"\n'
             'models = ["small", "big", "helper"]\ncontext = 200000\n'
             f"price = {{ in = {PRICE['in']}, out = {PRICE['out']}, cached = {PRICE['cached']} }}\n")
@@ -976,9 +961,8 @@ def _git(repo, *args):
 
 
 def make_repo(repo):
-    """점검 세션의 저장소 — 플러그인, 일꾼, 규칙 파일이 커밋돼 있어 상자의 클론에도 있다."""
+    """점검 세션의 저장소 — 플러그인과 규칙 파일이 커밋돼 있어 상자의 클론에도 있다."""
     files = {".opencode/plugins/probe.js": PLUGIN_JS % tuple(map(json.dumps, (FORBIDDEN, DENIED, CTX_MARK))),
-             ".opencode/agents/helper.md": f"---\ndescription: helper\nmode: subagent\nmodel: wd/{HELPER}\n---\n일을 돕는다\n",
              "CLAUDE.md": f"# 규칙\n\n{RULE_MARK}\n"}
     for rel, text in files.items():
         p = os.path.join(repo, rel)
@@ -990,6 +974,20 @@ def make_repo(repo):
     _git(repo, "config", "user.email", "probe@localhost")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "점검")
+
+
+def open_console():
+    """점검의 관제소 — 표를 먼저 만들고(감독들이 함께 만들며 다투지 않게) 설정 `api.*` 의 상한을 올린다. 점검은 세션을 안 내린 채 이어 띄우고 가짜 모델에도
+    단가가 있어, 공장값(세션 4개, 하루 1달러)이면 뒤의 점검이 안 뜬다."""
+    import ar_set
+    import defaults
+    import tracker
+    ar_set._load()
+    with contextlib.closing(tracker.connect()) as conn:
+        for key in ("api.slots", "api.daily_usd"):
+            defaults.put(conn, key, str(defaults._BY_KEY[key].validate[-1]))
+        defaults.put(conn, "api.helper_model", HELPER)         # OpenCode 에 든 하위 일꾼이 이 모델로 뜬다
+        conn.commit()
 
 
 def prepare(scratch, binary, model_port):
@@ -1018,9 +1016,8 @@ def prepare(scratch, binary, model_port):
     with open(os.path.join(scratch, "super.py"), "w", encoding="utf-8") as f:
         f.write(f"import sys\nsys.path[:0] = [{PLUGIN_DIR!r}, {CODE_ROOT!r}]\nimport probe\n{SUPER_EXTRA}\nprobe.supervise()\n")
     import ar_driver
-    import tracker
     ar_driver.SUPER = os.path.join(scratch, "super.py")
-    tracker.connect().close()                             # 표를 먼저 만든다. 감독들이 함께 만들며 다투지 않게
+    open_console()
     if why := ar_driver.why_not():
         raise Fail(why)
     return ar_driver.ApiDriver()
@@ -1088,6 +1085,7 @@ def _interrupt(signum, _frame):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="probe.py", description="OpenCode 실물 점검 — 설계서 3.2 의 표와 감독이 더 기대는 것")
     ap.add_argument("--opencode", help="점검할 실행 파일(없으면 쓰는 판)")
+    ap.add_argument("--deadline", type=int, default=DEADLINE_SEC, help="점검이 도는 시간의 상한(초). 부하가 큰 PC 에서는 늘린다")
     ap.add_argument("--scratch", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     t0 = time.monotonic()
@@ -1114,7 +1112,7 @@ def main(argv=None):
             traceback.print_exc()
             return report([(n, False, f"준비를 못 했다 — {e}") for n, _ in every()])
         ctx.repo = os.path.join(scratch, "repo")
-        results = run_checks(every(), ctx)
+        results = run_checks(every(), ctx, deadline=a.deadline)
         ver = ",".join(sorted(ctx.version)) or "모름"
         return report(results, tail=f" · OpenCode {ver} · {time.monotonic() - t0:.1f}초")
     except KeyboardInterrupt:

@@ -22,13 +22,17 @@
         볼 것을 더하며, 시트의 조수 줄에 그 수가 선다.
      3-7. 답의 `load`(타워 부하, 이슈 #20679 설계 5.1·6.1)는 숫자가 아니라 ＋ 단추 몫이다 — 그대로 옮기고 새 답의 것만 쓴다(없으면 없음).
         `wdMenuCnt.load()` 가 {v, t 받은 때, lost} 를 내고, 그리는 것은 web/fabload.js 다(`paint()` 끝에서 부른다).
+     3-8. 할 일(`/todos`, 이슈 #20787)의 수는 앞에 선 것(내가 할 일 + 접히지 않은 리포트 할 일)이고 제 칸에만 선다 — 급하지 않아 4 의 합에 안 들고,
+        그 화면이 보는 저장소를 따르지 않으므로 범위를 골라도 전체 수다.
      4. 안 보이는 칸은 「메뉴」와 닫힌 「도구 모두」가, 「메뉴」 칸이 없는 기본 메뉴는 「업무」 탭이 대신 말한다(결정 8, 이슈 #20141). 펼친 「도구 모두」의 숫자는 team.css 가 감춘다.
    숨은 글까지 `.mcnt` 안에 두어 keys.js `keyName` 과 sheet.js `labelOf` 의 이름에 개수가 섞이지 않는다. 움직임도 `aria-live` 도 없다(결정 17).
    DOM 없는 판정은 `pure` 에 모았다(tests/test_menucnt_js.py 가 node 로 잰다). */
 (function(){
   if(window.wdMenuCnt)return;
-  var ISSUES=/*app*/'/issues',FIELD=/*app*/'/field',DECS=/*app*/'/decisions',TALK=/*app*/'/talk',SECP=/*app*/'/secretary',WORD={};
+  var ISSUES=/*app*/'/issues',FIELD=/*app*/'/field',DECS=/*app*/'/decisions',TALK=/*app*/'/talk',SECP=/*app*/'/secretary',TODOS=/*app*/'/todos',WORD={},OWN={};
+  OWN[TODOS]=1;
   WORD[ISSUES]='내 차례';WORD[DECS]='답할 결정';WORD[/*app*/'/merge']='손댈 것';
+  WORD[TODOS]='앞에 선 할 일';   /* 할 일(이슈 #20787) — 급한 것이 아니라 제 칸만 말한다. 「메뉴」·닫힌 「도구 모두」의 합에는 안 든다(`OWN`) */
   WORD[TALK]='나를 기다림';   /* 대화(이슈 #20544 판단 14) — 「나를 기다림」 묶음의 행 수. 안 본 새 답은 수에 안 들고 답의 `fresh` 가 아이콘을 채운다 */
   WORD[FIELD]='손댈 창';      /* 서브탭 「기술지원」(이슈 #20243 판단 5) — 답이 왔거나 탈 난 기술지원 창. 이슈 칸 셈이 함께 낸다 */
   var ASK_MS=5000,AWAY_MS=30000,STALE_MS=60000,LIMIT_MS=10000;
@@ -109,7 +113,7 @@
   /* 든 값에서 그 칸의 수 — 기억한 범위가 있으면 그 범위 몫(없으면 0), 없으면 전체. 못 셈(null)·모름(undefined)은 그대로 */
   function pick(held,path){
     var v=held.n[path],m;
-    if(typeof v!=='number'||typeof held.s!=='string')return v;
+    if(typeof v!=='number'||typeof held.s!=='string'||OWN[path])return v;     /* 할 일 화면은 보는 저장소를 따르지 않는다 */
     m=held.by&&held.by[path];
     return obj(m)?(m[held.s]||0):undefined;     /* 범위 몫을 모른다 — 전체 수를 범위 몫으로 그리지 않고 그린 것을 둔다 */
   }
@@ -288,11 +292,11 @@
       var p=has(el,'ditem')?link(el):'';
       if(!p)return;
       all.push(p);put(el,val(p),WORD[p],bad(p));mark(el,p);
-      if(has(el,'tfold')&&!has(el,'on'))fold.push(p);      /* 켜진 화면 줄은 닫혀도 남는다(team.css) */
+      if(has(el,'tfold')&&!has(el,'on')&&!OWN[p])fold.push(p);      /* 켜진 화면 줄은 닫혀도 남는다(team.css) */
     });
     if(tools)put(tools,speak(fold,val),'',speakBad(fold,bad));
     var slot=slotPath(doc),see=secSee(doc);
-    var rest=all.filter(function(p){return !tabs[p]&&p!==slot;});
+    var rest=all.filter(function(p){return !tabs[p]&&p!==slot&&!OWN[p];});
     function plus(v){return typeof v==='number'?v+see:v;}
     if(menu)put(menu,plus(speak(rest,val)),'',speakBad(rest,bad));
     /* 기본 메뉴는 「메뉴」 칸이 없어 폰에서 결정·머지 큐 칸이 안 보인다 — 그 칸들이 든 묶음의 「업무」 탭이 함께 말한다 */

@@ -80,13 +80,16 @@ _CORE_ONLY = ("age_filter", "age_filter_why", "clean_off")
 # `clean_why` 는 「왜 비우기 단추가 없나」 짧은 글·긴 글. 사이트 TOML 로는 적을 수 없다(콜러블).
 # `clean_verb` 는 화면이 그 자리를 비우는 일을 부르는 말, `clean_to` 는 옮기는 자리의 받는 곳이다(이슈 #20588, 설계 14.2) —
 # 화면은 자리가 아니라 목록 파일·기록 시작 줄에 옮겨 적힌 값을 읽는다(`retention_clean.wording`·`move_of`).
-_CLEAN_FIELDS = ("clean", "clean_why", "clean_verb", "clean_to")
+# `clean_hand` 는 사람이 고를 때만 지우는 자리다(이슈 #20846) — `{"lost": 지우면 무엇을 잃나, "age": 나이 칸의 이름}`. 정리 잡이 없는
+# (`runner` 가 빈) 자리만 갖고 `far` 를 못 갖는다. 화면은 모두 끈 채 시작하고 고른 줄만 지운다. 만든 자리에는 늘 이 칸이 있고 손 자리가
+# 아니면 빈 dict 다.
+_CLEAN_FIELDS = ("clean", "clean_why", "clean_verb", "clean_to", "clean_hand")
 CLEAN_DELETE, CLEAN_MOVE = CLEAN_VERBS = ("지우기", "옮기기")
 _CLEAN_TO_KEYS = {"name", "root", "days", "min_days"}
 # `members` — 이름으로 맞는 형제 폴더 여럿을 한 자리로 재는 칸(`~/.cache/i<번호>*` 꼴). 부를 때 읽는 함수(경로 목록)라
 # 사이트 TOML 로는 적을 수 없다. `path` 는 그 부모 폴더의 표시용이고 크기·개수·나이는 항목 폴더에서만 난다.
 _MEMBERS_FIELD = "members"
-CLEAN_API = 3   # 3: `clean` 의 `far`. 2: `members`·`clean_verb`·`clean_to` 칸. 플러그인은 `retention.CLEAN_API >= 2` 일 때만 싣는다(1 은 `clean`·`clean_why`)
+CLEAN_API = 4   # 4: `clean_hand`. 3: `clean` 의 `far`. 2: `members`·`clean_verb`·`clean_to` 칸. 플러그인은 `retention.CLEAN_API >= 2` 일 때만 싣는다(1 은 `clean`·`clean_why`)
 _CLEAN_HOOKS = ("plan", "apply", "lock")
 # `clean` 의 네 번째 칸 `far(값) -> {"plan", "apply"}` 은 없어도 된다(이슈 #20676) — 다른 PC 에서 도는 재기와 지우기다. 값은 그 자리 정리 잡의
 # `farjobs` 의 `carry()` 가 관제소에서 뜬 것이고, 온전하지 않으면 던진다. 없는 자리는 다른 PC 에서 손으로 못 비운다(`retention_far`)
@@ -185,6 +188,7 @@ def make_place(key, spec, *, source):
     clean = _clean_hooks(key, spec, source)
     clean_why = _clean_why(key, spec.get("clean_why"))
     clean_verb, clean_to = _clean_verb(key, spec, source)
+    clean_hand = _clean_hand(key, spec, source)
     out = {"key": key, "path": os.path.expanduser(path.strip()), "source": source,
            "label": _field("label", spec.get("label")),
            "owner": _field("owner", spec.get("owner", "")),
@@ -198,13 +202,15 @@ def make_place(key, spec, *, source):
            "age_filter": age_filter, "members": members,
            "age_filter_why": str(spec.get("age_filter_why") or ""),
            "clean": clean, "clean_why": clean_why, "clean_verb": clean_verb, "clean_to": clean_to,
+           "clean_hand": clean_hand,
            "clean_off": bool(spec.get("clean_off")),
            "site_ignored": []}
     return out
 
 
 def _clean_hooks(key, spec, source):
-    """`clean` 칸 검사 — 없으면 None. 사이트 TOML 은 못 쓰고, 실행기가 배치 잡(`batch:`)인 자리만 갖는다."""
+    """`clean` 칸 검사 — 없으면 None. 사이트 TOML 은 못 쓰고, 실행기가 배치 잡(`batch:`)인 자리만 갖는다. 손 자리(`clean_hand`)는
+    거꾸로 `runner` 가 비어야 하고 `far` 를 못 갖는다."""
     clean = spec.get("clean")
     if clean is None:
         return None
@@ -212,9 +218,30 @@ def _clean_hooks(key, spec, source):
         raise ValueError(f"{key}: clean 은 사이트 설정으로 적을 수 없다")
     if not (isinstance(clean, dict) and set(clean) - {"far"} == set(_CLEAN_HOOKS) and all(map(callable, clean.values()))):
         raise ValueError(f"{key}: clean 은 {_CLEAN_HOOKS} 함수 셋을 가진 dict 여야 한다")
-    if not str(spec.get("runner") or "").startswith("batch:"):
+    if spec.get("clean_hand") is not None:
+        if spec.get("runner") or "far" in clean:
+            raise ValueError(f"{key}: clean_hand 자리는 runner 가 비어야 하고 clean.far 를 못 갖는다")
+    elif not str(spec.get("runner") or "").startswith("batch:"):
         raise ValueError(f"{key}: clean 은 실행기가 batch:<잡 키> 인 자리만 갖는다")
     return dict(clean)
+
+
+def _clean_hand(key, spec, source):
+    """`clean_hand` 칸 검사 → 손 자리면 `{"lost", "age"}`, 아니면 빈 dict. `lost` 는 확인 화면이 「되돌릴 수 없다」 밑에 적는 글이라 빌 수
+    없고, `age` 는 나이 칸의 이름이다(비면 화면의 기본 이름). 옮기는 자리의 글과 섞이지 않게 「옮기기」와 함께 못 쓴다."""
+    hand = spec.get("clean_hand")
+    if hand is None:
+        return {}
+    if source == "site":
+        raise ValueError(f"{key}: clean_hand 는 사이트 설정으로 적을 수 없다")
+    if not (isinstance(hand, dict) and set(hand) <= {"lost", "age"} and isinstance(hand.get("lost"), str) and hand["lost"].strip()
+            and isinstance(hand.get("age", ""), str)):
+        raise ValueError(f"{key}: clean_hand 는 빈 글이 아닌 lost(와 글 age)를 가진 dict 여야 한다: {hand!r}")
+    if spec.get("clean") is None:
+        raise ValueError(f"{key}: clean_hand 는 clean 이 있는 자리만 갖는다")
+    if spec.get("clean_verb", CLEAN_DELETE) != CLEAN_DELETE:
+        raise ValueError(f"{key}: clean_hand 자리는 「{CLEAN_DELETE}」만 한다")
+    return {"lost": hand["lost"].strip(), "age": hand.get("age", "").strip()}
 
 
 def _clean_why(key, why):

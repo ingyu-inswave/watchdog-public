@@ -17,6 +17,7 @@ import re
 import sqlite3
 
 import config
+import driver
 import repo_state
 import repo_suggest
 import repos
@@ -61,24 +62,44 @@ def resolve(conn, row, judged):
     picked = repos.tag_repo(row["tags"])
     key, source = repos.unpicked_key(conn, row["id"])
     if repos.NO_REPO in (picked, key):                 # 「저장소 없음」은 등록 행이 없다 — 중립 작업 폴더의 판정을 지어 낀다
-        by[repos.NO_REPO] = neutral(conn)
+        by[repos.NO_REPO] = neutral(conn, row["id"])
     base = {"key": key, "repo": by.get(key), "source": source}
     return {"iid": row["id"], "picked": picked, "base": base,
             **({"key": picked, "repo": by.get(picked), "source": "issue"} if picked else base)}
 
 
-def neutral(conn=None):
+def _shut(conn, key, iid=None):
+    """저장소 `key` 에서 세션을 못 띄우는 까닭과 다른 모델이면 뜨는 구동기 → `(짧은 까닭, 이름)`, 띄울 수 있으면 `("", "")`. 이슈가 있으면 그 이슈의
+    모델로, 없으면 설정의 모델로 띄울 때의 답이다. 폴더를 만들지 않는 읽기 길이다(이슈 #20332)."""
+    ask = repos.launch_path if key == repos.NO_REPO else repos.launchable
+    try:
+        with driver.choosing(iid, None if iid is not None else lambda: driver.launch_settings(conn)["launch.model"]):
+            ask(conn, key, make=False)
+        return "", ""
+    except repos.NoLaunchRepo as e:
+        why = e.why
+    name, model = driver.other_model(conn)
+    if name:
+        try:
+            with driver.choosing(iid, model):
+                ask(conn, key, make=False)
+        except repos.NoLaunchRepo:
+            name = ""
+    return why, name
+
+
+def pickable(j):
+    """고르기 목록에서 고를 수 있나 — 지금 모델로는 못 띄워도 다른 구동기의 모델로 뜨면 고를 수 있다."""
+    return bool(j["can_launch"] or j.get("other"))
+
+
+def neutral(conn=None, iid=None):
     """「저장소 없음」(`repos.NO_REPO`)의 판정 — `repo_state.judge_all` 의 한 행 꼴(등록 행이 없어 판정이 안 내는 줄). 이름은
     「저장소 없음」, 자리는 중립 작업 폴더다. `conn` 을 주면 거기서 세션이 뜨는지(`repos.launch_path` — 폴더 신뢰) 재고, 안 주면
     뜬다고 본다(서버가 고른 뒤 다시 잰다)."""
-    why = ""
-    if conn is not None:
-        try:
-            repos.launch_path(conn, repos.NO_REPO, make=False)        # 읽기 길 — 폴더를 만들지 않는다(이슈 #20332)
-        except repos.NoLaunchRepo as e:
-            why = e.why
+    why, other = _shut(conn, repos.NO_REPO, iid) if conn is not None else ("", "")
     return {"key": repos.NO_REPO, "name": repos.NO_REPO_NAME, "path": repo_state._short(config.NEUTRAL_DIR, os.path.expanduser("~")),
-            "team": False, "can_launch": not why, "state": "nolaunch" if why else "ok", "word": repo_state.NO_LAUNCH if why else "",
+            "team": False, "can_launch": not why, "other": other, "state": "nolaunch" if why else "ok", "word": repo_state.NO_LAUNCH if why else "",
             "tail": "", "more": 0, "caps": {"session": {"text": why}}, "fixes": []}
 
 
@@ -112,6 +133,7 @@ def there(st, pc, path, why):
     j = st["repo"]
     if j is None:
         return st
+    j = {**j, "other": ""}
     if why:
         j = {**j, "path": "", "can_launch": False, "state": "nolaunch", "word": repo_state.NO_LAUNCH, "caps": {**j["caps"], "session": {"text": why}}}
     else:
@@ -130,21 +152,17 @@ def _live(s, judged):
     return {"bg": s["bg"], "repo": j, "path": j["path"] if j else repo_state._short(s["cwd"], os.path.expanduser("~"))}
 
 
-def light_judged(conn):
+def light_judged(conn, iid=None):
     """고르기 목록 몫의 가벼운 판정 — `repo_state.judge_all` 의 꼴(목록·띄우기 줄이 읽는 칸만)을 등록 표와 발사 문(`repos.launchable`)만으로
     짓는다. 머지 큐·배치·선언은 안 읽는다(이슈 #20179 판 2 — 이슈 목록이 늘 싣는 새 이슈 판의 접이). 세션을 못 띄우면 `nolaunch` 와 발사 문의
-    짧은 까닭이고, 손볼 것은 없다고 본다(`fixes` 비었다)."""
+    짧은 까닭이고, 손볼 것은 없다고 본다(`fixes` 비었다). `iid` 는 `_shut` 과 같다."""
     home, named, out = os.path.expanduser("~"), repos.names(conn), []
     for row, er in repos.pairs(conn):
         key = row["key"]
         path = os.path.expanduser(((er or {}).get("local_path") or "").strip())
-        try:
-            repos.launchable(conn, key)
-            why = ""
-        except repos.NoLaunchRepo as e:
-            why = e.why
+        why, other = _shut(conn, key, iid)
         out.append({"key": key, "name": named.get(key, key), "path": repo_state._short(path, home) if path else "",
-                    "team": bool(row.get("team")), "can_launch": not why, "state": "nolaunch" if why else "ok",
+                    "team": bool(row.get("team")), "can_launch": not why, "other": other, "state": "nolaunch" if why else "ok",
                     "word": repo_state.NO_LAUNCH if why else "", "tail": "", "more": 0, "caps": {"session": {"text": why}},
                     "fixes": []})
     return out
@@ -201,7 +219,7 @@ def _why(key, j):
     if j is None:
         return repo_state.NO_LAUNCH, repos.UNKNOWN if key else repos.UNDECIDED
     if j["state"] == "nolaunch":
-        return j["word"], j["caps"]["session"]["text"]
+        return j["word"], j["caps"]["session"]["text"] + (f" · {j['other']} 모델을 고르면 뜬다" if j.get("other") else "")
     return j["word"], j["tail"] + (f" 외 {j['more']}" if j["more"] else "")
 
 
@@ -336,7 +354,7 @@ def options(judged, current, *, tails=None, locks=None, none=None, none_name="�
             continue
         team = (tails or {}).get(j["key"]) if j["can_launch"] else ""
         out += row(j["key"], j["name"], (ui.esc(j["path"]) if j["state"] == "ok" else _state_html(j["key"], j))
-                   + (f" · {ui.esc(team)}" if team else ""), not j["can_launch"])
+                   + (f" · {ui.esc(team)}" if team else ""), not pickable(j))
     if no_repo:
         out += row(repos.NO_REPO, repos.NO_REPO_NAME, ui.esc(locks.get(repos.NO_REPO, NEUTRAL_TAIL)), repos.NO_REPO in locks)
     if none is not None:
@@ -362,7 +380,7 @@ def fold(st, judged, tails, *, extra="", undecided=""):
     head = launch_line(st, change) if st["picked"] or not undecided else blank
     lines = "".join(f'<template data-ib-line="{ui.esc(j["key"])}">'
                     + launch_line({**st, "key": j["key"], "repo": j, "picked": j["key"]}, change) + "</template>"
-                    for j in judged if j["can_launch"]) + (f'<template data-ib-line="">{blank}</template>' if undecided else "")
+                    for j in judged if pickable(j)) + (f'<template data-ib-line="">{blank}</template>' if undecided else "")
     nr = neutral()
     lines += (f'<template data-ib-line="{repos.NO_REPO}">'
               + launch_line({**st, "key": repos.NO_REPO, "repo": nr, "picked": repos.NO_REPO}, change) + "</template>")
@@ -412,11 +430,11 @@ def launch_pick(conn, row, st):
     「안 정함」이거나 거기서 세션을 못 띄우거나 잠긴 줄(팀·머지 요청)이면 비워 둔다(단추가 `LAUNCH_LOCKED` 로 잠긴다)."""
     if st is None or st["key"] or st["picked"]:
         return None
-    judged = light_judged(conn)
+    judged = light_judged(conn, row["id"])
     keys = {j["key"] for j in judged}
     hit = repo_suggest.suggest(row["tags"], row["title"], repo_suggest.table(keys))
     sug, why = (hit[0], hit[1]) if hit and (hit[0] in keys or hit[0] == repos.NO_REPO) else ("", "")
-    ok = {j["key"] for j in judged if j["can_launch"]} | {repos.NO_REPO}
+    ok = {j["key"] for j in judged if pickable(j)} | {repos.NO_REPO}
     shown = ui.shown_scope()
     return {"judged": judged, "pre": shown if shown and shown in ok and shown not in st["locks"] else "", "sug": sug, "why": why}
 

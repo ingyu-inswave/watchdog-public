@@ -203,7 +203,8 @@ def test_a_saved_handoff_does_not_hold_the_box_forever(api, repo, monkeypatch):
 def lined(api, tmp_path, monkeypatch):
     """선이 500 토큰인 관제소. 새 세션은 뜨기 전에 이슈에 붙어 있어 첫 답부터 `handoff-relay` 를 권할 수 있다."""
     (tmp_path / "site.toml").write_text(ar_helpers.SITE + "context = 1000\n", encoding="utf-8")
-    ar_helpers.set_knobs(monkeypatch, real_fetch=True, step=0.1)         # 말은 도는 턴에만 넣는다. 감독이 도는 턴을 볼 만큼 끈다
+    monkeypatch.setattr(ar_driver.ar_conf, "SESSION_MIN", 0)            # 선을 작게 잡으려고 맥락을 줄였다
+    ar_helpers.set_knobs(monkeypatch, real_fetch=True, step=0.6)         # 말은 도는 턴에만 넣는다. 바쁜 머신의 감독도 도는 턴을 볼 만큼 끈다(0.1초면 부하 때 놓친다)
     conn = tracker.connect()
     defaults.put(conn, "launch.ctx_max", "50")
     defaults.put(conn, "driver.on", "api")

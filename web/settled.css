@@ -1,0 +1,150 @@
+/* 저녁 한 장(이슈 #20794) — `/decisions?f=revert` 의 목록과 판, 폰 시트 속. `settled_page.py` 의 마크업에 붙고 `decisions.render_page` 가 이 보기에만
+   싣는다. 배치와 크기는 시안 `specs/2026-12-29-settle-20794-mockups/src/app.css` 를 옮긴 것이다. 색은 셸 토큰만 쓴다.
+   1000px 이상은 목록과 432px 판이 나란하고 저마다 구른다(`--ev-top` 은 web/settled.js 가 잰 윗자리). 그 아래는 폰 짜임이고, 크기는 손가락(`--ev-tap`)만 다르다. */
+.ev,.ev-pan{--ev-tap:32px;--ev-row:32px;--ev-row2:48px;--ev-pad:12px;--ev-f2:calc(16px * var(--uz, 1));--ev-f3:calc(14px * var(--uz, 1));--ev-f4:calc(12px * var(--uz, 1));
+  font-size:var(--ev-f3);line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+@media (pointer:coarse){.ev,.ev-pan{--ev-tap:44px;--ev-row:48px;--ev-row2:64px}}
+.ev b,.ev-pan b{font-weight:600}
+.ev :is(h2,p,ul),.ev-pan :is(h2,p){margin:0;padding:0;list-style:none}
+.ev summary,.ev-pan summary{list-style:none;cursor:pointer}
+.ev summary::-webkit-details-marker,.ev-pan summary::-webkit-details-marker{display:none}
+.ev a,.ev-pan a{text-decoration:none}
+.ev .num,.ev-pan .num{font-variant-numeric:tabular-nums}
+.ev-mut{color:var(--muted);font-size:var(--ev-f4)}
+.ev-el{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev .msr,.ev-pan .msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+.ev-lnk{display:inline-flex;align-items:center;gap:4px;min-height:var(--ev-tap);margin:0;padding:0;border:0;background:none;color:var(--accent);font:inherit;white-space:nowrap;cursor:pointer}
+.ev-ib{display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--ev-tap);height:var(--ev-tap);margin:0;padding:0;border:0;border-radius:8px;background:none;color:var(--text);cursor:pointer}
+.ev-ib:hover{background:var(--surface-2)}
+.ev-ib:disabled{color:var(--muted);opacity:.6;cursor:default;background:none}
+.ev .btn,.ev-pan .btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:var(--ev-tap);padding:0 12px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font-size:var(--ev-f3);font-weight:400;white-space:nowrap}
+.ev-pan .btn.ev-pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.ev :focus-visible,.ev-pan :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ev-pan .btn.ev-pri:focus-visible{outline-offset:2px}
+.ev-pan h2:focus{outline:0}
+
+/* 날과 두 칸 */
+.ev-day{display:flex;align-items:center;gap:4px;padding:0 0 8px}
+.ev-day h2{margin-right:4px;font-size:var(--ev-f2);font-weight:600}
+.ev-day .ev-mut{margin-left:8px}
+.ev-col{background:var(--surface)}
+@media (min-width:1000px){
+  .ev .ev-ph{display:none}
+  .ev-two{display:grid;grid-template-columns:minmax(0,1fr) 432px;gap:16px;height:calc(100vh - var(--ev-top,160px) - 24px);height:calc(100dvh - var(--ev-top,160px) - 24px);min-height:400px}
+  .ev-col{min-height:0;overflow:auto;border:1px solid var(--border);border-radius:12px;overscroll-behavior:contain}
+  .ev-none{visibility:hidden}
+}
+@media (max-width:999px){
+  .ev .ev-dk,.ev-two>[data-ev-pane]{display:none}
+  .ev-two>[data-ev-list]{border:1px solid var(--border);border-radius:12px;overflow:hidden;margin-bottom:88px}      /* ＋ 가 마지막 행의 「되돌리기」를 덮지 않게 */
+}
+
+/* 묶음과 행 */
+.ev-gh{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:var(--ev-row);margin:0;padding:0 var(--ev-pad);background:var(--surface-2);border-top:1px solid var(--border);font-size:var(--ev-f3);font-weight:400}
+.ev-g:first-child>.ev-gh{border-top:0}
+.ev-gh>.ev-end{margin-left:auto}
+.ev-gh>.msr{margin-left:auto;color:var(--muted)}
+.ev-gh>.ev-end+.msr{margin-left:0}
+details.ev-g[open]>.ev-gh>.msr,.ev-note[open]>summary>.msr:last-child,.ev-rej[open]>summary>.msr{transform:rotate(180deg)}
+.ev .ev-gf{display:flex;align-items:center;flex-wrap:wrap;gap:0 12px;min-height:var(--ev-row);padding:0 var(--ev-pad);border-top:1px solid var(--border);color:var(--muted);font-size:var(--ev-f4)}
+.ev-rej summary{display:flex;align-items:center;gap:4px;min-height:var(--ev-tap)}
+.ev-rej summary .msr,.ev-pick>.msr,.ev-stt .msr{font-size:var(--ev-f2)}
+.ev-row{position:relative;display:flex;align-items:center;min-height:var(--ev-row);box-shadow:inset 0 1px 0 var(--border)}
+.ev-rm{flex:1;min-width:0;align-self:stretch;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:0 12px;align-items:center;margin:0;padding:0 var(--ev-pad);border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.ev-rm:hover{background:var(--surface-2)}
+.ev-pick{display:flex;align-items:center;gap:4px;min-width:0;color:var(--muted)}
+.ev-no{margin-right:4px;color:var(--muted);font-weight:400}
+.ev-big{min-height:var(--ev-row2)}
+.ev-big .ev-rm{grid-template-columns:minmax(0,1fr);align-content:center;line-height:calc(20px * var(--uz, 1));padding-block:4px}
+.ev-big .ev-q{font-weight:600}
+.ev-big .ev-pick{color:var(--text)}
+.ev-big .ev-pick>.msr{color:var(--muted)}
+.ev-pick>.ev-ph{flex:none;margin-left:auto}
+.ev-row[data-open]{background:var(--sel-bg)}
+.ev-row[data-open] .ev-rm:hover{background:none}
+.ev-row[data-open]::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--accent)}
+.ev-rs{flex:none;display:flex;align-items:center;gap:8px;padding-right:var(--ev-pad);color:var(--muted);font-size:var(--ev-f4)}
+.ev-stt{display:inline-flex;align-items:center;gap:4px;font-size:var(--ev-f4);white-space:nowrap}
+.ev-ok{color:var(--ok)}.ev-wait{color:var(--warn)}.ev-bad{color:var(--danger)}.ev-go{color:var(--accent)}
+/* 고른 바탕 위의 글자는 본문 색 — 아이콘만 제 색을 지킨다 */
+.ev-row[data-open] .ev-stt,.ev-row[data-open] .ev-lnk{color:var(--text)}
+.ev-row[data-open] .ev-lnk{text-decoration:underline;text-underline-offset:4px}
+.ev-ok .msr{color:var(--ok)}.ev-wait .msr{color:var(--warn)}.ev-bad .msr{color:var(--danger)}.ev-stt.ev-go .msr{color:var(--accent)}
+@media (max-width:999px){
+  .ev-big .ev-rm{padding-block:12px;gap:4px}
+  .ev-big .ev-q{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal}
+  .ev-row:not(.ev-big) .ev-rm{grid-template-columns:minmax(0,1fr);gap:0;align-content:center;line-height:calc(20px * var(--uz, 1));padding-block:4px}
+  .ev-row:not(.ev-big) .ev-pick{font-size:var(--ev-f4)}
+  .ev-row:has(>.ev-rs .ev-stt){flex-direction:column;align-items:stretch}
+  .ev-row .ev-rm{width:100%}
+  .ev-row>.ev-rs:has(.ev-stt){justify-content:space-between;min-height:32px;padding:0 var(--ev-pad) 8px}
+  .ev-row>.ev-rs:has(.ev-lnk){min-height:var(--ev-tap);padding-bottom:0}
+}
+.ev .ev-tail{display:flex;gap:16px;padding:4px 12px;border-top:1px solid var(--border)}
+.ev-band{display:flex;align-items:flex-start;gap:8px;padding:12px;background:var(--warn-bg);border-bottom:1px solid var(--border)}
+.ev-band>.msr{color:var(--warn)}
+.ev-band>div{flex:1}
+.ev-void{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:24px 16px}
+.ev-void p{display:flex;align-items:center;gap:8px}
+.ev-void .msr{color:var(--ok)}
+.ev-void .btn{margin-top:8px}
+@media (min-width:1000px){.ev .ev-tail.ev-ph{display:none}}
+
+/* 판 — 데스크톱의 오른쪽 칸과 폰 시트가 같은 몸이다 */
+.ev-pan{display:flex;flex-direction:column;min-height:100%}
+.ev-pb{flex:1;display:flex;flex-direction:column;gap:12px;padding:12px 16px 16px}
+.ev-pan h2{font-size:var(--ev-f2);font-weight:600;line-height:1.5}
+.ev-pm{display:flex;align-items:center;flex-wrap:wrap;gap:0 8px;color:var(--muted);font-size:var(--ev-f4)}
+.ev-lab{color:var(--muted);font-size:var(--ev-f4)}
+.ev-bg{display:flex;flex-direction:column;gap:4px}
+.ev-opts{border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.ev-opt{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:0 12px;box-sizing:border-box;width:100%;min-height:48px;margin:0;padding:12px;border:0;border-top:1px solid var(--border);
+  background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.ev-opt:first-child{border-top:0}
+.ev-opt:hover{background:var(--surface-2)}
+.ev-d{display:block;color:var(--muted);font-size:var(--ev-f4);line-height:calc(20px * var(--uz, 1))}
+.ev-act{color:var(--muted);font-size:var(--ev-f4);line-height:calc(20px * var(--uz, 1));white-space:nowrap}
+.ev-can .ev-act{color:var(--accent)}
+.ev-opt[aria-disabled]{cursor:default;background:none}
+.ev-can[aria-disabled] .ev-act{color:var(--muted)}
+.ev-opt.ev-on{background:var(--sel-bg)}
+.ev-on .ev-h{font-weight:600}
+.ev-on .ev-d,.ev-on .ev-act{color:var(--text)}
+.ev-on>.msr{color:var(--accent)}
+.ev-k{box-sizing:border-box;width:20px;height:20px;display:grid;place-items:center;color:var(--muted);font-size:var(--ev-f4);line-height:calc(16px * var(--uz, 1));border:1px solid var(--control-border);border-radius:4px}
+@media (pointer:coarse){.ev-opt{min-height:56px}.ev-k{border:0}}
+.ev-more{display:flex;flex-direction:column;align-items:flex-start}
+.ev-more form{margin:0}
+.ev-note{width:100%}
+.ev-note>summary{display:flex;align-items:center;gap:8px;min-height:var(--ev-tap)}
+.ev-note>summary .msr{color:var(--muted)}
+.ev-note textarea{display:block;box-sizing:border-box;width:100%;min-height:88px;margin:0;padding:8px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;resize:vertical}
+@media (pointer:coarse){.ev-note textarea{font-size:var(--ev-f2)}}
+.ev-note .btn{margin-top:8px}
+.ev-pf{position:sticky;bottom:0;flex:none;display:flex;align-items:center;gap:8px;min-height:48px;box-sizing:border-box;padding:4px 16px;background:var(--surface);border-top:1px solid var(--border)}
+.ev-pf[hidden]{display:none}
+.ev-pf .ev-stt{flex:1;min-width:0;white-space:normal;font-size:var(--ev-f3)}
+.ev-sp{flex:1}
+.ev-pan .ev-keys{display:flex;flex-wrap:wrap;gap:0 12px;color:var(--muted);font-size:var(--ev-f4)}
+.ev-pan kbd{display:inline-block;min-width:20px;box-sizing:border-box;padding:0 4px;font:inherit;line-height:calc(16px * var(--uz, 1));text-align:center;border:1px solid var(--control-border);border-radius:4px;background:none}
+@media (pointer:coarse){.ev-pf{min-height:60px;padding:8px 12px}}
+
+/* 시트 — 속이 짧으면 그만큼만 선다. 아래 줄은 시트 바닥 여백까지 덮는다 */
+.sheet.sdet:has(>.ev-pan){height:auto;max-height:88vh;max-height:88dvh}
+.sheet>.ev-pan{min-height:0;touch-action:pan-y}
+.sheet>.ev-pan .ev-pb{padding-top:0}
+.sheet>.ev-pan .ev-pf{bottom:calc(-10px - var(--sab));padding-bottom:calc(8px + var(--sab))}
+.ev-turn{animation:ev-turn 300ms cubic-bezier(0.05,0.7,0.1,1)}
+@keyframes ev-turn{from{transform:translateX(var(--ev-from,24px));opacity:0}}
+/* 좁은 마우스 창 — 셸은 손가락 화면에만 시트 꼴을 그린다(web/shell.css 「만든 순」 절과 같은 자리) */
+@media (max-width:999px) and (pointer:fine){
+  html.evs .sheetscrim{display:block;position:fixed;inset:0;z-index:65;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity 300ms cubic-bezier(0.2,0,0,1)}
+  html.evs .sheetscrim.on{opacity:1;pointer-events:auto}
+  html.evs .sheet.sdet:has(>.ev-pan){display:block;position:fixed;left:0;right:0;bottom:0;z-index:70;box-sizing:border-box;background:var(--surface);border-radius:16px 16px 0 0;box-shadow:var(--pop-shadow);
+    transform:translateY(101%);visibility:hidden;overflow-y:auto;overscroll-behavior:contain;padding-bottom:calc(10px + var(--sab));transition:transform 300ms cubic-bezier(0.2,0,0,1),visibility 0s linear 300ms}
+  html.evs .sheet.sdet.on:has(>.ev-pan){transform:none;visibility:visible;transition:transform 300ms cubic-bezier(0.05,0.7,0.1,1)}
+  html.evs .sheet .shandle{display:flex;align-items:center;justify-content:center;height:32px;cursor:pointer}
+  html.evs .sheet .shandle::before{content:"";width:32px;height:4px;border-radius:4px;background:var(--control-border)}
+}
+@media (prefers-reduced-motion:reduce){.ev-turn{animation:none}html.evs .sheetscrim,html.evs .sheet.sdet:has(>.ev-pan),html.evs .sheet.sdet.on:has(>.ev-pan){transition:none}}

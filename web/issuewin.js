@@ -9,26 +9,32 @@
   var KEEP = 320, MAXW = 1120, MINW = 560, RAIL_FOLD = 56, DRAFT_MAX = 5, TTL_MS = 60000;
   var RESERVE = KEEP + MINW;
   function faceOf(href){
-    var m = /\/issues\/(\d+)(\/talk)?(?:[?#]|$)/.exec(String(href || ''));
-    return m ? {iid: m[1], face: m[2] ? 'talk' : 'info'} : null;
+    var m = /\/issues\/(\d+)(?:\/(talk|around))?(?:[?#]|$)/.exec(String(href || ''));
+    return m ? {iid: m[1], face: m[2] || 'info'} : null;
   }
+  /* 다음 이슈로 이어 갈 면 — 그림(이슈 둘레, 이슈 #20806)은 그 이슈에서 부른 것이라 잇지 않는다 */
+  function carry(face){ return face === 'talk' ? 'talk' : 'info'; }
+  /* 다시 싣지 않고 그 주소를 보일 수 있는 문서의 이름 — 그림은 한 문서가 모든 이슈의 그림을 보이고, 이슈 화면은 제 것만 보인다 */
+  function docOf(href){ var f = faceOf(href); return !f ? '' : f.face === 'around' ? 'around' : f.iid + '/' + f.face; }
+  /* 판 안에서 지나온 칸의 적기 — i 째 칸에 서면 그 뒤는 잊는다. 첫 칸이면 새로 시작한다. 사이가 비면(놓친 칸이 있다) 되살릴 수 없어 null */
+  function trailPut(list, i, at){ return i === 0 ? [at] : list && i > 0 && i <= list.length ? list.slice(0, i).concat([at]) : null; }
   /* POST 답 문서(`body.iw-post`, 주소가 `/issues/<n>/<동작>`)의 이슈·면 — 보낸 화면이 그 이슈면 그 면, 아니면 정보 */
   function postFace(href, ref){
     var m = /\/issues\/(\d+)\//.exec(String(href || '')), r = faceOf(ref);
     return m ? {iid: m[1], face: r && r.iid === m[1] ? r.face : 'info'} : null;
   }
   function paneUrl(base, iid, face){
-    return (base || '') + '/issues/' + iid + (face === 'talk' ? '/talk' : '') + '?wdiw=1' + (face === 'talk' ? '' : '#info');
+    return (base || '') + '/issues/' + iid + (face === 'info' ? '' : '/' + face) + '?wdiw=1' + (face === 'info' ? '#info' : '');
   }
-  /* 판에 선 문서가 이슈 화면(정보·대화)이 아니면 맨 위 창이 갈 주소(표지 뗀 것), 이슈 화면이면 null — 판 안 스크립트 이동(`__off` 는 주소만
+  /* 판에 선 문서가 이슈 화면(정보·대화·그림)이 아니면 맨 위 창이 갈 주소(표지 뗀 것), 이슈 화면이면 null — 판 안 스크립트 이동(`__off` 는 주소만
      고친다)·GET 폼·이슈 밖 POST 착지가 판 안에 다른 화면을 세우면 이것으로 바깥에 넘긴다 */
   function outside(href){
     if (!href || href === 'about:blank' || faceOf(href)) return null;
     try { var x = new URL(href); x.searchParams.delete('wdiw'); return x.pathname + x.search + x.hash; } catch (e) { return null; }
   }
-  function hashOf(iid, face){ return '#iw=' + iid + '/' + (face === 'talk' ? 'talk' : 'info'); }
+  function hashOf(iid, face){ return '#iw=' + iid + '/' + face; }
   function readHash(h){
-    var m = /^#iw=(\d+)\/(talk|info)$/.exec(String(h || ''));
+    var m = /^#iw=(\d+)\/(talk|info|around)$/.exec(String(h || ''));
     return m ? {iid: m[1], face: m[2]} : null;
   }
   /* from: 연 행의 열쇠 — 같은 이슈가 목록에 두 번 서면(끝남 줄과 접이, 이슈 #20762) 연 자리가 차례의 자리다. 없으면 먼저 선 자리 */
@@ -104,7 +110,7 @@
     return {list: snap.list, n: i + 1, of: o.length, prev: i > 0 ? o[i - 1].iid : null, next: i < o.length - 1 ? o[i + 1].iid : null};
   }
   /* 표지 문서(판·따로 창 안 이슈 문서)의 키 한 번이 무엇을 하나 — o: {ch(`_kb0.ch(e)`), key, ctrl, meta, alt, shift, repeat, composing, prevented(앞 처리기가
-     먹었다), edit(글 칸 안), hkg(`g` 대기 중), hk(키 층이 산다 = 단축키 켬), modal(열린 대화 상자)}. 돌려주는 값 — 'esc'(뜻 판정은 `takeEsc` 가 한다)·
+     먹었다), edit(글 칸 안), radio(라디오 위 — ← 는 라디오 묶음 몫, 이슈 #20794), hkg(`g` 대기 중), hk(키 층이 산다 = 단축키 켬), modal(열린 대화 상자)}. 돌려주는 값 — 'esc'(뜻 판정은 `takeEsc` 가 한다)·
      'next'·'prev'·'close'(←)·null. Esc 만 단축키를 꺼도 받고, 글자·← 는 키 층이 사는 문서에서만 받는다(목록 문서의 j·k·← 와 같은 조건) */
   function markerKey(o){
     if (!o || o.ctrl || o.meta || o.alt || o.composing || o.repeat) return null;
@@ -112,11 +118,11 @@
     if (o.prevented || o.shift || o.edit || o.hkg || o.modal || !o.hk) return null;
     if (o.ch === 'j') return 'next';
     if (o.ch === 'k') return 'prev';
-    return o.key === 'ArrowLeft' ? 'close' : null;
+    return o.key === 'ArrowLeft' && !o.radio ? 'close' : null;
   }
   /* 닫기 요청(how)이 창이 아니라 떠 있는 쓰던 글 묻는 줄을 먼저 걷나 — Esc·← 는 한 겹씩이라 줄이 떠 있으면 줄만 걷는다(× 단추·뒤로 가기 등은 아니다) */
   function askFirst(how, asking){ return !!asking && (how === 'esc' || how === 'key'); }
-  var P = {faceOf: faceOf, postFace: postFace, paneUrl: paneUrl, hashOf: hashOf, readHash: readHash, orderOf: orderOf, stepOf: stepOf, label: label,
+  var P = {faceOf: faceOf, docOf: docOf, trailPut: trailPut, carry: carry, postFace: postFace, paneUrl: paneUrl, hashOf: hashOf, readHash: readHash, orderOf: orderOf, stepOf: stepOf, label: label,
            paneFit: paneFit, outside: outside, draftAdd: draftAdd, chip: chip, askText: askText, nextToFetch: nextToFetch, barOf: barOf,
            draftAt: draftAt, markerKey: markerKey, askFirst: askFirst, RESERVE: RESERVE};
 
@@ -131,9 +137,12 @@
   var GAP_MS = 150, DRAFT_PFX = 'talk:draft:';                      /* 받기 전 멈춤 · 대화 글 칸 초안 열쇠(web/sessionchat.js DRAFT_PFX) */
   /* 따로 창(작업 7) — 창 이름 하나(같은 이름이면 브라우저가 그 창을 다시 쓴다), 차례(창 사이에 나눠야 해 기기 저장소), 창 안 마지막 목록 이슈·넘긴
      쪽(문서가 넘길 때마다 바뀌므로 그 창의 탭 저장소) */
+  var AT_KEY = 'wd.iw.at';                                          /* {row: 닫으면 돌아갈 행의 이슈, at: 판 안에서 지나온 칸 [{u: 주소, s: history.state}]} — 새로 고친 판이 다시 쌓는다(이슈 #20806) */
+  var GO_MS = 50;                                                   /* 헛도는 칸을 건너뛴 뒤 판을 싣기까지 — 끝났다는 사건이 없다(web/desk.js 의 같은 이름) */
   var WIN_NAME = 'wd-iw', WIN_KEY = 'wd.iw.win', SOLO_KEY = 'wd.iw.solo';
   var S = {open: false, iid: '', face: 'info', order: [], last: '', dir: 1, title: '', opener: null, myFold: false,
-           timer: 0, fitT: 0, rzT: 0, blankT: 0, secw: null, sr: null, backing: false,
+           trail: [], floor: -1, row: '',         /* row — 닫으면 돌아갈 행. 그림에서 돌아다닌 이슈로는 안 옮긴다 */
+           replay: null, timer: 0, fitT: 0, rzT: 0, blankT: 0, secw: null, sr: null, backing: false,
            got: {}, pfT: 0, ac: null, backN: 0, next: null, then: null, drafts: [], win: false, far: '', bar: null, back: false, y0: 0, rolled: false};
   var askEl = null;
   var pane = null, frame = null, waitEl = null;
@@ -294,8 +303,8 @@
   }
   /* 지금 이슈·면을 iframe 에 싣는다. 해시 앞까지 같은 주소면 다시 받는다 — replace 는 해시만 옮기고 `load` 를 안 내 10초 뒤 실패가 된다
      (닫을 때 비우기가 막혀 옛 문서가 남았거나 「다시 받기」) */
-  function nav(){
-    var to = P.paneUrl(base(), S.iid, S.face), cur = '';
+  function nav(at){
+    var to = P.paneUrl(base(), S.iid, S.face) + (at || ''), cur = '';
     clearTimeout(S.timer);
     unask();
     unfetch();
@@ -326,13 +335,78 @@
       if (out) { away(out); return; }
     }
     if (f && (f.iid !== S.iid || f.face !== S.face)) { S.iid = f.iid; S.face = f.face; addr(); }
-    if (idx(S.iid) >= 0) S.last = S.iid;
+    retrace(w, P.docOf(href));
+    if (idx(S.iid) >= 0) {
+      S.last = S.iid;
+      if (!(S.trail || []).some(function(x){ return P.docOf(x.u) === 'around'; })) S.row = S.iid;
+    }
     unask();                                           /* 판 문서가 바뀌었다(판 안 제출 착지 등) — 묻던 글은 이미 없다 */
     waitEl.hidden = true;
     head();
     follow(S.iid);
     drafts();
     fetchSoon();
+  }
+
+  /* 그림(이슈 둘레, 이슈 #20806)은 문서를 새로 싣지 않고 가운데 이슈를 옮긴다 — 그때마다 fn */
+  function listen(w, fn){
+    try { if (P.faceOf(w.location.href).face === 'around') { fn(); w.navigation.addEventListener('currententrychange', fn); } } catch (e) { /* 못 들으면 처음 이슈의 이름이 남는다 */ }
+  }
+  /* 판 안에서 지나온 칸. 이슈와 그림 사이, 그림의 가운데 사이는 칸을 쌓는데(web/panel.js·web/around.js), 목록 문서를 새로 고치면 iframe 이 새것이라 그 칸들이
+     눌러도 아무 일 없는 자리가 된다. 그래서 칸을 적어 두었다가 새로 선 판에 다시 쌓는다. 되살린 칸은 한 문서의 것이라, 다른 문서의 자리(그림에서 이슈로)에
+     서면 그 주소를 새로 받는다 */
+  function retrace(w, doc){
+    var t = S.replay, N = w.navigation, k;
+    S.replay = null;
+    if (!N || !N.currentEntry) return;
+    try {
+      if (S.floor < 0) S.floor = N.currentEntry.index;
+      if (t && doc === P.docOf(t[t.length - 1].u)) {
+        t[t.length - 1].u = w.location.href;
+        w.history.replaceState(t[0].s, '', t[0].u);
+        for (k = 1; k < t.length; k++) w.history.pushState(t[k].s, '', t[k].u);
+        S.trail = t;
+      }
+      tread(w);
+      N.addEventListener('currententrychange', function(){
+        var now = P.docOf(w.location.href);
+        if (!S.open) return;
+        if (now && doc && now !== doc) { renew(w); return; }
+        tread(w);
+        centred(w.location);
+      });
+    } catch (e) { /* 칸을 못 읽으면 되살리지 않는다 */ }
+  }
+  function tread(w){
+    var i = w.navigation.currentEntry.index - S.floor;
+    if (i < 0) { S.floor += i; i = 0; }                /* 그림이 `load` 전에 칸을 쌓아 첫 칸을 높게 잡았다 — 여기가 첫 칸이다 */
+    S.trail = P.trailPut(S.trail, i, {u: w.location.href, s: w.history.state});
+    try { W.sessionStorage.setItem(AT_KEY, JSON.stringify({row: S.row, at: S.trail})); } catch (e) { /* 새로 고치면 앞 칸만 잃는다 */ }
+  }
+  /* 지금 칸의 주소를 새로 받는다. 앞 문서는 이 이동을 모르게 한다 — 그림이 제 칸으로 알고 주소를 고쳐 적는다 */
+  function renew(w){
+    ['popstate', 'hashchange'].forEach(function(n){ w.addEventListener(n, function(e){ e.stopImmediatePropagation(); }, true); });
+    clearTimeout(S.timer);
+    wait('');
+    S.timer = setTimeout(function(){ fail(0); }, FAIL_MS);
+    w.location.reload();
+  }
+  function trailRead(h){
+    var t = null, f;
+    try { t = JSON.parse(W.sessionStorage.getItem(AT_KEY) || 'null'); } catch (e) { t = null; }
+    f = t && Array.isArray(t.at) && t.at.length ? P.faceOf(t.at[t.at.length - 1].u) : null;
+    return f && f.iid === h.iid && f.face === h.face ? t : null;
+  }
+  /* 머리의 번호와 목록의 고른 행이 가운데를 따라간다 */
+  function centred(at){
+    var f = P.faceOf(at.href);
+    if (!f || f.face !== 'around') return;
+    if (f.iid === S.iid) return;
+    S.iid = f.iid;
+    if (idx(S.iid) >= 0) S.last = S.iid;
+    if (S.win) remember(); else addr();
+    head();
+    if (S.win) tellOpener(S.iid); else follow(S.iid);
   }
 
   /* 판 안 제출이 이동 없이 제 본문으로 답했다(띄우기 확인 화면, 409 거절 글) — 서버가 그 문서 몸에 `iw-post` 를 단다(`ui.page`). 그 주소는 POST 전용이라
@@ -542,11 +616,14 @@
   function pushIw(){ history.pushState({iw: 1, y: S.y0}, '', here() + P.hashOf(S.iid, S.face)); }
 
   /* 연다. order 를 주면(새로 고침 복원) 그 차례를 쓰고, push 면 기록 한 칸을 쌓는다 */
-  function start(iid, face, order, push){
+  function start(iid, face, order, push, at){
     build();
     if (order) S.order = order; else snap();
     S.open = true; S.iid = iid; S.face = face; S.dir = 1;
-    S.last = idx(iid) >= 0 ? iid : '';
+    S.trail = []; S.floor = -1;
+    /* 사람이 새로 연 창이다 — 「크게 보기」나 메뉴로 떠난 앞 창의 적기가 남아 있으면, 창이 서기 전의 새로 고침이 그 수만큼 물러선다 */
+    if (push) try { W.sessionStorage.removeItem(AT_KEY); } catch (e) { /* 막힌 저장소 */ }
+    S.last = S.row = idx(iid) >= 0 ? iid : '';
     S.title = D.title;
     S.opener = D.activeElement;
     S.secw = root().style.getPropertyValue('--secw');
@@ -565,11 +642,11 @@
       history.scrollRestoration = 'manual';
       if (push) pushIw(); else addr();
     } catch (e) { /* 기록을 못 쓰면 판만 연다 */ }
-    nav();
+    nav(at);
   }
   function open(iid, face){
     iid = String(iid || '');
-    face = face === 'talk' ? 'talk' : 'info';
+    face = P.carry(face);
     if (S.win && /^\d+$/.test(iid)) {               /* 따로 창 — 목록이 다른 이슈를 이 창에 열거나 쓰던 글 칩을 눌렀다 */
       if (iid !== S.iid || face !== S.face) before('open', function(){ hop(iid, face); });
       return true;
@@ -581,7 +658,7 @@
     before('open', function(){
       if (idx(iid) < 0) snap();                    /* 연 뒤 거르기를 바꿨다 — 지금 목록으로 다시 찍는다 */
       S.iid = iid; S.face = face;
-      if (idx(iid) >= 0) S.last = iid;
+      if (idx(iid) >= 0) S.last = S.row = iid;
       addr();
       nav();
     });
@@ -593,16 +670,16 @@
     var s = P.stepOf(S.order, S.iid, dir, S.last);
     if (!s.iid) { if (s.edge) note(dir > 0 ? '목록의 마지막 이슈다' : '목록의 첫 이슈다'); return false; }
     unfetch();
-    if (S.win) { before('step', function(){ S.dir = dir; hop(s.iid, S.face); }); return true; }
+    if (S.win) { before('step', function(){ S.dir = dir; hop(s.iid, P.carry(S.face)); }); return true; }
     before('step', function(){
-      S.dir = dir; S.iid = s.iid; S.last = s.iid;
+      S.dir = dir; S.iid = s.iid; S.last = S.row = s.iid; S.face = P.carry(S.face);
       addr();
       nav();
     });
     return true;
   }
   function big(){
-    before('big', function(){ W.top.location.assign(plainUrl(S.iid, S.face)); });
+    before('big', function(){ W.top.location.assign(plainUrl(S.iid, S.face) + (S.face === 'around' ? frame.contentWindow.location.hash : '')); });
   }
   /* 표지 없는 보통 이슈 화면 주소 — 정보 면은 `#info` 를 단다 */
   function plainUrl(iid, face){ return P.paneUrl(base(), iid, face).replace('?wdiw=1', ''); }
@@ -626,7 +703,7 @@
     before('leave', function(){ W.top.location.assign(url); });
   }
   function shut(how){
-    var a = D.activeElement, had = !!(a && pane.contains(a)), seen = idx(S.iid) >= 0 ? S.iid : S.last, row = rowFor(seen);
+    var a = D.activeElement, had = !!(a && pane.contains(a)), seen = S.row || S.last, row = rowFor(seen);
     clearTimeout(S.timer);
     cancelAnimationFrame(S.fitT);
     unask();
@@ -634,6 +711,7 @@
     var at = S.rolled ? topRow() : null;
     S.got = {};
     S.open = false;
+    try { W.sessionStorage.removeItem(AT_KEY); } catch (e) { /* 막힌 저장소 */ }
     pane.hidden = true;
     pane.classList.remove('iw-in');
     waitEl.hidden = true;
@@ -684,7 +762,8 @@
     return true;
   }
   function rewind(){
-    if (!S.open && S.backing && S.backN < 50 && history.state && history.state.iw) backOut();
+    /* 끝없이 물러서지 않는 막이. 그림은 가운데를 옮길 때마다 칸을 쌓으니 이 창이 쌓은 칸만큼 늘린다 */
+    if (!S.open && S.backing && S.backN < 50 + (S.trail || []).length && history.state && history.state.iw) backOut();
   }
   /* 닫힌 판의 iframe 을 비운다 — 닫힌 판은 열람을 적지 않는다(web/secwin.js 머리 4번). 기록 칸 옮기기(history.back) 가 도는 동안 iframe 을
      옮기면 브라우저가 그 탐색을 걷어 옛 문서가 남는다 — 그래서 뒤로 가기로 닫을 때는 popstate 가 온 뒤에 비운다 */
@@ -693,11 +772,20 @@
     if (!S.open && frame) go('about:blank');
   }
   /* 새로 고침·앞으로 가기로 창 칸에 섰다 — 같은 이슈·면으로 다시 연다. 적어 둔 차례가 다른 목록 것이면 지금 목록으로 다시 찍는다 */
-  function restore(){
-    var h = P.readHash(location.hash), s = null;
+  function restore(boot){
+    var h = P.readHash(location.hash), s = null, was, t, st, n;
     if (!h || S.open || !live()) return;
+    st = history.state;
     try { s = JSON.parse(W.sessionStorage.getItem(ORDER_KEY) || 'null'); } catch (e) { s = null; }
-    start(h.iid, h.face, s && s.list === here() && s.order ? s.order : null, false);
+    was = trailRead(h);
+    t = was && was.at;
+    S.replay = boot === true && t && t.length > 1 && st && st.iw ? t : null;
+    n = S.replay && !shell() ? t.length - 1 : 0;                      /* 셸의 칸이면 헛도는 칸은 셸이 이미 건너뛰었다(web/desk.js soloBoot) */
+    function again(){
+      if (!S.open) start(h.iid, h.face, s && s.list === here() && s.order ? s.order : null, false, t && h.face === 'around' ? new URL(t[t.length - 1].u).hash : '');
+      if (was && idx(was.row) >= 0) S.row = was.row;
+    }
+    if (n) { history.go(-n); setTimeout(again, GO_MS); } else again();
   }
 
   /* ── 따로 창 — 목록 쪽(작업 7). 차례를 기기 저장소에 적고 이름 붙은 창 하나를 잡는다. `wdPopout.open` 은 쓰지 않는다 — 같은 화면 판정이
@@ -727,6 +815,7 @@
   /* 가로채기 — 받는 것은 둘뿐이다. 수정 키·가운데 단추·target 있는 링크는 지나 보낸다. preventDefault 만 한다 */
   function onClick(e){
     if (e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (W.wdMark && W.wdMark.on()) return;                         /* 화면 마크로 고르는 Enter — 이 듣개가 창 잡기라 마크보다 먼저 듣는다(이슈 #20773) */
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null, l, f, row, m = mode();
     if (!a || a.target || !m || !(f = P.faceOf(a.getAttribute('href')))) return;
     l = list();
@@ -800,6 +889,7 @@
     tall();
     fetchSoon();
     tellOpener(S.iid);
+    listen(W, function(){ centred(location); });
     /* 목록이 차례를 다시 적었다(다른 거르기에서 열었다) · 대화 초안을 쓰거나 지웠다 — 머리를 다시 그린다 */
     W.addEventListener('storage', function(e){
       if (e.key === WIN_KEY) { winOrder(); head(); drafts(); }
@@ -935,7 +1025,7 @@
     var kb = W._kb0, owner = kb && markerOwner(), act;
     if (!owner) return;
     act = P.markerKey({ch: kb.ch(e), key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey, repeat: e.repeat,
-      composing: e.isComposing || e.keyCode === 229, prevented: e.defaultPrevented, edit: kb.isEdit(e.target),
+      composing: e.isComposing || e.keyCode === 229, prevented: e.defaultPrevented, edit: kb.isEdit(e.target), radio: !!(e.target && e.target.type === 'radio'),
       hkg: !!(D.body && D.body.classList.contains('hk-g')), hk: !!W._hk,
       modal: !!D.querySelector('dialog[open],[aria-modal=true]')});
     if (act === 'esc') { if (kb.takeEsc(e)) owner.close('esc'); return; }
@@ -992,7 +1082,7 @@
       S.secw = v;
       fit();
     }).observe(root(), {attributes: true, attributeFilter: ['style']});
-    restore();
+    restore(true);
   }
   if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', boot); else boot();
 })();

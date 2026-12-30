@@ -44,6 +44,7 @@ ISSUE_REQ_CAP = 20       # 이슈마다 보는 최근 요청 수(R14)
 EARLIER_CAP = 6          # 「전에 끝남 · 아직 못 씀」 행 상한(R22) — 자르기는 그림 몫
 _WD = "월화수목금토일"    # `datetime.weekday()` 차례
 BACK_HEAD = "[배포 되돌림]"
+WAIT_HEAD = "[배포 대기]"           # main 전체 시험이 초록일 때까지 막아 둔 머지의 줄(`deployhold.HEAD`). 배포의 결과가 아니다
 _BACK_FAILED = re.compile("실패: (?:되돌리지 못했다|직전 배포로 되돌렸)")      # `bin/deploy-console` 의 되돌리기가 진 줄(시험이 대조한다)
 _DEPLOY_LINE = re.compile(r"\[배포(?: 실패| 되돌림)?\] (\S+) — rc=(-?\d+)(?: · (.*))?")
 
@@ -213,6 +214,9 @@ def _deploy(req, rf, sha, now):
                      [("fail", DEPLOY, f"배포 명령이 복사 전에 멈췄다 — 상주 콘솔은 앞 배포 그대로다. 배포 기록: {text}",
                        when_at),
                       ("wait", CHECK, "배포가 지나야 돈다", "")], fix="deploy", fix_at=when_at)
+    if any(at >= fin and (text or "").startswith(f"{WAIT_HEAD} {rf['key']} ") for at, text in (dep.get("logs") or {}).get(int(req["issue_id"])) or ()):
+        return _item(req, rf, "wait", "배포 전", f"{L} {hm(fin)} 머지 · main 전체 시험 결과를 보고 배포", 1,
+                     [("wait", DEPLOY, "main 전체 시험이 초록이거나 진 시험이 다른 머지 탓일 때까지 멈춰 두었다", ""), ("wait", CHECK, "배포가 끝나면 헬스체크", "")])
     return _item(req, rf, "wait", "배포 전", f"{L} {hm(fin)} 머지 · 이 패스 끝에 배포", 1,
                  [("wait", DEPLOY, "머지 워커가 이 패스 끝에 친다", ""), ("wait", CHECK, "배포가 끝나면 헬스체크", "")])
 

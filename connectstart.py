@@ -146,7 +146,7 @@ def _start_locked(conn, folder, launch, guard):
            "bg": "", "folder": folder, "note": ""}
     if created:
         try:
-            repos.check_pick(conn, repos.NO_REPO)   # 중립 작업 폴더에서 못 뜨면 이슈를 만들기 전에 거절한다
+            repos.check_pick(conn, repos.NO_REPO, LAUNCH_OPTS["model"])   # 중립 작업 폴더에서 못 뜨면 이슈를 만들기 전에 거절한다
         except repos.PickRefused as e:
             raise Refused(repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code) from None
     v = guard(conn, out["issue"])

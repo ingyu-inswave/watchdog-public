@@ -447,10 +447,14 @@ class Stage(launch.Stage):
 
     def landed(self):
         """w1 의 브랜치가 관제소에서 게이트를 지나 관제소의 기준 브랜치와 원격에 오른다. 관제소의 같은 이름 워크트리는 손댄 채 그대로다."""
-        s, branch, top, tip = self.fork("landed", "landed.py", "w1 의 일")
+        branch = f"i{self.issue['landed']}-landed"
+        top = f"{PROJ}/.claude/worktrees/{branch}"
+        # w1 의 것보다 먼저 만든다 — 뒤에 만들면 다리가 그 이름을 관제소에 먼저 세워 「이미 있다」로 진다
         self.tower.run(f"cd git/proj && git worktree add -q -b {branch} {top} main && cd {top} && echo 관제소의 딴 일 > hub.py && git add hub.py "
                        "&& git commit -q -m '관제소의 딴 일' && echo 커밋 안 한 관제소의 일 >> hub.py")
         mine = self.git("tower", "-C", top, "rev-parse", "HEAD")
+        s, *same, tip = self.fork("landed", "landed.py", "w1 의 일")
+        assert same == [branch, top]
         self.hold()
         t = time.monotonic()
         self.request(s, branch, top)
@@ -511,6 +515,8 @@ class Stage(launch.Stage):
         wire.restore()
         self.link["w1"].until(self.linked)
         vpc.wait(lambda: self.link["w1"].row()["far"].get("up"), 30, "w1 의 창구")
+        # 창구가 서도 산 목록은 끊기기 전 것이다. 새것이 올 때까지 끄기는 거절된다
+        vpc.wait(lambda: not self.tower.py("import sessguard\nprint(sessguard.lost_why('w1'))"), 30, "w1 의 산 목록이 새것인 것")
         self.finish(s)
         self.worker("--tick")
         self.until(branch, "merged")

@@ -54,7 +54,7 @@ body:not(.desk)>.secwin{position:fixed;top:0;right:0;bottom:0;z-index:43;width:v
 .secgo{min-height:40px;padding:0 16px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:var(--accent-ink);
   font:inherit;font-weight:600;cursor:pointer}
 .secgo[hidden]{display:none}
-.secgo[disabled]{opacity:.6;cursor:progress}
+.secgo[aria-disabled="true"]{opacity:.6;cursor:progress}
 .secwhy{font-size:calc(12px * var(--uz, 1));color:var(--danger)}
 .secwhy:empty{display:none}
 
@@ -65,8 +65,11 @@ body:not(.desk)>.secwin{position:fixed;top:0;right:0;bottom:0;z-index:43;width:v
 .secmenu[hidden]{display:none}
 .secmi{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:4px 12px 4px 8px;border:0;border-radius:8px;
   background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer}
-.secmi:hover,.secmi:focus-visible{background:var(--surface-2);outline:none}
+.secmi:hover,.secmi:focus-visible{background:var(--surface-2)}
 .secmi[aria-checked="true"]{background:var(--sel-bg)}
+.secmi:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}   /* 고른 줄은 바탕색이 초점 바탕을 덮어 테두리로 알린다(이슈 #20799) */
+.secmi>kbd{flex:none;color:var(--muted)}
+.secmi:is(:hover,:focus-visible)>kbd{background:var(--surface)}
 .secmi-ck{display:grid;place-items:center;flex:none;width:20px;color:var(--accent)}
 .secmi-ck .msr{font-size:calc(20px * var(--uz, 1))}
 .secmi-t{display:flex;flex-direction:column;flex:1;min-width:0}

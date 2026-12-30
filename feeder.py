@@ -1842,17 +1842,21 @@ def _registered():
 
 class Places:
     """여기서 세션을 띄울 수 있는 폴더 — `got` 이 산 목록의 머리에 실릴 `{"repos": [...], "trust": [...]}` 이고 못 읽은 칸은 없다. 폴더는 등록 표에
-    적힌 글자 그대로다. 등록 표와 `.claude.json` 은 옆 스레드만 읽는다."""
+    적힌 글자 그대로다. 등록 표와 `.claude.json` 은 옆 스레드만 읽는다.
+
+    등록 표는 관제소의 문으로 읽어 기계가 밀리면 제때 안 온다. 그때는 앞에서 읽은 표(`rows`)로 폴더와 신뢰만 새로 잰다 — 비워 보내면 다음에
+    잴 때까지 관제소가 이 PC 에 아무것도 못 띄운다. 띄울 저장소는 관제소가 제 등록 표로 정하니 표가 조금 묵어도 없는 저장소가 뜨지 않는다."""
 
     def __init__(self, registered=_registered):
-        self.registered, self.got = registered, {}
+        self.registered, self.rows, self.got = registered, None, {}
 
     def look(self):
         import repos
         rows = self.registered()
-        if rows is None:
+        self.rows = self.rows if rows is None else rows
+        if self.rows is None:
             return {}
-        here = sorted({path for path, _base in rows if os.path.isdir(os.path.expanduser(path))})[:mirror.PLACES_MAX]
+        here = sorted({path for path, _base in self.rows if os.path.isdir(os.path.expanduser(path))})[:mirror.PLACES_MAX]
         known = repos.trusts(None)
         return {"repos": here, **({} if known is None else {"trust": [p for p in here if repos.trusted_by(known, p)]})}
 

@@ -1078,3 +1078,16 @@ def test_window_asks_the_list_only_where_the_band_can_stand():
     console.log(JSON.stringify(out));""")
     assert got == [True, True, True, False, False, False, False, False, False, True, False,
                    "here=issues", "here=issues&asked=1&repo=edge", False, False]
+
+
+def test_customer_row_is_the_first_line_even_when_late():
+    """고객 이름을 치면 그 고객이 첫 줄이다(이슈 #20796) — 먼저 그려 고정한 행 뒤에 늦게 와도. 바로 가기는 그 앞이다."""
+    out = _node("""var st = S.newView({q: '가온', gen: 1, tab: 'all'});
+      S.addChunk(st, {contrib: 'name', gen: 1, done: true, items: [{key: 'i:1', kind: 'issue', title: '가온', grade: 0},
+                                                                    {key: 'jump:x', kind: 'jump', title: 'x', grade: 0}]});
+      var lay = S.layout(st); S.pinTop(st, lay);
+      S.addChunk(st, {contrib: 'list', gen: 1, done: false, items: [{key: 'l:customers:1', kind: 'act', title: '가온물산', src: 'customers', srcn: 1, grade: 0, href: '/customers/1'}]});
+      S.addChunk(st, {contrib: 'list', gen: 1, done: true, items: [{key: 'l:customers:1', kind: 'act', title: '가온물산', src: 'customers', srcn: 1, grade: 0, href: '/customers/1', loc: '고객 · 안 끝났다 2'}]});
+      lay = S.layout(st);
+      console.log(JSON.stringify([lay.top.map(function(r){ return r.key; }), lay.top[1].loc]));""")
+    assert out == [["jump:x", "l:customers:1", "i:1"], "고객 · 안 끝났다 2"]

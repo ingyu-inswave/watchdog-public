@@ -2,6 +2,7 @@
 띄우던 쪽이 죽은 세션. 감독은 진짜 프로세스이고 상자 자리에는 가짜 OpenCode 가 선다. 겹치는 순간을 골라야 하는 것만 감독 객체를 직접 부른다."""
 import contextlib
 import datetime
+import glob
 import http.server
 import json
 import os
@@ -37,7 +38,10 @@ import ar_super  # noqa: E402
 @pytest.fixture
 def api(monkeypatch, tmp_path):
     monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: (True, ""))
-    yield ar_helpers.api_driver(monkeypatch, tmp_path)
+    d = ar_helpers.api_driver(monkeypatch, tmp_path)
+    for at in ("quiet_from", "quiet_to"):       # 감독은 딴 프로세스라 conftest 의 멈춘 시계가 안 닿는다. 밤에 돌아도 알림이 나가게 조용한 시간을 없앤다
+        query("INSERT OR REPLACE INTO setting(key, value, updated) VALUES(?, '00:00', '')", f"notify.{at}")
+    yield d
     ar_helpers.reap()
 
 
@@ -548,8 +552,10 @@ def test_supervisor_loads_the_table(api, monkeypatch, tmp_path):
     try:
         site = tmp_path / "site.toml"
         site.write_text(ar_helpers.SITE.replace(":9/", f":{srv.server_port}/"), encoding="utf-8")
+        for f in glob.glob(tracker.DB_PATH + "*"):
+            os.unlink(f)
         assert not has_table()
-        _id8, sid = start(api)
+        _id8, sid = start(api, model="lab/small")
         model = ar_state.read(sid)["model"]
         body = json.dumps({"model": model, "messages": []}).encode()
         s = ar_state.dial(os.path.join(ar_box.load(sid).run, "relay.sock"))
@@ -723,7 +729,7 @@ def test_a_tracker_that_cannot_be_read_neither_stops_the_session_nor_drops_what_
 
 def _bare_supervisor(tmp_path):
     (tmp_path / "run").mkdir()
-    return types.SimpleNamespace(briefing=threading.Lock(), sid="abcdef12-0000-0000-0000-000000000000", linked=[],
+    return types.SimpleNamespace(role="", briefing=threading.Lock(), sid="abcdef12-0000-0000-0000-000000000000", linked=[],
                                  box=types.SimpleNamespace(run=str(tmp_path / "run")))
 
 
@@ -966,14 +972,14 @@ def test_an_heir_that_was_never_under_the_line_is_told_to_wrap_up(monkeypatch, t
 
 
 @pytest.mark.parametrize("on, default, given, want", [
-    ("api", "claude", {}, True), ("both", "api", {}, True), ("both", "claude", {}, False), ("claude", "api", {}, False),
+    ("api", "claude", {}, True), ("both", "api", {}, True), ("both", "claude", {}, True), ("claude", "api", {}, False),
     ("api", "claude", {"once": True}, False), ("api", "claude", {"kind": "chat"}, False), ("api", "claude", {"state": "done"}, False),
     ("api", "claude", {"origin": "commit"}, False), ("api", "claude", {"broken": True}, False)])
 def test_relay_is_advised_only_when_the_console_would_start_an_api_session(api, monkeypatch, tmp_path, on, default, given, want):
     """새 세션이 Claude 로 뜨는 관제소는 `handoff-relay` 를 거절한다. 권하면 선을 넘은 맥락으로 헤맨다."""
     import defaults
     oc = Oc()
-    me = _sup(monkeypatch, tmp_path, oc, once=given.get("once", False))
+    me = _sup(monkeypatch, tmp_path, oc, once=given.get("once", False), model="lab/small")
     monkeypatch.setattr(ar_super, "_ro", lambda: contextlib.closing(tracker.connect_ro()))
 
     def seed(c):
@@ -1005,6 +1011,7 @@ def test_the_line_follows_the_setting_and_a_session_without_an_issue_wraps_up(ap
     site = tmp_path / "site.toml"
     ar_helpers.set_knobs(monkeypatch, step=0.1)                 # 말은 도는 턴에만 넣는다. 감독이 도는 턴을 볼 만큼 끈다
     site.write_text(ar_helpers.SITE + "context = 1000\n", encoding="utf-8")
+    monkeypatch.setattr(ar_driver.ar_conf, "SESSION_MIN", 0)            # 선을 작게 잡으려고 맥락을 줄였다
     with_db(lambda c: defaults.put(c, "launch.ctx_max", "50"))
     id8, sid = start(api, "TOK 600 SHELL")
     rest(api, id8)
@@ -1016,3 +1023,179 @@ def test_the_line_follows_the_setting_and_a_session_without_an_issue_wraps_up(ap
     (kind, text), = heard(sid)
     assert kind == "ctx" and "500 token line" in text and "wrap up" in text and "handoff-relay" not in text
     assert ar_state.read(sid)["ctx_told"] is True
+
+
+def test_a_resting_place_refuses_a_new_session_and_a_resume(api, monkeypatch):
+    import ar_rest
+    monkeypatch.setattr(ar_rest, "tell", lambda *a, **kw: None)
+    got = api.start("인사해", "rest0", cwd="~", model="lab/small")
+    assert got.rc == 0
+    sid = ar_state.sid_of(got.id8)
+    assert api.stop(got.id8)[0]
+    ar_rest.start("lab", "추론 서버가 HTTP 500 으로 답했다")
+    new, again = api.start("인사해", "rest1", cwd="~", model="lab/small"), api.resume(sid, "이어서", "~")
+    assert new.rc and "까지 쉰다" in new.out and not again.ok and "까지 쉰다" in again.out
+
+
+def test_a_turn_the_relay_ended_says_why_only_when_it_failed():
+    sup = ar_super.Supervisor.__new__(ar_super.Supervisor)
+    said, sup.wake = [], threading.Event()
+    sup.tell = said.append
+    sup.say_halted("API 서버 「lab」 이 14:20까지 쉰다", [{"type": "idle", "outcome": "succeeded"}])
+    sup.say_halted("", [{"type": "idle", "outcome": "failed"}])
+    assert said == []
+    sup.say_halted("API 서버 「lab」 이 14:20까지 쉰다", [{"type": "idle", "outcome": "failed"}])
+    assert len(said) == 1 and "14:20까지 쉰다" in said[0] and sup.wake.is_set()
+    # 실패한 턴의 줄이 같은 까닭을 이미 말한다. 두 번 적지 않는다
+    sup.say_halted("API 서버 「lab」 이 14:20까지 쉰다", [{"type": "idle", "outcome": "failed", "error": {"message": "API 서버 「lab」 이 14:20까지 쉰다"}}])
+    assert said[1:] == ["턴이 멈췄다. 풀린 뒤에 글을 보내면 이어서 한다."]
+
+
+# ------------------------------------------------- 되풀이를 끊고 사람에게 묻기, 못 줄이는 대화(이슈 #20731)
+
+def alerts(iid=None):
+    return [r for r in query("SELECT * FROM notification ORDER BY id") if r["kind"] in ("decision", "blocked") and (iid is None or r["issue_id"] == iid)]
+
+
+def cards(iid):
+    return query("SELECT * FROM issue_decision WHERE issue_id=? ORDER BY id", iid)
+
+
+def driver_notes(api, sid):
+    return [r["content"] for r in map(json.loads, open(api.rows(sid), encoding="utf-8")) if r.get("subtype") == transcript.DRIVER_NOTE]
+
+
+def shells(sid):
+    oc, ses = inside(sid)
+    return sum(b["type"] == "tool" for m in oc.messages(ses) if m["type"] == "assistant" for b in m["content"])
+
+
+def test_the_same_call_five_times_cuts_the_turn_and_asks_on_the_issue(api):
+    id8, sid, iid = asking(api)
+    api.send(ar_state.sock_path(sid), "LOOP 500")
+    note, = until(lambda: driver_notes(api, sid), why="기록에 까닭이 선다")
+    rest(api, id8)
+    card, = cards(iid)
+    assert ar_super.SAME_CALLS <= shells(sid) < 500 and turns(api, sid)[-1]["end"]["why"] == "interrupt"
+    assert "5번" in note and f"{iid}.{card['seq']}" in note
+    assert card["state"] == "open" and card["default_opt"] is None and "Bash" in card["body"] and "echo ran" in card["body"]
+    assert "echo ran" not in card["title"]
+    assert tracker.WAIT_DECISION_TAG in query("SELECT tags FROM issue WHERE id=?", iid)[0]["tags"].split(",")
+    told, = alerts()
+    assert (told["kind"], told["issue_id"], told["sent"]) == ("decision", iid, 1) and told["url"].endswith(f"/decisions?d={card['id']}")
+    assert card["notified_at"] and "echo ran" not in told["title"] + told["body"]
+    time.sleep(0.5)
+    assert len(cards(iid)) == len(alerts()) == len(driver_notes(api, sid)) == 1
+
+
+def test_a_second_loop_replaces_the_card_nobody_answered(api):
+    """답 안 한 카드 둘이 서면 하나에 답해도 세션이 안 깬다."""
+    id8, sid, iid = asking(api)
+    for n in (1, 2):
+        api.send(ar_state.sock_path(sid), "LOOP 500")
+        until(lambda: len(driver_notes(api, sid)) == n, why=f"{n}번째")
+        rest(api, id8)
+    assert [c["state"] for c in cards(iid)] == ["dropped", "open"]
+
+
+@pytest.mark.parametrize("text", ["LOOP 4", "LOOP 9 VARY"])
+def test_four_calls_or_different_ones_are_left_alone(api, text):
+    id8, sid, iid = asking(api)
+    turn(api, sid, text)
+    rest(api, id8)
+    assert shells(sid) == int(text.split()[1]) and turns(api, sid)[-1]["last_say"] == "끝났다"
+    assert cards(iid) == alerts() == driver_notes(api, sid) == []
+
+
+@pytest.mark.parametrize("cells", [None, {"kind": "chat"}, {"state": "done"}])
+def test_a_loop_nobody_can_answer_by_card_only_alerts(api, cells):
+    if cells is None:
+        id8, sid = start(api)
+        rest(api, id8)
+    else:
+        id8, sid, iid = asking(api, **cells)
+    api.send(ar_state.sock_path(sid), "LOOP 500")
+    until(lambda: driver_notes(api, sid))
+    told, = alerts()
+    assert told["kind"] == "blocked" and query("SELECT * FROM issue_decision") == []
+
+
+def test_a_one_shot_session_waits_until_the_loop_is_told(api, monkeypatch):
+    got = api.start("LOOP 500", "i1x1", cwd="/tmp", skip_perms=True, once=True)
+    assert got.rc == 0
+    sid, = ar_state.sids()
+    until(lambda: not api.session_row(sid[:8])["pid"], 15, why="내려간다")
+    assert len(alerts()) == 1 and len(driver_notes(api, sid)) == 1
+
+
+def test_a_loop_waiting_for_a_person_is_not_cut_under_their_hand(monkeypatch):
+    me = object.__new__(ar_super.Supervisor)
+    went = []
+    me.__dict__.update(asks={"per_1": {}}, cutter=None, aside=lambda fn: went.append(fn) or threading.current_thread())
+    monkeypatch.setattr(ar_super.ar_record, "repeated", lambda messages, n: ("shell", {}))
+    me.look_loop([])
+    assert went == []
+    me.asks = {}
+    me.look_loop([])
+    me.look_loop([])                                            # 끊는 중이면 하나 더 세우지 않는다
+    assert went == [me.halt_loop]
+
+
+def test_a_conversation_that_cannot_be_shrunk_twice_is_told_once(api):
+    id8, sid, iid = asking(api)
+    turn(api, sid, "CROWD")
+    rest(api, id8)
+    assert alerts() == driver_notes(api, sid) == []             # 한 번은 봐준다
+    turn(api, sid, "다시")
+    note, = until(lambda: driver_notes(api, sid))
+    assert "새 세션" in note and f"#{iid}" in note
+    turn(api, sid, "또")
+    rest(api, id8)
+    time.sleep(0.3)
+    told, = alerts()
+    assert (told["kind"], told["issue_id"]) == ("blocked", iid) and len(driver_notes(api, sid)) == 1 and cards(iid) == []
+    assert ar_state.read(sid)["shrink_told"] is True            # 이어 띄운 감독도 다시 말하지 않는다
+
+
+# ------------------------------------------------- 하위 일꾼의 모델
+
+def pick_helper(name, effort=""):
+    for key, v in (("api.helper_model", name), ("api.helper_effort", effort)):
+        query("INSERT OR REPLACE INTO setting(key, value, updated) VALUES(?, ?, '')", key, v)
+
+
+def box_models(sid):
+    return list(json.loads(read_text(sid, ar_box.CONFIG))["providers"]["wd"]["models"])
+
+
+def test_the_box_is_told_the_helper_model_picked_at_its_start(api):
+    pick_helper("lab/big")
+    _id8, sid = start(api, model="lab/small")
+    assert box_models(sid) == ["lab/small", "lab/big"]
+    assert json.loads(read_text(sid, ar_box.CONFIG))["agents"]["general"] == {"model": "wd/lab/big"}
+
+
+@pytest.mark.parametrize("name", ["", "lab/small"])
+def test_a_helper_that_is_the_sessions_model_adds_nothing(api, name):
+    pick_helper(name, "low")
+    _id8, sid = start(api, model="lab/small")
+    assert box_models(sid) == ["lab/small"] and "general" not in json.loads(read_text(sid, ar_box.CONFIG)).get("agents", {})
+
+
+def test_a_helper_model_that_cannot_be_used_still_lets_the_session_start_and_says_why(api):
+    pick_helper("lab/없다")
+    got = api.start("안녕", "i1x1", cwd="/tmp", skip_perms=True, model="lab/small")
+    assert got.rc == 0 and "lab/없다" in got.out and "세션의 모델" in got.out, got.out
+    sid = ar_state.sid_of(got.id8)
+    assert box_models(sid) == ["lab/small"]
+
+    def recorded():
+        with open(api.rows(sid), encoding="utf-8") as f:
+            return "lab/없다" in f.read()
+    until(recorded, why="기록에 까닭")
+
+
+@pytest.mark.parametrize("set_to, own, sent", [("", "high", "high"), ("low", "high", "low"), ("max", "", "high"), ("", "", "")])
+def test_the_effort_of_the_helper(api, set_to, own, sent):
+    pick_helper("lab/big", set_to)
+    assert ar_super.helper_for("lab/small", own)[0::2] == ("lab/big", sent)

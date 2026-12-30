@@ -24,7 +24,7 @@ _TAKEN_OUT = ("off", "power", "net", "closed", "cap_day", "cap_hour")
 
 
 # 받침 뒤의 꼴. 판단서의 글은 받침 없는 꼴(「lg 가」, 「tower 로」)이다
-_AFTER = {"가": "이", "는": "은", "와": "과", "로": "으로"}
+_AFTER = {"가": "이", "를": "을", "는": "은", "와": "과", "로": "으로"}
 
 
 def josa(word, particle):
@@ -97,6 +97,8 @@ def _word(p):
     if code == "off":
         until = re.search(r"— (.+) 까지", p["reasons"][0]["text"])
         return f"{until[1]} 까지 빼 둠" if until else _WORD["off"]
+    if word := p["reasons"][0].get("word"):          # 이름이 안 풀리는 것과 PC 가 답이 없는 것(`pcs.lost_word`, 이슈 #20797)
+        return word
     return _WORD[code] if code in _WORD else p["reasons"][0].get("text", "")      # 모르는 까닭은 제 글을 그대로 말한다
 
 
@@ -337,9 +339,10 @@ def why(row, line):
 def state(row, line):
     """도는 행(`line["running"]`)의 상태 → `{"code": "run"|"called", "icon", "text", "time"}`."""
     now = line["now"]
-    code = next((p["reasons"][0]["code"] for p in line["pcs"] if p["name"] == row["pc"] and p["reasons"]), "")
+    pc = next((p for p in line["pcs"] if p["name"] == row["pc"] and p["reasons"]), None)
+    code = pc["reasons"][0]["code"] if pc else ""
     # 과부하는 안 덧붙인다 — 도는 시험이 낸 부하일 때가 많다
-    end = f" · 다음부터 {_WORD[code]}" if code in (*_TAKEN_OUT, "noheavy") else " · 지금 닿지 않음" if code == "down" else ""
+    end = f" · 다음부터 {_WORD[code]}" if code in (*_TAKEN_OUT, "noheavy") else f" · 지금 {_word(pc)}" if code == "down" else ""
     if row["state"] == "called":
         return {"code": "called", "icon": "play_arrow", "text": CALLED + end, "time": ago(now - row["called"])}
     ran = now - row["started"]

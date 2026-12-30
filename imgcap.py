@@ -170,6 +170,23 @@ def _convert(src, dst, kind, w, h, turn, timeout=CONVERT_TIMEOUT_S):
             os.remove(tmp)
 
 
+def shrink(src, dst, edge, timeout=CONVERT_TIMEOUT_S):
+    """긴 변이 `edge` 픽셀을 넘는 그림을 거기까지 줄여 `dst` 에 쓴다 → 썼나. 화면이 보일 사본이라(이슈 #20783) 설정 「첨부 그림 한 장의
+    크기」와 상관없다. 못 줄이면 부른 쪽이 원본을 보인다."""
+    try:
+        got = info(src)
+        if got is None or max(got[1:3]) <= edge or got[1] * got[2] > MAX_PIXELS:
+            return False
+        kind, w, h, turn = got
+        if turn >= 5:
+            w, h = h, w
+        k = edge / max(w, h)
+        return _convert(src, dst, kind, max(1, round(w * k)), max(1, round(h * k)), turn, timeout)
+    except Exception as e:  # noqa: BLE001 — 사본이 없어도 원본이 있다
+        print(f"[imgcap] 화면 사본을 못 만들었다: {type(e).__name__}", file=sys.stderr, flush=True)
+        return False
+
+
 def small(iid, fid, limit=None, until=None):
     """첨부의 줄인 사본 경로. 이미 상한 안이거나 그림이 아니거나 못 줄이면 None(부른 쪽이 원본을 준다). 만들어 둔 사본은 크기가 지금
     상한의 것이고 원본보다 새것일 때만 다시 쓴다. `until`(monotonic 초)이 지났으면 새로 만들지 않는다."""

@@ -7,6 +7,7 @@
 
 `issue_file` 이 이 모듈을 싣으므로 가볍게 둔다 — 설정(`defaults`)은 쓰는 함수 안에서 싣는다.
 """
+import datetime
 import os
 import shutil
 import tempfile
@@ -87,6 +88,16 @@ def _all(iid, cid):
     name = os.path.basename(mine)
     paths = [mine] + [os.path.join(d, name) for d in _issue_dirs() if d != os.path.dirname(mine)]
     return [p for p in paths if not os.path.islink(os.path.dirname(p)) and not os.path.islink(p) and os.path.isfile(p)]
+
+
+def may_have(created, now=None):
+    """이때(ISO) 선 행이 소리를 가질 수 있나 — 보존 상한에 하루 정리의 간격을 더한 날을 넘겼으면 파일을 찾지 않는다(없는 소리는 모든 이슈 폴더를
+    훑어야 없다고 안다). 때를 못 읽으면 있을 수 있다."""
+    try:
+        at = datetime.datetime.fromisoformat(created).timestamp()
+    except (TypeError, ValueError):
+        return True
+    return (time.time() if now is None else now) - at < (HARD_DAYS + 2) * _DAY
 
 
 def find(iid, cid):

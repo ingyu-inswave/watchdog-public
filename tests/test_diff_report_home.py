@@ -102,16 +102,16 @@ def _run_blocks(src, dst):
 
 
 def test_deploy_copies_diff_report(tmp_path):
-    """배포는 `diff-report/*.py` 중 테스트가 아닌 것을 `$DST/diff-report/` 로 옮기고, 없으면 실패한다."""
+    """배포는 `diff-report/*.py` 중 테스트가 아닌 것과 `*.mjs` 를 `$DST/diff-report/` 로 옮기고, 없으면 실패한다."""
     src, dst = tmp_path / "src", tmp_path / "dst"
     (src / "diff-report").mkdir(parents=True)
     dst.mkdir()
-    for n in ("diff_report.py", "proof.py", "test_diff_report.py"):
+    for n in ("diff_report.py", "proof.py", "test_diff_report.py", "new.mjs"):
         (src / "diff-report" / n).write_text(f"# {n}\n", encoding="utf-8")
     (src / "diff-report" / "capture").write_text("# 이 블록 밖 — capture 는 path-files-list 가 싣는다\n", encoding="utf-8")
     r = _run_blocks(src, dst)
     assert r.returncode == 0, r.stderr
-    assert sorted(os.listdir(dst / "diff-report")) == ["diff_report.py", "proof.py"]
+    assert sorted(os.listdir(dst / "diff-report")) == ["diff_report.py", "new.mjs", "proof.py"]
     assert (dst / "diff-report" / "proof.py").read_text(encoding="utf-8") == "# proof.py\n"
 
     empty, dst2 = tmp_path / "empty", tmp_path / "dst2"
@@ -125,11 +125,13 @@ def test_deploy_counts_diff_report_drift_and_residue():
     """diff-report 만 고친 머지도 배포로 세고(드리프트), 배포 사본에만 남은 diff-report 모듈은 잔재로 본다."""
     with open(SCRIPT, encoding="utf-8") as f:
         body = "\n".join(s for s in f.read().splitlines() if not s.lstrip().startswith("#"))
-    i = body.index('for f in "${drfiles[@]}" "${path_files[@]}"; do')
+    i = body.index('mapfile -t differs < <(_differ "$DST" ')
     assert body.index("changed=0") < i < body.index('if [ "$changed" -eq 0 ]')
-    assert 'echo "갱신: $f"' in body[i:body.index("done", i)]
+    assert '"${drfiles[@]}" "${path_files[@]}"' in body[i:body.index("\n", i)]
+    loop = body[i:body.index("done", i)]
+    assert 'for f in "${differs[@]}"; do' in loop and 'echo "갱신: $f"' in loop and "changed=1" in loop
     residue = _block("residue-scan")
-    assert '"$DST"/diff-report/*.py' in residue, "잔재 검사가 diff-report 자리를 안 본다"
+    assert '"$DST"/diff-report/*.py' in residue and '"$DST"/diff-report/*.mjs' in residue, "잔재 검사가 diff-report 자리를 안 본다"
 
 
 def test_deploy_copies_diff_report_before_top_level_py():

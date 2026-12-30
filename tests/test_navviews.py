@@ -163,7 +163,7 @@ def test_a_blocked_leave_puts_the_bar_back():
 
 _TABS = r"""
 const tabs = body.appendChild(el('NAV', 'wf-tabs', {'data-viewbar': 'issues'}));
-[['/issues?t=work', '작업', 1], ['/issues?t=mine', '내가 할 일'], ['/issues?t=done', '끝남'], ['/issues?view=made', '만든 순', 1], ['/skyline', '스카이라인']].forEach(([h, n, v], i) => {
+[['/issues?t=work', '작업', 1], ['/issues?t=mine', '내가 할 일'], ['/issues?t=done', '끝남'], ['/issues?view=made', '만든 순', 1], ['/skyline', '스카이라인'], ['/river', '최근 2주']].forEach(([h, n, v], i) => {
   const a = tabs.appendChild(el('A', '', Object.assign({href: h, role: 'tab', 'aria-selected': i === LIT ? 'true' : 'false'}, v ? {'data-view-tab': ''} : {}))); a.txt = n; a.rect = tabs.rect; });
 body.kids = [tabs, bar, list, nav];
 cell.pathname = '/issues';
@@ -183,16 +183,17 @@ def test_tabs_toggle_between_work_and_made_only():
     assert (got["went"], got["sel"], got["dots"]) == (["/issues?view=made", "/issues?t=work"], 0, "O.")
 
 
-@pytest.mark.parametrize("lit", [1, 2, 4, -1])
+@pytest.mark.parametrize("lit", [1, 2, 4, 5, -1])
 def test_tabs_any_other_tab_goes_to_work_in_one_press(lit):
-    """내가 할 일·끝남·스카이라인, 켜진 탭이 없는 상태별(-1)에서는 한 번에 작업이다. 점은 아무것도 안 켠 둘이다."""
+    """내가 할 일·끝남·스카이라인·최근 2주, 켜진 탭이 없는 상태별(-1)에서는 한 번에 작업이다. 점은 아무것도 안 켠 둘이다."""
     got = _tabs("tap(cell); out({sel: sel()});", lit)
     assert (got["went"], got["sel"], got["dots"]) == (["/issues?t=work"], 0, "O.")
 
 
-def test_tabs_on_the_skyline_count_as_the_issue_screen():
-    """스카이라인은 주소가 `/issues` 가 아니어도 탭 줄의 `data-viewbar` 로 이슈 칸의 화면이다 — 링크(기억한 탭)가 아니라 작업으로 간다."""
-    got = _tabs("location.pathname = '/skyline'; const k = tap(cell); out({k});", 4)
+@pytest.mark.parametrize("path,lit", [("/skyline", 4), ("/river", 5)])
+def test_tabs_on_a_page_tab_count_as_the_issue_screen(path, lit):
+    """스카이라인과 최근 2주는 주소가 `/issues` 가 아니어도 탭 줄의 `data-viewbar` 로 이슈 칸의 화면이다 — 링크(기억한 탭)가 아니라 작업으로 간다."""
+    got = _tabs(f"location.pathname = '{path}'; const k = tap(cell); out({{k}});", lit)
     assert (got["k"], got["went"]) == (True, ["/issues?t=work"])
 
 

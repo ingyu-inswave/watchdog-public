@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""side-run — 경계가 분명한 일 하나를 일꾼에게 맡기고 보고를 받는다(이슈 #20731).
+
+    bin/side-run <impl|review> <작업 폴더> <지시문 파일 | -> [--model M] [--driver claude|api] [--sec N] [--report FILE]
+
+표준 출력은 JSON 한 줄이고 종료 코드의 뜻은 `--help` 에 있다. 하는 일은 `siderun.py` 에 있다."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import siderun  # noqa: E402
+
+if __name__ == "__main__":
+    siderun.cli(sys.argv[1:])

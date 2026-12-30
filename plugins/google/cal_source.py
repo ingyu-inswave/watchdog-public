@@ -16,7 +16,7 @@ def _not_zero(raw):
     return raw != "0"
 
 
-# 달력 설정 둘(이슈 #240 C — 옛 `defaults.SPECS` 의 줄을 그대로 옮겼다). 판정의 주인은 그대로다 —
+# 달력 설정(이슈 #240 C — 옛 `defaults.SPECS` 의 줄을 그대로 옮겼다). 판정의 주인은 그대로다 —
 # `cal.overlay_personal` 은 `calsync.overlay_on`. 읽는 자리(이 모듈·`calsync`)가 `defaults.resolve_spec` 으로 읽으려고
 # 정의를 여기 둔다(`plugin.py` 가 이름만 건다). 옛 「달력 기본 뷰」(`cal.view`)는 판 3 에서 걷혔다 — 첫 보기 기억은
 # 간트까지 넷 중 하나라 플러그인 설정(월·주·일)에 못 두고 코어 열쇠 `plan.view` 가 맡는다(옛 값은 읽기만 한다).
@@ -30,6 +30,11 @@ CAL_WORK_ID = defaults.Spec(
     "동기화가 push 할 구글 캘린더 id(…@group.calendar.google.com). 비우면 "
     "push 가 서고 로컬 일정만 남는다",
     "text", (), "", re.compile(r"^[A-Za-z0-9._%+@-]*$"))
+# 일정 임박 알림의 때 — 읽는 자리는 `cal_soon`(5분 일)이다.
+CAL_LEAD = defaults.Spec(
+    "cal.lead_min", "cal", "일정 알림",
+    "시작 몇 분 전에 「곧 시작」을 알릴지. 5분마다 보므로 실제로는 이보다 5분까지 늦다",
+    "int", tuple((n, f"{n}분") for n in (5, 10, 15, 30)), 15, range(5, 61))
 
 
 def work_id(conn):

@@ -3,6 +3,7 @@
 시간이 아니라 횟수를 잰다 — 바쁜 머신에서도 흔들리지 않는다. sqlite 는 문장과 행마다 GIL 을 놓았다 다시 잡아서, 횟수가 곧 뒤쪽 일이
 도는 동안 화면이 줄 서는 횟수다."""
 import os
+import pathlib
 import shutil
 import sqlite3
 import sys
@@ -11,6 +12,8 @@ import threading
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import around_page  # noqa: E402
+import dash_collect  # noqa: E402
 import tracker  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
 
@@ -124,8 +127,9 @@ def _seed():
 
 @pytest.fixture
 def counted(monkeypatch):
-    """요청 스레드가 DB 를 연 횟수와 돌린 문장 수. 뒤쪽 갱신 스레드의 것은 세지 않는다."""
-    n, real = {"opens": 0, "sql": 0}, tracker.connect
+    """요청 스레드가 DB 를 연 횟수와 돌린 문장 수. 뒤쪽 갱신 스레드의 것은 세지 않는다. `ro` 를 켜면 읽기 전용 연결
+    (`dash_collect.open_ro`)도 센다."""
+    n, real, real_ro = {"opens": 0, "sql": 0, "ro": False}, tracker.connect, dash_collect.open_ro
 
     def mine():
         return "process_request_thread" in threading.current_thread().name
@@ -137,7 +141,13 @@ def counted(monkeypatch):
                 n["opens"] += 1
                 self.set_trace_callback(lambda _q: n.__setitem__("sql", n["sql"] + 1))
 
+    def open_ro(path=None):
+        if not n["ro"]:
+            return real_ro(path)
+        return sqlite3.connect(pathlib.Path(path or tracker.DB_PATH).resolve().as_uri() + "?mode=ro", uri=True, factory=Con)
+
     monkeypatch.setattr(tracker, "connect", lambda path=None, factory=None: real(path, factory or Con))
+    monkeypatch.setattr(dash_collect, "open_ro", open_ro)
     return n
 
 
@@ -147,8 +157,9 @@ CAPS = {
     "/issues": (17, 900),
     "/issues/{iid}": (24, 300),
     "/issues/{iid}/talk": (7, 80),
+    "/issues/{iid}/around": (3, 12),       # 둘레는 트래커를 한 번 통째로 읽는다(이슈 #20806) — 이슈 수만큼 묻지 않는다
     "/decisions": (2, 80),
-    "/settings": (8, 240),
+    "/settings": (8, 70),
 }
 
 
@@ -156,13 +167,16 @@ CAPS = {
 def test_screen_stays_under_its_db_budget(path, counted):
     ids = _seed()
     url = path.format(iid=ids[1])
+    counted["ro"] = path.endswith("/around")
     with LiveConsole() as c:
         assert c.get(url)[0] == 200          # 첫 번은 빈 캐시를 채운다
         seen = []
         for _ in range(2):                   # 짧게 사는 캐시가 다한 뒤의 값(이슈 목록 863, 상세 268)까지 상한 안이다 — 바쁜 머신에서도 안 진다
+            around_page.forget()             # 둘레는 읽은 그림을 3초 든다 — 다시 읽는 값을 잰다
             counted.update(opens=0, sql=0)
             assert c.get(url)[0] == 200
             seen.append((counted["opens"], counted["sql"]))
     opens, sql = (min(v) for v in zip(*seen))
+    print(f"{path}: DB 열기 {opens}번, 문장 {sql}개")
     assert opens and sql, "세지 못했다"
     assert opens <= CAPS[path][0] and sql <= CAPS[path][1], f"{path}: DB 열기 {opens}번, 문장 {sql}개 — 상한 {CAPS[path]}"

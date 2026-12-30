@@ -29,6 +29,7 @@ class LastAdminError(ValueError):
 # `launch.*`·`steward.*`·`owner_propose_at`·`cal.*`·멈춤 키·씨앗 표식)는 콘솔 설정이다. `defaults.Spec.scope` 가 이 표와 같아야 하고 시험(`test_settings_scope`)이 지킨다.
 PERSON_KEYS = (
     "hk.map", "hk.enabled",                                   # 단축키
+    "talk.voice_read", "talk.voice_rate", "talk.voice_listen",   # 음성 대화의 들려주기(#20349)
     "notify.quiet_from", "notify.quiet_to", "notify.quiet_last",   # 조용한 시간
     "notify.mute_kinds", "notify.min_prio",                  # 알림 거르기
     "notify.phone_notice", "notify.digest_at",               # 통지 폰 보류·낮 묶음 시각(#1231)
@@ -39,8 +40,11 @@ PERSON_KEYS = (
     "links.mine",                                             # 내 링크 목록 JSON(#20434)
     "sessions.cost_view",                                     # 세션 비용 칸 금액·토큰(#20209)
     "usage.period",                                           # 사용량 화면 첫 기간(#20436)
+    "settle.fork", "settle.outside", "settle.launch", "settle.screen", "settle.method", "settle.brake_pct",   # 묻지 않고 정하기(#20794)
     "issues.row_title_lines",                                 # 이슈 목록 제목 줄 수(#20284)
     "issues.open_in",                                         # 이슈 목록에서 열기(#20445)
+    "river.big_min",                                          # 「최근 2주」의 큰 갈래 크기(#20806)
+    "around.entry_min",                                       # 이슈의 「그림으로 보기」를 세울 때(#20806)
     "issues.layout",                                          # 이슈 목록 짜임(#20762)
     "issues.log_fold",                                        # 이슈 기록의 뒷정리 줄(#20621)
     "issues.pulse_quiet_min",                                 # 진행 중 줄의 「출력 없음」 기준(#20699)
@@ -57,6 +61,7 @@ PERSON_KEYS = (
     "talk.width",                                             # 대화 글 줄 길이(#20662)
     "talk.focus_line",                                        # 집중 보기 아래 줄(#20741)
     "talk.hold_s",                                            # 보내기 취소 시간(#20705)
+    "talk.sync", "talk.sync_mb",                              # 쓰던 글을 기기 사이에 잇기(#20783)
     "nav.retap",                                              # 켜진 하단 탭을 다시 누르면(#20564)
     "nav.find",                                               # 하단 「검색」 칸을 누르면(#20619)
     "fab.load", "fab.breath", "fab.users",                    # 폰의 부하(#20679·#20769)

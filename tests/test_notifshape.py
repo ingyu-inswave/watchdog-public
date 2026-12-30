@@ -79,7 +79,8 @@ def test_place_of_table():
              "/issues/5/talk": "대화", "/issues/5": "이슈", "/issues": "이슈 목록", "/issues?due=1": "이슈 목록",
              "/notifications#n3": "알림함",
              "/retention": "보존", "/todos": "할 일", "/webpush": "웹 푸시",
-             "/team": "팀 연결", "/settings#relay-card": "설정", "/zzz": "관제소"}
+             "/team": "팀 연결", "/settings#relay-card": "설정", "/zzz": "관제소",
+             "/assist/meet": "지난번 이야기", "/assist/meet/ev1": "지난번 이야기", "/assist/meeting": "관제소"}
     for path, name in cases.items():
         assert ns.place_of(BASE + path, BASE) == name, path
         assert ns.place_of(path, BASE) == name, path        # 상대 경로도 관제소 안
@@ -175,3 +176,11 @@ def test_scrub_drops_paren_left_empty_by_id():
     assert ns.scrub("세션(잡 41e2043d, 3분 전)") == "세션(잡 , 3분 전)"
     assert ns.scrub("빈 괄호 () 그대로") == "빈 괄호 () 그대로"
     assert ns.scrub("(잡 오후)") == "(잡 오후)"
+
+
+def test_shape_gist_lines_stay_lines():
+    """부른 쪽이 줄 묶음(tuple·list)을 주면 줄마다 다듬어 그대로 세운다(이슈 #20795) — 빈 줄은 빼고, 줄마다 60자, 다섯 줄까지."""
+    for lines in (("가\n나", " ", "다" * 70, "라", "마", "바", "사"), ["가\n나", " ", "다" * 70, "라", "마", "바", "사"]):
+        body = ns.shape("ask", "quiet_digest", "제목", "", "/issues", gist=lines, heads={"ask": "답 필요"})[1]
+        assert body == "\n".join(["가 · 나", "다" * 60 + "…", "라", "마", "바", "→ 이슈 목록"])
+

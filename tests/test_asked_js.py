@@ -315,7 +315,7 @@ def test_bundle_row_opens_in_place_and_binds_again_after_a_swap(view, tmp_path, 
         r.first = await row(page); await hit('.rq-pre'); r.open = await row(page); await hit('.rq-pre'); r.shut = await row(page);
         /* 조각으로 두 번 갈린 뒤 — 새 묶음에 한 벌만 붙는다 */
         if (x.hasTouch) await unfold(page);
-        await afterSwap(page, () => page.fill('[data-wd-filter]', '가나')); await afterSwap(page, () => page.fill('[data-wd-filter]', ''));
+        await afterSwap(page, () => page.fill('[data-wd-filter]', '가나')); await afterSwap(page, () => page.fill('[data-wd-filter]', ''), 2);
         await hit('.rq-pre'); r.again = await row(page);
         await hit('.rq-predet [data-pact=when]'); await wait(300); r.menu = await menus(page);
         /* 넓은 창의 메뉴는 손잡이 왼쪽 끝에서 펴진다 — 본문 왼쪽 레일 밑으로 들어가면 끝 줄이 가린다 */

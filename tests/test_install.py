@@ -1039,7 +1039,7 @@ def test_install_refuses_clone_shared_with_other_channel(tmp_path, stub):
     args = ("--no-systemd", "--yes", "--webhook-file", str(w.hook_file), "--instance", "two")
     env = w.env(WATCHDOG_HOME=str(root))
     r = w.run(*args, "--join", f"http://127.0.0.1:{_closed_port()}", env=env)
-    assert r.returncode == 2 and "클론을 나눠 쓰지 않는다" in r.stderr and "0-1" not in r.stdout, r.stdout + r.stderr
+    assert r.returncode == 2 and "클론을 나눠 쓰지 않는다" in r.stderr and "0-1 팀" not in r.stdout, r.stdout + r.stderr
     assert _snapshot(w.home, skip=None) == before and not root.exists()
     w.run_ok("--dry-run", *args, env=env)                                      # 같은 갈래(공개)끼리는 나눠 써도 된다
 
@@ -1495,7 +1495,7 @@ def test_install_update_public_channel_does_not_ask_the_team(tmp_path, stub, pub
     team = fake_team(3, _tag(public_repo, 3))
     _as_team(w, team.url, joined=False, channel="public")
     r = w.run_ok("--update", "--dry-run", "--no-systemd", env=w.env(WD_UPDATE_TAKEN="9"))
-    assert "0-1" not in r.stdout and team.calls == 0 and "다시 시작" not in r.stdout
+    assert "0-1 팀" not in r.stdout and team.calls == 0 and "다시 시작" not in r.stdout
 
 
 # ── 갱신 `--update`(이슈 #20311) — 「지금 업데이트」가 공개 클론에서 `git pull --ff-only && bin/install --update` ──────

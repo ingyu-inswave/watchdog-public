@@ -305,9 +305,9 @@ def test_draft_brings_model_and_effort_back_apart(tmp_path, setting, draft, form
 @needs_browser
 @pytest.mark.parametrize("kind", ["desk", "phone"])
 def test_levels_the_model_does_not_take(tmp_path, setting, monkeypatch, kind):
-    """안 받는 단계는 흐려지고 안내가 선다. 고른 값은 지우지 않아 다른 모델로 가면 그대로 선다. 기본 구동기가 안 받는 모델은 무엇으로 뜨는지 말한다."""
+    """안 받는 단계는 흐려지고 안내가 선다. 고른 값은 지우지 않아 다른 모델로 가면 그대로 선다. 「둘 다」면 Claude 모델은 Claude 로 떠 모든 단계를 받는다."""
     helpers.fake_driver(monkeypatch, tmp_path)
-    setting(driver__on="both", driver__default="api", launch__effort="max")
+    setting(driver__on="both", driver__default="api", launch__model="fake-small", launch__effort="max")
     got = _panel(tmp_path, kind, """
       await open(); out.first = await look();
       await model('fake-big'); out.big = await look();
@@ -316,12 +316,11 @@ def test_levels_the_model_does_not_take(tmp_path, setting, monkeypatch, kind):
       await effort('low'); out.low = await look();
     """)
     off = ["medium", "high", "xhigh", "max"]                  # fake-small 은 low 만 받는다
-    assert got["first"] == {"m": ["fake-small"], "e": ["low"], "off": off, "note": "", "form": ["", ""], "line": "fake-small · low", "src": "「API」 구동기 기본값"}
+    assert got["first"] == {"m": ["fake-small"], "e": ["low"], "off": off, "note": "", "form": ["", ""], "line": "fake-small · low", "src": "세션 발사 기본값"}
     assert got["big"] == {**got["first"], "m": ["fake-big"], "e": [], "off": ["medium", "xhigh", "max"], "note": "이 모델은 max 를 안 받아 high 로 돈다", "form": ["fake-big", ""],
                           "line": "fake-big · high", "src": "이 대화에만"}
-    assert got["opus"]["note"] == "기본 구동기 API 가 이 모델을 안 받아 fake-small 로 뜬다. 이 모델은 max 를 안 받아 low 로 돈다"
-    assert (got["opus"]["m"], got["opus"]["line"], got["fits"]) == (["opus"], "fake-small · low", True)
-    assert (got["low"]["e"], got["low"]["form"], got["low"]["line"]) == (["low"], ["opus", "low"], "fake-small · low")
+    assert (got["opus"]["m"], got["opus"]["off"], got["opus"]["note"], got["opus"]["line"], got["fits"]) == (["opus"], [], "", "Opus · max", True)
+    assert (got["low"]["e"], got["low"]["form"], got["low"]["line"]) == (["low"], ["opus", "low"], "Opus · low")
 
 
 @needs_browser

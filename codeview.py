@@ -3635,7 +3635,11 @@ def render_preview(spec, ref, sha, snap, path):
     if size is not None and size > PREVIEW_MAX_BYTES:
         return Resp(413, f"{PREVIEW_MAX_BYTES:,} B 를 넘는다 — raw 로 받아라\n".encode(),
                     "text/plain; charset=utf-8", PREVIEW_HEADERS)
-    return Resp(200, read_blob(spec, snap, sha, path), ctype, PREVIEW_HEADERS)
+    data = read_blob(spec, snap, sha, path)
+    if ctype.startswith("text/html"):
+        import showroute        # 함수 안 — showroute 가 이 모듈을 부른다
+        data = showroute.with_store(data)
+    return Resp(200, data, ctype, PREVIEW_HEADERS)
 
 
 def _dir_entries(snap, path, extra=()):
@@ -3913,7 +3917,8 @@ def _rail(spec, ref, sha, snap, path, q, is_dir=False, _changed=None, wtv=None, 
             f' data-send="{ui.base()}/code-inbox/send" data-status="{ui.base()}/code-inbox/status"></div>'
             f'<script>{ui.TRAY_JS}</script>')
     return (f'<aside class="coderail">{head}<div class="railbody">{body}</div></aside>'
-            f'<div class="railgrip" title="끌어서 트리 폭 조절 · 두 번 눌러 기본 폭"></div>'
+            f'<div class="railgrip" role="separator" aria-orientation="vertical" tabindex="0" aria-label="트리 폭" '
+            f'title="끌거나 ← → 로 트리 폭 조절 · 두 번 누르거나 Enter 로 기본 폭"></div>'
             f'<script>{ui.TREE_JS}</script>'
             + tray)
 

@@ -1,4 +1,4 @@
-"""`bin/thoughts` — 세션이 「녹음한 생각」을 읽는 명령(이슈 #20744). 자식 프로세스로 부르고 폴더 넷을 `tmp_path` 로 돌린다."""
+"""`bin/thoughts` — 세션이 「아이디어」를 읽는 명령(이슈 #20744). 자식 프로세스로 부르고 폴더 넷을 `tmp_path` 로 돌린다."""
 import importlib.machinery
 import importlib.util
 import json
@@ -92,7 +92,7 @@ def test_since_until_are_local_days(store):
         every.index(w) for w in ("스무날 밤", "스무하루 첫", "스무엿새 끝", "이레 첫"))
     assert f"## 2026-12-27 00:00 · {rid(4)}\n" in every          # 길이를 모르면 괄호를 안 단다
     none = store.run("--since", "2027-01-01")
-    assert (none.returncode, none.stdout) == (0, "그 사이에 녹음한 생각이 없다\n")
+    assert (none.returncode, none.stdout) == (0, "그 사이에 녹음한 아이디어가 없다\n")
 
 
 def test_without_the_tool_it_does_not_promise_a_turn(store):

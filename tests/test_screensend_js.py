@@ -345,6 +345,13 @@ for (const phone of [false, true]) S['new' + (phone ? '390' : '')] = async () =>
   await x.hit('.ss-toast button'); await page.waitForURL('**/issues/20112/talk');
   return { opts, picked, plan, posts: s.posts, toast, path, x };
 };
+for (const phone of [false, true]) S['newwait' + (phone ? '390' : '')] = async () => {
+  const x = await fresh({ phone }), { page, s } = x; s.answer.new = J({ ok: true, issue: 20112, title: 't', uploaded: ['a'], failed: [], launched: false, waiting: true });
+  await x.open(); await x.type('첫 줄 제목'); await x.hit('.ss-cur'); await x.hit('.ss-opt[data-k=new]'); await x.hit(x.main); const toast = await x.toast(); await sleep(500);
+  const fit = await page.evaluate(() => { const r = document.querySelector('.ss-toast').getBoundingClientRect(), l = document.querySelector('.ss-two'); return r.left >= 0 && r.right <= innerWidth && l.scrollWidth <= l.clientWidth + 1; });
+  await x.hit('.ss-toast button'); await page.waitForURL('**/issues/20112');
+  return { toast, fit, posts: s.posts.length, x };
+};
 /* 「세션 바로 띄우기」를 끈다(#20485) — 다시 열면 켜져 있고, 끈 채 그림 올리기가 실패하면 다시 올리기만 한다 */
 for (const phone of [false, true]) S['newoff' + (phone ? '390' : '')] = async () => {
   const x = await fresh({ phone }), { page, s } = x, box = () => page.$eval('[data-a=start]', (e) => [e.getAttribute('role'), e.getAttribute('aria-checked'), e.textContent.trim(), Math.round(e.getBoundingClientRect().height)]);
@@ -408,7 +415,8 @@ S.revived = async () => {
     put('text/html; charset=utf-8', A.html.replace('</body>', '<script>(window.wdFresh=window.wdFresh||{}).refresh=function(){};addEventListener("pageshow",function(e){window.__ps=e.persisted})</script></body>'));
   }).listen(0, '127.0.0.1');
   await new Promise((k) => srv.once('listening', k));
-  const at = 'http://127.0.0.1:' + srv.address().port, b2 = await chromium.launch({ channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache'] }), ctx = await b2.newContext({ viewport: { width: 1280, height: 900 } }), page = await ctx.newPage();
+  /* 전체 Chromium 이 없는 머신이면 까닭을 남기고 바로 진다 — 서버가 남으면 node 가 안 끝나 시한까지 매달린다(이슈 #20785, lg) */
+  const at = 'http://127.0.0.1:' + srv.address().port, b2 = await chromium.launch({ channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache'] }).catch((e) => { srv.close(); throw e; }), ctx = await b2.newContext({ viewport: { width: 1280, height: 900 } }), page = await ctx.newPage();
   page.on('pageerror', (e) => errs.push(String(e))); page.setDefaultTimeout(8000);
   try {
   const open = async () => { await page.evaluate(() => wdScreenSend.open(document.querySelector('.topsend')));
@@ -484,6 +492,8 @@ S.timeout = async () => {
   /* 보낼 곳 목록(`/screensend/dests`)은 가짜 시계 밖의 진짜 fetch 다 — 오기 전 주 단추는 「보내기」라, 읽기 전에 목록이 선 것(`.ss-cur` 에 도는
      아이콘이 없다)을 진짜 시간으로 기다린다. 답을 늦춰(`slow`) 부하 때 늦게 오는 목록을 늘 잰다(이슈 #20293 게이트 빨강) */
   const x = await fresh({}), { page, s } = x, listed = () => page.waitForSelector('.ss-cur:not(:has(.spin))'); await page.clock.install(); s.slow = 600;
+  /* 시계를 세워 두지 않으면 진짜 시간도 함께 흘러, 부하 때 누르고 읽는 사이에 찍기 시한이 지난다 */
+  await page.clock.pauseAt(new Date(Date.now() + 60000));
   await page.evaluate(() => { window.__bake = wdBake; window.__n = 0; window.wdBake = () => { __n++; return new Promise((k) => { window.__late = k; }); }; });
   await x.press(); await x.press(); const spin = await page.evaluate(() => [document.querySelector('.topsend .msr').textContent, document.querySelector('.topsend').getAttribute('aria-busy'), wdScreenSend.busy(), __n]);
   await page.clock.runFor(4900); const before = await x.st(); await page.clock.runFor(600); await listed(); const at5 = await x.st();
@@ -845,6 +855,14 @@ def test_new_issue_posts_launch_and_repo_and_toast_has_number(scene, name, w, h)
     assert p["f"]["text"].startswith(f"첫 줄 제목\n둘째 줄\n\n화면: /issues?view=made (이슈) · {w}×{h}\n")
     assert p["f"]["files"]["head"] == "ffd8ff"
     assert r["toast"] == ["#20112 를 만들고 띄웠다", "첫 줄 제목", "대화 열기"] and r["path"] == ["/issues", None]
+
+
+@needs_browser
+@pytest.mark.parametrize("name", ["newwait", "newwait390"])
+def test_new_issue_waiting_for_a_slot_is_not_a_failure(scene, name):
+    """API 자리가 없어 줄에 섰다(이슈 #20731) — 못 띄웠다고도, 띄웠다고도 하지 않는다. 폰에서도 한 알림에 든다."""
+    r = scene(name)
+    assert r["toast"] == ["#20112 를 만들었다", "API 자리가 나면 세션을 띄운다.", "이슈 열기"] and r["fit"] and r["posts"] == 1
 
 
 @needs_browser

@@ -17,7 +17,9 @@ import pytest
 import briefing
 import briefing_paths
 import calsync
+import draftbox
 import mail_drafts
+import premeet
 import tick
 
 _GOOGLE_TICKS = ("calendar",)
@@ -48,6 +50,14 @@ def _refuse(argv):
     pytest.fail(
         f"calsync._run 이 주입 없이 불렸다(argv={argv!r}) — 구글은 안 탄다. "
         "테스트에 run=lambda a: ... 을 넘겨라.")
+
+
+def _refuse_draft(argv, **kw):
+    pytest.fail("draftbox._run 이 주입 없이 불렸다 — 진짜 임시보관함은 안 탄다.")
+
+
+def _refuse_mail_search(query):
+    pytest.fail("premeet._gmail 이 주입 없이 불렸다 — 진짜 메일함은 안 탄다.")
 
 
 def _no_real_reminder_side_effects(monkeypatch):
@@ -88,6 +98,8 @@ def _isolate_briefing_memory_indexes(monkeypatch, tmp_path):
 
 def isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(calsync, "_run", _refuse)
+    monkeypatch.setattr(draftbox, "_run", _refuse_draft)      # 옛 자리의 메일 설정은 `WATCHDOG_HOME` 격리에 안 걸린다
+    monkeypatch.setattr(premeet, "_gmail", _refuse_mail_search)
     monkeypatch.setattr(tick, "TICKS", [(n, f) for n, f in tick.TICKS if n not in _GOOGLE_TICKS])
     _no_real_reminder_side_effects(monkeypatch)
     _isolate_briefing_dir(monkeypatch, tmp_path)

@@ -3,6 +3,7 @@
 node 위에서 가짜 DOM·fetch·타이머로 스크립트를 실제로 돌린다(test_sessionchat_js.py 와 같은 방식).
 가짜 원소는 스크립트가 쓰는 선택자만 사전(`sel`·`all`·`up`)으로 답한다. node 가 없으면 건너뛴다."""
 import json
+import os
 import shutil
 import subprocess
 
@@ -190,6 +191,16 @@ def test_after_beacon_no_undo_handle_remains():
     assert "2건 보냈다 — 되돌리려면 아래 기록의 「답 고치기」" in r["line"]
 
 
+def test_the_sent_line_of_a_folded_approval_card_says_what_went():
+    """접힌 승인 카드에는 제안 한 줄(`.qs`)이 없다 — 떠난 뒤의 줄도 `data-said` 를 읽는다(이슈 #20794)."""
+    r = _run("""
+      var w = boot(SRC), r = w.rows[0], pl = null; delete r.sel['.qs']; r.setAttribute('data-said', '이대로 승인 · 나머지');
+      w.submit(w.form); pl = r.children.filter(function(c){ return c.className === 'pendline'; })[0]; r.sel['.pendline'] = pl;
+      w.doc.hidden = true; w.emit(w.doc, 'visibilitychange');
+      return {html: pl.innerHTML};""")
+    assert r["html"].endswith("보냈다 · 이대로 승인 · 나머지</span>")
+
+
 def test_beacon_refused_falls_back_to_keepalive_fetch_not_form_submit():
     """리뷰 minor — beacon 이 못 실리면 폼을 submit() 하지 않는다(단건 답 제출과 부딪혀 보류분이 사라질 수 있다).
     keepalive fetch 로 보낸다."""
@@ -284,7 +295,7 @@ def test_typed_answer_is_not_covered_by_bulk(tmp_path, monkeypatch):
     import decisions
     import issues
     import tracker
-    pw = pathlib.Path.home() / "git/EdgeSquare/tests/e2e/node_modules/playwright"
+    pw = pathlib.Path(os.environ.get("PLAYWRIGHT_MODULE") or pathlib.Path.home() / "git/EdgeSquare/tests/e2e/node_modules/playwright")
     if not pw.is_dir() or not shutil.which("node"):
         pytest.skip("playwright 없음")
     conn = tracker.connect(tmp_path / "t.db")
@@ -408,3 +419,11 @@ def test_decide_reopens_hash_decision_after_regrow():
       w.emit(w.doc, 'wd:regrown', {detail: {sel: '[data-fresh-root]'}});
       return det.open;""")
     assert r is True
+
+
+def test_the_result_line_says_a_queued_issue_reads_the_answer_later():
+    """API 자리를 기다리는 이슈(이슈 #20731) — 이어 발사 표식이 없어도 「꺼져 있다」고 말하지 않는다. 표식이 없고 줄에도 없으면 그대로다."""
+    src = ui.DECIDE_JS
+    fn = src[src.index("function resumeText(res){"):src.index("function result(card,res){")]
+    got = _node(fn + "console.log(JSON.stringify([['queued','0'],['queued','1'],['','0']].map(function(x){return resumeText({resume:x[0],wait:x[1]});})));")
+    assert got[0] == got[1] and "뜨는 세션이 답을 읽는다" in got[0] and "꺼져 있어" in got[2]

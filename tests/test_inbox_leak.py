@@ -275,6 +275,9 @@ def test_no_new_raw_list_queries():
         # `human_todo` 행이지 이슈가 아니라 조각이 새는 길이 아니고, 뷰로 붙이면 조각 이슈의 할 일이 「지워진 이슈」로
         # 그려진다. 정확성은 `test_human_todo.py::test_todo_on_idea_issue_keeps_its_title` 가 지킨다.
         ("tools/watchdog/tracker.py", "_todo_select"),
+        # 이슈 #20787 — 위 목록의 접기 재료(메뉴 숫자·낮 묶음). 모집단이 `_todo_select` 와 같아야 수가 화면과 맞는다. 정확성은
+        # `test_todos_model.py::test_menu_and_digest_count_front_only` 가 지킨다.
+        ("tools/watchdog/tracker.py", "open_todo_facts"),
         # 이슈 #2245 — 대화 면 도장의 이력 재료 「후속 이슈 수」(`COUNT(*)·MAX(id) … WHERE parent_id=?`). 목록이 아니라
         # 바뀜 감지용 집계이고, 흐름의 「후속 등록」 줄은 `timeline.events` 가 `tracker.chain_of`(표 직접)로 조각까지
         # 그리므로 같은 모집단을 세야 그 줄이 설 때 도장이 움직인다. 정확성은 `test_talk_routes.py` 가 지킨다.
@@ -395,6 +398,7 @@ def test_live_view_readers_are_listed():
         ("batch.py", "push_waiters"),              # push 를 기다리는 대화
         ("batch.py", "_held_rows"),                # 계정 여유에 막히거나 다른 PC 를 기다리며 맡긴 대화
         ("decisions.py", "render_page"),           # 대화가 올린 결정 카드의 제목과 재개 표식
+        ("settled_page.py", "groups"),             # 저녁 한 장 — 대화의 세션이 정한 것의 제목과 닫힘
         ("decisions.py", "_scope_test"),           # 기록 보기가 보는 저장소의 대화 결정을 남긴다
         ("plainlist.py", "_rows"),                 # 대화 목록 — `plain_chat` 에 든 행만 조인한다
         ("plainlist.py", "_merge_failures"),       # 대화 목록 — 머지 실패를 대화(kind='chat')만 한 번에 읽는다
@@ -404,6 +408,14 @@ def test_live_view_readers_are_listed():
         ("plainchat.py", "_own_live"),             # 대화를 지울 때 다른 이슈나 대화에도 붙은 세션은 끄지 않게 — 있는지만 읽는다(이슈 #20618)
         ("share_page.py", "_issues"),              # 공유로 온 파일을 넣을 대화 고르기(이슈 #20652) — 일반 대화도 고르는 자리다
         ("talkview.py", "_card_stamp"),            # 대화 안내 칸의 도장 — 그 대화 번호 하나만 읽는다
+        # 이슈 둘레(#20806) — 이슈를 만든 큰 창이 일반 대화일 수 있어 대화까지 읽는다. 목록이 아니라 한 이슈에 이어진 것을 그린다
+        ("issuegraph.py", "load"),                 # 둘레와 찾기가 보는 점 전부
+        ("issuegraph.py", "_mentions"),            # 바뀐 이슈의 제목과 본문에서 `#번호`
+        ("issuegraph.py", "_closure"),             # 들머리 판정 — 한 이슈 밑의 것
+        ("issuegraph.py", "_links"),               # 들머리 판정 — 한 이슈에 달린 이슈
+        ("issuegraph.py", "_lookup"),              # 들머리 판정 — 이웃이 있는 번호인지
+        ("issuegraph.py", "_window_born"),         # 들머리 판정 — 큰 창의 세션에서 나온 이슈
+        ("around_page.py", "_exists"),             # 읽어 둔 뒤에 난 이슈인지 — 번호 하나만 묻는다
     }
     got = _view_readers("issue_live")
     assert got == allow, f"까닭 없이 읽는 곳 {sorted(got - allow)} · 이제 안 읽는 곳 {sorted(allow - got)}"

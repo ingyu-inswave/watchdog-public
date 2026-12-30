@@ -5,6 +5,8 @@
 `bin/project-brief` 로 **바로 반영**한다. 사람은 이 화면에서 판본 diff 를 보고
 1탭 되돌린다(되돌리기도 새 판 — 이력은 append-only, tracker.brief_set 주석).
 
+목록 `/projects` 는 「고객과 프로젝트」다(이슈 #20796) — 고객 줄의 수는 `customer_log`, 프로젝트의 고객은 `customer` 가 정한다.
+
 HTML 은 여기, 저장은 tracker 만(다른 화면 모듈과 같은 분리). DB 예외는
 호출자 화면으로 낸다 — WAL 은 writer-writer 경합을 못 없앤다(tracker 모듈 주석)."""
 import re
@@ -13,8 +15,13 @@ import difflib
 import itertools
 import json
 import sqlite3
+import sys
 import urllib.parse
 
+import customer
+import customer_doors
+import customer_log
+import customer_page  # 고객 이름 링크와 날짜 글(customer_page 는 projects 를 안 쓴다)
 import project_file   # 첨부 카드·파일 정리(순환 없음 — project_file 은 projects 를 안 쓴다)
 import reserve
 import textlinks
@@ -94,31 +101,172 @@ def _state_pill(state):
 # ---------------------------------------------------------------- 목록 화면
 
 def render_projects_page(token, again=None):
-    """목록 화면. again 은 방금 못 만든 「새 프로젝트」 폼의 칸 {"key","name"} — 그 글이 든 폼을 펴고 까닭을 위에 세운다."""
+    """목록 화면 「고객과 프로젝트」 — 고객, 고객을 안 정한 납품 사이트(접힘), 고객이 없는 프로젝트, 종결의 차례(이슈 #20796 판단 2).
+    고객 이름표가 비면 프로젝트 목록 그대로이고 위에 한 문장과 「고객 더하기」만 선다. 고객 기록을 못 읽으면 프로젝트 목록만 세우고
+    그렇게 말한다. 메일은 받아 둔 것만 본다. again 은 방금 못 만든 「새 프로젝트」 폼의 칸 {"key","name"} — 그 글이 든 폼을 펴고
+    까닭을 위에 세운다."""
     try:
         conn = tracker.connect()
         try:
             rows = tracker.project_overview(conn)
             next_ms = {r["id"]: _next_milestone(conn, r["id"])
                        for r in rows if r["state"] not in tracker.PROJECT_CLOSED}
+            part = _customer_part(conn, rows)
         finally:
             conn.close()
     except sqlite3.Error as e:
-        return ui.page("프로젝트", ui.alert("조회 실패", str(e), ""),
+        return ui.page("고객과 프로젝트", ui.alert("조회 실패", str(e), ""),
                        active="/projects")
+    custs, theirs, free, now = part or ([], set(), {}, "")
     act = [r for r in rows if r["state"] not in tracker.PROJECT_CLOSED]
     done = [r for r in rows if r["state"] in tracker.PROJECT_CLOSED]
     body = (ui.alert("만들지 못했다", "key 형식(영문 대소문자·숫자·하이픈 2~32자)·이름·중복을 확인해라.")
             if again else "")
-    title = f"프로젝트 {len(act)} · 마지막 활동 순" if act else "프로젝트"
-    body += (f'<div class="card pj-list"><div class="card-head"><span class="card-title">{title}</span></div>'
-             + _new_form(token, again)
-             + (_project_rows(act, next_ms) if act else ui.empty("아직 프로젝트가 없다")) + '</div>')
-    if done:
-        body += (f'<details class="card pj-list" data-keep-tab="closed"><summary>종결 {len(done)}건</summary>'
-                 f'{_project_rows(done, {})}</details>')
-    return ui.page("프로젝트", body, active="/projects",
-                   subtitle="브리프가 프로젝트 맥락의 정본이다")
+    if part is None:
+        body += ui.alert("고객 기록을 못 읽었다", "프로젝트 목록은 그대로다.")
+    if custs:
+        act = [r for r in act if r["id"] not in theirs]
+        title = "고객이 없는 프로젝트"
+    else:
+        title = f"프로젝트 {len(act)} · 마지막 활동 순" if act else "프로젝트"
+    # 고객이 있는 프로젝트는 그 고객 화면에 서므로, 남은 것이 없는 것은 「프로젝트가 없다」가 아니다
+    none = "" if custs and len(act) < len(rows) - len(done) else ui.empty("아직 프로젝트가 없다")
+    projects_card = (f'<div class="card pj-list"><div class="card-head"><span class="card-title">{title}</span></div>'
+                     + _new_form(token, again) + (_project_rows(act, next_ms) if act else none) + '</div>')
+    closed = (f'<details class="card pj-list" data-keep-tab="closed"><summary>종결 {len(done)}건</summary>'
+              f'{_project_rows(done, {})}</details>') if done else ""
+    if custs:
+        body += ('<div class="pj-two">' + _customers_card(token, custs, now)
+                 + _sites_card(free, custs, now) + projects_card + closed + '</div>')
+    else:
+        body += (_customers_card(token, [], now) if part is not None else "") + projects_card + closed
+    if part is not None:
+        body = (f"<style>{ui.NAMEFORM_CSS}</style>{body}<script>{ui.NAMEFORM_JS}</script>" + customer_doors.assets(token))
+    acts = [("add:cust", "고객 더하기", "add", "pj-cust")] if part is not None else []
+    return ui.page("고객과 프로젝트", body, active="/projects", acts=(*acts, ("add:project", "새 프로젝트", "add", "pj-new")),
+                   subtitle="" if custs else "브리프가 프로젝트 맥락의 정본이다")
+
+
+# ── 목록의 고객 몫 ─────────────────────────────────────────────────────
+
+def _customer_part(conn, rows):
+    """`(고객 줄, 고객이 있는 프로젝트 id 들, 고객 없는 납품 사이트 {사이트: [때]}, 지금)`. 못 읽으면 None. 바깥 망에 가지 않는다."""
+    try:
+        now, free = tracker._now(), {}
+        custs = customer_log.overview(conn, now, free=free)
+        book = customer.book(conn)
+        theirs = {r["id"] for r in rows if customer.project_of(book, r).customer_id}
+    except Exception as e:  # noqa: BLE001 — 고객을 못 읽어도 프로젝트 목록은 선다. 글에 고객 이름이 들 수 있어 종류만 적는다
+        print(f"[projects] customers: {type(e).__name__}", file=sys.stderr)
+        return None
+    return custs, theirs, free, now
+
+
+_LAST = {"meeting": "회의록", "issue": "닫은 이슈", "site": "납품"}
+_FAILED = {**customer_log.FAILS, "mail": "메일을 확인하지 못했다"}    # 못 받은 것과 받아 둔 것을 못 읽은 것이 함께 온다
+
+
+def customer_sum(row, now):
+    """고객 한 줄의 수 `[(꼴, 글)]` — 목록과 검색이 함께 쓴다(판단 4). `row` 는 `customer_log.overview` 의 한 줄. 꼴은 `need`(안 끝난 것),
+    `unknown`(끝났는지 모름), ``(마지막 기록), `bad`(못 읽은 종류)다. 0 인 수는 싣지 않고, 못 읽은 것은 「없다」가 아니라 그렇다고 적는다."""
+    out = []
+    if row["open"]:
+        out.append(("need", f"안 끝났다 {row['open']}"))
+    if row["unknown"]:
+        out.append(("unknown", f"끝났는지 모름 {row['unknown']}"))
+    last = row["last"]
+    if last:
+        word = _LAST.get(last["kind"]) or ("보낸 메일" if last["mine"] else "메일" if last["own"] else "받은 메일")
+        out.append(("", f"{customer_page._day(last['at'], now)} {word}".strip()))
+    out += [("bad", _FAILED[k]) for k in row["fails"]]
+    return out
+
+
+def _customer_row(c, now):
+    said = " · ".join(f'<span class="pj-{kind}">{ui.esc(text)}</span>' if kind else ui.esc(text) for kind, text in customer_sum(c, now))
+    return (f'<a class="row" href="{ui.url(customer_page.PREFIX + str(c["id"]))}"><div class="row-main">'
+            f'<div class="row-name"><span>{ui.esc(c["name"])}</span></div>'
+            + (f'<div class="row-detail">{said}</div>' if said else "") + '</div></a>')
+
+
+def _customers_card(token, custs, now):
+    """고객 줄, 또는 이름표가 빈 때의 한 문장. 끝에 「고객 더하기」."""
+    if custs:
+        body = f'<div class="rows">{"".join(_customer_row(c, now) for c in custs)}</div>'
+    else:
+        body = '<p class="pj-say">고객 이름을 적으면 그 이름이 든 회의록, 이슈, 메일이 한 화면에 모인다.</p>'
+    return ('<div class="card pj-list pj-cust"><div class="card-head"><span class="card-title">고객</span></div>'
+            f'{body}{_add_customer(token)}</div>')
+
+
+def _sites_card(free, custs, now):
+    """고객을 안 정한 납품 사이트 — 접힌 카드. 「고르기」로 고르면 그 줄이 누구의 것인지 말하고 떠날 때까지 선다(`web/cupick.js`). 납품을 못 읽었으면
+    「안 정한 사이트가 없다」가 아니라 못 읽었다고 한다."""
+    if any("site" in c["fails"] for c in custs):
+        return f'<div class="card pj-list pj-sites"><p class="pj-say pj-bad">{ui.icon("warning")}{customer_log.FAILS["site"]}</p></div>'
+    if not free:
+        return ""
+    rows = ""
+    for site, at in sorted(free.items(), key=lambda kv: (max(map(customer_log.readable, kv[1])), kv[0]), reverse=True):
+        day = customer_page._day(max(map(customer_log.readable, at)), now)
+        said = " · ".join(x for x in (f"납품 {len(at)}건", day and f"마지막 {day}") if x)
+        rows += (f'<div class="row" data-cu-site="{ui.esc(site)}"><div class="row-main"><div class="row-name"><span>{ui.esc(site)}</span></div>'
+                 f'<div class="row-detail"><span data-cu-was>{ui.esc(said)}</span>{customer_doors.head("site", site, (), "pj-whose")}</div></div>'
+                 f'<button type="button" class="pj-pick" data-cu-pick data-kind="site" data-key="{ui.esc(site)}"'
+                 f' aria-label="{ui.esc(site)} 고객 고르기">고르기</button></div>')
+    return (f'<details class="card pj-list pj-sites" data-keep-tab="sites"><summary>고객을 안 정한 납품 사이트 <span data-cu-left>{len(free)}</span></summary>'
+            f'<div class="rows">{rows}</div></details>')
+
+
+def _add_customer(token):
+    """「고객 더하기」 — 누르면 이름 폼(`customer_page.name_form`)이 판으로 선다. 폼은 `web/cupick.js` 가 연다."""
+    form = customer_page.name_form({"id": 0, "name": "", "aliases": []}, token, customer_page.PREFIX + "save")
+    return (f'<div data-cu-add><button type="button" class="pj-add" data-cu-new-name data-pact="pj-cust">{ui.icon("add")}고객 더하기</button>'
+            f'<template><div class="cu-pan pm-pan">{form}</div></template></div>')
+
+
+# ── 프로젝트의 고객 ────────────────────────────────────────────────────
+
+def _picked(verdict):
+    """편집 폼 「고객」 칸의 값 — 빈 글(이름으로 정함), "0"(고객이 없다), 고객 번호."""
+    return "0" if verdict.why == "not" else str(verdict.customer_id) if verdict.why == "hand" else ""
+
+
+def _customer_of(conn, row, picked=None, was=None):
+    """`(머리의 고객 링크, 편집 폼의 「고객」 칸)` — 이름표가 비었거나 못 읽으면 둘 다 빈 글. 고객이 없거나 둘이면 링크는 없다.
+    `picked` 는 거절한 폼에 친 값이고 `was` 는 그 폼을 처음 그릴 때의 값(`customer_was`)이다."""
+    try:
+        book = customer.book(conn)
+        everyone = book.all()
+        if not everyone:
+            return "", ""
+        v = customer.project_of(book, row)
+    except Exception as e:  # noqa: BLE001 — 고객을 못 읽어도 프로젝트 화면은 선다. 글에 고객 이름이 들 수 있어 종류만 적는다
+        print(f"[projects] customers: {type(e).__name__}", file=sys.stderr)
+        return "", ""
+    link = (f'<p class="meta">고객 {customer_page.link(v.customer_id, book.name(v.customer_id))}</p>'
+            if v.customer_id else "")
+    picked = _picked(v) if picked is None else picked
+    auto = book.judge(row["name"]).customer_id
+    said = [("", f"이름으로 정함({book.name(auto)})" if auto else "이름으로 정함"), ("0", "고객이 없다"),
+            *((str(c["id"]), c["name"]) for c in everyone)]
+    opts = "".join(f'<option value="{value}"{" selected" if value == picked else ""}>{ui.esc(text)}</option>'
+                   for value, text in said)
+    return link, (ui.hidden("customer_was", _picked(v) if was is None else was)
+                  + f'<label class="pj-lb">고객 <select name="customer">{opts}</select></label>')
+
+
+def _save_customer(conn, key, before, picked, name):
+    """「고객」 칸을 **바꾼 때만** 적는다 — 같은 값을 다시 적으면 「고객이 없다」로 빠진 고객(`was`)이 지워진다. `before` 는 저장 전의
+    판정이다. 모르는 번호는 버린다."""
+    if picked == _picked(before):
+        return
+    if picked == "":
+        customer.unfix(conn, "project", key)
+    elif picked == "0":
+        customer.fix(conn, "project", key, 0, name, was=before.customer_id)
+    elif picked in {str(c["id"]) for c in customer.book(conn).all()}:
+        customer.pin(conn, "project", key, int(picked), name, name)
 
 
 def _project_rows(rows, next_ms):
@@ -187,7 +335,7 @@ def _new_form(token, again=None):
     again = again or {}
     return (f'<details class="pj-new" data-fresh-ok{" open" if again else ""}'
             ' ontoggle="var a=document.activeElement;if(this.open&&(a===document.body||this.contains(a)))this.querySelector(\'[name=key]\').focus()">'
-            f'<summary class="btn sm ghost">{ui.icon("add")} 새 프로젝트</summary>'
+            f'<summary class="btn sm ghost" data-pact="pj-new">{ui.icon("add")} 새 프로젝트</summary>'
             f'<form action="{ui.base()}/projects/new" method="post" data-draft="project-new"{" data-draft-redrawn" if again else ""}>'
             + ui.hidden("token", token)
             # pattern 은 서버 검증(PROJECT_KEY_RE)에서 파생 — 따로 적으면
@@ -220,6 +368,7 @@ def render_project_detail(token, key, rev=None):
             ppl = tracker.persons(conn, row["id"])
             name_pool = _person_names(conn)
             files = tracker.project_files_for(conn, row["id"])
+            cust_link, cust_field = _customer_of(conn, row)
             promised = tracker.promised_issues_of_project(conn, row["id"])
             activity = _activity(conn, [i["id"] for i in issues_rows])
             # 닫힌 처음 이슈의 일이 안 끝났나(이슈 #20134 판단 50) — 일 색인 한 번, 닫힌 이슈가 있을 때만
@@ -237,7 +386,7 @@ def render_project_detail(token, key, rev=None):
                        active="/projects")
     # 머리 「모든 프로젝트」 줄(이슈 #2348 판 2 판단 22) — 개인 메뉴에서 프로젝트 칸이 빠져 목록으로 돌아가는 길이 여기다.
     body = (f'<p class="meta"><a href="{ui.base()}/projects">{ui.icon("format_list_bulleted")} 모든 프로젝트</a></p>'
-            + _brief_card(token, row, known))
+            + cust_link + _brief_card(token, row, known, cust_field))
     body += _with_empty_lines([
         (ms, _milestones_card(token, row, ms, ms_counts)),
         (ppl, _persons_card(token, row, ppl, name_pool)),
@@ -265,7 +414,7 @@ def _with_empty_lines(parts):
     return out
 
 
-def _edit_fields(values, state):
+def _edit_fields(values, state, customer_field=""):
     """프로젝트 편집 폼의 입력칸 한 벌(순수) — **편집 카드와 초과 되싣기 폼이
     같은 함수를 쓴다.**
 
@@ -297,7 +446,7 @@ def _edit_fields(values, state):
               f'value="{ui.esc(values.get("support_url") or "")}" '
               'placeholder="기술지원 등록 건 URL (https://…)" '
               'autocomplete="off">'
-            + f'<select name="state">{opts}</select>')
+            + f'<select name="state">{opts}</select>' + customer_field)
 
 
 def _brief_html(text):
@@ -306,7 +455,7 @@ def _brief_html(text):
         return md_html(text)
 
 
-def _brief_card(token, row, known=frozenset()):
+def _brief_card(token, row, known=frozenset(), customer_field=""):
     # 맥락 쌓기는 카드 **머리**에 둔다(이슈 #68 2항) — 브리프에 한 줄 얹는
     # 것이 이 화면에서 가장 잦은 동작인데, 전문 textarea 를 열어 맨 위에
     # 손으로 끼워 넣는 길밖에 없었다. 저장 경로는 편집 폼과 같아(brief_set)
@@ -353,7 +502,7 @@ def _brief_card(token, row, known=frozenset()):
                             "branch": row.get("branch") or "",
                             "maint": row.get("maint") or 0,
                             "support_url": row.get("support_url") or ""},
-                           row["state"])
+                           row["state"], customer_field)
             + '<textarea name="brief" rows="10" placeholder="현재 상태 / 최근 결정'
               ' / 다음 할 일">'
             + f'{ui.esc(row["brief"])}</textarea>'
@@ -676,13 +825,18 @@ def handle_edit(key, form):
                 return 404, ui.page("프로젝트", ui.empty("없는 프로젝트다"),
                                     active="/projects"), ""
             brief = norm_brief(_f(form, "brief"))
+            picked = _f(form, "customer").strip() if "customer" in form else None
+            was = _f(form, "customer_was").strip() if "customer_was" in form else None
+            if picked == was:       # 안 바꿨다 — 폼을 그린 뒤 다른 화면에서 고친 연결을 되돌리지 않는다
+                picked = was = None
             # 상한은 **늘리는 편집**에만 건다. 저장본과 같은 브리프는 그대로
             # 통과시킨다(기득 인정) — 이미 상한을 넘은 옛 브리프 때문에 이름·
             # 상태만 고치는 편집이 막히면, 고칠 길이 그 화면밖에 없어 사람이
             # 갇힌다(이슈 #106 2항).
             if (brief != row["brief"]
                     and len(brief) > tracker.MAX_BRIEF_CHARS):
-                return 200, _edit_over_limit_page(row, form, brief), ""
+                return 200, _edit_over_limit_page(row, form, brief, _customer_of(conn, row, picked, was)[1]), ""
+            before = customer.project_of(customer.book(conn), row) if picked is not None else None
             if not tracker.project_update(conn, row["id"], name=_f(form, "name"),
                                           state=_f(form, "state", row["state"]),
                                           app_id=_f(form, "app_id"),
@@ -691,9 +845,12 @@ def handle_edit(key, form):
                                           support_url=_f(form, "support_url")):
                 # 돌려보내면 받아진 것으로 읽혀 쓰던 브리프까지 사라진다(이슈 #20683)
                 return 200, _edit_refused_page(row, form, brief, "저장하지 못했다", _why_not_saved(row, form),
-                                               "아래에서 고쳐 그대로 저장한다(친 글은 남아 있다)"), ""
+                                               "아래에서 고쳐 그대로 저장한다(친 글은 남아 있다)",
+                                               _customer_of(conn, row, picked, was)[1]), ""
             tracker.brief_set(conn, row["id"], brief,
                               note=_f(form, "note"), author="web")
+            if picked is not None:
+                _save_customer(conn, key, before, picked, _f(form, "name").strip() or row["name"])
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -711,7 +868,7 @@ def _why_not_saved(row, form):
     return "그 사이 프로젝트가 없어졌다"
 
 
-def _edit_over_limit_page(row, form, brief):
+def _edit_over_limit_page(row, form, brief, customer_field=""):
     """상한 초과 안내 — **입력을 되싣는 편집 폼**으로 돌려준다(이슈 #106 2항).
 
     종전엔 alert 한 장뿐인 막다른 페이지라, 방금 고쳐 쓴 브리프가 뒤로가기
@@ -720,10 +877,10 @@ def _edit_over_limit_page(row, form, brief):
     return _edit_refused_page(row, form, brief, "브리프가 너무 길다",
                               f"{len(brief)}자 > {tracker.MAX_BRIEF_CHARS}자 상한",
                               "브리프는 현재 상태·다음 할 일만 — 이력은 판본이 맡는다. "
-                              "아래에서 줄여 그대로 저장해라(친 글은 안 사라졌다)")
+                              "아래에서 줄여 그대로 저장해라(친 글은 안 사라졌다)", customer_field)
 
 
-def _edit_refused_page(row, form, brief, title, detail, why):
+def _edit_refused_page(row, form, brief, title, detail, why, customer_field=""):
     """거절 화면 — 까닭과 친 글을 그대로 실은 편집 폼."""
     key = ui.esc(row["key"])
     return ui.page(
@@ -738,7 +895,7 @@ def _edit_refused_page(row, form, brief, title, detail, why):
                         "branch": _f(form, "branch"),
                         "maint": _f(form, "maint", "0"),
                         "support_url": _f(form, "support_url")},
-                       _f(form, "state", row["state"]))
+                       _f(form, "state", row["state"]), customer_field)
         + f'<textarea name="brief" rows="14">{ui.esc(brief)}</textarea>'
         + f'<input type="text" name="note" value="{ui.esc(_f(form, "note"))}" '
           'placeholder="무엇을 바꿨나 한 줄" autocomplete="off">'

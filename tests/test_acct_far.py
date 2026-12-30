@@ -191,7 +191,7 @@ def test_기다리는_이슈가_여럿이어도_PC_마다_한_번만_묻는다(c
     for _ in range(4):
         _booked(conn)
     asked, real = [], launchgate.room_state
-    monkeypatch.setattr(launchgate, "room_state", lambda c, now=None, pc="": asked.append(pc) or real(c, now=now, pc=pc))
+    monkeypatch.setattr(launchgate, "room_state", lambda c, pc="", **kw: asked.append(pc) or real(c, pc=pc, **kw))
     assert batch.resume_on_acct()[0] == 0 and asked == ["w1"]
 
 

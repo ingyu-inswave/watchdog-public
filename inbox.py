@@ -1159,7 +1159,8 @@ def handle_launch(iid, form):
             # 닫힌 마크(승격된 묶음의 자식)를 다시 띄우면 세션이 뜨고 그 마크가 둘째 이슈가 된다(#2182 리뷰).
             return _closed_refusal()
         try:
-            _settle_repo(conn, row["id"], (form.get("repo") or [""])[0].strip())
+            with driver.choosing(int(row["id"]), lambda: issues.form_model(conn, row["id"], form) or "-"):
+                _settle_repo(conn, row["id"], (form.get("repo") or [""])[0].strip())
         except repos.PickRefused as e:
             return e.code, ui.page("인박스", ui.alert(
                 "띄우지 않았다", repo_pick.refusal_text(e, "아무것도 만들지 않았다"), "저장소를 바꾸거나 고친 뒤 다시 띄운다")
@@ -1284,9 +1285,9 @@ def _mark_lines(text):
 def _repo_fold(conn, row):
     """`(띄우기 줄과 「바꾸기」 목록, 띄울 수 있나)` — 그림은 `repo_pick.fold` 다. 스크립트(`web/inbox.js`)가 고른 저장소의 줄로 갈아 끼우며
     단추를 풀고, 스크립트가 없으면 `noscript` 단추가 고른 값을 보낸다."""
-    judged = repo_state.judge_all(conn)
+    judged = repo_state.judge_all(conn, asks_trust=driver.launches_claude(conn, row["id"]))
     st = repo_pick.resolve(conn, row, judged)
-    stop = bool(repo_pick.blocked(st))
+    stop = bool(repo_pick.blocked(st)) and not (st["repo"] and repo_pick.pickable(st["repo"]))
     alone = ('<noscript><button type="submit" class="rk-btn rk-save">고른 저장소에서 띄우기</button></noscript>'
              if stop and any(j["can_launch"] for j in judged) else "")
     return repo_pick.fold(st, judged, repo_pick.team_tails(conn, judged), extra=alone), not stop
@@ -1314,7 +1315,7 @@ def render_detail(token, iid):
         # load(conn, ...)  — 사용자가 /settings 에서 바꾼 실제 현재값(행이
         # 없으면 load 내부가 공장값으로 접는다). 이슈 발사 폼과 같은 조회
         # (issues._session_launch_card 의 dflt 인자와 동일 출처).
-        dflt = defaults.load(conn, "launch")
+        dflt = driver.launch_settings(conn)
         under = _subtree_ids(conn, iid)
         n_under = len(under) - 1   # 삭제 확인창이 알릴 개수
         # 팀 번호대 행이 끼면 버리기가 거절된다(`handle_delete`, 이슈 #2294 판 C 3.3) — 단추를 그리지 않는다

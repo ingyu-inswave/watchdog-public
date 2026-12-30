@@ -64,6 +64,8 @@ for dotted, val in json.loads(os.environ["PB_PATCH"]).items():
     setattr(importlib.import_module(mod), attr, tuple(val) if isinstance(val, list) else val)
 config.MERGE_REPOS.clear()
 config.MERGE_REPOS.update(json.loads(os.environ["PB_MERGE_REPOS"]))
+import console      # 음성은 이 import 가 켠다(받아쓰기 도구가 있는 PC 에서만, 이슈 #20347) — 루트 conftest 처럼 그 뒤에 끈다
+ui.set_voice(False)
 sys.exit(pw.serve(fin, fout))
 """
 

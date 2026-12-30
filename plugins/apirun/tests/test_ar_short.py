@@ -17,6 +17,9 @@ sys.path.insert(0, _WD)                 # 핵심
 import ar_driver  # noqa: E402
 import ar_ledger  # noqa: E402
 import ar_relay  # noqa: E402
+import ar_day  # noqa: E402
+import ar_helpers  # noqa: E402
+import ar_rest  # noqa: E402
 import ar_short  # noqa: E402
 import driver  # noqa: E402
 import tracker  # noqa: E402
@@ -73,6 +76,12 @@ class Server:
                 pass
 
 
+@pytest.fixture(autouse=True)
+def own_home(tmp_path, monkeypatch):
+    """곳의 쉼(`ar_rest`)은 상태 뿌리에 선다. 안 가르면 운영 관제소의 것을 읽고 쓴다."""
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "home"))
+
+
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
     """곳 하나(`lab`)가 가짜 서버를 가리키는 관제소. `lab.site(글)` 로 칸을 더한다."""
@@ -91,6 +100,7 @@ def lab(tmp_path, monkeypatch):
     conn = tracker.connect()
     conn.executescript(ar_ledger.SQL)
     conn.close()
+    ar_helpers.api_specs()
     monkeypatch.setattr(ar_short, "_BOOK", ar_ledger.Ledger())
     yield srv
     srv.sock.close()
@@ -355,3 +365,23 @@ def test_batch_process_writes_the_ledger_before_the_console_does(lab, tmp_path):
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=_WD, timeout=120)
     assert p.returncode == 0, p.stderr[-3000:]
     assert json.loads(p.stdout.splitlines()[-1]) == ["", "M", "claude", [["short:triage", 200, pytest.approx(0.0034)]]], p.stderr
+
+
+def test_a_resting_place_stops_the_run_without_a_call(lab, monkeypatch):
+    monkeypatch.setattr(ar_rest, "tell", lambda *a, **kw: True)
+    assert ar_rest.start("lab", "추론 서버가 HTTP 500 으로 답했다")
+    got = ask()
+    assert got.body == "" and "까지 쉰다" in got.stop and got.error == got.stop and lab.seen == [] and rows() == []
+    later = time.time() + ar_rest.REST_SEC + 1
+    monkeypatch.setattr(ar_rest, "clock", lambda: later)
+    assert ask().body == "답이다" and ar_rest.noted("rest") == {}
+
+
+def test_a_spent_day_stops_the_run_without_a_call(lab, monkeypatch):
+    told = []
+    monkeypatch.setattr(ar_rest, "tell", lambda title, body, *a, **kw: told.append(body) or True)
+    monkeypatch.setattr(ar_day, "_SEEN", ("", 0.0))
+    lab.reply = http(body=json.dumps({"choices": [{"message": {"content": "답"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 1.5}}).encode())
+    assert ask().body == "답" and len(told) == 1                # 이 부름으로 넘었다
+    got = ask()
+    assert got.body == "" and "하루 금액 1달러에 닿았다" in got.stop and got.error == got.stop and len(lab.seen) == len(rows()) == 1 and len(told) == 1

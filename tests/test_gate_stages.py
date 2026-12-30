@@ -268,6 +268,76 @@ def test_edge_going_backwards_is_ignored():
     assert (p.stages["test"]["started"], p.stages["test"]["ended"]) == (1.0, 3.0)
 
 
+def _side_clock(text):
+    """새 꼴 로그의 받은 때 — 앞줄은 그때까지 본 `[task-time]` 끝, 옆줄 출력은 모두 앞줄이 끝난 때(한꺼번에 붙는다)."""
+    out, now, side = [0.0], 0.0, False
+    for ln in text.splitlines():
+        side = side or "옆줄 출력" in ln
+        m = re.match(r"\[task-time\] \S+ start=\d+ end=(\d+)", ln)
+        if m and not side:
+            now = max(now, int(m.group(1)) / 1000)
+        out.append(now)
+    return lambda i: out[i]
+
+
+def test_edge_side_log_has_all_four_stages():
+    """함께 도는 게이트(EdgeSquare #2684) — jsTest 의 표지가 첫 `BUILD SUCCESSFUL` 뒤에 온다(이슈 #20819)."""
+    text = _read("edge-side.log")
+    raw = text.encode()
+    p = _feed_all("edge", text, t=_side_clock(text))
+    assert [(s["name"], s["result"]) for s in p.ordered()] == [
+        ("빌드", "done"), ("warInitBuild", "done"), ("test", "done"), ("jsTest", "done")]
+    # 다른 모듈의 시험이 컴파일 도중에 나와도 test 를 열지 않는다
+    assert p.stages["warInitBuild"]["offset"] == raw.index(b"> Task :webapp-manager:warInitBuild")
+    assert p.stages["test"]["offset"] == raw.index(b"> Task :webapp-manager:test\n")
+    assert p.stages["jsTest"]["offset"] == raw.index(b"> Task :webapp-manager:npmInstallForTests")
+    assert p.verdict_offset == raw.index("────────── esq-test 요약".encode())
+    # 옆줄은 끝에 한꺼번에 붙으니 jsTest 의 시각은 `[task-time]` 줄이 정한다
+    assert (p.stages["jsTest"]["started"], p.stages["jsTest"]["ended"]) == (1798547859.133, 1798548096.924)
+    assert p.stages["test"]["ended"] == 1798548890.387
+    # 시각을 모르는 자리(원격 게이트)에서는 jsTest 만 시각을 갖지 않는다
+    assert all(s["started"] is None and s["ended"] is None for s in gs.parse_text("edge", text).ordered())
+
+
+def test_edge_side_failures_name_their_stage():
+    text = _read("edge-side.log")
+    front, side = text.split("[esq-test] ── 옆줄 출력 ──\n")
+
+    def failed(body):
+        p = gs.merge(gs.StageParser("edge"), gs.parse_text("edge", body), ok=False, t=None)
+        return p.failed_stage(), {s["name"]: s["result"] for s in p.ordered()}
+    js = text.replace("> Task :webapp-manager:jsTest\n", "> Task :webapp-manager:jsTest FAILED\n")
+    assert failed(js) == ("jsTest", {"빌드": "done", "warInitBuild": "done", "test": "done", "jsTest": "fail"})
+    # 태스크 줄에 표시가 없어도(시한에 끊김) 종료코드로 안다
+    assert failed(text.replace("jsTest rc=0", "jsTest rc=124"))[0] == "jsTest"
+    # 앞줄이 지면 옆줄은 도중에 거둬진다 — jsTest 는 진 것이 아니라 못 끝낸 것이다
+    cut = "[esq-test] ── 옆줄 출력 ──\n" + side.split("[task-time] :webapp-manager:jsTest")[0]
+    late = front.replace("앞줄 rc=0", "앞줄 rc=124") + cut
+    assert failed(late) == ("test", {"빌드": "done", "warInitBuild": "done", "test": "fail", "jsTest": "close"})
+    # 컴파일이 지면 시작도 못 한 test 를 끝남으로 채우지 않는다
+    head = front.split("> Task :webapp-manager:compileTestJava")[0]
+    broken = head + "> Task :webapp-manager:compileTestJava FAILED\nBUILD FAILED in 4m\n[esq-test] 앞줄 rc=1 240초\n" + cut
+    assert failed(broken) == ("warInitBuild", {"빌드": "done", "warInitBuild": "fail", "jsTest": "close"})
+    # 다른 모듈의 시험이 지면 실패 단계는 test 다
+    module = front.replace(":mcp-server:test FROM-CACHE", ":mcp-server:test FAILED").replace("rc=0", "rc=1")
+    assert failed(module)[0] == "test"
+    # 4.2.1 컴파일이 진 것은 어느 단계의 몫도 아니다(옛 꼴과 같다)
+    assert failed(text.replace("boot4 컴파일 rc=0", "boot4 컴파일 rc=1"))[0] is None
+
+
+def test_edge_serial_log_is_read_as_before():
+    """옆줄이 없는 로그는 예전 규칙 그대로다 — 첫 BUILD 줄에서 멈추고, 다른 모듈의 test 도 test 를 연다."""
+    text = _read("edge-serial.log")
+    raw = text.encode()
+    p = _feed_all("edge", text, t=lambda i: float(i))
+    assert [(s["name"], s["result"]) for s in p.ordered()] == [
+        ("빌드", "done"), ("warInitBuild", "done"), ("test", "done"), ("jsTest", "done")]
+    assert p.stages["test"]["offset"] == raw.index(b"> Task :recording-server:test\n")
+    assert p.verdict_offset == raw.index(b"BUILD SUCCESSFUL")
+    lines = text.splitlines()
+    assert p.stages["jsTest"]["started"] == lines.index("> Task :webapp-manager:npmInstallForTests") + 1.0
+
+
 def test_finish_closes_running_stage():
     p = gs.StageParser("edge")
     p.begin(10.0, 0)

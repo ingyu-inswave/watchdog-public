@@ -171,9 +171,11 @@ def section(body):
 
 
 def anchored(html):
-    """그린 본문 HTML 의 원장 머리글에 닻(`ANCHOR`)을 단다 — 대화 면 인계 이음매의 「조수 원장 보기」가 여기로 온다."""
+    """그린 본문 HTML 의 원장 머리글에 닻(`ANCHOR`)을 단다 — 대화 면 인계 이음매의 「조수 원장 보기」가 여기로 온다. 본문 절의
+    id(`issuesec`)가 이미 있으면 그 값은 `data-sec` 로 남긴다."""
     title = HEAD.removeprefix("## ")
-    return re.sub(rf"<(h[1-6])>{re.escape(title)}</\1>", rf'<\1 id="{ANCHOR}">{title}</\1>', html, count=1)
+    return re.sub(rf'<(h[1-6])(?: id="([^"]*)"([^>]*))?>{re.escape(title)}</\1>',
+                  lambda m: f'<{m[1]} id="{ANCHOR}"' + (f' data-sec="{m[2]}"{m[3]}' if m[2] else "") + f'>{title}</{m[1]}>', html, count=1)
 
 
 def open_count(rows):

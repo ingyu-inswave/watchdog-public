@@ -90,10 +90,11 @@ def _repairs(conn, metas, now):
     return {key: merge_queue.halt_repair(rows, states, key, m) for key, m in metas.items()}
 
 
-def collect(conn, *, pairs=None, claude_json=None, now=None):
+def collect(conn, *, pairs=None, claude_json=None, now=None, asks_trust=None):
     """`judge` 의 재료 한 벌. `claude_json` 은 `.claude.json` 자리(없으면 기본 자리). `pairs` 는 `repos.pairs` 꼴의 등록 전부다 — 안
     주면 지금 등록을 읽고, 더하기·묶기·켜기·끄기의 확인 화면은 그것을 마친 모습을 준다(`repo_add`). 아직 안 적은 저장소도 같은
-    판정을 받는다."""
+    판정을 받는다. `asks_trust` 는 폴더 신뢰를 묻나다 — 안 주면 설정의 모델로 띄울 때의 답이고, 이슈 하나를 보는 화면은 그 이슈가 뜰 구동기의
+    답(`driver.launches_claude`)을 준다."""
     import batch
     import merge_queue
     import merge_worker
@@ -102,7 +103,9 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
     pairs = pairs if ahead else repos.pairs(conn)
     names = repos.display_names([(row, repos.declared_label(er)) for row, er in pairs])
     states = batch.job_states(conn)
-    asks_trust = driver.launches_claude(conn)
+    if asks_trust is None:
+        asks_trust = driver.launches_claude(conn, model=lambda: driver.launch_settings(conn)["launch.model"])
+    other = driver.other_model(conn)[0] if asks_trust else ""
     items, jobs = {}, {k for k in batch.CATALOG if batch.push_owner_path(k)}
     for row, er in pairs:
         key, er = row["key"], er or {}
@@ -119,7 +122,7 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
             "manifest": row.get("manifest_path") or repos.DEFAULT_MANIFEST,
             "team": bool(row.get("team")), "redirect": row.get("merge_redirect") or "",
             "path": path, "exists": bool(path) and os.path.isdir(path), "real": os.path.realpath(path) if path else "",
-            "trusted": bool(path) and repos.trusted(path, claude_json), "asks_trust": asks_trust,
+            "trusted": bool(path) and repos.trusted(path, claude_json), "asks_trust": asks_trust, "other": other,
             "probed_at": er.get("reported_at") or "", "spec": spec, "why": why, "push": push,
             "manifest_ok": bool(er.get("manifest_ok")), "absent": absent, "sha": er.get("manifest_sha") or "",
             "deploy": None if loose is None else "deploy" in loose,
@@ -490,6 +493,7 @@ def judge(key, facts):
     - `state` 는 `ok`·`wait`(기다리면 된다)·`fix`(손볼 것이 있다, 세션은 뜬다)·`nolaunch`(세션을 못 띄운다)·`off`.
       `word` 행 낱말, `tail` 꼬리(「외 n」은 안 든다), `more` 앞세운 것 말고 남은 손볼 것 수(기다리면 되는 것은 안 센다)
     - `can_launch` 세션이 뜨는가 — 켜짐, 묶은 폴더, 폴더가 있음, 신뢰
+    - `other` 폴더 신뢰만 없어 못 띄울 때, 모델을 고르면 뜨는 다른 구동기의 이름(「API」). 아니면 빈 글
     - `caps` 되는 일 다섯(`session`·`merge`·`push`·`deploy`·`code`) → `s`(`ok`·`wait`·`bad`·`none`)·`cell`(표)·`text`(시트)·`href`
     - `fixes` 무거운 차례 → `kind`(`bad`·`fix`·`wait`)·`title`·`lines`·`raw`(검사 원문)·`cmd`(PC 명령)·`go`(단추 글, 주소)·
       `pick`(폴더를 골라 푼다)·`todo`(이슈로 맡기거나 담을 일 — `id`·`title`·`body`·`pc`(PC 에서 할 일), 없으면 None)
@@ -532,7 +536,7 @@ def judge(key, facts):
         "projects": [name for _p, name, k in facts["projects"] if k == key],
         "state": state, "word": word, "tail": tail,
         "more": sum(1 for f, _w, _t in found[1:] if f["kind"] != "wait"),
-        "can_launch": _can_launch(r),
+        "can_launch": _can_launch(r), "other": r.get("other", "") if r["enabled"] and r["exists"] and _untrusted(r) else "",
         "caps": {"session": _cap(session),
                  "merge": _cap(merge, f"/merge#lane-{key}" if not stop and merge[0] != "none" else ""),
                  "push": _cap(push), "deploy": _cap(deploy), "code": _cap(code, "" if stop else f"/code/{key}")},

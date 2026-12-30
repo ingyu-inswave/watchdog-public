@@ -28,13 +28,18 @@ NUMBER_KEYS = {"launch.ctx_max", "launch.spawn_ctx_max", "launch.spawn_cap", "la
                "launch.acct_floor",                  # 계정 여유 브레이크(이슈 #20259)
                "rules.claude_md_limit", "rules.near_ratio", "rules.memory_index_target",   # 규칙 화면(이슈 #20293)
                "tmpsweep.pytest_hours", "tmpsweep.days", "tmpsweep.pressure_pct", "tmpsweep.pressure_days",   # 임시 폴더 정리(이슈 #20354)
+               "sweep.wait_hours",                   # 배경 명령을 기다려 주는 시간(이슈 #20818)
                "update.check_every",                 # 새 버전 확인 간격(이슈 #20310)
                "stagemap.base_days", "stagemap.base_pct",   # 이슈 스카이라인 기준선(이슈 #20328 판 2)
                "stagemap.window_h", "stagemap.replay_s", "stagemap.age_step_min",      # 다시 보기·전광판 순환(판 3)
                "stagemap.wall_now_s", "stagemap.wall_replay_s", "mark.quiet", "pc.busy_load",
                "line.hot_wait", "line.bundle",       # 무거운 시험 한 줄(이슈 #20701)
+               "todos.fold_days",                    # 할 일 접는 날수(이슈 #20787)
                "share.recent", "share.often",        # 공유 화면의 줄 수(이슈 #20652)
-               "secretary.swap_idle"}                # 조수 낮 교체 조용한 시간(이슈 #20568 판 2)
+               "customer.run_min", "customer.rows", "customer.mail_days", "customer.reply_days",      # 고객 기록(이슈 #20796)
+               "talk.sync_mb",                       # 미리 올리는 첨부의 크기(이슈 #20783)
+               "secretary.swap_idle",                # 조수 낮 교체 조용한 시간(이슈 #20568 판 2)
+               "cal.lead_min", "premeet.lead_min", "premeet.mail_days"}      # 일정 알림과 지난번 이야기(이슈 #20789, google 플러그인)
 
 
 def _f(**kw):

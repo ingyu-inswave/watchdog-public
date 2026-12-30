@@ -3,9 +3,11 @@
 사람이 안 누른 발사가 이 이슈를 띄워도 되는지를 여기 하나가 답한다. 고르는 쪽이 한 번 묻고 `issues._auto_launch` 가 발사
 바로 앞에서 한 번 더 묻는다. 막힌 것은 발사 실패가 아니다 — 로그도 알림도 없고, 막은 것이 풀리면 그 길이 다시 본다.
 발사하는 자리와 자리마다의 `by` 는 `tracker.launch_queue` 주석이 센다.
-계정 여유는 `block()` 밖이다 — `acct_block` 을 `_auto_launch` 가 `block()` 다음에 한 번 묻는다(이슈 #20259).
+계정 여유와 구동기의 자리는 `block()` 밖이다 — `acct_block` 을 `_auto_launch` 가 `block()` 다음에 한 번 묻는다(이슈 #20259, 자리는 #20731).
 
 읽기만 한다. `issues`·`batch` 가 이 모듈을 싣으므로 그쪽을 싣지 않는다."""
+import contextlib
+import contextvars
 import sqlite3
 from typing import NamedTuple
 
@@ -29,6 +31,11 @@ ACCT_HEAD = "계정 여유가 없다"
 _ACCT_TAIL = " (여유가 돌아오면 관제소가 띄운다)"
 # 맡기지도 다시 고르지도 않는 자리(조각 발사 `issues.handle_coord_launch_api`)의 꼬리 — 다시 띄울 쪽은 부른 쪽이다(최종 리뷰 I2)
 _ACCT_CALL_AGAIN_TAIL = " (맡기지 않았다 — 여유가 돌아온 뒤 다시 불러라)"
+_SLOT_TAIL = " (API 자리가 나면 관제소가 띄운다)"
+_SLOT_CALL_AGAIN_TAIL = " (맡기지 않았다 — API 자리가 난 뒤 다시 불러라)"
+LINED = "사람이 누른 띄우기가 줄에 서 있다"        # 저절로 띄우는 길이 고른 것과 다르게 앞지르지 않는다(`issues._auto_launch`)
+_PAUSE_TAIL = " (풀리면 관제소가 띄운다)"
+_PAUSE_CALL_AGAIN_TAIL = " (맡기지 않았다 — 풀린 뒤 다시 불러라)"
 
 # 길(`by`)마다 보는 까닭 — 앞의 것이 먼저 말한다. 안 보는 것의 까닭:
 #   date    자기 날짜라 예약이 막지 않는다
@@ -90,7 +97,8 @@ def _why(key, conn, row, by, today):
             return ""
         return "기한 넘긴 결정이 발사를 막고 있다" if decision_blocked(conn, row) else ""
     if key == "pin":
-        return driver.pin_refusal(conn, row)
+        with driver.choosing(iid, model_of(conn, iid, by), keep=True):
+            return driver.pin_refusal(conn, row)
     if key == "far":
         return far(conn, iid)
     if key == "dep":
@@ -100,6 +108,17 @@ def _why(key, conn, row, by, today):
     if r is None or (r.past and by != "queue"):         # 지난 예약은 사람이 누를 차례다 — 대기열만 이것까지 막는다
         return ""
     return f"지난 예약이다({r.at[5:]})" if r.past else f"{r.at[5:]} 예약이다"
+
+
+def model_of(conn, iid, by):
+    """`by` 길이 이슈 `iid` 를 띄울 모델을 내는 함수 — 구동기가 모델로 갈리는 관제소에서만 불린다(`driver.pick`). 부르는 쪽이 이미 고른
+    모델을 `driver.choosing` 으로 주었으면 그것이 이긴다."""
+    def ask():
+        import issues           # 함수 안 — issues 가 이 모듈을 싣는다
+        if by == "queue":       # 승인 대기열은 앞 발사분을 안 본다
+            return issues.auto_model(conn, tracker.get(conn, iid))
+        return issues.next_model(conn, iid, issues.wake_kind(conn, iid) if by == "date" else issues.ROUND_NONE)
+    return ask
 
 
 def far(conn, iid, room=True):
@@ -142,6 +161,39 @@ def live_block(conn, row, *, by, today=None) -> str | None:
     return block(conn, row, by=by, today=today, skip=NEW_ONLY)
 
 
+# 줄(`tracker.LINE_TAGS`)이 제 차례로 띄우는 동안인가 — 줄에 선 사람의 띄우기는 누른 순간의 것이라, 그 뒤에 바뀐 것을 다시 본다
+_IN_TURN = contextvars.ContextVar("launchgate_in_turn", default=False)
+
+
+@contextlib.contextmanager
+def in_turn():
+    """이 안의 띄우기는 줄에 선 것이 제 차례에 뜨는 것이다(`batch.resume_on_acct`)."""
+    token = _IN_TURN.set(True)
+    try:
+        yield
+    finally:
+        _IN_TURN.reset(token)
+
+
+def turning() -> bool:
+    return _IN_TURN.get()
+
+
+_STAND = ("hold", "arch", "manual", "pin")
+
+
+def standing(conn, row, today=None) -> dict:
+    """사람이 세운 것과 구동기 표식 가운데 지금 이 이슈의 자동 발사를 막는 것 {열쇠: 까닭}. `pin` 의 모델은 부르는 쪽이 `driver.choosing` 으로 준다."""
+    today = today or tracker.today_str()
+    return {k: why for k in _STAND if (why := _why(k, conn, row, "hand", today))}
+
+
+def set_since(conn, row, before) -> tuple:
+    """줄에 설 때의 `standing` 이 `before` 이던 이슈에 그 뒤로 새로 서거나 글이 바뀐 것 하나 (열쇠, 까닭), 없으면 두 빈 글(이슈 #20731). 사람이 누를 때
+    이미 서 있던 것은 보고 누른 것이라 막지 않는다."""
+    return next(((k, why) for k, why in standing(conn, row).items() if before.get(k) != why), ("", ""))
+
+
 def acct_pc(conn, iid, repo=None) -> str:
     """이슈 `iid` 의 새 세션이 쓸 계정이 있는 PC, 관제소 PC 면 빈 글 — 다른 PC 가 없으면 SQL 도 파일도 안 본다. 못 읽으면 빈 글이다: 발사 앞의 가드가 거절한다."""
     import sessguard            # 함수 안 — `far` 와 같다
@@ -163,21 +215,25 @@ def acct_pcs(conn, iids) -> dict:
         return dict.fromkeys(iids, "")
 
 
-def split(conn, by, rows):
-    """길 `by` 로 띄울 이슈 행들 가운데 갈 PC 의 계정에 여유가 있는 것만. 다른 PC 가 없으면 모두이거나 하나도 없다."""
-    held = {}
+def split(conn, by, rows, model=None):
+    """길 `by` 로 띄울 이슈 행들 가운데 갈 PC 의 계정에 여유가 있는 것과 Claude 로 안 가는 것만. 다른 PC 가 없고 구동기가 하나면 모두이거나
+    하나도 없다. `model(행)` 은 띄울 모델이고 안 주면 그 길의 것이다."""
+    held, each = {}, driver.by_model(conn)
 
-    def full(pc):
-        if pc not in held:
-            held[pc] = acct_block(conn, by, pc=pc)
-        return held[pc]
+    def full(r):
+        name = (model(r) if model else model_of(conn, r["id"], by)()) or "-" if each else None
+        key = pcs[r["id"]], each and (driver.launches_claude(conn, model=name) or name)      # 거절할 모델은 자리를 안 기다려 모델마다 다르다
+        if key not in held:
+            held[key] = acct_block(conn, by, pc=key[0], model=name)
+        return held[key]
     pcs = acct_pcs(conn, [r["id"] for r in rows])
-    return [r for r in rows if not full(pcs[r["id"]])]
+    return [r for r in rows if not full(r)]
 
 
 def all_full(conn, by) -> bool:
-    """계정 여유를 이슈를 보기 전에 한 번에 물을 수 있고 그 답이 「막는다」인가 — 다른 PC 가 있으면 이슈마다 갈 곳의 계정이 달라 거짓이다(`split` 이 가른다)."""
-    return not many(conn) and bool(acct_block(conn, by))
+    """계정 여유를 이슈를 보기 전에 한 번에 물을 수 있고 그 답이 「막는다」인가 — 다른 PC 가 있으면 이슈마다 갈 곳의 계정이 다르고,
+    구동기를 둘 다 켰으면 이슈마다 Claude 로 가는지가 달라 거짓이다(`split` 이 가른다)."""
+    return not many(conn) and not driver.by_model(conn) and bool(acct_block(conn, by))
 
 
 def many(conn) -> bool:
@@ -191,17 +247,59 @@ def many(conn) -> bool:
         return True
 
 
-def acct_block(conn, by: str, *, iid=None, pc: str = "", now: float | None = None) -> str | None:
-    """`by` 길의 자동 발사를 계정 여유가 막으면 그 까닭, 아니면 None.
+_AT_ONCE = ("hand", "answer")
+
+
+def slot_block(conn, by: str, *, iid=None, model=None, caller: str = "") -> str | None:
+    """`by` 길로 지금 띄우면 구동기에 자리가 없어 질 까닭, 아니면 None(이슈 #20731). 계정 여유와 달리 사람이 시킨 길(`answer`·`hand`·`daily`)도 본다 —
+    눌러도 뜨지 않는다. 이슈에 붙은 세션은 멈추고 새로 띄우니 세지 않는다. 띄우라고 부른 세션 `caller` 는 새 세션이 뜬 뒤에 끝나니 센다.
+    거절할 발사(쉬는 서버, 다 쓴 하루 금액)는 여기서 안 막는다(`driver.full`).
+
+    자동 발사와 배치 잡은 먼저 줄 선 것 가운데 지금 뜰 수 있는 것의 자리를 남긴다(`batch.line_ahead`). 안 남기면 줄은 10분마다만 보니 줄 밖의 것이
+    난 자리를 늘 먼저 잡는다. 사람이 앞에서 기다리는 길(`_AT_ONCE`)과 제 차례에 뜨는 것(`in_turn`)은 빈자리를 바로 잡는다."""
+    if by == "askdraft":
+        return None
+
+    def ahead():
+        import batch            # 함수 안 — batch 가 이 모듈을 싣는다. 구동기에 빈자리가 있을 때만 온다
+        return batch.line_ahead(conn, but=iid)
+
+    def spare():
+        return [s["bg_id"] for s in tracker.sessions_for(conn, iid) if s["bg_id"] and s["bg_id"] != caller] if iid else ()
+    with driver.choosing(iid, model_of(conn, iid, by) if iid else None, keep=True):
+        return driver.full(conn, iid, model, spare, None if by in _AT_ONCE or turning() else ahead) or None
+
+
+def is_slot(why: str | None) -> bool:
+    """까닭이 구동기 쪽의 기다림인가 — 자리가 없거나(`slot_block`), 저절로 풀리는 거절이거나(`driver.paused`), 사람의 누름이 이미 그 줄에 서 있다
+    (`LINED`). 표식은 모두 `wait:api` 다."""
+    return bool(why) and why.startswith((driver.FULL_HEAD, driver.PAUSE_HEAD, LINED))
+
+
+def when(why: str | None) -> str:
+    """이 까닭으로 줄에 선 것이 언제 뜨나 — 「API 자리가 나면」, 「풀리면」, 「여유가 돌아오면」."""
+    return "여유가 돌아오면" if not is_slot(why) else "풀리면" if why.startswith(driver.PAUSE_HEAD) else "API 자리가 나면"
+
+
+def line_tag(why: str | None) -> str:
+    """이 까닭으로 줄에 설 때 다는 표식(`tracker.LINE_TAGS`)."""
+    return tracker.WAIT_API_TAG if is_slot(why) else tracker.WAIT_ACCT_TAG
+
+
+def acct_block(conn, by: str, *, iid=None, pc: str = "", now: float | None = None, model=None, caller: str = "") -> str | None:
+    """`by` 길의 자동 발사를 구동기의 자리(`slot_block`, `caller` 는 그쪽 것이다)나 계정 여유가 막으면 그 까닭, 아니면 None.
 
     활성 계정의 주간 사용 % 가 `launch.acct_floor` 이상이면 막는다 — 자동 전환이 켜져 있으면 활성 계정과 바꿀 계정 중 여유가 큰 쪽으로 판정한다
     (이슈 #20275, `acctroom` 머리글). 기준 0 은 끔이고, 스냅숏이 없거나 낡았으면
     (`acctroom.read` 가 None) 막지 않는다. `block()` 에 넣지 않는 까닭은 머리말.
 
     Claude 로 가지 않는 자동 발사(`driver.launches_claude` 가 거짓)는 막지 않는다 — 계정 여유는 Claude 의 것이다(이슈 #20632).
-    `askdraft` 같은 짧은 호출은 아직 Claude 라 그대로 막는다.
+    `askdraft` 는 Claude 로 갈 초안만 묻는다(`askdraft._stop_why`) — 설정을 안 보고 그대로 막는다.
 
-    계정은 띄울 PC 의 것이다(이슈 #20676): `iid` 를 주면 그 이슈가 뜰 PC, `pc` 를 주면 그 PC, 둘 다 없으면 관제소 PC 다."""
+    계정은 띄울 PC 의 것이다(이슈 #20676): `iid` 를 주면 그 이슈가 뜰 PC, `pc` 를 주면 그 PC, 둘 다 없으면 관제소 PC 다. `model` 은 띄울
+    모델(`driver.pick`)이고 안 주면 그 이슈가 이 길로 뜰 모델이다."""
+    if why := slot_block(conn, by, iid=iid, model=model, caller=caller):
+        return why
     if by not in ACCT_BYS:
         return None
     floor = defaults.get(conn, "launch.acct_floor")
@@ -212,8 +310,12 @@ def acct_block(conn, by: str, *, iid=None, pc: str = "", now: float | None = Non
     if room is None:
         return None
     pct, name, _age = room
-    if pct < floor or (by != "askdraft" and not driver.launches_claude(conn)):
+    if pct < floor:
         return None
+    if by != "askdraft":
+        with driver.choosing(iid, model_of(conn, iid, by) if iid else None, keep=True):
+            if not driver.launches_claude(conn, iid, model):
+                return None
     return f"{ACCT_HEAD}({f'{pc} 의 ' if pc else ''}{name} 주간 {pct}%, 기준 {floor}%)"
 
 
@@ -226,11 +328,11 @@ class Room(NamedTuple):
     resets_at: str | None
 
 
-def room_state(conn, *, now=None, pc: str = "") -> Room:
+def room_state(conn, *, now=None, pc: str = "", iid=None, model=None) -> Room:
     """계정 여유 판정 한 벌(이슈 #20485 3-2) — 예약 창 상태 줄과 `batch.resume_on_acct` 가 같이 읽는다. `acct_block` 과 같은 잣대다
-    (Claude 로 가지 않으면 기준 0 처럼 `off`). `pc` 는 세션이 뜰 작업자다."""
+    (Claude 로 가지 않으면 기준 0 처럼 `off`). `pc` 는 세션이 뜰 작업자고, `iid`·`model` 은 띄울 이슈와 모델이다(`driver.pick`)."""
     floor = defaults.get(conn, "launch.acct_floor")
-    if not floor or not driver.launches_claude(conn):
+    if not floor or not driver.launches_claude(conn, iid, model):
         return Room("off", None, "", 0, None)
     j = acctroom.judged(now=now, pc=pc)
     if j is None:
@@ -239,8 +341,8 @@ def room_state(conn, *, now=None, pc: str = "") -> Room:
 
 
 def is_acct(why: str | None) -> bool:
-    """까닭이 계정 여유 브레이크의 것인가."""
-    return bool(why) and why.startswith(ACCT_HEAD)
+    """까닭이 줄(`tracker.LINE_TAGS`)에 세우는 것인가 — 계정 여유(`acct_block`)나 구동기 쪽의 기다림(`is_slot`)이다."""
+    return bool(why) and why.startswith(ACCT_HEAD) or is_slot(why)
 
 
 def is_pin(why: str | None) -> bool:
@@ -269,14 +371,16 @@ def held_line(why: str, *, requeued: bool = True) -> str:
         return f"{HELD_HEAD} {why}"
     if not is_acct(why):
         return f"{HELD_HEAD} {why}{_HELD_TAIL}"
-    return f"{HELD_HEAD} {why}{_ACCT_TAIL if requeued else _ACCT_CALL_AGAIN_TAIL}"
+    tails = ((_ACCT_TAIL, _ACCT_CALL_AGAIN_TAIL) if not is_slot(why) else
+             (_PAUSE_TAIL, _PAUSE_CALL_AGAIN_TAIL) if why.startswith(driver.PAUSE_HEAD) else (_SLOT_TAIL, _SLOT_CALL_AGAIN_TAIL))
+    return f"{HELD_HEAD} {why}{tails[0 if requeued else 1]}"
 
 
 def held_why(line: str) -> str | None:
-    """발사 줄이 막힌 줄이면 그 까닭(꼬리 셋 다 벗긴다), 아니면 None."""
+    """발사 줄이 막힌 줄이면 그 까닭(꼬리를 벗긴다), 아니면 None."""
     if not line.startswith(HELD_HEAD):
         return None
     why = line[len(HELD_HEAD):].strip()
-    for tail in (_HELD_TAIL, _ACCT_TAIL, _ACCT_CALL_AGAIN_TAIL):
+    for tail in (_HELD_TAIL, _ACCT_TAIL, _ACCT_CALL_AGAIN_TAIL, _SLOT_TAIL, _SLOT_CALL_AGAIN_TAIL, _PAUSE_TAIL, _PAUSE_CALL_AGAIN_TAIL):
         why = why.removesuffix(tail.strip())
     return why.strip()

@@ -65,7 +65,7 @@ def test_hub_tiles_follow_subnav_order_and_keep_ttyd(monkeypatch):
     tiles = console.all_screens_fold()           # 현황 맨 아래 접힌 「모든 화면」(이슈 #2350)
     assert len(ui.GROUP) > 20                    # 모집단이 비면 이 단언은 공허하다
     for path in ui.GROUP:
-        if path in ("/projects", "/usage"):      # 메뉴 칸 없는 화면(이슈 #2348 판 2, test_menu_absorb · #20436)
+        if path in ("/projects", "/usage", "/customers"):      # 메뉴 칸 없는 화면(이슈 #2348 판 2, test_menu_absorb · #20436 · #20796)
             continue
         assert f'href="{path}"' in tiles, path
     # 외부(ttyd) 진입 타일은 home 플러그인 조각이다(이슈 #1051) — home tests 가 잰다.

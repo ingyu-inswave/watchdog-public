@@ -74,9 +74,9 @@ def test_states_icons_and_colors():
     states = {"a": _st("conn"), "b": _st("conn"), "c": _st("hostkey"), "d": _st(accepting=False)}
     h = _page(pcs.board(rows, states, NOW))
     a, b, c, d, e = (_card(h, n) for n in "abcde")
-    assert '<span class="st dg">' in a and "priority_high" in a and "닿지 않음" in a and 'class="why dg"' in a
+    assert '<span class="st dg">' in a and "priority_high" in a and "답 없음" in a and 'class="why dg"' in a
     assert "5분 점검에서 두 번 이어지면 알린다" in a
-    assert '<span class="st mut">' in b and "닿지 않음" in b and 'class="why"' in b and "알리지 않는다" in b
+    assert '<span class="st mut">' in b and "답 없음" in b and 'class="why"' in b and "알리지 않는다" in b
     assert "handyman" in c and "손볼 것" in c and "이 PC 의 호스트 키를 모른다 — bin/pc check c" in c and "10분 뒤" in c
     assert '<span class="st dg">' in c                               # 늘 켜 둔 PC 의 손볼 것은 알릴 PC 다
     assert "pause_circle" in d and "안 받는다</span>" in d and "PC 에서 닫음" in _why(d) and "pcagent.py open" in _why(d)

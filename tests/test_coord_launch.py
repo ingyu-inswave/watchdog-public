@@ -650,7 +650,7 @@ def test_role_prompt_quotes_refusal_phrases_the_gate_really_says():
     quoted = [p for line in prompt.splitlines() if line.startswith("  - 「")
               for p in re.findall(r"「([^」]+)」", line.split("→", 1)[0])]
     assert quoted == ["원장 형식 오류", "합격선이 없다", "보류 중이다", "보관 중이다", "이미 진행 중이다",
-                      "닫혔다", "위임 처분 요약 뒤에 풀린다", "계정 여유가 없다", "아직 이슈가 아니다"], "지시문의 거절 목록이 바뀌었다 — 이 기대와 launch_gate 를 같이 맞춰라"
+                      "닫혔다", "위임대기가 풀리면", "계정 여유가 없다", "아직 이슈가 아니다"], "지시문의 거절 목록이 바뀌었다 — 이 기대와 launch_gate 를 같이 맞춰라"
     fn = ast.parse(inspect.getsource(coord.launch_gate)).body[0]
     doc = fn.body[0].value if isinstance(fn.body[0], ast.Expr) else None
     literals = [n.value for n in ast.walk(fn)

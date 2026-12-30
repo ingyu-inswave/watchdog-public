@@ -1,9 +1,12 @@
 """감독과 구동기(`ar_super`·`ar_driver`·`ar_state`, 이슈 #20637) — 진짜 감독 프로세스에 가짜 OpenCode 를 물려 잰다.
 
 계약의 성질(핵심이 기대는 것)은 핵심의 `tests/test_driver_contract.py` 가 잰다. 여기는 이 구동기만의 것이다."""
+import contextlib
+import fcntl
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -18,6 +21,7 @@ import ar_helpers  # noqa: E402
 from ar_helpers import until  # noqa: E402
 
 import claude_run  # noqa: E402
+import defaults  # noqa: E402
 import driver  # noqa: E402
 import permask  # noqa: E402
 import tracker  # noqa: E402
@@ -26,6 +30,7 @@ import transcript  # noqa: E402
 import ar_box  # noqa: E402
 import ar_conf  # noqa: E402
 import ar_driver  # noqa: E402
+import ar_set  # noqa: E402
 import ar_state  # noqa: E402
 import ar_super  # noqa: E402
 
@@ -33,6 +38,7 @@ import ar_super  # noqa: E402
 @pytest.fixture
 def api(monkeypatch, tmp_path):
     monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: (True, ""))
+    ar_helpers.api_specs()
     yield ar_helpers.api_driver(monkeypatch, tmp_path)
     ar_helpers.reap()
 
@@ -239,7 +245,7 @@ def test_places_that_are_off_say_why(api, monkeypatch, tmp_path):
     site = tmp_path / "off.toml"
     site.write_text(ar_helpers.SITE + 'key_file = "/nowhere/key"\n')
     monkeypatch.setenv("WATCHDOG_SITE", str(site))
-    assert api.models() == ((), (), "", {})
+    assert api.models()[:4] == ((), (), "", {}) and "키 파일이 없다" in api.models().why
     got = api.start("안녕", "i1x1", cwd="/tmp")
     assert got.rc == 1 and "키 파일이 없다" in got.out
 
@@ -258,7 +264,7 @@ def test_model_and_effort_reach_the_supervisor(api):
     _id8, sid = start(api, model="lab/big", effort="high")
     s = ar_state.read(sid)
     assert (s["model"], s["effort"], s["cwd"]) == ("lab/big", "high", "/tmp")
-    assert api.models() == (("lab/small", "lab/big"), ("low", "high"), "lab/small",
+    assert api.models()[:4] == (("lab/small", "lab/big"), ("low", "high"), "lab/small",
                             {"lab/small": ("low", "high"), "lab/big": ("low", "high")})
 
 
@@ -403,6 +409,205 @@ def test_sweep_keeps_what_would_be_lost(api, monkeypatch, capsys):
     assert not os.path.exists(half)
     got = api.resume(made["clean"], "이어서", "/tmp")
     assert not got.ok and "치운 세션" in got.out
+
+
+HOUR = 3600 * 1000
+GB = 10 ** 9
+ERASE = ar_box.discard
+
+
+def ended(api, monkeypatch, *hours, kept=()):
+    """끝난 상자를 `hours` 시간 전에 끝난 것으로 만든다 → sid 들. `kept` 는 남길 것이 있다고 할 순번이다."""
+    sids = []
+    for n in range(len(hours)):
+        id8, sid = start(api, f"box{n}")
+        rest(api, id8)
+        api.stop(id8)
+        sids.append(sid)
+    for sid, h in zip(sids, hours):          # 감독은 뜰 때 스스로 한 번 치운다. 다 띄운 뒤에 묵힌다
+        with ar_state.edit(sid) as s:
+            s["status_at"] = ar_state.now_ms() - int(h * HOUR)
+    monkeypatch.setattr(ar_box, "fetch_back", lambda b: [])
+    monkeypatch.setattr(ar_box, "leftover", lambda b: "커밋하지 않은 것이 1개 있다" if b.sid in [sids[n] for n in kept] else "")
+    return sids
+
+
+def knob(key, value):
+    conn = tracker.connect()
+    try:
+        defaults.put(conn, key, value)
+    finally:
+        conn.close()
+
+
+def left(sids):
+    return [ar_box.exists(s) for s in sids]
+
+
+def test_sweep_uses_the_days_setting(api, monkeypatch):
+    sids = ended(api, monkeypatch, 25, 23)
+    with open(os.path.join(ar_box.load(sids[0]).work, "big"), "wb") as f:
+        f.write(os.urandom(1 << 20))
+    knob("api.box_days", "2")
+    assert ar_super.sweep() == (0, 0) and left(sids) == [True, True]
+    knob("api.box_days", "1")
+    n, freed = ar_super.sweep()
+    assert n == 1 and freed >= 1 << 20 and left(sids) == [False, True]
+
+
+def test_cap_removes_oldest_first(api, monkeypatch):
+    sids = ended(api, monkeypatch, 8, 10, 7, 9)
+    knob("api.box_gb", "5")
+    monkeypatch.setattr(ar_super, "box_size", lambda sid: 2 * GB)
+    assert ar_super.sweep() == (2, 4 * GB) and left(sids) == [True, False, True, False]
+
+
+def test_cap_never_takes_the_last_six_hours(api, monkeypatch):
+    sids = ended(api, monkeypatch, 7, 5)
+    knob("api.box_gb", "5")
+    monkeypatch.setattr(ar_super, "box_size", lambda sid: 10 * GB)
+    assert ar_super.sweep() == (1, 10 * GB) and left(sids) == [False, True]
+
+
+def test_cap_keeps_a_box_with_leftovers(api, monkeypatch, capsys):
+    sids = ended(api, monkeypatch, 30, 10, 9, 8, kept=(0, 1))      # 첫째는 날 패스가, 둘째는 상한 패스가 남긴다
+    knob("api.box_gb", "5")
+    monkeypatch.setattr(ar_super, "box_size", lambda sid: 2 * GB)
+    assert ar_super.sweep() == (2, 4 * GB) and left(sids) == [True, True, False, False]
+    assert "커밋하지 않은" in ar_state.read(sids[1])["kept"]
+    assert capsys.readouterr().err.count(f"끝난 상자 {sids[0][:8]} 을 두었다") == 1      # 한 번 본 것을 다시 보지 않는다
+
+
+def test_cap_counts_a_box_another_sweep_removed(api, monkeypatch):
+    sids = ended(api, monkeypatch, 10, 9, 8)
+    knob("api.box_gb", "5")
+    erase = ar_box.discard
+
+    def size(sid):                       # 크기를 다 잰 뒤에 다른 치우기가 가장 오래된 것을 가져갔다
+        if sid == last:
+            erase(sids[0])
+        return 2 * GB
+    last = sorted(sids)[-1]
+    monkeypatch.setattr(ar_super, "box_size", size)
+    ar_super.sweep()
+    assert left(sids) == [False, True, True]
+
+
+def test_cap_does_not_count_a_box_whose_seat_is_held(api, monkeypatch):
+    sids = ended(api, monkeypatch, 10, 9, 8, 7)
+    knob("api.box_gb", "5")
+    monkeypatch.setattr(ar_super, "box_size", lambda sid: 2 * GB)
+    with ar_state.life(sids[3]) as mine:          # 가장 새것의 감독 자리를 누가 쥐고 있다
+        assert mine
+        assert ar_super.sweep() == (1, 2 * GB)
+    assert left(sids) == [False, True, True, True]
+
+
+def test_cap_does_not_count_a_box_taken_after_it_was_measured(api, monkeypatch):
+    sids = ended(api, monkeypatch, 10, 9, 8, 7)
+    knob("api.box_gb", "5")
+    held, taken = ar_state.life(sids[0]), []
+
+    def size(sid):                       # 가장 오래된 것은 크기를 잰 뒤에 잡혔다
+        if sid == max(sids) and not taken:
+            taken.append(held.__enter__())
+        return 2 * GB
+    monkeypatch.setattr(ar_super, "box_size", size)
+    try:
+        assert ar_super.sweep() == (1, 2 * GB) and taken == [True] and left(sids) == [True, False, True, True]
+    finally:
+        held.__exit__(None, None, None)
+
+
+def test_only_one_sweep_runs_at_a_time(api, monkeypatch):
+    sids = ended(api, monkeypatch, 30)
+    with open(ar_conf.root("sweep.lock"), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        assert ar_super.sweep() == (0, 0) and left(sids) == [True]
+        assert ar_super.sweep_job() == (True, "다른 회차가 치우는 중이라 건너뛴다")
+    assert ar_super.sweep()[0] == 1 and left(sids) == [False]
+
+
+def test_sweep_does_not_run_without_its_lock(api, monkeypatch, capsys):
+    sids = ended(api, monkeypatch, 30)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(ar_conf.root("sweep.lock"))
+    os.mkdir(ar_conf.root("sweep.lock"))          # 파일로 못 연다
+    assert ar_super.sweep() == (0, 0) and left(sids) == [True] and "자물쇠를 못 열" in capsys.readouterr().err
+    ok, said = ar_super.sweep_job()
+    assert not ok and "자물쇠를 못 열" in said and left(sids) == [True]
+
+
+def test_a_box_being_woken_is_left_alone(api, monkeypatch):
+    sids = ended(api, monkeypatch, 30, 29)
+    me = os.getpid()
+    for sid, who in zip(sids, ([me, ar_state.proc_start(me), "x"], [me, "0", "x"])):     # 산 표지와 묵은 표지
+        with ar_state.edit(sid) as s:
+            s["waking"] = who
+    knob("api.box_gb", "1")
+    monkeypatch.setattr(ar_super, "box_size", lambda sid: 2 * GB)
+    assert ar_super.sweep() == (1, 2 * GB) and left(sids) == [True, False]
+
+
+def test_box_size_counts_the_rest_when_one_entry_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(ar_conf, "root", lambda *p: str(tmp_path))
+    for name in ("a", "gone", "z"):
+        (tmp_path / name).write_bytes(os.urandom(1 << 20))
+    scan = os.scandir
+
+    class Gone:
+        name = "gone"
+
+        def stat(self, **kw):
+            raise FileNotFoundError("gone")
+
+    @contextlib.contextmanager
+    def first_fails(top):
+        with scan(top) as it:
+            yield [Gone(), *(e for e in it if e.name != "gone")]
+    monkeypatch.setattr(os, "scandir", first_fails)
+    assert ar_super.box_size("sid") >= 2 << 20
+
+
+def test_sweep_job_says_when_the_cap_is_not_met(api, monkeypatch):
+    ended(api, monkeypatch, 10, kept=(0,))
+    knob("api.box_gb", "1")
+    monkeypatch.setattr(ar_super, "box_size", lambda sid: 2 * GB)
+    ok, said = ar_super.sweep_job()
+    assert ok and said.endswith(". 남긴 상자 때문에 상한을 못 맞췄다")
+
+
+def test_cap_leaves_live_sessions_and_the_caller(api, monkeypatch):
+    sids = ended(api, monkeypatch, 10, 9)
+    live8, live = start(api)
+    rest(api, live8)
+    with ar_state.edit(live) as s:
+        s["status_at"] -= 30 * HOUR
+    knob("api.box_gb", "5")
+    monkeypatch.setattr(ar_super, "box_size", lambda sid: 10 * GB)
+    assert ar_super.sweep(me=sids[0]) == (1, 10 * GB) and left([*sids, live]) == [True, False, True]
+
+
+def test_unreadable_setting_uses_last_or_factory(api, monkeypatch):
+    sids = ended(api, monkeypatch, 25)
+
+    def locked(**kw):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(tracker, "connect_ro", locked)
+    monkeypatch.setattr(ar_set, "_LAST", {"api.box_days": 7, "api.box_gb": 20})
+    assert ar_super.sweep() == (0, 0) and left(sids) == [True]
+    monkeypatch.setattr(ar_set, "_LAST", {})                       # 읽은 적이 없으면 공장값 1일
+    assert ar_super.sweep()[0] == 1 and left(sids) == [False]
+
+
+def test_sweep_job_says_what_it_did_and_fails_when_a_box_cannot_be_looked_at(api, monkeypatch):
+    sids = ended(api, monkeypatch, 30)
+    monkeypatch.setattr(ar_super, "box_size", lambda sid: 2 * GB)
+    monkeypatch.setattr(ar_box, "discard", lambda sid: (_ for _ in ()).throw(OSError(39, "Directory not empty")))
+    ok, said = ar_super.sweep_job()
+    assert not ok and "1개를 못 살폈다" in said and left(sids) == [True]
+    monkeypatch.setattr(ar_box, "discard", ERASE)
+    assert ar_super.sweep_job() == (True, "끝난 API 상자 1개를 치워 2.0GB 를 비웠다") and left(sids) == [False]
 
 
 FAKE_GIT = """#!/bin/sh

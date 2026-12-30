@@ -355,6 +355,24 @@ def test_fail_page_words():
     assert "등록한 자리: <code>/x/y</code>" in page and "/x/y" not in showroute.fail_page(folder, "gone", guest=True)
 
 
+def test_fail_page_points_at_the_reports_of_the_issue(area):
+    """못 여는 화면은 대신 볼 자리로 그 이슈의 결과 리포트와 이슈를 건다(이슈 #20827). 손님에게는 걸지 않는다."""
+    c = tracker.connect()
+    try:
+        iid = tracker.create(c, "시안", size="S")
+        c.execute("INSERT INTO issue_report(id, issue_id, title, created) VALUES(7, ?, '리포트 <1>', '2026-12-08T10:00:00')", (iid,))
+        c.commit()
+    finally:
+        c.close()
+    k = _register(area["site"], issue=iid)["key"]
+    os.rename(str(area["site"]), str(area["tmp"] / "gone"))
+    with LiveConsole() as lc:
+        s, _h, body = _inside(lc, "GET", f"/show/{k}/")
+    text = body.decode("utf-8")
+    assert s == 502 and "이 주소로는 되살리지 못했다" in text
+    assert f'href="/issues/{iid}/report/7">결과 리포트 — 리포트 &lt;1&gt; (12-08 10:00)</a>' in text and f'href="/issues/{iid}">' in text
+
+
 @pytest.mark.parametrize("why", sorted(showroute._WHY))
 def test_fail_page_for_guest_is_the_reason_only(why):
     """손님에게는 까닭 한 줄만 — 이슈 번호·이슈 링크·제목·등록한 때는 주인의 것이다(이슈 #20059 판 4)."""

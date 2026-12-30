@@ -9,6 +9,7 @@ import re
 import pytest
 
 import issue_report
+import defaults
 import todos
 import todos_model
 import tracker
@@ -57,8 +58,9 @@ def test_page_order_and_ids(conn):
     iid = _mk(conn, "할 일 이슈")
     tracker.add_todos(conn, iid, 1, [("", "보낼 것")])
     _mk(conn, "내가 함", owner="me")
+    _mk(conn, "가나은행 현장", owner="me", tags="기술지원")
     page = todos.render_page("tok")
-    marks = ['class="td-band"', "part=top", 'id="td-todo"', "part=rep", 'id="td-mine"']
+    marks = ['class="td-band"', "part=top", 'id="td-own"', 'id="td-todo"', "part=rep", 'id="td-mine"']
     at = [page.index(m) for m in marks]
     assert at == sorted(at), dict(zip(marks, at))
     assert '<div class="td-band" role="navigation" aria-label="갈래" data-k=' in page
@@ -124,7 +126,7 @@ def test_linkify_issue_number_with_particle():
 
 def test_mine_fold_line_shows_zero_counts(conn):
     """접는 줄은 보류·맡길 거리가 0 이어도 둘 다 선다(시안 index.html 의 내 차례 묶음 끝 줄). 맡길 거리 수는 위 조각이 와야 선다(이슈 #20619)."""
-    _mk(conn, "내가 할 이슈", owner="me")
+    _mk(conn, "가나은행 현장", owner="me", tags="기술지원")
     page = todos.render_page("tok")
     foot = page[page.index('id="td-mine"'):]
     foot = foot[foot.index('class="td-gfoot"'):]
@@ -179,8 +181,8 @@ def test_the_page_never_collects_the_flow(conn, monkeypatch):
 
 
 def test_band_zero_and_folded():
-    counts = {"ask": 1, "fail": 0, "stall": 0, "acct": 0, "todo": 2, "rep": 3, "mine": 0}
-    folded = {"hold_n": 6, "deferred": [{"id": 77, "iid": 1745, "title": "1단계 분류 검토"}]}
+    counts = {"ask": 1, "fail": 0, "stall": 0, "acct": 0, "own": 0, "todo": 2, "rep": 3, "mine": 0}
+    folded = {"old_n": 5, "hold_n": 6, "deferred": [{"id": 77, "iid": 1745, "title": "1단계 분류 검토"}]}
     band = todos.band_html(counts, folded)
     assert band.startswith('<div class="td-band" role="navigation" aria-label="갈래" data-k=')
     assert "<nav" not in band        # 셸의 `nav` 규칙(하단 탭)과 sheet.js 의 하단 탭 잡기를 피한다
@@ -194,6 +196,7 @@ def test_band_zero_and_folded():
     assert 'href="/issues?view=made&amp;state=hold"' in band
     assert re.search(r'<a data-give href="/delegate"[^>]*>맡길 거리</a>', band) and "미정" not in band     # 수는 위 조각이 채운다
     assert 'href="/decisions?d=77"' in band
+    assert re.search(r'<a data-old href="#td-todo-old"[^>]*>접은 할 일 <span class="num">5</span></a>', band)
     assert "data-pending" not in band
 
 
@@ -401,36 +404,71 @@ def test_no_place_head_count_uses_the_row_predicate(conn):
     assert words == 2 and m and int(m.group(1)) == words
 
 
-def test_mine_tail_line(conn):
-    """#20152 판 1 — 걷은 「내가 함」 수를 묶음 끝 줄로 잇는다(링크는 이슈 목록 「내가 할 일」 탭). 걷은 것이 없으면 줄이 없고,
-    걷은 뒤 행이 0 이어도 끝 줄이 있으면 묶음이 선다. 갈래 띠의 수는 걷은 뒤 행 수다."""
-    tail = '<a href="/issues?t=mine">직접 맡은 일 1건 — 이슈에서</a>'
+def test_own_section_before_report_todos(conn):
+    """이슈 #20787 — 직접 맡은 일과 메모에서 고른 일은 리포트 할 일 앞 「내가 할 일」에 줄로 선다. 기술지원·사람이 띄울 판은 내 차례 이슈 그대로다."""
     a = _mk(conn, "직접 맡은 일", owner="me")
     page = todos.render_page("tok")
-    assert 'id="td-mine"' in page                                    # 행 0 이어도 끝 줄로 선다
-    mine = page[page.index('id="td-mine"'):]
-    assert tail in mine and f'data-key="mine-{a}"' not in page
-    assert 'id="td-h-mine">내 차례 이슈</h2><span class="td-n num">0</span>' in mine
-    assert 'data-kinds="' in page and "mine" in re.search(r'data-zero data-kinds="([^"]*)"', page).group(1)   # 띠 수 0
+    assert 'id="td-h-own">내가 할 일</h2><span class="td-n num">1</span>' in page and 'id="td-mine"' not in page
+    assert page.index('id="td-own"') < page.index('id="td-todo"') and '<a href="/issues?t=mine">' in page
+    row = _row_html(page, f"own-{a}")
+    assert "data-close" in row and 'data-swipe-l="close"' in row
+    picked = _mk(conn, "메모에서 담은 일", tags="메모,repo:edge")
     b = _mk(conn, "가나은행 현장", owner="me", tags="기술지원")
     nolaunch = _mk(conn, "사람이 띄울", tags=tracker.NO_LAUNCH_TAG, owner="claude")
     page = todos.render_page("tok")
-    mine = page[page.index('id="td-mine"'):]
-    assert tail in mine and 'id="td-h-mine">내 차례 이슈</h2><span class="td-n num">2</span>' in mine
+    assert "메모에서 고른 일" in _row_html(page, f"own-{picked}")
     keys = [re.search(r'data-key="([^"]+)"', r).group(1) for r in _rows(page) if 'data-kind="mine"' in r]
     assert keys == [f"mine-{nolaunch}", f"mine-{b}"]
-    # 갈래 띠 — 「내 차례 이슈」 수는 걷은 뒤 행 수(2)
-    assert 'aria-label="내 차례 이슈 2건 — 그 묶음으로"' in page
-    # 걷은 것이 없으면 끝 줄이 없다
-    tracker.update(conn, a, state="done")
-    page = todos.render_page("tok")
-    assert "직접 맡은 일" not in page
+    assert 'aria-label="내가 할 일 2건 — 그 묶음으로"' in page and 'aria-label="내 차례 이슈 2건 — 그 묶음으로"' in page
 
 
-def test_mine_tail_line_absent_without_rows_or_direct(conn):
-    """걷은 것도 행도 없으면 묶음이 서지 않는다(지금과 같음)."""
+def test_no_own_or_mine_section_without_rows(conn):
     page = todos.render_page("tok")
-    assert 'id="td-mine"' not in page and "직접 맡은 일" not in page
+    assert 'id="td-mine"' not in page and 'id="td-own"' not in page
+
+
+def _fold(page, kind="todo"):
+    at = page.index(f'<details class="td-done td-old" id="td-{kind}-old"')
+    return page[at:page.index("</details>", at)]
+
+
+def test_closed_and_old_todos_fold_with_count(conn):
+    """이슈 #20787 — 닫힌 이슈의 것과 두 주 지난 것은 묶음 끝에 접힌다. 지우지 않고, 수를 말하고, 필터가 찾을 표식을 그대로 단다."""
+    live, shut = _mk(conn, "도는 이슈"), _mk(conn, "닫힌 이슈")
+    tracker.add_todos(conn, live, 1, [("", "앞에 설 것"), ("", "오래된 것")])
+    tracker.add_todos(conn, shut, 2, [("", "닫힌 것 하나"), ("", "닫힌 것 둘")])
+    front, old, s1, s2 = _todo_ids(conn)
+    _set_created(conn, old, "2026-01-01T09:00:00")
+    tracker.update(conn, shut, state="done")
+    page = todos.render_page("tok")
+    box = _fold(page)
+    assert "접은 할 일" in box and '<span class="td-n num">3</span> — 닫힌 이슈 2 · 14일 지남 1' in box
+    assert " open" not in box[:box.index(">")] and "data-wd-fgroup" in box[:box.index(">")]
+    assert [t for t in (front, old, s1, s2) if f'data-key="todo-{t}"' in box] == [old, s1, s2]
+    assert f'data-key="todo-{front}"' in page and 'data-title="닫힌 것 하나' in box
+    assert "이 이슈 할 일" in box                                            # 접힌 묶음 안에서도 모두 했다가 된다
+    assert 'id="td-h-todo">리포트 할 일</h2><span class="td-n num">1</span>' in page
+    assert '리포트 할 일 1건 — 그 묶음으로' in page and '접은 할 일 <span class="num">3</span></a>' in page
+    # 다시 연 이슈의 할 일은 앞으로 돌아온다
+    tracker.update(conn, shut, state="open")
+    assert '<span class="td-n num">1</span> — 14일 지남 1' in _fold(todos.render_page("tok"))
+
+
+def test_closed_issue_report_folds_in_fragment(conn, monkeypatch):
+    """닫힌 이슈의 안 본 리포트도 접히고, 띠가 읽는 수(`data-counts`)는 앞에 선 것만이다."""
+    live, shut = _mk(conn, "도는 이슈"), _mk(conn, "닫힌 이슈")
+    for iid in (live, shut):
+        tracker.add_report(conn, iid, "리포트", 10)
+    tracker.update(conn, shut, state="done")
+    monkeypatch.setattr(todos, "_FRAG", {})
+    rep = todos.render_fragment("tok", part="rep")
+    box = _fold(rep, "rep")
+    assert f'data-key="rep-{shut}"' in box and f'data-key="rep-{live}"' not in box and f'data-key="rep-{live}"' in rep
+    assert '"rep": 1' in todos.render_fragment("tok", part="top")
+    # 닫혀도 안 접게 두면 둘 다 앞에 선다
+    defaults.put(conn, "todos.fold_closed", "off")
+    monkeypatch.setattr(todos, "_FRAG", {})
+    assert "td-rep-old" not in todos.render_fragment("tok", part="rep")
 
 
 def test_todos_has_row_find_bar_and_row_attrs(conn):
@@ -438,6 +476,7 @@ def test_todos_has_row_find_bar_and_row_attrs(conn):
     iid = _mk(conn, "할 일 이슈 <b>")
     tracker.add_todos(conn, iid, 1, [("메일 발송", "회신 초안을 보낸다 https://x.test/a")])
     _mk(conn, "내가 함", owner="me")
+    _mk(conn, "가나은행 현장", owner="me", tags="기술지원")
     page = todos.render_page("tok", q="메일")
     assert '<div class="td" data-wd-rows>' in page
     band = page[page.index('class="td-band"'):page.index('<div class="td-empty"')]

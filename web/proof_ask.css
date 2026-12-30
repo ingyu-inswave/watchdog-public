@@ -1,0 +1,26 @@
+/* 확인자 띄우기 화면(이슈 #20731, `proof_page.render`) — 꼴은 비밀값 화면(web/secret.css)을 따르고 여기는 발사문 상자와 판정 줄만 더한다.
+   폰은 발사문을 접어 두고, 다 펼친 뒤에야 띄우는 단추가 선다. 넓은 창은 처음부터 다 보인다. */
+.pa .sec-warn{margin:0 0 12px;color:var(--text)}
+.pa .sec-warn .msr{color:var(--warn)}
+.pa-box{margin:6px 0 12px}
+.pa-box pre{margin:0;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--text);
+  font:calc(13px * var(--uz, 1))/1.6 var(--term-mono,ui-monospace,monospace);white-space:pre-wrap;overflow-wrap:anywhere}
+/* 접기 칸과 펴기 단추는 폰에만 있다 — `.btn` 의 display 를 이기게 `.pa` 를 앞에 둔다. 넓은 창의 Tab 차례에도 안 든다 */
+.pa .pa-on,.pa .pa-more{display:none}
+.pa-v{margin:0;padding:0;list-style:none}
+.pa-v li{padding:10px 0;border-top:1px solid var(--border)}
+.pa .pa-v p{margin:0}
+.pa .pa-v p+p{margin-top:4px}
+.pa>.pill{display:inline-block;margin-bottom:8px}
+.pa details{margin-top:8px}
+.pa details>summary{min-height:32px;cursor:pointer;color:var(--muted);font-size:calc(14px * var(--uz, 1))}
+@media (max-width:767px){
+  .pa .pa-on{display:block;position:absolute;opacity:0;pointer-events:none}
+  .pa .pa-on:not(:checked)~.pa-box pre{max-height:38vh;overflow:hidden}
+  .pa .pa-on:not(:checked)~.pa-more{display:flex;box-sizing:border-box;width:100%;min-height:44px;justify-content:center}
+  .pa .pa-on:not(:checked)~.sec-go .pa-press{display:none}
+  .pa .pa-on:focus-visible~.pa-more{outline:2px solid var(--accent);outline-offset:2px}
+  .pa details>summary{min-height:44px;padding:10px 0;box-sizing:border-box}
+}
+/* 이슈 번호는 좁아 손가락 폭을 옆으로도 준다(`.sec-i` 는 위아래만 준다) */
+@media (pointer:coarse){.pa .sec-i{padding:12px 15px;margin:-12px -15px}}

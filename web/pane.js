@@ -21,6 +21,7 @@
     return u;
   }
   function pathOf(url){ return rel(url).split(/[?#]/)[0]||'/'; }
+  function aroundNo(url){ var m=/^\/issues\/(\d+)\/around$/.exec(pathOf(url));return m?m[1]:null; }   /* 이슈 둘레(#20806) 주소의 가운데 번호 */
   function menuPath(m){ return typeof m==='string'?m:(m&&m[0])||''; }   /* 경로 목록이든 [경로,이름,아이콘] 행이든 */
 
   /* 칸 열쇠(판단 4·27) — `desk.screen_key` 와 같은 규칙: 이슈 한 건(`/issues/<번호>…`)은 'issue', 정확히 `/` 는 '/issues'(#20145 판 2),
@@ -44,10 +45,10 @@
     return /^\/(code\/[^\/]+\/[^\/]+\/preview|issues\/\d+\/report\/\d+\/a|show\/[^\/]+|screen\/[^\/]+\/[0-9a-f]{40}|offsite)\//.test(pathOf(url));
   }
 
-  /* 탭 이름 — 이슈 한 건은 '#<번호>', 메뉴 열쇠는 메뉴 이름(rows: [경로,이름,아이콘]), 그 밖은 앱 주소 */
+  /* 탭 이름 — 이슈 한 건은 '#<번호>', 그 그림(이슈 둘레, #20806)은 '#<번호> 둘레', 메뉴 열쇠는 메뉴 이름(rows: [경로,이름,아이콘]), 그 밖은 앱 주소 */
   function labelOf(url, rows){
     var m=ISSUE_RE.exec(pathOf(url));
-    if(m)return '#'+m[1];
+    if(m)return '#'+m[1]+(aroundNo(url)?' 둘레':'');
     var key=keyOf(url, rows);
     for(var i=0;i<(rows||[]).length;i++)if(rows[i]&&rows[i][0]===key)return rows[i][1];
     return rel(url);
@@ -118,7 +119,7 @@
     return r;
   }
 
-  WP.pure={rel:rel, pathOf:pathOf, menuPath:menuPath, keyOf:keyOf, apart:apart, labelOf:labelOf, anchorOf:anchorOf, anchorEl:anchorEl,
+  WP.pure={rel:rel, pathOf:pathOf, aroundNo:aroundNo, menuPath:menuPath, keyOf:keyOf, apart:apart, labelOf:labelOf, anchorOf:anchorOf, anchorEl:anchorEl,
            unwindCore:unwindCore};
 
   /* ── 갈고리 — 칸 창(w)을 받아 부를 때만 만진다 ── */

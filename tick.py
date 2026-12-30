@@ -322,7 +322,46 @@ def _superseded_by_close(issue_id, now=None):
         return False
 
 
-def check_quiet_release(conn, now=None, emit_fn=None):
+STUCK_ASK_S = 60        # 아침에 막힌 이슈를 콘솔에 물을 때의 시한 — 하루 한 번이고, 서버가 바쁘면 판정이 20초를 넘는다
+STUCK_LINES = 3         # 알림 본문에 한 줄씩 적는 「내가 풀 것」의 수
+
+
+def _stuck_checked(data):
+    """`/issues/stuck.json` 의 답(`stucksheet.as_json`) 그대로 — 다른 프로세스가 지은 글이라 꼴이 어긋나면 던진다."""
+    me, counts = data["me"], (data["asks"], data["auto"])
+    if (not isinstance(me, list) or any(type(c) is not int for c in counts)
+            or not all((x["iid"] is None or type(x["iid"]) is int) and isinstance(x["short"], str) and x["short"] for x in me)):
+        raise ValueError("막힌 이슈 답의 꼴이 다르다")
+    return data
+
+
+def stuck_now():
+    """콘솔에 막힌 이슈를 묻는다 — tick 은 세션 목록이 없는 딴 프로세스라 스스로 못 가른다. 못 물으면(시한, 503, 거절, 다른 꼴)
+    stderr 한 줄과 None."""
+    try:
+        with config.cli_request("tick", "/issues/stuck.json", timeout=STUCK_ASK_S) as r:
+            return _stuck_checked(json.loads(r.read().decode("utf-8")))
+    except Exception as e:  # noqa: BLE001 — 아침 알림은 옛 꼴로라도 가야 한다
+        print(f"[watch] 막힌 이슈를 못 물었다: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
+def _stuck_note(data, night):
+    """「내가 풀 것」 알림의 (제목, 본문 줄들). 내가 풀 것이 없으면 None. `night` 는 밤사이에 막힌 알림 수다. 폰에는 원장의 본문이
+    아니라 요지가 가서(`notify.shape_note`) 줄 묶음을 요지로도 준다 — 이 알림만 폰에 여러 줄이다(결정 20795.3)."""
+    me = _stuck_checked(data)["me"]
+    if not me:
+        return None
+    lines = [x["short"] if x["iid"] is None else f"#{x['iid']} {x['short']}" for x in me[:STUCK_LINES]]
+    if len(me) > STUCK_LINES:
+        lines.append(f"그 밖 {len(me) - STUCK_LINES}건")
+    tail = [f"{label} {c}건" for label, c in (("답할 결정", data["asks"]), ("밤사이 알림", night)) if c]
+    if tail:
+        lines.append(" · ".join(tail))
+    return f"내가 풀 이슈 {len(me)}건", tuple(lines)
+
+
+def check_quiet_release(conn, now=None, emit_fn=None, stuck_fn=None):
     """조용시간 → 평시 전이 때 한 번만, 억제분 건수를 digest 로.
 
     전이로만 낸다 — 매 tick 내면 아침 내내 같은 알림이 반복된다. 억제분이
@@ -334,7 +373,15 @@ def check_quiet_release(conn, now=None, emit_fn=None):
     알림함만으로 받는 행은 `gate='lane'` 이라 애초에 안 센다. 요약은 센 행들의 갈래 가운데 가장 앞을 따른다(`lane=`).
 
     아직 열린 권한 요청의 행도 안 센다 — 그 요청은 같은 회차에 제 알림이 따로 나간다(`check_perm_asks`). 밤에 막힌 `mainfix` 알림도
-    같은 이슈의 막힘 알림이 나갔으면(`check_repairs`) 안 센다. 남는 것이 없으면 묶음도 없다."""
+    같은 이슈의 막힘 알림이 나갔으면(`check_repairs`) 안 센다. 남는 것이 없으면 묶음도 없다.
+
+    설정 `stuck.morning` 이 「싣는다」면 이 전이에서 콘솔에 막힌 이슈를 묻는다(`stuck_fn`, 이슈 #20795). 「내가 풀 것」이 있으면 밤사이 수가
+    0 이어도 그 알림으로 갈아 보낸다. 없거나, 못 물었거나, 글을 짓다 던지면 옛 묶음 그대로다.
+
+    `notify.quiet_last` 는 묻고 글을 지은 뒤, 보내기 바로 앞에서 내린다(보낼 것이 없어도 내린다). 콘솔에 묻는 데 60초까지 걸려,
+    먼저 내리면 그 사이 끊긴 tick 이 그날 아침 알림을 잃는다. 내리기는 `tracker.setting_swap` 이라 내린 tick 하나만 보낸다 —
+    타이머의 oneshot 유닛은 겹쳐 돌지 않지만 `tick.py` 에는 제 잠금이 없어 손으로 돌리면 겹친다."""
+    import defaults
     import retract
     emit = emit_fn or notify.emit
     at = now or datetime.datetime.now().isoformat(timespec="seconds")
@@ -343,10 +390,10 @@ def check_quiet_release(conn, now=None, emit_fn=None):
     end = notify._hm(pref["quiet_to"], 0)
     quiet_now = notify.in_quiet(notify._hm(at[11:16], 0), start, end)
     was = tracker.setting_get(conn, "notify.quiet_last", "0") == "1"
-    if quiet_now != was:
-        # 값이 바뀔 때만 쓴다 — 매 tick setting_set 을 부르면 5분마다 tracker.db
-        # 를 여는 writer 가 하나 더 생긴다(WAL 이라 치명적이진 않지만 공짜도 아니다).
-        tracker.setting_set(conn, "notify.quiet_last", "1" if quiet_now else "0")
+    # 값이 바뀔 때만 쓴다 — 매 tick setting_set 을 부르면 5분마다 tracker.db
+    # 를 여는 writer 가 하나 더 생긴다(WAL 이라 치명적이진 않지만 공짜도 아니다).
+    if quiet_now and not was:
+        tracker.setting_set(conn, "notify.quiet_last", "1")
     if quiet_now or not was:
         return
     since = (datetime.datetime.fromisoformat(at)
@@ -363,6 +410,20 @@ def check_quiet_release(conn, now=None, emit_fn=None):
         " AND n.issue_id=notification.issue_id AND n.url=notification.url)) GROUP BY lane",
         (since, *sargs, *own, retract.REPAIR_HEAD + "%", since)).fetchall()
     n = sum(r["c"] for r in got)
+    note = None
+    try:
+        if defaults.get(conn, "stuck.morning") == "1":
+            data = (stuck_fn or stuck_now)()
+            note = None if data is None else _stuck_note(data, n)
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 막힌 이슈 알림을 못 지었다: {type(e).__name__}: {e}", file=sys.stderr)
+    if not tracker.setting_swap(conn, "notify.quiet_last", "1", "0"):     # 겹쳐 돈 tick 이 먼저 내렸다
+        return
+    if note:
+        title, lines = note
+        emit(kind="quiet_digest", title=title, body="\n".join(lines), url=f"{config.OPS_SVC_BASE}/issues/stuck", tags=["mailbox"],
+             lane="ask", about=title, gist=lines)
+        return
     if not n:
         return
     emit(kind="quiet_digest", title=f"밤사이 {n}건", body="조용시간에 막힌 알림이 있다",
@@ -577,7 +638,7 @@ def check_notice_digest(conn, now=None, emit_fn=None):
     안 내고 `digest_since` 만 지금으로 옮긴다 — 그동안의 밤 행은 밤사이 묶음(`check_quiet_release`)이 세므로, 낮 묶음을
     되살린 첫 칸이 그 행을 다시 쓸어 담으면 안 된다.
     요약 알림은 묶은 행들의 갈래 가운데 가장 앞(`notify.LANES` 차례)을 따른다(`lane=`) — 할 일만 남은 묶음은 `result` 다(공장값 조용히 — 판 1 이 낮 묶음 요약을 소리 없이 보낸 것을 지킨다).
-    남은 할 일(이슈 #1478, `human_todo`)이 있으면 묶음 본문 첫 줄에 「리포트 할 일 N건」을 붙이고, 쌓인 알림이 0건이어도
+    앞에 선 할 일(이슈 #1478, `human_todo` — 접은 것은 뺀다, #20787)이 있으면 묶음 본문 첫 줄에 「리포트 할 일 N건」을 붙이고, 쌓인 알림이 0건이어도
     할 일이 있으면 그날 첫 칸에만 그 줄로 묶음 한 건(링크 `/todos`)을 낸다. 묶음이 쉬는 동안은 이 줄도 쉰다.
     이 갈래는 tick 마다 설정 한 칸을 쓴다."""
     emit = emit_fn or notify.emit
@@ -633,12 +694,14 @@ def _todo_digest_line(conn, at):
     """(남은 수, 낮 묶음 머리 줄) — 줄은 「리포트 할 일 N건」에 하루 넘은 것이 있으면 「(하루 넘은 M)」(이슈 #1478).
     없거나 못 세면 (0, '')."""
     try:
-        n = tracker.open_todo_count(conn)
+        import todos_model
+        rows = todos_model.front_todos(conn, datetime.datetime.fromisoformat(at))     # 화면의 앞에 선 것만(이슈 #20787)
+        n = len(rows)
         if not n:
             return 0, ""
         day_ago = (datetime.datetime.fromisoformat(at)
                    - datetime.timedelta(days=1)).isoformat(timespec="seconds")
-        old = tracker.open_todo_count(conn, older_than=day_ago)
+        old = sum(1 for r in rows if r["created"] < day_ago)
     except Exception as e:  # noqa: BLE001 — 할 일 줄 때문에 묶음이 멈추면 안 된다
         print(f"[watch] 남은 할 일 세기 실패: {e}", file=sys.stderr)
         return 0, ""
@@ -816,6 +879,13 @@ def main(now=None):
             conn.close()
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 비밀값 지우기 실패: {type(e).__name__}: {e}", file=sys.stderr)
+    # 시한 넘긴 확인자 끝내기와, 띄우고 답을 못 적은 카드에 답 적기(이슈 #20731) — 화면이나 상자가 안 물으면 여기서만 된다.
+    try:
+        import proofask
+        if n := proofask.sweep():
+            print(f"[watch] 시한 넘긴 확인자 {n}건 끝냄", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 확인자 끝내기 실패: {type(e).__name__}: {e}", file=sys.stderr)
     # 일 끝남 그물(이슈 #20134 판 B) — 닫기 처리기 밖의 닫기 길(동기화·관리인·화면 상태 바꾸기)로 일이 끝났을 때 「일 끝남」을
     # 보낸다. 같은 세대(다시 열림)는 dedup 이 막는다. 자리는 조용시간 digest 앞이다(계획서 Task 7). 실패가 감시기를 죽이면 안 된다.
     try:

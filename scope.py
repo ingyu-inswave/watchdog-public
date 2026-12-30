@@ -99,14 +99,15 @@ OTHER_REPO = ("/code", "/code-inbox", "/secretary", "/api")
 _PLUGIN_OTHER = []
 _PREFIX_RE = re.compile(r"^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$")
 
-# 범위를 따라가는 세 화면(앱 경로, 그 아래 포함) — `ui.SCOPE_FOLLOW` 의 정본(scope 는 ui 를 못 부른다). 이 경로의 `repo=` 는 탭 범위라
+# 범위를 따라가는 화면들(앱 경로, 그 아래 포함) — `ui.SCOPE_FOLLOW` 의 정본(scope 는 ui 를 못 부른다). 이 경로의 `repo=` 는 탭 범위라
 # 플러그인이 `repo=` 를 다른 뜻으로 읽는 경로로 가져가지 못한다(`check_prefix`).
-FOLLOW = ("/issues", "/decisions", "/merge", "/rules", "/talk")      # 규칙 `/rules` 는 이슈 #20293, 대화 `/talk` 는 #20544 가 더했다
+# 규칙 `/rules` 는 이슈 #20293, 대화 `/talk` 는 #20544, 이슈 화면의 탭 「최근 2주」 `/river` 는 #20806 이 더했다
+FOLLOW = ("/issues", "/decisions", "/merge", "/rules", "/talk", "/river")
 
 
 def check_prefix(prefix):
     """`repo=` 를 다른 뜻으로 읽는 경로 접두로 받을 수 있나 — 아니면 ValueError. 접두는 `/` 로 시작하고 `/` 로 끝나지 않는 앱 경로(빈칸 없는
-    마디들)이고, 따라가는 세 화면(`FOLLOW`)과 그 아래가 아니다. 등록부(`plugin_registry.Reg.scope_skip`)와 `add_other_repo` 가 같이 부른다."""
+    마디들)이고, 따라가는 화면(`FOLLOW`)과 그 아래가 아니다. 등록부(`plugin_registry.Reg.scope_skip`)와 `add_other_repo` 가 같이 부른다."""
     if not (isinstance(prefix, str) and _PREFIX_RE.match(prefix)):
         raise ValueError(f"접두는 / 로 시작하고 / 로 끝나지 않는 앱 경로다: {prefix!r}")
     if any(prefix == f or prefix.startswith(f + "/") for f in FOLLOW):
@@ -126,7 +127,7 @@ _ACTION_REPO = re.compile(r"^/(merge/resume|issues/[^/]+/merge-request)$")
 
 # 플러그인이 더한 「따라가는 화면」(이슈 #20183 판 3 — `reg.scope_follow`) — [(앱 경로, 사람이 읽는 이름)]. 화면이 제 첫 값을 보는 저장소로
 # 정하고 고르개의 `wd:scope` 를 듣는 것은 그 화면 몫이다. 여기 든 경로는
-# 고르개 판 「따라가는 화면: …」 줄에 이름이 든다(`scope_picker.follows_text`). `FOLLOW` 에는 넣지 않는다 — 그 셋은 서버가 본문을 거르고
+# 고르개 판 「따라가는 화면: …」 줄에 이름이 든다(`scope_picker.follows_text`). `FOLLOW` 에는 넣지 않는다 — 그 화면들은 서버가 본문을 거르고
 # 잠시 보기 띠가 서는 화면이고, 플러그인 화면은 제 스크립트가 따라간다. 사외 길에서 이 경로의 `repo=` 는 다른 화면처럼 탭 범위다.
 _PLUGIN_FOLLOW = []
 

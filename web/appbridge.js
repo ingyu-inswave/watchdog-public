@@ -19,6 +19,9 @@
       실제로 나갔을 때 작성 칸들이 부른다. 앱에 `{wd:1, name:"share", act:"sent"}` 를 보내 들고 있던 것을 비우고, 대화면 `POST /app/share/sent` 로 보낸 기록을 남기고, 적은
       것을 지운다. 앱이 그새 다른 공유를 들었으면(`no` 가 다르다) 앱에는 말하지 않는다 — 새것이 지워진다. 넣은 자리에 닿은 뒤의 마무리 둘도 한다: 첨부 폼
       (`form[data-share-at]`)의 파일 칸에 `share:file` 을 넣고 접이를 편다(올리기는 사람이 누른다), 대화의 글 칸에 커서를 한 번 둔다.
+   ⑥ 앱이 들려주면(`wdNative.say === true`, 이슈 #20349) `window.wdSay = {can(cb), say(text, rate, on), stop()}` 를 낸다 — 앱의 웹뷰에는 `speechSynthesis` 가 없다. 앱은 답을
+      `window.wdSayBack({id, ev, why})` 로 부른다. `ev:"away"` 는 말하기와 상관없이 그 관제소가 다른 화면에 덮였다는 소식이고, 맨 위 창의 `wdaway` 사건으로 낸다. 앱이 맨 위 창만 부르므로 맨 위 문서에만 서고, 음성 대화(web/talkvoice.js)는 칸(iframe)이어도 맨 위 창의 것을 쓴다. 값이 없는
+      옛 앱이면 둘 다 없다. 약속은 plans/2026-12-29-voice-talk-20349-plan.md 「화면과 앱의 약속」이다.
    맨 위 문서는 셋이다 — 보통 화면(셸 번들), 폰 단계 껍데기(`stageshell`)와 데스크톱 셸(`desk`)은 이 파일을 따로 싣는다. 껍데기의 빠른 액션은
    칸(iframe) 문서가 그리므로, 칸 문서도 맨 위 창의 `wdNative` 와 다리를 쓴다. 맨 위가 다른 출처면 읽을 때 던지고, 그때는 앱이 아닌 것으로 본다.
    칸이 아직 안 그려졌거나 앱이 주입을 늦게 하면 문서가 다 읽힌 뒤에 한 번 더 본다. */
@@ -345,8 +348,46 @@
     if(!r||r.typed||!/^(\d+|newtalk|newissue)$/.test(r.to||'')||!e.target||e.target.tagName!=='TEXTAREA')return;
     r.typed=1;jot(r);post({name:'share',act:'type'});
   }
+  /* ── 들려주기 ── 한 번에 하나다: `say` 는 앞의 말을 끊는다(앱이 끊는다). 지금 부른 `id` 가 아닌 답은 버린다. `can` 은 한 번만 답하고 3초 안에 안 오면 거짓이다 */
+  var PROBE_MS=3000,probes=[],saying=null,sayN=0,sayTag=Math.random().toString(36).slice(2,10),mouth=null;
+  function sayId(){return 's'+sayTag+(++sayN);}
+  function canSay(cb){
+    if(!bridge()){cb(false);return;}
+    var p={id:sayId(),cb:cb};
+    p.t=setTimeout(function(){probed(p.id,false);},PROBE_MS);
+    probes.push(p);
+    post({name:'say',act:'probe',id:p.id});
+  }
+  function probed(id,v){
+    var p=probes.filter(function(x){return x.id===id;})[0];
+    if(!p)return;
+    probes=probes.filter(function(x){return x!==p;});
+    clearTimeout(p.t);
+    p.cb(v);
+  }
+  function saySay(text,rate,on){
+    if(!bridge()){saying=null;if(on&&on.error)on.error('bridge');return;}
+    saying={id:sayId(),on:on||{}};
+    post({name:'say',act:'say',id:saying.id,text:String(text),rate:rate});
+  }
+  function sayStop(){if(!saying)return;saying=null;post({name:'say',act:'stop'});}
+  function sayBack(o){
+    var ev=o&&o.ev,s=saying;
+    if(ev==='away'){window.dispatchEvent(new Event('wdaway'));return;}
+    if(ev==='ready'||ev==='none'){probed(o.id,ev==='ready');return;}
+    if(!s||!o||o.id!==s.id||(ev!=='start'&&ev!=='end'&&ev!=='error'))return;
+    if(ev!=='start')saying=null;
+    if(s.on[ev])s.on[ev](ev==='error'?String(o.why||''):undefined);
+  }
+  function voice(){
+    var v=false;
+    try{v=T===window&&app()&&T.wdNative.say===true;}catch(e){}
+    if(v){window.wdSay=mouth=mouth||{can:canSay,say:saySay,stop:sayStop};window.wdSayBack=sayBack;}
+    else if(mouth){delete window.wdSay;delete window.wdSayBack;}
+  }
   function start(){
     news();
+    voice();
     if(!app()){recording(false);off();return;}
     if(!window.wdShare)window.wdShare={sent:shareSent};
     shareLand();

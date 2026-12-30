@@ -83,6 +83,13 @@ def _roomy_soft(monkeypatch):
                         tuple(c._replace(soft_ms=max(c.soft_ms, 5000)) for c in searchstream.CONTRIBUTORS))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_gens(monkeypatch):
+    """낡은 요청 표식(`cid` → 가장 큰 `gen`)은 프로세스 전역이라, 같은 `cid` 를 더 큰 `gen` 으로 쓴 시험이 먼저 돌면 뒤 시험이
+    204 를 받는다. xdist 의 `worksteal` 은 파일 안의 차례를 지키지 않는다(이슈 #20797, 큐 3526)."""
+    monkeypatch.setattr(search, "_GENS", {})
+
+
 def _fake(name, fn, soft_ms=1000):
     return searchstream.Contributor(name, soft_ms, fn)
 

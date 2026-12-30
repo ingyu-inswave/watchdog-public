@@ -6,7 +6,7 @@
 세션 없는 짧은 부름(`ar_short`, 이슈 #20643)의 `sid` 는 `SHORT` 뒤에 무엇을 시켰는지다(`short:triage`). 세션 id 가 아니므로 이슈나 세션을
 찾기 전에 `short_what` 으로 가른다.
 
-`sid` 만 적고 이슈는 읽는 쪽이 찾는다. 이슈 삭제 훅은 두지 않는다: 이슈를 지워도 나간 돈은 남는다.
+`sid` 만 적고 이슈는 읽는 쪽이 찾는다. `side-run` 의 일꾼은 제 `sid` 로 적히고, 이슈는 부른 쪽에서 찾는다(`ar_state.payer`). 이슈 삭제 훅은 두지 않는다: 이슈를 지워도 나간 돈은 남는다.
 """
 import math
 import sqlite3
@@ -162,6 +162,19 @@ def read(conn, since, until):
             return []
         raise
     return [Bucket(*r) for r in rows]
+
+
+SPENT = "SELECT SUM(usd) FROM llm_call WHERE at >= ?"
+
+
+def spent(conn, since):
+    """`since`(UTC `Z` 글)부터 쓴 돈. 금액을 모르는 부름은 안 든다. 표가 없으면 0 이고, 그 밖의 `sqlite3.Error` 는 던진다."""
+    try:
+        return conn.execute(SPENT, (since,)).fetchone()[0] or 0.0
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return 0.0
+        raise
 
 
 def total(buckets):

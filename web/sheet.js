@@ -589,11 +589,12 @@
   }
   /* 뒤로 가기가 내려앉은 칸이 이 시트의 칸(`esqSheet`)이면 그 위에 쌓였던 남의 칸(폰 검색 창 `{sw:1}` — 0건 줄 단추가
      시트 위에 연다)이 걷힌 것이다 — 시트는 그대로 둔다(이슈 #20007 판 3: 검색 창을 닫으면 대화 목록 시트까지 닫혔다) */
-  window.addEventListener('popstate', function(){
+  window.addEventListener('popstate', function(e){
     if (backing) { backing = false; return; }
     if (hist && isOpen()) { if (stepBack()) return; if (history.state && history.state.esqSheet) return; closeSheet('pop'); return; }
     if (stale && swapped()) { stale = 0; return; }
-    if (stale && !isOpen()) { var n = stale; stale = 0; rewind(n); }
+    if (stale && window.wdSecWin && window.wdSecWin.holds()) return;      /* 조수 창의 칸이 걷힌 것이고 그 밑은 탭의 칸이다 — 남은 칸은 그대로 둔다(이슈 #20835) */
+    if (stale && !isOpen()) { var n = stale; stale = 0; e.wdStep = true; rewind(n); }      /* 표지 — 조수 창이 같은 popstate 에 또 물러서지 않게 */
   });
   function openGroup(gpath){ return openSheet(groupHtml(gpath), gpath); }
   function openAll(){ return openSheet(allHtml(), null); }

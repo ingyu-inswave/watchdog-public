@@ -1013,6 +1013,30 @@ def test_load_all_collects_plugin_places_into_the_ledger(tmp_path):
     assert by["pp-cache"]["source"] == "plugin:pp" and by["pp-cache"]["max_gb"] == 2
 
 
+def test_a_bad_place_is_caught_when_the_console_loads_and_when_the_ledger_is_built(tmp_path):
+    """콘솔 밖 싣기는 자리 검사를 `retention` 종류를 넣을 때까지 미룬다 — 다른 종류만 읽는 프로세스는 걸리지 않는다."""
+    d = tmp_path / "plugins" / "badplace"
+    d.mkdir(parents=True)
+    (d / "plugin.py").write_text(
+        "def register(reg):\n"
+        "    reg.retention('bad-cache', {'label': '캐시', 'path': '/tmp/bad-cache', 'disposal': '버리기'})\n",
+        encoding="utf-8")
+    at = str(tmp_path / "plugins")
+    assert ("badplace", "ticks") in plugin_registry.load_headless(("ticks",), env={}, plugins_dir=at)
+    assert plugin_registry.load_headless(("retention",), env={}, plugins_dir=at) == []
+    assert "disposal" in plugin_registry.HEADLESS_FAILED[("badplace", "retention")]
+    assert not [k for _p, k, _s in plugin_registry.RETENTIONS if k == "bad-cache"]
+    console = tmp_path / "console" / "badconsole"          # 콘솔의 싣기는 지금처럼 등록 때 재서 그 플러그인을 끈다
+    console.mkdir(parents=True)
+    (console / "plugin.py").write_text((d / "plugin.py").read_text(encoding="utf-8"), encoding="utf-8")
+    import routes
+    host = plugin_registry.Host(route=lambda p, n: None, tables={"GET": routes.Registry(), "POST": routes.Registry()},
+                                check_menu=lambda i: None, add_menu=lambda i: None,
+                                register_sinks=lambda p: None, providers={})
+    res = plugin_registry.load_all(host, plugins_dir=str(tmp_path / "console"), env={}, configured=None)
+    assert [r.state for r in res] == ["failed"] and "disposal" in res[0].reason
+
+
 def test_retention_is_a_headless_kind():
     assert "retention" in plugin_registry.HEADLESS_KINDS
 

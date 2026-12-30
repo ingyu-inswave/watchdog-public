@@ -1,6 +1,6 @@
 """#1963 판 2 Task 3 — 띄움 막기(설계 6.3).
 
-「등록만」으로 만든 이슈(표식 `hold:no-launch`·`위임대기`)는 다음 위임 처분 요약 뒤에 풀릴 때까지 어느 자동 길로도
+「등록만」으로 만든 이슈(표식 `hold:no-launch`·`위임대기`)는 저녁에 알린 다음 날 아침 풀릴 때까지 어느 자동 길로도
 뜨지 않고, 세션 CLI(`issue-launch`)의 손 발사도 서버가 거절한다. 사람(web)이 손으로 띄우면 두 표식이 떨어지고
 `[위임 되돌림]` 줄 하나가 남는다. 이슈 정리자는 그 이슈를 후보로 안 보고, 맡길 거리에는 선다."""
 import pytest
@@ -59,7 +59,7 @@ def test_cli_manual_launch_of_held_issue_is_refused(conn, held_issue, fake_run):
     tracker.set_src("cli", "issue-launch", "abcd1234")
     code, body, loc = issues.handle_session_launch(held_issue, {"skip_perms": ["1"], "pf_force": ["1"]})
     assert code == 409 and loc == ""
-    assert "위임 처분 요약" in body and "사람이 이슈 화면에서 띄우면 풀린다" in body
+    assert "다음 날 아침 풀린다" in body and "사람이 이슈 화면에서 띄우면 풀린다" in body
     row = tracker.get(conn, held_issue)
     assert row["state"] == "open" and fake_run == []
     assert {tracker.NO_LAUNCH_TAG, disposition.HOLD_TAG} <= set(_tags(conn, held_issue))
@@ -153,7 +153,7 @@ def test_session_caller_verdict_on_held_issue_is_refused(conn, held_issue, fake_
     """「맡기기」는 사람 손의 되돌림이다 — 세션이 같은 라우트를 부르면 아무것도 쓰기 전에 409 다."""
     _session_hand(hand, monkeypatch)
     code, html, loc = delegate_view.handle_give(held_issue, {})
-    assert code == 409 and loc == "" and "위임 처분 요약" in html
+    assert code == 409 and loc == "" and "다음 날 아침 풀린다" in html
     row = tracker.get(conn, held_issue)
     assert row["owner"] == "" and row["state"] == "open" and fake_run == []
     assert {tracker.NO_LAUNCH_TAG, disposition.HOLD_TAG} <= set(_tags(conn, held_issue))
@@ -197,7 +197,7 @@ def test_session_followup_on_held_issue_is_refused(conn, held_issue, fake_run, s
     n_before = conn.execute("SELECT COUNT(*) FROM issue_task").fetchone()[0]
     logs_before = len(tracker.logs(conn, held_issue))
     code, text = issues.handle_handoff_api(held_issue, "잔여", "상세", bg="abcd1234")
-    assert code == 409 and "위임 처분 요약" in text
+    assert code == 409 and "다음 날 아침 풀린다" in text
     assert conn.execute("SELECT COUNT(*) FROM issue_task").fetchone()[0] == n_before
     assert len(tracker.logs(conn, held_issue)) == logs_before and fake_run == []
     assert {tracker.NO_LAUNCH_TAG, disposition.HOLD_TAG} <= set(_tags(conn, held_issue))

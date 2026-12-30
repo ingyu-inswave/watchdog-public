@@ -21,10 +21,10 @@ FRI_LATE = "2026-08-21T23:50:00"    # 그날 슬롯이 전부 지난 시각
 MON_LATE = "2026-08-24T23:55:00"    # 평일 잡이 전부 차례인 시각
 DAY_BRIEFING = ("day-open", "day-close")
 # 월요일 밤에 차례가 오는 잡 — 이 플러그인의 평일 잡 셋과 핵심의 평일 잡 둘, 월요일 잡(보류 재고·위임 처분 표본 대조),
-# 매일 잡(판 깨우기·위임 처분 요약), 이 플러그인의 월요일 잡(오래된 초안 정리).
+# 매일 잡(판 깨우기·세션이 정한 것), 이 플러그인의 월요일 잡(오래된 초안 정리).
 # 목요일 잡(주간보고)과 금요일 잡(효과 측정)은 안 뜬다. 파생이 아니라 리터럴이다.
 MONDAY = ("day-open", "day-close", "mail-draft-stale", "issue-triage", "issue-steward",
-          "hold-review", "pan-wake", "dispose-digest", "dispose-sample", "mail-draft-prune",
+          "hold-review", "pan-wake", "dispose-digest", "dispose-release", "dispose-sample", "mail-draft-prune",
           "retention-measure", "secretary-renew", "secretary-swap", "console-copy", "stale-sweep", "usage-scan", "usage-share")
 
 
@@ -163,7 +163,7 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
     **실행·게이트·표식 함수는 전부 스텁이다** — 스텁이 빠진 러너는 IMAP 을 실제로 탄다. 그래서 스텁
     표가 등록된 이름과 **정확히 같은지**부터 단언한다 — 새 러너가 생기면 여기서 먼저 선다."""
     runners = {name: (lambda: (True, "스텁")) for name in ("issue_triage", "hold_review", "pan_wake",
-                                                                 "mail_draft_stale", "dispose_digest",
+                                                                 "mail_draft_stale", "dispose_digest", "dispose_release",
                                                                  "dispose_sample", "mail_draft_prune",
                                                                  "retention_measure", "usage_scan", "usage_share", "secretary_renew", "secretary_swap", "console_copy", "stale_sweep",
                                                                  "tmp_sweep", "stray_procs")}

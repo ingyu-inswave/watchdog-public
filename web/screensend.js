@@ -554,7 +554,7 @@
   }
   function got(x){
     var b = x.body || {}, neu = S.dest === 'new', keep = S.dest === 'keeper', bare = neu && !starts(listNow()), sid;
-    if (x.status === 200 && (neu && !bare ? b.launched : keep || bare ? b.ok && b.issue : b.ok || b.late)) { done(b, neu, keep); return; }
+    if (x.status === 200 && (neu && !bare ? b.launched || b.waiting : keep || bare ? b.ok && b.issue : b.ok || b.late)) { done(b, neu, keep); return; }
     S.err = errorOf({dest: S.dest, status: x.status, body: x.body, net: x.net, pic: !!S.shot, kept: S.kept, bare: bare});
     if (S.err.code === 'relay') { sid = b.sid || (S.kept && S.kept.sid) || rowOf(S.data, S.dest).sid; S.kept = {iid: iidOf(S.dest), sid: sid, mid: b.mid}; }
     if (S.err.code === 'launch' || S.err.code === 'upload') S.kept = {iid: b.issue, up: S.err.code === 'upload'};
@@ -575,6 +575,7 @@
     if (keep && b.team === 'queued') say(icon('schedule'), ' ss-wait', '아직 보내지 못했다', b.why || '팀 서버에 닿지 않는다. 내 콘솔에 담아 두었고, 닿으면 저절로 간다.', '이슈 열기', go);
     else if (keep && b.team === 'piclate') say(icon('schedule'), ' ss-wait', '#' + iid + ' 로 글만 보냈다', '그림은 아직 못 올렸다. 팀 서버에 닿으면 저절로 붙는다.', '이슈 열기', go);
     else if (keep) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 로 담당자에게 보냈다', b.keeper + ' 에게 알림이 간다. 진행은 이 이슈에서 본다.', '이슈 열기', go);
+    else if (b.waiting) say(icon('schedule'), ' ss-wait', '#' + iid + ' 를 만들었다', 'API 자리가 나면 세션을 띄운다.', '이슈 열기', go);
     else if (made) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 를 만들었다', off ? '세션은 띄우지 않았다. 이슈에서 띄운다.' : '저장소를 안 정했다. 이슈에서 저장소를 고른 뒤 띄운다.', '이슈 열기', go);
     else if (neu) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 를 만들고 띄웠다', b.title || first, '대화 열기', go);
     else if (b.state === 'waking') say(icon('hourglass_top'), ' ss-wait', '#' + iid + ' 세션을 깨우는 중', '깨면 ' + what + ' 읽는다. 못 깨우면 대화에 표시된다.', '대화 열기', go);

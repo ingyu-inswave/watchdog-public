@@ -145,9 +145,10 @@ def lane_html(lane, body=None):
             + _body(key, body) + '</template></div>')
 
 
-def lanes_section(lanes, bodies=None, title="저장소별 머지", doc=""):
+def lanes_section(lanes, bodies=None, title="저장소별 머지", doc="", foot=""):
     """줄 절 — 저장소마다 한 행. `data-rows` 를 달지 않는다(판단 41 — j/k 는 목록 행만). 보는 저장소를 고르면 `title` 이
-    「<이름> 머지」이고 `doc` 은 머리 오른쪽 「머지·배포 정본」 링크 주소(접두 없는 콘솔 경로 — 빈 글이면 링크가 없다, 이슈 #20179 판단 63)."""
+    「<이름> 머지」이고 `doc` 은 머리 오른쪽 「머지·배포 정본」 링크 주소(접두 없는 콘솔 경로 — 빈 글이면 링크가 없다, 이슈 #20179 판단 63).
+    `foot` 은 줄 행들 아래 같은 카드 안에 서는 조각(`hold_line`)이다."""
     bodies = bodies or {}
     right = ' class="r"'
     tip = {h: ' title="' + ui.esc(t) + '"' for h, t in _HEAD_TITLE.items()}
@@ -157,7 +158,26 @@ def lanes_section(lanes, bodies=None, title="저장소별 머지", doc=""):
     return (f'<section class="mq-sec" data-sec="lanes"><div class="mq-sec-h" data-app-name-room>{ui.esc(title)}{link}</div>'
             f'<div class="mq-lanehead" aria-hidden="true">{head}</div>'
             + "".join(lane_html(ln, bodies.get(f'lane-{ln["key"]}')) for ln in lanes)
-            + '</section>')
+            + foot + '</section>')
+
+
+# 멈춰 둔 배포의 전체 시험 처지(`deployhold.facts` 의 `state`) → (아이콘 갈래, 끝말)
+_HOLD = {"running": ("wait", "main 전체 시험이나 발행이 도는 중"), "asked": ("wait", "전체 시험이 줄에서 기다린다"),
+         "red": ("fail", "전체 시험이 빨강"), "stuck": ("fail", "전체 시험을 못 쟀다, 급하면 <code>bin/deploy-console</code>")}
+
+
+def hold_line(held):
+    """「관제소 배포를 멈춰 두었다」 한 자리(이슈 #20816) — 멈춘 머지 수와 그 이슈, 전체 시험의 처지, 둘째 줄에 멈춘 까닭. `held` 는
+    `deployhold.facts` 가 낸 것이다."""
+    def link(n):
+        return f'<a href="{ui.base()}/issues/{int(n)}">#{int(n)}</a>'
+    kind, word = _HOLD[held["state"]]
+    if held["state"] == "red":
+        by = held.get("by") or ""
+        word += (f", {link(by[1:]) if by.startswith('#') else ui.esc(by)} 의 탓이다" if by else ", 탓한 머지를 못 찾았다")
+        word += f" · 수리 이슈 {link(held['fix'])}" if held.get("fix") else ""
+    return (f'<div class="mq-hold">{_ic(kind)}<span class="t"><b>관제소 배포를 멈춰 두었다</b> · 머지 {len(held["rows"])}건'
+            f'({", ".join(map(link, held["issues"]))}) · {word}<span class="mq-hold-why">{ui.esc(held["why"])}</span></span></div>')
 
 
 def list_html(items, bodies=None, find=None):

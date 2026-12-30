@@ -91,9 +91,10 @@ def _timeout(tbl, default=None):
     return (dur_text(default), True) if default else ("", False)
 
 
-def gate_rows(m):
+def gate_rows(m, after=False):
     """「머지 게이트」 블록의 줄(판단 7·11). 따라 받기 → 요청마다 → (짧은 점검이면) 전체 먼저 → 원격 → 표지 → 초록 기록 →
-    생략 점검 → 빨강이면. 빨강이면 줄은 선언 값이 아니라 `[gate.quick]` 유무에서 센다."""
+    생략 점검 → 빨강이면. 빨강이면 줄은 선언 값이 아니라 `[gate.quick]` 유무에서 센다. `after` 는 그 저장소의 전체 시험이 머지
+    뒤로 간 것이다(`deployhold.wanted`, 이슈 #20816) — 「전체 먼저」 대신 「전체 나중」 줄이 선다."""
     g, rows = m["gate"], []
     q = g.get("quick")
     sy = m.get("sync")
@@ -104,8 +105,10 @@ def gate_rows(m):
     gt += "(기본값)" if g_default else ""
     if q:
         rows.append(Row("요청마다", f"짧은 점검 {_code(q['cmd'])} · 시한 {dur_text(q['timeout'])}", "gate.quick"))
-        rows.append(Row("전체 먼저", f"경로 {len(q['full_paths'])}곳이나 선언한 내용 패턴을 고친 요청은 전체 시험 "
-                                   f"{_code(g['cmd'])} 을 먼저 · 시한 {gt}", "gate.cmd"))
+        which = f"경로 {len(q['full_paths'])}곳이나 선언한 내용 패턴을 고친 요청"
+        rows.append(Row("전체 나중", f"{which}도 짧은 점검만 받고 머지한다 — 전체 시험 {_code(g['cmd'])} 은 머지 뒤 main 에서 돌고, "
+                                   "초록이거나 진 시험이 다른 머지 탓이면 배포한다", "gate.cmd") if after else
+                    Row("전체 먼저", f"{which}은 전체 시험 {_code(g['cmd'])} 을 먼저 · 시한 {gt}", "gate.cmd"))
     else:
         rows.append(Row("요청마다", f"{_code(g['cmd'])} · 시한 {gt}", "gate.cmd"))
     r = g.get("remote")
@@ -124,7 +127,8 @@ def gate_rows(m):
     if sc:
         rows.append(Row("생략 점검", _code(sc["cmd"]), "gate.skip_check"))
     if q:
-        rows.append(Row("빨강이면", "진 시험을 기준 브랜치에서 다시 돈다 — 그 요청만 실패하고 줄은 서지 않는다", "gate.quick"))
+        rows.append(Row("빨강이면", "진 시험을 머지 커밋과 기준 브랜치에서 다시 돈다 — 이 요청 탓이면 그 요청만 실패하고 줄은 서지 않는다. "
+                                f'다시 도니 통과한 것만 남았으면 <a href="{ui.addr("/settings?at=gate.shaky")}">설정</a>대로 한다', "gate.quick"))
     else:
         rows.append(Row("빨강이면", "이 저장소 줄이 선다 — 짧은 점검이 없다", "gate"))
     return rows
@@ -236,10 +240,10 @@ def _manifest(repo, er):
     return repos.validate_manifest(er.get("manifest_text") or "", base=repo["base"])
 
 
-def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None, gated=None, job=None, live=None):
+def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None, gated=None, job=None, live=None, after=False):
     """저장소 카드 하나 — `<article class="card rc" id="merge-<키>" tabindex="-1">`(`/settings#merge-<키>` 로 오면 초점이 선다).
     `job` 이 이 카드의 잡이면 그 행이 착지 행이다(이슈 #20223 판 1 — `batch.merge_job_html(landed=True)`). 아니면 조용히 무시한다.
-    `live` 는 잡마다의 띠(`batch.live_strips`)다."""
+    `live` 는 잡마다의 띠(`batch.live_strips`)다. `after` 는 `gate_rows` 의 것이다."""
     key = repo["key"]
     ek = ui.esc(key)
     on = bool(repo["enabled"])
@@ -260,7 +264,7 @@ def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None
                 f'{ui.esc(repos.human_error(repos.raw_error(err)))}. <a href="{ui.base()}/repos#repo-{ek}">저장소 화면에서 다시 점검</a></span></p>')
     else:
         lines = decl_lines((er or {}).get("manifest_text") or "")
-        decl = (_block("머지 게이트", gate_summary(m), gate_rows(m), href, lines, path)
+        decl = (_block("머지 게이트", gate_summary(m), gate_rows(m, after), href, lines, path)
                 + _block("내보내기", export_summary(m, push_name), export_rows(m, push_name), href, lines, path))
     back = f"/settings#merge-{key}"
     back = back if batch.MERGE_BACK_RE.fullmatch(back) else ""
@@ -286,6 +290,7 @@ def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None
 def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None, gated=None, job=None, head_tail=""):
     """설정 화면 「머지 큐」 절 전체 — 머리 글, 자동 실행 한 줄, 등록 순 저장소 카드. 읽기만 한다. `head_tail` 은 머리 제목 뒤에 붙는 조각
     (설정 화면의 「바로 걸림」 꼬리표, 이미 이스케이프한 것 — 이슈 #20485)."""
+    import deployhold
     import settings_page                                     # 함수 안 — 설정 화면이 이 모듈을 부른다
     now = now or tracker._now()
     conn = tracker.connect()
@@ -293,12 +298,15 @@ def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None,
         pairs = repos.pairs(conn)
         cards, refs = batch.merge_card_loaded(conn, now) if pairs else ({}, {})
         live = batch.live_strips(conn, now) if pairs else {}
+        after = {r["key"] for r, _ in pairs
+                 if r["key"] in config.MERGE_REPOS and deployhold.wanted(conn, r["key"], config.MERGE_REPOS[r["key"]])}
     finally:
         conn.close()
     names = repos.display_names([(r, repos.declared_label(er)) for r, er in pairs])
     if pairs:
         body = "".join(card_html(token, r, er, names[r["key"]], cards.get(r["key"], []), now, refs,
-                                 saved=saved, raced=raced, gated=gated, job=job, live=live) for r, er in pairs)
+                                 saved=saved, raced=raced, gated=gated, job=job, live=live, after=r["key"] in after)
+                       for r, er in pairs)
     else:
         body = f'<p class="meta">등록된 저장소가 없다 — <a href="{ui.base()}/repos">저장소 화면</a>에서 더한다</p>'
     return (f'<section class="mset" id="sec-merge"><div class="mset-head"><h2>머지 큐</h2>{head_tail}</div>'

@@ -34,7 +34,8 @@ WHY = (
     ("권한", "담지 못한다 — 세션이 묻지 않고 명령을 돌린다", frozenset((
         "launch.perm_mode", "launch.skip_perms", "launch.perm_answer"))),
     ("방향", "담지 못한다 — 세션이 승인 없이 어디까지 하는지 정한다", frozenset((
-        "launch.mode", "launch.auto_mode", "launch.spawn_mode"))),
+        "launch.mode", "launch.auto_mode", "launch.spawn_mode",
+        "settle.fork", "settle.outside", "settle.launch", "settle.screen", "settle.method", "settle.brake_pct"))),
     ("상한·여유", "담지 못한다 — 세션과 계정을 지키는 상한이다", frozenset((
         "launch.spawn_cap", "launch.queue_cap", "launch.queue_low", "launch.queue_high", "launch.spawn_low",
         "launch.spawn_high", "launch.high_open", "launch.acct_floor", "launch.pace", "launch.pace_room",
@@ -44,8 +45,8 @@ WHY = (
         "tmpsweep.pytest_hours", "tmpsweep.days", "tmpsweep.pressure_pct", "tmpsweep.pressure_days",
         "talk.voice_keep"))),
     ("바깥에 보냄", "담지 못한다 — 자료가 어디까지 나가는지 정한다", frozenset((
-        "usage.team_share", "mark.to", "mark.shot", "driver.on", "driver.default", "copy.pc",
-        "app.files_scope"))),
+        "usage.team_share", "mark.to", "mark.shot", "driver.on", "driver.default", "driver.role.impl",
+        "driver.role.review", "copy.pc", "app.files_scope"))),
     ("사람 고유 글", "담지 못한다 — 나만의 글이나 사람 이름이다", frozenset((
         "steward.focus", "issue.tags", "issue.channel", "ask.draft_from"))),
 )

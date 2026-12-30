@@ -116,6 +116,7 @@ LOOP = "loopback"
 MARK = "units.json"
 WANT = "links-want.json"                # `link-*.json` 이 아니어야 한다 — 그 꼴은 다리마다의 상태다(`links`, 배포)
 FAILED = "links-failed.json"            # 떼어 띄운 맞추기(`_afresh`)가 마지막으로 진 까닭. `pc-link status` 가 보이고, 다음에 맞으면 지운다
+EXIT_CHDIR = 200                # systemd 의 종료 코드: 작업 폴더로 못 들어갔다
 UNIT_ENV = ("WATCHDOG_HOME", "WATCHDOG_SITE", "WATCHDOG_PLUGIN_PATH", "WATCHDOG_PLUGINS")
 # 문과 다리가 싣는 파일 — 배포가 이것이 바뀌었을 때만 둘을 다시 띄운다. 표 정의는 `tracker.py` 다.
 UNIT_CODE = ("dbdoor.py", "pclink.py", "pcagent.py", "pccode.py", "slimdb.py", "owner.py", "ownerask.py", "homefiles.py", "tracker.py", "wdhome.py", "sitecfg.py", "config.py", "quarantine.py")
@@ -1990,12 +1991,14 @@ def _start(name, code, pc="", target=""):
               ["dbdoor.py", "serve"] if door else
               ["pclink.py", "run", "--name", LOOP, "--target", "localhost", "--loopback", *(["--feed"] if _feeding(code) else []),
                *(["--errand"] if _erranding(code) else [])])
+    # 되살려도 못 도는 끝. 배포 사본이 없으면 코드의 자리가 워크트리일 수 있고, 그것이 지워지면 systemd 가 200(CHDIR)으로 끝없이 되살린다
+    no_more = [owner.EXIT_NOT_OWNER, dbdoor.EXIT_GONE, *([] if config.DEPLOY_DIR else [EXIT_CHDIR])]
     argv = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={name}",
             f"--description=관제소 {'DB 문' if door else f'다리({pc})' if pc else '다리(자기에게)'}", f"--working-directory={code}",
             # 다리만 신호를 받아야 짝이 링크를 걷을 틈이 있다. 되살리기에 상한을 두지 않는다 — 문이 없으면 배치와 머지가 모두 선다.
             "--property=Restart=always", "--property=RestartSec=2", "--property=StartLimitIntervalSec=0",
-            f"--property=RestartPreventExitStatus={owner.EXIT_NOT_OWNER}", "--property=KillMode=mixed",
-            "--property=TimeoutStopSec=10", "--setenv=PYTHONUNBUFFERED=1"]
+            f"--property=RestartPreventExitStatus={' '.join(map(str, no_more))}", "--property=KillMode=mixed",
+            "--property=TimeoutStopSec=10", "--setenv=PYTHONUNBUFFERED=1", f"--setenv={dbdoor.UNIT_MARK}=1"]
     argv += [f"--setenv={k}={os.environ[k]}" for k in UNIT_ENV if os.environ.get(k) is not None]
     # 콘솔이 다른 파이썬으로 갈아타 있어도 `sys.executable` 은 배치와 5분 점검의 파이썬이다(`servepy.adopt`). 판이 다르면 문의 표
     # 지문이 어긋나 여는 프로그램마다 준비를 다시 한다.
@@ -2869,6 +2872,7 @@ def main(argv):
         ap.error("이름은 영문자와 숫자와 - _ 만 쓴다")
     if (a.feed or a.errand) and not pcagent._LINK_FEED_RE.fullmatch("feed=" + a.name):
         ap.error("거울을 받거나 부탁을 나르는 다리의 이름은 PC 이름의 꼴이다(소문자와 숫자와 -)")
+    dbdoor.leave_when_gone(f"다리 {a.name}")
     dbdoor.beside("다리")                                # 작은 사본을 DB 파일에서 바로 짓는다
     return Link(a.name, a.target, loopback=a.loopback, key=a.key, ssh_config=a.ssh_config, ssh=config.PC_SSH_BIN, feed=a.feed,
                 errand=a.errand).run()

@@ -415,14 +415,17 @@ def merge_rows(recorded, found):
 
     정렬은 `at` 내림차순 — `tracker.commits_for` 와 같은 순서다. 파이썬 정렬은
     안정적이고 등록분을 앞에 넣으므로, 시각이 같으면 등록분이 위에 남는다."""
-    seen = [str(r.get("sha") or "").strip().lower() for r in (recorded or [])]
-    seen = [x for x in seen if x]
+    seen = {}                       # 글자 수 → 등록분 sha 들. 커밋이 천 건인 이슈에서 하나씩 견주면 백만 번이다(이슈 #20853)
+    for r in (recorded or []):
+        x = str(r.get("sha") or "").strip().lower()
+        if x:
+            seen.setdefault(len(x), set()).add(x)
     out = list(recorded or [])
     for r in (found or []):
         sha = str(r.get("sha") or "").strip().lower()
         if not sha:
             continue
-        if any(sha.startswith(x) or x.startswith(sha) for x in seen):
+        if any(sha[:n] in xs if n <= len(sha) else any(x.startswith(sha) for x in xs) for n, xs in seen.items()):
             continue
         out.append(r)
     out.sort(key=lambda r: (r.get("at") or r.get("recorded") or ""),

@@ -25,8 +25,8 @@ SUBNAV = {
     # 대화(`/talk`)는 「이슈」 바로 뒤다(#20544 판단 2) — 기술지원(`/field`)이 그 뒤다(#20243 판단 5). 둘 다 공장 글자는 없다.
     # 팀원 요청(`/asks`)은 결정 바로 뒤다(#20494 판 2, 내 요청은 #20558 로 걷음) — 공장 글자는 없다.
     '/issues': (('/issues', '이슈', 'sync'), ('/talk', '대화', 'chat_bubble'), ('/field', '기술지원', 'support_agent'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/asks', '팀원 요청', 'forum'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye'), ('/dbbench', 'DB', 'database'), ('/delegate', '맡길 거리', 'outbox')),
-    # 녹음한 생각(`/thoughts`, 이슈 #20744)은 회의록 바로 뒤다 — 낱글자 바로가기는 두지 않는다.
-    '/docs': (('/meetings', '회의록', 'mic'), ('/thoughts', '녹음한 생각', 'lightbulb'), ('/docs', '문서', 'description')),
+    # 아이디어(`/thoughts`, 이슈 #20744)는 회의록 바로 뒤다 — 낱글자 바로가기는 두지 않는다.
+    '/docs': (('/meetings', '회의록', 'mic'), ('/thoughts', '아이디어', 'lightbulb'), ('/docs', '문서', 'description')),
     '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/todos', '할 일', 'assignment')),
     '/infra': (('/infra', '현황', 'monitoring'), ('/dashboard', '대시보드', 'data_saver_off'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/repos', '저장소', 'source'), ('/gitbench', 'Git', 'commit'), ('/rules', '규칙', 'rule'), ('/update', '업데이트', 'update'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
 }
@@ -89,6 +89,7 @@ def test_group_is_nav_plus_subnav(menus):
     for table in (SUBNAV, DRAWER_EXTRA):
         want.update({p: g for g, items in table.items() for p, _l, _i in items})
     want["/projects"] = "/issues"      # 메뉴 칸 없는 화면의 켜짐 묶음(이슈 #2348 판 2)
+    want["/customers"] = "/issues"     # 고객 하나의 화면(이슈 #20796)
     want["/usage"] = "/infra"          # 토큰 사용량(이슈 #20436)
     assert menus["group"] == want
 

@@ -19,9 +19,9 @@ SHOW = {"resv": (3, 3), "fresh": (3, 2), "done": (5, 5)}     # 먼저 보일 줄
 SOON, NO_TIME, CHECKING, UNKNOWN, JUST = "곧", "때 모름", "확인 중", "모름", "방금"
 _BUSY = ("working", "sub", "job")        # 결정이 열린 채 정말 일하는 세션의 판정 — 조용하거나 턴이 끝난 세션은 답을 기다린다
 _ASK = {"card": "물음에 답", "ask": "물음에 답", "perm": "권한 요청", "held": "글 승인", "acct": "계정 확인 창"}
-_EVENT = {"wait:merge": "머지되면", "wait:push": "다음 push 뒤", "wait:slot": "자리가 나면", "wait:acct": "계정 여유가 돌아오면",
+_EVENT = {"wait:merge": "머지되면", "wait:push": "다음 push 뒤", "wait:slot": "자리가 나면", "wait:acct": "계정 여유가 돌아오면", "wait:api": "API 자리가 나면",
           "wait:pc": "다른 PC 가 이어지면"}
-_NOW_TAGS = ("wait:acct", "wait:pc")     # 지금 막혀 맡긴 것 — 적힌 날짜는 이미 온 날이라 때를 말하지 못한다
+_NOW_TAGS = ("wait:acct", "wait:api", "wait:pc")     # 지금 막혀 맡긴 것 — 적힌 날짜는 이미 온 날이라 때를 말하지 못한다
 
 
 class When(NamedTuple):

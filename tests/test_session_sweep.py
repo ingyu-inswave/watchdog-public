@@ -498,6 +498,48 @@ def test_a_failure_detail_cannot_masquerade_as_a_launch(monkeypatch):
         conn.close()
 
 
+# ── 등록부가 아직 바쁘다고 말하는 세션(이슈 #20720) ─────────────────────
+
+@pytest.mark.parametrize("status", ["busy", "", "모르는 값"])
+def test_a_done_session_whose_process_is_not_quiet_is_not_stopped(sweep_state, stops, no_tmux,
+                                                                  monkeypatch, status):
+    """잡 상태는 글을 받고도 몇 초 늦게 바뀐다 — 등록부의 `status` 가 쉬는 중이 아니면 안 끈다."""
+    _agents(monkeypatch, [dict(_agent("aaaaaaaa"), pid="4242", status=status)])
+    batch.sweep_finished(T0)
+    assert batch.sweep_finished(T_MUCH_LATER)[0] == 0 and stops == []
+    assert _seen(sweep_state) == {}
+
+
+@pytest.mark.parametrize("status", ["idle", "waiting", "shell"])
+def test_a_done_session_whose_process_is_quiet_is_stopped(sweep_state, stops, no_tmux,
+                                                          monkeypatch, status):
+    _agents(monkeypatch, [dict(_agent("aaaaaaaa"), pid="4242", status=status)])
+    batch.sweep_finished(T0)
+    assert batch.sweep_finished(T_LATE)[0] == 1 and stops == ["aaaaaaaa"]
+
+
+def test_a_done_session_that_became_busy_before_the_stop_is_skipped(sweep_state, stops, no_tmux,
+                                                                    monkeypatch):
+    """고른 뒤 멈추기 직전에 다시 읽는다 — 앞의 것을 끄는 사이 둘째가 글을 받아 등록부만 `busy` 가 됐다."""
+    rows = [dict(_agent("aaaaaaaa"), pid="11", status="idle"),
+            dict(_agent("bbbbbbbb"), pid="22", status="idle")]
+    _agents(monkeypatch, rows)
+    batch.sweep_finished(T0)
+    state = {"rows": [dict(r) for r in rows]}
+
+    def agents():
+        return [dict(r) for r in state["rows"]]
+
+    def stop(bg):
+        stops.append(bg)
+        if bg == "aaaaaaaa":
+            state["rows"][1]["status"] = "busy"
+        return True, "stopped"
+    monkeypatch.setattr(dispatch, "agents", agents)
+    monkeypatch.setattr(dispatch, "stop_session", stop)
+    assert batch.sweep_finished(T_LATE)[0] == 1 and stops == ["aaaaaaaa"]
+
+
 # ── 화이트리스트 판정 ───────────────────────────────────────────────────
 
 @pytest.mark.parametrize("state", ["working", "blocked", "", "starting"])
@@ -727,3 +769,148 @@ def test_a_record_reopened_between_pick_and_stop_is_not_stopped(sweep_state, sto
     calls = iter([lambda: [_blocked("aaaaaaaa")], broken])
     monkeypatch.setattr(dispatch, "agents", lambda: next(calls)())
     assert batch.sweep_finished(T0)[0] == 0 and stops == []
+
+
+# ── 배경 명령의 결과를 기다리는 세션(이슈 #20818) ───────────────────────
+#
+# 2026-12-29 #20797 의 세션이 전체 시험을 배경으로 걸고 턴을 마쳤는데, 정리가 `state: done` 만 보고 껐다. 시험은 줄에 남아 돌았고
+# 결과를 읽을 세션이 없었다.
+
+T_HOURS = "2026-08-24T18:50:00"      # T0 + 5시간 50분 — 공장값 6시간 안
+T_CAP = "2026-08-24T19:00:00"        # T0 + 6시간
+
+
+def _job(bg_id, tasks=1, updated="2026-08-24T03:59:00.000Z", state="done", **flight):
+    """그 세션(442968ea)이 남긴 `state.json` 꼴."""
+    d = os.path.join(claude_run.JOBS_DIR, bg_id)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "state.json"), "w", encoding="utf-8") as f:
+        json.dump({"state": state, "tempo": "idle", "updatedAt": updated,
+                   "inFlight": {"tasks": tasks, "queued": 0, "kinds": ["local_bash"] if tasks else [], "drainableMonitors": 0,
+                                **flight},
+                   "fan": [{"id": "bmj5b9hyh", "kind": "shell", "label": "bin/pc-run claude-test", "startedAt": 1798544389784}]}, f)
+
+
+def _issue(bg_id, state="open"):
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "시험을 기다리는 이슈", size="S")
+        tracker.add_session(conn, iid, f"cc-{bg_id}", bg_id=bg_id)
+        conn.execute("UPDATE issue SET state=? WHERE id=?", (state, iid))
+        conn.commit()
+        return iid
+    finally:
+        conn.close()
+
+
+def _logs(iid):
+    conn = tracker.connect()
+    try:
+        return [r["text"] for r in conn.execute("SELECT text FROM issue_log WHERE issue_id=?", (iid,))]
+    finally:
+        conn.close()
+
+
+def test_a_session_waiting_for_a_background_command_is_kept(sweep_state, stops, no_tmux, monkeypatch):
+    _agents(monkeypatch, [_agent("aaaaaaaa"), _agent("bbbbbbbb")])
+    _issue("aaaaaaaa")
+    _job("aaaaaaaa")
+    _job("bbbbbbbb", tasks=0)
+    for at in (T0, T_LATE, T_MUCH_LATER, T_HOURS):
+        batch.sweep_finished(at)
+    assert stops == ["bbbbbbbb"] * 3         # 도는 명령이 없는 세션은 지금처럼 꺼진다
+
+
+def test_a_never_ending_command_is_cut_at_the_cap_and_the_issue_says_so(sweep_state, stops, no_tmux, monkeypatch):
+    _agents(monkeypatch, [_agent("aaaaaaaa")])
+    iid = _issue("aaaaaaaa")
+    _job("aaaaaaaa")
+    batch.sweep_finished(T0)
+    batch.sweep_finished(T_HOURS)
+    assert stops == [] and _logs(iid) == []
+    n, _ = batch.sweep_finished(T_CAP)
+    assert n == 1 and stops == ["aaaaaaaa"]
+    assert len(_logs(iid)) == 1 and "aaaaaaaa" in _logs(iid)[0] and "6시간" in _logs(iid)[0]
+
+
+def test_the_cap_is_a_setting(sweep_state, stops, no_tmux, monkeypatch):
+    conn = tracker.connect()
+    tracker.setting_set(conn, "sweep.wait_hours", "2")
+    conn.close()
+    _agents(monkeypatch, [_agent("aaaaaaaa")])
+    _job("aaaaaaaa")
+    batch.sweep_finished(T0)
+    batch.sweep_finished(T_MUCH_LATER)       # T0 + 2시간
+    assert stops == ["aaaaaaaa"]
+
+
+def test_a_closed_issue_session_is_stopped_even_with_a_running_command(sweep_state, stops, no_tmux, monkeypatch):
+    _agents(monkeypatch, [_agent("aaaaaaaa")])
+    iid = _issue("aaaaaaaa", state="done")
+    _job("aaaaaaaa")
+    batch.sweep_finished(T0)
+    batch.sweep_finished(T_LATE)
+    assert stops == ["aaaaaaaa"] and _logs(iid) == []
+
+
+def test_finishing_the_wait_starts_the_grace_anew(sweep_state, stops, no_tmux, monkeypatch):
+    """명령이 끝나 세션이 깨어 일하고 다시 마친 일이 tick 사이에 다 지나가도, 결과를 읽을 유예는 처음부터 센다."""
+    _agents(monkeypatch, [_agent("aaaaaaaa")])
+    _job("aaaaaaaa")
+    batch.sweep_finished(T0)
+    batch.sweep_finished(T_MUCH_LATER)
+    _job("aaaaaaaa", tasks=0, updated="2026-08-24T06:05:00.000Z")
+    batch.sweep_finished("2026-08-24T15:10:00")
+    assert stops == []
+    batch.sweep_finished("2026-08-24T15:20:00")
+    assert stops == []
+    batch.sweep_finished("2026-08-24T15:30:00")
+    assert stops == ["aaaaaaaa"]
+
+
+def test_a_new_wait_gets_its_own_cap(sweep_state, stops, no_tmux, monkeypatch):
+    """첫 명령이 끝나 깨어난 세션이 tick 사이에 새 명령을 걸고 다시 마치면 상한도 새로 센다."""
+    _agents(monkeypatch, [_agent("aaaaaaaa")])
+    _job("aaaaaaaa")
+    batch.sweep_finished(T0)
+    _job("aaaaaaaa", updated="2026-08-24T09:45:00.000Z")
+    batch.sweep_finished(T_HOURS)
+    batch.sweep_finished(T_CAP)
+    assert stops == []
+
+
+def test_an_unreadable_job_file_waits_until_the_cap(sweep_state, stops, no_tmux, monkeypatch):
+    _agents(monkeypatch, [_agent("aaaaaaaa")])
+    _job("aaaaaaaa")
+    with open(os.path.join(claude_run.JOBS_DIR, "aaaaaaaa", "state.json"), "w") as f:
+        f.write("{")
+    batch.sweep_finished(T0)
+    batch.sweep_finished(T_LATE)
+    assert stops == []
+    batch.sweep_finished(T_CAP)
+    assert stops == ["aaaaaaaa"]
+
+
+def test_a_waiting_session_that_woke_before_the_stop_is_left(sweep_state, stops, no_tmux, monkeypatch):
+    """상한에 닿아 골랐어도, 앞선 멈춤들을 지나는 사이 명령이 끝나 깨어났으면 끄지 않는다."""
+    _agents(monkeypatch, [_agent("aaaaaaaa"), _agent("bbbbbbbb")])
+    _job("aaaaaaaa")
+    _job("bbbbbbbb")
+    batch.sweep_finished(T0)
+
+    def stop(bg):
+        stops.append(bg)
+        _job("bbbbbbbb", tasks=0, state="working", updated="2026-08-24T10:00:01.000Z")
+        return True, "stopped"
+    monkeypatch.setattr(dispatch, "stop_session", stop)
+    batch.sweep_finished(T_CAP)
+    assert stops == ["aaaaaaaa"]
+
+
+def test_keep_and_attach_still_win_over_the_cap(sweep_state, stops, no_tmux, monkeypatch):
+    _agents(monkeypatch, [_agent("aaaaaaaa")])
+    _job("aaaaaaaa")
+    monkeypatch.setattr(claude_run, "attached_ids", lambda rows: {"aaaaaaaa"})
+    batch.sweep_finished(T0)
+    batch.sweep_finished(T_CAP)
+    assert stops == []

@@ -125,7 +125,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None                     # 302 를 그대로 보고 싶다(issue-new 와 같은 이유)
 
 
-def _post_form(path, src, fields):
+# 다시 열기를 받은 콘솔은 그 결정으로 만든 이슈의 발사가 끝나기를 40초까지 기다린다(`settleflip.WAIT_SEC`) — 그보다 먼저 그만두면 열리는데도
+# 못 되돌렸다고 말한다
+REOPEN_TIMEOUT = 60
+
+
+def _post_form(path, src, fields, timeout=30):
     """폼 토큰 POST — `/decisions/<id>/answer`·`reopen` 계약(콘솔이 그 둘을
     폼 라우트로 받는다 — `/api/issues` 와 달리 헤더가 아니라 본문 토큰이다).
     302 를 따라가지 않는다 — 성공이면 그 자체로 충분하고, 따라가면 화면
@@ -137,7 +142,7 @@ def _post_form(path, src, fields):
     data["token"] = src[0]
     body = urllib.parse.urlencode(data).encode("utf-8")
     try:
-        with cli_request("issue-answer", path, data=body, method="POST", timeout=30,
+        with cli_request("issue-answer", path, data=body, method="POST", timeout=timeout,
                          opener=_NoRedirect, resolved=src):
             return True, ""
     except urllib.error.HTTPError as e:
@@ -259,7 +264,7 @@ def main(argv):
     if args.reopen:
         if args.value is not None or args.via_session:
             sys.exit("--reopen 은 값·다른 플래그와 못 섞인다")
-        ok, err = _post_form(f"/decisions/{did}/reopen", src, {})
+        ok, err = _post_form(f"/decisions/{did}/reopen", src, {}, timeout=REOPEN_TIMEOUT)
         if not ok:
             sys.exit(f"되돌리지 못했다: {err}")
         print(f"reopened {iid}.{seq} — {_link(src)}/decisions?d={did}")

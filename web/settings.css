@@ -73,6 +73,11 @@
 .set-row .set-fac{font-size:calc(12px * var(--uz, 1))}
 /* 머리 아래 한 줄(보기 카드 「고르면 바로 걸린다」) — 카드가 안쪽 여백 0 이라 머리 글자 줄에 맞춘다 */
 .set-sec>.set-lead{margin:0;padding:0 16px 12px}
+/* 플러그인이 카드 끝에 낸 줄(`settings.tail` 자리) — 안쪽 여백 0 인 카드의 글자 줄에 맞추고, 링크는 누를 만한 키로 */
+.set-tail{padding:4px 16px 8px}
+.set-tail p{margin:0}
+.set-tail a{display:inline-flex;align-items:center;min-height:32px}
+@media (pointer:coarse){.set-tail a{min-height:44px}}
 .set-main :is(.meta,.set-lead){word-break:keep-all;overflow-wrap:anywhere}
 /* 초점이 간 칸·착지한 칸은 붙은 찾기 줄(위)과 하단 탭·저장 줄(아래) 뒤에 숨지 않는다(판단 49) */
 .set-row,.set-main :is(a,button,summary,input){scroll-margin:calc(var(--set-bar) + 8px) 0 max(var(--set-pad,0px), var(--set-foot))}
@@ -110,6 +115,53 @@
   .set-row select,.set-row input[type=text],.set-row input[type=password]{margin:0}
   /* 나란한 줄은 select 의 여백을 걷는다 — 밑에 붙는 한 줄은 폰·수 칸처럼 4px 띄운다(착지 테두리 2px+2px 에 안 가린다, 이슈 #20676) */
   .set-row select+.meta{margin-top:4px}
+}
+
+/* 「묻지 않고 정하기」(이슈 #20794, 시안 판단 C2~C4) — 종류 줄은 보통 칸 줄이고 `.set-v` 를 풀어 상자·비율·까닭을 칸으로 세운다.
+   720px 이상은 표처럼 한 줄(상자, 이름, 설명, 비율 둘), 그 밑은 이름과 비율의 두 줄이고 설명은 숨긴다(`aria-describedby` 로는 읽힌다) */
+#sec-g-settle .set-row:has(>.set-v>.set-r){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:0 12px;padding:8px 16px}
+#sec-g-settle .set-row>.set-v:has(>.set-r){display:contents}
+#sec-g-settle .set-v:has(>.set-r)>*{grid-column:2/-1}
+#sec-g-settle .set-v>.set-cb{grid-area:1/1;display:inline-flex;align-items:center;justify-content:center;min-width:32px;min-height:32px}
+#sec-g-settle .set-row:has(.set-r)>:is(.flabel,.set-lb){grid-area:1/2}
+#sec-g-settle .set-v>.set-r{grid-row:2;display:flex;flex-wrap:wrap;gap:0 16px;color:var(--muted);font-size:calc(12px * var(--uz, 1));
+  font-variant-numeric:tabular-nums}
+/* `.set-h` 도 푼다 — 설명은 자리를 잡고, 「저장 전」과 공장값 줄은 까닭 밑에 선다 */
+#sec-g-settle .set-row:has(.set-r)>.set-h{display:contents}
+#sec-g-settle .set-row:has(.set-r)>.set-h>*{grid-column:2/-1}
+#sec-g-settle .set-row:has(.set-r) .set-h>.meta:not(.set-fac){display:none}
+#sec-g-settle .set-v>.set-why{grid-row:4;display:flex;align-items:flex-start;gap:4px;margin:4px 0 0;color:var(--warn);
+  font-size:calc(12px * var(--uz, 1));word-break:keep-all}
+.set-why .msr{flex:none;width:calc(16px * var(--uz, 1));font-size:calc(16px * var(--uz, 1))}
+.set-th{display:none}
+/* 걸러서 종류 줄이 하나도 안 남으면 열 머리도 없다 */
+#sec-g-settle:not(:has(.set-row:not([data-wd-fout]) .set-r)) .set-th{display:none}
+.set-eve{order:9999;display:grid;gap:4px;align-items:center;padding:12px 16px;border-top:1px solid var(--border)}
+.set-eve .flabel{margin:0;color:var(--text);font-size:calc(14px * var(--uz, 1));font-weight:600}
+.set-eve .meta{margin:0}
+.set-lnk{justify-self:start;display:inline-flex;align-items:center;min-height:32px;color:var(--accent)}
+.set-main[data-team] :is(.set-th,.set-eve){display:none}
+@media (pointer:coarse){
+  #sec-g-settle .set-v>.set-cb,#sec-g-settle .set-lnk{min-width:44px;min-height:44px}
+  #sec-g-settle .set-row:has(.set-r)>:is(.flabel,.set-lb){display:flex;align-items:center;min-height:44px}
+}
+@media (min-width:720px){
+  #sec-g-settle .set-row:has(>.set-v>.set-r),.set-th{grid-template-columns:auto auto minmax(0,1fr) 152px 152px}
+  .set-th{display:grid;gap:0 12px;align-items:center;min-height:32px;padding:0 16px;border-top:1px solid var(--border);color:var(--muted);
+    font-size:calc(12px * var(--uz, 1))}
+  .set-th>span:first-child{grid-column:1/4}
+  .set-th>span+span{text-align:right}
+  #sec-g-settle .set-v>.set-r{display:contents}
+  #sec-g-settle .set-r>span{grid-row:1;text-align:right;white-space:nowrap;color:var(--text);font-size:calc(14px * var(--uz, 1));
+    font-variant-numeric:tabular-nums}
+  #sec-g-settle .set-r>.set-ra{grid-column:4}
+  #sec-g-settle .set-r>.set-rf{grid-column:5}
+  #sec-g-settle .set-row:has(.set-r) .set-h>.meta:not(.set-fac){display:block;grid-area:1/3}
+  #sec-g-settle .set-v>.set-why{grid-row:2}
+  /* 열 머리가 있는 폭에서는 줄마다의 이름표를 눈에서만 걷는다. 「팀이 정한 칸」 보기는 열 머리가 없으니 비율 위에 세운다 */
+  .set-main[data-team] .set-rl{display:block;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+  .set-main:not([data-team]) .set-rl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .set-eve{grid-template-columns:200px 280px minmax(0,1fr);gap:0 16px;padding:8px 16px;min-height:48px}
 }
 
 /* 팀 값(이슈 #20575, 시안 specs/2026-12-21-team-settings-20575-mockups 의 「설정 화면」·「팀에 걸기 판」) — 마크업은 `teamset_view.py`, 여닫기와 판은
@@ -435,7 +487,7 @@
 .mq-ed .ed-del{margin:8px 0 0;display:flex;justify-content:flex-end}
 .mq-ed .opts .o-note{margin:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .mq-ed .opts .tr{margin-bottom:4px}
-.mq-ed .opts .tr select{width:auto}
+.mq-ed .opts .tr select{width:auto;max-width:100%}
 .mq-vals{margin:0 0 8px;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1))}
 .mq-vals>div{display:flex;flex-wrap:wrap;gap:0 8px;padding:2px 0}
 .mq-vals dt{flex:none;color:var(--muted)}

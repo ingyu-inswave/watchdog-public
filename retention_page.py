@@ -292,6 +292,10 @@ def _clean(p, job, here=True):
     """비우기 칸 → (칸 HTML, 상세 줄 앞 조각 또는 빈 글, 폼인가). `here` 가 거짓이면 다른 PC 의 자리라 경로를 이 PC 에서 안 찾는다."""
     batch_href = (job or {}).get("href") or "/batch"
     w = retention_clean.wording(p)
+    if p.get("clean_hand"):                     # 사람이 고를 때만 지우는 자리(이슈 #20846) — 정리 잡이 없다
+        if here:
+            return None, "<b>고른 것만 지운다</b> 관제소가 저절로 지우지 않는다.", True
+        return "—", "<b>비우기 없음</b> 다른 PC 에서는 손으로 비우는 길이 없다.", False
     if p.get("clean") or p.get("clean_off"):    # clean_off — 정리 잡이 꺼져 core_places 가 실행기를 비운 자리(판단 43)
         if p.get("clean") and (job or {}).get("enabled") is True:
             to = p["clean_to"]
@@ -316,7 +320,8 @@ def _clean(p, job, here=True):
 
 def _plan_form(p, token, pc=""):
     return (f'<form class="rc-plan" method="post" action="{ui.url("/op")}?name=retention-plan&amp;key={ui.esc(f"{pc}:" if pc else "")}{ui.esc(p["key"])}">'
-            f'{ui.hidden("token", token)}<button type="submit" class="btn sm ghost">{retention_clean.wording(p)("지울 것 보기")}</button></form>'
+            f'{ui.hidden("token", token)}<button type="submit" class="btn sm ghost">'
+            f'{"지울 것 고르기" if p.get("clean_hand") else retention_clean.wording(p)("지울 것 보기")}</button></form>'
             f'{_sub("재 보기만 한다")}')
 
 
@@ -411,6 +416,8 @@ def _rec_state(rec):
         return ui.pill("idle", w("지우는 중"), "hourglass_top")
     if state == "cut":
         return ui.pill("warn", "중간에 멈춤", "warning")
+    if state == "busy" and rec["start"].get("clean_hand"):       # 손 자리에는 정리 잡이 없다(이슈 #20846)
+        return ui.pill("idle", "지우지 않음") + _sub(retention_clean.HAND_BUSY)
     if state == "busy":
         return ui.pill("idle", w("지우지 않음 — 정리 잡이 도는 중"))
     if state == "blocked":
@@ -448,7 +455,7 @@ def _rec_row(rec, now, count_col, pc=""):
     if c.get("unknown"):
         notes.append(f"결과 모름 {int(c['unknown'])}")
     if c.get("skipped"):
-        notes.append(f"뺌 {int(c['skipped'])}")
+        notes.append(f"{'안 고름' if start.get('clean_hand') else '뺌'} {int(c['skipped'])}")
     before, after = start.get("before"), end.get("after")
     if before and after:
         disk = retention.disk_change_text(before, after)
@@ -677,6 +684,8 @@ def render(now=None, token="", pc=""):
             "다른 디스크로 옮긴다." if any(retention_clean.is_move(p) for p in pl) else "상한은 알림 문턱이다.")
     parts.append('<p class="ret-note">자리는 놓인 디스크마다 묶었다. 「지울 것 보기」는 그 자리 정리 잡과 같은 기준으로 지금 '
                  '지울 수 있는 것을 재 본다 — 지우는 것은 목록과 확인을 거친 뒤다. ' + tail + "</p>")
+    if any(p.get("clean_hand") for p in pl):
+        parts.append('<p class="ret-note">「지울 것 고르기」가 있는 자리는 정리 잡이 없다. 고르고 확인한 것만 지운다.</p>')
     bodies = [[_group_head(g, today)]
               + [_place_row(p, measured.get(p["key"]), jobs.get(p["key"]), good, now, token) for p in g["places"]]
               for g in groups]

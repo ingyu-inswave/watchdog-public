@@ -29,15 +29,15 @@
         다시 받기 대신 그 함수로 칸들을 돌린다. 판은 그 창의 칸이 둘 이상이면 `?panes=<n>` 으로 받아 바닥에 「이 창의 칸 모두가 …」가 선다.
         3 의 링크로 바꾼 것도 같은 사건을 쏘아 퍼진다. 폰 고르개(상세 시트) 위에서 고친 주소는 시트가 걷힌 뒤 다시 적는다(`afterSheet`).
    다시 받는 길: 화면이 건 받기(`wdFresh.refresh` — 이슈 목록 flow.js·머지 큐 mq.js, 참·거짓을 돌려준다) → 뿌리(`[data-fresh-root]`, 결정 화면 —
-   `wdFresh.regrow`) → 따라가는 화면의 나머지(만든 순·규칙 — 이슈 #20293)는 같은 주소를 먼저 받아 보고 되면 다시 싣는다. 따라가지 않는 화면은 받지 않는다.
+   `wdFresh.regrow`) → 따라가는 화면의 나머지(만든 순·최근 2주·규칙 — 이슈 #20293·#20806)는 같은 주소를 먼저 받아 보고 되면 다시 싣는다. 따라가지 않는 화면은 받지 않는다.
    DOM 없는 판정은 `pure` 에 모았다(tests/test_scope_js.py 가 node 로 잰다). */
 (function(){
   if(window.wdScope)return;
   var PHONE='(max-width:1179px) and (pointer:coarse)';
-  var FOLLOW=/^\/(issues|decisions|merge|rules|talk)\/?$/;
+  var FOLLOW=/^\/(issues|decisions|merge|rules|talk|river)\/?$/;
 
   /* ── 순수 판정 ── */
-  /* 접두(base)를 뗀 경로가 보는 저장소를 따라가는 화면(이슈 목록 세 보기·결정·머지 큐·규칙·대화)인가 */
+  /* 접두(base)를 뗀 경로가 보는 저장소를 따라가는 화면(이슈 목록 세 보기와 「최근 2주」·결정·머지 큐·규칙·대화)인가 */
   function follows(path,base){
     var p=String(path||'');
     if(base){if(p.indexOf(base+'/')!==0&&p!==base)return false;p=p.slice(base.length)||'/';}
@@ -61,9 +61,9 @@
      밀림: 하던 일이 끝나면 새 범위로 받는다) · 'unknown'(그 밖 — 갈았는지 모른다: 같은 주소를 받아 보고 다시 싣는다) */
   function verdict(v){return v===true?'ok':v===false?'fail':v==='later'?'later':'unknown';}
   /* 잠시 보기 잇기(판단 72) — 링크 주소 href 를 낱말 word 의 잠시 보기로 이은 주소, 이을 것이 아니면 null. 잇는 것: 같은 출처이고 접두(base)를 뗀
-     경로가 따라가는 셋이거나 그 아래(이슈 정보·대화·게이트 기록 — 판단 48 「연 이슈 정보에도 남는다」)이며 `repo=` 가 아직 없는 주소. 해시는 남긴다.
+     경로가 따라가는 화면이거나 그 아래(이슈 정보·대화·게이트 기록 — 판단 48 「연 이슈 정보에도 남는다」)이며 `repo=` 가 아직 없는 주소. 해시는 남긴다.
      doc 은 문서 주소다 */
-  var FAMILY=/^\/(issues|decisions|merge|rules|talk)(\/|$)/;
+  var FAMILY=/^\/(issues|decisions|merge|rules|talk|river)(\/|$)/;
   function carry(href,word,base,doc){
     if(!word||!href)return null;
     var u,d;

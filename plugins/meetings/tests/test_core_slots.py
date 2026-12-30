@@ -39,10 +39,11 @@ _DEFAULT_TREES = {"meetings": meetings.MEETINGS_DIR, "memos": memos.MEMOS_DIR, "
 # `test_state_backup.EXAMPLE_BACKUP_DIR` 처럼 운영 문서가 드는 자리로 잰다.
 _DEFAULT_BACKUP = "/srv/watchdog-backup"
 
-# 동작 열 개 — 회의록 일곱, 메모 셋. 옛 콘솔 사슬의 허용 목록 그대로다.
+# 폼 동작 열 개 — 회의록 일곱, 메모 셋. 옛 콘솔 사슬의 허용 목록 그대로다.
 _MEETING_ACTS = ("/rerun", "/delete", "/speakers/name", "/terms/add", "/to-issues", "/share",
                  "/reviewed")
 _MEMO_ACTS = ("/rerun", "/delete", "/to-issues")
+_PICK_ACTS = ("/picks", "/me", "/tidied", "/fielded")      # 고를 할 일 — JSON 으로 답한다(이슈 #20788)
 
 
 # ── 라우트 ─────────────────────────────────────────────────────────────────
@@ -59,6 +60,9 @@ def test_meetings_routes_come_from_the_plugin():
     for tail in _MEMO_ACTS:
         assert console.POST_ROUTES.resolve("POST", f"/memos/{MID}{tail}").name \
             == "/memos/<id>/rerun", tail
+    for tail in _PICK_ACTS:
+        row = console.POST_ROUTES.resolve("POST", f"/meetings/{MID}{tail}")
+        assert (row.name, row.resp) == ("/meetings/<id>/picks", "json"), tail
     # 허용 목록 밖 꼬리는 표가 모른다 — 토큰 검사 전에 404(라우트 골든의 `…/rerun/` 행).
     assert console.POST_ROUTES.resolve("POST", f"/meetings/{MID}/rerun/") is None
     assert console.POST_ROUTES.resolve("POST", f"/memos/{MID}/share") is None

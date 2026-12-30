@@ -462,6 +462,22 @@ def test_tool_hit_in_expanded_view_does_not_touch_the_bundle():
     assert r == [False, False, True]
 
 
+def test_recording_a_voice_message_keeps_both_walks_and_panels_shut():
+    """이슈 #20347 — 녹음 줄이 선 동안에는 찾기 판·찾기 오가기·내 글 목록·마지막 내 글이 켜지지 않는다. 끝나면 그대로 켜진다."""
+    r = _run("""var root = fpage({keys: ['m:a', 'm:b', 'h:1']}), on = false, asked = 0;
+      root.tkRec = {busy: function(){ if (on) asked++; return on; }};
+      await found('로그', [hit('h:1')]);
+      on = true;
+      click(fhost().querySelector('[data-fk="h:1"]'));
+      var out = {hit: q('.tk-fnav').hidden, n: fetches.length};
+      root.tkFind.closePanel(); click(q('.tk-find')); out.panel = q('.tk-fpanel').hidden;
+      click(q('[data-act=mine-last]')); click(q('.tk-mined').querySelector('[data-act=mine-list]')); await flush();
+      var ml = q('.tk-mlist'); out.mine = [q('.tk-mnav').hidden, !ml || ml.hidden]; out.n = fetches.length - out.n; out.asked = asked;
+      on = false; click(q('.tk-find')); out.after = q('.tk-fpanel').hidden;
+      return out;""")
+    assert r == {"hit": True, "panel": True, "mine": [True, True], "n": 0, "asked": 4, "after": False}
+
+
 def test_find_and_mine_take_turns():
     """판단 24·44 — 오가기 줄은 하나, 판도 하나. 찾기를 고르면 내 글 오가기가 꺼지고, 내 글 목록을 열면 찾기 판이 닫힌다."""
     r = _run("""var root = fpage({keys: ['m:a', 'm:b', 'h:1']});

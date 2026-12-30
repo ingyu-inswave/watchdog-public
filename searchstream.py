@@ -46,6 +46,7 @@ import os
 import queue
 import re
 import sqlite3
+import sys
 import threading
 import time
 import urllib.parse
@@ -407,20 +408,61 @@ def _literal_name(ctx, ix, text, stale_ref, **filters):
 
 def list_rows(text, table):
     """화면 목록 행(이슈 #20485 6-1, 판단 31·33·34) — 원천마다 앞 `search.MAX_PER_KIND` 행, 넘으면 끝에 「모두 보기」 행. 여는 주소는
-    모든 원천이 한 규칙이다: 그 화면을 친 글(`q`)로 거르고 행 열쇠(`at`)로 닿는다."""
+    그 화면을 친 글(`q`)로 거르고 행 열쇠(`at`)로 닿는다. 제 주소가 있는 원천(`Source.open`, 고객)은 거르기 없이 그 주소다."""
     def enc(s):
         return urllib.parse.quote(s, safe="")
     ws, out = findlist.words(text), []
     for key, hits, n in findlist.search(text, table=table, per=search.MAX_PER_KIND):
         src = findlist.SOURCES[key]
-        href = f"{src.screen}{'&' if '?' in src.screen else '?'}q={enc(text)}"
+        href = src.screen if src.open else f"{src.screen}{'&' if '?' in src.screen else '?'}q={enc(text)}"
         out += [row(kind="act", key=f"l:{key}:{e.at}", title=e.title, hl=_hl(e.title, ws), loc=e.sub,
-                    href=f"{href}&at={enc(e.at)}", grade=grade, src=key, srcn=n) for e, grade in hits]
+                    href=src.open(e.at) if src.open else f"{href}&at={enc(e.at)}", grade=grade, src=key, srcn=n) for e, grade in hits]
         if n > len(hits):
             name = ui.screen_name(src.screen.partition("?")[0], src.screen_name)
             out.append(row(kind="act", key=f"l:{key}:all", title=f"{src.label} {n:,}건 모두 보기",
-                           loc=f"{name} 화면에 「{text}」 필터를 건 채 연다", href=href, grade=9, src=key, srcn=n))
+                           loc=f"{name} 화면을 연다" if src.open else f"{name} 화면에 「{text}」 필터를 건 채 연다",
+                           href=href, grade=9, src=key, srcn=n))
     return out
+
+
+COUNT_KEEP_S = 5.0                 # 고객의 수를 메모리에 두는 시간 — 글쇠마다 다시 세지 않는다
+_COUNTED = {}                      # {(DB, 고객 id): (센 시각, [글])}
+_COUNT_LOCK = threading.Lock()     # 셈은 한 번에 하나 — 기다린 요청은 앞의 셈을 그대로 쓴다
+
+
+def _counts(ctx, cids):
+    """`{고객 id: [보조 글]}` — `COUNT_KEEP_S` 초 안에 센 것은 다시 세지 않는다. 다음 글쇠에 밀린 요청(`ctx.stop`)은 새로 세지 않는다."""
+    import customer_log                                  # 함수 안 — 고객이 맞은 검색만 싣는다
+    import projects
+    with _COUNT_LOCK:
+        at = _clock()
+        for key in [k for k, v in _COUNTED.items() if at - v[0] > COUNT_KEEP_S]:
+            del _COUNTED[key]
+        missing = {cid for cid in cids if (tracker.DB_PATH, cid) not in _COUNTED}
+        if missing and not ctx.stop.is_set():
+            conn = tracker.connect_ro()
+            try:
+                now = tracker._now()
+                for c in customer_log.overview(conn, now, cids=missing):
+                    _COUNTED[tracker.DB_PATH, c["id"]] = (at, [text for _kind, text in projects.customer_sum(c, now)])
+            finally:
+                conn.close()
+        return {cid: _COUNTED[tracker.DB_PATH, cid][1] for cid in cids if (tracker.DB_PATH, cid) in _COUNTED}
+
+
+def _counted(ctx, rows):
+    """고객 행의 보조 글 「고객 · 안 끝났다 2 · …」 — 수는 바뀌므로 표에 싣지 않고 그릴 때 센다(`_counts`). 셈이 늦으면 행은 보조 글 없이
+    먼저 나가고(`ctx.partial`) 끝 조각이 채운다. 못 세면 「고객」 만 남는다."""
+    want = {r["key"]: int(r["key"].rpartition(":")[2]) for r in rows if r["src"] == "customers" and not r["key"].endswith(":all")}
+    if not want:
+        return rows
+    ctx.partial[:] = [{**r, "loc": None} if r["key"] in want else r for r in rows]
+    said = {}
+    try:
+        said = _counts(ctx, set(want.values()))
+    except Exception as e:  # noqa: BLE001 — 수를 못 세도 고객으로 가는 행은 선다. 글에 고객 이름이 들 수 있어 종류만 적는다
+        print(f"[searchstream] customers: {type(e).__name__}", file=sys.stderr)
+    return [{**r, "loc": " · ".join(("고객", *said.get(want[r["key"]], ())))} if r["key"] in want else r for r in rows]
 
 
 def _list(ctx):
@@ -434,7 +476,7 @@ def _list(ctx):
         error = LIST_BUILDING
     elif table.error:
         error = LIST_FAILED.format(at=time.strftime("%m-%d %H:%M", time.localtime(table.built_at)))
-    return list_rows(ctx.query.text, table), table.built_at, error
+    return _counted(ctx, list_rows(ctx.query.text, table)), table.built_at, error
 
 
 def _index_asof(res, kinds):

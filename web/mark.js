@@ -746,7 +746,7 @@
       var gone0=!p.vis&&p.kind!=='whole'&&!p.far&&p.was&&T.tries>1;      /* 늦게 그려지는 화면이면 곧 찾는다 — 두 번 더 찾은 뒤에 말한다 */
       if(gone0!==!!p.lost){p.lost=gone0;paintRow(p);}
       if(!p.vis){if(p.kind!=='whole'&&!p.far&&here(p))lost=true;return;}
-      var fr=mk('div','mkfr'+(p===M.cur&&cur&&hold(p)?' cur':'')+(p.fixed?' fx':'')+(!M.open&&!on?' calm':'')+(nowR(p).y<28?' nb':''));
+      var fr=mk('div','mkfr'+(p===M.cur&&cur&&hold(p)?' cur':'')+(p.fixed?' fx':'')+(!M.open&&!on?' calm':'')+(nowR(p).y<28?' nb':'')+(nowR(p).x+44>window.innerWidth?' re':''));
       fr.setAttribute('data-n',String(p.n));fr.mkp=p;
       if(phone())fr.style.pointerEvents='none';     /* 폰은 틀 안을 긁으면 화면이 넘어간다 — 넓이는 손잡이로 고친다 */
       setFr(fr,p);

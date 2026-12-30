@@ -1,0 +1,58 @@
+[esq-test] 옆줄에서 함께 돈다: jsTest 4.2.1 컴파일 (출력은 끝에 붙는다)
+> Task :mcp-server:compileJava FROM-CACHE
+[task-time] :mcp-server:compileJava start=1798547863703 end=1798547864080 outcome=from-cache
+> Task :nitrite-shaded:compileJava FROM-CACHE
+[task-time] :nitrite-shaded:compileJava start=1798547863703 end=1798547864193 outcome=from-cache
+> Task :mcp-server:compileTestJava FROM-CACHE
+[task-time] :mcp-server:compileTestJava start=1798547864185 end=1798547864648 outcome=from-cache
+> Task :mcp-server:test FROM-CACHE
+[task-time] :mcp-server:test start=1798547875677 end=1798547875861 outcome=from-cache
+> Task :webapp-manager:warInitBuild
+[task-time] :webapp-manager:warInitBuild start=1798547927403 end=1798547927545 outcome=success
+> Task :webapp-manager:compileJava
+[task-time] :webapp-manager:compileJava start=1798547927689 end=1798548004638 outcome=success
+> Task :recording-server:compileJava
+[task-time] :recording-server:compileJava start=1798548022348 end=1798548029044 outcome=success
+> Task :recording-server:compileTestJava
+[task-time] :recording-server:compileTestJava start=1798548029046 end=1798548042051 outcome=success
+> Task :recording-server:test
+> Task :webapp-manager:compileTestJava
+[task-time] :webapp-manager:compileTestJava start=1798548022397 end=1798548176147 outcome=success
+[task-time] :recording-server:test start=1798548042054 end=1798548192596 outcome=success
+> Task :webapp-manager:test
+[task-time] :webapp-manager:test start=1798548214921 end=1798548890387 outcome=success
+BUILD SUCCESSFUL in 17m 37s
+[esq-test] 앞줄 rc=0 1057초
+[esq-test] ── 옆줄 출력 ──
+> Task :webapp-manager:npmInstallForTests
+[task-time] :webapp-manager:npmInstallForTests start=1798547859133 end=1798547860842 outcome=success
+> Task :webapp-manager:jsTest
+[task-time] :webapp-manager:jsTest start=1798547860843 end=1798548096924 outcome=success
+BUILD SUCCESSFUL in 4m 23s
+[esq-test] jsTest rc=0 264초
+[esq-test] Spring Boot 4.2.1 로 컴파일한다
+> Task :nitrite-shaded:compileJava FROM-CACHE
+[task-time] :nitrite-shaded:compileJava start=1798548112148 end=1798548112231 outcome=from-cache
+> Task :webapp-manager:compileJava
+[task-time] :webapp-manager:compileJava start=1798548114131 end=1798548157760 outcome=success
+> Task :webapp-manager:compileTestJava
+[task-time] :webapp-manager:compileTestJava start=1798548173055 end=1798548286475 outcome=success
+> Task :recording-server:compileJava
+[task-time] :recording-server:compileJava start=1798548299960 end=1798548303525 outcome=success
+> Task :recording-server:compileTestJava
+[task-time] :recording-server:compileTestJava start=1798548303529 end=1798548309477 outcome=success
+> Task :mcp-server:compileJava FROM-CACHE
+[task-time] :mcp-server:compileJava start=1798548311900 end=1798548312110 outcome=from-cache
+> Task :mcp-server:compileTestJava FROM-CACHE
+[task-time] :mcp-server:compileTestJava start=1798548312158 end=1798548312367 outcome=from-cache
+> Task :messaging-sender:compileJava FROM-CACHE
+[task-time] :messaging-sender:compileJava start=1798548312404 end=1798548312542 outcome=from-cache
+> Task :messaging-sender:compileTestJava FROM-CACHE
+[task-time] :messaging-sender:compileTestJava start=1798548312546 end=1798548312583 outcome=from-cache
+BUILD SUCCESSFUL in 3m 35s
+[esq-test] boot4 컴파일 rc=0 215초
+────────── esq-test 요약 ──────────
+  test task : 실행됨
+  warInitBuild : 실행됨 (appId overlay 가 classpath 에 실렸다)
+  jsTest task : 실행됨
+───────────────────────────────────

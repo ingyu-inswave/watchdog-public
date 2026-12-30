@@ -12,10 +12,11 @@
   var ds = root.dataset;
   var POLL = (Number(ds.glPollSec) || 4) * 1000, STALE = Number(ds.glStaleAfter) || 2,
       BRK = Number(ds.glBreak) || 8, RES = Number(ds.glResume) || 48;
-  var st = { end: Number(ds.glEnd) || 0, sig: ds.glSig || '', layout: ds.glLayout || '', live: ds.glLive === '1' };
+  var st = { end: Number(ds.glEnd) || 0, sig: ds.glSig || '', layout: ds.glLayout || '', live: ds.glLive === '1',
+             more: ds.glMore === '1' };       // more — 로그가 받기 하나의 상한을 넘어 남은 조각이 있다(끝난 게이트도 끝까지 받는다, 이슈 #20819)
   var skew = (Number(ds.glNow) || Date.now() / 1000) * 1000 - Date.now();
   var follow = false, userFold = {}, fails = 0, staleAt = null, busy = false, prog = 0, lastTop = 0, seenAt = null;
-  var tailHTML = tail ? tail.innerHTML : '';
+  var tailHTML = tail ? tail.innerHTML : '', toVerdict = false;
 
   function now() { return (Date.now() + skew) / 1000; }
   function dur(s) {
@@ -129,12 +130,13 @@
       if (menu) menu.innerHTML = d.index_html;
       if (pickl) pickl.textContent = d.pick;
     });
-    st.end = d.end; st.sig = d.sig; st.layout = d.layout;
+    st.end = d.end; st.sig = d.sig; st.layout = d.layout; st.more = !!d.more;
     root.dataset.glState = d.state;
     if (d.now_epoch) skew = d.now_epoch * 1000 - Date.now();
     seenAt = now();
     if (d.remote_batch && swl) { setFollow(false); swl.hidden = true; if (fab) fab.hidden = true; }
     if (d.final) {
+      if (st.live) toVerdict = true;                 // 보던 중에 끝났다 — 다 받으면 판정 줄로 간다
       st.live = false;
       follow = false;
       if (swl) swl.hidden = true;
@@ -142,7 +144,7 @@
       if (tail) tail.hidden = true;
       if (endw && d.end_html) { endw.innerHTML = d.end_html; endw.hidden = false; }
       var v = block('verdict');
-      if (v && !d.more) quiet(function () { body.scrollTop += v.getBoundingClientRect().top - body.getBoundingClientRect().top; });
+      if (v && toVerdict && !d.more) quiet(function () { body.scrollTop += v.getBoundingClientRect().top - body.getBoundingClientRect().top; });
     } else if (tail) {
       tail.innerHTML = tailHTML;
       var seen = tail.querySelector('[data-gl-seen]');
@@ -155,10 +157,10 @@
   }
 
   function poll() {
-    if (!st.live || busy || document.hidden) return;
+    if (!(st.live || st.more) || busy || document.hidden) return;
     busy = true;
     var url = ds.glPoll + '?from=' + st.end + '&sig=' + encodeURIComponent(st.sig) +
-              '&layout=' + encodeURIComponent(st.layout) + '&live=1';
+              '&layout=' + encodeURIComponent(st.layout) + '&live=' + (st.live ? 1 : 0);
     fetch(url, { cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'application/json' } })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (d) {
@@ -169,6 +171,7 @@
       .catch(function () {
         busy = false; fails++;
         if (fails >= STALE && !staleAt) goStale();
+        if (!st.live) setTimeout(poll, POLL);
       });
   }
 
@@ -177,8 +180,7 @@
   if (tail) { var s0 = tail.querySelector('[data-gl-seen]'); if (s0) s0.textContent = hms(seenAt); }
   if (canFollow()) setFollow(true);
   setInterval(tick, 1000);
-  if (st.live) {
-    setInterval(poll, POLL);
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
-  }
+  if (st.live) setInterval(poll, POLL);
+  else poll();
+  if (st.live || st.more) document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
 })();

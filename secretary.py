@@ -200,12 +200,12 @@ def default_key(conn):
     폴더), 그것도 못 띄우면 `Refused`. 대체가 꼬리표 없음이 아닌 까닭은 꼬리표가 없으면 「안 정함」이라 새 세대 발사가 저장소를 묻는
     결정 카드에 걸려 서기 때문이다(이슈 #20179) — 표지를 달아야 사람 없이 새 세대가 중립 작업 폴더에서 뜬다."""
     try:
-        repos.check_pick(conn, REPO)
+        repos.check_pick(conn, REPO, LAUNCH_OPTS["model"])
         return REPO
     except repos.PickRefused:
         pass
     try:
-        repos.check_pick(conn, repos.NO_REPO)
+        repos.check_pick(conn, repos.NO_REPO, LAUNCH_OPTS["model"])
     except repos.PickRefused as e:
         raise Refused(repo_pick.refusal_text(e, "아무것도 만들지 않았다")) from None
     return repos.NO_REPO
@@ -394,7 +394,7 @@ def start(conn, *, repo=None, launch=None, guard=None, before=None):
     with _start_lock(key), tracker.manual_launch():   # 사람 발사 — 팀 번호 이슈의 담당을 넘겨받는다(세션이 부른 CLI 는 빼고)
         if repo is not None and not _goes_far(conn, key):
             try:
-                repos.check_pick(conn, key)
+                repos.check_pick(conn, key, LAUNCH_OPTS["model"])
             except repos.PickRefused as e:
                 raise Refused(repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code) from None
         return _start_locked(conn, key, launch, guard, before)

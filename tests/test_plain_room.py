@@ -179,7 +179,7 @@ def _child(db, log, gate, rc):
         time.sleep(0.3)
         return "x", rc, L.OK_OUT if rc == 0 else "boom"
     dispatch.run_claude, dispatch.agents = run, lambda: []
-    launchgate.room_state = lambda conn, now=None, pc="": launchgate.Room("room", 1, "fin03", 90, None)
+    launchgate.room_state = lambda conn, now=None, pc="", **kw: launchgate.Room("room", 1, "fin03", 90, None)
     c = tracker.connect()
     gate.wait()
     plainchat.start_held(c)
@@ -327,7 +327,7 @@ def stopped(monkeypatch):
 
 
 def test_place_moves_the_folder_and_starts_there(conn, runs, stopped, monkeypatch):
-    monkeypatch.setattr(plainchat, "_usable", lambda c, key: key != "edge")
+    monkeypatch.setattr(plainchat, "_usable", lambda c, key, issue=None: key != "edge")
     iid = _failed(conn, runs)
     assert _op(iid, "place", repo="edge")[0] == 409 and _op(iid, "place", repo="../x")[0] == 400
     assert plainchat.get(conn, iid)["tags"] == "repo:none"
@@ -338,7 +338,7 @@ def test_place_moves_the_folder_and_starts_there(conn, runs, stopped, monkeypatc
 
 def test_place_never_attaches_the_session_of_the_old_folder(conn, runs, stopped, monkeypatch):
     """기록하지 못한 옛 세션이 아직 산 목록에 있어도 그것을 붙이지 않고 끈다."""
-    monkeypatch.setattr(plainchat, "_usable", lambda c, key: True)
+    monkeypatch.setattr(plainchat, "_usable", lambda c, key, issue=None: True)
     iid = _failed(conn, runs)
     plainchat._set(conn, iid, fail_bg="0ldbeef0")
     monkeypatch.setattr(dispatch, "agents", lambda: [L._live_row(conn, iid, bg="0ldbeef0", sid="0ldbeef0-1111-4222-8333-944455556666")])
@@ -348,7 +348,7 @@ def test_place_never_attaches_the_session_of_the_old_folder(conn, runs, stopped,
 
 
 def test_place_of_a_waiting_chat_only_moves_it(conn, runs, monkeypatch):
-    monkeypatch.setattr(plainchat, "_usable", lambda c, key: True)
+    monkeypatch.setattr(plainchat, "_usable", lambda c, key, issue=None: True)
     iid = _held()
     assert _op(iid, "place", repo="wd") == (200, {"ok": True, "id": iid, "loc": f"/talk/{iid}", "repo": "wd", "held": True,
                                                  "place": talkview.plain_place(conn, tracker.get(conn, iid))})
@@ -556,7 +556,7 @@ def _inflight(conn, nonce="nonce-A0001"):
 
 def test_place_stops_only_the_session_this_chat_recorded(conn, runs, stopped, monkeypatch):
     """이름으로만 찾은 세션은 이 대화의 것이어도 끄지 않는다 — 폴더는 그대로이고, 「다시 띄우기」가 그것을 이어 받는다."""
-    monkeypatch.setattr(plainchat, "_usable", lambda c, key: True)
+    monkeypatch.setattr(plainchat, "_usable", lambda c, key, issue=None: True)
     iid = _failed(conn, runs)
     n = len(runs)
     _agents(monkeypatch, L._live_row(conn, iid, bg="aaaaaaaa", sid="aaaaaaaa-1111-4222-8333-944455556666"))
@@ -570,7 +570,7 @@ def test_place_stops_only_the_session_this_chat_recorded(conn, runs, stopped, mo
 
 def test_place_never_stops_another_chats_inflight_session(conn, runs, stopped, monkeypatch):
     """같은 글로 연 다른 대화 A 가 막 띄운 세션(기록 전, 이름이 같다)을 B 의 폴더 바꾸기가 끄지 않는다."""
-    monkeypatch.setattr(plainchat, "_usable", lambda c, key: True)
+    monkeypatch.setattr(plainchat, "_usable", lambda c, key, issue=None: True)
     b = _failed(conn, runs)
     a = _inflight(conn)
     n = len(runs)
@@ -622,7 +622,7 @@ def test_two_unrecorded_sessions_of_one_name_are_not_guessed(conn, runs, stopped
     n = len(runs)
     _agents(monkeypatch, L._live_row(conn, b, bg="aaaaaaaa"), L._live_row(conn, b, bg="bbbbbbbb", late=5))
     assert plainchat.start(conn, b)["error"] == plainchat.AMBIG_TEXT and not tracker.sessions_for(conn, b) and len(runs) == n
-    monkeypatch.setattr(plainchat, "_usable", lambda c, key: True)
+    monkeypatch.setattr(plainchat, "_usable", lambda c, key, issue=None: True)
     assert _op(b, "place", repo="wd")[0] == 409 and stopped == []
 
 

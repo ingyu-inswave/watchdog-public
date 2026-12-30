@@ -5,7 +5,8 @@
     빨강 → 탓한 머지를 찾고 수리 이슈를 하나 연다(`mainfix`). 발행하지 않는다
     못 쟀다 → 기록을 그대로 두고 다음 차례가 다시 잰다
 
-머지 큐의 락을 쥐지 않는다. 도는 동안에도 머지와 배포는 계속되고, 재고 발행하는 것은 시작할 때 읽은 sha 다.
+머지 큐의 락을 쥐지 않는다. 도는 동안에도 머지는 계속되고, 재고 발행하는 것은 시작할 때 읽은 sha 다. 관제소 배포를 멈춰 둔 것이 있으면
+(`deployhold`, 이슈 #20816) 판정을 적자마자 머지 워커를 깨운다.
 
 종료코드: 0 초록이거나 할 일이 없다(잇달아 못 잰 첫째와 둘째도), 1 main 이나 발행본의 시험이 빨강, 2 세 번 넘게 잇달아 못 쟀거나 선언에
 `gate.all`·`gate.rerun` 이 없거나 저장소의 집이 다른 PC 다, 3 초록인데 발행이 멈췄다. 배치는 0 이 아니면 그때마다 사람에게 알린다.
@@ -34,6 +35,7 @@ import subprocess
 import sys
 import time
 
+import config
 import gatefail
 import lineseat
 import merge_worker
@@ -46,10 +48,9 @@ import tracker
 TEMP = "_main-check"                # 임시 워크트리 이름 — 하나라서 죽은 실행이 남긴 것을 다음 실행이 그 자리에서 치운다
 KEEP_LOGS = 30
 UNSURE_LIMIT = 3
-# 진 시험이 이 수까지면, 하나씩 다시 돌아 모두 통과한 판을 초록으로 본다(이슈 #20723, 결정 20723.2). 게이트 자신의 상한은 3건
-# (`bin/claude-test` `RERUN_MAX`)인데, 시험이 4.6만 건이 되자 느린 PC 에서는 판마다 다른 시험이 5~9건씩 흔들려 발행이 계속 밀렸다. 발행 도구가
-# 내보내기 전에 전체 시험을 따로 한 번 더 돌고 그 상한은 3건 그대로다. 더 많이 졌으면 한꺼번에 돌 때만 나는 고장일 수 있어 「못 쟀다」다.
-SHAKY_MAX = 10
+SHAKY_MAX = gatefail.SHAKY_MAX  # 까닭은 `gatefail` 에
+# 다시 불러도 안 돈 시험(`gatefail.IDLE`)의 까닭 — 혼자 부르면 통과하는 것이 많아 `--rerun` 으로는 고친 것을 못 본다(이슈 #20837)
+NOT_ALONE = "다시 불러도 모이기만 하거나 건너뛰어 안의 시험이 안 돌았다. 함께 모을 때만 지는 것일 수 있으니 전체 시험으로 본다"
 BLAME_SEC = 600
 RECORD_SEC = 60            # 탓 찾기 뒤에 빨강을 적고 이슈를 여는 몫
 # 발행 한 번에 드는 시간(초, 안전 상수, 이슈 #20689) — 12-24 한밤의 발행이 2,450초였다(core 2,064 와 작은 레인 둘, 트리 짓기). 이만큼 안 남은
@@ -85,7 +86,7 @@ def merges(repo, good, bad):
 def blame(repo, good, bad, names, rerun, deadline):
     """`bad` 에서 지는 시험마다 처음 지는 커밋 → `{이름: {"commit": sha|None, "why": …, "range": (sha, sha)|None}}`.
 
-    `rerun(sha, names)` 는 그 커밋에서 잰 것만 `{이름: "짐"|"통과"|"없음"}` 으로 준다(다 못 쟀으면 None). 못 잰 것은 통과로도 짐으로도 치지
+    `rerun(sha, names)` 는 그 커밋에서 잰 것만 `{이름: "짐"|"통과"|"없음"|"안 돎"}` 으로 준다(다 못 쟀으면 None). 못 잰 것은 통과로도 짐으로도 치지
     않고 옆 커밋을 잰다. `why` 는 네 가지다.
     - `found` 바로 앞 커밋은 안 지고 이 커밋부터 진다. 「없음」은 안 진 것이다.
     - `base` 좋은 커밋에서도 진다. 머지 탓이 아니다.
@@ -254,10 +255,35 @@ class Called:
 def _in_db(what, fn):
     """`fn(트래커 DB)` 의 값, DB 가 거절하면 한 줄 찍고 None. 줄의 일을 못 한 것이 판정이나 종료코드를 바꾸지 않는다."""
     try:
-        with contextlib.closing(tracker.connect()) as conn:
+        with contextlib.closing(tracker.connect_plain()) as conn:       # 아직 배포되지 않은 코드다 — 스키마를 깔지 않는다
             return fn(conn)
     except sqlite3.Error as e:
         print(f"[main-check] {what} — {type(e).__name__}: {e}", flush=True)
+
+
+def _deploy_held(last=None):
+    """관제소 배포를 멈춰 둔 머지가 있나(이슈 #20816). 빨강의 기록 `last` 를 주면 그 빨강이 배포를 계속 막는지 답한다 — 다른 머지 탓이면 안 막는다
+    (`deployhold.red_by`). 못 읽었으면 없다고 답한다 — 판정이나 종료코드를 바꾸지 않는다."""
+    try:
+        import deployhold
+        with contextlib.closing(tracker.connect_ro()) as conn:
+            return bool(deployhold.any_held(conn)) and (
+                last is None or deployhold.red_by(config.merge_repo(mainfix.REPO_KEY), last) is not None)
+    except Exception as e:  # noqa: BLE001
+        print(f"[main-check] 멈춰 둔 배포가 있는지 못 읽었다 — {type(e).__name__}: {e}", flush=True)
+        return False
+
+
+def _wake_held():
+    """멈춰 둔 배포가 있으면 배포본의 머지 워커를 깨운다(`merge_queue.spawn_deployed`). 못 깨워도 5분 점검이 깨운다."""
+    if not _deploy_held():
+        return
+    try:
+        import merge_queue
+        if not merge_queue.spawn_deployed():
+            print("[main-check] 머지 워커를 못 깨웠다 — 5분 점검이 깨운다", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[main-check] 머지 워커를 못 깨웠다 — {type(e).__name__}: {e}", flush=True)
 
 
 def _arg(name):
@@ -270,6 +296,7 @@ class Turn:
         self.publish, self.fix, self.called = publish, fix, called
         self.t0 = _clock()
         self.log = os.path.join(os.path.dirname(state_path), "main-check", f"{sha[:12]}.log")
+        self.named = False                              # 선언한 레인이 다 돈 판의 빨강이고 진 시험의 이름을 다 읽었나(`measure`)
 
     def say(self, line):
         print(f"[main-check] {line}", flush=True)
@@ -406,8 +433,12 @@ class Turn:
                              else ({}, set(), set()))
         again = again or {}
         shaky = [n for n in names if again.get(n) == "통과"]
+        self.named = whole and rc == 1 and len(shaky) <= SHAKY_MAX and gatefail.ran_all(text, self.gate["marks"])
         for n in shaky:
             self.note(f"흔들림 · {_arg(n)} — 혼자 돌리면 통과한다")
+        for n in names:
+            if again.get(n) == gatefail.IDLE:
+                self.note(f"안 돌았다 · {_arg(n)} — {NOT_ALONE}")
         red = [n for n in names if n not in shaky]
         if whole and not red and not lanes and rc == 1 and len(names) <= SHAKY_MAX:
             self.note(f"진 시험 {len(names)}개가 하나씩 다시 돌리면 모두 통과한다 — 초록으로 본다")
@@ -482,6 +513,7 @@ class Turn:
     def record(self, verdict, **more):
         last = {"sha": self.sha, "verdict": verdict, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "log": self.log, **more}
         self.save(lambda s: s.update(last=last, unsure=0, **({"green": self.sha} if verdict == "green" else {})))
+        _wake_held()                    # 발행(40분까지)보다 앞이다 — 멈춰 둔 배포가 발행을 기다리지 않는다
 
     def green(self):
         self.record("green", publish="todo")
@@ -565,8 +597,11 @@ class Turn:
         whole = {"commit": None, "why": "range", "range": (good, self.sha)} if merges(self.repo, good, self.sha) else {
             "commit": None, "why": "no-good", "range": None}
         why = {n: why.get(n, whole) for n in red}
-        todo = self.red_todo(red, lanes, why, good, idle)
-        self.record("red", tests=todo["tests"], blame={_arg(n): why[n] for n in red}, todo=todo)
+        # `sure` 는 `blame` 이 이 빨강의 전부라는 표지다 — 안 잰 시험이 있으면 멈춰 둔 배포를 풀 근거가 못 된다(`deployhold.red_by`)
+        facts = {"blame": {_arg(n): why[n] for n in red}, "sure": self.named and not lanes and not idle}
+        todo = self.red_todo(red, lanes, why, good, idle, _deploy_held({"verdict": "red", **facts}),
+                             {n for n in red if again.get(n) == gatefail.IDLE})
+        self.record("red", tests=todo["tests"], **facts, todo=todo)
         self.note(f"빨강 · {self.sha[:12]} · {todo['title']} · 탓한 이슈 "
                   + (", ".join(f"#{i}" for i in todo["blamed"]) or "없음"))
         self.open()
@@ -604,8 +639,8 @@ class Turn:
         return [f"## {what}({good[:12]}) 뒤의 머지", "", *head,
                 *(f"- `{c[:12]}` {self.subject(c)}" for c in line[-MERGES_SHOWN:])]
 
-    def red_todo(self, red, lanes, why, good, idle):
-        """(진 시험, 탓, 차례가 안 와 못 잰 시험) → 수리 이슈 하나의 재료. 같은 시험이 두 레인(짧은 점검과 pytest)에서 지면 한 줄이다."""
+    def red_todo(self, red, lanes, why, good, idle, held, unproved=()):
+        """(진 시험, 탓, 차례가 안 와 못 잰 시험, 이 빨강이 관제소 배포를 막나, 다시 불러도 안 돈 진 시험) → 수리 이슈 하나의 재료. 같은 시험이 두 레인(짧은 점검과 pytest)에서 지면 한 줄이다."""
         by_name = {}
         for n in red:
             by_name.setdefault(n[1], n)
@@ -630,20 +665,23 @@ class Turn:
             else:
                 said = "견줄 마지막 초록이 없어 탓을 찾지 않았다"
                 spans.append((good, self.sha))
-            rows.append(f"- `{name}`({n[0]}): {said}{often(name)}")
+            rows.append(f"- `{name}`({n[0]}): {said}{often(name)}" + (f". {NOT_ALONE}" if n in unproved else ""))
         rows += [f"- {lane} 레인: 다시 돌 시험 이름이 없다. {said[:300]}{often(f'{lane} 레인')}" for lane, said in lanes.items()]
         if lanes:
             spans.append((good, self.sha))
-        again = [shlex.join([*self.gate["rerun"], *map(_arg, by_name.values())])] if by_name else []
-        again += [shlex.join(self.gate["all"])] if lanes else []
+        alone = [_arg(n) for n in by_name.values() if n not in unproved]
+        again = [shlex.join([*self.gate["rerun"], *alone])] if alone else []
+        again += [shlex.join(self.gate["all"])] if lanes or len(alone) < len(by_name) else []
         unrun = {n[1]: n[0] for n in idle if n[1] not in by_name}
         unrun = ["## 못 잰 시험", "", "전체 시험에서는 졌는데, 다시 잴 때 다른 실행이 자리를 쥐고 있어 차례가 안 와 돌지 못했다. 진 시험으로 세지 않았고 "
                  "탓한 머지도 찾지 않았다. main 을 다음에 잴 때 함께 잰다.", "", *(f"- `{n}`({lane})" for n, lane in unrun.items()), ""] if unrun else []
-        body = [f"main {self.sha[:12]} 의 전체 시험이 졌다. 고칠 때까지 공개 발행이 멈춘다. 머지와 배포는 계속된다.", "",
+        goes = ("머지는 계속되지만 관제소 배포가 멈춰 있다. 급하면 사람이 손으로 `bin/deploy-console` 로 배포한다." if held
+                else "머지는 계속되고, 이 빨강은 관제소 배포를 막지 않는다.")
+        body = [f"main {self.sha[:12]} 의 전체 시험이 졌다. 고칠 때까지 공개 발행이 멈춘다. {goes}", "",
                 "## 진 시험", "", *rows, "", *unrun, "## 다시 도는 명령", "", *(f"    {c}" for c in again), ""]
         for a, b in dict.fromkeys(spans):
             body += [*self.since(a, b, "마지막 초록" if a == good else "좁힌 자리"), ""]
-        return {"title": "main 전체 시험 빨강 — " + _first(tests), "body": "\n".join([*body, *self.ending()]), "tests": tests,
+        return {"title": "main 전체 시험 빨강 — " + _first(tests), "body": "\n".join([*body, *self.ending(held)]), "tests": tests,
                 "blamed": list(dict.fromkeys(int(i) for i in blamed))}
 
     def publish_todo(self, text, tail):
@@ -657,9 +695,12 @@ class Turn:
         return {"title": "공개 발행 빨강 — " + _first([t[len(PUB):] for t in tests]), "body": "\n".join([*body, *self.ending()]),
                 "tests": tests, "blamed": []}
 
-    def ending(self):
+    def ending(self, held=False):
+        """「할 일」 절. `held` 면 관제소 배포가 main 초록을 기다리는 중이라(`deployhold`), 고침이 머지되면 3시간 차례 전에 다시 잰다."""
+        again = ("관제소 배포가 멈춰 있어, 고침이 머지되면 main 전체 시험을 바로 다시 띄우고 초록이면 배포가 풀린다. 급하면 사람이 손으로 "
+                 "`bin/deploy-console` 로 배포한다." if held else "main 은 다음 3시간 차례에 다시 잰다(급하면 `bin/main-check`).")
         return ["## 할 일", "", "고치거나, 탓한 머지를 되돌리는 커밋을 만들어 머지 큐에 올린다. 머지 큐의 짧은 점검은 이 시험을 돌지 않을 수 있으니 "
-                "올리기 전에 위 명령으로 통과를 본다. main 은 다음 3시간 차례에 다시 잰다(급하면 `bin/main-check`).", "",
+                f"올리기 전에 위 명령으로 통과를 본다. {again}", "",
                 mainfix.revert_note(), "",
                 "이 시험이 수리 이슈에 두 번째부터 오른 것이면, 고칠 때 짧은 점검에 넣을지 본다: `bin/claude-test` 의 `PRECHECK`. "
                 "넣는 것은 진짜 브라우저를 띄우지 않고 부하에 흔들리지 않는 시험만이다.", "", f"로그: {self.log}"]
@@ -726,6 +767,17 @@ def run(repo, state_path, *, publish=True, fix=True):
         called.leave()
 
 
+def _lock(path):
+    """락 하나, 1초를 다시 보고도 못 쥐면 None. 이 락이 비었나를 재는 쪽(`deployhold._running`)이 눈 깜짝할 사이 쥔다 — 그것을 도는 것으로
+    읽으면 3시간 회차 하나가 빈다."""
+    for _ in range(5):
+        lock = merge_worker._try_flock(path)
+        if lock is not None:
+            return lock
+        time.sleep(0.2)
+    return None
+
+
 def _run(repo, state_path, called, **opts):
     only_publish = called.step == PUBLISH_STEP
     try:
@@ -735,7 +787,7 @@ def _run(repo, state_path, called, **opts):
         return 2
     with contextlib.ExitStack() as held:
         for path in _lock_paths(repo, state_path):
-            lock = merge_worker._try_flock(path)
+            lock = _lock(path)
             if lock is None:
                 # 도는 쪽이 못 쟀거나 빨강이면 앞서 초록이던 커밋을 발행할 이가 없다 — 발행할 것이 남았으면 줄에 남는다
                 left = only_publish and (mainfix.load(state_path).get("last") or {}).get("publish") in PUBLISH_LEFT

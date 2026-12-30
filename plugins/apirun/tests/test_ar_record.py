@@ -523,3 +523,47 @@ def test_size_is_the_last_counted_answer(tmp_path):
     assert ar_record.size([u, _said(2, "가", 100), done]) is None, "줄이기 전의 크기는 지금 크기가 아니다"
     assert ar_record.size([u, _said(2, "가", 100), done, _said(5, "나", 30)]) == 50
     assert ar_record.size([u, _said(2, "가", 100), _m(4, "compaction", status="failed")]) == 120
+
+
+# ------------------------------------------------- 되풀이와 실패한 요약(이슈 #20731)
+
+def _call(n, *inputs, name="shell", status="completed"):
+    return _m(n, "assistant", content=[{"type": "tool", "id": f"c{n}_{i}", "name": name, "state": {"status": status, "input": x}}
+                                       for i, x in enumerate(inputs)])
+
+
+SAME = {"command": "pytest -q", "timeout": 5}
+
+
+@pytest.mark.parametrize("messages, want", [
+    ([_call(n, SAME) for n in range(2, 7)], ("shell", SAME)),
+    ([_call(2, SAME, SAME, SAME), _call(3, {"timeout": 5, "command": "pytest -q"}, SAME)], ("shell", SAME)),     # 칸의 차례는 상관없다
+    ([_call(2, SAME, SAME), _said(3, "다시 본다", 100), _call(4, SAME, SAME, SAME)], ("shell", SAME)),              # 사이의 글은 호출이 아니다
+    ([_call(2, *[SAME] * 4), _call(3, SAME, status="running")], ("shell", SAME)),
+    ([_call(2, *[SAME] * 4)], None),
+    ([_call(2, *[SAME] * 4), _call(3, SAME, status="streaming")], None),                                            # 입력이 아직 다 안 왔다
+    ([_call(2, *[SAME] * 4), _call(3, {**SAME, "timeout": 6})], None),
+    ([_call(2, *[SAME] * 4), _call(3, SAME, name="read")], None),
+    ([_call(2, *[SAME] * 4), _call(3, {"command": "ls"}), _call(4, SAME)], None),                                   # 사이에 다른 호출이 있었다
+    ([_call(2, *[SAME] * 4), _m(3, "idle", outcome="succeeded"), _call(4, SAME)], None),                            # 턴이 바뀌면 새로 센다
+    ([_call(2, *[SAME] * 4), _m(3, "user", text="이어서"), _call(4, SAME)], None),
+    ([], None),
+])
+def test_the_same_call_in_a_row(messages, want):
+    assert ar_record.repeated([_m(1, "user", text="해 줘"), *messages], 5) == want
+
+
+def test_true_and_one_are_not_the_same_argument():
+    assert ar_record.repeated([_call(1, {"a": 1}, {"a": True}, {"a": 1})], 3) is None
+
+
+def test_failed_shrinks_are_counted_from_the_last_one_that_worked():
+    def shrink(n, status):
+        return _m(n, "compaction", status=status, reason="auto")
+    u, end = _m(1, "user", text="x"), _m(3, "idle", outcome="failed")
+    assert ar_record.shrink_fails([u]) == 0
+    assert ar_record.shrink_fails([u, shrink(2, "failed"), end, _m(4, "user", text="또"), shrink(5, "failed")]) == 2
+    assert ar_record.shrink_fails([shrink(1, "failed"), shrink(2, "failed"), shrink(3, "completed"), shrink(4, "failed")]) == 1
+    assert ar_record.shrink_fails([shrink(1, "failed"), shrink(2, "completed")]) == 0
+    assert ar_record.shrink_fails([shrink(1, "failed"), shrink(2, "running")]) == 1, "아직 하는 중이다"
+    assert ar_record.shrink_fails(FINAL["compact_fail"]) == 1       # 실물이 낸 꼴이다

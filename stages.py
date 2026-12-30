@@ -26,14 +26,23 @@ _FIXED = (
     (re.compile(r"/merge/\d+/gate"), "/merge", "gate"),
     (re.compile(r"/secretary/\d+"), "/secretary", "secretary"),
     (re.compile(r"/assist/chat"), "/assist", "assist-chat"),
+    (re.compile(r"/assist/meet(/.+)?"), "/assist", "assist-meet"),
     (re.compile(r"/ai/s/[^/]+"), "/sessions", "session"),
     (re.compile(r"/docs/.+"), "/docs", "doc"),
     (re.compile(r"/code/.+"), "/code", "code"),
-    (re.compile(r"/projects/\d+"), "/issues", "project"),
+    (re.compile(r"/projects/(?!new$)[A-Za-z0-9-]+"), "/issues", "project"),      # `new` 는 만드는 폼이 보내는 곳이다
     (re.compile(r"/search"), "/issues", "search"),
+    (re.compile(r"/river"), "/issues", "river"),        # 최근 2주(이슈 #20806) — 여기 없으면 새로 고치거나 주소로 연 폰에 껍데기가 안 선다
+    (re.compile(r"/skyline"), "/issues", "skyline"),    # 스카이라인 — 까닭은 최근 2주와 같다(결정 20806.13)
+    (re.compile(r"/issues/stuck"), "/issues", "stuck"),
     (re.compile(r"/secret/\d+"), "/decisions", "secret"),
+    (re.compile(r"/proof-ask/\d+"), "/decisions", "proof"),
 )
+_NAMES = {"stuck": "막힌 이슈"}          # 꼴 → 이 화면의 이름(이슈 #20795). 없으면 부르는 쪽이 화면 제목을 쓴다
 _HOME = "/issues"
+# 고객 하나의 화면(이슈 #20796) — 부모인 `/projects` 도 메뉴에 칸이 없는 단계 2 라 이쪽이 단계 3 이고, 이름도 여기서 정한다
+_CUSTOMER = re.compile(r"/customers/[0-9]+")
+_CUSTOMER_UP = ("/projects", "고객과 프로젝트")
 # 토큰 사용량(이슈 #20436) — 메뉴 밖 화면이라 부모를 메뉴 등록으로 정한다. Claude 계정 칸이 메뉴에 있으면 그 칸, 없으면 대시보드
 USAGE = "/usage"
 _USAGE_PARENTS = ("/infra/claude", "/dashboard")
@@ -85,9 +94,11 @@ def of(path: str, menu: Sequence[tuple]) -> Stage:
         kind = "report" if _REPORT.fullmatch(rest) else "file" if re.fullmatch(r"file/.+", rest) else "issue-doc"
         parent = f"/issues/{m.group(1)}"
         return Stage(3, parent, _label(parent, names), "", kind)
+    if _CUSTOMER.fullmatch(path):
+        return Stage(3, *_CUSTOMER_UP, "", "customer")
     for pat, parent, kind in _FIXED:
         if pat.fullmatch(path):
-            return Stage(2, parent, _label(parent, names), "", kind)
+            return Stage(2, parent, _label(parent, names), _NAMES.get(kind, ""), kind)
     if path == USAGE:
         parent, label = usage_parent(menu)
         return Stage(2, parent, label, "", "usage")
@@ -119,8 +130,9 @@ def chain(path: str, menu: Sequence[tuple]) -> tuple:
 
 
 # 칸 밖 문서(단계 0)의 브라우저 판정 — `relayproto.isolated_prefix` 넷과 `/offsite/` 의 앞부분 꼴이다(마디 검사는 서버 몫이라 꼴만 본다).
-_APART_JS = (r"^/code/[^/]+/[^/]+/preview/.", r"^/issues/\d+/report/\d+/a/.", r"^/show/[^/]+/.",
-             r"^/screen/[^/]+/[0-9a-f]{40}/.", r"^/offsite/")
+# 끝 `/` 까지만 본다 — 뿌리 주소(`/show/<열쇠>/`)도 칸 밖이다(이슈 #20827).
+_APART_JS = (r"^/code/[^/]+/[^/]+/preview/", r"^/issues/\d+/report/\d+/a/", r"^/show/[^/]+/",
+             r"^/screen/[^/]+/[0-9a-f]{40}/", r"^/offsite/")
 # 단계는 있지만 화면이 아닌 응답(이슈 #20682) — 그림·음성·파일 원본과 내려받기, 평문 로그, 미리보기, 문서에 딸린 자산. 폰 껍데기가 새 창 링크를 앱 안
 # 단계로 열지 가를 때 뺀다(`web/stage.js` `inApp`). 바이트를 내는 갈래를 새로 만들면 여기에 더한다(그물 `tests/test_stages.py`).
 _RAW_JS = (r"^/issues/\d+/file/.", r"^/issues/\d+/talk/img$", r"^/projects/[^/]+/file/.", r"^/merge/\d+/log$",
@@ -141,7 +153,8 @@ def table(menu: Sequence[tuple], tabs: Sequence[str]) -> dict:
     roots = {row[0]: tab_of(row[0]) for row in menu if row[0] and row[0] not in _STANDS}
     roots.setdefault("/", tab_of("/"))
     home = tab_of(_HOME)
-    rules = [[r"^/issues/\d+(?:/talk)?$", 2, _HOME, home], [r"^/issues/(\d+)/.+$", 3, "/issues/$1", home]]
+    rules = [[r"^/issues/\d+(?:/talk)?$", 2, _HOME, home], [r"^/issues/(\d+)/.+$", 3, "/issues/$1", home],
+             ["^" + _CUSTOMER.pattern + "$", 3, _CUSTOMER_UP[0], home]]
     rules += [["^(?:" + pat.pattern + ")$", 2, parent, tab_of(parent)] for pat, parent, _kind in _FIXED]
     usage = usage_parent(menu)[0]
     rules.append(["^" + re.escape(USAGE) + "$", 2, usage, tab_of(usage)])

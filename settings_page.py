@@ -51,6 +51,7 @@ import urllib.parse
 
 import auth
 import autorepair   # 머지 큐 카드 잡 줄의 띠 꼴(이슈 #20277)
+import claude_run
 import config
 import connect_view
 import defaults
@@ -63,6 +64,7 @@ import mylinks_view
 import pace   # 처리량 단계 — 두 상한 밑 지금 값과 손 줄(이슈 #20511)
 import people
 import plugin_registry
+import settle
 import teamset
 import teamset_view
 import tracker
@@ -237,16 +239,24 @@ def _number(s, attrs, fid, val, bad):
             f'<p class="set-span meta">{lo}~{hi}{ui.esc(unit)}</p>{err}')
 
 
-def _pick_attrs(s):
-    """모델·effort 칸의 짝 표지 — 둘 다 모델 칸의 키를 적는다."""
+def _drives(s):
+    """켠 구동기의 목록을 보이는 칸인가 — 세션을 띄우는 칸과 답 초안의 칸."""
+    return s.pick in defaults.SESSION_PICKS or s.key in defaults.DRAFT_KEYS
+
+
+def _pick_attrs(s, api=False):
+    """모델·effort 칸의 짝 표지 — 둘 다 모델 칸의 키를 적는다. `api` 는 API 만 켠 관제소인가다. 그때는 답 초안도 새 세션처럼 API 의 기본 모델로
+    바꿔 도니 `web/modelpick.js` 가 그렇게 말하게 한다."""
     if s.pick not in defaults.PICKS:
         return ""
     use, what = s.pick.split(".")
+    if api and s.key in defaults.DRAFT_KEYS:
+        use = "session"
     key = s.key if what == "model" else defaults.effort_model(s.key)
     return f' data-mp-{what}="{ui.esc(key)}" data-mp-use="{use}"'
 
 
-def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, count=None, tm=None, fc=None, off=False, options=None):
+def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, count=None, tm=None, fc=None, off=False, options=None, whose=None, api=False):
     """스펙 하나 → 한 줄(이름·값·설명 세 칸, 이슈 #2310 판단 14). 입력 이름은 `defaults.form_name`.
 
     네 종류가 같은 뼈대다. 720px 이상은 나란히, 그 아래는 쌓는다(`web/settings.css`). 이름은 모든 종류에서
@@ -266,7 +276,8 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     (`data-fn`…·`data-at`·`data-fd`)은 안 달아 화면 안 찾기와 항목 수에서 빠진다.
 
     `options` 는 그 칸의 보기(`defaults.options_of`)다 — 화면은 칸마다 구동기에 묻지 않게 한 번 읽은 것을 넘긴다(`_state`). 지금 값이 거기
-    없으면 끝에 더한다. 모델·effort 칸(`Spec.pick`)의 고르기에는 짝을 맞추는 스크립트가 읽는 `data-mp-*` 를 단다.
+    없으면 끝에 더한다. 모델·effort 칸(`Spec.pick`)의 고르기에는 짝을 맞추는 스크립트가 읽는 `data-mp-*` 를 단다. `whose`(`driver.group_owners`)가
+    있으면 모델 칸이 구동기마다 묶인다 — `options` 처럼 한 번 읽은 것을 넘긴다.
 
     팀에 이어진 콘솔은 `tm`(`teamset_view.Row`)을 받는다(이슈 #20575). 팀이 잠근 칸은 컨트롤 대신 온 글(`.lockv`)이 서고, 이름은 `label for` 가 아니라
     `span` 이며 저장 줄이 세는 `data-set` 도 없다. 값 칸 차례는 컨트롤 → 저장이 거절한 글 → 팀 줄 → 곁글이다. 팀 관리자는 이름 옆에 ⋯ 메뉴가 선다.
@@ -280,7 +291,8 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     # 도움말의 `x` 는 코드 조각이다(#760 SYS-F) — 백틱째 보이던 자리. **이스케이프
     # 뒤에** 바꾼다: 앞에서 바꾸면 우리가 넣은 <code> 까지 글자로 이스케이프되고,
     # 도움말 원문의 꺾쇠가 태그로 살아난다.
-    text = s.help if note is None else note
+    help_text = defaults.help_of(s, claude=not api)
+    text = help_text if note is None else note
     help_html = _HELP_CODE_RE.sub(r"<code>\1</code>", ui.esc(text or ""))
     help_ = (f'<div class="meta" id="{hid}">{help_html}</div>'
              if text else "")
@@ -293,7 +305,7 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     lock = teamset_view.locked(tm)
     if lock:
         # 잠긴 모델 칸엔 select 가 없다 — 짝 맞추기(`web/modelpick.js`)가 effort 칸을 잴 열쇠와 값을 칸에 싣는다
-        pair = f'{_pick_attrs(s)} data-mp-value="{ui.esc(str(val))}"' if s.pick.endswith(".model") else ""
+        pair = f'{_pick_attrs(s, api)} data-mp-value="{ui.esc(str(val))}"' if s.pick.endswith(".model") else ""
         ctl = f'<div class="lockv"{pair}>{teamset_view.value_text(s, tm)}{ui.esc(_off_note(s, val, options))}</div>'
     elif s.kind == "secret":
         # 비밀값은 값을 되돌려 싣지 않는다 — 끝 4자만 보이고, 빈 제출은 「그대로」다(`handle_save`).
@@ -309,11 +321,12 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
         cur = str(val)
         shown = defaults.with_value(s, options, val) if s.pick else options
         off_note = _off_note(s, val, options)
-        opts = "".join(
-            f'<option value="{ui.esc(str(v))}"'
-            f'{" selected" if str(v) == cur else ""}>{ui.esc(label + (off_note if str(v) == cur else ""))}</option>'
-            for v, label in shown)
-        ctl = f'<select {attrs}{_pick_attrs(s)}>{opts}</select>'
+        shown = [(str(v), label + (off_note if str(v) == cur else "")) for v, label in shown]
+        owns = whose or {}
+        if owns and s.key in defaults.DRAFT_KEYS:          # 짧은 부름의 haiku 는 발사 목록에 없어도 Claude 의 것이다
+            owns = {**dict.fromkeys(claude_run.SHORT_MODELS, driver.CLAUDE), **owns}
+        opts = ui.option_tags(driver.option_groups(shown, owns) if _drives(s) and s.pick.endswith(".model") else [("", shown)], cur)
+        ctl = f'<select {attrs}{_pick_attrs(s, api)}>{opts}</select>'
     else:
         ctl = f'<input type="text" {attrs} value="{ui.esc(val)}" autocomplete="off">'
     refused = tm.refused if tm is not None else None
@@ -324,7 +337,7 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     fac = _factory_line(s, val)
     card = _group_titles().get(s.group, "")
     find = (f' data-fn="{_nf(s.label)}" data-fk="{_nf(s.key)}" data-fc="{_nf(card)}"'
-            f' data-fo="{_nf(" ".join(lb for _v, lb in options))}" data-fh="{_nf(s.help)}" data-at="{ui.esc(s.key)}"'
+            f' data-fo="{_nf(" ".join(lb for _v, lb in options))}" data-fh="{_nf(help_text)}" data-at="{ui.esc(s.key)}"'
             + (" data-fd" if fac else ""))
     lab = (f'<span class="flabel">{ui.esc(s.label)}{cnt}</span>' if lock
            else f'<label class="flabel" for="{fid}">{ui.esc(s.label)}{cnt}</label>')
@@ -345,9 +358,9 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
 def _off_note(s, val, options):
     """모델·effort 칸의 지금 값이 켠 구동기의 목록(`options`)에도 Claude 의 목록(`s.options`)에도 없으면 「 (지금 못 쓰는 …)」 —
     발사는 그 값을 안 싣는다. 보기는 끄지 않는다(끄면 폼이 그 값을 안 싣는다)."""
-    if s.pick not in defaults.SESSION_PICKS or str(val) in {str(v) for v, _label in (*options, *s.options)}:
+    if not _drives(s) or str(val) in {str(v) for v, _label in (*options, *s.options)}:
         return ""
-    return f" (지금 못 쓰는 {'모델' if s.pick == 'session.model' else 'effort'})"
+    return f" (지금 못 쓰는 {'모델' if s.pick.endswith('.model') else 'effort'})"
 
 
 def _factory_line(s, val):
@@ -875,6 +888,8 @@ def off_keys(conn):
     화면과 찾기(`findlist`)가 함께 읽는다. 뒤의 것은 그런 PC 를 적어 둔 파일이 없으면 SQL 없이 정한다. 저장만 하고 아직 안 이어진 PC 도 든다."""
     import pclink                                           # 함수 안 — `_pc_card` 와 같다
     off = frozenset() if driver.uses_claude(conn) else defaults.CLAUDE_KEYS
+    if off and driver.workers(conn):
+        off -= frozenset(defaults.DRAFT_KEYS)               # 답 초안은 API 의 일꾼도 쓴다
     takes = pclink.wants_any() and conn.execute("SELECT 1 FROM pc WHERE jobs='session' AND ssh<>'local' LIMIT 1").fetchone()
     return off if takes else off | PC_KEYS
 
@@ -887,12 +902,13 @@ def _state(conn, bad=None, only=None):
     fctx = factory_view.context(conn, tctx and tctx["res"])
     keys = [] if not fctx.pub else [s.key for s in defaults.SPECS] if only is None else [only]
     st = {"vals": defaults.load(conn, user=auth.acting_user()), "drivers": driver.visible(conn), "mark": _mark_state(conn), "counts": _find_counts(conn),
-            "api": driver.API in driver.enabled(conn),
-            "options": defaults.session_options(conn),
+            "api": driver.API in driver.enabled(conn), "api_only": driver.enabled(conn) == (driver.API,),
+            "options": defaults.session_options(conn), "whose": driver.group_owners(conn),
             "off": off_keys(conn),
             "cur": pace.current(conn, time.time()), "tctx": tctx, "bad": bad, "fctx": fctx,
             "fmenu": {k: factory_view.section(fctx, conn, "spec", k, force=bool(tctx and tctx["admin"])) for k in keys}}
     st["copy"] = _copy_note(st)
+    st["settle"] = _settle_facts(conn)
     return st
 
 
@@ -905,9 +921,73 @@ def _copy_note(st):
     return pc_view.copy_note(pc, {v for v, _label in st["options"]["copy.pc"] if v}, time.time())
 
 
+# 「묻지 않고 정하기」 카드(이슈 #20794) — 종류 줄은 보통 칸 줄에 두 비율을 얹고, 넓은 화면에서는 표처럼 선다(`web/settings.css`).
+# 칸 줄 하나만 다시 그리는 길(`row_html`)도 같은 글을 내야 해서 비율은 `_state` 가 읽어 `_fielder` 가 싣는다
+SETTLE_GROUP = "settle"
+SETTLE_LEAD = f"켠 종류는 세션이 권하는 보기로 바로 정하고 저녁에 모아 보인다. 두 비율은 최근 {settle.RATE_DAYS}일 것이다."
+SETTLE_NOTES = {"fork": "승인 카드 속 갈림길과 설계 물음", "outside": "이 판 밖에서 찾은 것의 처분",
+                "launch": "후속 이슈를 만들까, 띄울까", "screen": "자리, 이름, 글자, 보일지", "method": "어떻게 돌게 할까"}
+SETTLE_BRAKE_NOTE = (f"본 것이 {settle.BRAKE_MIN}건을 넘고 뒤집힌 비율이 이 값을 넘으면 그 종류를 끄고 다시 묻는다. "
+                     f"최근 {settle.BRAKE_LAST}건만 센다.")
+# 열 머리 — 눈으로 보는 것뿐이다. 화면 낭독기는 줄마다 붙은 「권한 대로」·「뒤집힘」(`.set-rl`)을 읽는다
+SETTLE_HEAD = ('<div class="set-th" aria-hidden="true"><span>묻지 않고 정할 종류</span><span>권한 대로 고름</span>'
+               '<span>뒤집힘</span></div>')
+
+
+def _settle_facts(conn):
+    """`{종류: (두 비율, 브레이크가 끈 때와 까닭)}`."""
+    rates, why = settle.rates_all(conn), settle.off_whys(conn)
+    return {kind: (rates[kind], why.get(kind)) for kind in settle.KINDS}
+
+
+def _ratio(hit, total):
+    return f"{hit} / {total}건 ({int(100 * hit / total + 0.5)}%)" if total else "아직 0건"
+
+
+def _settle_extra(kind, on, facts):
+    """종류 줄에 얹는 두 비율과, 저절로 꺼진 종류의 때와 까닭. 끈 종류는 뒤집을 것이 없어 0% 대신 「켜면 센다」 다 —
+    저절로 꺼진 것은 끈 까닭인 비율을 그대로 보인다."""
+    rates, why = facts
+    why = None if on else why
+    flipped = _ratio(*rates["flipped"]) if on or why else "켜면 센다"
+    out = ('<span class="set-r">'
+           f'<span class="set-ra"><span class="set-rl">권한 대로 </span>{_ratio(*rates["asked"])}</span>'
+           f'<span class="set-rf"><span class="set-rl">뒤집힘 </span>{flipped}</span></span>')
+    if why:
+        at, got = why["at"], settle.off_counts(why["text"])
+        text = f"본 것 {got[0]}건 가운데 {got[1]}건을 뒤집었다." if got else why["text"]
+        out += (f'<p class="set-why">{ui.icon("pause_circle")}<span>'
+                f'{ui.esc(f"{at[5:10]} {at[11:16]} 에 저절로 꺼짐 — {text} 켜면 새로 센다.")}</span></p>')
+    return out
+
+
+def _settle_evening(conn):
+    """저녁 알림 줄 — 시각의 정본은 배치 화면의 그 작업이라 지금 스케줄을 읽어 적고 그 작업으로 잇는다."""
+    import batch                                             # 함수 안 — `_merge_section` 과 같다
+    import settled_page
+    job, scheds = batch.catalog_rows(conn, settled_page.JOB)
+    at_job = f'?job={job["id"]}#job-{job["id"]}' if job else ""
+    if not job:
+        when = "저녁 알림 작업이 없어 오지 않는다."
+    elif not job["enabled"] or not scheds:
+        when = "꺼져 있어 오지 않는다."
+    elif [(s["dow"] or "").strip() for s in scheds] == ["*"]:
+        when = f'{scheds[0]["at"]} 에 한 번 온다.'
+    else:
+        when = f"{batch._sched_summary(scheds)} 에 온다."
+    return ('<div class="set-eve"><span class="flabel">저녁 알림</span>'
+            f'<a class="set-lnk" href="{ui.base()}/batch{at_job}">배치 화면에서 시각 정하기</a>'
+            f'<p class="meta">{ui.esc(when)}</p></div>')
+
+
 def _groups(st):
     """화면에 서는 카드 `(id, 제목)` — 「구동기」는 `driver.visible` 일 때만(이슈 #20632)."""
     return tuple((gid, title) for gid, title in defaults.GROUPS if st["drivers"] or gid != DRIVER_GROUP)
+
+
+def _more(st, group, key=""):
+    """플러그인이 카드 `group` 의 머리(`key` 가 빈 글)나 칸 `key` 의 값 밑에 붙이는 글(조각 자리 `settings.card`, 이슈 #20731)."""
+    return plugin_registry.render_fragments("settings.card", group=group, key=key, vals=st["vals"])
 
 
 def _fielder(st, only=None, undo=None, followed=False):
@@ -924,14 +1004,21 @@ def _fielder(st, only=None, undo=None, followed=False):
         if k in st["off"]:
             kw["off"] = True
         kw["options"] = st["options"].get(k)
+        if s.group == SETTLE_GROUP:
+            kind = settle.kind_of(k)
+            kw["note"] = SETTLE_NOTES[kind] if kind else SETTLE_BRAKE_NOTE
+            if kind:
+                kw["extra"] = _settle_extra(kind, st["vals"][k], st["settle"][kind])
         if s.group in LIVE_GROUPS:
-            return _field(s, st["vals"][k], live=True, tm=tm, fc=fc, **kw)
-        if not set(kw) - {"off", "options"}:
+            return _field(s, st["vals"][k], live=True, tm=tm, fc=fc, api=st["api_only"], **kw)
+        if s.group != SETTLE_GROUP and not set(kw) - {"off", "options"}:
             src = k.removeprefix("search.find.") if s.group == "search" else ""
             kw = dict(kw, count=st["counts"].get(src), extra=_pace_note(k, st["cur"]) + _mode_note(k, st["vals"][k]) + _voice_note(k) + (st["copy"] if k == "copy.pc" else ""))
         if k == "launch.ctx_max" and st["api"]:
             kw["note"] = s.help + API_CTX_NOTE
-        return _field(s, st["vals"][k], num, tm=tm, fc=fc, **kw)
+        if more := _more(st, s.group, k):
+            kw["extra"] = kw.get("extra", "") + more
+        return _field(s, st["vals"][k], num, tm=tm, fc=fc, whose=st["whose"], api=st["api_only"], **kw)
     return fld
 
 
@@ -973,6 +1060,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         conn = tracker.connect()
         try:
             st = _state(conn, bad)
+            st["settle_evening"] = _settle_evening(conn)
             pub = st["fctx"].pub
             fac_card, n_up = factory_card(conn, st), factory_view.count(conn) if pub else 0
             picks = driver.pick_data(conn)
@@ -999,18 +1087,23 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
             fields += fld(k)
         if gid == MARK_GROUP and mark:
             fields = _mark_fields(vals, mark, fld)
+        if gid == SETTLE_GROUP:
+            fields = SETTLE_HEAD + fields + st["settle_evening"]
         if gid == ASK_GROUP and fields and mark is None:     # 합류 안 한 콘솔에도 카드는 서되 한 줄을 붙인다(이슈 #20494 판 3)
             fields = f'<p class="meta">{ui.esc(ASK_NOT_JOINED)}</p>' + fields
         if not fields:
             continue               # 칸이 없는 그룹은 카드째 없다(「화면 마킹」은 팀 밖 콘솔에서 없다)
+        tail = plugin_registry.render_fragments("settings.tail", gid=gid)
+        fields += f'<div class="set-tail">{tail}</div>' if tail else ""
         gone = all(k in st["off"] for k in defaults.keys(gid))     # 감춘 줄만 남은 카드는 통째로 감춘다(칸은 폼에 남는다)
         if not gone:
             jump.append((f"sec-g-{gid}", title))
-        text = _search_lead() if gid == "search" else DRIVER_LEAD if gid == DRIVER_GROUP else ""
+        text = (_search_lead() if gid == "search" else DRIVER_LEAD if gid == DRIVER_GROUP
+                else SETTLE_LEAD if gid == SETTLE_GROUP else "")
         lead = f'<p class="meta set-lead">{ui.esc(text)}</p>' if text else ""
         cards += (f'<div class="card set-sec" id="sec-g-{gid}" data-card="{_nf(title)}"{" hidden" if gone else ""}><div class="card-head">'
                   f'<span class="card-title">{ui.esc(title)}</span>{HEAD_N}</div>'
-                  f'{lead}{fields}</div>')
+                  f'{lead}{_more(st, gid)}{fields}</div>')
     # 「폰」(이슈 #20200 판 2)은 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
     door = _door_card(token, door_me, door_label)
     jump += _jumps("sec-merge", "relay-card", "sec-pc", "sec-app", *(("sec-door",) if door else ()), "sec-stage", "sec-notify", "sec-keys")

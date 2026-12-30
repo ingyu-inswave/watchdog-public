@@ -26,9 +26,11 @@ Spec = (key, group, label, help, kind, options, default, validate)
   고르는 목록이 아니라 화면 숫자 칸의 제안(`<datalist>`)이다.
 - default: 저장 문자열 그대로(int 도 int 로 둔다 — coerce 가 돌려주는 형).
 - validate: text 는 정규식(전체 일치), bool 은 raw→bool 진리 함수, int 는 받는 폭 `range`(이슈 #20252 — 폭 안이면
-  선택지 밖 수도 받는다. None 이면 선택지만 받는 옛 꼴이고 화면도 고르기 칸이다). 그 밖엔 None.
+  선택지 밖 수도 받는다. None 이면 선택지만 받는 옛 꼴이고 화면도 고르기 칸이다), `MADE_PICK` 인
+  select 는 보기를 내는 함수. 그 밖엔 None.
 - pick: 모델·effort 칸의 쓰임과 갈래(`PICKS`). `session.*` 이면 `options` 는 Claude 의 보기이고, 보이는 것은 켠 구동기의 목록
-  (`options_of`)이며 받는 값은 실린 구동기 어느 것의 것이든이다(`driver.model_ok`). 나머지는 `options` 가 전부다.
+  (`options_of`)이며 받는 값은 실린 구동기 어느 것의 것이든이다(`driver.model_ok`). 나머지는 `options` 가 전부다. 답 초안의 두
+  칸(`DRAFT_KEYS`)은 `short.*` 인데도 API 의 일꾼을 켰으면 그 목록을 잇는다 — `options` 가 앞에 그대로 선다.
 
 API: `spec(key)` · `form_name(key)`(`.`→`_`) · `coerce(key, raw)`(순수) ·
 `accepts(key, raw)`(저장 게이트) · `reject(key, raw)`(게이트가 거절한 까닭 한 줄) · `bounds(key)`(int 폭) · `get(conn, key)` · `load(conn, group=None)` ·
@@ -39,6 +41,7 @@ API: `spec(key)` · `form_name(key)`(`.`→`_`) · `coerce(key, raw)`(순수) ·
 import contextlib
 import json
 import re
+import sys
 import traceback
 from collections import namedtuple
 
@@ -54,9 +57,15 @@ Spec = namedtuple("Spec", "key group label help kind options default validate sc
 PICKS = tuple(f"{use}.{what}" for use in ("session", "short", "subagent") for what in ("model", "effort"))
 # 보기가 등록한 PC 인 칸(이슈 #20676). 등록에서 빠진 값도 지우지 않는다 — 「없음」으로 읽으면 사본이 말없이 멎는다.
 PC_PICK = "pc.copy"
+# 보기를 함수가 내는 고르기 칸(이슈 #20731). `validate` 가 `() -> ((값, 라벨), …)` 이고 `options` 는 늘 앞에 서는 것이다. 목록에서 빠진 저장값도
+# 지우지 않는다 — 공장값으로 읽으면 고르지 않은 것을 말없이 쓴다. 그 값을 못 쓰는 까닭은 읽는 쪽이 말한다.
+MADE_PICK = "made"
+_MADE_MAX = 200
 _PC_NAME = re.compile(r"[a-z0-9][a-z0-9\-]{0,23}")     # `pcs.validate` 의 이름 꼴
 # 이 관제소가 무엇을 받아 적을지 정하는 칸(`per_console`) — 팀의 「모두」가 개발용 관제소의 「시험 폴더만」을 덮으면 사람의 실제 파일 이름이 남는다
-LOCAL_ONLY = frozenset(("app.files_scope",))
+LOCAL_ONLY = frozenset(("app.files_scope", "meetings.me",
+                        # 묻지 않고 정하기(이슈 #20794) — 팀이 잠그면 브레이크가 끄지 못하고, 팀 값이 끈 것을 되켠다
+                        "settle.fork", "settle.outside", "settle.launch", "settle.screen", "settle.method", "settle.brake_pct"))
 
 # 그룹 id → 화면 카드 제목. 순서가 곧 화면 순서.
 GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`settings_page._desk_card`, 이슈 #20433)
@@ -77,14 +86,17 @@ GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`
           ("pccopy", "사본 PC"),        # 관제소 자료의 사본을 둘 PC(이슈 #20676)
           ("issue", "이슈 등록 기본값"),
           ("steward", "이슈 정리"),
+          ("settle", "묻지 않고 정하기"),
           ("dispose", "위임 처분"),
           ("tmpsweep", "임시 폴더 정리"),
+          ("sweep", "세션 정리"),        # 독자는 `batch.sweep_finished`(이슈 #20818)
           ("secret", "비밀값"),          # 세션이 청한 값을 언제 지우나(이슈 #20726)
           ("rules", "규칙 화면"),
           ("update", "업데이트"),
           ("stagemap", "이슈 스카이라인"),
           ("mark", "화면 마킹"),
-          ("ask", "팀원 요청"))     # 답 초안 세션 설정 셋(이슈 #20494 판 3)
+          ("ask", "팀원 요청"),     # 답 초안 세션 설정 셋(이슈 #20494 판 3)
+          ("customer", "고객 기록"))     # 고객마다 한 화면 `/customers/<번호>`(이슈 #20796)
 # 「달력·동기화」(cal) 그룹은 google 플러그인이 설정 자리로 낸다(판 G) — 핵심 그룹 뒤에 선다.
 
 # ---- 발사 옵션 상수(이슈 #240 C2 로 issues.py 에서 이사 — issues 는 재수출) ----
@@ -218,7 +230,14 @@ DISPOSE_SAMPLE_K_CHOICES = (0, 2, 3, 5)
 DISPOSE_SAMPLE_K_RANGE = range(0, 21)
 # 공유 화면의 줄 수(이슈 #20652) — 폰 한 화면에 결정과 「새로 시작」까지 서는 폭이다.
 SHARE_RECENT_RANGE = range(3, 9)
+TODO_FOLD_RANGE = range(0, 366)     # 리포트 할 일을 접는 날수(이슈 #20787)
 SHARE_OFTEN_RANGE = range(0, 4)
+# 고객 기록(이슈 #20796). 메일의 날 수는 한 번에 받는 상한(`customer_log.MAIL_LIMIT`)이 따로 막는다
+CUSTOMER_RUN_RANGE = range(0, 51)
+CUSTOMER_ROWS_RANGE = range(5, 201)
+CUSTOMER_MAIL_DAYS_RANGE = range(7, 366)
+CUSTOMER_REPLY_DAYS_RANGE = range(0, 91)
+TALK_SYNC_MB_RANGE = range(0, 201)       # 첨부를 미리 올리는 크기(이슈 #20783) — 끝은 첨부 하나의 상한(`issue_file.MAX_FILE_BYTES`)이다
 # 규칙 화면(이슈 #20293)의 재기 기준 셋 — 규칙 파일 글자 상한, 상한 가까움 %, 메모리 목차 목표 %. 독자는 `rules.limits`.
 RULES_LIMIT_CHOICES = (8000, 10000, 12000, 15000)
 RULES_LIMIT_RANGE = range(1000, 100001)
@@ -242,6 +261,7 @@ MARK_QUIET_RANGE = range(1, 61)
 # 임시 폴더 정리(이슈 #20354) — 지우는 나이와 급한 기준. 아래 끝이 1 인 까닭은 0 이면 방금 만든 것도 지워서다.
 TMP_PYTEST_HOURS_RANGE = range(1, 169)
 TMP_DAYS_RANGE = range(1, 31)
+SWEEP_WAIT_HOURS_RANGE = range(1, 73)   # 배경 명령을 기다려 주는 시간 — 무거운 시험의 줄과 실행은 길어야 3시간 남짓이다(2026-12-29 실측)
 TMP_PRESSURE_PCT_RANGE = range(50, 100)
 SKY_BASE_DAYS_RANGE = range(1, 91)      # 이슈 스카이라인 기준 기간(일) — 하루부터 석 달
 SKY_BASE_PCT_RANGE = range(50, 100)     # 기준 백분위 — 50 밑은 절반이 넘음이라 기준이 아니다
@@ -269,6 +289,8 @@ SECRETARY_IDLE_RANGE = range(10, 46)
 # 한다(`tests/test_subagent_model_hook.py`).
 SUBAGENT_MODEL_OPTIONS = SHORT_MODEL_OPTIONS + ((INHERIT, "채우지 않음"),)
 SUBAGENT_EFFORT_OPTIONS = ((INHERIT, "채우지 않음"),) + SHORT_EFFORT_OPTIONS
+
+DRIVER_ROLE_OPTIONS = (("", "기본값 따름"), ("claude", "Claude"), ("api", "API"))
 
 def ctx_tokens(pct):
     """컨텍스트 상한 % → 끊을 선(토큰). 발사가 세션 env 에 싣고(`dispatch._launch_now`), 기본값은 `subbrake.export` 가 파일로 낸다."""
@@ -333,16 +355,42 @@ SPECS = (
          "목록 행을 두 번 누르거나 Enter 로 열 때. 「이슈 창」은 목록 오른쪽에 얹고, 「따로 창」은 브라우저 창 하나를 다시 쓴다. "
          "둘 다 j·k 로 다음 이슈로 넘긴다. 「탭으로」 창에서는 지금처럼 탭으로 연다",
          "select", (("pane", "이슈 창"), ("window", "따로 창"), ("page", "화면째 (지금)")), "pane", None, "person"),
+    # 이슈 둘레의 들머리(이슈 #20806) — 독자는 `issues._around_entry`(→ `issuegraph.worth`). 값은 언급 뺀 이웃의 문턱이다
+    Spec("around.entry_min", "ui", "이슈에 「그림으로 보기」를 세울 때",
+         "이슈의 관계 칸에 설 「그림으로 보기」는 그 이슈가 어디서 나왔고 무엇이 남았는지 그림으로 연다. 부모, 요건, 선행처럼 "
+         "이어진 이슈를 세고 글에서 부르기만 한 이슈는 세지 않는다",
+         "select", (("0", "늘"), ("1", "이어진 이슈가 하나라도 있으면"), ("3", "셋 이상이거나 남은 일이 있으면"),
+                    ("6", "여섯 이상이거나 남은 일이 있으면")), "3", None, "person"),
+    # 「최근 2주」의 큰 갈래 문턱(이슈 #20806) — 독자는 `river_page.reply`. 두 주의 길이, 이름 일곱, 1,000개 상한은 코드 상수다
+    Spec("river.big_min", "ui", "최근 2주에서 이름을 붙일 갈래의 크기",
+         "「최근 2주」는 두 주 동안 난 이슈를 물줄기로 보는 화면이다. 한 이슈에서 이만큼 이상 갈라져 나온 갈래에 큰 것부터 일곱까지 짙은 띠와 "
+         "이름을 단다. 그만한 갈래가 하나도 없는 두 주에는 다섯 개 이상 가운데 큰 셋에 단다",
+         "select", (("5", "5개 이상"), ("8", "8개 이상"), ("12", "12개 이상"), ("20", "20개 이상")), "12", None, "person"),
     # 이슈 목록 짜임(이슈 #20762) — 독자는 `flow_view.layout_of`(→ `render_list(layout=)` → `group_view.draw`). 옛 짜임의 값(`state`·`under`·`pins`)은 공장값으로 읽는다
     Spec("issues.layout", "ui", "이슈 목록 짜임",
          "이슈 목록 작업 탭의 묶음을 어떻게 늘어놓을지. 「세 열」은 지금, 다음, 끝남을 나란히 세우고, 폰처럼 좁은 화면에서는 탭 셋이 된다. "
          "「시간 순 한 줄」은 끝난 이슈가 위에, 앞으로 할 이슈가 아래에 선다",
          "select", (("list", "위에서 아래로"), ("cols", "세 열"), ("time", "시간 순 한 줄")), "list", None, "person"),
+    # 막힌 이슈 한 장(이슈 #20795) — 독자는 `tick.check_quiet_release`(아침 알림)와 `stucksheet.sheet`(화면)
+    Spec("stuck.morning", "ui", "아침 알림에 막힌 이슈 싣기",
+         "조용시간이 끝날 때, 내가 풀어야 하는 막힌 이슈가 있으면 「밤사이 n건」 대신 그 이슈를 알린다",
+         "select", (("1", "싣는다"), ("0", "싣지 않는다")), "1", None),
+    Spec("stuck.late_days", "ui", "못 뜨는 예약으로 볼 차이",
+         "앞 이슈가 이만큼 넘게 늦게 돌면 그 뒤의 이슈를 「막힌 이슈」에 올린다. 예약이 없는 이슈는 오늘부터 센다",
+         "select", (("1", "1일"), ("3", "3일"), ("7", "7일"), ("14", "14일"), ("0", "보지 않는다")), "3", None),
     # 독자는 `timeline.log_fold`(→ `timeline.units`, 이슈 #20621 결정 8). 접는 머리표 목록은 코드 상수 `timeline.CLEANUP_TAGS`
     Spec("issues.log_fold", "ui", "이슈 기록 — 뒷정리 줄",
          "워크트리 정리, push, 배포, 회차 시작 같은 뒷정리 줄을 이슈 기록에서 바로 앞 줄 밑에 접을지. "
          "「모두 펴기」면 제 시각에 따로 서고 처음에 펴는 줄 수에도 든다. 실패·되돌림 줄은 접지 않는다",
          "select", (("fold", "접기"), ("open", "모두 펴기")), "fold", None, "person"),
+    # 할 일 접기(이슈 #20787) — 독자는 `todos_model.fold_rule`. 화면·메뉴 숫자·낮 묶음이 같은 판정으로 센다. 사람 칸이 아니다 — 낮 묶음은 보는 사람이 없다
+    Spec("todos.fold_days", "ui", "할 일 접기 — 생긴 지 며칠",
+         "세션 리포트가 쌓은 할 일은 이만큼 지나면 할 일 화면의 「접은 할 일」로 간다. 지워지지 않고 한 번에 펼 수 있고 필터에도 나온다. "
+         "메뉴 숫자와 낮 묶음 알림은 접은 것을 세지 않는다. 0 이면 날수로는 접지 않는다",
+         "int", ((0, "0 (끔)"), (7, "7일"), (14, "14일"), (30, "30일")), 14, TODO_FOLD_RANGE),
+    Spec("todos.fold_closed", "ui", "할 일 접기 — 이슈가 닫히면",
+         "이슈가 닫힌 뒤 그 이슈의 할 일을 언제 접을지. 세션은 리포트를 올리고 곧 이슈를 닫으므로 「바로」면 방금 생긴 할 일도 접힌 채 선다",
+         "select", (("0", "바로"), ("1", "하루 뒤"), ("3", "3일 뒤"), ("7", "7일 뒤"), ("off", "접지 않기")), "0", None),
     # 처리 중 줄의 올림 글이 말하는 「출력 없음」(이슈 #20699 — 보이는 글에서는 #20762 가 뺐다) — 독자는 `outpulse.quiet_s`(→ `judge`). 도는 도구나 하위 작업이 없는 세션만 잰다
     Spec("issues.pulse_quiet_min", "ui", "출력 없음으로 볼 때까지",
          "이슈 목록에서 처리 중 줄의 토큰 수에 마우스를 올리면 뜨는 글에, 도는 명령도 없이 새 출력이 이만큼 없으면 「출력 없음」이라고 적는다",
@@ -352,11 +400,32 @@ SPECS = (
          "이슈 목록·이슈 상세·머지 화면을 열 때, 그새 무엇이 바뀌었어도 이 시간 안에 지어 둔 화면이면 먼저 보이고 뒤에서 고친다. "
          "내가 무엇을 누른 뒤와 그 이슈의 것이 바뀐 상세는 늘 새로 짓는다. 끔이면 무엇이든 바뀔 때마다 새로 지어 기다린다",
          "select", (("0", "끔"), ("10", "10초"), ("30", "30초"), ("60", "60초")), "60", None),
+    # 오래 안 연 목록(이슈 #20853) — 독자는 `console._pb_keep`(→ `prebuild.Manager`). 이 값의 절반마다 짓는다. 공장값 10분은 사람이 골랐다(결정 20853.1)
+    Spec("prebuild.keep_s", "ui", "오래 안 연 이슈 목록도 먼저 보이기",
+         "이슈 목록을 한동안 안 열었어도 뒤에서 가끔 지어 두었다가, 지은 지 이 시간 안이면 먼저 보이고 바로 새 내용으로 고친다. "
+         "이 시간의 절반마다 한 번 짓는다. 끔이거나 「방금 지은 화면을 먼저 보이기」가 끔이면 10분 넘게 안 연 목록은 새로 짓기를 기다린다",
+         "select", (("0", "끔"), ("180", "3분"), ("300", "5분"), ("600", "10분")), "600", None),
     # 느려짐 알림(이슈 #20671) — 독자는 `selfcheck._speed_limit`. 공장값 0.7초는 사람이 승인한 값이다(결정 20663.4)
     Spec("speed.alert_s", "ui", "화면이 느려지면 알리기",
          "하루 한 번 저녁에, 그날 새로 연 화면의 응답 시간 가운데 값이 이보다 느리면 한 번 알리고 다시 빨라지면 한 번 알린다. "
          "새로 연 화면이 100번에 못 미친 날은 보지 않는다",
          "select", (("0", "끔"), ("0.5", "0.5초"), ("0.7", "0.7초"), ("1", "1초")), "0.7", None),
+    # 게이트 시간 알림(이슈 #20816) — 독자는 `selfcheck._gate_limit`. 공장값 15분은 사람이 정한 기준이다(결정 20195.59)
+    Spec("gate.alert_min", "ui", "머지 게이트가 길어지면 알리기",
+         "하루 한 번 저녁에, 지난 7일 머지 게이트가 걸린 시간의 가운데 값이 이보다 길면 저장소마다 한 번 알리고 다시 짧아지면 한 번 알린다. "
+         "길어진 채면 한 주에 한 번 다시 알린다. 7일 동안 8번에 못 미친 저장소는 보지 않는다",
+         "select", (("0", "끔"), ("10", "10분"), ("15", "15분"), ("20", "20분"), ("30", "30분")), "15", None),
+    # 흔들린 시험만 남은 머지 요청(이슈 #20837) — 독자는 `merge_worker._shaky_again`. 공장값은 사람이 승인한 값이다(결정 20837.1)
+    Spec("gate.shaky", "ui", "흔들린 시험만 남은 머지 요청",
+         "머지 게이트에서 졌다가 그 시험만 다시 도니 통과한 것만 남았을 때 어떻게 할지. 머지하면 그 시험은 머지 큐 화면의 flaky 누적 표에 남는데, "
+         "가끔만 드러나는 결함이 섞여 들어갈 수 있다. 한 번 더 돌기를 골라도 두 번째에는 머지한다. "
+         "진 시험만 다시 도는 명령을 선언한 저장소(지금은 관제소)에만 쓴다",
+         "select", (("merge", "머지하고 표에 남긴다"), ("again", "게이트를 한 번 더 돈다")), "merge", None),
+    # 여러 이슈의 요청을 흔든 시험의 이슈(이슈 #20837) — 독자는 `flakyfix.hand_over`
+    Spec("flaky.launch", "ui", "여러 요청을 흔든 시험의 이슈",
+         "머지 게이트에서 서로 다른 이슈의 요청을 둘 이상 흔든 시험에는 이슈가 하나 열린다. 바로 띄우면 하루 두 개까지 "
+         "세션을 띄워 고치고(판 밖 발사의 동시 상한을 함께 쓴다), 나머지는 다음 날 띄운다. 등록만이면 열어 두기만 한다",
+         "select", (("launch", "바로 띄운다"), ("keep", "등록만")), "launch", None),
     # 새 이슈 창(이슈 #20485 판 2 3-1) — 독자는 `newissue.frag`(→ 폼 `data-ni-primary`·`data-ni-after`·보던 화면 체크) → `web/newissue.js`
     Spec("newissue.primary", "ui", "새 이슈 창 — 채운 단추",
          "새 이슈 창에서 채운 단추와 Ctrl+Enter 가 무엇을 할지. 담기만이면 세션은 이슈에서 따로 띄운다",
@@ -494,6 +563,14 @@ SPECS = (
     Spec("talk.hold_s", "ui", "보내기 취소 시간",
          "세션에 보낸 글을 이만큼 들고 있다가 넘긴다. 그 사이에 취소하면 세션은 그 글을 읽지 않는다",
          "select", (("0", "끔"), ("3", "3초"), ("5", "5초"), ("10", "10초")), "5", None, "person"),
+    # 쓰던 글을 기기 사이에 잇기(이슈 #20783) — 독자는 `talkdraft` 와 대화 면 뿌리다
+    Spec("talk.sync", "ui", "쓰던 글을 기기 사이에 잇기",
+         "보내기 전에 쓰던 글과 붙인 첨부를 관제소에 두고, 같은 대화를 연 다른 기기의 글 칸에도 보인다. 비밀값으로 보이는 글과 파일은 "
+         "그 기기에만 둔다. 끄면 쓰던 글이 기기 안에만 남는다",
+         "select", (("1", "켬"), ("0", "끔")), "1", None, "person"),
+    Spec("talk.sync_mb", "ui", "첨부를 미리 올리는 크기",
+         "이 크기까지의 첨부는 붙이는 순간 관제소로 올려 다른 기기에서도 보인다. 넘는 파일은 보낼 때 올리고, 다른 기기에는 이름만 보인다",
+         "int", ((0, "미리 안 올린다"), (10, "10MB"), (30, "30MB"), (100, "100MB"), (200, "200MB")), 30, TALK_SYNC_MB_RANGE, "person"),
     # ---- 세션 발사 기본값(이슈 상세 「옵션 바꿔 띄우기」 폼의 초기값 · 자동 이어발사의 빈칸 채움) ----
     Spec("launch.mode", "launch", "방향",
          "세션이 어디까지 하고 멈추나. 띄울 때 고른 방향은 이슈에 적혀 다음 회차로 이어진다. 조사만과 설계까지는 리포트만 "
@@ -669,8 +746,17 @@ SPECS = (
          "세션을 실제로 돌리는 프로그램. API 만 고르면 새 세션이 모두 API 모델로 뜬다. 이미 뜬 세션은 바뀌지 않는다",
          "select", (("claude", "Claude 만"), ("api", "API 만"), ("both", "둘 다")), "claude", None),
     Spec("driver.default", "driver", "새 세션의 기본 구동기",
-         "「둘 다」일 때만 쓴다. 하나만 켰으면 켠 것을 쓴다",
+         "「둘 다」에서 모델을 안 고른 세션이 뜨는 구동기. 이슈, 배치, 설정에서 모델을 골랐으면 그 모델의 구동기로 뜬다. "
+         "하나만 켰으면 켠 것을 쓴다",
          "select", (("claude", "Claude"), ("api", "API")), "claude", None),
+    # 일꾼의 구동기(이슈 #20731) — 독자는 `siderun._choose`
+    Spec("driver.role.impl", "driver", "구현 일꾼의 구동기",
+         "세션이 `side-run` 으로 구현 하나를 맡길 때 일꾼이 도는 구동기. 모델을 골라 맡기면 그 모델의 구동기로 돈다. "
+         "API 일꾼이 서버 탓에 지면 Claude 로 한 번 더 한다. 「둘 다」에서만 쓴다",
+         "select", DRIVER_ROLE_OPTIONS, "", None),
+    Spec("driver.role.review", "driver", "검토 일꾼의 구동기",
+         "세션이 `side-run` 으로 검토 하나를 맡길 때 일꾼이 도는 구동기. 나머지는 위 칸과 같다",
+         "select", DRIVER_ROLE_OPTIONS, "", None),
     # ---- 대화(이슈 #20544) ---- 독자는 `plainchat`. 권한 모드와 컨텍스트 상한은 위 「세션 발사 기본값」을 그대로 잇는다.
     # 「0」도 참인 글이다 — 켬·끔 둘은 `plainchat.promote_hint`·`answer_push` 로 읽는다.
     Spec("chat.start_dir", "chat", "새 대화의 폴더",
@@ -698,6 +784,15 @@ SPECS = (
          "음성 메시지의 녹음 소리를 며칠 두고 지울지. 소리는 이 관제소에만 두고 세션에 주지 않는다. 받아쓴 글은 대화에 남는다. "
          "아직 못 받아쓴 소리는 다시 받아쓸 수 있게 7일까지 둔다",
          "select", (("0", "받아쓰면 바로 지운다"), ("1", "하루"), ("7", "7일")), "7", None),
+    # 음성 대화(이슈 #20349) — 독자는 `talkview.read_voice`(→ 대화 면 뿌리 `data-vread`·`data-vrate`·`data-vlisten` → `web/talkvoice.js`)
+    Spec("talk.voice_read", "voice", "들려주는 분량",
+         "음성 대화에서 답을 얼마나 들려줄지. 요점은 기다리는 결정, 글의 첫 문장, 끝 문단만 들려주고 나머지는 몇 개가 화면에 있다고 말한다",
+         "select", (("brief", "요점"), ("all", "마지막 글 전부")), "brief", None, "person"),
+    Spec("talk.voice_rate", "voice", "들려주는 빠르기", "음성 대화에서 폰이나 PC 가 말하는 빠르기",
+         "select", (("0.8", "0.8배"), ("1.0", "1.0배"), ("1.25", "1.25배"), ("1.5", "1.5배")), "1.0", None, "person"),
+    Spec("talk.voice_listen", "voice", "들려준 뒤",
+         "답을 들려준 다음에 어떻게 할지. 저절로 듣기를 골라도 목소리가 없는 기기에서는 누를 때까지 기다린다",
+         "select", (("tap", "누르면 듣는다"), ("auto", "저절로 듣는다")), "tap", None, "person"),
     # ---- 조수 낮 교체(이슈 #20568 판 2) ---- 독자는 `secretary.swap_pass`. 켜고 끄기와 이력은 배치 화면의 잡 「조수 낮 교체」가 든다.
     Spec("secretary.swap_at", "secretary", "낮 교체 맥락 문턱",
          "조수의 맥락이 이 선 이상이고 아래 시간만큼 조용하면 관제소가 원장 갱신과 교체를 시킨다. 끔이면 시키지 않는다. "
@@ -845,6 +940,26 @@ SPECS = (
          "이슈 정리자가 회차마다 먼저 읽는다. 지목한 일은 우선순위 높음으로 승인하고 미뤄도 "
          "된다고 한 일은 미룬다. 바꾸면 미룬 일을 다시 본다. 한 줄, 500자까지",
          "text", (), "", re.compile(r"^[^\r\n]{0,500}$")),
+    # 묻지 않고 정하기(이슈 #20794) — 종류마다 켬·끔(이름은 `settle.KINDS`)과 브레이크 문턱. 독자는 `settle.why_ask`·`brake` 와 승인
+    # 카드다. 팀은 내려 주지 못한다(`LOCAL_ONLY`) — 팀이 잠그면 브레이크가 끄지 못한다.
+    Spec("settle.fork", "settle", "설계 갈림길",
+         "설계서나 계획서의 갈리는 방법을 세션이 권한 쪽으로 정하고, 저녁에 모아 보인다",
+         "bool", (), "1", _is_one, "person"),
+    Spec("settle.outside", "settle", "판 밖 등록",
+         "판 밖 발견을 남길지 묻지 않고 권한 쪽으로 정한다. 띄우는 것은 저녁 알림에 실린 다음 날 아침에 뜬다",
+         "bool", (), "0", _is_one, "person"),
+    Spec("settle.launch", "settle", "이슈 띄우기",
+         "후속 이슈를 만들고 띄울지 권한 쪽으로 정한다. 띄우는 것은 저녁 알림에 실린 다음 날 아침에 뜬다",
+         "bool", (), "0", _is_one, "person"),
+    Spec("settle.screen", "settle", "화면 세부",
+         "자리, 이름, 글자, 보일지를 권한 쪽으로 정한다",
+         "bool", (), "0", _is_one, "person"),
+    Spec("settle.method", "settle", "동작 방식",
+         "어떻게 돌게 할지, 어느 쪽을 따를지를 권한 쪽으로 정한다",
+         "bool", (), "0", _is_one, "person"),
+    Spec("settle.brake_pct", "settle", "다시 묻는 비율",
+         "사람이 본 것에서 뒤집은 비율이 이 값을 넘으면 그 종류를 끄고 다시 묻는다",
+         "select", tuple((n, f"{n}퍼센트") for n in ("10", "15", "20", "30")), "20", None, "person"),
     # 판 밖 위임 처분(이슈 #1963) — 켜고 끔과 하루 상한 둘(독자 `disposition.check`), 주 1회 표본 수(독자
     # `disposition.run_sample`).
     Spec("dispose.on", "dispose", "위임 처분",
@@ -874,6 +989,11 @@ SPECS = (
     Spec("tmpsweep.pressure_days", "tmpsweep", "급할 때 나머지를 지우는 나이",
          "사용률이 위 값을 넘은 동안만 쓴다",
          "int", tuple((n, f"{n}일") for n in (1, 2, 3)), 1, TMP_DAYS_RANGE),
+    # 끝난 세션 자동 정리(이슈 #20818) — 독자는 `batch.sweep_finished`. 유예 15분과 하루는 상수다(`SWEEP_GRACE_MIN`·`SWEEP_QUIET_HOURS`).
+    Spec("sweep.wait_hours", "sweep", "배경 명령을 기다려 주는 시간",
+         "턴을 마친 세션은 15분 뒤에 저절로 꺼진다. 배경 명령이 아직 돌면 이 시간까지 끄지 않고 결과를 기다리게 둔다. "
+         "이슈가 닫힌 세션은 기다리지 않는다",
+         "int", tuple((n, f"{n}시간") for n in (2, 4, 6, 12, 24)), 6, SWEEP_WAIT_HOURS_RANGE),
     # 비밀값(이슈 #20726) — 독자는 `secretask.fill` 이다. 보기는 `secretstore.KEEP_SEC` 와 같고, 최장 7일과 「이슈를 닫으면 지운다」는 상수다.
     Spec("secret.keep", "secret", "비밀값을 지우는 때",
          "세션이 청해 사람이 넣은 비밀값을 언제 지울지. 값을 넣는 순간의 설정을 쓰고, 이슈를 닫으면 이 설정과 상관없이 지운다. "
@@ -940,6 +1060,9 @@ SPECS = (
          "전광판이 60초마다 화면 전체를 2px 씩 아홉 자리로 옮겨 화면에 자국이 남지 않게 한다",
          "bool", (), "1", _is_one),
     # ---- 검색 창에 싣기(이슈 #20485 6-1, 판단 19·38) ---- 독자는 `findlist.enabled`. 이름 색인이 콘솔에 하나라 사람 칸이 아니다(판단 36·38)
+    Spec("search.find.customers", "search", "검색 창에 싣기 — 고객",
+         "고객 이름과 달리 부르는 이름을 싣는다. 고객은 첫 줄에 서고 고르면 그 고객의 화면이 열린다",
+         "bool", (), "1", _is_one),
     Spec("search.find.settings", "search", "검색 창에 싣기 — 설정 항목",
          "설정 화면의 칸과 카드를 검색 창에 싣는다. 고르면 설정 화면이 친 낱말로 필터를 건 채 그 칸에 닿는다",
          "bool", (), "1", _is_one),
@@ -958,6 +1081,17 @@ SPECS = (
     Spec("search.find.live", "search", "검색 창에 싣기 — 관전 워크트리",
          "관전 화면의 워크트리 이름을 싣는다. 워크트리가 자주 생기고 지워져 결과가 자주 바뀐다",
          "bool", (), "0", _is_one),
+    # ---- 고객 기록(이슈 #20796, 설계 5절) ---- 독자는 `customer_log`(묶는 수와 줄 수는 `gather` 가 화면에 넘긴다)
+    Spec("customer.run_min", "customer", "잇달아 닫은 이슈를 묶는 수",
+         "「지난 기록」에서 사이에 다른 기록 없이 이만큼 잇달아 닫은 이슈를 한 줄로 묶는다. 누르면 펴진다. 0 이면 묶지 않는다",
+         "int", ((0, "안 묶음"), (2, "2건"), (3, "3건"), (5, "5건")), 3, CUSTOMER_RUN_RANGE),
+    Spec("customer.rows", "customer", "처음에 보일 줄", "「지난 기록」에 처음 서는 줄 수다. 나머지는 「더 보기」로 편다",
+         "int", ((10, "10줄"), (20, "20줄"), (40, "40줄"), (80, "80줄")), 20, CUSTOMER_ROWS_RANGE),
+    Spec("customer.mail_days", "customer", "메일을 며칠 치 볼지", "제목에 고객 이름이 든 메일을 찾는 기간이다. 한 번에 300통까지 받는다",
+         "int", ((30, "30일"), (90, "90일"), (180, "180일"), (365, "365일")), 365, CUSTOMER_MAIL_DAYS_RANGE),
+    Spec("customer.reply_days", "customer", "답하지 않은 메일을 위에 둘 날",
+         "상대 글로 끝난 메일을 이 날 수 동안 「안 끝난 것」에 세운다. 0 이면 세우지 않는다",
+         "int", ((0, "안 둠"), (7, "7일"), (14, "14일"), (30, "30일")), 14, CUSTOMER_REPLY_DAYS_RANGE),
     # ---- 무거운 실행 고르기(이슈 #20545, 결정 20545.1) ---- 독자는 `pcs.current_board`(→ `crowded`)와 `pcgoes.look`.
     Spec("pc.busy_load", "pcpick", "바쁜 PC 로 볼 부하",
          "5분 부하가 코어 수의 이 % 이상이면 바쁜 PC 다. PC 카드에 「바쁨」이 서고, 이 머신이 바쁠 때 작은 시험을 보낼 한가한 PC(`bin/pc idle`)에서 "
@@ -985,9 +1119,19 @@ SPECS = (
          "bool", (), "1", _is_one),
     # ---- 세션의 전체 시험(이슈 #20708, 결정 20708.1) ---- 독자는 `pcs._api_full_ask`. 8분과 24시간은 `pcs` 의 상수다(`FULL_MIN_S`·`FULL_WINDOW_S`).
     Spec("test.session_full", "pcpick", "세션이 다시 부르는 전체 시험",
-         "세션이 직접 부른 전체 시험 가운데 8분 넘게 끝까지 돈 것을 세어, 같은 이슈가 24시간 안에 다시 부르면 고른 대로 한다(자정을 넘겨도 센다). 시한 초과나 취소로 "
+         "세션이 직접 부른 전체 시험 가운데 8분 넘게 끝까지 돈 것을 세어, 같은 이슈가 24시간 안에 다시 부르면 고른 대로 한다(자정을 넘겨도 센다). 등록하면 머지 게이트가 어차피 전체 시험을 도는 브랜치도 똑같이 묻는다. 시한 초과나 취소로 "
          "끝난 것은 세지 않는다. 머지 게이트, 배치, main 전체 시험은 건드리지 않는다",
          "select", (("ask", "막고 까닭을 적게 한다"), ("tell", "막지 않고 알리기만 한다"), ("off", "아무것도 하지 않는다")), "ask", None),
+    # ---- 전체 시험의 때(이슈 #20816, 결정 20816.3·20816.5) ---- 독자는 `deployhold.wanted`. 2시간, 10분 간격, 세 번은 `deployhold` 의 상수다.
+    Spec("gate.full_when", "pcpick", "머지와 배포를 돌리는 파일을 고친 관제소 머지의 전체 시험",
+         "머지 워커, 배포 파일, DB 표를 고친 관제소 머지 요청이 전체 시험을 받는 때다. 머지 뒤로 두면 짧은 점검만 받고 바로 머지되고, main 의 전체 시험이 "
+         "초록이거나 진 시험이 모두 다른 머지 탓으로 밝혀질 때까지 관제소 자동 배포를 멈춰 둔다. 손으로 하는 배포는 막지 않는다. 다른 저장소의 머지는 그대로다",
+         "select", (("after", "머지 뒤에 돌고, 그 결과를 보고 배포한다"), ("before", "머지 전에 돈다")), "after", None),
+    # ---- 게이트에 자리 내기(이슈 #20816) ---- 독자는 `merge_worker._room_wanted`. 훑는 간격과 문턱은 `gateroom` 의 상수다.
+    Spec("gate.room", "pcpick", "머지 시험이 도는 동안 세션의 무거운 실행을 뒤로",
+         "이 머신에서 머지 시험이 도는 동안, Claude 세션이 띄운 실행 가운데 CPU 를 많이 쓰는 것(브라우저 확인, 스크립트)에 머지 시험보다 적은 몫을 준다. "
+         "멈추지는 않고, 머지 시험이 끝나면 제 속도로 돈다. Claude 와 사람이 터미널에서 띄운 것은 그대로다",
+         "bool", (), "1", _is_one),
     # ---- 다른 PC 의 성능(이슈 #20559, 시안 판단 33) ---- 독자는 `perf_view.answer`. 재는 간격은 설정이 아니다(`pcs.FAST_S` 줄의 까닭).
     Spec("pc.procs", "pcperf", "다른 PC 의 프로세스",
          "성능 탭에서 다른 PC 를 고르면 그 PC 의 프로세스를 이 머신과 같은 표로 본다. 명령줄에서 비밀값 꼴인 글은 이 머신과 같은 규칙으로 가린다. "
@@ -1032,6 +1176,8 @@ SPECS = (
          "select", SESSION_EFFORT_OPTIONS, "-", None, "person", pick="short.effort"),
 )
 
+DRAFT_KEYS = ("ask.draft_model", "ask.draft_effort")        # 짧은 부름 가운데 API 의 일꾼도 하는 것(이슈 #20731)
+
 # Claude 를 안 쓰는 관제소(`driver.uses_claude`)에서 설정 화면이 감춘 줄로 그리고 찾기에서 빼는 칸(이슈 #20632). 세션을 띄우는 칸은
 # 켠 구동기의 목록을 보이므로(`options_of`) 여기 들지 않는다.
 CLAUDE_KEYS = frozenset((
@@ -1070,8 +1216,10 @@ def check_specs(entries):
             raise ValueError(f"{spec_.key}: bool 은 진리 함수(validate)가 있어야 한다")
         if spec_.kind in ("text", "secret") and not hasattr(spec_.validate, "fullmatch"):
             raise ValueError(f"{spec_.key}: {spec_.kind} 는 정규식(validate)이 있어야 한다")
-        if spec_.pick and (spec_.pick not in PICKS or spec_.kind != "select"):
-            raise ValueError(f"{spec_.key}: pick 은 select 칸의 {PICKS} 중 하나여야 한다: {spec_.pick!r}")
+        if spec_.pick and (spec_.pick not in (*PICKS, MADE_PICK) or spec_.kind != "select"):
+            raise ValueError(f"{spec_.key}: pick 은 select 칸의 {(*PICKS, MADE_PICK)} 중 하나여야 한다: {spec_.pick!r}")
+        if spec_.pick == MADE_PICK and not callable(spec_.validate):
+            raise ValueError(f"{spec_.key}: pick 이 {MADE_PICK!r} 면 보기를 내는 함수(validate)가 있어야 한다")
         if spec_.scope not in ("team", "person"):
             raise ValueError(f"{spec_.key}: scope 는 team·person 중 하나여야 한다: {spec_.scope!r}")
         if group is not None:
@@ -1154,17 +1302,58 @@ def copy_pc_names(conn=None):
 
 
 def session_options(conn=None):
-    """보기가 때마다 다른 칸(`pick` 이 `session.*` 이거나 `PC_PICK`)의 `{키: 보기}` — 여러 칸을 그리는 화면이 갈래마다 한 번만 묻게 한다."""
+    """보기가 때마다 다른 칸(`pick` 이 `session.*` 이거나 `PC_PICK`·`MADE_PICK`)의 `{키: 보기}` — 여러 칸을 그리는 화면이 갈래마다 한 번만 묻게 한다."""
     names = {p: _pick_names(p, conn) for p in SESSION_PICKS}
     out = {s.key: tuple(form_options(s.options, names[s.pick])) for s in SPECS if s.pick in names}
-    out.update({s.key: options_of(s, conn) for s in SPECS if s.pick == PC_PICK})
+    out.update({s.key: options_of(s, conn) for s in SPECS if s.pick in (PC_PICK, MADE_PICK)})
+    out.update(_draft_options(conn))
     return out
+
+
+def _draft_options(conn=None):
+    """답 초안 두 칸의 `{키: 보기}` — 일꾼을 가진 API 구동기를 안 켰으면 빈 것이다(적어 둔 보기 그대로다)."""
+    import driver
+    m = driver.workers(conn)
+    if m is None:
+        return {}
+    claude = driver.CLAUDE in driver.enabled(conn)
+    out = {}
+    for key, names in zip(DRAFT_KEYS, (m.names, m.efforts)):
+        own = _BY_KEY[key].options
+        out[key] = tuple(form_options(own, (*(v for v, _l in own), *names) if claude else names))
+    return out
+
+
+# Claude 를 안 쓰는 관제소(`driver.uses_claude` 가 거짓)의 도움말(이슈 #20731) — 화면의 담당 값과 단추 글이 「세션」이라 도움말도 그 말로 선다.
+_HELP_SESSION = {
+    "launch.queue_cap": (("담당 클로드·칩 바로가능", "담당 세션·칩 바로가능"), ("담당을 클로드로 정한", "담당을 세션으로 정한")),
+    "issue.owner": (("「클로드에게」 버튼이", "「세션에 맡기고 담기」 버튼이"),),
+}
+
+
+def help_of(s, claude=True):
+    """칸의 도움말 — `claude` 가 거짓이면 그 관제소에 없는 「클로드」를 「세션」으로 바꾼 글이다."""
+    text = s.help
+    for old, new in () if claude else _HELP_SESSION.get(s.key, ()):
+        text = text.replace(old, new)
+    return text
 
 
 def options_of(s, conn=None):
     """칸에 보일 보기 `((값, 라벨), …)` — 세션을 띄우는 칸(`pick` 이 `session.*`)은 켠 구동기의 목록이고 나머지는 `s.options` 다."""
+    if s.key in DRAFT_KEYS:
+        return _draft_options(conn).get(s.key, s.options)
+    if s.key == "issue.owner":
+        labels = tracker.owner_labels(conn)
+        return tuple((v, labels.get(v, v)) for v, _label in s.options)
     if s.pick == PC_PICK:
         return (*s.options, *((n, n) for n in copy_pc_names(conn)))
+    if s.pick == MADE_PICK:
+        try:
+            return (*s.options, *s.validate())
+        except Exception as e:  # noqa: BLE001 — 플러그인 하나가 설정 화면을 세우지 않는다
+            print(f"[defaults] {s.key}: 보기를 못 냈다 — {type(e).__name__}: {e}", file=sys.stderr)
+            return s.options
     if s.pick not in SESSION_PICKS:
         return s.options
     return tuple(form_options(s.options, _pick_names(s.pick, conn)))
@@ -1176,7 +1365,8 @@ def with_value(s, options, *values):
     have, labels, out = {v for v, _label in options}, dict(s.options), tuple(options)
     for v in dict.fromkeys(values):
         if v not in have:
-            out += ((v, labels.get(v, f"등록 안 된 PC: {v}" if s.pick == PC_PICK else v)),)
+            word = {PC_PICK: "등록 안 된 PC: ", MADE_PICK: "목록에 없다: "}.get(s.pick, "")
+            out += ((v, labels.get(v, f"{word}{v}")),)
     return out
 
 
@@ -1187,10 +1377,12 @@ def _option_ok(s, raw):
         return True
     if s.pick == PC_PICK:
         return bool(_PC_NAME.fullmatch(raw or ""))
-    if not raw or s.pick not in SESSION_PICKS:
+    if s.pick == MADE_PICK:
+        return bool(raw) and len(raw) <= _MADE_MAX and raw.isprintable() and raw == raw.strip()
+    if not raw or s.pick not in SESSION_PICKS and s.key not in DRAFT_KEYS:
         return False
     import driver
-    return driver.model_ok(raw) if s.pick == "session.model" else driver.effort_ok(raw)
+    return driver.model_ok(raw) if s.pick.endswith(".model") else driver.effort_ok(raw)
 
 
 def _is_span(v):
@@ -1321,9 +1513,9 @@ class Locked(Exception):
 
 
 def per_console(s):
-    """팀이 내려 줄 수 없는 칸 — 비밀값, 이름이 관제소마다 다른 PC 고르기, 관제소마다 따로 정해야 하는 칸(`LOCAL_ONLY`). PC 고르기가 팀 값으로
+    """팀이 내려 줄 수 없는 칸 — 비밀값, 이름이 관제소마다 다른 고르기(PC, 보기를 함수가 내는 칸), 관제소마다 따로 정해야 하는 칸(`LOCAL_ONLY`). PC 고르기가 팀 값으로
     잠기면 그 이름의 PC 가 없는 팀원은 끌 수 없는 알림을 받는다."""
-    return s.kind == "secret" or s.pick == PC_PICK or s.key in LOCAL_ONLY
+    return s.kind == "secret" or s.pick in (PC_PICK, MADE_PICK) or s.key in LOCAL_ONLY
 
 
 def team_accepts(s, raw):
@@ -1408,10 +1600,15 @@ def put(conn, key, raw, user=None):
         raise Locked(key)
     now = tracker._now()
     seen = view.shot(conn) if key in view.KEYS else None
+    import settle    # 함수 안 — settle 이 이 모듈을 부른다
+    kind = settle.kind_of(key)
+    was = kind and get(conn, key)
     up = ("INSERT INTO setting(key,value,updated) VALUES(?,?,?) "
           "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated")
     conn.execute(up, (key, str(raw), now))
     conn.execute(up, (OWN_PREFIX + key, "1", now))
+    if kind:
+        settle.stamp_on(conn, kind, was)     # 꺼진 종류를 켠 때를 남긴다(이슈 #20794)
     if seen:
         view.settle(conn, seen)
     conn.commit()
@@ -1424,11 +1621,16 @@ def follow_team(conn, key, user=None):
     if is_locked(conn, key):
         raise Locked(key)
     seen = view.shot(conn) if key in view.KEYS else None
+    import settle    # 함수 안 — settle 이 이 모듈을 부른다
+    kind = settle.kind_of(key)
+    was = kind and get(conn, key)
     gone = conn.execute("DELETE FROM setting WHERE key IN (?,?)", (key, OWN_PREFIX + key)).rowcount
     if seen:
         if gone:
             view.keep_known(conn, [key], seen[0])       # 안 적으면 오래 안 연 기기가 옛 값을 다시 내 값으로 올린다
         view.settle(conn, seen, moved=gone > 0)
+    if kind:
+        settle.stamp_on(conn, kind, was)
     conn.commit()
 
 
@@ -1491,9 +1693,9 @@ def _prefix_end(prefix):
     return prefix[:-1] + chr(ord(prefix[-1]) + 1)
 
 
-def load(conn, group=None, user=None):
-    """그룹(또는 전체)의 현재 값 — 행이 없는 키는 공장값. 키는 전체 이름. `user` 는 사람 설정 키의 사람.
-    값 행·사본·표지 행을 SQL 한 번으로 읽는다(`LIKE` 대신 범위 비교)."""
+def resolve_all(conn, group=None):
+    """그룹(또는 전체)의 `{키: Resolved}` — 행이 없는 키는 공장값. 키는 전체 이름. 값 행·사본·표지 행을 SQL 한 번으로 읽는다
+    (`LIKE` 대신 범위 비교)."""
     specs = [s for s in SPECS if group is None or s.group == group]
     if not specs:
         return {}
@@ -1502,8 +1704,12 @@ def load(conn, group=None, user=None):
            " OR (key >= ? AND key < ?) OR (key >= ? AND key < ?)")
     args = ks + [TEAM_PREFIX, _prefix_end(TEAM_PREFIX), OWN_PREFIX, _prefix_end(OWN_PREFIX)]
     rows = {r[0]: r[1] for r in conn.execute(sql, args)}
-    return {s.key: _resolve_rows(s, rows.get(s.key), rows.get(TEAM_PREFIX + s.key),
-                                 OWN_PREFIX + s.key in rows).value for s in specs}
+    return {s.key: _resolve_rows(s, rows.get(s.key), rows.get(TEAM_PREFIX + s.key), OWN_PREFIX + s.key in rows) for s in specs}
+
+
+def load(conn, group=None, user=None):
+    """그룹(또는 전체)의 현재 값(`resolve_all`). `user` 는 사람 설정 키의 사람."""
+    return {k: r.value for k, r in resolve_all(conn, group).items()}
 
 
 def factory(group=None):

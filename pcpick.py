@@ -99,6 +99,7 @@ class Facts:
         self.hub, self.hub_runs, self.order, self.rows, self.seen = None, False, "", (), set()
         self.opened = set()             # 닿지 않아도 닿는 것으로 칠 PC(`opens`)
         self.board, self.samples, self._live, self._takes, self._late, self._spent, self.sent = {}, {}, {}, {}, {}, {}, {}
+        self._claude = {}
         if not self.far:
             return
         self.hub = next((r for r in table if r["ssh"] == "local"), None)
@@ -111,9 +112,19 @@ class Facts:
         self.rows = sessguard.registry_rows() if rows is None else rows
         self.seen = {r["bg"] for r in self.rows}
 
+    def claude(self, iid=None):
+        """이슈 `iid` 의 세션이 Claude 로 뜨나. 구동기를 하나만 켰으면 이슈와 상관없어 한 번만 묻는다. 이슈 없는 물음은 부르는 쪽이 준 모델
+        (`driver.choosing`)을 따르므로 기억하지 않는다."""
+        key = iid if self._by_model else None
+        if key is None and self._by_model:
+            return driver.launches_claude(self.conn)
+        if key not in self._claude:
+            self._claude[key] = driver.launches_claude(self.conn, key)
+        return self._claude[key]
+
     @functools.cached_property
-    def claude(self):
-        return driver.launches_claude(self.conn)
+    def _by_model(self):
+        return driver.by_model(self.conn)
 
     def row(self, pc):
         return self.far.get(pc) or self.hub or {"name": "", "on_mode": "always", "rank": 1000, "session_slots": 0}
@@ -249,7 +260,7 @@ def lacks(pc, key=None):
 
 def _pinned(conn, iid, f, key, tags):
     """늘 관제소 PC 에서 도는 이슈인가. `tags` 는 이미 읽은 태그 글이다(None 이면 읽는다)."""
-    if not f.claude or key == "":
+    if not f.claude(iid) or key == "":
         return True
     if f.alone:
         return False
@@ -269,7 +280,7 @@ def stays(conn, iid, f, key, tags, chat):
     """앞 회차가 관제소 PC 에서 돈 이슈를 거기서 잇는 까닭 — 새로 골라도 되면 빈 글이다. 고르지 않는 관제소면(관제소 PC 가 세션을 받는다, API 모델이다, 저장소를 안 정했다)
     None. 저장소 이슈는 커밋 안 한 변경이 거기 있어 잇는다. 사람이 고르면 다른 PC 로 간다. `chat()` 은 일반 대화인가다."""
     key = repos.repo_key_for(conn, iid) if key is None else key
-    if not f.alone or not f.claude or key == "":
+    if not f.alone or not f.claude(iid) or key == "":
         return None
     return "" if key == repos.NO_REPO or _treeless(conn, iid, tags) or chat() else STAYS
 
@@ -294,7 +305,7 @@ def session_pc(conn, key):
     if not hub_only(conn):
         return sessguard.Spot()
     f = Facts(conn)
-    if not f.claude:
+    if not f.claude():
         return sessguard.Spot()
     spot = _spot(f, key)
     return spot._replace(hold="") if spot.hold == FULL else spot
@@ -314,7 +325,7 @@ def short_pcs(conn, key=None):
     if not hub_only(conn):
         return None
     f = Facts(conn)
-    if not f.claude:
+    if not f.claude():
         return None
     said = {pc: (f.late(pc) or _lacking(pc)) if key is None else f.takes(pc, key) for pc in f.far}
     able = sorted((pc for pc, why in said.items() if why == ""), key=lambda pc: (f.spent(pc), *f.turn(pc)))
@@ -387,7 +398,7 @@ def elsewhere(conn, key):
         if owner.worker() or key == "" or not sessguard.has_far():
             return False
         f = Facts(conn, ())
-        return bool(f.far) and (key != repos.NO_REPO or f.alone) and f.claude and any(f.takes(pc, key) is not None for pc in f.far)
+        return bool(f.far) and (key != repos.NO_REPO or f.alone) and f.claude() and any(f.takes(pc, key) is not None for pc in f.far)
     except sessguard.RegistryError:
         return False
 

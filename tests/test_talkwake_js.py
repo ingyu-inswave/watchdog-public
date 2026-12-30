@@ -111,3 +111,23 @@ def test_other_window_and_broken_storage():
     r = _run("await boot(); env.store['talk:wake'] = '0'; win.fire('storage', {key: 'talk:wake'}); await flush(); out.push(st());")
     assert r == [OFF]
     assert _run("env.broken = true; await boot(); out.push(st()); await tap(tile); out.push(st()); await tap(tile); out.push(st());") == [ON, OFF, ON]
+
+
+def test_hold_takes_it_even_when_turned_off_and_gives_back_the_saved_choice():
+    """녹음 중 잡기(이슈 #20347) — 사람이 꺼 두었어도 잡고, 놓으면 꺼진 채로 돌아간다. 저장값은 그대로다. 켜 두었으면 놓아도 계속 쥔다."""
+    r = _run("env.store['talk:wake'] = '0'; await boot(); root.tkWake.hold(true); await flush(); out.push(st()); root.tkWake.hold(true); await flush();"
+             "root.tkWake.hold(false); await flush(); out.push(st(), env.store['talk:wake'], env.calls);")
+    assert r == [ON, OFF, "0", 1]
+    assert _run("await boot(); root.tkWake.hold(true); await flush(); root.tkWake.hold(false); await flush(); out.push(st(), env.calls);") == [ON, 1]
+    # 청하는 동안 놓았다 — 늦게 온 잠금을 쥐지 않는다. 데스크톱은 잡지 않는다
+    r = _run("env.store['talk:wake'] = '0'; env.mode = 'wait'; await boot(); root.tkWake.hold(true); root.tkWake.hold(false); env.waits[0](); await flush(); await flush(); out.push(st());")
+    assert r == [OFF]
+    assert _run("mq.matches = false; await boot(); root.tkWake.hold(true); await flush(); out.push(env.calls);") == [0]
+
+
+def test_two_owners_hold_and_both_must_let_go():
+    """음성 대화 안에서 녹음이 끝나도(이슈 #20349) 음성 대화가 잡은 것은 남는다. 이름이 없는 옛 부르기도 한 몫이고, 두 번 놓아도 남의 것은 안 풀린다."""
+    r = _run("env.store['talk:wake'] = '0'; await boot(); var h = root.tkWake.hold; h(true, 'voice'); h(true, 'rec'); await flush(); out.push(st()); h(false, 'rec'); h(false, 'rec'); await flush(); out.push(st());"
+             "h(true); h(false, 'voice'); await flush(); out.push(st()); h(false); await flush(); out.push(st(), env.calls);")
+    assert r == [ON, ON, ON, OFF, 1]
+    assert _run("env.store['talk:wake'] = '0'; await boot(); root.tkWake.hold(true, 'constructor'); await flush(); out.push(st());") == [ON]

@@ -1,6 +1,7 @@
 // capture shot 의 Playwright 몫 — 인자는 JSON 한 개(argv[2]). 이슈 #731. `cookieStdin` 이면 심을 쿠키 한 건이 표준 입력으로 온다(#20757).
 import { readFileSync } from 'fs';
 import { createRequire } from 'module';
+import { cacheFonts } from './fontcache.mjs';
 const require = createRequire(import.meta.url);
 const a = JSON.parse(process.argv[2]);
 let pw;
@@ -16,6 +17,7 @@ const browser = await pw.chromium.launch(
 let missed = false;
 try {
   const context = await browser.newContext({ viewport: { width: a.width, height: a.height || 900 } });
+  await cacheFonts(context);
   if (a.cookieStdin) await context.addCookies([JSON.parse(readFileSync(0, 'utf-8'))]);
   const page = await context.newPage();
   // 관제소 데스크톱 창의 공장값은 탭 셸이다(이슈 #20433) — 셸로 갈아타면 화면이 iframe 속에 들어가 선택자가 안 맞는다. 화면 하나를 찍는

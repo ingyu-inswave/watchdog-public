@@ -4,8 +4,11 @@
 문자열·라우트·스타일시트 규칙이고, 실제 픽셀(44px·16px)은 폰 390 캡처 증적
 (evidence/2026-09-02-ux-sweep/after/)이 잰다 — pytest 는 브라우저가 아니다."""
 import os
+import json
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 
 import pytest
@@ -143,6 +146,24 @@ def test_e3_6_recent_js_is_defensive_and_server_renders_nothing():
     # 서버 렌더에는 칩이 없다 — 저장소가 없으면 미렌더가 계약이다
     assert 'class="recents"' not in ui.page("t", "b")
     assert ".recents{" in ui.CSS and ".rchip{" in ui.CSS
+
+
+def test_recent_line_follows_a_screen_that_moves_without_loading():
+    """「이슈 둘레」는 문서를 안 바꾸고 가운데를 옮긴다(이슈 #20806) — 옮길 때마다 제 줄 하나를 고쳐 적고, 줄은 늘지 않는다."""
+    js = """var window = globalThis, store = {'wd.recent': JSON.stringify([{p: '/merge', t: '머지 큐'}])};
+globalThis.localStorage = {getItem: k => store[k] || null, setItem(k, v) { store[k] = v; }};
+globalThis.location = {href: 'https://h/issues/12/around', pathname: '/issues/12/around', search: ''};
+globalThis.document = {querySelector: () => ({getAttribute: () => null, querySelector: () => ({textContent: '#12 둘레'}), appendChild() {}}),
+  createElement: () => ({appendChild() {}, style: {}, getBoundingClientRect: () => ({})})};
+""" + str(ui.RECENT_JS) + """
+for (const id of [20, 31]) { location.pathname = '/issues/' + id + '/around'; window.wdRecentMoved('#' + id + ' 둘레'); }
+console.log(store['wd.recent']);"""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == [{"p": "/issues/31/around", "t": "#31 둘레"}, {"p": "/merge", "t": "머지 큐"}]
 
 
 def test_e3_6_recent_chip_name_can_be_declared_by_the_screen():

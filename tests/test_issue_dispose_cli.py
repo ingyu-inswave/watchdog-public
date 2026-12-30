@@ -191,3 +191,16 @@ def test_repo_on_other_kinds_is_refused_before_sending(cli, monkeypatch, capsys)
     seen = _fake_console(monkeypatch, lambda req: _fake_resp("x"))
     assert cli.main(["issue-dispose", "7", "기록만", "z", "--why", "x", "--repo", "edge"]) == 1
     assert seen == [] and "등록만" in capsys.readouterr().err
+
+
+def test_settled_is_sent_only_when_given(cli, monkeypatch, capsys, tmp_path):
+    body = tmp_path / "b.md"
+    body.write_text("재현", encoding="utf-8")
+    seen = _fake_console(monkeypatch, lambda req: _fake_resp("등록만 #20 — 지금은 띄우지 않는다 · 결정 7.3"))
+    args = ["issue-dispose", "7", "등록만", "로그 줄 오타", "--why", "판 밖", "--size", "S", "--body-file", str(body)]
+    assert cli.main([*args, "--settled", "7.3"]) == 0 and cli.main(args) == 0
+    forms = [dict(urllib.parse.parse_qsl(r.data.decode(), keep_blank_values=True)) for r in seen]
+    assert forms[0]["settled"] == "7.3" and "settled" not in forms[1]
+    assert cli.main([*args, "--settled", " "]) == 1 and cli.main([*args, "--settled"]) == 1
+    assert cli.main(["issue-dispose", "7", "기록만", "z", "--why", "x", "--settled", "7.3"]) == 1
+    assert len(seen) == 2

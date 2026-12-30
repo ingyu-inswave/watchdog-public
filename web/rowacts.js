@@ -52,12 +52,17 @@
   }
 
   /* 누름은 잡기 단계에서 받는다 — `details` 가 열리기 전에 속을 채워야 자리 잡기와 첫 초점이 맞는다. 키보드 Enter·Space 도 click 으로 온다 */
-  document.addEventListener('click',function(e){
+  function press(e){
+    if(e.defaultPrevented)return;                    /* 화면 마크로 고르는 누름 — 자리만 고른다(web/mark.js, 이슈 #20773) */
     var s=e.target&&e.target.closest?e.target.closest('.ra>summary'):null,d=s&&s.parentNode;
     if(!d||!tpl())return;
     if(phone()){e.preventDefault();sheet(d);return;}
     if(!d.open)fill(d);
-  },true);
+  }
+  document.addEventListener('click',press,true);
+  /* 셸 묶음(web/mark.js)은 이 파일보다 늦게 실려 같은 문서 잡기에서 뒤에 선다 — 다 실린 뒤 다시 걸어 마크가 먼저 막게 한다(web/scope.js 와 같다) */
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){
+    document.removeEventListener('click',press,true);document.addEventListener('click',press,true);});
   document.addEventListener('toggle',function(e){
     var d=e.target;if(!d.matches||!d.matches('details.ra'))return;
     d.querySelector('summary').setAttribute('aria-expanded',d.open?'true':'false');

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="guide-reviewed" content="2026-12-07 2dfa19e6">
-<meta name="guide-watch" content="issues.py next_view.py newissue.py issue_file_view.py issue_report_view.py launchgate.py talk*.py sessionchat.py decision_panel.py decisions.py askcard.py mine*.py livediff.py web/newissue*.js web/next.js web/launch.js web/modewhy.js launchmode.py web/talk*.js web/sessionchat.js web/dec*.js web/mine*.js plain*.py web/plain*.js">
+<meta name="guide-watch" content="issues.py next_view.py newissue.py issue_file_view.py issue_report_view.py launchgate.py talk*.py sessionchat.py decision_panel.py decisions.py askcard.py mine*.py livediff.py web/newissue*.js web/next.js web/launch.js web/modewhy.js launchmode.py web/talk*.js web/sessionchat.js web/draftsync.js web/dec*.js web/mine*.js plain*.py web/plain*.js">
 <meta name="guide-screens" content="/issues /live /decisions /talk">
 <title>이슈 맡기고 받기</title>
 </head>
@@ -154,6 +154,21 @@
 <figure class="shot phone"><img alt="내 글 목록 시트, 거르기 칸 아래에 3회차와 2회차로 묶인 내 글 줄과 보낸 시각" src="guide-img/console-guide-2-issues/watch-7.webp" width="780" height="978"><figcaption>폰의 내 글 목록입니다. 회차 머리는 굴려도 위에 붙어 있습니다.</figcaption></figure>
 <p>서랍 칸 차례는 <code class="ui">순서 바꾸기</code> 를 누르거나 칸을 길게 눌러 바꿉니다. 칸을 끌어 옮기거나, 칸을 고른 뒤 위 줄의 ‹ › 단추로 옮깁니다. 옮길 때마다 저장되어 다른 기기에서도 같은 차례로 섭니다. <code class="ui">기본 순서로</code> 는 처음 차례로 돌리고, 누른 직후에는 <code class="ui">되돌리기</code> 로 바뀝니다. 다 바꿨으면 <code class="ui">완료</code> 를 누릅니다.</p>
 <figure class="shot phone"><img alt="순서 바꾸기 모드, 위에 완료 기본 순서로 좌우 화살표 단추와 안내 한 줄, 아래에 테두리가 진해진 서랍 칸들" src="guide-img/console-guide-2-issues/watch-8.webp" width="780" height="758"><figcaption>순서 바꾸기 모드입니다. 입력 칸 자리에 손잡이 줄이 섭니다.</figcaption></figure>
+<h3 id="talk-draft">폰과 데스크톱에서 이어 쓰기</h3>
+<p>대화 면의 글 칸에 친 글과 붙인 파일은 같은 대화를 연 다른 기기의 글 칸에도 몇 초 안에 나타납니다. 새로 고칠 필요가 없고, 다른 쪽이 닫혀 있었으면 나중에 열 때 그대로 있습니다. 어느 쪽에서든 이어 쓰고 보낼 수 있으며, 한쪽에서 보내면 다른 쪽 글 칸과 첨부가 비워집니다. 같은 기기의 다른 창도 같습니다. 조수 대화에서도 되고, 새 대화를 여는 첫 글 칸은 잇지 않습니다.</p>
+<p>평소에는 더 보이는 것이 없습니다. 아래쪽 표의 줄과 칩이 설 때가 있습니다. <code class="ui" data-example>폰</code> 자리에는 상대에 따라 <code class="ui" data-example>데스크톱</code>, <code class="ui" data-example>다른 창</code> 따위가 들어갑니다.</p>
+<div class="tbl"><table>
+<thead><tr><th>보이는 것</th><th>뜻과 할 일</th></tr></thead>
+<tbody>
+<tr><td><code class="ui" data-example>폰에서 올리는 중</code></td><td>다른 기기가 파일을 올리고 있습니다. 끝나면 여기에도 첨부로 섭니다.</td></tr>
+<tr><td><code class="ui" data-example>폰에만 있다</code></td><td>그 파일은 아직 그 기기에만 있습니다. 이름과 크기만 보입니다. 큰 파일이거나, 비밀값으로 보이거나, 올리지 못한 경우입니다. 그 기기에서 보내면 함께 갑니다.</td></tr>
+<tr><td><code class="ui" data-example>다른 창에서 올리는 중</code></td><td>같은 기기의 다른 창이 올리는 중입니다.</td></tr>
+<tr><td><code class="ui" data-example>폰에서 쓰던 글이 따로 있다</code></td><td>두 쪽에서 함께 고쳐, 나중에 친 쪽이 글 칸에 섰습니다. 밀린 글은 <code class="ui">덧붙이기</code> 로 글 칸에 붙이거나 <code class="ui">버리기</code> 로 지웁니다.</td></tr>
+<tr><td><code class="ui">비밀값으로 보여 이 기기에만 둔다</code></td><td>글에 비밀번호나 토큰 같은 것이 있어 관제소에 두지 않습니다. 그 값을 지우면 다시 이어집니다.</td></tr>
+</tbody></table></div>
+<p>다른 기기가 올리는 중이거나 그 기기에만 있는 첨부가 있을 때 <code class="ui">보내기</code> 를 누르면 바로 가지 않고 그 사실을 알리는 줄이 섭니다. 한 번 더 누르면 그 첨부를 빼고 보냅니다.</p>
+<p>30MB 를 넘는 파일은 미리 올리지 않고 보낼 때 올립니다. 두 기기에서 거의 함께 보내도 세션은 한 번만 받습니다. 늦게 누른 쪽에는 <code class="ui">다른 기기에서 이미 보냈거나 지운 글이다</code> 같은 안내가 뜨고, 아직 안 간 글은 글 칸에 남습니다. 보내지 않고 둔 글은 14일 뒤에 관제소에서 지워집니다.</p>
+<p>끄려면 설정 화면의 <code class="ui">화면·동작</code> 묶음에서 <code class="ui">쓰던 글을 기기 사이에 잇기</code> 를 <code class="ui">끔</code> 으로 고르고 대화 면을 다시 엽니다. 그 뒤로는 쓰던 글이 그 기기에만 남고 다른 기기의 글 칸에 나타나지 않습니다. <code class="ui">켬</code> 으로 고르면 다시 이어집니다. 미리 올리는 크기는 같은 묶음의 <code class="ui">첨부를 미리 올리는 크기</code> 에서 바꿉니다.</p>
 <h3>관전 화면</h3>
 <ol class="steps">
 <li><p>메뉴 <code class="ui">도구 모두</code> 의 <code class="ui" data-example>업무 묶음</code> 에서 <code class="ui">관전</code> 을 엽니다. 세션이 움직이는 작업 공간(워크트리)이 한 줄씩 섭니다. 이름 옆 표시가 <code class="ui">blocked</code> 면 사람을 기다리는 중이고 <code class="ui">working</code> 이면 세션이 일하는 중입니다. 사람을 기다리는 곳이 위에 섭니다.</p>
@@ -210,7 +225,7 @@
 <h3 class="undo">되돌리기</h3>
 <p>10초가 지난 답을 바꾸려면 이슈 정보 면의 기록에서 그 결정 물음 줄을 펼치고 <code class="ui">답 고치기</code> 를 누릅니다. 대화 기록의 답 줄과 결정 화면의 <code class="ui">전체</code> 보기에도 같은 단추가 있습니다(답한 지 7일 안, 열린 이슈). 확인하면 앞 답의 보기와 글이 채워진 채 다시 답할 결정이 됩니다. 이미 그 답으로 세션이 일을 시작했다면 세션이 한 일은 되돌아가지 않으니, 대화 면에서 바뀐 판단을 함께 알려 줍니다.</p>
 <figure class="shot half"><img alt="기록의 결정 1건 답함 줄, 그 아래 펼친 결정 물음 줄에 고른 답과 답 고치기 단추" src="guide-img/console-guide-2-issues/decide-many-3.webp" width="846" height="288"><figcaption>이슈 정보 면의 기록입니다. 새것이 위라서, 아래 결정 물음 줄이 세션이 물은 결정이고 그 위가 사람이 답한 기록입니다. 결정 물음 줄을 누르면 고른 답과 <code class="ui">답 고치기</code> 가 나옵니다.</figcaption></figure>
-<p>사람이 고르지 않은 확정, 곧 60분이 지나 저절로 확정됐거나 세션이 스스로 정한 답은 7일 동안 결정 화면의 <code class="ui">되돌릴 수 있음</code> 보기에 모입니다. 그 줄의 <code class="ui">되돌림</code> 을 누르면 다시 열린 결정이 되고 결정 카드가 열립니다.</p>
+<p>사람이 고르지 않은 확정, 곧 60분이 지나 저절로 확정됐거나 세션이 묻지 않고 정한 답은 저녁 알림과 결정 화면의 <code class="ui">세션이 정한 것</code> 보기에 날마다 모입니다. 그대로 두면 정한 대로 갑니다. 틀린 것은 그 행을 열어 다른 보기를 누르면 뒤집히고, 10초 안에는 되돌릴 수 있습니다. 같은 판의 <code class="ui">다시 묻게 하기</code> 를 누르면 다시 열린 결정이 됩니다.</p>
 
 <h2 id="report">결과 리포트 열기</h2>
 <p>세션은 일을 마치면 결과 리포트를 이슈에 붙입니다. 회차를 여러 번 돌린 이슈에는 리포트도 여러 건 쌓입니다.</p>
@@ -318,7 +333,7 @@
 <p>메모를 남기면 그 행 메모 맨 끝에 오늘 날짜로 섭니다. 옮기면 화면 아래 알림이 어디로 옮겼는지 말하고, 옮긴 행이 보이는 자리에 서면 2초 동안 짚입니다. 화면 밖에 섰으면 알림 끝에 <code class="ui">지금 화면 밖</code> 이 붙습니다. 그 사이 다른 기기에서 같은 이슈를 바꿨으면 <code class="ui">그새 바뀌었다. 새 목록을 받았다</code> 가 뜨고 아무것도 바뀌지 않습니다. 매주 하는 일을 끝내거나 건너뛰면 알림이 <code class="ui" data-example>12/10(목) 차례를 끝냈다. 다음은 12/17(목)</code> 처럼 다음 차례를 말하고, 행은 그 날짜의 자리로 옮겨 갑니다.</p>
 <h3 class="undo">되돌리기</h3>
 <p>담기, 메모 남기기, 완료, 옮기기, 매주 하는 일의 이번 차례 끝, 건너뛰기, 요일 바꾸기는 10초 동안 알림의 <code class="ui">되돌리기</code> 로 되돌립니다. 담기를 되돌리면 그 이슈가 지워지고, 함께 만든 프로젝트도 다른 이슈가 쓰지 않으면 지워집니다. 그새 메모나 세션이 붙은 이슈는 지우지 않으니 정보 면에서 닫습니다. 저장이 안 되면 칸 아래 빨간 <code class="ui">담지 못했다. 친 글은 그대로 있다</code> 가 서고 친 글은 남아 있어 다시 담으면 됩니다. 10초가 지나면 끝낸 일은 <code class="ui">최근 끝남</code> 의 그 행을 눌러 연 판(폰은 길게 누른 시트)의 <code class="ui">다시 열기</code> 로 다시 엽니다. 옮긴 일은 다시 옮기면 되고, 남긴 메모는 이슈 기록에 남습니다. 이번 차례 끝을 되돌리면 기한과 반복이 앞 그대로 돌아오고 <code class="ui">차례를 끝냈다</code> 메모도 지워집니다.</p>
-<div class="note"><b>할 일 화면과 맡길 거리</b><p>직접 맡은 일은 이 탭이 맡습니다. 그래서 <code class="ui">할 일</code> 화면의 <code class="ui">내 차례 이슈</code> 와 <code class="ui">맡길 거리</code> 의 <code class="ui">그 밖</code> 에는 행으로 서지 않고, 끝 줄 <code class="ui" data-example>직접 맡은 일 n건 — 이슈에서</code> 로만 셉니다. 그 줄을 누르면 이 탭이 열립니다. 기술지원과 조수 이슈는 이 탭에 서지 않으므로 할 일 화면에 그대로 남습니다.</p></div>
+<div class="note"><b>할 일 화면과 맡길 거리</b><p>직접 맡은 일은 이 탭이 맡습니다. <code class="ui">할 일</code> 화면에도 <code class="ui">내가 할 일</code> 묶음에 같은 일이 섭니다. <code class="ui">맡길 거리</code> 의 <code class="ui">그 밖</code> 에는 행으로 서지 않고, 끝 줄 <code class="ui" data-example>직접 맡은 일 n건 — 이슈에서</code> 로만 셉니다. 그 줄을 누르면 이 탭이 열립니다. 기술지원과 조수 이슈는 이 탭에 서지 않으므로 할 일 화면에 그대로 남습니다.</p></div>
 
 <h2 id="more">더 읽을 거리</h2>
 <p>세션이 만든 브랜치가 어떻게 머지되는지는 <a href="console-guide-3-merge.html">머지 큐 다루기</a> 에, 알림과 현황을 읽는 법은 <a href="console-guide-4-watch.html">알림과 상태 살피기</a> 에 있습니다. 세션의 발사 계약과 이어달리기는 <a href="sessions.md">세션 문서</a> 가 다룹니다.</p>

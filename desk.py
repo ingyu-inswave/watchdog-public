@@ -23,7 +23,7 @@ OFF_PARAM = "desk"
 
 # 이슈 상세 갈래 — 셸을 내는 것은 상세와 대화 면 둘뿐이다. 그 밖의 하위 주소(첨부·리포트·동작)는 열쇠가 없다:
 # 바깥에서 문서로 연 첨부·리포트가 셸에 싸이면 안 된다(작업 1 발견, 계획 b604ba3).
-_ISSUE_RE = re.compile(r"/issues/\d+(?:/talk)?")
+_ISSUE_RE = re.compile(r"/issues/\d+(?:/talk|/around)?")
 _ISSUE_ANY_RE = re.compile(r"/issues/\d+/")
 
 
@@ -48,7 +48,7 @@ def menu_rows():
 
 
 def screen_key(path, menu):
-    """화면 열쇠(판단 4·27) — 칸 하나가 맡는 화면의 이름. 이슈 상세(`/issues/<번호>`)와 대화 면(`/issues/<번호>/talk`)은
+    """화면 열쇠(판단 4·27) — 칸 하나가 맡는 화면의 이름. 이슈 상세(`/issues/<번호>`), 대화 면(`…/talk`), 이슈 둘레(`…/around`, #20806)는
     `"issue"`, 그 밖의 `/issues/<번호>/…`(첨부·리포트 등)는 None, 정확히 `/` 는 `"/issues"`(들머리 302 의 갈 곳, #20145 판 2), 그 밖은 메뉴 경로 가운데 최장 접두
     (경로와 같거나 `경로/` 로 시작, `/` 는 빼고)다. 없으면 None — **셸 허용 목록**이라 열쇠가 없는 주소에는 셸을 내지 않는다."""
     path = path or ""

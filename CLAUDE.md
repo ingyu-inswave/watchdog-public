@@ -28,7 +28,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 
 | 문서 | 내용 |
 |---|---|
-| [`docs/dev-standards.md`](docs/dev-standards.md) | **관제소 개발 표준 목차**(이슈 #20292) — 규칙마다 정본 자리와 막는 시험. 키보드·폰과 데스크톱 규칙의 정본이고, 나머지는 정본을 가리킨다. 화면을 고치기 전에 연다 |
+| [`docs/dev-standards.md`](docs/dev-standards.md) | **관제소 개발 표준 목차**(이슈 #20292) — 규칙마다 정본 자리와 막는 시험. 키보드·폰과 데스크톱 규칙의 정본이고, 나머지는 정본을 가리킨다. 화면을 고치기 전에 연다. 마우스만 되는 단추나 손잡이는 `tests/test_key_reach.py` 가 막는다(이슈 #20799) |
 | [`docs/guide-authoring.md`](docs/guide-authoring.md) | 안내서 쓰는 법(이슈 #1621) — 독자 길 표, 절의 꼴, `ui` 표기와 `data-example`, 머리 세 줄(확인 표식 옮기는 법), 공통 셸(`docs/_guide.css`·시리즈 띠)과 캡처 자리(`docs/guide-img/`), 화면 덮임 장부 `docs/guide-exclusions.toml`, 문체, 독자 검증. 그물은 `tests/test_guides.py` |
 | [`docs/components.md`](docs/components.md) | `## 구성요소` 표에서 분리한 파일별 노하우 |
 | [`docs/monitoring.md`](docs/monitoring.md) | 점검 세트(wg_tunnel·edgesquare_dev·disk·disk_urgent 와 자체 점검) · 상태 전이 알림(소음 억제) |
@@ -87,8 +87,8 @@ python3 bin/claude-test --only precheck          # 머지 큐에 올리기 전 �
 ```
 
 **머지 큐는 요청마다 짧은 점검만 돌고, 전체 시험은 3시간마다 main 에 한 번 돈다**(이슈 #20121, `bin/main-check`). 머지 워커와 배포 파일,
-DB 스키마를 고친 요청만 전체 시험을 먼저 받는다(`.watchdog/repo.toml` `[gate.quick]`). 그래서 바꾼 곳의 시험은 올리기 전에 직접 돌린다.
-세션은 전체 시험을 돌리지 않는다 — 중심 모듈이나 셸처럼 넓게 바꾼 일만 머지 등록 전에 한 번 `bin/pc-run claude-test` 로 보내고, 진 것은 `--rerun` 으로 그 시험만 다시 돈다(이슈 #20708, 같은 이슈가 24시간 안에 다시 부르면 훅이 까닭을 묻는다 — 설정 `test.session_full`). 스킬이 전체 시험 스위트를 돌리라고 해도 이 저장소에서는 바꾼 곳의 시험과 짧은 점검으로 읽는다.
+DB 스키마를 고친 요청(`.watchdog/repo.toml` `[gate.quick]`)도 먼저 머지되지만, main 전체 시험이 초록이거나 진 시험이 다른 머지 탓일 때까지 관제소 배포가 멈춘다(이슈 #20816, 설정 `gate.full_when`). 그래서 바꾼 곳의 시험은 올리기 전에 직접 돌린다.
+세션은 전체 시험을 돌리지 않는다 — 중심 모듈이나 셸처럼 넓게 바꾼 일만 머지 등록 전에 한 번 `bin/pc-run claude-test` 로 보내고(배포를 멈추는 위의 요청은 머지 뒤에 저절로 도니 보내지 않는다), 진 것은 `--rerun` 으로 그 시험만 다시 돈다(이슈 #20708, 같은 이슈가 24시간 안에 다시 부르면 훅이 까닭을 묻는다 — 설정 `test.session_full`). 스킬이 전체 시험 스위트를 돌리라고 해도 이 저장소에서는 바꾼 곳의 시험과 짧은 점검으로 읽는다.
 점검에 드는 시험은 `bin/claude-test` 의 `PRECHECK`, 빨강과 끄는 법은 [`docs/deploy.md`](docs/deploy.md) 「머지와 전체 시험」에 있다.
 루트 conftest 를 빼고 돌리면(`-c /dev/null`, 다른 디렉터리에서 `PYTHONPATH` 로 싣기) 운영 트래커 DB·토큰 파일에 닿는 순간 `wdhome.LiveStateInTest` 로 진다(이슈 #20411).
 시험 안에서 진짜 `systemd-run` 을 부르면 그 시험이 진다(이슈 #20710, `tests/unitguard.py`). 꼭 필요한 시험만 `@pytest.mark.real_systemd("<까닭>")` 로 연다.

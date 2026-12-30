@@ -184,6 +184,34 @@ def test_window_has_no_own_undecided_word_and_rows_say_what_a_press_does():
     assert r == ["XX", True]
 
 
+# ── 조수 고르기 키(이슈 #20799) ─────────────────────────────────────────────────
+
+def test_pick_key_is_alt_and_the_digit_row_zero():
+    """글자판 숫자 줄의 0 과 왼쪽 Alt 만 — 숫자판 0(Windows 의 Alt 코드), 오른쪽 Alt(한/영), 다른 수정자는 아니다. 조합 중에도 받는다."""
+    r = _pure("""(function(){
+      function k(o){ return P.isPick(Object.assign({altKey: true, code: 'Digit0', getModifierState: function(){ return false; }}, o)); }
+      return [k({}), k({key: 'º'}), k({isComposing: true}), k({altKey: false}), k({code: 'Numpad0'}), k({ctrlKey: true}), k({shiftKey: true}),
+              k({metaKey: true}), k({code: 'Digit1'}), k({getModifierState: function(m){ return m === 'AltGraph'; }})]; })()""")
+    assert r == [True, True, True, False, False, False, False, False, False, False]
+
+
+def test_menu_number_and_dropped_keys():
+    """번호는 Alt 를 안 뗀 것도 받는다. 버리는 글쇠는 글자를 내는 것뿐 — Tab·Esc·화살표·조합 키는 지나간다."""
+    r = _pure("""[P.rowNum({code: 'Digit1'}), P.rowNum({code: 'Digit9', altKey: true}), P.rowNum({code: 'Digit0'}), P.rowNum({code: 'Digit2', ctrlKey: true}),
+      P.rowNum({code: 'KeyA'}), P.writesKey({key: 'g'}), P.writesKey({key: 'Process', keyCode: 229}), P.writesKey({key: ' '}),
+      P.writesKey({key: 'Tab'}), P.writesKey({key: 'Escape'}), P.writesKey({key: 'k', ctrlKey: true})]""")
+    assert r == [1, 9, 0, 0, 0, True, True, True, False, False, False]
+
+
+def test_menu_rows_carry_numbers_only_when_asked():
+    """줄 끝 번호는 앞 아홉 줄, 켰을 때만(폰 고르개·단축키 끔에는 없다)."""
+    r = _pure("""(function(){
+      var many = board({repos: Array.from({length: 11}, function(_, i){ return {key: 'r' + i, name: 'R' + i, sec: null}; }), secs: []});
+      function n(h){ return [(h.match(/<kbd/g) || []).length, (h.match(/aria-keyshortcuts="/g) || []).length]; }
+      return [n(P.pickHtml(board(), null, '조수', true)), n(P.pickHtml(board(), null, '조수')), n(P.pickHtml(many, null, '조수', true))]; })()""")
+    assert r == [[3, 3], [0, 0], [9, 9]]
+
+
 # ── 작업 10: 폰 아래 시트(판단 24~30·47~49) ─────────────────────────────────────
 
 def test_snap_prototype_scenes_and_the_close_threshold():
@@ -245,6 +273,38 @@ def test_history_plan():
         {"back": True, "ignorePop": True},       # 닫힌 채 제 칸 — 남이 위에 있을 때 × 로 닫아 남은 고아 칸, 한 칸 더 물러선다
         {},                                      # 닫힌 채 남의 칸 — 할 일 없다
         {},                                      # 남의 칸이 위에 있는 동안 × — 제 칸을 지금 못 걷는다(고아 칸은 뒤로 가기가 걷는다)
+    ]
+
+
+def test_a_buried_or_left_over_slot_does_not_move_the_screen():
+    """폰 껍데기에서 창의 칸이 탭의 칸 밑에 묻힌 때와 남은 칸(고아)의 판정(이슈 #20835). 묻힌 칸은 × 가 걷지 않고(걷으면 탭이 되돌아간다), 위로
+    다시 쌓은 칸이 걷히면 아래 옛 칸에 내려앉아도 창을 닫으며, 껍데기 스스로 되감은 것이면 옛 칸을 제 칸으로 삼고 열어 둔다."""
+    S, P = '{"sheet":1,"n":1}', '{"pick":1,"n":2}'
+    r = _pure(f"""[P.historyPlan('close', {{state: {S}, open: true, top: false}}),
+      P.historyPlan('pickClose', {{state: {P}, open: true, pick: true, pickTop: false}}),
+      P.historyPlan('pop', {{state: {S}, open: true, gone: true}}),
+      P.historyPlan('pop', {{state: {S}, open: true, gone: true, mine: true}}),
+      P.historyPlan('pop', {{state: null, open: true, gone: true, mine: true}}),
+      P.historyPlan('pop', {{state: {P}, open: true, pick: true, pickGone: true}}),
+      P.historyPlan('pop', {{state: {S}, open: true, pick: true, pickGone: true}}),
+      P.historyPlan('pop', {{state: null, open: false, lost: 1}}),
+      P.historyPlan('pop', {{state: null, open: false, lost: 1, mine: true}}),
+      P.historyPlan('pop', {{state: {S}, open: true, gone: true, lost: 1}}),
+      P.historyPlan('pop', {{state: {S}, open: false, buried: true}}),
+      P.historyPlan('pop', {{state: null, open: true, lost: 1, ignore: 1}})]""")
+    assert r == [
+        {},                                      # 묻힌 칸 위의 × — 뒤로 가면 탭이 되돌아간다
+        {},                                      # 고르개도 같다
+        {"close": True},                         # 위에 다시 쌓은 칸이 걷혔다 — 아래 옛 칸에 섰어도 닫는다
+        {"adopt": True},                         # 껍데기가 스스로 되감았다 — 창은 열린 채
+        {"close": True},                         # 되감은 자리에 시트 칸이 없다
+        {"closePick": True},
+        {"closePick": True},                     # 고르개가 먼저다 — 창은 다음 뒤로
+        {"more": True},                          # 고아 칸이 뒤로 한 번을 먹었다 — 한 번 더 물러선다
+        {},                                      # 가린 칸의 고아 칸은 껍데기가 이미 뒤로 한 번으로 셌다
+        {"close": True},                         # 닫을 창이 있으면 그것이 먼저다
+        {},                                      # 고아 칸 위에 탭의 칸이 있다 — 걷으면 탭이 되돌아간다
+        {"ignored": True},
     ]
 
 

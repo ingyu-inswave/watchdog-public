@@ -19,6 +19,7 @@ import batch
 import commits
 import config
 import console
+import customer
 import hotkeys
 import issue_report
 import sessionlist
@@ -38,13 +39,13 @@ _HEAD = re.compile(r"(a|button|input)\.[a-z][a-z0-9-]*")      # 머리 줄 행�
 RED = "폰 머리에는 단추를 두지 않는다. ui.page(acts=…) 로 넣으면 떠 있는 메뉴의 「이 화면」에 선다"
 
 # 고정 자료의 번호 — `ui.PHONE_EXTRA` 가 이 번호로 주소를 적는다. 빈 트래커에 차례로 심으므로 번호는 늘 같다.
-FIX = {"issue": 1, "talk": 2, "report": 1, "merge": 1}
+FIX = {"issue": 1, "talk": 2, "report": 1, "merge": 1, "customer": 1}
 
 
 # ── 고정 자료와 콘솔 ────────────────────────────────────────────────────────
 
 def _seed(conn):
-    """이슈 둘(상세·대화), 결정 하나, 결과 리포트 한 장, 머지 요청 하나 — 번호가 `FIX` 와 어긋나면 그 자리에서 멈춘다."""
+    """이슈 둘(상세·대화), 결정 하나, 결과 리포트 한 장, 머지 요청 하나, 두 이슈가 든 고객 하나 — 번호가 `FIX` 와 어긋나면 그 자리에서 멈춘다."""
     iid = tracker.create(conn, "폰 위쪽 시험 이슈", body="본문 한 줄", state="doing", size="M")
     tracker.update(conn, iid, tags="repo:edge", prio="normal", owner="me")
     talk = tracker.create(conn, "폰 위쪽 시험 대화", body="대화 이슈", state="doing", size="S")
@@ -54,7 +55,8 @@ def _seed(conn):
                        "VALUES(?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
                        (iid, "edge", f"i{iid}-top", "main", "초록", "merged", "")).lastrowid
     conn.commit()
-    got = {"issue": iid, "talk": talk, "report": rid, "merge": mid}
+    customer.save(conn, 0, "폰 위쪽", [])
+    got = {"issue": iid, "talk": talk, "report": rid, "merge": mid, "customer": customer.book(conn).all()[0]["id"]}
     assert got == FIX, f"고정 자료의 번호가 ui.PHONE_EXTRA 와 어긋난다 — {got}"
 
 
@@ -107,10 +109,11 @@ def _population():
     return out + [a for a in ui.PHONE_EXTRA if a not in out]
 
 
-def test_phone_extra_is_eleven_screens_off_the_menu():
-    """메뉴에 없는 화면 11장(시안 inv/inventory.cjs 의 DETAIL 12장 가운데 기술지원 `/field` 는 서브탭 칸이 됐다, 이슈 #20243 판단 5 —
-    토큰 사용량 `/usage` 가 더해졌고(이슈 #20436) 상태별이 빠졌다(이슈 #20619) — 메뉴에 오른 화면과 겹치지 않는다."""
-    assert len(ui.PHONE_EXTRA) == 11 == len(set(ui.PHONE_EXTRA))
+def test_phone_extra_is_thirteen_screens_off_the_menu():
+    """메뉴에 없는 화면 13장(시안 inv/inventory.cjs 의 DETAIL 12장 가운데 기술지원 `/field` 는 서브탭 칸이 됐다, 이슈 #20243 판단 5 —
+    토큰 사용량 `/usage` 가 더해졌고(이슈 #20436) 상태별이 빠졌고(이슈 #20619) 「최근 2주」 `/river`(이슈 #20806)와 고객 하나의 화면(이슈 #20796)이 더해졌다 — 메뉴에 오른
+    화면과 겹치지 않는다."""
+    assert len(ui.PHONE_EXTRA) == 13 == len(set(ui.PHONE_EXTRA))
     assert "/usage" in ui.PHONE_EXTRA
     assert "/field" in {p for p, _l, _g in hotkeys.screens()}
     menu = {p for p, _l, _g in hotkeys.screens()}
@@ -119,12 +122,12 @@ def test_phone_extra_is_eleven_screens_off_the_menu():
 
 
 def test_issue_tabs_are_in_the_table():
-    """이슈 화면 머리의 탭 다섯(작업·내가 할 일·끝남·만든 순·스카이라인, 이슈 #20145 판 3 → #20152 판 1 → #20328 판 2 → #20361 → #20619) — 폰
+    """이슈 화면 머리의 탭 여섯(작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주, 이슈 #20145 판 3 → #20152 판 1 → #20328 판 2 → #20361 → #20619 → #20806) — 폰
     머리에 서는 누르는 것이라 까닭과 함께 표에 있다. 기술지원 탭은 걷었다(`/field`). 만든 순에도 같은 탭 줄이 서고 보기 칩은 없다."""
     for key in ("/issues", "/issues?view=made"):
         rows = {sel: (n, why) for sel, n, why in ui.PHONE_TOP[key]}
         n, why = rows[".wf-tabs a"]
-        assert n == 5 and why.startswith("작업·내가 할 일·끝남·만든 순·스카이라인 탭 — ") and "44px" in why and "기술지원 탭" not in why
+        assert n == 6 and why.startswith("작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주 탭 — ") and "44px" in why and "기술지원 탭" not in why
         assert ".wf-seg > a.chip" not in rows
 
 
@@ -299,9 +302,9 @@ def test_issue_list_more_cell_opens_the_hidden_menu_in_view(live, tmp_path):
     for r in runs:
         assert not r["errs"], r
         # 「보는 저장소」 칸은 「이 화면」에서 빠지고 「어디서나」 맨 앞 칸이 맡는다(#20420 ①) — DOM 차례는 `ui.seat` 대로
-        assert [c[1] for c in r["cells"]] == ["더 보기"] + ["모두 펼치기"] * (r["addr"] == "/issues") + ["필터 칸", "맡길 거리", "만든 순", "작업"], r
+        assert [c[1] for c in r["cells"]] == ["더 보기"] + ["모두 펼치기"] * (r["addr"] == "/issues") + ["필터 칸", "막힌 이슈", "맡길 거리", "만든 순", "작업"], r
         assert [c[0] for c in r["cells"] if c[2] == "page"] == ([on[r["addr"]]] if r["addr"] in on else []), r
-        assert "맡길 거리" not in r["items"], r                          # 칸에 이미 있어 폰의 ⋯ 판에서는 뺀다
+        assert not {"맡길 거리", "막힌 이슈"} & set(r["items"]), r                          # 칸에 이미 있어 폰의 ⋯ 판에서는 뺀다
         assert r["summary"] == 0, r                                    # ⋯ 는 위에서 걷었다
         assert r["open"] and not r["fab"] and r["inView"] and r["hit"], r
         assert r["items"][:3] == ["사슬 보기", "기술지원 시작", "조수 시작"] or "사슬 보기" in r["items"], r
@@ -316,7 +319,7 @@ IDACTS_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live", "ph
 @needs_browser
 @needs_js
 def test_issue_detail_cells_reach_the_walked_head(live, tmp_path):
-    """390x844 터치 폰 — 이슈 상세의 「이 화면」 칸 일곱이 서고 머리의 완료·편집·고정·⋯ 는 걷혔다(정보·대화 탭과 설정 줄은 남는다).
+    """390x844 터치 폰 — 이슈 상세의 「이 화면」 칸 여덟(고객을 알아본 이슈다)이 서고 머리의 완료·편집·고정·⋯ 는 걷혔다(정보·대화 탭과 설정 줄은 남는다).
     「더 보기」·「이슈 설정」 칸은 시트를 화면 안에 열고 기기의 뒤로 한 번이 시트만 닫는다. 고정·완료 칸은 화면을 떠나지 않고 아래
     알림 줄에 「되돌리기」를 세우고, 되돌리면 처음 그대로다."""
     iid = FIX["issue"]
@@ -328,7 +331,7 @@ def test_issue_detail_cells_reach_the_walked_head(live, tmp_path):
     assert p.returncode == 0, p.stderr[-3000:]
     got = json.loads(p.stdout.strip().splitlines()[-1])
     assert not got.get("fail") and not got["errs"], (got.get("fail"), got["errs"])
-    assert got["cells"] == [None, ["done", "완료로 닫기", False], ["set", "이슈 설정", False], ["more", "더 보기", False],
+    assert got["cells"] == [["done", "완료로 닫기", False], ["cu", "고객 고치기", False], ["set", "이슈 설정", False], ["more", "더 보기", False],
                             ["edit", "편집", False], ["go", "답하기", False], ["pin", "고정", False], ["talk", "대화", False]]
     assert got["walked"] == [False, False, False, False, True, True]
     for k, label, panel in (("more", "더 보기", "panel"), ("set", "설정", "set")):

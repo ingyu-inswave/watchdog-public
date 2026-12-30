@@ -293,6 +293,43 @@ def test_code_comment_targets_offer_driver_sessions_by_the_folder_of_their_row(f
     assert codesend.targets(str(wt), [theirs], {}, []) == []
 
 
+def test_code_comment_targets_keep_rested_api_sessions_past_the_ended_cap(fake, tmp_path):
+    """이슈 #20731 — 쉬는 API 세션(pid 없음·state done·resumable)은 끝난 Claude 세션 상한(ENDED_MAX=3) 밖이어도
+    후보로 선다. 진짜 끝난(stopped·상자 치워 resumable=False) API 세션은 상한에 그대로 걸린다."""
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    for _ in range(4):
+        _launch()
+    live = fake.live()
+    assert len(live) == 4
+    rested_live, stopped_live, cleaned_live = live[0], live[1], live[2]
+    other_live = live[3]
+    assert fake.rest(rested_live["bg"])[0]
+    assert fake.rest(other_live["bg"])[0]
+    assert fake.stop(stopped_live["bg"], "stopped")[0]
+    assert fake.stop(cleaned_live["bg"], "done")[0]
+    s = _core().session(cleaned_live["sid"])
+    _core()._write(dict(s, cleaned=True))           # state done 이지만 resumable 거짓
+
+    def _api_row(r, started):
+        return {**driver.agent_row(fake.session_row(r["bg"])), "cwd": str(wt), "startedAt": str(started)}
+
+    rested_rows = [_api_row(rested_live, 100), _api_row(other_live, 200)]
+    stopped_row = _api_row(stopped_live, 300)
+    cleaned_row = _api_row(cleaned_live, 400)
+    assert all(r["pid"] == "" for r in (rested_rows + [stopped_row, cleaned_row]))
+    claude_ended = [{"sid": f"{i:08x}-1111-4222-8333-944455556666", "id": f"{i:08x}", "name": f"c{i}",
+                     "cwd": str(wt), "startedAt": str(i * 1000)} for i in range(1, 4)]
+
+    rows = codesend.targets(str(wt), [], {}, [], agents_all=claude_ended + rested_rows + [stopped_row, cleaned_row])
+    resume = {r["sid"] for r in rows if r["mode"] == "resume"}
+    assert {r["sid"] for r in rested_rows} <= resume                  # 상한 밖이어도 둘 다 선다
+    assert {r["sid"] for r in claude_ended} <= resume                 # 진짜 끝난 Claude 세션은 최신 3개 그대로
+    assert stopped_row["sid"] not in resume                           # stopped 는 쉬는 세션이 아니다
+    assert cleaned_row["sid"] not in resume                           # resumable 거짓은 쉬는 세션이 아니다
+    assert len(resume) == 5
+
+
 # ── 전하는 사이 닫힌 요청 ──────────────────────────────────────────────
 
 def _api_sid(fake):
@@ -1109,20 +1146,23 @@ def test_launch_form_offers_the_driver_models(fake, conn):
     assert _values(html, "model") == ["-", "fake-small", "fake-big"] and _selected(html, "model") == ("fake-big", "fake-big")
     assert _values(html, "effort") == ["-", "low", "high"]
     _put("both")
+    # 「둘 다」는 구동기마다 묶인다 — 모델이 아닌 「-」 가 묶음 밖 맨 앞이다(`driver.option_groups`)
     assert _values(_fold(conn, _preset_issue(conn, "fake-big")), "model") == \
-        [v for v, _label in issues.SESSION_MODEL_OPTIONS] + ["fake-small", "fake-big"]
+        ["-"] + [v for v, _label in issues.SESSION_MODEL_OPTIONS if v != "-"] + ["fake-small", "fake-big"]
 
 
-@pytest.mark.parametrize("on, default, asked, shown", [
-    ("api", "claude", "opus", "fake-small"), ("both", "api", "opus", "fake-small"), ("both", "claude", "opus", "opus"),
-    ("both", "claude", "fake-big", "opus"), ("api", "claude", "", "fake-small")])
-def test_launch_form_starts_at_what_would_really_launch(fake, conn, on, default, asked, shown):
+@pytest.mark.parametrize("on, default, asked, shown, coord_shown", [
+    ("api", "claude", "opus", "fake-small", "fake-small"), ("both", "api", "opus", "opus", "fake-small"),
+    ("both", "claude", "opus", "opus", "opus"), ("both", "claude", "fake-big", "fake-big", "opus"),
+    ("both", "api", "", "fake-small", "fake-small"), ("api", "claude", "", "fake-small", "fake-small")])
+def test_launch_form_starts_at_what_would_really_launch(fake, conn, on, default, asked, shown, coord_shown):
+    """「둘 다」면 이슈에 고른 모델이 그대로 뜨고, 조정자는 설정 모델을 기본 구동기에 맞춘 것으로 뜬다."""
     _put(on)
     _setting("driver.default", default)
     html = _fold(conn, _preset_issue(conn, asked))
     assert _selected(html, "model")[0] == shown
     coord = issues._coord_form_fields("t", tracker.get(conn, _preset_issue(conn, "")), "", {"launch.model": asked or "-", "launch.effort": "max"})
-    assert _selected(coord, "model")[0] == shown
+    assert _selected(coord, "model")[0] == coord_shown
 
 
 def test_launch_form_keeps_and_marks_a_setting_no_driver_knows(conn):
@@ -1287,21 +1327,20 @@ def test_coordinator_with_default_records_the_used_model_silently(fake, conn, mo
 
 
 @pytest.mark.parametrize("path", ["auto", "hand"])
-def test_issue_launch_records_the_claude_model_used(fake, conn, monkeypatch, path):
+def test_issue_launch_keeps_the_api_model_beside_a_claude_default(fake, conn, monkeypatch, path):
+    """「둘 다」에서 고른 API 모델은 기본 구동기가 Claude 여도 갈아 끼우지 않고 API 로 뜬다(이슈 #20731)."""
     _claude_default(fake)
     _setting("launch.model", "sonnet")
     seen = _claude_launches(monkeypatch)
     iid = _preset_issue(conn, "fake-big", "high")
     if path == "auto":
         got = issues._auto_launch(conn, iid, None, auto_next=False, by="answer")
-        assert got.startswith("launched") and "고른 값 fake-big" in got, got
+        assert got.startswith("launched") and "고른 값" not in got, got
     else:
         code, body, _loc = issues.handle_session_launch(iid, {"model": ["fake-big"], "effort": ["high"], "pf_force": ["1"]})
         assert code in (200, 302, 303), body
-    assert seen["model"] == "sonnet"
-    assert _rows(conn, iid) == [("sonnet", "high")]
-    line, = _swaps(conn, iid)
-    assert line == "[발사 옵션] Claude 구동기에 없는 모델이라 sonnet 모델로 띄웠다(고른 값 fake-big)"
+    assert seen == {} and len(fake.live()) == 1
+    assert _rows(conn, iid) == [("fake-big", "high")] and _swaps(conn, iid) == []
 
 
 @pytest.mark.parametrize("path", ["auto", "hand"])
@@ -1311,28 +1350,25 @@ def test_nothing_replaced_leaves_no_line(fake, conn, path):
     assert _rows(conn, iid)[0][0] == "fake-big" and _swaps(conn, iid) == []
 
 
-def test_coordinator_records_the_model_used(fake, conn, monkeypatch):
+def test_coordinator_with_a_picked_api_model_is_refused(fake, conn, monkeypatch):
+    """조정자는 Claude 로만 뜬다 — 고른 API 모델을 말없이 갈아 끼우지 않고 까닭을 준다."""
     import coord
-    asked, used = "fake-big", "sonnet"
     _claude_default(fake)
     _setting("launch.model", "sonnet")
-    _claude_launches(monkeypatch)
+    seen = _claude_launches(monkeypatch)
     monkeypatch.setattr(dispatch, "launch_place", lambda *a, **k: ("/tmp", ""))
     iid = tracker.create(conn, "조정 이슈", size="M", tags="조정")
-    ok, line = coord._launch_new(conn, iid, who="사람", text="", model=asked, effort="", gen=1, why="시험", run=None,
+    ok, line = coord._launch_new(conn, iid, who="사람", text="", model="fake-big", effort="", gen=1, why="시험", run=None,
                                  registry=lambda: [])
-    assert ok, line
-    assert [m for m, _e in _rows(conn, iid)] == [used]
-    logs = [r["text"] for r in tracker.logs(conn, iid)]
-    assert any(f"발사({used}·" in t for t in logs), logs
-    assert len(_swaps(conn, iid)) == 1 and f"고른 값 {asked}" in _swaps(conn, iid)[0]
+    assert not ok and f"조정 이슈 #{iid}" in line and "Claude 모델을 고르거나" in line, line
+    assert seen == {} and fake.live() == [] and _rows(conn, iid) == []
 
 
 @pytest.mark.parametrize("on, asked, used", [("api", "sonnet", "fake-small"), ("claude", "fake-big", "sonnet")])
 def test_batch_records_the_model_used(fake, monkeypatch, on, asked, used):
     import batch
     if on == "claude":
-        _claude_default(fake)
+        _put("claude")
         _setting("launch.model", "sonnet")
         _claude_launches(monkeypatch)
     ok, detail, _burn = batch._launch_session({"id": 7, "key": "k"}, {}, "일", "/tmp", asked, None)
@@ -1869,8 +1905,9 @@ def _waits(conn, iid):
     return tracker.WAIT_ACCT_TAG in tracker.get(conn, iid)["tags"].split(",")
 
 
-@pytest.mark.parametrize("on, default", [("api", "claude"), ("both", "api")])
-def test_parked_issue_and_reservation_start_through_the_api_driver(fake, conn, monkeypatch, on, default):
+@pytest.mark.parametrize("on, default, started", [("api", "claude", 2), ("both", "api", 1)])
+def test_parked_issue_and_reservation_start_through_the_api_driver(fake, conn, monkeypatch, on, default, started):
+    """「둘 다」면 Claude 모델로 맡긴 회차는 계속 여유를 기다리고, 모델을 안 고른 예약만 뜬다."""
     import batch
     _full_account()
     _both(conn, "claude")
@@ -1883,8 +1920,8 @@ def test_parked_issue_and_reservation_start_through_the_api_driver(fake, conn, m
     _both(conn, on, default)
     monkeypatch.setattr(dispatch, "_launch_now", lambda **kw: pytest.fail("Claude 로 띄웠다"))
     n, summary = batch.resume_on_acct()
-    assert n == 2, summary
-    assert len(fake.live()) == 2 and not _waits(conn, parked) and not _waits(conn, booked)
+    assert n == started, summary
+    assert len(fake.live()) == started and _waits(conn, parked) is (started == 1) and not _waits(conn, booked)
 
 
 def _alerts(monkeypatch):

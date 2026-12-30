@@ -31,6 +31,7 @@ EXCUSED = {
     ("decision_panel.py", "_block"): (1, "결정의 답은 결정 화면의 스크립트가 결정마다 남긴다"),
     ("decision_panel.py", "_note"): (1, "결정에 덧붙일 글도 결정 화면의 스크립트가 남긴다"),
     ("decision_panel.py", "_card_ans"): (1, "결정 카드의 답은 web/deccard.js 가 남긴다"),
+    ("settled_page.py", "_panel"): (1, "글로 적어 뒤집기의 글은 web/settled.js 가 행마다 wdKeep(`flip:`)으로 남긴다"),
     ("secret_page.py", "_put_form"): (1, "비밀값은 이 기기에도 남기지 않는다(이슈 #20726)"),
     ("askcard.py", "copy_line"): (1, "읽기만 하는 칸 — 베껴 갈 한 줄이다"),
     ("console.py", "render_relay"): (1, "이 화면을 그리는 라우트가 없다(`/relay` 는 옮겨졌다)"),
@@ -94,6 +95,7 @@ LINE_EXCUSED = {
     ("codeview.py", "_remote_changes"): (1, "견줄 기준을 골라 그 화면으로 가는 GET 이다"),
     ("codeview.py", "render_changes"): (1, "견줄 기준을 골라 그 화면으로 가는 GET 이다"),
     ("codeview.py", "render_search"): (2, "코드 찾기의 범위 칸이다 — GET 이라 주소에 남는다"),
+    ("customer_page.py", "_find"): (1, "고객 화면의 판에서 고객 이름이나 회의록을 찾는 칸이다 — 담는 것이 없다(이슈 #20796)"),
     ("decisions.py", "_bundle_block"): (1, "결정의 덧붙일 글은 web/decide.js 가 결정마다 남긴다"),
     ("decisions.py", "_tail"): (1, "결정의 선택지 밖 답은 web/decide.js 가 결정마다 남긴다"),
     ("door_page.py", "page"): (2, "셸이 없는 기기 등록 화면이라 web/keep.js 가 없다(이슈 #20757) — 등록 코드는 5분 동안 한 번 쓰는 값이라 남기지 않고, 기기 이름은 기본값이 다시 선다"),
@@ -131,6 +133,7 @@ LINE_SCRIPTS = {
     "web/teamset.js": (1, "keep:'team-set:'"),
 }
 LINE_SCRIPTS_EXCUSED = {
+    "web/graphkit.js": (1, "이슈 그림의 찾기 칸 — 고르면 닫히는 찾는 말이다(이슈 #20806)"),
     "web/secretgate.js": (1, "넘길 이름은 서버가 채운다. 비밀값이 막힌 알림이라 친 것을 이 기기에 남기지 않는다(이슈 #20765)"),
     "web/sentact.js": (1, "옮길 대화를 찾기만 하는 칸이다"),
     "web/flow.js": (1, "숨은 칸이다"),

@@ -23,6 +23,7 @@ import dispatch
 import issue_file
 import sessionchat
 import sessionchat_data as sd
+import talkdraft
 import tracker
 import transcript_data as td
 from helpers import LiveConsole
@@ -562,3 +563,21 @@ def test_new_number_serves_an_old_number_file_and_nothing_else(env):
             assert c.get(f"/issues/{new}/file/{tail}")[0] == 200, tail
         for tail in (f"{theirs}/img", f"{theirs}", f"{theirs}/small", f"{theirs}/media"):
             assert c.get(f"/issues/{new}/file/{tail}")[0] == 404, tail
+
+
+def test_drafted_send_reaches_the_session_once(env, sock):
+    """쓰던 글의 열쇠(이슈 #20783) — 답을 잃고 같은 폼을 다시 올려도, 다른 기기가 같은 초안을 보내도 세션은 한 번만 받는다."""
+    iid = _issue()
+    f = talkdraft.upload(iid, "image.png", sd.PNG)[1]["f"]
+    k = talkdraft.write(iid, {"rev": 0, "t": "안녕", "f": [f]})[1]["k"]
+    form = {"token": "tok", "sid": sd.SID, "text": "안녕", "fids": f["id"], "draft": k, "dn": "a" * 20, "once": "c" * 20}
+    with LiveConsole() as c:
+        first = _send(c, iid, form)
+        again = _send(c, iid, form)
+        other = _send(c, iid, {**form, "dn": "b" * 20, "once": "d" * 20})
+        reread = _send(c, iid, {**form, "dn": "e" * 20})       # 새로 읽은 화면이 앞 `once` 로 다시 눌렀다
+    assert first[0] == again[0] == reread[0] == 200 and other[0] == 409 and json.loads(other[2])["spent"]
+    assert json.loads(first[2])["mid"] == json.loads(again[2])["mid"] == json.loads(reread[2])["mid"]
+    assert len([g for g in _wait(sock) if "안녕" in g["message"]["content"]]) == 1
+    now = talkdraft.look(iid)
+    assert now["t"] == "" and now["f"] == [] and now["k"] != k

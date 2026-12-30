@@ -76,6 +76,8 @@ LITERALS = {
     "herask_run.py": {"CLAUDE_BIN"},
     "issue_summary.py": {"CLAUDE_BIN"},
     "issue_triage.py": {"CLAUDE_BIN"},
+    "proofask.py": {"CLAUDE_BIN"},                            # 상자가 청한 독립 확인은 Claude 로만 띄운다 — 실행 파일이 있는지 먼저 본다
+    "siderun.py": {"CLAUDE_BIN"},                             # Claude 일꾼 — 다른 구동기의 일꾼은 `driver.work` 가 돌린다
     "claude-plugin/lib/ctx.py": {".claude/projects"},
     "claude-plugin/lib/relay.py": {".claude/jobs", ".claude/projects", "claude agents", "claude attach"},
 }

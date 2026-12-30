@@ -484,6 +484,15 @@ def test_loadedmetadata_writes_m_ss():
     assert r == ["1:15", "62:05", "62:05"]
 
 
+def test_progress_uses_the_written_length_when_the_file_has_none():
+    """브라우저가 녹음한 webm 은 길이가 무한이다(이슈 #20347) — 서버가 적은 `data-len` 초로 채우고, 끝나면 꽉 찬다."""
+    r = _run("boot(); var a = []; audio.duration = Infinity; audio.currentTime = 10; fire('timeupdate', audio); a.push(aprog.value);"
+             " aprog.parentNode.setAttribute('data-len', '40'); fire('timeupdate', audio); a.push(aprog.value); audio.currentTime = 41;"
+             " fire('timeupdate', audio); a.push(aprog.value); audio.currentTime = 39.6; fire('timeupdate', audio); fire('ended', audio); a.push(aprog.value);"
+             " console.log(JSON.stringify(a));")
+    assert r == [0, 0.25, 1, 1]
+
+
 def test_audio_play_pause_alternate_and_progress_follows_time():
     """음성 [재생] 은 재생·일시 정지를 번갈아 — 단추 이름과 아이콘이 따라가고, 도구 줄은 접지 않는다. timeupdate → 진행 막대."""
     r = _run("boot(); var a = []; fire('click', aplay); a.push(audio.plays, audio.pauses, aplay.getAttribute('aria-label'),"

@@ -3,6 +3,7 @@ import fcntl
 import importlib.machinery
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -233,3 +234,49 @@ def test_the_turn_mark_of_a_publish_does_not_reach_the_tests():
                         "tests/test_maincheck.py::test_green_in_the_line_leaves_publishing_for_its_own_turn"],
                        cwd=ROOT, env={**os.environ, fullslots.TURN_ENV: "1"}, capture_output=True, text=True, timeout=120)
     assert p.returncode == 0 and "1 passed" in p.stdout, p.stdout[-1500:]
+
+
+# ── 세션의 시험은 게이트보다 뒤에 선다(이슈 #20816) ──────────────────
+
+SESSION_CG = "/user.slice/user-1000.slice/session-7.scope"
+MANAGER_CG = "/user.slice/user-1000.slice/user" + "@1000.service"     # 붙여 쓰면 리터럴 그물이 메일 주소로 읽는다
+
+
+def _moves(env, cg=SESSION_CG, rc=0):
+    ran = []
+    return fullslots.step_aside(env, run=lambda argv: (ran.append(argv), rc)[1], cgroup=cg), ran
+
+
+def test_a_session_run_moves_itself_to_the_low_slice():
+    moved, (weight, start) = _moves({"CLAUDECODE": "1"})      # 가중치가 먼저다 — 빈 칸은 100 이라 게이트를 앞선다
+    assert moved and start[0] == "busctl" and str(os.getpid()) in start and fullslots.LOW_SLICE in start
+    assert weight[-2:] == [fullslots.LOW_SLICE, f"CPUWeight={fullslots.LOW_WEIGHT}"]
+
+
+@pytest.mark.parametrize("env, cg", [
+    ({}, SESSION_CG),
+    ({"CLAUDECODE": "1", fullslots.LOW_ENV: "0"}, SESSION_CG),
+    ({"CLAUDECODE": "1", fullslots.GATE_ENV: "1"}, SESSION_CG),
+    ({"CLAUDECODE": "1", fullslots.OUTER_ENV: "1"}, SESSION_CG),
+    ({"CLAUDECODE": "1", "PYTEST_XDIST_WORKER": "gw0"}, SESSION_CG),
+    ({"CLAUDECODE": "1"}, MANAGER_CG + "/esqgate.slice/run-r1.scope"),
+    ({"CLAUDECODE": "1"}, MANAGER_CG + "/wdlow.slice/wdlow-i7.scope"),
+    ({"CLAUDECODE": "1"}, ""),
+], ids=["person", "turned-off", "gate", "nested", "worker", "gate-slice", "lowered-issue", "unknown"])
+def test_everything_else_stays_where_it_is(env, cg):
+    assert _moves(env, cg) == (False, [])
+
+
+def test_a_machine_that_cannot_move_runs_in_place():
+    assert _moves({"CLAUDECODE": "1"}, rc=1)[0] is False
+
+    def missing(argv):
+        raise FileNotFoundError(argv[0])
+    assert fullslots.step_aside({"CLAUDECODE": "1"}, run=missing, cgroup=SESSION_CG) is False
+
+
+def test_the_low_slice_stands_behind_the_gate():
+    import claude_run
+    import inspect
+    gate = int(re.search(r"CPUWeight=(\d+)", inspect.getsource(claude_run.low_prio_prefix)).group(1))
+    assert 0 < fullslots.LOW_WEIGHT < gate

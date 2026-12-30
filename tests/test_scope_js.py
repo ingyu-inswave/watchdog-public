@@ -272,7 +272,7 @@ def test_click_guard_lets_a_press_through_when_the_opener_was_redrawn():
 
 
 def test_carry_rule():
-    """잠시 보기 잇기(작업 8, 판단 72) — 넷째 인자는 문서 주소다. 같은 출처의 따라가는 셋과 그 아래(이슈 정보·대화·게이트 기록)만, `repo=` 가 없을 때만. 해시는 남는다."""
+    """잠시 보기 잇기(작업 8, 판단 72) — 넷째 인자는 문서 주소다. 같은 출처의 따라가는 화면과 그 아래(이슈 정보·대화·게이트 기록)만, `repo=` 가 없을 때만. 해시는 남는다."""
     got = _run(r"""
     var P = run({href: 'https://h/issues'}).S.pure;
     console.log(JSON.stringify([
@@ -283,12 +283,15 @@ def test_carry_rule():
       P.carry('/o/x/issues', 'edge', '/o/x', 'https://h'), P.carry('/issues', 'edge', '/o/x', 'https://h'),
       P.carry('/issues', '', '', 'https://h'), P.carry('', 'edge', '', 'https://h'),
       P.carry('?view=made', 'edge', '', 'https://h/issues?repo=edge'), P.carry('5/talk', 'edge', '', 'https://h/issues/'),
-      P.carry('gate', 'edge', '', 'https://h/merge/40/x')]));
+      P.carry('gate', 'edge', '', 'https://h/merge/40/x'),
+      P.carry('/river', 'edge', '', 'https://h/issues?repo=edge'), P.carry('/o/x/river?from=2026-06-02', 'edge', '/o/x', 'https://h')]));
     """)
     assert got == ["https://h/issues/5?repo=edge", "https://h/issues/5/talk?repo=all#end", "https://h/decisions?f=all&d=3&repo=none",
                    "https://h/merge/40/gate?repo=edge", None, None, None, None, "https://h/o/x/issues?repo=edge", None, None, None,
                    # 상대 주소는 문서 주소로 푼다(리뷰 Minor 1) — 질의만 있는 링크·상대 경로
-                   "https://h/issues?view=made&repo=edge", "https://h/issues/5/talk?repo=edge", "https://h/merge/40/gate?repo=edge"]
+                   "https://h/issues?view=made&repo=edge", "https://h/issues/5/talk?repo=edge", "https://h/merge/40/gate?repo=edge",
+                   # 이슈 화면의 탭 「최근 2주」(이슈 #20806)는 제 주소가 `/river` 라 따로 든다
+                   "https://h/river?repo=edge", "https://h/o/x/river?from=2026-06-02&repo=edge"]
 
 
 def test_pure_helpers():
@@ -296,14 +299,14 @@ def test_pure_helpers():
     var P = run({href: 'https://h/issues'}).S.pure;
     console.log(JSON.stringify({
       follows: [P.follows('/issues', ''), P.follows('/decisions', ''), P.follows('/merge', ''), P.follows('/issues/12', ''),
-                P.follows('/infra', ''), P.follows('/o/x/merge', '/o/x'), P.follows('/merge', '/o/x')],
+                P.follows('/infra', ''), P.follows('/o/x/merge', '/o/x'), P.follows('/merge', '/o/x'), P.follows('/river', '')],
       peek: [P.peekUrl('https://h/issues?view=made&repo=edge#x', 'all', ''), P.peekUrl('https://h/keys', 'edge', '')],
       plan: [P.plan(true, true, true), P.plan(false, true, true), P.plan(false, false, true), P.plan(true, true, false)],
       verdict: [P.verdict(true), P.verdict(false), P.verdict('later'), P.verdict(undefined), P.verdict(1)],
       step: [P.step(-1, 4, 1), P.step(-1, 4, -1), P.step(3, 4, 1), P.step(0, 4, -1), P.step(0, 0, 1)],
       hit: [P.hit('EdgeSquare edge', 'EDGE'), P.hit('관제소 watchdog', '엣지'), P.hit('x', ' ')]}));
     """)
-    assert got["follows"] == [True, True, True, False, False, True, False]
+    assert got["follows"] == [True, True, True, False, False, True, False, True]
     assert got["peek"] == ["https://h/issues?view=made&repo=all", "https://h/issues?repo=edge"]
     assert got["plan"] == ["refresh", "regrow", "probe", "none"]
     assert got["verdict"] == ["ok", "fail", "later", "unknown", "unknown"]

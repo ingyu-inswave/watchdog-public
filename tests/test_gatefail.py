@@ -233,3 +233,93 @@ def test_cut_lane_with_a_note_still_counts_as_died():
     """기록이 붙어도 끊긴 레인은 잰 것이 없는 레인이다 — 이름 없이 되풀이되는 빨강(`unnamed`)으로 세지 않는다."""
     assert gatefail.unnamed(_log(summary=LATE)) == {}
     assert gatefail.unnamed(_log(summary="pytest 타임아웃(900초)")) == {}
+
+
+# ── 잰 것만 남기기와 가르기(이슈 #20837) ──────────────────────────────────
+
+def _measure(out, rc=0, names=NAMES, err=""):
+    def run(argv, cwd, env, timeout):
+        assert env[gatefail.COLLECT_ENV] == "1"
+        return subprocess.CompletedProcess(argv, rc, stdout=out, stderr=err)
+    return gatefail.measure(["bin/t", "--rerun"], "/w", names, env={}, timeout=7, run=run)
+
+
+def test_measure_returns_what_it_measured():
+    assert _measure(_said("짐", "통과", "없음")) == (dict(zip(NAMES, ("짐", "통과", "없음"))), "")
+    line = "[claude-test] 못 잼 · 'pytest=tests/test_c.py::t' · 시한 300초를 넘겼다"
+    assert _measure(_said("짐", "통과"), rc=2, err=f"경고\n{line}\n") == (dict(zip(NAMES, ("짐", "통과"))), line)
+    assert _measure("", rc=2) == ({}, "종료코드 2")
+    assert _measure(_said("안 돎", "통과", "없음"))[0][NAMES[0]] == "안 돎"
+
+
+@pytest.mark.parametrize("out,rc", [
+    (_said("짐", "짐", "짐") + _said("짐"), 0), (_said("짐") + _said("짐"), 2),                            # 겹친 줄
+    (_said("짐") + "[claude-test] 다시 · pytest=tests/test_z.py::t · 짐\n", 2),                          # 안 부른 이름
+    (_said("짐", "짐"), 0),                                                                              # 0 인데 줄이 빠졌다
+])
+def test_measure_distrusts_lines_that_do_not_match(out, rc):
+    assert _measure(out, rc, err="까닭") == ({}, "판정 줄이 부른 이름과 안 맞는다")
+
+
+@pytest.mark.parametrize("rc", [1, -15])
+def test_measure_takes_nothing_from_another_exit_code(rc):
+    assert _measure(_said("짐", "짐", "짐"), rc, err="죽었다") == ({}, f"종료코드 {rc} · 죽었다")
+
+
+def test_measure_that_could_not_run_tells_why():
+    def run(argv, cwd, env, timeout):
+        raise subprocess.TimeoutExpired(["x"], timeout)
+    assert gatefail.measure(["bin/t"], "/w", NAMES, env={}, timeout=7, run=run) == ({}, "시한 7초를 넘겼다")
+    assert _measure("", names=[]) == ({}, "다시 돌 이름이 없다")
+
+
+def _sort(names, first, base=None, second=None):
+    """세 번의 답을 차례로 주는 가짜 → (Sorted, 부른 기록). 답에 없는 이름은 못 잰 것이다."""
+    calls, merges = [], [first, second or {}]
+
+    def answer(where, table, who):
+        calls.append((where, who))
+        got = {n: table[n] for n in who if n in table}
+        return got, "" if len(got) == len(who) else f"{where} 못 쟀다"
+    return gatefail.sort_red(names, lambda who: answer("머지", merges.pop(0), who), lambda who: answer("기준", base or {}, who)), calls
+
+
+T = ("pytest", "tests/test_a.py::t")
+
+
+@pytest.mark.parametrize("first,base,second,kind", [
+    ("통과", None, None, "shaky"),
+    ("짐", "짐", None, "theirs"),
+    ("짐", "통과", "통과", "shaky"), ("짐", "없음", "통과", "shaky"),
+    ("짐", "통과", "짐", "mine"), ("짐", "없음", "짐", "mine"),
+    ("없음", None, None, "blind"), (None, None, None, "blind"),
+    ("짐", None, None, "blind"),
+    ("짐", "통과", "없음", "blind"), ("짐", "없음", None, "blind"),
+    # 「안 돎」은 머지 커밋에서는 통과의 증거가 아니고, 기준에서는 안 졌다는 증거다
+    ("안 돎", None, None, "blind"), ("짐", "없음", "안 돎", "blind"), ("짐", "안 돎", "안 돎", "blind"),
+    ("짐", "안 돎", "짐", "mine"), ("짐", "안 돎", "통과", "shaky"),
+])
+def test_sort_red_names_each_test_by_the_table(first, base, second, kind):
+    table = [{T: v} if v else {} for v in (first, base, second)]
+    got, calls = _sort([T], *table)
+    want = {"mine": {T: base} if kind == "mine" else {}, "theirs": [], "shaky": [], "blind": []}
+    if kind != "mine":
+        want[kind] = [T]
+    assert got._asdict() == {**want, "why": got.why}
+    assert ("안 돌았다" in got.why) == ("안 돎" in (first, second))
+    # 머지 커밋 → 기준(진 것만) → 머지 커밋(기준에서 안 진 것만)
+    assert [w for w, _ in calls] == ["머지", "기준", "머지"][:1 + (first == "짐") + (base in ("통과", "없음", "안 돎"))]
+
+
+def test_sort_red_confirms_only_the_first_candidates():
+    names = [("pytest", f"tests/test_a.py::t{i}") for i in range(gatefail.CONFIRM_MAX + 1)]
+    got, calls = _sort(names, dict.fromkeys(names, "짐"), dict.fromkeys(names, "통과"), dict.fromkeys(names, "짐"))
+    assert list(got.mine) == names[:-1] and got.blind == names[-1:] and got.why == ""
+    assert calls[-1] == ("머지", names[:-1])
+
+
+def test_sort_red_keeps_the_rest_when_one_is_not_measured():
+    a, b, c = names = [("pytest", f"tests/test_a.py::{x}") for x in "abc"]
+    got, calls = _sort(names, {a: "짐", b: "통과"}, {a: "짐"})
+    assert (got.theirs, got.shaky, got.blind, got.why) == ([a], [b], [c], "머지 못 쟀다")
+    assert [who for _, who in calls] == [names, [a]], "빈 목록으로는 부르지 않는다"

@@ -54,7 +54,7 @@ function vv(scale){
   o.fire = function(){ o.L.slice().forEach(function(f){ f(); }); };
   return o;
 }
-function T(x, y, ov){ return {clientX: x, clientY: y, target: {closest: function(s){ return ov && s === '.tm-ov' ? this : null; }}}; }
+function T(x, y, ov){ return {clientX: x, clientY: y, target: {closest: function(s){ return ov && s.split(',').indexOf(ov === true ? '.tm-ov' : ov) >= 0 ? this : null; }}}; }
 function fire(t, touches){
   var e = {touches: touches || [], target: touches && touches[0] ? touches[0].target : null, hit: false, preventDefault: function(){ this.hit = true; }};
   (dl[t] || []).forEach(function(f){ f(e); });
@@ -688,7 +688,8 @@ def test_pinch_ignored_for_one_three_fingers_and_overlay():
     one = "fire('touchstart', [T(0, 0)]); fire('touchmove', [T(300, 0)]); X.n = wdView.get().fz;"
     three = "fire('touchstart', [T(0, 0), T(100, 0), T(50, 50)]); fire('touchmove', [T(0, 0), T(300, 0), T(50, 50)]); X.n = wdView.get().fz;"
     ovl = "fire('touchstart', [T(0, 0), T(100, 0, true)]); fire('touchmove', [T(0, 0), T(300, 0, true)]); X.n = wdView.get().fz;"
-    for body in (one, three, ovl):
+    graph = ovl.replace("true", "'.gk-stage'")                         # 이슈 그림의 무대(#20806)도 제 두 손가락을 쓴다
+    for body in (one, three, ovl, graph):
         r = _pinch(body)
         assert r["x"]["n"] == 14 and r["calls"] == [], body
 

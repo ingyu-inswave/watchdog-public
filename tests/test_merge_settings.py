@@ -125,6 +125,15 @@ def test_gate_rows_without_quick_say_the_lane_stops():                   # 판�
     assert merge_settings.gate_summary(_m(TOML)) == "t 원격 · 시한 56분 30초 · 빨강이면 줄이 선다"
 
 
+def test_full_suite_after_the_merge_is_said_instead_of_first():
+    """설정 `gate.full_when` 이 `after` 인 저장소는 게이트 시한이 아니라 「머지 뒤, 그 결과를 보고 배포」를 말한다(이슈 #20816)."""
+    rows = {r.k: r for r in merge_settings.gate_rows(_m(QUICK), True)}
+    assert list(rows) == ["요청마다", "전체 나중", "표지", "빨강이면"]
+    v = rows["전체 나중"].v
+    assert "경로 2곳" in v and "<code>bin/full</code>" in v and "머지 뒤 main" in v and "다른 머지 탓이면 배포" in v
+    assert "시한" not in v and rows["전체 나중"].at == "gate.cmd"
+
+
 def test_quick_gate_does_not_stop_the_lane():
     m = _m(QUICK)
     rows = {r.k: r for r in merge_settings.gate_rows(m)}
@@ -135,6 +144,7 @@ def test_quick_gate_does_not_stop_the_lane():
     assert "시한 20분(기본값)" in rows["전체 먼저"].v                       # gate.timeout 이 없다
     assert rows["표지"].v == "짧은 점검 1 · 전체 시험 3"
     assert "줄은 서지 않는다" in rows["빨강이면"].v and rows["빨강이면"].at == "gate.quick"
+    assert "/settings?at=gate.shaky" in rows["빨강이면"].v                  # 흔들린 시험만 남았을 때의 고르기(이슈 #20837)
     assert merge_settings.gate_summary(m) == "짧은 점검 10분 · 빨강이어도 줄은 안 선다"
 
 

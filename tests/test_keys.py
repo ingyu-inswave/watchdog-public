@@ -131,8 +131,8 @@ def test_form_name_maps_slashes():
 
 @pytest.fixture(autouse=True)
 def _reset_hotkey_cache():
-    """ui 의 프로세스 캐시는 전역이다 — 테스트가 바꾼 값을 되돌린다."""
-    yield
+    """ui 의 프로세스 캐시는 전역이다 — 공장값에서 시작한다(콘솔이 기동 때 `hotkeys.warm` 으로 하는 일). 바꾼 값은 루트 conftest 의
+    `_keep_setting_caches` 가 되돌린다."""
     ui.set_hotkeys(hotkeys.factory(), True)
 
 

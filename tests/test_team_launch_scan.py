@@ -16,6 +16,7 @@ NO_ISSUE_LAUNCHES = {
     ("coord.py", "_launch_new"): "조정자 새 세대 — 문턱은 coord._call_locked 입구에서 건다",
     ("memos.py", "launch"): "meetings 플러그인 메모 세션 — 이슈 없음",
     ("meetings.py", "launch"): "meetings 플러그인 회의록 세션 — 이슈 없음",
+    ("reply.py", "_launch"): "meetings 플러그인 회신 초안 세션 — 이슈 없음",
 }
 
 # `resume=dispatch.resume_claude` 를 넘기는 자리(파일 이름 없는 모듈.함수) — 새 자리가 생기면 문턱이 필요한지 본다.

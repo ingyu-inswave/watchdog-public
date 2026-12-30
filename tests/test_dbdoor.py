@@ -1134,6 +1134,71 @@ def test_bypass_is_written(loop):
             p.stdout.close()
 
 
+def _bare_env():
+    return {k: v for k, v in os.environ.items() if k not in ("PYTEST_CURRENT_TEST", dbdoor.TEST_ENV)}
+
+
+def test_a_glance_is_not_a_bypass(loop, monkeypatch):
+    """문을 지나는 프로그램도 등록 표는 파일로 잠깐 읽는다 — 걸린 순간만 보고 적으면 머지 워커가 「문을 안 지났다」로 남는다."""
+    code = ("import sqlite3, sys\nc = sqlite3.connect(sys.argv[1])\nc.execute('SELECT * FROM sqlite_master').fetchall()\nprint('열었다', flush=True)\n"
+            "sys.stdin.readline()\nc.close()\nprint('닫았다', flush=True)\nsys.stdin.read()")
+    p = subprocess.Popen([sys.executable, "-c", code, loop.home.db], env=_bare_env(), text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    wrote, slept = [], []
+    monkeypatch.setattr(dbdoor, "note", lambda name, row: wrote.append(row["pid"]))
+    try:
+        p.stdout.readline()
+
+        def shut(_sec):
+            slept.append(1)
+            p.stdin.write("\n")
+            p.stdin.flush()
+            p.stdout.readline()
+        with monkeypatch.context() as m:
+            m.setattr(dbdoor.time, "sleep", shut)
+            assert dbdoor._scan(set()) == set() and slept == [1] and not wrote
+    finally:
+        p.stdin.close()
+        p.wait()
+        p.stdout.close()
+
+
+def test_the_mark_outlives_the_connection(loop):
+    """곁의 표지가 연결보다 먼저 지워지면, 그 틈에 걸린 색인과 사본 뜨기가 「문을 안 지났다」로 남는다."""
+    beside = os.path.join(loop.run, "beside")
+    _child(loop, "dbdoor.beside('색인')")
+    old, = os.listdir(beside)
+    assert not dbdoor._marked(old)              # 끝난 프로세스의 것은 표지로 안 친다
+    _child(loop, "dbdoor.beside('백업')")
+    assert old not in os.listdir(beside)        # 다음 곁의 프로그램이 걷는다
+
+
+@pytest.mark.parametrize("argv", (["dbdoor.py", "serve"], ["pclink.py", "run", "--name", "loopback", "--target", "localhost", "--loopback"]))
+def test_a_unit_that_starts_after_its_folder_is_gone_leaves(home, argv):
+    """유닛을 띄운 쪽이 `run/` 을 만들어 두었다 — 없으면 그새 지워진 것이라 다시 만들지 않는다."""
+    p = subprocess.run([sys.executable, os.path.join(WD, argv[0]), *argv[1:]], env={**_bare_env(), dbdoor.UNIT_MARK: "1"}, capture_output=True, text=True,
+                       timeout=60)
+    assert p.returncode == dbdoor.EXIT_GONE and "사라졌다" in p.stderr and not os.path.exists(os.path.join(home.d, "run"))
+
+
+@pytest.mark.parametrize("again", (False, True))
+def test_a_running_door_leaves_when_its_folder_is_deleted(home, again):
+    """`again` 은 지운 뒤 누가 같은 이름으로 다시 만든 것이다 — 뜨는 도중에 지우면 문 자신의 `makedirs` 가 그렇게 한다."""
+    run = os.path.join(home.d, "run")
+    os.mkdir(run)
+    p = subprocess.Popen([sys.executable, "-c", "import sys, dbdoor\ndbdoor.GONE_SEC = 0.3\nsys.exit(dbdoor.main(['serve']))"], cwd=WD,
+                         env={**_bare_env(), dbdoor.UNIT_MARK: "1"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        assert "듣는다" in p.stdout.readline() and p.poll() is None
+        shutil.rmtree(run)
+        if again:
+            os.mkdir(run)
+        assert p.wait(30) == dbdoor.EXIT_GONE
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+
+
 def test_the_door_never_reports_itself(loop):
     """운영에서 뜨는 꼴(`python3 dbdoor.py serve`)이면 모듈이 `__main__` 과 `dbdoor` 두 벌이다. 문이 제가 연 것을 「문을 안 지났다」로 적지 않는다."""
     env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_CURRENT_TEST", dbdoor.TEST_ENV)}

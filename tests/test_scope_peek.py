@@ -293,7 +293,7 @@ def test_band_and_foreign_head_still_change_the_scope_during_a_peek(two):
 
 
 def test_follow_set_is_the_same_in_the_script():
-    """띠가 서는 자리(`ui.SCOPE_FOLLOW`)와 셸 스크립트가 잇는 자리(`web/scope.js` 의 `FOLLOW`·`FAMILY`)는 같은 셋이다."""
+    """띠가 서는 자리(`ui.SCOPE_FOLLOW`)와 셸 스크립트가 잇는 자리(`web/scope.js` 의 `FOLLOW`·`FAMILY`)는 같은 목록이다."""
     names = "|".join(p.strip("/") for p in ui.SCOPE_FOLLOW)
     assert f"var FOLLOW=/^\\/({names})\\/?$/;" in ui.SCOPE_JS
     assert f"var FAMILY=/^\\/({names})(\\/|$)/;" in ui.SCOPE_JS

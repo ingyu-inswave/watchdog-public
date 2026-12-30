@@ -55,6 +55,10 @@ TX_SLOW_SEC = 1.0           # 이보다 오래 쥔 트랜잭션을 적는다
 DID_WAIT_SEC = 60           # 앞 연결이 끝나기를 기다리는 시간
 TICK_SEC = 1.0              # 지켜보는 스레드의 간격
 SCAN_SEC = 5                # 문을 안 지나고 DB 를 연 프로그램을 훑는 간격
+AGAIN_SEC, AGAIN = 0.1, 4   # 훑기에 새로 걸린 것을 다시 보는 간격과 횟수
+GONE_SEC = 5                # 제 `run/` 이 아직 있나 보는 간격
+UNIT_MARK = "WATCHDOG_DOOR_UNIT"      # `pclink._start` 가 띄운 유닛이라는 환경변수
+EXIT_GONE = 4               # `run/` 이 사라져 끝냈다 — 유닛이 되살리지 않는다(`pclink._start`)
 SWEEP_SEC = 3600            # `door_commit` 의 하루 지난 행을 지우는 간격
 
 LOG_MAX = 5 * 1024 * 1024   # 기록 파일이 이보다 커지면 반으로 줄인다
@@ -139,16 +143,14 @@ def beside(name):
             if not os.path.exists(f"/proc/{pid}"):
                 _unlink(os.path.join(d, pid))
         mine = os.path.join(d, str(os.getpid()))
+        # 끝날 때 지우지 않는다 — 표지가 연결보다 먼저 사라져, 그 틈의 훑기가 곁의 프로그램을 「문을 안 지났다」로 적었다. 죽은 것은 위에서 걷는다
         with open(mine, "w", encoding="utf-8") as f:
             f.write(f"{_born(os.getpid())} {name}")
-        atexit.register(_unlink, mine, os.getpid())
     except Exception:  # noqa: BLE001 — 표지를 못 남겨도 프로그램은 돈다
         pass
 
 
-def _unlink(p, pid=None):
-    if pid is not None and pid != os.getpid():      # fork 한 자식의 끝이 부모의 표지를 지우지 않게
-        return
+def _unlink(p):
     try:
         os.unlink(p)
     except OSError:
@@ -1426,21 +1428,32 @@ def _files(paths):
     return out
 
 
-def _scan(seen):
-    """운영 DB 를 바로 연 남의 프로세스를 적는다 → 지금 본 것들. 곁의 프로그램과 그 fork 는 뺀다."""
+def _opens(pid, want):
+    """그 프로세스가 `want` 의 파일을 열고 있나."""
     import dbguard
+    if not dbguard._fd_links(pid) & want:
+        return False
+    # 컨테이너나 가상 PC(`tests/vpc`)는 같은 이름의 제 파일을 연 것일 수 있다 — 이름이 맞으면 파일까지 견준다
+    with contextlib.suppress(OSError):
+        return bool(_files(f"/proc/{pid}/fd/{n}" for n in os.listdir(f"/proc/{pid}/fd")) & _files(want))
+    return True
+
+
+def _scan(seen):
+    """운영 DB 를 바로 연 남의 프로세스를 적는다 → 지금 본 것들. 곁의 프로그램과 그 fork 는 뺀다.
+
+    새로 걸린 것은 `AGAIN` 번 더 보고, 한 번이라도 닫혀 있으면 안 적는다. 한 번만 더 보면 되풀이해 읽는 프로그램이 우연히 두 번 다 걸린다. 문을 지나는 프로그램도 등록 표(`config._registry_ro`)는 파일로
+    잠깐 읽어서, 그 순간이 걸리면 머지 워커가 「문을 안 지났다」로 적혔다. 파이썬이 잠깐 바로 연 것은 감사 훅(`_on_connect`)이 적는다."""
     real = os.path.realpath(_default_db())
-    want, now = {real, real + "-wal"}, set()
-    for pid in os.listdir("/proc"):
-        if not pid.isdigit() or int(pid) == os.getpid() or not dbguard._fd_links(pid) & want:
-            continue
-        # 컨테이너나 가상 PC(`tests/vpc`)는 같은 이름의 제 파일을 연 것일 수 있다 — 이름이 맞으면 파일까지 견준다
-        with contextlib.suppress(OSError):
-            if not _files(f"/proc/{pid}/fd/{n}" for n in os.listdir(f"/proc/{pid}/fd")) & _files(want):
-                continue
-        who = (pid, _born(pid))
-        now.add(who)
-        if who in seen or _marked(pid):
+    want = {real, real + "-wal"}
+    now = {(pid, _born(pid)) for pid in os.listdir("/proc") if pid.isdigit() and int(pid) != os.getpid() and _opens(pid, want)}
+    for _ in range(AGAIN):
+        if not (fresh := now - seen):
+            break
+        time.sleep(AGAIN_SEC)
+        now -= {(pid, born) for pid, born in fresh if _born(pid) != born or not _opens(pid, want)}
+    for pid, _ in sorted(now - seen):
+        if _marked(pid):
             continue
         argv, st = _cmd(pid), _stat(pid)
         parent = st[1] if len(st) > 1 else ""
@@ -1448,6 +1461,40 @@ def _scan(seen):
             continue
         note("door-bypass", {"prog": _cmd_name(argv), "pid": int(pid), "how": "proc", "parent": _cmd_name(_cmd(parent))})
     return now
+
+
+def leave_when_gone(name):
+    """제 `run/` 이 사라지면 `EXIT_GONE` 으로 끝낸다. 문과 다리의 유닛이 부른다.
+
+    사본 콘솔의 폴더를 지워도 그 유닛은 남는다. 소켓 자리가 없으니 아무도 못 붙는데, 다리는 거울을 계속 받고 상태를 못 적었다는 줄을 5초마다
+    남긴다. 운영의 `run/` 이 사라진 때도 같다 — 끝나 있어야 다음 `pclink.ensure` 가 새로 띄운다.
+
+    있나가 아니라 **처음의 그 폴더인가**를 본다. 뜨는 도중에 지우면 뒤의 `makedirs`(`serve`, `beside`, `note`)가 다시 만든다. 열어 쥐고 있어
+    inode 가 새 폴더에 되쓰이지 않는다. 유닛으로 뜰 때(`UNIT_MARK`)는 띄운 쪽이 이미 만들었으니 없으면 지워진 것이고, 손으로 띄울 때는 만든다."""
+    path = _run_path()
+
+    def leave():
+        print(f"[{name}] {path} 가 사라졌다 — 끝낸다", file=sys.stderr, flush=True)
+        os._exit(EXIT_GONE)             # 다리의 ssh 는 유닛이 함께 거둔다(`KillMode=mixed`)
+    if os.environ.pop(UNIT_MARK, "") != "1":
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        held = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        leave()
+
+    def look():
+        first = os.fstat(held)
+        while True:
+            try:
+                if not os.path.samestat(first, os.stat(path)):
+                    leave()
+            except FileNotFoundError:
+                leave()
+            except OSError:             # 못 본 것은 사라진 것이 아니다
+                pass
+            time.sleep(GONE_SEC)
+    threading.Thread(target=look, name="gone", daemon=True).start()
 
 
 def _same_user(sock):
@@ -1523,6 +1570,7 @@ def main(argv):
         threading.Thread(target=_until_eof, daemon=True).start()
     if not a.any_path:
         owner.require("DB 문")
+        leave_when_gone("dbdoor")
         beside("DB 문")
         import plugin_registry
         plugin_registry.load_headless(("schema",))

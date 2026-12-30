@@ -421,8 +421,8 @@ def poll_json(conn, rid, query, now=None):
 # ── 공개: 화면 ──────────────────────────────────────────────────────────────
 
 def render_page(conn, rid, now=None):
-    """`/merge/<id>/gate` → (상태, HTML). 처음 그림에 지금까지의 로그가 다 들어 있다 — 스크립트는 덧붙임만 받는다
-    (끝난 요청은 스크립트가 아무것도 받지 않는다)."""
+    """`/merge/<id>/gate` → (상태, HTML). 처음 그림에 지금까지의 로그가 다 들어 있다 — 스크립트는 덧붙임만 받는다.
+    끝난 요청은 로그가 받기 하나의 상한(`CHUNK_MAX`)을 넘을 때만 나머지를 이어 받는다(`data-gl-more`, 이슈 #20819)."""
     texts = {}
     out = poll(conn, rid, start=0, now=now, texts_out=texts)
     if out is None:
@@ -449,7 +449,7 @@ def render_page(conn, rid, now=None):
             f'<div class="gl-menu" data-gl-menu>{idx}</div></details>') if idx else ""
     attrs = (("data-gl-root", ""), ("data-gl-poll", f"{ui.base()}/merge/{int(rid)}/gate.json"),
              ("data-gl-end", str(out["end"])), ("data-gl-sig", out["sig"]), ("data-gl-layout", out["layout"]),
-             ("data-gl-live", "1" if live else "0"), ("data-gl-state", out["state"]),
+             ("data-gl-live", "1" if live else "0"), ("data-gl-more", "1" if out["more"] else "0"), ("data-gl-state", out["state"]),
              ("data-gl-now", f'{out["now_epoch"] or 0:.0f}'), ("data-gl-poll-sec", str(POLL_SEC)),
              ("data-gl-stale-after", str(STALE_AFTER)), ("data-gl-break", str(FOLLOW_BREAK_PX)),
              ("data-gl-resume", str(FOLLOW_RESUME_PX)))

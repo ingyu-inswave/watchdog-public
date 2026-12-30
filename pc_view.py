@@ -101,14 +101,14 @@ FIX_ICON = "handyman"        # 「손볼 것」 — 고치는 연장. 튜플 자
 
 
 def status(p):
-    """상태 여섯 → `(낱말, 아이콘, 색)`. 차례는 결정 3 — 빼 둠 > 재는 중 > 닿지 않음 > 손볼 것 > 그 밖 안 받음 > 과부하만 > 받는다."""
+    """상태 여섯 → `(낱말, 아이콘, 색)`. 차례는 결정 3 — 빼 둠 > 재는 중 > 닿지 않음(「이름 안 풀림」과 「답 없음」) > 손볼 것 > 그 밖 안 받음 > 과부하만 > 받는다."""
     codes, alert = _codes(p), _alerting(p)
     if "off" in codes:
         return "안 받는다", "pause_circle", "mut"
     if "unseen" in codes:
         return "재는 중", "progress_activity", "mut"
     if "down" in codes:
-        return "닿지 않음", "priority_high", "dg" if alert else "mut"
+        return pcs.lost_word(p), "priority_high", "dg" if alert else "mut"
     if "auth" in codes or "agent" in codes:
         return "손볼 것", FIX_ICON, "dg" if alert else "wr"
     if codes == ["busy"]:
@@ -200,6 +200,9 @@ def hint(code, p, now):
         return _off_hint(p, now)
     if code == "unseen":
         return "30초 안에 잰다"
+    if code == "down" and (host := pcs.lost_name(p)):
+        return (f"PC 는 켜져 있을 수 있다 — 이 머신에서 getent hosts {host} 이 답하는지와 공유기를 본다"
+                + ("" if p.get("on_mode") == "always" else " · 가끔 켜는 PC 라 알리지 않는다"))
     if code == "down":
         return ("늘 켜 둔 PC — 5분 점검에서 두 번 이어지면 알린다. PC 전원과 망을 본다" if p.get("on_mode") == "always"
                 else "가끔 켜는 PC 라 알리지 않는다 — 켜고 사내망에 붙으면 다음에 잴 때 돌아온다")
@@ -1013,6 +1016,8 @@ def _card(p, now, token, line=None, board=(), v=None, f=None):
         note, tone = _sess_note(p, f)
         h += f'<p class="meta"><a class="pc-sn {tone}" href="{ui.esc(ui.addr("/settings?pcck=" + name + "#sec-pc"))}">{ui.esc(note)}</a></p>' if note else ""
     h += _why(p, now)
+    if way := pcs.way_text(p):
+        h += f'<p class="meta" data-way>{ui.icon("info")} {ui.esc(way)}</p>'
     if p.get("sample"):
         h += _vals(p, now, line, f)
     elif p.get("kind") is not None and p.get("kind") != "ok":

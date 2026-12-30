@@ -119,6 +119,16 @@
    "marker": "관제소 | 없는 경로",
    "status": 404
   },
+  "GET /assist/meet [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 지난번 이야기",
+   "status": 200
+  },
+  "GET /assist/meet/ev1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 지난번 이야기 | 이 일정의 지난번 이야기가 없다. 일정이 지워졌거나, 석 달이 지나 기록을 지웠다.",
+   "status": 404
+  },
   "GET /batch [anon]": {
    "ctype": "text/html",
    "marker": "관제소 · 배치",
@@ -209,6 +219,26 @@
    "marker": "관제소 | 미등록 복구 동작",
    "status": 404
   },
+  "GET /customers/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 고객",
+   "status": 404
+  },
+  "GET /customers/99999 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 고객",
+   "status": 404
+  },
+  "GET /customers/99999/body [anon]": {
+   "ctype": "text/html",
+   "marker": "없는 고객이다 뺐거나 주소가 다르다. 고객과 프로젝트",
+   "status": 404
+  },
+  "GET /customers/99999/mail [anon]": {
+   "ctype": "text/html",
+   "marker": "없는 고객이다 뺐거나 주소가 다르다. 고객과 프로젝트",
+   "status": 404
+  },
   "GET /decisions [anon]": {
    "ctype": "text/html",
    "marker": "관제소 · 결정",
@@ -255,6 +285,25 @@
   "GET /fragment/no-such [anon]": {
    "ctype": "text/html",
    "marker": "관제소 | 없는 주소다 — /fragment/no-such folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "GET /fragment/premeet [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 지난번 이야기 | 이 일정의 지난번 이야기가 없다. 일정이 지워졌거나, 석 달이 지나 기록을 지웠다.",
+   "status": 404
+  },
+  "GET /fragment/premeet-log [anon]": {
+   "ctype": "text/html",
+   "status": 200
+  },
+  "GET /fragment/premeet-mail [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 지난번 이야기 | 이 일정의 지난번 이야기가 없다. 일정이 지워졌거나, 석 달이 지나 기록을 지웠다.",
+   "status": 404
+  },
+  "GET /fragment/premeet-pick [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 지난번 이야기 | 이 일정의 지난번 이야기가 없다. 일정이 지워졌거나, 석 달이 지나 기록을 지웠다.",
    "status": 404
   },
   "GET /git/x [anon]": {
@@ -321,6 +370,15 @@
    "ctype": "text/html",
    "marker": "관제소 | 없는 경로",
    "status": 404
+  },
+  "GET /issues/stuck [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 막힌 이슈",
+   "status": 200
+  },
+  "GET /issues/stuck/list [anon]": {
+   "ctype": "text/html",
+   "status": 200
   },
   "GET /issues/{id} [anon]": {
    "ctype": "text/html",
@@ -464,6 +522,11 @@
   "GET /meetings/m1/clip/1 [anon]": {
    "ctype": "text/html",
    "marker": "관제소 | 없는 주소다 — /meetings/mN/clip/N folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "GET /meetings/m1/picks [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:ok,why",
    "status": 404
   },
   "GET /memos [anon]": {
@@ -970,6 +1033,106 @@
    "status": 404
   },
   "POST /assist/mail-to-issue/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/fix [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /assist/meet/fix [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/fix/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assist/meet/fix/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /assist/meet/fix/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/make [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /assist/meet/make [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/make/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assist/meet/make/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /assist/meet/make/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/names [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /assist/meet/names [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/names/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assist/meet/names/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /assist/meet/names/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/names/delete [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /assist/meet/names/delete [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/names/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assist/meet/names/delete/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /assist/meet/names/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/told [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /assist/meet/told [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/meet/told/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assist/meet/told/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /assist/meet/told/ [huge]": {
    "ctype": "text/html",
    "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
    "status": 413
@@ -3167,6 +3330,66 @@
    "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
    "status": 413
   },
+  "POST /meetings/m1/fielded [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/fielded [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/fielded/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/fielded/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/fielded/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/me [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/me [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/me/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/me/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/me/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/picks [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/picks [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/picks/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/picks/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/picks/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
   "POST /meetings/m1/rerun [anon]": {
    "ctype": "text/html",
    "marker": "관제소 | 토큰 불일치",
@@ -3263,6 +3486,26 @@
    "status": 404
   },
   "POST /meetings/m1/terms/add/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/tidied [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/tidied [huge]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/tidied/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/tidied/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/tidied/ [huge]": {
    "ctype": "text/html",
    "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
    "status": 413

@@ -10,7 +10,7 @@
 **원천 하나**(`Source`)는 제 항목(`items`)과 값싼 버전(`version`)을 낸다. 회차마다 버전만 재고 버전이 바뀐 원천만 항목을 다시 만든다
 (판단 35). 버전 재기나 짓기가 던진 원천은 지난 항목을 두고 까닭을 표의 `error` 에 남긴다 — 나머지 원천은 새것으로 선다.
 항목에는 바뀌는 상태(지금 값·켬·꺼짐)를 싣지 않는다 — 표는 지은 때의 것이라 낡는다(판단 33). `at` 은 닿는 화면의 자리 열쇠다: 설정 칸은 스펙 키, 폼 밖 카드는 카드 id, 단축키는 `keytable.row_keys` 의 열쇠, 배치는 `job-<id>`, 할 일은 행 열쇠
-`todo-<id>`, 머지 요청은 요청 id, 관전은 워크트리 슬러그. `screen` 에 물음표가 있으면 주소는 `&` 로 잇는다(`searchstream.list_rows`).
+`todo-<id>`, 머지 요청은 요청 id, 관전은 워크트리 슬러그, 고객은 고객 번호(`/customers/<번호>` 로 바로 연다). `screen` 에 물음표가 있으면 주소는 `&` 로 잇는다(`searchstream.list_rows`).
 `conn` 은 이름으로 읽는 연결(`sqlite3.Row`)이어야 한다.
 """
 import os
@@ -19,17 +19,19 @@ import time
 from collections import namedtuple
 
 import config
+import customer
 import defaults
 import keytable
 import tracker
 
 # `fields` 는 정규화한 글 다섯 (이름, 키, 카드, 보기, 설명) — 차례가 곧 등급이다(판단 45). 빈 칸은 "".
 Entry = namedtuple("Entry", "at title sub fields")
-Source = namedtuple("Source", "key setting label screen screen_name items version count")
+# `open` 은 화면에 거르기를 걸지 않고 제 주소로 여는 원천만 든다 — `open(at)` 이 그 행의 주소다.
+Source = namedtuple("Source", "key setting label screen screen_name items version count open", defaults=(None,))
 # `entries` 는 {원천: (Entry, …)} — 켜진 원천만, `ORDER` 차례. `error` 는 마지막 짓기 실패 글이나 None.
 Table = namedtuple("Table", "built_at entries error")
 
-ORDER = ("settings", "keys", "batch", "todos", "merge", "live")
+ORDER = ("customers", "settings", "keys", "batch", "todos", "merge", "live")   # 고객은 이름을 치면 첫 줄이다
 SOURCES = {}
 
 _TABLE = None
@@ -163,7 +165,7 @@ def count(conn, key):
     return SOURCES[key].count(conn)
 
 
-# ── 핵심 원천 셋 ─────────────────────────────────────────────────────────────────
+# ── 핵심 원천 넷 ─────────────────────────────────────────────────────────────────
 
 def _joined(conn):
     import teamrange                                     # 함수 안 — 팀 모듈 사슬을 import 때 싣지 않는다
@@ -177,6 +179,22 @@ def _skipped():
     return bool(plugin_registry.skipped_rows() or ui.SITE_LINK_BAD)
 
 
+def _customers(conn):
+    """고객 하나에 한 행. 이름과 달리 부르는 이름을 한 칸에 넣어 어느 것을 쳐도 이름 맞음이다. 보조 글의 수는 그릴 때 센다
+    (`searchstream._counted`) — 표는 지은 때의 것이라 낡는다."""
+    return [Entry(str(c["id"]), c["name"], "고객", (norm(" ".join((c["name"], *c["aliases"]))), "", "", "", ""))
+            for c in customer.book(conn).all()]
+
+
+def _customers_version(conn):
+    # 고치면 이름 행을 지우고 다시 넣어 rowid 가 되쓰인다 — 수와 큰 번호로는 못 가리니 행 그대로를 견준다
+    return tuple(tuple(r) for r in conn.execute("SELECT customer_id, name FROM customer_name ORDER BY rowid"))
+
+
+register(Source("customers", "search.find.customers", "고객", "/projects", "고객과 프로젝트",
+                _customers, _customers_version, lambda conn: len(customer.book(conn).all()), lambda at: f"/customers/{at}"))
+
+
 def _settings(conn):
     """설정 화면의 칸과 폼 밖 카드. 폰에만 서는 「폰」 카드는 뺀다(판단 71). 「공장값 바꾸기」 카드는 발행하는 관제소에서만 낸다. 데스크톱 창은 칸만 낸다 — 카드 행은 이름 색인의 손 행
     몫이다(판단 41). 「화면 마킹」 칸은 화면처럼 팀에 든 콘솔에서만 낸다."""
@@ -187,6 +205,7 @@ def _settings(conn):
     titles, joined, drivers, out = dict(defaults.GROUPS), _joined(conn), driver.visible(conn), []
     off = settings_page.off_keys(conn)
     options = defaults.session_options(conn)
+    claude = driver.uses_claude(conn)
     for s in defaults.SPECS:
         if s.key in off:
             continue
@@ -194,7 +213,7 @@ def _settings(conn):
             continue
         card = titles[s.group]
         out.append(Entry(s.key, s.label, f"설정 · {card}",
-                         (norm(s.label), norm(s.key), norm(card), norm(" ".join(lb for _v, lb in options.get(s.key, s.options))), norm(s.help))))
+                         (norm(s.label), norm(s.key), norm(card), norm(" ".join(lb for _v, lb in options.get(s.key, s.options))), norm(defaults.help_of(s, claude)))))
     for cid, title, lead in settings_page.CARDS:
         if (cid == "sec-stage" or (cid == "sec-skipped" and not _skipped()) or (cid == "sec-factory" and not factory_basket.publisher())
                 or (cid == "sec-door" and not devdoor.can_stand())):

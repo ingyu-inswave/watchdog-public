@@ -527,12 +527,14 @@ const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), ORIGIN = 'https:
 const b = await chromium.launch();
 try {
   const ctx = await b.newContext({ viewport: { width: 1280, height: 800 } });
-  const posts = [];
+  const posts = []; let ids = '5,30';                                   /* 서버에 저장된 고정 차례 */
   await ctx.route('**/*', async (route) => {
     const q = route.request(), u = new URL(q.url());
     if (u.origin !== ORIGIN) return route.abort();
-    if (q.method() === 'POST') { if (u.pathname.startsWith('/issues/')) posts.push(u.pathname); return route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' }); }
-    if (u.pathname === '/issues/flow') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P.list });
+    if (q.method() === 'POST') { if (u.pathname.startsWith('/issues/')) posts.push(u.pathname);
+      if (u.pathname === '/issues/pin-order') ids = new URLSearchParams(q.postData()).get('ids'); return route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' }); }
+    /* 저장 뒤의 받기는 저장된 차례를 준다 — 늘 처음 차례를 주면 부하로 늦은 판에서 끌어 놓은 차례가 되돌아간 채 재진다 */
+    if (u.pathname === '/issues/flow') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P.lists[ids] });
     if (u.pathname === '/issues') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P.page });
     return route.fulfill({ status: 404, body: '' });
   });
@@ -549,6 +551,8 @@ try {
   /* 칸 누름 — 이 쪽에는 아이콘 폰트가 안 실려 칸 안 아이콘 이름 글자가 칸을 넓히고, 올린 행의 손잡이(칸 뒤 32px 자리)가 그 위에
      겹친다. 실제 콘솔에서는 칸 32px·손잡이 32~48px 로 안 겹친다(받아들임 측정 「32x48@0」) — 그래서 칸 자체를 누른다 */
   const xp = (n) => page.evaluate((n) => document.querySelector(`[data-pinsort] [data-key="issue-${n}"] .wf-xp`).click(), n);
+  /* 접힌 묶음은 첫 그림부터 펴져 있어야 한다 — 닫힌 채면 30초 갱신이 펴 줄 때까지 끌기가 기다린다(이슈 #20829) */
+  out.open = await page.evaluate(() => document.querySelector('[data-key="issue-5"]').offsetHeight > 0);
   await xp(5);
   out.before = { seq: await seq(), st: await state() };
   /* 손잡이로 #5 를 #30 아래로 끈다 */
@@ -559,7 +563,8 @@ try {
     await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2); await page.mouse.down();
     await page.mouse.move(h.x + h.width / 2, below ? t.y + t.height + 40 : t.y + 2, { steps: 8 });
     if (cancel) await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1, isPrimary: true })));
-    await page.mouse.up(); await page.waitForTimeout(150);
+    await page.mouse.up();
+    await page.waitForFunction(() => !document.querySelector('[data-pinsort].dnd'));      /* 저장의 답까지 — `dnd` 는 답이 와야 떨어진다 */
   };
   await drag('issue-30', true, false);
   out.down = { seq: await seq(), st: await state(), posts: [...posts] };
@@ -580,19 +585,23 @@ def test_pin_drag_moves_row_with_its_rel(tmp_path):
     남의 관련 이슈를 연다(전체 리뷰 Important, 이슈 #20284). 뒤로 끄는 갈래(맨 끝)와 앞으로 끄는 갈래(행 앞) 둘 다."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
-        rows = _rows([_pinned(5, 1, "done", done_at="2026-10-14T13:00:00"), _pinned(30, 2, "done", done_at="2026-10-14T12:00:00"), *[_issue(200 + i, title=f"굴림 {i}") for i in range(5)]],
-                     kids={5: [_kid(7)], 30: [_kid(31)]})
-        lst = fv.render_list(rows, token="T")
-        page = re.sub(r'<div class="wf-list lite".*?(?=<aside class="wf-detail")', lambda _m: lst,
+        def listed(a, b):                                    # 고정 차례 a·b 는 #5·#30 의 순위
+            return fv.render_list(_rows([_pinned(5, a, "done", done_at="2026-10-14T13:00:00"), _pinned(30, b, "done", done_at="2026-10-14T12:00:00"),
+                                         *[_issue(200 + i, title=f"굴림 {i}") for i in range(5)]], kids={5: [_kid(7)], 30: [_kid(31)]}), token="T")
+        lists = {"5,30": listed(1, 2), "30,5": listed(2, 1)}
+        lst = lists["5,30"]
+        page = re.sub(r'<div class="wf-list lite".*?(?=<aside class="wf-detail")', lambda _m: lst + fv.FOLD_OPEN_JS,
                       inline_assets(fv.render_page("T", now=NOW)), count=1, flags=re.S)
     assert 'data-pinsort' in lst and 'data-rel-of="5"' in lst and 'data-rel-of="30"' in lst
-    (tmp_path / "p.json").write_text(json.dumps({"page": page, "list": lst}), encoding="utf-8")
+    (tmp_path / "p.json").write_text(json.dumps({"page": page, "lists": lists}), encoding="utf-8")
     js = tmp_path / "s.mjs"
     js.write_text(_PIN_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
     p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got["open"] is True, "고정한 묶음이 접힌 채 그려졌다"
     assert got["before"]["seq"] == ["issue-5", "rel-5", "issue-30", "rel-30"], got
+    assert lists["30,5"].index('data-key="issue-30"') < lists["30,5"].index('data-key="issue-5"')
     assert got["down"]["seq"] == ["issue-30", "rel-30", "issue-5", "rel-5"], got
     assert got["down"]["posts"] == ["/issues/pin-order"], got
     assert got["down"]["st"][ "5"] == {"shown": True, "after": "issue-5", "exp": "true"}, got

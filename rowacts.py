@@ -5,12 +5,14 @@
 두지 않는다). 읽고 정할 일(결정 답하기, 다시 띄우기)은 넣지 않는다 — 판과 이슈 화면의 몫이다.
 
 이 모듈은 어느 목록이 부르는지 모른다. 행의 사실은 부르는 쪽이 준다."""
+import driver
 import ui
 
 NAME = "동작"
 TIP = "동작 — 이 목록에서 바로 한다 (.)"
 GIVE = "맡기기"
 GIVE_TIP = "세션 하나를 띄워 클로드에게 맡긴다 — 10초 안에 되돌릴 수 있다"
+GIVE_TIP_SESSION = "세션 하나를 띄워 맡긴다 — 10초 안에 되돌릴 수 있다"
 
 # (열쇠, 아이콘, 글, 오른쪽 덧글) — 이 차례가 화면의 차례다. 글과 덧글이 행마다 갈리는 줄(고정, 맡기기, 다시 챙길 날, 나중에)은 스크립트가
 # 행의 값(`data-pin`·`data-size`·`data-day`·`data-until`)으로 바꾼다
@@ -71,7 +73,8 @@ def cell(iid, place, *, was="open", closed=False, give=False, report="", pinned=
 def give_button(iid):
     """행에 보이는 「맡기기」 — 「바로 맡길 수 있음」 행만 단다(결정 20619.7: 파란 글자, 테두리와 면 없음). 누르면 행의 숨은 `.dlg-give` 폼이
     나가 지금의 10초 유예를 그대로 탄다(`web/rowacts.js`)."""
-    return f'<button type="button" class="ra-g" data-ra-give aria-label="#{int(iid)} {GIVE}"{ui.tip(GIVE_TIP)}>{GIVE}</button>'
+    tip = GIVE_TIP if driver.uses_claude() else GIVE_TIP_SESSION
+    return f'<button type="button" class="ra-g" data-ra-give aria-label="#{int(iid)} {GIVE}"{ui.tip(tip)}>{GIVE}</button>'
 
 
 def side_lines(iid, token, back, *, was="open", pinned=False, wwas=""):

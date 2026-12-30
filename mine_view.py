@@ -234,7 +234,7 @@ def row_html(row, *, token="", today=None, now=None, sec=None, pin=False):
             f"{' data-mw-row' if weekly else ''} data-mv='{mv}' data-go-info=\"{info}\"{lp}{pin_attr}>"
             f'{hdl}<a class="wf-go" href="{ui.esc(ui.addr(flow_view.row_href(row)))}" data-nav-main title="{ui.esc(full)}">'
             f'<span class="wf-ic">{_mark(it, today)}</span>'
-            f'<span class="wf-t" data-lp-t data-wd-name><span class="id">#{iid}</span> {ui.esc(row["title"])}</span>'
+            f'<span class="wf-t" data-lp-t data-wd-name><span class="id">#{iid}</span> {ui.driver_mark(row.get("drv"))}{ui.esc(row["title"])}</span>'
             f'<span class="mb-l2"><span class="mb-wt">{when}<span class="mb-tail" data-lp-m>{tail}</span></span>{pj}</span>'
             f'{flow_view.said_html(row.get("said"))}</a>'
             f'{_last(it, open_)}{acts}{_memo(it, token, open_, flow_view._iss_state(row) or "open")}{sheet}</div>')

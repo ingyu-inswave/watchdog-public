@@ -597,4 +597,5 @@ def test_one_pc_writes_nothing_new(conn, area, monkeypatch):  # noqa: F811
     showreg.list_rows(conn, tracker._now())
     showreg.off(conn, row["key"])
     conn.set_trace_callback(None)
-    assert len([s for s in said if " show " in s]) == 3 and files() == []
+    # 지울 때가 된 행 찾기(이슈 #20827)·지우기·나열·끄기
+    assert len([s for s in said if " show " in s]) == 4 and files() == []

@@ -33,6 +33,10 @@ MOVED = ("SUBMIT_GUARD_JS", "SCROLL_KEEP_JS", "FRAG_JS", "CODE_JS",
 
 # 스타일 — 이름이 `_JS` 꼴이 아니라 파일 이름을 따로 적는다(#738).
 STYLES = {"CSS": "shell.css",
+          "GRAPHKIT_CSS": "graphkit.css",       # 이슈 #20806 — 이슈 그림 화면들의 바탕(그 화면만 싣는 따로 자산)
+          "STUCK_CSS": "stuck.css",             # 이슈 #20795 — 「막힌 이슈」(그 화면만 싣는다)
+          "AROUND_CSS": "around.css",           # 이슈 #20806 — 「이슈 둘레」(그 화면만 싣는 따로 자산)
+          "RIVER_CSS": "river.css",             # 이슈 #20806 — 「최근 2주」(그 화면만 싣는 따로 자산)
           "SECRETGATE_CSS": "secretgate.css",   # 이슈 #20765 — 비밀값으로 보여 막힌 알림(셸 CSS 뒤에 붙는다)
           "MARK_FLOAT_CSS": "mark_float.css",   # 이슈 #1132 — 셸 밖 별도 창 마킹(ui.mark_float 가 인라인)
           "GATELOG_CSS": "gatelog.css",         # 이슈 #1328 — 게이트 로그 보기(merge_gate_view 가 인라인)
@@ -44,6 +48,9 @@ STYLES = {"CSS": "shell.css",
           "MYMENU_CSS": "mymenu.css",           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
           "DASHBOARD_CSS": "dashboard.css",     # 이슈 #2386 — 대시보드 화면(dashboard_page 가 인라인)
           "USAGE_CSS": "usage.css",             # 이슈 #20436 — 토큰 사용량 화면(usage_page 가 인라인)
+          "NAMEFORM_CSS": "nameform.css",       # 이슈 #20796 — 고객 이름 폼(고객 화면과 /assist/meet 이 인라인)
+          "CUSTOMER_CSS": "customer.css",       # 이슈 #20796 — 고객 하나의 화면(customer_page 가 인라인)
+          "CUPAN_CSS": "cupan.css",             # 이슈 #20796 — 고객을 고르는 판(고객 화면과 customer_doors.assets 가 싣는다)
           "PACE_CSS": "pace.css",               # 이슈 #20511 판 2 — 처리량 판(사용량 화면·한도 화면 줄이 인라인)
           "REPOS_CSS": "repos.css",             # 이슈 #20028 — 저장소 화면(repos_page 가 인라인)
           "RULES_CSS": "rules.css",             # 이슈 #20293 — 규칙 화면(rules_page 가 인라인)
@@ -51,11 +58,13 @@ STYLES = {"CSS": "shell.css",
           "BATCH_CSS": "batch.css",             # 이슈 #2310 판 2 — 배치 화면(batch.render_page 가 인라인)
           "TEAMPANEL_CSS": "teampanel.css",     # 이슈 #20622 — 거는 판(설정·내 메뉴 고치기의 팀 관리자 화면이 인라인)
           "SETTINGS_CSS": "settings.css",       # 이슈 #2310 판 2 — 설정 화면(settings_page.render_page 가 인라인)
+          "PROOF_ASK_CSS": "proof_ask.css",     # 이슈 #20731 — 확인자 띄우기 화면(proof_page 가 인라인)
           "REPOPICK_CSS": "repopick.css",       # 이슈 #20028 판 2 — 저장소 고르기 공용 부품(쓰는 화면이 인라인)
           "IDHEAD_CSS": "idhead.css",           # 이슈 #2309 — 이슈 상세 머리(issues.render_issue_detail 이 인라인)
           "IDINFO_CSS": "idinfo.css",           # 이슈 #20621 — 이슈 상세 정보 면의 칸(issues.render_issue_detail 이 인라인)
           "IDVALS_CSS": "idvals.css",           # 이슈 #20621 — 꼬리 줄 값 단추와 고르는 판(issues.render_issue_detail 이 인라인)
           "ASKCARD_CSS": "askcard.css",         # 이슈 #20494 판 2 — 팀원 요청 카드(askcard 가 인라인, 이슈 상세 첫머리)
+          "SETTLED_CSS": "settled.css",         # 이슈 #20794 — 저녁 한 장 「세션이 정한 것」(decisions.render_page 가 그 보기에만 인라인)
           "FIELD_CSS": "field.css",             # 이슈 #20028 판 2 — 기술지원 시작(fieldstart 가 인라인)
           "MQ_CSS": "mq.css",                   # 이슈 #2413 — 머지 큐 화면(merge_queue.render_page 가 인라인)
           "LINE_CSS": "line.css",               # 이슈 #2669 — 무거운 시험 줄(merge_queue.render_page 가 인라인)
@@ -86,6 +95,12 @@ STYLES = {"CSS": "shell.css",
           "STAGE_CSS": "stage.css"}             # 이슈 #20200 판 2 — 폰 단계 이동(칸 문서·껍데기만 싣는 자산)
 
 ADDED = (
+    "GRAPHKIT_JS",       # 이슈 #20806 — 이슈 그림 화면들의 바탕(그 화면만 싣는 따로 자산)
+    "AROUND_LAYOUT_JS",  # 이슈 #20806 — 「이슈 둘레」 그림의 셈(그 화면만 싣는 따로 자산)
+    "RIVER_LAYOUT_JS",   # 이슈 #20806 — 「최근 2주」 그림의 셈(그 화면만 싣는 따로 자산)
+    "RIVER_JS",          # 이슈 #20806 — 「최근 2주」 화면(그 화면만 싣는 따로 자산)
+    "STUCK_JS",          # 이슈 #20795 — 「막힌 이슈」 화면(그 화면만 싣는 따로 자산)
+    "AROUND_JS",         # 이슈 #20806 — 「이슈 둘레」 화면(그 화면만 싣는 따로 자산)
     "KEEP_JS",           # 이슈 #20683 — 쓰던 글을 이 기기에 남기는 조각(`window.wdKeep`)
     "LOADSTRIP_JS",      # 이슈 #20769 — 폰 맨 위·맨 아래의 부하 띠(셸 번들, 단계 껍데기는 따로 자산)
     "FABLOAD_JS",        # 이슈 #20679 — 폰 ＋ 단추의 타워 부하(고리·낱말)
@@ -107,6 +122,7 @@ ADDED = (
     "WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적
          "SESSIONCHAT_JS",      # 이슈 #769 — 이슈 화면 세션 대화 패널
+         "DRAFTSYNC_JS",        # 이슈 #20783 — 쓰던 글을 기기 사이에 잇기(SESSIONCHAT_JS 앞 인라인)
          "SENTACT_JS",          # 이슈 #20705 — 보낸 글의 취소·멈춤·다시 쓰기(SESSIONCHAT_JS 앞 인라인)
          "BUSY_JS",             # 이슈 #20026 — 대화 화면 「작업 중」 판정(순수 함수, SESSIONCHAT_JS 앞 인라인)
          "TALKBG_JS",           # 이슈 #20124 — 대화 화면 백그라운드 작업(목록 차례·세기·글의 순수 함수, BUSY_JS 뒤 인라인)
@@ -130,6 +146,9 @@ ADDED = (
          "CODELAND_JS",         # 이슈 #2310 — 코드 첫 화면 폰(팀원·기준 브랜치 행을 누르면 상세 시트)
          "BATCH_JS",            # 이슈 #2310 판 2 — 배치 화면(스위치 10초 되돌리기·폰 상세 시트)
          "BATCHTEAM_JS",        # 이슈 #20223 판 3 — 배치 화면 팀 주기 작업(지난 실행 그리기·간격 안내, BATCH_JS 뒤 인라인)
+         "NAMEFORM_JS",       # 이슈 #20796 — 고객 이름 폼의 칩과 되묻기
+         "CUPAN_JS", "CUPICK_JS",      # 이슈 #20796 — 고객을 고르는 판의 몸통과 다른 화면의 「고객 고치기」
+         "CUSTOMER_JS",       # 이슈 #20796 — 고객 하나의 화면: 펴기·거르기·더 보기·조각 갈기
          "PACE_JS",           # 이슈 #20511 판 2 — 처리량 판·단계 고르기·키 t·길게 누르기
          "SETTINGS_JS",         # 이슈 #2310 판 2 — 설정 화면(바뀐 항목 셈·바닥 저장 줄)
          "SETTINGSFIND_JS",     # 이슈 #20485 6-1 — 설정 화면 필터 엔진(맞춤 차례·절 목록과 절 판·착지, SETTINGS_JS 앞 인라인)
@@ -157,6 +176,7 @@ ADDED = (
          "PLAINROW_JS",         # 이슈 #20544 — 대화 목록 행의 메뉴·밀기·키
          "REPOPICK_JS",         # 이슈 #20028 판 2 — 이슈의 저장소 고르기(누르면 저장·다시 그리기·되돌리기)
          "REPOPANEL_JS",        # 이슈 #20179 판 5 작업 3 — 「안 정함」 정리 칸의 고르는 판(데스크톱 행 아래 판·폰 시트·고르면 다음으로·Ctrl z)
+         "SEESEC_JS",           # 이슈 #20839 — 결정 카드의 「볼 것」을 제자리에서 펼치기(셸 묶음)
          "IDHEAD_JS",           # 이슈 #2309 — 이슈 상세 설정 시트(고르면 저장·되돌리기)·⋯·본문 펼치기
          "IDVALS_JS",           # 이슈 #20621 판 2 — 꼬리 줄에서 값 바꾸기(고르는 판·저장·되돌리기·못 바꾼 까닭)
          "FIELD_JS",            # 이슈 #20028 판 2 — 기술지원 시작의 안내 칸과 되말하는 단추
@@ -171,11 +191,14 @@ ADDED = (
          "TALKRELAY_JS",        # 이슈 #20300 — 새 세션으로 넘어가기(확인 칸·미리 보기·넘기기 POST·강제 이음매 인계문)
          "TALKMINE_JS",         # 이슈 #20071 — 대화 면 내 글 오가기(순수 판단·오가기 줄·가리킴·넓은 창 단추)
          "TALKSCHED_JS",        # 이슈 #20289 — 대화 면 「보내는 때」 메뉴·예약·임시저장
+         "TALKREC_JS",          # 이슈 #20347 — 음성 메시지 녹음·기기 보관·올리기·말풍선 조작
+         "TALKVOICE_JS",        # 이슈 #20349 — 음성 대화(고리·들려주기·모드 줄)
          "TALKFIND_JS",         # 이슈 #20301 — 대화 면 「이 대화에서 찾기」(순수 판단·찾기 판·찾은 곳 오가기·낱말 칠)
          "TALKDRAWER_JS",       # 이슈 #20071 — 대화 면 ＋ 서랍 순서 바꾸기(순수 차례·끌기·고르기·글쇠·옮길 때마다 저장)
          "TALKWAKE_JS",         # 이슈 #20125 — 대화 면을 보는 동안 폰 화면 켜 두기(서랍 칸·기기 기억)
          "TALKFOCUS_JS",        # 이슈 #20741 — 대화 집중 보기(들고 나기·아래 줄·뒤로·읽던 자리)
          "TALKMEDIA_JS",        # 이슈 #2245 판 3 — 대화 면 그림 덮개(넘기기·키우기·닫기)·영상 음성 제자리 재생
+         "SETTLED_JS",          # 이슈 #20794 — 저녁 한 장의 판·뒤집기 10초 유예·떠날 때 beacon·본 것
          "DECCARD_JS",          # 이슈 #2403 — 대화 면 결정 카드(펴기·넘기기·갈래·글·파일 답·10초 되돌리기·XHR 올리기)
          "DECSEND_JS",          # 이슈 #2403 판 2 — 결정 그림 답 보내기 공용(XHR multipart·받아짐 판정·열림 확인·실패 글)
          "GATELOG_JS",          # 이슈 #1328 — 게이트 로그 보기(덧붙임 받기·따라가기)
@@ -371,10 +394,11 @@ def test_web_js_parses():
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — web/*.js 문법 검사를 건너뛴다")
-    for fn in _web_files():
-        p = subprocess.run([node, "--check", os.path.join(WEB, fn)],
-                           capture_output=True, text=True)
-        assert p.returncode == 0, (fn, p.stderr)
+    # 파일마다 `node --check` 를 띄우면 CPU 18초다(이슈 #20816) — 한 node 가 다 읽는다. 돌리지는 않는다.
+    js = ("const vm=require('vm'),fs=require('fs');for(const f of process.argv.slice(1)){"
+          "try{new vm.Script(fs.readFileSync(f,'utf8'),{filename:f})}catch(e){console.log(f+' '+e.stack);process.exitCode=1}}")
+    p = subprocess.run([node, "-e", js, *(os.path.join(WEB, fn) for fn in _web_files())], capture_output=True, text=True)
+    assert p.returncode == 0 and not p.stdout, p.stdout + p.stderr
 
 
 # ── 배포가 web/ 를 싣는다 ───────────────────────────────────────────────

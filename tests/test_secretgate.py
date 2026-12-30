@@ -165,7 +165,7 @@ def test_no_line_without_a_route():
 
 def test_lines_do_not_disagree():
     for p in _hand_paths() | _route_paths():
-        if p not in g._LITERAL:
+        if p not in g._LITERAL and g.classify(p) != g.SELF_WHY:      # 스스로 훑는 초안의 길은 앞줄이라 `/issues/<id>/talk/<op>` 를 이긴다(#20783)
             assert len({why for rx, why in g._SHAPED if rx.fullmatch(p)}) <= 1, p
 
 

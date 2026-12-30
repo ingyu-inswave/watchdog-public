@@ -199,11 +199,12 @@ def test_g2_9_all_view_speaks_korean_not_identifiers():
     assert decisions.ANSWERED_BY_LABEL["backfill"] == "옛 로그"
 
 
-def test_g2_9_revert_rows_use_the_same_labels():
+def test_g2_9_evening_sheet_uses_the_same_labels():
+    """저녁 한 장의 판 머리 — 답이 없어 제안대로 된 것은 누가 정했는지 말한다(세션이 정한 것은 묶음 이름이 말한다)."""
     _answered(("default-auto", "session-default", "session-decided"))
     html = decisions.render_page("tok", {"f": ["revert"]})
-    for by in ("default-auto", "session-default", "session-decided"):
-        assert f"· {decisions.ANSWERED_BY_LABEL[by]})" in html, by
+    for by in ("default-auto", "session-default"):
+        assert f"<span>{decisions.ANSWERED_BY_LABEL[by]}</span>" in html, by
 
 
 def test_g2_9_answer_log_suffix_is_unchanged():

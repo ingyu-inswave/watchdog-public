@@ -657,16 +657,16 @@ def test_net4_nav_icons_are_left_out_only_when_nothing_else_uses_them():
 # (`<상수 테이블>` 은 튜플·딕트 값이라 정규식이 못 보는 자리의 가짜 항목). 개인 플러그인은 목록에 안 든다 — 개인 묶음이 없는 체크아웃에서도
 # 같은 결과여야 해서 `personal_root=""` 로 잰다.
 ONE_MEANING = {
-    "call_split": ("결정", ["<상수 테이블>", "decision_panel.py", "next_view.py", "statusbar.py", "talkview.py", "web/keys.js"]),
+    "call_split": ("결정", ["<상수 테이블>", "decision_panel.py", "next_view.py", "settled_page.py", "statusbar.py", "talkview.py", "web/keys.js"]),
     "account_tree": ("머지 큐", ["<상수 테이블>", "codestage_view.py", "flow_view.py", "merge_queue.py", "next_view.py", "sessionchat.py", "statusbar.py"]),
-    "tag": ("이슈 번호(#)", ["<상수 테이블>"]),
+    "tag": ("이슈 번호(#)", ["<상수 테이블>", "customer_page.py"]),
     "sync": ("맞추기(갱신·끊김·불러오는 중)", ["issues.py", "line_view.py", "merge_band.py", "merge_rows_view.py", "sessionchat.py", "statusbar.py",
                                               "team_page.py", "web/sessionchat.js", "web/talkbg.js"]),
     "vertical_align_top": ("화면 맨 위로", ["ui.py"]),
     "update": ("업데이트 확인", ["<상수 테이블>", "batch.py", "update_page.py"]),
     "arrow_back": ("돌아가기", ["<상수 테이블>", "console.py", "docs_page.py", "merge_gate_view.py", "repos_steps.py", "retention_clean_page.py",
                                "share_page.py", "talkview.py", "web/idvals.js", "web/searchwin.js", "web/sessionchat.js"]),
-    "arrow_downward": ("아래로(찾은 곳·내 글 사이 내리기)", ["stageshell.py", "web/sessionchat.js", "web/talkfind.js", "web/talkmine.js"]),
+    "arrow_downward": ("아래로(찾은 곳·내 글 사이 내리기)", ["stageshell.py", "web/around.js", "web/sessionchat.js", "web/talkfind.js", "web/talkmine.js"]),
     "hourglass_top": ("기다리는 중·하는 중", ["<상수 테이블>", "batch.py", "issue_summary.py", "next_view.py", "plugins/dbbench/web/dbbench.js",
                                             "plugins/gitbench/web/gitbench.js", "plugins/meetings/meetings.py", "plugins/meetings/memos.py", "plugins/meetings/thoughts_page.py",
                                             "retention_clean_page.py", "talklist.py", "update_page.py", "usage_page.py", "web/mark.js",
@@ -677,7 +677,7 @@ ONE_MEANING = {
     "lock_open": ("권한 승인", ["statusbar.py"]),
     "build": ("도구·셸 작업", ["sessionchat.py", "talkview.py", "web/talkbg.js", "web/talkfind.js"]),
     "replay": ("다시 하기(재시도·다시 보내기)", ["flow_view.py", "merge_band.py", "next_view.py", "team_page.py", "web/herask.js",
-                                          "plugins/meetings/web/thoughts.js"]),
+                                          "chatstt_view.py", "web/talkrec.js", "plugins/meetings/web/thoughts.js"]),
     "format_list_bulleted": ("목록으로·목록 보기", ["flow_view.py", "plugins/google/chat.py", "projects.py"]),
 }
 

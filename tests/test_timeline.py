@@ -671,7 +671,7 @@ def test_detail_decision_card_answers_return_to_the_detail():
 
 # ── 뒷정리 가르기(이슈 #20621 작업 2) ──────────────────────────────────────
 
-CLEANUP = ("[워크트리 정리]", "[워크트리 보관]", "[워크트리 프로세스]", "[push]", "[배포]", "[커밋 기록]", "[머지 대기]",
+CLEANUP = ("[워크트리 정리]", "[워크트리 보관]", "[워크트리 프로세스]", "[push]", "[배포]", "[배포 대기]", "[커밋 기록]", "[머지 대기]",
            "[머지 완료]", "[머지 재개]", "[머지 큐 정지 자동 해제]", "[인계 잠금]", "[발사 옵션]", "[결정 재개]",
            "[결정 재개 표식]", "[위임 풀림]", "[리포트 생략]", "[합격선 종료]")
 
@@ -684,7 +684,7 @@ def _rd(kind, at="2026-12-17T10:00:00"):
     return {"kind": kind, "at": at, "round": 1, "row": {}, "rows": []}
 
 
-def test_cleanup_tags_are_the_seventeen_and_each_folds():
+def test_cleanup_tags_are_the_eighteen_and_each_folds():
     assert timeline.CLEANUP_TAGS == CLEANUP and timeline.CLEANUP_KINDS == ("round", "round_end")
     for tag in CLEANUP:
         assert timeline.is_cleanup(_lg(f"{tag} 본문")), tag

@@ -630,8 +630,8 @@ def _decision_body(st, ctx):
     did = dec.get("id")
     import decisions    # 함수 안 — decisions 는 결정 화면 전부를 싣는다
     opts = _opts(dec)
-    secret = tracker.is_secret_opts(opts)       # 비밀값 카드는 보기 글을 뺀 까닭과 값 넣는 화면 링크만 낸다(이슈 #20726)
-    text = decisions.secret_why(dec) if secret else dec.get("body") or ""
+    paged = tracker.is_page_opts(opts)          # 제 화면이 있는 카드는 보기 글을 뺀 까닭과 그 화면의 링크만 낸다(이슈 #20726)
+    text = decisions.page_why(dec) if paged else dec.get("body") or ""
     body = f'<p class="sl-one">{ui.esc(text)}</p>' if text else ""
     if st["state"] != "w":
         ans = dec.get("answer") or ""
@@ -640,9 +640,9 @@ def _decision_body(st, ctx):
     keep = (ui.hidden("token", ctx["token"]) + ui.hidden("back", "sessions")
             + ui.hidden("s", ctx["key"]) + ui.hidden("step", str(st["i"])))
     action = f"/decisions/{int(did)}/answer"
-    if secret:
+    if paged:
         return (f'<div class="sl-dec"><p class="sl-q">{ui.esc(dec.get("title") or "")}</p>{body}'
-                f'{decisions.secret_go(did, "btn primary")}<p class="sl-note">{decisions.SECRET_NOTE}</p></div>' + _links(st["links"]))
+                f'{decisions.page_go(dec, "btn primary")}<p class="sl-note">{decisions.page_note(dec)}</p></div>' + _links(st["links"]))
     approve = tracker.is_approve_opts(opts)     # 승인 카드의 둘째 보기는 답 단추가 아니라 글 칸으로 간다(이슈 #20611)
     forms = "".join(decisions.fix_link(f"slfix{int(did)}", "sl-opt") if approve and n == 2 else
                     _opt_form(action, keep, n, label) for n, label in enumerate(opts, 1))
@@ -699,7 +699,7 @@ def _step_li(st, ctx):
     mid = ' <span class="sl-tag">중간에 생김</span>' if st.get("mid") else ""
     tag = f' <span class="sl-tag">{ui.esc(st["tag"])}</span>' if st.get("tag") else ""
     cls = f'sl-st {ui.esc(st["state"])}' + (" open" if open_ else "")
-    return (f'<li class="{cls}" data-i="{int(st["i"])}"><span class="sl-ic" aria-hidden="true"></span>'
+    return (f'<li class="{cls}" data-i="{int(st["i"])}" tabindex="0" aria-expanded="{"true" if open_ else "false"}"><span class="sl-ic" aria-hidden="true"></span>'
             f'<span class="sl-nm"><span class="sl-nt">{ui.esc(st["name"])}</span>{mid}{tag}</span>'
             f'<span class="sl-wh">{ui.esc(_hm(st.get("at") or ""))}</span>'
             f'<div class="sl-sb"{"" if open_ else " hidden"}>{inner}</div></li>')

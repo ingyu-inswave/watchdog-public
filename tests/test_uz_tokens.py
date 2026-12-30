@@ -60,6 +60,7 @@ ALLOW = {
     ("door_page.py", "*"): "독립 문서 — 등록 안 한 기기가 보는 화면(이슈 #20757), 셸과 `:root` 를 안 싣는다(판단 22)",
     ("decision_graph.py", "*"): "결과 리포트 조각 — diff-report 가 API 로 받아 리포트 HTML 에 싣는다(리포트 CSP, 뿌리 `--uz` 없음, 판 밖)",
     ("issue_report_view.py", "*"): "결과 리포트 HTML 에 끼우는 열람 바·형제 안내 — 리포트 문서는 판 밖(판단 22)",
+    ("boxreport.py", "*"): "API 세션 리포트의 확인 띠 — 저장본 맨 앞에 적혀 셸 밖에서도 열린다, 위 열람 바와 같은 자리",
     ("docs_page.py", "[style]"): "독립 문서 — /docs 묶음의 독립 .html 에 끼우는 위 바(셸 CSS·뿌리 값 없는 창, 21절·판단 22)",
     ("mdrender.py", "[decl]"): "메일 — `email=True` 표 인라인 꼴(메일 클라이언트엔 콘솔 CSS·변수가 없다)",
     ("plugins/meetings/share.py", "[style]"): "메일 — 회의록 공유 메일 본문 감싸개",
@@ -257,7 +258,7 @@ FRAMES_WITH_SIZE = {
 }
 FRAMES_OWN_SIZE = ("body.desk", "body.stage-shell", "footer.sb", ".toast", ".tipbox", "[data-tip]::after", ".hkhint",
                    ".hkwhich", ".hkline", ".secbtn", ".secwin", ".secpk", ".sw-foot", ".tk-lp.tk-lpb", ".navpick", ".slotnote")
-TALK_FLOW = ("#sessionchat.talk>.sc-body", "#sessionchat.talk>.tk-pend", "#sessionchat.talk .sc-decslot",
+TALK_FLOW = ("#sessionchat.talk>.sc-body", "#sessionchat.talk>.tk-pend", "#sessionchat.talk>.tk-vpend", "#sessionchat.talk .sc-decslot",
              "#sessionchat.talk .dc-outs", "#sessionchat.talk .tk-dec")
 
 

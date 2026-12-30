@@ -749,6 +749,23 @@ def test_token_file_removed_while_up_closes_link_and_stops(env):
     assert fs.attempts == n
 
 
+def test_token_removed_right_after_up_is_still_noticed(env, monkeypatch):
+    """`up` 을 알린 바로 그 순간 토큰이 지워져도 알아챈다 — 견줄 지문은 맞잡을 때 쓴 토큰의 것이다. 파일을 다시 읽어 잡으면
+    지워진 뒤의 값이 기준이 되어 끝내 못 본다(이슈 #20816, 게이트에서 위 시험이 이렇게 졌다)."""
+    real = relay_client.RelayClient._set
+
+    def _set(self, state, **kw):
+        real(self, state, **kw)
+        if state == "up":
+            env.token = None
+    monkeypatch.setattr(relay_client.RelayClient, "_set", _set)
+    fs = env.fake_server()
+    env.set(True)
+    c = env.start()
+    assert fs.link().closed.wait(5)
+    assert state_is(c, "token_refused"), c.status()
+
+
 def test_server_401_halts_until_token_changes(env):
     fs = env.fake_server(reject=(401, "unauthorized", {}))
     env.set(True)

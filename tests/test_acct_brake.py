@@ -82,7 +82,7 @@ def _parked_trace(conn, iid):
 def test_park_with_unserializable_detail_writes_nothing(conn):
     """detail 이 JSON 에 안 실리면 쓰기 앞에서 False — 표식·로그·사건 어느 것도 없다(예외도 안 올린다)."""
     iid = _issue(conn, state="doing")
-    assert issues._park_acct(conn, iid, "계정 여유가 없다", {"wake": object()}) is False
+    assert issues._park_acct(conn, iid, "계정 여유가 없다", {"wake": object()}) is None
     assert _parked_trace(conn, iid) == (False, [], [])
 
 
@@ -95,7 +95,7 @@ def test_park_db_error_on_event_rolls_back_the_mark(conn, monkeypatch):
     def _boom(*a, **k):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(tracker, "add_event", _boom)
-    assert issues._park_acct(conn, iid, "계정 여유가 없다", {"by": "own"}) is False
+    assert issues._park_acct(conn, iid, "계정 여유가 없다", {"by": "own"}) is None
     assert _parked_trace(conn, iid) == (False, [], [])
     monkeypatch.setattr(tracker, "add_event", real)     # undo() 는 시험 격리까지 되돌린다 — 이 하나만
     assert issues._park_acct(conn, iid, "계정 여유가 없다", {"by": "own"}) is True   # 되돌린 뒤 다음 tick 은 맡긴다
@@ -344,6 +344,8 @@ def test_resume_fail_head_is_counted_as_a_launch_miss():
     import pan_check
     assert batch.ACCT_RESUME_FAIL_HEAD in pan_check.LAUNCH_MISS_HEADS
     assert batch.ACCT_RESUME_FAIL_HEAD in next_view.AUTO_MISS_HEADS
+    slot = batch._resume_head({"tags": tracker.WAIT_API_TAG}, batch.ACCT_RESUME_FAIL_HEAD)
+    assert slot == "[API 자리 재개 실패]" and slot in pan_check.LAUNCH_MISS_HEADS and slot in next_view.AUTO_MISS_HEADS
 
 
 def test_pan_date_resume_marks_the_pan_woken(conn, fired):

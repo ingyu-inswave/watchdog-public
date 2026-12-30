@@ -1,4 +1,5 @@
-"""전체 시험 막이(이슈 #20708) — 같은 이슈가 24시간 안에 다시 부르는 관제소 전체 시험에 까닭을 묻는 `PreToolUse(Bash)` 판정.
+"""전체 시험 막이(이슈 #20708) — 같은 이슈가 24시간 안에 다시 부르거나 머지 게이트가 어차피 돌 관제소 전체 시험(이슈 #20816)에 까닭을 묻는
+`PreToolUse(Bash)` 판정.
 
 부르는 곳은 `hooks/worktree-archive-guard.py` 의 `main` 이다. 세는 것과 판정(`pass`·`ask`·`tell`)은 관제소의
 `POST /api/pcs/full-ask` 가 하고, 여기는 명령 글이 전체 시험인지 가르고 답을 훅 출력으로 바꾸기만 한다. 모든 세션의
@@ -147,11 +148,29 @@ def why_of(cmd):
 
 def _text(answer, env):
     """`ask`·`tell` 답 → 세션에게 줄 글. 답이 깨졌으면 예외다(부르는 쪽이 통과시킨다)."""
-    issue, last = answer["issue"], answer["runs"][-1]
+    issue = answer["issue"]
     if not isinstance(issue, int):
         raise ValueError("issue")
     tree = wdtree.tree(env)
     bin_ = os.path.join(tree, "bin") if tree else "<watchdog>/bin"
+    if not answer["runs"] and answer.get("after"):      # 게이트는 짧은 점검만 돌고 전체 시험은 머지 뒤다(설정 `gate.full_when`)
+        return (
+            f"Blocked: this same full suite runs on main right after this branch is merged ({answer['gate']}), and the console "
+            "deploy waits for its result. Running it here first runs it twice.\n"
+            f"- Run the tests of what you changed plus the short check ({bin_}/claude-test --only precheck), then register with "
+            f"{bin_}/merge-request. The merge gate runs only the short check; if main goes red after the merge, a fix issue opens "
+            "and the deploy stays stopped unless every failure is blamed on another merge.\n"
+            "- If the whole suite really has to run before registering, prefix the same command with "
+            "WATCHDOG_FULL_WHY='<one sentence saying why, at least 10 characters>' .")
+    if not answer["runs"]:
+        return (
+            f"Blocked: the merge gate runs this same full suite on this branch as soon as it is registered ({answer['gate']}). "
+            "Running it here first runs it twice.\n"
+            f"- Run the tests of what you changed plus the short check ({bin_}/claude-test --only precheck), then register with "
+            f"{bin_}/merge-request. If the gate goes red it names the failed tests and the queue moves on.\n"
+            "- If the whole suite really has to run before registering, prefix the same command with "
+            "WATCHDOG_FULL_WHY='<one sentence saying why, at least 10 characters>' .")
+    last = answer["runs"][-1]
     return (
         f"Blocked: issue #{issue} already finished a full test run in the last 24 hours ({last['ended'][5:16].replace('T', ' ')}, {last['mins']} min, "
         f"rc={last['rc']}). The full suite belongs to the merge gate and the 3-hourly main check; a session runs the "

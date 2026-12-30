@@ -25,8 +25,12 @@ import time
 
 import pytest
 
+from team_server import _hold_port
+
 _WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_START_TIMEOUT = 30.0
+# 멈춘 콘솔을 끊는 시한이다. 죽은 콘솔은 `wait_ready` 가 바로 잡으므로 길게 두어도 빨강이 늦지 않다. 기동은 보통 4초지만
+# CPU 를 1/4 만 받으면 40~50초라, 30초일 때는 바쁜 기계의 게이트가 졌다(이슈 #20858).
+_START_TIMEOUT = 120.0
 
 
 class _StartFailed(AssertionError):
@@ -78,10 +82,12 @@ def installed(tmp_path_factory):
     return home_dir
 
 
-def _free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+@pytest.fixture
+def port():
+    """시험이 끝날 때까지 잡아 둔 포트. 고르고 바로 놓으면 콘솔이 묶기까지의 몇 초 사이에 다른 시험의 콘솔이 같은
+    포트에 서고, 그 콘솔이 302·200 을 대신 답해 우리 로그만 빈 채 진다(이슈 #20858)."""
+    with _hold_port() as s:
+        yield s.getsockname()[1]
 
 
 def _child_env(tmp, port, *, plugins=None, token=True, host="127.0.0.1"):
@@ -176,8 +182,7 @@ class _Console:
 
 
 @pytest.mark.parametrize("plugins", [None, ""], ids=["all-on", "all-off"])
-def test_relocated_install_serves_home_and_issues(installed, tmp_path, plugins):
-    port = _free_port()
+def test_relocated_install_serves_home_and_issues(installed, tmp_path, port, plugins):
     env = _child_env(tmp_path, port, plugins=plugins)
     with _Console(installed, tmp_path, env, port) as c:
         c.wait_ready()
@@ -193,11 +198,10 @@ def test_relocated_install_serves_home_and_issues(installed, tmp_path, plugins):
 
 
 @pytest.mark.parametrize("case", ["no-token", "public-bind-no-cert"])
-def test_relocated_install_detects_refused_start(installed, tmp_path, case):
+def test_relocated_install_detects_refused_start(installed, tmp_path, port, case):
     """기동을 거부하는 설치는 위 시험의 대기(`wait_ready`)가 빨강으로 잡는다 — 그물이 무는지 잰다.
     토큰이 없거나, 루프백 밖 바인드인데 인증서가 없으면 콘솔은 바인드 전에 끝난다. 루프백 밖 주소는
     문서용 예약 대역(192.0.2.0/24)이라 실제로 열릴 일이 없다."""
-    port = _free_port()
     if case == "no-token":
         env, needle = _child_env(tmp_path, port, token=False), "토큰"
     else:

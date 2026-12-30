@@ -108,6 +108,9 @@ _BG_LINE = re.compile(r"backgrounded\s*·\s*([0-9a-f]{8})\b")
 # (g) 실측) — 그 상태는 ssh 로 뜬 무인 세션이라 아무도 답할 수 없다.
 RESUME_SID_RE = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 
+# `claude --agent` 의 값 — 정의 이름이나 `<플러그인>:<정의 이름>`
+AGENT_RE = re.compile(r"\A[a-z0-9][a-z0-9-]*(?::[a-z0-9][a-z0-9-]*)?\Z")
+
 # 이어 띄우기 cwd(이슈 #746 P50·P52) — 세션이 실제로 시작한 절대경로만 받는다.
 # 이 값은 CLI 가 낸 `claude agents --json --all` 행(`cwd`)에서 그대로 온다 —
 # 우리가 지어낸 값이 아니라 **외부 입력**이고, ssh 가 argv 를 공백으로 join 해
@@ -395,6 +398,13 @@ def finished(rows):
             if a.get("kind") == BG_KIND and a.get("state") == DONE_STATE and not a.get("pc")]
 
 
+def in_flight(job):
+    """잡 상태(`state.json` dict)에 턴이 끝난 뒤에도 남은 일이 있나 — 도는 배경 명령·subagent·모니터(`tasks`)나 줄 선 글(`queued`). 순수.
+    그 일이 끝나면 CLI 가 세션을 깨우므로, `state` 가 `done` 이어도 일을 마친 세션이 아니다(이슈 #20818)."""
+    flight = job.get("inFlight") if isinstance(job, dict) else None
+    return isinstance(flight, dict) and bool(flight.get("tasks") or flight.get("queued"))
+
+
 def is_bg_id(value):
     return bool(BG_ID_RE.match(value or ""))
 
@@ -531,7 +541,7 @@ def effort_args(effort):
 
 def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
                effort=None, skip_perms=False, perm_mode=None, resume=None,
-               extra_env=None, allow=None):
+               extra_env=None, allow=None, agent=None, sid=None):
     """발사 argv. 반환 (argv, 이름) — 이름은 display, 비면 label.
 
     argv = SSH + [wrapper, label, b64prompt, cwd, model('-'=기본), mode,
@@ -592,7 +602,10 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
     세션, 실측: 같은 번호로 이어진다). 저장된 옵션이 있는 세션에 주면 그 플래그가 이겨 사본이 뜬다.
 
     allow(이슈 #20743): once 세션에 열어 줄 허용 규칙(`Read(//자리/**)` 꼴 글의 목록). 주면 열한 번째 자리 b64allow 로 싣고
-    wrapper 가 `--settings` 의 `permissions.allow` 로 넘긴다. 비면 자리를 안 붙인다. once 가 아니면 ValueError."""
+    wrapper 가 `--settings` 의 `permissions.allow` 로 넘긴다. 비면 자리를 안 붙인다. once 가 아니면 ValueError.
+
+    agent·sid(이슈 #20731): once 세션의 `claude --agent`(에이전트 정의 이름)와 `--session-id`(전체 UUID) — 열두·열세 번째 자리다. 띄우는
+    쪽이 번호를 먼저 정해 두면 뜬 세션의 기록을 시각으로 짝짓지 않는다. 둘은 함께 주고, once 가 아니면 ValueError 다."""
     if model not in (None, "", "-") and model not in MODELS:
         raise ValueError(f"model 값이 아니다: {model!r}")
     if effort is not None and effort not in EFFORT_LEVELS:
@@ -612,6 +625,8 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
         raise ValueError("허용 규칙은 once 발사에만 싣는다")
     if allow and not (isinstance(allow, (list, tuple)) and all(isinstance(r, str) and r for r in allow)):
         raise ValueError(f"허용 규칙은 글의 목록이다: {allow!r}")
+    if (agent or sid) and (not once or resume is not None or not AGENT_RE.match(agent or "") or not RESUME_SID_RE.match(sid or "")):
+        raise ValueError(f"에이전트와 세션 번호는 once 발사에 함께 싣는다: {agent!r} {sid!r}")
     b64 = base64.b64encode(prompt.encode("utf-8")).decode("ascii")
     label = session_name(seq, prompt)
     argv = SSH + claudedirs.env_prefix() + [
@@ -625,10 +640,12 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
     if extra_env is not None:
         env_json = json.dumps(extra_env, ensure_ascii=False, separators=(",", ":"))
         argv.append(base64.b64encode(env_json.encode("utf-8")).decode("ascii"))
-    if allow:
+    if allow or agent:
         if extra_env is None:
             argv.append("-")
-        argv.append(base64.b64encode(json.dumps(list(allow), ensure_ascii=False).encode("utf-8")).decode("ascii"))
+        argv.append(base64.b64encode(json.dumps(list(allow), ensure_ascii=False).encode("utf-8")).decode("ascii") if allow else "-")
+    if agent:
+        argv += [agent, sid]
     return argv, display or label
 
 

@@ -5,6 +5,7 @@ import contextlib
 import errno
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -12,6 +13,9 @@ import time
 
 import ar_box
 import ar_conf
+import ar_day
+import ar_rest
+import ar_set
 import ar_state
 import claude_run
 import driver
@@ -22,6 +26,7 @@ KILL_SEC = 3
 # 이어달리기(`heir`) 하나의 시한. 부른 상자는 120초를 기다린다(`ar_routes` 의 `relay`). 그 안에 옛 상자의 브랜치를 가져오고(FETCH), 클론하고,
 # 띄운다. 띄우는 데 적어도 BOOT_LEAST 를 남긴다. 셋이 이 안에 안 되면 못 띄운 것이다
 HEIR_SEC, HEIR_FETCH_SEC, HEIR_BOOT_LEAST = 100, 45, 15
+WORK_END_SEC = 150              # 시한에 멈추라고 한 일꾼이 브랜치를 가져오고 끝나기를 기다리는 시간. 턴은 앞의 `STOP_SEC` 안에 끊긴다
 
 
 def scope(sid):
@@ -73,6 +78,24 @@ def _gone(s, sec):
             return False
         time.sleep(0.02)
     return True
+
+
+def _wait(s, end):
+    """감독이 사라지거나 단조 시각 `end` 가 될 때까지 기다린다."""
+    if not ar_state.alive(s):
+        return
+    try:
+        fd = os.pidfd_open(s["pid"])
+    except OSError:                     # 그새 끝났거나 파일 번호가 모자란다
+        _gone(s, end - time.monotonic())
+        return
+    try:
+        if ar_state.alive(s):
+            p = select.poll()           # 콘솔의 파일 번호는 `select` 의 한도(1024)를 넘을 수 있다
+            p.register(fd, select.POLLIN)
+            p.poll(max(0, end - time.monotonic()) * 1000)
+    finally:
+        os.close(fd)
 
 
 def _close_asks(rids):
@@ -157,31 +180,108 @@ class ApiDriver:
                               heir=ar_box.Heir(box.repo, branch, head, handoff, end - HEIR_BOOT_LEAST))
         return sid, ok, why
 
-    def _start(self, sid, label, prompt, *, cwd, model, heir_of=(), end=0.0, heir=None, **opts):
+    def work(self, role, prompt, *, cwd, model=None, effort=None, sec=3600, caller="", base=None, files=""):
+        """일꾼 하나로 한 턴을 돌리고 끝날 때까지 기다린다 → `driver.Worked`. 약속은 `driver` 머리말에 있다. 이 프로세스가 죽으면 감독이 스스로
+        끝난다(`ar_super.mind`). 콘솔이 여러 스레드에서 불러도 된다."""
+        try:
+            return self._work(role, prompt, cwd=cwd, model=model, effort=effort, end=time.monotonic() + sec, sec=sec, caller=caller, base=base,
+                              files=files)
+        except Exception as e:  # noqa: BLE001 — 던지지 않는다
+            return driver.Worked(3, "", [], f"API 일꾼을 못 띄웠다 — {type(e).__name__}: {e}", "")
+
+    def _work(self, role, prompt, *, cwd, model, effort, end, sec, caller, base, files):
+        def not_up(why):
+            late = time.monotonic() > end - 1       # 클론은 1초가 안 남으면 시작하지 않는다(`ar_box._left`)
+            return driver.Worked(4 if late else 3, "", [], f"API 일꾼을 못 띄웠다 — {why}", "")
+        import ar_record            # 콘솔이 뜰 때 싣지 않는다
+        import ar_rules
+        if role not in ar_rules.ROLES:
+            return not_up(f"모르는 역할이다: {role}")
+        sid = driver.new_sid()
+        try:
+            heir = ar_box.from_base(cwd, *base, end) if base else None
+            ok, out = self._start(sid, f"일꾼 {role}", prompt, cwd=cwd, model=model, once=True, effort=effort, skip_perms=True, perm_mode=None,
+                                  work={"role": role, "caller": str(caller or "")}, end=end, heir=heir, files=files)
+        except (ar_box.BoxError, ar_conf.ConfError) as e:
+            ok, out = False, str(e)
+        if not ok:
+            return not_up(out)
+        s = ar_state.read(sid)
+        try:
+            _wait(s, end)
+            late = ar_state.alive(s)
+        finally:                        # 시한이 지났거나 기다리던 스레드가 끊겼다
+            if ar_state.alive(s):
+                with contextlib.suppress(driver.DriverError):
+                    _ask(sid, "stop", STOP_SEC)
+                _gone(s, WORK_END_SEC)
+                _kill(s)
+        try:
+            return self._worked(sid, sec, late, ar_record.final_answer)
+        except Exception as e:  # noqa: BLE001 — 일꾼은 돌았다. 안 뜬 것으로 말하면 부른 쪽이 또 띄운다
+            return driver.Worked(1, "", [], f"일꾼의 결과를 못 읽었다 — {type(e).__name__}: {e}", sid)
+
+    @staticmethod
+    def _worked(sid, sec, late, answer):
+        """끝난 일꾼의 결과. 답은 상자의 말이 아니라 기록에서 읽는다(`answer`)."""
+        s = ar_state.read(sid)
+        if "verdict" not in s and ar_box.exists(sid):       # 감독이 죽어 상자를 못 치웠다
+            import ar_super
+            with ar_state.life(sid, wait=5) as mine:
+                if mine:
+                    ar_super.put_away(sid)
+                    s = ar_state.read(sid)
+        v = s.get("verdict") or {"ok": False, "why": "일꾼의 감독이 도중에 죽었다", "server": False}
+        text = answer(ar_state.record_path(s)) or ""
+        rc, why = (0, "") if v["ok"] and text.strip() else (1, v["why"] or "답에 글이 없다")
+        if rc and late:
+            rc, why = 4, f"{sec:g}초 안에 끝나지 않아 멈췄다"
+        elif v["server"]:
+            why = f"{driver.SERVER_HEAD} — {why}"
+        kept = f"일꾼의 상자를 남겨 두었다({s['kept']}). 자리는 {ar_conf.root('box', sid)}" if s["kept"] else ""
+        return driver.Worked(rc, "" if rc else text, list(s["branches"]), ". ".join(x for x in (why, s["note"], kept) if x), sid)
+
+    def _start(self, sid, label, prompt, *, cwd, model, heir_of=(), end=0.0, heir=None, files="", **opts):
+        """`end`(단조 시각)를 주면 클론과 띄우기를 그때까지만 한다. `heir` 의 클론은 제 `until` 까지다. `files` 는 상자에 베껴 넣을 폴더다."""
         if why := why_not():
             return False, why
-        model = model or self.models().default
         if not model:
-            off = [f"{p.name}: {p.why_off}" for p in ar_conf.places()]
-            return False, "쓸 수 있는 곳이 없다 — " + (" / ".join(off) or "[plugins.apirun.places.<이름>] 을 적는다")
-        ar_conf.resolve(model)
+            m = self.models()
+            if not m.default:
+                return False, m.why
+            model = m.default
+        if why := self._shut(ar_conf.for_session(model)[0]):
+            return False, why
         now = ar_state.now_ms()
-        if not ar_state.create({
+        try:
+            made = ar_state.create({
                 "sid": sid, "name": label, "cwd": os.path.realpath(os.path.expanduser(cwd or "~")), "model": model, **opts, "phase": "boot",
                 "pid": 0, "proc_start": "", "by": [os.getpid(), ar_state.proc_start(os.getpid())], "end": "done", "status": "busy", "status_at": now, "started_at": now, "asks": {}, "oc": "",
                 "notes": [], "branches": [], "fetch_why": "", "stuck": {}, "kept": "", "note": "",
-                "heir_of": list(heir_of), "asked_back": "", "ctx_pct": 0, "ctx_told": False}):
+                "heir_of": list(heir_of), "waking": [], "given": "", "asked_back": "", "ctx_pct": 0, "ctx_told": False}, ar_set.value("api.slots"))
+        except ar_state.NoRoom as e:
+            return False, str(e)
+        if not made:
             return False, "세션 id 가 겹쳤다. 다시 띄운다"
         ok = False
         try:
-            box = ar_box.prepare(sid, cwd, *([heir] if heir else []))
+            box = ar_box.prepare(sid, cwd, **({"heir": heir} if heir else {"until": end} if end else {}))
+            if files:
+                ar_box.put_files(box, files)
             with ar_state.edit(sid) as s:
                 s["note"] = box.note
-            ok, out = _spawn(sid, prompt, False, *([max(1, end - time.monotonic())] if heir else []))
-            return ok, (out if not ok else box.note or "띄웠다")
+            ok, out = _spawn(sid, prompt, False, *([max(1, end - time.monotonic())] if end else []))
+            if not ok:
+                return ok, out
+            return ok, (ar_state.read(sid) or {}).get("note") or "띄웠다"       # 감독이 뜨며 덧붙인 것까지
         finally:
             if not ok:
                 self._forget(sid)
+
+    @staticmethod
+    def _shut(place):
+        """이 곳으로 지금 세션을 안 띄우는 까닭, 없으면 빈 글."""
+        return ar_rest.why(place.name) or ar_day.shut(place)
 
     @staticmethod
     def _forget(sid):
@@ -189,7 +289,13 @@ class ApiDriver:
         s = ar_state.read(sid)
         if s and ar_state.alive(s):
             _kill(s)
-        ar_box.discard(sid)
+        try:
+            ar_box.discard(sid)
+        except Exception as e:  # noqa: BLE001 — 자리는 놓는다. 상자와 세션 파일은 다음 감독이 치운다(`ar_super.sweep`)
+            print(f"[apirun] 못 띄운 세션 {sid[:8]} 의 상자를 못 지웠다 — {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            with contextlib.suppress(KeyError), ar_state.edit(sid) as s:
+                s["by"] = [os.getpid(), ar_state.GAVE_UP]
+            return
         ar_state.drop(sid)
 
     def resume(self, sid, prompt, cwd):
@@ -215,7 +321,16 @@ class ApiDriver:
                 continue
             if why := why_not():
                 return driver.Resumed(False, why, "", "")
-            ok, out = _spawn(sid, prompt, True)
+            try:
+                if why := self._shut(ar_conf.for_session(s["model"])[0]):
+                    raise ar_conf.ConfError(why)
+            except ar_conf.ConfError as e:
+                return driver.Resumed(False, f"API 세션을 못 이었다 — {e}", "", "")
+            try:
+                with ar_state.waking(sid, ar_set.value("api.slots")):
+                    ok, out = _spawn(sid, prompt, True)
+            except ar_state.NoRoom as e:
+                return driver.Resumed(False, f"API 세션을 못 이었다 — {e}", "", "")
             if ok:
                 return driver.Resumed(True, "이어 띄웠다", sid[:8], "")
             if out != ar_state.TAKEN:
@@ -310,17 +425,37 @@ class ApiDriver:
     def row_names(self):
         return frozenset(ar_state.recorded())
 
+    def worker_model(self):
+        """모델을 안 정한 일꾼이 쓸 모델 → `(모델, 못 쓰는 까닭)`. 안 골랐거나 못 쓰면 모델이 빈 글이다."""
+        return ar_set.helper()
+
     def short(self, system, text, *, what, model, effort, timeout):
         import ar_short             # 콘솔이 뜰 때 중계까지 싣지 않는다
         return ar_short.short(system, text, what=what, model=model, effort=effort, timeout=timeout)
 
     def models(self):
-        on = [p for p in ar_conf.places() if not p.why_off]
-        names = tuple(f"{p.name}/{m}" for p in on for m in p.models)
+        places = ar_conf.places()
+        on = [p for p in places if not p.why_off]
+        small = {p.name: why for p in on if (why := ar_conf.short_only(p))}
+        names = tuple(f"{p.name}/{m}" for p in on if p.name not in small for m in p.models)
+        got, day = ar_day.read()
+        rest = {p.name: ar_rest.why(p.name) for p in places}
+        shut = {p.name: ar_conf.off(p) or small.get(p.name) or rest[p.name] or ar_day.why(p, day) for p in places}
+        refused = {f"{p.name}/{m}": shut[p.name] for p in places if shut[p.name] for m in p.models}
+        said = {rest[p.name] or ar_day.told(day) and ar_day.why(p, day) for p in places}        # 쉬는 곳은 쉬게 한 쪽이 알렸다
+        told = frozenset(f"{p.name}/{m}" for p in places if shut[p.name] and shut[p.name] in said for m in p.models)
+        waits = frozenset(f"{p.name}/{m}" for p in on if p.name not in small and (rest[p.name] or ar_day.waits(p, day)) for m in p.models)
         efforts = tuple(dict.fromkeys(e for p in on for v in (p.efforts, *p.model_efforts.values()) for e in v))
         # 안 적은 곳의 모델도 빈 튜플로 넣는다 — 빠지면 다른 곳 단계의 합집합을 받는 것으로 읽혀, 안 고르던 effort 가 실린다
         by_model = {f"{p.name}/{m}": p.efforts_of(m) or () for p in on for m in p.models}
-        return driver.Models(names, efforts, names[0] if names else "", by_model)
+        if got is None:
+            return driver.Models(names, efforts, "", by_model, refused, ar_set.UNREAD, "", told, waits)
+        picked = got["api.place"], got["api.model"]
+        default, why = ar_set.choose(places, *picked)
+        return driver.Models(names, efforts, default, by_model, refused, why, "" if default else ar_set.choose(places, *picked, short=True)[0], told, waits)
+
+    def full(self, spare=(), ahead=0):
+        return ar_state.full(ar_set.value("api.slots"), spare, ahead)
 
     def owns(self, x):
         return bool(ar_state.sid_of(x))

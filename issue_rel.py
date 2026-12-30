@@ -234,12 +234,19 @@ def _count(work, chain):
     return f"이 일 {len(ms)}건" + (f" · 열린 {n}" if n else "")
 
 
+def _around_link(iid):
+    """머리 오른쪽 끝의 「그림으로 보기」(이슈 #20806) — 단추가 아니라 글 링크다."""
+    return (f'<span class="r"><a class="ar-go" href="{ui.base()}/issues/{iid}/around"'
+            f'{ui.tip("이 이슈가 어디서 나왔고 무엇이 남았는지 그림으로 본다")}>그림으로 보기</a></span>')
+
+
 def render(token, row, back, *, state=None, raw=None, state_err="", known=None, left_at=None, chain=(), deps=(), dep_cands=(),
-           pcands=(), req=None, open_reqs=(), minfo=None, locked=False, said=()):
+           pcands=(), req=None, open_reqs=(), minfo=None, locked=False, said=(), around=False):
     """관계 칸. 관계가 하나도 없으면 머리를 눈에서만 감추고 「관계 만들기」 한 줄이다.
 
     state·raw·state_err·known·left_at: 사슬 판정과 그 보조(`issues.render_issue_detail` 이 읽는다). req: `requirement.card_data`.
-    said: 「지금 할 일」 줄이 이름을 댄 이슈 번호(`next_view.render_head_for`)."""
+    said: 「지금 할 일」 줄이 이름을 댄 이슈 번호(`next_view.render_head_for`). around: 「그림으로 보기」를 세운다 — 관계가 하나도 없어도
+    머리가 보인다."""
     import issues
     iid, work = row["id"], issues._work_of(state)
     lines = rows(token, row, back, state=state, work=work, chain=chain, deps=deps, pcands=pcands, req=req, said=said)
@@ -249,8 +256,9 @@ def render(token, row, back, *, state=None, raw=None, state_err="", known=None, 
     bare = not (lines or folds or hint)
     tail = "" if every else issues._chain_state_lines(state, iid=iid, raw=raw, act=not coord.is_coord(row), known=known)
     count = _count(work, chain)
-    head = (f'<div class="ish{" vh" if bare else ""}"><h2 class="card-title">관계</h2>' + (f'<span class="c">{count}</span>' if count else "")
-            + '</div>')
+    hidden = " vh" if bare and not around else ""
+    head = (f'<div class="ish{hidden}"><h2 class="card-title">관계</h2>' + (f'<span class="c">{count}</span>' if count else "")
+            + (_around_link(iid) if around else "") + '</div>')
     return ('<section class="card isec rel" id="lineage" aria-label="관계">' + head + hint + lines + folds
             + edit(token, row, back, "관계 만들기" if bare else "관계 고치기", deps=deps, dep_cands=dep_cands, pcands=pcands, req=req,
                    open_reqs=open_reqs, tail=tail)

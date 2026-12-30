@@ -17,7 +17,9 @@ class TestApiContract(driver_contract.Contract):
 
     @pytest.fixture
     def d(self, monkeypatch, tmp_path):
-        yield ar_helpers.api_driver(monkeypatch, tmp_path)
+        got = ar_helpers.api_driver(monkeypatch, tmp_path)
+        ar_helpers.api_specs()
+        yield got
         ar_helpers.reap()
 
     @pytest.fixture

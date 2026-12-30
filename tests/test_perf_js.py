@@ -280,6 +280,7 @@ def test_state_words_only_when_something_needs_doing():
     assert got[1]["w"] == "CPU 모자람" and got[2]["w"] == "디스크 밀림"
     assert got[3] == {"w": "닿지 않음", "ic": "priority_high", "c": "dg", "n": "· 마지막 " + hm}
     assert got[4]["c"] == "mu" and got[4]["w"] == "닿지 않음"                                 # 가끔 켜는 PC — 위험색이 아니다
+    assert _call(f'P.stateWord({json.dumps({**_pc("a", 8, 1, state="down"), "lost": "이름 안 풀림"})}, 10)')[0]["w"] == "이름 안 풀림"
     assert got[5]["w"] == "" and got[5]["c"] == "mu"                                         # 옛 프로그램은 낱말이 아니라 줄 글로 말한다
 
 

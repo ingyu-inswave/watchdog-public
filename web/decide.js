@@ -72,12 +72,13 @@
   function apply(r,g,typing){
     var sel=g&&g.sel||null,rs=radios(r),nt=noteOf(r),fr=freeOf(r),to=fr;
     r._d=g;r._pick=sel&&(sel.sq||sel.opt)||'';r._none=!!sel&&!Object.keys(sel).length;r._file=g&&g.pic||'';
-    each(rs,function(x){x.checked=sel&&!r._pick?sel[x.name]===x.value:x.defaultChecked;});
+    each(rs,function(x){x.checked=sel&&!r._pick?S.onOf(x,sel,x.name):x.defaultChecked;});
     if(rs.length)onRadio(rs[0]);
     if(!typing){
       if(nt&&g&&(g.mode==='attach'||S.modeOf(shape(r,r._pick),{chosen:g.mode,touched:g.touched})==='attach'))to=nt;
       put(nt,'');put(fr,'');put(to,g?g.text:'');
     }
+    foldUp(r);
   }
   function tagPick(r){
     each(r.querySelectorAll('.dtag.pick'),function(x){x.remove();});
@@ -166,6 +167,7 @@
     var d=didOf(r),g=r._d||{},sel=g.sel||null,fill=g.fill||{},mode=g.mode||'',nt=val(noteOf(r)),fr=val(freeOf(r)),now,s;
     if(what==='pick'){
       now=shape(r).fields;s={};
+      each(radios(r),function(x){if(x.checked&&S.sealed(x))delete now[x.name];});      /* 접힌 채 둔 갈림길은 사람이 고른 것이 아니다 */
       Object.keys(fill).forEach(function(k){if(sel&&sel[k]===now[k])s[k]=1;});
       fill=s;sel=now;r._pick='';r._none=false;if(mode==='free')mode='';
     }else if(noteOf(r))mode=what==='note'?(nt?'attach':fr?'free':''):(fr?'free':nt?'attach':'');
@@ -271,7 +273,9 @@
       :'제안대로 나갈 답이 없다';
     var link=function(rs){return rs.map(function(r){return '<a href="#'+r.id+'" data-jump="'+r.getAttribute('data-did')+'">'+esc(title(r))+'</a>';}).join(', ');};
     var x='';
+    var fd=ed.filter(function(r){return r.querySelector('.bund[data-asks]');});ed=ed.filter(function(r){return fd.indexOf(r)<0;});
     if(ed.length)x+=' · '+link(ed)+'은 고친 조합이라 빠진다 — 「이 조합으로 답」으로 보낸다';
+    if(fd.length)x+=' · '+link(fd)+'은 고친 조합이라 빠진다 — 그 결정에서 보낸다';
     if(wr.length)x+=' · '+link(wr)+'은 쓰던 글이 있어 빠진다 — 그 결정에서 보낸다';
     if(pk.length)x+=' · '+link(pk)+'은 고르던 보기가 제안과 달라 빠진다 — 그 결정에서 보낸다';
     if(no.length)x+=' · '+link(no)+'은 비워 둔 결정이라 빠진다 — 그 결정에서 보낸다';
@@ -279,6 +283,9 @@
     if(bad.length)x+=' · '+link(bad)+'은 「다시 보내기」로';
     var bx=m.querySelector('.bx');if(bx)bx.innerHTML=x;
   }
+
+  /* 나가는 답 한 줄 — 제안 한 줄(`.qs`)이거나 접힌 승인 카드의 `data-said` */
+  function saidOf(r){var q=r.querySelector('.qs');return q?q.textContent:r.getAttribute('data-said')||'';}
 
   /* ---- 유예 ---- */
   function barText(card,n,left){
@@ -299,9 +306,8 @@
     rows.forEach(function(r){
       r.classList.add('pend');
       if(!r.querySelector('.pendline')){
-        var q=r.querySelector('.qs');
         var p=document.createElement('p');p.className='pendline';
-        p.innerHTML=ico('check_circle')+'<span><span class="st">답함 · 곧 보냄</span> · '+esc(q?q.textContent:'')+'</span>';
+        p.innerHTML=ico('check_circle')+'<span><span class="st">답함 · 곧 보냄</span> · '+esc(saidOf(r))+'</span>';
         r.appendChild(p);
       }
       setSt(r,'답함 · 곧 보냄');   /* 못 보낸 뒤 다시 누르면 앞 줄이 남아 있다 */
@@ -397,8 +403,8 @@
     pendAll(p,false);
     /* 이미 보냈다 — 「되돌리기」를 남기지 않는다. 되돌리는 길은 기록의 「답 고치기」다(결정 25). */
     p.rows.forEach(function(r){
-      var pl=r.querySelector('.pendline'),q=r.querySelector('.qs');
-      if(pl)pl.innerHTML=ico('check_circle')+'<span>제안대로 답함 — 보냈다 · '+esc(q?q.textContent:'')+'</span>';
+      var pl=r.querySelector('.pendline');
+      if(pl)pl.innerHTML=ico('check_circle')+'<span>제안대로 답함 — 보냈다 · '+esc(saidOf(r))+'</span>';
     });
     if(p.line){
       if(p.line.style)p.line.style.marginTop='';
@@ -447,9 +453,9 @@
   function markFail(r,why){
     if(r.classList.contains('failed'))return;
     r.classList.add('failed');
-    var q=r.querySelector('.qs'),def=r.querySelector('form.def');
+    var def=r.querySelector('form.def:not(.bund)');      /* 접힌 승인 카드는 폼이 서 있어 거기서 다시 보낸다 */
     var e=document.createElement('div');e.className='err';e.setAttribute('role','alert');
-    e.innerHTML='<span>못 보냈다 — 다시 눌러 주세요 · 제안 「'+esc(q?q.textContent:'')+'」 — '+esc(why)+'</span>';
+    e.innerHTML='<span>못 보냈다 — 다시 눌러 주세요 · 제안 「'+esc(saidOf(r))+'」 — '+esc(why)+'</span>';
     if(def){
       var f=def.cloneNode(true);f.className='retry';
       var b=f.querySelector('button');if(b){b.textContent='다시 보내기';b.removeAttribute('title');b.removeAttribute('data-tip');}
@@ -468,6 +474,7 @@
     var s=res.resume||'';
     if(/^(launched|delivered)$/.test(s))return '마지막 답이 나가 세션을 이어 띄웠다';
     if(s==='waking')return '쉬던 세션을 이어 띄워 답을 전하는 중이다 — 결과는 아래 기록에 남는다';
+    if(s==='queued')return 'API 자리를 기다리는 이슈다 — 차례가 되어 뜨는 세션이 답을 읽는다';
     if(res.wait!=='1')return '이어 발사가 꺼져 있어 세션은 띄우지 않았다';
     if(/^(failed|capped|no-opts)$/.test(s))return '세션을 띄우지 못했다 — 아래 기록을 본다';
     return '이어 발사는 아래 기록에 사정이 남았다';
@@ -506,6 +513,7 @@
 
   /* ---- 묶음 고침(결정 27) ---- */
   function onRadio(inp){
+    foldUp(inp.closest('.drow'));
     var r=inp.closest('.drow[data-picks]');if(!r)return;
     var picks=r.getAttribute('data-picks').split(','),edited=false,parts=[];
     for(var i=0;i<picks.length;i++){
@@ -519,6 +527,19 @@
     if(qs){if(!qs.hasAttribute('data-orig'))qs.setAttribute('data-orig',qs.textContent);
       qs.textContent=edited?parts.filter(Boolean).join(' · ')||'고른 것 없음':qs.getAttribute('data-orig');}
     var card=r.closest('.dz');if(card)refresh(card);
+  }
+
+  /* 접힌 승인 카드(이슈 #20794) — 「바꿈」과 보내기 이름을 고른 것에 맞춘다. 제안과 다르게 골랐으면 `d`(제안대로 답)가 잡는 `def` 를 뗀다 */
+  function foldUp(r){
+    var X=window.esqDecSend,f=r&&r.querySelector('.bund[data-asks]'),got={};if(!X||!f)return;
+    each(radios(r),function(x){if(x.checked)got[x.name]=x.value;});
+    f.querySelector('[data-sf-say]').textContent=X.foldSay(X.foldPaint(f));
+    var go=X.foldGo(f.getAttribute('data-asks'),got),fix=go===X.FIX_SEND,note=f.elements.note,b=f.querySelector('[data-sf-go]');
+    /* 고칠 곳은 글이 있어야 답이다 — 대화 카드와 결정 판처럼 글을 쓸 때까지 잠근다. 선택지 밖 답 칸의 글도 함께 나간다(`along`) */
+    b.disabled=fix&&!val(note)&&!val(freeOf(r));b.textContent=b.disabled?X.FIX_WAIT:go;
+    note.placeholder=fix?'고칠 곳':'덧붙일 글';
+    f.classList.toggle('def',(r.getAttribute('data-picks')||'').split(',').every(function(v,i){return got['b'+i]===v;}));
+    return b.disabled?note:null;
   }
 
   /* ---- 「결정 대기에서 답하기」(결정 13) — 그 결정의 접이를 연다 ---- */
@@ -545,11 +566,15 @@
     if(j)openDec(j.getAttribute('data-jump'));
   });
   document.addEventListener('change',function(e){
-    var t=e.target;if(t&&t.type==='radio'&&/^b\d+$/.test(t.name||'')){onRadio(t);touch(t,'pick');}
+    var t=e.target;if(t&&t.type==='radio'&&/^b\d+$/.test(t.name||'')){
+      onRadio(t);touch(t,'pick');
+      /* 「고칠 곳」을 손으로 골랐다 — 글 칸으로 간다. 방향키로 훑는 중이면 초점을 뺏지 않는다(대화 카드와 같다) */
+      var n=!t.closest('[data-sfold]')&&!t.matches(':focus-visible')&&foldUp(t.closest('.drow'));if(n)n.focus();
+    }
   });
   document.addEventListener('input',function(e){
     var t=e.target;if(!t||!t.matches||!t.matches(WROTE))return;
-    touch(t,t.name);
+    touch(t,t.name);foldUp(t.closest('.drow'));
     /* 유예 중에는 보낼 목록이 이미 정해졌다 — 바꾸면 줄이 말한 건수와 나가는 답이 어긋난다 */
     var card=t.closest('.dz');if(card&&!(pend&&pend.card===card))refresh(card);
   });

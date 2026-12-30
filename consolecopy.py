@@ -36,6 +36,7 @@ import copystate
 import defaults
 import deploymark
 import owner
+import pcaddr
 import pcs
 import sessguard
 import showreg
@@ -326,7 +327,8 @@ def reach(conn):
     row = pcs.get(conn, chosen(conn)) if chosen(conn) else None
     if row is None or row["ssh"] == "local":
         return ""
-    host = _ssh_conf(row["ssh"]).get("hostname") or row["ssh"].rpartition("@")[2]
+    way = pcaddr.look(row["ssh"])                               # 이름이 안 풀리는 동안에는 회차가 마지막 주소로 간다 — 그 길의 주소다(이슈 #20797)
+    host = way and way["addr"] or _ssh_conf(row["ssh"]).get("hostname") or row["ssh"].rpartition("@")[2]
     try:
         kind, _t, _p, _n, addr = socket.getaddrinfo(host, 9, type=socket.SOCK_DGRAM)[0]
         with socket.socket(kind, socket.SOCK_DGRAM) as s:       # 보내지 않는다 — 나갈 길만 고른다

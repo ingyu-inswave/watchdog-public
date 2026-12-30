@@ -213,6 +213,19 @@ def test_dest_closed_secretary_with_temps(conn):
     assert rows[1] == (f"/secretary/{child}", "타워 디스크 봐 줘")
 
 
+def test_pick_page_carries_voice_to_the_talks_only(conn):
+    """바로가기 `?voice=1` 이 고르기 화면을 거쳐도 고른 대화가 녹음을 시작한다(이슈 #20347)."""
+    sec = _sec(conn)
+    child = _temp(conn, sec)
+    b = sbd.board(conn, None, [], 0)
+    hrefs = lambda html: re.findall(r'<a class="sec-row" href="([^"]+)"', html)
+    html = sbd.render_pick("tok", b, True)
+    assert hrefs(html) == [f"/secretary/{sec}?voice=1", f"/secretary/{child}?voice=1"] and sbd.VOICE_HINT in html
+    plain = sbd.render_pick("tok", b)
+    assert "voice=1" not in plain and sbd.VOICE_HINT not in plain
+    assert hrefs(sbd.render_pick("tok", {**b, "secs": [], "temps": []}, True)) == [secretary.PAGE_PATH]
+
+
 def test_pick_page_give_box_only_while_busy_and_says_why_when_full(conn):
     sec = _sec(conn)
     _temp(conn, sec)
@@ -458,6 +471,20 @@ def test_secretary_entry_follows_reply(conn, live):
     assert state["sec"]["id"] == ed                                      # 단추가 읽는 판과 같다
 
 
+def test_secretary_entry_carries_voice_to_the_talk_only(conn, live):
+    """바로가기 `?voice=1`(이슈 #20347)은 조수 대화로 갈 때만 이어지고, `1` 이 아닌 값은 버린다."""
+    assert live.get_raw("/secretary?voice=1")[:2] == (302, secretary.PAGE_PATH)        # 시작 화면에는 녹음할 대화가 없다
+    assert live.get_raw("/secretary?repo=edge&voice=1")[:2] == (302, "/secretary/start?repo=edge")
+    ed = _sec_at(conn, "edge")
+    assert live.get_raw("/secretary?voice=1")[:2] == (302, f"/secretary/{ed}?voice=1")
+    assert live.get_raw("/secretary?repo=edge&voice=1")[:2] == (302, f"/secretary/{ed}?voice=1")
+    for other in ("0", "true", "11"):
+        assert live.get_raw(f"/secretary?voice={other}")[:2] == (302, f"/secretary/{ed}")
+    child = _temp(conn, ed)
+    code, body = live.request("GET", "/secretary?voice=1")[::2]
+    assert code == 200 and f'href="/secretary/{child}?voice=1"'.encode() in (body if isinstance(body, bytes) else body.encode())
+
+
 def test_secretary_entry_repo_query_route(conn, live):
     assert live.get_raw("/secretary?repo=edge")[:2] == (302, "/secretary/start?repo=edge")
     ed = _sec_at(conn, "edge")
@@ -471,3 +498,16 @@ def test_tail_skips_drop_messages_and_the_swap_line(conn):
     tracker.add_session_chat(conn, sec, SID, "c0000000b", "socket", "「고친 글」는 잘못 보냈다. 이 글의 일은 하지 말고 다른 일은 이어 간다.", [],
                              via="drop")
     assert sbd._tail(conn, sec, since) == "고친 글"
+
+
+def test_picker_order_is_the_scope_picker_order(conn, monkeypatch):
+    """조수 고르개의 줄 번호는 보는 저장소 고르개(`g r`)의 번호와 같다(이슈 #20799) — 두 목록이 다른 길(`repos.names`,
+    `config.MERGE_REPOS`)에서 오지만 차례가 같아야 외울 번호가 하나다."""
+    import config
+    for k in ("zeta", "alpha", "mid"):                    # 글자 차례가 아니라 등록 차례다
+        repos.add(conn, k, github=f"x/{k}", base="main", label=k.upper())
+    monkeypatch.setattr(config, "_registry_rows", lambda: repos.pairs(conn))
+    monkeypatch.setattr(repos, "spec_of", lambda row, er, over: ({"label": row["label"]}, None))
+    scope_keys = list(config.repos())
+    assert [k for k in scope_keys if k in ("zeta", "alpha", "mid")] == ["zeta", "alpha", "mid"]
+    assert [r["key"] for r in sbd.board(conn, None, [], 0)["repos"]] == scope_keys

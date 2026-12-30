@@ -14,6 +14,7 @@
   `-`(`repos.NO_ISSUE`)이고 범위별 수의 합은 늘 `n` 이다. 이슈·결정은 그 이슈의 `repos.repo_key_for`(`repos.scope_of`), 머지 큐는 요청이 선
   줄(`merge_queue._repo_of`, 정지는 그 줄 키)이다 — 머지는 이슈의 저장소가 아니라 줄로 간다(설계 5.3). 이슈 없는 세션·권한 요청은 세션이 도는
   작업 폴더의 저장소다(`repos.dir_scope`, 판 4 판단 55) — `-` 는 폴더를 못 읽은(빈 `cwd`) 것만이다. 범위를 못 단 것은 던진다.
+- 할 일 칸(`TODOS`, 이슈 #20787)은 그 화면의 앞에 선 것만 센다(`todo_count`).
 - `Counter` — 칸마다 앞 값과 「실패가 이어진 첫 시각」. 이슈 셈은 무거워(CPU 0.2~0.9초) 계기(`issue_mark` + 머지 큐 칸의 마지막
   수)가 달라졌을 때와 `FULL_S` 마다만 센다. 최근 `FULL_S` 안에 물은 창이 없으면 계기도 보지 않는다.
 - 세션 목록 — 다시 모으기가 콘솔 CPU 약 2초라 계기는 목록을 읽지 않고 세션 등록부를 읽는다. 계기가 T 에 달라졌으면 있는 목록으로 한
@@ -61,6 +62,7 @@ PATH = "/menu-counts"
 ISSUES, DECISIONS, MERGE = "/issues", "/decisions", "/merge"
 FIELD = "/field"               # 서브탭 「기술지원」(이슈 #20243 판단 5) — 이슈 셈이 함께 내고 `reply` 만 칸으로 세운다
 TALK = "/talk"                 # 「대화」(일반 대화, 이슈 #20544)
+TODOS = "/todos"               # 「할 일」(이슈 #20787) — 앞에 선 것만 센다
 TICK_S = 5.0
 FULL_S = 60.0                  # 이슈 셈의 가장 긴 간격이자 「묻는 창이 있다」로 치는 시간
 LIST_GAP_S = 10.0              # 이 스레드가 세션 목록을 다시 모으는 가장 짧은 간격(목록의 신선 기한과 같다)
@@ -168,6 +170,15 @@ def talk_count(conn):
     턴 상태를 읽을 뿐 기록을 다시 읽지 않는다 — 새로 적는 것은 `plainlist.refresh` 다."""
     wait, fresh = plainlist.marks(conn)
     return Tally(len(wait), by=_by(wait), fresh=sorted(set(fresh)))
+
+
+def todo_count(conn):
+    """`/todos` 의 앞에 선 것 — 「내가 할 일」 묶음과 접히지 않은 리포트 할 일(이슈 #20787). 두 묶음 머리의 수를 더한 것과 같다. 접은 줄,
+    세션이 기다리는 갈래(답 기다림·멈춤 등, 이슈·결정·머지 칸이 센다), 안 본 리포트는 안 센다."""
+    import todos_model
+    iids = [r["iid"] for r in todos_model.own_issues(conn)] + [r["issue_id"] for r in todos_model.front_todos(conn)]
+    scope = repos.scopes_of(conn, [i for i in iids if i])
+    return Tally(len(iids), by=_by(scope[i] if i else repos.NO_ISSUE for i in iids))
 
 
 def _word(r):

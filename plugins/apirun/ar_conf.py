@@ -6,7 +6,7 @@
     base_url = "https://…/v1"            # 끝에 /chat/completions 를 붙이면 부를 수 있는 앞부분
     models = ["…"]
     key_file = "~/.watchdog-api/token-lab"  # 권한 600. 적지 않으면 Authorization 머리말을 보내지 않는다
-    context = 200000
+    context = 200000                     # 64,000 보다 작게 적은 곳은 짧은 호출만 맡는다(`SESSION_MIN`)
     price = { in = 1.0, out = 4.0, cached = 0.1 }  # 100만 토큰당 달러, 0 은 무료. 청구액(`usage.cost`)을 안 줄 때만 쓴다(`ar_ledger.price`)
     efforts = ["low", "high"]
     model_efforts = { "…" = ["low"] }    # 모델마다 다를 때만. 빈 목록은 effort 를 안 받는 모델이다
@@ -35,6 +35,7 @@ import wdhome  # noqa: E402
 INSTALLER = os.path.join(HERE, "bin", "apirun-opencode")
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 _KEY_MAX = 4096
+SESSION_MIN = 64_000        # 세션을 맡는 곳의 가장 작은 맥락(토큰). 규칙과 도구 설명만으로 이보다 작은 맥락은 곧 찬다
 _PRICE = ("in", "out", "cached")
 
 
@@ -187,11 +188,31 @@ def resolve(model_name):
         if p.name != name:
             continue
         if p.why_off:
-            raise ConfError(f"API 서버 「{name}」 이 꺼져 있다 — {p.why_off}")
+            raise ConfError(off(p))
         if model in p.models:
             return p, model
         raise ConfError(f"API 서버 「{name}」 에 모델 「{model}」 이 없다 — {', '.join(p.models)}")
     raise ConfError(f"모르는 모델이다 — {model_name!r}. `[plugins.apirun.places.<이름>]` 에 적은 것만 쓴다")
+
+
+def off(place):
+    """꺼진 곳이면 그 까닭, 켜진 곳이면 빈 글."""
+    return f"API 서버 「{place.name}」 이 꺼져 있다 — {place.why_off}" if place.why_off else ""
+
+
+def short_only(place):
+    """이 곳이 짧은 호출만 맡는 까닭, 세션도 맡으면 빈 글. 맥락을 안 적은 곳(0)은 맡는다."""
+    if not 0 < place.context < SESSION_MIN:
+        return ""
+    return f"API 서버 「{place.name}」 의 맥락이 {place.context:,}토큰이라 짧은 호출만 맡는다. 세션은 {SESSION_MIN:,}토큰부터다"
+
+
+def for_session(model_name):
+    """세션이 쓸 곳과 모델(`resolve`). 짧은 호출만 맡는 곳이면 `ConfError`."""
+    place, model = resolve(model_name)
+    if why := short_only(place):
+        raise ConfError(why)
+    return place, model
 
 
 def opencode_bin():

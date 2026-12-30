@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""meeting-done <회의 id> — 회의록 정리 세션의 끝 명령(이슈 #20788, 설계 3.4).
+
+콘솔의 `POST /meetings/<id>/tidied` 를 부른다. 수를 세고 알림 글을 짓는 것은 콘솔이다. 콘솔에 **보내기 전에** 닿지 못했거나
+콘솔이 거절하면(4xx·5xx) `bin/notify` 로 옛 제목을 한 번 보낸다. 보냈는데 답을 못 받았으면 콘솔이 이미 알렸을 수 있어
+다시 보내지 않는다. 세션이 막히면 안 되니 늘 0 으로 끝난다."""
+import os
+import subprocess
+import sys
+import urllib.error
+
+_PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path[:0] = [os.path.dirname(os.path.dirname(_PLUGIN)), _PLUGIN]
+
+import config  # noqa: E402
+import meetings  # noqa: E402
+
+_TIMEOUT = 30  # 초
+
+
+def _tell(mid):
+    """콘솔에 알린다. 대신 보내야 하면 False."""
+    token, base = config.cli_token()
+    if not token:
+        return False
+    try:
+        with config.cli_request("meeting-done", f"/meetings/{mid}/tidied", data={"token": token}, method="POST",
+                                timeout=_TIMEOUT, resolved=(token, base)) as r:
+            r.read()
+    except urllib.error.URLError as e:      # HTTPError 도 여기다 — 콘솔이 거절했거나 보내기 전에 졌다
+        print(f"[meeting-done] 관제소에 못 알렸다({getattr(e, 'code', '') or e.reason}) — 대신 보낸다", file=sys.stderr)
+        return False
+    except OSError as e:                    # 보낸 뒤 — 전달 여부를 모른다
+        print(f"[meeting-done] 관제소 응답 없음(전달 여부 모름): {e}", file=sys.stderr)
+    return True
+
+
+def _fallback(mid):
+    title = str((meetings.load_meta(mid) or {}).get("title") or "회의록").replace('"', "")
+    subprocess.run([sys.executable, os.path.join(os.path.expanduser(config.CLI_BIN), "notify"), f"회의록 정리 완료: {title}",
+                    "--url", f"{config.OPS_SVC_BASE}/meetings/{mid}"], timeout=60)
+
+
+def main(argv):
+    mid = argv[1] if len(argv) == 2 else ""
+    if not meetings.ID_RE.match(mid):
+        print("usage: meeting-done <회의 id>", file=sys.stderr)
+        return 0
+    try:
+        if not _tell(mid):
+            _fallback(mid)
+    except Exception as e:  # noqa: BLE001 — 알림 실패가 세션을 막으면 안 된다
+        print(f"[meeting-done] 알리지 못했다: {type(e).__name__}: {e}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

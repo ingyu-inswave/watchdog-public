@@ -14,6 +14,7 @@ import urllib.parse
 import pytest
 
 import console
+import customer
 import issue_face
 import issue_file
 import issue_report
@@ -437,7 +438,7 @@ def test_detail_first_render_skips_preview(tmp_path, monkeypatch, srv):
         monkeypatch.setattr(issue_report, "path_for", counted("report_body", issue_report.path_for))
         monkeypatch.setattr(migrate, "scan_issue", counted("scan_issue", migrate.scan_issue))
         # 리포트 행의 확인 수(#20621 결정 17)는 맨 위 한 건의 앞 64KB 만 읽는다 — 미리 보기 셈이 아니라 여기서 뺀다
-        monkeypatch.setattr(issue_face, "_sumline", lambda *a: (None, None, None))
+        monkeypatch.setattr(issue_face, "_sumline", lambda *a: (None, None, None, False))
         with LiveConsole() as c:
             code, page = c.get(f"/issues/{iid}")
             assert code == 200
@@ -582,11 +583,13 @@ def test_promote_rebinds_live_session_and_owner(tmp_path, monkeypatch, srv, regi
         iid, _ = _piled(conn)
         assert (tracker.get(conn, iid)["assignee"] or "") == ""
         tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high")
+        customer.fix(conn, "issue", str(iid), 1)                                    # 고객 연결도 새 번호로(이슈 #20796)
         posted = []
         monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [dict(r) for r in LIVE_ROWS])
         import batch
         monkeypatch.setattr(batch, "_post_live", lambda live, text: posted.append((live["sock"], text)) or False)
         new = teampromote.promote(conn, iid)
+        assert [r[0] for r in conn.execute("SELECT key FROM customer_fix WHERE kind='issue'")] == [str(new)]
         rows = conn.execute("SELECT origin, bg_id, model, effort FROM issue_session WHERE issue_id=?",
                             (new,)).fetchall()
         assert [tuple(r) for r in rows] == [("promote", "b1", "opus", "high")]

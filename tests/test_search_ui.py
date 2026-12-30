@@ -1000,6 +1000,8 @@ try {
     await page.goto(base + '/batch');
     await page.evaluate((x) => window._sw.open('issue', { q: x }), q);
     await page.waitForSelector('#sw-win[data-done]', { timeout: 30000 });
+    // 「화면 안」 수는 색인이 다 지어진 뒤 늦게 붙어 첫 탭을 넓힌다 — 재는 사이에 붙으면 막 끝에 맞춘 탭이 그만큼 밀려난다(이슈 #20834)
+    await page.waitForSelector('#sw-win .sw-tab[data-tab=page] .sw-tn', { timeout: 30000 });
     out[name] = await page.evaluate(async () => {
       const w = document.querySelector('#sw-win'), list = w.querySelector('.sw-list'), strip = w.querySelector('.sw-tabs');
       const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -1011,7 +1013,7 @@ try {
                  hit: m ? m.getBoundingClientRect().right <= l.right + 0.5 : null };
       });
       const tabs = () => [...strip.querySelectorAll('.sw-tab')], sel = () => strip.querySelector('[aria-selected=true]'), reach = [];
-      for (let i = 0; i < tabs().length; i++) {            // 「화면 안」 수가 늦게 붙으면 탭 줄을 다시 그린다 — 매번 새로 집는다
+      for (let i = 0; i < tabs().length; i++) {            // 탭 줄은 다시 그려질 수 있다 — 매번 새로 집는다
         tabs()[i].scrollIntoView({ inline: 'nearest', block: 'nearest' });
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const a = tabs()[i].getBoundingClientRect(), s = strip.getBoundingClientRect();

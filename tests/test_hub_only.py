@@ -66,7 +66,7 @@ def test_저장소_없는_일과_조수와_조정자가_세션_PC_로_간다(con
         assert dispatch.launch_place(conn, iid, kind="auto")[1] == "w1", tags
     assert dispatch.launch_place(conn, issue(conn, NONE)) == (config.NEUTRAL_DIR, "w1")
     assert not os.path.exists(config.NEUTRAL_DIR)                    # 폴더는 그 PC 의 것이다
-    monkeypatch.setattr(driver, "launches_claude", lambda c=None: False)
+    monkeypatch.setattr(driver, "launches_claude", lambda *a, **kw: False)
     assert sessguard.launch_pc(conn, issue(conn, NONE)) == ""
 
 

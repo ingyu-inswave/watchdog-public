@@ -161,7 +161,7 @@ def test_stage_map_reproduces_stages_of():
     tabs = set(m["tabs"])
     probe = ([p for p, _l, _i in menu] + ["/", "/issues/12", "/issues/12/talk", "/issues/12/report/3", "/issues/12/file/9",
              "/issues/12/split", "/merge/40/gate", "/secretary/7", "/assist/chat", "/ai/s/ab12cd34", "/docs/console/x.md",
-             "/code/edge/main/blob/a.py", "/projects/5", "/search", "/usage", "/confirm", "/login", "/nowhere/x",
+             "/code/edge/main/blob/a.py", "/projects/5", "/customers/3", "/customers/3/body", "/search", "/river", "/skyline", "/usage", "/confirm", "/login", "/nowhere/x",
              "/issues/12/report/3/a/x.html", "/code/edge/main/preview/a.html", "/show/k1/proto.html",
              "/screen/s/" + "0" * 40 + "/i.png", "/offsite/x"]
              + [p + "/child" for p, _l, _i in menu if p != "/"])
@@ -278,6 +278,30 @@ def test_stage_css_moves_the_rows_for_the_load_strip():
     bars = [(sel, body) for sel, body in rules if sel.startswith("html.ls-top") and sel.endswith(".sg-slot>.sg-bar")]
     assert bars == [("html.ls-top body.stage-shell:not(.sg-h,.sg-f,.sg-sc) .sg-slot>.sg-bar", "top:calc(8px + var(--sat))"),
                     ("html.ls-top body.stage-shell.sg-focus .sg-slot>.sg-bar", "top:8px")]
+
+
+def test_stage_head_title_centers_when_subtitle_empty():
+    """부제가 비면(`p.sg-s:empty` 는 감춘다) 제목이 머리 두 줄을 다 써 가운데 서고, 부제가 있으면 윗줄 그대로다 — 뒤로 단추와 같은 높이."""
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "stage.css"), encoding="utf-8").read()
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    rules = {sel.strip(): body for sel, body in re.findall(r"([^{}]*)\{([^{}]*)\}", css)}
+    assert "#sg-head .sg-s:empty" in rules and "display:none" in rules["#sg-head .sg-s:empty"]
+    body = rules["#sg-head:has(.sg-s:empty) .sg-t"]
+    assert "grid-row:1 / span 2" in body and "align-self:center" in body
+    assert "grid-row" not in rules["#sg-head .sg-t"] and "align-self" not in rules["#sg-head .sg-t"]   # 부제가 있으면 윗줄 그대로
+
+
+def test_stage_css_lets_a_finger_move_the_face_strip_and_fades_the_hidden_side():
+    """면 줄은 `<nav>` 라 shell.css 의 `nav{touch-action:none}`(하단 띠 몫)을 물려받는다. 풀지 않으면 넘친 탭(390 의 「최근 2주」)에 손가락이 못 간다
+    (이슈 #20806). `pan-x` 만 주어 두 손가락 확대는 브라우저에 안 넘긴다(그 손짓은 `view.js` 의 글자 크기 몫). 더 밀 수 있는 쪽 끝은 흐려진다."""
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "stage.css"), encoding="utf-8").read()
+    rules = {sel.strip(): body for sel, body in re.findall(r"([^{}]*)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", css, flags=re.S))}
+    assert re.findall(r"touch-action:\s*([^;}]+)", rules["body.stage-shell nav.sg-faces"]) == ["pan-x"]
+    for side, stops in (("r", "black calc(100% - 28px),transparent"), ("l", "transparent,black 28px"),
+                        ("lr", "transparent,black 28px,black calc(100% - 28px),transparent")):
+        assert f"mask-image:linear-gradient(to right,{stops})" in rules[f"body.stage-shell nav.sg-faces[data-ov={side}]"], side
+    js = str(ui.STAGE_JS)
+    assert "facesEl.addEventListener('scroll', facesMark" in js and "new ResizeObserver(facesFit)" in js
 
 
 def test_stage_css_folds_bottom_row_on_kbd():

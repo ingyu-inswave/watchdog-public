@@ -61,6 +61,7 @@ document.addEventListener('toggle',function(e){
   function land(){
     var id='',el,d;
     try{id=decodeURIComponent(location.hash.slice(1))}catch(_){}
+    if(id==='pick'||id==='reply')return;                 /* 고르는 자리는 제 착지가 있다(web/picks.js) */
     el=id&&document.getElementById(id);if(!el)return;
     for(d=el;d;d=d.parentElement)if(d.tagName==='DETAILS')d.open=true;
     el.scrollIntoView({block:/^t\d+$/.test(id)?'center':'start'});

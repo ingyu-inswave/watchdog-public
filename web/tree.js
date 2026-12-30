@@ -99,6 +99,25 @@
   /* 트리 칸 폭 손잡이(#717 3차) — pointer capture 로 띠 밖에서도 끌린다. */
   var grip=document.querySelector('.railgrip'),railEl=document.querySelector('.coderail'),drag=false;
   if(grip&&railEl){
+    var treeW=function(w){                               /* 키로 옮긴 폭 — 끌 때와 같은 상한·하한, 같은 자리에 남긴다(이슈 #20799) */
+      w=Math.max(160,Math.min(640,w));
+      document.documentElement.style.setProperty('--tree',w+'px');
+      grip.setAttribute('aria-valuenow',String(w));
+      try{localStorage.setItem('wd.treew',String(w));}catch(err){}
+    };
+    var treeReset=function(){
+      document.documentElement.style.removeProperty('--tree');grip.removeAttribute('aria-valuenow');
+      try{localStorage.removeItem('wd.treew');}catch(err){}
+    };
+    /* 조수 창 손잡이(web/secwin.js `keyStep`)와 같은 꼴 — 화살표 16px, Home·End 끝까지, Enter 기본 폭 */
+    grip.addEventListener('keydown',function(e){
+      if(e.altKey||e.ctrlKey||e.metaKey||e.isComposing)return;
+      var k=e.key,w=Math.round(railEl.getBoundingClientRect().width);
+      if(k==='ArrowLeft')treeW(w-16);else if(k==='ArrowRight')treeW(w+16);
+      else if(k==='Home')treeW(160);else if(k==='End')treeW(640);
+      else if(k==='Enter')treeReset();else return;
+      e.preventDefault();e.stopPropagation();
+    });
     grip.addEventListener('pointerdown',function(e){
       drag=true;grip.classList.add('on');grip.setPointerCapture(e.pointerId);e.preventDefault();
     });
@@ -112,10 +131,7 @@
       var w=parseInt(document.documentElement.style.getPropertyValue('--tree'));
       try{if(w>0)localStorage.setItem('wd.treew',String(w));}catch(err){}
     });
-    grip.addEventListener('dblclick',function(){
-      document.documentElement.style.removeProperty('--tree');
-      try{localStorage.removeItem('wd.treew');}catch(err){}
-    });
+    grip.addEventListener('dblclick',treeReset);
   }
   /* 켜진 행을 레일 안에 세운다(#760 G4-1 · G5-16 · F3-g) — 레일의 파일 링크는 페이지를
      통째로 옮겨 새 레일이 늘 scrollTop 0 에서 선다. 조상 폴더는 서버가 펼쳐 두지만

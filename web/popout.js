@@ -101,8 +101,9 @@
     var m = TALK.exec(path);
     if(m)return 'wd-talk-' + (m[1] || m[2]);
     if(key === 'issue'){
-      var i = /^\/issues\/(\d+)/.exec(path);
+      var i = /^\/issues\/(\d+)$/.exec(path);
       if(i)return 'wd-pop-i' + i[1];
+      key = null;          /* 이슈 둘레(#20806) — 이슈의 창과 이름이 같으면 하나가 다른 하나를 바꿔 싣는다 */
     }
     return 'wd-pop-' + slug(key || path);
   }
@@ -250,7 +251,7 @@
       var iso = m[1] === 'preview';
       return {name: 'wd-file-' + p, apart: iso, link: !iso, href: iso ? edit(x.href, POP_DROP, null) : popHref(x.href)};
     }
-    if(p === '/' || /^\/(o|login)(\/|$)/.test(p) || APART.test(p) || (/^\/issues\/\d+\//.test(p) && !talk))return null;
+    if(p === '/' || /^\/(o|login)(\/|$)/.test(p) || APART.test(p) || (/^\/issues\/\d+\//.test(p) && !talk && !/^\/issues\/\d+\/around$/.test(p)))return null;
     var issue = /^\/issues\/\d+$/.test(p), q = issue || talk ? '' : edit(x.search, SHOW_DROP, null).replace(/^\/?/, '');
     return {name: name(p, issue ? 'issue' : null) + q, link: true, size: talk || CHAT.test(p) ? 'narrow' : null, href: popHref(x.href)};
   }

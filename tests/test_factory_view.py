@@ -247,8 +247,12 @@ def test_menu_admin_and_publisher_has_both_sections_everywhere(team, pub):
     defaults.put(c, EFFORT, "high")
     html = _page()
     rows = len(re.findall(r'<div class="field set-row[^>]* data-fk="', html))
-    assert len(_menus(html)) == rows - 2 > 100      # 팀이 못 내려 주는 두 칸에는 ⋯ 가 없다(`defaults.per_console`)
-    assert "<summary" not in _row(html, "copy.pc") and "<summary" not in _row(html, "app.files_scope")
+    # 팀이 못 내려 주는 칸에는 ⋯ 가 없다(`defaults.per_console`). 플러그인의 칸(`meetings.me`)은 켠 때만 선다
+    local = [k for k in re.findall(r'<div class="field set-row[^>]*data-at="([^"]+)"', html)
+             if k == "copy.pc" or k in defaults.LOCAL_ONLY]
+    assert {"copy.pc", "app.files_scope"} <= set(local)
+    assert len(_menus(html)) == rows - len(local) > 100
+    assert all("<summary" not in _row(html, k) for k in local)
     menu = _menu(_row(html, EFFORT))
     assert 'aria-label="effort — 팀에 걸기 · 공장값으로 담기 메뉴"' in menu
     assert ui.tip("팀에 걸기 · 공장값으로 담기") in menu
@@ -313,7 +317,7 @@ def test_section_hooks_and_states(conn, pub):
 
 def test_every_asked_cell_is_off_with_its_reason(conn, pub):
     ctx = fv.context(conn)
-    assert len(teamset_notes.ASK) == 48
+    assert len(teamset_notes.ASK) == 56
     for key in teamset_notes.ASK:
         sec = fv.section(ctx, conn, "spec", key, force=True)
         btn = re.search(r'<button[^>]*data-fa="put"[^>]*>', sec).group(0)

@@ -38,6 +38,7 @@ GO = "세션이 저절로 뜬다. 10분마다 빈 자리를 보고 띄운다"
 _OFF = "자동 발사가 꺼져 있어 저절로 뜨지 않는다"
 _OTHER = "지금은 저절로 뜨지 않는다"
 _ACCT = "계정 여유가 돌아올 때까지 뜨지 않는다"
+_SLOT = "API 자리가 날 때까지 뜨지 않는다"
 _LIVE = "도는 세션이 있어 저절로 뜨지 않는다. 사람이 띄울 판이 된다"
 _TEAM = "팀 이슈다. 팀원 화면에도 바뀐다"
 # 팀 이슈의 판 맨 아래 한 줄 — 서버가 안 받는 칸(`server/api.py` `ISSUE_FIELDS`)은 내 관제소에만 남는다
@@ -72,8 +73,8 @@ def claude_note(conn, row, *, live, repo=None) -> tuple:
         stuck = repo_pick.blocked(repo) if repo else ""
         if stuck:
             return f"띄우려다 실패한다. {stuck}", False
-        if launchgate.acct_block(conn, "queue", iid=iid):
-            return _ACCT, False
+        if held := launchgate.acct_block(conn, "queue", iid=iid):
+            return _SLOT if launchgate.is_slot(held) else _ACCT, False
         if live and not coord.is_coord(row) and sessguard.in_the_way(live, tracker.owned_bg_ids(conn)):
             return _LIVE, False
         return GO, True
@@ -119,7 +120,7 @@ def word(row, key, *, linked=(), team=None, repo=None) -> str:
     if key == "prio":
         return tracker.PRIO_LABEL.get(row["prio"], row["prio"])
     if key == "owner":
-        return tracker.OWNER_LABEL.get(row["owner"] or "", "미정")
+        return tracker.owner_labels().get(row["owner"] or "", "미정")
     if key == "assignee":
         cur = row["assignee"] or ""
         off = cur and team and team["people"] is not None and cur not in team["people"]
@@ -241,7 +242,8 @@ def _owner_panel(conn, row, live, repo):
     cur = row["owner"] or ""
     said, go = claude_note(conn, row, live=live, repo=repo)
     hint = "" if cur else row["owner_hint"]
-    return _list("owner", [_row(tracker.OWNER_LABEL[o], body={"set": "owner", "owner": o}, word=tracker.OWNER_LABEL[o], on=cur == o,
+    labels = tracker.owner_labels(conn)
+    return _list("owner", [_row(labels[o], body={"set": "owner", "owner": o}, word=labels[o], on=cur == o,
                                 desc=said if o == "claude" else _OWNER_DESC[o], go=go and o == "claude",
                                 chip="제안" if o and o == hint else "") for o in tracker.OWNERS])
 
@@ -268,7 +270,7 @@ def _repo_panel(token, st, judged):
     for j in judged:
         key = j["key"]
         why = " · ".join(repo_pick._why(key, j))
-        off = locks.get(key) or ("" if j["can_launch"] else why)
+        off = locks.get(key) or ("" if repo_pick.pickable(j) else why)
         desc = j["path"] if j["state"] == "ok" else why
         if j["can_launch"] and tails.get(key):
             desc += f" · {tails[key]}"

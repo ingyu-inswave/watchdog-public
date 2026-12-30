@@ -223,11 +223,13 @@ def test_a_frozen_bridge_frees_the_worker(far):
     wait(lambda: ask(far.home) == b"PING")
 
 
-def test_the_same_name_runs_once(far):
+def test_the_same_name_runs_once(far, tmp_path):
     a = Bridge(far)
     a.until(pclink.LINKED)
-    b = Bridge(far)
-    time.sleep(0.7)
+    said = tmp_path / "b.err"
+    with open(said, "wb") as out:
+        b = Bridge(far, out=out)
+    wait(lambda: "끝나기를 기다린다" in said.read_text(encoding="utf-8", errors="replace"))      # 시간으로 재면 바쁜 머신에서 신호 처리기를 걸기 전에 끈다(-15)
     assert len(far.agents()) == 1 and b.p.poll() is None
     b.p.terminate()
     assert b.p.wait(5) == 0 and a.row()["state"] == pclink.LINKED       # 기다리던 것이 산 다리의 지금을 안 덮는다
@@ -1588,8 +1590,9 @@ def test_the_real_errand_child(monkeypatch):
 SHIP = """up(os.path.basename(D)[5:])
 def hear(head, tail):
     say({"errand": "got", "id": head["id"]})
-    if head["id"][0] == "9":
-        time.sleep(3)
+    until = time.monotonic() + 60
+    while head["id"] == "9" * 32 and not os.path.exists(os.path.join(D, "go")) and time.monotonic() < until:
+        time.sleep(0.05)
     note("did", D)
     end(head, json.dumps({"at": D}).encode())
 """
@@ -1658,11 +1661,11 @@ def works(monkeypatch):
 
 def coded(b, code):
     """그 코드로 부탁을 받고 걸음이 다 끝날 때까지 → 상태."""
-    return wait(lambda: (r := b.row()).get("code", {}).get("at") == code and not r["code"]["now"] and r["errand"]["up"] and r, 20)
+    return wait(lambda: (r := b.row()).get("code", {}).get("at") == code and not r["code"]["now"] and r["errand"]["up"] and r)
 
 
 def stuck(b, why):
-    return wait(lambda: (r := b.row()).get("code") and why in r["code"]["why"] and why in r["errand"]["why"] and r, 20)
+    return wait(lambda: (r := b.row()).get("code") and why in r["code"]["why"] and why in r["errand"]["why"] and r)
 
 
 def test_a_worker_without_code_gets_all_of_it(works):
@@ -1735,7 +1738,7 @@ def test_a_deploy_while_linked_moves_the_worker(works):
     one = w.ship("one")
     b = w.bridge()
     coded(b, one)
-    long = together(lambda: drop("9" * 32))
+    long = together(lambda: drop("9" * 32, timeout=60))         # `go` 가 놓일 때까지 안 끝난다 — 시간으로 재면 바쁜 머신에서 코드가 바뀌기 전에 끝난다
     wait(lambda: b.row()["errand"]["running"] == 1)
     two = w.ship("two")
     code, why = wait(lambda: (x := drop(os.urandom(16).hex()))[0] == "away" and x)
@@ -1744,6 +1747,7 @@ def test_a_deploy_while_linked_moves_the_worker(works):
     assert drop(NEWS[1]) == ("done", {"at": os.path.join(w.top, "code-" + two)})
     assert long()[0][0] == "unsure"                     # 자식이 바뀌어 답을 못 듣는다. 진짜 자식이면 장부가 답한다(`test_vpc_door`)
     old = os.path.join(w.top, "code-" + one, "did")
+    open(os.path.join(w.top, "code-" + one, "go"), "w").close()
     wait(lambda: os.path.exists(old) and open(old, encoding="utf-8").read().count(one) >= 1)
     assert len(w.f.calls()) == 1                        # 다리는 한 번도 안 끊겼다
 
@@ -1982,7 +1986,7 @@ def test_a_new_site_never_reaches_the_old_child(works):
         at = f"http://192.0.2.7:8097/{n}"
         w.ship("one", url=at)
         wait(lambda: at in open(os.path.join(w.f.far, "site.toml"), encoding="utf-8").read())
-        got = wait(lambda: (x := drop(os.urandom(16).hex()))[0] != "away" and x, 20)
+        got = wait(lambda: (x := drop(os.urandom(16).hex()))[0] != "away" and x)
         assert got == ("done", {"at": os.path.join(w.top, "code-" + code)}), n
 
 
@@ -2731,6 +2735,20 @@ def test_on_starts_both_once_and_off_stops_exactly_them(home, site, sysd, monkey
     assert sysd.calls() == [["systemctl", "--user", "stop", link], ["systemctl", "--user", "stop", door]] and not sysd.up()
     sysd.clear()
     assert pclink.ensure() == "" and sysd.calls() == []     # 표지도 없어졌다
+
+
+def test_what_can_not_run_again_is_not_revived(home, site, sysd, monkeypatch):
+    """코드의 자리가 워크트리면 지워진 뒤에도 systemd 가 2초마다 되살린다. 배포 사본은 잠깐 빌 수 있어 되살린다."""
+    def said():
+        got = [x for c in sysd.calls("systemd-run") for x in c if "RestartPreventExitStatus" in x]
+        sysd.clear()
+        return got
+    site(True)
+    assert pclink.ensure() == ""
+    assert said() == [f"--property=RestartPreventExitStatus={owner.EXIT_NOT_OWNER} {dbdoor.EXIT_GONE} {pclink.EXIT_CHDIR}"] * 2
+    monkeypatch.setattr("config.DEPLOY_DIR", WD)
+    assert pclink.restart() == ""
+    assert said() == [f"--property=RestartPreventExitStatus={owner.EXIT_NOT_OWNER} {dbdoor.EXIT_GONE}"] * 2
 
 
 def test_starts_only_the_missing_one(home, site, sysd):

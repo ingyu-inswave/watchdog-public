@@ -2,7 +2,7 @@
 import time
 
 import pytest
-import config, defaults, pcs, tracker
+import config, defaults, deployhold, pcs, tracker
 from helpers import git
 
 NOW = time.mktime((2025, 12, 10, 12, 0, 0, 0, 0, -1))     # 이 머신 시각의 낮 12시 — 어느 시간대에서 돌려도 자정 경계가 같다
@@ -82,7 +82,41 @@ def test_eight_minutes_is_the_edge(conn):
 
 
 def test_ask_passes_without_a_finished_run(conn_api, tmp_path):
-    assert _ask(conn_api, tmp_path) == {"verdict": "pass", "issue": 7, "runs": [], "noted": False}
+    assert _ask(conn_api, tmp_path) == {"verdict": "pass", "issue": 7, "runs": [], "gate": "", "noted": False}
+
+
+def test_ask_blocks_a_run_the_merge_gate_will_repeat(conn_api, tmp_path, monkeypatch):
+    """등록하면 게이트가 전체 시험을 도는 브랜치는 첫 번째 부름부터 묻는다. 짧은 점검만 받을 브랜치와 못 잰 브랜치는 지나간다."""
+    monkeypatch.setitem(config.MERGE_REPOS["watchdog"], "base", "main")
+    monkeypatch.setitem(config.MERGE_REPOS["watchdog"], "quick", {"full_paths": ["core.py"], "full_grep": "CREATE TABLE"})
+    git(tmp_path, "init", "-q", "-b", "trunk")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "첫 커밋")
+    assert _ask(conn_api, tmp_path)["verdict"] == "pass", "base 가 없어 못 쟀으면 막지 않는다"
+    git(tmp_path, "branch", "main")
+    (tmp_path / "side.py").write_text("x = 1\n")
+    git(tmp_path, "add", "side.py")
+    git(tmp_path, "commit", "-q", "-m", "곁가지")
+    assert _ask(conn_api, tmp_path)["verdict"] == "pass"
+    (tmp_path / "core.py").write_text("x = 1\n")
+    git(tmp_path, "add", "core.py")
+    git(tmp_path, "commit", "-q", "-m", "중심")
+    got = _ask(conn_api, tmp_path)
+    assert (got["verdict"], got["runs"], got["gate"]) == ("ask", [], "바꾼 파일 core.py")
+    got = _ask(conn_api, tmp_path, why="등록 전에 꼭 봐야 한다")
+    assert (got["verdict"], got["noted"]) == ("pass", False)
+    defaults.put(conn_api, "test.session_full", "off")
+    assert _ask(conn_api, tmp_path)["verdict"] == "pass"
+
+
+@pytest.mark.parametrize("after", [True, False])
+def test_ask_tells_whether_the_full_suite_runs_after_the_merge(conn_api, tmp_path, monkeypatch, after):
+    """훅이 「게이트가 돈다」와 「머지 뒤 main 에서 돈다」를 가를 칸(이슈 #20816)."""
+    seen = []
+    monkeypatch.setattr(deployhold, "wanted", lambda conn, repo, spec: seen.append((repo, spec)) or after)
+    monkeypatch.setattr(pcs, "_gate_runs_full", lambda repo, root: "바꾼 파일 core.py")
+    got = _ask(conn_api, tmp_path)
+    assert (got["verdict"], got["gate"], got.get("after", False)) == ("ask", "바꾼 파일 core.py", after)
+    assert seen == [("watchdog", config.MERGE_REPOS["watchdog"])]
 
 
 def test_ask_blocks_the_second_full_run(conn_api, tmp_path):

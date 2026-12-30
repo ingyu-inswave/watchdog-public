@@ -280,7 +280,9 @@ const S = {
     await p.route('**/issues/*/repo', r => r.fulfill({ status: 409, contentType: 'application/json',
       body: JSON.stringify({ ok: false, toast: A.why }) }));
     await p.keyboard.press('2');
-    await p.waitForFunction(() => document.querySelector('.rp-say') && !document.querySelector('.rp-say').hidden);
+    /* 부하에서 한 번 여기서 졌는데 까닭을 못 가렸다(이슈 #20816) — 또 지면 판과 보낸 것이 실패 글의 맨 앞에 선다 */
+    await p.waitForFunction(() => document.querySelector('.rp-say') && !document.querySelector('.rp-say').hidden)
+      .catch(async (e) => { throw new Error(JSON.stringify({ panel: await panel(p), toast: await toast(p), posts }) + ' ' + e.message); });
     out.panel = await panel(p);
     out.shown = await shown(p);
     out.toast = await toast(p);

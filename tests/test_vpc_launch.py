@@ -262,7 +262,11 @@ class Stage(Office):
     def turn_off(self, s):
         """세션 목록의 「끄기」. 막 뜬 세션은 관제소가 안 뒤에 누른다 — 화면에도 그때 단추가 선다."""
         vpc.wait(lambda: s["bg"] in self.tower.py("import sessguard\nprint([r['bg'] for r in sessguard.registry_rows()])"), 20, "관제소가 그 세션을 아는 것")
+        t, pace = time.monotonic(), vpc.Pace()
         code, page = self.post("/sessions/stop", bg_id=s["bg"])
+        while code == 409 and "닿지 않는다" in _plain(page) and pace.squeezed() and pace.within(time.monotonic() - t, 10):
+            time.sleep(1)                   # `tell` 과 같다 — 거절한 끄기는 아무것도 안 껐다
+            code, page = self.post("/sessions/stop", bg_id=s["bg"])
         assert code in (200, 302) and "못" not in _plain(page), (code, _plain(page))
 
     def record(self, n):

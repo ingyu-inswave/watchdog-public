@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -225,3 +226,64 @@ def test_shot_plants_the_cookie_in_the_browser(tmp_path):
     finally:
         srv.shutdown()
     assert r.returncode == 0 and seen[0] == 'wd_dev_1=wds_x'
+
+
+# ── 구글 글꼴의 사본(이슈 #20845) ──────────────────────────────────────────
+
+FONTS_JS = """
+import fs from 'node:fs';
+import path from 'node:path';
+import { cacheFonts } from %s;
+const dir = process.env.WATCHDOG_FONT_CACHE, calls = [], out = {};
+let down = false, status = 200;
+globalThis.fetch = async (url) => { calls.push(url); if (down) throw new Error('offline');
+  await new Promise((r) => setTimeout(r, 30));
+  return new Response(`body-${calls.length}`, { status, headers: { 'content-type': 'text/css' } }); };
+let handler; await cacheFonts({ route: async (_re, h) => { handler = h; } });
+const ask = async (url, ua = 'A') => { let got = 'network';
+  await handler({ request: () => ({ url: () => url, method: () => 'GET', headers: () => ({ 'user-agent': ua }) }),
+    fulfill: async (a) => { got = `${a.status} ${a.body}`; }, continue: async () => {} }); return got; };
+const age = (ext, days) => { for (const n of fs.readdirSync(dir)) if (n.endsWith(ext)) { const t = Date.now() / 1000 - days * 86400; fs.utimesSync(path.join(dir, n), t, t); } };
+const CSS = 'https://fonts.googleapis.com/css2?family=X', FONT = 'https://fonts.gstatic.com/s/x.woff2';
+out.together = await Promise.all([ask(FONT), ask(FONT), ask(FONT)]); out.again = await ask(FONT); out.fontCalls = calls.length;
+out.css = [await ask(CSS), await ask(CSS), await ask(CSS, 'B')];
+age('.css', 2); out.renewed = await ask(CSS);
+age('.css', 2); down = true; out.stale = await ask(CSS); out.gone = await ask(FONT + '?new');
+down = false; status = 500; out.staleOn500 = await ask(CSS); out.passes500 = await ask(FONT + '?bad');
+status = 200; age('.font', 40); await ask(FONT + '?third'); out.fonts = fs.readdirSync(dir).filter((n) => n.endsWith('.font')).length;
+out.left = fs.readdirSync(dir).filter((n) => n.endsWith('.tmp')).length;
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='node 없음')
+def test_font_copy_is_fetched_once_and_survives_offline(tmp_path):
+    js = tmp_path / 'fonts.mjs'
+    js.write_text(FONTS_JS % json.dumps((CAPTURE.parent / 'fontcache.mjs').as_uri()))
+    r = subprocess.run(['node', str(js)], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, 'WATCHDOG_FONT_CACHE': str(tmp_path / 'c')})
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    assert got['together'] == ['200 body-1'] * 3 and got['again'] == '200 body-1' and got['fontCalls'] == 1
+    assert got['css'] == ['200 body-2', '200 body-2', '200 body-3']            # 브라우저마다 따로 둔다
+    assert got['renewed'] == '200 body-4'                                      # 하루가 지난 스타일시트는 새로 받는다
+    assert got['stale'] == got['staleOn500'] == '200 body-4'                   # 못 받으면 묵은 것을 준다
+    assert got['gone'] == 'network' and got['passes500'].startswith('500 ')    # 사본이 없으면 전과 같은 길로 진다
+    assert got['fonts'] == 1 and got['left'] == 0                              # 오래 안 쓴 사본은 지운다
+
+
+@pytest.mark.skipif(not os.path.isdir(PW), reason='Playwright 모듈 없음')
+@pytest.mark.parametrize('what', ['shot', 'look'])
+def test_capture_asks_the_font_copy(tmp_path, page_url, what):
+    """글꼴 요청이 브라우저가 아니라 사본 길로 간다 — node 의 fetch 를 대역으로 갈아, 그 스타일시트가 와야만 글이 보이는 쪽을 두 번 연다."""
+    (tmp_path / 'index.html').write_text('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Wd+Test+Only">'
+                                         '<body style="visibility:hidden"><p id="x" style="font-size:40px">icon</p>')
+    fake, calls = tmp_path / 'fake.mjs', tmp_path / 'calls'
+    fake.write_text("import fs from 'node:fs'; globalThis.fetch = async (u) => { fs.appendFileSync(%s, u + '\\n');"
+                    " return new Response('#x{visibility:visible}', { headers: { 'content-type': 'text/css' } }); };" % json.dumps(str(calls)))
+    env = {'WATCHDOG_FONT_CACHE': str(tmp_path / 'c'), 'PLAYWRIGHT_MODULE': PW, 'NODE_OPTIONS': f'--import={fake.as_uri()}'}
+    more = ['--selector', '#x', '--selector-timeout', '8000', '--out', str(tmp_path / 'a.png')] if what == 'shot' else []
+    for _ in range(2):
+        r = _cap(what, '--url', page_url, *more, env=env)
+        assert r.returncode == 0 and (what == 'shot' or r.stdout.startswith('보인다')), r.stdout + r.stderr
+    assert calls.read_text().splitlines() == ['https://fonts.googleapis.com/css2?family=Wd+Test+Only']

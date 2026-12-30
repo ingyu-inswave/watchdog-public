@@ -7,6 +7,7 @@ import console  # noqa: F401 — 콘솔 import 가 플러그인 디렉터리(goo
 import issue_triage
 import issues
 import tracker
+from test_driver_route import fake  # noqa: E402,F401 — API 구동기를 실은 관제소
 
 
 def _mk(conn, **kw):
@@ -114,3 +115,31 @@ def test_detail_card_wording_for_me_hint(conn):
     html = issues._propose_card("tok", dict(tracker.get(conn, iid)), "/issues")
     assert "클로드에게 위임" not in html
     assert "직접 처리" in html
+
+
+def test_detail_card_wording_follows_driver_setting(fake, conn):  # noqa: F811
+    """API 모델만 켠 관제소에는 Claude 가 없다 — 카드 이름과 위임 문구가 바뀌고,
+    Claude 를 켠 관제소(claude·both)는 종전 글 그대로다(이슈 #20731)."""
+    import defaults
+    iid = _mk(conn)
+    tracker.set_owner_hint(conn, iid, "claude")
+    for on, title, phrase in (("claude", "Claude 제안", "클로드에게 위임"),
+                              ("both", "Claude 제안", "클로드에게 위임"),
+                              ("api", "제안", "세션에 맡기기")):
+        defaults.put(conn, "driver.on", on)
+        html = issues._propose_card("tok", dict(tracker.get(conn, iid)), "/issues")
+        assert f"{title}</span>" in html and f"{title}: " in html
+        assert phrase in html and "위임 확정" in html and f'/issues/{iid}/owner' in html
+        assert ("클로드" in html) is (on != "api")
+        if on != "api":
+            assert "클로드에게 위임" in html and "세션에 맡기기" not in html
+        else:
+            assert "클로드에게 위임" not in html
+
+    # 「안 함」 제안 카드의 이름도 같은 규칙이다
+    drop = _mk(conn)
+    tracker.set_owner_hint(conn, drop, "drop")
+    for on, title in (("claude", "Claude 제안"), ("api", "제안")):
+        defaults.put(conn, "driver.on", on)
+        html = issues._propose_card("tok", dict(tracker.get(conn, drop)), "/issues")
+        assert f"{title}</span>" in html

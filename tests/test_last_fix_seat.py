@@ -86,6 +86,6 @@ def test_a_seat_that_came_back_is_no_longer_the_reason(lab, conn, lost, monkeypa
     lab.full = {"w2"}
     lab.go()
     lab.full = set()
-    monkeypatch.setattr(driver, "refusal", lambda conn: "발사가 막혔다")
+    monkeypatch.setattr(driver, "refusal", lambda *a, **kw: "발사가 막혔다")
     turn(conn, lost)
     assert farwait.read(conn, lost).round and note(conn, lost) == ["w1 에서 w2 로 옮겨 왔다"]

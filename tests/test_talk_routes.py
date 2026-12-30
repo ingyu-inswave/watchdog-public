@@ -2,22 +2,31 @@
 
 시각은 지금 기준 상대값이다(`talk_data.loc`·`z`, 판정 C10) — 세션 행 `created` 를 `loc(0)` 으로 옮기고 기록 줄은 그 뒤
 `z(10)` 이다."""
+import errno
 import json
 import os
 import re
+import threading
+import time
+import urllib.parse
 
 import pytest
 
 import bgtasks
 import commits
 import console
+import issue_file
+import secretary_ledger
+import secretgate
 import sessionchat_data as sd
 import talk_data as tk
+import talkdraft
 import talkflow
 import talkview
 import tracker
 import transcript_data as td
 from helpers import LiveConsole
+from test_sessionchat_routes import _get, _multipart, _post, _post_form
 
 
 @pytest.fixture
@@ -134,7 +143,9 @@ def test_secretary_entry_redirect_keeps_window_mode(env, monkeypatch):
     with LiveConsole() as c:
         win = c.get_raw("/secretary?chrome=0&secwin=1")
         panel = c.get_raw("/secretary?chrome=0")
+        voice = c.get_raw("/secretary?voice=1&chrome=0&secwin=1")
     assert win[0] == 302 and win[1].endswith("/secretary/7?chrome=0&secwin=1")
+    assert voice[0] == 302 and voice[1].endswith("/secretary/7?voice=1&chrome=0&secwin=1")
     assert panel[0] == 302 and panel[1].endswith("/secretary/7?chrome=0")
 
 
@@ -482,3 +493,267 @@ def test_task_detail_path_is_not_taken_from_the_request(task, tmp_path):
             code, body = c.get(f"/issues/{iid}/talk/task?sid={sd.SID}&id={tid}&out={tmp_path}/secret&path={tmp_path}/secret")
             d = json.loads(body)
             assert code == 200 and d["out"] is None and d["miss"] is True and "비밀" not in body
+
+
+# ── 쓰던 글을 기기 사이에 잇기(이슈 #20783) — 모듈의 셈은 `test_talkdraft.py` ─────────────────
+
+DN1, DN2 = "a" * 20, "b" * 20
+SECRET = "비밀번호: hunter2-Zx9!"
+
+
+@pytest.fixture
+def draft(env, monkeypatch):
+    """(콘솔, 이슈). 라우트마다의 감사 줄은 `logged` 에 모인다."""
+    logged = []
+    monkeypatch.setattr(console, "_log", lambda method, path, tok, code: logged.append((method, path, code)))
+    conn = tracker.connect()
+    tracker.setting_set(conn, "talk.hold_s", "0")
+    with LiveConsole() as c:
+        c.logged = logged
+        yield c, _issue(conn)
+
+
+def _write(c, iid, t, **kw):
+    d = {"rev": talkdraft.rev_of(iid), "t": t, "s": "", "f": [], "ago": 0, "dev": "p1", "kind": "phone", **kw}
+    code, _h, raw = _post_form(c.base, f"/issues/{iid}/talk/draft", {"token": "tok", "d": json.dumps(d)})
+    return code, json.loads(raw)
+
+
+def _upload(c, iid, data, name="a.txt", token="tok"):
+    body, ctype = _multipart({"token": token}, [("f", name, data)])
+    code, _h, raw = _post(c.base, f"/issues/{iid}/talk/draft/file", body, ctype)
+    return code, json.loads(raw)
+
+
+def test_draft_paths():
+    assert console.is_talk_draft("/issues/5/talk/draft") and console.is_talk_draft_move("/issues/5/talk/draft/move")
+    assert console.is_talk_draft_upload("/issues/5/talk/draft/file")
+    fid = "d" + "0" * 16
+    assert console.is_talk_draft_file(f"/issues/5/talk/draft/file/{fid}")
+    for bad in ("/issues/5/talk/draft/x", "/issues/5/talk/draft/", "/issues/x/talk/draft", "/issues/5/talk/draft/file/7",
+                f"/issues/5/talk/draft/file/{fid}.s", f"/issues/5/talk/draft/file/{fid}/", "/issues/5/talk/draft/file/../state.json"):
+        assert not any(f(bad) for f in (console.is_talk_draft, console.is_talk_draft_move, console.is_talk_draft_upload, console.is_talk_draft_file)), bad
+    assert not console._human_press("/issues/5/talk/draft", {}) and not console._human_press("/issues/5/talk/draft/file", {})
+
+
+def test_draft_write_read_and_conflict(draft):
+    c, iid = draft
+    code, got = _write(c, iid, "쓰던 글")
+    assert code == 200 and got["ok"]
+    code, h, raw = _get(c.base, f"/issues/{iid}/talk/draft?rev=0")
+    assert code == 200 and json.loads(raw)["t"] == "쓰던 글" and h["Cache-Control"] == "no-store"
+    code, _h, raw = _get(c.base, f"/issues/{iid}/talk/draft?rev={got['rev']}")
+    assert (code, raw) == (304, b"")
+    code, now = _write(c, iid, "늦은 글", rev=1)
+    assert code == 409 and now["now"]["t"] == "쓰던 글"
+    assert _post_form(c.base, f"/issues/{iid}/talk/draft", {"token": "틀림", "d": "{}"})[0] == 403
+    assert _post_form(c.base, f"/issues/{iid}/talk/draft", {"token": "tok", "d": "{"})[0] == 400
+    end = time.monotonic() + 10
+    while len([x for x in c.logged if x[0] == "POST"]) < 3 and time.monotonic() < end:
+        time.sleep(0.01)                                       # 감사 줄은 답을 보낸 뒤에 적힌다
+    assert [x[2] for x in c.logged if x[0] == "POST"] == [409, 403, 400]       # 치는 동안의 200 은 안 남긴다
+
+
+def test_draft_wait_wakes(draft, monkeypatch):
+    c, iid = draft
+    rev = _write(c, iid, "하나")[1]["rev"]
+    got = []
+    t = threading.Thread(target=lambda: got.append(_get(c.base, f"/issues/{iid}/talk/draft?rev={rev}&wait=1")))
+    t.start()
+    _write(c, iid, "둘")
+    t.join(10)
+    assert got[0][0] == 200 and json.loads(got[0][2])["t"] == "둘"
+    monkeypatch.setattr(talkdraft, "WAIT_S", 0.05)
+    assert _get(c.base, f"/issues/{iid}/talk/draft?rev={talkdraft.rev_of(iid)}&wait=1")[0] == 304
+
+
+def test_draft_get_writes_nothing(draft):
+    c, iid = draft
+    assert _get(c.base, f"/issues/{iid}/talk/draft?rev=5")[0] == 200
+    assert _get(c.base, f"/issues/{iid}/talk/flow")[0] == 200
+    assert not os.path.exists(talkdraft.base())
+
+
+def test_flow_says_the_draft_revision_and_stops_waiting(draft, tmp_path, monkeypatch):
+    c, iid = draft
+    tk.transcript(tmp_path, monkeypatch, sd.SID, [td.answer("답", ts=tk.z(10))])
+    code, h, raw = _get(c.base, f"/issues/{iid}/talk/flow")
+    stamp = re.search(rb'data-stamp="([^"]+)"', raw)[1].decode()
+    assert code == 200 and h["X-Draft"] == "0"
+    rev = _write(c, iid, "글")[1]["rev"]
+    q = f"/issues/{iid}/talk/flow?stamp={urllib.parse.quote(stamp)}"
+    code, h, _raw = _get(c.base, q)
+    assert code == 304 and h["X-Draft"] == str(rev)            # 도장은 안 흔들린다
+    t0 = time.monotonic()
+    code, h, raw = _get(c.base, f"{q}&wait=1&dv=0")
+    assert (code, raw, h["X-Draft"]) == (304, b"", str(rev)) and time.monotonic() - t0 < 5
+    monkeypatch.setattr(console.sessionchat.wait_fragment, "__kwdefaults__", {**console.sessionchat.wait_fragment.__kwdefaults__, "budget": 0.5})
+    t0 = time.monotonic()
+    assert _get(c.base, f"{q}&wait=1&dv={rev}")[0] == 304 and time.monotonic() - t0 >= 0.5
+    assert _get(c.base, f"{q}&wait=1&dv=x")[0] == 304           # 꼴이 틀린 판은 안 본다
+
+
+def test_a_state_that_cannot_be_read_now_answers_nothing_new(draft, tmp_path, monkeypatch):
+    """화면이 빈 초안으로 읽으면 글 칸을 지운다. 묻는 길은 500, 기다리는 길은 304, 흐름의 판은 수가 아닌 `-` 다. 다시 읽히면 그대로다."""
+    c, iid = draft
+    tk.transcript(tmp_path, monkeypatch, sd.SID, [td.answer("답", ts=tk.z(10))])
+    f = _upload(c, iid, b"x")[1]["f"]
+    rev = _write(c, iid, "글", f=[f])[1]["rev"]
+    stamp = re.search(rb'data-stamp="([^"]+)"', _get(c.base, f"/issues/{iid}/talk/flow")[2])[1].decode()
+    flow = f"/issues/{iid}/talk/flow?stamp={urllib.parse.quote(stamp)}"
+    monkeypatch.setattr(talkdraft, "WAIT_S", 0.05)
+    monkeypatch.setattr(console.sessionchat.wait_fragment, "__kwdefaults__", {**console.sessionchat.wait_fragment.__kwdefaults__, "budget": 0.3})
+
+    def no(path, *a, **kw):
+        if str(path).endswith("state.json"):
+            raise OSError(errno.EMFILE, "Too many open files", str(path))
+        return open(path, *a, **kw)
+    talkdraft._mem.clear()
+    with monkeypatch.context() as m:
+        m.setattr(talkdraft, "open", no, raising=False)
+        for q in ("", "?rev=0", f"?rev={rev}"):
+            code, _h, raw = _get(c.base, f"/issues/{iid}/talk/draft{q}")
+            assert code == 500 and b'"rev"' not in raw, q
+        for n in (0, rev):
+            code, _h, raw = _get(c.base, f"/issues/{iid}/talk/draft?rev={n}&wait=1")
+            assert (code, raw) == (304, b"")
+        code, h, _raw = _get(c.base, flow)
+        assert (code, h["X-Draft"]) == (304, "-")
+        t0 = time.monotonic()
+        code, h, _raw = _get(c.base, f"{flow}&wait=1&dv={rev}")
+        assert (code, h["X-Draft"]) == (304, "-") and time.monotonic() - t0 >= 0.3      # 달라졌다고 깨면 화면이 쉬지 않고 묻는다
+        assert _get(c.base, f"/issues/{iid}/talk/draft/file/{f['id']}")[0] == 500
+        for code, got in (_write(c, iid, "덮는 글", rev=rev), _upload(c, iid, b"y")):
+            assert code == 500 and "못했다" in got["error"] and tmp_path.name not in got["error"]
+    code, h, raw = _get(c.base, f"/issues/{iid}/talk/draft")
+    assert code == 200 and (json.loads(raw)["t"], json.loads(raw)["rev"], len(json.loads(raw)["f"])) == ("글", rev, 1)
+    assert _get(c.base, flow)[1]["X-Draft"] == str(rev)
+
+
+def test_expired_drafts_are_swept_by_writes_and_by_sends(draft, monkeypatch):
+    """쓰는 요청이 없는(잇기를 끈) 관제소에서는 보내기가 기한 지우기를 돌린다."""
+    c, iid = draft
+    ran = threading.Event()
+    monkeypatch.setattr(talkdraft, "tidy", ran.set)
+    _write(c, iid, "글")
+    assert ran.wait(5)
+    ran.clear()
+    tracker.setting_set(tracker.connect(), "talk.sync", "0")
+    assert console._drafted(iid, {"text": ["글"]}, [], lambda fields, files: (200, {"ok": True})) == (200, {"ok": True}) and ran.is_set()
+
+
+def test_draft_off(draft):
+    c, iid = draft
+    tracker.setting_set(tracker.connect(), "talk.sync", "0")
+    assert _write(c, iid, "글") == (200, {"held": "off", "rev": 0, "k": ""})
+    assert json.loads(_get(c.base, f"/issues/{iid}/talk/draft?rev=0&wait=1")[2])["off"] is True
+    assert _get(c.base, f"/issues/{iid}/talk/flow?dv=1")[1]["X-Draft"] is None
+    assert not os.path.exists(talkdraft.base())
+
+
+def test_draft_file_is_inline_only_when_it_is_a_picture(draft):
+    c, iid = draft
+    png, html = _upload(c, iid, sd.PNG, "image.png")[1]["f"], _upload(c, iid, b"<script>1</script>", "쪽.html")[1]["f"]
+    code, h, raw = _get(c.base, f"/issues/{iid}/talk/draft/file/{png['id']}?small=1")
+    assert (code, h["Content-Type"], raw) == (200, "image/png", sd.PNG) and "sandbox" in h["Content-Security-Policy"]
+    code, h, _raw = _get(c.base, f"/issues/{iid}/talk/draft/file/{html['id']}")
+    assert code == 200 and h["Content-Type"] == "application/octet-stream" and h["Content-Disposition"].startswith("attachment")
+    assert h["X-Content-Type-Options"] == "nosniff"
+    assert _get(c.base, f"/issues/{iid + 1}/talk/draft/file/{png['id']}")[0] == 404
+    assert _upload(c, iid, b"x", token="틀림")[0] == 403
+
+
+def test_every_self_scanning_path_scans(draft, monkeypatch):
+    """문이 안 훑는 길이 스스로도 안 훑으면 비밀값이 그대로 저장된다. 표에 길이 늘면 여기에 부르는 법을 더한다."""
+    c, iid = draft
+    conn = tracker.connect()
+    sec = tracker.create(conn, "조수", size="S", tags=secretary_ledger.TAG)
+    temp = tracker.create(conn, "임시", size="S", tags=secretary_ledger.TEMP_TAG, parent_id=sec)
+    conn.execute("UPDATE issue SET state='done' WHERE id=?", (temp,))
+    conn.commit()
+    call = {
+        "/issues/<id>/talk/draft": lambda: _write(c, iid, SECRET),
+        "/issues/<id>/talk/draft/file": lambda: _upload(c, iid, SECRET.encode()),
+        "/issues/<id>/talk/draft/move": lambda: (lambda r: (r[0], json.loads(r[2])))(
+            _post_form(c.base, f"/issues/{temp}/talk/draft/move", {"token": "tok", "to": sec, "rev": 0, "text": SECRET})),
+    }
+    lines = [line for why, block in secretgate.ROUTES if why == secretgate.SELF_WHY for line in block.split()]
+    assert sorted(lines) == sorted(call)
+    real, ran = secretgate.scan_parts, []
+    monkeypatch.setattr(secretgate, "scan_parts", lambda *a: ran.append(1) or real(*a))
+    for line in lines:
+        ran.clear()
+        code, got = call[line]()
+        assert ran and code == 200 and got["held"] == "secret", line
+        assert secretgate.skip_reason(line.replace("<id>", "5")) == secretgate.SELF_WHY
+    for d, _dirs, names in os.walk(talkdraft.base()):
+        for n in names:
+            with open(os.path.join(d, n), "rb") as f:
+                assert b"hunter2" not in f.read()
+
+
+def _seen_body(monkeypatch, where, name, answer):
+    """그 길의 몸통을 가짜로 바꾸고 받은 (칸, 파일) 을 모은다."""
+    got = []
+
+    def body(*a, **kw):
+        fields = next(x for x in a if isinstance(x, dict))
+        got.append((fields, kw["files"] if "files" in kw else a[-1]))
+        return answer
+    monkeypatch.setattr(where, name, body)
+    return got
+
+
+@pytest.mark.parametrize("path, where, name, file_name, answer", [
+    ("/issues/{}/sessionchat", console, "sessionchat_send", "img", (200, {"ok": True, "mid": "c1"})),
+    ("/issues/{}/relay-now", console.forcerelay, "handle_post", "img", (202, {"ok": 1, "id": 1})),
+    ("/issues/{}/sessionchat/mine/move", console, "sessionchat_act", "img", (200, {"ok": True})),
+    ("/talk/{}/add", console.plainchat, "handle_op", "files", (200, {"ok": True, "id": 1})),
+    ("/talk/{}/restart", console.plainchat, "handle_op", "files", (200, {"ok": False, "id": 1, "fail_kind": "cap", "error": "x"})),
+])
+def test_every_way_out_of_the_composer_takes_the_draft_once(draft, monkeypatch, path, where, name, file_name, answer):
+    c, iid = draft
+    f = _upload(c, iid, b"data", "로그.txt")[1]["f"]
+    k = _write(c, iid, "글", f=[f])[1]["k"]
+    got = _seen_body(monkeypatch, where, name, answer)
+    fields = {"token": "tok", "text": "글", "fids": f["id"], "draft": k}
+    body, ctype = _multipart({**fields, "dn": DN1}, [])
+    code, _h, raw = _post(c.base, path.format(iid), body, ctype)
+    assert (code, json.loads(raw)) == answer
+    sent, files = got[0]
+    assert sent["fids"] == [""] and [(x["name"], x["filename"], x["data"]) for x in files] == [(file_name, "로그.txt", b"data")]
+    assert talkdraft.look(iid)["t"] == "" and talkdraft.look(iid)["f"] == []
+    body, ctype = _multipart({**fields, "dn": DN2}, [])
+    code, _h, raw = _post(c.base, path.format(iid), body, ctype)
+    assert code == 409 and json.loads(raw)["spent"] is True and len(got) == 1
+
+
+@pytest.mark.parametrize("when", ["kept", "sched"])
+def test_keeping_for_later_goes_through_the_same_door(draft, when):
+    """임시저장과 예약은 보내기 주소의 `when` 이다 — 몸통까지 진짜로 지난다."""
+    c, iid = draft
+    f = _upload(c, iid, sd.PNG, "image.png")[1]["f"]
+    k = _write(c, iid, "나중 글", f=[f])[1]["k"]
+    fields = {"token": "tok", "text": "나중 글", "fids": f["id"], "draft": k, "dn": DN1, "when": when, "due": "room"}
+    body, ctype = _multipart(fields, [])
+    first, again = (json.loads(_post(c.base, f"/issues/{iid}/sessionchat", body, ctype)[2]) for _ in range(2))
+    assert first["ok"] and again == first                       # 답을 잃고 다시 올려도 한 줄이다
+    conn = tracker.connect()
+    rows = conn.execute("SELECT text, state, fids FROM issue_session_chat WHERE issue_id=?", (iid,)).fetchall()
+    assert [(r["text"], r["state"]) for r in rows] == [("나중 글", when)]
+    assert [issue_file.read(conn, iid, x["id"]) for x in tracker.files_for(conn, iid)] == [sd.PNG] and talkdraft.look(iid)["t"] == ""
+
+
+def test_a_moved_draft_reaches_the_secretary(draft):
+    c, _iid = draft
+    conn = tracker.connect()
+    sec = tracker.create(conn, "조수", size="S", tags=secretary_ledger.TAG)
+    temp = tracker.create(conn, "임시", size="S", tags=secretary_ledger.TEMP_TAG, parent_id=sec)
+    rev = _write(c, temp, "임시 글")[1]["rev"]
+    conn.execute("UPDATE issue SET state='done' WHERE id=?", (temp,))
+    conn.commit()
+    ask = {"token": "tok", "to": sec, "rev": rev, "text": "임시 글"}
+    assert json.loads(_post_form(c.base, f"/issues/{temp}/talk/draft/move", ask)[2])["ok"]
+    assert json.loads(_post_form(c.base, f"/issues/{temp}/talk/draft/move", ask)[2])["none"] is True
+    assert talkdraft.look(sec)["t"] == "임시 글"
+    assert _post_form(c.base, f"/issues/{temp}/talk/draft/move", {**ask, "to": "x"})[0] == 400

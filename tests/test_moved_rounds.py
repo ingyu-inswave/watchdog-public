@@ -235,9 +235,9 @@ def test_다른_PC_가_없으면_앞차례는_아무것도_안_읽는다(conn, w
 def test_모르는_계정의_PC_로_갈_이슈도_여유_예약을_받는다(conn, lost, monkeypatch, strange):  # noqa: F811
     asked = []
     monkeypatch.setattr(resvact.launchgate, "acct_pc", lambda c, iid: "w1")
-    monkeypatch.setattr(resvact.launchgate, "room_state", lambda c, pc="": resvact.launchgate.Room("unknown", None, "", 90, None))
+    monkeypatch.setattr(resvact.launchgate, "room_state", lambda c, pc="", **kw: resvact.launchgate.Room("unknown", None, "", 90, None))
     monkeypatch.setattr(resvact.launchgate.acctroom, "strange", lambda pc: asked.append(pc) or strange)
-    monkeypatch.setattr(resvact.driver, "pick", lambda c: "claude")
+    monkeypatch.setattr(resvact.driver, "pick", lambda *a, **kw: "claude")
     code, said = resvact._write_room(conn, dict(tracker.get(conn, lost)), None, None, "", "2026-12-26T12:00:00")
     assert asked == ["w1"] and code == (200 if strange else 409)
     assert ("기다리지 않고 다음 차례" in said) is strange

@@ -42,6 +42,7 @@ def _load_sitecfg():
 sitecfg = _load_sitecfg()
 # 상태 뿌리(이슈 #20204) — `WATCHDOG_HOME`, 기본 `~/.watchdog`. 아래 상태 경로 기본값은 모두 여기서 끌어낸다.
 wdhome = _load_sibling("wdhome")
+onelook = _load_sibling("onelook")
 # 이 PC 가 관제소 PC 인가(이슈 #20676). `wdhome` 뒤에 싣는다 — 그 모듈을 이름으로 부른다.
 owner = _load_sibling("owner")
 # 벌 이름·벌 목록(이슈 #20204 판 2) — 판정은 `instances.py` 한 곳이다.
@@ -1515,10 +1516,11 @@ SELFCHECK_SNAPSHOT_PATH = os.environ.get("WATCHDOG_SELFCHECK_SNAPSHOT",
                                          wdhome.path("selfcheck.json"))
 
 # PC 등록부(`pcs`, 이슈 #20228)의 마지막 표본 파일과 ssh 길. 표본 파일은 표본 스레드가 PC 마다 쓰고 selfcheck·발사문이 읽는다.
-# 키는 PC 쪽 `authorized_keys` 의 강제 명령(`pcagent`)에만 묶인 열쇠 하나, `PC_SSH_BIN` 은 시험이 가짜 실행 파일로 갈아 끼운다.
+# 키는 PC 쪽 `authorized_keys` 의 강제 명령(`pcagent`)에만 묶인 열쇠 하나, `PC_SSH_BIN` 은 시험이 가짜 실행 파일로 갈아 끼운다. 그 기본값 `bin/pc-ssh` 는
+# 이름이 안 풀리면 마지막으로 닿은 주소로 가는 `ssh` 다(`pcaddr`, 이슈 #20797). 등록 PC 로 가는 ssh 를 새로 부를 때도 이것을 쓴다.
 PCS_STATE_PATH = os.environ.get("WATCHDOG_PCS_STATE", wdhome.path("pcs.json"))
 PC_SSH_KEY = os.environ.get("WATCHDOG_PC_KEY") or os.path.expanduser("~/.ssh/id_watchdog_pc")
-PC_SSH_BIN = os.environ.get("WATCHDOG_PC_SSH") or "ssh"
+PC_SSH_BIN = os.environ.get("WATCHDOG_PC_SSH") or os.path.join(WD_DIR, "bin", "pc-ssh")
 # 무거운 실행 보내기(`pcrun`, 이슈 #20228 판 3) — 이 머신의 잠금 파일 디렉터리(`heavy.lock` — 이 머신에서 도는
 # 무거운 시험이 하나씩 혼자 쥔다)와 원격 끄기 표지 파일(있으면 PC 로 안 보낸다 — 머지 워커도 본다).
 PCRUN_SLOT_DIR = os.environ.get("WATCHDOG_PCRUN_SLOTS") or wdhome.path("pcrun-slots")
@@ -2148,8 +2150,9 @@ def merge_repo(key, *, fresh=False):
         # `repos_reload()` 하므로, 그때는 `setitem` 으로 세운 행도 다음 접근의 재조립과 함께 사라진다.
         if key in _REG_KEYS or _registry_has(key):
             return _merge_repo_fresh(key)
-    spec = MERGE_REPOS.get(key)
-    return copy.deepcopy(spec) if spec is not None else None
+    # 한 화면을 짓는 동안은 깊은 사본 하나의 얕은 사본을 준다(`onelook`, 이슈 #20853) — 목록 한 번에 5백 번 부른다. 그리는 자리는 읽기만 한다
+    spec = onelook.once(("merge_repo", key), lambda: copy.deepcopy(MERGE_REPOS.get(key)))
+    return dict(spec) if spec is not None else None
 
 
 def code_repo(key):

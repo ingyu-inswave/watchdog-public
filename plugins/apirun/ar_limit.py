@@ -56,9 +56,13 @@ def asks(place):
         return False
 
 
+def mark(place):
+    """캐시 이름에 넣는 주소와 키의 해시."""
+    return hashlib.sha256(f"{place.base_url}\0{place.key}".encode()).hexdigest()[:12]
+
+
 def _name(place):
-    mark = hashlib.sha256(f"{place.base_url}\0{place.key}".encode()).hexdigest()[:12]
-    return f"apirun-limit-{place.name}-{mark}"
+    return f"apirun-limit-{place.name}-{mark(place)}"
 
 
 def _load(name):

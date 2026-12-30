@@ -967,7 +967,7 @@ def order(tmp_path_factory):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
-_HERE_FULL = ["작업", "만든 순", "맡길 거리", "필터 칸", "모두 펼치기", "더 보기"]
+_HERE_FULL = ["작업", "만든 순", "맡길 거리", "막힌 이슈", "필터 칸", "모두 펼치기", "더 보기"]
 
 
 @needs_browser

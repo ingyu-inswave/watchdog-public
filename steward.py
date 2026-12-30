@@ -91,7 +91,7 @@ def _candidate_rows(conn, *, for_action=False, iid=None):
            # 담당자에게 보낸 화면 보내기 요청은 받은 쪽도 보낸 쪽도 사람이 누를 때만 시작한다(이슈 #20110 판단 47) — 정리 세션을 깨우지도 않는다
            + " AND NOT " + tracker.by_hand_clause(conn, "issue_task.id"))
     args = [arch_day, *tree_args]
-    # 위임 처분 「등록만」 판(`위임대기`, 이슈 #1963 설계 6.3)은 위임 처분 요약 뒤에 풀릴 때까지 정리자 몫이 아니다.
+    # 위임 처분 「등록만」 판(`위임대기`, 이슈 #1963 설계 6.3)은 「위임대기」가 풀릴 때까지 정리자 몫이 아니다.
     skip = [TAG_HUMAN, TAG_DEFER, _old(TAG_HUMAN), _old(TAG_DEFER), *tracker.SPAWN_TAGS, disposition.HOLD_TAG]
     if not for_action:
         skip += [TAG_SUGGEST, _old(TAG_SUGGEST)]

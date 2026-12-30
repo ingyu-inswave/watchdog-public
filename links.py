@@ -24,6 +24,7 @@ import codeview
 import config
 import gitlog
 import livediff
+import onelook
 import tracker
 import workledger
 import wtread
@@ -64,6 +65,11 @@ def _far_of(trees, repo_path, branch):
     return [wt for wt in trees.values() if wt.pc and wt.branch == branch and wt.repo == repo_path]
 
 
+def _real(path):
+    """`os.path.realpath` — 행마다 모든 워크트리의 자리를 다시 풀었다. 한 화면을 짓는 동안은 한 번만 푼다(`onelook`)."""
+    return onelook.once(("real", path), lambda: os.path.realpath(path))
+
+
 def _watch_wt(spec, branch, branch_map, worktrees=None):
     """(저장소, 브랜치)를 잡은 워크트리가 다른 PC 까지 쳐서 **정확히 하나**일 때 그 `WT`, 아니면 None.
 
@@ -84,17 +90,17 @@ def _watch_wt(spec, branch, branch_map, worktrees=None):
     far = _far_of(worktrees, spec.get("path"), branch)
     if not paths:
         return far[0] if len(far) == 1 else None
-    root = os.path.realpath(spec.get("path") or "")
+    root = _real(spec.get("path") or "")
     try:
-        known = {os.path.realpath(wt.path): wt for wt in worktrees.values() if not wt.pc}
+        known = {_real(wt.path): wt for wt in worktrees.values() if not wt.pc}
     except OSError:
         return None
     held, hit = len(far), None
     for p in paths:
-        real = os.path.realpath(p)
+        real = _real(p)
         wt = known.get(real)
         if wt is not None:
-            if os.path.realpath(wt.repo) == root:
+            if _real(wt.repo) == root:
                 held += 1
                 hit = wt
         elif real == root or real.startswith(root + os.sep):

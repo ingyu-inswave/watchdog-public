@@ -262,8 +262,9 @@ def _write(conn, row, old, rm, day, hm, cond, now, *, bg=""):
         code, said = pan_ledger.apply(conn, iid, pan.k, f"기다림 {when} — {cond or reserve.COND_BLANK}", commit=False)
         if code != 200:
             return code, said
-    for tag in (tracker.NO_LAUNCH_TAG, tracker.WAIT_ACCT_TAG, *(chain_state.WAIT_TAGS if gone else ())):
+    for tag in (tracker.NO_LAUNCH_TAG, *tracker.LINE_TAGS, *(chain_state.WAIT_TAGS if gone else ())):
         tracker.claim_issue_tag(conn, iid, tag, commit=False)
+    tracker.press_forget(conn, iid, commit=False)
     farwait.no_launch(conn, iid, "때를 새로 정해", commit=False)
     disposition.release_by_hand(conn, iid, commit=False)
     tracker._event(conn, pan_ledger.RESV_ON_EV, iid, bg, f"{pan.k if pan else 0}:{at}")
@@ -288,10 +289,11 @@ def _write_room(conn, row, old, rm, cond, now, *, bg="", cli=False, k=0, key="")
     창(`cli=False`)은 사용량을 못 읽거나(그 PC 의 계정이 관제소가 모르는 것이면 기다릴 것이 없어 받는다) 기준이 꺼져 있으면 새로 걸지 못한다(지금 예약이 이것이면 조건만 고칠 수 있다)."""
     iid, base = row["id"], clean_cond(condwake.strip(cond))
     pc = launchgate.acct_pc(conn, iid)
-    st = launchgate.room_state(conn, pc=pc)
+    model = launchgate.model_of(conn, iid, "date")
+    st = launchgate.room_state(conn, pc=pc, iid=iid, model=model)
     strange = st.state == "unknown" and launchgate.acctroom.strange(pc)        # 쓴 양이 읽힐 날이 없는 계정(이슈 #20676) — 배치가 안 기다리고 띄운다
     # `off` 는 둘이다 — 기준이 0 이거나, 발사가 Claude 로 가지 않는다(이슈 #20632)
-    away = bool(st.state == "off" and defaults.get(conn, "launch.acct_floor") and not driver.launches_claude(conn))
+    away = bool(st.state == "off" and defaults.get(conn, "launch.acct_floor") and not driver.launches_claude(conn, iid, model))
     if rm is None and not cli and not strange and st.state in ("unknown", "off"):
         why = ("계정 사용량을 못 읽어" if st.state == "unknown" else
                f"{API_AWAY} Claude 계정 여유를 기다릴 일이 없어" if away else "계정 여유 기준이 꺼져 있어")
@@ -313,7 +315,8 @@ def _write_room(conn, row, old, rm, cond, now, *, bg="", cli=False, k=0, key="")
         tracker.claim_issue_tag(conn, iid, tag, commit=False)
     farwait.no_launch(conn, iid, "계정 여유가 돌아오면 띄우기로 해", commit=False)
     disposition.release_by_hand(conn, iid, commit=False)
-    tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG, commit=False)
+    tracker.line_mark(conn, iid, tracker.WAIT_ACCT_TAG, commit=False)
+    tracker.press_forget(conn, iid, commit=False)
     detail = {"by": "date", "why": ROOM_WHY, "wake": {"k": k, "date": key, "room": 1, "cond": base}}
     tracker.add_event(conn, tracker.ACCT_WAIT_EV, issue_id=iid, detail=json.dumps(detail, ensure_ascii=False), commit=False)
     tracker._event(conn, pan_ledger.RESV_ON_EV, iid, bg, f"{k}:room")
@@ -328,7 +331,7 @@ def _write_room(conn, row, old, rm, cond, now, *, bg="", cli=False, k=0, key="")
             "off": (f"{API_AWAY} 계정 여유를 기다리지 않고 다음 차례(10분 안)에 뜬다" if away
                     else "계정 여유 기준이 꺼져 있어 다음 차례(10분 안)에 뜬다")}[st.state]
     try:
-        driver.pick(conn)
+        driver.pick(conn, model, iid)
     except driver.Refused:          # `batch.resume_on_acct` 가 구동기가 돌아올 때까지 그대로 둔다
         tail = "지금은 고른 구동기를 못 써 안 뜬다 — 구동기가 돌아오면 다음 차례에 띄운다"
     return 200, f"{head}. {tail}"
@@ -360,6 +363,7 @@ def cancel(conn, iid, *, was):
         for tag in waits:
             if tag != tracker.WAIT_PC_TAG:
                 tracker.claim_issue_tag(conn, iid, tag, commit=False)
+        tracker.press_forget(conn, iid, commit=False)
         farwait.no_launch(conn, iid, "예약을 취소해", commit=False)             # 산 세션에 넣을 답은 남는다(이슈 #20676)
         what = [resvtime.short(reserve.stamp(old))] if old else []
         what += [chain_state.WAIT_WORD[t].removeprefix("예약 · ") for t in waits]

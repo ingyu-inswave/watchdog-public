@@ -42,11 +42,11 @@ def test_add_row_is_last_row_of_upcoming(monkeypatch):
 
 
 def test_add_row_when_no_events(monkeypatch):
-    """일정 0건이면 「일정이 없다.」 다음 목록에 그 행 하나."""
+    """일정 0건이면 「일정이 없다.」 다음 목록에 그 행과, 그 아래 「지난번 이야기」의 기록으로 가는 행(이슈 #20789)."""
     monkeypatch.setattr(assist, "fetch_calendar", lambda: [])
     html = assist.render_cal_fragment("tok")
-    assert html.index("일정이 없다.") < html.index('<div class="rp-list">') < html.index('data-key="cal-add"')
-    assert html.count('class="rp-row') == 1
+    assert html.index("일정이 없다.") < html.index('<div class="rp-list">') < html.index('data-key="cal-add"') < html.index('data-key="cal-meet"')
+    assert html.count('class="rp-row') == 2
 
 
 def test_add_row_survives_calendar_failure(monkeypatch):

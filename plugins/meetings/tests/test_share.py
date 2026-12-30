@@ -141,6 +141,44 @@ def test_handle_share_bad_email_sends_nothing(monkeypatch, tmp_path):
     assert meetings.load_meta(mid).get("shared") is None
 
 
+def test_handle_share_nobody_picked_goes_to_me_only(monkeypatch, tmp_path):
+    """고른 사람도 추가 수신자도 없으면 본인에게 한 통 가고 기록에 남는다(이슈 #20802)."""
+    _use_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(share, "CC_SELF", "user@example.com")
+    mid = _mk_meeting()
+    calls = []
+    monkeypatch.setattr(share, "send_mail", lambda to, *a: calls.append(to) or (0, ""))
+    k = share.person_key("김철수")            # 체크만 끈 참석자 — 이름과 주소 칸은 그래도 실려 온다
+    form = {f"name:{k}": ["김철수"], f"addr:{k}": ["kim@example.com"], "extra": [" , "]}
+    assert share.handle_share(mid, form) == (200, "", f"/meetings/{mid}")
+    assert calls == [["user@example.com"]]
+    assert meetings.load_meta(mid)["shared"][-1]["to"] == ["user@example.com"]
+
+
+def test_handle_share_bad_pick_never_turns_into_me_only(monkeypatch, tmp_path):
+    """고른 사람의 이메일이 비었거나 틀렸으면 나에게만 보내기로 바꾸지 않고 아무에게도 안 보낸다."""
+    _use_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(share, "CC_SELF", "user@example.com")
+    mid = _mk_meeting()
+    called = []
+    monkeypatch.setattr(share, "send_mail", lambda *a: called.append(a) or (0, ""))
+    for form in (_pick("김철수", ""), _pick("김철수", "엉터리"), {"extra": ["엉터리"]}):
+        _, body, loc = share.handle_share(mid, form)
+        assert loc is None and "발송하지 않았다" in body
+    assert called == [] and meetings.load_meta(mid).get("shared") is None
+
+
+def test_handle_share_nobody_picked_without_me_email_refuses(monkeypatch, tmp_path):
+    """`[me] email` 이 빈 관제소는 보낼 곳이 없다 — 종전대로 거절한다."""
+    _use_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(share, "CC_SELF", "")
+    mid = _mk_meeting()
+    called = []
+    monkeypatch.setattr(share, "send_mail", lambda *a: called.append(a) or (0, ""))
+    _, body, loc = share.handle_share(mid, {"extra": [""]})
+    assert loc is None and "선택된 수신자가 없다" in body and called == []
+
+
 def test_handle_share_success_records_and_learns(monkeypatch, tmp_path):
     _use_tmp(monkeypatch, tmp_path)
     mid = _mk_meeting()
@@ -342,6 +380,11 @@ def test_send_mail_argv_has_recipients_cc_and_bodies(monkeypatch):
     assert "--draft" not in argv               # 버튼이 곧 발송 — 초안 모드 아님
     assert seen["kw"].get("cwd") == share.GMAIL_DIR
     assert seen["kw"].get("timeout") == share.SEND_TIMEOUT
+    # 본인이 받는 사람이면 참조에 또 넣지 않는다 — 두 통이 되지 않게(이슈 #20802)
+    for to in (["user@example.com"], ["a@example.com", "USER@example.com"]):
+        share.send_mail(to, "제목", "/t.txt", "/t.html")
+        assert "--to=" + ",".join(to) in seen["argv"]
+        assert not any(a.startswith("--cc") for a in seen["argv"])
 
 
 def test_mail_body_carries_absolute_time_only():
@@ -391,7 +434,7 @@ def test_share_without_me_email_sends_no_cc(monkeypatch, tmp_path):
     share.send_mail(["a@example.com"], "제목", "/t.txt", "/t.html")
     assert not any(a.startswith("--cc") for a in seen["argv"])
     html = share.render_card("x", {"title": "주간", "created": "2026-08-13"}, ["김철수"], "tok")
-    assert "항상 참조" not in html
+    assert "항상 참조" not in html and "본인에게만" not in html and "에게만 보낼까요" not in html
     monkeypatch.setattr(share, "CC_SELF", "user@example.com")
     html = share.render_card("x", {"title": "주간", "created": "2026-08-13"}, ["김철수"], "tok")
-    assert "본인(user@example.com)은 항상 참조로 들어간다" in html
+    assert "본인(user@example.com)은 항상 참조로 들어간다" in html and "본인에게만 간다" in html

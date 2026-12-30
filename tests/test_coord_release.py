@@ -1,6 +1,6 @@
 """#1963 판 3 Task 8 — 보류 풀림 사건과 조각 띄움 막기의 사유(설계 6.5).
 
-이슈 조정자가 자가 승인한 조각은 두 표식(`hold:no-launch`·`위임대기`)이 박혀 위임 처분 요약 뒤에 풀린다. 요약 잡이
+이슈 조정자가 자가 승인한 조각은 두 표식(`hold:no-launch`·`위임대기`)이 박혀 저녁 알림에 실린 다음 날 아침에 풀린다. 아침 작업이
 표식을 뗄 때(`disposition.release`) 조각이면 이슈 조정자에게 「보류 풀림」 사건을 보내 띄울 때를 알린다 — 사건을
 기록했으면 콘솔을 한 번만 찌른다(요약 잡은 콘솔 밖 프로세스다). 풀리기 전의 `coord-launch` 는 `launch_gate` 가
 표식을 이름 대어 거절한다."""
@@ -75,11 +75,11 @@ def test_release_of_fragment_records_event_and_pokes_once(conn, two_held_fragmen
     ev = _events(conn)
     assert [(e["kind"], e["coord_issue"], e["frag_issue"]) for e in ev] == [
         ("release", cid, frags[0]), ("release", cid, frags[1])]
-    assert ev[0]["text"] == ("위임 처분 요약 뒤 보류가 풀렸다 — 원장이 「대기」이고 의존이 풀렸으면 "
+    assert ev[0]["text"] == ("위임대기가 풀렸다 — 원장이 「대기」이고 의존이 풀렸으면 "
                              "coord-launch 로 띄운다")
     assert pokes == [1]
     texts = [r["text"] for r in tracker.logs(conn, cid)]
-    assert f"{coord.EVENT_LOG_TAG} 하위 이슈 #{frags[0]} 보류 풀림 — 위임 처분 요약 뒤 보류가 풀렸다 — 원장이 " \
+    assert f"{coord.EVENT_LOG_TAG} 하위 이슈 #{frags[0]} 보류 풀림 — 위임대기가 풀렸다 — 원장이 " \
            "「대기」이고 의존이 풀렸으면 coord-launch 로 띄운다" in texts
     assert "보류 풀림" in coord.event_line(ev[0])
 
@@ -128,9 +128,11 @@ def test_event_failure_does_not_block_release(conn, two_held_fragments, pokes, m
     assert "조정 사건 기록 실패" in capsys.readouterr().err
 
 
-def test_run_digest_releases_and_pokes(conn, two_held_fragments, pokes):
-    """요약 잡 한 번이 풀기와 사건을 함께 낸다(`_run_digest` 의 ① 단계)."""
-    ok, line = disposition.run_digest(conn, _t(days=1), emit=lambda *a, **k: (True, ""))
+def test_morning_job_releases_and_pokes(conn, two_held_fragments, pokes):
+    """아침 작업 한 번이 풀기와 사건을 함께 낸다. 저녁 알림은 풀지 않는다(이슈 #20794)."""
+    disposition.run_digest(conn, _t(days=1), emit=lambda *a, **k: (True, ""))
+    assert _events(conn) == []
+    ok, line = disposition.run_release(conn, _t(days=1))
     assert ok and "풀림 2" in line, line
     assert [e["kind"] for e in _events(conn)] == ["release", "release"] and pokes == [1]
 
@@ -156,7 +158,7 @@ def _ledger_state(conn, cid, fid, state):
 
 def test_launch_gate_names_the_hold(conn, held_fragment):
     ok, why, _, _ = coord.launch_gate(conn, held_fragment)
-    assert not ok and why == (f"조정 하위 이슈 #{held_fragment} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 띄운다")
+    assert not ok and why == (f"조정 하위 이슈 #{held_fragment} 은 위임대기가 풀리면 띄운다 — 보류 풀림 사건이 온다")
 
 
 def test_launch_gate_passes_once_released(conn, held_fragment):
@@ -177,7 +179,7 @@ def test_launch_gate_hold_comes_before_fragment_check(conn, held_fragment, coord
     """위임대기 조각은 원장 판정보다 앞에서 위임대기로 거절된다 — 원장 행이 「계획」이어도 「풀린다」다."""
     _ledger_state(conn, coord_issue, held_fragment, "계획")      # 원장 판정까지 가면 「「대기」만 띄운다」
     ok, why, _, _ = coord.launch_gate(conn, held_fragment)
-    assert not ok and why == f"조정 하위 이슈 #{held_fragment} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 띄운다"
+    assert not ok and why == f"조정 하위 이슈 #{held_fragment} 은 위임대기가 풀리면 띄운다 — 보류 풀림 사건이 온다"
 
 
 def test_launch_gate_held_non_fragment_is_not_a_fragment(conn):

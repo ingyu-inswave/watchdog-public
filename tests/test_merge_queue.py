@@ -1713,6 +1713,17 @@ def test_live_slot_fragment_timing_on_copy():
     assert sorted(took)[2] < 0.040, took
 
 
+def test_a_row_that_runs_again_by_itself_asks_nothing_of_a_person(conn):
+    """누구 탓인지 못 가려 한 번 더 도는 요청(이슈 #20837) — 까닭은 보이되 사람에게 사유를 정리하라고 하지 않는다."""
+    rid = tracker.merge_req_create(conn, tracker.create(conn, "이슈", size="M"), "feature", "초록")
+    said = merge_queue.merge_worker.AGAIN_WAIT + "진 시험 이름을 다 못 읽었다"
+    tracker.merge_req_mark(conn, rid, "approved", said)
+    r = tracker.merge_req(conn, rid)
+    text, _kick = merge_queue.wait_reason(r, [r], "", True, NOW_1217)
+    assert "보류" not in text and "정리" not in text
+    assert said in merge_queue._req_detail("", r, wait=(text, False))
+
+
 def test_wait_reason_halted_points_at_the_lane():
     r = _mr(2, "approved")
     text, kick = merge_queue.wait_reason(r, [r], "게이트 red", False, NOW_1217)

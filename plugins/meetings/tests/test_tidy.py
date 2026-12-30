@@ -76,7 +76,7 @@ def test_only_the_picked_go_into_the_memo(ran):
     assert memos.read_text(mid, "raw.txt") == (
         "## 2026-12-25 09:05 (65초)\n\n이른 생각\n\n## 2026-12-26 14:32 (21초)\n\n늦은 생각\n")
     meta = memos.load_meta(mid)
-    assert (meta["title"], meta["source"], meta["source_key"], meta["thoughts"]) == ("녹음한 생각 2건", "quick", "", [early, late])
+    assert (meta["title"], meta["source"], meta["source_key"], meta["thoughts"]) == ("아이디어 2건", "quick", "", [early, late])
     for rid in (late, early):
         assert [(m["mid"], m["who"]) for m in marks(rid)] == [(mid, "a1")]
     assert marks(other) == []
@@ -226,7 +226,7 @@ def test_reader_without_a_fresh_snapshot():
 
 
 def test_reader_when_no_driver_can_be_picked(monkeypatch):
-    def pick(conn=None):
+    def pick(*a, **kw):
         raise tidy.driver.Refused("없다")
     monkeypatch.setattr(tidy.driver, "pick", pick)
     assert tidy.reader()["kind"] == "none"
@@ -239,7 +239,7 @@ def test_memo_state(ran):
     account("a1")
     mid = tidy.start([thought("생각")], tidy.reader()["key"], "o")
     got = tidy.memo_state(mid, set())
-    assert (got["mid"], got["state"], got["title"], got["who"]) == (mid, "run", "녹음한 생각 1건", "a1")
+    assert (got["mid"], got["state"], got["title"], got["who"]) == (mid, "run", "아이디어 1건", "a1")
     assert abs(got["at"] - time.time()) < 60
     meta = memos.load_meta(mid)
     old = int(time.time()) - meetings.RUN_GRACE_S - 5
@@ -257,7 +257,7 @@ LOST = tidy.recdoor.RUN_LOST_S
 
 def _memo(run=None, age=0, **over):
     """메타를 `age` 초 전에 마지막으로 쓴 메모 하나."""
-    mid = memos.create_memo("글", "녹음한 생각 1건", "quick", extra={"thoughts": [], "at": 1, **over})
+    mid = memos.create_memo("글", "아이디어 1건", "quick", extra={"thoughts": [], "at": 1, **over})
     if run is not None:
         memos._write_meta(mid, dict(memos.load_meta(mid), run=run))
     then = time.time() - age
@@ -327,11 +327,11 @@ def test_many_prompt_keeps_the_memo_contract():
 def test_quick_memo_goes_home_to_thoughts(ran, tmp_path):
     keep, lost = thought("남은 것"), thought("지운 것", "261226_150000")
     mid = tidy.start([keep, lost], tidy.reader()["key"], "o")
-    assert memos._home(memos.load_meta(mid)) == ("/thoughts", "녹음한 생각")
+    assert memos._home(memos.load_meta(mid)) == ("/thoughts", "아이디어")
     thoughts.delete(lost, str(tmp_path / INBOX))
     code, html = memos.render_detail_page(mid, "T")
     assert code == 200 and "바로 녹음" in html
-    assert 'href="/thoughts">← 녹음한 생각' in html
+    assert 'href="/thoughts">← 아이디어' in html
     assert f'<a href="/thoughts#{keep}">' in html and "지운 녹음" in html and f"#{lost}" not in html
     assert html.index(f"/thoughts#{keep}") < html.index("원문 보기")
     assert memos.handle_delete(mid) == (302, "", "/thoughts")

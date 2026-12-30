@@ -397,14 +397,25 @@ def _call_locked(conn, iid, *, who, text, model, effort, registry, agents_all, p
     return False, f"launch-failed: {gen}세대 이슈 조정 세션 {bg} 를 못 깨웠다 — {x}"    # wake-failed
 
 
+def default_model(setting, conn=None):
+    """모델을 안 준 조정자 호출이 쓸 모델 — 설정 모델 `setting` 을 기본 구동기에 맞춘 것이다. 조정자는 Claude 로만 떠서(`driver.issue_refusal`),
+    「둘 다」에서 설정에 고른 API 모델을 그대로 쓰면 아무도 고르지 않은 까닭으로 안 뜬다."""
+    if not driver.by_model(conn):
+        return setting
+    try:
+        return driver.fit(driver.pick(conn, "-"), None if setting in ("", "-") else setting, None)[0] or "-"
+    except (driver.DriverError, driver.Refused):
+        return "-"
+
+
 def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
                 lead_extra=""):
     """새 조정자를 띄운다 — 칸을 바꾸고 열린 조정 이슈 전부에 붙이고, 발사문에 실은 못 받은
     사건을 보낸 것으로 찍는다. 실패하면 칸을 바꾸지 않는다(spec 13). 발사문을 못 지어도(지시문
     파일이 없다 — deploy-console 의 rm·cp 사이 등) 예외가 아니라 `launch-failed:` 줄이다."""
     try:
-        d = defaults.load(conn, "launch")
-        model = model if driver.model_ok(model) else d["launch.model"]
+        d = driver.launch_settings(conn)
+        model = model if driver.model_ok(model) else default_model(d["launch.model"], conn)
         effort = effort if driver.effort_ok(effort) else d["launch.effort"]
         row = tracker.get(conn, iid)
         pending = tracker.coord_events_pending(conn)
@@ -420,7 +431,8 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
         alone = pcpick.hub_only(conn)
         if alone and (at := _unsettled(conn)):
             return False, f"{launchgate.HELD_HEAD} {at} 에 띄운 이슈 조정 세션이 떴는지 아직 모른다 — 5분 점검이 확인한다"
-        cwd, pc = dispatch.launch_place(conn, iid, kind="auto", pc=None if alone else "")
+        with driver.choosing(int(iid), model or "-"):
+            cwd, pc = dispatch.launch_place(conn, iid, kind="auto", pc=None if alone else "")
     except repos.FarUnready as e:        # 세션 PC 를 기다린다 — 사건은 그대로 남아 다음 차례에 다시 부른다
         return False, f"{launchgate.HELD_HEAD} {e.why}"
     except repos.NoLaunchRepo as e:      # 띄우기 전이다 — 칸·사건은 그대로, 사유를 줄로 돌려준다
@@ -429,7 +441,7 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
             # (결정 재개·사건 배달·발사 큐)은 이 줄에 실패 글·알림을 내지 않는다. 답하면 결정 재개가 다시 부른다.
             return False, f"{launchgate.HELD_HEAD} {e}"
         return False, f"launch-failed: {e}"
-    if why_not := driver.refusal(conn, iid):
+    if why_not := driver.refusal(conn, iid, model or "-"):
         return False, f"launch-failed: {why_not}"
     opts = dict(cwd=cwd,
                 model=None if model in ("", "-") else model,
@@ -832,7 +844,7 @@ STALL_SEEN_KEY = "coord.stall_seen"
 # 낡아서 아무것도 띄우지 않는다(#863 이 그 꼴이었다). 이름은 `issues.WAIT_TAGS` 에서 결정 표식을 뺀 것과
 # 같아야 한다 — coord 는 issues·batch 를 맨 위에서 import 할 수 없어(둘이 coord 를 부른다) 한 번 더 적고,
 # 같은지는 tests/test_coord_stall.py 가 잰다.
-STALL_WAIT_TAGS = ("wait:push", "wait:merge", tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG, tracker.WAIT_PC_TAG)
+STALL_WAIT_TAGS = ("wait:push", "wait:merge", tracker.WAIT_SLOT_TAG, *tracker.LINE_TAGS, tracker.WAIT_PC_TAG)
 
 
 def check_stalled(conn, *, now=None, registry=None, alert=None):
@@ -974,8 +986,8 @@ def launch_gate(conn, frag):
        뒤, 이슈 #841 최종 리뷰 I-3)도 사람이 치운 것이라 거절한다 — 띄우면 세션은 도는데 조각이 목록·홈·큐에서
        사라진다(`issues._handoff_continue` 의 보관 게이트가 적은 「화면에는 없는데 세션은 돈다」). 경계는
        `tracker.archive_visible` 과 같다: 보관 날짜가 오늘이면 돌아온 날이라 띄운다. 그다음 조각에 위임대기 표식
-       (`disposition.HOLD_TAG`, 이슈 조정자가 자가 승인한 조각)이 남아 있으면 「위임 처분 요약 뒤에 풀린다」로
-       거절한다 — 요약 잡이 표식을 떼며 「보류 풀림」 사건을 보내면 그때 띄운다(이슈 #1963). 조각이 아닌 위임대기
+       (`disposition.HOLD_TAG`, 이슈 조정자가 자가 승인한 조각)이 남아 있으면 「위임대기가 풀리면」으로
+       거절한다 — 아침 「위임대기 풀기」가 표식을 떼며 「보류 풀림」 사건을 보내면 그때 띄운다(이슈 #1963). 조각이 아닌 위임대기
        이슈는 그 사건이 안 오므로 「조각이 아니다」다.
     2. 부모 원장이 형식 오류 없이 읽히고, 거기에 `#N` 행이 있고 상태가 「대기」다. 오류를 버리고 행만
        읽지 않는다 — 손으로 고친 본문은 쓰기 검사(`ledger.validate`)를 안 거쳐서, 깨진 의존 칸이 「의존
@@ -1003,11 +1015,11 @@ def launch_gate(conn, frag):
     if parked > tracker.today_str():       # `issues._handoff_continue` 의 보관 게이트와 같은 식이다
         return False, f"조정 하위 이슈 #{frag} 은 {parked} 까지 보관 중이다 — 사람이 풀어야 띄운다", "", ""
     cid = parent_coord(conn, frag, row)
-    # 자가 승인 조각 — 위임 처분 요약이 표식을 떼면 「보류 풀림」 사건이 간다. 조각이 아닌 위임대기 이슈(보통
+    # 자가 승인 조각 — 「위임대기」가 풀려 표식이 떨어지면 「보류 풀림」 사건이 간다. 조각이 아닌 위임대기 이슈(보통
     # 「등록만」)에는 그 사건이 안 오므로 이 글을 쓰지 않고 아래 「조각이 아니다」로 떨어진다(최종 리뷰 M3).
     if cid is not None and disposition.is_held(row):
-        return False, (f"조정 하위 이슈 #{frag} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 "
-                       "띄운다"), "", ""
+        return False, (f"조정 하위 이슈 #{frag} 은 위임대기가 풀리면 띄운다 — 보류 풀림 사건이 "
+                       "온다"), "", ""
     if cid is None:
         return False, f"#{frag} 는 조정 하위 이슈가 아니다(부모가 조정 이슈가 아니다)", "", ""
     rows, errs = ledger.parse(ledger.section(tracker.get(conn, cid)["body"]))

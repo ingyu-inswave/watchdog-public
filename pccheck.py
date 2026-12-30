@@ -15,6 +15,7 @@ import traceback
 
 import config
 import owner
+import pcaddr
 import pcagent
 import pcready
 import pcs
@@ -24,7 +25,7 @@ LOOP_S = 20.0               # 고리가 도는 간격 — 볼 것이 없으면 s
 FRESH_S = 1800.0            # 다 갖춘 PC 를 다시 보는 간격
 RETRY_S = 300.0             # 모자란 것이 있던 PC — 사람이 고친 것이 늦지 않게 보인다
 AGAIN_S = 20.0              # 놓았던 다리가 다시 이름을 듣기를 기다리는 시간
-LOST = ("resolve", "conn", "timeout")       # 곧은 길이 막힌 `Reply.kind` — 다리가 다른 작업자를 거쳐 이어져 있을 수 있다
+LOST = pcs.LOST             # 곧은 길이 막힌 `Reply.kind` — 다리가 다른 작업자를 거쳐 이어져 있을 수 있다
 
 
 def pub_key():
@@ -104,6 +105,7 @@ def check(row, seeds=(), *, fresh=False, wait=0):
             probe = got.data
         else:
             err = f"{got.kind} {got.err}".strip()
+    row = {**row, "way": None if row["ssh"] == "local" else pcaddr.look(row["ssh"])}        # 이 점검이 간 길이다 — 보드의 것은 앞 회차의 것이다
     known, far = {"key_path": config.PC_SSH_KEY, "pub_key": pub_key(), "wd_dir": config.WD_DIR, "via": via}, row["jobs"] == "session" and row["ssh"] != "local" and not owner.worker()
     if far:
         if fresh and stat.kind == "ok":

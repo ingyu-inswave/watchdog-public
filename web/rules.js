@@ -215,6 +215,7 @@
     if (!obj) return c;
     c.appendChild(el('p', '', (obj.repo_name || obj.repo || '') + ' 이슈 #' + obj.issue + ' 「' + (obj.title || '') + '」를 만들었다'));
     c.appendChild(el('p', '', obj.launched ? '세션이 떴다 — 고쳐서 머지 큐로 보낸다'
+                          : obj.waiting ? 'API 자리가 나면 세션을 띄운다'
                           : obj.queued ? '세션은 띄우지 않았다 — 이슈 화면에서 띄운다'
                           : '세션을 띄우지 못했다 — ' + (obj.why || '까닭을 알 수 없다')));
     var B = (f.getAttribute('action') || '').replace(/\/rules\/fix$/, '');

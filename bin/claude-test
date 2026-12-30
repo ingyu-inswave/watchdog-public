@@ -58,10 +58,10 @@ claude-home 게이트로 갔다(이슈 #2294 판 A 작업 4). laptop-run 은 cla
 그물은 게이트 밖이라, #731 판의 합격선 그물(항목표 거절·상태 표·출처 확인·증거판)이
 자동 레인에서 한 번도 안 돌았다. 스위트 전체가 20초 남짓이다.
 
-**병렬**(이슈 #20770): 짧은 점검이 끝나면 나머지 레인이 모두 함께 뜨고, 줄은 정해진 차례로 찍는다. 관제소 레인은 `pytest-xdist` 가
+**병렬**(이슈 #20770): 레인이 모두 함께 뜨고, 줄은 정해진 차례로 찍는다. 관제소 레인은 `pytest-xdist` 가
 있으면 시험 파일을 `PARTS` 묶음으로 나눠 묶음마다 pytest 를 따로 띄운다(없으면 한 판을 직렬로 돌고 요약 끝에 그렇다고 적는다).
 한 판에 다 모으지 않는 까닭은 메모리다. xdist 는 워커마다 시험을 모두 모아 들고 있어, 워커를 늘릴수록 메모리가 작은 PC 가 스왑에
-갇힌다(12-28 의 lg 는 33분에 35% 를 돌았다). 가상 PC 시험은 묶음 밖에서 `VPC_CHAINS` 사슬로 돈다. 발행 게이트는 맨 앞에서 스레드로
+갇힌다(12-28 의 lg 는 33분에 35% 를 돌았다). 가상 PC 시험은 묶음 밖에서 `VPC_CHAINS` 사슬로, 기다리기만 하는 시험(`WAIT_FILES`)은 자리를 안 쥐는 묶음으로 돈다. 발행 게이트는 맨 앞에서 스레드로
 띄워 짧은 점검과 겹친다.
 
 **큐는 이 레인도 제 줄로 읽는다**: `diff-report : 실행됨` 이 다른 두 레인의 줄처럼
@@ -97,12 +97,13 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
 진 시험이 있으면 그것만 한 번 더 돌려, 통과하면 끊긴 것이고 또 지면 요약 머리가 `rc=124` 인 빨강이다(이슈 #20770). 재실행이 시한에 끊긴 레인은 처음 판에 진 시험이 있으니 1 이고,
 훅 그물 파일의 시한도 1 이다.
 
-**짧은 점검을 먼저 돈다**(이슈 #20121): 발행 게이트와 `PRECHECK` 의 시험 파일(레인 줄 `짧은점검`), 개인 플러그인 시험
-`PRECHECK_PERSONAL`(레인 줄 `개인점검`)을 같이 돌려 셋 다 끝난 뒤에야 나머지 레인을 연다. 하나라도 `실패` 면 나머지 레인을
-돌지 않고 `판정 : RED` 로 끝낸다 — 빨강의 대부분이 시험 몇 개가 잡는 것인데 그 빨강마다 전체 시험 8~9분을 다 돌았다. 하나가
+**짧은 점검의 판정이 먼저다**(이슈 #20121): 발행 게이트와 `PRECHECK` 의 시험 파일(레인 줄 `짧은점검`), 개인 플러그인 시험
+`PRECHECK_PERSONAL`(레인 줄 `개인점검`)을 같이 돌리고, 하나라도 `실패` 면 나란히 돌던 나머지 레인을
+끊고(`stop_lanes`) `판정 : RED` 로 끝낸다 — 빨강의 대부분이 시험 몇 개가 잡는 것인데 그 빨강마다 전체 시험 8~9분을 다 돌았다. 하나가
 먼저 져도 나머지를 기다린다: 한 번의 수리로 같이 고치게 하려는 것이고, 발행 게이트는 보통 1분이면(부하가 크면 2분 남짓)
-끝난다. `spk` 레인도 이때 같이 돌고 규칙이 같다(이슈 #20520). 발행 게이트와 `개인점검`·`spk` 의 `건너뜀` 은 여기서 멈추지 않는다(공개 레포 클론도 나머지 레인은 돈다). 전체 시험은
-이 파일들을 다시 돈다 — 점검은 앞에 선 문이지 전체 시험의 일부를 뗀 것이 아니다.
+끝난다. `spk` 레인도 이때 같이 돌고 규칙이 같다(이슈 #20520). 발행 게이트와 `개인점검`·`spk` 의 `건너뜀` 은 여기서 멈추지 않는다(공개 레포 클론도 나머지 레인은 돈다). 나머지 레인은 짧은
+점검과 나란히 뜨되 그동안은 `_slots` 를 덜 쓴다(이슈 #20816, `beside_precheck`) — 점검이 끝나기를 기다리면 바쁜 낮에 4분 넘게 워커 넷만 돈다. 관제소 레인은
+이 시험들을 빼고 돈다(`_checked_already`): 같은 판에서 같은 자리·같은 env 로 이미 돌고 판정에 함께 든다.
 
 **`--only precheck`**(이슈 #20121): 짧은 점검만 돈다. 머지 큐가 요청마다 도는 것이 이것이고
 (`.watchdog/repo.toml` `[gate.quick]`, `merge_worker._gate_quick`), 세션이 큐에 올리기 전에 보통 1분으로 잴 자리이기도 하다.
@@ -123,7 +124,8 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
 시험이 아니라 뺀다) 이름은 그 레인이 찍는 nodeid 다 — 첫 `=` 에서 가르고 줄은 받은 인자를 그대로 되울린다. 파라미터의
 한글은 pytest 가 찍는 이스케이프 꼴이든 풀어 쓴 꼴이든 같은 시험이다(이슈 #20363). **파일이나 클래스 이름만 주면 그 안의 시험을
 모두 돌아** 하나라도 지면 `짐`, 다 돌고 안 졌으면 `통과` 다(이슈 #20728). 돌 시험이 없으면 못 잰 것이다. 머지 워커와 main 전체
-시험(`gatefail.rerun`)이 부를 때만 그런 이름을 모이나로만 잰다 — import 에서 진 파일의 이름이라 안의 시험이 지는 것은 딴 일이다. 플러그인 훅
+시험(`gatefail.rerun`·`measure`)이 부를 때만 그런 이름을 모이나로만 잰다 — import 에서 진 파일의 이름이라 안의 시험이 지는 것은 딴 일이다. 그때는
+모이기만 한 것과 건너뛴 시험을 `통과` 가 아니라 `안 돎` 이라고 한다(이슈 #20837) — 돌지 않은 시험이 흔들림으로 머지되지 않게. 플러그인 훅
 레인은 파일 하나가 단위다. 꺼진 플러그인 레인(`off-plugins`)은 이름의 `plugins/<이름>/` 하나만 켜고 잰다. 픽스처 오류와 모듈 import 오류는 `짐`, 건너뛴 시험은 `통과`(안 진 것이다. 차례가 안 와 못 돌았다고 건너뛴 것(`NOT_RUN`)은 못 잰 것이다), 이 트리에 그 시험이
 없으면 `없음` 이다. 종료코드는 다 쟀으면 0, 하나라도 못 쟀으면 2 이고 못 잰 것은 줄이 없다(까닭은 stderr). 이 줄로 머지
 워커와 main 전체 시험이 누구 탓인지 정하므로 **짐작으로 찍지 않는다** — 수집이 깨져 있고 없고를 못 가리거나 이름을 못 읽으면
@@ -166,6 +168,7 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -186,7 +189,9 @@ ROOT = root_of(WD)                              # 저장소 뿌리(#750 경고�
 sys.path.insert(0, WD)
 import pubgate  # noqa: E402 — 레인 (1) 목록(`lane1_runs`)은 CI·`bin/publish` 와 같이 쓴다
 from pubgate import PROJECT_PLUGINS  # noqa: E402 — 관제소 레포에 들지 않는 플러그인(레인 (2))
+import pcagent  # noqa: E402 — 등록 PC 의 Playwright 자리(`playwright_module`)
 import gatefail  # noqa: E402 — 파일 이름을 모이나로만 재라는 표지(`COLLECT_ENV`)와 차례를 못 받았다는 글(`NOT_RUN`)
+import fullslots  # noqa: E402 — 세션의 시험을 낮은 칸으로 옮긴다(`step_aside`)
 import wdhome  # noqa: E402 — `spk-venv` 자리(`run_spk`)
 import sitecfg  # noqa: E402 — 개인 묶음 자리 규칙(`personal_src`)의 정본. config 는 싣지 않는다(등록 표·DB 를 안 읽게)
 
@@ -268,9 +273,15 @@ VPC_SEAT_ENV = "WATCHDOG_VPC_SEAT"
 VPC_CHAIN = {"test_vpc_home.py": 0, "test_vpc_seat.py": 0, "test_vpc_code.py": 0,
              "test_vpc_decide.py": 1, "test_vpc_repos.py": 1, "test_vpc_launch.py": 1,
              "test_vpc_move.py": 2, "test_vpc_links.py": 2, "test_vpc_mirror.py": 2, "test_vpc_door.py": 2}
-# 이름의 지문이 무거운 파일 셋을 한 묶음에 몰아, 그 묶음만 990초를 돌았다(12-29 타워, 다른 묶음은 181~502초). 가장 무거운 것을 가벼운 묶음으로 옮긴다.
-HEAVY_PART = {"test_hold_js.py": 1}
-_TIMELINE_PLUGIN = f"CHAIN, HEAVY = {VPC_CHAIN!r}, {HEAVY_PART!r}\n" + r'''
+# 기다리는 묶음(이슈 #20816) — 시간의 대부분을 브라우저나 시한을 기다리는 데 쓰는 파일이다(12-29 lg: 벽시계 3,300초에 CPU 580초). 자리(`_slots`)를
+# 쥐면 CPU 가 놀 때도 다른 묶음이 줄을 선다: 12-30 게이트의 후반은 24코어 가운데 7코어가 놀았다. 그래서 자리를 안 쥐고 처음부터 함께 돈다.
+# 여기 넣는 기준은 CPU 가 벽시계의 3할 아래인 것이다. CPU 를 먹는 파일을 넣으면 자리 셈이 틀어진다.
+WAIT_FILES = ("test_app_name_phone.py", "test_asked_js.py", "test_fabload_web.py", "test_flow_rel_js.py", "test_herask_keep_js.py",
+              "test_here_far.py", "test_hold_js.py", "test_pcagent_link.py", "test_phone_top.py", "test_screensend_desk.py",
+              "test_screensend_js.py", "test_secretary_js.py", "test_secretgate_hold_js.py", "test_team_offline.py")
+# 먼저 뜨는 묶음 — 이름의 지문이 배포·설치·발행처럼 무거운 파일을 모은 것이다. 나중에 뜨면 다른 묶음이 끝난 뒤 혼자 남는다.
+FIRST_PARTS = (4, 9, 11)
+_TIMELINE_PLUGIN = f"CHAIN, WAIT = {VPC_CHAIN!r}, {WAIT_FILES!r}\n" + r'''
 import faulthandler, json, os, time, zlib
 
 _path, _out, _stack, _after = "", None, None, 0.0
@@ -279,7 +290,7 @@ _path, _out, _stack, _after = "", None, None, 0.0
 def part_of(name, parts, chains):
     if name.startswith("test_vpc_"):
         return "vpc%d" % (CHAIN.get(name, zlib.crc32(name.encode())) % chains)
-    return str(HEAVY.get(name, zlib.crc32(name.encode())) % parts)
+    return "wait" if name in WAIT else str(zlib.crc32(name.encode()) % parts)
 
 
 def pytest_ignore_collect(collection_path, config):
@@ -362,6 +373,7 @@ PRECHECK = {
     "tests/test_button_ratchet.py": "큰 채운 단추 수가 늘지 않는지(2)",
     "tests/test_keys.py": "새 화면마다 단축키 글자가 있고 겹치지 않는지(2)",
     "tests/test_key_registry.py": "화면 스크립트가 받는 키가 키 표에 있고 가림·g 대기·물리 자리 규칙을 지키는지(트리 전체, 이슈 #20292)",
+    "tests/test_key_reach.py": "마우스만 되는 단추·손잡이·올려야 뜨는 것이 키 길 없이 새로 생겼는지(트리 전체, 이슈 #20799)",
     "tests/test_keytable.py": "키 표 자체 — 옛 고정 키가 남고 새 줄·가림이 겹침 JSON 에 맞게 실리는지(이슈 #20292)",
     "tests/test_layer_esc.py": "겹친 층의 Esc 가 앞 층을 비키고 받으면 막는지, 닫은 뒤 포커스를 돌리는지(트리 전체, 이슈 #20292)",
     "tests/test_guides.py": "안내서의 화면 이름·명령·화면 덮임이 지금 제품과 맞는지(트리 전체, 이슈 #1621)",
@@ -405,12 +417,12 @@ PRECHECK_PERSONAL = {
     "mangru/tests/test_ai_sessions.py": "AI 세션 화면의 표시 함수와 글자 이스케이프",
 }
 PRECHECK_WORKERS = 4
+STOP_GRACE_SEC = 30         # 짧은 점검이 져서 끊은 레인이 스스로 치우고 끝날 말미
 # 개인 플러그인 레인의 워커 수 — 직렬이면 245초로 게이트 시한(`.watchdog/repo.toml` `[gate]` timeout)을 넘긴다. 4 면 64초다(이슈 #20605, 12-21 실측).
 PERSONAL_WORKERS = 4
-PRECHECK_TIMEOUT_SEC = 300
-# `--only precheck` 의 시한 — 워커 시한(`.watchdog/repo.toml` `[gate.quick]` timeout)보다 길게 둔다. 부하로 시한을 넘긴 것은
-# 브랜치 결함이 아니라 워커가 끊고 `보류` 로 되돌린다.
-PRECHECK_ONLY_TIMEOUT_SEC = 900
+# 짧은 점검의 시한. `--only precheck` 의 워커 시한(`.watchdog/repo.toml` `[gate.quick]` timeout)보다 길게 둔다 — 부하로 시한을 넘긴 것은
+# 브랜치 결함이 아니라 워커가 끊고 `보류` 로 되돌린다. 전체 시험에서는 나머지 레인과 나란히 돌아 느려지니 300초로는 모자란다(12-29 낮에 혼자 돌고도 246초).
+PRECHECK_TIMEOUT_SEC = 900
 PRECHECK_LANE = "짧은점검"          # 레인 줄·머지 진행 단계 이름(`gate_stages.DEFAULT_STAGES`) — 이름에 `pytest` 를 넣지 마라
 PERSONAL_PRECHECK_LANE = "개인점검"  # 같이 도는 레인 이름(`gate_stages.DEFAULT_LANES`)
 # 화자 식별 시험 레인(이슈 #20520, 머리말) — 이름은 `gate_stages.DEFAULT_LANES` 에도 있다. 혼자 5초 남짓이다(2026-12-21).
@@ -603,7 +615,14 @@ def _gate_env(env, again=False):
     env = {**(os.environ if env is None else env), "WATCHDOG_GATE_RUN": "1", "WATCHDOG_GATE_RERUN": "1"}
     if not again:
         del env["WATCHDOG_GATE_RERUN"]
-    return env
+    return _browser_env(env)
+
+
+def _browser_env(env):
+    """브라우저 시험이 읽는 `PLAYWRIGHT_MODULE` 을 등록 PC 의 자리로 채운다(이슈 #20785). 시험은 이 변수가 없으면 EdgeSquare 체크아웃의 것을 찾는데,
+    PC 에는 그 체크아웃이 없어 1,000건 넘게 말없이 건너뛴 채 초록이 났다. 이미 값이 있거나 PC 자리가 없는 머신에서는 그대로 둔다."""
+    mod = "" if env.get("PLAYWRIGHT_MODULE") else pcagent.playwright_module(env=env)
+    return {**env, "PLAYWRIGHT_MODULE": mod} if mod else env
 
 
 def _short_base():
@@ -670,13 +689,26 @@ class _Slots:
 
     def __init__(self, n=None):
         n = n or max(1, len(os.sched_getaffinity(0)) // PART_WORKERS)
-        self.n, self._free, self._line, self._mu = n, n, [], threading.Condition()
+        self.n, self._free, self._line, self._mu, self._kept = n, n, [], threading.Condition(), 0
+
+    @contextlib.contextmanager
+    def beside_precheck(self):
+        """짧은 점검이 도는 동안이다 — 자리의 절반(올림)만 쓰되 그 가운데 하나는 짧은 점검의 것이다(점검은 줄을 안 선다, `_run_parts` 의 `seated`).
+        나머지 레인은 적어도 하나를 쓰고, 자리가 하나뿐인 기계에서는 점검이 끝나기를 기다린다."""
+        with self._mu:
+            self._kept = self.n - min(self.n - 1, max(1, self.n - self.n // 2 - 1))
+        try:
+            yield
+        finally:
+            with self._mu:
+                self._kept = 0
+                self._mu.notify_all()
 
     def __enter__(self):
         me = object()
         with self._mu:
             self._line.append(me)
-            self._mu.wait_for(lambda: self._free and self._line[0] is me)
+            self._mu.wait_for(lambda: self._free > self._kept and self._line[0] is me)
             self._line.pop(0)
             self._free -= 1
             self._mu.notify_all()
@@ -688,14 +720,52 @@ class _Slots:
 
 
 _slots = _Slots()
+_stopped = threading.Event()        # 짧은 점검이 져서 나머지 레인을 끊었다 — 새 pytest 를 띄우지 않는다
+
+
+def _my_children():
+    """이 프로세스가 바로 띄운 산 자식들의 pid."""
+    out = set()
+    for f in glob.glob(f"/proc/{os.getpid()}/task/*/children"):
+        try:
+            with open(f, encoding="ascii") as fh:
+                out.update(int(x) for x in fh.read().split())
+        except OSError:         # 그 사이 끝난 스레드
+            pass
+    return out
+
+
+def stop_lanes(waits, spare, grace=STOP_GRACE_SEC):
+    """도는 레인의 자식(`spare` 에 없는 것)을 끊는다. 먼저 SIGINT 다 — pytest 가 고정물을 치우고(가상 PC, 브라우저) 끝난다. `grace` 초 안에 안
+    끝난 것만 죽인다."""
+    _stopped.set()
+    for sig, sec in ((signal.SIGINT, grace), (signal.SIGKILL, 5)):
+        for pid in _my_children() - spare:
+            with contextlib.suppress(OSError):
+                os.kill(pid, sig)
+        end = time.monotonic() + sec
+        for wait in waits:
+            wait(max(0.0, end - time.monotonic()))
 
 
 def _parts():
-    """관제소 레인의 묶음 → `(더할 pytest 인자, 더할 env)` 들. 가상 PC 사슬은 xdist 없이 돈다(`_slots` 를 안 쥔다)."""
+    """관제소 레인의 묶음 → `(더할 pytest 인자, 더할 env)` 들. 가상 PC 사슬(xdist 없이 돈다)과 기다리는 묶음은 `_slots` 를 안 쥔다."""
     par = xdist_args()
-    par = ["-n", str(PART_WORKERS), *par[2:]]
-    out = [([f"--wd-gate-part=vpc{i}/{PARTS}/{VPC_CHAINS}"], {VPC_SEAT_ENV: str(i)}) for i in range(VPC_CHAINS)]
-    return out + [([f"--wd-gate-part={i}/{PARTS}/{VPC_CHAINS}", *par], {}) for i in range(PARTS)]
+    kept, par = ["-n", str(wait_workers()), *par[2:]], ["-n", str(PART_WORKERS), *par[2:]]
+    out = [([f"--wd-gate-part=wait/{PARTS}/{VPC_CHAINS}", *kept], {})]
+    out += [([f"--wd-gate-part=vpc{i}/{PARTS}/{VPC_CHAINS}"], {VPC_SEAT_ENV: str(i)}) for i in range(VPC_CHAINS)]
+    order = sorted(range(PARTS), key=lambda i: (i not in FIRST_PARTS, i))
+    return out + [([f"--wd-gate-part={i}/{PARTS}/{VPC_CHAINS}", *par], {}) for i in order]
+
+
+def wait_workers():
+    """기다리는 묶음의 워커 수 — 코어의 절반, 많아도 8(그 묶음은 8이면 가장 긴 가상 PC 사슬보다 먼저 끝난다)."""
+    return max(2, min(8, len(os.sched_getaffinity(0)) // 2))
+
+
+def _checked_already():
+    """관제소 레인에서 뺄 짧은 점검의 시험 → pytest 인자들. 같은 판의 짧은 점검이 같은 자리·같은 env 로 그것을 돌고 판정에 함께 든다."""
+    return [f"--deselect={x}" if "::" in x else f"--ignore={x}" for x in PRECHECK]
 
 
 _COUNT = re.compile(r"(\d+) ([a-z]+(?: [a-z]+)?)")
@@ -729,17 +799,19 @@ def merged(ps, sec):
                                        err + "\n".join(p.stderr or "" for p in ps))
 
 
-def _run_parts(argv, parts, place, end, **kw):
+def _run_parts(argv, parts, place, end, seated=False, **kw):
     """`argv` 를 묶음마다 하나씩 나란히 돌린다 → (끝난 것들, 시한에 끊긴 수, 기록 파일들). `parts` 는 `(더할 인자, 더할 env)` 들이고 하나뿐이면 예전의
-    한 판이다. `end`(단조 시각)가 모든 묶음의 시한이다 — 그때까지 차례가 안 온 묶음도 끊긴 것이다."""
+    한 판이다. `end`(단조 시각)가 모든 묶음의 시한이다 — 그때까지 차례가 안 온 묶음도 끊긴 것이다. `seated` 는 자리를 이미 받은 판(짧은 점검)이라
+    줄을 안 선다 — 먼저 끝나야 할 것이 나머지 레인 뒤에 서면 그동안 자리도 줄어 있고 기다린 시간이 제 시한에 든다."""
     got, lines = [None] * len(parts), [os.path.join(place, f"timeline-{i}.jsonl") for i in range(len(parts))]
 
     def one(i):
         more, env = parts[i]
         cmd = [*argv, f"--wd-gate-timeline={lines[i]}", *more]
-        with _slots if "-n" in cmd else contextlib.nullcontext():
+        free = seated or any(x.startswith("--wd-gate-part=wait/") for x in more)
+        with _slots if "-n" in cmd and not free else contextlib.nullcontext():
             left = end - time.monotonic()
-            if left <= 0:
+            if left <= 0 or _stopped.is_set():
                 return None
             try:
                 return subprocess.run([*cmd, *_short_base()], capture_output=True, text=True, timeout=math.ceil(left), **{**kw, "env": {**kw["env"], **env}})
@@ -815,7 +887,7 @@ def say_stacks(path):
                 print(f"[claude-test] 멈춘 자리 · {ln}", flush=True)
 
 
-def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None, parts=None):
+def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None, parts=None, seated=False):
     """(초록?, 요약, 진 테스트 줄들, flaky (nodeid, 처음 사유) 쌍들). **수집 0건은 초록이 아니다** — 경로
     오타·수집 오류가 'nothing to do' 로 접혀 통과로 읽히는 걸 막는다(pytest
     는 수집 0건에 rc=5 를 내지만, 그 값에만 기대면 설정 한 줄로 뒤집힌다).
@@ -844,7 +916,7 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None, parts=None)
         t0 = time.monotonic()
         done, late, lines = _run_parts(
             [python or sys.executable, "-m", "pytest", *targets, "-q", "-rfE", "--color=no", "-p", TIMELINE_MODULE,
-             f"--wd-gate-stack={STACK_AFTER_SEC}"], parts or [([], {})], place, t0 + timeout, cwd=cwd, env=_gate_env(_plugin_env(env)))
+             f"--wd-gate-stack={STACK_AFTER_SEC}"], parts or [([], {})], place, t0 + timeout, seated=seated, cwd=cwd, env=_gate_env(_plugin_env(env)))
         cut = ""
         if late:
             for path in lines:
@@ -949,7 +1021,7 @@ def run_pytest():
     있으면 묶음(`_parts`)으로 나눠 돌고, 없으면 한 프로세스로 돈다. 게이트 줄은 어느 쪽이든 `pytest : 실행됨` 하나다."""
     cwd, env = lane_place("pytest")
     par = xdist_args()
-    ok, summary, failed, flaky = _pytest_lane(cwd, *_lane1("core").targets, env=env, parts=_parts() if par else None)
+    ok, summary, failed, flaky = _pytest_lane(cwd, *_lane1("core").targets, *_checked_already(), env=env, parts=_parts() if par else None)
     return ok, summary if par else f"{summary} · 직렬(xdist 없음)", failed, flaky
 
 
@@ -958,7 +1030,7 @@ def run_precheck(timeout=PRECHECK_TIMEOUT_SEC):
     사용법 오류(rc=4)로 끝나 빨강이다 — 지운 시험이 조용히 빠지지 않는다."""
     cwd, env = lane_place(PRECHECK_LANE)
     par = ["-n", str(PRECHECK_WORKERS)] if xdist_args() else []
-    return _pytest_lane(cwd, *PRECHECK, *par, env=env, timeout=timeout)
+    return _pytest_lane(cwd, *PRECHECK, *par, env=env, timeout=timeout, seated=True)
 
 
 def run_precheck_personal(timeout=PRECHECK_TIMEOUT_SEC):
@@ -1167,6 +1239,8 @@ def run_plugin_hooks():
         return False, f"플러그인 훅 그물이 0개다 — {d} 경로를 확인해라", [], []
     bad = []
     for f in files:
+        if _stopped.is_set():
+            return False, "짧은 점검이 져서 그만뒀다", [], []
         try:
             p = subprocess.run([sys.executable, f], cwd=d, capture_output=True, text=True,
                                timeout=HOOK_TIMEOUT_SEC, env=env)
@@ -1212,7 +1286,7 @@ if sys.path[:1] == [""]:
 import pytest
 
 with open(sys.argv[1], encoding="utf-8") as f:
-    files, want, tree, late, empty, collect_only = json.load(f)
+    files, want, tree, late, empty, collect_only, idle = json.load(f)
 want, out = {tuple(w) for w in want}, sys.argv[2]
 # pytest 는 파라미터 이름의 ASCII 밖 글자를 이스케이프한다
 tree = {form for p in (tree, os.path.realpath(tree)) for form in (p, p.encode("unicode_escape").decode("ascii"))}
@@ -1243,6 +1317,7 @@ class Judge:
         self.collected, self.items, self.cur = {}, set(), None
         self.sure, self.groups = set(), {}  # groups: 파일·클래스 이름 → 그 안에서 아직 안 끝난 시험들
         self.missed = set()                 # 차례를 못 받은 시험이 든 이름
+        self.idle = idle if collect_only else "통과"      # 안 졌지만 돌지도 않은 것 — 게이트에만 가려 말한다(이슈 #20837)
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_make_collect_report(self, collector):
@@ -1290,7 +1365,7 @@ class Judge:
         if "failed" in above:
             say(k, "짐")
         elif "skipped" in above or k in self.collected:
-            say(k, "통과")
+            say(k, self.idle)
         elif not self.named_by_path(k):
             say(k, "없음")
 
@@ -1304,11 +1379,11 @@ class Judge:
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_protocol(self, item):
-        self.cur = {"failed": False, "ended": False, "late": False}
+        self.cur = {"failed": False, "ended": False, "late": False, "idle": False}
         yield
         if not self.cur["ended"]:
             return
-        verdict = "짐" if self.cur["failed"] else late if self.cur["late"] else "통과"
+        verdict = "짐" if self.cur["failed"] else late if self.cur["late"] else self.idle if self.cur["idle"] else "통과"
         if key(item) in self.sure:
             say(key(item), verdict)
         for k in [k for k, left in self.groups.items() if item in left]:
@@ -1323,6 +1398,7 @@ class Judge:
         if self.cur is not None:
             self.cur["failed"] |= report.failed
             self.cur["late"] |= report.skipped and late in str(report.longrepr)
+            self.cur["idle"] |= report.skipped and not hasattr(report, "wasxfail")
             self.cur["ended"] |= report.when == "teardown"
 
 
@@ -1344,7 +1420,7 @@ def _under_personal(path):
 
 
 def _rerun_pytest(lane, names, plugin=None, limit=None, collect_only=False):
-    """pytest 레인 하나의 이름들 → ({이름: 짐|통과|없음}, {못 잰 이름: 까닭}). 이름은 레인이 찍는 nodeid 다(레인 cwd 기준).
+    """pytest 레인 하나의 이름들 → ({이름: 짐|통과|없음, `collect_only` 면 안 돎도}, {못 잰 이름: 까닭}). 이름은 레인이 찍는 nodeid 다(레인 cwd 기준).
     파일이나 클래스의 이름은 안의 시험을 모두 돌아 재고, `collect_only` 면 모이나로만 잰다. 파라미터를 뗀 이름은 그 시험이 아니다."""
     personal = lane in ("plugin-personal", PERSONAL_PRECHECK_LANE)
     if personal and not os.path.isdir(PERSONAL or ""):
@@ -1376,7 +1452,7 @@ def _rerun_pytest(lane, names, plugin=None, limit=None, collect_only=False):
     with tempfile.TemporaryDirectory(prefix="claude-test-rerun-") as tmp:
         req, out = os.path.join(tmp, "want.json"), os.path.join(tmp, "got.jsonl")
         with open(req, "w", encoding="utf-8") as f:
-            json.dump([list(files.values()), [w[:2] for w in want.values()], WD, NOT_RUN, NO_TESTS, collect_only], f)
+            json.dump([list(files.values()), [w[:2] for w in want.values()], WD, NOT_RUN, NO_TESTS, collect_only, gatefail.IDLE], f)
         try:
             # 자식 출력은 버린다 — 시험이 판정 줄과 같은 꼴을 찍으면 그 줄이 판정으로 읽힌다
             p = subprocess.run([python, "-c", _RERUN_CHILD, req, out], cwd=cwd, env=_gate_env(_plugin_env(env), again=True),
@@ -1637,8 +1713,8 @@ def _in_thread(name, fn, fallback):
     t = threading.Thread(target=run, name=name, daemon=True)
     t.start()
 
-    def wait():
-        t.join()
+    def wait(sec=None):
+        t.join(sec)
         return box.get("r") or fallback("레인 결과가 없다")
     return wait
 
@@ -1669,6 +1745,21 @@ def precheck(timeout=PRECHECK_TIMEOUT_SEC, every_spk=False):
     return ["red" if pg_state == "실패" else "", *(lane_result(r[0] == "실패", r[1]) for r in (ps, spk)), lane_result(not ok, summary)]
 
 
+def start_lanes(personal):
+    """짧은 점검 말고 나머지 레인을 모두 스레드로 띄운다 → `{레인 이름: 기다려 결과를 받는 함수}`. xdist 로 도는 판은 `_slots` 를 나눠 쓰고, 짧은
+    레인이 앞에 서야 끝에 혼자 남지 않아 관제소 레인을 맨 뒤에 띄운다(이슈 #20770)."""
+    run = {OFF_LANE: lambda: run_off_plugins(), "plugin-personal": lambda: run_plugin_personal(), DOOR_LANE: lambda: run_door(),
+           project_lane(): lambda: run_plugin_project(), "plugin-hooks": lambda: run_plugin_hooks(), "diff-report": lambda: run_diff_report(),
+           "pytest": lambda: run_pytest()}
+    if not personal:
+        del run["plugin-personal"]
+    waits = {}
+    for name, fn in run.items():
+        skippable = name in (OFF_LANE, DOOR_LANE)
+        waits[name] = _in_thread(f"{name}-lane", fn, lambda why, no="실패" if skippable else False: (no, why, [], []))
+    return waits
+
+
 def main(argv=()):
     """`argv` 는 명령줄 인자다(스크립트로 돌 때만 `sys.argv[1:]` — 테스트가 부르는 `main()` 은 pytest 의 argv 를
     읽지 않는다)."""
@@ -1690,28 +1781,23 @@ def main(argv=()):
     # 머리말을 `경고` 로 두어 `gate_marks` 세 줄과 겹치지 않게 한다.
     if warn:
         print(f"[claude-test] 경고 : {warn}", flush=True)
-    lanes = precheck(PRECHECK_ONLY_TIMEOUT_SEC if only_precheck else PRECHECK_TIMEOUT_SEC, every_spk=not only_precheck)
+    personal = "plugin-personal" not in skip
+    _stopped.clear()
+    spare = _my_children()
+    with _slots.beside_precheck():
+        waits = {} if only_precheck else start_lanes(personal and PERSONAL)
+        lanes = precheck(every_spk=not only_precheck)
     if only_precheck or (any(lanes) and not no_stop):
         if not only_precheck:
-            print("[claude-test] 멈춤 · 짧은 점검이 져서 나머지 시험은 돌지 않았다")
+            stop_lanes(waits.values(), spare)
+            print("[claude-test] 멈춤 · 짧은 점검이 져서 나머지 시험은 끝까지 돌지 않았다")
         if warn:
             print(f"[claude-test] 경고 : {warn}")
         word, rc = verdict(lanes)
         print(f"[claude-test] 판정 : {word}")
         return rc
-    # 레인을 함께 돌리고 줄은 정해진 차례로 찍는다(이슈 #20770). xdist 로 도는 판은 `_slots` 를 나눠 쓰고, 짧은 레인이 앞에 서야 끝에 혼자 남지 않아
-    # 관제소 레인을 맨 뒤에 띄운다. 새 줄 이름에 `pytest` 를 넣지 마라(마크는 부분 글자로 읽힌다).
+    # 줄은 정해진 차례로 찍는다(이슈 #20770). 새 줄 이름에 `pytest` 를 넣지 마라(마크는 부분 글자로 읽힌다).
     # `--skip` 한 레인과 개인 묶음이 없는 체크아웃의 개인 레인은 판정에서 빠진다.
-    personal = "plugin-personal" not in skip
-    run = {OFF_LANE: lambda: run_off_plugins(), "plugin-personal": lambda: run_plugin_personal(), DOOR_LANE: lambda: run_door(),
-           project_lane(): lambda: run_plugin_project(), "plugin-hooks": lambda: run_plugin_hooks(), "diff-report": lambda: run_diff_report(),
-           "pytest": lambda: run_pytest()}
-    if not (personal and PERSONAL):
-        del run["plugin-personal"]
-    waits = {}
-    for name, fn in run.items():
-        skippable = name in (OFF_LANE, DOOR_LANE)
-        waits[name] = _in_thread(f"{name}-lane", fn, lambda why, no="실패" if skippable else False: (no, why, [], []))
     for name in ("pytest", project_lane(), "plugin-personal", "plugin-hooks", "diff-report", OFF_LANE, DOOR_LANE):
         if name not in waits:
             if personal:
@@ -1760,4 +1846,5 @@ if __name__ == "__main__":
         os.execv(_send[0], _send)
     if _py:
         print(f"[claude-test] 안내 - 이 파이썬으로 돈다: {sys.executable} ({sys.version.split(' (')[0]})", flush=True)
+    fullslots.step_aside(os.environ)        # 세션이 부른 짧은 점검은 머지 게이트보다 뒤에 선다
     raise SystemExit(main(_args))

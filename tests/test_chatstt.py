@@ -1,4 +1,5 @@
 """음성 메시지 받아쓰기와 보내기(이슈 #20346 — 계획 Task 4). 제공자·소켓·이어 띄우기는 가짜이고 whisper 는 돌지 않는다."""
+import datetime
 import json
 import os
 import sqlite3
@@ -59,6 +60,8 @@ class Stt:
 def env(conn, tmp_path, monkeypatch):
     e = _Env(tmp_path)
     e.iid, e.notes = _ready(conn, tmp_path, monkeypatch), []
+    monkeypatch.setattr(chatstt, "_EARLY", {})
+    monkeypatch.setattr(chatstt, "_BURIED", {})
     return e
 
 
@@ -406,6 +409,86 @@ def test_ops_that_lost_the_race_say_so(conn, env):
     assert _act(conn, env, "delete", plain)[1]["gone"] and _row(conn, plain)      # 음성이 아닌 글은 안 건드린다
 
 
+def _drop_once(conn, env, once=ONCE, **kw):
+    return chatstt.act(conn, env.iid, "voice/drop", _form(once=once), **{"now": sd.NOW, "provider": Stt(), **kw})
+
+
+def test_drop_by_the_key_works_when_the_device_never_learned_the_row_number(conn, env):
+    """이슈 #20347 — 몸통이 다 올라간 뒤 지우고 답을 받기 전에 화면을 닫으면 기기는 행 번호를 모른다. 열쇠로 지운다."""
+    cid, job = _voice(conn, env)
+    code, obj = _drop_once(conn, env)
+    assert (code, obj["drop"], obj["chat_id"]) == (200, True, cid)
+    assert _row(conn, cid)["reason"] == tracker.STT_DROP
+    _run(env, job)
+    assert env.posts == [] and _row(conn, cid)["state"] == "stt"
+
+
+def test_drop_by_the_key_that_arrives_before_the_upload_stops_it_once(conn, env):
+    """지우기가 올리기를 앞질렀다 — 뒤에 선 녹음은 행도 소리도 남기지 않는다. 되돌려 다시 올리면(같은 열쇠) 이번에는 선다."""
+    code, obj = _drop_once(conn, env)
+    assert (code, obj) == (200, {"ok": True, "drop": True})
+    code, obj = _up(conn, env)
+    assert (code, obj["gone"]) == (409, True)
+    assert conn.execute("SELECT COUNT(*) FROM issue_session_chat WHERE once=?", (ONCE,)).fetchone()[0] == 0
+    assert _jobs(conn) == []
+    assert _up(conn, env)[0] == 200
+
+
+def test_drop_by_the_key_between_the_row_and_the_sound_leaves_nothing_to_send(conn, env, monkeypatch):
+    """행이 선 뒤 소리를 쓰는 사이에 지우기가 왔다 — 행이 있으니 보통 지움 대기다."""
+    real = voicefile.save
+
+    def save(iid, cid, audio):
+        assert _drop_once(conn, env)[0] == 200
+        return real(iid, cid, audio)
+    monkeypatch.setattr(voicefile, "save", save)
+    cid, job = _voice(conn, env)
+    _run(env, job)
+    assert env.posts == [] and _row(conn, cid)["reason"] == tracker.STT_DROP
+
+
+def test_drop_by_the_key_is_forgotten_after_a_while_and_refuses_bad_keys(conn, env):
+    _drop_once(conn, env)
+    _drop_once(conn, env, once="f" * 16, now=sd.NOW + chatstt.EARLY_SEC + 1)
+    assert list(chatstt._EARLY) == ["f" * 16]
+    assert _drop_once(conn, env, once="../x")[0] == 400
+    # 열쇠는 지우기만 받는다
+    assert chatstt.act(conn, env.iid, "voice/again", _form(once=ONCE), now=sd.NOW, provider=Stt())[0] == 400
+
+
+@pytest.mark.parametrize("how", ["drop", "delete", "take", "keepdel"])
+def test_deleted_recording_uploaded_again_by_a_device_that_lost_the_answer_is_refused(conn, env, how):
+    """답을 잃은 폰은 녹음을 쥐고 있다. 그 사이 다른 화면이 지우거나 글로 가져갔으면 다시 올린 것이 새 행으로 서서 세션에 가지 않는다(이슈 #20347).
+    지운 그 기기가 되돌린 것이면 선다."""
+    cid, job = _voice(conn, env, then="edit" if how in ("take", "keepdel") else "send")
+    if how == "drop":
+        assert _act(conn, env, "drop", cid)[0] == 200
+        assert _up(conn, env)[1]["again"] is True                       # 행이 아직 있으면 그 행으로 답한다
+        _run(env, _jobs(conn)[-1]["payload"])
+    elif how == "delete":
+        assert _act(conn, env, "delete", cid)[0] == 200
+    else:
+        _run(env, job)
+        d = env.deps()
+        assert chatsched.act(conn, env.iid, "keep/take" if how == "take" else "keep/delete", _form(id=str(cid)), agents=d.agents, agents_err=None,
+                             agents_all=d.agents, registry=d.registry, resume=None, now=sd.NOW)[0] == 200
+    assert _row(conn, cid) is None
+    for _n in range(2):
+        code, obj = _up(conn, env)
+        assert code == 409 and obj["deleted"] is True and "gone" not in obj
+    assert conn.execute("SELECT COUNT(*) FROM issue_session_chat WHERE once=?", (ONCE,)).fetchone()[0] == 0 and env.posts == []
+    code, _obj = chatstt.upload(conn, env.iid, _form(dur="10", then="send", sid="", once=ONCE, undone="1"), WEBM, agents=env.deps().agents,
+                                agents_err=None, provider=Stt(), now=sd.NOW)
+    assert code == 200
+
+
+def test_a_delete_that_lost_the_race_does_not_bury_the_recording(conn, env):
+    cid, _p = _voice(conn, env)
+    assert chatstt.bury(_row(conn, cid), lambda: 0) == 0 and chatstt._BURIED == {}
+    chatstt.bury(_row(conn, cid), lambda: 1, sd.NOW)
+    assert not chatstt._buried(ONCE, "", sd.NOW + chatstt.BURIED_SEC + 1)
+
+
 def test_drop_that_cannot_queue_the_purge_rolls_back(conn, env, monkeypatch):
     cid, _p = _voice(conn, env)
 
@@ -414,6 +497,50 @@ def test_drop_that_cannot_queue_the_purge_rolls_back(conn, env, monkeypatch):
     monkeypatch.setattr(chatstt, "enqueue_drop", refuse)
     assert _act(conn, env, "drop", cid)[0] == 500
     assert (_row(conn, cid)["state"], _row(conn, cid)["reason"]) == ("stt", "")
+
+
+# ── 고치기(이슈 #20347) ──────────────────────────────────────────────────────
+
+def test_edit_while_listening_turns_the_send_into_a_draft(conn, env):
+    cid, end = _mid_listen(conn, env)
+    stamp = _row(conn, cid)["updated"]
+    before = sessionchat.links_stamp(conn, env.iid)
+    assert _act(conn, env, "edit", cid) == (200, {"ok": True, "state": "stt", "then": "edit", "chat_id": cid})
+    assert _row(conn, cid)["updated"] == stamp and sessionchat.links_stamp(conn, env.iid) != before     # 늦어짐을 재는 때는 그대로
+    assert _act(conn, env, "edit", cid)[0] == 200                      # 두 번 눌러도 그대로
+    end()
+    assert (_row(conn, cid)["state"], _row(conn, cid)["text"]) == ("kept", SAID) and env.posts == []
+    assert _act(conn, env, "edit", cid) == (200, {"ok": True, "state": "kept", "chat_id": cid})
+
+
+def test_edit_with_the_text_ready_is_a_draft_at_once_and_goes_without_the_mark(conn, env):
+    cid, p = _voice(conn, env)
+    tracker.stt_done(conn, cid, SAID, 1.0)
+    assert _act(conn, env, "edit", cid) == (200, {"ok": True, "state": "kept", "chat_id": cid})
+    _run(env, p)                                                       # 먼저 넣은 일은 할 일이 없다
+    assert env.posts == [] and _row(conn, cid)["stt_then"] == "edit"
+    chatsched.fire_now(conn, env.iid, _row(conn, cid), env.deps(), now=sd.NOW, limit=lambda c, s, n: False)
+    assert sessionchat.VOICE_MARK not in env.posts[0][1]
+
+
+def test_edit_that_lost_to_the_send_is_late(conn, env):
+    """보내기가 먼저 잡아 간 행이다 — 「고치기」는 늦은 조작이고 할 일도 안 바뀐다."""
+    cid, p = _voice(conn, env)
+    tracker.stt_done(conn, cid, SAID, 1.0)
+    _run(env, p)
+    code, obj = _act(conn, env, "edit", cid)
+    assert (code, obj["late"]) == (409, "sent") and _row(conn, cid)["stt_then"] == "send" and len(env.posts) == 1
+
+
+@pytest.mark.parametrize("how", ["drop", "failed"])
+def test_edit_on_a_dropped_or_failed_message_is_late(conn, env, how):
+    cid, p = _voice(conn, env)
+    if how == "drop":
+        _act(conn, env, "drop", cid)
+    else:
+        _run(env, p, Stt(exc=RuntimeError("x")))
+    code, obj = _act(conn, env, "edit", cid)
+    assert code == 409 and obj["late"] in ("stt", "failed") and _row(conn, cid)["stt_then"] == "send"
 
 
 # ── 다시 ─────────────────────────────────────────────────────────────────────
@@ -736,3 +863,13 @@ def test_sound_is_only_for_voice_rows_of_the_same_talk(conn, env):
     assert os.path.exists(chatstt.sound(conn, env.iid, cid))
     assert chatstt.sound(conn, other, cid) is None and chatstt.sound(conn, env.iid, plain) is None
     assert chatstt.sound(conn, env.iid, 99999) is None
+
+
+def test_old_voice_row_does_not_search_every_folder_for_its_sound(conn, env, monkeypatch):
+    """보존 상한을 한참 넘긴 행은 소리가 있을 수 없다 — 흐름을 그릴 때마다 모든 이슈 폴더를 훑지 않는다."""
+    cid, _p = _voice(conn, env)
+    old = datetime.datetime.now().astimezone() - datetime.timedelta(days=voicefile.HARD_DAYS + 3)
+    conn.execute("UPDATE issue_session_chat SET created=? WHERE id=?", (old.isoformat(timespec="seconds"), cid))
+    monkeypatch.setattr(voicefile, "find", lambda *a: pytest.fail("찾았다"))
+    assert chatstt.sound(conn, env.iid, cid) is None
+    assert voicefile.may_have("때가 아니다") and voicefile.may_have(None)

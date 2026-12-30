@@ -2,8 +2,8 @@
 
 저장: MEETINGS_DIR/<id>/{raw.txt, notes.md, meta.json}. 인코딩은 브라우저 JS가
 UTF-8 로 정규화해 보내므로 서버는 디코드하지 않는다. 정리는 dispatch.run_claude
-재사용 — 완료 알림은 정리 세션 몫이다(폴링 구조 회피, spec ADR). 알림 줄은 프롬프트 조각
-(`prompt_pieces.notify_cmd`, 결정 947.31)이 고른다 — 기본 `bin/notify`."""
+재사용 — 정리 세션은 끝에 `bin/meeting-done` 만 부르고(폴링 구조 회피, spec ADR),
+수를 세고 알림 글을 짓는 것은 콘솔이다(`pickroute.tidied`, 이슈 #20788)."""
 import bisect
 import fcntl
 import json
@@ -18,7 +18,9 @@ import traceback
 import urllib.parse
 
 import apprec
+import customer_doors
 import defaults
+import driver
 import dispatch
 import prompt_pieces
 import repos
@@ -27,7 +29,7 @@ import tracker
 import ui
 import wdhome
 from mdrender import md_html
-from config import CLAUDE_RUN_LOCAL, CLAUDE_RUN_SSH, CLI_BIN, CLI_ROOT, OPS_SVC_BASE
+from config import CLAUDE_RUN_LOCAL, CLAUDE_RUN_SSH, CLI_BIN, CLI_ROOT
 
 MEETINGS_DIR = os.environ.get("WATCHDOG_MEETINGS_DIR",
                               wdhome.path("meetings"))
@@ -252,8 +254,7 @@ def read_clip(mid, name):
 
 
 # 발사 프롬프트 — behavior-shaping 이라 영어(글로벌 언어 정책). 출력물(notes.md)은
-# 한국어다. 알림 줄은 `launch` 가 프롬프트 조각(`prompt_pieces.notify_cmd`)으로 채운다 —
-# 조각이 내는 줄은 절대경로다(세션 비로그인 셸엔 ~/.local/bin 이 PATH 에 없다, 2026-08-10 실측).
+# 한국어다. 세션이 부르는 명령은 절대경로로 적는다(세션 비로그인 셸엔 ~/.local/bin 이 PATH 에 없다, 2026-08-10 실측).
 PROMPT = """Read {d}/raw.txt — a Korean STT meeting transcript titled "{title}".
 
 0. Run: {spk_identify} {mid}
@@ -286,22 +287,24 @@ PROMPT = """Read {d}/raw.txt — a Korean STT meeting transcript titled "{title}
    other field intact — in particular leave the integer field "no" (the
    meeting's serial number) exactly as it is: never remove it, renumber it,
    or turn it into a string.
-3. Run: {notify_done}
-   — but if speakers.json has N>0 clusters with name null and suspect_merge
-   false, run this instead (replace N with that actual count):
-   {notify_anon}
+3. Run: {meeting_done} {mid}
+   (it tells the person the notes are ready).
 """
 
 
-def prompt_text(d, title, mid, notify_done, notify_anon):
-    """정리 세션 발사문. 0단계 명령은 관제소 CLI 트리(`config.CLI_ROOT`) 아래 meetings 스크립트다
+def prompt_text(d, title, mid):
+    """정리 세션 발사문. 0·3단계 명령은 관제소 CLI 트리(`config.CLI_ROOT`) 아래 meetings 스크립트다
     (이슈 #1052 판 C — 사용자 site 로는 판 전과 같은 글자)."""
-    return PROMPT.format(d=d, title=title, mid=mid, notify_done=notify_done, notify_anon=notify_anon, glossary=GLOSSARY,
-                         spk_identify=_spk_identify(), rules=rules_file())
+    return PROMPT.format(d=d, title=title, mid=mid, glossary=GLOSSARY, spk_identify=_spk_identify(), meeting_done=_meeting_done(),
+                         rules=rules_file())
 
 
 def _spk_identify():
     return os.path.join(CLI_ROOT, "plugins", "meetings", "bin", "spk-identify")
+
+
+def _meeting_done():
+    return os.path.join(CLI_ROOT, "plugins", "meetings", "bin", "meeting-done")
 
 
 def rules_file():
@@ -318,22 +321,24 @@ def rules_file():
     return os.path.join(CLI_ROOT, "plugins", "meetings", "meeting-notes.md")
 
 
+def path_forms(path):
+    """허용 규칙에 적을 경로 — 심볼릭 링크를 지나는 자리는 두 경로를 다 적는다. 세션이 어느 꼴로 부를지 모른다."""
+    path = os.path.abspath(os.path.expanduser(path))
+    return dict.fromkeys((path, os.path.realpath(path)))
+
+
 def tidy_allow(d, line, runs=(), reads=()):
     """정리 세션(`claude -p`)에 열어 줄 허용 규칙(이슈 #20743) — 물을 사람이 없는 세션이라, 사람의 settings.json 에 규칙이 없으면
     원문도 못 읽고 끝난다. 그 건의 폴더 `d` 읽고 쓰기, 용어 교정표와 `reads` 읽기, 알림과 명령 `runs` 실행만 연다.
-    알림 줄 `line` 은 관제소의 `bin/notify` 일 때만 연다. 플러그인이 끼운 줄은 `curl`·`bash -c` 일 수 있고, 녹취는 남의 말이 든
-    글이라 그것까지 열면 세션이 바깥으로 글을 보낼 길이 된다. 심볼릭 링크를 지나는 자리는 두 경로를 다 적고, `~` 로 적힌
-    명령은 편 꼴도 적는다 — 세션이 어느 꼴로 부를지 모른다."""
-    def forms(path):
-        path = os.path.abspath(os.path.expanduser(path))
-        return dict.fromkeys((path, os.path.realpath(path)))
-
-    out = [f"{tool}(/{p}/**)" for p in forms(d) for tool in ("Read", "Edit")]
-    out += [f"Read(/{p})" for f in (GLOSSARY, *reads) for p in forms(f)]
+    알림 줄 `line`(없으면 None)은 관제소의 `bin/notify` 일 때만 연다. 플러그인이 끼운 줄은 `curl`·`bash -c` 일 수 있고, 녹취는 남의 말이 든
+    글이라 그것까지 열면 세션이 바깥으로 글을 보낼 길이 된다. 경로의 꼴은 `path_forms` 가 정하고, `~` 로 적힌 명령은 편 꼴도
+    적는다."""
+    out = [f"{tool}(/{p}/**)" for p in path_forms(d) for tool in ("Read", "Edit")]
+    out += [f"Read(/{p})" for f in (GLOSSARY, *reads) for p in path_forms(f)]
     notify = os.path.join(CLI_BIN, "notify")
-    if prompt_pieces.fill_machine(line).startswith(notify + " "):
+    if line is not None and prompt_pieces.fill_machine(line).startswith(notify + " "):
         runs = (*runs, notify)
-    else:
+    elif line is not None:
         print("[meetings] 플러그인이 끼운 알림 줄은 허용 규칙에 넣지 않는다 — 막히면 그 명령을 내 Claude 설정에서 허용한다", file=sys.stderr)
     out += [f"Bash({c}:*)" for cmd in runs for c in (cmd, os.path.expanduser(cmd))]
     return list(dict.fromkeys(out))
@@ -345,23 +350,26 @@ def launch(mid):
     if meta is None:
         return None
     d = os.path.join(MEETINGS_DIR, mid)
-    # 제목의 쌍따옴표는 알림 명령줄 쿼팅을 깨뜨린다 — 제거한다(조각의 줄도 쌍따옴표로 감싼다)
+    import picks        # picks 가 이 모듈을 싣는다(순환)
+    try:
+        picks.opened(mid)
+    except OSError:
+        pass            # 표시가 없으면 「고를 것」만 안 선다 — 정리는 띄운다
+    # 제목의 쌍따옴표는 발사문의 따옴표를 깨뜨린다 — 제거한다
     title = meta.get("title", "회의록").replace('"', "")
     # 제목은 사람 글이다 — 실행기의 채우기가 그 속 `{wd_…}` 를 바꾸지 않게 감싼다(이슈 #1153)
     title = prompt_pieces.protect(title)
-    url = f"{OPS_SVC_BASE}/meetings/{mid}"
-    done = f"회의록 정리 완료: {title}"
-    lines = (prompt_pieces.notify_cmd(done, url=url),
-             prompt_pieces.notify_cmd(f"{done} · 익명 화자 N명 — 듣고 이름 등록", url=url))
-    prompt = prompt_text(d=d, title=title, mid=mid, notify_done=lines[0], notify_anon=lines[1])
-    allow = tidy_allow(d, lines[0], (f"{_spk_identify()} {mid}",), (rules_file(),))
+    prompt = prompt_text(d=d, title=title, mid=mid)
+    allow = tidy_allow(d, None, (f"{_spk_identify()} {mid}", f"{_meeting_done()} {mid}"), (rules_file(),))
     # cwd 기본값 `~` 은 미신뢰 폴더라 세션이 trust 프롬프트에 멈춘다(2026-08-10 실측)
     # — 저장소 없는 세션이라 중립 작업 폴더에서 띄우고(이슈 #20179) 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
     # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). 모델 공장값은 opus(기본
     # Fable 회피, 사용자 지시)고, 끝나면 tmux 도 닫는다(once — 잔류 세션 누적 방지).
     try:
-        cwd, eid = dispatch.launch_place_open(kind="oneshot")
-        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, once=True, allow=allow, **_launch_opts("tidy"),
+        opts = _launch_opts("tidy")
+        with driver.choosing(model=opts["model"] or "-"):
+            cwd, eid = dispatch.launch_place_open(kind="oneshot")
+        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, once=True, allow=allow, **opts,
                                   **({"executor": eid} if eid else {}))
     except repos.NoLaunchRepo as e:
         res = ("", 1, str(e))
@@ -391,11 +399,12 @@ def _launch_specs(model_key, effort_key, label):
 
 # 읽는 모듈이 정의를 든다 — 5분 일 같은 콘솔 밖 프로세스엔 플러그인 칸이 설정 표에 안 실려 Spec 으로 읽는다.
 LAUNCH_SPECS = {"tidy": _launch_specs("meetings.tidy_model", "meetings.tidy_effort", "회의록 정리"),
-                "memo": _launch_specs("meetings.memo_model", "meetings.memo_effort", "메모 정리")}
+                "memo": _launch_specs("meetings.memo_model", "meetings.memo_effort", "메모 정리"),
+                "reply": _launch_specs("meetings.reply_model", "meetings.reply_effort", "회신 초안")}
 
 
 def _launch_opts(use):
-    """회의록(`tidy`)·메모(`memo`) 정리 세션의 설정 모델·effort. `-` 는 지정 안 함이고, 못 읽으면 공장값으로 띄운다.
+    """회의록(`tidy`)·메모(`memo`) 정리와 회신 초안(`reply`) 세션의 설정 모델·effort. `-` 는 지정 안 함이고, 못 읽으면 공장값으로 띄운다.
     `picked` 는 공장값이 아닌 곳(내 값·팀)에서 온 칸이다(`dispatch.swapped`)."""
     out, picked = {}, []
     for what, spec in zip(("model", "effort"), LAUNCH_SPECS[use]):
@@ -408,6 +417,8 @@ def _launch_opts(use):
             value = got.value
             if got.src != "factory":
                 picked.append(what)
+            elif what == "model":
+                value = driver.unset_model(value)
         except (sqlite3.Error, OSError):
             value = spec.default
         out[what] = None if value == "-" else value
@@ -565,6 +576,20 @@ def handle_rerun(mid):
     meta = load_meta(mid)
     if meta is None:
         return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
+    import picks        # picks 가 이 모듈을 싣는다(순환)
+    # 재정리는 항목의 차례를 바꾼다 — 먼저 지금 번호의 이슈를 기록에 옮겨 둔다. 못 옮기면 정리하지 않는다.
+    try:
+        conn = tracker.connect()
+        try:
+            picks.freeze(mid, conn)
+        finally:
+            conn.close()
+    except picks.Broken:
+        pass            # 깨진 기록은 손대지 않는다 — 옮길 자리가 없을 뿐 정리는 된다
+    except (sqlite3.Error, OSError) as e:
+        return 200, ui.page("회의록", ui.alert(
+            "다시 정리하지 않았다", str(e) or e.__class__.__name__,
+            "담은 이슈와의 연결을 적지 못했다. 잠시 뒤 다시 눌러라.") + _back_link(mid), active="/meetings"), None
     meta["status"] = "처리중"
     meta.pop("run", None)       # 앞 회차의 이름이 남으면 새 세션이 뜨는 사이 「죽었다」로 읽혀 메모로 바꾸기가 통과한다
     _write_meta(mid, meta)
@@ -776,7 +801,12 @@ def handle_delete(mid):
     남아 있어 손실 반경이 회의록 정리본뿐이다."""
     if load_meta(mid) is None:
         return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
-    shutil.rmtree(os.path.join(MEETINGS_DIR, mid))
+    import picks        # picks 와 reply 가 이 모듈을 싣는다(순환)
+    import reply
+    with picks.locked(mid):
+        if reply.running(mid):      # 폴더가 사라지면 세션이 글을 쓸 자리가 없다
+            return 409, ui.page("회의록", ui.empty("회신 초안을 쓰는 중이다 — 끝난 뒤에 지운다")), None
+        shutil.rmtree(os.path.join(MEETINGS_DIR, mid))
     return 302, "", "/meetings"
 
 
@@ -983,7 +1013,10 @@ def _upload_card(token, close):
 
 
 # 목록에서 바로 바꿀 수 있는 상태 → (mode, 누르면 되는 것). 이슈로 확인한 것은 담긴 이슈가 증거라 여기서 못 푼다.
-_REVIEW = {"need": ("set", "확인함으로"), "done": ("clear", "확인 해제")}
+_REVIEW = {"need": ("set", "확인함으로"), "pick": ("set", "확인함으로"), "reply": ("set", "확인함으로"), "done": ("clear", "확인 해제")}
+
+
+_SEEN_KEYS = ("need", "pick", "reply", "picked")      # 한 건에 「확인함으로」가 서는 상태 — `picked` 는 감춘 채다(푼 뒤에 다시 선다)
 
 
 def _list_row(m, st, token, q, sort):
@@ -1007,7 +1040,7 @@ def _list_row(m, st, token, q, sort):
                 f'<button type="submit" class="btn sm ghost">{act}</button></form>')
     return (f'<div class="rp-2 mt-row" data-nav-item{swipe}{_find_attrs(m, name)}>'
             f'<span class="rp-ic {st["cls"]}" aria-hidden="true">{st["icon"]}</span>'
-            f'<a class="rp-txt" data-nav-main href="{ui.base()}/meetings/{mid}"><div class="rp-t" data-wd-name>{ui.esc(name)}</div>'
+            f'<a class="rp-txt" data-nav-main href="{ui.base()}/meetings/{mid}{st.get("hash", "")}"><div class="rp-t" data-wd-name>{ui.esc(name)}</div>'
             f'<div class="rp-tail">{" · ".join(t for t in tail if t)}</div></a>{form}'
             '<span class="msr rp-cue" aria-hidden="true">chevron_right</span></div>')
 
@@ -1028,6 +1061,8 @@ def render_list_page(token, q="", sort="", upload=False):
         return ui.page("회의록", f'{style}{recs}{_upload_card(token, False)}<div class="card">{ui.empty("아직 회의록이 없다")}</div>'
                        + (f"<script>{JS}</script>" if recs else ""), active="/meetings")
     extracted = _extracted_mids()
+    import pickroute                    # pickroute 가 이 모듈을 싣는다(순환)
+    picked = pickroute.states(items)
     live = False                               # 아직 안 셌다 — None(모른다)과 구분
     rows = []
     for m in items:
@@ -1036,9 +1071,9 @@ def render_list_page(token, q="", sort="", upload=False):
             if live is False:
                 live = _live_run_labels()      # 정리 중이 있을 때만, 한 화면에 한 번
             failed = run_failed(m, live)
-        rows.append((m, _state(m, _reviewed_how(m["id"], m, extracted), failed)))
+        rows.append((m, picked.get(m["id"]) or _state(m, _reviewed_how(m["id"], m, extracted), failed)))
     if not sort:                               # 안정 정렬이라 묶음 안은 새것 먼저 그대로다
-        rows.sort(key=lambda r: r[1]["key"] not in ("need", "run", "fail"))
+        rows.sort(key=lambda r: r[1]["key"] not in ("need", "pick", "reply", "run", "fail"))
     up = f'href="{ui.base()}/meetings?upload=1" aria-label="STT 업로드"{ui.tip("STT 업로드")}>{ui.icon("mic")}</a>'
     segs = [(_list_path("", q), "확인 필요부터", not sort, "data-keepq"), (_list_path("date", q), "날짜순", bool(sort), "data-keepq")]
     bar = (f'<div class="wf-bar mt-bar">{ui.view_bar(segs, label="차례")}'
@@ -1099,23 +1134,18 @@ def _display_names(sp):
     return disp
 
 
-def _attributed_raw_html(mid):
-    """원문에 화자 이름 입힌 HTML — 블록과 화자 turn 의 시간 겹침 최대 매칭.
-    speakers 없거나 매칭 불가면 None(평문 원문으로 폴백)."""
+def attributed_blocks(mid):
+    """원문 블록 → `([(초, 말한 사람, 글)], 화자를 가렸나)`. 블록과 화자 turn 의 시간 겹침 최대 매칭이고,
+    못 가린 블록의 말한 사람은 빈 글이다."""
+    blocks = _raw_blocks(read_text(mid, "raw.txt") or "")
     sp = load_speakers(mid)
-    raw = read_text(mid, "raw.txt")
-    if not raw or not sp or sp.get("status") != "ok" or not sp.get("clusters"):
-        return None
-    blocks = _raw_blocks(raw)
-    if not blocks:
-        return None
-    disp = _display_names(sp)
-    turns = {c["cid"]: c.get("turns", [])
-             for c in sp["clusters"] if c["cid"] in disp}
-    if not turns:
-        return None
-    out = []
+    disp, turns = {}, {}
+    if sp and sp.get("status") == "ok" and sp.get("clusters"):
+        disp = _display_names(sp)
+        turns = {c["cid"]: c.get("turns", [])
+                 for c in sp["clusters"] if c["cid"] in disp}
     last_end = max((en for ts in turns.values() for _st, en in ts), default=0)
+    out = []
     for i, (t, txt) in enumerate(blocks):
         # 마지막 블록의 끝은 알 수 없다 — 화자 turn 의 최종 시각까지 열어 둔다
         # (고정 상수를 쓰면 마지막 발언이 길 때 귀속이 끊긴다)
@@ -1125,7 +1155,18 @@ def _attributed_raw_html(mid):
             ov = sum(max(0.0, min(en, nxt) - max(st, t)) for st, en in ts)
             if ov > ov_best:
                 best, ov_best = cid, ov
-        name = (f'<b>{ui.esc(disp[best])}</b> ' if best is not None else "")
+        out.append((t, disp.get(best, ""), txt))
+    return out, bool(turns)
+
+
+def _attributed_raw_html(mid):
+    """원문에 화자 이름 입힌 HTML. speakers 없거나 매칭 불가면 None(평문 원문으로 폴백)."""
+    blocks, attributed = attributed_blocks(mid)
+    if not blocks or not attributed:
+        return None
+    out = []
+    for t, who, txt in blocks:
+        name = f'<b>{ui.esc(who)}</b> ' if who else ""
         # id 는 액션 ⏱ 링크의 착지점. 같은 시각 블록이 겹치면 첫 앵커가 이긴다(무해)
         out.append(f'<p id="t{t}">{name}<span class="meta">{_fmt_ts(t)}</span><br>'
                    f'{ui.esc(txt)}</p>')
@@ -1206,7 +1247,8 @@ def _speakers_card(mid, token):
 
 
 _ACTION_HEAD = re.compile(r"^##\s*(?:\d+\.\s*)?액션\s*아이템\s*$")
-_ACTION_ITEM = re.compile(r"^-\s*\[([ xX])\]\s*(?:\((.+?)\)\s*)?(.+?)\s*$")
+# 담당 괄호 안의 괄호 한 겹(「B PO(?)」)까지 담당이다 — 첫 `)` 에서 자르면 `) 확인한다` 가 이슈 제목이 된다
+_ACTION_ITEM = re.compile(r"^-\s*\[([ xX])\]\s*(?:\(((?:[^()]|\([^()]*\))+)\)\s*)?(.+?)\s*$")
 # 정리 세션은 액션 본문에 **강조**·`코드`를 섞어 쓴다. 이 텍스트는 이슈 **제목**이
 # 되는데, 제목은 markdown 을 렌더하지 않고 esc 만 하므로 별표가 그대로 노출된다
 # (2026-08-11 화면 확인: "**CORS 정책 적용 범위**"). 파서에서 벗겨 둔다.
@@ -1229,6 +1271,14 @@ def _ts_secs(ts):
         return None
     h, mm, ss = m.groups()
     return int(h or 0) * 3600 + int(mm) * 60 + int(ss)
+
+
+def snap_sec(block_secs, sec):
+    """⏱ 시각 → 그 발화가 시작된 원문 블록의 초(≤ sec 의 최대, 첫 블록보다 앞이면 첫 블록). 마커의 시각이 블록 줄과
+    정확히 같지 않아도(정리 세션이 어긋나게 적어도) 죽은 앵커가 되지 않게 한다. 시각이나 블록이 없으면 None."""
+    if sec is None or not block_secs:
+        return None
+    return block_secs[max(bisect.bisect_right(block_secs, sec) - 1, 0)]
 
 
 def parse_action_items(notes_md):
@@ -1261,24 +1311,6 @@ def parse_action_items(notes_md):
     return out
 
 
-def _to_issue_card(mid, token):
-    """액션 아이템 → 이슈 카드. 트래커 장애를 이 카드 안에서 끝낸다.
-
-    **선택식**인 이유: 실측 6건에서 담당이 내가 아닌 항목이 다수였다(본부장·타 프로).
-    전량 자동 등록은 남의 할 일로 내 트래커를 오염시킨다.
-
-    실패 격리가 필수인 이유: 이 카드가 DB 를 여는데, 디스크가 차거나(감시 대상에
-    85% 임계가 있다) 파일 권한이 틀어지면 `connect()` 가 예외를 던진다. 감싸지
-    않으면 화자·용어·정리본까지 통째로 500 이 되어, DB 와 아무 상관 없는 STT 결과를
-    못 보게 된다(리뷰 I2)."""
-    try:
-        return _to_issue_card_inner(mid, token)
-    except Exception as e:  # noqa: BLE001 — 이 카드 하나만 접는다
-        return ui.alert("액션 아이템 카드를 그리지 못했다",
-                        str(e) or e.__class__.__name__,
-                        "회의록 본문·화자·용어는 이 실패와 무관하다.")
-
-
 def _taken_idx_map(conn, mid):
     """이미 이슈로 담긴 액션 idx → 이슈 id.
 
@@ -1293,7 +1325,7 @@ def _taken_idx_map(conn, mid):
     return out
 
 
-# 액션 아이템 고른 수(메모 화면도 쓴다, `memos.py`) — 라벨의 N 과 단추 잠금(pickmin 미만이면 disabled). 뒤로 가기로
+# 액션 아이템 고른 수(메모 화면이 쓴다, `memos.py`) — 라벨의 N 과 단추 잠금(pickmin 미만이면 disabled). 뒤로 가기로
 # 돌아오면 브라우저가 체크를 되살리므로 처음과 pageshow 에서 센다. 즉시 실행 함수 — `_UPLOAD_JS` 와 같은 이유.
 _PICK_JS = """
 <script>
@@ -1312,149 +1344,68 @@ _PICK_JS = """
 </script>"""
 
 
-def _to_issue_card_inner(mid, token):
-    items = parse_action_items(read_text(mid, "notes.md") or "")
-    if not items:
-        # 조용히 빈 카드를 그리면 '액션이 없다'와 '못 읽었다'가 구분되지 않는다.
-        return ('<div class="card"><div class="card-head">'
-                f'<span class="card-title">{ui.icon("push_pin")} 액션 아이템</span></div>'
-                + ui.empty("액션 아이템 섹션이 없다 — 정리 중이거나 형식이 다르다")
-                + '</div>')
-    conn = tracker.connect()
-    try:
-        taken = _taken_idx_map(conn, mid)
-    finally:
-        conn.close()
-    # ⏱ 링크의 착지 앵커는 원문 블록 타임스탬프다. 마커의 시각이 블록 줄과 정확히
-    # 같지 않아도(정리 세션이 어긋나게 적어도) 그 발화가 시작된 블록(≤ src 최대)에
-    # 착지하게 스냅한다 — 죽은 앵커로 아무 데도 못 가는 것보다 낫다.
-    block_secs = sorted({t for t, _ in _raw_blocks(read_text(mid, "raw.txt") or "")})
-
-    def src_link(sec):
-        if sec is None or not block_secs:
-            return ""
-        i = bisect.bisect_right(block_secs, sec) - 1
-        tgt = block_secs[i] if i >= 0 else block_secs[0]
-        return f'<a href="#t{tgt}">{ui.icon("schedule")} {_fmt_ts(sec)} 원문</a>'
-
-    rows, pending = "", 0
-    for it in items:
-        key = str(it["idx"])
-        # 미담김 행은 label 로 감싼다 — 체크박스만 노리게 하면 폰에서 탭 타깃이
-        # 너무 작다(2026-08-13 사용자 피드백). 행 안의 <a>(⏱·이슈 링크)는 label
-        # 활성화에서 제외되는 interactive content 라 링크 클릭이 체크를 안 건드린다.
-        tail = [ui.esc(it["owner"]), "회의록에 완료 표시" if it["done"] else "미완"]
-        if key in taken:
-            tag, mark = "div", f'<span class="mt-done">{ui.icon("check_circle")}</span>'
-            tail.append(f'<a href="{ui.base()}/issues/{taken[key]}">담음 #{taken[key]}</a>')
-        else:
-            tag, pending = "label", pending + 1
-            mark = f'<input type="checkbox" name="pick" value="{it["idx"]}">'
-        tail.append(src_link(it["src"]))
-        text = ui.esc(it["text"])                  # 두 줄에서 잘린다(web/meetings.css) — 전문은 `title`
-        rows += (f'<{tag} class="row mt-act">{mark}<div class="row-main"><div class="row-name" title="{text}">{text}</div>'
-                 f'<div class="row-detail">{" · ".join(t for t in tail if t)}</div></div></{tag}>')
-    # 처음에는 폰 2개, 그 밖은 4개만 보인다. 감추는 것은 CSS 라 접힌 행의 체크도 폼에 실린다. 펴는 줄의 글은 폭마다 한 벌이다.
-    n, more = len(items), ""
-    if n > 2:
-        more = (f'<details class="mt-more{"" if n > 4 else " mt-pmore"}" data-keep-tab="acts"><summary><span class="mt-mp">{n - 2}개 더</span>'
-                + (f'<span class="mt-mw">{n - 4}개 더</span>' if n > 4 else "") + '<span class="mt-mo">접기</span></summary></details>')
-    # '한 건으로'는 2건 이상일 때만 — 1건 묶음은 각각 담기와 같아 버튼만 는다.
-    # 단추 꼴(docs/console-screens.md 「단추 꼴」): 채운 것은 주 동작 하나. 고른 수를 라벨에 싣고 0건이면
-    # 잠근다 — 서버를 다녀와서야 「고른 것이 없다」를 알던 자리다. 잠금은 스크립트가 건다(스크립트가 없으면 종전대로 눌린다).
-    one = ('<button type="submit" name="mode" value="one" class="btn sm ghost" '
-           'data-pickmin="2">한 건으로 묶어 담기</button>') if pending >= 2 else ""
-    btn = ('<div class="btns" data-pickbar>'
-           '<button type="submit" name="mode" value="each" class="btn sm" '
-           'data-pickmin="1"><span>고른 아이템 담기 (<span data-pickn>0</span>)</span></button>'
-           f'{one}</div>{_PICK_JS}<p class="mt-hint">고르면 단추가 켜진다</p>') if pending else ""
-    count = f'{n} · 미완 {sum(not it["done"] for it in items)}' + (f" · 담음 {n - pending}" if n > pending else "")
-    return (f'<form class="mt-take" action="{ui.base()}/meetings/{mid}/to-issues" method="post">{ui.hidden("token", token)}'
-            f'<div class="mt-h"><h2>액션 아이템 — 이슈로 담기</h2> <span>{count}</span></div>'
-            f'<div class="card rows mt-acts">{rows}{more}</div>{btn}</form>')
+def _back_link(mid):
+    return f'<p class="meta"><a href="{ui.base()}/meetings/{ui.esc(str(mid))}">← 회의록으로</a></p>'
 
 
 def handle_to_issues(mid, form):
-    """선택 항목을 이슈로 — mode=each(기본)는 항목당 1건, mode=one 은 묶어 1건.
-
-    이미 담긴 항목은 두 모드 모두 건너뛴다. 같은 source 문자열끼리는 DB 유니크가
-    막지만, 묶음('#0,3')과 단건('#0')은 문자열이 달라 제약이 서로를 못 막는다 —
-    그래서 앱에서 taken 을 idx 단위로 펴서 거른다(같은 선택의 동시 제출은 정렬로
-    문자열이 같아져 여전히 DB 가 막는다).
-
-    본문에 회의명·일시를 박제하는 이유: 회의록은 🗑 로 지워질 수 있어 출처 링크가
-    끊길 수 있다 — 이슈만 봐도 어느 회의 몫인지 알아야 한다. 전문 복사는 안 한다
-    (원문은 링크 너머가 SOT, 이슈는 할 일이지 사본이 아니다)."""
-    items = {str(i["idx"]): i for i in
-             parse_action_items(read_text(mid, "notes.md") or "")}
+    """POST /meetings/<id>/to-issues — 열어 둔 옛 화면의 담기. mode=each(기본)는 항목당 1건, mode=one 은 묶어 1건이고
+    고른 것은 `picks` 에 적는다. 이미 이슈가 있는 항목은 두 모드 모두 건너뛴다."""
+    import picks        # picks 가 이 모듈을 싣는다(순환)
     mode = (form.get("mode") or ["each"])[0]
-    meta = load_meta(mid)
-    line = (f'회의록: {meta.get("title", "")} · {meta.get("created", "")}'
-            if meta else "")
     # DB 실패를 화면으로 낸다 — 안 잡으면 do_POST blanket 이 500 으로 접어 폰에서
     # 고른 선택이 소리 없이 사라진다(issues.handle_* 과 같은 이유, 리뷰 I3).
     try:
         conn = tracker.connect()
         try:
-            taken = _taken_idx_map(conn, mid)
-            picks = [p for p in (form.get("pick") or [])
-                     if p in items and p not in taken]
-            if mode == "one" and len(picks) >= 2:
-                picks.sort(key=int)
-                base = (_subject_of(mid, meta) or meta.get("title", "")
-                        if meta else "").strip() or "회의"
-                body = ([line, ""] if line else [])
-                for p in picks:
-                    it = items[p]
-                    owner = f'({it["owner"]}) ' if it["owner"] else ""
-                    body.append(f'- {owner}{it["text"]}')
-                tracker.create(conn, f"{base} — 액션 {len(picks)}건",
-                               body="\n".join(body) + "\n", tags="회의",
-                               channel="회의", size="M",
-                               source=f'meeting:{mid}#{",".join(picks)}',
-                               source_url=f"/meetings/{mid}",
-                               # 출처(이슈 #619 A2) — 회의록에서 딴 이슈다.
-                               src=("ingest", f"회의록 #{mid}"))
-            else:
-                for p in picks:
-                    it = items[p]
-                    body = (line + "\n" if line else "")
-                    if it["owner"]:
-                        body += f"담당: {it['owner']}\n"
-                    tracker.create(conn, it["text"], body=body, tags="회의",
-                                   channel="회의", size="S",
-                                   source=f"meeting:{mid}#{it['idx']}",
-                                   source_url=f"/meetings/{mid}",
-                                   src=("ingest", f"회의록 #{mid}"))
+            with picks.locked(mid):
+                items = {str(i): it for i, it in enumerate(picks.board(mid, conn)["items"])}     # 폼의 값은 항목의 차례다
+                chosen = [items[p] for p in dict.fromkeys(form.get("pick") or [])
+                          if p in items and not items[p]["issue"] and not items[p]["done"] and items[p]["act"] != "done"]
+                group = "one" if mode == "one" and len(chosen) >= 2 else ""
+                picks.apply(mid, conn, [{"key": it["k"], "act": "issue", "rev": it["rev"], "group": group}
+                                        for it in chosen])
         finally:
             conn.close()
-    except sqlite3.Error as e:
+    except (OSError, sqlite3.Error, picks.Broken) as e:
         return 200, ui.page("회의록", ui.alert(
             "이슈로 담지 못했다", str(e) or e.__class__.__name__,
-            "다시 시도해라 — 아무것도 담기지 않았다.")
-            + f'<p class="meta"><a href="{ui.base()}/meetings/{ui.esc(str(mid))}">← 회의록으로</a></p>',
-            active="/meetings"), None
+            "회의록을 다시 열면 이미 담긴 것이 보인다. 남은 것만 다시 고른다.") + _back_link(mid), active="/meetings"), None
     return 200, "", f"/meetings/{mid}"
 
 
-def _head_card(mid, meta, st, token):
-    """한 건의 머리 — 제목, 되짚는 데 쓰는 꼬리, 지금 할 일 하나(확인함으로나 재정리). 나머지 동작은 손질에 있다."""
+def _seen_form(mid, token, cls, hidden, more=""):
+    """「확인함으로」 — 머리(`mt-pc`)와 요약 끝(`mt-seen`)에 하나씩 서고 폭에 맞는 하나만 보인다. 다 고르면 스크립트가 감춘다."""
+    return (f'<form class="{cls}" action="{ui.base()}/meetings/{mid}/reviewed" method="post"{" hidden" if hidden else ""}>'
+            f'{ui.hidden("token", token)}<button type="submit" class="btn sm ghost"{more}>확인함으로</button></form>')
+
+
+def _head_card(mid, meta, st, token, asks=False, tail_seen=False, whos=None):
+    """한 건의 머리 — 제목, 되짚는 데 쓰는 꼬리, 지금 할 일 하나(확인함으로나 재정리). 나머지 동작은 손질에 있다.
+    `asks` 는 아래에 고르는 자리가 선 것이다 — 남은 수는 거기가 말하므로 상태를 적지 않는다(저절로 확인되지 않는 「확인 필요」는 적는다). `tail_seen` 은 요약 끝에도 「확인함으로」가
+    선 것이라 폰에서는 머리의 것을 감춘다(화면 위쪽에 누르는 것을 두지 않는다). `whos` 는 고객(`customer_doors`, None 이면 안 선다)이다."""
     # 제목은 목록과 같은 규칙이다(#760 G6-27) — 사람용 이름(주제)이 제목이고 파일 이름은 꼬리로 간다. 주제가 비면(정리 중,
     # notes 없는 옛 회의) 파일 이름이 제목이고 꼬리에는 되풀이하지 않는다.
     file, anon = meta.get("title") or "", _attendee_names(mid)[1]
     title = _subject_of(mid, meta) or file
     at = " " + ui.ts((meta.get("reviewed") or {}).get("at", "")) if st["key"] == "done" else ""
-    tail = [f'<span class="{st["cls"]}">{st["icon"]} {st["word"]}{at}</span>', f'M{meta["no"]}' if isinstance(meta.get("no"), int) else "",
+    quiet = asks and st["key"] in _SEEN_KEYS and st["key"] != "need"
+    tail = ["" if quiet else f'<span class="{st["cls"]}">{st["icon"]} {st["word"]}{at}</span>',
+            f'M{meta["no"]}' if isinstance(meta.get("no"), int) else "",
             ui.ts(meta.get("created")), _kind(meta), ui.esc(file) if file != title else "",
             f'<a href="#spk">익명 화자 {anon}</a>' if anon else "", ui.esc(run_note(meta))]
-    act = {"need": ("reviewed", "확인함으로"), "fail": ("rerun", "재정리")}.get(st["key"])
-    btn = (f'<form action="{ui.base()}/meetings/{mid}/{act[0]}" method="post">{ui.hidden("token", token)}'
-           f'<button type="submit" class="btn sm">{act[1]}</button></form>') if act else ""
+    btn = ""
+    if st["key"] in _SEEN_KEYS:
+        btn = _seen_form(mid, token, "mt-pc" if tail_seen else "", st["key"] == "picked")
+    elif st["key"] == "fail":
+        btn = (f'<form action="{ui.base()}/meetings/{mid}/rerun" method="post">{ui.hidden("token", token)}'
+               '<button type="submit" class="btn sm">재정리</button></form>')
+    cu = customer_doors.head("meeting", mid, whos, "mt-cu", ask=True)
     return (f'<header class="card mt-head"><div><h2 class="mt-t">{ui.esc(title)}</h2>'
-            f'<p class="mt-tail">{" · ".join(t for t in tail if t)}</p></div>{btn}</header>')
+            f'<p class="mt-tail">{" · ".join(t for t in tail if t)}' + cu + f'</p></div>{btn}</header>')
 
 
-def _tools_card(mid, meta, how, notes, token):
+def _tools_card(mid, meta, how, notes, token, whos=None):
     """「회의록 손질」 — 가끔 쓰는 동작을 접힌 한 줄에 모은다(시안 판단 9·18). 해당 없는 줄은 그리지 않고 삭제는 맨 끝이다.
     펴고 접은 것은 탭이 기억한다(`data-keep-tab`) — 정리 중의 30초 갱신과 폼을 낸 뒤에도 편 채다. 안쪽 줄을 편 동안은
     그 갱신이 쉰다(`web/meetings.js`)."""
@@ -1466,6 +1417,8 @@ def _tools_card(mid, meta, how, notes, token):
             # 보낼 정리본이 있을 때만 — 빈 회의록을 팀에 쏘는 실수를 UI 에서 막는다
             share.render_card(mid, meta, _attendee_names(mid)[0], token) if notes else "",
             form("rerun", ui.icon("restart_alt"), "재정리"),
+            # 못 알아본 것은 숨어 선다 — 머리에 「고객 정하기」가 있다(이슈 #20796). 고르면 `web/cupick.js` 가 편다
+            "" if whos is None else f'<div class="mt-tool"{"" if whos else " hidden"}>{customer_doors.pick_button("meeting", mid, whos, pact="cu-pick")}</div>',
             # 이슈로 확인한 것은 못 푼다 — 담긴 이슈가 증거라 마킹만 걷어낼 수 없다
             form("reviewed", ui.icon("visibility"), "확인 해제", mode="clear") if how == "manual" else "",
             form("delete", ui.icon("delete"), "회의록 삭제", cls=" mt-del",
@@ -1475,7 +1428,7 @@ def _tools_card(mid, meta, how, notes, token):
 
 
 def render_detail_page(mid, token):
-    """회의록 한 건(이슈 #2310 판 3, 시안 판단 9·16~19) — 머리, 실패 안내, 요약과 액션 아이템, 손질, 원문 차례다."""
+    """회의록 한 건(이슈 #2310 판 3, 시안 판단 9·16~19) — 머리, 실패 안내, 고를 할 일(#20788, `picks_page`)과 요약, 손질, 원문 차례다."""
     meta = load_meta(mid)
     if meta is None:
         return 404, ui.page("회의록", ui.empty("없는 회의록이다"), active="/meetings")
@@ -1483,16 +1436,32 @@ def render_detail_page(mid, token):
     how = _reviewed_how(mid, meta, _extracted_mids())
     notes = read_text(mid, "notes.md")
     has_notes = bool(notes and notes.strip())
+    import picks_page                   # 이 모듈을 싣는다(순환)
+    picked, got, side = picks_page.render(mid, meta, token) if has_notes else (None, None, "")
+    head = picked or _state(meta, how, failed)
     script = f"<script>{JS}</script>"              # 요약 바로 뒤에 서야 긴 요약이 펼쳐진 채 한 번 그려지지 않는다
+    acts = ()
     if has_notes:
-        main = (f'<div class="mt-two"><div class="card mt-sum" data-mt-sum>{md_html(notes)}'
-                f'<button type="button" class="mt-rest" hidden>요약 나머지 읽기</button></div>{script}{_to_issue_card(mid, token)}</div>')
+        asks, seen = picks_page.asks(got), ""
+        if head["key"] in _SEEN_KEYS:
+            acts = picks_page.ACTS             # 다 골랐으면 스크립트가 감춘다 — 하나를 풀면 돌아온다
+            word = "남은 할 일은 버리지 않고 그대로 둔다" if asks and picks_page.left(got) else "다 읽었으면 누른다"
+            seen = _seen_form(mid, token, "mt-seen", head["key"] == "picked", ' data-pact="seen"').replace(
+                "</form>", f'<span class="meta">{word}</span></form>')
+        # 고를 할 일이 먼저다 — 폰은 이 차례 그대로 서고 넓은 창은 오른쪽 칸으로 옮긴다(web/meetings.css)
+        main = (f'<div class="mt-two{"" if side else " mt-one"}">{side}<div class="card mt-sum" data-mt-sum>{md_html(notes)}'
+                f'<button type="button" class="mt-rest" hidden>요약 나머지 읽기</button>{seen}</div>{script}</div>')
     else:
         main = ("" if failed else f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>') + script
     if failed:
         main = fail_card(meta) + main
     raw = read_text(mid, "raw.txt") or ""
     attributed = _attributed_raw_html(mid)
+    import meetsheet                    # 이 모듈을 싣는다(순환)
+    said = meetsheet.title(mid)
+    whos = customer_doors.meeting(mid, said["text"]) if said else None
+    if whos is not None:      # 고객이 없는 동안은 스크립트가 감춘다
+        acts += (("cu", "고객 고치기", "person_search", "cu-pick"),)
     origin = " · ".join(f"{k} {ui.esc(v)}" for k, v in (("출처", source_word(meta)), ("인코딩", meta.get("orig_encoding"))) if v)
     # 카드 전체가 접이라 details.card 관용구다(#760 G6-9) — 맨 summary 는 터치에서
     # 글이 44px 상자 위에 붙고, 표식도 이 화면군의 다른 접이와 달랐다.
@@ -1504,8 +1473,9 @@ def render_detail_page(mid, token):
     # 텍스트를 날린다(리뷰 I2) — 그때는 수동 새로고침으로 결과를 본다.
     refreshing = meta.get("status") != "완료" and not notes and not failed
     return 200, ui.page("회의록",
-                        f"<style>{CSS}</style>" + _head_card(mid, meta, _state(meta, how, failed), token) + main
-                        + _tools_card(mid, meta, how, has_notes, token) + raw_html,
-                        active="/meetings",
+                        f"<style>{CSS}</style>" + _head_card(mid, meta, head, token, picks_page.asks(got), has_notes, whos) + main
+                        + _tools_card(mid, meta, how, has_notes, token, whos) + raw_html
+                        + ("" if whos is None else customer_doors.assets(token, "meeting", mid)),
+                        active="/meetings", acts=acts,
                         refresh=30 if refreshing else None,
                         subtitle="30초 갱신" if refreshing else "")

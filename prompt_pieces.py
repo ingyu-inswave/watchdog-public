@@ -23,6 +23,7 @@
 이슈 채팅 조각 `issue_chat`(판 G): `fn(iid) -> str` 이 발사 프롬프트에 넣을 채팅 전달 묶음을 낸다.
 등록이 없거나 조각이 던지면 빈 글이다. 발사 프롬프트는 콘솔 밖(배치·머지 워커)에서도 지어지고
 머지 워커는 조각을 싣지 않으므로, 처음 불릴 때 조각이 없으면 프로세스당 한 번 지연 적재한다."""
+import os
 import re
 import sys
 from collections import Counter
@@ -138,6 +139,51 @@ def fill_machine(text, vals=None):
     if left:
         raise ValueError(f"채우지 않은 자리표시: {', '.join(left)}")
     return _ESCAPED_RE.sub(lambda m: "{" + m.group(1) + "}", out)
+
+
+# 어느 PC 에서나 뜻이 같은 허용 규칙 — 관제소의 자리는 자리표시로 적고, 그 밖은 `/tmp` 의 파일뿐이다
+_FAR_RULE_RE = re.compile(r"(?:Bash\(\{wd_bin\}/|(?:Read|Edit)\(/(?:\{wd_home\}|/tmp)/)(?!(?:.*/)?\.\./)[^\n]+\)")
+
+
+def rule(cmd, holes=()):
+    """발사문의 명령 한 줄 → 그것만 여는 허용 규칙(이슈 #20771). 세션이 채우는 자리(`holes`)만 `*` 로 바꾸고 나머지는 글자 그대로다.
+    괄호와 따옴표는 가리지 않는다 — Claude 는 `\\*` 를 별표로 읽지 않고, 안 가린 것은 그대로 맞는다(2.1.358 실측)."""
+    for h in holes:
+        cmd = cmd.replace(h, "*")
+    return f"Bash({cmd})"
+
+
+def notify_rule(cmd, holes=()):
+    """알림 줄의 허용 규칙 목록 — 관제소의 `bin/notify` 일 때만 연다. 플러그인이 끼운 줄은 `curl`·`bash -c` 일 수 있고, 이슈 글은 남의
+    글일 수 있어 그것까지 열면 세션이 바깥으로 글을 보낼 길이 된다."""
+    if cmd.startswith("{wd_bin}/notify "):
+        return [rule(cmd, holes)]
+    print("[pieces] 플러그인이 끼운 알림 줄은 허용 규칙에 넣지 않는다 — 막히면 그 명령을 내 Claude 설정에서 허용한다", file=sys.stderr)
+    return []
+
+
+def far_rules(rules):
+    """다른 PC 로 보내도 뜻이 같은 규칙들인가 — 세션을 띄우는 PC 가 `fill_rules` 로 제 경로를 채운다."""
+    return isinstance(rules, (list, tuple)) and bool(rules) and all(isinstance(r, str) and _FAR_RULE_RE.fullmatch(r) for r in rules)
+
+
+def fill_rules(rules, vals=None):
+    """허용 규칙의 자리표시를 이 PC 의 값으로 채운다. 자리표시로 적은 규칙은 같은 자리를 가리키는 다른 꼴(`~` 를 편 것, 심볼릭 링크를 지난 것)도
+    더한다 — 세션이 어느 꼴로 부를지 모른다. 이미 경로로 적은 규칙은 그대로다."""
+    out = []
+    for r in rules:
+        got = fill_machine(r, vals)
+        out.append(got)
+        if not far_rules([r]):
+            continue
+        tool, arg = got[:-1].split("(", 1)
+        if tool == "Bash":
+            head, slash, rest = arg.partition("/")
+            out.append(f"Bash({os.path.expanduser(head)}{slash}{rest})")
+        else:
+            path, tail = (arg[1:-3], "/**") if arg.endswith("/**") else (arg[1:], "")
+            out.append(f"{tool}(/{os.path.realpath(path)}{tail})")
+    return list(dict.fromkeys(out))
 
 
 def protect(text):

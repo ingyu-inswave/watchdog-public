@@ -114,12 +114,31 @@ def test_install_unpacks_only_the_binary_and_switches(reg, tmp_path, capsys):
 def test_new_version_switches_only_when_probe_is_green(reg, capsys):
     assert reg.install() == 0
     reg.versions["1.1.0"], reg.latest = GOOD, "1.1.0"
-    reg.probe("raise SystemExit(3)")
-    assert reg.install() == 1
-    assert os.readlink(reg.top / "current") == "1.0.0" and "rc=3" in capsys.readouterr().err
+    reg.probe("raise SystemExit(7)")
+    assert reg.install() == oc.PROBE_RC
+    assert os.readlink(reg.top / "current") == "1.0.0" and "rc=7" in capsys.readouterr().err
     reg.probe("")
     assert reg.install() == 0 and os.readlink(reg.top / "current") == "1.1.0"
     assert reg.install("--version", "1.0.0") == 0 and os.readlink(reg.top / "current") == "1.0.0"
+
+
+def test_probing_the_version_in_use_changes_nothing(reg, tmp_path):
+    assert oc.main(["probe"]) == 1                              # 쓰는 판이 없다
+    assert reg.install() == 0
+    reg.versions["1.1.0"], reg.latest = GOOD, "1.1.0"
+    n = len(reg.seen)
+    reg.probe(f"import sys; open({str(tmp_path / 'args')!r},'w').write(' '.join(sys.argv[1:]))")
+    assert oc.main(["probe", "--probe-deadline", "240"]) == 0
+    assert (tmp_path / "args").read_text() == f"--opencode {reg.top / '1.0.0' / 'opencode'} --deadline 240"
+    reg.probe("raise SystemExit(1)")
+    assert oc.main(["probe"]) == oc.PROBE_RC
+    assert len(reg.seen) == n and names(reg.top) == ["1.0.0", "current"] and os.readlink(reg.top / "current") == "1.0.0"
+
+
+def test_a_longer_deadline_waits_longer(reg, monkeypatch):
+    monkeypatch.setattr(oc, "PROBE_SEC", 0.1)
+    reg.probe("import time; time.sleep(1)")
+    assert reg.install("--probe-deadline", "5") == 0 and os.readlink(reg.top / "current") == "1.0.0"
 
 
 def test_missing_probe_refuses_before_downloading(reg, capsys):
@@ -131,7 +150,7 @@ def test_missing_probe_refuses_before_downloading(reg, capsys):
 def test_slow_probe_does_not_switch(reg, monkeypatch):
     monkeypatch.setattr(oc, "PROBE_SEC", 0.3)
     reg.probe("import time; time.sleep(30)")
-    assert reg.install() == 1 and names(reg.top) == ["1.0.0"]
+    assert reg.install() == oc.PROBE_RC and names(reg.top) == ["1.0.0"]
 
 
 def cleaning_probe(reg, tmp_path):
@@ -152,7 +171,7 @@ time.sleep(30)
 def test_slow_probe_is_asked_to_clean_up(reg, tmp_path, monkeypatch):
     monkeypatch.setattr(oc, "PROBE_SEC", 1.0)
     _ready, cleaned = cleaning_probe(reg, tmp_path)
-    assert reg.install() == 1 and cleaned.exists()
+    assert reg.install() == oc.PROBE_RC and cleaned.exists()
 
 
 @pytest.mark.parametrize("signum, raised", [(signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)])
@@ -218,6 +237,19 @@ def test_size_limits(reg, monkeypatch, capsys):
 def test_version_argument_and_unknown_version(reg, capsys):
     assert reg.install("--version", "../x") == 1 and reg.seen == []
     assert reg.install("--version", "9.9.9") == 1 and "404" in capsys.readouterr().err
+
+
+def test_check_only_asks_for_the_latest(reg, capsys):
+    assert oc.main(["check", "--registry", reg.url]) == 0
+    assert capsys.readouterr().out == "1.0.0\n" and not reg.top.exists() and len(reg.seen) == 1
+
+
+def test_a_stopped_download_leaves_nothing(reg, monkeypatch):
+    monkeypatch.setattr(oc, "download", lambda *a: os.kill(os.getpid(), signal.SIGTERM))
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit):
+        reg.install()
+    assert names(reg.top) == [] and signal.getsignal(signal.SIGTERM) == before
 
 
 def test_two_installs_do_not_overlap(reg, capsys):

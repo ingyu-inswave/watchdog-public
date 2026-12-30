@@ -1,5 +1,5 @@
 /* 이슈 상세의 떠 있는 메뉴 「이 화면」 칸(이슈 #20111 판 4, 시안 결정 47) — `issues.render_issue_detail` 이 그 화면에만 싣는다.
-   서버가 칸 여덟(`issues.detail_acts`)을 짓고 머리의 손잡이에 `data-pact="id-<열쇠>"` 를 단다. 칸은 web/fab.js 가 그 손잡이를 대신 누른다.
+   서버가 칸(`issues.detail_acts`)을 짓고 머리의 손잡이에 `data-pact="id-<열쇠>"` 를 단다. 칸은 web/fab.js 가 그 손잡이를 대신 누른다.
    여기서는 둘을 더한다.
    ① 칸이 화면을 따라간다 — 머리 줄(`data-rk-part="line"`)이 조각으로 바뀌면 「지금 할 일」 칸의 이름·아이콘을 그 줄의 표식
       (`data-pact-name`·`data-pact-icon`, `next_view.mark_go`)에서 다시 읽고, 단추가 없어지면 칸을 빼고 생기면 넣는다. 완료는 그 단추가
@@ -11,7 +11,7 @@
    스크립트가 없으면 걷은 머리 단추가 `noscript` 로 되살아나 폼이 보통으로 나간다. */
 (function(){
   if(window._idacts)return;window._idacts=1;
-  var KEYS=['talk','pin','go','close','edit','more','set','done'],MADE={done:['완료로 닫기','check_circle'],close:['안 하고 닫기','do_not_disturb_alt']};
+  var KEYS=['talk','pin','go','close','edit','more','set','cu','done'],MADE={done:['완료로 닫기','check_circle'],close:['안 하고 닫기','do_not_disturb_alt'],cu:['고객 고치기','person_search']};
   var PIN=['고정','고정 해제'],PINTIP=['고정 — 상태와 무관하게 목록 맨 위에 고정한다 — 미뤄도 까먹지 않는다','고정 — 고정돼 있다. 누르면 풀려 목록 정렬이 원래대로 돌아간다'],UNDO_MS=10000,SAY_MS=4000,WAIT_MS=30000;
   var cells=document.querySelector('.fabhere .fabcells');
   if(!cells)return;
@@ -53,12 +53,14 @@
     }
     if(!pool.done&&target('done'))pool.done=make('done',MADE.done[0],MADE.done[1]);
     if(!pool.close&&target('close'))pool.close=make('close',MADE.close[0],MADE.close[1]);      /* 받은 요청의 「안 하고 닫기」(이슈 #20442) */
+    if(!pool.cu&&target('cu'))pool.cu=make('cu',MADE.cu[0],MADE.cu[1]);      /* 방금 고객을 정했다(web/cupick.js) */
     if(pin&&pool.pin){
       var on=pin.getAttribute('data-on')==='1';
       paint(pool.pin,PIN[on?1:0]);
       if(pool.pin.getAttribute('aria-pressed')!==String(on))pool.pin.setAttribute('aria-pressed',String(on));      /* 서버 `act_pressed` 와 같은 꼴 */
     }
     KEYS.forEach(function(k){if(pool[k]&&shown(k))want.push(pool[k]);});
+    if(want.length>8)want=want.filter(function(c){return c!==pool.cu;});      /* `issues.detail_acts` 와 같다 — 여덟이 끝이고 고객은 더 보기에도 있다 */
     /* 앉힌 차례(빈칸 포함)와 지금 격자가 같으면 손대지 않는다 — 칸과 무관한 바뀜에 다시 지으면 누르는 손가락 밑의 칸·초점이 사라진다 */
     var seated=seat(want),now=cells.children;
     if(now.length===seated.length&&seated.every(function(c,i){return c?now[i]===c:now[i].matches('.fabgap');}))return;
@@ -74,7 +76,7 @@
   sync();
   if(window.MutationObserver)new MutationObserver(function(ms){
     for(var i=0;i<ms.length;i++){if(!cells.contains(ms[i].target)){later();return;}}      /* 다시 앉힌 제 칸의 바뀜은 넘긴다 */
-  }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','data-on','data-pact-name']});
+  }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','data-on','data-pact-name','data-pact']});
 
   /* ── ② 칸으로 누른 고정 ── */
   function hold(ms){if(window.wdFresh&&wdFresh.hold)wdFresh.hold(ms);}

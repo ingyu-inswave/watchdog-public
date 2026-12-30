@@ -1,4 +1,4 @@
-/* 「녹음한 생각」(`/thoughts`, 이슈 #20744) — 고르기와 「정리」, 저절로 다시 받기. 마크업과 조각의 계약은 `thoughts_page.py`, 화면 판단은
+/* 「아이디어」(`/thoughts`, 이슈 #20744) — 고르기와 「정리」, 여럿 지우기, 저절로 다시 받기. 마크업과 조각의 계약은 `thoughts_page.py`, 화면 판단은
    `specs/2026-12-26-quick-rec-20744-mockups/decisions.md` 다. 행 메뉴(web/rowmenu.js), 필터 칸(web/filterbox.js), 길게 누르기의 시트(web/swipe.js
    `detail`), 행 옮기기·`.`·`f`(web/keys.js)는 셸 것이고 여기는 이 화면의 뜻만 넘긴다.
    - 고른 것(`picks`)은 화면에 선 행이 아니라 rid 로 든다. 다른 쪽에 있거나 필터에 가린 것도 고른 채고, `wdKeep` 이 이 기기에 남겨 「계정 바꾸기」로
@@ -46,7 +46,7 @@
   function put(row,on){
     if(!row||row.dataset.pick!=='1')return;
     var id=row.dataset.rid;
-    if(on)picks.set(id,[id,row.dataset.when,+row.dataset.at]);else picks.delete(id);
+    if(on)picks.set(id,[id,row.dataset.when,+row.dataset.at,row.dataset.kind==='text'?1:0]);else picks.delete(id);
   }
   function toggle(row){if(!row||row.dataset.pick!=='1')return;put(row,!picks.has(row.dataset.rid));anchor=row.dataset.rid;changed();}
   function range(row,on){
@@ -57,10 +57,13 @@
   }
   function days(input){try{return JSON.parse(input.dataset.ids);}catch(_){return [];}}
   function stop(){
+    if(busy)return;                             /* 보낸 것의 답이 고른 것을 다시 본다 */
     var bar=one('[data-th-bar]'),had=!!bar&&bar.contains(D.activeElement);
     picks.clear();mode=false;changed();
     if(had)focusRow(rowAt(last)||one('.th-it'));
   }
+  /* 고른 것 가운데 글이 된 것 — 「정리」가 읽는다. 나머지는 지우기만 된다(이슈 #20838) */
+  function texts(){return Array.from(picks.values()).filter(function(x){return x[3]!==0;}).map(function(x){return x[0];});}
   function names(){return Array.from(picks.values()).sort(function(a,b){return b[2]-a[2];}).map(function(x){return x[1];}).join(', ');}
   function paint(){
     var bar=one('[data-th-bar]'),n=picks.size,on=mode||n>0||!!err;
@@ -72,13 +75,17 @@
     });
     bar.hidden=!on;
     root.classList.toggle('pick',on);
-    var c=one('[data-th-cnt]'),b=one('b',c),s=one('span',c),t=n?names():'행을 누르면 골라진다';
-    b.textContent=n?n+'건 고름':'정리할 것을 고른다';
-    s.textContent=t;s.title=n?t:'';
+    var c=one('[data-th-cnt]'),b=one('b',c),s=one('span',c),k=texts().length,bare=n-k,t=n?names():'행을 누르면 골라진다';
+    b.textContent=n?n+'건 고름':'녹음을 고른다';
+    s.textContent=!bare?t:k?'글이 없는 '+bare+'건은 정리에서 빠진다':'글이 없어 지우기만 된다';
+    s.title=n?t:'';c.classList.toggle('say',!!bare);
     var e=one('[data-th-err]');
     e.hidden=!err;e.textContent=err;e.classList.toggle('w',warn);
     var go=one('[data-do=go]');
-    go.disabled=!n;go.textContent=busy?'시작하는 중':'정리';
+    var rm=one('[data-do=wipe]');
+    rm.disabled=!n||busy;
+    go.disabled=!k;go.textContent=busy==='tidy'?'시작하는 중':'정리';
+    rm.textContent=busy==='wipe'?'지우는 중':'지우기';
     if(busy)go.setAttribute('aria-busy','true');else go.removeAttribute('aria-busy');
     /* 폰 단계 껍데기의 하단 줄도 비킨다 — 이 문서의 하단 줄은 thoughts.css 가 `.pick` 으로 감춘다 */
     var off=on&&phone(),h=D.documentElement.classList;
@@ -102,11 +109,11 @@
     return (both?'읽을 계정이':'읽을 계정이나 모델이')+' 바뀌었다('+(word(a)||'모름')+' → '+(word(b)||'모름')+').';
   }
   function press(){
-    if(busy||!picks.size||Date.now()-told<K.again)return;      /* 방금 바뀐 계정을 못 본 채 이어 누른 것은 치지 않는다 */
-    var ids=Array.from(picks.keys()),was=root.dataset.reader,ctl=W.AbortController?new AbortController():null;
+    if(busy||!texts().length||Date.now()-told<K.again)return;      /* 방금 바뀐 계정을 못 본 채 이어 누른 것은 치지 않는다 */
+    var ids=texts(),was=root.dataset.reader,ctl=W.AbortController?new AbortController():null;
     var cap=setTimeout(function(){if(ctl)ctl.abort();},CAP);
     if(!once)once=Date.now().toString(36)+Math.random().toString(36).slice(2);
-    save();busy=true;err='';paint();
+    save();busy='tidy';err='';paint();
     post('/thoughts/tidy',{pick:ids,who:was,once:once},ctl).then(function(r){
       return r.json().then(function(j){return j&&(j.mid||j.message)?j:{message:'정리를 시작하지 못했다(HTTP '+r.status+')'};},
         function(){return {message:'정리를 시작하지 못했다(HTTP '+r.status+')'};});
@@ -128,10 +135,35 @@
   }
   function sent(ids){
     var bar=one('[data-th-bar]'),had=!!bar&&bar.contains(D.activeElement);
-    ids.forEach(function(id){picks.delete(id);});
+    picks.clear();
     mode=false;changed();
     if(had)focusRow(ids.map(rowAt).filter(Boolean)[0]||one('.th-it'));
     refresh();
+  }
+
+  /* ── 여럿 지우기 ── 되돌릴 수 없어 몇 건인지 묻는다. 필터에 가렸거나 다른 쪽에 있는 것도 고른 채라 그 수를 함께 말한다 */
+  function wipe(){
+    if(busy||!picks.size)return;
+    var ids=Array.from(picks.keys()),bar=one('[data-th-bar]'),had=!!bar&&bar.contains(D.activeElement);      /* 잠그면 초점을 잃으니 먼저 잰다 */
+    var ctl=W.AbortController?new AbortController():null,cap=setTimeout(function(){if(ctl)ctl.abort();},CAP),away=ids.filter(function(id){return !rowAt(id);}).length;
+    if(!W.confirm('고른 녹음 '+ids.length+'건을 지울까요?\n'+(away?'지금 화면에 안 보이는 '+away+'건도 함께 지운다. ':'')
+      +'글과 소리를 함께 지운다. 되돌릴 수 없다. 이미 정리한 메모는 남는다.')){clearTimeout(cap);return;}
+    busy='wipe';err='';warn=false;paint();
+    post('/thoughts/delete',{pick:ids},ctl).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}).then(function(j){
+      clearTimeout(cap);busy=false;
+      var left=j&&Array.isArray(j.left)?j.left.length:0,done=j&&Array.isArray(j.done)?j.done:[],rs=all('.th-it'),at=-1;
+      done.forEach(function(id){
+        var r=rowAt(id);
+        dead[id]=1;picks.delete(id);
+        if(r){if(at<0)at=rs.indexOf(r);r.remove();}
+      });
+      once='';if(j)mode=false;
+      if(!j)err='관제소의 답을 받지 못했다. 고른 것은 그대로다. 다시 눌러도 된다.';
+      else if(left)err=left+'건은 지우지 못했다. 고른 채로 두었다.';
+      save();paint();
+      if(had&&!phone()){rs=all('.th-it');focusRow(rs[Math.min(Math.max(at,0),rs.length-1)]);}
+      refresh();
+    });
   }
 
   /* ── 다시 받기 ── */
@@ -144,7 +176,7 @@
     o=o||{};
     var me=++seq,d=root.dataset,q=o.q===undefined?d.q||'':o.q,same=q===(d.q||''),a=['frag=1'];
     function arg(k,v){if(v)a.push(k+'='+encodeURIComponent(v));}
-    arg('view',d.view);arg('q',q);
+    arg('view',d.view);arg('q',q);arg('only',d.only);
     if(same&&+d.page>1)arg('page',d.page);
     if(!o.look)arg('seen',d.seen);
     if(same)arg('stay',all('.th-it').map(function(r){return r.dataset.rid;}).join(','));
@@ -225,8 +257,12 @@
     part('.th-note',nu,function(){return one('.th-tools');});
     part('.wf-seg',nu,function(){return one('.th-tools').firstChild;});
     part('.th-last',nu,function(){return null;});
+    part('.th-only',nu,function(){return one('[data-th-list]');});
     part('p.pgl',nu,function(){return one('[data-th-bar]');});
     came=list(nu,same);
+    var now2=false;                             /* 고른 채 글이 된 것은 이제 「정리」도 된다 */
+    picks.forEach(function(x,id){var r=rowAt(id),k=r&&(r.dataset.kind==='text'?1:0);if(r&&(x[3]!==0?1:0)!==k){x[3]=k;now2=true;}});
+    if(now2){if(!busy)once='';save();}          /* 「정리」가 읽을 것이 늘었다 — 앞에 보낸 것과 다른 정리다 */
     var who=one('[data-th-who]'),w2=one('[data-th-who]',nu);
     if(who.innerHTML!==w2.innerHTML&&!busy)who.innerHTML=w2.innerHTML;
     Array.prototype.forEach.call(nu.attributes,function(a){
@@ -303,6 +339,7 @@
     if(a==='mode'){mode=true;return paint();}
     if(a==='stop')return stop();
     if(a==='go')return press();
+    if(a==='wipe')return wipe();
     if(a==='reload')return refresh();
   }
   /* 폰에서 고르는 동안은 행 전체가 누르는 자리다 — 펼침과 링크보다 먼저 받는다 */
@@ -414,7 +451,7 @@
   /* ── 필터 칸 ── 치는 대로 서버가 거른다. 폰에서는 접혀 있고 하단 「검색」·＋ 「필터 칸」·`f` 가 편다(web/issuefind.js 와 같은 손잡이) */
   box=one('[data-wd-filter]');
   if(box&&W.wdFilter){
-    var line=box.closest('[data-wf-fold]'),fold=function(open){line.setAttribute('data-wf-fold',open?'open':'closed');};
+    var line=box.closest('[data-wf-fold]'),fold=function(open){all('.th-tools [data-wf-fold]').forEach(function(e){e.setAttribute('data-wf-fold',open?'open':'closed');});};      /* 줄은 폼과 그 안의 칸 두 겹이다 — 하나만 펴면 바깥이 감춘 채다(이슈 #20838) */
     W.wdFilter.mount(box,{
       apply:function(q){return {n:+root.dataset.total||0,more:(root.dataset.q||'')!==q};},
       server:function(q){return refresh({q:q});},

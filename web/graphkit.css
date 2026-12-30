@@ -1,0 +1,123 @@
+/* graphkit — 이슈 그림 화면들이 함께 쓰는 바탕의 꼴(이슈 #20806, 짝은 web/graphkit.js). 셸 CSS 뒤에 싣는다.
+   색은 관제소 토큰을 그대로 읽고, 이 바탕만의 색은 아래 셋이다. 완료가 파랑인 것은 그림의 끝난 점이 파랑이라 카드와 찾기를 맞춘 것이다. */
+:root{
+  --gk-live:#d06a00;            /* 안 끝난 이슈의 점과 줄 */
+  --gk-live-ink:var(--warn);    /* 안 끝난 이슈의 글자 — 테마마다 제 바탕에서 읽히는 값이 있다 */
+  --gk-done:#2f6d9c;            /* 끝난 이슈의 줄과 표 */
+}
+:root[data-scheme=dark]{--gk-live:#ffb454;--gk-live-ink:var(--warn);--gk-done:#5b98c8}
+
+/* 틀 — 쪽이 준 요소를 꽉 채운다 */
+.gk-main{position:relative;width:100%;height:100%;overflow:hidden;background:var(--bg)}
+.gk-main [hidden]{display:none !important}
+.gk-stage{position:absolute;inset:0;isolation:isolate;overflow:hidden;outline:0;cursor:grab;background:var(--bg);
+  touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+.gk-stage.gk-drag{cursor:grabbing}
+.gk-stage.gk-hit{cursor:pointer}
+.gk-stage canvas{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform;pointer-events:none}
+.gk-stage:focus-visible::after{content:"";position:absolute;inset:0;z-index:5;border:2px solid var(--accent);pointer-events:none}
+:is(.gk-main,.gk-find) :is(a,button,input):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.gk-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* 떠 있는 단추 줄 — 데스크톱은 오른쪽 위. 카드가 서면 그 왼쪽으로 비킨다 */
+.gk-tools{position:absolute;z-index:8;right:12px;top:8px;display:flex;gap:4px}
+.gk-main:has(> .gk-card[data-on]) > .gk-tools{right:332px}
+.gk-tool{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:32px;min-height:32px;padding:0 8px;border:0;border-radius:8px;
+  background:none;color:var(--muted);font-size:calc(14px * var(--uz, 1));text-decoration:none;white-space:nowrap;cursor:pointer}
+.gk-tools > .gk-tool{background:var(--surface);box-shadow:var(--shadow);color:var(--text)}
+.gk-tool:hover,.gk-tools > .gk-tool:hover{background:var(--surface-2);color:var(--text)}
+.gk-tool[aria-pressed=true]{color:var(--accent);font-weight:600}
+
+/* 그림 위의 글 — 화면이 채운다. 손을 대면 걷힌다 */
+.gk-cap{position:absolute;z-index:6;left:16px;top:14px;max-width:440px;pointer-events:none;transition:opacity var(--t-med) var(--ease-std);
+  text-shadow:0 0 3px var(--bg),0 0 3px var(--bg),0 0 6px var(--bg)}
+.gk-cap[data-off]{opacity:0;visibility:hidden;transition:opacity var(--t-med) var(--ease-std),visibility 0s var(--t-med)}
+.gk-cap p{margin:0 0 6px;font-size:calc(14px * var(--uz, 1));word-break:keep-all}
+
+/* 찾기 칸 */
+.gk-find{position:absolute;z-index:12;right:12px;top:8px;width:min(420px,calc(100% - 24px));max-height:min(520px,calc(100% - 16px));display:flex;flex-direction:column;
+  padding:8px;border-radius:12px;background:var(--surface);box-shadow:var(--pop-shadow)}
+.gk-find [hidden]{display:none !important}
+.gk-ask{position:relative;flex:none}
+.gk-ask > .msr{position:absolute;left:8px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.gk-ask input{width:100%;min-height:36px;padding:0 10px 0 34px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);
+  font-family:inherit;font-size:calc(14px * var(--uz, 1))}
+.gk-note{margin:0;padding:8px;color:var(--muted);font-size:calc(14px * var(--uz, 1))}
+.gk-note .gk-tool{color:var(--accent)}
+.gk-list{min-height:0;margin:4px 0 0;padding:0;list-style:none;overflow:auto;overscroll-behavior:contain}
+.gk-list li{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 8px;border-radius:8px;font-size:calc(14px * var(--uz, 1));cursor:pointer}
+.gk-list li:hover{background:var(--surface-2)}
+.gk-list li[aria-selected=true]{background:var(--sel-bg)}
+.gk-list b{flex:none;font-weight:600;font-variant-numeric:tabular-nums}
+.gk-list span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gk-list .gk-st{flex:none;display:flex;overflow:visible}
+.gk-st{color:var(--muted)}
+.gk-st[data-s=done]{color:var(--gk-done)}
+.gk-st:is([data-s=doing],[data-s=open],[data-s=hold]){color:var(--gk-live-ink)}
+.gk-left{color:var(--gk-live-ink);font-weight:600;white-space:nowrap}
+
+/* 고른 이슈의 카드 */
+.gk-card{position:absolute;z-index:10;right:0;top:0;bottom:0;width:320px;padding:16px;overflow:auto;background:var(--surface);border-left:1px solid var(--border);
+  box-shadow:var(--shadow);font-size:calc(14px * var(--uz, 1));transform:translateX(105%);visibility:hidden;
+  transition:transform var(--t-med) var(--ease-std),visibility 0s var(--t-med)}
+.gk-card[data-on]{transform:none;visibility:visible;transition:transform var(--t-med) var(--ease-in)}
+.gk-grip{display:none}
+.gk-no{display:flex;align-items:center;gap:6px;min-height:32px}
+.gk-no b{font-size:calc(15px * var(--uz, 1));font-variant-numeric:tabular-nums}
+.gk-no .gk-st{display:inline-flex;align-items:center;gap:4px}
+.gk-no .gk-tool{margin-left:auto}
+.gk-card h2{margin:4px 0 10px;font-size:calc(16px * var(--uz, 1));line-height:1.4;font-weight:600;overflow-wrap:anywhere;word-break:keep-all}
+.gk-time{margin:0 0 12px;color:var(--muted);font-size:calc(13px * var(--uz, 1));font-variant-numeric:tabular-nums}
+.gk-rows{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 14px;margin:0 0 16px}
+.gk-rows dt{color:var(--muted)}
+.gk-rows dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.gk-pick{display:block;width:100%;min-height:32px;margin:-6px 0;padding:0;border:0;background:none;color:var(--accent);font-size:inherit;text-align:left;cursor:pointer;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gk-go{display:flex;align-items:center;justify-content:center;min-height:36px;border-radius:8px;background:var(--accent);color:var(--accent-ink);
+  font-weight:600;text-decoration:none}
+.gk-also{display:flex;flex-wrap:wrap;gap:0 18px;margin-top:8px}
+.gk-also a,.gk-also button{display:inline-flex;align-items:center;min-height:32px;padding:0;border:0;background:none;color:var(--accent);
+  font-size:inherit;text-decoration:none;cursor:pointer}
+.gk-also :is(a,button):hover{text-decoration:underline}
+
+@media (max-width:1179px) and (pointer:coarse){
+  .gk-cap{left:16px;right:16px;top:12px;max-width:none}
+  /* 줄의 빈 데는 그림이 받는다. 「전체 보기」는 왼쪽 끝, 나머지는 오른쪽 끝 */
+  .gk-tools,.gk-main:has(> .gk-card[data-on]) > .gk-tools{left:12px;right:12px;top:auto;bottom:calc(12px + var(--sab));gap:8px;justify-content:flex-end;pointer-events:none}
+  .gk-tools > *{pointer-events:auto}
+  .gk-tools > .gk-tool{min-width:44px;min-height:44px;padding:0 12px;border-radius:22px;font-size:calc(15px * var(--uz, 1))}
+  .gk-tools > .gk-whole{margin-right:auto;padding:0 16px 0 12px}
+  .gk-card{left:0;right:0;top:auto;bottom:0;width:auto;max-height:62%;padding:0 16px calc(14px + var(--sab));border:0;border-radius:16px 16px 0 0;
+    box-shadow:var(--pop-shadow);transform:translateY(105%);overscroll-behavior:contain;touch-action:none}
+  .gk-card[data-scroll]{touch-action:pan-y}
+  .gk-card[data-scroll] .gk-grab{touch-action:none}
+  .gk-card[data-pull]{transition:none !important}
+  .gk-grab{margin:0 -16px;padding:0 16px}
+  .gk-grip{display:block;width:32px;height:4px;margin:0 auto;border-radius:2px;background:var(--control-border);opacity:.6;transform:translateY(8px)}
+  .gk-no{min-height:44px;padding-top:8px}
+  .gk-no .gk-tool{display:none}
+  .gk-card h2{margin-top:0}
+  .gk-pick{min-height:44px;margin:-11px 0}
+  .gk-rows{gap:8px 14px;margin-bottom:14px}
+  .gk-go{min-height:48px;border-radius:12px;font-size:calc(16px * var(--uz, 1))}
+  .gk-also{gap:0 24px;margin:4px 0 -6px}
+  .gk-also :is(a,button){min-height:44px;font-size:calc(15px * var(--uz, 1))}
+  /* 찾기 시트 — 셸 시트(70)보다 위. 자판에 가까운 아래에서 위로 쌓인다 */
+  .gk-scrim{position:fixed;inset:0;z-index:78;background:var(--scrim);touch-action:none}
+  .gk-find{position:fixed;z-index:79;left:0;right:0;top:auto;bottom:0;width:auto;max-height:min(70vh,520px);flex-direction:column-reverse;
+    padding:8px 8px calc(8px + var(--sab));border-radius:16px 16px 0 0}
+  .gk-ask{margin-top:8px}
+  .gk-ask > .msr{left:12px}
+  .gk-ask input{min-height:48px;padding-left:42px;border-radius:12px;font-size:max(16px,calc(16px * var(--uz, 1)))}
+  .gk-list{display:flex;flex-direction:column-reverse;margin:0}
+  .gk-list li{flex:none;min-height:44px;font-size:calc(15px * var(--uz, 1))}
+  .gk-list li[aria-selected=true]{background:none}
+  .gk-note .gk-tool{min-height:44px}
+}
+/* 눕힌 폰은 높이가 모자라다 — 카드를 오른쪽에 세우고 그림 위의 글은 걷는다(여백은 GK.card 가 같은 조건으로 고른다) */
+@media (max-width:1179px) and (pointer:coarse) and (max-height:500px) and (orientation:landscape){
+  .gk-cap{display:none}
+  .gk-card{left:auto;top:0;width:min(320px,46vw);max-height:none;border-radius:16px 0 0 16px;transform:translateX(105%)}
+  .gk-card[data-on]{transform:none}
+}
+@media (prefers-reduced-motion:reduce){:is(.gk-cap,.gk-card){transition-duration:.01ms !important}}

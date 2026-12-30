@@ -10,6 +10,7 @@ import threading
 import time
 
 import chain_state
+import chatstt           # 음성 행의 소리가 있나(이슈 #20347)
 import commits
 import decisions
 import plainchat       # 일반 대화의 첫 글(이슈 #20544)
@@ -94,11 +95,6 @@ def threads(conn, iid, *, agents=None, registry=None, path_for=transcript.path_f
     for n, r in enumerate(rows, 1):
         bg = r.get("bg_id") or ""
         sid = next((s for s, _r in sessionchat.issue_sids([r], agents, registry)), "")
-        if not sid and bg:
-            # 세션 목록이 아직 sid 를 못 풀었어도(갓 뜬 세션) 기록 파일 이름이 `<bg>-…` 로 디스크에 있으면 그것이 sid 다 — 이름 기억(60초)을 건너뛰고 본다.
-            # 갓 뜬 세션이 아니면 새로 보고도 없던 것은 잠시 기억한다
-            sid = transcript.look_fresh("", bg, time.time() * 1000 - _epoch_ms(r["created"]) < 600000)
-            sid = sid if sessionchat.peersock.SID_RE.match(sid) else ""
         origin = r.get("origin") or "launch"
         lease = lease_of.get(bg) if bg else None
         t = {"row": r, "n": n, "sid": sid, "bg": bg, "sid8": bg or sid[:8],
@@ -631,7 +627,7 @@ def _handoff_place(iid, issue, last, saved=False):
 
 def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, registry=(), now=None,
           path_for=transcript.path_for, relay=None, compact=False):
-    """대화 면 흐름 데이터(설계 6.2~6.4) → `{"items", "threads", "window", "cuts", "relay", "views", "pre", "stt", "parked"}`. **아무것도 쓰지 않는다**
+    """대화 면 흐름 데이터(설계 6.2~6.4) → `{"items", "threads", "window", "cuts", "relay", "views", "pre", "stt", "parked", "said"}`. **아무것도 쓰지 않는다**
     — `commits.discover` 도 부르지 않고 페이지 GET 이 남긴 메모(`commits.remembered`)만 읽는다.
 
     `registry` 는 받은 그대로 실 풀기와 `session_view` 에 넘긴다(기본 `()` 는 빈 등록부, None 은 못 읽음) — 등록부를 스스로
@@ -648,6 +644,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     `compact`(조수 창 모드, 이슈 #20243 판단 55)면 항목을 사람 몫 줄로 좁힌다(`people_only`) — 나머지 칸은 그대로다.
     `pre`(이슈 #20289)는 보내기 전 글과, 예약대로 못 보냈는데 어느 실도 그리지 않는 행이다 — 예약 → 임시저장 → 고아 실패 차례.
     `stt`(이슈 #20346)는 받아쓰는 음성 행, 실패한 받아쓰기(어느 실이든), 어느 실도 그리지 않는 못 보낸 음성 행이다 — id 순.
+    `said`(이슈 #20349)는 받는 세션에서 마지막으로 끝난 턴의 `(마지막 세션 글 열쇠, 끝난 때 ms)` — 없으면 None(`LogCtx.said`).
     `parked`(이슈 #20300)는 새 세션으로 넘어가기가 받아 둔 글(`sid=''`)이다 — `chats`·짝 재료에 안 들고 id 순이다. 강제 이어달리기로
     뜬 실의 이음매에는 `force`(`{"len": 인계문 글자 수, "sec": 조수인가}`)가 붙는다.
     일반 대화(이슈 #20544)로 연 이슈는 첫 글이 내 말풍선(열쇠 `m:first`)이다. 세션 기록이 아직 없으면 이슈 본문에서 세운다."""
@@ -688,6 +685,15 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     chats = [c for c in allc if c["state"] not in tracker.CHAT_PRE_STATES and not tracker.stt_failed(c) and c["id"] not in pids]
     if others:                              # 다른 번호로 보낸 글도 같은 실에 선다. 받아 둔 글과 보내기 전 글은 제 번호의 것만 싣는다
         chats = [c for c in tracker.talk_chats(conn, iid) if c["id"] not in pids]
+    def heard(rows):
+        """음성 행마다 `sound`(틀 소리가 있나, 이슈 #20347) — 다시 보낸 행은 `chatstt.sound` 가 옛 행의 소리까지 본다. 음성 행이 없는
+        대화는 파일을 하나도 안 본다."""
+        for c in rows:
+            if c.get("voice_dur"):
+                c["sound"] = chatstt.sound(conn, iid, c["id"]) is not None
+        return rows
+
+    heard(chats)
     paired = pair({"logs": logs, "events": evs, "chats": chats, "threads": ths, "leases": tracker.leases_of(conn, iid),
                    "decisions": tracker.decisions(conn, iid),
                    "field": field_issue(issue)})
@@ -752,6 +758,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     saved = None                            # 그 가운데 남긴 세션 — 필요할 때 한 번 묻는다(이음매마다 git 을 부르지 않는다)
     views, cuts, drawn, seams, last_line, shown = {}, {}, set(), [], {}, set()
     bare = {}                       # sid → 기록이 아직 없는 실(`unwritten`)
+    said = None                    # 받는 세션의 마지막으로 끝난 턴(`LogCtx.said`) — 음성 대화가 들려줄 글(이슈 #20349)
     last_ms = {}                   # sid → 그 기록에서 그린 마지막 줄의 때(epoch ms). 보낸 글은 뺀다 — 끝난 세션에도 보낼 수 있다
     forced = None                  # 강제 이어달리기로 뜬 실의 끝난 relay 행(new_bg → detail) — 그런 실이 있을 때 한 번 읽는다
 
@@ -808,6 +815,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                 if rows is not None:
                     nl = v.get("nl") or {}
                     drawn_chats, lads, files = sessionchat.with_holds(conn, iid, v, [c for c in holds if c["sid"] == sid])
+                    heard(drawn_chats)           # 내 글 줄이 그리는 행은 `session_view` 가 따로 읽은 것이다
                     relaying = relay is not None and bool(t["bg"]) and t["bg"] == relay["lease"]["new_bg"]
                     ctx = sessionchat.LogCtx(
                         iid=iid, chats=drawn_chats, lads=lads, files=files, alive=v["alive"], keys=keys, acts=v["acts"], now=now,
@@ -820,6 +828,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                         ask_term=bool(nl.get("ask_term")))
                     lines = sessionchat.session_lines(v["rows"], ctx)
                     shown |= ctx.drawn
+                    if sid == recv:
+                        said = ctx.said
                     last_ms[sid] = max((ln.ms for ln in lines if ln.ms is not None and ln.kind != "mine"), default=None)
                     wt = plaindiff.worktree_event(conn, iid, v["rows"], chat=chat) if born and not started else None
                     if wt is not None:
@@ -938,8 +948,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     # 음성(이슈 #20346) — 받아쓰는 행, 실패한 받아쓰기, 어느 실도 안 그리는 못 보낸 음성 행. 예약대로 못 간 것은 위의 `pre` 가 싣는다
     stt = [c for c in allc if c["state"] == "stt" or tracker.stt_failed(c)
            or (c["state"] == "failed" and c["voice_dur"] and c.get("via") != "sched" and c["sid"] not in thread_sids)]
-    return {"items": items, "threads": ths, "window": win, "cuts": cuts, "relay": relay, "views": views, "pre": pre,
-            "stt": stt, "parked": parked}
+    return {"items": items, "threads": ths, "window": win, "cuts": cuts, "relay": relay, "views": views, "pre": heard(pre),
+            "stt": heard(stt), "parked": parked, "said": said}
 
 
 def _mark_relay(v, n, held_of):

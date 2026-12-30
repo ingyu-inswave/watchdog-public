@@ -340,7 +340,7 @@ def test_moving_a_chat_asks_before_stopping_its_old_session(refused, conn, monke
     assert not got["ok"]
     plainchat._set(conn, got["id"], fail_bg="0ldbeef0")
     before = tracker.get(conn, got["id"])["tags"]
-    monkeypatch.setattr(plainchat, "_usable", lambda c, key: True)
+    monkeypatch.setattr(plainchat, "_usable", lambda c, key, *a: True)
     monkeypatch.setattr(plainchat, "_stop_old", lambda *a: pytest.fail("옛 세션을 끄러 갔다"))
     with pytest.raises(plainchat.Refused, match="API"):
         plainchat.place(conn, got["id"], "edge")

@@ -23,6 +23,7 @@ SITES = {
     # 문 — 파일이냐 문이냐를 정하고 여는 자리
     ("tracker.py", "connect"): (1, DOOR, "`dbdoor.side` 가 파일이라고 한 때만 바로 연다"),
     ("tracker.py", "connect_ro"): (1, DOOR, "읽기 전용 — `dbdoor.side` 가 파일이라고 한 때만 바로 연다"),
+    ("tracker.py", "connect_plain"): (1, DOOR, "표를 안 까는 쓰기 연결(배포 전의 코드가 쓴다) — `dbdoor.side` 가 파일이라고 한 때만 바로 연다"),
     ("work.py", "_Ledger._open"): (1, DOOR, "일 장부의 가벼운 연결 — 머지 워커가 작업자 PC 에서도 쓴다. 문이면 `dbdoor.connect`"),
     ("dbdoor.py", "_Session._open"): (2, DOOR, "문 자신이 DB 파일을 연다"),
     ("dbdoor.py", "_shape"): (1, DOOR, "행 꼴을 만드는 메모리 DB"),

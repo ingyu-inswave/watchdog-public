@@ -76,13 +76,14 @@
     var box = st.closest('.sl-ex') || root;
     box.querySelectorAll('.sl-st.open').forEach(function(o){
       if (o === st) return;
-      o.classList.remove('open');
+      o.classList.remove('open'); o.setAttribute('aria-expanded', 'false');
       var b = o.querySelector('.sl-sb');
       if (b) b.hidden = true;
     });
     st.classList.toggle('open', !was);
     if (sb) sb.hidden = was;
     slUrl();
+    st.setAttribute('aria-expanded', String(st.classList.contains('open')));
   }
 
   root.addEventListener('click', function(e){
@@ -101,7 +102,8 @@
 
   root.addEventListener('keydown', function(e){
     if (e.key !== 'Enter' && e.key !== ' ') return;
-    var row = e.target.closest && e.target.closest('.sl-row');
+    var row = e.target.closest && e.target.closest('.sl-row'), st = e.target;
+    if (st.matches && st.matches('.sl-st')) { e.preventDefault(); slStep(st); return; }      // 단계 줄도 키로 편다(이슈 #20799)
     if (!row || e.target !== row) return;
     e.preventDefault();
     slToggle(slItem(row));

@@ -9,9 +9,9 @@
 세션마다 `sleep` 프로세스 하나가 산 세션을 대신한다. 셸을 거쳐 띄워 부모를 끊는다 — 직접 자식이면 다른 프로세스가 껐을 때 좀비로
 남아 산 것으로 보인다. 끄는 것을 잊어도 `SLEEP_S` 뒤에는 스스로 끝난다.
 
-글에 `권한` 이 들면 권한 요청을 하나 열고 답이 올 때까지 `blocked` 로 선다. 글에 `바쁘게` 가 들면 다음 글이 올 때까지 일하는 중
-(`status` 가 `busy`)으로 남는다. `once` 발사는 한 턴을 적고 곧바로 끝난 세션이다. 환경변수 `FAKEDRV_FAIL`(쉼표 목록)에 `live`·`answer`·
-`interrupt` 가 들면 그 메서드가 던진다. 운영 상태 뿌리에서는 돌지 않는다.
+글에 `권한` 이 들면 권한 요청을 하나 열고 답이 올 때까지 `blocked` 로 선다. 발사문에 드는 「권한 쪽」·「권한 대로」는 권하다의
+꼴이라 뺀다(이슈 #20794). 글에 `바쁘게` 가 들면 다음 글이 올 때까지 일하는 중(`status` 가 `busy`)으로 남는다. `once` 발사는
+한 턴을 적고 곧바로 끝난 세션이다. 환경변수 `FAKEDRV_FAIL`(쉼표 목록)에 `live`·`answer`·`interrupt` 가 들면 그 메서드가 던진다. 운영 상태 뿌리에서는 돌지 않는다.
 
 짧은 부름(`short`)은 `FAKEDRV_SHORT` 의 글로, 없으면 `받았다: <글>` 로 답한다. 던지지 않으므로 `FAKEDRV_FAIL` 의 `short` 는 그 부름만 진
 답이고 `short-stop` 은 다음 부름도 질 답이다. 받은 것은 `shorts` 에 쌓인다.
@@ -35,7 +35,7 @@ import wdhome
 
 SLEEP_S = 4 * 3600
 KILL_WAIT_S = 2
-ASK_WORD = "권한"
+ASK_RE = re.compile("권한(?! 쪽| 대로)")
 BUSY_WORD = "바쁘게"
 _SID_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _SPAWNED = []                   # 이 프로세스가 띄운 (pid, 시작 시각) — `reap` 이 거둔다
@@ -300,13 +300,13 @@ class FakeDriver:
         """한 턴을 적는다. 권한을 물을 글과 「바쁘게」 는 턴이 안 끝났으므로 끝 줄을 안 쓴다 — 답이나 다음 글이 올 때 쓴다."""
         was = [END] if s.get("busy") else []
         s["busy"] = BUSY_WORD in text and not s["once"]
-        open_ = s["busy"] or (ASK_WORD in text and not s["once"])
+        open_ = s["busy"] or (ASK_RE.search(text) and not s["once"])
         _append(s, *was, ("user", text), ("assistant", f"받았다: {text}"), *(() if open_ else [END]))
         s["status_at"] = _ms()
         _write(s)
 
     def _ask(self, sid, text):
-        if ASK_WORD in text:
+        if ASK_RE.search(text):
             _open_ask(sid, text)
             with _locked():
                 s = _read(sid)

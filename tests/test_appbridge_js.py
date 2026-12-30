@@ -802,3 +802,46 @@ def test_a_stage_cell_document_tells_the_app_too():
 
 def test_a_browser_makes_no_recorder_global():
     assert _run("var W = boot({}); console.log(JSON.stringify(Object.keys(W.win).filter(function(k){ return W.before.indexOf(k) < 0; })));") == []
+
+
+# ── 들려주기(이슈 #20349, 결정 20349.1) ── 앱의 웹뷰에는 `speechSynthesis` 가 없어 앱이 말한다
+_CLOCK = ("var T0 = [], realST = setTimeout; globalThis.setTimeout = function(f, ms){ if (ms < 500) return realST(f, ms); T0.push({f: f, ms: ms, on: true}); return T0.length; };"
+          "globalThis.clearTimeout = function(n){ if (T0[n - 1]) T0[n - 1].on = false; }; function due(){ T0.forEach(function(x){ if (x.on) { x.on = false; x.f(); } }); }")
+_SAY = _CLOCK + "var log = [], W = boot({native: {v: 1, say: true}}), S = W.win.wdSay, B = function(o){ W.win.wdSayBack(o); }, last = function(){ return W.posted[W.posted.length - 1]; };" \
+       "function on(n){ return {start: function(){ log.push(n + ' start'); }, end: function(){ log.push(n + ' end'); }, error: function(w){ log.push(n + ' error ' + w); }}; }"
+
+
+@pytest.mark.parametrize("opts", ["{}", "{native: {v: 1}}", "{native: {v: 1, say: 1}}", "{framed: true, native: {v: 1, say: true}}", "{foreign: true}"])
+def test_only_the_top_page_of_an_app_that_speaks_gets_the_voice(opts):
+    assert _run(f"var W = boot({opts}); console.log(JSON.stringify([typeof W.win.wdSay, typeof W.win.wdSayBack]));") == ["undefined", "undefined"]
+
+
+def test_a_voice_that_arrives_late_stands_and_one_taken_back_goes():
+    out = _run("var W = boot({}), a = typeof W.win.wdSay; W.top.wdNative = {v: 1, say: true};" + _CHANGED + "var s = W.win.wdSay;" + _CHANGED + "var same = s === W.win.wdSay;"
+               "W.top.wdNative = {v: 1};" + _CHANGED + "console.log(JSON.stringify([a, typeof s, same, typeof W.win.wdSay]));")
+    assert out == ["undefined", "object", True, "undefined"]
+
+
+def test_probe_answers_once_and_silence_is_no_voice():
+    out = _run(_SAY + "S.can(function(v){ log.push(v); }); var p = last(); B({id: p.id, ev: 'ready'}); B({id: p.id, ev: 'none'}); S.can(function(v){ log.push(v); }); B({id: last().id, ev: 'none'});"
+               "S.can(function(v){ log.push(v); }); var q = last(), ms = T0[2].ms; due(); B({id: q.id, ev: 'ready'});"
+               "console.log(JSON.stringify([p.wd, p.name, p.act, /^[A-Za-z0-9]{1,32}$/.test(p.id), p.id !== q.id, ms, log]));")
+    assert out == [1, "say", "probe", True, True, 3000, [True, False, False]]
+
+
+def test_say_passes_the_events_of_the_current_id_only():
+    out = _run(_SAY + "S.say('가', 1.25, on('a')); var a = last(); B({id: a.id, ev: 'start'}); S.say('나', 1, on('b')); var b = last(); B({id: a.id, ev: 'end'}); B({id: a.id, ev: 'error', why: 'x'});"
+               "B({id: b.id, ev: 'start'}); B({id: b.id, ev: 'end'}); B({id: b.id, ev: 'end'}); S.stop(); var n = W.posted.length; S.say('다', 1, on('c')); var c = last(); B({id: c.id, ev: 'error', why: 'lang'});"
+               "S.say('라', 1, on('d')); var d = last(); S.stop(); var e = last(); B({id: d.id, ev: 'end'}); B(null); B({}); B({id: 'constructor', ev: 'ready'});"
+               "console.log(JSON.stringify([[a.act, a.text, a.rate], log, n, e, a.id !== b.id]));")
+    assert out == [["say", "가", 1.25], ["a start", "b start", "b end", "c error lang"], 2, {"act": "stop", "name": "say", "wd": 1}, True]
+
+
+def test_being_covered_is_told_to_the_page_as_an_event():
+    out = _run(_SAY + "var n = []; W.win.dispatchEvent = function(e){ n.push(e.type); }; B({id: '', ev: 'away'}); console.log(JSON.stringify(n));")
+    assert out == ["wdaway"]
+
+
+def test_say_without_a_bridge_is_an_error_not_a_silence():
+    assert _run("var W = boot({native: {v: 1, say: true}, noRN: true}), l = []; W.win.wdSay.say('가', 1, {error: function(w){ l.push(w); }}); W.win.wdSay.can(function(v){ l.push(v); });"
+                "console.log(JSON.stringify(l));") == ["bridge", False]

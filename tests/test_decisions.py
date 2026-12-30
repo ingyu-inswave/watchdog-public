@@ -1287,21 +1287,20 @@ def test_decisions_page_shows_revert_zone(conn):
 
     기본(열림) 보기에서는 한 줄 링크로 접는다(이슈 #570). 처리가 끝난 결정이
     열린 결정 아래에 카드로 서면 아직 답할 것처럼 읽힌다 — 되돌림 폼은
-    「되돌릴 수 있음」 칩 보기에만 둔다."""
+    「세션이 정한 것」 칩 보기에만 둔다."""
     import decisions as dmod
     iid = _issue(conn)
     did = tracker.add_decision(conn, iid, title="자동 확정된 것", body="b",
                                options=["가", "나"], default_opt=1)
     # 되돌릴 것이 없으면 줄 자체를 안 낸다
-    assert "사람이 안 고른 확정" not in dmod.render_page("tok", {})
+    assert '?f=revert">세션이 정한 것 ' not in dmod.render_page("tok", {})
     tracker.answer_decision(conn, did, answer="1) 가", answer_opt=1,
                             by="default-auto")
     html = dmod.render_page("tok", {})
     assert f"/decisions/{did}/reopen" not in html
     assert "자동 확정된 것" not in html
     # 칩도 같은 href 를 달고 있어 href 만 재면 줄이 없어도 초록이다 — 문구째 잰다
-    line = (f'사람이 안 고른 확정 1건(최근 {dmod.REVERT_DAYS}일) — '
-            '<a href="/decisions?f=revert">되돌릴 수 있음</a>')
+    line = f'<a href="/decisions?f=revert">세션이 정한 것 1건</a>(최근 {dmod.REVERT_DAYS}일)'
     assert line in html
     # 열린 결정이 하나도 없으면 빈 상태 문구 뒤에 선다
     assert html.index("대기 중인 결정 없음") < html.index(line)
@@ -1320,21 +1319,18 @@ def test_세션이_정한_갈림길도_되돌림_구역에_선다(conn):
     아니라 이 목록이었다."""
     import decisions as dmod
     iid = _issue(conn)
-    did = tracker.add_decision(conn, iid, title="세션이 정한 것", body="b",
+    did = tracker.add_decision(conn, iid, title="스스로 정한 길", body="b",
                                options=["이 길", "저 길"])
     tracker.answer_decision(conn, did, answer="이 길", answer_opt=1,
                             by="session-decided")
     # 되돌림 폼은 칩 보기에 선다 — 기본 보기는 한 줄 링크로 접는다(이슈 #570)
     html = dmod.render_page("tok", {"f": ["revert"]})
     assert f"/decisions/{did}/reopen" in html, "되돌림 버튼이 없다"
-    assert "세션이 정한 것" in html
+    assert "스스로 정한 길" in html
     # 기본 보기의 줄도 이 결정을 센다 — 자격이 두 보기에서 갈리면 안 된다
-    assert "사람이 안 고른 확정 1건" in dmod.render_page("tok", {})
-    # 세션이 정한 것을 "자동"이라 적으면 기록이 거짓말한다 — 라벨은 전체 보기와
-    # 한 벌이다(`decisions.ANSWERED_BY_LABEL`, 이슈 #760 G2-9)
-    row = html[html.index("세션이 정한 것"):]
-    seg = row[:row.index("</div>") + 200]
-    assert "· 세션이 스스로 정했다)" in seg and "자동)" not in seg
+    assert "세션이 정한 것 1건" in dmod.render_page("tok", {})
+    # 세션이 정한 것을 답이 없어 된 것으로 세우면 기록이 거짓말한다
+    assert 'data-group="small"' in html and 'data-group="auto"' not in html
 
 
 def test_decisions_page_link_line_sits_under_the_open_cards(conn):
@@ -1351,11 +1347,10 @@ def test_decisions_page_link_line_sits_under_the_open_cards(conn):
         tracker.answer_decision(conn, did, answer="1) 가", answer_opt=1,
                                 by="default-auto")
     html = dmod.render_page("tok", {})
-    line = (f'사람이 안 고른 확정 2건(최근 {dmod.REVERT_DAYS}일) — '
-            '<a href="/decisions?f=revert">되돌릴 수 있음</a>')
+    line = f'<a href="/decisions?f=revert">세션이 정한 것 2건</a>(최근 {dmod.REVERT_DAYS}일)'
     assert line in html
     assert html.index("아직 답할 결정") < html.index(line)
-    assert 'class="row rowform drow"' not in html
+    assert 'class="ev-row' not in html
 
 
 def test_decisions_page_hides_expired_by_default(conn):
@@ -1574,7 +1569,7 @@ def test_revert_zone_reads_only_recent_unpicked_answers(conn, monkeypatch):
 
 
 def test_revert_filter_shows_revert_zone_only(conn):
-    """되돌릴 수 있음 칩이 열린 결정 카드를 감추고 되돌림 구역만 남겨야
+    """「세션이 정한 것」 칩이 열린 결정 카드를 감추고 저녁 한 장만 남겨야
     한다 — 예전엔 rows 가 "열림"과 같아 칩을 눌러도 화면이 그대로였다
     (브리프 밖 컨텍스트 5항, 이슈 #404 Task 7 잔재)."""
     import decisions as dmod
@@ -1621,8 +1616,7 @@ def test_decisions_page_declares_row_hotkey_markup(conn):
 
 
 def test_decisions_page_revert_row_declares_hotkey_markup(conn):
-    """되돌림 구역 행도 `drow` — `u` 가 `form.rev` 로 되돌림 폼을 찾는다.
-    그 행은 「되돌릴 수 있음」 칩 보기에만 선다(이슈 #570)."""
+    """저녁 한 장의 판에 되돌림 폼(`form.rev`)이 있다 — 「다시 묻게 하기」."""
     import decisions as dmod
     iid = _issue(conn)
     did = tracker.add_decision(conn, iid, title="자동 확정된 것", body="b",
@@ -1630,8 +1624,7 @@ def test_decisions_page_revert_row_declares_hotkey_markup(conn):
     tracker.answer_decision(conn, did, answer="1) 가", answer_opt=1,
                             by="default-auto")
     html = dmod.render_page("tok", {"f": ["revert"]})
-    assert 'class="row rowform drow" tabindex="-1"' in html
-    assert '<form class="rev"' in html
+    assert f'<form class="rev" action="/decisions/{did}/reopen"' in html
 
 
 def test_issue_detail_decision_card_rows_carry_drow(conn):

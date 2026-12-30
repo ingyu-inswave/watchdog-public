@@ -280,7 +280,7 @@ def test_구동기가_거절해도_산_세션은_답을_받고_회차는_기다�
     issues._continue_round(conn, talking, A[:8])
     opened(road, far_row(A))
     with monkeypatch.context() as m:
-        m.setattr(driver, "refusal", lambda c: "구동기가 쉰다")
+        m.setattr(driver, "refusal", lambda *a, **kw: "구동기가 쉰다")
         turn()
         turn()
         got = farwait.read(conn, talking)

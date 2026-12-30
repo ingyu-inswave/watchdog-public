@@ -348,22 +348,24 @@ def test_create_event_has_a_feed_label():
 # 프로젝트 플러그인의 `ci_check.py` 두 자리(배치 CI · 배치 게이트 빨강)는 그 플러그인 `test_esq_issue_src.py` 가
 # 센다(4단계 판 A) — 이 표는 관제소 레인 몫이다.
 _CREATION_SITES = {
+    "ar_follow.py": 1,     # OpenCode 새 판이 점검에서 진 이슈(#20731) — src=("batch", …) 를 심는다
     "assist.py": 1,        # 메일 따오기
     "calendar_page.py": 1,  # 달력 슬롯
     "connectstart.py": 1,  # 내 도구 이어 붙이기 시작(#20434 판 4) — 출처는 부른 요청(화면 web · CLI cli:connect)이 심은 그대로
     "delegate_model.py": 1,  # 맡길 거리 묶음 조각(#1228)
+    "picks.py": 1,         # 회의록에서 고른 할 일(묶음·낱개, #20788) — 옛 담기 폼도 이 길이다
     "plainchat.py": 1,     # 새 대화(#20544) — 출처는 부른 요청(`POST /talk/new`, 화면 web)이 심은 그대로
     "fieldstart.py": 1,    # 기술지원 시작(#2022) — 출처는 부른 요청(화면 web · CLI cli:field-start)이 심은 그대로
     "disposition.py": 3,   # 위임 처분 「등록만」(#1963) — 출처 dispose 는 act 가 검사 뒤 심는다 · 감사 이슈(audit_issue) — src=batch 명시 · 자가 승인 조각(approve) — 출처 dispose 를 검사 뒤 심는다
     "inbox.py": 3,         # 인박스 새 항목 · 화면 마킹 묶음 · 화면 마킹 마크(#1120)
     "issues.py": 5,        # 빠른등록·후속·쪼개기·인계·병합 API
-    "meetings.py": 2,      # 회의록 따오기(묶음·낱개)
     "mineadd.py": 1,       # 한 줄 담기(#20152 판 2) — src=("web", …) 를 심는다(CLI 요청이면 None 으로 요청 문맥을 따른다)
     "merge_worker.py": 1,  # flaky 테스트 반복 이슈(이슈 #1322) — src=("batch", …) 를 심는다
     "memos.py": 2,         # 메모 따오기(묶음·낱개)
     "newissue.py": 1,      # 화면 보내기 — 관제소 담당자에게(#20110), src=tracker.SCREEN_SEND_SRC 를 심는다
     "plan.py": 1,          # 진단 탭 중복 병합(표에 없던 16번째)
     "probe.py": 1,         # API 구동기의 실물 점검(#20643) — 임시 상태 뿌리에만 만든다. 운영 트래커에는 닿지 않는다
+    "settleflip.py": 1,    # 닫힌 이슈의 뒤집은 결정을 받을 후속(#20794) — src=("child", …) 를 심는다
     "secretary.py": 1,     # 조수 시작(#20111) — 출처는 부른 요청(화면 web · CLI cli:secretary-start)이 심은 그대로
     "steward.py": 1,       # 관리인 병합 — 출처는 act 가 먼저 심는다
     "stalesweep.py": 1,    # 묵은 이슈 정리 카드(#20259) — src=("batch", …) 를 심는다
@@ -399,4 +401,4 @@ def test_creation_paths_are_all_accounted_for():
         if n:
             found[name] = n
     assert found == _CREATION_SITES
-    assert sum(found.values()) == 34       # API 구동기의 점검(#20643) · 새 대화(#20544) · 내 도구 이어 붙이기 시작(#20434 판 4) · 바깥 도구 문(#20434) · 한 줄 담기(#20152) · 묵은 이슈 정리 카드(#20259) · 임시 조수(#20111 판 3) · 화면 보내기(#20110) · 조수 시작(#20111) · 팀 포털 마킹 셋(#2182·받은 요청 #20442) · 화면 마킹 둘(#1120)·맡길 거리 묶음(#1228)·flaky 반복(#1322)·위임 처분 셋(#1963 — 등록만·감사 이슈·자가 승인)·기술지원 시작(#2022) 포함 · + 프로젝트 플러그인 ci_check 두 자리 = 36
+    assert sum(found.values()) == 35       # OpenCode 새 판이 진 이슈(#20731) · 뒤집은 결정의 후속(#20794) · API 구동기의 점검(#20643) · 새 대화(#20544) · 내 도구 이어 붙이기 시작(#20434 판 4) · 바깥 도구 문(#20434) · 한 줄 담기(#20152) · 묵은 이슈 정리 카드(#20259) · 임시 조수(#20111 판 3) · 화면 보내기(#20110) · 조수 시작(#20111) · 팀 포털 마킹 셋(#2182·받은 요청 #20442) · 화면 마킹 둘(#1120)·맡길 거리 묶음(#1228)·flaky 반복(#1322)·위임 처분 셋(#1963 — 등록만·감사 이슈·자가 승인)·기술지원 시작(#2022) 포함 · + 프로젝트 플러그인 ci_check 두 자리 = 37

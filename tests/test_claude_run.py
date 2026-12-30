@@ -358,3 +358,20 @@ def test_build_argv_allow_rules_take_the_eleventh_slot():
     for kw in ({"allow": ["x"]}, {"allow": "x", "once": True}, {"allow": [""], "once": True}):
         with pytest.raises(ValueError):
             cr.build_argv("hi", 1, **kw)
+
+
+SID20731 = "0f0e0d0c-1111-4222-8333-444455556666"
+
+
+def test_build_argv_agent_and_session_id_take_the_last_two_slots():
+    """확인자 발사(이슈 #20731) — once 에만, 둘을 함께. 허용 규칙이 없어도 자리는 밀리지 않는다."""
+    import pytest
+    base, _ = cr.build_argv("hi", 1, once=True)
+    argv, _ = cr.build_argv("hi", 1, once=True, agent="watchdog:independent-checker", sid=SID20731)
+    assert argv == base + ["-", "-", "watchdog:independent-checker", SID20731]
+    with_allow, _ = cr.build_argv("hi", 1, once=True, allow=["Read(//가/**)"], agent="a", sid=SID20731)
+    assert with_allow[-2:] == ["a", SID20731] and with_allow[-3] not in ("-", "") and len(with_allow) == len(argv)
+    for kw in ({"agent": "a", "sid": SID20731}, {"agent": "a", "once": True}, {"sid": SID20731, "once": True},
+               {"agent": "a b", "sid": SID20731, "once": True}, {"agent": "a", "sid": "0f0e0d0c", "once": True}):
+        with pytest.raises(ValueError):
+            cr.build_argv("hi", 1, **kw)

@@ -101,10 +101,10 @@ def test_role_prompt_plan_section_points_new_drafts_at_self_approval():
 def test_role_prompt_event_list_has_the_release_event():
     """사건 목록에 보류 풀림 줄 — 풀린 자가 승인 조각은 이 사건 말고 띄울 계기가 없다."""
     line = _line("굴리기", "  - 보류 풀림 → ")
-    assert line == ("  - 보류 풀림 → 자가 승인한 하위 이슈가 위임 처분 요약에 실렸다. 원장이 「대기」이고 의존이 풀렸으면 상한 "
+    assert line == ("  - 보류 풀림 → 자가 승인한 하위 이슈의 위임대기가 풀렸다. 원장이 「대기」이고 의존이 풀렸으면 상한 "
                     "안에서 띄운다.")
-    held = _line("굴리기", "  - 「위임 처분 요약 뒤에 풀린다」 → ")
-    assert held == "  - 「위임 처분 요약 뒤에 풀린다」 → 자가 승인한 하위 이슈다. 보류 풀림 사건이 오면 다시 부른다."
+    held = _line("굴리기", "  - 「위임대기가 풀리면」 → ")
+    assert held == "  - 「위임대기가 풀리면」 → 자가 승인한 하위 이슈다. 보류 풀림 사건이 오면 다시 부른다."
 
 
 def test_stall_event_text_says_close_without_asking():

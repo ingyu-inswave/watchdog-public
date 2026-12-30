@@ -254,7 +254,7 @@ def _places(conn):
     for k in keys:
         j = judged.get(k)
         rows.append((k, repos.NO_REPO_NAME, NO_REPO_SUB, True) if j is None else
-                    (k, j["name"], j["path"] if j["can_launch"] else j["caps"]["session"]["text"] or j["word"], j["can_launch"]))
+                    (k, j["name"], j["path"] if j["can_launch"] else j["caps"]["session"]["text"] or j["word"], repo_pick.pickable(j)))
     last = next((k for k, _n, _s, ok in rows if ok and k != repos.NO_REPO), "")
     return rows, cur, last
 
@@ -285,9 +285,10 @@ def _models(conn):
     model, effort = _unset(conn)
     first = driver.launch_values(model, effort)      # 지금 띄우면 실제로 쓸 값
     rows = list(driver.catalog("session", conn))
-    src = "설정 「대화」" if any(plainchat.setting_value(conn, k) for k in ("chat.model", "chat.effort")) else "세션 발사 기본값"
-    if first[0] != model:
-        src = f"「{driver.LABELS[driver.pick()]}」 구동기 기본값"      # 설정의 모델을 그 구동기가 안 받는다
+    own = any(plainchat.setting_value(conn, k) for k in ("chat.model", "chat.effort"))
+    src = "설정 「대화」" if own else "세션 발사 기본값"
+    if first[0] != (model if own else defaults.get(conn, "launch.model")):
+        src = f"「{driver.LABELS[driver.pick(conn, model or '-')]}」 구동기 기본값"      # 설정의 모델을 그 구동기가 안 받는다
     if first[0] not in [r.name for r in rows]:
         rows.insert(0, driver.Row(first[0], _model_label(first[0]), "", _levels()))
     return rows, first, src
@@ -298,9 +299,9 @@ def _radio(on, attrs, name, sub, ok=True):
             f'<span class="pc-ck">{ui.icon("check")}</span><span class="pc-l">{ui.esc(name)} <span class="c-mut">{ui.esc(sub)}</span></span></button>')
 
 
-def _efforts(first):
-    """effort 칸 — 다섯 단계, 처음 값이 비었으면 「기본」이, 단계 밖의 값이면 그 값이 맨 앞. 못 고르는 단계는 스크립트가 흐린다(`wdModelPick.fit`)."""
-    levels = _levels()
+def _efforts(first, models):
+    """effort 칸 — Claude 의 다섯 단계 뒤에 다른 구동기의 모델만 받는 단계, 처음 값이 비었으면 「기본」이, 단계 밖의 값이면 그 값이 맨 앞. 못 고르는 단계는 스크립트가 흐린다(`wdModelPick.fit`)."""
+    levels = tuple(dict.fromkeys((*_levels(), *(v for m in models for v in m.efforts))))
     cells = ([(first, "기본")] if first in BLANK else [(first, first)] if first not in levels else []) + [(v, v) for v in levels]
     return "".join(f'<button type="button" role="radio" aria-checked="{"true" if v == first else "false"}" tabindex="{0 if v == first else -1}"'
                    f' data-effort="{ui.esc(v)}">{ui.esc(label)}</button>' for v, label in cells)
@@ -324,7 +325,7 @@ def _panels(places, cur, models, first, src, raw):
             f'<div class="pc-sh"><b>모델</b><span class="c-mut">고른 값은 이 대화에만 쓴다. 처음 값은 {ui.esc(src if "「" in src else f"설정 「{src}」")}이다.</span></div>'
             f'<div class="pc-mis" role="menu" aria-label="모델">{model}</div>'
             '<div class="pc-lg"><b>effort</b> <span class="c-mut">높을수록 오래 생각하고 한도를 더 쓴다</span></div>'
-            f'<div class="pc-seg" role="radiogroup" aria-label="effort">{_efforts(first[1])}</div>'
+            f'<div class="pc-seg" role="radiogroup" aria-label="effort">{_efforts(first[1], models)}</div>'
             '<p class="pc-fitn c-mut" role="status" data-pc-note></p></div></template>')
 
 

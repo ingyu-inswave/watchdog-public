@@ -39,6 +39,8 @@ def items(conn):
         out = {"path": path, "name": label, "group": group, "key": keys.get(path, ""), **more}
         if fnames.get(path) not in (None, label):
             out["alias"] = fnames[path]
+        if path in ui.WAS_NAMES:
+            out["was"] = ui.WAS_NAMES[path]          # 공장 이름이 바뀐 화면 — 옛 이름으로도 찾는다(이슈 #20838)
         return out
     if ui.folded():
         # 팀 모드(이슈 #1346 결정 7)와 개인 접힌 메뉴(#1647) — 같은 모집단을 첫 단계 표 순서로. 첫 단계·맡길 거리는

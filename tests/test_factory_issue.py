@@ -289,10 +289,8 @@ def test_창을_연_뒤_담은_항목은_바구니에_남는다(conn, repo, no_l
 
 @pytest.mark.parametrize("extra", [{"launch": "1"}, {"to_claude": "1"}])
 def test_어느_단추로_담아도_적는다(conn, repo, monkeypatch, extra):
-    class Got:
-        launched, why, loc = False, "못 띄움", "/issues/1"
-    monkeypatch.setattr(repos, "check_pick", lambda c, k: None)
-    monkeypatch.setattr(issues, "launch_new", lambda c, iid, back="": Got())
+    monkeypatch.setattr(repos, "check_pick", lambda *a, **kw: None)
+    monkeypatch.setattr(issues, "launch_new", lambda c, iid, back="": issues.NewLaunch(False, "/issues/1", "못 띄움"))
     _basket(conn)
     _code, out, _loc = _post(dict(extra, repo=repo), _cells(("spec", EFFORT, "high")))
     assert [b["iid"] for b in fb.load_filed(conn)] == [out["issue"]]

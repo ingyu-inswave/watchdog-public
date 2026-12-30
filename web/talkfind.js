@@ -279,6 +279,8 @@
       aria(upB, 'aria-disabled', !S.loading && i >= 0 && i < m - 1 ? 'false' : 'true');
       aria(downB, 'aria-disabled', !S.loading && i > 0 ? 'false' : 'true');
     }
+    /* 음성을 녹음하는 동안에는 켜지 않는다(이슈 #20347) — 내 글 오가기와 같은 까닭 */
+    function taken(){ return !!(root.tkRec && root.tkRec.busy && root.tkRec.busy()); }
     function start(){
       if (S.on) return;
       if (root.tkMine && root.tkMine.quiet) root.tkMine.quiet();      /* 내 글 오가기와 한 번에 하나(판단 24) */
@@ -302,7 +304,7 @@
     }
     function go(k){
       var it = hitOf(k);
-      if (!it) return;
+      if (!it || taken()) return;
       start();
       refold();
       S.cur = k;
@@ -487,6 +489,7 @@
       if (how !== 'choose' && how !== 'out' && how !== 'quiet') back(p.opener);
     }
     function openPanel(opener){
+      if (taken()) return;
       if (P) { var h0 = host(); if (h0) { focus(q1(h0, '[data-fdq]')); return; } P = null; }   /* 남이 셸 시트를 갈아 끼웠으면 새로 연다 */
       if (root.tkMine && root.tkMine.closeList) root.tkMine.closeList();   /* 내 글 목록 판과 한 번에 하나(판단 44) */
       var op = opener || (typeof document !== 'undefined' ? document.activeElement : null);

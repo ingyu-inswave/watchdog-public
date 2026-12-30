@@ -73,6 +73,7 @@ ANSWER_MAX = 1 << 20
 ASK_SEC = 10
 TREES_MAX = 20                  # 머지 뒤 정리 한 부탁의 워크트리
 TREES_SEC = 90                  # 그 부탁이 새 워크트리를 시작하는 시간 — 시한 안에 답해야 한 것까지는 남는다
+RULES_MAX = 2000                # 한 발사의 허용 규칙 — 첨부마다 많아야 둘이다
 LEDGER_MAX = 256 << 10          # 원장 파일 하나(`merge_worker.LEDGER_COPY_MAX_BYTES` 와 같다)
 LEDGERS_MAX = ANSWER_MAX - (64 << 10)       # 한 답에 싣는 원장의 합
 
@@ -328,12 +329,20 @@ def _launch_check(args):
     _LAUNCH(args)
     if args["perm_mode"] and args["skip_perms"]:
         raise Refused("args", "perm_mode 와 skip_perms 는 함께 줄 수 없다")
+    if "allow" in args and not args["once"]:
+        raise Refused("args", "허용 규칙은 한 번짜리에만 싣는다")
     return args
 
 
-_LAUNCH = _only(("ctx_max",), prompt=_text, seq=_seq, cwd=_CWD, model=_maybe(_one_of("MODELS")), once=_flag, display=_text,
+def _rules(v):
+    """다른 PC 의 경로가 안 든 허용 규칙의 목록인가(`prompt_pieces.far_rules`)."""
+    import prompt_pieces
+    return isinstance(v, list) and len(v) <= RULES_MAX and prompt_pieces.far_rules(v)
+
+
+_LAUNCH = _only(("ctx_max", "allow"), prompt=_text, seq=_seq, cwd=_CWD, model=_maybe(_one_of("MODELS")), once=_flag, display=_text,
                 effort=_maybe(_one_of("EFFORT_LEVELS")), skip_perms=_flag, perm_mode=_maybe(_one_of("PERM_MODES")),
-                ctx_max=_number(1, 100))
+                ctx_max=_number(1, 100), allow=_rules)
 
 
 # ── 몸통 ────────────────────────────────────────────────────────────────────
@@ -371,7 +380,8 @@ def _writing(what):
 def _launch(a):
     import driver
     import config
-    kw = {**a, "prompt": _fill(a["prompt"])}
+    import prompt_pieces
+    kw = {**a, "prompt": _fill(a["prompt"]), **({"allow": prompt_pieces.fill_rules(a["allow"])} if a.get("allow") else {})}
     if os.path.expanduser(a["cwd"]) == config.NEUTRAL_DIR:
         with _writing("중립 작업 폴더를 못 만들었다"):
             os.makedirs(config.NEUTRAL_DIR, exist_ok=True)

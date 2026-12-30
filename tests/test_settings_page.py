@@ -856,7 +856,7 @@ def _driver_card():
     html = settings_page.render_page("T")
     shown = 'id="sec-g-driver"' in html
     assert shown == ('name="driver_on"' in html) == ("driver.on" in html)
-    assert shown == ("driver.on" in listed) == ("driver.default" in listed)
+    assert shown == ("driver.on" in listed) == ("driver.default" in listed) == ("driver.role.impl" in listed)
     return shown, version
 
 
@@ -898,7 +898,7 @@ def test_session_model_fields_show_the_drivers_that_are_on(monkeypatch, tmp_path
     helpers.fake_driver(monkeypatch, tmp_path)
     _seed(**{"driver.on": "both"})
     html = settings_page.render_page("T")
-    assert [v for v, _t in _select_of(html, "launch.model")[1]] == ["opus", "-", "sonnet", "fable", "fake-small", "fake-big"]
+    assert [v for v, _t in _select_of(html, "launch.model")[1]] == ["-", "opus", "sonnet", "fable", "fake-small", "fake-big"]      # 구동기 묶음 — 「-」 가 묶음 밖 맨 앞
     assert "fake big" in _row(html, "once.plan_model") and "fake big" not in _row(html, "here.model")      # 화면 안 찾기 글
     _seed(**{"driver.on": "api"})
     html = settings_page.render_page("T")

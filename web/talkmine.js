@@ -385,6 +385,8 @@
       hide(q1(mined, '[data-act=mine-last]'), gone);
     }
 
+    /* 음성을 녹음하는 동안에는 켜지 않는다(이슈 #20347) — 같은 자리에 두 줄이 서고, 녹음을 닫으면 말을 잃는다 */
+    function taken(){ return !!(root.tkRec && root.tkRec.busy && root.tkRec.busy()); }
     function start(){
       if (S.on) return;
       S.home = K.here();
@@ -408,7 +410,7 @@
     /* 그 글로 간다 — 오가기를 켠다(목록 줄·마지막 내 글이 부른다) */
     function go(mid){
       var x = find(mid);
-      if (!x) return;
+      if (!x || taken()) return;
       start();
       S.cur = mid;
       warn('');
@@ -425,7 +427,7 @@
     }
     /* 「마지막 내 글」(서랍 칸·넓은 창 단추) — 목록을 받고(처음이면) 마지막 내 글로. 받는 중·앞 회차 받는 중의 둘째 누름은 버린다 */
     function last(){
-      if (S.busy || S.loading) return;
+      if (S.busy || S.loading || taken()) return;
       fetchList(function(ok){
         if (!ok) { warn(T.failPress); return; }
         var mid = step(all(), null, 'up');
@@ -510,6 +512,7 @@
       if (how !== 'choose' && how !== 'out') back(l.opener);
     }
     function openList(){
+      if (taken()) return;
       if (L) { if (L.mode === 'panel' && host()) focus(q1(L.el, '[data-mlq]')); return; }
       if (root.tkFind && root.tkFind.closePanel) root.tkFind.closePanel();     /* 찾기 판과 한 번에 하나(#20301 판단 44) */
       var sheet = phone() && sheetOk(), mine = {mode: sheet ? 'sheet' : 'panel', q: '', fail: false, html: '', el: null,

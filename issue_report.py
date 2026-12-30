@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import urllib.parse
 
 import config
 import pathrule
@@ -129,6 +130,44 @@ def gate_handmade(data, reason, title):
     reason = reason.strip()
     return True, (f"{title} · 손글씨({reason})" if title
                   else f"손글씨 리포트({reason})")
+
+
+# ── 「내 PC」 주소로 가는 링크(이슈 #20826) ───────────────────────────────────
+# 세션이 작업하는 동안만 띄우는 사본의 주소(127.0.0.1·localhost)는 다른 기기에서 안 열리고, 이슈가 닫히면 관제소 PC
+# 에서도 안 열린다. 새 리포트는 올릴 때 거절하고(`loop_links`), 이미 있는 리포트는 열 때 바꿔 보인다
+# (`issue_report_view.with_open_links`).
+A_OPEN = re.compile(rb'<a\b[^>]*?\bhref=(["\'])(https?://[^"\']+)\1[^>]*>', re.IGNORECASE)
+
+
+def loop_url(raw):
+    """href 바이트(escape 된 것)가 다른 기기에서 안 열리는 「내 PC」 주소면 푼 주소(str), 아니면 ''. 관제소 자신의 주소는
+    뺀다 — 관제소를 루프백으로 쓰는 PC 에서는 그것이 여는 주소다."""
+    url = html.unescape(raw.decode("utf-8", "replace"))
+    try:
+        p = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ""
+    if not config.says_here(p.hostname):
+        return ""
+    try:
+        port = p.port or {"http": 80, "https": 443}[p.scheme.lower()]
+    except ValueError:              # `:<포트>`·`:8713)에` — 글에서 딴 주소라 포트 자리에 글자가 붙었다. 관제소 주소일 수 없다
+        return url
+    return "" if config.is_console(p.scheme.lower(), p.hostname, port) else url
+
+
+def loop_links(data):
+    """리포트 본문의 누르는 「내 PC」 주소 목록(나온 순서, 중복 없음)."""
+    return list(dict.fromkeys(u for m in A_OPEN.finditer(data or b"") if (u := loop_url(m[2]))))
+
+
+def check_loop_links(data):
+    """올리는 리포트에 「내 PC」 주소로 가는 링크가 있으면 거절 문구, 없으면 ''."""
+    bad = loop_links(data)
+    if not bad:
+        return ""
+    return (f"이 PC 에서만 열리는 링크가 {len(bad)}개 있다({', '.join(bad[:2])}). 리포트를 다시 만들어 올려라. "
+            "항목표에 사용자가 볼 자리 place 를 적고(\"이슈 목록 => /issues\"), 띄워 둔 자리는 watchdog show 가 찍는 주소로 싣는다")
 
 
 def _dir(iid):

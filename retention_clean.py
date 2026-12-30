@@ -22,6 +22,11 @@
 (`wording`·`move_of`) — 플러그인을 끄거나 날수를 바꿔도 옛 기록의 말이 바뀌지 않는다. 두 칸이 없는 옛 줄은 「지우기」다. 파일·상태·
 유닛은 두 갈래가 같고, 옮긴 폴더의 자리는 항목 줄 `removed` 의 `why` 로 온다.
 
+사람이 고를 때만 지우는 자리(이슈 #20846, `clean_hand`): 정리 잡이 없어 잡이 켜졌는지도 다음 때도 보지 않는다. 고르기는 거꾸로다 —
+아무것도 안 고른 채 시작한다. 숨은 `skip` 이 비었거나 아예 없으면 **모두 뺀 것**이고(콘솔의 `parse_qs` 가 빈 값을 버려 둘은 가를 수
+없다), 모두 고른 것은 `SKIP_NONE` 낱말로 온다. 항목의 `needs`(함께 골라야 할 키)가 안 채워진 고르기는 돌지 않는다. `clean_hand` 와
+항목의 `parts` 는 목록 파일과 기록 시작 줄에 옮겨 적고, 화면은 그 줄만 읽는다. 칸이 없는 옛 줄은 손 자리가 아니다.
+
 안전 상수는 코드 상수다(설정 항목이 아니다 — 풀면 막으려던 사고가 돌아온다). 시험은 진짜 유닛을 띄우지 않는다:
 `SPAWN` 을 대역으로 바꾸고, `_systemd_run` 은 pytest 안이면 `wdhome.LiveStateInTest` 를 던진다.
 """
@@ -48,6 +53,7 @@ CLEAN_LIST_TTL_SEC = 600          # 목록을 잰 뒤 이만큼 지나면 그 �
 CLEAN_LIST_MAX = 100              # 한 목록의 지울 줄 상한 — 넘친 몫은 `over` 로만 센다
 PLAN_BUDGET_SEC = 300             # 재기 시간 상한(실행기 `budget_sec`)
 PLAN_GRACE_SEC = 60               # 상한 뒤 이만큼 더 지나도 `planning` 이면 멈춘 것으로 읽는다
+SKIP_NONE = "none"                # 「뺀 것 없음」 — 손 자리에서 빈 `skip` 은 「모두 뺌」이라 모두 고른 것은 낱말로 온다
 CLEAN_POLL_SEC = 2                # 재는 중·지우는 중 화면이 다시 읽는 간격
 LOG_MAX_BYTES = 5_000_000         # 기록 파일 한 벌 상한(tmpsweep 과 같은 값)
 LIST_KEEP_SEC = 86400             # 목록 파일을 남기는 시간
@@ -129,7 +135,8 @@ def record_move(start):
 
 
 def _verb_fields(line):
-    return {"clean_verb": line.get("clean_verb") or retention.CLEAN_DELETE, "clean_to": line.get("clean_to")}
+    return {"clean_verb": line.get("clean_verb") or retention.CLEAN_DELETE, "clean_to": line.get("clean_to"),
+            "clean_hand": line.get("clean_hand") or {}}
 
 
 # ── 검증(ops params) ──────────────────────────────────────────────────
@@ -157,9 +164,16 @@ def valid_list(raw):
     return s
 
 
+class _NoneSkipped(tuple):
+    """`SKIP_NONE` 으로 온 빈 고르기 — 빈 튜플과 같지만, 손 자리에서 `()`(값이 없었다)와 갈린다."""
+
+
 def parse_skip(raw):
-    """뺀 줄 번호 글 「1,4,7」 → 오름차순 튜플. 빈 글은 `()`. 정수가 아님·음수·겹침·`CLEAN_LIST_MAX` 이상은 ValueError."""
+    """뺀 줄 번호 글 「1,4,7」 → 오름차순 튜플. 빈 글은 `()`, `SKIP_NONE` 은 `_NoneSkipped()`. 정수가 아님·음수·겹침·
+    `CLEAN_LIST_MAX` 이상은 ValueError."""
     s = str(raw or "").strip()
+    if s == SKIP_NONE:
+        return _NoneSkipped()
     if not s:
         return ()
     out = []
@@ -290,17 +304,52 @@ def _job_view(place):
 
 
 def job_on(place):
-    return _job_view(place).get("enabled") is True
+    """정리 잡이 비우기를 막지 않는가 — 손 자리는 잡이 없어 막을 것이 없다."""
+    return bool(place.get("clean_hand")) or _job_view(place).get("enabled") is True
+
+
+def _job_name(place):
+    return "" if place.get("clean_hand") else _job_view(place).get("name") or ""
 
 
 def selected(doc, skip):
-    """(지울 항목들, 뺀 항목들) — 줄 번호는 목록 파일의 `todo` 순서. 목록 밖 번호는 ValueError."""
+    """(지울 항목들, 뺀 항목들) — 줄 번호는 목록 파일의 `todo` 순서. 목록 밖 번호는 ValueError. 손 자리의 목록에서 값이 없는 `()` 는
+    모두 뺀 것이다(`SKIP_NONE` 으로 온 것만 모두 고른 것이다)."""
     todo = ((doc.get("plan") or {}).get("todo")) or []
+    if doc.get("clean_hand") and not skip and not isinstance(skip, _NoneSkipped):
+        skip = range(len(todo))
     bad = [i for i in skip if not 0 <= i < len(todo)]
     if bad:
         raise ValueError(f"뺀 줄 번호가 목록 밖이다: {bad}")
     skip = set(skip)
     return ([t for i, t in enumerate(todo) if i not in skip], [t for i, t in enumerate(todo) if i in skip])
+
+
+def needs_of(item):
+    """항목의 `needs`(함께 골라야 할 키) → 키 튜플. 꼴이 틀렸으면 None — 그 항목은 고를 수 없다."""
+    needs = item.get("needs")
+    if needs is None:
+        return ()
+    if not (isinstance(needs, (list, tuple)) and all(isinstance(k, str) for k in needs)):
+        return None
+    return tuple(needs)
+
+
+def unmet_needs(items):
+    """고른 항목들 가운데 함께 골라야 할 것이 빠진(또는 `needs` 가 깨진) 것이 있는가 — 목록에 없는 키는 채워질 수 없다."""
+    picked = {t.get("key") for t in items}
+    return any((needs := needs_of(t)) is None or not picked.issuperset(needs) for t in items)
+
+
+def pickable(todo):
+    """고를 수 있는 줄 번호들 — `needs` 가 온전하고, 그 키가 모두 목록에 있으면서 그 줄도 고를 수 있어야 한다."""
+    ok = {i for i, t in enumerate(todo) if needs_of(t) is not None}
+    while True:
+        keys = {todo[i].get("key") for i in ok}
+        cut = {i for i in ok if not keys.issuperset(needs_of(todo[i]))}
+        if not cut:
+            return ok
+        ok -= cut
 
 
 def lock_free(path):
@@ -544,6 +593,9 @@ def _place_why(place):
 
 
 CHANGED_WHY = "목록을 잰 뒤 이 자리의 방식이 바뀌었다 — 다시 잰다"
+HAND_BUSY = "이 자리를 지우는 일이 이미 돌고 있어 아무것도 지우지 않았다"
+HAND_NONE = "고른 줄이 없다 — 목록에서 지울 줄의 칸을 켠다"
+HAND_NEEDS = "함께 골라야 하는 줄이 남았다 — 표시된 줄을 본다"
 
 
 def _way_changed(line, place):
@@ -573,6 +625,8 @@ def _skip_why(doc, skip):
         items, _skipped = selected(doc, skip)
     except ValueError:
         return "뺀 줄 번호가 목록 밖이다"
+    if doc.get("clean_hand"):
+        return HAND_NONE if not items else HAND_NEEDS if unmet_needs(items) else ""
     if not items:
         return wording(doc)("뺀 뒤 지울 것이 없다")
     return ""
@@ -619,7 +673,7 @@ def precheck_apply(key, list, skip):  # noqa: A002 — ops params 이름이 `lis
     if _way_changed(doc, place):
         return CHANGED_WHY
     if not lock_free(place["clean"]["lock"]()):
-        return "정리 잡이 도는 중이다 — 끝난 뒤 다시 누른다"
+        return HAND_BUSY if place["clean_hand"] else "정리 잡이 도는 중이다 — 끝난 뒤 다시 누른다"
     return _log_why(doc) or _skip_why(doc, skip)
 
 
@@ -643,7 +697,7 @@ def op_plan(key):
     lid = new_list_id(key, now)
     doc = {"id": lid, "key": key, "label": place["label"], "path": place["path"], "status": "planning",
            "started_at": now, "ready_at": None, "progress": {"seen": 0, "total": 0}, "plan": None, "next_at": None,
-           "job_name": _job_view(place).get("name") or "", "err": "", "record_no": None,
+           "job_name": _job_name(place), "err": "", "record_no": None,
            **_verb_fields(place)}
     write_list(doc)
     ok, err = _spawn(_child_argv("plan", key, lid), plan_unit(key))
@@ -676,7 +730,8 @@ def _start(key, list_id, skip, now):
         start = {"no": no, "kind": "start", "at": _iso(now), "key": key, "label": doc.get("label") or key,
                  "path": doc["path"], "mount": mount, "apply_unit": apply_unit(no), "list_id": list_id,
                  "listed_at": _iso(doc["ready_at"]) if doc.get("ready_at") else "",
-                 "items": [{"key": t["key"], "label": t.get("label") or t["key"], "bytes": t.get("bytes")} for t in items],
+                 "items": [{"key": t["key"], "label": t.get("label") or t["key"], "bytes": t.get("bytes"),
+                            **({"parts": t["parts"]} if doc.get("clean_hand") and t.get("parts") else {})} for t in items],
                  "skipped": [{"key": t["key"], "label": t.get("label") or t["key"]} for t in skipped],
                  "before": {"avail": row["avail"], "pct": row["pct"]} if row else None, **_verb_fields(doc),
                  **({"far": True} if doc.get("far") else {})}
@@ -749,8 +804,8 @@ def run_plan(key, list_id, now=None):
         if doc.get("far"):
             doc = {**doc, "label": place["label"], "path": place["path"], **_verb_fields(place)}
         try:
-            at = _dt.datetime.fromtimestamp(doc["next_at"]) if doc.get("next_at") else None if doc.get("far") else (
-                retention.next_at(place, _dt.datetime.fromtimestamp(now)))
+            at = _dt.datetime.fromtimestamp(doc["next_at"]) if doc.get("next_at") else None if (
+                doc.get("far") or place.get("clean_hand")) else retention.next_at(place, _dt.datetime.fromtimestamp(now))
         except Exception as e:  # noqa: BLE001 — 다음 때는 안내일 뿐이다(「다음 정리 때를 모른다」)
             print(f"[retention_clean] 다음 정리 때를 못 읽었다: {e}", file=sys.stderr)
             at = None

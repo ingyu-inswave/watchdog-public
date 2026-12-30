@@ -256,8 +256,17 @@ def spawn_owed():
     return _spawn_unit("--owed")
 
 
-def _spawn_unit(*args):
-    workdir = os.path.dirname(os.path.abspath(__file__))
+def spawn_deployed():
+    """**배포본의** 워커로 5분 점검 한 번을 지금 띄운다 → 떴나. 배포 전의 코드로 도는 쪽(`main-check`)이 부른다 — 제 자리의 워커를 띄우면 배포를
+    막아 둔 바로 그 코드가 운영에서 머지하고 배포한다. 배포 자리를 안 쓰는 관제소는 제자리가 곧 운영이다."""
+    dst = deploymark.deploy_dir()
+    if dst and not os.path.isfile(os.path.join(dst, "merge_worker.py")):
+        return False
+    return _spawn_unit("--tick", workdir=dst)
+
+
+def _spawn_unit(*args, workdir=""):
+    workdir = workdir or os.path.dirname(os.path.abspath(__file__))
     worker = os.path.join(workdir, "merge_worker.py")
     if not claude_run.systemd_user_ok():
         return _spawn_detached(workdir, [sys.executable, worker, *args])
@@ -1177,7 +1186,7 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
         # 승인된 행의 detail(「자동 처리 대기」·「사람이 승인」…)은 등록 때 박힌 글이라 「얼마나 기다리나」에 답하지
         # 못했다(이슈 #1139 마크 2) — 보는 시점의 이유로 바꾸고, 원래 글은 툴팁으로 남긴다
         # 보류 사유는 사람이 정리할 것이라 폰에서도 보여야 한다 — 툴팁으로 숨기지 않고 그 아래 대기 줄을 덧붙인다
-        detail = (detail if real_hold(r) else "") + _wait_html(token, r, *wait, bump=bool(lane_pos and lane_pos > 1))
+        detail = (detail if real_hold(r) or again_talk(r) else "") + _wait_html(token, r, *wait, bump=bool(lane_pos and lane_pos > 1))
     # 저장소 알약은 **항상** 낸다 — 기본값일 때만 숨기면 옛 행(repo 컬럼이
     # 없던 시절 = 전부 EdgeSquare)과 새 EdgeSquare 행이 화면에서 똑같이 보여,
     # "이 카드는 어느 저장소인가" 가 알약의 유무라는 암묵 규칙이 된다. 브랜치
@@ -1234,14 +1243,22 @@ def is_held(r):
 def real_hold(r):
     """화면이 「보류」라고 말할 행인가 — `is_held` 에서 줄을 기다린다는 글(`LINE_WAIT`)만 뺀다(이슈 #2669). 그 글은 워커가 할 일을 한 것이라
     사람이 정리할 사유가 없다. 뒤에 「 · 보류 k/N 유지」가 붙으면 보류다. 끊긴 횟수와 워커가 죽은 횟수의 꼬리만 붙은 것은 보류가 아니다
-    (이슈 #20676). 워커와 당기기의 판정(`tracker.merge_req_held`)은 그대로다."""
-    return is_held(r) and merge_worker.without_counts(r["detail"]) != merge_worker.LINE_WAIT
+    (이슈 #20676). 누구 탓인지 못 가려 한 번 더 도는 것(`again_talk`)도 뺀다. 워커와 당기기의 판정(`tracker.merge_req_held`)은 그대로다."""
+    return is_held(r) and merge_worker.without_counts(r["detail"]) != merge_worker.LINE_WAIT and not again_talk(r)
+
+
+def again_talk(r):
+    """누구 탓인지 못 가려 한 번 더 돈다는 글(`AGAIN_WAIT`, 이슈 #20837)뿐인가 — 워커가 스스로 다시 도니 사람이 정리할 사유가 없다. 이어 온 보류의
+    꼬리가 붙었으면 아니다."""
+    said = r.get("detail") or ""
+    return said.startswith(merge_worker.AGAIN_WAIT) and not merge_worker._wait_kept_holds(said)
 
 
 def line_talk(r):
-    """워커가 줄에 세우거나(`LINE_WAIT`) 줄로 돌려보내며(`LINE_BACK`) 적은 글뿐인가 — 이어 온 보류의 꼬리가 붙었으면 아니다."""
+    """워커가 줄에 세우거나(`LINE_WAIT`) 줄로 돌려보내며(`LINE_BACK`) 적은 글, 한 번 더 돈다는 글(`again_talk`)뿐인가 — 이어 온 보류의 꼬리가
+    붙었으면 아니다."""
     said = r.get("detail") or ""
-    return said.startswith((merge_worker.LINE_WAIT, merge_worker.LINE_BACK)) and not merge_worker._wait_kept_holds(said)
+    return again_talk(r) or said.startswith((merge_worker.LINE_WAIT, merge_worker.LINE_BACK)) and not merge_worker._wait_kept_holds(said)
 
 
 def line_spot(r, line):
@@ -1385,7 +1402,7 @@ def _wait_html(token, r, text, kick, bump=False):
     """approved 카드의 대기 줄 — 글과 (워커가 없을 때만) 작은 「지금 처리」, (줄 맨 앞이 아닐 때만) 작은 「다음 차례로」.
     평이한 원래 detail 은 툴팁이다(보류 사유는 `_req_detail` 이 문단으로 따로 보인다)."""
     btn = (_kick_form(token, r["id"]) if kick else "") + (_bump_form(token, r["id"]) if bump else "")
-    orig = "" if real_hold(r) else (r.get("detail") or "")
+    orig = "" if real_hold(r) or again_talk(r) else (r.get("detail") or "")
     title = f' title="{ui.esc(orig)}"' if orig else ""
     return (f'<div class="meta mq-wait"{title}>'
             f'<span>{"" if text == linewords.CALLED else "자동 처리 대기 — "}{ui.esc(text)}</span>{btn}</div>')
@@ -2330,6 +2347,20 @@ def _uncertain_for(conn, rows, *, peek):
     return unc
 
 
+def _hold_html(conn, only):
+    """줄 카드 발치의 「관제소 배포를 멈춰 두었다」(이슈 #20816, `deployhold.facts`). 멈춘 것이 없거나 다른 저장소의 줄만 보면 빈 글.
+    재료를 못 읽은 것이 화면을 세우지 않는다(stderr 한 줄)."""
+    if only not in (None, mainfix.REPO_KEY):
+        return ""
+    try:
+        import deployhold      # 지연 import — deployhold 가 이 모듈을 부른다
+        held = deployhold.facts(conn)
+        return merge_rows_view.hold_line(held) if held else ""
+    except Exception as e:                              # noqa: BLE001 — 보조 한 줄이 화면을 죽이면 안 된다
+        print(f"[merge_queue] 멈춰 둔 배포 읽기 실패: {e!r}", file=sys.stderr, flush=True)
+        return ""
+
+
 def live_slot_html(conn, now=None, *, token="", facts=None, bodies=None, line=...):
     """줄 + 손댈 것 + 도는 중·차례 자리(`.mp-slot[data-mpk=queue]`). `facts` 는 화면이 모은 재료(없으면 여기서 모은다),
     `bodies` 는 `{"mq<id>"|"lane-<키>": 몸통 HTML}` — None 이면(조각) 모든 행이 빈 몸통이다. 도는 행이 있으면 4초 받기.
@@ -2344,7 +2375,7 @@ def live_slot_html(conn, now=None, *, token="", facts=None, bodies=None, line=..
     title, doc = ("저장소별 머지", "") if only is None else (f"{_repo_label(only)} 머지", deploy_doc_href(_repo_label(only)))
     lanes = merge_rows.lane_rows(facts)
     inner = ('<div class="mq-live" data-mplive>' + merge_rows_view.stale_line()
-             + merge_rows_view.lanes_section(lanes, bodies, title=title, doc=doc)
+             + merge_rows_view.lanes_section(lanes, bodies, title=title, doc=doc, foot=_hold_html(conn, only))
              + merge_rows_view.list_section("needs", "손댈 것", str(len(needs)), needs, bodies)
              + merge_rows_view.list_section("live", "도는 중 · 차례", merge_rows.live_head(li["live"]), li["live"],
                                             bodies)
@@ -2983,8 +3014,11 @@ def _flaky_card(groups):
     tail = f'<p class="meta">{more}건 더 있다 — 많은 순 {FLAKY_SHOWN}건만 보인다.</p>' if more > 0 else ""
     return ('<div class="card"><div class="card-head"><span class="card-title">'
             f'{ui.icon("refresh")} flaky 누적(최근 {merge_worker.FLAKY_WINDOW_DAYS}일)</span></div>'
-            '<p class="meta">게이트가 진 테스트를 한 번 더 돌려 넘긴 머지다. 한 테스트가 '
-            f'{merge_worker.FLAKY_ISSUE_AT}번에 닿으면 이슈를 하나 올린다.</p>'
+            '<p class="meta">진 테스트를 한 번 더 돌려 통과하자 넘긴 머지다. 게이트가 스스로 다시 돈 것과, 게이트가 진 뒤 워커가 그 테스트만 '
+            '다시 돈 것을 함께 센다. 한 테스트가 '
+            f'{merge_worker.FLAKY_WINDOW_DAYS}일 안에 {merge_worker.FLAKY_ISSUE_AT}번에 닿거나 서로 다른 이슈의 요청 '
+            f'{merge_worker.FLAKY_ACROSS_AT}개를 흔들면 이슈를 하나 올린다. 그 이슈를 바로 띄울지는 '
+            f'<a href="{ui.base()}/settings?at=flaky.launch">설정</a>이 정한다.</p>'
             '<div class="tablewrap"><table class="csv"><tr><th>테스트</th><th>레인</th><th>저장소</th>'
             '<th>횟수</th><th>마지막</th><th>큐 번호</th><th>이슈</th></tr>'
             + "".join(trs) + '</table></div>' + tail + '</div>')

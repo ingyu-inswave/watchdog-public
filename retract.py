@@ -44,12 +44,12 @@ REPAIR_HEAD = "repair_stuck:"
 AWAY_KEY = "notify.merge_away"
 AWAY_HEAD = "merge_away:"
 
-_DECISION_URL = re.compile(r"/(?:decisions\?d=|secret/)(\d+)\Z")     # 비밀값 카드의 알림은 값 넣는 화면으로 간다(`tracker.decision_path`)
+_DECISION_URL = re.compile(r"/(?:decisions\?d=|secret/|proof-ask/)(\d+)\Z")     # 제 화면이 있는 카드의 알림은 그 화면으로 간다(`tracker.decision_path`)
 _MERGE_TITLE = re.compile(r"(.+?): #(\d+) (\S+)\Z")     # merge_worker `_notify` 꼴 `<라벨>: #<iid> <branch>`
 # 머지된 **뒤의** 실패(merge_worker `_deploy_after_drain`·`_push_after_drain`) — 머지 요청은 이미 merged 라 머지
 # 판정으로는 바로 「해소」로 읽힌다. 그래서 머지 판정을 안 타고, 발송 때 실은 머지 요청(`refs.merge_request`)의 머지
 # sha 가 origin 에 올라갔나·배포에 담겼나로 잰다(`_after_merge`, 이슈 #2355). 근거가 없으면(옛 행) 판정 없음.
-_AFTER_MERGE_LABELS = ("배포 실패", "배포 되돌림", "배포 수리 이슈 실패", "push 실패")
+_AFTER_MERGE_LABELS = ("배포 실패", "배포 되돌림", "배포 대기", "배포 수리 이슈 실패", "push 실패")
 GIT_TIMEOUT_S = 10
 # 상태 맵을 「새것」으로 믿는 창 — tick 두 주기(`tick.PERIOD_SEC` 300초). 맵의 마지막 성공 조회 시각은 맵 파일
 # mtime 이다(`check_agents` 가 성공 조회마다 같은 맵이어도 다시 쓰고, 실패한 회차는 안 쓴다 — 이슈 #2355).
@@ -118,8 +118,9 @@ def _watch_fail(conn, row):
         # 규칙 「고칠 것」 알림(selfcheck.rules_round) — 몫마다 주소가 하나고 복구 알림이 같은 주소로 나간다. 제목은 ` — ` 를
         # 품어 아래 상시 슬롯 갈래로 가면 짝(`✅ … 복구`)을 영영 못 찾으니 주소로 짝짓는다(이슈 #20293).
         return title.startswith("🔴 ") and _later_ok(conn, row, "url=?", (url,))
-    if url.endswith("/settings?at=speed.alert_s"):
-        # 느려짐 점검(selfcheck.speed_round, 이슈 #20671) — 복구 제목이 `✅ 복구: …` 꼴이 아니라 주소로 짝짓는다.
+    if url.endswith("/settings?at=speed.alert_s") or "/settings?at=gate.alert_min&gate=" in url:
+        # 느려짐 점검(selfcheck.speed_round, 이슈 #20671)과 게이트 시간 점검(gate_round, 이슈 #20816 — 저장소마다 주소가 다르다) — 복구
+        # 제목이 `✅ 복구: …` 꼴이 아니라 주소로 짝짓는다.
         return title.startswith("🔴 ") and _later_ok(conn, row, "url=?", (url,))
     if not title.startswith("🔴 "):
         return False                  # 실행기 꺼짐·로그인 만료 같은 다른 모양 — 판정 없음
@@ -273,7 +274,7 @@ def _after_merge(conn, row, label):
     잰다. 하나라도 못 구하면(근거 없음·요청 행 없음·이슈가 안 맞음·머지 sha 없음·모르는 저장소) 판정 없음.
 
     - push 실패: `git merge-base --is-ancestor <sha> origin/<base>` 가 0 — 다음 push 가 그 머지를 올렸다.
-    - 배포 실패·배포 되돌림·배포 수리 이슈 실패: 배포하는 저장소이고 배포 표(`deploymark.read`)가 그 sha 를 「배포됨」으로 가른다 — 다음 배포가 끝까지
+    - 배포 실패·배포 되돌림·배포 대기·배포 수리 이슈 실패: 배포하는 저장소이고 배포 표(`deploymark.read`)가 그 sha 를 「배포됨」으로 가른다 — 다음 배포가 끝까지
       지났고 그 머지를 담았다.
     알림은 그 패스의 마지막 행에 붙는다 — 마지막 머지가 올라갔으면 앞 머지도 올라갔다(같은 base 의 일렬)."""
     rid = _refs(row).get("merge_request")

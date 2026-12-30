@@ -1,0 +1,51 @@
+/* 고객을 고르고 고치는 판(이슈 #20796, `web/cupan.js`) — 고객 화면과, 「고객 고치기」가 선 다른 화면이 함께 싣는다. */
+/* ── 뜨는 판의 속 ── 폰은 셸의 상세 시트, 그 밖은 줄 곁(`.cu-pop`) */
+.cu-pan{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;font-size:calc(14px * var(--uz, 1));line-height:1.5;color:var(--text);word-break:keep-all;overflow-wrap:anywhere}
+.cu-pan :where(h2,p){margin:0;padding:0;font-size:inherit;font-weight:inherit;line-height:inherit}
+.cu-pan :where(button){margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent}
+.cu-pan [hidden]{display:none!important}
+.cu-pan :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.cu-pan .msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+.cu-pan .cu-meta{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.cu-shd{flex:none;padding:0 16px 8px}
+#cu .cu-shd h2,.cu-shd h2{font-size:calc(16px * var(--uz, 1));font-weight:600}
+.cu-pan>.cu-bad{flex:none;align-items:flex-start;padding:0 16px 8px}
+.cu-fi{flex:none;display:flex;align-items:center;gap:8px;margin:0 16px 8px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;color:var(--muted)}
+.cu-fi:focus-within{outline:2px solid var(--accent);outline-offset:-1px}
+.cu-fi>input[type=text]{flex:1;width:auto;min-width:0;min-height:44px;margin:0;padding:0;border:0;outline:0;background:none;color:var(--text)}
+.cu-pan .cu-fi>input:focus-visible{outline:0}
+.cu-lst{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;border-top:1px solid var(--border)}
+.cu-fi+.cu-lst{border-top:0}
+.cu-pf{flex:none;border-top:1px solid var(--border)}
+.cu-pan .cu-mi{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr);gap:0 12px;align-items:center;box-sizing:border-box;width:100%;min-height:48px;
+  padding:4px 16px;color:var(--text);text-decoration:none}
+.cu-mi .cu-meta{display:block}
+.cu-mi>.msr{color:var(--muted)}
+.cu-pan .cu-on{background:var(--sel-bg)}
+.cu-on>.msr{color:var(--accent)}
+.cu-pan .cu-on .cu-meta{color:var(--text)}
+.cu-pan .cu-none,.cu-pan .cu-cap{padding:8px 16px 12px}
+.cu-pop{position:absolute;right:8px;top:100%;z-index:9;display:flex;flex-direction:column;box-sizing:border-box;width:360px;max-width:calc(100vw - 32px);max-height:480px;margin-top:-4px;
+  padding-top:12px;overflow:hidden;border:1px solid var(--border);border-radius:8px;background:var(--surface);box-shadow:var(--pop-shadow)}
+.cu-pop.cu-up{top:auto;bottom:100%;margin:0 0 -4px}
+.sheet.sdet:has(>.cu-pan){display:flex;flex-direction:column;height:auto;max-height:76vh;max-height:76dvh;overflow:hidden}
+.sheet.sdet.full:has(>.cu-pan){max-height:92vh;max-height:92dvh}
+.sheet:has(>.cu-pan)>.shandle{flex:none}
+.cu-mi[aria-busy=true]{opacity:.6}
+.cu-bad{display:flex;align-items:center;gap:4px;color:var(--danger)}
+@media (pointer:fine){
+  .cu-pan .cu-mi{min-height:40px}
+  .cu-fi>input[type=text]{min-height:32px;font-size:inherit}
+  .cu-pan .cu-mi:not(.cu-on):hover{background:var(--surface-2)}
+}
+/* 다른 화면의 자리(`web/cupick.js`) — 머리 줄의 되돌리기와 까닭, 판이 매달리는 곳 */
+:is([data-cu-head],.mt-cu)>.cu-undo{min-height:32px;margin:0 0 0 8px;padding:0 4px;border:0;background:none;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;touch-action:manipulation}
+.cu-undo[aria-busy=true],[data-cu-pick][aria-busy=true]{opacity:.6}
+.cu-undo:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+[data-cu-head]>.cu-why{display:flex;margin:4px 0 0}
+[data-cu-head][hidden],[data-cu-pick][hidden],.fabact[data-fab-pact=cu-pick][hidden]{display:none!important}
+:is(.mt-cu,.mt-tool,[data-cu-site],[data-cu-add]):has(>.cu-pop){position:relative;z-index:6}
+.id-more>.cu-pop{z-index:61;right:0;margin-top:4px}
+.mt-cu>.cu-pop{left:0;right:auto;font-weight:400}
+@media (pointer:coarse){.cu-undo{min-width:44px;min-height:44px}}

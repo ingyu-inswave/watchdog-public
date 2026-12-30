@@ -43,6 +43,17 @@ async function open(name, S, ctxOpts = PHONE, before){
   await page.goto(ORIGIN + '/inbox');
   return { ctx, page, errs, asks };
 }
+/* 가짜 시계 — 1초를 진짜 몇 ms 에 넘긴다. 물음과 답은 진짜 시각으로 오가니, 나간 물음의 답이 들기 전에 시계를 더 넘기면 바쁜 머신에서 칸이
+   35초를 답 없이 지난 것이 되어 껍데기가 묻는다(이슈 #20859). 그래서 문서마다 나간 물음을 맨 위 창의 `__open` 에 세고, 0 이 된 뒤에 넘긴다 */
+const clocked = async (page) => { await page.clock.install(); await page.addInitScript(() => {
+  const f = window.fetch, done = () => { top.__open--; };
+  if (window === top) top.__open = 0;
+  window.fetch = function () { top.__open++; const p = f.apply(this, arguments); p.then((r) => r.clone().text()).then(done, done); return p; };
+}); };
+const pass = async (page, secs) => { for (let i = 0; i < secs; i++) {
+  await page.clock.runFor(1000);
+  do await page.waitForTimeout(5); while (await page.evaluate(() => window.__open));
+} };
 const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
 const drawn = (page, l) => page.waitForFunction((v) => [...document.querySelectorAll('.loadstrip')].some((e) => !e.hidden && (e.getAttribute('aria-label') || '').includes(v)), l.toFixed(1));
 const look = (page) => page.evaluate(() => {
@@ -88,21 +99,21 @@ try {
     out.noWrite = await look(w.page); await w.ctx.close(); }
 
   for (const cell of ['bare', 'cell:top']) { /* ⑧ 묻는 칸이 없으면 껍데기가 35초 뒤 묻는다, 있으면 0번 */
-    const S = { load: load(9.8), cell }, w = await open('shell:top', S, PHONE, (p) => p.clock.install());
-    const n = async (ms) => { for (let i = 0; i < ms / 1000; i++) { await w.page.clock.runFor(1000); await w.page.waitForTimeout(5); } return w.asks.filter((x) => x === 'shell').length; };
+    const S = { load: load(9.8), cell }, w = await open('shell:top', S, PHONE, clocked);
+    const n = async (secs) => { await pass(w.page, secs); return w.asks.filter((x) => x === 'shell').length; };
     if (cell === 'bare') await w.page.evaluate(() => { localStorage.setItem('wd.menucnt', JSON.stringify({ at: 1, n: {}, t: Date.now(), load: { box: '타워', cores: 24, l: [3, 3, 3], lv: '', o: [] } })); });
-    const early = await n(30000), late = await n(20000);
+    const early = await n(30), late = await n(20);
     if (cell === 'bare') await w.page.waitForFunction(() => (document.querySelector('.loadstrip').getAttribute('aria-label') || '').includes('9.8'));
     const seen = await look(w.page);
     /* 이어 못 받으면 못 읽음 — 양 끝 네 칸만 */
-    S.fail = true; const l0 = w.asks.length; await n(150000); await w.page.waitForTimeout(750); const lost = await look(w.page);
+    S.fail = true; const l0 = w.asks.length; await n(150); await w.page.waitForTimeout(750); const lost = await look(w.page);
     out['ask:' + cell] = { early, late, label: seen.top.label, lost: lost.top, tried: w.asks.length > l0, shell: w.asks.filter((x) => x === 'shell').length };
     await w.ctx.close(); }
 
   { /* 바로 연 리포트(이슈 #20769) — 밑의 화면이 「아직 모름」만 한 번 올리고 아무도 안 묻는다. 그 소식은 묻는 중이 아니라 껍데기가 첫 5초에 묻는다 */
-    const S = { load: load(9.8), cell: 'bare' }, w = await open('shell:top', S, PHONE, (p) => p.clock.install());
+    const S = { load: load(9.8), cell: 'bare' }, w = await open('shell:top', S, PHONE, clocked);
     await w.page.evaluate(() => wdLoadStrip.take({ v: null, t: null, lost: null }, { load: 'top', breath: '1', at: 1 }));
-    for (let i = 0; i < 7; i++) { await w.page.clock.runFor(1000); await w.page.waitForTimeout(5); }
+    await pass(w.page, 7);
     out.blank = { asks: w.asks.filter((x) => x === 'shell').length }; await w.ctx.close(); }
 
   for (const m of P.modes) { /* ② 껍데기를 끈 문서의 일곱 값 */

@@ -7,7 +7,7 @@ push 가 새로 둔다, 이슈 #20229), 파일·DB 쓰기 없음, 머지·배포
 - **git 조상 판정**은 `deploymark.deployed_split` 하나다 — 같은 (저장소, ref sha, sha 묶음)은 기억한 답, 실패는 기억하지
   않는다(판단 31). 못 쟀으면 그 저장소 `err` 에 사유를 적고, 그 저장소 머지 행은 「단계 모름」이 된다(판단 16).
 - **배포 저장소**(`merge_worker.deploy_spec`): 배포 표 `DEPLOYED_FROM` 의 sha 조상 · 배포 락 · 미완 표식 · 안 뜬 사본(`.bad`) · 이슈 로그의
-  `[배포]`/`[배포 실패]`/`[배포 되돌림]` 줄(`merge_worker` 의 배포 뒤 로그). 착지 시각은 그 이슈의
+  `[배포]`/`[배포 실패]`/`[배포 되돌림]`/`[배포 대기]` 줄(`merge_worker` 의 배포 뒤 로그와 `deployhold`). 착지 시각은 그 이슈의
   머지 뒤 첫 `[배포] <키> — rc=0` 줄, 없으면 비운다(표의 `at` 은 마지막 배포 시각이지 그 머지가 놓인 시각이 아니다).
 - **push 저장소**: 로컬 `origin/<base>` 조상. push 시각은 그 ref 의 reflog 에서 머지 뒤 항목을 차례로 걸어 그 sha 를
   처음 품은 항목(걸음 `PUSH_WALK` 상한, 못 찾으면 시각 없이). 그 셈은 (저장소, origin sha, 착지 sha 묶음, 창 시작 날짜)
@@ -34,7 +34,7 @@ import tracker
 
 ISO = "%Y-%m-%dT%H:%M:%S"
 PUSH_WALK = 5                         # push 시각 찾기 — sha 마다 reflog 항목 다섯까지만 판정한다
-DEPLOY_LINES = ("[배포] ", "[배포 실패] ", "[배포 되돌림] ")
+DEPLOY_LINES = ("[배포] ", "[배포 실패] ", "[배포 되돌림] ", "[배포 대기] ")
 HANDOFF_LINE = ("[인계]",)
 NO_PATH = "저장소 자리를 모른다"
 NO_ORIGIN = "원격 ref 를 못 읽었다 — 다음 갱신에 다시 잰다"

@@ -3,7 +3,7 @@
    web/idvals.js 다 — 시트 안에서는 한 걸음 들어간 판이고, 여기서는 시트가 닫힐 때 그 판을 걷게 부르고 못 바꾼 까닭이 설 자리를 맨 위에 둔다.
    - 폰은 살아 있는 노드(`#iset`·`.id-mpanel`)를 셸 시트(web/sheet.js `esqSheet`)에 옮겨 담고 닫히면 제자리로 돌린다. 끌어 닫기, 뒤 막, 뒤로
      가기, Esc 는 그 시트 것이다. 열린 동안 화면이 스스로 다시 받지 않게 노드에 `data-fresh-hold` 를 단다(web/fresh.js).
-   - 주소가 접힌 것을 가리키면 편다: `#iset`·`#summary`·`#docs`. `#irepo` 는 web/idvals.js 몫이다. */
+   - 주소가 접힌 것을 가리키면 편다: `#iset`·`#summary`·`#docs`, 본문의 절 `#sec-…`(이슈 #20839). `#irepo` 는 web/idvals.js 몫이다. */
 (function(){
   if(window._idh)return;window._idh=1;
   var SLIDE_MS=320,EAT_MS=400;
@@ -75,8 +75,91 @@
     if(tl&&!el.getClientRects().length){tl.setAttribute('data-all','');moved=true;}
     if(moved)el.scrollIntoView();
   }
+  /* 본문의 한 절로 왔다(`#sec-…`, 이슈 #20839) — 접힌 본문을 펴고 그 절(같은 단이나 윗단의 다음 머리글 앞까지, `issuesec.split` 과 같은 규칙)을
+     한 칸에 담아 칠한다. 칠은 읽기 시작하면 걷힌다: 사람이 굴리거나 글쇠를 누른 때다. 위의 기록과 리포트가 늦게 서며 밀어내는 동안은 자리를 다시
+     맞추고, 사람 손이 닿으면 그만둔다. 절이 없으면 맨 위를 말없이 여는 대신 없어졌다고 말한다. */
+  var HAND=['wheel','touchmove','keydown','pointerdown'],hitStop=null;
+  function unmark(){
+    var b=one('.sec-hit'),g=one('.sec-gone'),r=one('.sec-room');
+    if(r)r.remove();
+    if(hitStop)hitStop();
+    if(b){while(b.firstChild)b.parentNode.insertBefore(b.firstChild,b);b.remove();}
+    if(g)g.remove();
+  }
+  function secNode(id){
+    var c=one('.pane.view>.id-clip');
+    return c&&[].filter.call(c.querySelectorAll('h3,h4,h5,h6'),function(x){return x.id===id||x.getAttribute('data-sec')===id;})[0]||null;
+  }
+  function level(h){return +h.getAttribute('data-lv')||+h.tagName.slice(1)-2;}      /* 원문의 단 — 렌더는 `####` 부터 모두 h6 이다 */
+  function gone(id){
+    var p=document.createElement('p'),at=one('.id-wrap')||one('.pane.view'),i,t,b;
+    if(!at)return;
+    p.className='sec-gone';p.setAttribute('role','status');
+    i=document.createElement('span');i.className='msr';i.setAttribute('aria-hidden','true');i.textContent='link_off';
+    t=document.createElement('span');t.textContent='「'+id.slice(4).replace(/-/g,' ')+'」 절이 지금 이슈 본문에 없다. 링크를 만든 뒤에 지워졌거나 이름이 바뀌었다.';
+    b=document.createElement('button');b.type='button';b.className='btn ghost sm';b.textContent='본문 보기';
+    b.addEventListener('click',function(){
+      var tog=one('.pane.view>.bodytog'),c=one('.bodycard');
+      if(tog)tog.checked=true;
+      if(c)c.scrollIntoView();
+    });
+    p.appendChild(i);p.appendChild(t);p.appendChild(b);
+    at.parentNode.insertBefore(p,at);
+    p.scrollIntoView();
+  }
+  /* `back` 은 읽던 화면을 다시 읽은 때다 — 굴리지도 칠하지도 않고 왼쪽 줄과 아래 자리만 되살린다 */
+  function toSec(id,back){
+    unmark();
+    var h=secNode(id),tog=one('.pane.view>.bodytog'),lv=h&&level(h),box,n,ro,end;
+    if(!h){if(!back)gone(id);return;}
+    if(tog&&!back)tog.checked=true;
+    box=document.createElement('div');box.className='sec-hit';
+    h.parentNode.insertBefore(box,h);
+    do{n=box.nextSibling;box.appendChild(n);n=box.nextSibling;}while(n&&!(n.nodeType===1&&/^H[3-6]$/.test(n.tagName)&&level(n)<=lv));
+    /* 절이 화면의 끝 가까이면 굴릴 자리가 모자라 위쪽까지 못 온다(넓은 화면은 본문이 마지막 칸이다) — 모자란 만큼만 아래에 자리를 둔다 */
+    var room=document.createElement('div');room.className='sec-room';room.setAttribute('aria-hidden','true');
+    (one('.id-wrap')||box.parentNode).appendChild(room);
+    function fill(){
+      var d=document.scrollingElement||document.documentElement,top=parseFloat(getComputedStyle(box).scrollMarginTop)||0;
+      room.style.height='0px';
+      room.style.height=Math.max(0,Math.ceil(box.getBoundingClientRect().top+d.scrollTop-top+d.clientHeight-d.scrollHeight))+'px';
+    }
+    if(back){
+      box.classList.add('read');fill();
+      /* 브라우저는 아래 자리가 서기 전에 자리를 되돌려 짧은 쪽 끝에서 잘린다 — 떠날 때 적은 자리로 맞춘다. 떠나는 순간의
+         `replaceState` 는 남지 않아 이 탭의 저장소에 적는다 */
+      try{n=JSON.parse(sessionStorage.getItem('wd.sec')||'null');}catch(_){n=null;}
+      if(n&&n.p===location.pathname&&n.y>scrollY+4)scrollTo(0,n.y);
+      return;
+    }
+    function settle(){fill();box.scrollIntoView();}
+    function hand(e){
+      if(e.type==='keydown'&&/^(Shift|Control|Alt|Meta)$/.test(e.key))return;
+      if(ro){ro.disconnect();ro=null;}
+      if(e.type==='pointerdown')return;      /* 누르기만 한 것은 아직 읽는 것이 아니다 */
+      box.classList.add('read');hitStop();
+      /* 주소에서 절을 걷는다 — 남으면 화면이 스스로 다시 읽을 때(web/fresh.js) 읽던 자리에서 절 머리로 도로 끌려간다. 읽던 절은 기록 칸(`sec`)에 적어 둔다. 편 본문은 기억해 둔다
+         (`change` 를 듣는 web/scroll_keep.js) — 안 그러면 다시 읽은 화면이 본문을 접는다 */
+      history.replaceState(Object.assign({},history.state,{sec:id}),'',here());
+      if(tog)tog.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    hitStop=function(){
+      hitStop=null;clearTimeout(end);
+      if(ro){ro.disconnect();ro=null;}
+      HAND.forEach(function(k){window.removeEventListener(k,hand,true);});
+    };
+    HAND.forEach(function(k){window.addEventListener(k,hand,{capture:true,passive:true});});
+    settle();
+    if(window.ResizeObserver){ro=new ResizeObserver(settle);ro.observe(document.body);end=setTimeout(function(){if(ro){ro.disconnect();ro=null;}},5000);}
+  }
+  window.addEventListener('pagehide',function(){
+    try{if(one('.sec-hit.read'))sessionStorage.setItem('wd.sec',JSON.stringify({p:location.pathname,y:Math.round(scrollY)}));}catch(_){}
+  });
   function arrive(){
     var h=location.hash,d;
+    if(h.indexOf('#sec-')===0){try{d=decodeURIComponent(h.slice(1));}catch(_){d=h.slice(1);}toSec(d);return;}
+    unmark();
+    if(!h&&history.state&&history.state.sec){toSec(history.state.sec,true);return;}
     if(h==='#iset')openSet();
     else if(h==='#summary'){if(!(cur&&cur.node.contains(document.getElementById('summary'))))openSummary();}
     else if((d=h.match(/^#((?:log|round)\d+)$/))&&(d=document.getElementById(d[1])))reveal(d);
@@ -138,11 +221,12 @@
   /* ── 본문 「모두 보기」·「접기」 — 세 줄을 넘지 않으면 라벨이 없다 ── */
   var tog=one('.pane.view>.bodytog'),clip=one('.pane.view>.id-clip');
   function fit(){
-    var on=tog.checked;
+    var on=tog.checked,y=scrollY;
     if(!clip.clientWidth)return;                  /* 고치는 중이라 안 보인다 */
     tog.checked=false;
     tog.parentNode.classList.toggle('idh-fit',clip.scrollHeight<=clip.clientHeight+1);
     tog.checked=on;
+    if(on&&scrollY!==y)scrollTo(0,y);             /* 펴 둔 본문을 접어 재는 동안 쪽이 짧아져 굴린 자리가 잘린다 */
   }
   if(tog&&clip){
     fit();

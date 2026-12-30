@@ -88,8 +88,8 @@ def test_why_covers_exactly_the_asked_keys():
     sets = [keys for _name, _text, keys in fb.WHY]
     union = frozenset().union(*sets)
     assert union == set(teamset_notes.ASK)
-    assert sum(len(s) for s in sets) == len(union) == 48
-    assert [len(s) for s in sets] == [9, 3, 3, 17, 5, 7, 4]
+    assert sum(len(s) for s in sets) == len(union) == 56
+    assert [len(s) for s in sets] == [9, 3, 9, 17, 5, 9, 4]
 
 
 def test_why_texts():
@@ -110,7 +110,8 @@ def test_why_texts():
 # ---- 2. 못 담는 칸 ----
 
 def test_plain_cells_are_open():
-    assert len(teamset_notes.PLAIN) == 129
+    """칸 수는 박지 않는다(이슈 #20800) — 새 칸이 `ASK`·`PLAIN` 한 곳에 드는지는 `test_teamset_notes` 가, `ASK` 에서 빠지는지는 그 수가 잡는다."""
+    assert teamset_notes.PLAIN
     for key in teamset_notes.PLAIN:
         assert fb.locked_why("spec", key) == "", key
 

@@ -31,6 +31,7 @@ TEMP_NAME = secretary_ledger.TEMP_NAME
 PATH = "/secretary"
 STATE_PATH = "/secretary/state"
 PICK_TITLE = "대화 고르기"
+VOICE_HINT = "고르면 그 대화에서 녹음을 시작한다"
 REFRESH_S = 30                       # 고르기 화면이 스스로 새로 그리는 간격(결정 37)
 TAIL_MAX = 40                        # 꼬리(마지막으로 읽은 사람 글) 글자 수
 
@@ -383,17 +384,18 @@ def _row_html(href, dot, first, second):
             f'<span class="sec-t"><b>{ui.esc(first)}</b><span class="meta">{ui.esc(second)}</span></span></a>')
 
 
-def _rows(b):
-    now = b["at"]
+def _rows(b, voice=False):
+    """조수와 임시 조수 줄. `voice` 면 대화 주소에 `voice=1` 을 잇는다(시작 화면에는 녹음할 대화가 없다)."""
+    now, q = b["at"], "?voice=1" if voice else ""
     out = []
     if not b["secs"]:
         out.append(_row_html(secretary.PAGE_PATH, "mk open", f"{NAME} · 시작 전", "누르면 시작 화면"))
     for sec in b["secs"]:                       # 조수마다 한 줄, 저장소 이름이 첫 낱말(이슈 #20243)
         second = " · ".join(x for x in (sec["word"], _ago(sec["since"], now), sec["tail"]) if x)
-        out.append(_row_html(sec["url"], DOT[sec["word"]], f"{sec['label']} {NAME}", second))
+        out.append(_row_html(sec["url"] + q, DOT[sec["word"]], f"{sec['label']} {NAME}", second))
     for t in b["temps"]:
         second = " · ".join(x for x in (t["word"], _ago(t["since"], now), f"{TEMP_NAME}, {t['given']} 맡김") if x)
-        out.append(_row_html(t["url"], DOT[t["word"]], t["ask"], second))
+        out.append(_row_html(t["url"] + q, DOT[t["word"]], t["ask"], second))
     return "".join(out)
 
 
@@ -423,13 +425,16 @@ _PICK_CSS = (".sec-pick{display:flex;flex-direction:column;gap:0;padding:0}"
              ".sec-row:hover{background:var(--hover,rgba(127,127,127,.08))}"
              ".sec-t{display:flex;flex-direction:column;min-width:0}"
              ".sec-t b,.sec-t .meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+             ".sec-voice{margin:0 0 12px}"
              ".sec-give{margin-top:12px}.sec-h{font-size:calc(14px * var(--uz, 1));margin:0 0 8px}"
              ".sec-give textarea{width:100%;box-sizing:border-box}")
 
 
-def render_pick(token, b):
+def render_pick(token, b, voice=False):
     """GET /secretary 의 고르기 화면(결정 37) — 제목 「대화 고르기」, 결정 19·20 의 줄과 결정 22·23 의 맡기는 칸, 보통 화면
-    머리와 하단 줄, 30초마다 새로 그린다. `b` 는 `board` 의 값이다."""
-    body = (f"<style>{ui.FIELD_CSS}{_PICK_CSS}</style>"
-            f'<div class="card sec-pick" role="list">{_rows(b)}</div>{_give_form(token, b)}')
+    머리와 하단 줄, 30초마다 새로 그린다. `b` 는 `board` 의 값이다. `voice` 는 바로가기 「음성 메시지 — 조수」로 온 것이다(이슈 #20347) —
+    고른 대화가 녹음을 시작한다."""
+    hint = f'<p class="meta sec-voice">{ui.esc(VOICE_HINT)}</p>' if voice else ""
+    body = (f"<style>{ui.FIELD_CSS}{_PICK_CSS}</style>{hint}"
+            f'<div class="card sec-pick" role="list">{_rows(b, voice)}</div>{_give_form(token, b)}')
     return ui.page(PICK_TITLE, body, active="/issues", refresh=REFRESH_S)

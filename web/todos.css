@@ -5,7 +5,7 @@
 @media (pointer:coarse){.td{--td-ctl:44px}}
 .td .msr{font-size:calc(20px * var(--uz, 1))}
 .td .num{font-variant-numeric:tabular-nums}
-.td .k-todo,.td .k-mine{color:var(--muted)}
+.td .k-own,.td .k-todo,.td .k-mine{color:var(--muted)}
 .td-at{margin:0 0 4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 
 /* 갈래 띠 — 툴바(높이 = 행 높이). 남은 갈래 칩을 갈래 순서대로 먼저, 0건 한 덩어리, 접어 둔 것은 끝(판단 17) */
@@ -81,8 +81,8 @@
 .td-empty{margin-top:16px;padding:24px 16px;background:var(--surface);border:1px solid var(--border);border-radius:8px}
 .td-empty[hidden]{display:none}
 .td-empty p{margin:0 0 12px}
-.td-is-empty #td-todo .td-gh{display:none}
-.td-is-empty #td-todo .td-done{border-top:0}
+.td-is-empty .td-sec .td-gh{display:none}
+.td-is-empty .td-sec>.td-done:first-of-type{border-top:0}
 .td-is-empty #td-todo:not(:has(.td-done)){display:none}
 
 /* 묶음 끝 줄(접는 줄)·조각 자리·끝낸 할 일 접이 */
@@ -96,6 +96,11 @@ details.td-done>summary{display:flex;align-items:center;gap:8px;height:var(--td-
 details.td-done>summary::-webkit-details-marker{display:none}
 details.td-done>summary .td-chev{display:inline-flex;transition:transform var(--t-med) var(--ease-std)}
 details.td-done[open]>summary .td-chev{transform:rotate(180deg)}
+/* 접은 줄(이슈 #20787) — 앞의 수에 안 드는 줄. 접이 안의 행은 앞 행과 같은 꼴이고, 머리는 띠 아래에 선다 */
+.td-old{scroll-margin-top:56px}
+.td-old>summary>span:not(.td-chev){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.td-old>summary .td-n{font-weight:600}
+.td-old:not([open])>.td-rows{display:none}
 .td-drow{display:grid;grid-template-columns:minmax(0,1fr) 160px auto;gap:0 16px;align-items:center;min-height:var(--td-row);
   padding:0 16px;border-top:1px solid var(--border);color:var(--muted)}
 .td-drow .td-dt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -63,7 +63,7 @@ def supervise(name, again, never, cwd, argv):
             pass
         rc = p.wait()
         print(f"[units] {name} 끝 {rc}", flush=True)
-        if stop or not again or rc == never:
+        if stop or not again or rc in never:
             break
         time.sleep(2)
     os.unlink(os.path.join(TOP, name))
@@ -269,7 +269,7 @@ def boot():
 if __name__ == "__main__":
     what, *rest = sys.argv[1:]
     if what == "supervise":
-        supervise(rest[0], rest[1] == "True", int(rest[2]), rest[3], rest[4:])
+        supervise(rest[0], rest[1] == "True", set(map(int, rest[2].split())), rest[3], rest[4:])
     elif what == "listening":
         listening(*rest)
     elif what == "boot":

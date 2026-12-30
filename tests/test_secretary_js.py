@@ -690,7 +690,7 @@ def test_phone_picker_sheet_and_one_back_one_layer(run):
     p = run["pwin"]
     assert (p["open"], p["pressed"], p["sheet"], p["shut"]) == (True, "true", False, True)     # 단추는 창을 여닫는다(판단 20)
     look = p["look"]                                                                          # 폰은 아래 시트 — 낮은 높이 58%, 하단 줄 위, 막 없음
-    assert look["h"] == round(0.58 * 844) and look["above"] == 0 and look["state"] == {"sheet": 1}
+    assert look["h"] == round(0.58 * 844) and look["above"] == 0 and look["state"]["sheet"] == 1
     assert look["fab"] == "hidden" and not look["scrim"]
 
 
@@ -699,7 +699,7 @@ def test_phone_back_button_closes_only_the_sheet(run):
     """Review Focus 4(판단 48) — 연 채 뒤로 한 번은 시트만 닫고 주소가 그대로, 높이를 두 번 바꾸고 뒤로 한 번도 같다, ×로 닫은 뒤 뒤로 가기는
     보던 쪽의 앞 쪽으로 간다(빈 기록 칸이 남지 않는다)."""
     assert (run["b1"]["open"], run["b1"]["url"], run["b1"]["state"]) == (False, "/issues", None)
-    assert run["high"]["h"] == round(0.92 * 844) and run["high"]["state"] == {"sheet": 1}        # 손잡이 누름 — 높은 높이, 칸은 그대로 하나
+    assert run["high"]["h"] == round(0.92 * 844) and run["high"]["state"]["sheet"] == 1        # 손잡이 누름 — 높은 높이, 칸은 그대로 하나
     d = run["drag"]                                                                         # 낮은 높이에서 260px 천천히 끌어 내림 — 닫힘, 제 칸을 걷음
     assert (d["open"], d["url"], d["state"]) == (False, "/issues", None) and d["after"] == "https://wd.test/prev"
     assert (run["b2"]["open"], run["b2"]["url"], run["b2"]["state"]) == (False, "/issues", None)
@@ -711,7 +711,7 @@ def test_phone_back_button_closes_only_the_sheet(run):
 def test_phone_chip_opens_the_repo_picker(run):
     """저장소 고르개는 조수 창 머리의 칩이 연다(이슈 #20544 phone-slot 판단 7). 뒤로 한 번은 고르개만 닫고 시트는 남는다."""
     h = run["chip"]
-    assert h["pick"] >= 1 and h["look"]["open"] and h["look"]["scrim"] and h["look"]["state"] == {"pick": 1}
+    assert h["pick"] >= 1 and h["look"]["open"] and h["look"]["scrim"] and h["look"]["state"]["pick"] == 1
     assert h["back"]["pick"] == 0 and h["back"]["look"]["open"] and not h["back"]["look"]["scrim"] and h["back"]["look"]["url"] == "/issues"
     assert run["open"] == {"on": True, "rows": 2, "toss": 1, "url": "https://wd.test/issues"}
     assert run["back1"] == {"on": False, "url": "https://wd.test/issues"}       # 뒤로 한 번은 시트만

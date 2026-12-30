@@ -473,17 +473,22 @@ def _settle_quietly(conn, old, new):
 
 
 def _move_launch(conn, old, new):
-    """방향과 승인(`launchmode.move`), 비밀값 카드(`secretask.move`, 이슈 #20726)를 새 번호로 — `_settle_quietly` 처럼 깨져도 올리기를 막지 않는다. 못 옮긴 승인은 없는
+    """방향과 승인(`launchmode.move`), 비밀값 카드(`secretask.move`, 이슈 #20726), 묻지 않고 정한 기록(`settle.move`, 이슈 #20794)을
+    새 번호로 — `_settle_quietly` 처럼 깨져도 올리기를 막지 않는다. 못 옮긴 승인은 없는
     것이 되어 머지 등록이 다시 묻는다. 갓 봉한 이슈는 동기화 바퀴가 다시 맞춘다."""
     import launchmode  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
     import secretask
+    import settle
     try:
         dids = [r[0] for r in conn.execute("SELECT did FROM launch_ask WHERE issue_id=?1 UNION SELECT did FROM launch_ok"
-                                           " WHERE issue_id=?1 UNION SELECT did FROM secret_ask WHERE issue_id=?1", (old,))]
+                                           " WHERE issue_id=?1 UNION SELECT did FROM secret_ask WHERE issue_id=?1"
+                                           " UNION SELECT did FROM settled WHERE issue_id=?1"
+                                           " UNION SELECT flip_did FROM settled WHERE flip_did IS NOT NULL", (old,))]
         pairs = {d: _mapped(conn, "decision", d) for d in dids}
         did_map = {d: int(m) for d, m in pairs.items() if m is not None}
         launchmode.move(conn, old, new, did_map)
         secretask.move(conn, old, new, did_map)
+        settle.move(conn, old, new, did_map)
     except sqlite3.Error as e:
         if conn.in_transaction:
             conn.rollback()
@@ -674,7 +679,8 @@ def rebind_after_promote(conn, old, new):
     복사한 bg 목록. 나머지 칸(이름·세션 id·발사 옵션·사람 칸·시작 시각)은 그대로, `attached_at` 은 지금. 새 번호에 같은
     bg 행이 이미 있으면 건너뛴다(멱등). 옛 행은 그대로 둔다. `issue_session` 은 서버로 가지 않는 로컬 표다. 팀원 요청 기다림 줄
     (`ask_wait`)은 복사가 아니라 새 번호로 옮긴다(`askcopy.wait_move`). 다른 PC 로 옮긴 뒤 아직 안 뜬 이슈면 옮긴 행도 복사하고(답에는 안 든다) 옮기기 장부를 옮긴다 —
-    작업 폴더가 어느 PC 에 있는지 그 행만 안다(`sessguard._went`). 다른 PC 를 기다리며 맡겨 둔 것(`_move_parked`)과 떴는지 모르는 띄우기(`_move_asks`)도 옮긴다. 커밋한다."""
+    작업 폴더가 어느 PC 에 있는지 그 행만 안다(`sessguard._went`). 다른 PC 를 기다리며 맡겨 둔 것(`_move_parked`)과 떴는지 모르는 띄우기(`_move_asks`)도 옮긴다. DB 밖의
+    쓰던 글(`talkdraft.follow`)도 따라간다. 커밋한다."""
     import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
     cols = [r[1] for r in conn.execute("PRAGMA table_info(issue_session)")
             if r[1] not in ("id", "issue_id", "origin", "attached_at")]
@@ -698,9 +704,13 @@ def rebind_after_promote(conn, old, new):
     # 옛 번호를 깨운다.
     import askcopy  # 함수 안 — 위와 같다
     askcopy.wait_move(conn, old, new)
+    import customer  # 함수 안 — 위와 같다
+    customer.moved(conn, old, new)          # 사람이 고친 고객 연결도 이 콘솔에만 있다(이슈 #20796)
     conn.commit()
     _move_asks(conn, old, new)              # 맡겨 둔 회차보다 먼저 — 그 회차를 배치가 띄우기 전에 새 번호의 가드가 서야 한다
     _move_parked(conn, old, new)
+    import talkdraft  # 함수 안 — 위와 같다
+    talkdraft.follow(old, new)              # 글 칸에 쓰던 글도 새 번호로(이슈 #20783). 못 옮겨도 던지지 않는다
     return done
 
 

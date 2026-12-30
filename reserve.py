@@ -124,9 +124,9 @@ class Room(NamedTuple):
 
 
 def room(conn, row):
-    """「계정 여유가 돌아오면」으로 건 예약, 아니면 None — `wait:acct` 를 달았고 가장 최근 `acct_wait` 사건의 `wake.room` 이 참이다.
+    """「계정 여유가 돌아오면」으로 건 예약, 아니면 None — 줄에 섰고(`tracker.LINE_TAGS`) 가장 최근 `acct_wait` 사건의 `wake.room` 이 참이다.
     엔진이 정한 때를 계정 여유에 막혀 맡긴 것(`wake.room` 없음)은 계정 여유 예약이 아니다 — 그 이슈의 예약은 원래 때다."""
-    if tracker.WAIT_ACCT_TAG not in (row["tags"] or "").split(","):
+    if not tracker.in_line(row):
         return None
     ev = conn.execute("SELECT at, detail FROM session_event WHERE issue_id=? AND kind=? ORDER BY id DESC LIMIT 1",
                       (row["id"], tracker.ACCT_WAIT_EV)).fetchone()

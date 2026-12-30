@@ -101,23 +101,23 @@ def test_record_views_follow_scope(db):
 
 
 def _revert_ids(html):
-    return {int(n) for n in re.findall(r'<div class="row-name">#(\d+)\.\d+ ', html)}
+    return {int(n) for n in re.findall(r'<li class="ev-row[^>]* data-ids="(\d+)"', html)}
 
 
 def test_reverts_follow_scope(db):
-    """되돌림 구역(자동 확정분)도 이슈 범위로 거른다 — 「되돌릴 수 있음」 보기의 행과 열림 보기의 건수 줄."""
+    """사람이 안 고른 답도 이슈 범위로 거른다 — 「세션이 정한 것」 보기의 행과 열림 보기의 건수 줄."""
     conn, i, d = db
     for k in ("a", "b"):
         tracker.answer_decision(conn, d[k], answer="가", answer_opt=1, by="default-auto")
     conn.commit()
     assert _revert_ids(decisions.render_page("tok", {"f": ["revert"]})) == {i["a"], i["b"]}
-    assert "사람이 안 고른 확정 2건" in decisions.render_page("tok", {})
+    assert "세션이 정한 것 2건" in decisions.render_page("tok", {})
     ui.set_scope("claude", None)
     assert _revert_ids(decisions.render_page("tok", {"f": ["revert"]})) == {i["b"]}
-    assert "사람이 안 고른 확정 1건" in decisions.render_page("tok", {})
+    assert "세션이 정한 것 1건" in decisions.render_page("tok", {})
     ui.set_scope("", None)
     assert _revert_ids(decisions.render_page("tok", {"f": ["revert"]})) == set()
-    assert "사람이 안 고른 확정" not in decisions.render_page("tok", {})
+    assert "?f=revert\">세션이 정한 것 " not in decisions.render_page("tok", {})
 
 
 def test_question_cards_and_perms_follow_scope(db, monkeypatch):

@@ -541,7 +541,9 @@ def test_preview_serves_html_for_the_browser_while_raw_still_downloads(repo):
     _commit(path, "html2", **{"site/q.html": "<h1>hi</h1>"})
     r = codeview.handle("/code/edge/main/preview/site/q.html", {})
     assert r.code == 200 and r.ctype == "text/html; charset=utf-8"
-    assert r.body == b"<h1>hi</h1>"
+    # 격리 문서의 저장소 대역이 앞에 붙는다(이슈 #20827) — 문서 자체와 다른 형식은 그대로다
+    import showroute
+    assert r.body == showroute.STORE_TAG + b"<h1>hi</h1>"
     assert not any(k == "Content-Disposition" for k, _v in r.headers)
     # raw 는 그대로 내려받기다 — 두 라우트가 갈린 채여야 한다(#368 은 raw 를 바꾸지 않는다).
     raw = codeview.handle("/code/edge/main/raw/site/q.html", {})

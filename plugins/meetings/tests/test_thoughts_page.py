@@ -1,4 +1,4 @@
-"""「녹음한 생각」 화면(`thoughts_page`, 이슈 #20744)의 서버 몫 — 목록, 보기, 필터, 쪽, 소리, 단추의 답. 자리는 `isolate.py` 가 tmp 로 돌린다."""
+"""「아이디어」 화면(`thoughts_page`, 이슈 #20744)의 서버 몫 — 목록, 보기, 필터, 쪽, 소리, 단추의 답. 자리는 `isolate.py` 가 tmp 로 돌린다."""
 import hashlib
 import json
 import os
@@ -91,7 +91,9 @@ def test_list_mixes_done_and_pending_by_time():
     assert "차례를 기다린다" in row(html, b) and re.search(r"받는 중 (49|50)%", row(html, d)) and "글로 옮기는 중" in row(html, e)
     assert "1분 12초" in row(html, c) and "22:14" in row(html, c)
     assert f'/thoughts/{b}/audio"' in row(html, b) and "<audio" not in row(html, d)      # 다 받기 전에는 들을 것이 없다
-    assert 'data-pick="1"' in row(html, a) and 'data-pick="0"' in row(html, b) and "disabled" in row(html, b)
+    # 글이 안 된 것도 지우려고 고른다(이슈 #20838). 받는 중인 것만 못 고른다
+    assert 'data-pick="1"' in row(html, a) and 'data-pick="1"' in row(html, b) and "disabled" not in row(html, b)
+    assert 'data-pick="0"' in row(html, d) and "disabled" in row(html, d)
 
 
 def test_a_recording_in_both_places_is_listed_once():
@@ -233,7 +235,27 @@ def test_at_opens_the_page_that_holds_the_row():
 def test_day_header_lists_the_whole_day_across_pages():
     ids = [thought(f"생각 {n}", time.strftime("%y%m%d_%H%M%S", time.localtime(NOW - 600 * n))) for n in range(60)]
     raw = re.search(r"data-ids='([^']*)'", draw()).group(1)
-    assert [i for i, _when, _at in json.loads(raw)] == ids and json.loads(raw)[0][1:] == ["16:22", int(NOW)]
+    assert [i for i, *_ in json.loads(raw)] == ids and json.loads(raw)[0][1:] == ["16:22", int(NOW), 1]
+
+
+def test_day_header_counts_what_can_be_deleted_too():
+    """하루 모두는 지울 수 있는 것 전부다 — 끝의 수가 글이 된 것(「정리」가 읽는 것)을 가른다. 받는 중인 것은 뺀다."""
+    a, b = thought("생각", "261226_143200"), pending("261226_120000", "failed", why="empty")
+    pending("261226_150000", "receiving", n=1)
+    got = json.loads(re.search(r"data-ids='([^']*)'", draw()).group(1))
+    assert [(i[0], i[3]) for i in got] == [(a, 1), (b, 0)]
+
+
+def test_only_shows_the_asked_recordings():
+    """지우기를 청한 카드의 「볼 것」이 오는 보기 — 그 녹음만 서고, 이미 없는 것은 수로 말한다. 꼴이 아닌 값은 못 본 것으로 친다."""
+    a, b, c = thought("하나", "261226_143200"), thought("둘", "261225_143200"), pending("261224_120000", "failed", why="empty")
+    html = draw(only=f"{a[:12]},{c[:12]},{'0' * 12}", view="todo", q="없는 말")
+    assert rows(html) == [a, c] and "고른 녹음 <b>2건</b>만 보인다 · 1건은 이미 없다" in html
+    assert "wf-bar" not in html[html.index('id="th"'):html.index("data-th-list")] and f'data-only="{a[:12]},{c[:12]},{"0" * 12}"' in html
+    assert 'data-fab-pact="pick"' in html and 'data-fab-pact="find"' not in html
+    gone = draw(only="0" * 12)
+    assert "이 녹음은 이미 지웠다" in gone and 'data-empty="1"' in gone         # 열어 둔 화면이 못 읽은 것으로 보지 않는다
+    assert rows(draw(only="<b>,abc")) == [a, b, c]
 
 
 def test_empty_and_unreadable(monkeypatch):
@@ -379,6 +401,42 @@ def test_delete_asks_and_removes(live):
     assert call(f"{live}/thoughts/{rid}/delete", {})[1]["Location"] == "/thoughts"        # 이미 없으면 목록일 뿐이다
     getting = pending("261226_160000", "receiving")
     assert "/delete" not in row(draw(), getting) and "다 받은 뒤에 지울 수 있다" in row(draw(), getting)
+
+
+def test_open_row_has_a_visible_delete_that_shares_the_form():
+    a, b, c = thought("생각"), pending("261226_120000", "failed", why="empty"), pending("261226_160000", "receiving", n=1)
+    html = draw()
+    for rid in (a, b):
+        r = row(html, rid)
+        assert re.search(rf'<div class="th-pl">.*<button type="submit" form="del-{rid}" class="th-lk th-rm"[^>]*>지우기</button></div>', r)
+        assert r.count(f'id="del-{rid}"') == 1 and r.count("return confirm(") == 1
+    assert "th-rm" not in row(html, c)
+
+
+def test_many_are_deleted_at_once(live, monkeypatch):
+    a, b, keep = thought("하나"), thought("둘", "261226_120000"), thought("셋", "261226_110000")
+    bad, getting = pending("261226_100000", "failed", why="empty"), pending("261226_160000", "receiving", n=1)
+    gone = "f" * 32
+    code, _h, body = call(f"{live}/thoughts/delete", {"pick": [a, b, bad, getting, gone, a]})
+    assert (code, json.loads(body)) == (200, {"done": [a, b, bad, gone], "left": [getting]})
+    assert rows(draw()) == [getting, keep] and thoughts.audio_file(a) is None
+    assert call(f"{live}/thoughts/delete", {})[0] == 409
+
+    def boom(rid, inbox):
+        raise PermissionError(13, "비밀 경로")
+    monkeypatch.setattr(thoughts, "delete", boom)
+    code, _h, body = call(f"{live}/thoughts/delete", {"pick": keep})
+    assert json.loads(body) == {"done": [], "left": [keep]} and "비밀" not in body.decode()
+
+
+def test_a_session_cannot_press_the_screen_delete(live):
+    """`bin/console post` 로 치는 세션은 승인 카드를 건너뛰지 못한다(이슈 #20838)."""
+    rid = thought("생각")
+    me = {"X-Watchdog-Caller": "session"}
+    code, _h, body = call(f"{live}/thoughts/delete", {"pick": rid}, me)
+    assert code == 403 and "--approve thoughts" in json.loads(body)["message"]
+    code, _h, body = call(f"{live}/thoughts/{rid}/delete", {}, me)
+    assert code == 403 and "--approve thoughts" in body.decode() and thoughts.load_meta(rid)
 
 
 def test_again_queues_and_stays_in_place(live):

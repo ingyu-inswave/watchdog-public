@@ -43,6 +43,10 @@
     return function () { clearTimeout(t); };
   }
   /* 덧붙이기·새로 시작의 보내기 열쇠 — 같은 내용(`sig`)을 다시 보내면 앞 열쇠를 쓴다(답이 유실돼 사람이 다시 눌러도 서버가 한 번만 한다), 내용이 바뀌었으면 새로 짓는다 */
+  /* 실린 파일의 신원들 — 답을 기다리는 사이 미리 올라가 자리(`files` → `kf`)가 바뀐 파일도 같은 파일이다. `src` 는 web/sessionchat.js `srcOf` 의 꼴이다 */
+  function sameFiles(p) {
+    return p.files.map(function (f) { return [f.name, f.size, f.lastModified].join('|'); }).concat(p.kf.map(function (f) { return f.src || String(f.id); })).sort().join('\u0002');
+  }
   function sendKey(prev, sig, mk) { return prev && prev.sig === sig ? prev : { sig: sig, n: mk() }; }
   /* 보관을 쉬게 하나 — `c` 는 ⋮ 메뉴의 갈래(`WDTalkMenu.cls`), `kind` 는 상태. 도는 중과 권한 요청·질문 카드가 떠 있는 동안이면 쉰다. 턴이 끝나고
      백그라운드 명령만 남은 것(`shell`), 글로 묻고 쉬는 것(이슈 #20618), 계정 한도·붙든 세션은 서버가 잰다 */
@@ -336,7 +340,7 @@
   }
 
   var API = W.wdPlainOps = { OPS: OPS, run: run, post: post, edit: edit, panel: openPanel, framed: false, send: function () {}, mirror: function () {}, undo: function () { return false; }, MSG: MSG, UNDO_MS: UNDO_MS,
-    _p: { opUrl: opUrl, refusal: refusal, archiveRests: archiveRests, seenKey: seenKey, undoLeft: undoLeft, keepLeft: keepLeft, became: became, retitle: retitle, undoGoes: undoGoes, sendKey: sendKey, guard: guard, roomParts: roomParts } };
+    _p: { opUrl: opUrl, refusal: refusal, archiveRests: archiveRests, seenKey: seenKey, undoLeft: undoLeft, keepLeft: keepLeft, became: became, retitle: retitle, undoGoes: undoGoes, sendKey: sendKey, sameFiles: sameFiles, guard: guard, roomParts: roomParts } };
 
   /* 칸 문서 `w` 의 Esc 가운데 그 문서의 층들이 안 먹은 것만 `send('esc')` */
   function escKey(w, send) {
@@ -711,17 +715,22 @@
       var d = frag(), p = api.parts(), fd = new FormData(), url = form.getAttribute('action'), sched = !d.card;
       if (going) return;
       if (!p.text.trim() && !p.files.length && !p.kf.length) { ctx.note('보낼 글이나 파일이 없다', { bad: true }); return; }
+      if (api.hasty && api.hasty()) return;             /* 다른 기기에만 있는 첨부가 있다 — 한 줄이 섰다(이슈 #20783) */
       if (api.lock && !api.lock(true)) { ctx.note('앞서 누른 것의 답을 기다리는 중이다', { bad: true }); return; }      /* 글 칸의 글이 다른 길로 나가는 중이다(이슈 #20705) */
       fd.append('token', ctx.token); fd.append('text', p.text);
       p.files.forEach(function (f) { fd.append(sched ? 'img' : 'files', f, f.name || 'image.png'); });
       if (sched) {
         roomParts(p, d.sid).forEach(function (x) { fd.append(x[0], x[1]); });
+        if (api.press) api.press(fd, p);
       } else {
         url = opUrl(ctx.url, d.card === 'gone' ? 'restart' : 'add'); if (d.later === '1') fd.append('hold', '1');
         /* 열쇠 — 못 받은 답을 사람이 다시 눌러도 서버가 한 번만 하게. 같은 내용이면 앞 열쇠를 쓴다 */
-        sentKey = sendKey(sentKey, [url, d.later, p.text, p.files.map(function (f) { return (f.name || '') + ':' + f.size + ':' + f.lastModified; }).join(), p.kf.map(function (f) { return f.id; }).join()].join('\u0001'),
+        sentKey = sendKey(sentKey, [url, d.later, p.text, sameFiles(p)].join('\u0001'),
           function () { return W.crypto && W.crypto.randomUUID ? W.crypto.randomUUID() : 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); });
         fd.append('nonce', sentKey.n);
+        if (p.kf.length) fd.append('fids', p.kf.map(function (f) { return f.id; }).join(','));
+        /* 초안의 표(이슈 #20783) — 앞 열쇠를 다시 쓰면 누름도 앞의 것이다 */
+        if (api.press) { api.press(fd, p, sentKey.f); sentKey.f = p.dr && p.dr.fields; }
       }
       going = true;
       root.classList.add('pc-going');
@@ -732,7 +741,10 @@
         going = false;
         root.classList.remove('pc-going');
         if (api.lock) api.lock(false);
-        if (r.status === 200 && (r.j.ok || r.j.fail_kind)) { sentKey = null; api.clearSent(p); changed(); } else ctx.note(refusal(r) + '. 글은 글 칸에 그대로 있다', { bad: true });
+        if (r.status === 200 && (r.j.ok || r.j.fail_kind)) { sentKey = null; api.clearSent(p); changed(); } else {
+          if (api.unsent) api.unsent(p, r);
+          ctx.note(refusal(r) + (r.j.spent ? '' : '. 글은 글 칸에 그대로 있다'), { bad: true });
+        }
         api.refresh();
       });
     }

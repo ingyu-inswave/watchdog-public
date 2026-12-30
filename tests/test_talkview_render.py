@@ -779,8 +779,12 @@ def test_flow_root_carries_both_input_notices(tmp_path, monkeypatch):
     assert re.fullmatch(r"2회차는 (\d\d:\d\d 에 )?꺼졌다 — 보내면 이어 띄운다 · Ctrl\+Enter 로 보낸다", ph), ph
     assert 'data-ph-n="보내면 이어 띄운다"' in h
     code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[])
-    assert code == 200 and 'data-lock="expired"' in h
-    assert 'data-ph="1회차는 보관 기간이 지나 이어 띄울 수 없다"' in h and 'data-ph-n="보관 기간이 지났다"' in h
+    # 이어 띄울 수 없는 회차 — 글 칸은 열려 있고 보내면 새 회차가 뜬다(이슈 #20808)
+    assert code == 200 and 'data-lock=""' in h and 'data-block="gone"' in h
+    assert 'data-round="1회차는 대화 기록의 보관 기간이 지나 이어 띄울 수 없다. 보내면 3회차가 새로 뜬다"' in h
+    assert 'data-ph="보내면 3회차를 띄운다"' in h and 'data-ph-n="보내면 3회차를 띄운다"' in h
+    code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=None)      # 산 세션을 모르면 예전 잠금 그대로다
+    assert 'data-lock="expired"' in h and 'data-ph="1회차는 보관 기간이 지나 이어 띄울 수 없다"' in h
 
 
 def _sc_form(page):
@@ -842,7 +846,9 @@ def test_now_line_is_hidden_only_when_ended():
                      "#sessionchat.talk.dc-on>.sc-dockwrap>.sc-midslot:has(.cq)",
                      "#sessionchat.talk.kbd .now .d",
                      "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest],.pcm-tk))",
-                     "#sessionchat.talk:has(>.sc-body .sa-one)>.sc-dockwrap>.sc-midslot:has(.now.two[data-kind=busy]):not(:has(.cq,[data-act=reload]))"]
+                     "#sessionchat.talk:has(>.sc-body .sa-one)>.sc-dockwrap>.sc-midslot:has(.now.two[data-kind=busy]):not(:has(.cq,[data-act=reload]))",
+                     # 음성 대화 동안(이슈 #20349 판단 59)은 모드 줄이 세션 상태를 말해 지금 줄을 접는다 — 질문·권한 카드(`.cq`)는 남는다
+                     "#sessionchat.talk.tk-loop .sc-midslot .now"]
     conn = tracker.connect()
     iid = tracker.create(conn, "지금 줄", size="S")
     ths = [_th(1, "launch")]
@@ -1372,7 +1378,7 @@ def test_flow_signal_is_there_even_without_a_session():
     assert 'data-lock="none"' in h and _sig(h)[1] == dict(empty, kind="none")
     s1, _b1 = tk.session(conn, iid, 0, n=1)                  # 기록 없음 — 보관 지난 회차
     _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[])
-    assert 'data-lock="expired"' in h and _sig(h)[1] == dict(empty, kind="gone")
+    assert "data-round=" in h and _sig(h)[1] == dict(empty, kind="gone")
 
 
 # ── 상태 점(#20026) ───────────────────────────────────────────────────────

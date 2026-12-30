@@ -280,6 +280,10 @@ SESSIONCHAT_JS = _web_based("sessionchat.js")
 # `SESSIONCHAT_JS` 가 묶을 때 `WDSent.bind` 를 부르니 그 앞에 인라인으로 싣는다. 주소는 묶는 쪽이 줘 `_web` 이다.
 SENTACT_JS = _web("sentact.js")
 
+# 쓰던 글을 기기 사이에 잇기(이슈 #20783) — `window.WDDraft`: 두 글을 합치는 순수 규칙과 관제소의 초안 자리(`talkdraft`)와 맞추는 손.
+# `SESSIONCHAT_JS` 가 묶을 때 `WDDraft.bind` 를 부르니 그 앞에 인라인으로 싣는다. 주소는 묶는 쪽이 줘 `_web` 이다.
+DRAFTSYNC_JS = _web("draftsync.js")
+
 # 대화 화면의 「작업 중」 판정(이슈 #20026) — `window.WDBusy`: 판정·부제 글·점 클래스의 순수 함수. `SESSIONCHAT_JS` 가 묶을 때 읽으니
 # 그 **앞**에 인라인으로 싣는다. 주소를 안 지어 `_web` 이다.
 BUSY_JS = _web("busy.js")
@@ -358,7 +362,7 @@ MADELIST_JS = _web("madelist.js")
 # 상세 시트(web/sheet.js `esqSheet`)에 `/issues/<id>/peek` 조각을 싣고, 이전·다음(꺾쇠·j/k·↑↓·시트 가로 밀기·바닥 단추)을 지금 거른
 # 목록 차례로 넘긴다. `MADELIST_JS` 의 `window._mvMore` 로 받은 끝을 넘는다. `ISSUEFIND_JS` 뒤. 주소는 뿌리 `data-mv-src` 에서 읽어 `_web`.
 MADE_JS = _web("made.js")
-# 이슈 화면 탭 줄(이슈 #20619) — `tabrow.js` 는 `flow.js` 를 안 싣는 쪽(만든 순·사슬·스카이라인)의 탭 줄 맞춤과
+# 이슈 화면 탭 줄(이슈 #20619) — `tabrow.js` 는 `flow.js` 를 안 싣는 쪽(만든 순·사슬·스카이라인·최근 2주)의 탭 줄 맞춤과
 # ← →
 TABROW_JS = _web("tabrow.js")
 
@@ -823,8 +827,8 @@ SUBNAV = {
                 # 팀원 요청(이슈 #20494 판 2)은 결정 뒤다 — 결정이 묻는 입구라면 이쪽은 팀원에게 물은 것의 출구다.
                 # 합류 안 한 관제소에서는 화면이 합류 안내 한 줄이다(칸은 그대로 — 메뉴는 합류를 모른다). 공장 글자는 없다(아래 `HOTKEY_DEFAULTS`).
                 ("/asks", "팀원 요청", "forum"),
-                # 이슈 스카이라인(`/skyline`, #20328 판 2)은 메뉴 칸이 없다 — 이슈 화면 제목 줄의 셋째 탭(「작업 · 내가 할 일 · 스카이라인」,
-                # `flow_view.tabs_html`)이 하나뿐인 입구다(사용자 눈 점검 답 「이슈 화면 안에 탭으로」).
+                # 이슈 스카이라인(`/skyline`, #20328 판 2)과 「최근 2주」(`/river`, #20806)는 메뉴 칸이 없다 — 이슈 화면 제목 줄의 탭
+                # (`flow_view.tabs_html`)이 하나뿐인 입구다(사용자 눈 점검 답 「이슈 화면 안에 탭으로」).
                 ("/merge", "머지 큐", "account_tree"),
                 # 관전(`/live`)은 **코드 바로 뒤**다. 인접 계약이 이미 자리를
                 # 정해 둔다 — 머지 큐·코드(판정이 접히며 머지 큐의 짝이 코드로
@@ -885,6 +889,7 @@ GROUP.update({path: group for group, items in SUBNAV.items()
               for path, _label, _ic in items})
 # 메뉴 칸이 없는 화면의 켜짐 묶음(이슈 #2348 판 2) — 프로젝트 화면은 이슈 묶음을 켠다.
 GROUP["/projects"] = "/issues"
+GROUP["/customers"] = "/issues"     # 고객 하나의 화면(이슈 #20796)
 # 토큰 사용량(`/usage`, 이슈 #20436)도 메뉴 칸이 없다 — 켜지는 칸은 `usage_page.home()` 이 고르고(Claude 계정, 없으면 대시보드) 묶음은 시스템이다.
 GROUP["/usage"] = "/infra"
 
@@ -1214,9 +1219,10 @@ def popout_name(path):
         return "wd-talk-" + re.search(r"\d+", path).group(0)
     key = desk.screen_key(path, [p for p, _l, _i in desk.menu_rows()])
     if key == "issue":
-        m = re.match(r"/issues/(\d+)", path)
+        m = re.fullmatch(r"/issues/(\d+)", path)
         if m:
             return "wd-pop-i" + m.group(1)
+        key = None          # 이슈 둘레(#20806) — 이슈의 창과 같은 이름이면 하나가 다른 하나를 바꿔 싣는다
     return "wd-pop-" + re.sub(r"[^A-Za-z0-9]+", "-", key or path).strip("-")
 
 
@@ -1410,18 +1416,18 @@ def with_peek(href):
 
 
 # ── 잠시 보기 띠·따라가지 않는 화면 줄(이슈 #20179 판 4 작업 8 — r1 판단 24·26·47·48·49, r2 판단 66·67·72·81) ─────────────
-# 따라가는 셋 — 본문이 보는 저장소로 걸러지는 화면. `web/scope.js` 의 `FOLLOW` 와 같은 셋이다(시험이 맞춘다).
+# 따라가는 화면 — 본문이 보는 저장소로 걸러지는 화면. `web/scope.js` 의 `FOLLOW` 와 같은 목록이다(시험이 맞춘다).
 SCOPE_FOLLOW = _scope.FOLLOW      # 정본은 scope(플러그인 SKIP 거절이 같이 읽는다 — `scope.check_prefix`)
 
 
 def _follow_family(path):
-    """따라가는 셋이거나 그 아래 하나를 여는 화면(이슈 정보·대화·리포트, 게이트 기록) — 잠시 보기 띠가 서는 자리(판단 48: 잠시 본 목록에서
+    """따라가는 화면이거나 그 아래 하나를 여는 화면(이슈 정보·대화·리포트, 게이트 기록) — 잠시 보기 띠가 서는 자리(판단 48: 잠시 본 목록에서
     연 이슈 정보에도 남는다)."""
     return any(path == p or path.startswith(p + "/") for p in SCOPE_FOLLOW)
 
 
 def peek_here():
-    """이 화면에 띠를 세울 잠시 보기 — `peek()` 가 있고 따라가는 셋(과 그 아래)일 때만, 아니면 None. 따라가지 않는 화면의 `?repo=` 는 본문을
+    """이 화면에 띠를 세울 잠시 보기 — `peek()` 가 있고 따라가는 화면(과 그 아래)일 때만, 아니면 None. 따라가지 않는 화면의 `?repo=` 는 본문을
     바꾸지 않아 띠가 서면 거짓말이다. 요청 밖(경로가 없다)도 None 이다."""
     p, path = peek(), request_path()
     if p is None or path is None or not _follow_family(path):
@@ -2664,6 +2670,21 @@ def set_domain(url):
             _rebuild_manifest()
 
 
+# 음성 메시지를 받을 수 있나(이슈 #20347) — 앱 바로가기가 갈린다. 받아쓰기 제공자는 플러그인이라 이 모듈의 import 뒤에 실리므로
+# `console` 이 플러그인을 실은 다음 `set_voice` 로 알린다(그 전에는 꺼짐).
+_VOICE = False
+
+
+def set_voice(on):
+    """음성 켬끔 캐시 교체 — 바뀌면 manifest 를 다시 짓는다."""
+    global _VOICE
+    on = bool(on)
+    with _PREFIX_LOCK:
+        if on != _VOICE:
+            _VOICE = on
+            _rebuild_manifest()
+
+
 def set_domain_up_source(fn):
     global _DOMAIN_UP
     _DOMAIN_UP = fn
@@ -2995,9 +3016,11 @@ FIELD_AFTER = ("/issues", "/field")
 # 대화(이슈 #20544 판단 2)도 같은 까닭으로 같은 자리를 쓴다 — 「이슈」 바로 뒤이고 기술지원이 있으면 그 앞이다. `_auto_seat` 가 기술지원을
 # 먼저 세우고 대화를 같은 자리에 세워 앞으로 민다.
 TALK_AFTER = ("/issues", "/talk")
-# 녹음한 생각(이슈 #20744)은 「회의록」 바로 뒤다 — 내 메뉴를 고른 사람에게 새 화면이 접힌 채 잊히지 않게 한다. 회의록 플러그인의 화면이라 경로를
+# 아이디어(이슈 #20744)는 「회의록」 바로 뒤다 — 내 메뉴를 고른 사람에게 새 화면이 접힌 채 잊히지 않게 한다. 회의록 플러그인의 화면이라 경로를
 # 글자로만 적는다. 플러그인을 끈 관제소에서는 `factory_names` 에 없어 서지 않는다.
 THOUGHTS_AFTER = ("/meetings", "/thoughts")
+# 이름을 바꾼 화면의 옛 이름 — 검색 창이 이것으로도 찾는다(`palette.items`, 이슈 #20838). 사람이 바꾼 이름과 달리 공장 이름이 바뀐 것이다
+WAS_NAMES = {"/thoughts": "녹음한 생각"}
 AUTO_ROWS = (TALK_AFTER, FIELD_AFTER, THOUGHTS_AFTER)   # 저절로 서는 셋, 앞 화면이 같으면 서는 차례 — 고치기 화면(`mymenu_page`)이 읽는다
 
 
@@ -3226,6 +3249,8 @@ _JS_CTYPE = "text/javascript; charset=utf-8"
 # 적용은 두 번(DOMContentLoaded·load)뿐이다. rAF 로 계속 밀면 그 사이 손으로
 # 스크롤하는 사람과 싸운다 — 이 콘솔은 로컬이라 load 가 금방 온다.
 SCROLL_KEEP_JS = _web("scroll_keep.js")
+# 결정 카드의 「볼 것」이 이슈 본문의 절이면 제자리에서 펼친다(이슈 #20839) — 카드가 이슈 상세·대화·지금 시트에 다 서서 셸 번들에 싣는다
+SEESEC_JS = _web("seesec.js")
 
 # 쓰던 글을 이 기기에 남긴다(이슈 #20683) — `form[data-draft]` 를 기기 저장소에 적고 되살리는 `window.wdKeep`. 판과 시트, 새로 받기,
 # 셸의 묻는 셈이 읽으니 셸 번들에 싣는다. 처음 값과 달라졌나의 규칙도 여기 있고 `FRESH_JS` 가 부른다.
@@ -3277,7 +3302,7 @@ MARK_KEEPER_PART = f"window.wdBakeUrl={json.dumps(BAKE_JS_URL)};\n" + MARK_KEEPE
 NEWISSUE_JS_URL = _register_asset("newissue", "js", _JS_CTYPE, NEWISSUE_JS)
 NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n" + NEWDRAFT_JS
 
-SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SECRETGATE_JS, SCROLL_KEEP_JS, KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
+SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SECRETGATE_JS, SCROLL_KEEP_JS, KEEP_JS, FRAG_JS, SEESEC_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
                   BACKLAYER_JS, FAB_JS, FABLOAD_JS, LOADSTRIP_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_STORE_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
                   PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, APPBRIDGE_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, NAVPICK_JS, NAVVIEWS_JS, PHONESLOT_JS, FINDPRESS_JS, STAGEBACK_JS, FRESH_JS)
@@ -3314,6 +3339,30 @@ SHARE_JS_URL = _register_asset("share", "js", _JS_CTYPE, SECRETGATE_JS + NEWISSU
 # 확인 화면 제목에 첫 초점을 둔다. 그 화면만 싣는다.
 RETENTION_CLEAN_JS = _web("retention_clean.js")
 RETENTION_CLEAN_JS_URL = _register_asset("retention_clean", "js", _JS_CTYPE, RETENTION_CLEAN_JS)
+# 이슈 그림 화면들이 함께 쓰는 바탕(이슈 #20806) — 그 화면만 싣는다. 색·글자 크기를 셸 CSS 에서 읽으니 셸 문서에만 선다.
+GRAPHKIT_CSS = _web("graphkit.css")
+GRAPHKIT_JS = _web("graphkit.js")
+GRAPHKIT_CSS_URL = _register_asset("graphkit", "css", "text/css; charset=utf-8", GRAPHKIT_CSS)
+GRAPHKIT_JS_URL = _register_asset("graphkit", "js", _JS_CTYPE, GRAPHKIT_JS)
+# 「이슈 둘레」(이슈 #20806) — 셈(around_layout)과 화면(around)을 가른다. `around_page.render_page` 만 싣는다.
+AROUND_LAYOUT_JS = _web("around_layout.js")
+AROUND_LAYOUT_JS_URL = _register_asset("around_layout", "js", _JS_CTYPE, AROUND_LAYOUT_JS)
+AROUND_JS = _web("around.js")
+AROUND_JS_URL = _register_asset("around", "js", _JS_CTYPE, AROUND_JS)
+AROUND_CSS = _web("around.css")
+AROUND_CSS_URL = _register_asset("around", "css", "text/css; charset=utf-8", AROUND_CSS)
+# 「최근 2주」(이슈 #20806) — 셈(river_layout)과 화면(river)을 가른다. `river_page.render_page` 만 싣는다.
+RIVER_LAYOUT_JS = _web("river_layout.js")
+RIVER_LAYOUT_JS_URL = _register_asset("river_layout", "js", _JS_CTYPE, RIVER_LAYOUT_JS)
+RIVER_JS = _web("river.js")
+RIVER_JS_URL = _register_asset("river", "js", _JS_CTYPE, RIVER_JS)
+RIVER_CSS = _web("river.css")
+RIVER_CSS_URL = _register_asset("river", "css", "text/css; charset=utf-8", RIVER_CSS)
+# 「막힌 이슈」(이슈 #20795) — `stuck_page.render_page` 만 싣는다.
+STUCK_CSS = _web("stuck.css")
+STUCK_CSS_URL = _register_asset("stuck", "css", "text/css; charset=utf-8", STUCK_CSS)
+STUCK_JS = _web("stuck.js")
+STUCK_JS_URL = _register_asset("stuck", "js", _JS_CTYPE, STUCK_JS)
 # 손맛 모듈과 Motion(이슈 #20186 설계 2.4) — 모든 문서 머리에 선다. Motion 은 원본 그대로(206,682바이트)라 정적 목록
 # (`console.ASSET_STATIC`)이 아니라 내용주소 자산이다 — `bin/deploy-console` 의 고정 자산 하한은 그대로다.
 FEEL_JS_URL = _register_asset("feel", "js", _JS_CTYPE, FEEL_JS)
@@ -3535,12 +3584,15 @@ FIELD_SHORT = "지원"     # 끝 단추·고르개·설정 선택지의 `/field`
 
 def _personal_shortcuts(base):
     """개인 앱 바로가기 — 첫 칸은 조수(`/secretary`, 이슈 #20111 판 3 시안 결정 39), 그 뒤는 지금 차례에서 셋이다. 지금 차례는
-    내 메뉴에 서는 칸이 있으면 그 차례(1~3칸이면 그만큼), 없으면 `NAV` 다. 둘 다 `/` 를 빼고, 내 메뉴에 조수가 있으면 한 번만 선다."""
+    내 메뉴에 서는 칸이 있으면 그 차례(1~3칸이면 그만큼), 없으면 `NAV` 다. 둘 다 `/` 를 빼고, 내 메뉴에 조수가 있으면 한 번만 선다.
+    음성을 받을 수 있으면(`set_voice`, 이슈 #20347) 둘째 칸에 「음성 메시지 — 조수」가 서고 지금 차례의 칸은 둘로 준다 — 설치 앱이
+    보이는 바로가기가 넷이라 하나를 더 두면 내 메뉴 칸이 소리 없이 밀려난다."""
     mine = _mine_first()
     rows = mine or [(path, nav_label(path, label), ic) for path, label, ic in NAV]
-    rest = [(path, label) for path, label, _ic in rows if path not in ("/", SECRETARY_PATH)][:3]
+    rest = [(path, label) for path, label, _ic in rows if path not in ("/", SECRETARY_PATH)][:2 if _VOICE else 3]
     sec = (SECRETARY_PATH, screen_name(SECRETARY_PATH, secretary_ledger.NAME))     # 메뉴 화면 칸이라 메뉴 이름을 지난다(이슈 #20485)
-    return [{"name": label, "url": base + path} for path, label in [sec, *rest]]
+    voice = [(SECRETARY_PATH + "?voice=1", f"음성 메시지 — {sec[1]}")] if _VOICE else []
+    return [{"name": label, "url": base + path} for path, label in [sec, *voice, *rest]]
 
 
 def _register_manifest(m):
@@ -3636,7 +3688,7 @@ ACT_NAME_MAX = 8
 # 둔다(글자뿐이라 층 경계와 무관하다) — 그 플러그인을 끄면 그 행은 아무 화면에도 안 맞는다.
 # ⋯(보기 더)는 `data-pc` 로 걷어 표에 없다 — 「이 화면」의 「더 보기」가 대신 누른다(이슈 #20111 판 4, 시안 결정 48)
 # 이 표(_ISSUES_TOP·PHONE_TOP)의 「까닭」 열에 든 「거르기」는 개발자용 글이다 — 시험 실패 글에만 나오고 화면 글이 아니다(tests/test_filter_word.py 허용 목록).
-_ISSUES_TOP = ((".wf-tabs a", 5, "작업·내가 할 일·끝남·만든 순·스카이라인 탭 — 지금 목록을 말하므로 남는다(이슈 #20619, 판단 24·#20152). 폰 탭 높이"
+_ISSUES_TOP = ((".wf-tabs a", 6, "작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주 탭 — 지금 목록을 말하므로 남는다(이슈 #20619, 판단 24·#20152·#20806). 폰 탭 높이"
                                  " 44px. 머리 줄 끝 칸과 함께 한 줄에 서게 폰은 「이슈」 글자를 눈에서 숨긴다(기술지원은 /field)"),
                (".wf-bar .fbox input", 1, "번호·제목 필터 — 남는다. 처음엔 접혀 있고 하단 「검색」이나 ＋ 「필터 칸」으로 펴거나 글이 있으면 선다(이슈 #20645)"))
 _FILTER = "남는다. 친 뒤에는 자판이 아래에 있다"
@@ -3656,6 +3708,8 @@ PHONE_TOP = {
                   (".dlg-head a.btn", 1, "다시 읽기 — 남는다. 아래로 당기면 같은 일이다. 「이 화면」에도 있다"),
                   (".dlg-foot a", 1, "보관 목록 — 남는다. 목록 끝의 길이다(시안 표 밖)")),
     "/issues": _ISSUES_TOP,
+    # 「최근 2주」(이슈 #20806) — 위 1/3 의 누르는 것은 이슈 화면의 탭 줄뿐이다. 그림의 단추는 모두 아래에 선다
+    "/river": (_ISSUES_TOP[0],),
     "/issues?view=made": _ISSUES_TOP + ((".mv-f select", 1, "상태 — 목록 거르기. 남는다"),
                                         (".mv-f a.chip", 1, "리포트 있음 — 목록 거르기. 남는다"),
                                         # 도구줄이 제목 줄로 올라가 첫 행이 위 1/3 에 든다(이슈 #20762)
@@ -3676,7 +3730,7 @@ PHONE_TOP = {
               (".fbox-bar input", 1, "번호·제목 필터 — " + _FILTER + ". 간트·진단에만 선다(달력 보기에는 없다)"),
               (".calnav .ctool a", 3, "앞 날·오늘·다음 날 — 남는다"),
               (".calnav .fchips a", 4, "갈래 넷 — 남는다")),
-    "/decisions": (("div.chips:not([data-subnav]) > a.chip", 4, "열림·되돌릴 수 있음·만료·전체 — 남는다. 지금 거르기를 말한다"),
+    "/decisions": (("div.chips:not([data-subnav]) > a.chip", 4, "열림·세션이 정한 것·만료·전체 — 남는다. 지금 거르기를 말한다"),
                    (".fbox-bar input", 1, "이슈 번호·물음 필터 — " + _FILTER)),
     "/merge": (("button.mq-row", 2, "저장소마다의 줄 — 남는다. 목록의 행이고 아래로 이어진다"),),
     "/live": ((".fbox-bar input", 1, "워크트리·브랜치 필터 — " + _FILTER),),
@@ -3721,6 +3775,18 @@ PHONE_TOP = {
                   (".gb-mfilt > button.gb-btn", 1, "보기 설정 — 남는다. 거르기 줄 옆 본문 단추라 즐겨찾기만 보기로 묶음이 다 가려져도 풀 길이 남는다")),
     "/meetings": ((".card > form > input", 2, "올리기 폼 — 빈 화면의 폼은 남는다"),
                   (".card > form > select", 1, "올리기 폼의 인코딩 — 빈 화면의 폼은 남는다")),
+    # 지난번 이야기(이슈 #20789, `plugins/google/premeet_page.py`)
+    "/assist/meet": ((".pm-lead > a", 1, "설정에서 바꾸거나 끄기(꺼져 있으면 켜기) — 남는다. 언제 붙이는지 말하는 줄의 다음 동작이다(판단 28)"),
+                     (".pm-seg > button", 2, "기록·고객 이름 탭 — 지금 무엇을 보는지 말하므로 남는다. 폰에서만 선다(판단 25)"),
+                     (".pm-log > .pm-row", 2, "기록의 첫 줄들 — 남는다. 화면의 본문이다"),
+                     (".pm-log > .pm-line > button.pm-txb", 1, "되돌리기 — 남는다. 기록에서 고객을 고른 뒤에만 그 줄 아래에 선다(판단 15)"),
+                     ("button.pm-nm", 2, "고객 이름의 첫 줄들 — 남는다. 화면의 본문이다")),
+    "/assist/meet/<*>": (("button.pm-why", 1, "고객 줄 — 남는다. 어느 고객의 이야기를 보는지 말하는 표지이고 틀리면 그 자리에서 바꾼다(판단 13). "
+                                              "「이 화면」에도 있다(고객 바꾸기)"),
+                         (".pm-line > button.pm-txb", 2, "되돌리기 — 남는다. 고객을 바꾸거나 회의록을 뺀 뒤에만 그 말 옆에 선다(판단 15)"),
+                         (".pm-at > button.pm-ib", 1, "회의록 카드의 더 보기 — 남는다. 그 회의록의 것이고 길게 눌러도 같다(판단 17)"),
+                         (".pm-mt > a", 1, "지난 회의의 제목 — 남는다. 화면의 본문이다"),
+                         ("a.pm-row.pm-ic", 1, "이번 회의록으로 — 남는다. 끝난 일정의 다음 걸음이다(판단 20)")),
     "/thoughts": ((".th-tools > .wf-seg > a", 3, "모두·정리 안 한 것·못 옮긴 것 — 지금 목록을 말하므로 남는다. 켜진 하단 칸을 다시 눌러도 바뀐다"),
                   (".th-tools .fbox input", 1, "말한 내용·날짜 필터 — 남는다. 접혀 있고 글이 있을 때만 선다"),
                   (".th-tools .fbox button", 2, "필터 글 지우기와 닫기 — 남는다. 필터 칸이 섰을 때만 함께 선다"),
@@ -3745,6 +3811,8 @@ PHONE_TOP = {
                (".us-per > a", 4, "기간 7·14·30일(상세는 「전체」까지) — 남는다. 지금 기간을 말한다"),
                ("a.us-pc-tap", 1, "처리량 카드의 단계 줄 — 값을 보이므로 남는다. 「이 화면」에도 있다(처리량 단계, 이슈 #20511 판단 7·42)"),
                (".us-empty a.btn", 1, "센 적 없음·못 엶의 다음 걸음 — 남는다. 빈 화면의 단추다")),
+    # 고객 하나의 화면(이슈 #20796, `customer_page.py`)
+    "/customers/<n>": ((".cu-w > a.cu-row", 3, "안 끝난 것의 첫 줄들 — 남는다. 화면의 본문이다"),),
     "/search": (("input.sw-q", 1, "찾을 말 — 남는다(이번 밖). 열 때 글 칸에 커서가 서서 누르지 않아도 친다"),
                 ("button.sw-bob", 3, "대소문자·낱말 단위·정규식 — 남는다. 친 글이 어떻게 맞는지를 바꾸는 단추라 글 칸 곁에 있어야 켜진 줄 안다(이슈 #20646)"),
                 ("button.sw-tab", 6, "갈래 탭 — 남는다(이번 밖). 거르기·미리보기가 아이콘만이 되어(이슈 #20278) 줄이 비어 탭이 하나 더 보인다(가로로 밀어 고른다)"),
@@ -3753,12 +3821,12 @@ PHONE_TOP = {
 }
 
 # 메뉴에 없는 화면(시안 8절 3항 `PHONE_EXTRA`, 시안 inv/inventory.cjs 의 DETAIL 12장 — 기술지원 `/field` 는 서브탭 칸이 되어(이슈 #20243
-# 판단 5) 메뉴 쪽 모집단으로 옮겼다, 11장) — 폰 위쪽 브라우저 시험의 모집단은
+# 판단 5) 메뉴 쪽 모집단으로 옮겼다, 11장. 「최근 2주」 `/river` 를 더하고(이슈 #20806) 고객 하나의 화면을 더해(이슈 #20796) 13장) — 폰 위쪽 브라우저 시험의 모집단은
 # `hotkeys.screens()` 와 이 목록이다. 메뉴에 없는 화면을 새로 만들면 여기 한 줄을 더한다. 번호는 시험의 고정 자료
-# (`tests/test_phone_top.py` 의 `FIX`)의 번호다 — 이슈 1(상세·결정·리포트 1·머지 요청 1), 이슈 2(대화), 저장소 `edge`.
-PHONE_EXTRA = ("/issues/1", "/issues/2/talk", "/issues?view=made",
+# (`tests/test_phone_top.py` 의 `FIX`)의 번호다 — 이슈 1(상세·결정·리포트 1·머지 요청 1), 이슈 2(대화), 저장소 `edge`, 고객 1.
+PHONE_EXTRA = ("/issues/1", "/issues/2/talk", "/issues?view=made", "/river",
                "/code/edge/main/blob/doc/r.md", "/docs/console/console-guide-1-start.html", "/merge/1/gate",
-               "/issues/1/report/1", "/secretary/start", "/settings/menu", "/search", "/usage")
+               "/issues/1/report/1", "/secretary/start", "/settings/menu", "/search", "/usage", "/customers/1")
 
 
 def _check_acts(acts):
@@ -4308,7 +4376,14 @@ def _stage_head_attrs(title, subtitle, active, stg, head):
     # 메뉴 판(판단 41) — 껍데기 `data-menu-ver` 와 다르면 껍데기가 하단 탭만 갈아 끼운다(작업 7)
     return (f' data-stage-title="{esc(h_title)}" data-stage-sub="{esc(h_sub)}"'
             f' data-faces="{esc(json.dumps(rows, ensure_ascii=False, separators=(",", ":")))}" data-menu-ver="{menu_ver()}"'
-            + "".join(f' data-stage-{m}="1"' for m in marks))
+            + _stage_parent_attr(stg) + "".join(f' data-stage-{m}="1"' for m in marks))
+
+
+def _stage_parent_attr(stg):
+    """주소로 바로 연 고객 화면의 뒤로 단추 이름 — 껍데기는 아래 칸을 아직 안 실어 그 이름을 모른다(web/stage.js `nameOf`). 다른 셋째 단계는
+    아래 칸의 뿌리가 탭이거나 제 스크립트가 적는다(web/stageback.js `restage`)."""
+    return (f' data-stage-parent="{esc(json.dumps([stg.parent, stg.parent_label], ensure_ascii=False))}"'
+            if stg is not None and stg.kind == "customer" else "")
 
 
 def _token_attr():
@@ -4351,6 +4426,17 @@ USAGE_CSS = _web("usage.css")
 PACE_CSS = _web("pace.css")
 # 처리량 판 스크립트(이슈 #20511 판 2) — 셸 시트로 판을 열고 화면을 옮기지 않고 고른다, 키 t·길게 누르기. 주소는 폼에서 읽어 `_web` 이다.
 PACE_JS = _web("pace.js")
+# 고객 하나의 화면(`/customers/<번호>`, 이슈 #20796) — `customer_page.page` 가 그 화면에만 인라인으로 싣는다. 주소는 뿌리 `#cu` 의
+# `data-cu-url` 에서 읽어 둘 다 `_web` 이다.
+CUSTOMER_CSS = _web("customer.css")
+CUSTOMER_JS = _web("customer.js")
+# 고객을 고르는 판의 몸통 — 고객 화면과 「고객 고치기」가 선 화면(`customer_doors.assets`)이 함께 싣는다. `CUPICK_JS` 는 뒤쪽 화면에만 선다.
+CUPAN_CSS = _web("cupan.css")
+CUPAN_JS = _web("cupan.js")
+CUPICK_JS = _web("cupick.js")
+# 고객 이름 폼(`customer_page.name_form`)의 꼴과 칩 — 고객 화면과 google 플러그인의 `/assist/meet` 이 제 것보다 먼저 싣는다. 주소가 없어 둘 다 `_web` 이다.
+NAMEFORM_CSS = _web("nameform.css")
+NAMEFORM_JS = _web("nameform.js")
 # 저장소(`/repos`, 이슈 #20028) — `repos_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 표 칸 폭과
 # 432px 판은 이 화면 범위다). 스크립트는 `ROWPANEL_JS` 뒤에 서고, 주소는 화면이 그린 폼에서 읽어 둘 다 `_web` 이다.
 REPOS_CSS = _web("repos.css")
@@ -4368,6 +4454,7 @@ UPDATE_JS = _web("update.js")
 UNSENT_CSS = _web("unsent.css")
 SECRET_CSS = _web("secret.css")          # 비밀값 넣기(이슈 #20726, `secret_page.render`) — 그 화면만 인라인
 SECRET_JS = _web("secret.js")
+PROOF_ASK_CSS = _web("proof_ask.css")    # 확인자 띄우기(이슈 #20731, `proof_page.render`) — 그 화면만 인라인, SECRET_CSS 뒤에
 # 대화(`/talk`, 이슈 #20544) — `plainpage.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 두 칸 폭과 48px 행은 이
 # 화면 범위다). 주소는 화면 뿌리 `#pc` 의 `data-*`(접두가 붙은 채)에서 읽어 둘 다 `_web` 이다.
 PLAINCHAT_CSS = _web("plainchat.css")
@@ -4516,11 +4603,22 @@ TALKFOCUS_JS = _web("talkfocus.js")
 # 범위·메뉴 줄 가르기), 뒤는 보내기 전 말풍선 손잡이·접힘·지우기 되돌리기·고치기·`#m-<mid>` 도착·이슈 목록 「보내기 전」 묶음.
 # `talkview` 페이지는 `TALKWAKE_JS` 뒤에 인라인으로, 이슈 화면 세 보기도 싣는다. 주소는 `window.WD_BASE` 로 지어 `_web` 이다.
 TALKSCHED_JS = _web("talksched.js")
+# 음성 메시지 녹음과 올리기(이슈 #20347) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkRec` — 시간·소리 막대·늦어짐·오류 글·기기 보관
+# 규칙), 뒤는 녹음 줄·기기 보관(IndexedDB)·올리기·받아쓰는 말풍선 조작·고치기 가져오기·키. `talkview` 페이지가 `TALKSCHED_JS` 뒤에
+# 받아쓰기를 쓸 수 있을 때만 인라인으로 싣는다. 주소는 `window.WD_BASE` 로 지어 `_web` 이다.
+TALKREC_JS = _web("talkrec.js")
+# 음성 대화(이슈 #20349) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkVoice`), 뒤는 고리·들려주기·모드 줄·키. `TALKREC_JS` 뒤에
+# 같은 조건으로 싣는다.
+TALKVOICE_JS = _web("talkvoice.js")
 TALKSCHED_CSS = _web("talksched.css")      # 「보내는 때」 메뉴 줄 꼴 — 대화 면과 이슈 화면 세 보기가 함께 싣는다
 # 대화 면 그림 덮개·제자리 재생(이슈 #2245 판 3) — 흐름 그림 칸(`.tm-shot[data-shot]`)을 누르면 `document.body` 의 `<dialog>` 덮개로
 # 크게 보고(넘기기·키우기·닫기), 영상·음성 [재생] 은 그 자리에서. `talkview` 페이지가 `TALKZOOM_JS` 뒤에 인라인으로 싣는다.
 # 주소는 서버가 `data-shot`·`src` 에 박아 짓지 않아 `_web` 이다.
 TALKMEDIA_JS = _web("talkmedia.js")
+# 저녁 한 장(이슈 #20794) — 「세션이 정한 것」의 판·뒤집기 유예·본 것. `decisions.render_page` 가 그 보기에만 인라인으로 싣는다. 주소는 서버가
+# `data-flip`·`data-seen` 에 박아 `_web` 이다.
+SETTLED_CSS = _web("settled.css")
+SETTLED_JS = _web("settled.js")
 # 대화 면 결정 카드(이슈 #2403 판 1 Task 2) — 바닥 칸 `.sc-decslot` 의 카드(`decision_panel.talk_card`)를 펴고 접고 넘기고, 보기·갈래·
 # 글·파일 답을 보낸다(그림 없는 답은 10초 되돌리기, 그림 답은 XHR multipart). `talkview` 페이지가 `TALKMEDIA_JS` 뒤에 인라인으로
 # 싣는다. 주소는 카드의 `data-src`·`window.WD_BASE` 에서 읽어 `_web` 이다.
@@ -4837,6 +4935,23 @@ def tip(text):
         return ""
     t = esc(text)
     return f' data-tip="{t}" title="{t}"'
+
+
+def option_tags(groups, current):
+    """`driver.option_groups` 의 묶음 → `<option>` 글. 이름 있는 묶음만 `<optgroup>` 이다."""
+    out = []
+    for label, options in groups:
+        inner = "".join(f'<option value="{esc(v)}"{" selected" if v == current else ""}>{esc(t)}</option>' for v, t in options)
+        out.append(f'<optgroup label="{esc(label)}">{inner}</optgroup>' if label else inner)
+    return "".join(out)
+
+
+def driver_mark(name):
+    """Claude 밖 구동기로 도는(돌았던) 세션의 작은 표지 「API」와 뒤 빈칸. Claude 거나 빈 값이면 빈 글."""
+    import driver
+    if not name or name == driver.CLAUDE:
+        return ""
+    return f'<span class="drv-n">{esc(driver.LABELS.get(name, name))}</span> '
 
 
 def pill(kind, text, ic=""):

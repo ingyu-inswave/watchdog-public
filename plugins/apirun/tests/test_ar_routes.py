@@ -51,6 +51,7 @@ GOOD = {
     "POST /issues/new": ("/issues/new", {"token": "box", "title": "새 일", "body": "글", "size": "S", "tags": "ui", "req": "none",
                                          "requester": "가", "recipient": "나"}),
     "POST /issues/<n>/log/check": (f"/issues/{ME}/log/check", {"token": "box", "text": "[결정 필요] 무엇"}),
+    "POST /issues/<n>/settle": (f"/issues/{ME}/settle", {"token": "box", "kind": "fork", "text": "[결정 필요] 무엇"}),
     "POST /issues/<n>/approve-ask": (f"/issues/{ME}/approve-ask", {"token": "box", "kind": "design", "repo": "", "branch": "",
                                                                   "text": "글"}),
     "POST /issues/<n>/attach": (f"/issues/{ME}/attach?bg={SELF8}&origin=attach", b""),
@@ -65,6 +66,8 @@ GOOD = {
     "POST /issues/<n>/milestone": (f"/issues/{ME}/milestone", "### 판 1/1\n상태: 진행".encode()),
     "POST /issues/<n>/owner-hint": (f"/issues/{ME}/owner-hint?why=w", b""),
     "POST /issues/<n>/pan": (f"/issues/{ME}/pan?k=1", "끝남 abcdef1".encode()),
+    "POST /issues/<n>/proof-ask": (f"/issues/{ME}/proof-ask", b"{}"),
+    "GET /issues/<n>/proof-ask": (f"/issues/{ME}/proof-ask", b""),
     "POST /issues/<n>/report": (f"/issues/{ME}/report?title=t", b"<html></html>"),
     "POST /issues/<n>/req": (f"/issues/{ME}/req", {"token": "box", "back": "detail", "op": "detach"}),
     "POST /issues/<n>/scope": (f"/issues/{ME}/scope", "- 밖: 나머지".encode()),
@@ -73,7 +76,8 @@ GOOD = {
     "POST /decisions/<d>/answer": ("/decisions/7/answer", {"token": "box", "opt": "1", "text": "그래", "via": "session"}),
     "POST /decisions/<d>/reopen": ("/decisions/7/reopen", {"token": "box"}),
 }
-HDR = {"POST /issues/<n>/report": {"Content-Type": "text/html; charset=utf-8"}}
+HDR = {"POST /issues/<n>/report": {"Content-Type": "text/html; charset=utf-8"},
+       "POST /issues/<n>/proof-ask": {"Content-Type": "application/json"}}
 RULES = [k for k, v in R.TABLE.items() if isinstance(v, R.Rule)]
 REFUSED = [k for k, v in R.TABLE.items() if isinstance(v, str)]
 
@@ -276,6 +280,9 @@ def test_merge_approval_and_disposal_fields_are_refused():
     assert "머지" in no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "merge", "repo": "watchdog", "branch": "x"})
     assert "띄우기" in no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "launch", "repo": "", "branch": "", "issues": "7"})
     no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "design", "branch": "x"})
+    for more in ({}, {"ids": "a" * 32}):                 # 녹음을 지우자는 승인(이슈 #20838)
+        assert "녹음은 상자에서" in no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "thoughts", "repo": "", "branch": "", **more})
+    assert "녹음은 상자에서" in no("POST", "/thoughts/drop", {"token": "box", "decision": f"{ME}.1"})
     d = {"kind": "기록만", "title": "가", "why": "나"}
     ok("POST", f"/issues/{ME}/dispose", {**d, "kind": "등록만", "size": "S", "body": "글", "dep": "1"})
     no("POST", f"/issues/{ME}/dispose", {**d, "kind": "띄우기"})

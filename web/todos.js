@@ -16,7 +16,9 @@
      ⑤ 유예 중 조각 — 기다리는 동작이 있으면 이 스크립트의 조각 다시 받기를 미룬다. frag.js 의 다시 받기(`data-refetch`)가
         그 사이 끼워 넣었으면 접힌 행과 같은 `data-key` 의 행을 다시 접는다(시안 12절 6).
      ⑥ 띠 칩 누름 — 그 묶음으로 부드럽게(움직임 줄이기면 바로) 뛴다. 띠는 sticky — 머리 막대가 붙박이면 그 높이만큼 내린다.
-     ⑦ 빈 화면 — 일곱 갈래 모두 0 · 세션 상태 ok(「세는 중」 없음) · 두 조각 읽기 성공일 때만 골격이 숨겨 둔 `.td-empty` 를 편다.
+     ⑦ 빈 화면 — 여덟 갈래 모두 0 · 세션 상태 ok(「세는 중」 없음) · 두 조각 읽기 성공일 때만 골격이 숨겨 둔 `.td-empty` 를 편다.
+     ⑧ 접은 줄(이슈 #20787) — 묶음 끝 접이(`.td-old`)의 행은 앞의 수에 안 든다. 거기서 「했다」·「봤음」을 누르면 접이의 수와 띠 「접은 할 일」만
+        준다. 띠의 그 링크(`a[data-old]`)는 접이를 펴고 그리로 간다.
      주기 새로고침은 없다(12절 3) — 조각은 열 때(frag.js)·bfcache 복귀·유예 동작을 보낸 뒤에만 다시 받는다. j/k 는 행의
      `data-nav-item` 으로 이미 든다. 밀기 엔진(web/swipe.js)이 이 파일보다 먼저 실린다. */
   if(window._td)return;window._td=1;
@@ -59,6 +61,10 @@
       var m=ids&&re.exec(h);if(!m)return;
       h=ids.length?h.replace(m[0],fn(m[0])):h.replace(' · '+m[0],'').replace(m[0]+' · ','').replace(m[0],'');
     }
+    /* 접은 할 일 — 화면이 먼저 뺀 몫을 덜고, 다 빠지면 링크를 걷는다 */
+    var o=/<a data-old[^>]*>[\s\S]*?<\/a>/.exec(h),left=o?+(/(?:class="num">)(\d+)/.exec(o[0])||[0,0])[1]:0;
+    adj.forEach(function(a){if(a.k==='old-todo')left-=a.n;});
+    put(/<a data-old[^>]*>[\s\S]*?<\/a>/,o?(left>0?[left]:[]):null,function(a){return a.replace(/(<span class="num">)\d+/,'$1'+left);});
     put(/<a data-dfr[^>]*>[\s\S]*?<\/a>/,frag.dfr,function(a){
       return a.replace(/([?&]d=)\d+/,'$1'+(+frag.dfr[0])).replace(/(<span class="num">)\d+/,'$1'+frag.dfr.length);});
     put(/<a data-give[^>]*>[\s\S]*?<\/a>/,frag.give,function(a){return a.replace('</a>',' '+giveNum()+'</a>');});
@@ -101,7 +107,7 @@
     if(fold)h+=(h?'<li class="td-sep" aria-hidden="true"></li>':'')+fold;
     var ul=band.querySelector('ul');if(ul&&ul.innerHTML!==h)ul.innerHTML=h;
     if(tailEl)tailEl.innerHTML=foldNow(tailHtml);
-    /* 빈 화면(판단 20) — 일곱 갈래가 모두 0(null 「세는 중」·「못 읽음」이 아니고)이고 두 조각을 다 읽었고 머지 큐가 안 멈췄을 때만
+    /* 빈 화면(판단 20) — 여덟 갈래가 모두 0(null 「세는 중」·「못 읽음」이 아니고)이고 두 조각을 다 읽었고 머지 큐가 안 멈췄을 때만
        (정지는 수가 0 이어도 조각이 「머지 큐 정지」 묶음·행을 그린다). 서버가 숨겨 둔 문장을 편다. 화면이 먼저 뺀 수(유예 중 「했다」)로 0 이 된 것도 같다 — 되돌리면 다시 숨는다 */
     var empty=frag.got.top&&frag.got.rep&&!frag.bad.top&&!frag.bad.rep&&!frag.halt&&K.every(function(x){return c[x[0]]===0;});
     if(emptyEl)emptyEl.hidden=!empty;
@@ -117,7 +123,8 @@
     e.preventDefault();e.stopImmediatePropagation();
   },true);
   var gone={};   /* data-key → 접은 동작 — 다시 끼워진 조각의 같은 행을 다시 접는다 */
-  function headOf(row){var sec=row.closest('.td-sec');return sec?sec.querySelector('.td-gh .td-n'):null;}
+  function oldOf(row){return row.closest('.td-old');}
+  function headOf(row){var old=oldOf(row),sec=row.closest('.td-sec');return old?old.querySelector('summary .td-n'):sec?sec.querySelector('.td-gh .td-n'):null;}
   function bumpHead(el,by){if(!el)return;var n=parseInt(el.textContent,10);if(isNaN(n))return;
     el.textContent=String(Math.max(0,n+by))+el.textContent.replace(/^\s*\d+/,'');}
   function shownRow(r){return r.getClientRects().length>0;}
@@ -127,7 +134,7 @@
       r.hidden=true;bumpHead(headOf(r),-1);a.refolded.push(r);
       /* 묶음의 마지막 보이는 행이었으면 묶음을 숨긴다 — 엔진 `fold` 가 빈 카드를 숨기는 것과 같다(머리 「0」만 남지 않게) */
       var sec=r.closest('.td-sec');
-      if(sec&&!sec.hidden&&![].some.call(sec.querySelectorAll('.td-row'),shownRow)){sec.hidden=true;a.secs.push(sec);}
+      if(sec&&!sec.hidden&&!sec.querySelector('.td-old')&&![].some.call(sec.querySelectorAll('.td-row'),shownRow)){sec.hidden=true;a.secs.push(sec);}
     });
   }
   function seenFrag(n){
@@ -197,6 +204,7 @@
       var t=document.createElement('template');t.innerHTML=h;
       var nn=t.content.firstElementChild,cur=current(part);if(!nn||!cur)return;
       nn._tdAt=at;cur.replaceWith(nn);
+      if(window._keepTab)_keepTab(nn,cur);                   /* 편 접이(「접은 리포트」)는 펴진 채로 — 여러 건을 훑는 동안 닫히지 않게 */
       if(nn.hasAttribute('data-refetch'))again();
     }).catch(again);
   }
@@ -210,7 +218,7 @@
   function retire(f,row,o){
     row=row||f.closest('.td-row');if(!row)return false;
     var rows=o.rows||[row],head=headOf(row),k=row.getAttribute('data-kind');
-    var a={k:k,n:rows.length,st:'pend',at:0,refolded:[],secs:[]};adj.push(a);
+    var a={k:oldOf(row)?'old-'+k:k,n:rows.length,st:'pend',at:0,refolded:[],secs:[]};adj.push(a);
     rows.forEach(function(r){gone[r.getAttribute('data-key')]=a;});
     var extra=rows.filter(function(r){return r!==row;}).map(function(r){return S.fold(r,{nums:[head]});});
     drawBand();
@@ -222,7 +230,7 @@
       rows.forEach(function(r){delete gone[r.getAttribute('data-key')];});
       adj=adj.filter(function(x){return x!==a;});drawBand();flush();
     }
-    S.defer(f,{row:row,text:o.text,sentText:o.sentText,why:o.why,nums:[head],card:o.card?row.closest('.td-sec'):null,rows:'.td-row',
+    S.defer(f,{row:row,text:o.text,sentText:o.sentText,why:o.why,nums:[head],card:o.card&&!row.closest('.td-sec').querySelector('.td-old')?row.closest('.td-sec'):null,rows:'.td-row',
       onUndo:back,onFail:back,onSent:function(how){
         a.st='sent';a.at=Date.now();
         if(FIVE.indexOf(k)<0)rows.forEach(function(r){delete gone[r.getAttribute('data-key')];});   /* 골격 행은 다시 안 끼워진다 */
@@ -285,6 +293,13 @@
   });
 
   /* ── ⑥ 띠 칩 → 그 묶음 · 띠 붙는 자리 ── */
+  /* 접은 줄로 — 띠와 빈 화면 문장의 「접은 할 일」 */
+  root.addEventListener('click',function(e){
+    var a=e.target.closest&&e.target.closest('a[data-old]'),box=a&&document.getElementById(a.getAttribute('href').slice(1));if(!box)return;
+    e.preventDefault();box.open=true;
+    box.scrollIntoView({behavior:S.still()?'auto':'smooth',block:'start'});
+    var s=box.querySelector('summary');if(s)s.focus({preventScroll:true});
+  });
   if(band)band.addEventListener('click',function(e){
     var a=e.target.closest&&e.target.closest('a.td-chip[href^="#"]');if(!a)return;
     var sec=document.getElementById(a.getAttribute('href').slice(1));if(!sec)return;

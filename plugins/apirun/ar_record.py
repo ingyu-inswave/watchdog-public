@@ -154,6 +154,36 @@ def least(messages):
     return min((sum(u.values()) for m in messages if m.get("type") == "assistant" and (u := _usage(m.get("tokens")))), default=None)
 
 
+def repeated(messages, n):
+    """마지막 턴이 같은 도구를 같은 입력으로 `n` 번 잇달아 부르는 중이면 그 (도구, 입력), 아니면 None. OpenCode 의 이름과 칸 그대로다.
+    사이에 선 글은 끊지 않고, 결과가 달라도 같은 호출이다. 입력이 아직 다 안 온 호출은 세지 않는다."""
+    calls = []
+    for m in reversed(messages):
+        if m.get("type") in ("user", "idle"):
+            break
+        for b in reversed(_blocks(m) if m.get("type") == "assistant" else ()):
+            state = _dict(b.get("state"))
+            if b.get("type") != "tool" or state.get("status") not in ("running", "completed", "error"):
+                continue
+            calls.append((_str(b.get("name")), _dict(state.get("input"))))
+            if calls[-1][0] != calls[0][0] or json.dumps(calls[-1][1], sort_keys=True) != json.dumps(calls[0][1], sort_keys=True):
+                return None
+            if len(calls) == n:
+                return calls[0]
+    return None
+
+
+def shrink_fails(messages):
+    """대화를 줄이는 요약이 마지막으로 된 뒤 잇달아 진 수. OpenCode 는 요약 하나 안에서 스스로 한 번 더 시킨다. 여기 하나는 둘 다 진 것이다."""
+    n = 0
+    for m in reversed(messages):
+        if m.get("type") == "compaction":
+            if m.get("status") == "completed":
+                break
+            n += m.get("status") == "failed"
+    return n
+
+
 def _result(name, state):
     """끝난 도구의 결과 → (`content`, 실패인가)."""
     parts = _blocks(state)
@@ -326,8 +356,9 @@ class _Lines:
         if m.get("outcome") == "failed":
             e = _dict(m.get("error"))
             code = e.get("status")
+            ours = '"apirun_relay"' in _str(_dict(e.get("response")).get("body"))       # 중계가 스스로 낸 오류다. 그 코드는 추론 서버의 것이 아니다
             text = "턴이 실패했다: " + (_str(e.get("message")) or _str(e.get("type")) or "까닭을 말하지 않았다") + (
-                f" (HTTP {code})" if isinstance(code, int) else "")
+                f" (HTTP {code})" if isinstance(code, int) and not ours else "")
             self.add("assistant", at, m["id"], "error", isApiErrorMessage=True, message={
                 "id": m["id"], "type": "message", "role": "assistant", "model": transcript.SYNTHETIC,
                 "content": [{"type": "text", "text": text}], "stop_reason": "stop_sequence"})
@@ -356,6 +387,33 @@ def _ended(rows):
         if row["type"] == "assistant" or row.get("subtype") == "turn_duration":
             return row["type"] == "system"
     return False
+
+
+def final_answer(path):
+    """기록의 마지막 턴이 끝까지 간 턴이면 그 마지막 답의 글(없으면 빈 글), 끝나지 않았거나 끊겼으면 None. 도구를 부르고 만 답은 마지막 답이 아니다."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rows = [json.loads(ln) for ln in f]
+    except (OSError, ValueError):
+        return None
+    while rows and rows[-1].get("subtype") == transcript.DRIVER_NOTE:
+        rows.pop()
+    if not rows or rows.pop().get("subtype") != "turn_duration":
+        return None
+    mid, texts = "", []
+    for r in reversed(rows):
+        if r["type"] == "system" and r.get("subtype") == "turn_duration" or r["type"] == "user" and isinstance(r["message"]["content"], str):
+            break
+        if r["type"] != "assistant" or r.get("isApiErrorMessage"):
+            continue
+        if mid and r["message"]["id"] != mid:
+            break
+        mid = r["message"]["id"]
+        for b in r["message"]["content"]:
+            if b["type"] != "text":
+                return ""
+            texts.insert(0, b["text"])
+    return "\n".join(texts)
 
 
 class Recorder:

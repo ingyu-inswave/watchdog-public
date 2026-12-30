@@ -178,7 +178,7 @@ def drop(conn, rid, why, *, now):
 def _beat(rid):
     import tracker
     try:
-        conn = tracker.connect()
+        conn = tracker.connect_plain()    # 배포 전의 코드로도 돈다
         try:
             _write(conn, "beat=:now WHERE id=:id AND state='running'", time.time(), id=rid)
         finally:

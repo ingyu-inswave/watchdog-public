@@ -55,6 +55,15 @@ def test_off_lists_what_the_model_does_not_take():
     assert got[2]["model"] == "haiku" and got[0]["note"] == ""
 
 
+def test_a_level_only_another_driver_has_is_dimmed_for_a_model_that_does_not_take_it():
+    """effort 칸은 켠 구동기의 단계를 이은 것이다 — Claude 에 없는 단계도 그 모델이 안 받으면 흐리고, 받는 모델로 옮기면 켜진다."""
+    data = {**DATA, "both": True, "rows": [*DATA["rows"], ["fake-mini", "fake-mini", "api", ["minimal", "high"]]]}
+    opus, mini, none = fits(data, [["session", "opus", "minimal"], ["session", "fake-mini", "max"], ["session", "fake-none", "minimal"]])
+    assert opus["off"] == ["minimal"] and (opus["effort"], opus["note"]) == ("", "이 모델은 minimal 을 안 받아 모델 기본으로 돈다")
+    assert "minimal" not in mini["off"] and {"low", "max"} <= set(mini["off"])
+    assert set(none["off"]) == {*LEVELS, "minimal"}
+
+
 @pytest.mark.parametrize("model", ["", "-", "inherit"])
 def test_unset_model_dims_nothing(model):
     got = fits({**DATA, "pick": "api", "instead": "fake-small"}, [[u, model, "max"] for u in driver.USES])
@@ -89,9 +98,9 @@ def test_agrees_with_the_server(fake, on, default):
     try:
         defaults.put(conn, "driver.on", on)
         defaults.put(conn, "driver.default", default)
-        data, name = driver.pick_data(conn), driver.pick(conn)
+        data = driver.pick_data(conn)
         pairs = [(m, e) for m in (*claude_run.MODELS, *fake.models().names, "haiku", "opus[1m]", "no-such-model") for e in LEVELS]
-        want = [driver.fit(name, m, e) for m, e in pairs]
+        want = [driver.fit(driver.pick(conn, m), m, e) for m, e in pairs]
     finally:
         conn.close()
     got = fits(data, [["session", m, e] for m, e in pairs])

@@ -505,7 +505,20 @@ def customer_hits(root, names_file, exclude=()):
     rx = customer_rule(names_file)
     if isinstance(rx, Skipped):
         return rx
-    return scan(root, {"customer": rx}, exclude, path_rules=("customer",))
+    return _named_hits(((rel, read_text(path)) for path, rel in files(root, exclude)), names_file)
+
+
+def _named_hits(items, names_file):
+    """[(상대경로, 글 또는 None)] 의 고객사 [Hit]. 이름 전부를 이은 정규식(긴 갈래 + 앞 살피기)은 글자마다 1µs 남짓이라 큰 파일 하나에 0.6초,
+    트리 전체에 70초다. 일치는 이름 글자를 그대로 품으므로 파일마다 글자로 든 이름만 이은 정규식으로 재도 적중이 같다(긴 것부터 잇는 순서도 같다)."""
+    names = customer_names(names_file) or []
+    hits, rxs = [], {}
+    for rel, text in items:
+        present = tuple(n for n in names if n in rel or (text is not None and n in text))
+        if present:
+            sub = rxs.get(present) or rxs.setdefault(present, customer_rx(present))
+            hits += text_hits([(rel, text)], {"customer": sub}, path_rules=("customer",))
+    return hits
 
 
 def customer_rule(names_file):
@@ -527,7 +540,7 @@ def customer_rule(names_file):
 
 def quick_groups(items, names_file, local=True, team=None, root=HERE):
     """{게이트: [Hit]} — 머지 등록(`bin/merge-request`) 직전에 브랜치가 바꾼 파일만 리터럴(신원 포함)과 고객사
-    이름으로 잰다. 트리 전체를 걷는 `local_groups` 는 80초 남짓이라 등록에 못 붙인다. 비밀 게이트는 밖이다.
+    이름으로 잰다. 트리 전체를 걷는 `local_groups` 는 20초 남짓이라 등록에 못 붙인다. 비밀 게이트는 밖이다.
 
     `items` 는 관제소 디렉터리 기준 [(상대경로, 글 또는 None(바이너리))] — 게이트 걷기가 밟지 않는 자리
     (`in_publish_tree`)는 여기서 뺀다. 그래서 여기 적중은 게이트도 건다(거꾸로는 아니다 — 안 바꾼 파일은 안 본다).
@@ -542,16 +555,7 @@ def quick_groups(items, names_file, local=True, team=None, root=HERE):
     if isinstance(rx, Skipped):
         groups["고객사"] = rx
         return groups
-    # 이름 전부를 이은 정규식(긴 갈래 + 앞 살피기)은 글자마다 1µs 남짓이라 큰 파일 하나에 0.6초다. 일치는 이름 글자를
-    # 그대로 품으므로 파일마다 글자로 든 이름만 이은 정규식으로 재도 적중이 같다(긴 것부터 잇는 순서도 같다).
-    names = customer_names(names_file) or []
-    hits, rxs = [], {}
-    for rel, text in items:
-        present = tuple(n for n in names if n in rel or (text is not None and n in text))
-        if present:
-            sub = rxs.get(present) or rxs.setdefault(present, customer_rx(present))
-            hits += text_hits([(rel, text)], {"customer": sub}, path_rules=("customer",))
-    groups["고객사"] = hits
+    groups["고객사"] = _named_hits(items, names_file)
     return groups
 
 

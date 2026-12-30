@@ -326,9 +326,9 @@ AUTO_MISS_HEADS = (
     "[결정 재개 안 함]", "[결정 재개 보류]", "[결정 재개 실패]", "[결정 재개 대기]",
     "[push 재개 보류]", "[push 재개 실패]", "[push 재개 끔]", "[push 재개 대기]",
     "[머지 재개 보류]", "[머지 재개 실패]", "[머지 수리 보류]", "[머지 수리 미발사]", issues.BACKSTOP_TAG,
-    "[계정 여유 재개 실패]")
+    "[계정 여유 재개 실패]", "[API 자리 재개 실패]")
 # 진행 + 이 꼬리표면 기다리는 자동 재개가 이어 띄운다 — 띄우기는 접이에서만(builder check 2). 사슬 판정이 끊김이면 띄우기 갈래다(#1969)
-RESUME_WAITS = ("wait:merge", "wait:push", "wait:slot", "wait:acct", "wait:pc")
+RESUME_WAITS = ("wait:merge", "wait:push", "wait:slot", "wait:acct", "wait:api", "wait:pc")
 LAUNCH_BRANCHES = ("first", "ended", "stall", "broken", "past", "idle", "design")     # 경고 줄을 늘 그리는 갈래
 WEEKDAYS = "월화수목금토일"
 # 한 번 누름이 띄우지 않고 돌려보낸 까닭(`?look=`) — 그 응답 한 번만 선다(결정 19 첫째, 계획 빈칸 1)
@@ -341,6 +341,7 @@ LOOK_TEXT = {
     "regerr": "세션이 살았는지 못 물어봐 띄우지 않았다",
     "stopfail": "쉬는 세션을 멈추지 못해 띄우지 않았다",
     "far": "다른 PC 때문에 띄우지 않았다",          # 까닭은 `_look_row` 가 PC 이름부터 댄다
+    "queued": f"API 자리가 없어 아직 안 떴다 — {issues.QUEUED_TEXT}",
     "taken": "같은 이슈를 띄우는 일이 먼저 돌고 있어 이번 누름은 띄우지 않았다 — 잠시 뒤 다시 열어 확인한다",
 }
 
@@ -471,16 +472,16 @@ def _origin_reason(conn, row):
 
 
 def coord_hold_reason(conn, row, logs):
-    """스스로 승인한 조각의 까닭 줄(이슈 #20306) — 누가 언제 승인했고, 위임 처분 요약에 실렸는지와 언제 풀리는지. 보고 줄(`[위임 보고]`,
-    요약 잡 출처만)이 있으면 그다음 요약이 푼다(`disposition.release`), 없으면 다음 요약이 먼저 싣는다."""
+    """스스로 승인한 조각의 까닭 줄(이슈 #20306) — 누가 언제 승인했고, 저녁 알림에 실렸는지와 언제 풀리는지. 보고 줄(`[위임 보고]`,
+    요약 잡 출처만)이 있으면 다음 날 아침 작업이 푼다(`disposition.run_release`), 없으면 다음 저녁 알림이 먼저 싣는다."""
     import disposition
     pid = row.get("parent_id")
     who = f"#{int(pid)} 의 이슈 조정자" if pid else "이슈 조정자"
     at = _hm(row.get("created"))
     rep = next((e for e in logs if (e.get("text") or "").startswith(disposition.REPORT_HEAD)
                 and e.get("src_kind") == disposition.BATCH_SRC), None)
-    when = (f"{str(rep.get('at') or '')[5:10]} 위임 처분 요약에 실렸고 다음 요약 때 보류가 풀린다" if rep is not None
-            else "다음 위임 처분 요약에 실리고 그다음 요약 때 보류가 풀린다")
+    when = (f"{str(rep.get('at') or '')[5:10]} 저녁 알림에 실렸고 다음 날 아침 보류가 풀린다" if rep is not None
+            else "다음 저녁 알림에 실리고 그다음 날 아침 보류가 풀린다")
     return f"{who}{_hex_josa(who)} {at} 에 스스로 승인했다. {when} — 풀리면 이슈 조정자가 띄운다"
 
 
@@ -631,7 +632,7 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
     reg_rows = None                   # 산 세션 등록부 행 — 못 읽음은 None(사슬 끊김을 판정하지 않는다)
     if ctx["coord"]:
         ctx["branch"] = "coord"
-        ctx["dflt"] = defaults.load(conn, "launch")
+        ctx["dflt"] = driver.launch_settings(conn)
         return ctx
     if row.get("state") != "done":
         ctx["ask"] = askcard.head(conn, iid)       # 팀원 요청 — 머리는 요청 상태 한 줄이다(`_ask_head`, 이슈 #20494 판 3 정한 것 10)
@@ -732,7 +733,7 @@ def opt_words(o, *, html=True):
     model, effort = driver.launch_values(o["model"], o["effort"])
     places = o.get("pcs")
     parts = [*([ui.esc(f"{places.named} 에서")] if places and places.named else []),
-             ui.esc("기본 모델" if model in ("-", "") else model),
+             (ui.driver_mark(driver.model_driver(model)) if html else "") + ui.esc("기본 모델" if model in ("-", "") else model),
              ui.esc("effort 기본" if effort in ("-", "") else effort),
              f'컨텍스트 {int(o["ctx_max"])}%']
     if o.get("perm_mode"):
@@ -919,9 +920,7 @@ def _fail_row(ctx):
     f = ctx.get("fail")
     if not f:
         return ""
-    verb = issues.LAUNCH_UNSURE_VERB if f["maybe"] else "띄우지 못했다"
-    said = f["text"] if f["text"].startswith(verb) else f'{verb} — {f["text"]}'       # 기록 글이 이미 말하면 한 번만
-    html = ui.esc(f'{_hm(f["at"])} {said}')
+    html = ui.esc(f'{_hm(f["at"])} {issues.launch_fail_said(f["text"], f["maybe"])}')
     if f["maybe"]:
         html += (f'. 세션이 떠 있을 수도 있으니 <a href="{ui.addr("/sessions?view=rounds")}">세션 목록</a>에서 먼저 본다')
     elif f["text"].startswith(issues.NO_PLACE_REASON):
@@ -1012,6 +1011,8 @@ def turn_text(ctx, today=None):
             return "다음 push 뒤에 돈다", f"push 가 끝나는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
         if tag == "wait:acct":
             return "계정 여유가 돌아오면 돈다", f"여유가 돌아오는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
+        if tag == "wait:api":
+            return "API 자리가 나면 돈다", f"도는 API 세션이 끝나 자리가 나는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
         if tag == "wait:pc":
             return "다른 PC 대기", "그 PC 가 돌아오거나 자리가 나면 못 전한 답이나 못 띄운 회차를 관제소가 잇는다. 지금 할 일은 없다"
         if tag == "wait:slot":

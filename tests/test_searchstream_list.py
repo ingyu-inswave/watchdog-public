@@ -97,3 +97,75 @@ def test_screen_with_a_query_joins_with_ampersand_and_keeps_my_name(monkeypatch)
     assert rows[0]["href"] == "/merge?all=1&q=feat&at=0"
     assert rows[-1]["href"] == "/merge?all=1&q=feat" and rows[-1]["loc"] == "머지 줄 화면에 「feat」 필터를 건 채 연다"
     assert rows[-1]["title"] == f"머지 큐 요청 {search.MAX_PER_KIND + 1}건 모두 보기"
+
+
+def _customers(*names):
+    es = tuple(findlist.Entry(str(i), n, "고객", (findlist.norm(n), "", "", "", "")) for i, n in enumerate(names, 1))
+    return findlist.Table(0.0, {"customers": es}, None)
+
+
+def test_customer_rows_open_the_customer_screen():
+    row, = searchstream.list_rows("가온", _customers("가온물산"))
+    assert (row["href"], row["loc"], row["src"], row["key"]) == ("/customers/1", "고객", "customers", "l:customers:1")
+    last = searchstream.list_rows("가온", _customers(*[f"가온 {i}" for i in range(search.MAX_PER_KIND + 1)]))[-1]
+    assert last["href"] == "/projects" and last["loc"] == "고객과 프로젝트 화면을 연다"
+
+
+class _Ctx:
+    def __init__(self, text):
+        self.tab, self.query, self.partial = "all", type("Q", (), {"text": text})(), []
+        self.stop = __import__("threading").Event()
+
+
+def test_customer_rows_count_when_drawn(monkeypatch):
+    import customer
+    import customer_log
+    import tracker
+    conn = tracker.connect()
+    try:
+        cid = customer.save(conn, 0, "가온물산", [])
+        tracker.create(conn, "가온물산 수량표", size="S")
+    finally:
+        conn.close()
+    monkeypatch.setattr(findlist, "current", lambda: _customers("가온물산")._replace(
+        entries={"customers": (findlist.Entry(str(cid), "가온물산", "고객", ("가온물산", "", "", "", "")),)}))
+    monkeypatch.setattr(findlist, "stale", lambda: False)
+    ctx = _Ctx("가온")
+    rows, _at, error = searchstream._list(ctx)
+    assert error is None and rows[0]["loc"] == "고객 · 안 끝났다 1"
+    # 셈이 늦어도 행은 먼저 선다 — 먼저 낸 조각은 보조 글이 비어야 끝 조각이 채운다(`search.js` 의 `put`)
+    assert [(r["href"], r["loc"]) for r in ctx.partial] == [(f"/customers/{cid}", None)]
+
+    def boom(*a, **k):
+        raise OSError("x")
+    monkeypatch.setattr(customer_log, "overview", boom)
+    searchstream._COUNTED.clear()
+    assert searchstream._list(_Ctx("가온"))[0][0]["loc"] == "고객"
+
+
+def test_customer_counts_are_kept_for_a_few_seconds_and_skipped_when_cancelled(monkeypatch):
+    import customer_log
+    import tracker
+    tracker.connect().close()                                  # 셈은 읽기 전용으로 연다 — DB 가 있어야 한다
+    calls, now = [], [100.0]
+
+    def overview(conn, at, cids=None):
+        calls.append(sorted(cids))
+        return [{"id": i, "open": len(calls), "unknown": 0, "last": None, "fails": []} for i in cids]
+    monkeypatch.setattr(customer_log, "overview", overview)
+    monkeypatch.setattr(findlist, "current", lambda: _customers("가온물산", "가온운수"))
+    monkeypatch.setattr(findlist, "stale", lambda: False)
+    monkeypatch.setattr(searchstream, "_clock", lambda: now[0])
+    searchstream._COUNTED.clear()
+
+    cancelled = _Ctx("가온")
+    cancelled.stop.set()
+    assert [r["loc"] for r in searchstream._list(cancelled)[0]] == ["고객", "고객"] and calls == []
+
+    def locs():
+        return [r["loc"] for r in searchstream._list(_Ctx("가온"))[0]]
+    assert locs() == locs() == ["고객 · 안 끝났다 1"] * 2 and calls == [[1, 2]]
+    monkeypatch.setattr(findlist, "current", lambda: _customers("가온물산", "가온운수", "가온식품"))
+    assert locs() == ["고객 · 안 끝났다 1"] * 2 + ["고객 · 안 끝났다 2"] and calls[-1] == [3]      # 새로 맞은 고객만 센다
+    now[0] += searchstream.COUNT_KEEP_S + 1
+    assert locs() == ["고객 · 안 끝났다 3"] * 3 and calls[-1] == [1, 2, 3]

@@ -179,7 +179,7 @@ def test_page_empty_state():
     """할 일이 없으면 리포트 할 일 묶음은 머리 「0」만 서고, 갈래 띠의 0건 덩어리에 든다(이슈 #2145 판단 15)."""
     page = todos.render_page("tok")
     assert 'id="td-todo"' in page and 'class="td-row"' not in page
-    assert "0건 리포트 할 일" in page
+    assert "0건 내가 할 일·리포트 할 일" in page
 
 
 def test_page_card_has_three_lines_links_and_escapes(conn):

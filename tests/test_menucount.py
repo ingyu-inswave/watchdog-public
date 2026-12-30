@@ -1495,9 +1495,9 @@ def test_route_is_json_no_store_and_never_logged(conn, tmp_path, monkeypatch):
         console.MENU.tick()
         got = json.loads(_raw(c, mc.PATH)[2])
         assert list(got) == ["at", "n", "b", "by", "bby", "halt", "s", "load", "nm"]                                          # 행은 나가지 않는다
-        assert got["n"] == {mc.ISSUES: 1, mc.DECISIONS: 1, mc.MERGE: 0, mc.TALK: 0, mc.FIELD: 0}
+        assert got["n"] == {mc.ISSUES: 1, mc.DECISIONS: 1, mc.MERGE: 0, mc.TALK: 0, mc.FIELD: 0, mc.TODOS: 0}
         assert got["b"] == {}                                                                                       # 문제가 없으면 빈 칸
-        assert got["by"] == {mc.ISSUES: {"": 1}, mc.DECISIONS: {"": 1}, mc.MERGE: {}, mc.TALK: {}, mc.FIELD: {}}
+        assert got["by"] == {mc.ISSUES: {"": 1}, mc.DECISIONS: {"": 1}, mc.MERGE: {}, mc.TALK: {}, mc.FIELD: {}, mc.TODOS: {}}
         assert not log.exists() or mc.PATH not in log.read_text(encoding="utf-8")
         _raw(c, "/fresh")
         log_lines(str(log), 1)                      # 줄은 응답 뒤에 선다(이슈 #20143)

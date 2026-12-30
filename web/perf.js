@@ -175,7 +175,7 @@ function sparks(h, limCpu) { return spark(h, SPARK.phone, 6, limCpu) + spark(h, 
    `c` 는 wr(주의)·dg(위험, 늘 켜 둔 PC 가 안 닿음)·mu(알리지 않음). 바쁘기는 옆의 CPU % 와 그래프가 말한다 */
 var PSI_WORD = {cpu: 'CPU 모자람', memory: '메모리 모자람', io: '디스크 밀림'};
 function stateWord(p, limPsi) {
-  if (p.state === 'down') return {w: '닿지 않음', ic: 'priority_high', c: p.alert ? 'dg' : 'mu', n: p.last ? '· 마지막 ' + hms(p.last).slice(0, 5) : ''};
+  if (p.state === 'down') return {w: p.lost || '닿지 않음', ic: 'priority_high', c: p.alert ? 'dg' : 'mu', n: p.last ? '· 마지막 ' + hms(p.last).slice(0, 5) : ''};
   var o = psiOver(p.psi, limPsi)[0];
   return o ? {w: PSI_WORD[o], ic: 'warning', c: 'wr', n: ''} : {w: '', ic: '', c: 'mu', n: ''};
 }
@@ -542,9 +542,9 @@ function remoteDisk(p) {
     + '<span class="end"><i class="gm"><i style="width:' + pct + '%"></i></i><b class="num">' + pct + '%</b> <span class="num mut s12">' + size(h[1]) + ' 남음</span></span></div></div>';
 }
 function downBox(p) {
-  return '<section class="pn down"><div class="ph"><h2>' + esc(p.name) + '</h2><span class="st ' + (p.alert ? 'dg' : 'mu') + '">' + icon('priority_high') + '<span>닿지 않음</span></span>'
+  return '<section class="pn down"><div class="ph"><h2>' + esc(p.name) + '</h2><span class="st ' + (p.alert ? 'dg' : 'mu') + '">' + icon('priority_high') + '<span>' + esc(p.lost || '닿지 않음') + '</span></span>'
     + '<span class="meta num">' + (p.last ? '마지막 닿음 ' + hms(p.last) : '콘솔이 뜬 뒤로 닿은 적이 없다') + '</span>' + pcLink('까닭과 할 일 — PC 탭', p.name) + '</div>'
-    + '<p class="note">' + (p.alert ? '늘 켜 둔 PC 다. 전원과 망을 본다.' : p.off ? '빼 둔 PC 라 알리지 않는다. 다시 쓰기는 PC 탭에서 한다.' : '가끔 켜는 PC 라 알리지 않는다. 켜고 사내망에 붙으면 30초 안에 돌아온다.') + '</p>'
+    + '<p class="note">' + (p.lost === '이름 안 풀림' ? 'PC 는 켜져 있을 수 있다. 관제소 PC 에서 그 이름이 풀리는지 본다.' : p.alert ? '늘 켜 둔 PC 다. 전원과 망을 본다.' : p.off ? '빼 둔 PC 라 알리지 않는다. 다시 쓰기는 PC 탭에서 한다.' : '가끔 켜는 PC 라 알리지 않는다. 켜고 사내망에 붙으면 30초 안에 돌아온다.') + '</p>'
     + (vals(p.hist).length ? graph('cpu', p.hist, {rows: phone() ? 20 : 32, top: 'CPU 100%', ax: ['8분 앞', '4분 앞', '끊긴 때'], tone: function (v) { return Math.round(v) >= lim('cpu') ? 'wr' : 'k'; }}, '끊기기 전까지의 CPU 사용률', pr0) : '') + '</section>';
 }
 /* 닿지 않음은 판 하나, 옛 프로그램·재는 중은 CPU·프로세스 자리만 따로 그리고 서버가 값을 준 판(메모리·디스크·네트워크)은 같은 판 함수로 그린다 */

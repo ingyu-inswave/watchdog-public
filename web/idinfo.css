@@ -31,6 +31,11 @@
 .ish>.card-title{flex:0 1 auto;min-width:0;margin:0;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5}
 .ish>.c{flex:none;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
 .ish>.r{display:flex;align-items:center;flex:none;gap:4px;margin-left:auto}
+/* 관계 칸 머리의 「그림으로 보기」(이슈 #20806) — 글 링크다. 좁은 폰에 큰 글자면 수가 먼저 줄어 말줄임하고, 셋이 한 줄에 선다 */
+.id-wrap .rel>.ish>.card-title{flex:none}
+.id-wrap .rel>.ish>.c{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ish>.r>.ar-go{display:flex;align-items:center;min-height:32px;white-space:nowrap;font-size:calc(12px * var(--uz, 1))}
+@media (pointer:coarse){.ish>.r>.ar-go{min-height:44px}}
 /* 칸 안의 접이 한 줄 — 펴면 뒤집히는 화살표는 `.msr.x` */
 .ifo{margin:0}
 .ifo>summary{display:flex;align-items:center;gap:4px;box-sizing:border-box;min-height:32px;margin:0 -8px;padding:0 8px;border-radius:8px;list-style:none;

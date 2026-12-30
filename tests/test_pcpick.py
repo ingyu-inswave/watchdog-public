@@ -548,7 +548,7 @@ def test_API_모델과_조정자와_저장소_없는_이슈는_관제소_PC_다(
     assert sessguard.launch_pc(conn, tracker.create(conn, "일", size="M", tags="repo:aa,기술지원")) == "w1"
     iid = new(conn)
     assert sessguard.launch_pc(conn, iid) == "w1"
-    monkeypatch.setattr(driver, "launches_claude", lambda c=None: False)
+    monkeypatch.setattr(driver, "launches_claude", lambda *a, **k: False)
     assert sessguard.launch_spot(conn, iid) == ("", "", "")
 
 

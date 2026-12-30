@@ -3,6 +3,8 @@
 import json
 import re
 
+import pytest
+
 import ui
 from test_secwin_js import _DOM, _node
 
@@ -29,6 +31,28 @@ def test_order_face_step_label():
     assert r["s"] == [{"iid": "2481", "edge": False}, {"iid": None, "edge": True}, {"iid": None, "edge": True},
                       {"iid": "2484", "edge": False}]                     # 목록 밖에서는 마지막에 본 목록 이슈부터 잇는다
     assert r["l"] == ["목록 2 / 3", "목록 밖"]
+
+
+def test_picture_is_a_face_of_the_window():
+    """이슈 둘레(이슈 #20806)는 이슈 창 안에 서는 셋째 면이다 — 맨 위 창으로 넘기지 않고, 주소(`#iw=`)에 적혀 새로 읽어도 돌아온다.
+    다음 이슈로 넘길 때와 목록에서 다른 이슈를 열 때는 그림이 아니라 정보 면이다(`carry`)."""
+    r = _pure("{f: [P.faceOf('/issues/9/around#c=1,2,1&t=5'), P.faceOf('/wd/issues/9/around?wdiw=1'), P.faceOf('/issues/9/around.json')],"
+              " u: [P.paneUrl('/wd', '9', 'around'), P.outside('https://wd.test/issues/9/around?wdiw=1#t=5')],"
+              " h: [P.hashOf('9', 'around'), P.readHash('#iw=9/around'), P.readHash('#iw=9/report')],"
+              " c: [P.carry('around'), P.carry('talk'), P.carry('info')]}")
+    assert r["f"] == [{"iid": "9", "face": "around"}, {"iid": "9", "face": "around"}, None]
+    assert r["u"] == ["/wd/issues/9/around?wdiw=1", None]
+    assert r["h"] == ["#iw=9/around", {"iid": "9", "face": "around"}, None]
+    assert r["c"] == ["info", "talk", "info"]
+
+
+def test_trail_of_the_frame_is_kept_for_a_reload():
+    """그림은 한 문서가 가운데를 옮기고 이슈 화면은 제 것만 보인다. 뒤로 갔다가 새로 가면 앞쪽은 잊고, 놓친 칸이 있으면 되살리지 않는다.
+    첫 칸에 서면 적기는 거기서 새로 시작한다."""
+    r = _pure("{d: ['/issues/9/around?wdiw=1#t=5', '/issues/8/around', '/issues/9?wdiw=1#info', '/issues/9/talk', '/merge'].map(P.docOf),"
+              " t: [P.trailPut([], 0, 'a'), P.trailPut(['a', 'b', 'c'], 1, 'x'), P.trailPut(['a'], 1, 'b'), P.trailPut(['a'], 2, 'c'), P.trailPut(['a'], -1, 'c'), P.trailPut(null, 0, 'a')]}")
+    assert r["d"] == ["around", "around", "9/info", "9/talk", ""]
+    assert r["t"] == [["a"], ["a", "x"], ["a", "b"], None, None, ["a"]]
 
 
 def test_order_skips_rows_without_issue_link():
@@ -107,9 +131,10 @@ def test_pane_is_not_a_blocking_dialog():
 
 
 def test_history_push_once_rest_replace():
-    # 열 때 기록 한 칸, 넘기기와 면 바꾸기는 바꿔 쓴다 — 뒤로 가기 한 번이면 창이 닫힌다(설계 「닫기와 복원」)
+    # 열 때 기록 한 칸, 넘기기와 면 바꾸기는 바꿔 쓴다 — 뒤로 가기 한 번이면 창이 닫힌다(설계 「닫기와 복원」). 나머지 하나(w.)는 새로 고친 판에
+    # 지나온 칸을 다시 쌓는 자리다(이슈 #20806)
     s = _src()
-    assert s.count("history.pushState") == 1
+    assert s.count("history.pushState") - s.count("w.history.pushState") == 1 and s.count("w.history.pushState") == 1
     assert "history.replaceState" in s and "history.back()" in s
 
 
@@ -168,12 +193,12 @@ def test_dirty_skips_talk_box_and_no_beforeunload():
 
 
 # panel.js 를 node 가짜 창에서 돈다 — `search` 는 문서 주소의 쿼리. 링크 누름·폼 제출은 document capture 처리기를 바로 부른다
-def _panel(search, expr, base=""):
+def _panel(search, expr, base="", path="/issues/5"):
     js = ("var L = {}, made = [];\n"
-          "var location = {href: 'https://wd.test/issues/5' + " + repr(search) + " + '#info', origin: 'https://wd.test', pathname: '/issues/5',"
+          "var location = {href: 'https://wd.test" + path + "' + " + repr(search) + " + '#info', origin: 'https://wd.test', pathname: '" + path + "',"
           " search: " + repr(search) + ", hash: '#info'};\n"
           "var WL = {}, calls = [];\n"
-          "location.replace = function(u){ calls.push(['replace', u]); };\n"
+          "location.replace = function(u){ calls.push(['replace', u]); }; location.assign = function(u){ calls.push(['assign', u]); };\n"
           "var host = {isOpen: function(){ return true; }, close: function(h){ calls.push(['close', h]); }, leave: function(u){ calls.push(['leave', u]); }};\n"
           "var window = {WD_BASE: " + repr(base) + ", parent: {wdIssueWin: host}, addEventListener: function(k, f){ (WL[k] = WL[k] || []).push(f); }};\n"
           "var document = {addEventListener: function(k, f){ (L[k] = L[k] || []).push(f); },"
@@ -226,6 +251,11 @@ def test_panel_in_pane_links_replace_or_hand_to_parent():
                           " c: calls}")
     assert r["p"] == [True, True, True, False]
     assert r["c"] == [["replace", "/issues/8?wdiw=1"], ["replace", "#s-2"], ["leave", "/merge"], ["close", "win"]]
+    # 그림(이슈 #20806)과 이슈 사이만 칸을 쌓는다 — 뒤로 한 번이 방금 보던 그림이나 이슈다
+    r = _panel("?wdiw=1", "{p: [press('/issues/5/around'), press('/issues/8/talk')], c: calls}")
+    assert r == {"p": [True, True], "c": [["assign", "/issues/5/around?wdiw=1"], ["replace", "/issues/8/talk?wdiw=1"]]}
+    r = _panel("?wdiw=1", "{p: [press('/issues/8'), press('/merge')], c: calls}", path="/issues/5/around")
+    assert r == {"p": [True, True], "c": [["assign", "/issues/8?wdiw=1"], ["leave", "/merge"]]}
     # 표지 없는 chrome=0 문서는 bubble 처리기를 달지 않는다 — 지금처럼 기본 이동
     assert _panel("?chrome=0", "{p: press('/merge'), c: calls}") == {"p": False, "c": []}
 
@@ -262,10 +292,12 @@ def test_marker_key_pure():
               " jTaken: m({ch: 'j', prevented: true}), leftTaken: m({key: 'ArrowLeft', prevented: true}),"
               " jCtrl: m({ch: 'j', ctrl: true}), jShift: m({ch: 'j', shift: true}), jRep: m({ch: 'j', repeat: true}),"
               " jModal: m({ch: 'j', modal: true}), escCtrl: m({key: 'Escape', ctrl: true}), escModal: m({key: 'Escape', modal: true}), escIme: m({key: 'Escape', composing: true}),"
+              " leftRadio: m({key: 'ArrowLeft', radio: true}), jRadio: m({ch: 'j', key: 'j', radio: true}), escRadio: m({key: 'Escape', radio: true}),"
               " x: m({ch: 'x', key: 'x'}), none: P.markerKey(null)};})()")
     assert r == {"j": "next", "k": "prev", "left": "close", "esc": "esc", "escOff": "esc", "escG": "esc",
                  "jOff": None, "leftOff": None, "jEdit": None, "leftEdit": None, "jG": None, "jTaken": None, "leftTaken": None,
-                 "escModal": None, "jCtrl": None, "jShift": None, "jRep": None, "jModal": None, "escCtrl": None, "escIme": None, "x": None, "none": None}
+                 "escModal": None, "jCtrl": None, "jShift": None, "jRep": None, "jModal": None, "escCtrl": None, "escIme": None, "x": None, "none": None,
+                 "leftRadio": None, "jRadio": "next", "escRadio": "esc"}
 
 
 def _marker(search, hk=True, parent_open=True, expr="calls"):
@@ -298,6 +330,10 @@ def test_marker_doc_keys_go_to_parent_window():
     assert r["cls"] == ["iw-doc"]
     assert r["p"] == [True, True, True, True, False, False, True, False]            # 글 칸 안 j·← 는 지나 보낸다, 앞이 먹은 Esc 는 비킨다
     assert r["c"] == [["step", 1], ["step", -1], ["close", "key"], ["close", "esc"]]
+    # 라디오 위 ← 는 라디오 묶음의 것이다(이슈 #20794) — 창을 닫지 않고 키도 먹지 않는다. j·Esc 는 라디오 위에서도 제 일을 한다
+    r = _marker("?wdiw=1", expr="(function(){var t={type:'radio'};var p=[press({key:'ArrowLeft',target:t}),press({ch:'j',key:'j',target:t}),"
+                                "press({key:'Escape',target:t})];return {p:p,c:calls};})()")
+    assert r == {"p": [False, True, True], "c": [["step", 1], ["close", "esc"]]}
     # 단축키를 끈 문서는 Esc 만 받는다
     r = _marker("?wdiw=1", hk=False, expr="(function(){var p=[press({ch:'j',key:'j'}),press({key:'ArrowLeft'}),press({key:'Escape'})];return {p:p,c:calls};})()")
     assert r == {"p": [False, False, True], "c": [["close", "esc"]]}
@@ -881,3 +917,51 @@ def test_solo_window_ends_above_the_bottom_tabs():
     css = ui.ISSUEWIN_CSS
     rule = "html[data-wd-solo][data-wd-menu] body.slot>.iw-pane{bottom:calc(53px + var(--sab))}"
     assert rule in css and css.index(rule) < css.index("/* 여는 움직임")
+
+
+# 판 iframe 의 가짜 — `load(w)` 는 그 문서가 선 것, `stand(w, 주소, 칸)` 은 그 안에서 기록 칸을 옮긴 것이다. `kept()` 는 새로 고침을 위해 적어 둔 칸
+_FRAMED = r"""
+var PANE, KEEP = {};
+BODY.appendChild = function(n){ PANE = n; };
+window.sessionStorage = {getItem: function(k){ return k in KEEP ? KEEP[k] : null; }, setItem: function(k, v){ KEEP[k] = String(v); }, removeItem: function(k){ delete KEEP[k]; }};
+function Frame(at, index){
+  var L = {}, listen = function(k, f){ L[k] = L[k] || []; if (L[k].indexOf(f) < 0) L[k].push(f); };
+  return {L: L, location: {href: 'https://wd.test' + at, replace: function(){}, reload: function(){}},
+    history: {state: null, replaceState: function(){}, pushState: function(){}}, navigation: {currentEntry: {index: index}, addEventListener: listen},
+    document: {body: {classList: {contains: function(){ return false; }}}, querySelectorAll: function(){ return []; }},
+    addEventListener: listen, performance: {getEntriesByType: function(){ return []; }}};
+}
+function load(w){ var f = PANE.querySelector('.iw-frame'); f.contentWindow = w; f.L.load[0](); }
+function stand(w, at, index){ w.location.href = 'https://wd.test' + at; w.navigation.currentEntry.index = index; fire(w.L, 'currententrychange'); }
+function kept(){ var t = JSON.parse(KEEP['wd.iw.at'] || 'null'); return t && t.at && t.at.map(function(x){ return x.u.replace('https://wd.test', ''); }); }
+"""
+
+
+def _framed(body):
+    return _paned("(function(){" + _FRAMED + body + "})()")
+
+
+@pytest.mark.parametrize("moves", [0, 60])
+def test_closing_steps_back_over_every_entry_the_window_piled_up_and_still_stops(moves):
+    """그림은 가운데를 옮길 때마다 칸을 쌓는다 — 멈추는 셈이 고정이면 `#iw=` 가 남아 새로 고침이 창을 다시 연다."""
+    backs = _framed("IW.open('11', 'info'); var w = Frame('/issues/11/around', 3); load(w);"
+                    f" for (var i = 1; i <= {moves}; i++) stand(w, '/issues/' + (100 + i) + '/around', 3 + i);"
+                    " IW.close('x'); for (var k = 0; k < 300; k++) fire(w.L, 'popstate');"     # 창 칸이 끝내 안 걷힌다
+                    " return PUSH.filter(function(x){ return x === 'back'; }).length;")
+    assert moves < backs < 200
+
+
+def test_a_picture_that_moved_before_its_load_starts_the_record_afresh_at_the_first_entry():
+    """`load` 전에 그림이 칸을 쌓으면 적기가 둘째 칸에서 시작한다 — 첫 칸으로 물러서면 거기서 새로 적는다(안 그러면 창을 다시 열 때까지 못 되살린다)."""
+    r = _framed("IW.open('11', 'info'); var w = Frame('/issues/20/around', 4); load(w);"
+                " stand(w, '/issues/11/around', 3); var a = kept(); stand(w, '/issues/20/around', 4); return [a, kept()];")
+    assert r == [["/issues/11/around"], ["/issues/11/around", "/issues/20/around"]]
+
+
+def test_opening_anew_forgets_the_old_record_and_restoring_keeps_it():
+    """「크게 보기」나 메뉴로 떠나면 적어 둔 칸이 남는다 — 새로 연 창이 서기 전에 새로 고치면 그 수만큼 물러서 목록 밖으로 나간다."""
+    old = "KEEP['wd.iw.at'] = JSON.stringify({row: '12', at: [{u: 'https://wd.test/issues/11/info', s: null}, {u: 'https://wd.test/issues/11/info', s: null}]});"
+    assert _framed(old + " IW.open('11', 'info'); return kept();") is None
+    r = _framed(old + " location.hash = '#iw=11/info'; history.state = {iw: 1}; WL.popstate[0]({state: history.state}); return [IW.isOpen(), kept()];")
+    assert r == [True, ["/issues/11/info", "/issues/11/info"]]
+

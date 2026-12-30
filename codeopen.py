@@ -19,6 +19,7 @@ import subprocess
 import urllib.parse
 
 import config
+import onelook
 
 # 허용 문자 — `/`(traversal·URL 경계) · `:`(스킴) · 공백 · 제어문자를 전부 뺀다.
 # 길이 상한은 워크트리 이름 관례(브랜치명)보다 넉넉하되 무한하지 않게.
@@ -43,10 +44,12 @@ class Unread(Exception):
 
 def _porcelain(repo):
     """`read_trees` 와 같고, 못 읽으면 빈 목록이다. 「목록에 없다」로 무엇을 지우는 자리는 이것을 쓰지 않는다."""
-    try:
-        return read_trees(repo)
-    except Unread:
-        return []
+    def read():
+        try:
+            return read_trees(repo)
+        except Unread:
+            return []
+    return list(onelook.once(("worktrees", repo), read))
 
 
 def read_trees(repo, timeout=GIT_TIMEOUT):

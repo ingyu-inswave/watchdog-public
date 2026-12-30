@@ -38,7 +38,7 @@ def _run(d, rel, output='ok\n', exit_=0, head='a' * 40):
 
 def _screen(d, iid=1, verdict='done', **over):
     it = {'id': iid, 'ask': '목록에서 판정 한 줄이 보인다', 'kind': 'screen',
-          'where': 'http://h:8123/issues', 'verdict': verdict,
+          'place': '이슈 목록', 'where': 'http://h:8123/issues', 'verdict': verdict,
           'before': {'files': [_file(d, f'before/{iid}.png')], 'ref': '8097'},
           'after': {'files': [_file(d, f'after/{iid}.png')], 'ref': 'abc1234'}}
     it.update(over)
@@ -89,7 +89,7 @@ def test_reject_3_done_needs_before_or_reason(tmp_path):
     d = _pdir(tmp_path)
     assert '거절 3' in _errors(_doc([_screen(d, before=None)]), d)
     P.validate(_doc([_screen(d, before={'files': [], 'none_reason': '착수 때 못 찍었다'})]), str(d))
-    research = {'id': 2, 'ask': '실측 수치', 'kind': 'research', 'where': '$ python3 x.py',
+    research = {'id': 2, 'ask': '실측 수치', 'kind': 'research', 'place': '이슈 목록', 'where': '$ python3 x.py',
                 'verdict': 'done', 'after': {'files': [_run(d, 'after/2.json')], 'summary': '2초'}}
     P.validate(_doc([research]), str(d))          # 조사는 전 증거를 면제한다
 
@@ -123,7 +123,7 @@ def test_symlink_escaping_the_dir_is_rejected(tmp_path):
 def test_run_evidence_shape_is_checked(tmp_path):
     d = _pdir(tmp_path)
     _file(d, 'after/bad.json', b'{"cmd": "x"}')
-    tool = {'id': 1, 'ask': '명령이 된다', 'kind': 'tool', 'where': '$ x', 'verdict': 'done',
+    tool = {'id': 1, 'ask': '명령이 된다', 'kind': 'tool', 'place': '이슈 목록', 'where': '$ x', 'verdict': 'done',
             'before': {'files': [_run(d, 'before/1.json')]}, 'after': {'files': ['after/bad.json']}}
     assert 'capture run 결과가 아니다' in _errors(_doc([tool]), d)
 
@@ -379,7 +379,7 @@ def test_summary_line_shapes():
 
 def _ready(tmp_path):
     d = _pdir(tmp_path)
-    _write(d, _doc([_screen(d), {'id': 2, 'ask': '명령이 된다', 'kind': 'tool', 'where': '$ bin/x',
+    _write(d, _doc([_screen(d), {'id': 2, 'ask': '명령이 된다', 'kind': 'tool', 'place': '이슈 목록', 'where': '$ bin/x',
                                  'where_before': '$ git stash; bin/x', 'verdict': 'unverified',
                                  'reason': '슬롯이 안 떴다'}]))
     return d
@@ -447,7 +447,7 @@ def test_where_inside_the_proof_root_warns_in_each_form(tmp_path, monkeypatch, c
     path = {'abs': f'{home}/{rel}', '~': f'~/{rel}', '$HOME': f'$HOME/{rel}', '${HOME}': f'${{HOME}}/{rel}'}[form]
     d = _pdir(tmp_path)
     _write(d, _doc([_screen(d), {'id': 2, 'ask': '명령이 된다', 'kind': 'tool',
-                                 'where': f'$ bash {path}.', 'verdict': 'unverified', 'reason': '안 돌렸다'}]))
+                                 'place': '이슈 목록', 'where': f'$ bash {path}.', 'verdict': 'unverified', 'reason': '안 돌렸다'}]))
     n, _ = P.make_prompt(str(d))                         # 거절이 아니다 — 회차는 그대로 만든다
     assert n == 1
     lines = [l for l in capsys.readouterr().err.splitlines() if l.startswith('경고:')]
@@ -459,7 +459,7 @@ def test_where_inside_the_proof_root_warns_in_each_form(tmp_path, monkeypatch, c
 
 def test_where_outside_the_proof_root_is_silent(tmp_path, monkeypatch):
     home, root = _home_root(tmp_path, monkeypatch)
-    doc = _doc([{'id': 1, 'where': '$ bash ~/.cache/session-tools/2006-x/repro.sh',
+    doc = _doc([{'id': 1, 'place': '이슈 목록', 'where': '$ bash ~/.cache/session-tools/2006-x/repro.sh',
                  'where_before': f'{home}/.cache/session-proof2/x · http://h:8123/issues'}])
     assert P.where_warnings(doc) == []
 
@@ -468,7 +468,7 @@ def test_where_before_and_this_proof_dir_outside_the_root_are_caught(tmp_path, m
     # 뿌리 밖에 둔 증거 자리(pdir)도 독립성 검사는 그 자리를 잰다 — 그 자리도 경고한다
     _home_root(tmp_path, monkeypatch)
     d = _pdir(tmp_path)
-    doc = _doc([{'id': 3, 'where': 'http://h/', 'where_before': f'{d}/after/in.txt 를 연다'}])
+    doc = _doc([{'id': 3, 'place': '이슈 목록', 'where': 'http://h/', 'where_before': f'{d}/after/in.txt 를 연다'}])
     [line] = P.where_warnings(doc, str(d))
     assert line.startswith(f'경고: 3번 where_before 가 증거 자리 안({d}/after/in.txt)을')
 
@@ -523,7 +523,7 @@ def test_reject_7_only_when_widths_declared(tmp_path):
     assert P.validate(_doc([_screen(d, one_width='폰 전용 단추라 데스크톱엔 없다')]), str(d), widths=[1280, 390])
     assert '거절 7' in _errors_w(_doc([_screen(d, one_width='  ')]), d, [1280, 390])   # 빈 까닭은 까닭이 아니다
     # 됨이 아닌 화면, 화면 아닌 항목은 재지 않는다
-    tool = {'id': 2, 'ask': '명령이 된다', 'kind': 'tool', 'where': '$ x', 'verdict': 'done',
+    tool = {'id': 2, 'ask': '명령이 된다', 'kind': 'tool', 'place': '이슈 목록', 'where': '$ x', 'verdict': 'done',
             'before': {'files': [_run(d, 'before/2.json')], 'summary': '전'},
             'after': {'files': [_run(d, 'after/2.json')], 'summary': '후'}}
     assert P.validate(_doc([_screen(d, verdict='unverified', reason='안 떴다'), tool]), str(d), widths=[1280, 390])
@@ -2115,7 +2115,7 @@ def _src_run(d, rel, cmd, cwd):
 
 
 def _tool(d, iid=1, **over):
-    it = {'id': iid, 'ask': '명령이 새 경고를 낸다', 'kind': 'tool', 'where': 'bin/x',
+    it = {'id': iid, 'ask': '명령이 새 경고를 낸다', 'kind': 'tool', 'place': '이슈 목록', 'where': 'bin/x',
           'verdict': 'done',
           'before': {'files': [_run(d, f'before/{iid}.json')], 'summary': '경고 없음'},
           'after': {'files': [_run(d, f'after/{iid}.json')], 'summary': '경고 한 줄'}}
@@ -2138,7 +2138,7 @@ def test_reject_5_spares_research(tmp_path, src_repo):
     """조사 결과는 코드 grep 출력일 수 있다 — 거절 5 는 전후 비교에 대한 것이다."""
     d = _pdir(tmp_path)
     run = _src_run(d, 'after/r.json', 'grep -rn X sub', src_repo)
-    it = {'id': 1, 'ask': 'X 가 어디서 쓰이나', 'kind': 'research', 'where': 'sub/',
+    it = {'id': 1, 'ask': 'X 가 어디서 쓰이나', 'kind': 'research', 'place': '이슈 목록', 'where': 'sub/',
           'verdict': 'done', 'after': {'files': [run], 'summary': '쓰는 곳 두 군데'}}
     assert P.validate(_doc([it]), str(d))
     assert '거절 5' in _errors(_doc([{**it, 'kind': 'tool', 'before': {'none_reason': '새 도구'}}]), d)
@@ -2153,7 +2153,7 @@ def test_reject_5_lets_behaviour_evidence_through(tmp_path, src_repo):
 
 def test_text_kind_needs_only_a_diff_link(tmp_path):
     d = _pdir(tmp_path)
-    it = {'id': 1, 'ask': '설명서가 새 규칙을 적는다', 'kind': 'text', 'where': 'docs/a.md',
+    it = {'id': 1, 'ask': '설명서가 새 규칙을 적는다', 'kind': 'text', 'place': '이슈 목록', 'where': 'docs/a.md',
           'verdict': 'done', 'diff': ['docs/a.md', 'notes/b.MARKDOWN']}
     assert P.validate(_doc([it]), str(d))
 
@@ -2165,7 +2165,7 @@ def test_text_kind_needs_only_a_diff_link(tmp_path):
 ])
 def test_text_kind_rejected_without_doc_diff(tmp_path, diff, why):
     d = _pdir(tmp_path)
-    it = {'id': 1, 'ask': '설명서가 새 규칙을 적는다', 'kind': 'text', 'where': 'docs/a.md',
+    it = {'id': 1, 'ask': '설명서가 새 규칙을 적는다', 'kind': 'text', 'place': '이슈 목록', 'where': 'docs/a.md',
           'verdict': 'done'}
     if diff is not None:
         it['diff'] = diff
@@ -2205,14 +2205,14 @@ def test_reject_6_run_side_needs_a_summary(tmp_path):
 
 def test_reject_6_applies_to_research_too(tmp_path):
     d = _pdir(tmp_path)
-    it = {'id': 1, 'ask': '실측 수치', 'kind': 'research', 'where': '$ x', 'verdict': 'done',
+    it = {'id': 1, 'ask': '실측 수치', 'kind': 'research', 'place': '이슈 목록', 'where': '$ x', 'verdict': 'done',
           'after': {'files': [_run(d, 'after/1.json')]}}
     assert '(after.summary)' in _errors(_doc([it]), d)
 
 
 def test_image_only_sides_and_text_items_need_no_summary(tmp_path):
     d = _pdir(tmp_path)
-    text = {'id': 2, 'ask': '설명서 문구', 'kind': 'text', 'where': 'a.md', 'verdict': 'done',
+    text = {'id': 2, 'ask': '설명서 문구', 'kind': 'text', 'place': '이슈 목록', 'where': 'a.md', 'verdict': 'done',
             'diff': ['a.md']}
     assert P.validate(_doc([_screen(d), text]), str(d))
 
@@ -2290,3 +2290,107 @@ def test_thinned_places_judge_the_same(tmp_path, made):
             full = {reach.judge(os.path.join(b, w)) for b in some}
             assert {reach.judge(os.path.join(b, w)) for b in reach.thin(some)} == full, (h, w)
             assert {reach.judge(os.path.join(b, w)) for b in reach.thin(some, w.count('..'))} == full, (h, w)
+
+
+# ── 관제소가 띄운 확인자(상자의 항목표, 이슈 #20731) ──────────────────────────
+
+SID = '0f0e0d0c-1111-4222-8333-444455556666'
+ASK = {'request': '판정이 보이게 해 달라', 'items': [
+    {'id': 1, 'ask': '목록 첫 행에 판정이 보인다', 'kind': 'screen', 'where': 'http://h/', 'where_before': None, 'one_width': None}]}
+
+
+@pytest.mark.parametrize('change,why', [
+    ({'request': ' '}, 'request'), ({'items': []}, 'items'), ({'items': ['x']}, '객체가 아니다'),
+    ({'id': '1'}, 'id 는 정수'), ({'ask': ''}, 'ask 가 비었다'), ({'where': None}, 'where 가 비었다'), ({'kind': 'x'}, '모르는 kind'),
+    ({'kind': ['screen']}, '모르는 kind'), ({'where_before': ' '}, 'where_before'), ({'one_width': 3}, 'one_width')])
+def test_validate_ask_measures_only_what_the_checker_gets(change, why):
+    assert P.validate_ask(json.loads(json.dumps(ASK))) == ASK        # 판정도 증거도 없는 항목표
+    doc = json.loads(json.dumps(ASK))
+    (doc if set(change) & {'request', 'items'} else doc['items'][0]).update(change)
+    with pytest.raises(P.ProofError) as e:
+        P.validate_ask(doc)
+    assert why in str(e.value)
+    with pytest.raises(P.ProofError) as whole:                       # 세션이 받는 거절과 같은 줄이다
+        P.validate(doc, '/nowhere')
+    assert set(e.value.errors) <= set(whole.value.errors)
+
+
+def _launched(tmp_path, monkeypatch, *, at=None, agent=P.CHECKER_TYPE, suffix='', uses=(), sid=SID, note=None, write=None):
+    monkeypatch.setenv('WATCHDOG_HOME', str(tmp_path / 'wd'))
+    monkeypatch.setenv('PROOF_PROJECTS_DIR', str(tmp_path / 'projects'))
+    d = tmp_path / 'wd' / 'proof-ask' / '7' / '2' if at is None else at
+    d.mkdir(parents=True)
+    n, text = P.write_round(P.validate_ask(ASK), str(d))
+    rd, now = d / 'check' / str(n), time.time()
+    (rd / 'a1.png').write_bytes(PNG)
+    body = json.dumps(RESULT, ensure_ascii=False)
+    (rd / 'result.json').write_text(body, encoding='utf-8')
+    (d / 'launch.json').write_text(json.dumps({'sid': SID, 'n': n, 'sum': P.prompt_sum(text), **(note or {})}), encoding='utf-8')
+    rows = [{'type': 'agent-setting', 'agentSetting': agent, 'sessionId': sid},
+            {'type': 'user', 'timestamp': _iso(now - 60), 'message': {'role': 'user', 'content': text + suffix}}]
+    for name, inp in [*uses, ('Write', {'file_path': str(rd / 'result.json'), 'content': write or body})]:
+        rows.append({'type': 'assistant', 'timestamp': _iso(now + 5), 'cwd': '/', 'message': {
+            'role': 'assistant', 'content': [{'type': 'tool_use', 'name': name, 'input': inp}]}})
+    p = tmp_path / 'projects' / '-x' / f'{sid}.jsonl'
+    p.parent.mkdir(parents=True)
+    p.write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in rows), encoding='utf-8')
+    return d, n
+
+
+def test_launched_checker_counts_inside_the_console_store(tmp_path, monkeypatch):
+    d, n = _launched(tmp_path, monkeypatch)
+    prov = P.provenance(str(d), n)
+    assert prov['ok'] and prov['late'] == set() and prov['record'].endswith(f'{SID}.jsonl')
+
+
+@pytest.mark.parametrize('kw,why', [
+    ({'agent': 'claude'}, '기록을 못 찾았다'), ({'agent': None}, '기록을 못 찾았다'), ({'suffix': '.'}, '기록을 못 찾았다'),
+    ({'sid': SID[:-1] + '7'}, '기록을 못 찾았다'), ({'note': {'sum': '0' * 64}}, '기록을 못 찾았다'), ({'note': {'n': 2}}, '기록을 못 찾았다'),
+    ({'note': {'sid': '*'}}, '기록을 못 찾았다'), ({'write': '{"items": []}'}, '결과 파일이 확인자가 쓴 것과 다름')])
+def test_launched_checker_keeps_every_rule(tmp_path, monkeypatch, kw, why):
+    d, n = _launched(tmp_path, monkeypatch, **kw)
+    prov = P.provenance(str(d), n)
+    assert not prov['ok'] and why in prov['reason']
+
+
+@pytest.mark.parametrize('rel', ['7/2/ask.json', '7/1/check/1/result.json', '8/1/items.json', '7/2/check/2/x'])
+def test_launched_checker_may_not_read_other_rounds(tmp_path, monkeypatch, rel):
+    top = tmp_path / 'wd' / 'proof-ask'
+    d, n = _launched(tmp_path, monkeypatch, uses=[('Bash', {'command': f'ls {top}/7/2/check/1'}), ('Read', {'file_path': f'{top}/{rel}'})])
+    assert '독립성 깨짐' in P.provenance(str(d), n)['reason']
+
+
+def test_forged_launch_note_outside_the_store_counts_for_nothing(tmp_path, monkeypatch):
+    """보통 증거 자리의 `launch.json` 은 세션이 손으로 쓸 수 있다. 글이 다 맞아도, 관제소의 자리로 가는 링크를 놓아도 안 센다."""
+    d, n = _launched(tmp_path, monkeypatch, at=tmp_path / 'proof' / '7-x')
+    assert '기록을 못 찾았다' in P.provenance(str(d), n)['reason']
+    link = tmp_path / 'wd' / 'proof-ask' / '7'
+    link.mkdir(parents=True)
+    (link / '1').symlink_to(d)
+    assert '기록을 못 찾았다' in P.provenance(str(link / '1'), n)['reason']
+
+
+# ── 사용자 자리 place(#20826) ────────────────────────────────────────────────
+
+@pytest.mark.parametrize('place', ['이슈 목록 => /issues', '설정 > 알림 => /settings#sec-notify', '$ watchdog pc',
+                                   '단말 목록 => https://esqdev.example.com/esq/', '이슈 => #20826',
+                                   '열 화면이 없다. 아래 출력으로 본다'])
+def test_place_forms_pass(tmp_path, place):
+    d = _pdir(tmp_path)
+    P.validate(_doc([_screen(d, place=place)]), str(d))
+
+
+@pytest.mark.parametrize('place', [None, '', ' ', '이슈 목록 => https://127.0.0.1:8361/issues', 'http://localhost:8182/esq',
+                                   '127.0.0.1:8361 의 이슈 목록', '$ curl http://127.0.0.1:1/', 'http://[::1]:8/x', 'http://0.0.0.0:8/x',
+                                   ' => /issues', '파일 => /tmp/x.md', '목록 => issues'])
+def test_reject_8_place_missing_or_only_here(tmp_path, place):
+    d = _pdir(tmp_path)
+    assert '거절 8' in _errors(_doc([_screen(d, place=place)]), d)
+
+
+def test_place_never_reaches_the_checker(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d, place='배포 뒤 자리 => /decisions')]))
+    _n, prompt = P.make_prompt(str(d))
+    assert '배포 뒤 자리' not in prompt and 'http://h:8123/issues' in prompt
+    assert '"place"' not in (d / 'check' / '1' / 'prompt.json').read_text(encoding='utf-8')

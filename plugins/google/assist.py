@@ -9,6 +9,7 @@
 방어선이다(라운드 1·2와 같은 사슬). 메모는 ~/.watchdog/memo.md 단일 파일 —
 저장은 tmp+rename 원자적(잘린 메모 방지). tracker(SQLite)에 쓰는 곳은 메일→이슈
 등록(handle_mail_to_issue)뿐이다."""
+import contextlib
 import os
 import sqlite3
 import subprocess
@@ -17,6 +18,7 @@ import urllib.parse
 
 import briefing_paths
 import cache
+import customer_doors
 import google_gapi
 import requirement
 import rowpanel
@@ -53,6 +55,7 @@ TIMEOUT = 20   # 캘린더 API 왕복이 /work 의 수집보다 느리다
 # 캐시 키 — 일정 생성·삭제가 캘린더 캐시를 함께 비우므로 이름의 정본은 여기 한 곳이다
 # (옛 오늘 화면 today.py 의 fragment 도 이 이름을 썼다).
 CAL3_FRAG = "assist-cal3"          # 3일치 일정(/assist)
+CAL3_DAYS, CAL3_LIMIT = 3, 30      # 그 캐시에 담는 날 수와 일정 수 — `custprov` 가 「캐시에 없다」를 읽을 때도 쓴다
 MAIL_RECENT_FRAG = "mail-recent"   # 최근 20통(/assist)
 
 
@@ -150,8 +153,8 @@ def fetch_calendar():
     limit 를 30 으로 든 이유: 종전엔 오늘분 전용 조회가 50칸을 혼자 썼는데
     이제 3일이 한 칸살림을 나눠 쓴다. 10칸이면 일정 많은 날 모레가 **조용히**
     잘린다 — 파서는 잘림과 '없음'을 구분하지 못한다(독립 리뷰 Minor)."""
-    return parse_calendar(_run([GCAL_PY, "gcal.py", "list", "--days", "3",
-                                "--limit", "30", "--with-id"]))
+    return parse_calendar(_run([GCAL_PY, "gcal.py", "list", "--days", str(CAL3_DAYS),
+                                "--limit", str(CAL3_LIMIT), "--with-id"]))
 
 
 def fetch_calendar_soon():
@@ -435,27 +438,58 @@ def _cal_day_href(when, today=None):
     return f"/plan?view=day&off={(day - base).days}"
 
 
-def _calendar_rows_with_delete(rows, token, today=None, end_row=""):
+def _meet_links(rows):
+    """일정마다의 「지난번 이야기」(`premeet.links`), 꺼 두었으면 None. 읽다가 져도 None 이다 — 일정 카드는 그것 없이 지금대로 선다.
+    일정의 제목과 고객 이름은 로그에 남기지 않는다."""
+    import premeet
+    try:
+        with contextlib.closing(tracker.connect()) as conn:
+            return premeet.links(conn, rows) if premeet.is_on(conn) else None
+    except Exception as e:  # noqa: BLE001
+        print(f"[premeet] 비서의 일정 줄에 못 붙였다: {type(e).__name__}", file=sys.stderr)
+        return None
+
+
+def _meet_line(event_id, link):
+    """행의 판에 드는 「지난번 이야기」 줄 — 장이 있으면 그리로 가는 길(폰 누름의 도착지), 없으면 까닭과 고객을 고르는 길이다."""
+    import premeet
+    import premeet_page
+    if link["url"]:
+        return f'<a class="mi" href="{ui.esc(ui.addr(link["url"]))}"{rowpanel.GO}>{ui.icon("description")}지난번 이야기 열기</a>'
+    return (f'<a class="mi" href="{ui.esc(ui.addr(premeet.url_of(event_id)))}#pick">{ui.icon("swap_horiz")}'
+            f'<span>고객 고르기<span class="meta meet-why">{ui.esc(premeet_page.reason(link))}</span></span></a>')
+
+
+def _calendar_rows_with_delete(rows, token, today=None, end_row="", meets=None):
     """일정 행 — 공용 행 → 판 부품(이슈 #2308 판단 4·6). 행은 제목 · 시각과 장소 꼬리 · 화살표뿐이고, 판의 줄은 「달력에서
     열기」(관제소 달력의 그날 「일」 보기)와 「일정 지우기」(`--danger` 글자, 확인 한 번 — 첫 누름은 글이 「한 번 더 누르면
     지운다」로 바뀌고 두 번째 누름에 보낸다)다. 아이콘만 있는 빨간 단추는 없앴다. id 를 못 받은 행에는 지우기 줄을 안
     그린다 — 눌러도 아무 일이 안 나는 줄은 고장으로 읽힌다. 채운 주 단추는 없다(지우기는 주 동작이 아니다).
-    `end_row` 는 같은 목록의 끝 행이다 — 비서는 「일정 추가」(`_event_add_row`, 이슈 #2348 판단 62)를 둔다."""
-    out = ""
+    `end_row` 는 같은 목록의 끝 행이다 — 비서는 「일정 추가」(`_event_add_row`, 이슈 #2348 판단 62)를 둔다.
+    `meets` 는 `_meet_links` 의 값이다. 장이 있는 행은 꼬리에 「지난번 이야기」가 붙고, 폰 누름이 달력 대신 장으로 간다(이슈 #20789).
+    그 말이 붙은 폰의 한 줄에도 장소가 읽히게, 켜져 있으면 모든 행의 때를 「오늘 14:00 ~ 15:00」 꼴로 줄인다(한 목록에 한 꼴)."""
+    import premeet_page
+    out, now = "", tracker._now()
     for i, r in enumerate(rows):
-        place = f' · {ui.esc(r["place"])}' if r.get("place") else ""
-        lines = ""
+        tail = ui.esc(r["when"] if meets is None else premeet_page.near(r["when"], now)) + (f' · {ui.esc(r["place"])}' if r.get("place") else "")
+        link = (meets or {}).get(r.get("id"))
+        meet = _meet_line(r["id"], link) if link else ""
+        opens = bool(link and link["url"])
+        if opens:       # 자리가 모자라면 이 말이 다음 줄로 내려간다 — 이 말은 안 잘린다
+            tail = f'<span class="meet-tx">{tail} ·&nbsp;</span><b>지난번 이야기</b>'
+        lines = meet if opens else ""
         href = _cal_day_href(r.get("when"), today)
         if href:        # 폰 누름의 도착지(이슈 #20169) — 행을 누르면 그날 달력으로 간다, 지우기는 길게 눌러 연 시트에서
-            lines += (f'<a class="mi" href="{ui.addr(href)}"{rowpanel.GO}{ui.tip("관제소 달력에서 그날을 연다")}>'
+            lines += (f'<a class="mi" href="{ui.addr(href)}"{"" if opens else rowpanel.GO}{ui.tip("관제소 달력에서 그날을 연다")}>'
                       f'{ui.icon("open_in_new")}달력에서 열기</a>')
+        lines += "" if opens else meet
         if r.get("id"):
             lines += (f'<form action="{ui.base()}/assist/event/delete" method="post" data-rp-danger'
                       f' data-rp-confirm="{ui.esc(CAL_DELETE_CONFIRM)}">'
                       f'{ui.hidden("token", token)}{ui.hidden("id", r["id"])}'
                       f'<button type="submit" class="mi">{ui.icon("delete_outline")}일정 지우기</button></form>')
         out += rowpanel.row(key=f'cal-{r.get("id") or i}', icon="event", title_html=ui.esc(r["title"]),
-                            tail_html=f'{ui.esc(r["when"])}{place}', acts_html=rowpanel.acts(lines, ""))
+                            tail_html=tail, acts_html=rowpanel.acts(lines, ""))
     return f'<div class="rp-list">{out}{end_row}</div>'
 
 
@@ -466,6 +500,10 @@ def _calendar_rows_with_delete(rows, token, today=None, end_row=""):
 _EVENT_CSS = ('<style>@media (max-width:700px){'
               '.formrow.evwhen{flex-wrap:wrap}'
               '.formrow.evwhen>input[type=date]{flex-basis:100%}}</style>')
+
+
+_MEET_CSS = ('<style>.rp-tail:has(>.meet-tx){display:flex;flex-wrap:wrap}.meet-tx{min-width:0;overflow:hidden;text-overflow:ellipsis}'
+             '.rp-tail>.meet-tx~b{flex:none;font-weight:600;color:var(--text)}.meet-why{display:block}</style>')
 
 
 def _event_form(token):
@@ -503,6 +541,14 @@ def _event_add_row(token):
     return rowpanel.row(key="cal-add", icon="add", title_html="일정 추가",
                         tail_html="제목 · 날짜 · 시각 — 시각을 비우면 종일",
                         acts_html=rowpanel.acts("", _event_form(token)), attrs=rowpanel.KEEP)
+
+
+def _end_rows(token, meets):
+    """「다가오는 일정」 목록의 끝 행들 — 「일정 추가」, 「지난번 이야기」가 켜져 있으면 그 기록으로 가는 길."""
+    if meets is None:
+        return _event_add_row(token)
+    return _event_add_row(token) + rowpanel.row1(key="cal-meet", icon_html=ui.icon("description"), title_html="지난번 이야기의 기록과 고객 이름",
+                                                 href="/assist/meet")
 
 
 def read_memo():
@@ -561,9 +607,10 @@ def render_cal_fragment(token, fresh=False):
     except Exception as e:  # noqa: BLE001 — 수집 실패만 이 카드에 접는다
         return (f'<div class="card"><div class="card-head"><span class="card-title">{title}</span></div>'
                 + ui.alert("일정을 못 가져왔다", str(e) or e.__class__.__name__, "gcal.py auth 상태를 확인한다")
-                + f'<div class="rp-list">{_event_add_row(token)}</div>' + ui.refresh_line("/assist") + "</div>")
-    add = _event_add_row(token)
-    body = (_calendar_rows_with_delete(rows, token, end_row=add) if rows
+                + f'<div class="rp-list">{_end_rows(token, _meet_links([]))}</div>' + ui.refresh_line("/assist") + "</div>")
+    meets = _meet_links(rows)
+    add = _end_rows(token, meets)
+    body = (_calendar_rows_with_delete(rows, token, end_row=add, meets=meets) if rows
             else f'<p class="meta">일정이 없다.</p><div class="rp-list">{add}</div>')
     return frag_card(title, len(rows), body, age, "/assist",
                      err, "/fragment/assist-cal" if refreshing else None, tail=True)
@@ -578,9 +625,10 @@ def render_mail_fragment(token, fresh=False):
     conn = tracker.connect()
     try:
         srcs = tracker.by_source_prefix(conn, "mail")
+        names = customer_doors.book(conn)
     finally:
         conn.close()
-    body = (_mail_rows(rows, srcs, token) if rows
+    body = (_mail_rows(rows, srcs, token, names) if rows
             else '<p class="meta">최근 메일이 없다.</p>')
     unread = sum(1 for r in rows if r.get("unread"))
     return frag_card(f'{ui.icon("inbox")} 최근 메일(안 읽음 {unread})', len(rows), body, age,
@@ -596,7 +644,7 @@ def _mail_source(r):
     return _mail_source_from(r.get("uid", ""), r.get("msgid", ""))
 
 
-def _mail_rows(rows, srcs, token):
+def _mail_rows(rows, srcs, token, names=None):
     """최근 메일 행 — 공용 행 → 판 부품(이슈 #2308 판단 4). 제목은 본문 상세(/assist/mail/<uid>)로 가는 링크로 남는다 —
     제목만 보고 이슈로 담을지 판단이 안 되는 메일(2026-08-14 실사용)을 열어 보고 담게 한다. 링크 밖을 누르면 판이 열린다.
     꼬리는 보낸 사람 · 시각 · 안 읽음(상태 낱말) · 등록됐으면 `#N` 이슈 링크. 판의 주 단추는 「이슈로 만들기」(옛 「+」,
@@ -604,6 +652,8 @@ def _mail_rows(rows, srcs, token):
     열기」(이슈 #2348 판단 63, 새 탭). 결정 2348.2 로 판단 63 에서 미리보기(「본문 앞 20줄」)를 뺐다 — 본문 조회가 곧 Gmail 읽음 처리라
     (`render_mail_body_fragment`) 목록을 그릴 때 받으면 모든 메일이 읽음이 되고, 행 → 판 부품에는 판을 열 때 받는 길이 없다.
     그래서 줄 이름도 「본문 전부」가 아니라 「메일 열기」 그대로다.
+
+    names 는 `customer_doors.book` 의 값이다 — 알아본 메일의 판에 「가온물산 기록 보기」가 선다(이슈 #20796). None 이면 안 선다.
 
     srcs 는 `tracker.by_source_prefix(conn, "mail")` — `mail:`·`mailuid:` 두
     source 형식이 모두 이 접두로 걸린다(호출자 책임)."""
@@ -626,6 +676,11 @@ def _mail_rows(rows, srcs, token):
         if r.get("msgid"):
             lines += (f'<a class="mi" href="{ui.addr(ui.esc(gmail_link(r["msgid"])))}" target="_blank" rel="noopener"'
                       f'{ui.tip("Gmail 에서 원문을 연다 — 답장은 거기서")}>{ui.icon("open_in_new")}Gmail 에서 열기</a>')
+        if names:
+            import premeet      # 함수 안 — premeet 이 이 모듈을 싣는다. 대화의 열쇠·제목·빼는 메일은 고객 화면의 메일 줄과 같다(`premeet._threads`)
+            title = premeet.mail_title(r["subject"])
+            if title is not None:
+                lines += customer_doors.mail_line(names, r.get("thread") or r.get("msgid") or uid, title)
         # 시각은 화면 표기로(#760 G1-2) — 아래 폼의 숨은 `when` 은 원문 그대로 둔다(`_mail_ts` docstring 과 같은 계약).
         bits = [ui.esc(r["frm"]), _mail_ts(r["when"])]
         if r.get("unread"):
@@ -786,7 +841,7 @@ def render_assist_page(token, fresh=False):
     body += _memo_card(token)
     # 일정 추가 폼은 「다가오는 일정」 끝 줄의 판 안이다(판단 62) — 폰 폭 날짜 줄 규칙은 조각이 늦게 와도 판·시트 복제본까지
     # 먹도록 화면에 싣는다
-    body += _EVENT_CSS
+    body += _EVENT_CSS + _MEET_CSS
     # 당겨서 새로고침(판단 32) — 공용 당김(web/sheet.js `ptrFire`)이 이 주소로 간다. `fresh=1` 이라 일정·메일·채팅 조각이
     # SWR 캐시를 건너뛰고 새로 받는다(그냥 reload 면 낡은 조각이 다시 뜬다)
     body += f'<div data-ptr-go="{ui.addr("/assist?fresh=1")}" hidden></div>'

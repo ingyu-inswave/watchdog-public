@@ -36,7 +36,7 @@ EV_NAMES = ("판 장부", "이슈 상태", "산 세션", "열린 결정", "머�
 UNKNOWN_FIRST = "모른다 — 세션이 살았는지 못 읽었다"
 # 관제소가 저절로 남기는 로그의 머리 — 마지막 기록은 사람이나 세션이 쓴 글이어야 남은 일을 말한다. 「보류 옮김」은 2026-12-07 에 보류
 # 8건을 한 번에 옮긴 명령의 줄이다 — 안 거르면 그 이슈들의 남은 일이 이 줄에 가린다
-MACHINE = ("[커밋 기록]", "[워크트리", "[머지 완료]", "[push]", "[배포]", "[배포 되돌림]", "[수리 이슈]", "[머지 재개]", "[분류 제안]", "[보류 옮김]", "[발사 옵션]",
+MACHINE = ("[커밋 기록]", "[워크트리", "[머지 완료]", "[push]", "[배포]", "[배포 되돌림]", "[배포 대기]", "[수리 이슈]", "[머지 재개]", "[분류 제안]", "[보류 옮김]", "[발사 옵션]",
            "[판 장부]", "[예약", secretgate.PASS_HEAD)      # 예약을 걸고 바꾸고 깨운 줄(`resvact`·`batch.ROW_WAKE_TAG`)과 그때 함께 남는 장부 줄
 RECORD_MAX = 400
 WHEN_DONE = {"merged": "착지", "failed": "실패", "canceled": "취소"}
@@ -527,7 +527,7 @@ def _ev_resv(c):
     if k == "held":
         return _ev_paused(c)
     if k == "coordwait":
-        return "보류 풀림", "위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다", False
+        return "보류 풀림", "위임대기가 풀리면 이슈 조정자가 띄운다", False
     if k == "wait":
         value = f"{t['word'].removeprefix('예약 · ')} · {next_view._round_no(c.ctx)}회차"
         return (value, f"와도 안 뜬다 — {chain_state.B4_UNASSIGNED}", True) if t.get("unassigned") else (value, _pf_block(c), False)
@@ -608,7 +608,7 @@ def _ok(c):
     if k == "wait":
         tag = c.turn["wait"]["tag"]
         return "" if c.turn.get("unassigned") or _pf_block(c) else {"wait:push": "기다리는 push 가 아직 안 끝났다", "wait:slot": "자리가 아직 안 났다",
-                                                                            "wait:acct": "계정 여유를 기다린다", "wait:pc": "다른 PC 가 돌아오기를 기다린다"}.get(
+                                                                            "wait:acct": "계정 여유를 기다린다", "wait:api": "API 자리가 아직 안 났다", "wait:pc": "다른 PC 가 돌아오기를 기다린다"}.get(
             tag, "기다리는 머지가 아직 들어가지 않았다")
     if k == "held":
         mine = "내가 세운 보류가 예약보다 앞선다" if c.turn["short"] else "보류는 풀 때까지 그대로 선다"
@@ -674,7 +674,7 @@ def _fix_launch(c):
 
 def _launched_row(c):
     """손으로 띄운 뒤의 이슈 행 — `issues._mark_doing` 이 바꾸는 상태와 떼는 꼬리표, 비우는 장부 없는 예약."""
-    gone = {tracker.WAIT_DECISION_TAG, tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG, tracker.WAIT_PC_TAG, tracker.NO_LAUNCH_TAG}
+    gone = {tracker.WAIT_DECISION_TAG, tracker.WAIT_SLOT_TAG, *tracker.LINE_TAGS, tracker.WAIT_PC_TAG, tracker.NO_LAUNCH_TAG}
     if issues.self_merge_landed(c.conn, c.row["id"]):
         gone.add("wait:merge")
     return dict(c.row, state="doing", resv_at="", resv_cond="", resv_woke="",

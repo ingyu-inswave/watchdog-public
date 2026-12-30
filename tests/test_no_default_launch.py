@@ -27,6 +27,7 @@ NEUTRAL_OK = {
     ("console.py", "handle_claude_run"),            # /claude-run — 사람이 친 1회성 지시, 어느 저장소의 일도 아니다
     ("plugins/meetings/meetings.py", "launch"),     # 회의록 정리
     ("plugins/meetings/memos.py", "launch"),        # 메모 정리
+    ("plugins/meetings/reply.py", "_launch"),       # 회의록의 회신 초안
 }
 
 

@@ -27,7 +27,8 @@ with open(SCRIPT, encoding="utf-8") as _f:
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
-FAKE_CURL = r'''#!/usr/bin/env python3
+# 배포 한 번에 20번쯤 뜬다 — `-IS` 로 site 를 안 실어 가볍게 띄운다(이슈 #20816)
+FAKE_CURL = f'#!{sys.executable} -IS' + r'''
 import json, os, sys
 a = sys.argv[1:]
 out, fmt, url = None, "", a[-1]
@@ -235,6 +236,7 @@ GOLDEN = {
         "home/.watchdog/tracker.db",            # 들머리 게이트가 첫 화면을 읽으려 내 메뉴를 데운다(#20145 판 2)
         "home/deploy/.claude-plugin/",
         "home/deploy/assets/",
+        "home/deploy/bin/",                      # pc-ssh 하나(이슈 #20797)
         "home/deploy/claude-plugin/",
         "home/deploy/diff-report/",
         "home/deploy/docs/",
@@ -577,8 +579,8 @@ def test_pending_marker_is_not_residue():
     """미완 표식은 배포 사본 맨 위의 파일이다 — 잔재 검사(최상위 *.py·assets·diff-report·secret-scrub, 옛 lib/)의 그물에 안 걸리는 이름이다."""
     assert re.search(r'^deploy_pending="\$DST/DEPLOYED_FROM\.pending"$', SCRIPT_TEXT, re.M)
     scan = SCRIPT_TEXT[SCRIPT_TEXT.index("# >>> residue-scan"):SCRIPT_TEXT.index("# <<< residue-scan")]
-    globs = re.findall(r'for g in "\$DST"/(\S+);', scan)
-    assert globs == ["*.py", "assets/*", "diff-report/*.py", "secret-scrub/*"], globs
+    globs = [g for line in re.findall(r"^for g in (.+); do$", scan, re.M) for g in re.findall(r'"\$DST"/(\S+)', line)]
+    assert globs == ["*.py", "assets/*", "diff-report/*.py", "diff-report/*.mjs", "secret-scrub/*"], globs
 
 
 def test_deployed_from_not_written_outside_git(tmp_path, wd_template, tls_pki):
@@ -730,7 +732,7 @@ def _py_in(box, code):
 
 def test_deployed_copy_has_every_file_read_by_path(tmp_path, wd_template, tls_pki):
     """배포 사본의 코드가 제 트리에서 경로로 읽는 파일이 모두 실린다. 비밀 거름 규칙이 빠져 「팀으로 올리기」 카드가 안
-    그려졌고, 화면 마킹이 부르는 `capture` 도 빠져 있었다. `bin` 은 뺀다 — 사용자 머신은 `[paths] cli_bin` 이 저장소다."""
+    그려졌고, 화면 마킹이 부르는 `capture` 도 빠져 있었다. `bin` 폴더 자체는 뺀다 — 사용자 머신은 `[paths] cli_bin` 이 저장소다."""
     box = _personal_box(tmp_path, wd_template, tls_pki)
     r = box.run(rules=box.rules("https://192.0.2.8:8097"))
     assert r.returncode == 0, r.stderr
@@ -744,6 +746,9 @@ def test_deployed_copy_has_every_file_read_by_path(tmp_path, wd_template, tls_pk
                     " sys.exit(subprocess.run([sys.executable, sessionchat.CAPTURE, 'shot', '--help']).returncode)")
     assert r.returncode == 0 and "--trust-spki" in r.stdout, r.stderr
     assert sorted(os.listdir(box.dst / "secret-scrub")) == ["scrub.py"]      # 시험과 문서는 싣지 않는다
+    r = _py_in(box, "import os, config; print(config.PC_SSH_BIN, os.access(config.PC_SSH_BIN, os.X_OK))")
+    assert r.returncode == 0 and r.stdout.split() == [str(box.dst / "bin" / "pc-ssh"), "True"], r.stdout + r.stderr      # 등록 PC 로 가는 길(이슈 #20797)
+    assert os.listdir(box.dst / "bin") == ["pc-ssh"]
 
 
 def test_path_file_drift_and_residue(tmp_path, wd_template, tls_pki):
@@ -751,7 +756,7 @@ def test_path_file_drift_and_residue(tmp_path, wd_template, tls_pki):
     box = _personal_box(tmp_path, wd_template, tls_pki)
     rules = box.rules("https://192.0.2.8:8097")
     assert box.run(rules=rules).returncode == 0
-    for rel in ("secret-scrub/scrub.py", "diff-report/capture", "diff-report/capture.mjs"):
+    for rel in ("secret-scrub/scrub.py", "diff-report/capture", "diff-report/capture.mjs", "diff-report/look.mjs"):
         want = (box.wd / rel).read_bytes()
         (box.dst / rel).unlink()
         r = box.run(rules=rules)

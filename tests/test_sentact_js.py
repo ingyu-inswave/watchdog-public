@@ -407,11 +407,15 @@ XMLHttpRequest.prototype = {open: function(){}, setRequestHeader: function(){}, 
   respond: function(s, j){ this.status = s; this.responseText = JSON.stringify(j); this.onload({}); return flush(); }, fail: function(){ this.onerror({}); return flush(); }};
 var URL = {createObjectURL: function(){ return 'blob:x'; }, revokeObjectURL: function(){}};
 window.localStorage = {getItem: function(k){ return k in ss ? ss[k] : null; }, setItem: function(k, v){ ss[k] = String(v); }, removeItem: function(k){ delete ss[k]; }};
+/* 파일 저장소 — 읽기의 답도 트랜잭션의 끝(`oncomplete`)도 `release()` 때 온다 */
 window.indexedDB = {open: function(){
-  var rq = {result: {createObjectStore: function(){}, close: function(){}, transaction: function(){ return {objectStore: function(){ return {
-    put: function(v, k){ db[k] = v; }, 'delete': function(k){ delete db[k]; }, get: function(k){ var g = {}; held.push(function(){ g.result = db[k]; g.onsuccess(); }); return g; }}; }}; }}};
-  held.push(function(){ rq.onsuccess(); }); return rq; }};
-function release(){ while (held.length) held.shift()(); return flush(); }
+  var n = 0, t = null;
+  function end(){ if (!n && t && !t.over) { t.over = true; held.push(function(){ if (t.oncomplete) t.oncomplete(); }); } }
+  function got(f){ var g = {}; n++; held.push(function(){ g.result = f(); if (g.onsuccess) g.onsuccess(); n--; end(); }); return g; }
+  var rq = {result: {createObjectStore: function(){}, close: function(){}, transaction: function(){ return t = {objectStore: function(){ return {
+    put: function(v, k){ db[k] = v; }, 'delete': function(k){ delete db[k]; }, get: function(k){ return got(function(){ return db[k]; }); }, getAllKeys: function(){ return got(function(){ return Object.keys(db); }); }}; }}; }}};
+  held.push(function(){ rq.onsuccess(); end(); }); return rq; }};
+async function release(){ do { while (held.length) held.shift()(); await flush(); } while (held.length); }
 var stampN = 0;
 function flow(rows, tail){ return fragHtml(rows, tail).replace('class="sc-frag"', 'class="sc-frag" data-stamp="s' + (++stampN) + '" data-block="idle" data-live="1" data-asked="1"'
   + ' data-wait="1" data-sent="1000" data-from="" data-lock=""' + (env.fragAttr || '')); }

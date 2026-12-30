@@ -86,7 +86,7 @@ def context(conn):
     if not teamrange.joined(conn) or tracker.setting_get(conn, "team.state", "") == "left":
         return None
     admin = teamset.can_set(conn)
-    return {"admin": admin, "res": {s.key: defaults.resolve_spec(conn, s) for s in defaults.SPECS}, "warn": warn_line(conn),
+    return {"admin": admin, "res": defaults.resolve_all(conn), "warn": warn_line(conn),
             "portal": teamapi.url().rstrip("/") + "/settings" if admin and teamapi.url() else ""}
 
 

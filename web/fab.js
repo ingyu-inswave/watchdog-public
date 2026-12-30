@@ -91,12 +91,13 @@ b.addEventListener('click',function(e){
     if(how!=='pop'&&st()===1)back();
   }
   t.addEventListener('change',function(){if(t.checked)opened();else shut('back');});
-  window.addEventListener('popstate',function(){
+  window.addEventListener('popstate',function(e){
     /* 누름은 다음 틱에 — 이 popstate 안에서 누르면 같은 쪽 앵커(`#idec`)로 굴린 자리를 뒤로 가기의 굴림 되살리기가 맨 위로 되돌린다
        (이슈 #20145 판 2 합침 — 단계 카드가 결정 카드를 첫 화면 밖으로 밀어 드러났다) */
-    if(backing){backing=false;if(after){var x=after;after=null;setTimeout(function(){fire(x);},0);}return;}
+    if(backing){backing=false;if(after){var x=after.el;after=null;setTimeout(function(){fire(x);},0);}return;}
     if(t.checked){if(st()!==1){held=false;t.checked=false;clearHov();load('closed');}return;}
-    if(st()||held||stale){held=false;stale=false;back();}
+    if(window.wdSecWin&&window.wdSecWin.holds())return;      /* 조수 창의 칸이 걷힌 것이고 그 밑은 탭의 칸이다 — 남은 칸은 그대로 둔다(이슈 #20835) */
+    if(st()||held||stale){held=false;stale=false;e.wdStep=true;back();}      /* 표지 — 조수 창이 같은 popstate 에 또 물러서지 않게(web/secwin.js `further`) */
   });
   /* ① 누른 채 밀기 */
   main.addEventListener('pointerdown',function(e){
@@ -147,8 +148,9 @@ b.addEventListener('click',function(e){
     if(t.checked&&phone()){
       root.classList.add('fabquick');
       if(el&&held&&st()===1){                        /* 같은 쪽의 일 — 우리 칸을 걷은 popstate 뒤에 누른다(위 ②) */
-        var x=after=el;el=null;shut('back');
-        setTimeout(function(){if(after===x){after=null;fire(x);}},1000);      /* popstate 가 안 오는 브라우저 */
+        /* 요소가 아니라 누름마다 새 값이다 — 요소로 가르면 같은 칸을 1초 뒤에 또 누를 때 앞 누름의 늦은 길이 새 누름을 먼저 누른다(이슈 #20806) */
+        var x=after={el:el};el=null;shut('back');
+        setTimeout(function(){if(after===x){after=null;fire(x.el);}},1000);      /* popstate 가 안 오는 브라우저 */
       }else shut('act');
       requestAnimationFrame(function(){requestAnimationFrame(function(){root.classList.remove('fabquick');});});
     }

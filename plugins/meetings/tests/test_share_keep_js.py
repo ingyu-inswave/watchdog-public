@@ -76,3 +76,21 @@ def test_mail_that_went_out_lets_the_draft_go_even_when_the_record_failed(token,
       await show(); out.back = await rows(); await send(); await p.waitForTimeout(200); out.taken = [/기록만 실패했다/.test(await p.innerText('body')), await kept(p, K)];
     """.replace("_M_", mid))
     assert got == {"refused": [True, True], "back": [["김", True, "kim@example.com"]], "taken": [True, None]} and sent == [["kim@example.com"]] * 2
+
+
+@needs_browser
+def test_the_question_says_who_gets_the_mail(token, tmp_path, monkeypatch):  # noqa: F811
+    """확인 물음은 누구에게 가는지 말한다(이슈 #20802) — 고른 사람이나 추가 수신자가 있으면 종전 물음, 비었으면 나에게만. 취소하면 안 나간다."""
+    monkeypatch.setattr(share, "PEOPLE_PATH", str(tmp_path / "people.json"))
+    monkeypatch.setattr(share, "CC_SELF", "me@example.com")
+    share.people_update({"김": "kim@example.com"})
+    mid, sent = _meeting(["김"]), []
+    monkeypatch.setattr(share, "send_mail", lambda to, *a: (sent.append(to), (0, ""))[1])
+    got = _drive(tmp_path, _SPK.replace("_M_", mid) + r"""
+      let ok = false; out.asked = []; p.on('dialog', (d) => { out.asked.push(d.message()); return ok ? d.accept() : d.dismiss(); });
+      const extra = (v) => p.locator(F + 'input[name=extra]').fill(v), press = () => p.click(F + 'button[type=submit]');
+      await show(); await press(); await set('김', false, null); await extra('a@example.com'); await press(); await extra(' , '); await press();
+      ok = true; await moves(p, press);
+    """)
+    picked, mine = "선택한 수신자에게 발송할까요?", "받는 사람을 고르지 않았습니다. 나(me@example.com)에게만 보낼까요?"
+    assert got["asked"] == [picked, picked, mine, mine] and sent == [["me@example.com"]]

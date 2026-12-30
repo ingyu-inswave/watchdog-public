@@ -5,7 +5,8 @@
 
     <사람 글 조건> [깨울 대상: #20179 판 4 · 큐 2707]
 
-항목은 `#N`(이슈 N 닫힘)·`#N 판 k`(N 의 판 k 착지)·`큐 R`(머지 요청 R 착지) 셋이다. 모두 채워지면 깨운다(`batch.wake_cond_met`).
+항목은 `#N`(이슈 N 닫힘)·`#N 판 k`(N 의 판 k 착지)·`큐 R`(머지 요청 R 이나 같은 일로 다시 올린 요청의 착지) 셋이다.
+모두 채워지면 깨운다(`batch.wake_cond_met`).
 표지를 못 읽으면 대상 없음이고 날짜 깨우기는 그대로다. 스키마를 늘리지 않으므로 두 자리가 한 규칙으로 읽힌다.
 `pan_ledger`·`tracker` 만 import 한다 — `issues`·`batch` 가 이 모듈을 부른다(순환 없음)."""
 import re
@@ -115,15 +116,36 @@ def describe_all(targets) -> str:
     return SEP.join(describe(t) for t in targets)
 
 
+def last_try(conn, t: Target):
+    """머지 대상 `t` 와 같은 일(저장소·가지·PC·base, `merge_queue._same_work`)의 가장 늦은 요청 행. 없는 요청이면 None. 다시 올린 것이 없으면
+    `t` 자신이다(이슈 #20837)."""
+    r = conn.execute("SELECT n.id FROM merge_request o JOIN merge_request n ON n.repo=o.repo AND n.branch=o.branch AND n.base=o.base"
+                     " AND COALESCE(n.pc,'')=COALESCE(o.pc,'') AND n.id>=o.id WHERE o.id=? ORDER BY n.id DESC LIMIT 1",
+                     (t.n,)).fetchone()
+    return tracker.merge_req(conn, r[0]) if r else None
+
+
+def _raised_again(conn, t: Target) -> str:
+    """실패·취소로 끝난 요청 `t` 의 지금 — 같은 일의 뒤 요청이 하나라도 착지했으면 MET, 열려 있으면 PENDING, 없거나 모두 실패·취소면 FAILED.
+    고쳐서 다시 올린 요청은 번호가 달라, 옛 번호만 보면 들어가도 못 깨운다(이슈 #20837)."""
+    got = {s for (s,) in conn.execute(
+        "SELECT n.state FROM merge_request o JOIN merge_request n ON n.repo=o.repo AND n.branch=o.branch AND n.base=o.base"
+        " AND COALESCE(n.pc,'')=COALESCE(o.pc,'') AND n.id>o.id WHERE o.id=?", (t.n,))}
+    if "merged" in got:
+        return MET
+    return PENDING if got.intersection(tracker.MERGE_OPEN_STATES) else FAILED
+
+
 def state(conn, t: Target) -> str:
-    """`met`(채워짐)·`failed`(머지 요청이 실패·취소로 끝남)·`pending`(아직)·`missing`(없는 이슈·판·요청)."""
+    """`met`(채워짐)·`failed`(머지 요청이 실패·취소로 끝남)·`pending`(아직)·`missing`(없는 이슈·판·요청). 실패·취소로 끝난 머지 요청은
+    같은 일로 다시 올린 것까지 본다(`_raised_again`)."""
     if t.kind == "merge":
         req = tracker.merge_req(conn, t.n)
         if req is None:
             return MISSING
         if req["state"] == "merged":
             return MET
-        return FAILED if req["state"] in ("failed", "canceled") else PENDING
+        return _raised_again(conn, t) if req["state"] in ("failed", "canceled") else PENDING
     row = tracker.get(conn, t.n)
     if row is None:
         return MISSING
@@ -137,18 +159,11 @@ def state(conn, t: Target) -> str:
     return MET if pan.state in _PAN_DONE else PENDING
 
 
-def _landed_again(conn, t: Target) -> bool:
-    """실패한 머지 요청 `t` 와 같은 일(저장소·가지·PC·base, `merge_queue._same_work`)의 뒤 요청이 착지했나."""
-    return conn.execute("SELECT 1 FROM merge_request o JOIN merge_request n ON n.repo=o.repo AND n.branch=o.branch AND n.base=o.base"
-                        " AND COALESCE(n.pc,'')=COALESCE(o.pc,'') AND n.id>o.id AND n.state='merged' WHERE o.id=? LIMIT 1",
-                        (t.n,)).fetchone() is not None
-
-
 def left(conn, cond: str) -> tuple[Target | None, list[Target]]:
-    """조건 글의 깨울 대상 가운데 화면이 말할 것 — (실패로 끝난 머지 요청, 아직 안 온 것들). 다시 올려 착지한 실패는 뺀다: 이미 풀린
-    일이라 까닭이 아니다. 깨우기는 `state` 를 보므로 그런 예약은 그 날짜에 뜬다."""
+    """조건 글의 깨울 대상 가운데 화면이 말할 것 — (실패로 끝난 머지 요청, 아직 안 온 것들). 판정은 깨우기와 같은 `state` 라, 다시 올려
+    착지한 실패는 채워진 것이라 빠지고 다시 올려 열려 있으면 안 온 것에 든다."""
     got = [(state(conn, t), t) for t in parse(cond)]
-    failed = next((t for s, t in got if s == FAILED and not _landed_again(conn, t)), None)
+    failed = next((t for s, t in got if s == FAILED), None)
     return failed, [t for s, t in got if s == PENDING]
 
 

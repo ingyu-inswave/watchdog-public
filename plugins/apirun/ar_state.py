@@ -14,23 +14,31 @@
 - `status`(`busy`·`idle`)·`status_at`, `asks`({OpenCode 의 요청 id: {rid, oc}} — 있으면 `waiting`), `oc`(OpenCode 의 세션 id)
 - `notes`(기록에 끼운 줄), `branches`·`fetch_why`(가져온 브랜치와 못 가져온 까닭), `stuck`(못 가져온다고 기록에 말한 브랜치), `kept`(상자를 안 치운 까닭), `note`(띄울 때 알릴 것)
 - `heir_of`(이어달리기로 이어받은 [옛 sid, 브랜치, 커밋], 아니면 빈 목록)
+- `waking`: 이어 띄우는 중인 프로세스([pid, 시작 시각, 한 번 쓰는 글]), 아니면 빈 목록. `given`: 자리를 물려준 이어받은 세션의 sid, 다시 이어 띄우면 빈 글
+- `work`: `side-run` 의 일꾼이면 {`role`: impl·review, `caller`: 부른 세션의 sid 나 `driver.for_issue`, 사람이면 빈 글}. 세션에는 없는 칸이다. 일꾼은 자리만 쥐고 세션으로는
+  안 보인다: `row` 와 `sid_of` 가 모른다고 하고 대화 기록의 이름도 다르다(`record_path`). `by` 가 죽으면 감독도 끝난다. `verdict`: 일꾼이 끝난 모양
+  {`ok`, `why`, `server`: 서버 탓인가}. 없는데 감독이 없으면 도중에 죽은 것이다
 - `asked_back`(물음을 되돌린 마지막 사람 글의 메시지 id), `ctx_pct`(띄울 때 읽은 「컨텍스트 상한」 %, 0 이면 아직), `ctx_told`(맥락이 선을 넘었다고
   말했나. 다시 선 밑으로 내려가면 거짓). 옛 파일에는 없다
 """
 import contextlib
 import fcntl
+import functools
 import json
 import os
 import re
 import socket
 import tempfile
 import time
+import uuid
 
 import ar_box
 import ar_conf
+import driver
 
 _SID_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _REPLY_MAX = 64 * 1024
+GAVE_UP = "-"           # 띄우기를 그만둔 프로세스의 `by` 에 적는 시작 시각. 어느 프로세스의 것도 아니라 자리를 안 쥐고 `abandoned` 다
 TAKEN = "그 세션의 감독이 이미 있다"      # 감독이 이렇게 말하고 물러나면 띄우는 쪽은 이미 선 것에 넣는다
 
 
@@ -41,6 +49,10 @@ _CELLS = {"phase": str, "pid": int, "proc_start": str, "end": str, "status": str
 
 class Broken(ValueError):
     """읽혔는데 내가 쓴 꼴이 아닌 세션 파일이다."""
+
+
+class NoRoom(Exception):
+    """자리가 없다. 글이 곧 까닭이다."""
 
 
 class Unreachable(Exception):
@@ -60,6 +72,11 @@ def path(sid, ext):
     if not _SID_RE.fullmatch(sid):
         raise ValueError(f"세션 id 꼴이 아니다 — {sid!r}")
     return os.path.join(folder(), sid + ext)
+
+
+def record_path(s):
+    """대화 기록의 자리. 일꾼의 것은 세션의 기록으로 안 세게 이름이 다르다(`recorded`)."""
+    return path(s["sid"], ".work.jsonl" if s.get("work") else ".jsonl")
 
 
 def sock_path(sid):
@@ -110,13 +127,93 @@ def _write(s):
         raise
 
 
-def create(s):
-    """새 세션을 적는다. 여덟 글자 id 가 이미 있으면 거짓."""
+def create(s, cap=None):
+    """새 세션을 적는다. 여덟 글자 id 가 이미 있으면 거짓. `cap` 을 주면 자리도 여기서 잡고, 없으면 `NoRoom` 이다. 이어받는 세션은 옛 세션이
+    쥔 자리를 쓴다. 옛 세션이 그새 끝나 자리를 놓았으면 새 세션처럼 묻는다."""
     with _locked():
         if any(x.startswith(s["sid"][:8]) for x in sids()):
             return False
+        old = read(s["heir_of"][0]) if s.get("heir_of") else None
+        if cap is not None and not (old and holds(old)) and (why := full(cap)):
+            raise NoRoom(why)
+        if old:
+            _write({**old, "given": s["sid"]})
         _write(s)
         return True
+
+
+# ---------------------------------------------------------------- 자리 — 살아 있는 세션의 상한(`api.slots`). 적는 일은 잠근 채 세고 적는다
+
+def _here(who):
+    """[pid, 시작 시각, …] 의 프로세스가 살아 있나."""
+    return bool(who) and proc_start(who[0]) == who[1]
+
+
+def holds(s):
+    return alive(s) or _here(s.get("by") if s["phase"] == "boot" else s.get("waking"))
+
+
+def taken():
+    """자리를 쥔 세션들의 sid — 산 것, 띄우는 중, 잇는 중. 이어받은 세션이 자리를 쥐고 있으면 물려준 옛 세션은 안 센다. 못 읽는 파일은 건너뛴다."""
+    held = {}
+    for sid in sids():
+        try:
+            s = read(sid)
+            if s and holds(s):
+                held[sid] = s.get("given")
+        except (ValueError, OSError, KeyError, TypeError, IndexError):
+            continue
+    return {sid for sid, given in held.items() if given not in held}
+
+
+def full(cap, spare=(), ahead=0):
+    """자리가 없는 까닭, 있으면 빈 글. `spare`(sid 나 id8)는 세지 않는다. `ahead`(먼저 줄 선 것의 수)는 `spare` 가 쥔 자리로 뜰 때는 안 센다."""
+    held = taken()
+    n = sum(not any(x and sid.startswith(x) for x in spare) for sid in held)
+    if n < len(held):
+        ahead = 0
+    if n + ahead < cap:
+        return ""
+    w = sum(map(_worker, held))
+    line = (f", 세션이 시킨 일꾼 {w}개" if w else "") + (f", 먼저 줄 선 것 {ahead}개" if ahead else "")
+    return f"{driver.FULL_HEAD}(살아 있는 세션 {n - w}개{line}, 동시 세션 수 {cap}개)"
+
+
+def _worker(sid):
+    try:
+        return bool((read(sid) or {}).get("work"))
+    except (ValueError, OSError):
+        return False
+
+
+@functools.lru_cache(maxsize=4096)
+def _caller(p):
+    with open(p, encoding="utf-8") as f:
+        return (json.load(f).get("work") or {}).get("caller") or ""
+
+
+def payer(sid):
+    """그 세션이 쓴 돈이 붙을 세션의 sid. 일꾼이면 부른 세션이나 이슈(`driver.for_issue`)이고, 그 밖은 저 자신이다. 처음 적은 뒤 안 바뀌는 칸이라 한 번만 읽는다."""
+    try:
+        return _caller(path(sid, ".json")) or sid
+    except (OSError, ValueError, AttributeError, TypeError):
+        return sid
+
+
+@contextlib.contextmanager
+def waking(sid, cap):
+    """끝난 세션을 이어 띄우는 동안 자리를 쥔다. 자리가 없으면 `NoRoom`. 다른 쪽이 그 세션을 이미 띄웠거나 띄우는 중이면 그 자리를 함께 쓴다."""
+    mark = [os.getpid(), proc_start(os.getpid()), uuid.uuid4().hex]
+    with edit(sid) as s:
+        if sid not in taken() and (why := full(cap)):
+            raise NoRoom(why)
+        s.update(waking=mark, given="")
+    try:
+        yield
+    finally:
+        with contextlib.suppress(KeyError), edit(sid) as s:
+            if s.get("waking") == mark:         # 뒤에 온 쪽이 갈아 적었으면 그쪽이 지운다
+                s["waking"] = []
 
 
 @contextlib.contextmanager
@@ -133,7 +230,7 @@ def edit(sid):
 def drop(sid):
     """못 띄운 세션의 흔적을 지운다."""
     with _locked():
-        for p in [path(sid, e) for e in (".json", ".jsonl", ".run", ".log", ".calls")] + [sock_path(sid)]:
+        for p in [path(sid, e) for e in (".json", ".jsonl", ".work.jsonl", ".run", ".log", ".calls")] + [sock_path(sid)]:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(p)
 
@@ -155,7 +252,7 @@ def recorded():
 
 
 def sid_of(x):
-    """sid·id8·sock → 내 세션의 sid, 아니면 빈 글. 처음 띄우는 중인 것은 아직 내 것이 아니다."""
+    """sid·id8·sock → 내 세션의 sid, 아니면 빈 글. 처음 띄우는 중인 것은 아직 내 것이 아니고, 일꾼은 세션이 아니다."""
     x = str(x or "")
     if x.endswith(".sock") and os.path.dirname(x) == folder():
         x = os.path.basename(x)[:-len(".sock")]
@@ -164,7 +261,7 @@ def sid_of(x):
     if not _SID_RE.fullmatch(x):
         return ""
     s = read(x)
-    return x if s and s["phase"] == "up" else ""
+    return x if s and s["phase"] == "up" and not s.get("work") else ""
 
 
 # ---------------------------------------------------------------- 살아 있나와 행
@@ -222,9 +319,9 @@ def _heir_cells(s):
 
 
 def row(sid, ended):
-    """세션 하나의 `driver` 행. 없거나 처음 띄우는 중이거나, 산 것만 묻는데 끝났으면 None. 깨졌으면 `ValueError`."""
+    """세션 하나의 `driver` 행. 없거나 처음 띄우는 중이거나, 일꾼이거나, 산 것만 묻는데 끝났으면 None. 깨졌으면 `ValueError`."""
     s = read(sid)
-    if s is None or s["phase"] != "up":
+    if s is None or s["phase"] != "up" or s.get("work"):
         return None
     if bad := [k for k, t in _CELLS.items() if not isinstance(s.get(k), t)]:
         raise Broken(f"칸이 없거나 꼴이 다르다 — {', '.join(bad)}")

@@ -4,12 +4,12 @@
 # 왜 스크립트인가(ESQD-140): 상주 서비스는 배포 사본에서 돈다(유닛의 `ExecStart` 가 배포 자리를 가리킨다).
 # 손 cp 로 일부 파일만 옮기면 모듈 최상단 import 실패로 콘솔 전체가 죽고
 # Restart=always 재시작 루프에 빠진다. 배포 집합은 최상위 *.py 전부 +
-# docs/ + web/ + prompts/ + plugins/ + diff-report/*.py(테스트 빼고) + 코드가 경로로 읽는 파일(`path_files`) + 최상위 고정 파일(CLAUDE.md, 발행 트리면
+# docs/ + web/ + prompts/ + plugins/ + diff-report/*.py(테스트 빼고)·*.mjs + 코드가 경로로 읽는 파일(`path_files`) + 최상위 고정 파일(CLAUDE.md, 발행 트리면
 # release.json·release-notes.json) + 아래 고정 자산 목록(최상위 conftest.py 는 테스트 전용이라 뺀다)이고, 따로 개인 묶음(`config.PERSONAL_SRC` — env·site
 # `[paths] personal_src`·형제 `watchdog-personal` 순, 없으면 건너뜀)이 배포 자리 옆 `<배포 자리>-personal` 로 간다.
 # SOT 는 **이 스크립트**다(어느 한 glob 이 아니다) — '부분 배포'는 이 아홉을 한 커밋·한 실행으로 옮겨야 없어진다.
 #
-# bin/* 은 배포 사본으로 옮기지 않는다 — launcher 류(subexec-claude-run)는 타깃 머신 ~/bin/ 에 설치되는 별도
+# bin/* 은 `pc-ssh`(`path_files`) 말고는 배포 사본으로 옮기지 않는다 — launcher 류(subexec-claude-run)는 타깃 머신 ~/bin/ 에 설치되는 별도
 # 경로다(docs/deploy.md). edgesquare-restart-slot 은 타깃 머신에서 사람이 손으로 쓰는 도구다. 발사 타깃이
 # 이 머신이면 발사 wrapper 둘(subexec-claude-run·hub-term)만은 아래 `launcher-install` 이 같이 깐다(이슈 #1129).
 # 사용자 머신은 세션이 저장소 트리의 bin/ 을 부른다(site.toml [paths] cli_bin).
@@ -275,7 +275,7 @@ fi
 # 대상 안을 지우므로, 대상이 원본·그 부모·저장소·홈·뿌리·개인 쪽 원본이거나 원본·저장소 안이면 저장소의
 # docs/·개인 쪽 tests 나 홈을 지운다. 상대 경로는 cwd 따라 그 어느 것이든 될 수 있어 받지 않는다.
 # `cli_bin` 은 **site 값을 직접 읽는다** — `config.CLI_BIN` 의 기본값은 자기 자리의 `bin/` 이라 여기(원본)서
-# 재면 늘 있지만, 배포 사본에는 `bin/` 이 없어(배포 집합 밖) 배포 사본의 콘솔이 적는 발사문은 없는
+# 재면 늘 있지만, 배포 사본의 `bin/` 에는 `pc-ssh` 하나뿐이라(나머지는 배포 집합 밖) 배포 사본의 콘솔이 적는 발사문은 없는
 # `<대상>/bin` 을 가리킨다. 그래서 비면 거절하고, 적힌 자리에 `issue-new` 가 없으면 경고만 한다.
 # >>> deploy-dst — tests/test_deploy_paths.py 가 첫 줄부터 `<<< deploy-dst` 까지를 떼어 임시 저장소 사본에서 돌린다
 DST="$(python3 -c 'import os, config
@@ -513,19 +513,22 @@ top_files=(CLAUDE.md)
 # diff-report/ — 콘솔의 `/code`·`/git` 이 diff 를 그리는 렌더 함수다(`codeview`·`gitlog` 가 관제소 디렉터리의
 # `diff-report/` 에서 싣는다, 이슈 #1052). **없는 것을 실패로 센다** — 빠진 채 배포하면 배포
 # 사본의 diff 화면이 「diff-report 모듈을 못 찾았다」 다. 테스트(`test_*.py`)와 실행 파일(`proof`, `serve` — 세션이
-# 저장소 자리에서 부른다)은 배포 집합 밖이다. `capture` 는 콘솔도 불러 아래 `path-files-list` 에 있다.
+# 저장소 자리에서 부른다)은 배포 집합 밖이다. `capture` 는 콘솔도 불러 아래 `path-files-list` 에 있고, 그것이 옆에서
+# 부르는 `*.mjs` 는 여기서 통째로 싣는다 — 이름을 하나씩 적던 때 새로 생긴 `look.mjs` 가 빠졌다(이슈 #20840).
 # >>> diff-report-list — tests/test_diff_report_home.py 가 이 블록과 `diff-report-copy` 를 떼어 임시 SRC·DST 에서 돌린다
 mapfile -t drfiles < <(ls -- diff-report/*.py | grep -v '^diff-report/test_')
 [ "${#drfiles[@]}" -gt 0 ] || { echo "배포할 diff-report/*.py 가 없다 — 확인: $SRC/diff-report" >&2; exit 1; }
+mapfile -t -O "${#drfiles[@]}" drfiles < <(ls -- diff-report/*.mjs 2>/dev/null)
 # <<< diff-report-list
 
 # 콘솔이 돌면서 제 트리에서 경로로 읽는 하위 폴더 파일(이슈 #20019). import 가 아니라 기동 때 안 걸리고, 저장소에서
 # 도는 시험도 원본 옆에 파일이 있어 못 잡는다 — 빠지면 그 화면을 열 때에야 안다. **없는 것을 실패로 센다.**
 #   secret-scrub/scrub.py          비밀 거름 규칙(`pubgate.scrub_module` — 「팀으로 올리기」 카드와 옮기기 검사)
-#   diff-report/capture·.mjs       화면 마킹 「이 이슈 세션에 보내기」의 찍기(`sessionchat.CAPTURE`)
+#   diff-report/capture            화면 마킹 「이 이슈 세션에 보내기」의 찍기(`sessionchat.CAPTURE`)와 결정 카드의 볼 것 점검(`seelook.CAPTURE`)
+#   bin/pc-ssh                     등록 PC 로 가는 ssh(`config.PC_SSH_BIN`, 이슈 #20797) — 빠지면 어느 PC 에도 못 닿는다
 # 새로 경로로 읽는 파일이 생기면 여기에 더한다 — 그물은 tests/test_deploy_console.py(`tests/runtime_paths.py`).
 # >>> path-files-list — bin/install 이 이 줄부터 `<<< path-files-list` 까지를 떼어 같은 목록을 쓴다
-path_files=(secret-scrub/scrub.py diff-report/capture diff-report/capture.mjs)
+path_files=(secret-scrub/scrub.py diff-report/capture bin/pc-ssh)
 for f in "${path_files[@]}"; do
     [ -f "$f" ] || { echo "배포할 $f 가 없다 — 확인: $SRC/$f" >&2; exit 1; }
 done
@@ -578,17 +581,26 @@ mkdir -p "$DST"
 changed=0
 # 사이트 설정을 깔거나 덮었으면 재시작이 따라와야 한다(위 site-install).
 [ "$site_dirty" -eq 0 ] || changed=1
-for f in "${files[@]}" "${top_files[@]}" "${static_assets[@]}"; do
-    if [ ! -f "$DST/$f" ] || ! cmp -s -- "$f" "$DST/$f"; then
-        echo "갱신: $f"
-        changed=1
-    fi
-done
-for f in "${drfiles[@]}" "${path_files[@]}"; do
-    if [ ! -f "$DST/$f" ] || ! cmp -s -- "$f" "$DST/$f"; then
-        echo "갱신: $f"
-        changed=1
-    fi
+# >>> differ — bin/install 이 이 줄부터 `<<< differ` 까지를 떼어 같이 쓴다
+# 파일마다 `cmp` 를 띄우면 배포 한 번에 프로세스가 500개다(이슈 #20816). 한 번에 견준다. 견주기가 스스로 실패하면 모두 다르다고 말한다.
+_differ() {    # $1=배포 사본, 나머지=상대 경로들 → 사본에 없거나 내용이 다른 것을 한 줄에 하나씩
+    python3 -IS -c '
+import sys
+def read(p):
+    with open(p, "rb") as f:
+        return f.read()
+def same(f):
+    try:
+        return read(f) == read(sys.argv[1] + "/" + f)
+    except OSError:
+        return False
+print("".join(f + "\n" for f in sys.argv[2:] if not same(f)), end="")' "$@" || { shift; printf '%s\n' "$@"; }
+}
+# <<< differ
+mapfile -t differs < <(_differ "$DST" "${files[@]}" "${top_files[@]}" "${static_assets[@]}" "${drfiles[@]}" "${path_files[@]}")
+for f in "${differs[@]}"; do
+    echo "갱신: $f"
+    changed=1
 done
 # docs/ — CLAUDE.md 를 옮기는 이상 그 링크가 가리키는 SOT 도 함께 옮긴다(2026-08-15
 # 분리). 안 옮기면 배포 사본의 CLAUDE.md 가 전부 깨진 링크가 된다.
@@ -631,7 +643,7 @@ fi
 # 남는다(실측: #748 이 지운 devshell.py). 남은 모듈은 그 이름을 부르는 옛 코드를
 # 조용히 옛 구현으로 돌린다. 배포가 관리하는 네 자리만 본다 — 최상위 *.py(원본
 # $SRC), assets/(원본은 위 static_assets 배열), diff-report/*.py(원본은 $SRC/diff-report, 테스트는
-# 배포 집합이 아니라 잔재다), secret-scrub/(원본은 위 path_files 배열). 그 밖(batch.py.bak-*, bin/)은 배포가 만든 적 없는 파일이라 손대지 않는다.
+# 배포 집합이 아니라 잔재다), secret-scrub/(원본은 위 path_files 배열). 그 밖(batch.py.bak-*, bin/pc-ssh 말고 bin/ 의 것)은 배포가 만든 적 없는 파일이라 손대지 않는다.
 # 옛 `lib/` 는 디렉터리째 잔재다(이슈 #2294 판 A — 형제 tools/lib 를 배포 집합에서 뺐다. 그 유일한 파일
 # html2text.py 는 google 플러그인 gapi/ 에 있다). 이력을 묻지 않고 한 번 통째로 지운다.
 # **git 이력에 있던 파일만 지운다** — 저장소가 지운 것이라 내용이 이력에 남는다.
@@ -650,13 +662,13 @@ _residue() {   # $1=배포 사본 안 상대 경로, $2=이력을 물을 git 디
 }
 for g in "$DST"/*.py; do
     [ -f "$g" ] || continue
-    b="$(basename -- "$g")"
+    b="${g##*/}"
     # conftest.py 는 원본이 있어도 배포 집합이 아니다 — 배포 사본에 있으면 잔재다.
     if [ ! -f "$SRC/$b" ] || [ "$b" = conftest.py ]; then _residue "$b" "$SRC" "$b"; fi
 done
 for g in "$DST"/assets/*; do
     [ -f "$g" ] || continue
-    b="$(basename -- "$g")"
+    b="${g##*/}"
     keep=0
     for a in "${static_assets[@]}"; do [ "$a" = "assets/$b" ] && keep=1; done
     [ "$keep" -eq 1 ] || _residue "assets/$b" "$SRC" "assets/$b"
@@ -667,15 +679,15 @@ if [ -e "$DST/lib" ]; then
     lib_residue=1
     changed=1
 fi
-for g in "$DST"/diff-report/*.py; do
+for g in "$DST"/diff-report/*.py "$DST"/diff-report/*.mjs; do
     [ -f "$g" ] || continue
-    b="$(basename -- "$g")"
+    b="${g##*/}"
     case "$b" in test_*) _residue "diff-report/$b" "$SRC" "diff-report/$b"; continue ;; esac
     [ -f "$SRC/diff-report/$b" ] || _residue "diff-report/$b" "$SRC" "diff-report/$b"
 done
 for g in "$DST"/secret-scrub/*; do
     [ -f "$g" ] || continue
-    b="$(basename -- "$g")"
+    b="${g##*/}"
     keep=0
     for a in "${path_files[@]}"; do [ "$a" = "secret-scrub/$b" ] && keep=1; done
     [ "$keep" -eq 1 ] || _residue "secret-scrub/$b" "$SRC" "secret-scrub/$b"

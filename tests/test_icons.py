@@ -168,6 +168,13 @@ def test_batch_state_icons_are_held():
             "report_problem"} <= icon_scan.manifest_names()
 
 
+def test_picture_screens_keep_their_action_icons():
+    """이슈 둘레와 최근 2주의 「이 화면」 아이콘은 튜플에만 있다 — 모으기가 놓치면 다음 폰트 재생성 뒤 단추에 글자가 찍힌다(이슈 #20806)."""
+    import around_page
+    import river_page
+    assert {act[2] for act in (*around_page.ACTS, *river_page.ACTS)} <= set(icon_scan.scan_sources())
+
+
 def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
     """정적 스캔이 못 보는 자리(상수 테이블·f-string 조립)를 렌더 출력으로 훑는다.
 

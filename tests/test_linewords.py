@@ -311,6 +311,12 @@ def test_state_pc_taken_out(code, tail):
     assert lw.state(run(ran=9 * 60), line)["text"] == "도는 중 · 12분쯤 남음" + tail
 
 
+def test_state_says_why_the_pc_is_lost():
+    p = pc("lg", "down")
+    p["reasons"][0]["word"] = "이름 안 풀림"
+    assert lw.state(run(ran=9 * 60), line_of(pcs=[p]))["text"].endswith(" · 지금 이름 안 풀림")
+
+
 # ── 시간, 부른 쪽, 이름 ──
 
 def test_ago_and_mins():

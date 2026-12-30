@@ -282,13 +282,30 @@ def test_second_full_run_and_base_rerun_share_one_seat(quick, monkeypatch):
 
     def base(*a):
         held.append(pcrun.heavy_slot(wait_s=0))
-        return ["t"], ""
-    monkeypatch.setattr(merge_worker, "_against_base", base)
+        return merge_worker.gatefail.Sorted({}, [("시험", "t")], [], [], ""), True, ""
+    monkeypatch.setattr(merge_worker, "_sort_red", base)
     monkeypatch.setattr(merge_worker.gatefail, "ran_all", lambda *a: len(quick.gates()) == 2)
     (quick.d / "gate-rc").write_text("1")
     assert quick.drain()["merged"] == 1
     assert quick.gates() == ["full", "all"] and held == [None, None]
     assert quick.conn.execute("SELECT count(*) FROM pc_run").fetchone()[0] == 1
+
+
+def test_second_try_of_an_unsure_red_ends_though_the_line_rewrites_its_text(quick):
+    """누구 탓인지 못 가린 전체 시험은 한 번만 다시 선다(이슈 #20837). 줄에 서면서 행의 글이 덮여도 두 번째 판에서 끝난다."""
+    rid = quick.request("one", ["core.txt"])
+    (quick.d / "gate-rc").write_text("1")
+    quick.drain()
+    quick.call(rid)
+    quick.drain()
+    assert quick.req(rid)["state"] == "approved" and quick.req(rid)["detail"].startswith(merge_worker.AGAIN_WAIT)
+    quick.drain()
+    assert quick.req(rid)["detail"] == merge_worker.LINE_WAIT and quick.gates() == ["full"]
+    quick.call(rid)
+    quick.drain()
+    row = quick.req(rid)
+    assert row["state"] == "failed" and merge_worker.UNSURE_HEAD in row["detail"] and quick.gates() == ["full", "full"]
+    assert [t for t, _m in quick.notes] == []
 
 
 # ── 다른 PC ─────────────────────────────────────────────

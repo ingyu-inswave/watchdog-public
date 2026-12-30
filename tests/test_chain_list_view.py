@@ -268,7 +268,7 @@ def test_chains_page_has_a_lit_tab_at_the_end_and_a_menu_way_in():
     assert "wf-seg" not in h and "data-wd-filter" not in h
     page = chain_view.render_page()
     tabs = re.findall(r'<a role="tab" aria-selected="(\w+)"[^>]*>([^<]+)', page)
-    assert [n.strip() for _s, n in tabs] == ["작업", "내가 할 일", "끝남", "만든 순", "스카이라인", "사슬"]
+    assert [n.strip() for _s, n in tabs] == ["작업", "내가 할 일", "끝남", "만든 순", "스카이라인", "최근 2주", "사슬"]
     assert [n.strip() for sel, n in tabs if sel == "true"] == ["사슬"]
     assert f'<a class="mi" href="{chain_view.CHAINS_HREF}">사슬 보기</a>' in flow_view.toolbar("turn")
 

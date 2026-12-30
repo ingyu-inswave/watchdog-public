@@ -1,7 +1,7 @@
-"""「녹음한 생각」 화면(`/thoughts`, 이슈 #20744) — 폰의 바로 녹음이 글로 쌓이는 자리다. 쌓인 것(`thoughts`)과 아직 글이 아닌 것
+"""「아이디어」 화면(`/thoughts`, 이슈 #20744, 옛 이름 「녹음한 생각」) — 폰의 바로 녹음이 글로 쌓이는 자리다. 쌓인 것(`thoughts`)과 아직 글이 아닌 것
 (`apprec`)을 녹음한 시각의 새것부터 날짜로 묶는다. 화면 판단은 `specs/2026-12-26-quick-rec-20744-mockups/decisions.md` 다.
 
-스크립트 없이도 읽힌다 — 펼침은 `details`, 필터는 GET 폼, 다시 옮기기와 지우기는 POST 폼이다. 고르기와 「정리」, 저절로 다시 받기는
+스크립트 없이도 읽힌다 — 펼침은 `details`, 필터는 GET 폼, 다시 옮기기와 지우기는 POST 폼이다. 고르기와 「정리」, 여럿 지우기, 저절로 다시 받기는
 `web/thoughts.js` 몫이다. 조각(`frag=1`)은 껍데기 없는 같은 몸통이다. 녹음 글은 로그와 예외 글에 싣지 않는다."""
 import datetime
 import json
@@ -18,20 +18,22 @@ import memos
 import recdoor
 import thoughts
 import tidy
+import tracker
 import ui
 
 PATH = "/thoughts"
-TITLE = "녹음한 생각"
+TITLE = "아이디어"
 PAGE_SIZE = 50
 LATE_S = 600                    # 녹음이 끝나고 이만큼 넘게 지나 온 것은 「도착」 시각을 단다
 VIEWS = (("", "모두"), ("todo", "정리 안 한 것"), ("fail", "못 옮긴 것"))
+ONLY_RE = re.compile(r"[0-9a-f]{12,32}")
 TYPES = {".ogg": "audio/ogg", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
 # 지운 소리가 브라우저 캐시에서 다시 들리지 않게 남기지 않는다
 SOUND_HEAD = (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"))
 CSS = meetings._web("thoughts.css")
 JS = meetings._web("thoughts.js")
 # 폰 ＋ 「이 화면」 — 폰 위쪽에 누르는 것을 더 두지 않는다. 목록이 있을 때만 선다
-ACTS = (("pick", "골라서 정리", "check", "pick"), ("todo", "정리 안 한 것", "sticky_note_2", PATH + "?view=todo"), ui.FIND_ACT)
+ACTS = (("pick", "여러 개 고르기", "check", "pick"), ("todo", "정리 안 한 것", "sticky_note_2", PATH + "?view=todo"), ui.FIND_ACT)
 _WEEK = "월화수목금토일"
 _now = time.time
 
@@ -172,15 +174,15 @@ def _end(item, name, token, back):
     """행 끝 — 「다시 옮기기」와 ⋯ 메뉴."""
     again = _form(item, "again", '<button type="submit" class="th-lk" data-do="again">다시 옮기기</button>', token, back,
                   ' class="th-again"') if item["again"] else ""
-    # 「정리할 것으로 고르기」는 폰에만 보인다 — 데스크톱에는 체크 칸이 늘 있다
-    copy = (f'<button type="button" class="mi th-ph" data-do="pick">{ui.icon("check")}정리할 것으로 고르기</button>'
-            f'<button type="button" class="mi" data-do="copy">{ui.icon("content_copy")}글 복사</button>') if item["kind"] == "text" else ""
+    # 「고르기」는 폰에만 보인다 — 데스크톱에는 체크 칸이 늘 있다
+    copy = (f'<button type="button" class="mi th-ph" data-do="pick">{ui.icon("check")}고르기</button>') if not item["getting"] else ""
+    copy += f'<button type="button" class="mi" data-do="copy">{ui.icon("content_copy")}글 복사</button>' if item["kind"] == "text" else ""
     if item["getting"]:
         drop = '<p class="th-no">다 받은 뒤에 지울 수 있다</p>'
     else:
         ask = f"{name} 녹음을 지울까요?\n글과 소리를 함께 지운다. 되돌릴 수 없다." + (" 이미 정리한 메모는 남는다." if item["memos"] else "")
         drop = _form(item, "delete", f'<button type="submit" class="mi danger" data-do="del">{ui.icon("delete")}지우기</button>', token, back,
-                     f' data-ask="{ui.esc(ask)}" onsubmit="return confirm(this.dataset.ask)"')
+                     f' id="del-{item["id"]}" data-ask="{ui.esc(ask)}" onsubmit="return confirm(this.dataset.ask)"')
     return (f'<div class="th-en">{again}<details class="rowmenu th-mn"><summary aria-label="더 보기"{ui.tip("더 보기")}>{ui.icon("more_horiz")}</summary>'
             f'<div class="rmenu">{copy}{drop}</div></details></div>')
 
@@ -194,18 +196,21 @@ def _row(item, words, now, token, back, opened):
         failed = item["kind"] == "failed"
         body = (f'<p class="th-tx st{" bad" if failed else ""}">{ui.icon("warning_amber" if failed else "hourglass_top")}'
                 f'<span>{ui.esc(item["word"])}</span></p>')
+    can = not item["getting"]             # 글이 안 된 것도 고른다 — 지우기만 되고 「정리」에서는 빠진다(이슈 #20838)
     if item["sound"]:
         copy = (f'<button type="button" class="th-ib" data-do="copy" aria-label="글 복사"{ui.tip("글 복사")}>{ui.icon("content_copy")}</button>'
                 if text else "")
         play = (f'<audio controls preload="none" src="{ui.addr(_path(item, "audio"))}" aria-label="{full} 녹음 소리"></audio>{copy}')
     else:
         play = f'<span class="th-no">{"다 받으면 여기서 들을 수 있다" if item["getting"] else "소리가 없다"}</span>'
-    off = "" if text else ' title="글이 된 것만 고를 수 있다"'
+    if can:                               # 펼치면 바로 보이는 지우기(이슈 #20838) — ⋯ 의 폼을 함께 써 묻는 글이 하나다
+        play += f'<button type="submit" form="del-{item["id"]}" class="th-lk th-rm" data-do="drop">지우기</button>'
+    off = "" if can else ' title="다 받은 뒤에 고를 수 있다"'
     late = item["arrived"] - item["at"] - (item["secs"] or 0) > LATE_S
     return (f'<article class="th-it{" tidied" if item["tidied"] else ""}" id="{item["id"]}" data-rid="{item["id"]}" data-kind="{item["kind"]}" '
-            f'data-pick="{int(text)}" data-at="{item["at"]}" data-when="{_when(item["at"], now)}" data-nav-item tabindex="-1">'
-            f'<label class="th-pk{"" if text else " off"}"{off}><input type="checkbox" name="pick" value="{item["id"]}" tabindex="-1" '
-            f'aria-label="{_hm(item["at"])} 고르기"{"" if text else " disabled"}></label>'
+            f'data-pick="{int(can)}" data-at="{item["at"]}" data-when="{_when(item["at"], now)}" data-nav-item tabindex="-1">'
+            f'<label class="th-pk{"" if can else " off"}"{off}><input type="checkbox" name="pick" value="{item["id"]}" tabindex="-1" '
+            f'aria-label="{_hm(item["at"])} 고르기"{"" if can else " disabled"}></label>'
             f'<div class="th-tm"><b>{_hm(item["at"])}</b>{"<span class=th-new>새로</span>" if item["new"] else ""}'
             + (f'<span class="ln">{_long(item["secs"])}</span>' if item["secs"] is not None else "")
             + (f'<span class="ln">{_when(item["arrived"], item["at"])} 도착</span>' if late else "")
@@ -265,21 +270,33 @@ def who_html(reader, now):
 
 
 def _bar(reader, now, token):
-    """고른 것 줄. 고르기는 스크립트가 해서 숨은 채 나간다. 안 보이는 단추 둘은 다른 자리가 대신 누른다 — ＋ 의 「골라서 정리」와 폰의
+    """고른 것 줄. 고르기는 스크립트가 해서 숨은 채 나간다. 안 보이는 단추 둘은 다른 자리가 대신 누른다 — ＋ 의 「여러 개 고르기」와 폰의
     당겨서 다시 읽기(`data-ptr-press` — 화면을 새로 싣지 않아 펼친 것과 듣던 소리가 남는다)."""
-    return ('<div class="th-bar" data-th-bar data-wd-foot role="region" aria-label="고른 녹음 정리" hidden><div class="th-err" data-th-err role="alert" hidden></div>'
-            f'{ui.hidden("token", token)}<button type="button" data-pact="pick" data-do="mode" hidden>골라서 정리</button>'
+    return ('<div class="th-bar" data-th-bar data-wd-foot role="region" aria-label="고른 녹음" hidden><div class="th-err" data-th-err role="alert" hidden></div>'
+            f'{ui.hidden("token", token)}<button type="button" data-pact="pick" data-do="mode" hidden>여러 개 고르기</button>'
             '<button type="button" data-ptr-press data-do="reload" hidden>다시 읽기</button>'
-            '<div class="th-cnt" data-th-cnt aria-live="polite"><b>정리할 것을 고른다</b><span>행을 누르면 골라진다</span></div>'
+            '<div class="th-cnt" data-th-cnt aria-live="polite"><b>녹음을 고른다</b><span>행을 누르면 골라진다</span></div>'
             f'<div class="th-who" data-th-who>{who_html(reader, now)}</div>'
             '<button type="button" class="btn sm ghost th-stop" data-do="stop">그만</button>'
+            '<button type="button" class="btn sm danger th-del" data-do="wipe" disabled>지우기</button>'
             '<button type="button" class="btn sm th-go" data-do="go" disabled>정리</button></div>')
 
 
 # ── 화면 ────────────────────────────────────────────────────────────────────
 
 
-def _body(token, view, q, page, at, seen, stay):
+def _picked(items, only):
+    """`only=`(id 앞자리들)에 걸리는 것만 — 세션이 지우기를 청한 카드의 「볼 것」이 이 보기로 온다(이슈 #20838)."""
+    return [i for i in items if i["id"].startswith(only)]
+
+
+def _only_note(n, only):
+    lost = len(only) - n
+    return (f'<div class="th-only"><span>고른 녹음 <b>{n:,}건</b>만 보인다' + (f" · {lost:,}건은 이미 없다" if lost > 0 else "")
+            + f'</span>{_go(PATH, "모두 보기")}</div>')
+
+
+def _body(token, view, q, page, at, seen, stay, only=()):
     now = _now()
     root = lambda attrs, inner: f'<div class="th" id="th" data-th data-now="{int(now)}"{attrs}>{inner}</div>'  # noqa: E731
     try:
@@ -291,6 +308,10 @@ def _body(token, view, q, page, at, seen, stay):
         return root(' data-empty="1"', _note(why_not) + '<div class="th-list">' + _blank(
             "lightbulb", "폰에서 「바로 녹음」으로 말하면 여기에 글로 쌓인다", _go("/settings#sec-app", "폰 앱 잇기", ""),
             "폰에 앱이 없으면 먼저 잇는다. 이은 폰이면 녹음한 뒤 이 화면이 저절로 채워진다.") + "</div>")
+    if only:
+        items, view, q, at = _picked(items, only), "", "", ""
+        if not items:
+            return root(' data-empty="1"', '<div class="th-list">' + _blank("check", "이 녹음은 이미 지웠다", _go(PATH, "모두 보기")) + "</div>")
     n = {v: sum(_in_view(i, v) for i in items) for v, _name in VIEWS}
     if view == "fail" and not n["fail"] and not stay:
         view = ""
@@ -311,11 +332,14 @@ def _body(token, view, q, page, at, seen, stay):
            + (ui.hidden("view", view) if view else "")
            + ui.filter_box("말한 내용·날짜", "녹음", q=q, name="find", pact=True, fold="open" if q else "closed")
            + f'</form><span class="th-last">{last}</span></div>')
+    if only:
+        bar = _only_note(len(items), only)
     back, out, day = (("view", view), ("q", q), ("page", page if page > 1 else "")), [], None
     for i in shown:
         names = _day(i["at"], now)
         if names != day:
-            ids = [[x["id"], _when(x["at"], now), x["at"]] for x in vis if x["kind"] == "text" and _day(x["at"], now) == names]
+            ids = [[x["id"], _when(x["at"], now), x["at"], int(x["kind"] == "text")] for x in vis
+                   if not x["getting"] and _day(x["at"], now) == names]
             out.append(f'<div class="th-day"><label class="th-pk{"" if ids else " off"}"><span>모두</span><input type="checkbox" data-th-day tabindex="-1" '
                        f"data-ids='{json.dumps(ids, ensure_ascii=False)}' aria-label=\"{names[1]} 모두 고르기\"{'' if ids else ' disabled'}></label>"
                        f'<h2>{names[0] or names[1]}</h2>' + (f"<span>{names[1]}</span>" if names[0] else "")
@@ -328,7 +352,8 @@ def _body(token, view, q, page, at, seen, stay):
         out.append(_blank("sticky_note_2", "쌓인 것을 모두 정리했다" if view == "todo" else "못 옮긴 것이 없다", _go(PATH, "모두 보기")))
     reader = tidy.reader()
     pages = ui.pager(span, lambda k: ui.esc(_href(view, q, k)), label=TITLE, empty="") if span["pages"] > 1 else ""
-    return root(f' data-view="{view}" data-q="{ui.esc(q)}" data-page="{page}" data-total="{len(vis)}" data-seen="{seen}" data-reader="{ui.esc(reader["key"])}"',
+    asked = ' data-only="' + ",".join(only) + '"' if only else ""
+    return root(f' data-view="{view}" data-q="{ui.esc(q)}" data-page="{page}"{asked} data-total="{len(vis)}" data-seen="{seen}" data-reader="{ui.esc(reader["key"])}"',
                 f'{_note(why_not)}{bar}<div class="th-list" data-th-list data-fresh-ignore>{"".join(out)}</div>{pages}{_bar(reader, now, token)}')
 
 
@@ -337,21 +362,23 @@ def _num(value):
 
 
 def page(path, q, token=""):
-    """GET /thoughts?view=&q=&page=. `at` 은 그 녹음이 든 쪽을 펼쳐 열고, `frag=1` 은 껍데기 없는 몸통이다. 조각을 다시 받는 화면은 연
+    """GET /thoughts?view=&q=&page=. `only`(id 앞 12자리들)는 그 녹음만 보인다. `at` 은 그 녹음이 든 쪽을 펼쳐 열고, `frag=1` 은 껍데기 없는 몸통이다. 조각을 다시 받는 화면은 연
     때의 기준을 `seen`(「새로」)과 `stay`(보기에 안 맞게 됐거나 다음 쪽으로 밀렸어도 남길 rid, 쉼표로 잇는다)로 되돌려 준다."""
     ask = {k: (v or [""])[0].strip() for k, v in q.items()}
     view = ask.get("view", "") if ask.get("view") in dict(VIEWS) else ""
     if "find" in ask:           # 스크립트 없이 보낸 필터 폼. 칸 이름이 `q` 면 키 `/` 가 이 칸을 통합 검색으로 안다(web/keys.js)
         return 302, b"", "text/plain", (("Location", _href(view, ask["find"])),)
     seen = _num(ask.get("seen", ""))
+    only = tuple(dict.fromkeys(w for w in ask.get("only", "").split(",") if ONLY_RE.fullmatch(w)))
     body = _body(token, view, ask.get("q", ""), _num(ask.get("page", "")) or 1, ask.get("at", ""),
-                 thoughts.seen_at() if seen is None else seen, frozenset(ask.get("stay", "").split(",")) - {""})
+                 thoughts.seen_at() if seen is None else seen, frozenset(ask.get("stay", "").split(",")) - {""}, only)
     if ask.get("frag"):
         return 200, body, None
     # 행 메뉴와 필터 칸, 길게 누르기 엔진이 먼저다 — `thoughts.js` 는 서자마자 쓴다
     scripts = "".join(f"<script>{js}</script>" for js in (ui.ROWMENU_JS, ui.FILTERBOX_JS))
     scripts += f'<script src="{ui.addr(ui.SWIPE_JS_URL)}"></script><script>{JS}</script>'
-    return 200, ui.page(TITLE, f"<style>{CSS}</style>{body}{scripts}", active=PATH, acts=ACTS if "data-th-list" in body else ()), None
+    return 200, ui.page(TITLE, f"<style>{CSS}</style>{body}{scripts}", active=PATH,
+                        acts=() if "data-th-list" not in body else ACTS[:1] if only else ACTS), None
 
 
 def sound(path, q, token=""):
@@ -382,6 +409,30 @@ def post_tidy(path, form, token=""):
         return _json(409, {"error": e.word, "message": e.message, **e.extra, **more})
 
 
+_BY_HAND = ("지우지 않았다 — 이 단추는 사람이 화면에서 누른다. 세션은 issue-ask <이슈> --approve thoughts --ids <id,id> 로 승인을 청하고 "
+            "watchdog thoughts --delete <이슈>.<순번> 으로 지운다")
+
+
+def post_delete(path, form, token=""):
+    """POST /thoughts/delete — 고른 녹음(`pick` 여럿)의 글과 소리를 지운다(이슈 #20838). `{"done": [없어진 것], "left": [못 지운 것]}`.
+    사람의 화면만 부른다 — 세션이 `bin/console post` 로 치면 승인 카드를 건너뛴다.
+    이미 없는 것도 `done` 이다 — 답을 못 받고 다시 눌러도 같은 답이다. 받는 중인 것은 지우면 폰이 이어 보낼 자리가 없어 남긴다."""
+    if not tracker.by_hand_now():
+        return _json(403, {"message": _BY_HAND})
+    done, left, inbox = [], [], recdoor.inbox_dir()
+    for rid in dict.fromkeys(form.get("pick", [])):
+        try:
+            rec = apprec.load(rid) if thoughts.load_meta(rid) is None else None      # 글이 됐으면 받은 자리의 표시는 안 본다
+            if rec is not None and (rec["kind"] != apprec.QUICK or rec["state"] == "receiving"):
+                left.append(rid)
+                continue
+            thoughts.delete(rid, inbox)
+            done.append(rid)
+        except OSError:
+            left.append(rid)
+    return _json(200 if done or left else 409, {"done": done, "left": left} if done or left else {"message": "고른 녹음이 없다"})
+
+
 def post_seen(path, form, token=""):
     """POST /thoughts/seen — 화면이 보일 때 스크립트가 부른다. GET 은 미리 짓기도 불러 적지 않는다. `at` 은 화면을 그린 때(`data-now`)
     다 — 그 뒤에 온 글은 아직 못 봤다."""
@@ -405,6 +456,8 @@ def handle_again(rid, form):
 
 
 def handle_delete(rid, form):
-    """POST /thoughts/<rid>/delete — 글과 소리를 지운다. 바로 녹음이 아니면 아무것도 안 한다."""
+    """POST /thoughts/<rid>/delete — 글과 소리를 지운다. 바로 녹음이 아니면 아무것도 안 한다. 사람의 화면만 부른다(`post_delete`)."""
+    if not tracker.by_hand_now():
+        return 403, _BY_HAND, ""
     thoughts.delete(rid, recdoor.inbox_dir())
     return 302, "", _back(form)

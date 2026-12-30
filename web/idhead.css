@@ -11,6 +11,9 @@
 .id-tail .facts{min-width:0;padding:0 8px;font-size:calc(12px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;
   overflow-wrap:anywhere}
 .id-tail .tph{display:none}
+/* 「고객 가온물산」(이슈 #20796) — 값과 사실 사이에 선다. 폰은 셋째 줄이다(파일 끝) */
+.id-cu{padding:0 8px;font-size:calc(12px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));color:var(--muted);overflow-wrap:anywhere}
+.id-cu a{font-weight:600}
 .id-set{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-width:32px;min-height:32px;
   padding:0 8px;border-radius:8px;color:var(--accent);font-size:calc(12px * var(--uz, 1));text-decoration:none;white-space:nowrap}
 .id-set .msr{font-size:calc(18px * var(--uz, 1));line-height:1}
@@ -82,6 +85,19 @@
   /* 접힌 동안은 문단 사이를 붙이고 글 크기를 하나로 — 세 줄 높이가 글줄 가운데를 자르지 않게 */
   .bodytog:not(:checked)~.id-clip>.md :is(h1,h2,h3,h4,h5,h6,p,ul,ol,li,blockquote,pre){margin-top:0;margin-bottom:0;font-size:inherit;line-height:inherit}
 }
+/* 주소(`#sec-…`)로 온 본문의 절(이슈 #20839, web/idhead.js) — 문서 화면의 닿은 절(web/docs.css, 셸 `.mdread`)과 같은 색을 절 전체에 칠해 어디서
+   어디까지가 읽을 글인지 보인다. 읽기 시작하면(`.read`) 칠은 걷히고 왼쪽 줄만 남아 끝을 알린다. */
+.sec-hit{position:relative;margin:0 -8px;padding:0 8px;border-radius:4px;background:var(--mark-bg);scroll-margin-top:72px;transition:background-color .6s}
+.sec-hit::before{content:"";position:absolute;left:-4px;top:0;bottom:0;width:3px;border-radius:2px;background:var(--accent)}
+.sec-hit>:first-child{margin-top:0;padding-top:8px}
+.sec-hit>:last-child{margin-bottom:0;padding-bottom:8px}
+.sec-hit.read{background:transparent}
+.sec-hit+*{margin-top:16px}
+.sec-gone{display:flex;gap:8px;align-items:center;margin:0 0 12px;padding:8px 8px 8px 12px;border-radius:8px;background:var(--warn-bg);color:var(--text);
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;scroll-margin-top:72px}
+.sec-gone>.msr{flex:none;color:var(--warn)}
+.sec-gone>span:nth-child(2){flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){.sec-hit{transition:none}}
 .idh-fit>:is(.bodytog,.bodylbl){display:none}      /* 세 줄 안이면 펼칠 것이 없다(web/idhead.js) */
 
 /* 셸 시트에 옮겨 담은 설정 칸과 더 보기(web/idhead.js) — 제 틀을 벗고 시트 바탕에 선다. 바닥 여백은 알림에 가린 끝 줄을 굴려 올릴 자리다 */
@@ -108,6 +124,8 @@
   .id-tail .vals{grid-area:1/1;flex-wrap:nowrap}
   .id-tail .facts{grid-area:2/1;margin-top:-8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
   .id-tail .tph{display:inline}
+  .id-tail .id-cu{grid-area:3/1/auto/span 2;min-height:44px}
+  .id-cu a{display:inline-flex;align-items:center;min-width:44px;min-height:44px}
   .id-set{grid-area:1/2/span 2;flex-direction:column;align-self:stretch;gap:0;padding:0}
   .id-set .msr{font-size:calc(20px * var(--uz, 1))}
 }

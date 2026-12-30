@@ -8,7 +8,10 @@
      (`pagehide`) 손으로 푸는 까닭: 뒤로 가기 캐시에 든 문서는 죽지 않는다.
 
      칸은 원하는 값이 아니라 지금 실제로 잡혔는지를 말한다. 배터리 절약 등으로 거절되면 「기기가 막음」이고, 그동안 화면을 누를 때마다
-     한 번 다시 청한다(누름 안에서만 받는 브라우저가 있다). 스스로 되풀이해 청하지는 않는다. */
+     한 번 다시 청한다(누름 안에서만 받는 브라우저가 있다). 스스로 되풀이해 청하지는 않는다.
+
+     다른 모듈은 `root.tkWake.hold(on, who)` 로 잠시 잡는다(음성 메시지 녹음 `rec`, 음성 대화 `voice`, 이슈 #20347·#20349) — 사람이 꺼 두었어도
+     잡고, 잡은 이름이 모두 놓으면 사람이 정한 값으로 돌아간다. 이름을 안 대면 빈 이름 한 몫이다. 저장한 값은 안 바뀐다. */
   var KEY = 'talk:wake', PHONE = '(max-width:1179px) and (pointer:coarse)';
   var T = {on: '켜짐', off: '꺼짐', no: '기기가 막음', none: '지원 안 함'};
 
@@ -18,8 +21,8 @@
     if (!tile) return;
     var note = tile.querySelector('.tk-dn'), api = navigator.wakeLock, mq = window.matchMedia ? window.matchMedia(PHONE) : null;
     /* lock 쥔 잠금 · busy 청하는 중 · again 청하는 동안 사정이 바뀌었다 · failed 거절됐거나 보는 중에 풀렸다 · gone 떠났다 ·
-       mem 저장소를 못 쓸 때의 값 */
-    var S = {lock: null, busy: false, again: false, failed: false, gone: false, mem: true};
+       mem 저장소를 못 쓸 때의 값 · held 다른 모듈이 잡아 달라고 했다(잡은 이름은 `who`) */
+    var S = {lock: null, busy: false, again: false, failed: false, gone: false, mem: true, held: false};
     root.tkWake = S;
 
     function phone(){ return !!mq && mq.matches; }
@@ -30,9 +33,9 @@
       S.mem = on;
       try { localStorage.setItem(KEY, on ? '1' : '0'); S.mem = true; } catch (x) { /* 저장소를 못 쓴다 — 이 면에서만 */ }
     }
-    function should(){ return !!api && phone() && want() && !S.gone && document.visibilityState === 'visible'; }
+    function should(){ return !!api && phone() && (S.held || want()) && !S.gone && document.visibilityState === 'visible'; }
     function paint(){
-      var t = !api ? T.none : S.lock ? T.on : want() && S.failed ? T.no : T.off;
+      var t = !api ? T.none : S.lock ? T.on : (S.held || want()) && S.failed ? T.no : T.off;
       tile.hidden = !phone();
       tile.setAttribute('aria-checked', S.lock ? 'true' : 'false');
       if (!api) tile.setAttribute('aria-disabled', 'true');
@@ -70,6 +73,15 @@
       });
     }
 
+    var who = [];
+    S.hold = function(on, name){
+      name = String(name || '');
+      who = who.filter(function(x){ return x !== name; });
+      if (on) who.push(name);
+      if (S.held === who.length > 0) return;
+      S.held = who.length > 0;
+      sync();
+    };
     tile.addEventListener('click', function(){
       if (!api) return;
       keep(!want());

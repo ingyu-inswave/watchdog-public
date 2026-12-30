@@ -33,6 +33,7 @@ DUR_MIN, DUR_MAX = 1, 125                      # 녹음은 120초에서 멈춘�
 THENS = ("send", "edit")
 TIMEOUT_S = 600                                # 받아쓰기 하나의 시한 — 줄 서서 기다린 시간은 안 든다
 BUSY_RETRY_SEC = 10                            # 다른 받아쓰기가 돌 때 다시 보는 간격
+EARLY_SEC = 600                                # 올리기를 앞지른 지우기를 기억하는 동안 — 기기의 올리기 시한(120초)보다 넉넉하다
 DROP_SEC = 12                                  # 지움 대기를 단 뒤 지우기까지 — 화면의 되돌리기 10초보다 길다
 ETA_BASE_S, ETA_RATIO = 15, 3.0
 NOTIFY_KIND = "voice_fail"
@@ -41,6 +42,8 @@ NO_STT = "이 관제소는 지금 음성을 받아쓸 수 없다 — 받아쓰�
 BAD_DUR = f"녹음 길이가 맞지 않는다 — {DUR_MIN}초부터 {DUR_MAX}초까지 받는다"
 BAD_THEN = "받아쓴 뒤 할 일은 보내기나 고치기다"
 BAD_ONCE = "녹음을 가리는 값의 꼴이 아니다 — 화면을 다시 열고 녹음한다"
+DROPPED = "올라오기 전에 지운 녹음이다"
+DELETED = "다른 화면에서 지웠거나 글 칸으로 가져간 녹음이다"
 NO_AUDIO = "녹음이 비었거나 webm 이 아니다 — 다시 녹음한다"
 SAVE_FAIL = "녹음을 저장하지 못했다 — 잠시 뒤 다시 보낸다"
 ENQUEUE_FAIL = "받아쓰기 일을 못 넣었다 — 「다시」를 누른다"
@@ -60,6 +63,12 @@ UNSURE_TITLE = "음성 메시지가 들어갔는지 모름 — #{iid}"
 _BUSY = threading.Lock()                       # 받아쓰기는 한 번에 하나 — whisper 가 CPU 여덟 스레드를 쓴다
 _NOW = {"cid": None}                           # 스레드가 지금 맡은 행 — 열린 일이 없어도 버려진 행이 아니다(`recover`)
 STRAY_SEC = 60                                 # 도는 콘솔이 일 없는 `stt` 행을 버려진 것으로 보는 나이 — 올리는 중인 행을 안 건드린다
+
+
+_EARLY = {}                                    # 행이 서기 전에 지운 녹음 {once: 지운 때} — 이 프로세스의 기억이면 된다. 콘솔이 내려가면 그 올리기도 끊긴다
+_EARLY_LOCK = threading.Lock()
+_BURIED = {}                                   # 사람이 지웠거나 글 칸으로 가져가 행이 없어진 녹음 {once: 그때}. 올리기의 답을 잃은 기기는 하루까지 다시 올린다
+BURIED_SEC = 25 * 3600                         # 기기가 녹음을 쥐는 하루(`web/talkrec.js` `KEEP_MS`)보다 넉넉하다
 
 
 def _thread(fn):
@@ -128,7 +137,7 @@ def sound(conn, iid, cid):
     ids, seen = tracker.talk_ids(conn, iid), set()
     row = _row(conn, cid)
     while row and row["voice_dur"] and row["issue_id"] in ids and row["id"] not in seen:
-        path = voicefile.find(row["issue_id"], row["id"])
+        path = voicefile.find(row["issue_id"], row["id"]) if voicefile.may_have(row["created"]) else None
         if path:
             return path
         seen.add(row["id"])
@@ -227,6 +236,35 @@ def _start(conn, iid, cid, now, **more):
     return None
 
 
+def bury(row, delete, now=None):
+    """음성 행을 지우는 일 하나(`delete` → 지운 행 수)를 열쇠를 기억하며 한다 → 그 수. 답을 잃은 기기가 같은 녹음을 다시 올려, 지운 말이 새
+    행으로 서서 세션에 가지 않게 한다. 기억을 먼저 남긴다 — 지운 뒤에 남기면 그 사이에 닿은 올리기가 샌다. 이 프로세스의 기억이다."""
+    once = row["once"] if row["voice_dur"] else ""
+    if not once:
+        return delete()
+    now, n = time.time() if now is None else now, 0
+    with _EARLY_LOCK:
+        for k in [k for k, at in _BURIED.items() if now - at > BURIED_SEC]:
+            del _BURIED[k]
+        _BURIED[once] = now
+    try:
+        n = delete()
+    finally:
+        if n != 1:
+            with _EARLY_LOCK:
+                _BURIED.pop(once, None)
+    return n
+
+
+def _buried(once, undone, now):
+    """지운 녹음이 다시 왔나. 지운 그 기기가 되돌린 것(`undone`)이면 기억을 걷고 새로 세운다."""
+    with _EARLY_LOCK:
+        if undone:
+            _BURIED.pop(once, None)
+        at = _BURIED.get(once)
+    return at is not None and now - at <= BURIED_SEC
+
+
 def _once_row(conn, iid, once):
     r = conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? AND once=?", (int(iid), once)).fetchone()
     return dict(r) if r else None
@@ -234,7 +272,7 @@ def _once_row(conn, iid, once):
 
 def upload(conn, iid, fields, audio, *, agents, agents_err, provider=None, now=None):
     """`POST /issues/<id>/sessionchat/voice` → (코드, 응답). 폼 `dur`(초)·`then`(`send`|`edit`)·`sid`(받는 세션 바람, 비어도 된다)·`once`
-    (같은 녹음을 두 번 세우지 않는 열쇠, 꼭 있어야 한다)와 소리 바이트. 200 이면 녹음은 관제소 몫이다 — 기기는 제 녹음을 지워도 된다."""
+    (같은 녹음을 두 번 세우지 않는 열쇠, 꼭 있어야 한다)·`undone`(지웠다 되돌린 녹음)과 소리 바이트. 200 이면 녹음은 관제소 몫이다 — 기기는 제 녹음을 지워도 된다."""
     now = time.time() if now is None else now
     issue = tracker.get(conn, iid)
     if issue is None:
@@ -261,6 +299,8 @@ def upload(conn, iid, fields, audio, *, agents, agents_err, provider=None, now=N
     old = _once_row(conn, iid, once)
     if old is not None:
         return _again(conn, old, audio, now)
+    if _buried(once, one(fields, "undone"), now):
+        return 409, {"error": DELETED, "deleted": True}
     if tracker.pre_count(conn, iid) >= chatsched.CAP:
         return 400, {"error": chatsched.CAP_FULL}
     if then == "send" and chatsched.closed(issue):
@@ -274,6 +314,10 @@ def upload(conn, iid, fields, audio, *, agents, agents_err, provider=None, now=N
         if old is None:
             return 409, {"error": chatsched.LATE_ROW, "late": True}
         return _again(conn, old, audio, now)
+    # 행을 세운 뒤에 본다 — 지우기는 거꾸로 표를 먼저 남기고 행을 찾으므로(`_drop_once`) 어느 차례로 겹쳐도 한쪽은 안다
+    if _early_take(once):
+        tracker.delete_pre_chat(conn, iid, cid)
+        return 409, {"error": DROPPED, "gone": True}
     try:
         voicefile.save(iid, cid, audio)
     except OSError as e:
@@ -356,7 +400,7 @@ def _fail(conn, row, why, notify, sid=""):
 
 def _purge(conn, row, stamp):
     """지움 대기 행과 소리를 지운다 — 표지가 이 일이 받은 그것일 때만."""
-    if row is None or tracker.stt_purge(conn, row["id"], stamp) != 1:
+    if row is None or bury(row, lambda: tracker.stt_purge(conn, row["id"], stamp)) != 1:
         return _done("지울 음성이 아니다 — 되돌렸거나 이미 지웠다")
     voicefile.remove(row["issue_id"], row["id"])
     return _done("지웠다", deleted=row["id"])
@@ -539,14 +583,40 @@ def sweep(conn):
 
 # ── 조작(`POST /issues/<id>/sessionchat/voice/<동작>`) ─────────────────────────
 
-OPS = ("voice/again", "voice/drop", "voice/undo", "voice/delete")
+OPS = ("voice/again", "voice/edit", "voice/drop", "voice/undo", "voice/delete")
+
+
+def _early_take(once):
+    """앞질러 온 지우기가 있었나 — 있었으면 표를 걷는다. 한 번만 막아서, 되돌린 녹음을 같은 열쇠로 다시 올리면 선다."""
+    with _EARLY_LOCK:
+        return _EARLY.pop(once, None) is not None
+
+
+def _drop_once(conn, iid, once, now):
+    """`voice/drop` 을 녹음의 열쇠로(이슈 #20347) — 지우고 답을 받기 전에 화면을 떠난 기기는 행 번호를 모른다 → 행, 아직 안 섰으면 None.
+    그때는 표를 남겨 뒤에 닿는 올리기가 행을 세우지 않게 한다."""
+    with _EARLY_LOCK:
+        for k in [k for k, at in _EARLY.items() if now - at > EARLY_SEC]:
+            del _EARLY[k]
+        _EARLY[once] = now
+    for n in tracker.talk_ids(conn, iid):
+        row = _once_row(conn, n, once)
+        if row is not None:
+            _early_take(once)
+            return row
+    return None
 
 
 def act(conn, iid, op, fields, *, provider=None, now=None):
-    """음성 메시지 조작 한 번 → (코드, 응답). `fields` 는 urlencoded 폼(`id` — 행 번호). 상태 전이는 모두 조건 한 문장이라 일이나 다른
+    """음성 메시지 조작 한 번 → (코드, 응답). `fields` 는 urlencoded 폼(`id` — 행 번호, 지우기는 `once` 도 된다). 상태 전이는 모두 조건 한 문장이라 일이나 다른
     기기와 겨뤄 늦은 쪽은 409 `late`(지금 상태)다."""
     now = time.time() if now is None else now
-    raw = sessionchat._one(fields, "id")
+    raw, once = sessionchat._one(fields, "id"), sessionchat._one(fields, "once")
+    if op == "voice/drop" and not raw and sessionchat.ONCE_RE.match(once):
+        got = _drop_once(conn, iid, once, now)
+        if got is None:
+            return 200, {"ok": True, "drop": True}
+        raw = str(got["id"])
     if not (raw.isascii() and raw.isdecimal()):
         return 400, {"error": "글 번호 꼴이 아니다"}
     row = _row(conn, int(raw))
@@ -559,9 +629,11 @@ def act(conn, iid, op, fields, *, provider=None, now=None):
         if cur is None:
             return 409, {"error": chatsched.NO_ROW, "gone": True}
         return 409, {"error": chatsched.LATE_ROW, "late": cur["state"]}
+    if op == "voice/edit":
+        return _act_edit(conn, iid, cid, late)
     if op == "voice/delete":
         if not (row["state"] == "stt" or tracker.stt_failed(row) or tracker.stt_unsent(row)) \
-                or tracker.delete_pre_chat(conn, iid, cid) != 1:
+                or bury(row, lambda: tracker.delete_pre_chat(conn, iid, cid), now) != 1:
             return late()
         voicefile.remove(iid, cid)
         return 200, {"ok": True, "deleted": cid}
@@ -582,6 +654,23 @@ def act(conn, iid, op, fields, *, provider=None, now=None):
         # 도는 받아쓰기가 있든 없든 일을 넣는다 — 스레드가 막 끝나는 참이면 「도는 중」을 믿었다가 아무도 안 보내는 행이 된다
         return _start(conn, iid, cid, now) or (200, {"ok": True, "state": "stt", "chat_id": cid})
     return _act_again(conn, iid, row, late, provider, now)
+
+
+def _act_edit(conn, iid, cid, late):
+    """`voice/edit`(이슈 #20347) — 받아쓰는 말풍선의 「고치기」. 글이 아직 없으면 받아쓴 뒤 할 일만 바꾸고, 이미 있으면 곧장 임시저장이다
+    (보내기의 잡기와 한 문장씩 겨룬다). 이미 그렇게 된 행은 그대로 200 이다."""
+    if tracker.stt_want_edit(conn, iid, cid) == 1:
+        return 200, {"ok": True, "state": "stt", "then": "edit", "chat_id": cid}
+    if tracker.stt_to_kept(conn, cid) == 1:
+        tracker.stt_mark_edit(conn, cid)
+        return 200, {"ok": True, "state": "kept", "chat_id": cid}
+    cur = _row(conn, cid) or {}
+    if cur.get("stt_then") == "edit" and cur.get("reason") != tracker.STT_DROP:
+        if cur["state"] == "stt":
+            return 200, {"ok": True, "state": "stt", "then": "edit", "chat_id": cid}
+        if cur["state"] == "kept":
+            return 200, {"ok": True, "state": "kept", "chat_id": cid}
+    return late()
 
 
 def _act_again(conn, iid, row, late, provider, now):

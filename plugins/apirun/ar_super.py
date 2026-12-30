@@ -21,6 +21,17 @@
 그래서 「마지막 사람 글」은 `user` 줄만 보면 된다. `resume: false` 로 넣으면 턴을 열지 않고 도는 턴의 다음 도구 뒤나 다음 턴의 첫머리에
 읽힌다. 맥락의 한마디가 이 길이다 — 도는 턴에만 넣고, 그사이 턴이 끝나도 쉬는 세션을 깨우지 않는다.
 
+모델에게 말해 풀리지 않는 둘은 사람에게 넘긴다(`ar_halt`, 이슈 #20731). 한 턴에서 같은 도구를 같은 인자로 `SAME_CALLS` 번 잇달아 부르면 턴을
+끊고 묻는다(`look_loop`). 대화를 줄이는 요약이 `SHRINK_FAILS` 번 잇달아 지면 새 세션으로 넘기라고 세션마다 한 번 말한다(`look_shrink`).
+요약은 글을 읽기 앞에 지므로 모델에게 한 말은 닿지 않는다. 하위 일꾼의 턴은 보지 않는다.
+
+`side-run` 의 일꾼(세션 파일의 `work`, 이슈 #20731)도 이 감독이 돌린다. 한 턴을 돌고 끝나며 다른 점은 이렇다. 띄운 프로세스가 죽으면(`mind`) 턴이 도는
+중이어도 끝난다. 사람에게 묻거나 알리지 않는다: 권한 요청은 스스로 승인하고(막는 것은 상자다), 헛돌아 끊은 까닭은 `verdict` 로 부른 쪽에 준다. 중계는 콘솔을
+하나도 안 넘긴다. 끝나면 상자를 바로 치운다(`put_away`). 리뷰 일꾼의 것은 브랜치를 가져오지 않고 버린다.
+
+세션이 상자 안에서 부른 `side-run` 은 이 프로세스가 맡는다(`ar_side`). 그래서 일꾼을 「부른 프로세스」는 이 감독이고, 세션이 어떻게 끝나든 일꾼이 따라
+끝난다. 일꾼을 기다리는 동안은 쉬어 내려가지 않는다(`job_holds`).
+
 상자가 멎으면(메모리 상한에 닿은 빌드) 이미 보낸 요청은 나중에 처리된다. 그래서 넣는 글은 남은 시간이 모자라면 시작하지 않고, 시작한 것이
 시한을 넘기면 못 넣었다가 아니라 모른다고 답한다(답의 칸 `unsure`). 턴은 OpenCode 가 스스로 시작하기도 하므로(뒤로 보낸 명령이 끝났을 때)
 도는 턴이 없다는 말은 서버에 물은 뒤에만 한다.
@@ -32,9 +43,11 @@
 상자 안의 서버가 준 것은 믿지 않는다. 권한 요청의 글은 사람에게 보일 뿐이고, 상자가 제 요청에 스스로 답해도 상자의 벽은 그대로다.
 """
 import contextlib
+import fcntl
 import json
 import os
 import secrets
+import select
 import signal
 import socket
 import subprocess
@@ -45,14 +58,22 @@ import traceback
 
 import ar_box
 import ar_conf
+import ar_day
+import ar_halt
 import ar_ledger
 import ar_oc
+import ar_proof
 import ar_record
 import ar_relay
 import ar_rules
+import ar_set
+import ar_side
 import ar_state
+import driver
 
-IDLE_SEC = 600                  # 이만큼 쉬면 스스로 내려간다. 글이 오면 `resume` 이 같은 저장 폴더로 다시 띄운다
+# 쉬는 감독은 설정 `api.idle_min` 이 지나면 스스로 내려간다. 글이 오면 `resume` 이 같은 저장 폴더로 다시 띄운다. 수를 넣으면 설정 대신 그 초다
+IDLE_SEC = None
+IDLE_READ_SEC = 60              # 쉬는 동안 그 설정을 다시 읽는 간격
 # 뒤로 보낸 명령이 돌면 쉼을 다시 세되, 턴이 끝난 지 이만큼이면 그래도 내려간다. 개발 서버처럼 안 끝나는 명령이 상자(메모리 약 300MB)를
 # 끝없이 붙들지 않게 한다. 값은 OpenCode 가 명령 하나에 주는 가장 긴 시한(7,200초)과 같다
 JOB_MAX_SEC = 7200
@@ -66,10 +87,15 @@ SAY_SEC = 0.5                   # 부탁의 시한 가운데 답을 돌려줄 �
 CUT_SEC = 20                    # 끊은 턴이 멎기를 기다리는 시간
 BOX_STOP_SEC, FETCH_STOP_SEC = 6, 6     # 끝낼 때 상자와 마지막 브랜치 가져오기를 기다리는 시간. 합쳐 `stop` 의 시한(30초) 안이다
 BOOK_SEC = 2                    # 끝낼 때 금액 장부에 다시 적는 시한. 핵심의 DB 시한(15초)을 다 기다리면 `stop` 이 먼저 죽인다
+WORK_FETCH_SEC = 120            # 일꾼이 끝날 때 마지막 브랜치 가져오기를 기다리는 시간. 부른 쪽은 결과를 기다리고 있다
+LEFT_SEC = 3                    # 일꾼을 부른 프로세스가 죽은 뒤 상자가 곱게 끝나기를 기다리는 시간. 넘으면 죽인다
+SAME_CALLS = 5                  # 한 턴에서 같은 도구를 같은 인자로 잇달아 이만큼 부르면 헛도는 것으로 보고 턴을 끊는다
+SHRINK_FAILS = 2                # 대화를 줄이는 요약이 잇달아 이만큼 지면 새 세션으로 넘기라고 한다
+SIDE_LOST_SEC = 120             # 시킨 일꾼의 결과를 상자가 이만큼 안 물으면 부른 명령이 끊긴 것으로 보고 일꾼을 끝낸다
 TROUBLE_N = 3                   # 모델 부름이 잇달아 이만큼 지면 기록에 까닭을 적는다
 BRIEF_DB_SEC = 2                # 붙은 이슈와 결정을 읽으며 잠긴 DB 를 기다리는 초
 SAY_IN_SEC = 5                  # 감독의 말을 넣는 시한. 그동안 주 스레드가 선다
-KEEP_SEC = 3 * 86400            # 끝난 상자를 이만큼 둔다
+MIN_SEC = 6 * 3600              # 끝난 상자의 합계가 상한을 넘어도, 끝난 지 이만큼 안 된 것은 둔다
 ASK_TOOLS = ("shell", "edit")   # 사람이 앞에 앉은 대화에서 묻는 도구. 파일을 쓰는 도구는 모두 `edit` 으로 묻는다
 DENY_WHY = "사람이 이 요청을 거절했다. 같은 것을 다시 부르지 말고, 다른 길을 찾거나 무엇이 문제인지 묻는다."
 LATE_WHY = "답할 사람이 제때 답하지 않아 거절된 것으로 친다. 이 일 없이 할 수 있는 데까지 하고 무엇이 막혔는지 말한다."
@@ -81,6 +107,11 @@ class BootError(Exception):
 
 def say(text):
     print(time.strftime("%m-%d %H:%M:%S"), text, file=sys.stderr, flush=True)
+
+
+def idle_sec():
+    """쉼 끄기까지의 초. 설정을 못 읽으면 앞에 읽은 값이다(`ar_set.value`)."""
+    return IDLE_SEC if IDLE_SEC is not None else ar_set.value("api.idle_min") * 60
 
 
 def ledger():
@@ -102,6 +133,19 @@ def command(box, fd, word, wall):
     return ar_box.argv(box, listen_fd=fd, wall_fd=wall, env=dict([("OPENCODE_PASSWORD", word)])), None
 
 
+def helper_for(model_name, effort, caller=""):
+    """세션 모델 `model_name` 과 세션 effort 로 띄울 상자의 하위 일꾼 → `(<곳>/<모델>, 곳, effort, 못 쓰는 까닭)`. 세션의 모델로 돌면 앞의 셋이
+    빈 글, None, 빈 글이다. effort 는 그 모델이 받는다고 적은 단계로만 싣는다. `caller` 는 일꾼을 부른 쪽이다. 관제소가 이슈의 일로 부른
+    일꾼(답 초안)은 늘 제 모델로 돈다 — 팀원의 글이 사람이 고른 그 모델의 서버 밖으로 나가지 않는다."""
+    if driver.issue_of(caller) is not None:
+        return "", None, "", ""
+    name, why = ar_set.helper()
+    if not name or name == model_name:
+        return "", None, "", why
+    place, model = ar_conf.resolve(name)
+    return name, place, driver.step_down(ar_set.value("api.helper_effort") or effort, place.efforts_of(model) or ()) or "", ""
+
+
 def rules(s):
     """세션의 권한 규칙 — 사람이 앞에 앉은 대화만 묻는다. 그 밖은 상자와 중계가 막으므로 묻지 않는다."""
     if s["once"] or s["skip_perms"] or s["perm_mode"] == "bypassPermissions":
@@ -116,7 +160,7 @@ class Supervisor:
         self.s = ar_state.read(sid)
         self.gate, self.mu, self.wake = threading.Lock(), threading.RLock(), threading.Event()
         self.over = threading.Event()           # 세션 파일까지 다 적고 끝났다
-        self.quit = ""                          # 끝내는 까닭: idle·stop·term·dead·gone·unheard(띄웠다는 답을 들을 쪽이 없다)
+        self.quit = ""                          # 끝내는 까닭: idle·stop·term·dead·gone·unheard(띄웠다는 답을 들을 쪽이 없다)·left(일꾼을 부른 쪽이 죽었다)
         self.closing = False
         self.asks = {}                          # OpenCode 의 요청 id → {rid, oc, seen(표에 답이 선 때)}
         self.replied, self.done = set(), {}     # 답한 요청 id, rid → 답
@@ -125,7 +169,7 @@ class Supervisor:
         self.pending = set()                    # 넣었는데 아직 안 읽힌 글의 메시지 id
         self.posted = False                     # 글이 서버로 떠난 적이 있다
         self.busy, self.quiet_ticks, self.quiet_at = True, 0, time.monotonic()
-        self.idle_sec = 0 if self.s["once"] else IDLE_SEC
+        self.idle_sec, self.idle_read = 0 if self.s["once"] else idle_sec(), self.quiet_at
         self.rested_at, self.job_seen = self.quiet_at, False    # 마지막 턴이 끝난 때, 그 뒤 뒤로 보낸 명령을 봤나
         self.rest = threading.Condition(self.mu)
         self.turns = 0                          # 글을 넣을 때마다 는다. 그 뒤에 쉬었나를 가린다
@@ -136,8 +180,12 @@ class Supervisor:
         self.fetching, self.briefing = threading.Lock(), threading.Lock()
         self.linked = []                        # 마지막으로 읽은 붙은 이슈의 줄들
         self.cut_at, self.sized = 0, ""         # 끊을 선(토큰, 0 이면 모른다), 마지막으로 적은 `ctx.json`
+        self.asides, self.cutter = [], None     # 주 스레드 밖에서 하는 일들, 그 가운데 헛도는 턴을 끊는 것
         self.child = self.relay = self.ledger = self.ctl = None
         self.boot_sec = BOOT_SEC
+        self.role = (self.s.get("work") or {}).get("role", "")      # 일꾼의 역할. 세션이면 빈 글
+        self.looped = ""                        # 헛돌아 끊은 일꾼이면 그 까닭
+        self.side = ar_side.Side(self, SIDE_LOST_SEC)
 
     def save(self, **cells):
         with ar_state.edit(self.sid) as s:
@@ -156,15 +204,20 @@ class Supervisor:
             self.cut_at = self.window * self.cut_pct() // 100 if self.window else 0
             self.box = ar_box.load(self.sid)
             self.dir = ar_box.workdir(self.box, s["cwd"])
-            ar_box.write_config(self.box, ar_box.opencode_config(self.box, s["model"], place))
+            helper, spot, helper_effort, no_helper = helper_for(s["model"], s["effort"] or "",
+                                                                (s.get("work") or {}).get("caller", ""))
+            if no_helper:
+                no_helper = f"하위 일꾼은 세션의 모델로 돈다. {no_helper}"
+            ar_box.write_config(self.box, ar_box.opencode_config(self.box, s["model"], place, (helper, spot) if helper else None))
             ar_box.write_text(self.box, ar_box.NAME, s["name"])
             self.brief()
             self.close_asks(list((s["asks"] or {}).values()))
             self.ledger = ledger()
             self.relay = ar_relay.Relay(os.path.join(self.box.run, "relay.sock"), sid=self.sid, model_name=s["model"],
-                                        effort=s["effort"] or "", ledger=self.ledger).start()
+                                        effort=s["effort"] or "", helper=helper, helper_effort=helper_effort, ledger=self.ledger,
+                                        worker=bool(self.role), side=self.side, proof=ar_proof.Proof(self)).start()
             self.start_box()
-            self.recorder = ar_record.Recorder(ar_state.path(self.sid, ".jsonl"), sid=self.sid, cwd=self.dir, model_name=s["model"])
+            self.recorder = ar_record.Recorder(ar_state.record_path(s), sid=self.sid, cwd=self.dir, model_name=s["model"])
             self.wait_ready()
             if resume:
                 self.oc = s["oc"]
@@ -174,6 +227,10 @@ class Supervisor:
             ar_box.write_text(self.box, ar_rules.MAIN_ID, self.oc)      # 첫 글보다 먼저. 없으면 플러그인은 모두를 주 세션으로 본다
             self.put(prompt)
             self.first_rows()
+            if no_helper:
+                self.tell(no_helper)
+                if not resume:                  # 띄운 쪽에 답하는 글이다
+                    self.save(note=". ".join(x for x in (ar_state.read(self.sid)["note"], no_helper) if x))
             self.ctl = ar_state.listen(ar_state.sock_path(self.sid))
         except (ar_conf.ConfError, ar_box.BoxError, ar_oc.OcError, OSError, BootError, Unsure) as e:
             # 이어 띄우다 지면 상자의 저장 폴더는 남는다. 이미 떠난 글은 거기 서 있을 수 있다
@@ -264,6 +321,21 @@ class Supervisor:
 
     # ------------------------------------------------ 돌기
 
+    def mind(self):
+        """일꾼을 부른 프로세스가 죽는 것을 지켜보다 끝낸다. 주 스레드가 멎은 상자의 답을 기다리는 중일 수 있어 `LEFT_SEC` 뒤에는 상자를 죽인다."""
+        pid, start = self.s["by"]
+        with contextlib.suppress(ProcessLookupError):
+            fd = os.pidfd_open(pid)
+            if ar_state.proc_start(pid) == start:       # 열기 앞에 죽어 번호가 남에게 갔으면 기다리지 않는다
+                select.select([fd], [], [])
+            os.close(fd)
+        self.quit = self.quit or "left"
+        self.wake.set()
+        time.sleep(LEFT_SEC)
+        while not self.over.wait(0.2):                  # 상자가 아직 안 떴을 수 있다
+            if self.child is not None and self.child.poll() is None:
+                self.child.kill()
+
     def run(self):
         """끝날 때까지 돈다. 상자를 띄운 그 스레드에서 부른다."""
         lost = 0
@@ -283,16 +355,28 @@ class Supervisor:
                 self.quit = self.quit or "dead"
             elif not os.path.exists(ar_state.path(self.sid, ".json")):
                 self.quit = "gone"
-            elif not self.busy and time.monotonic() - self.quiet_at >= self.idle_sec and not self.job_holds():
+            elif not (self.busy or any(t.is_alive() for t in self.asides)) and self.rested() and not self.job_holds():
                 self.rest_over()
             if not self.quit:
                 # 긴 대화는 한 번 읽는 값이 크다. 읽는 데 든 만큼은 쉰다
                 self.wake.wait(max(BUSY_POLL_SEC if self.busy else IDLE_POLL_SEC, min(5, time.monotonic() - t0)))
         self.finish()
 
-    def job_holds(self):
-        """뒤로 보낸 명령 때문에 더 떠 있을까. 그렇다면 쉼을 다시 센다."""
+    def rested(self):
+        """정한 시간만큼 쉬었나. 그사이 바꾼 설정도 듣는다."""
         now = time.monotonic()
+        if not self.s["once"] and now - self.idle_read >= IDLE_READ_SEC:
+            self.idle_sec, self.idle_read = idle_sec(), now
+        return now - self.quiet_at >= self.idle_sec
+
+    def job_holds(self):
+        """뒤로 보낸 명령이나 시킨 일꾼 때문에 더 떠 있을까. 그렇다면 쉼을 다시 센다. 일꾼은 제 시한이 있어 `JOB_MAX_SEC` 를 안 보고, 끝난 뒤
+        그 결과로 턴이 열릴 틈을 새로 준다."""
+        now = time.monotonic()
+        if self.side.busy():
+            self.quiet_at = self.rested_at = now
+            self.job_seen = True
+            return True
         if now - self.rested_at >= JOB_MAX_SEC:
             return False
         try:
@@ -338,6 +422,7 @@ class Supervisor:
             waiting = bool(self.asks) or self.busy      # 턴의 끝은 쉬는 것으로 적을 때 함께 쓴다. 되돌리면 같은 턴이 이어진다
         self.recorder.sync(messages, active=self.oc in active, waiting=waiting, notes=self.notes)
         self.measure(messages, self.oc in active)
+        self.look_loop(messages)
         seen = {m["id"] for m in messages}
         with self.mu:
             self.pending -= seen
@@ -361,7 +446,9 @@ class Supervisor:
                 self.save(status="idle", status_at=ar_state.now_ms())
                 self.rest.notify_all()
         if turned:
+            self.say_halted(self.relay.turn_over(), messages)
             threading.Thread(target=self.turn_over, name="apirun-fetch", daemon=True).start()
+            self.look_shrink(messages)
 
     def send_back(self, messages, turns):
         """사람에게 대화 글로만 묻고 끝난 턴이면 결정 카드로 올리라고 되돌린다 → 되돌렸나. 무엇이 잘못돼도 거짓이고, 그러면 턴은 그대로 끝난다.
@@ -437,14 +524,13 @@ class Supervisor:
         return bool(self.s.get("heir_of")) and (ar_record.least(messages) or 0) >= cut
 
     def can_relay(self):
-        """`handoff-relay` 를 권해도 되나 — 다음 세션이 설 이슈가 있고, 지금 새 세션이 API 로 뜬다. 한 번 도는 발사와 일반 대화는 넘기지
+        """`handoff-relay` 를 권해도 되나 — 다음 세션이 설 이슈가 있고, 지금 이 세션의 모델로 띄우면 API 로 뜬다. 한 번 도는 발사와 일반 대화는 넘기지
         않는다. 권했는데 거절되면 선을 넘은 맥락으로 한 번 더 헤매므로, 모르면 권하지 않는다."""
         if self.s["once"]:
             return False
-        import driver
         try:
             with _ro() as conn:
-                return driver.pick(conn) == driver.API and any(
+                return driver.pick(conn, self.s.get("model") or "-") == driver.API and any(
                     i["kind"] != "chat" and i["state"] != "done" and i["origin"] != "commit" for i in ar_rules.issues(conn, self.sid[:8]))
         except (driver.DriverError, driver.Refused):
             return False
@@ -460,6 +546,62 @@ class Supervisor:
         elif n >= TROUBLE_N and not self.noted:
             self.noted = True
             self.tell(f"모델을 부르지 못하고 있다: {why}. {n}번 이어 졌고 간격을 늘리며 다시 부르는 중이다. 기다리거나 턴을 멈춘다.")
+
+    def say_halted(self, why, messages):
+        """중계가 끝낸 턴이면 까닭을 기록에 말한다. 안 말하면 실패한 턴 뒤로 쉬는 행만 남아 일을 마친 것처럼 보인다."""
+        if why and messages and messages[-1].get("outcome") == "failed":
+            known = why in str((messages[-1].get("error") or {}).get("message") or "")       # 실패한 턴의 줄(`ar_record`)이 그 글을 그대로 적는다
+            self.tell("턴이 멈췄다. 풀린 뒤에 글을 보내면 이어서 한다." if known else f"답을 못 받아 턴이 멈췄다. {why}. 그 뒤에 글을 보내면 이어서 한다.")
+            self.wake.set()
+
+    def aside(self, fn):
+        """주 스레드를 세우지 않고 한다 → 그 스레드. 끝날 때까지 감독은 쉬어 내려가지 않는다."""
+        t = threading.Thread(target=fn, name="apirun-aside", daemon=True)
+        self.asides = [x for x in self.asides if x.is_alive()] + [t]
+        t.start()
+        return t
+
+    def look_loop(self, messages):
+        """턴이 헛돌면 끊는다. 끊김은 주 스레드가 돌아야 보이므로 끊는 일은 딴 스레드가 한다. 사람이 권한 요청을 보고 있으면 답을 기다린다."""
+        if not self.asks and not (self.cutter and self.cutter.is_alive()) and ar_record.repeated(messages, SAME_CALLS):
+            self.cutter = self.aside(self.halt_loop)
+
+    def halt_loop(self):
+        try:
+            if not self.gate.acquire(timeout=CUT_SEC):
+                return                          # 다음 바퀴가 다시 본다
+            try:
+                messages = self.messages        # 기다리는 사이 사람이 끊었거나 턴이 끝났을 수 있다
+                call = None if self.closing or self.quit else ar_record.repeated(messages, SAME_CALLS)
+                if not call:
+                    return
+                ok, said = self.cut(CUT_SEC)
+                if not ok:
+                    say(f"헛도는 턴을 못 끊었다 — {said}")
+                    return
+                if self.recorder.last_outcome != "interrupted":
+                    return                      # 끊기 전에 스스로 끝났다
+            finally:
+                self.gate.release()
+            if self.role:                       # 카드도 알림도 없다. 부른 쪽이 까닭을 받는다
+                self.looped = f"「{ar_halt.shown(ar_record.tool_call(*call, self.dir)[0], {})}」 도구를 같은 인자로 {SAME_CALLS}번 잇달아 불러 턴을 끊었다"
+                return
+            self.tell(ar_halt.loop(self.sid, self.s, *ar_record.tool_call(*call, self.dir), SAME_CALLS, turn=messages[-1]["id"]))
+            self.wake.set()
+        except Exception as e:  # noqa: BLE001
+            say(f"헛도는 턴을 못 끊었다 — {type(e).__name__}: {e}")
+
+    def look_shrink(self, messages):
+        """턴이 끝난 뒤, 요약이 거듭 졌으면 세션에 한 번만 말한다. 그 뒤의 글도 같은 자리에서 진다. 일꾼은 이 턴으로 끝나니 말하지 않는다."""
+        if self.role or self.s.get("shrink_told") or ar_record.shrink_fails(messages) < SHRINK_FAILS:
+            return
+        self.s["shrink_told"] = True
+        self.save(shrink_told=True)
+        self.aside(self.say_shrink)
+
+    def say_shrink(self):
+        self.tell(ar_halt.shrink(self.sid, ar_state.read(self.sid) or self.s))
+        self.wake.set()
 
     def tell(self, text):
         """기록에 끼울 글을 세운다. 어느 스레드에서나 부른다. 자리는 파일의 줄 수라 기록을 쓰는 주 스레드가 정한다(`settle`)."""
@@ -491,14 +633,16 @@ class Supervisor:
             except Exception as e:  # noqa: BLE001
                 say(f"붙은 이슈를 못 읽었다 — {type(e).__name__}: {e}")
             try:
-                for name, text in ar_rules.texts(self.linked).items():
+                for name, text in ar_rules.texts(self.linked, self.role).items():
                     ar_box.write_text(self.box, name, text)
             except Exception as e:  # noqa: BLE001
                 say(f"세션에 실을 글을 못 적었다 — {type(e).__name__}: {e}")
 
     def fetch(self):
         """턴이 끝날 때마다 브랜치를 원래 저장소로 가져온다 → (까닭, 못 가져온 것 — `BoxError.stuck`). 끝낼 때 몰아 하면 `stop` 의 시한을
-        넘길 수 있다."""
+        넘길 수 있다. 리뷰 일꾼의 것은 가져오지 않는다."""
+        if self.role == "review":
+            return "", {}
         with self.fetching:
             why, got, stuck = "", [], {}
             try:
@@ -539,6 +683,11 @@ class Supervisor:
             fresh = [p for pid, p in listed.items() if pid not in self.asks and pid not in self.replied]
             gone = [self.asks.pop(pid) for pid in list(self.asks) if pid not in listed]
             self.replied &= set(listed)
+        if self.role:                           # 물을 사람이 없다. 상자가 스스로 물은 것도 여기서 끝난다
+            for p in fresh:
+                self.act.reply(p["sessionID"], p["id"], "once", "")
+                self.replied.add(p["id"])
+            return
         if gone:                                # 턴이 끊겼거나 상자가 스스로 답했다
             self.close_asks(gone)
             self.save_asks()
@@ -703,6 +852,9 @@ class Supervisor:
         return contextlib.closing(_Release(self.gate))
 
     def on_send(self, q):
+        with contextlib.suppress(ar_conf.ConfError):        # 못 쓰는 곳의 까닭은 중계가 턴에서 말한다
+            if why := ar_day.shut(ar_conf.resolve(self.s["model"])[0]):
+                return False, why
         with self.turn(q):
             sec = min(POST_SEC, _left(q) - SAY_SEC)
             if sec < POST_MIN_SEC:
@@ -807,7 +959,7 @@ class Supervisor:
         if self.quit not in ("gone", "unheard"):
             t = threading.Thread(target=self.fetch, daemon=True)
             t.start()
-            t.join(FETCH_STOP_SEC)
+            t.join(WORK_FETCH_SEC if self.role and self.quit != "left" else FETCH_STOP_SEC)
             if t.is_alive():
                 say("마지막 브랜치 가져오기가 안 끝났다. 상자를 치울 때 다시 한다")
             if self.messages:                   # 서버가 없으니 마지막으로 읽은 것으로 적는다
@@ -819,9 +971,33 @@ class Supervisor:
             cells = {"asks": {}, "status": "idle", "status_at": ar_state.now_ms()}
             if not cut_off:                     # 끊긴 세션은 `pid` 를 남긴다. 그것이 끊김의 표식이다
                 cells.update(pid=0, proc_start="", end="stopped" if self.quit == "stop" else "done")
+            if self.role:
+                cells.update(verdict=self.judge(), pid=0, proc_start="")
+                try:                            # 남은 상자는 뒤의 감독이 다시 치운다(`sweep`)
+                    if t.is_alive():
+                        raise ar_box.BoxError("브랜치 가져오기가 안 끝났다")
+                    put_away(self.sid)
+                except Exception as e:  # noqa: BLE001
+                    say(f"일꾼의 상자를 못 치웠다 — {type(e).__name__}: {e}")
+                    cells["kept"] = f"치우지 못했다: {e}"
             with contextlib.suppress(KeyError):
                 self.save(**cells)
         self.over.set()
+
+    def judge(self):
+        """일꾼의 마지막 턴이 어떻게 끝났나. 답의 글이 있는지는 부른 쪽이 기록에서 본다."""
+        how, end = self.recorder.last_outcome, self.messages[-1] if self.messages else {}
+        why, server = "", False
+        if self.looped:
+            why = self.looped
+        elif how == "succeeded" and self.job_seen and self.quit != "idle":
+            why = "뒤로 보낸 명령이 안 끝났는데 멈췄다"
+        elif how == "failed":
+            server = bool(self.relay.fault)
+            why = self.relay.fault or "턴이 실패했다: " + (" ".join(str((end.get("error") or {}).get("message") or "까닭을 말하지 않았다").split())[:200])
+        elif how != "succeeded":
+            why = {"dead": "도는 중에 상자가 스스로 끝났다", "term": "도는 중에 감독이 멈춤 신호를 받았다"}.get(self.quit, "턴이 끊겼다")
+        return {"ok": not why, "why": why, "server": server}
 
     def say_ended(self):
         """상자와 함께 끝날 명령을 기록에 말한다. 상자가 스스로 죽었으면 무엇이 돌았는지 알 길이 없다."""
@@ -897,40 +1073,176 @@ def _db():
 
 # ---------------------------------------------------------------- 묵은 상자 치우기
 
-def sweep(me=""):
-    """끝난 지 `KEEP_SEC` 지난 상자를 치운다. 가져오지 못한 브랜치나 커밋하지 않은 것이 있으면 두고 세션 파일의 `kept` 와 로그에 말한다.
-    기록과 세션 파일은 남긴다. 상자를 치운 세션은 이어 띄울 수 없다. 만들다 만 것(`ar_state.abandoned`)은 기다리지 않고 치운다."""
-    edge = ar_state.now_ms() - KEEP_SEC * 1000
+def put_away(sid):
+    """끝난 상자 하나를 치운다. 가져오지 못한 브랜치나 커밋하지 않은 것이 있으면 두고 까닭을 `kept` 와 로그에 적는다. 리뷰 일꾼의 것은 보지 않고
+    버린다. 감독 자리(`ar_state.life`)를 쥔 쪽이 상자가 내려간 뒤에 부른다."""
+    box, got, why = ar_box.load(sid), [], ""
+    if (ar_state.read(sid).get("work") or {}).get("role") != "review":
+        try:
+            got = ar_box.fetch_back(box)
+        except ar_box.BoxError as e:
+            got = e.updated
+        why = ar_box.leftover(box)
+    if not why:
+        ar_box.discard(sid)
+    with ar_state.edit(sid) as s:
+        s["kept"] = why
+        s["branches"] = sorted({*(s.get("branches") or ()), *got})
+    say(f"끝난 상자 {sid[:8]} 을 " + (f"두었다 — {why}. 자리는 {os.path.dirname(box.work)}" if why else "치웠다"))
+
+
+HELD = object()                  # `_clear` — 감독 자리를 누가 쥐고 있어 손대지 않았다
+
+
+def box_size(sid):
+    """상자 폴더가 디스크에서 쥔 바이트. 링크는 따라가지 않고 하드링크는 한 번만 센다. 못 읽는 것은 빼고 센다."""
+    top = ar_conf.root("box", sid)
+    total, seen, todo = 0, set(), [top]
+    while todo:
+        try:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                        is_dir = e.is_dir(follow_symlinks=False)
+                    except OSError:             # 하나를 못 읽어도 나머지를 센다
+                        continue
+                    if is_dir:
+                        todo.append(e.path)
+                    if st.st_ino not in seen:
+                        seen.add(st.st_ino)
+                        total += st.st_blocks * 512
+        except OSError:
+            pass
+    return total
+
+
+def _due(s, edge):
+    """끝났고, 그 시각이 `edge`(ms) 앞인가. 살아 있거나 이어 띄우는 중(`ar_state.holds`)이면 끝난 것이 아니다. 만들다 만 것은 시각을 보지 않는다."""
+    return s is not None and (s["status_at"] <= edge or ar_state.abandoned(s)) and not ar_state.holds(s)
+
+
+def _clear(sid, edge):
+    """`edge` 앞에 끝난 상자 하나를 자리를 쥐고 다시 본 뒤 치운다. 날 패스와 상한 패스가 함께 쓴다.
+    → 치운 상자의 바이트. 상자가 남았으면 `False`, 감독 자리를 누가 쥐고 있으면 `HELD`, 그 밖에 손대지 않았거나 치울 상자가 없었으면 None."""
+    s = ar_state.read(sid)
+    if not _due(s, edge) or (s["phase"] == "up" and not ar_box.remains(sid)):
+        return None
+    with ar_state.life(sid) as mine:
+        if not mine:
+            return HELD
+        s = ar_state.read(sid)          # 그사이 이어 띄웠다 끝났을 수 있다
+        if not _due(s, edge):
+            return None
+        had = ar_box.remains(sid)
+        size = box_size(sid) if had else 0
+        if s["phase"] == "boot":        # 띄우다 죽은 것이다. 모델이 한 일이 없다
+            ar_box.discard(sid)
+            ar_state.drop(sid)
+        elif not ar_box.exists(sid):    # 지우다 만 것이다
+            ar_box.discard(sid)
+        else:
+            put_away(sid)
+        if ar_box.remains(sid):
+            return False
+        return size if had else None
+
+
+def _pass(me):
+    """`sweep` 의 몸. → (치운 상자 수, 비운 바이트, 못 살핀 상자 수, 상한을 못 맞췄나)."""
+    now = ar_state.now_ms()
+    gone, kept, failed = [], set(), set()
+
+    def clear(sid, edge):
+        try:
+            got = _clear(sid, edge)
+        except Exception as e:  # noqa: BLE001 — 하나가 걸려도 나머지를 본다
+            failed.add(sid)
+            say(f"상자 {sid[:8]} 을 못 살폈다 — {type(e).__name__}: {e}")
+            return
+        if got is False:
+            kept.add(sid)
+        elif got is not None and got is not HELD:
+            gone.append(got)
+        return got
+
+    edge = now - ar_set.value("api.box_days") * 86400 * 1000
+    for sid in ar_state.sids():
+        if sid != me:
+            clear(sid, edge)
+    ended = []                          # (끝난 시각, sid, 바이트). 산 것, 잇는 중, 만드는 중, 감독 자리가 잡힌 것은 셈에 안 넣는다
     for sid in ar_state.sids():
         try:
             s = ar_state.read(sid)
-            if sid == me or s is None or (s["status_at"] > edge and not ar_state.abandoned(s)) or ar_state.alive(s) or (
-                    s["phase"] == "up" and not ar_box.remains(sid)):
+            if s is None or s["phase"] == "boot" or ar_state.holds(s) or not ar_box.remains(sid):
                 continue
-            with ar_state.life(sid) as mine:
-                if not mine:
-                    continue
-                s = ar_state.read(sid)          # 그사이 이어 띄웠다 끝났을 수 있다
-                if s is None or (s["status_at"] > edge and not ar_state.abandoned(s)) or ar_state.alive(s):
-                    continue
-                if s["phase"] == "boot":        # 띄우다 죽은 것이다. 모델이 한 일이 없다
-                    ar_box.discard(sid)
-                    ar_state.drop(sid)
-                    continue
-                if not ar_box.exists(sid):      # 지우다 만 것이다
-                    ar_box.discard(sid)
-                    continue
-                box = ar_box.load(sid)
-                with contextlib.suppress(ar_box.BoxError):
-                    ar_box.fetch_back(box)
-                why = ar_box.leftover(box)
-                if not why:
-                    ar_box.discard(sid)
-                with ar_state.edit(sid) as s:
-                    s["kept"] = why
-                say(f"끝난 상자 {sid[:8]} 을 " + (f"두었다 — {why}. 자리는 {os.path.dirname(box.work)}" if why else "치웠다"))
-        except Exception as e:  # noqa: BLE001 — 하나가 걸려도 나머지를 본다
-            say(f"상자 {sid[:8]} 을 못 살폈다 — {type(e).__name__}: {e}")
+            with ar_state.life(sid) as free:
+                pass
+            if free:
+                ended.append((s["status_at"], sid, box_size(sid)))
+        except Exception as e:  # noqa: BLE001
+            failed.add(sid)
+            say(f"상자 {sid[:8]} 의 크기를 못 쟀다 — {type(e).__name__}: {e}")
+    over = sum(size for _, _, size in ended) - ar_set.value("api.box_gb") * 10 ** 9
+    for _, sid, size in sorted(ended):
+        if over <= 0:
+            break
+        if sid == me or sid in kept or sid in failed:     # 날 패스가 방금 본 것은 다시 보지 않는다
+            continue
+        got = clear(sid, now - MIN_SEC * 1000)
+        if got is HELD or not ar_box.remains(sid):     # 잰 뒤에 누가 잡았으면 산 것이다. 덜 지우는 쪽으로 센다
+            over -= size
+    return len(gone), sum(gone), len(failed), over > 0
+
+
+def _lock():
+    """치우기 전용 자물쇠를 건 파일(닫으면 풀린다). 누가 치우는 중이면 None, 못 열거나 못 걸면 `OSError`."""
+    ar_state.make_folder()
+    f = open(ar_conf.root("sweep.lock"), "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    except OSError:
+        f.close()
+        raise
+    return f
+
+
+def sweep(me=""):
+    """끝난 상자를 치운다 → (치운 상자 수, 비운 바이트). 먼저 끝난 지 설정 `api.box_days` 가 지난 것을 치우고, 남은 끝난 상자를 모두 더한 크기가
+    설정 `api.box_gb` 를 넘으면 오래전에 끝난 것부터 더 치운다. 끝난 지 `MIN_SEC` 이 안 된 것, 산 것, `me` 는 두 패스 모두 두고, 가져오지 못한
+    브랜치나 커밋하지 않은 것이 있으면 두고 세션 파일의 `kept` 와 로그에 말한다. 기록과 세션 파일은 남긴다. 상자를 치운 세션은 이어 띄울 수 없다.
+    만들다 만 것(`ar_state.abandoned`)은 기다리지 않고 치운다.
+
+    치우기는 한 번에 하나다. 겹치면 합계를 저마다 세어 필요보다 더 치우므로, 누가 치우는 중이면 기다리지 않고 `(0, 0)` 으로 돌아온다. 자물쇠를
+    못 열어도 치우지 않는다."""
+    try:
+        lock = _lock()
+    except OSError as e:
+        say(f"치우기 자물쇠를 못 열어 치우지 않았다 — {e}")
+        return 0, 0
+    if lock is None:
+        return 0, 0
+    with lock:
+        return _pass(me)[:2]
+
+
+def sweep_job():
+    """배치 잡 `api-box-sweep` → `(ok, 한 줄)`. 못 살핀 상자가 있으면 ok 가 아니다."""
+    import retention
+    try:
+        lock = _lock()
+    except OSError as e:
+        return False, f"치우기 자물쇠를 못 열어 치우지 않았다 — {e}"
+    if lock is None:
+        return True, "다른 회차가 치우는 중이라 건너뛴다"
+    with lock:
+        n, freed, failed, over = _pass("")
+    said = f"끝난 API 상자 {n}개를 치워 {retention.fmt_bytes(freed)} 를 비웠다"
+    said += f". {failed}개를 못 살폈다(로그)" if failed else ""
+    return not failed, said + (". 남긴 상자 때문에 상한을 못 맞췄다" if over else "")
 
 
 # ---------------------------------------------------------------- 띄우기
@@ -970,7 +1282,9 @@ def main(argv=None):
             tell(False, ar_state.TAKEN)
             return 1
         sup = Supervisor(sid)
-        sup.boot_sec = q.get("boot_sec") or BOOT_SEC
+        sup.boot_sec = min(BOOT_SEC, q.get("boot_sec") or BOOT_SEC)
+        if sup.role:
+            threading.Thread(target=sup.mind, name="apirun-mind", daemon=True).start()
         try:
             sup.boot(q["prompt"], q["resume"])
         except Exception as e:  # noqa: BLE001
@@ -979,9 +1293,14 @@ def main(argv=None):
             sup.close_box()
             with contextlib.suppress(KeyError):
                 sup.save(pid=0, proc_start="", status="idle", status_at=ar_state.now_ms())
-            tell(False, str(e) or type(e).__name__)
+            if not tell(False, str(e) or type(e).__name__) and not q["resume"]:     # 치울 쪽(`ar_driver._forget`)이 없다
+                ar_box.discard(sid)
+                ar_state.drop(sid)
             return 1
-        if not tell(True, "") and not q["resume"]:
+        heard = tell(True, "")
+        if not heard and sup.role:              # 모델을 이미 불렀을 수 있다. 세션 파일을 남겨야 그 돈이 부른 세션에 붙는다
+            sup.quit = "left"
+        elif not heard and not q["resume"]:
             sup.quit = "unheard"
             sup.run()
             ar_box.discard(sid)

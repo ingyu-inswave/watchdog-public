@@ -270,6 +270,15 @@ def test_post_fix_makes_issue_in_owner_repo_and_launches(world, monkeypatch):
     assert seen == [(obj["issue"], None)]
 
 
+def test_post_says_it_waits_for_a_slot(world, monkeypatch):
+    """`queued` 는 설정이 안 띄운 것이고 `waiting` 은 API 자리를 기다리는 것이다(이슈 #20731)."""
+    _fake_launch(monkeypatch)
+    monkeypatch.setattr(issues, "launch_new", lambda conn, iid, **k: issues.NewLaunch(False, "/x", issues.QUEUED_TEXT, waiting=True))
+    with LiveConsole() as c:
+        st, obj = _post(c, kind="audit", repo="aa", text="점검")
+    assert st == 200 and (obj["launched"], obj["queued"], obj["waiting"], obj["why"]) == (False, False, True, issues.QUEUED_TEXT)
+
+
 def test_post_audit_launches_probe_and_queue_setting_skips_launch(world, monkeypatch):
     seen = _fake_launch(monkeypatch)
     with LiveConsole() as c:

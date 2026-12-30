@@ -12,7 +12,8 @@
      저장은 잘린 값이고 비교는 안 잘린 값이면 24자를 넘는 이름이 영영 안 겹친다
      (실측: `ClusterSseEmitterService.java` 가 정확히 그 자리였다 — 저장은
      `ClusterSseEmitterService`). */
-  var name=raw.replace(/\s+/g,' ').trim().slice(0,24);
+  function short(s){return s.replace(/\s+/g,' ').trim().slice(0,24);}
+  var name=short(raw);
   var list=[];
   try{list=JSON.parse(localStorage.getItem(KEY)||'[]');}catch(e){list=[];}
   if(!Array.isArray(list))list=[];
@@ -46,4 +47,15 @@
   }
   if(name){list.unshift({p:here,t:name});}
   try{localStorage.setItem(KEY,JSON.stringify(list.slice(0,MAX)));}catch(e){}
+  /* 문서를 안 바꾸고 보는 것이 바뀌는 화면(「이슈 둘레」, 이슈 #20806) — 이 문서의 줄을 지금 주소와 이름으로 고친다. 옮긴 만큼 줄이 늘지 않는다 */
+  window.wdRecentMoved=function(name){
+    var now=location.pathname+location.search,t=short(name),xs;
+    try{
+      xs=JSON.parse(localStorage.getItem(KEY)||'[]');
+      xs=xs.filter(function(x){return x&&x.p!==here&&x.p!==now&&x.t!==t;});
+      xs.unshift({p:now,t:t});
+      localStorage.setItem(KEY,JSON.stringify(xs.slice(0,MAX)));
+    }catch(e){}
+    here=now;
+  };
 })();

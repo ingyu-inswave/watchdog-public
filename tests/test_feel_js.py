@@ -68,6 +68,8 @@ def test_k_values_are_the_spec_values():
                  "askSettle": 250, "askGap": 36, "askLate": 4000, "askMark": 1500, "askFling": 0.28,   # 여기서 묻기(#20628 시안 11절)
                  "tkCount": 1200, "tkPlus": 2600, "tkBar": 600, "tkEase": [0.05, 0.7, 0.1, 1],   # 진행 중 줄의 새 출력(#20699)
                  "breaths": 3, "breath": 2000, "breathGap": 600000, "cool": 30000, "loadLen": 600,   # ＋ 단추 부하(#20679 설계 8절)
+                 "gkMove": 300, "gkMouse": 3, "gkDbl": 300, "gkDblNear": 28, "gkFling": 325, "gkFlingMin": 0.08, "gkFlingMax": 4,
+                 "gkEdge": 0.35, "gkZoomEdge": 0.3, "gkGlide": 55, "gkBusy": 250,   # 이슈 그림(#20806)
                  "spring": {"stiffness": 420, "ratio": 0.92, "restDelta": 0.5, "restSpeed": 4},
                  "sheet": {"stiffness": 380, "ratio": 0.92}, "pop": {"stiffness": 520, "damping": 30}}
 

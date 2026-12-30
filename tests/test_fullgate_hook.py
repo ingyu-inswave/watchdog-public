@@ -155,6 +155,24 @@ def test_decide_denies_on_ask_with_the_three_ways_out():
         assert part in text
 
 
+def test_decide_sends_a_run_the_gate_will_repeat_to_the_queue():
+    out = fg.decide(_data(), NO_TREE, _answer({**ASK, "runs": [], "gate": "바꾼 파일 merge_worker.py"}))["hookSpecificOutput"]
+    text = out["permissionDecisionReason"]
+    assert out["permissionDecision"] == "deny" and text.startswith("Blocked: the merge gate runs this same full suite")
+    for part in ("바꾼 파일 merge_worker.py", "bin/merge-request", "--only precheck", "WATCHDOG_FULL_WHY='"):
+        assert part in text
+
+
+def test_decide_says_main_runs_the_suite_after_the_merge():
+    """설정 `gate.full_when` 이 `after` 면 게이트는 짧은 점검만 돈다 — 같은 시험은 머지 뒤 main 에서 돌고 초록일 때까지 배포가 선다(#20816)."""
+    answer = {**ASK, "runs": [], "gate": "바꾼 파일 merge_worker.py", "after": True}
+    text = fg.decide(_data(), NO_TREE, _answer(answer))["hookSpecificOutput"]["permissionDecisionReason"]
+    assert text.startswith("Blocked: this same full suite runs on main right after this branch is merged")
+    for part in ("바꾼 파일 merge_worker.py", "deploy waits for its result", "blamed on another merge", "bin/merge-request", "--only precheck", "WATCHDOG_FULL_WHY='"):
+        assert part in text
+    assert "merge gate runs this same" not in text
+
+
 def test_decide_names_the_console_bin(tmp_path):
     tree = _fake_tree(tmp_path, "")
     out = fg.decide(_data(), {"WATCHDOG_TREE": tree}, _answer(ASK))["hookSpecificOutput"]

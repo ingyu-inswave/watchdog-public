@@ -1,7 +1,7 @@
 """스스로 승인한 조각의 「보류 풀림 기다림」(이슈 #20306).
 
 이슈 조정자가 스스로 승인한 조각(`disposition.approve` — 부모가 조정 이슈, 표식 `hold:no-launch`·`위임대기`)은 사람이 띄울 판도
-판정할 차례도 아니다. 위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다. 머리·진단·계보 카드·내 할 일이 그 말로 서고,
+판정할 차례도 아니다. 위임대기가 풀리면 이슈 조정자가 띄운다. 머리·진단·계보 카드·내 할 일이 그 말로 서고,
 띄우기 단추와 판정 단추를 세우지 않는다. 부모 없는 「등록만」 이슈와 손으로 단 `hold:no-launch` 는 그대로다."""
 import re
 
@@ -74,7 +74,7 @@ def test_chain_turn_says_the_coordinator_launches_it(conn):
     _cid, fid = _frag(conn)
     t = chain_state.kind_of(conn, tracker.get(conn, fid), live=set())
     assert t["kind"] == "held" and t["word"] == tracker.COORD_HOLD_WORD
-    assert t["why"] == "위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다"
+    assert t["why"] == "위임대기가 풀리면 이슈 조정자가 띄운다"
 
 
 def test_reason_line_tells_whether_the_summary_has_shown_it(conn):
@@ -82,7 +82,7 @@ def test_reason_line_tells_whether_the_summary_has_shown_it(conn):
     row = tracker.get(conn, fid)
     why = nv.coord_hold_reason(conn, row, tracker.logs(conn, fid))
     assert why.startswith(f"#{cid} 의 이슈 조정자가 ") and "에 스스로 승인했다. " in why
-    assert "다음 위임 처분 요약에 실리고 그다음 요약 때 보류가 풀린다 — 풀리면 이슈 조정자가 띄운다" in why
+    assert "다음 저녁 알림에 실리고 그다음 날 아침 보류가 풀린다 — 풀리면 이슈 조정자가 띄운다" in why
     tracker.set_src(disposition.BATCH_SRC, "dispose-digest", "")
     try:
         tracker.add_log(conn, fid, f"{disposition.REPORT_HEAD} 12-11 위임 처분 요약에 실었다")
@@ -90,7 +90,7 @@ def test_reason_line_tells_whether_the_summary_has_shown_it(conn):
         tracker.clear_src()
     at = tracker.logs(conn, fid)[0]["at"]
     why = nv.coord_hold_reason(conn, row, tracker.logs(conn, fid))
-    assert f"{at[5:10]} 위임 처분 요약에 실렸고 다음 요약 때 보류가 풀린다" in why
+    assert f"{at[5:10]} 저녁 알림에 실렸고 다음 날 아침 보류가 풀린다" in why
 
 
 def test_head_has_the_new_words_and_no_launch(conn):

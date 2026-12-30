@@ -23,6 +23,8 @@ def api_driver(monkeypatch, tmp_path, **knobs):
     import ar_state
     monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wdhome"))
     monkeypatch.setenv("WATCHDOG_TRACKER_DB", tracker.DB_PATH)      # 감독은 다른 프로세스라 conftest 의 덮개가 안 닿는다
+    tracker.connect().close()                                       # 설정(`api.*`)은 읽기로만 연다. 파일이 없으면 못 읽는 관제소다
+    api_specs()
     monkeypatch.setattr(ar_driver, "SUPER", os.path.join(HERE, "fake_super.py"))
     monkeypatch.setattr(ar_driver, "scope", lambda sid: [])
     monkeypatch.setattr(ar_driver, "why_not", lambda: "")
@@ -36,6 +38,15 @@ def api_driver(monkeypatch, tmp_path, **knobs):
     driver.add([("apirun", obj)])
     assert ar_state.folder().startswith(str(tmp_path))
     return obj
+
+
+def api_specs():
+    """설정 칸 `api.*` 을 이 시험에 넣는다. 싣기는 프로세스마다 한 번인데 루트 conftest 가 시험마다 칸을 되돌려, 앞 시험이 실은 뒤에는 저절로 안
+    들어온다(진짜 프로세스는 되돌리지 않는다)."""
+    import ar_set
+    import defaults
+    if ar_set.KEYS[0] not in defaults._BY_KEY:
+        defaults.add_specs([(s, (ar_set.GROUP, ar_set.TITLE)) for s in ar_set.SPECS])
 
 
 def set_knobs(monkeypatch, **knobs):

@@ -50,7 +50,7 @@ def test_meetings_is_a_top_level_tab():
     assert '<a href="/meetings" class="">' in ui.nav("/")
 
 
-# ── 「녹음한 생각」(이슈 #20744) — 회의록 바로 뒤의 메뉴 한 줄 ─────────────────────
+# ── 「아이디어」(이슈 #20744) — 회의록 바로 뒤의 메뉴 한 줄 ─────────────────────
 
 @pytest.fixture
 def mine(monkeypatch):
@@ -74,12 +74,12 @@ def test_thoughts_page_answers_with_its_title(mine):
     route = console.GET_ROUTES.resolve("GET", "/thoughts")
     assert route is not None and route.name.startswith("meetings:")
     html = thoughts_page.page("/thoughts", {}, "T")[1]
-    assert "녹음한 생각</title>" in html and re.search(r'<a class="ditem[^"]* on" href="/thoughts"', html)
+    assert "아이디어</title>" in html and re.search(r'<a class="ditem[^"]* on" href="/thoughts"', html)
     assert ui.hotkeys().get("/thoughts", "") == ""      # 낱글자 바로가기는 두지 않는다
 
 
 def test_thoughts_stands_right_after_meetings(mine):
-    """내 메뉴에 「회의록」이 있고 「녹음한 생각」이 없으면 첫 단의 회의록 바로 뒤에 저절로 선다. 저장값과 하단 탭은 그대로다."""
+    """내 메뉴에 「회의록」이 있고 「아이디어」가 없으면 첫 단의 회의록 바로 뒤에 저절로 선다. 저장값과 하단 탭은 그대로다."""
     mine(("/issues", "/meetings", "/docs"))
     rows = _chosen(ui.drawer("/issues"))
     assert rows[rows.index("/meetings") + 1] == "/thoughts" and rows[-2:] == ["/thoughts", "/docs"]
@@ -127,4 +127,4 @@ def test_settings_menu_draws_thoughts_as_the_auto_row_after_meetings(mine, monke
     rows = re.findall(r'data-p="([^"]+)"', html[at:html.index("</ol>", at)])
     assert rows[rows.index("/meetings") + 1] == "/thoughts"
     assert 'data-auto-at="/thoughts:/meetings:회의록"' in html
-    assert "저절로 · 회의록 뒤" in html and "내 메뉴에 「회의록」이 있으면 「녹음한 생각」이 그 바로 뒤에 선다" in html
+    assert "저절로 · 회의록 뒤" in html and "내 메뉴에 「회의록」이 있으면 「아이디어」가 그 바로 뒤에 선다" in html

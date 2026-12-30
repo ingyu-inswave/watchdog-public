@@ -344,7 +344,7 @@ def test_chains_view_has_no_new_button():
 
 def test_keys_layer_and_fab_open_the_sheet():
     # 새 이슈 창(#20485 판 2) — 키 층은 창 주인의 창 틀을 부르고, 창 틀이 없을 때만 종전 길(이슈 화면 `#new`)
-    assert "sw.newIssue({origin:document.activeElement,how:'key'})" in ui.KEYS_JS
+    assert "sw.newIssue({origin:document.activeElement,how:'key',q:" in ui.KEYS_JS
     assert "go(WDB+'/issues#new')" in ui.KEYS_JS and "WdNewIssue.open" not in ui.KEYS_JS
     assert "location.hash==='#new'&&!window.wdSecWin&&focusTitle()" in ui.KEYS_JS
     page = ui.page("x", "<p>x</p>", active="/")

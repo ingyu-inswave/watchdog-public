@@ -1487,7 +1487,7 @@ def moved_text(conn, pc, f, stuck=()):
             on[up["pc"] or ""] = on.get(up["pc"] or "", 0) + 1
         elif held and held.round:
             seat += 1
-        elif m and _more(m).get("launch") and tracker.WAIT_ACCT_TAG in ((tracker.get(conn, i) or {}).get("tags") or "").split(","):
+        elif m and _more(m).get("launch") and tracker.in_line(tracker.get(conn, i)):
             acct += 1
         elif m and _more(m).get("failed"):
             bad.append(_more(m)["failed"])
@@ -1499,7 +1499,7 @@ def moved_text(conn, pc, f, stuck=()):
     was = [_more(m) for m in (_last_move(conn, i, pc) for i in f["moved"]) if m]
     lack = sum(any(t.get("lack") for t in (x, *(x.get("others") or ()))) for x in was)
     parts = [f"{n}개는 {p or '관제소 PC'} 에서 이어 간다" for p, n in on.items()] + ([f"{seat}개는 자리를 기다린다"] if seat else []) + (
-        [f"{acct}개는 계정의 여유를 기다린다"] if acct else []) + ([f"{len(bad)}개는 못 띄웠다({bad[0]})"] if bad else []) + ([f"{rest}개는 답과 예약을 기다린다"] if rest else [])
+        [f"{acct}개는 계정 여유나 API 자리를 기다린다"] if acct else []) + ([f"{len(bad)}개는 못 띄웠다({bad[0]})"] if bad else []) + ([f"{rest}개는 답과 예약을 기다린다"] if rest else [])
     tail = f"{stay}개는 {j(pc, '을', '를')} 기다린다" + (f"({here[0]})" if here else "") if stay else ""
     return (f"{pc} 의 이슈 {len(f['moved'])}개를 옮겼다" if f["moved"] else f"{pc} 의 이슈 {stay}개를 못 옮겼다"), ". ".join(x for x in (" · ".join(parts), f"{lack}개는 커밋 안 한 변경이 빠졌을 수 있다" if lack else "", tail) if x)
 

@@ -13,6 +13,11 @@
 세션을 띄울 수 있는 끝점(`launch=True`)은 그 발사가 API 로 갈 때만 넘긴다. 닫기도 여기 든다 — 다음 판을 이어 띄운다. 때를 정해 나중에
 띄우는 길은 그때의 구동기를 지금 알 수 없어 거절한다.
 
+독립 확인(이슈 #20731)은 청하기와 결과 묻기만 넘긴다. 사람이 읽고 누르는 화면(`/proof-ask/<결정>`)은 읽지도 누르지도 못한다. 캡처는 상자가 따로 못 받고
+중계가 결과와 함께 놓는다(`ar_proof`).
+
+`/side-run` 은 이 표에 없다. 콘솔이 아니라 중계가 답한다(`ar_side`).
+
 순수 함수만 있다. DB 와 설정은 부르는 쪽이 `decision_issue`·`launches_api` 로 준다."""
 import re
 import urllib.parse
@@ -24,6 +29,8 @@ FORM = "application/x-www-form-urlencoded"
 TEXT = "text/plain; charset=utf-8"
 HTML = "text/html; charset=utf-8"
 TAR = "application/x-tar"
+JSON = "application/json"
+PROOF_MAX = 128 * 1024          # 항목표 — 콘솔의 상한(`issues.PROOF_ASK_MAX`)과 같다
 
 Verdict = NamedTuple("Verdict", [("ok", bool), ("why", str)])
 
@@ -38,6 +45,7 @@ class Call(NamedTuple):
     done302: bool               # 302 를 200 으로 바꿔 돌려준다(부르는 명령이 302 를 따라가 화면을 읽는 자리)
     timeout: int
     added: bool = False         # 302 의 주소에서 새 이슈 번호만 뽑아 `added=<번호>` 로 돌려준다
+    proof: int = 0              # 0 이 아니면 그 이슈의 독립 확인 결과다. 중계가 상자에 놓고 답한다
 
 
 class Rule(NamedTuple):
@@ -55,6 +63,7 @@ class Rule(NamedTuple):
     no: "dict | None" = None                # 받지 않는 칸 → 대신 할 일을 말하는 까닭
     new: bool = False                       # 새 이슈를 만드는 주소 — 주소에 이슈가 없다
     added: bool = False
+    proof: bool = False
 
 
 class Ask(NamedTuple):
@@ -114,7 +123,12 @@ def _decided_why(a):
     return "세션을 띄울 저장소는 사람이 정한다" if _repo_card(a.q.get("title", "")) else ""
 
 
+_THOUGHTS = "녹음은 상자에서 지우지 못하고 지우자는 승인도 청하지 못한다 — 사람이 「아이디어」 화면에서 지운다"
+
+
 def _approve_why(a):
+    if a.q.get("kind") == "thoughts":
+        return _THOUGHTS
     if a.q.get("kind") == "launch":
         return "띄우기 승인은 상자에서 청하지 못한다. 상자는 다른 이슈를 띄우지 않는다 — 설계 승인(design)만 올린다"
     if a.q.get("kind") != "design":
@@ -215,6 +229,7 @@ def _answer_why(a):
 _LOG = Rule(form=_f("text"), check=_log_why)
 _MERGE = "머지는 상자에서 등록하지 못한다. 게이트가 이 브랜치의 코드를 상자 밖에서 돌린다 — 사람이 상자 밖에서 올린다"
 _SECRET = "비밀값은 상자에서 청하거나 꺼내지 못한다 — 이 판은 API 구동기 세션에 값을 넘기지 않는다"
+_PRESS = "확인자를 띄우고 안 띄우는 것은 사람이 관제소 화면에서만 정한다. 청하는 것은 `watchdog proof prompt`, 결과는 `watchdog proof wait` 다"
 _QUEUE = "머지 큐에는 다른 이슈의 일이 함께 있다 — 상자에서 보지 못한다"
 
 TABLE = {
@@ -228,7 +243,9 @@ TABLE = {
                                        no={"name": "다음 세션의 이름은 관제소가 이슈 제목으로 짓는다 — --name 을 빼라"}),
     "POST /issues/<n>/log": _LOG._replace(done302=True),
     "POST /issues/<n>/log/check": _LOG,
-    "POST /issues/<n>/approve-ask": Rule(form=_f("kind", "repo", "branch", "issues", "text", "check"), check=_approve_why),
+    "POST /issues/<n>/settle": Rule(form=_f("text", "kind"), check=_log_why),
+    "POST /issues/<n>/approve-ask": Rule(form=_f("kind", "repo", "branch", "issues", "text", "check"), check=_approve_why,
+                                         no={"ids": _THOUGHTS}),
     "POST /issues/<n>/attach": Rule(query=_f("bg", "origin"), me="bg", fill_me=True),
     "POST /issues/<n>/close": Rule(query=_f("note", "no_report", "drop_decisions", "end", "stop", "to"), me="stop", launch=True,
                                    check=_close_why, timeout=120),
@@ -244,6 +261,10 @@ TABLE = {
     "POST /issues/<n>/owner-hint": Rule(query=_f("why")),
     "POST /issues/<n>/pan": Rule(query=_f("k"), raw=(TEXT,), check=_pan_why),
     "POST /issues/<n>/promote-ask": "팀으로 올리기는 상자 안의 글을 팀 서버로 내보내 상자에서 하지 못한다 — 사람이 이슈 화면에서 올린다",
+    "POST /issues/<n>/proof-ask": Rule(raw=(JSON,), max_body=PROOF_MAX),
+    "GET /issues/<n>/proof-ask": Rule(proof=True, timeout=120),
+    "GET /proof-ask/<d>": _PRESS,
+    "POST /proof-ask/<d>": _PRESS,
     "POST /issues/<n>/report": Rule(query=_f("title", "commit", "no_change"), raw=(HTML, TAR), timeout=120,
                                     max_body=48 * 1024 * 1024),
     "POST /issues/<n>/req": Rule(form=_f("op", "req", "requester", "recipient", "set", "back"), many=_f("set"), check=_req_why),
@@ -256,6 +277,7 @@ TABLE = {
     "POST /issues/<n>/secret-ask": _SECRET,
     "POST /api/secret/take": _SECRET,
     "GET /secret/<d>": _SECRET,
+    "POST /thoughts/drop": _THOUGHTS,
     "POST /secret/<d>": _SECRET,
     # 등록만 한다 — 콘솔이 「사람이 띄울 판」과 구동기 표식을 달고 위임 처분의 하루 상한으로 센다(`disposition.box_*`)
     "POST /issues/new": Rule(form=_f("title", "body", "size", "tags", "req", "requester", "recipient"), no=_NEW_NO, check=_new_why,
@@ -275,6 +297,7 @@ TABLE = {
     "GET /merge/<m>/log": _QUEUE,
     "POST /api/merge/<m>/bump": _QUEUE,
     "POST /decisions/<d>/defer": "결정을 밀어 두는 것은 사람이 한다",
+    "POST /decisions/<d>/flip": "정한 것을 뒤집는 것은 사람이 한다",
 }
 # 중계가 `X-Watchdog-Src` 에 그대로 옮기는 명령 이름. 그 밖은 `SRC_BOX` 로 적는다
 CLI_NAMES = frozenset({"issue", "issue-answer", "issue-ask", "issue-attach", "issue-close", "issue-commit", "issue-decided",
@@ -461,7 +484,7 @@ def _plan(method, raw_path, headers, body, id8, issues, decision_issue, launches
         raise _Bad("지금 새 세션은 상자 밖에서 뜬다. 상자 안의 글이 그 세션의 지시문이 되지 않게 넘기지 않는다 — 결정으로 올려 "
                    "사람에게 맡긴다")
     return Call(method, path + ("?" + urllib.parse.urlencode(q) if q else ""), out, ctype, rule.form is not None, rule.done302,
-                rule.timeout, rule.added)
+                rule.timeout, rule.added, n if rule.proof else 0)
 
 
 def _api(launches_api):

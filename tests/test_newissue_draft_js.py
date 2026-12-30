@@ -335,3 +335,28 @@ def test_a_question_moved_from_a_report_reaches_the_new_issue_draft(token, tmp_p
       out.moved = await p.evaluate((n) => { window.wdNewDraft.add('옮긴 물음'); return JSON.parse(localStorage.getItem(n)).v; }, NAME);
     """)
     assert got["moved"] == "\n\n옮긴 물음"
+
+
+@needs_browser
+def test_a_customer_name_waits_behind_a_typed_draft(token, tmp_path):
+    """고객 화면이 연 창은 제목이 고객 이름으로 시작하고, 쓰던 글이 있으면 그것이 이긴다. 넣어 준 이름만으로는 초안이 안 된다(이슈 #20796)."""
+    import customer
+    import tracker
+    conn = tracker.connect()
+    cid = customer.save(conn, 0, "가온물산", [])
+    tracker.project_create(conn, "gaon", "가온물산 구축")
+    conn.close()
+    got = _drive(tmp_path, _PRE + """
+      const ctx = await b.newContext(SIZES.desk);
+      const from = async () => { const p = await tab(ctx, '/issues'); await p.route('**/issues/new?frag=1*', (r) => r.continue({ url: r.request().url() + '&customer=%d' })); return up(p); };
+      const picked = (p) => p.evaluate(() => [document.querySelectorAll('.secwin form.ni input[name=project]:checked').length, !!document.querySelector('.secwin form.ni [data-ni-projects][open]')]);
+      let p = await from(); out.first = [await text(p), await held(p)]; out.seeded = await picked(p);
+      const off = (p) => p.evaluate(() => [...document.querySelectorAll('.secwin form.ni [data-ni-act=save]')].every((x) => x.disabled));
+      out.bare = await off(p); await p.close();
+      p = await from(); await put(p, '수량표'); out.typed = [await text(p), await held(p)]; out.ready = !await off(p); await p.evaluate(() => { const t = document.querySelector('.secwin form.ni textarea[name=text]'); t.value = '쓰던 글'; t.dispatchEvent(new Event('input', { bubbles: true })); }); await p.waitForTimeout(150); await p.close();
+      p = await from(); out.again = await text(p); out.kept = await picked(p);
+    """ % cid)
+    assert got["first"] == ["가온물산 ", None]
+    assert got["bare"] and got["ready"], "넣어 준 이름만으로는 못 담는다"
+    assert got["typed"] == ["가온물산 수량표"] * 2 and got["again"] == "쓰던 글"
+    assert got["seeded"] == [1, True] and got["kept"] == [0, False], "쓰던 글이 이기면 고객의 프로젝트도 안 고른다"
