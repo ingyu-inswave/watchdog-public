@@ -30,6 +30,7 @@ class LastAdminError(ValueError):
 PERSON_KEYS = (
     "hk.map", "hk.enabled",                                   # 단축키
     "talk.voice_read", "talk.voice_rate", "talk.voice_listen",   # 음성 대화의 들려주기(#20349)
+    "call.model", "call.voice", "call.pause", "call.barge", "call.result", "call.idle", "call.name", "call.miss",   # 통화(#20871)
     "notify.quiet_from", "notify.quiet_to", "notify.quiet_last",   # 조용한 시간
     "notify.mute_kinds", "notify.min_prio",                  # 알림 거르기
     "notify.phone_notice", "notify.digest_at",               # 통지 폰 보류·낮 묶음 시각(#1231)

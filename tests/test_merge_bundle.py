@@ -6,6 +6,7 @@
 
 저장소와 게이트 명령은 진짜다. 게이트는 사슬의 길이(base 뒤의 머지 커밋 수)를 적고 `bad.txt` 가 있으면 빨강이다. 차례는 펌프 대신
 시험이 부른다."""
+import json
 import os
 import time
 
@@ -15,6 +16,7 @@ import config
 import coord
 import linepump
 import lineseat
+import defaults
 import merge_worker
 import mergebundle
 import tracker
@@ -27,7 +29,7 @@ from test_merge_worker_remote import _infra_out
 GATE = """#!/bin/sh
 git rev-list --count --first-parent develop..HEAD >> "$LINE_DIR/gate"
 echo "시험 : 실행됨"
-[ ! -f bad.txt ]
+[ ! -f bad.txt ] || { printf '> Task :app:test\\ncom.x.BadTest > bad() FAILED\\n'; exit 1; }
 """
 
 
@@ -171,6 +173,7 @@ def test_the_conflicting_one_is_left_out(pack):
 
 def test_alone_after_a_conflict_it_is_the_old_single_request(pack):
     """태운 것이 다 빠지면 요청 하나와 같다 — 빨강이면 저장소가 서고 수리 세션이 뜬다."""
+    defaults.put(pack.conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     rids = [pack.request("one", ["bad.txt"]), pack.request("two", ["bad.txt"])]
     pack.drain()
     out = pack.run(rids[0])
@@ -241,15 +244,21 @@ def test_red_splits_until_one_is_left(pack):
     assert all(any(f"묶음이 빨강이라 갈라 다시 돈다 — 큐 {a}·{b} / {c}·{d}" in t for t in pack.logs(r)) for r in rids)
     assert pack.run(a)["merged"] == 2
     assert pack.run(c)["held"] == 1 and _waits(pack, c) and _waits(pack, d) and not pack.repairs
-    assert pack.run(c)["stopped"] is True
-    assert pack.sizes() == [4, 2, 2, 1]
+    out = pack.run(c)      # 갈려 혼자 남은 빨강도 한 번 더 돈다(#20837) — 줄도 수리도 아직이다
+    assert (out["held"], out["failed"], out["stopped"]) == (1, 0, False) and not pack.repairs
+    assert pack.req(c)["detail"].startswith(merge_worker.AGAIN_WAIT) and pack.req(c)["pack"] == str(c)
+    # 다시 선 c 는 온 때가 새로워 d 가 앞선다. 여기서는 c 가 마저 지는 것을 재려고 온 때를 처음으로 되돌려 둔다
+    cell = dict(tracker.merge_req_again(pack.req(c)), at=pack.req(c)["created"])
+    tracker.merge_req_set_again(pack.conn, c, json.dumps(cell, ensure_ascii=False))
+    pack.drain()      # 다음 순회가 다시 선 요청의 자리를 만든다
+    out = pack.run(c)      # 앞 묶음이 develop 의 끝을 초록으로 재 두어 줄은 안 선다(#20837)
+    assert (out["failed"], out["stopped"]) == (1, False)
+    assert pack.sizes() == [4, 2, 2, 1, 1]
     assert pack.states(rids) == ["merged", "merged", "failed", "approved"] and pack.repairs == [(c, "gate_red")]
-    assert merge_worker._halt_issue(pack.conn, "edge") == pack.req(c)["issue_id"]
-    # 고쳐 다시 올린 요청 — 정지를 사람이 풀었어도 혼자 돈다
-    for key in (merge_worker.halt_key("edge"), merge_worker.halt_meta_key("edge")):
-        tracker.setting_set(pack.conn, key, "")
+    assert not merge_worker._halt_reason(pack.conn, "edge")
+    # 고쳐 다시 올린 요청도 혼자 돈다
     pack.drain()
-    assert pack.run(d)["merged"] == 1 and pack.sizes()[4:] == [1]
+    assert pack.run(d)["merged"] == 1 and pack.sizes()[5:] == [1]
     _sh(pack.repo, "worktree", "add", str(pack.repo.parent / "fix"), "three")
     _sh(pack.repo.parent / "fix", "rm", "-q", "bad.txt")
     _sh(pack.repo.parent / "fix", "commit", "-m", "고쳤다")
@@ -488,6 +497,7 @@ def test_no_bundle_in_a_halted_repo(pack):
 
 def test_undeclared_repo_red_writes_no_pack(pack, monkeypatch):
     monkeypatch.delitem(config.MERGE_REPOS["edge"], "gate_bundle")
+    defaults.put(pack.conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     (rid,) = pack.stand("one", bad=("one",))
     pack.run(rid)
     assert pack.req(rid)["state"] == "failed" and pack.req(rid)["pack"] == ""

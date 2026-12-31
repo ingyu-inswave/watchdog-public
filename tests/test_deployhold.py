@@ -2,7 +2,8 @@
 
 그물의 축: ① 위험한 파일을 고친 요청도 짧은 점검만 받고 머지되며, 그 변경은 재기 전에는 배포되지 않는다 ② 막나는 그때그때 계산한다 — 바탕은 마지막
 초록과 끝까지 지난 깨끗한 배포본 가운데 더 새것이고, 못 재면 막는다 ③ 막힌 머지는 어디서 죽어도 안 잃고, 풀리면 한 번에 배포한다 ④ push 와
-머지 뒤 작업은 막지 않는다 ⑤ 전체 시험은 도는 것이 없을 때만, 커밋마다 세 번까지 청한다 ⑥ 설정이 `before` 이거나 다른 저장소면 그대로다.
+머지 뒤 작업은 막지 않는다 ⑤ 전체 시험은 도는 것이 없을 때만, 커밋마다 세 번까지 청한다 ⑥ 설정이 `before` 이거나 다른 저장소면 그대로다 ⑦ 끝이 막혔어도 잰 커밋까지는
+나간다.
 
 저장소와 가짜 게이트는 `test_merge_quick.py` 의 것이고, 그 저장소를 관제소로 친다(`mainfix.REPO_KEY`). 유닛은 띄우지 않는다."""
 import json
@@ -46,7 +47,7 @@ class World:
 
     def __init__(self, conn, repo, dst, seen, monkeypatch):         # noqa: F811
         self.conn, self.repo, self.dst, self.notes = conn, repo, dst, seen["notes"]
-        self.deployed, self.launched, self.pushed, self.hooked, self.rc = [], [], [], [], 0
+        self.deployed, self.launched, self.pushed, self.hooked, self.trees, self.rc = [], [], [], [], [], 0
         self.n, self.mp = 0, monkeypatch
 
     def tip(self):
@@ -70,9 +71,11 @@ class World:
         return merge_worker.drain(repo="edge")
 
     def deploy(self, spec):
-        self.deployed.append(self.tip())
+        """진짜처럼 받은 체크아웃의 HEAD 를 놓는다 — 잰 커밋까지만 나갈 때는 main 의 체크아웃이 아니다."""
+        self.deployed.append(_sh(spec["path"], "rev-parse", "HEAD") if spec["path"] != str(self.repo) else self.tip())
+        self.trees.append(spec["path"])
         if self.rc == 0:
-            self.mark(self.tip())
+            self.mark(self.deployed[-1])
         return self.rc, "배포 완료"
 
     def mark(self, sha, dirty=False):
@@ -201,6 +204,207 @@ def test_green_below_the_tip_releases_only_when_the_rest_is_plain(w):
     assert len(w.deployed) == 2 and len(w.box()["rows"]) == 1
 
 
+# ── 잰 데까지는 나간다 ─────────────────────────────────────────────────
+
+def test_what_the_green_covers_goes_out_while_a_newer_risky_merge_waits(w):
+    """전체 시험이 도는 사이 위험한 머지가 또 들어와도, 초록이 난 커밋과 그 뒤의 평범한 머지는 나간다."""
+    a, ra, _ = w.merge(RISKY)
+    b, rb, _ = w.merge(PLAIN)
+    green = w.tip()
+    c, rc, _ = w.merge(PLAIN)
+    upto = w.tip()
+    d, rd, _ = w.merge(RISKY)
+    e, re_, _ = w.merge(PLAIN)
+    assert w.deployed == [] and w.box()["rows"] == [ra, rb, rc, rd, re_]
+    w.tweak(since=1, told=["late"])
+    w.green(green)
+    out = w.drain()
+    assert w.deployed == [upto] and "deploy_error" not in out and out["deploy"]["edge"]["at"] == upto
+    assert w.box()["rows"] == [rd, re_] and w.box()["since"] > 1 and w.box()["told"] == []
+    for iid in (a, b, c):
+        assert len(w.ships(iid)) == 1 and upto[:9] in w.ships(iid)[0] and len(w.waits(iid)) == 1
+    assert w.ships(d) == w.ships(e) == [] and w.box()["asked"]["sha"] == w.tip()      # 새 끝의 전체 시험도 청했다
+    assert w.trees != [str(w.repo)] and not os.path.exists(w.trees[0]) and _sh(w.repo, "worktree", "list").count("\n") == 0
+    w.drain()
+    assert len(w.deployed) == 1                                             # 거듭 배포하지 않는다
+    w.green()
+    w.drain()
+    assert w.deployed == [upto, w.tip()] and w.box() == {} and len(w.ships(d)) == len(w.ships(e)) == 1
+
+
+def test_plain_merge_ahead_of_a_risky_one_in_the_same_pass_goes_out(w):
+    a, ra = w.request(PLAIN)
+    b, rb = w.request({"core.py": "y = 1\n"})
+    assert w.drain()["merged"] == 2
+    assert len(w.deployed) == 1 and w.deployed[0] != w.tip() and w.box()["rows"] == [rb]
+    assert len(w.ships(a)) == 1 and w.waits(a) == [] and w.ships(b) == [] and len(w.waits(b)) == 1
+
+
+def test_red_on_another_merge_also_covers_up_to_there(w):
+    a, _ra, _ = w.merge(RISKY)
+    b, _rb, _ = w.merge(PLAIN)
+    red = w.tip()
+    w.blamed(t1=red)
+    c, rc, _ = w.merge({"core.py": "z = 1\n"})
+    assert w.deployed == [red] and w.box()["rows"] == [rc] and w.ships(c) == []
+
+
+def test_nothing_goes_out_when_the_risky_merge_itself_is_red(w):
+    w.merge(RISKY)
+    bad = w.tip()
+    w.blamed(t1=bad)
+    w.merge(RISKY)
+    assert w.deployed == []
+
+
+@pytest.mark.parametrize("how", ["dirty", "pending", "없다"])
+def test_partial_needs_a_known_live_copy(w, how):
+    """떠 있는 것이 무엇인지 모르면 옛 커밋을 놓지 않는다 — 되돌리는 배포일 수 있다."""
+    w.merge(RISKY)
+    green = w.tip()
+    w.merge(RISKY)
+    w.green(green)
+    if how == "없다":
+        os.remove(w.dst / deploymark.FILE)
+    elif how == "dirty":
+        w.mark(green, dirty=True)
+    else:
+        (w.dst / deploymark.PENDING).write_text("{}")
+    w.drain()
+    assert w.deployed == [] and w.box()["rows"]
+
+
+def test_failed_partial_deploy_is_not_repeated_and_the_rest_waits(w):
+    a, _ra, _ = w.merge(RISKY)
+    w.green()
+    w.rc = 1
+    _b, rb = w.request(RISKY)
+    w.drain()
+    w.drain()
+    assert len(w.deployed) == 1 and len(_logs(w.conn, a, "[배포 실패] ")) == 1 and w.box()["rows"] == [rb]
+    said = [m for t, m in w.notes if t == "배포 실패"]
+    assert len(said) == 1 and "재지 않은 머지까지" in said[0]              # 손으로 치는 배포는 main 끝을 놓는다
+
+
+def test_hand_deploy_past_the_green_is_never_taken_back(w):
+    """사람이 main 끝을 손으로 놓았으면 그것이 바탕이다. 거기 든 행은 같은 것을 한 번 더 놓아 빼고, 새 위험한 머지만 기다린다."""
+    a, _ra, _ = w.merge(RISKY)
+    green = w.tip()
+    b, _rb, _ = w.merge(RISKY)
+    w.green(green)
+    hand = w.tip()
+    w.mark(hand)
+    _c, rc, _ = w.merge(RISKY)
+    assert w.deployed == [hand] and w.box()["rows"] == [rc] and len(w.ships(a)) == len(w.ships(b)) == 1
+
+
+def test_hand_deploy_while_waiting_for_the_lock_wins(w, monkeypatch):
+    _a, ra, _ = w.merge(RISKY)
+    green = w.tip()
+    _b, rb, _ = w.merge(RISKY)
+    w.green(green)
+    real = merge_worker._wait_deploy_lock
+    with monkeypatch.context() as m:
+        m.setattr(merge_worker, "_wait_deploy_lock", lambda *a: (w.mark(w.tip()), real(*a))[1])      # 손 배포가 막 끝났다
+        out = w.drain()
+    assert w.deployed == [] and w.box()["rows"] == [ra, rb] and "새것이 배포됐다" in out["deploy"]["edge"]["skipped"]
+    assert not merge_worker.deploy_running() and not os.path.exists(os.path.join(w.repo, ".worktrees", deployhold.TREE))
+    w.drain()
+    assert w.deployed == [w.tip()] and w.box() == {}
+
+
+def test_rows_already_out_leave_the_box_after_a_crash(w, monkeypatch):
+    a, _ra, _ = w.merge(RISKY)
+    green = w.tip()
+    _b, rb, _ = w.merge(RISKY)
+    w.green(green)
+    with monkeypatch.context() as m:
+        m.setattr(deployhold, "done", lambda *a: 1 / 0)
+        assert "ZeroDivisionError" in w.drain()["deploy_error"]
+    assert w.deployed == [green] and len(w.box()["rows"]) == 2
+    w.drain()
+    w.drain()
+    assert w.deployed == [green, green] and w.box()["rows"] == [rb] and w.ships(a)
+
+
+def test_a_commit_without_the_green_in_it_is_not_picked(w):
+    """옆 가지가 main 을 품고 main 을 앞당긴 이력 — 첫 부모 줄에 바탕이 빠진 커밋이 선다."""
+    w.merge(RISKY)
+    green = w.tip()
+    _sh(w.repo, "branch", "side", green + "^")
+    _commit(w.repo, "side", {"side.txt": "1\n"}, "side")
+    side = _sh(w.repo, "rev-parse", "side")
+    _commit(w.repo, "side", {"core.py": "s = 1\n"}, "side 2")
+    head = _sh(w.repo, "commit-tree", "side^{tree}", "-p", "side", "-p", green, "-m", "거꾸로 합침")
+    _sh(w.repo, "update-ref", "refs/heads/develop", head)
+    w.green(green)
+    sha, _go = deployhold.reach(w.conn, config.merge_repo("edge"), deployhold._merged(w.conn, w.box()["rows"]))
+    assert sha == green != side
+
+
+def test_partial_that_cannot_be_taken_out_waits_and_calls_a_person(w, monkeypatch):
+    """꺼내지 못하면 막힌 것과 같다 — 새 행에 대기 줄이 서고, 두 시간이면 알린다."""
+    w.merge(RISKY)
+    w.green()
+    p, _rp = w.request(PLAIN)
+    _b, _rb = w.request({"core.py": "b = 1\n"})
+    monkeypatch.setattr(deployhold, "take", lambda spec, sha: (None, "디스크가 찼다"))
+    out = w.drain()
+    assert w.deployed == [] and len(w.box()["rows"]) == 3 and "디스크가 찼다" in out["deploy"]["edge"]["why"] and "디스크가 찼다" in w.waits(p)[0]
+    assert w.alarms() == [] and w.box()["asked"]["sha"] == w.tip()
+    w.tweak(since=1)
+    w.drain()
+    w.drain()
+    assert len(w.alarms()) == 1 and "디스크가 찼다" in w.alarms()[0]
+
+
+def test_deploy_from_the_tree_gets_the_personal_place_and_names_the_real_checkout(w, monkeypatch):
+    envs = []
+    monkeypatch.setattr(config, "personal_src", lambda path=None: f"{path}-개인")
+    monkeypatch.setattr(merge_worker, "run_deploy", lambda spec: envs.append(spec["env"]) or (1, f"고치기: {spec['path']}/bin/units install"))
+    iid, _rid, _ = w.merge(RISKY)
+    w.green()
+    w.merge({"core.py": "q = 1\n"})
+    assert envs == [{"WATCHDOG_PERSONAL_SRC": f"{w.repo}-개인"}]
+    assert f"고치기: {w.repo}/bin/units install" in _logs(w.conn, iid, "[배포 실패] ")[0]
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+def test_partial_waits_when_the_installed_units_are_newer(w, rc):
+    """유닛 틀을 고친 머지가 기다리는 동안 사람이 새 유닛을 먼저 깔았으면, 옛 커밋의 배포는 유닛 대조에서 진다 — 부르지 않는다."""
+    _commit(w.repo, "develop", {"bin/units": f"import sys\nsys.exit({rc})\n"})
+    w.green()
+    w.mark(w.tip())
+    w.merge(PLAIN)
+    n = len(w.deployed)
+    w.merge(RISKY)
+    green = w.tip()
+    w.merge({"core.py": "u = 1\n", "systemd/a.service.in": "x\n"})
+    w.green(green)
+    out = w.drain()
+    assert len(w.deployed) - n == (1 if rc == 0 else 0) and ("깔린 유닛이" in out["deploy"]["edge"].get("why", "")) is bool(rc)
+
+
+def test_the_tree_holds_that_commit_and_leaves_no_mark_on_the_repo(w):
+    _commit(w.repo, "develop", {"specs/big.txt": "x\n"})
+    sha = w.tip()
+    _commit(w.repo, "develop", {"n.txt": "뒤\n"})
+    spec = config.merge_repo("edge")
+    refs = _sh(w.repo, "for-each-ref")
+    got, why = deployhold.take(spec, sha)
+    assert why == "" and _sh(got["path"], "rev-parse", "HEAD") == sha and got["path"] != spec["path"] and got["deploy"] == spec["deploy"]
+    assert not os.path.exists(os.path.join(got["path"], "n.txt")) and not os.path.exists(os.path.join(got["path"], "specs"))
+    git = [_sh(got["path"], "rev-parse", "--path-format=absolute", a) for a in ("--git-dir", "--git-common-dir")]
+    assert git[0] == git[1], "bin/deploy-console 은 워크트리에서 배포하지 않는다"
+    assert _sh(got["path"], "status", "--porcelain") == "" and _sh(w.repo, "for-each-ref") == refs
+    open(os.path.join(got["path"], "남은 것"), "w").close()                  # 죽은 배포가 남긴 자리는 다음이 치운다
+    got, why = deployhold.take(spec, sha)
+    assert why == "" and _sh(got["path"], "status", "--porcelain") == ""
+    deployhold.drop(got)
+    assert not os.path.exists(got["path"])
+    assert deployhold.take(spec, "a" * 40)[0] is None
+
+
 def test_release_carries_this_pass_too(w):
     a, _ra, _ = w.merge(RISKY)
     w.green()
@@ -265,9 +469,10 @@ def test_red_of_a_risky_merge_that_is_already_live_does_not_hold(w):
     w.mark(bad)                                                     # 사람이 손으로 배포했다
     w.merge({"core.py": "x = 2\n"})
     assert w.box()["rows"]
+    assert w.deployed == [bad]                                      # 이미 나간 행만 뺀다
     w.blamed(t1=bad)
     w.drain()
-    assert w.deployed == [w.tip()]
+    assert w.deployed == [bad, w.tip()]
 
 
 def test_git_answers_are_remembered_by_commit_but_not_failures(w, monkeypatch):
@@ -482,10 +687,10 @@ def test_other_repos_and_worker_pcs_are_as_they_were(w, monkeypatch):
     assert not deployhold.wanted(w.conn, "edge", {**spec, "quick": None}) and not deployhold.wanted(w.conn, "edge", {**spec, "gate_all": None})
     merged = {"claude": [{"id": 1, "issue_id": 1}]}
     w.tweak(rows=[5], since=1)
-    assert deployhold.pass_end(w.conn, merged, {}, "claude") is merged
+    assert deployhold.pass_end(w.conn, merged, {}, "claude")[0] is merged
     monkeypatch.setattr(owner, "worker", lambda: True)
     assert deployhold.wanted(w.conn, "edge", spec) is False
-    assert deployhold.pass_end(w.conn, {}, {}, "edge") == {} and w.box()["rows"] == [5]
+    assert deployhold.pass_end(w.conn, {}, {}, "edge") == ({}, {}) and w.box()["rows"] == [5]
 
 
 def test_gate_falls_back_to_the_full_test_when_the_setting_is_unreadable(w, monkeypatch):

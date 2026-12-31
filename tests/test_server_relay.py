@@ -3069,3 +3069,64 @@ def test_link_key_not_in_logs(run, capsys, monkeypatch):
     assert wait_until(lambda: " req " in relay_log())
     for secret in (link, wd, _ticket(loc).value, K):
         assert secret not in err and secret not in relay_log()
+
+
+def test_call_pieces_leave_no_log_line(run, capsys):
+    """통화 소리 조각(이슈 #20871)은 초에 다섯 번이라 `relay.log` 와 서버 로그에 안 남긴다."""
+    _open(run, _ok())
+    for path in (f"/c/alice/call/up/{'a' * 32}/1", "/c/alice/code"):
+        b = _browse(run, path)
+        assert b.status == 200
+        b.read_all()
+        b.close()
+
+    def relay_log():
+        try:
+            with open(relay.log_path(), encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            return ""
+    seen = []
+
+    def logged():
+        seen.append(capsys.readouterr().err)
+        return "/c/alice/code" in "".join(seen) and " req GET /code " in relay_log()
+    assert wait_until(logged, 5)
+    assert "/call" not in relay_log() and "/call/up/" not in "".join(seen)
+
+
+@pytest.mark.parametrize("path,code,app_line", [(f"/c/alice/call/up/{'a' * 32}/1", 410, False), ("/c/alice/x/call/up/y", 200, True)],
+                         ids=["거절된 조각", "조각이 아닌 길"])
+def test_refused_call_pieces_and_lookalike_paths_are_logged(run, capsys, path, code, app_line):
+    """조용한 것은 잘 간 조각뿐이다. 거절은 `relay.log` 에 남아 도메인 길의 끊김을 나중에 본다(통화 번호는 안 적힌다)."""
+    _open(run, lambda c, sid, req: c.respond(sid, code, [("Content-Length", "2")], b"ok"))
+    b = _browse(run, path)
+    assert b.status == code
+    b.read_all()
+    b.close()
+    seen = []
+
+    def logged():
+        seen.append(capsys.readouterr().err)
+        try:
+            with open(relay.log_path(), encoding="utf-8") as f:
+                seen.append(f.read())
+        except OSError:
+            pass
+        text = "".join(seen)
+        return f" {code} 2" in text and ("/c/alice/x -> raw" in text) == app_line
+    assert wait_until(logged, 5)
+    assert "a" * 32 not in "".join(seen)
+
+
+def test_a_call_piece_lost_with_the_link_is_logged(run, monkeypatch):
+    _open(run, _ok())
+
+    def cut(*_a, **_k):
+        raise relayproto.Closed(1006, "closed")
+    monkeypatch.setattr(relay.Link, "open_stream", cut)
+    b = _browse(run, f"/c/alice/call/up/{'a' * 32}/1")
+    assert b.status == 502
+    b.close()
+    with open(relay.log_path(), encoding="utf-8") as f:
+        assert " 502 0" in f.read()

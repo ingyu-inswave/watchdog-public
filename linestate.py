@@ -2,7 +2,6 @@
 
 읽는 길이다 — 원장도 요청도 안 고치고 git·ssh·네트워크를 부르지 않는다. 차례, 갈 수 있는 PC, 묶음, 못 떠남은 다시 세지 않고
 `heavyline`·`pcs.line_rows`·`mergebundle.riders`·`linepump` 에 묻는다. 화면이 4초마다 부르니 이슈 제목과 요청은 번호를 모아 한 번에 읽는다."""
-import datetime
 import json
 import re
 import sys
@@ -163,9 +162,8 @@ def _seatless(conn, ledger, now):
         if terms[repo] is None:
             continue
         t = terms[repo]
-        try:                        # `pcs._came` 과 같은 온 때 — 요청마다 다시 묻지 않는다
-            came = int(datetime.datetime.fromisoformat(q["created"]).timestamp())
-        except ValueError:
+        came = tracker.merge_req_came(q)      # `pcs._came` 과 같은 온 때 — 요청마다 다시 묻지 않는다
+        if came is None:
             came = int(now)
         out.append({"id": SEATLESS + q["id"], "state": "queued", "pc": "", "repo": repo, "kind": t["kind"], "caller": "merge",
                     "label": f"merge #{q['id']} {q['branch']}", "issue_id": q["issue_id"], "waiter": f"merge:{q['id']}", "came": came,

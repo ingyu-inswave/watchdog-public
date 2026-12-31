@@ -1,0 +1,118 @@
+/* 대화 면의 통화(이슈 #20871) — 지난 통화의 접는 한 줄(`.cfold`)과 오간 말(`.cln`). 정본은 specs/2026-12-31-voice-call-20871-mockups/decisions.md.
+   오간 말은 접힌 동안 숨고, 편 통화는 `web/talkcall.js` 가 숨김 규칙에서 뺀다 */
+#sessionchat.talk .ln.cfold{display:block}
+#sessionchat.talk .cfold>button{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;margin:0;padding:0;border:solid var(--border);border-width:1px 0;
+  border-radius:0;background:none;color:var(--text);font:inherit;font-size:var(--fs-body);text-align:left;cursor:pointer}
+#sessionchat.talk .cfold .g{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sessionchat.talk .cfold :is(.m,time){color:var(--muted);font-size:var(--fs-meta)}
+#sessionchat.talk .cfold>button[aria-expanded=true]>.msr:last-child{rotate:180deg}
+#sessionchat.talk .ln.cln{font-size:var(--fs-body);line-height:1.5}
+#sessionchat.talk .ln.cln>.msr{color:var(--accent)}
+#sessionchat.talk .ln.cln.me{display:flex;justify-content:flex-end}
+#sessionchat.talk .cln .b{max-width:min(85%,560px);padding:8px 12px;border-radius:12px;background:var(--mine-bg);overflow-wrap:anywhere}
+#sessionchat.talk .cln .tail{display:flex;align-items:center;justify-content:flex-end;gap:4px;margin-top:4px;color:var(--muted);font-size:var(--fs-meta)}
+#sessionchat.talk .cln .rest{color:var(--muted)}
+#sessionchat.talk .cln .cut{display:block;margin-top:4px;color:var(--muted);font-size:var(--fs-meta)}
+#sessionchat.talk .cln .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* ── 도는 통화 ── 통화 줄 `.tk-call`(폰은 작성 줄 자리 68, 데스크톱은 작성 줄 위 48), 오류 줄 `.tk-cerr`, 처음 한 번 규칙 `.tk-crule`. 안은 `web/talkcall.js` 가 짓는다.
+   뿌리의 `tk-oncall` 은 이 대화의 통화가 도는 동안, `tk-ctype` 은 폰에서 「글로 쓰기」를 편 동안, `tk-cbad` 는 오류 줄이 선 동안이다. 물음·권한·결정 카드는 어느 때나 남는다 */
+#sessionchat.talk :is(.tk-call,.tk-cerr,.tk-crule)[hidden],#sessionchat.talk .chush[hidden]{display:none}
+#sessionchat.talk:is(.tk-oncall,.tk-cbad) .sc-midslot .now,#sessionchat.talk.tk-oncall .sc-form :is(.tk-mic,.tk-callb){display:none}
+#sessionchat.talk .tk-call{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:48px;margin:0 0 8px;padding:0 0 8px;border-bottom:1px solid var(--border);
+  outline:none}
+#sessionchat.talk .tk-call:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+#sessionchat.talk .tk-call .cround{flex:none;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:var(--tap);height:var(--tap);min-height:0;margin:0;
+  padding:0;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);cursor:pointer}
+#sessionchat.talk .tk-call .ctype{display:none}
+#sessionchat.talk .tk-call .cround[aria-pressed=true]{border-color:var(--warn);background:var(--warn-bg);color:var(--warn)}
+#sessionchat.talk .tk-call .ctype[aria-expanded=true]{background:var(--sel-bg)}
+#sessionchat.talk .tk-call .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+/* 가운데 칸 — 듣는 동안(`data-s=listen`)은 테를 두른 「지금 보내기」이고, 목소리 크기(`--lv` 0~1)만큼 왼쪽부터 찬다. `data-e` 는 듣는 동안의 꼴: 회색은 소리만,
+   강조색은 서버가 말로 들은 것, 주의색은 못 들은 것. 칸의 자리와 크기는 그 사이에 안 바뀐다. 정본은 specs/2026-12-31-voice-call-20871-mockups/heard/decisions.md */
+#sessionchat.talk .tk-call .cs{position:relative;flex:1 1 0;min-width:0;min-height:var(--tap);display:flex;align-items:center;gap:4px;box-sizing:border-box;padding:0 12px;border-radius:8px}
+#sessionchat.talk .tk-call .ct{position:relative;flex:1 1 0;min-width:0;display:flex;align-items:center;gap:8px}
+#sessionchat.talk .tk-call :is(.clv,.csend){display:none}
+#sessionchat.talk .tk-call[data-s=listen] .cs{flex:0 1 360px;background:var(--surface)}
+#sessionchat.talk .tk-call[data-s=listen] .cs::after{content:"";position:absolute;inset:0;border:1px solid var(--control-border);border-radius:inherit;pointer-events:none}
+#sessionchat.talk .tk-call[data-s=listen] .cs:has(>.chush:active){background:var(--surface-2)}
+#sessionchat.talk .tk-call[data-s=listen] .clv{display:block;position:absolute;inset:0;overflow:hidden;border-radius:inherit}
+#sessionchat.talk .tk-call .clv>i{position:absolute;inset:0;box-sizing:border-box;border-bottom:4px solid var(--muted);background:color-mix(in srgb,var(--muted) 14%,var(--surface));transform-origin:0 50%;
+  transform:scaleX(var(--lv,0));transition:transform 100ms linear}
+#sessionchat.talk .tk-call[data-s=listen] .csend{display:inline-flex;position:relative;flex:none;align-items:center;gap:4px;font-size:var(--fs-body);white-space:nowrap}
+#sessionchat.talk .tk-call .csend>b{font-weight:var(--w-strong)}
+#sessionchat.talk .tk-call:is([data-e=voice],[data-e=stuck],[data-e=words]) .cs::after{border-color:var(--accent)}
+#sessionchat.talk .tk-call:is([data-e=voice],[data-e=stuck],[data-e=words]) .clv>i{border-color:var(--accent);background:var(--sel-bg)}
+#sessionchat.talk .tk-call:is([data-e=voice],[data-e=stuck],[data-e=words]) .csend>.msr{color:var(--accent)}
+#sessionchat.talk .tk-call:is([data-e=miss],[data-e=miss2]) .cs{background:var(--warn-bg)}
+#sessionchat.talk .tk-call:is([data-e=miss],[data-e=miss2]) .cs::after{border-color:var(--warn)}
+#sessionchat.talk .tk-call:is([data-e=miss],[data-e=miss2]) .clv{display:none}
+#sessionchat.talk .tk-call .cw{flex:none;display:flex;align-items:center;gap:4px;white-space:nowrap;font-size:var(--fs-body);line-height:1.5}
+#sessionchat.talk .tk-call .cw>b{font-weight:var(--w-strong)}
+#sessionchat.talk .tk-call .ci{display:inline-flex}
+#sessionchat.talk .tk-call .ci:empty{display:none}
+#sessionchat.talk .tk-call .ci>.msr{font-size:calc(16px * var(--uz, 1));font-variation-settings:'FILL' 1,'wght' 400,'GRAD' 0,'opsz' 20}
+#sessionchat.talk .tk-call .cround[aria-pressed=true]>.msr,#sessionchat.talk .tk-call .cend>.msr{font-variation-settings:'FILL' 1,'wght' 400,'GRAD' 0,'opsz' 20}
+#sessionchat.talk .tk-call .cl{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:var(--fs-meta);line-height:1.5;font-variant-numeric:tabular-nums}
+#sessionchat.talk .tk-call[data-tone=warn] .cw{color:var(--warn)}
+#sessionchat.talk .tk-call[data-tone=bad] .cw{color:var(--danger)}
+#sessionchat.talk .tk-call[data-e=stuck] .cl{color:var(--warn)}
+#sessionchat.talk .tk-call:is([data-e=miss],[data-e=miss2]) .cl{color:var(--text)}
+#sessionchat.talk .tk-call .chush{position:absolute;inset:0;z-index:1;width:100%;min-height:0;margin:0;padding:0;border:0;border-radius:inherit;background:none;touch-action:manipulation;cursor:pointer}
+#sessionchat.talk .tk-call .chush[aria-disabled=true]{cursor:default}
+#sessionchat.talk .tk-call .cend{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:4px;height:var(--tap);min-height:0;padding:0 12px;border:0;border-radius:8px;background:var(--danger);
+  color:var(--danger-ink);font:inherit;font-size:var(--fs-body);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer}
+#sessionchat.talk :is(.tk-call,.tk-cerr,.tk-crule) .btn{flex:none;width:auto;min-height:var(--tap);margin:0;padding:0 12px;border:1px solid var(--control-border);background:var(--surface);
+  color:var(--text);font-weight:400;white-space:nowrap}
+#sessionchat.talk :is(.tk-call,.tk-cerr) .btn.cgo{border-color:var(--accent);color:var(--accent);font-weight:var(--w-strong)}
+#sessionchat.talk :is(.tk-call,.cln) .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* 통화 중의 보내기는 테두리 — 채운 주 단추는 화면에 하나이고 그때는 끝내기다 */
+#sessionchat.talk.tk-oncall .sc-form .btns>.btn.pri{border:1px solid var(--accent);background:var(--surface);color:var(--accent)}
+#sessionchat.talk.tk-oncall .sc-form .btns>.btn.tk-lpchev{border:1px solid var(--accent);border-left:0;background:var(--surface);color:var(--accent)}
+/* 안내 줄 — 통화 중의 것과 평소의 것은 하나만 선다 */
+#sessionchat.talk:not(.tk-oncall) .sc-form .tk-chint,#sessionchat.talk.tk-oncall .sc-form .cmphint:not(.tk-chint){display:none}
+#sessionchat.talk .tk-cerr{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;padding:0 0 8px;border-bottom:1px solid var(--border);font-size:var(--fs-body);line-height:1.5;
+  word-break:keep-all;overflow-wrap:anywhere}
+#sessionchat.talk .tk-cerr>.g{flex:1 1 200px;min-width:0;display:flex;gap:8px}
+#sessionchat.talk .tk-cerr>.g>.msr{flex:none;margin-top:2px;color:var(--danger);font-size:calc(20px * var(--uz, 1));vertical-align:0}
+#sessionchat.talk .tk-cerr.quiet>.g>.msr{color:var(--warn)}
+#sessionchat.talk .tk-cerr>.g>div{min-width:0}
+#sessionchat.talk .tk-cerr>.g span:not(.msr){display:block;color:var(--muted);font-size:var(--fs-meta);font-variant-numeric:tabular-nums}
+#sessionchat.talk .tk-cerr>.acts{display:flex;gap:8px;margin-left:auto}
+#sessionchat.talk .tk-crule{display:flex;align-items:flex-end;gap:8px;margin:0 0 8px;font-size:var(--fs-body);line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+#sessionchat.talk .tk-crule>.g{flex:1;min-width:0}
+#sessionchat.talk .tk-crule ul{margin:4px 0 0;padding-left:20px}
+/* 결정 카드가 펴진 동안 폰의 바닥 칸은 둘레 여백이 없다(카드가 화면 폭을 다 쓴다) — 통화 줄은 제 여백을 진다 */
+@media (max-width:1179px) and (pointer:coarse){#sessionchat.talk.dc-on :is(.tk-call,.tk-cerr,.tk-crule){margin-left:16px;margin-right:16px}#sessionchat.talk.dc-on .tk-call{margin-bottom:12px}}
+/* 도는 말 — 꼴은 지난 통화의 줄과 같다. 받아쓰는 중인 글은 흐리다 */
+#sessionchat.talk .cln.soft .tx{color:var(--muted)}
+#sessionchat.talk .cln .cdrop{position:relative;min-height:24px;margin:0;padding:0 4px;border:0;background:none;color:var(--accent);font:inherit;font-size:var(--fs-meta);cursor:pointer}
+@media (pointer:coarse){#sessionchat.talk .cln .cdrop::after{content:"";position:absolute;inset:-12px -8px}}
+/* 데스크톱의 통화 단추 — 「파일」과 같은 곁 단추 */
+#sessionchat.talk .sc-form .btn.tk-callb{width:var(--tap);padding:0;border:1px solid var(--border);background:var(--surface-2);color:var(--text)}
+#sessionchat.talk .sc-form .btn.tk-callb[hidden]{display:none}
+#sessionchat.talk .sc-form .btn.tk-callb .msr{font-size:calc(18px * var(--uz, 1))}
+/* 폰 꼴 — 단추는 글 칸 안 마이크 왼쪽(이슈 #20870 의 마이크와 같은 겹치기)이고 글을 쓰면 비킨다. 통화 줄이 작성 줄 자리를 대신한다 */
+@media (max-width:767px),(max-width:1179px) and (pointer:coarse){
+  #sessionchat.talk .sc-form .btn.tk-callb{position:relative;z-index:1;height:var(--tap);margin-left:calc(-8px - var(--tap));border:0;border-radius:999px;background:none}
+  #sessionchat.talk .sc-form .btn.tk-callb .msr{font-size:calc(22px * var(--uz, 1));vertical-align:0}
+  #sessionchat.talk .sc-form:has(textarea:not(:placeholder-shown)) .tk-callb{display:none}
+  #sessionchat.talk .sc-form:has(.tk-callb:not([hidden])):has(.tk-mic:not([hidden])):has(textarea:placeholder-shown) textarea{padding-right:calc(var(--tap) * 2)}
+  #sessionchat.talk .sc-form:has(.tk-callb:not([hidden])):has(.tk-mic:not([hidden])) .tk-callb{margin-left:calc(-8px - var(--tap) * 2);margin-right:var(--tap)}
+  #sessionchat.talk.tk-oncall:not(.tk-ctype) .sc-form{display:none}
+  #sessionchat.talk.tk-oncall .sc-form textarea{padding-right:14px}
+  #sessionchat.talk .tk-call{min-height:44px;margin:0;padding:0;border:0}
+  #sessionchat.talk.tk-ctype .tk-call{margin-top:12px}
+  #sessionchat.talk .tk-call :is(.cround,.cend){border-radius:999px}
+  #sessionchat.talk .tk-call .ctype{display:inline-flex}
+  #sessionchat.talk .tk-call[data-s] .cs{flex:1 1 0;padding:0 8px;border-radius:999px}
+  #sessionchat.talk .tk-call .ct{flex-direction:column;align-items:stretch;justify-content:center;gap:0}
+  #sessionchat.talk .tk-call .csend>b{display:none}
+  #sessionchat.talk .tk-crule{margin-bottom:12px}
+}
+/* 폭 320 — 둘째 줄(「말하거나 누르면 멎는다」, 「0:12째 · 맡긴 일은 계속」)이 안 잘리게 틈과 둘레를 줄인다 */
+@media (max-width:340px){#sessionchat.talk .tk-call{gap:4px;margin-left:-6px;margin-right:-6px}#sessionchat.talk .tk-call .cend{padding:0 8px}
+  #sessionchat.talk .tk-call:not([data-s=listen]) .cs{padding:0 0 0 4px}}
+/* 움직임 줄이기 — 크기를 따라 흔들리지 않고, 말로 들은 동안만 칸이 꽉 찬다 */
+@media (prefers-reduced-motion:reduce){#sessionchat.talk .tk-call .clv>i{transform:none;transition:none}
+  #sessionchat.talk .tk-call:not([data-e=voice],[data-e=stuck],[data-e=words]) .clv{display:none}}

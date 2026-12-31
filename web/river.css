@@ -37,6 +37,7 @@ body:has(> #rv-root){padding-bottom:0;overflow:hidden}
   background:var(--surface);box-shadow:var(--shadow);font-size:calc(14px * var(--uz, 1));line-height:1.45}
 .rv-note[hidden]{display:none}
 .rv-note .gk-tool{color:var(--accent);white-space:nowrap}
+.rv .gk-main:has(> .rv-note:not([hidden])) > :is(.gk-cap,.rv-day)[data-low]{visibility:hidden}   /* 단추 줄 밑으로 내려선 글은 이 알림과 같은 자리다 */
 
 /* 그림 읽는 법 */
 .rv-key{position:absolute;z-index:6;left:16px;right:16px;bottom:calc(40px * var(--uz, 1));display:flex;flex-wrap:wrap;gap:0 20px;margin:0;color:var(--muted);

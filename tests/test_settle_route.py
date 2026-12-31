@@ -361,3 +361,76 @@ def test_launching_an_existing_issue_is_asked(conn, cli, pushed, where):
     assert code == 200 and body.startswith("물었다 ") and f"이미 있는 이슈 #{other}" in body
     assert settle.why_ask(conn, cli.iid, "launch", tracker.parse_decision(_outside(2, title=f"#{cli.iid} 의 발견을 띄울까", ask=False)),
                           cli.sid, agents=cli.agents) == ""           # 제 이슈 번호는 괜찮다
+
+
+# ---- 승인과 바깥 일은 기한 뒤 기본값으로 닫히지 않는다(이슈 #20817) ----
+
+def _ask(title, opts, pick=1, wait=False, why="다 봤다"):
+    text, hints = decisions.compose_decision(title=title, goal="목록을 읽기 쉽게 한다", bg=["목록이 빽빽해 한 화면에서 훑기 어렵다"],
+                                             opts=opts, pick=pick, why=why, wait=wait)
+    assert not hints
+    return text
+
+
+APPROVAL = ("바로 넣을까", ["이대로 승인 => 넣는다", "고칠 곳을 적는다 => 고쳐 다시 묻는다"])
+OUTSIDE = ("결과를 알릴까", ["담당자에게 메일을 보낸다 => 담당자가 안다", "그대로 둔다 => 아무도 모른다"])
+PLAIN = ("줄 간격", ["좁게 => 한 화면에 더 선다", "넓게 => 읽기 편하다"])
+
+
+def _expire(conn, monkeypatch, did):
+    """기한이 지난 뒤의 자동 확정 한 바퀴 → 확정한 수."""
+    import batch
+    tracker.mark_decision_notified(conn, did, "2026-12-01T09:00:00")
+    monkeypatch.setattr(batch, "resume_on_decision", lambda *a, **k: None)
+    return batch.apply_decision_defaults(now="2026-12-01T18:00:00")
+
+
+@pytest.mark.parametrize("kind", ["fork", "screen"])       # screen 은 꺼진 종류라 앞에서 걸린다
+@pytest.mark.parametrize("card", [APPROVAL, OUTSIDE])
+def test_approval_and_outside_wait_for_a_person(conn, cli, pushed, monkeypatch, kind, card):
+    code, body = _settle(cli, kind, text=_ask(*card))
+    assert code == 200 and body.startswith("물었다 ")
+    [d] = _decisions(conn, cli.iid)
+    assert d["body"] == _ask(*card, wait=True)             # `--wait` 로 올린 카드와 한 글자도 다르지 않다
+    assert d["default_opt"] is None and settle.recommended(d) == 1
+    assert [(r["rec"], r["mode"]) for r in _settled(conn)] == [(1, "asked")]
+    assert _expire(conn, monkeypatch, d["id"]) == 0
+    assert tracker.get_decision(conn, d["id"])["state"] == "open"
+
+
+def test_other_asked_cards_still_close_by_default(conn, cli, pushed, monkeypatch):
+    assert _settle(cli, "screen", text=_ask(*PLAIN))[1].startswith("물었다 ")
+    [d] = _decisions(conn, cli.iid)
+    assert d["default_opt"] == 1 and _expire(conn, monkeypatch, d["id"]) == 1
+
+
+@pytest.mark.parametrize("why", ["다 봤다(시험 셋)", "2 단계만 남았다", "셋을 봤다. 남은 것이 없다"])
+@pytest.mark.parametrize("pick", [1, 2])
+def test_drop_default_keeps_the_recommendation(why, pick):
+    text = _ask(*APPROVAL, pick=pick, why=why)
+    got = settle.drop_default(text)
+    q = tracker.parse_decision(got)
+    assert q["default_opt"] is None and settle.recommended(q) == pick and decisions.lint_decision(got) == []
+    assert settle.drop_default(got) == got
+
+
+def test_kindless_approval_needs_wait(conn, cli, pushed):
+    before = _counts(conn, cli.iid)
+    form = {"text": [_ask(*APPROVAL)]}
+    code, why, _loc = issues.handle_log(cli.iid, form)
+    assert code == 422 and "--wait" in why and _counts(conn, cli.iid) == before
+    assert issues.handle_log_check(cli.iid, form)[0] == 422
+    assert issues.handle_log_check(cli.iid, {**form, "kind": ["fork"]})[0] == 200      # 정하는 길이 기본값을 뗀다
+    for text in (_ask(*APPROVAL, wait=True), _ask(*OUTSIDE), _ask(*PLAIN)):
+        assert issues.handle_log(cli.iid, {"text": [text]})[0] == 200
+    assert [d["default_opt"] for d in _decisions(conn, cli.iid)] == [None, 1, 1]
+
+
+def test_kindless_boundary_approval_is_not_refused():
+    """합격선 승인은 숫자 기본값이 있어도 타이머가 안 닫는다 — 새로 거절할 까닭이 없다."""
+    assert settle.default_refusal(_ask("합격선 승인", APPROVAL[1])) == ""
+
+
+def test_kindless_register_about_approval_keeps_its_default():
+    assert settle.default_refusal("[결정 필요] [판 밖 등록] 승인 카드 여백 — 배경이 열 자를 넘게 적힌 줄이다 — 1) 이 판에서 고친다 — 더해진다 "
+                                  "2) 기록만 남긴다 — 묻힌다 · 기본값(답 없으면): 1 · 작다") == ""

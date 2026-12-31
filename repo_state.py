@@ -294,7 +294,7 @@ def _repair_why(x):
     """저절로 안 풀리는 정지의 `(까닭, 사람이 먼저 할 일)` — `x` 는 `_repairs` 의 값. 할 일이 빈 글이면 실패한 까닭부터 본다."""
     k = x["key"]
     if x.get("stuck") == "reds":
-        return "세 번 이어 실패해 더 고치지 않는다", ""
+        return "여러 번 실패해 더 고치지 않는다", ""
     if x.get("unread"):
         return "세션이 고치고 있는지 알 수 없다", ""
     if k == "repair_idle":

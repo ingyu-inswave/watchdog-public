@@ -187,6 +187,14 @@ html.ls-top body.stage-shell.sg-focus .sg-slot>.sg-bar{top:8px}
 body.stage-shell.sg-kbd .wd-hold,body.stage-shell.sg-here .wd-hold{bottom:0}
 body.stage-shell.sg-focus .wd-hold{bottom:var(--sab)}
 body.stage-shell.sg-kbd.findon .wd-hold{bottom:45px}
+/* 통화 띠(이슈 #20871, web/callbar.js, 꼴은 web/callbar.css) — 하단 탭 바로 위. 아무것도 덮지 않게 띠 높이(`--wd-call`)만큼 칸 자리가 주고 보낸 답 줄과
+   알림 줄이 올라선다. 하단 줄의 꼴(자판·여기서 묻기·집중 보기)마다 바닥 값이 달라, 그 값은 두고 테두리와 바깥 여백으로 더한다 */
+body.stage-shell>#sg-slots{border-bottom:var(--wd-call,0px) solid transparent}
+body.stage-shell .wd-hold,body.stage-shell>#sg-note{margin-bottom:var(--wd-call,0px)}
+body.stage-shell>.cb-nav{bottom:calc(56px + var(--sab));box-shadow:0 3px 0 var(--sel-bg)}   /* 하단 줄은 53px 라 그 3px 틈을 띠 색으로 메운다 */
+body.stage-shell.sg-kbd>.cb-nav,body.stage-shell.sg-here>.cb-nav{bottom:0}
+body.stage-shell.sg-focus>.cb-nav{bottom:var(--sab)}
+body.stage-shell.sg-kbd.findon>.cb-nav{bottom:45px}
 #sg-note{position:fixed;left:16px;right:16px;bottom:calc(56px + 16px + var(--sab) + var(--wd-hold,0px));z-index:45;box-sizing:border-box;
   padding:12px 16px;border-radius:8px;background:var(--text);color:var(--bg);font-size:calc(15px * var(--uz, 1));line-height:1.4;
   opacity:0;transform:translateY(8px);transition:opacity var(--sg-note-fade,.2s),transform var(--sg-note-fade,.2s);pointer-events:none}

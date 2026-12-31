@@ -511,11 +511,14 @@ def test_lane_halt_variants():
         sigs.add(lane["sig"])
     assert len(sigs) == 6, "수리 상태가 바뀌면 줄 몸통을 새로 받는다(못 읽음과 뜬 적 없음만 같다)"
     busy = dict(rows=[failed], repairs={2101: {"key": "repairing", "mins": 12}})
-    reds = dict(base, halt_meta={"edge": dict(_META, reds=3)})
+    failed["detail"] = merge_worker.MINE_HEAD + "a"        # 정지 기록이 아니라 진 요청을 센다(#20837)
+    more = [dict(failed, id=i) for i in (2099, 2100)]
+    busy["rows"] = [failed, *more]
+    reds = base
     assert _lane(_facts(**busy, **reds), "edge")["tail"][0].endswith(" · 일하는 중 — 수리 세션 12분째 · 기다리면 된다")
     for x in ({"key": "failed"}, {"key": "repair_held"}):
-        lane = _lane(_facts(rows=[failed], repairs={2101: x}, **reds), "edge")
-        assert lane["tail"][0].endswith(" · 일하는 세션 없음 — 세 번 이어 실패해 더 고치지 않는다 — 눌러서 보기")
+        lane = _lane(_facts(rows=[failed, *more], repairs={2101: x}, **reds), "edge")
+        assert lane["tail"][0].endswith(" · 일하는 세션 없음 — 여러 번 실패해 더 고치지 않는다 — 눌러서 보기")
     busy["rows"] = [failed, _mr(2100, "running", issue=7)]
     lane = _lane(_facts(**busy, uncertain={2100: "2026-12-04T14:30:00"}, **base), "edge")
     assert lane["tail"][0].endswith(" · 일하는 중 — 수리 세션 12분째 · 확인 불가부터 푼다")

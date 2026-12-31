@@ -1,0 +1,210 @@
+/* 통화 띠와 상태 칸(이슈 #20871, 판단 19·20) — 통화를 쥔 맨 위 문서(`window.wdCall`)의 상태만 읽어 그린다. `call.js` 와 한 자산이라 문서마다 실리고,
+   문서마다 제 화면에 설 몫만 짓는다.
+     - 데스크톱 셸: 상태 표시줄 끝 칸(`.sb-callg`). 이 창이 통화를 쥐면 표시줄의 5초 묻기를 기다리지 않고 `wdCall` 을 바로 따른다. 다른 기기의
+       통화는 서버가 지은 칸(`statusbar.py` `_c_call`)이 그대로다.
+     - 폰 껍데기: 대화가 아닌 화면이면 하단 탭 위 띠. 칸 자리는 `--wd-call` 만큼 준다(web/stage.css).
+     - 다른 대화 면(칸 문서나 낱장): 작성 줄 바로 위.
+     - 낱장(껍데기 없음): 하단 탭 위, 본문 끝에 같은 높이의 빈 자리.
+   통화한 대화의 면이 보이면 아무것도 안 선다 — 그 면의 통화 줄은 web/talkcall.js 몫이다. */
+(function(){
+  if(window.wdCallBar)return;
+  var W=null,el=null,gap=null,timer=0,wasOn=false,quiet=0,sec={},asked={};
+
+  /* ── 순수 판정 ── */
+  /* 어디에 서나 — e = {bar 'self'(이 문서에 보이는 표시줄)|'outer'(바깥 문서에)|'', shell 'stage'(폰 껍데기)|'stageslot'(그 칸)|'deskslot'(데스크톱 셸의
+     칸)|'page', talk 이 문서에 보이는 대화 번호|null, front 껍데기 맨 앞 칸의 대화 번호|null, iid 통화의 번호}. 답은 'cell'·'form'·'nav'·'' */
+  function place(e){
+    if(e.bar==='self')return 'cell';
+    if(e.bar==='outer'||e.shell==='deskslot')return '';
+    if(e.talk!==null)return String(e.talk)===e.iid?'':'form';
+    if(e.shell==='stageslot')return '';
+    if(e.shell==='stage')return e.front===null?'nav':'';
+    return 'nav';
+  }
+  function mmss(sec){
+    sec=Math.max(0, Math.floor(sec));
+    return Math.floor(sec/60)+':'+(sec%60<10?'0':'')+sec%60;
+  }
+  var WORD={dial:'거는 중',listen:'듣는 중',think:'생각하는 중',speak:'대답하는 중',relink:'다시 잇는 중',paused:'통화가 멎었다'};
+  /* 적는 글 — s 는 `wdCall.state()`, now 는 ms. tone 은 ''·'warn'(음소거, 멎음)·'bad'(다시 잇는 중) */
+  function words(s, now, isSec){
+    var st=s.s, mute=!!s.muted&&(st==='listen'||st==='think'), line=mute?'음소거':WORD[st]||'';
+    if(st==='paused'&&s.by)line=(s.by==='hidden'?'화면이 가려져서':'새로 고쳐서')+' 멎었다';
+    if(st!=='dial'&&st!=='paused')line+=' · '+mmss((now-s.t0)/1000);
+    if(s.n_hand&&st!=='paused')line+=' · 맡긴 일 '+s.n_hand;
+    return {title:isSec?'조수와 통화 중':'통화 중 · #'+s.iid, line:line, tone:st==='relink'?'bad':(mute||st==='paused')?'warn':''};
+  }
+  window.wdCallBar={pure:{place:place, mmss:mmss, words:words}};
+  if(typeof document==='undefined')return;
+
+  /* ── 문서 읽기 ── */
+  function seen(d){ var f=d&&d.querySelector('footer.sb'); return !!(f&&f.getClientRects().length); }
+  function bar(){
+    if(seen(document))return 'self';
+    var w=window;
+    while(w.parent&&w.parent!==w){
+      w=w.parent;
+      try{ if(seen(w.document))return 'outer'; }catch(x){ /* 출처가 다른 문서다 */ }
+    }
+    return '';
+  }
+  function shell(){
+    if(document.body.classList.contains('stage-shell'))return 'stage';
+    try{
+      if(window.parent!==window){
+        if(window.parent.wdStageShell)return 'stageslot';
+        if(window.parent.wdDesk)return 'deskslot';
+      }
+    }catch(x){ /* 출처가 다른 문서다 */ }
+    return 'page';
+  }
+  function talkOf(d){
+    var t=d&&d.querySelector('#sessionchat.talk[data-iid]');
+    return t&&t.getClientRects().length?t.getAttribute('data-iid'):null;
+  }
+  function front(){
+    var f=document.querySelectorAll('#sg-slots .sg-slot:not(.off)>iframe');
+    try{ return f.length?talkOf(f[f.length-1].contentDocument):null; }catch(x){ return null; }
+  }
+
+  /* ── 그리기 ── */
+  function icon(n){ return '<span class="msr msr--fill" aria-hidden="true">'+n+'</span>'; }
+  function put(e, html){ if(e.h!==html){ e.h=html; e.innerHTML=html; } }
+  function text(e, s){ if(e.textContent!==s)e.textContent=s; }
+  function attr(e, k, v){ if(e.getAttribute(k)!==v)e.setAttribute(k, v); }
+  function make(){
+    var d=document.createElement('div');
+    d.className='cb';
+    d.setAttribute('role','group');d.setAttribute('aria-label','통화');
+    d.innerHTML='<button type="button" class="cb-rd" data-cb="mute" aria-label="음소거" title="음소거"></button>'
+      +'<button type="button" class="cb-go" data-cb="resume">이어 하기</button>'
+      +'<a class="cb-st" data-cb="back" title="통화로 돌아가기"><span class="cb-w">'+icon('call')+'<span class="cb-t"></span></span><span class="cb-l"></span></a>'
+      +'<button type="button" class="cb-end" data-cb="end">'+icon('call_end')+'<span class="cb-e"></span></button>';
+    /* 누름이 작성 줄의 초점(폰 자판)을 뺏지 않는다 */
+    d.addEventListener('mousedown', function(ev){ if(ev.target.closest('button'))ev.preventDefault(); });
+    d.addEventListener('click', press);
+    return d;
+  }
+  function draw(s){
+    var w=words(s, Date.now(), !!sec[s.iid]), paused=s.s==='paused', m=el.querySelector('.cb-rd'), a=el.querySelector('.cb-st');
+    m.hidden=paused;el.querySelector('.cb-go').hidden=!paused;
+    put(m, s.muted?icon('mic_off'):icon('mic'));
+    attr(m,'aria-pressed',s.muted?'true':'false');
+    attr(a,'href',(window.WD_BASE||'')+'/issues/'+s.iid+'/talk');
+    attr(el,'data-tone',w.tone);
+    text(el.querySelector('.cb-t'), w.title);
+    text(el.querySelector('.cb-l'), w.line);
+    text(el.querySelector('.cb-e'), s.s==='dial'?'그만':'끝내기');
+  }
+  function press(ev){
+    var t=ev.target.closest('[data-cb]'), s=W.state(), k=t&&t.getAttribute('data-cb'), S;
+    if(!k||!s.on)return;
+    if(k==='mute'){ W.mute(!s.muted); return; }
+    if(k==='end'){ W.end(); return; }
+    if(k==='resume'){ W.start(s.iid, s.label, false); return; }       /* 사람의 누름 안에서만 소리를 다시 연다 */
+    /* 돌아가기 — 폰 껍데기에서는 껍데기가 그 탭의 기록에 맞춰 연다. 새 창 누름과 껍데기가 모르는 주소는 링크 그대로 */
+    if(ev.button>0||ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.altKey)return;
+    try{ S=shell()==='stage'?window.wdStageShell:shell()==='stageslot'?window.parent.wdStageShell:null; }catch(x){ S=null; }
+    if(S&&S.over&&S.over(t.href))ev.preventDefault();
+  }
+
+  /* ── 세우기와 걷기 ── */
+  function room(h){
+    var r=document.documentElement;
+    if(h)r.style.setProperty('--wd-call', h+'px'); else { r.style.removeProperty('--wd-call'); r.style.removeProperty('--wd-fab'); }
+  }
+  function drop(){
+    if(el&&el.parentNode){ el.parentNode.removeChild(el); }
+    if(gap&&gap.parentNode)gap.parentNode.removeChild(gap);
+    room(0);
+    var f=document.querySelector('footer.sb');
+    if(f)f.classList.toggle('cb-own', Date.now()<quiet);
+  }
+  /* 낱장의 띠 — 바닥에 누운 하단 탭 위, 왼쪽에 선 메뉴(넓은 창의 `aside.drawer`, z 30)의 오른쪽 */
+  function foot(){
+    var root=document.documentElement, H=window.innerHeight, bottom=0, left=0, fab=document.querySelector('.fab'), r, b, up;
+    [].forEach.call(document.querySelectorAll('body>nav:not(.sg-faces),body>aside.drawer'), function(n){
+      var q=n.getBoundingClientRect();
+      if(!q.height||!q.width)return;
+      if(n.tagName==='NAV'&&q.bottom>=H-2&&q.top>H/2)bottom=Math.max(bottom, H-q.top);
+      else if(q.left<=0&&q.right>0&&q.height>=H*0.6&&q.width<window.innerWidth/2)left=Math.max(left, q.right);
+    });
+    el.style.bottom=bottom+'px';el.style.left=left+'px';
+    /* 떠 있는 ＋ 가 띠를 덮으면 띠 높이만큼 올린다 — 어디 서는지가 폭과 포인터마다 달라 자리로 잰다 */
+    root.style.removeProperty('--wd-fab');
+    r=fab&&fab.getBoundingClientRect();b=el.getBoundingClientRect();
+    up=r&&r.width&&r.right>b.left&&r.left<b.right&&r.bottom>b.top&&r.top<b.bottom?Math.ceil(r.bottom-b.top)+8:0;
+    if(up)root.style.setProperty('--wd-fab', up+'px');
+  }
+  function show(mode){
+    var at;
+    if(mode!=='cell'){ var f=document.querySelector('footer.sb'); if(f)f.classList.remove('cb-own'); }
+    el.className='cb cb-'+mode;
+    el.style.bottom=el.style.left='';
+    if(mode==='cell'){
+      at=document.querySelector('footer.sb .sb-callg');
+      if(!at)return drop();
+      document.querySelector('footer.sb').classList.add('cb-own');
+      if(el.parentNode!==at)at.appendChild(el);
+    } else if(mode==='form'){
+      var t=document.querySelector('#sessionchat.talk'), f2=t.querySelector('form.sc-form');
+      if(f2){ if(el.nextSibling!==f2)f2.parentNode.insertBefore(el, f2); }
+      else { at=t.querySelector('.sc-dockwrap')||t; if(el.parentNode!==at)at.appendChild(el); }
+    } else if(el.parentNode!==document.body)document.body.appendChild(el);
+    if(mode!=='nav'){ if(gap&&gap.parentNode)gap.parentNode.removeChild(gap); room(0); return; }
+    if(shell()==='page'){
+      foot();
+      if(!gap){ gap=document.createElement('div'); gap.className='cb-gap'; gap.setAttribute('aria-hidden','true'); }
+      if(gap.nextSibling!==el)document.body.insertBefore(gap, el);
+    }
+    room(el.offsetHeight);
+  }
+  function render(){
+    if(!W||!document.body)return;
+    var s=W.state(), mode='';
+    if(!s.on){
+      if(wasOn){
+        wasOn=false;
+        /* 끝낸 뒤 표시줄의 다음 답(5초)까지는 서버의 낡은 칸이 「다른 기기의 통화」처럼 보인다. 다른 기기가 가져간 때(other·busy)는 바로 보인다 */
+        if(s.err!=='other'&&s.err!=='busy'){
+          quiet=Date.now()+6000;
+          setTimeout(render, 6100);
+          try{ if(window.wdDesk&&window.wdDesk.bar&&window.wdDesk.bar.refresh)window.wdDesk.bar.refresh(); }catch(x){}
+        }
+      }
+      clearInterval(timer);timer=0;
+      drop();
+      return;
+    }
+    wasOn=true;quiet=0;
+    if(!timer)timer=setInterval(render, 500);        /* 시계와, 앞 칸이 바뀌는 것 */
+    mode=place({bar:bar(), shell:shell(), talk:talkOf(document), front:shell()==='stage'?front():null, iid:String(s.iid)});
+    ask(s);
+    if(!mode){ drop(); return; }
+    if(!el)el=make();
+    draw(s);
+    show(mode);
+  }
+  /* 조수의 통화인가는 관제소만 안다 — 통화가 이어진 뒤 한 번 묻는다 */
+  function ask(s){
+    var k=s.iid+':'+s.t0, tok=document.querySelector('[data-token]');
+    if(s.s==='dial'||asked[k])return;
+    asked[k]=1;
+    fetch((window.WD_BASE||'')+'/call/now', {credentials:'same-origin', cache:'no-store', headers:{'X-Watchdog-Token':(tok&&tok.getAttribute('data-token'))||''}})
+      .then(function(r){ return r.ok?r.json():null; })
+      .then(function(j){ if(j&&String(j.iid)===String(s.iid)){ sec[s.iid]=!!j.sec; render(); } })
+      .catch(function(){ delete asked[k]; });
+  }
+
+  function boot(){
+    W=window.WDCallTop&&window.WDCallTop();
+    if(!W)return;
+    W.on(render);
+    window.addEventListener('pagehide', function(){ W.off(render); clearInterval(timer); timer=0; });
+    window.addEventListener('pageshow', function(ev){ if(ev.persisted){ W.on(render); render(); } });
+    window.addEventListener('resize', function(){ if(W.state().on)render(); });
+    render();
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();

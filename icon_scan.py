@@ -94,6 +94,8 @@ def _constant_icons(nav=True):
             | {ic for _v, _n, ic in talkview.VIEWS}
             # 음성 대화 모드 줄의 상태·손잡이 아이콘(이슈 #20349) — `web/talkvoice.js` 가 표에서 골라 그려 정규식이 못 본다.
             | set(talkview.LOOP_ICONS)
+            # 통화 줄의 상태·손잡이·오류 아이콘(이슈 #20871) — `web/talkcall.js` 가 표에서 골라 그린다.
+            | set(talkview.CALL_ICONS)
             # 내 말풍선의 그림 셋과 「다른 대화로」(이슈 #20705) — `SA_ONE` 딕트의 첫 열과 상수라 정규식이 못 본다
             | {ic for ic, _f, _n in sessionchat.SA_ONE.values()} | {sessionchat.MOVE_ICON}
             # 통합검색 창의 아이콘 표(이슈 #1409, UX 10절) — 딕트 값이라 같은 성격이다.

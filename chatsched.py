@@ -117,7 +117,7 @@ def _new_row(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, state,
         return 400, {"error": CAP_FULL}
     mid = sessionchat.new_mid()
     try:
-        row_fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)[0]
+        row_fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse, say=False)[0]
     except sessionchat._SAVE_ERRORS as e:
         return sessionchat._save_fail(e)
     cid = tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state=state, reason=reason, due=due, once=once)

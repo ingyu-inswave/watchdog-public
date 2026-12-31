@@ -133,12 +133,13 @@ function bottomRows() {
   return Math.max(BOTTOM_ROW, high);
 }
 function planOf(dayAt, list) {
-  const key = [dayAt, list].join();
+  const key = [dayAt, list].join(), touch = GK.phone(), head = dayAt >= 0 ? dayBox : F.cap;   /* 그림 위의 글: 벌린 날이면 그날의 머리, 아니면 첫 줄 */
+  const drop = list ? 0 : F.below(head, true);   /* 단추 줄 밑으로 내려선 만큼 그림도 내려 선다. 머리의 글은 날마다 다르니, 셈해 둔 짜임이 있어도 글은 다시 세운다 */
   const oneLine = on => dayBox.toggleAttribute('data-one', on);
   if (!plans.has(key)) {
-    const uz = GK.uz(), touch = GK.phone(), head = dayAt >= 0 ? dayBox : F.cap;   /* 그림 위의 글: 벌린 날이면 그날의 머리, 아니면 첫 줄 */
+    const uz = GK.uz();
     const foot = !touch ? 0 : dayAt >= 0 ? BOTTOM_ROW : bottomRows();
-    const make = () => RL.layout(model, {w: S.w / uz, h: S.h / uz, touch, top: touch ? head.offsetHeight / uz : 0, foot: foot / uz, right: covered / uz},
+    const make = () => RL.layout(model, {w: S.w / uz, h: S.h / uz, touch, top: touch ? head.offsetHeight / uz : 0, drop: drop / uz, foot: foot / uz, right: covered / uz},
       {day: dayAt, list});
     oneLine(false);
     let made = make();
@@ -783,7 +784,7 @@ function putCard() {
       choose(-1);
       if (swapping) return;
       if (!pending && retryButton.hidden) tell('');   /* 카드의 이슈를 말하던 한 줄은 카드와 함께 간다. 읽는 중, 못 읽었다는 남는다 */
-      forgetSeats();   /* 비켜 섰던 단추가 돌아온다 */
+      clearDay();   /* 비켜 섰던 단추가 돌아온다 */
       GK.state.set({i: null});
       if (!plan) return;
       S.repaint();
@@ -793,6 +794,11 @@ function putCard() {
       sync();
     },
   });
+  clearDay();
+}
+/* 카드가 서면 단추 줄이 왼쪽으로 와서 벌린 날의 머리에 닿기도 한다. 그림은 그대로 두고 머리만 비켜 선다 */
+function clearDay() {
+  if (day >= 0) F.below(dayBox);
   forgetSeats();
 }
 /* 카드에 안 가린 곳에 온 길과 간 길을 되도록 다 넣는다. 다 안 들어가면 고른 점이 먼저다. 셈은 무대의 px 로 한다 */

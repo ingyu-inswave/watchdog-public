@@ -570,7 +570,7 @@ def test_a_conflict_is_repaired_at_the_source(q, lab, fix):  # noqa: F811
 
 @pytest.mark.parametrize("verdict", ["conflict", "gate_red", "sync_conflict"])
 def test_the_words_of_a_repair_match_where_it_runs(q, verdict):  # noqa: F811
-    row = {"id": 1, "issue_id": q.iid, "repo": "edge", "branch": "x", "base": "main", "pc": ""}
+    row = {"id": 1, "issue_id": q.iid, "repo": "edge", "branch": "x", "base": "main", "pc": "", "again": ""}
     here = merge_worker.repair_prompt(row, verdict, "까닭 {wd_dir}")
     there = merge_worker.repair_prompt({**row, "pc": PC}, verdict, "까닭 {wd_dir}", "refs/pc/hub1/heads/main")
     assert "refs/pc" not in here and "{wd_bin}" not in here and "에서 돈다" not in here

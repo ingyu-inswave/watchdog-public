@@ -2,8 +2,8 @@
 
 그물의 축: ① 정지가 그 정지를 건 이슈를 구조로 남긴다(`halt_meta_key` 의 JSON) ② 정지 중에도 그 이슈의 행만 집고,
 다른 이슈의 행은 상태도 사유도 안 건드린 채 기다린다 ③ 그 행이 게이트 초록으로(또는 같은 트리 기록 재사용으로) 머지되면
-정지와 meta 가 풀리고 같은 패스의 나머지 행이 이어서 돈다 ④ 그 행이 다시 빨강이면 정지는 그대로고 연속 빨강을 세며,
-`REPAIR_RED_LIMIT` 째부터는 수리 세션을 띄우지 않고 사람을 부른다 ⑤ 사람의 「정지 해제」가 meta 도 비운다 ⑥ 수리 안내.
+정지와 meta 가 풀리고 같은 패스의 나머지 행이 이어서 돈다 ④ 그 행이 다시 빨강이고 기준 브랜치가 아직 의심되면(#20837) 정지는
+그대로다. 그 요청 탓의 빨강이 `REPAIR_RED_LIMIT` 째면 수리 세션을 띄우지 않고 사람을 부른다 ⑤ 사람의 「정지 해제」가 meta 도 비운다 ⑥ 수리 안내.
 """
 import json
 import os
@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
 import config  # noqa: E402
+import defaults  # noqa: E402
 import merge_queue  # noqa: E402
 import merge_worker  # noqa: E402
 import tracker  # noqa: E402
@@ -72,17 +73,17 @@ def test_halt_records_meta_issue(conn):
     assert f"큐 {rid} #{iid} b-red 게이트 red" in text, "정지 문안은 지금 그대로다"
     assert merge_worker.halt_meta_key("edge") == merge_worker.HALT_KEY + ".meta"
     assert merge_worker.halt_meta_key("claude") == merge_worker.halt_key("claude") + ".meta"
-    assert _meta(conn) == {"issue": iid, "row": rid, "branch": "b-red", "reds": 1}
+    assert _meta(conn) == {"issue": iid, "row": rid, "branch": "b-red", "reds": 1, "what": merge_worker.GATE_HALT}
     assert merge_worker._halt_issue(conn, "edge") == iid
     # 같은 이슈의 다음 빨강은 센다 — 원래 빨강 행(큐 id·브랜치)은 처음 것 그대로다
     r2 = _row(conn, iid, "b-fix", state="failed")
     merge_worker._set_halt(conn, tracker.merge_req(conn, r2), RED)
-    assert _meta(conn) == {"issue": iid, "row": rid, "branch": "b-red", "reds": 2}
+    assert _meta(conn) == {"issue": iid, "row": rid, "branch": "b-red", "reds": 2, "what": merge_worker.GATE_HALT}
     # 다른 이슈가 세우면 처음부터다
     other = tracker.create(conn, "다른 이슈", size="M")
     r3 = _row(conn, other, "b-other", state="failed")
     merge_worker._set_halt(conn, tracker.merge_req(conn, r3), RED)
-    assert _meta(conn) == {"issue": other, "row": r3, "branch": "b-other", "reds": 1}
+    assert _meta(conn) == {"issue": other, "row": r3, "branch": "b-other", "reds": 1, "what": merge_worker.GATE_HALT}
     # 정지가 없으면(사람이 풀었다) 남은 meta 가 있어도 세지 않는다
     tracker.setting_set(conn, merge_worker.HALT_KEY, "")
     assert merge_worker._halt_issue(conn, "edge") is None
@@ -215,23 +216,29 @@ def test_same_issue_red_keeps_halt_and_counts(conn, repo, monkeypatch):
     monkeypatch.setattr(merge_worker, "base_is_merged", lambda repo_path, base, branch: False)
     monkeypatch.setattr(merge_worker, "run_gate", lambda spec, b, base, _rid=None, _msg=None: (False, RED))
     notes, launched = _side_effects(monkeypatch)
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     mine = tracker.create(conn, "수리 이슈", size="M")
     r_red = _halt_by(conn, mine)
     r_fix = _row(conn, mine, "feature")
     _ok, _s, verdict = merge_worker.process(r_fix)
     assert verdict == "gate_red"
     assert tracker.setting_get(conn, merge_worker.HALT_KEY, "")
-    assert _meta(conn) == {"issue": mine, "row": r_red, "branch": "b-red", "reds": 2}
+    assert _meta(conn) == {"issue": mine, "row": r_red, "branch": "b-red", "reds": 2, "what": merge_worker.GATE_HALT}
     assert launched == [(r_fix, "gate_red")], "상한 전이면 지금처럼 수리 세션을 띄운다"
     assert "머지 큐 정지 자동 해제" not in [n[0] for n in notes]
 
 
 def test_third_red_stops_repair_launch(conn, repo, monkeypatch):
+    defaults.put(conn, "gate.red_end", "notify")      # 상한에서 사람을 부르는 길을 잰다. 진단과 카드는 test_redfollow(#20837)
     for n in (1, 2):
         _branch(repo, f"b{n}", f"f{n}.txt")
     monkeypatch.setattr(merge_worker, "base_is_merged", lambda repo_path, base, branch: False)
-    monkeypatch.setattr(merge_worker, "run_gate", lambda spec, b, base, _rid=None, _msg=None: (False, RED))
+    monkeypatch.setattr(merge_worker, "run_gate", lambda spec, b, base, _rid=None, _msg=None: (
+        False, RED, {"text": "> Task :app:test\ncom.x.ATest > a() FAILED"}))      # 이름을 읽을 수 있는 빨강이라야 이 요청 탓으로 센다(#20837)
     notes, launched = _side_effects(monkeypatch)
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
+    defaults.put(conn, "gate.red_halt", "always")    # 기준 브랜치가 의심돼 선 빨강은 세 번에 안 든다(#20837)
+    tracker.setting_set(conn, merge_worker.green_key("edge"), _sh(repo, "rev-parse", "develop"))
     mine = tracker.create(conn, "수리 이슈", size="M")
     rows = [_row(conn, mine, b) for b in ("feature", "b1", "b2")]
     assert merge_worker.REPAIR_RED_LIMIT == 3
@@ -241,7 +248,7 @@ def test_third_red_stops_repair_launch(conn, repo, monkeypatch):
     assert [r for r, _v in launched] == rows[:2], "셋째 연속 빨강부터는 수리 세션을 띄우지 않는다"
     assert _meta(conn)["reds"] == 3
     stop = [n for n in notes if n[0] == "수리 연속 빨강"]
-    assert stop == [("수리 연속 빨강", f"#{mine} 수리 3회 연속 빨강 — 사람 판단 필요", "merge_fail")]
+    assert stop == [("수리 연속 빨강", f"#{mine} 이 요청 탓으로 3회 졌다 — 사람 판단 필요", "merge_fail")]
     texts = [e["text"] for e in tracker.logs(conn, mine)]
     assert any(t.startswith("[머지 수리 미발사]") and f"큐 {rows[2]}" in t for t in texts), texts
     assert tracker.setting_get(conn, merge_worker.HALT_KEY, ""), "정지는 그대로다"
@@ -345,6 +352,7 @@ def test_failed_halt_write_keeps_memory_halt(conn, repo, lock, monkeypatch):
     실제 해제뿐이다 — DB 에 정지가 없다는 사실만으로 풀면 red 를 낸 저장소가 같은 패스에서 남의 행을 민다."""
     _branch(repo, "b-red", "r.txt")
     _branch(repo, "b-other", "o.txt")
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     mine = tracker.create(conn, "수리 이슈", size="M")
     other = tracker.create(conn, "다른 이슈", size="M")
     r_red = _row(conn, mine, "b-red")

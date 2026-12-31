@@ -2973,6 +2973,19 @@ def test_handle_repair_does_not_launch_what_needs_no_launch(conn, monkeypatch, c
     assert not calls and loc == "" and "이미 고치는 중이거나 고칠 것이 없다" in body, case
 
 
+@pytest.mark.parametrize("detail,verdict", [
+    (f"{merge_worker.SYNC_HALT}: a.txt", "sync_conflict"), ("게이트 종료코드 1 — 진 시험: x", "gate_red")])
+def test_handle_repair_on_a_sync_halt_follows_what_the_request_failed_on(conn, monkeypatch, detail, verdict):
+    """충돌로 선 줄은 같은 이슈의 게이트 빨강이 덮지 않는다(이슈 #20837) — 시험이 진 요청에 충돌을 풀라고 하면 안 된다."""
+    _iid, rid, _log = _repair_world(conn, monkeypatch)
+    merge_worker._set_halt(conn, tracker.merge_req(conn, rid), "a.txt", merge_worker.SYNC_HALT)
+    tracker.merge_req_mark(conn, rid, "failed", detail)
+    calls = []
+    monkeypatch.setattr(merge_worker, "launch_repair", lambda row, v, d: calls.append(v))
+    merge_queue.handle_repair(rid, {})
+    assert calls == [verdict]
+
+
 def test_handle_repair_second_press_does_not_leave_a_held_line(conn, monkeypatch):
     """두 기기에서 누름 — 첫 누름이 띄운 수리 세션이 등록부에 서기 전에 둘째가 와도 다시 띄우지 않는다. 둘째가 가드에 막혀
     `[머지 수리 보류]` 를 남기면 그 세션이 끝난 뒤 tick 이 또 띄운다."""

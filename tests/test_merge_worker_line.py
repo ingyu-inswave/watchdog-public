@@ -19,6 +19,7 @@ import pytest  # noqa: E402
 import config  # noqa: E402
 import linepump  # noqa: E402
 import lineseat  # noqa: E402
+import defaults  # noqa: E402
 import merge_queue  # noqa: E402
 import merge_worker  # noqa: E402
 import pcrun  # noqa: E402
@@ -216,6 +217,7 @@ def test_called_request_runs_with_the_heavy_lock_and_merges(line, monkeypatch):
 
 
 def test_red_gate_closes_the_seat(line):
+    defaults.put(line.conn, "gate.red_again", "off")      # 떨어지는 빨강의 자리를 잰다. 다시 서는 첫 빨강은 test_merge_red_again 이 잰다(#20837)
     line.local()
     rid = line.request()
     line.drain()

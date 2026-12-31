@@ -15,8 +15,8 @@ develop 선병합+전체 레인을 사람이 손으로 채웠다. 이 모듈이 
 기다렸다(2026-11-06) — 두 저장소는 게이트 자리·체크아웃이 달라 나눠 쓰는 것이 없었다.
 
 **실패는 종류로 가른다**(사용자 결정 2026-08-20): 충돌은 그 브랜치 고유 문제라
-다음 항목으로 넘어가고, 게이트 red 는 develop 조합 자체가 의심스러워 큐를
-세운다. 둘 다 수리 세션을 띄우되 **세션은 develop 을 만지지 않는다** —
+다음 항목으로 넘어가고, 게이트 red 는 기준 브랜치 자체가 의심될 때만 큐를
+세운다(`_base_suspect`, 이슈 #20837). 둘 다 수리 세션을 띄우되 **세션은 develop 을 만지지 않는다** —
 워크트리에서 고쳐 큐에 재등록하는 것이 계약이다. 셋째 종류 **경합**(이슈
 #551 · `index.lock`·더티 트리 같은 다른 git 프로세스와의 순간 겹침)은 브랜치
 결함이 아니라서 수리 세션 없이 그 항목만 내리고 사람에게 재등록만 청한다.
@@ -26,8 +26,9 @@ develop 선병합+전체 레인을 사람이 손으로 채웠다. 이 모듈이 
 5분짜리 일시정지가 된다. 예상 못 한 예외는 다르다: 그 항목만 `failed` 로
 내리고 큐는 계속 간다(`_fail_crashed_row` 참조). 개인 모드는 기계 증거로도
 풀린다(이슈 #1527) — 정지 중에도 정지를 건 이슈의 행은 집고, 그 행이 게이트
-초록으로 머지되면 `_auto_release` 가 푼다. 같은 이슈가 `REPAIR_RED_LIMIT` 번
-연달아 빨강이면 수리 세션을 더 띄우지 않고 사람을 부른다.
+초록으로 머지되면 `_auto_release` 가, 또 졌어도 기준 브랜치의 의심이 걷혔으면
+`_release_unsuspected` 가 푼다. 같은 이슈가 상한(`_too_many`)에 닿으면 보통 수리
+대신 `_past_limit` 의 길로 간다.
 
 **저장소는 행에서 온다**(이슈 #170) — 모듈 상수 `REPO` 는 없다. 그 상수가
 있던 동안 claude-home 브랜치를 등록하면 워커가 EdgeSquare 에서 그 브랜치를
@@ -38,6 +39,7 @@ spec 이 갖고, 행의 `repo` 키가 그 spec 을 고른다. 정지도 저장�
 
 **짧은 점검으로 머지하는 저장소**(`[gate.quick]`, 이슈 #20121)는 큐를 세우지 않는다.
 빨강이면 진 시험을 머지 커밋과 base 에서 다시 돌아 이 요청 탓, base 탓, 흔들림으로 가른다(`_gate_quick`, 이슈 #20837).
+그 명령이 없는 저장소는 혼자 돈 게이트가 지면 한 번 더 줄을 세워 처음부터 다시 돈다(`_red_again`).
 """
 import contextlib
 import contextvars
@@ -89,6 +91,7 @@ import owner  # noqa: E402
 import pcrun  # noqa: E402
 import pcs  # noqa: E402
 import prompt_pieces  # noqa: E402
+import redfollow  # noqa: E402
 import scope  # noqa: E402
 import sessguard  # noqa: E402
 import tmpsweep  # noqa: E402
@@ -163,7 +166,7 @@ ROOM_WAIT_PREFIX = f"{WAIT_PREFIX} 자리 부족 — "      # 뒤는 `tmpsweep.r
 # 무거운 시험 한 줄(이슈 #20701)의 대기 글. 줄이 제 할 일을 하는 것이라 알리지 않는다(`_wait_held`).
 LINE_WAIT = f"{WAIT_PREFIX} 무거운 시험 줄에서 차례를 기다린다"
 LINE_BACK = f"{WAIT_PREFIX} 줄로 돌아갔다 — "            # 뒤는 불린 PC 에서 못 돈 까닭
-# 누구 탓인지 못 가린 빨강이 한 번 더 도는 대기 글(이슈 #20837). 워커가 스스로 푸는 것이라 알리지 않는다. 이미 섰는지는 이 글이 아니라
+# 누구 탓인지 못 가린 빨강이나 진 시험만 다시 돌 수 없는 저장소의 빨강이 한 번 더 도는 대기 글(이슈 #20837). 워커가 스스로 푸는 것이라 알리지 않는다. 이미 섰는지는 이 글이 아니라
 # 행의 `again` 칸이 든다 — 무거운 시험 줄에 서면 이 글은 `LINE_WAIT` 로 덮인다.
 AGAIN_WAIT = f"{WAIT_PREFIX} 다시 재기 1/1 — "
 # plan 의 skip evidence 머리(EdgeSquare `lines.ledger_evidence`). 이 머리로 시작하지 않는 skip 은 계약 밖이라 믿지 않는다.
@@ -247,24 +250,36 @@ def halt_meta_key(repo):
     return halt_key(repo) + ".meta"
 
 
-# 이번 프로세스에서 `_auto_release` 가 **실제로** 정지를 비운 행(큐 id). drain 은 이 표지가 있을 때만 메모리 정지를 푼다 —
+def green_key(repo):
+    """큐가 초록으로 잰 기준 브랜치 커밋(온전한 sha)을 적는 설정(이슈 #20837). 진 요청이 줄을 세울지를 이것으로 가른다(`_base_suspect`).
+    아무도 안 잰 트리를 올린 머지는 적지 않는다(`_put_green`) — 적으면 깨진 기준 브랜치 위에서 뒤의 요청이 하나씩 다 떨어진다."""
+    return f"merge.green.{repo}"
+
+
+# 이번 프로세스에서 `_lift_halt` 가 **실제로** 정지를 비운 행(큐 id). drain 은 이 표지가 있을 때만 메모리 정지를 푼다 —
 # DB 에 정지가 없다는 사실만으로 풀면 `_set_halt` 기록이 실패한 패스에서 red 를 낸 저장소가 남의 행을 민다(drain 머리 주석).
 # 개인 모드 drain 은 한 프로세스·한 스레드에서 행을 차례로 돌므로(`run_local` → `process`) 모듈 집합이면 된다.
 _AUTO_RELEASED = set()
 
-# 같은 이슈의 연속 빨강 상한(이슈 #1527) — meta 의 `reds` 가 이 값에 닿으면 수리 세션을 더 띄우지 않고 사람을 부른다.
-# `reds` 는 정지를 건 첫 빨강부터 센다. 수리 행이 빨강일 때마다 수리 세션이 다시 뜨면 무한히 돈다.
-# `[gate.quick]` 저장소는 이 요청 탓으로 가려진 빨강(`MINE_HEAD`)만 이만큼까지 센다(이슈 #20837, `_too_many`).
+# 같은 이슈의 요청이 제 탓으로 진 수(`OWN_HEADS`)의 상한(이슈 #1527·#20837) — 닿으면 보통 수리 세션을 더 띄우지 않는다(`_too_many`·`_past_limit`).
+# 수리 행이 빨강일 때마다 수리 세션이 다시 뜨면 무한히 돈다. 정지 기록의 `reds` 는 화면 글일 뿐 상한이 아니다.
 REPAIR_RED_LIMIT = 3
 # 까닭을 가리지 않고 같은 이슈의 요청이 이어 진 수의 상한 — 못 가린 빨강이나 충돌만 되풀이해도 수리 세션이 끝없이 뜨지 않게 막는다(이슈 #20837).
 STUCK_LIMIT = 6
 
-# `[gate.quick]` 저장소의 빨강 행 `detail` 끝에 붙는 표지(이슈 #20121) — 이 빨강은 큐를 세우지 않았다. 정지 집계
-# (`merge_halts.is_halt`)가 이 글로 알아본다.
+# 줄을 세우지 않은 빨강 행의 `detail` 끝에 붙는 표지(이슈 #20121·#20837). 정지 집계(`merge_halts.is_halt`)와 수리 지시문이 이 글로 알아본다.
 NO_HALT_TAIL = " · 큐는 계속 돈다"
+# 줄을 세운 빨강의 꼬리 — 뒤에 까닭(`_base_suspect`)이 붙는다. 설정 때문에만 선 것은 그 요청 탓의 표지를 지닌다.
+HALT_TAIL = " · 줄을 세운다: "
+HALT_BY_SETTING = "설정이 늘 세운다"
 # 머지 커밋에서 두 번 지고 base 에서는 안 져 이 요청 탓으로 가려낸 사유의 머리 — 세 번 상한(`_too_many`)과 수리 지시문이 이 글로 알아본다.
 # 옛 행의 `이 요청 탓: ` 은 머지 커밋에서 다시 재 보지 않은 것이라 일부러 안 맞는다(이슈 #20837).
 MINE_HEAD = "이 요청 탓(머지 커밋에서 두 번 졌다): "
+# 진 시험만 다시 도는 명령이 없는 저장소의 두 머리(`_red_again`, 이슈 #20837): 게이트를 두 번 돌아 다 졌는데 함께 진 시험이 없다, 설정대로 한
+# 번만 돌고 졌다. 상한(`_too_many`)은 `MINE_HEAD` 와 함께 세지만 「가려졌다」로 읽는 자리는 `MINE_HEAD` 뿐이다.
+TWICE_HEAD = "두 판에서 다 졌다: "
+ONCE_HEAD = "한 판만 돌고 졌다: "
+OWN_HEADS = (MINE_HEAD, TWICE_HEAD, ONCE_HEAD)
 # 한 번 다시 서고도 누구 탓인지 못 가린 사유의 머리.
 UNSURE_HEAD = "가리지 못했다(다시 재기 1번 뒤): "
 QUICK_WHAT = "짧은 점검"          # 짧은 점검을 부르는 이름 — 도는 행 `detail` 의 머리라 화면이 시한을 고를 때 읽는다(`running_limit`)
@@ -914,7 +929,8 @@ def run_deploy(spec):
     argv = [os.path.join(cwd, cmd[0])] + cmd[1:]
     try:
         p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+                           encoding="utf-8", errors="replace", timeout=timeout,
+                           **({"env": {**os.environ, **spec["env"]}} if spec.get("env") else {}))
     except subprocess.TimeoutExpired as e:
         out, err = (_said(x) for x in (e.stdout, e.stderr))
         ends = [f"{name} {x.splitlines()[-1][:n]}" for name, x, n in (("끝 줄:", out, 70), ("stderr:", err, 30)) if x]
@@ -1001,7 +1017,7 @@ def run_push(spec):
     return p.returncode, text[-600:]
 
 
-def _deploy_after_drain(conn, merged, out, lock=None):
+def _deploy_after_drain(conn, merged, out, lock=None, at=None):
     """이번 패스에서 머지된 저장소마다 **한 번** 배포한다(이슈 #705) → `[(저장소, spec, 행들, rc, 출력 꼬리), …]`.
 
     `merged` 는 `{repo: [row, ...]}` — 성공한 행만 담긴다.
@@ -1054,6 +1070,9 @@ def _deploy_after_drain(conn, merged, out, lock=None):
     그쪽은 체크아웃을 옮기기 앞에 이미 쥔 배포 락을 `lock` 으로 준다. 첫 배포가 쓰고 놓으며, 다음 저장소는 새로 쥔다.
     배포를 했으면 결과가 무엇이든 끝에 작업자의 워커를 깨운다(`mergehome.wake_after_deploy`).
 
+    `at` 은 기준 브랜치의 끝이 아닌 커밋을 놓을 저장소다(`{저장소: 그 커밋을 꺼낸 클론의 명세}`, `deployhold.pass_end`). 거기서 같은 명령을 친다.
+    락을 기다리는 사이 더 새것이 배포됐으면(손 배포) 치지 않고 돌려주는 목록에도 안 넣는다 — 행이 멈춤 칸에 남아 다음 패스가 다시 본다.
+
     관제소 배포가 되돌려졌으면(`DEPLOY_ROLLED_BACK`) 로그와 알림이 그렇게 말한다. 콘솔은 앞 배포로 떠 있고, 손으로 다시 배포할
     일이 아니라 수리 이슈(`_fix_after_deploy`)가 맡는다."""
     done, ran = [], False
@@ -1065,25 +1084,35 @@ def _deploy_after_drain(conn, merged, out, lock=None):
             mergehome.ready(conn, repo, [r["id"] for r in rows], "deploy")
             out.setdefault("deploy", {})[repo] = {"asked": mergehome.HUB_WORD}
             continue
+        src = (at or {}).get(repo) or spec
+        sha = src.get("at", "")
         held, lock = lock or _wait_deploy_lock(fcntl.LOCK_EX, DEPLOY_LOCK_WAIT_SEC), None       # 받은 락은 한 번 쓰고 놓는다
         if held is None:
             rc, tail = 1, (f"배포 락({DEPLOY_LOCK_NAME})을 {DEPLOY_LOCK_WAIT_SEC}초 안에 못 잡았다 — "
                            "배포하지 않았다")
+        elif sha and deployhold.newer(spec, sha):
+            held.close()
+            deployhold.drop(src)
+            out.setdefault("deploy", {}).setdefault(repo, {})["skipped"] = f"그 사이 {sha[:9]} 보다 새것이 배포됐다"
+            continue
         else:
-            held, ran = tell_deploy(held, spec["path"]), True
+            held, ran = tell_deploy(held, src["path"]), True
             try:
-                rc, tail = run_deploy(spec)
+                rc, tail = run_deploy(src)
                 _touch_deploy_stamp()
             finally:
                 held.close()
-        out.setdefault("deploy", {})[repo] = {"rc": rc, "tail": tail[-200:]}
+        if sha:
+            deployhold.drop(src)
+            spec, tail = {**spec, "at": sha}, tail.replace(src["path"], spec["path"])       # 「고치기:」 줄이 지운 자리를 가리키지 않게
+        out.setdefault("deploy", {})[repo] = {"rc": rc, "tail": tail[-200:], **({"at": sha} if sha else {})}
         done.append((repo, spec, rows, rc, tail))
         back = rc == DEPLOY_ROLLED_BACK and repo == mainfix.REPO_KEY
         head = "[배포]" if rc == 0 else "[배포 되돌림]" if back else "[배포 실패]"
         # **머지된 행 전부의 이슈에 적는다** — #703 의 발견 경로가 그물이
         # 아니라 사용자 질문이었다. 이슈 소유자가 자기 이슈에서 "내 머지가
         # 라이브에 올라갔나" 를 읽을 수 있어야 그물이다.
-        last = _deploy_headline(rc, tail)
+        last = _deploy_headline(rc, tail) + (f" · {sha[:9]} 까지, 그 뒤의 머지는 전체 시험을 기다린다" if sha else "")
         for row in rows:
             _log(conn, row["issue_id"], f"{head} {repo} — rc={rc} · {last}")
         if rc == 0:
@@ -1105,7 +1134,7 @@ def _deploy_after_drain(conn, merged, out, lock=None):
         _notify(rows[-1], "배포 실패",
                 _with_tail(f"{repo} 머지 {len(rows)}건({_merged_issue_refs(rows)})"
                            f"은 됐지만 상주 사본 반영이 rc={rc} 로 실패했다 — "
-                           f"큐는 안 세웠다. 직접: bin/deploy-console · ", tail),
+                           f"큐는 안 세웠다. 직접{'(재지 않은 머지까지 나간다)' if sha else ''}: bin/deploy-console · ", tail),
                 kind="blocked", about="", gist=f"{repo} 머지는 됐지만 배포 반영이 실패했다")
     if ran:                                             # 배포 락을 다 놓은 뒤다 — 다음 저장소의 배포 앞에 깨우면 워커가 도로 나간다
         mergehome.wake_after_deploy()
@@ -1126,7 +1155,7 @@ def _fix_after_deploy(conn, deployed, out):
         if repo != mainfix.REPO_KEY or rc not in (0, DEPLOY_ROLLED_BACK):
             continue
         try:
-            sha = _git(spec["path"], "rev-parse", "HEAD")[1].strip()
+            sha = spec.get("at") or _git(spec["path"], "rev-parse", "HEAD")[1].strip()
             state = os.path.expanduser(mainfix.DEFAULT_STATE)
             if rc == 0:
                 issue = mainfix.settle("deploy", f"콘솔 배포가 지났다 — {sha[:12]}", state_path=state)
@@ -1671,20 +1700,20 @@ def drain(limit=50, repo=None):
                 # 못 한 예외)는 아래 else 로 떨어져 failed 로 센다.
                 elif verdict == "ok":
                     done.insert(0, row)
-                    if halted[repo] and row["id"] in _AUTO_RELEASED:
-                        # 정지를 건 이슈의 행이 초록으로 머지돼 `_auto_release` 가 정지를 실제로 비웠다. 이번 패스에
-                        # 건너뛴 그 저장소 행을 다시 집는다(설계 6장 「같은 패스가 나머지를」). DB 를 다시 읽어 정지가
-                        # 없다는 것만으로는 풀지 않는다 — 정지 기록이 실패한 패스면 그 「없음」 은 해제가 아니다.
-                        _AUTO_RELEASED.discard(row["id"])
-                        halted[repo], halt_issue[repo] = "", None
-                        held.difference_update(halt_skipped.pop(repo, []))
-                        if repo in skipped_repos:
-                            skipped_repos.remove(repo)
-                        out.setdefault("released", []).append(repo)
                 else:
                     # conflict · contention(이슈 #551 — 경합, 큐는 안 세운다)
                     # · failed · error — 그 항목만 실패로 세고 다음으로 간다.
                     out["failed"] += 1
+                if halted[repo] and row["id"] in _AUTO_RELEASED:
+                    # 정지를 건 이슈의 행이 초록으로 머지됐거나 기준 브랜치의 의심이 걷혀(이슈 #20837) `_lift_halt` 가 정지를 실제로
+                    # 비웠다. 이번 패스에 건너뛴 그 저장소 행을 다시 집는다(설계 6장 「같은 패스가 나머지를」). DB 를 다시 읽어 정지가
+                    # 없다는 것만으로는 풀지 않는다 — 정지 기록이 실패한 패스면 그 「없음」 은 해제가 아니다.
+                    _AUTO_RELEASED.discard(row["id"])
+                    halted[repo], halt_issue[repo] = "", None
+                    held.difference_update(halt_skipped.pop(repo, []))
+                    if repo in skipped_repos:
+                        skipped_repos.remove(repo)
+                    out.setdefault("released", []).append(repo)
                 if done:
                     out["merged"] += len(done)
                     merged_all.setdefault(repo, []).extend(done)
@@ -1703,7 +1732,8 @@ def drain(limit=50, repo=None):
             try:
                 # 끝을 모르는 머지가 있으면 체크아웃을 못 믿는다 — 막아 둔 것을 풀지 않고 다음 패스로 둔다(이번 패스에 머지된 것도 없다)
                 sure = repo not in blocked and "uncertain_error" not in out
-                deployed = _deploy_after_drain(conn, deployhold.pass_end(conn, merged_rows, out, repo) if sure else merged_rows, out)
+                todo, at = deployhold.pass_end(conn, merged_rows, out, repo) if sure else (merged_rows, {})
+                deployed = _deploy_after_drain(conn, todo, out, **({"at": at} if at else {}))
                 deployhold.done(conn, deployed)
             except Exception as e:  # noqa: BLE001 — 배포가 머지 보고를 먹으면 안 된다
                 out["deploy_error"] = f"{e.__class__.__name__}: {e}"[:200]
@@ -1838,8 +1868,8 @@ def _fail_crashed_row(conn, row, summary):
     """예외로 죽은 항목을 failed 로 내리고 사람에게 알린다.
 
     `failed` 로 내리는 이유: `running` 으로 두면 reaper 가 30분 뒤 `approved`
-    로 되살려 같은 예외를 영원히 반복한다. `failed` 는 사람의 재시도 버튼이
-    유일한 출구라 반복이 끊긴다(spec §3 의 상태 모델 그대로다).
+    로 되살려 같은 예외를 영원히 반복한다. `failed` 에서 나가는 길은 사람의 재시도와
+    5분 점검의 한 번뿐인 다시 줄 세우기(`redfollow`, 이슈 #20837)라 반복이 끊긴다.
 
     **정지(halt)는 걸지 않는다** — 지속 정지는 "develop 조합 자체가 의심"
     이라는 게이트 red 전용 신호다(사용자 결정 축 4). 한 항목의 예외로 큐
@@ -1847,7 +1877,7 @@ def _fail_crashed_row(conn, row, summary):
     되살린다. 그 항목만 실패로 내리고 큐는 계속 간다."""
     note = _note(row, "머지 처리 오류", f"{summary} — 큐는 다음 항목으로 계속한다",
                  about="", gist="머지 처리 중 예상 못 한 오류 — 이 건은 실패로 내렸다")
-    owed = _mark(conn, row["id"], "failed", f"예상 못 한 오류 — {summary}", note=note)
+    owed = _mark(conn, row["id"], "failed", f"{CRASH_HEAD}{summary}", note=note)
     _log(conn, row["issue_id"],
          f'[머지 실패] {row["branch"]} — 워커 예상 못 한 오류: {summary[:120]}')
     note(owed=owed)
@@ -1875,25 +1905,35 @@ def _set_halt(conn, row, summary, what=GATE_HALT):
     **그 행의 저장소만 세운다**(이슈 #170) — 키가 `halt_key(repo)` 다."""
     when = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     text = (f'{when} · 큐 {row["id"]} #{row["issue_id"]} {row["branch"]} {what} — '
-            f'{(summary or "")[:200]}')
+            f'{_halt_brief(summary or "")}')
     repo = _repo_key(row)
-    # **정지를 건 이슈를 구조로 남긴다**(이슈 #1527, 설계 6장) — 자동 해제(`_auto_release`)와 연속 빨강
-    # 상한이 읽는다. 이미 같은 이슈로 서 있으면 `reds` 만 올리고 원래 빨강 행(큐 id·브랜치)은 처음 것 그대로 둔다 —
+    # **정지를 건 이슈와 종류를 구조로 남긴다**(이슈 #1527, 설계 6장) — 정지를 푸는 자리(`_lift_halt`·`_halt_stays`)와 화면이
+    # 읽는다. 이미 같은 이슈로 서 있으면 `reds` 만 올리고 원래 빨강 행(큐 id·브랜치)은 처음 것 그대로 둔다 —
     # 해제 알림이 그 행이 아직 failed 인지 말한다. → 이번 `reds`, 기록 실패면 None(부른 쪽은 지금처럼 수리 세션을 띄운다).
     prev = _halt_meta(conn, repo) if _halt_reason(conn, repo) else None
-    try:
-        tracker.setting_set(conn, halt_key(repo), text)
-    except sqlite3.Error:
-        return None  # 기록 실패로 머지 결과까지 뒤집지 않는다 — 다음 red 가 다시 적는다
-    if prev is not None and prev["issue"] == row["issue_id"]:
-        meta = dict(prev, reds=prev["reds"] + 1)
+    same = prev is not None and prev["issue"] == row["issue_id"]
+    # 같은 이슈의 게이트 빨강은 따라 받기 충돌로 선 정지를 덮지 않는다 — 덮으면 충돌이 남았는데 그다음 빨강이 정지를 푼다(이슈 #20837)
+    keep = same and what == GATE_HALT and _halt_kind(conn, repo) == SYNC_HALT
+    if not keep:
+        try:
+            tracker.setting_set(conn, halt_key(repo), text)
+        except sqlite3.Error:
+            return None  # 기록 실패로 머지 결과까지 뒤집지 않는다 — 다음 red 가 다시 적는다
+    if same:
+        meta = dict(prev, reds=prev["reds"] + 1, what=SYNC_HALT if keep else what)
     else:
-        meta = {"issue": row["issue_id"], "row": row["id"], "branch": row["branch"], "reds": 1}
+        meta = {"issue": row["issue_id"], "row": row["id"], "branch": row["branch"], "reds": 1, "what": what}
     try:
         tracker.setting_set(conn, halt_meta_key(repo), json.dumps(meta, ensure_ascii=False))
     except sqlite3.Error:
         return None
     return meta["reds"]
+
+
+def _halt_brief(summary):
+    """정지 글에 싣는 요약 — 200자에서 자르되 줄을 세운 까닭(`HALT_TAIL` 뒤)은 남긴다. 진 시험이 많으면 까닭이 먼저 잘려 나갔다."""
+    head, tail, why = summary.rpartition(HALT_TAIL)
+    return head[:max(0, 200 - len(tail + why))] + tail + why if tail else summary[:200]
 
 
 def _halt_meta(conn, repo):
@@ -1912,12 +1952,38 @@ def _halt_meta(conn, repo):
     return dict(meta, branch=str(meta.get("branch") or "?"))
 
 
+def _halt_kind(conn, repo):
+    """그 저장소를 세운 것(`GATE_HALT`·`SYNC_HALT`), 안 섰으면 빈 글. 종류를 안 적은 옛 기록은 정지 글로 읽는다."""
+    reason = _halt_reason(conn, repo)
+    if not reason:
+        return ""
+    return (_halt_meta(conn, repo) or {}).get("what") or (SYNC_HALT if f" {SYNC_HALT} — " in reason else GATE_HALT)
+
+
 def _halt_issue(conn, repo):
     """그 저장소의 정지를 건 이슈 번호 — 정지 중이 아니거나 모르면 None(`_halt_meta`)."""
     if not _halt_reason(conn, repo):
         return None
     meta = _halt_meta(conn, repo)
     return meta["issue"] if meta else None
+
+
+def _lift_halt(conn, row):
+    """이 행의 이슈가 건 정지를 비운다 → 비운 정지의 기록(meta), 그 이슈의 정지가 아니거나 못 비웠으면 None. drain 의 메모리 정지도 풀리게
+    표지를 남긴다(`_AUTO_RELEASED`)."""
+    repo = _repo_key(row)
+    # 게이트가 도는 사이 사람이 풀었거나 다른 이슈가 다시 세웠을 수 있다 — 지금도 이 이슈의 정지일 때만 푼다
+    if _halt_issue(conn, repo) != row["issue_id"]:
+        return None
+    meta = _halt_meta(conn, repo)
+    try:
+        tracker.setting_set(conn, halt_key(repo), "")
+        tracker.setting_set(conn, halt_meta_key(repo), "")
+    except sqlite3.Error as e:
+        print(f"[merge_worker] 정지를 자동 해제하지 못했다(큐 {row['id']}): {e}", file=sys.stderr, flush=True)
+        return None
+    _AUTO_RELEASED.add(row["id"])
+    return meta
 
 
 def _auto_release(conn, row, summary):
@@ -1928,18 +1994,9 @@ def _auto_release(conn, row, summary):
     들었으니 「base 자체가 빨강인가, 조합이 빨강인가」 가 초록 하나로 둘 다 답해진다 — #113 이 사람에게 맡긴 판단이다.
     해제는 이슈에 묶여 원래 빨강 브랜치는 고쳐지지 않은 채 남을 수 있다. 그래서 알림에 원래 빨강 행의 지금 상태를 적는다.
     `summary` 는 그 행의 게이트 요약이다(로그 몫)."""
-    repo = _repo_key(row)
-    # 게이트가 도는 사이 사람이 풀었거나 다른 이슈가 다시 세웠을 수 있다 — 지금도 이 이슈의 정지일 때만 푼다
-    if _halt_issue(conn, repo) != row["issue_id"]:
+    meta = _lift_halt(conn, row)
+    if meta is None:
         return
-    meta = _halt_meta(conn, repo)
-    try:
-        tracker.setting_set(conn, halt_key(repo), "")
-        tracker.setting_set(conn, halt_meta_key(repo), "")
-    except sqlite3.Error as e:
-        print(f"[merge_worker] 정지를 자동 해제하지 못했다(큐 {row['id']}): {e}", file=sys.stderr, flush=True)
-        return
-    _AUTO_RELEASED.add(row["id"])
     try:
         orig = tracker.merge_req(conn, meta["row"])
     except sqlite3.Error:
@@ -2819,7 +2876,7 @@ def _record_flaky(conn, row, flaky):
         for lane, test in flaky:
             tracker.merge_flaky_add(conn, row["id"], repo, lane, test)
         since = _flaky_since()
-        for test in dict.fromkeys(t for _l, t in flaky):
+        for test in dict.fromkeys(t for _l, t in flaky if gatefail.is_test(t)):      # 레인 하나나 「못 읽음」을 고치라는 이슈는 맡을 사람이 없다
             iid = _raise_flaky_issue(conn, row, repo, test, since)
             if iid:
                 raised.append(iid)
@@ -3760,8 +3817,9 @@ def _couple(spec, temp, base, chain, riders):
 
 def run_gate(spec, branch, base, rid, msg=None, *, merged_base=False, riders=(), pc=""):
     """base 끝에서 최종 머지 커밋 M 을 미리 만들어 그 저장소의 게이트를 돌린다.
-    (초록?, 요약, 게이트 기록) — 기록은 초록일 때만 `{"merge": M, "base": 게이트한 base 끝,
-    "branch": 게이트한 브랜치 끝}` 이고 그 밖은 None 이다. 게이트가 재실행으로 넘긴 테스트가 있으면 기록에
+    (초록?, 요약, 게이트 기록) — 기록은 초록이면 `{"merge": M, "base": 게이트한 base 끝,
+    "branch": 게이트한 브랜치 끝}` 이고, 판정한 출력이 있는 빨강이면 거기에 게이트 출력 `"text"` 가 더 든다(부르는 쪽이 진 시험을
+    읽는다, 이슈 #20121·#20837). 그 밖은 None 이다. 게이트가 재실행으로 넘긴 테스트가 있으면 기록에
     `"flaky": [(레인, 테스트)…]` 가 붙는다(이슈 #1322).
 
     게이트 명령·게이트를 돌릴 워크트리 내 상대 경로·초록의 판정 기준은 전부
@@ -3810,11 +3868,8 @@ def run_gate(spec, branch, base, rid, msg=None, *, merged_base=False, riders=(),
 
     **태운 요청 `riders`(`Rider` 들)가 있으면** M 위에 그 브랜치들을 차례로 합친 사슬의 끝에서 트리 기록과 게이트를 한 번 돈다(`_couple`).
     기록의 `"merge"` 는 사슬의 끝이고 `"chain"`(요청마다 `{"rid", "branch", "tip", "base", "merge"}`, 앞장이 처음)과 `"dropped"`(빠진 요청
-    번호)가 더 든다. 빨강에도 이 둘만 든 기록을 준다. 사슬이 둘 이상이면 브랜치가 움직였는지는 여기서 안 본다 — 어느 요청이 움직였나를
+    번호)가 더 든다. 판정한 출력이 없는 빨강에도 이 둘은 준다. 사슬이 둘 이상이면 브랜치가 움직였는지는 여기서 안 본다 — 어느 요청이 움직였나를
     가려 적어야 해서 `process` 몫이다(`_bundle_moved`).
-
-    **명세 사본에 `red_record` 표지가 있으면**(`_gate_copy`, 이슈 #20121) 빨강에도 기록을 준다 — 잰 세 sha 와 게이트 출력
-    `"text"`. 부르는 쪽이 빨강을 base 와 견줘 이 M 을 올릴 수 있다. 표지가 없으면 빨강의 기록은 None 이다.
 
     `pc` 는 그 브랜치가 있는 작업자다(`_pc_kw`, 이슈 #20676). 비면 관제소다. 이 PC 가 아니면 거기서 받아 둔 끝을 읽는다."""
     repo_path, ref = spec["path"], _ref({"branch": branch, "pc": pc}, True)
@@ -3833,15 +3888,11 @@ def run_gate(spec, branch, base, rid, msg=None, *, merged_base=False, riders=(),
     try:
         rc, _o, err = _git(repo_path, "worktree", "add", "--detach", temp,
                            base_tip)
-        if rc == 124:
-            # **시간 초과는 보류다**(이슈 #1980) — 기계 부하(load 98)로 큰 저장소 체크아웃이
-            # `GIT_TIMEOUT_SEC` 을 넘긴 것이지 브랜치 결함이 아니다. 접두 없이 내면 빨강으로 읽혀
-            # 저장소 큐가 정지한다. 세 번 연속이면 process 가 경합으로 내린다(`HOLD_LIMIT`).
-            return False, f"보류: 게이트용 워크트리를 못 만들었다: {err[:200]}", None
         if rc != 0:
-            # 큐가 서지 않는 저장소(이슈 #20121)에서 빨강으로 내면 줄의 요청마다 수리 세션이 뜬다 — 기계 사정이라 보류다.
-            hold = "보류: " if spec.get("red_record") else ""
-            return False, f"{hold}게이트용 워크트리를 못 만들었다: {err[:200]}", None
+            # **까닭이 무엇이든 보류다**(이슈 #1980·#20837) — 부하로 체크아웃이 `GIT_TIMEOUT_SEC` 을 넘겼거나 디스크가 찬 기계
+            # 사정이지 브랜치 결함이 아니다. 접두 없이 내면 빨강으로 읽혀 줄의 요청마다 수리 세션이 뜬다. 세 번 연속이면
+            # process 가 경합으로 내린다(`HOLD_LIMIT`).
+            return False, f"보류: 게이트용 워크트리를 못 만들었다: {err[:200]}", None
 
         # **최종 머지와 같은 재시도 경로를 탄다**(이슈 #551). 게이트
         # 워크트리도 저장소의 `.git` 아래 index 를 갖고, 그 위를 statusline·
@@ -3937,11 +3988,10 @@ def run_gate(spec, branch, base, rid, msg=None, *, merged_base=False, riders=(),
                 parsed = gate_stages.StageParser(profile)
             _progress_gate_end(rid, parsed, ok)
         if not ok:
-            if not spec.get("red_record") or state["judged"] is None:      # 판정한 출력이 없으면(시한, 명령 없음) 견줄 이름도 없다
-                return False, summary, extra or None
             rc, merge_sha, _e = _git(temp, "rev-parse", "HEAD")
-            return False, summary, {"merge": merge_sha, "base": base_tip, "branch": branch_tip,
-                                    "text": state["judged"][1]} if rc == 0 and merge_sha else None
+            if state["judged"] is None or rc != 0 or not merge_sha:        # 판정한 출력이 없으면(시한, 명령 없음) 견줄 이름도 없다
+                return False, summary, extra or None
+            return False, summary, {"merge": merge_sha, "base": base_tip, "branch": branch_tip, "text": state["judged"][1], **extra}
         rc, merge_sha, err = _git(temp, "rev-parse", "HEAD")
         if rc != 0 or not merge_sha:
             return False, f"게이트는 초록인데 머지 커밋 SHA 를 못 읽었다: {err[:200]}", None
@@ -3963,7 +4013,8 @@ SKIP_CHECK_HITS_MAX = 5        # 생략 점검 빨강 요약에 싣는 줄 상�
 
 
 def run_skip_check(spec, branch, rid=None, *, pc=""):
-    """게이트 생략 갈래의 짧은 점검(이슈 #2285) → (초록?, 요약, 잰 브랜치 끝 sha 또는 None).
+    """게이트 생략 갈래의 짧은 점검(이슈 #2285) → (초록?, 요약, 셋째). 셋째는 초록이면 잰 브랜치 끝 sha,
+    빨강이면 `{"branch": 그 끝, "text": 점검의 출력(못 돌렸으면 빈 글)}`, 보류면 None 이다.
 
     브랜치가 base 를 이미 담으면(`base_is_merged`) 게이트를 통째로 건너뛴다 — 큐 2015 는 등록 초록 문구가 pytest
     뿐이었는데 그 트리의 pubgate 고객사 적중이 그대로 main 에 들어갔다. 그래서 선언(`spec["skip_check"]`)이 있는
@@ -3997,7 +4048,7 @@ def run_skip_check(spec, branch, rid=None, *, pc=""):
             return False, f'보류: 생략 점검 타임아웃({sc["timeout"]}초)', None
         except OSError as e:
             return False, (f'생략 점검 빨강 — 점검 명령을 못 돌렸다: {" ".join(argv)} '
-                           f'(cwd {sc.get("cwd") or "."}) — {e.__class__.__name__}: {e}'), None
+                           f'(cwd {sc.get("cwd") or "."}) — {e.__class__.__name__}: {e}'), {"branch": tip, "text": ""}
         text = (p.stdout or "") + (p.stderr or "")
         _save_gate_log(rid, text)                      # 판정 **전에**, 판정과 무관하게
         ok, verdict = gate_verdict({"gate_marks": tuple(sc["marks"])}, text, p.returncode)
@@ -4006,7 +4057,7 @@ def run_skip_check(spec, branch, rid=None, *, pc=""):
         # 적중 자리(파일:줄)와 진 시험 이름을 요약에 싣는다 — 수리 세션과 사람이 실패 사유만 읽고 찾게.
         hits = [ln.strip() for word in ("적중", " 진 테스트 · ")
                 for ln in [x for x in text.splitlines() if word in x][:SKIP_CHECK_HITS_MAX]]
-        return False, "생략 점검 빨강 — " + " · ".join([verdict, *hits]), None
+        return False, "생략 점검 빨강 — " + " · ".join([verdict, *hits]), {"branch": tip, "text": text}
     finally:
         _cleanup_temp_worktree(repo_path, temp)
 
@@ -4014,11 +4065,10 @@ def run_skip_check(spec, branch, rid=None, *, pc=""):
 # ── 짧은 점검으로 머지하는 저장소(`[gate.quick]`, 이슈 #20121) ─────────────────────────
 
 def _gate_copy(spec, cmd, marks, timeout, *, light=False):
-    """`run_gate` 에 넘길 명세 사본 — 돌릴 명령과 그 마크, 시한만 바꾼다. `red_record` 는 빨강에도 잰 기록을 달라는 표지,
-    `late_holds` 는 시한 초과를 `보류:` 로 내라는 표지다. `quick` 을 떼어야 시한에 다시 돌기 몫이 안 얹힌다.
+    """`run_gate` 에 넘길 명세 사본 — 돌릴 명령과 그 마크, 시한만 바꾼다. `late_holds` 는 시한 초과를 `보류:` 로 내라는 표지다. `quick` 을 떼어야 시한에 다시 돌기 몫이 안 얹힌다.
     `light` 는 짧은 점검이다 — 줄에 서지 않고 `heavy.lock` 도 쥐지 않으며, `remote` 를 떼어 타워에서만 돈다(전체 시험만
     원격으로 간다, 이슈 #20228 판 3)."""
-    out = dict(spec, gate=list(cmd), gate_marks=tuple(marks), gate_timeout=timeout, red_record=True, late_holds=True, light=light)
+    out = dict(spec, gate=list(cmd), gate_marks=tuple(marks), gate_timeout=timeout, late_holds=True, light=light)
     del out["quick"]
     if light:
         out.pop("remote", None)
@@ -4159,8 +4209,71 @@ def _gate_quick(conn, rid, row, spec, msg):
         _guard(conn)                                   # 집이 옮겨졌으면 이 행은 새 집의 것이다 — 거기서 다시 설 기회를 쓰지 않는다
         # 칸을 먼저 적고 행을 돌린다 — 거꾸로면 그 사이에 죽었을 때 다시 선 줄을 몰라 끝없이 돈다
         tests = list(dict.fromkeys([*red.theirs, *shaky, *red.blind]))
-        tracker.merge_req_set_again(conn, rid, json.dumps({"why": unsure, "tests": tests}, ensure_ascii=False))
+        tracker.merge_req_set_again(conn, rid, json.dumps({"why": unsure, "tests": tests, "at": tracker._now()}, ensure_ascii=False))
         return False, AGAIN_WAIT + unsure, None, ""
+
+
+def _runs(row):
+    """`again` 칸의 두 판 → `(앞 판에서 진 시험, 이번 판에서 진 시험)`, 저마다 `[(레인, 이름)…]`. 다시 안 섰거나 아직 다시 안 졌으면 그쪽은 빈 목록이다."""
+    cell = tracker.merge_req_again(row)
+    return tuple([(str(lane), str(name)) for lane, name in cell.get(k) or ()] for k in ("tests", "last"))
+
+
+def _twice(row):
+    """두 판에서 함께 진 시험 `[(레인, 이름)…]`. 이름을 못 읽은 것과 레인이 통째로 진 것은 같은 시험이라는 증거가 아니다."""
+    first, last = _runs(row)
+    return [t for t in first if t in last and gatefail.is_test(t[1])]
+
+
+def _went_back(row):
+    """진 뒤 다시 줄을 섰던 요청인가 — `again` 칸이 찼나로 본다. 깨진 칸을 빈 칸으로 읽으면 끝없이 돈다. 한 판만 돌고 적은 칸(`once`)은 아니다."""
+    return bool(row["again"]) and not tracker.merge_req_again(row).get("once")
+
+
+def _passed(row, tip):
+    """다시 돈 판이 `tip` 에서 초록일 때 앞 판에서 져 놓고 통과한 시험. 적어 둔 끝과 다르면 그새 브랜치를 고친 것이라 흔들림이 아니다."""
+    if not _went_back(row):
+        return []
+    was = tracker.merge_req_again(row).get("tip")
+    return [] if was and was != tip else _runs(row)[0]
+
+
+def _red_again_on(conn):
+    """설정 `gate.red_again` 이 켬인가 — 못 읽으면 공장값(켬)이다."""
+    import defaults
+    try:
+        return defaults.get(conn, "gate.red_again") == "on"
+    except sqlite3.Error:
+        return True
+
+
+def _red_again(conn, rid, row, summary, text, skipped, tip):
+    """진 시험만 다시 도는 명령이 없는 저장소에서 혼자 돈 게이트가 졌다(이슈 #20837) → (수리에 넘길 행, 요약).
+
+    처음이면 `again` 칸을 적고 `AGAIN_WAIT` 로 시작하는 요약을 준다. 부른 쪽이 줄로 돌려보낸다. 이미 다시 섰으면 이번 판의 시험을 칸에 더하고
+    두 판을 견준 표지를 요약에 붙인다. 설정이 끔이면 다시 서지 않지만 진 시험은 칸에 적는다(`once`) — 다른 이슈의 빨강이 같은 시험인지
+    `_base_suspect` 가 이 칸으로 견준다. `text` 는 진 판의 출력(없으면 None), `skipped` 는 생략 점검의 빨강인가, `tip` 은 진 판이 게이트한
+    브랜치 끝(모르면 None)이다."""
+    tests = gatefail.failed(text)
+    _guard(conn)                                       # 집이 옮겨졌으면 이 행은 새 집의 것이다 — 거기서 다시 설 기회를 쓰지 않는다
+    if not _went_back(row):
+        cell = {"why": "게이트가 졌다", "tests": tests, "at": tracker._now(), **({"skip": True} if skipped else {}),
+                **({"tip": tip} if tip else {})}
+        if not _red_again_on(conn):
+            row = dict(row, again=json.dumps(dict(cell, why="한 판만 돌았다", once=True), ensure_ascii=False))
+            with contextlib.suppress(sqlite3.Error):   # 못 적어도 진 것은 진 것이다
+                tracker.merge_req_set_again(conn, rid, row["again"])
+            return row, f"{summary} — {ONCE_HEAD}{_names(tests)}"
+        # 칸을 먼저 적고 행을 돌린다 — 거꾸로면 그 사이에 죽었을 때 다시 선 줄을 몰라 끝없이 돈다
+        tracker.merge_req_set_again(conn, rid, json.dumps(cell, ensure_ascii=False))
+        return row, f"{AGAIN_WAIT}앞 판에서 진 시험: {_names(tests)}"
+    cell = dict(tracker.merge_req_again(row), last=tests)
+    row = dict(row, again=json.dumps(cell, ensure_ascii=False))
+    with contextlib.suppress(sqlite3.Error):           # 못 적어도 진 것은 진 것이다
+        tracker.merge_req_set_again(conn, rid, row["again"])
+    both = _twice(row)
+    return row, f"{summary} — " + (MINE_HEAD + _names(both) if both else
+                                   f"{TWICE_HEAD}{_names(_runs(row)[0] or [gatefail.UNREAD])} / {_names(tests)}")
 
 
 def _full_after(conn, row, spec):
@@ -4554,6 +4667,11 @@ def _settle_riders(conn, payload):
 
 # 죽은 머지를 잰 결과 — 브랜치 끝이 base 에 없다.
 LATE_FAILED_WHY = "실행기가 머지 도중 멈췄다 — base 에 머지가 없다. 다시 등록하라"
+CRASH_HEAD, TIMEOUT_HEAD = "예상 못 한 오류 — ", "merge 타임아웃 — "
+# 게이트의 판정도 충돌도 아닌 실패의 머리(이슈 #20837) — 브랜치에 고칠 것이 없을 수 있어 5분 점검이 먼저 한 번 다시 줄에 세우고(`redfollow`),
+# 수리 지시문은 「게이트가 졌고 큐가 섰다」고 말하지 않는다
+RELEASED_HEAD = "확인 불가를 사람이 풀었다"
+TROUBLE_HEADS = (CRASH_HEAD, TIMEOUT_HEAD, "실행기가 머지 도중 멈췄다", RELEASED_HEAD)
 
 
 LATE_AGAIN_WHY = "워커가 관제소와 끊기거나 멈춰 올리지 못했다 — 다시 돈다"
@@ -4696,7 +4814,7 @@ def clear_uncertain(conn, rid):
 
 def _release_uncertain(conn, rid, row, mine):
     """잴 수 없는 확인 불가를 사람의 말대로 푼다 → (풀었나, 한 줄). `row` 는 누른 요청, `mine` 은 그 일들이다."""
-    why = "확인 불가를 사람이 풀었다"
+    why = RELEASED_HEAD
     # **요청을 먼저 내리고 일을 닫는다**(이슈 #20701) — 여기는 저장소 락이 없다. 일부터 닫으면 그 사이에 도는 워커가 「일은 끝났는데
     # `running` 인 요청」으로 보고 대기로 되살린다(`reap_lost_running`). 한 묶음이던 요청도 머지됐는지 모르기는 같아 함께 내린다.
     marked = tracker.merge_req_mark_if(conn, rid, ("running",), "failed", why)
@@ -4748,7 +4866,8 @@ def _coord_after(rid, verdict, summary):
 def _process(rid, prev_detail=_UNSET):
     """한 항목을 끝까지 처리한다. (ok, 요약, verdict).
 
-    verdict 로 큐 진행을 가른다 — "conflict" 는 다음으로, "gate_red" 와
+    verdict 로 큐 진행을 가른다 — "conflict" 는 다음으로, "gate_red"(기준 브랜치가
+    의심되는 빨강, 이슈 #20837 — 의심이 없는 빨강은 "failed" 로 다음으로 간다)와
     "sync_conflict"(포크가 원 저장소를 따라 받다 충돌, 이슈 #2420)는 정지,
     "contention"(이슈 #551 — index.lock·더티 트리 경합, 충돌 아님)은 conflict
     처럼 다음으로 가되 수리 세션 없이 재등록만 청하고,
@@ -4896,8 +5015,9 @@ def _process(rid, prev_detail=_UNSET):
                 gate_ran = False
         # **생략 갈래도 선언한 점검은 큐가 직접 돈다**(이슈 #2285) — 큐 2015 는 브랜치가 base 를 담아 게이트가 통째로
         # 빠졌고, 등록 초록 문구(pytest 뿐)가 안 잰 pubgate 고객사 적중이 main 에 들어갔다. 초록이면 잰 끝(sha)만 아래에서
-        # 머지하고, 빨강·보류는 게이트 실패와 같은 갈래(`보류:` → 보류, 그 밖은 빨강 → 정지 + 수리)를 탄다.
+        # 머지하고, 빨강·보류는 게이트 실패와 같은 갈래(`보류:` → 보류, 그 밖은 빨강)를 탄다.
         checked = None                                 # 생략 점검이 잰 브랜치 끝 — 점검을 안 돌았으면 None
+        skip_red, red = False, gated or {}             # red 는 진 판이 잰 것 — 게이트의 기록이거나 생략 점검의 것이다
         if no_gate:
             gate_note = NO_GATE_NOTE
         if not gate_ran and spec.get("skip_check"):
@@ -4906,7 +5026,7 @@ def _process(rid, prev_detail=_UNSET):
             if ok:
                 gate_note = summary
             else:
-                gate_ran, gated, checked = True, None, None
+                gate_ran, gated, skip_red, red, checked = True, None, True, checked or {}, None
         # 게이트가 도는 동안 집이 옮겨졌으면 초록이든 빨강이든 여기 것이 아니다 — 빨강을 적으면 새 집이 도는 요청을 실패로 내리고 큐를 세운다
         _guard(conn)
         # 허용 목록 생략(`allow:`)으로 머지된 행은 정지를 풀지 않는다(설계 6장, R13) — 해제 근거는 큐가 직접 돈 초록과
@@ -4919,8 +5039,8 @@ def _process(rid, prev_detail=_UNSET):
         if gate_ran:
             if not ok:
                 if summary.startswith(WAIT_PREFIX):
-                    # **남이 같은 트리를 돌리는 중이거나**(이슈 #1527) **임시 자리가 모자라거나**(이슈 #20354) **누구 탓인지
-                    # 못 가려 한 번 더 돈다**(이슈 #20837) — 이 행의 빨강도
+                    # **남이 같은 트리를 돌리는 중이거나**(이슈 #1527) **임시 자리가 모자라거나**(이슈 #20354) **짧은 점검이
+                    # 누구 탓인지 못 가려 한 번 더 돈다**(`_gate_quick`, 이슈 #20837) — 이 행의 빨강도
                     # 경합도 아니고, 이 행 탓도 아니라 보류 계수(`HOLD_LIMIT`)에 넣지 않는다. 같은 문안이면 다시 알리지 않는다.
                     return _wait_held(conn, rid, row, summary, prev_detail)
                 if summary.startswith("보류:"):
@@ -4937,6 +5057,7 @@ def _process(rid, prev_detail=_UNSET):
                     # 세 번째는 경합이다 — 아래 경합 갈래를 그대로 탄다(행을 failed 로
                     # 내리고 알림 한 번, 큐를 세우지 않고 수리 세션도 띄우지 않는다).
                     summary = f"{_HOLDS_PREFIX} — {reason}"
+                stop = ""                              # 진 요청이 줄을 세울 까닭(이슈 #20837)
                 if summary.startswith("충돌:"):
                     verdict = "conflict"
                 elif summary.startswith("경합:"):
@@ -4947,8 +5068,13 @@ def _process(rid, prev_detail=_UNSET):
                     verdict = "gate_red"
                     if spec.get("gate_bundle"):
                         _set_bundle(conn, rid, pack=mergebundle.pack_text([rid]))      # 고쳐 다시 올려도 안 묶인다
-                    if quick:
-                        summary += NO_HALT_TAIL
+                    if not quick:
+                        row, summary = _red_again(conn, rid, row, summary, red.get("text"), skip_red, red.get("branch"))
+                        if summary.startswith(AGAIN_WAIT):
+                            return _wait_held(conn, rid, row, summary, prev_detail)
+                        stop = _base_suspect(conn, row, spec, gated, red.get("text")) or _halt_stays(conn, row)
+                    # 행에 적기 전에 붙인다 — 상한(`_too_many`)과 정지 집계가 적힌 글을 센다
+                    summary = _halt_words(summary, stop) if stop else summary + NO_HALT_TAIL
                 note = _note(row, "머지 경합", _contention_notice(row, summary),
                              about="", gist="머지가 연속 보류 끝에 경합으로 졌다 — 재등록" if summary.startswith(_HOLDS_PREFIX)
                              else "머지가 다른 git 작업과 겹쳤다 — 재시도하거나 재등록") if verdict == "contention" else None
@@ -4973,10 +5099,12 @@ def _process(rid, prev_detail=_UNSET):
                     return False, summary, verdict
                 _log(conn, row["issue_id"],
                      f'[머지 실패] {row["branch"]} — {summary[:400]}')
-                if verdict == "gate_red" and quick:
-                    return _red_one(conn, rid, row, summary)
-                if verdict == "gate_red":
+                if stop:
                     return _halt_and_repair(conn, rid, row, summary, verdict)
+                if verdict == "gate_red":
+                    if not quick:
+                        _release_unsuspected(conn, row)
+                    return _red_one(conn, rid, row, summary)
                 _repair_or_call(conn, rid, row, verdict, summary)
                 return False, summary, verdict
             if summary.startswith(LEDGER_REUSE_HEAD):
@@ -4986,12 +5114,20 @@ def _process(rid, prev_detail=_UNSET):
             # flaky 는 초록 게이트 하나에 한 번 적는다(이슈 #1322) — 원격과 로컬이 모두 run_gate
             # 하나로 모여 판정 하나를 내는 자리가 여기다. 뒤의 보류로 같은 요청이 다시 게이트를 돌아도 표의 유일
             # 제약이 같은 머지를 두 번 세지 않는다.
-            _record_flaky(conn, row, (gated or {}).get("flaky"))
+            #
+            # 진 뒤 한 번 더 돈 요청이면 앞 판에서 진 시험도 흔들린 것이다(이슈 #20837). 허용 목록 생략은 그 트리를 아무도 안 돌아 통과가 아니다
+            passed = [] if quick or allow_skipped else _passed(row, (gated or {}).get("branch"))
+            _record_flaky(conn, row, [*((gated or {}).get("flaky") or ()), *passed])
             stale = bundled and _bundle_moved(conn, rid, row, prev_detail, seat, chain, repo_path, "게이트 도중")
             if stale:
                 return stale
         else:
             _progress_skip(conn, rid)                  # 게이트 건너뜀(이슈 #1328 D7)
+            # 생략 점검이 졌다가 다시 돌아 통과했다. 게이트가 진 요청이 그새 base 를 담아 건너뛴 것은 다시 돈 것이 아니다
+            passed = _passed(row, checked) if checked is not None and tracker.merge_req_again(row).get("skip") else []
+            _record_flaky(conn, row, passed)
+        if passed:
+            gate_note = " · ".join(x for x in (gate_note, f"다시 도니 통과: {_names(passed)}") if x)
         done_tail = "".join(f" · {n}" for n in (sync_note, gate_note) if n)
         # 실패 행 몫(이슈 #823 8.1). 재시도는 게이트를 새로 돌아 새 글을 얻지만 이번에 무엇으로 초록이라
         # 봤는지는 여기서 잃으면 어디에도 없다.
@@ -5143,9 +5279,12 @@ def _process(rid, prev_detail=_UNSET):
 
         def finish(sha, late=False):
             kw = {"how_txt": how_txt, "tail": fb_tail + done_tail, "late": late, "release": release}
-            if bundled:
-                return _finish_bundle(conn, row, spec, seat, chain, pending, **kw)
-            return _finish_merged(conn, row, spec, sha, pending=pending, tree=(sha, gated, target), **kw)
+            done = (_finish_bundle(conn, row, spec, seat, chain, pending, **kw) if bundled else
+                    _finish_merged(conn, row, spec, sha, pending=pending, tree=(sha, gated, target), **kw))
+            # 짧은 점검만 돈 초록과 허용 목록 생략, base 가 지던 채 올린 머지는 그 트리를 다 잰 초록이 아니다(이슈 #20837)
+            if gated is not None and not (quick or allow_skipped or base_red):
+                _put_green(conn, row, repo_path, gated, "" if how == "ff" else sha)
+            return done
 
         def landed():
             """시한에 끊긴 머지가 성사됐나. 묶음은 사슬의 끝이 HEAD 에 들었나로 잰다 — 방금 만든 커밋이라 예전 머지와 헷갈리지 않고,
@@ -5194,7 +5333,7 @@ def _process(rid, prev_detail=_UNSET):
             # 진짜로 안 남았을 때만 실패다 — 형제 갈래(rc != 0)와 같은 폭의
             # 뒷정리를 한다(abort · 로그 · 알림 · 수리 세션). 이 갈래만
             # `_log`·`_notify`·`launch_repair` 가 빠져 있었다.
-            detail = ("merge 타임아웃 — 커밋은 남지 않았다, abort 시도함: "
+            detail = (f"{TIMEOUT_HEAD}커밋은 남지 않았다, abort 시도함: "
                       + (err or out)[:200])
             _git(repo_path, "merge", "--abort")
             _mark(conn, rid, "failed", detail + fail_tail, _owes(conn, row, "conflict", detail))
@@ -5224,6 +5363,7 @@ def _process(rid, prev_detail=_UNSET):
                      f'{detail[:120]}{fail_tail}')
                 note(owed=owed)
                 return False, detail, "contention"
+            detail = f"충돌: {detail}"           # 나중에 뜨는 수리도 이 머리로 충돌인 줄 안다(`manual_verdict`, 이슈 #20837)
             _mark(conn, rid, "failed", detail, _owes(conn, row, "conflict", detail))
             _log(conn, row["issue_id"],
                  f'[머지 실패] {row["branch"]} — {detail[:120]}')
@@ -5444,6 +5584,103 @@ def _fail_holds(conn, rid, row, reason, why=_HOLDS_WHY, prefix=_HOLDS_PREFIX):
     return False, summary, "contention"
 
 
+def _only_auto_sync(repo_path, old, new):
+    """`old` 에서 `new` 까지 auto-sync 커밋만 얹혔나. 같은 커밋이어도 그렇다. git 이 못 답하면 거짓이다."""
+    if old == new:
+        return True
+    if _git(repo_path, "merge-base", "--is-ancestor", old, new)[0] != 0:
+        return False
+    rc, out, _e = _git(repo_path, "log", "--format=%s", f"{old}..{new}")
+    subjects = [x for x in out.splitlines() if x.strip()]
+    return rc == 0 and bool(subjects) and all(x.startswith(AUTO_SYNC_SUBJECT) for x in subjects)
+
+
+def _put_green(conn, row, repo_path, gated, sha):
+    """기준 브랜치에 방금 올린 초록 커밋을 `green_key` 에 적는다(이슈 #20837). 못 적어도 머지를 막지 않는다 — 기록이 없으면 줄이 설 뿐이다.
+
+    `sha` 가 비면 게이트한 M 을 그대로 올린 것이다. 있으면 3-way 로 만든 커밋이라, 잰 두 끝을 합쳤고 그사이 auto-sync 만 끼었을 때만
+    적는다. 굶주림을 끊은 머지와 그 뒤에 남이 얹은 커밋이 여기서 걸러진다."""
+    if not sha:
+        top = gated["merge"]
+    else:
+        rc, out, _e = _git(repo_path, "rev-parse", f"{sha}^{{commit}}", f"{sha}^1", f"{sha}^2")
+        top, first, second = out.split() if rc == 0 and len(out.split()) == 3 else ("", "", "")
+        if not top or second != gated["branch"] or not _only_auto_sync(repo_path, gated["base"], first):
+            return
+    try:
+        tracker.setting_set(conn, green_key(_repo_key(row)), top)
+    except sqlite3.Error as e:
+        print(f"[merge_worker] 초록으로 잰 끝을 못 적었다(큐 {row['id']}): {e}", file=sys.stderr, flush=True)
+
+
+def _red_tests(row, text=None):
+    """그 요청이 두 판과 이번 출력(`text`)에서 진 것 `{(레인, 이름)…}`. 레인이 통째로 진 것과 gradle 태스크도 든다 — 기준 브랜치가 깨지면
+    그렇게 진다. 이름을 못 읽은 것만 뺀다."""
+    first, last = _runs(row)
+    return {*first, *last, *(gatefail.failed(text) if text else ())} - {gatefail.UNREAD}
+
+
+def _base_suspect(conn, row, spec, gated, text=None):
+    """확정된 빨강이 줄을 세울 까닭, 기준 브랜치를 의심할 것이 없으면 빈 글(이슈 #20837). 못 읽은 것은 의심으로 친다 — 깨진 기준 브랜치에서
+    안 서면 뒤의 요청이 하나씩 다 떨어진다. `gated` 가 없는 빨강(생략 점검)은 지금의 끝으로 본다. `text` 는 진 판의 출력이고, 비었으면
+    (시한, 명령 없음) 판정이 없는 빨강이다. 그런 빨강과 어느 판에서도 이름을 못 읽은 빨강은 누구 탓인지 아무도 모르고 다음 요청도 똑같이 진다."""
+    if not text:
+        return "게이트가 판정을 내지 못했다"
+    repo, base, path = _repo_key(row), row["base"], spec["path"]
+    tip = (gated or {}).get("base") or _git(path, "rev-parse", "--verify", "--quiet", f"refs/heads/{base}^{{commit}}")[1]
+    try:
+        green, rows = tracker.setting_get(conn, green_key(repo), ""), tracker.merge_reqs(conn)
+    except sqlite3.Error as e:
+        return f"{base} 의 형편을 못 읽었다({e.__class__.__name__})"
+    if not green or not tip or not _only_auto_sync(path, green, tip):
+        return f"{base} 의 끝을 초록으로 잰 기록이 없다"
+    mine = _red_tests(row, text)
+    if not mine:
+        return "진 시험 이름을 못 읽었다"
+    rows = [r for r in rows if _repo_key(r) == repo]
+    landed = max((r["updated"] for r in rows if r["state"] == "merged"), default="")
+    for r in rows:
+        if r["issue_id"] == row["issue_id"] or r["state"] not in ("failed", "approved") or not r["again"]:
+            continue
+        cell = tracker.merge_req_again(r)
+        # 둘째 판까지 진 것은 떨어진 때이고, 다시 서 있거나 딴 까닭으로 떨어진 것은 첫 판에 진 때다
+        when = r["updated"] if r["state"] == "failed" and cell.get("last") else cell.get("at") or ""
+        if when >= landed and mine & _red_tests(r):
+            return f'큐 {r["id"]}(#{r["issue_id"]})도 같은 시험으로 졌다'
+    import defaults
+    with contextlib.suppress(sqlite3.Error):           # 맨 뒤에 본다 — 정말 의심되는 빨강은 설정과 상관없이 그 요청 탓으로 세지 않는다
+        if defaults.get(conn, "gate.red_halt") == "always":
+            return HALT_BY_SETTING
+    return ""
+
+
+def _halt_stays(conn, row):
+    """이미 선 줄인데 이 빨강으로 풀 것이 아니면 그 까닭, 아니면 빈 글. 남이 세웠거나 누가 세웠는지 모르는 정지, 따라 받기 충돌로 선
+    정지다 — 충돌은 기준 브랜치의 시험이 초록이어도 남아 있다."""
+    repo = _repo_key(row)
+    kind = _halt_kind(conn, repo)
+    if not kind:
+        return ""
+    if _halt_issue(conn, repo) != row["issue_id"]:
+        return "다른 요청이 이미 줄을 세웠다"
+    return f"{SYNC_HALT}로 선 줄이다" if kind == SYNC_HALT else ""
+
+
+def _halt_words(summary, stop):
+    """줄을 세운 빨강의 글 — 기준 브랜치가 의심되면 그 요청 탓의 표지를 떼어 세 번 상한에 안 들게 한다. 시험 이름은 남긴다."""
+    if stop != HALT_BY_SETTING:
+        for head in OWN_HEADS:
+            summary = summary.replace(head, "진 시험: ")
+    return f"{summary}{HALT_TAIL}{stop}"
+
+
+def _release_unsuspected(conn, row):
+    """줄을 세운 이슈의 요청이 또 졌는데 이제 기준 브랜치를 의심할 것이 없다 — 그 정지를 푼다(이슈 #20837). 알림은 내지 않는다."""
+    if _lift_halt(conn, row) is not None:
+        _log(conn, row["issue_id"], f'[머지 큐 정지 자동 해제] 큐 {row["id"]} 이 또 졌지만 {row["base"]} 의 끝은 초록으로 잰 것이다 — '
+                                    "이 요청만 떨어지고 줄은 다시 돈다")
+
+
 def _halt_and_repair(conn, rid, row, summary, verdict):
     """그 저장소 줄을 세우고 수리 세션을 띄운다(`HALT_VERDICTS`) → `_process` 의 결과. 행을 failed 로 내리고 로그를
     남기는 것은 부른 쪽이 먼저 한다."""
@@ -5459,68 +5696,85 @@ def _halt_and_repair(conn, rid, row, summary, verdict):
     # `launch_repair` 보다 **먼저** 걸어야 프롬프트의 그
     # 문장이 발사 시점에 참이다(수리 세션은 발사되자마자
     # 화면을 볼 수 있다).
-    reds = _set_halt(conn, row, summary, SYNC_HALT if verdict == "sync_conflict" else GATE_HALT)
-    if reds is not None and reds >= REPAIR_RED_LIMIT:
-        # **같은 이슈가 연달아 빨강이다**(이슈 #1527) — 수리 세션을 또 띄우면 빨강·수리가 끝없이 돈다.
-        # 정지는 그대로 두고 사람을 부른다.
-        _many_reds(conn, rid, row, reds)
-        return False, summary, verdict
-    launch_repair(row, verdict, summary)
+    _set_halt(conn, row, summary, SYNC_HALT if verdict == "sync_conflict" else GATE_HALT)
+    _repair_or_call(conn, rid, row, verdict, summary)  # 상한이면 정지는 그대로 두고 사람을 부른다
     return False, summary, verdict
 
 
-def _many_reds(conn, rid, row, reds, title="수리 연속 빨강", said=""):
+def _many_reds(conn, rid, row, title, said):
     """수리 세션을 띄우는 대신 사람을 부른다. 로그 머리는 「자동 길이 띄우지 못하고 남긴 로그」 목록(`next_view.AUTO_MISS_HEADS`)에
     있는 것을 쓴다. `said` 는 무엇을 센 수인지 말하는 글이다(`_too_many`)."""
-    note, owed = _note(row, title, f'#{row["issue_id"]} {said or f"수리 {reds}회 연속 빨강"} — 사람 판단 필요',
-                       about="", gist=f'{said or f"수리가 {reds}회 연속 빨강"} — 사람 판단 필요'), False
+    note, owed = _note(row, title, f'#{row["issue_id"]} {said} — 사람 판단 필요', about="", gist=f"{said} — 사람 판단 필요"), False
     if owner.worker():                      # 실패와 함께 적어 둔 수리를 이 알림으로 바꾼다(이슈 #20676)
         with contextlib.suppress(sqlite3.Error):
             owed = mergehome.forgive(conn, "repair", rid, _also(note, "failed"))
     _log(conn, row["issue_id"],
-         f'[머지 수리 미발사] {row["branch"]} (큐 {rid}) — {f"같은 이슈가 {said}" if said else f"같은 이슈 {reds}회 연속 빨강"}, '
+         f'[머지 수리 미발사] {row["branch"]} (큐 {rid}) — 같은 이슈가 {said}, '
          "수리 세션을 더 띄우지 않는다 — 사람 판단 필요")
     note(owed=owed)
 
 
 def _red_one(conn, rid, row, summary):
-    """`[gate.quick]` 저장소의 빨강(이슈 #20121) — 이 요청만 내리고 수리 세션을 띄운다 → `_process` 의 결과. 큐를 세우던 까닭은
-    base 자체가 빨강일 수 있어서인데 그것은 `_sort_red` 가 가렸다. 행을 failed 로 내리고 로그를 남기는 것은 부른 쪽이 먼저 한다."""
+    """줄을 세우지 않는 빨강 — 이 요청만 내리고 수리 세션을 띄운다 → `_process` 의 결과. 큐를 세우던 까닭은 base 자체가 빨강일 수
+    있어서인데 그것은 `[gate.quick]` 저장소면 `_sort_red`(이슈 #20121)가, 아니면 `_base_suspect`(이슈 #20837)가 가렸다. 행을 failed 로 내리고 로그를 남기는 것은 부른 쪽이 먼저 한다."""
     _repair_or_call(conn, rid, row, "gate_red", summary)
     return False, summary, "failed"
 
 
-def _too_many(conn, row, verdict):
-    """수리 세션을 더 띄우지 않을 때인가 → `_many_reds` 에 줄 `(횟수, 알림 제목, 글)`, 아직이면 None(이슈 #20837).
+def red_counts(rows, issue, repo):
+    """그 이슈, 그 저장소의 마지막 머지 뒤에 진 요청 → `(그 요청 탓인 수, 까닭을 가리지 않은 수)`(이슈 #20837). `rows` 의 차례는 묻지 않는다."""
+    failed = redfollow.run(rows, issue, repo)
+    return sum(any(head in (r["detail"] or "") for head in OWN_HEADS) for r in failed), len(failed)
 
-    정지 기록 대신 머지 요청 표에서 센다: 그 이슈, 그 저장소의 마지막 머지 뒤에 진 행. 이 요청 탓(`MINE_HEAD`)이 `REPAIR_RED_LIMIT` 번이거나, 까닭을
-    가리지 않고 `STUCK_LIMIT` 번이면 그렇다. 충돌은 시험이 진 것이 아니라 뒤의 것만 본다."""
-    mine = stuck = 0
-    for r in tracker.merge_reqs_for(conn, row["issue_id"]):            # 등록 순
-        if _repo_key(r) != _repo_key(row):
-            continue
-        if r["state"] == "merged":
-            mine = stuck = 0
-        elif r["state"] == "failed":
-            stuck += 1
-            mine += MINE_HEAD in (r["detail"] or "")
+
+def over_limit(mine, stuck, verdict):
+    """그 수(`red_counts`)면 수리 세션을 더 안 띄우나 → 닿은 상한(`mine`·`stuck`), 아니면 빈 글. 충돌은 시험이 진 것이 아니라 뒤의 것만 본다."""
     if verdict == "gate_red" and mine >= REPAIR_RED_LIMIT:
-        return mine, "수리 연속 빨강", f"이 요청 탓으로 {mine}회 졌다"
-    return (stuck, "머지 연속 실패", f"까닭을 가리지 않고 {stuck}회 이어 못 들어갔다") if stuck >= STUCK_LIMIT else None
+        return "mine"
+    return "stuck" if stuck >= STUCK_LIMIT else ""
+
+
+def _too_many(conn, row, verdict):
+    """보통 수리 세션을 더 띄우지 않을 때인가 → `_past_limit` 에 줄 `(알림 제목, 글)`, 아직이면 None(이슈 #20837).
+
+    정지 기록 대신 머지 요청 표에서 센다. 화면(`merge_queue.halt_repair`)도 같은 셈으로 「더 고치지 않는다」를 말한다."""
+    mine, stuck = red_counts(tracker.merge_reqs_for(conn, row["issue_id"]), row["issue_id"], _repo_key(row))
+    limit = over_limit(mine, stuck, verdict)
+    if not limit:
+        return None
+    return (("수리 연속 빨강", f"이 요청 탓으로 {mine}회 졌다") if limit == "mine" else
+            ("머지 연속 실패", f"까닭을 가리지 않고 {stuck}회 이어 못 들어갔다"))
 
 
 def _repair_or_call(conn, rid, row, verdict, detail):
-    """진 요청에 수리 세션을 띄운다. 같은 이슈가 상한에 닿았으면(`_too_many`) 띄우지 않고 사람을 부른다."""
+    """진 요청에 수리 세션을 띄운다. 같은 이슈가 상한에 닿았으면(`_too_many`) `_past_limit` 의 길로 간다."""
     many = _too_many(conn, row, verdict)
     if many:
-        _many_reds(conn, rid, row, *many)
+        _past_limit(conn, rid, row, verdict, detail, *many)
     else:
         launch_repair(row, verdict, detail)
 
 
+def _past_limit(conn, rid, row, verdict, detail, title, said):
+    """상한에 닿은 요청 → 간 길(`redfollow.after_limit`) — 이어지는 실패에 한 번은 앞 실패를 모두 읽는 진단 세션을 띄우고, 그 뒤로는 결정 카드를 청한다(이슈 #20837, 설정
+    `gate.red_end`). `title`·`said` 는 `_too_many` 의 것이다. 진단에는 `[머지 수리 미발사]` 를 안 적는다 — `batch._fail_left` 가 사람에게 넘어간 것으로
+    읽는다. 카드의 것은 카드가 정말 올라간 때 적는다."""
+    how = redfollow.after_limit(conn, row)
+    if how == "diagnose":
+        _log(conn, row["issue_id"], f'[머지 진단] {row["branch"]} (큐 {rid}) — 같은 이슈가 {said}, 앞 회차를 모두 읽는 세션을 띄운다')
+        launch_repair(row, verdict, detail)
+    elif how == "card":
+        if owner.worker():                  # 실패와 함께 적어 둔 수리를 거둔다(이슈 #20676)
+            with contextlib.suppress(sqlite3.Error):
+                mergehome.forgive(conn, "repair", rid)
+    else:
+        _many_reds(conn, rid, row, title, said)
+    return how
+
+
 def _wait_held(conn, rid, row, summary, prev_detail):
     """`대기:` — 같은 트리를 남이 돌리는 중이거나(이슈 #1527), 전체 시험의 임시 자리가 모자라 안 돌았거나
-    (`ROOM_WAIT_PREFIX`, 이슈 #20354), 누구 탓인지 못 가려 한 번 더 돈다(`AGAIN_WAIT`, 이슈 #20837).
+    (`ROOM_WAIT_PREFIX`, 이슈 #20354), 한 번 더 돈다(`AGAIN_WAIT`, 이슈 #20837).
     approved 로 되돌리고 detail 에 그 문안을 쓴다. 보류 계수는 늘리지도 지우지도 않는다 — 직전 연속 보류 k 를 꼬리(` · 보류 k/N 유지`)로 실어
     다음 보류가 k+1 로 잇게 한다(`_next_hold`). 끊긴 횟수와 워커가 죽은 횟수(`_send_back`)도 나른다 — 게이트가 판정을 낸 것이 아니다. 같은 detail 이면 다시 알리지 않고, 무거운 시험 줄에 서거나 돌아간 것(이슈 #20701)과
     한 번 더 도는 것은 아예 알리지 않는다. 반환 모양은 `_hold_next` 와 같다."""
@@ -6024,7 +6278,7 @@ def repair_prompt(row, verdict, detail, base_ref="", flaky=()):
         common += (f"**이미 맡은 이슈가 있는 시험이다 — 여기서 파지 마라**: {owned}.\n" if MINE_HEAD in detail else
                    f"**전에 흔들려 맡은 이슈가 있는 시험이다**: {owned}. 이번에도 흔들린 것인지는 아직 가리지 않았다. 이 브랜치가 그 시험이나 그것이 재는 "
                    "코드를 고쳤는지 먼저 보고, 고쳤거나 다시 돌려도 지면 여기서 고친다. 아니면 파지 말고 그 이슈에 맡긴다.\n")
-        if re.search(r"\) 외 \d+건", detail.partition(MINE_HEAD)[2]):
+        if not _twice(row) and re.search(r"\) 외 \d+건", detail.partition(MINE_HEAD)[2]):      # 두 판을 돈 요청의 것은 칸이 다 들어 이미 뺐다
             common += "실패 내용의 「이 요청 탓」 목록이 잘렸다. 위 시험이 거기 드는지 게이트 로그로 먼저 확인하고, 들면 여기서 고친다.\n"
         common += "\n"
     if verdict == "conflict":
@@ -6054,9 +6308,8 @@ def repair_prompt(row, verdict, detail, base_ref="", flaky=()):
             f"`{gate}` 를 돌려 초록을 확인한 뒤 재등록해라. 충돌 해결의 "
             "판단 근거를 이슈 로그에 한 줄 남겨라.")
     if verdict == "contention":
-        # 수리 세션은 이 verdict 로 발사되지 않는다(process 참조) — 이 문안은
-        # 알림·화면이 사람에게 보이는 안내다. 이슈 #551: 옛 문안이 없는
-        # 충돌을 풀라고 시켰다.
+        # 되풀이된 경합의 진단 세션(`redfollow`, 이슈 #20837)과 알림·화면이 쓰는
+        # 안내다. 이슈 #551: 옛 문안이 없는 충돌을 풀라고 시켰다.
         return common + _contention_guidance(row, pan_arg)
     release = ("수리했으면 같은 이슈 번호로 재등록해라. 그 행의 큐 게이트가 초록으로 머지되면 "
                "정지가 저절로 풀린다. 사람의 '정지 해제' 버튼도 그대로 있다.")
@@ -6072,6 +6325,11 @@ def repair_prompt(row, verdict, detail, base_ref="", flaky=()):
             f"해결하고 커밋해라(rebase 하지 마라). {test}재등록 직전에 `{fetch}` 를 한 번 더 해 `{ref}` 가 움직였으면 "
             f"다시 merge 해라 — 큐는 브랜치가 지금의 `{ref}` 를 담고 있을 때만 따라 받기를 건너뛰고 게이트로 간다. "
             "충돌 해결의 판단 근거를 이슈 로그에 한 줄 남겨라. ") + release
+    halted = HALT_TAIL in detail or detail.startswith(("게이트", "생략 점검 빨강")) and NO_HALT_TAIL not in detail      # 꼬리가 없던 때의 빨강은 늘 줄을 세웠다
+    if verdict == "gate_red" and not halted and NO_HALT_TAIL not in detail:       # 판정이 없는 실패(`TROUBLE_HEADS`) — 없는 빨강과 없는 정지를 찾게 하지 않는다
+        return common + (
+            "할 일: 게이트가 진 것이 아니라 머지 도중에 탈이 나 이 요청만 내렸다. 큐는 계속 돈다. 실패 내용과 이슈 로그로 까닭부터 가려라. 이 브랜치 "
+            "탓이면 고쳐 재등록하고, 관제소나 기계의 탈이라 브랜치에 고칠 것이 없으면 까닭을 이슈에 한 줄 적고 같은 증적으로 재등록해라.")
     if spec and spec.get("quick"):
         # 큐를 세우지 않는 저장소(이슈 #20121) — 정지 안내가 남으면 세션이 없는 정지를 풀러 간다.
         return common + (
@@ -6083,14 +6341,21 @@ def repair_prompt(row, verdict, detail, base_ref="", flaky=()):
             + "워크트리에서 base 를 합쳐 고치고, 진 시험과 바꾼 곳의 시험, 짧은 점검 "
             f"`{_gate_cmd(dict(spec, gate=spec['quick']['cmd']))}` 를 돌려 초록을 확인한 뒤 같은 이슈 번호로 재등록해라. "
             "원인을 이슈에 한 줄 적어라.")
+    kept = not halted                                  # 줄을 안 세운 빨강(이슈 #20837) — 없는 정지를 풀러 가지 않게 한다
     red = (
+        f"할 일: base 와 합친 머지 커밋의 게이트가 red 다. 이 요청만 내렸고 큐는 계속 돈다. `{base}` 의 끝은 초록으로 잰 것이라 이 브랜치나 "
+        "그 둘의 조합부터 의심해라. 원인을 이슈에 한 줄 적어라. ") if kept else (
         "할 일: base 와 합친 머지 커밋의 게이트가 red 다. **이 실패로 이 저장소의 머지 "
         "큐가 정지했다** — 같은 저장소의 다른 대기 항목도 밀리지 않고 막혀 "
         f'있으니 먼저 원인을 가려라. `{base}` 자체가 red 인지(그러면 이 '
         "브랜치만의 문제가 아니다) 이 브랜치와의 조합이 red 인지 판정하고, 결과를 "
         "이슈에 적어라. ")
+    first, last = _runs(row)
+    if last:
+        said = [", ".join(f"`{n}`" for n in dict.fromkeys(name for _lane, name in run)) or "모른다" for run in (first, last)]
+        red += prompt_pieces.protect(f"\n\n게이트를 두 번 돌아 다 졌다.\n- 앞 판에서 진 시험: {said[0]}\n- 이번 판에서 진 시험: {said[1]}\n\n")
     # 같은 이슈의 초록 머지가 정지를 푼다(이슈 #1527, `_auto_release`).
-    return common + red + release
+    return common + red + ("수리했으면 같은 이슈 번호로 재등록해라." if kept else release)
 
 
 def _contention_guidance(row, pan_arg=""):
@@ -6115,7 +6380,7 @@ def _contention_guidance(row, pan_arg=""):
 
 def _contention_notice(row, detail):
     """폰 알림용 한 줄 — `_notify` 가 200자로 자르므로 행동을 앞에 둔다."""
-    return (f'충돌 아님(경합) — /merge 「재시도」 또는 재등록: '
+    return (f'충돌 아님(경합) — 한 시간 뒤 관제소가 이어 간다. 바로 하려면 /merge 「재시도」 또는 재등록: '
             f'{config.CLI_BIN}/merge-request '
             f'{row["issue_id"]} {row["branch"]} --green "<같은 증적>" / '
             f"{detail[:100]}")
@@ -6263,11 +6528,12 @@ def _alone(row, mark, run):
 
 def _known_flaky(conn, row, verdict, detail):
     """진 게이트 로그의 시험 가운데 다른 열린 이슈가 이미 맡은 것(이슈 #20837) → `[(시험, 이슈 번호)]`. 이 요청 탓으로 가려진 것
-    (`MINE_HEAD` 뒤)은 뺀다. **못 읽으면 빈 목록이다** — 덤이라 발사를 막지 않는다."""
+    (`MINE_HEAD` 뒤, 두 판에서 함께 진 것)은 뺀다. **못 읽으면 빈 목록이다** — 덤이라 발사를 막지 않는다."""
     if verdict != "gate_red":
         return []
     try:
-        names = [name for _lane, name in gatefail.parse(gatelog.read(row["id"]) or "")[0]]
+        twice = {name for _lane, name in _twice(row)}
+        names = [name for _lane, name in gatefail.failed(gatelog.read(row["id"])) if gatefail.is_test(name) and name not in twice]
         # 파라미터 이름에 빈칸·쉼표·괄호가 들 수 있어 목록을 가르지 않고 `이름(` 이 있나로 본다
         mine = detail.partition(MINE_HEAD)[2]
         return flakyfix.known(conn, _repo_key(row), [n for n in names if f"{n}(" not in mine], but=row["issue_id"])
@@ -6276,10 +6542,20 @@ def _known_flaky(conn, row, verdict, detail):
         return []
 
 
+def _diagnosis(conn, row):
+    """상한에 닿은 요청이면 진단 절(`redfollow.section`). 누가 띄우든 같게 그 큐 번호의 사건으로 안다(이슈 #20837). 못 지으면 빈 글이다 —
+    보통 수리라도 뜨는 것이 낫다."""
+    try:
+        return redfollow.section(conn, row)
+    except Exception as e:  # noqa: BLE001 — 가드가 이미 쉬는 세션을 멈췄다
+        print(f"[merge_worker] 진단 절을 못 지었다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return ""
+
+
 def launch_repair(row, verdict, detail):
-    """수리 세션을 띄운다. **`contention` 으로는 부르지 않는다**(이슈 #551 —
-    경합은 고칠 것이 없다; `process` 가 알림만 보낸다). 제목 표는 그래도
-    그 값을 알고 있어, 누가 불러도 게이트 red 로 잘못 불리진 않는다.
+    """수리 세션을 띄운다. 처음 내려간 `contention` 으로는 부르지 않는다(이슈 #551 —
+    경합은 고칠 것이 없다; `process` 가 알림만 보낸다). 다시 줄에 세운 뒤에도 되풀이된 것만
+    진단으로 온다(`redfollow`, 이슈 #20837).
 
     **발사 결과를 안 뒤에만** "떴다"는 로그를 남긴다 — 발사(dispatch.run_claude)
     가 예외를 내거나 rc!=0 이면 세션은 실제로 안 뜬 것인데, 그걸 뜬 것처럼
@@ -6349,6 +6625,7 @@ def launch_repair(row, verdict, detail):
                     else "산 세션이 끝나면 tick 이 다시 띄운다"
                 _hold_repair(conn, row, title, reason, tail)
             flaky = _known_flaky(conn, row, verdict, detail) if cleared else []
+            first = _diagnosis(conn, row) if cleared else ""
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 가드를 못 물었으면 띄우지 않는다
@@ -6369,7 +6646,7 @@ def launch_repair(row, verdict, detail):
         # `bin/esq-test`·`git commit`·push 를 막아 수리 세션이 사람에게
         # 떠넘기고 끝난다(08-28 큐 91 실측, 이슈 #267).
         held, res = _alone(row, mark, lambda: dispatch.run_claude(
-            repair_prompt(row, verdict, detail, **({"base_ref": base_ref} if base_ref else {}), **({"flaky": flaky} if flaky else {})),
+            first + repair_prompt(row, verdict, detail, **({"base_ref": base_ref} if base_ref else {}), **({"flaky": flaky} if flaky else {})),
             seq=row["id"],
             cwd=wt, display=repair_display(row), skip_perms=True,
             issue_id=row["issue_id"],       # seq 가 머지 요청 번호라 이슈를 따로 싣는다 — 담당 문턱(판 C 3.9)
@@ -7066,6 +7343,21 @@ def held_sweeper(rows, days=HELD_REPAIR_DAYS, now=None):
     return lambda r: (r.get("updated") or "") >= cutoff and latest.get(lane(r), 0) <= r["id"]
 
 
+def _guard_refusal(conn, row):
+    """지금 이 행의 수리를 띄우면 막힐 까닭, 안 막히면 빈 글. 로그도 알림도 안 남긴다. 가드라 쉬는 관제소 세션은 멈춘다."""
+    try:
+        _wt, _ref_there, reason, later = _far_seat(row) if row.get("pc") else ("", "", "", False)     # 안 닿는 동안 줄과 알림이 쌓이지 않게
+        cleared, reason = (False, reason) if later else sessguard.clear_for_launch(conn, row["issue_id"], **_repair_place(row))
+    except Exception as e:  # noqa: BLE001 — 못 물었으면 띄우지 않는다
+        cleared, reason = False, f"가드 확인 실패({e.__class__.__name__})"
+    return "" if cleared else reason or "가드가 막았다"
+
+
+def repair_refusal(conn, row):
+    """`_guard_refusal` 에 구동기의 거절까지 — 거절을 가드보다 먼저 묻는다(`launch_repair` 와 같은 까닭)."""
+    return driver.refusal(conn, row["issue_id"], "-") or _guard_refusal(conn, row)
+
+
 def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
     """보류된 수리 세션을, 막던 것(산 세션, 구동기의 거절)이 풀린 뒤 한 번 다시 띄운다(이슈 #959·#20632).
 
@@ -7112,12 +7404,7 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
             out["waiting"] += 1
             out["reasons"].append(f"{branch}: {why[:120]}")
             continue
-        try:
-            _wt, _ref_there, reason, later = _far_seat(row) if row.get("pc") else ("", "", "", False)     # 안 닿는 동안 줄과 알림이 쌓이지 않게
-            cleared, reason = (False, reason) if later else sessguard.clear_for_launch(conn, row["issue_id"], **_repair_place(row))
-        except Exception as e:  # noqa: BLE001 — 못 물었으면 띄우지 않는다
-            cleared, reason = False, f"가드 확인 실패({e.__class__.__name__})"
-        if not cleared:
+        if reason := _guard_refusal(conn, row):
             out["waiting"] += 1
             out["reasons"].append(f"{branch}: {reason[:120]}")
             continue
@@ -7379,6 +7666,16 @@ def main(argv):
                 conn.close()
         except Exception as e:  # noqa: BLE001 — 새면 위 단계 보고까지 잃는다
             result["held_repair_error"] = f"{e.__class__.__name__}: {e}"
+        # 여러 번 진 요청의 카드와 답, 다시 줄 세우기, 아무도 안 맡은 실패(이슈 #20837) — 위 단계들과 독립이다. 아래 알림보다 먼저여야
+        # 한 실패에 카드와 알림이 함께 안 간다.
+        try:
+            conn = tracker.connect()
+            try:
+                result["red_follow"] = redfollow.sweep(conn)
+            finally:
+                conn.close()
+        except Exception as e:  # noqa: BLE001 — 새면 위 단계 보고까지 잃는다
+            result["red_follow_error"] = f"{e.__class__.__name__}: {e}"
         # 정지했는데 아무도 안 고치는 줄 알림(이슈 #20252) — 위 단계들과 독립이다. 한 정지에 한 통(dedup).
         try:
             conn = tracker.connect()

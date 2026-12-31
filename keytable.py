@@ -126,8 +126,8 @@ ROWS = (
        # `m` 이 제 것인 화면(현황 성능 탭 「메모리 순」)에는 없다(ui.page `markkey`). 키 층이 없는 창(리포트 열람·문서 창)은 mark.js 가 받는다
        when=".topmark:not([data-nokey])", by=("web/keys.js", "web/mark.js")),
     _r("어디서나", ("y",), "이 화면을 따로 창으로 열기",
-       "머리의 「따로 열기」를 누른 것과 같다. 대화 면은 머리 줄의 「새 창으로 열기」를 누른다. 그 단추가 없는 화면(설정에서 단추를 끈 관제소, 좁은 창·폰의 대화 면)에는 없다. 단축키를 켰을 때만",
-       when=".toppop, .tk-win", new="2026-12-17"),
+       "머리의 「따로 열기」를 누른 것과 같다. 이슈 화면은 ⋯ 안의 「따로 열기」, 대화 면은 머리 줄의 「새 창으로 열기」를 누른다. 그 단추가 없는 화면(설정에서 단추를 끈 관제소, 좁은 창·폰의 대화 면)에는 없다. 단축키를 켰을 때만",
+       when=".toppop, .tk-win, .rowmenu a[data-popout]", new="2026-12-17"),
     # 글자 크기(이슈 #20317 판 2 작업 5, 판단 15) — 보기 설정의 글자 크기(기기 꼴마다 하나)를 한 단계씩. Ctrl+± 는 브라우저 확대 그대로다
     _r("어디서나", ("-",), "글자 작게 — 관제소 모든 화면",
        "보기 설정의 글자 크기를 한 단계 줄인다(57% 까지). 데스크톱과 폰은 따로 기억하고, 관제소에 남는다. 바꾸면 「글자 nn% · 모든 화면」이 "
@@ -323,7 +323,7 @@ ROWS = (
     # 음성 메시지(이슈 #20347) — `web/talkrec.js` 가 문서 잡기 단계에서 받는다
     _r("찾기와 글 칸", ("Alt", "V"), "음성 메시지 녹음",
        "대화 면에서 녹음을 시작한다. 녹음 줄이 선 동안에는 고치기 — 받아쓴 글을 글 칸에 넣는다. 받아쓰기를 할 수 있는 관제소에서만",
-       when="#sessionchat[data-voice]", where="대화 화면", new="2026-12-29", by=("web/talkrec.js",)),
+       when="#sessionchat[data-voice]", where="대화 화면", new="2026-12-29", by=("web/talkrec.js", "web/talkcall.js")),
     _r("찾기와 글 칸", ("Ctrl", "Enter"), "(음성 메시지 녹음 중) Ctrl+Enter 보내기 · Esc 지우기",
        "녹음 줄이 선 동안만이다. 지운 녹음은 10초 안에 알림에서 되돌린다", alt=("Esc",),
        when="#sessionchat[data-voice] .tk-vrec:not([hidden])", where="음성 메시지 녹음 중", new="2026-12-29", by=("web/talkrec.js",)),
@@ -331,10 +331,21 @@ ROWS = (
     _r("찾기와 글 칸", ("Alt", "Shift", "V"), "음성 대화 켜고 끄기",
        "대화 면에서 답을 들려주고 말로 보내는 것을 차례로 주고받는다. 말이 멎으면 「곧 보낸다」를 2초 세고 보낸다. 손가락 폰은 화면을 "
        "켜 두고, 끄거나 다른 앱으로 가면 듣기와 들려주기가 선다. 받아쓰기를 할 수 있는 관제소에서만",
-       when="#sessionchat[data-voice]", where="대화 화면", new="2026-12-29", by=("web/talkvoice.js",)),
+       when="#sessionchat[data-voice]", where="대화 화면", new="2026-12-29", by=("web/talkvoice.js", "web/talkcall.js")),
     _r("찾기와 글 칸", ("Space",), "(음성 대화 중) Space 말하기 · 지금 보내기 · 그만 듣기 · Esc 끝내기",
        "모드 줄이 선 동안만이다. 글 칸, 메뉴, 단추, 열린 대화 상자 안에서는 그 자리의 글쇠다", alt=("Esc",),
        when="#sessionchat[data-voice] .tk-vloop:not([hidden])", where="음성 대화 중", new="2026-12-29", by=("web/talkvoice.js",)),
+    # 통화(이슈 #20871) — `web/talkcall.js` 가 문서 잡기 단계에서 받는다
+    _r("찾기와 글 칸", ("Alt", "Shift", "C"), "통화 걸고 끝내기",
+       "대화 면에서 그 이슈에 전화를 걸어 말로 묻고 맡긴다. 통화 중이면 끝낸다. 끝내도 맡긴 일은 계속된다. 통화 엔진을 깐 관제소에서만",
+       when="#sessionchat[data-call]", where="대화 화면", new="2026-12-31", by=("web/talkcall.js",)),
+    _r("찾기와 글 칸", ("Alt", "M"), "(통화 중) 음소거 켜고 끄기", "통화 줄이 선 동안만이다. 글 칸에서도 먹는다",
+       when="#sessionchat[data-call] .tk-call:not([hidden])", where="통화 중", new="2026-12-31", by=("web/talkcall.js",)),
+    _r("찾기와 글 칸", ("Alt", "Enter"), "(통화 중) 지금 보내기",
+       "말이 멎기를 기다리지 않고 한 말을 바로 보낸다. 듣는 동안만이다. 글 칸에서도 먹는다",
+       when="#sessionchat[data-call] .tk-call[data-s=listen]:not([hidden])", where="통화 중", new="2026-12-31", by=("web/talkcall.js",)),
+    _r("찾기와 글 칸", ("Esc",), "(통화의 대답 중) 대답 멈추기", "대답하는 동안만이다. 통화는 이어진다. 메뉴나 대화 상자가 떠 있으면 그것부터 닫는다",
+       when="#sessionchat[data-call] .tk-call[data-s=speak]:not([hidden])", where="통화의 대답 중", new="2026-12-31", by=("web/talkcall.js",)),
     # 대화 면 Esc(이슈 #20252 판 4) — 글 칸이 받던 「들어오기 전 자리로」(키 바탕)를 이 면에서는 흐름 상자로 바꾼다. 겹친 층의 Esc 가 먼저다
     _r("찾기와 글 칸", ("Esc",), "(대화 면) 대화 흐름으로 — 쓰던 글은 그대로",
        "글 칸에서도 화면의 다른 자리에서도 대화 흐름에 포커스를 준다 — 거기서 PageUp·PageDown·Home·End 로 굴리고 ← 로 목록으로 간다. "

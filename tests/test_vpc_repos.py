@@ -383,6 +383,13 @@ class Stage(launch.Stage):
         except AssertionError as e:
             raise AssertionError(f"{e}\n{self.mreq(branch)}\n── 워커\n{self.tower.read('.watchdog/merge-worker.log')[-3000:]}") from None
 
+    def lost(self, branch):
+        """게이트가 두 번 진 요청이 떨어질 때까지 → 그 행. 첫 빨강은 줄로 돌아가고 5분 점검이 집의 워커를 깨워 다시 돈다(이슈 #20837)."""
+        vpc.wait(lambda: self.mreq(branch).get("again"), 60, f"{branch} 가 한 번 지고 다시 줄에 서는 것")
+        assert self.mreq(branch)["state"] != "failed"
+        self.worker("--tick")
+        return self.until(branch, "failed")
+
     def why(self, name):
         """진 장면의 이슈에 남은 말 — 요청, 로그, 알림, 워커의 말."""
         iid = self.issue[name]

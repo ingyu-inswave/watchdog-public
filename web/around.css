@@ -32,6 +32,7 @@ body:has(> #ar-root){padding-bottom:0;overflow:hidden}
 .ar-note{position:absolute;z-index:9;left:50%;top:48px;display:flex;align-items:center;gap:8px;min-height:32px;max-width:calc(100% - 24px);padding:0 12px;border-radius:16px;
   background:var(--surface);box-shadow:var(--shadow);font-size:calc(14px * var(--uz, 1));white-space:nowrap;transform:translateX(-50%)}
 .ar-note .gk-tool{color:var(--accent)}
+.ar:has(.ar-note:not([hidden])) .gk-cap[data-low] p{visibility:hidden}   /* 단추 줄 밑으로 내려선 글은 이 알림과 같은 자리다 */
 
 /* 화면 밖에 남은 것 — 자리와 크기는 around.js 가 셈한 대로 놓는다(이름이 그 자리를 비키는 셈과 같아야 한다) */
 .ar-more{position:absolute;z-index:7;display:flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;padding:0;border:0;border-radius:22px;

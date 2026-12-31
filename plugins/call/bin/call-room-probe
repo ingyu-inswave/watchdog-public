@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""call-room-probe — 통화 하나를 처음부터 끝까지 재 본다(이슈 #20871). 진짜 엔진과 진짜 앞 담당에 말을 실시간 속도로 흘리고, 말이 끝난 때부터
+대답의 첫 소리가 화면으로 나간 때까지를 물음마다 잰다. 화면과 망은 없다(그 몫은 목표에서 뺀 0.2초쯤이다).
+
+    plugins/call/bin/call-room-probe [--pause 0.9] [--model haiku] [--rounds 1] [소리.wav …]
+
+기록은 임시 트래커 DB 의 만든 이슈에 하고, 맡긴 말은 아무 데도 안 보낸다. 엔진의 유닛과 소켓은 도는 통화와 이름이 다르다. 앞 담당은 지금 계정의
+Claude 를 쓴다. 소리 파일을 안 주면 `call-probe` 와 같은 만든 말을 쓴다. 들은 글을 화면에 찍으니 만든 말이나 스스로 준 소리로만 쓴다.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+PLUGIN = os.path.dirname(BIN)
+sys.path[:0] = [PLUGIN, os.path.dirname(os.path.dirname(PLUGIN))]
+SID = "11111111-2222-3333-4444-555555555555"
+GOAL = (3.0, 4.0)       # 가운데와 90% 의 목표(초)
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_loader(name, importlib.machinery.SourceFileLoader(name, path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def seed(base):
+    """이야깃거리가 있는 이슈 하나 — 진짜 트래커와 세션 기록은 읽지 않는다."""
+    import tracker
+    conn = tracker.connect()
+    if not conn.execute("PRAGMA database_list").fetchone()[2].startswith(os.path.realpath(base)):
+        raise SystemExit("실패: 임시 트래커 DB 가 아니다")
+    tracker.set_src("web", "t")
+    iid = tracker.create(conn, "통화 화면 만들기", size="S", body="관제소에서 음성 통화 화면을 만든다. 설계서에는 화면이 꺼지면 앱은 통화가 이어지고 크롬은 끊긴다고 적었다.")
+    tracker.add_session(conn, iid, "t", claude_sid=SID, bg_id=SID[:8])
+    tracker.add_decision(conn, iid, title="통화 시안 고르기", body="b", options=["가", "나"])
+    conn.close()
+    os.makedirs(f"{base}/projects/p")
+    rows = [("user", {"role": "user", "content": "재 줘"}),
+            ("assistant", {"role": "assistant", "content": [{"type": "text", "text": "받아쓰기 모델 여섯 가운데 넷을 쟀습니다. 가장 빠른 것은 12초짜리 말을 0.3초에 받아썼습니다. 지금 나머지 둘을 재고 있습니다."}]}),
+            ("assistant", {"role": "assistant", "content": [{"type": "tool_use", "id": "k", "name": "Bash", "input": {}}]})]
+    with open(f"{base}/projects/p/{SID}.jsonl", "w", encoding="utf-8") as f:
+        for i, (kind, msg) in enumerate(rows):
+            f.write(json.dumps({"type": kind, "timestamp": "2026-12-31T01:00:00Z", "uuid": str(i), "message": msg}, ensure_ascii=False) + "\n")
+    return iid
+
+
+class Marks:
+    """물음 하나의 때들 — 이름마다 (때, 글)."""
+
+    def __init__(self):
+        self.all = []
+
+    def put(self, name, text=""):
+        self.all.append((time.monotonic(), name, text))
+
+    def first(self, name, since):
+        return next((t for t, n, _x in self.all if n == name and t >= since), None)
+
+    def last(self, name, since, until):
+        return next((t for t, n, _x in reversed(self.all) if n == name and since <= t <= until), None)
+
+    def text(self, name, since):
+        return " / ".join(x for t, n, x in self.all if n == name and t >= since)
+
+
+def tapped(engine, brain, marks):
+    """엔진과 앞 담당을 지나는 일에 때를 적는다."""
+    e_open, e_say, ask = engine.open, engine.say, brain.ask
+
+    def open_(opts, on):
+        def heard(head, data):
+            marks.put(head["t"], head.get("text") or "")
+            on(head, data)
+        e_open(opts, heard)
+
+    def say(id, i, text):
+        marks.put("tts" if i == 0 else "tts+")
+        e_say(id, i, text)
+
+    def ask_(sheet, q, on_s, on_d):
+        marks.put("ask")
+        return ask(sheet, q, lambda n, i, s: (marks.put("word" if i == 0 else "word+"), on_s(n, i, s)), on_d)
+    engine.open, engine.say, brain.ask = open_, say, ask_
+
+
+class Phone:
+    """화면 자리 — 내려온 문장을 소리 길이만큼 트는 척하고 `heard` 를 올린다. 마이크는 늘 열려 있다."""
+
+    def __init__(self, room, mic, marks):
+        import call_room
+        self.room, self.mic, self.marks, self.secs = room, mic, marks, call_room.ogg_secs
+        self.wav, self.at, self.off, self.over, self.play = None, 0, False, 0.0, 0.0
+        self.end = None
+        threading.Thread(target=self._down, daemon=True).start()
+        threading.Thread(target=self._up, daemon=True).start()
+
+    def _down(self):
+        import base64
+        for raw in self.room.down(self.room.cid, 0):
+            item = json.loads(raw)
+            if item["t"] == "say" and item["snd"]:
+                self.marks.put("say", item["text"])
+                self.play = max(self.play, time.monotonic()) + self.secs(base64.b64decode(item["snd"]))
+                threading.Timer(self.play - time.monotonic(), self.room.act, (self.room.cid, "heard", {"line": item["line"], "i": item["i"]})).start()
+            elif item["t"] == "end":
+                self.end = item
+
+    def _up(self):
+        import numpy as np
+        due, seq, n = time.monotonic(), 0, 9600
+        while self.end is None:
+            due += n / 48000
+            time.sleep(max(0.0, due - time.monotonic()))
+            part = np.zeros(n, np.float32)
+            if self.wav is not None:
+                got = self.wav[self.at:self.at + n]
+                part[:len(got)] = got
+                self.at += n
+                if self.at >= len(self.wav):
+                    self.over = due - (n - len(got)) / 48000        # 마지막 말소리가 난 때
+                    self.wav = None
+            seq += 1
+            self.room.up(self.room.cid, seq, self.mic.chunk(part))
+
+    def speak(self, wav, wait=12.0):
+        """말 하나를 하고 대답의 첫 소리를 기다린다 → (말이 끝난 때, 첫 소리의 때 또는 None)."""
+        self.over, self.at, self.wav = 0.0, 0, wav
+        while not self.over:
+            time.sleep(0.02)
+        until = time.monotonic() + wait
+        while time.monotonic() < until and self.end is None:
+            t = self.marks.first("say", self.over)
+            if t:
+                return self.over, t
+            time.sleep(0.02)
+        return self.over, None
+
+    def rest(self, more=2.0):
+        """대답이 다 끝나고 잠깐 쉰다."""
+        until = time.monotonic() + 40
+        while time.monotonic() < until and (self.room.s != "listen" or time.monotonic() < self.play + more):
+            time.sleep(0.05)
+
+
+def flat(text):
+    return re.sub(r"[\W_]", "", text)
+
+
+def rank(v, q):
+    v = sorted(v)
+    return v[min(len(v) - 1, max(0, -(-len(v) * q // 100) - 1))]
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="call-room-probe", description="통화 하나를 처음부터 끝까지 재 본다")
+    ap.add_argument("--pause", default="0.9")
+    ap.add_argument("--model", default="haiku")
+    ap.add_argument("--rounds", type=int, default=1)
+    ap.add_argument("wav", nargs="*")
+    a = ap.parse_args()
+    import call_engine
+    if not call_engine.installed():
+        raise SystemExit("실패: 엔진이 안 깔렸다 — plugins/call/bin/call-install")
+    if os.path.realpath(sys.prefix) != os.path.realpath(call_engine.VENV):
+        os.execv(call_engine.PYTHON, [call_engine.PYTHON, os.path.realpath(__file__), *sys.argv[1:]])
+    probe = _load("call_probe", os.path.join(BIN, "call-probe"))
+    clips = list(probe.files(a.wav) if a.wav else probe.made(call_engine.MODELS)) * a.rounds
+    unit = f"watchdog-call-room-probe-{os.getpid()}"
+    with tempfile.TemporaryDirectory(dir=os.environ.get("XDG_RUNTIME_DIR"), ignore_cleanup_errors=True) as base:
+        # 진짜 트래커와 세션 기록에 안 닿게 import 앞에 둔다
+        os.environ["WATCHDOG_TRACKER_DB"], os.environ["WATCHDOG_CLAUDE_PROJECTS"] = f"{base}/t.db", f"{base}/projects"
+        iid = seed(base)
+        import call_brain
+        import call_link
+        import call_room
+        plugin = _load("call_plugin", os.path.join(PLUGIN, "plugin.py"))
+        plugin.sessguard.shown_rows = lambda: [{"sid": SID, "bg": SID[:8], "status": "busy", "status_at": 0, "waiting_for": ""}]
+        sock = f"{base}/s"
+        call_link.sock_path = lambda: sock
+        argv = [f"--unit={unit}" if x.startswith("--unit=") else x for x in call_link.launch_argv()]
+        marks, engine, brain = Marks(), call_link.Engine(lambda: subprocess.run(argv, check=True)), call_brain.Brain(a.model)
+        tapped(engine, brain, marks)
+        handed = []
+        settings = {"call.pause": a.pause, "call.voice": "F1", "call.idle": "10", "talk.hold_s": "2"}
+        load = [os.getloadavg()[0]]
+        t0 = time.monotonic()
+        room = call_room.Room(iid, "", "재기", engine=engine, brain=brain, store=plugin._Store(iid, "", "재기"), watch=plugin._Watch(iid), settings=settings,
+                              hand=lambda text: handed.append(text) or {"state": "sent", "mid": "", "why": ""})
+        try:
+            phone = Phone(room, probe.Mic(), marks)
+            while not marks.first("say", t0) and phone.end is None and time.monotonic() < t0 + 60:
+                time.sleep(0.05)
+            first = marks.first("say", t0)
+            if not first:
+                raise SystemExit(f"실패: 첫마디가 안 나온다 {phone.end or ''}")
+            print(f"부하 평균 {load[0]:.0f} · 코어 {os.cpu_count()} · 말끝 기다림 {a.pause} · {a.model} · 걸기 → 첫마디 {first - t0:.1f}초  {marks.text('say', t0)}")
+            print("말 끝 → 묻기 → 첫 글 → 소리 됨 → 말 차례 끝 → 첫 소리 나감")
+            late, wrong, mute = [], [], 0
+            for name, wav in clips:
+                phone.rest()
+                begin = time.monotonic()
+                over, t = phone.speak(wav)
+                said = marks.text("end", begin)
+                if t is None:
+                    mute += 1
+                    print(f"  {name[:24]:26} 대답 없음  {said!r}  온 것: {' '.join(n for at, n, _x in marks.all if at >= begin) or '없음'}", flush=True)
+                else:
+                    late.append(t - over)
+                    w = marks.last("word", over, t)
+                    steps = [marks.last("ask", over, t), w, marks.first("sound", w or over), marks.first("end", over), t]
+                    print(f"  {name[:24]:26}", " → ".join(f"{x - over:5.2f}" if x else "  –  " for x in steps), f" {marks.text('say', over)[:40]!r}", flush=True)
+                if not a.wav and flat(said) != flat(name):
+                    wrong.append((name, said))
+                load.append(os.getloadavg()[0])
+            phone.rest(3.0)
+            room.act(room.cid, "end", {})
+            for name, said in wrong:
+                print(f"  다르게 들음: {name!r} → {said!r}")
+            if not late:
+                raise SystemExit("실패: 대답이 하나도 없다")
+            mid, p90 = rank(late, 50), rank(late, 90)
+            print(f"== 말 끝 → 첫 소리: 가운데 {mid:.2f} · 90% {p90:.2f} · 가장 늦은 것 {max(late):.2f}초 ({len(late)}건, 대답 없음 {mute}건, 목표 {GOAL[0]}·{GOAL[1]}초 {'안' if mid <= GOAL[0] and p90 <= GOAL[1] else '넘음'})"
+                  f" · 다르게 들음 {len(wrong)}건 · 맡긴 말 {len(handed)}건 · 부하 {min(load):.0f}~{max(load):.0f}")
+        finally:
+            brain.close()
+            subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
+
+
+if __name__ == "__main__":
+    main()

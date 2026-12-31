@@ -93,8 +93,9 @@ def test_emit_kind_literals_are_all_known():
     import notify
     used = set()
     for _name, src in _sources():
-        used |= set(re.findall(r"emit\(\s*[\"'](\w+)[\"']", src))
-        used |= set(re.findall(r"emit\(\s*kind=[\"'](\w+)[\"']", src))
+        # `emit` 온낱말만 — `_emit("hear", …)` 처럼 이름만 비슷한 화면 통로(`plugins/call/call_room.py`)는 알림이 아니다
+        used |= set(re.findall(r"\bemit\(\s*[\"'](\w+)[\"']", src))
+        used |= set(re.findall(r"\bemit\(\s*kind=[\"'](\w+)[\"']", src))
     assert used - set(notify.KINDS) == set()
     assert used, "emit 호출을 하나도 못 찾았다 — 정규식이 썩었다"
 

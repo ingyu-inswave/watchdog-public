@@ -113,6 +113,7 @@ def test_notes_go_first_after_the_check(env):
         env(f.base)
         _ask(*CARD, "--kind", "fork", "--note", "만들 것은 간격뿐이다")
     assert f.paths() == ["/issues/7/log/check", "/issues/7/log", "/issues/7/settle"]
+    assert f.posts[0][1]["kind"] == "fork"
 
 
 SHORT = ["--short", "어느 사이트인가요?"]

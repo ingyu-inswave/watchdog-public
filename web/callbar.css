@@ -1,0 +1,40 @@
+/* 통화 띠와 상태 칸(이슈 #20871, web/callbar.js) — 시안 specs/2026-12-31-voice-call-20871-mockups 의 `.bar`·`.sbar .callseg`. 색은 web/shell.css 토큰만.
+   띠는 시트(z 55 위)보다 아래다. 폰 껍데기에서의 높이와 칸 자리는 web/stage.css 가 정한다. */
+.cb{display:flex;align-items:center;gap:8px;box-sizing:border-box;padding:4px 12px;border-top:1px solid var(--border);background:var(--sel-bg);
+  color:var(--text);line-height:1.4;text-align:left}
+.cb-nav{position:fixed;left:0;right:0;bottom:0;z-index:29}
+.cb-form{flex:none;margin:0 0 8px;border:1px solid var(--border);border-radius:12px}
+.cb [hidden]{display:none}
+.cb button{flex:none;box-sizing:border-box;margin:0;font-family:inherit;font-size:calc(14px * var(--uz, 1));cursor:pointer;touch-action:manipulation}
+.cb .cb-rd{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:1px solid var(--control-border);
+  border-radius:22px;background:var(--surface);color:var(--text)}
+.cb .cb-rd[aria-pressed=true]{background:var(--warn-bg);border-color:var(--warn);color:var(--warn)}
+.cb .cb-go{height:44px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);white-space:nowrap}
+.cb .cb-st{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;min-height:44px;border-radius:8px;color:inherit;text-decoration:none}
+.cb .cb-w{display:flex;align-items:center;gap:4px;font-size:calc(15px * var(--uz, 1));font-weight:600;white-space:nowrap}
+.cb .cb-w .msr{font-size:calc(16px * var(--uz, 1));color:var(--accent)}
+.cb .cb-t,.cb .cb-l{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cb .cb-l{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.cb[data-tone=warn] .cb-l{color:var(--warn);font-weight:600}
+.cb[data-tone=bad] .cb-l{color:var(--danger);font-weight:600}
+.cb .cb-end{display:inline-flex;align-items:center;gap:4px;height:44px;padding:0 12px;border:0;border-radius:22px;background:var(--danger);
+  color:var(--danger-ink);font-weight:600;white-space:nowrap}
+.cb :is(a,button):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cb-gap{height:var(--wd-call,0px)}
+/* 떠 있는 ＋ 가 띠의 끝내기를 덮으면 올린다(callbar.js `foot` 이 자리로 재어 `--wd-fab` 을 준다) */
+body:not(.stage-shell) :is(.fab,.fabtog,.fabacts){margin-bottom:var(--wd-fab,0px)}
+
+/* 상태 표시줄 끝 칸 — 서버의 칸(다른 기기)과 이 창이 쥔 통화가 같은 자리다 */
+footer.sb .sb-callg:empty{display:none}
+footer.sb.cb-own .sb-callg>[data-c]{display:none}
+footer.sb .cb{gap:4px;height:100%;padding:0 8px;border:0;font:inherit;line-height:inherit;white-space:nowrap}
+footer.sb .cb .cb-rd,footer.sb .cb .cb-go,footer.sb .cb .cb-end{height:24px;min-width:24px;width:auto;padding:0 4px;border-radius:4px;font-size:inherit}
+footer.sb .cb .cb-rd{background:none;border-color:transparent}
+footer.sb .cb .cb-rd[aria-pressed=true]{background:var(--warn-bg);border-color:var(--warn)}
+footer.sb .cb .cb-go{background:none}
+footer.sb .cb .cb-end{background:none;color:var(--danger)}
+footer.sb .cb .cb-end:hover{background:var(--danger-bg)}
+footer.sb .cb .cb-st{flex:none;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px;min-height:24px}
+footer.sb .cb .cb-w{font-size:inherit}
+footer.sb .cb .cb-l{font-size:calc(11px * var(--uz, 1))}
+footer.sb .cb :is(a,button):focus-visible{outline-offset:-2px}

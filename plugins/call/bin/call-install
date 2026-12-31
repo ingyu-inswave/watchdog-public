@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""call-install — 통화 엔진을 깐다(이슈 #20871). 사람이 부른다.
+
+    plugins/call/bin/call-install                 # venv 를 만들고, 라이브러리와 모델(약 1.3GB)을 받는다
+    plugins/call/bin/call-install --from <폴더>   # 모델은 받는 대신 그 폴더 아래에서 찾아 베낀다(여러 번 줄 수 있다)
+
+깔리는 자리는 `~/.watchdog/call-venv` 와 `~/.watchdog/call-models` 다. 받은 파일은 아래에 박아 둔 sha256 과 견주고, 다르면 버린다.
+다 되면 맨 끝에 표식 파일 `READY` 를 쓴다. 관제소는 이것이 있어야 통화 단추를 세운다. 몇 번을 불러도 같다 — 맞는 파일은 다시 받지 않는다.
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+import call_engine  # noqa: E402
+
+# 잰 판 그대로다. 딸린 것까지 박는다 — onnxruntime 이나 numpy 가 바뀌면 속도와 소리가 바뀐다.
+PINS = """
+sherpa-onnx==2.0.4 sherpa-onnx-core==2.0.4 supertonic==1.3.1 av==18.1.1 soundfile==0.14.0 numpy==2.6.0 onnxruntime==1.32.0
+anyio==4.17.0 cffi==2.1.1 click==8.5.1 filelock==4.7.0 flatbuffers==26.12.11 fsspec==2026.9.0 h11==0.16.0 hf-xet==1.8.2 httpcore2==2.18.4
+httpx2==2.18.4 huggingface-hub==2.9.0 idna==3.22 packaging==26.4 protobuf==7.37.1 pycparser==3.12 pyyaml==6.0.5 tqdm==4.70.2
+truststore==0.10.5 typing-extensions==4.16.0
+""".split()
+
+# 듣기: sherpa-onnx 가 낸 `sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11`. GitHub 릴리스(asr-models)의 묶음과 같은 파일이고,
+# 낱개로 받으려고 Hugging Face 의 것을 쓴다. 주소에 판(커밋)을 박아 뒤에서 바뀌지 않는다.
+_NEMO = ("https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11"
+         "/resolve/ab43d895f5985b1bbab8b6eac8607fcdc05343f3/")
+_SAY = "https://huggingface.co/Supertone/supertonic-3/resolve/724fb5abbf5502583fb520898d45929e62f02c0b/"
+_VAD = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+# 말이 멎은 뒤 한 번 더 듣는 귀와, 소음을 걸러 「사람 소리인가」만 보는 거르개
+_SENSE = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/"
+_CALM = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx"
+
+# (자리, 주소, 크기, sha256)
+FILES = (
+    ("silero_vad.onnx", _VAD, 643854, "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
+    ("gtcrn_simple.onnx", _CALM, 535638, "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534"),
+    ("sensevoice/model.int8.onnx", _SENSE + "model.int8.onnx", 239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+    ("sensevoice/tokens.txt", _SENSE + "tokens.txt", 315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
+    *((f"nemotron/{n}", _NEMO + n, size, sha) for n, size, sha in (
+        ("encoder.int8.onnx", 657601403, "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68"),
+        ("decoder.int8.onnx", 14978075, "19f9c98fc6d0a2c33a65a43b36fdb2e914c26c0aa9764be3aebc502a1e982fb0"),
+        ("joiner.int8.onnx", 9504438, "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce"),
+        ("tokens.txt", 131440, "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a"),
+    )),
+    *((f"supertonic-3/{n}", _SAY + n, size, sha) for n, size, sha in (
+        ("LICENSE", 15007, "0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f"),
+        ("onnx/duration_predictor.onnx", 3700147, "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"),
+        ("onnx/text_encoder.onnx", 36416150, "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff"),
+        ("onnx/tts.json", 8253, "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"),
+        ("onnx/unicode_indexer.json", 277676, "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f"),
+        ("onnx/vector_estimator.onnx", 256534781, "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c"),
+        ("onnx/vocoder.onnx", 101424195, "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba"),
+        ("voice_styles/F1.json", 292046, "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2"),
+        ("voice_styles/F2.json", 292423, "7c722c6a72707b1a77f035d67f0d1351ba187738e06f7683e8c72b1df3477fc6"),
+        ("voice_styles/F3.json", 290794, "12f6ef2573baa2defa1128069cb59f203e3ab67c92af77b42df8a0e3a2f7c6ab"),
+        ("voice_styles/F4.json", 291808, "c2fa764c1225a76dfc3e2c73e8aa4f70d9ee48793860eb34c295fff01c2e032b"),
+        ("voice_styles/F5.json", 291479, "45966e73316415626cf41a7d1c6f3b4c70dbc1ba2bee5c1978ef0ce33244fc8d"),
+        ("voice_styles/M1.json", 291748, "e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b"),
+        ("voice_styles/M2.json", 292055, "b76cbf62bac707c710cf0ae5aba5e31eea1a6339a9734bfae33ab98499534a50"),
+        ("voice_styles/M3.json", 290198, "ea1ac35ccb91b0d7ecad533a2fbd0eec10c91513d8951e3b25fbba99954e159b"),
+        ("voice_styles/M4.json", 291522, "ca8eefad4fcd989c9379032ff3e50738adc547eeb5e221b82593a6d7b3bac303"),
+        ("voice_styles/M5.json", 291469, "dd22b92740314321f8ae11c5e87f8dd60d060f15dd3a632b5adf77f471f77af2"),
+    )),
+)
+
+LICENSES = (
+    ("받아쓰기 Nemotron 3.5 ASR streaming 0.6b (NVIDIA, sherpa-onnx 가 바꾼 것)", "OpenMDW 1.1", "https://openmdw.ai/license/1-1/"),
+    ("다시 듣기 SenseVoice small (FunAudioLLM, sherpa-onnx 가 바꾼 것)", "FunASR Model License 1.1 — 만든 곳과 모델 이름을 밝힌다",
+     "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE"),
+    ("소음 거르개 GTCRN", "MIT", "https://github.com/Xiaobin-Rong/gtcrn/blob/main/LICENSE"),
+    ("읽어 주기 Supertonic 3 (Supertone)", "BigScience Open RAIL-M — 쓰면 안 되는 일이 적혀 있다", "call-models/supertonic-3/LICENSE"),
+    ("말 있음 판정 Silero VAD", "MIT", "https://github.com/snakers4/silero-vad/blob/master/LICENSE"),
+)
+
+
+def stamp():
+    """지금 박아 둔 판의 지문 — 판이 바뀌면 옛 `READY` 는 다 된 것이 아니다."""
+    return hashlib.sha256(repr((PINS, [(f[0], f[3]) for f in FILES])).encode()).hexdigest()
+
+
+def _sha(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _right(path, size, sha):
+    return os.path.isfile(path) and os.path.getsize(path) == size and _sha(path) == sha
+
+
+def _pour(src, dst, size, sha, name):
+    """흘려 쓰며 sha256 을 잰다. 맞을 때만 제 이름을 준다."""
+    part, digest, done, told = dst + ".part", hashlib.sha256(), 0, time.monotonic()
+    try:
+        with open(part, "wb") as out:
+            while chunk := src.read(1 << 20):
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if done > size:
+                    break
+                if time.monotonic() - told > 5:
+                    told = time.monotonic()
+                    print(f"  {name} {done * 100 // size}%", flush=True)
+        if done != size or digest.hexdigest() != sha:
+            raise SystemExit(f"실패: {name} 이 박아 둔 것과 다르다(크기 {done}, 기다린 크기 {size}). 버렸다")
+        os.replace(part, dst)
+    finally:
+        if os.path.exists(part):
+            os.unlink(part)
+
+
+def _find(name, size, sha, folders):
+    """베낄 폴더들 아래에서 이름과 크기와 sha256 이 맞는 파일. 폴더의 짜임은 묻지 않는다."""
+    for folder in folders:
+        for at, _dirs, names in os.walk(folder):
+            path = os.path.join(at, name)
+            if name in names and _right(path, size, sha):
+                return path
+    return None
+
+
+def models(root, folders=()):
+    """모자란 모델만 채운다."""
+    for rel, url, size, sha in FILES:
+        dst, name = os.path.join(root, rel), os.path.basename(rel)
+        if _right(dst, size, sha):
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if folders:
+            src = _find(name, size, sha, folders)
+            if not src:
+                raise SystemExit(f"실패: 준 폴더에 {rel} 이 없거나 다른 판이다")
+            print(f"베낌 {rel}", flush=True)
+            with open(src, "rb") as f:
+                _pour(f, dst, size, sha, rel)
+        else:
+            print(f"받음 {rel} ({size / 1e6:.0f}MB)", flush=True)
+            try:
+                with urllib.request.urlopen(url, timeout=60) as f:
+                    _pour(f, dst, size, sha, rel)
+            except OSError as e:
+                raise SystemExit(f"실패: {rel} 을 못 받았다({type(e).__name__}). 다시 부르면 남은 것만 받는다") from None
+
+
+def venv(root):
+    """venv 를 만들고 박아 둔 판을 맞춘다. 반만 만들어진 venv 는 다시 만든다."""
+    py = os.path.join(root, "bin", "python")
+    if subprocess.run([py, "-m", "pip", "--version"], capture_output=True).returncode if os.path.exists(py) else True:
+        print(f"venv 만듦 {root}", flush=True)
+        shutil.rmtree(root, ignore_errors=True)
+        subprocess.run([sys.executable, "-m", "venv", root], check=True)
+    subprocess.run([py, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--only-binary", ":all:", *PINS], check=True)
+    subprocess.run([py, "-c", "import av, numpy, sherpa_onnx, supertonic"], check=True)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="call-install", description="통화 엔진(venv 와 모델 약 1.3GB)을 깐다")
+    ap.add_argument("--from", dest="folders", action="append", default=[], metavar="폴더", help="모델을 받는 대신 이 폴더 아래에서 찾아 베낀다")
+    a = ap.parse_args(argv)
+    for folder in a.folders:
+        if not os.path.isdir(folder):
+            ap.error(f"폴더가 없다: {folder}")
+    root, ready = call_engine.MODELS, call_engine.READY
+    os.makedirs(root, exist_ok=True)
+    try:
+        with open(ready, encoding="utf-8") as f:
+            fresh = f.read().strip() == stamp()
+    except OSError:
+        fresh = False
+    if not fresh and os.path.exists(ready):
+        os.unlink(ready)            # 판을 바꾸는 동안에는 단추를 내린다
+    try:
+        venv(call_engine.VENV)
+        models(root, a.folders)
+    except subprocess.CalledProcessError as e:
+        raise SystemExit(f"실패: {' '.join(map(str, e.cmd[:4]))} … 이 {e.returncode} 로 끝났다") from None
+    with open(ready + ".part", "w", encoding="utf-8") as f:
+        f.write(stamp() + "\n")
+    os.replace(ready + ".part", ready)
+    print("\n쓰는 모델의 라이선스")
+    for what, name, where in LICENSES:
+        print(f"  {what}\n    {name} · {where}")
+    print(f"\n준비됨: {call_engine.VENV}, {root}")
+
+
+if __name__ == "__main__":
+    main()

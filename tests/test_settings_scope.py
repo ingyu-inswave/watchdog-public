@@ -88,12 +88,18 @@ SCOPES = {
     "desk.link_open": "team",                                   # 새 창 링크 열기(이슈 #20665)
     "talk.voice_keep": "team",                                  # 음성 메시지 소리 두는 날(이슈 #20346)
     "talk.voice_read": "person", "talk.voice_rate": "person", "talk.voice_listen": "person",   # 음성 대화의 들려주기(이슈 #20349)
+    "call.model": "person", "call.voice": "person", "call.pause": "person",   # 통화(이슈 #20871)
+    "call.barge": "person", "call.result": "person", "call.idle": "person",
+    "call.name": "person", "call.miss": "person",
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)
     "prebuild.first_s": "team",                                 # 방금 지은 화면을 먼저 보이기(이슈 #20669)
     "prebuild.keep_s": "team",                                  # 오래 안 연 이슈 목록도 먼저 보이기(이슈 #20853)
     "speed.alert_s": "team",                                    # 화면이 느려지면 알리기(이슈 #20671)
     "gate.alert_min": "team",                                   # 머지 게이트가 길어지면 알리기(이슈 #20816)
     "gate.shaky": "team",                                       # 흔들린 시험만 남은 머지 요청(이슈 #20837)
+    "gate.red_again": "team",                                   # 진 게이트를 한 번 더 돌기(이슈 #20837)
+    "gate.red_halt": "team",                                    # 진 요청이 있을 때 머지 줄(이슈 #20837)
+    "gate.red_end": "team",                                     # 세 번 진 머지 요청(이슈 #20837)
     "flaky.launch": "team",                                     # 여러 요청을 흔든 시험의 이슈(이슈 #20837)
     "repo.pick_advance": "person",
     "todos.fold_days": "team", "todos.fold_closed": "team",      # 할 일 접기(이슈 #20787) — 낮 묶음은 보는 사람이 없다

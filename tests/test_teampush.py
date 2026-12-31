@@ -830,6 +830,8 @@ NOT_REFS = {
     "plain_chat.issue_id",
     # 공유로 보낸 기록(이슈 #20652) — 이 콘솔 안의 셈이다. 옛 번호의 행은 읽는 쪽이 새 번호로 잇는다(`share_page.often`)
     "share_log.issue_id",
+    # 통화 기록(이슈 #20871) — 이 PC 에만 두고 팀 서버로 안 간다. 팀으로 올려도 옛 번호에 남고 읽는 쪽이 `tracker.talk_ids` 로 합친다(`calllog`)
+    "issue_call.issue_id", "issue_call_line.call_id",
     # 고객 번호와 구글 달력의 일정 id(이슈 #20789) — 이 관제소의 `customer.id` 와 바깥 달력의 것이고 팀 서버로 안 간다
     "customer_name.customer_id", "customer_fix.customer_id", "customer_mail.customer_id", "premeet.customer_id", "premeet.event_id",
     # 개인 번호 이슈의 결정만 가리킨다 — 임시 번호는 팀 이슈의 결정에만 선다

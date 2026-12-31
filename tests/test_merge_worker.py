@@ -18,6 +18,7 @@ from helpers import dev_ls_row, fake_dev_ls
 import helpers  # noqa: E402
 
 import config
+import defaults  # noqa: E402
 import gatelog  # noqa: E402
 import merge_queue
 import merge_worker
@@ -1012,6 +1013,7 @@ def test_process_verdict_is_gate_red_when_gate_summary_unprefixed(conn, repo,
     _sh(repo, "add", "."); _sh(repo, "commit", "-m", "base moves")
     monkeypatch.setattr(merge_worker, "run_gate",
                         lambda spec, b, base, _rid=None, _msg=None: (False, "게이트 종료코드 1"))
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     iid = tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, "feature", "초록")
     tracker.merge_req_mark(conn, rid, "approved", "")
@@ -1051,7 +1053,7 @@ def test_repair_prompt_forbids_touching_develop(conn):
         assert "develop" in p
         assert "merge-request" in p, "재등록 경로를 알려야 한다"
         assert "feature" in p
-    assert "정지" in merge_worker.repair_prompt(row, "gate_red", "x")
+    assert "정지" in merge_worker.repair_prompt(row, "gate_red", "게이트 종료코드 1")
     assert "정지" not in merge_worker.repair_prompt(row, "conflict", "x"), \
         "conflict 는 큐를 안 세운다 — 세웠다고 말하면 안 된다"
 
@@ -2593,6 +2595,7 @@ def test_manual_run_route_also_halts_the_queue_on_gate_red(
             c.close()
 
     monkeypatch.setattr(merge_worker, "launch_repair", fake_repair)
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     iid = tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, "feature", "초록")
     tracker.merge_req_mark(conn, rid, "approved", "")
@@ -2637,6 +2640,7 @@ def test_gate_red_through_drain_sets_halt_once_with_the_reason(
         return real_set(c, key, value)
 
     monkeypatch.setattr(tracker, "setting_set", counting_set)
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     iid = tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, "feature", "초록")
     tracker.merge_req_mark(conn, rid, "approved", "")
@@ -3962,6 +3966,14 @@ def test_run_deploy_runs_the_command_as_a_direct_child(tmp_path):
     spec["path"] = str(tmp_path)
     rc, tail = merge_worker.run_deploy(spec)
     assert rc == 0 and tail == f"ppid={os.getpid()}", tail
+
+
+def test_run_deploy_adds_the_environment_of_the_spec(tmp_path):
+    (tmp_path / "d").write_text('#!/bin/sh\necho "$WD_T_ENV $HOME"\n')
+    (tmp_path / "d").chmod(0o755)
+    spec = {"path": str(tmp_path), "deploy": {"cmd": ["d"]}}
+    assert merge_worker.run_deploy({**spec, "env": {"WD_T_ENV": "실렸다"}}) == (0, f"실렸다 {os.environ['HOME']}")
+    assert merge_worker.run_deploy(spec) == (0, os.environ["HOME"])
 
 
 def test_run_deploy_timeout_becomes_rc_124(monkeypatch, tmp_path):

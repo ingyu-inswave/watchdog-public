@@ -288,6 +288,8 @@ def pre_lines(iid, rows, *, keys, now, lim=False, files=None):
 def via_html(c):
     """예약대로 관제소가 보낸 글의 표지(판 1 갈림길 9) — `via == "sched"` 일 때만 「09:00 예약 발송」(시각은 `due`, 다른 날이면
     「12-12 09:00」), 툴팁은 실제로 보낸 초(`created`). 그 밖은 빈 글."""
+    if c.get("via") == "call":              # 통화에서 말로 맡긴 글(이슈 #20871)
+        return f'<span class="tk-via">{ui.icon("outbox")}통화에서 맡김</span>'
     if (c.get("via") or "") != chatsched.VIA:
         return ""
     due, sent = _dt(c.get("due")), _dt(c.get("created"))

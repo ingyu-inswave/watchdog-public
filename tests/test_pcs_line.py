@@ -78,6 +78,10 @@ def test_came_is_when_the_merge_request_was_made(conn, monkeypatch, tmp_path):
     assert came(f"merge #{cur.lastrowid} x") == int(NOW - 3600)
     assert came("세션") == int(NOW)
     assert came("merge #999999 x") == int(NOW)
+    # 진 뒤 다시 섰으면 다시 선 때다(이슈 #20837). `at` 이 없거나 깨진 칸이면 만든 때다
+    for cell, want in ((json.dumps({"at": pcs._stamp(NOW - 60)}), NOW - 60), ('{"why": "x"}', NOW - 3600), ("{깨짐", NOW - 3600)):
+        tracker.merge_req_set_again(conn, cur.lastrowid, cell)
+        assert came(f"merge #{cur.lastrowid} x") == int(want)
 
 
 def test_two_askers_never_get_the_same_pc(conn):

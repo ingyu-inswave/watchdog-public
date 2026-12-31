@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""call-probe — 깔린 통화 엔진을 재 본다(이슈 #20871). 사람이나 세션이 부르고, 도는 통화는 건드리지 않는다(소켓과 유닛 이름이 다르다).
+
+    plugins/call/bin/call-probe [--pause 0.9] [--weight 1000] [소리.wav …]
+
+엔진을 콘솔과 같은 꼴로 따로 띄우고, 말을 실시간 속도로 0.2초씩 흘려 넣어 두 가지를 잰다.
+  말 끝 → `end`   : 목표는 「말끝 기다림」 + 0.4초 안쪽(이어질 꼴로 끝난 말은 1.5초 + 0.4초)
+  `say` → `sound` : 목표는 쉴 때 짧은 문장 1초 안쪽
+소리 파일을 안 주면 읽는 모델로 만든 말 열을 쓴다. 엔진과 달리 이 도구는 들은 글을 화면에 찍는다 — 만든 말이나 스스로 준 소리로만 쓴다.
+"""
+import argparse
+import os
+import queue
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, PLUGIN)
+import call_engine  # noqa: E402
+import call_turn  # noqa: E402
+import call_wire  # noqa: E402
+
+TALK = ("지금 통화 화면 만들기 이슈 어디까지 했어?", "머지 큐에 올라간 거 있어?", "세션한테 시험 한 번 더 돌려 보라고 해 줘.",
+        "그거 운영에 바로 배포해.", "아니, 내일 아침에 다시 얘기하자.", "폰에서 화면 꺼지면 어떻게 되는지도 확인해 줘.",
+        "그거는 다 됐는데", "그거 취소해 줘.", "네.", "취소해.")
+SAY = ("네, 확인해 볼게요.", "모델 여섯 가운데 넷을 다 쟀고 둘이 남았어요.", "결정 카드가 하나 기다려요.")
+RATE, CHUNK = 48000, 9600
+
+
+def made(models):
+    """만든 말 열 — (이름, 48kHz 소리)."""
+    import numpy as np
+    from supertonic import TTS
+    tts = TTS(model="supertonic-3", model_dir=os.path.join(models, "supertonic-3"), auto_download=False, intra_op_num_threads=4)
+    for i, text in enumerate(TALK):
+        wav, _ = tts.synthesize(text, tts.get_voice_style(("M2", "F3")[i % 2]), lang="ko", total_steps=6)
+        yield text, _wave(np.asarray(wav).reshape(-1), tts.sample_rate, np)
+
+
+def _wave(wav, rate, np):
+    n = int(len(wav) * RATE / rate)
+    wav = np.interp(np.linspace(0, len(wav) - 1, n), np.arange(len(wav)), wav).astype(np.float32)
+    loud = np.flatnonzero(np.abs(wav) > 0.01)
+    return wav[loud[0]:loud[-1] + 1]
+
+
+def files(paths):
+    import numpy as np
+    import soundfile
+    for path in paths:
+        wav, rate = soundfile.read(path, dtype="float32", always_2d=True)
+        yield os.path.basename(path), _wave(wav.mean(axis=1), rate, np)
+
+
+class Mic:
+    """소리 → 화면이 올리는 꼴의 조각(20ms 패킷을 이은 0.2초)."""
+
+    def __init__(self):
+        import av
+        import numpy as np
+        self.av, self.np = av, np
+        self.codec = av.CodecContext.create("libopus", "w")
+        self.codec.sample_rate, self.codec.layout, self.codec.format, self.codec.bit_rate = RATE, "mono", "flt", 24000
+
+    def chunk(self, wav):
+        out = b""
+        for at in range(0, len(wav), 960):
+            frame = self.av.AudioFrame.from_ndarray(self.np.ascontiguousarray(wav[at:at + 960]).reshape(1, -1), format="flt", layout="mono")
+            frame.sample_rate = RATE
+            for p in self.codec.encode(frame):
+                out += struct.pack(">H", p.size) + bytes(p)
+        return out
+
+
+class Phone:
+    """콘솔 자리에 앉아 엔진과 말한다. 받은 틀에 받은 때를 붙여 줄에 세운다."""
+
+    def __init__(self, path, wait):
+        until = time.monotonic() + wait
+        while True:
+            self.sock = socket.socket(socket.AF_UNIX)
+            try:
+                self.sock.connect(path)
+                break
+            except OSError:
+                self.sock.close()
+                if time.monotonic() > until:
+                    raise SystemExit("실패: 엔진이 소켓을 안 연다") from None
+                time.sleep(0.05)
+        self.got = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        f = self.sock.makefile("rb")
+        while (one := call_wire.read(f)) is not None:
+            self.got.put((time.monotonic(), *one))
+        self.got.put((time.monotonic(), {"t": "gone"}, b""))
+
+    def send(self, head, data=b""):
+        self.sock.sendall(call_wire.pack(head, data))
+
+    def wait(self, kind, secs):
+        """`kind` 가 올 때까지의 틀 전부. 안 오면 온 데까지."""
+        out, until = [], time.monotonic() + secs
+        while (left := until - time.monotonic()) > 0:
+            try:
+                out.append(self.got.get(timeout=left))
+            except queue.Empty:
+                break
+            if out[-1][1]["t"] in ("bad", "gone"):
+                raise SystemExit(f"실패: 엔진이 끝났다 — {out[-1][1].get('why', '끊겼다')}")
+            if out[-1][1]["t"] == kind:
+                break
+        return out
+
+
+def talk(phone, mic, name, wav, pause):
+    """말 하나를 실시간으로 흘리고 (말 끝 → early, 말 끝 → end) 를 잰다. 마이크처럼 조각의 끝소리가 난 뒤에 보낸다."""
+    np = mic.np
+    head = np.zeros(RATE // 2, np.float32)
+    body = np.concatenate([head, wav, np.zeros(RATE * 6, np.float32)])
+    t0 = time.monotonic()
+    over = t0 + (len(head) + len(wav)) / RATE
+    seen = []
+    for at in range(0, len(body) - CHUNK + 1, CHUNK):
+        due = t0 + (at + CHUNK) / RATE
+        time.sleep(max(0, due - time.monotonic()))
+        phone.send({"t": "audio"}, mic.chunk(body[at:at + CHUNK]))
+        while not phone.got.empty():
+            seen.append(phone.got.get())
+        if any(h["t"] in ("bad", "gone") for _t, h, _d in seen):
+            raise SystemExit("실패: 엔진이 말하는 중에 끝났다")
+        if any(h["t"] == "end" and t > over for t, h, _d in seen):
+            break
+    ends = [(t, h["text"]) for t, h, _d in seen if h["t"] == "end"]
+    early = [t for t, h, _d in seen if h["t"] == "early"]
+    text = " / ".join(x for _t, x in ends)
+    if not ends or ends[-1][0] < over:
+        print(f"  {name[:26]:28} 말 {len(wav) / RATE:4.1f}초  `end` 없음  {text!r}")
+        return None
+    want = max(call_turn.LONG, pause) if call_turn.unfinished(ends[-1][1]) else pause
+    late = ends[-1][0] - over - want
+    print(f"  {name[:26]:28} 말 {len(wav) / RATE:4.1f}초  early +{early[-1] - over:.2f}  end +{ends[-1][0] - over:.2f} (기다림 {want} + {late:.2f})  {text!r}", flush=True)
+    return early[-1] - over, late
+
+
+def say(phone, text, n, i):
+    t = time.monotonic()
+    phone.send({"t": "say", "id": n, "i": i, "text": text})
+    got = phone.wait("sound", 30)
+    if not got or got[-1][1]["t"] != "sound":
+        raise SystemExit("실패: 소리가 안 온다")
+    return got[-1][0] - t, len(got[-1][2])
+
+
+def _mid(v):
+    return sorted(v)[len(v) // 2]
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="call-probe", description="깔린 통화 엔진을 재 본다")
+    ap.add_argument("--pause", type=float, default=0.9)
+    ap.add_argument("--weight", type=int, default=1000, help="CPUWeight. 0 이면 우선권 없이")
+    ap.add_argument("wav", nargs="*")
+    a = ap.parse_args()
+    if not call_engine.installed():
+        raise SystemExit("실패: 엔진이 안 깔렸다 — plugins/call/bin/call-install")
+    if os.path.realpath(sys.prefix) != os.path.realpath(call_engine.VENV):
+        os.execv(call_engine.PYTHON, [call_engine.PYTHON, os.path.realpath(__file__), *sys.argv[1:]])
+    clips = list(files(a.wav) if a.wav else made(call_engine.MODELS))
+    print("부하 평균", *(f"{x:.0f}" for x in os.getloadavg()), f"· 코어 {os.cpu_count()} · CPUWeight {a.weight or '없음'} · 말끝 기다림 {a.pause}")
+    unit = f"watchdog-call-probe-{os.getpid()}"
+    with tempfile.TemporaryDirectory(dir=os.environ.get("XDG_RUNTIME_DIR")) as d:
+        path, t = os.path.join(d, "s"), time.monotonic()
+        subprocess.run(["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}", "-p", "MemoryMax=4G",
+                        *(["-p", f"CPUWeight={a.weight}"] if a.weight else []),
+                        call_engine.PYTHON, os.path.join(PLUGIN, "call_engine.py"), "--models", call_engine.MODELS, "--sock", path], check=True)
+        try:
+            phone, mic = Phone(path, 20), Mic()
+            up = time.monotonic() - t
+            phone.send({"t": "open", "pause": a.pause, "voice": "F1", "rate": 1.0})
+            if phone.wait("ready", 60)[-1:] == []:
+                raise SystemExit("실패: `ready` 가 안 온다")
+            print(f"띄움 → 소켓 {up:.2f}초 → ready {time.monotonic() - t:.2f}초")
+            print("말 끝 →")
+            got = [r for name, wav in clips if (r := talk(phone, mic, name, wav, a.pause))]
+            print("`say` → `sound` (쉴 때)")
+            first = []
+            for n in range(3):
+                for i, text in enumerate(SAY):
+                    secs, size = say(phone, text, n, i)
+                    first += [secs] if not i else []
+                    if n == 2:
+                        print(f"  {text:32} {secs:.2f}초  {size / 1000:.0f}KB{'  (첫 문장)' if not i else ''}")
+            show = subprocess.run(["systemctl", "--user", "show", unit, "-p", "MemoryPeak", "-p", "CPUUsageNSec"], capture_output=True, text=True).stdout
+            stat = dict(x.split("=", 1) for x in show.split())
+            if got:
+                print(f"== early 가운데 +{_mid([e for e, _l in got]):.2f} · end 는 기다림보다 가운데 {_mid([x for _e, x in got]):.2f} 가장 늦은 것 {max(x for _e, x in got):.2f}초 늦다 ({len(got)}/{len(clips)})")
+            print(f"== 첫 문장 소리 가운데 {_mid(first):.2f} 가장 늦은 것 {max(first):.2f}초 · 메모리 {int(stat.get('MemoryPeak') or 0) / 1e9:.1f}GB · 끝날 때 부하", f"{os.getloadavg()[0]:.0f}")
+            phone.send({"t": "quit"})
+        finally:
+            subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
+
+
+if __name__ == "__main__":
+    main()

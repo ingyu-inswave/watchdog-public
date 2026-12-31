@@ -286,7 +286,7 @@ def test_contention_guidance_asks_reregister_not_conflict_resolution(conn):
     assert "정지" not in p, "경합은 큐를 안 세운다 — 세웠다고 말하면 안 된다"
     # 양 상태 — conflict/gate_red 문안은 그대로다.
     assert "충돌을 해결" in merge_worker.repair_prompt(row, "conflict", "x")
-    assert "정지" in merge_worker.repair_prompt(row, "gate_red", "x")
+    assert "정지" in merge_worker.repair_prompt(row, "gate_red", "게이트 종료코드 1")
 
 
 def test_repair_title_knows_contention(conn, monkeypatch):

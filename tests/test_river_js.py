@@ -59,7 +59,7 @@ Element0.prototype.getContext = () => new Proxy({globalAlpha: 1}, {get: (o, k) =
 Element0.prototype.querySelectorAll = function (s) { return this.walk().filter(e => s === '[data-pact]' ? 'data-pact' in e.attrs : s[0] === '.' ? e.cls.has(s.slice(1)) : e.tag === s); };
 Element0.prototype.querySelector = function (s) { return this.querySelectorAll(s)[0] || null; };
 Object.defineProperty(Element0.prototype, 'nextElementSibling', {get() { const all = this.parent.children; return all[all.indexOf(this) + 1]; }});
-Object.defineProperty(Element0.prototype, 'offsetTop', {get() { return this.parent.children.indexOf(this) * 50; }});
+Object.defineProperty(Element0.prototype, 'offsetTop', {configurable: true, get() { return this.parent.children.indexOf(this) * 50; }});
 /* 요소의 네모 — 무대만 화면을 채우고 떠 있는 것은 자리를 안 차지한다 */
 let size = {width: 1000, height: 800};
 Element0.prototype.getBoundingClientRect = function () { return this.cls.has('gk-stage') || this.id === 'rv-root' ? {left: 0, top: 0, right: size.width, bottom: size.height, ...size} : {left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0}; };
@@ -779,3 +779,45 @@ def test_a_cut_window_says_how_many_were_drawn():
 def test_the_picture_never_gets_lower_than_a_hand_can_use():
     got = _run("set('innerHeight', 100); W.innerHeight = 100; fire(W, 'resize'); await advance(900); return root.style.height;")
     assert got == "160px"
+
+
+# ── 좁은 창의 단추 줄 ───────────────────────────────────────────────
+
+def _beside(width):
+    """마우스로 보는 폭 `width` 의 창. 단추 줄은 350 이고 카드가 서면 320 만큼 왼쪽으로 온다. 첫 줄은 372, 벌린 날의 머리는 230 이다."""
+    return f"""size = {{width: {width}, height: 800}};
+      const row = e => size.width - 362 - (W.GK.card.k >= 0 && !e.parent.hasAttribute('data-bare') ? 320 : 0);
+      for (const [name, of] of [['offsetLeft', {{'gk-tools': row, 'gk-cap': () => 16, 'rv-day': () => 16}}], ['offsetWidth', {{'gk-cap': () => 372, 'rv-day': () => 230}}],
+          ['offsetTop', {{'gk-tools': () => 8, 'gk-cap': () => 14, 'rv-day': () => 12}}], ['offsetHeight', {{'gk-tools': () => 32}}]]) {{
+        const was = Object.getOwnPropertyDescriptor(Element0.prototype, name);
+        Object.defineProperty(Element0.prototype, name, {{configurable: true, get() {{ const own = Object.keys(of).find(c => this.cls.has(c)); return own ? of[own](this) : was ? was.get.call(this) : 0; }}}});
+      }}"""
+
+
+_TOPS = "const tops = () => [root.all('.gk-cap')[0].style.top || '', root.all('.rv-day')[0].style.top || '', plan.margin.far];"
+
+
+def test_the_first_line_steps_below_the_buttons_and_the_picture_makes_room():
+    """조수 창을 옆에 열면 그림 자리가 560 까지 좁아진다. 단추 줄에 닿은 첫 줄이 그 밑에 서고, 그림은 내려선 만큼 더 내려 선다."""
+    wide, narrow = (_run(_TOPS + "return tops();", _beside(w)) for w in (1000, 640))
+    assert wide == ["", "", 14]
+    assert narrow == ["48px", "", 48]
+
+
+def test_the_header_of_the_opened_day_steps_below_the_buttons_too():
+    wide, narrow = (_run(_TOPS + "return tops().slice(1);", _beside(w), "#d=2026-12-18") for w in (1000, 600))
+    assert wide == ["", 44]
+    assert narrow == ["48px", 80]
+
+
+def test_a_card_that_pushes_the_buttons_over_the_day_moves_only_the_header():
+    """카드가 서면 단추 줄이 왼쪽으로 와서 벌린 날의 머리에 닿는다. 머리만 비켜 서고 그림은 그대로다. 카드가 닫히면 제자리다."""
+    got = _run(_TOPS + """const out = [tops()]; await tapAt(seat(100)); out.push([card(), ...tops()]); GK.card.close(); await advance(900); out.push(tops()); return out.map(t => t.slice(-3));""",
+               _beside(800), "#d=2026-12-18")
+    assert got == [["", "", 44], ["", "48px", 44], ["", "", 44]]
+
+
+def test_a_window_that_changes_under_a_card_stands_the_same_picture():
+    """카드를 띄운 채 창이 바뀌어도, 그림의 위 여백은 카드가 없을 때의 단추 줄로 정한다."""
+    got = _run(_TOPS + "await tapAt(seat(100)); size = {width: 860, height: 800}; fire(W, 'resize'); await advance(900); return [card(), plan.margin.far];", _beside(900))
+    assert got == [100, 14]

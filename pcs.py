@@ -243,7 +243,7 @@ def is_off(row, now):
 
 def run_begin(conn, *, repo, kind, caller, label, sha, issue_id, now, came=None, waiter="", line="", same="", src_pc=""):
     """새 실행 한 행(`queued`, 아직 PC 를 안 고름) → 그 행 id. 호출하는 쪽이 `repo`·`kind`·`caller` 꼴을 먼저 거른다.
-    `came` 은 한 줄에서 차례를 재는 처음 온 때다(없으면 `now`) — 머지는 요청을 만든 때를 준다. `waiter`·`line` 은 자리(`lineseat.stand`)만 준다.
+    `came` 은 한 줄에서 차례를 재는 처음 온 때다(없으면 `now`) — 머지는 요청을 만든 때나 진 뒤 다시 선 때를 준다(`_came`). `waiter`·`line` 은 자리(`lineseat.stand`)만 준다.
     `same` 은 같은 워크트리의 같은 시험인지 가르는 열쇠다(`pcrun` 이 짓는다, `run_fix`). `src_pc` 는 부른 작업자 PC 다('' 면 관제소 PC)."""
     cur = conn.execute(
         "INSERT INTO pc_run(repo, kind, issue_id, caller, label, sha, queued, beat, came, waiter, line, same, src_pc) "
@@ -541,16 +541,14 @@ def handle_form(op, form, *, by, now):
 def _label_merge(conn, label):
     """라벨 `merge #<n> …` 의 머지 행 → 그런 라벨이나 행이 없으면 None."""
     m = re.fullmatch(r"merge #([0-9]+)\b.*", label, re.S)
-    return conn.execute("SELECT issue_id, created FROM merge_request WHERE id=?", (int(m.group(1)),)).fetchone() if m else None
+    return conn.execute("SELECT issue_id, created, again FROM merge_request WHERE id=?", (int(m.group(1)),)).fetchone() if m else None
 
 
 def _came(conn, label):
-    """머지 게이트의 실행이 처음 온 때 = 그 요청을 만든 때(epoch). 머지가 아니거나 시각을 못 읽으면 None(지금)."""
+    """머지 게이트의 실행이 처음 온 때(epoch, `tracker.merge_req_came`). 머지가 아니거나 시각을 못 읽으면 None(지금)."""
+    import tracker
     r = _label_merge(conn, label)
-    try:
-        return None if r is None else int(datetime.datetime.fromisoformat(r["created"]).timestamp())
-    except ValueError:
-        return None
+    return None if r is None else tracker.merge_req_came(r)
 
 
 def _run_issue(conn, flat, session):

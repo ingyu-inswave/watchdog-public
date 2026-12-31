@@ -486,11 +486,11 @@ class Stage(repos.Stage):
         self._torn("mute", ("w1", "gate"), self.lab.wires["w1"].silence, heal)
 
     def red(self):
-        """w1 의 게이트가 빨강이면 수리 세션이 원천인 w2 에 뜬다. 고쳐 다시 부탁하면 정지가 풀리고 오른다."""
+        """w1 의 게이트가 두 번 빨강이면 수리 세션이 원천인 w2 에 뜬다. 고쳐 다시 부탁하면 정지가 풀리고 오른다."""
         self.to("w1")
         job = self.fork("red", "red.py", "# 빨강")
         rid = self.ask(job)
-        self.until(job["branch"], "failed")
+        self.lost(job["branch"])
         name = f"merge-{rid}-{job['branch']}"
 
         def born(n):

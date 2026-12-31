@@ -79,8 +79,8 @@ def test_float_window_has_no_screen_send():
 
 
 def test_talk_surface_entries_and_saved_drawer_order():
-    assert talkdrawer.TILES[-5:] == ("screen", "when", "ask", "to", "vtalk")            # 끝은 음성 대화(#20349), 그 앞이 「다른 대화로」(#20705)·「여기서 묻기」(#20628)·「보내는 때」·화면 보내기
-    assert talkdrawer.order(["last", "pic"], talkdrawer.TILES)[-5:] == ["screen", "when", "ask", "to", "vtalk"]  # 차례를 저장해 둔 사람에게도 끝에 보인다
+    assert talkdrawer.TILES[-4:] == ("screen", "when", "ask", "to")            # 끝이 「다른 대화로」(#20705)·「여기서 묻기」(#20628)·「보내는 때」·화면 보내기
+    assert talkdrawer.order(["last", "pic"], talkdrawer.TILES)[-4:] == ["screen", "when", "ask", "to"]  # 차례를 저장해 둔 사람에게도 끝에 보인다
     h = talkview._drawer_html(7, None, "", saved=["last"], mine=1)
     tiles = re.findall(r' data-d="([a-z]+)"', h)
     assert tiles[-5:] == ["screen", "when", "ask", "to", "edit"]
@@ -101,8 +101,7 @@ def test_talk_window_without_chrome_has_no_dead_entries():
     finally:
         ui.set_chrome(True)
     assert "data-ss-open" not in h and 'data-d="screen"' not in h and "화면 보내기" not in h
-    # 「음성 대화」(#20349)만은 받아쓰기를 못 하는 곳의 기본 차례에 없다 — 저장해 둔 자리(`data-order`)는 그대로다
-    assert 'data-dflt="' + ",".join(k for k in talkdrawer.TILES if k != "vtalk") + '"' in h
+    assert 'data-dflt="' + ",".join(talkdrawer.TILES) + '"' in h
 
 
 # ── 브라우저 — 이슈 목록 ─────────────────────────────────────────────────────

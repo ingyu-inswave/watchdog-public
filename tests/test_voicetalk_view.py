@@ -89,8 +89,8 @@ def _ask(pid, sec, text="해 줘"):
 def test_page_has_the_loop_entries_and_containers(page):
     body = page(Stt())
     m = _markup(body)
-    assert f'data-d="vtalk" data-act="vtalk">{ui.icon("record_voice_over")}<span>음성 대화</span>' in m
-    row = re.search(r'<button type="button" class="tk-mi tk-mgd" role="menuitem" data-act="vtalk">.*?</button>', m).group(0)
+    assert 'data-d="vtalk"' not in m, "서랍 칸은 걷었다(이슈 #20871) — 폰도 메뉴 줄로 연다"
+    row = re.search(r'<button type="button" class="tk-mi" role="menuitem" data-act="vtalk">.*?</button>', m).group(0)
     assert "음성 대화" in row and "<kbd>Alt+Shift+V</kbd>" in row
     assert m.index('<div class="tk-vrec"') < m.index('<div class="tk-vintro" role="dialog" aria-label="음성 대화 — 처음 한 번" hidden>') < m.index(
         '<div class="tk-vloop" role="group" aria-label="음성 대화" tabindex="-1" hidden></div>') < m.index('class="sc-form"')
@@ -102,8 +102,8 @@ def test_page_has_the_loop_entries_and_containers(page):
     assert "타워" not in intro
 
 
-def test_drawer_order_ends_with_vtalk():
-    assert talkdrawer.TILES[-1] == "vtalk"
+def test_vtalk_left_the_drawer():
+    assert "vtalk" not in talkdrawer.TILES and "vtalk" in talkdrawer.GONE
 
 
 @pytest.mark.parametrize("door", [None, Stt(up=False)], ids=["제공자 없음", "지금 못 받음"])

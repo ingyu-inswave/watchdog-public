@@ -497,12 +497,13 @@
     return !!(document.querySelector('.topsend:not([data-nokey])')&&window.wdScreenSend&&window.wdScreenSend.press());
   }
   /* y — 머리의 「따로 열기」를 누른다(이슈 #20485). 링크 누름이라 창 크기·같은 이름 창 앞으로·막힌 창의 갈래가 그 단추 그대로다(web/popout.js).
-     대화 면은 머리가 없어 자기 단추 「새 창으로 열기」(`a.tk-win`)를 누른다. 단추가 없거나 안 보이는 화면(설정에서 끔, 좁은 창·폰)과
-     대화창이 덮은 동안은 흘린다 */
+     대화 면은 머리가 없어 자기 단추 「새 창으로 열기」(`a.tk-win`)를 누른다. 이슈 화면은 그 단추가 ⋯ 안의 항목이라(이슈 #20762) 접힌 채로
+     누른다. 단추가 없거나 안 보이는 화면(설정에서 끔, 좁은 창·폰)과 대화창이 덮은 동안은 흘린다 */
+  function inTools(a){var s=a.closest('details').querySelector('summary');return !!s&&shown(s)&&getComputedStyle(a).display!=='none';}
   function popOut(){
-    var a=document.querySelector('a.toppop')||document.querySelector('a.tk-win');
-    if(!a||!inHead(a)||document.querySelector('dialog[open]'))return false;
-    a.click();return true;
+    var a=document.querySelector('a.toppop')||document.querySelector('a.tk-win'),m=a?null:document.querySelector('details.rowmenu a[data-popout]');
+    if(!(a?inHead(a):m&&inTools(m))||document.querySelector('dialog[open]'))return false;
+    (a||m).click();return true;
   }
   /* ? — 「이 화면 단축키」 겹침(이슈 #1077 → #2345 판단 17·18). 키 표 하나(window._WDKEYS — keytable.py 가 키 자산 앞에
      싣는다)에서 그린다 — /keys 고정 키와 같은 표다. 거르기 칸이 비면 이 화면에서 되는 줄만(when — 옛 손 목록의 DOM 질의를

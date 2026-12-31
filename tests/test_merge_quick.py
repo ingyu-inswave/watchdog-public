@@ -828,6 +828,7 @@ def _own_red(conn, quick, iid, n):                             # noqa: F811
 
 
 def test_third_red_in_a_row_calls_a_person(conn, quick, seen):                      # noqa: F811
+    defaults.put(conn, "gate.red_end", "notify")      # 상한에서 사람을 부르는 길을 잰다. 진단과 카드는 test_redfollow(#20837)
     _commit(quick, "feature", {"t/b": B + "\nred\n"})
     iid = tracker.create(conn, "이슈", size="M")
     rids = [_own_red(conn, quick, iid, n) for n in range(3)]
@@ -873,6 +874,7 @@ UNSURE = f"게이트 종료코드 1 — 짧은 점검 · 가리지 못했다(다
     ([OLD_MINE] * 5, True), ([UNSURE, "충돌: x", "경합: y", OLD_MINE, UNSURE], True)])
 def test_only_own_reds_count_to_three_and_any_failure_to_six(conn, quick, seen, before, called):       # noqa: F811
     """세 번은 이 요청 탓만 센다. 못 가린 것, 충돌, 옛 글로 진 것은 까닭을 가리지 않는 여섯 번에만 든다."""
+    defaults.put(conn, "gate.red_end", "notify")      # 상한에서 사람을 부르는 길을 잰다. 진단과 카드는 test_redfollow(#20837)
     _commit(quick, "feature", {"t/b": B + "\nred\n"})
     iid = tracker.create(conn, "이슈", size="M")
     _failed(conn, iid, *before)
@@ -885,6 +887,7 @@ def test_only_own_reds_count_to_three_and_any_failure_to_six(conn, quick, seen, 
 
 
 def test_unsure_red_counts_only_to_six(conn, quick, seen):                          # noqa: F811
+    defaults.put(conn, "gate.red_end", "notify")      # 상한에서 사람을 부르는 길을 잰다. 진단과 카드는 test_redfollow(#20837)
     _commit(quick, "develop", {"many": "x\n", "t/a": A + "\nred\n"})
     iid = tracker.create(conn, "이슈", size="M")
     for n in range(6):
@@ -898,6 +901,7 @@ def test_unsure_red_counts_only_to_six(conn, quick, seen):                      
 @pytest.mark.parametrize("quick_repo", [True, False])
 def test_sixth_conflict_calls_a_person(conn, quick, seen, monkeypatch, quick_repo):              # noqa: F811
     """충돌에는 상한이 없었다 — 풀어 온 것이 또 충돌하기를 되풀이하면 수리 세션이 끝없이 떴다."""
+    defaults.put(conn, "gate.red_end", "notify")      # 상한에서 사람을 부르는 길을 잰다. 진단과 카드는 test_redfollow(#20837)
     if not quick_repo:
         monkeypatch.delitem(config.MERGE_REPOS["edge"], "quick")
     _commit(quick, "develop", {"b.txt": "develop 판\n"})

@@ -529,10 +529,14 @@ def test_남의_이슈_요청은_고친_요청이_아니다(w):
 def test_연속_실패_세_번이면_손볼_것(w):
     """상한은 수리 발사만 막는다 — 사람이 띄운 세션이 일하면 다시 기다림이다(이슈 #20040)."""
     w.repo("aa")
-    iid, _ = w.halt("aa", reds=merge_worker.REPAIR_RED_LIMIT)
+    iid, _ = w.halt("aa")
+    for n in range(1, merge_worker.REPAIR_RED_LIMIT):       # 정지 기록이 아니라 그 요청 탓으로 진 요청을 센다(#20837)
+        w.req("aa", "failed", issue=iid, branch=f"b{n}")
+    w.conn.execute("UPDATE merge_request SET detail=?", (merge_worker.MINE_HEAD + "a",))
+    w.conn.commit()
     j = w.judge("aa")
     assert j["state"] == "fix"
-    assert j["fixes"][0]["lines"][0] == "시험이 실패해 10:34 에 머지를 멈췄고, 세 번 이어 실패해 더 고치지 않는다."
+    assert j["fixes"][0]["lines"][0] == "시험이 실패해 10:34 에 머지를 멈췄고, 여러 번 실패해 더 고치지 않는다."
     w.other(iid)
     assert merge_fix(w.judge("aa"))[:2] == ("wait", "세션이 고치고 있다")
 

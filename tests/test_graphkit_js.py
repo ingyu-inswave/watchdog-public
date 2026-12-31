@@ -794,3 +794,29 @@ def test_a_long_card_on_an_upright_phone_is_clear_of_the_plus_button_wherever_it
     got = _run(_UNDER_PLUS + """let high = 900; Object.defineProperty(Element0.prototype, 'scrollHeight', {configurable: true, get() { return high; }});
       const long = await pad(600), marked = card().hasAttribute('data-clear'), room = card().style['--gk-clear']; high = 100; return [long, marked, await pad(600), card().hasAttribute('data-clear'), room];""", _pane("true", "false"))
     assert got == ["76px", True, "", False, "76px"]   # 손잡이 줄은 이 폭만큼 되돌아와 가운데를 지킨다
+
+
+# ── 그림 위의 글과 단추 줄 ──────────────────────────────────────────
+
+_ROW = """const F = GK.frame(root, {label: '그림'}), put = (e, o) => { for (const k in o) Object.defineProperty(e, k, {configurable: true, get: o[k]}); };
+  let left = 0, bare = []; put(F.cap, {offsetLeft: () => 16, offsetWidth: () => 392, offsetTop: () => 14});
+  put(F.tools, {offsetTop: () => 8, offsetHeight: () => 32, offsetLeft: () => { bare.push(F.main.hasAttribute('data-bare')); return left; }});
+  const stand = (x, ...more) => { left = x; return [F.below(F.cap, ...more), F.cap.style.top, F.cap.hasAttribute('data-low')]; };"""
+
+
+def test_text_over_the_picture_steps_below_the_buttons_it_touches():
+    """좁은 창, 옆에 연 창, 큰 글자에서는 단추 줄이 그림 위의 글에 닿는다. 글이 줄 밑으로 내려서고, 자리가 나면 제자리로 온다."""
+    got = _run(_ROW + "return [stand(416), stand(415), stand(416)];")
+    assert got == [[0, "", False], [34, "48px", True], [0, "", False]]
+
+
+def test_text_stays_where_there_is_no_row_of_buttons_beside_it():
+    """폰의 단추 줄은 아래에 있고, 못 읽은 화면에는 단추 줄이 없다."""
+    assert _run("phone = true;" + _ROW + "return stand(100);") == [0, "", False]
+    assert _run(_ROW + "F.tools.hidden = true; return stand(0);") == [0, "", False]
+
+
+def test_the_text_can_be_measured_as_if_no_card_stood():
+    """카드가 서면 단추 줄이 왼쪽으로 온다. 그림을 세우는 셈은 카드가 없을 때의 줄로 잰다 — 카드를 띄운 채 창이 바뀌어도 같은 그림이 서게."""
+    got = _run(_ROW + "stand(100); const asIs = [...bare]; bare = []; stand(100, true); return [asIs.includes(true), bare.every(Boolean) && bare.length > 0, F.main.hasAttribute('data-bare')];")
+    assert got == [False, True, False]

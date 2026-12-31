@@ -325,9 +325,7 @@ function forgetSeats() { seats = null; }
 function readSeats() {
   if (seats) return seats;
   const uz = GK.uz(), phone = GK.phone(), base = F.host.getBoundingClientRect(), capOn = !F.cap.hasAttribute('data-off'), capHigh = capOn ? F.cap.offsetHeight : 0;
-  /* 좁은 창이나 큰 글자에서 단추 줄이 첫 문장에 닿으면 문장이 줄 밑으로 내려선다 */
-  const low = !phone && capOn && F.cap.offsetLeft + F.cap.offsetWidth + 8 > F.tools.offsetLeft;
-  F.cap.style.top = low ? F.tools.offsetTop + F.tools.offsetHeight + 8 + 'px' : '';
+  if (capOn) F.below(F.cap);
   const plus = D.querySelector('.fabmain'), blocks = [];
   for (const e of [...F.tools.children, legend, F.cap, message, plus]) {
     if (!e || e.hidden || e.hasAttribute('data-off')) continue;

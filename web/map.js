@@ -169,10 +169,20 @@ function send(to, ms) {
 }
 for (const type of ['pointerdown', 'wheel']) F.host.addEventListener(type, () => { flying = false; }, {capture: true, passive: true});
 
+/* 그림 위의 글이 단추 줄에 닿으면 줄 밑에 선다(좁은 창, 큰 글자). 첫 문장은 전체를 볼 때의 줄로 잰다 — 다가가면 「전체 보기」가 더 서서, 그때 잰 것을 쓰면
+   돌아온 첫 그림이 달라진다 */
+let dropped = 0;   /* 첫 문장이 내려선 높이(px) */
+function lower() {
+  const near = F.main.hasAttribute('data-near');
+  F.main.toggleAttribute('data-near', false);
+  dropped = F.below(F.cap, true);
+  F.main.toggleAttribute('data-near', near);
+  F.below(where);
+}
 /* 곳으로 다가갈 때 비워 둘 둘레 — 위의 글과 폰의 아래 단추 줄 */
 function room() {
   const i = S.insets, tall = S.w < S.h;   /* 누운 화면은 글과 단추가 왼쪽 귀퉁이에 있어 위아래를 안 막는다 */
-  return {l: i.l, r: i.r, t: i.t + (tall ? 52 * GK.uz() : 0), b: Math.max(i.b, tall && GK.phone() ? 60 : 0)};
+  return {l: i.l, r: i.r, t: i.t + (tall ? 52 * GK.uz() + dropped : 0), b: Math.max(i.b, tall && GK.phone() ? 60 : 0)};
 }
 /* 전체가 드는 첫 자리. 세운 화면은 글 밑, 누운 화면은 글을 왼쪽에 두고 남는 폭만큼 오른쪽으로 비켜 선다 */
 function homeCam(card) {
@@ -1050,6 +1060,7 @@ function tell() {
   else if (p === model.loose && p) where.replaceChildren(el('b', {}, p.name), el('em', {}, p.left + '건'), ' 모두 남음');
   else if (now && p) where.replaceChildren(el('b', {}, p.name), `${p.ids.length}건 가운데 `, p.left ? el('em', {}, p.left + '건 남음') : '남은 것 없음, 모두 끝남');
   else if (now) where.replaceChildren('남은 이슈 ', el('em', {}, model.open.length + '건'), model.places.some(q => q.done) ? ', 흐린 곳은 다 끝났다' : '');
+  F.below(where);
 }
 /* 다가가거나 고르면 첫 문장을 걷고, 전체의 첫 자리로 돌아오면 다시 세운다. 매 프레임 불린다 */
 let closeUp = null, fingers = 0;
@@ -1060,6 +1071,7 @@ function sync() {
   if (closeUp !== now) {
     closeUp = now;
     F.main.toggleAttribute('data-near', now);
+    F.below(where);
     forgetSeats();
   }
   tell();
@@ -1158,6 +1170,7 @@ function stand() {
   forgetSeats();
   film = null;
   tell();      /* 되감기의 첫 자리는 표시 한 줄의 높이를 뺀 데다 */
+  lower();
   cover();
   setHome();
   if (GK.card.k >= 0 && (!was || sided !== GK.side())) putCard(carded);   /* 크기가 없을 때 섰거나 아래와 옆을 오간 카드다 — 가린 폭을 다시 잰다 */

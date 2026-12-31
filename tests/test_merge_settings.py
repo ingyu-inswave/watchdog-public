@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import batch
+import defaults
 import merge_settings
 import repos
 import tracker
@@ -115,14 +116,56 @@ def test_gate_default_timeout_is_the_workers():
     assert merge_settings.GATE_TIMEOUT_DEFAULT == merge_worker.GATE_TIMEOUT_SEC
 
 
-def test_gate_rows_without_quick_say_the_lane_stops():                   # 판단 7
+def test_gate_rows_without_quick_rerun_first_then_halt_only_on_a_suspect_base():   # 판단 7, 이슈 #20837
     rows = {r.k: r for r in merge_settings.gate_rows(_m(TOML))}
     assert list(rows) == ["요청마다", "원격", "표지 2", "초록 기록", "빨강이면"]
-    assert rows["빨강이면"].v.startswith("이 저장소 줄이 선다") and rows["빨강이면"].at == "gate"
+    v = rows["빨강이면"].v
+    assert _plain(v) == ("게이트를 한 번 더 돈다. 또 지면 그 요청만 떨어지고, 기준 브랜치가 의심될 때만 줄이 선다. "
+                         "같은 이슈가 세 번 지면 진단 세션을 띄우고, 그래도 지면 묻는다")
+    for key in ("gate.red_again", "gate.red_halt", "gate.red_end"):
+        assert f'href="/settings?at={key}"' in v
+    assert rows["빨강이면"].at == "gate"
     assert "로컬 몫" not in rows["원격"].v and "시한 56분 30초" in rows["요청마다"].v
     assert rows["표지 2"].v == "a · b"                                     # 「: 실행됨」 은 뺀다
     assert rows["원격"].v.startswith("<code>bin/pc-run t --wait</code>")
-    assert merge_settings.gate_summary(_m(TOML)) == "t 원격 · 시한 56분 30초 · 빨강이면 줄이 선다"
+    assert merge_settings.gate_summary(_m(TOML)) == "t 원격 · 시한 56분 30초 · 빨강이어도 줄은 의심될 때만 선다"
+
+
+def _plain(html):
+    return re.sub(r"<[^>]+>", "", html)
+
+
+def _red(again="on", halt="suspect", end="diagnose"):
+    return {"gate.red_again": again, "gate.red_halt": halt, "gate.red_end": end}
+
+
+@pytest.mark.parametrize("again, halt, said, head", [
+    ("off", "suspect", "다시 돌지 않는다. 그 요청만 떨어지고, 기준 브랜치가 의심될 때만 줄이 선다", "빨강이어도 줄은 의심될 때만 선다"),
+    ("on", "always", "게이트를 한 번 더 돈다. 또 지면 그 요청이 떨어지고 줄이 선다", "두 번 지면 줄이 선다"),
+    ("off", "always", "다시 돌지 않는다. 그 요청이 떨어지고 줄이 선다", "빨강이면 줄이 선다"),
+])
+def test_gate_red_words_follow_the_again_and_halt_settings(again, halt, said, head):
+    red = _red(again=again, halt=halt)
+    rows = {r.k: r for r in merge_settings.gate_rows(_m(TOML), red=red)}
+    assert _plain(rows["빨강이면"].v).startswith(said + ". 같은 이슈가 세 번 지면")
+    assert merge_settings.gate_summary(_m(TOML), red).endswith(" · " + head)
+
+
+@pytest.mark.parametrize("end, said", [("card", "같은 이슈가 세 번 지면 바로 묻는다"), ("notify", "같은 이슈가 세 번 지면 알리기만 한다")])
+def test_gate_red_words_follow_the_limit_setting(end, said):
+    rows = {r.k: r for r in merge_settings.gate_rows(_m(TOML), red=_red(end=end))}
+    assert _plain(rows["빨강이면"].v).endswith("줄이 선다. " + said)
+
+
+def test_card_follows_the_gate_settings(conn):
+    _repo(conn)
+    card = _card(_section(), "rk")
+    assert "게이트를 한 번 더 돈다" in card and "빨강이어도 줄은 의심될 때만 선다" in card
+    for key, value in (("gate.red_again", "off"), ("gate.red_halt", "always"), ("gate.red_end", "notify")):
+        defaults.put(conn, key, value)
+    card = _card(_section(), "rk")
+    assert "다시 돌지 않는다" in card and "빨강이면 줄이 선다" in card and "알리기만 한다" in card
+    assert "한 번 더 돈다" not in card
 
 
 def test_full_suite_after_the_merge_is_said_instead_of_first():

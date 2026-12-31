@@ -28,9 +28,9 @@
   }
   /* 다음 물음까지 ms — 간격은 물은 때부터 잰다. news 는 그새 변경을 들었다는 것 */
   function due(now, last, news){ return Math.max(0, Math.min(last+(news?NEWS_MS:ASK_MS)-now, ASK_MS)); }
-  /* 달라진 조각의 이름 — held 는 지금 그려진 글. 답에 없는 칸은 둔다. 다른 PC 의 칸(`pcs`)만은 답에 없으면 없어진 것이라 비운다 */
+  /* 달라진 조각의 이름 — held 는 지금 그려진 글. 답에 없는 칸은 둔다. 다른 PC 의 칸(`pcs`)과 통화 칸(`call`)만은 답에 없으면 없어진 것이라 비운다 */
   function changed(held, line, keys){
-    return keys.filter(function(k){ var v=k==='pcs'&&line[k]===undefined?'':line[k]; return typeof v==='string'&&v!==(held[k]||''); });
+    return keys.filter(function(k){ var v=(k==='pcs'||k==='call')&&line[k]===undefined?'':line[k]; return typeof v==='string'&&v!==(held[k]||''); });
   }
   /* 열 판 — want 가 없으면 마지막 탭(없거나 모르는 값이면 내 몫). 이미 열린 것을 다시 부르면 ''(닫는다) */
   function pick(want, open, last){
@@ -182,13 +182,14 @@
     n=tpl.content.firstElementChild;
     if(!n){
       if(!el)return;
-      if(el.contains(document.activeElement))tabs[el.parentNode.getAttribute('data-g')].focus();
+      if(el.contains(document.activeElement))(tabs[el.parentNode.getAttribute('data-g')]||tabs.box).focus();
       el.remove();delete cells[k];
       return;
     }
     n.setAttribute('data-c', k);
     if(!el){
-      var g=line.querySelector('[data-cells~="'+k+'"]')||line.querySelector('[data-g="box"]'), after=keys.slice(keys.indexOf(k)+1).filter(function(x){ return cells[x]&&cells[x].parentNode===g; })[0];
+      if(k==='call'&&!line.querySelector('.sb-callg'))return;      /* 통화 자리가 없는 뼈대 */
+      var g=k==='call'?line.querySelector('.sb-callg'):line.querySelector('[data-cells~="'+k+'"]')||line.querySelector('[data-g="box"]'), after=keys.slice(keys.indexOf(k)+1).filter(function(x){ return cells[x]&&cells[x].parentNode===g; })[0];
       g.insertBefore(n, after?cells[after]:null);
       cells[k]=n;
       return;
@@ -317,7 +318,7 @@
       tabs[k].addEventListener('mousedown', function(e){ e.preventDefault(); });
     });
     Array.prototype.forEach.call(line.querySelectorAll('[data-cells]'), function(g){ keys=keys.concat(g.getAttribute('data-cells').split(' ')); });
-    keys.push('pcs');                                  /* 다른 PC 의 칸(이슈 #20676) — 뼈대에는 없고 답에 있을 때만 머신 묶음 끝에 선다 */
+    keys.push('pcs', 'call');                          /* 다른 PC 의 칸(이슈 #20676)과 통화 칸(#20871) — 뼈대에는 없고 답에 있을 때만 선다 */
     Array.prototype.forEach.call(line.querySelectorAll('[data-c]'), function(e){ cells[e.getAttribute('data-c')]=e; });
     root=r;
     if(cells.sec){ seed=cells.sec.outerHTML; if(secTo)cell('sec', mark(seed, secTo)); }
@@ -343,6 +344,8 @@
     });
     document.addEventListener('visibilitychange', function(){ clearTimeout(timer); if(!document.hidden){ clock(); ask(); } });
     new ResizeObserver(fit).observe(line);
+    var callg=line.querySelector('.sb-callg');      /* 통화 칸은 5초 답을 안 기다리고 서고 걷힌다(web/callbar.js) — 줄 폭은 그대로라 따로 본다 */
+    if(callg)new ResizeObserver(fit).observe(callg);
     document.fonts.ready.then(fit);                    /* 아이콘 글꼴이 실리기 전에는 이름 글자 폭으로 잰다 */
     clock();ask();
   }

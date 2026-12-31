@@ -77,6 +77,7 @@ LITERALS = {
     "issue_summary.py": {"CLAUDE_BIN"},
     "issue_triage.py": {"CLAUDE_BIN"},
     "issuemap_names.py": {"CLAUDE_BIN"},                      # 전체 지도의 곳 이름(이슈 #20806)
+    "plugins/call/call_brain.py": {"CLAUDE_BIN"},             # 통화의 빠른 대답(이슈 #20871) — 한 프로세스에 물음을 이어 넣는다
     "proofask.py": {"CLAUDE_BIN"},                            # 상자가 청한 독립 확인은 Claude 로만 띄운다 — 실행 파일이 있는지 먼저 본다
     "siderun.py": {"CLAUDE_BIN"},                             # Claude 일꾼 — 다른 구동기의 일꾼은 `driver.work` 가 돌린다
     "claude-plugin/lib/ctx.py": {".claude/projects"},

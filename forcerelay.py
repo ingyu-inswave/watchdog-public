@@ -548,7 +548,7 @@ def handle_post(iid, fields, files, *, registry=None, spawn=None, convert=None, 
             if text or files or reuse:
                 mid = sessionchat.new_mid()
                 try:
-                    row_fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, None, now, reuse=reuse)[0]
+                    row_fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, None, now, reuse=reuse, say=False)[0]
                 except sessionchat._SAVE_ERRORS as e:
                     _fail_begin(conn, iid, rid, None, f"첨부를 저장하지 못했다 — {_why(e)}", text=text, fids=reuse)
                     return sessionchat._save_fail(e)
@@ -1145,7 +1145,7 @@ def park_send(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=(), *, re
     넘긴다(못 넘기면 5분 점검이 넘긴다). `resend_of`(다시 보내기)는 받아 둔 행에 실린다 — 옛 행이 「다시 보냈다」가 되어 한 번
     더 누르면 보통 길과 같이 `late: resent` 다."""
     try:
-        row_fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)[0]
+        row_fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse, say=False)[0]
     except sessionchat._SAVE_ERRORS as e:
         return sessionchat._save_fail(e)
     cid = tracker.park_chat(conn, iid, mid, text, row_fids, kind="gap", resend_of=resend_of, once=once)

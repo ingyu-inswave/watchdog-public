@@ -792,6 +792,7 @@ function bind(root){
       ['data-at-pc', 'data-lock-why', 'data-relaunch-pc', 'data-round', 'data-nowhen'].forEach(function(k){ if (nf.getAttribute(k) === null && frag.getAttribute(k) !== null) frag.removeAttribute(k); });      /* 이 PC 의 세션에는 없는 칸 */
       Array.prototype.forEach.call(nf.attributes, function(a){ frag.setAttribute(a.name, a.value); });
     } else full(html);
+    if (root.tkCall && root.tkCall.place) root.tkCall.place();      /* 도는 통화의 말은 조각에 없다(이슈 #20871, `web/talkcall.js`) — 자리를 재기 전에 다시 끼운다 */
     track();
     settle();
     drawnAt = Date.now();

@@ -142,6 +142,82 @@ def _names_other(conn, iid, text):
     return next((n for n in map(int, re.findall(r"#(\d{1,9})(?!\d)", text)) if n != iid and tracker.get(conn, n)), None)
 
 
+def _full_title(q):
+    """저장된 제목은 첫 「·」 에서 잘린다 — 그 뒤(「화면 정리 · 원격 가지 지우기」)까지 본다."""
+    import decisions
+    return f"{q['title']}\n{decisions._ask_head(q)}"
+
+
+def asks_approval(row):
+    """승인을 받는 물음인가 — 제목에 승인이 있거나, 보기 머리가 승인하는 말이거나 고칠 것을 적는 말이다."""
+    q = _question(row)
+    return "승인" in _full_title(q) or any(r.search(label(o)) for o in tracker.decision_options(q)
+                                         for r in (_APPROVE_HEAD_RE, _APPROVE_RE, _FIX_RE))
+
+
+def _goes_out(issue, kind, q, want):
+    """남에게 나가거나 되돌리기 어려운 일이 걸린 까닭 한 줄, 아니면 "". `want` 는 권하는 보기가 바라는 것이다(`_want`)."""
+    import disposition
+    if kind == "outside" and want in ("register", "drop"):       # 남기기만 하는 것은 언제든 되돌린다(설계 4.3)
+        return ""
+    text = [_full_title(q), *tracker.decision_options(q)]
+    if m := _OUT_RE.search("\n".join(text)):
+        return f"남에게 나가거나 되돌리기 어려운 일이 물음에 있다 — 「{m[0].strip()}」"
+    if kind == "outside":
+        text.append(q["body"])          # 이어서 고치려는 발견은 배경까지 본다(위임 처분의 잣대)
+    return disposition._check_risk(issue, issue["id"], "\n".join(text), where="이 이슈", writing="물음") or ""
+
+
+# ---- 사람 답을 기다릴 물음(이슈 #20817) --------------------------------------------
+
+def waits(issue, kind, row):
+    """종류를 달고 온 물음이 승인이나 바깥 일이라 기한 뒤 기본값으로 닫히면 안 되나. `why_ask` 의 까닭 글로 가르지 않는다 — 꺼진 종류나
+    상한처럼 앞에서 걸린 까닭이 승인 물음을 가린다."""
+    q = _question(row)
+    if asks_approval(q):
+        return True
+    opts, rec = tracker.decision_options(q), _suggested(q)
+    want = _want(opts[rec - 1]) if rec and kind in ("outside", "launch") else ""
+    return bool(_goes_out(issue, kind, q, want))
+
+
+def drop_default(text):
+    """결정 글의 숫자 기본값을 떼어 `issue-ask --wait` 로 올린 꼴로 바꾼다 — 권하는 보기는 끝의 「(권장, <까닭>)」 으로 남는다. 숫자 기본값이
+    없으면 그대로, 되읽어 보기나 권하는 번호가 달라지면 None 이다."""
+    import decisions
+    q = tracker.parse_decision(text)
+    n = q["default_opt"]
+    if not n:
+        return text
+    head, note = decisions._cut_default(text)
+    marks = tracker._option_marks(head)
+    why = re.sub(r"\s+", " ", re.sub(r"^\s*\d+\)?\s*[·,.:—-]*\s*", "", note).replace("(", ", ").replace(")", " ")).strip(" ,")
+    rec = recommended(q)
+    for tag in ([f" (권장, {why})"] if why else []) + [" (권장)"]:
+        out = head
+        if len(marks) >= n and not any(decisions._REC_RE.search(o) for o in q["options"]):
+            at = marks[n].start() if len(marks) > n else len(head)
+            out = f"{head[:at].rstrip()}{tag}{' ' if at < len(head) else ''}{head[at:]}"
+        out += " · 기본값(답 없으면): 없음 — 기다린다"
+        got = tracker.parse_decision(out)
+        bare = [[decisions._REC_RE.sub("", o).strip() for o in x["options"]] for x in (got, q)]
+        if not got["default_opt"] and got["title"] == q["title"] and bare[0] == bare[1] and recommended(got) == rec:
+            return out
+    return None
+
+
+def default_refusal(text):
+    """종류 없이 숫자 기본값을 달고 온 승인 물음의 거절문, 받을 글이면 "". 판 밖 등록은 제목의 승인이 발견의 이름이라 뺀다. 바깥 일은 안 본다 — 종류 없는 물음에서 그 낱말에 걸린 기본값은
+    「보류」·「그대로 둔다」 처럼 아무것도 안 하는 쪽이 대부분이었다(이슈 #20817 실측)."""
+    import decisions
+    q = tracker.parse_decision(text)
+    if (not text.startswith(tracker.DECISION_PREFIX) or not decisions.auto_confirmable(q)       # 경계 결정은 이미 사람 답을 기다린다
+            or tracker.REGISTER_ASK_RE.search(q["title"]) or not asks_approval(q)):
+        return ""
+    return decisions.lint_message(["기본값: 승인을 받는 물음은 숫자 기본값을 두지 않는다 — 기한 뒤 사람 없이 승인으로 확정된다. issue-ask 는 --wait 를 달고, "
+                                   "issue-log 로 직접 쓰면 「기본값(답 없으면): 없음 — 기다린다」 로 두고 권하는 보기 끝에 「(권장, <이유>)」 를 단다."])
+
+
 def why_ask(conn, iid, kind, row, sid, *, agents=None, now=None):
     """물어야 할 까닭 한 줄, 정해도 되면 "". 아무것도 쓰지 않는다.
 
@@ -178,21 +254,13 @@ def why_ask(conn, iid, kind, row, sid, *, agents=None, now=None):
     if makes and not want:
         return (f"권하는 보기 「{label(opts[rec - 1])}」 이 정해 둔 꼴이 아니라 뜻을 못 읽는다 — 보기 머리를 "
                 + "·".join(f"「{h}」" for h in OPTION_HEADS.values()) + " 가운데 하나로 적으면 묻지 않고 정한다")
-    # 저장된 제목은 첫 「·」 에서 잘린다 — 그 뒤(「화면 정리 · 원격 가지 지우기」)까지 본다
-    title = f"{q['title']}\n{decisions._ask_head(q)}"
-    if "승인" in title or any(r.search(label(o)) for o in opts for r in (_APPROVE_HEAD_RE, _APPROVE_RE, _FIX_RE)):
+    if asks_approval(q):
         return "승인을 받는 물음이다 — 승인은 사람이 한다"
-    if kind != "outside" and tracker.REGISTER_ASK_RE.search(title):
+    if kind != "outside" and tracker.REGISTER_ASK_RE.search(_full_title(q)):
         return f"판 밖 등록을 묻는 물음이다 — 종류가 「{KINDS['outside']}」 이어야 한다"
-    if not (kind == "outside" and want in ("register", "drop")):       # 남기기만 하는 것은 언제든 되돌린다(설계 4.3)
-        if m := _OUT_RE.search("\n".join((title, *opts))):
-            return f"남에게 나가거나 되돌리기 어려운 일이 물음에 있다 — 「{m[0].strip()}」"
-        text = [title, *opts]
-        if kind == "outside":
-            text.append(q["body"])          # 이어서 고치려는 발견은 배경까지 본다(위임 처분의 잣대)
-        why = disposition._check_risk(issue, iid, "\n".join(text), where="이 이슈", writing="물음")
-        if why:
-            return why
+    why = _goes_out(issue, kind, q, want)
+    if why:
+        return why
     why = disposition._check_caller(conn, iid, (sid or "").strip(), agents)
     if why:
         return why

@@ -514,11 +514,11 @@ class Stage(home.Stage):
         assert self.sql("SELECT src_pc, rc FROM pc_run WHERE id=?", row["id"]) == [{"src_pc": "w1", "rc": 0}]
 
     def fail(self):
-        """집인 w1 의 게이트가 빨강이면 관제소의 알림 하나다 — 막 띄운 w2 의 쉬는 세션을 멈추고 그 자리에서 수리를 띄웠다는 것이다(이슈 #20779)."""
+        """집인 w1 의 게이트가 두 번 빨강이면 관제소의 알림 하나다 — 막 띄운 w2 의 쉬는 세션을 멈추고 그 자리에서 수리를 띄웠다는 것이다(이슈 #20779)."""
         self.to("w1")
         job = self.fork("fail", "fail.py", "# 빨강")
         self.ask(job)
-        self.until(job["branch"], "failed")
+        self.lost(job["branch"])
         ask = "SELECT kind, title, body FROM notification WHERE issue_id=? AND kind='merge_fail'"
         vpc.wait(lambda: self.sql(ask, job["iid"]), 60, "머지 실패의 알림이 관제소에 서는 것")
         self.worker("--tick")

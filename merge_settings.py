@@ -91,10 +91,44 @@ def _timeout(tbl, default=None):
     return (dur_text(default), True) if default else ("", False)
 
 
-def gate_rows(m, after=False):
+RED_KEYS = ("gate.red_again", "gate.red_halt", "gate.red_end")     # 진 게이트의 뒤를 정하는 설정(이슈 #20837)
+
+_RED_END_WORDS = {"diagnose": "진단 세션을 띄우고, 그래도 지면 묻는다", "card": "바로 묻는다", "notify": "알리기만 한다"}
+
+
+def red_settings(conn):
+    """`RED_KEYS` 의 값 `{키: 값}` — 못 읽으면 공장값이다."""
+    import defaults
+    return {k: defaults.get_or_factory(k, conn) for k in RED_KEYS}
+
+
+def _red_factory():
+    import defaults
+    return {k: defaults.factory()[k] for k in RED_KEYS}
+
+
+def _red_link(key, text):
+    return f'<a href="{ui.addr(f"/settings?at={key}")}">{text}</a>'
+
+
+def _red_words(red):
+    """짧은 점검이 없는 저장소의 「빨강이면」 — 설정값대로 말하고, 말마다 그 설정으로 잇는다."""
+    again, halt = red["gate.red_again"] == "on", red["gate.red_halt"] == "always"
+    first = _red_link("gate.red_again", "게이트를 한 번 더 돈다" if again else "다시 돌지 않는다")
+    then = "또 지면 " if again else ""
+    if halt:
+        rest = f"{then}그 요청이 떨어지고 {_red_link('gate.red_halt', '줄이 선다')}"
+    else:
+        rest = f"{then}그 요청만 떨어지고, {_red_link('gate.red_halt', '기준 브랜치가 의심될 때만 줄이 선다')}"
+    end = _red_link("gate.red_end", f"같은 이슈가 세 번 지면 {_RED_END_WORDS[red['gate.red_end']]}")
+    return f"{first}. {rest}. {end}"
+
+
+def gate_rows(m, after=False, red=None):
     """「머지 게이트」 블록의 줄(판단 7·11). 따라 받기 → 요청마다 → (짧은 점검이면) 전체 먼저 → 원격 → 표지 → 초록 기록 →
     생략 점검 → 빨강이면. 빨강이면 줄은 선언 값이 아니라 `[gate.quick]` 유무에서 센다. `after` 는 그 저장소의 전체 시험이 머지
-    뒤로 간 것이다(`deployhold.wanted`, 이슈 #20816) — 「전체 먼저」 대신 「전체 나중」 줄이 선다."""
+    뒤로 간 것이다(`deployhold.wanted`, 이슈 #20816) — 「전체 먼저」 대신 「전체 나중」 줄이 선다. `red` 는 `red_settings` 의 값이고,
+    없으면 공장값이다 — 짧은 점검이 없는 저장소의 「빨강이면」만 읽는다."""
     g, rows = m["gate"], []
     q = g.get("quick")
     sy = m.get("sync")
@@ -130,12 +164,13 @@ def gate_rows(m, after=False):
         rows.append(Row("빨강이면", "진 시험을 머지 커밋과 기준 브랜치에서 다시 돈다 — 이 요청 탓이면 그 요청만 실패하고 줄은 서지 않는다. "
                                 f'다시 도니 통과한 것만 남았으면 <a href="{ui.addr("/settings?at=gate.shaky")}">설정</a>대로 한다', "gate.quick"))
     else:
-        rows.append(Row("빨강이면", "이 저장소 줄이 선다 — 짧은 점검이 없다", "gate"))
+        rows.append(Row("빨강이면", _red_words(red or _red_factory()), "gate"))
     return rows
 
 
-def gate_summary(m):
-    """접힌 「머지 게이트」 머리의 한 줄(이스케이프한 HTML) — 「esq-test 원격 · 시한 56분 30초 · 빨강이면 줄이 선다」."""
+def gate_summary(m, red=None):
+    """접힌 「머지 게이트」 머리의 한 줄(이스케이프한 HTML) — 「esq-test 원격 · 시한 56분 30초 · 빨강이어도 줄은 의심될 때만 선다」.
+    `red` 는 `gate_rows` 의 것이다."""
     g = m["gate"]
     q = g.get("quick")
     head = "따라 받기 뒤 " if m.get("sync") else ""
@@ -143,7 +178,12 @@ def gate_summary(m):
         return f"{head}짧은 점검 {dur_text(q['timeout'])} · 빨강이어도 줄은 안 선다"
     name = ui.esc(os.path.basename(g["cmd"][0])) + (" 원격" if g.get("remote") else "")
     t, _ = _timeout(g, GATE_TIMEOUT_DEFAULT)
-    return f"{head}{name} · 시한 {t} · 빨강이면 줄이 선다"
+    red = red or _red_factory()
+    if red["gate.red_halt"] != "always":
+        end = "빨강이어도 줄은 의심될 때만 선다"
+    else:
+        end = "두 번 지면 줄이 선다" if red["gate.red_again"] == "on" else "빨강이면 줄이 선다"
+    return f"{head}{name} · 시한 {t} · {end}"
 
 
 def _push_text(m, push_name):
@@ -240,10 +280,10 @@ def _manifest(repo, er):
     return repos.validate_manifest(er.get("manifest_text") or "", base=repo["base"])
 
 
-def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None, gated=None, job=None, live=None, after=False):
+def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None, gated=None, job=None, live=None, after=False, red=None):
     """저장소 카드 하나 — `<article class="card rc" id="merge-<키>" tabindex="-1">`(`/settings#merge-<키>` 로 오면 초점이 선다).
     `job` 이 이 카드의 잡이면 그 행이 착지 행이다(이슈 #20223 판 1 — `batch.merge_job_html(landed=True)`). 아니면 조용히 무시한다.
-    `live` 는 잡마다의 띠(`batch.live_strips`)다. `after` 는 `gate_rows` 의 것이다."""
+    `live` 는 잡마다의 띠(`batch.live_strips`)다. `after`·`red` 는 `gate_rows` 의 것이다."""
     key = repo["key"]
     ek = ui.esc(key)
     on = bool(repo["enabled"])
@@ -264,7 +304,7 @@ def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None
                 f'{ui.esc(repos.human_error(repos.raw_error(err)))}. <a href="{ui.base()}/repos#repo-{ek}">저장소 화면에서 다시 점검</a></span></p>')
     else:
         lines = decl_lines((er or {}).get("manifest_text") or "")
-        decl = (_block("머지 게이트", gate_summary(m), gate_rows(m, after), href, lines, path)
+        decl = (_block("머지 게이트", gate_summary(m, red), gate_rows(m, after, red), href, lines, path)
                 + _block("내보내기", export_summary(m, push_name), export_rows(m, push_name), href, lines, path))
     back = f"/settings#merge-{key}"
     back = back if batch.MERGE_BACK_RE.fullmatch(back) else ""
@@ -298,6 +338,7 @@ def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None,
         pairs = repos.pairs(conn)
         cards, refs = batch.merge_card_loaded(conn, now) if pairs else ({}, {})
         live = batch.live_strips(conn, now) if pairs else {}
+        red = red_settings(conn) if pairs else None             # 저장소마다 다시 읽지 않는다
         after = {r["key"] for r, _ in pairs
                  if r["key"] in config.MERGE_REPOS and deployhold.wanted(conn, r["key"], config.MERGE_REPOS[r["key"]])}
     finally:
@@ -305,7 +346,7 @@ def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None,
     names = repos.display_names([(r, repos.declared_label(er)) for r, er in pairs])
     if pairs:
         body = "".join(card_html(token, r, er, names[r["key"]], cards.get(r["key"], []), now, refs,
-                                 saved=saved, raced=raced, gated=gated, job=job, live=live, after=r["key"] in after)
+                                 saved=saved, raced=raced, gated=gated, job=job, live=live, after=r["key"] in after, red=red)
                        for r, er in pairs)
     else:
         body = f'<p class="meta">등록된 저장소가 없다 — <a href="{ui.base()}/repos">저장소 화면</a>에서 더한다</p>'

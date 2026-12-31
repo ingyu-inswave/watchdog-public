@@ -154,7 +154,7 @@ def render_shell(target, *, stamp=None, menu_rows=False):
             f'<link rel="stylesheet" href="{ui.addr(ui.shell_css_url())}">{team_css}'
             f'<link rel="stylesheet" href="{ui.addr(ui.STAGE_CSS_URL)}">'
             f'<script src="{ui.addr(ui.FEEL_JS_URL)}"></script><script src="{ui.addr(ui.MOTION_JS_URL)}" defer></script>'
-            f'<script src="{ui.addr(ui.STAGE_JS_URL)}"></script>'
+            f'{ui.call_tag()}<script src="{ui.addr(ui.STAGE_JS_URL)}"></script>'
             # 하단 줄의 고르개, 칸으로 보기 바꾸기, 끝 단추(이슈 #20544·#20564) — 단추가 선 문서 하나가 받는다. 칸 문서의 단추는 감춰져 있다
             f'<script src="{ui.addr(ui.NAVPICK_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.NAVVIEWS_JS_URL)}"></script>'

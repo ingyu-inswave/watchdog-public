@@ -21,6 +21,16 @@ _HOOK = re.compile(r"(?P<name>test_[^/\s()]*\.py)\((?:rc=-?\d+ · .*|타임아�
 # pytest 마지막 줄의 진 수 — 레인 요약에 이 꼴이 있을 때만 이름 수와 맞춘다(다른 글이 마지막 줄을 차지하기도 한다)
 _COUNTS = re.compile(r"rc=1 · (?P<counts>(?:\d+ [a-z]+(?: passed)?(?:, )?)+) in [\d.]+s")
 _AGAIN = re.compile(_HEAD + r"다시 · (?P<arg>.*) · (?P<verdict>짐|통과|없음|안 돎)$", re.M)
+# 아래 넷은 머리 없이 찍는 저장소(EdgeSquare)의 줄이다(`failed`, #20837). gradle 시험 줄은 줄 처음부터다
+_TASK = re.compile(r"> Task (?P<task>:\S+)(?: (?P<state>.+))?$")
+_GRADLE = re.compile(r"(?P<name>[^\s>].* > .*) FAILED$")
+# 빈칸 뒤 첫 글자가 `×` 인 줄만 — `✓` 줄의 시험 이름에도 `×` 가 든다. 재시도 표와 걸린 시간은 판마다 달라 이름에서 뺀다
+_VITEST = re.compile(r"\s+× (?P<name>.+?)(?: \(retry x\d+\))?(?: \d+ms)?(?: \(retry x\d+\))?$")
+_FLOOR = re.compile(r"\s+NG\s+(?P<name>\S+): ")
+_COLOR = re.compile(r"\x1b\[[0-9;]*m")
+UNREAD = ("게이트", "이름을 못 읽음")
+WHOLE_LANE = "레인 전체"
+_TASK_HEAD = "> Task "
 
 
 def _nodeid(what):
@@ -79,6 +89,42 @@ def parse(text):
             failed.add(m["lane"])
             whole = whole and _lane_explained(m["rest"], got.get(m["lane"]))
     return list(dict.fromkeys(names)), whole and bool(names) and failed == set(got)
+
+
+def failed(text):
+    """게이트 로그 → `[(레인, 이름)…]`, 처음 본 차례이고 겹치지 않는다. 하나도 못 읽으면 `[UNREAD]` 다. 두 판의 진 시험을 견주는
+    이름이고(#20837), 다 읽었다는 뜻은 아니다 — 그것은 `parse` 가 답한다.
+
+    이름 없이 진 레인(`레인 전체`)과 gradle 태스크(`> Task …`)도 한 건이다. 빠뜨리면 다른 곳의 시험 이름이 그 빨강을 가린다.
+    vitest 끝 요약의 ` FAIL  ` 줄은 `×` 줄과 같은 실패라 읽지 않는다."""
+    got, named, task = [], set(), None  # got: (레인, 이름, named 에 있으면 빼는 열쇠)
+    for line in _COLOR.sub("", text or "").replace("\r", "\n").split("\n"):
+        if m := _TEST.match(line):
+            if name := _name(m["what"].rstrip()):
+                got.append((m["lane"], name, None))
+                named.add(("lane", m["lane"]))
+        elif m := _LANE.match(line):
+            if m["state"] == "실패":
+                got.append((m["lane"], WHOLE_LANE, ("lane", m["lane"])))
+        elif m := _TASK.match(line):
+            task = m["task"]
+            if m["state"] == "FAILED":
+                got.append(("gradle", _TASK_HEAD + task, ("task", task)))
+        elif m := _GRADLE.match(line):
+            got.append(("gradle", m["name"], None))
+            named.add(("task", task))
+        elif m := _VITEST.match(line):
+            got.append(("vitest", m["name"], None))
+            named.add(("task", task))
+        elif m := _FLOOR.match(line):
+            got.append(("node 하한", m["name"], None))
+    return list(dict.fromkeys((lane, name) for lane, name, unless in got if unless not in named)) or [UNREAD]
+
+
+def is_test(name):
+    """`failed` 가 준 이름이 시험 하나의 이름인가. 레인이나 태스크가 통째로 진 것과 못 읽은 것은 두 판에 함께 들어도 같은 시험이 두 번
+    졌다는 증거가 아니고, 그것을 고치라는 이슈도 맡을 사람이 없다(#20837)."""
+    return name not in (WHOLE_LANE, UNREAD[1]) and not name.startswith(_TASK_HEAD)
 
 
 # 이름 없이 끝난 레인 가운데 잰 것이 없는 것 — 시한, 신호로 죽은 pytest(`rc=-9`), 게이트 자신의 예외(디스크가 찬 것 등)

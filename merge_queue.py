@@ -67,6 +67,7 @@ import mirror        # PC 이름의 꼴(이슈 #20676) — mirror 는 이 모듈
 import notify
 import pcmark
 import pan_ledger   # 판 번호 검사·승계(이슈 #1779) — pan_ledger 는 tracker·config·gitlog 만 부른다
+import redfollow     # 상한에 닿은 요청이 어디까지 갔나(이슈 #20837) — redfollow 는 이 모듈을 함수 안에서만 부른다
 import scope  # 알림 주소에 저장소 낱말을 잇는다(판 6) — scope 는 config 만 부른다
 import sessguard     # 수리 세션이 살았나(이슈 #1217 마크 1) — sessguard 는 이 모듈을 안 부른다
 import sessionlist   # 끝난 수리 세션의 잡 상태(이슈 #20030) — sessionlist 는 이 모듈을 안 부른다
@@ -1243,12 +1244,12 @@ def is_held(r):
 def real_hold(r):
     """화면이 「보류」라고 말할 행인가 — `is_held` 에서 줄을 기다린다는 글(`LINE_WAIT`)만 뺀다(이슈 #2669). 그 글은 워커가 할 일을 한 것이라
     사람이 정리할 사유가 없다. 뒤에 「 · 보류 k/N 유지」가 붙으면 보류다. 끊긴 횟수와 워커가 죽은 횟수의 꼬리만 붙은 것은 보류가 아니다
-    (이슈 #20676). 누구 탓인지 못 가려 한 번 더 도는 것(`again_talk`)도 뺀다. 워커와 당기기의 판정(`tracker.merge_req_held`)은 그대로다."""
+    (이슈 #20676). 진 뒤 한 번 더 도는 것(`again_talk`)도 뺀다. 워커와 당기기의 판정(`tracker.merge_req_held`)은 그대로다."""
     return is_held(r) and merge_worker.without_counts(r["detail"]) != merge_worker.LINE_WAIT and not again_talk(r)
 
 
 def again_talk(r):
-    """누구 탓인지 못 가려 한 번 더 돈다는 글(`AGAIN_WAIT`, 이슈 #20837)뿐인가 — 워커가 스스로 다시 도니 사람이 정리할 사유가 없다. 이어 온 보류의
+    """진 뒤 한 번 더 돈다는 글(`AGAIN_WAIT`, 이슈 #20837)뿐인가 — 워커가 스스로 다시 도니 사람이 정리할 사유가 없다. 이어 온 보류의
     꼬리가 붙었으면 아니다."""
     said = r.get("detail") or ""
     return said.startswith(merge_worker.AGAIN_WAIT) and not merge_worker._wait_kept_holds(said)
@@ -1894,8 +1895,8 @@ def _is_contention(detail):
 def halt_repair(rows, repairs, repo, meta):
     """정지한 줄을 풀 수리의 상태 — 정지를 건 이슈가 그 줄에 올린 실패마다 `repairs`(`repair_map`)를 보고, 저절로 이어지는 것이
     하나라도 있으면 그것을, 없으면 가장 새 열린 실패를 낸다. 정지 기록의 요청은 처음 실패한 것 그대로라 다시 올려 또 실패하면
-    수리 세션은 뒤 요청에 붙는다. `REPAIR_RED_LIMIT` 번 이어 실패했으면 관제소가 수리를 더 띄우지 않으니 `stuck` 이 `reds` 다 —
-    일하는 세션이 있으면 아니다. 상한은 발사만 막고, 그 세션이 다시 올린 요청은 정지 중에도 돌아 초록이면 정지를 푼다.
+    수리 세션은 뒤 요청에 붙는다. 상한에 닿았으면(`merge_worker.over_limit`, 이슈 #20837) 관제소가 수리를 더 띄우지 않으니 `stuck` 이 `reds` 다 —
+    일하는 세션이 있거나, 마지막 실패에 진단 세션을 띄웠고 아직 카드를 청하지 않았으면(`diagnosed`, `repair_map`) 아니다. 상한은 발사만 막고, 그 세션이 다시 올린 요청은 정지 중에도 돌아 초록이면 정지를 푼다.
     `rows` 는 새것부터(`tracker.merge_reqs`). 고른 상태에는 그 실패 행 번호가 `rid` 로 붙는다(이슈 #20252 — 수리 띄우기 단추).
     실패 행이 없으면 `{"key": "failed"}` 이고 `rid` 가 없다."""
     got = [dict(repairs[int(r["id"])], rid=int(r["id"]),
@@ -1904,9 +1905,25 @@ def halt_repair(rows, repairs, repo, meta):
            and int(r["id"]) >= int(meta["row"]) and _repo_of(r) == repo and repairs.get(int(r["id"]))]
     rep = (next((x for x in got if self_heals(x)), None) or next((x for x in got if x["key"] in OPEN_FAIL_KEYS), None)
            or (got[0] if got else {"key": "failed"}))
-    if rep["key"] != "repairing" and meta["reds"] >= merge_worker.REPAIR_RED_LIMIT:
-        return dict(rep, stuck="reds")
-    return rep
+    if rep["key"] == "repairing":
+        return rep
+    issue = int(meta["issue"])
+    last = max((r for r in rows if r["state"] == "failed" and r["issue_id"] == issue and _repo_of(r) == repo),
+               key=lambda r: r["id"], default=None)    # 워커가 수리를 띄울지 마지막으로 가른 요청
+    if last is not None and (repairs.get(int(last["id"])) or {}).get("diagnosed"):
+        return rep
+    said = str((last or {}).get("detail") or "")
+    verdict = merge_worker.manual_verdict(said, sync=said.startswith(merge_worker.SYNC_HALT))
+    counts = merge_worker.red_counts(rows, issue, repo)
+    return dict(rep, stuck="reds") if merge_worker.over_limit(*counts, verdict) else rep
+
+
+def _diagnosed(conn, rows, rids):
+    """그 가운데 진단 세션까지 가고 아직 카드를 청하지 않은 요청들(이슈 #20837). 못 읽으면 없는 것으로 친다."""
+    try:
+        return [rid for rid, stage in redfollow.stages(conn, rows, rids).items() if stage == redfollow.DIAGNOSED_EV]
+    except sqlite3.Error:
+        return []
 
 
 def repair_map(conn, rows, now=None, superseded=None, in_base=None):
@@ -1932,6 +1949,8 @@ def repair_map(conn, rows, now=None, superseded=None, in_base=None):
             rep = repair_state(r, rows, sess, live, held, now, superseded=sup, later=later,
                                in_base=in_base, waits=waits, last_fn=_session_last)
             out[int(r["id"])] = _settle(conn, r, rep, sess, live, sweeps, now)
+    for rid in _diagnosed(conn, rows, [rid for rid, rep in out.items() if rep["key"] in OPEN_FAIL_KEYS]):
+        out[rid] = dict(out[rid], diagnosed=True)
     _settle_waits(conn, rows, out)
     return out
 
@@ -1946,7 +1965,7 @@ def repair_text(rep, full=False):
     rep = rep or {}
     key, mins, last = rep.get("key"), rep.get("mins"), rep.get("last")
     if rep.get("stuck") == "reds":
-        return "세 번 이어 실패해 더 고치지 않는다"
+        return "여러 번 실패해 더 고치지 않는다"
     act = f" · 마지막 활동 {_ago(last)}" if last is not None else ""
     waited = ""
     if rep.get("waited"):
@@ -2025,7 +2044,7 @@ NEED_LAUNCH = "수리 세션을 돌려야 한다"
 def can_launch(rep):
     """정지 행·카드에 「수리 세션 띄우기」가 서나 — 아무도 안 고치고(`repair_who` 가 `none`) 띄울 실패 행(`rid`)을 안다. 서지 않는 셋:
     막은 세션이 사람을 기다린다(`stuck` 이 `person` — 한 이슈에 산 세션은 하나라 `sessguard.clear_for_launch` 가 거절한다, 할 일은
-    그 세션에 답하거나 끝내는 것), 이어 빨강 상한(`reds` — 워커가 일부러 멈추고 `_many_reds` 가 이미 사람을 불렀다), 경합 실패
+    그 세션에 답하거나 끝내는 것), 상한(`reds` — 워커가 일부러 보통 수리를 멈췄고 진단 세션·결정 카드·알림이 맡는다, `gate.red_end`), 경합 실패
     (`contention` — 고칠 것이 없다)."""
     rep = rep or {}
     return (repair_who(rep) == "none" and bool(rep.get("rid")) and rep.get("stuck") not in ("person", "reds")
@@ -2044,7 +2063,7 @@ def halt_alert(repo, meta, rep, since=""):
     """정지했는데 아무도 안 고치는 줄의 알림 → `(dedup, 제목, 본문)` 또는 None(이슈 #20252). 정지 한 번에 한 통이다 — 열쇠가
     저장소·정지를 건 행·이어 빨강 수(`meta["reds"]`)·정지 시각(`since`, 정지 사유 머리)이라 같은 정지는 몇 tick 이 지나도 같은
     열쇠이고(알림 원장이 dedup 으로 거른다), 같은 이슈가 다시 빨강이거나 풀었다가 다시 서면 새 열쇠다. 누가 세웠는지 모르는
-    정지(`meta` 없음), 고치는 손이 있거나 띄울 실패 행(`rid`)을 모르는 정지, 이어 빨강 상한(`reds` — `_many_reds` 가 이미 알렸다)은
+    정지(`meta` 없음), 고치는 손이 있거나 띄울 실패 행(`rid`)을 모르는 정지, 상한(`reds` — 진단 세션·결정 카드·알림이 맡는다)은
     None."""
     if (not meta or rep is None or repair_who(rep) != "none" or not rep.get("rid")   # None = 고친 요청이 큐에 있다
             or rep.get("stuck") == "reds"):
@@ -2589,7 +2608,7 @@ def _halt_card(token, repo, halted, *, repair=None, queued=None, fixing=None):
                      halted,
                      ("원 저장소를 따라 받다 충돌하면 그 뒤 머지도 같은 자리에서 막혀 "
                       if f" {merge_worker.SYNC_HALT} — " in (halted or "")
-                      else "게이트 red 는 base 조합 자체가 의심스럽다는 신호라 ")
+                      else "게이트 red 는 기준 브랜치가 의심되거나 설정이 늘 세우라고 할 때 ")
                      + ("큐를 세운다. 지금은 고치는 중이다" if waits else "큐를 세운다. 원인을 확인한 뒤 해제해야 다시 돈다"))
             + '<div class="card">' + note + launch
             + _confirm_form(f"/merge/resume?repo={repo}", token, f"{label} 정지 해제 — 큐 다시 돌리기",
@@ -3842,7 +3861,9 @@ def _retry_absent_text(rid):
     return f"{head}. 이 요청은 내리고, 브랜치 이름이 맞는지·커밋했는지 확인해라"
 
 
-def handle_retry(rid, form):
+def handle_retry(rid, form, said="사람이 재시도"):
+    """실패한 요청을 다시 줄에 세운다. `said` 는 행에 적을 글이다 — 저절로 세우는 길(`redfollow`)은 사람이 눌렀다고 적지 않는다
+    (`tracker.MERGE_PLAIN_APPROVED` 의 것이어야 보류로 안 읽힌다)."""
     absent = _retry_absent_text(rid)
     if absent:
         import flow     # 함수 안 — flow 가 이 모듈을 import 한다(순환)
@@ -3851,7 +3872,7 @@ def handle_retry(rid, form):
             "머지 큐", ui.alert("재시도하지 않았다", absent, "")
             + f'<p class="meta"><a href="{ui.addr(undone)}">← 돌아가기</a></p>', active="/merge"), ""
     # 당긴 채 실패한 요청의 옛 당김은 지운다(이슈 #2362) — 남으면 재시도한 행이 줄 맨 앞에 끼어든다
-    return _transition(rid, ("failed",), "approved", "사람이 재시도",
+    return _transition(rid, ("failed",), "approved", said,
                        "재시도하지 못했다", "실패 상태가 아니다", form=form, clear_bump=True, gate=True)
 
 
@@ -3938,8 +3959,9 @@ def _handle_repair(rid):
                                     "머지 큐를 새로 본다", row["issue_id"])
             repo = _repo_of(row)
             meta = merge_worker._halt_meta(conn, repo)
-            sync = (f" {merge_worker.SYNC_HALT} — " in merge_worker._halt_reason(conn, repo)
-                    and bool(meta) and int(meta["issue"]) == int(row["issue_id"]))
+            # 충돌로 선 줄에서도 이 요청은 시험이 져 떨어졌을 수 있다(이슈 #20837) — 그때는 게이트 빨강의 지시문이어야 한다
+            sync = (merge_worker._halt_kind(conn, repo) == merge_worker.SYNC_HALT
+                    and str(row.get("detail") or "").startswith(merge_worker.SYNC_HALT) and bool(meta) and int(meta["issue"]) == int(row["issue_id"]))
             verdict = merge_worker.manual_verdict(row.get("detail"), merge_worker._held_verdict(conn, row), sync)
             logs = tracker.logs(conn, row["issue_id"])
             before = logs[0]["id"] if logs else 0

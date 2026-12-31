@@ -1253,6 +1253,8 @@ def _pass(handler, out, login, user_id, method, target, log_seg, extra=(), *, wh
         _deny_log(login, method, log_seg, 413, "too_long")
         return handler._send(_text(413, "본문이 너무 크다"))
     refused = None
+    # 통화 소리 조각(이슈 #20871)은 초에 다섯 번이라 잘 간 것은 `relay.log` 에 안 남긴다. 거절은 남긴다 — 도메인 길의 끊김을 나중에 본다
+    quiet = target.startswith("/call/up/")
     try:
         stream = link.open_stream(                                     # ⑧ 스트림 32(표는 24, 손님은 12) — REQ 까지 보낸다
             build, ticket=ticket is not None, wait=relayproto.TICKET_WAIT_SEC if ticket is not None else 0.0, who=who)
@@ -1283,7 +1285,8 @@ def _pass(handler, out, login, user_id, method, target, log_seg, extra=(), *, wh
         raise
     finally:
         stream.release()
-        log_line(link.login, "req", f"{method} {log_seg} {status} {nbytes}")
+        if not quiet or status != 200:
+            log_line(link.login, "req", f"{method} {log_seg} {status} {nbytes}")
 
 
 def _req_payload(link, sid, method, target, user_id, body, headers):

@@ -14,7 +14,7 @@
 <article>
 <h1>폰 앱 깔고 쓰기</h1>
 <p class="lede">안드로이드 폰에 관제소 앱을 깔면 폰에서 관제소가 열리고, 결정 알림이 폰으로 와서 알림의 단추로 바로 답할 수 있고, 통화 녹음에 이름을 붙여 회의록이나 메모로 보낼 수 있습니다. PC 로 옮긴 파일을 폰에서 지우는 일도 맡길 수 있습니다. 이 문서는 앱을 받아 깔고, 관제소를 잇고, 알림에서 답하고, 녹음을 보내고, 옮긴 파일을 지우고, 새 버전으로 올리기까지를 다룹니다.</p>
-<p class="meta">2026-12-23 포털과 관제소 설정 화면, 그리고 안드로이드 16 에뮬레이터에 깐 앱으로 확인했습니다. 갤럭시의 메뉴 이름은 One UI 버전마다 조금씩 다릅니다. 캡처의 버전, 사람, 녹음 이름은 모두 예시입니다. 「옮긴 파일 지우기」 절은 2026-12-25 화면으로 다시 확인했습니다. 「잠긴 폰에서 바로 녹음하기」 절은 2026-12-27 화면으로, 「녹음 보내기」 절과 「결정 알림에서 답하기」 절은 2026-12-29 화면으로 다시 확인했습니다. 「쌓인 생각 보고 정리하기」, 「정리한 것을 이슈로 만들기」, 「녹음을 바로 이슈로 만들기」, 「묶어 정리하기」 절은 2026-12-31 화면으로 확인했습니다.</p>
+<p class="meta">2026-12-23 포털과 관제소 설정 화면, 그리고 안드로이드 16 에뮬레이터에 깐 앱으로 확인했습니다. 갤럭시의 메뉴 이름은 One UI 버전마다 조금씩 다릅니다. 캡처의 버전, 사람, 녹음 이름은 모두 예시입니다. 「옮긴 파일 지우기」 절은 2026-12-25 화면으로 다시 확인했습니다. 「녹음 보내기」 절과 「결정 알림에서 답하기」 절은 2026-12-29 화면으로 다시 확인했습니다. 「쌓인 생각 보고 정리하기」, 「정리한 것을 이슈로 만들기」, 「녹음을 바로 이슈로 만들기」, 「묶어 정리하기」 절은 2026-12-31 화면으로 확인했습니다. 「보낼 곳 정하기」, 「한 관제소에는 녹음 보내지 않기」, 「잠긴 폰에서 바로 녹음하기」 절은 2026-12-31 화면으로 다시 확인했습니다.</p>
 
 <div class="tbl"><table class="paths">
 <thead><tr><th>독자</th><th>하려는 일</th><th>읽을 곳</th></tr></thead>
@@ -22,7 +22,7 @@
 <tr><td>팀 포털에 로그인하는 팀원</td><td>앱을 처음 깔고 내 관제소를 연다</td><td><a href="#get">받아서 깔기</a>, <a href="#join">관제소 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
 <tr><td>팀 포털에 로그인하지 않는 사람</td><td>받은 링크로 앱을 깔고 PC 의 QR 로 잇는다</td><td><a href="#get">받아서 깔기</a>, <a href="#join-qr">PC 의 QR 로 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
 <tr><td>세션이 묻는 것에 폰으로 답하는 사람</td><td>앱을 열지 않고 결정 알림에서 답한다</td><td><a href="#answer">결정 알림에서 답하기</a></td></tr>
-<tr><td>통화나 회의를 녹음하는 사람</td><td>녹음을 회의록이나 메모로 만든다</td><td><a href="#rec">녹음 보내기</a></td></tr>
+<tr><td>통화나 회의를 녹음하는 사람</td><td>녹음을 회의록이나 메모로 만든다</td><td><a href="#rec">녹음 보내기</a>, <a href="#rec-dest">보낼 곳 정하기</a>, <a href="#rec-stop">한 관제소에는 녹음 보내지 않기</a></td></tr>
 <tr><td>생각나는 것을 폰에 말해 두려는 사람</td><td>잠긴 폰에서 녹음해 관제소에 글로 쌓고, 정리해서 이슈로 만든다</td><td><a href="#quick">잠긴 폰에서 바로 녹음하기</a>, <a href="#quick-see">쌓인 생각 보고 정리하기</a>, <a href="#quick-issue">정리한 것을 이슈로 만들기</a>, <a href="#quick-record-issue">녹음을 바로 이슈로 만들기</a>, <a href="#quick-bundle">묶어 정리하기</a></td></tr>
 <tr><td>PC 로 옮긴 영상이나 스캔이 폰에 쌓이는 사람</td><td>옮긴 것을 폰에서 지우게 한다</td><td><a href="#files">옮긴 파일 지우기</a></td></tr>
 <tr><td>앱을 이미 쓰는 사람</td><td>새 버전으로 올린다</td><td><a href="#update">새 버전 받기</a></td></tr>
@@ -127,15 +127,49 @@
 <h3 id="rec-list">목록에서 보내기</h3>
 <ol class="steps">
 <li><p>관제소 화면의 ＋ 단추에서 <code class="ui">폰 녹음</code> 을 엽니다. 폰에 있는 통화와 음성 녹음이 날짜순으로 나옵니다.</p></li>
-<li><p>아직 안 보낸 녹음을 누르면 아래에서 시트가 올라옵니다. 들어 보고, 채워진 이름을 고치거나 비어 있으면 적은 뒤 <code class="ui" data-example>회의록으로 보내기</code> 나 <code class="ui" data-example>메모로 보내기</code> 를 누릅니다. 여기서도 10초 동안 화면 아래에 <code class="ui" data-example>되돌리기</code> 가 떠 있습니다. 이 시트에서 이름만 바꾸거나 폰에서 지울 수도 있습니다.</p>
+<li><p>아직 안 보낸 녹음을 누르면 아래에서 시트가 올라옵니다. 들어 보고, 채워진 이름을 고치거나 비어 있으면 적은 뒤 <code class="ui" data-example>회의록으로 보내기</code> 나 <code class="ui" data-example>메모로 보내기</code> 를 누릅니다. 관제소를 둘 이상 이었으면 단추가 <code class="ui" data-example>A-pc 회의록으로</code> 처럼 갈 곳의 이름을 말합니다. 여기서도 10초 동안 화면 아래에 <code class="ui" data-example>되돌리기</code> 가 떠 있습니다. 이 시트에서 이름만 바꾸거나 폰에서 지울 수도 있습니다.</p>
 <figure class="shot phone"><img alt="주간회의 녹음의 시트. 듣기 막대, 이름 칸, 회의록으로 보내기와 메모로 보내기, 이름만 바꾸기, 폰에서 지우기" src="guide-img/console-guide-6-phone/rec-2.webp" width="390" height="379"><figcaption>녹음 하나의 시트입니다. 관제소를 둘 이상 이었으면 보낼 곳도 여기서 고릅니다.</figcaption></figure></li>
 </ol>
-<p>카카오톡이나 파일 앱에 있는 소리 파일은 그 앱의 공유에서 「관제소」를 고릅니다. 같은 시트가 떠서 이름을 확인하고 회의록이나 메모로 보냅니다. 연결이 끊긴 때 보낸 녹음은 폰이 가지고 있다가 다시 닿으면 저절로 이어서 보냅니다. 데이터를 아끼려면 앱 설정의 <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 를 켭니다.</p>
+<p>카카오톡이나 파일 앱에 있는 소리 파일은 그 앱의 공유에서 「관제소」를 고릅니다. 같은 시트가 떠서 이름을 확인하고 회의록이나 메모로 보냅니다. 연결이 끊긴 때 보낸 녹음은 폰이 가지고 있다가 다시 닿으면 저절로 이어서 보냅니다. 데이터를 아끼려면 앱 설정의 <code class="ui" data-example>보내기</code> 묶음에 있는 <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 줄을 눌러 값을 <code class="ui" data-example>켬</code> 으로 둡니다. 누를 때마다 <code class="ui" data-example>끔</code>, <code class="ui" data-example>바로 녹음만 바로</code>, <code class="ui" data-example>켬</code> 순으로 바뀝니다. 처음 값은 <code class="ui" data-example>끔</code> 이고, <code class="ui" data-example>바로 녹음만 바로</code> 는 바로 녹음은 데이터로도 올리고 나머지는 Wi-Fi 에서 보냅니다. 앞 버전에서 바로 녹음을 데이터로 올리지 않게 해 둔 폰은 <code class="ui" data-example>켬</code> 으로 옮겨져 다른 녹음도 Wi-Fi 에서만 갑니다. 데이터로 올리게 둔 채 Wi-Fi 에서만 보내기를 켜 두었던 폰은 <code class="ui" data-example>바로 녹음만 바로</code> 로 옮겨집니다.</p>
 <h3 class="confirm">적용 확인</h3>
 <p>목록의 그 줄에 「회의록」이나 「메모」가 붙으면 글이 된 것이고, 줄을 누르면 관제소의 그 글이 열립니다. 글로 옮기는 데는 시간이 걸리니 그 전에는 「글로 옮기는 중」으로 보입니다.</p>
 <h3 class="undo">되돌리기</h3>
 <p>보내기를 누른 뒤 10초가 지났어도 아직 가는 중이거나 기다리는 녹음은 목록에서 그 줄을 눌러 <code class="ui" data-example>보내기 그만두기</code> 를 누릅니다. 이미 글이 된 것은 관제소의 회의록이나 메모 화면에서 지웁니다. 회의록과 메모를 바꿔 보냈으면 같은 줄의 시트에서 다른 쪽으로 바꿉니다.</p>
 <p>폰에서 지운 녹음은 7일 동안 폰 녹음 화면 아래쪽 <code class="ui" data-example>정리</code> 탭의 「지운 것」에 있어 되살릴 수 있고, 7일이 지나면 폰에서 완전히 없어집니다. 사람이 지우지 않은 녹음을 앱이 지우는 일은 없습니다. 30일이 넘은 녹음은 같은 탭에 모이고, 사람이 골라 지웁니다.</p>
+
+<h3 id="rec-dest">보낼 곳 정하기</h3>
+<p>관제소를 둘 이상 이었으면 <code class="ui" data-example>녹음 보낼 곳</code> 을 하나 정합니다. 음성 녹음, 바로 녹음, 다른 앱에서 받은 파일은 그곳으로 가고, 통화는 상대마다 지난번에 보낸 곳으로 갑니다. 녹음을 하나씩 보낼 때는 시트에서 다른 곳을 고를 수 있습니다. 관제소가 둘 이상이고 폰 녹음이나 바로 녹음을 쓰는데 앱 설정에 이 줄이 없으면 앱을 <a href="#update">새 버전</a>으로 올립니다.</p>
+<p>앞 버전에서 바로 녹음을 받는 곳과 다른 녹음이 가는 곳이 달랐던 폰은 이 줄의 값이 <code class="ui" data-example>둘로 나뉨</code> 입니다. 하나를 고를 때까지는 전처럼 바로 녹음만 줄 아래에 적힌 관제소로 가고 나머지는 전에 정한 곳으로 갑니다. 그동안 <code class="ui" data-example>폰 녹음</code> 화면 위에 <code class="ui" data-example>녹음을 받을 관제소가 둘로 나뉘어 있다</code> 는 줄과 <code class="ui" data-example>정하기</code> 단추가 섭니다. <code class="ui" data-example>바로 녹음을 받을 곳을 다시 정한다</code> 고 적혀 있으면 바로 녹음을 받던 관제소를 떼었거나 그곳에 녹음 보내기를 끈 것이라, 정할 때까지 바로 녹음을 보내지 않습니다. 한 번 정하면 둘로 나뉜 상태로는 돌아가지 않습니다.</p>
+<ol class="steps">
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>보내기</code> 묶음의 <code class="ui" data-example>녹음 보낼 곳</code> 줄을 누릅니다. 값이 <code class="ui" data-example>안 정함</code> 이면 아직 고르지 않은 것이고, 고르기 전에는 바로 녹음이 올라가지 않습니다. 하나씩 보내는 녹음은 먼저 이은 관제소가 시트에 골라져 있습니다.</p></li>
+<li><p>시트에서 관제소를 누르면 바로 정해집니다. 값이 <code class="ui" data-example>둘로 나뉨</code> 이던 폰에서는 관제소를 고른 뒤 <code class="ui" data-example>여기로 모두 보내기</code> 를 누릅니다.</p>
+<figure class="shot phone"><img alt="녹음을 받을 관제소를 하나로 정하는 시트. A-pc 아래에 지금 다른 녹음이 가는 곳, B-pc 아래에 지금 바로 녹음이 가는 곳이라고 적혀 있고 맨 아래에 여기로 모두 보내기 단추" src="guide-img/console-guide-6-phone/rec-dest-1.webp" width="390" height="245"><figcaption>둘로 나뉘어 있던 폰의 시트입니다. 관제소 이름은 예시입니다.</figcaption></figure></li>
+<li><p>통화도 모두 그곳으로 보내려면 <code class="ui" data-example>통화는 상대마다 지난번 곳으로</code> 줄을 눌러 <code class="ui" data-example>끔</code> 으로 둡니다. 이 줄은 폰 녹음을 쓸 때만 있습니다.</p></li>
+</ol>
+<h3 class="confirm">적용 확인</h3>
+<p><code class="ui" data-example>녹음 보낼 곳</code> 줄에 고른 관제소의 이름이 서면 된 것입니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>같은 줄에서 다른 관제소를 고릅니다. 아직 못 올린 바로 녹음은 새로 고른 곳으로 가고, 이미 보내기를 누른 녹음은 그때 고른 곳으로 갑니다. 통화 줄은 다시 눌러 <code class="ui" data-example>켬</code> 으로 돌립니다.</p>
+
+<h3 id="rec-stop">한 관제소에는 녹음 보내지 않기</h3>
+<p>이은 관제소 가운데 녹음이 가면 안 되는 곳이 있을 때 씁니다. 남과 함께 쓰는 PC 의 관제소를 이어 두고 결정 알림에는 답하되 내 녹음은 보내지 않는 경우가 그렇습니다. 끄면 폰은 그 관제소에 녹음을 보내지 않고, 이미 보낸 녹음이 어떻게 됐는지도 묻지 않습니다. 관제소 화면과 결정 알림은 그대로입니다. 줄은 폰 녹음이나 바로 녹음을 쓰는 폰에 보입니다.</p>
+<ul>
+<li>보내려고 기다리던 음성 녹음, 통화 녹음, 받은 파일은 보내지 않고 폰에 남깁니다. 다시 켜도 저절로 가지 않으니 목록에서 다시 보냅니다. 폰에서 원본 파일이 이미 지워진 녹음은 남길 것이 없어 함께 지우고, 끄기 전에 몇 건인지 시트가 알려 줍니다.</li>
+<li>못 올린 바로 녹음은 폰에 남습니다. 녹음 보낼 곳이 다른 관제소로 바뀌거나 새로 정해지면 그곳으로 올라가고, 보낼 곳이 하나도 없으면 폰에만 남습니다.</li>
+<li>끈 관제소가 <code class="ui" data-example>녹음 보낼 곳</code> 이었으면, 남은 관제소가 하나일 때는 그곳으로 바뀌고 둘 이상일 때는 다시 정해야 합니다. 지난번에 이 관제소로 보낸 상대의 통화도 그다음부터 녹음 보낼 곳으로 갑니다.</li>
+<li>이미 보낸 녹음과 회의록, 메모는 그 관제소에 그대로 있습니다. 글이 됐는지 아직 모르던 녹음은 폰 목록에 <code class="ui" data-example>더 안 묻는다</code> 로 보입니다. 회의록과 메모를 서로 바꾸는 것은 그 관제소에서 합니다. 보내던 중에 끊은 녹음은 받다 만 것이 그 관제소에 남을 수 있습니다.</li>
+</ul>
+<ol class="steps">
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>관제소</code> 묶음에서 그 관제소 줄을 누릅니다. 관제소가 하나뿐이면 누를 것 없이 <code class="ui" data-example>알림</code> 줄 아래에 바로 <code class="ui" data-example>이 관제소로 녹음 보내기</code> 줄이 있습니다.</p></li>
+<li><p>값이 <code class="ui" data-example>켬</code> 인 <code class="ui" data-example>이 관제소로 녹음 보내기</code> 줄을 누릅니다.</p>
+<figure class="shot phone"><img alt="관제소 시트의 가운데 부분. 홈 화면에 아이콘 놓기, 이 관제소로 녹음 보내기 켬, 이름 바꾸기 줄" src="guide-img/console-guide-6-phone/rec-stop-1.webp" width="390" height="160"><figcaption>관제소 줄을 누르면 열리는 시트의 가운데 부분입니다.</figcaption></figure></li>
+<li><p>시트에서 무엇이 달라지는지 읽고 <code class="ui" data-example>안 보내기</code> 를 누릅니다. 기다리던 녹음이 있으면 몇 건인지, 녹음 보낼 곳이 바뀌면 어디로 바뀌는지가 함께 적힙니다.</p>
+<figure class="shot phone"><img alt="B-pc로 녹음 안 보내기 시트. 이 폰은 B-pc에 녹음을 보내지 않고 묻지도 않는다는 글과 그만, 안 보내기 단추" src="guide-img/console-guide-6-phone/rec-stop-2.webp" width="390" height="168"><figcaption>기다리던 녹음이 없을 때의 시트입니다. 관제소 이름과 주소는 예시입니다.</figcaption></figure></li>
+</ol>
+<h3 class="confirm">적용 확인</h3>
+<p>그 줄의 값이 <code class="ui" data-example>끔</code> 이고 아래에 <code class="ui" data-example>보내지도 묻지도 않는다</code> 고 적히면 된 것입니다. 관제소가 둘 이상이면 <code class="ui" data-example>관제소</code> 묶음의 그 줄에도 <code class="ui" data-example>녹음 안 보냄</code> 이 붙습니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>같은 줄을 누르면 묻지 않고 바로 켜집니다. 그 관제소에 보낸 녹음도 다시 묻기 시작합니다. 바뀐 <code class="ui" data-example>녹음 보낼 곳</code> 은 저절로 돌아오지 않으니 <a href="#rec-dest">다시 고릅니다</a>. 보내지 않고 남긴 녹음은 목록에서 다시 보냅니다.</p>
 
 <h3 id="rec-picks">회의록의 할 일 고르기</h3>
 <p>회의록 정리가 끝나면 알림에 고를 할 일이 몇 건인지 실립니다. 알림을 누르면 그 회의 하나의 할 일이 한 화면에 섭니다. 폰에서는 지금 고를 줄이 하나 서고, 화면 아래의 <code class="ui">이슈로</code>, <code class="ui">회신 초안</code>, <code class="ui">내 할 일로</code>, <code class="ui">버림</code> 가운데 하나를 누르면 다음 줄로 넘어갑니다. 내 몫이 먼저이고 담당이 정해지지 않은 것이 다음이며, 남의 몫은 접혀 있습니다. 컴퓨터에서는 요약 오른쪽 칸에서 마우스나 <b>1</b>부터 <b>4</b>까지의 키로 고르고 <b>Ctrl+Z</b> 로 되돌립니다.</p>
@@ -155,11 +189,11 @@
 <h3 id="quick-on">켜기</h3>
 <ol class="steps">
 <li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>바로 녹음</code> 줄을 누릅니다.</p></li>
-<li><p>녹음을 받을 관제소 하나를 고르고 <code class="ui" data-example>켜기</code> 를 누릅니다. 폰이 마이크를 물으면 허락하고, 배터리 제한을 풀지 묻는 창이 뜨면 풉니다.</p>
-<figure class="shot phone"><img alt="바로 녹음 켜기 시트. 받을 관제소 둘 가운데 A-pc 를 골랐고 아래에 그만, 켜기 단추" src="guide-img/console-guide-6-phone/quick-on-1.webp" width="390" height="256"><figcaption>받는 곳은 하나입니다. 관제소 이름은 예시입니다.</figcaption></figure></li>
+<li><p>녹음이 갈 관제소 하나를 고르고 <code class="ui" data-example>켜기</code> 를 누릅니다. 여기서 고른 곳이 <a href="#rec-dest">녹음 보낼 곳</a>이 되어 음성 녹음과 받은 파일도 그리로 갑니다. 이미 정한 곳이 있으면 골라져 있습니다. 폰이 마이크를 물으면 허락하고, 배터리 제한을 풀지 묻는 창이 뜨면 풉니다.</p>
+<figure class="shot phone"><img alt="바로 녹음 켜기 시트. 음성 녹음, 바로 녹음, 받은 파일이 갈 곳을 고른다는 글 아래 관제소 둘 가운데 A-pc 를 골랐고 그만, 켜기 단추" src="guide-img/console-guide-6-phone/quick-on-1.webp" width="390" height="245"><figcaption>갈 곳은 하나를 고릅니다. 관제소 이름은 예시입니다.</figcaption></figure></li>
 <li><p>이어서 거는 법을 알려 주는 시트가 뜹니다. 읽고 <code class="ui" data-example>알겠다</code> 를 누릅니다. 나중에 <code class="ui" data-example>측면 버튼에 거는 법</code> 줄에서 다시 볼 수 있습니다.</p></li>
 </ol>
-<p>데이터로 올리는 것이 아까우면 <code class="ui" data-example>데이터로도 올리기</code> 를 끕니다. 끄면 Wi-Fi 에 붙었을 때만 올립니다. 받는 곳은 <code class="ui" data-example>받을 관제소</code> 줄에서 바꿉니다. 바꾸기 전에 못 올린 녹음도 새로 고른 곳으로 갑니다.</p>
+<p>데이터로 올리는 것이 아까우면 <code class="ui" data-example>보내기</code> 묶음의 <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 를 <code class="ui" data-example>켬</code> 으로 둡니다. 음성 녹음과 통화 녹음에도 함께 걸립니다. 갈 곳은 <a href="#rec-dest">녹음 보낼 곳</a> 줄에서 바꾸고, 바꾸기 전에 못 올린 바로 녹음도 새로 고른 곳으로 갑니다.</p>
 
 <h3 id="quick-button">측면 버튼에 걸기</h3>
 <ol class="steps">
@@ -179,9 +213,9 @@
 <p>올리기는 따로 할 일이 없습니다. 관제소에 닿지 않는 동안에는 녹음이 폰에 남아 있다가 나중에 올라갑니다. 다시 닿으면 곧바로 갈 때도 있지만, 오래 못 닿았거나 폰이 깊이 잠들어 있으면 45분쯤 걸릴 수 있습니다. 못 올린 것이 있으면 앱 설정에 <code class="ui" data-example>아직 못 올린 녹음</code> 줄이 수와 까닭을 보이고, 그 줄을 누르면 바로 올려 봅니다.</p>
 
 <h3 class="confirm">적용 확인</h3>
-<p>앱 설정의 <code class="ui" data-example>바로 녹음</code> 줄이 <code class="ui" data-example>씀</code> 이고 그 아래 <code class="ui" data-example>받을 관제소</code> 에 고른 이름이 서면 켜진 것입니다. 그다음 폰을 잠그고 한 마디를 녹음해 봅니다. 잠시 뒤 고른 관제소의 <code class="ui">아이디어</code> 화면에 그 말이 글로 서면 끝까지 된 것입니다.</p>
-<p>관제소를 둘 이상 이었는데 몇 분이 지나도 글이 없고 앱 설정에 <code class="ui" data-example>아직 못 올린 녹음</code> 줄도 없으면, <code class="ui" data-example>받을 관제소</code> 의 이름부터 봅니다. 다른 관제소로 되어 있으면 녹음은 그 관제소의 <code class="ui">아이디어</code> 화면에 쌓여 있습니다. 지금 보는 관제소로 바꾸면 다음 녹음부터 이쪽으로 옵니다. 이미 올라간 녹음은 옮겨지지 않습니다.</p>
-<figure class="shot phone"><img alt="앱 설정의 바로 녹음 묶음. 바로 녹음 씀, 받을 관제소 A-pc, 데이터로도 올리기 켬, 측면 버튼에 거는 법" src="guide-img/console-guide-6-phone/quick-on-2.webp" width="390" height="262"><figcaption>켠 뒤의 모습입니다. 관제소 이름은 예시입니다.</figcaption></figure>
+<p>앱 설정의 <code class="ui" data-example>바로 녹음</code> 줄이 <code class="ui" data-example>씀</code> 이면 켜진 것입니다. 관제소를 둘 이상 이었으면 <code class="ui" data-example>보내기</code> 묶음의 <code class="ui" data-example>녹음 보낼 곳</code> 에 고른 이름이 서는지도 봅니다. 그다음 폰을 잠그고 한 마디를 녹음해 봅니다. 잠시 뒤 고른 관제소의 <code class="ui">아이디어</code> 화면에 그 말이 글로 서면 끝까지 된 것입니다.</p>
+<p>관제소를 둘 이상 이었는데 몇 분이 지나도 글이 없고 앱 설정에 <code class="ui" data-example>아직 못 올린 녹음</code> 줄도 없으면, <code class="ui" data-example>녹음 보낼 곳</code> 의 이름부터 봅니다. 값이 <code class="ui" data-example>둘로 나뉨</code> 이면 줄 아래에 적힌 관제소로 가고 있습니다. 다른 관제소로 되어 있으면 녹음은 그 관제소의 <code class="ui">아이디어</code> 화면에 쌓여 있습니다. 지금 보는 관제소로 바꾸면 다음 녹음부터 이쪽으로 옵니다. 이미 올라간 녹음은 옮겨지지 않습니다.</p>
+<figure class="shot phone"><img alt="앱 설정의 바로 녹음 묶음과 보내기 묶음. 바로 녹음 씀, 측면 버튼에 거는 법, 녹음 보낼 곳 A-pc, 통화는 상대마다 지난번 곳으로 켬, Wi-Fi 에서만 보내기 끔" src="guide-img/console-guide-6-phone/quick-on-2.webp" width="390" height="334"><figcaption>켠 뒤의 모습입니다. 관제소 이름은 예시입니다.</figcaption></figure>
 <h3 class="undo">되돌리기</h3>
 <p><code class="ui" data-example>바로 녹음</code> 줄을 다시 누르면 꺼지고 앱 목록의 아이콘도 없어집니다. 이미 녹음하고 못 올린 것은 꺼도 폰에 남아 마저 올라갑니다. 측면 버튼은 폰 설정에서 전에 쓰던 동작으로 돌립니다.</p>
 
@@ -355,9 +389,10 @@
 <tr><td><code class="ui" data-example>답이 갔는지 모른다</code></td><td>보내는 사이에 망이 끊겼습니다</td><td><code class="ui" data-example>다시 보내기</code> 를 누릅니다. 이미 간 답이어도 한 번만 들어갑니다</td></tr>
 <tr><td><code class="ui">이미 답한 결정이다</code></td><td>관제소의 다른 화면에서 먼저 답했거나 결정이 닫혔습니다</td><td>폰에서 누른 답은 들어가지 않았습니다. 무엇으로 답했는지는 <code class="ui" data-example>결정 열기</code> 로 봅니다</td></tr>
 <tr><td>통화가 끝나도 새 녹음 알림이 안 뜬다</td><td>파일 접근이 꺼졌거나 배터리 제한이 다시 걸렸거나, 30초보다 짧은 녹음입니다</td><td>폰 녹음 목록 위에 켜라는 줄이 있으면 누릅니다. 짧은 녹음은 목록에만 서고, 그 기준은 앱 설정의 <code class="ui" data-example>짧은 녹음은 알리지 않는다</code> 에서 바꿉니다. 통화 녹음 자체는 폰의 전화 앱 설정에서 켜야 합니다</td></tr>
+<tr><td><code class="ui" data-example>녹음을 보낼 관제소가 없다. 앱 설정에서 켠다</code></td><td>이은 관제소 모두에서 녹음 보내기를 껐습니다</td><td><a href="#rec-stop">관제소의 녹음 보내기</a>를 다시 켭니다</td></tr>
 <tr><td>진동이 길게 한 번 오거나 <code class="ui" data-example>녹음을 시작하지 못했다</code> 가 뜬다</td><td>마이크 권한이 꺼졌거나 다른 앱이 마이크를 쓰고 있습니다</td><td>잠금을 풀고 앱 설정의 <code class="ui" data-example>바로 녹음</code> 묶음에서 <code class="ui" data-example>마이크</code> 줄을 눌러 켭니다. 그 줄이 없으면 통화나 녹음 중인 앱을 끝내고 다시 누릅니다</td></tr>
 <tr><td>측면 버튼에서 고를 앱에 「바로 녹음」이 없다</td><td>앱 설정에서 켜지 않았습니다. 켜기 전에는 아이콘이 생기지 않습니다</td><td><a href="#quick-on">켜기</a> 를 먼저 합니다. 앱 설정에 줄이 없으면 앱 버전과 안드로이드 버전을 확인합니다</td></tr>
-<tr><td><code class="ui" data-example>아직 못 올린 녹음</code> 이 남아 있다</td><td>관제소에 안 닿거나, <code class="ui" data-example>데이터로도 올리기</code> 를 끈 채 Wi-Fi 가 아니거나, 로그인이 풀렸거나, 관제소가 옛 버전이거나 회의록 기능이 꺼져 있습니다. 줄 아래에 어느 것인지 적힙니다</td><td>적힌 까닭을 풉니다. 녹음은 폰에 남아 있고, 앱을 지우면 함께 없어집니다</td></tr>
+<tr><td><code class="ui" data-example>아직 못 올린 녹음</code> 이 남아 있다</td><td>관제소에 안 닿거나, <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 가 <code class="ui" data-example>켬</code> 인데 Wi-Fi 가 아니거나, 녹음 보낼 곳을 안 정했거나, 로그인이 풀렸거나, 관제소가 옛 버전이거나 회의록 기능이 꺼져 있습니다. 줄 아래에 어느 것인지 적힙니다</td><td>적힌 까닭을 풉니다. 녹음은 폰에 남아 있고, 앱을 지우면 함께 없어집니다</td></tr>
 <tr><td><code class="ui">아이디어</code> 에 글 대신 <code class="ui" data-example>글로 못 옮김</code> 이나 <code class="ui">차례를 기다린다</code> 가 오래 서 있다</td><td>말소리가 없거나, 글로 바꾸는 도구가 그 PC 에 없거나, <code class="ui">녹음 받기</code> 가 꺼져 있습니다</td><td>화면 위의 안내대로 도구를 깔거나 켭니다. 말소리가 있는데 못 옮겼으면 행의 <code class="ui">다시 옮기기</code> 를 누릅니다</td></tr>
 <tr><td><code class="ui" data-example>녹음만 보내기</code> 하나만 보인다</td><td>그 관제소에 글로 옮기는 도구가 없습니다</td><td>녹음만 보내 두면 도구를 깐 뒤에 회의록이 됩니다. 다른 관제소로 보내도 됩니다</td></tr>
 <tr><td><code class="ui" data-example>3일째 PC 에 직접 안 닿는다</code></td><td>폰이 PC 와 같은 망이나 VPN 에 없거나 PC 의 주소가 바뀌었습니다. 그동안은 아무것도 지우지 않습니다</td><td>VPN 을 켜거나 PC 와 같은 Wi-Fi 에 붙습니다. PC 앞인데도 안 되면 QR 을 다시 찍습니다. 기다리던 부탁은 닫히고 목록을 새로 보냅니다</td></tr>

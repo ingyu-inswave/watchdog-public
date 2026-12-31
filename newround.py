@@ -159,7 +159,7 @@ def send(conn, iid, nd, *, text, ok_imgs, ok_files, old, now, reuse=(), resend_o
         return 409, {"error": f"새 회차를 띄우지 못한다 — {v.reason}", "code": "round"}
     mid = sessionchat.new_mid()
     try:
-        fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)[0]
+        fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse, say=False)[0]
     except sessionchat._SAVE_ERRORS as e:
         return sessionchat._save_fail(e)
     cid = tracker.park_chat(conn, iid, mid, text, fids, kind="first", resend_of=resend_of, once=once)

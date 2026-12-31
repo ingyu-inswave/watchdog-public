@@ -211,6 +211,10 @@ BACKLAYER_JS = _web("backlayer.js")
 # 비밀값으로 보여 막힌 사람이 보는 알림과 되보내기(이슈 #20765, `window.wdSecret`) — `fetch` 를 감싸므로 셸 번들 앞쪽에 둔다. 번들이 없는 셸 문서
 # (`desk.render_shell`)와 폰 「공유」(`SHARE_JS_URL`)는 따로 싣는다.
 SECRETGATE_JS = _web("secretgate.js")
+CALLAUDIO_JS = _web("callaudio.js")      # 통화의 마이크와 소리(이슈 #20871) — `CALL_JS` 앞에 이어 붙는다
+CALL_JS = _web("call.js")                # 통화를 쥐는 맨 위 문서 `window.wdCall`(이슈 #20871) — `call_tag()` 가 싣는다
+CALLBAR_JS = _web("callbar.js")          # 통화 띠와 상태 칸(이슈 #20871) — `CALL_JS` 뒤에 이어 붙는다
+CALLBAR_CSS = _web("callbar.css")
 APPBRIDGE_JS = _web("appbridge.js")      # 관제소 앱(WebView)이 심는 `wdNative` 가 있을 때만 서는 다리(이슈 #20594) — 앱이 아니면 아무것도 안 만든다
 LAYERKEYS_JS = _web("layerkeys.js")
 
@@ -3497,6 +3501,30 @@ def _herask_settings():
 # 보기 값 저장소(이슈 #20317 작업 3) — 셸 문서가 따로 싣는 주소(셸 문서는 셸 번들을 안 싣는다). 칸 문서는 번들 안의 것을 쓴다.
 VIEW_JS_URL = _register_asset("view", "js", _JS_CTYPE, VIEW_JS)
 APPBRIDGE_JS_URL = _register_asset("appbridge", "js", _JS_CTYPE, APPBRIDGE_JS)      # 셸 번들을 안 싣는 맨 위 문서 둘(`stageshell`·`desk`)이 싣는다(이슈 #20594)
+CALL_ASSET_JS = CALLAUDIO_JS + "\n;\n" + CALL_JS + "\n;\n" + CALLBAR_JS
+CALL_JS_URL = _register_asset("call", "js", _JS_CTYPE, CALL_ASSET_JS)
+CALLBAR_CSS_URL = _register_asset("callbar", "css", "text/css; charset=utf-8", CALLBAR_CSS)
+
+
+def call_on():
+    """통화를 걸 수 있는 관제소인가(이슈 #20871) — 제공자 자리 `call` 이 있고 엔진이 깔려 있을 때만. 통화의 화면 조각은 모두 이것으로 가른다.
+    못 걸 관제소에는 스크립트도 단추도 안 싣는다. 싸다(제공자가 파일 둘만 본다)."""
+    import plugin_registry              # 늦게 — 등록부는 콘솔에서만 차고, 화면 함수만 쓰는 도구는 읽을 일이 없다
+    fn = plugin_registry.provider_method("call", "available")
+    try:
+        return bool(fn and fn())
+    except Exception:  # noqa: BLE001 — 플러그인이 고장 나도 화면은 떠야 한다
+        return False
+
+
+def call_tag():
+    """통화 스크립트 — 못 거는 관제소면 빈 글. 맨 위 문서 셋(`page`·`stageshell`·`desk`)이 싣고, 껍데기 둘은 칸을 여는 스크립트보다 앞에 둔다.
+    칸 문서가 먼저 서면 바깥에 `wdCall` 이 없다고 보고 제 것을 만든다."""
+    if not call_on():
+        return ""
+    return f'<link rel="stylesheet" href="{addr(CALLBAR_CSS_URL)}"><script src="{addr(CALL_JS_URL)}"></script>'
+
+
 # 메뉴 숫자(이슈 #20115) — `/menu-counts` 를 묻고 메뉴 칸에 그린다. 셸 번들이 아니라 드로어 바로 뒤(`_drawer_wrap`)에 서는 자산이다:
 # 첫 그림 전에 앞 답을 그려야 하고, 드로어만 그리는 쪽도 따라와야 한다. 숫자는 HTML 에 싣지 않는다(미리 지은 본문·골든이 그대로다).
 MENUCNT_JS = _web("menucnt.js")
@@ -4336,7 +4364,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # 앞에 순서대로 서면 파서가 차례로 기다렸다 돌린다.
             f'<script src="{addr(SHELL_JS_URL)}"></script>'
             # 플러그인의 전 화면 스크립트(`PAGE_SCRIPT_URLS`, 판 G)는 셸 바로 뒤에 선다.
-            f'{page_js}{send_js}{pop_js}{sheet_js}{scope_js}{panel_js}{keys}{team_js}{iw_js}</body></html>')
+            f'{call_tag()}{page_js}{send_js}{pop_js}{sheet_js}{scope_js}{panel_js}{keys}{team_js}{iw_js}</body></html>')
 
 
 def app_name_html(cell=False):
@@ -4621,6 +4649,9 @@ TALKREC_JS = _web("talkrec.js")
 # 음성 대화(이슈 #20349) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkVoice`), 뒤는 고리·들려주기·모드 줄·키. `TALKREC_JS` 뒤에
 # 같은 조건으로 싣는다.
 TALKVOICE_JS = _web("talkvoice.js")
+# 통화(이슈 #20871) — 대화 면의 통화 줄과 지난 통화 펴기. 통화를 쥔 것은 맨 위 문서의 `CALL_JS` 다
+TALKCALL_JS = _web("talkcall.js")
+CALL_CSS = _web("call.css")
 TALKSCHED_CSS = _web("talksched.css")      # 「보내는 때」 메뉴 줄 꼴 — 대화 면과 이슈 화면 세 보기가 함께 싣는다
 # 대화 면 그림 덮개·제자리 재생(이슈 #2245 판 3) — 흐름 그림 칸(`.tm-shot[data-shot]`)을 누르면 `document.body` 의 `<dialog>` 덮개로
 # 크게 보고(넘기기·키우기·닫기), 영상·음성 [재생] 은 그 자리에서. `talkview` 페이지가 `TALKZOOM_JS` 뒤에 인라인으로 싣는다.

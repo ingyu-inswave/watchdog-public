@@ -743,8 +743,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_stage_log_ref ON issue_stage_log(issue_id,
 -- 생기는 순간 두 DB 가 갈린다.
 -- 묶기(이슈 #20701, `mergebundle`) 두 칸은 _MIGRATE_COLS 가 붙인다. pack 은 함께 묶일 수 있는 요청 번호들("3301,3302", 오름차순)이고
 --   '' 면 제한 없음, 제 번호뿐이면 혼자 돈다. bundle 은 마지막으로 탄 묶음의 앞장 번호(앞장도 제 번호), 안 묶였으면 0.
--- again(이슈 #20837)도 _MIGRATE_COLS 가 붙인다. 누구 탓인지 못 가린 빨강이 한 번 다시 줄을 섰다는 표시다 — JSON
---   {"why": 까닭, "tests": [[레인, 이름], …]}, '' 면 아직 안 섰다. detail 로 세지 않는 까닭은 무거운 시험 줄이 그 글을 새로 쓰기 때문이다.
+-- again(이슈 #20837)도 _MIGRATE_COLS 가 붙인다. 빨강이 한 번 다시 줄을 섰다는 표시다 — JSON
+--   {"why": 까닭, "tests": [[레인, 이름], …], "at": 다시 선 때}, '' 면 아직 안 섰다. 다시 돌아도 졌으면 "last"(이번 판에서 진 시험)가,
+--   생략 점검의 빨강이었으면 "skip" 이, 진 판이 게이트한 브랜치 끝을 알면 "tip"(온전한 sha)이 더 든다. 다시 돈 초록의 끝이 다르면 그새
+--   브랜치를 고친 것이라 앞 판의 시험을 흔들림으로 적지 않는다. 설정이 끔이라 한 판만 돌고 떨어진 요청도 진 시험을 여기 적고
+--   "once": true 를 단다 — 그것은 다시 선 적이 없고 "at" 은 진 때다. detail 로 세지 않는 까닭은 무거운 시험 줄이 그 글을 새로 쓰기 때문이다.
 CREATE TABLE IF NOT EXISTS merge_request (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   issue_id INTEGER NOT NULL,
@@ -971,6 +974,31 @@ CREATE TABLE IF NOT EXISTS issue_session_chat (
 -- fate·fate_row(이슈 #20705) — 그 글이 뒤에 어떻게 됐나(빈 값·stop·drop·swap·move)와, 대신한 글이나 옮겨 간 글의 행 번호.
 CREATE INDEX IF NOT EXISTS idx_session_chat_issue_sid ON issue_session_chat(issue_id, sid);
 CREATE INDEX IF NOT EXISTS idx_session_chat_mid ON issue_session_chat(mid);   -- 옮긴 말의 원문 찾기(이슈 #20836)
+-- 통화 기록(이슈 #20871, `calllog`) — 통화 하나와 오간 말 한 줄씩. 글만 들고 소리는 어디에도 쓰지 않는다. 팀 서버로 보내지 않는다.
+-- 번호를 올려도 옮기지 않고 `talk_ids` 로 합쳐 읽는다. 이슈를 지우면 함께 지운다. ended 가 빈 값이면 통화 중이다.
+-- heard 는 끊긴 대답에서 들은 글자 수(NULL = 안 끊김), hand 는 맡기는 말의 자리, mid 는 실려 간 보낸 글. updated 는 초 아래까지(`calllog.stamp`).
+CREATE TABLE IF NOT EXISTS issue_call (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  issue_id INTEGER NOT NULL,
+  who INTEGER,
+  device TEXT NOT NULL DEFAULT '',
+  started TEXT NOT NULL,
+  ended TEXT NOT NULL DEFAULT '',
+  why TEXT NOT NULL DEFAULT '',
+  updated TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_call_issue ON issue_call(issue_id);
+CREATE TABLE IF NOT EXISTS issue_call_line (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  call_id INTEGER NOT NULL,
+  who TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  heard INTEGER,
+  hand TEXT NOT NULL DEFAULT '',
+  mid TEXT NOT NULL DEFAULT '',
+  updated TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_call_line_call ON issue_call_line(call_id);
+CREATE INDEX IF NOT EXISTS idx_call_line_mid ON issue_call_line(mid);
 -- 인계 잠금(이슈 #841 spec 9.3) — 일부러 겹치는 인계 셋(handoff-relay·합격선 안
 -- 이어가기·이슈 조정자 세대 교체)이 새 세대 발사에 성공하면 남긴다. 열려 있는 동안 그
 -- 이슈의 다른 시작·깨움은 거절이다. 정리는 `sessguard.resolve_leases`.
@@ -1243,7 +1271,7 @@ CREATE TABLE IF NOT EXISTS pc (
 --   state queued|running|done|failed|cancelled(failed = 기반 실패로 판정 없음). rc 는 종류 명령의 종료코드(없으면 NULL). beat 는 부른
 --   쪽이 마지막으로 알린 epoch — RUN_STALE_S 넘게 묵은 queued·running 행은 도는 것으로 세지 않는다(부른 쪽이 죽었다).
 --   queued 행의 pc 는 줄이 부른 PC 다(called). queued 칸은 그 행을 세운 시각이다.
---   한 줄(이슈 #20701, `heavyline`): came 은 처음 온 epoch(머지는 요청을 만든 때) — queued 칸은 줄에 선 때라 차례로 못 쓴다. called 는 부른
+--   한 줄(이슈 #20701, `heavyline`): came 은 처음 온 epoch(머지는 `merge_req_came`) — queued 칸은 줄에 선 때라 차례로 못 쓴다. called 는 부른
 --   epoch(0 은 안 부름), waited 는 came 부터 처음 돌기까지 초, line 은 JSON {"tower","remote","skip"} 이고 '' 면 아직 차례를 안 물은 행이다.
 --   waiter 는 붙어 기다릴 수 없는 쪽이 두고 간 자리다(`lineseat`) — merge:<요청>·job:<배치 작업>·publish:<배치 작업>, '' 면 `pc-run` 이 붙어
 --   기다린다. fired 는 콘솔 펌프(`linepump`)가 부른 쪽을 이미 띄운 부름의 called 값이다(같으면 다시 안 띄운다).
@@ -4013,6 +4041,9 @@ def delete(conn, iid):
     conn.execute("DELETE FROM issue_report WHERE issue_id=?", (iid,))
     conn.execute("DELETE FROM issue_file WHERE issue_id=?", (iid,))
     conn.execute("DELETE FROM issue_milestone WHERE issue_id=?", (iid,))
+    # 통화 기록(이슈 #20871) — 오간 말의 글이라 이슈와 함께 지운다
+    conn.execute("DELETE FROM issue_call_line WHERE call_id IN (SELECT id FROM issue_call WHERE issue_id=?)", (iid,))
+    conn.execute("DELETE FROM issue_call WHERE issue_id=?", (iid,))
     # 결정 행(이슈 #404) — 안 지우면 삭제된 이슈의 결정이 `/decisions`
     # 대기함·`open_decision_counts` 배지에 "이슈 #N" 링크(404)로 영원히
     # 뜬다. `issue_log`·`issue_session`·`issue_commit` 과 달리 파일이 딸린
@@ -6651,6 +6682,27 @@ def merge_req_set_again(conn, rid, text):
     """`again` 칸(이슈 #20837, 뜻은 `merge_request` 표의 주석)을 적는다. 상태·사유는 안 건드린다."""
     conn.execute("UPDATE merge_request SET again=? WHERE id=?", (text, rid))
     conn.commit()
+
+
+def merge_req_again(row):
+    """행의 `again` 칸 → 사전. 비었거나 못 읽으면 빈 사전이다 — 이미 다시 섰는지는 이것이 아니라 칸이 비었나로 본다."""
+    try:
+        got = json.loads(row["again"] or "{}")
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def merge_req_came(row):
+    """그 요청이 줄에 온 때(epoch), 못 읽으면 None. 만든 때이고, 진 뒤 다시 섰으면 다시 선 때다 — 만든 때로 두면 다시 도는 요청이 곧바로
+    또 맨 앞에 선다(이슈 #20837). 보류나 줄로 돌아간 것은 칸을 안 적고, 한 판만 돌고 적은 칸(`once`)은 다시 선 것이 아니라 온 때를 지닌다."""
+    cell = merge_req_again(row)
+    for at in (None if cell.get("once") else cell.get("at"), row["created"]):
+        try:
+            return int(_dt.datetime.fromisoformat(at).timestamp())
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def merge_req_claim(conn, rid, detail="처리 중"):

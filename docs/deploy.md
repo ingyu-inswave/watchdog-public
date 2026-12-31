@@ -245,7 +245,7 @@ EdgeSquare `bin/nightly-full` 은 무거운 레인 동안 옛 락을 SH, `merge-
 12-08 하루에는 둘이 CPU 88시간을 썼습니다.
 
 **전체 시험이 따라붙는 요청**이 있습니다. 머지 워커와 그 차례를 주는 파일, 저장소 선언, 배포 그 자체인 파일(선언의 `full_paths`)을 바꿨거나 DB 스키마 줄
-(`full_grep`)을 더하거나 지운 요청입니다. 그 요청도 짧은 점검만 받고 머지되지만, main 전체 시험이 끝날 때까지 관제소 배포가 멈춥니다. 초록이면 풀리고, 빨강이어도 진 시험이 모두 다른 머지 탓으로 밝혀지면 풀립니다. 까닭은 이슈 로그와 머지 큐
+(`full_grep`)을 더하거나 지운 요청입니다. 그 요청도 짧은 점검만 받고 머지되지만, main 전체 시험이 끝날 때까지 관제소 배포가 멈춥니다. 초록이면 풀리고, 빨강이어도 진 시험이 모두 다른 머지 탓으로 밝혀지면 풀립니다. 그 사이 위험한 머지가 또 들어왔어도 전체 시험을 마친 커밋까지는 배포합니다. 까닭은 이슈 로그와 머지 큐
 화면에 남습니다. 설정 「머지 전에 돈다」(`gate.full_when`)로 두면 머지 전에 전체 시험을 먼저 받습니다([`merge-and-deploy.md`](merge-and-deploy.md) 1.3).
 
 **요청이 빨강이어도 큐는 서지 않습니다.** 진 시험만 머지 커밋과 main 에서 다시 돌아 가릅니다(이슈 #20837). 머지 커밋에서 두 번 지고 main 에서는
@@ -1649,6 +1649,32 @@ systemctl --user daemon-reload
 
 적용 확인은 `systemctl --user cat talk-index.service` 에 `indexer.py once` 줄이 보이는 것, 다음 타이머 회차 뒤
 `python3 indexer.py stats` 의 원천마다 `asof` 가 선 것입니다. 되돌리기는 「유닛 설치와 변경」의 되돌리기와 같습니다.
+
+## 통화 엔진
+
+이슈에 거는 실시간 음성 통화(이슈 #20871)의 엔진입니다. 플러그인 `call` 을 켜도 엔진을 깔기 전에는 화면에 통화 단추가 없습니다. 사람이 한 번 깝니다.
+
+```bash
+<관제소>/plugins/call/bin/call-install                # 라이브러리와 모델을 받는다
+<관제소>/plugins/call/bin/call-install --from <폴더>  # 모델은 그 폴더 아래에서 찾아 베낀다(여러 번 줄 수 있다)
+```
+
+- 모델 파일은 합해 약 1.3GB(1,324,236,334바이트)입니다. 먼저 깔아 둔 관제소는 이 명령을 한 번 더 불러야 다시 듣는 모델(SenseVoice)과 소음 거르개를 받습니다. 안 받아도 통화는 되고, 앞의 모델 하나로만 듣습니다. `--from` 은 모델만 이름, 크기, sha256 으로 찾아 베끼고, pip 꾸러미는 그래도 내려받습니다.
+  라이브러리는 박아 둔 판의 미리 지은 휠만 받습니다.
+- 깔리는 자리는 `~/.watchdog/call-venv` 와 `~/.watchdog/call-models` 입니다(`WATCHDOG_HOME` 을 따릅니다). 이 PC 의 venv 는 388MB 였습니다.
+- 다시 불러도 맞는 파일은 받지 않습니다. 맨 끝에 `call-models/READY` 를 씁니다. 판이 바뀌면 `READY` 를 지우고 다시 깝니다.
+- 끝에 모델 라이선스 다섯(Nemotron OpenMDW 1.1, SenseVoice FunASR 1.1, GTCRN MIT, Supertonic 3 Open RAIL-M, Silero MIT)이 찍힙니다.
+
+**켜졌는지**는 대화 면에 통화 단추가 서는 것으로 압니다(venv 의 python 이 실행 가능하고 `READY` 가 있어야 합니다). 사이트 설정에 `[plugins] enabled` 를
+적어 두었다면 거기에 `"call"` 을 더합니다.
+
+**도는 꼴.** 통화를 걸면 유닛 `watchdog-call`(이름 있는 벌은 접미가 붙습니다)이 `systemd-run --user --collect` 로 뜨고, 마지막 통화 뒤 300초에
+스스로 끝납니다. `CPUWeight=1000`, `MemoryMax=4G` 이고 소켓은 `$XDG_RUNTIME_DIR/watchdog-call.sock`(0600)입니다. GPU 는 쓰지 않습니다.
+배포로 엔진 코드가 바뀌어도 이미 도는 엔진은 끝날 때까지 옛 코드일 것이니, 바로 바꾸려면 `systemctl --user stop watchdog-call` 을 칩니다.
+
+**지우기.** 유닛을 멈춘 뒤 두 폴더를 지우면 화면의 단추가 사라집니다. 끄기만 하려면 `enabled` 에서 `"call"` 을 뺍니다.
+
+도메인 주소로 쓸 때 팀 서버가 이 판 앞의 것이면 통화 중 초당 5줄쯤 조각마다 로그가 남습니다.
 
 ## 알림 발송처(이슈 #949)
 

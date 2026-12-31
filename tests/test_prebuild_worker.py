@@ -66,6 +66,7 @@ config.MERGE_REPOS.clear()
 config.MERGE_REPOS.update(json.loads(os.environ["PB_MERGE_REPOS"]))
 import console      # 음성은 이 import 가 켠다(받아쓰기 도구가 있는 PC 에서만, 이슈 #20347) — 루트 conftest 처럼 그 뒤에 끈다
 ui.set_voice(False)
+ui.call_on = lambda: False      # 통화도 엔진이 깔린 PC 에서만 선다(이슈 #20876). 이 시험 프로세스에서는 통화 플러그인의 `tests/isolate.py` 가 끈다
 sys.exit(pw.serve(fin, fout))
 """
 

@@ -46,7 +46,7 @@ def _personal_layer(src, strict):
 def _personal():
     return _personal_layer(config.PERSONAL_SRC, in_work_checkout())
 
-TEAM = ("edgesquare", "meetings", "google", "webpush", "gitbench", "dbbench", "apirun")
+TEAM = ("edgesquare", "meetings", "google", "webpush", "gitbench", "dbbench", "apirun", "call")
 # 개인 묶음(spec 3절)의 디렉터리 이름 — 홈 인프라와 폰 명령, Claude 계정, mangru, 주간 회고(이슈 #1476), 끝난 잡 tmp 비우기(이슈 #1502),
 # 대화 기록 압축 보관(이슈 #20100).
 PERSONAL_BUNDLES = ("home", "claude_accounts", "mangru", "weekly_retro", "jobs_sweep", "transcripts")
@@ -317,6 +317,7 @@ CORE_MODULES = frozenset({
     "gatelog",
     "gatefail",                          # 게이트 로그의 진 시험 이름 읽기와 그 시험만 다시 돌기(#20121)
     "flakyfix",                          # 흔들리는 시험의 이슈를 세션에 맡기고 수리 세션에게 알린다(#20837)
+    "redfollow",                         # 여러 번 진 머지 요청의 뒤 — 진단 세션, 결정 카드(#20837)
     "maincheck",                         # main 전체 시험 한 차례 — 탓 찾기와 발행(#20121)
     "mainfix",                           # main 빨강과 배포 되돌림의 수리 이슈 하나, 그 기록 파일(#20121)
     "autorepair",                        # 배치 세션과 자동 수리 이슈의 지금 — 잡 줄·「main 점검」·막힘 알림의 한 판정(#20277)
@@ -369,6 +370,9 @@ CORE_MODULES = frozenset({
     "chathold",                          # 보낸 글을 몇 초 들고 있다가 넘기기(#20705)
     "sentact",                           # 보낸 글의 지금 상태와 취소·멈춤(#20705)
     "chatstt",                           # 음성 메시지 받아쓰기와 보내기(#20346)
+    "calllog",                           # 통화 기록 두 표를 읽고 쓰는 곳(#20871)
+    "calldoor",                          # 통화 주소 `/call/…` 의 몸통(#20871)
+    "callhand",                          # 통화에서 맡긴 말을 보내기 길로 넘긴다(#20871)
     "chatstt_view",                      # 음성 메시지 화면 조각 — 재생 줄·받아쓰는 말풍선(#20347)
     "chatsched_view",                    # 보내기 전 글 화면 조각 — 「보내는 때」 메뉴·말풍선(#20289 판 2)
     "talkflow",                          # 이슈 대화 면의 데이터 — 세션 실·회차·이음매 종류(#2245)

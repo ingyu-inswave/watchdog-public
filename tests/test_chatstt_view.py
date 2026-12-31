@@ -242,8 +242,8 @@ def test_drawer_has_no_voice_message_tile_and_keeps_a_saved_place():
     """음성 메시지는 글 칸 안 마이크로 나왔다(이슈 #20870) — 서랍 칸은 없고, 차례를 저장해 둔 사람의 저장값은 그대로 읽히고 저장된다."""
     def keys(**kw):
         return re.findall(r' data-d="([a-z]+)"', talkview._drawer_html(7, None, "", mine=1, **kw))
-    assert keys(voice=True)[-3:] == ["to", "vtalk", "edit"] and "vtalk" not in keys()
-    assert keys(voice=True, saved=["voice", "file"])[:2] == ["file", "pic"]
+    assert keys()[-2:] == ["to", "edit"]
+    assert keys(saved=["voice", "file"])[:2] == ["file", "pic"]
     assert '"voice"' in talkview._drawer_html(7, None, "", saved=["voice"]).replace("&quot;", '"')   # 저장값은 남는다
 
 

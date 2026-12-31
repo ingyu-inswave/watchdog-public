@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
 import config  # noqa: E402
+import defaults  # noqa: E402
 import gatelog  # noqa: E402
 import helpers  # noqa: E402
 import merge_progress  # noqa: E402
@@ -251,6 +252,7 @@ def test_red_precheck_shows_the_rest_as_not_run(conn, claude_gate, monkeypatch):
               "[claude-test] 짧은점검 진 테스트 · FAILED tests/test_keys.py::t - x\n"
               "[claude-test] 멈춤 · 짧은 점검이 져서 나머지 시험은 돌지 않았다\n"
               "[claude-test] 판정 : RED\n", rc=1, took=50)
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "gate_red"
     c = _fresh()
@@ -302,6 +304,7 @@ def test_skipped_gate_is_flagged(conn, claude_gate):
 
 def test_red_gate_records_failed_stage_and_first_line(conn, claude_gate, monkeypatch):
     _fake_cmd(monkeypatch, _Clock(time.time()), PRE + _read("claude-red.log"), rc=1)
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "gate_red"
     p = _prog(rid)
@@ -332,6 +335,7 @@ def test_a_red_lane_alone_shows_the_precheck_stage(conn, claude_gate, monkeypatc
             "[claude-test] 짧은점검 : 실행됨 · 307 passed in 20.00s\n"
             "[claude-test] 판정 : RED\n")
     _fake_cmd(monkeypatch, _Clock(time.time()), text, rc=1)
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "gate_red"
     c = _fresh()
@@ -347,6 +351,7 @@ def test_a_red_lane_alone_shows_the_precheck_stage(conn, claude_gate, monkeypatc
 def test_timeout_is_recorded_as_timeout(conn, claude_gate, monkeypatch):
     _fake_cmd(monkeypatch, _Clock(time.time()), PRE + "[claude-test] pytest : 실행됨 · 1 passed in 1s\n",
               raise_timeout=True)
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "gate_red"
     p = _prog(rid)

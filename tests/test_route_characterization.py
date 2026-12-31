@@ -218,6 +218,14 @@ for _k in ("sessionchat", "sessionchat/"):
 for _k in ("/issues/merge-launch", "/issues/owner-propose-launch", "/issues/{id}/verdict", "/issues/{id}/verdict/"):
     ALLOW[f"POST {_k} [token]"] = ("#20619 — 걷은 화면의 쓰기 주소는 410", {"status": 410, "ctype": "text/html"})
 
+# ── 이슈 #20871: 통화 주소 신설 — 들이기 전엔 다 404 HTML 이었다. 토큰 없이는 403, 상한은 413, 둘 다 JSON 이다(`calldoor`) ──
+ALLOW.update({
+    f"{m} {p} [{mode}]": ("#20871 — 통화 주소", _as(st, _JSON))
+    for m, p, mode, st in (("GET", "/call/now", "anon", _403), ("GET", "/call/down/x", "anon", _403),
+                           *(("POST", p, mode, st) for p in ("/call/start", "/call/act/x", "/call/up/x/1")
+                             for mode, st in (("anon", _403), ("huge", _413))))
+})
+
 
 # ── 경로 목록 ───────────────────────────────────────────────────────────────
 # `{id}` 는 공유 이슈, `{pk}` 는 공유 프로젝트 key, `{css}` 는 셸 CSS 자산 이름이다.
@@ -226,6 +234,7 @@ for _k in ("/issues/merge-launch", "/issues/owner-propose-launch", "/issues/{id}
 # 바꾼 상태가 뒤 케이스로 번져, 한 갈래의 의도한 변경이 무관한 수십 행을 흔든다.
 
 GET_PATHS = [
+    "/call/now", "/call/down/x",      # 통화(이슈 #20871)
     "/", "/fragment/dash-tiles", "/fragment/no-such", "/infra", "/infra/",
     "/roadmap", "/calendar", "/calendar/", "/calendar/event/e1",
     "/calendar/event/", "/calendar/event/a/b", "/plan", "/projects",
@@ -302,6 +311,7 @@ POST_NEIGHBOURS = [
     "/issues/{id}/milestone-launch", "/issues/{id}/owner",
 ]
 POST_FORM = [
+    "/call/start", "/call/act/x", "/call/up/x/1",
     "/op", "/claude-run", "/code-inbox/send",
     "/issues/{id}/sessionchat/wake", "/pending", "/memo", "/inbox/new",
     "/inbox/1/add", "/inbox/1/group", "/inbox/1/launch",

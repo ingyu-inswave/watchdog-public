@@ -1184,3 +1184,41 @@ def test_the_card_covers_its_new_side_after_turning():
     got = _run(_TURN + """await tapAt(seat(303)); const see = () => [S.insets.r > 0, S.insets.b > 0], out = [see()]; await lie(); out.push(see()); await rise(); out.push(see());
       GK.card.close(); await advance(900); await key('v'); await key(' '); await tapAt(seat(100)); await lie(); out.push([card(), ...see()]); return out;""", PHONE + _LYING)
     assert got == [[False, True], [True, False], [False, True], [100, True, True]]
+
+
+# ── 좁은 창의 단추 줄 ───────────────────────────────────────────────
+
+def _beside(width, height=800, where=200):
+    """마우스로 보는 `width`×`height` 의 창. 단추 줄은 162 이고 다가가면 「전체 보기」가 더 서서 250 이다. 첫 문장은 392, 「지금 보는 것」은 `where` 다."""
+    return f"""size = {{width: {width}, height: {height}}};
+      const near = e => e.parent.hasAttribute('data-near'), row = e => size.width - 12 - (near(e) ? 250 : 162);
+      for (const [name, of] of [['offsetLeft', {{'gk-tools': row, 'gk-cap': () => 16, 'imap-where': () => 16}}], ['offsetWidth', {{'gk-cap': () => 392, 'imap-where': () => {where}}}],
+          ['offsetTop', {{'gk-tools': () => 8, 'gk-cap': e => parseFloat(e.style.top) || 14, 'imap-where': e => parseFloat(e.style.top) || 12}}],
+          ['offsetHeight', {{'gk-tools': () => 32, 'gk-cap': () => 80, 'imap-where': () => 42}}]]) {{
+        const was = Object.getOwnPropertyDescriptor(Element0.prototype, name);
+        Object.defineProperty(Element0.prototype, name, {{configurable: true, get() {{ const own = Object.keys(of).find(c => this.cls.has(c)); return own ? of[own](this) : was ? was.get.call(this) : 0; }}}});
+      }}"""
+
+
+_TOPS = "const tops = () => [root.all('.gk-cap')[0].style.top || '', root.all('.imap-where')[0].style.top || ''], cam = () => [S.cam.x, S.cam.y, S.cam.k].map(v => +v.toFixed(4)); "
+
+
+def test_the_first_sentence_steps_below_the_buttons_and_the_map_stands_under_it():
+    """좁은 창이나 큰 글자에서 「되감기」와 「이슈 찾기」가 첫 문장을 덮었다. 문장이 단추 밑에 서고, 지도의 맨 위는 그 문장의 밑이다."""
+    body = _TOPS + "return [tops()[0], Math.min(...model.ids.map(id => seat(id)[1])) > {}];"
+    assert _run(body.format(14 + 80), _beside(600)) == ["", True]
+    assert _run(body.format(48 + 80), _beside(560)) == ["48px", True]
+
+
+def test_the_name_of_the_place_steps_below_the_row_that_grows_when_near():
+    """다가가면 「전체 보기」가 더 서서 단추 줄이 길어진다. 긴 곳 이름이 거기 닿으면 이름도 줄 밑에 선다."""
+    body = _TOPS + "const before = tops()[1]; await press('시험과 게이트'); return [before, tops()[1]];"
+    assert _run(body, _beside(520, where=240)) == ["", "48px"]
+    assert _run(body, _beside(520, where=200)) == ["", ""]
+
+
+def test_a_window_that_changes_while_near_does_not_move_the_first_picture():
+    """첫 문장의 자리는 전체를 볼 때의 단추 줄로 잰다. 다가간 채 창이 바뀌었다 돌아와도 첫 그림이 그대로다."""
+    got = _run(_TOPS + """const was = [tops()[0], ...cam()]; await press('시험과 게이트'); size = {width: 640, height: 801}; fire(W, 'resize'); await advance(900);
+      size = {width: 640, height: 800}; fire(W, 'resize'); await advance(900); await key('0'); return [was, [tops()[0], ...cam()], tops()[0]];""", _beside(640))
+    assert got[0] == got[1] and got[2] == ""

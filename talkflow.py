@@ -9,6 +9,7 @@ import re
 import threading
 import time
 
+import calllog           # 지난 통화의 오간 말(이슈 #20871)
 import chain_state
 import chatstt           # 음성 행의 소리가 있나(이슈 #20347)
 import commits
@@ -537,6 +538,7 @@ def pair(ctx):
 SEAM_RANK = timeline.RANK["round"]
 ATTACH_RANK = timeline.RANK["log"]
 LINE_RANK = 2.5
+CALL_RANK = 2.4         # 통화 줄은 같은 초의 세션 줄 앞이다
 OVERLAP_SUB = "{j}회차는 {hm} 까지 마무리했다 — 겹친 {sec}초는 두 회차 줄이 시각 순으로 섞이고, 세션 글마다 회차가 붙는다"
 SAY_WHO = "세션 · {n}회차"
 SAY_ONE = "세션"                   # 회차가 하나뿐인 일반 대화(이슈 #20544)는 회차를 말하지 않는다
@@ -638,7 +640,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
 
     항목(`items`)은 `{"key", "ms", "kind", …}` — `older`(맨 앞, `next`·`first`) · `fold`(창 앞 보관 지난 실들, `threads`) ·
     `hist`(`ev`) · `attach`(`row`) · `seam`(`th`·`sub`·`text_log`·`cut`·`ho`·`fold`) · `line`(`line`·`sid8`·`fold`) ·
-    `bundle`(`lines`·`sid8`·`fold`). 차례는 `_order`. 같은 sid 가 여러 회차 행에 붙었으면 대화는 처음 실 한 번만 그리고
+    `bundle`(`lines`·`sid8`·`fold`) · `call`(`call` — 끝난 통화의 접는 머리)·`callline`(`said`·`call_id`, 이슈 #20871). 차례는 `_order`. 같은 sid 가 여러 회차 행에 붙었으면 대화는 처음 실 한 번만 그리고
     이음매는 회차마다 선다. 남과 나눈 실은 `?session=` 꼴일 때만 대화를 싣는다(6.3).
     `relay` 는 인계 중 값(`talkview.relay_of`, 없으면 None) — 결과 `relay` 칸에 그대로 싣고, 새 세대 실의 줄은 받은 글 뜻 줄이
     「받아 둠 — n회차가 읽기 시작하면 넘긴다」다(`LogCtx` 의 `now_kind="relay"`, 판정 C26).
@@ -922,6 +924,25 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     # 짝 1·5 — 말풍선이 그려진 글의 로그만 뺀다. 못 그린 글은 로그가 흐름에 남는다(짝을 못 찾으면 두 줄 다)
     entries.extend(ent for mid, ent in by_mid if mid not in shown)
 
+    # 지난 통화(이슈 #20871) — 접는 머리 줄 하나와 오간 말. 머리는 건 때, 말은 말한 때에 서서 편 채로 읽으면 맡긴 글과 세션 답 사이에 제 차례로
+    # 끼인다. 세션에 맡긴 말은 이미 내 말풍선이라 빼고, 그 말풍선을 말한 때로 옮긴다(맡기는 것은 몇 초 뒤라 「맡길게요」 가 먼저 선다).
+    # 도는 통화는 싣지 않는다 — 그 화면이 제 상태로 그린다(`web/talkcall.js`)
+    handed = {}
+    for c in calllog.calls(conn, iid):
+        if (timeline.norm(c["started"]) or "") < start:
+            continue
+        handed.update({ln["mid"]: _local_ms(ln["at"]) for ln in c["lines"] if ln["hand"] == "sent" and ln["mid"] in shown})
+        if not c["ended"]:
+            continue
+        cms = _local_ms(c["started"])
+        entries.append((_order(cms, CALL_RANK, -1, -1), {"key": keys(f"call:{c['id']}"), "ms": cms, "kind": "call", "call": c}))
+        entries.extend((_order(_local_ms(ln["at"]), CALL_RANK, -1, ln["id"]),
+                        {"key": keys(f"cl:{ln['id']}"), "ms": _local_ms(ln["at"]), "kind": "callline", "said": ln, "call_id": c["id"]})
+                       for ln in c["lines"] if ln["mid"] not in handed or ln["hand"] != "sent")
+    if handed:
+        entries = [(_order(handed[it["key"][2:]], CALL_RANK, 0, 0), it) if it["kind"] == "line" and handed.get(it["key"][2:]) and it["key"][:2] == "m:"
+                   else (o, it) for o, it in entries]
+
     # 겹침 줄(판단 11) — 이 실이 뜬 뒤에도 앞 실이 줄을 냈으면 가장 가까운 앞 실을 이음매 아래에 적는다
     for seam in seams:
         k, at = seam["th"]["n"], seam["ms"]
@@ -975,10 +996,10 @@ COMPACT_LINES = ("mine", "say")
 
 
 def people_only(it):
-    """조수 창에 싣는 항목인가 — 사람 글·조수 답, 결정 카드(물음·답과 사람이 카드에 쓴 글 `decmine`), 임시 조수 결과 로그, 앞 쪽
+    """조수 창에 싣는 항목인가 — 사람 글·조수 답, 통화, 결정 카드(물음·답과 사람이 카드에 쓴 글 `decmine`), 임시 조수 결과 로그, 앞 쪽
     넘김(`older`). 묶음·이음매·접힌 실·첨부·다른 이력(만듦·다른 로그·커밋·리포트)은 뺀다."""
     kind = it["kind"]
-    if kind in ("older", "decmine"):
+    if kind in ("older", "decmine", "call", "callline"):
         return True
     if kind == "line":
         return it["line"].kind in COMPACT_LINES

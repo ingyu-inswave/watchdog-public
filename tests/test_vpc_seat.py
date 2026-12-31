@@ -256,6 +256,26 @@ class Scenes(seats.Seats):
         assert w1.read("fake/units/console").strip() != old and json.loads(w1.read("console-app/DEPLOYED_FROM"))["sha"] == self.sha and w1.read("console-app/console_move.py").endswith("# 새 판\n")
         self.up(60)
         self.show("[합격선 3] w1 에서 bin/deploy-console 을 친다", "배포가 끝까지 갔다: 콘솔이 새 프로세스로 뜨고, 배포한 커밋이 적히고, 같은 직접 주소가 다시 열린다")
+        # 잰 커밋까지만 놓는 배포(이슈 #20816) — 머지 워커가 main 의 끝이 아닌 커밋을 꺼내 같은 명령을 친다
+        old, wd = w1.read("fake/units/console").strip(), vpc.HOME + "/git/wd"
+        mid, tip = (w1.run(f"cd git/wd && sed -i '$a # {n}' console_move.py && git commit -q -a -m '{n}' && git rev-parse HEAD").stdout.split()[-1] for n in ("잰 것", "안 잰 것"))
+        src = w1.py("import json, deployhold\ngot, why = deployhold.take(json.loads(sys.argv[1]), sys.argv[2])\nassert got, why\nprint(got['path'])",
+                    json.dumps({"path": wd, "base": self.git_here(w1, "symbolic-ref", "--short", "HEAD")}), mid).splitlines()[-1]
+        p = w1.run(["bash", src + "/bin/deploy-console"], env=self.PATH, check=False, timeout=600)
+        self.said += p.stdout
+        assert p.returncode == 0, (p.returncode, p.stdout[-3500:], self.logs())
+        assert json.loads(w1.read("console-app/DEPLOYED_FROM")) | {"at": ""} == {"sha": mid, "at": "", "dirty": False}
+        assert w1.read("fake/units/console").strip() != old and w1.read("console-app/console_move.py").endswith("# 잰 것\n")
+        assert self.git_here(w1, "rev-parse", "HEAD") == tip and self.git_here(w1, "status", "--porcelain") == ""
+        assert src not in w1.run(f"grep -rlI -- {src} console-app .config/systemd .claude/plugins .local/bin 2>/dev/null; true").stdout, "꺼낸 자리는 곧 지운다"
+        w1.py("import deployhold\ndeployhold.drop({'path': sys.argv[1]})", src)
+        self.up(60)
+        self.show("w1 에서 main 의 끝이 아닌 커밋을 꺼내 배포한다", "그 커밋이 놓이고 콘솔이 새로 뜬다. 원본 체크아웃은 끝 그대로고, 꺼낸 자리를 지워도 직접 주소가 열린다")
+
+    @staticmethod
+    def git_here(box, *words):
+        """그 PC 의 관제소 코드 저장소에 git 하나."""
+        return box.run(["git", "-C", vpc.HOME + "/git/wd", *words]).stdout.strip()
 
     # 관제소만 도는 PC
 

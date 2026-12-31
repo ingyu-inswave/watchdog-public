@@ -34,6 +34,7 @@ MOVED = ("SUBMIT_GUARD_JS", "SCROLL_KEEP_JS", "FRAG_JS", "CODE_JS",
 # 스타일 — 이름이 `_JS` 꼴이 아니라 파일 이름을 따로 적는다(#738).
 STYLES = {"CSS": "shell.css",
           "GRAPHKIT_CSS": "graphkit.css",       # 이슈 #20806 — 이슈 그림 화면들의 바탕(그 화면만 싣는 따로 자산)
+          "CALL_CSS": "call.css",               # 이슈 #20871 — 대화 면의 통화(지난 통화가 있거나 걸 수 있을 때만)
           "STUCK_CSS": "stuck.css",             # 이슈 #20795 — 「막힌 이슈」(그 화면만 싣는다)
           "AROUND_CSS": "around.css",           # 이슈 #20806 — 「이슈 둘레」(그 화면만 싣는 따로 자산)
           "RIVER_CSS": "river.css",             # 이슈 #20806 — 「최근 2주」(그 화면만 싣는 따로 자산)
@@ -51,6 +52,7 @@ STYLES = {"CSS": "shell.css",
           "USAGE_CSS": "usage.css",             # 이슈 #20436 — 토큰 사용량 화면(usage_page 가 인라인)
           "NAMEFORM_CSS": "nameform.css",       # 이슈 #20796 — 고객 이름 폼(고객 화면과 /assist/meet 이 인라인)
           "CUSTOMER_CSS": "customer.css",       # 이슈 #20796 — 고객 하나의 화면(customer_page 가 인라인)
+          "CALLBAR_CSS": "callbar.css",   # 이슈 #20871 — 통화 띠와 상태 칸(`call_tag()` 가 통화 스크립트와 함께 싣는다)
           "CUPAN_CSS": "cupan.css",             # 이슈 #20796 — 고객을 고르는 판(고객 화면과 customer_doors.assets 가 싣는다)
           "PACE_CSS": "pace.css",               # 이슈 #20511 판 2 — 처리량 판(사용량 화면·한도 화면 줄이 인라인)
           "REPOS_CSS": "repos.css",             # 이슈 #20028 — 저장소 화면(repos_page 가 인라인)
@@ -236,6 +238,9 @@ ADDED = (
          "FRESH_JS",  # 이슈 #20004 — 화면 신선도(셸 번들 끝)
          "SECRETGATE_JS",       # 이슈 #20765 — 비밀값으로 보여 막힌 사람이 보는 알림과 되보내기(셸 번들 앞쪽 — 셸 문서와 폰 「공유」는 따로 싣는다)
          "BACKLAYER_JS",        # 이슈 #20682 — 뜬 것이 쌓는 기록 한 칸 `wdBack`(셸 번들 FAB_JS 앞)
+         "TALKCALL_JS",  # 이슈 #20871 — 대화 면의 통화 줄과 지난 통화 펴기
+         "CALLAUDIO_JS", "CALL_JS",  # 이슈 #20871 — 통화의 마이크와 소리, 통화를 쥐는 맨 위 문서(통화가 깔린 관제소에만 싣는 자산 하나)
+         "CALLBAR_JS",  # 이슈 #20871 — 통화 띠와 상태 칸(통화 스크립트 자산에 이어 붙는다)
          "APPBRIDGE_JS",  # 이슈 #20594 — 관제소 앱 다리(셸 번들 — 셸 문서 둘은 따로 싣는다, 앱이 아니면 아무것도 안 만든다)
          "NOTEOVER_JS", "NOTEBACK_JS",  # 이슈 #20043 — 알림 판·「보던 화면으로」
          "ENTERED_JS",          # 이슈 #20145 — 이슈 목록에서 들어온 직후의 둘째 누름 막기(머리 자산 둘의 끝)

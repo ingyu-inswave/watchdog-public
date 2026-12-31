@@ -22,6 +22,7 @@
 /* 떠 있는 단추 줄 — 데스크톱은 오른쪽 위. 카드가 서면 그 왼쪽으로 비킨다 */
 .gk-tools{position:absolute;z-index:8;right:12px;top:8px;display:flex;gap:4px}
 .gk-main:has(> .gk-card[data-on]) > .gk-tools{right:332px}
+.gk-main[data-bare] > .gk-tools{right:12px !important}   /* 카드가 없을 때의 줄을 재는 동안만(GK.frame 의 below) */
 .gk-tool{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:32px;min-height:32px;padding:0 8px;border:0;border-radius:8px;
   background:none;color:var(--muted);font-size:calc(14px * var(--uz, 1));text-decoration:none;white-space:nowrap;cursor:pointer}
 .gk-tools > .gk-tool{background:var(--surface);box-shadow:var(--shadow);color:var(--text)}

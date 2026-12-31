@@ -852,6 +852,24 @@ document.querySelector = function(q){ return q === 'a.toppop' ? A : q === 'a.tk-
 """ + body)
 
 
+def test_y_presses_the_popout_item_in_the_tools_menu():
+    """이슈 #20821 — 이슈 화면은 「따로 열기」가 머리 단추가 아니라 도구줄 ⋯ 의 항목이다(이슈 #20762). `y` 는 접힌 메뉴 안의 그 항목을 누르고,
+    ⋯ 가 안 보이거나(폰) 항목을 CSS 가 걷었으면 흘린다."""
+    got = _y("""
+A = null;
+var S = {offsetParent: {}}, disp = 'flex', Q1 = document.querySelector;
+var M = {click: function(){ hit.push('menu'); }, closest: function(){ return {querySelector: function(){ return S; }}; }};
+document.querySelector = function(q){ return q === 'details.rowmenu a[data-popout]' ? M : Q1(q); };
+global.getComputedStyle = function(){ return {display: disp}; };
+var r = [key('y'), hit.join()];
+S.offsetParent = null; r.push(key('y'), hit.length); S.offsetParent = {};
+disp = 'none'; r.push(key('y'), hit.length); disp = 'flex';
+dlg = {}; r.push(key('y'), hit.length);
+console.log(JSON.stringify(r));
+""")
+    assert got == [True, "menu", False, 1, False, 1, False, 1]
+
+
 def test_y_presses_the_popout_button():
     """이슈 #20485 1-3 — `y` 는 「따로 열기」를 누른 것과 같다. 누르고 있는 반복은 한 번만 열고, 단추가 없거나 안 보이거나(폰) 대화창이 덮으면
     막지 않고 흘린다. `g y` 는 여전히 단축키 화면이다."""

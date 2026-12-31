@@ -77,9 +77,11 @@ k 는 어디서나 이슈 번호다. 없음은 -1 이다.
   GK.onTheme(fn(T)) 색·글자 크기·글꼴이 바뀌면 부른다(되돌림은 떼는 함수). 무대는 스스로 다시 그리니 화면은 글자 폭과 배치만 다시 잰다
                     글꼴 파일이 늦게 실린 때는 안 부른다(무대가 다시 그리기만 한다)
 
-틀 — GK.frame(root, {label, find, onFind}) -> {main, host, cap, tools, say, hint, find, whole}
+틀 — GK.frame(root, {label, find, onFind}) -> {main, host, cap, tools, say, hint, below, find, whole}
   root 는 폭과 높이가 있는 빈 요소다. 쪽마다 하나만 세운다
   host 무대 자리(초점을 받는다) · cap 그림 위 글 자리(화면이 채운다) · hint(켬) 그 글을 보이거나 걷는다(그림에 손대면 걷힌다, [data-off])
+  below(글상자, 카드 없이) 그 글이 오른쪽 위의 단추 줄에 닿으면 줄 밑으로 내려 세우고([data-low]) 내려선 높이(px)를 준다. 안 닿거나 폰이면 제자리이고 0 이다.
+        글이나 단추나 크기가 바뀌면 다시 부른다. 둘째 값이 참이면 카드가 서 있어도 없을 때의 줄로 잰다 — 그림을 세우는 셈에 쓴다
   tools 떠 있는 줄 하나 — 화면이 `gk-tool` 단추를 넣는다. 데스크톱은 오른쪽 위, 폰은 아래 · say(글) 화면 낭독기에 읽힌다
   whole(S,할 일) 다가가면 tools 맨 앞에 서는 「전체 보기」(.gk-whole). 할 일을 안 주면 S.fit()
   find() 찾기 칸을 연다. o.find(글) -> Promise<[[번호,제목,상태],…]>, 고르면 칸을 닫고 그 기록 칸까지 걷은 뒤 o.onFind(번호)
@@ -1522,6 +1524,16 @@ GK.frame = (root, o) => {
   const cap = el('div', {class: 'gk-cap'}), tools = el('div', {class: 'gk-tools'});
   const main = el('div', {class: 'gk-main'}, host, cap, tools, live);
   const hint = on => cap.toggleAttribute('data-off', !on);
+  const below = (box, bare = false) => {
+    main.toggleAttribute('data-bare', bare);
+    const low = !tools.hidden && !GK.phone() && box.offsetLeft + box.offsetWidth + 8 > tools.offsetLeft, top = low ? tools.offsetTop + tools.offsetHeight + 8 : 0;
+    main.toggleAttribute('data-bare', false);
+    box.style.top = '';
+    const rest = box.offsetTop;
+    if (low) box.style.top = top + 'px';
+    box.toggleAttribute('data-low', low);
+    return low ? Math.max(0, top - rest) : 0;
+  };
   const wholeButton = el('button', {type: 'button', class: 'gk-tool gk-whole', title: '전체 보기 (0)', hidden: true}, icon('crop_original'), '전체 보기');
   let wholeStage = null;
   /* 전체 맞춤의 1.3배를 넘게 다가가 있을 때만 선다 */
@@ -1554,7 +1566,7 @@ GK.frame = (root, o) => {
   lyingQuery.addEventListener('change', reshape);
   root.append(main);
   if (GK.state.get().c) hint(false);
-  frame = {main, host, cap, tools, hint, whole, seeWhole, say: text => { live.textContent = text; }, find: () => openFinder(o)};
+  frame = {main, host, cap, tools, hint, below, whole, seeWhole, say: text => { live.textContent = text; }, find: () => openFinder(o)};
   return frame;
 };
 

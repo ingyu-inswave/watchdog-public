@@ -12,9 +12,9 @@ import json
 import people
 
 KEY = "talk.drawer"
-TILES = ("pic", "cam", "file", "sid", "fz", "info", "menu", "find", "list", "last", "wake", "screen", "when", "ask", "to", "vtalk")
+TILES = ("pic", "cam", "file", "sid", "fz", "info", "menu", "find", "list", "last", "wake", "screen", "when", "ask", "to")
 EDIT = "edit"
-GONE = ("voice",)          # 걷은 칸(#20870 음성 메시지) — 배포 전에 열어 둔 화면은 아직 이 열쇠를 실어 저장한다
+GONE = ("voice", "vtalk")  # 걷은 칸(#20870 음성 메시지, #20871 음성 대화) — 배포 전에 열어 둔 화면은 아직 이 열쇠를 실어 저장한다
 
 
 def load(conn):

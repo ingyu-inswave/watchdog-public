@@ -2247,3 +2247,23 @@ def test_menu_counts_has_no_load_over_a_ticket(relay_srv, monkeypatch, who):
     monkeypatch.setattr(boxstat, "SAMPLER", Box(cores=24))
     code, _headers, body = helpers.relay_request(relay_srv, "GET", mc.PATH, who)
     assert b'"load"' not in body, code
+
+
+# ── 통화 칸(이슈 #20871) ──────────────────────────────────────────────────────
+
+def test_call_cell_shows_a_call_held_elsewhere(monkeypatch):
+    """다른 기기의 통화는 `GET /call/now` 와 같은 값으로 줄 끝 칸에 선다. 조수면 번호 없이 「조수와」, 통화가 없으면 칸도 없다.
+    이 창이 쥔 통화는 `web/callbar.js` 가 그린다."""
+    import calldoor
+    said = [{"call": "c", "iid": 20870, "device": "폰", "secs": 3, "state": "listen"}]
+    monkeypatch.setattr(calldoor, "now", lambda: (200, said[0]))
+    got = line()
+    assert list(got) == [*KEYS, "call"]
+    assert 'href="/issues/20870/talk"' in got["call"] and "폰에서 통화 중 · #20870" in got["call"]
+    said[0] = {**said[0], "device": "데스크톱", "sec": True}
+    cell = line()["call"]
+    assert "데스크톱에서 조수와 통화 중" in cell and "#20870<" not in cell
+    said[0] = {}
+    assert list(line()) == KEYS
+    monkeypatch.setattr(calldoor, "now", lambda: (404, {"error": "off"}))
+    assert list(line()) == KEYS

@@ -783,3 +783,11 @@ def test_a_seatless_request_is_numbered_by_when_it_came(w):
     mine = asked(w, ago=240)
     _, late = w.merge(repo="three", came=int(NOW - 100))
     assert [(r["no"], r["key"]) for r in read(w)["waiting"]] == [(1, f"ln-mq{early}"), (2, f"ln-mq{mine}"), (3, f"ln-mq{late}")]
+
+
+def test_a_seatless_request_that_failed_once_is_numbered_by_when_it_came_back(w):
+    mine = asked(w, ago=240)
+    _, late = w.merge(repo="three", came=int(NOW - 100))
+    at = datetime.datetime.fromtimestamp(NOW - 50).isoformat(timespec="seconds")
+    tracker.merge_req_set_again(w.conn, mine, json.dumps({"tests": [], "at": at}))
+    assert [r["key"] for r in read(w)["waiting"]] == [f"ln-mq{late}", f"ln-mq{mine}"]

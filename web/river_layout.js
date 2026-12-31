@@ -32,9 +32,10 @@ RL.model(answer) → model                       한 답에 한 번. 화면 크�
   heading       지난 두 주의 「12월 2일 ~ 15일」. 지금의 두 주면 ''
   peak(가장 부푼 날의 차례, 이슈가 없으면 -1) · total nTalk nOut nOpen(모두 센 값) · cut · scope · past · main(번호|null) · rooms · now(지금의 두 주면 답을 뜬 t, 지난 두 주면 날수) · end(그림이 끝나는 t)
 
-RL.layout(model, {w, h, touch, top, foot, right}, {day, list}) → plan
+RL.layout(model, {w, h, touch, top, foot, right, drop}, {day, list}) → plan
   w·h 는 무대의 크기, touch 는 폰인가, day 는 벌릴 날, list 는 안 끝난 목록을 폈나(그림이 목록에 자리를 내준다). 둘을 함께 켜지 않는다
                 top·foot 은 세운 폰에서 첫 줄과 범례가, 아래의 단추 줄이 차지한 높이다. 그림은 그 사이에 선다(안 주면 위 78, 아래 64)
+                drop 은 누운 그림에서 위의 글이 단추 줄 밑으로 내려선 높이다. 그림도 그만큼 내려 선다
                 right 는 눕힌 폰에서 오른쪽 아래의 ＋ 단추가 덮는 폭이다. 오늘의 점과 날 이름이 그 왼쪽에서 끝난다
                 눕힌 폰에서 낮은 화면(h < LOW)의 벌린 하루는 top(그날의 머리 높이)을 위에 남긴다. 남는 하루가 ROOMY 보다 낮으면 plan.squeezed 다
                 벌린 하루의 점은 서로 30px(마우스로 보는 화면은 22px) 떨어져 선다. 작은 폰에서 하루에 70건쯤 되면 자리가 모자라 더 붙는다(360×560 에서 19px 까지)
@@ -256,14 +257,14 @@ const LOW = 320, ROOMY = 120;      /* 눕힌 폰: 이보다 낮은 화면은 벌
 const APART = 6;                   /* 눕힌 그림에서 한 줄에 선 두 날의 글 사이 */
 
 /* 그림의 가장자리. start·end 는 시간 축의 앞뒤, near 는 날 이름이 서는 쪽, far 는 그 맞은편이다 */
-function margins(standing, touch, day, list, model, top, foot, low, right) {
+function margins(standing, touch, day, list, model, top, foot, low, right, drop) {
   if (standing) {
     const near = model.past ? 64 : 54;      /* 지난 두 주는 날 이름에 달이 붙어 길다 */
     return list ? {start: 16, end: 12, near: 70, far: 10} : {start: day >= 0 ? 68 : Math.max(78, top + 14), end: Math.max(64, foot + 8), near, far: 10};
   }
   /* 조수 쪽이 비면 물이 위에서 바로 시작하니 첫 줄이 설 자리를 남긴다. 낮은 화면의 벌린 날은 머리(top)가 그보다 높으면 머리만큼이다 */
   const far = day >= 0 || touch || !model.nTalk ? 44 : 14;
-  return {start: 14, end: list ? 24 : Math.max(34, touch && right ? right + 8 : 0), near: list || touch ? 44 : 64, far: low ? Math.max(far, top) : far};
+  return {start: 14, end: list ? 24 : Math.max(34, touch && right ? right + 8 : 0), near: list || touch ? 44 : 64, far: (low ? Math.max(far, top) : far) + drop};
 }
 
 /* 때와 시간 축의 자리를 잇는다. 벌린 날이 있으면 그날만 길다 */
@@ -501,10 +502,10 @@ function waterOf(talkBands, outBands, timeOf, at) {
   return [whole(talkBands), whole(outBands), ...[...talkBands, ...outBands].filter(b => b.family).map(dark)];
 }
 
-RL.layout = (model, {w, h, touch, top = 0, foot = 0, right = 0}, {day = -1, list = false} = {}) => {
+RL.layout = (model, {w, h, touch, top = 0, foot = 0, right = 0, drop = 0}, {day = -1, list = false} = {}) => {
   const standing = touch && h > w * .9;                /* 폰을 눕히면 데스크톱처럼 눕힌다 */
   const W = list && !standing ? w - (touch ? Math.min(320, w * .46) : 360) : w, H = list && standing ? Math.round(h * .44) : h;
-  const low = !standing && touch && day >= 0 && H < LOW, margin = margins(standing, touch, day, list, model, top, foot, low, right), end = model.end;
+  const low = !standing && touch && day >= 0 && H < LOW, margin = margins(standing, touch, day, list, model, top, foot, low, right, drop), end = model.end;
   const length = Math.max(40, (standing ? H : W) - margin.start - margin.end), wide = Math.max(40, (standing ? W : H) - margin.near - margin.far);
   const {along, back} = timeline(length, end, day, standing ? 20 : 40);
   const pos = standing ? t => margin.start + length - along(t) : t => margin.start + along(t);

@@ -159,7 +159,9 @@ def bar_html():
 
     return (f'<footer class="sb" aria-label="관제소 상태"><div class="sb-line"><div class="sb-tabs" role="tablist" aria-label="상태 표시줄 펼침">'
             + "".join(group(g, cells) for g, (_name, cells) in BAR.items())
-            + f'</div><i class="sb-sp"></i><div class="sb-g">{hint}'
+            # 줄 끝의 통화 자리(이슈 #20871) — 통화를 걸 수 있는 관제소만. 비면 안 선다(web/callbar.css). 칸 `call` 은 통화가 있을 때만 답에 온다
+            + '</div><i class="sb-sp"></i>' + ('<div class="sb-g sb-callg" data-g="call"></div>' if ui.call_on() else "")
+            + f'<div class="sb-g">{hint}'
             '<span class="sb-clock"><b class="sb-time">--:--</b><span class="sb-date"></span>'
             '<span class="sb-asof"><span class="sb-lb">갱신</span><i class="sb-mk sb-wr"></i><span class="sb-n">--:--</span></span></span></div></div>'
             + "".join(map(panel, BAR)) + "</footer>")
@@ -251,7 +253,7 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
             f'<link rel="stylesheet" href="{ui.addr(ui.DESK_CSS_URL)}">'
             f'{bar_css}{note_css}'
             # 표시줄 스크립트는 desk.js 뒤다 — `wdDesk.front()` 가 선 뒤에 뜬다
-            f'<script src="{ui.addr(ui.DESK_JS_URL)}"></script>{bar_js}<script src="{ui.addr(ui.HOLD_JS_URL)}"></script>'
+            f'{ui.call_tag()}<script src="{ui.addr(ui.DESK_JS_URL)}"></script>{bar_js}<script src="{ui.addr(ui.HOLD_JS_URL)}"></script>'
             # 조수(이슈 #20111 판 3) — 상태·누름 공용 스크립트. 셸 문서에서는 누름이 조수 창을 여닫고, 칸 문서의 누름은 셸(`wdDesk.sec`)로 넘어온다
             f'<script src="{ui.addr(ui.SECRETARY_JS_URL)}"></script>'
             # 조수 창(이슈 #20243 작업 7) — 공용 스크립트 뒤. 창 뼈대(`#secwin`)는 아래 격자 여섯째 열에 감춘 채 선다

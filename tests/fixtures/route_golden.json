@@ -179,6 +179,16 @@
    "marker": "관제소 · 일정",
    "status": 200
   },
+  "GET /call/down/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /call/down/x folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "GET /call/now [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /call/now folder_open 이슈로 search 검색",
+   "status": 404
+  },
   "GET /chat [anon]": {
    "ctype": "text/html",
    "marker": "관제소 · 채팅",
@@ -1338,6 +1348,66 @@
    "status": 404
   },
   "POST /calendar/issue/new/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /call/act/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /call/act/x folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /call/act/x [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /call/act/x/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /call/act/x/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /call/act/x/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /call/start [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /call/start folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /call/start [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /call/start/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /call/start/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /call/start/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /call/up/x/1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /call/up/x/N folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /call/up/x/1 [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /call/up/x/1/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /call/up/x/N/ folder_open 이슈로 search 검색",
+   "status": 404
+  },
+  "POST /call/up/x/1/ [huge]": {
    "ctype": "text/html",
    "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
    "status": 413

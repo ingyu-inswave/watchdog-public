@@ -1,0 +1,216 @@
+/* 통화의 마이크와 소리(이슈 #20871) — `window.WDCallAudio`. 통화가 무엇인지(주소, 차례, 다시 잇기)는 모른다. 그것은 web/call.js 가 안다.
+   마이크: 되울림을 지운 소리를 AudioWorklet 이 20ms(960표본, 48kHz)로 끊어 크기와 함께 넘기고, WebCodecs 가 Opus 24kbps 패킷으로 줄이고, 열 개(0.2초)를
+   한 조각으로 싼다(`[u16 큰끝 길이][패킷]` 의 되풀이). MediaRecorder 를 안 쓰는 까닭은 그 조각이 앞 조각 없이는 안 풀려, 하나만 빠져도 뒤가 다 죽기 때문이다.
+   소리: 서버가 문장마다 Ogg Opus 하나를 준다. 푸는 데 걸리는 시간이 제각각이라 줄에 세워 두고, 앞 문장이 끝나는 때에 다음 문장을 미리 걸어 틈 없이 잇는다.
+   받은 소리도 마이크 소리도 어디에도 적지 않는다. */
+(function(){
+  if(window.WDCallAudio)return;
+  var RATE=48000,FRAME=960,PIECE=10;
+  /* 끼어들기 — LOUD 를 넘는 소리가 HOLD 초 이어지면 대답을 줄인다. 말소리는 낱말 사이에서 잠깐씩 꺼지므로 GAP 까지는 이어진 것으로 친다. 되돌리라는 말(`unduck`)은
+     서버가 사람 소리로 들었을 때만 온다 — 책상 소리처럼 서버가 못 들은 것에 줄어든 채 남지 않게, 조용해진 지 CALM 초나 줄인 지 LONG 초면 스스로 되돌린다. */
+  var LOUD=-40,HOLD=.25,GAP=.1,CALM=1.5,LONG=3;
+  var DUCK=.2,FADE=.08;
+  var WORK='registerProcessor("wdcall",class extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array('+FRAME+');this.n=0}'
+    +'process(a){const d=a[0]&&a[0][0];let k=0;while(d&&k<d.length){const t=Math.min(d.length-k,'+FRAME+'-this.n);this.b.set(d.subarray(k,k+t),this.n);this.n+=t;k+=t;'
+    +'if(this.n==='+FRAME+'){let s=0;for(const x of this.b)s+=x*x;const f=this.b;this.port.postMessage({d:f,db:10*Math.log10(s/'+FRAME+'+1e-12)},[f.buffer]);'
+    +'this.b=new Float32Array('+FRAME+');this.n=0}}return true}})';
+
+  function can(){
+    return !!(window.isSecureContext&&window.AudioContext&&window.AudioWorkletNode&&window.AudioEncoder&&window.AudioData
+      &&navigator.mediaDevices&&navigator.mediaDevices.getUserMedia);
+  }
+  function context(){return new window.AudioContext({latencyHint:'interactive',sampleRate:RATE});}
+
+  function pack(packets){
+    var n=0,at=0,i,p;
+    for(i=0;i<packets.length;i++)n+=2+packets[i].length;
+    var out=new Uint8Array(n);
+    for(i=0;i<packets.length;i++){p=packets[i];out[at]=p.length>>8;out[at+1]=p.length&255;out.set(p,at+2);at+=2+p.length;}
+    return out;
+  }
+  function bytes(b64){
+    var s=atob(b64||''),u=new Uint8Array(s.length);
+    for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);
+    return u;
+  }
+
+  /* 소리 크기(dB)를 차례로 먹이면 'duck'(줄여라) · 'back'(되돌려라) · '' 를 준다. `on` 은 지금 대답을 트는 중인가 */
+  function barge(){
+    var loud=0,quiet=0,since=0,down=false,spent=false;
+    function clear(){down=false;since=0;}
+    return {
+      feed:function(db,dt,on){
+        if(db>LOUD){loud+=dt;quiet=0;}
+        else{quiet+=dt;if(quiet>GAP){loud=0;spent=false;}}
+        if(!on){clear();return '';}
+        if(down){
+          since+=dt;
+          if(quiet<CALM&&since<LONG)return '';
+          clear();spent=true;return 'back';
+        }
+        if(spent||loud<HOLD)return '';
+        down=true;since=0;return 'duck';
+      },
+      /* 서버가 소음이라고 했다 — 같은 소리가 이어지는 동안은 다시 줄이지 않는다 */
+      calm:function(){clear();spent=true;}
+    };
+  }
+
+  /* 마이크를 연다 — `on.piece(조각)` · `on.level(dB, 초)` · `on.lost()`(마이크가 사라졌다). 못 열면 거절이다 */
+  function mic(ctx,on){
+    var shut=false,quiet=false,track=null,stream=null,node=null,src=null,enc=null,packets=[],stamp=0,broken=0;
+    function piece(){if(packets.length){var p=packets;packets=[];on.piece(pack(p));}}
+    function encoder(){
+      var e=new window.AudioEncoder({
+        output:function(c){
+          if(shut||enc!==e)return;
+          var u=new Uint8Array(c.byteLength);c.copyTo(u);packets.push(u);
+          if(packets.length>=PIECE)piece();
+        },
+        error:function(){if(shut||enc!==e)return;if(++broken>3)gone();else enc=encoder();}
+      });
+      e.configure({codec:'opus',sampleRate:RATE,numberOfChannels:1,bitrate:24000,opus:{frameDuration:20000}});
+      return e;
+    }
+    function gone(){if(shut)return;close();on.lost();}
+    function close(){
+      if(shut)return;
+      shut=true;packets=[];
+      if(node){node.port.onmessage=null;try{node.disconnect();}catch(x){}}
+      if(src)try{src.disconnect();}catch(x){}
+      if(stream)stream.getTracks().forEach(function(t){t.onended=null;t.stop();});
+      if(enc&&enc.state!=='closed')try{enc.close();}catch(x){}
+    }
+    /* 싸던 소리까지 조각으로 내보낸 뒤 끝나는 약속. 마이크는 그대로 듣는다 */
+    function flush(){return enc.state==='configured'?enc.flush().then(piece,function(){}):Promise.resolve();}
+    return navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}}).then(function(s){
+      stream=s;track=s.getAudioTracks()[0];
+      var url=URL.createObjectURL(new Blob([WORK],{type:'text/javascript'}));
+      /* 같은 ctx 에 두 번째로 여는 때(이어 하기)에는 이미 등록한 이름이다 */
+      var ready=ctx.wdCallWork||(ctx.wdCallWork=ctx.audioWorklet.addModule(url));
+      return ready.then(function(){URL.revokeObjectURL(url);});
+    }).then(function(){
+      enc=encoder();
+      node=new window.AudioWorkletNode(ctx,'wdcall');
+      src=ctx.createMediaStreamSource(stream);src.connect(node);
+      node.port.onmessage=function(v){
+        var d=v.data.d;
+        if(shut||quiet)return;
+        on.level(v.data.db,d.length/RATE);
+        if(shut||enc.state!=='configured')return;
+        var a=new window.AudioData({format:'f32',sampleRate:RATE,numberOfFrames:d.length,numberOfChannels:1,timestamp:Math.round(stamp/RATE*1e6),data:d});
+        stamp+=d.length;enc.encode(a);a.close();
+      };
+      track.onended=gone;
+      if(track.readyState==='ended')throw new Error('ended');
+      return {
+        /* 실제로 열린 마이크의 설정 — 말이 안 들릴 때 무엇을 켜고 들었나를 안다(`plugins/call/call_trace.py`) */
+        info:function(){
+          var o={},k,g=track.getSettings?track.getSettings():{};
+          for(k in {echoCancellation:1,noiseSuppression:1,autoGainControl:1,sampleRate:1,channelCount:1,latency:1})if(g[k]!=null)o[k]=g[k];
+          o.label=track.label||'';o.ctx=ctx.sampleRate;
+          return o;
+        },
+        /* 음소거면 조용한 소리를 보내지 않고 아무것도 안 보낸다. 싸던 것까지 내보낸 뒤 끝나는 약속을 준다 */
+        mute:function(b){
+          quiet=!!b;track.enabled=!b;
+          return b?flush():Promise.resolve();
+        },
+        flush:flush,
+        close:close
+      };
+    }).catch(function(x){close();throw x;});
+  }
+
+  /* 대답 소리의 줄 — `on.heard({line,i,n,none})` 는 그 문장을 끝까지 틀었을 때(`none` 은 소리가 없던 문장), `on.busy(참거짓)` 은 소리가 나기 시작하고 그칠 때다 */
+  function player(ctx,on){
+    var q=[],out=ctx.createGain(),gains={},cut={},end=0,busy=false,dead=false;
+    out.connect(ctx.destination);
+    function ramp(p,v,sec){var t=ctx.currentTime;p.cancelScheduledValues(t);p.setValueAtTime(p.value,t);p.linearRampToValueAtTime(v,t+sec);}
+    function gain(line){
+      if(!gains[line]){gains[line]=ctx.createGain();gains[line].connect(out);}
+      return gains[line];
+    }
+    function tell(){
+      var b=q.some(function(it){return !!it.src;});
+      if(b!==busy){busy=b;if(!b)ramp(out.gain,1,.01);on.busy(b);}
+    }
+    function drop(it,at){
+      var s=it.src;it.src=null;
+      if(!s)return;
+      s.onended=null;
+      try{s.stop(at||0);}catch(x){}
+    }
+    function pump(){
+      if(dead)return;
+      while(q.length&&q[0].bad)on.heard(q.shift());     /* 못 푸는 소리 — 서버가 이 문장을 기다리며 서지 않게 들은 것으로 친다 */
+      for(var k=0;k<q.length;k++){
+        if(q[k].src||q[k].bad)continue;
+        if(!q[k].buf)break;                              /* 앞 문장이 아직 안 풀렸다 — 차례를 앞지르지 않는다 */
+        play(q[k]);
+      }
+      tell();
+    }
+    function play(it){
+      var s=ctx.createBufferSource();
+      s.buffer=it.buf;s.connect(gain(it.line));
+      it.src=s;it.at=Math.max(ctx.currentTime+.02,end);end=it.at+it.buf.duration;
+      s.onended=function(){
+        if(it.src!==s)return;
+        it.src=null;q.splice(q.indexOf(it),1);
+        on.heard(it);pump();
+      };
+      s.start(it.at);
+    }
+    return {
+      add:function(line,i,n,snd){
+        if(dead||cut[line])return;                       /* 멈춘 대답의 소리가 늦게 왔다 */
+        var it={line:line,i:i,n:n,buf:null,none:!snd,bad:!snd,src:null,at:0};
+        q.push(it);
+        if(it.bad){pump();return;}
+        ctx.decodeAudioData(bytes(snd).buffer).then(function(b){it.buf=b;pump();},function(){it.bad=true;pump();});
+      },
+      duck:function(){ramp(out.gain,DUCK,.05);},
+      unduck:function(){ramp(out.gain,1,.1);},
+      /* 그 대답을 끈다 → 틀던 문장이면 {i, part: 튼 만큼(0~1)}, 아니면 null. 뒤에 걸어 둔 다른 대답은 당겨서 다시 건다 */
+      hush:function(line){
+        var now=ctx.currentTime,was=null,left=[];
+        if(cut[line]||dead)return null;
+        cut[line]=true;
+        q.forEach(function(it){
+          var on=it.src&&it.at<=now;
+          if(it.line!==line){if(it.src&&!on)drop(it);left.push(it);return;}
+          if(on)was={i:it.i,part:Math.min(1,(now-it.at)/it.buf.duration)};
+          drop(it,on?now+FADE:0);
+        });
+        if(gains[line]){ramp(gains[line].gain,0,FADE);delete gains[line];}
+        q=left;end=now;
+        q.forEach(function(it){if(it.src)end=it.at+it.buf.duration;});
+        if(was){end=Math.max(end,now+FADE);out.gain.cancelScheduledValues(now);out.gain.setValueAtTime(out.gain.value,now);out.gain.setValueAtTime(1,now+FADE);}
+        /* `tell` 이 바로 1 로 되돌리면 꺼지는 소리가 커졌다 꺼진다 — 위에서 이미 걸었다 */
+        if(!q.some(function(it){return !!it.src;})&&busy){busy=false;on.busy(false);}
+        pump();
+        return was;
+      },
+      line:function(){return q.length?q[0].line:null;},
+      busy:function(){return busy;},
+      close:function(){if(dead)return;dead=true;q.forEach(function(it){drop(it);});q=[];}
+    };
+  }
+
+  /* 소리 신호 — [높이, 시작, 길이] 들. 침묵이 생각인지 끊김인지 귀로 가른다: 이어짐은 오르고, 끊김은 내리고, 음소거는 한 번(켜면 낮게 끄면 높게), 늦음은 같은 높이 둘이다.
+     잇달아 못 들음은 짧게 내리는 둘 — 길게 셋이 내리는 끊김보다 반 넘게 짧다 */
+  var TONES={link:[[523,0,.09],[784,.1,.14]],lost:[[440,0,.14],[330,.16,.14],[247,.32,.22]],mute:[[330,0,.09]],unmute:[[587,0,.09]],slow:[[392,0,.07],[392,.18,.07]],miss:[[494,0,.07],[370,.1,.12]]};
+  function tone(ctx,k){
+    var list=TONES[k],t=ctx.currentTime+.01;
+    if(!list||ctx.state!=='running')return;
+    list.forEach(function(n){
+      var o=ctx.createOscillator(),g=ctx.createGain(),a=t+n[1],b=a+n[2];
+      o.frequency.value=n[0];o.connect(g);g.connect(ctx.destination);
+      g.gain.setValueAtTime(0,a);g.gain.linearRampToValueAtTime(.12,a+.015);g.gain.setValueAtTime(.12,b-.03);g.gain.linearRampToValueAtTime(0,b);
+      o.start(a);o.stop(b);
+    });
+  }
+
+  window.WDCallAudio={can:can,context:context,mic:mic,player:player,barge:barge,pack:pack,tone:tone,TONES:TONES};
+})();

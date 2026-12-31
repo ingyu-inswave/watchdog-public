@@ -37,6 +37,7 @@ if __name__ == "__main__":
     pclink.ensure()     # DB 를 열기 앞 — 배치와 워커가 지날 문과 다리의 유닛을 본다
 import auth  # noqa: E402 — 요청의 「누구」·로그인 세션(팀 콘솔 P3, #1157)
 import cache  # noqa: E402
+import calldoor  # noqa: E402 — 통화 주소 `/call/…`(이슈 #20871)
 import chain_view  # noqa: E402 — 이슈 화면 「사슬」 보기(이슈 #1956)
 import batch  # noqa: E402
 import claude_run  # noqa: E402
@@ -3367,6 +3368,9 @@ GET_ROUTES = routes.Registry([
     routes.Route("GET", "exact", "/here/list", "_get_here", auth="header", resp="json", name="/here/list"),
     routes.Route("GET", "exact", "/here/names", "_get_here", auth="header", resp="json", name="/here/names"),
     routes.Route("GET", "pred", herask_run.ID_RE.fullmatch, "_get_here", auth="header", resp="json", name="/here/<id>"),
+    # 통화(이슈 #20871, `calldoor`) — 오간 말이 나가므로 GET 도 헤더 토큰을 핸들러가 잰다. 하위는 CORE_SUBTREES 가 덮는다
+    routes.Route("GET", "exact", "/call/now", "_get_call", auth="header", resp="json", name="/call/now"),
+    routes.Route("GET", "pred", calldoor.DOWN_RE.fullmatch, "_get_call", auth="header", resp="json", name="/call/down/<cid>"),
     # 기기 등록(이슈 #20757) — 문이 등록 없이 여는 주소다. 문이 설 수 없는 관제소와 도메인 길에는 없는 주소다
     routes.Route("GET", "exact", door_page.PATH, "_get_device", resp="html", name=door_page.PATH),
     # 비밀값 넣는 화면(이슈 #20726)
@@ -3394,6 +3398,12 @@ GET_ROUTES = routes.Registry([
 #         라우트는 plain, /api/ 는 json, 브라우저 폼은 html 이다.
 # 술어끼리는 서로 배타다(액션 이름이 다르다) — 둘이 겹치면 resolve 가 던진다.
 POST_ROUTES = routes.Registry([
+    # 통화(이슈 #20871, `calldoor`)
+    routes.Route("POST", "exact", "/call/start", "_post_call_start", auth="header", body="json", resp="json", name="/call/start"),
+    routes.Route("POST", "pred", calldoor.UP_RE.fullmatch, "_post_call_up", auth="header", body="raw", resp="json",
+                 max_bytes=calldoor.PART_MAX, name="/call/up/<cid>/<seq>"),
+    routes.Route("POST", "pred", calldoor.ACT_RE.fullmatch, "_post_call_act", auth="header", body="json", resp="json",
+                 name="/call/act/<cid>"),
     # 기기 등록(이슈 #20757) — 코드나 폼 토큰을 핸들러가 잰다. 문이 설 수 없는 곳에서는 없는 주소라 상한도 여느 없는 주소와 같다
     routes.Route("POST", "exact", door_page.PATH, "_post_device", auth="field", body="form", resp="html",
                  max_bytes=lambda: DEVICE_MAX_BODY if _device_here() else MAX_POST_BYTES, name=door_page.PATH),
@@ -3970,6 +3980,7 @@ CORE_SUBTREES = (
     share_page.PATH + "/",      # 공유로 온 파일을 넣을 자리의 목록 조각·확인·보낸 기록과 앱이 가로채는 파일 주소(이슈 #20652)
     "/secret/",         # 비밀값 넣는 화면(이슈 #20726)
     "/proof-ask/",      # 확인자 띄우기 화면(이슈 #20731)
+    "/call/",           # 통화 — 걸기·조각·내려받기·버튼(`calldoor`, 이슈 #20871)
     "/here/",           # 여기서 묻기 — 묻기·끊기·다시 열기·목록(`herask_run`, 이슈 #20628)
     "/team/",           # 팀 보류
     "/o/",              # 사외 길 안내·`/o/remote-view/`
@@ -11771,6 +11782,39 @@ class Handler(BaseHTTPRequestHandler):
     def _get_plain(self, u, q):
         """GET /talk — 대화 목록과 새 대화 칸(이슈 #20544)."""
         return 200, plainpage.render_page(auth.page_token(), q=q, agents=_agents_shown()[0])
+
+    def _call_reply(self, method, code, obj):
+        _log(method, self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
+    def _get_call(self, u, q):
+        """GET /call/now · /call/down/<cid>?after=<n> — 통화(이슈 #20871). 헤더 토큰을 여기서 잰다. 직접 답했으니 None."""
+        if not auth.header_ok(self.headers):
+            _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 403)
+            self._send_json(403, '{"error": "토큰 불일치"}')
+            return None
+        if u.path == "/call/now":
+            self._call_reply("GET", *calldoor.now())
+            return None
+        code, got = calldoor.down(u.path, (q.get("after") or ["0"])[0])
+        if code == 200:
+            _plugin_stream(self, 200, got, calldoor.CTYPE)
+        else:
+            self._call_reply("GET", code, got)
+        return None
+
+    def _post_call_start(self, u, length):
+        """POST /call/start — 통화를 건다."""
+        self._call_reply("POST", *calldoor.start(self.rfile.read(length) if length else b"", auth.acting_user()))
+
+    def _post_call_up(self, u, length):
+        """POST /call/up/<cid>/<seq> — 소리 조각. 초에 다섯 번 오므로 요청 기록(`_log`)에 남기지 않는다."""
+        code, obj = calldoor.up(u.path, self.rfile.read(length) if length else b"")
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
+    def _post_call_act(self, u, length):
+        """POST /call/act/<cid> — 통화 중 버튼."""
+        self._call_reply("POST", *calldoor.act(u.path, self.rfile.read(length) if length else b""))
 
     def _get_here(self, u, q):
         """GET /here/list?url= · /here/names · /here/<id>[?url=] — 여기서 묻기(이슈 #20628). 헤더 토큰을 여기서 잰다. 직접 답했으니 None."""

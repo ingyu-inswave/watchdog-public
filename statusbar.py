@@ -805,8 +805,12 @@ CELLS = {
 FAR_CELL = ("/infra/pc", "", "다른 PC")      # 답의 `line["pcs"]` — 다른 PC 마다 한 칸을 묶은 조각(이슈 #20676). 뼈대(`desk.BAR`)에는 없고 있을 때만 온다
 
 
+# 답의 `line["call"]` — 지금 통화(이슈 #20871). `pcs` 처럼 뼈대에는 칸이 없고 통화가 있을 때만 온다. 갈 곳은 칸마다 그 대화로 갈아 끼운다
+CALL_CELL = ("/issues", ui.icon("call"), "통화")
+
+
 def _spec(key):
-    return FAR_CELL if key == "pcs" else CELLS[key]
+    return FAR_CELL if key == "pcs" else CALL_CELL if key == "call" else CELLS[key]
 
 
 def _cell(key, tip, body, *, level="", cls="", calm=False, fresh=False, href="", attrs="", icon=None, label=None):
@@ -860,6 +864,21 @@ def _since(r, now):
         return "질문 카드"
     at = _epoch(r["since"])
     return "" if at is None else sessionlist.run_text(max(0, now.timestamp() - at) // 60, True)
+
+
+def _call_now():
+    """지금 통화 — `GET /call/now` 와 같은 값이다(`calldoor.now`). 통화가 없거나 통화를 안 깐 관제소면 None."""
+    import calldoor
+    code, got = calldoor.now()
+    return got if code == 200 and got else None
+
+
+def _c_call(v, now, fresh):
+    """통화 칸(이슈 #20871, 판단 20) — 어느 기기의 통화든 줄 끝에 선다. 이 창이 쥔 통화는 `web/callbar.js` 가 이 칸을 감추고 제 것을 그린다
+    (5초 묻기를 기다리지 않고 `wdCall` 을 바로 따른다)."""
+    iid = int(v["iid"])
+    what = f"{v['device']}에서 " + ("조수와 통화 중" if v.get("sec") else f"통화 중 · #{iid}")
+    return _cell("call", f"{what} — 누르면 그 대화", _n(what), href=f"/issues/{iid}/talk")
 
 
 def _c_dec(v, now, fresh):
@@ -1191,7 +1210,7 @@ def _c_pcs(v, now, fresh):
     return out
 
 
-_DRAW = {"scope": _c_scope, "dec": _c_dec, "turn": _c_turn, "perm": _c_perm, "sink": _c_sink, "sec": _c_sec, "merge": _c_merge, "sess": _c_sess, "batch": _c_batch,
+_DRAW = {"call": _c_call, "scope": _c_scope, "dec": _c_dec, "turn": _c_turn, "perm": _c_perm, "sink": _c_sink, "sec": _c_sec, "merge": _c_merge, "sess": _c_sess, "batch": _c_batch,
          "acct": _c_acct, "infra": _c_infra, "conn": _c_conn, "ver": _c_ver, "cpu": _c_cpu, "load": _c_load, "temp": _c_temp, "mem": _c_mem, "disk": _c_disk, "pcs": _c_pcs}
 
 
@@ -1728,6 +1747,8 @@ class Board:
                 if narrow["pcs"] is not None:
                     far = self._cell("pcs", narrow["pcs"], now)
                     cells["pcs"] = far and f'<span class="sb-pcs">{far}</span>'
+                if narrow.get("call") is not None:
+                    cells["call"] = self._cell("call", narrow["call"], now)
                 drawn[where] = cells, {}, narrow
             line, panes, narrow = drawn[where]
             if pane in BOXES and pane not in panes:
@@ -1751,7 +1772,7 @@ class Board:
         finally:
             if not isinstance(conn, _Dead):
                 conn.close()
-        vals.update(box(self._sampler, now), **_each({"pcs": lambda: far_boxes(now)}))
+        vals.update(box(self._sampler, now), **_each({"pcs": lambda: far_boxes(now), "call": _call_now}))
         if isinstance(vals["turns"], Fail):
             self._tell("turns", vals["turns"])
         else:

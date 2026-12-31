@@ -152,6 +152,14 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   # 폰에서 바로 녹음한 것(이슈 #20838) — `cards(ids) -> [{"id", "at": 녹음한 때(초), "getting": 아직 받는 중인가}]`, 없는 id 는
                   # 빠진다. 녹음의 글은 내지 않는다: 부르는 쪽(`launchmode`)이 팀 서버로 가는 카드를 짓는다. 지우는 길은 그 플러그인의 라우트다.
                   "thoughts": ("cards",),
+                  # 실시간 음성 통화(이슈 #20871) — 주소와 응답 코드는 `calldoor` 가, 여기 뒤는 plugins/call 이 맡는다.
+                  # `available() -> bool` 은 싸다(venv 의 python 과 모델 표식 파일만 본다).
+                  # `start(iid, who, device, take=False) -> {"call": cid} | {"error": "busy|off|closed", "why": 한 줄, "other":
+                  # {"device","iid","secs"}}` — `cid` 는 32자리 16진. `up(cid, seq, data) -> ""|"gone"`. `down(cid, after) ->` NDJSON 줄
+                  # (바이트, 줄마다 `\n`)의 이터레이터, 모르는 통화면 None. `act(cid, name, fields) -> {"ok","why"}` —
+                  # `name` 은 mute·unmute·stop·heard·drop·end, 모르는 통화면 `{"ok": False, "why": "gone"}`(문이 410 으로 바꾼다).
+                  # `now() -> {"call","iid","device","secs","state"} | None`.
+                  "call": ("available", "start", "up", "down", "act", "now"),
                   # 메일 초안(이슈 #20788) — `available() -> bool` 은 싸다(파일만 본다). `save(제목, 본문) -> str` 은 받는 사람 없이
                   # 임시보관함에 넣고 여는 주소를 돌려준다(모르면 빈 글). 못 넣으면 `RuntimeError`(글은 사람이 읽을 한 줄).
                   "mail_draft": ("available", "save"),

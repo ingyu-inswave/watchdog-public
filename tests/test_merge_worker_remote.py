@@ -21,6 +21,8 @@ import pytest  # noqa: E402
 from helpers import claude_home_root, needs_claude_home  # noqa: E402
 
 import config  # noqa: E402
+import defaults  # noqa: E402
+import gatefail  # noqa: E402
 import gatelog  # noqa: E402
 import helpers  # noqa: E402
 import merge_worker  # noqa: E402
@@ -241,8 +243,9 @@ def test_remote_green_passes_through_and_logs_header(rr, away, repo, monkeypatch
 def test_remote_red_is_gate_red(rr, away, monkeypatch):
     _remote(rr, HEADER + GREEN_OUT.replace("종료코드  : 0", "종료코드  : 1"), 1)
     local = _fake_local_gate(monkeypatch)
-    assert merge_worker.run_gate(spec_of(), "feature", "develop", 8) == (
-        False, "게이트 종료코드 1", None)
+    ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 8)
+    assert (ok, summary) == (False, "게이트 종료코드 1")
+    assert set(gated) == {"merge", "base", "branch", "text"} and gated["text"] == gatelog.read(8), "읽는 것은 원격 출력이다"
     assert local == [], "원격 빨강은 빨강이다 — 로컬로 다시 돌려 초록을 찾지 않는다"
 
 
@@ -251,8 +254,9 @@ def test_remote_rc2_passes_through_as_gate_text(rr, away, monkeypatch):
     실패가 아니므로 로컬로 가지 않는다."""
     _remote(rr, HEADER + RED_OUT, 2)
     local = _fake_local_gate(monkeypatch)
-    assert merge_worker.run_gate(spec_of(), "feature", "develop", 21) == (
-        False, "게이트 종료코드 2", None)
+    ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 21)
+    assert (ok, summary) == (False, "게이트 종료코드 2")
+    assert set(gated) == {"merge", "base", "branch", "text"} and gated["text"] == gatelog.read(21)
     assert local == []
     assert gatelog.read(21).startswith("PC-RUN id="), "원격 출력이 gatelog 다"
 
@@ -321,14 +325,16 @@ def test_red_detail_and_log_say_the_verdict(rr, conn, monkeypatch, path):
     else:
         open(config.PCRUN_OFF, "w").close()
         _fake_local_gate(monkeypatch, out=RED_OUT, rc=1)
+    defaults.put(conn, "gate.red_again", "off")      # 떨어지는 빨강의 글을 잰다(#20837)
     _notes, launched = _side_effects(monkeypatch)
     rid = _approved_row(conn)
     iid = tracker.merge_req(conn, rid)["issue_id"]
-    assert merge_worker.process(rid) == (False, "게이트 종료코드 1", "gate_red")
-    assert tracker.merge_req(conn, rid)["detail"] == "게이트 종료코드 1"
-    assert "[머지 실패] feature — 게이트 종료코드 1" in [
+    said = f"게이트 종료코드 1 — 진 시험: {gatefail.UNREAD[1]}{merge_worker.HALT_TAIL}develop 의 끝을 초록으로 잰 기록이 없다"
+    assert merge_worker.process(rid) == (False, said, "gate_red")
+    assert tracker.merge_req(conn, rid)["detail"] == said
+    assert f"[머지 실패] feature — {said}" in [
         e["text"] for e in tracker.logs(conn, iid)]
-    assert [a[2] for a in launched] == ["게이트 종료코드 1"]
+    assert [a[2] for a in launched] == [said]
 
 
 def test_gate_cut_by_its_own_timeout_holds_the_request_not_the_queue(rr, conn, monkeypatch):

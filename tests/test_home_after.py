@@ -14,6 +14,7 @@ import config
 import dispatch
 import farside
 import gather
+import defaults
 import merge_queue
 import merge_worker
 import mergehome
@@ -217,7 +218,9 @@ def test_the_same_name_of_another_pc_does_not_cancel_a_repair(home, q, lab, w2):
 
 
 def test_too_many_reds_take_the_repair_back(home, q, lab, monkeypatch):  # noqa: F811
+    defaults.put(q.conn, "gate.red_end", "notify")      # 상한에서 사람을 부르는 길을 잰다. 진단과 카드는 test_redfollow(#20837)
     monkeypatch.setattr(merge_worker, "REPAIR_RED_LIMIT", 0)
+    defaults.put(q.conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강에서 상한을 잰다(#20837)
     home.repairs()
     work(lab, "x", "one")
     commit(lab.far, "집의 것", name="ahead")
@@ -550,7 +553,7 @@ ENDS = {
     "거듭 보류": lambda c, row: merge_worker._fail_holds(c, row["id"], row, "원격 실패"),
     "대기": lambda c, row: merge_worker._wait_held(c, row["id"], row, "대기: 같은 트리", ""),
     "스테이지 보류": lambda c, row: merge_worker._hold_plain(c, row["id"], row, "겹쳤다", ""),
-    "연속 빨강": lambda c, row: merge_worker._many_reds(c, row["id"], row, 3),
+    "연속 빨강": lambda c, row: merge_worker._many_reds(c, row["id"], row, "수리 연속 빨강", "3회 졌다"),
     "태운 요청": _rider,
 }
 

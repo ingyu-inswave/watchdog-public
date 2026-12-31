@@ -16,6 +16,7 @@ import subprocess
 import pytest
 
 import config
+import defaults
 import merge_worker
 import tracker
 
@@ -99,6 +100,7 @@ def test_base_merged_branch_with_a_hit_is_not_merged(conn, tmp_path, monkeypatch
     """합격선 — base 를 담은 브랜치를 pytest 만 잰 초록으로 등록해도 적중이 있으면 머지하지 않고 빨강으로 세운다."""
     r = _make(tmp_path, monkeypatch, "fixture CUSTX\n")
     main_before = _sh(r, "rev-parse", "main")
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     iid, rid = _enqueue(conn)
     ok, summary, verdict = merge_worker.process(rid)
     assert not ok and verdict == "gate_red", (ok, summary, verdict)
@@ -204,6 +206,7 @@ def test_check_exit_zero_without_marks_is_red(conn, tmp_path, monkeypatch, no_fu
     monkeypatch.setitem(config.MERGE_REPOS["claude"], "skip_check",
                         {"cmd": ["true"], "cwd": "", "marks": ("pubgate : 실행됨", "판정 : 초록"), "timeout": 60})
     main_before = _sh(r, "rev-parse", "main")
+    defaults.put(conn, "gate.red_again", "off")      # 두 번째 판 없이 그 빨강이 다음 일을 부르는 것이 주제다(#20837)
     _iid, rid = _enqueue(conn)
     ok, summary, verdict = merge_worker.process(rid)
     assert not ok and verdict == "gate_red", (summary, verdict)

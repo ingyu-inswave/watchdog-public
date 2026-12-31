@@ -77,6 +77,7 @@ import pcs
 import peersock   # 발사분 없는 이슈의 결정 답 전달(이슈 #1047)
 import prompt_pieces
 import recheck     # 다시 챙길 날(이슈 #20147) — 표준 라이브러리만 싣는다
+import redfollow   # 진 머지 요청의 결정 카드(이슈 #20837) — redfollow 는 함수 안에서만 batch 를 부른다
 import repo_jobs  # 저장소 선언 작업 해석·`command` 일 처리기(이슈 #1155)
 import repos
 import resvtime    # 예약 때 꼴(이슈 #20485 3-2) — 순수 모듈
@@ -4011,6 +4012,8 @@ def settle_closed_issue_decisions(now=None):
                 teampromote.settle_moved(conn, row["issue_id"], moved)
                 if tracker.get_decision(conn, row["id"])["state"] != "open":
                     continue
+            if redfollow.awaits(conn, row["id"]):      # 닫힌 이슈의 진 머지 요청을 어떻게 할지 묻는 카드 — 답을 기다린다(이슈 #20837)
+                continue
             has_issue = tracker.get(conn, row["issue_id"]) is not None
             if row["notified_at"]:
                 if not _decision_deadline_passed(row, now_dt,

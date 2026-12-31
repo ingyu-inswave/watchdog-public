@@ -11832,7 +11832,7 @@ def _scope_card(text):
     return "합격선" in head or "합격선" in tracker.parse_decision(text)["title"]
 
 
-def _cli_decision_refusal(iid, text, *, approve="", not_same=()):
+def _cli_decision_refusal(iid, text, *, approve="", not_same=(), kind=""):
     """세션 CLI 가 올린 `[결정 필요]` 글의 검사 한 벌 → 거절문(422 본문), 받으면 ''. 결정이 아닌 글과 사람 폼(`web`)·배치
     (`merge_worker` 의 선택지 없는 카드)는 대상 밖이라 '' 이다. `approve` 는 승인 카드의 종류(`decisions.lint_decision`)다. `not_same` 은 합격선의 「밖」 검사(`scopeout`)를 지나는 번호다. DB 오류(`sqlite3.Error`)는 부르는 쪽이 받는다. 로그 추가(`handle_log`)와 미리 검사(`handle_log_check`)가 함께 쓴다.
 
@@ -11846,6 +11846,10 @@ def _cli_decision_refusal(iid, text, *, approve="", not_same=()):
     problems = dmod.lint_decision(text, approve=approve)
     if problems:
         return dmod.lint_message(problems)
+    if not kind and not approve:        # 종류를 단 물음은 `handle_settle` 이 기본값을 떼고 올린다(이슈 #20817)
+        import settle                   # 함수 안 — settle 이 disposition 을 거쳐 이 모듈을 쓴다
+        if refusal := settle.default_refusal(text):
+            return refusal
     conn = tracker.connect()
     try:
         # 승인 뒤 점검 결정 거절(이슈 #1975 설계 6.8). 여기서 걸리면 포트를 등록하지 않는다.
@@ -11903,9 +11907,10 @@ def section_reply(iid, at):
 def handle_log_check(iid, form):
     """POST /issues/<id>/log/check — 같은 글을 `/log` 에 올리면 거절될지 미리 본다(이슈 #20059 판 3 리뷰) → (코드, 평문). 로그도 결정도
     남기지 않는다. `bin/issue-ask` 가 알릴 말(`--note`)을 먼저 올리기 전에 부른다 — 결정이 거절되면 알릴 말만 남고, 고쳐 다시
-    부르면 겹친다. 토큰 검증은 console 라우팅 몫."""
+    부르면 겹친다. `kind` 는 `/settle` 로 올릴 물음의 종류다. 토큰 검증은 console 라우팅 몫."""
     try:
-        refusal = _cli_decision_refusal(iid, _norm_text(_f(form, "text")).strip(), not_same=_not_same(_f(form, "not_same")))
+        refusal = _cli_decision_refusal(iid, _norm_text(_f(form, "text")).strip(), not_same=_not_same(_f(form, "not_same")),
+                                        kind=_f(form, "kind"))
     except sqlite3.Error as e:
         return 500, f"검사하지 못했다 — {e}"       # `_db_fail` 은 200 화면이라 CLI 가 통과로 읽는다
     return (422, refusal) if refusal else (200, "ok")
@@ -12005,7 +12010,8 @@ def handle_settle(iid, form, caller_sid, *, agents=None):
     """POST /issues/<id>/settle — 종류(`settle.KINDS`)를 단 물음(이슈 #20794, `issue-ask --kind`) → (코드, 평문).
 
     칸은 `text`(조립한 `[결정 필요]` 글)와 `kind` 다. 글 검사는 `/log` 와 같은 한 벌이라 거절하면 아무것도 안 남는다. 정해도 되면
-    (`settle.why_ask`) 권하는 보기로 답까지 적은 세션 자체 결정을 남기고(알림 없음), 아니면 `/log` 와 같은 길로 카드를 올린다.
+    (`settle.why_ask`) 권하는 보기로 답까지 적은 세션 자체 결정을 남기고(알림 없음), 아니면 `/log` 와 같은 길로 카드를 올린다. 승인이나 바깥
+    일을 묻는 카드는 숫자 기본값을 떼고 올려 사람 답을 기다린다(`settle.waits`).
     어느 쪽이든 `settled` 에 한 줄을 적는다 — 권하는 보기가 하나로 안 정해진 물음만 빼고. 답의 첫 낱말이 「정했다」면 세션은 이어
     가고 「물었다」면 답을 기다린다. 판 밖 등록과 이슈 띄우기를 정했으면 둘째 줄이 할 일이다(`settle.next_step`). `caller_sid` 는 부른 세션의 id8, `agents` 가 None 이면 지금 산 세션을 새로 묻는다.
 
@@ -12025,7 +12031,7 @@ def handle_settle(iid, form, caller_sid, *, agents=None):
         try:
             if tracker.get(conn, iid) is None:
                 return 400, f"없는 이슈다: #{iid}"
-            refusal = _cli_decision_refusal(iid, text, not_same=_not_same(_f(form, "not_same")))
+            refusal = _cli_decision_refusal(iid, text, not_same=_not_same(_f(form, "not_same")), kind=kind)
             if refusal:
                 return 422, refusal
             q = tracker.parse_decision(text)
@@ -12046,6 +12052,10 @@ def handle_settle(iid, form, caller_sid, *, agents=None):
                         "사람은 저녁에 보고 틀리면 뒤집는다")
                 step = settle.next_step(kind, q["title"], opts[rec - 1], f"{iid}.{seq}", cli_bin_for(auth.current()))
                 return 200, f"{said}\n{step}" if step else said
+            if settle.waits(tracker.get(conn, iid), kind, q):      # 기한 뒤 기본값으로 닫히면 사람 없이 승인된다(이슈 #20817)
+                text = settle.drop_default(text)
+                if text is None:
+                    return 422, "승인이나 바깥 일을 묻는 물음인데 기본값을 떼지 못했다 — --kind 를 빼고 --wait 로 올린다"
             _lid, did, title = _save_log(conn, iid, text)
             seq = tracker.get_decision(conn, did)["seq"]
             if rec:

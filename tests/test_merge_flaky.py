@@ -96,7 +96,7 @@ def test_red_gate_carries_no_flaky(repo, monkeypatch):
     monkeypatch.setattr(merge_worker, "_run_gate_cmd",
                         lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, stdout=GREEN_OUT + FLAKY, stderr=""))
     ok, _summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
-    assert ok is False and gated is None
+    assert ok is False and set(gated) == {"merge", "base", "branch", "text"}      # 빨강도 잰 기록을 준다(#20837). flaky 는 없다
 
 
 # ── 적기 ─────────────────────────────────────────────────────────────

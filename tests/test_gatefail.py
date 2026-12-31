@@ -323,3 +323,75 @@ def test_sort_red_keeps_the_rest_when_one_is_not_measured():
     got, calls = _sort(names, {a: "짐", b: "통과"}, {a: "짐"})
     assert (got.theirs, got.shaky, got.blind, got.why) == ([a], [b], [c], "머지 못 쟀다")
     assert [who for _, who in calls] == [names, [a]], "빈 목록으로는 부르지 않는다"
+
+
+# ── 다른 저장소의 로그에서도 이름 읽기(#20837) ─────────────────────────
+# EdgeSquare 와 claude-home 의 2026-12 머지 게이트 로그에서 줄을 그대로 옮겼다
+
+_VITE_A = "XhrFetchInterceptor — fetch wrap > default GET method when init 미지정"
+_VITE_B = "떠나는 순간 페이지가 직접 보내는 거래 > 많이 쌓였으면 64KB 의 절반까지만, 늦게 만든 거래부터 한 번에 보낸다"
+_GRADLE_A = "ScreenItemsTest > 커밋된_목록이_화면_소스와_같다()"
+_GRADLE_B = "녹화 합치기 작업 > 스레드가 완료된 녹화를 스스로 집어 합친다"
+
+
+def test_failed_reads_vitest_once_each():
+    """색 코드와 `\\r` 이 섞여도 읽고, 통과 줄 속의 `×` 와 끝 요약의 ` FAIL  ` 줄은 세지 않는다."""
+    text = ("> Task :webapp-manager:jsTest\n"
+            " ❯ test/edge-log-client/edge_trx_collector.test.js (147 tests | 1 failed) 3699ms\n"
+            "   ✓ 화면 크기 × 배율을 곱한다 656ms\n"
+            "   ✓ 다시 돌아 통과한 것 (retry x1) 12ms\n"
+            f"   \x1b[31m×\x1b[39m {_VITE_A} 289ms\r\n"
+            "     → expected null to be 'GET' // Object.is equality\n"
+            f"   × {_VITE_B} (retry x1) 1591ms\n"
+            f" FAIL  test/edge-log-client/edge_trx_collector.test.js > {_VITE_A}\n"
+            f"   × {_VITE_A}\n"
+            "> Task :webapp-manager:jsTest FAILED\n"
+            "BUILD FAILED in 5m 37s\n")
+    assert gatefail.failed(text) == [("vitest", _VITE_A), ("vitest", _VITE_B)]
+
+
+def test_failed_reads_gradle_test_lines_without_the_task_line():
+    text = ("> Task :webapp-manager:test\n\n"
+            f"{_GRADLE_A} FAILED\n    java.lang.AssertionError at ScreenItemsTest.java:41\n\n"
+            "> Task :webapp-manager:test FAILED\nBUILD FAILED in 16m\n  FAILED 행 : 1\n")
+    assert gatefail.failed(text) == [("gradle", _GRADLE_A)]
+    # 태스크가 끝난 뒤에야 출력이 나오면 `FAILED` 머리 아래에 시험 줄이 온다
+    assert gatefail.failed(f"> Task :recording-server:test FAILED\n\n{_GRADLE_B} FAILED\n") == [("gradle", _GRADLE_B)]
+
+
+def test_failed_keeps_a_gradle_task_that_named_no_test():
+    """시험 줄 없이 진 태스크는 태스크 이름을 남긴다 — 다른 태스크의 시험 이름이 그것을 가리지 않는다."""
+    bare = "> Task :webapp-manager:test\n\n> Task :webapp-manager:test FAILED\n\nBUILD FAILED in 1m\n"
+    assert gatefail.failed(bare) == [("gradle", "> Task :webapp-manager:test")]
+    both = (f"> Task :recording-server:test\n\n{_GRADLE_B} FAILED\n\n> Task :recording-server:test FAILED\n"
+            "> Task :webapp-manager:jsTest\nnot ok 5 - 지어낸 node 시험\n> Task :webapp-manager:jsTest FAILED\n")
+    assert gatefail.failed(both) == [("gradle", _GRADLE_B), ("gradle", "> Task :webapp-manager:jsTest")]
+
+
+def test_failed_reads_the_node_floor_line():
+    text = ("node 하한 대조 : 어긋남 1 / 2 스위트 · 기준 develop c398c02ac2\n"
+            "  NG   tools/site-ledger/lib.test.mjs: 시한 초과(rc=124) — 끝나지 않는 시험이 있다\n"
+            "  ok   tools/site-manifest/lib.test.mjs: pass=82 = 하한\n"
+            "  node 하한 : 어긋남 1 / 2 스위트\n")
+    assert gatefail.failed(text) == [("node 하한", "tools/site-ledger/lib.test.mjs")]
+
+
+def test_failed_reads_claude_home_lanes_in_first_seen_order():
+    """진 테스트 줄이 없는 진 레인은 `레인 전체` 다. 다시 돌아 통과한 `flaky` 줄은 진 시험이 아니다."""
+    node = "scripts/tests/test_https_addresses.py::test_no_legacy_http_console_address_in_instructions"
+    text = ("[claude-home-test] plugin-personal : 실패 · rc=124 · 타임아웃(900초)\n"
+            "[claude-home-test] hooks : 실패 · 11/11 파일 rc=0 · scripts/tests rc=1 · 1 failed in 48.08s\n"
+            f"[claude-home-test] hooks 진 테스트 · FAILED {node}\n"
+            f"[claude-home-test] hooks 진 테스트 · FAILED {node}\n"
+            "[claude-home-test] facade : 실행됨 · 1 failed, 3 passed in 2.00s · 재실행 초록(flaky 1건)\n"
+            "[claude-home-test] facade flaky · scripts/tests/test_x.py::test_y · 처음 사유: AssertionError\n"
+            "[claude-home-test] 판정 : 빨강\n")
+    assert gatefail.failed(text) == [("plugin-personal", "레인 전체"), ("hooks", node)]
+
+
+@pytest.mark.parametrize("text", [
+    "", None, "[esq-test] 시한 1500초를 넘겨 끊었다\n  종료코드  : 124\n",
+    "> Task :webapp-manager:test\n\nBUILD FAILED in 1m\n  FAILED 행 : 1\n"])
+def test_failed_says_unread_when_no_name_is_readable(text):
+    assert gatefail.UNREAD == ("게이트", "이름을 못 읽음")
+    assert gatefail.failed(text) == [gatefail.UNREAD]

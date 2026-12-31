@@ -217,6 +217,8 @@ def app_path(path, base):
 
 
 _LOG_KEY_RE = re.compile(r"(/|%2[fF])~?[0-9a-fA-F]{32}(?![0-9a-fA-F])")
+# 통화 소리 조각(이슈 #20871)은 초에 다섯 번이라 안 남긴다. 거절된 것은 `relay.log` 에 남는다
+_CALL_PART_RE = re.compile(r"/c/[^/]+(?:/~[^/]+)?/call/up/[0-9a-f]{32}/[0-9]+")
 _LOG_LINK_RE = re.compile(r"wdl(?:_|%5[fF])[A-Za-z0-9_%-]*")          # 앱 받는 링크의 열쇠(`applink_srv.PREFIX`)
 
 
@@ -306,7 +308,8 @@ class Handler(BaseHTTPRequestHandler):
                       _rfile=self.rfile)
         if route.raw:
             route.handler(self, req)
-            _log(method, log_path(split.path, self.base), "raw")
+            if not _CALL_PART_RE.fullmatch(path):
+                _log(method, log_path(split.path, self.base), "raw")
             return
         resp = self._call(route, req)
         self._send(resp)
