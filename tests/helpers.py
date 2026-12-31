@@ -1226,6 +1226,7 @@ _REAL_SEARCH_INDEXER = console._search_indexer
 _REAL_FRESH_WATCHER = console._fresh_watcher
 _REAL_BOX_STAT = console._box_stat
 _REAL_STAGE_LOG = console._stage_log
+_REAL_LIVE_WATCH = console._live_watch
 _REAL_PC_SAMPLER = console._pc_sampler
 _REAL_ASK_DRAFT = console._ask_draft
 _REAL_GC_TUNE = console._gc_tune

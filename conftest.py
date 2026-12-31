@@ -1870,6 +1870,8 @@ def _no_console_threads(monkeypatch):
     monkeypatch.setattr(console, "_box_stat", lambda: started.append("box-stat"))
     # 단계 바뀜 기록 일꾼(이슈 #20328) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에 60초마다 단계 줄을 쓴다.
     monkeypatch.setattr(console, "_stage_log", lambda: started.append("stage-log"))
+    # 이 일 지켜보기(이슈 #20791) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 지켜보는 행을 고치고 폰으로 보낸다.
+    monkeypatch.setattr(console, "_live_watch", lambda: started.append("live-watch"))
     # PC 표본 스레드(이슈 #20228) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 를 읽고 라이브 `pcs.json` 을 쓰고 진짜 PC 에 ssh 를 건다.
     monkeypatch.setattr(console, "_pc_sampler", lambda: started.append("pc-sampler"))
     # 무거운 시험 줄의 펌프(이슈 #20701) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 자리를 부르고 머지 워커와 배치 작업을 띄운다.

@@ -250,6 +250,8 @@ RULES_MEMIDX_RANGE = range(10, 101)
 # 코드 상수(`updateinfo.CHECK_FLOOR_MIN`·`CHECK_CEIL_MIN`)와 같아야 한다(`tests/test_updateinfo.py` 가 잰다).
 UPDATE_EVERY_CHOICES = (15, 30, 60, 360)
 UPDATE_EVERY_RANGE = range(10, 1441)
+UPDATE_AUTO_HOURS_CHOICES = (1, 2, 3, 6)   # 저절로 깔기 시간대의 길이(이슈 #20877) — 위 끝이 하루보다 짧아야 이웃한 두 시간대가 안 겹친다
+UPDATE_AUTO_HOURS_RANGE = range(1, 13)
 # 바쁜 PC 로 볼 부하(이슈 #20545) — 코어당 %. 0 은 끔. 위 끝은 과부하 문턱(`pcs.LOAD15_PER_CORE_MAX` 1.5)이다 — 그 위는 어차피 안 받는다.
 PC_BUSY_LOAD_CHOICES = (0, 20, 30, 50, 75, 100)
 PC_BUSY_LOAD_RANGE = range(0, 151)
@@ -546,6 +548,13 @@ SPECS = (
     Spec("app.answer", "ui", "폰 알림에서 바로 답하기",
          "결정 알림의 단추를 누르면 앱을 열지 않고 답을 보낼지. 되돌릴 수 있는 결정에만 단추가 선다. 끄면 단추를 눌렀을 때 화면이 열린다",
          "bool", (), "1", _is_one),
+    # 이 일 지켜보기(이슈 #20791) — 독자는 `livewatch`
+    Spec("watch.hours", "ui", "지켜보는 시간",
+         "「이 일 지켜보기」로 폰에 세운 알림을 몇 시간 뒤에 거둘지. 알림의 「12시간 더」 같은 단추도 이만큼 늘린다",
+         "select", (("4", "4시간"), ("8", "8시간"), ("12", "12시간"), ("24", "24시간")), "12", None),
+    Spec("watch.end_ring", "ui", "지켜보던 일이 끝나면",
+         "지켜보던 일이 끝났을 때 폰이 한 번 울릴지. 조용한 시간에는 고른 것과 상관없이 울리지 않는다",
+         "select", (("ring", "한 번 울린다"), ("quiet", "조용히 바뀐다")), "ring", None),
     # 폰 하단 켜진 탭을 다시 누를 때(이슈 #20564) — 독자는 `phoneslot.warm` → `ui.set_nav_retap` 캐시 → `ui._team_nav` 의 `data-retap`.
     # 폰이 읽는 값이라 데스크톱은 보지 않는다. 결정 20564.18
     # 폰 하단 「검색」 칸(이슈 #20619) — 독자는 `phoneslot.warm` → `ui.set_nav_find` 캐시 → `ui._team_nav` 의 `data-find` → web/findpress.js
@@ -1080,11 +1089,24 @@ SPECS = (
     # 돈다 — 작성자 관제소는 tick 이 건너뛰므로 값이 하는 일이 없다. 공장값 켬은 「공장값 = 오늘 동작」의 예외다(사람이 고른 값).
     Spec("update.auto_check", "update", "새 버전 저절로 확인",
          "공개 설치에서 정해 둔 간격마다 공개 저장소에 새 발행이 있는지 확인한다. 새 버전이 있으면 상태 표시줄 버전 칸이 알리고, "
-         "올리는 것은 사람이 업데이트 화면에서 누른다. 끄면 저절로 확인만 멈춘다 — 화면을 열 때(10분에 한 번)와 「업데이트 확인」 단추는 그대로 공개 저장소에 닿는다",
+         "올리는 것은 사람이 업데이트 화면에서 누르거나 「새 버전 저절로 깔기」를 켠다. 끄면 저절로 확인만 멈춘다 — 화면을 열 때(10분에 한 번)와 「업데이트 확인」 단추는 "
+         "그대로 공개 저장소에 닿고, 저절로 깔기 시간대에는 확인한다",
          "bool", (), "1", _is_one),
     Spec("update.check_every", "update", "새 버전 확인 간격",
          "저절로 확인의 간격(분). 마지막 확인이 이보다 오래됐을 때만 공개 저장소에 닿는다. 10분 밑으로는 내리지 못한다",
          "int", tuple((n, f"{n}분") for n in UPDATE_EVERY_CHOICES), 30, UPDATE_EVERY_RANGE),
+    # 새 버전 저절로 깔기(이슈 #20877, 결정 20877.1) — 독자는 셋 다 `autoupdate.settings`(핵심 tick 일 `auto_update`, `/update` 머리 줄).
+    Spec("update.auto_install", "update", "새 버전 저절로 깔기",
+         "공개 설치에서 정한 시간대에 새 버전을 한 번 스스로 깔고 관제소를 다시 켠다. 도는 일이 있거나 누가 글을 쓰는 중이면 5분마다 다시 보고, 시간대가 "
+         "끝나면 다음 날로 미룬다. 한 번 실패한 버전은 다시 깔지 않는다. 새 버전 저절로 확인을 꺼 두어도 이 시간대에는 공개 저장소에 확인한다. "
+         "작성자 관제소에서는 하는 일이 없다",
+         "bool", (), "0", _is_one),
+    Spec("update.auto_at", "update", "저절로 깔기 시작 시각",
+         "새 버전 저절로 깔기의 시간대가 시작하는 때. 24시간 「HH:MM」. 밤에 꺼지는 PC 면 켜져 있는 시각으로 바꾼다",
+         "text", (), "03:00", re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")),
+    Spec("update.auto_hours", "update", "저절로 깔기 시간대 길이",
+         "시작 시각부터 몇 시간 동안 깔 틈을 볼지. 이 안에 못 깔면 다음 날 같은 시각에 다시 본다. 자정을 넘겨도 된다",
+         "int", tuple((n, f"{n}시간") for n in UPDATE_AUTO_HOURS_CHOICES), 2, UPDATE_AUTO_HOURS_RANGE),
     # ---- 이슈 스카이라인(이슈 #20328 판 2, 시안 R4.21) ---- 독자는 `skyline_page.settings`(모형 기준선·쪽 `data-cfg` → `web/skyline.js`).
     # 공장값은 시안에서 고른 값이다.
     Spec("stagemap.base_days", "stagemap", "기준을 세는 기간",

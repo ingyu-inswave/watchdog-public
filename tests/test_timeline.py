@@ -327,7 +327,7 @@ def test_fourteen_are_drawn_outside_the_fold_and_marked_by_width():
     head, mid = _split(h)
     assert _logs(head) == ids[:-15:-1] and _marks(head) == [0] * 3 + [1] * 3 + [2] * 8
     assert _logs(mid) == ids[-15::-1] and _marks(mid) == [0] * 6                       # 접이 안에는 표지가 없다
-    assert _left(h) == {3: 17, 6: 14, 14: 6} and "건 · 10-13 09:00 부터" in mid
+    assert _left(h) == {3: 17, 6: 14, 14: 6} and f"건 · {ui.fmt_dt(T + '09:00:00')} 부터" in mid   # 해가 바뀌면 연도가 붙는다
     tag = re.search(r'<details class="ifo tlmore"[^>]*>', h).group(0)
     assert 'data-keep-tab="tlmore"' in tag and " open" not in tag and 'data-none=""' in tag
     assert 'data-keep="tlmore"' in tag and "data-fresh-ok" in tag    # 폼 제출 뒤 자리, 펴 둔 채 자동 갱신

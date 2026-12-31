@@ -6,7 +6,9 @@
 읽기 재료는 `updateinfo` 를 갈아 끼워 정하고, 망·git 에 닿는 자리는 넘어지게 둔다. 상태 폴더·배포 자리는 임시 자리다.
 
 「지금 업데이트」(이슈 #20311): 단추는 판단 8 자리이고 실행 전 검사가 빈 글일 때만 선다(검사는 `box["why"]` 로 갈아 끼운다). 진행·실패·
-성공 꼬리는 임시 상태 폴더에 진짜 실행 기록(`updaterun.new_run`·`update`)을 써서 잰다. 확인 창 = hard op 확인 폼(판단 59)."""
+성공 꼬리는 임시 상태 폴더에 진짜 실행 기록(`updaterun.new_run`·`update`)을 써서 잰다. 확인 창 = hard op 확인 폼(판단 59).
+저절로 깔기 한 줄(`autoupdate.line`)과 「설치 기록」(`updaterun.history`)은 이슈 #20877 이다."""
+import datetime
 import json
 import re
 import urllib.parse
@@ -15,9 +17,11 @@ import time
 
 import pytest
 
+import autoupdate
 import config
 import console
 import deploymark
+import settings_page
 import ui
 import update_page
 import updateinfo
@@ -453,6 +457,14 @@ def test_failed_partial_and_empty_why(author):
     assert "설치가 중간에 멈췄다 — 사본 일부가 바뀌었을 수 있다. 다시 시도하면 처음부터 맞춘다" in h.group(2)
 
 
+def test_auto_run_that_lost_the_deploy_lock_has_no_fail_head(author):
+    rec = _rec(state="failed", step=1, still="same", why="다른 배포가 돌고 있다")
+    updaterun.update(rec["id"], cause=updaterun.LOCK)                      # 사람이 누른 것 — 까닭을 보인다
+    assert _h1(update_page.render_page(TOKEN)).group(1) == "업데이트 실패 — 받기 단계에서 멈췄다"
+    updaterun.update(rec["id"], by=updaterun.AUTO)                         # 저절로 띄운 것 — 실패가 아니다(이슈 #20877)
+    assert not _h1(update_page.render_page(TOKEN)).group(1).startswith("업데이트 실패")
+
+
 def test_failed_hidden_after_a_later_deploy(author):
     _rec(state="failed", step=2, still="same", ended="2026-12-11T10:00:00+09:00")     # 배포 표(13:26)가 더 뒤
     assert _h1(update_page.render_page(TOKEN)).group(1).startswith("배포 전 2건")
@@ -867,7 +879,8 @@ def test_mismatch_failure_goes_to_the_mismatch_scene(team):
     assert _btns(html, "up-acts") == [CHECK, "알릴 글 복사"] and "다시 시도" not in _body(html)
     team["st"] = _team_st()                                                       # 관리자가 고친 뒤 — 여느 새 버전이다
     html = update_page.render_page(TOKEN)
-    assert _btns(html, "up-acts") == [CHECK, GO] and "단계에서 멈췄다" not in _body(html)
+    head = _body(html).replace(_runs_box(html).group(0), "")                       # 「설치 기록」은 지난 실패를 남긴다(#20877)
+    assert _btns(html, "up-acts") == [CHECK, GO] and "단계에서 멈췄다" not in head
     assert rec["cause"] == "mismatch"
 
 
@@ -961,3 +974,101 @@ def test_newer_public_counts_by_number_past_the_history_window():
     assert update_page._newer_public(v(10, 40)) == (30, 30)
     assert update_page._newer_public(v(38, 40)) == (2, 2)
     assert update_page._newer_public(v(40, 40)) == (0, 0)
+
+
+# ── 저절로 깔기 한 줄과 설치 기록(이슈 #20877) ────────────────────────────
+
+def _auto_line(html):
+    return re.search(r'<p class="up-auto [^"]*">.*?</p>', html, re.S)
+
+
+def _runs_box(html):
+    return re.search(r'<h2 class="up-h2">설치 기록</h2><div class="up-al">.*?</div></div>', html, re.S)
+
+
+def _runs_rows(html):
+    box = _runs_box(html)
+    return [re.sub(r"<[^>]+>", "|", re.sub(r'<span class="msr[^>]*>[^<]*</span>', "", r))
+            for r in re.findall(r'<div class="up-ar">(.*?)</div>', box.group(0), re.S)] if box else []
+
+
+def _done_at(n, frm, to, ended, **fields):
+    """끝난 실행 기록 하나 — `n` 이 클수록 새것이다."""
+    now = 1_790_000_000 + n * 1000
+    rec = updaterun.new_run("public", frm, to, fields.pop("issues", None), now=now)
+    return updaterun.update(rec["id"], **{"state": "done", "step": 4, "ended": ended, **fields})
+
+
+def _local(iso):
+    return datetime.datetime.fromisoformat(iso).astimezone().strftime("%m-%d %H:%M")
+
+
+def test_collect_carries_auto_line_and_runs(public, monkeypatch):
+    got = ("저절로 깔기 켜짐", "03:00~05:00", "check_circle", "up-k-ok")
+    monkeypatch.setattr(autoupdate, "line", lambda conn, st, now=None: got)
+    monkeypatch.setattr(updaterun, "history", lambda *a, **k: [{"id": "x"}])
+    v = update_page.collect(None)
+    assert v["auto"] == got and v["runs"] == [{"id": "x"}]
+
+    def boom(*a, **k):
+        raise RuntimeError("못 읽음")
+    monkeypatch.setattr(autoupdate, "line", boom)
+    monkeypatch.setattr(updaterun, "history", boom)
+    v = update_page.collect(None)
+    assert v["auto"] is None and v["runs"] == []
+
+
+def test_public_auto_line_off_leads_to_the_settings_group(public):
+    html = update_page.render_page(TOKEN)
+    line = _auto_line(html)
+    assert line.group(0).startswith('<p class="up-auto up-k-wait">')
+    assert "cloud_off" in line.group(0)
+    assert "<b>저절로 깔기 꺼짐</b> · 설정에서 켠다" in line.group(0)
+    assert 'href="/settings#sec-g-update">설정</a>' in line.group(0)
+    assert html.index('data-up-head') < line.start() < html.index('<table class="up-vt">')   # 머리 아래 한 줄
+    assert 'id="sec-g-update"' in settings_page.render_page(TOKEN)                           # 링크가 닿는 자리
+
+
+def test_auto_line_without_a_tail_has_no_dot_and_escapes(public, monkeypatch):
+    monkeypatch.setattr(autoupdate, "line",
+                        lambda conn, st, now=None: ("r82 는 <01-01> 에 저절로 깐다", "", "check_circle", "up-k-ok"))
+    line = _auto_line(update_page.render_page(TOKEN)).group(0)
+    assert "<b>r82 는 &lt;01-01&gt; 에 저절로 깐다</b></span>" in line and " · " not in line
+
+
+def test_auto_line_is_hidden_while_an_update_runs(public, monkeypatch):
+    monkeypatch.setattr(update_page, "_deploying", lambda: True)
+    assert not _auto_line(update_page.render_page(TOKEN))
+
+
+def test_author_has_no_auto_line(author):
+    assert not _auto_line(update_page.render_page(TOKEN))
+
+
+def test_install_runs_section(public):
+    assert not _runs_box(update_page.render_page(TOKEN))                            # 기록이 없으면 절이 없다
+    _done_at(1, "r7", "r8", "2026-12-20T18:02:00+09:00")
+    _done_at(2, "r8", "r9", "2026-12-24T03:10:00+09:00", state="failed", step=2, by="auto",
+             why="OSError: [Errno 28] No space left on device")
+    _done_at(3, "r9", "r10", "2026-12-27T13:20:00+09:00", state="failed", step=1, by="auto", cause="lock",
+             why="다른 배포가 돌고 있다")
+    _done_at(4, "r10", "r13", "2027-01-01T03:05:00+09:00", by="auto", issues=24)
+    html = update_page.render_page(TOKEN)
+    rows = [[c for c in r.split("|") if c.strip()] for r in _runs_rows(html)]
+    assert rows == [
+        [_local("2027-01-01T03:05:00+09:00"), "r10 → r13", "저절로", "끝남", "이슈 24건"],
+        [_local("2026-12-27T13:20:00+09:00"), "r9 → r10", "저절로", "물러남", "다른 배포가 돌고 있었다"],
+        [_local("2026-12-24T03:10:00+09:00"), "r8 → r9", "저절로", "실패", "설치 단계에서 멈췄다 · 디스크가 가득 찼다 — 자리를 비운다"],
+        [_local("2026-12-20T18:02:00+09:00"), "r7 → r8", "직접", "끝남"]]
+    # 버전 표와 「업데이트 기준」 아래, 업데이트 기록 위
+    assert html.index('<table class="up-vt">') < html.index("업데이트 기준</h2>") < html.index("설치 기록</h2>") \
+        < html.index("업데이트 기록 <span")
+
+
+def test_install_runs_escape_the_reason_and_show_on_author_too(author):
+    rec = _rec(state="failed", step=3, why="bad <script> here")
+    html = update_page.render_page(TOKEN)
+    box = _runs_box(html).group(0)
+    assert "다시 켜기 단계에서 멈췄다 · bad &lt;script&gt; here" in box and "<script>" not in box
+    assert rec["from"] in box and "직접" in box
+    assert html.index("설치 기록</h2>") < html.index("업데이트 기록 <span")

@@ -3261,6 +3261,9 @@ SEESEC_JS = _web("seesec.js")
 # 쓰던 글을 이 기기에 남긴다(이슈 #20683) — `form[data-draft]` 를 기기 저장소에 적고 되살리는 `window.wdKeep`. 판과 시트, 새로 받기,
 # 셸의 묻는 셈이 읽으니 셸 번들에 싣는다. 처음 값과 달라졌나의 규칙도 여기 있고 `FRESH_JS` 가 부른다.
 KEEP_JS = _web("keep.js")
+# 글 쓰는 중 신호(이슈 #20877, `window.wdTyping`) — 새 버전을 저절로 까는 일이 치는 사람 앞에서 콘솔을 다시 켜지 않게 한다. 셸 번들에 싣고,
+# 번들을 안 싣는 셸 문서 둘(`desk`·`stageshell`)과 공유 화면(`share_page`)은 `TYPING_JS_URL` 로 따로 싣는다. 주소는 `window.WD_BASE` 를 읽어 `_web` 이다.
+TYPING_JS = _web("typing.js")
 
 # 늘 실리는 키 바탕(이슈 #2345 판단 26·27·28) — 행 모집단·Esc 복귀·거르기 칸 ↓/Enter·`a.kjump`·키 글자 읽기·Shift 두 번.
 # 단축키를 꺼도 남아야 하므로 켬일 때만 실리는 키 자산(KEYS_JS)이 아니라 셸 번들 **끝 쪽**(뒤는 Ctrl+K 의 PALETTE_JS 하나)에
@@ -3308,7 +3311,7 @@ MARK_KEEPER_PART = f"window.wdBakeUrl={json.dumps(BAKE_JS_URL)};\n" + MARK_KEEPE
 NEWISSUE_JS_URL = _register_asset("newissue", "js", _JS_CTYPE, NEWISSUE_JS)
 NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n" + NEWDRAFT_JS
 
-SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SECRETGATE_JS, SCROLL_KEEP_JS, KEEP_JS, FRAG_JS, SEESEC_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
+SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SECRETGATE_JS, SCROLL_KEEP_JS, KEEP_JS, TYPING_JS, FRAG_JS, SEESEC_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
                   BACKLAYER_JS, FAB_JS, FABLOAD_JS, LOADSTRIP_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_STORE_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
                   PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, APPBRIDGE_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, NAVPICK_JS, NAVVIEWS_JS, PHONESLOT_JS, FINDPRESS_JS, STAGEBACK_JS, FRESH_JS)
@@ -3446,6 +3449,7 @@ SECWIN_JS_URL = _register_asset("secwin", "js", _JS_CTYPE, SECWIN_JS)
 SECRETGATE_JS_URL = _register_asset("secretgate", "js", _JS_CTYPE, SECRETGATE_JS)
 # 쓰던 글을 남기는 조각(이슈 #20683) — 셸 번들이 없는데 새 이슈 창이 뜨는 문서 둘(`desk`·`share_page`)이 싣는다
 KEEP_JS_URL = _register_asset("keep", "js", _JS_CTYPE, KEEP_JS)
+TYPING_JS_URL = _register_asset("typing", "js", _JS_CTYPE, TYPING_JS)             # 셸 번들을 안 싣는 셸 문서 둘(`stageshell`·`desk`)과 공유 화면이 싣는다(이슈 #20877)
 NAVPICK_JS_URL = _register_asset("navpick", "js", _JS_CTYPE, NAVPICK_JS)            # 단계 껍데기 문서(`stageshell`)가 싣는다
 NAVVIEWS_JS_URL = _register_asset("navviews", "js", _JS_CTYPE, NAVVIEWS_JS)         # 단계 껍데기 문서(`stageshell`)가 싣는다
 FINDPRESS_JS_URL = _register_asset("findpress", "js", _JS_CTYPE, FINDPRESS_JS)      # 단계 껍데기 문서(`stageshell`)가 싣는다
@@ -4557,6 +4561,8 @@ IDVALS_JS = _web("idvals.js")
 # 이슈 상세의 떠 있는 메뉴 「이 화면」 칸(이슈 #20111 판 4 결정 47) — 지금 할 일 칸이 머리 줄을 따라가고, 칸으로 누른 고정은 그 자리에서
 # 보내 아래 알림 줄에 되돌리기를 세운다. 그 화면에만 인라인으로 싣고 주소는 폼에서 읽어 `_web` 이다.
 IDACTS_JS = _web("idacts.js")
+# 이 일 지켜보기(이슈 #20791) — 머리 단추와 더 보기 줄의 누름, 켜짐 줄 다시 묻기, 못 켜는 까닭의 창. 대화 면 ⋮ 메뉴(web/talkmenu.js)가 창을 함께 쓴다
+LIVEWATCH_JS = _web("livewatch.js")
 # 기술지원 시작(`/field`, 이슈 #20028 판 2) — `fieldstart.render_page` 가 그 화면에만 싣는다. 스크립트는 쪽이 실은 JSON(`data-fd-data`)만
 # 읽고 주소를 만들지 않아 둘 다 `_web` 이다. CSS 는 조수 시작(`secretary.render_page`)도 싣는다.
 FIELD_CSS = _web("field.css")

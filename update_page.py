@@ -27,6 +27,10 @@
 
 손잡이: 기록 뿌리 `data-up-log`, 묶음 `details[data-up-g]`, 줄 `.up-row`(`data-i` 이슈 번호 · `data-shas` 머지 sha 앞 8자들),
 판정 재료 `<script type="application/json" data-up-verdict>`(`{"i": {번호: html}, "s": {sha8: html}}`), 빈 거르기 줄 `[data-up-miss]`.
+
+**저절로 깔기 한 줄과 「설치 기록」**(이슈 #20877, 시안 `specs/2026-12-31-auto-update-20877-mockups/index.html`). 한 줄의 글·아이콘·색은
+`autoupdate.line` 이 정하고(공개 설치만) 머리 아래에 「설정」 링크와 함께 선다. 도는 중에는 없다. 「설치 기록」은 `updaterun.history()` 를
+그대로 그리고 버전 표(공개 설치면 「업데이트 기준」) 아래, 업데이트 기록 위에 선다. 기록이 없으면 절이 없다.
 스크립트는 `web/update.js`, 꼴은 `web/update.css` 다.
 """
 import datetime as _dt
@@ -36,6 +40,7 @@ import shlex
 import sys
 import time
 
+import autoupdate
 import config
 import update_team
 import updateinfo
@@ -43,6 +48,7 @@ import updaterun
 import ui
 
 PATH = "/update"
+SETTINGS_PATH = "/settings#sec-g-update"     # 설정 화면의 「업데이트」 카드 — 저절로 깔기 세 칸
 CHECK_PATH = "/update/check"
 TITLE = "업데이트"
 HISTORY_MERGES = 1000        # (A) 기록에 싣는 최근 머지 수 상한 — 화면 한 장의 크기 막이(코드 상수)
@@ -256,6 +262,15 @@ def _publish_split(st, hist):
     return out
 
 
+def _or(fn, empty):
+    """곁들이는 재료(저절로 깔기 한 줄·설치 기록) 하나 — 못 읽으면 `empty` 다. 그것 때문에 화면 한 장이 지지 않는다."""
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001
+        print(f"[update] 곁들이는 재료를 못 읽었다: {type(e).__name__}: {e}", file=sys.stderr)
+        return empty
+
+
 def collect(conn):
     """화면 한 장의 재료 — 망에는 `cached_or_check` 만 닿는다."""
     updateinfo.cached_or_check(updateinfo.SCREEN_REASK_S)
@@ -287,6 +302,8 @@ def collect(conn):
         v["stay"] = bool(v["why"]) and v["base"] in update_team.STOPPED
     _draw_running_version(v)
     v["cmd"] = command(v)
+    v["auto"] = _or(lambda: autoupdate.line(conn, st), None)
+    v["runs"] = _or(updaterun.history, [])
     return v
 
 
@@ -322,9 +339,12 @@ def _rec_of_here(v):
 def _fail_shown(v):
     """실패 머리를 세우나(판단 12) — 마지막 실행 기록이 실패이고, 그 뒤 다른 배포가 버전을 바꾸지 않았다.
     (A) 배포 표 시각이 기록의 끝보다 뒤면 그 뒤 배포(머지 뒤 자동 배포·손 배포)가 끝난 것이라 걷는다. 「그대로다」였던 실패는 지금 버전이
-    기록의 출발 버전과 다르면 걷는다. 「중간에 멈췄다」는 지금 버전이 바뀌어 보여도 남긴다 — 틀린 안심을 주지 않는다(판단 61)."""
+    기록의 출발 버전과 다르면 걷는다. 「중간에 멈췄다」는 지금 버전이 바뀌어 보여도 남긴다 — 틀린 안심을 주지 않는다(판단 61).
+    저절로 띄운 것이 배포 락에 밀린 기록은 실패가 아니다(이슈 #20877) — 사람이 누른 것은 누른 사람이 답을 보게 그대로 세운다."""
     rec = _rec_of_here(v)
     if not rec or rec.get("state") != updaterun.FAILED or rec.get("cause") == MISMATCH:
+        return False
+    if rec.get("by") == updaterun.AUTO and rec.get("cause") == updaterun.LOCK:
         return False
     cur = v["st"].get("current") or {}
     if v["st"]["branch"] == updateinfo.AUTHOR and _later(cur.get("at"), rec.get("ended")):
@@ -969,6 +989,49 @@ def versions_html(v):
     return f'<h2 class="up-h2">버전</h2>{tbl}{lst}{gl}'
 
 
+# ── 저절로 깔기 한 줄과 설치 기록(이슈 #20877) ───────────────────────────
+
+def auto_html(v):
+    """머리 아래 한 줄 — 저절로 깔기가 언제 무엇을 하는지. 도는 중이면 머리가 말하므로 없다."""
+    if not v.get("auto") or _busy(v):
+        return ""
+    head, tail, icon, cls = v["auto"]
+    rest = f" · {ui.esc(tail)}" if tail else ""
+    return (f'<p class="up-auto {cls}"><span class="up-si">{ui.icon(icon)}</span>'
+            f'<span class="up-autot"><b>{ui.esc(head)}</b>{rest}</span>'
+            f'<a class="up-autol" href="{ui.url(SETTINGS_PATH)}">설정</a></p>')
+
+
+def _run_when(rec):
+    try:
+        return _dt.datetime.fromisoformat(rec.get("ended") or rec["started"]).astimezone().strftime("%m-%d %H:%M")
+    except (TypeError, ValueError, KeyError):
+        return ""
+
+
+def _run_row(v, rec):
+    """설치 기록 한 줄 — 시각 · 버전 · 저절로/직접 · 알약 · 덧붙는 글. 배포 락에 밀린 것은 실패가 아니라 「물러남」이다."""
+    if rec.get("cause") == updaterun.LOCK:
+        pill, note = _pill("wait", "물러남"), "다른 배포가 돌고 있었다"
+    elif rec.get("state") == updaterun.FAILED:
+        stopped = f"{updaterun.STEPS[_step(rec) - 1]} 단계에서 멈췄다"
+        pill, note = _pill("bad", "실패"), " · ".join(x for x in (stopped, _why_text(v, rec)) if x)
+    else:
+        n = rec.get("issues")
+        pill, note = _pill("ok", "끝남"), f"이슈 {n}건" if isinstance(n, int) and n > 0 else ""
+    who = "저절로" if rec.get("by") == updaterun.AUTO else "직접"
+    return (f'<div class="up-ar"><span class="up-num up-arat">{ui.esc(_run_when(rec))}</span>'
+            f'<span class="up-num up-arv">{ui.esc(rec.get("from") or "?")} → {ui.esc(rec.get("to") or "?")}</span>'
+            f'<span class="up-mu up-arh">{who}</span><span class="up-arp">{pill}</span>'
+            f'<span class="up-mu up-arw">{ui.esc(note)}</span></div>')
+
+
+def runs_html(v):
+    if not v.get("runs"):
+        return ""
+    return f'<h2 class="up-h2">설치 기록</h2><div class="up-al">{"".join(_run_row(v, r) for r in v["runs"])}</div>'
+
+
 # ── 업데이트 기록 ───────────────────────────────────────────────────────
 
 def _issue_href(v, issue, team):
@@ -1218,7 +1281,7 @@ def render_page(token="", q=None, conn=None):
             if own:
                 conn.close()
         basis = update_team.basis_html(v) if v["st"]["branch"] == updateinfo.PUBLIC else ""
-        body = head_html(v, token) + versions_html(v) + basis + log_html(v, fq)
+        body = head_html(v, token) + auto_html(v) + versions_html(v) + basis + runs_html(v) + log_html(v, fq)
         acts = head_acts(v)
     except Exception as e:  # noqa: BLE001 — 못 읽은 것은 화면이 말한다
         print(f"[update] 화면 재료를 못 읽었다: {type(e).__name__}: {e}", file=sys.stderr)

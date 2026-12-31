@@ -53,7 +53,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 
 실행은 `dispatch.py` 공유 코어를 **웹 콘솔 하나**가 **사용자 행동에만** 호출한다. 예외는 `batch.py` 하나이고(이슈 #68·#146),
 ① 무엇을 띄울지는 코드(`batch.CATALOG`)가 정하고 ② 화면에서 언제든 끄고 ③ 발사마다 `batch_run` 이력이 남는다 — 하나라도 빠지면
-「콘솔이 자동으로 뭘 했는지 아무도 모르는」 상태가 된다. 계정 자동 전환과 한도 깨우기도 같은 세 조건을 지킨다.
+「콘솔이 자동으로 뭘 했는지 아무도 모르는」 상태가 된다. 계정 자동 전환과 한도 깨우기, 새 버전 저절로 깔기(`autoupdate.py`)도 같은 세 조건을 지킨다.
 
 - 동작은 `ops` 허용 목록의 이름→명령으로만, token 은 `~/.watchdog/token`(URL 에 두지 않는다, 빈 토큰은 403). soft(relay 셋·보관 현황 지울 것 재기 `retention-plan`)는 즉시, hard(slot-down·계정 전환·update-now·보관 현황 지우기 `retention-clean`)는 확인 폼을 거친다.
 - 직접 주소(8097·8100)에는 등록한 기기만 여는 문이 있다(`devdoor`, 공장값 끔, 루프백 전용 관제소에는 없음, 끄기 `watchdog door close`) → [`docs/deploy.md`](docs/deploy.md) 「직접 주소의 문」.

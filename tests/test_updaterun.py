@@ -307,6 +307,87 @@ def test_prune_keeps_ten_newest_pairs():
     assert names == sorted([f"run-{i}.json" for i in ids[2:]] + [f"run-{i}.log" for i in ids[2:]])
 
 
+# ── 저절로 깔기가 쓰는 기록 칸과 읽기(이슈 #20877) ─────────────────────
+
+def _spawnable(dst, monkeypatch):
+    """`start` 가 검사를 지나 실행기를 띄우는 데까지 가는 자리 — 진짜 systemd-run 은 돌지 않는다."""
+    monkeypatch.setattr(updaterun, "precheck", lambda: "")
+    monkeypatch.setattr(updateinfo, "branch", lambda dst_=None: {"kind": "author", "team": False, "deploy_dir": str(dst)})
+    monkeypatch.setattr(updaterun, "targets", lambda kind: ("aaaaaaaa", "bbbbbbbb", 3, A_FROM, A_TO))
+    monkeypatch.setattr(updateinfo, "repo_path", lambda: "/repo")
+    monkeypatch.setattr(updaterun.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", ""))
+
+
+def test_start_by_auto_is_recorded(_iso, monkeypatch):
+    _spawnable(_iso, monkeypatch)
+    assert updaterun.start(by=updaterun.AUTO)[1] == 0
+    rec = updaterun.latest()
+    assert rec["by"] == "auto"
+    os.unlink(updaterun.json_path(rec["id"]))            # 같은 초의 둘째 기록은 「이미 돌고 있다」가 된다
+    assert updaterun.start()[1] == 0
+    assert "by" not in updaterun.latest()                # 사람이 누른 것에는 칸이 없다
+
+
+def _ended(state, age, **fields):
+    rec = updaterun.new_run("author", "a", "b", 0, now=time.time() - age)
+    return updaterun.update(rec["id"], state=state, ended="x", **fields)
+
+
+def test_lock_loss_marks_cause(_author, _iso):
+    run_id, _repo = _author
+    fake, calls = _exec([], 0)
+    rec = updaterun.run_steps(run_id, "author", executor=fake, lock=lambda: None, stamp=lambda: None, dst=str(_iso))
+    assert (rec["state"], rec["cause"], rec["why"]) == ("failed", updaterun.LOCK, "다른 배포가 돌고 있다") and calls == []
+    assert updaterun.read(run_id)["cause"] == "lock"
+
+
+def test_last_failed_skips_lock_records(monkeypatch):
+    monkeypatch.setattr(updaterun, "_lock_held", lambda: False)
+    _ended("failed", 900, cause=updaterun.LOCK)
+    assert updaterun._last_failed() is False                       # 잠금 기록만
+    _ended("failed", 800)
+    _ended("failed", 700, cause=updaterun.LOCK)
+    assert updaterun._last_failed() is True                        # 실패 뒤의 잠금 기록 — 「다시 시도」가 살아 있다
+    _ended("done", 600)
+    _ended("failed", 500, cause=updaterun.LOCK)
+    assert updaterun._last_failed() is False
+
+
+def test_history_newest_first_without_running(monkeypatch):
+    monkeypatch.setattr(updaterun, "_lock_held", lambda: True)
+    assert updaterun.history() == []
+    now = time.time()
+    dead = updaterun.new_run("author", "a", "b", 0, now=now - 900)       # 끝을 못 적고 죽었다 — 뒤에 새 기록이 있다
+    done = _ended("done", 800)
+    failed = _ended("failed", 700)
+    updaterun.new_run("author", "a", "b", 0, now=now)                    # 도는 중
+    got = updaterun.history()
+    assert [r["id"] for r in got] == [failed["id"], done["id"], dead["id"]]
+    assert (got[-1]["state"], got[-1]["why"]) == ("failed", updaterun.DEAD_WHY)
+    assert [r["id"] for r in updaterun.history(1)] == [failed["id"]]
+
+
+def test_history_reads_dead_newest_record_as_failure(monkeypatch):
+    monkeypatch.setattr(updaterun, "_lock_held", lambda: False)
+    rec = updaterun.new_run("author", "a", "b", 0, now=time.time() - updaterun.START_GRACE_S - 5)
+    assert [(r["id"], r["state"]) for r in updaterun.history()] == [(rec["id"], "failed")]
+
+
+def test_fixed_why_says_pinned_and_ignores_the_deploy_lock(_iso, tmp_path, monkeypatch):
+    src = _git_repo(tmp_path / "clone")
+    _release(_iso, 10)
+    _install_json(tmp_path, src, 10)
+    (src / "bin").mkdir()
+    (src / "bin" / "update-run").write_text("#!/bin/sh\n")
+    monkeypatch.setattr(updaterun, "systemd_ok", lambda: True)
+    monkeypatch.setattr(updaterun, "_lock_held", lambda: True)
+    assert updaterun.fixed_why() == ""
+    assert updaterun.precheck() == "배포가 돌고 있다 — 끝난 뒤 다시 누른다"
+    _sh(src, "tag", "r10")
+    _sh(src, "checkout", "-q", "--detach", "r10")
+    assert updaterun.fixed_why() == "이 설치는 r10 에 고정돼 있다 — 고정을 풀려면 명령으로"
+
+
 def test_running_young_ended_and_old_records():
     now = time.time()
     rec = updaterun.new_run("author", "a", "b", 0, now=now)
@@ -702,6 +783,11 @@ def test_team_precheck_lets_a_takeable_version_through_and_ignores_the_pinned_he
     assert updaterun.precheck() == ""                                      # 공개 갈래였다면 「r1 에 고정」으로 막혔다
 
 
+def test_fixed_why_ignores_the_team_pinned_head(team):
+    _says(2)
+    assert updaterun.fixed_why() == ""
+
+
 @pytest.mark.parametrize("answer, why", [
     ((401, {"error": "bad_token"}, {}), "팀 연결이 끊겼다 — 포털에서 설치 명령을 새로 받는다"),
     ((200, {"login": "a", "install": None}, {"x-watchdog-server-version": "1.0"}), "팀 버전을 아직 모른다"),
@@ -897,6 +983,31 @@ def test_public_channel_run_still_pulls(_iso, tmp_path):
         fake, calls = _exec([], 128)
         out = updaterun.run_steps(rec["id"], "public", executor=fake, lock=_Lock, stamp=lambda: None, dst=str(_iso))
         assert calls[0][0][:4] == ["git", "-C", str(src), "pull"] and out["step"] == 1
+
+
+def test_auto_run_on_a_branch_without_the_release_stops_before_installing(_iso, tmp_path):
+    """클론이 다른 가지를 따르면 pull 은 0 인데 새 발행이 안 온다 — 저절로 띄운 것이 「끝남」이 되면 밤마다 되풀이한다."""
+    pub = _git_repo(tmp_path / "pub")
+    _tag_release(pub, 5)
+    _sh(pub, "branch", "mine")
+    _tag_release(pub, 7)
+    src = tmp_path / "clone"
+    _sh(tmp_path, "clone", "-q", "--branch", "mine", str(pub), str(src))
+    _release(_iso, 5)
+    _install_json(tmp_path, src, 5)
+    ran = []
+
+    def fake(argv, cwd, timeout, on_line):
+        ran.append(argv)
+        return updaterun.execute(argv, cwd, timeout, on_line) if argv[0] == "git" else 0
+    t = time.time()
+    rec = updaterun.new_run("public", "r5", "r7", None, frm_full=5, to_full=7, by=updaterun.AUTO, now=t)
+    out = updaterun.run_steps(rec["id"], "public", executor=fake, lock=_Lock, stamp=lambda: None, dst=str(_iso))
+    assert (out["state"], out["step"], out["still"]) == ("failed", 1, "same") and [a[0] for a in ran] == ["git"]
+    assert out["why"] == "클론에 r7 이 없다 — 받은 것이 r5 다" and (out["to"], out["to_full"]) == ("r7", 7)      # 목표가 남아야 그 버전을 막는다
+    hand = updaterun.new_run("public", "r5", "r7", None, frm_full=5, to_full=7, now=t + 5)
+    out = updaterun.run_steps(hand["id"], "public", executor=fake, lock=_Lock, stamp=lambda: None, dst=str(_iso))
+    assert out["state"] == "done" and out["to"] == "r5"             # 사람이 같은 버전을 다시 까는 길은 그대로다
 
 
 # ── 팀 서버가 안 닿아도 마지막으로 안 팀 버전을 받을 수 있다(결정 2, 장면 `srvoff-new`) ─────────────

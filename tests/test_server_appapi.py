@@ -28,8 +28,9 @@ class FakeSender:
     def ready(self):
         return self.is_ready
 
-    def send(self, addr, data, *, high, ttl=86400):
+    def send(self, addr, data, *, high, **kept):
         self.calls.append((addr, dict(data), high))
+        self.kept = kept
         if self.fail:
             raise fcm.FcmError(self.fail)
 
@@ -384,13 +385,20 @@ def test_eleventh_permit_turns_off_the_oldest(run):
     assert run.send(other)[0] == 200 and run.send(permits[1])[0] == 200
 
 
+def test_ttl_and_fold_are_handed_on(run):
+    permit = run.permit()
+    assert run.send(permit)[0] == 200 and run.fake.kept == {}
+    assert run.send(permit, ttl=3600, fold="wd-watch-0123")[0] == 200 and run.fake.kept == {"ttl": 3600, "fold": "wd-watch-0123"}
+
+
 def test_shapes(run):
     permit = run.permit()
     big = {"permit": permit, "c": C, "s": "A" * 9000}
     assert run.req("POST", "/api/app/send", big)[0] == 413
     assert run.req("POST", "/api/app/permit/off", raw=b"x" * 9000)[0] == 413
     for patch in ({"c": "xyz"}, {"c": C + "0"}, {"c": None}, {"s": ""}, {"s": "A" * 4001}, {"s": "not base64!"},
-                  {"high": "yes"}, {"permit": 5}):
+                  {"high": "yes"}, {"permit": 5}, {"ttl": "60"}, {"ttl": True}, {"ttl": 0}, {"ttl": 86401}, {"fold": ""}, {"fold": 3},
+                  {"fold": "a" * 33}, {"fold": "wd.watch"}):
         code, out = run.send(permit, **patch)
         assert (code, out["error"]) == (400, "bad_request"), patch
     assert run.send(permit, s="A" * 4000)[0] == 200

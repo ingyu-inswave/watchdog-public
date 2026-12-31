@@ -938,8 +938,8 @@ def test_more_menu_has_three_groups_in_order(monkeypatch):
     end = page.index("</header>")
     assert page[end:].startswith('</header><div class="tk-menu" id="tk-menu" role="menu"')
     m = _menu(page)
-    assert re.findall(r'data-act="([a-z-]+)"', m) == ["pin", "model", "relaunch", "relay-now", "tl-open", "find", "sheet", "viewset", "newwin", "tl-open",
-                                                       "kill"]       # 새 세션으로 넘어가기(이슈 #20300)는 다시 띄우기 바로 뒤
+    assert re.findall(r'data-act="([a-z-]+)"', m) == ["pin", "watch", "model", "relaunch", "relay-now", "tl-open", "find", "sheet", "viewset", "newwin",
+                                                       "tl-open", "kill"]       # 지켜보기(이슈 #20791)는 고정, 새 세션으로 넘어가기(이슈 #20300)는 다시 띄우기 바로 뒤
     # 넓은 창은 둘째 묶음을 숨기고 그 끝의 「화면 보내기」만 세운다 — 제 가름줄을 따로 든다(#20110)
     assert m.count("<hr ") == 3 and m.index("data-dec-next") < m.index('class="tk-mi tk-mg2"') < m.index('class="tk-mgd"') < m.index('class="tk-mg3"')
     for ic in ("push_pin", "memory", "play_circle", "info", "forum", "find_in_page", "swap_horiz", "tune", "stop_circle"):

@@ -196,6 +196,9 @@ def test_send_request(env):
     req = env.fake.seen[1]
     assert req.full_url == wppush.SEND_URL + "a%2F..%2Fb%3Fc%23d"
     assert req.get_header("Urgency") == "normal" and req.get_header("Ttl") == "60"
+    assert "topic" not in head and req.get_header("Topic") is None
+    env.sender.send("wp:a", DATA, high=True, fold="wd-watch-0123")
+    assert env.fake.seen[2].get_header("Topic") == "wd-watch-0123"
 
 
 def test_send_timeout_is_one_budget(env):

@@ -502,8 +502,8 @@ def test_seen_keeps_latest_per_tag(conn):
 
 
 def test_seen_validates(conn):
-    good = ["n5", "i5", "wd.dec.7", "wd.talk.7", "wd.chat.7", "wd.acct"]
-    bad = ["x5", "n", "n5x", "wd.dec.", "wd.foo.7", "wd.acct.1", "N5", "n5\n", "", "../n5"]
+    good = ["n5", "i5", "wd.dec.7", "wd.talk.7", "wd.chat.7", "wd.acct", "wd.watch"]
+    bad = ["x5", "n", "n5x", "wd.dec.", "wd.foo.7", "wd.acct.1", "wd.watch.1", "N5", "n5\n", "", "../n5"]
     items = [{"tag": t, "how": "click", "at": _at(-1)} for t in good + bad]
     items += [{"tag": "n9", "how": "swipe", "at": _at(-1)}, {"tag": "n9", "how": "click", "at": "어제"},
               {"tag": "n9", "how": "click"}, "n9", {"tag": 5, "how": "click", "at": _at(-1)}]

@@ -30,6 +30,7 @@ NUMBER_KEYS = {"launch.ctx_max", "launch.spawn_ctx_max", "launch.spawn_cap", "la
                "tmpsweep.pytest_hours", "tmpsweep.days", "tmpsweep.pressure_pct", "tmpsweep.pressure_days",   # 임시 폴더 정리(이슈 #20354)
                "sweep.wait_hours",                   # 배경 명령을 기다려 주는 시간(이슈 #20818)
                "update.check_every",                 # 새 버전 확인 간격(이슈 #20310)
+               "update.auto_hours",                  # 저절로 깔기 시간대 길이(이슈 #20877)
                "stagemap.base_days", "stagemap.base_pct",   # 이슈 스카이라인 기준선(이슈 #20328 판 2)
                "stagemap.window_h", "stagemap.replay_s", "stagemap.age_step_min",      # 다시 보기·전광판 순환(판 3)
                "stagemap.wall_now_s", "stagemap.wall_replay_s", "mark.quiet", "pc.busy_load",

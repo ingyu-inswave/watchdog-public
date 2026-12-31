@@ -5,11 +5,11 @@
 `check_latest_slot` 감싸기와 같은 이유). 실패 줄은 `run` 이 한 줄 찍고 러너는 다시 찍지 않는다.
 
 `main` 의 순서: ① 켠 플러그인의 화면 밖 자리 적재(`HEADLESS`, 실패는 한 줄로 삼킨다) ② 플러그인
-tick(등록 순) ③ 핵심 열셋 — 작업자마다의 다리 맞추기(`pclink.tend`, 작업자가 없으면 DB 도 안 연다) → 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료, 보관 측정 신선도, 등록한 PC 의 `pc_up`·`pc_busy` 를 `pcs.json` 에서 읽어 재고 같은 관찰 두 번을 세는 `_streak` 키를 상태 파일에 두고, 규칙 화면의 고칠 것을 몫마다 알리는 `rules_round` 가 `run` 안 끝자리에 선다 — 점검 줄에는 싣지 않는다) → 세션 막힘·종료
+tick(등록 순) ③ 핵심 열넷 — 작업자마다의 다리 맞추기(`pclink.tend`, 작업자가 없으면 DB 도 안 연다) → 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료, 보관 측정 신선도, 등록한 PC 의 `pc_up`·`pc_busy` 를 `pcs.json` 에서 읽어 재고 같은 관찰 두 번을 세는 `_streak` 키를 상태 파일에 두고, 규칙 화면의 고칠 것을 몫마다 알리는 `rules_round` 가 `run` 안 끝자리에 선다 — 점검 줄에는 싣지 않는다) → 세션 막힘·종료
 (`check_agents`) → 막힌 자동 수리와 배치 세션(`check_repairs`) → 해소된 폰 알림 거두기(`retract.sweep`) → 답 없는 권한 요청 다시 알리기(`check_perm_asks`) → 대화의 폰 알림(`check_plain_chats`) →
 일 끝남 그물(`workspan.sweep`, 닫기 처리기 밖에서 닫힌 이슈) → 조용시간
 digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 이슈가 된 대화 알리기(`tell_promoted`) → 멈춘 조각 감시 → 조정 사건 찌르기 → 새 버전 확인(`update_check` —
-`updateinfo.tick_check`, 공개 설치에서 설정 간격이 지났을 때만 공개 저장소에 닿는다, 이슈 #20310) → 음성 메시지 소리 정리(`voice_prune`, 하루 한 번, 이슈 #20346) → 세션을 그만 받게 하는 PC 밀기(`pcleave.tend`, 그런 PC 가 없으면 DB 도 안 연다, 이슈 #20676). 열셋은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
+`updateinfo.tick_check`, 공개 설치에서 설정 간격이 지났을 때만 공개 저장소에 닿는다, 이슈 #20310) → 음성 메시지 소리 정리(`voice_prune`, 하루 한 번, 이슈 #20346) → 세션을 그만 받게 하는 PC 밀기(`pcleave.tend`, 그런 PC 가 없으면 DB 도 안 연다, 이슈 #20676) → 새 버전 저절로 깔기(`autoupdate.tick`, 공개 설치에서 켜 둔 시간대에만 띄운다, 이슈 #20877). 열넷은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
 배달된다. 새 버전 확인은 점검 뒤에 선다 — fetch 가 20초까지 걸려도 앞의 점검을 늦추지 않는다(그 뒤는 급할 것 없는 소리 정리와, 한 걸음이 몇 분까지 걸리는 PC 빼기다).
 
 timer 는 이 파일을 `__main__` 으로 돈다. 등록부가 `import tick` 으로 일을 넣으므로 같은 모듈을
@@ -998,12 +998,19 @@ def main(now=None):
         pcmove.tend(tracker.connect, now)
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 끊긴 PC 의 이슈를 못 봤다: {type(e).__name__}: {e}", file=sys.stderr)
-    # 세션을 그만 받게 하는 PC(이슈 #20676) — 한 걸음이 몇 분까지 걸려 맨 뒤다.
+    # 세션을 그만 받게 하는 PC(이슈 #20676) — 한 걸음이 몇 분까지 걸려 뒤에 둔다.
     try:
         import pcleave
         pcleave.tend()
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 빼는 중인 PC 를 못 밀었다: {type(e).__name__}: {e}", file=sys.stderr)
+    # 새 버전 저절로 깔기(이슈 #20877) — 맨 끝이다. 도는 일이 없나를 잴 때 제 프로세스는 빼므로, 뒤에 일이 있으면 그 일이 설치와 겹친다.
+    # `autoupdate.tick` 도 던지지 않지만 싣기 실패를 따로 가둔다.
+    try:
+        import autoupdate
+        autoupdate.tick(now)
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 새 버전 저절로 깔기 실패: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

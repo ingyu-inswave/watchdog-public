@@ -24,6 +24,13 @@
 /* 폰의 CSS 시트(셸 시트가 없는 문서)에도 다 선다 — 폰의 꼬리 줄은 프로젝트와 담당 팀원을 못 고친다(`web/idvals.css`, 같은 질의) */
 @media (max-width:1179px) and (pointer:coarse){#iset:target .kvr-dup{display:block}}
 
+/* 이 일 지켜보기의 켜짐 줄(이슈 #20791, `livewatch_view.line_html`) — 켜진 동안만 서는 글 한 줄. 누르는 것은 옛 앱일 때의 링크뿐이다 */
+.lw-line{display:flex;align-items:flex-start;gap:8px;margin:8px 0 0;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.lw-line>.msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:calc(21px * var(--uz, 1));color:var(--accent)}
+.lw-line.warn>.msr,.lw-line.warn b{color:var(--warn)}
+.lw-line p{margin:0;min-width:0;color:var(--muted);font-variant-numeric:tabular-nums}
+.lw-line b{font-weight:600;color:var(--text)}
+
 /* 더 보기 — 단추 아래 오른쪽에 붙는 뜬 칸 */
 .id-more{position:relative;flex:none}
 .id-more>summary{display:flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:32px;min-height:32px;border-radius:8px;
@@ -49,6 +56,8 @@
 .id-msum{scroll-margin-top:96px}      /* 주소 조각으로 와도 ⋯ 단추가 위에 남는다 */
 .id-msin{padding:4px 8px 8px}
 .id-mnext{margin:0}
+.id-mwatch{display:none}      /* 칸에서 물러난 「이 일 지켜보기」 — 머리 단추가 걷힌 폰에만 선다 */
+@media (max-width:1179px) and (pointer:coarse){.id-mwatch:not([hidden]){display:block}}
 /* 옮기기 줄(이슈 #20259 판 C 판단 12) — 정보 줄 아래 끝, 오른쪽 흐린 덧글은 차례별 목록에서 설 자리 */
 .id-asker{margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
 .id-asker small{flex:0 1 auto;min-width:0;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--muted)}

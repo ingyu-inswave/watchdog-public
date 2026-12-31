@@ -76,6 +76,8 @@ import searchrecent  # noqa: E402 — 통합검색 사람별 기록(이슈 #1409
 import screensend  # noqa: E402 — 화면 보내기 창의 보낼 곳 목록(이슈 #20110, 읽기만)
 import fileview  # noqa: E402 — 저장소 밖 허용 자리 파일 보기 `/f/`(이슈 #1409 T7)
 import livediff  # noqa: E402
+import livewatch  # noqa: E402 — 이 일 지켜보기(이슈 #20791)
+import livewatch_view  # noqa: E402
 import malloctune  # noqa: E402 — 스레드별 C 메모리 구역 묶기(이슈 #2168)
 import mineadd  # noqa: E402 — 「내가 할 일」 한 줄 담기 쓰기(이슈 #20152 판 2)
 import made_view  # noqa: E402 — 이슈 화면 「만든 순」 보기(이슈 #2344 판 2)
@@ -239,6 +241,7 @@ import workspan  # noqa: E402 — 리포트 알림의 「일 아직」 한 줄(�
 import scope  # noqa: E402 — 보는 저장소 낱말과 쿠키(이슈 #20179 판 4)
 import scope_picker  # noqa: E402 — 보는 저장소 고르개 판 `/scope/picker`(이슈 #20179 판 4 작업 7)
 import viewing  # noqa: E402 — 대화 면을 보는 중 신호(이슈 #20173)
+import typingmark  # noqa: E402 — 글 쓰는 중 신호(이슈 #20877)
 import ui  # noqa: E402
 import verdict  # noqa: E402
 import view  # noqa: E402 — 보기 설정 뿌리 값(이슈 #20317)
@@ -695,6 +698,11 @@ def _stage_log():
     return stagelog.start_thread()
 
 
+def _live_watch():
+    """「이 일 지켜보기」 데몬 스레드(이슈 #20791). 지켜보는 이슈가 없으면 표 한 줄만 읽고 쉰다."""
+    return livewatch.start_thread()
+
+
 def _box_stat():
     """타워 수집기 데몬 스레드(이슈 #20109). 상태 표시줄이 읽을 CPU·메모리·온도·네트워크를 5초마다 메모리에 잰다."""
     return boxstat.start_thread()
@@ -1085,6 +1093,8 @@ def parse_issue_path(path):
                                         "said",
                                         # 이슈 #20731 — 상자가 독립 확인을 청한다(제 라우트가 받는다).
                                         "proof-ask",
+                                        # 이슈 #20791 — 이 일 지켜보기 켜기·끄기·되돌리기(POST)와 켜짐 줄(GET).
+                                        "watch",
                                         # 이슈 #20494 판 2 — 팀원 요청 카드 조각(GET)과 그 폼(POST, 사람 화면만 — 명령·세션 머리는 403).
                                         "ask-card", "ask-turn",
                                         # 이슈 #20494 판 3 — 답 초안 세션 띄우기(POST, 사람 화면만 — 명령·세션 머리는 403).
@@ -4101,6 +4111,7 @@ ISSUE_FORM_ACTIONS = {
     "summary": "handle_summary",              # 요약설명(이슈 #552)
     "seen": "handle_seen",                    # 다음 할 일 「봤음」(이슈 #1327 결정 28)
     "resv": "handle_resv",                    # 예약 걸기·변경·취소(이슈 #20018 판 4)
+    "watch": "handle_watch",                  # 이 일 지켜보기(이슈 #20791)
     "recheck": "handle_recheck",              # 다시 챙길 날 넣기·지우기·되돌리기(이슈 #20147)
     "asker": "handle_asker",                  # 누가 바랐나 옮기기(이슈 #20259)
     "lower": "handle_lower",                  # 이슈 낮추기 — 남는 CPU 로만(이슈 #20268)
@@ -4891,6 +4902,9 @@ _PB_OWN_SQL = (
     "SELECT project_id FROM issue_project WHERE issue_id=? ORDER BY 1",
     "SELECT milestone_id FROM issue_milestone WHERE issue_id=? ORDER BY 1",
     "SELECT * FROM team_ask WHERE issue_id=?", "SELECT op_id, state FROM team_pending WHERE issue_id=? ORDER BY 1",
+    # 이 일 지켜보기(이슈 #20791) — 폰에서 그만뒀거나 폰이 그렸다는 말이 온 것. 켜진 동안은 오늘 날짜도 든다(줄이 「내일 06:20까지」라고 말한다)
+    "SELECT id, state, until, sent_at<>'', CASE state WHEN 'on' THEN date('now','localtime') END FROM live_watch WHERE issue_id=? ORDER BY id DESC LIMIT 1",
+    "SELECT d.phone_id, d.watch_id, d.blocked FROM live_drawn d JOIN live_watch w ON w.id=d.watch_id WHERE w.issue_id=? AND w.state='on' ORDER BY 1",
 ) + customer_doors.OWN_SQL      # 머리의 고객 줄(이슈 #20796)
 
 
@@ -5072,7 +5086,7 @@ def _pb_keep_save(rows):
 # 모두 버려진다(이틀에 「봤다」 2,168번, 사람의 답 51번). 이슈 목록의 「봤음」 단추(`/issues/<번호>/seen`)는 사람이 누르고 행이 바뀌니 여기 없다.
 # 하나를 빠뜨려도 한 번 더 지을 뿐 옛 화면이 서지는 않는다. 「여기서 묻기」(`/here/ask`)는 답을 흘리는 몇 분 내내 처리 중이라 세면 그동안 아무 화면도
 # 먼저 못 나간다 — 문답은 그 판이 스스로 그리고 이 화면들에는 안 보인다
-_MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push|test/got|files/(?:beat|list|done))|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/(?:seen|draft(?:/(?:file|move))?)|/search/open"
+_MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push|watch|test/got|files/(?:beat|list|done))|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/(?:seen|draft(?:/(?:file|move))?)|/search/open"
                            r"|/keys/used|/here/ask|/thoughts/seen|/secret/check|/decisions/seen")
 
 
@@ -6211,6 +6225,12 @@ class Handler(BaseHTTPRequestHandler):
                 if out is None:
                     return
                 code, body = out
+            elif u.path == changes.PATH and q.get("typing") == ["1"]:
+                # 글 쓰는 중 신호(이슈 #20877) — 때 하나만 적고 빈 204. 치는 화면이 20초마다 보내서 감사 줄은 남기지 않는다
+                _REQ.logged = True
+                typingmark.mark()
+                self._send_bytes(204, b"", None, (("Cache-Control", "no-store"),))
+                return
             elif u.path == changes.PATH:
                 # 화면 신선도 긴 대기(이슈 #20004 설계 2.3). 토큰을 보지 않는다 — 변경 낱말과 이슈 번호만 나가고 본문은 안 나간다.
                 _REQ.move = changes.move_mark((q.get("move") or [""])[0])   # 재는 줄(이슈 #20060) — 꼬리는 `_log` 가 붙인다
@@ -7134,6 +7154,12 @@ class Handler(BaseHTTPRequestHandler):
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == "watch":
+                    # 이 일 지켜보기의 켜짐 줄(이슈 #20791) — 켜 둔 이슈 화면이 되풀이해 묻는다. 읽기만 하고 열람으로 세지 않는다.
+                    code, body = livewatch_view.fragment(iid)
+                    self._send_bytes(code, body.encode(), "application/json; charset=utf-8", (("Cache-Control", "no-store"),))
+                    _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
                     return
                 elif iid is not None and action == next_view.DIAG_ACTION:
                     # 진단 조각(이슈 #20018 판 3) — 이슈 목록의 시트와 판이 열릴 때 받는다. 읽기만 하고 열람으로 세지
@@ -12030,6 +12056,7 @@ def main():
     _box_stat()
     _issue_low()        # 낮춘 이슈 지키기(이슈 #20268) — 낮춘 이슈가 없으면 /proc 도 안 읽는다
     _stage_log()        # 단계 바뀜 기록(이슈 #20328) — 첫 회차에 표가 비었으면 지난 30일을 한 번 되살린다
+    _live_watch()       # 이 일 지켜보기(이슈 #20791) — 폰에 세운 이슈의 상태를 잰다
     _pc_sampler()       # 등록 PC 표본(이슈 #20228) — pcs.json 을 쓴다
     _line_pump()        # 무거운 시험 줄(이슈 #20701) — 표본 스레드 뒤
     _timerless()        # systemd 없는 자리에서만 타이머 유닛을 대신 돌린다(이슈 #20097)

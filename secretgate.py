@@ -60,7 +60,7 @@ ROUTES = (
     (SELF_WHY, "/issues/<id>/talk/draft /issues/<id>/talk/draft/file /issues/<id>/talk/draft/move"),
     ("글이 없는 길이다 — 번호, 차례, 켜고 끄기뿐이다",
      "/scope /code/seen/undo /code/seen/mark /code/fetch /team/sync /relay/on /relay/off /usage/clear /usage/pace"
-     " /notifications/read /notifications/pref /talk/slot /talk/drawer /issues/<id>/talk/seen /issues/<id>/talk/<op> /here/<id>/stop"
+     " /notifications/read /notifications/pref /talk/slot /talk/drawer /issues/<id>/talk/seen /issues/<id>/talk/<op> /issues/<id>/watch /here/<id>/stop"
       " /customers/<id>/* /proof-ask/<id> /issues/reorder /issues/pin-order /decisions/seen /repos/check /update/check /api/merge/<id>/bump /api/guard/* /api/coord/*"),
     # ── 여기부터 훑는다 ──
     ("",

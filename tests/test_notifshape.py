@@ -80,7 +80,7 @@ def test_place_of_table():
              "/notifications#n3": "알림함",
              "/meetings": "회의록", "/meetings#rec": "회의록", "/meetings/20261229-150000-a": "회의록", "/meetingsx": "관제소",
              "/retention": "보존", "/todos": "할 일", "/webpush": "웹 푸시",
-             "/team": "팀 연결", "/settings#relay-card": "설정", "/zzz": "관제소",
+             "/team": "팀 연결", "/settings#relay-card": "설정", "/update": "업데이트", "/zzz": "관제소",
              "/assist/meet": "지난번 이야기", "/assist/meet/ev1": "지난번 이야기", "/assist/meeting": "관제소"}
     for path, name in cases.items():
         assert ns.place_of(BASE + path, BASE) == name, path

@@ -293,7 +293,7 @@ def test_page_shows_only_the_notice_without_script(conn, full):
         ("noapp", ""), ("pick", " hidden"), ("refused", " hidden"), ("gone", " hidden"), ("sending", " hidden"), ("done", " hidden")]
     assert "관제소 앱에서 여는 화면이다" in html and "첫 화면으로" in html
     assert "<nav" not in html and 'class="drawer"' not in html and "panel-" not in html
-    for part in ("share", "secwin", "appbridge"):
+    for part in ("share", "secwin", "appbridge", "typing"):
         assert re.search(rf'<script src="/assets/{part}[^"]*\.js"', html), part
     assert "관제소 조수에 넣기" in html and html.count('<button type="button" class="sh-btn pri"') == 1
     assert [html.index(t) for t in ("진행 중인 기술지원", "최근 대화", "새로 시작")] == sorted(

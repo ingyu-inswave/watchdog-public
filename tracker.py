@@ -849,10 +849,12 @@ CREATE TABLE IF NOT EXISTS notification (
   send_error TEXT NOT NULL DEFAULT '',
   user_id INTEGER,
   cleared_at TEXT,
-  refs TEXT NOT NULL DEFAULT '');
+  refs TEXT NOT NULL DEFAULT '',
+  rang INTEGER NOT NULL DEFAULT 0);
 -- cleared_at(이슈 #2354) — 해소된 알림을 폰 알림판에서 거둔 때(`retract.sweep`). NULL = 아직 안 거뒀다.
 -- refs(이슈 #2355) — 발송 때 싣는 해소 판정 근거(JSON 객체 글, 비면 ''). `retract` 가 읽는다.
--- user_id·cleared_at·refs 가 send_error 뒤인 이유: 옛 DB 는 _MIGRATE_COLS 의 ALTER 가 끝에 붙이므로 새 DB 도 같은 순서로 둔다.
+-- rang(이슈 #20791) — 소리를 내는 방식(`sound`·`banner`)으로 간 행이면 1. `livewatch` 의 끝이 같은 소식을 또 울리지 않게 읽는다.
+-- user_id·cleared_at·refs·rang 이 send_error 뒤인 이유: 옛 DB 는 _MIGRATE_COLS 의 ALTER 가 끝에 붙이므로 새 DB 도 같은 순서로 둔다.
 CREATE INDEX IF NOT EXISTS idx_noti_at ON notification(at DESC);
 CREATE INDEX IF NOT EXISTS idx_noti_unread ON notification(read_at);
 CREATE INDEX IF NOT EXISTS idx_noti_dedup ON notification(dedup);
@@ -1444,6 +1446,20 @@ CREATE TABLE IF NOT EXISTS app_answer (
   id INTEGER PRIMARY KEY, did INTEGER NOT NULL, phone_id INTEGER NOT NULL, opt INTEGER NOT NULL DEFAULT 0,
   once TEXT NOT NULL, due REAL NOT NULL DEFAULT 0, state TEXT NOT NULL, created TEXT NOT NULL, UNIQUE (phone_id, once));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_app_answer_live ON app_answer(did) WHERE state IN ('hold','give');
+-- 이 일 지켜보기(이슈 #20791) — 켠 것마다 한 행, `on` 은 관제소에 하나다. 상태는 `on` 지켜보는 중·`done` 일이 끝남·`over` 시간이 다 됨·
+-- `off` 그만둠, `why` 는 그 까닭이다. `off` 는 `page` 화면에서 끔·`phone` 앱에서 끔·`swipe` 옛 앱에서 밀어 치움·`swap` 다른 이슈를 켬·`undo` 켠 것을
+-- 되돌림·`gone` 이슈가 지워짐, `over` 는 `time`, `done` 은 끝의 갈래(`landed`·`nomerge`·`handoff`·`dropped`, `livewatch._ENDS`)다. `prev` 는 밀어낸 행의 id
+-- (되돌리기로 되살린 행은 -1). `tries` 는 끝 글을 다시 보낸 횟수. 이 PC 에만 둔다. livewatch.py.
+CREATE TABLE IF NOT EXISTS live_watch (
+  id INTEGER PRIMARY KEY, issue_id INTEGER NOT NULL, began TEXT NOT NULL, until TEXT NOT NULL, state TEXT NOT NULL,
+  why TEXT NOT NULL DEFAULT '', ended TEXT NOT NULL DEFAULT '', prev INTEGER NOT NULL DEFAULT 0,
+  mood TEXT NOT NULL DEFAULT '', since TEXT NOT NULL DEFAULT '', step INTEGER NOT NULL DEFAULT 0,
+  sent_print TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL DEFAULT '', rang_at TEXT NOT NULL DEFAULT '',
+  tries INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_live_watch_on ON live_watch(state) WHERE state='on';
+-- 그 글을 폰이 어떻게 그렸나(이슈 #20791) — 폰마다 한 행. `bar` 는 막대까지 그림, `blocked` 는 폰이 알림 갈래를 막음.
+CREATE TABLE IF NOT EXISTS live_drawn (
+  phone_id INTEGER PRIMARY KEY, watch_id INTEGER, at TEXT, bar INTEGER, blocked INTEGER);
 -- 일반 대화(이슈 #20544) — 대화 행(`issue.kind='chat'`)만의 값: 보관·고정·읽음·이슈로 바꾼 때·못 띄움·기다리는 글·목록이 쓰는 마지막 답과 상태.
 -- 값과 동작은 plainchat.py. `nonce` 는 화면이 만든 열쇠라 같은 열쇠의 두 번째 만들기가 같은 번호를 받는다.
 CREATE TABLE IF NOT EXISTS plain_chat (
@@ -1969,6 +1985,8 @@ _MIGRATE_COLS = {
         # 해소 판정 근거(이슈 #2355) — 발송 때 `notify.emit*` 의 `refs` 가 JSON 객체 글로 적는다(비면 '').
         # `{"decisions": [...]}`(묶음 결정 알림)·`{"merge_request": id}`(머지 워커 알림). 옛 행은 빈 값 — 판정 없음.
         ("refs", "TEXT NOT NULL DEFAULT ''"),
+        # 소리를 내며 갔나(이슈 #20791). 옛 행은 0 — 모르면 안 울린 것으로 친다.
+        ("rang", "INTEGER NOT NULL DEFAULT 0"),
     ),
 }
 

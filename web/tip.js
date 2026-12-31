@@ -174,6 +174,11 @@ document.addEventListener('mouseover',function(e){
   var el=e.target.closest&&e.target.closest('[data-tip]');
   if(el&&!(e.relatedTarget&&el.contains(e.relatedTarget))){el.classList.remove('tipk');place(el);}   /* tipk — 글이 바뀌어 이제 이 길인 단추(머리 단추가 마킹을 끈 뒤) */
 },true);
+/* 마우스를 올려 둔 채 쪽을 새로 받았거나 단추의 글이 바뀌었다(web/livewatch.js) — 들어오는 이벤트가 없어 자리를 다시 잡는다. 안 잡으면 창 끝의
+   상자가 밖으로 나가 쪽이 옆으로 밀린다 */
+function again(){[].forEach.call(document.querySelectorAll('[data-tip]:hover,[data-tip]:focus-visible'),place);}
+window.wdTip={again:again};
+window.addEventListener('load',again);
 document.addEventListener('mouseout',function(e){if(kcur&&!e.relatedTarget)backToFocus();},true);
 document.addEventListener('focusin',function(e){tipTargets(e.target).forEach(place);});
 /* 키보드 포커스(:focus-visible)면 키 있는 툴팁도. 편집 토글 체크박스는 포커스 링이 선 라벨(shell.css `.edittog:focus-visible~.pane`)

@@ -88,8 +88,8 @@ def test_why_covers_exactly_the_asked_keys():
     sets = [keys for _name, _text, keys in fb.WHY]
     union = frozenset().union(*sets)
     assert union == set(teamset_notes.ASK)
-    assert sum(len(s) for s in sets) == len(union) == 56
-    assert [len(s) for s in sets] == [9, 3, 9, 17, 5, 9, 4]
+    assert sum(len(s) for s in sets) == len(union) == 57
+    assert [len(s) for s in sets] == [10, 3, 9, 17, 5, 9, 4]
 
 
 def test_why_texts():

@@ -9,6 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BACK = {
     "web/keys.js": 1,
     "web/launch.js": 1,
+    "web/livewatch.js": 1,
     "web/secretgate.js": 1,
     "web/sessionchat.js": 1,
     "plugins/dbbench/web/dbbench.js": 1,          # 창 넷이 한 함수 `showModal(d)` 로 뜬다
@@ -69,8 +70,8 @@ def test_talk_panels_keep_an_entry():
 
 
 def test_leaving_right_after_a_close_waits_for_the_entry():
-    """닫자마자 제출하는 띄우기 확인과 한 층 물러서는 DB 지우기는 `after` 로 간다 — 바로 가면 창의 되감기가 새 이동을 되돌린다."""
-    for f in ("web/launch.js", "plugins/dbbench/web/dbbench.js"):
+    """닫자마자 제출하는 띄우기 확인, 닫고 설정으로 가는 지켜보기 까닭 창, 한 층 물러서는 DB 지우기는 `after` 로 간다 — 바로 가면 창의 되감기가 새 이동을 되돌린다."""
+    for f in ("web/launch.js", "web/livewatch.js", "plugins/dbbench/web/dbbench.js"):
         assert "wdBack.after(" in _code(ROOT / f), f
 
 

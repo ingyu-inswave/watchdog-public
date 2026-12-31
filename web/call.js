@@ -350,8 +350,14 @@
     });
     /* 전화가 걸려 와 소리가 멎는 때 — 끝나면 스스로 잇는다 */
     beat(c);
+    here(c);
     c.ctx.onstatechange=function(){if(C===c&&!c.paused&&c.cid&&!hidden()&&c.ctx.state!=='running'&&c.ctx.state!=='closed')c.ctx.resume().catch(function(){});};
     return c;
+  }
+  /* 통화가 서 있는 동안 글 쓰는 중으로 알린다(이슈 #20877) — 새 버전을 저절로 까는 일이 통화를 끊지 않게. 20초 간격은 `wdTyping` 도 지킨다 */
+  function here(c){
+    if(window.wdTyping)window.wdTyping();
+    c.typing=setTimeout(function(){if(C===c)here(c);},20000);
   }
   function awake(c){
     if(!navigator.wakeLock||hidden())return;
@@ -397,7 +403,7 @@
   function bye(cid){gone=put('/call/act/'+cid,JSON.stringify({name:'end'}),8000,'application/json').then(json).then(function(){},function(){});}
   function shut(c,late){
     C=null;
-    [c.dog,c.dead,c.again,c.rest,c.nap,c.pulse,c.wait].forEach(function(t){clearTimeout(t);});
+    [c.dog,c.dead,c.again,c.rest,c.nap,c.pulse,c.wait,c.typing].forEach(function(t){clearTimeout(t);});
     if(c.ctl)c.ctl.abort();
     if(c.mic)c.mic.close();
     c.sound.close();c.ctx.onstatechange=null;

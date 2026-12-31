@@ -218,8 +218,9 @@ class Sender:
         return f"vapid t={jwt[1]}, k={public}"
 
     # --- 보내기 ---
-    def send(self, addr, data, *, high, ttl=86400, timeout=None):
-        """`data`(JSON 객체)를 `addr`(`wp:` 주소)로 보낸다. 실패는 모두 FcmError. `timeout` 은 이 부름 전체의 시한(초)이다."""
+    def send(self, addr, data, *, high, ttl=86400, fold="", timeout=None):
+        """`data`(JSON 객체)를 `addr`(`wp:` 주소)로 보낸다. 실패는 모두 FcmError. `timeout` 은 이 부름 전체의 시한(초)이다. `ttl` 과 `fold` 는
+        `fcm.Sender.send` 와 같은 뜻이고 여기서는 머리 `TTL` 과 `Topic` 이다."""
         end = None if timeout is None else time.monotonic() + timeout
         body = url = life = None
         try:
@@ -235,7 +236,7 @@ class Sender:
         try:
             req = urllib.request.Request(url, data=body, method="POST", headers={
                 "Authorization": auth, "TTL": life, "Urgency": "high" if high else "normal",
-                "Content-Type": "application/octet-stream"})
+                "Content-Type": "application/octet-stream", **({"Topic": fold} if fold else {})})
             with self._urlopen(req, timeout=wait) as r:
                 r.read()
             return

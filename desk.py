@@ -253,6 +253,8 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
             f'<link rel="stylesheet" href="{ui.addr(ui.DESK_CSS_URL)}">'
             f'{bar_css}{note_css}'
             # 표시줄 스크립트는 desk.js 뒤다 — `wdDesk.front()` 가 선 뒤에 뜬다
+            # 글 쓰는 중 신호(이슈 #20877) — 새 이슈 창과 통화가 이 문서에 선다. 통화는 실릴 때 앞 통화를 이어받으니 그보다 앞이다
+            f'<script src="{ui.addr(ui.TYPING_JS_URL)}"></script>'
             f'{ui.call_tag()}<script src="{ui.addr(ui.DESK_JS_URL)}"></script>{bar_js}<script src="{ui.addr(ui.HOLD_JS_URL)}"></script>'
             # 조수(이슈 #20111 판 3) — 상태·누름 공용 스크립트. 셸 문서에서는 누름이 조수 창을 여닫고, 칸 문서의 누름은 셸(`wdDesk.sec`)로 넘어온다
             f'<script src="{ui.addr(ui.SECRETARY_JS_URL)}"></script>'

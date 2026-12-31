@@ -17,7 +17,8 @@
 
 **망에 닿는 곳은 `check_now` 하나다**(3.2) — 공개 클론(`install.json` `src`)에서 `git fetch --tags --quiet origin` 을 20초 안에.
 (A)·모름 갈래에서는 망에 닿지 않는다. 화면과 상태 표시줄은 `check.json` 만 읽는다. 저절로 확인은 핵심 tick 일 `update_check`
-(`tick_check`)이 설정 `update.auto_check`·`update.check_every` 를 따라 한다 — 끄면 망에 전혀 닿지 않는다.
+(`tick_check`)이 설정 `update.auto_check`·`update.check_every` 를 따라 한다 — 끄면 저절로 닿는 것은
+저절로 깔기(`autoupdate`, 이슈 #20877)가 켜진 시간대의 확인뿐이다.
 팀 갈래의 확인은 공개 저장소에 앞서 팀 서버에 한 번 묻는다.
 「지금 업데이트」가 (B)에서 끝나면 실행기가 `note_installed` 로 `check.json` 을 받은 번호 이상으로 고쳐 쓴다(망 없이 로컬 태그, 이슈 #20428).
 

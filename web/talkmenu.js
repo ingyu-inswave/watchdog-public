@@ -191,6 +191,8 @@
       /* 한 건이고 이 이슈일 때만 되돌릴 수 있다(판정 14) — 호출 쪽이 `own: true`(풀린 하나가 이 이슈)를 알릴 때만 되돌리기가 선다 */
       case 'pin-off': return (d.n | 0) > 1 ? note('사슬의 고정 ' + d.n + '건을 풀었다.') : note('고정을 풀었다.', {undo: d.own === true});
       case 'pin-fail': return note((d.on ? '고정을' : '고정 해제를') + ' 못 했다 — 관제소에 닿지 않았다. 고정 상태는 그대로다.', {retry: true, bad: true});
+      case 'watch': return note(d.t + '.', {undo: d.undo});
+      case 'watch-fail': return note('지켜보기를 바꾸지 못했다 — 관제소에 닿지 않았다.', {retry: true, bad: true});
       case 'reserve': return note((d.clear ? '다음 회차도 ' : '다음 회차부터 ') + d.label + '.' + (d.n ? ' ' + d.n + '회차는 그대로다.' : ''), {undo: true});
       case 'set': return note(ro(d.label) + ' 바꿨다. ' + (d.fresh ? '1회차가 이 모델로 뜬다.' : '다음 글부터 이 모델이 답한다.')
         + (d.then ? ' 다음 회차는 ' + ro(d.then) + ' 뜬다.' : ''), {undo: true});
@@ -442,6 +444,36 @@
         } else if (o.undo) note(noteText('undo-fail', {t: j.error || (res.status ? 'HTTP ' + res.status : '관제소에 닿지 않았다')}));
         else if (!res.status || res.status >= 500) note(noteText('pin-fail', {on: on}), {retry: function(){ pin(on, o); }});
         else note(noteText('error', {t: j.error || 'HTTP ' + res.status}));
+      });
+    }
+
+    /* 이 일 지켜보기(이슈 #20791) — 이슈 화면의 단추와 같은 주소에 뜻(`act`)을 보낸다. 폰이 없어 못 켜면 까닭의 창(web/livewatch.js)이 선다 */
+    var looks = 0;
+    function eye(b, on){
+      b.setAttribute('aria-checked', String(on));
+      q1(b, '.msr').classList.toggle('msr--fill', on);
+      setText(q1(b, '.l'), window.wdWatch.NAME[on ? 1 : 0]);
+    }
+    /* 메뉴를 열 때마다 한 번 묻는다 — 폰에서 그만뒀거나 다른 화면에서 바꿨으면 줄이 옛것이다. 못 물었으면 있던 그대로다 */
+    function look(){
+      var b = q1(menu, '[data-act=watch]'), mine = ++looks;
+      if (!b || pinBusy || !window.fetch) return;
+      fetch(b.getAttribute('data-url'), {credentials: 'same-origin', cache: 'no-store'}).then(function(r){ return r.ok ? r.json() : null; })
+        .then(function(j){ if (mine === looks && !pinBusy && j && typeof j.on === 'boolean') eye(b, j.on); }, function(){});
+    }
+    if (window.MutationObserver) new MutationObserver(function(){ if (!menu.hidden) look(); }).observe(menu, {attributes: true, attributeFilter: ['hidden']});
+    function watch(b, act){
+      if (pinBusy) return;
+      pinBusy = true;
+      looks++;
+      api.post(b.getAttribute('data-url'), {act: act, fmt: 'json'}).then(function(res){
+        pinBusy = false;
+        var j = res.j || {};
+        if (typeof j.on === 'boolean') eye(b, j.on);
+        if (j.why) { window.wdWatch.why(j.why); return; }
+        if (res.status === 200) { buzz(); note(noteText('watch', {t: j.said, undo: j.undo}), {ms: 10000, undo: function(){ watch(b, 'undo'); }}); }
+        else if (!res.status || res.status >= 500) note(noteText('watch-fail'), {retry: function(){ watch(b, act); }});
+        else note(noteText('error', {t: j.said || 'HTTP ' + res.status}));
       });
     }
 
@@ -766,6 +798,7 @@
       if (!b || (root.contains && !root.contains(b))) return;
       var act = b.getAttribute('data-act');
       if (act === 'pin') { if (guard()) pin(d().pinned !== '1'); }
+      else if (act === 'watch') { if (guard()) watch(b, b.getAttribute('aria-checked') === 'true' ? 'off' : 'on'); }
       else if (act === 'relaunch') {
         var f = q1(menu, 'form.tk-launchf');
         if (!f || !guard()) return;

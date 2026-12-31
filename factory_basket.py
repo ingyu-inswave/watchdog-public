@@ -30,7 +30,7 @@ FILED_KEY = "factory.filed"
 WHY = (
     ("자동 실행", "담지 못한다 — 사람이 안 누른 일이 저절로 돈다", frozenset((
         "merge.auto", "steward.mode", "dispose.on", "launch.limit_wake", "launch.limit_wake_batch", "launch.team_auto",
-        "ask.draft_mode", "secretary.swap_at", "secretary.swap_idle"))),
+        "ask.draft_mode", "secretary.swap_at", "secretary.swap_idle", "update.auto_install"))),
     ("권한", "담지 못한다 — 세션이 묻지 않고 명령을 돌린다", frozenset((
         "launch.perm_mode", "launch.skip_perms", "launch.perm_answer"))),
     ("방향", "담지 못한다 — 세션이 승인 없이 어디까지 하는지 정한다", frozenset((

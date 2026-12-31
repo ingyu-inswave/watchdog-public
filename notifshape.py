@@ -50,6 +50,7 @@ PLACES = (
     (r"^/assist/meet(?:/|$)", "지난번 이야기"),
     (r"^/team(?:/|$)", "팀 연결"),
     (r"^/settings(?:/|$)", "설정"),
+    (r"^/update(?:/|$)", "업데이트"),
 )
 OTHER_PLACE = "관제소"
 LINK_PLACE = "링크"

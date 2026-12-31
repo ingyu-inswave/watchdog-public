@@ -57,6 +57,7 @@ import launch_answer   # 보통 결정 카드의 답으로 띄워도 되나(이�
 import launchmode   # 승인을 받는 방향의 「멈추는 자리」 절(이슈 #20611) — launch_answer, launchmode 는 issues 를 안 부른다
 import ledger
 import links
+import livewatch_view  # 이 일 지켜보기(이슈 #20791) — issues 는 함수 안에서만 부른다
 import merge_band  # 머지 진행 띠(이슈 #1328) — merge_band 는 issues 를 안 부른다
 import migrate    # 옮긴 안내 행·옮기지 않은 부모(이슈 #1165 A10) — migrate 는 issues 를 안 부른다
 import mirror
@@ -4012,12 +4013,12 @@ def _usage_line(iid):
     return flow_view.usage_link(iid)
 
 
-def _head_more(*, fold, summary, metas, next_btn, asker="", cu=""):
+def _head_more(*, fold, summary, metas, next_btn, asker="", cu="", watch=""):
     """상세 머리의 ⋯(이슈 #2309 판단 3) — 옵션 바꿔 띄우기(띄울 차례가 아닐 때), 요약설명, 「다음으로」, 정보 줄, 옮기기 줄(`asker`, 이슈
-    #20259 판 C)의 차례다. 고객 단추(`cu`, 이슈 #20796)는 「다음으로」 뒤다. `details` 라 스크립트가 없어도 열리고, 넓은 화면에서는 단추
+    #20259 판 C)의 차례다. 고객 단추(`cu`, 이슈 #20796)는 「다음으로」 뒤이고 칸에서 물러난 지켜보기 줄(`watch`, 이슈 #20791)이 그 뒤다. `details` 라 스크립트가 없어도 열리고, 넓은 화면에서는 단추
     아래에 뜬 칸이다. 인자는 모두 이미 그린 마크업이고 빈 글이면 그 칸이 없다."""
     return ('<details class="id-more" id="imore"><summary aria-label="더 보기" data-pc data-pact="id-more"' + ui.tip("더 보기 — 옵션 바꿔 띄우기 · 요약설명")
-            + f'>{ui.icon("more_horiz")}</summary><div class="id-mpanel">{fold}{summary}{next_btn}{cu}{metas}{asker}</div></details>')
+            + f'>{ui.icon("more_horiz")}</summary><div class="id-mpanel">{fold}{summary}{next_btn}{cu}{watch}{metas}{asker}</div></details>')
 
 
 # 이슈 상세 「이 화면」 칸(이슈 #20111 판 4, 시안 결정 47) — 자주 쓰는 차례다. `ui.seat` 이 아랫줄 오른쪽 끝(엄지 쪽)에 대화, 윗줄에 완료를
@@ -4027,7 +4028,8 @@ def _head_more(*, fold, summary, metas, next_btn, asker="", cu=""):
 # 이름과 아이콘은 표의 자리다. 아이콘 열은 `icon_scan._constant_icons` 가 이 표를 읽는다. 칸 차례·켜짐은 web/idacts.js 도 안다.
 DETAIL_ACTS = (("talk", "대화", "chat"), ("pin", "고정", "push_pin"), ("go", "지금 할 일", "flag"),
                ("close", "안 하고 닫기", "do_not_disturb_alt"), ("edit", "편집", "edit"), ("more", "더 보기", "more_horiz"), ("set", "이슈 설정", "tune"),
-               ("cu", "고객 고치기", "person_search"), ("done", "완료로 닫기", "check_circle"))
+               ("cu", "고객 고치기", "person_search"), ("done", "완료로 닫기", "check_circle"),
+               ("watch", livewatch_view.NAME, livewatch_view.ICON))
 PIN_OFF = "고정 해제"
 # 상세 머리의 아이콘만 단추(단추 규칙 #20278 어긋남 40) — 글 이름은 뜻 사전의 것이고, 고정됨은 이름이 아니라 `aria-pressed`·FILL 이 말한다.
 # 폰의 칸(위 `PIN_OFF`)은 글자 항목이라 「고정 해제」로 바꿔 부른다. `web/idacts.js` 의 `put` 이 같은 글을 쓴다(그물 `tests/test_issue_acts.py`)
@@ -4038,10 +4040,13 @@ EDIT_NAME = "편집"
 EDIT_TIP = "편집 — 제목·본문과 분류·날짜·연결을 이 자리에서 고친다"
 
 
-def detail_acts(iid, *, pinned, go=None, done=True, close=False, cu=False):
+def detail_acts(iid, *, pinned, go=None, done=True, close=False, cu=False, watch=None):
     """이슈 상세의 「이 화면」 칸(`ui.page(acts=…)`). go: 머리 줄 주 동작의 (이름, 아이콘) — 없으면 그 칸이 없다. done: 머리에 완료 단추가
-    섰나 — 닫힌 이슈는 완료 칸이 없다. close: 나를 기다리는 받은 요청이라 머리 줄에 「안 하고 닫기」가 섰나(`issues.recv_waiting`). 고정한 이슈는 「고정 해제」이고 눌린 상태는 `ui.page(act_pressed={"pin": …})` 다."""
-    out = []
+    섰나 — 닫힌 이슈는 완료 칸이 없다. close: 나를 기다리는 받은 요청이라 머리 줄에 「안 하고 닫기」가 섰나(`issues.recv_waiting`). 고정한 이슈는 「고정 해제」이고 눌린 상태는 `ui.page(act_pressed={"pin": …})` 다.
+    watch: 이 일 지켜보기(이슈 #20791)가 켜졌나 — 지켜볼 수 없는 이슈는 None 이고 칸이 없다. 칸이 `ui.ACTS_MAX` 를 넘으면 고객 고치기가, 그래도 넘으면
+    지켜보기가 더 보기로 물러난다(`web/idacts.js` 의 `sync` 가 같은 규칙이다)."""
+    out, fixed = [], 5 + bool(go) + bool(done) + bool(close)      # 늘 서는 다섯(대화·고정·편집·더 보기·이슈 설정)
+    watched = watch is not None and fixed < ui.ACTS_MAX
     for key, name, ic in DETAIL_ACTS:
         if key == "go":
             if go:
@@ -4053,9 +4058,12 @@ def detail_acts(iid, *, pinned, go=None, done=True, close=False, cu=False):
             if close:
                 out.append((key, name, ic, f"id-{key}"))
         elif key == "cu":
-            # 고객을 알아본 이슈만 — 못 알아본 것은 더 보기에만 선다. 주 동작·닫기·완료가 다 서면 칸이 `ui.ACTS_MAX` 를 넘으니 그때도 더 보기에만
-            if cu and not (close and go and done):
+            # 고객을 알아본 이슈만 — 못 알아본 것은 더 보기에만 선다. 자리가 없을 때도 더 보기에만
+            if cu and fixed + watched < ui.ACTS_MAX:
                 out.append((key, name, ic, f"id-{key}"))
+        elif key == "watch":
+            if watched:
+                out.append((key, livewatch_view.NAME_ON if watch else name, ic, f"id-{key}"))
         else:
             out.append((key, PIN_OFF if key == "pin" and pinned else name, ic, f"id-{key}"))
     return tuple(out)
@@ -4765,6 +4773,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     reg = _registry_once()
     cell_reg = reg[0]
     lfold, fold_out, repo_note, repo, judged = "", False, "", None, []
+    watch = None                        # 이 일 지켜보기(이슈 #20791) — 단추가 안 서는 이슈는 None
     lost_box = ""                       # 끊긴 PC 의 이슈면 앞일과 「기다린다」·「옮긴다」(이슈 #20676)
     said = set()                        # 머리 줄이 이름을 댄 이슈 번호 — 관계 칸이 되풀이하지 않는다(이슈 #20621 답 15)
     try:
@@ -4777,6 +4786,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
             lost_box = pclost_view.detail(lconn, token, iid, time.time())
             next_line, lfold, fold_out = next_view.render_head_for(lconn, iid, token=token, look=look, fresh=fresh,
                                                                    registry=reg, probe=probe, repo=repo, said=said)
+            watch = livewatch_view.parts(lconn, iid, probe)
         finally:
             lconn.close()
     except Exception as e:  # noqa: BLE001
@@ -5088,19 +5098,27 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     metas = (f'<p class="meta">등록 {ui.ts(row["created"], both=True)} · 수정 {ui.ts(row["updated"], both=True)}{src}</p>'
              + start_line + plan_line + branch_line + proj_line + ms_line + support_line + parent_line + _usage_line(row["id"]))
     panels = _value_panels(token, row, team=team_side, projs=projs, linked=linked, repo=repo, judged=judged, rows=reg[0])
+    acts = detail_acts(row["id"], pinned=pinned, go=next_view.go_act(next_line), done=bool(done_btn),
+                       close=next_view.CLOSE_PACT in next_line, cu=bool(whos), watch=watch and watch[0])
+    watch_btn, watch_row, watch_slot = "", "", ""
+    if watch:
+        watch_btn = livewatch_view.head_button(iid, token, on=watch[0], back=back)
+        watch_row = livewatch_view.more_row(iid, token, on=watch[0], seated=any(a[0] == "watch" for a in acts), back=back)
+        watch_slot = livewatch_view.slot(iid, watch[1])
     head = ('<div class="card id-head"><div class="id-hrow">'
             f'<span class="card-title wrap">'
             f'{ui.icon("push_pin", fill=True) + " " if pinned else ""}'
             f'#{row["id"]} {ui.esc(row["title"])}</span>{faces}'
-            f'<span class="id-hacts" data-rk-part="acts">{done_btn}{edit_btn}{pin_btn}</span>'
+            f'<span class="id-hacts" data-rk-part="acts">{done_btn}{edit_btn}{pin_btn}{watch_btn}</span>'
             + _head_more(fold="" if fold_out else lfold, summary=summary_fold, metas=metas, next_btn=next_btn,
                          asker=_asker_slot(token, row, back, team_side, chain=chain, work=work),
                          cu="" if whos is None else '<div class="id-mnext">' + customer_doors.pick_button(
-                             "issue", row["id"], whos, cls="btn sm", pact="id-cu") + "</div>")
+                             "issue", row["id"], whos, cls="btn sm", pact="id-cu") + "</div>", watch=watch_row)
             + f'</div>{field_warn}'
             + _tail_row(row, word_html=_head_pill(chain_st, row), rounds=len(sessions), records=n_records, team=team_side,
                         last=max((e["at"] for e in log_entries), key=timeline.norm, default=""), linked=linked, projs=projs, repo=repo,
                         panels=panels, cu=customer_doors.head("issue", row["id"], whos, "id-cu"))
+            + watch_slot
             + '<div class="iv-msg" role="alert" data-iv-msg hidden></div>'          # 못 바꾼 까닭 줄 — 다시 그리는 자리 밖
             + next_line + lost_box + f'<div data-rk-part="rc">{_recheck_line(row, token)}</div>' + (lfold if fold_out else "") + merge_slot + '</div>')
     # 제안 카드(이슈 #200) — 세션 카드 바로 위. hint 만 있고 owner 미정일 때만
@@ -5188,6 +5206,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                         # 모델·effort 짝 맞추기(이슈 #20644) — 발사 칸이 지금 없어도 화면 갱신으로 설 수 있어 늘 싣는다
                         + ui.modelpick_tags(driver.pick_data())
                         + f"<script>{ui.LINEAGE_JS}</script><script>{ui.FACETAB_JS}</script><script>{ui.IDACTS_JS}</script>"
+                        + (f"<script>{ui.LIVEWATCH_JS}</script>" if watch else "")
                         + (customer_doors.assets(token) if whos is not None else "")
                         + _HEAD_NOSCRIPT
                         # 기록의 답 그림 줄은 누르면 같은 화면 덮개(이슈 #2403 판단 25, `timeline._answer_strip`)
@@ -5199,9 +5218,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                           "if(location.hash==='#sessionchat'&&a)location.replace(a.href);})()</script>",
                         active="/issues", fresh=f"issue:{row['id']}",
                         # 폰 떠 있는 메뉴 「이 화면」(이슈 #20111 판 4 결정 47) — 고정한 이슈는 고정 칸이 켜진다
-                        acts=detail_acts(row["id"], pinned=pinned, go=next_view.go_act(next_line), done=bool(done_btn),
-                                         close=next_view.CLOSE_PACT in next_line, cu=bool(whos)),
-                        act_pressed={"pin": pinned},
+                        acts=acts,
+                        act_pressed={"pin": pinned, **({"watch": watch[0]} if any(a[0] == "watch" for a in acts) else {})},
                         # 폰 단계 칸 문서의 머리 글 셋(이슈 #20200 판 2) — 칸 문서가 아니면 안 준 것과 같다
                         head=(str(row["title"] or ""), f"#{row['id']}", talkview.faces_items(row["id"], "info")))
 
@@ -8501,6 +8519,11 @@ def handle_recheck(iid, form):
     """POST /issues/<id>/recheck — 다시 챙길 날 넣기·지우기·되돌리기(이슈 #20147). 몸통은 `recheck_view.handle_post`."""
     import recheck_view                 # 늦은 import — recheck_view 가 이 모듈을 import 한다
     return recheck_view.handle_post(iid, form)
+
+
+def handle_watch(iid, form):
+    """POST /issues/<id>/watch — 이 일 지켜보기 켜기·끄기·되돌리기(이슈 #20791). 몸통은 `livewatch_view.handle_post`."""
+    return livewatch_view.handle_post(iid, form)
 
 
 def handle_resv(iid, form):

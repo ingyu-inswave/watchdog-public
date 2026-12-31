@@ -100,6 +100,10 @@
 <span class="l">이슈 고정</span>
 <kbd>t</kbd>
 </button>
+<button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="false" data-act="watch" data-url="/issues/1/watch">
+<span class="msr" aria-hidden="true">mobile_lock_portrait</span>
+<span class="l">이 일 지켜보기</span>
+</button>
 <a class="tk-mi" role="menuitem" data-resv href="/issues/1/recheck?back=/issues/1/talk">
 <span class="msr" aria-hidden="true">flag</span>
 <span class="l">다시 챙길 날</span>

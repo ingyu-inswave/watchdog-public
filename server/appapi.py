@@ -46,6 +46,7 @@ MINUTE_MAX = 60                      # 허가증마다 1분
 MINUTE_SEC = 60
 PERMIT_LIFE_DAYS = 30                # 끈 허가증 행을 남겨 두는 날수
 ADDR_RE = re.compile(rf"[A-Za-z0-9:_-]{{1,{ADDR_MAX}}}")
+TTL_MAX = 86400                      # 관제소가 정할 수 있는 가장 긴 보관(초)
 C_RE = re.compile(r"[0-9a-fA-F]{16}")
 S_RE = re.compile(rf"(?=.{{1,{S_MAX}}}\Z)[A-Za-z0-9+/]+={{0,2}}")      # 맨 끝 `=` 까지 합쳐 4,000자
 PERMIT_RE = re.compile(r"wdn_[A-Za-z0-9_-]{1,124}")           # ASCII 만 — 해시 앞에서 모든 글을 거른다
@@ -301,13 +302,21 @@ def post_permit_off(req):
 
 def post_send(req):
     """`POST /api/app/send` — 잠근 글 한 건을 허가증이 가리키는 폰으로 보낸다. 차례: 본문 꼴(400) → 허가증(401) → 죽은 주소(410) →
-    한도(429) → Firebase. Firebase 를 부를 때는 DB 연결을 닫은 뒤다."""
+    한도(429) → Firebase. Firebase 를 부를 때는 DB 연결을 닫은 뒤다. `ttl`(맡아 두는 초)과 `fold`(겹치는 표지)는 없어도 되고 `fcm.Sender.send` 에
+    그대로 넘긴다(이슈 #20791). 이 둘을 모르는 앞 판의 서버는 버리고 전처럼 보낸다."""
     obj = _body(req)
     permit = _permit_text(obj)
     c, s = _text(obj, "c", C_RE), _text(obj, "s", S_RE)
     high = obj.get("high", False)
     if not isinstance(high, bool):
         raise _fail(400, "bad_request", "high 는 true/false 다")
+    kept = {}
+    if "ttl" in obj:
+        if type(obj["ttl"]) is not int or not 0 < obj["ttl"] <= TTL_MAX:
+            raise _fail(400, "bad_request", f"ttl 은 1부터 {TTL_MAX} 까지의 초다")
+        kept["ttl"] = obj["ttl"]
+    if "fold" in obj:
+        kept["fold"] = _text(obj, "fold", fcm.FOLD_RE)
     conn = db.connect()
     try:
         row = _lookup(conn, permit)
@@ -320,7 +329,7 @@ def post_send(req):
     finally:
         conn.close()
     try:
-        _sender().send(row["addr"], {"c": c, "s": s}, high=high)
+        _sender().send(row["addr"], {"c": c, "s": s}, high=high, **kept)
     except fcm.FcmError as e:
         code = e.code
     else:

@@ -803,7 +803,7 @@ NOT_REFS = {
     "ledger_copy.issue_id", "merge_flaky_issue.issue_id", "merge_request.issue_id",
     "notification.issue_id", "session_ctl.issue_id", "session_event.issue_id", "session_lease.issue_id",
     "session_status.issue_id", "session_token.issue_id", "work.issue_id", "sync_outbox.issue_id", "issue_stage_log.issue_id",
-    "team_fetch.issue_id", "team_pending.issue_id", "team_pending.new_id", "pc_run.issue_id", "pc_move.issue_id",
+    "team_fetch.issue_id", "live_watch.issue_id", "team_pending.issue_id", "team_pending.new_id", "pc_run.issue_id", "pc_move.issue_id",
     # 그 밖의 개체
     "batch_run.job_id", "batch_run.schedule_id", "batch_run.far_id", "batch_schedule.job_id", "bg_launch.bg_id", "coord_slot.bg_id",
     "executor.user_id", "executor_account.executor_id", "executor_repo.executor_id", "issue.project_id",
@@ -812,7 +812,7 @@ NOT_REFS = {
     "key_use.user_id", "login_session.user_id", "merge_flaky.mr_id", "merge_progress.mr_id",
     "merge_request.work_id", "merge_stage.mr_id", "merge_submission.work_id", "notification.user_id",
     "phone_ask.phone_id", "phone_file.phone_id", "phone_folder.phone_id", "phone_watch.phone_id",
-    "app_answer.phone_id", "app_mark.phone_id", "notification_read.notification_id", "notification_read.user_id", "perm_ask.session_id", "project.app_id",
+    "app_answer.phone_id", "app_mark.phone_id", "live_drawn.phone_id", "live_drawn.watch_id", "notification_read.notification_id", "notification_read.user_id", "perm_ask.session_id", "project.app_id",
     "project_file.project_id", "project_milestone.project_id", "project_person.project_id",
     "project_rev.project_id", "repo.project_id", "search_click.user_id", "search_open.user_id",
     "search_query.user_id", "session_ctl.turn_prompt_id", "session_event.bg_id", "session_owner.executor_id",

@@ -65,6 +65,7 @@ SCOPES = {
     "sweep.wait_hours": "team",                                          # 배경 명령을 기다려 주는 시간(이슈 #20818)
     "secret.keep": "team",                                               # 비밀값을 지우는 때(이슈 #20726)
     "update.auto_check": "team", "update.check_every": "team",
+    "update.auto_install": "team", "update.auto_at": "team", "update.auto_hours": "team",   # 새 버전 저절로 깔기(이슈 #20877)
     "subagent.brake_cut": "team", "subagent.brake_step": "team", "subagent.brake_scope": "team",   # subagent 맥락(이슈 #20341)
     "subagent.read_rule": "team", "subagent.ux_round": "team",
     "secretary.swap_at": "team", "secretary.swap_idle": "team",         # 조수 낮 교체(이슈 #20568 판 2)
@@ -127,6 +128,7 @@ SCOPES = {
     "copy.pc": "team",                                          # 사본을 둘 PC(이슈 #20676)
     "app.files_scope": "team",                                  # 폰에서 받을 폴더(이슈 #20704)
     "app.answer": "team",                                       # 폰 알림에서 바로 답하기(이슈 #20790)
+    "watch.hours": "team", "watch.end_ring": "team",            # 이 일 지켜보기(이슈 #20791)
     "resv.default_time": "team", "resv.first_pick": "team",     # 예약 시각·처음 고를 줄(이슈 #20485 3-2, 계정 여유 기준과 같은 묶음)
 }
 

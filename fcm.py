@@ -19,6 +19,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -35,6 +36,7 @@ REFRESH_AHEAD = 300      # 만료 5분 앞이면 새로 받는다
 KEY_FIELDS = ("project_id", "client_email", "private_key")
 MAX_KEY_BYTES = 16384    # 파이프 한 번에 쓰고 닫는다 — 파이프 용량 안
 SIGN_TIMEOUT = 5
+FOLD_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")     # 겹치는 표지의 꼴 — 웹 푸시의 `Topic` 이 받는 글자와 길이(RFC 8030 5.4절)라 두 길이 같은 표지를 쓴다
 FAIL_TTL = 5             # 토큰 받기가 진 뒤 이 초 동안은 새로 받아 보지 않고 바로 같은 실패를 낸다
 
 MESSAGES = {
@@ -273,15 +275,15 @@ class Sender:
         return tok, key
 
     # --- 보내기 ---
-    def send(self, addr, data, *, high, ttl=86400, timeout=None):
+    def send(self, addr, data, *, high, ttl=86400, fold="", timeout=None):
         """data 메시지 한 건을 `addr`(폰의 FCM 등록 토큰)로 보낸다. 실패는 모두 FcmError. `timeout` 은 이 부름 전체의 시한(초)이다 —
-        이름 풀기와 조금씩 오는 답은 소켓 시한에 안 걸려 넘을 수 있으니, 꼭 끊어야 하는 쪽은 밖에서도 잰다."""
+        이름 풀기와 조금씩 오는 답은 소켓 시한에 안 걸려 넘을 수 있으니, 꼭 끊어야 하는 쪽은 밖에서도 잰다. `ttl` 은 꺼진 폰의 글을 Firebase 가 맡아 두는 초다.
+        `fold`(`FOLD_RE`)가 있으면 아직 안 닿은 같은 표지의 앞 글을 이 글이 바꿔 쓴다(`collapse_key`). 한 폰에 함께 맡길 수 있는 표지는 넷까지다."""
         end = None if timeout is None else time.monotonic() + timeout
         body = None
         try:
-            body = json.dumps({"message": {"token": addr, "data": data, "android": {
-                "priority": "HIGH" if high else "NORMAL", "ttl": f"{int(ttl)}s"}}},
-                ensure_ascii=False).encode("utf-8")
+            android = {"priority": "HIGH" if high else "NORMAL", "ttl": f"{int(ttl)}s", **({"collapse_key": fold} if fold else {})}
+            body = json.dumps({"message": {"token": addr, "data": data, "android": android}}, ensure_ascii=False).encode("utf-8")
         except Exception:       # noqa: BLE001 — 외로운 서로게이트·직렬화 못 하는 값·잘못된 ttl
             pass
         if body is None:

@@ -44,6 +44,7 @@ import sessionwake
 import slashcmds        # 「/」 목록의 받는 세션 스킬·명령(이슈 #20099)
 import plainchat       # 이슈 없는 대화(이슈 #20544) — 이름·주소·첫 글
 import plainoutside    # 관제소 밖에서 연 대화의 표지(판 2)
+import livewatch_view
 import mirror
 import pclost_view
 import pcmark
@@ -2489,6 +2490,7 @@ def _menu_html(iid, th, *, token, facts, role="", session="", plain=False, model
             f'data-act="pin">{ui.icon("push_pin", fill=pinned)}<span class="l">{MENU_UNPIN if pinned else MENU_PIN}</span>'
             # 키 t(이슈 #20252 판 4) — 「화면 보내기」 p 처럼 단축키를 켰을 때만 글쇠를 그린다(폰은 CSS 가 감춘다)
             f'{"<kbd>t</kbd>" if ui.hotkeys_on() else ""}</button>'
+            + _watch_item(iid, facts.get("watch"))
             + _recheck_item(iid, facts.get("rc") or ""))
     return (f'<div class="tk-menu" id="tk-menu" role="menu" aria-label="{MORE_LABEL}" tabindex="-1" {attrs} hidden>'
             + top
@@ -2951,6 +2953,15 @@ def render_deccard(token, iid, *, agents):
     return 200, _deccard_html(token, issue, drows, live=live, next_iid=nxt)
 
 
+def _watch_item(iid, on):
+    """⋮ 메뉴의 고정 바로 아래 한 줄 — 이 일 지켜보기(이슈 #20791). `on` 은 켜졌나이고, 지켜볼 수 없는 이슈는 None 이라 줄이 없다."""
+    if on is None:
+        return ""
+    return (f'<button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="{"true" if on else "false"}" data-act="watch"'
+            f' data-url="{ui.base()}/issues/{int(iid)}/watch">{ui.icon(livewatch_view.ICON, fill=on)}'
+            f'<span class="l">{livewatch_view.NAME_ON if on else livewatch_view.NAME}</span></button>')
+
+
 def _recheck_item(iid, word):
     """⋮ 메뉴 「이슈와 세션에 하는 일」 묶음의 고정 아래 한 줄(이슈 #20147 규칙 차) — 행 메뉴·정보 면과 같은 「다시 챙길 날」 창을 연다
     (web/resv.js 가 `data-resv` 를 받는다). 끝나면 이 대화 면으로 돌아온다. 글이 비면(닫힌 이슈) 없다."""
@@ -2971,6 +2982,7 @@ def _menu_facts(conn, iid, issue):
     return {"pinned": any(m.get("pinned") for m in tracker.row_members(conn, iid)), "coord": tracker.has_coord_tag(issue.get("tags")),
             # 다시 챙길 날 줄의 글(이슈 #20147 규칙 차) — 닫힌 이슈는 빈 글이라 줄이 없다
             "rc": recheck.menu_word(issue, tracker.today_str()),
+            "watch": (livewatch_view.parts(conn, int(iid)) or (None,))[0],
             "pm": issue.get("launch_model") or "", "pe": issue.get("launch_effort") or "",
             "dm": dm if dm in driver.model_names(conn) else "", "de": de if de in driver.effort_names(conn) else "",
             "rounds": len(sessionlist.rounds_of(conn, iid))}
@@ -3179,7 +3191,7 @@ def render_page(token, iid, *, session="", agents, registry):
             f'<script>{ui.BUSY_JS}</script><script>{ui.TALKBG_JS}</script><script>{ui.DRAFTSYNC_JS}</script><script>{ui.SENTACT_JS}</script><script>{ui.SESSIONCHAT_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>'
             # ⋮ 메뉴(이슈 #20061) — 묶을 때 `root.scApi`(SESSIONCHAT_JS)·`talkZoom`(TALKZOOM_JS)을 읽으니 둘 뒤다. 모델 시트의
             # 짝 맞추기(`MODELPICK_JS`, 이슈 #20644)가 그 앞이고, 표는 메뉴의 `data-models` 다
-            f'<script>{ui.MODELPICK_JS}</script><script>{ui.TALKMENU_JS}</script>'
+            f'<script>{ui.MODELPICK_JS}</script><script>{ui.LIVEWATCH_JS}</script><script>{ui.TALKMENU_JS}</script>'
             + _driver_js() +
             # 본문 팝업·머리 ⋮ 칸 창 API(이슈 #20420 ③④) — ⋮ 는 sessionchat.js 가 묶은 머리 단추를 누르니 그 뒤다
             f'<script>{ui.TALKBODY_JS}</script>'

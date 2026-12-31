@@ -8,6 +8,9 @@
 곧 시간순이다. 단계마다 원자 쓰기(임시 파일 + `os.replace`)로 고쳐 쓰고 최근 `RUN_KEEP` 번만 둔다. 상태 폴더는 배포 사본 밖이라
 콘솔이 다시 켜져도 남는다. 화면은 기록이 끝나지 않은 동안 `GET /update/run`(`RUN_PATH`, `reply`)을 2초마다 묻는다.
 
+**저절로 깔기**(이슈 #20877)가 띄운 기록에는 `by`(`AUTO`)가 더해진다 — 사람이 누른 것에는 칸이 없다. 배포 락을 못 쥐고 물러난
+기록에는 `cause`(`LOCK`)가 더해진다 — 「앞 실행이 실패였나」를 재는 길(`_last_failed`)은 이 기록을 건너뛴다.
+
 **팀 갈래**(이슈 #20574)의 공개 설치는 받기 단계가 `git pull` 이 아니라 팀 버전 맞추기다 — 확인을 새로 돌려 팀 서버가 말한 번호를 받고,
 공개 저장소의 그 태그가 서버가 말한 커밋일 때만 클론을 거기로 옮긴 뒤(`teamtake.take`) 설치에 `WD_UPDATE_TAKEN` 으로 알린다. 기록의
 `channel`(`team`|`public`|"")이 그 갈래를 가르고 `retry`(앞 기록이 실패였나)는 「같은 버전을 다시 깔기」를 지나게 한다.
@@ -45,6 +48,8 @@ RUNTIME_MAX_S = PULL_TIMEOUT_S + CMD_TIMEOUT_S + 300   # 유닛의 안전망 —
 KILL_GRACE_S = 10             # 시한을 넘긴 명령에 SIGTERM 뒤 SIGKILL 까지
 STALE_S = RUNTIME_MAX_S + 60  # 끝나지 않은 기록이 이보다 늙었으면 락과 상관없이 도는 중이 아니다 — 유닛 상한이 실행기를 이미 끊었다
 DEAD_WHY = "실행기가 끝을 적지 못하고 멈췄다 — 유닛이 끊겼거나 머신이 다시 켜졌다"
+LOCK = "lock"                 # 기록의 `cause` — 배포 락을 못 쥐고 물러났다(이슈 #20877)
+AUTO = "auto"                 # 기록의 `by` — 저절로 깔기(`autoupdate`)가 띄웠다
 
 RUN_PATH = "/update/run"      # 콘솔 GET — 마지막 실행 기록(JSON)
 MARKER = "UPDATE-STEP restart"   # 두 설치 명령이 재시작 직전에 찍는 표식 줄(5.1 의 4)
@@ -220,6 +225,22 @@ def settled(rec, *, lock_held=None, now=None):
             "still": STILL_PARTIAL}
 
 
+def _settled_records(now=None):
+    """기록들, 새것부터 — `settled` 로 읽은 것. 새 기록은 앞 것이 안 돌 때만 생기므로 둘째부터는 지금 잡힌 락의 주인이 아니다."""
+    newest = True
+    for run_id in reversed(_ids()):
+        rec = read(run_id)
+        if rec is None:
+            continue
+        yield settled(rec, now=now) if newest else settled(rec, lock_held=False, now=now)
+        newest = False
+
+
+def history(n=RUN_KEEP, *, now=None):
+    """끝난 실행 기록 최대 `n` 개, 새것부터 — 도는 것은 빠지고 끝을 못 적고 죽은 것은 실패로 든다."""
+    return [r for r in _settled_records(now) if r.get("state") != RUNNING][:n]
+
+
 def auto_deploying(*, lock_held=None, now=None):
     """머지 뒤 자동 배포(또는 손 배포)가 도는 중인가 — 배포 락이 잡혀 있고 이 화면의 실행 기록이 돌지 않는다(판단 64)."""
     held = _lock_held() if lock_held is None else lock_held
@@ -287,9 +308,10 @@ def _link_state():
 
 
 def _last_failed():
-    """앞 실행이 실패였나 — 같은 버전을 다시 까는 길(「다시 시도」)을 지나게 한다. 끝을 못 적고 죽은 실행기의 기록도 실패로 읽는다."""
-    rec = settled(latest())
-    return bool(rec) and rec.get("state") == FAILED
+    """앞 실행이 실패였나 — 같은 버전을 다시 까는 길(「다시 시도」)을 지나게 한다. 끝을 못 적고 죽은 실행기의 기록도 실패로 읽는다.
+    락에 밀려 물러난 기록(`cause` 가 `LOCK`)은 아무것도 깔아 보지 않았으므로 건너뛰고 그 앞 기록을 본다."""
+    rec = next((r for r in _settled_records() if r.get("cause") != LOCK), None)
+    return rec is not None and rec.get("state") == FAILED
 
 
 def _team_block(retry):
@@ -326,13 +348,10 @@ def _again_text(exc):
 
 # ── 실행 전 검사·띄우기(op `update-now`) ────────────────────────────────
 
-def precheck():
-    """op 를 지금 돌리면 안 되는 까닭 한 문장 — 돌려도 되면 ""."""
-    if running():
-        return "업데이트가 이미 돌고 있다"
-    if _lock_held():
-        return "배포가 돌고 있다 — 끝난 뒤 다시 누른다"
-    kind = updateinfo.branch()["kind"]
+def fixed_why():
+    """기다려도 스스로는 안 풀리는 까닭 한 문장 — 없으면 "". 도는 중·배포 락·팀 버전처럼 때가 지나면 바뀌는 것은 안 본다(`precheck`)."""
+    b = updateinfo.branch()
+    kind = b["kind"]
     if kind == updateinfo.UNKNOWN:
         return "이 관제소의 버전을 모른다"
     if not systemd_ok():
@@ -341,11 +360,7 @@ def precheck():
         src = updateinfo.install_src()
         if not src or not os.path.isdir(src):
             return "공개 클론 자리를 모른다 — install.json 이 없거나 그 자리가 없다"
-        if updateinfo.branch()["channel"] == updateinfo.TEAM:
-            why = _team_block(_last_failed())      # 팀 클론은 늘 태그 위의 떨어진 HEAD 라 고정을 보지 않는다
-            if why:
-                return why
-        else:
+        if b["channel"] != updateinfo.TEAM:      # 팀 클론은 늘 태그 위의 떨어진 HEAD 라 고정을 보지 않는다
             tag = public_pinned(src)
             if tag:
                 return f"이 설치는 {tag} 에 고정돼 있다 — 고정을 풀려면 명령으로"
@@ -354,6 +369,21 @@ def precheck():
     runner = runner_path(kind)
     if not os.path.isfile(runner):
         return f"실행기가 없다 — {runner}"
+    return ""
+
+
+def precheck():
+    """op 를 지금 돌리면 안 되는 까닭 한 문장 — 돌려도 되면 ""."""
+    if running():
+        return "업데이트가 이미 돌고 있다"
+    if _lock_held():
+        return "배포가 돌고 있다 — 끝난 뒤 다시 누른다"
+    why = fixed_why()
+    if why:
+        return why
+    b = updateinfo.branch()
+    if b["kind"] == updateinfo.PUBLIC and b["channel"] == updateinfo.TEAM:
+        return _team_block(_last_failed())
     return ""
 
 
@@ -385,8 +415,9 @@ def targets(kind):
 _START_LOCK = threading.Lock()   # 다른 초에 든 두 요청이 함께 검사를 지나는 틈 — 검사부터 기록 만들기까지를 한 줄로 세운다
 
 
-def start():
-    """op `update-now` 의 실행 — 다시 거르고(경합), 실행 기록을 만들고, 실행기를 띄우고 곧바로 답한다. → (요약, rc)."""
+def start(by=""):
+    """op `update-now` 의 실행 — 다시 거르고(경합), 실행 기록을 만들고, 실행기를 띄우고 곧바로 답한다. → (요약, rc).
+    `by` 는 사람이 아닌 띄운 쪽(`AUTO`)이다 — 비면 기록에 칸을 안 만든다."""
     with _START_LOCK:
         why = precheck()
         if why:
@@ -397,7 +428,7 @@ def start():
         runner = runner_path(kind)
         try:
             rec = new_run(kind, frm, to, issues, frm_full=frm_full, to_full=to_full, channel=b.get("channel") or "",
-                          retry=_last_failed())
+                          retry=_last_failed(), **({"by": by} if by else {}))
         except FileExistsError:
             return "업데이트가 이미 돌고 있다", 1
     prune()
@@ -679,6 +710,7 @@ def run_steps(run_id, kind, *, executor=execute, lock=take_lock, stamp=touch_sta
     try:
         held = lock()
         if held is None:
+            update(run_id, cause=LOCK)      # 실패가 아니라 밀린 것 — `_last_failed` 와 화면이 가른다
             return _finish_failed(run_id, kind, dst, frm_full, "다른 배포가 돌고 있다")
         log = _Log(run_id)
         # 1 받기
@@ -711,6 +743,10 @@ def run_steps(run_id, kind, *, executor=execute, lock=take_lock, stamp=touch_sta
                     update(run_id, rc=rc)
                     return _finish_failed(run_id, kind, dst, frm_full, "", log)
                 rel = updateinfo.read_release(src)
+                if (rec.get("by") == AUTO and rel is not None and isinstance(frm_full, int) and rel["number"] <= frm_full):
+                    # 클론이 다른 가지를 따르면 pull 은 0 인데 새 발행이 안 온다(이슈 #20877). 그대로 깔면 「끝남」이라 밤마다 되풀이하고,
+                    # 가지가 더 옛것이면 저절로 내려간다. 목표(`to`)는 고쳐 쓰지 않는다 — 그 버전을 다시 안 까는 근거다
+                    return _finish_failed(run_id, kind, dst, frm_full, f"클론에 {rec.get('to')} 이 없다 — 받은 것이 r{rel['number']} 다")
                 if rel is not None:
                     got = {"to": f"r{rel['number']}", "to_full": rel["number"]}
                     if rec.get("to_full") not in (None, rel["number"]):

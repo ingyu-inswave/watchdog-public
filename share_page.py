@@ -417,6 +417,7 @@ def render_page(token, now=None):
             f'{_bodies(first_html(got, now) if got else bad_html(), sec)}<template data-sh-bad>{bad_html()}</template></div>'
             # 몸 바로 뒤다 — 앱 안에서 첫 그림이 안내로 번쩍이지 않게 먼저 고른다
             f'<script src="{ui.addr(ui.KEEP_JS_URL)}"></script>'            # 새 이슈 창의 쓰던 글이 사는 자리(이슈 #20683)
+            f'<script src="{ui.addr(ui.TYPING_JS_URL)}"></script>'          # 새 이슈 창에서 글 쓰는 중 신호(이슈 #20877)
             f'<script src="{ui.addr(ui.SHARE_JS_URL)}"></script><script src="{ui.addr(ui.VIEW_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.SECRETARY_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.SECWIN_JS_URL)}"></script><script src="{ui.addr(ui.APPBRIDGE_JS_URL)}"></script></body></html>')

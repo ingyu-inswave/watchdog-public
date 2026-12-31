@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="guide-reviewed" content="2026-12-23 476813db">
-<meta name="guide-watch" content="app_view.py applink.py apppush.py phoneanswer.py phonefiles.py plugins/meetings/thoughts_page.py plugins/meetings/join_page.py web/appbridge.js web/appqr.js server/app_portal.py server/appget.py">
+<meta name="guide-watch" content="livewatch.py livewatch_view.py web/livewatch.js app_view.py applink.py apppush.py phoneanswer.py phonefiles.py plugins/meetings/thoughts_page.py plugins/meetings/join_page.py web/appbridge.js web/appqr.js server/app_portal.py server/appget.py">
 <meta name="guide-screens" content="/settings">
 <title>폰 앱 깔고 쓰기</title>
 </head>
@@ -13,8 +13,8 @@
 <main>
 <article>
 <h1>폰 앱 깔고 쓰기</h1>
-<p class="lede">안드로이드 폰에 관제소 앱을 깔면 폰에서 관제소가 열리고, 결정 알림이 폰으로 와서 알림의 단추로 바로 답할 수 있고, 통화 녹음에 이름을 붙여 회의록이나 메모로 보낼 수 있습니다. PC 로 옮긴 파일을 폰에서 지우는 일도 맡길 수 있습니다. 이 문서는 앱을 받아 깔고, 관제소를 잇고, 알림에서 답하고, 녹음을 보내고, 옮긴 파일을 지우고, 새 버전으로 올리기까지를 다룹니다.</p>
-<p class="meta">2026-12-23 포털과 관제소 설정 화면, 그리고 안드로이드 16 에뮬레이터에 깐 앱으로 확인했습니다. 갤럭시의 메뉴 이름은 One UI 버전마다 조금씩 다릅니다. 캡처의 버전, 사람, 녹음 이름은 모두 예시입니다. 「옮긴 파일 지우기」 절은 2026-12-25 화면으로 다시 확인했습니다. 「녹음 보내기」 절과 「결정 알림에서 답하기」 절은 2026-12-29 화면으로 다시 확인했습니다. 「쌓인 생각 보고 정리하기」, 「정리한 것을 이슈로 만들기」, 「녹음을 바로 이슈로 만들기」, 「묶어 정리하기」 절은 2026-12-31 화면으로 확인했습니다. 「보낼 곳 정하기」, 「한 관제소에는 녹음 보내지 않기」, 「잠긴 폰에서 바로 녹음하기」 절은 2026-12-31 화면으로 다시 확인했습니다.</p>
+<p class="lede">안드로이드 폰에 관제소 앱을 깔면 폰에서 관제소가 열리고, 결정 알림이 폰으로 와서 알림의 단추로 바로 답할 수 있고, 맡긴 일의 단계를 잠금 화면에 세워 볼 수 있고, 통화 녹음에 이름을 붙여 회의록이나 메모로 보낼 수 있습니다. PC 로 옮긴 파일을 폰에서 지우는 일도 맡길 수 있습니다. 이 문서는 앱을 받아 깔고, 관제소를 잇고, 알림에서 답하고, 일을 지켜보고, 녹음을 보내고, 옮긴 파일을 지우고, 새 버전으로 올리기까지를 다룹니다.</p>
+<p class="meta">2026-12-23 포털과 관제소 설정 화면, 그리고 안드로이드 16 에뮬레이터에 깐 앱으로 확인했습니다. 갤럭시의 메뉴 이름은 One UI 버전마다 조금씩 다릅니다. 캡처의 버전, 사람, 녹음 이름은 모두 예시입니다. 「옮긴 파일 지우기」 절은 2026-12-25 화면으로 다시 확인했습니다. 「녹음 보내기」 절과 「결정 알림에서 답하기」 절은 2026-12-29 화면으로 다시 확인했습니다. 「쌓인 생각 보고 정리하기」, 「정리한 것을 이슈로 만들기」, 「녹음을 바로 이슈로 만들기」, 「묶어 정리하기」 절은 2026-12-31 화면으로 확인했습니다. 「보낼 곳 정하기」, 「한 관제소에는 녹음 보내지 않기」, 「잠긴 폰에서 바로 녹음하기」 절은 2026-12-31 화면으로 다시 확인했습니다. 「이 일 지켜보기」 절은 2026-12-31 에 시험용 관제소 화면과 안드로이드 16.0, 17 에뮬레이터에서 확인한 것을 적었습니다. 실제 갤럭시에서는 재지 않았습니다.</p>
 
 <div class="tbl"><table class="paths">
 <thead><tr><th>독자</th><th>하려는 일</th><th>읽을 곳</th></tr></thead>
@@ -22,6 +22,7 @@
 <tr><td>팀 포털에 로그인하는 팀원</td><td>앱을 처음 깔고 내 관제소를 연다</td><td><a href="#get">받아서 깔기</a>, <a href="#join">관제소 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
 <tr><td>팀 포털에 로그인하지 않는 사람</td><td>받은 링크로 앱을 깔고 PC 의 QR 로 잇는다</td><td><a href="#get">받아서 깔기</a>, <a href="#join-qr">PC 의 QR 로 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
 <tr><td>세션이 묻는 것에 폰으로 답하는 사람</td><td>앱을 열지 않고 결정 알림에서 답한다</td><td><a href="#answer">결정 알림에서 답하기</a></td></tr>
+<tr><td>세션에 일을 맡기고 폰을 내려놓는 사람</td><td>앱을 열지 않고 어느 단계인지 본다</td><td><a href="#watch">이 일 지켜보기</a></td></tr>
 <tr><td>통화나 회의를 녹음하는 사람</td><td>녹음을 회의록이나 메모로 만든다</td><td><a href="#rec">녹음 보내기</a>, <a href="#rec-dest">보낼 곳 정하기</a>, <a href="#rec-stop">한 관제소에는 녹음 보내지 않기</a></td></tr>
 <tr><td>생각나는 것을 폰에 말해 두려는 사람</td><td>잠긴 폰에서 녹음해 관제소에 글로 쌓고, 정리해서 이슈로 만든다</td><td><a href="#quick">잠긴 폰에서 바로 녹음하기</a>, <a href="#quick-see">쌓인 생각 보고 정리하기</a>, <a href="#quick-issue">정리한 것을 이슈로 만들기</a>, <a href="#quick-record-issue">녹음을 바로 이슈로 만들기</a>, <a href="#quick-bundle">묶어 정리하기</a></td></tr>
 <tr><td>PC 로 옮긴 영상이나 스캔이 폰에 쌓이는 사람</td><td>옮긴 것을 폰에서 지우게 한다</td><td><a href="#files">옮긴 파일 지우기</a></td></tr>
@@ -113,6 +114,42 @@
 <p>관제소에서 그 이슈를 열면 결정 카드에 고른 답이 보입니다. 답이 못 갔거나 다른 화면에서 먼저 답했으면 폰에 그렇다는 알림이 뜹니다. 그때 할 일은 <a href="#trouble">안 될 때</a> 에 있습니다.</p>
 <h3 class="undo">되돌리기</h3>
 <p>누른 답을 되돌리는 법은 위의 2번에 있습니다. 알림에서 답하기 자체를 쓰지 않으려면 관제소 설정 화면 <code class="ui">화면·동작</code> 카드의 <code class="ui">폰 알림에서 바로 답하기</code> 를 끄고 저장합니다. 그 뒤로는 단추를 누르면 그 보기가 골라진 채 화면이 열립니다. 이은 관제소가 여럿이면 관제소마다 끕니다.</p>
+
+<h2 id="watch">이 일 지켜보기</h2>
+<p>이슈 하나를 골라 그 단계를 폰 잠금 화면의 알림 한 장에 세웁니다. 단계가 바뀌면 그 알림이 소리 없이 바뀌고, 일이 끝날 때만 한 번 울립니다. 사람이 누를 때만 시작하고, 세션이나 관제소가 저절로 켜지 않습니다. 지켜보는 이슈는 관제소마다 하나이고, 다른 이슈를 누르면 그 이슈로 바뀝니다. 이은 폰이 여럿이면 모두에 섭니다. 단추는 단계가 있고 세션을 띄운 적이 있으며 아직 안 끝난 이슈에 섭니다. 앱이 이 기능을 담은 <a href="#update">새 버전</a>이어야 단계 막대와 <code class="ui">그만 지켜보기</code> 단추가 생깁니다. 옛 앱에는 막대 없는 보통 알림이 섭니다. 먼저 폰에 <a href="#get">앱을 깔고</a> <a href="#join">관제소를 잇고</a> <a href="#rights">알림을 켜 둡니다</a>. 결정 알림이 오는 폰이면 이 알림도 옵니다.</p>
+<ol class="steps">
+<li><p>폰에서 그 이슈를 열고 ＋ 단추를 누른 뒤 <code class="ui" data-example>이 화면</code> 칸의 <code class="ui">이 일 지켜보기</code> 를 누릅니다. PC 에서는 이슈 머리의 고정 단추 옆에 있는 같은 이름의 아이콘 단추를 누릅니다. 대화 면에서는 ⋮ 메뉴의 <code class="ui" data-example>이슈 고정</code> 아래 줄입니다. 키보드로는 Tab 으로 단추에 닿아 Enter 를 누릅니다.</p>
+<figure class="shot phone"><img alt="폰에서 ＋ 단추를 누른 판의 이 화면 묶음. 첫 칸이 이 일 지켜보기이고 옆에 완료로 닫기, 이슈 설정, 더 보기가 있다" src="guide-img/console-guide-6-phone/watch-1.webp" width="325" height="166"><figcaption>판의 <code class="ui" data-example>이 화면</code> 묶음입니다. 칸이 여덟을 넘으면 <code class="ui">이 일 지켜보기</code> 는 <code class="ui" data-example>더 보기</code> 안의 줄로 물러섭니다. 이슈 제목은 예시입니다.</figcaption></figure></li>
+<li><p>이슈 화면 위쪽, 크기와 마지막 기록이 적힌 줄 아래에 <code class="ui">폰에 세우는 중</code> 이 서고, 폰이 받으면 <code class="ui" data-example>폰에서 지켜보는 중 · 오늘 20:49까지</code> 로 바뀝니다. 폰에서는 화면 아래에 10초 동안 <code class="ui" data-example>되돌리기</code> 가 뜹니다. 다른 이슈를 보고 있었다면 <code class="ui" data-example>#12 대신 이 일을 지켜본다</code> 라고 알려 줍니다.</p>
+<figure class="shot phone"><img alt="폰의 이슈 화면. 크기와 마지막 기록이 적힌 줄 아래에 폰에서 지켜보는 중과 오늘 끝나는 시각이 한 줄로 서 있다" src="guide-img/console-guide-6-phone/watch-2.webp" width="390" height="178"><figcaption>켜져 있는 동안 서는 한 줄입니다. 이슈 제목과 시각은 예시입니다.</figcaption></figure></li>
+<li><p>폰을 잠급니다. 알림 제목이 지금 단계와 남은 단계를 말하고, 둘째 줄에 마지막 사건의 시각과 이슈 번호, 제목이 섭니다. 알림을 누르면 그 이슈의 대화가 열리고 알림은 그대로 서 있습니다.</p>
+<figure class="shot phone"><img alt="잠금 화면의 알림 한 장. 제목은 설계 중이며 구현, 확인, 머지가 남았다고 말하고, 둘째 줄은 세션을 띄운 시각과 이슈 번호와 제목이다. 아래에 네 칸 단계 막대와 그만 지켜보기 단추가 있다" src="guide-img/console-guide-6-phone/watch-3.webp" width="390" height="177"><figcaption>안드로이드 17 에뮬레이터에서 단계 막대까지 선 모습입니다. 이슈는 예시입니다.</figcaption></figure></li>
+</ol>
+<div class="tbl"><table>
+<thead><tr><th>알림 제목</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td><code class="ui" data-example>설계 중 · 구현, 확인, 머지 남음</code>, <code class="ui" data-example>구현 중 · 확인, 머지 남음</code>, <code class="ui" data-example>확인 중 · 머지 남음</code>, <code class="ui" data-example>머지 중 · 이것만 남음</code></td><td>그 단계를 하는 중입니다. 확인은 일한 세션이 아닌 다른 확인자가 결과를 다시 보는 단계입니다. 세션이 다른 PC 에서 돌면 확인을 건너뛰고 보일 수 있습니다</td></tr>
+<tr><td><code class="ui" data-example>머지 중 · 시험이 져서 고치는 중</code></td><td>머지가 시험에서 져서 고치는 세션이 돕니다</td></tr>
+<tr><td><code class="ui" data-example>답을 기다린다 · 구현에서</code></td><td>결정, 질문, 권한 요청, 머지 승인처럼 답할 것이 있습니다. <code class="ui" data-example>답하기</code> 를 누르면 답할 화면이 열립니다. 이 알림은 조용히 바뀌고, 소리는 따로 오는 <a href="#answer">결정 알림</a>이 냅니다</td></tr>
+<tr><td><code class="ui" data-example>멈췄다 · 구현에서</code></td><td>사람이 손대야 이어집니다. 머지가 실패했거나, 세션이 끝나 다시 띄울 차례이거나, 세션이 도는 PC 에 안 닿는 때입니다. 결정을 밀어 두었거나, 사람이 세션을 세웠거나, 이슈를 보류한 것도 여기에 듭니다</td></tr>
+<tr><td><code class="ui" data-example>쉬는 중 · 12:00에 이어 간다</code></td><td>예약이나 계정 한도처럼 관제소가 저절로 이어 가는 것만 쉬는 중입니다. 할 일은 없습니다</td></tr>
+<tr><td><code class="ui" data-example>일하는 중 · 단계를 아직 모른다</code></td><td>세션은 돌지만 단계를 아직 가르지 못했습니다</td></tr>
+<tr><td><code class="ui" data-example>끝났다 · 머지까지 마침</code></td><td>남은 일 없이 끝났습니다. 머지할 것이 없거나 다른 이슈로 넘긴 때는 제목이 그렇게 말합니다. 접고 닫은 것은 <code class="ui" data-example>닫혔다 · 접음</code> 으로 섭니다. 한 번 울리고, <code class="ui" data-example>리포트 보기</code> 가 있을 수 있고, 치울 수 있는 알림이 됩니다. 12시간 뒤 스스로 내려가고, 앱 화면을 열어도 치워집니다</td></tr>
+<tr><td><code class="ui" data-example>시간이 다 됐다 · 일은 구현 중</code></td><td>지켜보는 시간이 지났을 뿐 일은 이어집니다. <code class="ui" data-example>12시간 더</code> 를 누르면 다시 섭니다. 이 시간은 설정의 <code class="ui">지켜보는 시간</code> 을 따릅니다</td></tr>
+<tr><td><code class="ui" data-example>소식이 끊겼다 · 09:54엔 구현 중</code></td><td>관제소는 바뀐 것이 없어도 30분마다 소리 없이 소식을 보냅니다. 그 소식이 60분 동안 안 온 것이라, 단계가 오래 안 바뀐 것과는 다릅니다. 폰의 망이나 PC 를 확인합니다. 소식이 다시 오면 돌아옵니다</td></tr>
+</tbody></table></div>
+<p>관제소가 바뀐 것을 알아채고 보내기까지 몇 분 늦을 수 있습니다. 커밋 같은 사건만 늘었으면 15분에 한 번까지만 고쳐 씁니다. 폰이 잠금 화면에서 내용을 가리게 되어 있으면 단계 제목만 보이고 이슈 번호와 제목, 단추는 안 보입니다. 폰을 다시 켜거나 앱이 새 버전으로 바뀌면 알림을 다시 세웁니다. 폰 설정에서 앱을 강제 종료하면 앱을 다시 열 때까지 서지 않습니다.</p>
+<h3 id="watch-bar">단계 막대가 바로 안 보일 때</h3>
+<p>잠금 화면에 단계 막대가 바로 펼쳐지는 것과 화면 맨 위 시계 옆에 단계 이름이 짧게 서는 것(칩)은 안드로이드가 허락하는 폰에서만 됩니다. 안드로이드 17 에뮬레이터에서는 됐고, 16.0 에뮬레이터에서는 접힌 두 줄짜리 보통 알림으로 섰습니다. 보통 알림이어도 제목과 단추는 같고, 펼치면 막대도 보입니다. 안드로이드 15 아래는 확인하지 않았습니다.</p>
+<p>갤럭시는 조건이 하나 더 있다고 합니다. 앱 개발자들의 글에 따르면 One UI 8 부터는 삼성 목록에 든 앱만 잠금 화면에 실시간 알림으로 서고, 개발자 옵션의 「모든 앱의 라이브 알림(Live notifications for all apps)」을 켜야 다른 앱도 섭니다. 실제 갤럭시에서는 재지 않았습니다. 켜지 않아도 보통 알림은 섭니다.</p>
+<ol class="steps">
+<li><p>앱 설정의 <code class="ui" data-example>폰 권한</code> 묶음에서 <code class="ui" data-example>잠금 화면에 단계 막대가 서지 않으면</code> 줄을 누릅니다. 안드로이드의 실시간 알림 설정이 열립니다. 이 줄은 안드로이드 16 부터 보입니다.</p></li>
+<li><p>삼성 폰이면 개발자 옵션에서 「모든 앱의 라이브 알림(Live notifications for all apps)」도 켭니다.</p></li>
+</ol>
+<h3 class="confirm">적용 확인</h3>
+<p>이슈 화면의 줄이 <code class="ui" data-example>폰에서 지켜보는 중 · 오늘 20:49까지</code> 이고 폰 잠금 화면에 그 이슈의 알림이 서 있으면 된 것입니다. 앱이 옛 판이면 줄에 막대가 없다고 적히고 <code class="ui">앱 새로 받기</code> 가 붙습니다. <code class="ui" data-example>폰이 알림을 막아 두었다</code> 가 보이면 폰 설정에서 <code class="ui">지켜보는 일</code> 알림을 켭니다. <code class="ui" data-example>폰에 아직 안 섰다</code> 는 1분이 넘도록 폰에 알림이 서지 않은 것입니다. 폰이 인터넷에 닿으면 섭니다. 이은 폰이 없으면 누를 때 창이 뜨고 <code class="ui">폰 잇기</code> 로 갑니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>알림의 <code class="ui">그만 지켜보기</code> 를 누르거나, 알림을 밀어 치우거나, 이슈 화면에서 같은 단추를 다시 누릅니다. 세 가지 모두 알림만 내리고 세션은 그대로 돕니다. 알림에서는 잠긴 폰에서도 바로 되고 되돌리기가 없으니, 다시 보려면 이슈에서 다시 누릅니다. 화면에서 끄면 10초 동안 <code class="ui" data-example>되돌리기</code> 가 뜹니다. 지켜보는 시간(처음 값 12시간)과 끝날 때 울릴지는 설정 화면 <code class="ui">화면·동작</code> 카드의 <code class="ui">지켜보는 시간</code> (4시간, 8시간, 12시간, 24시간)과 <code class="ui">지켜보던 일이 끝나면</code> (<code class="ui">한 번 울린다</code>, <code class="ui">조용히 바뀐다</code>)에서 바꿉니다. 조용한 시간에는 고른 것과 상관없이 울리지 않습니다.</p>
 
 <h2 id="rec">녹음 보내기</h2>
 <p>30초 이상인 통화나 음성 녹음이 끝나면 잠시 뒤 폰에 알림이 뜹니다. 더 짧은 것은 알림 없이 목록에만 섭니다. 거기서 바로 보낼 수도 있고, 나중에 목록에서 보낼 수도 있습니다.</p>
@@ -385,6 +422,8 @@
 <tr><td>관제소에 안 닿는다</td><td>PC 가 꺼져 있거나, QR 로 이은 관제소인데 폰이 PC 와 같은 망이나 VPN 에 없습니다</td><td>PC 의 관제소가 켜져 있는지 보고 폰의 망을 확인합니다. 팀 로그인으로 이은 관제소는 팀 서버를 거치니 같은 망이 아니어도 됩니다. 닿으면 화면이 저절로 열립니다</td></tr>
 <tr><td>관제소가 이 폰을 모른다</td><td>PC 에서 끊었거나 관제소를 다시 깔았습니다</td><td><code class="ui" data-example>다시 잇기</code> 를 눌러 다시 잇습니다. 기다리던 녹음은 이은 뒤 저절로 갑니다</td></tr>
 <tr><td>결정 알림이 안 온다</td><td>팀 서버에 로그인한 적이 없거나 폰의 알림 권한이 꺼져 있습니다</td><td>앱 설정에서 그 관제소의 알림 줄에 적힌 까닭을 읽습니다. 대부분 앱에서 팀 서버에 한 번 로그인하면 옵니다</td></tr>
+<tr><td>지켜보는 알림이 폰에 안 선다</td><td>폰이 인터넷에 안 닿거나, 폰 설정에서 <code class="ui">지켜보는 일</code> 알림을 껐습니다</td><td>이슈 화면의 줄이 까닭을 말합니다. <a href="#watch">이 일 지켜보기</a>의 「적용 확인」을 봅니다</td></tr>
+<tr><td>지켜보는 알림에 단계 막대가 없다</td><td>앱이 옛 버전이거나, 폰이 실시간 알림을 허락하지 않습니다</td><td><a href="#watch-bar">단계 막대가 바로 안 보일 때</a>를 봅니다. 막대가 없어도 제목이 단계를 말합니다</td></tr>
 <tr><td><code class="ui" data-example>답이 안 갔다</code></td><td>폰이 관제소에 닿지 않았거나 잠겨 있었습니다</td><td>망을 확인하거나 잠금을 풀고 그 알림의 <code class="ui" data-example>다시 보내기</code> 를 누릅니다. 저절로 다시 가지는 않습니다</td></tr>
 <tr><td><code class="ui" data-example>답이 갔는지 모른다</code></td><td>보내는 사이에 망이 끊겼습니다</td><td><code class="ui" data-example>다시 보내기</code> 를 누릅니다. 이미 간 답이어도 한 번만 들어갑니다</td></tr>
 <tr><td><code class="ui">이미 답한 결정이다</code></td><td>관제소의 다른 화면에서 먼저 답했거나 결정이 닫혔습니다</td><td>폰에서 누른 답은 들어가지 않았습니다. 무엇으로 답했는지는 <code class="ui" data-example>결정 열기</code> 로 봅니다</td></tr>

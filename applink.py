@@ -51,7 +51,7 @@ LABEL_DEFAULT = "폰"
 LAST_AT_GAP_SEC = 60     # `last_at` 을 다시 적는 최소 간격 — 요청마다 쓰고 커밋하지 않는다
 SEEN_MAX_AHEAD_SEC = 300  # 폰 시계가 이만큼 넘게 앞서면 지금으로 자른다
 SEEN_KEEP_DAYS = 14      # 치운 알림 기록을 두는 날수 — 웹 푸시의 「이미 봄」 판정이 보는 창보다 훨씬 길다
-SEEN_TAG_RE = re.compile(r"^(?:[ni][0-9]{1,12}|wd\.(?:dec|talk|chat)\.[0-9]{1,12}|wd\.acct)\Z")
+SEEN_TAG_RE = re.compile(r"^(?:[ni][0-9]{1,12}|wd\.(?:dec|talk|chat)\.[0-9]{1,12}|wd\.acct|wd\.watch)\Z")
 SEEN_HOW = ("click", "close")
 # 앱이 쓰이면서 확인하는 낱말 — 카드의 글은 `app_view.MARKS`
 MARK_KINDS = ("open", "drop", "stay", "qr", "names", "rec", "night", "boot", "late", "got")      # `late`·`got` 은 카드의 확인 수에 안 든다

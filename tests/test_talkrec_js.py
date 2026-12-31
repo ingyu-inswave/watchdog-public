@@ -670,3 +670,10 @@ def test_mouse_and_second_finger_go_the_old_way():
 def test_a_mouse_holds_in_the_narrow_secretary_window():
     r = _run(_HOLD + """phoneOn = false; narrowOn = true; await boot(); await at('pointerdown', 0, 0, {pointerType: 'mouse'}); tick(3000); await settle(); out.push(over()[1]); await up(); out.push(xhrs.length, line());""")
     assert r == ["밀어서 취소", 1, None]
+
+
+def test_recording_says_someone_is_here_and_stops_saying_it():
+    """저절로 깔기가 녹음을 끊지 않게(이슈 #20877) — 녹음하는 동안만 `window.wdTyping` 을 부른다(20초 간격은 그 함수가 지킨다)."""
+    r = _run("""var n = 0; await boot(); window.wdTyping = function(){ n++; }; await mic(); tick(1000); await settle(); out.push(n > 0);
+      await hit('del'); var was = n; tick(30000); await settle(); out.push(n === was);""")
+    assert r == [True, True]

@@ -12,6 +12,9 @@
 알림에서 바로 답하기 끝 둘(`answer`·`answer/undo`, 이슈 #20790)은 `phoneanswer` 의 `hold`·`undo` 를 부른다. 꼴이 틀리면 400 `input`, 거절은
 409 `answered`(`said` 에 무엇으로 답했나)·`changed`·`late` 다. 예외 글에 결정 글이 비칠 수 있어 500 은 녹음 끝처럼 종류와 자리만 남긴다.
 
+지켜보기 끝 하나(`watch`, 이슈 #20791)는 `livewatch.phone_act` 를 부른다. 꼴이 틀리면 400 `input`, 이어 볼 것이 없으면 409 `gone` 이다. 보내기는
+지켜보기 스레드가 하고 답은 기다리지 않는다. 옛 앱이 그 알림을 밀어 치운 것은 `seen` 으로 와 그만두기가 된다(`livewatch.swiped`).
+
 폰 파일 끝 셋(`files/beat`·`files/list`·`files/done`, 이슈 #20704 판 1)은 `phonefiles` 를 부른다. 꼴이 틀리면 400 `input`, 지난 목록 조각이면
 409 `stale` 이다. 파일 이름은 사람의 것이라 팀 서버 중계에 실을 수 없어, 사외 길로 온 셋은 토큰 꼴보다도 먼저 403 `relay` 로 갈라 본문을
 읽지 않는다. 파일·폴더 이름은 로그와 예외 글에도 싣지 않는다(500 은 녹음 끝처럼 예외 종류와 자리만).
@@ -47,12 +50,13 @@ FILES_BEAT_MAX_BODY = 64 * 1024  # `files/beat` — 폴더 10개의 1000자 한�
 _REC = "rec/"
 _FILES = "files/"
 _ENDS = ("link", "push", "seen", "marks", "unlink", "rec/new", "rec/part", "rec/state", "rec/kind", "rec/drop",
-         "files/beat", "files/list", "files/done", "answer", "answer/undo")
+         "files/beat", "files/list", "files/done", "answer", "answer/undo", "watch")
 _MSG = {"code": "코드가 맞지 않거나 지났다", "token": "앱 토큰이 없거나 끊겼다", "path": "모르는 주소다",
         "input": "요청 본문이 맞지 않는다", "server": "서버 주소가 맞지 않는다", "disk": "관제소의 남은 자리가 모자랍니다",
         "off": "회의록 기능이 꺼져 있다 — 관제소 PC 의 site.toml [plugins] enabled 에 meetings 를 넣고 콘솔을 다시 띄우면 켜진다",
         "relay": "파일 목록은 관제소에 직접 닿을 때만 받는다", "stale": "목록이 그새 바뀌었다",
-        "answered": "이미 답한 결정이다", "changed": "여기서는 답할 수 없는 결정이다", "late": "이미 세션이 받았다"}
+        "answered": "이미 답한 결정이다", "changed": "여기서는 답할 수 없는 결정이다", "late": "이미 세션이 받았다",
+        "gone": "이제 지켜보지 않는 일이다"}
 
 
 class _Bad(Exception):
@@ -165,7 +169,15 @@ def _seen(conn, phone, data):
     if not isinstance(items, list) or len(items) > SEEN_MAX:
         raise _Bad("input")
     applink.seen(conn, items)
+    import livewatch                                        # 늦게 싣는다 — 이 문의 다른 끝은 안 쓴다
+    livewatch.swiped(conn, phone["id"], items)
     return 200, {}
+
+
+def _watch(conn, phone, data):
+    import livewatch
+    code, obj = livewatch.phone_act(conn, phone["id"], data)
+    return _err(code, obj["error"]) if "error" in obj else (code, obj)
 
 
 def _marks(conn, phone, data):
@@ -303,7 +315,7 @@ def handle(conn, path, headers, body, query=""):
         if end in ("answer", "answer/undo"):
             return _answer(conn, end, phone, body)
         data = {} if end == "unlink" else _json_body(body)
-        return {"push": _push, "seen": _seen, "marks": _marks, "unlink": _unlink}[end](conn, phone, data)
+        return {"push": _push, "seen": _seen, "marks": _marks, "unlink": _unlink, "watch": _watch}[end](conn, phone, data)
     except _Bad as e:
         word = e.args[0] if e.args else "input"
         return _err(400, word, e.args[1] if len(e.args) > 1 else None)

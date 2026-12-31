@@ -180,7 +180,9 @@ def test_저장소_값이_보이는_자리는_값이_무엇이든_늘_있다(w):
     own = re.search(r"var OWN=\[([^\]]+)\]", str(ui.REPOPICK_JS)).group(1)
     assert sorted(re.findall(r"'([\w-]+)'", own)) == PARTS                # 고른 뒤 바꾸는 이름 — 설정의 다른 줄은 안 바꾼다(#2309)
     assert [[n for n in names(detail(i)) if n in PARTS] for i in iids] == [PARTS] * 5
-    assert len({tuple(names(detail(i))) for i in iids}) == 1
+    seats = [names(detail(i)) for i in iids]
+    assert ["watch" in s for s in seats] == [False] * 4 + [True]          # 지켜보기 줄(이슈 #20791)은 저장소가 아니라 세션이 정한다 — 산 세션은 끝의 하나뿐
+    assert len({tuple(n for n in s if n != "watch") for s in seats}) == 1
     html = detail(iids[0])
     assert 'value="repo:bb"' in part(html, "tags") and 'value="repo:bb"' in part(html, "edit-tags")
 

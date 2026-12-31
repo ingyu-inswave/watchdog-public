@@ -59,6 +59,16 @@ CLEAR_MAX = 100              # 거두기 한 건에 싣는 표지 수
 REUSED = "wd."               # 다시 쓰는 표지의 머리(`wd.dec.*`·`wd.talk.*`·`wd.chat.*`·`wd.acct`) — `n…`·`i…`·`t…` 는 한 장에 한 번만 쓴다
 DEFAULT_TITLE = "관제소"
 TODO_HEAD = "할 일 · "
+WATCH_TAG = "wd.watch"        # 이 일 지켜보기(이슈 #20791)의 한 장
+WATCH_AGAIN = frozenset(("net", "unreached", "limit", "push"))     # 다시 하면 닿을 수 있는 까닭 — 지켜보기를 못 거둔 폰에 되풀이한다
+WATCH_AGAIN_H = 1             # 그 되풀이의 끝(시간) — 앱은 60분 동안 글이 없으면 스스로 「소식이 끊겼다」로 바꾼다
+WATCH_LEFT_KEY = "app.watch_left"     # 거두기를 못 받은 폰 — `<그 장의 때> <폰 번호,…>`. 다시 보낼 때 이미 거둔 폰을 뺀다. 쓸기는 콘솔과 `tick.py` 가 다 해서 DB 에 둔다
+# 지켜보기의 글과 거두기는 모두 한 표지로 보내 꺼진 폰에는 마지막 것 하나만 밀려 있다(이슈 #20791). 30분마다 가는 글이 쌓여 Firebase 가 폰 하나에
+# 맡아 두는 100건을 넘기면 밀린 글이 결정 알림까지 모두 버려진다. 표지에 관제소 이름표를 넣는다 — 폰 하나를 여러 관제소가 쓰고, 남의 글을 지우면 안 된다. Firebase 는 한 폰에
+# 표지를 넷까지만 맡으니 관제소마다 하나를 넘기지 않는다
+WATCH_FOLD = "wd-watch-"
+WATCH_KEEP_SEC = 3600         # 도는 글을 맡아 두는 초 — 살아 있다는 글(30분)보다 길고, 앱이 끊겼다고 보는 60분을 넘기지 않는다
+LAST_KEEP_SEC = 86400         # 끝난 글과 거두기 — 뒤따르는 글이 없어 길게 맡긴다
 TAG_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 MODES = ("quiet", "sound", "banner")
 ACCT_ALWAYS_RING = "acct_switch_fail"
@@ -241,7 +251,8 @@ def _ask(url, body):
 
 def compose(note):
     """발송 note → 푼 글(dict), JSON 으로 `PLAIN_MAX` 바이트 안. 넘치면 본문을 줄이고 `…` 를 붙인다. 바로 답할 수 있는 결정이면 칸 `ask` 가
-    더 있다 — 옛 앱은 모르는 칸을 버리고 나머지로 그린다."""
+    더 있다 — 옛 앱은 모르는 칸을 버리고 나머지로 그린다. 지켜보기(`watch`)의 칸 `live` 도 그렇다."""
+    live = note.get("live")
     cls = note.get("cls")
     title = _text(note.get("title"))
     if not note.get("shaped"):                               # 손질된 제목은 갈래 머리가 이미 있다(`notifshape`)
@@ -259,9 +270,12 @@ def compose(note):
            "title": _CTRL.sub(" ", title).strip()[:TITLE_MAX] or DEFAULT_TITLE,
            "body": _BODY_CTRL.sub(" ", _text(note.get("body")).replace("\r\n", "\n")).strip(),
            "url": url, "ring": _rings(note), "at": datetime.datetime.now().astimezone().isoformat(timespec="milliseconds"),
-           "acts": _acts(note, url), "close": pushrules.same_target(note.get("seq")) if cls == "todo" else []}
+           "acts": _acts(note, "" if live else url),         # 지켜보기의 「답하기」는 몸통과 같은 대화를 열어도 남는다
+           "close": pushrules.same_target(note.get("seq")) if cls == "todo" else []}
     if tag.startswith(notify.DEC_TAG_PREFIX) and (ask := _ask(url, doc["body"])):
         doc["ask"] = ask
+    if live:
+        doc["live"] = live
     return _fit(doc)
 
 
@@ -271,7 +285,7 @@ def _plain(doc):
 
 def _fit(doc):
     """푼 글을 `PLAIN_MAX` 바이트 안으로. 답하는 칸 `ask` 를 가장 먼저 뺀다(없으면 앱이 지금 꼴로 그린다). 본문 자리가 `BODY_KEEP` 도 안 남으면
-    단추, 거둘 표지 차례로 뒤에서부터 뺀다 — 제목과 주소는 상한(200자, 1,024바이트)이 있어 그 둘만으로는 넘치지 않는다."""
+    단추, 거둘 표지 차례로 뒤에서부터 뺀다. 지켜보기의 칸 `live` 는 빼지 않는다 — 제목과 주소는 상한(200자, 1,024바이트)이 있어 그 둘만으로는 넘치지 않는다."""
     body = doc["body"]
     if len(_plain(doc)) <= PLAIN_MAX or (doc.pop("ask", None) and len(_plain(doc)) <= PLAIN_MAX):
         return doc
@@ -335,10 +349,10 @@ def _post(server, body, timeout):
         return "net"
 
 
-def _direct(sender, addr, data, high, timeout):
+def _direct(sender, addr, data, high, timeout, kept):
     """폰 주소로 직접 한 번 → `(낱말, 폰에 닿았을 수 있나)`. 낱말은 `fcm.FcmError.code` 그대로고 됐으면 빈 글이다."""
     try:
-        sender.send(addr, data, high=high, timeout=timeout)
+        sender.send(addr, data, high=high, timeout=timeout, **kept)
         return "", False
     except fcm.FcmError as e:
         return e.code, e.maybe
@@ -346,7 +360,7 @@ def _direct(sender, addr, data, high, timeout):
         return "push", True
 
 
-def _one(phone, sender, cid, plain, high, start):
+def _one(phone, sender, cid, plain, high, start, kept):
     """폰 하나 — 직접 길(`phone["own"]`)이 먼저고, 지면(폰이 죽었다는 `gone` 도) 허가증 길(`phone["team"]`)로 한 번 더. 두 길이 아는 폰 주소는
     같다고 할 수 없다(앱이 팀 서버와 이 관제소에 따로 알린다) — 한 길의 `gone` 은 그 길의 주소가 죽었다는 것뿐이다.
 
@@ -361,7 +375,7 @@ def _one(phone, sender, cid, plain, high, start):
     if phone["own"]:
         left = (start + SEND_SEC * OWN_SHARE if phone["team"] else end) - time.monotonic()
         if left > 0:
-            word, maybe = _direct(sender, phone["addr"], {"c": cid, "s": sealed}, high, left)
+            word, maybe = _direct(sender, phone["addr"], {"c": cid, "s": sealed}, high, left, kept)
             phone["dead"] = word == "gone"
             if not word or (word == "gone" and not phone["team"]):
                 return word
@@ -369,7 +383,7 @@ def _one(phone, sender, cid, plain, high, start):
                 print(f"[app] 폰 {phone['id']}: 직접 보내기 {word} — 팀 서버로 보낸다", file=sys.stderr)
     left = end - time.monotonic()
     if phone["team"] and left > 0:
-        again = _post(phone["server"], {"permit": phone["permit"], "c": cid, "s": sealed, "high": high}, left)
+        again = _post(phone["server"], {"permit": phone["permit"], "c": cid, "s": sealed, "high": high, **kept}, left)
         if not phone["own"] or word in ("gone", "unreached") or again in ("", "net"):      # 직접 길이 안 갔거나 `gone` 이면 허가증 길의 결과가 곧 결과다
             return again
     elif phone["team"] and word == "gone":
@@ -457,18 +471,19 @@ def plan(conn, only=None):
     return Plan(phones, stuck, applink.console_id(conn) if phones else "")
 
 
-def send(plan, doc, high):
+def send(plan, doc, high, watch_keep=0):
     """고른 길로 보낼 폰 모두에 한 건씩 함께 보내고 `[(폰 번호, 허가증, 폰 주소, 낱말, 직접 길로 주소가 죽었다고 들었나)]`(빈 낱말이 성공)을 돌려준다. DB 에 적기는 부르는 쪽 몫이다(`record`).
-    보낼 폰이 없으면 빈 목록. 같은 계획으로 여러 번 보내도 된다."""
+    보낼 폰이 없으면 빈 목록. 같은 계획으로 여러 번 보내도 된다. `watch_keep` 은 지켜보기의 글일 때만 준다 — 꺼진 폰에 맡아 둘 초이고, 표지 `WATCH_FOLD` 로 앞 글을 바꿔 쓴다."""
     phones = [dict(p) for p in plan.phones]      # `_one` 이 행에 결과를 적는다 — 계획은 그대로 둔다
     held = [(p["id"], p["permit"], p["addr"], "relink", False) for p in plan.stuck]
     if not phones:
         return _held(held)
     plain, start, done = _plain(doc), time.monotonic(), {}
+    kept = {"ttl": watch_keep, "fold": WATCH_FOLD + plan.cid} if watch_keep else {}
     end = start + SEND_SEC
 
     def run(p):
-        done[p["id"]] = _one(p, p["sender"], plan.cid, plain, high, start)
+        done[p["id"]] = _one(p, p["sender"], plan.cid, plain, high, start, kept)
 
     threads = [threading.Thread(target=run, args=(p,), name="app-push", daemon=True) for p in phones]
     for t in threads:
@@ -482,14 +497,14 @@ def send(plan, doc, high):
     return got + _held(held)
 
 
-def _deliver(doc, high):
-    """지금 길을 골라 바로 보낸다 — `plan` 과 `send` 를 잇는다."""
+def _deliver(doc, high, only=None, watch_keep=0):
+    """지금 길을 골라 바로 보낸다 — `plan` 과 `send` 를 잇는다. `only` 는 폰 번호 하나."""
     conn = tracker.connect()
     try:
-        chosen = plan(conn)
+        chosen = plan(conn, only)
     finally:
         conn.close()
-    return send(chosen, doc, high)
+    return send(chosen, doc, high, watch_keep)
 
 
 def _held(held):
@@ -611,17 +626,50 @@ def tell(phone_id, *, tag, title, body, url):
     return any(r[3] == "" for r in results)
 
 
+def epoch_ms(at):
+    """ISO 시각 → 에포크 밀리초. 지역 시각이 없는 글은 이 PC 의 시각으로 읽는다."""
+    return round(datetime.datetime.fromisoformat(at).timestamp() * 1000)
+
+
+def watch(face, *, wid, iid, since, until, ring, only=None):
+    """지켜보기의 글(`livewatch.Face`) 한 장을 모든 폰에, `only` 면 그 폰에만 보낸다(이슈 #20791) → 서버가 하나라도 받았으면 True. 자는 폰에도 닿게
+    늘 높은 우선이고, 소리는 `ring` 일 때만이다. `since`·`until` 은 ISO 시각. 한 폰에만 보낸 장도 `app_tag` 에 적는다 — 거둘 때를 그 장의 때까지 늦춰야
+    그 폰에서도 내려간다. `SEND_SEC` 까지 걸리니 트랜잭션 안에서 부르지 않는다."""
+    base = config.OPS_SVC_BASE.rstrip("/")
+    doc = compose(notify.outside_links({
+        "title": face.title, "body": face.body, "url": f"{base}/issues/{iid}/talk", "slot": WATCH_TAG, "shaped": True,
+        "mode": "sound" if ring else "quiet", "actions": [{"action": "view", "label": t, "url": base + u} for t, u in face.acts],
+        "live": {"id": wid, "since": epoch_ms(since), "step": face.step, "tone": face.tone, "chip": face.chip, "until": epoch_ms(until),
+                 "ends": face.ends, "pub": face.title, "act": face.act, "act_t": face.act_t, "word": face.word}}))
+    results = _deliver(doc, True, only, LAST_KEEP_SEC if face.ends else WATCH_KEEP_SEC)
+    words = {r[3] for r in results}
+    record(results, (lambda conn: _stood(conn, WATCH_TAG, doc["at"], ring)) if words & {"", "net"} else None)
+    return "" in words
+
+
 # ── 거두기 ───────────────────────────────────────────────────────────────────────────────────
+
+def mark_clear(conn, tag):
+    """그 표지를 거둘 차례로 적는다. 커밋은 부르는 쪽."""
+    conn.execute("UPDATE app_tag SET closing=1 WHERE tag=? AND closing=0", (tag,))
+
+
+def watch_clear():
+    """지켜보기의 장을 모든 폰에서 바로 거둔다. 못 받은 폰에는 다음 쓸기가 다시 보낸다. `SEND_SEC` 의 두 배까지 걸린다."""
+    clear(WATCH_TAG)
+    flush()
+
 
 def clear(seq):
     """거두기 함수(`retract.sweep` 이 부른다) — 보낸 적 있는 표지면 거둘 차례로 표시만 한다. 보내기는 쓸기 끝의 `flush` 몫이라, 폰이 안
     닿아도 원장 거두기를 막지 않게 True 다. DB 에 못 적었을 때만 False — 다음 쓸기가 다시 부른다. 결정 행 `n<id>` 는 이슈마다
     한 장(`wd.dec.<이슈>`)에 실려 여기 없고, 그 장은 `flush` 가 열린 결정이 남았나를 보고 거둔다."""
-    return _db("거둘 표지를 못 적었다", lambda c: c.execute("UPDATE app_tag SET closing=1 WHERE tag=? AND closing=0", (str(seq),)))
+    return _db("거둘 표지를 못 적었다", lambda c: mark_clear(c, str(seq)))
 
 
 def _mark_over(conn):
-    """거둘 차례를 정한다 — 열린 결정이 없는 결정 장, 사람이 이미 본 답 카드. 쓸기가 더 안 보는 묵은 행과 간격이 끝난 울린 때는 지운다."""
+    """거둘 차례를 정한다 — 열린 결정이 없는 결정 장, 사람이 이미 본 답 카드. 쓸기가 더 안 보는 묵은 행과 간격이 끝난 울린 때는 지운다.
+    지켜보기의 장(`WATCH_TAG`)은 어느 쪽도 아니다 — 거둘 때는 `livewatch` 가 정한다."""
     import retract
     conn.execute("DELETE FROM app_tag WHERE at<? OR (closing=2 AND rang_at<=?)",
                  (_ago(days=retract.WINDOW_DAYS), _ago(minutes=pushrules.RING_GAP_MIN)))
@@ -635,14 +683,51 @@ def _close_item(tag, at):
     """거둘 표지 → 계약의 `close` 칸. 다시 쓰는 표지는 `[표지, 그 장의 때(에포크 밀리초)]` — 폰은 그보다 나중 장을 지우지 않는다."""
     if not tag.startswith(REUSED):
         return tag
-    return [tag, round(datetime.datetime.fromisoformat(at).timestamp() * 1000)]
+    return [tag, epoch_ms(at)]
+
+
+def _clear_watch(at):
+    """거둘 차례인 지켜보기의 장(때 `at`)을 거둔다. 못 받은 폰이 남으면 행을 두고 다음 쓸기가 그 폰에만 다시 보낸다 — 계속 서는 알림이라 사람이 못 치운다.
+    아무도 못 받았으면 모두에게 다시 보낸다. 남은 폰이 없거나 그 장이 한 시간을 넘겼으면 행을 지운다. 지금 보낼 길이 없는 폰은 남겨 둔다 — 보내는
+    것이 없고, 길이 다시 나면 받는다.
+
+    다른 거두기와 한 건에 싣지 않는다 — 같은 표지(`WATCH_FOLD`)의 뒤 글이 이 글을 바꿔 쓰면 함께 실은 것도 사라진다. 새로 지켜보는 일이 있으면 안
+    보낸다. 앞 장을 거두는 글이 꺼진 폰에 맡긴 새 글을 지우기 때문이고, 앞 장은 새 글이 덮는다."""
+    conn = tracker.connect()
+    try:
+        if conn.execute("SELECT 1 FROM live_watch WHERE state='on'").fetchone():
+            return
+        of, _, ids = tracker.setting_get(conn, WATCH_LEFT_KEY).partition(" ")
+        chosen = plan(conn)
+    finally:
+        conn.close()
+    left = {int(i) for i in ids.split(",")} if of == at and ids else None
+    if left is not None:
+        chosen = dataclasses.replace(chosen, phones=[p for p in chosen.phones if p["id"] in left], stuck=[p for p in chosen.stuck if p["id"] in left])
+    results = send(chosen, {"v": 1, "op": "clear", "close": [_close_item(WATCH_TAG, at)]}, False, LAST_KEEP_SEC)
+    again = {r[0] for r in results if r[3] in WATCH_AGAIN}
+    if left is None and all(r[3] for r in results):
+        _record(results)
+        return
+    left = again if left is None else left - {r[0] for r in results} | again
+
+    def write(c):
+        going = left and at > _ago(hours=WATCH_AGAIN_H)
+        c.execute(tracker._SETTING_PUT, (WATCH_LEFT_KEY, f"{at} {','.join(map(str, sorted(left)))}" if going else "", tracker._now()))
+        if not going:
+            c.execute("DELETE FROM app_tag WHERE tag=? AND at=? AND closing=1", (WATCH_TAG, at))
+    if results:
+        _record(results, write)
+    else:                                                    # 남은 폰에 지금 길이 없다 — 적을 결과가 없어도 묵은 행은 지운다
+        _db("거둔 표지를 못 지웠다", write)
 
 
 def flush():
     """쓸기 끝에 한 번 — 거둘 표지를 `CLEAR_MAX` 개, `PLAIN_MAX` 바이트까지 모아 `op: clear` 한 건으로 보낸다(남은 것은 다음 쓸기). 폰 하나라도 받으면 그 행을 지우고(울린 때가 아직
     쓰이는 결정 장은 `closing=2`), 아니면 다음 쓸기가 다시 보낸다. 거둘 표지가 없어도 열린 결정의 수가 마지막에 폰이 받은 것과 다르면
     `close` 가 빈 `clear` 를 보낸다 — 이슈 하나의 결정 둘 가운데 하나만 답하면 결정 장은 남아 거둘 것이 없다(이슈 #20766). 아무도 못 받은
-    같은 수는 `DEC_RETRY_MIN` 뒤에 다시 보낸다 — 허가증이 거두어진 폰은 보낼 대상에 남아, 쓸기마다 되풀이하면 끝이 없다."""
+    같은 수는 `DEC_RETRY_MIN` 뒤에 다시 보낸다 — 허가증이 거두어진 폰은 보낼 대상에 남아, 쓸기마다 되풀이하면 끝이 없다.
+    지켜보기의 장은 따로 먼저 거둔다(`_clear_watch`)."""
     conn = tracker.connect()
     try:
         with applink.tx(conn):
@@ -654,6 +739,9 @@ def flush():
     finally:
         conn.close()
 
+    for row in [r for r in rows if r[0] == WATCH_TAG]:
+        rows.remove(row)
+        _clear_watch(row[1])
     count = _count_for_phones()
 
     def doc():

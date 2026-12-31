@@ -1,6 +1,7 @@
 """`/talk` 화면의 서버 몫(`plainpage`, 이슈 #20544) — 주소와 되돌림, 목록 조각, 새 대화 칸, 폴더·모델 판.
 
 자료의 차례와 상태는 `test_plainlist.py` 가 잰다. 여기서는 그린 글만 본다."""
+import datetime as dt
 import re
 import sqlite3
 
@@ -151,10 +152,18 @@ def test_row_says_state_folder_and_time(conn):
     html = plainpage.render_list(conn, {})
     assert html.index("나를 기다림") < html.index(f'data-id="{wait}"')
     row = html[html.index(f'data-id="{wait}"'):].split("</a>")[0]
-    assert "contact_support" in row and "저장소 없음" in row and re.search(r'class="pc-tm num">\d\d-\d\d|\d\d:\d\d', row)
+    assert "contact_support" in row and "저장소 없음" in row
+    assert re.search(r'class="pc-tm num">(\d\d:\d\d|(\d{4}-)?\d\d-\d\d)<', row)      # 1월 1일 새벽이면 두 시간 전이 지난해다
     row = html[html.index(f'data-id="{fail}"'):].split("</a>")[0]
     assert "못 띄움" in row and "폴더를 바꿔야 뜬다" in row
     assert 'data-state="fail"' in _row_tag(html, fail) and f'href="/talk/{fail}"' in _row_tag(html, fail)
+
+
+def test_row_time_is_clock_today_and_date_before_with_the_year_when_it_differs():
+    now = dt.datetime(2027, 1, 1, 1, 30)
+    got = [plainpage._time(at, now, "") for at in ("2027-01-01T00:10:00", "2026-12-31T23:30:00")]
+    assert got == ["00:10", "2026-12-31"] and plainpage._time("2026-12-31T23:30:00", now, "어제") == "23:30"
+    assert plainpage._time("2026-12-30T09:00:00", dt.datetime(2026, 12, 31, 9), "") == "12-30"
 
 
 def test_row_of_a_chat_that_became_an_issue_names_it(conn):

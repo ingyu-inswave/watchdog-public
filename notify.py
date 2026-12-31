@@ -93,6 +93,8 @@ KINDS = ("watch_fail", "watch_ok", "blocked", "session_end", "chain_done",
          "voice_fail",
          # 세션이 사람 말과 다르게 처리했다(이슈 #20836, `said`). **요구**다 — 보고 틀리면 뒤집는다. 답할 것은 아니라 `TODO_KINDS` 에는 없다.
          "said_off",
+         # 새 버전을 저절로 깐 결과(이슈 #20877, `autoupdate`). `update_done` 도 NOTICE_KINDS 에 넣지 않는다 — 낮 묶음에 건수로만 들면 버전이 안 보인다.
+         "update_done", "update_fail",
          "briefing", "other")
 
 # 알림 두 갈래 — **통지**(일어난 일)와 **요구**(사람이 할 일이 남은 것).
@@ -278,9 +280,10 @@ INTEREST = {
     # 이상 신호 — `team` 은 팀 받기 멈춤이 기본이고 넘어온 이슈·내 답이 짐은 호출부가 `lane="result"` 로 덮는다
     "merge_fail": "alert", "watch_fail": "alert", "ci": "alert", "sched_fail": "alert", "voice_fail": "alert", "team": "alert",
     "hz_advisory": "alert", "license": "alert", "ddl_drift": "alert", "coord": "alert",
+    "update_fail": "alert",
     # 맡긴 일 결과 — `dispose` 는 설계서 §5.1 의 기록이 아니다(알림함만이면 `emit_detail` 이 못 나가 보류 이슈가 안 풀린다)
     "report_done": "result", "plan_ready": "result", "work_done": "result", "cal_soon": "result", "briefing": "result",
-    "mail_draft": "result", "remind": "result", "dispose": "result",
+    "mail_draft": "result", "remind": "result", "dispose": "result", "update_done": "result",
     # 기록만 — `batch`·`other` 는 뜻이 둘이라 `lane_of` 가 가르고 표에는 기록으로 둔다
     "session_end": "log", "chain_done": "log", "merge": "log", "decision_resume": "log", "merge_resume": "log",
     "push_resume": "log", "perm_auto": "log", "launch_blocked": "log", "spawn": "log", "dep_unblocked": "log",
@@ -592,6 +595,33 @@ def _seen(conn, dedup, at, *, sent_only=False):
         "SELECT 1 FROM notification WHERE dedup=? AND at>=? AND cleared_at IS NULL"
         " AND " + cond + " LIMIT 1",
         (dedup, since)).fetchone() is not None
+
+
+WATCH_END_KINDS = ("work_done", "report_done", "chain_done")
+
+
+RINGING = ("sound", "banner")       # 소리를 내는 받는 방식
+
+
+def watch_end_rang(conn, ids, since):
+    """이슈 `ids` 가운데 하나의 끝남 알림이 `since` 뒤에 소리를 내며 갔나 — `_watch_rang` 의 거꾸로 된 차례(이슈 #20791). 조용히 간 것은 세지
+    않는다. 세면 끝남 알림이 조용한 공장값에서 지켜보기의 끝이 한 번도 안 울린다. 완료 리포트(`report_done`)도 세지 않는다 — 머지가 남은 채 와서
+    끝이 아닐 수 있고, 세면 뒤따르는 진짜 끝이 조용해진다."""
+    ids = tuple(ids)
+    return conn.execute("SELECT 1 FROM notification WHERE sent=1 AND rang=1 AND at>? AND kind IN ('work_done','chain_done')"
+                        f" AND issue_id IN ({','.join('?' * len(ids))}) LIMIT 1", (since, *ids)).fetchone() is not None
+
+
+def _watch_rang(conn, kind, issue_id, at):
+    """지켜보던 그 이슈의 끝이 방금 울렸나(이슈 #20791) — 같은 소식이라 소리만 뺀다. 못 읽으면 거짓."""
+    if kind not in WATCH_END_KINDS or issue_id is None:
+        return False
+    try:
+        import livewatch
+        return livewatch.rang(conn, issue_id, datetime.datetime.fromisoformat(at))
+    except Exception as e:  # noqa: BLE001 — 소리 판정이 알림을 막지 않는다
+        print(f"[notify] 지켜보기의 끝이 울렸는지 못 읽었다: {type(e).__name__}", file=sys.stderr)
+        return False
 
 
 def _burst(conn, kind, prio, issue_id, url, at):
@@ -1204,6 +1234,8 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                              gate, refs=refs)
             elif gate:              # 다시 보내려니 막혔다 — 그 행이 막힌 행이 된다(밤사이 묶음이 사유로 센다)
                 _update_row(c, nid, "UPDATE notification SET gate=? WHERE id=?", (gate,), "게이트 사유 기록")
+            if not gate and _watch_rang(c, kind, issue_id, at):
+                mode = "quiet"
             if not gate:            # 꼴 손질이 쓸 이슈 제목 — 못 읽으면 빈 값(`#N` 만)
                 issue_title = head[0] if head else _issue_title(c, issue_id or _first_ref(title))
         finally:
@@ -1219,7 +1251,7 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     # 주소 없이 낸 알림을 누르면 첫 화면이 열렸다(이슈 #2406) — 원장 행의 주소는 호출부가 준 값 그대로다
     url, url_auto = note_url(kind, url, nid, issue_id)
     note = {"kind": kind, "title": title, "body": body, "url": url,
-            "prio": _deliver_prio(explicit, prio), "tags": list(tags or []),
+            "prio": _deliver_prio(explicit if mode != "quiet" else "", prio), "tags": list(tags or []),
             "cls": phone_class(kind, prio, explicit=explicit, reply=reply), "lane": ln, "mode": mode}
     if url_auto:  # 웹 푸시만 읽는다 — 답 장은 대화 화면을 연다(이슈 #20072 판단 23). 주소만 보고는 부른 쪽이 준 것과 못 가른다
         note["url_auto"] = True
@@ -1250,7 +1282,7 @@ def _send_row(conn, nid, note, *, issue_id=None):
             note["slot"] = slot
     ok = _dispatch(note)
     if ok:
-        _mark_sent(conn, nid)
+        _mark_sent(conn, nid, note.get("mode") in RINGING)
     else:
         _mark_unsent(conn, nid, note.get(ERR_KEY) or NO_REASON)
     return ok
@@ -1273,8 +1305,9 @@ def _update_row(conn, nid, sql, args, what):
         print(f"[notify] {what} 실패: {e}", file=sys.stderr)
 
 
-def _mark_sent(conn, nid):
-    _update_row(conn, nid, "UPDATE notification SET sent=1, send_error='' WHERE id=?", (), "발송 표시")
+def _mark_sent(conn, nid, rang=False):
+    """`rang` 은 소리를 내는 방식으로 보냈나 — 같은 소식을 지켜보기의 끝이 또 울리지 않게 읽는다(`watch_end_rang`)."""
+    _update_row(conn, nid, "UPDATE notification SET sent=1, send_error='', rang=? WHERE id=?", (int(rang),), "발송 표시")
 
 
 def _mark_unsent(conn, nid, reason):

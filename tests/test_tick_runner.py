@@ -1,9 +1,9 @@
 """핵심 tick 러너(판 C Task 2) — `tick.main()` 이 감시 timer 의 진입점이다.
 
 순서 계약: ① 켠 플러그인의 화면 밖 자리 적재(실패는 한 줄로 삼킨다) ② 플러그인 tick(등록 순)
-③ 핵심 열(자체 점검 `selfcheck.run` → `check_agents` → 막힌 자동 수리 `check_repairs` → 알림 거두기 `retract.sweep` → 답 없는 권한 요청 다시 알리기
+③ 핵심 열둘(자체 점검 `selfcheck.run` → `check_agents` → 막힌 자동 수리 `check_repairs` → 알림 거두기 `retract.sweep` → 답 없는 권한 요청 다시 알리기
 `check_perm_asks` → 일 끝남 그물 `workspan.sweep` → 조용시간 digest → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기 →
-새 버전 확인 `updateinfo.tick_check`). 핵심 점검은 환경변수로 가짜를 꽂을 수 없어 같은 프로세스에서 스텁해 순서를 재고, 자식 프로세스는
+새 버전 확인 `updateinfo.tick_check` → 새 버전 저절로 깔기 `autoupdate.tick`). 핵심 점검은 환경변수로 가짜를 꽂을 수 없어 같은 프로세스에서 스텁해 순서를 재고, 자식 프로세스는
 종료코드와 stderr 만 잰다. 자식 env 에는 `HOME`·`WATCHDOG_TRACKER_DB` 를 임시 자리로 넣는다 —
 conftest 격리는 자식에게 안 가서, 없으면 라이브 `~/.watchdog` 와 tracker.db 에 닿는다."""
 import os
@@ -13,17 +13,20 @@ import textwrap
 
 import pytest
 
+import autoupdate
 import coord
 import plugin_registry
 import retract
 import selfcheck
 import sessguard
+import pcleave
+import pcmove
 import tick
 import updateinfo
 import workspan
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CORE_SIX = ["selfcheck", "agents", "repairs", "retract", "perm", "workspan", "quiet", "leases", "stall", "poke", "update"]
+CORE_SIX = ["selfcheck", "agents", "repairs", "retract", "perm", "workspan", "quiet", "leases", "stall", "poke", "update", "autoupdate"]
 
 
 @pytest.fixture
@@ -41,6 +44,7 @@ def core_six(monkeypatch):
     monkeypatch.setattr(coord, "check_stalled", lambda conn: seen.append("stall") or [])
     monkeypatch.setattr(tick, "poke_coord_mail", lambda conn: seen.append("poke") or False)
     monkeypatch.setattr(updateinfo, "tick_check", lambda now=None: seen.append("update") or "skip:branch")
+    monkeypatch.setattr(autoupdate, "tick", lambda now=None: seen.append("autoupdate") or "skip:branch")
     monkeypatch.setattr(tick, "TICKS", [])
     return seen
 
@@ -49,6 +53,15 @@ def test_tick_runner_runs_core_checks_without_any_plugin(core_six):
     """플러그인이 하나도 없어도 핵심 여섯이 정해진 순서로 한 번씩 돈다(같은 프로세스 쪽)."""
     tick.main(now=123)
     assert core_six == CORE_SIX
+
+
+def test_auto_update_runs_after_everything_else(core_six, monkeypatch):
+    """도는 일이 없나를 잴 때 제 프로세스는 빼므로, 이 회차의 다른 일이 설치와 겹치지 않으려면 맨 끝이어야 한다."""
+    monkeypatch.setattr(tick, "voice_prune", lambda now: core_six.append("voice"))
+    monkeypatch.setattr(pcmove, "tend", lambda *a: core_six.append("pcmove"))
+    monkeypatch.setattr(pcleave, "tend", lambda *a: core_six.append("pcleave"))
+    tick.main(now=123)
+    assert core_six[-4:] == ["voice", "pcmove", "pcleave", "autoupdate"]
 
 
 def test_tick_main_runs_plugin_ticks_before_core_six(core_six):
@@ -187,10 +200,20 @@ def test_tick_main_survives_repair_check_failure(core_six, monkeypatch, capsys):
 
 
 def test_tick_main_survives_update_check_failure(core_six, monkeypatch, capsys):
-    """새 버전 확인(이슈 #20310)이 던져도 감시기는 끝까지 돈다 — 맨 끝 일이라 앞의 핵심 아홉은 이미 돌았다. 실패는 stderr 한 줄."""
+    """새 버전 확인(이슈 #20310)이 던져도 감시기는 끝까지 돈다 — 앞의 핵심은 이미 돌았고 저절로 깔기도 이어 돈다. 실패는 stderr 한 줄."""
     def boom(now=None):
         raise RuntimeError("확인 고장")
     monkeypatch.setattr(updateinfo, "tick_check", boom)
     tick.main(now=1)
-    assert core_six == CORE_SIX[:-1]
+    assert core_six == [s for s in CORE_SIX if s != "update"]
     assert len([ln for ln in capsys.readouterr().err.splitlines() if "확인 고장" in ln]) == 1
+
+
+def test_tick_main_survives_auto_update_failure(core_six, monkeypatch, capsys):
+    """새 버전 저절로 깔기(이슈 #20877)가 던져도 감시기는 끝까지 돈다."""
+    def boom(now=None):
+        raise RuntimeError("깔기 고장")
+    monkeypatch.setattr(autoupdate, "tick", boom)
+    tick.main(now=1)
+    assert core_six == CORE_SIX[:-1]
+    assert len([ln for ln in capsys.readouterr().err.splitlines() if "깔기 고장" in ln]) == 1

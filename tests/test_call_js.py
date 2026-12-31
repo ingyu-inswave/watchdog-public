@@ -586,3 +586,18 @@ def test_only_a_console_that_can_call_carries_the_script(kind, monkeypatch):
     first = {"page": ui.SHELL_JS_URL, "stage": ui.STAGE_JS_URL, "desk": ui.DESK_JS_URL}[kind]
     # 껍데기는 칸을 열기 앞에 — 칸 문서가 먼저 서면 제 통화를 만든다
     assert (out.index(tag) < out.index(ui.addr(first))) is (kind != "page")
+
+
+# ── 글 쓰는 중 신호(이슈 #20877) ──────────────────────────────────────────
+
+def test_a_standing_call_keeps_saying_someone_is_here_every_twenty_seconds():
+    """저절로 깔기가 통화를 끊지 않게 — 통화가 서 있는 동안 `window.wdTyping` 을 부르고 끝나면 거둔다. 함수가 없는 문서에서도 통화는 선다."""
+    got = _run("""var n = 0, w = load(Doc()); w.wdTyping = function(){ n++; }; w.wdCall.start(20871); await T.go(0); var a = n;
+        await T.go(19000); var b = n; await T.go(1500); var c = n; await T.go(20000); var d = n, on = w.wdCall.state().on; w.wdCall.end(); await T.go(120000); out([a, b, c, d, on, n, w.wdCall.state().on]);""")
+    assert got == [1, 1, 2, 3, True, 3, False]
+
+
+def test_a_call_taken_over_after_a_reload_says_it_too():
+    got = _run("""var w = await up(); w.fire('pagehide'); var n = 0, d = Doc(); d.wdTyping = function(){ n++; }; var v = load(d); await T.go(0); var a = n;
+        await T.go(21000); out([v.wdCall.state().on, a, n]);""")
+    assert got == [True, 1, 2]

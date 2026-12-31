@@ -278,7 +278,7 @@ async function fresh(opt = {}) {
     }
     if (p === '/screensend/dests') { s.gets.push(u.pathname + u.search); if (s.slow) await sleep(s.slow); return route.fulfill(s.dests ? J(s.dests) : J({ error: 'x' }, 500)).catch(() => {}); }
     if (p === '/inbox/mark' && s.mark) return route.fulfill(J(s.mark));
-    if (p === '/fresh' && !u.searchParams.has('move') && s.change) { const c = s.change; s.change = null; return route.fulfill(J(c)); }      /* 서버 변경 하나(`GET /fresh`) — 재는 줄(`move=`)은 답을 안 읽는다 */
+    if (p === '/fresh' && !u.searchParams.has('move') && !u.searchParams.has('typing') && s.change) { const c = s.change; s.change = null; return route.fulfill(J(c)); }      /* 서버 변경 하나(`GET /fresh`) — 재는 줄(`move=`)과 글 쓰는 중 신호(`typing=`, 이슈 #20877)는 답을 안 읽는다 */
     if (p === '/fresh' || p === '/inbox/mark' || p.startsWith('/search') || p.endsWith('/talk/flow')) return route.fulfill({ status: 204, body: '' });
     const H1 = u.searchParams.get('wdslot') === '1' && A.slot ? A.slot[p] || A.slot['*'] : H;      /* 한 창 여러 칸의 칸 문서(`test_screensend_desk`) */
     if (q.isNavigationRequest()) {

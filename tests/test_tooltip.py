@@ -159,7 +159,7 @@ var body = mk(); body.appendChild = noop;
 var document = {body: body, documentElement: mk(), activeElement: body,
   createElement: function(){ var b = mk(); boxes.push(b); return b; },
   addEventListener: function(t, f){ (H[t] = H[t] || []).push(f); }, getElementById: function(){ return null; }, querySelectorAll: function(){ return []; }};
-var window = {innerHeight: 800, _keyActs: {keyFor: function(el){ return el.attrs.k ? {key: el.attrs.k, note: ''} : null; },
+var window = {addEventListener: noop, innerHeight: 800, _keyActs: {keyFor: function(el){ return el.attrs.k ? {key: el.attrs.k, note: ''} : null; },
   keyName: function(el){ return el.attrs['data-tip'] || el.attrs['aria-label'] || ''; }}};
 function getComputedStyle(){ return {overflowX: 'visible'}; }
 %s

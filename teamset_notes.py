@@ -17,6 +17,10 @@
 import defaults
 
 ASK = {
+    "update.auto_install": {
+        "1": "팀원의 관제소가 정한 시간대에 새 버전을 깔고 스스로 다시 켜진다.",
+        "0": "팀원이 직접 눌러야 새 버전이 깔린다.",
+    },
     "merge.auto": {
         "1": "팀원의 머지가 승인 없이 main 에 들어간다.",
         "0": "머지마다 사람이 승인해야 한다.",
@@ -407,7 +411,9 @@ PLAIN = frozenset((
     "tool.notify",
     "triage.effort",
     "triage.model",
+    "update.auto_at",
     "update.auto_check",
+    "update.auto_hours",
     "update.check_every",
     "usage.period",
     "view.fz_desk",
@@ -415,6 +421,8 @@ PLAIN = frozenset((
     "view.talk_font",
     "view.talk_gap",
     "view.theme",
+    "watch.end_ring",
+    "watch.hours",
 ))
 
 # 핵심 칸 = 두 묶음에 든 키. `defaults.SPECS` 는 플러그인이 뒤에 칸을 더하는 전역이라 거기서 재면 시험 환경마다 갈린다.

@@ -3,7 +3,7 @@
    여기서는 둘을 더한다.
    ① 칸이 화면을 따라간다 — 머리 줄(`data-rk-part="line"`)이 조각으로 바뀌면 「지금 할 일」 칸의 이름·아이콘을 그 줄의 표식
       (`data-pact-name`·`data-pact-icon`, `next_view.mark_go`)에서 다시 읽고, 단추가 없어지면 칸을 빼고 생기면 넣는다. 완료는 그 단추가
-      숨은 동안(닫혀 취소를 기다리는 동안, web/diag.js) 빠진다. 고정 칸은 머리 단추의 `data-on` 을 따라 「고정 해제」와 `aria-pressed`(켜진 바탕)다.
+      숨은 동안(닫혀 취소를 기다리는 동안, web/diag.js) 빠진다. 고정과 지켜보기(이슈 #20791) 칸은 머리 단추의 `data-on` 을 따라 이름과 `aria-pressed`(켜진 바탕)가 바뀐다.
       칸이 빠지거나 들면 `ui.seat` 과 같은 규칙으로 다시 앉힌다 — 첫째(대화)가 아랫줄 오른쪽 끝이고 왼쪽으로, 넷이 차면 윗줄이다.
    ② 칸으로 누른 고정 — 폰에서는 머리 단추가 걷혀(`data-pc`) 그려지지 않는다. 그 단추가 제출되면 쪽을 떠나지 않고 같은 폼을 fetch 로
       보내고, 칸 이름·제목 앞 핀을 바꾼 뒤 아래 알림 줄에 10초 「되돌리기」를 세운다. 되돌리기는 반대 뜻(`on`)의 같은 POST 다.
@@ -11,7 +11,7 @@
    스크립트가 없으면 걷은 머리 단추가 `noscript` 로 되살아나 폼이 보통으로 나간다. */
 (function(){
   if(window._idacts)return;window._idacts=1;
-  var KEYS=['talk','pin','go','close','edit','more','set','cu','done'],MADE={done:['완료로 닫기','check_circle'],close:['안 하고 닫기','do_not_disturb_alt'],cu:['고객 고치기','person_search']};
+  var KEYS=['talk','pin','go','close','edit','more','set','cu','done','watch'],MADE={done:['완료로 닫기','check_circle'],close:['안 하고 닫기','do_not_disturb_alt'],cu:['고객 고치기','person_search']},WATCH=['이 일 지켜보기','그만 지켜보기'];
   var PIN=['고정','고정 해제'],PINTIP=['고정 — 상태와 무관하게 목록 맨 위에 고정한다 — 미뤄도 까먹지 않는다','고정 — 고정돼 있다. 누르면 풀려 목록 정렬이 원래대로 돌아간다'],UNDO_MS=10000,SAY_MS=4000,WAIT_MS=30000;
   var cells=document.querySelector('.fabhere .fabcells');
   if(!cells)return;
@@ -59,8 +59,18 @@
       paint(pool.pin,PIN[on?1:0]);
       if(pool.pin.getAttribute('aria-pressed')!==String(on))pool.pin.setAttribute('aria-pressed',String(on));      /* 서버 `act_pressed` 와 같은 꼴 */
     }
+    var eye=target('watch'),out=document.querySelector('.id-mwatch');
+    if(eye){
+      var watching=eye.getAttribute('data-on')==='1';
+      if(!pool.watch)pool.watch=make('watch',WATCH[0],'mobile_lock_portrait');      /* 서버가 자리가 없어 안 지었다 */
+      paint(pool.watch,WATCH[watching?1:0]);
+      if(pool.watch.getAttribute('aria-pressed')!==String(watching))pool.watch.setAttribute('aria-pressed',String(watching));
+    }
     KEYS.forEach(function(k){if(pool[k]&&shown(k))want.push(pool[k]);});
-    if(want.length>8)want=want.filter(function(c){return c!==pool.cu;});      /* `issues.detail_acts` 와 같다 — 여덟이 끝이고 고객은 더 보기에도 있다 */
+    /* `issues.detail_acts` 와 같다 — 여덟이 끝이고 고객, 지켜보기 차례로 물러난다. 고객은 더 보기에도 있고, 지켜보기의 더 보기 줄은 물러난 동안만 선다 */
+    if(want.length>8)want=want.filter(function(c){return c!==pool.cu;});
+    if(want.length>8)want=want.filter(function(c){return c!==pool.watch;});
+    if(out&&out.hidden===(!!eye&&want.indexOf(pool.watch)<0))out.hidden=!out.hidden;
     /* 앉힌 차례(빈칸 포함)와 지금 격자가 같으면 손대지 않는다 — 칸과 무관한 바뀜에 다시 지으면 누르는 손가락 밑의 칸·초점이 사라진다 */
     var seated=seat(want),now=cells.children;
     if(now.length===seated.length&&seated.every(function(c,i){return c?now[i]===c:now[i].matches('.fabgap');}))return;

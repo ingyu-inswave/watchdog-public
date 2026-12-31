@@ -201,6 +201,9 @@ def test_send_body(env):
     m = json.loads(env.fake.of("send")[1]["body"])["message"]
     assert m["android"] == {"priority": "NORMAL", "ttl": "600s"}
     assert "notification" not in m
+    env.s.send(ADDR, {"c": "x"}, high=True, ttl=3600, fold="wd-watch-0123")
+    m = json.loads(env.fake.of("send")[2]["body"])["message"]
+    assert m["android"] == {"priority": "HIGH", "ttl": "3600s", "collapse_key": "wd-watch-0123"}
 
 
 def _err(env, *items, kind="send"):

@@ -442,7 +442,7 @@
   }
   /* 다시 그릴 자리 — 저장소와 태그는 저장소 값이 보이는 자리 모두(`wdParts.own`) */
   function redraw(key,t){
-    var names=['tail','line','acts',key+'-v',key];
+    var names=['tail','line','acts','watch',key+'-v',key];      /* `watch` 는 지켜보기의 켜짐 줄 — 단추(`acts`)와 함께 바뀌어야 한다(web/livewatch.js) */
     if(key==='state')names.push('rc','rc-row');      /* 닫으면 다시 챙길 날 줄이 걷히고 다시 열면 돌아온다 */
     if(key==='owner')names.push('assignee-v','assignee');      /* 담당을 정하면 비어 있던 담당 팀원이 함께 채워진다 */
     if(key==='proj')names.push('edit-ms');

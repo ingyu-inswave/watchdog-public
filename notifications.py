@@ -58,6 +58,7 @@ KIND_LABEL = {"watch_fail": "감시", "watch_ok": "복구", "blocked": "막힘",
               "sched_fail": "글 보내기 실패", "voice_fail": "음성 메시지 실패",
               "merge_fail": "머지 실패", "notice_digest": "통지 묶음",
               "said_off": "시킨 말과 다르게",
+              "update_done": "업데이트", "update_fail": "업데이트 실패",
               "report_done": "완료 리포트", "report_ask": "확인 요청 리포트",
               "quiet_digest": "밤사이", "other": "기타"}
 
@@ -857,7 +858,7 @@ KNOWN_PRIO = {
     "decision": 4, "launch_blocked": 4, "coord": 4, "ci": 4, "merge_fail": 4,
     "next_round": 3, "plan_ready": 3, "dep_unblocked": 3, "remind": 3, "cal_soon": 3,
     "mail_draft": 3, "ddl_drift": 3, "hz_advisory": 3, "steward": 3, "briefing": 3, "pan_check": 3,
-    "dispose": 3, "recheck": 3, "said_off": 4,
+    "dispose": 3, "recheck": 3, "said_off": 4, "update_done": 3, "update_fail": 4,
     "acct_switch_fail": 4, "acct_limit": 4,
     "perm_ask": 4, "perm_auto": 2,
     "team_link": 4,

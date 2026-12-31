@@ -434,6 +434,7 @@
       if (R.phase !== 'rec') return;
       if (root.isConnected === false) { halt(R, 'off'); return; }             /* 면이 문서에서 떨어졌다 — 마이크를 쥔 채 남지 않는다 */
       if (performance.now() - R.t0 >= MAX_S * 1000) { halt(R, 'cap'); return; }
+      if (window.wdTyping) window.wdTyping();                                  /* 새 버전을 저절로 까는 일이 녹음을 끊지 않게(이슈 #20877) */
       if (S.cur !== R) return;
       var v = R.level ? R.level() : null, n = bars(v);
       if (R.o) { R.o.level(loud(v)); return; }

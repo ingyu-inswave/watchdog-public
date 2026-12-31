@@ -8,6 +8,7 @@ import subprocess
 
 import helpers
 import tracker
+import ui
 from test_decpanel_js import PW, needs_browser
 from test_idhead_js import live  # noqa: F401 — 콘솔을 띄우는 fixture
 
@@ -212,7 +213,7 @@ def test_log_opens_fourteen_six_or_three_lines_by_width(live, tmp_path):  # noqa
     for w, lines, groups, left in (("1600", 14, 2, 6), ("1200", 6, 2, 14), ("800", 6, 2, 14), ("390", 3, 1, 18)):
         m, full = out[w]["shut"], out[w]["open"]
         assert (m["lines"], m["groups"], m["bad"], m["fold"]) == (lines, groups, 1, True), (w, m)
-        assert m["says"] == f"이전 기록 {left}건 · 10-13 09:00 부터", (w, m)
+        assert m["says"] == f"이전 기록 {left}건 · {ui.fmt_dt('2026-10-13T09:00:00')} 부터", (w, m)
         assert m["over"] <= 0 and m["small"] == [], (w, m)
         assert (full["lines"], full["groups"], full["fold"]) == (20, 2, True) and full["over"] <= 0, (w, full)
         assert [x[:2] for x in out[w]["deep"]] == [[h, True] for h in deep] and out[w]["hop"], (w, out[w])
