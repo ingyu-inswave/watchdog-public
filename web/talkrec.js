@@ -10,6 +10,7 @@
   var UNDO_MS = 10000, GUARD_MS = 400;                 /* 되돌리기 유예(공용 `esqFeel.K.undo` 가 있으면 그것) · 줄이 바뀐 직후의 누름을 버리는 동안 */
   var UP_MS = 120000, LINGER_MS = 30000, SEAL_MS = 2000, STORE_MS = 3000;
   var LAY_MS = 2000, LIVE_MS = 5000;                   /* 녹음하는 동안 기기에 적는 간격 · 적은 지 이만큼 안이면 다른 창이 녹음하는 중이다 */
+  function K(){ return window.esqFeel.K; }              /* 마이크를 누르고 있기(이슈 #20870)의 손맛 값 — `hold`·`slop`·`micShow`·`micOut`·`micLock`(web/feel.js) */
   var MIME = 'audio/webm;codecs=opus', BPS = 32000;
   var DB = [-50, -40, -30, -20];                       /* 소리 막대 네 칸이 켜지는 크기(dBFS) */
   var T = {
@@ -19,6 +20,7 @@
     up: '올리는 중 · 올라갈 때까지 앱을 열어 둔다', okSend: '받아쓰는 중 · 앱을 닫아도 보낸다', okEdit: '받아쓰는 중 · 다 되면 글 칸에 넣는다',
     net: '올리지 못했다 — 망이 닿거나 대화 화면을 다시 열면 올린다', netMem: '올리지 못했다 — 망이 닿으면 올린다 · 이 화면을 닫으면 사라진다',
     refused: '올리지 못했다 — ', lost: '관제소에 닿지 않았다', dropLost: '지우지 못했다 — 관제소에 닿지 않았다', late: '그새 바뀌었다 — 화면을 다시 그렸다',
+    out: '밀어서 취소', outNow: '떼면 취소',
     dropLate: '지우기 전에 관제소가 이미 받아썼다 — 흐름에서 지운다', sent: '보냈다'
   };
   var WHY = {off: '화면 꺼짐', left: '화면을 떠났다', cap: '상한 2:00', mic: '마이크가 끊겼다', '': ''};
@@ -34,11 +36,8 @@
   /* 선 녹음의 둘째 줄 — 상한은 길이를 되풀이하지 않는다 */
   function cutLine(why, dur){ return why === 'cap' ? WHY.cap : (WHY[why] ? WHY[why] + ' · ' : '') + clock(dur); }
   /* 소리 크기(RMS 0~1) → 켤 칸 수 0~4 */
-  function bars(rms){
-    if (!(rms > 0)) return 0;
-    var db = loud(rms);
-    return DB.filter(function(x){ return db >= x; }).length;
-  }
+  function bars(rms){ return rms > 0 ? cells(loud(rms)) : 0; }
+  function cells(db){ return db === null ? 0 : DB.filter(function(x){ return db >= x; }).length; }
   /* 소리 크기(RMS) → dBFS. 소리가 없으면 -100, 재지 못했으면 null */
   function loud(rms){ return typeof rms !== 'number' ? null : rms > 0 ? Math.max(-100, 20 * Math.log(rms) / Math.LN10) : -100; }
   /* 받아쓰기가 예상의 두 배를 넘겼나 → 갈아 낄 글(아니면 빈 글). `at` 은 시작(ms), `eta` 는 예상 초(판단 45) */
@@ -87,8 +86,13 @@
     if (ctl) return e.key === 'Enter' ? 'send' : '';
     return e.key === 'Escape' ? 'del' : '';
   }
+  /* 마이크에서 손을 뗐다(이슈 #20870) → `toss` 버린다 · `send` 보낸다 · `show` 손 떼고 녹음하는 녹음 줄로. `held` 누른 ms, `rec` 녹음된 ms(아직 안 열렸으면 음수),
+     `out` 취소 자리까지 밀었다. 짧게 눌렀거나 녹음이 막 열린 참이면 보내지 않는다 — 빈 소리가 나간다 */
+  function letUp(held, rec, out){ return out ? 'toss' : held >= K().hold && rec >= K().hold ? 'send' : 'show'; }
+  /* 누른 자리에서 움직인 거리 → `out` 떼면 취소 · `lock` 잠근다 · 빈 글 */
+  function drift(dx, dy){ return dx <= -K().micOut ? 'out' : dy <= -K().micLock && -dy > Math.abs(dx) ? 'lock' : ''; }
   window.WDTalkRec = {T: T, MAX_S: MAX_S, KEEP_MS: KEEP_MS, KEEP_N: KEEP_N, clock: clock, secs: secs, timeLine: timeLine, cutLine: cutLine, bars: bars, loud: loud,
-                      lateText: lateText, micKind: micKind, errText: errText, sift: sift, waiting: waiting, backoff: backoff, keyOf: keyOf, bind: bind};
+                      lateText: lateText, micKind: micKind, errText: errText, sift: sift, waiting: waiting, backoff: backoff, keyOf: keyOf, letUp: letUp, drift: drift, bind: bind};
 
   /* ── 화면에 붙이기 ───────────────────────────────────────────────────────────────────────────────────────── */
   function q1(el, s){ return el && typeof el.querySelector === 'function' ? el.querySelector(s) : null; }
@@ -102,6 +106,7 @@
   function undoMs(){ var f = feel(); return f && f.K && f.K.undo ? f.K.undo : UNDO_MS; }
   function coarse(){ try { return !!(window.matchMedia && window.matchMedia('(pointer:coarse)').matches); } catch (x) { return false; } }
   /* 관제소 앱의 웹뷰인가 — 옛 앱은 마이크를 못 열고 「다른 앱이 쓰고 있다」와 같은 까닭을 준다(#20347) */
+  function narrow(){ try { return !!(window.matchMedia && window.matchMedia('(max-width:767px)').matches); } catch (x) { return false; } }
   function inApp(){ var c = document.documentElement && document.documentElement.classList; return !!(c && c.contains && c.contains('wd-app')); }
   function dark(){ return document.visibilityState === 'hidden'; }
   function newOnce(){
@@ -200,6 +205,7 @@
     function entry(){
       var on = usable();
       qa(root, '[data-act=voice],[data-act=vtalk]').forEach(function(b){ b.hidden = !on; });
+      if (H && !seen(H.b)) cancel({pointerId: H.id});                         /* 누르는 중에 잠겼다 — 단추가 숨어도 브라우저는 손짓을 끊지 않는다 */
     }
     function mics(){
       if (!S.cap || !navigator.mediaDevices.enumerateDevices) { entry(); return; }
@@ -266,11 +272,11 @@
       vrec.hidden = true; vrec.textContent = '';
       if (vrule) vrule.hidden = true;
       S.eat = Date.now() + GUARD_MS;
-      if (had) focus(coarse() ? q1(root, '.tk-plus') : api.write());
+      if (had) focus(coarse() ? q1(root, '.tk-mic') : api.write());
       free();
     }
     function rule(R){
-      if (!vrule || R.phase !== 'ask') return;
+      if (!vrule || (R.phase !== 'ask' && R.phase !== 'rec')) return;
       try { if (localStorage.getItem('talk:vrule')) return; } catch (x) { return; }
       vrule.hidden = false;
     }
@@ -289,7 +295,8 @@
       return true;
     }
     /* 녹음 줄 없이 녹음한다 — `o` = {ready() 녹음이 시작됐다, level(dBFS 또는 모르면 null) 0.1초마다, ended(까닭) 스스로 섰다(cap·off·left·mic), fail(갈래) 못 열었다
-       — 오류 줄은 여기서 세운다}. 손잡이 {once, send 보내기, drop 말없이 버리기, park 세워서 보통의 선 녹음 줄로 — 그 뒤 고른 것(send·edit·del)도 `ended` 로 온다}를
+       — 오류 줄은 여기서 세운다}. 손잡이 {once, send 보내기, drop 말없이 버리기, park 세워서 보통의 선 녹음 줄로 — 그 뒤 고른 것(send·edit·del)도 `ended` 로 온다,
+       show 세우지 않고 보통의 녹음 줄로, toss 되돌릴 수 있게 지우기}를
        돌려주고, 이미 녹음 중이거나 못 쓰면 null 이다. `ended` 를 받은 쪽은 그 자리에서 셋 가운데 하나를 부른다 */
     function open(o){
       if (!clear()) return null;
@@ -297,7 +304,21 @@
       R.o = {};
       ['ready', 'level', 'ended', 'fail'].forEach(function(k){ R.o[k] = o[k] || function(){}; });
       ask(R);
-      return {once: R.once, send: function(){ close(R, 'send'); }, drop: function(){ close(R, 'del'); }, park: function(){ park(R); }};
+      return {once: R.once, send: function(){ close(R, 'send'); }, drop: function(){ close(R, 'del'); }, park: function(){ park(R); },
+              show: function(){ show(R); }, toss: function(){ toss(R); }};
+    }
+    function show(R){
+      if (S.cur !== R || !R.o) return;
+      R.o = null;
+      rule(R);
+      lineOn(R);
+      if (R.phase === 'rec') ruled();
+    }
+    function toss(R){
+      if (S.cur !== R || !R.o) return;
+      if (R.phase === 'ask') { quit(R); return; }
+      R.o = null;
+      press('del');
     }
     function close(R, a){
       if (S.cur !== R || !R.o) return;
@@ -848,6 +869,108 @@
       act(a, attr(el, 'data-vm'), el, b);
     });
 
+    /* ── 마이크를 누르고 있기(이슈 #20870) ── 손가락과, 마이크가 글 칸 안에 서는 좁은 창(조수 창)의 마우스다. 넓은 창의 마우스와 키보드는 위의 click 이다. 누르는 순간 녹음을 연다 — 짧게 눌렀으면 그 녹음이 그대로 녹음 줄로
+       이어져 첫 마디가 안 잘린다. 누른 채 말하고 떼면 보내고, 왼쪽으로 밀어 떼면 지우고(되돌릴 수 있다), 위로 밀면 녹음 줄로 잠근다. 손짓이 끊기면(권한 물음,
+       단추가 숨음) 보내지 않고 녹음 줄로 넘긴다. 누르는 동안 작성 줄은 숨기지 않고 그 위를 덮는다 — 누른 단추가 사라지면 손짓이 끊긴다.
+       h = {id 손가락, x·y·at 누른 자리와 때, b 단추, rec `open` 의 손잡이, t0 녹음이 열린 때, el 덮은 줄, lk 잠금 표지, out 취소 자리에 있다} */
+    var H = null, ate = 0, nope = false;                                      /* nope — 누른 순간에 못 열어 오류 줄이 섰다. 뒤따르는 click 이 또 열지 않게 */
+    function seen(b){ return typeof b.getClientRects !== 'function' || b.getClientRects().length > 0; }
+    function buzz(k){ window.esqFeel.buzz(K()[k]); }
+    function held(h){ if (H !== h) return; H = null; clearTimeout(h.t); clearTimeout(h.tb); cover(h, false); }
+    function cover(h, on){
+      if (!on) {
+        [h.el, h.lk].forEach(function(x){ if (x && x.parentNode) x.parentNode.removeChild(x); });
+        h.b.classList.remove('tk-von', 'tk-vout'); h.b.style.transform = '';
+        if (h.tip) { h.b.setAttribute('data-tip', h.tip); h.tip = ''; }
+        return;
+      }
+      var form = h.b.closest('form');
+      if (h.el || !form) return;
+      var f = form.getBoundingClientRect(), m = h.b.getBoundingClientRect();
+      h.el = document.createElement('div'); h.lk = document.createElement('div');
+      h.el.className = 'tk-vhold'; h.lk.className = 'tk-vlock';
+      [h.el, h.lk].forEach(function(x){ x.setAttribute('aria-hidden', 'true'); });
+      h.el.innerHTML = icon('mic') + '<b></b><span class="vu"><i></i><i></i><i></i><i></i></span><span class="vx">' + icon('chevron_left') + '<span class="vo"></span></span>';
+      h.lk.innerHTML = icon('lock') + icon('expand_less');
+      h.el.style.bottom = (f.bottom - m.bottom) + 'px'; h.el.style.height = m.height + 'px'; h.lim = m.left - 15; h.el.style.paddingRight = (f.right - m.left + 16) + 'px';
+      h.lk.style.left = (m.left + m.width / 2 - f.left) + 'px'; h.lk.style.bottom = (f.bottom - m.top + 20) + 'px';
+      form.appendChild(h.el); form.appendChild(h.lk);
+      h.b.classList.add('tk-von');
+      h.tip = attr(h.b, 'data-tip'); if (h.tip) h.b.removeAttribute('data-tip');      /* 마우스가 올라가 있어 뜬 툴팁이 잠금 표지를 가린다 */
+      paint(h, null);
+    }
+    /* 좁은 폰에서 「밀어서 취소」가 마이크 밑으로 들어가면 왼쪽 표지, 소리 막대 차례로 접는다 */
+    function roomy(h){
+      var x = q1(h.el, '.vx');
+      [q1(h.el, '.msr'), q1(h.el, '.vu')].forEach(function(e){
+        if (!h.out && x.getBoundingClientRect().right > h.lim) e.style.display = 'none';
+      });
+    }
+    function paint(h, db){
+      if (!h.el) return;
+      var t = h.t0 === undefined ? 0 : (performance.now() - h.t0) / 1000, l = timeLine(t), n = cells(db);
+      setText(q1(h.el, 'b'), l.warn ? l.t : clock(t));
+      setText(q1(h.el, '.vo'), h.out ? T.outNow : T.out);
+      if (h.len !== q1(h.el, 'b').textContent.length) { h.len = q1(h.el, 'b').textContent.length; roomy(h); }
+      qa(h.el, '.vu i').forEach(function(x, i){ if (i < n) x.classList.add('on'); else x.classList.remove('on'); });
+    }
+    function down(e, b){
+      nope = false;
+      if ((e.pointerType === 'mouse' && !narrow()) || e.isPrimary === false || e.button > 0 || H || S.cur || talking()) return;
+      if (Date.now() < S.eat) { ate = S.eat; return; }                         /* 녹음 줄의 「고치기」를 두 번 눌렀다 — 줄이 걷힌 자리에 마이크가 선다 */
+      var h = {id: e.pointerId, x: e.clientX, y: e.clientY, at: Date.now(), b: b, out: false};
+      h.rec = open({ready: function(){ h.t0 = performance.now(); paint(h, null); }, level: function(db){ paint(h, db); }, fail: function(){ nope = true; held(h); },
+                    ended: function(){ held(h); h.rec.park(); }});            /* 상한·화면 꺼짐·마이크 끊김 — 저절로 보내지 않는다 */
+      if (!h.rec) return;
+      H = h;
+      try { h.b.setPointerCapture(h.id); } catch (x) { /* 잡지 못해도 손가락은 누른 단추에 묶인다 */ }
+      h.t = setTimeout(function(){ cover(h, true); }, K().micShow);
+      h.tb = setTimeout(function(){ buzz('buzz'); }, K().hold);               /* 이제 떼면 보낸다 */
+    }
+    function move(e){
+      var h = H, dx, dy, a;
+      if (!h || e.pointerId !== h.id) return;
+      dx = e.clientX - h.x; dy = e.clientY - h.y;
+      if (!h.el && Math.max(Math.abs(dx), Math.abs(dy)) > K().slop) cover(h, true);
+      a = drift(dx, dy);
+      if (a === 'lock') { buzz('buzz'); held(h); h.rec.show(); ate = Date.now() + GUARD_MS; return; }
+      if (h.out !== (a === 'out')) {
+        h.out = a === 'out'; buzz(h.out ? 'buzz' : 'buzzBack');
+        [h.b, h.el].forEach(function(x){ if (x) { if (h.out) x.classList.add('tk-vout'); else x.classList.remove('tk-vout'); } });
+        paint(h, null);
+      }
+      if (h.el) q1(h.el, '.vx').style.opacity = h.out ? '' : String(Math.max(0, 1 + Math.min(0, dx) / (K().micOut / 2)));      /* 마이크가 지나가는 글은 옅어지고, 취소 자리에서는 오른쪽 끝에 선다 */
+      h.b.style.transform = 'translate(' + Math.max(-K().micOut, Math.min(0, dx)) + 'px,' + Math.max(-K().micLock, Math.min(0, dy)) + 'px)';
+    }
+    function lift(e){
+      var h = H;
+      if (!h || e.pointerId !== h.id) return;
+      held(h);
+      ate = Date.now() + GUARD_MS;
+      var to = letUp(Date.now() - h.at, h.t0 === undefined ? -1 : performance.now() - h.t0, h.out);
+      h.rec[to === 'send' && !seen(h.b) ? 'show' : to]();
+    }
+    /* 끊긴 손짓 — 보내지 않는다. 녹음을 버리지도 않고 녹음 줄로 넘긴다 */
+    function cancel(e){
+      var h = H;
+      if (!h || e.pointerId !== h.id) return;
+      held(h);
+      h.rec.show();
+    }
+    qa(root, '.tk-mic').forEach(function(b){
+      if (coarse()) {
+        b.removeAttribute('data-tip');                                       /* 길게 누르기 툴팁(web/tip.js)이 녹음 위에 서지 않게 */
+        b.setAttribute('aria-label', String(b.getAttribute('aria-label') || '').split(' — ')[0]);      /* 폰에는 Alt+V 가 없다 */
+      }
+      b.addEventListener('pointerdown', function(e){ down(e, b); });
+      b.addEventListener('pointermove', move);
+      b.addEventListener('pointerup', lift);
+      b.addEventListener('pointercancel', cancel);
+      b.addEventListener('lostpointercapture', cancel);
+      b.addEventListener('contextmenu', function(e){ if (H || coarse()) e.preventDefault(); });
+      b.addEventListener('click', function(e){ if (H || Date.now() < ate || (nope && e.detail)) { e.preventDefault(); e.stopPropagation(); } nope = false; });      /* 손을 뗀 뒤의 click 은 이미 한 일이다 */
+    });
+
     /* ── 고치기로 받아쓴 글 ── 이 창이 시킨 행이 임시저장으로 서면 글 칸의 쓰던 글 뒤에 붙인다(판단 20). 못 가져오면 임시저장으로 남는다 */
     var WANT = 'talk:vedit:' + iid, wantMem = [];
     function wants(){ try { return JSON.parse(sessionStorage.getItem(WANT)) || wantMem; } catch (x) { return wantMem; } }
@@ -931,6 +1054,7 @@
     window.addEventListener('online', function(){ again(false); });
     window.addEventListener('pagehide', function(){
       flush();
+      if (H) held(H);
       if (!S.cur) return;
       if (S.cur.phase === 'ask') { quit(S.cur); return; }
       if (S.cur.phase === 'rec') lay(S.cur, 0);

@@ -1411,7 +1411,7 @@ def test_list_and_detail_show_the_number(monkeypatch, tmp_path):
     _old_meta("20260101-000000", no=7)
     _old_meta("20260102-000000")                 # 번호 없는 옛 메타 — 표기 생략
     listing = meetings.render_list_page("tok")
-    assert listing.count("M7 · ") == 1                 # 번호 없는 행에는 표기가 없다
+    assert listing.count("data-wd-name>M7 · ") == 1     # 번호 없는 행에는 표기가 없다(고르는 동안의 꼬리는 따로 있다)
     assert "None" not in listing
     code, detail = meetings.render_detail_page("20260101-000000", "tok")
     assert code == 200 and "M7 · " in detail
@@ -1540,7 +1540,7 @@ def test_launch_records_swapped_value(monkeypatch, tmp_path):
 
 
 def test_launch_settings_stand_in_the_meetings_card(monkeypatch):
-    """발사 칸 여섯과 고를 할 일의 칸 둘(이슈 #20788)은 「회의록」 카드에 선다. 발사 칸은 팀에 걸 때 묻지 않는다."""
+    """발사 칸 여섯, 고를 할 일의 칸 둘(이슈 #20788), 녹음에서 「이슈로」의 칸 둘(이슈 #20856)은 「회의록」 카드에 선다. 발사 칸은 팀에 걸 때 묻지 않는다."""
     import importlib.util
 
     import defaults
@@ -1564,7 +1564,9 @@ def test_launch_settings_stand_in_the_meetings_card(monkeypatch):
         (f"meetings.{use}_{what}", default, f"session.{what}", False, ("meetings", "회의록"))
         for use in ("tidy", "memo", "reply")
         for what, default in (("model", "opus"), ("effort", "-"))] + [
-        (key, default, "", None, ("meetings", "회의록")) for key, default in (("meetings.me", ""), ("meetings.pick_ask", "mine"))]
+        (key, default, "", None, ("meetings", "회의록")) for key, default in (
+            ("meetings.me", ""), ("meetings.pick_ask", "mine"), ("meetings.join_gap", "30"), ("meetings.join_notify", "1"),
+            ("thoughts.issue_text", "write"), ("thoughts.issue_open", "row"))]
     mine = {s.key for s, _g in reg.got}             # 플러그인이 이미 실렸으면 제 키와 겹친다 — 표에서 빼고 늘 잰다
     monkeypatch.setattr(defaults, "_BY_KEY", {k: v for k, v in defaults._BY_KEY.items() if k not in mine})
     defaults.check_specs(reg.got)
@@ -1649,3 +1651,119 @@ def test_failed_launch_shows_its_reason(monkeypatch, tmp_path):
     meetings.launch(mid)
     _code, html = meetings.render_detail_page(mid, "tok")
     assert "정리 세션을 띄우지 못했다" in html and "refused: &lt;까닭&gt;" in html and "최근 20개만" not in html
+
+
+# ── 합친 회의록에서 이어받은 이름 고치기(이슈 #20811) ──────────────────────
+
+@pytest.fixture
+def gallery(monkeypatch, tmp_path):
+    _use_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(meetings, "SPEAKER_GALLERY", str(tmp_path / "g.json"))
+
+    def read():
+        with open(str(tmp_path / "g.json"), encoding="utf-8") as f:
+            return json.load(f)
+    return read
+
+
+def _voice(cid, **more):
+    return {"cid": cid, "minutes": 5.0, "name": None, "registered": False, "score": 0.4, "suspect_merge": False,
+            "emb": [1.0, 0.0], "clips": [], "quotes": [], "turns": [], **more}
+
+
+def _inherited(tmp_path):
+    """나뉜 둘에서 「김하늘」을 등록하고, 그 이름을 이어받은 합친 회의록을 만든다."""
+    parts = []
+    for cid in (0, 3):
+        mid = meetings.create_meeting("본문", "t", "paste")
+        _make_speakers(tmp_path, mid, [_voice(cid)])
+        meetings.handle_name_speaker(mid, {"name": ["김하늘"], "cid": [str(cid)]})
+        parts.append(mid)
+    joined = meetings.create_meeting("본문", "t", "paste")
+    _make_speakers(tmp_path, joined, [_voice(0, name="김하늘", clips=["spkclip0_0.wav"],
+                                             **{"from": [[parts[0], 0], [parts[1], 3]]})])
+    return joined, parts
+
+
+def _first(mid):
+    return meetings.load_speakers(mid)["clusters"][0]
+
+
+def test_renaming_an_inherited_name_moves_the_part_share_once(gallery, tmp_path):
+    joined, parts = _inherited(tmp_path)
+    assert gallery()["김하늘"]["n"] == 2
+    clip = tmp_path / joined / "spkclip0_0.wav"
+    clip.write_bytes(b"x")
+    code, _, loc = meetings.handle_name_speaker(joined, {"name": ["박서준"], "cid": ["0"]})
+    assert code == 302 and loc == f"/meetings/{joined}#spk"
+    assert "김하늘" not in gallery() and gallery()["박서준"]["n"] == 2
+    assert [(_first(m)["name"], _first(m)["registered"]) for m in parts] == [("박서준", True)] * 2
+    one = _first(joined)
+    assert one["name"] == "박서준" and one["registered"] is False and len(one["from"]) == 2
+    assert one["clips"] == [] and not clip.exists()
+    assert "수동 등록" in meetings._speakers_card(joined, "tok")
+
+
+def test_undoing_after_a_rename_never_subtracts_twice(gallery, tmp_path):
+    joined, parts = _inherited(tmp_path)
+    meetings.handle_name_speaker(joined, {"name": ["박서준"], "cid": ["0"]})
+    meetings.handle_name_speaker(parts[0], {"name": [""], "cid": ["0"]})
+    assert gallery()["박서준"]["n"] == 1
+    # 나뉜 데서 따로 고친 이름은 합친 데서 다시 고쳐도 건드리지 않고, 뺀 몫을 또 빼지 않는다
+    meetings.handle_name_speaker(joined, {"name": [""], "cid": ["0"]})
+    assert gallery() == {} and _first(parts[0])["name"] is None and _first(parts[1])["name"] is None
+    assert _first(joined)["name"] is None and _first(joined)["anon_no"] == 1
+
+
+def test_a_name_first_given_on_the_joined_one_belongs_to_it(gallery, tmp_path):
+    part = meetings.create_meeting("본문", "t", "paste")
+    _make_speakers(tmp_path, part, [_voice(0)])
+    joined = meetings.create_meeting("본문", "t", "paste")
+    _make_speakers(tmp_path, joined, [_voice(0)])
+    meetings.handle_name_speaker(joined, {"name": ["김하늘"], "cid": ["0"]})
+    assert _first(joined)["registered"] is True and _first(part)["name"] is None and gallery()["김하늘"]["n"] == 1
+
+
+def test_an_inherited_name_whose_parts_moved_on_becomes_the_joined_ones_own(gallery, tmp_path):
+    joined, parts = _inherited(tmp_path)
+    for mid, cid in zip(parts, (0, 3)):
+        meetings.handle_name_speaker(mid, {"name": ["이도윤"], "cid": [str(cid)]})
+    meetings.handle_name_speaker(joined, {"name": ["박서준"], "cid": ["0"]})
+    assert [_first(m)["name"] for m in parts] == ["이도윤"] * 2
+    assert _first(joined)["registered"] is True and "from" not in _first(joined)
+    assert gallery()["박서준"]["n"] == 1 and gallery()["이도윤"]["n"] == 2
+
+
+def test_anonymizing_an_inherited_name_lets_go_of_the_parts(gallery, tmp_path):
+    joined, parts = _inherited(tmp_path)
+    meetings.handle_name_speaker(joined, {"name": [""], "cid": ["0"]})
+    assert gallery() == {} and "from" not in _first(joined)
+    meetings.handle_name_speaker(joined, {"name": ["박서준"], "cid": ["0"]})
+    assert _first(joined)["registered"] is True and gallery()["박서준"]["n"] == 1
+    assert [_first(m)["name"] for m in parts] == [None, None]
+
+
+def test_renaming_finds_a_part_cluster_whose_number_moved(gallery, tmp_path):
+    joined, parts = _inherited(tmp_path)
+    moved = [_voice(0, name="이도윤", emb=[0.0, 1.0]), {**_first(parts[0]), "cid": 5}]     # 다시 식별해 번호가 바뀌었다
+    _make_speakers(tmp_path, parts[0], moved)
+    meetings.handle_name_speaker(joined, {"name": ["박서준"], "cid": ["0"]})
+    assert [c["name"] for c in meetings.load_speakers(parts[0])["clusters"]] == ["이도윤", "박서준"]
+    assert "김하늘" not in gallery() and gallery()["박서준"]["n"] == 2 and "이도윤" not in gallery()
+
+
+def test_a_part_cluster_named_by_matching_alone_does_not_take_a_share(gallery, tmp_path):
+    joined, parts = _inherited(tmp_path)
+    _make_speakers(tmp_path, parts[0], [_voice(5, name="김하늘")])      # 다시 식별해 번호가 바뀌었고, 이름은 저절로 붙은 것이다
+    meetings.handle_name_speaker(joined, {"name": ["박서준"], "cid": ["0"]})
+    assert _first(parts[0])["name"] == "김하늘" and _first(parts[0])["registered"] is False
+    assert gallery()["박서준"]["n"] == 1        # 등록한 적 없는 묶음이 몫을 더하면 뺄 때 짝이 안 맞는다
+
+
+def test_renaming_does_not_guess_between_two_clusters_of_the_old_name(gallery, tmp_path):
+    joined, parts = _inherited(tmp_path)
+    two = [{**_first(parts[0]), "cid": 5}, _voice(6, name="김하늘")]
+    _make_speakers(tmp_path, parts[0], two)
+    meetings.handle_name_speaker(joined, {"name": ["박서준"], "cid": ["0"]})
+    assert [c["name"] for c in meetings.load_speakers(parts[0])["clusters"]] == ["김하늘", "김하늘"]
+    assert gallery()["김하늘"]["n"] == 1 and gallery()["박서준"]["n"] == 1        # 찾은 둘째 녹음의 몫만 옮겼다

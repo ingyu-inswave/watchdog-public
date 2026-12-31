@@ -61,7 +61,7 @@ actions['rv-fit'].onclick = thenPicture(whole);
 const openButton = el('button', {type: 'button', class: 'gk-tool rv-open', title: '안 끝난 이슈 목록', onclick: toggleList, hidden: true});
 const allDone = el('span', {class: 'gk-tool rv-done', hidden: true}, GK.icon('check_circle'), '모두 끝남');
 /* 폰에서 하루를 벌렸거나 다가갔을 때 「안 끝난」 자리에 선다. 데스크톱은 늘 서 있는 `rv-fit` 이 있다 */
-const backButton = el('button', {type: 'button', class: 'gk-tool rv-all', onclick: whole}, GK.icon('fullscreen'), '전체 보기');
+const backButton = el('button', {type: 'button', class: 'gk-tool rv-all', onclick: whole}, GK.icon('crop_original'), '전체 보기');
 /* 지난 두 주에서만 선다 */
 const nowButton = el('button', {type: 'button', class: 'gk-tool rv-now', hidden: true, onclick: thenPicture(() => go({name: '최근 2주', from: 'now', values: kept}))}, '최근 2주로');
 /* 앞뒤로 가는 단추 둘. 두 주를 옮기고, 폰에서 하루를 벌렸으면 하루를 옮긴다(dressSteps 가 이름을 바꾼다). 아이콘은 선 그림의 것이고 누운 그림에서는 river.css 가 돌린다 */
@@ -1231,7 +1231,7 @@ window.addEventListener('keydown', e => {
 function fillDown() {
   const nav = D.querySelector('body > nav:not(.wf-tabs)'), r = nav && nav.getBoundingClientRect();
   const bottom = r && r.height > 0 && r.top < innerHeight && getComputedStyle(nav).position === 'fixed' ? r.top : innerHeight;
-  root.style.height = Math.max(200, Math.floor(bottom - root.getBoundingClientRect().top - scrollY)) + 'px';
+  root.style.height = Math.max(160, Math.floor(bottom - root.getBoundingClientRect().top - scrollY)) + 'px';
 }
 let covered = 0;   /* ＋ 단추가 그림의 오른쪽 아래를 덮는 폭(px) */
 /* ＋ 단추가 그림을 덮으면 아래 단추 줄이 비켜선다 */

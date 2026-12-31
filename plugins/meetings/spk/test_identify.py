@@ -9,29 +9,6 @@ import pytest
 from spk import identify as idf
 
 
-def test_resolve_audio_strips_prefix_and_original(tmp_path):
-    (tmp_path / "음성 260810_140209_회의.m4a").write_bytes(b"x")
-    p = idf.resolve_audio("음성 260810_140209_회의_original.txt", "", [str(tmp_path)])
-    assert p and p.endswith("음성 260810_140209_회의.m4a")
-
-
-def test_resolve_audio_falls_back_to_title(tmp_path):
-    (tmp_path / "260810_162115_본부장.wav").write_bytes(b"x")
-    p = idf.resolve_audio("", "260810_162115_본부장", [str(tmp_path)])
-    assert p and p.endswith("260810_162115_본부장.wav")
-
-
-def test_resolve_audio_prefers_the_file_name_over_the_title(tmp_path):
-    """앱 녹음의 회의명이 다른 녹음의 파일명과 같아도 제 소리를 찾는다(이슈 #20594) — 틀리면 화자가 뒤바뀐다."""
-    a, b = tmp_path / "a", tmp_path / "b"
-    a.mkdir()
-    b.mkdir()
-    (a / "회의.m4a").write_bytes(b"x")
-    (b / "회의_ab12cd34.m4a").write_bytes(b"x")
-    p = idf.resolve_audio("회의_ab12cd34.m4a", "회의", [str(a), str(b)])
-    assert p == str(b / "회의_ab12cd34.m4a")
-
-
 @pytest.mark.parametrize("source, found", [("app", False), ("audio", True)])
 def test_run_does_not_take_audio_by_an_app_title(tmp_path, monkeypatch, source, found):
     """앱 녹음의 제목은 자유라 남의 파일 이름과 같을 수 있다. 다른 글의 제목은 지금처럼 열쇠다."""
@@ -39,8 +16,8 @@ def test_run_does_not_take_audio_by_an_app_title(tmp_path, monkeypatch, source, 
     d = tmp_path / "meetings" / "m1"
     d.mkdir(parents=True)
     (d / "meta.json").write_text(json.dumps({"title": "주간회의", "orig_name": "회의_ab12cd34.m4a", "source": source}))
-    monkeypatch.setattr(idf, "AUDIO_DIRS", [str(tmp_path)])
-    monkeypatch.setattr(idf, "REC_FOLDERS", [])
+    monkeypatch.setattr(idf.audiofind, "AUDIO_DIRS", [str(tmp_path)])
+    monkeypatch.setattr(idf.audiofind, "REC_FOLDERS", [])
     used = []
 
     def ffmpeg(argv, **kw):
@@ -51,10 +28,6 @@ def test_run_does_not_take_audio_by_an_app_title(tmp_path, monkeypatch, source, 
         idf.run("m1", str(tmp_path / "meetings"), str(tmp_path / "cache"))
     assert used == ([str(tmp_path / "주간회의.m4a")] if found else [])
     assert (d / "speakers.json").exists() is not found
-
-
-def test_resolve_audio_none_when_missing(tmp_path):
-    assert idf.resolve_audio("없는파일.txt", "없는회의", [str(tmp_path)]) is None
 
 
 def test_suspect_merge_pure_cluster_false():
@@ -110,10 +83,6 @@ def test_block_at_uses_interval_not_nearest():
     assert idf._block_at(stt, 9.5)[1] == "첫 발언"
     assert idf._block_at(stt, 10.0)[1] == "둘째 발언"
     assert idf._block_at(stt, 99)[1] == "셋째 발언"
-
-
-def test_stem_strips_pull_mark():
-    assert idf._stem("음성 260810_140209_회의 ✅.m4a") == "260810_140209_회의"
 
 
 # --- C1: 재식별이 수동 명명을 파괴하지 않는다 ---
@@ -252,17 +221,7 @@ def test_assign_anon_numbers_keeps_existing():
 
 # --- 통화 녹음 폴더(2026-08-20) ---
 
-def test_stem_keeps_call_prefix():
-    """접두 비대칭은 폴더 간 SEEN 충돌을 막는 안전장치다 — `통화 ` 를 떼면
-    두 폴더의 동시각 녹음이 같은 키가 돼 한쪽이 영영 처리되지 않는다."""
-    assert idf._stem("음성 260820_160026_문의.m4a") == "260820_160026_문의"
-    assert idf._stem("통화 A_260820_160026_문의.m4a") == "통화 A_260820_160026_문의"
-    assert idf._stem("통화 A_260820_160026_문의.m4a") != \
-        idf._stem("음성 A_260820_160026_문의.m4a")
-
-
-# ── 받는 폴더는 meetings 플러그인 절에서(이슈 #1051·#20518) ───────────────────────
-
+# 사이트 설정을 읽는 수거기 시험(`test_app_rec`·`test_audio_ingest`)이 함께 쓰는 도우미 — 설정 시험은 `tests/test_audiofind.py` 에 있다.
 def _spk_child(tmp_path, site_text, code, **extra_env):
     """사이트 설정을 준 자식 프로세스에서 spk 를 싣는다 — stt-audio-ingest 처럼 meetings 디렉터리를
     PYTHONPATH 로만 주고(관제소 모듈은 sys.path 에 없다) import 때 정해지는 값을 잰다."""
@@ -280,59 +239,6 @@ def _spk_child(tmp_path, site_text, code, **extra_env):
     return p.stdout.strip().splitlines()[-1]
 
 
-def test_rec_folders_from_section(tmp_path):
-    """site.toml `[plugins.meetings] rec_folders` 목록을 읽고 `~` 를 편다. 비면 빈 목록이다."""
-    code = "from spk import identify; print(identify.REC_FOLDERS)"
-    site = '[plugins.meetings]\nrec_folders = ["~/phone-rec/voice", "/srv/rec/call"]\n'
-    assert _spk_child(tmp_path, site, code) == f"['{tmp_path}/phone-rec/voice', '/srv/rec/call']"
-    assert _spk_child(tmp_path, "", code) == "[]"
-
-
-def test_rec_folders_single_string_is_one_item_list(tmp_path):
-    code = "from spk import identify; print(identify.REC_FOLDERS)"
-    assert _spk_child(tmp_path, '[plugins.meetings]\nrec_folders = "~/phone-rec/voice"\n', code) \
-        == f"['{tmp_path}/phone-rec/voice']"
-
-
-def test_rec_folders_env_overrides_section(tmp_path):
-    """env `SPK_REC_FOLDERS`(`:` 구분)가 site 설정을 이긴다. 빈 조각은 버린다."""
-    code = "from spk import identify; print(identify.REC_FOLDERS)"
-    site = '[plugins.meetings]\nrec_folders = ["/srv/rec/voice"]\n'
-    assert _spk_child(tmp_path, site, code, SPK_REC_FOLDERS="/a/b::/c/d:") == "['/a/b', '/c/d']"
-
-
-def test_rec_folders_odd_values_do_not_break_import(tmp_path):
-    """숫자 같은 이상한 값은 빈 목록 — 잘못 적은 값이 수거기 전체(import)를 세우면 안 된다."""
-    code = "from spk import identify; print(identify.REC_FOLDERS)"
-    assert _spk_child(tmp_path, "[plugins.meetings]\nrec_folders = 7\n", code) == "[]"
-    assert _spk_child(tmp_path, '[plugins.meetings]\nrec_folders = [1, "", "/ok"]\n', code) == "['/ok']"
-
-
-def test_resolve_audio_default_dirs_include_rec_folders(tmp_path, monkeypatch):
-    """기본 폴더는 inbox 둘 + 받는 폴더다 — 원본이 받는 폴더에만 남은 회의도 재정리가 찾는다.
-    ✅ 붙은 사본도 `_stem` 이 마크를 벗겨 찾는다. 부를 때 읽으므로 시험이 갈아 끼운다."""
-    rec = tmp_path / "voice"
-    rec.mkdir()
-    (rec / "음성 260810_140209_회의 ✅.m4a").write_bytes(b"x")
-    monkeypatch.setattr(idf, "AUDIO_DIRS", [str(tmp_path / "없는 inbox")])
-    monkeypatch.setattr(idf, "REC_FOLDERS", [])
-    assert idf.resolve_audio("음성 260810_140209_회의_original.txt", "") is None
-    monkeypatch.setattr(idf, "REC_FOLDERS", [str(rec)])
-    p = idf.resolve_audio("음성 260810_140209_회의_original.txt", "")
-    assert p == str(rec / "음성 260810_140209_회의 ✅.m4a")
-
-
-def test_resolve_audio_prefers_inbox_over_rec_folder(tmp_path, monkeypatch):
-    inbox, rec = tmp_path / "inbox", tmp_path / "voice"
-    inbox.mkdir()
-    rec.mkdir()
-    (inbox / "음성 회의.m4a").write_bytes(b"x")
-    (rec / "음성 회의 ✅.m4a").write_bytes(b"x")
-    monkeypatch.setattr(idf, "AUDIO_DIRS", [str(inbox)])
-    monkeypatch.setattr(idf, "REC_FOLDERS", [str(rec)])
-    assert idf.resolve_audio("음성 회의.txt", "") == str(inbox / "음성 회의.m4a")
-
-
 def test_ssh_pull_path_is_gone():
     """ssh·scp 로 폰에 닿던 길은 걷었다(이슈 #20518) — 되살아나면 폰 주소 설정이 다시 필요해진다."""
     for gone in ("pull_phone_audio", "mark_phone_file", "PHONE_SSH", "PHONE_PORT", "PHONE_REC_DIRS"):
@@ -343,8 +249,8 @@ def test_ssh_pull_path_is_gone():
 
 def _meeting_without_audio(tmp_path, monkeypatch, speakers=None):
     import json
-    monkeypatch.setattr(idf, "AUDIO_DIRS", [str(tmp_path / "inbox")])
-    monkeypatch.setattr(idf, "REC_FOLDERS", [])
+    monkeypatch.setattr(idf.audiofind, "AUDIO_DIRS", [str(tmp_path / "inbox")])
+    monkeypatch.setattr(idf.audiofind, "REC_FOLDERS", [])
     mid = "20261101-100000-test"
     d = tmp_path / "meetings" / mid
     d.mkdir(parents=True)
@@ -392,3 +298,385 @@ def test_run_no_audio_over_broken_json_writes_no_audio(tmp_path, monkeypatch):
     (d / "speakers.json").write_text("{깨짐", encoding="utf-8")
     _run(tmp_path, mid)
     assert json.loads((d / "speakers.json").read_text())["status"] == "no-audio"
+
+
+# ── 합친 회의록(이슈 #20811) ────────────────────────────────────────────────
+
+def cl(cid, turns, emb=(1.0, 0.0), name=None, registered=False, suspect=False, minutes=None, **more):
+    mins = minutes if minutes is not None else round(sum(e - s for s, e in turns) / 60, 1)
+    out = {"cid": cid, "minutes": mins, "name": name, "registered": registered, "score": 0.5,
+           "suspect_merge": suspect, "emb": list(emb), "clips": [], "quotes": [], "turns": [list(t) for t in turns]}
+    out.update(more)
+    return out
+
+
+def named(cid, name, turns, **more):
+    return cl(cid, turns, name=name, registered=True, **more)
+
+
+def part(mid, offset, *clusters, status="ok"):
+    return {"mid": mid, "offset": offset, "speakers": {"status": status, "clusters": list(clusters)}}
+
+
+def _tone(path, seconds, rate, channels):
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={rate}:duration={seconds}",
+                    "-ac", str(channels), str(path)], check=True, capture_output=True)
+
+
+def test_join_wav_lays_each_sound_at_its_own_place(tmp_path):
+    import soundfile as sf
+    _tone(tmp_path / "a.wav", 3.4, 44100, 1)
+    _tone(tmp_path / "b.wav", 2.2, 48000, 2)
+    out = tmp_path / "joined.wav"
+    assert idf.join_wav([str(tmp_path / "a.wav"), str(tmp_path / "b.wav")], [4, 3], str(out)) is True
+    audio, sr = sf.read(str(out))
+    assert sr == 16000 and audio.ndim == 1 and len(audio) == 7 * sr
+    assert np.abs(audio[int(3.5 * sr):int(3.98 * sr)]).max() < 1e-3         # 앞 녹음의 남는 자리는 조용하다
+    assert np.abs(audio[int(4.0 * sr):int(4.1 * sr)]).max() > 0.01          # 둘째 소리는 4.0초에서 시작한다
+
+
+def test_join_wav_leaves_nothing_behind_when_a_source_is_broken(tmp_path):
+    d = tmp_path / "join"          # tmp_path 에는 conftest 의 상태 파일이 있다
+    d.mkdir()
+    _tone(d / "a.wav", 1, 16000, 1)
+    (d / "b.wav").write_bytes(b"not audio")
+    out = d / "joined.wav"
+    assert idf.join_wav([str(d / "a.wav"), str(d / "b.wav")], [1, 1], str(out)) is False
+    assert sorted(os.listdir(d)) == ["a.wav", "b.wav"]
+
+
+def test_a_name_given_in_a_part_lands_on_the_voice_that_talks_at_that_time():
+    merged = [cl(0, turns=[[0, 100], [900, 1000]]), cl(1, turns=[[100, 200]])]
+    parts = [part("a", 0, named(0, "김하늘", [[0, 100]])), part("b", 865, named(3, "김하늘", [[35, 135]]))]
+    assert idf.inherit_names(merged, parts) == []
+    assert merged[0]["name"] == "김하늘" and merged[0]["from"] == [["a", 0], ["b", 3]]
+    assert merged[0]["registered"] is False and merged[1]["name"] is None
+
+
+def test_a_name_that_only_matched_by_itself_is_not_inherited():
+    merged = [cl(0, turns=[[0, 100]])]
+    assert idf.inherit_names(merged, [part("a", 0, cl(0, turns=[[0, 100]], name="김하늘"))]) == []
+    assert merged[0]["name"] is None and "from" not in merged[0]
+
+
+def test_a_name_whose_talk_is_mostly_elsewhere_is_reported_not_guessed():
+    merged = [cl(0, turns=[[0, 40]]), cl(1, turns=[[200, 300]])]
+    assert idf.inherit_names(merged, [part("a", 0, named(0, "김하늘", [[0, 100]]))]) == ["김하늘"]
+    assert merged[0]["name"] is None and merged[1]["name"] is None
+
+
+def test_two_names_on_one_voice_keeps_the_longer_and_reports_the_other():
+    merged = [cl(0, turns=[[0, 300]])]
+    parts = [part("a", 0, named(0, "박서준", [[0, 50]])), part("b", 100, named(1, "김하늘", [[0, 200]]))]
+    assert idf.inherit_names(merged, parts) == ["박서준"]
+    assert merged[0]["name"] == "김하늘" and merged[0]["from"] == [["b", 1]]
+
+
+def test_a_suspect_cluster_gets_no_name():
+    merged = [cl(0, turns=[[0, 100]], suspect=True)]
+    assert idf.inherit_names(merged, [part("a", 0, named(0, "김하늘", [[0, 100]]))]) == ["김하늘"]
+    assert merged[0]["name"] is None and "from" not in merged[0]
+
+
+def test_a_name_carried_from_the_old_joined_file_wins_over_an_inherited_one(tmp_path):
+    out = tmp_path / "speakers.json"
+    out.write_text(json.dumps({"status": "ok", "clusters": [named(0, "박서준", [[0, 100]])]}), encoding="utf-8")
+    merged = [cl(0, turns=[[0, 100]], name="김하늘", **{"from": [["a", 0]]})]
+    idf.write_speakers(str(out), merged, parts=["a", "b"], orphans=["이도윤"])
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert saved["parts"] == ["a", "b"] and saved["orphaned_manual"] == ["이도윤"]
+    assert saved["clusters"][0]["name"] == "박서준" and saved["clusters"][0]["registered"] is True
+    assert "from" not in saved["clusters"][0]
+
+
+def test_merge_parts_puts_the_same_name_together_even_inside_one_recording():
+    got = idf.merge_parts([
+        part("a", 0, named(0, "김하늘", [[0, 60]], emb=(1.0, 0.0)), named(1, "김하늘", [[60, 120]], emb=(0.0, 1.0))),
+        part("b", 600, named(2, "김하늘", [[0, 60]], emb=(1.0, 0.0), quotes=[[10, "네"]]))])
+    assert len(got) == 1
+    one = got[0]
+    assert one["cid"] == 0 and one["name"] == "김하늘" and one["registered"] is False and one["minutes"] == 3.0
+    assert one["from"] == [["a", 0], ["a", 1], ["b", 2]]
+    assert one["turns"] == [[0, 60], [60, 120], [600, 660]] and one["quotes"] == [[610, "네"]]
+    assert one["emb"] == pytest.approx([2 / 3, 1 / 3], abs=1e-4)          # 분으로 무게를 둔 평균
+
+
+def test_merge_parts_pairs_unnamed_voices_one_to_one_from_the_closest():
+    got = idf.merge_parts([
+        part("a", 0, cl(0, [[0, 100]], emb=(1.0, 0.0)), cl(1, [[100, 160]], emb=(0.98, 0.2))),
+        part("b", 600, cl(5, [[0, 30]], emb=(1.0, 0.01)))])
+    assert [[tuple(t) for t in c["turns"]] for c in got] == [[(0, 100), (600, 630)], [(100, 160)]]
+    assert [c["cid"] for c in got] == [0, 1] and all(c["name"] is None and "from" not in c for c in got)
+
+
+def test_merge_parts_keeps_two_voices_of_one_recording_and_far_voices_apart():
+    got = idf.merge_parts([part("a", 0, cl(0, [[0, 100]]), cl(1, [[100, 200]])),
+                           part("b", 600, cl(0, [[0, 100]], emb=(0.0, 1.0)))])
+    assert len(got) == 3
+
+
+def test_merge_parts_never_joins_two_different_names():
+    got = idf.merge_parts([part("a", 0, named(0, "김하늘", [[0, 100]])), part("b", 600, named(0, "박서준", [[0, 90]]))])
+    assert [c["name"] for c in got] == ["김하늘", "박서준"]
+
+
+def test_merge_parts_gives_the_name_to_the_close_unnamed_voice_and_takes_its_clips_away():
+    got = idf.merge_parts([part("a", 0, named(0, "김하늘", [[0, 100]])),
+                           part("b", 600, cl(0, [[0, 100]], emb=(0.99, 0.05), clips=["spkclip0_0.wav"]))])
+    assert len(got) == 1 and got[0]["name"] == "김하늘" and got[0]["from"] == [["a", 0]] and got[0]["clips"] == []
+
+
+def test_merge_parts_is_suspect_if_any_is_but_never_hides_a_name():
+    both = idf.merge_parts([part("a", 0, cl(0, [[0, 100]], suspect=True)), part("b", 600, cl(0, [[0, 100]]))])
+    assert len(both) == 1 and both[0]["suspect_merge"] is True
+    kept = idf.merge_parts([part("a", 0, named(0, "김하늘", [[0, 100]])), part("b", 600, cl(0, [[0, 100]], suspect=True))])
+    assert [(c["name"], c["suspect_merge"]) for c in kept] == [("김하늘", False), (None, True)]
+
+
+def test_merge_parts_skips_recordings_without_a_result():
+    assert idf.merge_parts([part("a", 0, status="no-audio"), {"mid": "b", "offset": 5, "speakers": None}]) == []
+
+
+# `run` 이 합친 회의록에서 가는 길
+A, B, J = "20261229-130900-a", "20261229-150000-b", "20261229-130900-join"
+
+
+def _joined(tmp_path, monkeypatch, a_clusters=(), b_clusters=(), sound=True):
+    md, audio = tmp_path / "meetings", tmp_path / "inbox"
+    audio.mkdir()
+    for mid, orig, clusters in ((A, "첫녹음.wav", a_clusters), (B, "둘째녹음.wav", b_clusters)):
+        (md / mid).mkdir(parents=True)
+        (md / mid / "meta.json").write_text(json.dumps({"title": "주간회의", "orig_name": orig}), encoding="utf-8")
+        if clusters:
+            (md / mid / "speakers.json").write_text(json.dumps({"status": "ok", "clusters": list(clusters)}),
+                                                    encoding="utf-8")
+        if sound:
+            _tone(audio / orig, 20, 16000, 1)
+    (md / J).mkdir()
+    (md / J / "meta.json").write_text(json.dumps({"title": "주간회의", "source": "join", "orig_name": ""}), encoding="utf-8")
+    (md / J / "raw.txt").write_text("00:00\n가\n", encoding="utf-8")
+    (md / J / "join.json").write_text(json.dumps(
+        {"v": 1, "at": 1, "undone": False, "into": "",
+         "parts": [{"mid": A, "at": 0, "offset": 0, "length": 20}, {"mid": B, "at": 30, "offset": 20, "length": 20}]}),
+        encoding="utf-8")
+    monkeypatch.setattr(idf.audiofind, "AUDIO_DIRS", [str(audio)])
+    monkeypatch.setattr(idf.audiofind, "REC_FOLDERS", [])
+    monkeypatch.setattr(idf, "GALLERY_PATH", str(tmp_path / "gallery.json"))
+    monkeypatch.setattr(idf, "MATCH_LOG", str(tmp_path / "match.jsonl"))
+    return md
+
+
+def _run_joined(tmp_path, md):
+    idf.run(J, meetings_dir=str(md), cache_dir=str(tmp_path / "cache"))
+    return json.loads((md / J / "speakers.json").read_text(encoding="utf-8"))
+
+
+def _one_voice(monkeypatch):
+    """식별 모델 대신 — 이은 소리 전체를 한 사람이 내리 말한 것으로 친다."""
+    from spk import diarize as dz, pilot
+    monkeypatch.setattr(pilot, "load_encoder", lambda: None)
+    monkeypatch.setattr(pilot, "embed_clip", lambda enc, audio, sr, st, en: np.array([1.0, 0.0]))
+    monkeypatch.setattr(dz, "speech_regions", lambda audio, sr: [(0.0, len(audio) / sr)])
+    monkeypatch.setattr(dz, "windows_from_regions", lambda regions: [(float(i), float(i + 1)) for i in range(int(regions[0][1]))])
+    monkeypatch.setattr(dz, "cluster_embeddings", lambda embs: [0] * len(embs))
+
+
+def test_run_identifies_the_joined_sound_and_inherits_names(tmp_path, monkeypatch):
+    md = _joined(tmp_path, monkeypatch, a_clusters=[named(0, "김하늘", [[0, 20]])])
+    _one_voice(monkeypatch)
+    sp = _run_joined(tmp_path, md)
+    assert sp["status"] == "ok" and sp["parts"] == [A, B]
+    one = sp["clusters"][0]
+    assert one["name"] == "김하늘" and one["from"] == [[A, 0]] and one["registered"] is False
+    assert one["turns"] == [[0.0, 40.0]] and one["clips"] == []
+    assert (tmp_path / "cache" / f"{J}.wav").exists()
+    assert [f for f in os.listdir(md / J) if f.startswith("spkclip")] == []       # 이름이 붙었으면 조각을 남기지 않는다
+
+
+def test_run_without_all_sounds_merges_the_part_results_and_copies_clips(tmp_path, monkeypatch):
+    md = _joined(tmp_path, monkeypatch, sound=False,
+                 a_clusters=[cl(4, [[0, 10]], clips=["spkclip4_0.wav"])],
+                 b_clusters=[named(0, "김하늘", [[0, 5]], emb=(0.0, 1.0))])
+    (md / A / "spkclip4_0.wav").write_bytes(b"clip")
+    (md / J / "spkclip9_0.wav").write_bytes(b"stale")
+    sp = _run_joined(tmp_path, md)
+    assert sp["parts"] == [A, B] and [c["name"] for c in sp["clusters"]] == [None, "김하늘"]
+    assert sp["clusters"][0]["clips"] == ["spkclip0_0.wav"] and sp["clusters"][1]["turns"] == [[20, 25]]
+    assert sorted(f for f in os.listdir(md / J) if f.startswith("spkclip")) == ["spkclip0_0.wav"]
+    assert (md / J / "spkclip0_0.wav").read_bytes() == b"clip" and (md / A / "spkclip4_0.wav").exists()
+
+
+def test_run_falls_back_to_the_part_results_when_the_sounds_cannot_be_joined(tmp_path, monkeypatch):
+    md = _joined(tmp_path, monkeypatch, a_clusters=[named(0, "김하늘", [[0, 10]])])
+    monkeypatch.setattr(idf, "join_wav", lambda *a: False)
+    assert [c["name"] for c in _run_joined(tmp_path, md)["clusters"]] == ["김하늘"]
+
+
+@pytest.mark.parametrize("made, kept", [([A, B], True), ([A], False)])
+def test_run_keeps_the_joined_result_without_sound_only_while_the_parts_are_the_same(tmp_path, monkeypatch, made, kept):
+    md = _joined(tmp_path, monkeypatch, sound=False, a_clusters=[cl(0, [[0, 10]])])
+    (md / J / "speakers.json").write_text(json.dumps({"status": "ok", "parts": made, "clusters": [cl(7, [[0, 3]])]}),
+                                          encoding="utf-8")
+    assert (_run_joined(tmp_path, md)["clusters"][0]["cid"] == 7) is kept
+
+
+def test_run_writes_no_audio_when_no_part_has_a_result(tmp_path, monkeypatch):
+    md = _joined(tmp_path, monkeypatch, sound=False)
+    assert _run_joined(tmp_path, md) == {"status": "no-audio"}
+
+
+@pytest.mark.parametrize("made, kept", [([A], True), ([B], False)])
+def test_run_does_not_wipe_old_names_when_no_part_has_a_result_and_earlier_places_stand(tmp_path, monkeypatch, made, kept):
+    """「하나로 받기」로 온 나뉜 것에는 식별 결과가 없다 — 소리가 지워진 뒤 녹음을 뒤에 더해도 옛 이름을 no-audio 로 덮지 않는다."""
+    md = _joined(tmp_path, monkeypatch, sound=False)
+    old = {"status": "ok", "parts": made, "clusters": [named(0, "김하늘", [[0, 3]])]}
+    (md / J / "speakers.json").write_text(json.dumps(old), encoding="utf-8")
+    assert (_run_joined(tmp_path, md) == old) is kept
+
+
+# ── 합친 회의록에서 처음 단 이름이, 그 회의록이 다른 합친 회의록에 들어간 뒤에도 남는다 ────────────
+
+K = "20261229-150500-join"
+
+
+def _absorbed(md, clusters, into=J, part=B):
+    """합친 회의록 `K`(B 앞 5초가 빈 녹음 하나 + B)가 `J` 에 들어간 것 — `K` 의 시계에서 B 는 0초부터다."""
+    (md / K).mkdir()
+    (md / K / "join.json").write_text(json.dumps(
+        {"v": 1, "at": 1, "undone": False, "into": into,
+         "parts": [{"mid": part, "at": 30, "offset": 0, "length": 20}]}), encoding="utf-8")
+    (md / K / "speakers.json").write_text(json.dumps({"status": "ok", "clusters": clusters}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("sound", [True, False])
+def test_a_name_first_given_on_an_absorbed_joined_meeting_is_kept(tmp_path, monkeypatch, sound):
+    md = _joined(tmp_path, monkeypatch, sound=sound, a_clusters=[cl(0, [[0, 10]])],
+                 b_clusters=[cl(0, [[0, 15]], emb=(0.0, 1.0))])
+    _absorbed(md, [named(3, "김하늘", [[0, 15]], emb=(0.0, 1.0)), cl(4, [[15, 20]], name="박서준", **{"from": [[B, 9]]})])
+    if sound:
+        _one_voice(monkeypatch)
+    sp = _run_joined(tmp_path, md)
+    one = next(c for c in sp["clusters"] if c["name"] == "김하늘")
+    assert one["from"] == [[K, 3]] and one["registered"] is False
+    if not sound:       # B 의 목소리(K 의 0초)는 이은 자리 20초에 선다
+        assert one["turns"] == [[20, 35]] and len(sp["clusters"]) == 2
+
+
+def test_a_name_on_an_absorbed_joined_meeting_survives_parts_without_a_result(tmp_path, monkeypatch):
+    md = _joined(tmp_path, monkeypatch, sound=False)        # 「하나로 받기」로 온 것은 나뉜 것에 식별 결과가 없다
+    _absorbed(md, [named(3, "김하늘", [[0, 15]])])
+    sp = _run_joined(tmp_path, md)
+    assert sp["status"] == "ok" and [(c["name"], c["turns"], c["from"]) for c in sp["clusters"]] == [
+        ("김하늘", [[20, 35]], [[K, 3]])]
+
+
+def test_a_name_on_an_absorbed_one_does_not_overwrite_an_inherited_name(tmp_path, monkeypatch):
+    md = _joined(tmp_path, monkeypatch, sound=False, a_clusters=[named(0, "박서준", [[0, 15]])])
+    _absorbed(md, [named(3, "김하늘", [[0, 15]])], part=A)          # 같은 말에 다른 이름을 처음 달았다
+    assert sorted(c["name"] for c in _run_joined(tmp_path, md)["clusters"]) == ["김하늘", "박서준"]
+
+
+def test_an_undone_or_elsewhere_joined_meeting_gives_no_name(tmp_path, monkeypatch):
+    md = _joined(tmp_path, monkeypatch, sound=False, a_clusters=[cl(0, [[0, 10]])])
+    _absorbed(md, [named(3, "김하늘", [[0, 15]])], into="")
+    assert [c["name"] for c in _run_joined(tmp_path, md)["clusters"]] == [None]
+
+
+# ── 앞 녹음에 결과가 없는 합친 회의록에 결과 있는 녹음을 더할 때 ──────────
+C = "20261229-170000-c"
+
+
+def _add_third(md, *clusters):
+    """결과가 있는 셋째 녹음을 뒤에 더한다(40초부터)."""
+    (md / C).mkdir()
+    (md / C / "meta.json").write_text(json.dumps({"title": "주간회의", "orig_name": "셋째녹음.wav"}), encoding="utf-8")
+    (md / C / "speakers.json").write_text(json.dumps({"status": "ok", "clusters": list(clusters)}), encoding="utf-8")
+    rec = json.loads((md / J / "join.json").read_text(encoding="utf-8"))
+    rec["parts"].append({"mid": C, "at": 60, "offset": 40, "length": 20})
+    (md / J / "join.json").write_text(json.dumps(rec), encoding="utf-8")
+
+
+def _old_result(md, *clusters):
+    (md / J / "speakers.json").write_text(json.dumps({"status": "ok", "parts": [A, B], "clusters": list(clusters)}),
+                                          encoding="utf-8")
+
+
+def test_adding_a_result_keeps_the_earlier_voices_names_and_clips_of_the_old_joined_result(tmp_path, monkeypatch):
+    md = _joined(tmp_path, monkeypatch, sound=False)          # 「하나로 받기」 — 앞 두 녹음에는 speakers.json 이 없다
+    _old_result(md, named(0, "김하늘", [[0, 20]], gallery_emb=[0.9, 0.1]),
+                cl(1, [[20, 30]], emb=(0.0, 1.0), clips=["spkclip1_0.wav"], quotes=[[25, "네"]]))
+    (md / J / "spkclip1_0.wav").write_bytes(b"old voice")
+    _add_third(md, cl(0, [[0, 15]], emb=(-1.0, 0.0), clips=["spkclip0_0.wav"]),
+               named(1, "김하늘", [[15, 20]]))
+    (md / C / "spkclip0_0.wav").write_bytes(b"new voice")
+    sp = _run_joined(tmp_path, md)
+    assert sp["parts"] == [A, B, C] and "orphaned_manual" not in sp
+    by_turns = {tuple(map(tuple, c["turns"])): c for c in sp["clusters"]}
+    kim, old, new = by_turns[((0, 20), (55, 60))], by_turns[((20, 30),)], by_turns[((40, 55),)]
+    assert kim["name"] == "김하늘" and kim["registered"] is True and kim["gallery_emb"] == [0.9, 0.1]
+    assert "from" not in kim          # 그 몫의 주인은 이 회의록이다
+    assert old["name"] is None and old["quotes"] == [[25, "네"]] and "from" not in old
+    assert (md / J / old["clips"][0]).read_bytes() == b"old voice"
+    assert (md / J / new["clips"][0]).read_bytes() == b"new voice"
+    assert sorted(f for f in os.listdir(md / J) if f.startswith("spkclip")) == sorted(old["clips"] + new["clips"])
+
+
+def test_the_old_joined_result_does_not_count_a_part_that_has_its_own(tmp_path, monkeypatch):
+    md = _joined(tmp_path, monkeypatch, sound=False, a_clusters=[cl(0, [[0, 10]])])          # 둘째만 결과가 없다
+    _old_result(md, cl(0, [[0, 10], [15, 30]], quotes=[[5, "앞"], [25, "뒤"]]),
+                cl(1, [[10, 15]], emb=(0.0, -1.0)),
+                named(2, "이도윤", [[15, 18]], emb=(0.0, 1.0)))
+    _add_third(md, cl(0, [[0, 10]], emb=(-1.0, 0.0)))
+    sp = _run_joined(tmp_path, md)
+    spans = sorted(tuple(t) for c in sp["clusters"] for t in c["turns"])
+    assert spans == [(0, 10), (20, 30), (40, 50)]       # 첫 녹음은 제 결과만, 옛 결과에서는 둘째 녹음 구간만
+    one = next(c for c in sp["clusters"] if [0, 10] in c["turns"])
+    assert one["turns"] == [[0, 10], [20, 30]] and one["minutes"] == 0.4 and one["quotes"] == [[25, "뒤"]]
+    lee = next(c for c in sp["clusters"] if c["name"] == "이도윤")          # 손으로 단 이름은 구간이 비어도 남는다
+    assert lee["registered"] is True and lee["turns"] == [] and len(sp["clusters"]) == 3
+
+
+def test_a_name_the_owner_fixed_is_not_carried_under_the_old_one(tmp_path, monkeypatch):
+    """옛 합친 결과가 이어받은 이름은 주인(`from`)의 지금 이름으로 싣는다."""
+    md = _joined(tmp_path, monkeypatch, sound=False, a_clusters=[named(0, "이도윤", [[0, 10]])])
+    _old_result(md, cl(0, [[0, 10], [20, 30]], name="김하늘", **{"from": [[A, 0]]}))
+    _add_third(md, cl(0, [[0, 15]], emb=(-1.0, 0.0)))
+    sp = _run_joined(tmp_path, md)
+    assert [(c["name"], c["turns"]) for c in sp["clusters"] if c["name"]] == [("이도윤", [[0, 10], [20, 30]])]
+
+
+def test_an_owner_numbered_anew_does_not_swap_the_names(tmp_path, monkeypatch):
+    """주인을 다시 식별해 번호가 뒤바뀌었다 — 번호가 같아도 목소리가 다르면 그 이름을 쓰지 않는다."""
+    md = _joined(tmp_path, monkeypatch, sound=False, a_clusters=[
+        named(0, "박서준", [[10, 20]], emb=(0.0, 1.0)), named(1, "김하늘", [[0, 10]])])
+    _old_result(md, cl(0, [[0, 10], [20, 30]], name="김하늘", **{"from": [[A, 0]]}),
+                cl(1, [[10, 20], [30, 40]], emb=(0.0, 1.0), name="박서준", **{"from": [[A, 1]]}))
+    _add_third(md, cl(0, [[0, 15]], emb=(-1.0, 0.0)))
+    sp = _run_joined(tmp_path, md)
+    assert {c["name"]: c["turns"] for c in sp["clusters"] if c["name"]} == {
+        "김하늘": [[0, 10], [20, 30]], "박서준": [[10, 20], [30, 40]]}
+
+
+def test_a_cluster_that_ends_up_named_keeps_no_listening_clips(tmp_path):
+    out = tmp_path / "speakers.json"
+    out.write_text(json.dumps({"status": "ok", "clusters": [named(0, "박서준", [[0, 100]])]}), encoding="utf-8")
+    (tmp_path / "spkclip3_0.wav").write_bytes(b"clip")
+    fresh = [cl(3, [[0, 100]], clips=["spkclip3_0.wav"])]
+    idf.write_speakers(str(out), fresh)
+    assert json.loads(out.read_text(encoding="utf-8"))["clusters"][0]["clips"] == []
+    assert not (tmp_path / "spkclip3_0.wav").exists()
+
+
+def test_join_wav_says_why_it_failed(tmp_path, capsys):
+    (tmp_path / "b.wav").write_bytes(b"not audio")
+    assert idf.join_wav([str(tmp_path / "b.wav")], [1], str(tmp_path / "out.wav")) is False
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and "b.wav" in out[0]
+
+
+def test_merge_parts_keeps_two_hand_given_shares_of_the_old_result_apart():
+    """옛 결과에서 두 화자에 같은 이름을 달았으면 갤러리 몫이 둘이다 — 한 묶음으로 만들면 하나를 다시 못 뺀다."""
+    old = {**part("j", 0, named(0, "김하늘", [[0, 10]], gallery_emb=[1.0, 0.0]),
+                  named(1, "김하늘", [[10, 20]], emb=(0.0, 1.0), gallery_emb=[0.0, 1.0])), "own": True}
+    got = idf.merge_parts([old])
+    assert [(c["registered"], c["gallery_emb"]) for c in got] == [(True, [1.0, 0.0]), (True, [0.0, 1.0])]

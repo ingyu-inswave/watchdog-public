@@ -1,0 +1,98 @@
+/* map — 「전체 지도」 화면(이슈 #20806). graphkit.css 뒤에 싣는다. 짝은 web/map.js 다.
+   그림은 머리 밑에서 하단 탭 위까지를 채우고 쪽은 구르지 않는다 — 높이는 map.js 의 `fit` 이 잰다(여기 값은 그전까지다).
+   `.gk-main` 의 data-near 는 다가갔다, data-back 은 되감는 중이다. 뿌리의 data-none 은 그릴 것이 없다(아직 셈하지 않았다, 못 읽었다).
+   `mp` 는 머지 화면의 패널이 쓰는 이름이라 여기는 `imap` 이다. */
+body:has(> #mp-root){padding-bottom:0;overflow:hidden}
+.imap{position:relative;max-width:none;height:calc(100vh - 60px);height:calc(100dvh - 60px);margin:0 calc(-1 * var(--gut, 10px));overflow:hidden}
+.imap-msg{margin:0;padding:24px 16px;color:var(--muted)}
+/* 화면 스크립트가 그림 위로 옮기기 전에는 감춘다 */
+.imap > [data-pact]{display:none}
+.imap .msr{font-size:calc(20px * var(--uz, 1))}
+
+/* 첫 문장과 표시 한 줄. 문장 속 곳 이름은 눌러 그곳으로 간다 */
+.imap .gk-cap{max-width:calc(392px * var(--uz, 1))}
+.imap .gk-cap p{line-height:1.5;overflow-wrap:anywhere;text-wrap:pretty}
+.imap .gk-cap .imap-say{font-weight:600}
+.imap-say button{position:relative;display:inline;margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;text-shadow:inherit;cursor:pointer;pointer-events:auto;
+  text-decoration:underline;text-decoration-color:var(--control-border);text-decoration-thickness:1px;text-underline-offset:4px}
+.imap-say button::after{content:"";position:absolute;inset:-8px -4px}   /* 글줄 사이까지 손가락을 받는다 */
+.imap-say button:hover{color:var(--accent)}
+.gk-cap[data-off] button{pointer-events:none}
+.imap .gk-cap .imap-key{display:flex;flex-wrap:wrap;gap:0 12px;align-items:center;margin:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.imap-key span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+/* 크기는 온 px 다(소수면 브라우저가 가로세로를 달리 맞춰 찌그러진다) */
+.imap-mark{flex:none;box-sizing:border-box;width:10px;height:10px;border:2px solid var(--gk-live);border-radius:50%;background:var(--bg)}
+.imap-mark[data-s=doing]{background:var(--gk-live)}
+.imap-mark[data-s=done]{border-color:var(--gk-done);background:var(--gk-done)}
+.imap-mark[data-s=yet]{width:4px;height:4px;border:0;background:var(--muted);opacity:.6}
+
+/* 지금 보는 것 — 첫 문장이 걷히면 그 자리에 선다 */
+.imap-where{position:absolute;z-index:6;left:16px;top:12px;max-width:min(480px,calc(100% - 32px));margin:0;pointer-events:none;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;
+  opacity:0;visibility:hidden;transition:opacity var(--t-med) var(--ease-std),visibility 0s var(--t-med);text-shadow:0 0 3px var(--bg),0 0 3px var(--bg),0 0 6px var(--bg)}
+.gk-cap[data-off] ~ .imap-where[data-on]{opacity:1;visibility:visible;transition:opacity var(--t-med) var(--ease-std)}
+.imap-where b{display:block;font-weight:600}
+.imap-where[data-past]{display:flex;flex-wrap:wrap;gap:0 12px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.imap-where[data-past] span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.imap-where em{font-style:normal;font-weight:600;color:var(--gk-live-ink);font-variant-numeric:tabular-nums}
+
+.imap .gk-main:not([data-near]) > .gk-tools > [data-pact=mp-fit]{display:none}
+
+/* 되감기 띠 — 되감는 동안만 아래에 선다. 누름은 띠가 받는다: 슬라이더가 받으면 누르기만 해도 그날로 튄다 */
+.imap-band{position:absolute;z-index:8;left:16px;right:16px;bottom:16px;max-width:640px;margin:0 auto;box-sizing:border-box;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:0 8px;
+  align-items:center;padding:8px;border-radius:12px;background:var(--surface);box-shadow:var(--pop-shadow);cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none}
+.imap-band .gk-tool{color:var(--text)}
+.imap-days{min-width:0}
+.imap-days p{margin:0;font-size:calc(14px * var(--uz, 1));line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.imap-days p b{font-weight:600}
+.imap-days p em{font-style:normal;font-weight:600;color:var(--gk-live-ink)}
+.imap-rail{position:relative;height:32px;margin-top:4px}
+.imap-curve{position:absolute;inset:0;background:color-mix(in srgb,var(--gk-live) 32%,var(--surface));pointer-events:none}
+.imap-rail input{position:absolute;inset:0;width:100%;height:100%;margin:0;background:none;-webkit-appearance:none;appearance:none;pointer-events:none}
+.imap-rail input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.imap-rail input::-webkit-slider-runnable-track{height:100%;background:none}
+.imap-rail input::-webkit-slider-thumb{-webkit-appearance:none;width:4px;height:100%;border-radius:2px;background:var(--accent)}
+.imap-rail input::-moz-range-track{background:none}
+.imap-rail input::-moz-range-thumb{width:4px;height:100%;border:0;border-radius:2px;background:var(--accent)}
+.imap-ends{display:flex;justify-content:space-between;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums}
+.imap .gk-main:has(> .gk-card[data-on]) > .imap-band{right:336px}
+
+/* 그릴 것이 없을 때 — 그 말과 할 일 하나만 가운데에 선다 */
+.imap-none{position:absolute;z-index:7;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px 16px;text-align:center;font-size:calc(14px * var(--uz, 1));
+  line-height:1.5;word-break:keep-all}
+.imap-none p{margin:0}
+.imap-none .imap-note{color:var(--muted);max-width:360px}
+.imap-none .imap-note:empty{display:none}
+.imap-do{min-height:36px;padding:0 16px;background:var(--accent);color:var(--accent-ink);font-weight:600;font-size:inherit}
+.imap-do:hover{background:var(--accent);color:var(--accent-ink)}
+.imap-do[aria-disabled=true]{background:var(--surface-2);color:var(--muted);cursor:default}
+/* 빈 그림은 Tab 이 서는 자리가 아니다 */
+.imap[data-none] .gk-stage{visibility:hidden}
+/* 할 것이 없는 ＋ 메뉴의 「이 화면」도 걷는다 */
+body:has(.imap[data-none]) .fabsec:has([data-fab-pact^="mp-"]){display:none}
+/* 답이 오기 전의 카드 — 그림이 아는 난 때는 어림이라 적지 않는다 */
+.imap[data-rough] .gk-time{display:none}
+
+@media (max-width:1179px) and (pointer:coarse){
+  /* 이슈 찾기는 ＋ 메뉴에 있다 */
+  .imap .gk-tools > [data-pact=mp-find]{display:none}
+  .imap .gk-tools,.imap .gk-main:has(> .gk-card[data-on]) > .gk-tools{right:calc(12px + var(--mp-clear, 0px));bottom:12px}
+  .imap .gk-tools > [data-pact=mp-fit]{margin-right:auto;padding:0 16px 0 12px}
+  /* 띠는 ＋ 단추의 왼쪽까지다. 되감는 동안 「전체 보기」는 띠 위로 올라가고 「되감기」는 띠의 닫기가 대신한다 */
+  .imap .gk-main > .imap-band,.imap .gk-main:has(> .gk-card[data-on]) > .imap-band{left:12px;right:calc(12px + var(--mp-clear, 0px));bottom:12px;padding:4px 4px 8px;gap:0 4px}
+  .imap-band .gk-tool{min-width:44px;min-height:44px}
+  .imap-rail{height:44px}
+  .imap .gk-main[data-back] > .gk-tools{bottom:var(--mp-band, 0px)}
+  .imap .gk-main[data-back] > .gk-tools > [data-pact=mp-rewind]{display:none}
+  .imap-do{min-height:48px;border-radius:12px;font-size:calc(16px * var(--uz, 1))}
+  .imap .gk-cap{left:16px;right:16px;top:8px;max-width:none}
+  .imap .gk-cap p{margin-bottom:2px}
+}
+/* 눕힌 폰은 데스크톱처럼 왼쪽에 글이 선다 */
+@media (max-width:1179px) and (pointer:coarse) and (max-height:500px) and (orientation:landscape){
+  .imap .gk-cap{display:block;right:auto;max-width:min(calc(240px * var(--uz, 1)),34vw)}
+  /* 높이가 모자라다 — 띠는 한 줄 낮게 서고, 옆에 선 카드의 왼쪽까지다 */
+  .imap-rail{height:28px;margin-top:0}
+  .imap-band .imap-ends{display:none}
+  .imap .gk-main:has(> .gk-card[data-on]) > .imap-band{right:calc(min(320px,46vw) + 12px)}
+}
+@media (prefers-reduced-motion:reduce){.imap-where{transition-duration:.01ms !important}}

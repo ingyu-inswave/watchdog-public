@@ -70,6 +70,7 @@ def test_k_values_are_the_spec_values():
                  "breaths": 3, "breath": 2000, "breathGap": 600000, "cool": 30000, "loadLen": 600,   # ＋ 단추 부하(#20679 설계 8절)
                  "gkMove": 300, "gkMouse": 3, "gkDbl": 300, "gkDblNear": 28, "gkFling": 325, "gkFlingMin": 0.08, "gkFlingMax": 4,
                  "gkEdge": 0.35, "gkZoomEdge": 0.3, "gkGlide": 55, "gkBusy": 250,   # 이슈 그림(#20806)
+                 "micShow": 200, "micOut": 80, "micLock": 70,   # 대화 마이크를 누르고 있기(#20870)
                  "spring": {"stiffness": 420, "ratio": 0.92, "restDelta": 0.5, "restSpeed": 4},
                  "sheet": {"stiffness": 380, "ratio": 0.92}, "pop": {"stiffness": 520, "damping": 30}}
 

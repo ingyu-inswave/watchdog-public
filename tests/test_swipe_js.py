@@ -362,7 +362,9 @@ def test_sheet_back_button_closes_detail():
     assert "how==='act'" in js and "stale" in js
     assert re.search(r"function swapDetail\(html, ?opts\)", js)
     # 시트 위에 쌓인 남의 칸(폰 검색 창 `{sw:1}`)이 걷혀 시트 칸에 내려앉은 뒤로 가기는 시트를 닫지 않는다(#20007 판 3)
+    # 그 앞의 `onLow()` 줄은 시트의 칸이 이미 걷힌 때라 따로다(#20863). 동작은 test_sheet_stale_js 가 잰다
     pop = js[js.index("window.addEventListener('popstate'"):]
+    pop = pop[pop.index("if (hist && isOpen()) {"):].split("\n", 1)[0]
     assert pop.index("history.state.esqSheet) return;") < pop.index("closeSheet('pop')")
 
 

@@ -20,8 +20,8 @@ class Notes:
     def __init__(self):
         self.rows, self.asked, self.listed = [], [], 0
 
-    def add(self, mid, at, title, *items, ready=True):
-        self.rows.append(({"id": mid, "at": at, "title": title, "text": title, "who": "배 과장", "ready": ready},
+    def add(self, mid, at, title, *items, ready=True, parts=()):
+        self.rows.append(({"id": mid, "at": at, "title": title, "text": title, "who": "배 과장", "ready": ready, "parts": list(parts)},
                           {"id": mid, "at": at, "title": title, "who": "배 과장", "topic": "", "decisions": [], "items": list(items), "left": 0}))
 
     def titles(self):
@@ -216,6 +216,16 @@ def test_dropped_rows_of_this_customer(conn, notes, mail):
     when = {d["kind"]: d["at"] for d in log.gather(conn, cid, NOW)["dropped"]}
     assert when == {"issue": "", "meeting": "2026-12-18T10:00", "mail": "2026-12-28T16:20"}
     assert log.gather(conn, _cid(conn, "마루운수"), NOW)["dropped"] == []
+
+
+def test_dropped_parts_of_a_joined_meeting_are_not_listed(conn, notes):
+    """나뉜 회의록 둘을 뺀 채 합치면 합친 것도 빠진다(`customer.inherit`) — 뺀 기록에는 합친 것 한 줄만 선다. 나뉜 것은 되돌릴 자리가 없다."""
+    cid = _cid(conn)
+    for mid in ("m1", "m2", "j"):
+        customer.fix(conn, "meeting", mid, 0, "가온물산 통화", cid)
+    customer.fix(conn, "issue", "m1", 0, "열쇠만 같은 이슈", cid)
+    notes.add("j", "2026-12-18T10:00", "가온물산 통화", parts=("m1", "m2"))
+    assert sorted((d["kind"], d["key"]) for d in log.gather(conn, cid, NOW)["dropped"]) == [("issue", "m1"), ("meeting", "j")]
 
 
 # ── 이슈 ───────────────────────────────────────────────────────────────

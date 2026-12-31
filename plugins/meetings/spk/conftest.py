@@ -37,5 +37,5 @@ def _isolate_state_files(tmp_path, monkeypatch):
     (tmp_path / "token_file").write_text("test-token", encoding="utf-8")
     # 받는 폴더(`~/phone-rec/...`)는 **읽기만이 아니라 지우고 이름을 바꾸는** 자리다 — 시험이 깜빡하면
     # 보존 정리·✅ 표시가 운영 녹음을 건드린다. 빈 목록으로 먼저 덮어 폴더가 필요한 시험만 자기 tmp 로 돌린다.
-    monkeypatch.setattr(audio_ingest.identify, "REC_FOLDERS", [])
+    monkeypatch.setattr(audio_ingest.audiofind, "REC_FOLDERS", [])
     yield

@@ -353,10 +353,11 @@ def test_perf_on_an_empty_machine_still_answers(tmp_path):
     assert got["ok"] is True and z["files"] == {} and z["procs"] == []
 
 
-def test_perf_verb_takes_only_the_word_procs(tmp_path, monkeypatch, capsys):
+def test_perf_verb_takes_only_its_words(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pcagent, "ROOT", str(tmp_path))
     assert pcagent.parse_ssh("perf") == ("perf", []) and pcagent.parse_ssh("perf procs") == ("perf", ["procs"])
-    for bad in ("perf x", "perf procs extra", "perf 'procs;ls'"):
+    assert pcagent.parse_ssh("perf procs gpu") == ("perf", ["procs", "gpu"]) and pcagent.parse_ssh("perf gpu-nosmi") == ("perf", ["gpu-nosmi"])
+    for bad in ("perf x", "perf gpu procs", "perf gpu gpu", "perf procs extra", "perf 'procs;ls'"):
         with pytest.raises(pcagent.Refusal):
             pcagent.parse_ssh(bad)
     assert pcagent.main(["pcagent"], {"SSH_ORIGINAL_COMMAND": "perf x"}) == 1

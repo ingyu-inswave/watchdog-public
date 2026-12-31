@@ -13,6 +13,7 @@ import pytest  # noqa: E402
 
 import console  # noqa: E402,F401 — 켜진 플러그인을 싣는다
 import customer  # noqa: E402
+import join  # noqa: E402
 import meetings  # noqa: E402
 import meetsheet  # noqa: E402
 import picks  # noqa: E402
@@ -62,10 +63,38 @@ def test_titles_newest_first_with_judging_text():
     rows = meetsheet.titles()
     assert [r["id"] for r in rows] == [recent, old]
     assert rows[0] == {"id": recent, "at": rows[0]["at"], "title": SUBJECT, "text": f"통화 / {SUBJECT} / 회의",
-                       "who": "배 과장 외 2", "ready": True}
+                       "who": "배 과장 외 2", "ready": True, "parts": []}
     assert rows[0]["at"] == f"{recent[:4]}-{recent[4:6]}-{recent[6:8]}T{recent[9:11]}:{recent[11:13]}"
     assert (rows[1]["at"], rows[1]["title"], rows[1]["who"]) == ("2025-01-01T10:00", "새론식품 배송 앱 시험 통화", "")
     assert rows[1]["text"] == "통화 /  / 새론식품 배송 앱 시험 통화"
+
+
+def test_a_joined_meeting_is_not_counted_beside_its_parts():
+    a, b = _mk(), _mk()
+    mid = join.make([a, b], launch=False)
+    assert [(r["id"], r["parts"]) for r in meetsheet.titles()] == [(mid, [a, b])]
+    assert {meetsheet.title(m)["id"] for m in (mid, a, b)} == {mid}       # 나뉜 것에서 만든 이슈의 고객도 합친 것을 따른다
+    join.undo(mid)
+    assert meetsheet.title(mid) is None and meetsheet.title(a)["id"] == a
+
+
+def test_a_joined_meeting_names_what_went_inside(monkeypatch):
+    one, two = [_mk(), _mk()], [_mk(), _mk()]
+    a, b = join.make(one, launch=False), join.make(two, launch=False)
+    for mid in (a, b):
+        _body(mid, "# 회의\n"), _meta(mid, status="완료")
+    assert join.make([a, b], launch=False) == a
+    row, = meetsheet.titles()
+    assert row["id"] == a and set(row["parts"]) == {*one, *two, b}
+
+
+def test_a_joined_meeting_stands_at_the_first_recording():
+    a, b = _mk(), _mk()
+    _meta(a, orig_name="회의1_250101_100000.m4a")
+    _meta(b, orig_name="회의2_250101_110000.m4a")
+    join.make([a, b], launch=False)                                   # mid 는 올린 때다
+    row, = meetsheet.titles()
+    assert row["at"] == "2025-01-01T10:00"
 
 
 def test_title_is_the_one_people_see():

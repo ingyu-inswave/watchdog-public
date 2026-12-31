@@ -315,6 +315,18 @@ def unfix(conn, kind, key):
         return _drop(conn, kind, key)
 
 
+def inherit(conn, kind, key, chains):
+    """여럿을 합쳐 생긴 `key` 에 사람이 고친 연결을 이어 준다. `chains` 는 든 것마다 `(먼저 볼 열쇠, 다음, …)` 이고 처음 있는 줄이 그것의
+    뜻이다. 고친 것들이 같은 고객을 가리킬 때만 적고, `key` 에 이미 고친 것이 있으면 그대로 둔다."""
+    with conn:
+        rows = {r[0]: tuple(r[1:]) for r in conn.execute("SELECT key, at, customer_id, was, title FROM customer_fix WHERE kind=?", (kind,))}
+        said = [r for r in (next((rows[k] for k in chain if k in rows), None) for chain in chains) if r]
+        if key not in rows and len({cid for _at, cid, _was, _title in said}) == 1:
+            _at, cid, was, title = max(said)
+            conn.execute("INSERT OR IGNORE INTO customer_fix(kind, key, customer_id, was, title, at) VALUES(?, ?, ?, ?, ?, ?)",
+                         (kind, key, cid, was, title, tracker._now()))
+
+
 def dropped(conn):
     """고객마다 뺀 기록 `{고객 id: [{"kind","key","title"}]}` — 새로 뺀 것부터. 어느 고객에게서 뺐는지(`was`) 없는 줄은 안 든다."""
     out = {}

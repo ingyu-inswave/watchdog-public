@@ -146,6 +146,13 @@ VERIFY_TABLES = ("issue", "issue_log", "issue_report", "merge_request",
 # `usage.db`(토큰 사용량 모으기, 이슈 #20436)의 대조 표 — 파일 목록과 시간 칸 합계. 빈 DB 도 ok 를 내는 점은 같다.
 USAGE_VERIFY_TABLES = ("file", "use")
 
+# 만료분 지우기를 멈추는 때 — 회차가 시작한 뒤로 센다(이슈 #20872). 유닛 시한(`backup-state.service` 의
+# `TimeoutStartSec`)보다 짧아야 한다. 넘으면 다 뜬 회차가 지우다 죽어, 스냅샷을 못 뜬 밤과 똑같이 실패로 선다.
+PRUNE_STOP_SEC = 45 * 60
+# 지우기로 정한 스냅샷의 이름 머리. 먼저 이름을 바꾸고 지운다 — 바꾸지 않고 지우다 끊기면 `meta.json` 이 먼저 사라진
+# 반쪽이 남아, 폴더 시각이 방금이라 가장 새 스냅샷으로 세이고 보존 기간만큼 더 산다(2026-12-31 실측 5.1GB).
+DELETING = ".deleting-"
+
 # sqlite 가 다른 쓰기를 기다리는 상한. 백업은 읽기 트랜잭션만 열지만 WAL 에서도
 # writer-writer 가 아닌 **스키마 잠금**은 남는다. 야간이라 넉넉히 준다.
 BUSY_TIMEOUT_SEC = 30
@@ -564,13 +571,44 @@ def _snapshot_dirs(root):
     하나가 조용히 0장을 보는 모양으로 나온다. `prune` 은 제 열거를 따로 두는데
     그쪽은 **지우는** 함수라 보존 규칙이 섞이면 안 되기 때문이다.
 
-    디렉토리만 센다 — 사람이 옆에 둔 메모 파일을 스냅샷으로 세면 안 된다."""
+    디렉토리만 센다 — 사람이 옆에 둔 메모 파일을 스냅샷으로 세면 안 된다. 지우는 중인 자리(`DELETING`)도 뺀다."""
     try:
         names = os.listdir(root)
     except OSError:
         return None
     return [os.path.join(root, n) for n in sorted(names)
-            if os.path.isdir(os.path.join(root, n))]
+            if not n.startswith(DELETING) and os.path.isdir(os.path.join(root, n))]
+
+
+def _dir_at(path):
+    """`meta.json` 이 없는 자리의 시각 — 폴더 시각이되, 이름이 날짜면 그날 끝을 넘지 않는다. 지우다 끊긴 옛 스냅샷은 폴더
+    시각이 지운 때로 갱신돼 있어(이슈 #20872) 그대로 믿으면 가장 새것이 된다."""
+    at = os.path.getmtime(path)
+    try:
+        day = dt.datetime.fromisoformat(os.path.basename(path)[:10])
+    except ValueError:
+        return at
+    return min(at, (day + dt.timedelta(days=1)).timestamp())
+
+
+def run_word(start_at, root=None):
+    """실패한 회차가 스냅샷은 남겼나 — 배치 화면과 백업 점검이 실패 옆에 적는 한 마디(이슈 #20872). 꺼진 백업이나 시작한 때를 모르면 빈 글.
+
+    `start_at` 은 그 회차가 시작한 때(epoch)다. `meta.json` 은 다 담고 검증한 뒤에야 쓰므로, 그 파일이 시작 뒤에 쓰였으면
+    뜬 것이다. 새것부터 보고 온전한 첫 장에서 멈춘다 — 백업 디스크가 바쁜 때에 부르는 자리라 다 읽지 않는다."""
+    root = root or BACKUP_DIR
+    if not root or not start_at:
+        return ""
+    for path in reversed(_snapshot_dirs(root) or []):
+        try:
+            wrote, meta = os.path.getmtime(os.path.join(path, "meta.json")), meta_of(path)
+            at = dt.datetime.fromisoformat(meta["backed_up_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if wrote >= start_at:
+            return "스냅샷은 떴는데 빠진 것이 있다" if meta.get("degraded") else "스냅샷은 떴다"
+        return f"스냅샷을 못 떴다(마지막 온전한 것 {at:%m-%d %H:%M})"
+    return "스냅샷을 못 떴다(온전한 것이 한 장도 없다)"
 
 
 def latest(root=None):
@@ -603,7 +641,7 @@ def latest(root=None):
                 meta_of(path)["backed_up_at"]).timestamp()
         except (OSError, ValueError, KeyError, TypeError):
             try:
-                at = os.path.getmtime(path)
+                at = _dir_at(path)
             except OSError:
                 continue                    # 방금 사라진 자리 — 셀 근거가 없다
         if best is None or at > best["at"]:
@@ -760,8 +798,42 @@ def backup(now=None, *, targets=None, restore=None):
     return out
 
 
-def prune(days=None, now=None):
-    """보존 기간(기본 `KEEP_DAYS`) 지난 스냅샷을 지운다. 지운 건수 반환.
+def _rm_until(path, stop):
+    """`path` 를 지운다. `stop`(`time.monotonic` 값)이 되면 멈춘다. 다 지웠으면 True.
+
+    `shutil.rmtree` 는 중간에 멈출 길이 없다. 못 지운 항목은 종전(`ignore_errors`)처럼 넘어가고 남은 폴더로 드러난다."""
+    for root, dirs, names in os.walk(path, topdown=False):
+        for name in names + dirs:
+            if stop is not None and time.monotonic() >= stop:
+                return False
+            p = os.path.join(root, name)
+            try:
+                if os.path.isdir(p) and not os.path.islink(p):
+                    os.rmdir(p)
+                else:
+                    os.unlink(p)
+            except OSError:
+                pass
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+    return not os.path.exists(path)
+
+
+def leftovers(root=None):
+    """지우다 남은 스냅샷 수 — 다음 회차의 `prune` 이 이어 지운다."""
+    try:
+        return sum(n.startswith(DELETING) for n in os.listdir(root or BACKUP_DIR))
+    except OSError:
+        return 0
+
+
+def prune(days=None, now=None, stop=None):
+    """보존 기간(기본 `KEEP_DAYS`) 지난 스냅샷을 지운다. 다 지운 건수 반환.
+
+    먼저 만료분의 이름을 `DELETING` 머리로 바꾸고 나서 지운다. `stop`(`time.monotonic` 값)이 되면 멈추고, 남은 것은
+    다음 회차가 이어 지운다(`leftovers`). 이름을 바꾼 자리는 만료 판정이 끝난 것이라 나이를 다시 묻지 않는다.
 
     만료 판정은 디렉토리 mtime 이 아니라 `meta.json` 의 `backed_up_at` 이다 —
     mtime 은 안의 파일을 나중에 건드리면(RESTORE.md 옆에 메모 한 줄만 남겨도)
@@ -787,10 +859,13 @@ def prune(days=None, now=None):
     if not BACKUP_DIR or not os.path.isdir(BACKUP_DIR):
         return 0
     cutoff = (now.timestamp() if now else time.time()) - days * 86400
-    n = 0
-    for name in os.listdir(BACKUP_DIR):
+    gone = []
+    for name in sorted(os.listdir(BACKUP_DIR)):
         path = os.path.join(BACKUP_DIR, name)
         if not os.path.isdir(path):
+            continue
+        if name.startswith(DELETING):
+            gone.append(path)
             continue
         try:
             with open(os.path.join(path, "meta.json"), encoding="utf-8") as f:
@@ -799,15 +874,19 @@ def prune(days=None, now=None):
         except FileNotFoundError:
             # 판정 근거가 **없다** — 나이로 본다(위 머리말).
             try:
-                at = os.path.getmtime(path)
+                at = _dir_at(path)
             except OSError:
                 continue
         except (OSError, ValueError, KeyError):
             continue                        # 읽었는데 판정 불가 — 보존
         if at < cutoff:
-            shutil.rmtree(path, ignore_errors=True)
-            n += 1
-    return n
+            to = os.path.join(BACKUP_DIR, DELETING + name)
+            try:
+                os.rename(path, to)
+            except OSError:
+                to = path                   # 같은 이름이 남아 있다 — 종전처럼 그 자리에서 지운다
+            gone.append(to)
+    return sum(_rm_until(path, stop) for path in gone)
 
 
 def meta_of(out):

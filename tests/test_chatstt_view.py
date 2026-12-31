@@ -9,6 +9,7 @@ import chatsched
 import chatsched_view
 import chatstt
 import chatstt_view as vv
+import people
 import sessionchat
 import sessionchat_data as sd
 import talkdrawer
@@ -21,7 +22,7 @@ from test_chatstt import SAID, Stt, _kst, _row, _voice, env  # noqa: F401 — `e
 
 ONCE = "0123456789abcdef"
 NOW = dt.datetime(2026, 12, 29, 10, 0, 0)
-TRACES = ('data-voice="', 'data-d="voice"', 'data-act="voice"', "tk-mic", "tk-vrule", "tk-verr", "tk-vrec", "tk-vpend")
+TRACES = ('data-voice="', 'data-act="voice"', "tk-mic", "tk-vrule", "tk-verr", "tk-vrec", "tk-vpend")
 
 
 def _r(state="stt", **kw):
@@ -199,7 +200,7 @@ def test_page_has_the_entries_and_containers_when_it_can_transcribe(page):
     body = page(Stt())
     m = _markup(body)
     assert 'data-voice="1" ' in m and '<div class="tk-pend"></div><div class="tk-vpend"></div>' in m
-    assert f'data-d="voice" data-act="voice">{ui.icon("mic")}<span>음성 메시지</span>' in m
+    assert 'data-d="voice"' not in m and m.count('data-act="voice"') == 1          # 입구는 작성 줄의 마이크 하나다(이슈 #20870)
     mic = re.search(r'<button type="button" class="btn icon tk-mic"[^>]*>', m).group(0)
     assert 'data-act="voice"' in mic and 'aria-label="음성 메시지 — Alt+V"' in mic
     assert m.index('class="tk-fnav') < m.index('<div class="tk-vrule" role="note" hidden>') < m.index(
@@ -237,11 +238,22 @@ def test_listening_bubble_stands_in_the_flow_before_the_drafts(conn, env, monkey
 
 # ── 서랍 차례 ────────────────────────────────────────────────────────────────
 
-def test_drawer_puts_voice_last_and_keeps_a_saved_place():
+def test_drawer_has_no_voice_message_tile_and_keeps_a_saved_place():
+    """음성 메시지는 글 칸 안 마이크로 나왔다(이슈 #20870) — 서랍 칸은 없고, 차례를 저장해 둔 사람의 저장값은 그대로 읽히고 저장된다."""
     def keys(**kw):
         return re.findall(r' data-d="([a-z]+)"', talkview._drawer_html(7, None, "", mine=1, **kw))
-    assert talkdrawer.TILES[-2:] == ("voice", "vtalk")                              # 음성 대화(이슈 #20349)는 바로 뒤
-    assert keys(voice=True)[-3:] == ["voice", "vtalk", "edit"]
-    assert keys(voice=True, saved=["voice", "pic"])[:2] == ["voice", "pic"]
-    assert "voice" not in keys() and "voice" not in keys(saved=["voice"]) and "vtalk" not in keys()
+    assert keys(voice=True)[-3:] == ["to", "vtalk", "edit"] and "vtalk" not in keys()
+    assert keys(voice=True, saved=["voice", "file"])[:2] == ["file", "pic"]
     assert '"voice"' in talkview._drawer_html(7, None, "", saved=["voice"]).replace("&quot;", '"')   # 저장값은 남는다
+
+
+def test_a_saved_order_with_the_old_tile_can_still_be_saved(conn):
+    people.pref_set(conn, talkdrawer.KEY, None, '["voice", "pic"]')
+    assert talkdrawer.save(conn, '["pic", "voice", "file"]') == (200, "ok") and talkdrawer.load(conn) == ["pic", "voice", "file"]
+
+
+def test_phone_puts_the_microphone_inside_the_text_box():
+    """폰 꼴에서 마이크가 숨지 않고 글 칸 안 오른쪽에 선다 — 글이 밑으로 안 들어가게 여백을 비운다(이슈 #20870)."""
+    css = ui.TALK_CSS
+    assert ".btn.tk-mic{display:none}" not in css
+    assert "margin-left:calc(-8px - var(--tap))" in css and "textarea{padding-right:var(--tap)}" in css and "touch-action:none;-webkit-touch-callout" in css

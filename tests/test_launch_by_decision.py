@@ -1,4 +1,5 @@
 """보통 결정 카드의 사람 답을 대고 「위임대기」 이슈를 띄운다(이슈 #20724) — `issue-launch --decision`."""
+import time
 import urllib.parse
 
 import pytest
@@ -7,6 +8,8 @@ import disposition
 import issues
 import launch_answer
 import launchmode
+import migrate
+import phoneanswer
 import tracker
 from helpers import LiveConsole, new_issue
 from test_launch_held_approve import CLI, FORM, TOKEN, _held, _logs, conn, ran  # noqa: F401 — 픽스처
@@ -286,3 +289,62 @@ def test_twin_titles_do_not_lend_a_bulk_line(conn, ran):  # noqa: F811
     _answer(mine, SESSION, opt="1")
     _post(f"/issues/{home}/decisions/answers", **{"d": twin, f"d{twin}_opt": "1"})
     assert not launch_answer.by_person(conn, dict(tracker.get_decision(conn, mine)))
+
+
+def _phone_answer(conn, did):
+    """폰 알림의 1번 단추를 누르고 되돌릴 시간이 지났다."""
+    row = tracker.get_decision(conn, did)
+    code, obj = phoneanswer.hold(conn, 1, {"d": did, "k": phoneanswer.mark(row), "o": 1, "once": "phone-0001"})
+    assert code == 200, obj
+    assert phoneanswer.flush(now=time.time() + 11) == 1
+
+
+def _phone_card(conn, home, a):
+    did = _card(conn, home, f"#{a} 을 띄울까", "띄운다", "안 띄운다")
+    conn.execute("UPDATE issue_decision SET default_opt=2 WHERE id=?", (did,))
+    conn.commit()
+    return did
+
+
+def test_launch_by_phone_answer(conn, ran):  # noqa: F811
+    """폰 알림에서 누른 답(이슈 #20790)은 사람 답이다."""
+    home, a = new_issue(conn, "조수"), _held(conn)
+    did = _phone_card(conn, home, a)
+    _phone_answer(conn, did)
+    assert launch_answer.check(conn, tracker.get(conn, a), _addr(conn, did))[2] == ""
+    assert _launch(conn, a, did)[0] == 200 and len(ran) == 1
+
+
+def test_phone_answer_follows_a_renumbered_decision(conn, ran):  # noqa: F811
+    home, a = new_issue(conn, "조수"), _held(conn)
+    did = _phone_card(conn, home, a)
+    _phone_answer(conn, did)
+    conn.execute("UPDATE issue_log SET src_detail='폰 알림 답 1000000009' WHERE src_detail=?", (f"폰 알림 답 {did}",))
+    conn.commit()
+    d = dict(tracker.get_decision(conn, did))
+    assert not launch_answer.by_person(conn, d)                         # 대응표에 없는 번호
+    migrate.ensure_map(conn)
+    migrate.map_put(conn, "decision", 1000000009, did)
+    conn.commit()
+    assert launch_answer.by_person(conn, d)
+
+
+@pytest.mark.parametrize("src", [("cli", "폰 알림 답 {did}", ""), ("session", "폰 알림 답 {did}", "abcd1234"), ("web", "폰 알림 답 {did}", "abcd1234"),
+                                 ("web", "폰 알림 답 {other}", ""), ("web", "폰 알림 답", ""), ("web", "폰 알림 답 {did} 번", "")])
+def test_phone_answer_words_a_session_plants_are_refused(conn, ran, src):  # noqa: F811
+    home, a = new_issue(conn, "조수"), _held(conn)
+    did, other = _phone_card(conn, home, a), _phone_card(conn, home, a)
+    assert tracker.answer_decision(conn, did, answer="1) 띄운다", answer_opt=1, by="user")
+    title = tracker.get_decision(conn, did)["title"]
+    tracker.add_log(conn, home, f"[결정] {title} → 1) 띄운다", src=(src[0], src[1].format(did=did, other=other), src[2]))
+    assert not launch_answer.by_person(conn, dict(tracker.get_decision(conn, did)))
+    assert "사람이 관제소 화면에서" in launch_answer.check(conn, tracker.get(conn, a), _addr(conn, did))[2]
+
+
+def test_a_session_line_after_the_phone_line_is_refused(conn, ran):  # noqa: F811
+    """폰으로 답한 뒤 세션이 그 결정에 다시 답을 넣었다 — 마지막 줄이 정한다."""
+    home, a = new_issue(conn, "조수"), _held(conn)
+    did = _phone_card(conn, home, a)
+    _phone_answer(conn, did)
+    _answer(did, SESSION, opt="1")
+    assert not launch_answer.by_person(conn, dict(tracker.get_decision(conn, did)))

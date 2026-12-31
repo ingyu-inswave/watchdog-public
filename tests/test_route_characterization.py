@@ -251,7 +251,7 @@ GET_PATHS = [
     "/api/decisions", "/api/session/abcdef12/issues", "/settings", "/keys",
     "/notifications", "/notifications/read", "/assist/mail/x", "/favicon.ico",
     "/assets/msr.woff2", "/assets/{css}", "/assets/no-such.css", "/meetings",
-    "/meetings/m1", "/meetings/m1/clip/1", "/meetings/m1/picks", "/docs", "/docs/", "/docs/x",
+    "/meetings/m1", "/meetings/m1/clip/1", "/meetings/m1/picks", "/meetings/join", "/docs", "/docs/", "/docs/x",
     "/memos", "/memos/m1", "/ai", "/claude-run", "/verdict", "/relay", "/sessions",
     "/work", "/o/x", "/pending", "/confirm", "/confirm?name=no-such",
     "/no-such-route", "/op",
@@ -335,6 +335,9 @@ POST_FORM = [
     "/meetings/m1/to-issues", "/meetings/m1/share", "/meetings/m1/reviewed",
     # 이슈 #20788 — 고를 할 일의 JSON 동작 넷. 골든 값은 들인 때의 응답이다(없는 회의록이라 404 JSON)
     "/meetings/m1/picks", "/meetings/m1/me", "/meetings/m1/tidied", "/meetings/m1/fielded",
+    # 이슈 #20811 — 나뉜 녹음 합치기의 단추. 골든 값은 들인 때의 응답이다(토큰 없이 보내 403 이다)
+    "/meetings/join", "/meetings/join/apart", "/meetings/join/rec", "/meetings/join/settle",
+    "/meetings/m1/unjoin", "/meetings/m1/rejoin", "/meetings/m1/now",
     # 이슈 #20789 — 지난번 이야기의 JSON POST 셋. 골든 값은 들인 때의 응답이다
     "/assist/meet/fix", "/assist/meet/make", "/assist/meet/told",
     "/assist/meet/names", "/assist/meet/names/delete",

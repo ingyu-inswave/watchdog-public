@@ -511,7 +511,7 @@ _SAYING = threading.BoundedSemaphore(SAYS)
 
 def _say_check(args):
     import claude_run
-    a = _only(what=_like("summary|triage"), model=_one_of("SHORT_MODELS"), effort=_text, prompt=_text, limit=_number(1, SAY_SEC))(args)
+    a = _only(what=_like("summary|triage|names"), model=_one_of("SHORT_MODELS"), effort=_text, prompt=_text, limit=_number(1, SAY_SEC))(args)
     try:
         claude_run.effort_args(a["effort"])
     except ValueError:
@@ -523,7 +523,8 @@ def _say(a):
     """글을 넣고 글을 받는 짧은 호출(`claude -p`). 인자와 지시문은 `what` 이 고른 이 PC 의 모듈이 짓는다. 시한을 넘긴 것은 `rc` 가 None 이다."""
     import issue_summary
     import issue_triage
-    build = {"summary": issue_summary.build_argv, "triage": issue_triage.build_argv}[a["what"]]
+    import issuemap_names
+    build = {"summary": issue_summary.build_argv, "triage": issue_triage.build_argv, "names": issuemap_names.build_argv}[a["what"]]
     if not _SAYING.acquire(blocking=False):
         raise Refused("busy", "그 PC 에서 짧은 호출이 이미 여럿 돈다")
     try:

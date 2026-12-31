@@ -61,6 +61,7 @@ body.stage-shell:not(.sg-h) #sg-head{display:none}
 #sg-head .sg-s{margin:0;min-width:0;font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:calc(16px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #sg-head .sg-s:empty{display:none}
+/* 둘째 줄이 없는 머리(스카이라인, 최근 2주, 전체 지도)는 제목이 두 줄 자리를 다 쓴다 — 안 그러면 줄의 위에 붙는다(이슈 #20806) */
 #sg-head:has(.sg-s:empty) .sg-t{grid-row:1 / span 2;align-self:center}
 /* 머리 ⋮(이슈 #20420 ③) — 맨 칸 문서가 표지(`data-stage-more`)를 달 때만 오른쪽 끝에 선다(옛 저장소 칩 자리). ‹ 와 같은 44px 손잡이이고
    서면 뿌리 `sg-m` 이 제목 줄을 그 폭만큼 비킨다. 제목은 맨 칸이 `data-stage-body` 를 달면 누르는 것(본문 팝업)이다 */

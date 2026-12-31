@@ -90,7 +90,6 @@ def test_page_has_the_loop_entries_and_containers(page):
     body = page(Stt())
     m = _markup(body)
     assert f'data-d="vtalk" data-act="vtalk">{ui.icon("record_voice_over")}<span>음성 대화</span>' in m
-    assert m.index('data-d="voice"') < m.index('data-d="vtalk"')
     row = re.search(r'<button type="button" class="tk-mi tk-mgd" role="menuitem" data-act="vtalk">.*?</button>', m).group(0)
     assert "음성 대화" in row and "<kbd>Alt+Shift+V</kbd>" in row
     assert m.index('<div class="tk-vrec"') < m.index('<div class="tk-vintro" role="dialog" aria-label="음성 대화 — 처음 한 번" hidden>') < m.index(
@@ -103,8 +102,8 @@ def test_page_has_the_loop_entries_and_containers(page):
     assert "타워" not in intro
 
 
-def test_drawer_order_keeps_vtalk_right_after_voice():
-    assert talkdrawer.TILES[talkdrawer.TILES.index("voice") + 1] == "vtalk"
+def test_drawer_order_ends_with_vtalk():
+    assert talkdrawer.TILES[-1] == "vtalk"
 
 
 @pytest.mark.parametrize("door", [None, Stt(up=False)], ids=["제공자 없음", "지금 못 받음"])

@@ -12,8 +12,9 @@ import json
 import people
 
 KEY = "talk.drawer"
-TILES = ("pic", "cam", "file", "sid", "fz", "info", "menu", "find", "list", "last", "wake", "screen", "when", "ask", "to", "voice", "vtalk")
+TILES = ("pic", "cam", "file", "sid", "fz", "info", "menu", "find", "list", "last", "wake", "screen", "when", "ask", "to", "vtalk")
 EDIT = "edit"
+GONE = ("voice",)          # 걷은 칸(#20870 음성 메시지) — 배포 전에 열어 둔 화면은 아직 이 열쇠를 실어 저장한다
 
 
 def load(conn):
@@ -54,7 +55,7 @@ def _reason(arr, known):
             return "붙박이 칸은 차례에 넣지 않는다"
         if x in seen:
             return f"겹친 칸이 있다 — {x}"
-        if x not in TILES and x not in known:
+        if x not in TILES and x not in known and x not in GONE:
             return f"모르는 칸이다 — {x}"
         seen.add(x)
     return ""

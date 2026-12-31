@@ -53,8 +53,10 @@ _PCS = ("web/pcs.js",)
 _SKY, _SKY_AT = ("web/skyline.js",), "#sky-root"
 _AR, _AR_AT = ("web/around.js",), "#ar-root"
 _RV, _RV_AT = ("web/river.js",), "#rv-root"
+_MP, _MP_AT = ("web/map.js",), "#mp-root"
 _RP_BY = ("web/repopanel.js",)
 _THOUGHTS, _THOUGHTS_BY = "[data-th-list]", ("plugins/meetings/web/thoughts.js",)
+_MTLIST, _MTLIST_BY = "[data-jp-bar]", ("plugins/meetings/web/join.js",)     # 회의록 목록의 고른 것 줄(둘 이상일 때만 선다)
 _MTPICK, _MTPICK_BY = "[data-mp] .mtp-panel", ("plugins/meetings/web/picks.js",)     # 회의록 한 건의 고르는 칸(넓은 창에만 선다)
 _ANNOT, _BLOB, _TRACE = ("web/annot.js",), ("web/blob.js",), ("web/trace.js",)
 # 「대화」 화면(이슈 #20544) — 목록 문서(`#pc`)와 그 옆 칸의 대화 문서. 옆 칸도 이슈 창과 같은 표지 문서(`iw-doc`)라 이슈 창 줄은 그것을 뺀다
@@ -234,11 +236,19 @@ ROWS = (
     _r("목록과 상세 칸", ("Space",), "(아이디어) 고르기 · 빼기", when=_THOUGHTS, where="아이디어", new="2026-12-26", by=_THOUGHTS_BY),
     _r("목록과 상세 칸", ("Shift", "↑", "↓"), "(아이디어) 이어 고르기", when=_THOUGHTS, where="아이디어", new="2026-12-26", by=_THOUGHTS_BY),
     _r("목록과 상세 칸", ("Enter",), "(아이디어) 글 전부와 소리 펴기 · 접기", when=_THOUGHTS, where="아이디어", new="2026-12-26", by=_THOUGHTS_BY),
-    _r("목록과 상세 칸", ("c",), "(아이디어) 「정리」 단추로 — 누르지는 않는다", "녹음만 골랐을 때", when=_THOUGHTS, where="아이디어",
+    _r("목록과 상세 칸", ("c",), "(아이디어) 「정리」 단추로 — 누르지는 않는다", "고른 것이 있을 때", when=_THOUGHTS, where="아이디어",
        new="2026-12-26", by=_THOUGHTS_BY),
-    _r("목록과 상세 칸", ("i",), "(아이디어) 「이슈로」 단추로 — 누르지는 않는다", "정리한 것만 골랐을 때", when=_THOUGHTS, where="아이디어",
+    _r("목록과 상세 칸", ("i",), "(아이디어) 「이슈로」 단추로 — 누르지는 않는다", "고른 것이 있을 때", when=_THOUGHTS, where="아이디어",
        new="2026-12-30", by=_THOUGHTS_BY),
     _r("목록과 상세 칸", ("Esc",), "(아이디어) 고르기 그만 — 고른 것을 모두 푼다", when=_THOUGHTS, where="아이디어", new="2026-12-26", by=_THOUGHTS_BY),
+    # 회의록 목록에서 골라 합치기(이슈 #20811 시안 5절) — 글쇠가 「녹음한 생각」과 같다. 확인 화면의 Esc 도 `web/join.js` 가 받는다
+    _r("목록과 상세 칸", ("Space",), "(회의록 목록) 합칠 것으로 고르기 · 빼기", "고르는 중이 아니면 고르기를 시작한다. 고르는 동안에는 Enter 도 같다",
+       when=_MTLIST, where="회의록 목록", new="2026-12-30", by=_MTLIST_BY),
+    _r("목록과 상세 칸", ("Shift", "↑", "↓"), "(회의록 목록) 이어 고르기", when=_MTLIST, where="회의록 목록", new="2026-12-30", by=_MTLIST_BY),
+    _r("목록과 상세 칸", ("c",), "(회의록 목록) 「합치기」 단추로 — 누르지는 않는다", "둘 이상 골랐을 때만. 단축키를 켰을 때만", when=_MTLIST, where="회의록 목록",
+       new="2026-12-30", by=_MTLIST_BY),
+    _r("목록과 상세 칸", ("Esc",), "(회의록 목록) 고르기 그만 — 고른 것을 모두 푼다", when=_MTLIST, where="회의록 목록", new="2026-12-30", by=_MTLIST_BY),
+    _r("목록과 상세 칸", ("Esc",), "(회의록 합치기 확인) 그만 — 온 화면으로", when="[data-jn-stop]", where="회의록 합치기 확인", new="2026-12-30", by=_MTLIST_BY),
     _r("목록과 상세 칸", ("Space",), "행 안 접이 열고 닫기",
        "접기(삼각형 표시) 열고 닫기 — 커밋·코드 화면의 접힌 파일, 결과 리포트는 Space. 단축키를 꺼도 된다",
        when=_SPACE, where="접이가 있는 행"),
@@ -499,6 +509,28 @@ ROWS = (
     _r("화면 꼴", ("/",), "이슈 찾기",
        "번호나 제목으로 찾는다. 이 화면에서는 검색 창을 가린다. 검색은 Ctrl+K 로 연다",
        when=_RV_AT, where="최근 2주", new="2026-12-30", by=_RV, hides=("/",)),
+    # 전체 지도(이슈 #20806 판 3, 설계 7.3) — `web/map.js` 가 창 잡기 단계에서 받는다. 단추나 링크에 초점이 있으면 화살표와 Enter 는 그 단추의 것이다. `[` `]` 는 서브탭 옮기기 그대로다
+    _r("화면 꼴", ("1", "–", "9"), "곳으로 다가가기",
+       "1부터 8은 남은 이슈가 많은 차례의 곳이고, 9는 어느 곳에도 안 든 이슈다",
+       when=_MP_AT, where="전체 지도", new="2026-12-30", by=_MP),
+    _r("화면 꼴", ("j", "k"), "남은 이슈를 차례로 고르기",
+       "곳에 다가가 있으면 그 곳의 남은 이슈만 돈다. j 는 다음, k 는 이전이다",
+       when=_MP_AT, where="전체 지도", new="2026-12-30", by=_MP),
+    _r("화면 꼴", ("←", "→", "↑", "↓"), "옆 이슈로",
+       "고른 이슈에서 그쪽에 놓인 이어진 이슈를 고른다. 이어진 것이 없으면 그쪽의 다음 점이다",
+       when=_MP_AT, where="전체 지도", new="2026-12-30", by=_MP),
+    _r("화면 꼴", ("Enter",), "고른 이슈 열기",
+       "카드의 「이슈 열기」와 같다",
+       when=_MP_AT, where="전체 지도", new="2026-12-30", by=_MP),
+    _r("화면 꼴", ("0",), "전체 보기",
+       "카드와 다가간 곳을 걷고 지도 전체로 돌아온다. Esc 는 하나씩 걷는다",
+       when=_MP_AT, where="전체 지도", new="2026-12-30", by=_MP),
+    _r("화면 꼴", ("v",), "되감기",
+       "첫날부터 하루하루 돌려 본다. 되감는 동안 Space 는 멈춤과 이어서 보기, ← → 는 하루씩이다. 한 번 더 누르면 닫는다",
+       when=_MP_AT, where="전체 지도", new="2026-12-30", by=_MP),
+    _r("화면 꼴", ("/",), "이슈 찾기",
+       "번호나 제목으로 찾아 그 이슈로 다가간다. 이 화면에서는 검색 창을 가린다. 검색은 Ctrl+K 로 연다",
+       when=_MP_AT, where="전체 지도", new="2026-12-30", by=_MP, hides=("/",)),
     # 화면 스크립트가 받는 키(이슈 #20292 가1·가2·가4) — 키 표 대조 시험(`tests/test_key_registry.py`)이 찾았다. 화면 키 글자는 그대로 두고
     # 표가 진짜 동작을 말하게 했다(결정 20292.1 답 2). 「어디서나」 글자를 가리는 줄은 `hides` 에 적는다 — `?` 겹침이 그 「어디서나」 줄을 뺀다
     _r("화면 꼴", ("1", "–", "3"), "트리 · 커밋 표 · 바뀐 파일 칸으로", when=_GB, where="Git 작업대", new="2026-12-11", by=_GB_BY),
@@ -660,7 +692,7 @@ FOLDS = (("코드 화면에서만", _CODE_ROWS), ("검색 창 안에서만", _FI
 ACTS = (
     ("a.ditem[data-hk]", "g {hk}", ""),
     ("body:not(:has(.code > .l)) .dfold", "b", ""),          # 코드 화면 b 는 줄 blame 띠
-    ("body:not(:has(#ar-root,#rv-root)) .topsearch:not([data-nokey])", "/", ""),                 # 찾기 칸 화면은 `/` 가 그 칸 몫이라 없다(ui.page `findbox` → `data-nokey`)
+    ("body:not(:has(#ar-root,#rv-root,#mp-root)) .topsearch:not([data-nokey])", "/", ""),                 # 찾기 칸 화면은 `/` 가 그 칸 몫이라 없다(ui.page `findbox` → `data-nokey`)
     ("[data-wd-help]", "?", ""),
     (".topmark:not([data-nokey])", "m", ""),                      # `m` 을 제 것으로 쓰는 화면에는 없다(ui.page `markkey`)
     (".topsend:not([aria-pressed]):not([data-nokey])", "p", ""),   # `p` 를 제 것으로 쓰는 화면에는 없다(ui.page `sendkey`)
@@ -673,6 +705,9 @@ ACTS = (
     ('.rv [data-pact="rv-find"]', "/", ""),                    # 최근 2주(이슈 #20806)
     ('.rv [data-pact="rv-fit"]', "0", ""),
     (".rv-open", "a", ""),
+    ('.imap [data-pact="mp-find"]', "/", ""),                  # 전체 지도(이슈 #20806)
+    ('.imap [data-pact="mp-fit"]', "0", ""),
+    ('.imap [data-pact="mp-rewind"]', "v", ""),
     (".tk-win", "y", ""),                                      # 대화 면의 새 창으로 열기(같은 키)
     (".tk-fon", "z", ""),                                      # 대화 면의 집중 보기 들어가기(이슈 #20741)
     ('[data-ra-k="done"]', "x", ""),                          # 행 ⋯ 메뉴의 「완료로」(이슈 #20619)

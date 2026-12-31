@@ -13,6 +13,8 @@
 
 성능 탭(이슈 #20163)이 더 읽는 것 — 기다림(PSI)·실행/막힌 태스크 수·swap 장치별·swap 읽기·쓰기·디스크 입출력·CPU
 짜임(`view()`), 프로세스별 표(`proc_table()`), 가린 명령줄(`cmdline()`). 새 파일도 회차마다 한 번씩만 읽는다.
+
+GPU(이슈 #20864)는 성능 탭이 물을 때만(`gpu_wanted`) 잰다. 모으기는 `pcagent.gpu_raw`, 해석과 쉬는 규칙은 `gpustat` 몫이다.
 """
 import collections
 import copy
@@ -23,6 +25,8 @@ import threading
 import time
 import traceback
 
+import gpustat
+import pcagent
 import retention
 
 TICK_S = 5.0
@@ -279,11 +283,13 @@ class Sampler:
         self._procs = {"state": "off", "by_cpu": []}
         self._table = _NO_TABLE             # 프로세스별 표 — 훑기마다 통째로 갈아 끼운다
         self._cmd = {}                      # (pid, 시작 틱) → 가린 명령줄 | None
+        self._gpu = gpustat.Track(shown_cmdline)
+        self._gpu_hist = {}                 # GPU 주소 → 사용률 고리
         # 회차마다 통째로 갈아 끼우고 고치지 않는다 — 읽는 쪽이 잠금 없이 한 회차의 값을 본다
         self._totals = {"at": None, "cores": None, "cpu": None, "core_pct": [], "cpu_hist": [], "load": None,
                         "temp": None, "mem": None, "disk": None, "net": [],
                         "t_hist": [], "temp_hist": [], "mem_hist": [], "psi": None, "psi60": None, "tasks": None, "swaps": [],
-                        "swap_io": {"in": None, "out": None, "hist": []}, "disk_io": [], "topo": None}
+                        "swap_io": {"in": None, "out": None, "hist": []}, "disk_io": [], "topo": None, "gpu": None}
 
     def view(self):
         out = copy.deepcopy(self._totals)
@@ -329,6 +335,59 @@ class Sampler:
             self._procs = {"state": "measuring", "by_cpu": []}
         self.wake.set()
 
+    def gpu_wanted(self):
+        """성능 탭이 물었다 — `gpustat.ASK_S` 동안 GPU 를 잰다. 처음이면 깨워 바로 잰다. 상태 표시줄의 물음(`procs_wanted`)은
+        늘 살아 있어서 따로 둔다 — 함께 쓰면 `nvidia-smi` 가 하루 내내 5초마다 뜬다."""
+        now = self.clock()
+        new = not self._gpu.asking(now)
+        self._gpu.want(now)
+        if new:
+            self.wake.set()
+
+    def gpu_word(self):
+        """이번에 GPU 를 물을 말(`gpustat.Track.word`) — 다른 PC 를 부르는 쪽(`pcs`)이 `perf` 뒤에 붙인다."""
+        return self._gpu.word(self.clock())
+
+    def _gpu_read(self):
+        """GPU 를 한 번 잰다 → 쟀나."""
+        word = self.gpu_word()
+        if not word:
+            self._gpu.rest(self.clock())
+            return False
+        raw = pcagent.gpu_raw(sys_=self._sys, apps=word == "gpu", smi=word != "gpu-nosmi")
+        self._gpu.take(raw, self.clock())
+        return True
+
+    def _gpu_now(self):
+        """화면 몫 `{"cards": [카드 줄 + "hist"], "apps": [앞 다섯] | None, "apps_more", "apps_why"}` — GPU 가 없거나 안 쟀으면 None."""
+        g = self._gpu
+        if not g.cards:
+            return None
+        return {"cards": [{**c, "hist": list(self._gpu_hist.get(c["id"], ()))} for c in g.cards],
+                "apps": None if g.apps is None else g.apps[:gpustat.APPS_MAX], "apps_more": max(0, len(g.apps or ()) - gpustat.APPS_MAX), "apps_why": g.apps_why}
+
+    def gpu_first(self):
+        """막 물었으면 다음 회차를 안 기다리고 한 번 잰다 — 고리는 회차만 민다. 수집 스레드가 부른다."""
+        if not self._gpu.seen and self._gpu_read():
+            self._totals = {**self._totals, "gpu": self._gpu_now()}
+
+    def _gpu_tick(self):
+        """한 회차의 GPU — 재고 사용률 고리를 민다. 안 잰 회차는 빈칸이다."""
+        read = self._gpu_read()
+        now = {c["id"]: c["util"] for c in self._gpu.cards} if read else {}
+        if read:
+            self._gpu_hist = {k: h for k, h in self._gpu_hist.items() if k in now}
+            for k in now:
+                self._gpu_hist.setdefault(k, collections.deque(maxlen=KEEP))
+        for k, h in list(self._gpu_hist.items()):
+            self._gpu_push(h, now.get(k), read)
+            if not read and all(v is None for v in h):
+                del self._gpu_hist[k]
+        return self._gpu_now()
+
+    def _gpu_push(self, ring, value, read):
+        self._push(ring, value)
+
     def _text(self, *parts):
         return self._fs.read(os.path.join(*parts))
 
@@ -368,9 +427,10 @@ class Sampler:
             "psi60": psi60 if any(v is not None for v in psi60.values()) else None,
             "tasks": None if tasks is None else {"running": tasks[0], "blocked": tasks[1]},
             "swaps": self._swap_rows(), "swap_io": self._swap_io(dt), "disk_io": self._disk_io(disk, dt, now),
-            "topo": copy.deepcopy(self._topo)}
+            "topo": copy.deepcopy(self._topo), "gpu": self._totals["gpu"]}
         self._at, self._cpu = now, cpu
         self.walk(now)
+        self._totals = {**self._totals, "gpu": self._gpu_tick()}      # 맨 끝이다 — 기다린 초가 `now` 로 셈하는 값에 섞이지 않게
 
     def _swap_rows(self):
         """swap 장치마다 지금 값 + used 8분 고리, zram 장치는 `mm_stat` 도. 사라진 장치의 고리는 버린다.
@@ -603,6 +663,7 @@ def _loop(s):
                 s.tick(now)
             else:
                 s.walk(now)
+                s.gpu_first()
         except Exception:  # noqa: BLE001 — 수집기는 죽지 않는다. 다음 회차가 다시 잰다
             traceback.print_exc()
         s.wake.wait(max(0.0, due - s.clock()))

@@ -473,10 +473,18 @@
   /* 지금 칸의 번호 — 제자리에서 갈아 끼운 칸(`location.replace` 도 popstate 를 낸다)과 뒤로 가기를 가른다. 모르는 브라우저는 -1 */
   function spot(){ try { return window.navigation.currentEntry.index; } catch (e) { return -1; } }
   function swapped(){ var i = spot(); return i >= 0 && i === staleAt && !leftover(); }
+  /* 지금 칸 위에 폰 껍데기의 칸이 있나(web/stage.js `tier`, 이슈 #20863) — 주소로 바로 연 화면은 껍데기가 모자란 칸을 첫 누름에 채워, 'act' 로 닫힌
+     시트의 남은 칸 위에 그 칸이 놓인다. 거기서 물러서면 걷히는 것은 껍데기의 칸이라 화면이 떠난다. 그래서 물러서지도, 그 칸을 다시 쓰지도 않는다.
+     묻힌 채로 새 시트가 서면 그 칸을 lows 에 적어 두고, 새 시트의 칸이 걷혀 거기 내려앉으면 다시 남은 칸으로 친다 */
+  var lows = [];
+  function buried(){ try { var S = window.parent !== window && window.parent.wdStage, t = S && S.tier && S.tier(window); return !!t && !t.top; } catch (e) { return false; } }
+  function onLow(){ return lows.length > 0 && spot() <= lows[lows.length - 1].at; }
+  function regain(){ var x = lows.pop(); stale = x.n; staleAt = x.at; }
   /* 시트가 쥘 칸 — 이미 쥐었으면 그대로, 앞 시트가 남긴 칸 위에 있으면 그 칸을 다시 쓴다 */
   function claim(){
     if (hist) return;
     if (stale && swapped()) stale = 0;                   /* 표식을 화면이 제자리에서 지웠다(web/idhead.js `clean`) — 그 칸을 다시 쓰면 늦게 온 popstate 가 막 연 시트를 닫는다 */
+    if (stale && buried()) { lows.push({n: stale, at: spot()}); stale = 0; }
     hist = stale || 1;
     if (!stale) { try { history.pushState({esqSheet:1}, ''); } catch (e) {} }
     stale = 0;
@@ -590,11 +598,14 @@
   /* 뒤로 가기가 내려앉은 칸이 이 시트의 칸(`esqSheet`)이면 그 위에 쌓였던 남의 칸(폰 검색 창 `{sw:1}` — 0건 줄 단추가
      시트 위에 연다)이 걷힌 것이다 — 시트는 그대로 둔다(이슈 #20007 판 3: 검색 창을 닫으면 대화 목록 시트까지 닫혔다) */
   window.addEventListener('popstate', function(e){
-    if (backing) { backing = false; return; }
+    if (backing) { backing = false; if (!hist && !stale && onLow()) regain(); return; }
+    if (hist && isOpen() && onLow()) { closeSheet('pop'); regain(); return; }
     if (hist && isOpen()) { if (stepBack()) return; if (history.state && history.state.esqSheet) return; closeSheet('pop'); return; }
     if (stale && swapped()) { stale = 0; return; }
     if (stale && window.wdSecWin && window.wdSecWin.holds()) return;      /* 조수 창의 칸이 걷힌 것이고 그 밑은 탭의 칸이다 — 남은 칸은 그대로 둔다(이슈 #20835) */
-    if (stale && !isOpen()) { var n = stale; stale = 0; e.wdStep = true; rewind(n); }      /* 표지 — 조수 창이 같은 popstate 에 또 물러서지 않게 */
+    if (!stale && !isOpen() && onLow()) regain();
+    if (stale && !isOpen() && spot() === staleAt && buried()) return;      /* 위에 있던 남의 칸이 걷혀 남은 칸에 내려앉았다. 남은 칸 자체가 걷힌 뒤로면 아래에서 마저 간다 */
+    if (stale && !isOpen()) { var n = stale; stale = 0; if (onLow()) { if (buried()) regain(); else lows.pop(); } e.wdStep = true; rewind(n); }      /* 표지 — 조수 창이 같은 popstate 에 또 물러서지 않게 */
   });
   function openGroup(gpath){ return openSheet(groupHtml(gpath), gpath); }
   function openAll(){ return openSheet(allHtml(), null); }

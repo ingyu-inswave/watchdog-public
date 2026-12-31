@@ -10,6 +10,7 @@ import sqlite3
 
 import config
 import defaults
+import join
 import meetings
 import notify
 import picks
@@ -61,7 +62,11 @@ def apply(conn, mid, form):
     changes = json.loads(_first(form, "picks"))
     if not isinstance(changes, list):
         raise ValueError("picks 는 JSON 배열이다")
-    return 200, {"ok": True, **picks.apply(mid, conn, changes)}
+    with picks.locked(mid):         # 합치기는 이 잠금을 쥐고 쓴다 — 화면의 문을 지난 뒤에 합쳐졌을 수 있다
+        why = join.closed(mid)
+        if why:
+            return _no(409, why)
+        return 200, {"ok": True, **picks.apply(mid, conn, changes)}
 
 
 @_route
@@ -82,7 +87,11 @@ def fielded(conn, mid, form):
     issue, keys = _first(form, "issue"), [k for k in _first(form, "keys").split(",") if k]
     if not re.fullmatch(r"[0-9]{1,12}", issue) or not int(issue) or not keys:
         raise ValueError("issue 는 이슈 번호, keys 는 쉼표로 이은 열쇠다")
-    marked, skipped = picks.field_mark(mid, conn, keys, int(issue))
+    with picks.locked(mid):
+        why = join.closed(mid)
+        if why:
+            return _no(409, why)
+        marked, skipped = picks.field_mark(mid, conn, keys, int(issue))
     return 200, {"ok": True, "marked": marked, "skipped": skipped}
 
 
@@ -111,11 +120,13 @@ def drafted(conn, mid, form):
 @_route
 def tidied(conn, mid, form):
     """정리 세션의 끝 — 발사(`meta.run.label`)마다 알림 한 번. 재정리는 새 발사라 다시 알리고 남은 것만 센다."""
-    meta = meetings.load_meta(mid)
-    if meta.get("status") != "완료":
-        return _no(409, "정리가 끝나지 않았다 — meta.json 의 status 가 「완료」가 아니다")
-    label = (meta.get("run") or {}).get("label") or ""
-    with picks.locked(mid):
+    with picks.locked(mid):         # 합치기는 이 잠금을 쥐고 쓴다 — 안에서 재야 방금 합친 것에 알리지 않는다
+        meta = meetings.load_meta(mid)
+        if join.closed(mid):        # 거절하면 `bin/meeting-done` 이 대신 알린다 — 합친 것에 든 것과 되돌린 것은 말없이 넘긴다
+            return 200, {"ok": True, "told": False}
+        if meta.get("status") != "완료":
+            return _no(409, "정리가 끝나지 않았다 — meta.json 의 status 가 「완료」가 아니다")
+        label = (meta.get("run") or {}).get("label") or ""
         rec = picks.load(mid)
         if rec.get("told") == label:
             return 200, {"ok": True, "told": False}
@@ -139,21 +150,33 @@ def _to_pick(t):
     return None
 
 
+def _joined_tail(mid):
+    """합친 회의록이면 녹음 수, 하나로 받기로 했는데 빠진 녹음이 있으면 그 수(이슈 #20811). 못 읽으면 빈 글이다 — 정리 알림은 간다."""
+    try:
+        rec, left = join.load(mid), [r["state"] for r in join.leftover(mid)]
+    except (OSError, ValueError):
+        return ""
+    lost, slow = left.count("failed"), left.count("wait")
+    return ((f" · 녹음 {len(rec['parts'])}개" if rec else "") + (f" · 녹음 {lost}개는 글로 못 옮겼다" if lost else "")
+            + (f" · 녹음 {slow}개는 아직 안 왔다" if slow else ""))
+
+
 def _tell(conn, mid, meta, dedup):
     subject = meetings._subject_of(mid, meta) or meta.get("title") or "회의록"
     url = f"{config.OPS_SVC_BASE}/meetings/{mid}"
-    anon = meetings._attendee_names(mid)[1]
+    anon, joined = meetings._attendee_names(mid)[1], _joined_tail(mid)
     t = picks.tally(mid, conn)
     found = None if meta.get("reviewed") else _to_pick(t)
     if found is None:       # 고를 것이 없으면 이 판 전의 꼴 그대로다(`bin/notify` 를 갈래 없이 부른 것과 같다)
         tail = f" · 익명 화자 {anon}명 — 듣고 이름 등록" if anon else ""
+        tail += joined
         title = f"회의록 정리 완료: {subject}{tail}"
         notify.emit_detail("other", title, url=url, about=title, gist="", dedup=dedup, burst=False)
         return
     head, body = found
     setting = defaults.resolve_spec(conn, PICK_ASK).value
     ask = t["named"] and setting != "off" and bool(t["me"] or (setting == "unset" and t["un"]))
-    title, body = f"{head} — {subject}", body + (f" · 익명 화자 {anon}명" if anon else "")
+    title, body = f"{head} — {subject}", body + (f" · 익명 화자 {anon}명" if anon else "") + joined
     notify.emit_detail("report_ask" if ask else "other", title, body=body, url=url + "#pick", about=title, gist=body,
                        lane="ask" if ask else "result", dedup=dedup,
                        burst=False)       # 이름을 달고 바로 재정리한 것도 남은 수로 다시 울린다 — 되풀이는 `told` 가 막는다
@@ -170,7 +193,7 @@ def settled(row, now):
     meta = meetings.load_meta(mid)
     if meta is None:
         return False
-    if meta.get("reviewed"):
+    if meta.get("reviewed") or join.closed(mid):     # 합쳐진 것은 합친 회의록이 새로 알린다
         return True
     if meta.get("status") != "완료" or meetings.read_text(mid, "notes.md") is None:
         return False

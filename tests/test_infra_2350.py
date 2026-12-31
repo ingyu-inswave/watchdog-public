@@ -183,7 +183,7 @@ def test_fold_state_survives_meta_refresh_via_script():
 
 def test_disk_without_measurement_says_not_measured_yet():
     out = console.render_disk()
-    assert "아직 측정 전" in out and "03:50" in out
+    assert "아직 측정 전" in out and "05:10" in out
     assert re.search(r"사용 \d+% · [^<]+ 남음", out)          # statvfs 사용률은 측정 없이도 머리 줄에 선다
     assert 'href="/retention"' in out
     assert '<table class="kt">' not in out

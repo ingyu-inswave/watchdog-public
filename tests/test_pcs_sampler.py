@@ -217,7 +217,7 @@ class Far:
 
     def __init__(self, t, version=5):
         self.t, self.version, self.fail, self.calls, self.hook = t, {}, {}, [], None
-        self.default = version
+        self.default, self.gpu = version, None
 
     def words(self, host="pc-a"):
         return [w for h, w, _t in self.calls if h == host]
@@ -237,8 +237,10 @@ class Far:
                 return 2, b'{"ok": false, "kind": "bad-request"}', ""
             n = int(self.t[0] * 100)
             snap = {"files": {"/proc/stat": f"cpu {n} 0 0 {n} 0 0 0 0\ncpu0 {n} 0 0 {n} 0 0 0 0\n"}}
-            if words == "perf procs":
+            if words.startswith("perf procs"):
                 snap["procs"] = [[7, 1, "java", n, 10, "java --token " + SECRET, ""]]
+            if " gpu" in words:
+                snap["gpu"] = self.gpu
             data.update(mono=self.t[0], hz=100, page=4096, z=base64.b64encode(zlib.compress(json.dumps(snap).encode())).decode())
         return 0, (json.dumps(data) + "\n").encode(), ""
 
@@ -447,6 +449,34 @@ def test_procs_off_never_asks_for_processes(tmp_path):
     _run_fast(s, t, 20, each=lambda: s.watch("pc-a", False))
     s.tick(t[0])
     assert len(far.words("pc-a")) > 3 and not any("procs" in w for w in far.words("pc-a"))
+
+
+GPU = {"cards": [{"addr": "0000:03:00.0", "vendor": "amd", "driver": "amdgpu", "files": {"gpu_busy_percent": "40"}}]}
+
+
+def test_only_the_watched_pc_is_asked_for_its_gpu(tmp_path):
+    """옛 판(12)에는 안 묻는다. 새 판은 보고 있는 PC 만 묻고, 온 회차도 같은 말로 묻는다."""
+    s, t, far = _far(tmp_path, version=pcs.GPU_MIN)
+    far.version["pc-b"], far.gpu = pcs.GPU_MIN - 1, GPU
+    s.tick(t[0])
+    s.tick(t[0])
+    assert far.words("pc-a") == ["stat", "perf"]
+    s.watch("pc-a", True)
+    s.watch("pc-b", False)
+    s.fast(t[0])
+    t[0] += 30
+    s.watch("pc-a", True)
+    s.watch("pc-b", False)
+    s.tick(t[0])
+    assert far.words("pc-a")[2:] == ["perf procs gpu"] * 2 and set(far.words("pc-b")[1:]) == {"perf"}
+    assert s.remote("pc-a").view()["gpu"]["cards"][0]["util"] == 40.0 and s.remote("pc-b").view()["gpu"] is None
+
+
+def test_a_pc_without_a_gpu_is_asked_once(tmp_path):
+    s, t, far = _far(tmp_path, version=pcs.GPU_MIN)
+    s.tick(t[0])
+    _run_fast(s, t, 20, each=lambda: s.watch("pc-a", True))
+    assert sum("gpu" in w for w in far.words("pc-a")) == 1 and len(far.words("pc-a")) > 3
 
 
 def test_removed_or_retargeted_pc_drops_its_sampler(tmp_path):

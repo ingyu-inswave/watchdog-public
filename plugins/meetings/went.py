@@ -17,6 +17,7 @@ import tracker
 
 _ACTS = ("issue", "into", "off")
 _MOVED_ON = ("issue", "into")     # 새 메모에서 이것이 있으면 그 생각은 다른 자리에 서 있다
+WHOLE = "*"             # 메모 전체의 `key`
 _units = {}             # notes.md 자리 → (자국, 단위들)
 
 
@@ -129,6 +130,15 @@ def find(u: str) -> tuple[str, dict, memounits.Unit] | None:
     return next(((mid, meta, unit) for unit in of_memo(mid) if memounits.uid(mid, unit.key) == u), None)
 
 
+def chain(mid, meta) -> set[str]:
+    """그 메모와 재정리하기 전의 메모들(`redo_of`) — 재정리한 메모의 재료는 앞 메모로 「묶어 정리함」이 돼 있다."""
+    mids = {mid}
+    while meta and (mid := meta.get("redo_of")) and mid not in mids:
+        mids.add(mid)
+        meta = memos.load_meta(mid)
+    return mids
+
+
 def rids(meta, unit) -> list[str]:
     """`times` 를 메모가 든 녹음과 분 단위로 맞춘 것. 하나도 못 맞추면 전부."""
     every = list(meta.get("thoughts") or ())
@@ -161,6 +171,12 @@ def row(mid, meta, unit, act, **more) -> dict:
             "act": act, "at": int(time.time()), **more}
 
 
+def whole_row(mid, meta, issue) -> dict:
+    """메모 전체를 담은 이슈의 줄. 글이 오기 전에 담으면 주제 제목을 모른다."""
+    return {"mid": mid, "key": WHOLE, "title": "", "memo": _memo_title(mid, meta), "rids": list(meta.get("thoughts") or ()),
+            "act": "issue", "issue": issue, "at": int(time.time())}
+
+
 def add(rows: list[dict]) -> None:
     """더한다. 같은 주제·녹음의 앞 off·into 줄은 갈리고 issue 줄은 남는다."""
     with _changing() as data:
@@ -191,6 +207,17 @@ def wait(new_mid, rows) -> None:
         data["wait"][new_mid] = [{**r, "had": sum(_same(r, x) for x in data["rows"])} for r in rows]
 
 
+def rewait(new_mid) -> None:
+    """진 메모를 다시 돌린다 — 기다리던 것을 맨 뒤로 옮겨 재료를 다시 잠근다. `View` 는 뒤에 적은 묶음만 본다. `had` 도 지금
+    것으로 센다 — 그새 이슈로 만들었다 지운 줄이 남아 있으면 `settle` 이 이 주제를 뺀다."""
+    if new_mid not in _load()["wait"]:      # `settle` 처럼 — 묶음이 아니면 잠금도 파일도 만들지 않는다
+        return
+    with _changing() as data:
+        part = data["wait"].pop(new_mid, None)
+        if part is not None:                # 때도 바꾼다 — `_changing` 은 차례만 바뀐 것을 안 쓴다
+            data["wait"][new_mid] = [{**r, "at": max(int(time.time()), r["at"] + 1), "had": sum(_same(r, x) for x in data["rows"])} for r in part]
+
+
 def unwait(new_mid) -> None:
     with _changing() as data:
         data["wait"].pop(new_mid, None)
@@ -212,14 +239,16 @@ def forget(mid) -> None:
 
 
 def settle() -> int:
-    """기다리던 것 가운데 새 메모가 완료면 into 로 옮기고(그새 간 것은 뺀다), 지워졌으면 버린다. 옮긴 수."""
+    """기다리던 것 가운데 새 메모가 완료거나 메모째 이슈가 됐으면 into 로 옮기고(그새 간 것은 뺀다), 지워졌으면 버린다. 옮긴 수.
+    이슈가 된 메모는 글이 안 와도 그 생각이 거기 섰다."""
     if not _load()["wait"]:     # 화면마다 부른다 — 기다리는 것이 없으면 잠금도 파일도 만들지 않는다
         return 0
     moved = 0
     with _changing() as data:
         for new_mid in list(data["wait"]):
             meta = memos.load_meta(new_mid)
-            if meta is not None and meta.get("status") == "완료":
+            filed = any("rid" not in x and (x["mid"], x["key"], x["act"]) == (new_mid, WHOLE, "issue") for x in data["rows"])
+            if filed or (meta is not None and meta.get("status") == "완료"):
                 for r in data["wait"].pop(new_mid):
                     if sum(_same(r, x) for x in data["rows"]) <= r.get("had", 0):
                         data["rows"].append({**{k: v for k, v in r.items() if k != "had"}, "act": "into", "into": new_mid})
@@ -316,6 +345,8 @@ class View:
                 r = {**r, "issue": new[r["issue"]], "at": at}
             self._rows.append(r)
         self._index()
+        # 여럿이면 뒤에 적은 것 — 진 묶음의 주제를 다시 묶으면 앞의 것도 남아 있다
+        self._waiting = {(r["mid"], r["key"]): new for new, part in data["wait"].items() for r in part if "rid" not in r}
 
     def _index(self):
         """행마다 묻는 것은 한 번만 훑어 둔다 — 줄은 주제 (mid, key) 마다, 이슈 번호는 녹음과 메모마다 적힌 차례로."""
@@ -331,14 +362,26 @@ class View:
                 if "rid" not in r:
                     self._by_memo.setdefault(r["mid"], {})[r["issue"]] = None
 
+    def _whole(self, mid):
+        return [r for r in self._topics.get((mid, WHOLE), ()) if r["act"] == "issue"]
+
     def of(self, mid, unit) -> dict | None:
-        mine = self._topics.get((mid, unit.key))
+        mine = self._topics.get((mid, unit.key)) or self._whole(mid)
         if not mine:
             return None
         # 이슈가 된 것은 뒤에 적은 일 아님·묶음보다 앞선다 — 이슈는 남는다
         r = max(mine, key=lambda r: (r["act"] == "issue", r["at"]))
         return {"act": r["act"], "issue": self._issues[r["issue"]] if r["act"] == "issue" else None,
                 "into": r.get("into", "") if r["act"] == "into" else "", "at": r["at"]}
+
+    def whole(self, mid) -> dict | None:
+        """메모째 담은 이슈."""
+        got = self._whole(mid)
+        return self._issues[max(got, key=lambda r: r["at"])["issue"]] if got else None
+
+    def waiting(self, mid, unit) -> str:
+        """이 주제를 묶는 중인 새 메모, 없으면 빈 글. 그 메모가 졌는지는 `tidy` 가 잰다."""
+        return self._waiting.get((mid, unit.key), "")
 
     def off(self, rid) -> bool:
         return rid in self._offs

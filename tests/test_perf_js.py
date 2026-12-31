@@ -32,7 +32,7 @@ def test_loads_without_a_document():
     """node 의 빈 창에서도 순수 부분만 내놓고 물러난다 — 화면 뼈대(`[data-perf]`)가 없으면 아무것도 그리지 않는다."""
     assert _run("return Object.keys(P).sort();") == sorted(
         ["size", "rate", "core1", "pname", "cmdHtml", "dots", "grid", "psiOver", "memParts", "swapLine", "sortRows", "topoText",
-         "issueId", "topUsers", "nextView", "issueHref", "spark", "stateWord", "runText", "total", "pcTable", "gate", "shownName"])
+         "issueId", "topUsers", "nextView", "issueHref", "spark", "stateWord", "runText", "total", "pcTable", "gate", "shownName", "gpuHead", "gpuApps"])
 
 
 def test_size_and_rate():
@@ -333,3 +333,46 @@ def test_pc_table_without_pcs_still_has_the_pause_button():
     """서버가 PC 줄을 못 주면(옛 답) 줄은 없어도 멈춤 단추 하나는 남는다 — 키 p 와 단추가 같은 일을 한다."""
     h = _call("P.pcTable({pcs: [], want: '', L: {}, paused: false})", "P.pcTable({})")
     assert all(x.count('id="pf-pause"') == 1 and "<a " not in x for x in h)
+
+
+# ── GPU(이슈 #20864) ────────────────────────────────────────────────────────────
+
+CARD = {"id": "0000:01:00.0", "name": "NVIDIA <b>4090", "util": 45.4, "used": 6 * GB, "total": 24 * GB, "temp": 61.0, "asleep": False, "why": "", "hist": []}
+
+
+def _text(html):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()
+
+
+def test_gpu_card_says_use_memory_and_temperature():
+    one, two, bare = _call(f"P.gpuHead({json.dumps(CARD)}, 0)", f"P.gpuHead({json.dumps(CARD)}, 2)",
+                           f"P.gpuHead({json.dumps({**CARD, 'util': None, 'used': None, 'total': None, 'temp': None})}, 0)")
+    assert "NVIDIA &lt;b&gt;4090" in one and "width:25%" in one and "0000:01:00.0" not in one and _text(two).startswith("GPU 2 NVIDIA") and "GPU" not in _text(one)
+    assert _text(one).endswith("사용률 45% 메모리 6.0G / 24.0G 온도 61°")
+    assert "사용률 — 메모리 — / —" in _text(bare) and "온도" not in bare
+
+
+def test_gpu_card_that_could_not_be_read_gives_the_reason_not_zeros():
+    bad, nap = _call(f"P.gpuHead({json.dumps({**CARD, 'why': '드라이버 <x>'})}, 0)", f"P.gpuHead({json.dumps({**CARD, 'asleep': True})}, 0)")
+    assert "GPU 는 있는데 값을 못 읽었다 — 드라이버 &lt;x&gt;" in bad and "사용률" not in bad
+    assert "쉬는 중" in nap and "사용률" not in nap
+
+
+def test_gpu_processes_or_nothing():
+    apps = [{"pid": 7, "gpu": "0000:01:00.0", "mem": 2 * GB, "name": "python3 <x>"}, {"pid": 8, "gpu": None, "mem": None, "name": "b"}]
+    none, empty, some = _call(f"P.gpuApps({json.dumps({'cards': [CARD], 'apps': None, 'apps_more': 0})})",
+                              f"P.gpuApps({json.dumps({'cards': [CARD], 'apps': [], 'apps_more': 0})})",
+                              f"P.gpuApps({json.dumps({'cards': [CARD], 'apps': apps, 'apps_more': 3})})")
+    assert none == empty == "" and "python3 &lt;x&gt;" in some and "2.0G" in some and "외 3개" in some and "GPU 1" not in some
+
+
+def test_gpu_processes_point_at_the_card_number_when_there_are_many():
+    cards = [CARD, {**CARD, "id": "0000:02:00.0"}]
+    apps = [{"pid": 7, "gpu": "0000:02:00.0", "mem": GB, "name": "a"}, {"pid": 8, "gpu": None, "mem": GB, "name": "b"}]
+    two, = _call(f"P.gpuApps({json.dumps({'cards': cards, 'apps': apps, 'apps_more': 0})})")
+    assert _text(two).endswith("7 a GPU 2 1.0G 8 b 1.0G") and "0000:" not in two
+
+
+def test_gpu_process_list_that_could_not_be_read_says_why():
+    bad, = _call(f"P.gpuApps({json.dumps({'cards': [CARD], 'apps': None, 'apps_more': 0, 'apps_why': '멈췄다 <x>'})})")
+    assert "프로세스 목록을 못 읽었다 — 멈췄다 &lt;x&gt;" in bad

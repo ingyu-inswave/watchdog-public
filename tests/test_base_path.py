@@ -416,6 +416,7 @@ ADDR_EXPR_OK = {
     ("src", "rel(name)"),
     ("href", "rel(d)"),
     ("href", "direct_href(target)"),                                    # 도메인으로 연 「등록한 기기」 카드 — 직접 주소의 바깥 절대 주소(이슈 #20757)
+    ("action", "ui.esc(first['run'])"),                                  # 전체 지도의 「지금 셈하기」 — 첫 답의 `run` 은 `ui.url` 로 접두가 붙어 온다(이슈 #20806)
 }
 _DATA_ADDR_NAME = re.compile(r"url|href|frag|link", re.I)             # data-* 칸의 값 식 이름이 주소처럼 읽히면 접두를 요구한다
 

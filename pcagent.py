@@ -14,7 +14,8 @@ ssh 키의 `command=` 로 이 파일을 묶어 두면 관제소는 아래 ssh �
     동사            ssh  사람   하는 일
     version         예   예     프로그램 판(`version`·`proto`)
     stat            예   예     한 번 읽은 PC 상태 — 부하·메모리·압력·홈 디스크·전원·주소·받는 중인지
-    perf [procs]    예   예     stat 의 칸 전부 + 성능 셈에 쓸 /proc·/sys 글 원문(`z`) — 셈은 관제소가 한다. `procs` 면 프로세스 표도(판 5)
+    perf [procs]    예   예     stat 의 칸 전부 + 성능 셈에 쓸 /proc·/sys 글 원문(`z`) — 셈은 관제소가 한다. `procs` 면 프로세스 표도(판 5),
+         [gpu]                  `gpu` 면 외장 GPU 의 값도(판 13, `gpu-nosmi` 는 `nvidia-smi` 를, `gpu-noapps` 는 그 프로세스 목록만 안 부른다)
     probe [<url>]   예   예     이 PC 에서 일이 돌 수 있는지 — 파이썬·git·claude·토큰 파일 꼴·관제소 닿기·사용자 매니저
     open            아니  예   일을 받는다(받기 스위치 켬)
     close           아니  예   일을 안 받는다(받기 스위치 끔)
@@ -113,7 +114,7 @@ import time
 import urllib.request
 import zlib
 
-AGENT_VERSION = 12                                   # 12: 최대 속도 `net-max` 와 stat 의 `net_max`(이슈 #20768). 11: `link` 이 `preview.sock` 도 받는다(앞문, 이슈 #20676). 10: `link` 의 `errand=`(부탁과 작업 허가, 이슈 #20676). 9: `link` 의 `feed=`(거울, 이슈 #20676). 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
+AGENT_VERSION = 13                                   # 13: `perf` 의 `gpu`(이슈 #20864). 12: 최대 속도 `net-max` 와 stat 의 `net_max`(이슈 #20768). 11: `link` 이 `preview.sock` 도 받는다(앞문, 이슈 #20676). 10: `link` 의 `errand=`(부탁과 작업 허가, 이슈 #20676). 9: `link` 의 `feed=`(거울, 이슈 #20676). 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
 PROTO = 1
 PROTO_RUN = 1                                        # submit 요청 꼴의 판
 MEM_FLOOR_MB = 2048
@@ -210,7 +211,7 @@ NET_MAX_MODS = (("modprobe", "ifb", "numifbs=0"), ("modprobe", "-a", "sch_cake",
 SLIM_MARK = b"WDSL"                                  # 작은 사본의 표지(`slimdb.APP_ID`) — SQLite 머리의 application_id 자리
 
 # 동사 → (최소, 최대) 인자 수. ssh 로 부르는 동사만 든다 — open·close·_run 은 사람과 유닛만.
-VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "perf": (0, 1), "probe": (0, 1), "submit": (1, 1), "poll": (1, 1), "cancel": (1, 1),
+VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "perf": (0, 2), "probe": (0, 1), "submit": (1, 1), "poll": (1, 1), "cancel": (1, 1),
              "log": (1, 2), "results": (1, 1), "sync-has": (3, 3), "sync-put": (3, 3), "seed-has": (1, 1),
              "copy-begin": (0, 0), "copy-rsync": (4, 24), "copy-keep": (1, 1), "copy-put": (1, 1), "copy-done": (0, 0),
              "copy-tidy": (0, 0), "link": (2, 5), "code-conf": (1, 1), "code-put": (2, 2), "code-plugin": (1, 1),
@@ -397,8 +398,8 @@ def _args_ok(verb, args, table):
         raise Refusal("bad-request", "저장소 키 모양이 아니다")
     if verb == "probe" and args and not _URL_RE.fullmatch(args[0]):
         raise Refusal("bad-request", "probe 인자는 https 주소 하나만 받는다")
-    if verb == "perf" and args and args[0] != "procs":
-        raise Refusal("bad-request", "perf 인자는 procs 하나만 받는다")
+    if verb == "perf" and tuple(args) not in PERF_ARGS:
+        raise Refusal("bad-request", "perf 인자는 procs 와 gpu(또는 gpu-nosmi·gpu-noapps)만 그 차례로 받는다")
     if verb == "net-max" and not (_MBPS_RE.fullmatch(args[0]) and int(args[0]) <= NET_MAX_TOP and _NET_MAX_BY_RE.fullmatch(args[1])):
         raise Refusal("bad-request", "net-max 인자는 0~%d 의 정수와 정한 관제소의 이름이다" % NET_MAX_TOP)
     if verb == "_net-max-loop" and not _UID_RE.fullmatch(args[0]):
@@ -728,6 +729,107 @@ def _dev_mount(ln):
     return bool(f) and f[0].startswith("/dev/") and not os.path.basename(f[0]).startswith("loop")
 
 
+# ── GPU(이슈 #20864) — 여기서는 글만 모은다. 해석은 콘솔의 `gpustat.py` 한 벌이고, 이 머신의 수집기도 이 함수를 부른다 ──
+
+GPU_S = 3.0                                          # `nvidia-smi` 두 번을 합친 시한 — `perf` 의 ssh 시한(8초) 안이어야 한다
+GPU_VENDORS = {"0x10de": "nvidia", "0x1002": "amd"}  # 인텔은 사용률을 보통 권한으로 못 읽어 안 센다(PMU 가 거절, 2026-12-31 실측)
+PERF_ARGS = ((), ("procs",), ("gpu",), ("procs", "gpu"), ("gpu-nosmi",), ("procs", "gpu-nosmi"),
+             ("gpu-noapps",), ("procs", "gpu-noapps"))
+SMI_GPUS = "--query-gpu=pci.bus_id,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,name"      # 이름은 쉼표가 들 수 있어 끝에
+SMI_APPS = "--query-compute-apps=pid,gpu_uuid,used_memory,process_name"
+_SMI_PLACES = ("/usr/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi")
+_SMI_OUT = 64 << 10
+_SMI_STUCK = []                                      # 죽여도 안 끝난 `nvidia-smi` — 남아 있는 동안 새로 안 부른다
+
+
+def _smi_path():
+    return shutil.which("nvidia-smi") or next((p for p in _SMI_PLACES if os.access(p, os.X_OK)), "")
+
+
+def _smi_run(argv, until):
+    """`nvidia-smi` 한 번 → `{"rc", "out"}`, 못 돌았으면 `{"rc": None, "err": missing|timeout|<예외 이름>}`.
+
+    드라이버가 멈추면 죽여도 안 끝나는 프로세스가 된다. `subprocess.run` 은 그 끝을 한없이 기다려 수집 스레드가 서니 기다리지 않고 버린다."""
+    _SMI_STUCK[:] = [p for p in _SMI_STUCK if p.poll() is None]
+    left = until - time.monotonic()
+    if _SMI_STUCK or left <= 0:
+        return {"rc": None, "err": "timeout"}
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env=dict(os.environ, LC_ALL="C"))
+    except FileNotFoundError:
+        return {"rc": None, "err": "missing"}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"rc": None, "err": type(exc).__name__}
+    try:
+        out = p.communicate(timeout=left)[0]
+    except subprocess.TimeoutExpired:
+        p.kill()
+        try:
+            p.communicate(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            p.stdout.close()
+            _SMI_STUCK.append(p)
+        return {"rc": None, "err": "timeout"}
+    return {"rc": p.returncode, "out": out[:_SMI_OUT].decode("utf-8", "replace")}
+
+
+def gpu_cards(sys_="/sys"):
+    """이 PC 의 NVIDIA·AMD 화면 장치(PCI class `0x03…`) — 가상 머신에 넘긴 것(vfio)은 이 PC 의 것이 아니라 뺀다."""
+    base, out = os.path.join(sys_, "bus/pci/devices"), []
+    for addr in sorted(_try(os.listdir, base) or ()):
+        at = os.path.join(base, addr)
+
+        def word(name, at=at):
+            return (_try(_read, os.path.join(at, name)) or "").strip()
+        vendor = GPU_VENDORS.get(word("vendor"))
+        if vendor is None or not word("class").startswith("0x03"):
+            continue
+        link = os.path.join(at, "driver")
+        driver = os.path.basename(os.path.realpath(link)) if os.path.exists(link) else ""
+        if driver == "vfio-pci":
+            continue
+        out.append({"addr": addr, "vendor": vendor, "device": word("device"), "driver": driver, "rt": word("power/runtime_status")})
+    return out
+
+
+def _amd_files(at):
+    """AMD 카드의 값 파일 글 — 못 읽은 것은 사전에 없다. 온도는 첫 센서(`temp1`, 칩 온도)다."""
+    got = {k: _try(_read, os.path.join(at, k)) for k in ("gpu_busy_percent", "mem_info_vram_used", "mem_info_vram_total", "product_name")}
+    for hit in sorted(glob.glob(glob.escape(at) + "/hwmon/hwmon*/temp1_input"))[:1]:
+        got["temp1_input"] = _try(_read, hit)
+    return {k: v.strip() for k, v in got.items() if v is not None}
+
+
+def gpu_raw(*, sys_="/sys", apps=False, smi=True, dxg="/dev/dxg"):
+    """GPU 값의 원문 — `{"cards": [gpu_cards 의 한 줄 + AMD 면 "files"], "smi"?: {"rc", "out", "apps"? | "apps_err"?}}`, GPU 가 없으면 None.
+    `apps_err` 는 프로세스 물음만 진 답이다 — 버리면 콘솔이 몰라서 회차마다 다시 불러 3초씩 막힌다.
+
+    잠든 카드(노트북의 외장 GPU)는 재지 않는다 — `nvidia-smi` 가 깨워 전기를 쓴다. 깬 것과 섞여 있으면 깬 것만 `-i` 로 묻는다. WSL 은 PCI 에 GPU 가 안 보여 `/dev/dxg` 와
+    `nvidia-smi` 가 함께 있으면 있는 것으로 친다. `apps` 면 GPU 를 쓰는 프로세스도, `smi` 가 거짓이면 `nvidia-smi` 는 안 부른다."""
+    cards = gpu_cards(sys_)
+    for c in cards:
+        if c["vendor"] == "amd" and c["rt"] != "suspended":
+            c["files"] = _amd_files(os.path.join(sys_, "bus/pci/devices", c["addr"]))
+    nv = [c for c in cards if c["vendor"] == "nvidia"]
+    path = _smi_path() if nv or os.path.exists(dxg) else ""
+    if not cards and not path:
+        return None
+    out = {"cards": cards}
+    if smi and (any(c["rt"] != "suspended" for c in nv) if nv else path):
+        until = time.monotonic() + GPU_S
+        up = [c["addr"] for c in nv if c["rt"] != "suspended"]
+        only = ["-i", ",".join(up)] if len(up) < len(nv) else []
+        out["smi"] = got = _smi_run([path, SMI_GPUS, "--format=csv,noheader"] + only, until) if path else {"rc": None, "err": "missing"}
+        if apps and got["rc"] == 0:
+            more = _smi_run([path, SMI_APPS, "--format=csv,noheader"] + only, until)
+            if more["rc"] == 0:
+                got["apps"] = more["out"]
+            else:
+                got["apps_err"] = more
+    return out
+
+
 def _perf_z(proc, sys_, procs):
     """성능 셈에 쓰는 글의 사전(JSON → zlib → base64 의 바탕). 못 읽은 것은 사전에 없다."""
     files, dirs, real, exists, vfs = {}, {}, {}, [], {}
@@ -825,14 +927,16 @@ def _perf_z(proc, sys_, procs):
     return out
 
 
-def perf(*, procs=False, proc="/proc", sys="/sys", home=None, root=None, now=None):
+def perf(*, procs=False, gpu="", proc="/proc", sys="/sys", home=None, root=None, now=None):
     """`stat` 의 칸 전부 + `mono`(이 PC 의 단조 시계 — ssh 지연이 안 섞인 시각 차) + `page`·`hz` + `z`(글 사전, 압축).
 
     다른 PC 의 셈을 이 파일에 베끼지 않으려고 원문만 보낸다 — 온도 찾기·CPU 짜임은 콘솔의 한 곳에서 한다.
     뿌리(`proc`·`sys`)를 갈아 끼워도 답의 열쇠는 늘 `/proc/…`·`/sys/…` 다."""
     out = stat(proc=proc, sys=sys, home=home, root=root, now=now)
     z = _perf_z(proc, sys, procs)
-    out["mono"] = time.monotonic()
+    out["mono"] = time.monotonic()                       # 글을 다 읽은 바로 뒤다 — `nvidia-smi` 를 기다린 초가 섞이면 CPU 와 속도가 틀린다
+    if gpu:                                              # 열쇠가 있는데 None 이면 「GPU 가 없다」이고, 열쇠가 없으면 안 물었다
+        z["gpu"] = gpu_raw(sys_=sys, apps=procs and gpu == "gpu", smi=gpu != "gpu-nosmi")
     out["page"] = os.sysconf("SC_PAGE_SIZE")
     out["hz"] = os.sysconf("SC_CLK_TCK")
     raw = json.dumps(z, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -3698,7 +3802,7 @@ def _do(verb, rest, env, stdin, stdout):
         except Refusal as exc:
             return _refused(exc)
     if verb == "perf":
-        return perf(procs=bool(rest)), 0
+        return perf(procs="procs" in rest, gpu=next((w for w in rest if w.startswith("gpu")), "")), 0
     if verb in ("open", "close"):
         set_accepting(ROOT, verb == "open")
         return {"ok": True, "accepting": accepting(ROOT)}, 0

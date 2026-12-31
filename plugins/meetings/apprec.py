@@ -9,7 +9,11 @@
 수거기와 하루 수 셈, 정리뿐이고(`all_recs(deleted=True)`), 나머지에는 없는 녹음이다(`load` 가 None).
 
 `quick` 은 폰의 「바로 녹음」이다(이슈 #20744). 글과 소리는 `thoughts` 의 폴더로 가고, 지운 표시는 영영 남아 폰이 같은 것을
-다시 보내도 새로 받지 않는다."""
+다시 보내도 새로 받지 않는다.
+
+`join`(묶음 열쇠, 16자리 hex)과 `joined`(그 묶음을 끝낸 때, epoch 초)는 「하나로 받기」(이슈 #20811)의 칸이고 묶인 녹음에만 있다.
+`joined` 가 없으면 아직 나머지를 기다리는 묶음이다. `secs` 는 콘솔이 잰 소리 길이다(0 은 못 쟀다).
+`told` 는 이어진 녹음 알림을 보낼지 끝까지 봤다는 표시다(`joinroute.arrived`)."""
 import contextlib
 import errno
 import fcntl
@@ -17,13 +21,14 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import time
 import unicodedata
 
 # venv 수거기와 시험이 자리를 준다. 없으면 `WATCHDOG_APP_REC_DIR`, 그것도 없으면 관제소 상태 뿌리 아래다. 이 환경변수와 inbox 의
-# `WATCHDOG_AUDIO_INBOX_DIR` 은 콘솔(`root`·`recdoor.inbox_dir`)과 수거기(`spk/audio_ingest.py`·`spk/identify.py`)가 똑같이
+# `WATCHDOG_AUDIO_INBOX_DIR` 은 콘솔(`root`·`recdoor.inbox_dir`)과 수거기(`spk/audio_ingest.py`·`audiofind.py`)가 똑같이
 # 읽어야 한다 — 어긋나면 폴더만 돌린 사본 콘솔이 운영의 녹음을 보고 지운다.
 ROOT = None
 
@@ -36,12 +41,13 @@ DISK_SPARE = 2 * 1024 ** 3              # 받고도 남아야 하는 빈 자리
 # 같은 녹음으로 치는 크기 차이 — 폰에서 이름을 바꾸면 파일 속 제목 칸이 다시 써진다. 큰 쪽의 2% 까지이고 이 둘 사이로 자른다.
 SIZE_SLACK_MIN, SIZE_SLACK = 1024, 64 * 1024
 EXTS = (".m4a", ".wav", ".mp3", ".ogg")
-INBOX_NAME = "spk-audio-inbox"          # 상태 뿌리 아래의 기본 이름 — 화자 식별이 소리를 찾는 자리(`spk/identify.py`)
+INBOX_NAME = "spk-audio-inbox"          # 상태 뿌리 아래의 기본 이름 — 화자 식별이 소리를 찾는 자리(`audiofind.py`)
 
 NAME_MAX_BYTES = 200
 TITLE_MAX = 120
 RECEIVING_DAYS = 14                     # 이만큼 조각이 안 오면 받던 것을 지운다
 DONE_DAYS = 90                          # 글이 된 것과 지운 표시
+WAIT_S = 6 * 3600                       # 하나로 받기로 한 녹음이 이만큼 그대로면 온 것만으로 정리한다
 
 KINDS = ("meeting", "memo")             # 사람이 바꿀 수 있는 종류(`rec/kind`)
 SRCS = ("call", "voice", "share")
@@ -181,7 +187,10 @@ def unread(now=None):
 
 
 def _save(rec, now=None):
-    """잠금을 쥔 채로만 부른다."""
+    """잠금을 쥔 채로만 부른다. 회의록이 아니게 된 녹음은 여기서 묶음에서 빠진다 — 종류를 바꾸는 길이 여럿이다."""
+    if rec["kind"] != "meeting":
+        rec.pop("join", None)
+        rec.pop("joined", None)
     rec["updated"] = time.time() if now is None else now
     tmp = _path(rec["id"], "rec.json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -218,9 +227,9 @@ def update(rid, **fields):
         return rec
 
 
-def update_if(rid, states, **fields):
+def update_if(rid, states, still=False, **fields):
     """저장한 상태가 `states` 가운데 하나일 때만 고친다. 고쳤으면 녹음, 아니면 None. 콘솔과 수거기가 서로 앞서 적은
-    상태를 덮지 않게 한다."""
+    상태를 덮지 않게 한다. `still` 이면 나아간 것이 아니라 `updated` 를 새로 적지 않는다(`waiting_until`)."""
     if not _known_shape(rid):
         return None
     with _lock():
@@ -228,8 +237,14 @@ def update_if(rid, states, **fields):
         if rec is None or rec["state"] not in states:
             return None
         rec.update(fields)
-        _save(rec)
+        _save(rec, rec["updated"] if still else None)
         return rec
+
+
+def touch(rid):
+    """글로 옮기는 일이 나아가고 있다고 적는다(`updated`) — 긴 전사가 도는 동안은 다른 칸이 안 바뀌어, 기다리는 묶음(`waiting_until`)이
+    멎은 것으로 읽는다. 옮기는 중이 아니면 두고 본다."""
+    return update_if(rid, ("text",))
 
 
 def finish(rid, make):
@@ -308,6 +323,68 @@ def hold(rec, folder):
     except OSError as e:
         print(f"[apprec] 바로 녹음의 소리를 백업 자리에 못 둠 {type(e).__name__}", file=sys.stderr)
         return False
+
+
+# ── 하나로 받을 묶음(이슈 #20811) ───────────────────────────────────────────
+
+
+def open_group(rec):
+    """아직 안 끝난 묶음의 열쇠, 없으면 `""`."""
+    return "" if rec.get("joined") else rec.get("join") or ""
+
+
+def group(rids):
+    """녹음들을 한 묶음으로 → 열쇠. 이미 안 끝난 묶음에 든 것이 있으면 새로 만들지 않고 거기 넣는다(둘이면 하나로 모은다). 끝난
+    묶음의 것은 새 묶음으로 옮긴다."""
+    rids = list(dict.fromkeys(rids))
+    with _lock():
+        recs = {rid: load(rid) for rid in rids if _known_shape(rid)}
+        if len(recs) != len(rids) or None in recs.values():
+            raise _unknown()
+        if any(r["kind"] != "meeting" for r in recs.values()):
+            raise Refused(409, "busy", "회의록이 될 녹음만 하나로 받습니다")
+        had = list(dict.fromkeys(filter(None, map(open_group, recs.values()))))
+        if had:
+            recs.update((r["id"], r) for r in all_recs() if open_group(r) in had)
+        if len(recs) < 2:
+            raise _bad()
+        gid = had[0] if had else secrets.token_hex(8)
+        for rec in recs.values():
+            if open_group(rec) != gid:
+                rec.pop("joined", None)
+                rec["join"] = gid
+                _save(rec)
+        return gid
+
+
+def ungroup(gid):
+    """안 끝난 묶음을 풀고 푼 녹음들을 준다. 끝난 것은 그대로다 — 빠진 녹음을 거기서 안다. 푼 때의 상태를 줘야 한다 — 따로 읽으면 그 틈에
+    글이 된 녹음의 정리를 아무도 안 띄운다."""
+    with _lock():
+        out = [r for r in all_recs() if gid and open_group(r) == gid]
+        for rec in out:
+            rec.pop("join")
+            _save(rec)
+        return out
+
+
+def grouped(gid):
+    """묶음의 녹음들, 만든 차례. 끝난 묶음의 것도 준다. 지운 것은 없다."""
+    return [r for r in all_recs() if gid and r.get("join") == gid]
+
+
+def close_group(rids):
+    """이 녹음들의 묶음을 끝냈다고 적는다. 그 사이에 들어온 녹음은 부르는 쪽이 못 본 것이라 여기 없고, 그것만 남아 기다린다."""
+    with _lock():
+        for rec in map(load, rids):
+            if rec is not None and open_group(rec):
+                rec["joined"] = int(time.time())
+                _save(rec)
+
+
+def waiting_until(recs):
+    """이때까지 달라지는 것이 없으면 온 것만으로 정리한다(epoch 초) — 묶은 때가 아니라 마지막으로 나아간 때에서 센다."""
+    return max((r["updated"] for r in recs), default=0.0) + WAIT_S
 
 
 # ── 받기 ────────────────────────────────────────────────────────────────────
@@ -664,13 +741,15 @@ def doc_at(meta):
     return at_of(name) if isinstance(name, str) else ""
 
 
-DOC_MARKS = ("rec_at", "rec_size", "rec_name")      # 글을 새로 쓸 때 함께 옮기는 `doc_marks` 의 칸 — 빠지면 사본을 못 알아본다
+DOC_MARKS = ("rec_at", "rec_size", "rec_name", "src")      # 글을 새로 쓸 때 함께 옮기는 `doc_marks` 의 칸 — 빠지면 사본을 못 알아본다
 
 
 def doc_marks(rec):
     """앱 녹음으로 만드는 글의 메타에 적을 칸 — `rec.json` 이 지워진 뒤에도 같은 녹음의 사본을 알아본다. `rec_name` 은 폰의
-    원래 파일 이름이다(`orig_name` 은 id 가 붙은 inbox 이름이라 전사 백업 글과 이름으로 못 견준다)."""
-    return {"rec_at": rec["at"] if rec_key(rec["src"], rec["at"]) else "", "rec_size": rec["size"], "rec_name": rec["name"]}
+    원래 파일 이름이다(`orig_name` 은 id 가 붙은 inbox 이름이라 전사 백업 글과 이름으로 못 견준다). `src` 는 통화와 음성을
+    가른다 — 이어진 녹음은 같은 종류끼리만 권한다(`join.linked`)."""
+    return {"rec_at": rec["at"] if rec_key(rec["src"], rec["at"]) else "", "rec_size": rec["size"], "rec_name": rec["name"],
+            "src": rec["src"]}
 
 
 def _metas(folder):

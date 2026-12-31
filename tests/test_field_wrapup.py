@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 
@@ -94,6 +95,74 @@ def test_gather_keeps_field_lines_of_visit_dates_and_same_day_meetings(tmp_path)
     assert g["missing_meetings"] == ["없는회의"]
     text = fw.render(g)
     assert "정리 중" in text and "사람 지정" in text and "지정한 회의록이 없다: 없는회의" in text
+
+
+def _clock(text):
+    return int(time.mktime(time.strptime(text, "%Y-%m-%d %H:%M")))
+
+
+@pytest.mark.parametrize("at, day", [
+    (_clock("2026-12-29 17:00"), "2026-12-29"),       # 녹음한 날 — 글은 이튿날 새벽에 올라왔다
+    (0, "2026-12-30"), (-1, "2026-12-30"), (10 ** 30, "2026-12-30"), ("어제", "2026-12-30")])    # 못 읽으면 올린 날이다
+def test_a_joined_meeting_is_dated_by_its_first_recording(tmp_path, monkeypatch, at, day):
+    m = tmp_path / "m"
+    for mid, hour in (("a", "17"), ("b", "18")):
+        _meeting(m, mid, {"source_key": f"261229_{hour}0000_회의", "title": mid, "created": "2026-12-30 03:10"})
+    _meeting(m, "j", {"source": "join", "source_key": "", "title": "회의", "created": "2026-12-30 03:10"})
+    (m / "j" / "join.json").write_text(json.dumps({"v": 1, "at": 1, "undone": False, "into": "", "parts": [
+        {"mid": "a", "at": at, "offset": 0, "length": 1}, {"mid": "b", "at": at, "offset": 1, "length": 1}]}), encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_MEETINGS_DIR", str(m))
+    assert [(x["id"], x["date"]) for x in fw.meetings_on({day})] == [("j", day)]
+
+
+def test_field_wrapup_counts_the_joined_one_once(tmp_path, monkeypatch):
+    m = tmp_path / "m"
+    day = "2026-11-18 16:00"
+
+    def joined(mid, parts, **over):
+        _meeting(m, mid, {"source": "join", "source_key": "", "title": "261101_팀회의", "created": day})
+        rec = {"v": 1, "at": 1, "undone": False, "into": "",
+               "parts": [{"mid": p, "at": _clock(day), "offset": 0, "length": 1} for p in parts], **over}
+        (m / mid / "join.json").write_text(json.dumps(rec), encoding="utf-8")
+
+    for mid in ("a", "b", "c", "d"):
+        _meeting(m, mid, {"source_key": "261118_141920_" + mid, "title": mid})
+    joined("j1", ["a", "b"], into="j2")           # 다른 합친 회의록에 들어갔다
+    joined("j2", ["a", "b"])
+    joined("u1", ["c", "d"], undone=True)         # 되돌렸다
+    joined("j3", [], into="u1")                   # 되돌린 것에 들어갔던 표시는 없는 것으로 친다
+    monkeypatch.setenv("WATCHDOG_MEETINGS_DIR", str(m))
+    got = fw.meetings_on({"2026-11-18"})
+    assert [(x["id"], x["date"]) for x in got] == [("c", "2026-11-18"), ("d", "2026-11-18"), ("j2", "2026-11-18"),
+                                                 ("j3", "2026-11-18")]
+
+
+def test_a_part_named_by_hand_is_its_joined_one(tmp_path, monkeypatch):
+    m = tmp_path / "m"
+    _db(tmp_path / "t.db", [("2026-11-18T10:00:00", "[현장] a")])
+
+    def joined(mid, parts, day, **over):
+        _meeting(m, mid, {"source": "join", "source_key": "", "title": mid, "created": day})
+        rec = {"v": 1, "at": 1, "undone": False, "into": "",
+               "parts": [{"mid": p, "at": _clock(day), "offset": 0, "length": 1} for p in parts], **over}
+        (m / mid / "join.json").write_text(json.dumps(rec), encoding="utf-8")
+
+    for mid in "abcdef":
+        _meeting(m, mid, {"source_key": "261118_141920_" + mid, "title": mid})
+    joined("j1", "ab", "2026-11-18 16:00")
+    joined("i1", "cd", "2026-11-01 16:00", into="j3")       # 날이 달라 저절로는 안 든다
+    joined("j3", "cd", "2026-11-01 16:00")
+    joined("u1", "ef", "2026-11-18 16:00", undone=True)
+    monkeypatch.setenv("WATCHDOG_MEETINGS_DIR", str(m))
+    monkeypatch.setenv("WATCHDOG_TRACKER_DB", str(tmp_path / "t.db"))
+
+    def got(*picked):
+        g = fw.gather(7, dates=["2026-11-18"], picked=picked)
+        assert g["missing_meetings"] == []
+        return [(x["id"], x.get("picked", False)) for x in g["meetings"]]
+    base = [("e", False), ("f", False), ("j1", False)]
+    assert got("a") == got("a", "j1", "e") == base
+    assert got("c", "d", "i1") == [*base, ("j3", True)]
 
 
 def test_gather_default_dates_are_field_line_dates(tmp_path):

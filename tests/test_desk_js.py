@@ -198,10 +198,10 @@ def test_decide_picks_most_recently_seen_tab_of_the_key():        # (i)
 
 
 def test_decide_issue_screen_tabs_stay_in_front():                # (i2) 이슈 #20682
-    """이슈 화면의 안쪽 탭(작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주)은 주소의 칸 열쇠가 갈려도 앞 칸에서 바뀐다. 쓰던 글이 있으면 새 탭이다.
+    """이슈 화면의 안쪽 탭(작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주·전체 지도)은 주소의 칸 열쇠가 갈려도 앞 칸에서 바뀐다. 쓰던 글이 있으면 새 탭이다.
     그 열쇠의 다른 탭이 있어도 빌리지 않는다."""
-    urls = ["/issues", "/issues?t=mine", "/issues?t=done", "/issues?view=made", "/skyline", "/river"]
-    apart = ("/skyline", "/river")                                    # 칸 열쇠가 `/issues` 와 갈리는 주소
+    urls = ["/issues", "/issues?t=mine", "/issues?t=done", "/issues?view=made", "/skyline", "/river", "/map"]
+    apart = ("/skyline", "/river", "/map")                                 # 칸 열쇠가 `/issues` 와 갈리는 주소
     other = _tab("t2", "/issues", "/issues?t=done", 3)
     pairs = [(a, b) for a in urls for b in urls if a != b]
 

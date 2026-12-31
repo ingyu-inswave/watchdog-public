@@ -1801,6 +1801,38 @@ def test_apply_decision_defaults_preserves_human_answer_on_race(conn, monkeypatc
     assert not any("[기본값 적용]" in r["text"] for r in tracker.logs(conn, iid))
 
 
+def test_handle_answer_only_open(conn):
+    """`only_open` 은 열려 있을 때만 저장한다(이슈 #20790, 폰 알림에서 누른 답). 기본 호출은 지금처럼 덮는다."""
+    import decisions as dmod
+    iid = _issue(conn)
+    did = tracker.add_decision(conn, iid, title="t", body="b", options=["가", "나"], default_opt=1)
+    assert dmod.handle_answer(did, {"opt": ["1"]}, only_open=True)[0] == 200
+    n = len(tracker.logs(conn, iid))
+    code, msg, loc = dmod.handle_answer(did, {"opt": ["2"]}, only_open=True)
+    assert (code, loc) == (409, None) and "이미" in msg
+    assert tracker.get_decision(conn, did)["answer_opt"] == 1 and len(tracker.logs(conn, iid)) == n
+    assert dmod.handle_answer(did, {"opt": ["2"]})[0] == 200
+    assert tracker.get_decision(conn, did)["answer_opt"] == 2
+
+
+def test_handle_answer_only_open_is_decided_by_the_write(conn, monkeypatch):
+    """읽을 때는 열려 있었는데 쓰기 전에 다른 답이 왔다 — 덮지 않고, 로그도 재개도 없다."""
+    import batch
+    import decisions as dmod
+    iid = _issue(conn)
+    did = tracker.add_decision(conn, iid, title="t", body="b", options=["가", "나"], default_opt=1)
+    real, resumed = dmod._read_answer, []
+
+    def late(*a, **kw):
+        tracker.answer_decision(conn, did, answer="먼저 온 답", by="user")
+        return real(*a, **kw)
+    monkeypatch.setattr(dmod, "_read_answer", late)
+    monkeypatch.setattr(batch, "resume_on_decision", lambda *a, **kw: resumed.append(a))
+    n = len(tracker.logs(conn, iid))
+    assert dmod.handle_answer(did, {"opt": ["1"]}, only_open=True)[0] == 409
+    assert tracker.get_decision(conn, did)["answer"] == "먼저 온 답" and resumed == [] and len(tracker.logs(conn, iid)) == n
+
+
 def test_answer_decision_expect_state_rejects_stale_write(conn):
     """`answer_decision(..., expect_state="open")` 은 이미 답해진 행에서
     False 를 내고 행을 건드리지 않는다."""

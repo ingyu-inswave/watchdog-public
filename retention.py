@@ -25,7 +25,7 @@
 `claude_run.JOBS_FRESH_DAYS` 는 대장에 넣지 않는다 — 끝난 세션을 `jobs/` 에서 되찾을 때의 신선도 창이지 무엇을
 지우는 보관 기한이 아니다(그 폴더를 정리하는 것은 개인 플러그인 jobs_sweep 이고, 그쪽이 `reg.retention` 으로 올린다).
 
-배치 잡 `retention-measure`(매일 03:50, 켜진 채 심는다 — 읽기만 한다)가 `run_batch` 를 부르고, `run_batch` 는
+배치 잡 `retention-measure`(매일 05:10, 켜진 채 심는다 — 읽기만 한다)가 `run_batch` 를 부르고, `run_batch` 는
 `issue_triage` 와 같은 처방(별개 유닛·cgroup 의 자식)으로 `python3 retention.py measure` 를 던지고 즉시 돌아온다.
 손으로는 `python3 retention.py measure --dry-run`(기록·알림 없이 결과만 출력)으로 잰다.
 

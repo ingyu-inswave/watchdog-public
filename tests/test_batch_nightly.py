@@ -72,7 +72,7 @@ DISPOSE_DIGEST = ("dispose-digest",)
 DISPOSE_RELEASE = ("dispose-release",)
 # 위임 처분 표본 대조(이슈 #1963) — 지난주 위임 처분 K건을 결정으로 묻는 command 잡. 월요일 10:10.
 DISPOSE_SAMPLE = ("dispose-sample",)
-# 보관 자리 크기 재기(이슈 #2325) — 보관 정책 대장의 자리를 재는 command 잡. 매일 03:50.
+# 보관 자리 크기 재기(이슈 #2325) — 보관 정책 대장의 자리를 재는 command 잡. 매일 05:10.
 RETENTION_MEASURE = ("retention-measure",)
 # 토큰 사용량 모으기(이슈 #20436) — 대화 기록을 이어 읽는 command 잡. 매시 :50.
 USAGE_SCAN = ("usage-scan",)
@@ -87,10 +87,13 @@ STALE_SWEEP = ("stale-sweep",)
 # 임시 폴더 정리(이슈 #20354) — 지우는 command 잡이라 꺼진 채 심긴다. 켜기 전에는 아래 월요일 목록에 안 든다.
 TMP_SWEEP = ("tmp-sweep",)
 CONSOLE_COPY = ("console-copy",)
+# 전체 지도 자리 셈(이슈 #20806) — 이슈의 자리를 셈해 적는 command 잡. 매일 04:50.
+MAP_LAYOUT = ("map-layout", "map-names")
 # 월요일 밤에 차례가 오는 핵심 잡 — 평일 잡 전부, 월요일 잡(보류 재고·위임 처분 표본 대조), 매일 잡(판 깨우기·저녁 알림·
 # 위임대기 풀기·보관 자리 크기 재기·조수 교체·사본 보내기). 금요일 잡(효과 측정)은 안 뜬다. 이것도 파생이 아니라 리터럴이다(위 EFFECT 머리말).
 MONDAY = ("issue-triage", "issue-steward", "hold-review", "pan-wake", "dispose-digest", "dispose-release", "dispose-sample",
-          "retention-measure", "secretary-renew", "secretary-swap", "stale-sweep", "usage-scan", "usage-share", "console-copy")
+          "retention-measure", "secretary-renew", "secretary-swap", "stale-sweep", "usage-scan", "usage-share", "console-copy",
+          "map-layout", "map-names")
 
 
 # ── ① 철수(#742) ────────────────────────────────────────────────────────
@@ -222,10 +225,10 @@ def test_ensure_catalog_jobs_plants_missing_keys_on_an_already_seeded_db():
     added = batch.ensure_catalog_jobs(conn, FRI_EARLY)
 
     assert sorted(added) == sorted(ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_RELEASE + DISPOSE_SAMPLE
-                          + RETENTION_MEASURE + USAGE_SCAN + USAGE_SHARE + SECRETARY_RENEW + SECRETARY_SWAP + STALE_SWEEP + TMP_SWEEP + CONSOLE_COPY)
+                          + RETENTION_MEASURE + USAGE_SCAN + USAGE_SHARE + SECRETARY_RENEW + SECRETARY_SWAP + STALE_SWEEP + TMP_SWEEP + CONSOLE_COPY + MAP_LAYOUT)
     keys = {(j.get("catalog_key") or "") for j in tracker.batch_jobs(conn)}
     assert set(EFFECT + ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_RELEASE + DISPOSE_SAMPLE
-                          + RETENTION_MEASURE + USAGE_SCAN + USAGE_SHARE + SECRETARY_RENEW + SECRETARY_SWAP + STALE_SWEEP + TMP_SWEEP + CONSOLE_COPY) <= keys
+                          + RETENTION_MEASURE + USAGE_SCAN + USAGE_SHARE + SECRETARY_RENEW + SECRETARY_SWAP + STALE_SWEEP + TMP_SWEEP + CONSOLE_COPY + MAP_LAYOUT) <= keys
     assert not keys & set(RETIRED), "걷어낸 키가 잡으로 심겼다"
     conn.close()
 
@@ -453,7 +456,8 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
     같은 그물은 그 플러그인 tests 에 있다."""
     runners = {name: (lambda: (True, "스텁")) for name in (
         "issue_triage", "hold_review", "pan_wake", "dispose_digest", "dispose_release", "dispose_sample",
-        "retention_measure", "usage_scan", "usage_share", "secretary_renew", "secretary_swap", "stale_sweep", "tmp_sweep", "stray_procs", "console_copy")}
+        "retention_measure", "usage_scan", "usage_share", "secretary_renew", "secretary_swap", "stale_sweep", "tmp_sweep", "stray_procs", "console_copy",
+        "map_layout", "map_names")}
     assert set(runners) == set(batch.RUNNERS)
     for name, fn in runners.items():
         monkeypatch.setitem(batch.RUNNERS, name, fn)

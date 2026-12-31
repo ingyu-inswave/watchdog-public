@@ -37,6 +37,7 @@ EXEMPT = {
     "span.drag-h": "순서 끌기 — 키로는 그 행 메뉴의 「위로·아래로」다",
     "span.drag-h.wf-pin-h": "고정한 행의 차례 끌기 — 키로는 행에서 Alt+↑ ↓ 다(`web/pinsort.js`)",
     "span.mm-hdl": "내 메뉴 순서 끌기 — 키로는 그 행 「옮기기」 메뉴다",
+    "div.imap-band": "전체 지도의 되감기 띠 끌기 — 키로는 그 안의 날짜 칸에서 ← → 다(셈한 지도가 있어야 선다)",
 }
 # 키 층(`web/keys.js`)을 싣지 않는 화면 → 까닭. 여기서는 Tab 으로 닿으면 된다.
 NO_KEY_LAYER = {

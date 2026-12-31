@@ -226,6 +226,14 @@ def _disks(v):
     return out
 
 
+def _gpu(seat, hidden):
+    """고른 PC 의 GPU — 없거나 안 쟀으면 None 이고 화면은 판을 안 세운다. 끊긴 PC 의 값은 지금 값이 아니라 안 낸다."""
+    g = seat.view.get("gpu")
+    if not g or seat.row["state"] == "down":
+        return None
+    return {**g, "apps": None, "apps_more": 0, "apps_why": ""} if hidden else g
+
+
 def _procs(seat, q, hidden):
     sampler, v = seat.sampler, seat.view
     state = "hidden" if hidden else v["procs"]["state"]
@@ -346,7 +354,7 @@ def reply(seat, all_, query, *, bad, now, hidden=False, lost=False):
     v = seat.view
     return {"at": v["at"], "state": _top_state(seat, now), "t": list(v["t_hist"]), "limits": _limits(), "checks_bad": bad,
             "cpu": _cpu(v), "psi": v["psi"], "wait": _any_wait(all_), "mem": _mem(v), "swap": _swap(v),
-            "disks": _disks(v), "net": v["net"], "procs": _procs(seat, parse_query(query), hidden),
+            "disks": _disks(v), "net": v["net"], "gpu": _gpu(seat, hidden), "procs": _procs(seat, parse_query(query), hidden),
             "pc": seat.row["name"], "now": now, "lost": lost, "pcs": [x.row for x in all_]}
 
 
@@ -366,6 +374,7 @@ def answer(query, *, bad, now):
     seat = next((x for x in all_ if x.row["name"] == want), None) or next(x for x in all_ if x.row["local"])
     if seat.row["local"]:
         boxstat.SAMPLER.procs_wanted()
+        boxstat.SAMPLER.gpu_wanted()
         pcs.SAMPLER.watch(None, False)
         return reply(seat, all_, query, bad=bad, now=now, lost=board is None)
     hidden = _try(pcs._setting, "pc.procs") != "same"       # 못 읽었으면 안 본다 — 사람이 끈 것을 DB 가 막혔다고 켜지 않는다

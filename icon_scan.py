@@ -54,6 +54,7 @@ def _constant_icons(nav=True):
     import issues
     import links
     import linewords
+    import map_page
     import merge_queue
     import merge_rows_view
     import notifications
@@ -128,8 +129,8 @@ def _constant_icons(nav=True):
             | {ic for _k, _n, ic, _t in rules_page.ACTS} | set(rules_page.ICON.values()) | {rules_page.OK_ICON}
             # 보관 현황 비우기 화면 「이 화면」 칸(이슈 #20485 6-2) — `ACTS` 튜플의 아이콘 열
             | {ic for _k, _n, ic, _t in retention_clean_page.ACTS}
-            # 이슈 둘레와 최근 2주(이슈 #20806)의 「이 화면」 칸 — `ACTS` 튜플의 아이콘 열
-            | {ic for _k, _n, ic, _t in (*around_page.ACTS, *river_page.ACTS)}
+            # 이슈 둘레, 최근 2주, 전체 지도(이슈 #20806)의 「이 화면」 칸 — `ACTS` 튜플의 아이콘 열
+            | {ic for _k, _n, ic, _t in (*around_page.ACTS, *river_page.ACTS, *map_page.ACTS)}
             # 설정 화면 필터 메뉴 「절로 가기」와 폰 ＋ 칸(이슈 #20485 6-1) — `FMenuItem` 의 아이콘 열과 `acts` 튜플의 셋째 열이라 정규식이 못 본다.
             | {settings_page.ACT_TOC[2]}
             # 설정 화면 칸의 팀 줄(이슈 #20575) — 폰 「이 화면」 두 칸은 `acts` 튜플의 셋째 열이고, 팀 줄의 상태 아이콘은 `teamset_view.line` 이 변수로 그린다.

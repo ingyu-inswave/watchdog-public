@@ -23,8 +23,8 @@ import time
 import wdhome
 
 NAME = "hold.json"
-# `/proc` 에서 찾는 관제소의 짧은 프로그램. 뒤의 넷은 저마다 떼어 띄우고 `work` 행도 잠금도 없이 DB 에 쓴다
-PROGRAMS = ("batch.py", "tick.py", "merge_worker.py", "farjobs.py", "deploy-console", "console-copy", "issue_triage.py", "pcmove.py", "pcleave.py", "update-run")
+# `/proc` 에서 찾는 관제소의 짧은 프로그램. 뒤의 다섯은 저마다 떼어 띄우고 `work` 행도 잠금도 없이 DB 에 쓴다
+PROGRAMS = ("batch.py", "tick.py", "merge_worker.py", "farjobs.py", "deploy-console", "console-copy", "issue_triage.py", "issuemap_names.py", "pcmove.py", "pcleave.py", "update-run")
 LATE_SEC = 3600             # 임대가 끝난 지 이만큼 넘은 일은 하던 프로세스가 죽은 것으로 본다(`_work_rows`)
 SAY_MAX = 200
 

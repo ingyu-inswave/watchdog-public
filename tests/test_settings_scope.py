@@ -45,6 +45,7 @@ SCOPES = {
     "nav.find": "person",                                            # 하단 「검색」 칸을 누르면(이슈 #20619)
     "nav.retap": "person",                                           # 켜진 하단 탭을 다시 누르면(이슈 #20564)
     "fab.breath": "person", "fab.load": "person", "fab.users": "person",   # ＋ 단추의 부하(이슈 #20679)
+    "fab.pcs": "person",                                             # PC 여럿의 부하 띠(이슈 #20848)
     "subagent.model_default": "team", "subagent.model_review": "team", "subagent.model_check": "team",   # 이슈 #20339
     "subagent.model_recipient": "team", "subagent.model_uiux": "team", "subagent.model_qa": "team",
     "subagent.effort_default": "team", "subagent.effort_review": "team", "subagent.effort_check": "team",   # 이슈 #20644
@@ -74,6 +75,7 @@ SCOPES = {
     "issues.open_in": "person",
     "around.entry_min": "person",
     "river.big_min": "person",                                  # 「최근 2주」의 큰 갈래 크기(이슈 #20806)
+    "map.place_min": "team",                                    # 「전체 지도」의 이름이 서는 곳 크기 — 지도는 콘솔에 하나다(이슈 #20806)
     "stuck.late_days": "team", "stuck.morning": "team",         # 막힌 이슈 한 장(이슈 #20795)
     "issues.layout": "person",                                  # 이슈 목록 짜임(이슈 #20762)
     "talk.hold_s": "person",                                          # 보내기 취소 시간(이슈 #20705)
@@ -118,6 +120,7 @@ SCOPES = {
     "mark.shot": "team",                                        # 마킹 자리의 그림(이슈 #20485 판 2)
     "copy.pc": "team",                                          # 사본을 둘 PC(이슈 #20676)
     "app.files_scope": "team",                                  # 폰에서 받을 폴더(이슈 #20704)
+    "app.answer": "team",                                       # 폰 알림에서 바로 답하기(이슈 #20790)
     "resv.default_time": "team", "resv.first_pick": "team",     # 예약 시각·처음 고를 줄(이슈 #20485 3-2, 계정 여유 기준과 같은 묶음)
 }
 
@@ -125,7 +128,7 @@ SCOPES = {
 # ── 표 대조 ─────────────────────────────────────────────────────────────────
 
 def test_every_spec_has_the_expected_scope():
-    core = {s.key: s.scope for s in defaults.SPECS if not s.key.startswith(("cal.", "meetings.", "premeet."))}   # 플러그인 칸은 뺀다
+    core = {s.key: s.scope for s in defaults.SPECS if not s.key.startswith(("cal.", "meetings.", "premeet.", "thoughts."))}   # 플러그인 칸은 뺀다
     assert core == SCOPES
 
 

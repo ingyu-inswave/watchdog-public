@@ -208,5 +208,6 @@ def render_page(token="", q=None, conn=None):
             f"<script>{ui.TABROW_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.SKYLINE_JS}</script>")
     # 이슈 화면의 셋째 탭이다(#20328 판 2 눈 점검 — 사용자 답 「이슈 화면 안에 탭으로」). 제목은 「이슈」, 제목 줄 탭은 이슈 목록과 같은
     # 「작업 · 내가 할 일 · 끝남 · 만든 순 · 스카이라인」에 이 탭이 켜진다. 메뉴 칸은 없고 레일·서브탭은 이슈 자리가 켜진다(`active="/issues"`)
-    return ui.page("이슈", body, active="/issues", acts=(ACT_WALL, ACT_RECOUNT),
+    # 폰의 머리는 껍데기가 그리고 탭 줄이 없어, 거기서는 이 화면의 이름이 선다(최근 2주, 전체 지도와 같다)
+    return ui.page("이슈", body, active="/issues", acts=(ACT_WALL, ACT_RECOUNT), stage_name=flow_view.SKY_NAME, head=(flow_view.SKY_NAME, None, None),
                    head_tabs=flow_view.tabs_html({}, flow_view.SKY))

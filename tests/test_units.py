@@ -456,16 +456,14 @@ def test_install_retires_stale_units_before_reload(tree, tmp_path):
 
 # ── 벌 접미와 `@WD_HOME@`(이슈 #20204 판 2) ─────────────────────────────────────
 
-BASE_COMMIT = "a463ce78"             # 판 2 앞 — 템플릿에 `%h/.watchdog/jira-cred` 가 글자로 있던 마지막 판
 JIRA_CRED_TEMPLATES = ("systemd/console.service.in", "systemd/batch.service.in", "systemd/merge-worker.service.in")
 
 
-def _base_template(rel):
-    p = subprocess.run(["git", "show", f"{BASE_COMMIT}:{rel}"], cwd=WD, capture_output=True, text=True,
-                       encoding="utf-8")
-    if p.returncode != 0:
-        pytest.skip(f"판 {BASE_COMMIT} 을 읽을 수 없다(얕은 복제?): {p.stderr.strip()}")
-    return p.stdout
+def _literal_template(fn):
+    """`@WD_HOME@` 자리에 기본 뿌리를 글자로 적은 템플릿. 옛 커밋의 글과 견주지 않는다 — 시한처럼 템플릿을 일부러
+    고친 머지마다 지고(이슈 #20873), 새 템플릿은 옛 커밋에 없어 시험이 통째로 건너뛰어진다."""
+    with open(fn, encoding="utf-8", newline="") as f:
+        return f.read().replace("@WD_HOME@", "%h/.watchdog")
 
 
 def _repo_templates():
@@ -474,16 +472,15 @@ def _repo_templates():
 
 
 def test_default_instance_renders_byte_identical_to_base(tmp_path):
-    """기본 벌은 글자 그대로다 — 판 2 앞 템플릿을 지금 엔진·기본 벌 값으로 렌더한 글 == 지금 템플릿의 렌더.
-    `@WD_HOME@` 은 기본 뿌리에서 `%h/.watchdog` 이 되어 깔린 유닛에 어긋남이 안 생긴다."""
+    """기본 벌은 글자 그대로다 — `%h/.watchdog` 을 글자로 적은 템플릿의 렌더 == 지금 템플릿의 렌더.
+    벌 접미도 뿌리 표식 줄도 안 붙어, 이름 있는 벌이 생겨도 깔린 유닛에 어긋남이 안 생긴다."""
     _home, vals = _child_values(tmp_path, "")
     assert vals["WD_HOME"] == "%h/.watchdog"
     got = _child_render_real(tmp_path, "")
     checked = 0
     for fn in _repo_templates():
-        rel = os.path.relpath(fn, WD)
         name = os.path.basename(fn)[:-len(units.SUFFIX)]
-        assert got[name] == units.render_text(_base_template(rel), vals), name
+        assert got[name] == units.render_text(_literal_template(fn), vals), name
         assert "WATCHDOG_HOME" not in got[name], name
         checked += 1
     assert checked >= 13

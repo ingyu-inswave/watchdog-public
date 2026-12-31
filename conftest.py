@@ -135,6 +135,7 @@ import issue_file  # noqa: E402
 import issue_report  # noqa: E402
 import issue_summary  # noqa: E402
 import issue_triage  # noqa: E402
+import issuemap_names  # noqa: E402
 import links  # noqa: E402
 import mainfix  # noqa: E402
 import merge_queue  # noqa: E402
@@ -1103,6 +1104,26 @@ def _isolate_issue_triage(tmp_path, monkeypatch):
 
 
 @every_test
+def _isolate_issuemap_names(tmp_path, monkeypatch):
+    """「전체 지도 이름 짓기」(이슈 #20806)의 실 호출과 자식 유닛을 끊는다 — fail closed. 까닭은 `_isolate_issue_triage` 와 같다:
+    `batch.run_due` 를 돌리는 시험이 05:10 을 지나면 진짜 자식이 뜨고 진짜 `claude -p` 를 부를 수 있다. `_spawn` 대역은 불린
+    횟수만 적는다."""
+    monkeypatch.setattr(issuemap_names, "LOG_PATH", str(tmp_path / "map-names-test.log"))
+    monkeypatch.setattr(issuemap_names, "LOCK_PATH", str(tmp_path / "map-names-test.lock"))
+    calls = []
+
+    def _stub():
+        calls.append("spawn")
+        return True, "스텁"
+    monkeypatch.setattr(issuemap_names, "_spawn", _stub)
+
+    def _refuse(argv, stdin_text, limit=None):
+        pytest.fail("issuemap_names._run 이 주입 없이 불렸다 — 시험은 claude 를 안 탄다. name_places(run=...) 을 넘겨라.")
+    monkeypatch.setattr(issuemap_names, "_run", _refuse)
+    return calls
+
+
+@every_test
 def _isolate_worktree_archive(tmp_path, monkeypatch):
     # 격리 없이 두면 prune 이 라이브 ~/.watchdog/worktree-archive 를 지운다 —
     # 조회가 아니라 파괴다(_isolate_reports_dir 과 같은 논거).
@@ -1739,6 +1760,18 @@ def _no_chat_hold_thread(monkeypatch):
     for name, value in (("_alarm", None), ("_on", False), ("_watching", {}), ("_locks", {}), ("_until", {}), ("_giving", set()),
                         ("_owed", {}), ("_pinned", {}), ("DEPS", None)):
         monkeypatch.setattr(chathold, name, value)
+    return got
+
+
+@every_test
+def _no_phone_answer_thread(monkeypatch):
+    """폰 알림에서 누른 답을 넘기는 타이머(`phoneanswer._spawn`, 이슈 #20790)를 띄우지 않고 받은 몸통만 쌓는다 — 진짜 스레드는 다음 시험의
+    임시 DB 에 답을 저장한다. 넘기기를 재는 시험은 `phoneanswer.flush` 를 직접 부른다. 타이머의 기억도 시험마다 비운다."""
+    import phoneanswer              # 늦은 import — `_no_temp_give_thread` 와 같은 까닭
+    got = []
+    monkeypatch.setattr(phoneanswer, "_spawn", got.append)
+    for name, value in (("_alarm", None), ("_on", False)):
+        monkeypatch.setattr(phoneanswer, name, value)
     return got
 
 

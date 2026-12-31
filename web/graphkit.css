@@ -93,6 +93,7 @@
   .gk-card[data-scroll] .gk-grab{touch-action:none}
   .gk-card[data-pull]{transition:none !important}
   .gk-grab{margin:0 -16px;padding:0 16px}
+  .gk-card[data-clear] .gk-grab{margin-right:calc(-1 * var(--gk-clear))}   /* ＋ 는 카드의 아래 귀퉁이다 — 누를 것이 없는 머리까지 밀 까닭이 없다 */
   .gk-grip{display:block;width:32px;height:4px;margin:0 auto;border-radius:2px;background:var(--control-border);opacity:.6;transform:translateY(8px)}
   .gk-no{min-height:44px;padding-top:8px}
   .gk-no .gk-tool{display:none}

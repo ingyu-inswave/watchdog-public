@@ -404,3 +404,36 @@ def test_snapfs_glob_stays_within_one_segment():
     for call in (fs.listdir, fs.read):
         with pytest.raises(OSError):
             call("/sys/none")
+
+
+# ── GPU(이슈 #20864) ────────────────────────────────────────────────────────────
+
+GPU = {"cards": [{"addr": "0000:03:00.0", "vendor": "amd", "driver": "amdgpu", "files": {"gpu_busy_percent": "40"}}]}
+
+
+def test_gpu_from_another_pc_fills_the_same_card(box, r):
+    """물은 표본만 값을 들이고, 같은 5초 칸에 안 물은 표본이 와도 방금 잰 흐름을 안 비운다."""
+    r.gpu_wanted()
+    _feed(r, box, 0, gpu=GPU)
+    _feed(r, box, 5, gpu=GPU)
+    [c] = r.view()["gpu"]["cards"]
+    assert (c["util"], c["hist"]) == (40.0, [40.0, 40.0])
+    _feed(r, box, 6)
+    assert r.view()["gpu"]["cards"][0]["hist"] == [40.0, 40.0]
+    _feed(r, box, 10)
+    assert r.view()["gpu"]["cards"][0]["hist"] == [40.0, 40.0, None]
+
+
+def test_a_pc_that_never_sends_gpu_has_no_gpu_panel(box, r):
+    r.gpu_wanted()
+    _feed(r, box, 0)
+    assert r.view()["gpu"] is None and r.gpu_word() == "gpu"        # 옛 판이다 — 없는 것으로 적어 두지 않는다
+    _feed(r, box, 5, gpu=None)
+    assert r.view()["gpu"] is None and r.gpu_word() == ""
+
+
+@pytest.mark.parametrize("junk", [5, [], {"cards": "x"}, {"cards": [{"addr": "\ud800", "vendor": "nvidia"}], "smi": {"rc": 1, "out": "\ud800"}}])
+def test_junk_gpu_does_not_cost_the_other_values(box, r, junk):
+    _feed(r, box, 0, gpu=junk)
+    _feed(r, box, 5, gpu=junk)
+    assert r.view()["at"] == W0 + 5

@@ -643,15 +643,20 @@ def _answer_log(conn, iid, text):
     불리고, 다시 보내면 「이미 답했다」라 세션이 그 답을 영영 못 듣는다(이슈 #20056 리뷰).
 
     세션이 화면 길(`bin/console post`)로 넣은 답은 출처를 `session` 으로 적는다 — 그대로 두면 사람이 화면에서 한 답과 출처가 같아
-    `launch_answer.by_person` 이 못 가른다(이슈 #20724)."""
+    `launch_answer.by_person` 이 못 가른다(이슈 #20724).
+
+    못 남긴 줄은 stderr 에 글째 적되, 폰 알림에서 누른 답(이슈 #20790)은 이슈 번호와 예외 종류만 적는다."""
     import auth  # 지연 import — 답할 때만 쓴다
+    import launch_answer
     src = ("session", tracker.src_planted()[1]) if auth.session_caller() else None
     try:
         tracker.add_log(conn, iid, text, src=src)
     except sqlite3.Error as e:
         if conn.in_transaction:
             conn.rollback()
-        print(f"[decisions] 답은 저장했고 로그를 못 남겼다 #{iid}: {e} — {text[:200]}", file=sys.stderr, flush=True)
+        phone = launch_answer.PHONE_RE.fullmatch(tracker.src_planted()[1])
+        print(f"[decisions] 답은 저장했고 로그를 못 남겼다 #{iid}: " + (type(e).__name__ if phone else f"{e} — {text[:200]}"),
+              file=sys.stderr, flush=True)
 
 
 def _save_answer(conn, row, opt, text, *, by, tail="", expect_state=None):
@@ -741,7 +746,10 @@ def page_refusal(row):
     return f"{SECRET_HEAD if tracker.is_secret_opts(opts) else PROOF_HEAD} — {tracker.decision_path(row)}"
 
 
-def handle_answer(did, form, files=()):
+ALREADY = "이미 답했거나 닫힌 결정이라 이 답은 저장하지 않았다"
+
+
+def handle_answer(did, form, files=(), *, only_open=False):
     """결정 한 건에 답한다. 빈 답·범위 밖 번호는 400 으로 거절한다 —
     오타 제출이 결정을 닫는 자리를 만들면 판정이 다시 못 믿을 것이 된다.
 
@@ -749,7 +757,10 @@ def handle_answer(did, form, files=()):
     다른 검사를 다 지난 뒤에 이슈 첨부로 저장하고 답 글 끝에 경로 꼬리(`answer_files_suffix`)를 붙인다.
 
     팀으로 올라간 이슈의 옛 결정이면 팀 이슈 쪽 결정에 답한다(이슈 #20431). 그쪽이 이미 닫혔으면 덮지 않고 409 로 알린다 —
-    같은 답을 다시 보낸 것(올리기가 오래 걸려 다시 누른 답)이면 받은 것으로 친다."""
+    같은 답을 다시 보낸 것(올리기가 오래 걸려 다시 누른 답)이면 받은 것으로 친다.
+
+    `only_open` 이면 열려 있을 때만 저장하고 아니면 409 다(이슈 #20790, 폰 알림에서 눌러 들고 있던 답이 그사이 온 답을 덮지 않게).
+    판정은 저장하는 문장이 한다."""
     conn = tracker.connect()
     try:
         row = tracker.get_decision(conn, did)
@@ -763,7 +774,7 @@ def handle_answer(did, form, files=()):
             if row["state"] != "open":
                 err, opt, text = _read_answer(row, form)
                 same = not err and not files and row["answer"] == (text or _answer_label(row, opt, text))
-                if same and row["state"] == "answered":
+                if same and row["state"] == "answered" and not only_open:
                     return 200, "", _back(form, did, row["issue_id"])
                 return 409, _moved_closed(row), None
         if tracker.is_ask(conn, row["issue_id"]):
@@ -775,6 +786,8 @@ def handle_answer(did, form, files=()):
             return 409, (
                 f"이 결정은 {_carried_to_ref(conn, row['carried_to'])} 로 "
                 "이월됐다 — 그쪽에서 답하라"), None
+        if only_open and row["state"] != "open":
+            return 409, ALREADY, None
         has_file = any(f.get("data") or f.get("filename") for f in (files or ()))
         err, opt, text = _read_answer(row, form, has_file=has_file)
         if err:
@@ -794,9 +807,9 @@ def handle_answer(did, form, files=()):
         tail = answer_files_suffix(imgs, others)
         if opt is None and not text:
             text = BOTH_ONLY_TEXT if imgs and others else FILE_ONLY_TEXT if others else IMAGE_ONLY_TEXT
-        saved = _save_answer(conn, row, opt, text, by=by, tail=tail, expect_state="open" if moved is not None else None)
-        if moved is not None and not saved:
-            return 409, _moved_closed(row), None
+        saved = _save_answer(conn, row, opt, text, by=by, tail=tail, expect_state="open" if only_open or moved is not None else None)
+        if not saved and (only_open or moved is not None):
+            return 409, _moved_closed(row) if moved is not None else ALREADY, None
         if saved:
             _brake_forks(conn, _note_picks(conn, row, by, opt, form))     # 올리기보다 먼저 — 줄은 결정 번호를 따라 옮겨진다
         new, new_dids = after_answer(conn, row, opt, by, saved=saved)

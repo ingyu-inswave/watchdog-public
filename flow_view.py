@@ -1325,7 +1325,8 @@ def stage_head(tab, asked=False, q=""):
     목록 탭 화면이 아닌 데서의 작업 면이 싣는다. 치는 동안의 글은 `issuefind.js` 가 `data-faces` 를 고친다."""
     faces = [(name, _with_q(STAGE_TAB_HREF[k], q if k == "work" and tab not in TAB_NAME else "", asked), k == tab)
              for k, name in TABS]
-    faces += [(MADE_NAME, _with_q(MADE_HREF, q, asked), tab == MADE_TAB), (SKY_NAME, SKY_HREF, False), (RIVER_NAME, RIVER_HREF, False)]
+    faces += [(MADE_NAME, _with_q(MADE_HREF, q, asked), tab == MADE_TAB), (SKY_NAME, SKY_HREF, False), (RIVER_NAME, RIVER_HREF, False),
+              (MAP_NAME, MAP_HREF, False)]
     if tab == CHAINS_TAB:
         faces.append((CHAINS_NAME, CHAINS_HREF, True))
     faces += [(n, p, False) for n, p, _on in ui.subnav_items("/issues") if p.split("?")[0] != "/issues"]
@@ -1343,16 +1344,17 @@ def done_ids(rows):
     return sorted({r["iid"] for r in rows if not r.get("free") and list_tab(r) == "done"})
 
 
-# 다섯째 탭 「스카이라인」(이슈 #20328 판 2 눈 점검 — 사용자 답 「이슈 화면 안에 탭으로」)과 여섯째 「최근 2주」(이슈 #20806) — 목록이 아니라
-# 다른 쪽(`/skyline`, `/river`)으로 가는 링크다. `data-wtab` 을 달지 않는다: 탭 맞춤 기억(`wd.itab`)과 30초 수 갱신은 목록 탭의 일이고, 적히면
-# 「내가 할 일」 기억을 덮는다. 그 쪽에서 그릴 때(`tab == SKY`·`RIVER`)는 목록 탭 셋이 `t` 를 단 주소다 — 그 쪽에는 탭 맞춤이 없어 맨 `/issues`
+# 다섯째 탭 「스카이라인」(이슈 #20328 판 2 눈 점검 — 사용자 답 「이슈 화면 안에 탭으로」), 여섯째 「최근 2주」와 일곱째 「전체 지도」(이슈 #20806)
+# — 목록이 아니라 다른 쪽(`/skyline`, `/river`, `/map`)으로 가는 링크다. `data-wtab` 을 달지 않는다: 탭 맞춤 기억(`wd.itab`)과 30초 수 갱신은 목록 탭의 일이고, 적히면
+# 「내가 할 일」 기억을 덮는다. 그 쪽에서 그릴 때(`tab == SKY`·`RIVER`·`MAP`)는 목록 탭 셋이 `t` 를 단 주소다 — 그 쪽에는 탭 맞춤이 없어 맨 `/issues`
 # 면 기억(mine)이 되돌려 보낸다.
 SKY, SKY_NAME, SKY_HREF = "sky", "스카이라인", "/skyline"
 RIVER, RIVER_NAME, RIVER_HREF = "river", "최근 2주", "/river"
+MAP, MAP_NAME, MAP_HREF = "map", "전체 지도", "/map"
 
 
 def tabs_html(counts, tab, *, mines=None, dones=None, asked=False, q=""):
-    """제목 줄의 이슈 탭 — 작업 · 내가 할 일 · 끝남 · 만든 순 · 스카이라인 · 최근 2주, 사슬 보기를 연 동안만 끝에 「사슬」(이슈 #20145 r2 판단
+    """제목 줄의 이슈 탭 — 작업 · 내가 할 일 · 끝남 · 만든 순 · 스카이라인 · 최근 2주 · 전체 지도, 사슬 보기를 연 동안만 끝에 「사슬」(이슈 #20145 r2 판단
     24·8.3 → #20152 판 1 → #20619). `ui.page(head_tabs=…)` 가 `<h1>` 바로 뒤에 세운다. 누름은 링크 이동이라 스크립트 없이도 산다.
     ← → 와 Enter(판단 30), 30초 조각의 수 갱신은 `web/flow.js` 다. `data-wtab` 은 탭 맞춤
     스크립트(`tab_fit`)가 읽는 이름과 주소다. counts: `tab_counts` 꼴 — 「내가 할 일」 몫만 쓴다(못 셌으면 빈 dict). mines: 「내가 할 일」 행의 이슈 번호(`mine_ids`) —
@@ -1360,8 +1362,8 @@ def tabs_html(counts, tab, *, mines=None, dones=None, asked=False, q=""):
     탭 맞춤이 `#sel` 을 못 건네 「내가 할 일」 탭 주소에 선 작업 이슈가 그 탭에 남는다(#20145 판 3 리뷰). None(행을 못 셌다)만 뺀다.
     「내가 할 일」 수 칸은 「오늘 n」이고 그 낱말을 `data-todayword` 로도 실어 30초 갱신(`web/flow.js` `tabNums`)이 같은 꼴을 짓는다.
     dones: 「끝남」 탭 행의 이슈 번호(`done_ids`) — `data-doneids` 로 같은 일을 한다(이슈 #20361).
-    넷째 「만든 순」, 다섯째 「스카이라인」(`SKY`), 여섯째 「최근 2주」(`RIVER` — 위 주석). 켜진 칸은 `tab`(`TABS` 의 열쇠·`MADE_TAB`·`SKY`·
-    `RIVER`·`CHAINS_TAB`)이다. 「만든 순」·「사슬」에는 `data-wtab` 을 달지 않는다 — 기억하는 탭은 목록 탭 셋뿐이다.
+    넷째 「만든 순」, 다섯째 「스카이라인」(`SKY`), 여섯째 「최근 2주」(`RIVER`), 일곱째 「전체 지도」(`MAP` — 위 주석). 켜진 칸은 `tab`(`TABS` 의
+    열쇠·`MADE_TAB`·`SKY`·`RIVER`·`MAP`·`CHAINS_TAB`)이다. 「만든 순」·「사슬」에는 `data-wtab` 을 달지 않는다 — 기억하는 탭은 목록 탭 셋뿐이다.
     `data-view-tab` 둘(작업·만든 순)은 폰 하단 「이슈」 칸을 다시 누를 때 도는 보기다(`web/navviews.js`, nav 의 `data-viewbar`).
     q: 거르기 글. 만든 순 탭과(어느 화면에서든), 목록 탭 화면이 아닌 데서의 작업 탭이 싣고 `data-keepq` 라 치는 동안 거르기
     모듈이 글을 고친다. asked: 「내 요청」 칩이 켜졌으면 주소가 `asked=1` 을 싣는다(이슈 #20525 판 2). 켜고 끄는 스크립트는
@@ -1381,6 +1383,7 @@ def tabs_html(counts, tab, *, mines=None, dones=None, asked=False, q=""):
     out.append(link(MADE_NAME, _with_q(MADE_HREF, q, asked), tab == MADE_TAB, " data-view-tab data-keepq"))
     out.append(link(SKY_NAME, SKY_HREF, tab == SKY, " data-sky-tab"))
     out.append(link(RIVER_NAME, RIVER_HREF, tab == RIVER, " data-river-tab"))
+    out.append(link(MAP_NAME, MAP_HREF, tab == MAP, " data-map-tab"))
     if tab == CHAINS_TAB:
         out.append(link(CHAINS_NAME, CHAINS_HREF, True, ""))
     ids = f' data-mineids="{" ".join(str(int(i)) for i in mines)}"' if mines is not None else ""

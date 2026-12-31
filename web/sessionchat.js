@@ -266,7 +266,7 @@ function foldWord(o){
   return k === 'gone' || k === 'none' ? 'gone' : '';
 }
 /* 글 칸 안내 고르기(이슈 #20289 판단 5·27) — 앞에서부터 먼저 선 것: 조수 대화 안내(`sec`), 받는 세션이 계정 한도면 그 안내(`lim`),
-   판정의 안내(`verdict`), 조각의 안내(`frag` — 종료됨 등), 지금 줄 종류의 안내(`kind`), 폰 빈 칸이면 「보낼 글 · 길게 눌러 예약」(`hold`),
+   판정의 안내(`verdict`), 조각의 안내(`frag` — 종료됨 등), 지금 줄 종류의 안내(`kind`), 폰 빈 칸이면 「보내기 길게 눌러 예약」(`hold`),
    그 밖은 처음 안내(`base`). 잠긴 칸은 잠금 글이 `kind` 로 온다 */
 function phPick(o){
   o = o || {};
@@ -382,7 +382,7 @@ function bind(root){
     var tp = talk && frag ? ((phone && phone.matches && frag.getAttribute('data-ph-n')) || frag.dataset.ph || '') : '';
     /* 판정의 안내가 먼저다(이슈 #20026 판단 12) — 조용하거나 끊긴 세션에 「도구 뒤에 끼어 읽힌다」가 서지 않게. 잠긴 칸은 잠금의 글 */
     /* 조수 대화의 안내(이슈 #20111 시안 10절)가 판정의 안내를 이긴다 */
-    /* 받는 세션이 계정 한도면 「계정 여유가 생기면 보낸다」, 폰 빈 칸은 「보낼 글 · 길게 눌러 예약」(이슈 #20289 판단 5·27 — `phPick`) */
+    /* 받는 세션이 계정 한도면 「계정 여유가 생기면 보낸다」, 폰 빈 칸은 「보내기 길게 눌러 예약」(이슈 #20289 판단 5·27 — `phPick`) */
     var lim = talk && frag && frag.getAttribute && frag.getAttribute('data-lim') === '1' ? root.dataset.phLim || '' : '';
     var hold = talk && !role && phone && phone.matches ? root.dataset.phHold || '' : '';
     /* 넘어가기 확인 칸 동안 「n회차의 첫 글 — 안 써도 된다」, 넘기는 단계 동안 「다음 회차에 보낼 글」(이슈 #20300 판단 7) */

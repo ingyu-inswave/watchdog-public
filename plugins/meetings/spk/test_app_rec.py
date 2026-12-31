@@ -17,6 +17,7 @@ import urllib.parse
 import pytest
 
 import apprec
+import join
 import meetings
 import memos
 import recdoor
@@ -35,7 +36,7 @@ def env(tmp_path, monkeypatch):
                               hear=lambda name: f"{name} 본문", voice=tmp_path / "voice", call=tmp_path / "call")
     e.voice.mkdir()
     e.call.mkdir()
-    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [str(e.voice), str(e.call)])
+    monkeypatch.setattr(ai.audiofind, "REC_FOLDERS", [str(e.voice), str(e.call)])
     monkeypatch.setattr(ai.time, "time", lambda: e.now)
     monkeypatch.setattr(ai, "MEETINGS_DIR", meetings.MEETINGS_DIR)
     monkeypatch.setattr(ai, "MEMOS_DIR", memos.MEMOS_DIR)
@@ -44,7 +45,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(meetings, "launch", lambda mid: e.launched.append(f"meetings/{mid}"))
     monkeypatch.setattr(memos, "launch", lambda mid: e.launched.append(f"memos/{mid}"))
 
-    def transcribe(path):
+    def transcribe(path, beat=None):
         assert os.path.dirname(path) == ai.INBOX_DIR and os.path.isfile(path)
         name = os.path.basename(path)
         e.heard.append(name)
@@ -124,7 +125,7 @@ AT = "261222_101010"
 
 @pytest.mark.parametrize("folders", ["비었다", "못 읽는다"])
 def test_app_rec_without_folders_is_processed(env, monkeypatch, tmp_path, folders):
-    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [] if folders == "비었다" else [str(tmp_path / "없음")])
+    monkeypatch.setattr(ai.audiofind, "REC_FOLDERS", [] if folders == "비었다" else [str(tmp_path / "없음")])
     rid = send(b"abc", title="주간 회의")
     ai.run()
     rec = apprec.load(rid)
@@ -148,7 +149,7 @@ def test_audio_leaves_app_rec_and_reaches_inbox(env):
     # 화자 식별이 회의록의 이름으로 그 소리를 찾는다
     meta = meetings.list_meetings()[0]
     assert meta["title"] == "회의"
-    assert ai.identify.resolve_audio(meta["orig_name"], meta["title"], [ai.INBOX_DIR]) == path
+    assert ai.audiofind.resolve_audio(meta["orig_name"], meta["title"], [ai.INBOX_DIR]) == path
 
 
 def test_link_failure_copies(env, monkeypatch):
@@ -690,21 +691,21 @@ def test_app_title_is_not_a_key(env, tmp_path):
     with open(other, "wb") as f:
         f.write(b"other")
     meta = meetings.list_meetings()[0]
-    names = ai.identify.match_names(meta)
-    assert meta["title"] == "주간회의" and ai.identify.resolve_audio(*names, [ai.INBOX_DIR]) == own
+    names = ai.audiofind.match_names(meta)
+    assert meta["title"] == "주간회의" and ai.audiofind.resolve_audio(*names, [ai.INBOX_DIR]) == own
     # 보존 기간이 지나면 자기 소리만 지운다
     index, known, _broken = ai.meeting_index(ai.MEETINGS_DIR)
     index = {k: [(mid, True, 0) for mid, _d, _t in rows] for k, rows in index.items()}
     gone = {p for p, _why in ai.plan_local_prune(index, known, set(), NOW, days=7)}
     assert own in gone and other not in gone
     os.remove(own)
-    assert ai.identify.resolve_audio(*names, [ai.INBOX_DIR]) is None
+    assert ai.audiofind.resolve_audio(*names, [ai.INBOX_DIR]) is None
 
 
 def test_match_names_keeps_the_title_of_other_sources():
-    assert ai.identify.match_names({"orig_name": "a.txt", "title": "회의", "source": "file"}) == ("a.txt", "회의")
-    assert ai.identify.match_names({"orig_name": "a.m4a", "title": "회의", "source": "app"}) == ("a.m4a", "")
-    assert ai.identify.match_names({}) == ("", "")
+    assert ai.audiofind.match_names({"orig_name": "a.txt", "title": "회의", "source": "file"}) == ("a.txt", "회의")
+    assert ai.audiofind.match_names({"orig_name": "a.m4a", "title": "회의", "source": "app"}) == ("a.m4a", "")
+    assert ai.audiofind.match_names({}) == ("", "")
 
 
 def test_console_refusing_the_text_counts(env):
@@ -1361,6 +1362,69 @@ def test_app_rec_root_follows_the_state_root(tmp_path):
     root = str(tmp_path / "other")
     assert _spk_child(tmp_path, "", code, WATCHDOG_HOME=root).split() == [
         os.path.join(root, n) for n in ("app-rec", "spk-audio-inbox", "memos")]
+
+
+# ── 하나로 받기(이슈 #20811) ─────────────────────────────────────────────────
+
+
+def _pair():
+    a = send(b"a" * 9, name="팀회의1_261229_130900.m4a", src="voice", at="261229_130900")
+    b = send(b"b" * 9, name="팀회의2_261229_140300.m4a", src="voice", at="261229_140300", now=NOW + 1)
+    return a, b, apprec.group([a, b])
+
+
+def test_grouped_recordings_come_out_as_one_meeting(env):
+    _pair()
+    env.hear = lambda name: "00:00\n말\n47:00\n끝"
+    ai.run()
+    (shown,) = meetings.shown_meetings()
+    assert shown["source"] == "join" and env.launched == [f"meetings/{shown['id']}"] and len(meetings.list_meetings()) == 3
+
+
+def test_a_recording_given_up_by_the_ingester_ends_the_group_at_the_tick(env):
+    a, b, gid = _pair()
+    env.hear = lambda name: "  " if name.startswith("팀회의2") else "00:00\n말"
+    ai.run()
+    assert apprec.load(b)["state"] == "failed" and env.launched == [] and join.due(NOW) == [gid]
+    join.settle(gid)
+    assert env.launched == [apprec.load(a)["doc"]] and [r["why"] for r in join.leftover(apprec.load(a)["doc"][9:])] == ["empty"]
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_long_transcription_counts_as_progress(env, monkeypatch, broken):
+    rid = send(b"long")
+    seen = []
+
+    def transcribe(path, beat=None):
+        env.now += 5 * 3600
+        with monkeypatch.context() as m:
+            if broken:
+                m.setattr(apprec, "touch", lambda rid: (_ for _ in ()).throw(OSError(errno.ENOSPC, "x")))
+            beat()
+        seen.append(apprec.load(rid)["updated"])
+        return "본문"
+    monkeypatch.setattr(tr, "transcribe", transcribe)
+    ai.run()
+    assert seen == [NOW if broken else NOW + 5 * 3600] and apprec.load(rid)["state"] == "done"
+
+
+@pytest.mark.parametrize("where", ["빈 자리", "전사", "콘솔"])
+def test_a_retry_that_gets_nowhere_does_not_extend_the_wait(env, monkeypatch, where):
+    """5분마다 다시 해도 나아간 것이 없으면 기다리는 여섯 시간은 그대로 간다."""
+    rid = send(b"abc")
+    if where == "빈 자리":
+        monkeypatch.setattr(ai.shutil, "disk_usage", lambda p: types.SimpleNamespace(free=1000))
+    elif where == "전사":
+        env.hear = lambda name: no_space()
+    else:
+        env.console = answer(502)
+    seen = []
+    for _ in range(4):
+        env.now += 300
+        ai.run()
+        seen.append(apprec.load(rid)["updated"])
+        assert (apprec.load(rid)["state"], apprec.load(rid)["tries"]) == ("queued", 0)
+    assert seen == [NOW + 300 if where == "콘솔" else NOW] * 4        # 콘솔이 꺼졌어도 첫 번에는 전사가 됐다
 
 
 def test_text_limit_matches_the_console():

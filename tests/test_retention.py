@@ -878,7 +878,7 @@ def test_catalog_has_the_measure_job_seeded_enabled_at_a_free_slot():
     item = batch.CATALOG["retention-measure"]
     assert (item["action"], item["run"], item["name"]) == ("command", "retention_measure", "보관 자리 크기 재기")
     assert item.get("seed_enabled", True) is True
-    assert item["seed"] == [("*", "03:50")]
+    assert item["seed"] == [("*", "05:10")]
     assert batch.RUNNERS["retention_measure"] is retention.run_batch
 
 

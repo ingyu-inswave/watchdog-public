@@ -54,11 +54,11 @@ BACKUP_TIMER_UNIT = config.unit_name("backup-state.timer")       # 꺼지면 그
 # 늦게라도 잡는 최후의 그물**이라, 좁히는 것보다 넉넉한 쪽이 제 역할에 맞다.
 BACKUP_MAX_AGE_SEC = 48 * 3600
 TLS_WARN_DAYS = 30   # 만료 이만큼 전부터 tls_cert 점검이 부른다(인증서 경로는 `config.TLS_CERT`)
-# 보관 측정 기록의 나이 임계. 측정은 매일 03:50 한 번이라 48시간이면 한 밤을 통째로 거른 것까지는 봐준다(백업 축과
+# 보관 측정 기록의 나이 임계. 측정은 매일 05:10 한 번이라 48시간이면 한 밤을 통째로 거른 것까지는 봐준다(백업 축과
 # 같은 판단). 화면 머리의 낡음 칩도 이 값을 쓴다(`retention.MEASURE_STALE_SEC`).
 RETENTION_MAX_AGE_SEC = 48 * 3600
 # 기록이 한 줄도 없을 때, 측정 잡이 마지막으로 자식을 띄운 뒤 이만큼 지나도 기록이 없으면 실패다. 측정 예산이 30분이라
-# 6시간이면 넉넉하다. 잡이 한 번도 안 돌았으면(갓 배포한 설치) 울지 않는다 — 첫 03:50 을 기다리는 중이다.
+# 6시간이면 넉넉하다. 잡이 한 번도 안 돌았으면(갓 배포한 설치) 울지 않는다 — 첫 05:10 을 기다리는 중이다.
 RETENTION_FIRST_GRACE_SEC = 6 * 3600
 
 # 느려짐 점검(이슈 #20671) — 견주는 값은 설정이고 아래 둘은 안전 막이라 상수다. 이동이 적은 날의 가운데 값은 한두 번에 흔들린다.
@@ -136,11 +136,11 @@ def _age_text(sec):
     return f"{sec // 60}분" if sec < 3600 else f"{sec // 3600}시간"
 
 
-def check_backup_state(service, timer, latest, now, max_age_sec):
+def check_backup_state(service, timer, latest, now, max_age_sec, run_word=""):
     """상태 저장소 백업(이슈 #531)이 살아 있나 — 입력 셋, 실패 모드 셋.
 
     `service`/`timer` 는 `unit_status` 결과 또는 None(못 읽음), `latest` 는 `state_backup.latest()` 결과 또는
-    None(0장).
+    None(0장). `run_word` 는 실패한 회차가 스냅샷은 남겼는지 한 마디다(`state_backup.run_word`).
 
     **왜 이 점검이 있나**(2026-09-13 실측): #531 의 백업은 퇴화하면 stderr 에 찍고 정리를 건너뛴 뒤 1 로
     죽는데, **그 신호를 읽는 것이 아무 데도 없었다.** journal 은 사람이 찾아가야 보이는 자리라 조용한 백업
@@ -171,7 +171,7 @@ def check_backup_state(service, timer, latest, now, max_age_sec):
                 f"ActiveState={service.get('active_state')}"]
         if service.get("exit_status") is not None:
             bits.append(f"종료코드 {service['exit_status']}")
-        parts.append("마지막 실행 실패(" + " · ".join(bits) + ")")
+        parts.append("마지막 실행 실패(" + " · ".join(bits) + ")" + (f" — {run_word}" if run_word else ""))
     # B. 타이머. `active` 가 아닌 것은 전부 "안 떠 있다" 다 — 어느 길로 꺼졌든 결과는 같다.
     if timer is None:
         parts.append("타이머 상태를 못 읽었다")
@@ -334,6 +334,17 @@ def _console_copy(now):
         return _result("console_copy", False, "high", f"사본 점검을 못 했다: {e}")
 
 
+def _backup_run_word(svc):
+    """실패한 백업 회차가 스냅샷은 남겼나(이슈 #20872). 실패가 아니거나 못 물으면 빈 글 — 덧붙이는 말이라 점검을 죽이지 않는다."""
+    if not svc or (svc.get("result") == "success" and svc.get("active_state") != "failed"):
+        return ""
+    import timers  # 함수 안에서 싣는다 — 실패한 때만 쓴다
+    try:
+        return state_backup.run_word(timers.start_at("backup-state"))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def gather(now):
     """켜진 점검의 결과 목록 — 트래커 DB 와 비밀값 규칙(DB 파일이 있을 때) 다음 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다), 그 뒤 보관 측정과 콘솔 파이썬."""
     out = []
@@ -341,9 +352,10 @@ def gather(now):
         out.append(check_tracker_db(dbguard.check(tracker.DB_PATH)))
         out.append(_secret_rules())
     if state_backup.BACKUP_DIR:
+        svc = unit_status(BACKUP_SERVICE_UNIT)
         out.append(check_backup_state(
-            unit_status(BACKUP_SERVICE_UNIT), unit_status(BACKUP_TIMER_UNIT),
-            state_backup.latest(), now=now, max_age_sec=BACKUP_MAX_AGE_SEC))
+            svc, unit_status(BACKUP_TIMER_UNIT),
+            state_backup.latest(), now=now, max_age_sec=BACKUP_MAX_AGE_SEC, run_word=_backup_run_word(svc)))
     if os.path.isfile(config.TLS_CERT):
         out.append(check_tls_cert(tlsserve.cert_not_after(config.TLS_CERT), now=now,
                                   warn_sec=TLS_WARN_DAYS * 86400))

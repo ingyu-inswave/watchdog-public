@@ -774,3 +774,8 @@ def test_two_rows_of_buttons_on_a_narrow_phone_push_the_picture_up():
 def test_a_cut_window_says_how_many_were_drawn():
     got = _run("const cap = () => root.all('.gk-cap')[0].textContent, a = cap(); await press('앞 두 주'); return [a.includes('이슈가 많아 5개만 그렸다'), cap().includes('이슈가 많아 5개만 그렸다')];", "W1.cut = 3;")
     assert got == [False, True]
+
+
+def test_the_picture_never_gets_lower_than_a_hand_can_use():
+    got = _run("set('innerHeight', 100); W.innerHeight = 100; fire(W, 'resize'); await advance(900); return root.style.height;")
+    assert got == "160px"

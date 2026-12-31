@@ -4,8 +4,9 @@
 쓰는 것은 고객 화면의 `choose`·`undo` 둘뿐이고(계약은 `picks` 의 같은 이름) 나머지는 읽기만 한다. 고객 일인지는 부른 쪽이 `titles()` 의 `text` 로 정하고, 정한 회의록들을 `sheets()` 에 한 번에 넘긴다 — 한
 화면에 수십 건이라 이슈 표와 산 세션은 한 번만 읽고, 할 일은 `picks` 가 기억한 것을 읽으며 원문(`raw.txt`)은 열지 않는다.
 
-`titles()` 는 새것부터 `[{"id","at","title","text","who","ready"}]` 다. `at` 은 녹음한 때(모르면 회의록 id 의 때)의
-`YYYY-MM-DDTHH:MM`, `text` 는 고객을 가릴 글(파일 제목, 주제, 첫 머리글), `ready` 는 정리가 끝났나다.
+`titles()` 는 새것부터 `[{"id","at","title","text","who","ready","parts"}]` 다. `at` 은 녹음한 때(모르면 회의록 id 의 때)의
+`YYYY-MM-DDTHH:MM`, `text` 는 고객을 가릴 글(파일 제목, 주제, 첫 머리글), `ready` 는 정리가 끝났나다. `parts` 는 합친
+회의록에 든 id 들(나뉜 것과 거기 들어간 다른 합친 것)이다 — 그 회의록들은 목록에 없지만 거기서 만든 이슈의 출처는 그대로다.
 
 `sheets(mids, conn)` 은 `mids` 차례대로 `[{"id","at","title","who","topic","decisions","items","left"}]` 이고 모르는 id 는
 빠진다. `topic` 은 `notes.md` 머리의 「주제」 줄(없으면 meta 의 `subject`, 둘 다 없으면 빈 글)이다 — `subject` 는 흔히 제목이 곧
@@ -15,6 +16,7 @@ import re
 import time
 
 import apprec
+import join
 import meetings
 import picks
 import reply
@@ -53,7 +55,9 @@ def _names(meta, head):
 
 
 def _at(mid, meta):
-    """회의 때. 녹음한 때가 먼저인 까닭은 늦게 올린 녹음이 올린 날의 회의로 서지 않게다."""
+    """회의 때. 녹음한 때가 먼저인 까닭은 늦게 올린 녹음이 올린 날의 회의로 서지 않게다. 합친 회의록은 맨 앞 녹음의 때다."""
+    if join.load(mid):
+        return time.strftime("%Y-%m-%dT%H:%M", time.localtime(join.start_of(mid, meta)[0]))
     for text, form in ((apprec.doc_at(meta), "%y%m%d_%H%M%S"), (mid[:15], "%Y%m%d-%H%M%S")):
         try:
             return time.strftime("%Y-%m-%dT%H:%M", time.strptime(text, form))
@@ -70,7 +74,11 @@ def _texts(mid, meta):
 
 
 def title(mid):
-    """회의록 하나의 `{"id","title","text"}`, 없으면 None — 한 건만 볼 때 목록(`titles`)을 통째로 읽지 않게."""
+    """회의록 하나의 `{"id","title","text"}`, 없으면 None — 한 건만 볼 때 목록(`titles`)을 통째로 읽지 않게. 목록에 안 서는 것은 여기도 같다:
+    합친 회의록에 든 것이면 합친 것의 줄(다른 `id`)이고, 되돌린 합친 회의록이면 None 이다."""
+    mid = join.parent(mid) or mid
+    if join.closed(mid):
+        return None
     meta = meetings.load_meta(mid)
     if meta is None:
         return None
@@ -79,12 +87,14 @@ def title(mid):
 
 
 def titles():
-    out = []
-    for meta in meetings.list_meetings():
+    out, inside = [], {}
+    for part, head in sorted(join._up().items()):
+        inside.setdefault(head, []).append(part)
+    for meta in meetings.shown_meetings():
         mid = meta["id"]
         said, text = _texts(mid, meta)
         out.append({"id": mid, "at": _at(mid, meta), "title": said, "text": text,
-                    "who": meetings._who(mid), "ready": meta.get("status") == "완료"})
+                    "who": meetings._who(mid), "ready": meta.get("status") == "완료", "parts": inside.get(mid, [])})
     return sorted(out, key=lambda r: (r["at"], r["id"]), reverse=True)
 
 

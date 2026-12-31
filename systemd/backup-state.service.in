@@ -19,8 +19,10 @@ ExecStart=@WD_DIR@/bin/backup-state
 # 안 붙인 이유다): condition 실패는 systemd 가 성공으로 세는 '건너뜀'이라,
 # 목적지가 사라진 날 백업이 조용히 0건이 되고 타이머는 계속 초록이다.
 # hang 이 유닛을 activating 에 가두면 타이머가 다시 발화하지 못한다
-# (calsync·gtasks-sync 와 같은 함정). 실측 한 번이 수 초라 10분이면 과하게 넉넉하다.
-TimeoutStartSec=10min
+# (calsync·gtasks-sync 와 같은 함정). 평소 1분이지만 백업 디스크가 바쁜 밤에는 뜨기만 10분을 넘긴다(이슈 #20872,
+# 2026-12-25 와 12-31 이 10분 시한에 죽었다). 하루 한 번이라 60분을 기다려도 다음 발화와 안 겹친다.
+# `state_backup.PRUNE_STOP_SEC`(45분)보다 길어야 한다 — 그물 `tests/test_state_backup.py`.
+TimeoutStartSec=60min
 TimeoutStopSec=30s
 Nice=10
 IOSchedulingClass=idle

@@ -185,7 +185,11 @@ def _launch(mid, n, items):
 
 def start(mid, conn):
     """담고 안 쓴 항목으로 초안 하나를 띄운다. 도는 초안이 있으면 409, 담은 것이 없으면 400."""
+    import join                         # join 이 이 모듈을 늦게 싣는다
     with picks.locked(mid):
+        why = join.closed(mid)          # 화면의 문을 지난 뒤에 합쳐졌을 수 있다
+        if why:
+            raise Refused(409, why)
         if running(mid):
             raise Refused(409, "회신 초안을 쓰는 중이다")
         n, items = picks.new_reply(mid, conn, int(time.time()))

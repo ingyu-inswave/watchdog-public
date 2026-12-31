@@ -1,4 +1,4 @@
-"""폰 ＋ 단추의 부하(이슈 #20679·#20769) — 고리, 낱말, 숨, 「부하 넘침」을 진짜 브라우저로 잰다.
+"""폰 ＋ 단추의 부하(이슈 #20679·#20769·#20848) — 고리, 낱말, 숨, 「부하 넘침」, PC 여럿의 판 줄을 진짜 브라우저로 잰다.
 
 판정(크기·문턱·낱말)은 `tests/test_fabload_js.py` 가 node 로 잰다. 여기서 보는 것은 화면이다 — 무엇이 보이고, 손가락 밑에 무엇이 있고, 무엇이
 멈추고, 어느 문서가 `wd.fab.over` 를 적는가."""
@@ -214,7 +214,7 @@ def test_markup_carries_the_settings_and_the_drawing_nodes(monkeypatch):
     monkeypatch.setattr(ui, "_FAB", ui.fab_shell())
     ui.set_fab("fab", "0", "1")
     html = ui.fab_html()
-    assert '<div class="fab" data-load="fab" data-breath="0" data-users="1">' in html
+    assert '<div class="fab" data-load="fab" data-breath="0" data-users="1" data-pcs="side">' in html
     main = html[html.index('<label class="fabmain"'):html.index("</label>", html.index('<label class="fabmain"'))]
     for part in ('class="fabhalo" aria-hidden="true"', 'class="fabring" viewBox="0 0 48 48" aria-hidden="true"',
                  'class="fabword" aria-hidden="true" hidden'):
@@ -674,6 +674,120 @@ def test_a_panel_opened_before_the_first_answer_gets_the_other_pcs(panel):
 def test_desktop_pills_have_neither_row_nor_hint(panel):
     d = panel["desk"]
     assert d["on"] and d["row"] == "" and d["hint"] == [] and not d["users"] and panel["deskN"] == 0
+
+
+# ── PC 여럿의 ＋ 판(이슈 #20848) — 자리 글, 시험만 받는 PC, 처음 안내 ─────────────────────────────
+_MANY = _PANEL[:_PANEL.index("try {\n  { /* 손이")] + r"""
+const lg = (o) => ({ n: 'lg', l: 0.4, c: 8, lv: '', o: [['메모리', '50%', ''], ['디스크', '96%', 'stop']], s: 1, run: 1, ...(o || {}) });
+const OFF = { n: 'x1', why: '빼 둠 — 18:00 까지', out: 1, run: 1 };
+const many = (l, pcs) => ({ ...load(l), pcs });
+const form = (page, v) => page.evaluate((x) => document.querySelector('.fab').setAttribute('data-pcs', x), v);
+const rows = (page) => page.evaluate(() => [...document.querySelectorAll('.fabload a.fabload-row')].map((a) => {
+  const t = (s) => { const e = a.querySelector(s); return e ? e.textContent : null; };
+  return { at: t('.fabld-at'), sub: t('.fabld-2'), head: a.querySelector('.fabld-1').innerText.replace(/\s+/g, ' ').trim(), bar: a.querySelector('.fabld-bar').className,
+    aria: a.getAttribute('aria-label'), parts: [...a.querySelector('.fabld-t').children].map((e) => e.className.split(' ')[0]) };
+}));
+const keys = (page) => page.evaluate(() => ['wd.load.strip', 'wd.load.pcs'].map((k) => localStorage.getItem(k)));
+const reload = async (page, v) => { await page.goto(ORIGIN + '/inbox'); await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().v); await form(page, v); await tapOpen(page); };
+try {
+  for (const v of ['side', 'one']) { /* 나란히 두 대와 빼 둔 PC, 그리고 「관제소 PC 만」 */
+    const S = { load: many(9.8, [lg(), OFF]), users: READY }, { ctx, page } = await open('all', S, { fresh: true });
+    await form(page, v);
+    out[v + 'Taken'] = await page.evaluate(() => { const L = window.wdLoadStrip, f = L.take; let got; L.take = (i, c) => { got = c; f(i, c); }; wdFabLoad.paint(); L.take = f; return got.pcs; });
+    await tapOpen(page); out[v] = await rows(page); out[v + 'Hint'] = (await see(page)).hint;
+    await page.tap('.fabload-row'); await page.waitForURL('**/infra#cpu'); out[v + 'Keys'] = await keys(page);
+    await reload(page, v); out[v + 'Again'] = (await see(page)).hint;
+    if (v === 'one') { /* 한 대의 안내를 먼저 본 뒤 PC 가 늘면 그때 선다 */
+      await page.tap('.fabmain'); await form(page, 'side'); await tapOpen(page); out.grown = (await see(page)).hint; }
+    out[v + 'Errs'] = S.errs; await ctx.close(); }
+  { /* 편 채로 값이 바뀐다 — 줄과 자리 글의 유무는 그대로, 글만 고친다 */
+    const S = { load: many(9.8, [lg()]), users: READY }, { ctx, page } = await open('all', S);
+    await form(page, 'side'); await tapOpen(page);
+    S.load = many(9.9, [{ n: 'lg', why: 'PC 가 답이 없다', s: 1, run: 1 }]); await again(page, S, S.load); await page.waitForTimeout(50); out.unread = await rows(page);
+    S.load = many(10.1, []); await again(page, S, S.load); await page.waitForTimeout(50); out.removed = await rows(page);
+    await ctx.close(); }
+  { /* 한 대일 때 편 판에는 나중에 PC 가 늘어도 자리 글이 안 선다 */
+    const S = { load: load(9.8), users: READY }, { ctx, page } = await open('all', S);
+    await form(page, 'side'); await tapOpen(page);
+    S.load = many(9.9, [lg()]); await again(page, S, S.load); await page.waitForTimeout(50); out.grew = await rows(page);
+    await ctx.close(); }
+  { /* 첫 답 앞에 편 판 — 다른 PC 의 줄을 짓는 때 자리 글도 선다 */
+    let go; const gate = new Promise((r) => { go = r; });
+    const S = { load: many(9.8, [lg()]), gate, users: READY }, { ctx, page } = await open('all', S);
+    await form(page, 'lay'); await tapOpen(page); out.early = await rows(page); go();
+    await page.waitForFunction(() => window.wdMenuCnt && wdMenuCnt.load().v); await page.waitForTimeout(100); out.late = await rows(page);
+    await ctx.close(); }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def several(tmp_path_factory):
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(ui, "_FAB", ui.fab_shell())
+        mp.setattr(ui, "hotkeys_on", lambda: False)
+        ui.set_fab("all", "1", "1")
+        pages = {"all": inline_assets(ui.page("인박스", "<p>x</p>", active="/inbox"))}
+    finally:
+        mp.undo()
+    d = tmp_path_factory.mktemp("fabmany")
+    (d / "pages.json").write_text(json.dumps(pages), encoding="utf-8")
+    (d / "run.mjs").write_text(_MANY.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    p = subprocess.run(["node", str(d / "run.mjs"), str(d / "pages.json")], capture_output=True, text=True, timeout=300)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+@needs_browser
+def test_each_row_says_where_its_pc_stands_in_the_strip(several):
+    o = several
+    assert o["sideErrs"] == [] and o["sideTaken"] == "side"
+    tower, lg, off = o["side"]
+    assert tower["at"] == "띠의 오른쪽과 ＋ 둘레, 한 칸 6코어" and tower["parts"] == ["fabld-1", "fabld-at", "fabld-2"]
+    assert lg["at"] == "띠의 왼쪽, 한 칸 2코어" and lg["parts"] == ["fabld-1", "fabld-at", "fabld-2"]
+    assert lg["sub"] == "디스크 96% 위험 · 7코어쯤 비어 있다 · 무거운 시험만 받는 PC"
+    assert tower["aria"] == "타워 부하 9.8, 24코어. 띠의 오른쪽과 ＋ 둘레, 한 칸 6코어. 내려가는 중. 누르면 현황 성능"
+    assert lg["aria"] == "lg 부하 0.4 / 8코어, 띠의 왼쪽, 한 칸 2코어, 디스크 96% 위험 · 7코어쯤 비어 있다 · 무거운 시험만 받는 PC. 누르면 현황 성능"
+    # 빼 둔 PC 는 띠에 없어 자리 글도 막대도 없다
+    assert off["at"] is None and off["parts"] == ["fabld-1", "fabld-2"] and off["bar"] == "fabld-bar gone"
+    assert off["head"].startswith("x1 ") and off["head"].endswith("빼 둠 — 18:00 까지") and off["sub"] == "일을 안 받아 띠에 서지 않는다"
+
+
+@needs_browser
+def test_the_guide_for_several_pcs_is_remembered_on_its_own(several):
+    o = several
+    assert o["sideHint"][-1] == ("맨 위와 맨 아래 띠는 PC 마다 한 구역이다. 왼쪽이 lg, 오른쪽이 타워 부하다. 칸이 다 차면 그 PC 의 코어가 다 일하고, "
+                                 "넘으면 이어져 두꺼워진다. 빗금은 못 읽은 PC 다. ＋ 둘레는 타워만 말한다.")
+    assert o["sideKeys"] == ["1", "1"] and o["sideAgain"] == []
+    # 「관제소 PC 만」이면 지금 글과 지금 열쇠 그대로다. 그 뒤 나란히가 서면 새 안내가 한 번 선다
+    assert "여덟 칸" in o["oneHint"][-1] and o["oneKeys"] == ["1", None] and o["oneAgain"] == []
+    assert o["grown"] == [o["sideHint"][-1]]
+
+
+@needs_browser
+def test_one_pc_in_the_strip_leaves_the_panel_as_it_was(several):
+    o = several
+    assert o["oneErrs"] == [] and o["oneTaken"] == "one"
+    assert [r["at"] for r in o["one"]] == [None] * 3
+    assert o["one"][0]["aria"] == "타워 부하 9.8, 24코어. 내려가는 중. 누르면 현황 성능"
+    assert [r["at"] for r in o["grew"]] == [None]
+
+
+@needs_browser
+def test_an_open_panel_keeps_its_place_lines_and_only_changes_the_words(several):
+    tower, lg = several["unread"]
+    assert tower["at"] == "띠의 오른쪽과 ＋ 둘레, 한 칸 6코어" and lg["at"] == "띠의 왼쪽, 빗금은 못 읽었다는 뜻이다"
+    assert "띠의 왼쪽, 빗금은 못 읽었다는 뜻이다, PC 가 답이 없다. " in lg["aria"]
+    tower, lg = several["removed"]
+    assert (tower["at"], lg["at"], lg["sub"]) == ("", "", "이제 목록에 없다")
+
+
+@needs_browser
+def test_a_panel_opened_before_the_first_answer_gets_the_place_lines_with_the_rows(several):
+    assert [r["at"] for r in several["early"]] == [None]
+    assert [r["at"] for r in several["late"]] == ["띠의 위 겹과 ＋ 둘레, 한 칸 3코어", "띠의 아래 겹, 한 칸 1코어"]
 
 
 # ── 띠가 서는 값의 ＋ — 고리 없이 낱말(이슈 #20769) ──────────────────────────────────────────────────

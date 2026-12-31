@@ -710,7 +710,7 @@
   howOf=function(w){ var e=byWin(w); return e&&e.how||null; };
   /* 칸 문서가 제 머리 글(`data-stage-title`)을 고쳤다고 알린다 — 대화 이름 바꾸기(이슈 #20544, web/plainops.js) */
   window.wdStage.reread=function(w){ var e=byWin(w); if(e){ readHead(e, w); drawHead(); save(); } };
-  /* 칸 문서의 조수 창이 묻는다(이슈 #20835, web/secwin.js `tier`) — top 은 그 창의 지금 기록 칸이 합쳐진 기록의 맨 위인가, mine 은 그 칸의 되감기가 창을
+  /* 칸 문서의 조수 창과, 남은 칸을 둔 메뉴 시트·＋ 가 묻는다(이슈 #20835·#20863, web/secwin.js `tier`, web/sheet.js·web/fab.js `buried`) — top 은 그 창의 지금 기록 칸이 합쳐진 기록의 맨 위인가, mine 은 그 칸의 되감기가 창을
      닫으려는 뒤로가 아닌가(껍데기가 되감는 중이거나, 가린 칸에 남은 기록을 뒤로가 걷었다) */
   window.wdStage.tier=function(w){ var e=byWin(w); return e?{top:topmost(e), mine:going>0||!!e.cov&&e.cov.i===paneIndex(e)&&Date.now()-e.cov.at<3000}:null; };
   /* 위층 번호만으로는 모자란다 — 탭을 셋 넘게 오가면 껍데기가 새 칸을 안 쌓아 다른 탭의 칸이 같은 번호로 위에 놓인다. 그래서 칸 몫 표의 차례(q)까지 본다.
@@ -780,7 +780,7 @@
      문서의 document.hidden — `S.cloak`), paint 는 지금 문서의 첫 그림 시각(칸 창 시계), meter 는 그 첫 그림을 기다리는 재는 줄 */
   function mk(url, name){
     return {id:'s'+(nextNo++), url:P.canon(url), hash:P.hashOf(url), name:name||'', el:null, frame:null, rest:null, loading:false, fail:false,
-            born:Date.now(), saw:0, past:[], marks:[], want:null, head:null, spot:null, goal:null, dropped:false,
+            born:Date.now(), saw:0, past:[], marks:[], want:null, head:null, spot:null, goal:null, mute:false, dropped:false,
             place:null, after:null, opened:0, slowT:0, lostT:0, box:null, seq:0, news:false, dk:null, paint:null, meter:null, how:'open',
             again:null, held:null, found:null};
   }
@@ -1308,7 +1308,7 @@
     if(e.dropped||win(e)!==w)return;
     if(P.slotBack(openLayer(w)||sameLeft(w))==='native')return false;   /* 열린 겹침, 또는 닫힌 겹침이 남긴 같은 문서 칸 — 그 칸 문서가 걷는다 */
     var s=st();
-    if(s[s.length-1]!==e)return;                   /* 덮인 칸·숨은 탭의 뒤로는 받지 않는다 */
+    if(s[s.length-1]!==e||e.mute)return;           /* 덮인 칸·숨은 탭의 뒤로는 받지 않는다. 덮인 채 제 칸을 걷던 칸이 막 드러났을 때도 */
     var lad=P.ladder(ladderSt());
     if(lad==='hint'||lad==='leave')return false;   /* 집 첫 단계 — 브라우저 뒤로(껍데기 popstate 가 지킴 칸 알림·앱 밖을 맡는다) */
     if(inflight)return;
@@ -1326,7 +1326,11 @@
       if(ev.userInitiated&&!going)cold=true;
       if(!dest.sameDocument&&P.dragged(e.swept, Date.now(), tally(e))){ e.swept=0; if(e.goal==null)stand(e); return; }      /* goal 이 있으면 껍데기 go 가 되감는 칸 — `landed` 의 repass 몫 */
       if(!dest.sameDocument&&P.traverseIsBack(nt, going>0)){ e.goal=dest.index>=0?dest.index:null; tally(e); osTraverse(e, t0); }
-      else if(P.coveredBack(nt, dest.sameDocument, e!==topOf(cur), going>0, entryNo(w), dest.index)){ e.cov={i:dest.index, at:Date.now()}; osTraverse(e, t0); }   /* 덮인 칸의 남은 시트 칸 — 그 칸 문서의 되감기 back 은 stepBack 이 삼킨다 */
+      else if(P.coveredBack(nt, dest.sameDocument, e!==topOf(cur), going>0, entryNo(w), dest.index)){
+        /* 덮인 칸의 남은 시트 칸 — 그 칸 문서의 되감기 back 은 stepBack 이 삼킨다. 움직임을 줄인 폰에서는 화면이 이 이동보다 먼저 물러서므로 갈 자리(goal)와
+           삼킴(mute)을 적어 둔다 — 안 적으면 걷힌 칸을 한 번 더 세고, 드러난 칸의 되감기가 뒤로 한 번이 되어 두 화면을 물러선다(이슈 #20811) */
+        e.goal=dest.index>=0?dest.index:null; e.mute=true; e.cov={i:dest.index, at:Date.now()}; tally(e); osTraverse(e, t0);
+      }
       return;
     }
     if(nt==='push'&&dest.sameDocument&&pressing===w&&e===topOf(cur))tapped();
@@ -1472,7 +1476,7 @@
       if(how==='step'){ off=1; return back('os'); }
       if(how==='hint'){ guard=false; say(hint()); }
       return null;
-    }, timed('stage-back', t0)).then(function(){ if(off)afterPane(e); });
+    }, timed('stage-back', t0)).then(function(){ if(off)afterPane(e);else e.mute=false; });
   }
   /* 물러서는 칸(goal)이 설 때까지 큐 밖에서 기다렸다 맞춘다 — 그동안 누름은 그대로 받는다. 걷힌 칸이나 끝내 안 서는 칸은 기다리지 않는다 */
   function afterPane(e){
@@ -1481,6 +1485,7 @@
     (function look(){
       if(!P.parted(e, Date.now()-t)){ setTimeout(look, 50); return; }
       parting--;
+      setTimeout(function(){ e.mute=false; }, 50);      /* 그 이동의 popstate 를 듣고 낸 되감기는 한두 틱 뒤에 온다 */
       run(sync);
     })();
   }

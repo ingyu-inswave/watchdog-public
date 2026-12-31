@@ -431,7 +431,8 @@ SPK_LANE = "spk"
 OFF_LANE = "off-plugins"
 SPK_TESTS = os.path.join("plugins", "meetings", "spk")
 # 짧은 점검에서 이 레인을 켜는 경로. spk 가 싣는 핵심 모듈(`config.py` 등)은 넣지 않는다 — 그쪽이 깨뜨린 것은 전체 시험이 잡는다.
-SPK_PATHS = (SPK_TESTS, "plugins/meetings/bin/spk-identify", "plugins/meetings/bin/stt-audio-ingest")
+SPK_PATHS = (SPK_TESTS, "plugins/meetings/bin/spk-identify", "plugins/meetings/bin/stt-audio-ingest",
+             "plugins/meetings/audiofind.py", "plugins/meetings/joinfile.py")
 SPK_BASE = "main"
 # DB 문 레인(이슈 #20676, 머리말) — 문을 거쳐 한 번 더 도는 시험. 문장 수가 많고 화면·머지·배치·쓰기 갈래가 고루 들게 골랐다.
 DOOR_LANE = "door"

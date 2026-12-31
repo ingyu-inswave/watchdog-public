@@ -45,7 +45,7 @@ PLACES = (
     (r"^/notifications(?:/|$)", "알림함"),
     (r"^/retention(?:/|$)", "보존"),
     (r"^/todos(?:/|$)", "할 일"),
-    (r"^/meetings/[^/]+", "회의록"),
+    (r"^/meetings(?:/|$)", "회의록"),
     (r"^/webpush(?:/|$)", "웹 푸시"),
     (r"^/assist/meet(?:/|$)", "지난번 이야기"),
     (r"^/team(?:/|$)", "팀 연결"),

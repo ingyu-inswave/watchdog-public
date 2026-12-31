@@ -9026,31 +9026,34 @@ def note_wait_dep(conn, iid: int, dep_id: int, rid: int) -> None:
                           detail=json.dumps({"dep": int(dep_id), "rid": int(rid), "created": created}))
 
 
-def release_wait_deps(conn, iid: int, *, dep: int | None = None, finished_only: bool = False, why: str = "") -> list[int]:
-    """표지가 가리키는 `--wait` 선행을 지운다 — 지운 선행 번호 목록(이슈 #20271).
-
-    선행마다 가장 최근 표지만 본다. 행이 없거나 created 가 표지와 다르면(사람이 지웠다 다시 걸었다) 사람 것이라 두고,
-    `dep` 를 주면 그 선행만, `finished_only` 면 기다린 요청이 끝난(착지·실패·취소, 행 없음 포함) 것만 지운다 — 열린 요청을
-    기다리는 선행은 살아 있는 대기다. 지울 때마다 그 이슈 로그에 한 줄을 남긴다."""
+def wait_deps(conn, iid: int) -> list[tuple[int, int]]:
+    """`--wait` 가 걸었고 지금도 그대로인 선행 — `[(선행 이슈, 기다린 머지 요청 번호)]`, 번호를 모르면 0. 선행마다 가장 최근 표지만 본다.
+    행이 없거나 created 가 표지와 다르면(사람이 지웠다 다시 걸었다) 사람 것이라 뺀다."""
     marks = {}
     for r in conn.execute("SELECT detail FROM session_event WHERE issue_id=? AND kind=? ORDER BY id",
                           (iid, CONFLICT_DEP_EV)):
         try:
             m = json.loads(r[0])
-            marks[int(m["dep"])] = m
+            marks[int(m["dep"])] = (int(m.get("rid") or 0), m.get("created"))
         except (ValueError, KeyError, TypeError):
             continue
+    return [(d, rid) for d, (rid, created) in sorted(marks.items()) if _dep_created(conn, iid, d) == created]
+
+
+def release_wait_deps(conn, iid: int, *, dep: int | None = None, finished_only: bool = False, why: str = "") -> list[int]:
+    """표지가 가리키는 `--wait` 선행을 지운다 — 지운 선행 번호 목록(이슈 #20271).
+
+    사람이 건 선행은 두고(`wait_deps`), `dep` 를 주면 그 선행만, `finished_only` 면 기다린 요청이 끝난(착지·실패·취소, 행 없음 포함) 것만 지운다 — 열린 요청을
+    기다리는 선행은 살아 있는 대기다. 지울 때마다 그 이슈 로그에 한 줄을 남긴다."""
     out = []
-    for d, m in sorted(marks.items()):
+    for d, rid in wait_deps(conn, iid):
         if dep is not None and d != int(dep):
             continue
-        if _dep_created(conn, iid, d) != m.get("created"):
-            continue
-        req = tracker.merge_req(conn, int(m.get("rid") or 0))
+        req = tracker.merge_req(conn, rid)
         if finished_only and req is not None and req["state"] in tracker.MERGE_OPEN_STATES:
             continue
         tracker.remove_dep(conn, iid, d)
-        reason = why or "기다린 큐 {} {}".format(m.get("rid"), req["state"] if req is not None else "없음")
+        reason = why or "기다린 큐 {} {}".format(rid or None, req["state"] if req is not None else "없음")
         tracker.add_log(conn, iid, f"{WAIT_DEP_RELEASE_HEAD} #{d} — merge-request --wait 가 건 선행을 지웠다({reason})")
         out.append(d)
     return out

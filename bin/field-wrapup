@@ -35,6 +35,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.parse
 
@@ -131,6 +132,19 @@ def _lines(path):
         return 0
 
 
+def _joined_date(folder, meta):
+    """합친 회의록의 날 — 맨 앞 녹음을 시작한 날이다. `created` 는 첫 회의록을 올린 때라 이튿날일 수 있어, 합친 기록에서 때를 못
+    읽을 때만 쓴다. 제목에 섞인 날짜는 보지 않는다."""
+    try:
+        with open(os.path.join(folder, "join.json"), encoding="utf-8") as f:
+            at = time.localtime(json.load(f)["parts"][0]["at"])
+        if at.tm_year >= 2000:
+            return time.strftime("%Y-%m-%d", at)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError):
+        pass
+    return meeting_date({"created": meta.get("created")})
+
+
 def read_meeting(mid):
     """회의록 한 건의 요약 dict. 폴더나 meta.json 이 없으면 None."""
     d = os.path.join(meetings_dir(), mid)
@@ -143,7 +157,7 @@ def read_meeting(mid):
     return {
         "id": mid,
         "ref": f"M{no}" if no else mid,
-        "date": meeting_date(meta),
+        "date": _joined_date(d, meta) if meta.get("source") == "join" else meeting_date(meta),
         "title": meta.get("title") or "",
         "subject": meta.get("subject") or "",
         "status": meta.get("status") or "",
@@ -154,15 +168,60 @@ def read_meeting(mid):
     }
 
 
+def _live(root, name):
+    """`into` 가 가리키는 합친 회의록이 서 있나 — 없거나 되돌렸으면 `into` 는 없는 것으로 친다(`joinfile.parents` 와 같다)."""
+    try:
+        with open(os.path.join(root, name, "join.json"), encoding="utf-8") as f:
+            return not json.load(f)["undone"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _folded(root, name):
+    """합친 회의록의 기록(`join.json`, 이슈 #20811) 때문에 안 세는 id 들 — 든 녹음, 되돌렸거나 다른 합친 것에 들어간 합친 것."""
+    try:
+        with open(os.path.join(root, name, "join.json"), encoding="utf-8") as f:
+            rec = json.load(f)
+        if rec["undone"]:
+            return {name}
+        return {p["mid"] for p in rec["parts"]} | ({name} if rec["into"] and _live(root, rec["into"]) else set())
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def _heads(root):
+    """합친 회의록에 든 id → 그것을 든 합친 회의록. 다른 합친 것에 들어간 합친 것도 든다(`_top` 이 끝까지 따라간다)."""
+    up = {}
+    for name in os.listdir(root) if os.path.isdir(root) else ():
+        inside = _folded(root, name)
+        if name not in inside:
+            up.update(dict.fromkeys(inside, name))
+        elif len(inside) > 1:                       # 다른 합친 것에 들어갔다 — 되돌린 것이면 저 하나뿐이다
+            with open(os.path.join(root, name, "join.json"), encoding="utf-8") as f:
+                up[name] = json.load(f)["into"]
+            for mid in inside - {name}:
+                up.setdefault(mid, name)
+    return up
+
+
+def _top(up, mid):
+    seen = set()
+    while mid in up and mid not in seen:
+        seen.add(mid)
+        mid = up[mid]
+    return mid
+
+
 def meetings_on(dates):
     root = meetings_dir()
     try:
         names = sorted(os.listdir(root))
     except OSError:
         return []
+    gone = set().union(*(_folded(root, name) for name in names))
     out = []
     for name in names:
-        if name.startswith("."):
+        if name.startswith(".") or name in gone:
             continue
         m = read_meeting(name)
         if m and m["date"] in dates:
@@ -177,7 +236,8 @@ def gather(iid, dates=(), picked=()):
     meets = meetings_on(want)
     have = {m["id"] for m in meets}
     missing = []
-    for mid in picked:
+    up = _heads(meetings_dir()) if picked else {}
+    for mid in dict.fromkeys(_top(up, mid) for mid in picked):      # 합쳐진 것을 지정했으면 합친 회의록이다 — 같은 대화를 두 번 싣지 않는다
         if mid in have:
             continue
         m = read_meeting(mid)

@@ -729,3 +729,27 @@ def test_unmarked_words_join_what_was_settled(conn, words):
     [(_kind, title, kw)] = emit.calls
     assert title == "세션이 정한 것 1건" and "처리 안 적힌 말 1" in kw["body"] and "글자" not in kw["body"]
     assert "처리 안 적힌 말" not in disposition.digest(conn, _t(days=-1), _t())["body"]       # 화면이 부르는 셈에는 없다
+
+
+# ── 크기 재기를 백업 뒤로(이슈 #20872) — 같은 이관 규칙 ───────────────────────
+
+def _measure(conn, at="03:50", *, enabled=True, last_run=None):
+    jid = tracker.batch_job_create(conn, "retention-measure", "retention-measure", "보관 자리 크기 재기", enabled=enabled)
+    tracker.batch_sched_add(conn, jid, "*", at, last_run=last_run)
+    return jid
+
+
+def test_measure_moves_once_and_does_not_fire_now(conn):
+    day = _t()[:10]
+    jid = _measure(conn, last_run=f"{day} 03:50")
+    assert batch.ensure_measure_20872(conn, f"{day}T14:00:00") == ["잡 retention-measure: 03:50 → 05:10"]
+    job, [s] = tracker.batch_job(conn, jid), tracker.batch_schedules(conn, jid)
+    assert s["at"] == "05:10" and not batch.is_due(job, s, f"{day}T14:10:00")
+    tracker.batch_sched_set(conn, s["id"], "*", "03:50")          # 사람이 되돌린 시각은 둔다
+    assert batch.ensure_measure_20872(conn, _t()) == [] and _ats(conn, jid) == [("*", "03:50")]
+
+
+@pytest.mark.parametrize("at, enabled", [("02:00", True), ("03:50", False)])
+def test_measure_leaves_changed_or_off(conn, at, enabled):
+    jid = _measure(conn, at, enabled=enabled)
+    assert batch.ensure_measure_20872(conn, _t()) == [] and _ats(conn, jid) == [("*", at)]

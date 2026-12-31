@@ -82,25 +82,11 @@ def _waiting(rec, why_not):
             "sound": bool(sound), "getting": rec["state"] == "receiving", "text": "", "memos": [], "new": False, "tidied": False}
 
 
-class _Memos:
-    """한 화면이 읽는 메모의 상태. 도는 세션은 안 끝난 메모가 있을 때만, 한 번만 잰다."""
-
-    def __init__(self):
-        self.got, self.live = {}, None
-
-    def get(self, mid):
-        if mid not in self.got:
-            meta = memos.load_meta(mid)
-            if meta is not None and meta.get("status") != "완료" and self.live is None:
-                self.live = meetings._live_run_labels()
-            self.got[mid] = tidy.memo_state(mid, self.live) if meta is not None else None
-        return self.got[mid]
-
-
-def _collect(seen):
-    """(모든 건, 글로 못 옮기는 까닭). 받은 자리를 먼저 읽는다 — 거꾸로면 그 사이 글이 된 것이 어느 쪽에도 없다."""
+def _collect(seen, states=None):
+    """(모든 건, 글로 못 옮기는 까닭). 받은 자리를 먼저 읽는다 — 거꾸로면 그 사이 글이 된 것이 어느 쪽에도 없다. `states` 는 화면이 함께 쓰는
+    메모 상태다(`thoughts_work.States`)."""
     recs = [r for r in apprec.all_recs() if r["kind"] == apprec.QUICK and r["state"] != "done"]
-    why_not, states, out = recdoor.can()["why"], _Memos(), []
+    why_not, states, out = recdoor.can()["why"], states or thoughts_work.States(), []
     for i in thoughts.all_items():
         ms = [m for m in (states.get(m["mid"]) for m in reversed(i["memos"])) if m]        # 지운 메모는 없는 것이다
         out.append({"id": i["id"], "at": i["at"], "secs": i["secs"], "arrived": i["arrived"], "kind": "text", "word": "", "again": False,
@@ -123,25 +109,16 @@ def _hit(item, words, now):
 # ── 행 ──────────────────────────────────────────────────────────────────────
 
 
-def _reads(who, kind):
-    return f"{who} {'모델' if kind == 'model' else '계정'}" if who else ""
-
-
-def _memo_lines(ms, words, now, issues=()):
-    """정리한 메모와 그 뒤의 이슈 번호 — 접힌 행에는 메모의 첫 줄과 「외 n」만 보이고, 펼치면 모두 보인다. 가장 최근이 앞이고 도는 것이 있으면
-    그것이 먼저다."""
-    lines = []
-    for m in sorted(ms, key=lambda m: m["state"] != "run"):
-        link = f'href="{ui.addr("/memos/" + m["mid"])}"'
-        if m["state"] == "run":
-            say = " · ".join(filter(None, ("정리 중", _reads(m["who"], m["kind"]), f'{_when(m["at"], now)} 시작' if m["at"] else "")))
-            lines.append(f'<a class="th-m run" {link}>{ui.icon("hourglass_top")}<span>{ui.esc(say)}</span></a>')
-        elif m["state"] == "fail":
-            lines.append(f'<a class="th-m bad" {link}>{ui.icon("warning_amber")}<span>정리가 끝나지 못했다 · {_mark(m["title"], words)}</span></a>')
-        else:
-            lines.append(f'<a class="th-m" {link}>{ui.icon("sticky_note_2")}<span>{_mark(m["title"], words)}</span></a>')
-    if len(lines) > 1:
-        lines.insert(1, f'<span class="th-x">외 {len(lines) - 1}</span>')
+def _memo_lines(ms, words, now, issues, view, token, states):
+    """정리한 메모와 그 뒤의 이슈 번호 — 접힌 행에는 메모의 첫 줄(과 그 단추)과 「외 n」만 보이고, 펼치면 모두 보인다. 가장 최근이 앞이고 도는
+    것이 있으면 그것이 먼저다. 못 쓴 줄의 단추는 `ms` 의 맨 앞(그 녹음의 가장 최근 메모)에만 선다."""
+    newest = ms[0]["mid"] if ms else ""
+    ms = sorted(ms, key=lambda m: m["state"] != "run")
+    lines = [x for m in ms for x in (thoughts_work.memo_line(m, words, now),
+                                     "" if m["state"] == "fail" and m["mid"] != newest else thoughts_work.memo_acts(m, view, token, states))
+             if x]
+    if len(ms) > 1:
+        lines.insert(1, f'<span class="th-x">외 {len(ms) - 1}</span>')
     if issues:
         lines.append(f'<span class="th-iss">{ui.icon("chevron_right") if lines else ""}{"".join(map(thoughts_work.tag, issues))}</span>')
     return f'<div class="th-ms">{"".join(lines)}</div>' if lines else ""
@@ -150,6 +127,15 @@ def _memo_lines(ms, words, now, issues=()):
 def _may_off(item):
     """「일 아님」을 둘 자리인가 — 「정리 안 한 것」에 서 있고 정리하는 중도 이슈가 된 것도 아닌 글이다. 여럿을 고른 「일 아님」도 이 잣대다(`_off`)."""
     return _in_view(item, "todo") and not item["issues"] and all(m["state"] != "run" for m in item["memos"])
+
+
+def _ready(item, view, states):
+    """행 끝의 「이슈로」가 담을 것 `(mid, [uid, …])` — 가장 최근 메모가 다 된 이슈 글이고 남은 주제가 있을 때만."""
+    m = item["memos"][0] if item["memos"] else None
+    if not (view and m and m["one"] and m["state"] == "done"):
+        return None
+    left = thoughts_work.free(view, states, m["mid"], went.of_memo(m["mid"]))
+    return (m["mid"], left) if left else None
 
 
 def _path(item, act):
@@ -162,11 +148,15 @@ def _form(item, act, inner, token, back, attrs=""):
 
 
 def _end(item, name, token, back):
-    """행 끝 — 「다시 옮기기」와 ⋯ 메뉴."""
+    """행 끝 — 「다시 옮기기」나 다 된 이슈 글의 「이슈로」(`_ready`), 그리고 ⋯ 메뉴."""
     again = _form(item, "again", '<button type="submit" class="th-lk" data-do="again">다시 옮기기</button>', token, back,
                   ' class="th-again"') if item["again"] else ""
+    ready = item.get("ready")
+    go = (f'<button type="button" class="th-lk" data-do="issue" data-ids="{",".join(ready[1])}" data-mid="{ready[0]}">이슈로</button>'
+          if ready else "")
+    copy = f'<button type="button" class="mi" data-do="issue">{ui.icon("add_task")}이슈로</button>' if item["can_off"] else ""
     # 「고르기」는 폰에만 보인다 — 데스크톱에는 체크 칸이 늘 있다
-    copy = (f'<button type="button" class="mi th-ph" data-do="pick">{ui.icon("check")}고르기</button>') if not item["getting"] else ""
+    copy += (f'<button type="button" class="mi th-ph" data-do="pick">{ui.icon("check")}고르기</button>') if not item["getting"] else ""
     copy += f'<button type="button" class="mi" data-do="copy">{ui.icon("content_copy")}글 복사</button>' if item["kind"] == "text" else ""
     copy += f'<button type="button" class="mi" data-do="off">{ui.icon("inventory_2")}일 아님</button>' if item["can_off"] else ""
     if item["getting"]:
@@ -176,11 +166,11 @@ def _end(item, name, token, back):
         ask += f" 이미 만든 이슈 {', '.join('#' + str(i['id']) for i in item['issues'])} 는 남는다." if item["issues"] else ""
         drop = _form(item, "delete", f'<button type="submit" class="mi danger" data-do="del">{ui.icon("delete")}지우기</button>', token, back,
                      f' id="del-{item["id"]}" data-ask="{ui.esc(ask)}" onsubmit="return confirm(this.dataset.ask)"')
-    return (f'<div class="th-en">{again}<details class="rowmenu th-mn"><summary aria-label="더 보기"{ui.tip("더 보기")}>{ui.icon("more_horiz")}</summary>'
+    return (f'<div class="th-en">{again}{go}<details class="rowmenu th-mn"><summary aria-label="더 보기"{ui.tip("더 보기")}>{ui.icon("more_horiz")}</summary>'
             f'<div class="rmenu">{copy}{drop}</div></details></div>')
 
 
-def _row(item, words, now, token, back, opened):
+def _row(item, words, now, token, back, opened, view, states):
     full = f'{_day(item["at"], now)[1]} {_hm(item["at"])}'
     text = item["kind"] == "text"
     if text:
@@ -197,7 +187,8 @@ def _row(item, words, now, token, back, opened):
     else:
         play = f'<span class="th-no">{"다 받으면 여기서 들을 수 있다" if item["getting"] else "소리가 없다"}</span>'
     if item["can_off"]:
-        play += '<button type="button" class="th-lk" data-do="off">일 아님</button>'
+        play += ('<button type="button" class="th-lk" data-do="issue">이슈로</button>'
+                 '<button type="button" class="th-lk" data-do="off">일 아님</button>')
     if can:                               # 펼치면 바로 보이는 지우기(이슈 #20838) — ⋯ 의 폼을 함께 써 묻는 글이 하나다
         play += f'<button type="submit" form="del-{item["id"]}" class="th-lk th-rm" data-do="drop">지우기</button>'
     off = "" if can else ' title="다 받은 뒤에 고를 수 있다"'
@@ -212,7 +203,8 @@ def _row(item, words, now, token, back, opened):
             + (f'<span class="ln">{_long(item["secs"])}</span>' if item["secs"] is not None else "")
             + (f'<span class="ln">{_when(item["arrived"], item["at"])} 도착</span>' if late else "")
             + f'</div><details class="th-op"{" open" if opened else ""} data-keep-tab="{item["id"]}"><summary aria-label="{full} 녹음"></summary><div class="th-pl">{play}</div></details>'
-            f'<div class="th-bd">{body}{_memo_lines(item["memos"], words, now, item["issues"])}{aside}</div>{_end(item, full, token, back)}</article>')
+            f'<div class="th-bd">{body}{_memo_lines(item["memos"], words, now, item["issues"], view, token, states)}{aside}</div>'
+            f'{_end(item, full, token, back)}</article>')
 
 
 # ── 목록 밖 ─────────────────────────────────────────────────────────────────
@@ -266,36 +258,44 @@ def _refill(name):
 
 
 def who_html(reader, now):
-    """누가 읽나 — 고른 것 줄의 가운데 칸. 「정리」가 거절된 답에도 같은 글이 실린다."""
+    """누가 읽나 — 고른 것 줄의 가운데 칸. 「정리」가 거절된 답에도 같은 글이 실린다. `data-th-if` 는 읽는 이 이름 앞의 「묶어 정리하면」
+    자리이고, 갈래가 무엇이든 있다(스크립트가 채운다)."""
+    slot = "<span data-th-if hidden></span>"
+    said = lambda what: f'{ui.icon("person")}<span>{slot}<b>{ui.esc(reader["name"])}</b> {what}이 읽는다</span>'  # noqa: E731
     if reader["kind"] == "model":
-        return f'{ui.icon("person")}<span><b>{ui.esc(reader["name"])}</b> 모델이 읽는다</span>'
+        return said("모델")
     swap = f'<a href="{ui.addr("/infra/claude")}">계정 바꾸기</a>'
     if reader["kind"] == "none":
-        return f'{ui.icon("person")}<span>글을 읽을 계정을 모른다</span>{swap}'
+        return f'{ui.icon("person")}<span>{slot}글을 읽을 계정을 모른다</span>{swap}'
     used = ""
     if reader["used"] is not None:
         full = _refill(reader["name"]) if reader["tight"] else None
-        used = (f'<span class="th-used{" w" if reader["tight"] else ""}">이번 주 {reader["used"]:g}% 씀'
+        used = (f'<span class="th-used{" w" if reader["tight"] else ""}"><span class="th-wk">이번 주 </span>{reader["used"]:g}% 씀'
                 + (f" · {_when(full, now)}에 채워진다" if full else "") + "</span>")
-    return f'{ui.icon("person")}<span><b>{ui.esc(reader["name"])}</b> 계정이 읽는다</span>{used}{swap}'
+    return f'{said("계정")}{used}{swap}'
 
 
 def bar_html(reader, now, token):
-    """고른 것 줄. 고르기는 스크립트가 해서 숨은 채 나간다. 무엇을 골랐나에 따라 서는 단추도 스크립트가 고른다(녹음이면 지우기·정리, 주제면 일
-    아님·이슈로). 안 보이는 단추 둘은 다른 자리가 대신 누른다 — ＋ 의 「여러 개 고르기」와 폰의
-    당겨서 다시 읽기(`data-ptr-press` — 화면을 새로 싣지 않아 펼친 것과 듣던 소리가 남는다). `reader` 가 None 이면 「정리」가 설 일이 없는
-    화면(메모 상세)이라 계정 줄이 빈다."""
+    """고른 것 줄. 고르기는 스크립트가 해서 숨은 채 나간다. 무엇을 골랐나에 따라 서고 꺼지는 단추도 스크립트가 고른다. 「이슈로」만 채운 단추다. 안 보이는 단추 둘은 다른 자리가 대신 누른다 — ＋ 의 「여러 개
+    고르기」와 폰의 당겨서 다시 읽기(`data-ptr-press` — 화면을 새로 싣지 않아 펼친 것과 듣던 소리가 남는다)."""
     return ('<div class="th-bar" data-th-bar data-wd-foot role="region" aria-label="고른 것" hidden><div class="th-err" data-th-err role="alert" hidden></div>'
+            '<button type="button" class="btn sm ghost th-redo" data-do="redo" hidden></button>'
             f'{ui.hidden("token", token)}<button type="button" data-pact="pick" data-do="mode" hidden>여러 개 고르기</button>'
             '<button type="button" data-ptr-press data-do="reload" hidden>다시 읽기</button>'
             '<div class="th-cnt" data-th-cnt aria-live="polite"><b>녹음을 고른다</b><span>행을 누르면 골라진다</span></div>'
-            f'<div class="th-who" data-th-who>{who_html(reader, now) if reader else ""}</div>'
+            f'<div class="th-who" data-th-who>{who_html(reader, now)}</div>'
             '<div class="th-who th-say" data-th-say hidden></div>'
             '<button type="button" class="btn sm ghost th-stop" data-do="stop">그만</button>'
             '<button type="button" class="btn sm danger th-del" data-do="wipe" disabled>지우기</button>'
             '<button type="button" class="btn sm ghost th-aside" data-do="offall" hidden>일 아님</button>'
-            '<button type="button" class="btn sm th-go" data-do="go" disabled>정리</button>'
-            '<button type="button" class="btn sm th-go" data-do="issueall" hidden>이슈로</button></div>')
+            '<button type="button" class="btn sm ghost th-go" data-do="go" disabled>정리</button>'
+            '<button type="button" class="btn sm th-go" data-do="issueall" disabled>이슈로</button></div>')
+
+
+def _sets():
+    """뿌리에 싣는 설정 둘 — 「녹음에서 이슈로」가 글을 쓰나, 다 되면 창을 여나."""
+    text, opened = tidy.settings("thoughts.issue_text", "thoughts.issue_open")
+    return f' data-text="{text}" data-open="{opened}"'
 
 
 def assets():
@@ -310,16 +310,16 @@ def memo_part(mid, meta, view, token):
     units = went.of_memo(mid)
     if not units:
         return ""
-    now = _now()
+    now, reader = _now(), tidy.reader()
     above, below = memounits.rest(memos.read_text(mid, "notes.md"))
     # 카드 제목과 같은 `# ` 한 줄뿐이면 제목이 두 번 선다 — 안 그린다
     if above.startswith("# ") and "\n" not in above and above[2:].strip() == went._memo_title(mid, meta).strip():
         above = ""
     head, tail = (f'<div class="card">{md_html(t)}</div>' if t else "" for t in (above, below))
-    return (f'<div class="th cb" id="th" data-th data-now="{int(now)}" data-view="" data-q="" data-page="1" data-total="{len(units)}" data-reader="" '
+    return (f'<div class="th cb" id="th" data-th data-now="{int(now)}" data-view="" data-q="" data-page="1" data-total="{len(units)}" data-reader="{ui.esc(reader["key"])}"{_sets()} '
             f'data-keep="memo-{mid}"' + ("" if view else ' data-broken="1"') + f'>{head}{_lost(view)}'
             f'<div class="th-list" data-th-list data-fresh-ignore>{thoughts_work.detail(mid, meta, units, view, now)}</div>'
-            f'{tail}{bar_html(None, now, token)}</div>')
+            f'{tail}{bar_html(reader, now, token)}</div>')
 
 
 # ── 화면 ────────────────────────────────────────────────────────────────────
@@ -356,7 +356,7 @@ def _nothing(view, q, memos_, book):
     return _blank(ic, say, _go(PATH, "모두 보기") if view else "", more)
 
 
-def _rec_rows(vis, shown, words, now, token, back, at, last):
+def _rec_rows(vis, shown, words, now, token, back, at, last, view, states):
     """날짜로 묶은 녹음 행."""
     out, day = [], None
     for i in shown:
@@ -369,21 +369,29 @@ def _rec_rows(vis, shown, words, now, token, back, at, last):
                        f'<h2>{names[0] or names[1]}</h2>' + (f"<span>{names[1]}</span>" if names[0] else "")
                        + (f'<span class="r">{last}</span>' if day is None else "") + "</div>")
             day = names
-        out.append(_row(i, words, now, token, back, i["id"] == at))
+        out.append(_row(i, words, now, token, back, i["id"] == at, view, states))
     return "".join(out)
 
 
-def _body(token, view, q, page, at, seen, stay, only=()):
-    now = _now()
+def _make(mid, book, states):
+    """`?make=` 의 메모가 다 됐으면 창에 채울 주제의 uid 들 — 남은 것, 하나도 안 남았으면 이미 이슈가 된 것(창이 간 번호를 말한다)."""
+    units = [u for u in went.of_memo(mid) if u.kind != "todo"] if book else []
+    return thoughts_work.free(book, states, mid, units) or [memounits.uid(mid, u.key) for u in units
+                                                           if (book.of(mid, u) or {}).get("act") == "issue"]
+
+
+def _body(token, view, q, page, at, seen, stay, only=(), make=""):
+    now, states = _now(), thoughts_work.States()
     root = lambda attrs, inner: (f'<div class="th{" cb" if view in PICKING else ""}" id="th" data-th data-now="{int(now)}"{attrs}>{inner}</div>')  # noqa: E731
     try:
-        items, why_not = _collect(seen)
+        items, why_not = _collect(seen, states)
     except OSError as e:
         return root("", '<div class="th-list">' + _blank("warning_amber", f"쌓인 녹음을 못 읽었다 · {type(e).__name__}", _go(
             _href(view, q, page), "다시 읽기", ""), "녹음과 글은 그대로 있다. 이 화면이 읽지 못한 것이다.", ' role="alert"') + "</div>")
     book = thoughts_work.book()
-    memos_, made = thoughts_work.tidied(book), book.made() if book else []
-    if not items and not memos_ and not made:
+    memos_, made = thoughts_work.tidied(book, states), book.made() if book else []
+    runs = thoughts_work.runs(states, book)
+    if not items and not memos_ and not made and not runs:
         return root(' data-empty="1"', _note(why_not) + '<div class="th-list">' + _blank(
             "lightbulb", "폰에서 「바로 녹음」으로 말하면 여기에 글로 쌓인다", _go("/settings#sec-app", "폰 앱 잇기", ""),
             "폰에 앱이 없으면 먼저 잇는다. 이은 폰이면 녹음한 뒤 이 화면이 저절로 채워진다.") + "</div>")
@@ -394,6 +402,8 @@ def _body(token, view, q, page, at, seen, stay, only=()):
     issues = thoughts_work.made_of(made)
     for i in items:
         i.update(off=bool(book) and book.off(i["id"]), issues=issues.get(i["id"], []))
+        # 메모째 이슈가 됐으면 글이 아직 안 왔어도 정리된 것이다 — 그 이슈를 지우면 돌아온다
+        i["tidied"] = i["tidied"] or bool(book) and any(book.whole(m["mid"]) for m in i["memos"])
         i["can_off"] = bool(book) and _may_off(i)
     n = {v: sum(_in_view(i, v) for i in items) for v in ("todo", "fail")}
     if view == "fail" and not n["fail"] and not stay:
@@ -405,6 +415,8 @@ def _body(token, view, q, page, at, seen, stay, only=()):
     last = f"마지막 도착 {_day(came, now)[0] or _day(came, now)[1]} {_hm(came)}" if came is not None else ""
     if view == "done":
         span, rows = thoughts_work.done_list(memos_, book, words, now, page, PAGE_SIZE, stay)
+        if span["n"] == 1:
+            rows = thoughts_work.run_group(runs, words, book, now, token, states) + rows
     elif view == "issue":
         span, rows = thoughts_work.issue_list(made, words, now, page, PAGE_SIZE, stay)
     else:
@@ -412,8 +424,10 @@ def _body(token, view, q, page, at, seen, stay, only=()):
         span = ui.page_span(len(vis), page, PAGE_SIZE)
         # 새 녹음에 밀려 다음 쪽으로 넘어간 것도 화면에 있던 것이면 남긴다 — 읽거나 듣던 것이 사라지지 않는다
         shown = vis[span["start"]:span["end"]] + [i for i in vis[span["end"]:] if i["id"] in stay]
+        for i in shown:                 # 메모의 주제를 읽는다 — 보이는 행만 잰다
+            i["ready"] = _ready(i, book, states)
         back = ("view", view), ("q", q), ("page", span["n"] if span["n"] > 1 else "")
-        rows = _rec_rows(vis, shown, words, now, token, back, at, last)
+        rows = _rec_rows(vis, shown, words, now, token, back, at, last, book, states)
     page = span["n"]
     many = {"todo": f" {n['todo']:,}", "done": f" {sum(len(m.left()) for m in memos_):,}" if book else "", "issue": f" {len(made):,}" if book else ""}
     segs = [(_href(v, q), name + many.get(v, ""), v == ("" if view == "fail" else view), f'data-keepq data-view="{v}"') for v, name in VIEWS if v != "fail"]
@@ -426,7 +440,9 @@ def _body(token, view, q, page, at, seen, stay, only=()):
         bar = _only_note(len(items), only)
     reader = tidy.reader()
     pages = ui.pager(span, lambda k: ui.esc(_href(view, q, k)), label=TITLE, empty="") if span["pages"] > 1 else ""
-    asked = (' data-only="' + ",".join(only) + '"' if only else "") + ("" if book else ' data-broken="1"')
+    asked = (' data-only="' + ",".join(only) + '"' if only else "") + ("" if book else ' data-broken="1"') + _sets()
+    if make and (ids := _make(make, book, states)):
+        asked += f' data-make="{",".join(ids)}"'
     return root(f' data-view="{view}" data-q="{ui.esc(q)}" data-page="{page}"{asked} data-total="{span["total"]}" data-seen="{seen}" data-reader="{ui.esc(reader["key"])}"',
                 f'{_note(why_not)}{_lost(book)}{bar}<div class="th-list" data-th-list data-fresh-ignore>{rows or _nothing(view, q, memos_, book)}</div>'
                 f'{pages}{bar_html(reader, now, token)}')
@@ -437,16 +453,20 @@ def _num(value):
 
 
 def page(path, q, token=""):
-    """GET /thoughts?view=&q=&page=. `only`(id 앞 12자리들)는 그 녹음만 보인다. `at` 은 그 녹음이 든 쪽을 펼쳐 열고, `frag=1` 은 껍데기 없는 몸통이다. 조각을 다시 받는 화면은 연
+    """GET /thoughts?view=&q=&page=. `only`(id 앞 12자리들)는 그 녹음만 보인다. `at` 은 그 녹음이 든 쪽을 펼쳐 열고, `frag=1` 은 껍데기 없는 몸통이다.
+    `make`(메모)는 이슈 글 알림이 여는 주소다 — 「정리한 것」을 보이고 창에 채울 uid 를 뿌리의 `data-make` 에 싣는다. 조각을 다시 받는 화면은 연
     때의 기준을 `seen`(「새로」)과 `stay`(보기에 안 맞게 됐거나 다음 쪽으로 밀렸어도 남길 rid, 쉼표로 잇는다)로 되돌려 준다."""
     ask = {k: (v or [""])[0].strip() for k, v in q.items()}
     view = ask.get("view", "") if ask.get("view") in dict(VIEWS) else ""
     if "find" in ask:           # 스크립트 없이 보낸 필터 폼. 칸 이름이 `q` 면 키 `/` 가 이 칸을 통합 검색으로 안다(web/keys.js)
         return 302, b"", "text/plain", (("Location", _href(view, ask["find"])),)
+    make = ask.get("make", "")
+    if make:
+        view = "done"
     seen = _num(ask.get("seen", ""))
     only = tuple(dict.fromkeys(w for w in ask.get("only", "").split(",") if ONLY_RE.fullmatch(w)))
     body = _body(token, view, ask.get("q", ""), _num(ask.get("page", "")) or 1, ask.get("at", ""),
-                 thoughts.seen_at() if seen is None else seen, frozenset(ask.get("stay", "").split(",")) - {""}, only)
+                 thoughts.seen_at() if seen is None else seen, frozenset(ask.get("stay", "").split(",")) - {""}, only, make)
     if ask.get("frag"):
         return 200, body, None
     style, scripts = assets()
@@ -473,13 +493,24 @@ def _json(code, obj):
     return code, json.dumps(obj, ensure_ascii=False), "application/json"
 
 
-def post_tidy(path, form, token=""):
-    """POST /thoughts/tidy — `pick`(여럿)·`who`(화면의 `data-reader`)·`once`. 됐으면 `{"mid"}`, 거절이면 409 `{"error", "message", …}`."""
+def _start(form, one):
+    """`tidy.start` 를 부른 답 — 됐으면 `{"mid"}`, 거절이면 409 `{"error", "message", …}`."""
+    who, once = ((form.get(key) or [""])[0] for key in ("who", "once"))
     try:
-        return _json(200, {"mid": tidy.start(form.get("pick", []), (form.get("who") or [""])[0], (form.get("once") or [""])[0])})
+        return _json(200, {"mid": tidy.start(form.get("pick", []), who, once, one=one)})
     except tidy.NoTidy as e:
         more = {"who_html": who_html(e.extra["reader"], _now())} if "reader" in e.extra else {}
         return _json(409, {"error": e.word, "message": e.message, **e.extra, **more})
+
+
+def post_tidy(path, form, token=""):
+    """POST /thoughts/tidy — `pick`(여럿)·`who`(화면의 `data-reader`)·`once`. 답은 `_start`."""
+    return _start(form, False)
+
+
+def post_issue(path, form, token=""):
+    """POST /thoughts/issue — 고른 것을 이슈 글 하나로 쓰는 세션을 띄운다(이슈 #20856). 폼과 답은 `post_tidy` 와 같다."""
+    return _start(form, True)
 
 
 _BY_HAND = ("지우지 않았다 — 이 단추는 사람이 화면에서 누른다. 세션은 issue-ask <이슈> --approve thoughts --ids <id,id> 로 승인을 청하고 "

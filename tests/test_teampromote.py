@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 import urllib.parse
 
 import pytest
@@ -1136,6 +1137,31 @@ def test_direction_and_approvals_follow_the_promotion(tmp_path, monkeypatch, srv
             [(new, new_done), (new, new_waits)])
         card = tracker.get_decision(conn, new_waits)
         assert card["state"] == "open" and len(tracker.decision_options(card)) == 2 and "저장소의 b 브랜치" in card["body"]
+    finally:
+        conn.close()
+
+
+def test_hold_survives_promote(tmp_path, monkeypatch, srv, registry):
+    """폰 알림에서 누른 답을 들고 있는 사이 이슈가 팀으로 올라간다 — 든 행이 새 번호로 가고 새 행에 저장한다(이슈 #20790)."""
+    import batch
+    import phoneanswer
+    monkeypatch.setattr(batch, "resume_on_decision", lambda conn, iid, **kw: ("", ""))
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        did = tracker.add_decision(conn, iid, title="어디에 둘까", body="", options=["가", "나"])
+        due = time.time() + 100
+        conn.execute("INSERT INTO app_answer(did, phone_id, opt, once, due, state, created) VALUES(?, 1, 2, 'once-0001', ?, 'hold', ?)",
+                     (did, due, tracker._now()))
+        conn.commit()
+        new = teampromote.promote(conn, iid)
+        to = teampromote._mapped(conn, "decision", did)
+        assert to != did and tracker.get_decision(conn, to)["issue_id"] == new
+        assert [r[0] for r in conn.execute("SELECT did FROM app_answer")] == [to]
+        assert phoneanswer.waiting(conn, to) is True
+        assert phoneanswer.flush(now=due + 1) == 1
+        got = tracker.get_decision(conn, to)
+        assert (got["state"], got["answer_opt"]) == ("answered", 2)
     finally:
         conn.close()
 

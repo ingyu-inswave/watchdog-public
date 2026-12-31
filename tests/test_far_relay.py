@@ -426,7 +426,7 @@ def test_녹음_글은_작업자에서_다리의_소켓으로_간다(tmp_path, m
         return lambda req, timeout: went.append(way) or Said()
     monkeypatch.setattr(audio_ingest.urllib.request, "urlopen", go("바로"))
     opener = types.SimpleNamespace(open=go("소켓"))
-    monkeypatch.setattr(audio_ingest.identify._wd_config(), "console_opener", lambda url: opener if worker else None)
+    monkeypatch.setattr(audio_ingest.audiofind._wd_config(), "console_opener", lambda url: opener if worker else None)
     assert audio_ingest._post("/x", text="글") == (200, "/x") and went == ["소켓" if worker else "바로"]
 
 

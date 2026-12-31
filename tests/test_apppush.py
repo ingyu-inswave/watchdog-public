@@ -337,6 +337,53 @@ def test_compose_worst_case_still_fits(conn):
     assert d["url"] == long and len(d["body"]) > 50
 
 
+def _askable(conn):
+    """단추를 달 수 있는 결정 하나 → 행."""
+    got = tracker.parse_decision("[결정 필요] 어디로 보낼까 — 타워가 바쁘다 · 1) lg 로 — 빠르다 · 2) 타워에 둔다 · 기본값(답 없으면): 1")
+    did = tracker.add_decision(conn, _issue(conn), **{k: got[k] for k in ("title", "body", "options", "default_opt", "default_note")})
+    return tracker.get_decision(conn, did)
+
+
+def test_compose_ask(conn):
+    row = _askable(conn)
+    d = apppush.compose(_dec(row["issue_id"], url=f"{BASE}/decisions?d={row['id']}", body="15분 뒤 기본값으로 확정된다\n→ 결정 카드"))
+    assert (d["ask"]["d"], d["ask"]["n"], d["ask"]["o"], d["ask"]["r"]) == (row["id"], row["issue_id"], ["lg 로", "타워에 둔다"], 1)
+    assert d["ask"]["bg"] == "15분 뒤 기본값으로 확정된다"
+    assert (d["title"], d["body"]) == ("제목", "15분 뒤 기본값으로 확정된다\n→ 결정 카드")                # 옛 앱이 읽는 칸은 그대로다
+
+
+def test_compose_other_note_has_no_ask(conn):
+    url = f"{BASE}/decisions?d={_askable(conn)['id']}"
+    assert "ask" not in apppush.compose(_n(url=url))
+    assert "ask" not in apppush.compose(_dec(url=f"{BASE}/decisions"))
+
+
+def test_fit_drops_ask_first(conn):
+    row = _askable(conn)
+    url = f"{BASE}/decisions?d={row['id']}"
+    acts = [{"action": "view", "label": "lg 로", "url": f"{url}&o=1"}]
+    full = apppush.compose(_dec(row["issue_id"], url=url, actions=acts))
+    assert len(apppush._plain({**full, "body": "가" * 850})) > apppush.PLAIN_MAX and full["ask"]
+    d = apppush.compose(_dec(row["issue_id"], url=url, actions=acts, body="가" * 850))
+    assert "ask" not in d and d["body"] == "가" * 850 and len(d["acts"]) == 1                    # 빼니 들어가 다른 것은 안 줄었다
+    d = apppush.compose(_dec(row["issue_id"], url=url, actions=acts, body="가" * 2000))
+    assert "ask" not in d and d["body"].endswith("가…") and len(d["acts"]) == 1
+    assert len(apppush._plain(d)) <= apppush.PLAIN_MAX
+
+
+def test_compose_survives_ask_error(conn, monkeypatch, capfd):
+    import phoneanswer
+    row = _askable(conn)
+
+    def boom(*a):
+        raise RuntimeError("비밀글")
+    monkeypatch.setattr(phoneanswer, "ask", boom)
+    d = apppush.compose(_dec(row["issue_id"], url=f"{BASE}/decisions?d={row['id']}"))
+    assert "ask" not in d and d["title"] == "제목"
+    err = capfd.readouterr().err
+    assert "RuntimeError" in err and "비밀글" not in err
+
+
 # ── 보내기 ───────────────────────────────────────────────────────────────────────────────────
 
 def test_send_note_request_and_record(conn, team):
@@ -349,6 +396,24 @@ def test_send_note_request_and_record(conn, team):
     r = conn.execute("SELECT push_err, push_at FROM app_phone WHERE id=?", (pid,)).fetchone()
     assert r["push_err"] == "" and r["push_at"]
     assert _tags(conn) == {"i5": 0}
+
+
+def test_tell_goes_to_one_phone_and_rings(conn, team, capfd):
+    """폰 하나에만 가는 한 건(이슈 #20790) — 선 장으로 적지 않아 거두기가 다른 폰까지 부르지 않는다."""
+    pid, key = _phone(conn, team.url, "wdn_a")
+    _phone(conn, team.url, "wdn_b")
+    assert apppush.tell(pid, tag="wd.ans.7", title="이미 답한 결정이다", body="7.1 물음\n답: 가", url="/decisions?d=3") is True
+    (_path, body), = team.got
+    doc = json.loads(apppush.unseal(key, body["s"]))
+    assert (body["permit"], body["high"]) == ("wdn_a", True)
+    assert {k: doc[k] for k in ("op", "tag", "title", "body", "url", "ring", "acts", "close")} == {
+        "op": "note", "tag": "wd.ans.7", "title": "이미 답한 결정이다", "body": "7.1 물음\n답: 가", "url": "/decisions?d=3",
+        "ring": True, "acts": [], "close": []}
+    assert "ask" not in doc and _tags(conn) == {}
+    team.answers["wdn_a"] = (410, {"error": "gone"})
+    assert apppush.tell(pid, tag="wd.ans.7", title="물음 글", body="", url="/decisions?d=3") is False
+    assert apppush.tell(999, tag="wd.ans.7", title="물음 글", body="", url="/decisions?d=3") is False
+    assert "물음 글" not in capfd.readouterr().err
 
 
 def test_quiet_note_is_not_high(conn, team):

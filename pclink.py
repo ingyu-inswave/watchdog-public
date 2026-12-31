@@ -130,7 +130,7 @@ ERRAND_CODE = ("errand.py", "work.py", "dispatch.py", "driver.py", "claude_run.p
                "wtread.py", "gather.py", "repos.py", "codeopen.py", "pathrule.py", "showhost.py", "showreg.py", "fileview.py", "repohome.py", "mergehome.py",
                "merge_worker.py", "worktree_archive.py", "worktree_procs.py", "plugin_registry.py", "remoteview.py", "farjobs.py", "issuelow.py", "issueload.py", "boxstat.py",
                "retention.py", "retention_clean.py", "retention_far.py", "batch.py", "pcready.py", "pcmove.py", "consolecopy_restore.py", "consolecopy.py",
-               "issue_triage.py", "issue_summary.py", "herask_run.py", "askdraft.py",
+               "issue_triage.py", "issue_summary.py", "issuemap_names.py", "herask_run.py", "askdraft.py",
                "claude-plugin/lib/permit.py", "claude-plugin/lib/wdtree.py")
 DOOR_SOCK = "door.sock"
 NOWHERE = "closed.sock"      # 격리 동안과 누구의 작업자인지 듣기 앞에 넘기는 자리. 아무도 안 만들어, 그 PC 의 프로그램이 붙으면 곧바로 끊긴다

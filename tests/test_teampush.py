@@ -3,13 +3,16 @@
 import datetime
 import json
 import os
+import time
 
 import pytest
 
+import batch
 import issue_file
 import issue_report
 import migrate
 import notify
+import phoneanswer
 import team_fixture
 import teamapi
 import teamapply
@@ -616,6 +619,19 @@ def _renumber(conn, fn, *args):
         f()
 
 
+def test_hold_survives_renumber(conn, monkeypatch):
+    """폰 알림에서 누른 답을 들고 있는 사이 결정이 서버 번호를 받는다 — 든 행이 새 번호로 가고 새 행에 저장한다(이슈 #20790)."""
+    monkeypatch.setattr(batch, "resume_on_decision", lambda conn, iid, **kw: ("", ""))
+    d1, due = _temp_decision(conn), time.time() + 10
+    _x(conn, "INSERT INTO app_answer(did, phone_id, opt, once, due, state, created) VALUES(?, 1, 2, 'once-0001', ?, 'hold', ?)",
+       d1, due, time.strftime(TS))
+    _renumber(conn, teampush.renumber_decision, TEAM, d1, _decision_data(301))
+    assert [r[0] for r in conn.execute("SELECT did FROM app_answer")] == [301]
+    assert phoneanswer.waiting(conn, 301) is True
+    assert phoneanswer.flush(now=due + 1) == 1
+    assert tracker.get_decision(conn, 301)["answer_opt"] == 2
+
+
 def test_renumber_log_decision_report_file(conn):
     lid = tracker.add_log(conn, TEAM, f"{tracker.DECISION_PREFIX} 고를 것")
     d1 = _temp_decision(conn, seq=1001, log_id=lid)
@@ -796,7 +812,7 @@ NOT_REFS = {
     "key_use.user_id", "login_session.user_id", "merge_flaky.mr_id", "merge_progress.mr_id",
     "merge_request.work_id", "merge_stage.mr_id", "merge_submission.work_id", "notification.user_id",
     "phone_ask.phone_id", "phone_file.phone_id", "phone_folder.phone_id", "phone_watch.phone_id",
-    "app_mark.phone_id", "notification_read.notification_id", "notification_read.user_id", "perm_ask.session_id", "project.app_id",
+    "app_answer.phone_id", "app_mark.phone_id", "notification_read.notification_id", "notification_read.user_id", "perm_ask.session_id", "project.app_id",
     "project_file.project_id", "project_milestone.project_id", "project_person.project_id",
     "project_rev.project_id", "repo.project_id", "search_click.user_id", "search_open.user_id",
     "search_query.user_id", "session_ctl.turn_prompt_id", "session_event.bg_id", "session_owner.executor_id",
@@ -841,7 +857,7 @@ def test_reference_columns_inventory(conn):
     assert teampush.RENUMBER_REFS == {"issue_decision.log_id", "issue_decision.carried_from",
                                       "issue_decision.carried_to", "human_todo.report_id",
                                       "issue_session_chat.fids", "issue_stage_log.ref", "launch_ask.did", "launch_ok.did", "secret_ask.did",
-                                      "settled.did", "settled.flip_did", "said_mark.did"}
+                                      "settled.did", "settled.flip_did", "said_mark.did", "app_answer.did"}
 
 
 # ── 커밋·다시 보내기·버리기 ───────────────────────────────────────────

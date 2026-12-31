@@ -443,3 +443,80 @@ def test_일_아님만_남긴_메모를_또_재정리하고_지워도_안_돌아
     assert _acts() == ["off", "into", "into", None]
     memos.handle_delete(LAST)
     assert _acts() == ["off", None, None, None]
+
+
+# ── 메모째 담은 이슈와 묶는 중 ──────────────────────────────────────────
+
+
+def test_whole_issue_covers_every_topic_that_comes_later(conn):
+    """글이 오기 전에 담은 이슈는 주제 제목을 모른다 — 나중에 온 주제가 모두 그 이슈다."""
+    meta = _memo(notes="", status="처리중")
+    iid = _issue(conn)
+    r = went.whole_row(MID, meta, iid)
+    assert (r["key"], r["title"], r["memo"], r["act"], r["issue"]) == (went.WHOLE, "", "폰 불편", "issue", iid)
+    assert went.whole_row(MID, {**meta, "thoughts": [RA]}, iid)["rids"] == [RA]
+    went.add([r])
+    assert _view().whole(MID)["id"] == iid and _view().whole(NEW) is None
+    _memo()
+    view = _view()
+    assert [view.of(MID, u)["issue"]["id"] for u in went.of_memo(MID)] == [iid] * 4
+    went.undo([memounits.uid(MID, u.key) for u in went.of_memo(MID)])              # 되돌리기로는 안 풀린다
+    assert _view().whole(MID)["id"] == iid
+    tracker.delete(conn, iid)
+    view = _view()
+    assert [view.of(MID, u) for u in went.of_memo(MID)] == [None] * 4 and view.whole(MID) is None
+
+
+def test_settle_moves_when_the_new_memo_was_filed_whole(conn):
+    _memo()
+    meta = _memo(NEW, notes="", status="처리중")
+    went.wait(NEW, [_row("into", into=NEW)])
+    went.add([went.whole_row(NEW, meta, _issue(conn))])
+    assert went.settle() == 1 and _saved()["wait"] == {}
+    assert _view().of(MID, went.of_memo(MID)[0])["into"] == NEW
+
+
+def test_waiting_names_the_new_memo_and_clears_after_settle():
+    _memo()
+    _memo(NEW, status="처리중")
+    first, second = went.of_memo(MID)[:2]
+    assert _view().waiting(MID, first) == ""
+    went.wait(NEW, [_row("into", into=NEW)])
+    view = _view()
+    assert (view.waiting(MID, first), view.waiting(MID, second), view.of(MID, first)) == (NEW, "", None)
+    _memo(LAST, status="처리중")
+    went.wait(LAST, [_row("into", into=LAST)])
+    assert _view().waiting(MID, first) == LAST                                    # 뒤의 것
+    _memo(LAST)
+    went.settle()
+    _memo(NEW)
+    went.settle()
+    assert _view().waiting(MID, first) == "" and _view().of(MID, first)["into"] == LAST
+
+
+def test_deleting_a_bundle_frees_topics_of_both_memos():
+    other = "20261230-093000-ef"
+    _memo()
+    _memo(other)
+    _memo(NEW, status="처리중")
+    went.wait(NEW, [_row("into", into=NEW), _row("into", mid=other, into=NEW)])
+    _memo(NEW)
+    assert went.settle() == 2 and _acts()[0] == _acts(other)[0] == "into"
+    memos.handle_delete(NEW)
+    assert _acts() == _acts(other) == [None] * 4 and _into_saved() == []
+
+
+def test_bundle_redone_keeps_topics_away():
+    """묶은 메모를 다시 정리한 것이 남아 있으면 그 생각은 거기 서 있다."""
+    _redone()
+    _memo(LAST, redo_of=NEW)
+    memos.handle_delete(NEW)
+    assert _acts() == ["off", "into", "into", None]
+    memos.handle_delete(LAST)
+    assert _acts() == ["off", None, None, None]
+
+
+def test_bundle_is_not_a_redo():
+    """묶음은 앞 메모의 일부만 읽는다 — 재정리로 치면 안 읽은 주제까지 「다른 데 서 있다」가 된다."""
+    _redone()
+    assert went._redone({MID}) == set()

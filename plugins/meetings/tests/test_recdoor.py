@@ -15,6 +15,7 @@ import pytest
 import appdoor
 import apprec
 import config
+import join
 import meetings
 import memos
 import recdoor
@@ -429,6 +430,25 @@ def test_console_killed_between_document_and_record(launched, monkeypatch):
     assert [apprec.load(rid)["doc"]] == _docs() == launched
 
 
+@pytest.mark.parametrize("marks, again", [({"run": {"label": "tidy-1", "rc": 0}}, False), ({"wait": 0}, False), ({"wait": -1000}, True)],
+                         ids=["발사가 적혔다", "방금 띄우러 갔다", "띄우다 죽었다"])
+def test_again_does_not_launch_what_the_five_minute_job_launched(launched, monkeypatch, marks, again):
+    """`done` 저장이 져 푼 녹음은 5분 일(`join.pay`)이 정리를 띄운다 — 그 사이의 「다시」가 또 띄우면 세션이 둘이다. `wait` 은 지금에서의 초다."""
+    rid = _received()
+    with monkeypatch.context() as m:
+        def killed(rec, now=None):
+            raise KeyboardInterrupt if rec["state"] == "done" else AssertionError
+        m.setattr(apprec, "_save", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _text(rid)
+    mid = _docs()[0].partition("/")[2]
+    if "wait" in marks:
+        marks = {"wait": int(time.time()) + marks["wait"]}
+    meetings._write_meta(mid, {**meetings.load_meta(mid), **marks})
+    _text(rid)
+    assert launched == ([f"meetings/{mid}"] if again else [])
+
+
 @pytest.mark.parametrize("sent", [0, 10], ids=["아직 0", "받는 중"])
 def test_new_clears_its_half_received_recording_when_the_document_is_there(sent):
     """받다 멈춘 사이 Syncthing 이 글을 만들었다. 폰은 그 글을 답으로 받고 더 보내지 않으니 받던 것을 치운다."""
@@ -745,6 +765,38 @@ def test_convert_refuses_while_running(monkeypatch):
         assert (e.value.code, e.value.word) == (409, "busy")
     assert _docs() == [doc]
 
+
+def test_the_app_opens_the_joined_meeting():
+    rid, doc = _app_doc()
+    part = doc.partition("/")[2]
+    other = meetings.create_meeting("00:00\n둘째\n", "통화", "audio")
+    joined = join.make([part, other], launch=False)
+    assert recdoor._url(doc) == f"/meetings/{joined}" == recdoor.item(apprec.load(rid))["url"]
+    join.undo(joined)
+    assert recdoor._url(doc) == f"/{doc}"
+
+
+def test_a_joined_or_hidden_meeting_never_becomes_a_memo(launched):
+    rid, doc = _app_doc()
+    part = doc.partition("/")[2]
+    other = meetings.create_meeting("00:00\n둘째\n", "통화", "audio")
+    _set_meta(f"meetings/{other}", status="완료")
+    joined = join.make([part, other], launch=False)
+    _set_meta(f"meetings/{joined}", status="완료")
+
+    def refuse(target, word):
+        before = _docs()
+        with pytest.raises(apprec.Refused) as e:
+            recdoor.convert(f"meetings/{target}", "memo")
+        assert e.value.code == 409 and word in e.value.message and _docs() == before
+
+    refuse(part, "들어 있")             # 앱 경로는 화면 어댑터를 안 거친다
+    refuse(joined, "되돌리기")          # 바꾸면 `handle_delete` 가 나뉜 원본까지 지운다
+    code, obj = recdoor.Door.call("kind", {"id": rid, "kind": "memo"}, {}, "phone-1")     # 폰 앱이 보이는 글이다
+    assert code == 409 and "들어 있" in obj["message"]
+    join.undo(joined)
+    refuse(joined, "되돌린")
+    assert recdoor.convert(doc, "memo").startswith("memos/")      # 되돌린 나뉜 회의록은 보통 회의록이다
 
 def test_convert_failed_run_is_allowed(monkeypatch):
     _rid, doc = _app_doc()
@@ -1390,5 +1442,5 @@ def test_a_copy_console_does_not_reach_the_live_recordings(tmp_path):
     want = [str(d) for d in dirs.values()]
     assert child(_COPY, *rids, **extra) == want and files() == before
     pytest.importorskip("numpy")                # 수거기 모듈이 싣는다
-    code = "import apprec; from spk import audio_ingest as ai; print(apprec.root(), ai.INBOX_DIR, ai.QUICK_DIR, ai.identify.AUDIO_DIRS[1])"
+    code = "import apprec; from spk import audio_ingest as ai; print(apprec.root(), ai.INBOX_DIR, ai.QUICK_DIR, ai.audiofind.AUDIO_DIRS[1])"
     assert child(code, path=(os.path.join(top, "plugins", "meetings"),), **extra) == want + want[1:2]

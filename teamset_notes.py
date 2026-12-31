@@ -248,6 +248,7 @@ ASK = {
 
 # 확인 없이 거는 핵심 칸 — 화면 모양·개인 취향이라 팀 전체의 일이 아니다. `desk.code_open`·`desk.link_open`·`nav.retap`·`nav.find`·`fab.*` 도 화면 모양이다.
 PLAIN = frozenset((
+    "app.answer",
     "ask.draft_effort",
     "ask.draft_model",
     "brief.effort",
@@ -266,6 +267,7 @@ PLAIN = frozenset((
     "desk.window",
     "fab.breath",
     "fab.load",
+    "fab.pcs",
     "fab.users",
     "here.chip",
     "here.effort",
@@ -283,6 +285,7 @@ PLAIN = frozenset((
     "issues.open_in",
     "around.entry_min",
     "river.big_min",
+    "map.place_min",
     "issues.pulse_quiet_min",
     "issues.row_title_lines",
     "launch.ctx_max",

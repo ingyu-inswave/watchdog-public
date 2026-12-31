@@ -1,6 +1,6 @@
 /* 현황 성능 탭 그리기(이슈 #20163) — `perf_view.render_page` 가 인라인으로 싣는다. 쪽은 뼈대(`[data-perf]`)뿐이고 값은
    `data-src`(`/infra/perf/data`)의 JSON 으로 `data-tick`(5000ms)마다 받아 판 다섯(CPU · 메모리·swap · 프로세스 · 디스크 · 네트워크)을
-   그린다. 그림 계약은 시안 3회차 `specs/2026-12-09-perf-tab-20163-mockups/`(`tools/perf.js` 의 판 함수들을 JSON 꼴에 맞춰 옮겼다).
+   그린다. GPU 가 있는 PC 면 메모리 다음에 GPU 판이 하나 더 선다(이슈 #20864). 그림 계약은 시안 3회차 `specs/2026-12-09-perf-tab-20163-mockups/`(`tools/perf.js` 의 판 함수들을 JSON 꼴에 맞춰 옮겼다).
 
    - 맨 위는 등록 PC 줄이다(이슈 #20559, 시안 `specs/2026-12-19-pc-perf-20559-mockups/`) — 「전체」 한 줄과 PC 마다 한 줄, 줄을 누르면 아래 판이 그 PC 것이 된다.
      고른 이름은 주소 `?pc=` 에만 남기고 물을 때 `&pc=` 로 싣는다. 누르면 줄의 고름 표시만 바로 바뀌고 판은 그 PC 의 답이 올 때 바뀐다 —
@@ -251,6 +251,29 @@ function pcTable(o) {
   return '<section class="pcl' + (o.stale ? ' stale' : '') + '" id="pcs" aria-label="PC 부하">' + tot + '<div data-rows>' + rows + '</div></section>';
 }
 
+/* GPU 한 장(이슈 #20864)의 머리 줄 — 여러 장이면 `no`(1부터)를 붙인다. 같은 이름이 둘일 수 있고, 프로세스 줄이 이 번호로 카드를 가리킨다. PCI 주소는 풍선에만 둔다. 못 읽은 칸만 「—」이고, 온도는 없으면 뺀다.
+   사용률 100% 나 가득 찬 메모리는 일을 시킨 GPU 의 보통 모습이라 주의색을 안 쓴다 */
+function gpuHead(c, no) {
+  var pc = c.used != null && c.total ? Math.max(0, Math.min(100, c.used * 100 / c.total)) : null, dead = c.asleep || c.why;
+  return '<div class="l1"><span>' + (no ? '<span class="mut num" title="' + esc(c.id) + '">GPU ' + no + '</span> ' : '') + '<b>' + esc(c.name) + '</b></span>'
+    + (dead ? '' : '<span class="end num"><span><span class="mut s12">사용률</span> <b>' + pr0(c.util) + '</b></span>'
+      + '<span class="gmem"><span class="mut s12">메모리</span> <i class="gm"><i style="width:' + (pc == null ? 0 : pc.toFixed(0)) + '%"></i></i> <b>' + size(c.used) + '</b> <span class="mut s12">/ ' + size(c.total) + '</span></span>'
+      + (c.temp == null ? '' : '<span><span class="mut s12">온도</span> <b>' + Math.round(c.temp) + '°</b></span>') + '</span>') + '</div>'
+    + (c.why ? '<p class="note">' + icon('warning') + '<span>GPU 는 있는데 값을 못 읽었다 — ' + esc(c.why) + '</span></p>'
+      : c.asleep ? '<p class="note">' + icon('info') + '<span>쉬는 중이다 — 재면 깨어나 전기를 써서 값을 안 읽는다</span></p>' : '');
+}
+/* GPU 를 쓰는 프로세스 — 메모리 큰 순 다섯. 목록을 못 읽었으면 까닭을 말하고, 안 받았거나 비었으면 아무것도 안 그린다 */
+function gpuApps(g) {
+  var many = g.cards.length > 1, no = {};
+  g.cards.forEach(function (c, i) { no[c.id] = i + 1; });
+  if (g.apps_why) return '<p class="note">' + icon('warning') + '<span>GPU 를 쓰는 프로세스 목록을 못 읽었다 — ' + esc(g.apps_why) + '</span></p>';
+  if (!g.apps || !g.apps.length) return '';
+  return '<div class="gapps"><h3>GPU 를 쓰는 프로세스 <span class="mut s12">계산(CUDA)에 쓰는 것만</span></h3>' + g.apps.map(function (a) {
+    return '<div class="ga"><span class="num mut">' + esc(a.pid) + '</span><code title="' + esc(a.name) + '">' + esc(a.name) + '</code>'
+      + (many ? '<span class="mut num gn">' + (no[a.gpu] ? 'GPU ' + no[a.gpu] : '') + '</span>' : '') + '<span class="num gz">' + size(a.mem) + '</span></div>';
+  }).join('') + (g.apps_more ? '<div class="mut s12">외 ' + g.apps_more + '개</div>' : '') + '</div>';
+}
+
 /* 늦게 온 옛 답을 버리는 문 — `next()` 가 번호를 주고, 그 뒤 새 번호가 나오면 앞 번호의 답은 `live` 가 거짓이다 */
 function gate() {
   var n = 0;
@@ -265,7 +288,7 @@ function shownName(want, j) {
 
 window.wdPerf = {pure: {size: size, rate: rate, core1: core1, pname: pname, cmdHtml: cmdHtml, dots: dots, grid: grid, psiOver: psiOver,
                         memParts: memParts, swapLine: swapLine, sortRows: sortRows, topoText: topoText, issueId: issueId, topUsers: topUsers, nextView: nextView, issueHref: issueHref,
-                        spark: spark, stateWord: stateWord, runText: runText, total: total, pcTable: pcTable, gate: gate, shownName: shownName}};
+                        spark: spark, stateWord: stateWord, runText: runText, total: total, pcTable: pcTable, gate: gate, shownName: shownName, gpuHead: gpuHead, gpuApps: gpuApps}};
 if (typeof document === 'undefined') return;
 
 /* ── 화면 ── */
@@ -397,6 +420,21 @@ function memPanel() {
     + '<div class="mg">' + graph('mem', m.hist, {rows: phone() ? 10 : 14, vmax: m.total, cls: 'br', top: size(m.total)}, '메모리 사용', function (v) { return size(v); }) + '</div>'
     + '<div class="swh" id="swap"><h3>swap</h3>' + swh + '</div>'
     + (devs ? '<div class="swcols">' + devs + '</div>' : '');
+}
+
+/* GPU 판 — GPU 가 없는 PC 에서는 서지 않는다(빈 판도 「없음」도 안 그린다). 그래프는 이 화면을 볼 때만 쌓인다 */
+function gpuPanel(g) {
+  var many = g.cards.length > 1;
+  return '<div class="ph"><h2 id="h-gpu">GPU' + who() + '</h2><span class="meta">' + (many ? g.cards.length + '장 · ' : '') + '이 화면을 보는 동안만 잰다</span></div>'
+    + '<div class="gpus">' + g.cards.map(function (c, i) {
+      return '<div class="lr">' + gpuHead(c, many ? i + 1 : 0) + (c.asleep || c.why ? '' : graph('gpu' + i, c.hist, {rows: phone() ? 10 : 14, top: '100%', axis: !many},
+        (many ? 'GPU ' + (i + 1) + ' ' : '') + c.name + ' 사용률', pr0)) + '</div>';
+    }).join('') + '</div>' + gpuApps(g);
+}
+function drawGpu() {
+  var g = D.gpu && D.gpu.cards && D.gpu.cards.length ? D.gpu : null;
+  part('#gpu', g ? gpuPanel(g) : '');
+  root.querySelector('#gpu').hidden = !g;
 }
 
 function diskPanel() {
@@ -561,6 +599,7 @@ function drawOdd(p, rowsToo) {
     part('#net', D.net && D.net.length ? netPanel() : '');
     root.querySelector('#net').hidden = !(D.net && D.net.length);
   } else root.querySelector('#net').hidden = true;
+  drawGpu();
   part('.pf-foot', esc(foot()));
   D = keepD;
 }
@@ -568,6 +607,7 @@ function drawOdd(p, rowsToo) {
 function build() {
   root.innerHTML = '<div class="pf-top"></div><div class="pf-body"><div class="pf-down"></div>'
     + '<div class="pf-r1"><section class="pn" id="cpu" aria-labelledby="h-cpu"></section><section class="pn" id="mem" aria-labelledby="h-mem"></section></div>'
+    + '<section class="pn" id="gpu" aria-labelledby="h-gpu" hidden></section>'
     + '<div class="pf-r2"><section class="pn" id="procs" aria-labelledby="h-procs"></section>'
     + '<div class="pf-side"><section class="pn" id="disk" aria-labelledby="h-disk"></section><section class="pn" id="net" aria-labelledby="h-net"></section></div></div></div>'
     + '<p class="pf-foot"></p>';
@@ -597,6 +637,7 @@ function draw(rowsToo) {
     if (noProcs()) part('#procs', remoteRuns(sp)); else if (rowsToo) part('#procs', procPanel());
     part('#disk', diskPanel());
     part('#net', netPanel());
+    drawGpu();
     part('.pf-foot', esc(foot()));
   }
   tabs();

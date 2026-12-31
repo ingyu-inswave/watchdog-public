@@ -213,6 +213,8 @@ def test_shell_served_on_stage_marker():
     assert "#sg-step[hidden]{display:none}" in ui.STAGE_CSS and "body.stage-shell.sg-h #sg-step{top:calc(56px + var(--ls,0px))}" in ui.STAGE_CSS
     css = ui.STAGE_CSS
     assert "#sg-head .sg-more[hidden]{display:none}" in css and "body.stage-shell.sg-m #sg-head{padding-right:52px}" in css
+    # 둘째 줄이 빈 머리는 제목이 가운데 선다 — 빈 줄은 칸에서 빠져 제목이 줄의 위에 붙었다(이슈 #20806)
+    assert "#sg-head:has(.sg-s:empty) .sg-t{grid-row:1 / span 2;align-self:center}" in css and "#sg-head .sg-s:empty{display:none}" in css
     assert "body.stage #sessionchat.talk>.tk-menu[data-at=top]{top:8px" in css
     # 화면 몸통·화면 머리·셸 번들은 없다 — 화면은 칸 iframe 이 `wdstage=1` 로 싣는다
     for mark in ('class="top"', "tl-row", ui.SHEET_JS_URL, ui.STAGESLOT_JS_URL, ui.STAGEBOOT_URL, ui.DESK_JS_URL,

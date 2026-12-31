@@ -495,7 +495,8 @@ def names(conn):
         notes = None
     n = collections.Counter(book.of("meeting", m["id"], m["text"]).customer_id for m in notes or ())
     at = {m["id"]: m["at"] for m in notes or ()}
-    meetings = {cid: [{"key": d["key"], "title": d["title"], "at": at.get(d["key"], "")} for d in rows if d["kind"] == "meeting"]
+    inside = {p for m in notes or () for p in m["parts"]}       # 합친 회의록이 뺀 표시를 이어받아 저만 서면 된다
+    meetings = {cid: [{"key": d["key"], "title": d["title"], "at": at.get(d["key"], "")} for d in rows if d["kind"] == "meeting" and d["key"] not in inside]
                 for cid, rows in gone.items()}
     return [{**c, "n": None if notes is None else n[c["id"]], "dropped": meetings.get(c["id"], [])} for c in book.all()]
 

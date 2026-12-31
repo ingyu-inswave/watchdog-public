@@ -13,6 +13,9 @@
 .mt-rec .meta{margin-top:4px;word-break:keep-all}
 .mt-rec .row-name{overflow-wrap:anywhere}
 .mt-rec .row form{flex:none;margin:0}
+/* 「다시」와 「지우기」는 테두리를 벗긴다 — 이어진 녹음을 묻는 줄이 먼저 읽힌다(이슈 #20811 판단 12). 지우기 전에 묻는 창은 그대로다 */
+.mt-rec .row .btn.sm{border-color:transparent;background:none}
+.mt-rec .row .btn.sm:hover{background:var(--surface-2)}
 .mt-cmd{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
 .mt-cmd code{flex:1 1 240px;min-width:0;overflow-wrap:anywhere}
 
@@ -59,6 +62,54 @@
 @media (max-width:1179px) and (pointer:coarse){body:not(.nochrome) .mt-list:not(.mt-press) .mt-ok{display:none}}
 @media (min-width:1180px) and (pointer:fine){.mt-row{min-height:48px;padding:4px 16px}}
 
+/* ── 고르는 동안 ── 골라서 합치기(이슈 #20811, `join_pick.py`·`web/join.js`). 뿌리에 `jp-pick` 이 붙은 동안만 상태 아이콘 자리가 체크 칸이 되고
+   꼬리가 시작과 길이로 바뀐다. 행 전체가 누르는 자리라 행 안의 단추와 밀기, 끝 화살표, 권하는 줄, 받은 녹음 카드는 비킨다 */
+.mt-bar>.btn.sm.jp-btn{flex:none;width:auto;min-height:32px;margin-left:8px;padding:4px 12px;border:1px solid transparent;border-radius:8px;background:none;color:var(--text);
+  font-size:calc(14px * var(--uz, 1));font-weight:400}
+.mt-bar>.btn.sm.jp-btn[aria-pressed=true]{border-color:var(--control-border);background:var(--surface-2)}
+@media (hover:hover){.mt-bar>.btn.sm.jp-btn:hover{background:var(--surface-2)}}
+.mt-bar>.jp-btn~.mt-up{margin-left:0}
+@media (pointer:coarse){.mt-bar>.btn.sm.jp-btn{min-height:44px}}
+@media (max-width:1179px) and (pointer:coarse){body:not(.nochrome) .jp-btn{display:none}}
+.jp-t{display:none}
+.jp-pick .mt-row .rp-tail{display:none}
+.jp-pick .mt-row .rp-tail.jp-t{display:block;font-variant-numeric:tabular-nums}
+.jp-pick :is(.mt-rec,.jn-top,.mt-ok),.jp-pick .mt-row>.rp-cue{display:none}
+.jp-pick .mt-row>.rp-txt{cursor:pointer}
+.jp-pick .mt-row>.rp-ic>*{display:none}
+.jp-pick .mt-row>.rp-ic::before{content:"";box-sizing:border-box;width:calc(20px * var(--uz, 1));height:calc(20px * var(--uz, 1));border:2px solid var(--control-border);border-radius:4px;
+  font-family:'Material Symbols Rounded';font-size:calc(16px * var(--uz, 1));line-height:1;text-align:center;font-variation-settings:'FILL' 0,'wght' 600,'GRAD' 0,'opsz' 20;-webkit-font-smoothing:antialiased}
+.jp-pick .jp-y>.rp-ic::before{content:"check";border-color:var(--accent);background:var(--accent);color:var(--accent-ink)}
+.jp-pick .mt-row.jp-y{background:var(--sel-bg)}
+.jp-pick .jp-y .rp-tail,.jp-pick .jp-y .rp-tail>*{color:var(--text)}
+.jp-pick .jp-n>.rp-ic::before{visibility:hidden}
+.jp-pick .jp-n>.rp-txt{cursor:default}
+.jp-pick .jp-n .rp-t{color:var(--muted);font-weight:400}
+.jp-pick .mt-row{scroll-margin-bottom:calc(96px * var(--uz, 1))}       /* 고른 것 줄 뒤에 안 숨게 */
+.jp-bar{position:sticky;bottom:16px;z-index:20;display:flex;align-items:center;gap:8px;margin-top:16px;padding:12px 16px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);box-shadow:0 4px 16px color-mix(in srgb,var(--text) 12%,transparent)}
+.jp-bar[hidden]{display:none}
+.jp-w{flex:1;min-width:0;padding:0 4px;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all}
+.jp-w>*{display:block}
+.jp-w>b{font-weight:600}
+.jp-w>span{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.jp-bad .jp-w>span{color:var(--warn)}
+.jp-bar>.btn{flex:none;width:auto;min-height:32px;padding:4px 12px;border:1px solid transparent;border-radius:8px;font-size:calc(14px * var(--uz, 1))}
+.jp-bar>.btn.jp-stop{background:none;color:var(--muted);font-weight:400}
+.jp-bar>.btn.jp-go{padding:4px 16px;font-weight:600}
+.jp-bar>.jp-go[aria-disabled]{border-color:var(--control-border);background:var(--surface-2);color:var(--muted);cursor:default}
+@media (hover:hover){.jp-bar>.btn.jp-stop:hover{background:var(--surface-2)}}
+@media (pointer:coarse){.jp-bar>.btn{min-height:44px}.jp-bar>.btn.jp-go{min-height:48px}}
+/* 하단 줄이 서는 폭(마우스를 쓰는 좁은 창도)에서는 그 자리를 빌린다 — 틀이라 보기 설정의 글자 크기를 안 따른다 */
+@media (max-width:1179px){
+  .jp-bar{--uz:1;position:fixed;left:0;right:0;bottom:0;z-index:41;margin:0;padding:8px 8px calc(8px + var(--sab));border-width:1px 0 0;border-radius:0;
+    box-shadow:0 -4px 16px color-mix(in srgb,var(--text) 12%,transparent);animation:jp-in var(--t-med) var(--ease-in)}
+  .jp-pick body{padding-bottom:calc(84px + var(--sab))}
+  .jp-pick :is(.fab,.fabtog,.secbtn),.jp-pick body>nav{display:none}
+}
+@keyframes jp-in{from{transform:translateY(100%)}}
+@media (prefers-reduced-motion:reduce){.jp-bar{animation:none}}
+
 /* ── 한 건: 머리 ── 제목은 여러 줄, 꼬리는 넘치면 줄을 바꾼다. 단추는 지금 할 일 하나다 */
 .mt-head,.mt-head~.card,.mt-two>.card{border-radius:8px;box-shadow:none}
 .mt-head{display:flex;align-items:center;gap:16px;margin-bottom:16px;padding:12px 16px}
@@ -102,10 +153,10 @@
 details.mt-tools>summary{min-height:48px;padding:0 16px;gap:12px;font-size:calc(14px * var(--uz, 1));font-weight:400;color:var(--muted)}
 details.mt-tools>summary::after{order:-1;margin:0;width:calc(20px * var(--uz, 1));font-size:calc(20px * var(--uz, 1))}
 .mt-tool{margin:0;border-top:1px solid var(--border);scroll-margin-top:8px}
-details.mt-tool>summary,.mt-tool>button,.mt-note{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:48px;padding:8px 16px;
-  border:0;background:none;color:var(--text);font-size:calc(14px * var(--uz, 1));font-weight:400;line-height:1.5;text-align:left;cursor:pointer}
+details.mt-tool>summary,.mt-tool>:is(button,a),.mt-note{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:48px;padding:8px 16px;
+  border:0;background:none;color:var(--text);font-size:calc(14px * var(--uz, 1));font-weight:400;line-height:1.5;text-align:left;text-decoration:none;cursor:pointer}
 .mt-note{border-top:1px solid var(--border);color:var(--muted);cursor:default}
-.mt-tool>summary>.msr,.mt-tool>button>.msr,.mt-note>.msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+.mt-tool>summary>.msr,.mt-tool>:is(button,a)>.msr,.mt-note>.msr{flex:none;font-size:calc(20px * var(--uz, 1))}
 .mt-tool>summary>span:last-child{flex:1;min-width:0}
 .mt-tool.mt-del>button{color:var(--danger)}
 .mt-tool .ts{border-bottom:0}
@@ -117,8 +168,8 @@ details.mt-tool>summary,.mt-tool>button,.mt-note{display:flex;align-items:center
 .mt-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
 .mt-line input[type=text]{flex:1;min-width:0;margin:0}
 .mt-line>.kp-line{flex:0 0 100%;margin:0}      /* 되살린 줄은 제 줄에 — 옆에 서면 폰에서 칸이 한 글자 폭이 된다 */
-@media (hover:hover){.mt-tools>summary:hover,.mt-tool>summary:hover,.mt-tool>button:hover{background:var(--surface-2)}}
-.mt-tools summary:focus-visible,.mt-tool>button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media (hover:hover){.mt-tools>summary:hover,.mt-tool>summary:hover,.mt-tool>:is(button,a):hover{background:var(--surface-2)}}
+.mt-tools summary:focus-visible,.mt-tool>:is(button,a):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .mt-raw{padding:0 16px}
 details.mt-raw>summary{min-height:48px;padding:0;font-size:calc(14px * var(--uz, 1));font-weight:400;color:var(--muted)}
 .mt-raw>.meta{margin:0 0 8px}
@@ -127,6 +178,6 @@ details.mt-raw>summary{min-height:48px;padding:0;font-size:calc(14px * var(--uz,
   .mt-tail a{display:inline-block;padding:14px 8px;margin:-14px -8px}
   .mt-pc{display:none}
   .mt-seen:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:12px 0 8px}
-  details.mt-tool>summary,.mt-tool>button,.mt-note{min-height:56px}
+  details.mt-tool>summary,.mt-tool>:is(button,a),.mt-note{min-height:56px}
   .mt-in{padding-left:16px}
 }

@@ -49,7 +49,7 @@ class Box:
         self.rows = tuple(rows)
         self.at = at
         self.read = []
-        self.asked = 0
+        self.asked = self.gpu_asked = 0
 
     def view(self):
         return self.v
@@ -63,6 +63,9 @@ class Box:
 
     def procs_wanted(self):
         self.asked += 1
+
+    def gpu_wanted(self):
+        self.gpu_asked += 1
 
 
 ROWS = (P(10, 1, "java", 30.0, 3 * GB), P(11, 1, "tmux", 20.0, GB), P(12, 1, "java", 5.0, 5 * GB))
@@ -79,7 +82,7 @@ def _reply(box=None, query=None, *, bad=None, now=AT + 1):
 
 def test_reply_shape_has_every_top_key():
     got = _reply(bad=1)
-    assert set(got) == {"at", "state", "t", "limits", "checks_bad", "cpu", "psi", "wait", "mem", "swap", "disks", "net", "procs",
+    assert set(got) == {"at", "state", "t", "limits", "checks_bad", "cpu", "psi", "wait", "mem", "swap", "disks", "net", "gpu", "procs",
                         "pc", "now", "lost", "pcs"}
     assert got["pc"] == got["pcs"][0]["name"] and got["now"] == AT + 1
     assert got["state"] == "ok" and got["checks_bad"] == 1 and got["t"] == [AT - 15, AT - 10, AT - 5, AT]
@@ -602,6 +605,28 @@ def test_setting_off_hides_processes_without_asking(box, pool):
     assert s.watched == [("lg", False)] and far.read == []
     assert got["procs"]["state"] == "hidden" and got["procs"]["rows"] == [] and got["procs"]["count"] == 0
     assert _ask()["procs"]["state"] == "ready"                  # 이 머신의 표는 그대로다
+
+
+GPU = {"cards": [{"id": "0000:01:00.0", "name": "NVIDIA RTX", "util": 40.0, "why": "", "hist": [40.0]}],
+       "apps": [{"pid": 7, "gpu": "0000:01:00.0", "mem": GB, "name": "python3"}], "apps_more": 2, "apps_why": "느리다"}
+
+
+def test_gpu_follows_the_picked_pc(box, pool):
+    """GPU 가 없는 이 머신은 None 이고, 고른 PC 만 묻는다."""
+    pool([HERE, _far("lg")], lg=FarBox(ROWS, _view(gpu=GPU)))
+    assert _ask("lg")["gpu"] == GPU and box.gpu_asked == 0
+    assert _ask()["gpu"] is None and box.gpu_asked == 1
+
+
+def test_setting_off_hides_the_gpu_processes_too(box, pool):
+    pool([HERE, _far("lg")], procs="off", lg=FarBox(ROWS, _view(gpu=GPU)))
+    got = _ask("lg")["gpu"]
+    assert got["cards"] == GPU["cards"] and got["apps"] is None and got["apps_more"] == 0
+
+
+def test_an_unreached_pc_has_no_gpu_value(box, pool):
+    pool([HERE, _far("lg", kind="conn")], lg=FarBox(ROWS, _view(gpu=GPU)))
+    assert _ask("lg")["gpu"] is None
 
 
 def test_remote_table_waits_as_measuring(box, pool):

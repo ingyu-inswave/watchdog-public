@@ -64,7 +64,7 @@ PERSON_KEYS = (
     "talk.sync", "talk.sync_mb",                              # 쓰던 글을 기기 사이에 잇기(#20783)
     "nav.retap",                                              # 켜진 하단 탭을 다시 누르면(#20564)
     "nav.find",                                               # 하단 「검색」 칸을 누르면(#20619)
-    "fab.load", "fab.breath", "fab.users",                    # 폰의 부하(#20679·#20769)
+    "fab.load", "fab.pcs", "fab.breath", "fab.users",         # 폰의 부하(#20679·#20769·#20848)
     "launch.pace", "launch.pace_room",                      # 처리량 단계·자동 높임 문턱(#20511)
     "here.chip", "here.model", "here.effort", "here.scope", "here.web", "here.keep",   # 여기서 묻기(#20628)
 )

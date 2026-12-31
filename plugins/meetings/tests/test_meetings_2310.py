@@ -308,7 +308,7 @@ def test_left_swipe_submits_the_row_form():
       console.log(JSON.stringify({bound: bound, right: window.f(set, 'r'), a: [a.label, a.icon], b: [b.label, b.icon], sent: sent,
         kept: kept, back: set.style || ''}));
     """)
-    assert got["bound"] == [["[data-wd-meets]", ".mt-row[data-swipe-l]"]]
+    assert got["bound"] == [["html:not(.jp-pick) [data-wd-meets]", ".mt-row[data-swipe-l]"]]      # 합칠 것을 고르는 동안에는 쉰다(이슈 #20811)
     assert got["right"] is None and got["a"] == ["확인함으로", "check_circle"] and got["b"] == ["확인 해제", "visibility"]
     assert got["sent"] == ["set form.mt-ok", "clear form.mt-ok"]
     assert got["kept"] == "transform" and got["back"] == ""                        # 뒤로 가기로 되살아나면 밀린 행이 제자리다

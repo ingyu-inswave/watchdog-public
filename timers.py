@@ -308,7 +308,8 @@ def _collect(ents, run):
 
     칸의 화면 몫(화면 결정서 T10·T11): `result`·`status`·`svc`(서비스 ActiveState)는 실패 꼬리와 펼친 칸의 raw 세 값,
     `exit_at`·`start_at` 은 서비스가 마지막으로 끝난·시작한 때(epoch), `persistent` 는 꺼진 동안 놓친 몫을 켜자마자 도나,
-    `boot` 는 UnitFileState(부팅 뒤 켜지나), `mono` 는 달력 일정 없이 「n분마다」로만 도는 단조 타이머다(다음 시각 대신 주기를 쓴다)."""
+    `boot` 는 UnitFileState(부팅 뒤 켜지나), `mono` 는 달력 일정 없이 「n분마다」로만 도는 단조 타이머다(다음 시각 대신 주기를 쓴다). `says` 는 실패에 덧붙일 한 마디다(`_says`,
+    없으면 칸도 없다)."""
     cells, fails = {}, []
     for system in (False, True):
         part = [e["unit"] for e in ents if (e["kind"] == "system") == system]
@@ -334,7 +335,24 @@ def _collect(ents, run):
                         "start_at": ts_to_s(_first(s, "ExecMainStartTimestamp")),
                         "persistent": _first(t, "Persistent") == "yes", "boot": _first(t, "UnitFileState") or "",
                         "mono": bool(mono) and not cal}
+            says = _says(u, cells[u])
+            if says:
+                cells[u]["says"] = says
     return cells, " · ".join(dict.fromkeys(fails))
+
+
+def start_at(unit, run=None):
+    """허용 목록의 맨 이름 → 그 서비스가 마지막으로 시작한 때(epoch). 못 읽으면 None."""
+    return ts_to_s(_first(snapshot_all([unit], run=run)[unit]["service"], "ExecMainStartTimestamp"))
+
+
+def _says(unit, cell):
+    """실패한 타이머에 덧붙일 한 마디 — 지금은 백업 하나다(이슈 #20872). 실패는 다 같은 빨강이라, 스냅샷을 못 뜬 밤과 떠 놓고
+    진 밤이 안 갈렸다. 화면은 이 값을 캐시에서 읽을 뿐 백업 디스크를 안 만진다."""
+    if unit != "backup-state" or cell["state"] != "fail":
+        return ""
+    import state_backup  # 함수 안에서 싣는다 — 실패한 때만 쓴다
+    return state_backup.run_word(cell["start_at"])
 
 
 # ── 파일 ─────────────────────────────────────────────────────────────────

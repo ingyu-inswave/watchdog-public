@@ -2,7 +2,7 @@
 
 폰에서 녹음만 하면 회의록이 생기게 하는 트랙(2026-08-11 사용자 결정 — 삼성 STT
 추출·공유 수작업 제거가 목적). 폰의 녹음 폴더 둘은 Syncthing 이 타워 로컬 폴더
-(`identify.REC_FOLDERS`)와 **양방향**으로 맞춰 둔다(이슈 #20518 — 옛 ssh·scp 길은 걷었다).
+(`audiofind.REC_FOLDERS`)와 **양방향**으로 맞춰 둔다(이슈 #20518 — 옛 ssh·scp 길은 걷었다).
 systemd timer 가 주기 호출:
   받는 폴더 목록 → 후보 판정 → inbox 로 복사 → turbo 전사(transcribe.py)
   → 관제소 /meetings/upload POST → 기존 파이프라인 → 타워 사본 이름에 ✅(`mark_done`).
@@ -33,11 +33,12 @@ import urllib.parse
 import urllib.request
 
 import apprec
-from spk import identify
+import audiofind
+import joinfile
 
 # 업로드할 관제소 주소 — 관제소 config 의 `OPS_SVC_BASE`(site.toml `[console] url`, 이슈 #1051).
-CONSOLE = os.environ.get("SPK_CONSOLE") or identify._wd_config().OPS_SVC_BASE
-_WD_HOME = identify.WD_HOME   # 관제소 상태 뿌리(이슈 #20204) — identify 가 정한다
+CONSOLE = os.environ.get("SPK_CONSOLE") or audiofind._wd_config().OPS_SVC_BASE
+_WD_HOME = audiofind.WD_HOME   # 관제소 상태 뿌리(이슈 #20204) — audiofind 가 정한다
 # 이 벌이 받은 앱 녹음만 본다(venv 에는 wdhome 이 없어 `apprec.root` 와 같은 차례를 여기서 밟는다)
 apprec.ROOT = os.environ.get("WATCHDOG_APP_REC_DIR") or os.path.join(_WD_HOME, "app-rec")
 TOKEN_FILE = os.path.join(_WD_HOME, "token")
@@ -87,7 +88,7 @@ MEMO_KEYWORD = os.environ.get("SPK_MEMO_KEYWORD", "메모")
 # 우선순위: env `SPK_AUDIO_RETENTION_DAYS` > site.toml `[plugins.meetings] audio_retention_days` > 7.
 def _retention_days(default=7.0):
     raw = (os.environ.get("SPK_AUDIO_RETENTION_DAYS")
-           or identify._wd_config().sitecfg.section("meetings").get("audio_retention_days"))
+           or audiofind._wd_config().sitecfg.section("meetings").get("audio_retention_days"))
     if raw is None or raw == "":
         return default
     try:
@@ -102,7 +103,7 @@ MEETINGS_DIR = os.environ.get("WATCHDOG_MEETINGS_DIR",
                               os.path.join(_WD_HOME, "meetings"))
 MEMOS_DIR = os.environ.get("WATCHDOG_MEMOS_DIR", os.path.join(_WD_HOME, "memos"))
 QUICK_DIR = os.environ.get("WATCHDOG_QUICK_DIR", os.path.join(_WD_HOME, "quick"))
-INBOX_DIR = identify.AUDIO_DIRS[1]
+INBOX_DIR = audiofind.AUDIO_DIRS[1]
 CACHE_DIR = os.path.join(_WD_HOME, "spk-cache")
 AUDIO_TMP, TEXT_TMP = ".audio.tmp", ".text.tmp"     # inbox 에 다 쓴 뒤 이름을 바꾸는 임시 파일
 DONE_STATUS = "완료"
@@ -168,7 +169,7 @@ def _load_stems(path):
 
 def _append_stem(path, name):
     """새로 적었으면 True — 호출자가 '이번이 처음'을 구별해 쓴다."""
-    stem = identify._stem(name)
+    stem = audiofind.stem(name)
     if not stem or stem in _load_stems(path):
         return False
     try:
@@ -223,7 +224,7 @@ def bump_attempt(name):
     """전사를 **시작하기 전에** 올린다 — 프로세스가 통째로 죽는 실패(systemd
     타임아웃 SIGTERM)는 사후에 셀 수 없다. 올린 뒤 횟수를 돌려준다."""
     counts = load_attempts()
-    stem = identify._stem(name)
+    stem = audiofind.stem(name)
     counts[stem] = counts.get(stem, 0) + 1
     _save_attempts(counts)
     return counts[stem]
@@ -231,7 +232,7 @@ def bump_attempt(name):
 
 def clear_attempt(name):
     counts = load_attempts()
-    if counts.pop(identify._stem(name), None) is not None:
+    if counts.pop(audiofind.stem(name), None) is not None:
         _save_attempts(counts)
 
 
@@ -247,8 +248,8 @@ def user_suffix(name):
     녹음에서 뒤집힌다 — `통화 녹음 123456_260528_100622` 의 `123456_260528` 을
     시각으로 집어 남은 `100622` 를 사용자 이름으로 착각한다(독립 리뷰 I2).
     겹치는 후보까지 봐야 하므로 `finditer` 가 아니라 위치를 밀며 `match` 한다.
-    `_stem` 이 먼저 `_original` 접미(편집 원본)를 떼는 점도 알고 있어야 한다."""
-    stem = identify._stem(name)
+    `stem` 이 먼저 `_original` 접미(편집 원본)를 떼는 점도 알고 있어야 한다."""
+    stem = audiofind.stem(name)
     m = None
     for i in range(len(stem)):
         cur = AUTO_TS.match(stem, i)
@@ -272,7 +273,7 @@ def is_named(name):
       사용자가 날짜로 붙인 `250814` 까지 제외된다.
     - 숫자·괄호뿐인 접미(`음성 260814_101239 (1)` 복사본, `…-1`). 파일 관리자가
       붙인 꼬리지 사람이 지은 이름이 아니다."""
-    stem = identify._stem(name)
+    stem = audiofind.stem(name)
     if stem.isdigit() and len(stem) <= 4:
         return False
     suffix = user_suffix(name)
@@ -324,11 +325,11 @@ def candidates(listing, now, min_age=MIN_AGE, max_age=MAX_AGE, known_stems=(),
     (`음성 20260907_…` 이 `음성 260709_…` 보다 앞선다) 시간순으로 바꾼 것이다."""
     out = []
     for name, mtime in listing:
-        if not name.lower().endswith(identify.AUDIO_EXTS):
+        if not name.lower().endswith(audiofind.AUDIO_EXTS):
             continue
-        if identify.PULL_MARK and identify.PULL_MARK in name:
+        if audiofind.PULL_MARK and audiofind.PULL_MARK in name:
             continue
-        if identify._stem(name) in known_stems:
+        if audiofind.stem(name) in known_stems:
             continue
         if now - mtime < min_age:
             continue
@@ -343,7 +344,7 @@ def candidates(listing, now, min_age=MIN_AGE, max_age=MAX_AGE, known_stems=(),
             skipped.append((name, reason))
     tries = attempts or {}
     sizes = sizes or {}
-    out.sort(key=lambda nm: (tries.get(identify._stem(nm[0]), 0), sizes.get(nm[0], 0), nm[1]))
+    out.sort(key=lambda nm: (tries.get(audiofind.stem(nm[0]), 0), sizes.get(nm[0], 0), nm[1]))
     return [name for name, _mtime in out]
 
 
@@ -360,13 +361,13 @@ def folder_listing(dirs=None):
     """[(파일명, mtime, 폴더)] — 폴더 전부 못 읽어야 None.
 
     폴더가 여럿인 건 갤럭시가 통화 녹음을 음성 녹음과 다른 폴더에 쓰기 때문이다
-    (`identify.REC_FOLDERS`). 폴더 하나가 없거나(Syncthing 이 아직 안 만들었다) 권한이 막혀도
+    (`audiofind.REC_FOLDERS`). 폴더 하나가 없거나(Syncthing 이 아직 안 만들었다) 권한이 막혀도
     나머지 폴더는 계속 훑는다 — 한 폴더의 실패를 전체 실패로 올리면 멀쩡한 녹음이 통째로
     안 올라온다. 못 읽은 폴더를 조용히 넘기면 통화 폴더가 안 읽혀 통화 녹음이 통째로 누락되던
     결함(2026-08-20)이 로그 한 줄 없이 재발하므로 상태가 바뀔 때 로그를 남긴다.
-    `dirs` 기본은 `identify.REC_FOLDERS` — 부를 때 읽는다(시험이 갈아 끼운다)."""
+    `dirs` 기본은 `audiofind.REC_FOLDERS` — 부를 때 읽는다(시험이 갈아 끼운다)."""
     out, reached = [], False
-    for d in (identify.REC_FOLDERS if dirs is None else dirs):
+    for d in (audiofind.REC_FOLDERS if dirs is None else dirs):
         try:
             with os.scandir(d) as it:
                 entries = list(it)
@@ -411,11 +412,11 @@ def mark_done(name, rec_dir):
     사람이 폰에서 보는 표시이고, 재처리를 막는 방어선은 SEEN 이다 — 둘을 같은 것으로 보고 한쪽을
     지우지 마라. 대상 이름이 이미 있으면 바꾸지 않고 True 다(같은 녹음이 이미 표시됐다 —
     덮으면 앞 사본이 사라진다). 원본이 없으면(사람이 폰에서 지웠다) False."""
-    if not identify.PULL_MARK or identify.PULL_MARK in name:
+    if not audiofind.PULL_MARK or audiofind.PULL_MARK in name:
         return True      # 붙일 게 없거나 이미 붙어 있다 — 실패가 아니다
     root, ext = os.path.splitext(name)
     src = os.path.join(rec_dir, name)
-    dst = os.path.join(rec_dir, f"{root} {identify.PULL_MARK}{ext}")
+    dst = os.path.join(rec_dir, f"{root} {audiofind.PULL_MARK}{ext}")
     if os.path.lexists(dst):
         return True
     try:
@@ -439,7 +440,7 @@ def route_for_name(name, keyword=None):
     if keyword is None:
         keyword = MEMO_KEYWORD
     suffix = user_suffix(name)
-    text = identify._stem(name) if suffix is None else suffix
+    text = audiofind.stem(name) if suffix is None else suffix
     words = [w for w in SEPARATORS.split(text) if w]
     return "memos" if words and words[-1] == keyword else "meetings"
 
@@ -452,7 +453,7 @@ def _post(path, **fields):
     data = urllib.parse.urlencode({"token": token, **fields}).encode()
     # 머리에도 싣는다 — 직접 주소의 문(#20757)은 폼 칸의 토큰을 안 본다. 302 를 따라갈 때도 이 머리가 함께 간다
     req = urllib.request.Request(f"{CONSOLE}{path}", data=data, headers={"X-Watchdog-Token": token})
-    opener = identify._wd_config().console_opener(req.full_url)
+    opener = audiofind._wd_config().console_opener(req.full_url)
     with (opener.open if opener else urllib.request.urlopen)(req, timeout=30) as resp:
         got = resp.status, resp.url or ""
     _token_taken()
@@ -472,12 +473,12 @@ def upload(title, text, orig_name, route="meetings", size=None):
 def _notify(msg):
     """무인 실패를 사람에게 알린다 — 로그만 남기면 아무도 안 본다(리뷰 I4).
 
-    관제소 `bin/notify`(이 파일에서 세 단계 위 관제소 디렉터리의 것, `identify._WD_DIR`)로 보낸다(결정 947.31) — 발송처는 env `WATCHDOG_NOTIFY_SINKS`
+    관제소 `bin/notify`(이 파일에서 세 단계 위 관제소 디렉터리의 것, `audiofind._WD_DIR`)로 보낸다(결정 947.31) — 발송처는 env `WATCHDOG_NOTIFY_SINKS`
     나 사이트 설정 `[notify] sinks` 가 정한다(둘 다 없으면 discord 기본으로 가서 폰에 안 닿는다). 경보라 `--kind alert`. `bin/notify`
     는 늘 0 으로 끝나지만 rc 확인은 남긴다 — 실행 자체가 실패하면 로그로 드러난다."""
     try:
         r = subprocess.run(
-            [os.path.join(identify._WD_DIR, "bin", "notify"),
+            [os.path.join(audiofind._WD_DIR, "bin", "notify"),
              "--kind", "alert", msg], capture_output=True, timeout=20)
         if r.returncode != 0:
             _log(f"알림 실패(rc={r.returncode}): {msg}")
@@ -551,11 +552,14 @@ def _log_on_change(key, state, msg):
 def meeting_index(meetings_dir):
     """(stem → [(mid, 완료 여부, 업로드 시각)], mid → (완료 여부, 업로드 시각), 메타를 못 읽은 회의 수).
 
-    짝은 `identify.match_names` 의 이름 stem 으로 맺는다(resolve_audio 와 같은 열쇠). 메타를 못 읽는
+    짝은 `audiofind.match_names` 의 이름 stem 으로 맺는다(audiofind.resolve_audio 와 같은 열쇠). 메타를 못 읽는
     회의도 '완료 아님' 으로 둘째 사전에 넣는다 — 그 회의의 캐시를 '지운 회의' 로 오인해 지우지
     않게. 그런 회의는 stem 을 몰라 그 음성이 '짝 없음' 으로 보이므로, 셋째 값이 0 이 아니면 호출자가
-    짝 없는 쪽 정리를 끈다(`unpaired_allowed`). 회의 목록 자체를 못 읽으면 (None, None, 0)."""
-    by_stem, meetings, broken = {}, {}, 0
+    짝 없는 쪽 정리를 끈다(`unpaired_allowed`). 회의 목록 자체를 못 읽으면 (None, None, 0).
+
+    합친 회의록(이슈 #20811)에 든 나뉜 회의록은 합친 것의 완료를 따르고, 보존 기간을 합친 때(`join.json` 의 `at`)부터도 센다 —
+    업로드 시각만 보면 오래된 녹음을 합친 날 소리가 바로 지워진다. 못 읽은 합친 기록은 '못 읽은 회의' 로 센다."""
+    by_stem, meetings, rows, broken = {}, {}, [], 0
     try:
         names = os.listdir(meetings_dir)
     except OSError:
@@ -573,11 +577,28 @@ def meeting_index(meetings_dir):
             meetings[mid] = (False, upload_time(mid))
             broken += 1
             continue
-        row = (mid, meta.get("status") == DONE_STATUS, upload_time(mid))
-        meetings[mid] = row[1:]
-        for key in {identify._stem(n) for n in identify.match_names(meta)}:
+        meetings[mid] = (meta.get("status") == DONE_STATUS, upload_time(mid))
+        rows.append((mid, {audiofind.stem(n) for n in audiofind.match_names(meta)}))
+    recs, bad = joinfile.records(meetings_dir)
+    for mid in bad:
+        if mid in meetings:
+            meetings[mid] = (False, meetings[mid][1])
+        broken += 1
+    parents = joinfile.parents(recs)
+    heads = {}
+    for head in set(parents.values()):
+        if head in meetings:
+            done, uploaded = meetings[head]
+            heads[head] = (done, None if uploaded is None else max(uploaded, recs[head]["at"]))
+    for mid, head in parents.items():
+        if mid in meetings and head in heads:
+            uploaded = meetings[mid][1]
+            meetings[mid] = (heads[head][0], None if uploaded is None else max(uploaded, recs[head]["at"]))
+    meetings.update(heads)
+    for mid, keys in rows:
+        for key in keys:
             if key:
-                by_stem.setdefault(key, []).append(row)
+                by_stem.setdefault(key, []).append((mid, *meetings[mid]))
     return by_stem, meetings, broken
 
 
@@ -623,7 +644,7 @@ def plan_local_prune(index, meetings, seen, now, days=None, inbox_dir=None, cach
         path = os.path.join(inbox_dir, name)
         if not os.path.isfile(path):
             continue
-        stem = identify._stem(name)
+        stem = audiofind.stem(name)
         if not stem:
             continue
         rows = index.get(stem)
@@ -648,6 +669,13 @@ def plan_local_prune(index, meetings, seen, now, days=None, inbox_dir=None, cach
         path = os.path.join(cache_dir, name)
         if ext != ".wav" or not os.path.isfile(path):
             continue
+        if name.endswith(".tmp.wav"):       # 이은 소리를 ffmpeg 가 쓰는 중이다(시한 30분) — 한 시간 넘은 것만 버려진 것이다
+            try:
+                if now - os.path.getmtime(path) >= 3600:
+                    out.append((path, "캐시·쓰다 만 파일"))
+            except OSError:
+                pass
+            continue
         if mid not in meetings:
             out.append((path, "캐시·회의 삭제됨"))
         elif _paired_expired([(mid, *meetings[mid])], now, days):
@@ -670,8 +698,8 @@ def _same_recording(name, rec_dir, texts, meetings):
 
 def _file_stems(name):
     """폰의 파일 이름을 앱 녹음의 이름과 견줄 열쇠들 — 앱 녹음의 이름은 ✅ 없이 왔을 수 있고 긴 것은 잘려 있다(`apprec._clean_name`)."""
-    plain = name.replace(" " + identify.PULL_MARK, "")
-    return {identify._stem(n) for n in (name, apprec._clean_name(name), apprec._clean_name(plain))}
+    plain = name.replace(" " + audiofind.PULL_MARK, "")
+    return {audiofind.stem(n) for n in (name, apprec._clean_name(name), apprec._clean_name(plain))}
 
 
 def _receiving(name, rec_dir, recs):
@@ -679,7 +707,7 @@ def _receiving(name, rec_dir, recs):
     녹음(이름을 바꾼 것, 공유받은 것)은 파일 이름과 크기로 찾는다. 크기를 모르면 같은 녹음으로 친다(지우기는 못 되돌린다)."""
     at, stems = apprec.at_of(name), _file_stems(name)
     sizes = [r["size"] for r in recs if r["state"] == "receiving"
-             and (r["at"] == at if apprec.rec_key(r["src"], r["at"]) else identify._stem(r["name"]) in stems)]
+             and (r["at"] == at if apprec.rec_key(r["src"], r["at"]) else audiofind.stem(r["name"]) in stems)]
     if not sizes:
         return False
     try:
@@ -694,15 +722,15 @@ def plan_phone_prune(listing, index, meetings, texts, seen, now, days=None, unpa
     recs 는 앱 녹음 목록(받는 중인 녹음과 같은 원본은 남긴다).
     짝 없는 ✅ 파일은 unpaired=True 일 때만 판정한다(기본 False — plan_local_prune 과 같은 이유)."""
     days = RETENTION_DAYS if days is None else days
-    if days <= 0 or index is None or not identify.PULL_MARK:
+    if days <= 0 or index is None or not audiofind.PULL_MARK:
         return []
     out = []
     for name, mtime, rec_dir in listing:
-        if identify.PULL_MARK not in name or not name.lower().endswith(identify.AUDIO_EXTS):
+        if audiofind.PULL_MARK not in name or not name.lower().endswith(audiofind.AUDIO_EXTS):
             continue
         if _receiving(name, rec_dir, recs):
             continue
-        stem = identify._stem(name)
+        stem = audiofind.stem(name)
         rows = index.get(stem)
         if rows:
             if _paired_expired(rows, now, days):
@@ -909,7 +937,7 @@ def _app_fail(rid, name, tries):
         _log(f"앱 녹음 {apprec.TRY_MAX}번 실패 — 멈춤: {_shown(moved)}")
         if moved["kind"] == apprec.QUICK:
             return
-        _notify(f"폰에서 받은 녹음을 {apprec.TRY_MAX}번 해도 글로 못 옮겼다: {identify._stem(name)} — 로그 확인")
+        _notify(f"폰에서 받은 녹음을 {apprec.TRY_MAX}번 해도 글로 못 옮겼다: {audiofind.stem(name)} — 로그 확인")
 
 
 def _probe_text_room():
@@ -926,14 +954,15 @@ def _probe_text_room():
             os.remove(tmp)
 
 
-def _app_no_space(rid, name, tries):
+def _app_no_space(rid, name, tries, since):
     """디스크가 찼다 — 녹음 탓이 아니니 시도 수로 세지 않고, 자리가 나면 다음 주기가 잇는다. inbox 의 것을 먼저 치운다:
-    반쪽 사본이 남은 자리를 다 쓰고 있으면 시도 수를 되돌려 적지도 못한다."""
+    반쪽 사본이 남은 자리를 다 쓰고 있으면 시도 수를 되돌려 적지도 못한다. 이번에 한 일은 남은 것이 없어 나아간 때도 시도 앞(`since`)으로
+    되돌린다 — 안 그러면 디스크가 찬 동안 하나로 받기의 여섯 시간이 안 간다."""
     for tmp in (AUDIO_TMP, TEXT_TMP):
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(INBOX_DIR, tmp))
     _app_unlink(rid, name)
-    apprec.update_if(rid, ("text",), state="queued", tries=tries - 1)
+    apprec.update_if(rid, ("text",), still=True, state="queued", tries=tries - 1, updated=since)
     _log_on_change("app:disk", "full", "디스크에 자리가 없어 앱 녹음을 글로 못 옮긴다 — 자리가 나면 잇는다")
 
 
@@ -968,6 +997,11 @@ def _console_away(err, text):
     return err.code in (401, 403, 404, 429) or err.code > 500
 
 
+def _app_beat(rid):
+    with contextlib.suppress(OSError):      # 못 적어도 몇 시간짜리 전사를 버리지 않는다
+        apprec.touch(rid)
+
+
 def _app_one(rec):
     """앱 녹음 한 건을 글로 바꾼다. 같은 녹음의 글이 이미 있으면(Syncthing 으로 먼저 됐다) 그것을 가리킨다."""
     rid, name, tries = rec["id"], apprec.inbox_name(rec), rec["tries"] + 1
@@ -986,7 +1020,9 @@ def _app_one(rec):
         _app_fail(rid, name, tries)
         return
     # 시도 수는 전사 **전에** 올린다 — 프로세스째 죽으면(systemd 상한) 사후에 셀 수 없다.
-    if apprec.update_if(rid, ("queued", "text"), state="text", tries=tries) is None:
+    # 다시 하는 것만으로는 나아간 것이 아니다(`still`) — 전사를 정말 시작할 때 적는다.
+    begun = apprec.update_if(rid, ("queued", "text"), still=True, state="text", tries=tries)
+    if begun is None:
         return                              # 그새 지웠다
     try:
         path = _app_link(rec, name)
@@ -999,13 +1035,15 @@ def _app_one(rec):
             from spk import transcribe
             _log(f"앱 녹음 전사 시작(시도 {tries}회째): {shown}")
             t0 = time.time()
-            text = transcribe.transcribe(path)
+            _app_beat(rid)
+            # 전사는 녹음 길이의 두세 배 걸리고 그동안 기록이 안 바뀐다 — 하나로 받기로 한 묶음이 멎은 것으로 읽지 않게 알린다
+            text = transcribe.transcribe(path, beat=lambda: _app_beat(rid))
             _log(f"전사 {time.time() - t0:.0f}s: {shown}")
             if text.strip():
                 save_transcript(path, text)
     except Exception as e:  # noqa: BLE001 — 원인을 적고 다음 주기에 다시 한다
         if apprec.disk_full(e):
-            _app_no_space(rid, name, tries)
+            _app_no_space(rid, name, tries, begun["updated"])
             return
         why = e.__class__.__name__ if rec["kind"] == apprec.QUICK else e      # 예외 글에 이름이 섞인다
         _log(f"앱 녹음 전사 실패(시도 {tries}회째): {shown} — {why}")
@@ -1043,7 +1081,7 @@ def _app_one(rec):
         if why in ("401", "403"):
             _token_refused(why)
         # inbox 의 소리도 둔다 — 답만 늦은 콘솔이 곧 글을 만들면 화자 식별이 찾는다.
-        apprec.update_if(rid, ("text",), state="queued", tries=tries - 1)
+        apprec.update_if(rid, ("text",), still=True, state="queued", tries=tries - 1)
     else:
         _log(f"앱 녹음 업로드 실패(시도 {tries}회째): {shown} — {err}")
         _app_fail(rid, name, tries)
@@ -1055,7 +1093,7 @@ def _app_one(rec):
 def _sync_listing():
     """받는 폴더의 목록. 폴더를 안 정했거나 하나도 못 읽으면 None 이고, 까닭은 바뀔 때만 찍는다 — 5분 주기라 매번
     찍으면 같은 줄이 하루 288번 쌓인다."""
-    if not identify.REC_FOLDERS:
+    if not audiofind.REC_FOLDERS:
         _log_on_change("folder:config", "empty",
                        "받는 폴더 없음 — site.toml [plugins.meetings] rec_folders 가 비었다, 건너뜀")
         return None
@@ -1150,7 +1188,7 @@ def _sync_pick(recs, tried, told):
     if not todo:
         return None
     name = todo[0]
-    return attempts.get(identify._stem(name), 0), sizes.get(name, 0), name, rec_of[name]
+    return attempts.get(audiofind.stem(name), 0), sizes.get(name, 0), name, rec_of[name]
 
 
 def _next(tried, told):
@@ -1216,7 +1254,7 @@ def _sync_one(name, rec_dir):
         # 권한·경로 문제가 5분마다 288회/일 조용히 반복되다 소급 상한으로
         # 사라진다. stem 당 한 번만 알린다(SKIPPED 와 같은 dedup).
         if _append_stem(PULL_FAIL_FILE, name):
-            _notify(f"pull 실패: {identify._stem(name)} — 받는 폴더 확인")
+            _notify(f"pull 실패: {audiofind.stem(name)} — 받는 폴더 확인")
         return
     _log(f"pull: {name}")
     text = cached_transcript(path)      # 지난 주기 실패분은 재전사하지 않는다
@@ -1232,7 +1270,7 @@ def _sync_one(name, rec_dir):
         _log(f"전사 시작(시도 {tries}회째): {name}")
         if tries == ATTEMPT_ALERT_AT:
             _notify(f"전사 {tries}회째 시도(실패 {tries - 1}회):"
-                    f" {identify._stem(name)}"
+                    f" {audiofind.stem(name)}"
                     f" — 녹음이 길면 타임아웃일 수 있다, 로그 확인")
         t0 = time.time()
         try:
@@ -1242,7 +1280,7 @@ def _sync_one(name, rec_dir):
             # 알림은 첫 시도의 실패만 — 되풀이는 위 문턱 경고(`ATTEMPT_ALERT_AT`)가 한 번 맡는다.
             # 매번 내면 같은 녹음 하나로 폰이 주기마다 울린다(이슈 #1231). 로그는 매번 남긴다.
             if tries == 1:
-                _notify(f"전사 실패: {identify._stem(name)} — 로그 확인")
+                _notify(f"전사 실패: {audiofind.stem(name)} — 로그 확인")
             return
         _log(f"전사 {time.time() - t0:.0f}s: {name}")
     if _deleted(name, os.path.getsize(path), _app_recs()):
@@ -1255,7 +1293,7 @@ def _sync_one(name, rec_dir):
         # 3회 연속 발송). 처리 완료로 닫는다 — 재시도해도 결과가 같은
         # 입력이라 '업로드 성공만이 닫는다' 원칙의 예외가 맞다.
         _log(f"전사 결과 빈 텍스트 — 무음 녹음으로 보고 처리 종료: {name}")
-        _notify(f"빈 녹음이라 건너뜀: {identify._stem(name)}")
+        _notify(f"빈 녹음이라 건너뜀: {audiofind.stem(name)}")
         mark_seen(name)
         if not mark_done(name, rec_dir):
             _log(f"✅ 표시 실패(폰 표시만 누락 — 재처리는 SEEN 이 막는다): {name}")
@@ -1264,7 +1302,7 @@ def _sync_one(name, rec_dir):
         save_transcript(path, text)
     except OSError as e:
         _log(f"전사 텍스트 저장 실패: {name} — {e}")
-    title = identify._stem(name)
+    title = audiofind.stem(name)
     route = route_for_name(name)
     label = "메모" if route == "memos" else "회의록"
     _log(f"파일명 분기 → {label}: {name}")

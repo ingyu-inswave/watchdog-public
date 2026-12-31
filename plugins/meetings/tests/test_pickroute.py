@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import io
+import contextlib
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import config
 import console
 import defaults
 import meetings
+import join
 import notifshape
 import notify
 import pickroute
@@ -277,6 +279,74 @@ def test_resolver_is_registered():
     reg.notify_resolver.assert_called_once_with("meetpick:", pickroute.settled)
 
 
+# ── 합쳐진 회의록(이슈 #20811) ─────────────────────────────────────────
+
+@pytest.fixture
+def two(monkeypatch):
+    monkeypatch.setattr(meetings, "launch", lambda mid: None)
+    return [_mk(status="완료"), _mk(status="완료")]
+
+
+def test_a_part_that_finishes_tidying_after_joining_says_nothing(two, sent):
+    late = two[0]
+    meta = meetings.load_meta(late)
+    meetings._write_meta(late, {**meta, "status": "처리중"})          # 정리가 끝나기 전에 합쳤다
+    mid = join.make(two)
+    assert pickroute.tidied(late, {}) == (200, {"ok": True, "told": False}) and sent == []
+    join.undo(mid)
+    assert pickroute.tidied(mid, {}) == (200, {"ok": True, "told": False}) and sent == []
+
+
+def test_the_ask_of_a_joined_part_is_taken_back(two):
+    assert _settled(two[0]) is False
+    join.make(two)
+    assert _settled(two[0]) is True
+
+
+def test_every_action_but_tidied_is_shut_on_a_joined_part_and_an_undone_one(two):
+    mid = join.make(two)
+    with LiveConsole() as lc:
+        def shut(target, why):
+            for tail in ("/picks", "/me", "/fielded", "/reply"):
+                st, out = _post(lc, f"/meetings/{target}{tail}", {"picks": "[]", "name": "a", "issue": "1", "keys": "a", "n": "1"})
+                assert st == 409 and out["ok"] is False and why in out["why"], tail
+            for tail in ("/rerun", "/speakers/name", "/terms/add", "/to-issues", "/reviewed", "/share"):
+                st, _loc, body = lc.post(f"/meetings/{target}{tail}", {}, token=TOKEN)
+                assert st == 409 and why in body, tail
+            assert _post(lc, f"/meetings/{target}/tidied", {})[1] == {"ok": True, "told": False}
+            # 회신 세션의 끝 보고도 받는다 — 막으면 되돌리는 사이에 쓰던 초안이 사라지고 5분 일이 영영 다시 부른다
+            st, out = _post(lc, f"/meetings/{target}/replied", {"n": "1"})
+            assert st == 404 and "없는 회신 초안" in out["why"]
+        shut(two[0], "합친 회의록에서 한다")
+        assert lc.post(f"/meetings/{two[0]}/delete", {}, token=TOKEN)[0] == 409
+        join.undo(mid)
+        shut(mid, "되돌린")
+        assert lc.post(f"/meetings/{mid}/delete", {}, token=TOKEN)[0] == 302
+        assert meetings.load_meta(mid) is None and meetings.load_meta(two[0]) is not None
+
+
+def test_the_write_checks_again_inside_the_lock(two, sent):
+    """화면의 문(`plugin._action`)을 지난 뒤에 합쳐질 수 있다 — 쓰는 자리가 잠금 안에서 다시 잰다."""
+    join.make(two)
+    for code, out in (pickroute.apply(two[0], {"picks": ["[]"]}),
+                      pickroute.fielded(two[0], {"issue": ["1"], "keys": ["a"]}),
+                      pickroute.draft(two[0], {})):
+        assert code == 409 and "합친 회의록에서 한다" in out["why"]
+
+
+def test_tidied_reads_the_status_inside_the_lock(monkeypatch, sent):
+    mid = _mk()
+    real = picks.locked
+
+    @contextlib.contextmanager
+    def rerun_first(target):
+        with real(target):
+            meetings._write_meta(target, {**meetings.load_meta(target), "status": "처리중"})
+            yield
+    monkeypatch.setattr(picks, "locked", rerun_first)
+    assert pickroute.tidied(mid, {})[0] == 409 and sent == []
+
+
 # ── 「나는 누구인가」 ────────────────────────────────────────────────────
 
 def test_me_takes_a_name_from_the_board(monkeypatch, conn):
@@ -339,7 +409,7 @@ def test_tracker_failure_is_503(monkeypatch):
 # ── 목록과 상세 머리 ────────────────────────────────────────────────────
 
 def _row(mid):
-    page = meetings.render_list_page("t")
+    page = re.sub(r"(?s)<script.*?</script>", "", meetings.render_list_page("t"))      # 마지막 행이 뒤의 스크립트 글자를 싣지 않게
     return next(r for r in page.split('<div class="rp-2 mt-row"')[1:] if re.search(f'/meetings/{mid}["#/]', r))
 
 

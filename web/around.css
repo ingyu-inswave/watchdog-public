@@ -53,7 +53,7 @@ body:has(> #ar-root){padding-bottom:0;overflow:hidden}
   /* 찾기, 전체 보기, 모두 펼치기는 ＋ 메뉴에 있다 */
   .ar .gk-tools > [data-pact]{display:none}
   .ar .gk-tools,.ar .gk-main:has(> .gk-card[data-on]) > .gk-tools{bottom:12px;right:calc(12px + var(--ar-clear, 0px));gap:8px}
-  .ar .gk-card .gk-go{margin-right:max(0px, calc(var(--ar-clear, 0px) - 8px))}   /* 카드의 단추도 ＋ 밑에 들지 않는다. 카드의 안쪽 여백 16px 가운데 8px 를 틈으로 남긴다 */
+  .ar .gk-card:not([data-clear]) .gk-go{margin-right:max(0px, calc(var(--ar-clear, 0px) - 8px))}   /* 카드의 단추도 ＋ 밑에 들지 않는다. 카드의 안쪽 여백 16px 가운데 8px 를 틈으로 남긴다. 바탕이 안쪽을 비웠으면(data-clear) 두 번 비우지 않는다 */
   .ar .gk-tools{flex-wrap:nowrap;max-width:none}
   .ar .gk-tools > .ar-open{padding:0 12px;font-size:calc(15px * var(--uz, 1))}
   .ar .gk-tools > .ar-back{margin-right:auto;padding:0 12px 0 8px}

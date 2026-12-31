@@ -19,6 +19,9 @@ import time
 import applink
 import apprec
 import config
+import join
+import join_page
+import joinroute
 import meetings
 import memos
 import reply
@@ -41,6 +44,7 @@ _OFF_RE = re.compile(r"[0-9]{1,12}")
 WAKE_GAP = 3                    # 깨우기 사이 간격(초). 유닛은 10초에 5번 넘게 시작하면 실패로 적힌다 — 타이머 몫까지 남긴다
 _popen = subprocess.Popen       # 시험이 갈아 끼운다(실제 `systemctl` 을 부르지 않게)
 _later = threading.Timer        # 시험이 갈아 끼운다
+_spawn = lambda fn: threading.Thread(target=fn, daemon=True).start()      # noqa: E731 — 시험이 갈아 끼운다
 _wake = {"at": float("-inf"), "due": False}     # 마지막으로 깨운 때(단조 시계) · 미룬 깨우기가 하나 걸려 있나
 _WAKE_LOCK = threading.Lock()
 _CONVERT_LOCK = threading.Lock()    # 겹쳐 누른 바꾸기가 글을 둘 만들지 않게
@@ -143,7 +147,9 @@ def _split(doc):
 def _url(doc):
     """글의 주소. 바로 녹음은 한 화면의 그 행이다."""
     folder, _, mid = doc.partition("/")
-    return f"{THOUGHTS}#{mid}" if folder == "quick" else f"/{doc}"
+    if folder == "meetings":
+        mid = join.parent(mid) or mid       # 합쳐졌으면 합친 회의록을 연다(이슈 #20811) — 앱은 주소를 따라간다
+    return f"{THOUGHTS}#{mid}" if folder == "quick" else f"/{folder}/{mid}"
 
 
 def _doc_exists(doc):
@@ -173,10 +179,12 @@ def _made(name):
 
 
 def _never_launched(doc, name):
-    """이 녹음으로 글만 만들고 `done` 을 못 적은 채 콘솔이 죽었나 — 정리 세션은 `done` 뒤에 띄우니 아직 없다."""
+    """이 녹음으로 글만 만들고 `done` 을 못 적은 채 콘솔이 죽었나 — 정리 세션은 `done` 뒤에 띄우니 아직 없다. 풀린 녹음은 5분 일이
+    띄웠을 수 있으니, 발사가 적혔거나 막 띄우러 간 것은 아니다."""
     _kind, mod, mid = _split(doc)
     meta = mod.load_meta(mid) or {}
     return (meta.get("source") == apprec.DOC_SOURCE and meta.get("orig_name") == name and meta.get("status") != "완료"
+            and not meta.get("run") and not join.launching(mid)
             and not any(r["doc"] == doc for r in apprec.all_recs()))
 
 
@@ -200,6 +208,7 @@ def handle_text(rid, form, quick=False):
     def make(rec):
         if rec["kind"] == apprec.QUICK:
             return thoughts.make(rec, text)
+        hold = {"wait": True} if apprec.open_group(rec) else {}     # 정리는 묶음이 끝날 때 한 번 띄운다(`join.settle`)
         name = apprec.inbox_name(rec)
         doc = find_doc(apprec.rec_key(rec["src"], rec["at"]), rec["size"]) or _made(name)
         if not doc:
@@ -207,11 +216,17 @@ def handle_text(rid, form, quick=False):
             folder, make_doc = (("memos", memos.create_memo) if rec["kind"] == "memo"
                                 else ("meetings", meetings.create_meeting))
             mid = make_doc(text, title, apprec.DOC_SOURCE, orig_name=name, orig_encoding="utf-8",
-                           extra=apprec.doc_marks(rec))
+                           extra={**apprec.doc_marks(rec), **hold})
             doc = f"{folder}/{mid}"
             fresh.append(doc)
         elif _never_launched(doc, name):
             fresh.append(doc)
+            mid = doc.partition("/")[2]
+            meta = meetings.load_meta(mid) if doc.startswith("meetings/") else {}
+            if hold and meta:
+                meetings._write_meta(mid, {**meta, **hold})
+            elif "wait" in meta:        # 그새 묶음을 풀었다 — 띄우러 가는 길이라고 적어 둔다. 안 그러면 5분 일(`join.pay`)이 또 띄운다
+                meetings._write_meta(mid, {**meta, "wait": int(time.time())})
         return doc
 
     try:
@@ -225,7 +240,10 @@ def handle_text(rid, form, quick=False):
         return say(404, "모르는 녹음이다")
     if rec["state"] != "done":
         return say(409, "글을 기다리는 녹음이 아니다")
-    for doc in fresh:
+    gid = apprec.open_group(rec)
+    if gid:
+        _settle(gid)
+    for doc in () if gid else fresh:
         _kind, mod, mid = _split(doc)
         try:
             mod.launch(mid)
@@ -234,13 +252,30 @@ def handle_text(rid, form, quick=False):
     return 302, "", _url(rec["doc"])
 
 
+def _settle(gid):
+    """묶음이 끝났으면 합치고 정리를 띄운다(`join.settle`). 이 요청의 일은 이미 됐으니 실패는 삼킨다 — 5분 일이 다시 한다."""
+    try:
+        if gid:
+            join.settle(gid)
+    except Exception as e:  # noqa: BLE001 — 예외 글에 제목이 섞일 수 있어 갈래만 적는다
+        print(f"[recdoor] 묶은 녹음을 끝내지 못함 {type(e).__name__}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def _leaving(rid):
+    """이 녹음이 묶음에서 빠질 수 있는 일(지우기, 그만두기, 종류 바꾸기). 빠져서 묶음이 끝났으면 남은 것으로 끝낸다."""
+    gid = apprec.open_group(apprec.load(rid) or {})
+    yield
+    _settle(gid)
+
+
 # ── 회의록 ↔ 메모 ───────────────────────────────────────────────────────────
 
 
 def _working(mod, mid, meta):
     """정리 세션이 도는 중인가. 발사 기록이 없거나(띄우기 전에 콘솔이 죽었다) 생사를 못 재면 메타를 마지막에 쓴 때로 가른다 —
     안 그러면 영영 못 바꾼다."""
-    if meta.get("status") == "완료":
+    if meta.get("status") == "완료" or meta.get("wait") is True:       # 미뤄 둔 정리는 아직 안 떴다(`join.settle`)
         return False
     live = meetings._live_run_labels()
     if meetings.run_failed(meta, live):
@@ -269,27 +304,44 @@ def _convert(doc, kind):
         raise apprec.kind_fixed()
     if old_kind == kind:
         return doc
-    if _working(mod, mid, meta):
-        raise Refused(409, "busy", "정리하는 동안은 종류를 바꿀 수 없습니다")
-    if old_kind == "meeting" and reply.running(mid):
-        raise Refused(409, "busy", "회신 초안을 쓰는 중이다 — 끝난 뒤에 바꿉니다")
-    text = mod.read_text(mid, "raw.txt")
-    if text is None:
-        raise Refused(404, "rec", "원문이 없어 바꿀 수 없습니다")
-    new_mod, make_doc, folder = ((memos, memos.create_memo, "memos") if kind == "memo"
-                                 else (meetings, meetings.create_meeting, "meetings"))
-    new_mid = make_doc(text, meta.get("title") or "", meta.get("source") or "", orig_name=meta.get("orig_name") or "",
-                       orig_encoding=meta.get("orig_encoding") or "",
-                       extra={k: meta[k] for k in apprec.DOC_MARKS if k in meta})
-    new = f"{folder}/{new_mid}"
-    for rec in apprec.all_recs():       # 앞의 것을 지우기 전에 — 그 사이에 물으면 「지운 글」로 읽힌다
-        if rec["doc"] == doc:
-            apprec.update_if(rec["id"], ("done",), doc=new, kind=kind)
+    with join.locked():             # 재고 나서 옮기기까지 — 그 사이에 묶음이 끝나 합쳐지면 앞의 것이 안 지워져 글이 둘 남는다
+        meta = mod.load_meta(mid)       # 잠금을 기다리는 사이에 정리가 떴을 수 있다
+        if meta is None:
+            raise _unknown()
+        if old_kind == "meeting":       # 바꾸기는 앞의 것을 지운다 — 합친 회의록을 지우면 나뉜 원본까지 지워진다. 앱 경로는 화면 어댑터를 안 거친다
+            rec = join.load(mid)
+            why = ("합친 회의록에 들어 있는 녹음은 종류를 바꿀 수 없습니다. 합치기를 되돌린 뒤 바꿔 주세요" if join.parent(mid)
+                   else "" if rec is None
+                   else "합치기를 되돌린 회의록은 종류를 바꿀 수 없습니다. 나뉜 회의록을 바꿔 주세요" if rec["undone"]
+                   else "합친 회의록은 메모로 바꿀 수 없습니다. 「합치기 되돌리기」를 누른 뒤 나뉜 회의록을 바꿔 주세요")
+            if why:
+                raise Refused(409, "busy", why)
+        if _working(mod, mid, meta):
+            raise Refused(409, "busy", "정리하는 동안은 종류를 바꿀 수 없습니다")
+        if old_kind == "meeting" and reply.running(mid):
+            raise Refused(409, "busy", "회신 초안을 쓰는 중이다 — 끝난 뒤에 바꿉니다")
+        text = mod.read_text(mid, "raw.txt")
+        if text is None:
+            raise Refused(404, "rec", "원문이 없어 바꿀 수 없습니다")
+        new_mod, make_doc, folder = ((memos, memos.create_memo, "memos") if kind == "memo"
+                                     else (meetings, meetings.create_meeting, "meetings"))
+        new_mid = make_doc(text, meta.get("title") or "", meta.get("source") or "", orig_name=meta.get("orig_name") or "",
+                           orig_encoding=meta.get("orig_encoding") or "",
+                           extra={k: meta[k] for k in apprec.DOC_MARKS if k in meta})
+        new, left = f"{folder}/{new_mid}", set()
+        if old_kind == "meeting":           # 지울 때까지 정리가 밀린 회의록으로 보이면 5분 일(`join.pay`)이 띄운다
+            join._claim(mid)
+        for rec in apprec.all_recs():       # 앞의 것을 지우기 전에 — 그 사이에 물으면 「지운 글」로 읽힌다
+            if rec["doc"] == doc:
+                left.add(apprec.open_group(rec))
+                apprec.update_if(rec["id"], ("done",), doc=new, kind=kind)
     try:
         new_mod.launch(new_mid)
     except Exception as e:  # noqa: BLE001 — 글은 저장됐고 상세의 재정리로 다시 띄운다
         print(f"[recdoor] 정리 세션을 못 띄움 {type(e).__name__}", file=sys.stderr)
     mod.handle_delete(mid)
+    for gid in left:                # 메모가 된 녹음은 묶음에서 빠졌다
+        _settle(gid)
     return new
 
 
@@ -297,7 +349,7 @@ def _convert(doc, kind):
 
 
 def inbox_dir():
-    """수거기가 소리와 전사를 두는 자리 — `spk/identify.py` 와 같은 차례로 정한다."""
+    """수거기가 소리와 전사를 두는 자리 — `audiofind.py` 와 같은 차례로 정한다."""
     return INBOX_DIR or os.environ.get("WATCHDOG_AUDIO_INBOX_DIR") or wdhome.path(apprec.INBOX_NAME)
 
 
@@ -356,9 +408,9 @@ def _install_note():
             f'<button type="button" class="btn sm ghost" data-copy="{ui.esc(cmd)}">명령 복사</button></div>')
 
 
-def card(token):
+def card(token, apart=()):
     """회의록 목록 위 「폰에서 받은 녹음」. 글이 안 된 녹음이 있거나, 폰을 이었는데 도구가 없을 때만 선다(그 밖은 `""`).
-    바로 녹음은 제 화면에 선다."""
+    바로 녹음은 제 화면에 선다. 이어진 녹음은 붙어 서고 그 밑에 하나로 받을지 묻는 줄이 선다(`join_page`)."""
     def box(body, count=""):
         return (f'<section class="card mt-rec" id="rec"><div class="card-head">'
                 f'<span class="card-title">{ui.icon("mic")} 폰에서 받은 녹음</span>{count}</div>{body}</section>')
@@ -373,19 +425,20 @@ def card(token):
     notes = "" if has_tool else _install_note()
     if _stopped():
         notes += f'<p class="meta"><a href="{ui.base()}/batch">배치 화면</a>에서 「녹음 받기」가 꺼져 있다</p>'
-    rows = "".join(_row(r, token) for r in recs)
-    return box(notes + (f'<div class="rows">{rows}</div>' if rows else ""),
+    rows = "".join(f'<div class="rows">{"".join(_row(r, token) for r in some)}</div>{line}' for some, line in join_page.rec_groups(recs, token, apart)
+                   if some)
+    return box(notes + rows,
                f'<span class="mt-n">{len(recs)}</span>' if recs else "")
 
 
-def handle_again(rid):
-    """POST /meetings/rec/<id>/again — 못 옮긴 녹음을 다시 줄 세운다. (code, html, location)."""
+def handle_again(rid, at=""):
+    """POST /meetings/rec/<id>/again — 못 옮긴 녹음을 다시 줄 세운다. `at` 은 누른 자리가 회의록일 때 돌아갈 번호다. (code, html, location)."""
     rec = apprec.load(rid)
     if rec is None:
         return _refused(_unknown())
     if apprec.audio_path(rec) and apprec.update_if(rid, ("failed",), state="queued", tries=0, why="", got=rec["size"]):
         wake()
-    return 302, "", _page(rec["kind"])
+    return 302, "", f"/meetings/{at}" if meetings.ID_RE.match(at) else _page(rec["kind"])
 
 
 def handle_delete(rid):
@@ -393,7 +446,8 @@ def handle_delete(rid):
     if thoughts.delete(rid, inbox_dir()):       # 바로 녹음이 아니면 아무것도 안 한다. 기록 없이 폴더만 남은 것도 지운다
         return 302, "", THOUGHTS
     try:
-        apprec.discard(rid, inbox_dir())
+        with _leaving(rid):
+            apprec.discard(rid, inbox_dir())
     except Refused as e:
         return _refused(e)
     return 302, "", PAGE
@@ -442,13 +496,15 @@ def _doc_item(doc):
 
 
 def _waking(rid, run):
-    """`run` 이 이 녹음을 `queued` 로 바꿨으면 수거기를 깨운다."""
+    """`run` 이 이 녹음을 `queued` 로 바꿨으면 수거기를 깨우고, 소리의 길이를 재 이어진 녹음인지 뒤에서 본다 — 폰의 답은 기다리지 않는다."""
     before = (apprec.load(rid) or {}).get("state")
     try:
         return run()
     finally:
         if before != "queued" and (apprec.load(rid) or {}).get("state") == "queued":
             wake()
+            with contextlib.suppress(RuntimeError):     # 스레드를 못 띄우면 5분 일이 잰다
+                _spawn(lambda: joinroute.arrived(rid))
 
 
 def _taken(rec):
@@ -541,7 +597,9 @@ def _kind(data, query, phone_id):
         if rec and rec["state"] == "done" and _doc_exists(rec["doc"]):
             _convert(rec["doc"], kind)
             return item(apprec.load(rid))
-    return item(apprec.set_kind(rid, kind))
+    with _leaving(rid):
+        rec = apprec.set_kind(rid, kind)
+    return item(rec)
 
 
 def _drop(data, query, phone_id):
@@ -552,7 +610,8 @@ def _drop(data, query, phone_id):
         if not _doc_exists(rid):
             raise _unknown()
         raise Refused(409, "late", "다 받은 녹음은 그만둘 수 없습니다")
-    apprec.drop(rid)
+    with _leaving(rid):
+        apprec.drop(rid)
     return {}
 
 

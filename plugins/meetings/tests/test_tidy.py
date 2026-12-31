@@ -1,6 +1,8 @@
 """고른 생각의 정리(`tidy`, 이슈 #20744). 자리는 `isolate.py` 가 tmp 로 돌리고, 진짜 세션은 띄우지 않는다."""
 import hashlib
+import json
 import os
+import sqlite3
 import subprocess
 import threading
 import time
@@ -13,9 +15,11 @@ import defaults
 import helpers
 import meetings
 import memos
+import memounits
 import thoughts
 import tidy
 import tracker
+import went
 from test_thoughts import INBOX, ogg_page
 
 SECS = 21
@@ -116,6 +120,44 @@ def test_the_same_press_after_a_restart_makes_no_second_memo(ran):
     tidy._made.clear()
     assert tidy.start([rid], who, "same") == mid and ran == [mid]
     assert tidy.start([rid], who, "") != mid                             # 표가 없는 누름은 앞의 것과 묶지 않는다
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("how", ["fail", "delete"])
+def test_the_same_press_starts_afresh_after_its_memo_is_lost(ran, how, restart):
+    """진 메모나 지운 메모를 주면 고른 것만 비고 아무것도 안 뜬다."""
+    rid, who = thought("생각"), tidy.reader()["key"]
+    old = tidy.start([rid], who, "same")
+    if how == "fail":
+        fail(old)
+    else:
+        memos.handle_delete(old)
+    if restart:
+        tidy._made.clear()
+    got = []
+    both = [threading.Thread(target=lambda: got.append(tidy.start([rid], who, "same"))) for _ in range(2)]
+    for t in both:
+        t.start()
+    for t in both:
+        t.join(10)
+    new = ran[-1]
+    assert got == [new, new] and len(ran) == 2 and marks(rid)[-1]["mid"] == new
+    assert how == "delete" or new != old
+    tidy._made.clear()                                                   # 진 것과 도는 것이 같은 표를 달고 있다
+    assert tidy.start([rid], who, "same") == new and len(ran) == 2
+
+
+def test_the_same_press_keeps_a_finished_or_unreadable_memo(ran):
+    rid, who = thought("생각"), tidy.reader()["key"]
+    mid = tidy.start([rid], who, "same")
+    path = memos._meta_path(mid)
+    with open(path, encoding="utf-8") as f:
+        was = f.read()
+    with open(path, "w", encoding="utf-8") as f:                         # 정리 세션이 고쳐 쓰는 중이다
+        f.write(was[:20])
+    assert tidy.start([rid], who, "same") == mid
+    memos._write_meta(mid, dict(json.loads(was), status="완료"))
+    assert tidy.start([rid], who, "same") == mid and ran == [mid]
 
 
 def test_only_the_last_presses_are_remembered(ran):
@@ -312,10 +354,19 @@ def test_rerun_uses_the_many_prompt(monkeypatch):
     prompts = []
     monkeypatch.setattr(memos.dispatch, "run_claude", lambda prompt, seq, **kw: prompts.append(prompt) or ("s", 0, ""))
     mid = tidy.start([thought("생각")], tidy.reader()["key"], "o")
+    fail(mid)
     assert memos.handle_rerun(mid)[2] == f"/memos/{mid}"
     assert len(prompts) == 2 and all("several short voice recordings" in p and f"/memos/{mid}" in p for p in prompts)
     memos.launch(memos.create_memo("본문", "t", "paste"))
     assert "several short voice recordings" not in prompts[2]
+
+
+def test_many_prompt_takes_organized_notes():
+    assert "`## 정리한 글 — `" in memos.PROMPT_MANY and "do not carry it out" in memos.PROMPT_MANY
+    assert "exactly one" in memos.PROMPT_ONE and "(녹음 확인)" in memos.PROMPT_ONE
+    for piece in ("{d}/raw.txt", "{d}/notes.md", "{d}/meta.json", "{glossary}", "{notify_done}", "`# <제목>`", '"status" to "완료"',
+                  '"subject"', "<subject>", "`녹음:`"):
+        assert piece in memos.PROMPT_ONE, piece
 
 
 def test_many_prompt_keeps_the_memo_contract():
@@ -336,3 +387,350 @@ def test_quick_memo_goes_home_to_thoughts(ran, tmp_path):
     assert html.index(f"/thoughts#{keep}") < html.index("원문 보기")
     assert memos.handle_delete(mid) == (302, "", "/thoughts")
     assert marks(keep) == [] and thoughts.read_text(keep) == "남은 것"
+
+
+# ── 정리한 주제를 재료로 (이슈 #20856 판 2) ──────────────────────────────
+
+NOTES = """# 폰
+
+## 제목이 잘린다
+녹음: 12-24 08:00
+두 줄까지
+
+## 알림이 겹친다
+글
+"""
+
+
+def topics(*rids, notes=NOTES):
+    """다 된 바로 녹음 메모 하나와 그 주제 uid 들."""
+    mid = memos.create_memo("원문", "아이디어 1건", "quick", extra={"thoughts": list(rids), "at": 1})
+    with open(os.path.join(memos.MEMOS_DIR, mid, "notes.md"), "w", encoding="utf-8") as f:
+        f.write(notes)
+    memos._write_meta(mid, dict(memos.load_meta(mid), status="완료", subject="폰 불편"))
+    return mid, [memounits.uid(mid, u.key) for u in went.of_memo(mid)]
+
+
+def ledger():
+    try:
+        with open(os.path.join(thoughts.QUICK_DIR, "went.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {"v": 1, "rows": [], "wait": {}}
+
+
+def fail(mid):
+    """정리 세션이 뜨지 못한 메모로."""
+    memos._write_meta(mid, dict(memos.load_meta(mid), status="처리중", run={"label": "", "at": int(time.time()), "rc": 2}))
+
+
+def issue(title="이슈"):
+    conn = tracker.connect()
+    try:
+        return tracker.create(conn, title, size="S")
+    finally:
+        conn.close()
+
+
+def press(ids, once="o", **kw):
+    return tidy.start(ids, tidy.reader()["key"], once, **kw)
+
+
+def test_topics_and_recordings_make_one_memo(ran):
+    old = thought("원래 말", "261224_080000")
+    lost = thought("지울 말", "261224_080100")
+    src, uids = topics(old, lost, notes=NOTES.replace("08:00", "08:00, 12-24 08:01"))
+    assert thoughts.delete(lost, str(thoughts.QUICK_DIR) + "-inbox")
+    new, newer = thought("새 말", "261226_143200"), thought("앞 말", "261222_090000")
+    mid = press([new, uids[0], newer])
+    assert memos.read_text(mid, "raw.txt") == (
+        "## 정리한 글 — 제목이 잘린다\n녹음: 12-24 08:00\n\n두 줄까지\n\n"
+        "## 2026-12-22 09:00 (21초)\n\n앞 말\n\n## 2026-12-26 14:32 (21초)\n\n새 말\n")
+    meta = memos.load_meta(mid)
+    assert (meta["title"], meta["recs"], meta["units"], meta["thoughts"], meta["told"]) == (
+        "묶어 정리 3건", [newer, new], [uids[0]], [newer, old, new], 0)
+    assert "one" not in meta
+    for rid in (newer, old, new):
+        assert [m["mid"] for m in marks(rid)] == [mid]
+    wait = ledger()["wait"]
+    assert list(wait) == [mid] and [(r["mid"], r["act"], r["into"]) for r in wait[mid]] == [(src, "into", mid)]
+
+
+def test_one_press_for_an_issue_is_marked(ran):
+    rid = thought("생각")
+    mid = press([rid], one=True)
+    meta = memos.load_meta(mid)
+    assert (meta["title"], meta["one"], meta["recs"], meta["units"]) == ("이슈 글", True, [rid], [])
+    assert tidy.memo_state(mid, set())["one"] is True
+    assert tidy.memo_state(press([rid], "p"), set())["one"] is False
+
+
+def test_one_topic_alone_is_refused(ran):
+    _src, uids = topics()
+    e = refused([uids[0], uids[0]])
+    assert (e.word, e.message) == ("none", "하나는 이미 정리한 것이다 — 둘부터 묶는다")
+    assert (ran, ledger()["wait"]) == ([], {})
+    assert memos.load_meta(press([uids[0]], one=True))["units"] == [uids[0]]          # 이슈 글은 하나도 된다
+
+
+def test_two_topics_bundle_without_recordings(ran):
+    _src, uids = topics()
+    mid = press(uids)
+    assert memos.load_meta(mid)["title"] == "묶어 정리 2건"
+    assert "녹음:" not in memos.read_text(mid, "raw.txt")                              # 그 글의 녹음이 없으면 줄을 뺀다
+
+
+@pytest.mark.parametrize("how", ["issue", "into", "off", "waiting"])
+def test_topic_already_gone_is_refused_with_its_id(ran, how):
+    src, uids = topics()
+    rid = thought("생각")
+    unit = went.of_memo(src)[0]
+    meta = memos.load_meta(src)
+    if how == "waiting":
+        other = press([uids[0], rid], "first")
+    else:
+        more = {"issue": issue()} if how == "issue" else {"into": topics()[0]} if how == "into" else {}
+        went.add([went.row(src, meta, unit, how, **more)])
+    before, count = len(memo_dirs()), len(ran)
+    e = refused([uids[0], uids[1], "u-20000101-000000-0000000000", "f" * 32])
+    assert (e.word, e.message) == ("gone", "고른 것 가운데 3건이 지워졌거나 이미 갈 곳이 있다")
+    assert e.extra["ids"] == [uids[0], "u-20000101-000000-0000000000", "f" * 32]
+    assert (len(memo_dirs()), len(ran)) == (before, count)
+    if how == "waiting":
+        fail(other)                                                                    # 진 묶음의 주제는 다시 고른다
+        again = press([uids[0], uids[1]], "again")
+        assert list(ledger()["wait"]) == [other, again]
+
+
+def test_failed_launch_leaves_no_wait_and_no_memo(monkeypatch):
+    monkeypatch.setattr(memos, "launch", lambda mid: ("s", 2, "못 띄움"))
+    rid = thought("생각")
+    src, uids = topics()
+    went.add([went.row(src, memos.load_meta(src), went.of_memo(src)[1], "issue", issue=issue())])
+    rows = ledger()["rows"]
+    assert refused([uids[0], rid]).word == "launch"
+    assert (memo_dirs(), marks(rid), ledger()["wait"], ledger()["rows"]) == ([src], [], {}, rows)
+
+
+def test_same_once_after_restart_gives_same_memo_for_topics_only(ran):
+    _src, uids = topics()
+    mid = press(uids, "same")
+    tidy._made.clear()
+    assert press(uids, "same") == mid and ran == [mid]
+
+
+def test_limit_counts_topics_too(ran):
+    _src, uids = topics(notes=f"# 큰 글\n\n## 큰 것\n{'가' * 60_000}\n\n## 작은 것\n글\n")
+    assert refused([uids[0], thought("나" * 40_000)]).word == "long"
+    assert refused([uids[1], *(f"{n:032x}" for n in range(50))]).word == "many"
+    assert ran == []
+
+
+def test_broken_ledger_refuses_topics_but_not_recordings(ran):
+    rid = thought("생각")
+    _src, uids = topics()
+    with open(os.path.join(thoughts.QUICK_DIR, "went.json"), "w", encoding="utf-8") as f:
+        f.write("{깨짐")
+    e = refused(uids)
+    assert (e.word, e.message) == ("launch", "이음 기록을 읽지 못했다")
+    assert len(memo_dirs()) == 1 and press([rid]) == ran[0]
+    with open(os.path.join(thoughts.QUICK_DIR, "went.json"), encoding="utf-8") as f:
+        assert f.read() == "{깨짐"
+
+
+def test_material_is_only_what_is_left(ran):
+    late, early = thought("늦은", "261226_143200"), thought("이른", "261225_090000")
+    src, uids = topics()
+    recs, units = tidy.material([late, "f" * 32, early], [uids[1], "u-20000101-000000-0000000000"])
+    assert [(m["id"], t) for m, t in recs] == [(early, "이른"), (late, "늦은")]
+    assert [(mid, u.title) for mid, _meta, u in units] == [(src, "알림이 겹친다")]
+
+
+def test_raw_doc_titles_and_body():
+    one = [({"id": "a"}, "첫 문장이다. 둘째 문장\n셋째")]
+    assert tidy.raw_doc(one, []) == ("첫 문장이다.", "첫 문장이다. 둘째 문장\n셋째")
+    assert tidy.raw_doc([({}, "3.5초로 줄여 줘? 그리고")], [])[0] == "3.5초로 줄여 줘?"
+    assert tidy.raw_doc([({}, "가" * 60)], [])[0] == "가" * 40
+    unit = memounits.Unit("k", "topic", "주제", "본문", (), -1)
+    assert tidy.raw_doc([], [("m", {}, unit)]) == ("주제", "본문")
+    title, body = tidy.raw_doc(one + [({}, "또\n")], [("m", {}, unit)])
+    assert (title, body) == ("첫 문장이다. 외 2건", "첫 문장이다. 둘째 문장\n셋째\n\n또\n\n## 주제\n본문")
+
+
+def test_close_raw_writes_a_single_topic_and_only_when_failed(ran):
+    rid = thought("안 된 말. 더\n## 액션 아이템\n- [ ] 안 할 일\n## 다른 절", "261226_143200")
+    mid = press([rid], one=True)
+    assert tidy.close_raw(mid) is False and memos.read_text(mid, "notes.md") is None   # 도는 것
+    fail(mid)
+    assert tidy.close_raw(mid) is True
+    assert memos.read_text(mid, "notes.md") == (
+        "# 안 된 말.\n\n## 안 된 말.\n녹음: 12-26 14:32\n\n안 된 말. 더\n### 액션 아이템\n- [ ] 안 할 일\n### 다른 절\n")
+    meta = memos.load_meta(mid)
+    assert (meta["status"], meta["subject"]) == ("완료", "안 된 말.")
+    assert [(u.kind, u.title) for u in went.of_memo(mid)] == [("topic", "안 된 말.")]
+    assert went.rids(meta, went.of_memo(mid)[0]) == [rid]
+    assert tidy.close_raw(mid) is False and tidy.close_raw("../x") is False            # 완료는 안 건드린다
+
+
+def test_close_raw_with_nothing_left_keeps_the_memo_failed(ran):
+    rid = thought("생각")
+    mid = press([rid])
+    fail(mid)
+    assert thoughts.delete(rid, str(thoughts.QUICK_DIR) + "-inbox")
+    assert tidy.close_raw(mid) is False and memos.load_meta(mid)["status"] == "처리중"
+
+
+def test_issue_settings_read_stored_values_and_fall_back_to_factory(monkeypatch):
+    assert (tidy.setting("thoughts.issue_text"), tidy.setting("thoughts.issue_open")) == ("write", "row")
+    setting("thoughts.issue_text", "raw")
+    setting("thoughts.issue_open", "window")
+    assert (tidy.setting("thoughts.issue_text"), tidy.setting("thoughts.issue_open")) == ("raw", "window")
+
+    def broken():
+        raise sqlite3.OperationalError("locked")
+    monkeypatch.setattr(tidy.tracker, "connect", broken)
+    assert (tidy.setting("thoughts.issue_text"), tidy.setting("thoughts.issue_open")) == ("write", "row")
+
+
+@pytest.fixture
+def told(monkeypatch):
+    out = []
+    monkeypatch.setattr(tidy.notify, "emit_detail", lambda kind, title, **kw: out.append((kind, title, kw)) or (True, ""))
+    return out
+
+
+def test_sweep_tells_once_and_skips_old_memos(ran, told):
+    old = _memo(age=LOST + 60)                                      # `told` 가 없는 옛 실패 메모
+    running = press([thought("도는 것")], "r")
+    assert tidy.sweep(0) == 0 and told == []
+    one, many = press([thought("생각")], "a", one=True), press([thought("또", "261226_150000")], "b")
+    fail(one)
+    fail(many)
+    assert tidy.sweep(0) == 2 and tidy.sweep(0) == 0
+    got = {kw["url"].rsplit("/", 1)[1]: (kind, title, kw) for kind, title, kw in told}
+    assert set(got) == {one, many} and old not in got and running not in got
+    assert (got[one][1], got[many][1]) == ("이슈 글을 못 썼다", "정리하지 못했다")
+    kind, title, kw = got[one]
+    assert (kind, kw["body"], kw["about"], kw["gist"], kw["lane"]) == (
+        "other", "녹음은 그대로 있다", title, "녹음은 그대로 있다", "alert")
+    assert kw["url"].endswith(f"/memos/{one}") and kw["dedup"] == f"ideamemo:{one}:{memos.load_meta(one)['run']['at']}"
+    assert memos.load_meta(one)["told"] == 1
+    memos.handle_rerun(one)                                          # 다시 하기가 또 지면 한 번 더
+    assert memos.load_meta(one)["told"] == 0
+    fail(one)
+    assert tidy.sweep(0) == 1 and tidy.sweep(0) == 0
+
+
+def test_sweep_closes_filed_memo_silently(ran, told):
+    mid = press([thought("담은 생각")], one=True)
+    fail(mid)
+    went.add([went.whole_row(mid, memos.load_meta(mid), issue())])
+    assert tidy.sweep(0) == 0 and told == []
+    assert memos.load_meta(mid)["status"] == "완료" and "담은 생각" in memos.read_text(mid, "notes.md")
+
+
+def test_sweep_stays_silent_for_a_filed_memo_without_material(ran, told):
+    rid = thought("담은 생각")
+    mid = press([rid], one=True)
+    fail(mid)
+    went.add([went.whole_row(mid, memos.load_meta(mid), issue())])
+    assert thoughts.delete(rid, str(thoughts.QUICK_DIR) + "-inbox")
+    assert tidy.sweep(0) == 0 and told == [] and memos.load_meta(mid)["told"] == 0
+
+
+def rewrite(mid, **meta):
+    """묶인 앞 메모의 글을 주제 제목이 바뀐 것으로 다시 쓴다."""
+    with open(os.path.join(memos.MEMOS_DIR, mid, "notes.md"), "w", encoding="utf-8") as f:
+        f.write("# 폰\n\n## 다시 쓴 제목\n새 글\n")
+    memos._write_meta(mid, {**memos.load_meta(mid), **meta})
+
+
+def test_close_raw_waits_only_while_the_source_is_being_tidied_again(ran):
+    """묶은 주제로는 적히는데 글에서 빠지면 그 생각이 사라진다. 다 써진 앞 메모에 없는 주제는 어디에도 없으니 건너뛴다."""
+    src, uids = topics()
+    mid = press([uids[0], thought("생각")])
+    fail(mid)
+    rewrite(src, status="처리중")
+    assert tidy.close_raw(mid) is False
+    assert memos.read_text(mid, "notes.md") is None and memos.load_meta(mid)["status"] == "처리중"
+    rewrite(src, status="완료")
+    assert tidy.close_raw(mid) is True
+    notes = memos.read_text(mid, "notes.md")
+    assert "생각" in notes and "새 글" not in notes
+
+
+def test_close_raw_skips_a_deleted_source_and_refuses_with_nothing_left(ran):
+    src, uids = topics()
+    other, more = topics()          # 지운 자리의 이름을 다시 받지 않게 먼저 만든다
+    mid = press([uids[0], thought("생각")])
+    fail(mid)
+    memos.handle_delete(src)
+    assert tidy.close_raw(mid) is True and "생각" in memos.read_text(mid, "notes.md")
+    only = press(more[:2], "p")
+    fail(only)
+    rewrite(other, status="완료")
+    assert tidy.close_raw(only) is False and memos.load_meta(only)["status"] == "처리중"
+
+
+@pytest.mark.parametrize("new", [{"status": "완료"}, {"run": {"label": "s", "at": 5, "rc": 0}}, {"run": None}])
+def test_close_raw_gives_up_on_a_memo_that_changed_while_it_wrote(ran, monkeypatch, new):
+    """쓰는 사이에 다시 하기를 눌렀거나 세션이 끝냈으면 덮지 않는다."""
+    mid = press([thought("생각")], one=True)
+    fail(mid)
+    real = tidy.raw_doc
+
+    def doc(recs, units):
+        memos._write_meta(mid, {**memos.load_meta(mid), **new})
+        return real(recs, units)
+    monkeypatch.setattr(tidy, "raw_doc", doc)
+    assert tidy.close_raw(mid) is False
+    assert memos.load_meta(mid)["status"] == new.get("status", "처리중") and memos.load_meta(mid).get("subject") is None
+    assert not [n for n in os.listdir(os.path.join(memos.MEMOS_DIR, mid)) if n.startswith("notes.md")]
+
+
+def test_sweep_closes_a_filed_memo_once_its_source_is_done(ran, told):
+    src, uids = topics()
+    mid = press([uids[0], thought("생각")])
+    fail(mid)
+    went.add([went.whole_row(mid, memos.load_meta(mid), issue())])
+    rewrite(src, status="처리중")
+    assert tidy.sweep(0) == 0 and tidy.sweep(0) == 0 and told == []
+    assert (memos.load_meta(mid)["status"], memos.load_meta(mid)["told"]) == ("처리중", 0)
+    rewrite(src, status="완료")
+    assert tidy.sweep(0) == 0 and told == [] and memos.load_meta(mid)["status"] == "완료"
+
+
+def test_sweep_goes_on_after_one_memo_fails(ran, told, monkeypatch, capsys):
+    mids = [press([thought("하나")], "a"), press([thought("둘", "261226_150000")], "b")]
+    for mid in mids:
+        fail(mid)
+    real, broke = memos._write_meta, []
+
+    def write(mid, meta):
+        if not broke:
+            broke.append(mid)
+            raise OSError("비밀 글")
+        real(mid, meta)
+    monkeypatch.setattr(memos, "_write_meta", write)
+    assert tidy.sweep(0) == 1
+    other = next(m for m in mids if m != broke[0])
+    assert [kw["url"].rsplit("/", 1)[1] for _k, _t, kw in told] == [other]
+    err = capsys.readouterr().err
+    assert broke[0] in err and "OSError" in err and "비밀 글" not in err
+    assert tidy.sweep(0) == 1 and len(told) == 2                      # 못 적은 것은 다음 차례에 알린다
+
+
+@pytest.mark.parametrize("filed", [False, True])
+@pytest.mark.parametrize("change", ["done", "relaunched", "told"])
+def test_sweep_skips_a_memo_that_changed_while_it_looked(ran, told, monkeypatch, change, filed):
+    mid = press([thought("생각")], one=True)
+    fail(mid)
+    new = {"done": {"status": "완료"}, "relaunched": {"run": {"label": "s", "at": 5, "rc": 0}}, "told": {"told": 1}}[change]
+
+    def look(_mid):
+        memos._write_meta(mid, {**memos.load_meta(mid), **new})
+        return filed
+    monkeypatch.setattr(tidy, "_filed", look)
+    assert tidy.sweep(0) == 0 and told == []
+    meta = memos.load_meta(mid)
+    assert memos.read_text(mid, "notes.md") is None and meta["told"] == (1 if change == "told" else 0)

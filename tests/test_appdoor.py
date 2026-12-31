@@ -15,6 +15,7 @@ import config
 import console
 import fcm
 import menucount
+import phoneanswer
 import plugin_registry
 import teamapi
 import tlsserve
@@ -920,3 +921,63 @@ def test_push_answers_without_the_count_when_counting_fails(conn, tok, monkeypat
 
     monkeypatch.setattr(menucount, "decision_count", boom)
     assert _call(conn, "/api/app/push", {}, token=tok) == (200, {"own": False})
+
+
+# ── 알림에서 바로 답하기(이슈 #20790) ──────────────────────────────────────────
+
+def _ask_card(conn):
+    got = tracker.parse_decision("[결정 필요] 시험을 어디로 보낼까 — 타워가 바쁘다 · 1) 두 곳에 보낸다 · 2) 타워에만 둔다 · 기본값(답 없으면): 1")
+    did = tracker.add_decision(conn, _issue(conn), **{k: got[k] for k in ("title", "body", "options", "default_opt", "default_note")})
+    return tracker.get_decision(conn, did)
+
+
+def test_answer_and_undo_over_the_door(conn, tok):
+    row = _ask_card(conn)
+    press = {"d": row["id"], "k": phoneanswer.mark(row), "o": 1, "once": "once-0001"}
+    code, obj = _call(conn, "/api/app/answer", press, token=tok)
+    assert (code, obj["state"], obj["t"]) == (200, "hold", "두 곳에 보낸다") and 0 < obj["left"] <= 10_000
+    other = {**press, "o": 2, "once": "once-0002"}
+    assert _call(conn, "/api/app/answer", other, token=tok) == (
+        409, {"error": "answered", "message": "이미 답한 결정이다", "said": "두 곳에 보낸다"})
+    assert _call(conn, "/api/app/answer/undo", {"d": row["id"], "once": "once-0001"}, token=tok) == (
+        200, {"state": "undone", "open": True})
+    assert _call(conn, "/api/app/answer", press, token=tok) == (200, {"state": "undone", "open": True})
+    assert _call(conn, "/api/app/answer", {**other, "k": "0" * 16, "once": "once-0003"}, token=tok) == (
+        409, {"error": "changed", "message": "여기서는 답할 수 없는 결정이다"})
+    assert _call(conn, "/api/app/answer", other, token=tok)[1]["state"] == "hold"
+    conn.execute("UPDATE app_answer SET state='done' WHERE once='once-0002'")
+    conn.commit()
+    assert _call(conn, "/api/app/answer", other, token=tok) == (200, {"state": "done"})
+    assert _call(conn, "/api/app/answer/undo", {"d": row["id"], "once": "once-0002"}, token=tok) == (
+        409, {"error": "late", "message": "이미 세션이 받았다"})
+
+
+def test_answer_input_is_400(conn, tok):
+    for end in ("answer", "answer/undo"):
+        code, obj = _call(conn, f"/api/app/{end}", {}, token=tok)
+        assert (code, obj["error"]) == (400, "input"), end
+        assert _call(conn, f"/api/app/{end}", token=tok, body=b"[]")[0] == 400
+
+
+def test_answer_needs_token(conn, tok):
+    row = _ask_card(conn)
+    press = {"d": row["id"], "k": phoneanswer.mark(row), "o": 1, "once": "once-0001"}
+    for end in ("answer", "answer/undo"):
+        assert _call(conn, f"/api/app/{end}", press)[0] == 401
+        assert _call(conn, f"/api/app/{end}", press, token="wdp_wrong")[0] == 401
+    assert conn.execute("SELECT COUNT(*) FROM app_answer").fetchone()[0] == 0
+
+
+def test_answer_failure_keeps_the_text_out_of_stderr(conn, tok, monkeypatch, capsys):
+    secret = "".join(["어디", "로"])          # 자취에는 원본 줄이 찍히니 줄에 글자를 적지 않는다
+
+    def boom(*a, **k):
+        raise ValueError(secret)
+
+    monkeypatch.setattr(phoneanswer, "hold", boom)
+    assert _call(conn, "/api/app/answer", {}, token=tok)[0] == 500
+    err = capsys.readouterr().err
+    assert "ValueError" in err and secret not in err
+
+    monkeypatch.setattr(phoneanswer, "hold", lambda *a, **k: (_ for _ in ()).throw(tracker.sqlite3.OperationalError("database is locked")))
+    assert _call(conn, "/api/app/answer", {}, token=tok)[0] == 503

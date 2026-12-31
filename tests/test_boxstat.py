@@ -287,7 +287,7 @@ def test_view_before_any_tick(s):
     assert v == {"at": None, "cores": None, "cpu": None, "core_pct": [], "cpu_hist": [], "load": None, "temp": None,
                  "mem": None, "disk": None, "net": [], "procs": {"state": "off", "by_cpu": []},
                  "t_hist": [], "temp_hist": [], "mem_hist": [], "psi": None, "psi60": None, "tasks": None, "swaps": [],
-                 "swap_io": {"in": None, "out": None, "hist": []}, "disk_io": [], "topo": None}
+                 "swap_io": {"in": None, "out": None, "hist": []}, "disk_io": [], "topo": None, "gpu": None}
 
 
 def test_tick_keeps_rings_for_mem_temp_and_time(box, s):

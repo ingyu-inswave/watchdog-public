@@ -815,3 +815,47 @@ def test_forget_marks_before_it_drops():
     assert apprec.forget(rid, inbox, held, lambda: True) is True and apprec.forget(rid, inbox, held, lambda: False) is False
     assert apprec.forget(meeting, inbox, boom, lambda: False) is False and apprec.load(meeting)["state"] == "queued"
     assert apprec.forget("../x", inbox, boom, boom) is False
+
+
+# ── 하나로 받을 묶음(이슈 #20811) ───────────────────────────────────────────
+
+
+def test_an_old_record_has_no_group():
+    rec = send_all()
+    assert "join" not in rec and apprec.open_group(rec) == "" and apprec.grouped("") == []
+    assert apprec.waiting_until([rec]) == rec["updated"] + 6 * 3600 and apprec.waiting_until([]) == apprec.WAIT_S
+
+
+def test_a_group_is_closed_by_what_was_seen():
+    a, b, c = (send_all(d)["id"] for d in (b"a", b"b", b"c"))
+    gid = apprec.group([a, b])
+    assert len(gid) == 16 and int(gid, 16) >= 0 and apprec.group([a, b]) == gid
+    apprec.group([b, c])                            # 끝내는 사이에 셋째가 들어왔다
+    apprec.close_group([a, b])
+    assert [apprec.open_group(apprec.load(r)) for r in (a, b, c)] == ["", "", gid] and len(apprec.grouped(gid)) == 3
+    assert [r["id"] for r in apprec.ungroup(gid)] == [c]
+    assert len(apprec.grouped(gid)) == 2            # 끝난 것은 빠진 녹음을 아는 자리라 남는다
+    again = apprec.group([a, c])
+    assert again != gid and "joined" not in apprec.load(a)
+
+
+def test_a_group_survives_a_retry_but_not_a_new_kind():
+    a, b = send_all(b"a")["id"], send_all(b"b")["id"]
+    gid = apprec.group([a, b])
+    apprec.update(a, state="failed", why="repeat")
+    assert apprec.restart(a)["join"] == gid
+    assert "join" not in apprec.set_kind(b, "memo") and "join" not in apprec.set_kind(b, "meeting")
+    assert [r["id"] for r in apprec.grouped(gid)] == [a]
+
+
+def test_touch_moves_only_a_recording_being_transcribed():
+    rid = send_all()["id"]
+    before = apprec.load(rid)["updated"]
+    assert apprec.touch(rid) is None and apprec.load(rid)["updated"] == before
+    apprec.update(rid, state="text")
+    apprec._save(apprec.load(rid), 1.0)
+    assert apprec.touch(rid)["updated"] > 1.0
+
+
+def test_the_marks_say_call_or_voice():
+    assert apprec.doc_marks(send_all(src="call", at="261229_130900"))["src"] == "call"

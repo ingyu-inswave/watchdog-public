@@ -22,6 +22,7 @@ import customer_doors
 import defaults
 import driver
 import dispatch
+import joinfile
 import prompt_pieces
 import repos
 import share
@@ -155,7 +156,7 @@ def find_app_doc(key):
     return ""
 
 
-SOURCE_WORDS = {"app": "폰 앱", "audio": "녹음", "file": "파일", "paste": "붙여 넣기", "quick": "바로 녹음"}
+SOURCE_WORDS = {"app": "폰 앱", "audio": "녹음", "file": "파일", "paste": "붙여 넣기", "quick": "바로 녹음", "join": "합친 녹음"}
 
 
 def source_word(meta):
@@ -163,8 +164,11 @@ def source_word(meta):
     return SOURCE_WORDS.get(meta.get("source"), meta.get("source") or "")
 
 
-def create_meeting(text, title, source, orig_name="", orig_encoding="", extra=None):
-    """`extra` 는 메타에 더 적을 칸이다 — 폰 앱 녹음이 자기 시각과 크기를 적는다(`apprec.doc_marks`)."""
+def create_meeting(text, title, source, orig_name="", orig_encoding="", extra=None, base="", created="", fill=None):
+    """`extra` 는 메타에 더 적을 칸이다 — 폰 앱 녹음이 자기 시각과 크기를 적는다(`apprec.doc_marks`).
+
+    `base`(mid 앞머리 `YYYYMMDD-HHMMSS`)와 `created` 는 합친 회의록이 맨 앞 녹음의 날에 서게 한다(이슈 #20811). `fill(폴더)` 이 있으면
+    `.join-<mid>` 폴더에 원문, 메타, `fill` 의 파일을 다 쓴 뒤 이름을 바꿔 세운다 — 합친 기록 없는 반쪽 회의록이 목록에 서지 않게다."""
     # 발번은 디렉터리를 만들기 전에 한다. 발번이 실패해도(.seq 를 못 열거나 못 잠금)
     # 녹취는 번호보다 중요하니 번호 없이 저장한다. 원인이 풀린 뒤의 기동 소급이 매긴다.
     try:
@@ -173,24 +177,30 @@ def create_meeting(text, title, source, orig_name="", orig_encoding="", extra=No
         traceback.print_exc()
         no = None
     ts = time.localtime()
-    base = time.strftime("%Y%m%d-%H%M%S", ts)
-    slug = _slug(title)
+    base = base or time.strftime("%Y%m%d-%H%M%S", ts)
+    slug = "join" if source == "join" else _slug(title)
     mid = f"{base}-{slug}" if slug else base
     # 같은 초 재업로드가 조용히 덮어쓰지 않게 suffix 를 단다
     cand, n = mid, 2
     while os.path.exists(os.path.join(MEETINGS_DIR, cand)):
         cand, n = f"{mid}-{n}", n + 1
     mid = cand
-    d = os.path.join(MEETINGS_DIR, mid)
+    d = os.path.join(MEETINGS_DIR, f".join-{mid}" if fill else mid)
     os.makedirs(d)
     meta = {
-        "title": title.strip() or "회의록", "created": time.strftime("%Y-%m-%d %H:%M", ts),
+        "title": title.strip() or "회의록", "created": created or time.strftime("%Y-%m-%d %H:%M", ts),
         "source": source, "orig_name": orig_name, "orig_encoding": orig_encoding,
         "source_key": source_key(orig_name, title), "status": "처리중"}
     if no is not None:              # 번호가 없으면 키도 없다 — "no": null 을 쓰지 않는다
         meta["no"] = no
     meta.update(extra or {})
-    fill_new(d, text, lambda: _write_meta(mid, meta))
+
+    def write_rest():
+        _write_meta(os.path.basename(d), meta)
+        if fill:
+            fill(d)
+            os.rename(d, os.path.join(MEETINGS_DIR, mid))
+    fill_new(d, text, write_rest)
     return mid
 
 
@@ -227,6 +237,14 @@ def list_meetings():
         if meta is not None:
             out.append({"id": mid, **meta})
     return out
+
+
+def shown_meetings():
+    """화면 목록과 검색의 회의록 — 합쳐진 나뉜 것과 되돌린 합친 것을 뺀다(이슈 #20811). 번호 매기기와 중복 막기는 `list_meetings` 를
+    그대로 쓴다. 나뉜 것을 봐야 같은 녹음이 다시 와도 새 회의록이 안 생긴다."""
+    import join                         # join 이 이 모듈을 싣는다(순환)
+    gone = join.hidden()
+    return [m for m in list_meetings() if m["id"] not in gone]
 
 
 def read_text(mid, name):
@@ -292,11 +310,30 @@ PROMPT = """Read {d}/raw.txt — a Korean STT meeting transcript titled "{title}
 """
 
 
+# 합친 회의록의 정리 발사문에 붙이는 문단(이슈 #20811 설계 4.3) — 값이 든 것은 첫 줄뿐이다.
+JOIN_NOTE = """
+This transcript joins {count} recordings of ONE meeting, in order. {starts}.
+Talk may be missing between recordings. Write one set of notes for the whole meeting — do not split
+the notes by recording, and do not mention the joining in the notes.
+"""
+
+
+def _join_note(mid):
+    """합친 회의록이 아니면 빈 글."""
+    import join                         # join 이 이 모듈을 싣는다(순환)
+    rec = join.load(mid)
+    if not rec or len(rec["parts"]) < 2:
+        return ""
+    second, *rest = [join._stamp(p["offset"]) for p in rec["parts"][1:]]
+    starts = f"Recording 2 starts at {second}" + "".join(f", recording {n} at {at}" for n, at in enumerate(rest, 3))
+    return JOIN_NOTE.format(count=len(rec["parts"]), starts=starts)
+
+
 def prompt_text(d, title, mid):
     """정리 세션 발사문. 0·3단계 명령은 관제소 CLI 트리(`config.CLI_ROOT`) 아래 meetings 스크립트다
     (이슈 #1052 판 C — 사용자 site 로는 판 전과 같은 글자)."""
     return PROMPT.format(d=d, title=title, mid=mid, glossary=GLOSSARY, spk_identify=_spk_identify(), meeting_done=_meeting_done(),
-                         rules=rules_file())
+                         rules=rules_file()) + _join_note(mid)
 
 
 def _spk_identify():
@@ -441,6 +478,7 @@ def _record_run(mid, res, load=None, write=None):
     if meta is None:
         return
     meta["run"] = {"label": name, "at": int(time.time()), "rc": rc}
+    meta.pop("wait", None)      # 미뤄 둔 정리(`join.settle`)를 띄웠다
     if rc and str(res[2] or "").strip():        # 뜨지도 못한 발사는 세션 로그가 없다 — 까닭은 여기뿐이다
         meta["run"]["why"] = str(res[2]).strip()[:300]
     note = dispatch.replaced(res)[1]    # 고른 모델·effort 를 바꿔 띄웠으면 그 한 줄
@@ -573,10 +611,33 @@ def handle_upload(form):
 
 def handle_rerun(mid):
     """POST /meetings/<id>/rerun. status 되돌린 뒤 재발사. (code, html, location)."""
-    meta = load_meta(mid)
+    if load_meta(mid) is None:
+        return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
+    import join         # join 이 이 모듈을 싣는다(순환)
+    with join.locked():         # 묶음을 끝내는 쪽이 정리를 띄우기로 하는 자리와 같은 잠금 — 둘이 함께 띄우지 않는다
+        refused = _ready_again(mid)
+    if refused:
+        return refused
+    # 발사 실패여도 302 — 상세가 '처리중'을 보여주고 재정리 버튼이 있다(설계 의도)
+    try:
+        launch(mid)
+    except Exception:
+        pass
+    return 302, "", f"/meetings/{mid}"
+
+
+def _ready_again(mid):
+    """다시 정리할 수 있게 메타를 되돌린다. 못 하면 화면을 준다. 합치기 잠금 안에서만 부른다."""
+    import join
+    import picks
+    meta = load_meta(mid)       # 잠금을 기다리는 사이에 바뀌었을 수 있다
     if meta is None:
         return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
-    import picks        # picks 가 이 모듈을 싣는다(순환)
+    if join.waiting(mid):       # 여기서 따로 띄우면 묶음이 끝날 때 또 뜬다
+        return 409, ui.page("회의록", ui.alert("아직 정리하지 않았다", "하나로 받기로 한 나머지 녹음을 기다린다",
+                                            "기다리지 않으려면 「지금 있는 것만으로 정리」를 누른다.") + _back_link(mid), active="/meetings"), None
+    if join.launching(mid):
+        return 409, ui.page("회의록", ui.alert("다시 정리하지 않았다", "정리를 막 띄우는 중이다") + _back_link(mid), active="/meetings"), None
     # 재정리는 항목의 차례를 바꾼다 — 먼저 지금 번호의 이슈를 기록에 옮겨 둔다. 못 옮기면 정리하지 않는다.
     try:
         conn = tracker.connect()
@@ -591,14 +652,11 @@ def handle_rerun(mid):
             "다시 정리하지 않았다", str(e) or e.__class__.__name__,
             "담은 이슈와의 연결을 적지 못했다. 잠시 뒤 다시 눌러라.") + _back_link(mid), active="/meetings"), None
     meta["status"] = "처리중"
+    meta.pop("wait", None)      # 미뤄 둔 정리를 여기서 띄운다
+    meta.pop("joining", None)   # 합치다 끊긴 표시(`join._add`) — 여기서부터는 도는 세션이 있다
     meta.pop("run", None)       # 앞 회차의 이름이 남으면 새 세션이 뜨는 사이 「죽었다」로 읽혀 메모로 바꾸기가 통과한다
     _write_meta(mid, meta)
-    # 발사 실패여도 302 — 상세가 '처리중'을 보여주고 재정리 버튼이 있다(설계 의도)
-    try:
-        launch(mid)
-    except Exception:
-        pass
-    return 302, "", f"/meetings/{mid}"
+    return None
 
 
 SPEAKER_GALLERY = wdhome.path("speaker-gallery.json")
@@ -732,6 +790,75 @@ def _gallery_remove(name, emb, log=None):
     os.replace(tmp, SPEAKER_GALLERY)
 
 
+def _write_speakers_file(mid, sp):
+    tmp = os.path.join(MEETINGS_DIR, mid, "speakers.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(sp, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, os.path.join(MEETINGS_DIR, mid, "speakers.json"))
+
+
+def _drop_cluster_clips(mid, cluster):
+    """이름이 붙었으면 청취 클립은 소임을 다했다 — 생체정보 발췌를 남기지 않는다."""
+    for fn in cluster.get("clips", []):
+        if CLIP_RE.match(fn):
+            try:
+                os.unlink(os.path.join(MEETINGS_DIR, mid, fn))
+            except OSError:
+                pass
+    cluster["clips"] = []
+
+
+def _show_name(sp, cluster, name):
+    """묶음의 이름을 바꾼다. 익명 전환도 번호를 받아야 한다 — 없으면 표시 폴백이 남의 번호와 겹친다."""
+    cluster["name"] = name or None
+    if name:
+        cluster.pop("anon_no", None)
+        return
+    used = {c["anon_no"] for c in sp.get("clusters", [])
+            if not c.get("name") and isinstance(c.get("anon_no"), int)}
+    n = 1
+    while n in used:
+        n += 1
+    cluster["anon_no"] = n
+
+
+def _name_cluster(mid, sp, cluster, name):
+    """회의록 하나의 묶음에 이름을 단다(빈 이름이면 뗀다) — 갤러리와 묶음을 고친다. 파일은 부른 쪽이 쓴다."""
+    if cluster.get("name") and cluster.get("registered"):
+        # 감산은 **갤러리에 실제로 더한 벡터**로 — 재식별로 emb 가 표류하면
+        # 엉뚱한 벡터를 빼 평균이 어긋난다(리뷰 2R C3)
+        _gallery_remove(cluster["name"],
+                        cluster.get("gallery_emb") or cluster["emb"])
+    if name:
+        _gallery_add(name, cluster["emb"])
+        cluster["gallery_emb"] = list(cluster["emb"])
+        _drop_cluster_clips(mid, cluster)
+    else:
+        cluster.pop("gallery_emb", None)
+    cluster["registered"] = bool(name)
+    _show_name(sp, cluster, name)
+
+
+def _name_parts(cluster, name):
+    """합친 회의록이 이어받은 이름을 고친다 — 갤러리에 더한 몫의 주인인 나뉜 회의록의 묶음을 고친다. 그 사이 나뉜 데서 따로
+    고쳤거나 묶음이 없어졌으면 건드리지 않는다. 하나라도 고쳤으면 True."""
+    old, hit = cluster.get("name") or None, False
+    for pmid, pcid in cluster["from"]:
+        sp = load_speakers(pmid)
+        if not isinstance(sp, dict) or sp.get("status") != "ok":
+            continue
+        named = [c for c in sp.get("clusters", []) if (c.get("name") or None) == old and not c.get("suspect_merge")]
+        part = next((c for c in named if c.get("cid") == pcid), None)
+        if part is None and old and len(named) == 1 and named[0].get("registered"):
+            part = named[0]             # 다시 식별해 번호가 바뀌었다 — 그 이름이 하나뿐이고 갤러리에 몫을 더한 것일 때만 따라간다
+        if part is None:
+            continue
+        _name_cluster(pmid, sp, part, name)
+        _write_speakers_file(pmid, sp)
+        hit = True
+    return hit
+
+
 def handle_name_speaker(mid, form):
     """POST /meetings/<id>/speakers/name — 명명·정정 겸용.
 
@@ -739,6 +866,8 @@ def handle_name_speaker(mid, form):
     - 이 폼으로 **수동 등록**한 기여(registered)만 정정 시 갤러리에서 뺀다 —
       자동 매칭·파일럿 시드는 갤러리를 바꾼 적이 없거나(전자) 검증된 값(후자)이라
       빼지 않는다.
+    - 합친 회의록이 나뉜 것에서 이어받은 이름(`from`)은 나뉜 회의록의 이름을 고치고 여기는 이름만 적는다(이슈 #20811).
+      그 몫의 주인이 나뉜 것이라야 되돌린 뒤에 같은 몫을 두 번 빼지 않는다.
     - 병합 의심(suspect_merge) 클러스터는 등록 거부 — 오염된 임베딩이 갤러리에
       들어가면 이후 회의 전부의 매칭을 흐린다(파일럿 완화책)."""
     sp = load_speakers(mid)
@@ -756,39 +885,16 @@ def handle_name_speaker(mid, form):
     if cluster.get("suspect_merge"):
         return 400, ui.page("회의록", ui.alert(
             "등록 거부", "복수 인물 의심 클러스터는 갤러리에 넣지 않는다")), None
-    if cluster.get("name") and cluster.get("registered"):
-        # 감산은 **갤러리에 실제로 더한 벡터**로 — 재식별로 emb 가 표류하면
-        # 엉뚱한 벡터를 빼 평균이 어긋난다(리뷰 2R C3)
-        _gallery_remove(cluster["name"],
-                        cluster.get("gallery_emb") or cluster["emb"])
-    if name:
-        _gallery_add(name, cluster["emb"])
-        cluster["gallery_emb"] = list(cluster["emb"])
-        # 이름이 붙었으면 청취 클립은 소임을 다했다 — 생체정보 발췌를 남기지 않는다
-        for fn in cluster.get("clips", []):
-            if CLIP_RE.match(fn):
-                try:
-                    os.unlink(os.path.join(MEETINGS_DIR, mid, fn))
-                except OSError:
-                    pass
-        cluster["clips"] = []
-    cluster["name"] = name or None
-    cluster["registered"] = bool(name)
-    if name:
-        cluster.pop("anon_no", None)
+    if cluster.get("from") and _name_parts(cluster, name):
+        if name:
+            _drop_cluster_clips(mid, cluster)
+        else:
+            cluster.pop("from")         # 익명이 됐다 — 다음에 다는 이름은 이 회의록의 것이다
+        _show_name(sp, cluster, name)
     else:
-        cluster.pop("gallery_emb", None)
-        # 익명 전환도 번호를 받아야 한다 — 없으면 표시 폴백이 남의 번호와 겹친다
-        used = {c["anon_no"] for c in sp.get("clusters", [])
-                if not c.get("name") and isinstance(c.get("anon_no"), int)}
-        n = 1
-        while n in used:
-            n += 1
-        cluster["anon_no"] = n
-    tmp = os.path.join(MEETINGS_DIR, mid, "speakers.json.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(sp, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, os.path.join(MEETINGS_DIR, mid, "speakers.json"))
+        cluster.pop("from", None)       # 가리키던 것이 없으면 여기서 처음 단 이름과 같다
+        _name_cluster(mid, sp, cluster, name)
+    _write_speakers_file(mid, sp)
     return 302, "", f"/meetings/{mid}#spk"         # 여럿을 잇달아 등록한다 — 그때마다 손질을 다시 펴게 하지 않는다
 
 
@@ -798,15 +904,27 @@ def handle_delete(mid):
     Termux 자동 업로드가 가비지를 만들 수 있어 달았다(2026-08-10 사용자 요구).
     ID_RE 검증을 통과한 서버 생성 슬러그만 지우므로 경로 조작으로 다른 디렉터리를
     지울 수 없다. 확인은 상세 페이지 폼의 confirm() 한 겹 — 원본 녹음은 폰에
-    남아 있어 손실 반경이 회의록 정리본뿐이다."""
+    남아 있어 손실 반경이 회의록 정리본뿐이다.
+
+    합친 회의록(이슈 #20811)은 나뉜 것까지 함께 지우고, 합쳐진 나뉜 것 하나만 지우기는 막는다."""
     if load_meta(mid) is None:
         return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
-    import picks        # picks 와 reply 가 이 모듈을 싣는다(순환)
+    import join         # join·picks·reply 가 이 모듈을 싣는다(순환)
+    import picks
     import reply
-    with picks.locked(mid):
-        if reply.running(mid):      # 폴더가 사라지면 세션이 글을 쓸 자리가 없다
-            return 409, ui.page("회의록", ui.empty("회신 초안을 쓰는 중이다 — 끝난 뒤에 지운다")), None
-        shutil.rmtree(os.path.join(MEETINGS_DIR, mid))
+    with join.locked():
+        if join.parent(mid):
+            return 409, ui.page("회의록", ui.empty("합친 회의록에 들어 있다 — 거기서 합치기를 되돌린 뒤 지운다")), None
+        if join.load(mid) is not None:
+            try:
+                join.remove(mid)
+            except join.Refused as e:
+                return e.code, ui.page("회의록", ui.empty(e.why)), None
+        else:
+            with picks.locked(mid):
+                if reply.running(mid):      # 폴더가 사라지면 세션이 글을 쓸 자리가 없다
+                    return 409, ui.page("회의록", ui.empty("회신 초안을 쓰는 중이다 — 끝난 뒤에 지운다")), None
+                shutil.rmtree(os.path.join(MEETINGS_DIR, mid))
     return 302, "", "/meetings"
 
 
@@ -912,6 +1030,8 @@ def _state(meta, how, failed):
     if meta.get("status") != "완료":
         if failed:
             return {"key": "fail", "icon": ui.icon("warning"), "cls": "mt-fail", "word": "정리 실패"}
+        if meta.get("wait") is True:        # 하나로 받기로 했다 — 도는 정리가 없다(`join.settle`)
+            return {"key": "wait", "icon": ui.icon("hourglass_top"), "cls": "mt-run", "word": "나머지 녹음을 기다린다"}
         return {"key": "run", "icon": ui.icon("hourglass_top"), "cls": "mt-run", "word": "정리 중"}
     if how == "issues":
         return {"key": "issues", "icon": ui.icon("check_circle"), "cls": "mt-done", "word": "이슈로 확인"}
@@ -1016,21 +1136,26 @@ def _upload_card(token, close):
 _REVIEW = {"need": ("set", "확인함으로"), "pick": ("set", "확인함으로"), "reply": ("set", "확인함으로"), "done": ("clear", "확인 해제")}
 
 
+_NO_TOOLS = ("wait", "in", "un")                      # 손질이 없거나 지우기만 선 상태(이슈 #20811)
 _SEEN_KEYS = ("need", "pick", "reply", "picked")      # 한 건에 「확인함으로」가 서는 상태 — `picked` 는 감춘 채다(푼 뒤에 다시 선다)
 
 
-def _list_row(m, st, token, q, sort):
+def _list_row(m, st, token, q, sort, joined="", pick=None):
     """목록 한 건 — 두 줄이고 행 전체가 그 회의록으로 가는 자리다(링크가 행을 덮는다, `web/meetings.css`). 확인·해제 폼은 링크
-    밖에 있다 — 마우스는 행에 올리면 끝 화살표 자리에 서고, 폰은 왼쪽으로 민다(`web/meetings.js`)."""
+    밖에 있다 — 마우스는 행에 올리면 끝 화살표 자리에 서고, 폰은 왼쪽으로 민다(`web/meetings.js`). `joined` 는 녹음을 합쳤거나 빠진
+    녹음이 있다는 꼬리 조각이다(`join_page.tails`). `pick` 은 고르는 재료다(`join_pick.rows`) — 고르는 동안에는 꼬리가 시작과 길이로 바뀐다."""
     mid = m["id"]
     # 제목은 사람용 이름(주제)이다(2026-08-13 사용자 결정). 주제가 비면(정리 중·notes 없는 옛 회의) 파일 이름이 제목이고,
     # 그 밖에는 파일 이름이 거르는 글(`_find_attrs`)에만 남는다.
     name = _subject_of(mid, m) or m.get("title")
     no = f'M{m["no"]} · ' if isinstance(m.get("no"), int) else ""
     why = ' title="이슈로 담아 확인됐다 — 담긴 이슈가 증거라 여기서 못 푼다"' if st["key"] == "issues" else ""
-    tail = [f'<span class="{st["cls"]}"{why}>{st["word"]}</span>', f'<span data-wd-name>{no}{ui.ts(m.get("created"))}</span>',
+    tail = [f'<span class="{st["cls"]}"{why}>{st["word"]}</span>', joined, f'<span data-wd-name>{no}{ui.ts(m.get("created"))}</span>',
             _kind(m), ui.esc(_who(mid))]
-    form = swipe = ""
+    form = swipe = attrs = turn = ""
+    if pick:
+        attrs, bar, at = pick
+        turn = f'<div class="rp-tail jp-t">{" · ".join(t for t in (bar or tail[0], "" if bar else joined, no.rstrip(" ·"), at) if t)}</div>'
     if st["key"] in _REVIEW:
         mode, act = _REVIEW[st["key"]]
         swipe = f' data-swipe-l="{mode}"'
@@ -1038,10 +1163,10 @@ def _list_row(m, st, token, q, sort):
                 f'{ui.hidden("token", token)}{ui.hidden("next", "list")}{ui.hidden("mode", mode)}{ui.hidden("sort", sort)}'
                 f'<input type="hidden" name="q" value="{ui.esc(q)}" data-keepq>'
                 f'<button type="submit" class="btn sm ghost">{act}</button></form>')
-    return (f'<div class="rp-2 mt-row" data-nav-item{swipe}{_find_attrs(m, name)}>'
+    return (f'<div class="rp-2 mt-row" data-nav-item{swipe}{attrs}{_find_attrs(m, name)}>'
             f'<span class="rp-ic {st["cls"]}" aria-hidden="true">{st["icon"]}</span>'
             f'<a class="rp-txt" data-nav-main href="{ui.base()}/meetings/{mid}{st.get("hash", "")}"><div class="rp-t" data-wd-name>{ui.esc(name)}</div>'
-            f'<div class="rp-tail">{" · ".join(t for t in tail if t)}</div></a>{form}'
+            f'<div class="rp-tail">{" · ".join(t for t in tail if t)}</div>{turn}</a>{form}'
             '<span class="msr rp-cue" aria-hidden="true">chevron_right</span></div>')
 
 
@@ -1050,16 +1175,21 @@ def _list_row(m, st, token, q, sort):
 LIST_ACTS = (("upload", "STT 업로드", "mic", "/meetings?upload=1"),)
 
 
-def render_list_page(token, q="", sort="", upload=False):
-    """회의록 목록(이슈 #2310 판 3, 시안 판단 10). `sort` 는 `date`(날짜순)만 뜻이 있고 그 밖은 「확인 필요부터」다."""
+@joinfile.once()
+def render_list_page(token, q="", sort="", upload=False, apart=()):
+    """회의록 목록(이슈 #2310 판 3, 시안 판단 10). `sort` 는 `date`(날짜순)만 뜻이 있고 그 밖은 「확인 필요부터」다. `apart` 는 방금
+    따로 둔 녹음들의 열쇠다(이슈 #20811)."""
     q, sort = (q or "").strip(), "date" if sort == "date" else ""
-    items = list_meetings()
-    style = f"<style>{CSS}</style>"
-    import recdoor                      # recdoor 가 이 모듈을 import 한다
-    recs = recdoor.card(token)          # 「폰에서 받은 녹음」 — 볼 것이 없으면 빈 글
+    items = shown_meetings()
+    import join_page                    # join_page·join_pick·recdoor 가 이 모듈을 import 한다
+    import join_pick
+    import recdoor
+    style = f"<style>{CSS}</style><style>{join_page.CSS}</style>"
+    recs = recdoor.card(token, apart)   # 「폰에서 받은 녹음」 — 볼 것이 없으면 빈 글
+    rec_act = join_page.rec_act(recs)
     if not items:                              # 거를 것도 차례도 없다 — 다음 행동은 업로드뿐이다
         return ui.page("회의록", f'{style}{recs}{_upload_card(token, False)}<div class="card">{ui.empty("아직 회의록이 없다")}</div>'
-                       + (f"<script>{JS}</script>" if recs else ""), active="/meetings")
+                       + (f"<script>{JS}</script>" if recs else ""), active="/meetings", acts=rec_act)
     extracted = _extracted_mids()
     import pickroute                    # pickroute 가 이 모듈을 싣는다(순환)
     picked = pickroute.states(items)
@@ -1073,21 +1203,24 @@ def render_list_page(token, q="", sort="", upload=False):
             failed = run_failed(m, live)
         rows.append((m, picked.get(m["id"]) or _state(m, _reviewed_how(m["id"], m, extracted), failed)))
     if not sort:                               # 안정 정렬이라 묶음 안은 새것 먼저 그대로다
-        rows.sort(key=lambda r: r[1]["key"] not in ("need", "pick", "reply", "run", "fail"))
+        rows.sort(key=lambda r: r[1]["key"] not in ("need", "pick", "reply", "run", "wait", "fail"))
     up = f'href="{ui.base()}/meetings?upload=1" aria-label="STT 업로드"{ui.tip("STT 업로드")}>{ui.icon("mic")}</a>'
     segs = [(_list_path("", q), "확인 필요부터", not sort, "data-keepq"), (_list_path("date", q), "날짜순", bool(sort), "data-keepq")]
+    pick = {} if upload else join_pick.rows(items)
     bar = (f'<div class="wf-bar mt-bar">{ui.view_bar(segs, label="차례")}'
            f'{ui.filter_box("회의 제목·날짜", "회의록", q=q, lst="[data-wd-meets]")}<span class="mt-n">회의록 {len(items):,}</span>'
+           + (join_pick.button() if pick else "")
            + ("" if upload else f'<a class="mt-up" {up}') + '</div>')
     # 폰은 떠 있는 메뉴의 「이 화면」 칸 「STT 업로드」가 같은 곳으로 간다(`ui.page(acts=…)`, 이슈 #20111 판 3). 폼이 이미 펴졌으면
     # 칸을 안 둔다. 밀기 엔진은 이 화면이 직접 싣는다 — 폼이 펴진 화면(`mt-press`)은 종전처럼 엔진 없이 행 안 단추를 세운다.
     swipe = "" if upload else f'<script src="{ui.addr(ui.SWIPE_JS_URL)}"></script>'
-    listing = (f'<div class="card mt-list{" mt-press" if upload else ""}"><div class="mt-rows" data-wd-meets>'
-               + "".join(_list_row(m, st, token, q, sort) for m, st in rows)
-               + f'</div>{ui.filter_zero("회의록이")}</div>'
-               f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script><script>{JS}</script>{swipe}')
+    tails = join_page.tails([m["id"] for m in items])
+    listing = (f'<div class="card mt-list{" mt-press" if upload else ""}">{join_page.offers(token, apart)}<div class="mt-rows" data-wd-meets>'
+               + "".join(_list_row(m, st, token, q, sort, tails.get(m["id"], ""), pick.get(m["id"])) for m, st in rows)
+               + f'</div>{ui.filter_zero("회의록이")}</div>{join_pick.bar() if pick else ""}'
+               f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script><script>{JS}</script><script>{join_page.JS}</script>{swipe}')
     return ui.page("회의록", style + recs + (_upload_card(token, True) if upload else "") + bar + listing,
-                   active="/meetings", acts=() if upload else LIST_ACTS)
+                   active="/meetings", acts=() if upload else rec_act + (join_pick.ACT if pick else ()) + LIST_ACTS)
 
 
 def _fmt_ts(sec):
@@ -1164,8 +1297,10 @@ def _attributed_raw_html(mid):
     blocks, attributed = attributed_blocks(mid)
     if not blocks or not attributed:
         return None
-    out = []
-    for t, who, txt in blocks:
+    out, marks = [], _borders(mid)
+    for n, (t, who, txt) in enumerate(blocks):
+        while marks and n >= marks[0][0]:
+            out.append(marks.pop(0)[1])
         name = f'<b>{ui.esc(who)}</b> ' if who else ""
         # id 는 액션 ⏱ 링크의 착지점. 같은 시각 블록이 겹치면 첫 앵커가 이긴다(무해)
         out.append(f'<p id="t{t}">{name}<span class="meta">{_fmt_ts(t)}</span><br>'
@@ -1173,14 +1308,26 @@ def _attributed_raw_html(mid):
     return "".join(out)
 
 
-def _plain_raw_html(raw):
+def _borders(mid):
+    """합친 회의록의 녹음 사이 경계(이슈 #20811) — `[(앞에 선 시각 줄의 수, HTML)]`. 원문에는 넣지 않고 그릴 때만 세운다."""
+    import join_page                    # join_page 가 이 모듈을 싣는다(순환)
+    return join_page.borders(mid)
+
+
+def _plain_raw_html(raw, marks=()):
     """평문 원문 — 타임스탬프 줄에만 앵커 id 를 단다(화자 매칭 실패 폴백에서도
-    액션 ⏱ 링크가 착지하도록). 나머지 줄은 esc 만 하고 원형 유지."""
-    out = []
+    액션 ⏱ 링크가 착지하도록). 나머지 줄은 esc 만 하고 원형 유지. `marks` 는 `_borders` 다."""
+    out, marks, n = [], list(marks), 0
     for line in raw.splitlines():
         sec = _ts_secs(line.strip())
         if sec is not None:
-            out.append(f'<span id="t{sec}">{ui.esc(line)}</span>')
+            brk = ""
+            while marks and n >= marks[0][0]:
+                brk += marks.pop(0)[1]
+            n += 1
+            while brk and out and not out[-1].strip():      # 줄바꿈이 그대로 보이는 자리라 경계 위아래가 빈 줄만큼 벌어진다
+                out.pop()
+            out.append(f'{brk}<span id="t{sec}">{ui.esc(line)}</span>')
         else:
             out.append(ui.esc(line))
     return "\n".join(out)
@@ -1214,7 +1361,7 @@ def _speakers_card(mid, token):
                         '</div></div>')
             continue
         if c.get("name"):
-            how = "수동 등록" if c.get("registered") else f'유사도 {c.get("score", 0)}'
+            how = "수동 등록" if c.get("registered") or c.get("from") else f'유사도 {c.get("score", 0)}'
             # 접이는 카드 안 접이 관용구(details.fold-inline)다(#760 G6-9) — 맨
             # summary 는 flex 가 아니라, 터치의 `details>summary{min-height:44px}`
             # 가 글을 44px 상자 위에 붙이고 아래 26px 을 빈 띠로 남겼다. 전역으로
@@ -1332,7 +1479,8 @@ def _back_link(mid):
 def handle_to_issues(mid, form):
     """POST /meetings/<id>/to-issues — 열어 둔 옛 화면의 담기. mode=each(기본)는 항목당 1건, mode=one 은 묶어 1건이고
     고른 것은 `picks` 에 적는다. 이미 이슈가 있는 항목은 두 모드 모두 건너뛴다."""
-    import picks        # picks 가 이 모듈을 싣는다(순환)
+    import join         # join·picks 가 이 모듈을 싣는다(순환)
+    import picks
     mode = (form.get("mode") or ["each"])[0]
     # DB 실패를 화면으로 낸다 — 안 잡으면 do_POST blanket 이 500 으로 접어 폰에서
     # 고른 선택이 소리 없이 사라진다(issues.handle_* 과 같은 이유, 리뷰 I3).
@@ -1340,6 +1488,9 @@ def handle_to_issues(mid, form):
         conn = tracker.connect()
         try:
             with picks.locked(mid):
+                why = join.closed(mid)      # 화면의 문을 지난 뒤에 합쳐졌을 수 있다 — 합치기는 이 잠금을 쥐고 쓴다
+                if why:
+                    return 409, ui.page("회의록", ui.alert("이슈로 담지 않았다", why) + _back_link(mid), active="/meetings"), None
                 items = {str(i): it for i, it in enumerate(picks.board(mid, conn)["items"])}     # 폼의 값은 항목의 차례다
                 chosen = [items[p] for p in dict.fromkeys(form.get("pick") or [])
                           if p in items and not items[p]["issue"] and not items[p]["done"] and items[p]["act"] != "done"]
@@ -1361,20 +1512,23 @@ def _seen_form(mid, token, cls, hidden, more=""):
             f'{ui.hidden("token", token)}<button type="submit" class="btn sm ghost"{more}>확인함으로</button></form>')
 
 
-def _head_card(mid, meta, st, token, asks=False, tail_seen=False, whos=None):
+def _head_card(mid, meta, st, token, asks=False, tail_seen=False, whos=None, lines=""):
     """한 건의 머리 — 제목, 되짚는 데 쓰는 꼬리, 지금 할 일 하나(확인함으로나 재정리). 나머지 동작은 손질에 있다.
     `asks` 는 아래에 고르는 자리가 선 것이다 — 남은 수는 거기가 말하므로 상태를 적지 않는다(저절로 확인되지 않는 「확인 필요」는 적는다). `tail_seen` 은 요약 끝에도 「확인함으로」가
-    선 것이라 폰에서는 머리의 것을 감춘다(화면 위쪽에 누르는 것을 두지 않는다). `whos` 는 고객(`customer_doors`, None 이면 안 선다)이다."""
+    선 것이라 폰에서는 머리의 것을 감춘다(화면 위쪽에 누르는 것을 두지 않는다). `whos` 는 고객(`customer_doors`, None 이면 안 선다)이고
+    `lines` 는 녹음 합치기의 이음 줄이다(`join_page.lines`)."""
     # 제목은 목록과 같은 규칙이다(#760 G6-27) — 사람용 이름(주제)이 제목이고 파일 이름은 꼬리로 간다. 주제가 비면(정리 중,
     # notes 없는 옛 회의) 파일 이름이 제목이고 꼬리에는 되풀이하지 않는다.
     file, anon = meta.get("title") or "", _attendee_names(mid)[1]
     title = _subject_of(mid, meta) or file
+    if meta.get("source") == "join":
+        file = source_word(meta)            # 합친 것은 녹음이 여럿이라 파일 이름이 하나가 아니다(이슈 #20811)
     at = " " + ui.ts((meta.get("reviewed") or {}).get("at", "")) if st["key"] == "done" else ""
     quiet = asks and st["key"] in _SEEN_KEYS and st["key"] != "need"
     tail = ["" if quiet else f'<span class="{st["cls"]}">{st["icon"]} {st["word"]}{at}</span>',
             f'M{meta["no"]}' if isinstance(meta.get("no"), int) else "",
             ui.ts(meta.get("created")), _kind(meta), ui.esc(file) if file != title else "",
-            f'<a href="#spk">익명 화자 {anon}</a>' if anon else "", ui.esc(run_note(meta))]
+            (f'<a href="#spk">익명 화자 {anon}</a>' if st["key"] not in _NO_TOOLS else f"익명 화자 {anon}") if anon else "", ui.esc(run_note(meta))]
     btn = ""
     if st["key"] in _SEEN_KEYS:
         btn = _seen_form(mid, token, "mt-pc" if tail_seen else "", st["key"] == "picked")
@@ -1383,46 +1537,78 @@ def _head_card(mid, meta, st, token, asks=False, tail_seen=False, whos=None):
                '<button type="submit" class="btn sm">재정리</button></form>')
     cu = customer_doors.head("meeting", mid, whos, "mt-cu", ask=True)
     return (f'<header class="card mt-head"><div><h2 class="mt-t">{ui.esc(title)}</h2>'
-            f'<p class="mt-tail">{" · ".join(t for t in tail if t)}' + cu + f'</p></div>{btn}</header>')
+            f'<p class="mt-tail">{" · ".join(t for t in tail if t)}' + cu + f'</p></div>{btn}{lines}</header>')
 
 
-def _tools_card(mid, meta, how, notes, token, whos=None):
+def _tools_card(mid, meta, how, notes, token, only=False, joinable=False, whos=None):
     """「회의록 손질」 — 가끔 쓰는 동작을 접힌 한 줄에 모은다(시안 판단 9·18). 해당 없는 줄은 그리지 않고 삭제는 맨 끝이다.
     펴고 접은 것은 탭이 기억한다(`data-keep-tab`) — 정리 중의 30초 갱신과 폼을 낸 뒤에도 편 채다. 안쪽 줄을 편 동안은
-    그 갱신이 쉰다(`web/meetings.js`)."""
+    그 갱신이 쉰다(`web/meetings.js`). `only` 면 지우기만 선다 — 나머지 녹음을 기다리는 회의록과 되돌린 합친 회의록이다."""
+    import join                         # join·join_pick 이 이 모듈을 싣는다(순환)
+    import join_pick
+    rec = join.load(mid)
+    name, ask = "회의록 삭제", "이 회의록을 삭제할까요? 되돌릴 수 없습니다"
+    if rec and rec["undone"]:
+        name, ask = "이 합친 회의록만 삭제", f"이 합친 회의록만 지운다. 나뉜 회의록 {len(rec['parts'])}건은 그대로다. 지우면 되돌릴 수 없다"
+    elif rec:
+        ask = f"녹음 {len(rec['parts'])}개의 회의록도 함께 지운다. 나누려면 취소하고 머리의 「합치기 되돌리기」를 쓴다. 지우면 되돌릴 수 없다"
+
     def form(act, icon, label, mode="", cls="", more=""):
         return (f'<form class="mt-tool{cls}" action="{ui.base()}/meetings/{mid}/{act}" method="post"{more}>{ui.hidden("token", token)}'
                 f'{ui.hidden("mode", mode) if mode else ""}<button type="submit">{icon} <span>{label}</span></button></form>')
 
-    rows = [_speakers_card(mid, token), _terms_card(mid, token),
+    rows = [] if only else [
+            _speakers_card(mid, token), _terms_card(mid, token),
             # 보낼 정리본이 있을 때만 — 빈 회의록을 팀에 쏘는 실수를 UI 에서 막는다
             share.render_card(mid, meta, _attendee_names(mid)[0], token) if notes else "",
+            (f'<div class="mt-tool"><a href="{ui.esc(ui.addr(join_pick.link(mid)))}">{ui.icon("join")} <span>다른 회의록과 합치기</span></a></div>'
+             if joinable else ""),
             form("rerun", ui.icon("restart_alt"), "재정리"),
             # 못 알아본 것은 숨어 선다 — 머리에 「고객 정하기」가 있다(이슈 #20796). 고르면 `web/cupick.js` 가 편다
             "" if whos is None else f'<div class="mt-tool"{"" if whos else " hidden"}>{customer_doors.pick_button("meeting", mid, whos, pact="cu-pick")}</div>',
             # 이슈로 확인한 것은 못 푼다 — 담긴 이슈가 증거라 마킹만 걷어낼 수 없다
-            form("reviewed", ui.icon("visibility"), "확인 해제", mode="clear") if how == "manual" else "",
-            form("delete", ui.icon("delete"), "회의록 삭제", cls=" mt-del",
-                 more=" onsubmit=\"return confirm('이 회의록을 삭제할까요? 되돌릴 수 없습니다')\"")]
+            form("reviewed", ui.icon("visibility"), "확인 해제", mode="clear") if how == "manual" else ""]
+    rows.append(form("delete", ui.icon("delete"), name, cls=" mt-del", more=f' onsubmit="return confirm(\'{ask}\')"'))
     return ('<details class="card mt-tools" id="tools" data-keep-tab="tools"><summary>회의록 손질</summary>'
             f'{"".join(rows)}</details>')
 
 
-def render_detail_page(mid, token):
-    """회의록 한 건(이슈 #2310 판 3, 시안 판단 9·16~19) — 머리, 실패 안내, 고를 할 일(#20788, `picks_page`)과 요약, 손질, 원문 차례다."""
+def _quiet_main(mid, shut, notes):
+    """합쳐졌거나 되돌린 회의록의 본문(이슈 #20811) — 읽기만 한다. 고르기와 손질은 합친 회의록(되돌렸으면 나뉜 것)에서 한다."""
+    import join_page
+    body = f'<div class="mt-two mt-one"><div class="card mt-sum" data-mt-sum>{md_html(notes)}<button type="button" class="mt-rest" hidden>요약 나머지 읽기</button></div><script>{JS}</script></div>'
+    if shut == "un":
+        return join_page.kept_card(mid) + (body if notes else '<p class="jn-say">정리가 끝나기 전에 되돌려 요약이 없다. 요약은 나뉜 회의록에서 본다.</p>'
+                                           f"<script>{JS}</script>")
+    return ((body if notes else f'<p class="jn-say">이 녹음만의 요약은 없다. 요약과 할 일은 합친 회의록에 있다.</p><script>{JS}</script>')
+            + '<p class="jn-say">할 일 고르기와 손질은 합친 회의록에서 한다. 이것만 지우려면 거기서 먼저 합치기를 되돌린다.</p>')
+
+
+@joinfile.once()
+def render_detail_page(mid, token, apart=()):
+    """회의록 한 건(이슈 #2310 판 3, 시안 판단 9·16~19) — 머리, 실패 안내, 고를 할 일(#20788, `picks_page`)과 요약, 손질, 원문 차례다.
+    `apart` 는 방금 여기서 따로 둔 녹음들의 열쇠다(이슈 #20811)."""
     meta = load_meta(mid)
     if meta is None:
         return 404, ui.page("회의록", ui.empty("없는 회의록이다"), active="/meetings")
-    failed = meta.get("status") != "완료" and run_failed(meta, _live_run_labels())
+    import join
+    import join_page
+    import join_pick                    # 셋 다 이 모듈을 싣는다(순환)
+    shut = join_page.shut(mid)
+    failed = not shut and meta.get("status") != "완료" and run_failed(meta, _live_run_labels())
     how = _reviewed_how(mid, meta, _extracted_mids())
     notes = read_text(mid, "notes.md")
     has_notes = bool(notes and notes.strip())
     import picks_page                   # 이 모듈을 싣는다(순환)
-    picked, got, side = picks_page.render(mid, meta, token) if has_notes else (None, None, "")
-    head = picked or _state(meta, how, failed)
+    picked, got, side = picks_page.render(mid, meta, token) if has_notes and not shut else (None, None, "")
+    head = join_page.state(shut) if shut else picked or _state(meta, how, failed)
+    rec = join.load(mid)
+    merged = len(rec["parts"]) if rec and not shut else 0
     script = f"<script>{JS}</script>"              # 요약 바로 뒤에 서야 긴 요약이 펼쳐진 채 한 번 그려지지 않는다
     acts = ()
-    if has_notes:
+    if shut:
+        main = _quiet_main(mid, shut, notes if has_notes else "")
+    elif has_notes:
         asks, seen = picks_page.asks(got), ""
         if head["key"] in _SEEN_KEYS:
             acts = picks_page.ACTS             # 다 골랐으면 스크립트가 감춘다 — 하나를 풀면 돌아온다
@@ -1432,30 +1618,43 @@ def render_detail_page(mid, token):
         # 고를 할 일이 먼저다 — 폰은 이 차례 그대로 서고 넓은 창은 오른쪽 칸으로 옮긴다(web/meetings.css)
         main = (f'<div class="mt-two{"" if side else " mt-one"}">{side}<div class="card mt-sum" data-mt-sum>{md_html(notes)}'
                 f'<button type="button" class="mt-rest" hidden>요약 나머지 읽기</button>{seen}</div>{script}</div>')
+    elif head["key"] == "wait" and join.waiting(mid):
+        main = join_page.wait_box(mid, token) + script
     else:
-        main = ("" if failed else f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>') + script
+        word = ("나머지 녹음이 오면 하나로 정리한다" if head["key"] == "wait"
+                else f"녹음 {merged}개를 하나로 정리하는 중 — 끝나면 알림이 온다" if merged else "정리 중 — 완료되면 폰 알림이 온다")
+        main = ("" if failed else f'<div class="card">{ui.empty(word)}</div>') + script
     if failed:
-        main = fail_card(meta) + main
+        again = '<p class="jn-say">합친 글은 그대로 있다. 「재정리」를 누르거나, 머리의 줄을 펴서 합치기를 되돌린다.</p>' if merged else ""
+        main = fail_card(meta) + again + main
+    joinable = head["key"] not in _NO_TOOLS and join_pick.can(mid, meta)     # 손질의 한 줄과 ＋ 칸이 함께 쓴다
+    if joinable:
+        acts += join_pick.act(mid)
     raw = read_text(mid, "raw.txt") or ""
     attributed = _attributed_raw_html(mid)
     import meetsheet                    # 이 모듈을 싣는다(순환)
-    said = meetsheet.title(mid)
+    said = None if shut else join_page._safe(lambda: meetsheet.title(mid), None)      # 합쳐진 것과 되돌린 것의 고객은 여기서 안 고친다
     whos = customer_doors.meeting(mid, said["text"]) if said else None
     if whos is not None:      # 고객이 없는 동안은 스크립트가 감춘다
         acts += (("cu", "고객 고치기", "person_search", "cu-pick"),)
     origin = " · ".join(f"{k} {ui.esc(v)}" for k, v in (("출처", source_word(meta)), ("인코딩", meta.get("orig_encoding"))) if v)
     # 카드 전체가 접이라 details.card 관용구다(#760 G6-9) — 맨 summary 는 터치에서
     # 글이 44px 상자 위에 붙고, 표식도 이 화면군의 다른 접이와 달랐다.
+    first = ' id="part1"' if rec else ""          # 이음 줄의 첫 시각이 가는 자리(`join_page`)
     raw_html = (f'<details class="card mt-raw"><summary>원문 보기{" — 화자 매칭" if attributed else ""} ({len(raw):,}자)</summary>'
                 + (f'<p class="meta">{origin}</p>' if origin else "")
-                + f'<div class="q">{attributed or _plain_raw_html(raw)}</div></details>')
+                + f'<div class="q"{first}>{attributed or _plain_raw_html(raw, _borders(mid))}</div></details>')
     # 자동 갱신은 '타이핑할 폼이 없는' 초기 처리(=notes 없음)에만 건다. 재정리
     # 중엔 notes 와 함께 공유·화자·용어 폼이 떠 있어 30초 갱신이 입력 중인
     # 텍스트를 날린다(리뷰 I2) — 그때는 수동 새로고침으로 결과를 본다.
-    refreshing = meta.get("status") != "완료" and not notes and not failed
+    refreshing = meta.get("status") != "완료" and not notes and not failed and not shut
+    tools = "" if shut == "in" else _tools_card(
+        mid, meta, how, has_notes, token, only=head["key"] in _NO_TOOLS, joinable=joinable, whos=whos)
+    lines = join_page.lines(mid, meta, token, apart)
     return 200, ui.page("회의록",
-                        f"<style>{CSS}</style>" + _head_card(mid, meta, head, token, picks_page.asks(got), has_notes, whos) + main
-                        + _tools_card(mid, meta, how, has_notes, token, whos) + raw_html
+                        f"<style>{CSS}</style><style>{join_page.CSS}</style>"
+                        + _head_card(mid, meta, head, token, picks_page.asks(got), has_notes, whos, lines) + main
+                        + tools + raw_html + (f"<script>{join_page.JS}</script>" if lines or head["key"] == "wait" else "")
                         + ("" if whos is None else customer_doors.assets(token, "meeting", mid)),
                         active="/meetings", acts=acts,
                         refresh=30 if refreshing else None,

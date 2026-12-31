@@ -3,18 +3,20 @@ import html as html_
 import json
 import os
 import re
+import shutil
 import time
 
 import pytest
 
 import memos
 import memounits
+import tidy
 import thoughts
 import thoughts_page as tp
 import thoughts_work as tw
 import tracker
 import went
-from test_tidy import thought
+from test_tidy import account, thought
 from test_went import _memo
 
 NOW = time.mktime((2026, 12, 30, 16, 22, 0, 0, 0, -1))
@@ -334,3 +336,262 @@ def test_행은_혼자서도_그려진다():
     us = three()
     meta, unit = memos.load_meta(MID), went.of_memo(MID)[0]
     assert tw.unit_row(MID, meta, unit, None, [], NOW) == row(draw(view="done"), us[0])
+
+
+# ── 묶어 정리하는 중(이슈 #20856 판 2) ───────────────────────────────────
+
+RUN, RUN2 = "20261230-150000-aa", "20261230-151000-bb"
+
+
+def live(monkeypatch, *labels):
+    calls = []
+    monkeypatch.setattr(tidy.meetings, "_live_run_labels", lambda: calls.append(1) or set(labels))
+    return calls
+
+
+def bundle(mid, us, recs=(), status="처리중", **meta):
+    """주제 `us` 를 묶는 중인 새 메모."""
+    _memo(mid, "", status=status, thoughts=list(recs), recs=list(recs), units=list(us), who="edge03", at=int(NOW),
+          run={"label": mid, "at": int(NOW) - 600}, **meta)
+    went.wait(mid, [went.row(*went.find(u), "into", into=mid) for u in us])
+    return mid
+
+
+def test_running_bundle_stands_on_top_of_done_view(monkeypatch):
+    us = three()
+    rid = thought("녹음", "261230_100000")
+    bundle(RUN, us[:2], [rid])
+    _memo(RUN2, "", status="처리중", thoughts=[rid], recs=[rid], units=[], run={"label": RUN2, "at": int(NOW)})    # 녹음뿐인 것
+    calls = live(monkeypatch, RUN, RUN2)
+    html = draw(view="done")
+    assert len(calls) == 1
+    top = html[html.index("data-th-list"):]
+    assert top.index('data-g="run"') < top.index(f'data-g="{MID}"') and f'id="w-{RUN2}"' not in html
+    r = row(html, f"w-{RUN}")
+    for part in ('class="th-it th-r"', f'data-rid="w-{RUN}"', 'data-kind="run"', 'data-pick="0"', "정리한 것 2 · 녹음 1",
+                 "정리 중 · edge03 계정 · 16:12 시작 · 보통 1~3분", f'href="/memos/{RUN}"'):
+        assert part in r, part
+    assert "<input" not in r and 'data-do="rerun"' not in r and 'data-do="raw"' not in r
+    assert f'id="w-{RUN}"' not in draw() and f'id="w-{RUN}"' not in draw(view="issue")
+    live(monkeypatch)
+    r = row(draw(view="done"), f"w-{RUN}")
+    assert "정리하지 못했다" in r and f'action="/memos/{RUN}/rerun"' in r and 'data-do="raw"' not in r
+    memos._write_meta(RUN, {**memos.load_meta(RUN), "one": True})
+    r = row(draw(view="done"), f"w-{RUN}")
+    assert "이슈 글을 못 썼다" in r and 'data-do="rerun"' in r and f'data-mid="{RUN}">받아쓴 그대로 열기</button>' in r
+    live(monkeypatch, RUN)
+    r = row(draw(view="done"), f"w-{RUN}")
+    assert "이슈 글 쓰는 중" in r and "기다리지 않고 받아쓴 그대로 열기" in r and 'data-do="rerun"' not in r
+    n = issue()
+    went.add([{"mid": RUN, "key": went.WHOLE, "act": "issue", "issue": n}])
+    r = row(draw(view="done"), f"w-{RUN}")                       # 먼저 담은 것에는 단추가 없다
+    assert 'data-do="raw"' not in r and 'data-do="rerun"' not in r
+
+
+def test_running_bundle_stands_only_on_the_first_page(monkeypatch):
+    us = three()
+    bundle(RUN, us[:1])
+    live(monkeypatch, RUN)
+    monkeypatch.setattr(tp, "PAGE_SIZE", 1)
+    assert f'id="w-{RUN}"' in draw(view="done") and f'id="w-{RUN}"' not in draw(view="done", page=2)
+
+
+def test_bundled_topic_cannot_be_picked_until_it_fails(monkeypatch):
+    us = three()
+    bundle(RUN, us[:2])
+    calls = live(monkeypatch, RUN)
+    html = draw(view="done")
+    assert len(calls) == 1
+    r = row(html, us[0])
+    assert 'data-pick="0"' in r and "<input" not in r and 'data-do="issue"' not in r and 'data-do="off"' not in r
+    assert re.search(rf'<a class="th-is" href="/memos/{RUN}"><span[^>]*>hourglass_top</span><span>묶는 중</span></a>', r)
+    assert " gone" not in r.split(">")[0] and 'data-do="copy"' in r
+    assert picks_of(html)[0] == [[us[2], "보던 자리", int(NOW) - 3600, 2]]
+    assert chips(html)[2] == "정리한 것 3"
+    detail = tp.memo_part(MID, memos.load_meta(MID), tw.book(), "tok")
+    assert "묶는 중" in row(detail, us[0]) and 'data-pick="0"' in row(detail, us[0]) and picks_of(detail)[0][0][0] == us[2]
+    live(monkeypatch)
+    html = draw(view="done")
+    r = row(html, us[0])
+    assert 'data-pick="1"' in r and 'data-do="issue"' in r and 'data-do="off"' in r and "묶는 중" not in r
+    assert [p[0] for p in picks_of(html)[0]] == us[:3]
+
+
+def test_topics_all_waiting_still_count_as_left(monkeypatch):
+    us = three(todos=())
+    bundle(RUN, us)
+    live(monkeypatch, RUN)
+    html = draw(view="done")
+    assert units(html) == us and chips(html)[2] == "정리한 것 3"
+    assert picks_of(html) == [[]]
+
+
+def test_make_opens_the_done_view_with_ids():
+    us = three()
+    root = lambda **q: draw(frag=1, **q).split(">")[0]        # noqa: E731
+    got = root(make=MID)
+    assert 'data-view="done"' in got and f'data-make="{",".join(us[:3])}"' in got
+    n = issue()
+    go(us[0], "issue", issue=n), go(us[1], "off")
+    assert f'data-make="{us[2]}"' in root(make=MID)
+    go(us[2], "issue", issue=n)
+    assert f'data-make="{us[0]},{us[2]}"' in root(make=MID)       # 남은 것이 없으면 이슈가 된 주제
+    for mid in ("20000101-000000-zz", "../x", ""):
+        got = root(make=mid)
+        assert "data-make" not in got and ('data-view="done"' in got) == bool(mid)
+    _memo(RUN, notes(("아직", "글")), status="처리중")
+    assert "data-make" not in root(make=RUN)
+
+
+def test_make_of_a_memo_with_nothing_left_and_no_issue_opens_nothing():
+    us = three(todos=())
+    for u in us:
+        go(u, "off")
+    assert "data-make" not in draw(frag=1, make=MID).split(">")[0]
+
+
+def test_memo_detail_root_and_bar(monkeypatch):
+    three()
+    account("edge03", 73)
+    html = tp.memo_part(MID, memos.load_meta(MID), tw.book(), "tok")
+    root = html.split(">")[0]
+    assert 'data-reader="acct:edge03"' in root and 'data-text="write"' in root and 'data-open="row"' in root
+    assert "<b>edge03</b> 계정이 읽는다" in html and 'data-do="go"' in html
+
+
+def test_before_lists_issues_of_the_bundled_topics():
+    us = three(OLD)
+    n, other = issue(), issue("다른 것")
+    _memo(MID, notes(("묶은 것", "글")), units=us[:3], at=int(NOW))
+    go(us[0], "issue", issue=n), go(us[1], "off"), go(us[2], "into", into=MID)
+    html = draw(view="done")
+    said = re.findall(r'<p class="th-was".*?</p>', html)
+    assert len(said) == 1 and f"#{n}</a>" in said[0] and f"#{other}<" not in said[0] and said[0].count("<a ") == 1
+    assert said[0] in tp.memo_part(MID, memos.load_meta(MID), tw.book(), "tok")
+
+
+# ── 진 묶음의 재료가 딴 데로 갔을 때(Task 3 리뷰) ─────────────────────────
+
+
+def failed(monkeypatch, us, recs=(), **meta):
+    """주제 `us` 를 묶다가 진 메모 `RUN`. 녹음 행에도 선다."""
+    bundle(RUN, us, recs, one=True, **meta)
+    for rid in recs:
+        thoughts.add_memo(rid, RUN, "edge03")
+    live(monkeypatch)
+    return RUN
+
+
+def offered(rid=None):
+    """(「정리하는 것」에 진 묶음이 서나, 녹음 행의 (줄, 다시 하기, 받아쓴 그대로))."""
+    top = f'id="w-{RUN}"' in draw(view="done")
+    if rid is None:
+        return top
+    r = row(draw(), rid)
+    return top, ('class="th-m bad"' in r, f'action="/memos/{RUN}/rerun"' in r, f'data-mid="{RUN}">받아쓴' in r)
+
+
+HERE, GONE_AWAY = (True, (True, True, True)), (False, (True, False, False))     # 줄은 남고 단추와 묶음이 빠진다
+
+
+@pytest.mark.parametrize("act", ["issue", "off"])
+def test_failed_bundle_steps_back_when_material_is_taken(monkeypatch, act):
+    us = three()
+    rid = thought("녹음", "261230_100000")
+    failed(monkeypatch, us[:2], [rid])
+    assert offered(rid) == HERE
+    go(us[2], "off")                                    # 재료가 아닌 주제는 상관없다
+    assert offered(rid) == HERE
+    go(us[1], act, **({"issue": issue()} if act == "issue" else {}))
+    assert offered(rid) == GONE_AWAY
+    if act == "off":
+        went.undo([us[1]])
+        assert offered(rid) == HERE
+
+
+def test_failed_bundle_steps_back_while_another_bundle_holds_its_material(monkeypatch):
+    us = three()
+    failed(monkeypatch, us[:2])
+    bundle(RUN2, us[1:2])
+    live(monkeypatch, RUN2)
+    assert not offered() and f'id="w-{RUN2}"' in draw(view="done")
+    live(monkeypatch)                                   # 뒤의 것도 지면 둘 다 선다
+    assert offered() and f'id="w-{RUN2}"' in draw(view="done")
+    memos._write_meta(RUN2, {**memos.load_meta(RUN2), "status": "완료"})
+    assert not offered()                                # 다 되면 그 메모로 묶였다
+    went.undo([us[1]])
+    assert offered()
+
+
+def test_failed_redo_of_the_memo_that_holds_the_material_stays(monkeypatch):
+    us = three()
+    _memo(OLD, notes(("묶은 것", "글")), units=us[:2], at=int(NOW))
+    go(us[0], "into", into=OLD), go(us[1], "into", into=OLD)
+    failed(monkeypatch, [], redo_of=OLD)
+    memos._write_meta(RUN, {**memos.load_meta(RUN), "units": us[:2]})
+    assert offered()                                    # 제 앞 메모로 묶인 것은 제 것이다
+    memos._write_meta(RUN, {**memos.load_meta(RUN), "redo_of": None})
+    assert not offered()
+
+
+def test_failed_rewrite_stays_while_it_holds_material(monkeypatch):
+    """재료 하나가 이슈가 됐어도 이 메모로 묶인 것이 남았으면 줄이 선다 — 숨으면 그 생각이 어느 보기에도 없다."""
+    us = three()
+    failed(monkeypatch, us[:2])
+    go(us[0], "issue", issue=issue())
+    assert not offered()
+    go(us[1], "into", into=RUN)
+    assert offered()
+    went.undo([us[1]])
+    assert not offered() and f'id="{us[1]}"' in draw(view="done")
+
+
+def test_buttons_of_a_memo_deleted_while_drawing_are_dropped(monkeypatch):
+    us = three()
+    failed(monkeypatch, us[:2])
+    states = tw.States()
+    m = states.get(RUN)
+    shutil.rmtree(os.path.join(memos.MEMOS_DIR, RUN))
+    assert tw.memo_acts(m, tw.book(), "tok", states) == ""
+
+
+def test_deleted_source_memo_does_not_count_against_a_failed_bundle(monkeypatch):
+    us, others = three(), three(OLD)
+    failed(monkeypatch, [us[0], others[0]])
+    go(us[0], "issue", issue=issue())
+    assert not offered()
+    shutil.rmtree(os.path.join(memos.MEMOS_DIR, MID))
+    assert offered()
+    go(others[0], "off")
+    assert not offered()
+
+
+@pytest.mark.parametrize("later", ["run", "fail", "done", ""])
+def test_only_the_newest_memo_of_a_recording_offers_its_failed_line(monkeypatch, later):
+    """녹음뿐인 메모 둘 — 뒤의 것이 있으면 앞의 못 쓴 줄에는 단추가 없다."""
+    rid = thought("녹음", "261230_100000")
+    failed(monkeypatch, [], [rid])
+    if later:
+        _memo(RUN2, "", status="완료" if later == "done" else "처리중", thoughts=[rid], recs=[rid], units=[], one=True,
+              run={"label": RUN2, "at": int(NOW)})
+        thoughts.add_memo(rid, RUN2, "edge03")
+        live(monkeypatch, *([RUN2] if later == "run" else []))
+        if later == "done":
+            went.add([went.whole_row(RUN2, memos.load_meta(RUN2), issue())])
+    r = row(draw(), rid)
+    assert "이슈 글을 못 썼다" in r
+    assert (f'action="/memos/{RUN}/rerun"' in r, f'data-mid="{RUN}">받아쓴' in r) == (not later, not later)
+    assert (f'data-mid="{RUN2}">' in r) == (later in ("run", "fail"))
+    assert (f'action="/memos/{RUN2}/rerun"' in r) == (later == "fail")
+
+
+def test_filter_reaches_the_running_bundles(monkeypatch):
+    us = three(subject="원래 메모")
+    bundle(RUN, us[:2], subject="새 묶음")
+    live(monkeypatch, RUN)
+    here = lambda q: f'id="w-{RUN}"' in draw(view="done", q=q)      # noqa: E731
+    assert here("") and here("잘린다") and here("겹친다") and here("새 묶음") and here("원래 메모")
+    assert not here("보던 자리")                        # 재료가 아닌 주제
+    html = draw(view="done", q="없는말")
+    assert f'id="w-{RUN}"' not in html and 'data-g="run"' not in html
+    assert "「없는말」이 든 정리한 것을 못 찾았다" in html and "필터 지우기</a>" in html

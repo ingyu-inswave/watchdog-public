@@ -1809,15 +1809,92 @@ def _slash_again(raw):
     return re.sub(r'["\\]', r'\\\g<0>', got).replace(dollar, '\\$').replace(tick, '\\`')
 
 
-def _expand_assigned(t, skip=()):
+# ── 따옴표 친 here-doc 의 몸(#20865) ──
+# `<<'E'` 의 몸은 셸이 안 푼다. 다만 그 글을 나중에 셸이 읽거나 값이 환경·인자로 넘어가면 셸 변수가 정말 닿으니, 셸이 아닌 것이
+# 읽는 게 확실한 몸(아래 이름의 파일로 적는 cat, python·node 의 표준 입력)만 가리고 나머지는 지금처럼 푼다.
+_CODE_FILE = r"""(?:"[^"\n]+|'[^'\n]+|[^\s"'<>|&;()`]+)\.(?:[cm]?[jt]s|[jt]sx|py|html?|css|json|md|txt|csv|ya?ml|toml|svg)["']?"""
+_TO_CODE_FILE = re.compile(rf"""\s*cat\s*(?:>>?\s*(?P<a>{_CODE_FILE})\s*<<\S+|<<\S+\s*>>?\s*(?P<b>{_CODE_FILE}))\s*""")
+_TO_CODE = re.compile(r"""\s*(?:[^\s"'`$|()]+\s+|"[^"`|()]*"\s+|'[^'|()]*'\s+|[\w./-]*\$\w+[\w./-]*\s+)*?(?:[\w./-]*/)?(?:python3?(?:\.\d+)?|node|deno|bun)\s[^|()`]*""")
+_SHELL_WORD = r"""(?:(?<![\w.-])(?:ba|z|da|k|a|rba)?sh|(?<![\w.-])(?:source|eval|envsubst|xargs|exec)|(?<![^\s;|&(])\.)(?![\w./-])"""
+_SHELL_WORDS = re.compile(_SHELL_WORD)
+_TAKES_OUTSIDE = re.compile(r'argv|environ|getenv|expandvars|process\.env|\benv\b')           # 몸이 인자나 환경에서 값을 받는다
+_SPAWNS = re.compile(r'child_process|\bexec|spawn|subprocess|\bsystem\b|popen|pty\b|expandvars')
+_EXPORTS = re.compile(r'\b(?:export|declare|typeset|allexport)\b|\bset\s+-\w*a')
+_BODY_AT = re.compile('\ue100(\\d+)\ue101')
+
+
+def _code_bodies(t):
+    """명령 글 → (셸이 안 읽는 따옴표 친 here-doc 몸을 자리표로 바꾼 글, 그 몸들). 확신 있게 못 읽으면 그대로다."""
+    spans = []
+    try:
+        if '<<' not in t or '\ue100' in t:
+            return t, []
+        _lex(t, spans)
+    except (_Unsure, RecursionError):
+        return t, []
+    outside, last = [], 0
+    for at, end in spans:
+        outside.append(t[last:at])
+        last = end
+    outside = ''.join(outside + [t[last:]])
+    out, bodies, last = [], [], 0
+    for at, end in spans:
+        line = t[t.rfind('\n', 0, at - 1) + 1:at - 1]
+        opens = [*_HEREDOC.finditer(line)]
+        body = t[at:at + t[at:end].rstrip('\n').rfind('\n') + 1]
+        if len(opens) != 1 or not opens[0]['q'] or not body or re.match(r'#!.*sh\b', body):
+            continue
+        seg = next(s for s in re.split(r'&&|;', line) if '<<' in s)
+        m = _TO_CODE_FILE.fullmatch(seg)
+        if m:                                          # 적은 파일을 셸이 읽나 — `. a.txt`, `cat a.txt | sh`, `eval "$(cat a.txt)"`
+            name = re.escape(os.path.basename((m['a'] or m['b']).strip('"\'')))
+            if re.search(rf'{_SHELL_WORD}(?![^\n;|&]*\s-\w*c\b)[^\n;|&]*{name}|{name}[^\n;&]*\|[^\n;&]*{_SHELL_WORD}', outside):
+                continue
+        elif not _TO_CODE.fullmatch(seg) or _SHELL_WORDS.search(seg):
+            continue
+        out += [t[last:at], f'\ue100{len(bodies)}\ue101\n']
+        bodies.append(body)
+        last = at + len(body)
+    return ''.join(out + [t[last:]]), bodies
+
+
+def _body_env(body, env, outside):
+    """따옴표 친 here-doc 의 몸에서 `$NAME`·`${NAME}` 가 가질 수 있는 값 {이름: 값}. 몸이 글자로 대입한 이름은 그 값이고,
+    셸의 값은 환경이나 인자로 몸에 닿을 수 있을 때만 쓴다."""
+    out, takes, spawns = {}, bool(_TAKES_OUTSIDE.search(body)), bool(_SPAWNS.search(body))
+    for name in {a or b for a, b in _VAR_USE.findall(body)}:
+        said = re.findall(rf'(?<![\w$.]){name}\s*=(?![=>])[ \t]*([^\n;]*)', body)
+        own = bool(said) and all(s and not _TAKES_OUTSIDE.search(s) for s in said)
+        lit = re.fullmatch(r"""(['"`])([^'"`$\\]*)\1\s*""", said[0]) if len(said) == 1 else None
+        bare = re.search(rf'(?m)^[ \t]*{name}\s*=(?!=)', body)        # Python 의 `D = sys.argv[1]` — `$D` 는 그 값이 아니다
+        passed = _EXPORTS.search(outside) or re.search(rf'(?<![\w$./-]){name}=\S*[ \t]+(?!\w+=)[^\s;&|#]', outside)
+        if name in env and (takes and not (own or bare) or passed and (spawns or not own)):
+            out[name] = env[name]
+        elif lit:
+            out[name] = lit[2]
+    return out
+
+
+def _expand_assigned(t, skip=(), given=None):
     """같은 명령 안의 단순 대입 `NAME=<리터럴>` 을 기억해 뒤 단순 명령의 `$NAME`·`${NAME}` 를 그 값으로
     바꾼다(#1851). 값에 `$`·`` ` `` 가 있으면(변수·명령 치환) 풀지 않고, 그 이름을 덮는 것(풀 수 없는
     재대입, 명령 앞 임시 대입, for·read·unset)은 이름을 잊는다 — 잊은 이름은 그대로 남아 지금처럼
-    blind 로 잰다. skip 의 이름은 풀지 않는다. 대입은 앞에서 뒤로만 효력이 있고, 대입이 든 단순 명령 자신의 `$NAME` 는 옛 값이다."""
-    env, out, pos = {}, [], 0
+    blind 로 잰다. skip 의 이름은 풀지 않는다. 대입은 앞에서 뒤로만 효력이 있고, 대입이 든 단순 명령 자신의 `$NAME` 는 옛 값이다.
+    따옴표 친 here-doc 의 몸은 셸이 안 푸니 몸의 값으로만 편다(given 은
+    그 몸이 처음부터 가진 값) — _body_env, #20865."""
+    env, out, pos = dict(given or {}), [], 0
+    t, bodies = _code_bodies(t)
     for m in [*_SIMPLE.finditer(t), None]:
         end = m.start() if m else len(t)
         seg = t[pos:end]
+        doc = _BODY_AT.fullmatch(seg) if bodies else None
+        if doc:                                    # 몸은 제 줄바꿈으로 끝나고, 몸의 대입은 바깥 셸에 안 남는다
+            body = bodies[int(doc[1])]
+            got = _expand_assigned(body, skip, _body_env(body, env, t))
+            # `${D}../2` — 코드의 폴더 변수는 빗금으로 끝나곤 한다. 못 푼 `..` 로 재게 띄운다
+            out.append(re.sub(r'(\$\{\w+\})(?=\.\./)', r'\1/', got))
+            pos = m.end()
+            continue
         out.append(_VAR_USE.sub(lambda v: v.group() if (v.group(1) or v.group(2)) in skip else env.get(v.group(1) or v.group(2), v.group()), seg))
         if m:
             out.append(m.group())
@@ -1845,7 +1922,7 @@ def _expand_assigned(t, skip=()):
         for name, val in names:
             if pure and '$' not in val and '`' not in val:
                 env[name] = val
-            else:
+            elif val not in (f'${name}', f'${{{name}}}'):      # `D=$D node …` 는 값을 안 바꾼다
                 env.pop(name, None)
         if words and not names:
             if words[0] in ('for', 'select') and len(words) > 1:
@@ -1874,8 +1951,8 @@ _GREP_OPTS = ('--exclude', '--exclude-dir')
 _EXCLUDE_OPTS = {'grep': _GREP_OPTS, 'egrep': _GREP_OPTS, 'fgrep': _GREP_OPTS, 'rg': ('--glob', '--iglob', '-g')}
 
 
-# here-doc 의 시작 — 끝 표지가 통째로 따옴표에 든 꼴(`<<'EOF'`)과 맨 낱말만 읽는다.
-_HEREDOC = re.compile(r"""<<(?P<dash>-?)[ \t]*(?P<q>['"]?)(?P<word>[\w.-]+)(?P=q)(?=[\s;|&)<>]|$)""")
+# here-doc 의 시작 — 끝 표지가 통째로 따옴표에 든 꼴(`<<'EOF'`), 역슬래시로 시작한 꼴(`<<\EOF`), 맨 낱말만 읽는다.
+_HEREDOC = re.compile(r"""<<(?P<dash>-?)[ \t]*(?P<q>['"]|(?P<bs>\\)?)(?P<word>[\w.-]+)(?(bs)|(?P=q))(?=[\s;|&)<>]|$)""")
 
 
 # 큰따옴표 안에서도 낱말 여럿으로 펴지는 변수 — `$@`, `${@:2}`, `${a[@]}`, `${!r}`(r 이 `a[@]` 일 수 있다).

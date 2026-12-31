@@ -25,3 +25,15 @@ def test_format_blocks_splits_on_length():
 
 def test_format_blocks_empty():
     assert tr.format_blocks([]) == ""
+
+
+def test_beating_speaks_only_while_text_comes_out(monkeypatch):
+    now, beats = [0.0], []
+    monkeypatch.setattr(tr.time, "monotonic", lambda: now[0])
+
+    def segments():
+        for i, at in enumerate((10, 299, 301, 400, 700)):
+            now[0] = float(at)
+            yield i
+    assert list(tr.beating(segments(), lambda: beats.append(now[0]), every=300)) == [0, 1, 2, 3, 4]
+    assert beats == [301.0, 700.0]

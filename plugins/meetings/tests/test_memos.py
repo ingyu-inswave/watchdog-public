@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 
@@ -24,6 +25,7 @@ import memos
 import memounits
 import thoughts
 import thoughts_work
+import tidy
 import tracker
 import ui
 import went
@@ -787,6 +789,7 @@ def test_새_메모가_다_써지면_남은_주제가_묶어_정리함(monkeypat
     first, second = went.of_memo(mid)
     assert went.settle() == 0 and _view().of(mid, second) is None
     # 새 메모의 정리가 지면 그 메모를 고쳐 쓰고 기다리던 것은 남는다
+    _fail(new)
     assert memos.handle_rerun(new)[2] == f"/memos/{new}" and launched == [new, new]
     _finish(new)
     assert went.settle() == 1
@@ -948,3 +951,393 @@ def test_녹음에_적다가_지면_모두_걷는다(monkeypatch, tmp_path):
         memos.handle_rerun(mid)
     assert seen == [True] and _waiting() == []      # 녹음보다 기다릴 것을 먼저 적는다
     _untouched(mid, rid, launched)
+
+
+# ── 녹음에서 이슈 글, 묶어 정리 (이슈 #20856 판 2) ─────────────────────────
+
+
+@pytest.fixture
+def prompts(monkeypatch):
+    out = []
+    monkeypatch.setattr(memos.dispatch, "run_claude", lambda prompt, seq, **kw: out.append(prompt) or ("s", 0, ""))
+    return out
+
+
+def _press(ids, once, **kw):
+    return tidy.start(ids, tidy.reader()["key"], once, **kw)
+
+
+def test_one_memo_uses_its_own_prompt_and_link(prompts):
+    mid = _press([thought("생각")], "a", one=True)
+    assert "took back entirely is left out" in " ".join(memos.PROMPT_ONE.split())
+    assert "exactly one" in prompts[0] and "several short voice recordings" not in prompts[0]
+    assert '"이슈 글이 됐다: <subject>"' in prompts[0] and f'/thoughts?make={mid}"' in prompts[0]
+
+
+def test_bundle_notice(prompts):
+    one = _press([thought("생각")], "a")
+    assert '"메모 정리: <subject>"' in prompts[0] and f'/memos/{one}"' in prompts[0]
+    two = _press([thought("둘"), thought("또", "261226_150000")], "b")
+    assert '"묶어 정리했다: <subject>"' in prompts[1] and f'/memos/{two}"' in prompts[1] and "?make=" not in prompts[1]
+    mixed = _press([thought("셋", "261226_160000"), _topic()[1]], "c")
+    assert '"묶어 정리했다: <subject>"' in prompts[2] and f'/memos/{mixed}"' in prompts[2]
+
+
+def _topic():
+    mid = memos.create_memo("원문", "t", "quick", extra={"thoughts": [], "at": 1})
+    with open(os.path.join(memos.MEMOS_DIR, mid, "notes.md"), "w", encoding="utf-8") as f:
+        f.write("# t\n\n## 주제\n글\n")
+    memos._write_meta(mid, dict(memos.load_meta(mid), status="완료"))
+    return mid, memounits.uid(mid, "주제")
+
+
+def test_redo_carries_materials(prompts):
+    rid, (_src, u) = thought("생각"), _topic()
+    mid = _press([rid, u], "a", one=True)
+    _fail(mid)
+    memos._write_meta(mid, dict(memos.load_meta(mid), told=1))
+    assert memos.handle_rerun(mid)[2] == f"/memos/{mid}"                  # 고쳐 쓰는 길
+    assert memos.load_meta(mid)["told"] == 0 and "exactly one" in prompts[1]
+    meta = dict(memos.load_meta(mid), told=1)
+    memos._write_meta(mid, meta)
+    conn = tracker.connect()
+    went.add([went.whole_row(mid, meta, tracker.create(conn, "이슈", size="S"))])
+    conn.close()
+    with open(os.path.join(memos.MEMOS_DIR, mid, "notes.md"), "w", encoding="utf-8") as f:
+        f.write("# 글\n\n## 글\n글\n")
+    memos._write_meta(mid, dict(meta, status="완료"))
+    new = memos.handle_rerun(mid)[2].rsplit("/", 1)[1]                    # 새 메모의 길
+    got = memos.load_meta(new)
+    assert new != mid and (got["one"], got["recs"], got["units"], got["told"]) == (True, [rid], [u], 0)
+    assert "exactly one" in prompts[2] and f"/thoughts?make={new}" in prompts[2]
+
+
+def _source():
+    """주제 둘인 다 된 메모 — (mid, uid 들)."""
+    mid = memos.create_memo("원문", "t", "quick", extra={"thoughts": [], "at": 1})
+    with open(os.path.join(memos.MEMOS_DIR, mid, "notes.md"), "w", encoding="utf-8") as f:
+        f.write("# t\n\n## 첫 주제\n글\n\n## 둘째 주제\n글\n")
+    memos._write_meta(mid, dict(memos.load_meta(mid), status="완료"))
+    return mid, [memounits.uid(mid, u.key) for u in went.of_memo(mid)]
+
+
+def _put_off(mid, n):
+    went.add([went.row(mid, memos.load_meta(mid), went.of_memo(mid)[n], "off")])
+
+
+def _snapshot(mid):
+    with open(os.path.join(went.thoughts.QUICK_DIR, "went.json"), encoding="utf-8") as f:
+        return sorted(os.listdir(memos.MEMOS_DIR)), memos.load_meta(mid), f.read()
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_redo_waits_for_the_bundle_of_its_topic(prompts, gone):
+    """묶는 중에 앞 글을 다시 쓰면 주제 제목이 바뀌어, 묶음이 끝난 뒤 같은 생각이 둘로 선다."""
+    src, (first, second) = _source()
+    bundle = _press([first, thought("생각")], "a")
+    if gone:
+        _put_off(src, 1)
+    before = _snapshot(src)
+    code, html, loc = memos.handle_rerun(src)
+    assert (code, loc) == (200, None) and "주제를 묶어 정리하는 중이다 — 끝난 뒤에 다시 누른다" in html
+    assert _snapshot(src) == before and len(prompts) == 1
+    memos._write_meta(bundle, dict(memos.load_meta(bundle), run={"label": "", "at": 1, "rc": 2}))      # 진 묶음은 안 막는다
+    code, _html, loc = memos.handle_rerun(src)
+    assert code == 302 and (loc == f"/memos/{src}") is not gone and len(prompts) == 2
+
+
+def test_redo_after_an_unsettled_bundle_makes_a_new_memo(prompts):
+    """묶음이 다 써졌는데 아직 「묶어 정리함」으로 안 적혔어도 앞 글을 고쳐 쓰지 않는다."""
+    src, (first, _second) = _source()
+    bundle = _press([first, thought("생각")], "a")
+    memos._write_meta(bundle, dict(memos.load_meta(bundle), status="완료"))
+    loc = memos.handle_rerun(src)[2]
+    assert loc not in (None, f"/memos/{src}") and memos.load_meta(src)["status"] == "완료"
+
+
+def test_redo_of_its_own_running_redo_goes_there_even_after_undo(prompts):
+    """제 재정리를 기다리는 주제는 묶음이 아니다 — 그리로 보낸다. 되돌려 간 주제가 없어져도 앞 글은 안 고쳐 쓴다."""
+    src, _uids = _source()
+    _put_off(src, 1)
+    new = memos.handle_rerun(src)[2]
+    assert new != f"/memos/{src}" and memos.handle_rerun(src)[2] == new
+    went.undo([_uids[1]])
+    assert memos.handle_rerun(src)[2] == new and memos.load_meta(src)["status"] == "완료" and len(prompts) == 1
+
+
+_TAKEN = "재료 가운데 이미 다른 데로 간 것이 있다 — 남은 것을 골라 다시 묶는다"
+
+
+def _fail(mid):
+    memos._write_meta(mid, dict(memos.load_meta(mid), run={"label": "", "at": 1, "rc": 2}))
+
+
+def _refused(mid):
+    """거절하고 아무것도 안 바꾼다."""
+    before = _snapshot(mid)
+    code, html, loc = memos.handle_rerun(mid)
+    return (code, loc) == (200, None) and _TAKEN in html and _snapshot(mid) == before
+
+
+@pytest.mark.parametrize("act", ["issue", "off"])
+def test_failed_bundle_is_not_rerun_once_its_material_is_taken(prompts, act):
+    src, (first, _second) = _source()
+    bundle = _press([first, thought("생각")], "a")
+    _fail(bundle)
+    _put_off(src, 1)                                    # 재료가 아닌 주제
+    assert memos.handle_rerun(bundle)[2] == f"/memos/{bundle}" and len(prompts) == 2
+    _fail(bundle)
+    more = {}
+    if act == "issue":
+        conn = tracker.connect()
+        more = {"issue": tracker.create(conn, "이슈", size="S")}
+        conn.close()
+    went.add([went.row(src, memos.load_meta(src), went.of_memo(src)[0], act, **more)])
+    assert _refused(bundle) and len(prompts) == 2
+    if act == "off":
+        went.undo([first])
+        assert memos.handle_rerun(bundle)[2] == f"/memos/{bundle}"
+
+
+def test_failed_bundle_waits_out_the_next_bundle_of_its_material(prompts):
+    _src, (first, _second) = _source()
+    bundle = _press([first, thought("생각")], "a")
+    _fail(bundle)
+    other = _press([first, thought("둘")], "b")
+    assert _refused(bundle)
+    _fail(other)
+    assert memos.handle_rerun(bundle)[2] == f"/memos/{bundle}"
+    _fail(bundle)
+    memos._write_meta(other, dict(memos.load_meta(other), status="완료"))
+    went.settle()                                       # 거절 앞의 장부 맞추기는 바꾼 것으로 안 센다
+    assert _refused(bundle)                             # 다 되면 그 메모로 묶였다
+
+
+def test_deleted_source_memo_does_not_stop_the_rerun(prompts):
+    src, (first, _second) = _source()
+    bundle = _press([first, thought("생각")], "a")
+    _fail(bundle)
+    _put_off(src, 0)
+    assert _refused(bundle)
+    shutil.rmtree(os.path.join(memos.MEMOS_DIR, src))
+    assert memos.handle_rerun(bundle)[2] == f"/memos/{bundle}"
+
+
+def test_failed_redo_keeps_the_material_of_its_earlier_memo(prompts):
+    src, (first, _second) = _source()
+    bundle = _press([first, thought("생각")], "a")
+    with open(os.path.join(memos.MEMOS_DIR, bundle, "notes.md"), "w", encoding="utf-8") as f:
+        f.write("# t\n\n## 묶은 것\n글\n\n## 남은 것\n글\n")
+    memos._write_meta(bundle, dict(memos.load_meta(bundle), status="완료"))
+    _put_off(bundle, 0)
+    redo = memos.handle_rerun(bundle)[2].removeprefix("/memos/")     # 다 된 메모의 재정리는 재료가 갔어도 된다
+    assert redo != bundle and memos.load_meta(redo)["units"] == [first]
+    went.settle()
+    _fail(redo)
+    assert memos.handle_rerun(redo)[2] == f"/memos/{redo}" and len(prompts) == 3
+
+
+def test_failed_rewrite_of_a_bundle_that_holds_material_runs_again(prompts):
+    """다 됐던 묶음을 고쳐 쓰다 졌다 — 되돌려 이슈로 만든 재료가 하나 있어도, 이 메모로 묶인 나머지는 여기에만 서 있다."""
+    src, (first, second) = _source()
+    bundle = _press([first, second], "a")
+    memos._write_meta(bundle, dict(memos.load_meta(bundle), status="완료"))
+    went.settle()
+    went.undo([first])
+    conn = tracker.connect()
+    went.add([went.row(src, memos.load_meta(src), went.of_memo(src)[0], "issue", issue=tracker.create(conn, "이슈", size="S"))])
+    conn.close()
+    assert memos.handle_rerun(bundle)[2] == f"/memos/{bundle}"
+    _fail(bundle)
+    assert memos.handle_rerun(bundle)[2] == f"/memos/{bundle}"
+    _fail(bundle)
+    went.undo([second])                                 # 묶인 재료가 하나도 없으면 다시 거절이다 — 남은 것은 제 자리에서 고른다
+    assert _refused(bundle)
+
+
+def _two_failed():
+    """같은 주제 둘을 묶다 진 묶음 둘 — (주제 uid 들, 앞의 것, 뒤의 것)."""
+    _src, uids = _source()
+    early = _press(uids, "a")
+    _fail(early)
+    late = _press(uids, "b")
+    _fail(late)
+    return uids, early, late
+
+
+def _locked(uids):
+    """묶는 중이라 못 고르는 주제 수."""
+    return len(tidy._taken([went.find(u) for u in uids]))
+
+
+def test_rerun_of_the_earlier_failed_bundle_locks_its_material_again(prompts):
+    """안 잠그면 도는 동안 같은 주제를 이슈로 만들거나 또 묶어 같은 생각이 둘로 선다."""
+    uids, early, late = _two_failed()
+    assert _locked(uids) == 0
+    assert memos.handle_rerun(early)[2] == f"/memos/{early}" and len(prompts) == 3
+    assert _locked(uids) == 2 and _refused(late)
+    with pytest.raises(tidy.NoTidy) as e:
+        _press(uids, "c")
+    assert e.value.word == "gone" and len(prompts) == 3
+    _fail(early)                                        # 또 지면 풀리고, 둘 다 다시 된다
+    assert _locked(uids) == 0
+    assert memos.handle_rerun(late)[2] == f"/memos/{late}" and len(prompts) == 4
+    assert _locked(uids) == 2 and _refused(early)
+    _fail(late)
+    assert memos.handle_rerun(early)[2] == f"/memos/{early}" and _refused(late)
+    memos._write_meta(early, dict(memos.load_meta(early), status="완료"))
+    went.settle()
+    assert [_view().of(*_at(u))["into"] for u in uids] == [early, early] and _refused(late)
+
+
+def _at(u):
+    mid, _meta, unit = went.find(u)
+    return mid, unit
+
+
+def test_a_rerun_joins_the_topic_whose_issue_was_deleted(prompts):
+    """진 뒤에 이슈로 만들었다 지운 주제다. 새 메모에 들었는데도 앞에서 다시 고를 수 있으면 같은 생각이 둘로 선다."""
+    import tracker
+    _src, uids = _source()
+    mid = _press(uids, "a")
+    _fail(mid)
+    src, unit = _at(uids[0])
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "잠깐 만든 것", size="S")
+        went.add([went.row(src, memos.load_meta(src), unit, "issue", issue=iid)])
+        assert _refused(mid)
+        tracker.delete(conn, iid)
+    finally:
+        conn.close()
+    assert memos.handle_rerun(mid)[2] == f"/memos/{mid}" and len(prompts) == 2
+    memos._write_meta(mid, dict(memos.load_meta(mid), status="완료"))
+    went.settle()
+    assert [(_view().of(*_at(u)) or {}).get("into") for u in uids] == [mid, mid]
+
+
+@pytest.mark.parametrize("how", ["rc", "raise"])
+def test_a_rerun_that_does_not_launch_leaves_both_bundles_ready(prompts, monkeypatch, how):
+    uids, early, late = _two_failed()
+    good = memos.dispatch.run_claude
+
+    def bad(*a, **kw):
+        if how == "raise":
+            raise RuntimeError("tmux down")
+        return "", 1, "자리가 없다"
+    monkeypatch.setattr(memos.dispatch, "run_claude", bad)
+    assert memos.handle_rerun(early)[2] == f"/memos/{early}"
+    assert tidy.memo_state(early)["state"] == "fail" and _locked(uids) == 0
+    monkeypatch.setattr(memos.dispatch, "run_claude", good)
+    assert memos.handle_rerun(late)[2] == f"/memos/{late}"
+    _fail(late)
+    assert memos.handle_rerun(early)[2] == f"/memos/{early}" and len(prompts) == 4
+
+
+def test_a_rerun_that_cannot_lock_its_material_changes_nothing(prompts, monkeypatch):
+    _uids, early, _late = _two_failed()
+    before = _snapshot(early)
+
+    def boom(mid):
+        raise went.Broken("깨짐")
+    monkeypatch.setattr(went, "rewait", boom)
+    code, html, loc = memos.handle_rerun(early)
+    assert (code, loc) == (200, None) and "기록을 읽지 못해 바꾸지 않았다" in html
+    assert _snapshot(early) == before and len(prompts) == 2
+
+
+def test_a_running_memo_is_not_launched_again(prompts):
+    mid = _press([thought("생각"), thought("둘", "261226_150000")], "a", one=True)
+    _fail(mid)
+    assert memos.handle_rerun(mid)[2] == f"/memos/{mid}" and len(prompts) == 2
+    before = memos.load_meta(mid)
+    assert memos.handle_rerun(mid) == (302, "", f"/memos/{mid}")
+    assert len(prompts) == 2 and memos.load_meta(mid) == before
+
+
+@pytest.mark.parametrize("how", ["done", "failed", "died", "legacy"])
+def test_a_memo_that_is_not_running_is_launched_again(prompts, monkeypatch, how):
+    monkeypatch.setattr(meetings, "_live_run_labels", lambda: {"other"})
+    mid = _press([thought("생각")], "a")
+    long_ago = 1_700_000_000
+    meta = memos.load_meta(mid)
+    if how == "done":
+        meta["status"] = "완료"                         # 이름은 아직 살아 있어도 된다
+    elif how == "failed":
+        meta["run"] = {"label": "", "at": long_ago, "rc": 2}
+    elif how == "died":
+        meta["run"] = {"label": "s", "at": long_ago, "rc": 0}
+    else:                                               # 발사를 적기 전의 옛 메모
+        meta = {k: v for k, v in meta.items() if k not in ("run", "at", "told", "recs", "units", "once")}
+    memos._write_meta(mid, meta)
+    os.utime(memos._meta_path(mid), (long_ago, long_ago))
+    assert memos.handle_rerun(mid)[2] == f"/memos/{mid}" and len(prompts) == 2
+
+
+def _both(first, second, monkeypatch):
+    """`first` 의 상태를 적는 사이 `second` 를 누른다. 답 둘."""
+    write, entered, release, got = memos._write_meta, threading.Event(), threading.Event(), {}
+
+    def slow(mid, meta):
+        if not entered.is_set():
+            entered.set()
+            release.wait(5)
+        write(mid, meta)
+    monkeypatch.setattr(memos, "_write_meta", slow)
+    one, two = (threading.Thread(target=lambda n=n, m=m: got.update({n: memos.handle_rerun(m)})) for n, m in ((1, first), (2, second)))
+    one.start()
+    assert entered.wait(5)
+    two.start()
+    two.join(0.5)
+    release.set()
+    one.join(5)
+    two.join(5)
+    return got[1], got[2]
+
+
+def test_two_presses_at_once_launch_one_session(prompts, monkeypatch):
+    mid = _press([thought("생각")], "a")
+    _fail(mid)
+    one, two = _both(mid, mid, monkeypatch)
+    assert one == two == (302, "", f"/memos/{mid}") and len(prompts) == 2
+
+
+def test_two_bundles_of_one_material_rerun_at_once_launch_one_session(prompts, monkeypatch):
+    _uids, early, late = _two_failed()
+    one, two = _both(early, late, monkeypatch)
+    assert one[2] == f"/memos/{early}" and two[2] is None and _TAKEN in two[1] and len(prompts) == 3
+
+
+def test_the_second_press_does_not_wait_for_the_launch(monkeypatch):
+    """잠금을 발사까지 쥐면 다른 메모의 「다시 하기」도 그동안 선다."""
+    launched, entered, release = [], threading.Event(), threading.Event()
+    monkeypatch.setattr(memos.dispatch, "run_claude", lambda *a, **kw: ("s", 0, ""))
+    mid, other = _press([thought("생각")], "a"), _press([thought("둘", "261226_150000")], "b")
+    _fail(mid)
+    _fail(other)
+
+    def slow(m):
+        launched.append(m)
+        if m == mid:
+            entered.set()
+            release.wait(5)
+    monkeypatch.setattr(memos, "launch", slow)
+    one = threading.Thread(target=memos.handle_rerun, args=(mid,))
+    one.start()
+    assert entered.wait(5)
+    got = []
+    two = threading.Thread(target=lambda: got.extend(memos.handle_rerun(m)[2] for m in (mid, other)))
+    two.start()
+    two.join(3)
+    waited = two.is_alive()
+    release.set()
+    one.join(5)
+    two.join(5)
+    assert not waited and got == [f"/memos/{mid}", f"/memos/{other}"] and launched == [mid, other]
+
+
+def test_quick_prompts_say_the_text_is_final_before_done():
+    """세션이 완료를 적은 뒤 제목을 줄여 써서, 그 사이에 누른 「이슈로」가 「다시 써서 없다」로 거절됐다(이슈 #20856)."""
+    for p in (memos.PROMPT_ONE, memos.PROMPT_MANY):
+        assert p.index("First finish {d}/notes.md") < p.index('set "status" to "완료"')
+        assert "Never touch notes.md again" in p

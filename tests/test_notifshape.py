@@ -78,6 +78,7 @@ def test_place_of_table():
              "/infra/check": "점검", "/infra": "인프라", "/batch": "배치", "/issues/5/report/200": "리포트",
              "/issues/5/talk": "대화", "/issues/5": "이슈", "/issues": "이슈 목록", "/issues?due=1": "이슈 목록",
              "/notifications#n3": "알림함",
+             "/meetings": "회의록", "/meetings#rec": "회의록", "/meetings/20261229-150000-a": "회의록", "/meetingsx": "관제소",
              "/retention": "보존", "/todos": "할 일", "/webpush": "웹 푸시",
              "/team": "팀 연결", "/settings#relay-card": "설정", "/zzz": "관제소",
              "/assist/meet": "지난번 이야기", "/assist/meet/ev1": "지난번 이야기", "/assist/meeting": "관제소"}

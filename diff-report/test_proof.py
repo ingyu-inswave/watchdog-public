@@ -993,6 +993,61 @@ def test_unresolvable_assignments_stay_blind(tmp_path, monkeypatch, cmd):
     assert not prov['ok'] and '풀 수 없는 곳으로 cd' in prov['reason'], prov['reason']
 
 
+_ITEM5 = ("const D=new URL('.',import.meta.url).pathname;\n"
+          "await page.screenshot({{path:`${{D}}a5-phone.png`}});\n")
+
+
+def _heredoc_prov(tmp_path, monkeypatch, cmd):
+    root, rd = _round_paths(tmp_path)
+    d, n = _checked(tmp_path, monkeypatch, cwd=str(tmp_path / 'wt'),
+                    extra_uses=[('Bash', {'command': cmd.format(rd=rd, root=root, up=root.parent, name=root.name)})])
+    return P.provenance(str(d), n, 's1')
+
+
+@pytest.mark.parametrize('cmd', [
+    *["D={rd}\ncat > $D/item5.mjs <<" + q + "\n" + _ITEM5 + "EOF\nnode $D/item5.mjs" for q in ("'EOF'", '"EOF"', '\\EOF', "-'EOF'")],
+    "D={rd}\ncat <<'EOF' > $D/item5.mjs\n" + _ITEM5 + "EOF\nnode $D/item5.mjs",
+    "D={rd}\ncd /tmp && node --input-type=module - <<'EOF'\n" + _ITEM5 + "EOF",
+    "export D={rd}\ncat > $D/item5.mjs <<'EOF'\n" + _ITEM5 + "EOF\nnode $D/item5.mjs",
+    "D={rd}\ncat > $D/item5.mjs <<'EOF'\nconst B=process.argv[2];\n" + _ITEM5 + "EOF\nnode $D/item5.mjs http://h",
+    "R={rd}\ncat > $R/cases.txt <<'EOF'\nm16 | D=/tmp/a; cd $D && ls\nEOF",                  # 적어 둔 사례 — 몸 안의 대입으로 푼다
+])
+def test_a_quoted_heredoc_body_keeps_its_own_variables(tmp_path, monkeypatch, cmd):
+    """끝 표지에 따옴표가 있으면 셸이 몸의 `$` 를 안 푼다 — JS 의 `D` 는 셸의 `D` 가 아니다(#20865)."""
+    prov = _heredoc_prov(tmp_path, monkeypatch, cmd)
+    assert prov['ok'], prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    "D={rd}\ncat > $D/item5.mjs <<EOF\n" + _ITEM5 + "EOF\nnode $D/item5.mjs",           # 따옴표가 없으면 셸이 푼다
+    "D={rd}\ncat > $D/a.mjs <<'EOF'\nread('{root}/check/2/result.json')\nEOF",          # 글자로 적은 바깥 경로
+    "D={rd}\ncat > $D/a.mjs <<'EOF'\nread('{root}/before/1.png')\nEOF",
+    "D={rd}\ncat > $D/a.mjs <<'EOF'\nread('{root}/after/1.png')\nEOF",
+    "D={rd}\ncat > $D/a.mjs <<'EOF'\nread('{root}/items.json')\nEOF",
+    "D={rd}\ncat > $D/a.mjs <<'EOF'\nconst D=new URL('.',import.meta.url).pathname;\nread(`${{D}}../2/result.json`)\nEOF",
+    # 몸이 제 변수에 셸과 같은 값을 넣는다
+    "R={up}\ncat > /tmp/a.mjs <<'EOF'\nconst R='{up}';\nread(`${{R}}/{name}/after/1.png`)\nEOF",
+    "R={up}\ncat > /tmp/a.mjs <<'EOF'\nconst R=process.argv[2];\nread(`${{R}}/{name}/after/1.png`)\nEOF\nnode /tmp/a.mjs $R",
+    "R={up}\ncat > /tmp/a.mjs <<'EOF'\nconst [,,R]=process.argv;\nread(`${{R}}/{name}/after/1.png`)\nEOF\nnode /tmp/a.mjs $R",
+    # 셸 변수가 환경으로 넘어가 몸이 부른 셸이 편다
+    "export R={up}\npython3 - <<'EOF'\nimport os; os.system('cat $R/{name}/after/1.png')\nEOF",
+    "R={up}\nR=$R python3 - <<'EOF'\nimport os; os.system('cat $R/{name}/after/1.png')\nEOF",
+    # 몸을 셸이 읽는다
+    "export R={up}\nbash <<'EOF'\ncat $R/{name}/after/1.png\nEOF",
+    "R={up}\n. /dev/stdin <<'EOF'\ncat $R/{name}/after/1.png\nEOF",
+    "R={up}\ncat > /tmp/a.sh <<'EOF'\ncat $R/{name}/after/1.png\nEOF\n. /tmp/a.sh",
+    "R={up}\ncat > /tmp/a.txt <<'EOF'\ncat $R/{name}/after/1.png\nEOF\nsource /tmp/a.txt",
+    "R={up}\ncat > /tmp/a.txt <<'EOF'\ncat $R/{name}/after/1.png\nEOF\neval \"$(cat /tmp/a.txt)\"",
+    "R={up}\ncat <<'EOF' | R=$R sh\ncat $R/{name}/after/1.png\nEOF",
+    # 몸의 대입은 뒤 명령의 셸 변수를 못 바꾼다
+    "R={up}\ncat > /tmp/a.py <<'EOF'\nR='/tmp'\nEOF\ncat $R/{name}/after/1.png",
+])
+def test_a_heredoc_that_reaches_evidence_still_breaks(tmp_path, monkeypatch, cmd):
+    """몸이 회차 밖 증거에 정말 닿을 수 있으면 따옴표가 있어도 깨짐이다(#20865)."""
+    prov = _heredoc_prov(tmp_path, monkeypatch, cmd)
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
 def _script(rd, body, name='run.sh', mark="'E'"):
     return f'cat > {rd}/{name} <<{mark}\n{body}\nE\n'
 

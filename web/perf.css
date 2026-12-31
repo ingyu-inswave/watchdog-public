@@ -135,6 +135,27 @@
 .pf .swdev .sh{font-size:calc(14px * var(--uz, 1));line-height:calc(24px * var(--uz, 1))}
 .pf .swdev .sd{font-size:calc(12px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));margin:4px 0}
 
+/* GPU 판(이슈 #20864) — 카드마다 디스크 행의 꼴이고, 본문이 넓으면 두 장씩 나란히 선다. GPU 가 없으면 판이 `hidden` 이다 */
+.pf #gpu{margin-top:12px}
+.pf .gpus{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 440px),1fr));gap:0 24px}
+.pf .gpus .lr{border-top:0;padding-top:0;min-width:0}
+.pf .gpus .lr .l1{gap:4px 8px}
+.pf .gpus .lr .l1 .end{flex-wrap:wrap;gap:4px 16px}
+.pf .gpus .gmem{display:inline-flex;align-items:center;gap:4px}
+.pf .gapps{border-top:1px solid var(--border);padding-top:8px}
+.pf .gapps h3{font-size:calc(14px * var(--uz, 1));font-weight:600;margin:0}
+.pf .ga{display:flex;align-items:center;gap:12px;min-height:24px}
+.pf .ga>.num:first-child{flex:0 0 64px}
+.pf .ga .gn{flex:none;min-width:calc(48px * var(--uz, 1))}
+.pf .ga .gz{flex:none;min-width:calc(56px * var(--uz, 1));text-align:right}
+.pf .ga code{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 좁은 폭은 아래 프로세스 표처럼 두 줄 — 이름이 둘째 줄을 다 쓴다. 한 줄이면 실행 파일 이름이 잘려 무엇인지 모른다 */
+@container pf (max-width:599px){
+  .pf .ga{flex-wrap:wrap;gap:0 12px;padding:4px 0}
+  .pf .ga>.num:first-child{flex:1 1 auto}
+  .pf .ga code{order:1;flex:0 0 100%}
+}
+
 /* 디스크·네트워크 행(K6) */
 .pf .lr{padding:8px 0;border-top:1px solid var(--border)}
 .pf .ph+.lr{border-top:0;padding-top:0}

@@ -25,6 +25,8 @@ _NUM_RE = re.compile(r"(?<![\w/#.])#(\d{1,12})(?![\w.]*\d)")
 _ONE_ROUTE_RE = re.compile(r"POST /decisions/(\d{1,12})/answer")
 _MANY_ROUTE_RE = re.compile(r"POST /issues/\d{1,12}/decisions/(answers|accept-proposals)")
 _ALL_LINE = "[모두 제안대로] "
+PHONE_SRC = "폰 알림 답 "              # 폰 알림에서 누른 답의 출처 — 뒤에 결정 번호(`phoneanswer._save`, 이슈 #20790)
+PHONE_RE = re.compile(PHONE_SRC + r"(\d{1,12})")
 
 _N = r"#\d{1,12}"
 _WHEN = r"(?:지금 바로|지금|바로|이대로|곧바로|따로|먼저|다시)"
@@ -72,7 +74,7 @@ def by_person(conn, d):
     """결정 `d` 의 지금 답을 사람이 관제소 화면에서 했나.
 
     답을 저장한 시각부터의 로그 가운데 이 결정의 답 줄을 찾아 마지막 것의 출처를 본다 — 답 라우트로 온 `web` 이고 세션 칸이 비었어야
-    한다. 세션이 `bin/console post` 로 넣은 답은 `decisions._answer_log` 가 출처를 `session` 으로 적는다. 줄이 없으면 아니라고 본다. 다른 PC 에서
+    한다. 폰 알림에서 누른 답은 라우트 자리에 `폰 알림 답 <번호>` 가 온다(이슈 #20790). 세션이 `bin/console post` 로 넣은 답은 `decisions._answer_log` 가 출처를 `session` 으로 적는다. 줄이 없으면 아니라고 본다. 다른 PC 에서
     받은 줄도 출처를 그대로 들고 와 같은 잣대로 본다(그 PC 의 관제소가 이 변경 전이면 세션이 넣은 답을 못 가른다).
     여러 건 답의 줄은 결정 번호가 없어 제목으로 찾으므로, 같은 이슈에 제목이 같은 결정이 또 있으면 안 친다."""
     if d["state"] != "answered" or d["answered_by"] != "user" or not d["answered_at"]:
@@ -81,7 +83,7 @@ def by_person(conn, d):
     for r in conn.execute("SELECT text, src_kind, src_detail, src_session FROM issue_log WHERE issue_id=? AND at>=? ORDER BY id",
                           (d["issue_id"], d["answered_at"])):
         text, route = r["text"] or "", r["src_detail"] or ""
-        one, many = _ONE_ROUTE_RE.fullmatch(route), _MANY_ROUTE_RE.fullmatch(route)
+        one, many = _ONE_ROUTE_RE.fullmatch(route) or PHONE_RE.fullmatch(route), _MANY_ROUTE_RE.fullmatch(route)
         if text.startswith(_ALL_LINE):
             mine = f"{d['issue_id']}.{d['seq']}" in text.replace("·", " ").split()
         elif text.startswith("[결정] "):

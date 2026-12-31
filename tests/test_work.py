@@ -27,7 +27,7 @@ def _rows(conn):
 
 def test_constants():
     assert work.LOCAL_EXECUTOR == "local"
-    assert len(work.KINDS) == 19
+    assert len(work.KINDS) == 20
     assert work.PRIORITY["chat_after"] == 0
     assert work.PRIORITY["chat_sched"] == 0
     assert work.PRIORITY["chat_stt"] == 0
@@ -303,9 +303,9 @@ def test_settle_only_from_uncertain(conn):
     assert work.settle(conn, running, "done", {}, how="measured") is False
 
 
-@pytest.mark.parametrize("kind", ["chat_sched", "chat_hold"])
+@pytest.mark.parametrize("kind", ["chat_sched", "chat_hold", "app_answer"])
 def test_chat_sched_is_a_requeued_kind(kind):
-    """예약 발송 일(이슈 #20289)과 들고 있던 글의 일(이슈 #20705)은 콘솔 재기동 뒤 임대가 지난 것이 다시 줄에 선다 — 행을 잡는 한 문장이
+    """예약 발송 일(이슈 #20289)과 들고 있던 글의 일(이슈 #20705), 폰 알림에서 누른 답의 일(이슈 #20790)은 콘솔 재기동 뒤 임대가 지난 것이 다시 줄에 선다 — 행을 잡는 한 문장이
     한 번만 보낸다."""
     conn = tracker.connect()
     try:
@@ -316,3 +316,9 @@ def test_chat_sched_is_a_requeued_kind(kind):
         assert conn.execute("SELECT state FROM work WHERE id=?", (wid,)).fetchone()[0] == "queued"
     finally:
         conn.close()
+
+
+def test_app_answer_kind():
+    """폰 알림에서 누른 답의 일(이슈 #20790)은 대화 급이다."""
+    import phoneanswer
+    assert phoneanswer.KIND == "app_answer" and work.PRIORITY["app_answer"] == 0

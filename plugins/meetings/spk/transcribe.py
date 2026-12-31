@@ -10,10 +10,12 @@ evidence/2026-08-11-whisper-ab/ALTERNATIVES.md). **다만 그 0.26 은 벤치값
 m4a 는 faster-whisper 가 직접 읽는다(PyAV) — ffmpeg 사전 변환 불필요."""
 
 import re
+import time
 
 MODEL = "large-v3-turbo"
 BLOCK_LEN = 20.0    # 초. 읽기 단위 블록 상한
 GAP = 2.0           # 초. 이 이상 침묵이면 새 블록
+BEAT_S = 300        # 초. 나아가고 있다고 알리는 사이
 
 
 def _ts(sec):
@@ -21,6 +23,16 @@ def _ts(sec):
     if s >= 3600:
         return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
     return f"{s // 60:02d}:{s % 60:02d}"
+
+
+def beating(segments, beat, every=BEAT_S):
+    """세그먼트를 그대로 흘리며 `every` 초마다 `beat()` 를 부른다 — 세그먼트가 나와야 부르니 멎은 전사는 나아가는 것으로 안 보인다."""
+    last = time.monotonic()
+    for s in segments:
+        if time.monotonic() - last >= every:
+            beat()
+            last = time.monotonic()
+        yield s
 
 
 def format_blocks(segments, block_len=BLOCK_LEN, gap=GAP):
@@ -47,9 +59,9 @@ def plain(text):
     return re.sub(r"(\A|\n\n)\d+(?::\d\d){1,2}\n", lambda m: m[1][:1], text)
 
 
-def transcribe(audio_path):
-    """음성 파일 → 삼성 형식 txt. (호출자는 venv python — faster-whisper 필요)"""
+def transcribe(audio_path, beat=None):
+    """음성 파일 → 삼성 형식 txt. (호출자는 venv python — faster-whisper 필요) `beat` 은 글이 나오는 동안 5분마다 부른다."""
     from faster_whisper import WhisperModel
     model = WhisperModel(MODEL, device="cpu", compute_type="int8")
     segments, _info = model.transcribe(audio_path, language="ko", vad_filter=True)
-    return format_blocks(segments)
+    return format_blocks(beating(segments, beat) if beat else segments)

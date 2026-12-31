@@ -12,8 +12,6 @@ import around_page
 import defaults
 import flow_view
 import issuegraph
-import repos
-import scope
 import tracker
 import ui
 
@@ -29,12 +27,6 @@ ACTS = (("find", "이슈 찾기", "search", "rv-find"),
         ("fit", "전체 보기", "crop_original", "rv-fit"))
 
 clock = datetime.datetime.now           # 「오늘」은 콘솔이 도는 곳의 날이다. 시험이 바꾼다
-
-
-def _viewed(conn):
-    """`(보는 저장소의 이름, 그 저장소의 이슈 번호 집합)` — 저장소를 안 골랐으면 `("", None)`."""
-    shown = ui.shown_scope()
-    return ("", None) if shown is None else (scope.name(shown), repos.scope_ids(conn, shown))
 
 
 def _date(text):
@@ -83,7 +75,7 @@ def reply(start=None, holding=None):
     now = clock()                       # 한 번만 읽는다 — 자정을 걸친 답이 두 날을 섞지 않게
     conn = around_page.open_db()
     try:
-        name, ids = _viewed(conn)
+        name, ids = around_page.viewed(conn)
         big = int(defaults.get(conn, "river.big_min"))
     finally:
         conn.close()
@@ -100,7 +92,7 @@ def find_reply(text):
     """찾기 — 보는 저장소에서 「최근 2주」가 세는 이슈 전부(두 주 밖도)."""
     conn = around_page.open_db()
     try:
-        _name, ids = _viewed(conn)
+        _name, ids = around_page.viewed(conn)
     finally:
         conn.close()
     g = around_page.graph()

@@ -1038,6 +1038,114 @@ def test_a_local_address_that_failed_does_not_block(conn):
     assert "「…/deep/file.txt」" in _sheet(conn).me[0].why
 
 
+# ── 기다리던 머지는 들어갔는데 선 이슈 ──────────────────────────────────────
+
+def _awaited(conn, i, front, *, state="merged", at="06:00:00"):
+    """`i` 가 앞 이슈의 머지 요청을 `merge-request --wait` 로 기다린다 → 그 요청 번호. `state` 로 끝낸다("" 면 열려 있다)."""
+    rid = tracker.merge_req_create(conn, front, f"i{front}-{i}", "초록")
+    _dep(conn, i, front)
+    issues.note_wait_dep(conn, i, front, rid)
+    tracker.add_event(conn, issues.CONFLICT_WAIT_EV, issue_id=i, detail=str(rid))
+    tracker.add_issue_tag(conn, i, batch.WAIT_MERGE_TAG)
+    _end(conn, rid, state, at)
+    return rid
+
+
+def _end(conn, rid, state, at="06:00:00"):
+    if state:
+        conn.execute("UPDATE merge_request SET state=?, updated=? WHERE id=?", (state, f"{_day(0)}T{at}", rid))
+    conn.commit()
+
+
+def _spent(conn):
+    """끝난 기다림으로 선 줄의 번호 — 머지된 앞 이슈도 「닫을지 정할 차례」로 제 줄이 선다."""
+    return [x.iid for x in _sheet(conn).me if x.short.startswith("기다리던 머지는 들어갔는데")]
+
+
+def test_a_landed_wait_whose_front_is_still_open_is_mine(conn):
+    a, f = new_issue(conn, "겹친 파일을 풀어 다시 올린다"), _book(conn, new_issue(conn, "여러 판짜리"), 1)
+    _awaited(conn, a, f)
+    s = _sheet(conn)
+    (x,) = s.me
+    assert (x.iid, x.short, s.auto) == (a, "기다리던 머지는 들어갔는데 안 뜬다", ())
+    assert x.why == f"기다리던 #{f} 의 머지는 06:00 에 들어갔는데, 그 이슈가 아직 열려 있어 막혀 있다."
+    assert (x.act.kind, x.act.dep, x.act.hint) == ("undep", f, "누르면 띄울 차례가 된다")
+    tracker.remove_dep(conn, a, f)
+    assert stucksheet.launchgate.block(conn, tracker.get(conn, a), by="event") is None
+
+
+@pytest.mark.parametrize("state,said", [("merged", "기다리던 머지는 들어갔다"), ("failed", "기다리던 머지가 안 옴")])
+def test_the_row_after_the_front_is_removed_does_not_unsay_the_landing(conn, state, said):
+    a, f = new_issue(conn, "대기"), new_issue(conn, "앞")
+    _awaited(conn, a, f, state=state)
+    tracker.remove_dep(conn, a, f)
+    conn.execute("UPDATE issue SET updated=? WHERE id=?", (f"{_day(-1)}T06:00:00", a))
+    (x,) = [x for x in _sheet(conn).me if x.iid == a]
+    assert x.why.startswith(said + ".") and x.act.kind == "launch"
+
+
+@pytest.mark.parametrize("n", [-1, 0])
+def test_a_booking_that_the_landed_front_blocks_launches_once_it_is_removed(conn, monkeypatch, n):
+    """착지 때 앞날 예약이 있어 안 깼고, 그 예약은 남은 앞 이슈에 막힌다."""
+    a, f = _book(conn, new_issue(conn, "예약"), n), _book(conn, new_issue(conn, "앞"), 2)
+    _awaited(conn, a, f)
+    (x,) = _sheet(conn).me
+    assert x.why.startswith(f"{_day(-1)[5:]} 09:30 예약이었지만 안 떴다. " if n else "오늘 09:30 예약이 있다. ")
+    assert x.act.hint == ("누르면 10분 안에 뜬다" if n else "누르면 예약대로 09:30 에 뜬다")
+    tracker.remove_dep(conn, a, f)
+    assert (a in _wakes(conn, monkeypatch)) == bool(n)
+
+
+def test_the_waiter_over_the_landing_cap_is_mine(conn, monkeypatch):
+    """진짜 착지 깨우기 — 한 번에 셋까지만 띄우고 넷째는 아무도 다시 안 민다."""
+    f = _book(conn, new_issue(conn, "앞"), 1)
+    rid = tracker.merge_req_create(conn, f, "i-front", "초록")
+    ids = [new_issue(conn, f"대기 {n}") for n in range(batch.PUSH_RESUME_MAX + 1)]
+    for i in ids:
+        _dep(conn, i, f)
+        issues.note_wait_dep(conn, i, f, rid)
+        tracker.add_event(conn, issues.CONFLICT_WAIT_EV, issue_id=i, detail=str(rid))
+        tracker.add_issue_tag(conn, i, batch.WAIT_MERGE_TAG)
+    _end(conn, rid, "merged")
+    monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: "launched · zzzz9999")
+    n, said = batch.resume_on_merge(f, "a" * 40, branch="i-front", conn=conn, rid=rid)
+    assert n == batch.PUSH_RESUME_MAX and f"#{ids[-1]} 는 태그 유지" in said
+    assert _spent(conn) == [ids[-1]]
+
+
+def test_a_failed_wait_counts_the_request_that_landed_after_it(conn):
+    a, f = new_issue(conn, "대기"), new_issue(conn, "앞")
+    _awaited(conn, a, f, state="failed")
+    assert _spent(conn) == []
+    again = tracker.merge_req_create(conn, f, "i-again", "초록")
+    assert _spent(conn) == []                                   # 다시 올린 것이 열려 있다 — 그 착지가 깨운다
+    _end(conn, again, "merged")
+    assert _spent(conn) == [a]
+
+
+@pytest.mark.parametrize("case", ["open", "fresh", "hand", "other", "next"])
+def test_a_wait_that_is_not_spent_makes_no_line(conn, case):
+    a, f = new_issue(conn, "대기"), new_issue(conn, "앞")
+    if case == "hand":                                             # 사람이 건 선행이다 — 머지가 들어가도 그 이슈가 닫히기를 기다린다
+        _dep(conn, a, f)
+        _end(conn, tracker.merge_req_create(conn, f, "i-x", "초록"), "merged")
+    else:
+        _awaited(conn, a, f, state="" if case == "open" else "merged", at="07:10:00" if case == "fresh" else "06:00:00")
+    if case == "other":
+        _dep(conn, a, new_issue(conn, "또 앞"))
+    if case == "next":
+        tracker.merge_req_create(conn, f, "i-next", "초록")
+    assert _spent(conn) == []
+
+
+def test_a_landed_wait_stands_on_its_own_and_carries_the_ones_behind(conn):
+    """앞 이슈가 늦어 못 뜨는 까닭과 겹치면 끝난 기다림을 말한다. 뒤의 이슈는 이 줄이 센다."""
+    w, a, f = _row_of(conn, 0), _row_of(conn, 0), _row_of(conn, 14)
+    _awaited(conn, a, f)
+    _dep(conn, w, a)
+    assert [(x.iid, x.short, x.behind) for x in _sheet(conn).me] == [(a, "기다리던 머지는 들어갔는데 안 뜬다, 뒤로 1건", (w,))]
+
+
 # ── 격자 — 뜬다고 한 것은 모두 뜬다 ─────────────────────────────────────────
 
 ADDR = "서버 http://192.0.2.7:8080/x"

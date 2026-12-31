@@ -1410,6 +1410,12 @@ CREATE TABLE IF NOT EXISTS app_tag (
   rang_at TEXT NOT NULL DEFAULT '',
   closing INTEGER NOT NULL DEFAULT 0
 );
+-- 폰 알림에서 누른 답(이슈 #20790) — 되돌릴 수 있는 동안 들고 있는다. `once` 는 누름마다의 표지이고 `due` 는 넘길 때(epoch 초)다. 상태는
+-- `hold`·`give`(넘기는 중)·`done`·`undone`·`lost` 이고 결정 하나에 `hold`·`give` 는 한 행이다. 이 PC 에만 둔다. phoneanswer.py.
+CREATE TABLE IF NOT EXISTS app_answer (
+  id INTEGER PRIMARY KEY, did INTEGER NOT NULL, phone_id INTEGER NOT NULL, opt INTEGER NOT NULL DEFAULT 0,
+  once TEXT NOT NULL, due REAL NOT NULL DEFAULT 0, state TEXT NOT NULL, created TEXT NOT NULL, UNIQUE (phone_id, once));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_app_answer_live ON app_answer(did) WHERE state IN ('hold','give');
 -- 일반 대화(이슈 #20544) — 대화 행(`issue.kind='chat'`)만의 값: 보관·고정·읽음·이슈로 바꾼 때·못 띄움·기다리는 글·목록이 쓰는 마지막 답과 상태.
 -- 값과 동작은 plainchat.py. `nonce` 는 화면이 만든 열쇠라 같은 열쇠의 두 번째 만들기가 같은 번호를 받는다.
 CREATE TABLE IF NOT EXISTS plain_chat (
@@ -1426,6 +1432,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_plain_chat_nonce ON plain_chat(nonce) WHER
 -- DB 문을 지난 커밋의 번호(이슈 #20676). 답을 잃은 여는 쪽이 다시 이어 이 번호가 있는지 물어 커밋이 됐는지를 정한다. 문이 하루 지난
 -- 행을 지운다. `WITHOUT ROWID` 라야 이 행을 넣는 일이 여는 쪽의 `last_insert_rowid()` 를 안 바꾼다.
 CREATE TABLE IF NOT EXISTS door_commit (id TEXT PRIMARY KEY, at TEXT) WITHOUT ROWID;
+-- 「전체 지도」의 하루 한 행(이슈 #20806, `issuemap_job`). 좌표(`body`)와 이름(`names`)을 두 칸으로 가른 까닭: 이름 짓기가 이름만 써서
+-- 좌표를 다시 쓰는 일이 없게 한다.
+CREATE TABLE IF NOT EXISTS map_day (day TEXT PRIMARY KEY, made_at TEXT NOT NULL, body TEXT NOT NULL, names TEXT NOT NULL DEFAULT '{}');
 """
 
 # 본문 색인 바뀜 일지(이슈 #2142). 색인기(`indexer._sync_tracker`)는 지난번 뒤에 적힌 번호만 읽고, 그 행만 다시 들인다.

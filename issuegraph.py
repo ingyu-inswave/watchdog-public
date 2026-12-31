@@ -150,13 +150,20 @@ class Graph:
         """남은 일인가 — 끝나지 않았고 큰 창이 아니다."""
         return self.rows[i]["state"] != "done" and i not in self.hubs
 
-    def neighbours(self, i):
-        """다섯 이음의 이웃(양쪽 방향, 한 번씩)."""
+    def _joined(self, i, edges_of):
         got = {self.up.get(i)}
-        for edges in (self.kids, self.needs, self.nexts, self.req_of, self.items, self.calls, self.called):
+        for edges in edges_of:
             got.update(edges.get(i, ()))
         got.discard(None)
         return got
+
+    def tied(self, i):
+        """이어 생김·요건·선행의 이웃(양쪽 방향, 한 번씩) — 언급만으로 닿은 것은 없다. 「전체 지도」가 선의 두 갈래를 가른다."""
+        return self._joined(i, (self.kids, self.needs, self.nexts, self.req_of, self.items))
+
+    def neighbours(self, i):
+        """다섯 이음의 이웃(양쪽 방향, 한 번씩)."""
+        return self.tied(i).union(self.calls.get(i, ()), self.called.get(i, ()))
 
 
 def _mentions(conn, rows):
@@ -288,6 +295,16 @@ def _node(g, k, memo):
             "d": row["done_at"] if row["state"] == "done" else None, "n": len(g.neighbours(k)), "hub": int(k in g.hubs),
             "end": row["end_kind"] or "", "up": None if up is None else [up, _cut(g.rows[up]["title"])],
             "all": everything, "left": left, "kids": len(_continued(g, k)), "items": len(g.items.get(k, ()))}
+
+
+def title(g, k):
+    """화면에 내는 `k` 의 제목(긴 것은 자른다)."""
+    return _cut(g.rows[k]["title"])
+
+
+def node(g, k):
+    """이슈 `k` 하나를 둘레의 점과 같은 꼴로 — 「전체 지도」의 카드가 쓴다."""
+    return _node(g, k, {})
 
 
 def around(g, iid):

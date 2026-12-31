@@ -156,7 +156,7 @@ def test_new_class_names_do_not_collide():
     키 표(`keytable.py`, 이슈 #20619)는 도구줄의 짜임 단추와 ⋯ 에 `.` 를 안 다는 줄의 선택자에 `wf-bar` 를 쓴다.
     제목 줄 탭(이슈 #20145 판 3 작업 3)의 `wf-tabs` 는 폰 위쪽 표 선택자(`ui.py`)와 수를 고치는 `flow.js` 가, 수 칸 `wf-tn` 과 「오늘 」 낱말
     `wf-tnw`(이슈 #20152 판 1)는 `flow.js` 가 함께 쓴다. 스카이라인(`skyline.js`, 이슈 #20328 판 2)은 셸 하단 탭을 고를 때 이 탭 줄을 빼려고 `wf-tabs` 를 선택자에만 쓴다.
-    이슈 둘레(`around.js`, 이슈 #20806)와 최근 2주(`river.js`)도 셸 하단 탭의 높이를 재려고 같은 선택자를 쓴다.
+    이슈 둘레(`around.js`, 이슈 #20806), 최근 2주(`river.js`), 전체 지도(`map.js`)도 셸 하단 탭의 높이를 재려고 같은 선택자를 쓴다.
     키(`keys.js`·`keytable.py`, 이슈 #20485 1-1)는 첫 행과 보기 칩, 이 탭 줄을 ↑↓ 로 오가려고 `wf-tabs` 를 선택자에만 쓴다.
     조수 창(`secwin.css`, 이슈 #20243)은 창이 본문을 미는 동안 오른쪽 고정 상세 판 `wf-detail` 을 창 왼쪽으로 옮긴다(선택자만, 규칙은 이 절).
     `mine_view.py`(이슈 #20152 판 1)는 이 화면의 「내가 할 일」 탭 본문을 그리며 구획·행 꼴 이름(표의 열둘)만 빌린다 — 새 이름은 `mb-` 다.
@@ -180,6 +180,7 @@ def test_new_class_names_do_not_collide():
               "skyline.js": {"wf-tabs"},
               "around.js": {"wf-tabs"},
               "river.js": {"wf-tabs"},
+              "map.js": {"wf-tabs"},
               "keys.js": {"wf-tabs"}, "keytable.py": {"wf-tabs", "wf-bar"}, "appbridge.js": {"wf-tabs"},
               "tabrow.js": {"wf-tabs"},
               "minememo.js": {"wf-hint"},
@@ -995,11 +996,12 @@ def test_tabs_html():
     h = fv.tabs_html({"work": {"n": 3, "bad": 1}, "mine": {"n": 0, "bad": 0}, "done": {"n": 4, "bad": 0}, "field": {"n": 2, "bad": 0}}, "work")
     assert h.startswith('<nav class="wf-tabs" role="tablist" aria-label="이슈 탭" data-viewbar="issues" data-todayword="오늘 ">')
     assert h.endswith("</nav>") and "wf-tn" not in h and "warning" not in h
-    work, mine, done, made, sky, river = re.findall(r'<a role="tab".*?</a>', h)
+    work, mine, done, made, sky, river, atlas = re.findall(r'<a role="tab".*?</a>', h)
     assert made == (f'<a role="tab" aria-selected="false" href="{ui.addr("/issues?view=made")}" data-view-tab data-keepq>만든 순</a>')
     assert done == f'<a role="tab" aria-selected="false" href="{ui.addr("/issues?t=done")}" data-wtab="done">끝남</a>'
     assert sky == f'<a role="tab" aria-selected="false" href="{ui.addr("/skyline")}" data-sky-tab>스카이라인</a>'
     assert river == f'<a role="tab" aria-selected="false" href="{ui.addr("/river")}" data-river-tab>최근 2주</a>'
+    assert atlas == f'<a role="tab" aria-selected="false" href="{ui.addr("/map")}" data-map-tab>전체 지도</a>'
     assert mine == f'<a role="tab" aria-selected="false" href="{ui.addr("/issues?t=mine")}" data-wtab="mine">내가 할 일</a>'
     assert work == f'<a role="tab" aria-selected="true" href="{ui.addr("/issues")}" data-wtab="work" data-view-tab>작업</a>'
     assert "기술지원" not in h and "data-fieldids" not in h
@@ -1015,28 +1017,29 @@ def _tabs(h):
             for sel, href, attrs, name in re.findall(r'<a role="tab" aria-selected="(\w+)" href="([^"]*)"([^>]*)>(.*?)</a>', h)]
 
 
-TAB_NAMES = ["작업", "내가 할 일", "끝남", "만든 순", "스카이라인", "최근 2주"]
+TAB_NAMES = ["작업", "내가 할 일", "끝남", "만든 순", "스카이라인", "최근 2주", "전체 지도"]
 
 
-@pytest.mark.parametrize("tab,at,mark", [(fv.SKY, 4, "data-sky-tab"), (fv.RIVER, 5, "data-river-tab")], ids=["스카이라인", "최근 2주"])
+@pytest.mark.parametrize("tab,at,mark", [(fv.SKY, 4, "data-sky-tab"), (fv.RIVER, 5, "data-river-tab"), (fv.MAP, 6, "data-map-tab")],
+                         ids=["스카이라인", "최근 2주", "전체 지도"])
 def test_tabs_html_page_tabs_stand_last_and_light_on_their_own_page(tab, at, mark):
-    """다섯째 「스카이라인」(이슈 #20328 판 2 눈 점검)과 여섯째 「최근 2주」(이슈 #20806) — 다른 쪽으로 가는 링크라 `data-wtab` 이 없다(탭
+    """다섯째 「스카이라인」(이슈 #20328 판 2 눈 점검)과 여섯째 「최근 2주」, 일곱째 「전체 지도」(이슈 #20806) — 다른 쪽으로 가는 링크라 `data-wtab` 이 없다(탭
     맞춤 기억을 안 덮는다). 그 쪽에서 그리면 그 탭만 켜지고 목록 탭은 `t` 를 단 주소다(그 쪽에는 탭 맞춤이 없다). 단계 칸 면 줄에도 같은
     차례로 선다."""
     tabs = _tabs(fv.tabs_html({}, tab))
     assert [name for *_x, name in tabs] == TAB_NAMES
-    assert [sel for sel, *_x in tabs] == ["true" if i == at else "false" for i in range(6)]
+    assert [sel for sel, *_x in tabs] == ["true" if i == at else "false" for i in range(7)]
     assert [href for _s, href, _a, _n in tabs] == [ui.esc(ui.addr(u)) for u in
                                                   ("/issues?t=work", "/issues?t=mine", "/issues?t=done", "/issues?view=made",
-                                                   "/skyline", "/river")]
+                                                   "/skyline", "/river", "/map")]
     assert "data-wtab" not in tabs[at][2] and mark in tabs[at][2]
-    assert [n for n, _p, _on in fv.stage_head("work")[2][:6]] == TAB_NAMES
+    assert [n for n, _p, _on in fv.stage_head("work")[2][:7]] == TAB_NAMES
 
 
 @pytest.mark.parametrize("tab,lit", [("work", "작업"), ("mine", "내가 할 일"), ("done", "끝남"), ("made", "만든 순"), ("sky", "스카이라인"),
-                                     ("river", "최근 2주"), ("list", None), ("chains", "사슬")])
+                                     ("river", "최근 2주"), ("map", "전체 지도"), ("list", None), ("chains", "사슬")])
 def test_tab_row_is_the_same_everywhere(tab, lit):
-    """탭 줄은 어느 이슈 화면에서나 같은 여섯 칸이다(이슈 #20619 §8). 상태별은 아무것도 안 켜고, 사슬 보기를 연 동안만 끝에 「사슬」이
+    """탭 줄은 어느 이슈 화면에서나 같은 일곱 칸이다(이슈 #20619 §8). 상태별은 아무것도 안 켜고, 사슬 보기를 연 동안만 끝에 「사슬」이
     켜진 채 선다. 「만든 순」·「사슬」은 기억하는 탭이 아니라 `data-wtab` 이 없다. 단계 칸 면 줄도 같다."""
     tabs = _tabs(fv.tabs_html({}, tab))
     assert [name for *_x, name in tabs] == TAB_NAMES + (["사슬"] if tab == "chains" else [])
@@ -1046,7 +1049,7 @@ def test_tab_row_is_the_same_everywhere(tab, lit):
     faces = fv.stage_head(tab)[2]
     want = TAB_NAMES + (["사슬"] if tab == "chains" else [])
     assert [n for n, _p, _on in faces[:len(want)]] == want
-    assert [n for n, _p, on in faces if on] == ([] if lit is None or tab in ("sky", "river") else [lit])
+    assert [n for n, _p, on in faces if on] == ([] if lit is None or tab in ("sky", "river", "map") else [lit])
 
 
 def test_filter_text_travels_between_work_and_made_both_ways():

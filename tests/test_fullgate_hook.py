@@ -55,6 +55,12 @@ def _load_guard():
     'bin/pc-run claude-test --pc lg --ref $(git rev-parse HEAD) --label "$LBL" -- --no-stop > $L 2>&1; echo rc=$?',
     "WATCHDOG_PERSONAL_SRC=$HOME/p python3 bin/claude-test > $CLAUDE_JOB_DIR/tmp/full.txt 2>&1",
     "(date +%s; bin/pc-run claude-test --pc lg --label base; echo rc=$?; date +%s) > $L 2>&1",
+    # 12-28~30 에 묻지 않고 지나간 두 꼴 — `{ …; }` 묶음과 셸 없이 바로 부른 systemd-run
+    "mkdir -p ~/c; date +%T; { time bin/pc-run --pc lg --label i1-full --ref $(git rev-parse HEAD) claude-test ; } > ~/c/lg.log 2>&1; echo rc=$?",
+    "cd /w; { bin/claude-test; }",
+    'cd /w; L=~/c; systemd-run --user --unit=i1-full --setenv=PATH="$PATH" --setenv=S=$S -p WorkingDirectory=$PWD '
+    "-p StandardOutput=file:$L/full.log -p StandardError=append:$L/full.log bin/pc-run claude-test\nbash ~/c/open.sh | tail -1",
+    "systemd-run --user --scope -p CPUQuota=25% -- python3 bin/claude-test",
 ])
 def test_full_run_commands(cmd):
     assert fg.full_run(cmd)
@@ -92,6 +98,13 @@ def test_full_run_commands(cmd):
     'python3 bin/claude-test "$@"',
     "bin/pc-run claude-test --pc lg -- $ARGS",
     "bin/pc-run claude-test -- `cat args.txt`",
+    # 묶음과 systemd-run 을 읽어도 부분 실행과 인자 자리의 이름은 전체 시험이 아니다
+    "{ time bin/claude-test --only precheck ; } 2>&1 | tail -3",
+    "systemd-run --user --unit=i1 -p WorkingDirectory=$PWD bin/pc-run claude-test -- --rerun pytest=tests/test_a.py::test_b",
+    "systemd-run --user --unit=i1 grep -c rc= /tmp/claude-test.log",
+    "echo ${A} bin/claude-test; ls {a,b}/claude-test; find . -name claude-test -exec ls {} +",
+    "awk '{ print $1 }' bin/claude-test",
+    "systemctl --user status i1-full; journalctl --user -u systemd-run bin/claude-test",
 ])
 def test_not_full_run_commands(cmd):
     assert not fg.full_run(cmd)

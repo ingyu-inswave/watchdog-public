@@ -174,6 +174,14 @@ def test_line_wording_with_and_without_lane():
     assert "단계 없음" in off and "이 단계" not in off
 
 
+def test_the_phone_shell_calls_this_screen_by_its_tab_name():
+    """껍데기의 머리와, 여기서 연 이슈의 뒤로 단추가 읽는 이름이다. 제목대로 「이슈」면 폰에 「이슈 이슈」가 서서 어느 화면인지 모른다."""
+    with helpers.LiveConsole() as con:
+        assert 'data-stage-name="스카이라인"' in con.get("/skyline")[1]
+        slot = con.get("/skyline?wdstage=1")[1]
+        assert 'data-stage-name="스카이라인"' in slot and 'data-stage-title="스카이라인"' in slot
+
+
 def test_routes_serve_shell_and_data():
     with helpers.LiveConsole() as con:
         code, body = con.get(sp.PATH)

@@ -477,22 +477,26 @@ def _settle_quietly(conn, old, new):
 
 
 def _move_launch(conn, old, new):
-    """방향과 승인(`launchmode.move`), 비밀값 카드(`secretask.move`, 이슈 #20726), 묻지 않고 정한 기록(`settle.move`, 이슈 #20794)을
-    새 번호로 — `_settle_quietly` 처럼 깨져도 올리기를 막지 않는다. 못 옮긴 승인은 없는
+    """방향과 승인(`launchmode.move`), 비밀값 카드(`secretask.move`, 이슈 #20726), 묻지 않고 정한 기록(`settle.move`, 이슈 #20794), 들고 있는
+    폰의 답(`phoneanswer.move`, 이슈 #20790)을 새 번호로 — `_settle_quietly` 처럼 깨져도 올리기를 막지 않는다. 못 옮긴 승인은 없는
     것이 되어 머지 등록이 다시 묻는다. 갓 봉한 이슈는 동기화 바퀴가 다시 맞춘다."""
     import launchmode  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
+    import phoneanswer
     import secretask
     import settle
     try:
         dids = [r[0] for r in conn.execute("SELECT did FROM launch_ask WHERE issue_id=?1 UNION SELECT did FROM launch_ok"
                                            " WHERE issue_id=?1 UNION SELECT did FROM secret_ask WHERE issue_id=?1"
                                            " UNION SELECT did FROM settled WHERE issue_id=?1"
-                                           " UNION SELECT flip_did FROM settled WHERE flip_did IS NOT NULL", (old,))]
+                                           " UNION SELECT flip_did FROM settled WHERE flip_did IS NOT NULL"
+                                           " UNION SELECT a.did FROM app_answer a JOIN issue_decision d ON d.id=a.did WHERE d.issue_id=?1",
+                                           (old,))]
         pairs = {d: _mapped(conn, "decision", d) for d in dids}
         did_map = {d: int(m) for d, m in pairs.items() if m is not None}
         launchmode.move(conn, old, new, did_map)
         secretask.move(conn, old, new, did_map)
         settle.move(conn, old, new, did_map)
+        phoneanswer.move(conn, did_map)
     except sqlite3.Error as e:
         if conn.in_transaction:
             conn.rollback()

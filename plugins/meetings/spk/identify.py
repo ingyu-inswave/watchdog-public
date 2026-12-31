@@ -6,125 +6,23 @@
 정정 시 갤러리 감산에 필요해 함께 저장한다). 외부 API·업로드 경로는 두지 않는다.
 클러스터 평균 임계 0.80 은 파일럿 실측(동일인 최저 0.896 / 타인 최고 0.640)에서
 양쪽 0.1 여유를 둔 값 — 세그먼트 단위 임계(0.705)와 혼용 금지."""
-import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 
 import numpy as np
 
-import apprec
+import audiofind
+import joinfile
 
-# 관제소 디렉터리(이 파일에서 spk·meetings·plugins 세 단계 위).
-_WD_DIR = os.path.dirname(os.path.dirname(os.path.dirname(
-    os.path.dirname(os.path.abspath(__file__)))))
-_WD_CONFIG = None
-
-
-def _wd_config():
-    """관제소 `config` 모듈. spk 는 meetings 디렉터리만 PYTHONPATH 로 받은 venv 파이썬으로 돌아
-    관제소 모듈이 sys.path 에 없으므로 `config.py` 를 경로로 싣는다(diff-report 의
-    `load_repo_specs` 와 같은 길). 이미 실린 `config` 가 그 파일이면 그것을 쓴다(테스트)."""
-    global _WD_CONFIG
-    if _WD_CONFIG is None:
-        path = os.path.join(_WD_DIR, "config.py")
-        mod = sys.modules.get("config")
-        if mod is None or os.path.realpath(getattr(mod, "__file__", "") or "") != os.path.realpath(path):
-            spec = importlib.util.spec_from_file_location("spk_wd_config", path)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-        _WD_CONFIG = mod
-    return _WD_CONFIG
-
-# 관제소 상태 뿌리(이슈 #20204) — spk 는 관제소 모듈 없이 도는 venv 파이썬이라 `wdhome` 규칙을 한 줄로 둔다.
-WD_HOME = os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
-GALLERY_PATH = os.path.join(WD_HOME, "speaker-gallery.json")
-MATCH_LOG = os.path.join(WD_HOME, "speaker-match-log.jsonl")
-AUDIO_DIRS = [os.path.expanduser("~/stt-inbox"),
-              os.environ.get("WATCHDOG_AUDIO_INBOX_DIR") or os.path.join(WD_HOME, apprec.INBOX_NAME)]
-AUDIO_EXTS = (".m4a", ".wav", ".mp3", ".ogg")
+GALLERY_PATH = os.path.join(audiofind.WD_HOME, "speaker-gallery.json")
+MATCH_LOG = os.path.join(audiofind.WD_HOME, "speaker-match-log.jsonl")
 MATCH_THR = 0.80      # 갤러리 매칭(클러스터 평균 코사인)
 MERGE_THR = 0.80      # 반분 코사인 미만이면 복수 인물 의심
 MIN_WINDOWS = 10      # 주요 클러스터 컷(≈발화 30초+)
-
-_ORIG = re.compile(r"_original\d*$")
-# 처리 완료 마커 — 수거기가 타워 사본 이름에 붙이면 Syncthing 이 폰 파일 이름도 바꿔
-# "이미 가져간 녹음"을 사용자가 폰에서 구분하게 한다(2026-08-10 사용자 요구).
-# stem 비교에서는 벗겨 재매칭을 보존한다.
-PULL_MARK = os.environ.get("SPK_PULL_MARK", "✅")
-
-
-def _stem(name):
-    s = os.path.basename(name or "")
-    s = os.path.splitext(s)[0]
-    s = _ORIG.sub("", s)
-    # `음성 ` 만 뗀다 — `통화 `/`통화 녹음 ` 접두는 **일부러 남긴다**. 녹음
-    # 폴더가 둘이라(음성/통화) 양쪽 접두를 다 떼면 `통화 X_260820_160026` 과
-    # `음성 X_260820_160026` 이 같은 SEEN 키가 돼 한쪽이 영영 처리되지 않는다.
-    # '일관성'을 이유로 통화 접두 스트립을 추가하지 마라. 부수효과로 통화
-    # 회의록 제목엔 상대 이름이 남는데(`통화 장도윤 수석_…`) 그건 의도다.
-    if s.startswith("음성 "):
-        s = s[len("음성 "):]
-    if PULL_MARK:
-        s = s.replace(PULL_MARK, "")
-    return s.strip()
-
-
-def match_names(meta):
-    """글의 메타 → 그 음성을 찾는 이름 (파일 이름, 회의명). 앱 녹음의 회의명은 사람이 마음대로 적은 것이라 뺀다 — 다른
-    녹음의 파일 이름과 같으면 남의 소리를 집는다. 앱 녹음의 소리는 늘 `orig_name` 으로 놓인다."""
-    return meta.get("orig_name") or "", "" if meta.get("source") == apprec.DOC_SOURCE else meta.get("title") or ""
-
-
-def resolve_audio(orig_name, title, dirs=None):
-    """STT 파일명(우선)·회의명으로 음성 파일을 찾는다. 없으면 None.
-
-    기본 폴더는 inbox 둘 + 폰 녹음 폴더(`REC_FOLDERS`)다. 부를 때 읽는다 — 시험이 갈아 끼운다.
-    폰 폴더의 ✅ 붙은 사본도 `_stem` 이 마크를 벗겨 찾는다(원본이 폰 폴더에만 남은 회의의 재정리)."""
-    wanted = [w for w in (_stem(orig_name), _stem(title)) if w]
-    if not wanted:
-        return None
-    listed = []
-    for d in dirs if dirs is not None else AUDIO_DIRS + REC_FOLDERS:
-        try:
-            listed += [(d, f) for f in sorted(os.listdir(d)) if f.lower().endswith(AUDIO_EXTS)]
-        except OSError:
-            continue
-    # 파일명을 다 본 뒤에 회의명을 본다 — 앞 폴더에 회의명과 같은 남의 파일이 있어도 자기 파일이 이긴다.
-    for want in wanted:
-        for d, f in listed:
-            if _stem(f) == want:
-                return os.path.join(d, f)
-    return None
-
-
-# 폰 녹음 폴더 — 폰의 녹음 폴더 둘(음성 녹음 `Recordings/Voice Recorder`·통화 녹음
-# `Recordings/Call`)을 Syncthing 이 **양방향**으로 맞춰 둔 타워 로컬 폴더다(이슈 #20518).
-# 갤럭시는 통화 녹음을 음성 녹음과 다른 폴더에 쓰므로 한 곳만 보면 통화로 한 회의가 통째로
-# 안 올라온다(2026-08-20 실측: 이름까지 붙인 통화 녹음이 누락) — 폴더가 여럿이다.
-# 폴더 부재·권한 실패는 수거기가 폴더별로 삼킨다(한 폴더가 없어도 나머지는 훑는다).
-# 경로는 사이트 사실이라 설정 화면이 아니라 site.toml `[plugins.meetings] rec_folders`(글 목록,
-# 글 하나면 목록 하나)에 둔다. env `SPK_REC_FOLDERS`(`:` 구분)가 이긴다. 비면 수거기는 로그 한
-# 줄로 끝난다. 폰에는 `Recordings/Sounds/`(워치 녹음)도 있지만 대상이 아니다 — 회의 음성이 아니다.
-def _rec_folders():
-    env = os.environ.get("SPK_REC_FOLDERS")
-    if env:
-        raw = [d for d in env.split(":") if d]
-    else:
-        try:
-            raw = _wd_config().sitecfg.section("meetings").get("rec_folders", [])
-        except Exception:  # noqa: BLE001 — 설정을 못 읽어도 import 가 서야 한다
-            raw = []
-        if isinstance(raw, str):
-            raw = [raw]
-    if not isinstance(raw, (list, tuple)):
-        return []      # 숫자 같은 이상한 값 — 수거기 전체(import)를 세우지 않는다
-    return [os.path.expanduser(d) for d in raw if isinstance(d, str) and d.strip()]
-
-
-REC_FOLDERS = _rec_folders()
-
+_CLIP = re.compile(r"^spkclip\d+_\d+\.wav\Z")     # `meetings.CLIP_RE` 와 같은 꼴
 
 def _halves_cos(x, y):
     a, b = np.mean(np.stack(x), axis=0), np.mean(np.stack(y), axis=0)
@@ -166,7 +64,21 @@ def assign_anon_numbers(clusters):
     return clusters
 
 
-def write_speakers(out_path, clusters):
+def _drop_named_clips(folder, clusters):
+    """이름이 선 묶음의 듣기 조각은 소임을 다했다 — 생체정보 발췌를 남기지 않는다."""
+    for c in clusters:
+        if not c.get("name"):
+            continue
+        for fn in c.get("clips") or []:
+            if _CLIP.match(fn):
+                try:
+                    os.remove(os.path.join(folder, fn))
+                except OSError:
+                    pass
+        c["clips"] = []
+
+
+def write_speakers(out_path, clusters, parts=None, orphans=()):
     """speakers.json 기록 — **기존 파일의 수동 명명을 보존 병합**하고 익명 번호를
     고정한 뒤 원자적으로 쓴다. 기록 경로를 이 함수 하나로 모아 두는 것이 핵심이다
     — 호출자가 병합을 빼먹으면 사용자 명명이 재식별에서 사라진다(리뷰 C1).
@@ -178,9 +90,14 @@ def write_speakers(out_path, clusters):
             prev = json.load(f)
     except (OSError, ValueError):
         pass
-    orphans = merge_manual_names(prev, clusters)
+    lost = merge_manual_names(prev, clusters)
+    held = {c.get("name") for c in clusters}
+    orphans = lost + [n for n in orphans if n not in held and n not in lost]
+    _drop_named_clips(os.path.dirname(out_path), clusters)
     assign_anon_numbers(clusters)
     out = {"status": "ok", "clusters": clusters}
+    if parts:
+        out["parts"] = list(parts)          # 합친 회의록 — 무엇으로 만들었나(`run` 이 견준다)
     if orphans:
         out["orphaned_manual"] = orphans
     tmp = out_path + ".tmp"
@@ -214,6 +131,15 @@ def merge_manual_names(prev, clusters, thr=PRESERVE_THR):
     targets = [c for c in clusters
                if c.get("emb") and not c.get("suspect_merge")]
     pairs = []
+    used_m, used_t = set(), set()
+    for mi, m in enumerate(manual):      # 그 몫을 이미 든 묶음이 있으면(옛 결과를 그대로 실었다) 다른 묶음에 또 달지 않는다
+        for ti, c in enumerate(targets):
+            if (ti not in used_t and c.get("registered") and c.get("name") == m["name"]
+                    and c.get("gallery_emb") == (m.get("gallery_emb") or m["emb"])):
+                c.pop("from", None)
+                used_m.add(mi)
+                used_t.add(ti)
+                break
     for mi, m in enumerate(manual):
         v = np.array(m["emb"], dtype=float)
         for ti, c in enumerate(targets):
@@ -224,7 +150,6 @@ def merge_manual_names(prev, clusters, thr=PRESERVE_THR):
             if s >= thr:
                 pairs.append((s, mi, ti))
     pairs.sort(reverse=True)
-    used_m, used_t = set(), set()
     for _s, mi, ti in pairs:
         if mi in used_m or ti in used_t:
             continue
@@ -232,6 +157,7 @@ def merge_manual_names(prev, clusters, thr=PRESERVE_THR):
         c["name"] = m["name"]
         c["registered"] = True
         c["gallery_emb"] = m.get("gallery_emb") or m["emb"]
+        c.pop("from", None)     # 이 회의록이 갤러리에 더한 몫이 있다 — 나뉜 것에서 이어받은 이름보다 이긴다
         used_m.add(mi)
         used_t.add(ti)
     return [m["name"] for i, m in enumerate(manual) if i not in used_m]
@@ -286,13 +212,334 @@ def _log_scores(mid, rows):
         pass
 
 
+# ── 합친 회의록(이슈 #20811 설계 4.4) ──────────────────────────────────────
+# `parts` 는 `[{"mid", "offset", "speakers"}]` — 나뉜 회의록의 `speakers.json` 과 합친 시각 줄에서의 자리(초)다.
+# 음성지문 갤러리에 더한 몫의 주인은 늘 나뉜 회의록이라, 이어받은 화자는 `registered` 를 켜지 않고 `from` 만 든다.
+
+def join_wav(sources, lengths, out):
+    """소리들을 저마다 `lengths` 초에 맞춰(짧으면 조용히 채우고 길면 자른다) 16kHz 모노 한 줄로 잇는다. 못 만들면 False 이고
+    아무것도 남기지 않는다. 길이를 모르는 것(0)이 있으면 자리가 어긋나므로 만들지 않는다."""
+    if not sources or len(sources) != len(lengths) or min(lengths) <= 0:
+        return False
+    chains = [f"[{i}:a]aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono,"
+              f"apad=whole_dur={n},atrim=end={n}[p{i}]" for i, n in enumerate(lengths)]
+    joined = "".join(f"[p{i}]" for i in range(len(sources))) + f"concat=n={len(sources)}:v=0:a=1[out]"
+    tmp = out + ".tmp.wav"
+    argv = ["ffmpeg", "-y"]
+    for src in sources:
+        argv += ["-i", src]
+    argv += ["-filter_complex", ";".join([*chains, joined]), "-map", "[out]", "-ac", "1", "-ar", "16000", tmp]
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=1800)
+        if r.returncode == 0:
+            os.replace(tmp, out)
+            return True
+        why = " ".join(r.stderr.decode("utf-8", "replace").split())[-300:]
+    except (OSError, subprocess.SubprocessError) as e:
+        why = " ".join(str(e).split())[-300:]
+    print(f"이은 소리를 못 만들었다: {why}")
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    return False
+
+
+def _part_clusters(part):
+    """나뉜 회의록의 화자 묶음 — 식별 결과가 없거나 `ok` 가 아니면 None."""
+    sp = part.get("speakers")
+    if not isinstance(sp, dict) or sp.get("status") != "ok":
+        return None
+    return sp.get("clusters") or []
+
+
+def inherit_names(clusters, parts):
+    """이은 소리의 묶음에, 나뉜 회의록에서 **손으로 단** 이름을 말한 시간의 겹침으로 잇는다(같은 소리라 구간이 그대로 겹친다).
+    나뉜 묶음이 말한 시간의 절반 이상이 한 묶음에 겹쳐야 잇는다. 한 묶음에 다른 이름이 둘이면 겹침이 긴 쪽이다.
+    못 이은 이름을 돌려준다. 저절로 맞은 이름은 이은 소리로 다시 맞춘 것을 둔다."""
+    targets = [c for c in clusters if not c.get("suspect_merge")]
+    claims, lost = {}, []             # {targets 자리: {이름: [겹친 초, [[나뉜 mid, cid]]]}}
+    for part in parts:
+        for c in _part_clusters(part) or []:
+            if not (c.get("name") and c.get("registered")):
+                continue
+            turns = [(s + part["offset"], e + part["offset"]) for s, e in c.get("turns") or []]
+            talk = sum(e - s for s, e in turns)
+            got, at = max(((joinfile.overlap(turns, t.get("turns") or []), i) for i, t in enumerate(targets)),
+                          key=lambda x: x[0], default=(0.0, None))
+            if talk <= 0 or got < talk / 2:
+                lost.append(c["name"])
+                continue
+            claim = claims.setdefault(at, {}).setdefault(c["name"], [0.0, []])
+            claim[0] += got
+            claim[1].append([part["mid"], c["cid"]])
+    placed = set()
+    for at, names in claims.items():
+        name = max(names, key=lambda n: names[n][0])
+        linked = targets[at].get("from", []) if targets[at].get("name") == name else []     # 합친 묶음은 나뉜 것의 몫을 이미 가리킨다
+        targets[at].update(name=name, registered=False)
+        targets[at]["from"] = linked + [x for x in names[name][1] if x not in linked]
+        targets[at].pop("anon_no", None)
+        placed.add(name)
+        lost += [n for n in names if n != name]
+    return [n for n in dict.fromkeys(lost) if n not in placed]
+
+
+def _weighted_emb(members):
+    """분으로 무게를 둔 평균 음성지문. 분이 모두 0 이면 그냥 평균, 음성지문이 없으면 None."""
+    rows = [(c.get("minutes") or 0, c["emb"]) for _mid, _off, c in members if c.get("emb")]
+    if not rows:
+        return None
+    weights = [w for w, _e in rows]
+    return np.average(np.array([e for _w, e in rows], dtype=float), axis=0,
+                      weights=weights if sum(weights) > 0 else None)
+
+
+def _may_join(a, b):
+    """이름이 같은 것은 이미 한 묶음이다 — 이름이 둘 다 있으면 다른 사람이고, 한 녹음의 두 화자는 저희끼리 안 묶는다.
+    복수 인물 의심은 이름 있는 화자에 붙이지 않는다(붙으면 그 이름이 「의심」에 가려 사라진다)."""
+    if a["name"] and b["name"]:
+        return False
+    if {m for m, _o, _c in a["members"]} & {m for m, _o, _c in b["members"]}:
+        return False
+    if a["name"] or b["name"]:
+        other = b if a["name"] else a
+        return not any(c.get("suspect_merge") for _m, _o, c in other["members"])
+    return True
+
+
+def _group_cluster(members, name, own=()):
+    emb = _weighted_emb(members)
+    turns = sorted([round(s + off, 1), round(e + off, 1)] for _m, off, c in members for s, e in c.get("turns") or [])
+    quotes, clips, linked = [], [], []
+    for mid, off, c in sorted(members, key=lambda x: -(x[2].get("minutes") or 0)):
+        quotes += [[int(s + off), t] for s, t in c.get("quotes") or []]
+        if not name:        # 여기서는 `<나뉜 mid>/<파일>` — 베끼는 것은 `_bring_clips` 다
+            clips += [f"{mid}/{fn}" for fn in c.get("clips") or [] if _CLIP.match(fn)]
+    held = None             # `own`(옛 합친 결과)에서 손으로 단 이름 — 갤러리의 몫이 이 회의록의 것이라 그대로 둔다
+    for mid, _off, c in members:
+        if mid in own:
+            linked += c.get("from") or []       # 옛 결과가 이어받은 것은 그대로, 저를 가리키지는 않는다
+            if c.get("name") and c.get("registered"):
+                held = c
+        elif c.get("name") and c.get("registered"):
+            linked.append([mid, c["cid"]])
+    out = {"minutes": round(sum(c.get("minutes") or 0 for _m, _o, c in members), 1),
+           "name": name, "registered": False,
+           "score": max(c.get("score") or 0 for _m, _o, c in members),
+           "suspect_merge": any(c.get("suspect_merge") for _m, _o, c in members),
+           "emb": [] if emb is None else [round(float(x), 5) for x in emb],
+           "clips": clips[:2], "quotes": sorted(quotes[:3]), "turns": turns}
+    if held:
+        out.update(registered=True, gallery_emb=held.get("gallery_emb") or held["emb"])
+    elif linked:
+        out["from"] = [x for i, x in enumerate(linked) if x not in linked[:i]]
+    return out
+
+
+def merge_parts(parts):
+    """소리가 없을 때 — 나뉜 회의록의 화자 묶음을 합친다. 이름이 같으면 한 사람이고(같은 녹음 안에서도), 나머지는 음성지문이
+    `MATCH_THR` 이상인 가장 가까운 것부터 잇는다. 못 이으면 따로 남긴다 — 잘못 합치는 것보다 낫다."""
+    by_name, groups = {}, []
+    own = {p["mid"] for p in parts if p.get("own")}
+    for part in parts:
+        for c in _part_clusters(part) or []:
+            name = c.get("name") or None
+            group = by_name.get(name) if name else None
+            # 옛 결과에서 같은 이름을 두 묶음에 손으로 달았으면 몫이 둘이다 — 합치면 하나를 다시 못 뺀다
+            if group is not None and part["mid"] in own and c.get("registered") and any(
+                    m in own and x.get("registered") for m, _o, x in group["members"]):
+                group = None
+            if group is None:
+                group = {"name": name, "members": []}
+                groups.append(group)
+                if name:
+                    by_name.setdefault(name, group)
+            group["members"].append((part["mid"], part["offset"], c))
+    while True:
+        embs = [_weighted_emb(g["members"]) for g in groups]
+        best = None
+        for i, a in enumerate(groups):
+            for j in range(i + 1, len(groups)):
+                if embs[i] is None or embs[j] is None or embs[i].shape != embs[j].shape or not _may_join(a, groups[j]):
+                    continue
+                norm = np.linalg.norm(embs[i]) * np.linalg.norm(embs[j])
+                score = float(np.dot(embs[i], embs[j]) / norm) if norm else 0.0
+                if score >= MATCH_THR and (best is None or score > best[0]):
+                    best = (score, i, j)
+        if best is None:
+            break
+        _score, i, j = best
+        other = groups.pop(j)
+        groups[i]["name"] = groups[i]["name"] or other["name"]
+        groups[i]["members"] += other["members"]
+    out = [_group_cluster(g["members"], g["name"], own) for g in groups]
+    out.sort(key=lambda c: -c["minutes"])
+    return [{"cid": cid, **c} for cid, c in enumerate(out)]
+
+
+def _bring_clips(clusters, meetings_dir, folder):
+    """`merge_parts` 의 듣기 조각(`<mid>/<파일>`)을 합친 폴더에 새 번호로 둔다. 옛 합친 결과의 조각은 이 폴더에 있고 새 이름과
+    겹칠 수 있어, 먼저 다 읽고 폴더의 조각을 지운 뒤 쓴다."""
+    read = []
+    for c in clusters:
+        blobs = []
+        for ref in c["clips"]:
+            src_mid, _, fn = ref.partition("/")
+            try:
+                with open(os.path.join(meetings_dir, src_mid, fn), "rb") as f:
+                    blobs.append(f.read())
+            except OSError:
+                continue
+        read.append((c, blobs))
+    _drop_clips(folder)
+    for c, blobs in read:
+        c["clips"] = []
+        for blob in blobs:
+            name = f"spkclip{c['cid']}_{len(c['clips'])}.wav"
+            try:
+                with open(os.path.join(folder, name), "wb") as f:
+                    f.write(blob)
+            except OSError:
+                continue
+            c["clips"].append(name)
+
+
+def _drop_clips(folder, keep=()):
+    """합친 폴더의 듣기 조각 가운데 `keep` 에 없는 것을 지운다 — 생체정보 발췌를 남기지 않는다."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for fn in names:
+        if _CLIP.match(fn) and fn not in keep:
+            try:
+                os.remove(os.path.join(folder, fn))
+            except OSError:
+                pass
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _part_inputs(rec, meetings_dir):
+    return [{"mid": p["mid"], "offset": p["offset"],
+             "speakers": _read_json(os.path.join(meetings_dir, p["mid"], "speakers.json"))} for p in rec["parts"]]
+
+
+def _absorbed_inputs(mid, rec, meetings_dir):
+    """이 회의록에 들어온 합친 회의록에서 **처음** 손으로 단 이름(`from` 없는 것) — 그 몫의 주인은 `parts` 에 없어 따로 읽는다.
+    말한 구간은 그 회의록의 시계라 녹음마다 여기의 자리로 옮긴다."""
+    recs = joinfile.records(meetings_dir)[0]
+    out = []
+    for other in [m for m, head in joinfile.parents(recs).items() if head == mid and m in recs]:
+        mine = []
+        for c in _part_clusters({"speakers": _read_json(os.path.join(meetings_dir, other, "speakers.json"))}) or []:
+            if not (c.get("name") and c.get("registered")) or c.get("from"):
+                continue
+            turns = joinfile.moved(c.get("turns") or [], recs[other]["parts"], rec["parts"])
+            if turns:
+                mine.append({**c, "turns": turns})
+        if mine:
+            out.append({"mid": other, "offset": 0, "speakers": {"status": "ok", "clusters": mine}})
+    return out
+
+
+def _add_absorbed(clusters, absorbed):
+    """소리 없이 합친 묶음에 그 이름을 얹는다. 같은 말이 든 묶음이 없으면(나뉜 것에 식별 결과가 없다) 그 묶음을 그대로 세운다."""
+    for source in absorbed:
+        for c in source["speakers"]["clusters"]:
+            # 다른 이름이 선 묶음은 주지 않는다 — 앞서 이은 이름을 말없이 덮는다
+            free = [x for x in clusters if x.get("name") in (None, "", c["name"])]
+            lost = inherit_names(free, [{**source, "speakers": {"status": "ok", "clusters": [c]}}])
+            if lost and not any(x.get("name") == c["name"] for x in clusters):
+                clusters.append({"cid": max((x["cid"] for x in clusters), default=-1) + 1,
+                                 "minutes": round(sum(e - s for s, e in c["turns"]) / 60, 1), "name": c["name"],
+                                 "registered": False, "from": [[source["mid"], c["cid"]]], "score": c.get("score") or 0,
+                                 "suspect_merge": False, "emb": c.get("emb") or [], "clips": [], "quotes": [],
+                                 "turns": c["turns"]})
+
+
+def _same_voice(a, b):
+    """둘 다 음성지문이 있으면 `PRESERVE_THR` 이상인가. 한쪽이라도 없으면 가를 수 없어 같다고 본다."""
+    if not (a and b):
+        return True
+    a, b = np.array(a, dtype=float), np.array(b, dtype=float)
+    if a.shape != b.shape:
+        return False
+    norm = np.linalg.norm(a) * np.linalg.norm(b)
+    return bool(norm) and float(np.dot(a, b) / norm) >= PRESERVE_THR
+
+
+def _current_names(clusters, meetings_dir):
+    """옛 결과가 이어받은 이름(`from`)은 주인에게서 다시 읽는다 — 주인이 고친 뒤에 옛 이름이 실리지 않는다. 못 읽으면 옛 것이다.
+    번호가 같아도 목소리가 다르면(주인을 다시 식별해 번호가 바뀌었다) 남의 이름이라 옛 것을 둔다."""
+    owners, out = {}, []
+    for c in clusters:
+        for mid, cid in [] if c.get("registered") or not c.get("name") else c.get("from") or []:
+            if mid not in owners:
+                got = _part_clusters({"speakers": _read_json(os.path.join(meetings_dir, mid, "speakers.json"))})
+                owners[mid] = {x.get("cid"): x for x in got or []}
+            owner = owners[mid].get(cid) or {}
+            if owner.get("name") and owner.get("registered") and _same_voice(owner.get("emb"), c.get("emb")):
+                c = {**c, "name": owner["name"]}
+                break
+        out.append(c)
+    return out
+
+
+def _earlier_input(mid, prev, rec, inputs):
+    """옛 합친 결과를 나뉜 것 하나처럼 — 「하나로 받기」로 온 녹음에는 제 식별 결과가 없어, 뒤에 더하면 앞의 화자와 이름이 옛
+    결과에만 있다. 옛 `parts` 가 지금 목록의 앞머리라 시각이 맞을 때만이고, 제 결과가 있는 녹음의 구간은 뺀다(두 번 세지 않는다).
+    손으로 단 이름은 구간이 다 빠져도 남긴다. 실을 것이 없으면 None."""
+    if not (isinstance(prev, dict) and prev.get("status") == "ok"):
+        return None
+    old = prev.get("parts")
+    if not old or [p["mid"] for p in rec["parts"]][:len(old)] != old:
+        return None
+    bare = [(p["offset"], p["offset"] + p["length"])
+            for p, own in zip(rec["parts"][:len(old)], inputs) if _part_clusters(own) is None]
+    if not bare:
+        return None
+    clusters = prev.get("clusters") or []
+    if len(bare) < len(old):
+        cut = []
+        for c in clusters:
+            turns = [[max(s, lo), min(e, hi)] for s, e in c.get("turns") or [] for lo, hi in bare if min(e, hi) > max(s, lo)]
+            if turns or (c.get("name") and c.get("registered")):
+                cut.append({**c, "turns": turns, "minutes": round(sum(e - s for s, e in turns) / 60, 1),
+                            "quotes": [q for q in c.get("quotes") or [] if any(lo <= q[0] < hi for lo, hi in bare)]})
+        clusters = cut
+    return {"mid": mid, "offset": 0, "own": True, "speakers": {"status": "ok", "clusters": clusters}}
+
+
+def _joined_sound(rec, meetings_dir, wav):
+    """나뉜 것의 소리가 다 있으면 이은 `wav` 를 두고 True."""
+    sources = []
+    for p in rec["parts"]:
+        meta = _read_json(os.path.join(meetings_dir, p["mid"], "meta.json"))
+        src = audiofind.resolve_audio(*audiofind.match_names(meta)) if isinstance(meta, dict) else None
+        if src is None:
+            return False
+        sources.append(src)
+    if os.path.exists(wav):
+        return True
+    os.makedirs(os.path.dirname(wav), exist_ok=True)
+    return join_wav(sources, [p["length"] for p in rec["parts"]], wav)
+
+
 def run(mid, meetings_dir=None, cache_dir=None):
-    """회의 하나 식별 전체 흐름 → speakers.json 기록. 예외는 호출자(bin)가 잡는다."""
-    import subprocess
+    """회의 하나 식별 전체 흐름 → speakers.json 기록. 예외는 호출자(bin)가 잡는다.
+    합친 회의록(`join.json`)은 나뉜 것의 소리를 이어 식별하고, 소리가 모자라면 나뉜 것의 결과를 합친다."""
     from spk import pilot, diarize as dz
 
-    meetings_dir = meetings_dir or os.path.join(WD_HOME, "meetings")
-    cache_dir = cache_dir or os.path.join(WD_HOME, "spk-cache")
+    meetings_dir = meetings_dir or os.path.join(audiofind.WD_HOME, "meetings")
+    cache_dir = cache_dir or os.path.join(audiofind.WD_HOME, "spk-cache")
     d = os.path.join(meetings_dir, mid)
     out_path = os.path.join(d, "speakers.json")
 
@@ -309,32 +556,60 @@ def run(mid, meetings_dir=None, cache_dir=None):
         write({"status": "error", "error": "meta 없음"})
         return
 
-    # 받는 폴더(REC_FOLDERS)가 resolve_audio 의 기본 폴더에 들어 있어 폰에서 따로 받아 올 길이 없다.
-    audio_src = resolve_audio(*match_names(meta))
-    if audio_src is None:
-        # 원본은 보존 기간(audio_ingest.RETENTION_DAYS)이 지나면 수거기가 지운다(이슈 #1946).
-        # 그 뒤 재정리가 오면 이미 식별해 실명까지 붙인 결과를 no-audio 로 덮지 않는다 —
-        # 덮으면 손으로 붙인 이름이 사라진다. 정리 세션은 남은 speakers.json 으로 notes.md 를 다시 쓴다.
-        try:
-            with open(out_path, encoding="utf-8") as f:
-                prev = json.load(f)
-        except (OSError, ValueError):
-            prev = None
-        if isinstance(prev, dict) and prev.get("status") == "ok":
-            print(f"원본 없음 — 기존 speakers.json(ok) 유지: {mid}")
-            return
-        write({"status": "no-audio"})
-        return
-
-    os.makedirs(cache_dir, exist_ok=True)
+    try:
+        rec = joinfile.load(meetings_dir, mid)
+    except joinfile.Broken:
+        rec = None              # 메타의 출처가 `join` 이라 소리를 못 찾고, 이미 있는 결과를 지키는 길로 간다
     wav = os.path.join(cache_dir, f"{mid}.wav")
-    if not os.path.exists(wav):
-        r = subprocess.run(
-            ["ffmpeg", "-y", "-i", audio_src, "-ac", "1", "-ar", "16000", wav],
-            capture_output=True, timeout=1800)
-        if r.returncode != 0:
-            write({"status": "error", "error": "ffmpeg 변환 실패"})
+    made = None
+    if rec:
+        made = [p["mid"] for p in rec["parts"]]
+        if not _joined_sound(rec, meetings_dir, wav):
+            prev = _read_json(out_path)
+            ok = isinstance(prev, dict) and prev.get("status") == "ok"
+            if ok and prev.get("parts") == made:
+                print(f"원본 없음 — 기존 speakers.json(ok) 유지: {mid}")
+                return
+            inputs = _part_inputs(rec, meetings_dir)
+            absorbed = _absorbed_inputs(mid, rec, meetings_dir)
+            if not absorbed and all(_part_clusters(p) is None for p in inputs):
+                # 뒤에 더한 것만 있으면 앞의 자리가 그대로라 옛 결과의 시각이 맞다 — 손으로 붙인 이름을 지우지 않는다.
+                if not (ok and made[:len(prev.get("parts") or made)] == prev.get("parts")):
+                    write({"status": "no-audio"})
+                return
+            earlier = _earlier_input(mid, prev, rec, inputs)
+            if earlier:
+                earlier["speakers"]["clusters"] = _current_names(earlier["speakers"]["clusters"], meetings_dir)
+            clusters = merge_parts(([earlier] if earlier else []) + inputs)
+            _add_absorbed(clusters, absorbed)
+            for c in clusters:          # 이름이 붙었으면 듣기 조각은 소임을 다했다
+                if c.get("name"):
+                    c["clips"] = []
+            _bring_clips(clusters, meetings_dir, d)
+            write_speakers(out_path, clusters, parts=made)
             return
+    else:
+        # 받는 폴더(audiofind.REC_FOLDERS)가 resolve_audio 의 기본 폴더에 들어 있어 폰에서 따로 받아 올 길이 없다.
+        audio_src = audiofind.resolve_audio(*audiofind.match_names(meta))
+        if audio_src is None:
+            # 원본은 보존 기간(audio_ingest.RETENTION_DAYS)이 지나면 수거기가 지운다(이슈 #1946).
+            # 그 뒤 재정리가 오면 이미 식별해 실명까지 붙인 결과를 no-audio 로 덮지 않는다 —
+            # 덮으면 손으로 붙인 이름이 사라진다. 정리 세션은 남은 speakers.json 으로 notes.md 를 다시 쓴다.
+            prev = _read_json(out_path)
+            if isinstance(prev, dict) and prev.get("status") == "ok":
+                print(f"원본 없음 — 기존 speakers.json(ok) 유지: {mid}")
+                return
+            write({"status": "no-audio"})
+            return
+
+        os.makedirs(cache_dir, exist_ok=True)
+        if not os.path.exists(wav):
+            r = subprocess.run(
+                ["ffmpeg", "-y", "-i", audio_src, "-ac", "1", "-ar", "16000", wav],
+                capture_output=True, timeout=1800)
+            if r.returncode != 0:
+                write({"status": "error", "error": "ffmpeg 변환 실패"})
+                return
 
     enc = pilot.load_encoder()
     audio, sr = pilot.load_audio(wav)
@@ -384,7 +659,12 @@ def run(mid, meetings_dir=None, cache_dir=None):
             n: round(float(np.dot(mean, np.array(r["emb"])) /
                            (np.linalg.norm(mean) * np.linalg.norm(np.array(r["emb"])))), 3)
             for n, r in gallery.items()}})
-    write_speakers(out_path, clusters)      # 수동 명명 보존·익명 번호 고정 포함(C1)
+    orphans = []
+    if rec:
+        orphans = inherit_names(clusters, _part_inputs(rec, meetings_dir) + _absorbed_inputs(mid, rec, meetings_dir))
+    write_speakers(out_path, clusters, parts=made, orphans=orphans)      # 수동 명명 보존·익명 번호 고정 포함(C1)
+    if rec:
+        _drop_clips(d, keep={fn for c in clusters for fn in c["clips"]})
     _log_scores(mid, log_rows)
 
 

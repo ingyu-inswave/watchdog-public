@@ -74,6 +74,7 @@ B2_STATES = ("open", "doing", "hold")
 B1_WHY = "자동 발사가 막힌 뒤 아무도 안 띄움"
 B3_WHY = "마지막 회차가 끊김으로 끝남"
 B4_MERGE, B4_SLOT = "기다리던 머지가 안 옴", "기다리던 자리가 안 옴"
+B4_LANDED = "기다리던 머지는 들어갔다"        # 들어간 뒤 사람이 앞 이슈를 뺐다(이슈 #20795) — 깨울 것이 없기는 같다
 # 담당이 빈 팀 이슈의 기다림(이슈 #20113) — 기다리던 사건이 와도 어느 PC 도 깨우지 않는다(「자동 일은 내 담당만」). 사건이 끝났으면
 # 「머지가 안 옴」 대신 이 까닭의 B4 이고(#2445), 아직 올 수 있으면 예약인 채 이 까닭을 단다 — 머지 전에 띄우라고 하지 않는다
 B4_UNASSIGNED = "담당이 비어 자동으로 안 뜬다"
@@ -267,6 +268,13 @@ def _merge_gone(conn, row):
     return (" ".join(f"#{i}" for i in ids) + " 닫힘 · 열린 머지 요청 없음", max(at for _i, _a, at, _m in targets), tail, ids)
 
 
+def _landed(conn, row):
+    """`merge-request --wait` 로 기다린 요청이나 그 이슈가 뒤에 다시 올린 요청이 들어갔나 — 선행이 이미 빠진 이슈에 묻는다."""
+    rid = _awaited(conn, row["id"], CONFLICT_WAIT_EV)
+    return bool(rid) and conn.execute("SELECT 1 FROM merge_request WHERE state='merged' AND id>=? AND issue_id="
+                                      "(SELECT issue_id FROM merge_request WHERE id=?) LIMIT 1", (rid, rid)).fetchone() is not None
+
+
 def _slot_gone(conn, row, tags):
     """판 밖 발사 자리 대기의 조건이 깨졌나(`batch.slot_waiters` 와 같은 잣대) — 깨지면 자리가 나도 안 뜬다."""
     if (row.get("state") == "open" and row.get("size") == "S" and not row.get("owner") and not row.get("is_req")
@@ -291,7 +299,8 @@ def _waits_gone(conn, row):
         if got is None:
             return None
         if not why:
-            why = (B4_MERGE if t == "wait:merge" else B4_SLOT) + (f" · {got[2]}" if got[2] else "")
+            head = B4_SLOT if t != "wait:merge" else B4_LANDED if not (got[2] or got[3]) and _landed(conn, row) else B4_MERGE
+            why = head + (f" · {got[2]}" if got[2] else "")
             ids = got[3]
         notes.append(got[0])
         moved = max(moved, got[1])

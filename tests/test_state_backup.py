@@ -578,6 +578,78 @@ def test_prune_never_reaches_outside_the_destination(tmp_path):
     assert (legacy / "2026-01-01").is_dir()      # 옛 자리는 그대로다
 
 
+# ── 4-2. 바쁜 밤 — 지우다 멈춰도 다음 밤이 잇는가(이슈 #20872) ─────────────────
+
+def _old(days=40):
+    return state_backup.backup(now=dt.datetime.now() - dt.timedelta(days=days))
+
+
+def test_prune_stops_at_the_deadline_and_the_next_run_finishes():
+    _seed_db()
+    old, new = _old(), state_backup.backup()
+    assert state_backup.prune(days=14, stop=time.monotonic()) == 0      # 이미 시간이 다 됐다
+    assert not os.path.isdir(old), "만료분은 이름부터 바뀐다 — 스냅샷으로 보이면 안 된다"
+    assert state_backup.leftovers() == 1
+    assert state_backup.latest()["dir"] == new and state_backup._snapshot_dirs(state_backup.BACKUP_DIR) == [new]
+    assert state_backup.prune(days=14) == 1
+    assert os.listdir(state_backup.BACKUP_DIR) == [os.path.basename(new)] and state_backup.leftovers() == 0
+
+
+def test_a_snapshot_half_deleted_by_an_older_version_is_neither_newest_nor_kept():
+    """2026-12-31 의 모양 — `meta.json` 이 먼저 지워지고 죽어 폴더 시각이 방금이다. 이름의 날짜로 본다."""
+    _seed_db()
+    new, half = state_backup.backup(), _old()
+    os.unlink(os.path.join(half, "meta.json"))
+    later = time.time() + 60
+    os.utime(half, (later, later))
+    assert state_backup.latest()["dir"] == new
+    assert state_backup.prune(days=14) == 1 and not os.path.exists(half)
+
+
+def test_prune_does_not_follow_links_out_of_the_snapshot(tmp_path):
+    _seed_db()
+    keep = tmp_path / "밖"
+    keep.mkdir()
+    (keep / "a").write_text("x")
+    old = _old()
+    os.symlink(keep, os.path.join(old, "link"))
+    assert state_backup.prune(days=14) == 1
+    assert (keep / "a").read_text() == "x"
+
+
+def test_cli_running_out_of_time_is_not_a_failure(monkeypatch, capsys):
+    """다 뜬 회차가 지우다 시간이 다 된 것은 실패가 아니다 — 실패로 서면 스냅샷을 못 뜬 밤과 안 갈린다."""
+    _seed_db()
+    _old()
+    monkeypatch.setattr(state_backup, "PRUNE_STOP_SEC", 0)
+    assert _load_cli().main([]) == 0
+    assert "만료 0건 삭제 · 1건은 시간이 다 돼 다음 회차가 잇는다" in capsys.readouterr().out
+
+
+def test_unit_waits_longer_than_the_prune_stop():
+    unit = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "systemd",
+                             "backup-state.service.in"), encoding="utf-8").read()
+    [mins] = [int(x[len("TimeoutStartSec="):-len("min")]) for x in unit.splitlines() if x.startswith("TimeoutStartSec=")]
+    assert mins * 60 >= state_backup.PRUNE_STOP_SEC + 600
+
+
+def test_run_word_tells_a_taken_snapshot_from_a_missing_one():
+    now = time.time()
+    assert state_backup.run_word(now) == "스냅샷을 못 떴다(온전한 것이 한 장도 없다)"
+    _seed_db()
+    out = state_backup.backup(now=dt.datetime(2026, 12, 30, 4, 0))
+    assert state_backup.run_word(now - 5) == "스냅샷은 떴다"
+    assert state_backup.run_word(time.time() + 60) == "스냅샷을 못 떴다(마지막 온전한 것 12-30 04:00)"
+    os.makedirs(os.path.join(state_backup.BACKUP_DIR, "2026-12-31"))      # 뜨다 죽은 반쪽은 세지 않는다
+    assert state_backup.run_word(time.time() + 60) == "스냅샷을 못 떴다(마지막 온전한 것 12-30 04:00)"
+    meta = state_backup.meta_of(out)
+    meta["degraded"] = ["reports"]
+    with open(os.path.join(out, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+    assert state_backup.run_word(now - 5) == "스냅샷은 떴는데 빠진 것이 있다"
+    assert state_backup.run_word(None) == ""
+
+
 # ── 5. 퇴화가 초록으로 나가지 않는가 ───────────────────────────────────────
 #
 # "담기는 담았는데 반쪽" 이 종료코드 0 으로 나가는 것이 이 절이 막는 사고다.

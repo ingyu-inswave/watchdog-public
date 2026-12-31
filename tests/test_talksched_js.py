@@ -106,16 +106,16 @@ def test_draft_keeps_returned_attachments_with_the_text():
 
 
 def test_placeholder_order_limit_then_verdict_then_phone_hold():
-    """판단 5·27 — 계정 한도 안내가 판정 안내를 이기고, 폰 빈 칸 「보낼 글 · 길게 눌러 예약」은 다른 안내가 없을 때만. 잠긴 칸은 둘 다 아니다."""
+    """판단 5·27 — 계정 한도 안내가 판정 안내를 이기고, 폰 빈 칸 「보내기 길게 눌러 예약」은 다른 안내가 없을 때만. 잠긴 칸은 둘 다 아니다."""
     r = _node(_SC + """console.log(JSON.stringify([
       C.ph({lim: '계정 여유가 생기면 보낸다', verdict: '보내면 바로 읽는다', hold: 'H', base: 'B'}),
       C.ph({verdict: '보내면 바로 읽는다', hold: 'H', base: 'B'}),
       C.ph({kind: '도구 뒤에 끼어 읽힌다', hold: 'H', base: 'B'}),
-      C.ph({hold: '보낼 글 · 길게 눌러 예약', base: '세션에 보낼 글'}),
+      C.ph({hold: '보내기 길게 눌러 예약', base: '세션에 보낼 글'}),
       C.ph({base: '세션에 보낼 글'}),
       C.ph({locked: true, lim: 'L', hold: 'H', frag: '보관 기간이 지났다', base: 'B'}),
       C.ph({sec: '부탁을 쓴다', lim: 'L'})]));""")
-    assert r == ["계정 여유가 생기면 보낸다", "보내면 바로 읽는다", "도구 뒤에 끼어 읽힌다", "보낼 글 · 길게 눌러 예약", "세션에 보낼 글",
+    assert r == ["계정 여유가 생기면 보낸다", "보내면 바로 읽는다", "도구 뒤에 끼어 읽힌다", "보내기 길게 눌러 예약", "세션에 보낼 글",
                  "보관 기간이 지났다", "부탁을 쓴다"]
     assert json.dumps(cv.PH_HOLD, ensure_ascii=False) and cv.PH_LIMIT == "계정 여유가 생기면 보낸다"
 

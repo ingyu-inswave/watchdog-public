@@ -2073,7 +2073,7 @@ VOICE_TIP = f"{VOICE_NAME} — Alt+V"
 VOICE_REC_LABEL = f"{VOICE_NAME} 녹음"
 VOICE_HINT = f'<kbd>Alt</kbd><kbd>V</kbd> {VOICE_NAME} · '
 VOICE_RULE = ("둥근 보내기는 받아쓰면 바로 보낸다 · 고치기는 받아쓴 글을 글 칸에 넣는다"
-              '<span class="tk-vtouch"> · 화면을 끄거나 다른 앱으로 가면 녹음이 선다</span>')      # 데스크톱은 다른 창을 봐도 녹음한다
+              '<span class="tk-vtouch"> · 마이크를 누른 채 말하면 뗄 때 보낸다 · 화면을 끄거나 다른 앱으로 가면 녹음이 선다</span>')      # 데스크톱은 다른 창을 봐도 녹음한다
 
 
 # 음성 대화(이슈 #20349) — 입구(서랍 칸·⋮ 메뉴 줄)와 처음 한 번 규칙, 모드 줄 그릇. 모드 줄 안은 `web/talkvoice.js` 가 짓는다.
@@ -2520,8 +2520,6 @@ def _drawer_tiles(iid, th, off, mine=1, plain=False):
         "when": btn("when", ui.icon("schedule_send"), chatsched_view.DRAWER, ' data-lpo aria-haspopup="menu"'),
         # 여기서 묻기(이슈 #20628) — 저장해 둔 차례를 안 흔들게 끝에 선다. 조수 창에는 없다
         "ask": btn("ask", ui.icon("dictionary"), HERE_ASK, ' data-pact="ask" aria-haspopup="dialog"'),
-        # 음성 메시지(이슈 #20347 판단 11·12) — 누르면 바로 녹음. 잠긴 글 칸에서 숨기는 것은 JS 다
-        "voice": btn("voice", ui.icon("mic"), VOICE_NAME, ' data-act="voice"'),
         # 음성 대화(이슈 #20349) — 누르면 켜지고 켜져 있으면 끝난다(`web/talkvoice.js`)
         "vtalk": btn("vtalk", ui.icon("record_voice_over"), LOOP_NAME, ' data-act="vtalk"'),
         # 다른 대화로(이슈 #20705) — 글 칸의 글과 첨부를 옮길 대화를 고른다. 칸이 비면 흐리고(`web/sessionchat.js` `chevSync`), 그때 누르면 안내 줄
@@ -2540,14 +2538,14 @@ def _drawer_html(iid, th, off, *, saved=(), mine=0, role=None, plain=False, roun
     까닭: 첫 글은 새로 읽지 않고 보내니 `web/talkmine.js` 가 조각 뿌리 `data-mine` 을 보고 그 자리에서 다시 세워야 한다.
 
     `saved` 는 저장값 원본(`talkdrawer.load` — 모르는 열쇠 포함)이고 그릇 `data-order` 에 그대로 싣는다(순서 바꾸기 JS 가 저장할 때
-    보존한다). 「음성 메시지」 칸은 받아쓰기를 할 수 있을 때만(`voice`) 선다. `data-save` 는 저장 주소(사외 길 접두 포함), `data-dflt` 는 기본 차례다. `role` 을 주면(대화 면) 붙박이 칸 뒤에 조수
+    보존한다). 「음성 대화」 칸은 받아쓰기를 할 수 있을 때만(`voice`) 선다 — 음성 메시지는 글 칸 안 마이크가 맡는다(이슈 #20870). `data-save` 는 저장 주소(사외 길 접두 포함), `data-dflt` 는 기본 차례다. `role` 을 주면(대화 면) 붙박이 칸 뒤에 조수
     줄(`_srow_html`, 이슈 #20111)이 선다. 일반 대화(`plain`)의 「받는 세션」 칸은 회차가 둘 이상(`rounds`)일 때만 선다."""
     tiles = _drawer_tiles(iid, th, off, mine, plain)
     if plain and rounds < 2:
         tiles["sid"] = tiles["sid"].replace('data-d="sid"', 'data-d="sid" hidden', 1)
     keys = talkdrawer.order(list(saved), (k for k in talkdrawer.TILES
                                               if (k != "screen" or ui.chrome_on()) and (k != "ask" or not ui.secwin_on())
-                                              and (k not in ("voice", "vtalk") or voice)))
+                                              and (k != "vtalk" or voice)))
     raw = ui.esc(json.dumps(list(saved), ensure_ascii=False))
     dflt = ",".join(k for k in talkdrawer.TILES if k != "vtalk" or voice)      # 못 받아쓰는 곳에는 음성 대화의 흔적이 없다
     return (f'<div class="tk-drawer" id="tk-drawer-{int(iid)}" role="group" aria-label="{PLUS_LABEL}" '
@@ -2772,7 +2770,7 @@ def _form_html(token, iid, recv, lock, who="", th=None, *, saved=(), mine=0, rol
     누르기 메뉴, 「/」 목록 자리(이슈 #20099 부터 모든 이슈 — 받는 세션 스킬을 `talk/slash` 로 받는다). `role`(`sec_role`)이
     조수면 보내는 때 메뉴가 조수 꼴(`_sec_when_html`)이고, 다른 이슈 대화만 ＋ 에 볼 것 수 자리가 있다(이슈 #20111). 조정 이슈(`coord`)는
     보내는 때 메뉴에 「새 세션으로 넘어가기」 줄이 없다(이슈 #20300). `voice`(음성 메시지, 이슈 #20347)면 「파일」과 보내기 사이에
-    마이크 단추(폰 꼴은 CSS 가 숨기고 ＋ 서랍 칸이 대신한다)와 안내 줄의 Alt V 가 선다."""
+    마이크 단추(폰 꼴은 CSS 가 글 칸 안 오른쪽에 세운다, 이슈 #20870)와 안내 줄의 Alt V 가 선다."""
     off = " disabled" if lock in LOCK_FORM else ""
     dis = ' aria-disabled="true"' if off else ""
     rn = int(th["n"]) if th and th.get("n") else None      # 보내는 때 「새 세션으로 넘어가기」 덧글의 처음 회차(이슈 #20300)
@@ -3075,7 +3073,7 @@ def render_page(token, iid, *, session="", agents, registry):
             + (f'data-quick="{ui.esc(json.dumps(quick, ensure_ascii=False))}" ' if quick else '')
             # 받는 세션 스킬·명령(이슈 #20099) — 모든 이슈. 첫 「/」 에 sid 마다 한 번 받는다
             + f'data-slash="{ui.base()}/issues/{iid}/talk/slash" '
-            # 글 칸 안내(이슈 #20289 판단 5·27) — 폰 빈 칸 「보낼 글 · 길게 눌러 예약」, 받는 세션이 계정 한도면 「계정 여유가 생기면 보낸다」
+            # 글 칸 안내(이슈 #20289 판단 5·27) — 폰 빈 칸 「보내기 길게 눌러 예약」, 받는 세션이 계정 한도면 「계정 여유가 생기면 보낸다」
             + f'data-ph-hold="{ui.esc(chatsched_view.PH_HOLD)}" data-ph-lim="{ui.esc(chatsched_view.PH_LIMIT)}" '
             # 문서는 굴리지 않는다(흐름 상자가 굴린다) — 셸의 당기기 새로고침이 흐름 위로 굴리기를 가로채지 않게 끈다
             + 'data-no-ptr>'

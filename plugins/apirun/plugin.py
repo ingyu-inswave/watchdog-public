@@ -41,7 +41,7 @@ def register(reg):
     reg.fragment("settings.card", _late("settings_card"))
     reg.get("/infra/api", _late("page"))
     reg.get("/fragment/api-models", _late("fragment"))
-    # 새벽의 다른 하루 한 번 잡(03:50, 04:10, 04:30, 05:00)과 겹치지 않는 때. `run` 은 묻기만 하고 받기는 제 유닛이 한다
+    # 새벽의 다른 하루 한 번 잡(04:10, 04:30, 05:00, 05:10)과 겹치지 않는 때. `run` 은 묻기만 하고 받기는 제 유닛이 한다
     reg.batch(ar_follow.KEY, {"name": ar_follow.NAME, "action": "command", "where": "console", "run": "apirun_follow",
                               "seed": [("*", "04:20")]}, run=ar_follow.run)
     reg.menu("/infra", "/infra/api", "API 모델", "memory", after="/batch", hotkey="q", tab="API", instead="/infra/claude")

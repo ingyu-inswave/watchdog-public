@@ -33,6 +33,7 @@ _FIXED = (
     (re.compile(r"/projects/(?!new$)[A-Za-z0-9-]+"), "/issues", "project"),      # `new` 는 만드는 폼이 보내는 곳이다
     (re.compile(r"/search"), "/issues", "search"),
     (re.compile(r"/river"), "/issues", "river"),        # 최근 2주(이슈 #20806) — 여기 없으면 새로 고치거나 주소로 연 폰에 껍데기가 안 선다
+    (re.compile(r"/map"), "/issues", "map"),            # 전체 지도 — 까닭은 최근 2주와 같다
     (re.compile(r"/skyline"), "/issues", "skyline"),    # 스카이라인 — 까닭은 최근 2주와 같다(결정 20806.13)
     (re.compile(r"/issues/stuck"), "/issues", "stuck"),
     (re.compile(r"/secret/\d+"), "/decisions", "secret"),

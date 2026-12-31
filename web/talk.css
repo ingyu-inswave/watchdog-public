@@ -1809,10 +1809,43 @@ body:has(#sessionchat.talk){--colcap:none}
 @media (pointer:fine){#sessionchat.talk .tk-vtouch{display:none}}
 #sessionchat.talk .tk-vrule{margin:0 0 8px;padding:8px 12px;border-radius:4px;background:var(--surface-2);color:var(--text);
   font-size:var(--fs-meta);line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
-/* 폰 꼴 — 입구는 ＋ 서랍 칸이라 작성 줄의 마이크는 없다 */
+/* 마이크를 누르고 있기(이슈 #20870, `web/talkrec.js`) — 손가락이 브라우저 손짓(굴리기·글 고르기·링크 메뉴)으로 새지 않는다 */
+#sessionchat.talk .sc-form .btn.tk-mic{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+/* 폰 꼴 — 글 칸 안 오른쪽 끝(이슈 #20870). 줄에서는 글 칸 뒤에 서고 제 폭과 틈만큼 왼쪽으로 겹친다. 글이 마이크 밑으로 안 들어가게 글 칸의
+   오른쪽 여백을 비운다. 길게 써서 글 칸이 한 줄을 다 써도(`wide`) 그 글 칸의 오른쪽 아래에 남는다 */
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){
-  #sessionchat.talk .sc-form .btn.tk-mic{display:none}
+  #sessionchat.talk .sc-form .btn.tk-mic{position:relative;z-index:1;height:var(--tap);margin-left:calc(-8px - var(--tap));border:0;border-radius:999px;background:none}
+  #sessionchat.talk .sc-form .btn.tk-mic .msr{font-size:calc(22px * var(--uz, 1));vertical-align:0}
+  #sessionchat.talk .sc-form:has(.tk-mic:not([hidden])) textarea{padding-right:var(--tap)}
 }
+/* 글 칸이 한 줄을 다 쓰는 것은 손가락 폭의 규칙이다. 마이크는 글 칸과 같은 차례(-1)라 그 줄에 서고, 겹치는 몫이 제 폭과 틈을 지워 줄이 안 넘친다 */
+@media (max-width:1179px) and (pointer:coarse){
+  #sessionchat.talk .sc-form.wide .btns>.btn.tk-mic{order:-1;margin-left:calc(-8px - var(--tap))}
+}
+/* 누르는 동안 — 작성 줄을 덮는 줄 `.tk-vhold`(왼쪽 녹음 표지·시간·소리 막대, 마이크 왼쪽 「밀어서 취소」)와 마이크 위 잠금 표지 `.tk-vlock`. 자리는 JS 가 단추에서 잰다 */
+#sessionchat.talk .sc-form .tk-vhold{position:absolute;left:0;right:0;z-index:2;box-sizing:border-box;display:flex;align-items:center;gap:8px;background:var(--surface);
+  white-space:nowrap;overflow:hidden;pointer-events:none;font-size:var(--fs-body)}
+#sessionchat.talk .sc-form .tk-vhold>.msr{flex:none;color:var(--danger);font-size:calc(22px * var(--uz, 1));vertical-align:0}
+#sessionchat.talk .sc-form .tk-vhold>b{flex:none;font-weight:var(--w-strong);font-variant-numeric:tabular-nums}
+#sessionchat.talk .sc-form .tk-vhold .vu{flex:none;display:inline-flex;align-items:flex-end;gap:2px;height:16px}
+#sessionchat.talk .sc-form .tk-vhold .vu>i{display:block;width:4px;height:4px;border-radius:2px;background:var(--surface-2)}
+#sessionchat.talk .sc-form .tk-vhold .vu>i:nth-child(2){height:8px}
+#sessionchat.talk .sc-form .tk-vhold .vu>i:nth-child(3){height:12px}
+#sessionchat.talk .sc-form .tk-vhold .vu>i:nth-child(4){height:16px}
+#sessionchat.talk .sc-form .tk-vhold .vu>i.on{background:var(--danger)}
+#sessionchat.talk .sc-form .tk-vhold .vx{flex:none;display:inline-flex;align-items:center;margin-left:auto;color:var(--muted)}
+#sessionchat.talk .sc-form .tk-vhold .vx .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+#sessionchat.talk .sc-form .tk-vhold.tk-vout .vx{color:var(--danger);font-weight:var(--w-strong)}
+/* 취소 자리에서는 마이크가 글 자리에 와 있다 — 글은 마이크가 비운 오른쪽 끝으로 */
+#sessionchat.talk .sc-form .tk-vhold.tk-vout .vx{position:absolute;right:0}
+#sessionchat.talk .sc-form .tk-vhold.tk-vout .vx .msr{display:none}
+#sessionchat.talk .sc-form:has(>.tk-vhold) :is(.tk-plus,.btn.pri){visibility:hidden}
+@media (max-width:1179px) and (pointer:coarse){#sessionchat.talk .sc-form.wide:has(>.tk-vhold) :is(.tk-plus,.btn.pri){visibility:visible}}      /* 아래 단추 줄은 안 덮는다 */
+#sessionchat.talk .sc-form .tk-vlock{position:absolute;z-index:14;display:flex;flex-direction:column;align-items:center;gap:2px;width:44px;box-sizing:border-box;margin-left:-22px;
+  padding:8px 0;border:1px solid var(--border);border-radius:22px;background:var(--surface);color:var(--text);box-shadow:var(--pop-shadow);pointer-events:none}
+#sessionchat.talk .sc-form .tk-vlock .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+#sessionchat.talk .sc-form .btn.tk-mic.tk-von{position:relative;z-index:15;border-radius:999px;background:var(--danger);color:var(--danger-ink);scale:1.35}
+#sessionchat.talk .sc-form .btn.tk-mic.tk-von.tk-vout{background:var(--surface-2);color:var(--danger)}
 /* 녹음 줄 높이 — 손가락은 작성 줄이 44px 이라 그대로 44px, 안내 줄이 선 마우스 데스크톱은 56px */
 @media (pointer:coarse){#sessionchat.talk :is(.tk-vrec,.tk-vloop){margin:0}}
 @media (min-width:768px) and (pointer:fine){

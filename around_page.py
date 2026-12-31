@@ -11,6 +11,8 @@ import time
 
 import dash_collect
 import issuegraph
+import repos
+import scope
 import tracker
 import ui
 
@@ -38,8 +40,14 @@ def open_db():
     return conn
 
 
+def viewed(conn):
+    """`(보는 저장소의 이름, 그 저장소의 이슈 번호 집합)` — 저장소를 안 골랐으면 `("", None)`. 「최근 2주」와 「전체 지도」가 쓴다."""
+    shown = ui.shown_scope()
+    return ("", None) if shown is None else (scope.name(shown), repos.scope_ids(conn, shown))
+
+
 def graph(older=None):
-    """이슈 그림(`issuegraph.Graph`) — 두 화면이 함께 쓴다: 이슈 둘레(이 모듈)와 「최근 2주」(`river_page`).
+    """이슈 그림(`issuegraph.Graph`) — 세 화면이 함께 쓴다: 이슈 둘레(이 모듈), 「최근 2주」(`river_page`), 「전체 지도」(`map_page`).
 
     `KEEP_S` 초 안에 읽은 그림, 없으면 새로 읽는다. 함께 온 요청은 락 앞에서 기다려 한 번의 읽기를 나눠 쓴다(운영은 GIL 없는
     파이썬이다). 읽기가 실패하면 기다리던 요청은 그 실패를 함께 받고(차례로 다시 읽으면 실패에 걸리는 시간이 줄 선 만큼 쌓인다), 실패는

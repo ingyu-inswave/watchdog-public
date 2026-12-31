@@ -1,8 +1,12 @@
 /* 폰 부하 띠(이슈 #20769) — 폰의 어느 화면에서나 맨 위나 맨 아래의 6px 이 타워 부하를 말한다. 정본은
-   specs/2026-12-28-load-strip-20769-mockups/decisions.md 의 0절(나머지 절을 이긴다)과 4·5절이다.
-     - 셈과 글은 web/fabload.js 의 `wdFabLoad.pure`(`seats`·`strip`·`phase`·`over`·`say`)가 정한다. 여기서는 그리기만 한다. 그 파일 바로 뒤에 싣는다.
+   specs/2026-12-28-load-strip-20769-mockups/decisions.md 의 0절(나머지 절을 이긴다)과 4·5절이다. PC 가 여럿일 때(이슈 #20848)는
+   specs/2026-12-30-load-layers-20848-mockups/decisions.md 의 4~7절이다.
+     - 셈과 글은 web/fabload.js 의 `wdFabLoad.pure`(`seats`·`strip`·`phase`·`over`·`say`, 여럿은 `boxes`·`layout`·`sayAll`)가 정한다. 여기서는
+       그리기만 한다. 그 파일 바로 뒤에 싣는다.
      - 요소 둘(`.loadstrip[data-at=top|bot]`)은 `ui.loadstrip_html()` 이 감춘 채 싣는다. 이 파일은 class 와 값만 바꾼다.
      - 뿌리 표지 `html.ls-top`·`html.ls-bot` 은 그 띠가 서 있다는 뜻이다. 하단 줄의 바탕, 불러오는 막대, 큰 글자의 줄 자리가 이것을 본다.
+     - 띠에 서는 PC 가 하나면 서버가 실은 `.lsc`·`.ls1`·`.ls2` 를 그린다. 둘부터는 띠에 `ls-many` 를 달아 그 셋을 감추고, 여기서 지은 `.lsm` 아래에
+       PC 마다 한 구역을 그린다.
    문서마다 하는 일이 다르다.
      ① 단계 껍데기(`body.stage-shell`) — 띠를 그린다. 값은 칸이 `take()` 로 올리고, 없으면 `localStorage` `wd.menucnt`(5초마다, `storage` 사건)에서
         읽는다. 드로어가 없는 칸처럼 묻는 칸이 없어 답도 실패도 35초 없으면 스스로 `GET /menu-counts` 를 묻는다.
@@ -46,7 +50,8 @@
   var MQ=window.matchMedia('(max-width:1179px) and (pointer:coarse)');
   var K0={breathGap:600000,cool:30000,loadLen:600};        /* web/feel.js `K` 가 없는 문서의 같은 값 */
   var held={v:null,t:null,since:null,lost:null},hot=null,heard=0;     /* hot 이 문서가 본 마지막 넘음, heard 마지막으로 칸이 실패를 올린 때 */
-  var conf={load:top.getAttribute('data-load')||'off',breath:top.getAttribute('data-breath'),at:window.performance&&performance.timeOrigin||0};
+  var conf={load:top.getAttribute('data-load')||'off',breath:top.getAttribute('data-breath'),pcs:top.getAttribute('data-pcs')||'one',
+    at:window.performance&&performance.timeOrigin||0};
   function K(){var k=window.esqFeel&&window.esqFeel.K;return k&&k.breaths?k:K0;}
   function base(){return window.WD_BASE||'';}
   function saved(k){try{return localStorage.getItem(k+base());}catch(e){return null;}}
@@ -61,7 +66,37 @@
     calming++;hush();
     requestAnimationFrame(function(){requestAnimationFrame(function(){calming--;hush();});});
   }
-  function draw(el,d,said){
+  /* PC 여럿의 그림(`F.layout` 의 `g`, 한 대면 null) — `.lsm` 아래 구역 `i.lsz`(칸 `i.lzc`, 이어진 줄 `i.lz1`, 아랫줄 `i.lz2`)와 구역 사이의 금
+     `i.lzt`. 모두 `<i>` 라 전환을 끄는 규칙(`ls-still`, 움직임 줄이기)이 그대로 닿는다. 구역 수나 꼴(`g.key`)이 바뀌면, 한 대와 여럿을 오갈 때도
+     새로 짓고 전환 없이 선다 */
+  function side(v){return 'calc('+v[0]+'% + '+v[1]+'px)';}
+  function zones(el,g){
+    var m=el.querySelector('.lsm'),key=g&&g.key,e,c,i,j;
+    if((m&&m.getAttribute('data-k'))!==key){
+      calm();
+      if(m)el.removeChild(m);
+      cls(el,'ls-many',!!g);
+      if(!g)return;
+      m=document.createElement('span');m.className='lsm';m.setAttribute('data-k',key);
+      m.innerHTML=g.S.map(function(s){return '<i class="lsz"><i class="lzc">'+new Array(s.n+1).join('<i></i>')+'</i><i class="lz1"></i><i class="lz2"></i></i>';}).join('')
+        +g.Z.map(function(){return '<i class="lzt"></i>';}).join('');
+      el.appendChild(m);
+    }
+    if(!g)return;
+    g.S.forEach(function(s,k){
+      e=m.children[k];c=e.firstChild.children;
+      cls(e,'on',s.on);cls(e,'stop',s.stop);cls(e,'un',s.un);
+      prop(e,'left',side(s.l));prop(e,'right',side(s.r));
+      prop(e,'--n',String(s.n));prop(e,'--y',s.y+'px');prop(e,'--t',s.t+'px');prop(e,'--oy',s.oy+'px');prop(e,'--oh',s.oh+'px');prop(e,'--uh',s.uh+'px');
+      prop(e,'--w',!s.w?'0px':s.w>=s.n?'100%':'calc((100% + 12px) * '+s.w+' / '+s.n+' - 12px)');
+      for(j=0;j<s.n;j++)if(c[j].className!==s.c[j])c[j].className=s.c[j];
+    });
+    for(i=0;i<g.Z.length;i++){
+      e=m.children[g.S.length+i];
+      prop(e,'left',side(g.Z[i].x));prop(e,'--y',g.Z[i].y+'px');prop(e,'--h',g.Z[i].h+'px');
+    }
+  }
+  function draw(el,d,said,g){
     if(!d){if(!el.hidden)el.hidden=true;return;}
     if(el.hidden){calm();el.hidden=false;}
     var c=el.querySelectorAll('.lsc i'),i;
@@ -70,18 +105,21 @@
     prop(el,'--ls-w',d.w>=8?'100%':d.w?'calc((100% + 12px) * '+d.w+' / 8 - 12px)':'0px');
     prop(el,'--ls-len',(conf.breath==='0'?0:K().loadLen)+'ms');
     attr(el,'aria-label',said);attr(el,'aria-hidden',said?null:'true');
+    zones(el,g);
   }
   function paint(){
-    var now=Date.now(),v=held.v,ph=F.phase({v:v,t:held.t,lost:held.since===null?null:now-held.since},now),s=F.seats(conf.load),on=false,d,said,was;
+    var now=Date.now(),v=held.v,ph=F.phase({v:v,t:held.t,lost:held.since===null?null:now-held.since},now),s=F.seats(conf.load),on=false,d,said,was,ps,g;
     if(ph==='val'){
       if(v.lv)hot=held.t;
       on=F.over(mem(),v.lv?held.t:now,v.lv,K()).on;
     }
     d=MQ.matches&&(s.top||s.bot)?F.strip(v,ph,on):null;
-    said=d?(v&&v.box?v.box+' ':'')+F.say(v,ph):null;
+    ps=d?F.boxes(v,ph,conf.pcs):[];
+    g=ps.length>1?F.layout(ps,conf.pcs,on):null;
+    said=!d?null:g?F.sayAll(v,ph,conf.pcs):(v&&v.box?v.box+' ':'')+F.say(v,ph);
     hush();
-    draw(top,s.top?d:null,said);
-    draw(bot,s.bot?d:null,s.top?null:said);            /* 둘이 서면 위 것만 읽힌다 */
+    draw(top,s.top?d:null,said,g);
+    draw(bot,s.bot?d:null,s.top?null:said,g);          /* 둘이 서면 위 것만 읽힌다 */
     was=root.classList.contains('ls-top');
     cls(root,'ls-top',d&&s.top);cls(root,'ls-bot',d&&s.bot);
     /* 큰 글자에서는 껍데기의 줄이 6px 내려간다 — 관제소 이름표(web/appbridge.js)가 자리를 다시 재게 한다 */
@@ -91,7 +129,7 @@
     var now=Date.now();
     if(info&&typeof info.lost==='number')heard=now;     /* 답은 held.t 가 센다. 「아직 모름」은 묻는 칸이 아니다 — 세면 바로 연 리포트가 40초 동안 재는 중이다 */
     held=join(held,info||{},now);
-    if(c&&c.at>=conf.at)conf={load:c.load,breath:c.breath,at:c.at};
+    if(c&&c.at>=conf.at)conf={load:c.load,breath:c.breath,pcs:c.pcs||'one',at:c.at};
     paint();
   };
   API.paint=paint;

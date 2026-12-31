@@ -6,8 +6,8 @@
 `slot`(다른 폰 화면이 다음 물음에 따라온다, 판단 15). 데스크톱은 이 값을 보지 않는다.
 
 같은 카드의 `nav.retap`(켜진 하단 탭을 다시 누르면, 이슈 #20564)과 `nav.find`(「검색」 칸을 누르면, 이슈 #20619)도 폰 하단 줄의 값이라
-`warm` 이 함께 데운다(`ui.set_nav_retap`·`ui.set_nav_find`). 폰의 부하 셋(`fab.load`·`fab.breath`·`fab.users`, 이슈 #20679·#20769)도 여기서 데운다
-(`ui.set_fab`)."""
+`warm` 이 함께 데운다(`ui.set_nav_retap`·`ui.set_nav_find`). 폰의 부하 넷(`fab.load`·`fab.breath`·`fab.users`·`fab.pcs`, 이슈 #20679·#20769·#20848)도 여기서
+데운다(`ui.set_fab`)."""
 import sqlite3
 import time
 
@@ -18,7 +18,7 @@ import ui
 KEY = "chat.phone_slot"
 RETAP_KEY = "nav.retap"
 FIND_KEY = "nav.find"
-FAB_KEYS = ("fab.load", "fab.breath", "fab.users")       # `ui.set_fab` 의 인자 차례
+FAB_KEYS = ("fab.load", "fab.breath", "fab.users", "fab.pcs")   # `ui.set_fab` 의 인자 차례
 PATH = "/talk/slot"
 
 

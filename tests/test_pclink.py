@@ -1487,8 +1487,9 @@ def test_an_old_agent_is_linked_without_errands(more, words, mirror, monkeypatch
         b = bridge(f, feed=True)
         b.until(pclink.LINKED)
         wait(lambda: "새것으로 바꿔야" in b.row().get("errand", {}).get("why", ""))
-        code, why = drop(NEWS[0])
-        assert ask(f.far) == b"PING" and code == "away" and f"판 {8 if words[-1] == '' else 9}" in why
+        old = f"판 {8 if words[-1] == '' else 9}"
+        code, why = wait(lambda: (x := drop(NEWS[0])) and old in x[1] and x)       # 까닭을 적고 나서 소켓을 놓는다 — 그 틈에는 「닿지 않아」다
+        assert ask(f.far) == b"PING" and code == "away"
         assert [c[-1].split()[-1] if "=" in c[-1] else "" for c in f.calls()] == words
         if mirror:
             wait(lambda: b.row()["mirror"]["live"])

@@ -1,11 +1,16 @@
-"""새 이슈 창이 정리한 글로 채우는 제공자 `issue_seed` 와 이슈가 온 곳(이슈 #20856, `specs/2026-12-30-ideas-to-issue-20856-design.md`
-4.2·4.3). 핵심은 이 모듈을 import 하지 않고 `plugin_registry.provider_method` 로 부른다. `ref` 는 고른 주제의 uid 를 쉼표로 이은
-글이다. 글은 주소에 싣지 않아 부를 때마다 지금 메모에서 다시 만들고, 로그와 예외 글에는 싣지 않는다."""
+"""새 이슈 창이 정리한 글이나 받아쓴 글로 채우는 제공자 `issue_seed` 와 이슈가 온 곳(이슈 #20856,
+`specs/2026-12-30-ideas-to-issue-20856-design.md` 4.2·4.3·4.4). 핵심은 이 모듈을 import 하지 않고 `plugin_registry.provider_method` 로
+부른다. `ref` 의 꼴은 셋이다 — 고른 주제의 uid 를 쉼표로 이은 것(정리한 글), 녹음 rid 가 든 것(uid 와 섞일 수 있다, 받아쓴 그대로),
+`r-<mid>` 하나(그 메모의 재료를 받아쓴 그대로). 글은 주소에 싣지 않아 부를 때마다 지금 자료에서 다시 만들고, 로그와 예외 글에는
+싣지 않는다."""
 import contextlib
+import sys
 import time
 
 import memos
+import memounits
 import thoughts
+import tidy
 import tracker
 import went
 
@@ -14,6 +19,10 @@ MANY = f"한 번에 {LIMIT}건까지다 — 덜 고른다"
 GONE = "고른 것 가운데 {n}건은 지웠거나 다시 써서 없다 — 고른 데서 빠지니 아이디어 화면에서 다시 누른다"
 BROKEN = "아이디어의 이음 기록을 읽지 못했다 — 아무것도 만들지 않는다"
 ASIDE = "「일 아님」이나 「묶어 정리함」으로 둔 것이 있다 — 되돌린 뒤 고른다"
+BUNDLING = "묶어 정리하는 중인 것이 있다 — 끝난 뒤 고른다"
+REWRITING = "고른 글이 든 메모를 다시 쓰는 중이거나 쓰다 멈췄다 — 그 메모가 다 된 뒤에 연다"
+RAW_LINE = "받아쓴 글 그대로다. 잘못 들은 말이 있을 수 있다"
+_MEMO = "r-"        # `r-<mid>` — 그 메모의 재료. uid(`u-`)나 녹음 rid(16진)와 겹치지 않는다
 
 
 def _view():
@@ -26,6 +35,103 @@ def _view():
 
 def _no(why, issue=None, **more):
     return {"why": why, "issue": issue, **more}
+
+
+def _filed(iid, gone):
+    return _no(f"이미 이슈 #{iid} 로 만든 것이 있다", iid, gone=gone)
+
+
+def _settled():
+    """다 써진 묶음을 먼저 「묶어 정리함」으로 적고 읽는다 — 안 그러면 끝난 묶음의 주제가 「묶는 중」이다."""
+    went.settle()
+    return _view()
+
+
+def _memo_of(ref):
+    """`r-<mid>` 의 mid, 다른 꼴이면 None."""
+    return ref[len(_MEMO):] if ref.startswith(_MEMO) and "," not in ref else None
+
+
+def _split(ref):
+    """고른 것을 (전부, 주제 uid, 녹음 rid)로."""
+    ids = list(dict.fromkeys(ref.split(",")))
+    uids = [i for i in ids if memounits.split_uid(i) is not None]
+    return ids, uids, [i for i in ids if i not in uids]
+
+
+def _bundling(view, units, own=""):
+    """주제 가운데 지지 않은 다른 메모(`own` 밖)가 묶는 중인 것이 있나."""
+    news = {view.waiting(mid, unit) for mid, _meta, unit in units} - {"", own}
+    states = (tidy.memo_state(new) for new in news)
+    return any(s is not None and s["state"] != "fail" for s in states)
+
+
+def _raw(recs, units):
+    title, body = tidy.raw_doc(recs, units)
+    return {"text": f"{_line1(title)}\n{body}".rstrip(), "line": RAW_LINE, "n": 1}
+
+
+def _filed_raw(view, recs, own=""):
+    """고른 녹음과 똑같은 녹음들로 쓴 이슈 글 메모가 이미 이슈가 됐으면 그 번호 — 창 둘에서 담아도 이슈가 둘 생기지 않는다. 메모
+    `own` 은 빼고 본다."""
+    picked = {meta["id"] for meta, _text in recs}
+    for entry in recs[0][0]["memos"] if recs else ():       # 같은 녹음들의 메모면 첫 녹음에도 적혀 있다
+        meta = memos.load_meta(entry["mid"]) if entry["mid"] != own else None
+        if meta and meta.get("one") and set(meta.get("recs") or ()) == picked and (got := view.issues_of_memo(entry["mid"])):
+            return got[-1]["id"]
+    return None
+
+
+def _fill_memo(mid):
+    """`r-<mid>` — 쓰는 중이거나 못 쓴 메모를 받아쓴 그대로. 그새 다 써졌어도 막지 않는다."""
+    ref = _MEMO + mid
+    meta = memos.load_meta(mid)
+    if meta is None:
+        return _no(GONE.format(n=1), gone=[ref])
+    try:
+        view = _settled()
+    except went.Broken:
+        return _no(BROKEN)
+    if (whole := view.whole(mid)) is not None:
+        return _filed(whole["id"], [ref])
+    own = [(mid, meta, u) for u in went.of_memo(mid) if u.kind != "todo"]       # 다 써지기 전에는 없다
+    states = [view.of(mid, u) for _mid, _meta, u in own]
+    if own and all(states):         # 남은 주제가 없다
+        iid = next((s["issue"]["id"] for s in states if s["act"] == "issue"), None)
+        return _no(ASIDE) if iid is None else _filed(iid, [ref])
+    if _bundling(view, own, own=mid):
+        return _no(BUNDLING)
+    if tidy.rewriting(meta):        # 재료가 비기 전에 본다 — 「지웠다」가 아니다
+        return _no(REWRITING)
+    recs, units = tidy.memo_material(meta)
+    if not (recs or units):
+        return _no(GONE.format(n=1), gone=[ref])
+    states = [s for m, _meta, u in units if (s := view.of(m, u)) is not None]
+    for s in states:
+        if s["act"] == "issue":
+            iid = s["issue"]["id"]
+            return _no(f"재료 가운데 이미 이슈 #{iid} 로 만든 것이 있다", iid, gone=[ref])
+    # 녹음만의 메모는 그 녹음을 받아쓴 그대로 따로 담았을 수 있다. 제 이슈는 위에서 주제로 봤다 — 빈 주제가 있으면 연다
+    if not meta.get("units") and (iid := _filed_raw(view, recs, own=mid)) is not None:
+        return _filed(iid, [ref])
+    mine = went.chain(mid, meta)
+    if any(not (s["act"] == "into" and s["into"] in mine) for s in states):
+        return _no(ASIDE)
+    if _bundling(view, units, own=mid):
+        return _no(BUNDLING)
+    return _raw(recs, units)
+
+
+def _made_memo(mid, iid):
+    """메모째 담은 것. 진 메모는 받아쓴 글로 닫는다."""
+    meta = memos.load_meta(mid)
+    if meta is None:
+        raise LookupError("못 적은 메모 1건")
+    went.add([went.whole_row(mid, meta, iid)])
+    try:
+        tidy.close_filed(mid)
+    except OSError as e:        # 이음은 적었다. 예외 글에는 경로와 글이 들 수 있다
+        print(f"[meetings] 담은 메모를 못 닫았다 — {mid} ({type(e).__name__})", file=sys.stderr)
 
 
 def _order(found):
@@ -66,24 +172,35 @@ class Door:
     @staticmethod
     def fill(ref):
         """채울 글 `{"text", "line", "n"}`, 못 채우면 `{"why", "issue"}`(`issue` 는 이미 간 번호다). `gone` 은 화면이
-        고른 데서 뺄 uid 다 — `issue` 가 있으면 이미 이슈가 된 것, 없으면 지웠거나 다시 써서 없는 것이다."""
-        uids = list(dict.fromkeys(ref.split(",")))
-        if len(uids) > LIMIT:
+        고른 데서 뺄 것이다 — `issue` 가 있으면 이미 이슈가 된 것, 없으면 지웠거나 다시 써서 없는 것이다. 녹음은 그 녹음을 담은
+        이슈가 있어도 막지 않는다(하나에서 일이 둘 나온다) — 똑같은 녹음들의 이슈 글이 이미 이슈가 된 것만 막는다."""
+        if (mid := _memo_of(ref)) is not None:
+            return _fill_memo(mid)
+        ids, uids, rids = _split(ref)
+        if len(ids) > LIMIT:
             return _no(MANY)
         try:
-            view = _view()
+            view = _settled()
         except went.Broken:
             return _no(BROKEN)
-        found = [went.find(u) for u in uids]
-        states = [f and view.of(f[0], f[2]) for f in found]
-        filed = [(u, s["issue"]["id"]) for u, s in zip(uids, states) if s and s["act"] == "issue"]
+        recs, found = tidy.material(rids, uids)
+        have = {meta["id"] for meta, _text in recs}
+        have |= {memounits.uid(mid, unit.key) for mid, _meta, unit in found}
+        states = [(memounits.uid(f[0], f[2].key), view.of(f[0], f[2])) for f in found]
+        filed = [(u, s["issue"]["id"]) for u, s in states if s and s["act"] == "issue"]
         if filed:
-            return _no(f"이미 이슈 #{filed[0][1]} 로 만든 것이 있다", filed[0][1], gone=[u for u, _iid in filed])
-        lost = [u for u, f in zip(uids, found) if not f]
+            return _filed(filed[0][1], [u for u, _iid in filed])
+        lost = [i for i in ids if i not in have]
         if lost:
             return _no(GONE.format(n=len(lost)), gone=lost)
-        if any(states):
+        if not uids and (iid := _filed_raw(view, recs)) is not None:       # 주제가 섞이면 다른 고르기다
+            return _filed(iid, rids)
+        if any(s for _u, s in states):
             return _no(ASIDE)
+        if _bundling(view, found):
+            return _no(BUNDLING)
+        if recs:
+            return _raw(recs, found)
         picked = _order(found)
         n = len(picked)
         return {"text": _text(view, picked), "n": n,
@@ -91,13 +208,32 @@ class Door:
 
     @staticmethod
     def made(ref, iid):
-        """이슈가 생긴 바로 뒤에 적는다. 못 찾은 주제가 있으면 찾은 것은 적고 올린다."""
-        uids = list(dict.fromkeys(ref.split(",")))
+        """이슈가 생긴 바로 뒤에 적는다. 녹음은 이때 다 써진 메모가 된다. 못 찾은 것이 있으면 찾은 것은 적고 올린다."""
+        if (mid := _memo_of(ref)) is not None:
+            return _made_memo(mid, int(iid))
+        ids, uids, rids = _split(ref)
         rows = [went.row(mid, meta, unit, "issue", issue=int(iid)) for mid, meta, unit in filter(None, map(went.find, uids))]
-        if rows:
-            went.add(rows)
-        if len(rows) < len(uids):
-            raise LookupError(f"못 적은 주제 {len(uids) - len(rows)}건")
+        recs = tidy.material(rids, [])[0]
+        missing = len(ids) - len(rows) - len(recs)
+        new = failed = None
+        if recs:
+            try:
+                new = tidy.raw_memo(recs)       # 지면 제가 만든 것은 치운다
+            except Exception as e:  # noqa: BLE001 — 주제의 줄은 적고 올린다
+                failed = e
+        try:
+            if new:
+                rows.append(went.row(new, memos.load_meta(new), went.of_memo(new)[0], "issue", issue=int(iid)))
+            if rows:
+                went.add(rows)
+        except BaseException:
+            if new:
+                tidy.drop_raw_memo(new, [meta["id"] for meta, _text in recs])
+            raise
+        if failed:
+            raise failed
+        if missing:
+            raise LookupError(f"못 적은 것 {missing}건")
 
     @staticmethod
     def origin(iid):

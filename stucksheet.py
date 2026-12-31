@@ -1,8 +1,8 @@
 """stucksheet — 막힌 이슈 한 장의 판정(이슈 #20795, 설계 `specs/2026-12-30-stuck-20795-design.md` 3절).
 
 「내가 풀 것」과 「저절로 풀릴 것」을 가르고 줄마다 까닭 한두 문장과 단추 하나를 정한다. 읽기만 한다 — DB 에 쓰지 않고 git 과 네트워크를
-돌리지 않는다. 묶음은 이슈 목록의 판정(`issuegroup`), 까닭은 이슈 진단(`diagnose`)의 것을 그대로 쓴다. 여기서 새로 정하는 것은 둘뿐이다:
-앞 이슈가 너무 늦어 못 뜨는 이슈(`late`)와, 내 차례지만 예약이 와서 저절로 풀릴 줄.
+돌리지 않는다. 묶음은 이슈 목록의 판정(`issuegroup`), 까닭은 이슈 진단(`diagnose`)의 것을 그대로 쓴다. 여기서 새로 정하는 것은 셋뿐이다:
+앞 이슈가 너무 늦어 못 뜨는 이슈(`late`), 기다리던 머지가 들어갔는데도 서 있는 이슈(`landed`), 내 차례지만 예약이 와서 저절로 풀릴 줄.
 
 뜬다는 말은 보일 수 있을 때만 한다. 이 관제소의 깨우기가 그 예약으로 띄운다는 것을 `_fate` 가 끝까지 보였을 때(`WILL`)만 「저절로 풀릴 것」에 서고
 「뜬다」와 때를 말한다. 안 뜨거나(`WONT`) 모르면(`UNSURE`) 「내가 풀 것」에 남는다. 새 예외를 만나면 `_fate` 가 `UNSURE` 를 내게 하면 된다.
@@ -161,6 +161,30 @@ def late(conn, rows, *, today, days, busy):
         if got:
             day, _near, end, dep = max(got)
             out[i] = (dep, day, end)
+    return out
+
+
+def landed(conn, rows, *, now):
+    """`{서 있는 이슈: (뺄 앞 이슈, 머지가 들어간 때)}` — `merge-request --wait` 로 기다리던 머지는 들어갔는데 앞 이슈가 열려 있어 막힌 것.
+
+    착지가 깨우는 것은 한 번뿐이다. 그때 예약이 있었거나 한 번에 깨우는 수를 넘었거나 발사가 막혔으면 이 이슈는 앞 이슈에 묶인 채 남는다. 머지를
+    낸 앞 이슈는 닫혀도 깨우지 않아(`issues._wake_unblocked`) 예약이 없으면 끝내 안 뜬다. 그 선행은 할 일을 마쳤으니 빼면 된다.
+
+    사람이 건 선행은 아니다(`issues.wait_deps`). 다른 앞 이슈가 남았거나 앞 이슈의 다른 머지가 열려 있으면(그 착지가 깨운다) 뺀다. 방금 들어간
+    것은 깨우는 중일 수 있어 `chain_state.SETTLE_MIN` 분을 둔다."""
+    import batch            # 함수 안 — `sheet` 와 같다
+    old = (now - dt.timedelta(minutes=chain_state.SETTLE_MIN)).isoformat(timespec="seconds")
+    out = {}
+    for iid, deps in tracker.open_blockers_map(conn, [r["id"] for r in rows]).items():
+        for dep, rid in issues.wait_deps(conn, iid) if len(deps) == 1 else ():
+            if dep != deps[0] or not rid:
+                continue
+            asked = tracker.merge_req(conn, rid)
+            from_ = {dep, asked["issue_id"]} if asked is not None else {dep}         # 인계로 옮긴 선행의 요청은 옛 이슈의 것이다
+            reqs = [r for i in from_ for r in tracker.merge_reqs_for(conn, i) if r["id"] >= rid]
+            done = [r["updated"] for r in reqs if r["state"] == "merged" and batch._lands_awaited(conn, r["id"], rid)]
+            if done and min(done) < old and not any(r["state"] in tracker.MERGE_OPEN_STATES for r in reqs):
+                out[iid] = (dep, min(done))
     return out
 
 
@@ -390,6 +414,18 @@ def _late_item(k, iid, dep, day, end, href, wait):
     return Item(iid, row["title"], href, short, why, wait, act or _open(iid, href))
 
 
+def _landed_item(k, iid, dep, at, href, wait):
+    row = tracker.get(k.conn, iid)
+    r = reserve.of(k.conn, row, k.today)
+    when = "" if r is None else next_view._resv_day(r.at, r.hm, k.today)
+    head = "" if r is None else f"{when} 예약이었지만 안 떴다" if r.past or _due(k, r) else f"{when} 예약이 있다"
+    act, more = _undep(k, row, dep, r)
+    short = "기다리던 머지는 들어갔는데 안 뜬다" + (f", 뒤로 {len(wait)}건" if wait else "")
+    href = href or f"/issues/{iid}"
+    why = _say(head, f"기다리던 #{dep} 의 머지는 {_clock(at, k.now)} 에 들어갔는데, 그 이슈가 아직 열려 있어 막혀 있다", more)
+    return Item(iid, row["title"], href, short, why, wait, act or _open(iid, href))
+
+
 def _made_item(row, now):
     """이슈가 아닌 줄 — 안 닿는 PC, 멈춘 머지 줄, 나를 기다리는 이슈 없는 세션."""
     fact = issuegroup.fact(row, "me").text
@@ -565,13 +601,13 @@ def _candidates(k, parts, busy):
             and not _theirs(k.conn, r)]
 
 
-def _fold(conn, slow, lines):
-    """(줄로 설 못 뜨는 이슈, 앞줄에 접을 이슈). 제 발사가 앞 이슈를 기다릴 뿐인 이슈는 그 앞 어디든 줄이 섰으면 그 줄의 `behind` 만 센다. 제 까닭이
+def _fold(conn, slow, lines, own=frozenset()):
+    """(줄로 설 못 뜨는 이슈, 앞줄에 접을 이슈). `own` 은 앞에 무엇이 있든 제 줄로 서는 이슈다. 제 발사가 앞 이슈를 기다릴 뿐인 이슈는 그 앞 어디든 줄이 섰으면 그 줄의 `behind` 만 센다. 제 까닭이
     따로 있어 내 손이 필요한 줄은 접지 않는다. 앞의 이슈부터 정해서, 접힌 이슈의 앞에는 늘 선 줄이 있다."""
     graph = _ahead(conn, {*slow, *lines})
     reach = {i: _reach(graph, i) for i in (*slow, *lines)}
     front = sorted(lines, key=lambda i: (len(reach[i] - {i}), i))
-    stand = {i for i in lines if lines[i].fate not in (WILL, UNSURE)}
+    stand = {i for i in lines if lines[i].fate not in (WILL, UNSURE)} | own
     late_ids, folded = {i for i in slow if not reach[i] & stand}, set()
     for i in front:
         if lines[i].fate == UNSURE:
@@ -591,11 +627,13 @@ def sheet(conn, *, now=None):
     at = now or dt.datetime.now()
     k = _Look(conn, at, now, at.strftime("%Y-%m-%d"), diagnose.WAKE_OFF if batch.catalog_off(conn, "pan-wake") else "",
               issues._registry_once())
-    slow = late(conn, _candidates(k, parts, busy), today=k.today, days=int(defaults.get(conn, "stuck.late_days")), busy=busy)
+    rows = _candidates(k, parts, busy)
+    done = landed(conn, rows, now=at)
+    slow = {i: x for i, x in late(conn, rows, today=k.today, days=int(defaults.get(conn, "stuck.late_days")), busy=busy).items() if i not in done}
     lines, made = {}, []                   # 차례는 목록의 「내 차례」 차례다
     for row in parts["me"]:
         iid = row.get("iid")
-        if iid in slow or issuegroup.kind_of(row) == "dec":
+        if iid in slow or iid in done or issuegroup.kind_of(row) == "dec":
             continue
         if iid is None:
             made.append((len(lines), _made_item(row, at)))
@@ -603,14 +641,15 @@ def sheet(conn, *, now=None):
         got = _issue_line(k, row)
         if got is not None:
             lines[iid] = got
-    late_ids, folded = _fold(conn, slow, lines)
-    shown = (late_ids | lines.keys()) - folded
+    late_ids, folded = _fold(conn, slow, lines, done.keys())
+    shown = (late_ids | done.keys() | lines.keys()) - folded
 
     def wait(i):                           # 제 줄이 있는 이슈는 앞줄이 또 세지 않는다
         return tuple(x for x in behind(conn, i) if x not in shown)
 
     hrefs = {r["iid"]: flow_view.row_href(r) for g in ("me", "resv", "fresh") for r in parts[g] if r.get("iid") is not None}
-    stuck = [_late_item(k, i, *slow[i], hrefs.get(i, ""), wait(i)) for i in sorted(late_ids)]
+    stuck = [_landed_item(k, i, *done[i], hrefs.get(i, ""), wait(i)) for i in sorted(done)]
+    stuck += [_late_item(k, i, *slow[i], hrefs.get(i, ""), wait(i)) for i in sorted(late_ids)]
     stuck.sort(key=lambda x: -len(x.behind))
     mine, auto = [], []
     for n, (iid, line) in enumerate(lines.items()):

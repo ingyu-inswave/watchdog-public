@@ -30,6 +30,7 @@ _FOCUS = re.compile(r":focus(?:-visible|-within)?\b")
 EXEMPT = {
     ("K1", "web/searchwin.js", ".sw-row"): "검색 창의 줄 — 초점은 글 칸에 남고 ↑ ↓ 로 고르고 Enter 로 연다(aria-activedescendant)",
     ("K2", "web/shell.css", ".sw-row"): "검색 창의 줄 — 초점은 글 칸에 남고 ↑ ↓ 로 고르고 Enter 로 연다(aria-activedescendant)",
+    ("K2", "web/map.css", ".imap-band"): "전체 지도의 되감기 띠 — 누르면 멈춤·이어 보기, 끌면 그날. 키로는 Space 와 ← →, 멈춤 단추, 띠 안의 날짜 슬라이더",
     ("K2", "web/graphkit.css", "li"): "이슈 관계 그림의 찾기 목록 — 초점은 글 칸에 남고 ↑ ↓ 로 고르고 Enter 로 간다(aria-activedescendant)",
     ("K1", "web/sessionchat.js", ".tk-qi"): "대화 글 칸의 / 명령 줄 — 초점은 글 칸에 남고 ↑ ↓ 로 고르고 Enter 로 넣는다",
     ("K2", "web/talk.css", ".tk-qi"): "대화 글 칸의 / 명령 줄 — 초점은 글 칸에 남고 ↑ ↓ 로 고르고 Enter 로 넣는다",

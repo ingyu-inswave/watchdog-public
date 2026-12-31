@@ -109,11 +109,11 @@ def _population():
     return out + [a for a in ui.PHONE_EXTRA if a not in out]
 
 
-def test_phone_extra_is_thirteen_screens_off_the_menu():
-    """메뉴에 없는 화면 13장(시안 inv/inventory.cjs 의 DETAIL 12장 가운데 기술지원 `/field` 는 서브탭 칸이 됐다, 이슈 #20243 판단 5 —
-    토큰 사용량 `/usage` 가 더해졌고(이슈 #20436) 상태별이 빠졌고(이슈 #20619) 「최근 2주」 `/river`(이슈 #20806)와 고객 하나의 화면(이슈 #20796)이 더해졌다 — 메뉴에 오른
+def test_phone_extra_is_fourteen_screens_off_the_menu():
+    """메뉴에 없는 화면 14장(시안 inv/inventory.cjs 의 DETAIL 12장 가운데 기술지원 `/field` 는 서브탭 칸이 됐다, 이슈 #20243 판단 5 —
+    토큰 사용량 `/usage` 가 더해졌고(이슈 #20436) 상태별이 빠졌고(이슈 #20619) 「최근 2주」 `/river` 와 「전체 지도」 `/map`(이슈 #20806), 고객 하나의 화면(이슈 #20796)이 더해졌다 — 메뉴에 오른
     화면과 겹치지 않는다."""
-    assert len(ui.PHONE_EXTRA) == 13 == len(set(ui.PHONE_EXTRA))
+    assert len(ui.PHONE_EXTRA) == 14 == len(set(ui.PHONE_EXTRA))
     assert "/usage" in ui.PHONE_EXTRA
     assert "/field" in {p for p, _l, _g in hotkeys.screens()}
     menu = {p for p, _l, _g in hotkeys.screens()}
@@ -122,12 +122,12 @@ def test_phone_extra_is_thirteen_screens_off_the_menu():
 
 
 def test_issue_tabs_are_in_the_table():
-    """이슈 화면 머리의 탭 여섯(작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주, 이슈 #20145 판 3 → #20152 판 1 → #20328 판 2 → #20361 → #20619 → #20806) — 폰
+    """이슈 화면 머리의 탭 일곱(작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주·전체 지도, 이슈 #20145 판 3 → #20152 판 1 → #20328 판 2 → #20361 → #20619 → #20806) — 폰
     머리에 서는 누르는 것이라 까닭과 함께 표에 있다. 기술지원 탭은 걷었다(`/field`). 만든 순에도 같은 탭 줄이 서고 보기 칩은 없다."""
     for key in ("/issues", "/issues?view=made"):
         rows = {sel: (n, why) for sel, n, why in ui.PHONE_TOP[key]}
         n, why = rows[".wf-tabs a"]
-        assert n == 6 and why.startswith("작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주 탭 — ") and "44px" in why and "기술지원 탭" not in why
+        assert n == 7 and why.startswith("작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주·전체 지도 탭 — ") and "44px" in why and "기술지원 탭" not in why
         assert ".wf-seg > a.chip" not in rows
 
 

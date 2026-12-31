@@ -1,0 +1,158 @@
+/* 나뉜 녹음 합치기(이슈 #20811, `join_page.py`) — 회의록 머리의 이음 줄, 확인 화면, 목록과 카드의 줄. 꼴의 정본은
+   `specs/2026-12-29-merge-recordings-20811-mockups/` 다. 색은 토큰만, 여백은 4의 배수, 글자는 16·14·12 셋이다. `web/meetings.css` 뒤에 싣는다. */
+.jn-m{display:block;margin:0;font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums}
+.jn-m b,.jn-l b,.jn-p b{font-weight:600;color:var(--text)}
+.jn :is(ol,ul),.jn-w ol,.jn-c :is(ol,ul){margin:0;padding:0;list-style:none}
+.jn form,.jn-w form,.jn-2 form{margin:0}
+:is(.jn,.jn-w) .mt-run{color:var(--muted)}
+:is(.jn,.jn-w) .mt-done{color:var(--ok)}
+:is(.jn,.jn-w) .mt-fail{color:var(--danger)}
+
+/* ── 머리 안 ── 제목 줄 밑에 카드 폭을 다 쓴다. 이음 줄이 없는 회의록의 머리는 그대로다 */
+.mt-head:has(>.jn){flex-wrap:wrap;row-gap:12px;overflow:hidden}
+.mt-head>.jn{flex:0 0 calc(100% + 32px);margin:0 -16px -12px}
+
+/* ── 이음 줄 ── 사정 하나에 한 줄. 누를 일이 있으면 강조색, 이미 된 일과 기다림은 흐린 색이다 */
+.jn-l{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) auto;gap:0 12px;align-items:center;box-sizing:border-box;width:100%;min-height:60px;
+  margin:0;padding:8px 16px;border-top:1px solid var(--border);color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5;text-align:left;text-decoration:none;
+  word-break:keep-all;overflow-wrap:anywhere}
+.jn-l b{display:block}
+.jn-l .msr{font-size:calc(20px * var(--uz, 1));vertical-align:top}
+.jn-l>.msr:first-child{color:var(--accent)}
+.jn-l>.msr:last-child{color:var(--muted)}
+.jn-l.mut>.msr:first-child{color:var(--muted)}
+.jn-l.bad>.msr:first-child{color:var(--danger)}
+.jn-l.jn-k b{font-weight:400}
+.jn-d>summary{cursor:pointer;list-style:none}
+.jn-d>summary::-webkit-details-marker{display:none}
+.jn-d>summary::after{content:"expand_more";font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;font-size:calc(20px * var(--uz, 1));line-height:1;
+  letter-spacing:normal;white-space:nowrap;direction:ltr;color:var(--muted);font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 20;-webkit-font-smoothing:antialiased;
+  transition:transform var(--t-med) var(--ease-std)}
+.jn-d[open]>summary::after{transform:rotate(180deg)}
+:is(a.jn-l,.jn-d>summary,.jn a,.jn-c a,.jn-note a):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.jn-b{border-top:1px solid var(--border)}
+
+/* 녹음 줄 — 이름과 꼬리, 오른쪽에 길이나 원문의 자리 */
+.jn-p{position:relative;display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) auto;gap:0 12px;align-items:center;min-height:60px;box-sizing:border-box;padding:8px 16px;
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.jn-p b{display:block}
+.jn-p .jn-m b{display:inline}
+.jn-n{font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:center}
+.jn-b .jn-p+.jn-p::before{content:"";position:absolute;left:48px;right:0;top:0;border-top:1px solid var(--border)}
+.jn-nm{display:flex;align-items:center;min-height:44px;margin:-8px 0;color:var(--text);text-decoration:underline;text-underline-offset:4px}
+.jn-at{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;margin-right:-8px;color:var(--accent);text-decoration:underline;text-underline-offset:4px;font-variant-numeric:tabular-nums}
+.jn-f{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 16px 12px 48px}
+.jn-f>.jn-m{flex:1 1 200px}
+
+/* ── 단추 ── 채운 것은 확인 화면의 「이대로 합치기」 하나다 */
+.btn.sm.jn-out,.btn.sm.jn-txt,.btn.sm.jn-undo{display:inline-flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-height:44px;padding:8px 16px;border-radius:8px;
+  background:none;color:var(--text);font-size:calc(14px * var(--uz, 1));font-weight:400;text-decoration:none}
+.btn.sm.jn-out{border:1px solid var(--control-border)}
+.btn.sm.jn-out[aria-disabled]{border-color:var(--border);color:var(--muted);cursor:default}
+.btn.sm.jn-ask{border:2px solid var(--accent);color:var(--accent);font-weight:600}
+.jn-b .btn.sm.jn-ask{border:1px solid var(--control-border)}           /* 되돌린 회의록의 「다시 합치기」 — 권하는 것이 아니다 */
+.btn.sm.jn-txt{border:1px solid transparent;color:var(--muted)}
+.btn.sm.jn-undo{border:1px solid transparent;padding:8px 12px;margin-right:-12px;color:var(--accent);font-weight:600}
+.btn:is(.jn-out,.jn-undo) .msr{font-size:calc(20px * var(--uz, 1))}
+.jn-go{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:4px}
+.jn-x{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;box-sizing:border-box;padding:0 12px;border-radius:8px;color:var(--muted);text-decoration:none;font-size:calc(14px * var(--uz, 1))}
+.jn-2{display:flex;flex-wrap:wrap;gap:8px;padding:0 16px 12px 48px}
+
+/* ── 본문의 글과 카드 ── */
+.jn-say{margin:0 0 12px;padding:0 16px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);word-break:keep-all}
+.jn-w.card{margin-bottom:16px;padding:0;border-radius:8px;box-shadow:none;overflow:hidden}
+/* 형편을 적은 목록이라 이름이 굵지 않다 */
+.jn-w li.jn-l b{font-weight:400}
+.jn-w h3{display:flex;align-items:center;gap:8px;min-height:44px;margin:0;padding:0 16px;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.jn-w h3>.jn-m{margin-left:auto}
+.jn-w .jn-f{padding:12px 16px;border-top:1px solid var(--border)}
+.jn-w .jn-undo{margin:0 -12px}
+.jn-e{padding:8px 16px 12px;border-top:1px solid var(--border)}
+.jn-r{margin:0;padding:0 16px 12px 48px;font-size:calc(14px * var(--uz, 1));line-height:1.5;white-space:pre-line;overflow-wrap:anywhere}
+
+/* ── 원문의 경계 ── */
+.jn-brk{display:flex;align-items:center;gap:12px;margin:20px 0;scroll-margin-top:96px;white-space:normal;line-height:1.5}
+.jn-brk::before,.jn-brk::after{content:"";flex:1;border-top:1px solid var(--control-border)}
+.jn-brk>span{text-align:center;font-size:calc(14px * var(--uz, 1))}
+.jn-brk b{font-weight:600}
+.q .jn-brk:target{background:none}
+
+/* ── 목록과 카드 ── 필터에 글이 있는 동안은 권하지 않는다 */
+.jn-top{border-bottom:1px solid var(--border)}
+.jn-top>.jn-l:first-child{border-top:0}
+.jn-top .jn-o .rp-ic{color:var(--accent)}
+.jn-top .jn-o .rp-tail{white-space:normal;word-break:keep-all}
+body:has(.mt-bar .fbox input:not(:placeholder-shown)) .jn-top{display:none}
+/* 셸의 카드는 안쪽이 12px 이고 `.rows` 의 아래 여백은 카드의 끝을 전제로 한 음수다 — 뒤에 줄이 서면 마지막 행을 덮는다 */
+.mt-rec>.jn-l{margin:0 -12px;width:calc(100% + 24px);padding-left:12px;padding-right:12px}
+.mt-rec>.jn-l:last-child{margin-bottom:-11px}
+.mt-rec>.jn-2{padding:0 0 12px 32px}
+.mt-rec>.jn-2:last-child{padding-bottom:0}
+.mt-rec>.rows:has(+.jn-l){margin-bottom:0}
+.mt-rec>:is(.jn-l,.jn-2)+.rows{margin-top:0}
+
+/* ── 확인 ── */
+/* 셸이 본문 바로 아래 칸의 폭을 정해 안쪽에 건다 */
+.jn-cf>*{box-sizing:border-box;max-width:760px}
+.jn-note{display:flex;gap:8px;margin-bottom:12px;padding:12px 16px;border:1px solid transparent;border-radius:8px;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all}
+.jn-note:focus{outline:none}
+.jn-note:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.jn-note>.msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+.jn-note b{font-weight:600}
+.jn-note p{margin:0}
+.jn-note.bad{background:var(--danger-bg)}
+.jn-note.bad>.msr{color:var(--danger)}
+.jn-note.hold{border-color:var(--border);background:var(--surface-2)}
+.jn-note.hold>.msr{color:var(--muted)}
+.jn-c.card{padding:0;border-radius:8px;box-shadow:none}
+.jn-h{padding:12px 16px;border-bottom:1px solid var(--border)}
+.jn-h h2{margin:0;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5;word-break:keep-all}
+.jn-cols{display:none}
+.jn-s{display:none}
+.jn-t{text-align:right;font-variant-numeric:tabular-nums}
+.jn-c.x .jn-p{grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) auto 52px}
+.jn-c .jn-p .jn-x{margin-right:-12px}
+.jn-gap{display:flex;align-items:center;gap:4px;min-height:32px;margin:0 16px 0 24px;padding-left:24px;border-left:2px solid var(--border);font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);
+  font-variant-numeric:tabular-nums;word-break:keep-all}
+.jn-gap.w{border-left-color:var(--warn);color:var(--warn);font-weight:600}
+.jn-gap .msr{flex:none;font-size:calc(16px * var(--uz, 1))}
+.jn-mv{display:flex;gap:8px;padding:0 16px 8px 48px}
+.jn-c .jn-u{padding:12px 16px;border-top:1px solid var(--border);font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);word-break:keep-all}
+.jn-u li+li{margin-top:4px}
+.jn-u b{font-weight:600;color:var(--text)}
+.jn-dock{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:0;padding:12px 16px;border-top:1px solid var(--border)}
+.jn-dock .btn.jn-cta{flex:none;width:auto;min-height:32px;padding:8px 16px;border:1px solid transparent;border-radius:8px;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.jn-dock .btn.jn-cta[disabled]{border-color:var(--control-border);opacity:1}
+
+@media (hover:hover){
+  a.jn-l:hover,.jn-d>summary:hover,.jn-x:hover,.btn.sm:is(.jn-out,.jn-txt,.jn-undo):not([aria-disabled]):hover{background:var(--surface-2)}
+}
+@media (pointer:fine){
+  .jn-l,.jn-p{min-height:48px;padding-top:4px;padding-bottom:4px}
+  .jn-nm{min-height:32px;margin:-4px 0}
+  .jn-at,.jn-go,.jn-x{min-height:32px}
+  .btn.sm.jn-out,.btn.sm.jn-txt{min-height:32px;padding:4px 12px}
+  .btn.sm.jn-undo{min-height:32px;padding:4px 12px}
+}
+/* 시작과 길이를 제 칸에 세우는 표 — 마우스라도 창이 좁으면 이름 칸이 한 글자 폭이 되므로 폰처럼 꼬리에 적는다 */
+@media (pointer:fine) and (min-width:768px){
+  .jn-c .jn-cols,.jn-c .jn-p{grid-template-columns:20px minmax(0,1fr) 120px 80px}
+  .jn-c.x .jn-cols,.jn-c.x .jn-p{grid-template-columns:20px minmax(0,1fr) 120px 80px 52px}
+  .jn-cols{display:grid;gap:0 12px;align-items:center;min-height:32px;padding:0 16px;border-bottom:1px solid var(--border);font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+  .jn-cols>:nth-child(n+3){text-align:right}
+  .jn-s{display:block;text-align:right;font-variant-numeric:tabular-nums}
+  .jn-c .jn-ph{display:none}
+}
+/* 폰은 단추가 하단 줄 자리에 붙는다 — 틀이라 보기 설정의 글자 크기를 안 따른다. 떠 있는 단추와 하단 줄은 그동안 비킨다 */
+@media (max-width:1179px) and (pointer:coarse){
+  .jn-f{padding-left:16px}
+  .jn-2,.mt-rec>.jn-2{display:grid;grid-template-columns:2fr 1fr;padding-left:16px}
+  .mt-rec>.jn-2{padding-left:0}
+  .jn-2 .btn{width:100%}
+  .jn-dock{--uz:1;position:fixed;left:0;right:0;bottom:0;z-index:41;padding:8px 8px calc(8px + var(--sab));background:var(--surface);box-shadow:0 -4px 16px color-mix(in srgb,var(--text) 12%,transparent)}
+  .jn-dock .btn.jn-cta{flex:1;min-height:48px}
+  .jn-dock .btn.sm.jn-out{min-height:48px}
+  :is(.jn-note,.jn-dock .btn.jn-cta,.jn-d>summary):focus-visible{outline:none}      /* 열 때 화면이 준 초점이다 — 손가락에는 테가 뜻이 없다 */
+  body:has(.jn-dock){padding-bottom:calc(84px + var(--sab))}
+  body:has(.jn-dock) :is(.fab,.fabtog,.secbtn),body:has(.jn-dock)>nav{display:none}
+}

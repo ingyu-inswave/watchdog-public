@@ -39,6 +39,8 @@ BASELINE = {
     "plugins/google/assist.py": (2, 2),
     "plugins/google/calendar_page.py": (0, 0),   # 이슈 #2308 판 3 판단 10 — 달력 조작 줄 채운 단추 0
     "plugins/google/chat.py": (5, 0),
+    "plugins/meetings/join_page.py": (1, 0),      # 확인 화면에 하나뿐인 채운 단추 「이대로 합치기」(이슈 #20811 시안 판단 9)
+    "plugins/meetings/join_pick.py": (1, 0),      # 목록에서 고르는 동안만 서는 고른 것 줄의 「N건 합치기」(이슈 #20811 시안 판단 14)
     "plugins/meetings/meetings.py": (1, 1),
     "plugins/meetings/memos.py": (1, 1),
     "plugins/meetings/share.py": (1, 1),

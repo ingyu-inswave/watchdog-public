@@ -99,10 +99,10 @@ function world(){
     win.sessionStorage = bag(tab.ss = tab.ss || {}, function(){});
     win.indexedDB = {open: function(){ var rq = {}; setImmediate(function(){
       rq.result = {objectStoreNames: {contains: function(){ return true; }}, close: function(){}, transaction: function(){
-        var tx = {objectStore: function(){ function req(f){ var q = {}; q.result = f(); setImmediate(function(){ q.onsuccess && q.onsuccess(); }); return q; }
+        var left = 0, tx = {objectStore: function(){ function req(f){ var q = {}; left++; q.result = f(); setImmediate(function(){ q.onsuccess && q.onsuccess(); left--; }); return q; }
           return {put: function(v, k){ return req(function(){ o.pics[k] = v; }); }, get: function(k){ return req(function(){ return o.pics[k]; }); },
             getAllKeys: function(){ return req(function(){ return Object.keys(o.pics); }); }, 'delete': function(k){ return req(function(){ delete o.pics[k]; }); }}; }};
-        setTimeout(function(){ tx.oncomplete && tx.oncomplete(); }, 5); return tx; }};
+        setTimeout(function fin(){ if (left) setTimeout(fin, 5); else if (tx.oncomplete) tx.oncomplete(); }, 5); return tx; }};       // 진짜처럼 요청이 다 끝난 뒤에 온다
       rq.onsuccess(); }); return rq; }};
     o.docs.push(me); win.doc = me;
   };
@@ -110,7 +110,8 @@ function world(){
   o.mark = function(){ return JSON.parse(o.ls['wd.mark'] || '{}').mark || null; };
   return o;
 }
-function settle(){ return new Promise(function(r){ setTimeout(r, 60); }); }
+/* 시계가 아니라 바퀴를 센다 — 60ms 를 통째로 재면 바쁜 머신에서 멈췄다 깬 순간 저장의 걸음(5ms 씩)이 밀린 채로 지나간다 */
+async function settle(){ for (var i = 0; i < 12; i++) await new Promise(function(r){ setTimeout(r, 5); }); }
 """
 
 

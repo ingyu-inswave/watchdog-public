@@ -1,7 +1,8 @@
 """폰 부하 띠(이슈 #20769) — 단계 껍데기(`stageshell.render_shell`)와 칸 문서, 껍데기를 끈 문서를 진짜 브라우저로 잰다.
 
 셈은 test_fabload_js.py, 답 합치기는 test_loadstrip_js.py 가 node 로 잰다. 여기서 보는 것은 화면이다 — 어느 값에서 어디에 서고, 하단 줄이 접히면
-어디로 가고, 무엇이 띠 위에 그려지고, 누가 `/menu-counts` 를 묻는가."""
+어디로 가고, 무엇이 띠 위에 그려지고, 누가 `/menu-counts` 를 묻는가. PC 여럿의 띠(이슈 #20848)는 뒤 절이다 — 구역의 자리와 폭, 겹의 두께,
+빗금, 조수 단추를 비키는 아래 띠, ＋ 판의 자리 글 꼴."""
 import json
 import os
 import subprocess
@@ -15,7 +16,7 @@ from test_menucnt_js import PW, needs_browser
 
 MODES = ("top", "bot", "both", "topfab", "all", "fab", "off")
 
-_LIVE = r"""
+_HEAD = r"""
 import { chromium } from '__PW__';
 import fs from 'fs';
 const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), ORIGIN = 'https://wd.test', out = {};
@@ -74,6 +75,9 @@ const look = (page) => page.evaluate(() => {
 });
 const mark = async (page, c, on) => { await page.evaluate(([k, v]) => document.body.classList.toggle(k, v), [c, on]); await settle(page); await page.waitForTimeout(450); return look(page); };
 
+"""
+
+_LIVE = _HEAD + r"""
 try {
   { /* ① 껍데기 — 칸의 답이 띠에 선다. ⑥ 옛 문서의 설정은 무시. ⑪ 하단 줄 */
     const S = { load: load(53), cell: 'cell:both' }, w = await open('shell:both', S);
@@ -313,3 +317,309 @@ def test_big_text_moves_the_shell_rows_down_by_the_strip(seen):
 @needs_browser
 def test_the_loading_bar_leaves_the_strip(seen):
     assert seen["bar"] == {"bare": 8, "faces": 40, "focus": 8}
+
+
+# ── PC 여럿의 띠(이슈 #20848) ──
+_MANY = r"""
+const pc = (n, l, c, x = {}) => ({ n, l, c, s: 1, lv: l > c ? 'warn' : '', o: [], ...x });
+const two = (tw, lg, ...more) => ({ ...load(tw), pcs: [pc('lg', lg, 8), ...more] });
+const x1 = pc('x1', 1.1, 12);
+const paint2 = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+/* 값을 바로 띠에 올린다 — 같은 값을 /menu-counts 로도 낸다(뒤늦은 답이 옛 값을 되살리지 않게) */
+async function put(w, S, v, wait = 750){
+  S.load = v;
+  await w.page.evaluate((x) => wdLoadStrip.take({ v: x, t: Date.now(), lost: null }, null), v);
+  await paint2(w.page); if (wait) await w.page.waitForTimeout(wait);
+}
+const see = (page, at = 'top') => page.evaluate((at) => {
+  const box = (e) => { const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, b: r.bottom, r: r.right }; };
+  const e = document.querySelector('.loadstrip[data-at=' + at + ']'), m = e.querySelector('.lsm'), sec = document.querySelector('.secbtn');
+  const op = (i, p) => Number(getComputedStyle(i, p).opacity);
+  const zone = (z) => {
+    const g = z.querySelector('.lzc'), c = [...g.children], o1 = z.querySelector('.lz1'), o2 = z.querySelector('.lz2'), b = getComputedStyle(z, '::before');
+    return { ...box(z), cells: c.length, line: c.filter((i) => op(i, '::before') === 1).length, dot: c.filter((i) => op(i, '::after') === 1).length,
+      shown: op(g) === 1 && getComputedStyle(g).visibility === 'visible', cell: box(c[0]), o1: op(o1) ? box(o1) : null, o2: box(o2), ink: getComputedStyle(o1).backgroundColor,
+      ink2: getComputedStyle(o2).backgroundColor,
+      hatch: b.content !== 'none' ? { img: b.backgroundImage, h: parseFloat(b.height), top: parseFloat(b.top) } : null };
+  };
+  const root = document.documentElement;
+  let badge = document.querySelector('body>nav:not(.sg-faces) .mcnt');
+  if (!badge) { const a = document.querySelector('body>nav:not(.sg-faces) a'); if (a) { badge = document.createElement('span'); badge.className = 'mcnt'; badge.textContent = '3'; a.appendChild(badge); } }
+  return { shown: getComputedStyle(e).display !== 'none', many: e.classList.contains('ls-many'), root: [...root.classList].filter((c) => c.startsWith('ls-')).sort(),
+    own: ['.lsc', '.ls1', '.ls2'].map((s) => getComputedStyle(e.querySelector(s)).display !== 'none'), strip: box(e), lsm: m && box(m), lsms: e.querySelectorAll('.lsm').length,
+    z: m ? [...m.querySelectorAll('.lsz')].map(zone) : [], t: m ? [...m.querySelectorAll('.lzt')].map((i) => ({ ...box(i), ink: getComputedStyle(i).backgroundColor })) : [],
+    odd: m ? [...m.querySelectorAll('*')].filter((i) => i.tagName !== 'I').length : 0,
+    label: e.getAttribute('aria-label'), sec: sec && getComputedStyle(sec).display !== 'none' ? box(sec) : null, vw: innerWidth, vh: innerHeight,
+    badge: badge && getComputedStyle(badge).boxShadow,
+    under: (() => { const r = e.getBoundingClientRect(), u = document.elementFromPoint(r.x + r.width / 4, r.y + 3); return !!u && e.contains(u); })(),
+    pe: m && getComputedStyle(m).pointerEvents, over: localStorage.getItem('wd.fab.over') };
+}, at);
+const moving = (page) => page.evaluate(() => document.getAnimations().filter((a) => a.effect.target.closest && a.effect.target.closest('.loadstrip .lsm')).length);
+const durs = (page) => page.evaluate(() => {
+  const e = document.querySelector('.loadstrip[data-at=top]'), d = (s, p) => getComputedStyle(e.querySelector(s), p).transitionDuration;
+  return [d('.lz1'), d('.lz2'), d('.lzc'), d('.lzc>i', '::before'), d('.lzc>i', '::after')];
+});
+const flag = async (page, list, on) => { await page.evaluate(([k, v]) => k.forEach((c) => (c === 'mine' ? document.documentElement : document.body).classList.toggle(c, v)), [list, on]); await paint2(page); await page.waitForTimeout(450); };
+
+try {
+  { /* 껍데기, 나란히 — 띠를 그리는 것은 값뿐이다(칸은 드로어가 없는 문서) */
+    const S = { load: two(94, 0.4), cell: 'bare' }, w = await open('shell:side', S);
+    const states = { quiet: two(9.8, 0.4), lg: two(9.8, 14.2), tower: two(94, 0.4), held: two(9.8, 0.4), both: two(94, 14.2), part: two(30, 9) };      /* 관제소 PC 는 내려온 뒤 30초 붙든다 — 여유부터 */
+    for (const [k, v] of Object.entries(states)) { await put(w, S, v); out['side:' + k] = await see(w.page); }
+    await put(w, S, two(94, 0.4)); out['side:bot'] = await see(w.page, 'bot');
+    await put(w, S, two(9.8, 0.4, x1)); out['three'] = await see(w.page);
+    await put(w, S, two(9.8, 0.4, x1, pc('p4', 2, 16), pc('p5', 2, 16))); out['five'] = await see(w.page);
+    await put(w, S, { ...load(94), pcs: [{ n: 'lg', s: 1, why: '닿지 않는다', o: [] }] }); out['hatch'] = await see(w.page);
+    await put(w, S, { ...load(94), fail: ['재는 중', '첫 표본 전'], pcs: [pc('lg', 0.4, 8)] }); out['wait'] = await see(w.page);
+    await put(w, S, { ...load(30), lv: 'stop', pcs: [pc('lg', 9, 8, { lv: 'stop' })] }); out['stop'] = await see(w.page);
+    await put(w, S, { ...load(9.8), pcs: [{ n: 'lg', l: 1, c: 8, lv: '', o: [] }] }); out['old'] = await see(w.page);       /* 옛 서버 — `s` 가 없다 */
+    await put(w, S, two(9.8, 0.4)); out['back'] = await see(w.page);
+    out.errs = w.errs; await w.ctx.close(); }
+
+  { /* 겹 */
+    const S = { load: two(9.8, 0.4), cell: 'bare' }, w = await open('shell:lay', S);
+    const states = { quiet: two(9.8, 0.4), lg: two(9.8, 14.2), tower: two(94, 0.4), both: two(94, 14.2) };
+    for (const [k, v] of Object.entries(states)) { await put(w, S, v); out['lay:' + k] = await see(w.page); }
+    await put(w, S, two(94, 0.4, x1)); out['lay:three'] = await see(w.page);
+    await put(w, S, { ...load(94), pcs: [{ n: 'lg', s: 1, why: '닿지 않는다', o: [] }] }); out['lay:hatch'] = await see(w.page);
+    out.errs2 = w.errs; await w.ctx.close(); }
+
+  { /* 관제소 PC 만 */
+    const S = { load: two(9.8, 0.4), cell: 'bare' }, w = await open('shell:one', S);
+    await put(w, S, two(94, 14.2)); out['one'] = await see(w.page); await w.ctx.close(); }
+
+  for (const [k, name, o] of [['move', 'page:side', PHONE], ['reduced', 'page:side', { ...PHONE, reducedMotion: 'reduce' }], ['still', 'page:side0', PHONE]]) { /* 전환 */
+    const S = { load: two(9.8, 0.4) }, w = await open(name, S, o);
+    await drawn(w.page, 9.8); await w.page.waitForTimeout(750);
+    const dur = await durs(w.page);
+    await put(w, S, two(30, 9), 0); const value = await moving(w.page);
+    await w.page.waitForTimeout(750);
+    await put(w, S, two(94, 14.2, x1), 0); const rebuilt = await moving(w.page);          /* 구역 수가 바뀌면 새로 짓고 바로 선다 */
+    await put(w, S, load(9.8), 0); const one = await see(w.page); const gone = await w.page.evaluate(() => document.getAnimations().filter((a) => a.effect.target.closest && a.effect.target.closest('.loadstrip')).length);
+    await put(w, S, two(94, 14.2), 0); const again = await moving(w.page);
+    out['t:' + k] = { dur, value, rebuilt, gone, again, one }; await w.ctx.close(); }
+
+  for (const wd of [390, 820, 1000]) { /* 아래 띠와 조수 단추 */
+    const S = { load: two(94, 14.2) }, w = await open('page:side0', S, { ...PHONE, viewport: { width: wd, height: 844 } });
+    await drawn(w.page, 94); await put(w, S, two(94, 14.2), 100);
+    const r = { up: await see(w.page, 'bot'), top: await see(w.page, 'top') };
+    for (const [k, list] of [['navhide', ['navhide']], ['focus', ['sg-focus']], ['find', ['mine', 'findon', 'findkb']]]) {
+      await flag(w.page, list, true); r[k] = await see(w.page, 'bot'); await flag(w.page, list, false); }
+    await w.page.evaluate(() => { document.querySelector('body>nav:not(.sg-faces):not(.faces)').style.display = 'none'; });
+    await paint2(w.page); await w.page.waitForTimeout(300); r.gone = await see(w.page, 'bot');
+    out['w:' + wd] = r; await w.ctx.close(); }
+
+  for (const [k, px] of [['14', 14], ['24', 24]]) { /* ＋ 판의 자리 글 — 폭 360. web/fabload.js 가 줄을 짓는다 */
+    const S = { load: { ...load(9.8), pcs: [pc('lg', 0.4, 8, { run: 1 }), { n: 'studio-pc', why: '빼 둠 — 다시 켤 때까지', out: 1, o: [] }, { n: 'w3', why: 'PC 에서 닫음', out: 1, o: [] }] } };
+    const w = await open('page:side0', S, { ...PHONE, viewport: { width: 360, height: 780 } });
+    await drawn(w.page, 9.8);
+    await w.page.evaluate((v) => document.querySelector('.fabacts').style.setProperty('--uz', v / 14), px);      /* 판은 틀이라 `--uz:1` 이다 — 판에 직접 실어 높이가 글자를 따르나 본다 */
+    await w.page.click('.fabmain'); await w.page.waitForSelector('.fabld-at'); await w.page.waitForTimeout(600);
+    out['panel:' + k] = await w.page.evaluate(() => [...document.querySelectorAll('.fabload-row')].map((r) => {
+      const box = (e) => { const b = e.getBoundingClientRect(); return { x: b.left, w: b.width, h: b.height, r: b.right }; };
+      const at = r.querySelector('.fabld-at'), bar = r.querySelector('.fabld-bar'), n = r.querySelector('.fabld-v>span:last-child'), name = r.querySelector('.fabld-1>b');
+      const s = at && getComputedStyle(at);
+      return { row: box(r), at: at && { ...box(at), t: at.textContent, ws: s.whiteSpace, ov: s.textOverflow, size: parseFloat(s.fontSize), ink: s.color },
+        bar: getComputedStyle(bar).display, text: getComputedStyle(document.body).color,
+        n: { ...box(n), t: n.textContent, cut: n.scrollWidth > n.clientWidth + 1 }, name: { ...box(name), t: name.textContent, cut: name.scrollWidth > name.clientWidth + 1 } };
+    }));
+    await w.ctx.close(); }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def several(tmp_path_factory):
+    mp = pytest.MonkeyPatch()
+    pages = {"bare": '<!doctype html><meta charset="utf-8"><body class="stage"><p>드로어가 없는 화면</p></body>'}
+    rows = "".join(f'<div style="height:40px">글 {i}</div>' for i in range(60))
+    try:
+        mp.setattr(ui, "_FAB", ui.fab_shell())
+        mp.setattr(ui, "hotkeys_on", lambda: False)
+        for form in ("side", "lay", "one"):
+            ui.set_fab("both", "1", "1", form)
+            pages["shell:" + form] = stageshell.render_shell("/inbox", stamp=("b", "1"))
+        ui.set_fab("both", "1", "1", "side")
+        pages["page:side"] = ui.page("인박스", rows, active="/inbox")
+        ui.set_fab("both", "0", "1", "side")
+        pages["page:side0"] = ui.page("인박스", rows, active="/inbox")
+        pages = {k: inline_assets(v) for k, v in pages.items()}
+    finally:
+        mp.undo()
+    d = tmp_path_factory.mktemp("loadstrip_many")
+    (d / "pages.json").write_text(json.dumps(pages), encoding="utf-8")
+    (d / "run.mjs").write_text((_HEAD + _MANY).replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    p = subprocess.run(["node", str(d / "run.mjs"), str(d / "pages.json"), str(d)], capture_output=True, text=True, timeout=300)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def zones_at(s, m, width, gap=28, left=0):
+    """구역 m 개가 `width` 를 똑같이 나눈다 — 폭 (W − 사이의 합) ÷ m."""
+    w = (width - gap * (m - 1)) / m
+    assert len(s["z"]) == m, s["z"]
+    for k, z in enumerate(sorted(s["z"], key=lambda z: z["x"])):
+        assert near(z["x"], left + k * (w + gap)) and near(z["w"], w), (k, z["x"], z["w"], w)
+    return w
+
+
+def by_x(s):
+    return sorted(s["z"], key=lambda z: z["x"])
+
+
+@needs_browser
+def test_two_pcs_stand_side_by_side(several):
+    s = several["side:tower"]
+    assert several["errs"] == [] and s["many"] and s["own"] == [False, False, False] and s["lsms"] == 1 and s["odd"] == 0
+    assert (s["strip"]["h"], s["lsm"]["h"], s["lsm"]["w"]) == (6, 6, 390)
+    w = zones_at(s, 2, 390)
+    assert near(w, 181) and [z["cells"] for z in s["z"]] == [4, 4]
+    t, = s["t"]                                  # 구역 사이 28px 의 가운데에 2x6px 금
+    assert near(t["x"], 194) and (t["w"], t["h"], t["y"]) == (2, 6, 0)
+    assert t["ink"] != s["z"][0]["ink"]
+    assert s["label"] == "타워 부하 94.0, 24코어, 주의, 작업 70개쯤이 기다린다. lg 부하 0.4, 8코어"
+
+
+@needs_browser
+@pytest.mark.parametrize("state,lg,tower", [("tower", 0.4, 94), ("lg", 14.2, 9.8), ("quiet", 0.4, 9.8), ("both", 14.2, 94), ("part", 9, 30)])
+def test_four_states_side_by_side(several, state, lg, tower):
+    s = several["side:" + state]
+    for z, l, c in zip(by_x(s), (lg, tower), (8, 24)):      # 관제소 PC 는 오른쪽 끝
+        if l > c:
+            n = max(1, min(4, -int(-(l - c) * 4 // c)))
+            assert z["o1"] and (z["o1"]["y"], z["o1"]["h"]) == (0, 4) and near(z["o1"]["w"], z["w"]) and not z["shown"], z
+            assert (z["o2"]["y"], z["o2"]["h"]) == (3, 3) and near(z["o2"]["w"], z["w"] if n >= 4 else (z["w"] + 12) * n / 4 - 12), z
+        else:
+            k = max(1, -int(-l * 4 // c))
+            assert z["o1"] is None and z["shown"] and (z["line"], z["dot"]) == (k, 4 - k) and z["o2"]["w"] == 0, z
+            assert (z["cell"]["y"], z["cell"]["h"]) == (0, 2)
+
+
+@needs_browser
+def test_only_the_console_pc_is_held_after_it_comes_down(several):
+    lg, tower = by_x(several["side:held"])
+    assert tower["o1"] and tower["o2"]["w"] == 0 and lg["o1"] is None and lg["shown"]
+
+
+@needs_browser
+def test_three_and_five_pcs_divide_the_width(several):
+    s = several["three"]
+    assert near(zones_at(s, 3, 390), 334 / 3) and [z["cells"] for z in s["z"]] == [4, 4, 4]
+    assert [round(t["x"]) for t in s["t"]] == [124, 264]
+    s = several["five"]
+    zones_at(s, 5, 390)
+    assert [z["cells"] for z in s["z"]] == [2] * 5 and len(s["t"]) == 4
+
+
+@needs_browser
+def test_a_pc_that_cannot_be_read_is_hatched_not_empty(several):
+    lg, tower = by_x(several["hatch"])
+    assert "repeating-linear-gradient(135deg" in lg["hatch"]["img"] and (lg["hatch"]["top"], lg["hatch"]["h"]) == (0, 6)
+    assert not lg["shown"] and lg["o1"] is None and lg["o2"]["w"] == 0
+    assert tower["hatch"] is None and tower["o1"]
+
+
+@needs_browser
+def test_measuring_is_dots_only(several):
+    lg, tower = by_x(several["wait"])
+    assert (tower["line"], tower["dot"]) == (0, 4) and tower["hatch"] is None and tower["o1"] is None and tower["shown"]
+    assert (lg["line"], lg["dot"]) == (1, 3)
+
+
+@needs_browser
+def test_danger_colours_both_lines(several):
+    plain, stop = by_x(several["side:both"]), by_x(several["stop"])
+    for p, s in zip(plain, stop):
+        assert s["ink"] == s["ink2"] != p["ink"] == p["ink2"]
+
+
+@needs_browser
+def test_one_pc_keeps_the_strip_of_before(several):
+    for k in ("old", "one"):
+        s = several[k]
+        assert not s["many"] and s["lsms"] == 0 and s["own"] == [True, True, True], (k, s)
+        assert s["root"] == ["ls-bot", "ls-top"]
+    assert several["one"]["label"] == "타워 부하 94.0, 24코어, 주의, 작업 70개쯤이 기다린다"
+    assert several["back"]["many"] and several["back"]["lsms"] == 1 and several["back"]["root"] == ["ls-bot", "ls-top"]
+
+
+@needs_browser
+@pytest.mark.parametrize("state,tower,lg", [("quiet", (0, 2), (4, 2)), ("tower", (0, 3), (4, 2)), ("lg", (0, 2), (3, 3)), ("both", (0, 2.5), (3.5, 2.5))])
+def test_two_pcs_in_layers(several, state, tower, lg):
+    """겹 — 위 겹이 관제소 PC, 아래 겹이 lg. 둘 다 폭을 다 쓰고 여덟 칸이다. (y, 두께)."""
+    s = several["lay:" + state]
+    assert several["errs2"] == [] and s["many"] and s["own"] == [False] * 3 and s["t"] == []
+    top, low = s["z"]
+    for z, (y, h) in ((top, tower), (low, lg)):
+        assert z["cells"] == 8 and near(z["w"], 390) and z["x"] == 0
+        line = z["o1"] or z["cell"]
+        assert near(line["y"], y, 0.3) and near(line["h"], h, 0.3), (state, line)
+        assert z["o2"]["w"] == 0
+
+
+@needs_browser
+def test_layers_with_three_pcs_and_a_hatched_layer(several):
+    s = several["lay:three"]
+    top, lg, other = s["z"]
+    assert near(top["w"], 390) and near(lg["w"], 181) and near(other["x"], 209) and [z["cells"] for z in s["z"]] == [8, 4, 4]
+    t, = s["t"]
+    assert near(t["x"], 194) and (t["y"], t["h"]) == (3.5, 2.5)
+    low = several["lay:hatch"]["z"][1]
+    assert (low["hatch"]["top"], low["hatch"]["h"]) == (4, 2) and not low["shown"]
+
+
+@needs_browser
+def test_the_strip_of_several_takes_no_press(several):
+    for k in ("side:tower", "three", "lay:both", "hatch"):
+        assert several[k]["pe"] == "none" and several[k]["under"] is False
+
+
+@needs_browser
+def test_value_changes_move_and_a_new_shape_does_not(several):
+    m = several["t:move"]
+    assert set(",".join(m["dur"]).replace(" ", "").split(",")) == {"0.6s"} and m["value"] > 0
+    assert m["rebuilt"] == 0 and m["gone"] == 0 and m["again"] == 0
+    assert m["one"]["lsms"] == 0 and m["one"]["own"] == [True] * 3
+    for k in ("reduced", "still"):
+        r = several["t:" + k]
+        assert set(",".join(r["dur"]).replace(" ", "").split(",")) == {"0s"} and r["value"] == 0, (k, r)
+
+
+@needs_browser
+@pytest.mark.parametrize("width", [390, 820, 1000])
+def test_the_bottom_strip_of_several_ends_before_the_assistant_button(several, width):
+    w = several[f"w:{width}"]
+    s = w["up"]
+    assert s["many"] and s["sec"] and near(s["strip"]["w"], min(width, 820))
+    assert near(s["lsm"]["w"], s["strip"]["w"] - 64) and near(s["lsm"]["x"], s["strip"]["x"])
+    zones_at(s, 2, s["strip"]["w"] - 64, left=s["strip"]["x"])
+    assert max(z["r"] for z in s["z"]) <= s["sec"]["x"], (s["z"], s["sec"])
+    assert near(w["top"]["lsm"]["w"], w["top"]["strip"]["w"])
+    for k in ("navhide", "focus", "find", "gone"):
+        assert near(w[k]["lsm"]["w"], w[k]["strip"]["w"]), (k, w[k]["lsm"], w[k]["strip"])
+
+
+@needs_browser
+def test_the_badge_keeps_its_ring_over_the_zones(several):
+    assert "0px 0px 0px 2px" in several["w:390"]["up"]["badge"]
+
+
+@needs_browser
+def test_the_shell_of_several_never_writes_the_breath_memory(several):
+    assert several["side:both"]["over"] is None
+
+
+@needs_browser
+@pytest.mark.parametrize("uz", [14, 24])
+def test_the_place_line_of_the_panel_and_a_taken_out_row(several, uz):
+    rows = several[f"panel:{uz}"]
+    assert len(rows) == 4
+    assert [r["at"] is not None for r in rows] == [True, True, False, False]        # 빼 둔 PC 는 띠에 안 서 자리 글도 없다
+    for r in rows[:2]:
+        at = r["at"]
+        assert at and at["ws"] == "nowrap" and at["ov"] == "ellipsis" and near(at["h"], 18 * uz / 14, 0.2) and near(at["size"], 12 * uz / 14, 0.1), (r["name"], at)
+        assert at["ink"] == r["text"] and at["r"] <= r["row"]["r"]
+    assert [r["bar"] for r in rows[2:]] == ["none", "none"] and rows[0]["bar"] != "none"
+    for r, why in zip(rows[2:], ("빼 둠 — 다시 켤 때까지", "PC 에서 닫음")):
+        assert r["n"]["t"] == why and not r["n"]["cut"] and r["n"]["r"] <= r["row"]["r"], r["n"]

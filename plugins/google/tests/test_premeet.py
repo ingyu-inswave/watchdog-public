@@ -31,8 +31,9 @@ class Notes:
     def __init__(self):
         self.rows, self.asked = [], []
 
-    def add(self, mid, at, title, *items, ready=True, left=0):
-        self.rows.append(({"id": mid, "at": at, "title": title, "text": title, "who": "배 과장", "ready": ready},
+    def add(self, mid, at, title, *items, ready=True, left=0, parts=()):
+        self.rows.append(({"id": mid, "at": at, "title": title, "text": title, "who": "배 과장", "ready": ready,
+                           "parts": list(parts)},
                           {"id": mid, "at": at, "title": title, "who": "배 과장", "topic": "단말 교체", "decisions": ["첫째 주에 한다"],
                            "items": list(items), "left": left}))
 
@@ -447,6 +448,14 @@ def test_open_from_all_meetings_unknown_from_last_only(conn, notes):
 
 # ── 열린 이슈 ──────────────────────────────────────────────────────────
 
+def test_an_issue_made_from_a_part_is_still_the_customers(conn, notes):
+    part, inner = _issue(conn, "검수 기준", source="meeting:p1#2"), _issue(conn, "수량표", source="meeting:j2#1")
+    _issue(conn, "딴 회의록", source="meeting:p9#1")
+    notes.add("j1", "2026-12-18T10:00", "가온물산 통화", parts=["p1", "p2", "j2"])
+    premeet.make(conn, _ev(), NOW)
+    assert {i["id"] for i in premeet.view(conn, "ev1", NOW)["issues"]} == {part, inner}
+
+
 def test_issue_sources(conn, notes):
     pid = tracker.project_create(conn, "gaon", "가온물산 구축")
     titled = _issue(conn, "가온물산 수량표")
@@ -673,6 +682,17 @@ def test_fix_remembers_where_the_meeting_was(conn, notes):
     premeet.fix(conn, "ev1", "event", "ev1", str(_cid(conn, "새론식품")))
     with pytest.raises(ValueError, match="그새 고객이 바뀌었다"):
         premeet.fix(conn, "ev1", "meeting", "m1", "0")
+
+
+def test_notes_inside_a_joined_one_are_not_listed_beside_it(conn, notes):
+    """나뉜 회의록 둘을 뺀 채 합치면 합친 것도 빠진다(`customer.inherit`) — 목록에는 합친 것 한 줄만 선다."""
+    cid = _cid(conn)
+    for mid in ("m1", "m2", "j", "m3"):
+        customer.fix(conn, "meeting", mid, 0, "가온물산 통화", cid)
+    notes.add("j", "2026-12-18T10:00", "가온물산 통화", parts=("m1", "m2"))
+    notes.add("m3", "2026-12-19T10:00", "가온물산 통화")
+    dropped = next(c["dropped"] for c in premeet.names(conn) if c["id"] == cid)
+    assert sorted(d["key"] for d in dropped) == ["j", "m3"]
 
 
 @pytest.mark.parametrize("kind,key,to", [("event", "ev1", "999"), ("event", "ev1", "-1"), ("event", "ev1", "가온"), ("event", "", "0"),

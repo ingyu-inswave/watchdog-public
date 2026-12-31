@@ -357,3 +357,33 @@ def test_timers_name_the_console_pc_only_beside_other_pcs(monkeypatch, far, own)
     bundle = batch._tm_bundle([cell], lambda c: "", {})
     assert f"<span>{own}systemd 타이머 1개</span>" in bundle and f"<b>{own}systemd 타이머 1</b>" in bundle
     assert f"<b>{own}systemd 타이머 6</b> — 아직" in batch._tm_unread_line(6)
+
+
+# ── 백업의 실패 꼬리(이슈 #20872) ─────────────────────────────────────
+
+def test_backup_failure_tail_says_whether_the_snapshot_was_taken():
+    c = _cell("관제소 상태 백업", "user", "fail", last="fail", result="timeout", status="15", says="스냅샷은 떴다")
+    assert "지금도 실패</span> · 스냅샷은 떴다 · 시간 넘김 · 종료 코드 15" in batch._tm_tail(c)
+    c.pop("says")
+    assert "지금도 실패</span> · 시간 넘김" in batch._tm_tail(c)
+
+
+def test_refresh_asks_the_backup_only_when_it_failed(monkeypatch, tmp_path):
+    import state_backup
+    asked = []
+    monkeypatch.setattr(state_backup, "run_word", lambda at: asked.append(at) or "스냅샷은 떴다")
+
+    def show(result):
+        def run(argv, _t):
+            if "show" not in argv:
+                return 0, "[]", ""
+            return 0, "\n\n".join(
+                f"Id={u}\nLoadState=loaded\nActiveState={'active' if u.endswith('timer') else 'inactive'}\nUnitFileState=enabled\n"
+                f"Result={result if u == timers._un('backup-state', 'service') else 'success'}\nExecMainStatus=0\n"
+                "ExecMainStartTimestamp=Thu 2026-12-31 04:00:00 KST" for u in argv if u.endswith((".timer", ".service"))), ""
+        return run
+    p = str(tmp_path / "c.json")
+    assert "says" not in timers.refresh(path=p, run=show("success"))["units"]["backup-state"] and asked == []
+    units = timers.refresh(path=p, run=show("timeout"))["units"]
+    assert units["backup-state"]["says"] == "스냅샷은 떴다" and asked == [_ep("2026-12-31 04:00")]
+    assert [u for u, c in units.items() if "says" in c] == ["backup-state"]

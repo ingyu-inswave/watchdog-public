@@ -469,3 +469,17 @@ def test_checks_without_result_is_empty_and_defaults_to_now(monkeypatch):
     assert [c["ok"] for c in selfcheck.checks()] == [False, False]
     _write_core(now, _CORE_OK)
     assert selfcheck.checks() == _CORE_OK
+
+
+def test_a_failed_backup_says_whether_the_snapshot_was_taken(monkeypatch):
+    """실패는 다 같은 빨강이라 스냅샷을 못 뜬 밤과 떠 놓고 진 밤이 안 갈렸다(이슈 #20872). 성한 회차는 묻지 않는다."""
+    import timers
+    monkeypatch.setattr(timers, "start_at", lambda unit: 100.0)
+    monkeypatch.setattr(state_backup, "run_word", lambda at: f"스냅샷은 떴다@{at:.0f}")
+    bad = {"active_state": "failed", "result": "timeout", "exit_status": 15}
+    word = selfcheck._backup_run_word(bad)
+    assert word == "스냅샷은 떴다@100"
+    r = selfcheck.check_backup_state(bad, {"active_state": "active"}, {"at": 0}, now=60, max_age_sec=3600, run_word=word)
+    assert not r["ok"] and "종료코드 15) — 스냅샷은 떴다@100" in r["detail"]
+    assert selfcheck._backup_run_word({"active_state": "inactive", "result": "success", "exit_status": 0}) == ""
+    assert selfcheck._backup_run_word(None) == ""

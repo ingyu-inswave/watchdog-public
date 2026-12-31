@@ -41,8 +41,9 @@ k 는 어디서나 이슈 번호다. 없음은 -1 이다.
        선 250개나 점 500개쯤마다 yield 하면 움직이는 동안 조각내 그린다(한 장이 다 되면 바꿔 끼운다).
   over 는 화면 크기의 얇은 판. 움직이는 매 프레임 다시 그리니 가벼운 것만. 안 주면 판이 없다.
        그릴 것이 없으면 false(판을 치운다), 스스로 움직이는 동안은 true(다음 프레임에 또 부른다)를 돌려준다.
-  S.repaint() 그림이 바뀜 · S.repaintOver() 고름만 바뀜 · S.setBounds(b) · S.jump([x,y,k]|{x,y,k}) 바로
+  S.repaint() 그림이 바뀜 · S.repaintOver() 고름만 바뀜 · S.setBounds(b) · S.jump([x,y,k]|{x,y,k}, 울타리 없이) 바로
   S.fly({x,y,k},ms) 가려지지 않은 곳의 가운데로 · S.reveal([x,y],여백,ms) 가려졌을 때만 조금 · S.fit(bounds,pad,ms)
+  S.opt.min 가장 먼 배율은 나중에 바꿔도 된다(다음에 옮길 때부터 먹는다)
   S.zoomBy(배,px,py) · S.panBy(dx,dy) · S.insets{l,t,r,b} · S.setInsets(o) · S.cam{x,y,k} · S.w S.h · S.fitK 전체 맞춤 배율
   S.toWorld(px,py) · S.toScreen(wx,wy) · S.view() 지금 카메라의 v · S.isMoving() · S.stats · S.destroy()
   S.measure() 전체 한 장을 따로 그려 잰다 -> {js, all(래스터까지), units(조각 수), px} — 시간은 ms
@@ -53,6 +54,11 @@ k 는 어디서나 이슈 번호다. 없음은 -1 이다.
   두 손가락이 관제소 글자 크기를 안 바꾸는 것은 `web/view.js` 의 `OWN` 이 `.gk-stage` 를 빼 두어서다.
 
 그리는 손
+  GK.lines(ctx,v,[[a,b],…],pos,{color,width,ok}) 선 — 색 T.line, 굵기 1px 가 기본. ok([a,b]) 가 거짓이면 안 긋는다
+  GK.dots(ctx,v,ks,pos,{r,t|fill,line,lineWidth}) 점 — r(k) 는 반지름(화면 px, 0 이하면 안 찍는다). 색은 t(k) 0~1 의 GK.ramp 나 fill(k) 가 준 색,
+       line 은 테두리 색(T.rim), lineWidth 는 테두리 굵기(1, 0 이면 없음)
+       둘은 function* 라 draw 안에서 `yield*` 로 부른다. 부른 한 번 안에서 선 250개, 점 500개마다 yield 한다. pos 는 아래 「자리 찾기」의 자리표이고
+       자리 없는 번호와 v.box 밖은 건너뛴다. 투명도(ctx.globalAlpha)는 부르는 쪽이 건다. 따로 만든 캔버스에도 그린다 — ctx 에 v.dpr 배율을 걸고 v 를 준다
   GK.live(ctx,px,py,r,진행중인가,{halo,width}) 안 끝난 점(화면 px) · GK.ring(ctx,v,[x,y],r,{color,width}) 둘레 테(세계 자리)
   GK.glyph(ctx,이름,px,py,크기,색) 아이콘 한 개를 가운데에. 글꼴이 아직이면 안 그리고 false · GK.font(크기,굵기) ctx.font 에 넣을 글
   GK.uz() 보기 설정의 글자 크기 배율. 캔버스의 글자 크기와 줄 높이에는 부르는 쪽이 곱한다(font·glyph 는 곱하지 않는다)
@@ -65,8 +71,8 @@ k 는 어디서나 이슈 번호다. 없음은 -1 이다.
     within 은 네모 안(가장자리 포함)의 번호들. 차례는 정해져 있지 않다
   GK.step(k,'left'|'right'|'up'|'down',pos,ks) -> 화살표 쪽에 놓인 다음 번호, 없으면 -1. 그쪽으로 곧게 놓인 점이 비스듬한 가까운 점보다 먼저다. 한 자리에 겹친 점은 하나에만 닿으니 화면이 점을 겹치지 않게 놓는다
 
-색 — GK.theme() -> 풀린 색 {live,liveInk,done,dark,bg,surface,surface2,text,muted,border,controlBorder,accent,accentInk,ok,okBg,warn,warnBg,danger,dangerBg,bar,markBg,selBg,rim}
-  관제소 토큰을 읽는다. 이 바탕만의 색은 graphkit.css 의 --gk-live(안 끝난 점과 줄)·--gk-live-ink(그 글자)·--gk-done 셋이다. rim 은 점 테두리다
+색 — GK.theme() -> 풀린 색 {live,liveInk,done,dark,bg,surface,surface2,text,muted,border,controlBorder,accent,accentInk,ok,okBg,warn,warnBg,danger,dangerBg,bar,markBg,selBg,rim,line,strong}
+  관제소 토큰을 읽는다. 이 바탕만의 색은 graphkit.css 의 --gk-live(안 끝난 점과 줄)·--gk-live-ink(그 글자)·--gk-done 셋이다. rim 은 점 테두리, line 은 비치는 선, strong 은 그 위에 긋는 진한 선이다
   GK.ramp(0~1) 끝난 점의 색 — 1 에 가까울수록 밝다(이웃이 많다)
   GK.onTheme(fn(T)) 색·글자 크기·글꼴이 바뀌면 부른다(되돌림은 떼는 함수). 무대는 스스로 다시 그리니 화면은 글자 폭과 배치만 다시 잰다
                     글꼴 파일이 늦게 실린 때는 안 부른다(무대가 다시 그리기만 한다)
@@ -82,13 +88,14 @@ k 는 어디서나 이슈 번호다. 없음은 -1 이다.
   at 을 주면 가려진 점을 보이는 곳으로 옮긴다. far 면 가운데로 난다(배율 k). onPick(번호) 을 주면 「어디서 나왔나」를 눌러 그 이슈로 옮긴다
   「이슈 열기」는 GK.href(번호) · stay 는 아래 「화면의 층」과 같다. 떠 있는 카드를 다시 불러도 처음 준 것이 남는다
 
-화면의 층 — GK.layer({onClose, stay, el}) -> {open(), close(), isOpen()}. 카드 밑에 뜨는 화면의 것(벌린 하루, 편 목록)을 카드와 한 더미에 얹는다
+화면의 층 — GK.layer({onClose, stay, el, level}) -> {open(), close(), isOpen()}. 카드 밑에 뜨는 화면의 것(벌린 하루, 편 목록)을 카드와 한 더미에 얹는다
   const day = GK.layer({stay: true, onClose(){ GK.state.set({d: null}); fold(); }});        // 한 번 만들어 둔다
   function openDay(d){ day.open(); GK.state.set({d}); unfold(d); }                         // 다른 날로 갈아도 이대로다. 이미 열렸으면 기록 칸은 안 는다
   const s0 = GK.state.get(); if (s0.d) openDay(s0.d); if (s0.i) pick(+s0.i);               // 주소대로 되살린다
   그리기와 값은 화면 몫이다. onClose 는 무엇으로 닫혔든(뒤로, Esc, GK.leave, close()) 한 번 불리고, 거기서 제 값을 주소에서 지운다
+  level(0~9) 은 층끼리의 차례다. 큰 것이 늘 위에 놓인다 — 큰 층이 떠 있을 때 작은 층을 열면 그 밑에 들어간다. 안 주면 0이고, 같으면 나중에 연 것이 위다
   close() 는 위에 뜬 카드와 찾기 칸부터 닫는다. 카드가 떠 있을 때 열어도 층은 카드 밑에 놓인다(카드는 그대로다)
-  el 은 층의 요소(목록)다. 닫힐 때 초점이 그 안에 있었으면 연 자리로 돌려준다
+  el 은 층의 요소(목록)다. 닫힐 때 초점이 그 안에 있었으면 연 자리로 돌려준다. el 이 없는 층은 초점을 안 옮긴다(가진 적이 없다)
   stay 를 켜면 폰에서 링크를 눌러 떠나도 닫지 않는다 — 돌아왔을 때 주소대로 다시 여는 화면이 켠다(카드와 층에 함께). 안 켜면 떠나는 누름이
        층을 닫고 주소의 값도 지워, 돌아온 화면에 고른 것이 없다
   되살리기는 쪽이 실리는 동안(pageshow 전에) 한다. 그래야 새로 고침 전에 쌓인 기록 칸을 물려받는다. 늦으면 바탕이 그 칸을 걷고 다시 쌓는다
@@ -115,8 +122,8 @@ k 는 어디서나 이슈 번호다. 없음은 -1 이다.
 
 그 밖 — GK.phone() · GK.side() 카드가 옆에 서나(데스크톱과 눕힌 폰) · GK.reduced() · GK.el(태그,속성,…자식) · GK.icon(이름)
 
-아직 안 옮긴 것 — lines·dots(미리 그린 점 한 장)·labels·inLabels·regions·keys 와 전체 제목 찾기는 이슈 #20806 의 시안 sian/kit/graphkit.js 에
-있다. 처음 쓰는 판이 함께 옮긴다. */
+아직 안 옮긴 것 — labels·inLabels·regions·keys 와 전체 제목 찾기는 이슈 #20806 의 시안 sian/kit/graphkit.js 에 있다. 처음 쓰는 판이
+함께 옮긴다. */
 (() => {
 'use strict';
 const W = window, D = document, ROOT = D.documentElement, GK = W.GK = {}, FEEL = W.esqFeel, K = FEEL.K;
@@ -131,8 +138,11 @@ GK.side = () => !GK.phone() || lyingQuery.matches;
 GK.reduced = () => FEEL.still();
 GK.href = n => /*app*/'/issues/' + n;
 
-/* cubic-bezier(0.2,0,0,1) — CSS `--ease-std` 와 같은 곡선 */
+/* cubic-bezier(0.2,0,0,1) — CSS `--ease-std` 와 같은 곡선. 양 끝은 셈하지 않고 0과 1을 낸다 — 이분법의 답은 1에 조금 못 미쳐
+   「1보다 작으면 아직 움직인다」를 보는 쪽이 영영 안 멎는다 */
 GK.ease = x => {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
   const bezier = (t, p, q) => 3 * (1 - t) * (1 - t) * t * p + 3 * (1 - t) * t * t * q + t * t * t;
   let lo = 0, hi = 1, t = x;
   for (let i = 0; i < 18; i++) {
@@ -265,6 +275,9 @@ const RAMP = {
   dark: [[0, '#4a7da6'], [.18, '#5b98c8'], [.42, '#86b9e0'], [.7, '#bfdcf2'], [1, '#ffffff']],
 };
 const RIM = {light: '#12283b', dark: '#0a0d11'};
+/* 선의 색 — 비치게 두어 겹친 곳이 짙어진다. 테마의 강조색과는 따로다(끝난 점의 파랑 계열) */
+const LINE = {light: 'rgba(38,112,168,.17)', dark: 'rgba(104,170,222,.17)'};
+const STRONG = {light: 'rgba(16,38,58,.72)', dark: 'rgba(206,228,246,.62)'};
 const themeFns = new Set(), stages = new Set();
 let look = null, probe = null;   /* look = {T, ramp, uz, family, sign} — 뿌리 속성이 바뀌면 버린다 */
 
@@ -326,7 +339,10 @@ function readLook() {
   for (const name of TOKENS) T[name.replace(/^gk-/, '').replace(/-(\w)/g, (_, c) => c.toUpperCase())] = plainColor(styles, name);
   const ground = parseColor(T.bg) || [255, 255, 255];
   T.dark = ground[1] < 128;
-  T.rim = RIM[T.dark ? 'dark' : 'light'];
+  const scheme = T.dark ? 'dark' : 'light';
+  T.rim = RIM[scheme];
+  T.line = LINE[scheme];
+  T.strong = STRONG[scheme];
   const uz = parseFloat(styles.getPropertyValue('--uz')) || 1, family = getComputedStyle(D.body).fontFamily;
   return {T, uz, family, ramp: rampTable(T.dark, ground), sign: JSON.stringify([T, uz, family])};
 }
@@ -348,6 +364,104 @@ new MutationObserver(relook).observe(ROOT, {attributes: true, attributeFilter: [
 
 /* ── 그리는 손 ────────────────────────────────────────────────────── */
 const circle = (ctx, x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); };
+const LINE_BATCH = 250, DOT_BATCH = 500;
+/* 선은 하나씩 긋는다 — 한 경로로 묶으면 겹친 곳이 안 짙어지고 래스터도 느리다 */
+GK.lines = function* (ctx, v, pairs, pos, o = {}) {
+  const {kx, ky, ox, oy, box} = v;
+  ctx.strokeStyle = o.color || v.T.line;
+  ctx.lineWidth = o.width || 1;
+  let drawn = 0;
+  for (const pair of pairs) {
+    const a = pos[pair[0]], b = pos[pair[1]];
+    if (!a || !b || (o.ok && !o.ok(pair))) continue;
+    /* 두 끝이 같은 바깥쪽이면 그림에 안 닿는다 */
+    if ((a[0] < box.x0 && b[0] < box.x0) || (a[0] > box.x1 && b[0] > box.x1) || (a[1] < box.y0 && b[1] < box.y0) || (a[1] > box.y1 && b[1] > box.y1)) continue;
+    ctx.beginPath();
+    ctx.moveTo(a[0] * kx + ox, a[1] * ky + oy);
+    ctx.lineTo(b[0] * kx + ox, b[1] * ky + oy);
+    ctx.stroke();
+    if (++drawn % LINE_BATCH === 0) yield;
+  }
+};
+
+/* 점은 한 장에 미리 그려 둔 것을 찍는다. 장은 하나뿐이고 다 차면 비우고 다시 채운다 — 확대를 거듭해도 늘지 않는다 */
+const SHEET = 1024;
+const STAMP_MAX = 40;   /* 반지름이 기기 px 로 이보다 큰 점은 드물고 장을 많이 먹으니 바로 그린다 */
+const sheet = {c: null, ctx: null, at: new Map(), x: 0, y: 0, row: 0};
+function emptySheet() {
+  if (!sheet.c) return;
+  sheet.ctx.clearRect(0, 0, SHEET, SHEET);
+  sheet.at.clear();
+  sheet.x = sheet.y = sheet.row = 0;
+}
+GK.onTheme(emptySheet);   /* 옛 색의 점은 다시 쓸 일이 없다 */
+/* 장 위의 점 하나 [x, y, 한 변](기기 px). size 는 지름을 기기 px 로 반올림한 크기 칸이다 */
+function stamp(fill, rim, lineWidth, size, dpr) {
+  const key = `${dpr}|${fill}|${rim}|${lineWidth}|${size}`, made = sheet.at.get(key);
+  if (made) return made;
+  if (!sheet.c) {
+    sheet.c = D.createElement('canvas');
+    sheet.c.width = sheet.c.height = SHEET;
+    sheet.ctx = sheet.c.getContext('2d');
+    sheet.c.addEventListener('contextrestored', emptySheet);   /* 되찾은 장은 비어 있다 */
+  }
+  const r = size / 2, lw = Math.min(lineWidth * dpr, r * .4);   /* 작은 점은 테두리가 속을 먹지 않게 가늘게 */
+  const side = Math.ceil(size + lw + 2);
+  if (sheet.x + side > SHEET) {
+    sheet.x = 0;
+    sheet.y += sheet.row;
+    sheet.row = 0;
+  }
+  if (sheet.y + side > SHEET) emptySheet();
+  const ctx = sheet.ctx, s = [sheet.x, sheet.y, side];
+  circle(ctx, s[0] + side / 2, s[1] + side / 2, r);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (lw) {
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = lw;
+    ctx.stroke();
+  }
+  sheet.at.set(key, s);
+  sheet.x += side;
+  sheet.row = Math.max(sheet.row, side);
+  return s;
+}
+GK.dots = function* (ctx, v, ks, pos, o) {
+  const {kx, ky, ox, oy, box, dpr} = v, rim = o.line || v.T.rim, lineWidth = o.lineWidth ?? 1;
+  const fill = o.fill || (k => GK.ramp(o.t ? o.t(k) : 0));
+  const seen = [];   /* [x, y, r, 색] 화면 px */
+  for (const k of ks) {
+    const p = pos[k];
+    if (!p) continue;
+    const r = o.r(k), mx = (r + 2) / kx, my = (r + 2) / ky;
+    if (!(r > 0) || p[0] < box.x0 - mx || p[0] > box.x1 + mx || p[1] < box.y0 - my || p[1] > box.y1 + my) continue;
+    seen.push([p[0] * kx + ox, p[1] * ky + oy, r, fill(k)]);
+  }
+  const small = r => r * dpr <= STAMP_MAX;
+  const stampOf = (r, color) => stamp(color, rim, lineWidth, Math.max(1, Math.round(r * dpr * 2)), dpr);
+  for (let from = 0; from < seen.length; from += DOT_BATCH) {
+    if (from) yield;
+    const part = seen.slice(from, from + DOT_BATCH);
+    /* 찍는 사이에 장을 고치면 브라우저가 장을 통째로 베낀다 — 이 묶음이 쓸 점을 먼저 다 만든다 */
+    for (const [, , r, color] of part) if (small(r)) stampOf(r, color);
+    for (const [x, y, r, color] of part) {
+      if (small(r)) {
+        const [sx, sy, side] = stampOf(r, color), e = side / dpr;   /* 만드는 동안 장이 비워졌으면 여기서 다시 만든다 */
+        ctx.drawImage(sheet.c, sx, sy, side, side, x - e / 2, y - e / 2, e, e);
+        continue;
+      }
+      circle(ctx, x, y, r);
+      ctx.fillStyle = color;
+      ctx.fill();
+      if (lineWidth) {
+        ctx.strokeStyle = rim;
+        ctx.lineWidth = lineWidth;
+        ctx.stroke();
+      }
+    }
+  }
+};
 /* 안 끝난 이슈의 점 — 진행은 찬 점, 열림과 보류는 빈 점, 셋 다 옅은 무리 하나 */
 GK.live = (ctx, x, y, r, doing, o = {}) => {
   const T = GK.theme(), alpha = ctx.globalAlpha;
@@ -511,9 +625,11 @@ GK.Stage = (host, opt) => {
     return was;
   };
   const isMoving = S.isMoving = () => !!(anim || glide || fling || (gest && gest.live)) || performance.now() - changedAt < 90;
+  /* 눈에 안 띄는 만큼의 차이 — 화면 반 px, 배율 0.1% */
+  const barely = to => Math.abs(to.x - cam.x) * cam.k <= .5 && Math.abs(to.y - cam.y) * cam.k <= .5 && Math.abs(to.k / cam.k - 1) <= .001;
   const settle = () => {
     const k = limitK(cam.k), f = fence({x: cam.x, y: cam.y, k});
-    if (Math.abs(f.x - cam.x) * cam.k > .5 || Math.abs(f.y - cam.y) * cam.k > .5 || Math.abs(k / cam.k - 1) > .001) go(f, K.gkMove, true);
+    if (!barely(f)) go(f, K.gkMove, true);
   };
   /* 가까운 곳 — 배율과 자리가 함께 매끄럽게 변하도록 화면 px 로 섞는다 */
   const nearPath = (a, to) => t => {
@@ -536,7 +652,8 @@ GK.Stage = (host, opt) => {
   function go(target, time, straight) {
     stop();
     const to = {x: target.x, y: target.y, k: target.k ?? cam.k};
-    if (!ready || GK.reduced() || time <= 0) {
+    /* 갈 데가 여기면 비행을 안 세운다 — 카메라가 안 바뀌면 onRest 가 안 오는데 그동안 isMoving 만 참이 된다 */
+    if (!ready || GK.reduced() || time <= 0 || barely(to)) {
       put(to.x, to.y, to.k);
       wake();
       return;
@@ -551,7 +668,8 @@ GK.Stage = (host, opt) => {
     anim = {from: performance.now(), ms: length, at, to};
     wake();
   }
-  S.jump = c => {
+  /* free — 울타리로 당기지 않는다. 덮인 몫(insets)이 바뀌기 전에 서 있던 자리를 그대로 되살릴 때다 */
+  S.jump = (c, free) => {
     stop();
     const [x, y, k] = (Array.isArray(c) ? c : [c.x, c.y, c.k]).map(Number);
     if (!isFinite(x + y + k)) return;
@@ -559,7 +677,7 @@ GK.Stage = (host, opt) => {
       early = [x, y, k];
       return;
     }
-    putFenced({x, y, k: limitK(k)});
+    if (free) put(x, y, limitK(k)); else putFenced({x, y, k: limitK(k)});
     wake();
   };
   S.fly = (t, time = K.gkMove) => {
@@ -1096,7 +1214,7 @@ const stateIcon = state => (STATE_ICON[state] || STATE_ICON.open)();
 const stateBadge = (state, ...more) => el('span', {class: 'gk-st', 'data-s': state, title: G.words[state] || state}, stateIcon(state), ...more);
 
 /* ── 뜬 것 — 화면의 층, 카드, 찾기 칸이 뒤로 한 번, Esc 한 번에 하나씩 닫힌다 ── */
-const LAYER = 0, CARD = 1, FINDER = 2;
+const LAYER = 0, CARD = 10, FINDER = 20;   /* 1~9 는 화면이 제 층끼리의 차례로 쓴다(GK.layer 의 level) */
 const pile = [];   /* 밑에서 위로 {rank, close(), box?, stay?}. 카드는 늘 화면의 층 위, 찾기 칸은 늘 맨 위다 */
 const isUp = x => pile.includes(x);
 const entryDepth = () => (history.state && history.state.bk) || 0;   /* 뜬 것이 쌓은 칸의 깊이(web/backlayer.js) */
@@ -1134,12 +1252,12 @@ const afterEntries = fn => { if (W.wdBack) W.wdBack.after(fn); else fn(); };
 const closeAll = list => { for (const x of [...list].reverse()) x.close(); };
 GK.layer = (o = {}) => {
   let opener = null;
-  const x = {rank: LAYER, stay: o.stay, close() {
+  const x = {rank: o.level || LAYER, stay: o.stay, close() {
     if (!isUp(x)) return;
     closeAll(pile.slice(pile.indexOf(x) + 1));
     if (!isUp(x)) return;   /* 위의 것이 닫히며 이것까지 닫았다 */
     takeDown(x);
-    giveBack(o.el, opener);
+    if (o.el) giveBack(o.el, opener);   /* 상자 없는 층은 초점을 가진 적이 없다 — 옮기면 손대지 않은 그림에 고리가 선다 */
     if (o.onClose) o.onClose();
   }};
   return {
@@ -1404,7 +1522,7 @@ GK.frame = (root, o) => {
   const cap = el('div', {class: 'gk-cap'}), tools = el('div', {class: 'gk-tools'});
   const main = el('div', {class: 'gk-main'}, host, cap, tools, live);
   const hint = on => cap.toggleAttribute('data-off', !on);
-  const wholeButton = el('button', {type: 'button', class: 'gk-tool gk-whole', title: '전체 보기 (0)', hidden: true}, icon('fullscreen'), '전체 보기');
+  const wholeButton = el('button', {type: 'button', class: 'gk-tool gk-whole', title: '전체 보기 (0)', hidden: true}, icon('crop_original'), '전체 보기');
   let wholeStage = null;
   /* 전체 맞춤의 1.3배를 넘게 다가가 있을 때만 선다 */
   const seeWhole = S => {
@@ -1477,6 +1595,8 @@ function letSwipe() {
     }
     if (pull.on) card.style.transform = `translateY(${Math.max(0, dy - K.slop)}px)`;
   });
+  /* 막지 않으면 크롬이 빠르게 민 손을 관성으로 보고, 그 뒤 1초 안의 첫 누름을 관성을 멈추는 것으로 삼켜 단추가 안 눌린다 */
+  card.addEventListener('touchmove', e => { if (pull && pull.on && e.cancelable) e.preventDefault(); }, {passive: false});
   card.addEventListener('pointerup', e => drop(e, false));
   card.addEventListener('pointercancel', cancel);
 }
@@ -1508,6 +1628,25 @@ function fillCard(k, o, rows) {
   }
 }
 const cardIsOpen = () => GK.card.k >= 0;
+/* 폰에서는 콘솔의 ＋ 단추(.fabmain)가 카드의 오른쪽 아래 귀퉁이 위에 뜬다. 누를 것이 그 밑에 들면 카드 안쪽을 그만큼 비워 왼쪽에 세운다.
+   눕힌 폰은 카드가 오른쪽에 높이 서니 닿으면 늘 비운다. 세운 폰은 누를 것이 정말 덮일 때와, 굴리면 어느 줄이든 그 밑을 지나는 긴 카드만 비운다.
+   카드는 밀려 들어오는 중일 수 있어 카드의 네모 대신 붙어 설 자리(틀의 오른쪽 아래)로 잰다 */
+const clearPlus = () => {
+  card.style.paddingRight = '';
+  const plus = GK.phone() && D.querySelector('.fabmain'), side = GK.side();
+  let pad = '';
+  if (plus) {
+    const p = plus.getBoundingClientRect(), r = (frame ? frame.main : D.body).getBoundingClientRect(), now = card.getBoundingClientRect();
+    const right = r.right - now.right, down = side ? r.top - now.top : r.bottom - now.bottom;   /* 지금 자리에서 설 자리까지 */
+    const covers = (b, dx, dy) => p.width > 0 && p.left < b.right + dx && p.right > b.left + dx && p.top < b.bottom + dy && p.bottom > b.top + dy;
+    const touched = side || card.scrollHeight > card.clientHeight + 1 ? covers({left: r.right - card.offsetWidth, right: r.right, top: r.top, bottom: r.bottom}, 0, 0)
+      : [...card.querySelectorAll('a,button')].some(e => covers(e.getBoundingClientRect(), right, down));
+    if (touched) pad = Math.ceil(r.right - p.left) + 8 + 'px';
+  }
+  card.style.paddingRight = pad;
+  card.style.setProperty('--gk-clear', pad || '0px');   /* 손잡이와 머리는 비우지 않고 가운데를 지킨다(graphkit.css) */
+  card.toggleAttribute('data-clear', !!pad);
+};
 GK.card = (k, o = {}) => {
   if (!(k >= 0)) {
     GK.card.close();
@@ -1524,6 +1663,7 @@ GK.card = (k, o = {}) => {
   if (frame) frame.hint(false);
   const rows = cardRows(k, o), S = o.stage;
   fillCard(k, o, rows);
+  clearPlus();
   card.scrollTop = 0;
   void card.offsetWidth;   /* 닫힌 자리를 한 번 재게 해야 미끄러져 들어온다 */
   card.setAttribute('data-on', '');

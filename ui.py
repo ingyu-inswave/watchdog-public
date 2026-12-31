@@ -827,7 +827,7 @@ SUBNAV = {
                 # 팀원 요청(이슈 #20494 판 2)은 결정 뒤다 — 결정이 묻는 입구라면 이쪽은 팀원에게 물은 것의 출구다.
                 # 합류 안 한 관제소에서는 화면이 합류 안내 한 줄이다(칸은 그대로 — 메뉴는 합류를 모른다). 공장 글자는 없다(아래 `HOTKEY_DEFAULTS`).
                 ("/asks", "팀원 요청", "forum"),
-                # 이슈 스카이라인(`/skyline`, #20328 판 2)과 「최근 2주」(`/river`, #20806)는 메뉴 칸이 없다 — 이슈 화면 제목 줄의 탭
+                # 이슈 스카이라인(`/skyline`, #20328 판 2), 「최근 2주」(`/river`)와 「전체 지도」(`/map`, #20806)는 메뉴 칸이 없다 — 이슈 화면 제목 줄의 탭
                 # (`flow_view.tabs_html`)이 하나뿐인 입구다(사용자 눈 점검 답 「이슈 화면 안에 탭으로」).
                 ("/merge", "머지 큐", "account_tree"),
                 # 관전(`/live`)은 **코드 바로 뒤**다. 인접 계약이 이미 자리를
@@ -1126,10 +1126,11 @@ def nav_find():
     return _NAV_FIND
 
 
-# 폰의 부하(이슈 #20679, 띠 #20769) — `load` 는 어디에 서나(`FAB_LOADS`: 위 띠 `top` | 아래 띠 `bot` | 위아래 `both` | 위 띠와 ＋ 고리 `topfab` |
-# 셋 다 `all` | 고리만 `fab` | `off`. 자리 표는 web/fabload.js `seats`), `breath`(넘을 때 알리기)와 `users`(판에 많이 쓰는 것)는 `"1"`|`"0"`. 설정 `fab.load`·`fab.breath`·`fab.users`(사람 값)의 같은 꼴 캐시이고 짓기 ctx 의 `shell.fab` 이 실어 나른다.
+# 폰의 부하(이슈 #20679, 띠 #20769, PC 여럿 #20848) — `load` 는 어디에 서나(`FAB_LOADS`: 위 띠 `top` | 아래 띠 `bot` | 위아래 `both` | 위 띠와 ＋ 고리 `topfab` |
+# 셋 다 `all` | 고리만 `fab` | `off`. 자리 표는 web/fabload.js `seats`), `breath`(넘을 때 알리기)와 `users`(판에 많이 쓰는 것)는 `"1"`|`"0"`, `pcs`(PC 가 여럿일 때 띠 꼴)는 `FAB_PCS`: 나란히 `side` | 겹 `lay` | 관제소 PC 만 `one`. 설정 `fab.load`·`fab.breath`·`fab.users`·`fab.pcs`(사람 값)의 같은 꼴 캐시이고 짓기 ctx 의 `shell.fab` 이 실어 나른다.
 FAB_LOADS = ("top", "bot", "both", "topfab", "all", "fab", "off")     # 맨 앞이 공장값
-_FAB = {"load": "top", "breath": "1", "users": "1"}
+FAB_PCS = ("side", "lay", "one")                                     # 맨 앞이 공장값
+_FAB = {"load": "top", "breath": "1", "users": "1", "pcs": "side"}
 
 
 def _on(v):
@@ -1137,10 +1138,11 @@ def _on(v):
     return "0" if v is False or v == "0" else "1"
 
 
-def set_fab(load, breath, users):
+def set_fab(load, breath, users, pcs=None):
     """캐시를 갈아 끼운다 — 모르는 값은 공장값."""
     global _FAB
-    _FAB = {"load": load if load in FAB_LOADS else FAB_LOADS[0], "breath": _on(breath), "users": _on(users)}
+    _FAB = {"load": load if load in FAB_LOADS else FAB_LOADS[0], "breath": _on(breath), "users": _on(users),
+            "pcs": pcs if pcs in FAB_PCS else FAB_PCS[0]}
 
 
 def fab_shell():
@@ -1149,10 +1151,10 @@ def fab_shell():
 
 def loadstrip_html():
     """폰 부하 띠(이슈 #20769) — 위와 아래 두 요소를 감춘 채 싣고 web/loadstrip.js 가 class 와 값만 바꾼다. 단계 껍데기(`stageshell`)와
-    껍데기를 끈 폰 문서(`fab_html` 끝)가 같은 글자를 싣는다. 설정은 위 요소의 `data-load`·`data-breath`(`fab_shell`)다."""
+    껍데기를 끈 폰 문서(`fab_html` 끝)가 같은 글자를 싣는다. 설정은 위 요소의 `data-load`·`data-breath`·`data-pcs`(`fab_shell`)다."""
     f, cells = fab_shell(), "<i></i>" * 8
     body = f'<span class="lsc">{cells}</span><i class="ls1"></i><i class="ls2"></i>'
-    return (f'<div class="loadstrip" id="sg-load" data-at="top" role="img" aria-hidden="true" data-load="{f["load"]}" data-breath="{f["breath"]}" hidden>{body}</div>'
+    return (f'<div class="loadstrip" id="sg-load" data-at="top" role="img" aria-hidden="true" data-load="{f["load"]}" data-breath="{f["breath"]}" data-pcs="{f["pcs"]}" hidden>{body}</div>'
             f'<div class="loadstrip" data-at="bot" role="img" aria-hidden="true" hidden>{body}</div>')
 
 
@@ -3358,6 +3360,13 @@ RIVER_JS = _web("river.js")
 RIVER_JS_URL = _register_asset("river", "js", _JS_CTYPE, RIVER_JS)
 RIVER_CSS = _web("river.css")
 RIVER_CSS_URL = _register_asset("river", "css", "text/css; charset=utf-8", RIVER_CSS)
+# 「전체 지도」(이슈 #20806) — 화면 없이 도는 셈(map_layout)과 화면(map)을 가른다. `map_page.render_page` 만 싣는다.
+MAP_LAYOUT_JS = _web("map_layout.js")
+MAP_LAYOUT_JS_URL = _register_asset("map_layout", "js", _JS_CTYPE, MAP_LAYOUT_JS)
+MAP_JS = _web("map.js")
+MAP_JS_URL = _register_asset("map", "js", _JS_CTYPE, MAP_JS)
+MAP_CSS = _web("map.css")
+MAP_CSS_URL = _register_asset("map", "css", "text/css; charset=utf-8", MAP_CSS)
 # 「막힌 이슈」(이슈 #20795) — `stuck_page.render_page` 만 싣는다.
 STUCK_CSS = _web("stuck.css")
 STUCK_CSS_URL = _register_asset("stuck", "css", "text/css; charset=utf-8", STUCK_CSS)
@@ -3688,7 +3697,7 @@ ACT_NAME_MAX = 8
 # 둔다(글자뿐이라 층 경계와 무관하다) — 그 플러그인을 끄면 그 행은 아무 화면에도 안 맞는다.
 # ⋯(보기 더)는 `data-pc` 로 걷어 표에 없다 — 「이 화면」의 「더 보기」가 대신 누른다(이슈 #20111 판 4, 시안 결정 48)
 # 이 표(_ISSUES_TOP·PHONE_TOP)의 「까닭」 열에 든 「거르기」는 개발자용 글이다 — 시험 실패 글에만 나오고 화면 글이 아니다(tests/test_filter_word.py 허용 목록).
-_ISSUES_TOP = ((".wf-tabs a", 6, "작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주 탭 — 지금 목록을 말하므로 남는다(이슈 #20619, 판단 24·#20152·#20806). 폰 탭 높이"
+_ISSUES_TOP = ((".wf-tabs a", 7, "작업·내가 할 일·끝남·만든 순·스카이라인·최근 2주·전체 지도 탭 — 지금 목록을 말하므로 남는다(이슈 #20619, 판단 24·#20152·#20806). 폰 탭 높이"
                                  " 44px. 머리 줄 끝 칸과 함께 한 줄에 서게 폰은 「이슈」 글자를 눈에서 숨긴다(기술지원은 /field)"),
                (".wf-bar .fbox input", 1, "번호·제목 필터 — 남는다. 처음엔 접혀 있고 하단 「검색」이나 ＋ 「필터 칸」으로 펴거나 글이 있으면 선다(이슈 #20645)"))
 _FILTER = "남는다. 친 뒤에는 자판이 아래에 있다"
@@ -3710,6 +3719,7 @@ PHONE_TOP = {
     "/issues": _ISSUES_TOP,
     # 「최근 2주」(이슈 #20806) — 위 1/3 의 누르는 것은 이슈 화면의 탭 줄뿐이다. 그림의 단추는 모두 아래에 선다
     "/river": (_ISSUES_TOP[0],),
+    "/map": (_ISSUES_TOP[0],),          # 「전체 지도」 — 최근 2주와 같다
     "/issues?view=made": _ISSUES_TOP + ((".mv-f select", 1, "상태 — 목록 거르기. 남는다"),
                                         (".mv-f a.chip", 1, "리포트 있음 — 목록 거르기. 남는다"),
                                         # 도구줄이 제목 줄로 올라가 첫 행이 위 1/3 에 든다(이슈 #20762)
@@ -3822,10 +3832,10 @@ PHONE_TOP = {
 }
 
 # 메뉴에 없는 화면(시안 8절 3항 `PHONE_EXTRA`, 시안 inv/inventory.cjs 의 DETAIL 12장 — 기술지원 `/field` 는 서브탭 칸이 되어(이슈 #20243
-# 판단 5) 메뉴 쪽 모집단으로 옮겼다, 11장. 「최근 2주」 `/river` 를 더하고(이슈 #20806) 고객 하나의 화면을 더해(이슈 #20796) 13장) — 폰 위쪽 브라우저 시험의 모집단은
+# 판단 5) 메뉴 쪽 모집단으로 옮겼다, 11장. 「최근 2주」 `/river` 와 「전체 지도」 `/map` 을 더하고(이슈 #20806) 고객 하나의 화면을 더해(이슈 #20796) 14장) — 폰 위쪽 브라우저 시험의 모집단은
 # `hotkeys.screens()` 와 이 목록이다. 메뉴에 없는 화면을 새로 만들면 여기 한 줄을 더한다. 번호는 시험의 고정 자료
 # (`tests/test_phone_top.py` 의 `FIX`)의 번호다 — 이슈 1(상세·결정·리포트 1·머지 요청 1), 이슈 2(대화), 저장소 `edge`, 고객 1.
-PHONE_EXTRA = ("/issues/1", "/issues/2/talk", "/issues?view=made", "/river",
+PHONE_EXTRA = ("/issues/1", "/issues/2/talk", "/issues?view=made", "/river", "/map",
                "/code/edge/main/blob/doc/r.md", "/docs/console/console-guide-1-start.html", "/merge/1/gate",
                "/issues/1/report/1", "/secretary/start", "/settings/menu", "/search", "/usage", "/customers/1")
 
@@ -3896,7 +3906,7 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None, send=True
 
     폰의 ＋ 는 타워 부하를 말한다(이슈 #20679) — 둘레의 고리, 단추 위 낱말, 숨 한 겹은 빈 채로 싣고 web/fabload.js 가 class 와 값만 바꾼다.
     고리와 숨은 설정이 고리를 고른 값에서만 선다(부하 띠는 `loadstrip_html`, 이슈 #20769). 판 맨 위의 부하 줄 자리(`.fabload`)도 빈 채로 싣는다.
-    설정은 `.fab` 의 `data-load`·`data-breath`·`data-users`(`fab_shell`). 폰 밖에서는 CSS 가 감춘다."""
+    설정은 `.fab` 의 `data-load`·`data-breath`·`data-users`·`data-pcs`(`fab_shell`). 폰 밖에서는 CSS 가 감춘다."""
     # 「새 이슈」는 새 이슈 창(이슈 #20485 판 2) — 창 틀(`web/secwin.js`, 셸이면 `web/desk.js` `fabAct`)이 이동을 막고 지금 화면 옆에 창을 연다(`data-wd-new`). 링크는 JS 없는 길
     # 「보는 저장소」와 인박스는 폰에서 메뉴 시트가 맡는다(이슈 #20679, web/sheet.js `scopeHtml`). 단 내 메뉴를 안 고른 콘솔(`search`)은 하단에 「메뉴」 칸이
     # 없어 시트가 멀다 — 그 콘솔만 두 칸이 남는다. 저장소 칸은 `data-scope-open` 이라 scope.js 가 고르개를 열고(web/fab.js 가 그 전에 판을 닫는다),

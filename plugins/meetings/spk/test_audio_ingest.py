@@ -209,7 +209,7 @@ def _rec_folders(tmp_path, monkeypatch):
     voice, call = tmp_path / "voice", tmp_path / "call"
     voice.mkdir()
     call.mkdir()
-    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [str(voice), str(call)])
+    monkeypatch.setattr(ai.audiofind, "REC_FOLDERS", [str(voice), str(call)])
     return voice, call
 
 
@@ -293,8 +293,8 @@ def test_folder_listing_merges_voice_and_call_folders(tmp_path):
                    ("통화 홍길동 프로_260820_160026_문의.m4a", 2000, str(call))]
 
 
-def test_folder_listing_reads_identify_rec_folders_by_default(tmp_path, monkeypatch):
-    """`dirs` 를 안 주면 `identify.REC_FOLDERS` 를 **부를 때** 읽는다 — import 때 묶으면 시험·설정이 비켜 간다."""
+def test_folder_listing_reads_audiofind_rec_folders_by_default(tmp_path, monkeypatch):
+    """`dirs` 를 안 주면 `audiofind.REC_FOLDERS` 를 **부를 때** 읽는다 — import 때 묶으면 시험·설정이 비켜 간다."""
     voice, call = _rec_folders(tmp_path, monkeypatch)
     _drop(call, "통화 홍길동 프로_260820_160026_문의.m4a", 2000)
     assert ai.folder_listing() == [("통화 홍길동 프로_260820_160026_문의.m4a", 2000, str(call))]
@@ -402,7 +402,7 @@ def test_mark_done_reports_whether_mark_stands(tmp_path):
 
 
 def test_mark_done_off_when_pull_mark_empty(tmp_path, monkeypatch):
-    monkeypatch.setattr(ai.identify, "PULL_MARK", "")
+    monkeypatch.setattr(ai.audiofind, "PULL_MARK", "")
     d = tmp_path / "voice"
     d.mkdir()
     _drop(d, "음성 A.m4a", 1000)
@@ -698,7 +698,7 @@ def test_spk_console_follows_config(tmp_path):
 
 def test_run_without_rec_folders_skips(monkeypatch, tmp_path):
     """받는 폴더가 비면 목록을 안 부르고 로그 한 줄로 끝난다 — 5분 주기라 두 번 돌아도 한 줄이다."""
-    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [])
+    monkeypatch.setattr(ai.audiofind, "REC_FOLDERS", [])
     monkeypatch.setattr(ai, "folder_listing", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("불렸다")))
     ai.run()
     ai.run()
@@ -709,7 +709,7 @@ def test_run_without_rec_folders_skips(monkeypatch, tmp_path):
 def test_run_logs_once_when_no_folder_is_readable(monkeypatch, tmp_path):
     """받는 폴더를 하나도 못 읽으면(마운트 빠짐·권한) 로그 한 줄로 건너뛰고 복사·전사는 안 한다.
     상태가 이어지는 동안은 다시 안 쌓이고, 읽히면 복구 줄이 한 번 뜬다."""
-    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [str(tmp_path / "없음1"), str(tmp_path / "없음2")])
+    monkeypatch.setattr(ai.audiofind, "REC_FOLDERS", [str(tmp_path / "없음1"), str(tmp_path / "없음2")])
     ai.run()
     ai.run()
     assert _read(ai.LOG).count("하나도 못 읽음") == 1

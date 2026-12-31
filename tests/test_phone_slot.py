@@ -32,7 +32,7 @@ def _slot_back():
     ui.set_phone_slot(None)
     ui.set_nav_retap(None)
     ui.set_nav_find(None)
-    ui.set_fab(None, None, None)
+    ui.set_fab(None, None, None, None)
 
 
 @pytest.fixture
@@ -213,7 +213,7 @@ def test_nav_find_setting_spec():
     assert (s.group, s.scope, s.default, s.label) == ("ui", "person", "all", "하단 검색 칸을 누르면")
     assert tuple(s.options) == (("screen", "화면 필터 먼저"), ("all", "바로 통합 검색"))
     ui_keys = defaults.keys("ui")
-    assert ui_keys.index("nav.find") + 4 == ui_keys.index("nav.retap")     # 사이 셋은 ＋ 단추 설정(이슈 #20679)
+    assert ui_keys.index("nav.find") + 5 == ui_keys.index("nav.retap")     # 사이 넷은 폰의 부하 설정(이슈 #20679·#20848)
     assert "nav.find" in people.PERSON_KEYS
 
 
@@ -237,11 +237,12 @@ def test_find_is_in_nav_fingerprint_and_menu_ver():
     assert 'ui.set_nav_find(shell.get("find"))' in src
 
 
-# ── 폰의 부하 설정 셋(이슈 #20679, 띠 #20769) ──
+# ── 폰의 부하 설정 넷(이슈 #20679, 띠 #20769, PC 여럿 #20848) ──
 
 @pytest.mark.parametrize("key, kind, options, default, label", [
     ("fab.load", "select", (("top", "맨 위 띠"), ("bot", "맨 아래 띠"), ("both", "위아래 띠"), ("topfab", "맨 위 띠와 ＋ 단추의 고리"),
                             ("all", "세 군데 모두"), ("fab", "＋ 단추의 고리"), ("off", "보이지 않음")), "top", "폰의 부하 표시"),
+    ("fab.pcs", "select", (("side", "PC 마다 나란히"), ("lay", "PC 마다 한 겹"), ("one", "관제소 PC 만")), "side", "PC 가 여럿일 때 부하 띠"),
     ("fab.breath", "bool", (), "1", "폰의 부하가 넘을 때 알리기"),
     ("fab.users", "select", (("1", "켬(넘었을 때)"), ("0", "끔")), "1", "＋ 판에 많이 쓰는 것")])
 def test_fab_setting_spec(key, kind, options, default, label):
@@ -253,17 +254,30 @@ def test_fab_setting_spec(key, kind, options, default, label):
 def test_fab_settings_stand_right_after_nav_find():
     ui_keys = defaults.keys("ui")
     at = ui_keys.index("nav.find")
-    assert tuple(ui_keys[at + 1:at + 4]) == ("fab.load", "fab.breath", "fab.users")
+    assert tuple(ui_keys[at + 1:at + 5]) == ("fab.load", "fab.pcs", "fab.breath", "fab.users")
+
+
+def test_fab_pcs_description():
+    assert defaults._BY_KEY["fab.pcs"].help == (
+        "일을 받는 PC 가 둘 이상일 때 폰의 띠를 어떻게 나눌지. 나란히면 오른쪽 끝이, 겹이면 위가 관제소 PC 다. "
+        "＋ 단추의 고리는 늘 관제소 PC 만 말한다")
 
 
 def test_fab_unknown_values_fall_back_to_factory():
-    factory = {"load": "top", "breath": "1", "users": "1"}
-    ui.set_fab("bogus", "bogus", None)
+    factory = {"load": "top", "breath": "1", "users": "1", "pcs": "side"}
+    ui.set_fab("bogus", "bogus", None, "bogus")
     assert ui.fab_shell() == factory
-    ui.set_fab("off", False, "0")
-    assert ui.fab_shell() == {"load": "off", "breath": "0", "users": "0"}
-    ui.set_fab("fab", True, "1")
-    assert ui.fab_shell() == {"load": "fab", "breath": "1", "users": "1"}
+    ui.set_fab("off", False, "0", "one")
+    assert ui.fab_shell() == {"load": "off", "breath": "0", "users": "0", "pcs": "one"}
+    ui.set_fab("fab", True, "1")                       # 인자 셋이면 띠 꼴은 공장값
+    assert ui.fab_shell() == {"load": "fab", "breath": "1", "users": "1", "pcs": "side"}
+
+
+@pytest.mark.parametrize("value", ["side", "lay", "one"])
+def test_fab_pcs_values_pass_set_fab_as_they_are(monkeypatch, value):
+    monkeypatch.setattr(ui, "_FAB", ui.fab_shell())
+    ui.set_fab("top", "1", "1", value)
+    assert ui.fab_shell()["pcs"] == value and value in ui.FAB_PCS and ui.FAB_PCS[0] == "side"
 
 
 @pytest.mark.parametrize("value", ["top", "bot", "both", "topfab", "all", "fab", "off"])
@@ -275,30 +289,30 @@ def test_fab_load_values_pass_set_fab_as_they_are(monkeypatch, value):
 
 def test_loadstrip_is_two_hidden_strips_and_only_the_top_one_carries_the_settings(monkeypatch):
     monkeypatch.setattr(ui, "_FAB", ui.fab_shell())
-    ui.set_fab("both", "0", "1")
+    ui.set_fab("both", "0", "1", "lay")
     html = ui.loadstrip_html()
     top, bot = re.findall(r'<div class="loadstrip"[^>]*>', html)
-    assert 'id="sg-load" data-at="top"' in top and 'data-load="both" data-breath="0"' in top
-    assert 'data-at="bot"' in bot and "data-load" not in bot and "data-breath" not in bot
+    assert 'id="sg-load" data-at="top"' in top and 'data-load="both" data-breath="0" data-pcs="lay"' in top
+    assert 'data-at="bot"' in bot and "data-load" not in bot and "data-breath" not in bot and "data-pcs" not in bot
     assert all(' hidden>' in t and 'role="img" aria-hidden="true"' in t for t in (top, bot))
     assert html.count("<i></i>") == 16 and html.count('<i class="ls1"></i><i class="ls2"></i>') == 2
 
 
 def test_warm_loads_fab_from_the_db(db):
     phoneslot.warm()
-    assert ui.fab_shell() == {"load": "top", "breath": "1", "users": "1"}
-    for key, v in (("fab.load", "off"), ("fab.breath", "0"), ("fab.users", "0")):
+    assert ui.fab_shell() == {"load": "top", "breath": "1", "users": "1", "pcs": "side"}
+    for key, v in (("fab.load", "off"), ("fab.breath", "0"), ("fab.users", "0"), ("fab.pcs", "lay")):
         tracker.setting_set(db, key, v)
     phoneslot.warm()
-    assert ui.fab_shell() == {"load": "off", "breath": "0", "users": "0"}
+    assert ui.fab_shell() == {"load": "off", "breath": "0", "users": "0", "pcs": "lay"}
 
 
 def test_fab_rides_the_prebuild_ctx():
-    ui.set_fab("fab", "0", "0")
+    ui.set_fab("fab", "0", "0", "lay")
     ctx = console.target_ctx(("/issues", None))
-    assert ctx["shell"]["fab"] == {"load": "fab", "breath": "0", "users": "0"}
+    assert ctx["shell"]["fab"] == {"load": "fab", "breath": "0", "users": "0", "pcs": "lay"}
     src = pathlib.Path(console.__file__).read_text(encoding="utf-8")
-    assert 'ui.set_fab(fab.get("load"), fab.get("breath"), fab.get("users"))' in src
+    assert 'ui.set_fab(fab.get("load"), fab.get("breath"), fab.get("users"), fab.get("pcs"))' in src
 
 
 # ── 하단 칸의 보기 목록(이슈 #20564) ──

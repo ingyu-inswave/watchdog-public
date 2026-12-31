@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 
@@ -66,10 +67,10 @@ def _blank():
     return {"v": 1, "since": "", "picks": [], "replies": []}
 
 
-def load(mid):
+def load(mid, name="picks.json"):
     """기록. 파일이 없으면 빈 기록, 있는데 못 읽으면 `Broken`."""
     try:
-        with open(_path(mid), encoding="utf-8") as f:
+        with open(_path(mid, name), encoding="utf-8") as f:
             rec = json.load(f)
     except FileNotFoundError:
         return _blank()
@@ -228,7 +229,8 @@ def _pair(items, records):
                     left.remove(got)
 
     # 글이 같은 것 — 열쇠까지 같으면 그것이고(같은 글이 둘이면 고른 그 줄), 다음은 시각이 같은 것, 그다음 담당이 같은 것
-    match(lambda i, it, r: r["key"] == plain[i] and _norm(r.get("text")) == _norm(it["text"]))
+    # 시각도 본다 — 합친 회의록으로 옮긴 기록(`reshift`)은 열쇠가 옛 시각의 것이라, 앞 녹음의 같은 글을 제 것으로 읽는다
+    match(lambda i, it, r: r["key"] == plain[i] and r.get("src") == it["src"] and _norm(r.get("text")) == _norm(it["text"]))
     match(lambda i, it, r: r.get("src") == it["src"] and _norm(r.get("text")) == _norm(it["text"]))
     # 시각까지 다르면 담당이 같아야 한다 — 「자료 공유」 같은 짧은 글은 다른 사람의 다른 일일 수 있다
     match(lambda i, it, r: _norm(r.get("text")) == _norm(it["text"]) and strip_title(r.get("owner")) == strip_title(it["owner"]))
@@ -435,7 +437,9 @@ def _open(mid, conn):
 
 
 def _close(mid, rec, before, rows):
-    _settle(rows, rec)
+    # 정리본이 없으면(더한 뒤 옛 글을 비켜 둔 합친 회의록, 정리 중) 견준 항목이 없다 — 기록을 고치지 않는다
+    if meetings.read_text(mid, "notes.md") is not None:
+        _settle(rows, rec)
     if json.dumps(rec, sort_keys=True) != before:      # 바꾼 것이 없으면 파일을 만들지 않는다
         save(mid, rec)
 
@@ -595,6 +599,11 @@ def _picked(conn, mid, rec, row, act):
     row["rec"]["before"] = before
 
 
+def _shut(mid):
+    import join                 # 이 모듈을 싣는다(순환)
+    return join.closed(mid)     # 화면을 그린 뒤에 합쳐졌을 수 있다 — 합치기는 이 잠금을 쥐고 쓴다
+
+
 def choose(mid, key, act, conn):
     """고객 화면이 한 줄을 고른다 → `{"ok", "why", "issue", "rev"}`. 판 번호는 지금 것을 스스로 읽는다. 이미 그 값이면 아무것도 안
     쓰고 앞의 되돌아갈 값이 남는다."""
@@ -606,6 +615,8 @@ def choose(mid, key, act, conn):
         return no("없는 회의록이다")
     try:
         with locked(mid):
+            if why := _shut(mid):
+                return no(why)
             rec, before, rows = _open(mid, conn)
             row = next((x for x in rows if x["key"] == key), None)
             if row is None:
@@ -655,6 +666,8 @@ def undo(mid, key, rev, conn):
         return no("없는 회의록이다")
     try:
         with locked(mid):
+            if why := _shut(mid):
+                return no(why)
             rec, before, rows = _open(mid, conn)
             row = next((x for x in rows if x["key"] == key), None)
             if row is None:
@@ -719,6 +732,161 @@ def field_mark(mid, conn, keys, issue):
                 marked.append(key)
         _close(mid, rec, before, rows)
     return marked, skipped
+
+
+# ── 합친 회의록으로 옮기기(이슈 #20811 설계 4.5) ───────────────────────────
+
+def reshift(rec, moves):
+    """원문 시각을 민다 — `moves` 는 `(옛 시작, 옛 끝, 더할 초)`. 앞 녹음의 끝과 뒤 녹음의 시작이 같은 초면 뒤 녹음 것이다."""
+    for r in rec["picks"]:
+        src = r.get("src")
+        hit = [m for m in moves if src is not None and m[0] <= src <= m[1]]
+        if hit:
+            r["src"] = src + max(hit)[2]
+
+
+def _free_key(key, used):
+    stem, n, got = key.split("-")[0], 1, key
+    while got in used:
+        n += 1
+        got = f"{stem}-{n}"
+    return got
+
+
+def _without(rows, placed):
+    """다시 놓은 줄 하나에 옛 줄 하나씩만 뺀다 — 글·시각이 같은 줄이 둘이면 남은 쪽의 이슈 기록이 살아야 한다. 같은 열쇠가 먼저고
+    (열쇠가 바뀌었으면 해시가 같은 것), 다시 놓은 줄에 없는 이슈를 든 줄은 맨 뒤다."""
+    rows = list(rows)
+    for new in placed:
+        stem = new["key"].split("-")[0]
+        same = [i for i, r in enumerate(rows) if r["key"].split("-")[0] == stem]
+        if same:
+            del rows[min(same, key=lambda i: (rows[i].get("issue", 0) not in (0, new.get("issue")),
+                                              rows[i]["key"] != new["key"]))]
+    return rows
+
+
+def pour(into, files, mid, moves, skip=()):
+    """`mid` 의 고른 것과 회신 초안을 `into` 에 붙인다. 시각은 `moves` 만큼 밀고, 초안 번호는 이어서 새로 매기며(베낄 파일은
+    `files` 에 `{새 이름: 파일}`), 겹치는 열쇠에는 끝 번호를 붙인다. `skip` 의 `(녹음, 다시 놓은 줄)` 이 가리키는 옛 줄은 `into` 에
+    더 새 것이 있어 붙이지 않는다(`_without`). 못 읽는 기록은 `Broken`."""
+    rec = load(mid)
+    rec["picks"] = _without(rec["picks"], [r for part, r in skip if part == mid])
+    reshift(rec, moves)
+    _append(into, files, mid, rec)
+
+
+def _moved_draft(reply_row):
+    """다른 기록으로 옮기는 초안 한 줄."""
+    row = {k: v for k, v in reply_row.items() if k != "claim"}
+    if row.get("state") == "run":       # 도는 초안이 있으면 합치지 않으니 말없이 끝난 것이다 — 옮긴 곳에서 다시 알리지 않는다
+        row.update(state="fail", why="회신 세션이 글을 남기지 않고 끝났다")
+    return row
+
+
+def _append(into, files, mid, rec):
+    """시각을 민 기록 `rec` 를 붙이고 `{옛 초안 번호: 새 번호}` 를 준다."""
+    top = max([r.get("n") or 0 for r in into["replies"]] + [r.get("reply") or 0 for r in into["picks"]], default=0)
+    numbers = {}
+    for reply_row in rec["replies"]:
+        old = reply_row.get("n") or 0
+        top += 1
+        numbers[old] = top
+        into["replies"].append({**_moved_draft(reply_row), "n": top})
+        if os.path.isfile(_path(mid, f"reply-{old}.md")):
+            files[f"reply-{top}.md"] = _path(mid, f"reply-{old}.md")
+    used = {r["key"] for r in into["picks"]}
+    for r in rec["picks"]:
+        key = _free_key(r["key"], used)
+        used.add(key)
+        row = {**r, "key": key, "reply": numbers.get(r.get("reply"), 0)}
+        row.pop("before", None)         # 되돌아갈 값의 초안 번호와 묶음 열쇠는 나뉜 쪽의 것이다 — 옮긴 곳에서는 되돌리지 않는다
+        into["picks"].append(row)
+    return numbers
+
+
+def pour_new(into, files, mid, moves, since, conn):
+    """합치기를 되돌려 둔 동안(`since` 부터, epoch 초) `mid` 에서 고른 것과 쓴 회신 초안만 `into` 에 가져온다 — 앞서 옮긴 것은 다시
+    붙이지 않는다. 같은 것은 이슈 번호나 (글, 민 시각)으로 가른다. 같은 줄에 이슈가 없는데 저쪽에 생겼거나 그동안 다시 골랐으면 그
+    고름을 얹는다 — 안 그러면 다시 합친 회의록에서 같은 일이 이슈가 또 된다."""
+    rec = load(mid)
+    reshift(rec, moves)
+    start = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(since))
+
+    def issue(r):
+        return _live(conn, r.get("issue"))      # 지운 이슈는 없는 것이다 — 그 자리에 새로 만든 이슈가 와야 한다
+
+    def stamp(r):
+        return r.get("at") or "", r.get("rev") or 0
+
+    issues = {issue(r) for r in into["picks"]} - {0}
+    there = {(_norm(r.get("text")), r.get("src")): r for r in into["picks"]}
+    fresh, twins = [], []
+    for r in rec["picks"]:
+        twin, iid = there.get((_norm(r.get("text")), r.get("src"))), issue(r)
+        later = (r.get("at") or "") >= start
+        if twin is not None:
+            twins.append((twin, r, iid not in issues and not issue(twin)
+                          and bool(iid or (later and stamp(r) > stamp(twin)))))
+        elif iid not in issues if iid else later:
+            fresh.append(r)
+    had = {(x.get("at"), x.get("label"), x.get("count")) for x in into["replies"]}
+    drafts = [x for x in rec["replies"] if (x.get("at"), x.get("label"), x.get("count")) not in had]
+    numbers = _append(into, files, mid, {"picks": fresh, "replies": drafts})
+    for twin, r, take in twins:
+        if take:
+            twin.pop("before", None)
+            twin.update({k: r.get(k) for k in ("act", "issue", "field", "at")}, reply=numbers.get(r.get("reply"), 0),
+                        rev=max(twin.get("rev") or 0, r.get("rev") or 0) + 1)
+        elif twin.get("act") == "reply" and r.get("reply") in numbers:     # 그동안 쓴 초안에 든 항목이다
+            twin["reply"] = numbers[r["reply"]]
+
+
+def regain(into, rec, spans, places, own):
+    """끊긴 더하기를 걷고 벌(`into`, 확정된 자리)로 되돌릴 때, 지금 기록 `rec` 에만 있는 것 — 그 뒤에 사람이 고른 것과 쓴 회신 초안
+    — 을 `into` 에 얹는다. `spans` 는 `rec` 의 자리, `places` 는 확정된 자리(둘 다 `{녹음: [시작, 길이]}`), `own` 은 빠지는 녹음의 제
+    기록들이다(거기서 그대로 베껴 온 것은 그쪽에 남아 있어 가져오지 않는다). `rec` 는 벌에서 나왔으므로 같은 열쇠는 같은 줄이다.
+    초안은 번호를 그대로 둔다(벌의 것보다 뒤의 번호라 파일을 옮길 일이 없다). 확정된 자리가 없는 녹음의 줄은 시각을 비우고
+    `of` 에 `[녹음, 그 안의 시각, solo]` 를 적는다 — 그 녹음이 들 때 다시 놓는다."""
+    def sig(r):
+        return tuple(r.get(k) or 0 for k in ("act", "issue", "field", "rev", "at"))
+
+    def draft(r):
+        return r.get("at"), r.get("label"), r.get("count")
+
+    had = {draft(x) for o in (into, *own) for x in o["replies"]}
+    drafts = [x for x in rec["replies"] if draft(x) not in had]
+    written = {x.get("n") for x in drafts}
+    into["replies"] += [_moved_draft(x) for x in drafts]
+    kept = {x.get("n") for x in into["replies"]}
+    copied = {sig(r) for o in own for r in o["picks"]}
+    rows = {r["key"]: r for r in into["picks"]}
+    for r in rec["picks"]:
+        twin, src = rows.get(r["key"]), r.get("src")
+        hit = [(off, m) for m, (off, length) in spans.items() if src is not None and off <= src <= off + length]
+        off, part = max(hit) if hit else (0, "")
+        reply = r.get("reply") if r.get("reply") in kept else 0
+        if twin is None:
+            if not (r.get("act") or r.get("issue")) or (sig(r) in copied and r.get("reply") not in written):
+                continue
+            if part:
+                src = src - off + places[part][0] if part in places else None
+            twin = {**r, "src": src, "reply": reply}
+            into["picks"].append(twin)
+        elif sig(r) != sig(twin) or r.get("reply") in written:
+            twin.pop("before", None)    # 벌의 되돌아갈 값은 그 뒤에 고른 것의 것이 아니다
+            twin.update({k: r.get(k) for k in ("act", "issue", "field", "rev", "at")}, reply=reply)
+        if part and part not in places and twin.get("src") is None:
+            twin["of"] = [part, r["src"] - off, bool(r.get("solo"))]
+
+
+def gathered(parts, onto=None, skip=()):
+    """`[(나뉜 회의록, 합친 글에서의 자리)]` 의 기록을 하나로 → `(picks.json 의 값, {새 파일 이름: 베낄 파일})`. 정리 때(`since`),
+    알림(`told`), 발사 표시(`opened`)는 옮기지 않는다. `onto` 가 있으면 거기 이어 붙인다. `skip` 은 `pour` 의 것이다."""
+    out, files = onto if onto is not None else _blank(), {}
+    for mid, offset in parts:
+        pour(out, files, mid, [(0, sys.maxsize, offset)], skip)
+    return out, files
 
 
 def freeze(mid, conn):

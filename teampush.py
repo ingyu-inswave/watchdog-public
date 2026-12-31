@@ -42,7 +42,7 @@ HTML_CTYPE = "text/html"
 RENUMBER_REFS = frozenset({"issue_decision.log_id", "issue_decision.carried_from", "issue_decision.carried_to",
                            "human_todo.report_id", "issue_session_chat.fids", "issue_stage_log.ref",
                            "launch_ask.did", "launch_ok.did", "secret_ask.did",
-                           "settled.did", "settled.flip_did", "said_mark.did"})
+                           "settled.did", "settled.flip_did", "said_mark.did", "app_answer.did"})
 
 _LIVE = ("pending", "sending")
 _FOLD_BY_ROW = ("decision_state",)                 # 같은 행의 줄을 하나로 접는다
@@ -811,6 +811,8 @@ def renumber_decision(conn, iid, old_id, new_row):
         conn.execute("UPDATE OR REPLACE secret_ask SET did=? WHERE did=?", (new_id, old_id))   # 비밀값 카드(이슈 #20726)
         conn.execute("UPDATE OR REPLACE settled SET did=? WHERE did=?", (new_id, old_id))      # 묻지 않고 정한 기록(이슈 #20794)
         conn.execute("UPDATE settled SET flip_did=? WHERE flip_did=?", (new_id, old_id))
+        import phoneanswer  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
+        phoneanswer.move(conn, {old_id: new_id})                                                # 들고 있는 폰의 답(이슈 #20790)
         said.renumber(conn, old_id, new_id)                                                    # 사람 말의 처리(이슈 #20836)
         conn.execute("UPDATE sync_outbox SET row_id=? WHERE row_id=? AND entity IN ('decision_answer','decision_state')",
                      (new_id, old_id))

@@ -40,6 +40,8 @@
          /* 이슈 그림(이슈 #20806, `web/graphkit.js`) — 옮겨 가기(ms), 마우스 끌기 문턱(px), 두 번 두드리기 사이(ms)와 거리(px), 관성이 주는 빠르기(ms)와
             시작·끝 빠르기(px/ms), 울타리와 배율 끝을 넘은 몫의 비율, 휠이 목표를 따라가는 시간(ms), 「찾는 중」이 서기까지(ms) */
          gkMove:300,gkMouse:3,gkDbl:300,gkDblNear:28,gkFling:325,gkFlingMin:0.08,gkFlingMax:4,gkEdge:0.35,gkZoomEdge:0.3,gkGlide:55,gkBusy:250,
+         /* 대화 마이크를 누르고 있기(이슈 #20870, `web/talkrec.js`) — 누르는 꼴이 서기까지(ms), 왼쪽으로 밀어 취소, 위로 밀어 잠금(px) */
+         micShow:200,micOut:80,micLock:70,
          spring:{stiffness:420,ratio:0.92,restDelta:0.5,restSpeed:4},sheet:{stiffness:380,ratio:0.92},pop:{stiffness:520,damping:30}};
   var EASE='cubic-bezier(0.2,0,0,1)';
   /* 진행(0~1)을 되감는 스프링의 멈춤 문턱 — `K.spring` 의 0.5·4 는 px 눈금이라 0~1 값에는 첫 프레임에 멈춘다 */

@@ -10,12 +10,12 @@ if(!window.mtCopy){window.mtCopy=1;document.addEventListener('click',function(e)
 
 /* 목록 — 폰에서 행을 왼쪽으로 밀면 확인함으로 바꾸거나 푼다. 행 안 폼을 그대로 낸다 — 바깥 영향이 없고 같은 손짓으로 되돌리므로 10초 유예를
    쓰지 않는다. 밀기 엔진(web/swipe.js `esqSwipe`)은 머리 「더 보기」 단추와 함께 쪽 끝에 실려 문서를 다 읽은 뒤에 물린다. 엔진이 없는
-   화면(칸 모드, 패널, 업로드 폼을 편 목록)에는 행 안 단추가 있다. */
+   화면(칸 모드, 패널, 업로드 폼을 편 목록)에는 행 안 단추가 있다. 합칠 것을 고르는 동안(`jp-pick`, web/join.js)에는 쉰다. */
 (function(){
   var ACT={set:{label:'확인함으로',icon:'check_circle'},clear:{label:'확인 해제',icon:'visibility'}},gone=null;
   document.addEventListener('DOMContentLoaded',function(){
     var S=window.esqSwipe;if(!S)return;
-    S.bind('[data-wd-meets]','.mt-row[data-swipe-l]',function(row,dir){
+    S.bind('html:not(.jp-pick) [data-wd-meets]','.mt-row[data-swipe-l]',function(row,dir){
       var mode=row.getAttribute('data-swipe-l'),a=ACT[mode],f=dir==='l'&&a?row.querySelector('form.mt-ok'):null;
       if(!f)return null;
       return {label:a.label,icon:a.icon,cls:mode==='set'?'go':'put',run:function(r){gone=r;f.requestSubmit();}};
@@ -24,6 +24,12 @@ if(!window.mtCopy){window.mtCopy=1;document.addEventListener('click',function(e)
   /* 뒤로 가기로 되살아난 문서에 밀려 나간 채 남은 행을 제자리로 */
   window.addEventListener('pageshow',function(e){if(e.persisted&&gone){gone.removeAttribute('style');gone=null;}});
 })();
+
+/* 「확인함으로」·삭제·재정리를 낸 때 — 폰 껍데기에서 덮여 있던 목록은 그대로라 지운 회의록이 남아 있다. 드러날 때 다시 받게 때를 적는다(읽는 쪽은
+   `web/joinnav.js` 「덮여 있던 화면」). */
+window.addEventListener('submit',function(e){
+  try{if(/\/meetings\/[^\/]+\/(reviewed|delete|rerun)$/.test(new URL(e.target.action).pathname))sessionStorage.setItem('wd.jn.at',String(Date.now()))}catch(_){}
+},true);
 
 /* 한 건 — 폰에서 긴 요약을 접는다(시안 판단 9). 요약 바로 뒤에서 돌아 그리기 전에 끝난다. 480px 안에 온전히 드는 마지막 덩이에서 잘라 줄을
    반으로 가르지 않고, 480px 를 160px 넘게 웃돌 때만 접는다(남은 것이 단추보다 작은 접기를 막는다). 편 것은 이 탭이 기억한다 — 요약을 펴고
@@ -61,7 +67,7 @@ document.addEventListener('toggle',function(e){
   function land(){
     var id='',el,d;
     try{id=decodeURIComponent(location.hash.slice(1))}catch(_){}
-    if(id==='pick'||id==='reply')return;                 /* 고르는 자리는 제 착지가 있다(web/picks.js) */
+    if(id==='pick'||id==='reply'||id==='join')return;    /* 고르는 자리(web/picks.js)와 합친 녹음의 줄(web/joinnav.js)은 제 착지가 있다 */
     el=id&&document.getElementById(id);if(!el)return;
     for(d=el;d;d=d.parentElement)if(d.tagName==='DETAILS')d.open=true;
     el.scrollIntoView({block:/^t\d+$/.test(id)?'center':'start'});

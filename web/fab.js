@@ -34,6 +34,8 @@ b.addEventListener('click',function(e){
   /* 셸이 다는 표지(폰 단계 칸 `wdstage` 등)를 뺀 질의 — 단계 칸의 현황은 `/infra?wdstage=1` 이다 */
   function bare(q){return q.slice(1).split('&').filter(function(s){return s&&!/^(wdslot|desk|wdstage|stage)(=|$)/.test(s);}).join('&');}
   function st(){var s=history.state;return s&&s.fab;}
+  /* 지금 칸 위에 폰 껍데기의 칸이 있나 — 남은 칸에서 물러서면 그것이 걷혀 화면이 떠난다(이슈 #20863, web/sheet.js `buried` 와 같다) */
+  function buried(){try{var S=window.parent!==window&&window.parent.wdStage,t=S&&S.tier&&S.tier(window);return !!t&&!t.top;}catch(e){return false;}}
   /* popstate 가 안 오면(껍데기가 제 칸을 대신 걷었다) 표지를 푼다 — 남으면 사람의 다음 뒤로를 삼킨다 */
   function back(){var n=++backN;backing=true;setTimeout(function(){if(n===backN)backing=false;},1500);try{history.back();}catch(e){backing=false;}}
   function seen(k){try{return !!localStorage.getItem(k);}catch(e){return true;}}
@@ -79,7 +81,7 @@ b.addEventListener('click',function(e){
     late=false;
     /* 쌓기 앞에 지금 기록에 이 문서를 한 번 적는다 — 폰 단계 껍데기가 쉬던 칸을 다시 앞에 세우며 쌓은 기록에는 이 칸이 안 적혀 있어, 안 적으면
        뒤로가 그 기록에 내려앉아도 popstate 가 안 온다(판이 남고 다음 뒤로가 앱을 나간다) */
-    try{if(st())history.replaceState({fab:1},'');else{history.replaceState(history.state,'');history.pushState({fab:1},'');}held=true;stale=false;}catch(e){}
+    try{if(st()&&!buried())history.replaceState({fab:1},'');else{history.replaceState(history.state,'');history.pushState({fab:1},'');}held=true;stale=false;}catch(e){}
   }
   function open(){t.checked=true;clearHov();opened();}
   /* how — 'back': 사람이 닫았다(칸을 걷는다), 'act': 칸을 눌렀다(칸을 바꿔 둔다), 'pop': 뒤로 가기가 이미 걷었다 */
@@ -97,6 +99,7 @@ b.addEventListener('click',function(e){
     if(backing){backing=false;if(after){var x=after.el;after=null;setTimeout(function(){fire(x);},0);}return;}
     if(t.checked){if(st()!==1){held=false;t.checked=false;clearHov();load('closed');}return;}
     if(window.wdSecWin&&window.wdSecWin.holds())return;      /* 조수 창의 칸이 걷힌 것이고 그 밑은 탭의 칸이다 — 남은 칸은 그대로 둔다(이슈 #20835) */
+    if(st()===2&&buried())return;
     if(st()||held||stale){held=false;stale=false;e.wdStep=true;back();}      /* 표지 — 조수 창이 같은 popstate 에 또 물러서지 않게(web/secwin.js `further`) */
   });
   /* ① 누른 채 밀기 */

@@ -225,8 +225,23 @@ def _rings(note):
     return not cls or cls in ("todo", "reply", "loud")       # 갈래도 방식도 없는 것은 설정의 시험 알림 — 웹 푸시처럼 울린다
 
 
+def _ask(url, body):
+    """결정 알림에서 바로 답하는 칸(`phoneanswer.ask`) 또는 None. 못 지으면 종류만 남기고 칸 없이 보낸다."""
+    try:
+        import phoneanswer                                   # 결정 모듈을 싣는다 — 결정 알림에서만
+        conn = tracker.connect()
+        try:
+            return phoneanswer.ask(conn, url, body)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — 답하는 단추가 알림을 막지 않는다
+        print(f"[app] 답하는 단추를 못 지었다: {type(e).__name__}", file=sys.stderr)
+        return None
+
+
 def compose(note):
-    """발송 note → 푼 글(dict), JSON 으로 `PLAIN_MAX` 바이트 안. 넘치면 본문을 줄이고 `…` 를 붙인다."""
+    """발송 note → 푼 글(dict), JSON 으로 `PLAIN_MAX` 바이트 안. 넘치면 본문을 줄이고 `…` 를 붙인다. 바로 답할 수 있는 결정이면 칸 `ask` 가
+    더 있다 — 옛 앱은 모르는 칸을 버리고 나머지로 그린다."""
     cls = note.get("cls")
     title = _text(note.get("title"))
     if not note.get("shaped"):                               # 손질된 제목은 갈래 머리가 이미 있다(`notifshape`)
@@ -245,6 +260,8 @@ def compose(note):
            "body": _BODY_CTRL.sub(" ", _text(note.get("body")).replace("\r\n", "\n")).strip(),
            "url": url, "ring": _rings(note), "at": datetime.datetime.now().astimezone().isoformat(timespec="milliseconds"),
            "acts": _acts(note, url), "close": pushrules.same_target(note.get("seq")) if cls == "todo" else []}
+    if tag.startswith(notify.DEC_TAG_PREFIX) and (ask := _ask(url, doc["body"])):
+        doc["ask"] = ask
     return _fit(doc)
 
 
@@ -253,10 +270,10 @@ def _plain(doc):
 
 
 def _fit(doc):
-    """푼 글을 `PLAIN_MAX` 바이트 안으로. 본문 자리가 `BODY_KEEP` 도 안 남으면 단추, 거둘 표지 차례로 뒤에서부터 뺀다 — 제목과 주소는
-    상한(200자, 1,024바이트)이 있어 그 둘만으로는 넘치지 않는다."""
+    """푼 글을 `PLAIN_MAX` 바이트 안으로. 답하는 칸 `ask` 를 가장 먼저 뺀다(없으면 앱이 지금 꼴로 그린다). 본문 자리가 `BODY_KEEP` 도 안 남으면
+    단추, 거둘 표지 차례로 뒤에서부터 뺀다 — 제목과 주소는 상한(200자, 1,024바이트)이 있어 그 둘만으로는 넘치지 않는다."""
     body = doc["body"]
-    if len(_plain(doc)) <= PLAIN_MAX:
+    if len(_plain(doc)) <= PLAIN_MAX or (doc.pop("ask", None) and len(_plain(doc)) <= PLAIN_MAX):
         return doc
     doc["body"] = ""
     while len(_plain(doc)) > PLAIN_MAX - BODY_KEEP and (doc["acts"] or doc["close"]):
@@ -578,6 +595,20 @@ def send_note(note):
             _sent_count(conn, count)
     _record(results, write)
     return "" in words
+
+
+def tell(phone_id, *, tag, title, body, url):
+    """폰 하나에 울리는 `note` 한 건 → 서버가 받았으면 True. 폰이 누른 답을 못 넣었을 때 쓴다(`phoneanswer.flush`, 이슈 #20790). `app_tag` 에는 안
+    적는다 — 그 표는 모든 폰의 장을 한 벌로 보는데 이 장은 한 폰에만 섰다."""
+    doc = compose({"title": title, "body": body, "url": url, "slot": tag, "shaped": True, "mode": "banner"})
+    conn = tracker.connect()
+    try:
+        chosen = plan(conn, phone_id)
+    finally:
+        conn.close()
+    results = send(chosen, doc, doc["ring"])
+    record(results)
+    return any(r[3] == "" for r in results)
 
 
 # ── 거두기 ───────────────────────────────────────────────────────────────────────────────────

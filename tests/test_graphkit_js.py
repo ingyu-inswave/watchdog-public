@@ -50,7 +50,7 @@ function fire(target, type, more = {}) {
 /* 요소 */
 const camel = s => s.replace(/-(\w)/g, (_, c) => c.toUpperCase());
 class Element0 extends Target {
-  constructor(tag) { super(); this.tag = tag; this.attrs = {}; this.children = []; this.style = {}; this.text = ''; this.parent = null; this.value = '';
+  constructor(tag) { super(); this.tag = tag; this.attrs = {}; this.children = []; this.style = {setProperty(name, value) { this[name] = value; }}; this.text = ''; this.parent = null; this.value = '';
     const cls = this.cls = new Set(); this.classList = {add: c => cls.add(c), remove: c => cls.delete(c), contains: c => cls.has(c),
       toggle: (c, on) => { (on ?? !cls.has(c)) ? cls.add(c) : cls.delete(c); }}; }
   setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') for (const c of String(v).split(' ')) this.cls.add(c); }
@@ -410,6 +410,14 @@ def test_card_reads_the_node_and_links_with_the_page_address():
     assert got[1:3] == ["/console/issues/7", [3]] and got[3].startswith("#7 이슈 7, 완료")
 
 
+def test_a_pull_on_the_card_is_kept_from_the_browser_so_the_next_press_is_not_swallowed():
+    """막지 않은 빠른 손짓을 크롬은 관성으로 보고, 뒤이은 첫 누름을 삼킨다. 손떨림만큼 움직인 것은 누름이니 안 막는다."""
+    got = _run("phone = true;" + _CARD + """GK.card(7, opt); const at = y => ({pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, clientX: 50, clientY: y});
+      const move = y => { fire(card(), 'pointermove', at(y)); return fire(card(), 'touchmove', {cancelable: true}).defaultPrevented; };
+      const idle = move(100); fire(card(), 'pointerdown', at(100)); const shake = move(103), pulled = move(160); fire(card(), 'pointerup', at(160)); return [idle, shake, pulled, move(200)];""")
+    assert got == [False, False, True, False]
+
+
 def test_esc_closes_only_the_top_layer_and_gives_focus_back():
     got = _run(_CARD + """GK.card(7, opt); F.host.focus(); F.find(); const e1 = key(D.activeElement, 'Escape'); const a = [GK.card.k, D.body.all('.gk-find').length, D.activeElement === F.host, e1.defaultPrevented];
       key(F.host, 'Escape'); const b = [GK.card.k, closed]; const e3 = key(F.host, 'Escape'); return [a, b, e3.defaultPrevented];""")
@@ -571,6 +579,13 @@ _RELOADED = "H.es.push({url: full() + '#d=12-24', state: {bk: 1}}, {url: full() 
 _RESTORE = "const s0 = GK.state.get(); openDay(s0.d); pick(+s0.i); fire(W, 'pageshow');"
 
 
+def test_a_layer_without_a_box_leaves_the_focus_where_it_is():
+    """상자가 없는 층(화면의 상태 하나)은 초점을 가진 적이 없다 — 닫으며 그림으로 옮기면 손대지 않은 그림에 초점 고리가 선다."""
+    got = _run("""const F = GK.frame(root, {label: '그림'}), button = GK.el('button'); root.append(button); const open = GK.layer({});
+      open.open(); open.close(); const a = D.activeElement === D.body; button.focus(); open.open(); D.activeElement = D.body; open.close(); return [a, D.activeElement === D.body];""")
+    assert got == [True, True]
+
+
 def test_reload_with_both_open_takes_the_entries_over():
     got = _run(_BK + _RESTORE + """await advance(50); const open = [now(), tail().length, H.es.length]; H.back(); await advance(50); const a = [now(), tail()]; H.back(); await advance(50); return [open, a, now(), tail(), seen];""", _RELOADED)
     assert got == [[[True, 7, {"d": "12-24", "i": "7"}], 3, 4], [[True, -1, {"d": "12-24"}], ["", "#d=12-24 bk1"]], [False, -1, {}], [""], []]
@@ -616,3 +631,166 @@ def test_an_address_typed_over_open_layers_wins(pre):
 def test_an_address_typed_after_a_reload_wins_too():
     got = _run(_BK + _RESTORE + "H.pushState(null, '', base + '#d=12-20'); fire(W, 'popstate', {state: null}); fire(W, 'hashchange'); await advance(50); return [seen, tail().pop()];", _NAVIGATION + _RELOADED)
     assert got == [[{"d": "12-20"}], "#d=12-20"]
+
+
+# ── 선과 점 ──────────────────────────────────────────────────────────
+# `calls` 는 그리는 판에, `inked` 는 미리 그리는 점 한 장에 닿은 말이다. 뷰에는 `w`·`h` 를 두지 않는다 — 밖을 가리는 것은 `box` 다.
+_DRAW = r"""
+const calls = [], inked = [], sheets = [];
+const recorder = log => new Proxy({globalAlpha: 1}, {get: (o, k) => k in o ? o[k] : (...a) => { log.push([k, ...a]); }, set: (o, k, v) => { o[k] = v; log.push(['=' + k, v]); return true; }});
+D.createElement = t => { const e = new Element0(t); if (t === 'canvas') { const c = recorder(inked); e.getContext = () => c; sheets.push(e); } return e; };
+const ctx = recorder(calls), view = (more = {}) => ({kx: 1, ky: 1, ox: 0, oy: 0, dpr: 1, box: {x0: 0, y0: 0, x1: 100, y1: 100}, T: GK.theme(), ...more});
+const run = it => { let yields = 0; while (!it.next().done) yields++; return yields; };
+const took = (log, name) => log.filter(c => c[0] === name).map(c => c.slice(1));
+const made = () => took(inked, 'arc').length;
+"""
+
+
+def _draw(body):
+    return _run(_DRAW + body)
+
+
+def test_lines_skip_what_misses_the_box_and_numbers_without_a_place():
+    got = _draw("""const P = {1: [10, 10], 2: [50, 50], 3: [200, 10], 4: [300, 80], 5: [-40, 50], 6: [-9, 90], 7: [10, -5], 8: [90, -70], 10: [20, 140], 11: [80, 101]};
+      const pairs = [[1, 2], [1, 3], [3, 4], [5, 6], [7, 8], [10, 11], [1, 404], [404, 1], [5, 3]];
+      run(GK.lines(ctx, view({kx: 2, ky: 3, ox: 5, oy: 7}), pairs, P));
+      const from = took(calls, 'moveTo'), to = took(calls, 'lineTo');
+      return from.map((p, i) => [p, to[i]]);""")
+    assert got == [[[25, 37], [105, 157]], [[25, 37], [405, 37]], [[-75, 157], [405, 37]]]
+
+
+def test_lines_take_colour_width_and_filter():
+    got = _draw("""const P = {1: [10, 10], 2: [50, 50], 3: [20, 80]}, pairs = [[1, 2], [2, 3]], styles = () => [took(calls, '=strokeStyle'), took(calls, '=lineWidth'), took(calls, 'stroke').length];
+      run(GK.lines(ctx, view(), pairs, P)); const plain = styles(); calls.length = 0;
+      run(GK.lines(ctx, view(), pairs, P, {color: '#123456', width: .8, ok: e => e[1] === 3})); const own = styles();
+      const light = [GK.theme().line, GK.theme().strong]; tokens.bg = '#0f1216'; mutate('data-theme');
+      return [plain, own, light, [GK.theme().line, GK.theme().strong]];""")
+    plain, own, light, dark = got
+    assert plain == [[["rgba(38,112,168,.17)"]], [[1]], 2]
+    assert own == [[["#123456"]], [[0.8]], 1]
+    assert light == ["rgba(38,112,168,.17)", "rgba(16,38,58,.72)"] and dark == ["rgba(104,170,222,.17)", "rgba(206,228,246,.62)"]
+
+
+def test_dots_skip_what_misses_the_box_and_numbers_without_a_place():
+    """반지름만큼 걸친 점은 찍는다. 3 은 오른쪽으로 7(반지름 5 + 2) 안, 4 는 그 밖이다."""
+    got = _draw("""const P = {1: [10, 10], 2: [-8, 50], 3: [107, 50], 4: [107.5, 50], 5: [50, -8], 6: [50, 108], 7: [50, 50], 8: [99, 99]}, asked = [];
+      run(GK.dots(ctx, view(), [1, 2, 3, 4, 404, 5, 6, 7, 8], P, {r: k => { asked.push(k); return k === 7 ? 0 : 5; }}));
+      return [took(calls, 'drawImage').map(a => [a[5] + a[7] / 2, a[6] + a[8] / 2]), asked.includes(404)];""")
+    assert got == [[[10, 10], [107, 50], [99, 99]], False]
+
+
+def test_dots_put_screen_places_and_draw_big_ones_directly():
+    """점 한 장에는 반지름이 기기 px 로 40 까지만 둔다. 그보다 큰 점은 그리는 판에 바로 그린다."""
+    got = _draw("""const P = {1: [10, 10], 2: [20, 30]};
+      run(GK.dots(ctx, view({kx: 2, ky: 3, ox: 5, oy: 7, dpr: 2}), [1, 2], P, {r: k => k === 1 ? 20 : 21, line: '#000001', lineWidth: 2}));
+      const stamped = took(calls, 'drawImage').map(a => [a[5] + a[7] / 2, a[6] + a[8] / 2, a[3] / a[7]]);
+      return [stamped, took(calls, 'arc').map(a => a.slice(0, 3)), took(calls, '=strokeStyle'), took(calls, '=lineWidth'), made()];""")
+    assert got == [[[25, 37, 2]], [[45, 97, 21]], [["#000001"]], [[2]], 1]
+
+
+def test_dots_take_their_colours_and_rim():
+    got = _draw("""const P = {1: [10, 10], 2: [20, 20]}, ink = () => { const out = [took(inked, '=fillStyle'), took(inked, '=strokeStyle'), took(inked, '=lineWidth')]; inked.length = 0; return out; };
+      run(GK.dots(ctx, view(), [1, 2], P, {r: () => 9, t: k => k - 1})); const byT = ink();
+      run(GK.dots(ctx, view(), [1], P, {r: () => 9, fill: () => '#abcdef', line: '#000001', lineWidth: 2})); const own = ink();
+      run(GK.dots(ctx, view(), [2], P, {r: () => 9, fill: () => '#abcdef', lineWidth: 0})); const bare = ink();
+      run(GK.dots(ctx, view(), [2], P, {r: () => 2, fill: () => '#abcdef', lineWidth: 2})); const small = ink();
+      return [byT, [GK.ramp(0), GK.ramp(1), GK.theme().rim], own, bare, small[2]];""")
+    by_t, look, own, bare, small = got
+    assert by_t[0] == [[look[0]], [look[1]]] and by_t[1] == [[look[2]], [look[2]]] and by_t[2] == [[1], [1]]
+    assert own == [[["#abcdef"]], [["#000001"]], [[2]]]
+    assert bare == [[["#abcdef"]], [], []]
+    assert small == [[0.8]]   # 반지름 2 의 테두리는 0.4 배를 안 넘는다
+
+
+@pytest.mark.parametrize("count,yields", [(249, 0), (250, 1), (5000, 20)])
+def test_lines_yield_every_250(count, yields):
+    assert _draw("""const P = {1: [10, 10], 2: [50, 50]};
+      return run(GK.lines(ctx, view(), Array.from({length: %d}, () => [1, 2]), P));""" % count) == yields
+
+
+@pytest.mark.parametrize("count,yields", [(500, 0), (501, 1), (3000, 5)])
+def test_dots_yield_between_every_500(count, yields):
+    got = _draw("""const P = {}, ks = [];
+      for (let k = 1; k <= %d; k++) { P[k] = [k %% 100, 50]; ks.push(k); }
+      const n = run(GK.dots(ctx, view(), ks, P, {r: () => 3}));
+      return [n, took(calls, 'drawImage').length];""" % count)
+    assert got == [yields, count]
+
+
+def test_a_dot_is_drawn_once_and_again_for_another_size_or_pixel_ratio():
+    """크기는 지름을 기기 px 로 반올림한 칸이다 — 5 와 5.1 은 한 칸이다."""
+    got = _draw("""const P = {1: [10, 10]}, after = (r, dpr) => { run(GK.dots(ctx, view({dpr}), [1], P, {r: () => r})); return made(); };
+      return [after(5, 1), after(5, 1), after(5.1, 1), after(6, 1), after(5, 2), after(2.5, 2), after(5, 2), after(5, 1), sheets.length];""")
+    assert got == [1, 1, 1, 2, 3, 4, 4, 4, 1]
+
+
+def test_a_theme_change_empties_the_sheet():
+    """점의 색이 안 바뀌는 바뀜(강조색만)에도 장을 비운다 — 옛 색의 점이 자리를 쥐지 않는다."""
+    got = _draw("""const P = {1: [10, 10]}, draw = () => run(GK.dots(ctx, view(), [1], P, {r: () => 5})), state = () => [made(), took(inked, 'clearRect').length];
+      draw(); const first = state(); tokens.accent = '#ff0000'; mutate('data-theme'); draw(); const accent = state(), was = GK.theme().rim;
+      tokens.bg = '#0f1216'; mutate('data-theme'); inked.length = 0; draw();
+      return [first, accent, was, took(inked, '=strokeStyle'), took(inked, '=fillStyle'), GK.ramp(0)];""")
+    assert got[:2] == [[1, 0], [2, 1]]
+    assert got[2] == "#12283b" and got[3] == [["#0a0d11"]] and got[4] == [[got[5]]]
+
+
+def test_zooming_keeps_one_sheet_and_every_stamp_comes_from_its_own_dot():
+    """찍을 때마다, 떠 가는 네모가 그 점(색)을 장에 마지막으로 그린 자리인지 본다. 한 장을 찍는 사이에 장이 비워져도 그렇다.
+    장과 그리는 판이 한 기록에 적게 해서 앞뒤 차례까지 잰다."""
+    got = _draw("""const P = {}, ks = []; for (let k = 1; k <= 60; k++) { P[k] = [k, 50]; ks.push(k); }
+      const both = recorder(inked), color = k => 'rgb(' + k + ',0,0)', wrong = [];
+      for (let step = 1; step <= 80; step++) run(GK.dots(both, view({dpr: 2}), ks, P, {r: () => step / 4, fill: color}));
+      let at = new Map(), arc = null, stamps = 0, emptied = 0;   /* at: 색 → 장 위의 자리 */
+      for (const [name, ...a] of inked) {
+        if (name === 'clearRect') { at = new Map(); emptied++; }
+        if (name === 'arc') arc = a;
+        if (name === '=fillStyle') at.set(a[0], arc);
+        if (name !== 'drawImage') continue;
+        const [, sx, sy, w, h] = a, [x, y, r] = at.get(color(ks[stamps++ % 60])) || [];
+        if (!(sx + w / 2 === x && sy + h / 2 === y && r * 2 <= w && sx >= 0 && sy >= 0 && sx + w <= 1024 && sy + h <= 1024)) wrong.push([stamps, sx, sy, x, y]);
+      }
+      return [sheets.length, sheets[0].width, sheets[0].height, emptied > 1, stamps, wrong.slice(0, 3)];""")
+    assert got == [1, 1024, 1024, True, 80 * 60, []]
+
+
+def test_a_sheet_that_lost_its_context_is_drawn_again():
+    """브라우저가 2d 문맥을 잃었다 되찾으면 장이 빈다. 다 그려 둔 것으로 알고 있으면 점이 다시는 안 보인다."""
+    got = _draw("""const P = {1: [10, 10]}, draw = () => { run(GK.dots(ctx, view(), [1], P, {r: () => 5})); return made(); };
+      const before = [draw(), draw()]; fire(sheets[0], 'contextrestored');
+      return [before, draw(), draw(), sheets.length];""")
+    assert got == [[1, 1], 2, 2, 1]
+
+
+def test_the_ease_curve_ends_exactly_at_its_ends():
+    """끝에서 1에 조금 못 미치면 「아직 움직인다」를 영영 말하게 된다(이슈 #20806 판 3)."""
+    got = _run("const e = W.GK.ease; return [e(-1), e(0), e(1), e(2), e(.5) > .5 && e(.5) < 1, e(.999999) <= 1];")
+    assert got == [0, 0, 1, 1, True, True]
+
+
+_UNDER_PLUS = """const F = GK.frame(root, {label: '그림'}); F.main.getBoundingClientRect = () => ({left: 0, top: 0, right: 400, bottom: 800, width: 400, height: 800});
+      const fab = new Element0('label'); fab.getBoundingClientRect = () => ({left: 332, right: 380, top: 700, bottom: 748, width: 48, height: 48});
+      Element0.prototype.querySelectorAll = function (s) { return this.walk().filter(e => e !== this && e.is(s)); };
+      /* 카드는 아직 화면 밑에 있다(300px 아래). 「이슈 열기」의 높이는 goTop 이다 — 멎으면 그만큼 올라온다 */
+      let goTop = 0; const plain = Element0.prototype.getBoundingClientRect;
+      Element0.prototype.getBoundingClientRect = function () { return this.cls.has('gk-card') ? {left: 0, right: 400, top: 900, bottom: 1100, width: 400, height: 200}
+        : this.cls.has('gk-go') ? {left: 16, right: 384, top: goTop + 300, bottom: goTop + 348, width: 368, height: 48} : this.tag === 'button' ? {left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0} : plain.call(this); };
+      D.querySelector = s => s === '.fabmain' ? fab : null; G.put({nodes: [N(7)]}); const card = () => D.body.all('.gk-card')[0], pad = async top => { goTop = top; GK.card(7, {}); await advance(300); return card().style.paddingRight; };"""
+
+
+def _pane(phone, lying):
+    return (f"phone = {phone}; const media = matchMedia; set('matchMedia', q => q.includes('landscape') ? {{matches: {lying}, addEventListener() {{}}}} : media(q));"
+            " W.matchMedia = matchMedia;")
+
+
+@pytest.mark.parametrize("phone, lying, want", [("true", "true", ["76px", "76px"]), ("true", "false", ["", "76px"]), ("false", "false", ["", ""])],
+                         ids=["lying", "upright", "desk"])
+def test_nothing_to_press_on_a_card_lies_under_the_plus_button_of_a_phone(phone, lying, want):
+    """콘솔의 ＋ 가 카드의 오른쪽 아래 위에 뜬다 — 누를 것이 그 밑이면 겹치는 폭과 8px 만큼 안쪽을 비운다. 세운 폰에서 안 덮이는 카드와 데스크톱은 그대로다."""
+    assert _run(_UNDER_PLUS + "return [await pad(600), await pad(690)];", _pane(phone, lying)) == want
+
+
+def test_a_long_card_on_an_upright_phone_is_clear_of_the_plus_button_wherever_it_is_rolled():
+    """굴러가는 카드는 어느 줄이든 ＋ 밑을 지난다. 같은 카드가 짧아지면 다시 온 폭을 쓴다."""
+    got = _run(_UNDER_PLUS + """let high = 900; Object.defineProperty(Element0.prototype, 'scrollHeight', {configurable: true, get() { return high; }});
+      const long = await pad(600), marked = card().hasAttribute('data-clear'), room = card().style['--gk-clear']; high = 100; return [long, marked, await pad(600), card().hasAttribute('data-clear'), room];""", _pane("true", "false"))
+    assert got == ["76px", True, "", False, "76px"]   # 손잡이 줄은 이 폭만큼 되돌아와 가운데를 지킨다

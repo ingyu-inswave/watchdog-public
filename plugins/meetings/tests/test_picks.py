@@ -1,4 +1,5 @@
 """회의록에서 고른 할 일의 기록(`picks.py`) — 짝짓기, 갈래, 고르기, 판 JSON(이슈 #20788)."""
+import contextlib
 import json
 import os
 import sqlite3
@@ -13,6 +14,7 @@ sys.path.insert(0, _PLUGIN)
 sys.path.insert(0, os.path.dirname(os.path.dirname(_PLUGIN)))
 
 import config
+import join
 import meetings
 import picks
 import tracker
@@ -561,6 +563,24 @@ def test_broken_file_is_not_overwritten(conn):
     assert _issues(conn) == []
 
 
+def test_old_form_that_waited_for_a_join_makes_no_issue(monkeypatch):
+    """화면의 문을 지난 요청이 합치기가 쥔 잠금을 기다렸다."""
+    a, b = _mk(), _mk()
+    real = picks.locked
+
+    @contextlib.contextmanager
+    def waited(mid):
+        monkeypatch.setattr(picks, "locked", real)
+        join.make([a, b], launch=False)
+        with real(mid):
+            yield
+    monkeypatch.setattr(picks, "locked", waited)
+    code, html, loc = meetings.handle_to_issues(a, {"pick": ["0"]})
+    assert (code, loc) == (409, None) and "합친 회의록" in html
+    with contextlib.closing(tracker.connect()) as c:
+        assert _issues(c) == []
+
+
 def test_old_form_route_records_picks():
     mid = _mk()
     code, _h, loc = meetings.handle_to_issues(mid, {"pick": ["0"]})
@@ -753,6 +773,496 @@ def test_owner_change_failure_leaves_the_record(conn, monkeypatch):
     assert (it["act"], tracker.get(conn, it["issue"])["owner"]) == ("todo", "me")
 
 
+# ── 합친 회의록으로 옮기기(이슈 #20811 설계 4.5) ───────────────────────────
+#
+# 녹음 둘: 팀회의1 은 14:25 까지라 팀회의2 의 「04:12」는 합친 원문의 18:37 이다. 팀회의0 은 그보다 먼저(10분) 녹음했다.
+
+ONE = "- [ ] (한도윤) 검수 기준 초안을 보낸다 [⏱ 04:12]"
+MOVED = "- [ ] (한도윤) 검수 기준 초안을 보낸다 [⏱ 18:37]"
+
+
+def _part(n, at, end, lines):
+    os.makedirs(meetings.MEETINGS_DIR, exist_ok=True)
+    mid = meetings.create_meeting(f"00:00\n첫 말\n{end}\n끝 말\n", f"팀회의{n}", "audio", orig_name=f"팀회의{n}_261229_{at}.m4a",
+                                  base=f"20261229-15{n:02d}00")
+    meta = meetings.load_meta(mid)
+    meta["status"] = "완료"
+    meetings._write_meta(mid, meta)
+    _notes(mid, lines)
+    return mid
+
+
+@pytest.fixture
+def quiet(monkeypatch):
+    monkeypatch.setattr(meetings, "launch", lambda mid: None)
+    monkeypatch.setattr(meetings, "_live_run_labels", lambda: set())
+
+
+@pytest.fixture
+def two(quiet):
+    return [_part(1, "130900", "14:25", [ONE.replace("04:12", "02:00")]), _part(2, "140300", "20:00", [ONE])]
+
+
+@pytest.fixture
+def third(quiet):
+    return _part(3, "120000", "10:00", ["- [ ] (한도윤) 배차표를 다시 뽑는다 [⏱ 03:00]"])
+
+
+def _done(mid, lines):
+    """합친 회의록의 정리가 끝난 꼴."""
+    meta = meetings.load_meta(mid)
+    meta["status"] = "완료"
+    meetings._write_meta(mid, meta)
+    _notes(mid, lines)
+
+
+def snapshot(mid):
+    out = {}
+    for name in sorted(n for n in os.listdir(os.path.join(meetings.MEETINGS_DIR, mid)) if not n.startswith(".")):
+        with open(os.path.join(meetings.MEETINGS_DIR, mid, name), "rb") as f:
+            out[name] = f.read()
+    return out
+
+
+def _acts(mid, conn):
+    return [(it["at"], it["act"], it["issue"]) for it in picks.board(mid, conn)["items"]]
+
+
+def _reply_part(mid, text):
+    """회신 초안 하나를 다 쓴 나뉜 회의록."""
+    rec = picks.load(mid)
+    rec["replies"] = [{"n": 1, "state": "done", "count": 1, "at": 1, "label": ""}]
+    rec["picks"][0].update(act="reply", reply=1)
+    picks.save(mid, rec)
+    with open(os.path.join(meetings.MEETINGS_DIR, mid, "reply-1.md"), "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def test_choices_move_with_their_time_and_make_no_second_issue(two, conn):
+    _pick(two[1], conn, 0, "issue")
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    iid = _issues(conn)[0]["id"]
+    assert _acts(mid, conn) == [("18:37", "issue", iid)] and picks.load(mid)["picks"][0]["src"] == 1117
+    _pick(mid, conn, 0, "issue")
+    assert len(_issues(conn)) == 1 and not picks.load(mid).get("since")
+
+
+def test_an_issue_taken_before_this_feature_is_frozen_first(two, conn):
+    iid = tracker.create(conn, "검수 기준 초안을 보낸다", size="S", source=f"meeting:{two[1]}#0")
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    assert _acts(mid, conn) == [("18:37", "issue", iid)]
+
+
+def test_the_same_key_in_two_parts_gets_a_suffix(two, conn):
+    _notes(two[0], [ONE])                                     # 두 녹음의 같은 시각에 같은 글이다 — 열쇠가 같다
+    _pick(two[0], conn, 0, "drop")
+    _pick(two[1], conn, 0, "reply")
+    key = picks.load(two[0])["picks"][0]["key"]
+    assert picks.load(two[1])["picks"][0]["key"] == key
+    mid = join.make(two)
+    assert [(r["key"], r["act"], r["src"]) for r in picks.load(mid)["picks"]] == [(key, "drop", 252), (f"{key}-2", "reply", 1117)]
+    _done(mid, [ONE, MOVED])
+    assert _acts(mid, conn) == [("04:12", "drop", 0), ("18:37", "reply", 0)]
+
+
+def test_a_shifted_choice_does_not_jump_to_the_same_words_of_an_earlier_recording(two, conn):
+    _notes(two[0], [ONE])
+    _pick(two[1], conn, 0, "drop")                            # 뒤 녹음 것만 골랐다
+    mid = join.make(two)
+    _done(mid, [ONE, MOVED])
+    assert _acts(mid, conn) == [("04:12", "", 0), ("18:37", "drop", 0)]
+
+
+def test_reply_drafts_are_renumbered_with_their_files(two, conn):
+    for mid, text in zip(two, ("첫 초안\n가", "둘째 초안\n나")):
+        _pick(mid, conn, 0, "reply")
+        _reply_part(mid, text)
+    mid = join.make(two)
+    rec = picks.load(mid)
+    assert [r["n"] for r in rec["replies"]] == [1, 2] and [r["reply"] for r in rec["picks"]] == [1, 2]
+    for n, text in ((1, "첫 초안\n가"), (2, "둘째 초안\n나")):
+        with open(os.path.join(meetings.MEETINGS_DIR, mid, f"reply-{n}.md"), encoding="utf-8") as f:
+            assert f.read() == text
+
+
+def test_a_broken_record_refuses_the_join(two, conn):
+    with open(_path(two[1]), "w", encoding="utf-8") as f:
+        f.write("{깨짐")
+    with pytest.raises(join.Refused) as e:
+        join.make(two)
+    assert e.value.code == 409 and "picks.json" in e.value.why
+    assert len(meetings.list_meetings()) == 2
+
+
+def test_adding_in_front_moves_earlier_choices_again(two, third, conn):
+    _pick(two[1], conn, 0, "issue")
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    join.make([mid, third])
+    assert sorted((r["src"], r["act"]) for r in picks.load(mid)["picks"]) == [(1717, "issue")]
+    _done(mid, [MOVED.replace("18:37", "28:37")])
+    assert _acts(mid, conn) == [("28:37", "issue", _issues(conn)[0]["id"])]
+
+
+def test_choices_made_on_the_joined_one_survive_adding(two, third, conn):
+    _pick(two[1], conn, 0, "reply")
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    _pick(mid, conn, 0, "drop")                               # 합친 뒤에 바꿨다
+    _pick(third, conn, 0, "drop")
+    rec = picks.load(third)
+    picks.save(third, {**rec, "since": "2026-12-29T10:00:00", "told": "run-9", "opened": True})
+    join.make([mid, third])
+    got = picks.load(mid)
+    assert sorted((r["src"], r["act"]) for r in got["picks"]) == [(180, "drop"), (1717, "drop")]
+    assert not got.get("since") and "told" not in got and "opened" not in got
+
+
+def test_an_add_cut_halfway_does_not_move_choices_twice(two, third, conn, monkeypatch):
+    _pick(two[1], conn, 0, "issue")
+    _pick(third, conn, 0, "drop")
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    with monkeypatch.context() as m:
+        def full(*_a):
+            raise OSError("디스크가 찼다")
+        m.setattr(join, "_write_record", full)
+        with pytest.raises(OSError):
+            join.make([mid, third])
+    join.make([mid, third])
+    assert sorted((r["src"], r["act"]) for r in picks.load(mid)["picks"]) == [(180, "drop"), (1717, "issue")]
+
+
+def test_joining_two_joined_ones_moves_the_second_record_once(two, third, conn):
+    other = [_part(4, "160000", "10:00", ["- [ ] (한도윤) 견적을 보낸다 [⏱ 01:00]"]), _part(5, "163000", "05:00", [])]
+    a, b = join.make(two), join.make(other)
+    _done(a, [MOVED])
+    _done(b, ["- [ ] (한도윤) 견적을 보낸다 [⏱ 01:00]"])
+    _pick(b, conn, 0, "drop")                                 # 뒤의 합친 회의록에서 골랐다
+    _pick(other[0], conn, 0, "reply")                         # 나뉜 것의 옛 값은 다시 읽지 않는다
+    assert join.make([a, b]) == a
+    assert [(r["src"], r["act"]) for r in picks.load(a)["picks"]] == [(865 + 1200 + 60, "drop")]
+
+
+def test_reshift_gives_a_boundary_second_to_the_later_recording():
+    rec = {"picks": [{"src": s} for s in (0, 100, 150, None)]}
+    picks.reshift(rec, [(0, 100, 1000), (100, 150, 5000)])
+    assert [r["src"] for r in rec["picks"]] == [1000, 5100, 5150, None]
+
+
+# ── 더한 뒤 다시 정리하기 전, 되돌려 둔 동안 ──────────────────────────────
+
+@pytest.fixture
+def fourth(quiet):
+    return _part(4, "160000", "10:00", ["- [ ] (한도윤) 주차 자리를 다시 나눈다 [⏱ 03:00]"])
+
+
+def _added(two, third, conn):
+    """이슈 하나를 고른 합친 회의록에 앞선 녹음을 더한 꼴 — `(mid, 이슈 고른 열쇠)`."""
+    _pick(two[1], conn, 0, "issue")
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    key = picks.load(mid)["picks"][0]["key"]
+    join.make([mid, third])
+    return mid, key
+
+
+def _src(mid):
+    return [r["src"] for r in picks.load(mid)["picks"]]
+
+
+def test_adding_again_after_a_failed_tidy_keeps_the_moved_time(two, third, fourth, conn):
+    mid, _key = _added(two, third, conn)
+    meta = meetings.load_meta(mid)
+    meetings._write_meta(mid, {**meta, "run": {"rc": 1}})                  # 다시 정리가 졌다
+    join.make([mid, fourth])
+    assert _src(mid) == [1717] and picks.load(mid)["picks"][0]["solo"] is True
+
+
+def test_picking_before_the_tidy_after_adding_keeps_the_moved_time(two, third, conn):
+    mid, key = _added(two, third, conn)
+    assert meetings.read_text(mid, "notes.md") is None                     # 옛 시계의 글은 비켜 둔다
+    assert meetings.read_text(two[1], "notes.md") is not None
+    assert picks.apply(mid, conn, [{"key": key, "act": "drop", "rev": 1}])["raced"] == [key]
+    picks.freeze(mid, conn)
+    assert _src(mid) == [1717] and picks.load(mid)["picks"][0]["solo"] is True
+
+
+@pytest.mark.parametrize("died", ["raw.txt", "join.json"])
+def test_another_set_after_a_cut_add_leaves_the_dropped_recording_out(two, third, fourth, conn, monkeypatch, died):
+    _pick(two[1], conn, 0, "issue")
+    _pick(third, conn, 0, "drop")
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    real = join._write
+
+    def full(target, text):
+        if os.path.basename(target) == died:
+            raise OSError("디스크가 찼다")
+        real(target, text)
+    with monkeypatch.context() as m:
+        m.setattr(join, "_write", full)
+        with pytest.raises(OSError):
+            join.make([mid, third])
+    join.make([mid, fourth])
+    assert [(r["act"], r["src"]) for r in picks.load(mid)["picks"]] == [("issue", 1117)]
+    assert not os.path.exists(os.path.join(meetings.MEETINGS_DIR, mid, "picks.before-add.json"))
+
+
+# 합친 회의록 [A, B] 에 앞선 녹음 C 를 더하다 끊기면 정리본과 `picks.json` 은 C·A·B 의 자리다
+_C = "- [ ] (한도윤) 배차표를 다시 뽑는다 [⏱ {}]"
+_A = "- [ ] (한도윤) 검수 기준 초안을 보낸다 [⏱ {}]"
+_CAB = [_C.format("03:00"), _A.format("12:00"), _A.format("28:37")]
+_CABD = [*_CAB, "- [ ] (한도윤) 주차 자리를 다시 나눈다 [⏱ 47:25]"]
+_ABD = [_A.format("02:00"), _A.format("18:37"), "- [ ] (한도윤) 주차 자리를 다시 나눈다 [⏱ 37:25]"]
+
+
+@pytest.fixture(params=[True, False], ids=["picked-first", "nothing-picked"])
+def first(request):
+    """더하기 앞에 고른 것이 있던 길과 하나도 없던 길 — 없던 길에는 `picks.json` 도 없다."""
+    return request.param
+
+
+def _cut_add(two, third, conn, monkeypatch, first, before=None):
+    """합친 회의록에 C 를 더하다 확정 앞에서 끊긴 뒤 다시 정리한 꼴 → `mid`. `first` 면 더하기 앞에 첫 항목(A)을 이슈로 골랐다."""
+    if before:
+        before()
+    mid = join.make(two)
+    _done(mid, [_A.format("02:00"), _A.format("18:37")])
+    if first:
+        _pick(mid, conn, 0, "issue")
+    real = join._write
+
+    def full(target, text):
+        if os.path.basename(target) == "join.json":
+            raise OSError("디스크가 찼다")
+        real(target, text)
+    with monkeypatch.context() as m:
+        m.setattr(join, "_write", full)
+        with pytest.raises(OSError):
+            join.make([mid, third])
+    _done(mid, _CAB)
+    return mid
+
+
+def _pick_c(mid, conn):
+    """끊긴 뒤 C 의 할 일을 이슈로 → `(C 의 이슈, A 의 이슈 또는 0)`."""
+    had = [row["id"] for row in _issues(conn)]
+    _pick(mid, conn, 0, "issue")
+    return [row["id"] for row in _issues(conn) if row["id"] not in had][0], had[0] if had else 0
+
+
+def _a(at, iid):
+    return (at, "issue" if iid else "", iid)
+
+
+def test_what_was_picked_after_a_cut_add_comes_with_the_next_set(two, third, fourth, conn, monkeypatch, first):
+    mid = _cut_add(two, third, conn, monkeypatch, first)
+    c, a = _pick_c(mid, conn)
+    join.make([mid, third, fourth])
+    _done(mid, ["- [ ] (한도윤) 배차표 재작성 [⏱ 03:00]", *_CABD[1:]])      # 고쳐 쓴 글도 시각으로 이어진다
+    assert _acts(mid, conn) == [_a("03:00", c), _a("12:00", a), _a("28:37", 0), _a("47:25", 0)]
+    assert picks.board(mid, conn)["old"] == []
+    _pick(mid, conn, 0, "issue")
+    assert len(_issues(conn)) == 1 + first
+
+
+def test_pressing_the_same_add_again_moves_nothing_twice(two, third, conn, monkeypatch, first):
+    mid = _cut_add(two, third, conn, monkeypatch, first)
+    c, a = _pick_c(mid, conn)
+    _pick(mid, conn, 2, "drop")                               # B
+    join.make([mid, third])
+    _done(mid, _CAB)
+    assert _acts(mid, conn) == [_a("03:00", c), _a("12:00", a), ("28:37", "drop", 0)]
+    assert len(_issues(conn)) == 1 + first
+
+
+@pytest.mark.parametrize("words", ["배차표를 다시 뽑는다", "배차표 재작성"])
+def test_what_was_picked_on_a_dropped_recording_stays_and_comes_back(two, third, fourth, conn, monkeypatch, first, words):
+    mid = _cut_add(two, third, conn, monkeypatch, first)
+    c, a = _pick_c(mid, conn)
+    join.make([mid, fourth])                                  # C 는 빼고 D 를 더한다
+    _done(mid, _ABD)
+    assert _acts(mid, conn) == [_a("02:00", a), _a("18:37", 0), _a("37:25", 0)]
+    assert [(o["act"], o["issue"]) for o in picks.board(mid, conn)["old"]] == [("issue", c)]
+    assert [r["src"] for r in picks.load(mid)["picks"] if r["issue"] == c] == [None]
+    join.make([mid, third])                                   # 나중에 C 도 더한다
+    _done(mid, [f"- [ ] (한도윤) {words} [⏱ 03:00]", *_CABD[1:]])
+    assert _acts(mid, conn)[0] == _a("03:00", c) and picks.board(mid, conn)["old"] == []
+    _pick(mid, conn, 0, "issue")
+    assert len(_issues(conn)) == 1 + first
+
+
+def test_a_choice_changed_after_a_cut_add_is_not_rolled_back(two, third, fourth, conn, monkeypatch, first):
+    mid = _cut_add(two, third, conn, monkeypatch, first)
+    _pick(mid, conn, 1, "drop")                               # A: 고른 것이 있던 길이면 벌에도 있는 줄
+    _pick(mid, conn, 2, "drop")                               # B: 벌에 없던 줄. A 와 글·담당이 같다
+    join.make([mid, fourth])
+    _done(mid, _ABD)
+    iid = _issues(conn)[0]["id"] if first else 0
+    assert _acts(mid, conn) == [("02:00", "drop", iid), ("18:37", "drop", 0), ("37:25", "", 0)]
+    assert len(picks.load(mid)["picks"]) == 2
+
+
+def test_replacing_one_of_two_same_lines_keeps_the_other_ones_issue(two, fourth, conn, monkeypatch):
+    """글·시각이 같은 줄이 둘이면 다시 놓은 한 줄은 녹음에 남은 옛 줄 하나만 대신한다(같은 열쇠 먼저) — 둘 다 거르면 이슈 기록이 사라진다."""
+    twins = _part(6, "120000", "10:00", [_C.format("03:00")] * 2)
+    _pick(twins, conn, 0, "issue")
+    _pick(twins, conn, 1, "drop")
+    iid = _issues(conn)[0]["id"]
+    mid = _cut_add(two, twins, conn, monkeypatch, False)
+    _done(mid, [_C.format("03:00"), *_CAB])
+    _pick(mid, conn, 1, "reply")                              # 끊긴 뒤 둘째 줄만 바꾼다
+    join.make([mid, fourth])                                  # 그 녹음을 빼고 다른 것을 더했다가
+    _done(mid, _ABD)
+    join.make([mid, twins])                                   # 다시 더한다
+    _done(mid, [_C.format("03:00"), *_CABD])
+    assert [(at, act, i) for at, act, i in _acts(mid, conn)[:2]] == [("03:00", "issue", iid), ("03:00", "reply", 0)]
+    assert sorted((r["act"], r["issue"]) for r in picks.load(mid)["picks"]) == [("issue", iid), ("reply", 0)]
+
+
+def test_a_pick_of_a_dropped_recording_goes_back_to_its_own_place(two, third, conn, monkeypatch):
+    """빠진 녹음의 줄은 그사이 글이 같은 다른 녹음의 항목에 붙을 수 있다 — 그 녹음이 다시 들면 제 자리에 놓는다."""
+    other = _part(6, "160000", "10:00", [_C.format("07:00")])
+    mid = _cut_add(two, third, conn, monkeypatch, False)
+    c, _a_ = _pick_c(mid, conn)
+    join.make([mid, other])                                   # C 는 빼고 글이 같은 것이 든 녹음을 더한다
+    _done(mid, [*_ABD[:2], _C.format("42:25")])
+    picks.freeze(mid, conn)                                   # 쓰기가 한 번 지나가면 기록의 시각이 남의 항목 것이 된다
+    join.make([mid, third])
+    assert _src(mid) == [180]
+    _done(mid, [_C.format("03:00"), *_CAB[1:], _C.format("47:25")])
+    assert [(at, act, i) for at, act, i in _acts(mid, conn) if act] == [("03:00", "issue", c)]
+
+
+@pytest.mark.parametrize("drop_c", [True, False])
+def test_a_reply_draft_written_after_a_cut_add_comes_along(two, third, fourth, conn, monkeypatch, first, drop_c):
+    def before():                                             # C 에 제 초안이 있어 합친 쪽의 초안은 그 뒤 번호가 된다
+        _pick(third, conn, 0, "reply")
+        _reply_part(third, "C 의 초안")
+    mid = _cut_add(two, third, conn, monkeypatch, first, before if first else None)
+    _pick(mid, conn, 2, "reply")                              # B
+    n, _items = picks.new_reply(mid, conn, 7)
+    rec = picks.load(mid)
+    rec["replies"][-1]["state"] = "done"
+    picks.save(mid, rec)
+    with open(os.path.join(meetings.MEETINGS_DIR, mid, f"reply-{n}.md"), "w", encoding="utf-8") as f:
+        f.write("끊긴 뒤에\n쓴 초안")
+    join.make([mid, fourth] if drop_c else [mid, third, fourth])
+    rec = picks.load(mid)
+    drafts = {}
+    for r in rec["replies"]:
+        with open(os.path.join(meetings.MEETINGS_DIR, mid, f"reply-{r['n']}.md"), encoding="utf-8") as f:
+            drafts[r["n"]] = f.read()
+    mine = [k for k, text in drafts.items() if text.startswith("끊긴 뒤에")]
+    others = ["C 의 초안"] if first and not drop_c else []
+    assert sorted(drafts.values()) == sorted([*others, "끊긴 뒤에\n쓴 초안"]) and len(rec["replies"]) == len(drafts)
+    assert [r["reply"] for r in rec["picks"] if r["src"] == (1117 if drop_c else 1717)] == mine
+
+
+def test_a_refusal_after_putting_the_record_back_changes_nothing(two, third, fourth, conn, monkeypatch, first):
+    mid = _cut_add(two, third, conn, monkeypatch, first)
+    c, a = _pick_c(mid, conn)
+    before = snapshot(mid)
+    real = picks.freeze
+
+    def locked_db(part, conn_):
+        if part == fourth:
+            raise sqlite3.OperationalError("database is locked")
+        real(part, conn_)
+    with monkeypatch.context() as m:
+        m.setattr(picks, "freeze", locked_db)
+        with pytest.raises(join.Refused) as got:
+            join.make([mid, third, fourth])
+    assert got.value.code == 503 and snapshot(mid) == before
+    join.make([mid, third, fourth])
+    _done(mid, _CABD)
+    assert _acts(mid, conn) == [_a("03:00", c), _a("12:00", a), _a("28:37", 0), _a("47:25", 0)]
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["with-d", "dropped-then-added"])
+def test_a_row_of_the_part_changed_on_the_joined_side_leaves_no_ghost(two, third, fourth, conn, monkeypatch, later):
+    mid = _cut_add(two, third, conn, monkeypatch, False, lambda: _pick(third, conn, 0, "drop"))
+    _pick(mid, conn, 0, "issue")                              # C 의 「버림」을 이슈로
+    c = _issues(conn)[0]["id"]
+    if later:
+        join.make([mid, fourth])
+        _done(mid, _ABD)
+        join.make([mid, third])
+    else:
+        join.make([mid, third, fourth])
+    _done(mid, _CABD)
+    assert _acts(mid, conn)[0] == _a("03:00", c) and picks.board(mid, conn)["old"] == []
+    assert len(picks.load(mid)["picks"]) == 1
+
+
+def test_redo_brings_an_issue_that_replaced_a_deleted_one(two, conn):
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    _pick(mid, conn, 0, "issue")
+    gone = _issues(conn)[0]["id"]
+    join.undo(mid)
+    assert tracker.delete(conn, gone)
+    _pick(two[1], conn, 0, "issue")
+    iid = _issues(conn)[0]["id"]
+    join.redo(mid)
+    assert _acts(mid, conn) == [("18:37", "issue", iid)]
+
+
+def test_redo_brings_what_was_picked_on_the_parts_while_undone(two, conn):
+    _pick(two[1], conn, 0, "drop")
+    mid = join.make(two)
+    _done(mid, [ONE.replace("04:12", "02:00"), MOVED])
+    join.undo(mid)
+    _pick(two[0], conn, 0, "issue")
+    _pick(two[1], conn, 0, "issue")                           # 「버림」을 되돌려 둔 동안 이슈로 바꿨다
+    join.redo(mid)
+    iids = [row["id"] for row in _issues(conn)]
+    want = [("02:00", "issue", iids[0]), ("18:37", "issue", iids[1])]
+    assert len(iids) == 2 and _acts(mid, conn) == want and len(picks.load(mid)["picks"]) == 2
+    join.undo(mid)
+    join.redo(mid)
+    assert _acts(mid, conn) == want and len(picks.load(mid)["picks"]) == 2
+
+
+def test_redo_brings_a_reply_draft_written_while_undone(two, conn):
+    _pick(two[1], conn, 0, "reply")
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    join.undo(mid)
+    _reply_part(two[1], "되돌려 둔 동안\n쓴 초안")
+    join.redo(mid)
+    rec = picks.load(mid)
+    assert [(r["n"], r["state"]) for r in rec["replies"]] == [(1, "done")] and [r["reply"] for r in rec["picks"]] == [1]
+    with open(os.path.join(meetings.MEETINGS_DIR, mid, "reply-1.md"), encoding="utf-8") as f:
+        assert f.read().startswith("되돌려 둔 동안")
+    join.undo(mid)
+    join.redo(mid)
+    assert len(picks.load(mid)["replies"]) == 1
+
+
+def test_joining_the_same_recordings_again_takes_the_undone_one_back(two, conn):
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    _pick(mid, conn, 0, "issue")
+    join.undo(mid)
+    assert join.make(two) == mid and join.load(mid)["undone"] is False
+    assert len(_issues(conn)) == 1 and _acts(mid, conn) == [("18:37", "issue", _issues(conn)[0]["id"])]
+
+
+def test_another_order_rebuilds_the_text_of_the_undone_one(two, conn):
+    _pick(two[1], conn, 0, "issue")
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    join.undo(mid)
+    assert join.make(two, order=[two[1], two[0]]) == mid
+    assert [p["mid"] for p in join.load(mid)["parts"]] == [two[1], two[0]] and _src(mid) == [252]
+    assert meetings.read_text(mid, "notes.md") is None and meetings.load_meta(mid)["status"] == "처리중"
+
+
+
 @pytest.mark.parametrize("touched", [False, True])
 def test_the_customer_screen_writes_the_same_record(conn, monkeypatch, touched):
     """고객 화면의 주소(`customer_edit`)로 골라도 여기 기록에 적히고, 되돌리면 만든 이슈를 닫는다. 그새 손댄 이슈는 남기고 그렇다고 말한다."""
@@ -776,3 +1286,19 @@ def test_the_customer_screen_writes_the_same_record(conn, monkeypatch, touched):
     assert back["ok"] and bool(back["why"]) == touched and _item(mid, conn, 0)["act"] == ""
     assert (tracker.get(conn, got["issue"])["state"] == "done") != touched
     assert not post("todo/undo", mid=mid, key=k, rev=got["rev"])["ok"] and not post("todo", mid=mid, key="", act="done")["ok"]
+
+
+def test_the_customer_screen_does_not_write_on_a_part(two, conn):
+    """고객 화면을 그린 뒤에 합쳐졌으면 나뉜 회의록에는 적지도 되돌리지도 않는다. 옮긴 줄도 합친 쪽에서 되돌리지 않는다 — 그 값의 초안
+    번호와 묶음 열쇠는 나뉜 쪽의 것이다."""
+    key = _key(two[1], conn, 0)
+    got = picks.choose(two[1], key, "done", conn)
+    assert got["ok"] and picks.load(two[1])["picks"][0]["before"]
+    mid = join.make(two)
+    _done(mid, [MOVED])
+    before = snapshot(two[1])
+    assert not picks.choose(two[1], key, "issue", conn)["ok"] and not picks.undo(two[1], key, got["rev"], conn)["ok"]
+    assert snapshot(two[1]) == before and _issues(conn) == []
+    assert _acts(mid, conn) == [("18:37", "done", 0)] and "before" not in picks.load(mid)["picks"][0]
+    assert not picks.undo(mid, _key(mid, conn, 0), got["rev"], conn)["ok"]
+    assert picks.choose(mid, _key(mid, conn, 0), "issue", conn)["issue"]

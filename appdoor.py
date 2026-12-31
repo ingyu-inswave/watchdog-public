@@ -1,4 +1,4 @@
-"""앱 문 `/api/app/`(이슈 #20594 판 1) — 모바일 앱이 관제소에 폰을 잇고 푸시 길·치운 알림을 알리는 끝점 다섯의 순수 함수.
+"""앱 문 `/api/app/`(이슈 #20594 판 1) — 모바일 앱이 관제소에 폰을 잇고 푸시 길·치운 알림을 알리는 끝점 다섯과 알림에서 답하는 끝점 둘.
 
 끝은 `link`(코드로 잇기)·`push`·`seen`·`marks`·`unlink`(앱 토큰) 다섯이다. 코드를 받는 `/api/app/code`·QR 을 받는 `/api/app/qr` 는 화면 토큰 머리로 재는
 다른 라우트다(console.py, 답은 `applink.qr_answer`).
@@ -8,6 +8,9 @@
 녹음 끝 다섯(`rec/new`·`rec/part`·`rec/state`·`rec/kind`·`rec/drop`, 판 3)은 앱 토큰을 잰 뒤 제공자 자리 `app_rec` 에 넘긴다
 (`part` 의 본문은 바이트 그대로, 나머지는 JSON). 제공자가 없으면 409 `off`, 제공자가 낸 예외는 500 `fail` 이고 예외 글은 답에도 로그에도
 싣지 않는다. 디스크가 다 차 못 쓴 것(ENOSPC·EDQUOT, DB 의 「disk is full」)은 507 `disk` 다.
+
+알림에서 바로 답하기 끝 둘(`answer`·`answer/undo`, 이슈 #20790)은 `phoneanswer` 의 `hold`·`undo` 를 부른다. 꼴이 틀리면 400 `input`, 거절은
+409 `answered`(`said` 에 무엇으로 답했나)·`changed`·`late` 다. 예외 글에 결정 글이 비칠 수 있어 500 은 녹음 끝처럼 종류와 자리만 남긴다.
 
 폰 파일 끝 셋(`files/beat`·`files/list`·`files/done`, 이슈 #20704 판 1)은 `phonefiles` 를 부른다. 꼴이 틀리면 400 `input`, 지난 목록 조각이면
 409 `stale` 이다. 파일 이름은 사람의 것이라 팀 서버 중계에 실을 수 없어, 사외 길로 온 셋은 토큰 꼴보다도 먼저 403 `relay` 로 갈라 본문을
@@ -44,11 +47,12 @@ FILES_BEAT_MAX_BODY = 64 * 1024  # `files/beat` — 폴더 10개의 1000자 한�
 _REC = "rec/"
 _FILES = "files/"
 _ENDS = ("link", "push", "seen", "marks", "unlink", "rec/new", "rec/part", "rec/state", "rec/kind", "rec/drop",
-         "files/beat", "files/list", "files/done")
+         "files/beat", "files/list", "files/done", "answer", "answer/undo")
 _MSG = {"code": "코드가 맞지 않거나 지났다", "token": "앱 토큰이 없거나 끊겼다", "path": "모르는 주소다",
         "input": "요청 본문이 맞지 않는다", "server": "서버 주소가 맞지 않는다", "disk": "관제소의 남은 자리가 모자랍니다",
         "off": "회의록 기능이 꺼져 있다 — 관제소 PC 의 site.toml [plugins] enabled 에 meetings 를 넣고 콘솔을 다시 띄우면 켜진다",
-        "relay": "파일 목록은 관제소에 직접 닿을 때만 받는다", "stale": "목록이 그새 바뀌었다"}
+        "relay": "파일 목록은 관제소에 직접 닿을 때만 받는다", "stale": "목록이 그새 바뀌었다",
+        "answered": "이미 답한 결정이다", "changed": "여기서는 답할 수 없는 결정이다", "late": "이미 세션이 받았다"}
 
 
 class _Bad(Exception):
@@ -178,8 +182,8 @@ def _unlink(conn, phone, data):
 
 
 def _failed(exc, end):
-    """녹음·파일 끝이 낸 예외 → `(코드, 객체)`. 500 은 종류와 자리만 stderr 에 남긴다 — 예외 글에 녹음·파일·폴더 이름이 비칠 수 있어 콘솔의
-    자취로 넘기지 않는다."""
+    """녹음·파일·답 끝이 낸 예외 → `(코드, 객체)`. 500 은 종류와 자리만 stderr 에 남긴다 — 예외 글에 녹음·파일·폴더 이름이나 결정 글이 비칠 수
+    있어 콘솔의 자취로 넘기지 않는다."""
     code, obj = error_for(exc)
     if code == 500:
         print(f"[appdoor] 500 {end} {type(exc).__name__}", file=sys.stderr)
@@ -216,6 +220,18 @@ def _files(conn, end, phone, body):
         return _err(409, "stale")
     except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
         return _failed(e, _FILES + end)
+
+
+def _answer(conn, end, phone, body):
+    """알림에서 답하기 끝 하나 — 판정은 `phoneanswer` 가 하고 여기서는 거절에 한 줄 글을 붙인다."""
+    data = _json_body(body)
+    try:
+        import phoneanswer                                  # 늦게 싣는다 — 결정 모듈은 이 끝만 쓴다
+        door = phoneanswer.hold if end == "answer" else phoneanswer.undo
+        code, obj = door(conn, phone["id"], data)
+    except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
+        return _failed(e, end)
+    return code, {**obj, "message": _MSG[obj["error"]]} if "error" in obj else obj
 
 
 def precheck(path, headers):
@@ -284,6 +300,8 @@ def handle(conn, path, headers, body, query=""):
             return _rec(end[len(_REC):], query, phone, body)
         if end.startswith(_FILES):
             return _files(conn, end[len(_FILES):], phone, body)
+        if end in ("answer", "answer/undo"):
+            return _answer(conn, end, phone, body)
         data = {} if end == "unlink" else _json_body(body)
         return {"push": _push, "seen": _seen, "marks": _marks, "unlink": _unlink}[end](conn, phone, data)
     except _Bad as e:

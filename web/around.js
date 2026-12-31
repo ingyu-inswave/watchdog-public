@@ -1014,7 +1014,7 @@ window.addEventListener('keydown', e => {
 function fit() {
   const nav = D.querySelector('body > nav:not(.wf-tabs)'), r = nav && nav.getBoundingClientRect();
   const bottom = r && r.height > 0 && r.top < innerHeight && getComputedStyle(nav).position === 'fixed' ? r.top : innerHeight;
-  root.style.height = Math.max(200, Math.floor(bottom - root.getBoundingClientRect().top - scrollY)) + 'px';
+  root.style.height = Math.max(160, Math.floor(bottom - root.getBoundingClientRect().top - scrollY)) + 'px';
   const box = root.getBoundingClientRect(), plus = D.querySelector('.fabmain'), p = plus && plus.getBoundingClientRect();
   const covered = p && p.width > 0 && p.left < box.right && p.bottom > box.bottom - 70 && p.top < box.bottom;
   root.style.setProperty('--ar-clear', (covered ? Math.ceil(box.right - p.left) : 0) + 'px');

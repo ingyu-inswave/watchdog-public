@@ -1478,6 +1478,7 @@ def run_mins(r, now):
 TICK_S = 30.0               # 표본 간격
 # 성능 탭의 빠른 회차(이슈 #20559). 이 수들은 설정으로 빼지 않는다 — 풀면 ssh 가 몰린다.
 PERF_MIN = 5                # `perf` 동사를 아는 가장 낮은 PC 쪽 프로그램 판
+GPU_MIN = 13                # `perf` 의 `gpu` 를 아는 가장 낮은 판(이슈 #20864) — 옛 판에는 안 묻고 화면은 GPU 판 없이 선다
 FAST_S = 5.0                # 고른 PC
 FAST_OTHER_S = 10.0         # 나머지 닿는 PC
 FAST_BASE_S = 1.5           # 프로세스 표가 첫 바탕만 잡혔을 때 다음 부르기까지(`boxstat.PROC_MIN_S` 보다 길어야 한다)
@@ -1589,8 +1590,10 @@ class Sampler:
             was = self._watch.get(name)
             new = was is None or was[0] <= now or was[1] != procs
             self._watch[name] = now + WATCH_S, procs
-            if new and name in self._far:
-                self._far[name].last = None         # 간격을 기다리지 않고 바로 부른다
+            if name in self._far:
+                self._far[name].sampler.gpu_wanted()
+                if new:
+                    self._far[name].last = None     # 간격을 기다리지 않고 바로 부른다
         if new:
             self.fast_wake.set()
 
@@ -1633,7 +1636,8 @@ class Sampler:
         if far.version < PERF_MIN or (far.slow is not None and now < far.slow):
             return ["stat"]
         until, procs = self._watch.get(name, (0, False))
-        return ["perf", "procs"] if procs and until > now else ["perf"]
+        gpu = far.sampler.gpu_word() if far.version >= GPU_MIN else ""
+        return ["perf", *(["procs"] if procs and until > now else []), *([gpu] if gpu else [])]
 
     def _feed(self, name, far, words, data):
         """`perf` 답을 그 PC 의 수집기에 — `far.lock` 을 쥔 채 부른다. 못 읽은 답은 빈 값일 뿐 판정을 안 건드린다."""

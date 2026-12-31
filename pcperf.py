@@ -152,6 +152,7 @@ class RemoteSampler(boxstat.Sampler):
         self._got = None                    # 이번 표본의 `procs` — `feed` 안에서만 있다(명령줄 원문이 들었다)
         self._cmd = {}                      # (pid, 시작 틱) → (원문의 해시, 가린 글)
         self._runs = {}                     # (pid, 시작 틱) → 실행 id
+        self._gpu_got = None                # 이번 표본의 `gpu` 를 담은 한 칸 — 안 물은 표본이면 None
 
     def feed(self, reply, wall):
         """`perf` 답 하나를 먹인다. `wall` 은 받은 벽시계다. 꼴이 어긋나면 아무것도 안 바꾸고 `ValueError`, 수가 터무니없으면
@@ -166,6 +167,7 @@ class RemoteSampler(boxstat.Sampler):
         snap = _unpack(reply.get("z"))
         procs = _part(snap, "procs", list) if snap.get("procs") is not None else None
         fs = SnapFS(snap)
+        gpu = (snap["gpu"],) if "gpu" in snap else None
         slot = int(wall // SLOT_S)
         back = self._slot is None or slot < self._slot      # 벽시계가 뒤로 맞춰졌으면 한 칸만 나아간다
         self._step = 1 if back else slot - self._slot
@@ -174,7 +176,7 @@ class RemoteSampler(boxstat.Sampler):
         self._slot, self._wall_at, self.hz, self.page = slot, wall, hz, page
         # 재부팅하면 자리가 바뀌는 사실들 — 받은 글에서 다시 찾는 데는 값이 안 든다
         self._topo, self._temp_at, self._blk, self._dtemp = None, None, {}, {}
-        self._fs, self._got = fs, procs
+        self._fs, self._got, self._gpu_got = fs, procs, gpu
         try:
             self.tick(mono)
             if procs is None:
@@ -185,7 +187,7 @@ class RemoteSampler(boxstat.Sampler):
             self._reset()
             raise ValueError(f"perf 답의 값을 못 쓴다: {type(e).__name__}") from None
         finally:
-            self._fs, self._got = _EMPTY, None
+            self._fs, self._got, self._gpu_got = _EMPTY, None, None
 
     def _push(self, ring, value, blank=None):
         """표본 사이가 30초여도 고리는 5초 칸이다 — 이을 수 있으면 같은 값으로 채우고, 아니면 사이를 비운다. 같은 칸이면 바꾼다."""
@@ -202,6 +204,18 @@ class RemoteSampler(boxstat.Sampler):
 
     def _asking(self, now):
         return self._got is not None
+
+    def _gpu_read(self):
+        """GPU 는 여기서 재지 않는다 — 물어서 받은 표본이면 그것을 들인다."""
+        if self._gpu_got is None:
+            self._gpu.rest(self.clock())
+            return False
+        self._gpu.take(self._gpu_got[0], self.clock())
+        return True
+
+    def _gpu_push(self, ring, value, read):
+        if read or self._step:              # 같은 5초 칸에 안 물은 표본이 또 왔다 — 방금 잰 값을 비우지 않는다
+            self._push(ring, value)
 
     def _scan(self):
         ticks, names, cmds, runs = {}, {}, {}, {}

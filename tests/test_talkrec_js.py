@@ -7,7 +7,7 @@ import ui
 from test_sentact_js import _EXT
 from test_sessionchat_js import _node
 
-_HEAD = "var window = {}; var document = {};\n" + ui.TALKREC_JS + "\nvar V = window.WDTalkRec;\n"
+_HEAD = "var window = {}; var document = {};\n" + ui.FEEL_JS + "\n" + ui.TALKREC_JS + "\nvar V = window.WDTalkRec;\n"
 
 
 def _js(expr):
@@ -106,7 +106,8 @@ window.indexedDB = {open: function(){
 window.crypto = globalThis.crypto; window.MediaRecorder = MediaRecorder; window.innerWidth = 1280;
 window.addEventListener = function(t, f){ (winL[t] = winL[t] || []).push(f); };
 function winFire(t, o){ var e = Object.assign({defaultPrevented: false, preventDefault: function(){ e.defaultPrevented = true; }}, o || {}); (winL[t] || []).forEach(function(f){ f(e); }); return e; }
-window.esqFeel = {K: {undo: 10000}, enter: function(){}};
+var buzzes = [];
+window.esqFeel = {K: {undo: 10000, hold: 500, slop: 8, buzz: 10, buzzBack: 5, micShow: 200, micOut: 80, micLock: 70}, enter: function(){}, buzz: function(ms){ buzzes.push(ms); }};
 window.location = {href: href};
 window.history = {state: null, replaceState: function(a, b, u){ window.location.href = 'https://x' + u; }};
 function store2(o){ return {getItem: function(k){ return k in o ? o[k] : null; }, setItem: function(k, v){ o[k] = String(v); }}; }
@@ -130,7 +131,7 @@ function boot(attrs){
   top.innerHTML = '<div id="sessionchat" class="sc talk" data-iid="7" data-voice="1"' + (attrs || '') + '><div class="sc-body"></div><div class="tk-vpend"></div>'
     + '<div class="tk-vrule" role="note" hidden></div><div class="tk-verr" role="alert" hidden></div><div class="tk-vrec" role="group" hidden></div>'
     + '<form class="sc-form"><input type="hidden" name="token"><button type="button" class="btn tk-plus">+</button><textarea></textarea>'
-    + '<button type="button" class="btn icon tk-mic" data-act="voice">mic</button><button type="submit" class="go">보내기</button></form></div>';
+    + '<button type="button" class="btn icon tk-mic" data-act="voice" aria-label="음성 메시지 — Alt+V">mic</button><button type="submit" class="go">보내기</button></form></div>';
   R = top.firstElementChild; TA = q('textarea'); q('input[name=token]').value = 'tok';
   TA.focus();
   R.tkWake = {hold: function(on, who){ holds.push(on); holders.push(who); }};
@@ -572,3 +573,100 @@ def test_the_voice_talk_answers_for_the_message_keys_while_it_is_on():
       altV(); fire(doc.activeElement, 'keyup', {key: 'v', code: 'KeyV'}); await mic(); out.push(talks, mics.length); await open(); key('Enter', {ctrlKey: true}); key('Escape'); altV(); await settle(); out.push(talks, line(), live(), xhrs.length);
       H.drop(); out.push(R.tkRec.busy(), on, notes);""")
     assert r == [2, 0, 3, None, 1, 0, False, False, []]
+
+
+# ── 마이크를 누르고 있기(이슈 #20870) ─────────────────────────────────────────────────────────────────
+_HOLD = _OPEN + r"""phoneOn = true; var box0 = {left: 280, top: 700, right: 324, bottom: 744, width: 44, height: 44};
+  N.prototype.getBoundingClientRect = function(){ return this.tagName === 'FORM' ? {left: 16, top: 700, right: 374, bottom: 744, width: 358, height: 44} : box0; };
+  function at(t, x, y, o){ fire(q('.tk-mic'), t, Object.assign({pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, clientX: 300 + (x || 0), clientY: 720 + (y || 0)}, o || {})); return settle(); }
+  function over(){ var e = q('.tk-vhold'); return e ? [e.querySelector('b').textContent, e.querySelector('.vo').textContent] : null; }
+  async function press(ms){ await at('pointerdown'); tick(ms); await settle(); }
+  async function up(x, y){ await at('pointerup', x, y); fire(q('.tk-mic'), 'click', {detail: 1}); return settle(); }
+"""
+
+
+def test_what_letting_go_means():
+    assert _js("[V.letUp(499, 499, false), V.letUp(500, 500, false), V.letUp(3000, 200, false), V.letUp(3000, -1, false), V.letUp(100, 100, true)]") == ["show", "send", "show", "show", "toss"]
+    assert _js("[V.drift(0, 0), V.drift(-79, 0), V.drift(-80, 0), V.drift(0, -69), V.drift(0, -70), V.drift(-75, -72), V.drift(60, 40)]") == ["", "", "out", "", "lock", "", ""]
+
+
+def test_a_short_tap_keeps_recording_hands_free():
+    """짧게 누르면 누른 순간부터의 녹음이 그대로 녹음 줄로 이어진다 — 뒤따르는 click 이 둘째 녹음을 열지 않는다. 첫 녹음 규칙도 선다."""
+    r = _run(_HOLD + """await boot(); await press(150); out.push(over(), line(), live()); await up(); out.push(line(), recs.length, live(), q('.tk-vrule').hidden, xhrs.length);
+      tick(3000); out.push(line()[2]); await hit('send'); out.push(xhrs.length, lastx().body.dur, S().cur); await press(150); await up(); out.push(q('.tk-vrule').hidden);""")
+    assert r == [None, None, 1, ["rec", "녹음 중", "0:00 / 2:00"], 1, 1, False, 0, "0:03 / 2:00", 1, "4", None, True]
+
+
+def test_holding_covers_the_row_and_letting_go_sends():
+    r = _run(_HOLD + """await boot(); TA.value = '쓰던 글'; await press(250); out.push(over(), R.classList.contains('tk-rec'), !!q('.tk-vlock'), q('.tk-mic').classList.contains('tk-von'));
+      tick(3000); out.push(over()[0], q('.tk-vhold').querySelectorAll('i.on').length); await up(); out.push(over(), !!q('.tk-vlock'), q('.tk-mic').classList.contains('tk-von'), line(), xhrs.length, lastx().body.then, lastx().body.dur, shot(), TA.value, recs.length);""")
+    assert r == [["0:00", "밀어서 취소"], False, True, True, "0:03", 4, None, False, False, None, 1, "send", "3", FREE, "쓰던 글", 1]
+
+
+def test_sliding_left_deletes_with_undo_and_can_be_taken_back():
+    r = _run(_HOLD + """await boot(); await press(1500); await at('pointermove', -90); out.push(over()[1]); await at('pointermove', -10); out.push(over()[1]); await at('pointermove', -90); await up(-90);
+      out.push(over(), line(), xhrs.length, notes, live()); await undo(); out.push(line()); tick(500); await hit('send'); out.push(xhrs.length, lastx().body.dur);""")
+    assert r == ["떼면 취소", "밀어서 취소", None, None, 0, ["녹음을 지웠다"], 0, ["cut", "녹음이 섰다", "0:02"], 1, "2"]
+
+
+def test_sliding_up_locks_and_lifting_later_does_nothing():
+    r = _run(_HOLD + """await boot(); await press(800); await at('pointermove', 0, -75); out.push(line(), over(), live()); tick(2000); await up(0, -75); out.push(line(), xhrs.length, recs.length);""")
+    assert r == [["rec", "녹음 중", "0:00 / 2:00"], None, 1, ["rec", "녹음 중", "0:02 / 2:00"], 0, 1]
+
+
+def test_a_broken_gesture_never_sends():
+    """권한 물음·단추가 사라짐은 사람이 뗀 것이 아니다. 마이크가 아직 안 열렸거나 막 열렸을 때 떼도 보내지 않는다."""
+    for ev in ("pointercancel", "lostpointercapture"):
+        assert _run(_HOLD + f"await boot(); await press(2000); await at('{ev}'); out.push(line()[0], xhrs.length, live());") == ["rec", 0, 1]
+    r = _run(_HOLD + """env.gum = 'wait'; await boot(); await press(3000); await up(); out.push(line()[0], recs.length); waits[0](); await settle(); out.push(line()[0], xhrs.length, live());""")
+    assert r == ["ask", 0, "rec", 0, 1]
+    r = _run(_HOLD + """env.gum = 'NotAllowedError'; await boot(); await press(300); out.push(over(), errb()); await up(); out.push(line(), !!S().cur);""")
+    assert r[:3] == [None, "마이크를 쓸 수 없다", None]
+
+
+def test_the_phone_buzzes_when_the_meaning_changes():
+    """떼면 보내게 된 때, 취소 자리에 들고 난 때, 잠긴 때 — 손가락이 마이크를 가려 눈으로 못 보는 순간이다. 짧게 누른 것은 울리지 않는다."""
+    r = _run(_HOLD + """await boot(); await press(150); await up(); out.push(buzzes.length); await hit('del'); tick(500); await press(600); out.push(buzzes.splice(0)); await at('pointermove', -90); await at('pointermove', -20); out.push(buzzes.splice(0));
+      await at('pointermove', 0, -75); out.push(buzzes.splice(0));""")
+    assert r == [0, [10], [10, 5], [10]]
+
+
+def test_on_a_phone_the_label_drops_the_keyboard_shortcut():
+    look = "await boot(); out.push(q('.tk-mic').getAttribute('aria-label'));"
+    assert _run(_HOLD + look) == ["음성 메시지"]
+    assert _run(look) == ["음성 메시지 — Alt+V"]
+
+
+def test_the_cap_and_a_dark_screen_stop_a_held_recording_without_sending():
+    r = _run(_HOLD + """await boot(); await press(121000); out.push(line(), over(), xhrs.length); await up(); out.push(xhrs.length, line()[0]);""")
+    assert r == [["cut", "녹음이 섰다", "상한 2:00"], None, 0, 0, "cut"]
+    r = _run(_HOLD + """await boot(); await press(2000); doc.visibilityState = 'hidden'; fire(doc.body, 'visibilitychange'); await settle(); out.push(line()[0], over(), xhrs.length, live());""")
+    assert r == ["cut", None, 0, 0]
+
+
+def test_a_double_press_on_edit_does_not_open_a_new_recording():
+    """폰에서는 「고치기」가 걷힌 자리에 마이크가 선다 — 거듭 누른 둘째 누름이 모르는 녹음을 켜면 안 된다."""
+    r = _run(_HOLD + """await boot(); await press(150); await up(); tick(3000); await hit('edit'); tick(150); await press(80); await up(); out.push(recs.length, live(), !!S().cur); tick(500); await press(100); await up(); out.push(recs.length);""")
+    assert r == [1, 0, False, 2]
+
+
+def test_a_mic_hidden_while_held_never_sends():
+    """글 칸이 잠기거나 작성 줄이 가려져도 브라우저는 손짓을 끊지 않는다 — 떼는 때에 단추가 보이나를 본다."""
+    r = _run(_HOLD + """await boot(); await press(2000); q('.tk-mic').getClientRects = function(){ return []; }; await up(); out.push(line()[0], xhrs.length, live());""")
+    assert r == ["rec", 0, 1]
+
+
+def test_a_blocked_microphone_is_asked_once_per_tap():
+    r = _run(_HOLD + """env.gum = 'NotAllowedError'; var asks = 0, g = fakeNav.mediaDevices.getUserMedia; fakeNav.mediaDevices.getUserMedia = function(){ asks++; return g.apply(this, arguments); };
+      await boot(); await press(100); await up(); out.push(asks, errb()); await press(100); await up(); out.push(asks);""")
+    assert r == [1, "마이크를 쓸 수 없다", 2]
+
+
+def test_mouse_and_second_finger_go_the_old_way():
+    r = _run(_HOLD + """phoneOn = false; await boot(); await at('pointerdown', 0, 0, {pointerType: 'mouse'}); out.push(recs.length); await at('pointerdown', 0, 0, {isPrimary: false, pointerId: 2}); out.push(recs.length); await mic(); out.push(line()[0], recs.length);""")
+    assert r == [0, 0, "rec", 1]
+
+
+def test_a_mouse_holds_in_the_narrow_secretary_window():
+    r = _run(_HOLD + """phoneOn = false; narrowOn = true; await boot(); await at('pointerdown', 0, 0, {pointerType: 'mouse'}); tick(3000); await settle(); out.push(over()[1]); await up(); out.push(xhrs.length, line());""")
+    assert r == ["밀어서 취소", 1, None]

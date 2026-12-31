@@ -1391,6 +1391,7 @@ def test_spk_lane_runs_with_its_own_python_like_the_console_lane(gate, monkeypat
     assert spk["cwd"] == core["cwd"] == gate.WD and spk["env"] == core["env"] and spk["timeout"] == 77
     assert glob.glob(os.path.join(gate.WD, gate.SPK_TESTS, "test_*.py")), "가리키는 자리에 시험이 없다"
     assert all(os.path.exists(os.path.join(gate.WD, p)) for p in gate.SPK_PATHS), "켜는 경로가 옮겨졌다"
+    assert {"plugins/meetings/audiofind.py", "plugins/meetings/joinfile.py"} <= set(gate.SPK_PATHS)     # spk 만 따로 재는 자리가 있다
 
 
 def test_spk_flaky_rerun_keeps_the_venv_python(gate, monkeypatch, tmp_path):
@@ -2385,35 +2386,46 @@ def test_failures_are_counted_over_the_whole_lane_and_retried_once(gate, monkeyp
     assert not ok and len(failed) == 4 and summary.startswith("rc=1 · 4 failed in ")
 
 
+def _cut_lane(gate, monkeypatch, tmp_path, body):
+    """`test_a.py`(body)는 끝나고 60초 자는 `test_b.py` 의 묶음만 시한에 끊긴 판 → (시한, 레인의 답). 바쁜 머신에서는 pytest 가 뜨는 데만 몇 초라 그런
+    판이 나올 때까지 시한을 늘린다."""
+    real, seen = gate._run_parts, []
+
+    def run(*a, **k):
+        got = real(*a, **k)
+        seen.append((got[1], gate.timeline_note(*got[2])))          # 기록 파일은 레인이 끝나면 지워진다
+        return got
+    monkeypatch.setattr(gate, "_run_parts", run)
+    for sec in (6, 15, 40):
+        cwd = _many(tmp_path / str(sec), {"test_a.py": body, "test_b.py": "import time\n\ndef test_slow():\n    time.sleep(60)\n"})
+        got = gate._pytest_lane(cwd, "tests/", timeout=sec, parts=_some_parts(gate, monkeypatch))
+        if seen[-1][0] == 1 and "test_slow" in seen[-1][1]:
+            break
+    return sec, got
+
+
 def test_a_part_that_broke_or_was_cut_is_not_covered_by_the_green_ones(gate, monkeypatch, tmp_path):
     parts = _some_parts(gate, monkeypatch)
     cwd = _many(tmp_path / "a", {"test_a.py": "def test_a(): pass\n", "test_b.py": "import no_such_thing\n"})
     ok, summary, failed, _f = gate._pytest_lane(cwd, "tests/", parts=parts)
     assert not ok and "1 passed" in summary and "1 errors" in summary and "재실행" not in summary and failed[0].startswith("ERROR tests/test_b.py")
-    slow = "import time\n\ndef test_slow():\n    time.sleep(60)\n"
-    cwd = _many(tmp_path / "b", {"test_a.py": "def test_a(): pass\n", "test_b.py": slow})
-    ok, summary, failed, _f = gate._pytest_lane(cwd, "tests/", timeout=6, parts=parts)
+    _sec, (ok, summary, failed, _f) = _cut_lane(gate, monkeypatch, tmp_path / "b", "def test_a(): pass\n")
     assert gate.lane_result(not ok, summary) == "late" and "돌던 시험 1개: tests/test_b.py::test_slow" in summary and failed == []
-    cwd = _many(tmp_path / "c", {"test_a.py": "def test_a():\n    assert 0\n", "test_b.py": slow})      # 진 시험이 있으면 시한이 가리지 않는다
-    ok, summary, failed, _f = gate._pytest_lane(cwd, "tests/", timeout=6, parts=parts)
-    assert gate.lane_result(not ok, summary) == "red" and len(failed) == 1 and "시한 6초에 끊긴 묶음 1개" in summary
+    sec, (ok, summary, failed, _f) = _cut_lane(gate, monkeypatch, tmp_path / "c", "def test_a():\n    assert 0\n")      # 진 시험이 있으면 시한이 가리지 않는다
+    assert gate.lane_result(not ok, summary) == "red" and len(failed) == 1 and f"시한 {sec}초에 끊긴 묶음 1개" in summary
 
 
 def test_a_cut_part_never_reads_as_a_whole_run(gate, monkeypatch, tmp_path, capsys):
     """진 시험만 다시 재서 초록을 내는 쪽(main 점검, base 와 견주는 머지 워커)은 `gatefail.parse` 의 「다 읽었나」를 믿는다. 끊긴 묶음에는 안 돈
     시험이 있으니 그 답이 참이면 안 된다. 진 것이 흔들림이면 시한만 남아 보류다."""
     import gatefail
-    parts = _some_parts(gate, monkeypatch)
-    slow = "import time\n\ndef test_slow():\n    time.sleep(60)\n"
-    cwd = _many(tmp_path / "a", {"test_a.py": "def test_a():\n    assert 0\n", "test_b.py": slow})
-    ok, summary, failed, flaky = gate._pytest_lane(cwd, "tests/", timeout=6, parts=parts)
+    _sec, (ok, summary, failed, flaky) = _cut_lane(gate, monkeypatch, tmp_path / "a", "def test_a():\n    assert 0\n")
     gate._print_pytest_lane("pytest", ok, summary, failed, flaky)
     print("[claude-test] 판정 : RED")
     names, whole = gatefail.parse(capsys.readouterr().out)
     assert names == [("pytest", "tests/test_a.py::test_a")] and whole is False and "재실행도 빨강" in summary
     once = "import os\n\ndef test_x():\n    m = __file__ + '.seen'\n    if not os.path.exists(m):\n        open(m, 'w').close()\n        assert 0\n"
-    cwd = _many(tmp_path / "b", {"test_a.py": once, "test_b.py": slow})
-    ok, summary, failed, _f = gate._pytest_lane(cwd, "tests/", timeout=6, parts=parts)
+    _sec, (ok, summary, failed, _f) = _cut_lane(gate, monkeypatch, tmp_path / "b", once)
     assert gate.lane_result(not ok, summary) == "late" and failed == [] and "다시 돌려 통과한 시험 1건: tests/test_a.py::test_x" in summary
 
 

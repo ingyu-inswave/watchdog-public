@@ -9,10 +9,14 @@
 
 명령 글을 셸처럼 다 풀지는 않는다. 따옴표 안의 공백과 구분자는 뜻을 지워 한 낱말로 본다. 예외는 `bash -c`·`sh -c` 바로
 뒤의 따옴표 글 하나로, 명령 글로 보고 같은 규칙을 한 겹만 적용한다. 그 안에 다시 감싼 것, `ssh <PC> '…'`, 큰따옴표 안
-`$(…)`, heredoc 으로 셸에 먹인 것, 앞머리 목록에 없는 감싸개(`xargs`, 셸 없이 바로 부르는 `systemd-run` 따위)에 든 실행은
+`$(…)`, heredoc 으로 셸에 먹인 것, 앞머리 목록에 없는 감싸개(`xargs` 따위)에 든 실행은
 못 본다 — 놓치는 쪽이 `grep 'a|claude-test'` 를 막는 것보다 싸다.
 
-지금 못 보는 꼴: `{ bin/claude-test; }`, `case … in y) bin/claude-test;;`, `time -p`, `ionice`, `ssh '…'`, `xargs`, 두 겹 감싸기.
+`{ time bin/pc-run claude-test; }` 묶음과 셸 없이 바로 부르는 `systemd-run [옵션] bin/pc-run claude-test` 는 본다. 배포 사흘 뒤
+(2026-12-28~30)에 세션의 긴 전체 시험 28번 가운데 3번이 이 두 꼴로 묻지 않고 지나갔고, 하나는 24시간 안의 둘째 실행이었다.
+`systemd-run` 의 옵션은 `--이름`·`--이름=값`·`-p 값` 꼴만 읽는다 — `--unit 이름` 처럼 값을 띄어 쓴 긴 옵션 뒤의 실행은 놓친다.
+
+지금 못 보는 꼴: `case … in y) bin/claude-test;;`, `time -p`, `ionice`, `ssh '…'`, `xargs`, 두 겹 감싸기.
 `bash -c '…'` 안에서 `'\\''` 로 따옴표를 친 까닭은 읽지 못하므로, 까닭은 바깥 명령 앞머리에 붙여야 한다.
 
 시험 도구에 넘기는 인자를 변수나 명령 치환으로 지은 호출(`-- "${A[@]}"`, `-- $(for t in …; do echo "--rerun pytest=$t"; done)`)은
@@ -38,10 +42,11 @@ _REDIRECT = re.compile(r"\d*>&\d*-?|&>>?")   # `2>&1` 의 `&` 는 명령 구분�
 _SHELL_C = re.compile(
     r"(?:^|[\s;&|(/])(?:ba)?sh(?:[ \t]+(?:-[a-z]*o[ \t]+\w+|--?[\w-]+))*[ \t]+-[a-z]*c[ \t]+(?:--[ \t]+)?\Z")
 _RUN = re.compile(
-    r"(?:^|[;&|(])[ \t]*(?:(?:then|do|else|if|elif|while|until|!)[ \t]+)*"   # 명령 자리
+    r"(?:^|[;&|(]|(?<![\w$}])\{(?=[ \t\n]))[ \t]*(?:(?:then|do|else|if|elif|while|until|!)[ \t]+)*"   # 명령 자리(`{ …; }` 묶음의 머리도)
     r"(?:\w+=\S*[ \t]+)*"                                          # 이름=값
     r"(?:(?:timeout(?:[ \t]+-\S+(?:[ \t]+\d+[smhd]?(?=[ \t]+\d))?)*[ \t]+\d+[smhd]?"
     r"|setsid(?:[ \t]+-\S+)*|exec|nohup|time"
+    r"|(?:\S*/)?systemd-run(?:[ \t]+(?:-[pEuMHGtdPSqr][ \t]+\S+|--[\w-]+(?:=\S+)?|-\w+))*(?:[ \t]+--)?"   # 셸 없이 바로 부른 것
     r"|(?:\S*/)?env(?:[ \t]+(?:-u[ \t]+\w+|-\S+))*"
     r"|(?:\S*/)?nice(?:[ \t]+(?:-n[ \t]*-?\d+|-\S+))*"
     r"|(?:\S*/)?python3?(?:\.\d+)?(?:[ \t]+-[uBIEsO]+)*)[ \t]+(?:\w+=\S*[ \t]+)*)*"

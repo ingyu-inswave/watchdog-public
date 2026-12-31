@@ -79,8 +79,8 @@ def test_float_window_has_no_screen_send():
 
 
 def test_talk_surface_entries_and_saved_drawer_order():
-    assert talkdrawer.TILES[-6:] == ("screen", "when", "ask", "to", "voice", "vtalk")            # 끝은 음성 대화(#20349), 그 앞이 음성 메시지(#20347), 그 앞이 「다른 대화로」(#20705)·「여기서 묻기」(#20628)·「보내는 때」·화면 보내기
-    assert talkdrawer.order(["last", "pic"], talkdrawer.TILES)[-6:] == ["screen", "when", "ask", "to", "voice", "vtalk"]  # 차례를 저장해 둔 사람에게도 끝에 보인다
+    assert talkdrawer.TILES[-5:] == ("screen", "when", "ask", "to", "vtalk")            # 끝은 음성 대화(#20349), 그 앞이 「다른 대화로」(#20705)·「여기서 묻기」(#20628)·「보내는 때」·화면 보내기
+    assert talkdrawer.order(["last", "pic"], talkdrawer.TILES)[-5:] == ["screen", "when", "ask", "to", "vtalk"]  # 차례를 저장해 둔 사람에게도 끝에 보인다
     h = talkview._drawer_html(7, None, "", saved=["last"], mine=1)
     tiles = re.findall(r' data-d="([a-z]+)"', h)
     assert tiles[-5:] == ["screen", "when", "ask", "to", "edit"]

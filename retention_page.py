@@ -671,12 +671,12 @@ def render(now=None, token="", pc=""):
     parts.append(f'<div class="ret-head">{"".join(head)}</div>')
     if last and now - last["ts"] > retention.MEASURE_STALE_SEC:
         parts.append(ui.stale_chip(f"측정이 {retention._days((now - last['ts']) / 86400)} 전 값이다",
-                                   "보관 자리 크기 재기 배치 잡이 매일 03:50 에 잰다 — 배치 화면에서 켜짐과 마지막 결과를 봐라"))
+                                   "보관 자리 크기 재기 배치 잡이 매일 05:10 에 잰다 — 배치 화면에서 켜짐과 마지막 결과를 봐라"))
     if rounds and "places" not in rounds[-1]:
         parts.append(ui.alert("마지막 측정이 실패했다", rounds[-1].get("err") or "",
                               "기록에는 실패 줄만 남았다 — 아래 크기는 그 전 측정 값이다"))
     if not last:
-        parts.append(ui.empty("측정 기록이 아직 없다 — 배치 잡 「보관 자리 크기 재기」가 매일 03:50 에 잰다"))
+        parts.append(ui.empty("측정 기록이 아직 없다 — 배치 잡 「보관 자리 크기 재기」가 매일 05:10 에 잰다"))
     for e in errors + list((last or {}).get("ledger_errors") or ()):
         parts.append(f'<p class="meta">{ui.pill("warn", "대장 항목 건너뜀")} {ui.esc(e)}</p>')
     # 옮기는 자리는 상한까지 앞당겨 비우기도 한다(결정 20588.2) — 그런 자리가 있는 대장에서 「알림 문턱」은 틀린 글이다

@@ -367,6 +367,11 @@ SPECS = (
          "「최근 2주」는 두 주 동안 난 이슈를 물줄기로 보는 화면이다. 한 이슈에서 이만큼 이상 갈라져 나온 갈래에 큰 것부터 일곱까지 짙은 띠와 "
          "이름을 단다. 그만한 갈래가 하나도 없는 두 주에는 다섯 개 이상 가운데 큰 셋에 단다",
          "select", (("5", "5개 이상"), ("8", "8개 이상"), ("12", "12개 이상"), ("20", "20개 이상")), "12", None, "person"),
+    # 「전체 지도」에서 이름이 서는 곳의 크기(이슈 #20806) — 독자는 `issuemap_job.run_layout`. 지도는 콘솔에 하나를 저장해 두므로 사람 칸이 아니다
+    Spec("map.place_min", "ui", "전체 지도에서 이름을 붙일 곳의 크기",
+         "「전체 지도」는 모든 이슈를 점으로 놓고 이어진 것끼리 「곳」으로 모아 보는 화면이다. 곳에 든 이슈가 이만큼 이상이면 이름을 붙이고, "
+         "그보다 작은 곳은 이름 없는 흐린 덩이로 선다. 바꾼 값은 다음 「전체 지도 자리 셈」(배치)부터 먹는다",
+         "select", (("8", "8개 이상"), ("12", "12개 이상"), ("20", "20개 이상")), "12", None),
     # 이슈 목록 짜임(이슈 #20762) — 독자는 `flow_view.layout_of`(→ `render_list(layout=)` → `group_view.draw`). 옛 짜임의 값(`state`·`under`·`pins`)은 공장값으로 읽는다
     Spec("issues.layout", "ui", "이슈 목록 짜임",
          "이슈 목록 작업 탭의 묶음을 어떻게 늘어놓을지. 「세 열」은 지금, 다음, 끝남을 나란히 세우고, 폰처럼 좁은 화면에서는 탭 셋이 된다. "
@@ -518,6 +523,10 @@ SPECS = (
          "폰 앱의 「옮긴 파일 지우기」가 보내는 목록 가운데 무엇을 받을지. 시험 폴더만이면 이름이 watchdog-test 인 폴더의 목록만 받고, "
          "다른 폴더는 이름도 적지 않고 돌려보낸다",
          "select", (("all", "모두"), ("test", "시험 폴더만")), "all", None),
+    # 결정 알림에서 바로 답하기(이슈 #20790) — 독자는 `phoneanswer.on`
+    Spec("app.answer", "ui", "폰 알림에서 바로 답하기",
+         "결정 알림의 단추를 누르면 앱을 열지 않고 답을 보낼지. 되돌릴 수 있는 결정에만 단추가 선다. 끄면 단추를 눌렀을 때 화면이 열린다",
+         "bool", (), "1", _is_one),
     # 폰 하단 켜진 탭을 다시 누를 때(이슈 #20564) — 독자는 `phoneslot.warm` → `ui.set_nav_retap` 캐시 → `ui._team_nav` 의 `data-retap`.
     # 폰이 읽는 값이라 데스크톱은 보지 않는다. 결정 20564.18
     # 폰 하단 「검색」 칸(이슈 #20619) — 독자는 `phoneslot.warm` → `ui.set_nav_find` 캐시 → `ui._team_nav` 의 `data-find` → web/findpress.js
@@ -525,11 +534,14 @@ SPECS = (
          "폰에서 하단 「검색」 칸을 누를 때. 바로 통합 검색은 한 번에 통합 검색이 열린다. 화면 필터 먼저는 이 화면의 필터에 "
          "커서를 주고 한 번 더 누르면 통합 검색이다. 필터가 없는 화면은 어느 쪽이든 바로 통합 검색이다",
          "select", (("screen", "화면 필터 먼저"), ("all", "바로 통합 검색")), "all", None, "person"),
-    # 폰의 부하(이슈 #20679, 띠 #20769) — 독자는 `phoneslot.warm` → `ui.set_fab` 캐시 → `.fab` 의 `data-load`·`data-breath`·`data-users`(띠는 `ui.loadstrip_html`)
+    # 폰의 부하(이슈 #20679, 띠 #20769, PC 여럿 #20848) — 독자는 `phoneslot.warm` → `ui.set_fab` 캐시 → `.fab` 의 `data-load`·`data-breath`·`data-users`·`data-pcs`(띠는 `ui.loadstrip_html`)
     Spec("fab.load", "ui", "폰의 부하 표시",
          "폰에서 타워 부하를 어디에 보일지. 띠는 화면을 옮겨도 같은 자리에 선다. 보이지 않음이어도 ＋ 판 안의 부하 줄은 남는다",
          "select", (("top", "맨 위 띠"), ("bot", "맨 아래 띠"), ("both", "위아래 띠"), ("topfab", "맨 위 띠와 ＋ 단추의 고리"),
                     ("all", "세 군데 모두"), ("fab", "＋ 단추의 고리"), ("off", "보이지 않음")), "top", None, "person"),
+    Spec("fab.pcs", "ui", "PC 가 여럿일 때 부하 띠",
+         "일을 받는 PC 가 둘 이상일 때 폰의 띠를 어떻게 나눌지. 나란히면 오른쪽 끝이, 겹이면 위가 관제소 PC 다. ＋ 단추의 고리는 늘 관제소 PC 만 말한다",
+         "select", (("side", "PC 마다 나란히"), ("lay", "PC 마다 한 겹"), ("one", "관제소 PC 만")), "side", None, "person"),
     Spec("fab.breath", "ui", "폰의 부하가 넘을 때 알리기",
          "폰에서 부하가 문턱을 넘는 순간 잠깐 알릴지. ＋ 단추의 고리가 서면 단추가 숨 쉬듯 움직이고, 띠만 서면 ＋ 위에 「부하 넘침」이 6초 선다",
          "bool", (), "1", _is_one, "person"),
@@ -878,11 +890,11 @@ SPECS = (
          "select", (("new", "새로 띄운다"), ("continue", "이어 말 건다")), "new", None),
     # ---- 요약·분류·판 짜기·재해석(이슈 #20644) — 독자는 `issue_summary`·`issue_triage`·`issues` ----
     Spec("brief.model", "once", "이슈 요약 모델",
-         "이슈 화면의 「요약설명」을 쓸 때의 모델. "
+         "이슈 화면의 「요약설명」을 쓸 때의 모델. 「전체 지도」의 곳 이름도 이 모델이 짓는다. "
          + FABLE_COST,
          "select", SHORT_MODEL_OPTIONS, "sonnet", None, pick="short.model"),
     Spec("brief.effort", "once", "이슈 요약 effort",
-         "이슈 화면의 「요약설명」을 쓸 때의 effort. 「effort 기본」은 지정하지 않는다",
+         "이슈 화면의 「요약설명」을 쓸 때의 effort. 「전체 지도」의 곳 이름도 이 effort 로 짓는다. 「effort 기본」은 지정하지 않는다",
          "select", SESSION_EFFORT_OPTIONS, "-", None, pick="short.effort"),
     Spec("triage.model", "once", "이슈 분류 모델",
          "크기와 담당, 선행 이슈를 제안하는 분류기의 모델. "

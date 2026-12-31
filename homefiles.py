@@ -117,6 +117,8 @@ SIDES = {
     "limit-card.json": "console",
     "limit-wake.json": "console",
     "main-check.json": "console",
+    "map-names.lock": "console",
+    "map-names.log": "console",
     "markbatch": "console",
     "meetings": "console",
     "mirror": "console",
@@ -173,7 +175,7 @@ def plugin_table(folder):
 # 관제소의 것이지만 새 자리로 안 나른다(이슈 #20676 판 8) — 그 PC 만의 값이거나, 새 자리가 다시 재거나 받는다
 FRESH = frozenset({"talk-draft", "owner.json", "copy-of", "site.local.toml", ".site.installed", ".site.local.toml.new.*", ".site.toml.new.*", "mirror", "code-cache", "console-copy",
                    "pcs.json", "pc-addr.json", "viewing.json", "timers-cache.json", "serve-python.json", "serve-python.hold", "issueload-far.json", "timerless.lock",
-                   "issue-triage.lock", "tracker.db.*.lock", "usage.db.lock"})
+                   "issue-triage.lock", "map-names.lock", "tracker.db.*.lock", "usage.db.lock"})
 STAY = frozenset({"files", "reports", "usage.db", "usage.db.lock", "owner.json"})        # 관제소를 넘긴 PC 에 그대로 둔다 — 되돌릴 때 바뀐 것만 온다
 DB_TAILS = ("-wal", "-shm", "-journal")
 

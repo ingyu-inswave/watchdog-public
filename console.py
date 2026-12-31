@@ -147,6 +147,7 @@ import rules_fix  # noqa: E402 — 규칙 화면 맡기기 POST(#20293 판 2)
 import rules_page  # noqa: E402 — 규칙 화면(#20293)
 import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
 import river_page  # noqa: E402 — 「최근 2주」 화면 `/river`·값 `/river/data`(#20806 판 2)
+import map_page  # noqa: E402 — 「전체 지도」 화면 `/map`·값 `/map/data`(#20806 판 3)
 import skyline_page  # noqa: E402 — 이슈 스카이라인 `/skyline`·값 `/skyline/data`(#20328 판 2)
 import repo_pick  # noqa: E402 — 이슈의 저장소 고르기(#20028)
 import repo_panel  # noqa: E402 — 「안 정함」 정리 칸의 고르는 판 조각(#20179 판 5)
@@ -184,6 +185,7 @@ import secretary  # noqa: E402 — 조수 시작(이슈 #20111)
 import secretary_board  # noqa: E402 — 조수 판(이슈 #20111 판 3)
 import tempsec  # noqa: E402 — 임시 조수(이슈 #20111 판 3) — 넘기기 대기 일(`temp_give`) 처리기도 import 때 선다
 import chathold  # noqa: E402 — 보낸 글을 몇 초 들고 있기(이슈 #20705) — 대기 일 `chat_hold` 처리기가 import 때 선다
+import phoneanswer  # noqa: E402 — 폰 알림에서 누른 답을 들고 있다가 저장하기(이슈 #20790) — 대기 일 `app_answer` 처리기가 import 때 선다
 import chatsched  # noqa: E402 — 예약 발송·임시저장(이슈 #20289) — 대기 일 `chat_sched` 처리기가 import 때 선다
 import chatstt  # noqa: E402 — 음성 메시지 받아쓰기(이슈 #20346) — 대기 일 `chat_stt` 처리기가 import 때 선다
 import forcerelay  # noqa: E402 — 새 세션으로 넘어가기(이슈 #20300) — 일 `force_relay` 처리기가 import 때 선다
@@ -617,6 +619,17 @@ def _hold_start():
     try:
         with contextlib.closing(tracker.connect()) as conn:
             return chathold.boot(conn)
+    except Exception:                                           # noqa: BLE001
+        traceback.print_exc()
+        return None
+
+
+def _phone_answer_start():
+    """콘솔이 뜰 때 한 번 — 내려가기 전에 폰 알림에서 누른 답이 남았으면 타이머를 건다(`phoneanswer.boot`). 실패해도 콘솔은 뜨고, 답은 대기 일
+    `app_answer` 가 넘긴다."""
+    try:
+        with contextlib.closing(tracker.connect()) as conn:
+            return phoneanswer.boot(conn)
     except Exception:                                           # noqa: BLE001
         traceback.print_exc()
         return None
@@ -1633,7 +1646,7 @@ def render_disk(rounds=None):
         rows.append(f'<tr><td>{name}{tag}</td>'
                     f'<td class="n"{grow}>{ui.esc(retention.fmt_bytes(it["bytes"]))}</td></tr>')
     if last is None:
-        table = '<p class="meta">어디가 찼는지는 아직 측정 전 — 「보관 자리 크기 재기」가 매일 03:50 에 잰다</p>'
+        table = '<p class="meta">어디가 찼는지는 아직 측정 전 — 「보관 자리 크기 재기」가 매일 05:10 에 잰다</p>'
     else:
         table = f'<table class="kt"><tbody>{"".join(rows)}</tbody></table>' if rows else ""
     when = ""
@@ -3914,7 +3927,8 @@ CORE_HAND_ADDRS = frozenset({
     "/f", "/claude-run", "/o", share_page.PATH,
     changes.PATH, statusbar.PATH, menucount.PATH, scope_picker.PATH, issueload.DATA_PATH, outpulse.DATA_PATH, relay_client.LAN_LOGIN_PATH,
     perf_view.PATH, perf_view.OLD_PATH, perf_view.DATA_PATH, perf_view.CHECK_PATH, pc_view.PATH, pc_view.DATA_PATH, pc_view.CHECK_PATH,
-    skyline_page.PATH, skyline_page.DATA_PATH, river_page.PATH, river_page.DATA_PATH, dashboard_page.PATH, dashboard_page.BODY_PATH,
+    skyline_page.PATH, skyline_page.DATA_PATH, river_page.PATH, river_page.DATA_PATH, map_page.PATH, map_page.DATA_PATH,
+    dashboard_page.PATH, dashboard_page.BODY_PATH,
     rules_page.PATH, rules_page.LIST_PATH, usage_page.PATH, usage_page.CLEAR_PATH, usage_page.PACE_PATH,
     update_page.PATH, updaterun.RUN_PATH,
 }) | frozenset(ABSORBED)
@@ -4736,7 +4750,7 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         ui.set_nav_retap(shell.get("retap"))       # 켜진 하단 탭을 다시 누르면(이슈 #20564)
         ui.set_nav_find(shell.get("find"))         # 하단 「검색」 칸을 누르면(이슈 #20619)
         fab = shell.get("fab") or {}
-        ui.set_fab(fab.get("load"), fab.get("breath"), fab.get("users"))   # ＋ 단추의 부하(이슈 #20679)
+        ui.set_fab(fab.get("load"), fab.get("breath"), fab.get("users"), fab.get("pcs"))   # ＋ 단추의 부하(이슈 #20679)
         mine_links = shell.get("links") or []
         if mine_links != ui.links_shell():         # 내 링크(이슈 #20434) — 더하고 지운 것을 짓기 프로세스도 따라온다
             ui.set_my_links(mine_links)
@@ -6263,6 +6277,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_bytes(code, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
                                  (("Cache-Control", "no-store"),))
                 return
+            elif u.path == map_page.DATA_PATH:
+                # 「전체 지도」의 지도·카드·제목·찾기(이슈 #20806 판 3) — 읽기만 한다. 다가가고 누르고 다시 볼 때마다 묻는다. 그래서 감사 줄을
+                # 남기지 않는다. 표로 온 요청은 글 없는 404 다 — 이슈 제목이 남에게 보이지 않게.
+                _REQ.logged = True
+                if config.request_ticket():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                code, got = map_page.json_reply(urllib.parse.parse_qs(u.query, keep_blank_values=True))       # 빈 `find=` 도 찾기다
+                self._send_bytes(code, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                return
             elif u.path == pc_view.DATA_PATH:
                 # PC 탭의 값(이슈 #20228) — 보이는 동안 주기로 묻는다. 그래서 감사 줄을 남기지 않는다(`perf_view.DATA_PATH` 와 같다).
                 # 표로 온 요청은 글 없는 404 다 — PC 주소·표본이 남에게 보이지 않게.
@@ -6404,6 +6429,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
                     return
                 code, body = 200, river_page.page_reply(q)
+            elif u.path == map_page.PATH:
+                # 「전체 지도」 화면(이슈 #20806 판 3) — 쪽에 이슈 제목이 실려, 표로 온 요청에는 위의 JSON 처럼 글 없는 404 다
+                if config.request_ticket():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                code, body = 200, map_page.page_reply(q)
             elif u.path == dashboard_page.BODY_PATH:
                 # 대시보드 본문 — 요청 때마다 tracker.db 를 읽기 전용으로 다시 센다. 예외는 아래 500 으로 떨어지고 셸 자리
                 # (`data-fail`)가 「대시보드를 그리지 못했다」로 바뀐다
@@ -11944,6 +11975,7 @@ def main():
     _voice_recover()    # 받아쓰던 음성 메시지의 일 다시 넣기(이슈 #20346) — 같은 까닭
     _relay_recover()    # 넘기는 중에 내려간 relay 행 정리·받아 둔 글 넘기기(이슈 #20300) — 같은 까닭으로 대기 일 고리보다 먼저
     _hold_start()       # 내려가기 전에 들고 있던 글(이슈 #20705) — 넘기기 정리가 글의 자리를 정한 뒤
+    _phone_answer_start()    # 내려가기 전에 폰 알림에서 누른 답(이슈 #20790)
     _local_queue()
     _team_sync()
     _mark_batch()       # 팀 동기화 뒤(이슈 #20442) — 꺼지기 전에 보내던 묶음을 잇는다

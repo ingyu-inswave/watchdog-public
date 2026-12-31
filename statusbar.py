@@ -12,8 +12,9 @@
 - 보는 저장소(이슈 #20179 판 4 작업 3) — 값은 하나를 짓고, 그린 줄·판은 (접두, 범위)마다 든다. 결정·내 차례 칸은 셈의 `by`·행의 `repo`,
   권한 칸은 행의 `scope`, 머지 칸은 줄 키로 거른다(`_narrow`). 맨 앞 칸(`scope`)이 보는 저장소와 그 밖의 수·문제·줄 정지를 말한다(판단 61·78).
   범위는 요청 쿠키의 기억한 값(`ui.scope()`)이다 — 라우트가 넘기고, 잠시 보기는 따르지 않는다(판단 47).
-- 다른 PC(이슈 #20676) — 세션이 뜨는 PC 마다 한 칸(`far_boxes`)이 타워 다섯 칸 뒤에 선다. 값은 30초 표본(`pcs.json`)이라 CPU 사용률과 그래프가 없고, 못 읽은
-  PC 는 「모름」이다. 타워 다섯 칸은 늘 콘솔이 도는 PC 의 것이다. 다른 PC 가 없으면 줄, 판, 폰의 부하가 모두 그대로다.
+- 다른 PC(이슈 #20676) — 일을 받는 PC 마다 한 칸(`far_boxes`)이 타워 다섯 칸 뒤에 선다. 일은 세션과 무거운 시험(이슈 #20848)이다. 값은 30초 표본(`pcs.json`)이라
+  CPU 사용률과 그래프가 없고, 못 읽은 PC 는 「모름」이다. 타워 다섯 칸은 늘 콘솔이 도는 PC 의 것이다. 다른 PC 가 없으면 줄, 판, 폰의 부하가 모두 그대로다.
+  폰의 띠에 서는 PC 는 `_standing` 이 가른다. 빼 둔 시험 PC 는 폰의 판에만 선다.
 - 읽기만 한다. DB 는 읽기 전용으로 열고, 이슈·머지 셈을 걸지 않는다. 요청 밖에 거는 것은 셋이다 — 타워 판이 물을 때의
   프로세스 훑기(`procs_wanted`), 계정 자리(`ACCT_SLOT`)의 플러그인이 스스로 하는 일, 그리고 뒤 대화 칸 신호(`turns`)가 짓기마다
   부르는 산 목록 손잡이(`BOARD.agents`) — 콘솔이 꽂은 그 손잡이가 `_agents_warm()` 으로 목록이 `AGENTS_WARM_AGE`(20초)보다 낡았으면
@@ -119,12 +120,30 @@ def box_name():
     return "관제소 PC" if name == THIS and _far() else name
 
 
+def _run_pc(p):
+    """시험만 받는 다른 PC 인가(이슈 #20848) — 내보내는 중이거나 무거운 시험까지 안 받게 둔 PC 는 아니다. 닿지 않는 PC 의 까닭에는 `noheavy` 가
+    안 실려 등록 값(`slots`)을 본다."""
+    return p.get("jobs") == "run" and p.get("ssh") != "local" and not p.get("leaving") and p.get("slots", 1) != 0
+
+
+def _standing(p):
+    """`(띠에 서나, 뺀 까닭 글)` — 설계 4절 표의 차례다. 빼 둔 PC, 아직 안 잰 PC, 꺼져 있는 것이 보통인 PC 는 안 선다."""
+    codes = {r["code"]: r["text"] for r in p.get("reasons") or ()}
+    gone = next((codes[c] for c in pcs.TAKEN_OUT if c in codes), "")
+    if p.get("leaving") or gone or "unseen" in codes:
+        return False, gone
+    return bool(p.get("reach")) or pcs.alerting(p), ""
+
+
 def _far():
-    """다른 PC 의 칸도 함께 서나."""
+    """다른 PC 의 칸도 함께 서나. 시험만 받는 PC 는 꺼짐·빼 둠으로 이름이 오락가락하지 않게 등록된 뜻만 본다."""
     try:
-        return any(pc != mirror.LOOP for pc in mirror.pcs())
+        if any(pc != mirror.LOOP for pc in mirror.pcs()):
+            return True
     except mirror.Unreadable:
         return True                         # `far_boxes` 와 같은 쪽
+    rows = (pcs.read_state() or {}).get("pcs")
+    return isinstance(rows, list) and any(map(_run_pc, rows))
 
 
 def group_name():
@@ -589,26 +608,34 @@ def _disks(rows):
     return {"rows": rows, "top": top, "level": top["level"]}
 
 
-def far_boxes(now):
-    """세션이 뜨는 다른 PC 마다의 값, 등록 차례. 다른 PC 가 없으면 None 이고 파일도 안 읽는다.
+def far_boxes(now, parted=False):
+    """일을 받는 다른 PC 마다의 값, 등록 차례. 이어진 PC 도 설 시험 PC 도 없으면 None 이다.
 
     하나는 `{"name", "why"}`(모름)이거나 `{"name", "load", "cores", "mem", "disk", "level"}` 다 — 셋은 저마다 `(값, 정도)`, 그 값만 못 읽었으면 None.
-    표본 파일을 못 읽으면 이어진 적이 있는 PC 를 모두 모름으로 준다."""
+    여기에 `strip`(폰의 띠에 서나)이 붙고, 시험만 받는 PC(이슈 #20848)는 `run` 도 붙는다. `parted` 면 빼 둔 시험 PC 도
+    `{"name", "why", "out", "run"}` 으로 함께 준다. 표본 파일을 못 읽으면 이어진 적이 있는 PC 를 모두 모름으로 준다."""
     try:
         linked = [pc for pc in mirror.pcs() if pc != mirror.LOOP]
-        if not linked:
-            return None
     except mirror.Unreadable:
         linked = None                       # 다른 PC 가 있을 수 있다
-    import pcs
-    data = pcs.read_state() or {}
-    rows = data.get("pcs")
+    rows = (pcs.read_state() or {}).get("pcs")
     if not isinstance(rows, list):
         if linked is None:
             raise LookupError("이어진 PC 의 목록과 표본을 못 읽었다")
-        return [{"name": pc, "why": "PC 표본을 못 읽었다"} for pc in linked]
-    return [_far_box(p, now) for p in rows                      # 저장만 하고 이어진 적 없는 PC 에는 세션이 안 뜬다(이슈 #20730)
-            if p.get("jobs") == "session" and p.get("ssh") != "local" and (linked is None or p.get("name") in linked)]
+        return [{"name": pc, "why": "PC 표본을 못 읽었다", "strip": True} for pc in linked] or None
+    out = []
+    for p in rows:
+        if p.get("ssh") == "local":
+            continue
+        if _run_pc(p):
+            strip, why = _standing(p)
+            if strip:
+                out.append({**_far_box(p, now), "strip": True, "run": True})
+            elif why and parted:
+                out.append({"name": p["name"], "why": why, "out": True, "run": True})
+        elif p.get("jobs") == "session" and (linked is None or p.get("name") in linked):     # 저장만 하고 이어진 적 없는 PC 에는 세션이 안 뜬다(이슈 #20730)
+            out.append({**_far_box(p, now), "strip": _standing(p)[0]})
+    return None if linked == [] and not out else out
 
 
 def _far_box(p, now):
@@ -635,7 +662,8 @@ def phone_load(sampler, now):
 
     `{"box", "cores", "l": [1·5·15분], "lv", "o": [[열쇠, 이름, 값, 정도]]}`. 부하를 못 얻으면 `cores`·`l`·`lv` 대신 `"fail": [낱말, 까닭]`
     이고, `o`(부하 말고 탈 난 값, `stop`·`warn`·`off` 차례)는 상자 전체가 못 읽힌 때만 빈다. 「재는 중」인 값과 센서가 없는 온도는 싣지 않는다.
-    다른 PC 가 있으면 `pcs` 에 하나씩 `{"n", "l", "c", "lv", "o": [[이름, 값, 정도]]}`, 모르면 `{"n", "why"}`."""
+    다른 PC 가 있으면 `pcs` 에 하나씩 `{"n", "l", "c", "lv", "o": [[이름, 값, 정도]]}`, 모르면 `{"n", "why"}`. 참일 때만 `s`(띠에 선다),
+    `run`(시험만 받는 PC), `out`(빼 둔 PC, 까닭은 `why`)이 1 로 붙는다(이슈 #20848)."""
     got = box(sampler, now)
     name = box_name()
     load = got["load"]
@@ -660,14 +688,23 @@ def phone_load(sampler, now):
             rows.append([key, f"{label} {v['top']['path']}" if key == "disk" else label, read(v), v["level"]])
     out["o"] = sorted(rows, key=lambda r: _OFF_ORDER[r[3]])       # 정렬이 안정이라 같은 정도는 위 열쇠 차례다
     try:
-        far = far_boxes(now)
+        far = far_boxes(now, parted=True)
     except Exception as e:  # noqa: BLE001 — 다른 PC 를 못 읽어도 관제소 PC 의 부하는 산다
         far = [{"name": FAR_CELL[2], "why": str(e) or type(e).__name__}]
     if far is not None:
-        out["pcs"] = [{"n": p["name"], "why": p["why"]} if "why" in p else
-                      {"n": p["name"], "l": p["load"] and p["load"][0], "c": p["cores"], "lv": p["load"][1] if p["load"] else "",
-                       "o": [[word, f"{v[0]}%" if v else "못 읽음", v[1] if v else ""] for word, v in (("메모리", p["mem"]), ("디스크", p["disk"]))]} for p in far]
+        out["pcs"] = [_phone_pc(p) for p in far]
     return out
+
+
+def _phone_pc(p):
+    """`far_boxes` 의 하나를 폰의 답 꼴로."""
+    if "why" in p:
+        got = {"n": p["name"], "why": p["why"]}
+    else:
+        got = {"n": p["name"], "l": p["load"] and p["load"][0], "c": p["cores"], "lv": p["load"][1] if p["load"] else "",
+               "o": [[word, f"{v[0]}%" if v else "못 읽음", v[1] if v else ""] for word, v in (("메모리", p["mem"]), ("디스크", p["disk"]))]}
+    got.update((key, 1) for key, field in (("s", "strip"), ("run", "run"), ("out", "out")) if p.get(field))
+    return got
 
 
 # ── 부품 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -1422,7 +1459,7 @@ def _b_pcs(vals, now):
             return _sub(word) + (_val(f"{x[0]}%", x[1]) if x else _mk("sb-off") + _n("못 읽음"))
         first = _val(f"{load[0]:.1f}", load[1]) + (_sub(f"/ {cores}") if cores else "") if load else _mk("sb-off") + _n("못 읽음")
         return _kv(name, _sub("부하") + first + part("메모리", p["mem"]) + part("디스크", p["disk"]))
-    return _section("box.pcs", FAR_CELL[2], FAR_CELL[0], _rows(vals["pcs"], lambda v: "".join(map(one, v)) or _off("세션이 뜨는 다른 PC 없음")), cls=" sb-far")
+    return _section("box.pcs", FAR_CELL[2], FAR_CELL[0], _rows(vals["pcs"], lambda v: "".join(map(one, v)) or _off("일을 받는 다른 PC 없음")), cls=" sb-far")
 
 
 # 판 → (상자 이름, 그리는 함수). 순서가 판의 왼쪽부터다.

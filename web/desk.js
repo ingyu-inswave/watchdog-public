@@ -41,10 +41,10 @@
   function gIssueNo(url){ var m=aroundNo(url)?null:/^\/issues\/(\d+)(\/|$)/.exec(pathOf(url));return m?m[1]:null; }
 
   /* 칸 열쇠는 갈려도 화면 하나인 주소의 이름(없으면 '') — 이슈 화면의 안쪽 탭(작업·끝남·만든 순은 `/issues`, 스카이라인은 `/skyline`,
-     최근 2주는 `/river`)과 일정의 상세(`/calendar/event/<id>`). 앞 칸에서 바뀐다(이슈 #20682) */
+     최근 2주는 `/river`, 전체 지도는 `/map`)과 일정의 상세(`/calendar/event/<id>`). 앞 칸에서 바뀐다(이슈 #20682) */
   function screenOf(url){
     var p=pathOf(url);
-    if(p==='/'||p===/*app*/'/issues'||p===/*app*/'/skyline'||p===/*app*/'/river')return 'issues';
+    if(p==='/'||p===/*app*/'/issues'||p===/*app*/'/skyline'||p===/*app*/'/river'||p===/*app*/'/map')return 'issues';
     return p===/*app*/'/plan'||p.indexOf(/*app*/'/calendar/event/')===0?'plan':'';
   }
 

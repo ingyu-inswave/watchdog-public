@@ -415,6 +415,7 @@ def test_live_view_readers_are_listed():
         ("issuegraph.py", "_links"),               # 들머리 판정 — 한 이슈에 달린 이슈
         ("issuegraph.py", "_lookup"),              # 들머리 판정 — 이웃이 있는 번호인지
         ("issuegraph.py", "_window_born"),         # 들머리 판정 — 큰 창의 세션에서 나온 이슈
+        ("issuemap_names.py", "_sendable"),        # 지도에 선 이슈 가운데 제목을 모델에 보내도 되는 것 — 대화는 지도에 없다(큰 창으로 빠진다)
         ("around_page.py", "_exists"),             # 읽어 둔 뒤에 난 이슈인지 — 번호 하나만 묻는다
     }
     got = _view_readers("issue_live")

@@ -431,3 +431,8 @@ def test_a_freshly_loaded_page_asks_the_shell_what_lies_below(under, want):
     got = _run("const seen = []; history.back = () => seen.push('back'); back().click(); await advance(400); return [seen, at()];",
                pre="loc.hash = '#t=5.6'; H.es[1].url += loc.hash; set('parent', {wdDesk: {under: () => %s}});" % json.dumps(under))
     assert got == [want, 7 if want else 6]
+
+
+def test_the_picture_never_gets_lower_than_a_hand_can_use():
+    got = _run("set('innerHeight', 100); W.innerHeight = 100; fire(W, 'resize'); await advance(900); return root.style.height;")
+    assert got == "160px"

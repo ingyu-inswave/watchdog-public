@@ -400,7 +400,7 @@ def test_run_prunes_local_even_when_folders_unreadable(tmp_path, monkeypatch):
     monkeypatch.setattr(ai, "MEETINGS_DIR", str(tmp_path / "meetings"))
     monkeypatch.setattr(ai, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(ai, "RETENTION_DAYS", 7)
-    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [str(tmp_path / "없음")])   # 하나도 못 읽는다
+    monkeypatch.setattr(ai.audiofind, "REC_FOLDERS", [str(tmp_path / "없음")])   # 하나도 못 읽는다
     _meeting(tmp_path / "meetings", MID, ORIG)
     a = _touch(tmp_path / "inbox" / ORIG)
     monkeypatch.setattr(ai.time, "time", lambda: _ts(MID) + 8 * DAY)
@@ -415,7 +415,7 @@ def test_run_prunes_marked_copy_in_rec_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(ai, "RETENTION_DAYS", 7)
     _meeting(tmp_path / "meetings", MID, ORIG)
     voice, _call = _folders(tmp_path)
-    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [str(voice)])
+    monkeypatch.setattr(ai.audiofind, "REC_FOLDERS", [str(voice)])
     marked = _touch(voice / "음성 261101_095000_주간회의 ✅.m4a", mtime=_ts(MID) - DAY)
     monkeypatch.setattr(ai.time, "time", lambda: _ts(MID) + 8 * DAY)
     ai.run()
@@ -428,7 +428,7 @@ def test_run_survives_prune_exception(tmp_path, monkeypatch):
     monkeypatch.setattr(ai, "prune_local", boom)
     monkeypatch.setattr(ai, "prune_folder", boom)
     voice, _call = _folders(tmp_path)
-    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [str(voice)])
+    monkeypatch.setattr(ai.audiofind, "REC_FOLDERS", [str(voice)])
     ai.run()          # 정리가 터져도 수거는 계속 — 예외가 새지 않는다
     log = open(ai.LOG, encoding="utf-8").read()
     assert "보존 정리 예외" in log and "폰 보존 정리 예외" in log
@@ -454,7 +454,7 @@ def test_phone_original_stays_while_the_app_is_still_receiving_the_same_recordin
     listing = [(paired, _ts(MID), str(voice)), ("음성 261101_095000_외톨이 ✅.m4a", _ts(MID), str(voice))]
     idx, meetings, _broken = ai.meeting_index(str(tmp_path / "meetings"))
     recs = [{"state": state, "src": "voice", "at": "261101_095000", "size": size}]
-    stems = {ai.identify._stem(n) for n, _t, _d in listing}
+    stems = {ai.audiofind.stem(n) for n, _t, _d in listing}
     now = _ts(MID) + 365 * DAY
     plan = ai.plan_phone_prune(listing, idx, meetings, {}, stems, now, days=7, unpaired=True, recs=recs)
     assert [n for n, _d, _r in plan] == ([] if kept else [n for n, _t, _d in listing])
@@ -479,7 +479,7 @@ def test_a_receiving_recording_without_a_time_is_matched_by_its_file_name(tmp_pa
     listing = [(phone, 0, str(voice))]
     name = app_name or ai.apprec._clean_name(f"{LONG}.m4a")
     recs = [{"state": "receiving", "src": src, "at": "", "size": size, "name": name}]
-    plan = ai.plan_phone_prune(listing, {}, {}, {}, {ai.identify._stem(phone)}, 2e9, days=7, unpaired=True, recs=recs)
+    plan = ai.plan_phone_prune(listing, {}, {}, {}, {ai.audiofind.stem(phone)}, 2e9, days=7, unpaired=True, recs=recs)
     assert bool(plan) is not kept
 
 
@@ -532,3 +532,64 @@ def test_one_broken_record_holds_the_phone_prune_only_until_it_is_old(tmp_path, 
     ai.apprec.prune(now)
     assert rec.exists()                                               # 나이가 차도 그 자리는 남는다
     assert ai.prune_folder(listing, now=now) == 1 and not target.exists()
+
+
+# ── 합친 회의록(이슈 #20811) ────────────────────────────────────────────────
+
+JOINED = "20261101-100000-join"          # 맨 앞 녹음의 날에 선다
+PART_A, PART_B = "20261101-100000-first", "20261101-110000-second"
+SOUND = ("음성 261101_095000_첫.m4a", "음성 261101_105000_둘.m4a")
+
+
+def _join(tmp_path, at, joined_status="완료", part_status="완료", undone=False, record=None):
+    root = tmp_path / "meetings"
+    for mid, orig in zip((PART_A, PART_B), SOUND):
+        _meeting(root, mid, orig, status=part_status)
+        _touch(tmp_path / "inbox" / orig)
+    d = _meeting(root, JOINED, "", status=joined_status)
+    (d / "meta.json").write_text(json.dumps({"title": "주간회의", "orig_name": "", "source": "join",
+                                             "status": joined_status}), encoding="utf-8")
+    (d / "join.json").write_text(record if record is not None else json.dumps(
+        {"v": 1, "at": int(at), "undone": undone, "into": "",
+         "parts": [{"mid": m, "at": 0, "offset": 0, "length": 1} for m in (PART_A, PART_B)]}), encoding="utf-8")
+    _touch(tmp_path / "cache" / f"{JOINED}.wav")
+
+
+def test_sound_of_an_old_meeting_joined_today_stays_seven_more_days(tmp_path):
+    joined_at = _ts(PART_A) + 30 * DAY
+    _join(tmp_path, joined_at)
+    assert _plan(tmp_path, joined_at + 7 * DAY - 1) == {}
+    assert sorted(_plan(tmp_path, joined_at + 7 * DAY)) == sorted([*SOUND, f"{JOINED}.wav"])
+
+
+def test_a_part_that_never_got_tidied_counts_as_done_when_the_joined_one_is(tmp_path):
+    joined_at = _ts(PART_B)
+    _join(tmp_path, joined_at, part_status="처리중")
+    assert sorted(_plan(tmp_path, joined_at + 8 * DAY)) == sorted([*SOUND, f"{JOINED}.wav"])
+
+
+def test_a_part_waits_for_the_joined_one_to_be_done(tmp_path):
+    _join(tmp_path, _ts(PART_B), joined_status="처리중")
+    assert _plan(tmp_path, _ts(PART_B) + 30 * DAY) == {}
+
+
+def test_an_undone_join_changes_nothing(tmp_path):
+    _join(tmp_path, _ts(PART_B) + 30 * DAY, joined_status="처리중", undone=True)
+    assert sorted(_plan(tmp_path, _ts(PART_B) + 8 * DAY)) == sorted(SOUND)
+
+
+def test_an_unreadable_join_file_stops_unpaired_pruning(tmp_path):
+    _join(tmp_path, 0, record="{")
+    _touch(tmp_path / "inbox" / "음성 261001_000000_남은것.m4a", mtime=_ts(PART_A) - 30 * DAY)
+    idx, meetings, broken = ai.meeting_index(str(tmp_path / "meetings"))
+    assert broken == 1 and meetings[JOINED][0] is False
+    got = _plan(tmp_path, _ts(PART_B) + 8 * DAY, seen=(ai.audiofind.stem("음성 261001_000000_남은것.m4a"),))
+    assert "음성 261001_000000_남은것.m4a" not in got and f"{JOINED}.wav" not in got
+
+
+def test_a_sound_still_being_joined_is_kept_and_an_abandoned_one_goes(tmp_path):
+    now = _ts(MID)
+    _meeting(tmp_path / "meetings", MID, ORIG)
+    _touch(tmp_path / "cache" / f"{MID}-join.wav.tmp.wav", mtime=now - 3599)
+    _touch(tmp_path / "cache" / "20261001-100000-join.wav.tmp.wav", mtime=now - 3600)
+    assert list(_plan(tmp_path, now)) == ["20261001-100000-join.wav.tmp.wav"]

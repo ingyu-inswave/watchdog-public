@@ -164,7 +164,7 @@ def _group(pairs):
 
 
 def _collect(conn, book, cids, now, free=None):
-    """`({고객 id: 자료}, {고객 id: 받아 둔 메일} 또는 None, {회의록 id: 때})` — 종류마다 한 번만 읽어 `cids` 의 고객으로 가른다. 메일을 안
+    """`({고객 id: 자료}, {고객 id: 받아 둔 메일} 또는 None, [회의록 줄])` — 종류마다 한 번만 읽어 `cids` 의 고객으로 가른다. 메일을 안
     켰으면 둘째가 None 이다. 자료는 `{"open","unknown","reply","log","sites","fails"}` 이고 칸의 뜻은 `gather` 에 있다. 받아 둔 메일의 줄은 고객마다
     따로 읽어, 깨진 줄은 그 고객의 `fails` 에만 선다. `free` 는 `overview` 의 것이다."""
     fails, wanted = {}, set(cids)
@@ -218,7 +218,7 @@ def _collect(conn, book, cids, now, free=None):
             "log": sorted(lines, key=lambda x: readable(x["at"]), reverse=True),
             "sites": [{"site": s, "n": len(at), "last": max(at, key=readable)} for s, at in sorted(sites.items())],
             "fails": own_fails}
-    return out, held, {m["id"]: m["at"] for m in notes}
+    return out, held, notes
 
 
 def _mails(book, mail, quiet, cid, since):
@@ -278,14 +278,16 @@ def gather(conn, cid, now=None):
     who = _one(book, cid)
     if who is None:
         return None
-    got, held, met = _collect(conn, book, [cid], now)
+    got, held, notes = _collect(conn, book, [cid], now)
     fails = got[cid]["fails"]
     coming = plugin_registry.PROVIDERS.get("customer_event")
     projects = _read(fails, "project", lambda: _projects(conn, book, cid, now), [])
     mail = _mail_state(conn, who, held, fails.get("mail", ""), now)
-    when = {"meeting": met, "mail": {r.get("key"): r.get("at") for r in ((held or {}).get(cid) or {"rows": []})["rows"]}}
+    inside = {p for m in notes for p in m.get("parts") or ()}      # 합친 회의록이 뺀 표시를 이어받아 저만 서면 된다(이슈 #20811)
+    when = {"meeting": {m["id"]: m["at"] for m in notes}, "mail": {r.get("key"): r.get("at") for r in ((held or {}).get(cid) or {"rows": []})["rows"]}}
     return {"customer": who, "names": _names(who), **got[cid],
-            "dropped": [{**d, "at": when.get(d["kind"], {}).get(d["key"]) or ""} for d in customer.dropped(conn).get(cid, [])],
+            "dropped": [{**d, "at": when.get(d["kind"], {}).get(d["key"]) or ""} for d in customer.dropped(conn).get(cid, [])
+                        if d["kind"] != "meeting" or d["key"] not in inside],
             "event": _read(fails, "event", lambda: coming.next(cid, conn), None) if coming else None,
             "projects": projects,
             "more_from": held[cid]["since"] if mail["at"] else "",
@@ -339,7 +341,7 @@ def overview(conn, now=None, cids=None, free=None):
     everyone = [c for c in book.all() if cids is None or c["id"] in cids]
     if not everyone:
         return []
-    got, held, _met = _collect(conn, book, [c["id"] for c in everyone], now, free)
+    got, held, _notes = _collect(conn, book, [c["id"] for c in everyone], now, free)
     rows = []
     for c in everyone:
         fails = got[c["id"]]["fails"]

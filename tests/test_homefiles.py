@@ -215,7 +215,7 @@ def _scan(wd):
             with open(path, encoding="utf-8") as f:
                 for name in _shell_names(f.read()):
                     names[name].add(rel)
-    # 다른 모듈이 `<모듈>.<상수>` 로 읽는 것 — 뿌리를 담은 것과 글. 별칭(`_WD_HOME = identify.WD_HOME`)이 있어 두 번 돈다.
+    # 다른 모듈이 `<모듈>.<상수>` 로 읽는 것 — 뿌리를 담은 것과 글. 별칭(`_WD_HOME = audiofind.WD_HOME`)이 있어 두 번 돈다.
     roots, strings = set(), {}
     for _ in range(2):
         for rel, (_src, tree) in mods.items():
