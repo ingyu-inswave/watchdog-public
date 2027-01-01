@@ -79,6 +79,7 @@ SCOPES = {
     "map.place_min": "team",                                    # 「전체 지도」의 이름이 서는 곳 크기 — 지도는 콘솔에 하나다(이슈 #20806)
     "stuck.late_days": "team", "stuck.morning": "team",         # 막힌 이슈 한 장(이슈 #20795)
     "issues.layout": "person",                                  # 이슈 목록 짜임(이슈 #20762)
+    "talk.pair": "person", "talk.pair_short": "person",              # 물음과 답의 짝(이슈 #20883)
     "talk.hold_s": "person",                                          # 보내기 취소 시간(이슈 #20705)
     "talk.sync": "person", "talk.sync_mb": "person",                  # 쓰던 글을 기기 사이에 잇기(이슈 #20783)
     "talk.width": "person", "talk.focus_line": "person", "view.talk_gap": "person", "view.talk_font": "person",   # 대화 글 줄 길이·줄 간격·글꼴(이슈 #20662)
@@ -91,11 +92,15 @@ SCOPES = {
     "talk.voice_read": "person", "talk.voice_rate": "person", "talk.voice_listen": "person",   # 음성 대화의 들려주기(이슈 #20349)
     "call.model": "person", "call.voice": "person", "call.pause": "person",   # 통화(이슈 #20871)
     "call.barge": "person", "call.result": "person", "call.idle": "person",
-    "call.name": "person", "call.miss": "person",
+    "call.name": "person", "call.miss": "person", "call.again": "person", "call.wait": "person",
+    "call.hold_tone": "person", "call.hold_say": "person", "call.talk": "person",
+    "idea.talk": "person", "idea.wait": "person", "idea.long": "person",   # 아이디어 통화(이슈 #20896)
+    "idea.cue": "person", "idea.model": "person", "idea.find": "person", "idea.end": "person",
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)
     "prebuild.first_s": "team",                                 # 방금 지은 화면을 먼저 보이기(이슈 #20669)
     "prebuild.keep_s": "team",                                  # 오래 안 연 이슈 목록도 먼저 보이기(이슈 #20853)
     "speed.alert_s": "team",                                    # 화면이 느려지면 알리기(이슈 #20671)
+    "term.on": "team", "term.domain": "team", "term.keep_min": "team", "term.idle_min": "team",   # PC 에 붙기(이슈 #20898)
     "gate.alert_min": "team",                                   # 머지 게이트가 길어지면 알리기(이슈 #20816)
     "gate.shaky": "team",                                       # 흔들린 시험만 남은 머지 요청(이슈 #20837)
     "gate.red_again": "team",                                   # 진 게이트를 한 번 더 돌기(이슈 #20837)
@@ -118,6 +123,7 @@ SCOPES = {
     "stagemap.age_step_min": "team", "stagemap.wall_cycle": "team", "stagemap.wall_now_s": "team",
     "stagemap.wall_replay_s": "team", "mark.to": "team", "mark.quiet": "team",
     "mark.portal": "team", "pc.busy_load": "team", "pc.procs": "team",
+    "pc.overload_ring": "team", "pc.overload_hours": "team",       # PC 과부하 알림(이슈 #20886)
     "line.skip": "team", "line.after_merge": "team", "line.hot_wait": "team",   # 무거운 시험 한 줄(#20701)
     "line.bundle": "team", "line.join": "team",
     "gate.full_when": "team",                                    # 머지와 배포를 돌리는 파일을 고친 관제소 머지의 전체 시험(이슈 #20816)
@@ -128,6 +134,7 @@ SCOPES = {
     "copy.pc": "team",                                          # 사본을 둘 PC(이슈 #20676)
     "app.files_scope": "team",                                  # 폰에서 받을 폴더(이슈 #20704)
     "app.answer": "team",                                       # 폰 알림에서 바로 답하기(이슈 #20790)
+    "app.answer_watch": "team",                                 # 시계에서도 바로 답하기(이슈 #20793)
     "watch.hours": "team", "watch.end_ring": "team",            # 이 일 지켜보기(이슈 #20791)
     "resv.default_time": "team", "resv.first_pick": "team",     # 예약 시각·처음 고를 줄(이슈 #20485 3-2, 계정 여유 기준과 같은 묶음)
 }
@@ -136,7 +143,7 @@ SCOPES = {
 # ── 표 대조 ─────────────────────────────────────────────────────────────────
 
 def test_every_spec_has_the_expected_scope():
-    core = {s.key: s.scope for s in defaults.SPECS if not s.key.startswith(("cal.", "meetings.", "premeet.", "thoughts."))}   # 플러그인 칸은 뺀다
+    core = {s.key: s.scope for s in defaults.SPECS if not s.key.startswith(("cal.", "meetings.", "photos.", "premeet.", "thoughts."))}   # 플러그인 칸은 뺀다
     assert core == SCOPES
 
 

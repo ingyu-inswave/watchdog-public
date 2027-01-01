@@ -3,12 +3,14 @@
 그리기는 하지 않는다. 읽기만 한다 — DB·기록·레지스트리에 아무것도 쓰지 않는다(흐름 조각 GET 이 부른다).
 회차 번호는 정보 면 타임라인과 같은 수다(`tracker.sessions_for` 를 `created` 오름차순으로 센 1부터, 출처 무관)."""
 import collections
+import functools
 import json
 import os
 import re
 import threading
 import time
 
+import askcopy           # 팀원 이름(이슈 #20899)
 import calllog           # 지난 통화의 오간 말(이슈 #20871)
 import chain_state
 import chatstt           # 음성 행의 소리가 있나(이슈 #20347)
@@ -21,6 +23,7 @@ import said as said_mod     # 말풍선 아래의 「다르게 한 것」 줄(�
 import screensend
 import secretary_ledger
 import sessionchat
+import talkpair            # 내 글과 답의 이음(이슈 #20883)
 import timeline
 import tracker
 import transcript
@@ -628,6 +631,29 @@ def _handoff_place(iid, issue, last, saved=False):
     return "file" if chain_state.find_handoff(iid) else "unknown" if chain_state.far_handoff(iid)[2] else "gone"
 
 
+def call_turns(lines):
+    """통화 기록의 줄들 → 그릴 줄들. 이어 한 말은 한 말풍선이다: 뜻과 끝난 상태(`mean`, `way`)는 그 차례의 마지막 줄에만 있고, 그 앞의 빈 줄 가운데
+    맡기기와 글이 같은 것(`hand`, `mid`)이 한 차례다. 사람 줄에는 `heard_text`(들린 말 전부)가 붙고, `way` 가 빈 줄은 옛 기록이라 하나씩 그대로 둔다."""
+    out, wait = [], []
+    for ln in lines:
+        if ln["who"] != "me":
+            out.append(ln)
+            continue
+        ln = dict(ln, way=ln.get("way") or "", heard_text=ln["text"])
+        if not ln["way"]:
+            wait.append(ln)
+            out.append(ln)
+            continue
+        same = [w for w in wait if (w["hand"], w["mid"]) == (ln["hand"], ln["mid"])]
+        if same:
+            ids = {w["id"] for w in same}
+            out = [x for x in out if x["id"] not in ids]
+        ln["heard_text"] = calllog.spoken([*same, ln])
+        out.append(ln)
+        wait = []
+    return out
+
+
 def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, registry=(), now=None,
           path_for=transcript.path_for, relay=None, compact=False):
     """대화 면 흐름 데이터(설계 6.2~6.4) → `{"items", "threads", "window", "cuts", "relay", "views", "pre", "stt", "parked", "said"}`. **아무것도 쓰지 않는다**
@@ -775,6 +801,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         return sessionchat.session_view(conn, iid, sid, agents=agents, registry=registry, path_for=path_for, rows=rows,
                                         full=full, now=now)
 
+    joiner = talkpair.Joiner(conn, iid)
     holds = [c for c in allc if c["state"] == "hold"]       # 관제소가 5초 들고 있는 글(이슈 #20705) — 보낸 뒤와 같은 자리에 같은 열쇠로 선다
 
     # 일반 대화(이슈 #20544) — 첫 글은 발사문에 실려 갔다. 접힌 「발사 글」 대신 보통 내 말풍선으로 세우고 관제소 꼬리는 뺀다
@@ -806,6 +833,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                                     "prompt", None)
         return read
 
+    lad_of = {}                     # 보낸 글 → 사다리. 통화에서 맡긴 말풍선(`it["said"]`)이 지금 상태를 여기서 읽는다
     for t in win["in"]:
         fold = t["sid8"] if t["seam"] == "commit" and t["batch"] else ""
         cut, lines, sid = None, [], t["sid"]
@@ -831,9 +859,12 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                         names=v["names"], is_console=v["is_console"], ctls=v["ctls"],
                         say_who=SAY_ONE if chat and len(ths) < 2 else SAY_WHO.format(n=t["n"]), prompt_head=PROMPT_HEAD, mine_who=mine_who, card=True, gist=gist,
                         sid=sid, sent=reads, first=first_of(sid) if first_id else None, chat=chat, told=told,
+                        person=lambda login: _person(conn, login),
+                        joiner=functools.partial(joiner.join, sid=sid, path=t["path"], reg=sessionchat._reg_of(registry, sid, t["bg"])),
                         ask_term=bool(nl.get("ask_term")))
                     lines = sessionchat.session_lines(v["rows"], ctx)
                     shown |= ctx.drawn
+                    lad_of.update(ctx.lads)
                     if sid == recv:
                         said = ctx.said
                     last_ms[sid] = max((ln.ms for ln in lines if ln.ms is not None and ln.kind != "mine"), default=None)
@@ -900,6 +931,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         entries.extend((_order(ln.ms, LINE_RANK, n, k), {"key": ln.key, "ms": ln.ms, "kind": "line", "line": ln, "sid8": "", "fold": ""})
                        for k, ln in enumerate(got))
         shown.update(ctx.drawn)
+        lad_of.update(ctx.lads)
 
     # 기록이 아직 없는 세션에 보낸 글(이슈 #20705) — 5초 뒤 넘어가도, 깨우는 중에도 같은 열쇠의 말풍선이 그대로 선다
     for sid, t in bare.items():
@@ -924,6 +956,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     # 짝 1·5 — 말풍선이 그려진 글의 로그만 뺀다. 못 그린 글은 로그가 흐름에 남는다(짝을 못 찾으면 두 줄 다)
     entries.extend(ent for mid, ent in by_mid if mid not in shown)
 
+    entries += _told_answers(conn, iid, entries, keys)
+
     # 지난 통화(이슈 #20871) — 접는 머리 줄 하나와 오간 말. 머리는 건 때, 말은 말한 때에 서서 편 채로 읽으면 맡긴 글과 세션 답 사이에 제 차례로
     # 끼인다. 세션에 맡긴 말은 이미 내 말풍선이라 빼고, 그 말풍선을 말한 때로 옮긴다(맡기는 것은 몇 초 뒤라 「맡길게요」 가 먼저 선다).
     # 도는 통화는 싣지 않는다 — 그 화면이 제 상태로 그린다(`web/talkcall.js`)
@@ -931,17 +965,24 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     for c in calllog.calls(conn, iid):
         if (timeline.norm(c["started"]) or "") < start:
             continue
-        handed.update({ln["mid"]: _local_ms(ln["at"]) for ln in c["lines"] if ln["hand"] == "sent" and ln["mid"] in shown})
+        talk = call_turns(c["lines"])
+        own = {t["mid"]: t for t in talk if t["mid"] in shown and (t["hand"] == "sent" or t["hand"] == "failed" and t.get("own"))}
+        handed.update(own)
         if not c["ended"]:
             continue
         cms = _local_ms(c["started"])
-        entries.append((_order(cms, CALL_RANK, -1, -1), {"key": keys(f"call:{c['id']}"), "ms": cms, "kind": "call", "call": c}))
-        entries.extend((_order(_local_ms(ln["at"]), CALL_RANK, -1, ln["id"]),
-                        {"key": keys(f"cl:{ln['id']}"), "ms": _local_ms(ln["at"]), "kind": "callline", "said": ln, "call_id": c["id"]})
-                       for ln in c["lines"] if ln["mid"] not in handed or ln["hand"] != "sent")
+        entries.append((_order(cms, CALL_RANK, -1, -1), {"key": keys(f"call:{c['id']}"), "ms": cms, "kind": "call", "call": dict(c, said=talk)}))
+        # 끝난 뒤에도 마저 세고 있는 말은 접힌 줄 밖에 선다(`stand`) — 맡겨지거나 거둬지면 다음 조각이 제자리로 옮긴다
+        entries.extend((_order(_local_ms(t["at"]), CALL_RANK, -1, t["id"]),
+                        {"key": keys(f"cl:{t['id']}"), "ms": _local_ms(t["at"]), "kind": "callline", "said": t, "call_id": c["id"], "stand": t["hand"] == "hold"})
+                       for t in talk if not (t["mid"] in own and t["hand"] in ("sent", "failed")))
     if handed:
-        entries = [(_order(handed[it["key"][2:]], CALL_RANK, 0, 0), it) if it["kind"] == "line" and handed.get(it["key"][2:]) and it["key"][:2] == "m:"
-                   else (o, it) for o, it in entries]
+        def seat(o, it):
+            t = handed.get(it["key"][2:]) if it["kind"] == "line" and it["key"][:2] == "m:" else None
+            if t is None:
+                return o, it
+            return _order(_local_ms(t["at"]), CALL_RANK, 0, 0), dict(it, said=t, lad=lad_of.get(t["mid"])) if t["way"] else it
+        entries = [seat(o, it) for o, it in entries]
 
     # 겹침 줄(판단 11) — 이 실이 뜬 뒤에도 앞 실이 줄을 냈으면 가장 가까운 앞 실을 이음매 아래에 적는다
     for seam in seams:
@@ -975,6 +1016,49 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
            or (c["state"] == "failed" and c["voice_dur"] and c.get("via") != "sched" and c["sid"] not in thread_sids)]
     return {"items": items, "threads": ths, "window": win, "cuts": cuts, "relay": relay, "views": views, "pre": heard(pre),
             "stt": heard(stt), "parked": parked, "said": said, "said_lines": told}
+
+
+def _person(conn, login):
+    """팀원 로그인 → 이름. 팀에 들어 있지 않은 관제소에는 사람 표가 없다 — 로그인 그대로다."""
+    return askcopy.person_name(conn, login) if tracker._has_table(conn, "team_person") else login
+
+
+def _told_answers(conn, iid, entries, keys):
+    """세션에 전한 결정 답 가운데 이 흐름에 결정 줄도 내 말풍선도 없는 것(이슈 #20899) — 전한 줄 바로 앞에 세울 항목들. 창 앞에서 답했거나,
+    다른 이슈의 결정이거나, 그 뒤 다시 열었거나 지운 결정이다. 결정 행의 답이 전한 글과 같으면 그 행으로, 아니면 전한 글로 세운다."""
+    told = [(o, it) for o, it in entries if it["kind"] == "line" and it["line"].kind == "told"]
+    if not told:
+        return []
+    shown = {it["row"]["id"] for _o, it in entries if it["kind"] == "decmine"}
+    shown |= {d["id"] for _o, it in entries if it["kind"] == "hist" and it["ev"]["kind"] == "dec_a" for d in it["ev"]["rows"]}
+    me, out = decisions.mine_login(conn), []
+    for o, it in sorted(told, key=lambda x: x[0]):
+        ln = it["line"]
+        for j, a in enumerate(ln.entry.answers):
+            row = tracker.decision_by_addr(conn, a.iid, a.seq)
+            row = dict(row) if row is not None else None
+            same = (row is not None and row["state"] == "answered"
+                    and decisions.split_answer_tail(row["answer"])[0][:len(a.text)].strip() == a.text)
+            if same and row["id"] in shown:
+                continue
+            at = (*o[:-1], o[-1] - 0.5 + j / 100)
+            if same:
+                shown.add(row["id"])
+                row["fix"] = decisions.fixables(conn, [row]).get(row["id"])
+                typed = decisions.typed_text(row, me)
+                new = ({"key": keys(DEC_MINE_KEY.format(id=int(row["id"]))), "kind": "decmine", "row": row, "text": typed} if typed else
+                       {"key": keys(f"h:dec_a:{row['id']}"), "kind": "hist", "ev": {"kind": "dec_a", "at": timeline.norm(row["answered_at"]), "row": row, "rows": [row]}})
+            else:
+                k = keys(f"{it['key']}:{a.seq}")
+                new = {"key": k, "kind": "line", "sid8": it["sid8"], "fold": it["fold"], "line": sessionchat.Line(
+                    it["ms"], k, sessionchat.told_answer_html(a, k, _utc(it["ms"])), "other", None)}
+            out.append((at, dict(new, ms=it["ms"])))
+    return out
+
+
+def _utc(ms):
+    """epoch 밀리초 → 기록 꼴 시각 글, 모르면 ''."""
+    return "" if ms is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ms / 1000))
 
 
 def _mark_relay(v, n, held_of):

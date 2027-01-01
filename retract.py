@@ -105,7 +105,21 @@ def _decision(conn, row):
     return False
 
 
+def _check_over(row, name):
+    """발송 때 실은 점검 `name` 이 이제 실패가 아닌가(이슈 #20886) — 자체 점검의 상태 파일로 본다. 알림 뒤에 적힌 파일이어야 믿는다: 울린 그 회차의
+    상태는 알림보다 늦게 적힌다. 등록에서 뺀 PC 는 칸이 없어 끝난 것이다. 못 읽으면 판정 없음."""
+    at = _mtime_iso(config.SELFCHECK_STATE_PATH)
+    if at is None or at <= (row["at"] or ""):
+        return False
+    st = state.load(config.SELFCHECK_STATE_PATH)
+    return bool(st) and (st.get(name) or {}).get("status") != "fail"
+
+
 def _watch_fail(conn, row):
+    name = _refs(row).get("check")
+    if isinstance(name, str):
+        # PC 의 「n시간째」와 메모리 글(selfcheck._busy_step) — 메모리만 풀린 때는 복구 알림이 없어 제목이나 주소로 짝지을 수 없다
+        return _check_over(row, name)
     url, title = row["url"] or "", row["title"] or ""
     if re.search(r"/retention(?:\?pc=[^#]*)?#", url):
         # 한 자리의 크기 알림과 정리 잡 알림이 같은 주소(`#<키>`)를 쓴다 — 제목 끝말로 짝을 가른다(retention.apply_alerts).

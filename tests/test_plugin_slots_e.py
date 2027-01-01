@@ -245,6 +245,15 @@ def test_app_rec_provider_slot_requires_call():
         reg.provider("app_rec", object())
 
 
+def test_photo_provider_slots():
+    assert plugin_registry.PROVIDER_SLOTS["app_photo"] == ("call",)
+    assert plugin_registry.PROVIDER_SLOTS["photo_note"] == ("rows", "find", "put", "commit")
+    reg = plugin_registry.Reg("x")
+    for name in ("app_photo", "photo_note"):
+        with pytest.raises(ValueError):
+            reg.provider(name, object())
+
+
 def test_meeting_jump_provider_slot_requires_find():
     assert plugin_registry.PROVIDER_SLOTS["meeting_jump"] == ("find",)
     reg = plugin_registry.Reg("x")

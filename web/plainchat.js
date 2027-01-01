@@ -766,12 +766,21 @@
   var d = null;
   try { d = draftUnpack(localStorage.getItem(DKEY), Date.now()); } catch (e) {}
   var held = d && (d.t || d.f || d.g) ? d : null;
-  if (held && held.t && !text.value) { text.value = held.t; }
+  /* 이 스크립트가 오기 전에 친 글이 있으면 임시저장 뒤에 잇고 커서는 친 자리에 둔다(이슈 #20851) */
+  if (text.value && !(held && held.t === text.value)) {
+    var late = text.value, end = late.length - text.selectionStart;
+    dirty = true;
+    if (held && held.t) {
+      text.value = held.t.replace(/\s+$/, '') + '\n\n' + late;
+      if (document.activeElement === text) text.setSelectionRange(text.value.length - end, text.value.length - end);
+    }
+  } else if (held && held.t) text.value = held.t;
   if (held && held.g) { taken = held.g; kept = held.k; chips(); }
   if (held && held.r) setRepo(held.r);
   restore(held && held.m, held && held.e);
-  fe.nonce.value = (held && held.n) || newNonce();
+  fe.nonce.value = (!dirty && held && held.n) || newNonce();      /* 더 친 글은 새 글이다 — 앞 열쇠로 이미 간 글이면 서버가 이 글까지 받은 것으로 친다 */
   grow();
+  if (dirty && !(held && held.f)) save();                     /* 붙였던 파일이 있으면 그 되살리기가 끝나며 적는다 */
   /* 붙였던 파일 — IndexedDB 에서 되살린다. 못 되살리면 어느 파일을 다시 붙여야 하는지 말한다 */
   if (held && held.f) {
     var again = function () { if (!files.length) say('새로 읽어 붙였던 파일을 되살리지 못했다 — 다시 붙여야 한다: ' + held.f.join(', ')); };
@@ -815,5 +824,12 @@
   window.addEventListener('hashchange', function () { if (location.hash === '#new') arrive(); });
   arrive();
   window.wdPlain = { _p: P, open: open, adopt: adopt, fresh: fresh, take: take, list: refresh, to: to, pending: function () { return !!due; }, hold: hold, lay: lay, shut: closePan, sel: function () { return sel; } };
+  /* 답 알림과 내 글 링크(`/talk/<번호>#a-…`·`#m-…`·`#da-…`)의 조각은 대화 칸이 읽는다(이슈 #20883) — 서버는 조각을 못 봐 iframe 주소에 없다 */
+  function hand() {
+    var src = frame && frame.getAttribute('src');
+    if (src && /^#(a|m|da)-[\w-]+$/.test(location.hash)) try { frame.contentWindow.location.replace(new URL(src, location.href).href + location.hash); } catch (e) { /* 조각 없이 선다 */ }
+  }
+  window.addEventListener('hashchange', hand);
+  hand();
   reveal();
 })();

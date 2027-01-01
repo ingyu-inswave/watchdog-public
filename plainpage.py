@@ -377,7 +377,7 @@ def _new(conn, token, hidden):
         f'<form class="pc-cmp" data-pc-form action="{ui.esc(ui.addr(plainchat.NEW_PATH))}" method="post" enctype="multipart/form-data">'
         f'<input type="hidden" name="token" value="{ui.esc(token)}"><input type="hidden" name="nonce" value="">'
         f'<input type="hidden" name="repo" value="{ui.esc(cur)}"><input type="hidden" name="model" value=""><input type="hidden" name="effort" value="">'
-        f'<textarea id="pc-text" name="text" rows="1" aria-label="새 대화의 첫 글" placeholder="{PLACEHOLDER}" data-wd-compose></textarea>'
+        f'<textarea id="pc-text" name="text" rows="1" aria-label="새 대화의 첫 글" placeholder="{PLACEHOLDER}" autocomplete="off" data-wd-compose></textarea>'
         f'<label class="btn ghost pc-file">{ui.icon("attach_file")}<span>파일</span><input type="file" name="files" multiple class="sr-only"></label>'
         f'<button type="submit" class="btn pri" data-pc-send aria-label="{ui.esc(room["label"])}">{ui.icon("send" if room["ok"] else "token")}<span data-pc-sl>{ui.esc(room["label"])}</span></button></form>'
         f'<div class="pc-kb" aria-hidden="true">{"<kbd>r</kbd> 글 쓰기 " if keys else ""}<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 <kbd>Esc</kbd> 글 칸 밖으로'

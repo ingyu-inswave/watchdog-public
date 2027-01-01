@@ -17,6 +17,7 @@ import hotkeys
 import jump
 import nameindex
 import searchrecent
+import termopen
 import tracker
 import ui
 
@@ -28,9 +29,8 @@ LAYER0_QUERIES = 5
 STATES = ("open", "doing", "hold")
 
 
-def items(conn):
-    """{"screens": [...], "issues": [...], "jump": [...]} — screens 는 드로어 순서, issues 는
-    /issues 목록과 같은 정렬(rank 오름차순, 빈 rank 는 뒤)이고 보관분은 뺀다."""
+def _screens():
+    """화면 목록 — 드로어 순서, 그 뒤에 메뉴 밖 화면."""
     keys = ui.hotkeys()
     fnames = ui.factory_names()
 
@@ -50,15 +50,27 @@ def items(conn):
     else:
         screens = [row(p, label, group) for p, label, group in hotkeys.screens()]
     have = {s["path"] for s in screens}
-    screens += [{"path": p, "name": label, "group": group, "key": ""}
-                for p, label, group in hotkeys.search_only() if p not in have]    # 메뉴 밖 화면(이슈 #20436)
+    return screens + [{"path": p, "name": label, "group": group, "key": ""}
+                      for p, label, group in hotkeys.search_only() if p not in have]    # 메뉴 밖 화면(이슈 #20436)
+
+
+def items(conn, *, term=True):
+    """{"screens": [...], "issues": [...], "jump": [...]} — screens 는 드로어 순서, issues 는
+    /issues 목록과 같은 정렬(rank 오름차순, 빈 rank 는 뒤)이고 보관분은 뺀다.
+    PC 에 붙기(이슈 #20898)가 켜져 있으면 `places` 가 더 있다(`_places`). `term` 이 거짓(손님과 보는 사람)이면 켜져 있어도 없다."""
     clause, day = tracker.archive_visible()
     rows = conn.execute(
         "SELECT id, title, state FROM issue_task WHERE state IN (?,?,?)"
         + clause + tracker._ORDER, (*STATES, day)).fetchall()
     issues = [{"id": r["id"], "title": r["title"], "state": r["state"]}
               for r in rows]
-    return {"screens": screens, "issues": issues, "jump": jump.palette_patterns()}
+    return {"screens": _screens(), "issues": issues, "jump": jump.palette_patterns(), **(_places(conn) if term else {})}
+
+
+def _places(conn):
+    """`{"places": 붙을 PC 의 줄}`, 꺼져 있으면 빈 dict. 못 읽었으면 줄이 비고 `places_unknown` 이 참이다 — 꺼진 것과 다르고, 검색의 나머지는 그대로 선다."""
+    got = termopen.safe(conn)
+    return {} if got is None else {"places": got["rows"], **({"places_unknown": True} if got.get("unknown") else {})}
 
 
 _SEED_KEY = "f:edge:"      # 코드 화면 방문 기록 씨앗·develop 파일 이름 행의 열쇠 머리(EdgeSquare)
@@ -98,30 +110,53 @@ def _screen_recent(rows, screens):
     return [dict(r, title=names[r["key"]]) if r["key"] in names else r for r in rows]
 
 
-def layer0(conn, user_id, *, now=None):
+def _live_pcs(rows, have):
+    """붙을 PC 의 줄(`pc:<이름>`)은 지금 목록에 있는 것만 — 끄거나 지운 뒤의 기록은 눌러도 404 다(이슈 #20898)."""
+    return [r for r in rows if not str(r.get("key") or "").startswith(termopen.KEY) or r["key"] in have]
+
+
+def _recent(user_id, have, screens, now=None):
+    rows = _branch_recent(searchrecent.recent(user_id, LAYER0_RECENT, now=now), nameindex.current())
+    return _screen_recent(_live_pcs(rows, have), screens)
+
+
+def layer0(conn, user_id, *, now=None, term=True):
     """`items` + 그 사람(`auth.acting_user()`, 개인 모드 None)의 `recent`(최근 연 것 50, 최근 순)·`queries`
     (결과를 연 질의 5)·`picks`(고름 사본 — 화면이 글쇠마다 `promoted`·`picked_counts` 규칙을 적용한다)."""
-    out = items(conn)
-    rows = _branch_recent(searchrecent.recent(user_id, LAYER0_RECENT, now=now), nameindex.current())
+    out = items(conn, term=term)
+    have = termopen.names(out)
     return {**out,
-            "recent": _screen_recent(rows, out["screens"]),
+            "recent": _recent(user_id, have, out["screens"], now),
             "queries": searchrecent.recent_queries(user_id, LAYER0_QUERIES, now=now),
-            "picks": searchrecent.picks_snapshot(user_id, now=now)}
+            "picks": _live_pcs(searchrecent.picks_snapshot(user_id, now=now), have)}
 
 
-def layer0_response(user_id):
-    """(code, JSON 문자열) — `GET /search/layer0`."""
+def pcs_response(user_id, *, term=True):
+    """(code, JSON 문자열) — `GET /search/pcs`(이슈 #20898). 검색 창이 열릴 때마다 다시 받는 작은 몫: `places` 와 `recent` 만. 꺼졌거나 손님이면 `{}` 다.
+    못 읽었으면 `recent` 가 없고 `places_unknown` 이 참이다 — 화면은 들고 있던 것을 그대로 쓴다."""
     conn = tracker.connect()
     try:
-        return 200, json.dumps(layer0(conn, user_id), ensure_ascii=False)
+        out = _places(conn) if term else {}
+        if out and not out.get("places_unknown"):
+            out["recent"] = _recent(user_id, termopen.names(out), _screens())
+        return 200, json.dumps(out, ensure_ascii=False)
     finally:
         conn.close()
 
 
-def response():
+def layer0_response(user_id, *, term=True):
+    """(code, JSON 문자열) — `GET /search/layer0`."""
+    conn = tracker.connect()
+    try:
+        return 200, json.dumps(layer0(conn, user_id, term=term), ensure_ascii=False)
+    finally:
+        conn.close()
+
+
+def response(*, term=True):
     """(code, JSON 문자열). 헤더는 console 이 붙인다."""
     conn = tracker.connect()
     try:
-        return 200, json.dumps(items(conn), ensure_ascii=False)
+        return 200, json.dumps(items(conn, term=term), ensure_ascii=False)
     finally:
         conn.close()

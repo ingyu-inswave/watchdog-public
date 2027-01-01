@@ -148,9 +148,16 @@ def get(conn, name):
     return dict(r) if r else None
 
 
+def _link_free(conn, name):
+    """손으로 더한 줄(`pc_link`, 이슈 #20898)과 같은 이름이면 `Refused`."""
+    if conn.execute("SELECT 1 FROM pc_link WHERE name=?", (name,)).fetchone():
+        raise Refused(f"{name} 은 「PC 에 붙기」에 더한 이름이다 — 다른 이름을 쓰거나 그 줄을 지운다")
+
+
 def add(conn, fields, now):
     """`validate` 가 낸 칸 사전을 새 행으로. 있는 이름이면 `Refused`. 트래픽 한도와 최대 속도 칸이 빠진 사전에는 공장값을 채운다."""
     ts, fields = _stamp(now), {**_NET_DEFAULTS, **fields}
+    _link_free(conn, fields["name"])
     cols = (*FIELDS, "created", "updated")
     try:
         conn.execute(f"INSERT INTO pc({', '.join(cols)}) VALUES ({','.join('?' * len(cols))})",
@@ -181,7 +188,7 @@ def hub_net_max(conn, mbps, now):
         conn.commit()
         return here
     base = re.sub(r"[^a-z0-9]+", "-", socket.gethostname().split(".")[0].lower()).strip("-")[:20] or "console"
-    taken = {r["name"] for r in table} | {mirror.LOOP}
+    taken = {r["name"] for r in table} | {mirror.LOOP} | {r[0] for r in conn.execute("SELECT name FROM pc_link")}
     name, n = base, 1
     while name in taken:
         name, n = f"{base}-{(n := n + 1)}", n
@@ -380,6 +387,8 @@ def _fits(conn, fields, old):
     선다: 세션 PC 의 대상을 그 자리에서 바꾸면 앞 PC 의 허가와 세션이 남고, 한 PC 를 두 이름으로 두면 한 로그인과 한 폴더를 둘로 센다."""
     if fields["name"] == mirror.LOOP:
         raise Refused(f"{mirror.LOOP} 은 관제소가 쓰는 이름이다 — 다른 이름을 쓴다")
+    if old is None:                 # `_hub_row` 가 관제소 행을 심기 앞에 거절한다
+        _link_free(conn, fields["name"])
     was = old is not None and old["jobs"] == "session"
     if old is not None and (was or old["leaving"]) and old["ssh"] != fields["ssh"]:
         raise Refused("세션까지 맡긴 PC 의 ssh 대상은 바로 못 바꾼다 — 먼저 이 PC 를 뺀다. 그 뒤 새 대상으로 다시 더한다")
@@ -1156,7 +1165,8 @@ def normalize(st):
         "psi_mem10": _psi(st, "memory", "avg10"), "psi_mem60": _psi(st, "memory", "avg60"),
         "home_free": _num(home.get("free")), "home_size": _num(home.get("size")),
         "mains": st.get("mains"), "addrs": st.get("addrs"), "accepting": st.get("accepting"),
-        "version": st.get("version"), "python": st.get("python"), "net_max": _net_max(st.get("net_max"))}
+        "version": st.get("version"), "python": st.get("python"), "net_max": _net_max(st.get("net_max")),
+        "host": st.get("host") if isinstance(st.get("host"), str) else None}   # 그 PC 의 호스트 이름(이슈 #20898, `termhosts.places`)
 
 
 def local_sample(view, agent):

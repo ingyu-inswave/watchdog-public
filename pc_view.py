@@ -9,6 +9,7 @@
 """
 import copy
 import datetime
+import json
 import re
 import shlex
 import sqlite3
@@ -27,6 +28,7 @@ import pcgoes
 import pcnet
 import pcs
 import perf_view
+import term_view
 import ui
 
 PATH = perf_view.PC_PATH
@@ -879,7 +881,59 @@ def _net_max(p):
     return row, f'<ul class="ck"><li class="{"no" if cmd else "note"}"><p>{ui.esc(v["why"])}</p>{cmd}</li></ul>'
 
 
-def _vals(p, now, line=None, f=None):
+def _term_btn(row, cls="tbtn"):
+    """「터미널」 — 링크라 스크립트가 없어도, Ctrl 누름으로도 열린다. 그냥 누르면 `web/termopen.js` 가 PC 마다 하나인 창으로(폰은 화면 전체로) 연다."""
+    name = ui.esc(row["name"])
+    return f'<a class="{cls}" data-t data-term="{name}" href="{ui.esc(ui.addr("/term?pc=" + urllib.parse.quote(row["name"], safe="")))}" aria-label="{name} 터미널">터미널</a>'
+
+
+def _alive(row):
+    return f'<span class="alive"><i></i>{ui.esc(row["state"])}</span>' if row["state"] else ""
+
+
+def _term_row(row):
+    """카드 안 첫 줄(시안 판단 16) — 왼쪽은 그 PC 의 호스트 이름과 산 셸, 오른쪽이 「터미널」. 폰 폭에서는 한눈 줄이 대신한다."""
+    return f'<div class="kv tr"><dt>{ui.esc(row["label"])}{_alive(row)}</dt><dd>{_term_btn(row)}</dd></div>' if row else ""
+
+
+def _att_row(row):
+    name, win = ui.esc(row["name"]), row["kind"] == "windows"
+    body = (f'{ui.icon("computer" if win else "terminal")}<span class="w"><b>{name}</b><span class="s12">{ui.esc(row["label"])}</span>{_alive(row)}</span>'
+            f'<span class="e">{"원격 데스크톱" if win else "터미널"}</span>')
+    if win:
+        return (f'<li><button type="button" class="row" data-t data-term="{name}" data-rdp="{ui.esc(json.dumps(row["rdp"], ensure_ascii=False))}">{body}</button></li>')
+    return f'<li>{_term_btn(row, "row").replace(">터미널</a>", f">{body}</a>")}</li>'
+
+
+def _att(term, board):
+    """「붙기만 하는 PC」 — 손으로 더한 것. 없으면 아무것도 없다."""
+    have = {p["name"] for p in board}
+    rows = [r for r in term["rows"] if r["name"] not in have] if term else []
+    if not rows:
+        return ""
+    return ('<div class="sec"><h3>붙기만 하는 PC</h3><span class="s12">일은 안 보내고, 켜졌는지도 안 잰다</span></div>'
+            f'<ul class="att" aria-label="붙기만 하는 PC">{"".join(map(_att_row, rows))}</ul>')
+
+
+def _term_need(term):
+    """허락 전인 기기에서 맨 위에 서는 한 줄(판단 32). 이 브라우저의 열쇠를 봐야 아는 때는 감춘 채 내고 `web/termopen.js` 가 세운다."""
+    if not term or term["lock"] is False:
+        return ""
+    return (f'<p class="need" data-need{"" if term["lock"] else " hidden"}>{ui.icon("lock")}<span>이 기기는 아직 터미널을 못 연다. 「터미널」을 누르면 허락받는 차례가 나온다. '
+            '<b>밖에서 쓸 기기는 사무실에 있을 때 허락해 둔다.</b></span></p>')
+
+
+def _term_foot(term):
+    """맨 아래 한 줄 — 꺼져 있으면(None) 켜는 링크. 손님과 보는 사람에게는(False) 없다."""
+    link = f'href="{ui.esc(ui.addr(term_view.SETTINGS))}"'
+    if term is None:
+        return f'<p class="foot">터미널과 원격 데스크톱으로 붙는 기능은 꺼져 있다 — <a {link}>설정에서 켠다</a>.</p>'
+    if term and term.get("unknown"):          # 꺼진 것이 아니다
+        return '<p class="foot">터미널을 여는 자리를 못 읽었다 — 30초 뒤 다시 읽는다.</p>'
+    return f' 붙기만 할 서버와 윈도우 PC 는 <a {link}>설정 › PC 에 붙기</a>에서 더한다.' if term else ""
+
+
+def _vals(p, now, line=None, f=None, first=""):
     s = p["sample"]
     l15 = s.get("load15_core")
     over15 = l15 is not None and l15 > pcs.LOAD15_PER_CORE_MAX
@@ -910,7 +964,7 @@ def _vals(p, now, line=None, f=None):
         notes = ["GB", *([] if cap else ["한도 없음"]), *(["넘음"] if hot else []), *tail]      # 넘은 것은 색만으로 말하지 않는다
         return f'{b(pcnet.gb(t[key]), hot)}{f" / {cap}" if cap else ""} <span class="u">{" · ".join(notes)}</span>'
     top, why = _net_max(p)
-    return ('<dl class="vals">'
+    return ('<dl class="vals">' + first
             + ("" if not _receives(f) else kv("빈 세션 자리", f'{b("모름" if _blind(p, f) else max(0, p["session_slots"] - f["n"]))} / {p["session_slots"]}'))
             + kv("무거운 시험", b(_heavy(p, line)))
             + kv('부하 <span class="u">코어당</span>',
@@ -992,7 +1046,7 @@ def _pruns(p, now):
     return '<ul class="pruns">' + "".join(lis) + "</ul>"
 
 
-def _card(p, now, token, line=None, board=(), v=None, f=None):
+def _card(p, now, token, line=None, board=(), v=None, f=None, term=None):
     name, call = p["name"], ui.esc(_nm(p))
     word, ic, tone = _state(p, line)
     meta = [_ssh_of(p), _ON.get(p["on_mode"], p["on_mode"]), f'차례 {p["rank"]}']
@@ -1019,8 +1073,10 @@ def _card(p, now, token, line=None, board=(), v=None, f=None):
     if way := pcs.way_text(p):
         h += f'<p class="meta" data-way>{ui.icon("info")} {ui.esc(way)}</p>'
     if p.get("sample"):
-        h += _vals(p, now, line, f)
-    elif p.get("kind") is not None and p.get("kind") != "ok":
+        h += _vals(p, now, line, f, _term_row(term))
+    elif row := _term_row(term):          # 안 닿는 PC 와 빼 둔 PC 에도 첫 줄로 선다 — 그때야말로 붙어 보고 싶다
+        h += f'<dl class="vals trs">{row}</dl>'
+    if not p.get("sample") and p.get("kind") is not None and p.get("kind") != "ok":
         h += '<p class="novals">값 없음 — 닿으면 다음에 잴 때 찬다</p>'
     if not p.get("sample"):
         top, why = _net_max(p)
@@ -1032,8 +1088,9 @@ def _card(p, now, token, line=None, board=(), v=None, f=None):
     return h + tail + _goes(p, v, now) + _acts(p, now, token) + "</section>"
 
 
-def _glance(board, line=None):
-    """폰 한눈 줄(결정 28) — PC 마다 두 줄. 받으면 부하·쓸 수 있는 메모리, 안 받으면 첫 까닭. 줄 전체가 그 카드로 간다."""
+def _glance(board, line=None, term=None):
+    """폰 한눈 줄(결정 28) — PC 마다 두 줄. 받으면 부하·쓸 수 있는 메모리, 안 받으면 첫 까닭. 줄 전체가 그 카드로 간다.
+    PC 에 붙기가 켜져 있으면(`term`, 이름 → 줄) 줄 끝에 「터미널」이 서고, 그 자리에 있던 무거운 시험의 형편은 둘째 줄 앞으로 간다(이슈 #20898)."""
     out = []
     for p in board:
         word, ic, tone = _state(p, line)
@@ -1043,6 +1100,13 @@ def _glance(board, line=None):
             l2 = f'부하 {_num(s.get("load5_core"), "{:.2f}")} · 메모리 {_gib(s.get("mem_avail"))} GiB 쓸 수 있음'
         else:
             l2 = p["reasons"][0]["text"] if p["reasons"] else ""
+        if row := (term or {}).get(p["name"]):
+            l2 = " · ".join(x for x in ("" if heavy in word else "시험 " + heavy, l2.replace(" 쓸 수 있음", "")) if x)
+            out.append(f'<li class="gl"><a href="#pc-{ui.esc(p["name"])}" data-jump>'
+                       f'<span class="msr st {tone}" aria-hidden="true">{ic}</span>'
+                       f'<span class="l1"><b>{ui.esc(_nm(p))}</b><span class="st {tone}">{word}</span><span class="s12">{ui.esc(row["label"])}</span></span>'
+                       f'<span class="l2">{ui.esc(l2)}{_alive(row)}</span></a>{_term_btn(row)}</li>')
+            continue
         out.append(f'<li><a href="#pc-{ui.esc(p["name"])}" data-jump>'
                    f'<span class="msr st {tone}" aria-hidden="true">{ic}</span>'
                    f'<span class="l1"><b>{ui.esc(_nm(p))}</b><span class="st {tone}">{word}</span></span>'
@@ -1072,30 +1136,35 @@ def _lost_bands(token, board, now, at):
     return pclost_view.bands(token, now, at)
 
 
-def _body(board, now, token, error, line=None, v=None, far=None):
+def _body(board, now, token, error, line=None, v=None, far=None, term=False):
     if board is None:
         return (f'<div class="band dg" role="alert">{ui.icon("report_problem")}<div><p><b>PC 값을 못 읽었다</b> — '
                 f'{ui.esc(error or "모름")}</p><p class="s12">등록은 {_settings_link()} 에서 본다 · 30초 뒤 다시 읽는다</p></div></div>')
     if not board:
         return ('<div class="pempty"><p>등록한 PC 가 없다 — 무거운 실행을 나눠 받을 PC 를 설정에서 더한다. '
                 f'{_here(" 는", "은")} ssh 대상 <code>local</code> 이다.</p>'
-                f'<a class="pbtn" href="{ui.esc(ui.addr(SETTINGS_HREF))}">{ui.icon("add")}PC 더하기</a></div>')
+                f'<a class="pbtn" href="{ui.esc(ui.addr(SETTINGS_HREF))}">{ui.icon("add")}PC 더하기</a></div>'
+                + (_term_need(term) if term and any(r["kind"] != "windows" for r in term["rows"]) else "")          # 윈도우 줄은 허락이 들지 않는다
+                + _att(term, board) + (_term_foot(term) if term is None or bool(term and term.get("unknown")) else ""))
+    rows = {r["name"]: r for r in term["rows"]} if term else {}
     taking = [p for p in board if p["takes"]]
     nots = [p for p in board if not p["takes"]]
-    h = _lost_bands(token, board, now, "pc") + _stale_band(board, now) + _idle_band(v)
+    h = _term_need(term) + _lost_bands(token, board, now, "pc") + _stale_band(board, now) + _idle_band(v)
     free = sum(_heavy(p, line) == "비었다" for p in board) if _lined(line) else linewords.UNREAD
-    h += (f'<div class="sum"><p>일을 받는 PC <b class="num">{len(taking)}</b> / {len(board)} · '
-          f'비어 있는 PC <b class="num">{free}</b></p>')
+    said = (f'<p>일을 받는 PC <b class="num">{len(taking)}</b> / {len(board)} · '
+            f'비어 있는 PC <b class="num">{free}</b></p>')
+    h += '<div class="sum">' + (f'<div class="sumt">{said}<span class="s12">터미널 고르기 <kbd>t</kbd></span></div>' if rows else said)
     if nots:
         h += ('<p class="sumwhy">안 받는 PC — '
               + " · ".join(f'<a href="#pc-{ui.esc(p["name"])}" data-jump>{ui.esc(_nm(p))}</a> {status(p)[0]}' for p in nots)
               + "</p>")
-    h += _glance(board, line) + "</div>"
-    h += '<div class="pgrid" data-rows>' + "".join(_card(p, now, token, line, board, v, _far(far, p)) for p in board) + "</div>" + _repos(v, now, why=False)
-    h += (f'<p class="foot">과부하 — 15분 부하 코어당 {pcs.LOAD15_PER_CORE_MAX:g} · 메모리 기다림(1분) {pcs.PSI_MEM60_MAX:g}% · '
+    h += _glance(board, line, rows) + "</div>" + _att(term, board)
+    h += '<div class="pgrid" data-rows>' + "".join(_card(p, now, token, line, board, v, _far(far, p), rows.get(p["name"])) for p in board) + "</div>" + _repos(v, now, why=False)
+    apart = term is None or bool(term and term.get("unknown"))          # 꺼졌거나 못 읽었으면 제 줄로 선다
+    h += (_term_foot(term) if apart else "") + (f'<p class="foot">과부하 — 15분 부하 코어당 {pcs.LOAD15_PER_CORE_MAX:g} · 메모리 기다림(1분) {pcs.PSI_MEM60_MAX:g}% · '
           f'쓸 수 있는 메모리 {pcs.MEM_AVAIL_MIN_PCT:g}% 가운데 하나를 넘으면. 바쁨으로 뜬 PC 도 일을 받는다. '
           f'늘 켜 둔 PC 가 닿지 않으면 5분 점검에서 두 번 이어진 뒤 '
-          f'알린다. 등록은 {_settings_link()}.</p>')
+          f'알린다. 등록은 {_settings_link()}.{"" if apart else _term_foot(term)}</p>')
     return h
 
 
@@ -1161,13 +1230,15 @@ def _copy_band(board, now):
     return f'<div class="sum" data-copy><p>{text}</p></div>'
 
 
-def render_page(board, *, bad, warn, now, token, error="", line=None, goes=None, far=None):
+def render_page(board, *, bad, warn, now, token, error="", line=None, goes=None, far=None, term=None):
     """현황 PC 탭 한 장. `board` 는 `pcs.current_board` 꼴, 못 읽었으면 None(그때 `error` 가 까닭 글). `bad`·`warn` 은 다른 두 탭의
-    표지(`perf_view.tabs`). `line` 은 `linestate.for_view` 의 것이다(시험 줄, 이슈 #2669), `goes` 는 `goes_of`, `far` 는 `far_of` 의 답이다. 쪽 전체가 `REFRESH_S` 마다 다시 그려지고 메뉴가 열려 있으면 `web/fresh.js` 가 미룬다.
+    표지(`perf_view.tabs`). `line` 은 `linestate.for_view` 의 것이다(시험 줄, 이슈 #2669), `goes` 는 `goes_of`, `far` 는 `far_of` 의 답이다.
+    `term` 은 `termopen.facts` 의 답 — 꺼져 있으면 None, 못 읽었으면 `termopen.UNKNOWN`, 손님과 보는 사람이면 False(이슈 #20898). 쪽 전체가 `REFRESH_S` 마다 다시 그려지고 메뉴가 열려 있으면 `web/fresh.js` 가 미룬다.
     키(`o`·메뉴 `1~4`)와 한눈 줄 누름의 포커스 옮기기는 `web/pcs.js`, 메뉴 바깥 누름·Esc·화살표는 `web/rowmenu.js` 다."""
-    body = (f"<style>{ui.INFRA_CSS}{ui.PCS_CSS}</style>"
+    last = f' data-last="{ui.esc(term["last"])}"' if term else ""          # `t` 가 먼저 가는 PC — 마지막에 붙은 것
+    body = (f'<style>{ui.INFRA_CSS}{ui.PCS_CSS}{ui.TERMOPEN_CSS if term else ""}</style>'
             + perf_view.tabs("pc", bad=bad, warn=warn, sub=f"{REFRESH_S}초마다 · {_when(now, now, secs=True)}", pc_bad=trouble(board))
-            + f'<div class="pcs" data-pcs>{_copy_band(board, now)}{_failed_band(far)}{_body(board, now, token, error, line, goes, far)}</div>'
+            + f'<div class="pcs" data-pcs{last}>{_copy_band(board, now)}{_failed_band(far)}{_body(board, now, token, error, line, goes, far, term)}</div>'
             + f"<script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>")
     return ui.page("현황", body, active="/infra", recent="현황 · PC", refresh=REFRESH_S)
 

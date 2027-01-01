@@ -21,16 +21,16 @@ from test_plainlist import NOW, _agent, _attach, _sid, _ask, _at, _card, _chat, 
 def conn():
     plainpush._tries.clear()
     plainpush._roster.update(failed_at=None, logged=False)
+    viewing.reset()             # 앞 시험이 지금 시각으로 적은 「보는 중」은 `NOW` 보다 늦어 풀리지 않는다(이슈 #20900)
     c = tracker.connect()
     yield c
     c.close()
+    viewing.reset()
 
 
 @pytest.fixture
 def sent(monkeypatch):
-    viewing.reset()
-    yield capture_notes(monkeypatch)
-    viewing.reset()
+    return capture_notes(monkeypatch)
 
 
 def _check(conn, agents=None, **kw):

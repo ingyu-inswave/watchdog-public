@@ -8,9 +8,11 @@ import time
 
 import pytest
 
+import ideacall
 import memos
 import memounits
 import tidy
+import thoughtclean
 import thoughts
 import thoughts_page as tp
 import thoughts_work as tw
@@ -89,7 +91,7 @@ def test_주제가_행이고_할_일은_접힌_줄_뒤에_선다():
     assert units(html) == us and chips(html) == ["모두", "정리 안 한 것 0", "정리한 것 3", "이슈가 된 것 0"]
     r = row(html, us[0])
     for part in ('data-kind="unit"', 'data-pick="1"', f'data-at="{int(NOW) - 3600}"', 'data-when="제목이 잘린다"', "data-nav-item", f'value="{us[0]}"',
-                 'data-do="issue"', 'data-do="off"', 'data-do="copy"', f'href="/memos/{MID}"'):
+                 'data-do="make"', 'data-do="off"', 'data-do="copy"', f'href="/memos/{MID}"'):
         assert part in r, part
     assert "**" not in r and "뒤쪽이 다르다" in r
     fold = html.index("할 일 2줄")
@@ -119,7 +121,7 @@ def test_간_주제는_한_줄로_물러선다():
     html = draw(view="done")
     a, b, c, d = (row(html, us[i]) for i in (0, 1, 3, 4))
     for r in (a, b, c, d):
-        assert " gone" in r.split(">")[0] and 'data-pick="0"' in r and "<input" not in r and 'data-do="issue"' not in r and 'data-do="off"' not in r
+        assert " gone" in r.split(">")[0] and 'data-pick="0"' in r and "<input" not in r and 'data-do="make"' not in r and 'data-do="off"' not in r
     assert f'href="/issues/{n}"' in a and "열림" in a and 'data-do="on"' not in a
     assert f'href="/memos/{NEW}"' in b and "묶어 정리함" in b and 'data-do="on"' in b
     assert "일 아님" in c and "되돌리기" in c and 'data-do="on"' in c
@@ -207,6 +209,25 @@ def test_주제에_녹음의_시각이_선다():
     html = draw(view="done")
     a, b = units(html)
     assert "녹음 12/29 18:52<" in row(html, a) and "녹음 12/28 12:00, 12/29 18:52<" in row(html, b) and "녹음 2건" in html
+
+
+def called(key, at):
+    return ideacall.Door.keep({"key": key, "at": int(time.mktime(time.strptime(at, "%y%m%d_%H%M%S"))), "secs": 440, "device": "폰", "name": "아르고", "why": "user",
+                               "lines": [{"who": "me", "text": "이어폰만 끼고 부리고 싶다."}]})
+
+
+def test_통화에서_나온_주제는_통화의_시각을_말한다():
+    """녹음과 섞였으면 둘을 따로 적고, 지운 통화는 녹음이라고 하지 않는다."""
+    rid, other, gone = called("c1", "261229_185200"), thought("둘째", "261228_120000"), called("c2", "261228_090000")
+    _memo(MID, notes(("통화만", "녹음: 12-29 18:52\n글"), ("섞인 것", "글")), thoughts=[rid, other], calls=["아르고"])
+    html = draw(view="done")
+    a, b = units(html)
+    assert '"th-sr">통화 12/29 18:52<' in row(html, a) and "녹음 12/28 12:00 · 통화 12/29 18:52<" in row(html, b) and "녹음 1건 · 통화 1건" in html
+    _memo(MID, notes(("통화만", "글")), thoughts=[gone], calls=["아르고"])
+    assert " · 통화 1건" in draw(view="done")
+    thoughts.delete(gone, "")
+    html = draw(view="done")
+    assert "지운 통화" in html and "지운 녹음" not in html
 
 
 # ── 이슈가 된 것 ────────────────────────────────────────────────────────────
@@ -403,7 +424,7 @@ def test_bundled_topic_cannot_be_picked_until_it_fails(monkeypatch):
     html = draw(view="done")
     assert len(calls) == 1
     r = row(html, us[0])
-    assert 'data-pick="0"' in r and "<input" not in r and 'data-do="issue"' not in r and 'data-do="off"' not in r
+    assert 'data-pick="0"' in r and "<input" not in r and 'data-do="make"' not in r and 'data-do="off"' not in r
     assert re.search(rf'<a class="th-is" href="/memos/{RUN}"><span[^>]*>hourglass_top</span><span>묶는 중</span></a>', r)
     assert " gone" not in r.split(">")[0] and 'data-do="copy"' in r
     assert picks_of(html)[0] == [[us[2], "보던 자리", int(NOW) - 3600, 2]]
@@ -413,7 +434,7 @@ def test_bundled_topic_cannot_be_picked_until_it_fails(monkeypatch):
     live(monkeypatch)
     html = draw(view="done")
     r = row(html, us[0])
-    assert 'data-pick="1"' in r and 'data-do="issue"' in r and 'data-do="off"' in r and "묶는 중" not in r
+    assert 'data-pick="1"' in r and 'data-do="make"' in r and 'data-do="off"' in r and "묶는 중" not in r
     assert [p[0] for p in picks_of(html)[0]] == us[:3]
 
 
@@ -455,7 +476,7 @@ def test_memo_detail_root_and_bar(monkeypatch):
     account("edge03", 73)
     html = tp.memo_part(MID, memos.load_meta(MID), tw.book(), "tok")
     root = html.split(">")[0]
-    assert 'data-reader="acct:edge03"' in root and 'data-text="write"' in root and 'data-open="row"' in root
+    assert 'data-reader="acct:edge03"' in root and 'data-text="write"' in root and 'data-open="window"' in root
     assert "<b>edge03</b> 계정이 읽는다" in html and 'data-do="go"' in html
 
 
@@ -595,3 +616,89 @@ def test_filter_reaches_the_running_bundles(monkeypatch):
     html = draw(view="done", q="없는말")
     assert f'id="w-{RUN}"' not in html and 'data-g="run"' not in html
     assert "「없는말」이 든 정리한 것을 못 찾았다" in html and "필터 지우기</a>" in html
+
+
+# ── 이슈가 된 녹음 지우기 ───────────────────────────────────────────────────
+
+
+def filed(text, at="261229_185200", title="만든 이슈"):
+    """그 녹음에서 바로 만든 이슈 — 지울 것이다."""
+    rid = thought(text, at)
+    went.add([{"rid": rid, "act": "issue", "issue": issue(title)}])
+    return rid
+
+
+def clean_of(html):
+    got = re.search(r'<div class="th-clean" data-th-clean.*?</button></div>', html, re.S)
+    return got.group(0) if got else ""
+
+
+def test_이슈가_된_것에_지울_수와_단추가_선다():
+    filed("생각")
+    html = draw(view="issue", frag=1)
+    bar, button = clean_of(html), re.search(r'<button[^>]*data-do="clean"[^>]*>([^<]*)</button>', html)
+    assert "<b>이슈가 된 녹음 1건</b>" in bar and "이슈는 지워지지 않는다" in bar and 'data-kept="0"' in bar and "data-wd-foot" in bar
+    assert button.group(1) == "녹음 1건 지우기" and 'data-pact="clean"' in button.group(0) and 'class="btn sm danger"' in button.group(0)
+    assert re.search(r'data-ids="([^"]*)"', bar).group(1).split(",") == thoughtclean.pile(tw.book(), tw.States()).ids
+    assert 'class="th-kept"' not in html and html.index("data-th-list") < html.index('class="th-clean"') < html.index("data-th-bar")
+
+
+@pytest.mark.parametrize("left, busy, unsure, say", [
+    (0, 0, 0, "이슈는 지워지지 않는다"),
+    (2, 0, 0, "다른 주제가 남은 녹음 2건은 빠졌다"),
+    (0, 2, 0, "정리하는 중인 녹음 2건은 빠졌다"),
+    (0, 0, 2, "어느 이슈가 됐는지 확실하지 않은 녹음 2건은 빠졌다"),
+    (2, 0, 1, "주제가 남았거나 확실하지 않은 녹음 3건은 빠졌다"),
+    (1, 2, 0, "주제가 남았거나 확실하지 않은 녹음 3건은 빠졌다")])
+def test_뺀_까닭을_말한다(left, busy, unsure, say):
+    got = tp.clean_html(thoughtclean.Pile(["a" * 32], left, busy, unsure), "")
+    assert f">{say}</span>" in got and f'data-kept="{left + busy + unsure}"' in got
+
+
+def test_지울_것이_없으면_단추가_없다():
+    rid = thought("생각", "261229_185200")
+    us = three(thoughts=[rid])
+    thoughts.add_memo(rid, MID, "edge03")
+    go(us[0], "issue", issue=issue())
+    html = draw(view="issue")
+    assert '<p class="th-kept">다른 주제가 남은 녹음 1건은 빠졌다</p>' in html and 'data-do="clean"' not in html and "data-fab-pact=\"clean\"" not in html
+    assert tp.clean_html(thoughtclean.Pile([], 0, 0, 0), "") == ""
+
+
+def test_필터가_걸리면_걸린_이슈의_녹음만():
+    a = filed("하나", title="첫째 이슈")
+    filed("둘", "261228_120000", title="둘째 이슈")
+    bar = clean_of(draw(view="issue", q="첫째"))
+    assert "<b>걸린 이슈의 녹음 1건</b>" in bar and f'data-ids="{a}"' in bar
+    assert "<b>이슈가 된 녹음 2건</b>" in draw(view="issue")
+    html = draw(view="issue", q="없는말")
+    assert 'data-do="clean"' not in html and 'class="th-kept"' not in html
+
+
+def test_다른_보기에는_안_선다():
+    filed("생각")
+    for view in ("", "todo", "done"):
+        html = draw(view=view)
+        assert "data-th-clean " not in html and 'data-do="clean"' not in html and 'data-fab-pact="clean"' not in html
+
+
+def test_다음_쪽의_이슈도_센다(monkeypatch):
+    monkeypatch.setattr(tp, "PAGE_SIZE", 1)
+    ids = [filed("하나"), filed("둘", "261228_120000")]
+    for page in (1, 2):
+        bar = clean_of(draw(view="issue", page=page))
+        assert "<b>이슈가 된 녹음 2건</b>" in bar and sorted(re.search(r'data-ids="([^"]*)"', bar).group(1).split(",")) == sorted(ids)
+
+
+def test_기록을_못_읽으면_안_선다():
+    filed("생각")
+    broken()
+    html = draw(view="issue")
+    assert "data-th-clean " not in html and 'data-do="clean"' not in html and 'class="th-kept"' not in html
+
+
+def test_폰_더하기에_녹음_지우기가_단추와_함께_선다():
+    thought("생각")
+    assert 'data-fab-pact="clean"' not in draw(view="issue")
+    filed("지울 것", "261228_120000")
+    assert 'data-fab-pact="clean"' in draw(view="issue")

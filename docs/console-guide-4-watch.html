@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="guide-reviewed" content="2026-12-07 2dfa19e6">
-<meta name="guide-watch" content="notifications.py notifshape.py todos.py todos_model.py inbox.py permask.py resv_view.py resvact.py screensend.py markbatch.py markreq.py perf_view.py statusbar.py batch.py web/todos.js web/inbox.js web/resv.js web/screensend.js web/mark*.js web/statusbar.js web/batch*.js">
+<meta name="guide-watch" content="notifications.py notifshape.py todos.py todos_model.py inbox.py permask.py resv_view.py resvact.py screensend.py markbatch.py markreq.py perf_view.py statusbar.py batch.py web/todos.js web/inbox.js web/resv.js web/screensend.js web/mark*.js web/statusbar.js web/batch*.js term*.py web/term*.js bin/term">
 <meta name="guide-screens" content="/issues /todos /notifications /decisions /inbox /infra /batch">
 <title>알림과 상태 살피기</title>
 </head>
@@ -13,8 +13,8 @@
 <main>
 <article>
 <h1>알림과 상태 살피기</h1>
-<p class="lede">관제소가 사람을 부르는 길과, 장비와 배치 잡이 제대로 도는지 보는 화면을 다룹니다. 이슈 화면과 할 일 화면, 알림 화면, 인박스, 현황과 배치 화면입니다.</p>
-<p class="meta">2026-12-07 관제소 화면으로 확인했고, 화면 보내기, 화면 마킹 절은 2026-12-09 화면으로, 화면 마킹의 담당자에게 보내기는 2026-12-22 화면으로, 현황 보기와 배치 절은 2026-12-14 화면으로, 손댈 것 보기 절과 메뉴 이름은 2026-12-16 화면으로, 모두 읽음은 2026-12-24 화면으로 다시 확인했습니다. 캡처는 실제 기록을 싣지 않으려고 같은 코드를 예시 기록으로 띄운 사본에서 찍었습니다.</p>
+<p class="lede">관제소가 사람을 부르는 길과, 장비와 배치 잡이 제대로 도는지 보는 화면을 다룹니다. 이슈 화면과 할 일 화면, 알림 화면, 인박스, 현황과 배치 화면입니다. 현황의 PC 에 바로 붙는 길도 함께 적었습니다.</p>
+<p class="meta">2026-12-07 관제소 화면으로 확인했고, 화면 보내기, 화면 마킹 절은 2026-12-09 화면으로, 화면 마킹의 담당자에게 보내기는 2026-12-22 화면으로, 현황 보기와 배치 절은 2026-12-14 화면으로, 손댈 것 보기 절과 메뉴 이름은 2026-12-16 화면으로, 모두 읽음은 2026-12-24 화면으로 다시 확인했습니다. PC 에 붙기 절은 2027-01-02 화면으로 확인했습니다. 캡처는 실제 기록을 싣지 않으려고 같은 코드를 예시 기록으로 띄운 사본에서 찍었습니다.</p>
 
 <div class="tbl"><table class="paths">
 <thead><tr><th>독자</th><th>하려는 일</th><th>읽을 곳</th></tr></thead>
@@ -26,6 +26,7 @@
 <tr><td>생각을 적어 두려는 사람</td><td>아직 이슈가 아닌 메모를 던져 둔다</td><td><a href="#inbox">인박스에 던지기</a></td></tr>
 <tr><td>화면에서 고칠 곳을 본 사람</td><td>그 화면을 글과 함께 바로 보내거나, 자리를 찍어 모았다가 세션에 맡긴다</td><td><a href="#send">화면 보내기</a>, <a href="#mark">화면 마킹</a></td></tr>
 <tr><td>장비와 잡을 살피는 사람</td><td>점검 결과와 안 돈 잡을 보고, 배치 잡을 켜고 끈다</td><td><a href="#infra">현황 보기</a>, <a href="#batch">배치 잡 켜고 끄기</a></td></tr>
+<tr><td>밖에서 PC 를 만져야 하는 사람</td><td>폰을 허락해 두고 관제소에서 터미널이나 원격 데스크톱을 연다</td><td><a href="#attach">PC 에 붙기</a></td></tr>
 </tbody></table></div>
 
 <h2 id="now">손댈 것 보기</h2>
@@ -236,7 +237,7 @@
 <p>팀에 합류한 관제소이고 관제소 담당자가 다른 사람이면, 담은 마크는 인박스가 아니라 담당자에게 갑니다. 찍는 방법은 같고 메모 상자의 단추가 <code class="ui">담당자에게 보내기</code> 와 <code class="ui">담고 더 찍기</code> 로 바뀝니다. 보내면 10초 동안 <code class="ui">되돌리기</code> 를 누를 수 있고, 그 뒤 담당자가 받는 팀 이슈 하나가 됩니다. 자리 그림은 팀원 모두가 보므로, 보이고 싶지 않은 자리는 <code class="ui">그림 빼기</code> 를 누릅니다. 그림에서 입력칸의 값은 저절로 가려집니다.</p>
 <p>결과 리포트를 연 창과 <code class="ui">문서</code> 의 안내서 창처럼 관제소 화면 틀 없이 뜨는 창에서도 마킹이 됩니다. 그 창에는 토글이 오른쪽 아래 구석에 따로 뜨고, 알약은 그 왼쪽에 섭니다. 찍는 방법과 <code class="ui">m</code> 키는 같습니다. 리포트를 내려받은 파일에는 토글이 들어가지 않습니다.</p>
 <h3 class="confirm">적용 확인</h3>
-<p>이슈로 올린 뒤에는 알약이 사라집니다. 새 이슈의 본문에 마크 목록이 옮겨져 있고, 이력에 <code class="ui" data-example>마크 N개를 이슈 본문으로 옮기고 닫았다</code> 가 있으면 넘어간 것입니다. 이슈 화면에서 다시 띄워도 그 목록이 함께 전해집니다. 그 뒤에 찍는 마크는 새 묶음에 모입니다.</p>
+<p>이슈로 올린 뒤에는 알약이 사라집니다. 새 이슈의 본문에 마크 목록이 옮겨져 있고, 이력에 <code class="ui" data-example data-long>마크 N개를 이슈 본문으로 옮기고 닫았다</code> 가 있으면 넘어간 것입니다. 이슈 화면에서 다시 띄워도 그 목록이 함께 전해집니다. 그 뒤에 찍는 마크는 새 묶음에 모입니다.</p>
 <h3 class="undo">되돌리기</h3>
 <p>잘못 찍은 마크는 묶음 화면에서 그 제목을 눌러 연 뒤 <code class="ui">삭제</code> 를 누릅니다. 묶음 화면의 <code class="ui">삭제</code> 는 묶음과 그 안의 마크를 모두 지웁니다. 이슈로 올린 묶음은 보통 이슈와 같이 다룹니다.</p>
 
@@ -274,6 +275,52 @@
 <div class="warning"><b>종료는 실제 개발 서버를 끕니다</b><p>슬롯 줄에 <code class="ui">종료</code> 가 있으면 확인 화면을 거쳐 그 슬롯의 개발 서버를 끕니다. 확인 화면에 적힌 작업 폴더 이름이 끄려는 것이 맞는지 보고 누릅니다.</p></div>
 <p><code class="ui">슬롯 · 서버</code> 판에는 최신 develop 슬롯과 팀 서버가 한 줄씩 섭니다. <code class="ui">최신 develop 슬롯</code> 은 EdgeSquare 의 최신 develop 을 늘 띄워 두는 개발 서버입니다(EdgeSquare 플러그인을 켠 관제소만). <code class="ui">최신</code> 이면 지금 develop 이 떠 있는 것이고, <code class="ui">구버전 서빙</code> 이면 떠 있지만 새 커밋이 아직 반영되지 않은 것입니다. <code class="ui">팀 서버</code> 는 팀 이슈를 나누는 서버에 닿는지를 <code class="ui">열림</code> 과 <code class="ui">닿지 않음</code> 으로 말합니다. 두 줄의 <code class="ui">열기</code> 는 그 서버의 화면을 엽니다.</p>
 
+<h2 id="attach">PC 에 붙기</h2>
+<p>관제소에서 PC 를 골라 바로 붙습니다. 현황의 <code class="ui">PC</code> 탭에서 <code class="ui">터미널</code> 이나 <code class="ui">원격 데스크톱</code> 을 누르거나, 검색 창에서 PC 이름을 칩니다. 리눅스 PC 는 관제소 안의 터미널 창으로 열리고, 윈도우 PC 는 지금 쓰는 기기의 원격 데스크톱 프로그램을 여는 링크입니다. 처음에는 꺼져 있고, 터미널은 허락한 기기에서만 열립니다.</p>
+<div class="warning"><b>잠그는 것과 못 막는 것</b><p>화면 글과 친 글은 팀 서버가 못 읽게 잠급니다. 팀 서버는 언제, 얼마나, 어느 PC 에 붙었는지는 압니다. 팀 서버 운영자가 화면 코드를 바꾸거나 같은 도메인의 다른 앱이 관제소인 척하는 것은 막지 못합니다. 걱정되면 <code class="ui">도메인으로 연 화면에서</code> 를 <code class="ui">안 연다</code> 로 둡니다.</p></div>
+<h3 id="attach-on">켜기</h3>
+<ol class="steps">
+<li><p>직접 주소로 연 관제소에서 설정의 <code class="ui">PC 에 붙기</code> 카드를 열고 <code class="ui">켜기</code> 를 누릅니다. 도메인으로 연 화면에서는 켤 수 없습니다. 직접 주소의 문(설정의 <code class="ui">등록한 기기</code> 카드)을 켠 관제소는 등록한 기기의 브라우저에서만 켭니다.</p>
+<figure class="shot half"><img alt="PC 에 붙기 카드. 꺼져 있다는 글 옆에 켜기 단추가 있고, 아래에 팀 서버가 못 읽게 잠그는 범위와 못 막는 것을 적은 글이 있다" src="guide-img/console-guide-4-watch/attach-pc-1.webp" width="772" height="171"><figcaption>켜기 전의 카드입니다.</figcaption></figure></li>
+</ol>
+<h3 id="attach-allow">사무실에서 폰 허락하기</h3>
+<p>허락은 직접 주소로 연 관제소나 관제소 PC 의 터미널에서만 합니다. 직접 주소는 사무실 망이나 VPN 에서만 열리니, 밖에서 쓸 폰은 사무실에 있을 때 허락해 둡니다. 직접 주소로 연 것과 도메인으로 연 것은 따로라서, 같은 기기도 주소마다 한 번씩 허락받습니다.</p>
+<ol class="steps">
+<li><p>사무실 PC 에서 등록한 기기의 브라우저로 직접 주소를 열고, <code class="ui">PC 에 붙기</code> 카드의 <code class="ui">기기 허락하기</code> 를 누릅니다. 5분 동안 새 기기를 받습니다.</p></li>
+<li><p>폰에서는 평소처럼 도메인 주소로 열고, PC 의 <code class="ui">터미널</code> 을 누릅니다. 아직 못 연다는 화면에서 <code class="ui">숫자 받기</code> 를 누릅니다.</p>
+<figure class="shot phone"><img alt="폰의 터미널 화면. 이 기기는 아직 터미널을 못 연다는 제목, 허락받는 세 걸음, 숫자 받기와 그만 단추" src="guide-img/console-guide-4-watch/attach-pc-3.webp" width="390" height="430"><figcaption>PC 이름 build 는 예시입니다.</figcaption></figure></li>
+<li><p>폰에 여섯 자리가 뜹니다.</p>
+<figure class="shot phone"><img alt="폰에 뜬 여섯 자리. 이 숫자를 1번 자리에 쳐 넣으라는 글과 남은 시간" src="guide-img/console-guide-4-watch/attach-pc-4.webp" width="390" height="295"><figcaption>이 숫자를 사무실 PC 에 옮겨 적습니다.</figcaption></figure></li>
+<li><p>사무실 PC 의 칸에 그 숫자를 치고 <code class="ui">허락</code> 을 누릅니다. 이름을 바꾸려면 옆 칸을 고칩니다.</p>
+<figure class="shot half"><img alt="PC 에 붙기 카드의 새 기기를 기다리는 상자. 여섯 자리 칸, 기기 이름 칸, 허락과 그만 단추" src="guide-img/console-guide-4-watch/attach-pc-2.webp" width="772" height="445"><figcaption>받기를 연 쪽입니다. 남은 시간이 함께 섭니다.</figcaption></figure></li>
+<li><p>폰 화면이 저절로 PC 에 이어집니다.</p>
+<figure class="shot phone"><img alt="폰의 터미널. 위에 이어짐 표지가 있고 ls 와 echo 의 결과가 보인다. 아래에 Esc, Tab, Ctrl C, 화살표 줄과 명령 칸" src="guide-img/console-guide-4-watch/attach-pc-5.webp" width="390" height="844"><figcaption>아래 칸에 명령을 적고 <code class="ui">Enter</code> 를 누릅니다. 계정, 호스트 이름, 파일 이름은 예시입니다.</figcaption></figure></li>
+</ol>
+<p>직접 주소의 문을 안 켠 관제소에는 <code class="ui">기기 허락하기</code> 가 없습니다. 1번과 4번 대신 관제소 PC 의 터미널에서 <code>watchdog term allow</code> 를 치고, 묻는 자리에 폰의 여섯 자리를 칩니다. 직접 주소로 연 이 PC 의 브라우저는 <code class="ui">이 기기 허락</code> 단추 하나로 끝납니다(문을 켠 관제소).</p>
+<h4>적용 확인</h4>
+<p><code class="ui">터미널을 허락한 기기</code> 목록에 폰이 <code class="ui">도메인</code> 으로 서고, 폰의 터미널 위에 <code class="ui">이어짐</code> 이 뜨면 된 것입니다. 카드 맨 아래 <code class="ui">연 기록</code> 에는 언제, 어느 기기가, 어느 PC 를 열었는지만 남습니다. 친 글과 화면 글은 남기지 않습니다.</p>
+<figure class="shot half"><img alt="허락한 기기 목록에 Chrome Android 가 도메인으로 서 있고 build 셸을 쥐고 있다고 적혀 있다" src="guide-img/console-guide-4-watch/attach-pc-6.webp" width="772" height="364"><figcaption>허락한 폰이 목록에 선 모습입니다.</figcaption></figure>
+<h3 id="attach-use">쓰는 동안 알아 둘 것</h3>
+<ul>
+<li>창을 닫아도 셸은 30분 동안 삽니다. 그 안에 다시 열면 하던 데서 이어집니다. 창을 열어 둔 채 60분 동안 안 쓰면 닫습니다. 두 시간은 카드에서 고릅니다.</li>
+<li>시간은 글쇠나 화면 글이 마지막으로 오간 때부터 잽니다. 창을 닫은 채 글을 계속 내는 명령도 12시간이면 닫습니다. 글 없이 오래 도는 명령은 tmux 안에서 돌립니다.</li>
+<li>관제소를 배포해도 셸은 안 끊깁니다.</li>
+<li>망이 말없이 끊기면 1분쯤 뒤에야 끊김 표시가 뜹니다. 그 사이에 친 글은 다시 보내지 않습니다. 다만 맨 앞의 한 묶음은 들어갔을 수 있으니, 이어진 뒤 화면을 보고 다시 칩니다.</li>
+<li>윈도우 PC 는 <code class="ui">원격 데스크톱</code> 을 눌러 엽니다. 아무것도 안 뜨면 <code class="ui">주소 복사</code> 를 눌러 원격 데스크톱 프로그램에 붙여 넣습니다. 관제소 앱 안에서는 바로 주소를 복사합니다.</li>
+<li>일은 안 보내고 붙기만 할 PC 는 카드의 <code class="ui">붙기만 하는 PC</code> 에서 <code class="ui">더하기</code> 로 넣습니다. 비밀번호와 키는 적지 않습니다.</li>
+</ul>
+<h3 id="attach-off">끄기</h3>
+<p>끄면 지금 도는 셸과 거기서 돌던 것이 바로 끝나고, 되살릴 수 없습니다. 끄기는 도메인으로 연 화면에서도 됩니다.</p>
+<ol class="steps">
+<li><p><code class="ui">PC 에 붙기</code> 카드의 <code class="ui">끄기</code> 를 누릅니다. 도는 셸이 있으면 어느 PC 인지 말하고 한 번 더 묻습니다.</p>
+<figure class="shot half"><img alt="끄기 확인. 끄면 지금 도는 셸 1개(build)와 거기서 돌던 것도 바로 끝난다는 글과 끄기, 그만 단추" src="guide-img/console-guide-4-watch/attach-pc-7.webp" width="772" height="240"><figcaption>확인 상자의 <code class="ui">끄기</code> 를 누르면 꺼집니다.</figcaption></figure></li>
+</ol>
+<p>기기 하나만 막으려면 목록의 <code class="ui">끊기</code> 를 누르거나 <code>watchdog term off</code> 뒤에 <code>watchdog term list</code> 의 번호를 붙여 칩니다. 번호를 안 붙이면 허락한 기기를 모두 끊습니다. 끊으면 그 기기가 지금 쥔 셸도 바로 끝납니다. 잃어버린 폰은 이렇게 끊습니다.</p>
+<h4>적용 확인</h4>
+<p>카드에 <code class="ui">꺼져 있다</code> 가 서면 된 것입니다. 현황의 PC 탭과 검색 창에서 <code class="ui">터미널</code> 과 <code class="ui">원격 데스크톱</code> 이 사라집니다.</p>
+<h4>되돌리기</h4>
+<p>직접 주소로 연 관제소에서 다시 <code class="ui">켜기</code> 를 누릅니다. 허락한 기기 목록은 남아 있어 다시 허락하지 않아도 됩니다. <code class="ui">도메인으로 연 화면에서</code> 를 <code class="ui">안 연다</code> 로 바꾼 것도 직접 주소에서만 <code class="ui">연다</code> 로 되돌립니다.</p>
+
 <h2 id="batch">배치 잡 켜고 끄기</h2>
 <p>메뉴 <code class="ui">도구 모두</code> 의 <code class="ui" data-example>시스템 묶음</code> 에 있는 <code class="ui">배치</code> 에는 정해진 시각에 세션이나 작업을 띄우는 잡이 섭니다. 맨 위 한 줄이 안 돈 잡이 있는지부터 말합니다. 탈이 없으면 초록으로 <code class="ui">켜진 잡은 모두 예정대로 돌았다</code> 가 서고, 있으면 빨강으로 <code class="ui" data-example>지금도 실패 2 · 예정 실행 놓침 1</code> 처럼 수가 섭니다. 그 뒤 괄호에는 어느 자리에 몇 개가 있는지가 링크로 붙고, 누르면 그 자리로 갑니다.</p>
 <p>잡은 <b>자리</b>로 나뉘어 섭니다. 자리는 그 잡이 누구 일인지입니다.</p>
@@ -301,7 +348,7 @@
 <tr><td style="white-space:nowrap">예정 실행 놓침</td><td>켜져 있는데 예정 시각에서 15분이 넘도록 실행 기록이 없다. 그 시각에 관제소가 꺼져 있었거나 돌던 실행이 중간에 끊긴 것이다. 꺼져 있었으면 그날 안에 다시 켜질 때 늦게라도 돈다. 중간에 끊긴 몫과 날을 넘긴 몫은 저절로 돌지 않으니 필요하면 <code class="ui">지금 실행</code> 을 누른다</td></tr>
 <tr><td style="white-space:nowrap">회복</td><td>최근 7일 안에 실패했지만 그 뒤에 성공했다. 급한 일은 없고, <code class="ui">7일 실패</code> 의 수가 크면 자주 실패하는 까닭을 본다</td></tr>
 </tbody></table></div>
-<p>저장소의 머지 큐 작업(야간 시험, 게이트 미리 데우기처럼 저장소 선언이 정한 작업)은 잡 카드로 서지 않습니다. 그 자리 첫 갈래 머리 바로 아래에 <code class="ui" data-example>머지 큐 작업 2개 — 머지 큐 설정에서 본다</code> 같은 줄 하나로 섭니다. 탈이 있으면 둘째 줄에 탈 난 작업마다 상태와 이름이 섭니다.</p>
+<p>저장소의 머지 큐 작업(야간 시험, 게이트 미리 데우기처럼 저장소 선언이 정한 작업)은 잡 카드로 서지 않습니다. 그 자리 첫 갈래 머리 바로 아래에 <code class="ui" data-example data-long>머지 큐 작업 2개 — 머지 큐 설정에서 본다</code> 같은 줄 하나로 섭니다. 탈이 있으면 둘째 줄에 탈 난 작업마다 상태와 이름이 섭니다.</p>
 <figure class="shot"><img alt="EdgeSquare 탭을 고른 모습. 공용, 이 관제소가 돌린다 갈래에 지금도 실패인 게이트 미리 데우기를 적은 머지 큐 작업 1개 줄, 지금도 실패인 개발 서버 점검과 켜진 잡 둘. 그 아래 공용, 팀 서버가 돌린다 갈래에 팀 서버 리포트로 가는 줄 하나" src="guide-img/console-guide-4-watch/batch-2.webp" width="1240" height="517"><figcaption>팀 저장소 자리입니다. 머지 큐 줄의 둘째 줄이 탈 난 작업을 말합니다.</figcaption></figure>
 <p>머지 큐 줄을 누르면 설정 화면의 그 저장소 머지 큐 카드로 갑니다. 탈 난 작업이 있으면 그 작업 행이 펼쳐진 채 열리고, 맨 위에 <code class="ui">마지막 실패</code> 와 그 까닭, 그 아래 <code class="ui">스케줄대로 돌기</code> 스위치, <code class="ui">지금 실행</code>, <code class="ui">지난 실행</code>, 접힌 <code class="ui">시각 편집</code>, <code class="ui">잡 삭제</code> 가 섭니다. 데스크톱에서는 그 행이 화면 가운데로 오고, 폰에서는 그 행이 아래에서 시트로 올라옵니다. 탈이 없으면 카드만 엽니다. 브라우저의 뒤로를 누르면 배치 화면의 떠나기 전 탭으로 돌아옵니다.</p>
 <figure class="shot"><img alt="설정 화면 EdgeSquare 머지 큐 카드에 착지한 모습. 파란 테 안에 게이트 미리 데우기 행이 펼쳐져 마지막 실패 12-14 07:00과 까닭, 스케줄대로 돌기 스위치, 지금 실행, 지난 실행 두 줄, 시각 편집, 잡 삭제가 섰다" src="guide-img/console-guide-4-watch/batch-3.webp" width="1240" height="637"></figure>
@@ -325,7 +372,7 @@
 <p>잡을 열고 <code class="ui">스케줄 편집</code> 을 누릅니다. Claude 세션을 띄우는 잡은 단추 이름이 <code class="ui">스케줄·세션 옵션 편집</code> 이고, 모델과 effort 도 고를 수 있습니다. 요일과 시각을 고치고 <code class="ui">저장</code> 을 누르면 화면 위쪽에 <code class="ui">저장했다</code> 와 잡 이름, 다음 실행 시각이 나오고, 그 잡이 있는 자리가 골라져 있습니다. 저장만으로는 잡이 돌지 않습니다. 오늘 이미 지난 시각으로 고치면 오늘은 건너뛰고 다음 차례부터 돕니다. 머지 큐 작업의 시각은 설정 화면 머지 큐 카드의 <code class="ui">시각 편집</code> 에서 고칩니다.</p>
 <figure class="shot half"><img alt="스케줄, 세션 옵션 편집을 펼친 이슈 정리 잡. 평일 세 시각과 삭제 칸, 시각을 넣는 빈 줄, 모델과 effort, 저장, 맨 아래 잡 삭제" src="guide-img/console-guide-4-watch/batch-edit-1.webp" width="719" height="1091"><figcaption>맨 아래 빈 줄에 시각을 넣으면 스케줄이 하나 늘고, <code class="ui">삭제</code> 를 고른 줄은 저장할 때 빠집니다. 요일을 하나씩 정하려면 <code class="ui">직접</code> 을 고르고 <code class="ui">요일 직접 고르기</code> 를 펼칩니다.</figcaption></figure>
 <ul>
-<li><code class="ui">지난 실행</code> 에는 최근 다섯 번의 결과가 새것부터 나옵니다. <code class="ui">성공</code> 은 작업이 잘 끝난 것이고, <code class="ui">실패</code> 는 작업이 잘못 끝났거나 세션을 띄우지 못한 것입니다. <code class="ui">발사함</code> 은 세션을 띄웠다는 기록일 뿐이고, 세션이 일을 마쳤는지는 그 세션의 마지막 리포트에서 봅니다. <code class="ui">건너뜀</code> 은 예정대로 돌았지만 띄울 일이 없었다는 기록입니다. 게이트가 접었거나, 같은 때 다른 스케줄이 대신 돌았거나, 다음 확인으로 미룬 것이고 실패도 놓침도 아닙니다. 지난 실행이 건너뜀이면 잡 이름 아래 줄이 <code class="ui" data-example>건너뜀 12-14 13:00 · 지난 발사 09:00</code> 처럼 그 앞의 실제 실행을 함께 말합니다. <code class="ui">시작함</code> 은 작업을 시작했다는 기록이고, 결과는 끝난 뒤 다른 줄로 붙습니다.</li>
+<li><code class="ui">지난 실행</code> 에는 최근 다섯 번의 결과가 새것부터 나옵니다. <code class="ui">성공</code> 은 작업이 잘 끝난 것이고, <code class="ui">실패</code> 는 작업이 잘못 끝났거나 세션을 띄우지 못한 것입니다. <code class="ui">발사함</code> 은 세션을 띄웠다는 기록일 뿐이고, 세션이 일을 마쳤는지는 그 세션의 마지막 리포트에서 봅니다. <code class="ui">건너뜀</code> 은 예정대로 돌았지만 띄울 일이 없었다는 기록입니다. 게이트가 접었거나, 같은 때 다른 스케줄이 대신 돌았거나, 다음 확인으로 미룬 것이고 실패도 놓침도 아닙니다. 지난 실행이 건너뜀이면 잡 이름 아래 줄이 <code class="ui" data-example data-long>건너뜀 12-14 13:00 · 지난 발사 09:00</code> 처럼 그 앞의 실제 실행을 함께 말합니다. <code class="ui">시작함</code> 은 작업을 시작했다는 기록이고, 결과는 끝난 뒤 다른 줄로 붙습니다.</li>
 <li><code class="ui">지금 실행</code> 은 확인 화면을 한 번 거쳐 그 잡을 바로 한 번 돌립니다. 확인 화면의 <code class="ui">지금 실행</code> 을 눌러야 돌고, <code class="ui">← 그만두기</code> 를 누르면 돌아옵니다. <code class="ui">조건이 아니라 안 띄웠다</code> 가 나오면 할 일이 없어 세션을 띄우지 않은 것입니다. <code class="ui">이미 처리됐다</code> 는 같은 때에 예정된 실행이 먼저 돌았다는 뜻이니 다시 누르지 않습니다.</li>
 <li><code class="ui">잡 삭제</code> 는 편집 칸 맨 아래에 있고 확인 화면을 거칩니다. 잡과 스케줄이 지워지고 실행 이력은 남습니다. 잠시 쉬게 할 것이면 지우지 말고 끕니다.</li>
 <li>새 잡은 화면 아래 <code class="ui">새 잡 만들기</code> 에서 만듭니다. 할 일은 정해진 목록에서 고르고, 요일과 시각을 정한 뒤 <code class="ui">잡 만들기</code> 를 누릅니다. 이름을 비우면 목록의 이름이 붙습니다.</li>

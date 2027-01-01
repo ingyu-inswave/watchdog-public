@@ -26,6 +26,7 @@ TABLE = [
     ("/search", 2, "/issues", "search"), ("/river", 2, "/issues", "river"), ("/skyline", 2, "/issues", "skyline"), ("/secret/7", 2, "/decisions", "secret"),
     ("/customers/3", 3, "/projects", "customer"),
     ("/proof-ask/7", 2, "/decisions", "proof"),
+    ("/photos/" + "a" * 32, 2, "/meetings", "photo"), ("/memos/20261210-101500-x", 2, "/meetings", "memo"),
 ]
 APART = ["/issues/12/report/3/a/x.html", "/code/edge/main/preview/a.html", "/show/k1/proto.html",
          "/screen/s/" + "0" * 40 + "/i.png", "/offsite/x"]
@@ -169,7 +170,7 @@ def test_raw_covers_every_byte_route_of_the_server():
     for path in ("/issues/12/file/9", "/issues/12/file/9/img", "/issues/12/file/9/media", "/issues/12/file/9/small", "/issues/12/talk/img",
                  "/projects/edge/file/3", "/merge/40/log", codeview.url("edge", "main", "raw", "a/b.png"),
                  codeview.url("edge", "main", "preview", "a/b.html"), livediff.url("wt1", "raw", "a/b.png").split("?")[0],
-                 "/meetings/7/clip/a.wav", "/docs/console/guide-img/x.png", "/docs/edge/a.css"):
+                 "/meetings/7/clip/a.wav", "/photos/" + "a" * 32 + "/2.jpg", "/photos/" + "a" * 32 + "/2s.jpg", "/docs/console/guide-img/x.png", "/docs/edge/a.css"):
         assert _raw(path), path
 
 

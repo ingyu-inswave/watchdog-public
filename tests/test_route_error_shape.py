@@ -45,7 +45,8 @@ def _multipart(token):
 
 def _path(route, iid):
     path = (route.label.replace("<id>", str(iid))
-            .replace("<key>", "shape-key").replace("<file-op>", "<op>").replace("<동작>", "close"))
+            .replace("<key>", "shape-key").replace("<file-op>", "<op>").replace("<동작>", "close").replace("<걸음>", "state").replace("<일>", "list").replace("<채널>", "a" * 32)
+            .replace("<pid>", "a" * 32).replace("<n>", "1"))      # 사진 묶음(이슈 #20792) — 32자리가 아니면 없는 주소다
     # 「<op>」 자리는 그 행이 받는 실제 조작 이름으로 채운다 — 글자 그대로 두면 다른 행(HTML)으로 빠진다(이슈 #20061).
     for op in ("stop", "pin", "give", *plainchat.OPS):
         cand = path.replace("<op>", op)

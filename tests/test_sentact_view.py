@@ -250,7 +250,7 @@ def test_hold_to_sent_to_read_is_one_bubble_with_one_key(conn, talk):
             with open(path, "a", encoding="utf-8") as f:
                 f.write(td.lines([td.peer_turn(MARK.format(iid, MID, "다음은 뭐하지?"), "p1", 1, tk.z(61))]))
         code, html = _flow(conn, iid, "busy" if step == "read" else "idle")
-        log = html[html.index('class="sc-log"'):]               # 앞의 바닥 조각에는 끄기 확인 칸이 읽는 자료로 글이 한 번 더 있다
+        log = html[html.index('class="sc-log"'):html.index('class="tk-pairx"')]               # 앞의 바닥 조각에는 끄기 확인 칸이 읽는 자료로 글이 한 번 더 있다
         assert code == 200 and log.count("다음은 뭐하지?") == 1 and html.count(f'data-k="m:{MID}"') == 1
         assert f'data-k="m:{MID}~2"' not in html
         seen.append(_parts(_bubble(html))[:2])
@@ -572,7 +572,7 @@ def test_one_bubble_from_hold_to_read(conn, tmp_path, monkeypatch, written, live
             else:
                 sd.rows_file(tmp_path, monkeypatch, head + rows)
         _c, html = _flow(conn, iid, "busy" if step == "read" else "idle")
-        log = html[html.index('class="sc-log"'):]
+        log = html[html.index('class="sc-log"'):html.index('class="tk-pairx"')]
         assert (log.count("다음은 뭐하지?"), html.count(f'data-k="m:{MID}'), log.count("← 글")) == (1, 1, 0), step
         seen.append(_parts(_bubble(html))[1])
         if step != "hold":                                          # 내 글 목록(보낸 글)이 같은 말풍선을 가리킨다
@@ -590,7 +590,7 @@ def test_an_expired_thread_keeps_its_log_line(conn, tmp_path, monkeypatch):
     _send(conn, iid)
     tracker.add_log(conn, iid, sessionchat._log_line("8d0eb842", "다음은 뭐하지?", 0, 0, f"{MID}, socket"))
     _c, html = _flow(conn, iid)
-    log = html[html.index('class="sc-log"'):]
+    log = html[html.index('class="sc-log"'):html.index('class="tk-pairx"')]
     assert f'data-k="m:{MID}"' not in html and log.count("← 글") == 1
 
 
@@ -610,7 +610,7 @@ def test_shared_thread_without_a_transcript(conn, tmp_path, monkeypatch, created
         tracker.add_log(conn, iid, sessionchat._log_line("8d0eb842", "다음은 뭐하지?", 0, 0, f"{mid}, socket"))
     agents = {sd.BG: {"state": "idle"}} if live else {}
     code, html = talkview.render_flow(conn, iid, sid=sd.SID, session=sd.BG, token="t", agents=agents, registry=[])
-    log = html[html.index('class="sc-log"'):]
+    log = html[html.index('class="sc-log"'):html.index('class="tk-pairx"')]
     assert code == 200
     assert ([f'data-k="m:{m}"' in html for m in mids], log.count("← 글")) == (([True] * 3, 0) if drawn else ([False] * 3, 3))
 

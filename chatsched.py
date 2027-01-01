@@ -110,12 +110,12 @@ def enqueue(conn, iid, cid, due, *, not_before, attempt=1):
                         executor_id=work.LOCAL_EXECUTOR, issue_id=int(iid), not_before=not_before)
 
 
-def _new_row(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, state, due="", reason="", not_before=None, once=""):
+def _new_row(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, state, due="", reason="", not_before=None, once="", mid=""):
     """보내기 전 행 하나 → (코드, 응답). 상한을 보고, 첨부를 저장하고(`sessionchat._attach`), 행을 쓰고, 예약이면 일을 넣는다.
     일을 못 넣으면 행을 `failed` 로 두고 500(첨부는 다시 보내기용으로 남는다 — 끝난 뒤 보내기와 같은 처방)."""
     if tracker.pre_count(conn, iid) >= CAP:
         return 400, {"error": CAP_FULL}
-    mid = sessionchat.new_mid()
+    mid = mid or sessionchat.new_mid()
     try:
         row_fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse, say=False)[0]
     except sessionchat._SAVE_ERRORS as e:
@@ -175,12 +175,12 @@ def keep(conn, iid, fields, files, *, agents, agents_err, convert=sessionchat.he
                     not_before=nb)
 
 
-def hold_limit(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, once=""):
+def hold_limit(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, once="", mid=""):
     """한도 중 짧게 누름(설계 3.2 끝, 시안 판단 27) — 보내지 않고 `sched`/`limit`(`due`=지금) 행으로 둔다 → (코드, 응답). 일은
     10분 뒤부터 본다(헛 이어 띄우기가 곧바로 다시 한도 글을 남기므로). `send(hold_on_limit=True)` 가 부른다."""
     due = _iso(now)
     return _new_row(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, state="sched", due=due, reason=LIMIT,
-                    not_before=_iso(now + LIMIT_RETRY_SEC), once=once)
+                    not_before=_iso(now + LIMIT_RETRY_SEC), once=once, mid=mid)
 
 
 # ── 받는 세션·한도·닫힘 판정 ──────────────────────────────────────────────────

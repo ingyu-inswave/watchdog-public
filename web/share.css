@@ -55,6 +55,11 @@ main.sh{position:relative;height:100%;max-width:560px;margin:0 auto;display:flex
 .sh-row[aria-disabled=true] .sh-s{white-space:normal}
 .sh mark{padding:0 2px;border-radius:4px;background:var(--mark-bg);color:var(--text);font-weight:600}
 .sh-new{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 16px 8px}
+.sh-new.n3{grid-template-columns:repeat(3,1fr)}      /* 「새 메모」가 함께 선 때 */
+.sh-new.n3 .sh-btn{gap:4px;padding:0 4px}
+/* 「회의」 묶음의 답을 기다리는 자리 — 누를 수 없고, 글이 한 줄이어도 두 줄인 회의 줄과 높이가 같다 */
+.sh-row.sh-wait{min-height:max(48px,calc(calc(38px * var(--uz, 1)) + 9px));cursor:default;color:var(--muted)}
+.sh-row.sh-wait:active{background:var(--surface)}
 .sh-btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 16px;border:1px solid var(--control-border);border-radius:8px;
   background:var(--surface);color:var(--text);font:inherit;white-space:nowrap;text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .sh-btn.pri{flex:1;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}

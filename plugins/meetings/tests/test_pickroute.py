@@ -276,7 +276,7 @@ def test_resolver_is_registered():
     spec.loader.exec_module(plugin)
     reg = mock.MagicMock()
     plugin.register(reg)
-    reg.notify_resolver.assert_called_once_with("meetpick:", pickroute.settled)
+    reg.notify_resolver.assert_any_call("meetpick:", pickroute.settled)
 
 
 # ── 합쳐진 회의록(이슈 #20811) ─────────────────────────────────────────

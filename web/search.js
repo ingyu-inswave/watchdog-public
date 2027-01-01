@@ -55,7 +55,7 @@
     kind = String(kind || '');
     if (kind === 'jump') return 'jump';
     if (kind === 'file') return 'file';
-    if (kind === 'act') return 'act';
+    if (kind === 'act' || kind === 'pc') return 'act';     // 붙을 PC(이슈 #20898)도 「동작」 탭에 선다 — Ctrl+K 가 여는 탭이다
     if (kind === 'talk' || kind === 'session') return 'talk';
     if (kind === 'code') return 'body';
     if (kind === 'branch') return 'branch';            // 브랜치·워크트리 변경분 줄(이슈 #1722 D7·D10)
@@ -286,9 +286,11 @@
     var c = classOf(row.kind);
     return c === 'body' ? 0 : c === 'branch' ? 1 : c === 'talk' ? 3 : 2;
   }
+  /* 이름이 꼭 맞는 PC(이슈 #20898 판단 7) — 바로 가기와 고정한 행보다도 위다: Ctrl+K, 이름, Enter 가 늘 그 PC 를 연다 */
+  function pcExact(row, q){ return !!row._pc && normQ(row._pc.name) === normQ(unprefix(q)); }
   function topKey(row, st){
     var ph = st.tab === 'all' && !!row.phrase;
-    return [row.kind === 'jump' ? 0 : 1, row.src === 'customers' ? 0 : 1, ph ? 0 : 1, ph ? phraseRank(row) : 0].concat(rankKey(row, st.qs, st.promoted));
+    return [pcExact(row, st.q) ? 0 : 1, row.kind === 'jump' ? 0 : 1, row.src === 'customers' ? 0 : 1, ph ? 0 : 1, ph ? phraseRank(row) : 0].concat(rankKey(row, st.qs, st.promoted));
   }
 
   /* 위쪽 목록: 고정한 행은 그 순서 그대로 맨 앞에 두고, 고정 밖의 바로 가기·정확 일치·구 행만 열쇠 자리를 찾아 그
@@ -627,6 +629,7 @@
     if (row && row._act) return row._grp || '이 화면';
     if (k.indexOf('plugin:') === 0) return row.tail || k.slice(7);
     if (classOf(k) === 'doc') return (row.doc && row.doc.word) || '문서';     // 안내서·매뉴얼·운영 문서·정본·감사 기록(결정 15)
+    if (k === 'pc') return 'PC';
     return KIND_WORD[k] || k;
   }
   function kindIcon(row){
@@ -637,6 +640,7 @@
     if (row && row.src === 'settings') return 'tune';
     if (row && row._skip) return row._skip === 'head' ? 'expand_more' : 'search';   // 안 본 곳 접힌 행·펼친 행(#1722 6절)
     if (k === 'jump') return JUMP_ICON[String(row.key || '').split(':')[1]] || 'arrow_right_alt';
+    if (k === 'pc') return row._pc && row._pc.kind === 'windows' ? 'computer' : 'terminal';
     var c = classOf(k);
     if (c === 'doc') return 'menu_book';               // 문서 행과 절 행은 같은 아이콘(결정 15)
     if (c === 'file' || k === 'code') return 'description';
@@ -661,6 +665,7 @@
     if (row._gotab) return {label: TAB_LABEL[row._gotab] + ' 탭에서 보기', inplace: true};
     if (row._act) return {label: '이 화면의 「' + row.title + '」 누르기', run: true};
     if (row._run) return {label: row.title, run: true};
+    if (row._pc) return {label: row.title, run: true, path: row._pc.rdp ? row._pc.rdp.addr : '', href: row.href, copy: '주소 복사'};
     if (row._skip) return skipDest(row);
     if (row.places && row.places.length){
       var p0 = row.places[0], pl = row.kind === 'file' ? null : (p0.line == null ? row.line : p0.line);
@@ -950,6 +955,14 @@
     if (mi) return {kind: 'jump', key: 'jump:l0', grade: 0, href: (base || '') + /*app*/'/issues/' + mi[1], title: '#' + mi[1] + ' 열기'};
     return null;
   }
+  /* 붙을 PC 한 줄(이슈 #20898 판단 7·28·31·32) — p 는 `places` 의 줄, app 은 관제소 앱 안인가(앱은 원격 데스크톱 링크를 안 넘긴다) */
+  function pcRow(p, app){
+    var win = p.kind === 'windows';
+    return {kind: 'pc', key: 'pc:' + p.name, title: p.name + ' ' + (win ? '원격 데스크톱 ' + (app ? '주소 복사' : '열기') : '터미널 열기'),
+            href: win ? '' : /*app*/'/term?pc=' + encodeURIComponent(p.name),
+            loc: p.lock ? '이 기기는 허락 전' : [p.label, p.state].filter(Boolean).join(' · '), _pc: p};
+  }
+  var PC_WORDS = '터미널 원격 데스크톱 붙기 pc rdp ssh terminal';
   /* l0 = /search/layer0 자료, acts = 이 화면의 동작 행(palette.js 가 모은다). tab 이 act 면 동작만. */
   var STATE_WORD = {open: '열림', doing: '진행', hold: '보류', done: '완료'};
   /* scoped — 경로가 켜졌다(이슈 #1720 D4): 경로 없는 0층 행(열린 이슈)과 경로를 서버가 재지 않은 최근 행은 내지 않는다.
@@ -980,6 +993,14 @@
         /* 바꾼 화면은 공장 이름(alias)으로도 걸린다 — 줄 제목은 내 이름 그대로(이슈 #20485) */
         /* 옛 공장 이름(was)도 같다 — 외운 이름으로 찾는 사람이 있다(이슈 #20838) */
         if (!add(row, s.name) && !(s.alias && add(row, s.alias)) && s.was) add(row, s.was);
+      });
+    }
+    /* 붙을 PC — 이름이 먼저고, 주소와 일의 이름으로도 걸린다 */
+    if (tab === 'all' || tab === 'act'){
+      var T = window.wdTermOpen, app = !!(T && T.app());
+      ((l0 && l0.places) || []).forEach(function(p){
+        var row = pcRow(p, app);
+        if (!add(row, p.name) && !add(row, row.title) && add(row, [p.label, PC_WORDS].join(' '))) row.grade = 4;
       });
     }
     /* 열린 이슈는 전체 탭에서만 — 이슈 탭은 서버의 한 이슈 한 줄을 기다린다(#20646) */
@@ -1075,7 +1096,7 @@
                   hlUtf16: hlUtf16, timeLabel: timeLabel,
                   TAB_LABEL: TAB_LABEL, TAB_ORDER: TAB_ORDER, prefix: prefix, unprefix: unprefix, keyAct: keyAct, talkDest: talkDest, jumpKey: jumpKey, shiftShift: shiftShift,
                   kindWord: kindWord, kindIcon: kindIcon, dest: dest, say: say, zeroInfo: zeroInfo, l0grade: l0grade,
-                  layer0Rows: layer0Rows, jumpRow: jumpRow, dupIdTags: dupIdTags,
+                  layer0Rows: layer0Rows, pcRow: pcRow, pcExact: pcExact, jumpRow: jumpRow, dupIdTags: dupIdTags,
                   chipLabel: chipLabel, placeWord: placeWord, branchInfo: branchInfo, groupHead: groupHead, skipHead: skipHead,
                   skipRows: skipRows, branchZero: branchZero, stateLine: stateLine, clockLabel: clockLabel, branchNote: branchNote,
                   placeDest: placeDest, placeWhere: placeWhere, placeRows: placeRows};

@@ -1,0 +1,142 @@
+/* 찍은 사진(이슈 #20792, `photo_page.py`) — 회의록과 사진 메모의 사진 카드, 머리의 물음. 꼴의 정본은 `specs/2027-01-01-photo-note-20792-mockups/` 다.
+   사진 부품이 선 화면에만 `web/photoadd.css` 뒤에 싣는다. 색은 토큰만, 여백은 4의 배수, 글자는 16·14·12 셋이다. */
+.ph-card form,.ph-ask form{margin:0}
+.ph-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;padding:12px 16px 4px}
+.ph-top h3{margin:0;font-size:inherit;font-weight:600}
+
+/* ── 사진 하나와 글 하나 ── 폰은 사진 옆에 머리, 그 아래 글이다. 사진의 누르는 자리는 머리까지다(머리는 누름을 흘려보낸다) */
+.ph-one{display:grid;grid-template-columns:96px minmax(0,1fr);gap:0 12px;padding:8px 16px 12px;border-top:1px solid var(--border)}
+.ph-top+.ph-set>.ph-one:first-child{border-top:0}
+.ph-pic{grid-area:1/1/2/-1;display:block;min-height:72px;border-radius:8px}
+.ph-pic img{display:block;box-sizing:border-box;width:96px;height:72px;object-fit:cover;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+.ph-hd{grid-area:1/2;align-self:center;pointer-events:none}
+.ph-hd>*{display:block}
+.ph-hd b{font-weight:600}
+.ph-in{grid-column:1/-1;min-width:0}
+.ph-tx{margin:8px 0 0;white-space:pre-wrap}
+.ph-tx.ph-m{white-space:normal}
+.ph-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.ph-st{display:flex;align-items:center;gap:4px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
+.ph-hd>.ph-st{display:flex}
+.ph-st .msr{font-size:calc(16px * var(--uz, 1))}
+.ph-st.ok{color:var(--ok)}
+.ph-st.need{color:var(--warn)}
+.ph-st.bad{color:var(--danger)}
+/* 못 읽은 곳은 누르는 조각, 헷갈린 낱말은 밑줄이다. 줄 사이에 서는 조각이라 터치의 누르는 자리만 밖으로 넓힌다 */
+.ph-gap{position:relative;display:inline-flex;align-items:center;min-height:24px;margin:0;padding:0 8px;border:1px solid var(--warn);border-radius:4px;background:var(--warn-bg);color:var(--warn);
+  font-family:inherit;font-size:calc(12px * var(--uz, 1));font-weight:600;line-height:1.5;vertical-align:middle;cursor:pointer}
+.ph-q{border-bottom:2px solid var(--warn)}
+.ph-card :is(a,button):focus-visible,.ph-thm:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ── 머리의 물음과 사정 ── 꼴은 이음 줄(`web/join.css`)이다 */
+.jn-l.ph-need>.msr:first-child{color:var(--warn)}
+.jn-l.ph-need{align-items:start}
+.jn-2.ph-end{padding-top:4px}
+.jn-2:has(.ph-out,.ph-txt,.ph-thm){display:flex;padding-left:48px}      /* 폰의 이음 줄은 단추 둘을 2 대 1 로 편다. 여기는 제 폭으로 나란하다 */
+.jn-2+.ph-err{padding:0 16px 12px 48px}
+.jn-2>form:first-child>.ph-txt{margin-left:-12px}      /* 테두리 없는 글 단추가 앞에 서면 글의 왼쪽 줄을 맞춘다 */
+.jn-l.ph-cand{border:0;border-top:1px solid var(--border);background:none;font-family:inherit;cursor:pointer}
+.jn-l.ph-cand>.msr{align-self:center}
+.jn-l.ph-cand>.msr:first-child{color:var(--muted)}
+.jn-l.ph-cand:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ph-thm{display:inline-flex;align-items:center;gap:8px;min-height:56px;border-radius:8px;text-decoration:none}
+.ph-thm img{display:block;box-sizing:border-box;width:72px;height:56px;object-fit:cover;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+@media (hover:hover){.jn-l.ph-cand:hover{background:var(--surface-2)}}
+
+@media (pointer:coarse){.ph-gap::after{content:"";position:absolute;inset:-10px -4px}}
+@media (min-width:768px) and (pointer:fine){
+  .ph-hint{display:none}
+  .ph-one{grid-template-columns:240px minmax(0,1fr);grid-template-rows:auto 1fr;gap:0 16px;padding:12px 16px}
+  .ph-pic{grid-area:1/1/3/2;align-self:start}
+  .ph-pic img{width:240px;height:180px}
+  .ph-hd{align-self:start;display:flex;flex-wrap:wrap;align-items:center;gap:0 12px}
+  .ph-in{grid-area:2/2}
+  .ph-tx{margin-top:4px}
+}
+
+/* ── 견주기 ── 폰은 화면을 덮고 위아래, 넓은 창은 가운데 창에 좌우다. 단추의 자리는 `web/photos.js` `layout` 이 폭에 맞춘다 */
+dialog.ph-cmp,dialog.ph-mv{box-sizing:border-box;margin:0;padding:0;border:0;background:var(--surface);color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+dialog.ph-cmp::backdrop,dialog.ph-mv::backdrop{background:var(--scrim)}
+dialog.ph-cmp{position:fixed;inset:var(--ph-y,0) 0 auto;width:100%;max-width:none;height:var(--ph-h,100dvh);max-height:none;overflow:hidden}
+dialog.ph-cmp[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.ph-cmp [hidden],.ph-mv [hidden]{display:none!important}
+.ph-ct{display:flex;align-items:center;gap:8px;min-height:40px;padding:var(--sat) 16px 0}
+.ph-no{font-weight:600;font-size:calc(12px * var(--uz, 1));font-variant-numeric:tabular-nums;white-space:nowrap}
+.ph-no:focus,.ph-mv h2:focus{outline:none}
+.ph-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ph-sp{flex:1}
+.ph-zm,.ph-ct>[data-do=x]{display:none}
+.ph-nav,.ph-zm{align-items:center;gap:8px}
+.ph-nav{display:flex}
+.ph-ib{display:inline-grid;place-items:center;flex:none;width:44px;height:44px;margin:0;padding:0;border:0;border-radius:8px;background:none;color:var(--text);cursor:pointer}
+.ph-ib .msr{font-size:calc(20px * var(--uz, 1))}
+.ph-ib:disabled{color:var(--muted);opacity:.5;cursor:default}
+.ph-two{display:grid;grid-template-rows:minmax(0,292px) minmax(0,1fr);min-height:0}
+.ph-ed .ph-two{grid-template-rows:minmax(0,1fr) minmax(144px,2fr)}
+.ph-big{display:grid;place-items:center;min-height:0;overflow:hidden;background:var(--surface-2);touch-action:none;user-select:none;-webkit-user-select:none}
+.ph-big img{display:block;max-width:100%;max-height:100%;min-height:0;-webkit-user-drag:none}
+.ph-bx{min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 16px}
+.ph-bx .ph-tx{margin-top:0}
+.ph-bx>.btn.ph-out[data-do=again]{margin-top:12px}
+.ph-ed .ph-bx{overflow:hidden}
+.ph-ed .ph-tb{display:flex;flex-direction:column;height:100%}
+.ph-tb textarea{flex:1;box-sizing:border-box;width:100%;min-height:0;margin:0;padding:12px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);
+  font-family:inherit;font-size:calc(16px * var(--uz, 1));line-height:1.5;resize:none}
+.ph-tb textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.ph-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 16px calc(8px + var(--sab));border-top:1px solid var(--border)}
+.ph-bar>.ph-err{flex:0 0 100%;padding:0}
+.ph-qs{flex:1 1 200px;font-weight:600}
+.ph-sp:has(~.ph-qs:not([hidden])){display:none}
+.btn.sm.ph-cta{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:auto;min-width:112px;min-height:44px;margin:0;padding:8px 16px;border-radius:8px;font-size:calc(14px * var(--uz, 1))}
+.ph-bar>[data-do=no]{order:-1}
+.ph-bar>.ph-err{order:-2}
+.ph-cmp button:focus-visible,.ph-mv button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ── 옮기기 ── 폰은 아래 시트, 넓은 창은 가운데 창이다. 줄만 굴러 찾기와 단추는 늘 보인다 */
+dialog.ph-mv{position:fixed;inset:auto 0 0;width:100%;max-width:none;max-height:calc(var(--ph-h,100dvh) * .92);overflow:hidden;border-radius:16px 16px 0 0}
+dialog.ph-mv[open]{display:flex;flex-direction:column}
+.ph-mv h2{margin:0;padding:16px 16px 4px;font-size:calc(16px * var(--uz, 1));font-weight:600}
+.ph-mv p.ph-m{margin:0;padding:0 16px 8px}
+.ph-fnd{flex:none;display:flex;align-items:center;gap:8px;height:48px;margin:8px 16px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface-2)}
+.ph-fnd:focus-within{outline:2px solid var(--accent);outline-offset:-1px}
+.ph-fnd .msr{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.ph-fnd input{flex:1;min-width:0;height:100%;min-height:0;margin:0;padding:0;border:0;outline:0;background:none;color:var(--text);font-family:inherit;font-size:calc(16px * var(--uz, 1))}
+.ph-rows{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
+.ph-rows>.ph-cand:first-child{border-top:0}
+.ph-rows>.ph-cand{text-align:left}
+.ph-rows>.ph-cand:focus{background:var(--sel-bg)}
+.ph-rows>[aria-disabled]{cursor:default}
+.ph-dim{opacity:.5}
+.ph-sf{flex:none;display:flex;justify-content:flex-end;gap:8px;padding:12px 16px calc(12px + var(--sab));border-top:1px solid var(--border)}
+.ph-sf>.btn{flex:1}
+.ph-moved+.ph-top{border-top:1px solid var(--border)}
+@media (prefers-reduced-motion:no-preference){
+  dialog.ph-mv[open]{animation:ph-up var(--t-med) var(--ease-in)}
+  dialog.ph-cmp[open]{animation:ph-in var(--t-med) var(--ease-in)}
+  @keyframes ph-up{from{transform:translateY(100%)}}
+  @keyframes ph-in{from{transform:translateX(24px);opacity:0}}
+}
+@media (hover:hover){.ph-ib:not(:disabled):hover{background:var(--surface-2)}}
+@media (min-width:768px) and (pointer:fine){
+  dialog.ph-cmp{inset:0;margin:auto;width:min(1080px,calc(100vw - 32px));height:min(680px,calc(100vh - 64px));border:1px solid var(--control-border);border-radius:8px}
+  .ph-ct{min-height:48px;padding:0 8px 0 16px;border-bottom:1px solid var(--border)}
+  .ph-no{font-size:inherit}
+  .ph-zm{display:flex}
+  .ph-ct>[data-do=x]{display:inline-grid}
+  .ph-ib{width:32px;height:32px}
+  .ph-zm .btn.ph-txt{min-width:56px;font-variant-numeric:tabular-nums}
+  .ph-two,.ph-ed .ph-two{grid-template:minmax(0,1fr)/minmax(0,3fr) minmax(0,2fr)}
+  .ph-big{border-right:1px solid var(--border);cursor:zoom-in}
+  .ph-big.ph-z{cursor:grab}
+  .ph-bx{padding:16px}
+  .ph-tb textarea{font-size:calc(14px * var(--uz, 1))}
+  .ph-bar{min-height:56px;padding:8px 16px}
+  .ph-bar>[data-do=no]{order:0}
+  .btn.sm.ph-cta{min-width:0;min-height:32px;padding:4px 12px}
+  dialog.ph-mv{inset:0;margin:auto;width:min(520px,calc(100vw - 32px));height:fit-content;max-height:min(640px,calc(100vh - 64px));border:1px solid var(--control-border);border-radius:8px}
+  dialog.ph-mv[open]{animation-name:ph-in}
+  .ph-fnd{height:40px}
+  .ph-fnd input{font-size:calc(14px * var(--uz, 1))}
+  .ph-sf{padding:12px 16px}
+  .ph-sf>.btn{flex:none}
+}

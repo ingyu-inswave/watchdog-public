@@ -51,7 +51,10 @@ ROUTES = (
     ("설정 값은 이슈에 남지 않고, 알림 주소 같은 비밀값을 받는 칸이 있다", "/settings/*"),
     ("단축키 설정과 쓴 날의 기록이다", "/keys/*"),
     ("기기와 토큰을 등록하는 길이다", "/device /api/door/* /api/tooltoken/*"),
-    ("모바일 앱의 상태 보고와 녹음 조각이다", "/api/app/* /app/share/sent"),
+    ("터미널을 허락하는 길이다 — 공개 열쇠와 난수, 한 번 쓰는 여섯 자리와 기기 이름뿐이고 이슈에 남지 않는다", "/term/pair/* /api/term/*"),
+    ("터미널의 글은 브라우저가 잠가 보내 훑을 수 없고, 이슈에도 로그에도 남지 않는다", "/term/open /term/up/<채널>"),
+    ("모바일 앱의 상태 보고와 녹음·사진 조각이다", "/api/app/* /app/share/sent"),
+    ("사진 바이트와 넣을 자리의 번호뿐이라 글이 없다", "/app/share/photo/<pid> /app/share/photo/<pid>/<n>"),
     ("세션 도구 호출의 사본이라 막으면 권한 요청이 사라진다", "/api/perm /api/perm/*"),
     ("소스 diff 가 들어 오탐이 많고, 팀으로 올릴 때 따로 훑는다", "/issues/<id>/report"),
     ("저장소에 이미 든 글이다", "/issues/<id>/commits"),
@@ -60,7 +63,7 @@ ROUTES = (
     (SELF_WHY, "/issues/<id>/talk/draft /issues/<id>/talk/draft/file /issues/<id>/talk/draft/move"),
     ("글이 없는 길이다 — 번호, 차례, 켜고 끄기뿐이다",
      "/scope /code/seen/undo /code/seen/mark /code/fetch /team/sync /relay/on /relay/off /usage/clear /usage/pace"
-     " /notifications/read /notifications/pref /talk/slot /talk/drawer /issues/<id>/talk/seen /issues/<id>/talk/<op> /issues/<id>/watch /here/<id>/stop"
+     " /notifications/read /notifications/pref /talk/slot /talk/drawer /issues/<id>/talk/seen /issues/<id>/talk/pair-seen /issues/<id>/talk/<op> /issues/<id>/watch /here/<id>/stop"
       " /customers/<id>/* /proof-ask/<id> /issues/reorder /issues/pin-order /decisions/seen /repos/check /update/check /api/merge/<id>/bump /api/guard/* /api/coord/*"),
     # ── 여기부터 훑는다 ──
     ("",
@@ -94,7 +97,7 @@ ROUTES = (
      " /merge/<id>/approve /merge/<id>/retry /merge/<id>/dismiss /merge/<id>/kick /merge/<id>/bump /merge/<id>/repair"
      " /merge/<id>/uncertain-clear"
      # 저장소와 PC, 보여 주기, 검색 기록, 바깥 도구와 명령의 끝점
-     " /repos/find /repos/preview /repos/add /repos/bind /repos/enable /repos/off /repos/disable /repos/project /repos/default /repos/pc"
+     " /settings/term/save /repos/find /repos/preview /repos/add /repos/bind /repos/enable /repos/off /repos/disable /repos/project /repos/default /repos/pc"
      " /repos/lay /repos/lay-stop /repos/home /repos/move /repos/live /pc/move /show /offsite/* /search/open /o/remote-view/*"
      " /api/notify /api/repos/* /api/show/* /api/tool/* /api/pcs/* /api/gather/* /api/steward/*"),
 )
@@ -103,7 +106,7 @@ PLUGIN_ROUTES = (
     ("디비 접속 비밀번호와 질의를 받는 화면이다", "/dbbench/*"),
     ("브라우저 알림 구독 열쇠를 받는다", "/webpush/*"),
     # 회의록과 메모 올리기는 사람의 붙여넣기 폼만 훑는다 — 자동 수거가 보낸 전사는 `_intake` 가 뺀다
-    ("", "/gitbench/* /push-gate/* /chat/* /calendar/* /briefing/* /memo /assist/* /thoughts/* /meetings/* /memos/*"),
+    ("", "/gitbench/* /push-gate/* /chat/* /calendar/* /briefing/* /memo /assist/* /thoughts/* /meetings/* /memos/* /photos/*"),
 )
 
 

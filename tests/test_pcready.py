@@ -227,6 +227,29 @@ def test_what_one_repo_lacks_stops_only_that_repo(edge, key, level):
 
 # ── 작업자의 몸통 ───────────────────────────────────────────────────────────
 
+def gh_hosts(home, monkeypatch, text="github.com:\n    user: t\n"):
+    for name in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME", "GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    if text is not None:
+        (home / ".config" / "gh").mkdir(parents=True)
+        (home / ".config" / "gh" / "hosts.yml").write_text(text)
+
+
+@pytest.mark.parametrize("hosts,env,want,asked", [
+    (None, {}, "no", False), ("ghe.example.com:\n    user: t\n", {}, "no", False), ("", {}, "no", False),
+    ("github.com:\n    user: t\n", {}, "yes", True), (None, {"GH_TOKEN": "x"}, "yes", True), (None, {"GITHUB_TOKEN": "x"}, "yes", True)])
+def test_gh_is_not_asked_when_it_never_signed_in(home, monkeypatch, hosts, env, want, asked):
+    """로그인한 적 없는 `gh` 에 물으면 `gh` 가 잠긴 키링을 풀려 들고, 그때마다 gnome-keyring-daemon 이 파일 기술자를 하나 흘린다(이슈 #20884)."""
+    (home / "bin").mkdir()
+    (home / "bin" / "gh").write_text(f"#!/bin/sh\ntouch {home}/asked\n")
+    (home / "bin" / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{home}/bin:{os.environ['PATH']}")
+    gh_hosts(home, monkeypatch, hosts)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert (pcready.here()["gh"], (home / "asked").exists()) == (want, asked)
+
+
 def test_the_body_says_what_is_here_and_no_token(edge, home, monkeypatch):
     sign_in(home)
     (home / "bin").mkdir()
@@ -234,6 +257,7 @@ def test_the_body_says_what_is_here_and_no_token(edge, home, monkeypatch):
         (home / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
         (home / "bin" / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{home}/bin:{os.environ['PATH']}")
+    gh_hosts(home, monkeypatch)
     (home / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": [f"Read(/{home}/files/**)"]}}))
     (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": UUID}, "projects": {str(edge): {"hasTrustDialogAccepted": True}}}))
     git(edge, "config", "core.hooksPath", str(edge / ".githooks"))
@@ -323,7 +347,7 @@ def registered(edge, monkeypatch):
     """떨어진 프로세스는 시험이 바꿔 끼운 등록 표를 모른다 — 이 프로세스에서 돌린다."""
     class Inline:
         def __init__(self, argv, **_kw):
-            pcready.dev_check(argv[3], float(argv[4]))
+            pcready.dev_check(argv[3], os.dup(int(argv[4])))
 
         def wait(self):
             return 0
@@ -349,6 +373,29 @@ def test_a_failing_check_and_one_that_never_ends(edge, monkeypatch):
     git(edge, "checkout", "-qb", "side")
     git(edge, "branch", "-D", "main")
     assert pcready.here()["repos"]["edge"]["dev"] == {"state": "base", "run": False}
+
+
+def test_a_check_just_launched_is_already_running(edge, monkeypatch):
+    """띄운 프로세스가 아직 아무것도 못 했어도 도는 중이다 — 아니면 「다시 보기」가 앞의 결과를 새 답으로 받는다(이슈 #20900)."""
+    registered(edge, monkeypatch)
+    dev(edge, "#!/bin/sh\nexit 0\n")
+    assert settled()["state"] == "ok"
+    real, slow = subprocess.Popen, []
+
+    def popen(argv, **kw):
+        if "dev-check" not in argv:
+            return real(argv, **kw)
+        slow.append(real(["sleep", "60"], **kw))
+        return slow[-1]
+    monkeypatch.setattr(pcready.subprocess, "Popen", popen)
+    try:
+        ask = lambda **a: pcready.here(**a)["repos"]["edge"]["dev"]       # noqa: E731
+        assert [(d["state"], d["run"]) for d in (ask(fresh=True), ask(), ask(fresh=True))] == [("ok", True)] * 3 and len(slow) == 1
+    finally:
+        for p in slow:
+            p.kill()
+            p.wait()
+    assert ask()["run"] is False
 
 
 # ── 적고 읽기 ───────────────────────────────────────────────────────────────

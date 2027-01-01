@@ -195,3 +195,13 @@ def test_better_of_two_ears(first, second, want):
 def test_second_ear_stutter_is_dropped(first, second, want):
     """둘째 귀는 한 음절을 두 번 적을 때가 있다. 사람이 읽은 열두 문장에서 열 번, 진짜 통화에서 「좋겠겠어」 「연장장」."""
     assert call_turn.better(first, second) == want
+
+
+@pytest.mark.parametrize("first, second, want", [
+    ("벌어 봐", "잘 들려?", "벌어 봐"),                       # 둘째를 골랐다
+    ("그거 배포하고 알려 줘", "네.", "네."),                    # 둘째가 뒷말을 잃어 앞을 골랐다
+    ("잘 들려", "잘들려?", ""), ("좋겠어", "좋겠겠어", ""),     # 글자가 같다
+    ("", "잘 들려", ""), ("", "네.", ""), ("하나", "", ""),
+])
+def test_the_ear_that_was_not_chosen(first, second, want):
+    assert call_turn.other(first, second) == want

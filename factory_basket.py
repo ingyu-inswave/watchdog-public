@@ -49,6 +49,8 @@ WHY = (
         "driver.role.review", "copy.pc", "app.files_scope"))),
     ("사람 고유 글", "담지 못한다 — 나만의 글이나 사람 이름이다", frozenset((
         "steward.focus", "issue.tags", "issue.channel", "ask.draft_from"))),
+    ("셸 접근", "담지 못한다 — 셸을 여는 권한이라 관제소마다 스스로 켠다", frozenset((
+        "term.on", "term.domain"))),
 )
 PLUGIN_LOCK = "담지 못한다 — 플러그인이 열지 않은 칸이다"
 NAME_LOCK = "공개판에 없는 화면이다"

@@ -147,6 +147,10 @@ b.addEventListener('click',function(e){
       /* 지금 화면 안의 자리로 가는 링크(현황에서 누른 부하 줄 `/infra#cpu`) — 쪽을 안 떠나 `#` 이동이 popstate 를 낸다. 남은 칸이 있으면 그것을
          사람의 뒤로로 읽어 되돌리므로, 본문을 대신 누르는 칸처럼 우리 칸을 먼저 걷고 누른다(이슈 #20679) */
       e.preventDefault();e.stopPropagation();el=b;
+    }else if(b.hasAttribute('data-idea-call')&&held&&st()===1&&t.checked&&phone()){
+      /* 「아이디어 통화」(이슈 #20896) — 이 화면 위에 묻는 창이 설 수도, 통화 쪽으로 갈 수도 있다. 어느 쪽이든 제 기록 칸을 쌓으니 우리 칸을 먼저 걷는다.
+         누른 채 민 것은 아직 칸이 없어 그대로 흘려보낸다(누르는 중인 단추의 `click()` 은 브라우저가 버린다) */
+      e.preventDefault();e.stopPropagation();el=b;
     }
     if(t.checked&&phone()){
       root.classList.add('fabquick');

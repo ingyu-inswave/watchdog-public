@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """call-install — 통화 엔진을 깐다(이슈 #20871). 사람이 부른다.
 
-    plugins/call/bin/call-install                 # venv 를 만들고, 라이브러리와 모델(약 1.3GB)을 받는다
+    plugins/call/bin/call-install                 # venv 를 만들고, 라이브러리와 모델(약 2.9GB)을 받는다
     plugins/call/bin/call-install --from <폴더>   # 모델은 받는 대신 그 폴더 아래에서 찾아 베낀다(여러 번 줄 수 있다)
 
 깔리는 자리는 `~/.watchdog/call-venv` 와 `~/.watchdog/call-models` 다. 받은 파일은 아래에 박아 둔 sha256 과 견주고, 다르면 버린다.
-다 되면 맨 끝에 표식 파일 `READY` 를 쓴다. 관제소는 이것이 있어야 통화 단추를 세운다. 몇 번을 불러도 같다 — 맞는 파일은 다시 받지 않는다.
+통화 엔진이 다 되면 표식 파일 `READY` 를 쓴다. 관제소는 이것이 있어야 통화 단추를 세운다. 그다음에 「맡기는 말 다시 듣기」의 라이브러리와
+모델(1.6GB)을 넣고 제 표식을 쓴다 — 여기서 져도 통화는 되고, 맡기는 말이 빠른 글로 갈 뿐이다. 몇 번을 불러도 같다 — 맞는 파일은 다시 받지 않는다.
 """
 import argparse
 import hashlib
@@ -17,6 +18,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+import call_again  # noqa: E402
 import call_engine  # noqa: E402
 
 # 잰 판 그대로다. 딸린 것까지 박는다 — onnxruntime 이나 numpy 가 바뀌면 속도와 소리가 바뀐다.
@@ -70,19 +72,48 @@ FILES = (
     )),
 )
 
+# 맡기는 말 다시 듣기(`call_again`). 위의 판을 건드리지 않고 더하는 것만 적는다 — 위가 바뀌면 이미 깐 관제소가 다시 까는 동안 통화를 잃는다.
+AGAIN_PINS = "faster-whisper==1.2.1 ctranslate2==4.9.5 tokenizers==0.23.3".split()
+_TURBO = "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/"
+AGAIN_FILES = tuple((f"turbo/{n}", _TURBO + n, size, sha) for n, size, sha in (
+    ("config.json", 2263, "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"),
+    ("preprocessor_config.json", 340, "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"),
+    ("tokenizer.json", 2710337, "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"),
+    ("vocabulary.json", 1068114, "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"),
+    ("model.bin", 1617884929, "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"),
+))
+
 LICENSES = (
     ("받아쓰기 Nemotron 3.5 ASR streaming 0.6b (NVIDIA, sherpa-onnx 가 바꾼 것)", "OpenMDW 1.1", "https://openmdw.ai/license/1-1/"),
     ("다시 듣기 SenseVoice small (FunAudioLLM, sherpa-onnx 가 바꾼 것)", "FunASR Model License 1.1 — 만든 곳과 모델 이름을 밝힌다",
      "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE"),
+    ("맡기는 말 다시 듣기 Whisper large-v3-turbo (OpenAI, faster-whisper 로 바꾼 것)", "MIT", "https://huggingface.co/openai/whisper-large-v3-turbo"),
     ("소음 거르개 GTCRN", "MIT", "https://github.com/Xiaobin-Rong/gtcrn/blob/main/LICENSE"),
     ("읽어 주기 Supertonic 3 (Supertone)", "BigScience Open RAIL-M — 쓰면 안 되는 일이 적혀 있다", "call-models/supertonic-3/LICENSE"),
     ("말 있음 판정 Silero VAD", "MIT", "https://github.com/snakers4/silero-vad/blob/master/LICENSE"),
 )
 
 
-def stamp():
-    """지금 박아 둔 판의 지문 — 판이 바뀌면 옛 `READY` 는 다 된 것이 아니다."""
-    return hashlib.sha256(repr((PINS, [(f[0], f[3]) for f in FILES])).encode()).hexdigest()
+def stamp(pins, files):
+    """박아 둔 판의 지문 — 판이 바뀌면 옛 표식은 다 된 것이 아니다."""
+    return hashlib.sha256(repr((pins, [(f[0], f[3]) for f in files])).encode()).hexdigest()
+
+
+def _drop_old(mark, want):
+    """지금 판의 것이 아닌 표식을 지운다 — 판을 바꾸는 동안에는 쓰지 못하게 한다."""
+    try:
+        with open(mark, encoding="utf-8") as f:
+            if f.read().strip() == want:
+                return
+    except OSError:
+        return
+    os.unlink(mark)
+
+
+def _sign(mark, want):
+    with open(mark + ".part", "w", encoding="utf-8") as f:
+        f.write(want + "\n")
+    os.replace(mark + ".part", mark)
 
 
 def _sha(path):
@@ -126,9 +157,9 @@ def _find(name, size, sha, folders):
     return None
 
 
-def models(root, folders=()):
+def models(root, files, folders=()):
     """모자란 모델만 채운다."""
-    for rel, url, size, sha in FILES:
+    for rel, url, size, sha in files:
         dst, name = os.path.join(root, rel), os.path.basename(rel)
         if _right(dst, size, sha):
             continue
@@ -156,34 +187,44 @@ def venv(root):
         print(f"venv 만듦 {root}", flush=True)
         shutil.rmtree(root, ignore_errors=True)
         subprocess.run([sys.executable, "-m", "venv", root], check=True)
-    subprocess.run([py, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--only-binary", ":all:", *PINS], check=True)
-    subprocess.run([py, "-c", "import av, numpy, sherpa_onnx, supertonic"], check=True)
+    _pip(py, PINS, "av, numpy, sherpa_onnx, supertonic")
+
+
+def libs(root):
+    """다시 듣기의 라이브러리를 엔진의 판 위에 더한다. 엔진의 판을 함께 주어 pip 가 그것을 못 바꾸게 한다."""
+    _pip(os.path.join(root, "bin", "python"), [*PINS, *AGAIN_PINS], "ctranslate2, faster_whisper")
+
+
+def _pip(py, pins, names):
+    subprocess.run([py, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--only-binary", ":all:", *pins], check=True)
+    subprocess.run([py, "-c", f"import {names}"], check=True)
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="call-install", description="통화 엔진(venv 와 모델 약 1.3GB)을 깐다")
+    ap = argparse.ArgumentParser(prog="call-install", description="통화 엔진(venv 와 모델 약 2.9GB)을 깐다")
     ap.add_argument("--from", dest="folders", action="append", default=[], metavar="폴더", help="모델을 받는 대신 이 폴더 아래에서 찾아 베낀다")
     a = ap.parse_args(argv)
     for folder in a.folders:
         if not os.path.isdir(folder):
             ap.error(f"폴더가 없다: {folder}")
-    root, ready = call_engine.MODELS, call_engine.READY
+    root = call_engine.MODELS
     os.makedirs(root, exist_ok=True)
-    try:
-        with open(ready, encoding="utf-8") as f:
-            fresh = f.read().strip() == stamp()
-    except OSError:
-        fresh = False
-    if not fresh and os.path.exists(ready):
-        os.unlink(ready)            # 판을 바꾸는 동안에는 단추를 내린다
+    call, again = stamp(PINS, FILES), stamp([*PINS, *AGAIN_PINS], AGAIN_FILES)
+    _drop_old(call_engine.READY, call)
+    _drop_old(call_again.mark(), again)
+    so_far = ""
     try:
         venv(call_engine.VENV)
-        models(root, a.folders)
+        models(root, FILES, a.folders)
+        _sign(call_engine.READY, call)
+        so_far = "\n통화는 된다. 「맡기는 말 다시 듣기」만 못 갖췄다"
+        libs(call_engine.VENV)
+        models(root, AGAIN_FILES, a.folders)
+        _sign(call_again.mark(), again)
     except subprocess.CalledProcessError as e:
-        raise SystemExit(f"실패: {' '.join(map(str, e.cmd[:4]))} … 이 {e.returncode} 로 끝났다") from None
-    with open(ready + ".part", "w", encoding="utf-8") as f:
-        f.write(stamp() + "\n")
-    os.replace(ready + ".part", ready)
+        raise SystemExit(f"실패: {' '.join(map(str, e.cmd[:4]))} … 이 {e.returncode} 로 끝났다{so_far}") from None
+    except SystemExit as e:
+        raise SystemExit(f"{e}{so_far}") from None
     print("\n쓰는 모델의 라이선스")
     for what, name, where in LICENSES:
         print(f"  {what}\n    {name} · {where}")

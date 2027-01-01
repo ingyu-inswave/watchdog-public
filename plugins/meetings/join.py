@@ -342,6 +342,12 @@ def _no_reply(mids):
         raise Refused(409, "회신 초안을 쓰는 중이다 — 끝난 뒤에 한다", soon=True)
 
 
+def _fit_photos(mid=""):
+    """찍은 사진을 다시 맞춰 본다(이슈 #20792). 잠금 밖, 정리를 띄우기 앞이다 — 정리가 사진의 글을 읽는다. 던지지 않는다."""
+    import photofit                     # photofit 이 이 모듈을 싣는다(순환)
+    photofit.arrived(mid)
+
+
 def _launch(mid):
     try:
         meetings.launch(mid)
@@ -521,6 +527,7 @@ def make(mids, order=None, launch=True):
         _no_waiting(mids)
         mid, tidy = _make(mids, order, before, measured)
         tidy = launch and tidy and _claim(mid)          # 발사를 잃은 빚은 여기서 내 몫이라 적는다 — 겹친 5분 일(`pay`)이 또 띄우지 않는다
+    _fit_photos(mid)
     if tidy:
         _launch(mid)
     return mid
@@ -1079,6 +1086,8 @@ def release(gid):
     """하나로 받기를 무른다 — 나머지를 기다리던 회의록은 저마다 정리한다."""
     with locked():
         todo = [m for m in _texts(apprec.ungroup(gid)) if not parent(m) and _owed(m) and _claim(m)]
+    if todo:
+        _fit_photos()                   # 하나로 받기를 기다리던 사진이다
     for mid in todo:
         _launch(mid)
 
@@ -1100,6 +1109,8 @@ def settle(gid, force=False):
         with locked():
             got = _settle(gid, force, mids, before, measured)
     mid, todo = got
+    if mid:
+        _fit_photos(mid)
     for one in todo:
         _launch(one)
     return mid
@@ -1169,6 +1180,7 @@ def pay(mid):
     with locked():
         mine = _stray(mid, apprec.all_recs()) and _claim(mid)
     if mine:
+        _fit_photos(mid)
         _launch(mid)
 
 

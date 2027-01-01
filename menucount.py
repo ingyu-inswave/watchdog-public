@@ -14,6 +14,7 @@
   `-`(`repos.NO_ISSUE`)이고 범위별 수의 합은 늘 `n` 이다. 이슈·결정은 그 이슈의 `repos.repo_key_for`(`repos.scope_of`), 머지 큐는 요청이 선
   줄(`merge_queue._repo_of`, 정지는 그 줄 키)이다 — 머지는 이슈의 저장소가 아니라 줄로 간다(설계 5.3). 이슈 없는 세션·권한 요청은 세션이 도는
   작업 폴더의 저장소다(`repos.dir_scope`, 판 4 판단 55) — `-` 는 폴더를 못 읽은(빈 `cwd`) 것만이다. 범위를 못 단 것은 던진다.
+- `run_count`(이슈 #20886)는 메뉴 숫자가 아니다 — 폰의 한눈 알림이 말할 「처리 중」의 줄 수라 `Counter` 에 안 들고 `glance.py` 가 부른다.
 - 할 일 칸(`TODOS`, 이슈 #20787)은 그 화면의 앞에 선 것만 센다(`todo_count`).
 - `Counter` — 칸마다 앞 값과 「실패가 이어진 첫 시각」. 이슈 셈은 무거워(CPU 0.2~0.9초) 계기(`issue_mark` + 머지 큐 칸의 마지막
   수)가 달라졌을 때와 `FULL_S` 마다만 센다. 최근 `FULL_S` 안에 물은 창이 없으면 계기도 보지 않는다.
@@ -187,6 +188,26 @@ def _word(r):
     return " · ".join(x for x in (flow_view.LAST_STAGE.get(r["iid"]) or "", flow_view.tail_text(r)) if x)
 
 
+def _list_rows(conn):
+    """이슈 목록이 세우는 행 `(모두, 작업 탭의 것)` — 단계 재료는 없다. 세션 목록을 아직 못 모았거나 잇달아 못 모았으면 던진다."""
+    got = flow.collect(conn, branches=False, pins=True)
+    got.pop("notes", None)
+    state = sessionlist.list_state(got.pop("stale", ""))
+    if state != "ok":
+        raise RuntimeError(f"세션 목록이 아직 없다({state})")
+    every = flow.rows(**got)
+    rows = [r for r in every if flow_view.tab_of(r) == "work"]
+    flow_view._attach_lostpc(conn, rows, time.time())
+    return every, rows
+
+
+def run_count(conn):
+    """이슈 목록 「처리 중」 묶음의 줄 수(이슈 #20886) — 그 머리의 수와 같은 가르기(`issuegroup.split`)다. 행은 `issue_count` 와 같아 CPU 도 그만큼
+    들고(0.2~0.9초), 세션 목록이 없으면 똑같이 던진다."""
+    rows = [r for r in _list_rows(conn)[1] if issuegroup.stands(r, "work")]
+    return len(issuegroup.split(rows, dt.datetime.now())["run"])
+
+
 def issue_count(conn):
     """이슈 목록 「내 차례」의 이슈 수 — `flow_view.me_order`(묶음이 내 차례이고 갈래가 이슈인 줄, `issuegroup`)의 줄 수다. 결정 화면과 머지 큐 화면이
     세는 줄은 빠져 같은 일을 두 칸에 세지 않는다(이슈 #20141). 고정한 이슈도 똑같이 세고, 옮길지 고를 끊긴 PC 는 PC 하나가 1 이다. `bad` 는 그
@@ -199,14 +220,7 @@ def issue_count(conn):
     합집합이다(`_top`, 이슈 #20179 판 4). 범위별 문제 수는 `bad_by` 다.
     범위(`by`)는 센 줄의 `repo`(`flow.rows` 가 단다 — 이슈 없는 세션은 `-`, 끊긴 PC 는 거기 첫 이슈의 것)다(이슈 #20179 판 3) — 수·문제 수와
     같은 줄이라 범위별 합이 `n` 이다."""
-    got = flow.collect(conn, branches=False, pins=True)
-    got.pop("notes", None)
-    state = sessionlist.list_state(got.pop("stale", ""))
-    if state != "ok":
-        raise RuntimeError(f"세션 목록이 아직 없다({state})")
-    every = flow.rows(**got)
-    rows = [r for r in every if flow_view.tab_of(r) == "work"]
-    flow_view._attach_lostpc(conn, rows, time.time())
+    every, rows = _list_rows(conn)
     me = flow_view.me_order(rows)               # 화면의 차례. 접힌 줄도 든다
     # 기술지원은 창 하나에 하나로 센다 — `/field` 목록 위 구획(답 기다림·끊김)에 서는 창 그대로다(`fieldwin.hot`, 리뷰 Minor 1). 이어받은
     # 세대가 둘 다 물어도 창 하나다. 흐름 행은 목록(`fieldstart.render_page`)과 같은 꼴로 건넨다

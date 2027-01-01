@@ -42,13 +42,13 @@ class Store:
     def run(self, *args, **more):
         return subprocess.run([sys.executable, CMD, *args], env=self.env(**more), capture_output=True, text=True, timeout=60)
 
-    def done(self, n, at, text, secs=21, memos=()):
+    def done(self, n, at, text, secs=21, memos=(), **more):
         d = self.quick / rid(n)
         d.mkdir(parents=True)
         (d / "text.txt").write_text(text, encoding="utf-8")
         (d / "meta.json").write_text(json.dumps(
             {"id": rid(n), "at": at, "secs": secs, "arrived": at + secs if secs else at, "made": at + 60, "phone": "p",
-             "ext": ".ogg", "memos": [{"mid": m, "at": at + 100, "who": "edge03"} for m in memos]}), encoding="utf-8")
+             "ext": ".ogg", "memos": [{"mid": m, "at": at + 100, "who": "edge03"} for m in memos], **more}), encoding="utf-8")
 
     def waiting(self, n, at, state, why="", kind="quick", got=10):
         d = self.recs / rid(n)
@@ -125,6 +125,13 @@ def test_pending_and_failed_are_said(store):
     assert not any(rid(n) in p.stdout for n in (6, 7, 8, 9))
 
 
+def test_a_call_is_marked(store):
+    store.done(1, kst(2026, 12, 21, 9), "혼잣말")
+    store.done(2, kst(2026, 12, 21, 10), "나: 하나", secs=190, kind="call", ext="")
+    assert [ln for ln in store.run().stdout.splitlines() if ln.startswith("##")] == [f"## 2026-12-21 09:00 (21초) · {rid(1)}", f"## 2026-12-21 10:00 (3분 10초) 통화 · {rid(2)}"]
+    assert [i["call"] for i in json.loads(store.run("--json").stdout)] == [False, True]
+
+
 def test_json_shape(store):
     at = kst(2026, 12, 26, 14, 32)
     store.memo("20261226-150000")
@@ -134,9 +141,9 @@ def test_json_shape(store):
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout)
     assert got == [
-        {"id": rid(1), "at": "2026-12-26T14:32:00+09:00", "secs": 21, "state": "done", "text": "글",
+        {"id": rid(1), "at": "2026-12-26T14:32:00+09:00", "secs": 21, "state": "done", "call": False, "text": "글",
          "memos": [{"mid": "20261226-150000", "at": "2026-12-26T14:33:40+09:00", "who": "edge03"}]},
-        {"id": rid(2), "at": "2026-12-26T14:33:00+09:00", "secs": None, "state": "failed", "text": "", "memos": []}]
+        {"id": rid(2), "at": "2026-12-26T14:33:00+09:00", "secs": None, "state": "failed", "call": False, "text": "", "memos": []}]
     empty = store.run("--json", "--since", "2027-01-01")
     assert (empty.returncode, json.loads(empty.stdout)) == (0, [])
 

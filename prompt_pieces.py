@@ -78,6 +78,12 @@ def notify_cmd(msg, url="", alert=False):
         return _default_notify(msg, url=url, alert=alert)
 
 
+def plain_notify(msg, url=""):
+    """가둔 한 번짜리의 알림 줄(이슈 #20882) — 늘 관제소의 `bin/notify` 다. 플러그인이 끼운 줄은 열 수 없고(`notify_rule`), 사람의 Claude 설정도
+    안 읽혀 그 줄을 쓰면 알림이 말없이 안 나간다."""
+    return _default_notify(msg, url=url)
+
+
 def _ensure_loaded(name):
     """조각이 없으면 프로세스당 한 번 켠 플러그인의 조각을 싣는다(머지 워커 — 콘솔·배치는 이미 실었다).
     실패는 삼킨다 — 조각이 없으면 핵심 기본값이 된다."""
@@ -145,6 +151,14 @@ def fill_machine(text, vals=None):
 _FAR_RULE_RE = re.compile(r"(?:Bash\(\{wd_bin\}/|(?:Read|Edit)\(/(?:\{wd_home\}|/tmp)/)(?!(?:.*/)?\.\./)[^\n]+\)")
 
 
+# 어느 PC 에서나 뜻이 같은 폴더(가둔 세션의 `shut`) — 상태 뿌리 아래와 `/tmp` 아래뿐이다. 둘 다 그 자체는 안 된다(토큰과 남의 임시 파일이 있다)
+_FAR_DIR_RE = re.compile(r"(?:\{wd_home\}|/tmp)(?:/(?!\.\.?(?:/|\Z))[A-Za-z0-9._@+-]+)+")
+
+
+def far_dirs(dirs):
+    return isinstance(dirs, (list, tuple)) and bool(dirs) and all(isinstance(d, str) and _FAR_DIR_RE.fullmatch(d) for d in dirs)
+
+
 def rule(cmd, holes=()):
     """발사문의 명령 한 줄 → 그것만 여는 허용 규칙(이슈 #20771). 세션이 채우는 자리(`holes`)만 `*` 로 바꾸고 나머지는 글자 그대로다.
     괄호와 따옴표는 가리지 않는다 — Claude 는 `\\*` 를 별표로 읽지 않고, 안 가린 것은 그대로 맞는다(2.1.358 실측)."""
@@ -158,7 +172,7 @@ def notify_rule(cmd, holes=()):
     글일 수 있어 그것까지 열면 세션이 바깥으로 글을 보낼 길이 된다."""
     if cmd.startswith("{wd_bin}/notify "):
         return [rule(cmd, holes)]
-    print("[pieces] 플러그인이 끼운 알림 줄은 허용 규칙에 넣지 않는다 — 막히면 그 명령을 내 Claude 설정에서 허용한다", file=sys.stderr)
+    print("[pieces] 플러그인이 끼운 알림 줄은 허용 규칙에 넣지 않는다 — 가둔 세션에서는 그 알림이 안 나간다(`plain_notify` 를 쓴다)", file=sys.stderr)
     return []
 
 

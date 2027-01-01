@@ -411,7 +411,7 @@ function bind(root){
   var awayT = null, ret = null, retT = 0, offT = null;
   /* 판정 재료와 결과 — `sig` 마지막 조각의 신호(`data-sig`, 없으면 null), `gap` 화면 시계와 서버 시계의 차이(모르면 null) */
   /* 집중 보기(이슈 #20741, `web/talkfocus.js` 가 `scApi.focus` 로 넣고 뺀다) — {dot 아래 줄의 점, look(판정, 신호, 시계)}. `swayEl` 은 옮겨 그리는 흐름 */
-  var foc = null, swayEl = null;
+  var foc = null, swayEl = null, callDot = null;
   var sig = null, gap = null, verdict = null;
   /* 점과 움직임 — `mo` 지금 도는 하나({el, a 테 둘, t0 시작, n 되풀이 수}), `fresh` 방금 응답이 왔다, `beatAt` 마지막 확인 맥박, `endSeen` 흐름 끝이
      보이나, `tailEl` 흐름 끝줄, `bgt`·`bgl` 폰과 넓은 창의 백그라운드 작업 줄, `rm` 기기의 움직임 줄이기,
@@ -782,7 +782,7 @@ function bind(root){
       tpl = document.createElement('template');
       if (tpl.content) { tpl.innerHTML = html; nf = tpl.content.querySelector('.sc-log') ? tpl.content.firstElementChild : null; }
     }
-    var nlog = nf ? nf.querySelector('.sc-log') : null;
+    var nlog = nf ? nf.querySelector('.sc-log') : null, P = talk && root.tkPair || null, pin = P && olog ? P.pin() : null;
     if (nlog) {
       added = merge(olog, nlog);
       slot(headslot, nf.querySelector('.sc-headx'));
@@ -793,6 +793,7 @@ function bind(root){
       Array.prototype.forEach.call(nf.attributes, function(a){ frag.setAttribute(a.name, a.value); });
     } else full(html);
     if (root.tkCall && root.tkCall.place) root.tkCall.place();      /* 도는 통화의 말은 조각에 없다(이슈 #20871, `web/talkcall.js`) — 자리를 재기 전에 다시 끼운다 */
+    if (P) P.place(nlog ? nf : frag, low(was));                  /* 흐름 끝의 내 글과 답(이슈 #20883, `web/talkpair.js`) — 조각 뒤 그릇으로 옮긴다. 높이가 바뀌니 역시 재기 전이다 */
     track();
     settle();
     drawnAt = Date.now();
@@ -815,10 +816,14 @@ function bind(root){
     allSync();                                         /* 갈린 도구 줄에 [다 보기]로 받은 전문을 다시 단다(설계 6.5) */
     tick();
     if (!talk) { follow(was, added); return; }
-    if (seat && respot(seat)) { if (held0) stand = body.scrollTop; keepView = false; if (!hold) follow(was, added); }      /* 자리는 되굴림이 지키고 `follow` 는 새 줄만 센다(닫으면 칩이 선다). 위에 붙은 앞 줄은 새 줄이 아니다 */
+    /* 펴서 읽는 답은 위에 줄이 늘어도 위 끝이 제자리다 — 맨 아래였어도 따라 내리지 않는다 */
+    if (pin && pin()) { keepView = false; if (low(was)) quiet(); else if (!hold) follow(was, added); }
+    else if (seat && respot(seat)) { if (held0) stand = body.scrollTop; keepView = false; if (!hold) follow(was, added); }      /* 자리는 되굴림이 지키고 `follow` 는 새 줄만 센다(닫으면 칩이 선다). 위에 붙은 앞 줄은 새 줄이 아니다 */
     else if (hold) { keepView = false; body.scrollTop = hold.t + (body.scrollHeight - hold.h); }
     else if (placed) follow(was, added);
-    if (!placed) place();
+    var first = !placed;
+    if (first) place();
+    if (P && placed) P.arrive(first ? low(view()) : !pin && !hold && !reading && low(was), first);      /* 처음 연 자리가 맨 아래거나, 맨 아래를 보는데 답이 왔다 */
     endLook(view());
     watchSize();
     /* 앞 회차 줄 저절로 받기는 처음 자리를 잡은 뒤에 켠다 — 해시 이음매를 찾는 받기(`from=s:<sid8>`) 동안 흐름은 맨 위라 그 줄이
@@ -1696,25 +1701,34 @@ function bind(root){
     draw();
     return back;
   }
+  /* 처음 세운 글 — 되살린 글들(`parts`)과 그 뒤의 `late` */
+  function whole(){ var t = parts.join('\n'); return late ? draftJoin(t, late) : t; }
+  /* 커서는 친 자리에 둔다. 그대로면 안 쓴다 — 쓰면 자판의 조합이 끊긴다 */
+  function refill(){
+    var t = whole();
+    if (ta.value === t) return;
+    ta.value = t;
+    if (late && document.activeElement === ta && ta.setSelectionRange) ta.setSelectionRange(t.length - lateEnd, t.length - lateEnd);
+  }
   if (talk && ta) {
     dprune();
-    var d0 = dread(DRAFT), recs = sentRecs(), parts = [], asks = [];
-    if (d0 && !ta.value) { ta.value = d0.t; swapMid = d0.s || ''; kfids = (d0.f || []).slice(); if (kfids.length) { dhold = true; draw(); dhold = false; } }
-    if (d0 && ta.value === d0.t) sentOnce = onceOf(d0);
-    if (ta.value) parts.push(ta.value);
-    if (sentOnce) asks.push(sentOnce);
+    /* `late` 는 이 스크립트가 오기 전에 친 글이다(이슈 #20851, 칸의 `autocomplete="off"` 가 브라우저의 되살리기와 가른다) — 남긴 글 뒤에 잇는다 */
+    var d0 = dread(DRAFT), recs = sentRecs(), parts = [], asks = [], late = d0 && d0.t === ta.value ? '' : String(ta.value || ''), lateEnd = late.length - (ta.selectionStart || 0);
+    if (d0) { swapMid = d0.s || ''; kfids = (d0.f || []).slice(); }
+    if (d0 && d0.t && late.indexOf(d0.t) !== 0) parts.push(d0.t);
+    if (d0 && !late) sentOnce = onceOf(d0);
+    var c0 = sentOnce || (parts.length ? onceOf(d0) : null), had0 = parts.length;
+    if (c0) { c0.late = !!late; asks.push(c0); }
     /* 답을 못 받은 글을 글 칸에 되살린다 — 먼저 보낸 것이 앞이다. 하나뿐이고 다른 글이 없으면 그대로 다시 보낼 때 같은 열쇠로 간다 */
     recs.forEach(function(d, i){
       if (!asks.some(function(c){ if (c.k === d.o) c.rec = d.rec; return c.k === d.o; })) asks.push({k: d.o, t: d.t, f: d.f, p: d.p, more: moreOf(d), rec: d.rec});
-      if (d.t && !parts.some(function(t){ return t.indexOf(d.t) >= 0; })) parts.splice(parts.length - (ta.value ? 1 : 0), 0, d.t);
+      if (d.t && !parts.some(function(t){ return t.indexOf(d.t) >= 0; })) parts.splice(parts.length - had0, 0, d.t);
       kfids = kfids.concat(d.f.filter(function(x){ return !kfids.some(function(y){ return y.id === x.id; }); }));
       swapMid = swapMid || d.s || '';
     });
-    if (recs.length) {
-      if (recs.length === 1 && !ta.value) sentOnce = asks[0];
-      ta.value = parts.join('\n');
-      dhold = true; draw(); dhold = false;
-    }
+    if (recs.length === 1 && !had0 && !late) sentOnce = asks[0];
+    if (kfids.length || recs.length) { dhold = true; draw(); dhold = false; }
+    refill();
     dsync = String(ta.value || '');
     var asked = asks.length ? Promise.all(asks.map(onceAsk)) : null;
     widen();
@@ -1722,7 +1736,7 @@ function bind(root){
     /* 같은 문서에서 앞서 묶였다 떨어진 면은 올리던 것을 끊고 제 칸을 놓는다 */
     win.wdTalkFiles = (win.wdTalkFiles || []).filter(function(o){ if (o.gone()) o.leave(); else return true; }).concat({gone: gone, leave: function(){ if (sync) sync.land(); Object.keys(flocks).forEach(fileFree); }});
     if (sync) fkey = iid + ':' + onceKey();
-    if (d0 && d0.i > 0) dset(DRAFT, d0.t);            /* 옛 탭 저장소의 글이면 기기 저장소로 한 번 옮긴다(기기 글은 쓴 때를 그대로 둔다). 맞춘 표시도 함께 가게 묶은 뒤에 한다 */
+    if (late) draftText(); else if (d0 && d0.i > 0) dset(DRAFT, d0.t);            /* 옛 탭 저장소의 글이면 기기 저장소로 한 번 옮긴다(기기 글은 쓴 때를 그대로 둔다). 맞춘 표시도 함께 가게 묶은 뒤에 한다 */
     ta.addEventListener('input', draftText);
     /* 다른 창이 쓰던 글을 바꾸거나 지웠다 — `storage` 는 같은 기기의 다른 창에만 온다. 폰 앱은 창이 가려진 동안 놓칠 수 있어 다시
        보일 때도 한 번 읽는다 */
@@ -1766,7 +1780,7 @@ function bind(root){
         if (on.length) draftFiles();
       },
       theirs: function(l){ theirs = l; drawOnly(); }, win: function(){ return fkey; }, heirs: function(){ return fheirs; },
-      save: dsave, since: recs.length ? recs[recs.length - 1].at : 0, held: [].concat.apply([], recs.map(function(d){ return d.f.map(function(x){ return String(x.id); }); })),
+      save: dsave, late: !!late, since: recs.length ? recs[recs.length - 1].at : 0, held: [].concat.apply([], recs.map(function(d){ return d.f.map(function(x){ return String(x.id); }); })),
       stored: function(first){ var d = dread(DRAFT); if (first && d) dmine = d.raw; return d && (first || d.raw !== dmine) ? d : null; },
       /* 좁은 창(조수 창)도 마우스를 쓰면 데스크톱이다 */
       kind: function(){ return win.matchMedia && win.matchMedia('(pointer:coarse)').matches ? 'phone' : 'desk'; },
@@ -1795,17 +1809,17 @@ function bind(root){
     var fd = question({sid: sid(), once: c.k, dr: c.p && {fields: c.p}});
     if (c.p) { fd.append('text', c.t); if ((c.f || []).length) fd.append('fids', idsOf(c.f)); }
     return post(base(), fd).then(function(res){
-      var j = res.j, own = !!sentOnce && sentOnce.k === c.k, at = parts.indexOf(c.t);
+      var j = res.j, same = !!sentOnce && sentOnce.k === c.k, own = same || c.late, at = parts.indexOf(c.t);
       if (!j.mid && !(j.spent && j.same)) {
         if (c.rec && res.status && res.status < 500) { draftText(); ddel(c.rec); }      /* 이제 글 칸의 글이다 */
         return;
       }
       if (c.rec) ddel(c.rec);
       if (!own && !c.rec) return;
-      if (own) sentOnce = null;
-      if (String(ta.value || '') === parts.join('\n') && (at >= 0 || !c.t) && (j.state !== 'withdrawn' || j.moved)) {
+      if (same) sentOnce = null;
+      if (String(ta.value || '') === whole() && (at >= 0 || !c.t) && (j.state !== 'withdrawn' || j.moved)) {
         if (at >= 0) parts.splice(at, 1);
-        ta.value = parts.join('\n'); if (!ta.value) swapMid = '';
+        refill(); if (!ta.value) swapMid = '';
         kfids = kfids.filter(goneFrom((c.f || []).map(function(x){ return String(x.id); })));      /* 그 글과 함께 갔다 */
         drawOnly();
         quickReset();
@@ -2095,6 +2109,7 @@ function bind(root){
     var fl = files.slice(), p = {n: ++pn, text: String(ta.value || ''), files: fl, fd: fd, once: once, stopping: stopping, sid: s, when: when || '',
                                  kf: kfids.slice(), swap: swapMid, head: swapHead(swapMid), born: conn().t, dr: dr, urls: fl.map(function(f){ return isPic(f) ? URL.createObjectURL(f) : ''; })};
     pends[p.n] = p;
+    if (root.tkPair) root.tkPair.sent();               /* 다음 글을 보냈다 — 흐름 끝의 앞 글과 답은 걷는다(이슈 #20883) */
     if (sync) { p.kurls = {}; p.kf.forEach(function(x){ var b = blobs[x.id]; if (b && isPic(b.f)) p.kurls[x.id] = URL.createObjectURL(b.f); }); }
     kfids = [];
     dsentKeep(p);                                      /* 대신할 글도 함께 남으니 그 뒤에 지운다 */
@@ -2773,17 +2788,21 @@ function bind(root){
     stateKey = k;
     if (typeof root.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') root.dispatchEvent(new win.CustomEvent('tk:state'));
   }
+  /* 통화 줄의 기다리는 칸에 선 점(이슈 #20871, `web/talkcall.js`) — 꼴은 통화가 들은 것을 따른다: 번진다, 도구 하나가 오래 돈다(돈다고 확인한 때만 한 번), 모른다 */
+  var WAITS = {go: {tone: 'ok', shape: 'prog', work: true, move: true, left: 60000}, still: {tone: 'ok', shape: 'alive', work: true, beat: true}, open: {tone: '', shape: 'open'}};
   /* 점 — 모양은 어디서나 같고 움직이는 자리는 하나다. 넓은 창은 지금 줄, 폰은 흐름 끝이 보이면 흐름 끝, 올려 읽는 중이거나 흐름 끝에
-     점이 없으면 머리다. 안 움직이는 자리는 점과 테를 선 채로 둔다 — 어느 순간에 봐도 모양이 보인다 */
+     점이 없으면 머리다. 통화 줄이 맡긴 일의 기다림을 보이는 동안은 그 칸이다. 안 움직이는 자리는 점과 테를 선 채로 둔다 — 어느 순간에 봐도 모양이 보인다 */
   function marks(o){
     var small = !!(phone && phone.matches), inFlow = flowMark(o, small), inNow = q1(q1(q1(midslot, '.now'), '.k'), '.mk');
     var fdot = foc && foc.dot;                         /* 집중 보기에서는 위 세 자리가 모두 걷혀 있거나 흐름 끝줄이 없다 */
-    var at = fdot ? fdot : !small ? inNow : inFlow && endSeen ? inFlow : bar.dot, can = !!at && moves(at);
+    var cdot = fdot ? null : callDot && callDot.el, v = cdot ? WAITS[callDot.k] : o;
+    var at = fdot || cdot || (!small ? inNow : inFlow && endSeen ? inFlow : bar.dot), can = !!at && moves(at);
     [[inNow, ''], [inFlow, ''], [bar.dot, 'tk-dot '], [fdot, '']].forEach(function(x){
       var c = x[0] ? x[1] + BUSY.mkCls(o, !can || x[0] !== at) : '';
       if (x[0] && x[0].getAttribute('class') !== c) x[0].setAttribute('class', c);
     });
-    motion(can ? at : null, o);
+    if (cdot) cdot.setAttribute('class', BUSY.mkCls(v, !can));
+    motion(can ? at : null, v);
     fresh = false;
   }
   function moves(el){ return !(rm && rm.matches) && typeof el.animate === 'function' && !!document.timeline; }
@@ -4024,9 +4043,14 @@ function bind(root){
                           kill: function(){ openConfirm({}); }, state: menuState,
                           from: mineFrom, unfold: mineUnfold, earlier: mineEarlier, pends: minePends, composeHold: composeHold,
                           toLine: function(el, off){ return toLine(el, off); }, toEnd: function(){ toEnd(true); }, body: body,
+                          /* 흐름 끝의 내 글과 답(이슈 #20883, `web/talkpair.js`) — `below` 는 지금 자리 아래에 글이 n 개 있다고 「새 줄」 칩으로 말한다, `shown` 은
+                             이 대화가 사람 앞에 보이나 */
+                          below: function(n){ quiet(); if (n > 0) follow({gap: Infinity, seen: false}, n); }, shown: seenOk,
                           /* 집중 보기(이슈 #20741, `web/talkfocus.js`) — 켤 때 {dot, look}, 풀 때 null. `atEnd` 는 맨 아래로 치는 자리인가, `refit` 은
                              뿌리 높이를 지금 창에 맞추기(resize 를 기다리지 않는다 — 맨 아래였으면 맨 아래로), `flow` 는 흐름 상자에 초점, `write` 는 지금 쓸 수 있는 글 칸 */
                           focus: function(o){ foc = o; look(); }, sway: function(el){ swayEl = el; },
+                          /* 통화 줄의 기다리는 칸이 점을 맡긴다 — `k` 는 go·still·open, 칸이 비키면 null */
+                          mark: function(el, k){ callDot = el ? {el: el, k: k} : null; if (verdict) marks(verdict); },
                           atEnd: function(){ return low(view()); }, standing: standing, stand: function(){ var v = view(); stand = v && v.gap <= SC_BOTTOM_PX ? body.scrollTop : null; }, refit: function(end){ size(); if (end) toEnd(true); else stick = false; }, flow: flowFocus, busy: function(){ return relayOn || !!(confirmslot && confirmslot.firstChild); },
                           write: function(){ return ta && !ta.disabled && !ta.readOnly && !closedNow ? ta : null; },
                           /* 여기서 묻기 판(이슈 #20628) — 열릴 때 {key, moved}, 굴린 자리를 되돌린 뒤 null */

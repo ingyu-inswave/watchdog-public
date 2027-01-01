@@ -22,11 +22,13 @@
    ⑥ 앱이 들려주면(`wdNative.say === true`, 이슈 #20349) `window.wdSay = {can(cb), say(text, rate, on), stop()}` 를 낸다 — 앱의 웹뷰에는 `speechSynthesis` 가 없다. 앱은 답을
       `window.wdSayBack({id, ev, why})` 로 부른다. `ev:"away"` 는 말하기와 상관없이 그 관제소가 다른 화면에 덮였다는 소식이고, 맨 위 창의 `wdaway` 사건으로 낸다. 앱이 맨 위 창만 부르므로 맨 위 문서에만 서고, 음성 대화(web/talkvoice.js)는 칸(iframe)이어도 맨 위 창의 것을 쓴다. 값이 없는
       옛 앱이면 둘 다 없다. 약속은 plans/2026-12-29-voice-talk-20349-plan.md 「화면과 앱의 약속」이다.
+   ⑦ 카메라를 쓰는 앱(`wdNative.photo === true`, 이슈 #20792)이면 빠른 액션의 「사진 찍기」 칸(`[data-app-photo]`, 「폰 녹음」 다음)을 세워 누르면
+      `{wd:1, name:"photo"}` 를 보내고 시트를 닫는다. 값이 없는 옛 앱이면 `hidden` 그대로다.
    맨 위 문서는 셋이다 — 보통 화면(셸 번들), 폰 단계 껍데기(`stageshell`)와 데스크톱 셸(`desk`)은 이 파일을 따로 싣는다. 껍데기의 빠른 액션은
    칸(iframe) 문서가 그리므로, 칸 문서도 맨 위 창의 `wdNative` 와 다리를 쓴다. 맨 위가 다른 출처면 읽을 때 던지고, 그때는 앱이 아닌 것으로 본다.
    칸이 아직 안 그려졌거나 앱이 주입을 늦게 하면 문서가 다 읽힌 뒤에 한 번 더 본다. */
 (function(){
-  var T=window.top,cell=null,cons=null,rec=null,nameEl=null;
+  var T=window.top,cell=null,cons=null,rec=null,shot=null,nameEl=null;
   function app(){try{var n=T.wdNative;return !!n&&n.v===1;}catch(e){return false;}}
   function bridge(){try{var r=T.ReactNativeWebView;return r&&r.postMessage?r:null;}catch(e){return null;}}
   function post(o){
@@ -81,11 +83,23 @@
     e.wdRec=d&&d.a===a&&e.detail!==0&&Date.now()-d.at>=((k&&k.hold)||500)?'held':'tap';      // detail 0 은 자판 누름이다
   }
   function tapRec(e){if(e.wdRec==='tap')openRec();}
-  function openRec(){
-    post({name:'rec'});
-    var s=window.esqSheet,m=document.getElementById&&document.getElementById('mtog');      // 녹음 화면에서 돌아오면 메뉴가 닫혀 있어야 한다
+  function openRec(){openApp('rec');}
+  /* 앱의 화면(녹음·카메라)을 연다 */
+  function openApp(name){
+    post({name:name});
+    var s=window.esqSheet,m=document.getElementById&&document.getElementById('mtog');      // 앱 화면에서 돌아오면 메뉴가 닫혀 있어야 한다
     if(s&&s.isOpen&&s.isOpen())s.close();
     if(m)m.checked=false;
+  }
+  /* 「사진 찍기」 칸을 지금 값에 맞춘다 */
+  function camera(inApp){
+    var yes=false;
+    try{yes=inApp&&T.wdNative.photo===true;}catch(e){}
+    if(shot)shot.hidden=!yes;
+    else if(yes&&(shot=document.querySelector('[data-app-photo]'))){
+      shot.hidden=false;
+      shot.addEventListener('click',function(e){e.preventDefault();openApp('photo');});
+    }
   }
   /* 화면 스크립트가 옮기려는 주소가 녹음 화면이면 앱에 말하고 참 — 부른 쪽은 옮기지 않는다. 값은 부를 때 읽는다 */
   function takeRec(href){
@@ -388,7 +402,7 @@
   function start(){
     news();
     voice();
-    if(!app()){recording(false);off();return;}
+    if(!app()){recording(false);camera(false);off();return;}
     if(!window.wdShare)window.wdShare={sent:shareSent};
     shareLand();
     if(document.activeElement)typing({target:document.activeElement});      // 이 스크립트보다 먼저 커서를 둔 화면
@@ -399,6 +413,7 @@
       window.addEventListener('pageshow',start);      // 뒤로 가기 캐시(bfcache)에서 살아난 문서는 앱이 심은 값이 바뀌었을 수 있다
       window.addEventListener('pointerdown',pressRec,true);window.addEventListener('click',claimRec,true);window.addEventListener('click',tapRec);}
     recording(true);
+    camera(true);
     if(!cell&&(cell=document.querySelector('[data-app-settings]')))arm(cell,'settings');
     on=many();
     if(!on){off();return;}

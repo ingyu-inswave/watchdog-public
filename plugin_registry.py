@@ -146,26 +146,52 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   # 폰 앱의 녹음 끝점(이슈 #20594) — `call(끝, 본문, 질의, 폰 id) -> (HTTP 코드, 객체)`. 끝은 `new`·`part`·
                   # `state`·`kind`·`drop` 이고 `part` 의 본문만 바이트다. 부르는 쪽은 `appdoor`(토큰을 잰 뒤).
                   "app_rec": ("call",),
+                  # 폰 앱의 사진 끝점(이슈 #20792) — `call(끝, 본문, 질의, 폰 id) -> (HTTP 코드, 객체)`. 끝은 `new`·`part`·`state`·`drop`
+                  # 이고 `part` 의 본문만 바이트다. 부르는 쪽은 `appdoor`. 선택 메서드 `can() -> bool` 은 지금 사진을 받나(싸다).
+                  "app_photo": ("call",),
+                  # 브라우저가 올리는 사진(이슈 #20792) — 계약은 `photonote` 머리말. 부르는 쪽은 `photonote`.
+                  "photo_note": ("rows", "find", "put", "commit"),
                   # 음성 메시지 받아쓰기(이슈 #20346) — `available() -> bool` 은 싸다(파일만 본다). `transcribe(path, timeout) ->
                   # str` 은 말이 없으면 빈 글, 못 하면 `RuntimeError`(글은 사람이 읽을 까닭 한 줄), 시한이면 `TimeoutError`.
                   "stt": ("available", "transcribe"),
-                  # 폰에서 바로 녹음한 것(이슈 #20838) — `cards(ids) -> [{"id", "at": 녹음한 때(초), "getting": 아직 받는 중인가}]`, 없는 id 는
+                  # 폰에서 바로 녹음한 것(이슈 #20838) — `cards(ids) -> [{"id", "at": 녹음한 때(초), "getting": 아직 받는 중인가}]`(통화면 `"call": True` 도), 없는 id 는
                   # 빠진다. 녹음의 글은 내지 않는다: 부르는 쪽(`launchmode`)이 팀 서버로 가는 카드를 짓는다. 지우는 길은 그 플러그인의 라우트다.
                   "thoughts": ("cards",),
+                  # 아이디어 통화가 남는 자리(이슈 #20896) — meetings 가 채우고 call 이 부른다. `keep(call) -> str` 은 끝난 통화를 아이디어 항목으로
+                  # 만들고 rid, 남길 것이 없으면(사람의 말이 없다, 사람이 지웠다) 빈 글. 같은 `key` 면 몇 번을 불러도 같은 rid 하나다. `call` 은 {"key": str,
+                  # "at": epoch 초, "secs": int, "device": str, "name": str, "why": str, "lines": [{"who": "me"|"call", "text": str}],
+                  # "unread": 읽을 계정을 몰라 저절로 정리하지 않나(없으면 아니다),
+                  # "whole": 표에 덜 적혀 방의 기억에서 옮긴 글인가, "seed": 이어 온 것의 이름(없거나 빈 글이면 처음부터 한 통화), "finds": 통화하는 동안 찾은 것
+                  # [{"title", "href"}]}. 뒤의 둘은 항목의 메타에 `from`·`finds` 로 남는다(없으면 칸도 없다). `amend(rid, lines, whole=False) -> bool` 은 다시 들은 글로 바꾼다(항목이 없거나 이미
+                  # 정리에 들었으면 False, `whole` 로 적은 항목을 `whole` 없이 바꾸려 해도 False — 남은 표의 줄이 더 모자라다). `tidy(rid) -> {"mid": 메모} |
+                  # {"why": "short"|"gone"|"unread"|"launch"|"made"(벌써 이슈로 만들려고 골랐다), "say": 사람이 읽을 한 줄}` 은 정리 세션을 띄운다. 못 띄운 까닭은 항목에도 적어 쪽이 보인다. 그 통화를 이미
+                  # 정리했으면 그 메모다. 이어 온 것이 있으면 그때 서 있는 것을 다시 풀어 함께 정리하고, 그것을 지금 정리하는 중이면 `launch` 다. 선택 값 `least` 는 정리할 만한 사람의 말 글자 수(없으면 50)이고 통화 방이 끝내는 말을 가르는 데 쓴다.
+                  # 선택 메서드 `reads() -> bool` 은 정리할 글을 읽을 계정을 아나다(없으면 안다고 본다). 통화를 걸 때 한 번 묻고, 모르면 남기기만 한다.
+                  # 선택 메서드 `seed(ref) -> {"ref", "kind": "rec"|"call"|"unit", "line": 「오늘 13:10 녹음」, "text": 6,000자까지} | {"why": 사람이 읽을 한 줄}` 은 이어
+                  # 갈 글이다. `ref` 는 녹음이나 통화의 rid, 정리한 주제의 uid. 정리된 것이면 거기서 나온 지금의 주제들이고 이슈가 된 것은 「이슈가 됨」을 달아
+                  # 뒤에 선다. 통화의 글은 줄머리가 「나:」·「상대:」다. 선택 메서드 `search(words) -> [{"title", "href", "text": 발췌}]` 은 아직 정리 안 한 녹음과 통화
+                  # 가운데 셋까지다. `words` 는 「/」로 나눈 글귀들이고, 한 글귀가 통째로 든 것이 앞이고 낱말이 둘 넘게 든 것이 그 뒤다. 둘의 글은 모델로 가는데 여기서는 비밀값을 거르지 않는다 — 받는 쪽(`plugins/call`)이 거른 뒤에 쓴다.
+                  # 긴 글은 낱말 사이에서만 잘라 반 토막 난 비밀값은 없다. 어느 것이든 없는 제공자면 그 기능이 없는 것이다.
+                  "idea_call": ("keep", "amend", "tidy"),
                   # 실시간 음성 통화(이슈 #20871) — 주소와 응답 코드는 `calldoor` 가, 여기 뒤는 plugins/call 이 맡는다.
                   # `available() -> bool` 은 싸다(venv 의 python 과 모델 표식 파일만 본다).
-                  # `start(iid, who, device, take=False) -> {"call": cid} | {"error": "busy|off|closed", "why": 한 줄, "other":
-                  # {"device","iid","secs"}}` — `cid` 는 32자리 16진. `up(cid, seq, data) -> ""|"gone"`. `down(cid, after) ->` NDJSON 줄
+                  # `start(iid, who, device, take=False, mic=None, idea=False, seed="") -> {"call": cid} | {"error": "busy|off|closed|noidea|seed", "why": 한 줄,
+                  # "other": {"device","iid","secs"}}` — `cid` 는 32자리 16진. `idea` 면 이슈 없는 아이디어 통화다(이슈 #20896): `iid` 를 안 보고, 답과
+                  # `other`·`now` 에 `"idea": True` 가 붙고 그 `iid` 는 0 이다. `idea_call` 이 없으면 `noidea`. `seed` 는 이어 갈 것의 이름이고(아이디어
+                  # 통화에만, 비었으면 문이 안 넘긴다) 답과 `now` 에 `"seed": {"ref", "kind", "line", "head": 글의 앞 200자}` 가 붙는다. 못 이으면 `seed` 와 까닭이다. `up(cid, seq, data) -> ""|"gone"`. `down(cid, after) ->` NDJSON 줄
                   # (바이트, 줄마다 `\n`)의 이터레이터, 모르는 통화면 None. `act(cid, name, fields) -> {"ok","why"}` —
-                  # `name` 은 mute·unmute·stop·heard·drop·end, 모르는 통화면 `{"ok": False, "why": "gone"}`(문이 410 으로 바꾼다).
-                  # `now() -> {"call","iid","device","secs","state"} | None`.
+                  # `name` 은 `calldoor.ACTS`, 모르는 통화면 `{"ok": False, "why": "gone"}`(문이 410 으로 바꾼다).
+                  # `now() -> {"call","iid","device","secs","state"} | None`. 아이디어 통화를 끝낸 뒤 이어 할 수 있는 10초에는 `"left"`(남은 초)가 붙는다.
+                  # 선택 메서드 `hearing(rid) -> "hear"|"end"|""` 는 그 아이디어 항목의 통화가 마무리하는 중인가 — 말한 것을 다시 듣는 중, 다 듣고 정리로
+                  # 넘어가는 중. 부르는 쪽은 `plugins/meetings/ideacall_page.py`.
                   "call": ("available", "start", "up", "down", "act", "now"),
                   # 메일 초안(이슈 #20788) — `available() -> bool` 은 싸다(파일만 본다). `save(제목, 본문) -> str` 은 받는 사람 없이
                   # 임시보관함에 넣고 여는 주소를 돌려준다(모르면 빈 글). 못 넣으면 `RuntimeError`(글은 사람이 읽을 한 줄).
                   "mail_draft": ("available", "save"),
                   # 새 이슈 창을 채우는 씨앗(이슈 #20856) — `fill(ref) -> {"text", "line", "n"}` 또는 `{"why", "issue": 이미 간 번호|None}`,
                   # `made(ref, iid)` 는 이슈가 생긴 바로 뒤에 적고 실패는 올린다(`newissue`), `origin(iid) -> [{"label", "href"}]` 는 그 이슈가
-                  # 온 곳이고 `href` 가 빈 글이면 링크가 없다(`issues._src_frag`). `ref` 의 꼴은 제공자가 정한다.
+                  # 온 곳이고 `href` 가 빈 글이면 링크가 없다(`issues._src_frag`). `ref` 의 꼴은 제공자가 정한다. 없어도 되는 `source(ref) -> str` 은 이슈와 한
+                  # 거래로 적는 출처 칸이다(빈 글이면 안 적는다) — `made` 앞에서 죽어도 제공자가 그 이슈를 다시 찾는다.
                   "issue_seed": ("fill", "made", "origin"),
                   # 고객 화면의 메일(이슈 #20796) — `available() -> bool` 은 싸다(파일만 본다). `fetch(이름들, 날 수, 상한) -> {"rows": [dict], "full":
                   # bool}` 은 제목에 이름이 든 대화마다 한 줄, 새것부터다. 줄은 `{"key"(대화 묶음 id),"title","who","addr","mine"(내가 보냄),"auto"
@@ -186,7 +212,7 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
 # 자리의 선택 메서드 — 없어도 등록은 되고, 쓰는 쪽이 `provider_method` 로 있는지 본다. 문서 제공자의
 # `search_sections(since=None)` 은 매뉴얼 절을 본문 색인에 넘긴다(이슈 #2203 — 계약은 `docs_page` 머리말). 세션 제공자의
 # `names_by_id(ids)` 는 하위 에이전트 합을 세지 않는 가벼운 `by_id` 다(이슈 #20443 — 계약은 `sessionref` 머리말).
-OPTIONAL_METHODS = {"docs": ("search_sections",), "sessions": ("names_by_id",)}
+OPTIONAL_METHODS = {"docs": ("search_sections",), "sessions": ("names_by_id",), "app_photo": ("can",)}
 # 등록된 제공자 {자리: 객체}. 콘솔 프로세스에서만 찬다 — 밖에서는 `sessionref.NULL` 갈래다.
 PROVIDERS = {}
 DRIVER_MARK = "DRIVER"      # 플러그인 디렉터리의 빈 파일 — 구동기를 넣는 플러그인이라는 표식(이슈 #20632)
@@ -343,8 +369,8 @@ class Page:
     먼저 재고, 403 과 413 은 `resp` 형식(html·plain·json)으로 낸다. `kind` 는 `routes.KINDS` 의
     "exact", "prefix"(GET 만), "pred"(POST 만 — `path` 자리가 술어 함수다)다.
 
-    판 E 가 더한 응답 꼴 둘: POST 에서 `ctype == "redirect"` 면 body 가 `Location` 이다(폼 POST 뒤
-    PRG). GET 에서 ctype 이 있고 body 가 바이트면 그대로 보낸다(녹음 조각). 판 G: 그 GET 은 넷째 칸
+    판 E 가 더한 응답 꼴 둘: `ctype == "redirect"` 면 body 가 `Location` 이다(폼 POST 뒤 PRG, GET 은 이슈 #20792 부터).
+    GET 에서 ctype 이 있고 body 가 바이트면 그대로 보낸다(녹음 조각). 판 G: 그 GET 은 넷째 칸
     `headers`(`(이름, 값)` 쌍 튜플)로 응답 머리를 정할 수 있다 — 없으면 `nosniff` 하나다. 그 GET 의 body 가 경로 객체
     (`os.PathLike`)면 콘솔이 그 파일을 `Range` 대로 200·206·416 으로 보낸다(이슈 #20744) — `<audio>` 의 되감기가 쓴다."""
     method: str

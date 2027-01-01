@@ -376,7 +376,7 @@ def handle(form):
     if do in KEEP and not fb.publisher():
         return 400, refused("발행하는 관제소가 아니다")
     s = fb._spec(key) if do in MINE else None
-    if do in MINE and (s is None or s.kind == "secret"):
+    if do in MINE and (s is None or s.kind == "secret" or s.key in defaults.OWN_DOOR):
         return 400, refused("모르는 칸이다")
     try:
         conn = tracker.connect()

@@ -28,6 +28,7 @@ NEUTRAL_OK = {
     ("plugins/meetings/meetings.py", "launch"),     # 회의록 정리
     ("plugins/meetings/memos.py", "launch"),        # 메모 정리
     ("plugins/meetings/reply.py", "_launch"),       # 회의록의 회신 초안
+    ("plugins/meetings/photoread.py", "_launch"),   # 찍은 사진을 글로 옮기기
 }
 
 

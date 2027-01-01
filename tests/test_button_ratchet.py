@@ -41,9 +41,12 @@ BASELINE = {
     "plugins/google/chat.py": (5, 0),
     "plugins/meetings/join_page.py": (1, 0),      # 확인 화면에 하나뿐인 채운 단추 「이대로 합치기」(이슈 #20811 시안 판단 9)
     "plugins/meetings/join_pick.py": (1, 0),      # 목록에서 고르는 동안만 서는 고른 것 줄의 「N건 합치기」(이슈 #20811 시안 판단 14)
+    "plugins/meetings/make_page.py": (1, 0),      # 살펴보고 만들기 아래 줄의 단추를 내는 함수 하나(이슈 #20897) — 채운 것은 상태마다 하나뿐이다
     "plugins/meetings/meetings.py": (1, 1),
     "plugins/meetings/memos.py": (1, 1),
     "plugins/meetings/share.py": (1, 1),
+    "plugins/meetings/ideacall_page.py": (1, 0),   # 이슈 #20896 시안 판단 18 — 끝난 통화 쪽의 폰 바닥 「이슈로」. 그 화면의 하나뿐인 채운 단추다
+    "plugins/meetings/ideacall_live.py": (2, 0),   # 이슈 #20896 시안 5.2·4.3절 — 걸기 전의 쪽에 하나뿐인 「걸기」와, 통화 도구가 없는 관제소의 「아이디어로」. 둘은 함께 안 선다
     # 이슈 #20544 — 새 대화 칸(`/talk`) 바닥의 「보내기」(.pri). 승인 시안이 그 칸의 유일한 채운 단추로 그린 주 동작이고, 대화 면 바닥 칸의
     # 「보내기」(talkview.py)와 같은 꼴이다. 파일·다시 받기·모든 저장소 보기는 ghost
     "plaindiff.py": (1, 0),              # 이슈 #20544 판단 17 — 「이슈로 바꾸기」 확인 판의 하나뿐인 채운 단추

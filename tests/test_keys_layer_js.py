@@ -446,9 +446,10 @@ function fakeEl(kids){
 }
 var N = W._keyActs.keyName;
 console.log(JSON.stringify([N(fakeEl([kid('msr', 'gavel'), kid('lb', '결정'), kid('badge mcnt', '12')]), false),
-  N(fakeEl([kid('lb', '알림'), kid('badge', '3')]), true)]));
+  N(fakeEl([kid('lb', '알림'), kid('badge', '3')]), true),
+  N(Object.assign(fakeEl([kid('lb', '사람이 쓴 글')]), {getAttribute: function(k){ return k === 'data-keyname' ? '답 펴고 접기' : null; }}), true)]));
 """)
-    assert got == ["결정", "알림"]
+    assert got == ["결정", "알림", "답 펴고 접기"]      # 보이는 글이 사람의 글인 단추는 `data-keyname` 이 이름이다(#20883)
 
 
 def test_end_lands_like_j_to_the_end():

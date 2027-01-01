@@ -58,10 +58,11 @@ EDGE_MARK = "@edge/"
 SECRET_NAMES = frozenset({".env", ".netrc", ".pgpass", ".git-credentials", ".htpasswd", ".ssh", ".gnupg",
                           "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials.json", "people.json",
                           "firebase-key.json",      # 팀 서버의 Firebase 서비스 계정 키(이슈 #20594)
-                          "app-push-key.pem"})      # 관제소의 웹 푸시 비밀 키(이슈 #20775)
+                          "app-push-key.pem",       # 관제소의 웹 푸시 비밀 키(이슈 #20775)
+                          "term-devices.json"})     # 터미널을 허락한 기기의 열쇠(이슈 #20898) — 깨져 옮겨 둔 것은 아래 꼴이 막는다
 SECRET_GLOBS = ("*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.env", "*-secret*", "*_secret*",
                 "*-token", "*_token", "*_token.json", "*.token", "*-cred", "*_cred", "*.cred", "*_pw", "*-pw",
-                "*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.db.*")
+                "*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.db.*", "term-devices.json.bad-*")
 
 
 def _firebase_key():

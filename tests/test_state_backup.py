@@ -158,7 +158,7 @@ def test_backup_db_copy_is_a_single_self_contained_file():
 # 핵심 트리 셋 뒤에 켠 플러그인의 트리가 등록 순으로 선다(판 E, `reg.backup`). 스위트는 meetings
 # 플러그인이 켜진 상태를 전제한다 — 그 트리의 경로 소유는 그 플러그인의 `test_core_slots.py` 가 잰다.
 CORE_TREES = ("files", "reports", "project-files", "nightly", "docs-stale")
-EXPECTED_TREES = CORE_TREES + ("meetings", "memos", "quick")
+EXPECTED_TREES = CORE_TREES + ("meetings", "memos", "quick", "photos")
 
 
 def test_sources_covers_every_body_tree_the_db_points_at():
@@ -215,6 +215,18 @@ def test_backup_includes_every_body_tree_byte_for_byte():
                 assert io.open(sp, "rb").read() == io.open(dp, "rb").read()
                 found += 1
         assert found > 0, f"{name}: 비교한 파일이 0개다(시드가 안 됐다)"
+
+
+def test_parts_of_a_photo_set_still_being_written_are_left_out():
+    """복사하는 사이에 크기가 바뀌는 것은 담지 않는다 — 하나가 찢어지면 그날 백업이 통째로 버려진다."""
+    _seed_db()
+    top = _tree_path("photos")
+    for name in ("a/photo.json", "a/1.jpg", "a/1.md", "a/read/1.md", "a/small/1.jpg", "a/photo.json.tmp", ".in-a/1.jpg", ".del-b/1.jpg"):
+        os.makedirs(os.path.dirname(os.path.join(top, name)), exist_ok=True)
+        with open(os.path.join(top, name), "w", encoding="utf-8") as f:
+            f.write("x")
+    out = os.path.join(state_backup.backup(), "photos")
+    assert sorted(os.path.relpath(os.path.join(d, n), out) for d, _s, names in os.walk(out) for n in names) == ["a/1.jpg", "a/1.md", "a/photo.json"]
 
 
 def test_every_tree_is_actually_verified_not_just_copied():

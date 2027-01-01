@@ -386,6 +386,7 @@ def _start(conn, iid, r, text, digest):
     except FileExistsError:
         raise Refused(409, UP) from None
     own = os.path.join(r["dir"], "check", "1")
+    # 가두지 않는다(`shut`, 결정 20882.1) — 아무 명령이나 돌려 보는 것이 일이라 규칙이 막을 것이 없다. 사람이 발사문을 다 읽고 누른다
     try:
         with driver.requiring(driver.CLAUDE):
             res = dispatch.run_claude(

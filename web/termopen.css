@@ -1,0 +1,51 @@
+/* 현황 PC 탭에서 터미널과 원격 데스크톱을 여는 자리(이슈 #20898, 시안 판단 16·29·32) — PC 에 붙기가 켜져 있을 때만 `pc_view.render_page` 가
+   `pcs.css` 다음에 싣는다. 배치는 `pcs.css` 처럼 본문 폭(`@container pcs`)으로 가른다: 640px 밑은 한눈 줄 끝에 「터미널」이 서고 카드 첫 줄은 없다.
+   누른 뒤의 안내(`.to-note`)는 검색 창도 써서 `shell.css` 에 있다. */
+.pcs .sumt{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;justify-content:space-between}
+html:not(.hkon) .pcs .sumt>.s12{display:none}          /* `t` 는 단축키를 켰을 때만 듣는다 */
+.pcs .need{display:flex;gap:8px;align-items:flex-start;padding:8px 12px;margin:0 0 12px;border-radius:8px;background:var(--warn-bg)}
+.pcs .need[hidden]{display:none}
+.pcs .need>.msr{color:var(--warn)}
+
+.pcs .tbtn{display:inline-flex;align-items:center;justify-content:flex-end;box-sizing:border-box;min-height:32px;min-width:64px;padding:0 0 0 12px;
+  color:var(--accent);font-weight:600;text-decoration:none;white-space:nowrap}
+.pcs .tbtn:hover{text-decoration:underline}
+.pcs .tbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.pcs .vals .kv.tr{grid-template-columns:minmax(0,1fr) auto}
+.pcs .trs+.novals{margin-top:0;border-top:0}
+.pcs .alive{display:flex;gap:4px;align-items:center;font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--ok)}
+.pcs .alive i{flex:none;width:8px;height:8px;border-radius:4px;background:var(--ok)}
+
+/* 붙기만 하는 PC — 잴 값이 없어 카드가 아니라 납작한 줄이다 */
+.pcs .sec{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;margin:24px 0 4px}
+.pcs .sec h3{margin:0;font-size:calc(16px * var(--uz, 1));font-weight:600}
+.pcs .att{display:grid;grid-template-columns:minmax(0,1fr);column-gap:16px;list-style:none;margin:0 0 16px;padding:0;border-top:1px solid var(--border)}
+.pcs .att li{display:grid;margin:0;border-bottom:1px solid var(--border)}
+.pcs .att .row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:0 12px;align-items:center;box-sizing:border-box;width:100%;min-height:40px;margin:0;padding:4px 8px;
+  border:0;border-radius:0;background:none;color:var(--text);font-family:inherit;font-size:inherit;line-height:inherit;font-weight:400;text-align:left;text-decoration:none;cursor:pointer}
+.pcs .att .row>.msr{color:var(--muted)}
+.pcs .att .row:hover{background:var(--surface-2)}
+.pcs .att .row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.pcs .att .w{display:flex;flex-wrap:wrap;gap:0 12px;align-items:baseline;min-width:0}
+.pcs .att .w b{font-weight:600}
+.pcs .att .e{color:var(--accent);font-weight:600;white-space:nowrap}
+.pcs .to-note{margin:0 0 16px}
+
+.pcs .glance li.gl{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.pcs .glance li.gl>a:not(.tbtn){min-width:0}
+.pcs .glance li.gl .l1{flex-wrap:wrap;gap:0 8px;grid-column:2/4}
+.pcs .glance li.gl>.tbtn{display:flex;align-self:stretch;min-width:72px;min-height:48px;padding:0 0 0 12px;color:var(--accent)}          /* `.glance a` 의 격자와 글자색을 물린다 */
+
+@container pcs (max-width:639px){
+  .pcs .vals .kv.tr,.pcs .vals.trs{display:none}
+  .pcs .trs+.novals{border-top:1px solid var(--border)}
+  .pcs .sumt>.s12{display:none}
+  .pcs .att .row{gap:0 8px;padding:4px 0}          /* 한눈 줄과 아이콘, 글, 오른쪽 끝을 맞춘다 */
+}
+@container pcs (min-width:640px){.pcs .att{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container pcs (min-width:960px){.pcs .att{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:1179px) and (pointer:coarse){
+  .pcs .sumt>.s12{display:none}
+  .pcs .tbtn{min-height:44px}
+  .pcs .att .row{min-height:48px}
+}

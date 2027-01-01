@@ -2251,6 +2251,18 @@ def test_menu_counts_has_no_load_over_a_ticket(relay_srv, monkeypatch, who):
 
 # ── 통화 칸(이슈 #20871) ──────────────────────────────────────────────────────
 
+def test_call_cell_of_an_idea_call_has_no_number(monkeypatch):
+    """아이디어 통화의 `iid` 0 은 이슈 번호가 아니다(이슈 #20896). 끝낸 뒤 10초에는 「통화 중」이라고 안 한다."""
+    import calldoor
+    said = [{"call": "c", "iid": 0, "idea": True, "device": "폰", "secs": 3, "state": "listen"}]
+    monkeypatch.setattr(calldoor, "now", lambda: (200, said[0]))
+    cell = line()["call"]
+    assert 'href="/thoughts/call"' in cell and "폰에서 아이디어 통화 중" in cell and "#0" not in cell and "/issues" not in cell
+    said[0]["left"] = 0
+    cell = line()["call"]
+    assert "폰에서 통화를 끝냈다" in cell and "통화 중" not in cell and "#0" not in cell
+
+
 def test_call_cell_shows_a_call_held_elsewhere(monkeypatch):
     """다른 기기의 통화는 `GET /call/now` 와 같은 값으로 줄 끝 칸에 선다. 조수면 번호 없이 「조수와」, 통화가 없으면 칸도 없다.
     이 창이 쥔 통화는 `web/callbar.js` 가 그린다."""

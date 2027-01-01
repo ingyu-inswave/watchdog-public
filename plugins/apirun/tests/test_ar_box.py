@@ -1472,6 +1472,118 @@ def test_heir_replaces_no_tracked_handoff(world, what):
     assert not ar_box.remains(s) and own.read_bytes() == NOTE.encode()
 
 
+def proofs(box, name):
+    """상자의 집 안의 증거 폴더. 앞 상자의 모델이 만든 것을 흉내 낸다."""
+    d = os.path.join(box.home, ".cache", "session-proof", name)
+    os.makedirs(os.path.join(d, "before"), exist_ok=True)
+    return d
+
+
+def put(path, text, mode=0o644):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(path, mode)
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+
+
+def tree(top):
+    return sorted(os.path.relpath(os.path.join(d, f), top) for d, _dirs, files in os.walk(top) for f in files)
+
+
+def next_box(world, old, branch="feat/x", iid=7, sec=60):
+    heir = heir_of(world, branch, git(world.repo, "rev-parse", "HEAD"), sec=sec)
+    return ar_box.prepare(sid(), str(world.repo), heir._replace(proof=(old.home, iid)))
+
+
+def test_heir_sees_the_proof_of_its_issue_and_branch_only(world):
+    old = ar_box.prepare(sid(), str(world.repo))
+    put(proofs(old, "7-feat-x") + "/before/1.txt", "고치기 전")
+    put(proofs(old, "7-feat-x") + "/again.sh", "#!/bin/sh\n", 0o6777)
+    for other in ("7-main", "7-feat", "8-feat-x", "77-feat-x", "feat-x"):
+        put(proofs(old, other) + "/before/1.txt", "남의 것")
+    new = next_box(world, old)
+    assert new.note == "" and os.listdir(new.home + "/.cache/session-proof") == ["7-feat-x"]
+    got = inside(new, """d=subprocess.run(['watchdog','proof','dir','--issue','7'],capture_output=True,text=True).stdout.strip()
+s=os.stat(d+'/before/1.txt')
+open(d+'/before/1.txt','a').write(' 덧붙임')
+print(json.dumps([d, open(d+'/before/1.txt').read(), int(s.st_mtime), oct(os.stat(d+'/again.sh').st_mode & 0o7777)]))""")
+    assert got == [str(world.home / ".cache/session-proof/7-feat-x"), "고치기 전 덧붙임", 1_700_000_000, "0o755"]
+    with open(proofs(old, "7-feat-x") + "/before/1.txt", encoding="utf-8") as f:       # 앞 상자의 것은 따로다
+        assert f.read() == "고치기 전"
+    assert not (world.home / ".cache").exists()                                         # 상자 밖의 증거 자리에는 아무것도 없다
+    assert tree(next_box(world, new).home) == tree(new.home)                            # 셋째 상자에도 간다
+
+
+def test_heir_without_proof_starts_as_before(world):
+    old = ar_box.prepare(sid(), str(world.repo))
+    put(proofs(old, "8-feat-x") + "/before/1.txt", "남의 것")
+    new = next_box(world, old)
+    assert (new.note, os.listdir(new.home)) == ("", [])
+
+
+def test_proof_is_copied_without_following_what_the_old_box_planted(world):
+    """링크는 상자 밖의 비밀을 가리키고, 파이프는 여는 쪽을 멎게 한다. 옮기는 것은 상자 밖의 프로세스다."""
+    old = ar_box.prepare(sid(), str(world.repo))
+    d = proofs(old, "7-feat-x")
+    put(d + "/before/1.txt", "고치기 전")
+    os.symlink(world.home / ".watchdog" / "token", d + "/before/2.txt")
+    os.symlink(world.home / ".ssh", d + "/after")
+    os.mkfifo(d + "/pipe")
+    put(d + "/shut.txt", "못 읽는다", 0)
+    os.makedirs(d + "/deep" * 30)
+    put(d + "/deep" * 30 + "/x.txt", "너무 깊다")
+    began = time.monotonic()
+    new = next_box(world, old)
+    at = new.home + "/.cache/session-proof/7-feat-x"
+    assert time.monotonic() - began < 30 and new.note == ar_box.PROOF_LOST and tree(at) == ["before/1.txt"]
+    assert not any(os.path.islink(os.path.join(a, n)) for a, dirs, files in os.walk(at) for n in dirs + files)
+
+
+@pytest.mark.parametrize("link", [".cache", ".cache/session-proof", ".cache/session-proof/7-feat-x"])
+def test_a_link_on_the_way_to_the_proof_is_not_followed(world, link):
+    old = ar_box.prepare(sid(), str(world.repo))
+    trap = world.tmp / "trap"
+    (trap / "session-proof" / "7-feat-x").mkdir(parents=True)
+    for at in (trap, trap / "session-proof", trap / "session-proof" / "7-feat-x"):
+        (at / "secret.txt").write_text("바깥의 글")
+    os.makedirs(os.path.dirname(os.path.join(old.home, link)), exist_ok=True)
+    os.symlink(trap.joinpath(*link.split("/")[1:]), os.path.join(old.home, link))
+    new = next_box(world, old)
+    assert new.note == ar_box.PROOF_LOST and tree(new.home) == []
+
+
+@pytest.mark.parametrize("cap, size", [("PROOF_BYTES", 250), ("PROOF_ITEMS", 4)])
+def test_proof_over_the_cap_keeps_the_before_first(world, monkeypatch, cap, size):
+    old = ar_box.prepare(sid(), str(world.repo))
+    d = proofs(old, "7-feat-x")
+    os.mkdir(d + "/after")
+    for side in ("after", "before"):
+        for i in (1, 2):
+            put(f"{d}/{side}/{i}.txt", "x" * 100)
+    monkeypatch.setattr(ar_box, cap, size)
+    new = next_box(world, old)
+    got = tree(new.home + "/.cache/session-proof/7-feat-x")
+    assert got == ["before/1.txt", "before/2.txt"] and new.note == ar_box.PROOF_LOST
+
+
+def test_late_proof_does_not_stop_the_heir(world, monkeypatch):
+    old = ar_box.prepare(sid(), str(world.repo))
+    put(proofs(old, "7-feat-x") + "/before/1.txt", "고치기 전")
+    real = ar_box._bring_proof
+    monkeypatch.setattr(ar_box, "_bring_proof", lambda home, heir: real(home, heir._replace(until=0)))
+    new = next_box(world, old)
+    assert new.note == ar_box.PROOF_LOST and tree(new.home) == [] and ar_box.load(new.sid) == new
+
+
+@pytest.mark.parametrize("branch", ["main", "feat/x", "a/b/c-", "feat/한글-1"])
+def test_proof_folder_is_the_one_proof_dir_makes(world, branch):
+    import proof
+    old = ar_box.prepare(sid(), str(world.repo))
+    name = os.path.basename(proof.proof_dir("7", branch))
+    put(proofs(old, name) + "/before/1.txt", "고치기 전")
+    assert tree(next_box(world, old, branch).home) == [f".cache/session-proof/{name}/before/1.txt"]
+
+
 def test_heir_that_cannot_stand_leaves_nothing(world):
     head = git(world.repo, "rev-parse", "HEAD")
     gone = git(world.repo, "commit-tree", "HEAD^{tree}", "-m", "어느 브랜치에도 없다")

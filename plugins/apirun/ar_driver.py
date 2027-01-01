@@ -142,7 +142,8 @@ class ApiDriver:
         sid = driver.new_sid()
         try:
             if heir:
-                sid, ok, out = self._start_heir(sid, label, prompt, *heir)
+                import dispatch             # 함수 안 — dispatch 가 구동기를 싣는다
+                sid, ok, out = self._start_heir(sid, label, prompt, dispatch._issue_of(seq), *heir)
             else:
                 ok, out = self._start(sid, label, prompt, cwd=cwd, model=model, once=once, effort=effort, skip_perms=skip_perms,
                                       perm_mode=perm_mode)
@@ -155,9 +156,10 @@ class ApiDriver:
             return driver.Started(label, 1, f"API 세션을 못 띄웠다 — {out}", "")
         return driver.Started(label, 0, out, "" if once else sid[:8])
 
-    def _start_heir(self, sid, label, prompt, old, branch, head, handoff):
+    def _start_heir(self, sid, label, prompt, iid, old, branch, head, handoff):
         """옛 세션 `old` 를 잇는 세션 → (sid, 됐나, 까닭). 브랜치와 커밋은 상자가 말한 것이라, 옛 감독에게 가져오게 한 뒤 원래 저장소에
-        선 것과 견준다. 모델, effort, 권한, 폴더는 옛 세션 파일의 것이다."""
+        선 것과 견준다. 모델, effort, 권한, 폴더는 옛 세션 파일의 것이다. `iid` 는 관제소가 정한 이슈 번호이고, 앞 상자의 증거 가운데 그 이슈의
+        것만 옮긴다. 없으면(None) 안 옮긴다."""
         end = time.monotonic() + HEIR_SEC
         old, s = _mine(old)
         for x in ar_state.sids():
@@ -177,7 +179,7 @@ class ApiDriver:
             return sid, False, why
         ok, why = self._start(sid, label, prompt, cwd=s["cwd"], model=s["model"], once=False, effort=s["effort"], skip_perms=s["skip_perms"],
                               perm_mode=s["perm_mode"], heir_of=(old, branch, head), end=end,
-                              heir=ar_box.Heir(box.repo, branch, head, handoff, end - HEIR_BOOT_LEAST))
+                              heir=ar_box.Heir(box.repo, branch, head, handoff, end - HEIR_BOOT_LEAST, (box.home, iid) if iid else None))
         return sid, ok, why
 
     def work(self, role, prompt, *, cwd, model=None, effort=None, sec=3600, caller="", base=None, files=""):
@@ -270,6 +272,8 @@ class ApiDriver:
                 ar_box.put_files(box, files)
             with ar_state.edit(sid) as s:
                 s["note"] = box.note
+            if heir and box.note:               # 못 옮긴 증거는 이어받은 세션이 알아야 다시 찍는다
+                prompt = f"{prompt}\n\n{box.note}."
             ok, out = _spawn(sid, prompt, False, *([max(1, end - time.monotonic())] if end else []))
             if not ok:
                 return ok, out

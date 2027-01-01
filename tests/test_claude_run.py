@@ -1,5 +1,6 @@
 import base64, json, os, shlex, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import base64
 import pytest
 import claude_run as cr
 
@@ -375,3 +376,26 @@ def test_build_argv_agent_and_session_id_take_the_last_two_slots():
                {"agent": "a b", "sid": SID20731, "once": True}, {"agent": "a", "sid": "0f0e0d0c", "once": True}):
         with pytest.raises(ValueError):
             cr.build_argv("hi", 1, **kw)
+
+
+def test_build_argv_shut_takes_the_fourteenth_slot_and_the_perms_slot():
+    """가둔 한 번짜리(이슈 #20792) — 폴더는 열네 번째 자리로 가고 perms 자리는 `shut` 이다. 옛 wrapper 는 그 자리의 모르는 글자를 거절하므로
+    열린 채 뜨지 않는다."""
+    import pytest
+    rules, P = ["Read(//w/p/**)"], base64.b64encode(b"/w/p").decode()
+    opened, _ = cr.build_argv("hi", 1, once=True, allow=rules)
+    argv, _ = cr.build_argv("hi", 1, once=True, allow=rules, shut=["/w/p"])
+    at = argv.index(cr.WRAPPER)
+    assert len(argv) - at == 15 and argv[at + 8] == "shut" and argv[-3:] == ["-", "-", P]
+    assert argv[:at + 8] == opened[:at + 8] and argv[at + 9:-3] == opened[at + 9:]
+    named, _ = cr.build_argv("hi", 1, once=True, allow=rules, agent="a", sid=SID20731, shut=["/w/p"])
+    assert named[-3:] == ["a", SID20731, P] and len(named) == len(argv)
+    for kw in ({"once": True}, {"once": True, "allow": []}, {"allow": rules}, {"once": True, "allow": rules, "skip_perms": True},
+               {"once": True, "allow": rules, "perm_mode": "plan"}):
+        with pytest.raises(ValueError):
+            cr.build_argv("hi", 1, shut=["/w/p"], **kw)
+    for bad in (["w/p"], ["~/p"], ["/w\n"], ["/w\n/p"], [""], ["/"], ["-"], ["/w", "p"], [3], [], "/w/p", "/w"):
+        with pytest.raises(ValueError):
+            cr.build_argv("hi", 1, once=True, allow=rules, shut=bad)
+    many, _ = cr.build_argv("hi", 1, once=True, allow=rules, shut=["/w/회의 기록", "/w"])      # 한글이나 공백이 든 홈에서도 뜬다
+    assert base64.b64decode(many[-1]).decode() == "/w/회의 기록\n/w"

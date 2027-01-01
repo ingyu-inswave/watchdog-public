@@ -402,7 +402,7 @@ def test_keys_js_two_pane_rules():
     # (#1179 — 고른 행에서 출발한 ↓ 가 더 갈 데 없으면 그 행에 포커스만 준다)
     assert "if(j<0||j>=rs.length||(pn&&paneOf(rs[j].row)!==pn)){if(!held)focusRow(rs,i);return;}" in js
     # 겹침 도움말(#2345 판단 18) — 판이 닫혀 있어도 → 와 r 이 그 판을 여는 키라 목록 화면이면 선다
-    by = {r.keys: r.when for r in keytable.ROWS if r.when not in ("[data-perf]", "#sky-root")}   # 성능 탭 그래프 줄(#20163)·이슈 스카이라인 사건 옮김(#20328 판 3)은 따로
+    by = {r.keys: r.when for r in keytable.ROWS if r.when not in ("[data-perf]", "#sky-root", "dialog.ph-cmp[open]", "[data-th-list]")}   # 성능 탭 그래프 줄(#20163)·이슈 스카이라인 사건 옮김(#20328 판 3)·사진과 글 견주기(#20792)·아이디어의 묶기와 따로(#20897)는 따로
     for keys in (("←", "→"), ("r",)):
         assert "[data-pane=list]" in by[keys].split(", "), keys
 

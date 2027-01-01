@@ -859,3 +859,43 @@ def test_touch_moves_only_a_recording_being_transcribed():
 
 def test_the_marks_say_call_or_voice():
     assert apprec.doc_marks(send_all(src="call", at="261229_130900"))["src"] == "call"
+
+
+# ── 바로 녹음을 다른 종류로(`turn`, 이슈 #20742) ───────────────────────────
+
+
+def _meeting_fields(data=DATA):
+    return apprec.checked(body(data, src="voice", name="q.ogg", at="261226_101010"))
+
+
+def test_turn_saves_before_dropping():
+    rid = _whole(**_quick())
+    os.remove(apprec.audio_path(apprec.load(rid)))
+    src = os.path.join(apprec.root(), ".idea.ogg")
+    with open(src, "wb") as f:
+        f.write(DATA)
+    seen = []
+
+    def drop():
+        seen.append(apprec.load(rid)["kind"])
+
+    rec = apprec.turn(rid, _meeting_fields(), lambda: src, drop)
+    assert (rec["state"], rec["got"], rec["kind"], seen) == ("queued", len(DATA), "meeting", ["meeting"])
+    assert read(apprec.audio_path(rec)) == DATA
+
+
+def test_turn_leaves_other_records_alone_and_ignores_unknown():
+    rid = _whole(kind="memo")
+    before, calls = apprec.load(rid), []
+    assert apprec.turn(rid, _meeting_fields(), lambda: calls.append("sound"), lambda: calls.append("drop")) == before
+    assert apprec.load(rid) == before and calls == ["drop"]      # 앞서 바꾸다 남은 것만 치운다
+    for unknown in ("f" * 32, "../x"):
+        assert apprec.turn(unknown, _meeting_fields(), calls.append, lambda: calls.append("x")) is None
+    assert calls == ["drop"]
+
+
+def test_turn_keeps_the_idea_folder_while_a_fresh_recording_still_arrives():
+    """백업에서 아이디어 폴더만 되살아난 자리에 회의록 요청이 두 번 와도, 소리가 다 오기 전에는 그 글을 지우지 않는다."""
+    rid, calls = apprec.new(body(src="voice"), "p")["id"], []
+    rec = apprec.turn(rid, _meeting_fields(), lambda: None, lambda: calls.append("drop"))
+    assert rec["state"] == "receiving" and calls == []

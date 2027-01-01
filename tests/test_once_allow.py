@@ -41,6 +41,11 @@ def sent(monkeypatch):
 def launch(conn, sent, iid, kind="redo"):  # noqa: F811
     assert GO[kind](conn, tracker.get(conn, iid)) is None
     prompt, kw = sent.pop()
+    sent.clear()
+    tmp = next((r[6:-1] for r in kw["allow"] if r.startswith("Edit(")), "")
+    assert kw["shut"][0].startswith(f"/tmp/watchdog-i{iid}") and (not tmp or os.path.dirname(tmp) == kw["shut"][0])     # 그 폴더에 가둔다(이슈 #20882)
+    assert prompt_pieces.far_dirs(kw["shut"])
+    sent.append(kw["shut"])
     return prompt, kw["allow"]
 
 
@@ -94,14 +99,17 @@ def test_첨부는_그_이슈의_것만_받는다(conn, sent):  # noqa: F811
     assert not opened(rules, f"{{wd_bin}}/watchdog fetch '/issues/{iid}/file/{fid}' --out '/srv/x/.bashrc'")
     assert not opened(rules, f"{{wd_bin}}/watchdog fetch '/issues/{iid + 1}/file/{fid}' --out '그림.png'")
     assert f"Read(/{{wd_home}}/files/{iid}/**)" in rules
+    assert sent[-1][1:] == [f"{{wd_home}}/files/{iid}"]              # Read 도구는 규칙이 있어도 연 폴더 안만 본다
+    launch(conn, sent, new(conn))
+    assert len(sent[-1]) == 1
     said, back = (prompt_pieces.fill_machine(prompt), prompt_pieces.fill_rules(rules))
     assert all(opened(back, x.split(" → ")[1]) for x in said.splitlines() if " fetch '" in x)      # 채운 뒤에도 같은 글자다
 
 
-def test_플러그인이_끼운_알림_줄은_안_연다(conn, sent, monkeypatch):  # noqa: F811
+def test_플러그인이_끼운_알림_줄은_안_쓴다(conn, sent, monkeypatch):  # noqa: F811
     monkeypatch.setitem(prompt_pieces.PIECES, "notify_cmd", lambda msg, url="", alert=False: f"curl -d '{msg}' https://x")
     prompt, rules = launch(conn, sent, new(conn))
-    assert "curl -d" in prompt and not [r for r in rules if "curl" in r]
+    assert "curl" not in prompt + str(rules) and opened(rules, next(c for c in commands(prompt) if "/notify " in c).replace("<NEW>", "31"))
 
 
 # ── 채우기 ──────────────────────────────────────────────────────────────────
@@ -125,6 +133,22 @@ def test_다른_PC_로_못_가는_규칙(bad):
         errand.TABLE["launch"].check({**LAUNCH, "allow": [bad]})
 
 
+@pytest.mark.parametrize("bad", ["/tmp", "/tmp/", "{wd_home}", "/srv/x", "/tmp/../etc", "/tmp/a/..", "/tmp/a b", "/tmp/a:b", "{wd_home}/./x", "{wd_bin}/x", 3, ""])
+def test_다른_PC_로_못_가는_폴더(bad):
+    good = {**LAUNCH, "allow": ["Edit(//tmp/a/b.md)"], "shut": ["/tmp/a", "{wd_home}/files/7"]}
+    assert errand.TABLE["launch"].check(good) is good
+    assert not prompt_pieces.far_dirs([bad]) and not prompt_pieces.far_dirs(["/tmp/a", bad])
+    with pytest.raises(errand.Refused):
+        errand.TABLE["launch"].check({**good, "shut": ["/tmp/a", bad]})
+
+
+def test_가두는_부탁은_규칙이_있고_권한_모드가_없다():
+    good = {**LAUNCH, "allow": ["Edit(//tmp/a/b.md)"], "shut": ["/tmp/a"]}
+    for bad in ({k: v for k, v in good.items() if k != "allow"}, {**good, "skip_perms": True}, {**good, "perm_mode": "plan"}, {**good, "shut": []}):
+        with pytest.raises(errand.Refused):
+            errand.TABLE["launch"].check(bad)
+
+
 # ── 다른 PC ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("kind", GO)
@@ -136,15 +160,17 @@ def test_세션_PC_로는_안_채운_규칙이_간다(conn, alone, local, kind):
     (name, args), = alone["w1"].did
     assert name == "launch" and local == [] and errand.TABLE["launch"].check(args) is args
     assert args["allow"] and all("{wd_" in r or "/tmp/" in r for r in args["allow"])
+    assert args["shut"][0].startswith(f"/tmp/watchdog-i{iid}")
 
 
 def test_작업자는_제_경로로_채워_띄운다(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(dispatch, "_launch_now", lambda **kw: seen.append(kw) or ("s", 0, ""))
     monkeypatch.setattr(prompt_pieces.config, "CLI_BIN", "/worker/bin")
-    a = {**LAUNCH, "allow": ["Bash({wd_bin}/x 1)", "Edit(//tmp/a.md)"]}
+    a = {**LAUNCH, "allow": ["Bash({wd_bin}/x 1)", "Edit(//tmp/a.md)"], "shut": ["/tmp/a", "{wd_home}/files/7"]}
     assert errand._outcome(errand.TABLE["launch"], errand.TABLE["launch"].check(a))[0] == "done"
     assert seen[0]["allow"] == ["Bash(/worker/bin/x 1)", "Edit(//tmp/a.md)"] and seen[0]["prompt"] == "/worker/bin/x"
+    assert seen[0]["shut"] == ["/tmp/a", prompt_pieces.config.wdhome.path() + "/files/7"]
     with pytest.raises(errand.Refused):
         errand.TABLE["launch"].check({**a, "once": False})
 

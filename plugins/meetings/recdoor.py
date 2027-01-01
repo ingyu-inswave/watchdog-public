@@ -4,7 +4,7 @@
 
 저장은 `apprec` 가 하고, 여기서는 물을 때 재는 것(`tool`·`stopped`·`gone`)과 Syncthing 으로 먼저 온 회의록·메모 찾기, 다 받은 순간
 수거기 깨우기, 수거기가 올린 글로 회의록·메모 만들기(`handle_text`)를 맡는다. 폰의 「바로 녹음」(`apprec.QUICK`)은 회의록이나
-메모가 아니라 `thoughts` 의 폴더가 되고 정리 세션을 띄우지 않는다. 녹음 이름과 글은 로그와 예외 글에 싣지 않는다."""
+메모가 아니라 `thoughts` 의 폴더가 되고 정리 세션을 띄우지 않는다. 그 소리를 회의록·메모로 다시 보내면 종류가 바뀐다(`apprec.turn`). 녹음 이름과 글은 로그와 예외 글에 싣지 않는다."""
 import contextlib
 import glob
 import os
@@ -24,6 +24,7 @@ import join_page
 import joinroute
 import meetings
 import memos
+import photofit
 import reply
 import thoughts
 import timers
@@ -201,12 +202,14 @@ def handle_text(rid, form, quick=False):
     if not text.strip():
         return say(400, "본문이 비어 있다")
     known = apprec.load(rid)
-    if known is not None and (known["kind"] == apprec.QUICK) != quick:      # 바로 녹음은 다른 종류와 오가지 않아 미리 봐도 된다
+    if known is not None and (known["kind"] == apprec.QUICK) != quick:
         return say(404, "모르는 녹음이다")
     fresh = []
 
     def make(rec):
-        if rec["kind"] == apprec.QUICK:
+        if (rec["kind"] == apprec.QUICK) != quick:      # 위에서 본 뒤에 아이디어가 회의록·메모가 됐다(`apprec.turn`)
+            raise _unknown()
+        if quick:
             return thoughts.make(rec, text)
         hold = {"wait": True} if apprec.open_group(rec) else {}     # 정리는 묶음이 끝날 때 한 번 띄운다(`join.settle`)
         name = apprec.inbox_name(rec)
@@ -227,10 +230,13 @@ def handle_text(rid, form, quick=False):
                 meetings._write_meta(mid, {**meta, **hold})
             elif "wait" in meta:        # 그새 묶음을 풀었다 — 띄우러 가는 길이라고 적어 둔다. 안 그러면 5분 일(`join.pay`)이 또 띄운다
                 meetings._write_meta(mid, {**meta, "wait": int(time.time())})
+        thoughts.remove(rid)            # 소리를 처음부터 다시 받은 아이디어는 그 글이 아직 있다(`apprec.turn`)
         return doc
 
     try:
         rec = apprec.finish(rid, make)
+    except Refused:
+        return say(404, "모르는 녹음이다")
     except Exception as e:  # noqa: BLE001 — 예외 글에 제목이 섞일 수 있어 갈래만 적는다. 수거기가 다시 올린다
         print(f"[recdoor] 앱 녹음의 글을 저장하지 못함 {type(e).__name__}", file=sys.stderr)
         if apprec.disk_full(e):     # 녹음 탓이 아니다 — 수거기가 시도 수로 세지 않는다
@@ -244,7 +250,9 @@ def handle_text(rid, form, quick=False):
     if gid:
         _settle(gid)
     for doc in () if gid else fresh:
-        _kind, mod, mid = _split(doc)
+        kind, mod, mid = _split(doc)
+        if kind == "meeting":
+            photofit.arrived(mid)           # 정리가 사진의 글을 읽게 띄우기 앞이다
         try:
             mod.launch(mid)
         except Exception as e:  # noqa: BLE001 — 글은 저장됐고 상세의 재정리로 다시 띄운다(업로드와 같다)
@@ -335,11 +343,17 @@ def _convert(doc, kind):
             if rec["doc"] == doc:
                 left.add(apprec.open_group(rec))
                 apprec.update_if(rec["id"], ("done",), doc=new, kind=kind)
+    if kind == "meeting":
+        photofit.arrived(new_mid)
     try:
         new_mod.launch(new_mid)
     except Exception as e:  # noqa: BLE001 — 글은 저장됐고 상세의 재정리로 다시 띄운다
         print(f"[recdoor] 정리 세션을 못 띄움 {type(e).__name__}", file=sys.stderr)
-    mod.handle_delete(mid)
+    if old_kind == "meeting":       # 붙은 사진은 지우지 않고 사진 메모로 둔다. 떼는 사이에 붙은 것도 지우기가 두고 간다
+        photofit.detach_all(mid)
+        mod.handle_delete(mid, keep_photos=True)
+    else:
+        mod.handle_delete(mid)
     for gid in left:                # 메모가 된 녹음은 묶음에서 빠졌다
         _settle(gid)
     return new
@@ -518,6 +532,8 @@ def _new(data, query, phone_id):
     rid = fields["id"]
 
     def run():
+        if fields["kind"] != apprec.QUICK:      # 아이디어로 보냈던 소리면 회의록·메모로 바꾼다. `_waking` 안이라 수거기가 깬다
+            apprec.turn(rid, fields, lambda: thoughts.held_sound(rid), lambda: thoughts.remove(rid))
         rec = apprec.load(rid)
         gone = rec is not None and rec["state"] == "done" and not _doc_exists(rec["doc"])
         if rec is None or gone or rec["state"] in ("receiving", "failed"):

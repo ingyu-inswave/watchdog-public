@@ -5,7 +5,7 @@
 콘솔과는 유닉스 소켓으로만 말한다(틀은 `call_wire`). 스레드는 셋이다 — 듣기(`Ears`), 읽기(`Mouth`), 소켓(`Engine.serve`).
 모델 둘은 각자의 스레드가 올린다. 소켓은 그 전에 열리므로 콘솔은 바로 붙어 `open` 을 보내고 `ready` 를 기다리면 된다.
 
-받은 소리와 글은 어디에도 쓰지 않는다. 기록(stderr → 저널)에는 예외의 이름만 남긴다 — 예외 글에 읽던 문장이 실릴 수 있다.
+받은 소리와 글은 어디에도 쓰지 않는다. 끝난 말의 소리는 다시 들을 수 있게(`call_again`) 통화 동안만 메모리에 쥔다. 기록(stderr → 저널)에는 예외의 이름만 남긴다 — 예외 글에 읽던 문장이 실릴 수 있다.
 venv 의 것(numpy·sherpa_onnx·supertonic·av)은 함수 안에서만 import 한다. 콘솔과 시험은 venv 없이 이 파일을 읽어 자리만 쓴다."""
 import argparse
 import io
@@ -41,12 +41,20 @@ LONGEST = int((LEAD + call_turn.ONSET + SHORT + call_turn.EARLY) * RATE / WIN)
 WHOLE = int(15 * RATE / WIN)   # 이보다 긴 말은 두 번째 귀로 안 듣는다. 12초 말에 0.3초(한가할 때)~0.9초(바쁠 때), 26초 말에 2.4초가 들어 대답이 그만큼 늦는다
 SURE = int(call_turn.ONSET * RATE / WIN)       # 안 거른 소리로 이만큼 잡힌 말은 그 판정으로만 끝을 가른다. 거른 소리의 판정은 큰 소음을 말로 쳐서 말이 안 끝난다
 PAST = int(10 * RATE / WIN)    # 말로 못 친 소리도 이만큼 쥔다. 「지금 보내기」를 누르면 이것을 받아쓴다
+HOLD = int(60 * RATE / WIN)    # 이보다 긴 말의 소리는 안 쥔다. 잘린 소리를 다시 들으면 뒷말이 빠진 글이 「정확한 글」이 된다
+LAST = 8                        # 소리를 쥐는 말의 수. 60초 여덟이 틀 하나(`call_wire.DATA_MAX`)에 든다
 FRESH = 2.0                     # 말이 저절로 끝나고 이 초 안에 닿은 「지금 보내기」는 그 말을 보내려던 것이다. 누른 것과 말 끝이 길에서 엇갈렸다
 FAINT = -50                    # 쥔 소리의 큰 쪽이 이 dB 아래면 말이 없었던 것이다
 GAUGE = 5.0           # 받은 소리의 크기를 이만큼씩 묶어 알린다. 말을 놓쳤을 때 소리가 비었나를 숫자로 가린다(`call_trace`)
 THREADS = 4
 STEPS = (4, 6)        # 대답의 첫 문장은 빨리, 나머지는 곱게
-VOICE = "F1"
+VOICE = "M3"
+HUM = "음,"            # 대답이 늦을 때 먼저 내는 소리. 만들면 콘솔에 한 번 보내고(`hum`), 언제 낼지는 방이 정한다
+# 대답의 첫머리로 잦은 말(재 보니 첫 문장 셋에 둘이 「네,」, 둘째 문장의 반이 「전할게요.」). 통화가 열리면 틈날 때 미리 소리로 만들어 둔다 —
+# 그때 만들면 0.5~1.1초가 들고 PC 가 바쁠수록 길다. 글자가 똑같을 때만 쓴다.
+# 만드는 때는 대답 하나를 소리로 만든 뒤부터 사람이 말하기까지다(`Line.asked`) — 사람이 말하거나 대답을 기다릴 때 만들면 듣기와 CPU 를 다투고,
+# 그사이 온 대답이 그것이 끝나기를 기다린다
+HEADS = (HUM, "네,", "잠깐만요,", "볼게요.", "결정은 화면에서 눌러 주세요.", "잘 못 들었어요.", "말씀드릴게요.", "없어요.", "아직이에요.")
 
 
 def installed():
@@ -58,9 +66,9 @@ def sock_path():
     return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "watchdog-call.sock")
 
 
-def note(what, err=None):
+def note(what, err=None, who="call-engine"):
     """기록 한 줄. 예외는 이름만 — 글에는 사람이 한 말이 들 수 있다."""
-    print(f"call-engine: {what}" + (f" ({type(err).__name__})" if err else ""), file=sys.stderr, flush=True)
+    print(f"{who}: {what}" + (f" ({type(err).__name__})" if err else ""), file=sys.stderr, flush=True)
 
 
 class Line:
@@ -70,6 +78,7 @@ class Line:
         self.sock, self.dead = sock, False
         self.opened = 0                     # 이 접속이 연 통화의 수. 되돌리지 않는다 — 번호가 겹치면 앞 통화의 말이 다음 통화의 것이 된다
         self.call = 0                       # 이 접속의 몇째 `open` 인가. 0 이면 통화가 없다. 사건마다 실어 보내 콘솔이 앞 통화의 것을 가린다
+        self.asked = True                   # 사람이 말했고 아직 대답을 소리로 안 만들었다(통화가 막 열렸을 때도). 이때는 첫머리를 미리 안 만든다
         self._up = set()
         self._lock = threading.Lock()
         # 콘솔이 멎었으면 엔진까지 멎지 않게 끊는다. 읽기에는 시한을 두지 않는다 — 조용한 통화가 끊긴다.
@@ -106,7 +115,16 @@ class Hearing:
         """`second(소리) -> 글` 은 말이 멎은 뒤 그 말을 통째로 한 번 더 듣는 귀, `calm` 은 소음을 거른 소리로 보는 두 번째 판정(`Calm`)이다. 둘 다 없어도 된다.
         거른 소리를 받아쓰지는 않는다 — 심한 지하철 소음(-5dB)에서 놓치는 말이 스물에 다섯에서 열하나로 늘었다(이슈 #20871)."""
         self.vad, self.asr, self.np, self.second, self.calm = vad, asr, np, second, calm
-        self.reset(0.9)
+        self.open(0.9)
+
+    def open(self, pause):
+        """통화 하나를 새로 듣는다. 말의 번호는 1부터다."""
+        self.count = 0                      # 글이 나온 말의 수. 듣다가 틀어져도(`reset`) 안 되돌린다 — 번호가 겹치면 앞말의 소리를 내준다
+        self.drop()
+        self.reset(pause)
+
+    def drop(self):
+        self.kept = {}                      # 말의 번호 → 그 소리(16비트). 끝난 말만, 최근 `LAST` 개
 
     def reset(self, pause):
         self.vad.reset()
@@ -126,6 +144,7 @@ class Hearing:
         self.text = self.base = ""          # `base` 는 다시 들어서 얻은 앞의 글
         self.ring = []                      # 아직 받아쓰기에 안 넣은 창들
         self.said = []                      # 이 말의 창들과 그것이 사람 소리였나. 다시 들을 때 쓴다
+        self.u, self.alt = 0, ""            # 이 말의 번호(글이 나오면 매긴다)와 고르지 않은 귀의 글
 
     def _read(self, stream, chunks):
         stream.accept_waveform(RATE, self.np.concatenate(chunks))
@@ -154,10 +173,36 @@ class Hearing:
         return call_turn.once(self._read(self._open(), [hush[:int(0.15 * RATE)], *word, hush[:int(0.4 * RATE)], *word, hush]))
 
     def _better(self, text, wins):
-        """같은 소리를 두 번째 귀로도 듣고 나은 글을 고른다. 이어폰으로 건 통화에서 앞의 모델은 「잘 들려?」를 거의 다 놓쳤고 두 번째 귀는 알아들었다."""
+        """같은 소리를 두 번째 귀로도 듣고 나은 글을 고른다. 안 고른 글은 `alt` 에 둔다. 이어폰으로 건 통화에서 앞의 모델은 「잘 들려?」를 거의 다 놓쳤고 두 번째 귀는 알아들었다."""
         if self.second is None or not wins or len(wins) > WHOLE:
+            self.alt = ""
             return text
-        return call_turn.better(text, call_turn.clean(self.second(self.np.concatenate(wins))))
+        second = call_turn.clean(self.second(self.np.concatenate(wins)))
+        self.alt = call_turn.other(text, second)
+        return call_turn.better(text, second)
+
+    def _tag(self, ev, wins=None):
+        """글이 든 사건에 말의 번호와 안 고른 글을 붙인다. 끝난 말이면 그 소리를 쥔다 — `wins` 를 안 주면 지금 말 전체다."""
+        if ev[0] not in ("early", "end"):
+            return ev
+        if not self.u:
+            self.count += 1
+            self.u = self.count
+        if ev[0] == "end":
+            wins = [win for win, _voiced in self.said] if wins is None else wins
+            if len(wins) <= HOLD:
+                self.kept[self.u] = (self.np.concatenate(wins).clip(-1, 1) * 32767).astype("<i2").tobytes()
+            while len(self.kept) > LAST:
+                del self.kept[min(self.kept)]
+        return (*ev, self.u, self.alt)
+
+    def fetch(self, us):
+        """말들의 소리를 이어 붙인다. 하나라도 없으면 빈 바이트 — 빠진 말이 있는 글이 앞의 글을 덮으면 안 된다."""
+        return b"".join(self.kept[u] for u in us) if all(u in self.kept for u in us) else b""
+
+    def forget(self, us):
+        for u in us:
+            self.kept.pop(u, None)
 
     def _finish(self, chunks):
         """남은 글을 마저 뽑고 말 전체를 한 번 더 듣는다. 스트림은 안 닫는다 — 이어 말하면 빈 소리가 낀 채로 그대로 잇는다."""
@@ -184,7 +229,7 @@ class Hearing:
         if self.turn.on:
             if not self.done:
                 self._finish([])
-            out = self.turn.cut(self.text)
+            out = [self._tag(ev) for ev in self.turn.cut(self.text)]
         else:
             past, out, text = self.past[-max(1, int(min(since, 60) * RATE / WIN)):], [], ""
             db = sorted(d for _w, _v, d in past)
@@ -194,7 +239,7 @@ class Hearing:
                 wins = [w for w, _v, _d in past]
                 text = self._better(self._read(self._open(), [*wins, self.np.zeros(int(PAD * RATE), self.np.float32)]), wins)
                 if text:
-                    out.append(("end", text))
+                    out.append(self._tag(("end", text), wins))
         if not out or out[-1][0] == "voice":
             out.append(("none", False))
         self.past = []
@@ -215,7 +260,7 @@ class Hearing:
         self.voiced += voiced
         self.past.append((win, voiced, 10 * math.log10(power + 1e-12)))
         del self.past[:-PAST]
-        if len(self.said) <= WHOLE:         # 더 긴 말은 다시 안 들으니 더 쥐지 않는다
+        if len(self.said) <= HOLD:          # 하나 더 쥐어 넘친 말을 가린다
             self.said.append((win, voiced))
         if not turn.on:
             del self.said[:-KEEP]
@@ -232,7 +277,7 @@ class Hearing:
         else:
             self.ring.append(win)
             del self.ring[:-KEEP]
-        out = turn.feed(self.clock, voiced, self.text)
+        out = [self._tag(ev) for ev in turn.feed(self.clock, voiced, self.text)]
         for ev in out:
             if ev == ("voice", True):
                 self.stream = self._open()
@@ -306,7 +351,7 @@ class Opus:
         return self.np.concatenate(out) if out else self.np.zeros(0, self.np.float32)
 
 
-CELLS = {"voice": ("on",), "miss": ("secs", "over"), "none": ("quiet",)}     # 사건에 딸린 값의 이름. 나머지는 글이다
+CELLS = {"early": ("text", "u", "alt"), "end": ("text", "u", "alt"), "voice": ("on",), "miss": ("secs", "over"), "none": ("quiet",)}     # 사건에 딸린 값의 이름. 나머지는 글이다
 
 
 class Ears(threading.Thread):
@@ -315,6 +360,7 @@ class Ears(threading.Thread):
     def __init__(self, models, fail):
         super().__init__(name="ears", daemon=True)
         self.models, self.fail, self.jobs, self.call = models, fail, queue.Queue(), 0
+        self.came = 0.0                     # 지금 듣는 조각이 닿은 때
 
     def load(self):
         import av  # noqa: F401 — 없으면 통화 중이 아니라 여기서 틀어지게
@@ -367,18 +413,24 @@ class Ears(threading.Thread):
                 who, what, val = self.jobs.get(timeout=0.1)
             except queue.Empty:
                 if line and not line.dead and self.hearing.turn.on and time.monotonic() - heard > STALL:
+                    self.came = 0.0         # 조각이 안 와서 끝낸 말이다. 밀려 들은 것이 아니다
                     self.emit(line, np.zeros(RATE // 10, np.float32))
                 continue
             try:
                 if what == "open":
-                    self.hearing.reset(val["pause"])
+                    self.hearing.open(val["pause"])
                     line, opus, heard, self.call = who, Opus(av, np), time.monotonic(), val["call"]
                     who.up(val["call"], "ears")
                 elif what == "close" and who is line:
                     line = None
+                    self.hearing.drop()
+                elif what == "fetch" and who is line and not line.dead:
+                    line.send({"t": "pcm", "u": val, "call": self.call}, self.hearing.fetch(val))
+                elif what == "forget" and who is line:
+                    self.hearing.forget(val)
                 elif what == "audio" and who is line and not line.dead:
-                    heard = time.monotonic()
-                    self.emit(line, opus.pcm(val))
+                    heard, (packets, self.came) = time.monotonic(), val
+                    self.emit(line, opus.pcm(packets))
                 elif what == "cut" and who is line and not line.dead:
                     self.tell(line, self.hearing.cut(val))
             except Exception as e:          # 말 하나를 잃어도 통화는 잇는다
@@ -394,7 +446,10 @@ class Ears(threading.Thread):
         for ev in events:
             if line.call != self.call:      # 그사이 끊었거나 새로 열었다. 앞 통화의 말이 다음 통화로 새지 않는다
                 return
-            line.send({"t": ev[0], **dict(zip(CELLS.get(ev[0], ("text",)), ev[1:])), "call": self.call})
+            if ev[0] == "end" or ev[0] == "voice" and ev[1]:
+                line.asked = True
+            late = {"late": round(time.monotonic() - self.came, 2)} if ev[0] == "end" and self.came else {}      # 바쁜 PC 에서 밀려 들은 만큼
+            line.send({"t": ev[0], **dict(zip(CELLS.get(ev[0], ("text",)), ev[1:])), **late, "call": self.call})
 
     def emit(self, line, samples):
         self.tell(line, self.hearing.feed(samples))
@@ -442,6 +497,7 @@ class Mouth(threading.Thread):
     def __init__(self, models, fail):
         super().__init__(name="mouth", daemon=True)
         self.models, self.fail, self.jobs, self.turn = models, fail, queue.Queue(), 0
+        self.kept, self.manner = {}, None       # 미리 만든 첫머리의 소리, 그 목소리와 빠르기
 
     def hush(self):
         self.turn += 1
@@ -472,32 +528,59 @@ class Mouth(threading.Thread):
         wav = trim(np.asarray(wav).reshape(-1), self.tts.sample_rate, np)
         return ogg(wav, self.tts.sample_rate, av, np) if len(wav) else b""
 
+    def keep(self, text, conf):
+        """첫머리 하나를 미리 만든다. 못 만들었으면 빈 소리로 적어 되풀이하지 않는다 — 그 말은 그때 만든다."""
+        rate = min(1.0, conf["rate"]) if text == HUM else conf["rate"]      # 짧은 「음,」은 빠르게 만들면 소리가 빈다(1.5배에서 열에 여덟)
+        try:
+            self.kept[text] = self.sound(text, conf["voice"], rate, STEPS[1])
+            if not self.kept[text]:
+                note("첫머리의 소리가 비었다")
+        except Exception as e:
+            note("첫머리를 못 만들었다", e)
+            self.kept[text] = b""
+
+    def hum(self, line, conf):
+        if self.kept.get(HUM) and not line.dead:
+            line.send({"t": "hum", "call": conf["call"]}, self.kept[HUM])
+
     def run(self):
         try:
             self.load()
         except Exception as e:
             return self.fail("읽는 모델을 못 올렸어요", e)
-        conf, last = {"call": 0, "voice": VOICE, "rate": 1.0}, None
+        conf, last, owner = {"call": 0, "voice": VOICE, "rate": 1.0}, None, None
         while True:
-            turn, line, what, val = self.jobs.get()
+            ahead = next((x for x in HEADS if x not in self.kept), None) if owner and not owner.dead and not owner.asked else None
+            try:
+                turn, line, what, val = self.jobs.get(block=ahead is None)
+            except queue.Empty:                 # 시킨 일이 없다. 다음 첫머리 하나를 만들어 둔다
+                self.keep(ahead, conf)
+                if ahead == HUM:
+                    self.hum(owner, conf)
+                continue
             if what == "open":
-                conf, last = val, None
+                conf, last, owner = val, None, line
                 try:
                     self.voice(val["voice"])
                 except Exception as e:
                     note("목소리를 못 올렸다", e)
+                if self.manner != (val["voice"], val["rate"]):
+                    self.kept, self.manner = {}, (val["voice"], val["rate"])
                 line.up(val["call"], "mouth")
+                self.hum(line, conf)
                 continue
             if turn != self.turn or line.dead:
                 continue
+            text = str(val.get("text") or "")
             try:
-                data = self.sound(str(val.get("text") or ""), conf["voice"], conf["rate"], STEPS[val.get("id") == last])
+                data = self.kept.get(text) or self.sound(text, conf["voice"], conf["rate"], STEPS[val.get("id") == last])
             except Exception as e:          # 소리 없이 글만 뜬다. 빈 소리로 알려 콘솔이 안 기다리게 한다
                 note("읽다가 틀어졌다", e)
                 data = b""
             last = val.get("id")
             if turn == self.turn:
                 line.send({"t": "sound", "id": val.get("id"), "i": val.get("i"), "call": conf["call"]}, data)
+                line.asked = False
 
 
 # ---------- 소켓 ----------
@@ -509,15 +592,21 @@ def _num(v, low, high, default):
         return default
 
 
-class Engine:
-    def __init__(self, models, path, *, idle=IDLE, ears=Ears, mouth=Mouth):
+class Door:
+    """콘솔이 붙는 소켓 하나와 그 끝 — 접속은 한 번에 하나, 통화가 없으면 스스로 끝난다. 통화 엔진과 다시 듣기(`call_again`)가 함께 쓴다.
+    쓰는 쪽은 `start`(스레드를 띄운다)와 `job`(틀 하나), `close`(접속이 끊겼다)를 준다."""
+    who = "call-engine"
+
+    def __init__(self, path, idle):
         self.path, self.idle = path, idle
         self.broken = None                  # 모델을 못 올린 까닭. 붙어 있는 접속과 다음 접속에 `bad` 로 알리고 끝난다
-        self.ears, self.mouth = ears(models, self.fail), mouth(models, self.fail)
         self.wake_r, self.wake_w = os.pipe()
 
+    def note(self, what, err=None):
+        note(what, err, self.who)
+
     def fail(self, why, err=None):
-        note(why, err)
+        self.note(why, err)
         self.broken = why
         os.write(self.wake_w, b"x")
 
@@ -542,16 +631,85 @@ class Engine:
         door.listen(4)
         return door
 
+    def serve(self):
+        door = self.listen()
+        if door is None:
+            self.note("이미 떠 있다")
+            return 0
+        inode = os.stat(self.path).st_ino
+        self.start()
+        line = rfile = None
+        since, alive = time.monotonic(), True
+        try:
+            while alive:
+                if line and line.call:
+                    since = time.monotonic()
+                left = since + self.idle - time.monotonic()
+                if left <= 0:
+                    self.note("통화가 없어 끝난다")
+                    return 0
+                ready = select.select([door, self.wake_r] + ([line.sock] if line else []), [], [], left)[0]
+                if self.broken:
+                    if not line and door in ready:
+                        line = Line(door.accept()[0])
+                    if line:
+                        line.send({"t": "bad", "why": self.broken})
+                    return 1
+                # 붙은 접속부터 본다 — 앞 접속이 끊긴 것과 새 접속이 함께 와 있으면, 새것부터 볼 때 산 사람 없는 통화 탓에 돌려보낸다
+                if line and line.sock in ready:
+                    try:
+                        got = call_wire.read(rfile)
+                    except (OSError, ValueError) as e:
+                        self.note("틀을 못 읽었다", e)
+                        got = None
+                    if got is None:
+                        line.dead = True
+                        self.close(line)
+                        rfile.close()
+                        line.sock.close()
+                        line, since = None, time.monotonic()
+                    else:
+                        alive, since = self.job(line, *got), time.monotonic()
+                elif door in ready:
+                    sock = door.accept()[0]
+                    if line:                # 접속은 한 번에 하나
+                        Line(sock).send({"t": "bad", "why": "다른 통화가 쓰고 있어요"})
+                        sock.close()
+                    else:
+                        line, rfile = Line(sock), sock.makefile("rb", buffering=0)
+                        since = time.monotonic()
+            return 0
+        finally:
+            door.close()
+            try:
+                if os.stat(self.path).st_ino == inode:      # 그사이 다음 엔진이 새로 열었으면 그것은 남긴다
+                    os.unlink(self.path)
+            except OSError:
+                pass
+
+
+class Engine(Door):
+    def __init__(self, models, path, *, idle=IDLE, ears=Ears, mouth=Mouth):
+        super().__init__(path, idle)
+        self.ears, self.mouth = ears(models, self.fail), mouth(models, self.fail)
+
+    def start(self):
+        self.ears.start()
+        self.mouth.start()
+
     def job(self, line, head, data):
         """콘솔이 보낸 틀 하나. False 면 엔진을 끝낸다."""
         t = head.get("t")
         if t == "audio" and line.call:
             try:
-                self.ears.jobs.put((line, "audio", call_wire.packets(data)))
+                self.ears.jobs.put((line, "audio", (call_wire.packets(data), time.monotonic())))
             except ValueError as e:
                 note("소리 조각이 깨졌다", e)
         elif t == "cut" and line.call:
             self.ears.jobs.put((line, "cut", _num(head.get("since"), 0.0, 60.0, 10.0)))
+        elif t in ("fetch", "forget") and line.call:
+            us = head.get("u")
+            self.ears.jobs.put((line, t, [u for u in us if type(u) is int] if isinstance(us, list) else []))
         elif t == "say" and line.call:
             self.mouth.jobs.put((self.mouth.turn, line, "say", head))
         elif t == "hush":
@@ -572,62 +730,6 @@ class Engine:
         line.call = 0
         self.mouth.hush()
         self.ears.jobs.put((line, "close", None))
-
-    def serve(self):
-        door = self.listen()
-        if door is None:
-            note("이미 떠 있다")
-            return 0
-        inode = os.stat(self.path).st_ino
-        self.ears.start()
-        self.mouth.start()
-        line = rfile = None
-        since, alive = time.monotonic(), True
-        try:
-            while alive:
-                if line and line.call:
-                    since = time.monotonic()
-                left = since + self.idle - time.monotonic()
-                if left <= 0:
-                    note("통화가 없어 끝난다")
-                    return 0
-                ready = select.select([door, self.wake_r] + ([line.sock] if line else []), [], [], left)[0]
-                if self.broken:
-                    if not line and door in ready:
-                        line = Line(door.accept()[0])
-                    if line:
-                        line.send({"t": "bad", "why": self.broken})
-                    return 1
-                if door in ready:
-                    sock = door.accept()[0]
-                    if line:                # 접속은 한 번에 하나
-                        Line(sock).send({"t": "bad", "why": "다른 통화가 쓰고 있어요"})
-                        sock.close()
-                    else:
-                        line, rfile = Line(sock), sock.makefile("rb", buffering=0)
-                        since = time.monotonic()
-                elif line and line.sock in ready:
-                    try:
-                        got = call_wire.read(rfile)
-                    except (OSError, ValueError) as e:
-                        note("틀을 못 읽었다", e)
-                        got = None
-                    if got is None:
-                        line.dead = True
-                        self.close(line)
-                        rfile.close()
-                        line.sock.close()
-                        line, since = None, time.monotonic()
-                    else:
-                        alive = self.job(line, *got)
-            return 0
-        finally:
-            door.close()
-            try:
-                if os.stat(self.path).st_ino == inode:      # 그사이 다음 엔진이 새로 열었으면 그것은 남긴다
-                    os.unlink(self.path)
-            except OSError:
-                pass
 
 
 def main(argv=None):

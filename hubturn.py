@@ -124,6 +124,8 @@ class _Turn:
             raise Refused(f"새 관제소가 {old} 에 닿을 ssh 대상이 없거나 틀렸다: {ssh!r}")
         if twin := next((r["name"] for r in pcs.rows(conn) if r["ssh"] == ssh and r["name"] not in (old, new) and r["jobs"] == "session"), ""):
             raise Refused(f"{ssh} 는 이미 {twin} 의 ssh 대상이다")
+        if first and conn.execute("SELECT 1 FROM pc_link WHERE name=?", (old,)).fetchone():
+            raise Refused(f"{old} 은 「PC 에 붙기」에 더한 이름이다 — 그 줄을 지우고 다시 옮긴다")
         if not self.back:
             self.rows[new] = {k: b[k] for k in CELLS}
             if not first:

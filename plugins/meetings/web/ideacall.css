@@ -1,0 +1,86 @@
+/* 끝난 아이디어 통화의 쪽(`ideacall_page.py`, 이슈 #20896) — `thoughts.css` 뒤에 실린다. 값은 `specs/2027-01-01-idea-call-20896-mockups/src` 의
+   `call.css` 이고 색은 토큰만. 읽는 폭은 720 이다 */
+.ca-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.th.ca>.th-list{margin:0 0 12px}
+
+/* 데스크톱의 뒤로 — 폰은 머리의 뒤로 단추다 */
+.ca-back{display:inline-flex;align-items:center;gap:4px;min-height:32px;margin:0 0 4px -4px;padding:0 8px 0 0;border-radius:8px;color:var(--muted);text-decoration:none}
+.ca-back:hover{background:var(--surface-2);color:var(--text)}
+.ca-back>.msr{font-size:calc(20px * var(--uz, 1))}
+.ca-back:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* 맨 위 칸 — 정리하는 중, 못 함, 안 함 */
+.th .th-it.ca-top{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;padding:12px 16px;background:none}
+.ca-top>.msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.ca-top>div:not(.th-acts){flex:1 1 200px;min-width:0}
+.ca-top p{margin:0;line-height:1.5}
+.ca-top p+p{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.ca-top.bad>.msr,.ca-top.bad b{color:var(--warn)}
+.ca-top :is(.ca-who,.ca-who a){display:flex;flex-wrap:wrap;align-items:center;gap:0 8px}
+.ca-who>.msr{font-size:calc(16px * var(--uz, 1))}
+.ca-who a{min-height:24px}
+.ca-top>.th-acts{flex:none;align-self:center;flex-basis:auto;gap:4px;margin:0}
+.ca-top .th-lk{flex:none;align-self:center;padding:0 12px;border:1px solid var(--control-border);background:var(--surface);color:var(--text)}
+.ca-top .th-lk:hover{background:var(--surface-2)}
+
+/* 정리된 글 — 자르지 않는다 */
+.th .th-it.ca-nt{display:block;padding:12px 16px 16px;background:none}
+.ca-nt>*,.ca-do>*{max-width:720px}
+.ca-nt>header{display:flex;align-items:flex-start;gap:8px}
+.ca-nt .th-ti{flex:1;min-width:0;font-size:calc(16px * var(--uz, 1));font-weight:600}
+.ca-nt .th-en{flex:none;min-height:24px}
+.ca-nt .th-en>.th-lk{margin:-4px -8px -4px 0}
+.ca-nt .th-en>.th-is{margin:-4px 0}
+.ca-nt .th-tx{display:block;overflow:visible;color:var(--text)}
+.ca-nt :is(h3,h4,h5,h6),.ca-do h3{margin:16px 0 0;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.ca-nt .th-md>.md>:first-child{margin-top:8px}
+.ca-nt li,.ca-nt .th-md p,.ca-do li{margin-top:4px;line-height:1.6}
+.ca-do{padding:0 16px 16px}
+.ca-do ul{margin:4px 0 0;padding-left:20px}
+.th-it.ca-nt:has(+.ca-do.in){padding-bottom:0;border-bottom:0}
+.ca-nt:focus-visible,.ca-top:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* 이어 온 글 — 이 통화가 무엇에 이어 말한 것인가 */
+.ca-from{margin:0 0 8px;padding:0 16px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+.ca-from a{display:inline-flex;align-items:center;min-height:24px}
+
+/* 오간 말 */
+.ca-log{border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.ca-log>summary{display:flex;align-items:center;gap:4px;min-height:32px;padding:0 16px 0 12px;border-radius:8px;color:var(--muted);list-style:none;cursor:pointer}
+.ca-log>summary::-webkit-details-marker{display:none}
+.ca-log>summary>.msr{font-size:calc(20px * var(--uz, 1))}
+.ca-log[open]>summary>.msr{transform:rotate(90deg)}
+.ca-log>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ca-talk{display:grid;gap:12px;padding:12px 16px;border-top:1px solid var(--border)}
+.ca-talk p{margin:0;line-height:1.5}
+.ca-talk>.me{justify-self:end;max-width:min(88%,560px);padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--accent) 10%,var(--surface))}
+.ca-talk>.you{display:grid;grid-template-columns:20px minmax(0,1fr);gap:8px;max-width:720px}
+.ca-talk>.you>.msr{font-size:calc(20px * var(--uz, 1));color:var(--accent)}
+:root[data-scheme=dark] .ca-talk>.me{background:color-mix(in srgb,var(--accent) 18%,var(--surface))}
+
+.ca-acts{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px;margin-top:8px;padding:0 8px}
+.ca-acts>form{margin:0 0 0 auto}
+.ca-bot{display:none}
+.th.ca>.th-bar>:not(.th-err,.th-stop){display:none}      /* 고르는 것이 없다 — 못 한 까닭과 닫기만 선다 */
+.th.ca>.th-bar{grid-template-columns:minmax(0,1fr) auto}
+.th.ca>.th-bar>.th-err{grid-area:1/1;align-self:center}
+.th.ca>.th-bar>.th-stop{grid-area:1/2}
+
+@media (max-width:1179px) and (pointer:coarse){
+  .th .th-it.ca-top,.ca-talk{padding:12px}
+  .th .th-it.ca-nt{padding:12px}
+  .ca-do{padding:0 12px 12px}
+  .ca-who a{min-height:44px;margin-block:-8px}
+  .ca-nt .th-en{display:flex}
+  .ca-nt .th-en>.th-lk{margin:-10px -8px -10px 0}
+  .ca-nt .th-en>.th-is{margin:-10px 0}
+  .ca-nt .th-en>.ca-one{display:none}
+  .ca-log>summary{min-height:44px;padding:0 12px 0 8px}
+  .ca-acts:has(>[data-do=talk]){column-gap:0;padding:0 4px}      /* 「이 아이디어로 통화하기」가 서도 320 에서 한 줄(정리 전) */
+  .ca-acts:has(>[data-do=talk]) .th-lk{padding:0 4px}
+  .ca-back{display:none}
+  .th.ca.one{padding-bottom:calc(76px + var(--sab))}
+  .ca-bot{position:fixed;left:0;right:0;bottom:0;z-index:19;display:block;padding:8px 12px calc(12px + var(--sab));border-top:1px solid var(--border);background:var(--surface)}
+  .ca-bot>.btn{width:100%;min-height:56px;border-radius:28px;font-size:calc(16px * var(--uz, 1));font-weight:600}
+  body:has(.th.ca) :is(.fab,.secbtn),body:has(.th.ca)>nav{display:none}
+}

@@ -78,11 +78,13 @@ def dump(c):
 # ── 칸의 표 ─────────────────────────────────────────────────────────────────
 
 def test_PC_이름이_드는_칸은_모두_표에_있다(db):
-    """새 칸을 더하고 `tracker.PC_CELLS` 에 안 적으면 관제소를 옮길 때 그 칸만 옛 뜻으로 남는다."""
+    """새 칸을 더하고 `tracker.PC_CELLS` 에 안 적으면 관제소를 옮길 때 그 칸만 옛 뜻으로 남는다.
+    정수 칸은 이름이 들 수 없어 안 본다 — `glance_phone.pc` 는 그 폰이 PC 부하를 보이나(0·1)다(이슈 #20895)."""
     for f in (v for k, v in vars(teamschema).items() if k.startswith("ensure_")):         # 팀에 들 때 서는 표도 본다
         f(db)
     named = re.compile(r"pc|\w+_pc|pc_\w+|home|\w+_home|moved_to")
-    have = {(t, r["name"]) for t in got(db, "SELECT name FROM sqlite_master WHERE type='table'") for r in db.execute(f'PRAGMA table_info("{t}")') if named.fullmatch(r["name"])}
+    have = {(t, r["name"]) for t in got(db, "SELECT name FROM sqlite_master WHERE type='table'") for r in db.execute(f'PRAGMA table_info("{t}")')
+            if named.fullmatch(r["name"]) and "INT" not in r["type"].upper()}
     assert have == set(tracker.PC_CELLS)
 
 
@@ -275,6 +277,16 @@ def test_관제소의_행이_없으면_심고_돌아오면_걷는다(conn):
     assert dump(conn) == before
 
 
+def test_손으로_더한_PC_와_같은_이름이면_안_심는다(conn):
+    conn.execute("DELETE FROM pc WHERE name='tw'")
+    put(conn, "pc_link", name="tw", kind="linux", host="h", port=22, user="", memo="", rank=1, created=T1, updated=T1)
+    conn.commit()
+    before = dump(conn)
+    with pytest.raises(hubturn.Refused, match="PC 에 붙기"):
+        go(conn)
+    assert dump(conn) == before
+
+
 def test_사본_PC_가_새_관제소면_옛_관제소로_바뀐다(conn):
     setting(conn, "copy.pc", "w1")
     assert go(conn)["copy_pc"] == "tw" and tracker.setting_get(conn, "copy.pc") == "tw"
@@ -463,6 +475,7 @@ def fill(c):
         for kind, st in (("launch", "uncertain"), ("resume", "done"), ("chat", "uncertain")):
             job(c, kind, st, {"pc": name, "ask": f"a{i}"} if name else {"display": f"d{i}"}, result={"pc": name} if name and st == "done" else "{}")
         wait(c, i, **({"pc": name} if name else {}))
+        put(c, "term_log", pc=name, opened=T0)
     put(c, "pc_move", pc="w2", issue_id=99, done_at=T1, more='{"first": true, "src": "w2"}')
     put(c, "issue_session", issue_id=99, tmux="t", pc="w2", moved_at=T1)
     repo(c, "pc:w1", "r1", "/srv/r1", manifest_text="w1")
@@ -482,7 +495,10 @@ def test_갔다가_돌아오면_처음과_같다(conn):
     before = dump(conn)
     go(conn, seats=7)
     there = dump(conn)
-    assert {t for t in before if before[t] != there[t]} >= {t for t, _c in tracker.PC_CELLS}
+    # 이름으로만 적는 표(`term_log` — 터미널 연 기록, 이슈 #20898)는 붙은 PC 의 이름 그대로라 옮겨도 안 바뀐다
+    turned = {t for (t, _c), v in tracker.PC_CELLS.items() if v != "name"}
+    assert {t for t in before if before[t] != there[t]} >= turned
+    assert before["term_log"] == there["term_log"]
     assert json.loads(tracker.setting_get(conn, hubturn.KEPT))["to"] == "w1"
     out = go(conn, "w1", "tw", ssh_old="", sessions=None)
     now = dump(conn)

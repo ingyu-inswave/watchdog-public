@@ -80,7 +80,7 @@ def test_the_conversation_stands_on_both_numbers(conn, moved, side):
     h = _flow(conn, moved[side])
     for text in (FIRST, "고쳤다.", MINE, "올렸다."):
         assert text in h, text
-    assert talkview.SHARED_BTN not in h and h.count(MINE) == 1
+    assert talkview.SHARED_BTN not in h and h[h.index('class="sc-log"'):h.index('class="tk-pairx"')].count(MINE) == 1
     assert 'data-k="m:first"' in h and 'data-k="m:c0000000a"' in h
     assert f"/issues/{old}/file/{fid}" in h and f"/issues/{new}/file/{fid}" not in h        # 파일은 옛 번호에 있다
 

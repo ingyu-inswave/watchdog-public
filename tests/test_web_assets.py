@@ -34,6 +34,8 @@ MOVED = ("SUBMIT_GUARD_JS", "SCROLL_KEEP_JS", "FRAG_JS", "CODE_JS",
 # 스타일 — 이름이 `_JS` 꼴이 아니라 파일 이름을 따로 적는다(#738).
 STYLES = {"CSS": "shell.css",
           "GRAPHKIT_CSS": "graphkit.css",       # 이슈 #20806 — 이슈 그림 화면들의 바탕(그 화면만 싣는 따로 자산)
+          "TERMOPEN_CSS": "termopen.css",       # 이슈 #20898 — 현황 PC 탭의 여는 자리(켜져 있을 때만)
+          "TERM_CSS": "term.css",               # 이슈 #20898 — PC 붙기의 터미널 화면(그 화면만 싣는 따로 자산)
           "CALL_CSS": "call.css",               # 이슈 #20871 — 대화 면의 통화(지난 통화가 있거나 걸 수 있을 때만)
           "STUCK_CSS": "stuck.css",             # 이슈 #20795 — 「막힌 이슈」(그 화면만 싣는다)
           "AROUND_CSS": "around.css",           # 이슈 #20806 — 「이슈 둘레」(그 화면만 싣는 따로 자산)
@@ -85,6 +87,7 @@ STYLES = {"CSS": "shell.css",
           "SKYLINE_CSS": "skyline.css",         # 이슈 #20328 판 2 — 이슈 스카이라인(skyline_page.render_page 가 인라인)
           "PCSET_CSS": "pcset.css",             # 이슈 #20228 — 설정 「PC」 카드(settings_page.render_page 가 인라인)
           "DOORCARD_CSS": "doorcard.css",       # 이슈 #20757 — 설정 「등록한 기기」 카드(인라인)
+          "TERMSET_CSS": "termset.css",         # 이슈 #20898 — 설정 「PC 에 붙기」 카드(인라인)
           "MYLINKS_CSS": "mylinks.css",      # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드(인라인)
           "SECRETARY_CSS": "secretary.css",     # 이슈 #20111 판 3 — 조수 머리 단추 표지·대화 고르기(셸 CSS 자산 뒤에 붙는다)
           "SECWIN_CSS": "secwin.css",           # 이슈 #20243 판 2 — 조수 창(셸 CSS 자산에 조수 CSS 뒤로 붙는다)
@@ -122,6 +125,7 @@ ADDED = (
     "ISSUEWIN_JS",       # 이슈 #20445 판 1 — 이슈 창·따로 창·폰 넘김 자리(따로 자산)
     "MYLINKS_JS",        # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드
     "DOORCARD_JS",       # 이슈 #20757 — 설정 「등록한 기기」 카드의 「코드 받기」(문이 설 수 있는 관제소의 settings_page 가 인라인)
+    "TERMSET_JS",        # 이슈 #20898 — 설정 「PC 에 붙기」 카드(settings_page 가 인라인)
     "APPTEST_JS",        # 이슈 #20775 — 설정 「폰 앱」 카드의 「시험 알림」(settings_page 가 인라인)
     "APPQR_JS",          # 이슈 #20594 판 2 — 설정 「폰 앱」 카드의 「폰 잇기」(QR 받기·60초 바꾸기·이은 폰 알아보기, settings_page 가 인라인)
     "WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
@@ -143,6 +147,9 @@ ADDED = (
          "SCREENSEND_JS",       # 이슈 #20110 — 화면 보내기 창(wdScreenSend, 굽기와 한 자산)
          "DESKSET_JS",          # 이슈 #20433 — 설정 화면 「데스크톱 창」 카드(settings_page 가 인라인)
          "POPOUT_JS",           # 이슈 #20297 — 따로 창 열기·다시 붙이기(wdPopout)
+         "TERMWIRE_JS",         # 이슈 #20898 — PC 붙기의 브라우저 쪽 암호(wdTermWire)
+         "TERMOPEN_JS",         # 이슈 #20898 — 터미널과 원격 데스크톱을 여는 길(셸 묶음)
+         "TERM_JS",             # 이슈 #20898 — PC 붙기의 터미널 화면(그 화면만 싣는 따로 자산)
          "DELEGATE_JS",         # 이슈 #1228 — 맡길 거리 맡기기·확인 줄·폰 줄 메뉴
          "DECIDE_JS",           # 이슈 #1326 — 결정 바로 답하기(모두 제안대로 유예·되돌리기·beacon)
          "IDACTS_JS",           # 이슈 #20111 판 4 — 이슈 상세 「이 화면」 칸(지금 할 일 따라가기·고정 되돌리기)
@@ -196,6 +203,7 @@ ADDED = (
          "TALKBODY_JS",         # 이슈 #20420 — 대화 면 본문 팝업·머리 ⋮ 칸 창 API(폰 단계 껍데기가 부른다)
          "TALKRELAY_JS",        # 이슈 #20300 — 새 세션으로 넘어가기(확인 칸·미리 보기·넘기기 POST·강제 이음매 인계문)
          "TALKMINE_JS",         # 이슈 #20071 — 대화 면 내 글 오가기(순수 판단·오가기 줄·가리킴·넓은 창 단추)
+         "TALKPAIR_JS",         # 이슈 #20883 — 대화 면 흐름 끝의 내 글과 답(세우기·펴기·본 것)
          "TALKSCHED_JS",        # 이슈 #20289 — 대화 면 「보내는 때」 메뉴·예약·임시저장
          "TALKREC_JS",          # 이슈 #20347 — 음성 메시지 녹음·기기 보관·올리기·말풍선 조작
          "TALKVOICE_JS",        # 이슈 #20349 — 음성 대화(고리·들려주기·모드 줄)
@@ -241,11 +249,13 @@ ADDED = (
          "SECRETGATE_JS",       # 이슈 #20765 — 비밀값으로 보여 막힌 사람이 보는 알림과 되보내기(셸 번들 앞쪽 — 셸 문서와 폰 「공유」는 따로 싣는다)
          "BACKLAYER_JS",        # 이슈 #20682 — 뜬 것이 쌓는 기록 한 칸 `wdBack`(셸 번들 FAB_JS 앞)
          "TALKCALL_JS",  # 이슈 #20871 — 대화 면의 통화 줄과 지난 통화 펴기
-         "CALLAUDIO_JS", "CALL_JS",  # 이슈 #20871 — 통화의 마이크와 소리, 통화를 쥐는 맨 위 문서(통화가 깔린 관제소에만 싣는 자산 하나)
+         "CALLAUDIO_JS", "CALL_JS", "CALLDIAL_JS",  # 이슈 #20871 — 통화의 마이크와 소리, 통화를 쥐는 맨 위 문서(통화가 깔린 관제소에만 싣는 자산 하나)
+         "CALLWAIT_JS",  # 이슈 #20871 — 맡긴 일을 기다리는 동안의 낱말과 대기음의 때(통화 스크립트 자산의 맨 앞)
          "CALLBAR_JS",  # 이슈 #20871 — 통화 띠와 상태 칸(통화 스크립트 자산에 이어 붙는다)
          "APPBRIDGE_JS",  # 이슈 #20594 — 관제소 앱 다리(셸 번들 — 셸 문서 둘은 따로 싣는다, 앱이 아니면 아무것도 안 만든다)
          "NOTEOVER_JS", "NOTEBACK_JS",  # 이슈 #20043 — 알림 판·「보던 화면으로」
          "ENTERED_JS",          # 이슈 #20145 — 이슈 목록에서 들어온 직후의 둘째 누름 막기(머리 자산 둘의 끝)
+         "PHOTOSEND_JS",        # 이슈 #20792 — 사진을 줄여 한 장씩 올리기(쓰는 화면만 싣는 따로 자산)
          "PINSORT_JS",          # 이슈 #20011 — 차례별 보기 고정 구획 정렬 손잡이(끌기 → /issues/pin-order)
          "MINEMEMO_JS",         # 이슈 #20152 판 1 — 「내가 할 일」 메모 펴기·쓰기(작업 5가 채운다)
          "MINEDRAG_JS",         # 이슈 #20152 판 1 — 「내가 할 일」 가로 보기·끌어 옮기기(작업 6이 채운다)

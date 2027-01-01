@@ -41,6 +41,9 @@ code{font:0.88em/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,"D2Coding",monos
   background:var(--code);padding:1px 5px;border-radius:5px}
 code.ui{font-family:inherit;font-weight:600;font-size:0.9em;line-height:1.5;background:var(--soft);
   border:1px solid var(--line);border-radius:6px;padding:0 6px;white-space:nowrap}
+/* long on-screen sentences fold on phones; short names stay in one piece (tests/test_guides.py).
+   The border stays open at the fold so the two lines read as one name, not two. */
+@media (max-width:640px){code.ui[data-long]{white-space:normal}}
 .lede{font-size:1.08rem}
 .meta{color:var(--muted);font-size:0.92rem}
 

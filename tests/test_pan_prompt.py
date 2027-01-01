@@ -72,19 +72,20 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # 그 줄을 빼고 근거 말을 되돌리면 앞 값과 같다.
 # #20836 이 「사람 글 번호」 절에 `issue-said` 줄을 더해 그 절이 실리는 여덟 값(`fragment`·`plan`·`probe`·`design` 밖 전부)을 다시 쟀다 —
 # 그 줄을 빼면 앞 값과 같다.
+# #20883 이 같은 절에 답을 끝 글 첫 문단에 적으라는 줄을 더해 그 여덟 값을 또 다시 쟀다 — 그 줄을 빼면 앞 값과 같다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "4bc17ed09550d7e0"),
-    "scope": ({"scope": "- 안: x"}, "e30023ae4c25309e"),
-    "next_pan": ({"next_pan": 8}, "fdb75ac6311f5b95"),
+    "plain": ({}, "7c3fb84f5a04d745"),
+    "scope": ({"scope": "- 안: x"}, "2c965013e900cec6"),
+    "next_pan": ({"next_pan": 8}, "7698b4aa7c783788"),
     "fragment": ({"fragment_of": 900}, "c1fff20da6aa3af7"),
     "plan": ({"perm_mode": "plan"}, "1086bcd9c11a2d74"),
     "probe": ({"mode": "probe"}, "4652a32f17348570"),
     "design": ({"mode": "design"}, "573d948d4cbaf6dd"),
-    "spawned": ({"spawned": True}, "80529fe8d894cd73"),
-    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "11717d691a475b2d"),
-    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "f32925eb64540ec1"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "ef2bba8fc9a6fd6c"),
-    "auto_next": ({"auto_next": True}, "4bc17ed09550d7e0"),
+    "spawned": ({"spawned": True}, "23613baba357675d"),
+    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "6d8dfd7a911e9cb9"),
+    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "b4a195029223a879"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "379d9919b5a98c0b"),
+    "auto_next": ({"auto_next": True}, "7c3fb84f5a04d745"),
 }
 
 

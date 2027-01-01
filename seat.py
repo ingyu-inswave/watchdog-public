@@ -878,10 +878,22 @@ def quiet(_ask):
         _write("quiet", book)
     import pclink
     _halt(book["units"])
+    _shut_shells()
     if why := pclink.down():
         raise Failed(f"문이나 다리를 못 걷었다 — {why}")
     _nobody(_state("tracker.db"))
     return {"on": book["on"]}
+
+
+def _shut_shells():
+    """관제소가 연 터미널 셸의 지킴이를 멈춘다(이슈 #20898) — 새 자리의 관제소는 이 PC 의 셸을 보지도 닫지도 못한다. 콘솔이 멈춘 뒤라 새로 뜨지 않는다.
+    못 멈춰도 넘기기는 간다 — 셸은 제 시한에 닫힌다."""
+    try:
+        import termdoor
+        for name in termdoor.units():
+            _systemctl(["stop", name])
+    except Exception as e:          # noqa: BLE001
+        print(f"seat: 터미널 셸을 못 닫았다 — {e.__class__.__name__}: {e}", file=sys.stderr)
 
 
 def _wake(book):

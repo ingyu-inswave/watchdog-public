@@ -28,8 +28,8 @@ class Fake:
     def available(self):
         return True
 
-    def start(self, iid, who, device, take=False, mic=None):
-        self.calls.append(("start", iid, who, device, take))
+    def start(self, iid, who, device, take=False, mic=None, **more):
+        self.calls.append(("start", iid, who, device, take, *more.items()))
         if iid == 9:
             return {"error": "busy", "why": "다른 기기에서 통화 중", "other": {"device": "폰", "iid": 1, "secs": 3}}
         return {"call": CID}
@@ -155,10 +155,48 @@ def test_start_passes_who_device_and_take(live, fake, monkeypatch):
         assert _req(lc, "POST", "/call/start", bad)[0] == 400
 
 
+def test_an_idea_call_needs_no_issue(live, fake, monkeypatch):
+    lc, _ = live
+    monkeypatch.setattr(console.auth, "acting_user", lambda: 3)
+    for body in ({"idea": True, "device": "폰"}, {"idea": True, "iid": 12, "device": "폰"}):       # 번호를 함께 보내도 안 본다
+        assert _req(lc, "POST", "/call/start", json.dumps(body).encode())[0] == 200
+        assert fake.calls[-1] == ("start", 0, 3, "폰", False, ("idea", True))
+    assert _req(lc, "POST", "/call/start", b'{"idea": 1}')[0] == 400            # 참이라고 적은 것만
+    fake.start = lambda *a, **k: {"error": "noidea", "why": "꺼져 있어요"}
+    assert _req(lc, "POST", "/call/start", b'{"idea": true}') == (409, {"error": "noidea", "why": "꺼져 있어요"})
+    for name, more in (("ask", {"seq": 4}), ("back", {}), ("leaving", {}), ("end", {"why": "net"})):
+        assert _req(lc, "POST", f"/call/act/{CID}", json.dumps({"name": name, **more}).encode())[0] == 200
+        assert fake.calls[-1] == ("act", CID, name, more)
+    fake.now = lambda: {"call": CID, "iid": 0, "idea": True, "device": "폰", "secs": 4, "state": "quiet"}
+    assert _req(lc, "GET", "/call/now") == (200, fake.now())                   # 0번 이슈가 조수인지 묻지 않는다
+
+
+def test_an_idea_call_may_go_on_from_something(live, fake):
+    """`from` 은 꼴만 잰다 — 무엇인지는 제공자가 푼다. 이슈 통화에는 안 넘긴다."""
+    lc, _ = live
+    for ref in ("a" * 32, "u-20270101-120000-ab-0123456789"):
+        assert _req(lc, "POST", "/call/start", json.dumps({"idea": True, "from": ref}).encode())[0] == 200
+        assert fake.calls[-1][-2:] == (("idea", True), ("seed", ref))
+    for none in ("", None):
+        assert _req(lc, "POST", "/call/start", json.dumps({"idea": True, "from": none}).encode())[0] == 200
+        assert fake.calls[-1][-1] == ("idea", True)
+    n = len(fake.calls)
+    for bad in ("../x", "가", "a" * 101, 7, ["a"], "a\n"):
+        assert _req(lc, "POST", "/call/start", json.dumps({"idea": True, "from": bad}).encode())[0] == 400, bad
+    assert len(fake.calls) == n
+    assert _req(lc, "POST", "/call/start", json.dumps({"iid": 12, "from": "a" * 32}).encode())[0] == 200
+    assert fake.calls[-1] == ("start", 12, None, "", False)
+    fake.start = lambda *a, **k: {"error": "seed", "why": "정리하는 중이다"}
+    assert _req(lc, "POST", "/call/start", b'{"idea": true, "from": "abc"}') == (409, {"error": "seed", "why": "정리하는 중이다"})
+
+
 def test_act_and_now(live, fake):
     lc, _ = live
     assert _req(lc, "POST", f"/call/act/{CID}", b'{"name":"heard","line":4,"i":1}') == (200, {"ok": True, "why": ""})
     assert fake.calls == [("act", CID, "heard", {"line": 4, "i": 1})]
+    for name in ("give", "edit", "shut", "write"):          # 맡기기와 고치는 판
+        assert _req(lc, "POST", f"/call/act/{CID}", json.dumps({"name": name, "line": 4}).encode())[0] == 200
+        assert fake.calls[-1] == ("act", CID, name, {"line": 4})
     assert _req(lc, "POST", f"/call/act/{CID}", b'{"name":"rm"}')[0] == 400
     assert _req(lc, "GET", "/call/now") == (200, fake.now())
     fake.now = lambda: None

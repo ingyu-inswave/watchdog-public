@@ -33,6 +33,8 @@
          mkMin:8,mkStep:8,
          /* 여기서 묻기(이슈 #20628 시안 11절) — 고르기 멎음(ms), 고른 말과 단추 사이(터치 px), 늦음 알림·닫은 뒤 말 표시(ms), 튕겨 닫기(px/ms) */
          askSettle:250,askGap:36,askLate:4000,askMark:1500,askFling:0.28,
+         /* 사진 올리기(이슈 #20792, web/photosend.js) — 다시 부르기까지의 쉼(차례대로 두 번), 한 장과 그 밖의 부름을 기다리는 시한(ms) */
+         sendAgain:[800,2500],sendShot:180000,sendPut:60000,
          /* 진행 중 줄의 새 출력(이슈 #20699) — 세어 올리기, 「+N」 조각, 막대 솟기(ms)와 그 곡선 */
          tkCount:1200,tkPlus:2600,tkBar:600,tkEase:[0.05,0.7,0.1,1],
          /* ＋ 단추 부하(이슈 #20679 설계 8절) — 숨 횟수·한 번(ms)·다시 쉬기까지 넘지 않은 시간(ms), 내려온 뒤 붙드는 시간, 값이 바뀌는 시간(ms) */
@@ -42,6 +44,9 @@
          gkMove:300,gkMouse:3,gkDbl:300,gkDblNear:28,gkFling:325,gkFlingMin:0.08,gkFlingMax:4,gkEdge:0.35,gkZoomEdge:0.3,gkGlide:55,gkBusy:250,
          /* 대화 마이크를 누르고 있기(이슈 #20870, `web/talkrec.js`) — 누르는 꼴이 서기까지(ms), 왼쪽으로 밀어 취소, 위로 밀어 잠금(px) */
          micShow:200,micOut:80,micLock:70,
+         /* 흐름 끝의 내 글과 답(이슈 #20883, `web/talkpair.js`) — 본 것으로 치는 시간(ms), 도착 자리 위 여백, 편 카드의 위 여백(px), 카드를 안 세우는 「답 뒤에 쌓인
+            높이」와 답으로 바로 가는 「내 글 높이」(둘 다 흐름 높이의 비율) */
+         pairSeen:3000,pairLand:16,pairTop:8,pairNear:0.5,pairTall:0.4,
          spring:{stiffness:420,ratio:0.92,restDelta:0.5,restSpeed:4},sheet:{stiffness:380,ratio:0.92},pop:{stiffness:520,damping:30}};
   var EASE='cubic-bezier(0.2,0,0,1)';
   /* 진행(0~1)을 되감는 스프링의 멈춤 문턱 — `K.spring` 의 0.5·4 는 px 눈금이라 0~1 값에는 첫 프레임에 멈춘다 */

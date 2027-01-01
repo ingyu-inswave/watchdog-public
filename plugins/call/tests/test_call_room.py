@@ -12,6 +12,8 @@ import pytest
 _PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _PLUGIN)
 sys.path.insert(0, os.path.dirname(os.path.dirname(_PLUGIN)))    # 핵심
+import call_brain  # noqa: E402
+import call_mean  # noqa: E402
 import call_room  # noqa: E402
 
 
@@ -39,12 +41,14 @@ class Lanes:
 
 
 class Fake:
-    """부른 것을 `did` 에 적는 대역 하나로 엔진·앞 담당·기록·살피기를 겸한다."""
+    """부른 것을 `did` 에 적는 대역 하나로 엔진·앞 담당·기록·살피기·다시 듣기·판정자를 겸한다."""
 
     def __init__(self):
         self.did, self.asks, self.rows, self.polls = [], [], {}, []
         self.on, self.secs, self.auto, self.t = None, 1.0, True, 1000.0
         self.reply = {"state": "sent", "mid": "m1", "why": ""}
+        self.wait = {"k": "work", "what": "파일을 읽는 중", "still": False}      # 맡긴 일을 기다리는 지금
+        self.ears, self.judges, self.sound, self.gives = [], [], b"pcm", []
 
     def clock(self):
         return self.t
@@ -63,8 +67,8 @@ class Fake:
         self.did.append(("hush",))
 
     # 앞 담당
-    def ask(self, sheet, q, on_s, on_d):
-        self.asks.append((q, on_s, on_d, sheet))
+    def ask(self, sheet, q, on_s, on_d, on_l=None):
+        self.asks.append((q, on_s, on_d, sheet, on_l))
         return len(self.asks)
 
     def drop(self, n):
@@ -78,20 +82,43 @@ class Fake:
     def set(self, no, **cells):
         self.rows[no].update(cells)
 
-    def hand(self, text):
+    def hand(self, text, lines, swap):
         self.did.append(("hand", text))
+        self.gives.append((text, lines, swap))
         return self.reply
 
+    # 다시 듣기
+    def fetch(self, us):
+        self.did.append(("fetch", tuple(us)))
+        if self.sound is not None:
+            self.on({"t": "pcm", "u": list(us)}, self.sound)
+
+    def forget(self, us):
+        self.did.append(("forget", tuple(us)))
+
+    def hear(self, key, pcm, hint, on_text):
+        self.did.append(("again", hint))
+        self.ears.append((key, on_text))
+
+    def warm(self):
+        self.did.append(("warm",))
+
+    def compare(self, rows, exact, on_done, fast="", before=()):
+        self.judges.append((rows, exact, on_done))
+        self.asked = (fast, list(before))
+
     # 살피기
-    def sheet(self, lines, name="", missed=0):
-        self.told = (name, missed)
+    def sheet(self, lines, name="", missed=0, pending=(), wait=""):
+        self.noted = wait
+        self.told, self.pending = (name, missed), pending
         return json.dumps(lines, ensure_ascii=False)
 
     def cut(self, since):
         self.did.append(("cut", since))
 
-    def poll(self):
-        return self.polls.pop(0) if self.polls else {}
+    def poll(self, mids=()):
+        self.open = list(mids)
+        return {**({"wait": self.wait} if mids else {}), **(self.polls.pop(0) if self.polls else {})}
 
     def shut(self):
         self.did.append(("shut",))
@@ -100,7 +127,7 @@ class Fake:
 class Engine:
     def __init__(self, f):
         self.f = f
-        self.audio, self.say, self.hush, self.cut = f.audio, f.say, f.hush, f.cut
+        self.audio, self.say, self.hush, self.cut, self.fetch, self.forget = f.audio, f.say, f.hush, f.cut, f.fetch, f.forget
 
     def open(self, opts, on):
         self.f.did.append(("open", opts))
@@ -118,6 +145,16 @@ class Brain:
         self.f.did.append(("brain-close",))
 
 
+class Again:
+    """다시 듣기와 판정자의 손잡이."""
+
+    def __init__(self, f, name):
+        self.f, self.name, self.warm, self.hear, self.compare = f, name, f.warm, f.hear, f.compare
+
+    def close(self):
+        self.f.did.append((self.name,))
+
+
 class Store:
     def __init__(self, f):
         self.f, self.add, self.set, self.shut = f, f.add, f.set, f.shut
@@ -132,11 +169,16 @@ class Store:
 class Call:
     """방 하나와 그것을 모는 손."""
 
-    def __init__(self, ready=True, run=False, trace=None, **settings):
+    def __init__(self, ready=True, run=False, trace=None, again=False, hint=False, **settings):
         self.f, self.lanes, self.ends, self.alive = Fake(), Lanes(), [], True
-        s = {"call.idle": "5", "talk.hold_s": "5", "call.pause": "0.9", "call.voice": "F1", **settings}
+        self.u, self.log = 0, []
+        s = {"call.hold_say": "off", "call.idle": "5", "talk.hold_s": "5", "call.pause": "0.9", "call.voice": "F1", **settings}
         self.r = call_room.Room(7, "", "폰", engine=Engine(self.f), brain=Brain(self.f), store=Store(self.f), hand=self.f.hand, watch=self.f,
-                                clock=self.f.clock, settings=s, on_end=self.ends.append, lanes=self.lanes, trace=trace, run=run)
+                                clock=self.f.clock, settings=s, on_end=self.ends.append, lanes=self.lanes, trace=trace, run=run, title="통화 화면",
+                                again=Again(self.f, "again-close") if again else None, judge=Again(self.f, "judge-close") if again else None)
+        self.r.hinted = not hint                 # 첫 맡기기의 안내 한 문장은 그것을 재는 시험만 켠다
+        emit = self.r._emit
+        self.r._emit = lambda t, **cells: (self.log.append({"t": t, **cells}), emit(t, **cells))
         self.r._post("link", self.r.cid, 1)
         self.r.pump()
         if ready:
@@ -150,21 +192,66 @@ class Call:
         self.f.on({"t": t, **cells}, b"")
         self.r.pump()
 
-    def talk(self, *said, hand=False, err="", n=-1, done=True):
-        """앞 담당이 답한다."""
+    def talk(self, *said, hand=False, err="", n=-1, done=True, mean=None, lost=False):
+        """앞 담당이 답한다. `mean` 은 뜻 줄의 글이나 `(글, 표지)` 다. 넘기는 답에 안 주면 들린 글이 곧 뜻이다."""
         for s in said:
             self.f.asks[n][1](0, 0, s)
         if done:
-            self.f.asks[n][2](0, hand, err)
+            rows = mean if mean is not None else [self.f.asks[n][0]] if hand else []
+            self.f.asks[n][2](0, hand, err, call_mean.Mean([dict(zip("tk", (r, "") if isinstance(r, str) else r)) for r in rows], lost))
         self.r.pump()
 
-    def hear(self, text, early=True):
+    def look(self, name="issues", n=-1):
+        """앞 담당이 도구를 부른다."""
+        self.f.asks[n][4](0, name)
+        self.r.pump()
+
+    def exact(self, text, n=-1):
+        """정확한 글이 온다."""
+        key, on = self.f.ears[n]
+        on(key, text)
+        self.r.pump()
+
+    def judged(self, kind, *rows, n=-1):
+        self.f.judges[n][2](kind, list(rows))
+        self.r.pump()
+
+    @property
+    def p(self):
+        return self.r.desk.pend
+
+    def turns(self, line=None):
+        """내려보낸 말풍선의 상태들(되풀이는 하나로). `line` 을 안 주면 마지막 말풍선이다."""
+        rows = [i for i in self.log if i["t"] == "turn"]
+        line = line or rows[-1]["line"]
+        out = []
+        for i in rows:
+            if i["line"] == line and (not out or out[-1] != i["s"]):
+                out.append(i["s"])
+        return out
+
+    def now(self, line=None):
+        """그 말풍선의 지금."""
+        return [i for i in self.log if i["t"] == "turn" and (line is None or i["line"] == line)][-1]
+
+    def bubbles(self):
+        """화면에 선 말풍선들의 상태, 차례대로 — 화면처럼 `lines` 의 앞 줄은 걷는다."""
+        got = {}
+        for i in self.log:
+            if i["t"] == "turn":
+                for ln in i["lines"]:
+                    got.pop(ln, None)
+                got[i["line"]] = i
+        return [got[k]["s"] for k in sorted(got)]
+
+    def hear(self, text, early=True, alt=""):
+        self.u += 1
         self.ev("voice", on=True)
         self.ev("part", text=text)
         if early:
-            self.ev("early", text=text)
+            self.ev("early", text=text, u=self.u, alt=alt)
         self.ev("voice", on=False)
-        self.ev("end", text=text)
+        self.ev("end", text=text, u=self.u, alt=alt)
 
     def pass_(self, secs, step=0.5):
         end = self.f.t + secs
@@ -300,12 +387,13 @@ def test_talking_on_before_the_answer_joins_both():
 def held(**settings):
     c = Call(**settings)
     c.hear("시험 한 번 더 돌려 줘")
-    c.talk("네, 전할게요.", hand=True)
+    c.talk("네, 할게요.", hand=True)
     return c
 
 
-def hands(c):
-    return [i["s"] for i in c.out("hand")]
+def no(c, s="hold"):
+    """그 상태였던 첫 말풍선의 번호."""
+    return next(i["line"] for i in c.log if i["t"] == "turn" and i["s"] == s)
 
 
 def mine(c):
@@ -314,15 +402,15 @@ def mine(c):
 
 def test_hand_goes_hold_seconds_after_the_last_heard():
     c = held()
-    first = c.out("hand")[0]
-    assert first["s"] == "hold" and first["due_ms"] == 6000      # 소리 1초 + 5초
+    assert c.now()["s"] == "hold" and c.now()["due_ms"] is None      # 되짚는 중이다. 아직 안 센다
     line = c.out("say")[-1]["line"]
     c.f.t += 1.0
     assert c.act("heard", line=line, i=0) == {"ok": True, "why": ""}
+    assert c.now()["due_ms"] == 5000
     c.pass_(4.9, 0.1)
     assert not c.did("hand")
     c.pass_(0.2, 0.1)
-    assert c.did("hand") == ["시험 한 번 더 돌려 줘"] and hands(c) == ["hold", "hold", "sent"]
+    assert c.did("hand") == ["시험 한 번 더 돌려 줘"] and c.turns() == ["hear", "catch", "hold", "sent"] and c.now()["mid"] == "m1"
     assert c.out("count")[-1]["n_hand"] == 1 and c.f.rows[2]["hand"] == "sent" and c.f.rows[2]["mid"] == "m1"
 
 
@@ -342,11 +430,11 @@ def test_cancel_withdraws_without_asking_the_brain(how):
     if how == "말":
         c.hear("아니야 취소해")
     else:
-        assert c.act("drop", line=c.out("hand")[0]["line"])["ok"]
+        assert c.act("drop", line=no(c))["ok"]
     c.pass_(20)
-    assert hands(c)[-1] == "dropped" and not c.did("hand") and len(c.f.asks) == n and c.said()[-1] == "네, 취소했어요."
+    assert c.turns(no(c))[-1] == "drop" and not c.did("hand") and len(c.f.asks) == n and c.said()[-1] == "네, 취소했어요."
     assert c.f.rows[2]["hand"] == "dropped"
-    assert not c.act("drop", line=c.out("hand")[0]["line"])["ok"]
+    assert not c.act("drop", line=no(c))["ok"]
 
 
 def test_cancel_while_the_repeat_is_still_speaking():
@@ -359,12 +447,14 @@ def test_cancel_while_the_repeat_is_still_speaking():
 def test_barge_into_the_repeat_still_hands_over_once_the_mark_arrives():
     c = Call()
     c.hear("시험 돌려 줘")
-    c.talk("네, 전할게요.", done=False)
+    c.talk("네, 할게요.", done=False)
     c.hear("그리고 머지 큐는 어때?")
     n = len(c.f.asks)
     c.talk(hand=True)                                            # 끊긴 답의 표시가 이제 온다
-    assert hands(c) == ["hold"] and len(c.f.asks) == n + 1       # 그 뒤에야 새 물음을 묻는다
+    assert c.turns(no(c, "talkover"))[-1] == "talkover" and len(c.f.asks) == n + 1       # 그 뒤에야 새 물음을 묻는다
     c.talk("비었어요.")
+    c.pass_(7)
+    assert not c.did("hand") and c.said()[-3:] == ["아까 하신 말씀은 이거예요.", "시험 돌려 줘.", "이렇게 할게요."]      # 끊겨서 못 들은 뜻은 다시 말하고 센다
     c.pass_(9)
     assert c.did("hand") == ["시험 돌려 줘"]
 
@@ -374,7 +464,7 @@ def joined():
     c = Call()
     c.hear("운영에 배포해")
     c.hear("줘 지금 바로")
-    c.talk("네, 전할게요.", hand=True)
+    c.talk("네, 할게요.", hand=True)
     c.pass_(4)
     return c
 
@@ -382,8 +472,8 @@ def joined():
 @pytest.mark.parametrize("how", ["말", "단추", "앞 토막"])
 def test_cancel_takes_back_every_part_of_a_joined_request(how):
     c = joined()
-    assert [h for _t, h, _m in mine(c)] == ["hold", "hold"] and len({i["line"] for i in c.out("hand")}) == 1     # 취소 단추는 하나다
-    last = c.out("hand")[0]["line"]
+    assert [h for _t, h, _m in mine(c)] == ["hold", "hold"] and c.bubbles() == ["hold"]     # 말풍선도 취소 단추도 하나다
+    last = no(c)
     if how == "말":
         c.hear("취소해")
     else:
@@ -397,7 +487,7 @@ def test_a_joined_request_goes_out_once_and_marks_every_part():
     c.pass_(10)
     assert c.did("hand") == ["운영에 배포해 줘 지금 바로"]
     assert mine(c) == [("운영에 배포해", "sent", "m1"), ("줘 지금 바로", "sent", "m1")]
-    assert [i["mid"] for i in c.out("hand") if i["s"] == "sent"] == ["m1", "m1"] and c.r.n_hand == 1
+    assert c.now()["lines"] == [2, 3] and c.now()["mid"] == "m1" and c.r.n_hand == 1 and c.f.gives[0][1] == [2, 3]
 
 
 def second(q="운영에 배포해 줘"):
@@ -408,15 +498,16 @@ def second(q="운영에 배포해 줘"):
     return c
 
 
-def test_cancel_takes_the_newer_request_and_the_earlier_one_still_goes_once():
+def test_cancel_over_the_joined_restatement_takes_both():
+    """합쳐 되짚는 말을 끊고 거뒀다. 넘김 표시가 늦게 와도 「취소했어요」 뒤에 가는 것이 없다."""
     c = second()
-    c.talk("네, 전할게요.", done=False)
+    c.talk("네, 할게요.", done=False)
     c.hear("취소해")
     c.f.asks[2][2](0, True, "")                                  # 넘김 표시가 취소 뒤에 온다
     c.r.pump()
     c.pass_(40)
-    assert c.did("hand") == ["시험 한 번 더 돌려 줘"] and c.said()[-1] == "네, 취소했어요."
-    assert mine(c)[1][:2] == ("운영에 배포해 줘", "dropped")
+    assert not c.did("hand") and c.said()[-1] == "네, 취소했어요."
+    assert [m[:2] for m in mine(c)[:2]] == [("시험 한 번 더 돌려 줘", "dropped"), ("운영에 배포해 줘", "dropped")]
 
 
 def test_cancel_before_any_sound_takes_the_newer_request():
@@ -439,7 +530,7 @@ def test_cancel_over_a_plain_answer_still_takes_the_waiting_request():
 @pytest.mark.parametrize("how", ["시한", "끊기", "오류"])
 def test_cancel_with_no_mark_sends_nothing(how):
     c = second()
-    c.talk("네, 전할게요.", done=False)
+    c.talk("네, 할게요.", done=False)
     c.hear("취소해")
     if how == "끊기":
         c.act("end")
@@ -454,7 +545,7 @@ def tapped():
     c = Call(**{"call.barge": "tap"})
     c.f.secs = 6.0
     c.hear("시험 돌려 줘")
-    c.talk("네, 전할게요.", hand=True)
+    c.talk("네, 할게요.", hand=True)
     c.pass_(1)
     return c
 
@@ -483,8 +574,8 @@ def test_in_tap_mode_cancel_with_nothing_waiting_takes_the_earlier_request():
 def test_in_tap_mode_the_drop_button_leaves_the_waiting_words():
     c = tapped()
     c.hear("운영에 배포해 줘")
-    assert c.act("drop", line=c.out("hand")[0]["line"])["ok"]
-    c.pass_(20)
+    assert c.act("drop", line=no(c))["ok"]
+    c.pass_(12)
     assert c.f.asks[-1][0] == "운영에 배포해 줘" and [h for _t, h, _m in mine(c)] == ["dropped", "undecided"]
 
 
@@ -500,8 +591,8 @@ def test_in_tap_mode_two_cancels_take_both_newest_first():
 
 def test_a_drop_button_does_not_lose_the_question_being_answered():
     c = second()
-    assert c.act("drop", line=c.out("hand")[0]["line"])["ok"]
-    c.talk("네, 전할게요.", hand=True)
+    assert c.act("drop", line=no(c))["ok"]
+    c.talk("네, 할게요.", hand=True)
     c.pass_(20)
     assert c.did("hand") == ["운영에 배포해 줘"] and "네, 취소했어요." not in c.said()     # 새 요청의 되짚는 말 뒤에 하면 그것을 거둔 줄 안다
 
@@ -529,16 +620,17 @@ def test_hold_still_goes_out_after_hanging_up():
 def test_drop_after_hanging_up():
     c = held()
     c.act("end")
-    assert c.act("drop", line=c.out("hand")[0]["line"])["ok"]
+    assert c.act("drop", line=no(c))["ok"]
     c.pass_(9)
     assert not c.did("hand") and c.r.over
 
 
-def test_failed_hand_is_told():
+@pytest.mark.parametrize("why, shown, told", [("계정이 잠겼다", "계정이 잠겼다", "계정이 잠겼다"), ("", "", call_room.RESEND), ("세션이 없어요.", call_room.REFUSED, call_room.RESEND)])
+def test_failed_hand_is_told(why, shown, told):
     c = held()
-    c.f.reply = {"state": "failed", "mid": "", "why": "세션이 없어요."}
+    c.f.reply = {"state": "failed", "mid": "", "why": why}
     c.pass_(12)
-    assert hands(c)[-1] == "failed" and c.r.n_hand == 0 and c.said()[-2:] == ["세션에 바로 못 전했어요.", "세션이 없어요."]
+    assert c.now()["s"] == "fail" and c.now()["why"] == shown and c.r.n_hand == 0 and c.said()[-2:] == ["아직 시작을 못 했어요.", told]
 
 
 @pytest.mark.parametrize("times", [1, 9])
@@ -553,7 +645,7 @@ def test_a_locked_record_does_not_hold_the_room(times):
         real(no, **cells)
     c.r.store.set = locked
     c.pass_(12)
-    assert len(c.did("hand")) == 1 and hands(c)[-1] == "sent" and c.r.sending == 0 and c.r.n_hand == 1
+    assert len(c.did("hand")) == 1 and c.now()["s"] == "sent" and c.r.desk.going == 0 and c.r.n_hand == 1
     assert mine(c)[0][1] == ("sent" if times == 1 else "hold")   # 한 번 더 적어 본다
     c.act("end")
     c.pass_(1)
@@ -564,7 +656,7 @@ def test_a_scheduled_hand_does_not_keep_the_call_open():
     c = held()
     c.f.reply = {"state": "sched", "mid": "m1", "why": "한도"}
     c.pass_(12)
-    assert hands(c)[-1] == "sent" and c.r.n_hand == 0 and not c.out("count")
+    assert c.now()["s"] == "sent" and c.r.n_hand == 0 and not c.out("count")
     c.pass_(330)
     assert c.why() == ["idle"]
 
@@ -582,7 +674,8 @@ def test_result_waits_two_quiet_seconds_then_two_sentences():
     c.pass_(1.9, 0.1)
     assert len(c.f.asks) == n
     c.pass_(0.3, 0.1)
-    assert c.f.asks[-1][0] == call_room.RESULT
+    asked = c.f.asks[-1][0]
+    assert "시험 한 번 더 돌려 줘" in asked and asked.endswith("\n결과: 시험이 초록입니다. 자세한 것은 …)") and asked.startswith("(")      # 통째로 괄호여야 콘솔의 지시로 읽힌다
     c.talk("시험이 다 통과했어요.", "이제 머지하면 돼요.")
     assert [i["kind"] for i in c.out("say")][-2:] == ["result"] * 2
 
@@ -618,7 +711,7 @@ def test_typed_text_reaches_the_brain_as_talk():
 # ── 첫마디 ──
 def test_greeting_is_built_while_dialing():
     c = Call(ready=False)
-    assert c.f.asks[0][0] == call_room.GREETING and c.r.s == "dial"
+    assert c.f.asks[0][0] == call_brain.greeting("")[0] and c.r.s == "dial"
     c.talk("듣고 있어요. 지금은 시험을 돌리고 있어요.")
     assert c.did("say") and not c.out("say")
     c.ev("ready")
@@ -630,10 +723,17 @@ def test_late_greeting_is_not_spoken_after_the_fallback():
     c.ev("ready")
     assert c.r.s == "listen"
     c.pass_(5)
-    assert c.said() == ["듣고 있어요."] and c.did("drop") == [1]
-    c.talk("듣고 있어요. 지금은 쉬는 중이에요.")
+    assert c.said() == ["네, 듣고 있어요."] and c.did("drop") == [1]
+    c.talk("네, 듣고 있어요. 지금은 쉬는 중이에요.")
     c.pass_(5)
-    assert c.said() == ["듣고 있어요."] and c.did("say") == ["듣고 있어요."]
+    assert c.said() == ["네, 듣고 있어요."] and c.did("say") == ["네, 듣고 있어요."]
+
+
+def test_the_greeting_says_the_name_even_when_it_is_empty():
+    c = Call(ready=False, **{"call.name": "준"})
+    c.talk()
+    c.ev("ready")
+    assert "네, 준이에요." in c.f.asks[0][0] and c.said() == ["네, 준이에요."]
 
 
 # ── 끝나기 ──
@@ -651,7 +751,7 @@ def test_a_word_after_the_warning_keeps_the_call_and_so_does_a_handed_job():
     c = Call(**{"call.idle": "2"})
     c.pass_(90)
     c.hear(Q)
-    c.talk("네, 전할게요.", hand=True)
+    c.talk("네, 할게요.", hand=True)
     c.pass_(600)
     assert not c.r.ended and c.r.n_hand == 1
 
@@ -663,7 +763,7 @@ def test_a_result_during_the_warning_is_told_to_the_end():
     c.pass_(24)
     c.f.secs, c.f.polls = 6.0, [{"done": "다 됐다"}]
     c.pass_(4)
-    c.talk("다 고쳤대요.", "시험도 모두 통과했어요.")
+    c.talk("다 고쳤어요.", "시험도 모두 통과했어요.")
     c.pass_(20)
     assert not c.r.ended and c.out("say")[-1]["kind"] == "result"
     c.pass_(140)
@@ -994,3 +1094,133 @@ def test_send_is_refused_while_answering():
     c = Call()
     c.ev("end", text="어디까지 했어?")
     assert c.act("send", seq=0) == {"ok": False, "why": ""} and c.r.cut_at is None
+
+
+# ── 대답이 늦을 때의 「음,」 ──
+def _hummed(**settings):
+    c = Call(**settings)
+    c.f.on({"t": "hum"}, ogg(0.5))
+    c.r.pump()
+    return c
+
+
+def test_a_late_answer_is_preceded_by_one_hum():
+    c = _hummed()
+    c.hear(Q)
+    c.pass_(1.5)
+    assert not c.out("hum")
+    c.pass_(0.5)
+    assert len(c.out("hum")) == 1 and c.out("hum")[0]["snd"]
+    c.pass_(2)
+    assert len(c.out("hum")) == 1 and c.r.s == "think"           # 대답을 시작한 것이 아니다
+    before = len(c.said())
+    c.talk("시험은 통과했어요.")
+    assert c.said()[before:] == ["시험은 통과했어요."]           # 오간 말의 글에는 안 든다
+
+
+def test_a_quick_answer_has_no_hum():
+    c = _hummed()
+    c.hear(Q)
+    c.pass_(1.0)
+    c.talk("시험은 통과했어요.")
+    c.pass_(5)
+    assert not c.out("hum")
+
+
+def test_no_hum_without_its_sound_or_when_the_person_wants_quiet():
+    for c in (Call(), _hummed(**{"call.wait": "quiet"})):
+        c.hear(Q)
+        c.pass_(3)
+        assert not c.out("hum")
+
+
+def test_talking_on_after_the_hum_is_still_one_question():
+    """「음,」만 난 대답은 아직 없던 대답이다. 이어 한 말이 앞말과 한 물음이 된다."""
+    c = _hummed()
+    c.hear(Q)
+    c.pass_(2)
+    assert c.out("hum")
+    c.hear("그리고 문서도 봐 줘")
+    assert Q in c.f.asks[-1][0] and "문서도" in c.f.asks[-1][0]
+
+
+def test_the_echo_of_the_hum_is_not_a_person():
+    c = _hummed()
+    c.hear(Q)
+    c.pass_(2)
+    n = len(c.f.asks)
+    c.hear("음")
+    assert len(c.f.asks) == n and not c.r.unanswered
+    c.talk("시험은 통과했어요.")
+    assert c.said()[-1] == "시험은 통과했어요."
+
+
+def test_a_moved_call_does_not_hum_again():
+    c = _hummed()
+    c.hear(Q)
+    c.pass_(2)
+    box = queue.Queue()
+    c.r._post("take", "컴퓨터", box)
+    c.r.pump()
+    cid = box.get_nowait()["call"]
+    assert not [i for i in c.r._bufs[cid].items if i["t"] == "hum"]
+
+
+def test_a_speech_end_known_late_hums_at_once():
+    """바쁜 PC 에서 엔진이 말 끝을 2초 밀려 알았으면 사람은 벌써 그만큼 기다렸다."""
+    c = _hummed()
+    c.ev("voice", on=True)
+    c.ev("part", text=Q)
+    c.ev("voice", on=False)
+    c.ev("end", text=Q, u=1, late=2.0)
+    c.pass_(0.1)
+    assert len(c.out("hum")) == 1
+    c.talk("시험은 통과했어요.")
+    c.pass_(5)
+    c.hear("그럼 머지는?")
+    c.pass_(1)
+    assert len(c.out("hum")) == 1                                # 다음 말은 제 것만 센다
+
+
+def test_no_hum_over_a_person_who_goes_on_talking():
+    """1.5초쯤 쉬고 말을 이었다. 첫 글이 오기 전이라 대답은 아직 살아 있지만 사람 말을 「음,」으로 덮지 않는다."""
+    c = _hummed()
+    c.hear(Q)
+    c.pass_(1.3)
+    c.ev("voice", on=True)
+    c.pass_(1)
+    assert not c.out("hum")
+    c.ev("voice", on=False)                                      # 기침이었다
+    c.pass_(0.1)
+    assert len(c.out("hum")) == 1
+
+
+def test_the_apology_after_a_hum_does_not_hum_again():
+    c = _hummed()
+    c.hear(Q)
+    c.f.auto = False                                             # 사과 말의 소리도 늦다
+    c.pass_(call_room.NOANS + 5)
+    assert len(c.out("hum")) == 1
+
+
+def test_the_second_ear_waits_for_the_greeting():
+    """엔진과 함께 올리면 첫마디가 늦는다. 한 번만 올린다."""
+    c, up = Call(ready=False, again=True), []
+    c.r.again.warm = lambda: up.append(c.r.s)        # `did` 에는 뜻을 견주는 쪽의 `warm` 도 적힌다
+    c.ev("ready")
+    c.pass_(1)
+    assert up == []
+    c.talk("듣고 있어요.")
+    assert up == [] and c.r.s == "speak"
+    c.pass_(5)
+    assert up == ["listen"]
+    c.pass_(5)
+    assert up == ["listen"]
+
+
+def test_a_handover_before_any_rest_still_brings_the_second_ear():
+    c, up = Call(ready=False, again=True), []
+    c.r.again.warm = lambda: up.append(1)
+    c.r.listen(type("T", (), {"all": lambda _s: [type("L", (), {"u": 1})()]})())
+    c.r.listen(type("T", (), {"all": lambda _s: [type("L", (), {"u": 2})()]})())
+    assert up == [1]

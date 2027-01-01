@@ -565,17 +565,18 @@
     if(!t&&(!r||taken&&!failed))return '';      /* 고르는 칸이 같은 말과 단추를 들고 있으면 카드를 겹쳐 세우지 않는다 */
     function title(icon,cls,text,role){return '<h3'+(role?' role="'+role+'"':'')+(cls==='mtp-bad'?' class="mtp-bad"':'')+'>'+ic(icon,cls)+text+'</h3>';}
     function body(){return (d.subject?'<p class="mtp-sj">'+esc(d.subject)+'</p>':'')+'<p class="mtp-pv">'+esc(d.text)+'</p>';}
+    var pics=B.pics?'<p class="mtp-meta">'+esc(B.pics)+'</p>':'';      /* 보내기 전에 읽는 말이라 단추 앞이다 */
     function cp(cls){return '<button type="button" class="btn '+cls+'" data-a="copy">'+ic('content_copy')+(copied||'글 복사')+'</button>';}
     if(t==='run')b=title('progress_activity','spin mtp-mut','회신 초안을 쓰는 중','status')+'<p class="mtp-meta">보통 1분에서 3분 걸린다. 화면을 닫아도 된다. 다 되면 알림이 온다.</p>';
-    else if(t==='done')b=title('mail','mtp-ok','회신 초안이 임시보관함에 있다')+body()+'<p class="mtp-meta">보내기 전에 읽어 본다. 보내는 것은 사람이다.</p><div class="mtp-bt">'
+    else if(t==='done')b=title('mail','mtp-ok','회신 초안이 임시보관함에 있다')+body()+'<p class="mtp-meta">보내기 전에 읽어 본다. 보내는 것은 사람이다.</p>'+pics+'<div class="mtp-bt">'
       +(d.url?'<a class="btn '+main+'" href="'+esc(d.url)+'" target="_blank" rel="noopener">Gmail 에서 열기</a>':cp(main))+'</div>';
-    else if(t==='kept'&&d.nomail)b=title('mail','mtp-ok','회신 글을 써 두었다')+body()+'<p class="mtp-meta">보내기 전에 읽어 본다. 보내는 것은 사람이다.</p><div class="mtp-bt">'+cp(main)+'</div>';
+    else if(t==='kept'&&d.nomail)b=title('mail','mtp-ok','회신 글을 써 두었다')+body()+'<p class="mtp-meta">보내기 전에 읽어 본다. 보내는 것은 사람이다.</p>'+pics+'<div class="mtp-bt">'+cp(main)+'</div>';
     else if(t==='kept')b=title('warning','mtp-need','글은 썼는데 임시보관함에 못 넣었다','status')+'<p>'+esc(d.why)+'</p>'+body()
-      +'<p class="mtp-meta">글은 이 회의록에 남아 있다. 다시 넣어도 글을 새로 쓰지 않는다.</p><div class="mtp-bt"><button type="button" class="btn '+main+'" data-a="resave"'+(busy?' disabled aria-busy="true"':'')+'>'
+      +'<p class="mtp-meta">글은 이 회의록에 남아 있다. 다시 넣어도 글을 새로 쓰지 않는다.</p>'+pics+'<div class="mtp-bt"><button type="button" class="btn '+main+'" data-a="resave"'+(busy?' disabled aria-busy="true"':'')+'>'
       +(busy==='save'?'넣는 중':'임시보관함에 다시 넣기')+'</button>'+cp('ghost mtp-out')+'</div>';
     else if(t==='fail')b=title('warning','mtp-bad','회신 글을 못 썼다','alert')+'<p>'+esc(d.why)+'</p>'+(r?'<p class="mtp-meta">고른 '+r+'건은 그대로 있다.</p><div class="mtp-bt">'+press('다시 쓰기','mtp-cta')+'</div>':'');
     if(r&&t!=='run'&&t!=='fail')b=(b?'<div class="mtp-part">'+b+'</div>':'')+title('mail','mtp-mut',t?'초안에 안 든 것 '+r+'건':left().length?'회신 초안에 담은 것 '+r+'건':'회신 초안 '+r+'건을 아직 안 썼다')
-      +(taken?'':'<div class="mtp-bt">'+press(t?'새 초안 쓰기':'회신 초안 쓰기',left().length||t?'ghost mtp-out':'mtp-cta')+'</div>');
+      +(taken?'':(t?'':pics)+'<div class="mtp-bt">'+press(t?'새 초안 쓰기':'회신 초안 쓰기',left().length||t?'ghost mtp-out':'mtp-cta')+'</div>');
     if(r&&t==='run')b+='<p class="mtp-meta">'+r+'건은 다음 초안에 든다.</p>';
     if(failed)b+='<p class="mtp-err" role="alert">'+esc(failed)+'</p>';
     return b;

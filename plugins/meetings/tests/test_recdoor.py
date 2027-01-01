@@ -1444,3 +1444,152 @@ def test_a_copy_console_does_not_reach_the_live_recordings(tmp_path):
     pytest.importorskip("numpy")                # 수거기 모듈이 싣는다
     code = "import apprec; from spk import audio_ingest as ai; print(apprec.root(), ai.INBOX_DIR, ai.QUICK_DIR, ai.audiofind.AUDIO_DIRS[1])"
     assert child(code, path=(os.path.join(top, "plugins", "meetings"),), **extra) == want + want[1:2]
+
+
+# ── 아이디어를 회의록으로(이슈 #20742) ──────────────────────────────────────
+
+
+def _again(data=AUDIO, **over):
+    """폰이 아이디어로 보냈던 소리를 음성녹음으로 다시 보낸다."""
+    return _body(data, **dict({"src": "voice", "name": "quick.ogg", "title": "바꾼 회의"}, **over))
+
+
+def _done_idea(closed=True):
+    rid = _quick()
+    _text(rid, "생각")
+    if closed:
+        apprec.drop_audio(rid)          # 수거기가 뒷정리까지 했다 — 소리는 아이디어 폴더에만 있다
+    return rid
+
+
+def _sound(rid):
+    with open(apprec.audio_path(apprec.load(rid)), "rb") as f:
+        return f.read()
+
+
+@pytest.mark.parametrize("closed", [True, False])
+@pytest.mark.parametrize("kind, folder, page", [("meeting", "meetings", "/meetings#rec"),
+                                                ("memo", "memos", "/meetings#rec")])
+def test_done_idea_turns_into_the_kind_sent_again(woken, launched, closed, kind, folder, page):
+    rid = _done_idea(closed)
+    woken.clear()
+    assert _call("new", _again(kind=kind)) == (200, {"id": rid, "state": "queued", "why": "", "got": len(AUDIO),
+                                                     "size": len(AUDIO), "kind": kind, "url": page})
+    rec = apprec.load(rid)
+    assert (rec["src"], rec["title"], rec["at"], rec["name"]) == ("voice", "바꾼 회의", "261222_101010", "quick.ogg")
+    assert (rec["tries"], rec["why"], rec["doc"]) == (0, "", "")
+    assert _sound(rid) == AUDIO and woken == [1]
+    assert not os.path.exists(os.path.join(thoughts.QUICK_DIR, rid)) and thoughts.all_items() == []
+    url = recdoor.handle_text(rid, {"text": ["00:01 화자1\n본문"]})[2]
+    assert url.startswith(f"/{folder}/")
+    meta = _meta_of(url.lstrip("/"))
+    assert (meta["source"], meta["rec_at"], meta["src"]) == ("app", "261222_101010", "voice")
+    [found] = _state(keys=[{"src": "voice", "at": "261222_101010", "size": len(AUDIO)}])["keys"]
+    assert (found["id"], found["state"], found["url"]) == (rid, "done", url)
+
+
+def test_idea_still_arriving_turns_and_keeps_its_parts(woken):
+    rid = _qbody()["sha256"][:32]
+    _call("new", _qbody())
+    _send(rid, AUDIO[:10])
+    assert _call("new", _again())[1] == {"id": rid, "state": "receiving", "why": "", "got": 10, "size": len(AUDIO),
+                                         "kind": "meeting", "url": "/meetings#rec"}
+    assert woken == []
+    assert _send(rid, off=10)[1]["state"] == "queued" and _sound(rid) == AUDIO and woken == [1]
+    assert not os.path.exists(os.path.join(thoughts.QUICK_DIR, rid))
+
+
+@pytest.mark.parametrize("state, wakes", [("queued", []), ("text", [1]), ("failed", [1])])
+def test_unfinished_idea_turns_and_starts_over(woken, state, wakes):
+    rid = _quick()
+    apprec.update(rid, state=state, tries=3, why="repeat" if state == "failed" else "")
+    woken.clear()
+    item = _call("new", _again())[1]
+    assert (item["state"], item["kind"], item["got"]) == ("queued", "meeting", len(AUDIO))
+    rec = apprec.load(rid)
+    assert (rec["tries"], rec["why"], rec["src"]) == (0, "", "voice") and woken == wakes
+    assert not os.path.exists(os.path.join(thoughts.QUICK_DIR, rid))
+
+
+def test_idea_text_arriving_late_is_refused_and_the_meeting_text_works(launched):
+    rid = _quick()
+    apprec.update(rid, state="text")
+    _call("new", _again())
+    assert recdoor.handle_text(rid, {"text": ["생각"]}, quick=True)[0] == 404
+    rec = apprec.load(rid)
+    assert (rec["state"], rec["kind"]) == ("queued", "meeting") and thoughts.all_items() == []
+    assert recdoor.handle_text(rid, {"text": ["본문"]})[0] == 302 and apprec.load(rid)["state"] == "done"
+
+
+def test_idea_turning_while_its_text_is_being_saved_is_refused(monkeypatch, launched, no_make):
+    """주소와 종류를 한 번 본 뒤에 바뀌어도, 시각과 말한 사람이 빠진 글로 회의록을 만들지 않는다."""
+    rid = _quick()
+    apprec.update(rid, state="text")
+    real = apprec.finish
+
+    def turned_first(rid_, make):
+        _call("new", _again())
+        return real(rid_, make)
+
+    monkeypatch.setattr(apprec, "finish", turned_first)
+    assert recdoor.handle_text(rid, {"text": ["생각"]}, quick=True)[0] == 404
+    rec = apprec.load(rid)
+    assert (rec["state"], rec["kind"]) == ("queued", "meeting")
+    assert no_make == [] and launched == [] and thoughts.load_meta(rid) is None
+
+
+def test_stale_idea_record_does_not_put_the_sound_back():
+    rid = _quick()
+    stale = apprec.load(rid)
+    _call("new", _again())
+    assert thoughts.hold(stale) is False and _held(rid) == []
+
+
+def test_idea_without_any_sound_is_received_from_the_start(woken):
+    rid = _done_idea()
+    os.remove(thoughts.audio_file(rid))
+    woken.clear()
+    item = _call("new", _again())[1]
+    assert (item["state"], item["got"], item["kind"]) == ("receiving", 0, "meeting") and woken == []
+    assert thoughts.load_meta(rid) is not None      # 폰이 여기서 그만두면 아이디어의 글이라도 남는다
+    assert _send(rid)[1]["state"] == "queued" and _sound(rid) == AUDIO
+    assert recdoor.handle_text(rid, {"text": ["00:01 화자1\n본문"]})[0] == 302
+    assert apprec.load(rid)["doc"].startswith("meetings/")
+    assert not os.path.exists(os.path.join(thoughts.QUICK_DIR, rid))
+
+
+def test_idea_folder_left_by_a_crash_is_removed_by_the_same_request(monkeypatch):
+    rid = _done_idea()
+    with monkeypatch.context() as m:
+        def dies(_rid):
+            raise OSError(errno.EIO, "x")
+        m.setattr(thoughts, "remove", dies)
+        with pytest.raises(OSError):
+            _call("new", _again())
+    assert apprec.load(rid)["kind"] == "meeting" and thoughts.load_meta(rid) is not None
+    assert _call("new", _again())[1]["state"] == "queued"
+    assert not os.path.exists(os.path.join(thoughts.QUICK_DIR, rid)) and _sound(rid) == AUDIO
+
+
+def test_deleted_idea_sent_as_a_meeting_is_a_new_recording():
+    rid = _done_idea()
+    assert thoughts.delete(rid, recdoor.inbox_dir()) is True
+    item = _call("new", _again())[1]
+    assert (item["state"], item["got"], item["kind"]) == ("receiving", 0, "meeting")
+    assert _send(rid)[1]["state"] == "queued"
+
+
+def test_turned_recording_does_not_go_back_to_an_idea():
+    """폰이 첫 답을 못 들어 아이디어로 다시 보낸다."""
+    rid = _done_idea()
+    _call("new", _again())
+    item = _call("new", _qbody())[1]
+    assert (item["state"], item["kind"]) == ("queued", "meeting")
+    assert apprec.load(rid)["src"] == "voice" and _held(rid) == []
+
+
+def test_meeting_sent_again_as_a_memo_stays_a_meeting():
+    rid = _received()
+    before = apprec.load(rid)
+    assert _call("new", _body(kind="memo", src="voice"))[1]["kind"] == "meeting"
+    assert apprec.load(rid) == before and not os.path.exists(thoughts.QUICK_DIR)

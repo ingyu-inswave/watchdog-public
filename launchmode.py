@@ -201,7 +201,7 @@ def card_text(conn, text, kind, repo, branch, pc=""):
         rows = [(n, tracker.get(conn, n)) for n in launch_numbers(branch)]
         return decisions.with_launch_targets(text, [(n, r["title"] if r else "") for n, r in rows])
     if kind == "thoughts":
-        return decisions.with_thought_targets(text, [(c["id"], c["at"]) for c in thought_cards(branch.split(","))])
+        return decisions.with_thought_targets(text, [(c["id"], c["at"], bool(c.get("call"))) for c in thought_cards(branch.split(","))])
     label = (config.merge_repo(repo) or {}).get("label") or repo
     return decisions.with_merge_target(text, label, branch, pc)
 
@@ -480,7 +480,7 @@ def thought_ids(text):
 
 
 def thought_cards(ids):
-    """그 녹음들의 `{"id", "at", "getting"}` — 녹음한 때의 오래된 것부터. 없거나 아직 받는 것이 섞였으면 `NoThoughts`."""
+    """그 녹음들의 `{"id", "at", "getting"}`(통화면 `"call"` 도) — 녹음한 때의 오래된 것부터. 없거나 아직 받는 것이 섞였으면 `NoThoughts`."""
     door = thoughts_door()
     if door is None:
         raise NoThoughts("녹음을 드는 플러그인이 꺼져 있다")
@@ -537,19 +537,21 @@ def _dec(conn, did):
     return _cite(conn, did).removesuffix(" 로 ") or f"결정 {did}"
 
 
-def spend_thoughts(conn, card, n, gone):
-    """승인 `card`(`thoughts_card` 의 행)를 쓰고 지운 수를 이슈 로그에 적는다 → 그 줄. `n` 은 지운 것, `gone` 은 이미 없던 것이다. 커밋한다."""
+def spend_thoughts(conn, card, n, gone, calls=0):
+    """승인 `card`(`thoughts_card` 의 행)를 쓰고 지운 수를 이슈 로그에 적는다 → 그 줄. `n` 은 지운 것(그 가운데 `calls` 는 통화), `gone` 은 이미 없던 것이다. 커밋한다."""
+    import decisions  # 함수 안 — decisions 가 이 모듈을 함수 안에서 부른다
     with conn:
         conn.execute("DELETE FROM launch_ok WHERE did=? AND kind='thoughts'", (card["did"],))
-    line = (f"{KIND_TAG['thoughts']} {_dec(conn, card['did'])} 사람이 승인해 녹음 {n}건을 지웠다"
+    line = (f"{KIND_TAG['thoughts']} {_dec(conn, card['did'])} 사람이 승인해 {decisions.thoughts_count(n - calls, calls)}을 지웠다"
             + (f"(이미 없던 것 {gone}건)" if gone else ""))
     tracker.add_log(conn, card["issue_id"], line)
     return line
 
 
-def thoughts_stopped(conn, card, n, left, why):
+def thoughts_stopped(conn, card, n, left, why, calls=0):
     """지우다 멈췄다 — 승인은 두어 다시 부르면 이어 지운다 → 부른 쪽에 줄 글. 지운 것이 있으면 이슈 로그에도 적는다. 커밋한다."""
-    line = (f"{KIND_TAG['thoughts']} {_dec(conn, card['did'])} 녹음 {n}건을 지우고 멈췄다({why}). {left}건이 남았고 "
+    import decisions  # 함수 안 — decisions 가 이 모듈을 함수 안에서 부른다
+    line = (f"{KIND_TAG['thoughts']} {_dec(conn, card['did'])} {decisions.thoughts_count(n - calls, calls)}을 지우고 멈췄다({why}). {left}건이 남았고 "
             "승인은 그대로다")
     if n:
         tracker.add_log(conn, card["issue_id"], line)

@@ -111,6 +111,47 @@ def test_reply_within_15_min(conn, sent):
     assert sent[-1]["cls"] == "info"
 
 
+def test_reply_note_opens_the_answered_words(conn, sent):
+    """내 글에 온 답은 그 글의 짝으로 연다(이슈 #20883) — 종류·갈래·표지는 그대로고, 부른 쪽이 준 주소와 원장 행의 주소 칸은 안 바뀐다."""
+    import config
+    base = config.OPS_SVC_BASE.rstrip("/")
+    notices_to_phone()
+    iid = tracker.create(conn, "답 알림", size="S")
+    _chat(conn, iid, _at(10))
+    conn.execute("UPDATE issue_session_chat SET mid='c0000000a' WHERE issue_id=?", (iid,))
+    assert notify.emit_detail("other", "답", issue_id=iid, now=_at(), conn=conn) == (True, "")
+    n = sent[-1]
+    assert n["url"] == f"{base}/issues/{iid}/talk#a-c0000000a" and "url_auto" not in n
+    assert (n["cls"], n["slot"], n["lane"], n["mode"]) == ("reply", f"wd.talk.{iid}", "ask", "sound")
+    assert conn.execute("SELECT url FROM notification WHERE id=?", (_last_id(conn),)).fetchone()[0] == ""
+    notify.emit_detail("other", "리포트", issue_id=iid, url="https://x/r", now=_at(), conn=conn, burst=False)
+    assert sent[-1]["url"] == "https://x/r"
+    far = tracker.create(conn, "오래된 글", size="S")
+    _chat(conn, far, _at(40))
+    notify.emit_detail("other", "소식", issue_id=far, now=_at(), conn=conn)
+    assert sent[-1]["url"] == f"{base}/issues/{far}" and sent[-1]["url_auto"] is True
+
+
+def test_reply_note_of_a_plain_talk(conn, sent):
+    import config
+    import plainchat
+    notices_to_phone()
+    iid, _new = plainchat.create(conn, "그냥 대화", repo="none", nonce="answer-pair-note-1")
+    _chat(conn, iid, _at(10))
+    conn.execute("UPDATE issue_session_chat SET mid='c0000000b' WHERE issue_id=?", (iid,))
+    notify.emit_detail("other", "답", issue_id=iid, now=_at(), conn=conn)
+    assert sent[-1]["url"] == f"{config.OPS_SVC_BASE.rstrip('/')}/talk/{iid}#a-c0000000b"
+
+
+def test_reply_note_survives_a_broken_lookup(conn, sent, monkeypatch):
+    import talkpair
+    monkeypatch.setattr(talkpair, "last_mid", lambda *a: 1 / 0)
+    iid = tracker.create(conn, "답 알림", size="S")
+    _chat(conn, iid, _at(10))
+    assert notify.emit_detail("other", "답", issue_id=iid, now=_at(), conn=conn) == (True, "")
+    assert sent[-1]["url"].endswith(f"/issues/{iid}") and sent[-1]["url_auto"] is True
+
+
 def test_reply_ignores_later_chat(conn, sent):
     """알림 뒤에 보낸 글은 그 알림이 답한 글이 아니다."""
     notices_to_phone()      # 기록 갈래 종류의 note 내용을 잰다(#20415 판 2 — 공장값 알림함만)

@@ -212,9 +212,11 @@ BACKLAYER_JS = _web("backlayer.js")
 # (`desk.render_shell`)와 폰 「공유」(`SHARE_JS_URL`)는 따로 싣는다.
 SECRETGATE_JS = _web("secretgate.js")
 CALLAUDIO_JS = _web("callaudio.js")      # 통화의 마이크와 소리(이슈 #20871) — `CALL_JS` 앞에 이어 붙는다
+CALLWAIT_JS = _web("callwait.js")        # 맡긴 일을 기다리는 동안의 낱말과 대기음의 때(이슈 #20871) — 같은 자산의 맨 앞이다. 통화 줄과 띠가 함께 읽는다
 CALL_JS = _web("call.js")                # 통화를 쥐는 맨 위 문서 `window.wdCall`(이슈 #20871) — `call_tag()` 가 싣는다
 CALLBAR_JS = _web("callbar.js")          # 통화 띠와 상태 칸(이슈 #20871) — `CALL_JS` 뒤에 이어 붙는다
 CALLBAR_CSS = _web("callbar.css")
+CALLDIAL_JS = _web("calldial.js")        # 아이디어 통화를 거는 자리와 묻는 작은 창(이슈 #20896) — `CALLBAR_JS` 뒤에 이어 붙는다
 APPBRIDGE_JS = _web("appbridge.js")      # 관제소 앱(WebView)이 심는 `wdNative` 가 있을 때만 서는 다리(이슈 #20594) — 앱이 아니면 아무것도 안 만든다
 LAYERKEYS_JS = _web("layerkeys.js")
 
@@ -574,6 +576,14 @@ BAKE_JS = _web("bake.js")
 SCREENSEND_JS = _web("screensend.js")
 # 따로 창(이슈 #20297) — 화면 하나를 셸 없이 띄운 작은 창 열기·다시 붙이기(`window.wdPopout`). 크롬·칸·`chrome=0` 문서와 셸이 모두 싣는다.
 POPOUT_JS = _web("popout.js")
+# PC 붙기의 브라우저 쪽 암호(이슈 #20898, `window.wdTermWire`) — 선 위의 꼴의 정본은 `termcrypt.py` 머리다.
+TERMWIRE_JS = _web("termwire.js")
+# PC 붙기의 터미널 화면(이슈 #20898) — `term_view` 의 문서만 싣는다. xterm 은 `web/vendor/` 에 원본 그대로 둔다(판과 해시는 tests/test_term_view.py)
+TERM_JS = _web("term.js")
+TERM_CSS = _web("term.css")
+# 터미널과 원격 데스크톱을 여는 길(이슈 #20898) — 현황 PC 탭과 검색 창이 함께 쓰는 셸 묶음 조각. 꼴은 현황 PC 탭에만, 켜져 있을 때만 인라인으로 선다(`pc_view.render_page`)
+TERMOPEN_JS = _web("termopen.js")
+TERMOPEN_CSS = _web("termopen.css")
 
 # 별도 창(리포트 열람·/docs 문서) 마킹 토글의 아이콘(이슈 #1132). 그 창들은 아이콘 폰트를 싣지
 # 않는다 — 리포트 CSP 는 `font-src data:` 라 msr.woff2 를 못 받는다. 그래서 MSR `ads_click` 글리프를
@@ -3311,9 +3321,13 @@ MARK_KEEPER_PART = f"window.wdBakeUrl={json.dumps(BAKE_JS_URL)};\n" + MARK_KEEPE
 NEWISSUE_JS_URL = _register_asset("newissue", "js", _JS_CTYPE, NEWISSUE_JS)
 NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n" + NEWDRAFT_JS
 
+# PC 붙기의 암호(이슈 #20898) — 터미널 화면이 싣고, 여는 길(`TERMOPEN_JS`)은 이 브라우저가 허락받았는지 물을 때만 이 주소로 한 번 싣는다
+TERMWIRE_JS_URL = _register_asset("termwire", "js", _JS_CTYPE, TERMWIRE_JS)
+TERMOPEN_PART = f"window.wdTermWireUrl={json.dumps(TERMWIRE_JS_URL)};\n" + TERMOPEN_JS
+
 SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SECRETGATE_JS, SCROLL_KEEP_JS, KEEP_JS, TYPING_JS, FRAG_JS, SEESEC_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
-                  BACKLAYER_JS, FAB_JS, FABLOAD_JS, LOADSTRIP_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_STORE_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
+                  BACKLAYER_JS, FAB_JS, FABLOAD_JS, LOADSTRIP_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_STORE_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, TERMOPEN_PART, SEARCHWIN_JS, KBDBASE_JS,
                   PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, APPBRIDGE_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, NAVPICK_JS, NAVVIEWS_JS, PHONESLOT_JS, FINDPRESS_JS, STAGEBACK_JS, FRESH_JS)
 
 def css_with_base(base):
@@ -3344,6 +3358,9 @@ SHARE_CSS = _web("share.css")
 SHARE_JS = _web("share.js")
 SHARE_CSS_URL = _register_asset("share", "css", "text/css; charset=utf-8", SHARE_CSS)
 SHARE_JS_URL = _register_asset("share", "js", _JS_CTYPE, SECRETGATE_JS + NEWISSUE_URL_PART + DECSEND_JS + SHARE_JS)   # 셸 번들이 없는 문서라 새 이슈 창 속 자산의 주소를 여기 싣는다(접두는 `web/secwin.js` 가 붙인다). DECSEND 는 결정의 초안을 넣는 저장이다
+# 사진을 줄여 올리기(이슈 #20792) — 셸 번들에 넣지 않고 쓰는 화면만 싣는다(넣으면 모든 화면의 바이트가 바뀐다).
+PHOTOSEND_JS = _web("photosend.js")
+PHOTOSEND_JS_URL = _register_asset("photosend", "js", _JS_CTYPE, PHOTOSEND_JS)
 # 보관 현황 비우기 화면(이슈 #20485 6-2, `retention_clean_page`) — 목록 칸을 끄고 켤 때 요약·단추 수와 숨은 `skip` 을 고치고,
 # 확인 화면 제목에 첫 초점을 둔다. 그 화면만 싣는다.
 RETENTION_CLEAN_JS = _web("retention_clean.js")
@@ -3383,6 +3400,13 @@ STUCK_JS_URL = _register_asset("stuck", "js", _JS_CTYPE, STUCK_JS)
 # (`console.ASSET_STATIC`)이 아니라 내용주소 자산이다 — `bin/deploy-console` 의 고정 자산 하한은 그대로다.
 FEEL_JS_URL = _register_asset("feel", "js", _JS_CTYPE, FEEL_JS)
 MOTION_JS_URL = _register_asset("motion", "js", _JS_CTYPE, _web("vendor/motion.js"))
+# PC 붙기의 터미널 화면(이슈 #20898) — 셸 묶음에 안 든다. 뒤로 칸(`BACKLAYER_JS`)은 묶음 밖 문서라 따로 싣는다
+TERM_JS_URL = _register_asset("term", "js", _JS_CTYPE, TERM_JS)
+TERM_CSS_URL = _register_asset("term", "css", "text/css; charset=utf-8", TERM_CSS)
+XTERM_JS_URL = _register_asset("xterm", "js", _JS_CTYPE, _web("vendor/xterm.js"))
+XTERM_FIT_JS_URL = _register_asset("xterm-fit", "js", _JS_CTYPE, _web("vendor/xterm-fit.js"))
+XTERM_CSS_URL = _register_asset("xterm", "css", "text/css; charset=utf-8", _web("vendor/xterm.css"))
+BACKLAYER_JS_URL = _register_asset("backlayer", "js", _JS_CTYPE, BACKLAYER_JS)
 # 내비 접기 부트(#717) — 스타일시트 앞에 서는 한 줄짜리 외부 자산(NAVFOLD_BOOT_JS 주석).
 NAVFOLD_BOOT_URL = _register_asset("navfold", "js", _JS_CTYPE, NAVFOLD_BOOT_JS + "\n" + ENTERED_JS)
 # 키 표 하나(이슈 #2345 판단 18) — 겹침·툴팁이 읽는 표를 키 스크립트 앞에 싣는다. 내용주소 자산이라 표가 바뀌면 주소도 바뀐다.
@@ -3505,7 +3529,7 @@ def _herask_settings():
 # 보기 값 저장소(이슈 #20317 작업 3) — 셸 문서가 따로 싣는 주소(셸 문서는 셸 번들을 안 싣는다). 칸 문서는 번들 안의 것을 쓴다.
 VIEW_JS_URL = _register_asset("view", "js", _JS_CTYPE, VIEW_JS)
 APPBRIDGE_JS_URL = _register_asset("appbridge", "js", _JS_CTYPE, APPBRIDGE_JS)      # 셸 번들을 안 싣는 맨 위 문서 둘(`stageshell`·`desk`)이 싣는다(이슈 #20594)
-CALL_ASSET_JS = CALLAUDIO_JS + "\n;\n" + CALL_JS + "\n;\n" + CALLBAR_JS
+CALL_ASSET_JS = CALLWAIT_JS + "\n;\n" + CALLAUDIO_JS + "\n;\n" + CALL_JS + "\n;\n" + CALLBAR_JS + "\n;\n" + CALLDIAL_JS
 CALL_JS_URL = _register_asset("call", "js", _JS_CTYPE, CALL_ASSET_JS)
 CALLBAR_CSS_URL = _register_asset("callbar", "css", "text/css; charset=utf-8", CALLBAR_CSS)
 
@@ -3521,12 +3545,19 @@ def call_on():
         return False
 
 
+def idea_on():
+    """이슈 없이 거는 아이디어 통화를 걸 수 있나(이슈 #20896) — 통화 도구가 있고, 끝난 통화가 남을 자리(제공자 `idea_call`, 회의록 플러그인)도 있을 때만.
+    거는 자리(＋ 의 칸, 「아이디어」 목록의 단추, Shift+C)는 모두 이것으로 가른다."""
+    import plugin_registry
+    return call_on() and plugin_registry.provider_method("idea_call", "keep") is not None
+
+
 def call_tag():
     """통화 스크립트 — 못 거는 관제소면 빈 글. 맨 위 문서 셋(`page`·`stageshell`·`desk`)이 싣고, 껍데기 둘은 칸을 여는 스크립트보다 앞에 둔다.
-    칸 문서가 먼저 서면 바깥에 `wdCall` 이 없다고 보고 제 것을 만든다."""
+    칸 문서가 먼저 서면 바깥에 `wdCall` 이 없다고 보고 제 것을 만든다. `data-idea-on` 은 Shift+C 를 켠다(web/calldial.js)."""
     if not call_on():
         return ""
-    return f'<link rel="stylesheet" href="{addr(CALLBAR_CSS_URL)}"><script src="{addr(CALL_JS_URL)}"></script>'
+    return f'<link rel="stylesheet" href="{addr(CALLBAR_CSS_URL)}"{" data-idea-on" if idea_on() else ""}><script src="{addr(CALL_JS_URL)}"></script>'
 
 
 # 메뉴 숫자(이슈 #20115) — `/menu-counts` 를 묻고 메뉴 칸에 그린다. 셸 번들이 아니라 드로어 바로 뒤(`_drawer_wrap`)에 서는 자산이다:
@@ -3958,6 +3989,10 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None, send=True
                if search else "")
             # 「폰 녹음」(이슈 #20594 판 4) — 녹음을 쓰는 앱 안에서만 선다(`wdNative.rec === true`). 누르면 앱의 녹음 화면이 열린다
             + f'<button type="button" class="fabact fabapp" data-app-rec hidden>{icon("graphic_eq")}<span class="fabn">폰 녹음</span></button>'
+            # 「아이디어 통화」(이슈 #20896) — 걸 수 있는 관제소에만 선다. 누름은 web/calldial.js 가 받는다(폰은 web/fab.js 가 판의 기록 칸을 먼저 걷는다)
+            + (f'<button type="button" class="fabact" data-idea-call>{icon("call")}<span class="fabn">아이디어 통화</span></button>' if idea_on() else "")
+            # 「사진 찍기」(이슈 #20792 판 2) — 카메라를 쓰는 앱 안에서만 선다(`wdNative.photo === true`). 누르면 앱의 카메라가 열린다
+            + f'<button type="button" class="fabact fabapp" data-app-photo hidden>{icon("photo_camera")}<span class="fabn">사진 찍기</span></button>'
 )
     # 칸 뒤의 작은 단추(이슈 #20679). 「관제소 바꾸기」(이슈 #20594 판 2)는 앱이 이은 관제소가 둘 이상일 때만 선다(`wdNative.many`) — 누르면 앱의 관제소
     # 고르기 화면이 열리고, 폰 글은 「관제소」다. 「앱 설정」은 관제소 앱 안에서만 선다(web/appbridge.js 가 `wdNative` 를 보고 세운다). 이름 아래
@@ -4595,6 +4630,8 @@ MYLINKS_JS = _web("mylinks.js")
 APPQR_JS = _web("appqr.js")
 APPTEST_JS = _web("apptest.js")
 # 설정 화면 「등록한 기기」 카드(이슈 #20757) — 꼴과 「코드 받기」. `settings_page.render_page` 가 문이 설 수 있는 관제소에만 싣는다
+TERMSET_CSS = _web("termset.css")          # 설정 「PC 에 붙기」 카드(이슈 #20898)
+TERMSET_JS = _web("termset.js")
 DOORCARD_CSS = _web("doorcard.css")
 DOORCARD_JS = _web("doorcard.js")
 # 머지 큐(`/merge`, 이슈 #2413) — `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
@@ -4630,6 +4667,9 @@ TALKRELAY_JS = _web("talkrelay.js")
 # 가리킴 CSS), 뒤는 오가기 줄·가리킴 `<style id="tk-minept">`·넓은 창 단추를 화면에 붙이기. `talkview` 페이지가 `TALKMENU_JS` 뒤에
 # 인라인으로 싣는다. 주소는 뿌리 `data-flow` 끝 `/flow` 를 `/mine` 으로 바꿔 지어 `_web` 이다.
 TALKMINE_JS = _web("talkmine.js")
+# 대화 흐름 끝의 내 글과 답(이슈 #20883) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkPair` — 세울지, 답 자리에서 열지, 가는 자리), 뒤는 카드 세우기·
+# 펴기·본 것 적기·`v`. `talkview` 페이지가 `TALKMINE_JS` 뒤에 인라인으로 싣는다. 주소는 뿌리 `data-flow` 끝 `/flow` 를 `/pair-seen` 으로 바꿔 지어 `_web` 이다.
+TALKPAIR_JS = _web("talkpair.js")
 # 대화 면 「이 대화에서 찾기」(이슈 #20301) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkFind` — 범위 칩·회차 묶음·발췌·노란 줄·판 꼴),
 # 뒤는 찾기 판(폰 시트·붙는 칸·뜬 판)·찾은 곳 오가기 줄(`WDTalkMine.seeker` 를 쓴다)·낱말 칠. `talkview` 페이지가 `TALKMINE_JS` 뒤에
 # 인라인으로 싣는다. 주소는 뿌리 `data-flow` 끝 `/flow` 를 `/find` 로 바꿔 지어 `_web` 이다.

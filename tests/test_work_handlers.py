@@ -2,6 +2,7 @@
 
 부르는 쪽이 받는 값은 그대로이고, 부를 때마다 `work` 행이 하나 생긴다. 몸통(`_launch_now`
 따위)은 가짜로 갈아 끼운다 — 이 파일은 실 ssh·소켓을 타지 않는다."""
+import base64
 import inspect
 import json
 import os
@@ -238,3 +239,45 @@ def test_agent_and_session_id_reach_the_claude_launch(monkeypatch):
     assert (seen[0]["agent"], seen[0]["sid"]) == ("a", "s") and "agent" not in seen[1] and "sid" not in seen[1]
     rc, out = dispatch.run_claude("p", 3, once=True, agent="a", sid="s", pc="w1", placed=True)[1:]
     assert rc == 2 and "에이전트" in out and len(seen) == 2
+
+
+def test_shut_reaches_the_claude_launch_and_nowhere_else(monkeypatch, tmp_path):
+    """`run_claude(shut=…)`(이슈 #20792) — 발사까지 그대로 가고, 안 주면 칸이 없다. 가둘 수 없는 구동기와 다른 PC 로는 거절이다."""
+    import defaults
+    import helpers
+    import tracker
+    seen, rules = [], ["Read(//w/**)"]
+    monkeypatch.setattr(dispatch, "_launch_now", lambda **kw: seen.append(kw) or ("s", 0, ""))
+    assert dispatch.run_claude("p", 3, once=True, allow=rules, shut=["/w"])[1] == 0 and dispatch.run_claude("p", 4, once=True, allow=rules)[1] == 0
+    assert seen[0]["shut"] == ["/w"] and "shut" not in seen[1]
+    for allow in (rules, ["Bash({wd_bin}/x 1)"]):       # 다른 PC 로 갈 수 있는 규칙이어도 폴더는 이 PC 의 것이다
+        rc, out = dispatch.run_claude("p", 3, once=True, allow=allow, shut=["/w"], pc="w1", placed=True)[1:]
+        assert rc == 2 and "보내지 않는다" in out
+    api = helpers.fake_driver(monkeypatch, tmp_path)
+    conn = tracker.connect()
+    defaults.put(conn, "driver.on", "api")
+    conn.close()
+    rc, out = dispatch.run_claude("p", 3, once=True, allow=rules, shut=["/w"])[1:]
+    assert rc == 2 and "가둔" in out and len(seen) == 2 and api.live() == []
+    assert dispatch.shut_for("opus", "/w") is None                  # 다른 구동기로도 뜨는 자리는 안 가두고 띄운다
+    conn = tracker.connect()
+    defaults.put(conn, "driver.on", "claude")
+    conn.close()
+    assert dispatch.shut_for(None, "/w", "/r") == ["/w", "/r"]
+
+
+def test_shut_folders_are_filled_on_this_pc(monkeypatch):
+    """재해석의 첨부 폴더는 자리표시로 온다(이슈 #20882) — 이 PC 의 발사도 채운다."""
+    import config
+    seen = []
+    monkeypatch.setattr(dispatch, "_launch_now", lambda **kw: seen.append(kw) or ("s", 0, ""))
+    assert dispatch.run_claude("p", 3, once=True, allow=["Read(//w/**)"], shut=["/tmp/a", "{wd_home}/files/7"])[1] == 0
+    assert seen[0]["shut"] == ["/tmp/a", config.wdhome.path() + "/files/7"]
+
+
+def test_shut_reaches_the_wrapper_argv(monkeypatch):
+    """`_launch_now` 가 진짜 argv 에 싣는다."""
+    ran = []
+    monkeypatch.setattr(dispatch.subprocess, "run", lambda argv, **kw: ran.append(argv) or dispatch.subprocess.CompletedProcess(argv, 0, "once", ""))
+    dispatch._launch_now("p", 3, once=True, allow=["Read(//w/**)"], shut=["/w/p", "/w"])
+    assert base64.b64decode(ran[0][-1]).decode() == "/w/p\n/w" and "shut" in ran[0]

@@ -2,6 +2,7 @@
 
 켜고 끄는 서버의 답은 tests/test_livewatch_page.py 가, 화면의 눈 확인은 tests/live/live-watch.mjs 가 맡는다. 다시 묻기 장면은 답을 가로채 정하고 시계를
 손으로 넘긴다. Playwright·node 가 없으면 건너뛴다."""
+import datetime as dt
 import json
 import subprocess
 
@@ -40,7 +41,10 @@ const elsewhere = (p, act) => p.evaluate(([u, act]) => { const t = document.quer
 const S = {
   async ask() {
     let say = { ok: true, on: true, line: '<div class="lw-line"><p>섰다</p></div>', next: 60 };
-    const p = await open(URL_, undefined, async p => { await p.clock.install();
+    /* 시계를 세워 둔다 — `install` 만 하면 실제 시간과 함께 흘러, 여는 데 3초를 넘긴 바쁜 PC 에서는 첫 물음이 재기 전에 나간다(이슈 #20890).
+       세울 때는 넉넉히 앞이다 — `install` 과 `pauseAt` 사이가 그보다 벌어지면 「과거로 못 간다」로 진다 */
+    const t0 = Date.now();
+    const p = await open(URL_, undefined, async p => { await p.clock.install({ time: t0 }); await p.clock.pauseAt(t0 + 60000);
       await p.route('**/watch', r => r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(say) }) : r.continue()); });
     const out = {}, text = t => p.waitForFunction(t => document.querySelector('[data-lw-at]').textContent === t, t, { polling: 50 });
     /* 시계를 넘기고, 나간 물음이 있으면 그 답까지 기다린다 */
@@ -138,7 +142,8 @@ def run(live, conn, monkeypatch, tmp_path):  # noqa: F811
 
 def test_asks_again_as_the_answer_says(run, conn):  # noqa: F811
     a = issue(conn)
-    livewatch.start(conn, a, NOW)
+    # 지금 켠다 — `NOW` 는 시험을 모을 때의 시각이라, 전체 시험에서 차례가 60초(`livewatch.LATE_SEC`) 넘어 오면 쪽이 「아직 안 섰다」(60초 간격)로 서서 첫 물음이 안 나간다(이슈 #20892)
+    livewatch.start(conn, a, dt.datetime.now().replace(microsecond=0))
     got = run("ask", a)
     assert got["first"]["next"] == "3" and "폰에 세우는 중" in got["first"]["line"]
     assert (got["soon"], got["calm"], got["minute"], got["hidden"]) == (1, 0, 1, 0)

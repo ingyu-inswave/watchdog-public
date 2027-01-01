@@ -16,6 +16,7 @@ NO_ISSUE_LAUNCHES = {
     ("coord.py", "_launch_new"): "조정자 새 세대 — 문턱은 coord._call_locked 입구에서 건다",
     ("memos.py", "launch"): "meetings 플러그인 메모 세션 — 이슈 없음",
     ("meetings.py", "launch"): "meetings 플러그인 회의록 세션 — 이슈 없음",
+    ("photoread.py", "_launch"): "meetings 플러그인 사진 옮기기 세션 — 이슈 없음",
     ("reply.py", "_launch"): "meetings 플러그인 회신 초안 세션 — 이슈 없음",
 }
 

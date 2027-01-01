@@ -381,7 +381,7 @@ def test_quick_memo_goes_home_to_thoughts(ran, tmp_path):
     assert memos._home(memos.load_meta(mid)) == ("/thoughts", "아이디어")
     thoughts.delete(lost, str(tmp_path / INBOX))
     code, html = memos.render_detail_page(mid, "T")
-    assert code == 200 and "바로 녹음" in html
+    assert code == 200 and "음성메모" in html
     assert 'href="/thoughts">← 아이디어' in html
     assert f'<a href="/thoughts#{keep}">' in html and "지운 녹음" in html and f"#{lost}" not in html
     assert html.index(f"/thoughts#{keep}") < html.index("원문 보기")
@@ -581,15 +581,15 @@ def test_close_raw_with_nothing_left_keeps_the_memo_failed(ran):
 
 
 def test_issue_settings_read_stored_values_and_fall_back_to_factory(monkeypatch):
-    assert (tidy.setting("thoughts.issue_text"), tidy.setting("thoughts.issue_open")) == ("write", "row")
+    assert (tidy.setting("thoughts.issue_text"), tidy.setting("thoughts.issue_open")) == ("write", "window")
     setting("thoughts.issue_text", "raw")
-    setting("thoughts.issue_open", "window")
-    assert (tidy.setting("thoughts.issue_text"), tidy.setting("thoughts.issue_open")) == ("raw", "window")
+    setting("thoughts.issue_open", "row")
+    assert (tidy.setting("thoughts.issue_text"), tidy.setting("thoughts.issue_open")) == ("raw", "row")
 
     def broken():
         raise sqlite3.OperationalError("locked")
     monkeypatch.setattr(tidy.tracker, "connect", broken)
-    assert (tidy.setting("thoughts.issue_text"), tidy.setting("thoughts.issue_open")) == ("write", "row")
+    assert (tidy.setting("thoughts.issue_text"), tidy.setting("thoughts.issue_open")) == ("write", "window")
 
 
 @pytest.fixture
@@ -734,3 +734,98 @@ def test_sweep_skips_a_memo_that_changed_while_it_looked(ran, told, monkeypatch,
     assert tidy.sweep(0) == 0 and told == []
     meta = memos.load_meta(mid)
     assert memos.read_text(mid, "notes.md") is None and meta["told"] == (1 if change == "told" else 0)
+
+
+# ── 아이디어 통화(이슈 #20896) ──────────────────────────────────────────────
+
+TALK = "나: 아침 알림을 줄이고 싶어. 하루 세 번만.\n상대: 밤에는 아예 끄면 어때요?\n나: 그건 아니야."
+
+
+def call(text=TALK, at="261227_180200", secs=312, name="아르고"):
+    """통화 항목(소리 없음) — `thoughts.make_call` 이 만드는 메타의 꼴."""
+    rid = hashlib.sha256((text + at + name).encode()).hexdigest()[:32]
+    os.makedirs(os.path.join(thoughts.QUICK_DIR, rid))
+    thoughts._write(os.path.join(thoughts.QUICK_DIR, rid, "text.txt"), text)
+    thoughts._write_meta({"id": rid, "at": int(time.mktime(time.strptime(at, "%y%m%d_%H%M%S"))), "secs": secs, "arrived": 1,
+                          "made": 1, "phone": "폰 1", "ext": "", "memos": [], "kind": "call", "name": name,
+                          "mine": 20, "why": "end"})
+    return rid
+
+
+@pytest.fixture
+def prompts(monkeypatch):
+    """띄울 때 나간 지시문 — 발사만 가로챈다."""
+    out = []
+    monkeypatch.setattr(memos.dispatch, "run_claude", lambda prompt, seq, **kw: out.append(prompt) or ("s", 0, ""))
+    return out
+
+
+def picked(ids, once, one=False):
+    account("a1")
+    return tidy.start(ids, tidy.reader()["key"], once, one=one)
+
+
+def test_call_heading_and_the_memo_remembers_who_was_on_the_line(prompts):
+    first, again = call(), call("나: 이어서.", "261228_090000", 40)
+    mid = picked([first, thought("녹음한 생각"), again], "c1")
+    raw = memos.read_text(mid, "raw.txt")
+    assert "## 2026-12-27 18:02 통화 (312초)\n\n" + TALK in raw
+    assert "## 2026-12-26 14:32 (21초)\n\n녹음한 생각" in raw         # 녹음의 머리는 그대로
+    assert memos.load_meta(mid)["calls"] == ["아르고"]               # 겹침 없이
+    assert "calls" not in memos.load_meta(picked([thought("녹음만", "261226_150000")], "c2"))
+
+
+@pytest.mark.parametrize("one", [False, True])
+def test_the_call_note_goes_in_only_with_a_call(prompts, one):
+    picked([call()], "a", one)
+    picked([thought("녹음만")], "b", one)
+    picked([call("나: 섞어.", "261228_090000", name="준"), thought("섞은 녹음", "261226_150000")], "c", one)
+    alone, none, mixed = (" ".join(p.split()) for p in prompts)
+    for text, partner in ((alone, "아르고"), (mixed, "준")):
+        assert "Part of the material is a phone call" in text and f"mark a proposal with `({partner})`" in text
+        assert "### 아직 안 정한 것" in text
+    assert "phone call" not in none and "통화" not in none
+
+
+@pytest.mark.parametrize("names", [("아르고", "준"), ("",), ("아르고", "")])
+def test_the_partner_is_unnamed_unless_there_is_one_name(prompts, names):
+    picked([call(f"나: {i}.", f"261227_18020{i}", name=n) for i, n in enumerate(names)], "a")
+    assert "mark a proposal with `(제안)`" in " ".join(prompts[0].split())
+
+
+def test_without_a_call_the_prompt_is_byte_for_byte_the_old_one():
+    """통화를 더하기 전의 지시문을 채운 값의 지문이다 — 지시문을 일부러 고치면 이 두 값을 새로 적는다."""
+    values = dict(d="/D", shut_note="SHUT", title="T", glossary="/G", notify_done="N", call_note="")
+    for form, digest in ((memos.PROMPT_MANY, "dd33e2b3c1412f2a5aab7f6a94178c70fb789ea7e53efd37f8b4ffc2339eb304"),
+                         (memos.PROMPT_ONE, "a75a6239c75e4b91c1758ae55ae7942d906beb6961e84d0ba5ff47d82cddd5a2")):
+        assert hashlib.sha256(form.format(**values).encode()).hexdigest() == digest
+
+
+def test_a_new_memo_for_the_same_material_keeps_calls(prompts):
+    mid = picked([call()], "a")
+    fail(mid)
+    new = memos._rerun_anew(mid, memos.load_meta(mid), [])[2].rsplit("/", 1)[1]
+    assert new != mid and memos.load_meta(new)["calls"] == ["아르고"]
+    assert "phone call" in prompts[-1]
+
+
+def test_raw_doc_of_a_call_says_who_spoke():
+    meta = {"kind": "call", "name": "아르고"}
+    said = "나: 아침 알림을 줄이고 싶어. 하루 세 번만.\n\n아르고: 밤에는 아예 끄면 어때요?\n\n나: 그건 아니야."
+    head = "아이디어 통화를 받아쓴 그대로다. 「아르고」의 말은 제안이고 정한 것이 아니다."
+    assert tidy.raw_doc([(meta, TALK)], []) == ("아침 알림을 줄이고 싶어.", f"{head}\n\n{said}")
+    title, body = tidy.raw_doc([(meta, TALK), ({}, "녹음 한 줄\n")], [])
+    assert title == "아침 알림을 줄이고 싶어. 외 1건" and body == f"{head}\n\n{said}\n\n녹음 한 줄"
+    title, body = tidy.raw_doc([({"kind": "call", "name": ""}, "상대: 여보세요.\n나: " + "가" * 60)], [])
+    assert title == "가" * 40                                        # 제목은 사람의 첫 말이다
+    assert body.split("\n\n")[:2] == ["아이디어 통화를 받아쓴 그대로다. 「통화」의 말은 제안이고 정한 것이 아니다.",
+                                     "통화: 여보세요."]
+
+
+def test_filing_a_call_as_it_is_keeps_who_spoke():
+    rid = call()
+    recs, _units = tidy.material([rid], [])
+    mid = tidy.raw_memo(recs)
+    assert memos.load_meta(mid)["calls"] == ["아르고"]
+    assert "아르고: 밤에는 아예 끄면 어때요?" in memos.read_text(mid, "notes.md")
+    assert "통화 (312초)" in memos.read_text(mid, "raw.txt")

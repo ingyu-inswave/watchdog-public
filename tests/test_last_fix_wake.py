@@ -172,6 +172,8 @@ def test_what_the_hub_wake_row_says(lab):
     assert start().ok                                           # 떠서 곧 멈췄다
     lab.mp.setattr(sessionwake, "job_state", lambda bg: {"state": "stopped", "updatedAt": now - 99})
     assert not start().ok                                       # 깨우기 앞의 기록이다
+    lab.mp.setattr(sessionwake, "job_state", lambda bg: {"state": "done", "tempo": "active", "updatedAt": now + 1})
+    assert not start().ok                                       # 아직 뜨는 중이다 — 옛 `done` 이 남아 있다(이슈 #20887)
 
 
 def test_a_round_just_launched_on_the_hub_is_waited_for_until_it_shows(lab):

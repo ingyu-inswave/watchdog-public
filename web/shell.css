@@ -3371,6 +3371,8 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
   .fabany [data-ss-open]{order:2}
   .fabany [data-wd-new]{order:3}
   .fabany [data-app-rec]{order:4}
+  .fabany [data-idea-call]{order:4}
+  .fabany [data-app-photo]{order:4}
   .fabany .fabsrch{order:5}
   .fabany .fabscope{display:flex;order:6}
   .fabany .fabinbox{order:7}
@@ -4431,9 +4433,25 @@ details.tclmore>summary{padding:2px 0}
 /* 보는 저장소 단추가 서는 폭 — 그 단추는 탭 옆에 남고 이 줄은 늘 둘째 줄이다. 오른쪽 단추 몫의 여백(`--tr`)은 첫 줄에만 있으면 된다 */
 @media (max-width:1179px){.top>.wf-bar{order:1;flex-basis:calc(100% + var(--tr));margin-right:calc(-1 * var(--tr))}}
 @media (min-width:1180px){.top>.wf-bar:not(:has(>.fbox-line)){flex-basis:auto}}      /* 거르기 칸이 없는 보기(사슬)는 그 몫의 폭을 안 바란다 — 바라면 탭이 는 만큼 둘째 줄로 내려간다 */
-/* 「최근」 칩은 도구줄과 한 줄에 설 폭에서만 선다 — 줄바꿈 줄이라 줄어들지 않고 둘째 줄을 만든다. 같은 화면이 메뉴와 `g` 키에 있다 */
+/* 「최근」 칩은 도구줄과 한 줄에 설 폭에서만 선다. 같은 화면이 메뉴와 `g` 키에 있다 */
 @media (max-width:1439px){.top:has(>.wf-bar)>.recents{display:none}}
 html[data-big] .top:has(>.wf-bar)>.recents{display:none}
+/* 그 폭에서도 칩은 도구줄이 바라는 폭을 뺀 나머지만 받는다(이슈 #20869) — 제 폭을 바라면 「오늘 n」 표지나 긴 화면 이름이 선 만큼 머리가 두 줄로 갈렸다.
+   나머지에 안 들어가는 칩은 `.recents` 의 둘째 줄로 내려가 잘린다 */
+@media (min-width:1440px){.top:has(>.wf-bar)>.recents{flex:99999 1 0;max-width:max-content;justify-content:flex-end}}
+/* 「내가 할 일」은 거르기 칸 앞에 「세로 · 가로」가 더 선다 — 그 칸을 좁혀 거르기 칸 100px 을 지킨다 */
+@media (pointer:fine) and (min-width:1180px){.top>.wf-bar>.mb-vw>button{padding:0 6px}}
+/* 가장 좁은 한 줄 폭은 표지가 선 만큼 도구줄이 덜 바란다 — 표지는 폰처럼 수만 선다 */
+@media (pointer:fine) and (min-width:1180px) and (max-width:1279px){.top>.wf-bar{gap:6px}.top>.wf-bar:has(>.fbox-line){flex-basis:calc(260px * var(--uz, 1))}nav.wf-tabs .wf-tnw{display:none}}
+/* 거르기 글을 치면 칸 안에 건수와 지우기가 선다 — 좁은 칸에서는 둘이 자리를 다 먹어 친 글이 안 보인다. 글이 있는 동안 최근 칩은 자리를 내주고, 그래도 좁은 칸은
+   건수를 눈에서만 숨긴다(목록이 걸러진 행을 보이고, 0건이면 목록 자리가 말한다). 읽기 프로그램은 그대로 읽는다 */
+.top:has(>.wf-bar>.fbox-line>.fbox>[data-wd-fclear]:not([hidden]))>.recents{display:none}
+@media (pointer:fine) and (min-width:1180px){.top>.wf-bar>.fbox-line{container-type:inline-size}}
+@container (max-width:180px){
+  .top>.wf-bar>.fbox-line>.fbox:has(>[data-wd-fclear]:not([hidden])){gap:4px;padding-left:8px}
+  .top>.wf-bar>.fbox-line>.fbox>output{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .top>.wf-bar>.fbox-line>.fbox>[data-wd-fclear]{width:24px}
+}
 .top:has(>.wf-bar)>.sub{order:3;flex:1 0 100%;text-align:left}
 @media (max-width:1179px) and (pointer:coarse){
   .top>.wf-bar{order:2;flex:1 0 100%;margin:0}
@@ -7295,6 +7313,14 @@ html.sw-open{overflow:hidden}
 .sw-legend .sw-btn{color:var(--text);line-height:1.5;white-space:nowrap;vertical-align:middle}
 .sw-meta{font-size:calc(12px * var(--uz, 1));color:var(--muted);margin:4px 0 12px}
 .sw-toast{flex:none;margin:0 12px 8px;padding:8px 12px;border-radius:4px;background:var(--text);color:var(--surface);font-size:calc(12px * var(--uz, 1))}
+/* 원격 데스크톱을 누른 뒤의 안내와 「주소 복사」(이슈 #20898, web/termopen.js) — 현황에서는 목록 아래, 검색 창에서는 바닥 줄 위 */
+.to-note{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:8px 12px;border-radius:8px;background:var(--surface-2);color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all}
+.to-note p{flex:1 1 240px;min-width:0;margin:0;overflow-wrap:anywhere}
+.to-note .pbtn{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);
+  color:var(--text);font-family:inherit;font-size:inherit;line-height:inherit;font-weight:400;white-space:nowrap;cursor:pointer}
+.to-note .pbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sw>.to-note{flex:none;border-radius:0;border-top:1px solid var(--border)}
+@media (max-width:1179px) and (pointer:coarse){.to-note .pbtn{min-height:44px;padding:0 16px}}
 .sw-live{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 /* 미리보기 */
 .sw-prev h4,.sw-pv h4,.sw-sheet h4{margin:0;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5}

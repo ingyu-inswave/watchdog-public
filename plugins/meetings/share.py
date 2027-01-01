@@ -165,6 +165,8 @@ def send_mail(recipients, subject, txt_path, html_path):
 # ── 화면 ──────────────────────────────────────────────────────────────────
 
 def render_card(mid, meta, names, token):
+    import photo_page   # 순환 회피 — photo_page 가 meetings 를 싣는다
+    pics = photo_page.mail_line(mid)        # 보내기 전에 읽는 말이라 단추 앞이다
     people = people_load()
     rows = []
     for name in dict.fromkeys(_one_line(n) for n in names):
@@ -206,6 +208,7 @@ def render_card(mid, meta, names, token):
         'style="width:100%;margin:6px 0">'
         f'<input type="text" name="subject" value="{ui.esc(subject)}" '
         'style="width:100%;margin:0 0 6px">'
+        + (f'<p class="meta">{ui.esc(pics)}</p>' if pics else "") +
         f'<button type="submit" class="btn wide">{ui.icon("send")} 발송</button>'
         '<p class="meta">'
         + (f'본인({ui.esc(CC_SELF)})은 항상 참조로 들어간다. '

@@ -122,8 +122,8 @@ def test_이슈로_간_것을_적고_다시_읽는다(conn):
     _memo(thoughts=[RA])
     iid = _issue(conn)
     r = _row("issue", issue=iid)
-    assert {k: r[k] for k in r if k != "at"} == {"mid": MID, "key": "제목이 잘린다", "title": "제목이 잘린다", "memo": "폰 불편",
-                                                "rids": [RA], "act": "issue", "issue": iid}
+    assert {k: r[k] for k in r if k not in ("at", "read")} == {"mid": MID, "key": "제목이 잘린다", "title": "제목이 잘린다", "memo": "폰 불편",
+                                                "rids": [RA], "sure": [RA], "act": "issue", "issue": iid}
     went.add([r])
     assert _saved() == {"v": 1, "rows": [r], "wait": {}}
     view = _view()
@@ -183,6 +183,63 @@ def test_못_읽는_파일은_덮어쓰지_않는다(bad, conn):
             call()
     with open(_file(), "rb") as f:
         assert f.read() == bad
+
+
+def test_확실한_녹음을_따로_적는다(conn):
+    """`rids` 는 못 맞추면 메모의 녹음 전부라 지울 근거가 못 된다(이슈 #20897)."""
+    _rec(RA, (2026, 12, 30, 9, 5, 0))
+    _rec(RB, (2026, 12, 30, 9, 6, 0))
+    meta = _memo(thoughts=[RA, RB])
+    cut, plain = went.of_memo(MID)[:2]
+    assert (went.sure(MID, meta, cut), went.sure(MID, meta, plain)) == ([RA], [])
+    r = _row("off", 1)
+    assert (r["rids"], r["sure"]) == ([RA, RB], [])
+    assert went.whole_row(MID, meta, 1)["sure"] == [RA, RB]
+    n = _issue(conn)
+    went.add([_row("issue", 0, issue=n), {"rid": RB, "act": "issue", "issue": n}, r])
+    view = _view()
+    assert [x.get("key") for x in view.rows_of(RA)] == ["제목이 잘린다"] and [x.get("rid") for x in view.rows_of(RB)] == [RB]
+    assert view.rows_of(GONE) == []
+
+
+@pytest.mark.parametrize("sure", ["글", [1], None, {}])
+def test_확실한_녹음이_글자_목록이_아니면_못_읽는_기록이다(sure, conn):
+    _memo()
+    went.add([_row("off")])
+    data = _saved()
+    data["rows"][0]["sure"] = sure
+    with open(_file(), "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    with pytest.raises(went.Broken):
+        went.view(conn)
+
+
+def test_확실한_녹음을_안_적은_옛_줄도_읽힌다(conn):
+    _memo()
+    went.add([_row("off")])
+    data = _saved()
+    del data["rows"][0]["sure"]
+    with open(_file(), "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    assert went.view(conn).of(MID, went.of_memo(MID)[0])["act"] == "off"
+
+
+@pytest.mark.parametrize("gone", ["글", [], {MID: []}, {MID: {"at": 1}}, {MID: {"at": 1, "done": True, "rids": [1], "left": [], "back": [], "full": [], "into": {}}}])
+def test_지운_메모의_표시가_꼴이_다르면_못_읽는_기록이다(gone, conn):
+    _memo()
+    went.add([_row("off")])
+    data = {**_saved(), "gone": gone}
+    with open(_file(), "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    with pytest.raises(went.Broken):
+        went.view(conn)
+
+
+def test_지운_메모의_표시는_다른_쓰기에_안_없어진다(conn):
+    mark = {"at": 1, "done": True, "rids": [RA], "left": [RA], "back": [], "full": [], "into": {NEW: [RA]}}
+    went.bury(MID, mark)
+    went.add([{"rid": RB, "act": "off"}])
+    assert _saved()["gone"] == {MID: mark} and _view().mark(MID) == mark and _view().mark(NEW) is None
 
 
 def test_동시에_적어도_둘_다_남는다():
@@ -520,3 +577,47 @@ def test_bundle_is_not_a_redo():
     """묶음은 앞 메모의 일부만 읽는다 — 재정리로 치면 안 읽은 주제까지 「다른 데 서 있다」가 된다."""
     _redone()
     assert went._redone({MID}) == set()
+
+
+# ── 녹음 하나만의 이슈 (이슈 #20897 판 2) ─────────────────────────────────
+
+
+@pytest.mark.parametrize("meta, row, want", [
+    ({}, {"rids": [RA]}, False),                                            # 정리한 주제 하나의 이슈다
+    ({"one": True, "recs": [RA]}, {"rids": [RA]}, True),
+    ({"one": True, "recs": [RA], "units": ["u-x"]}, {"rids": [RA]}, False),
+    ({"one": True, "recs": [RA, RB]}, {"rids": [RA, RB]}, False),
+    ({}, {"rids": [RA], "solo": True}, True),
+    ({}, {"rids": [RA, RB], "solo": True}, False),
+])
+def test_solo_of_a_memo_row(conn, meta, row, want):
+    _memo(thoughts=[RA], **meta)
+    n = _issue(conn)
+    went.add([{**_row("issue", issue=n), **row}])
+    assert (_view().solo(RA) or {}).get("id") == (n if want else None) and _view().solo(GONE) is None
+
+
+def test_solo_outlives_the_memo_only_when_it_is_written_down(conn):
+    import shutil
+    _memo(thoughts=[RA], one=True, recs=[RA])
+    n = _issue(conn)
+    went.add([_row("issue", issue=n)])
+    shutil.rmtree(os.path.join(memos.MEMOS_DIR, MID))
+    assert _view().solo(RA) is None
+    went.add([{"mid": MID, "key": "x", "rids": [RA], "sure": [RA], "solo": True, "act": "issue", "issue": n}])
+    assert _view().solo(RA)["id"] == n
+
+
+def test_solo_of_recording_rows(conn):
+    n, m = _issue(conn), _issue(conn)
+    went.add([{"rid": RA, "act": "issue", "issue": n}])
+    assert _view().solo(RA)["id"] == n
+    went.add([{"rid": r, "act": "issue", "issue": m} for r in (RB, GONE)])
+    assert _view().solo(RB) is None                                         # 여럿을 묶은 이슈다
+    tracker.delete(conn, n)
+    assert _view().solo(RA) is None
+
+
+def test_a_solo_of_another_shape_is_refused(conn):
+    with pytest.raises(ValueError):
+        went.add([{"rid": RA, "act": "issue", "issue": 1, "solo": 1}])

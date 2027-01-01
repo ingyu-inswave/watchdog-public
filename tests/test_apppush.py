@@ -1762,3 +1762,42 @@ def test_count_fields_stay_within_the_byte_limit(conn, team):
     apppush.send_note(_n(body="가" * 3000))
     raw = apppush.unseal(key, team.got[0][1]["s"])
     assert len(raw) <= 2800 and json.loads(raw)["dec"] == 0 and json.loads(raw)["body"].endswith("…")
+
+
+# ── 한눈 알림(이슈 #20886) ───────────────────────────────────────────────────────────────────
+
+GLANCE = {"v": 1, "op": "glance", "at": 1, "run": 9, "pcs": []}
+
+
+def test_glance_ttl_without_fold(conn, team, monkeypatch):
+    """고른 폰에만, 보통 급하기로, 2,100초만 맡기고 표지는 없다. 선 장으로도 안 적는다."""
+    a, key = _phone(conn, team.url, "wdn_a")
+    b, _ = _phone(conn, team.url, "wdn_b")
+    _phone(conn, team.url, "wdn_c")
+    team.answers["wdn_b"] = (502, {"error": "push"})
+    assert apppush.glance(GLANCE, {a, b}) == {a}
+    bodies = {body["permit"]: body for _, body in team.got}
+    assert set(bodies) == {"wdn_a", "wdn_b"}
+    assert set(bodies["wdn_a"]) == {"permit", "c", "s", "high", "ttl"} and bodies["wdn_a"]["ttl"] == 2100 and bodies["wdn_a"]["high"] is False
+    assert json.loads(apppush.unseal(key, bodies["wdn_a"]["s"])) == GLANCE
+    assert _errs(conn) == {"wdn_a": "", "wdn_b": "push", "wdn_c": ""} and _tags(conn) == {}
+
+
+def test_glance_dead_phone_drops_out(conn, team):
+    a, _ = _phone(conn, team.url, "wdn_a")
+    team.answers["wdn_a"] = (410, {"error": "gone"})
+    assert apppush.glance(GLANCE, {a}) == set() and applink.push_targets(conn) == []
+
+
+def test_glance_copy_db_does_not_send(conn, monkeypatch):
+    """사본 DB 는 운영 팀 서버로 안 나간다."""
+    monkeypatch.setattr(apppush, "_post", lambda *a: pytest.fail("사본이 보냈다"))
+    a, _ = _phone(conn, TEAM, "wdn_a")
+    assert apppush.glance(GLANCE, {a}) == set() and _errs(conn) == {"wdn_a": ""}
+
+
+def test_kept_fold_gets_the_console_name(conn, team):
+    _phone(conn, team.url, "wdn_a")
+    apppush.send(apppush.plan(conn), {"v": 1}, True, {"ttl": 60, "fold": apppush.WATCH_FOLD})
+    (_, body), = team.got
+    assert (body["ttl"], body["fold"]) == (60, apppush.WATCH_FOLD + applink.console_id(conn))

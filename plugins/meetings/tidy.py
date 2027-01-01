@@ -22,6 +22,7 @@ import memos
 import memounits
 import notify
 import recdoor
+import sessend
 import thoughts
 import tracker
 import went
@@ -31,14 +32,21 @@ ONCE_MAX = 64
 _LOCK = threading.Lock()        # 누름을 줄 세운다. 발사까지 쥔다 — 겹친 둘째 누름은 첫째의 메모를 기다렸다 받는다
 _made = {}                      # 누름의 표(`once`) → 메모. 오래된 것부터
 
-ISSUE_TEXT = defaults.Spec("thoughts.issue_text", "meetings", "녹음에서 「이슈로」",
-                           "녹음에서 「이슈로」를 누르면 정리 세션이 글을 다듬어 쓸지, 받아쓴 그대로 새 이슈 창을 열지 정한다. "
-                           "받아쓴 그대로 열면 세션을 띄우지 않는다.",
-                           "select", (("write", "세션이 글을 다듬는다"), ("raw", "받아쓴 그대로 연다")), "write", None)
-ISSUE_OPEN = defaults.Spec("thoughts.issue_open", "meetings", "이슈 글이 다 되면",
-                           "아이디어 화면을 열어 둔 채 이슈 글이 다 되면 행 끝에 단추만 세울지, 새 이슈 창을 바로 열지 정한다.",
-                           "select", (("row", "행 끝에 「이슈로」가 선다"), ("window", "새 이슈 창이 저절로 열린다")), "row", None)
-SETTINGS = (ISSUE_TEXT, ISSUE_OPEN)
+ISSUE_TEXT = defaults.Spec("thoughts.issue_text", "meetings", "이슈 글 쓰기",
+                           "아이디어를 이슈로 만들 때 세션이 글을 다듬어 쓸지, 받아쓴 그대로 살펴볼지 정한다. "
+                           "받아쓴 그대로면 글 쓰는 세션을 띄우지 않는다.",
+                           "select", (("write", "세션이 글을 다듬는다"), ("raw", "받아쓴 그대로 쓴다")), "write", None)
+ISSUE_OPEN = defaults.Spec("thoughts.issue_open", "meetings", "이슈 글 쓰기를 누르면",
+                           "아이디어 화면에서 「이슈 글 쓰기」를 누른 뒤 목록에 그대로 있을지, 글을 살펴보고 만드는 화면으로 갈지 정한다.",
+                           "select", (("row", "목록에 남는다"), ("window", "살펴보는 화면으로 간다")), "window", None)
+CLEAN_AFTER = defaults.Spec("thoughts.clean_after", "meetings", "이슈가 된 녹음 지우기",
+                            "아이디어를 살펴보고 만들기로 이슈로 만든 결과를 처음 본 뒤 그 녹음의 글과 소리를 언제 지울지 정한다. 이슈와 정리한 글은 남는다. "
+                            "지운 소리는 되살릴 수 없다.",
+                            "select", (("10", "10초 뒤 지운다"), ("30", "30초 뒤 지운다"), ("hand", "눌러야 지운다")), "10", None)
+ISSUE_MANY = defaults.Spec("thoughts.issue_many", "meetings", "아이디어 여럿을 이슈로",
+                           "아이디어 화면에서 여럿을 골랐을 때 먼저 골라져 있는 쪽을 정한다.",
+                           "select", (("each", "하나씩 따로"), ("one", "하나로 묶기"), ("last", "마지막에 고른 것")), "each", None)
+SETTINGS = (ISSUE_TEXT, ISSUE_OPEN, CLEAN_AFTER, ISSUE_MANY)
 
 
 def settings(*keys):
@@ -59,7 +67,7 @@ def setting(key):
 
 
 class NoTidy(Exception):
-    """띄우지 않았다. `word` 는 none·many·long·gone·who·launch, `message` 는 화면의 말, `extra` 는 화면이 더 쓸 것."""
+    """띄우지 않았다. `word` 는 none·many·long·gone·who·launch·busy(이어 온 글이 아직 정리 중), `message` 는 화면의 말, `extra` 는 화면이 더 쓸 것."""
 
     def __init__(self, word, message, extra=None):
         super().__init__(message)
@@ -121,8 +129,9 @@ def material(recs, units):
     return sorted(got, key=lambda g: (g[0]["at"], g[0]["id"])), [f for f in map(went.find, units) if f is not None]
 
 
-def _taken(found):
-    """주제 가운데 이미 갈 곳이 있는 uid. 묶는 중인 것은 그 세션이 지지 않았을 때만이다."""
+def _taken(found, redo=()):
+    """주제 가운데 이미 갈 곳이 있는 uid. 묶는 중인 것은 그 세션이 지지 않았을 때만이다. `redo` 는 다시 쓰는 메모들이고 거기로 묶인 주제는
+    그 글의 재료라 안 센다."""
     try:
         went.settle()
         conn = tracker.connect()
@@ -136,9 +145,22 @@ def _taken(found):
     for mid, _meta, unit in found:
         new = view.waiting(mid, unit)
         state = memo_state(new) if new else None
-        if view.of(mid, unit) is not None or (state is not None and state["state"] != "fail"):
+        gone = view.of(mid, unit)
+        if gone is not None and not (gone["into"] and gone["into"] in redo) or (state is not None and state["state"] != "fail"):
             out.add(memounits.uid(mid, unit.key))
     return out
+
+
+def _bound(found, redo):
+    """주제 가운데 `redo` 의 메모로 묶인 것의 uid."""
+    if not redo:
+        return set()
+    conn = tracker.connect()
+    try:
+        view = went.view(conn)
+    finally:
+        conn.close()
+    return {memounits.uid(mid, unit.key) for mid, _meta, unit in found if (view.of(mid, unit) or {}).get("into") in redo}
 
 
 def _times(rids):
@@ -158,16 +180,31 @@ def _rec_line(metas):
     return f"녹음: {said}" if said else ""
 
 
-def _raw(recs, units):
-    """주제가 먼저, 녹음이 뒤."""
+def _calls(recs):
+    """메모 메타에 더할 `calls`(통화 쪽 이름)와 `finds`(찾은 것이 재료에 있다) — 지시문이 두 사람 말로 읽는 표시다. 통화가 없으면 칸도 없다."""
+    names = list(dict.fromkeys(m.get("name") or "" for m, _text in recs if thoughts.is_call(m)))
+    return {**({"calls": names} if names else {}), **({"finds": True} if any(m.get("finds") for m, _text in recs) else {})}
+
+
+def _raw(recs, units, talk=""):
+    """주제가 먼저, 녹음이 뒤. `talk` 는 위의 글을 이어 간 통화의 rid 다."""
     parts = []
     for _mid, meta, unit in units:
         head = "\n".join(filter(None, (f"## 정리한 글 — {unit.title}", _rec_line(_times(went.rids(meta, unit))))))
         parts.append(f"{head}\n\n{unit.body}".rstrip())
     for meta, text in recs:
         long = "" if meta["secs"] is None else f" ({meta['secs']}초)"
-        parts.append(f"## {time.strftime('%Y-%m-%d %H:%M', time.localtime(meta['at']))}{long}\n\n{text.strip()}")
+        kind = " 통화" if thoughts.is_call(meta) else ""
+        more = f" — {memos.GOES_ON}" if talk and meta["id"] == talk else ""
+        found = "".join(f"\n- {f['title']}" for f in meta.get("finds") or ())
+        parts.append(f"## {time.strftime('%Y-%m-%d %H:%M', time.localtime(meta['at']))}{kind}{long}{more}\n\n{text.strip()}"
+                     + (f"\n\n{memos.FOUND_HEAD}{found}" if found else ""))
     return "\n\n".join(parts) + "\n"
+
+
+def _raw_each(recs):
+    """녹음마다 번호를 단 글 — 세션이 절을 같은 차례와 수로 쓰게 한다(`memos.PROMPT_EACH`)."""
+    return "\n".join(_raw([rec], ()).replace("## ", f"## {n}. ", 1) for n, rec in enumerate(recs, 1))
 
 
 def _undo(mid, ids, waited):
@@ -194,10 +231,13 @@ def _launch(mid):
         raise NoTidy("launch", f"정리 세션을 띄우지 못했다 — {why}")
 
 
-def start(ids, who, once, one=False):
+def start(ids, who, once, one=False, each=False, batch="", over=(), widen=None):
     """고른 녹음(rid)과 정리한 주제(uid)를 메모 하나로 만들고 정리 세션을 띄워 메모의 id 를 준다. `one` 이면 이슈 글 하나를 쓴다.
     못 띄우면 `NoTidy` 이고 남는 것이 없다. `who` 는 화면이 보인 `reader()["key"]`, `once` 는 화면이 고를 때마다 새로 짓는 글이다 —
-    같은 글이면 앞의 메모를 준다. 그 메모가 졌거나 지워졌으면 새로 띄운다."""
+    같은 글이면 앞의 메모를 준다. 그 메모가 졌거나 지워졌으면 새로 띄운다. `each` 면 녹음마다 이슈 글 하나씩이고(녹음만 받는다), `batch` 는
+    이 글을 기다리는 묶음(`ideabatch`), `over` 는 새 글이 다 되면 갈음될 앞 글의 주제들이다.
+    `widen(ids) -> (ids, 이어 간 통화)` 는 함께 정리할 것을 푼다(`ideafrom.widen`). 겹친 누름을 거른 뒤 잠금 안에서 부른다 — 먼저 풀면
+    같은 누름이 띄운 정리를 보고 거절한다."""
     with _LOCK:
         ids = list(dict.fromkeys(ids))
         mid = _made.get(once) if once else None
@@ -205,7 +245,7 @@ def start(ids, who, once, one=False):
             mid = _made_before(once)
         if mid:
             return mid
-        mid = _start(ids, who, once, one)
+        mid = _start(ids, who, once, one, each, batch, over, widen)
         if once:
             _made.pop(once, None)           # 진 메모의 자리에 앉으면 먼저 잊힌다
             _made[once] = mid
@@ -226,55 +266,68 @@ def _made_before(once):
     return next((m["id"] for m in memos.list_memos() if m.get("once") == once and _stands(m["id"])), None)
 
 
-def _start(ids, who, once, one):
+def _start(ids, who, once, one, each=False, batch="", over=(), widen=None):
     if not ids:
         raise NoTidy("none", "고른 녹음이 없다")
+    ids, talk = widen(ids) if widen else (ids, "")
     if len(ids) > PICK_MAX:
         raise NoTidy("many", f"한 번에 {PICK_MAX}건까지 정리한다 — 지금 {len(ids)}건이다")
     uids = [i for i in ids if memounits.split_uid(i) is not None]
     rec_ids = [i for i in ids if i not in uids]
-    recs, units = material(rec_ids, uids)
-    have = {meta["id"] for meta, _text in recs}
-    have |= {memounits.uid(mid, unit.key) for mid, _meta, unit in units}
-    if units:
-        have -= _taken(units)
-    gone = [i for i in ids if i not in have]
-    if any(i in uids for i in gone):
-        raise NoTidy("gone", f"고른 것 가운데 {len(gone)}건이 지워졌거나 이미 갈 곳이 있다", {"ids": gone})
-    if gone:
-        raise _gone(gone)
-    if not one and len(ids) == 1 and uids:
-        raise NoTidy("none", "하나는 이미 정리한 것이다 — 둘부터 묶는다")
-    chars = sum(len(text) for _meta, text in recs) + sum(len(u.title) + len(u.body) for _mid, _meta, u in units)
-    if chars > CHARS_MAX:
-        raise NoTidy("long", f"한 번에 {CHARS_MAX:,}자까지 정리한다 — 지금 {chars:,}자다")
-    rec_ids = [meta["id"] for meta, _text in recs]
-    every = [m["id"] for m in _times([*rec_ids, *(r for _mid, meta, u in units for r in went.rids(meta, u))])]
-    text, now = _raw(recs, units), int(time.time())
-    seen = reader()
-    if who != seen["key"]:
-        raise NoTidy("who", "글을 읽을 계정이나 모델이 바뀌었다 — 확인하고 다시 누른다", {"reader": seen})
-    title = "이슈 글" if one else f"묶어 정리 {len(ids)}건" if units else f"아이디어 {len(ids)}건"
-    try:
-        mid = memos.create_memo(text, title, "quick",
-                                extra={"thoughts": every, "recs": rec_ids, "units": uids, **({"one": True} if one else {}),
-                                       "told": 0, "source_key": "", "who": seen["name"], "who_kind": seen["kind"], "at": now,
-                                       "once": once})
-    except OSError as e:
-        raise NoTidy("launch", f"메모를 만들지 못했다 — {e.strerror or type(e).__name__}") from e
-    try:
+    if each and uids:
+        raise ValueError("each 는 녹음만 받는다")
+    with thoughts.material_lock():      # 읽고 적는 사이에 그 녹음이 지워지지 않게
+        recs, units = material(rec_ids, uids)
+        redo = {memounits.split_uid(u)[0] for u in over}
+        have = {meta["id"] for meta, _text in recs}
+        have |= {memounits.uid(mid, unit.key) for mid, _meta, unit in units}
         if units:
-            try:
-                went.wait(mid, [went.row(src, meta, u, "into", into=mid) for src, meta, u in units])
-            except (went.Broken, sqlite3.Error, OSError) as e:
-                raise NoTidy("launch", "이음 기록을 읽지 못했다") from e
-        # 주제의 녹음이 그새 지워진 것은 건너뛴다 — 글은 주제에 있다
-        lost = [rid for rid in every if not thoughts.add_memo(rid, mid, seen["name"], now) and rid in rec_ids]
-        if lost:
-            raise _gone(lost)
+            have -= _taken(units, redo)
+        gone = [i for i in ids if i not in have]
+        if any(i in uids for i in gone):
+            raise NoTidy("gone", f"고른 것 가운데 {len(gone)}건이 지워졌거나 이미 갈 곳이 있다", {"ids": gone})
+        if gone:
+            raise _gone(gone)
+        if not one and len(ids) == 1 and uids:
+            raise NoTidy("none", "하나는 이미 정리한 것이다 — 둘부터 묶는다")
+        chars = sum(len(text) for _meta, text in recs) + sum(len(u.title) + len(u.body) for _mid, _meta, u in units)
+        if chars > CHARS_MAX:
+            raise NoTidy("long", f"한 번에 {CHARS_MAX:,}자까지 정리한다 — 지금 {chars:,}자다")
+        rec_ids = [meta["id"] for meta, _text in recs]
+        every = [m["id"] for m in _times([*rec_ids, *(r for _mid, meta, u in units for r in went.rids(meta, u))])]
+        text, now = _raw_each(recs) if each else _raw(recs, units, talk), int(time.time())
+        seen = reader()
+        if who != seen["key"]:
+            raise NoTidy("who", "글을 읽을 계정이나 모델이 바뀌었다 — 확인하고 다시 누른다", {"reader": seen})
+        more = {**({"each": rec_ids} if each else {}), **({"batch": batch} if batch else {})}
+        title = "이슈 글" if one else f"이슈 글 {len(ids)}건" if each else f"묶어 정리 {len(ids)}건" if units else f"아이디어 {len(ids)}건"
+        try:
+            mid = memos.create_memo(text, title, "quick",
+                                    extra={"thoughts": every, "recs": rec_ids, "units": uids, **({"one": True} if one else {}), **_calls(recs),
+                                           "told": 0, "source_key": "", "who": seen["name"], "who_kind": seen["kind"], "at": now,
+                                           "once": once, "was": {}, **({"talk": talk} if talk else {}), **more})
+        except OSError as e:
+            raise NoTidy("launch", f"메모를 만들지 못했다 — {e.strerror or type(e).__name__}") from e
+        try:
+            if units or over:
+                try:
+                    # 다시 쓰는 글로 이미 묶인 주제는 거기 둔다 — 그 글이 새 글로 넘어간다
+                    bound = _bound(units, redo)
+                    fresh = [f for f in units if memounits.uid(f[0], f[2].key) not in bound]
+                    went.wait(mid, [went.row(src, meta, u, "into", into=mid) for src, meta, u in [*fresh, *filter(None, map(went.find, over))]])
+                except (went.Broken, sqlite3.Error, OSError) as e:
+                    raise NoTidy("launch", "이음 기록을 읽지 못했다") from e
+            # 주제의 녹음이 그새 지워진 것은 건너뛴다 — 글은 주제에 있다
+            lost = [rid for rid in every if not thoughts.add_memo(rid, mid, seen["name"], now) and rid in rec_ids]
+            if lost:
+                raise _gone(lost)
+        except BaseException:
+            _undo(mid, every, bool(units or over))
+            raise
+    try:
         _launch(mid)
     except BaseException:
-        _undo(mid, every, bool(units))
+        _undo(mid, every, bool(units or over))
         raise
     return mid
 
@@ -299,8 +352,8 @@ def _lost(mid, meta, live):
 
 
 def memo_state(mid, live=None):
-    """메모의 지금 `{"mid", "state", "title", "who", "kind", "at", "one"}` — `state` 는 run·done·fail, `who`·`kind` 는 읽은 계정이나 모델
-    (`reader`), `at` 은 마지막으로 발사한 때, `one` 은 이슈 글인가. 지운 메모면 None. `live` 는
+    """메모의 지금 `{"mid", "state", "title", "who", "kind", "at", "one", "each", "batch"}` — `state` 는 run·done·fail, `who`·`kind` 는 읽은 계정이나 모델
+    (`reader`), `at` 은 마지막으로 발사한 때, `one` 은 이슈 글인가, `each` 는 녹음마다 쓰는 이슈 글인가, `batch` 는 그 묶음. 지운 메모면 None. `live` 는
     `meetings._live_run_labels()` 의 값이다 — 여럿을 물을 때 한 번만 재라고 받고, 안 주면 여기서 잰다."""
     meta = memos.load_meta(mid)
     if meta is None:
@@ -312,7 +365,51 @@ def memo_state(mid, live=None):
     run = meta.get("run") if isinstance(meta.get("run"), dict) else {}
     return {"mid": mid, "state": state, "title": memos._subject_of(mid, meta) or meta.get("title", ""),
             "who": meta.get("who", ""), "kind": meta.get("who_kind", "acct"), "at": run.get("at") or meta.get("at"),
-            "one": bool(meta.get("one"))}
+            "one": bool(meta.get("one")), "each": bool(meta.get("each")), "batch": meta.get("batch", "")}
+
+
+# ── 쓰던 글 그만두기 ────────────────────────────────────────────────────────
+
+
+def void(mid, late=False) -> str:
+    """도는 정리 세션을 멈추고 메모를 버린다. 답은 `gone`(버렸다, 이미 없었다), `done`(다 써져서 안 건드렸다), `busy`(세션이 끝났다고 할 수
+    없어 그대로 두었다)다. `late` 면 다 써진 것도 버린다 — 기다리지 않기로 한 뒤에 온 글이다.
+
+    세션이 끝난 것을 보고 나서야 폴더를 지운다. 도는 세션은 지운 폴더를 되살리고, 메타 없는 폴더는 `thoughtclean` 이 도는 정리로 읽어
+    그 녹음을 영영 못 지운다."""
+    folder = os.path.join(memos.MEMOS_DIR, mid)
+    if memos.ID_RE.match(mid) is None or not os.path.isdir(folder):
+        return "gone"
+    before = memos.load_meta(mid) or {}
+    if before.get("status") == "완료" and not late:
+        return "done"
+    if before.get("status") != "완료" and not _halt(mid, before):
+        return "busy"
+    meta = memos.load_meta(mid) or before           # 쓰다 끊겨 깨졌으면 멈추기 앞의 것이다
+    if meta.get("status") == "완료" and not late:
+        return "done"
+    rids = meta.get("thoughts") or [i["id"] for i in thoughts.all_items() if any(m["mid"] == mid for m in i["memos"])]
+    try:
+        with contextlib.suppress(went.Broken):
+            went.unwait(mid)
+        # 덜 쓴 글은 버리는 것이라 먼저 지운다. 남겨 두면 `thoughtclean.bury` 가 그 글의 주제를 갈 곳이 남은 것으로 적는다
+        memos._write_meta(mid, {**meta, "source": "quick", "status": "처리중", "thoughts": rids})
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(folder, "notes.md"))
+        memos.handle_delete(mid)
+    except OSError as e:
+        print(f"[meetings] 그만둔 메모를 못 버렸다 — {mid} ({type(e).__name__})", file=sys.stderr)
+        return "busy"
+    return "gone"
+
+
+def _halt(mid, meta):
+    """메모를 쓰는 세션이 끝났다고 확실히 말할 수 있나 — 돌면 멈춘다. 방금 떠서 아직 안 보이거나 이름을 모르면 아니라고 한다."""
+    run = meta.get("run") if isinstance(meta.get("run"), dict) else {}
+    label = run.get("label") or ""
+    shared = bool(label) and any((m.get("run") or {}).get("label") == label for m in memos.list_memos() if m["id"] != mid)
+    did = sessend.stop(os.path.join(memos.MEMOS_DIR, mid, "raw.txt"), "" if shared else label)
+    return _lost(mid, meta, meetings._live_run_labels()) if did is None else did
 
 
 def taken_away(view, mid, meta, state_of=None):
@@ -336,15 +433,32 @@ def taken_away(view, mid, meta, state_of=None):
 # ── 받아쓴 그대로, 진 것 알리기 ─────────────────────────────────────────────
 
 
+def _said(meta, text):
+    """(제목을 뽑을 글, 본문). 통화는 본문에 누구 말인지 남기고, 제목은 사람의 첫 말에서 뽑는다."""
+    if not thoughts.is_call(meta):
+        return text.strip(), text.strip()
+    name = meta.get("name") or "통화"
+    said = thoughts.turns(text)
+    head = f"아이디어 통화를 받아쓴 그대로다. 「{name}」의 말은 제안이고 정한 것이 아니다."
+    body = "\n\n".join([head, *(f"{'나' if who == 'me' else name}: {words}" for who, words in said)])
+    return next((words for who, words in said if who == "me"), ""), body
+
+
+def name_of(head):
+    """말의 첫 문장을 마흔 자까지 — 제목 없는 글을 부르는 이름이다."""
+    return re.split(r"(?<=[.?!])\s|\n", head, maxsplit=1)[0][:40].strip()
+
+
 def raw_doc(recs, units):
     """`material` 의 것을 받아쓴 그대로 쓴 (제목, 본문). 녹음한 시각과 메모 이름은 싣지 않는다 — 이슈 본문이 된다."""
-    names = [re.split(r"(?<=[.?!])\s|\n", text.strip(), maxsplit=1)[0][:40].strip() for _meta, text in recs]
+    said = [_said(meta, text) for meta, text in recs]
+    names = [name_of(head) for head, _body in said]
     names += [unit.title for _mid, _meta, unit in units]
     title = names[0] or "받아쓴 글"
     if len(names) == 1:
-        return title, recs[0][1].strip() if recs else units[0][2].body
+        return title, said[0][1] if recs else units[0][2].body
     # 녹음이 먼저다 — 주제의 절 뒤에 오면 그 절의 글이 된다
-    parts = [text.strip() for _meta, text in recs] + [f"## {u.title}\n{u.body}".rstrip() for _mid, _meta, u in units]
+    parts = [body for _head, body in said] + [f"## {u.title}\n{u.body}".rstrip() for _mid, _meta, u in units]
     return f"{title} 외 {len(names) - 1}건", "\n\n".join(parts)
 
 
@@ -416,7 +530,7 @@ def raw_memo(recs):
     title, body = raw_doc(recs, [])
     now = int(time.time())
     mid = memos.create_memo(_raw(recs, []), "이슈 글", "quick",
-                            extra={"thoughts": rids, "recs": rids, "units": [], "one": True, "told": 1, "source_key": "",
+                            extra={"thoughts": rids, "recs": rids, "units": [], "one": True, **_calls(recs), "told": 1, "source_key": "",
                                    "who": "", "who_kind": "acct", "at": now, "once": ""})
     try:
         with open(os.path.join(memos.MEMOS_DIR, mid, "notes.md"), "w", encoding="utf-8") as f:
@@ -474,9 +588,20 @@ def _sweep_one(mid, live):
     if filed:
         close_raw(mid)              # 지금 못 닫으면 `told` 를 0 으로 둔다 — 다음 차례가 다시 닫는다
         return False
+    if state["batch"]:
+        return _tell_batch(mid, meta, state)
     memos._write_meta(mid, {**meta, "told": 1})             # 먼저 적는다 — 알림에서 죽어도 되풀이하지 않는다
-    title, body = "이슈 글을 못 썼다" if state["one"] else "정리하지 못했다", "녹음은 그대로 있다"
-    notify.emit_detail("other", title, body=body, url=f"{config.OPS_SVC_BASE}/memos/{mid}", about=title, gist=body,
+    title, body = "이슈 글을 못 썼다" if state["one"] else "정리하지 못했다", "오간 말은 그대로 있다" if thoughts.one_call(meta) else "녹음은 그대로 있다"
+    notify.emit_detail("other", title, body=body, url=config.OPS_SVC_BASE + memos.page_of(mid, meta), about=title, gist=body,
+                       lane="alert", dedup=f"ideamemo:{mid}:{state['at']}", burst=False)
+    return True
+
+
+def _tell_batch(mid, meta, state):
+    """묶음의 글이 졌다 — 메모가 아니라 살펴보는 화면으로 보낸다. 거기서 받아쓴 글로 선다."""
+    memos._write_meta(mid, {**meta, "told": 1})
+    title, body = "이슈 글을 못 썼다", "받아쓴 그대로 살펴보고 만들 수 있다"
+    notify.emit_detail("other", title, body=body, url=f"{config.OPS_SVC_BASE}/thoughts/make/{state['batch']}", about=title, gist=body,
                        lane="alert", dedup=f"ideamemo:{mid}:{state['at']}", burst=False)
     return True
 

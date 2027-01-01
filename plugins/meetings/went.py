@@ -4,6 +4,7 @@
 메모 폴더 안에 두지 않는다. `meta.json` 은 정리 세션이 고쳐 쓰고, 메모를 지운 뒤에도 이슈가 어디서 왔는지는 남아야 한다.
 줄은 주제(`mid`·`key`) 것과 녹음(`rid`) 것 둘이다. 글은 로그와 예외 글에 싣지 않는다."""
 import contextlib
+import dataclasses
 import datetime
 import fcntl
 import json
@@ -18,7 +19,11 @@ import tracker
 _ACTS = ("issue", "into", "off")
 _MOVED_ON = ("issue", "into")     # 새 메모에서 이것이 있으면 그 생각은 다른 자리에 서 있다
 WHOLE = "*"             # 메모 전체의 `key`
+HAND, AUTO = "hand", "auto"     # 「일 아님」을 누가 두었나(`by`). 기계가 둔 것은 그 말이 딴 데(묶음의 건)에 서 있다는 뜻이지 다 정해졌다는 말이 아니다
 _units = {}             # notes.md 자리 → (자국, 단위들)
+
+
+PHOTO = "p-"        # `rid` 자리에 `p-<묶음 id>` 를 적은 줄은 사진 메모다(이슈 #20792). 녹음 rid 는 16진이라 겹치지 않는다
 
 
 class Broken(Exception):
@@ -41,16 +46,33 @@ def _row_ok(r):
     rids_ = r.get("rids", [])
     if not (isinstance(rids_, list) and all(isinstance(x, str) for x in rids_)):
         return False
+    sure_ = r.get("sure", [])           # 옛 줄에는 없다
+    if not (isinstance(sure_, list) and all(isinstance(x, str) for x in sure_)):
+        return False
+    whole_ = r.get("whole", [])
+    if not (isinstance(whole_, list) and all(isinstance(x, str) for x in whole_)) or r.get("by", HAND) not in (HAND, AUTO):
+        return False
+    if type(r.get("solo", False)) is not bool or not isinstance(r.get("read", ""), str):
+        return False
     if r["act"] == "issue":
         return type(r.get("issue")) is int
     return r["act"] != "into" or isinstance(r.get("into"), str)
 
 
+def _mark_ok(m):
+    """지운 메모의 표시(`bury`) 하나의 꼴."""
+    def ids(x):
+        return isinstance(x, list) and all(isinstance(i, str) for i in x)
+    return (isinstance(m, dict) and isinstance(m.get("at"), (int, float)) and isinstance(m.get("done"), bool)
+            and all(ids(m.get(k)) for k in ("rids", "left", "back", "full"))
+            and isinstance(m.get("into"), dict) and all(map(ids, m["into"].values())))
+
+
 def _ok(data):
     if not (isinstance(data, dict) and data.get("v") == 1):
         return False
-    rows, waiting = data.get("rows"), data.get("wait", {})
-    return (isinstance(rows, list) and isinstance(waiting, dict)
+    rows, waiting, gone = data.get("rows"), data.get("wait", {}), data.get("gone", {})
+    return (isinstance(gone, dict) and all(map(_mark_ok, gone.values())) and isinstance(rows, list) and isinstance(waiting, dict)
             and all(isinstance(x, list) for x in waiting.values())
             and all(_row_ok(r) for part in (rows, *waiting.values()) for r in part))
 
@@ -156,6 +178,92 @@ def rids(meta, unit) -> list[str]:
     return hits or every
 
 
+# 아래 셋은 녹음을 지울 근거다(`thoughtclean`). `rids` 는 못 맞추면 메모의 녹음 전부라 근거가 못 된다 — 가를 수 없으면 안 친다.
+
+def held(meta) -> list[str]:
+    """메모의 재료라고 확실한 녹음. 주제를 묶은 메모에는 그 주제의 `rids` 가 적혀, 못 가른 주제면 글에 안 들어간 녹음도 섞인다."""
+    every = list(dict.fromkeys(meta.get("thoughts") or ()))
+    if not meta.get("units"):
+        return every
+    got = set(meta.get("recs") or ())
+    for src in filter(None, map(find, meta["units"])):
+        got.update(sure(*src))
+    return [rid for rid in every if rid in got]
+
+
+def _alone(mid, every):
+    """{분: 그 분에 혼자인 녹음}. 지운 녹음의 시각은 정리에 준 글의 머리에만 있다 — 거기 둘이던 분은 남은 하나의 것이라 할 수 없다."""
+    at, lost = {}, False
+    for rid in every:
+        got = None
+        with contextlib.suppress(OSError):
+            got = thoughts.load_meta(rid)
+        if got is None:
+            lost = True
+        else:
+            t = time.localtime(got["at"])
+            at.setdefault((t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min), []).append(rid)
+    alone = {minute: here[0] for minute, here in at.items() if len(here) == 1}
+    if lost:
+        heads = [x for x in (memos.read_text(mid, "raw.txt") or "").splitlines() if x.startswith(("## ", "녹음:"))]
+        said = [tuple(map(int, t)) for x in heads for t in memounits._TIME.findall(x)]
+        alone = {minute: rid for minute, rid in alone.items() if said.count(minute) == 1}
+    return alone
+
+
+def pins(mid, meta, units) -> list[tuple[list[str], bool]]:
+    """단위마다 (그 재료라고 확실한 녹음, 못 가른 것이 남았나). 둘째가 참이면 메모의 어느 녹음이든 재료일 수 있다."""
+    every, own = list(dict.fromkeys(meta.get("thoughts") or ())), held(meta)
+    whole = len(every) == 1 or bool(meta.get("one")) and sum(u.kind != "todo" for u in of_memo(mid)) == 1
+    out, alone = [], None
+    for unit in units:
+        if whole or unit.kind == "all":
+            out.append((own, len(own) < len(every)))
+        elif not unit.times:
+            out.append(([], True))
+        else:
+            alone = _alone(mid, every) if alone is None else alone
+            hits = [alone.get(minute) for minute in dict.fromkeys(unit.times)]
+            out.append(([rid for rid in every if rid in hits and rid in own], any(rid not in own for rid in hits)))
+    return out
+
+
+def sure(mid: str, meta: dict, unit: memounits.Unit) -> list[str]:
+    """그 단위의 재료라고 확실한 녹음만."""
+    return pins(mid, meta, [unit])[0][0]
+
+
+# 그 자리에서 다시 정리하면 같은 이름의 주제에 다른 글이 선다. 그 전에 연 새 이슈 창은 앞의 글을 담고, 콘솔이 다시 뜨면 창이 언제 열렸는지 아무도 모른다.
+# 그래서 창이 아니라 메모가 앞의 글들을 기억한다 — 메타의 `was` 가 {key: [[요약값, 시각을 뺀 요약값], …]} 다.
+
+def _marks(unit):
+    return [memounits.stamp(unit), memounits.stamp(dataclasses.replace(unit, times=()))]
+
+
+def remember(mid, meta) -> None:
+    """다 된 메모를 그 자리에서 다시 쓰기 바로 앞에 지금 글을 `meta` 에 더한다. `was` 가 없는 앞 판의 메모는 모르는 채로 둔다."""
+    if isinstance(meta.get("was"), dict):
+        for unit in of_memo(mid):
+            old = meta["was"].setdefault(unit.key, [])
+            if _marks(unit) not in old:
+                old.append(_marks(unit))
+
+
+def is_in(unit, text) -> bool:
+    """주제의 지금 글이 `text` 에 그대로 있나. 빈칸과 줄바꿈은 안 가린다."""
+    return all(" ".join(x.split()) in " ".join(text.split()) for x in (unit.title, unit.body))
+
+
+def surely_in(meta, unit, text) -> bool:
+    """새 이슈 창에서 `text` 로 이슈가 된 것이 이 주제의 지금 글인가. 다른 글이 선 적이 없으면 사람이 어떻게 고쳤든 그렇다. 있거나 모르면 이슈에
+    지금 글이 그대로 있어야 한다. 글은 같은데 녹음만 달라졌으면 어느 쪽인지 알 길이 없어 아니라고 한다."""
+    was, now = meta.get("was"), _marks(unit)
+    others = [w for w in was.get(unit.key, ()) if w[0] != now[0]] if isinstance(was, dict) else None
+    if others == []:
+        return True
+    return not any(w[1] == now[1] for w in others or ()) and is_in(unit, text)
+
+
 # ── 쓰기 ───────────────────────────────────────────────────────────────
 
 def _same(a, b):
@@ -166,14 +274,16 @@ def _same(a, b):
 
 
 def row(mid, meta, unit, act, **more) -> dict:
-    """주제 한 줄. `more` 는 `issue` 나 `into`."""
+    """주제 한 줄. `more` 는 `issue` 나 `into`, 일 아님이면 누가 두었나(`by`). `read` 는 그리로 간 글의 요약값이다(`View.changed`). 이슈 줄의 `whole` 은
+    그 이슈에 글이 통째로 간 녹음이다(`View.all_in`)."""
     return {"mid": mid, "key": unit.key, "title": unit.title, "memo": _memo_title(mid, meta), "rids": rids(meta, unit),
-            "act": act, "at": int(time.time()), **more}
+            "sure": sure(mid, meta, unit), "read": memounits.stamp(unit), "act": act, "at": int(time.time()), **more}
 
 
 def whole_row(mid, meta, issue) -> dict:
     """메모 전체를 담은 이슈의 줄. 글이 오기 전에 담으면 주제 제목을 모른다."""
     return {"mid": mid, "key": WHOLE, "title": "", "memo": _memo_title(mid, meta), "rids": list(meta.get("thoughts") or ()),
+            "sure": held(meta), "whole": list(meta.get("recs") or () if meta.get("units") else meta.get("thoughts") or ()),
             "act": "issue", "issue": issue, "at": int(time.time())}
 
 
@@ -238,6 +348,17 @@ def forget(mid) -> None:
         data["rows"] = [r for r in data["rows"] if id(r) in keep]
 
 
+def bury(mid, mark) -> None:
+    """지우는 메모에 무엇이 남아 있었나를 적는다(`thoughtclean.bury` 가 잰다). 줄(`rows`)에 안 두는 까닭은 주제도 이슈도 아니어서고,
+    이 칸을 모르는 앞 판은 그냥 지나치고 되써 준다.
+
+    `rids` 메모의 녹음, `left` 갈 곳이 안 정해진 것이 남았을 수 있는 녹음, `back` 그 가운데 묶기 앞의 메모로 되돌아가는 것, `full` 이 메모가 글을
+    통째로 다시 정리해 다 보낸 녹음, `into` {주제를 넘겨받은 새 메모: 그 주제의 것일 수 있는 녹음}, `done` 글이 다 됐나, `auto` 기계가 「일 아님」으로 둔
+    것이 있던 녹음(앞 판의 표시에는 없다)."""
+    with _changing() as data:
+        data.setdefault("gone", {})[mid] = mark
+
+
 def settle() -> int:
     """기다리던 것 가운데 새 메모가 완료거나 메모째 이슈가 됐으면 into 로 옮기고(그새 간 것은 뺀다), 지워졌으면 버린다. 옮긴 수.
     이슈가 된 메모는 글이 안 와도 그 생각이 거기 섰다."""
@@ -280,6 +401,7 @@ def _legacy_rows(conn):
             unit = todos.get(int(part)) if part.isdigit() else None
             if unit is not None:
                 got = row(mid, meta, unit, "issue", issue=iid)
+                del got["read"]         # 이슈에 간 글은 지금 글이 아니라 그때 글이다
             else:
                 got = {"mid": mid, "key": "", "title": "", "memo": _memo_title(mid, meta) if meta else "",
                        "rids": list((meta or {}).get("thoughts") or ()), "act": "issue", "issue": iid}
@@ -336,10 +458,11 @@ class View:
         new, live = _issues(conn, rows)
         self._issues = {new[n]: {"id": new[n], "title": r["title"], "state": r["state"]} for n, r in live.items()}
         self._new = new
-        self._rows = []
+        self._rows, dead = [], []
         for r in _kept(rows, data["wait"], live):
             if r["act"] == "issue":
                 if r["issue"] not in live:
+                    dead.append(r)
                     continue
                 at = _epoch(live[r["issue"]]["created"]) if r["at"] is None else r["at"]
                 r = {**r, "issue": new[r["issue"]], "at": at}
@@ -347,10 +470,27 @@ class View:
         self._index()
         # 여럿이면 뒤에 적은 것 — 진 묶음의 주제를 다시 묶으면 앞의 것도 남아 있다
         self._waiting = {(r["mid"], r["key"]): new for new, part in data["wait"].items() for r in part if "rid" not in r}
+        self._marks = data.get("gone", {})
+        self._trace([*self._rows, *dead, *(r for part in data["wait"].values() for r in part)], dead)
+
+    def _trace(self, rows, dead):
+        """녹음마다 그 녹음이 든 메모 — 지운 메모는 녹음에 안 적혀 여기서만 안다. 이슈를 지운 줄도 메모가 있었다는 말이다."""
+        self._past, self._unmade = {}, set()
+        for r in rows:
+            for rid in r.get("rids", ()) if "rid" not in r else ():
+                seen = self._past.setdefault(rid, {})
+                seen[r["mid"]] = max(seen.get(r["mid"], 0), r["at"] or 0)
+        for mid, mark in self._marks.items():
+            for rid in {*mark["rids"], *(x for part in mark["into"].values() for x in part)}:
+                self._past.setdefault(rid, {})[mid] = mark["at"]
+        for r in dead:
+            if "rid" not in r and not self._topics.get((r["mid"], r["key"])) and not self._whole(r["mid"]):
+                self._unmade.update((r["mid"], rid) for rid in r.get("rids", ()))
 
     def _index(self):
         """행마다 묻는 것은 한 번만 훑어 둔다 — 줄은 주제 (mid, key) 마다, 이슈 번호는 녹음과 메모마다 적힌 차례로."""
         self._topics, self._offs, self._by_rid, self._by_memo = {}, set(), {}, {}
+        self._rid_rows, self._into = {}, {r["into"] for r in self._rows if r["act"] == "into"}
         for r in self._rows:
             if "rid" not in r:
                 self._topics.setdefault((r["mid"], r["key"]), []).append(r)
@@ -359,18 +499,36 @@ class View:
             if r["act"] == "issue":
                 for rid in [r["rid"]] if "rid" in r else r.get("rids", ()):
                     self._by_rid.setdefault(rid, {})[r["issue"]] = None
+                    self._rid_rows.setdefault(rid, []).append(r)
                 if "rid" not in r:
                     self._by_memo.setdefault(r["mid"], {})[r["issue"]] = None
 
     def _whole(self, mid):
         return [r for r in self._topics.get((mid, WHOLE), ()) if r["act"] == "issue"]
 
-    def of(self, mid, unit) -> dict | None:
+    def _last(self, mid, unit):
         mine = self._topics.get((mid, unit.key)) or self._whole(mid)
-        if not mine:
-            return None
         # 이슈가 된 것은 뒤에 적은 일 아님·묶음보다 앞선다 — 이슈는 남는다
-        r = max(mine, key=lambda r: (r["act"] == "issue", r["at"]))
+        return max(mine, key=lambda r: (r["act"] == "issue", r["at"])) if mine else None
+
+    def changed(self, mid, unit) -> bool:
+        """간 것으로 적힌 주제의 글이 그 뒤에 달라졌나 — 그러면 지금 글은 아무 데도 안 갔다. 요약값이 없는 옛 줄은 메모의 글을 그 뒤에 썼는지로 가른다."""
+        rows = self._topics.get((mid, unit.key), ()) if unit.key != WHOLE else ()       # 메모째 담은 것은 재료를 통째로 담았다
+        if not rows:
+            return False
+        now, wrote = memounits.stamp(unit), float("inf")
+        with contextlib.suppress(OSError):
+            wrote = os.path.getmtime(os.path.join(memos.MEMOS_DIR, mid, "notes.md"))
+        return not any(r["read"] == now if "read" in r else wrote <= r["at"] + 1 for r in rows)
+
+    def handed(self, mid) -> dict:
+        """메모 `mid` 가 넘겨받은 주제들 {uid: 그때 글의 요약값}."""
+        return {memounits.uid(r["mid"], r["key"]): r.get("read", "") for r in self._rows if r["act"] == "into" and r["into"] == mid}
+
+    def of(self, mid, unit) -> dict | None:
+        r = self._last(mid, unit)
+        if r is None:
+            return None
         return {"act": r["act"], "issue": self._issues[r["issue"]] if r["act"] == "issue" else None,
                 "into": r.get("into", "") if r["act"] == "into" else "", "at": r["at"]}
 
@@ -379,9 +537,23 @@ class View:
         got = self._whole(mid)
         return self._issues[max(got, key=lambda r: r["at"])["issue"]] if got else None
 
+    def auto(self, mid, unit, meta) -> bool:
+        """기계가 둔 「일 아님」인가. 누가 두었는지 안 적힌 줄은 묶음이 쓴 메모의 것이면 그렇다고 친다 — 모르면 녹음을 남긴다."""
+        r = self._last(mid, unit)
+        return r is not None and r["act"] == "off" and r.get("by", AUTO if meta.get("batch") and "with" not in r else HAND) == AUTO
+
+    def all_in(self, rid) -> bool:
+        """녹음의 글이 통째로 갈 곳을 찾았나 — 남아 있는 이슈 하나에 다 담겼거나 사람이 그 녹음을 「일 아님」으로 두었다."""
+        return self.off(rid) or any("rid" in r or rid in r.get("whole", ()) for r in self._rid_rows.get(rid, ()))
+
     def waiting(self, mid, unit) -> str:
         """이 주제를 묶는 중인 새 메모, 없으면 빈 글. 그 메모가 졌는지는 `tidy` 가 잰다."""
         return self._waiting.get((mid, unit.key), "")
+
+    def trail(self, uid) -> dict | None:
+        """그 주제가 이슈나 새 메모로 간 줄 — 메모를 지워 글이 없어도 안다. 없으면 None."""
+        mine = [r for (mid, key), rows in self._topics.items() if memounits.uid(mid, key) == uid for r in rows if r["act"] in _MOVED_ON]
+        return max(mine, key=lambda r: (r["act"] == "issue", r["at"])) if mine else None
 
     def off(self, rid) -> bool:
         return rid in self._offs
@@ -389,14 +561,49 @@ class View:
     def issues_of(self, rid) -> list[dict]:
         return [self._issues[i] for i in self._by_rid.get(rid, ())]
 
+    def solo(self, rid) -> dict | None:
+        """그 녹음 하나만으로 만든 이슈(여럿이면 뒤에 적은 것). 정리한 주제 하나나 여럿을 묶은 것이 이슈가 된 것은 아니다. 메모를 지운 뒤에는
+        `solo` 줄과 녹음 줄만 안다."""
+        for r in reversed(self._rid_rows.get(rid, ())):
+            if "rid" in r:
+                mine = r.get("solo") is True or {x for s in self.from_issue(r["issue"]) for x in ([s["rid"]] if "rid" in s else s["rids"])} == {rid}
+            elif "solo" in r:               # 거짓은 여럿을 묶은 이슈로 갔다는 말이다 — 메모가 그 녹음 하나의 글이어도
+                mine = r["solo"] and r["rids"] == [rid]
+            else:
+                meta = memos.load_meta(r["mid"]) or {}
+                mine = bool(meta.get("one")) and meta.get("recs") == [rid] and not meta.get("units")
+            if mine:
+                return self._issues[r["issue"]]
+        return None
+
+    def rows_of(self, rid) -> list[dict]:
+        """그 녹음이 적힌 이슈 줄. 적혔다고 그 녹음의 이슈라는 뜻은 아니다 — `rids` 는 못 맞추면 메모의 녹음 전부다."""
+        return list(self._rid_rows.get(rid, ()))
+
+    def bundled(self, mid) -> bool:
+        """다른 메모의 주제를 넘겨받은 메모인가. 그 메모를 지운 뒤에도 안다."""
+        return mid in self._into
+
+    def mark(self, mid) -> dict | None:
+        """지운 메모의 표시(`bury`). 표시를 적기 전에 지웠거나 못 적었으면 None."""
+        return self._marks.get(mid)
+
+    def past(self, rid) -> dict:
+        """{그 녹음이 든 메모: 지운 때, 표시가 없으면 마지막에 적은 때}."""
+        return self._past.get(rid, {})
+
+    def unmade(self, mid, rid) -> bool:
+        """그 메모에서 만든 이슈를 지워 주제가 다시 남았나. 메모를 지운 뒤에는 이것으로만 안다."""
+        return (mid, rid) in self._unmade
+
     def issues_of_memo(self, mid) -> list[dict]:
         return [self._issues[i] for i in self._by_memo.get(mid, ())]
 
     def made(self) -> list[tuple[dict, list[dict]]]:
-        """이슈마다 (이슈, 줄들). 열린 것이 위, 닫힌 것이 아래, 각각 담은 때의 새것부터."""
+        """이슈마다 (이슈, 줄들). 열린 것이 위, 닫힌 것이 아래, 각각 담은 때의 새것부터. 사진 메모에서 만든 것은 아이디어가 아니라 뺀다."""
         by = {}
         for r in self._rows:
-            if r["act"] == "issue":
+            if r["act"] == "issue" and not r.get("rid", "").startswith(PHOTO):
                 by.setdefault(r["issue"], []).append(r)
         order = sorted(by, key=lambda i: (self._issues[i]["state"] == "done", -max(r["at"] for r in by[i]), -i))
         return [(self._issues[i], by[i]) for i in order]

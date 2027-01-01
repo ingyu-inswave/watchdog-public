@@ -20,6 +20,8 @@
   저장소를 가리키는 글이나 링크를 심어도 그 안에서는 아무것도 없다.
 - 이어받는 세션(`Heir`, 이슈 #20643)의 커밋은 다른 상자가 쓴 것이다. 새 클론의 파일을 펴는 `git` 도 그 클론만 보이는 작은 상자 안에서
   돈다(`_set_out`). 집의 git 설정에 있는 거름 명령이 그 파일들에 걸리지 않는다.
+- 이어받는 세션에 옮기는 증거(`_bring_proof`, 이슈 #20852)도 앞 상자가 쓴 것이다. 폴더를 하나씩 열며 링크를 따라가지 않고, 보통 파일의 내용만
+  새 상자의 집에 베낀다. 상자 밖의 증거 자리에는 아무것도 쓰지 않는다.
 - 상자의 집에 얹을 자리(중첩된 마운트 지점)는 링크를 따라가지 않고 만든다(`_mkdirs`). bwrap 은 있는 링크를 따라간다.
 - 시스템 콜 거름(`ar_inside.seccomp_program`)을 bwrap 에 `--seccomp` 로 준다. 그래야 상자의 1번 프로세스(bwrap)까지 걸린다. 1번이 거름
   밖이면 `ptrace` 를 안 막는 머신에서 상자가 1번에 붙어 막힌 호출을 시킨다. 클론을 읽는 작은 상자도 같다. 거기서도 클론의 설정이
@@ -36,6 +38,7 @@ import contextlib
 import functools
 import grp
 import hashlib
+import itertools
 import json
 import os
 import platform
@@ -62,7 +65,8 @@ import driver
 import wdhome
 
 Box = namedtuple("Box", "sid home work run repo base note")
-Heir = namedtuple("Heir", "repo branch head handoff until")     # 이어받을 것(이슈 #20643). until 은 클론을 마칠 단조 시각이다. handoff 가 None 이면 인계문을 안 놓는다
+# 이어받을 것(이슈 #20643). until 은 클론을 마칠 단조 시각이다. handoff 가 None 이면 인계문을 안 놓는다. proof 는 증거를 옮겨 올 (앞 상자의 집, 이슈 번호)다
+Heir = namedtuple("Heir", "repo branch head handoff until proof", defaults=(None,))
 
 NEUTRAL = "/work"                       # 저장소가 없을 때의 작업 폴더
 RUN = "/run/wd"
@@ -72,6 +76,10 @@ CONSOLE_ALT = "/run/wd-console"
 CTX = "ctx.json"                        # 맥락의 크기. 감독이 재어 `/run/wd` 에 적고 상자 안의 `ctx` 가 읽는다
 NAME = "name"                           # 세션의 이름. 상자 안의 `handoff-relay` 가 몇째 세대인지 읽는다
 HANDOFF = "HANDOFF.md"
+PROOF = ".cache/session-proof"          # 상자의 집 안에서 `proof dir` 이 만드는 증거 자리의 뿌리
+PROOF_BYTES, PROOF_ITEMS, PROOF_DEEP = 200 << 20, 2000, 12      # 이어받는 상자에 옮기는 증거의 상한(크기, 파일과 폴더의 수, 깊이)
+PROOF_LOST = (f"앞 상자의 증거 가운데 못 옮긴 것이 있다(링크, 못 읽는 파일, 합쳐 {PROOF_BYTES >> 20}MB 나 {PROOF_ITEMS}개를 넘는 것은 옮기지 않는다). "
+              "증거 폴더를 열어 보고 없는 것만 다시 찍는다")
 SIDE, BUNDLES = "side", 4               # 세션이 시킨 일꾼의 새 커밋(`bundle`)을 두는 폴더의 이름과 남겨 두는 수
 RELAY_URL = "http://127.0.0.1:4097"
 CONFIG = "opencode.json"
@@ -134,6 +142,18 @@ def _dir(sid):
 
 def _open_dir(name, parent=None):
     return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+
+
+def _open_under(base, rel):
+    """상자가 쓰던 폴더 `base` 안의 폴더 `rel`. 가는 길의 링크는 따라가지 않고 `OSError` 다."""
+    fd = _open_dir(base)
+    for part in rel.split("/"):
+        try:
+            nxt = _open_dir(part, fd)
+        finally:
+            os.close(fd)
+        fd = nxt
+    return fd
 
 
 def _mkdirs(base, rel):
@@ -455,6 +475,86 @@ def _set_out(box_work, heir, base_name=""):
     _write(at, heir.handoff)
 
 
+class _Carry:
+    """폴더 하나를 상한 안에서 베낀다. 두 쪽 모두 연 폴더의 번호로만 다뤄, 앞 상자가 도중에 이름을 링크로 바꿔도 그 폴더 밖을 읽지 않는다."""
+
+    def __init__(self, until):
+        self.room, self.items, self.until, self.lost = PROOF_BYTES, PROOF_ITEMS, until, False
+
+    def folder(self, src, dst, deep=1):
+        with os.scandir(src) as it:
+            names = [e.name for e in itertools.islice(it, self.items + 1)]
+        for n in sorted(names, key=lambda n: (n != "before", n)):       # 전 상태는 다시 못 찍는다. 먼저 옮긴다
+            if self.items < 1 or time.monotonic() > self.until:
+                self.lost = True
+                return
+            self.items -= 1
+            try:
+                self.one(n, src, dst, deep)
+            except OSError:
+                self.lost = True
+
+    def one(self, name, src, dst, deep):
+        # O_NONBLOCK 은 이름 있는 파이프에서 멎지 않게 한다
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=src)
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISDIR(st.st_mode) and deep < PROOF_DEEP:
+                os.mkdir(name, 0o755, dir_fd=dst)
+                to = _open_dir(name, dst)
+                try:
+                    self.folder(fd, to, deep + 1)
+                finally:
+                    os.close(to)
+            elif stat.S_ISREG(st.st_mode) and st.st_size <= self.room:
+                self.file(name, fd, dst, st)
+            else:
+                self.lost = True
+        finally:
+            os.close(fd)
+
+    def file(self, name, fd, dst, st):
+        self.room -= st.st_size
+        out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600 | st.st_mode & 0o755, dir_fd=dst)
+        try:
+            with open(out, "wb") as f:
+                left = st.st_size               # 베끼는 사이에 자란 것은 안 읽는다
+                while left and (b := os.read(fd, min(left, 1 << 20))):
+                    f.write(b)
+                    left -= len(b)
+                f.flush()
+                os.utime(f.fileno(), ns=(st.st_atime_ns, st.st_mtime_ns))
+        except OSError:
+            os.unlink(name, dir_fd=dst)         # 반만 온 증거는 두지 않는다
+            raise
+
+
+def _bring_proof(home, heir):
+    """앞 상자가 이 이슈와 이 브랜치로 찍은 증거 폴더를 새 상자의 집에 옮긴다 → 못 옮긴 것이 있으면 그 말. 다른 이슈나 다른 브랜치의 것은 안 옮긴다.
+    증거가 없거나 못 옮겨도 세션은 뜬다."""
+    old, iid = heir.proof
+    at = f"{PROOF}/{int(iid)}-{heir.branch.replace('/', '-').strip('-')}"       # `diff-report/proof.py` 의 `proof_dir` 과 같은 이름
+    carry = _Carry(heir.until)
+    try:
+        src = _open_under(old, at)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return PROOF_LOST
+    try:
+        _mkdirs(home, at)
+        dst = _open_under(home, at)
+        try:
+            carry.folder(src, dst)
+        finally:
+            os.close(dst)
+    except OSError:
+        carry.lost = True
+    finally:
+        os.close(src)
+    return PROOF_LOST if carry.lost else ""
+
+
 def standing(box):
     """클론이 서 있는 (브랜치, 커밋). 커밋이 있는 브랜치 위가 아니면 `BoxError`."""
     rc, out, err = _git_from(box.work, ["ls-remote", "--symref"], "HEAD", timeout=60)
@@ -530,7 +630,7 @@ def _etc(d, home):
 
 def prepare(sid, cwd, heir=None, until=0.0):
     """상자의 폴더를 만들고 `cwd` 의 저장소를 클론한다. 저장소를 못 쓰면 빈 작업 폴더이고 `note` 에 까닭이 있다. `heir`(`Heir`)를 주면 그
-    커밋의 그 브랜치에서 인계문을 갖고 시작한다. 그때는 빈 폴더로 물러서지 않고 진다. `until` 은 클론을 마칠 단조 시각이다."""
+    커밋의 그 브랜치에서 인계문과 앞 상자의 증거를 갖고 시작한다. 그때는 빈 폴더로 물러서지 않고 진다. `until` 은 클론을 마칠 단조 시각이다."""
     d, home = _dir(sid), _home()
     if os.path.exists(os.path.join(d, "box.json")):
         raise BoxError(f"이미 있는 상자다 — {sid}")
@@ -561,7 +661,7 @@ def _fill(sid, d, home, cwd, heir=None, until=0.0):
         base_name = _base_name(repo)
         _clone(sid, repo, paths["work"], heir.head, heir, heir.until)
         _set_out(paths["work"], heir, base_name)
-        return Box(sid, repo=repo, base=heir.head, note="", **paths)
+        return Box(sid, repo=repo, base=heir.head, note=_bring_proof(paths["home"], heir) if heir.proof else "", **paths)
     if not repo:
         return Box(sid, repo="", base="", note=f"{why}. 빈 작업 폴더({NEUTRAL})에서 시작한다", **paths)
     rc, out, _ = _git(["rev-parse", "--verify", "-q", "HEAD^{commit}"], cwd=repo)
@@ -600,14 +700,7 @@ def workdir(box, cwd=""):
     if not _under(real, box.repo):
         return box.repo
     try:
-        fd = _open_dir(box.work)
-        for part in os.path.relpath(real, box.repo).split("/"):
-            try:
-                nxt = _open_dir(part, fd)
-            finally:
-                os.close(fd)
-            fd = nxt
-        os.close(fd)
+        os.close(_open_under(box.work, os.path.relpath(real, box.repo)))
     except OSError:
         return box.repo
     return real

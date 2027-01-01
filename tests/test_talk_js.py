@@ -598,10 +598,10 @@ def test_o_key_cycles_the_tool_view_and_is_listed():
     src = ui.KEYS_JS
     assert "case 'o':if(window.talkView){e.preventDefault();talkView.cycle();}break;" in src
     # ? 겹침은 키 표 하나에서 그린다(#2345 판단 18) — 대화 면의 o 줄은 대화 면 뿌리가 있을 때만. 현황 PC 탭(#20228)의
-    # o 줄도 그 화면 뿌리일 때만, 저장소 고르는 판(#20179 판 5)의 o 줄은 그 판이 섰을 때만, 이슈 둘레(#20806)의 o 줄은 그 그림일 때만 —
+    # o 줄도 그 화면 뿌리일 때만, 저장소 고르는 판(#20179 판 5)의 o 줄은 그 판이 섰을 때만, 이슈 둘레(#20806)의 o 줄은 그 그림일 때만, 살펴보고 만들기(#20897)의 o 줄은 그 쪽일 때만 —
     # 모두 화면 한정이라 한 화면에 겹쳐 뜨지 않는다
     import keytable
-    assert sorted(r.when for r in keytable.ROWS if r.keys == ("o",)) == ["#ar-root", "#sec-pc", ".sc.talk", "[data-pcs]", "[data-rp]"]
+    assert sorted(r.when for r in keytable.ROWS if r.keys == ("o",)) == ["#ar-root", "#im", "#sec-pc", ".sc.talk", "[data-pcs]", "[data-rp]"]
     assert "#sessionchat.talk" not in src
     # 키 표 하나(#2345 판단 18) — 키 칸의 「대화 면」 꼬리는 줄의 자리(where)로 옮겼다
     # 12항 1 — 글 속 화살표를 말로
@@ -1428,9 +1428,9 @@ def test_after_answer_keeps_the_pending_bubble_like_held_and_shows_the_stop_note
 def test_talk_root_exposes_the_menu_api():
     r = _run("""var w = bootTalk(SRC); var a = w.one.root.scApi;
       return {keys: Object.keys(a).sort(), view: w.win.talkView.get()};""")
-    assert r == {"keys": ["append", "atEnd", "body", "busy", "clearSent", "compose", "composeHold", "confirmSlot", "earlier", "fill", "flow", "focus", "fold",
-                          "from", "hasty", "keepCompose", "kill", "lock", "op", "parts", "pend", "pends", "post", "press", "reading", "ready", "refit", "refresh",
-                          "relayConfirm", "stand", "standing", "state", "sway", "toEnd", "toLine", "unfold", "unsent", "write"],
+    assert r == {"keys": ["append", "atEnd", "below", "body", "busy", "clearSent", "compose", "composeHold", "confirmSlot", "earlier", "fill", "flow", "focus", "fold",
+                          "from", "hasty", "keepCompose", "kill", "lock", "mark", "op", "parts", "pend", "pends", "post", "press", "reading", "ready", "refit", "refresh",
+                          "relayConfirm", "shown", "stand", "standing", "state", "sway", "toEnd", "toLine", "unfold", "unsent", "write"],
                  "view": "b"}
 
 

@@ -32,6 +32,7 @@ import tracker
 import work
 
 KEY = "app.answer"
+WATCH = "app.answer_watch"
 MIN_OPTS, MAX_OPTS = 2, 4
 BG_MAX = 200
 _PATH_RE = re.compile(r"/decisions\?d=([0-9]{1,18})")
@@ -140,7 +141,7 @@ def _background(model, body):
 
 
 def ask(conn, url, body=""):
-    """알림 칸 `ask` — `{"d","n","k","q","bg","o","r"}`, 단추를 달지 않을 결정이면 None. `url` 은 앱 경로 `/decisions?d=<번호>` 만 읽고
+    """알림 칸 `ask` — `{"d","n","k","q","bg","o","r"}` 와 시계 단추를 달아도 되면 `"w": 1`, 단추를 달지 않을 결정이면 None. `url` 은 앱 경로 `/decisions?d=<번호>` 만 읽고
     `body` 는 알림 본문이다(첫 줄이 확정 예고면 배경 자리에 그 줄을 싣는다). `o` 의 자리(1부터)가 곧 저장하는 보기 번호다."""
     m = _PATH_RE.fullmatch(url or "")
     if m is None or not on(conn):
@@ -151,7 +152,7 @@ def ask(conn, url, body=""):
     model, hs = decisions.decision_model(row), heads(row)
     pick = model["rec"] or row["default_opt"]
     return {"d": row["id"], "n": row["issue_id"], "k": mark(row), "q": _line(row["title"]), "bg": _background(model, body),
-            "o": hs, "r": pick if pick <= len(hs) else 0}
+            "o": hs, "r": pick if pick <= len(hs) else 0, **({"w": 1} if defaults.get(conn, WATCH) else {})}
 
 
 # ── 누른 답 들고 있기 ───────────────────────────────────────────────────────

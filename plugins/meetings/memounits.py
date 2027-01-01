@@ -3,6 +3,7 @@
 `units.py`(systemd 유닛)와 겹쳐서다."""
 import dataclasses
 import hashlib
+import json
 import re
 
 import meetings
@@ -111,6 +112,11 @@ def rest(notes: str) -> tuple[str, str]:
 def uid(mid: str, key: str) -> str:
     """DOM id 와 주소에 쓰는 이름."""
     return f"u-{mid}-{hashlib.sha256(key.encode()).hexdigest()[:10]}"
+
+
+def stamp(unit: Unit) -> str:
+    """단위의 글의 요약값 — 메모를 그 자리에서 다시 정리하면 같은 이름(`key`)의 단위가 다른 글이 된다. 제목은 이름이 이미 말한다."""
+    return hashlib.sha256(json.dumps([unit.body, unit.times]).encode()).hexdigest()[:16]
 
 
 def split_uid(u: str) -> tuple[str, str] | None:

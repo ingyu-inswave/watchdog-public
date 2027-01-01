@@ -52,10 +52,15 @@ SCRIPTS = {
     "web/minememo.js": (2, "minememo:"),
     "web/plainops.js": (1, "plain-send:"),
     "web/screensend.js": (1, "wd-ss-draft"),
+    "web/talkcall.js": (1, "call-fix:"),
+    "plugins/meetings/web/make.js": (1, "idea-make:"),
+    "plugins/meetings/web/photos.js": (1, "photo:"),
 }
 
 # 스크립트가 그리지만 `wdKeep` 의 몫이 아닌 칸 — 파일 → (칸 수, 까닭)
 SCRIPTS_EXCUSED = {
+    "web/term.js": (2, "터미널로 보낼 글은 비밀번호일 수 있어 기기에 남기지 않는다(이슈 #20898 시안 2.2절), 나머지 하나는 화면 밖의 복사 도우미다"),
+    "web/vendor/xterm.js": (1, "xterm 이 글쇠를 받는 숨은 칸이다 — 친 것은 곧바로 PC 로 간다"),
     "web/newissue.js": (1, "읽기만 하는 칸 — 양식을 못 받았을 때 남겨 둔 글을 보이고 베껴 가게 한다"),
     "web/tray.js": (1, "마크 묶음의 전체 메모는 이 파일이 묶음과 함께 남긴다"),
     "web/mark.js": (2, "마크의 메모와 자리 한 줄은 이 파일이 치는 대로 마크 묶음에 남긴다"),
@@ -90,6 +95,7 @@ LINES = Kind("input", '<input type="text">', _lines, "한 줄 칸")
 
 # 한 줄 칸의 표 — 꼴은 위의 표와 같다
 LINE_EXCUSED = {
+    ("termset_view.py", "_allow_form"): (2, "여섯 자리는 한 번 쓰는 값이라 어디에도 안 남기고, 그 곁의 기기 이름은 숫자를 받은 기기마다 새로 선다(이슈 #20898)"),
     ("secretgate.py", "page_html"): (1, "넘길 이름은 서버가 채운다. 비밀값이 막힌 화면이라 친 것을 이 기기에 남기지 않는다(이슈 #20765)"),
     ("codeview.py", "_diff_form"): (2, "견줄 두 자리를 골라 그 화면으로 가는 GET 이다 — 고른 것은 주소에 남는다"),
     ("codeview.py", "_remote_changes"): (1, "견줄 기준을 골라 그 화면으로 가는 GET 이다"),
@@ -111,6 +117,7 @@ LINE_EXCUSED = {
     ("settings_page.py", "_field"): (1, "설정 화면의 값은 web/settings.js 가 남긴다"),
 }
 LINE_WRAPPED = {
+    ("termset_view.py", "card"): (1, ("termset_view.py", "_link_form"), 'data-draft="term-pc:'),
     ("askcard.py", "_q_answer"): (1, ("askcard.py", "card"), 'class="ak-form"'),
     ("issues.py", "_side_settings"): (1, ("issues.py", "_side_settings"), 'class="kvform"'),
     ("keys_page.py", "render_page"): (1, ("keys_page.py", "render_page"), "/keys/save"),
@@ -127,6 +134,7 @@ LINE_WRAPPED = {
     ("rules_page.py", "_add_form"): (1, ("rules_page.py", "_fix_form"), 'class="ru-form"'),
 }
 LINE_SCRIPTS = {
+    "plugins/meetings/web/make.js": (1, "idea-make:"),
     "web/newissue.js": (1, "KN = KF + ':notes'"),
     "web/plainops.js": (1, "plain-name:"),
     "web/teamnames.js": (1, "keep:'team-name:'"),

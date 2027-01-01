@@ -562,7 +562,7 @@ def test_model_and_effort_specs(key, group, scope, options, factory, pick):
 def test_every_model_spec_has_its_effort_next_and_says_the_fable_price():
     ks = defaults.keys()
     models = [s.key for s in defaults.SPECS if s.pick.endswith(".model")]
-    assert len([k for k in models if not k.startswith("meetings.")]) == 17      # 플러그인 칸은 켜고 끔에 따라 는다
+    assert len([k for k in models if not k.startswith(("meetings.", "photos."))]) == 17      # 플러그인 칸은 켜고 끔에 따라 는다
     for key in models:
         assert ks[ks.index(key) + 1] == defaults.effort_key(key) and defaults.effort_model(defaults.effort_key(key)) == key
         assert defaults.spec(defaults.effort_key(key)).pick == defaults.spec(key).pick.replace("model", "effort")

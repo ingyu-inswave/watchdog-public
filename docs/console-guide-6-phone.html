@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="guide-reviewed" content="2026-12-23 476813db">
-<meta name="guide-watch" content="livewatch.py livewatch_view.py web/livewatch.js app_view.py applink.py apppush.py phoneanswer.py phonefiles.py plugins/meetings/thoughts_page.py plugins/meetings/join_page.py web/appbridge.js web/appqr.js server/app_portal.py server/appget.py">
+<meta name="guide-watch" content="glance.py livewatch.py livewatch_view.py web/livewatch.js app_view.py applink.py apppush.py phoneanswer.py phonefiles.py plugins/meetings/thoughts_page.py plugins/meetings/ideacall_live.py plugins/meetings/ideacall_page.py plugins/meetings/web/ideacall.js web/calldial.js plugins/meetings/join_page.py plugins/meetings/make_page.py plugins/meetings/web/make.js plugins/meetings/web/thoughts.js plugins/meetings/web/pickmake.js web/appbridge.js web/appqr.js server/app_portal.py server/appget.py">
 <meta name="guide-screens" content="/settings">
 <title>폰 앱 깔고 쓰기</title>
 </head>
@@ -13,8 +13,8 @@
 <main>
 <article>
 <h1>폰 앱 깔고 쓰기</h1>
-<p class="lede">안드로이드 폰에 관제소 앱을 깔면 폰에서 관제소가 열리고, 결정 알림이 폰으로 와서 알림의 단추로 바로 답할 수 있고, 맡긴 일의 단계를 잠금 화면에 세워 볼 수 있고, 통화 녹음에 이름을 붙여 회의록이나 메모로 보낼 수 있습니다. PC 로 옮긴 파일을 폰에서 지우는 일도 맡길 수 있습니다. 이 문서는 앱을 받아 깔고, 관제소를 잇고, 알림에서 답하고, 일을 지켜보고, 녹음을 보내고, 옮긴 파일을 지우고, 새 버전으로 올리기까지를 다룹니다.</p>
-<p class="meta">2026-12-23 포털과 관제소 설정 화면, 그리고 안드로이드 16 에뮬레이터에 깐 앱으로 확인했습니다. 갤럭시의 메뉴 이름은 One UI 버전마다 조금씩 다릅니다. 캡처의 버전, 사람, 녹음 이름은 모두 예시입니다. 「옮긴 파일 지우기」 절은 2026-12-25 화면으로 다시 확인했습니다. 「녹음 보내기」 절과 「결정 알림에서 답하기」 절은 2026-12-29 화면으로 다시 확인했습니다. 「쌓인 생각 보고 정리하기」, 「정리한 것을 이슈로 만들기」, 「녹음을 바로 이슈로 만들기」, 「묶어 정리하기」 절은 2026-12-31 화면으로 확인했습니다. 「보낼 곳 정하기」, 「한 관제소에는 녹음 보내지 않기」, 「잠긴 폰에서 바로 녹음하기」 절은 2026-12-31 화면으로 다시 확인했습니다. 「이 일 지켜보기」 절은 2026-12-31 에 시험용 관제소 화면과 안드로이드 16.0, 17 에뮬레이터에서 확인한 것을 적었습니다. 실제 갤럭시에서는 재지 않았습니다.</p>
+<p class="lede">안드로이드 폰에 관제소 앱을 깔면 폰에서 관제소가 열리고, 결정 알림이 폰으로 와서 알림의 단추로 바로 답할 수 있고, 맡긴 일의 단계를 잠금 화면에 세워 볼 수 있고, 답할 결정과 처리 중인 일, PC 부하를 알림 한 장으로 볼 수 있고, 통화녹음에 이름을 붙여 회의록으로 보낼 수 있습니다. 앱이나 폰의 버튼, 홈 화면 위젯, 빠른 설정 타일로 음성메모와 음성녹음을 녹음할 수도 있습니다. PC 로 옮긴 파일을 폰에서 지우는 일도 맡길 수 있습니다. 이 문서는 앱을 받아 깔고, 관제소를 잇고, 알림에서 답하고, 일을 지켜보고, 한눈 알림을 세우고, 녹음을 보내고, 옮긴 파일을 지우고, 새 버전으로 올리기까지를 다룹니다.</p>
+<p class="meta">2026-12-23 포털과 관제소 설정 화면, 그리고 안드로이드 16 에뮬레이터에 깐 앱으로 확인했습니다. 갤럭시의 메뉴 이름은 One UI 버전마다 조금씩 다릅니다. 캡처의 버전, 사람, 녹음 이름은 모두 예시입니다. 「옮긴 파일 지우기」 절은 2026-12-25 화면으로 다시 확인했습니다. 「녹음 보내기」 절과 「결정 알림에서 답하기」 절은 2026-12-29 화면으로 다시 확인했습니다. 「한 관제소에는 녹음 보내지 않기」 절은 2026-12-31 화면으로 다시 확인했습니다. 「녹음 보내기」 절의 알림과 목록, 「보낼 관제소 정하기」 절, 「음성메모와 음성녹음 녹음하기」 절의 녹음하는 부분은 2027-01-01 화면으로 다시 확인했습니다. 「권한 켜기」 절의 첫 그림은 2027-01-01 화면으로 다시 찍었습니다. 「이 일 지켜보기」 절은 2026-12-31 에 시험용 관제소 화면과 안드로이드 16.0, 17 에뮬레이터에서 확인한 것을 적었습니다. 실제 갤럭시에서는 재지 않았습니다. 「시계에서 답하기」 절은 2027-01-01 에 잠긴 안드로이드 16 에뮬레이터와 Wear OS 6 시계 에뮬레이터에서 따로따로 확인한 것을 적었습니다. 같은 날 갤럭시 폰과 이은 갤럭시 워치6 에서 단추를 눌러 답이 가고, 이어서 되돌리기가 보이는 것을 확인했습니다. 되돌리기를 누르는 것은 에뮬레이터에서만 확인했습니다. 「한눈 알림」 절은 2027-01-01 에 시험용 관제소와 이은 안드로이드 17, 10 에뮬레이터에서 확인한 것을 적었습니다. 실제 갤럭시에서는 재지 않았습니다. 「이슈 없이 통화하며 생각하기」 절은 2027-01-01 에 시험용 관제소의 폰 폭 화면에서 합성한 목소리로 통화해 확인했습니다. 실제 사람의 목소리와 실제 폰에서는 재지 않았습니다. 그 절의 찾아 주기와 이어서 통화하기는 2027-01-02 에 같은 방법으로 확인했습니다. 「위젯과 타일로 녹음하기」와 「아이디어를 회의록으로 바꾸기」 절은 2027-01-01 안드로이드 11 과 16 에뮬레이터로 확인했습니다. 「쌓인 생각 보고 정리하기」 절의 길게 눌러 고르기는 2027-01-01 안드로이드 16 에뮬레이터의 Chrome 으로, 이슈가 된 녹음을 한 번에 지우기는 같은 날 시험용 관제소의 폰 폭 화면으로 다시 확인했습니다. 「쌓인 생각 보고 정리하기」, 「골라서 이슈로 만들기」, 「이슈가 된 녹음 지우기」, 「묶어 정리하기」 절은 2027-01-01 시험용 관제소의 폰 폭 화면으로 확인했습니다.</p>
 
 <div class="tbl"><table class="paths">
 <thead><tr><th>독자</th><th>하려는 일</th><th>읽을 곳</th></tr></thead>
@@ -22,9 +22,9 @@
 <tr><td>팀 포털에 로그인하는 팀원</td><td>앱을 처음 깔고 내 관제소를 연다</td><td><a href="#get">받아서 깔기</a>, <a href="#join">관제소 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
 <tr><td>팀 포털에 로그인하지 않는 사람</td><td>받은 링크로 앱을 깔고 PC 의 QR 로 잇는다</td><td><a href="#get">받아서 깔기</a>, <a href="#join-qr">PC 의 QR 로 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
 <tr><td>세션이 묻는 것에 폰으로 답하는 사람</td><td>앱을 열지 않고 결정 알림에서 답한다</td><td><a href="#answer">결정 알림에서 답하기</a></td></tr>
-<tr><td>세션에 일을 맡기고 폰을 내려놓는 사람</td><td>앱을 열지 않고 어느 단계인지 본다</td><td><a href="#watch">이 일 지켜보기</a></td></tr>
-<tr><td>통화나 회의를 녹음하는 사람</td><td>녹음을 회의록이나 메모로 만든다</td><td><a href="#rec">녹음 보내기</a>, <a href="#rec-dest">보낼 곳 정하기</a>, <a href="#rec-stop">한 관제소에는 녹음 보내지 않기</a></td></tr>
-<tr><td>생각나는 것을 폰에 말해 두려는 사람</td><td>잠긴 폰에서 녹음해 관제소에 글로 쌓고, 정리해서 이슈로 만든다</td><td><a href="#quick">잠긴 폰에서 바로 녹음하기</a>, <a href="#quick-see">쌓인 생각 보고 정리하기</a>, <a href="#quick-issue">정리한 것을 이슈로 만들기</a>, <a href="#quick-record-issue">녹음을 바로 이슈로 만들기</a>, <a href="#quick-bundle">묶어 정리하기</a></td></tr>
+<tr><td>세션에 일을 맡기고 폰을 내려놓는 사람</td><td>앱을 열지 않고 답할 결정과 일, PC 가 어떤지 본다</td><td><a href="#watch">이 일 지켜보기</a>, <a href="#glance">한눈 알림</a>, <a href="#glance-ring">PC 과부하 알림</a></td></tr>
+<tr><td>통화나 회의를 녹음하는 사람</td><td>녹음을 회의록으로 만든다</td><td><a href="#quick">음성메모와 음성녹음 녹음하기</a>, <a href="#quick-spot">위젯과 타일로 녹음하기</a>, <a href="#quick-turn">아이디어를 회의록으로 바꾸기</a>, <a href="#rec">녹음 보내기</a>, <a href="#rec-dest">보낼 관제소 정하기</a>, <a href="#rec-stop">한 관제소에는 녹음 보내지 않기</a></td></tr>
+<tr><td>생각나는 것을 폰에 말해 두려는 사람</td><td>버튼으로 음성메모를 남겨 관제소에 글로 쌓고, 골라서 이슈로 만든다</td><td><a href="#quick-on">켜기</a>, <a href="#quick-rec">버튼으로 녹음하기</a>, <a href="#quick-see">쌓인 생각 보고 정리하기</a>, <a href="#quick-issue">골라서 이슈로 만들기</a>, <a href="#quick-clean">이슈가 된 녹음 지우기</a>, <a href="#quick-bundle">묶어 정리하기</a>, <a href="#quick-call">이슈 없이 통화하며 생각하기</a></td></tr>
 <tr><td>PC 로 옮긴 영상이나 스캔이 폰에 쌓이는 사람</td><td>옮긴 것을 폰에서 지우게 한다</td><td><a href="#files">옮긴 파일 지우기</a></td></tr>
 <tr><td>앱을 이미 쓰는 사람</td><td>새 버전으로 올린다</td><td><a href="#update">새 버전 받기</a></td></tr>
 <tr><td>앱을 나눠 주는 팀원</td><td>로그인하지 않는 사람에게 받는 링크를 건넨다</td><td><a href="#link">받는 링크 건네기</a></td></tr>
@@ -36,7 +36,7 @@
 <li>안드로이드 10 이상인 폰이 있습니다. 녹음 기능은 안드로이드 11 부터 됩니다. 아이폰용 앱은 없습니다.</li>
 <li>내 PC 에 관제소가 깔려 있고 켜져 있습니다. 아직이면 <a href="console-guide-1-start.html">처음 쓰기</a> 를 먼저 봅니다.</li>
 <li>팀 포털에 GitHub 로 로그인할 수 있거나, 앱을 준 사람에게 받는 링크를 받았습니다. 팀 포털은 팀 서버의 웹 화면이고 주소는 팀 서버를 맡은 사람이 압니다. 받는 링크는 로그인하지 않고 앱만 받는 주소입니다.</li>
-<li>녹음을 글로 만들려면 그 관제소에 회의록 기능과 글로 옮기는 도구가 있어야 합니다. 도구가 없는 관제소는 녹음만 받아 둡니다. 통화를 녹음하는 일은 폰의 전화 앱이 하니, 통화 녹음을 전화 앱 설정에서 켜 둡니다.</li>
+<li>녹음을 글로 만들려면 그 관제소에 회의록 기능과 글로 옮기는 도구가 있어야 합니다. 도구가 없는 관제소는 녹음만 받아 둡니다. 통화를 녹음하는 일은 폰의 전화 앱이 하니, 통화녹음을 전화 앱 설정에서 켜 둡니다.</li>
 </ul>
 
 <h2 id="get">받아서 깔기</h2>
@@ -54,7 +54,7 @@
 <h3 class="confirm">적용 확인</h3>
 <p>「관제소」 앱을 열었을 때 <code class="ui" data-example>관제소를 잇는다</code> 는 화면이 나오면 깔린 것입니다.</p>
 <h3 class="undo">되돌리기</h3>
-<p>폰에서 앱을 지우면 됩니다. 이어 둔 관제소와 앱 설정이 함께 사라지고, 폰의 통화 녹음과 음성 녹음 파일은 그대로 남습니다. 다른 앱에서 공유해 넣고 아직 보내지 않은 녹음은 앱 안에만 있어 함께 없어지고, 기다리던 보내기도 멈춥니다.</p>
+<p>폰에서 앱을 지우면 됩니다. 이어 둔 관제소와 앱 설정이 함께 사라지고, 폰의 녹음 파일은 그대로 남습니다. 다른 앱에서 공유해 넣고 아직 보내지 않은 녹음은 앱 안에만 있어 함께 없어지고, 기다리던 보내기도 멈춥니다. 폰의 폴더로 못 옮긴 녹음과, 앞 버전의 측면 버튼 녹음 가운데 못 올린 것도 앱 안에만 있어 함께 없어집니다.</p>
 
 <h2 id="join">관제소 잇기</h2>
 <p>잇는 길은 둘입니다. 팀 포털의 안내대로 깐 관제소는 팀 서버에 이어져 있으니 로그인으로 잇습니다. 팀 서버 없이 내 PC 에서만 쓰는 관제소는 QR 로 잇습니다. 앱 하나에 관제소를 넷까지 이을 수 있습니다.</p>
@@ -73,23 +73,23 @@
 </ol>
 <p>관제소를 더 이으려면 앱에서 관제소 화면 오른쪽 아래의 ＋ 단추를 눌러 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>관제소 더 잇기</code> 를 누릅니다.</p>
 <h3 class="confirm">적용 확인</h3>
-<p>PC 의 관제소 설정 화면 <code class="ui">폰 앱</code> 카드에 이 폰이 한 줄로 서고, 폰에서는 앱을 열 때 그 관제소 화면이 바로 나옵니다. 같은 카드의 <code class="ui">폰 알림</code> 줄이 <code class="ui">알림이 온다</code> 이면 결정 알림도 폰으로 옵니다. <code class="ui">알림이 안 온다</code> 이면 앱에서 팀 서버에 한 번 로그인합니다. 팀 서버에 로그인할 수 없는 사람에게는 결정 알림이 오지 않으니 앱을 열어 봅니다. 새 녹음 알림은 폰이 스스로 띄워 로그인과 상관없이 옵니다.</p>
+<p>PC 의 관제소 설정 화면 <code class="ui">폰 앱</code> 카드에 이 폰이 한 줄로 서고, 폰에서는 앱을 열 때 그 관제소 화면이 바로 나옵니다. 같은 카드의 <code class="ui">폰 알림</code> 줄이 <code class="ui">알림이 온다</code> 이면 결정 알림도 폰으로 옵니다. <code class="ui">알림이 안 온다</code> 이면 앱에서 팀 서버에 한 번 로그인합니다. 팀 서버에 로그인할 수 없는 사람에게는 결정 알림이 오지 않으니 앱을 열어 봅니다. 통화녹음 알림은 폰이 스스로 띄워 로그인과 상관없이 옵니다.</p>
 <h3 class="undo">되돌리기</h3>
-<p>앱 설정에서 그 관제소의 <code class="ui" data-example>관제소 떼기</code> 를 누르거나, PC 의 <code class="ui">폰 앱</code> 카드에서 그 폰의 <code class="ui">끊기</code> 를 누릅니다. 폰을 잃어버렸으면 PC 에서 끊습니다. 앱에서 뗀 것은 10초 안에 되돌릴 수 있고, PC 에서 끊은 폰은 다시 이어야 합니다. 이미 보낸 회의록과 메모는 관제소에 남습니다.</p>
+<p>앱 설정에서 그 관제소의 <code class="ui" data-example>관제소 떼기</code> 를 누르거나, PC 의 <code class="ui">폰 앱</code> 카드에서 그 폰의 <code class="ui">끊기</code> 를 누릅니다. 폰을 잃어버렸으면 PC 에서 끊습니다. 앱에서 뗀 것은 10초 안에 되돌릴 수 있고, PC 에서 끊은 폰은 다시 이어야 합니다. 이미 보낸 회의록과 아이디어는 관제소에 남습니다.</p>
 
 <h2 id="rights">권한 켜기</h2>
-<p>관제소를 이으면 앱이 세 가지를 차례로 켜 달라고 합니다. 아래쪽 단추를 누르면 폰이 하나씩 묻고, 켜고 돌아오면 다음 것으로 넘어갑니다. 알림은 결정 요청과 새 녹음을 알리는 데, 나머지 둘은 새 녹음을 알아채는 데 쓰입니다. 녹음 기능을 쓰지 않을 거면 알림을 켠 뒤 화면 아래의 <code class="ui" data-example>폰 녹음은 안 쓴다</code> 를 누릅니다. 그러면 관제소 화면과 결정 알림만 씁니다.</p>
+<p>관제소를 이으면 앱이 세 가지를 차례로 켜 달라고 합니다. 아래쪽 단추를 누르면 폰이 하나씩 묻고, 켜고 돌아오면 다음 것으로 넘어갑니다. 알림은 결정 요청, 새 통화녹음, 녹음 중인 것을 알리는 데, 나머지 둘은 통화녹음을 알아채는 데 쓰입니다. 녹음 기능을 쓰지 않을 거면 알림을 켠 뒤 화면 아래의 <code class="ui" data-example>폰 녹음은 안 쓴다</code> 를 누릅니다. 그러면 관제소 화면과 결정 알림만 씁니다.</p>
 <figure class="shot phone"><img alt="셋을 켠다는 제목 아래 알림, 모든 파일 접근, 배터리 제한 풀기 세 줄과 까닭" src="guide-img/console-guide-6-phone/rights-1.webp" width="390" height="264"><figcaption>줄마다 켜는 까닭이 적혀 있고, 켠 것은 「켜짐」으로 바뀝니다.</figcaption></figure>
 <div class="tbl"><table>
 <thead><tr><th>권한</th><th>켜는 까닭</th><th>안 켜면</th></tr></thead>
 <tbody>
-<tr><td>알림</td><td>결정 요청과 새 녹음을 알립니다</td><td>앱을 열어 봐야 압니다</td></tr>
-<tr><td>모든 파일 접근</td><td>통화 녹음과 음성 녹음은 다른 앱이 만든 파일이라, 읽고 이름을 바꾸고 지우려면 이 권한이 있어야 합니다</td><td>폰 녹음 목록에 녹음 대신 파일 접근을 켜라는 글이 나옵니다</td></tr>
-<tr><td>배터리 제한 풀기</td><td>화면이 꺼져 있어도 녹음 폴더를 계속 지켜봅니다</td><td>새 녹음을 늦게 알 수 있습니다</td></tr>
+<tr><td>알림</td><td>결정 요청, 새 통화녹음, 녹음 중인 것을 알립니다</td><td>앱을 열어 봐야 압니다</td></tr>
+<tr><td>모든 파일 접근</td><td>통화녹음과 폰의 녹음 앱 녹음은 다른 앱이 만든 파일이라, 읽고 이름을 바꾸고 지우려면 이 권한이 있어야 합니다</td><td>폰 녹음 목록에 녹음 대신 파일 접근을 켜라는 글이 나옵니다</td></tr>
+<tr><td>배터리 제한 풀기</td><td>화면이 꺼져 있어도 통화가 끝나면 바로 알아챕니다</td><td>통화녹음을 늦게 알 수 있습니다</td></tr>
 </tbody></table></div>
-<p>고른 녹음만 관제소로 갑니다. 팀 로그인으로 이은 관제소로 보낸 음성은 팀 서버를 지나가고 거기에 남지 않습니다. 카메라는 QR 을 찍을 때만 묻습니다.</p>
+<p>통화녹음과 폰의 녹음 앱 녹음은 고른 것만 관제소로 갑니다. 앱에서 녹음한 음성메모와 음성녹음은 <a href="#quick-where">끝난 뒤</a> 저절로 갑니다. 팀 로그인으로 이은 관제소로 보낸 음성은 팀 서버를 지나가고 거기에 남지 않습니다. 카메라는 QR 을 찍을 때만 묻고, 마이크는 <a href="#quick">앱에서 녹음</a>을 처음 쓸 때 묻습니다.</p>
 <h3 class="confirm">적용 확인</h3>
-<p>세 줄이 모두 「켜짐」이면 됩니다. 폰 알림 칸에 <code class="ui" data-example>새 녹음을 기다린다</code> 는 줄이 조용히 떠 있으면 녹음을 지켜보고 있는 것입니다. 폰을 다시 켜도 이어집니다.</p>
+<p>세 줄이 모두 「켜짐」이면 됩니다. 30초 넘게 통화하고 끊으면 잠시 뒤 그 통화의 알림이 뜹니다. 앱이 떠 있지 않아도 되고, 폰을 다시 켠 뒤에도 그렇습니다.</p>
 <h3 class="undo">되돌리기</h3>
 <p>앱 설정의 <code class="ui" data-example>폰 녹음</code> 줄을 눌러 「씀」을 「안 씀」으로 바꾸면 더 지켜보지 않습니다. 권한 자체는 폰의 설정에서 이 앱을 찾아 끕니다.</p>
 
@@ -101,6 +101,16 @@
 <li><p>잘못 눌렀으면 이어서 뜨는 <code class="ui" data-example>답을 보냈다</code> 알림에서 10초 안에 <code class="ui" data-example>되돌리기</code> 를 누릅니다. 세션은 그 답을 받지 않고, 원래 결정 알림이 다시 섭니다. 10초가 지나면 세션이 답을 받고 <code class="ui" data-example>답을 보냈다</code> 알림은 저절로 사라집니다. 그 뒤에 마음이 바뀌면 그 이슈의 대화에서 세션에게 말합니다.</p>
 <figure class="shot phone"><img alt="답을 보냈다: 2 타워에만 둔다라는 알림. 10초 안에 되돌릴 수 있다는 글과 되돌리기 단추" src="guide-img/console-guide-6-phone/answer-2.webp" width="390" height="136"><figcaption>누른 보기의 번호와 글이 보입니다.</figcaption></figure></li>
 </ol>
+<h3 id="answer-watch">시계에서 답하기</h3>
+<p>폰과 이은 안드로이드 시계(갤럭시 워치4 이후 등)에는 폰의 결정 알림이 그대로 넘어옵니다. 시계에서 알림을 누르고 아래로 굴리면 보기마다 단추가 있습니다. 누르면 폰이 주머니에 잠겨 있어도 답이 갑니다. 잠시 뒤 시계가 짧게 진동하고, 누른 그 화면이 <code class="ui" data-example>답을 보냈다: 2번</code> 으로 바뀝니다. 잘못 눌렀으면 10초 안에 그 아래의 <code class="ui" data-example>되돌리기</code> 를 누릅니다. 시계에 앱을 따로 깔지 않습니다. 시계에서 답할 수 없는 결정에는 보기 대신 <code class="ui" data-example>폰에서 열기</code> 단추 하나만 있습니다.</p>
+<p>폰에는 알림이 오는데 시계에는 안 오면 폰의 시계 앱에서 설정 둘을 봅니다. 갤럭시는 Galaxy Wearable 의 워치 설정에서 알림으로 들어갑니다. 메뉴 이름은 앱 버전마다 조금씩 다릅니다.</p>
+<ul>
+<li><code class="ui" data-example>두 기기에서 함께 알림 받기</code> 를 고릅니다. 이것이 꺼져 있으면 폰을 쓰는 동안에는 시계로 알림이 안 갑니다.</li>
+<li><code class="ui" data-example>앱 알림</code> 목록에서 관제소 앱의 스위치를 켭니다.</li>
+</ul>
+<p>시계에 온 알림에 보기 대신 폰에서 여는 단추만 있으면 시계에서 답할 수 없는 결정이거나, 세션이 막혔다는 알림처럼 결정이 아닌 알림입니다. 보기 단추를 눌렀는데 폰이 잠겨 있다고 나오면 둘을 봅니다. 폰의 앱이 <a href="#update">새 버전</a>인지, 관제소 설정 화면 <code class="ui">화면·동작</code> 카드의 <code class="ui">시계에서도 바로 답하기</code> 가 켜져 있는지입니다.</p>
+<p>잠금을 걸지 않은 시계를 폰 가까이에 벗어 두면 남이 누를 수 있습니다. 시계에 잠금을 걸어 두거나, 위의 설정을 끄고 저장합니다. 끈 뒤에 온 알림부터는 시계에서 눌러도 폰이 풀려 있을 때만 답이 갑니다.</p>
+<h3>단추가 달리지 않는 결정</h3>
 <p>다음 결정에는 답하는 단추가 달리지 않습니다. 알림을 눌러 화면에서 답합니다.</p>
 <div class="tbl"><table>
 <thead><tr><th>결정</th><th>까닭</th></tr></thead>
@@ -151,62 +161,118 @@
 <h3 class="undo">되돌리기</h3>
 <p>알림의 <code class="ui">그만 지켜보기</code> 를 누르거나, 알림을 밀어 치우거나, 이슈 화면에서 같은 단추를 다시 누릅니다. 세 가지 모두 알림만 내리고 세션은 그대로 돕니다. 알림에서는 잠긴 폰에서도 바로 되고 되돌리기가 없으니, 다시 보려면 이슈에서 다시 누릅니다. 화면에서 끄면 10초 동안 <code class="ui" data-example>되돌리기</code> 가 뜹니다. 지켜보는 시간(처음 값 12시간)과 끝날 때 울릴지는 설정 화면 <code class="ui">화면·동작</code> 카드의 <code class="ui">지켜보는 시간</code> (4시간, 8시간, 12시간, 24시간)과 <code class="ui">지켜보던 일이 끝나면</code> (<code class="ui">한 번 울린다</code>, <code class="ui">조용히 바뀐다</code>)에서 바꿉니다. 조용한 시간에는 고른 것과 상관없이 울리지 않습니다.</p>
 
+<h2 id="glance">한눈 알림</h2>
+<p>이은 관제소마다의 답할 결정 수, 처리 중인 이슈 수, PC 부하를 폰 알림창의 알림 한 장에 세워 둡니다. 소리와 진동은 없습니다. 관제소를 둘 이상 이었어도 한 장입니다. 처음에는 꺼져 있고 폰마다 켭니다. 값은 결정 알림과 같은 길로 오므로, 그 관제소의 결정 알림이 오는 폰이라야 저절로 바뀝니다. 앱이 한 번 <code class="ui" data-example>알림판에 한눈 알림 세우기</code> 판을 띄워 권합니다. <code class="ui" data-example>안 세운다</code> 를 누르거나 닫으면 다시 뜨지 않습니다.</p>
+<figure class="shot phone"><img alt="앱이 아래에서 올린 판. 제목은 알림판에 한눈 알림 세우기이고 안 세운다와 세우기 단추가 나란히 있다" src="guide-img/console-guide-6-phone/glance-on-1.webp" width="390" height="202"><figcaption>앱이 한 번 권하는 판입니다.</figcaption></figure>
+
+<h3 id="glance-on">켜기</h3>
+<ol class="steps">
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>한눈 알림</code> 묶음의 <code class="ui" data-example>알림판에 세우기</code> 줄을 누릅니다. 권하는 판에서는 <code class="ui" data-example>세우기</code> 를 누릅니다. 알림이 바로 섭니다.</p>
+<figure class="shot phone"><img alt="앱 설정의 한눈 알림 묶음. 알림판에 세우기가 켬이고 세울 관제소와 보일 것이 모두다" src="guide-img/console-guide-6-phone/glance-on-2.webp" width="390" height="183"><figcaption>켠 뒤의 앱 설정입니다. 오른쪽 값이 지금 고른 것입니다.</figcaption></figure></li>
+<li><p>이은 관제소가 둘 이상이면 <code class="ui" data-example>세울 관제소</code> 줄에서 빼고 싶은 곳을 끕니다. 처음에는 모두 켜져 있고 새로 이은 곳도 켠 채 더해집니다. 마지막 하나는 안 꺼집니다.</p></li>
+<li><p><code class="ui" data-example>보일 것</code> 줄에서 <code class="ui" data-example>결정 수</code>, <code class="ui" data-example>처리 중 수</code>, <code class="ui" data-example>PC 부하와 메모리</code> 가운데 볼 것을 고릅니다. 하나는 켜 두어야 합니다.</p></li>
+</ol>
+<p>같은 앱 설정의 <code class="ui" data-example>홈 화면에서 바로 열기</code> 묶음에 <code class="ui" data-example>위젯에 PC 상태 보이기</code> 줄이 있습니다. 처음 값은 켬이고, 두 칸 높이로 늘린 위젯의 관제소마다 <code class="ui" data-example>PC 여유</code> 나 <code class="ui" data-example>lg 바쁨</code> 같은 한 마디가 섭니다. 관제소를 넷 이으면 위젯이 네 칸으로 나뉘어 이 한 마디는 서지 않습니다. 한눈 알림이 꺼져 있으면 이 줄은 누를 수 없습니다.</p>
+
+<h3 id="glance-face">무엇이 서나</h3>
+<p>접힌 알림은 두 줄입니다. 첫 줄은 <code class="ui" data-example>결정 1 · 처리 중 11</code> 처럼 합한 수이고, 둘째 줄은 <code class="ui" data-example>lg 바쁨 2.7배 · 나머지 2대 여유</code> 처럼 바쁘거나 메모리가 모자란 PC 를 앞에 적습니다. 예시의 lg 는 PC 이름입니다. 끝에는 <code class="ui" data-example>8:56 기준</code> 처럼 값을 들은 때가 붙습니다. 알림을 펴면 관제소마다 이름, 처리 중, 결정이 서고 그 밑에 PC 마다 부하 막대와 메모리가 섭니다. 맨 아래에 <code class="ui" data-example>새로 고침</code> 단추가 있습니다. 관제소를 셋 이상 세우거나 PC 가 많으면 자리가 좁아 PC 마다 부하만 서고, 메모리는 모자란 PC 에만 적힙니다.</p>
+<figure class="shot phone"><img alt="접힌 알림. 첫 줄은 결정 1과 처리 중 5, 둘째 줄은 lg 바쁨 2.7배와 나머지 2대 여유, 끝에 12:54 기준" src="guide-img/console-guide-6-phone/glance-face-1.webp" width="390" height="83"><figcaption>접힌 두 줄입니다. 수와 이름은 예시입니다.</figcaption></figure>
+<figure class="shot phone"><img alt="편 알림. 관제소 inswave 와 집이 차례로 서고 저마다 처리 중 수와 결정 수, PC 마다 부하 막대와 메모리가 있다. 맨 아래에 12:54 기준과 새로 고침 단추가 있다" src="guide-img/console-guide-6-phone/glance-face-2.webp" width="390" height="279"><figcaption>편 모습입니다. 관제소마다 첫 줄이 이름과 수이고 그 밑이 PC 입니다. 수와 이름은 예시입니다.</figcaption></figure>
+<div class="tbl"><table>
+<thead><tr><th>보이는 말</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td><code class="ui" data-example>여유</code></td><td>바쁘지도 모자라지도 않습니다</td></tr>
+<tr><td><code class="ui" data-example>바쁨 2.7배</code></td><td>일이 코어 수의 2.7배로 몰렸습니다. 막대가 다 차면 코어가 모두 일하는 것입니다</td></tr>
+<tr><td><code class="ui" data-example>모자람</code></td><td>메모리를 90% 이상 썼거나 디스크를 95% 이상 썼습니다</td></tr>
+<tr><td><code class="ui" data-example>8:31부터 못 읽음</code></td><td>관제소가 그 PC 의 값을 못 읽습니다</td></tr>
+<tr><td><code class="ui" data-example>8:20 늦음</code></td><td>마지막 값을 8:20 에 받았고 그 뒤 35분이 넘었습니다. 값은 그대로 둡니다. <code class="ui" data-example>새로 고침</code> 을 눌러 봅니다</td></tr>
+<tr><td><code class="ui" data-example>7:40부터 소식 없음</code></td><td>60분 넘게 그 관제소에서 아무것도 못 들었습니다. 회색이 되고 결정 수만 그때 수로 남습니다. <a href="#trouble">안 될 때</a>를 봅니다</td></tr>
+<tr><td><code class="ui" data-example>옛 판이라 결정 수만 온다</code></td><td>그 관제소가 업데이트하기 전 버전입니다</td></tr>
+<tr><td><code class="ui" data-example>다시 이어야 한다</code></td><td>관제소와의 이음이 끊겼습니다. 이때는 이름을 누르면 앱 설정이 열리고, 거기서 다시 잇습니다</td></tr>
+</tbody></table></div>
+<p>결정 수는 바뀌면 바로 옵니다. 처리 중 수나 PC 의 상태가 바뀌면 늦어도 5분쯤 뒤에 오고, 바뀐 것이 없어도 30분마다 옵니다. 지금 값이 필요하면 <code class="ui" data-example>새로 고침</code> 을 누릅니다. 닿지 않는 관제소가 있으면 단추 옆 글에 <code class="ui" data-example>집 안 닿음</code> 처럼 관제소 이름이 붙습니다. 잠금 화면의 내용을 가리게 해 둔 폰에는 수만 보이고 PC 와 관제소 이름은 숨습니다.</p>
+
+<h3 id="glance-tap">누르면</h3>
+<p>편 알림에서 관제소 이름이나 처리 중을 누르면 그 관제소의 이슈 목록이, 결정을 누르면 결정 목록이, PC 줄을 누르면 PC 화면이 열립니다. PC 가 한 대뿐인 관제소에서는 그 PC 의 성능 화면이 열립니다. 접힌 알림을 누르면 결정이 있는 첫 관제소의 결정 목록이 열리고, 결정이 없으면 이슈 목록이 열립니다. 알림은 눌러도 남습니다.</p>
+
+<h3 id="glance-swipe">밀어 치우면</h3>
+<p>밀어 치우면 다음 아침 7시 30분까지 서지 않고, 그 뒤 첫 소식 때 다시 섭니다. 새벽에 치웠으면 그날 아침입니다. 안드로이드 13 이하인 폰에서는 이 알림을 밀어 치울 수 없으니, 안 보려면 앱 설정에서 끕니다. 바로 다시 보려면 앱 설정의 <code class="ui" data-example>지금 다시 세우기</code> 를 누릅니다. 이 줄은 치워 둔 동안에만 보입니다. 폰에서 알림을 모두 지워도 이 알림은 남습니다. 폰 설정에서 알림을 막았으면 앱 설정의 값이 <code class="ui" data-example>막힘</code> 이고, 그 줄을 누르면 막은 자리의 폰 설정이 열립니다.</p>
+
+<h3 class="confirm">적용 확인</h3>
+<p>폰 알림창에 결정 수, 처리 중 수, PC 상태 가운데 고른 것이 적힌 알림이 소리 없이 서 있으면 된 것입니다. 켠 직후에는 잠깐 <code class="ui" data-example>첫 값을 묻는 중</code> 이 보일 수 있습니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>앱 설정의 <code class="ui" data-example>알림판에 세우기</code> 를 다시 눌러 끕니다.</p>
+
+<h3 id="glance-ring">PC 과부하 알림이 줄어듭니다</h3>
+<p>한눈 알림에 PC 부하를 보이는 폰이 하나라도 있으면, 그 관제소는 PC 가 과부하가 될 때마다 울리지 않습니다. 밀어 치워 둔 폰도 보이는 폰으로 치고, 폰 설정에서 알림을 막은 폰은 치지 않습니다. 과부하가 2시간 이어지면 한 번 울립니다. 쓸 수 있는 메모리가 5% 아래로 떨어지면 시간을 기다리지 않고 울립니다. 그 전에 풀린 과부하는 관제소의 알림함에만 남습니다. PC 가 답이 없거나 디스크가 찬 알림은 그대로입니다. 그렇게 보이는 폰이 없으면 전처럼 과부하가 될 때마다 울립니다.</p>
+<p>한눈 알림의 <code class="ui" data-example>바쁨</code> 과 과부하는 기준이 다릅니다. 과부하는 15분 부하가 코어의 1.5배를 넘거나, 메모리를 기다리느라 늦거나, 쓸 수 있는 메모리가 5% 아래인 때입니다. 그래서 <code class="ui" data-example>바쁨</code> 이 보여도 과부하 알림은 안 올 수 있습니다.</p>
+<p>전처럼 울리게 하거나 기다리는 시간을 바꾸려면 관제소 설정에서 고릅니다.</p>
+<ol class="steps">
+<li><p>관제소 설정 화면 <code class="ui">화면·동작</code> 카드의 <code class="ui">PC 과부하 알림</code> 에서 <code class="ui">오래갈 때만</code>, <code class="ui">넘을 때마다</code>, <code class="ui">울리지 않는다</code> 가운데 고릅니다. 처음 값은 <code class="ui">오래갈 때만</code> 입니다.</p></li>
+<li><p><code class="ui">오래갈 때만</code> 이면 <code class="ui">오래간다고 보는 시간</code> 에서 1, 2, 3, 6시간 가운데 고릅니다. 처음 값은 2시간입니다.</p></li>
+<li><p>저장합니다.</p></li>
+</ol>
+<h3 class="confirm">적용 확인</h3>
+<p>설정 화면을 다시 열면 고른 값이 서 있습니다. <code class="ui">오래갈 때만</code> 인데 한눈 알림에 PC 를 보이는 폰이 없으면 설명에 <code class="ui" data-long>한눈 알림에 PC 를 보이는 폰이 없어 지금은 넘을 때마다 울린다</code> 가 붙습니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>같은 칸에서 <code class="ui">오래갈 때만</code> 과 2시간을 다시 고르고 저장합니다. 둘 다 처음 값입니다.</p>
+
 <h2 id="rec">녹음 보내기</h2>
-<p>30초 이상인 통화나 음성 녹음이 끝나면 잠시 뒤 폰에 알림이 뜹니다. 더 짧은 것은 알림 없이 목록에만 섭니다. 거기서 바로 보낼 수도 있고, 나중에 목록에서 보낼 수도 있습니다.</p>
+<p>30초 이상인 통화녹음이 끝나면 잠시 뒤 폰에 알림이 뜹니다. 더 짧은 것은 알림 없이 목록에만 섭니다. 30초는 처음 값이고 앱 설정의 <code class="ui" data-example>짧은 통화녹음은 알리지 않는다</code> 줄에서 바꿉니다. 거기서 바로 보낼 수도 있고, 나중에 목록에서 보낼 수도 있습니다.</p>
+<p>폰의 녹음 앱으로 녹음한 것은 알리지 않습니다. <code class="ui">폰 녹음</code> 목록에서 보내거나 그 앱의 공유에서 「관제소」를 고릅니다. 관제소로 보낼 녹음이면 처음부터 <a href="#quick">앱의 음성녹음</a>으로 녹음하는 편이 빠릅니다.</p>
 <h3 id="rec-card">알림에서 보내기</h3>
 <ol class="steps">
-<li><p>알림의 <code class="ui" data-example>회의록으로</code> 나 <code class="ui" data-example>메모로</code> 를 누릅니다.</p>
-<figure class="shot phone"><img alt="김대리와 통화 34초라는 새 녹음 알림. 이름 김대리와 이름을 고치려면 여기를 누른다는 글, 회의록으로와 메모로 단추" src="guide-img/console-guide-6-phone/rec-1.webp" width="390" height="185"><figcaption>펼친 알림입니다. 통화 상대와 길이, 붙일 이름이 보입니다. 관제소를 둘 이상 이었으면 여기서 보낼 곳도 바꿉니다.</figcaption></figure></li>
+<li><p>알림의 <code class="ui" data-example>회의록으로</code> 를 누릅니다.</p>
+<figure class="shot phone"><img alt="김대리와 통화 34초라는 통화녹음 알림. 보낼 곳 A-pc, 이름 김대리와 이름을 고치려면 여기를 누른다는 글, 회의록으로 단추" src="guide-img/console-guide-6-phone/rec-1.webp" width="390" height="220"><figcaption>펼친 알림입니다. 통화 상대와 길이, 붙일 이름이 보입니다. 관제소를 둘 이상 이었으면 여기서 보낼 곳도 바꿉니다.</figcaption></figure></li>
 <li><p>알림에 <code class="ui" data-example>이름 · 김대리</code> 처럼 이름이 보이면 그 이름으로 바로 보냅니다. 이름은 녹음 파일의 제목에서 날짜와 번호를 뺀 것이고, 제목이 없는 통화는 상대 이름입니다. 고쳐서 보내려면 단추 대신 알림의 글을 누릅니다. 앱에서 이름이 채워진 시트가 열립니다.</p></li>
 <li><p>이름이 보이지 않는 녹음은 단추를 누르면 이름을 적는 칸이 열립니다. 적고 보냅니다. 어느 쪽이든 폰에 있는 파일 이름도 이 이름으로 바뀝니다.</p></li>
 <li><p>보내기는 10초 뒤에 시작합니다. 잘못 눌렀으면 그 사이에 알림의 <code class="ui" data-example>되돌리기</code> 를 누릅니다. 바뀐 파일 이름도 돌아옵니다.</p></li>
 </ol>
 <h3 id="rec-list">목록에서 보내기</h3>
 <ol class="steps">
-<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">폰 녹음</code> 을 엽니다. 폰에 있는 통화와 음성 녹음이 날짜순으로 나옵니다.</p></li>
-<li><p>아직 안 보낸 녹음을 누르면 아래에서 시트가 올라옵니다. 들어 보고, 채워진 이름을 고치거나 비어 있으면 적은 뒤 <code class="ui" data-example>회의록으로 보내기</code> 나 <code class="ui" data-example>메모로 보내기</code> 를 누릅니다. 관제소를 둘 이상 이었으면 단추가 <code class="ui" data-example>A-pc 회의록으로</code> 처럼 갈 곳의 이름을 말합니다. 여기서도 10초 동안 화면 아래에 <code class="ui" data-example>되돌리기</code> 가 떠 있습니다. 이 시트에서 이름만 바꾸거나 폰에서 지울 수도 있습니다.</p>
-<figure class="shot phone"><img alt="주간회의 녹음의 시트. 듣기 막대, 이름 칸, 회의록으로 보내기와 메모로 보내기, 이름만 바꾸기, 폰에서 지우기" src="guide-img/console-guide-6-phone/rec-2.webp" width="390" height="379"><figcaption>녹음 하나의 시트입니다. 관제소를 둘 이상 이었으면 보낼 곳도 여기서 고릅니다.</figcaption></figure></li>
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">폰 녹음</code> 을 엽니다. 폰에 있는 통화녹음, 음성녹음, 음성메모가 날짜순으로 나옵니다.</p></li>
+<li><p>아직 안 보낸 녹음을 누르면 아래에서 시트가 올라옵니다. 들어 보고, 채워진 이름을 고치거나 비어 있으면 적은 뒤 <code class="ui" data-example>회의록으로</code> 를 누릅니다. 앱에서 녹음한 것은 <code class="ui" data-example>아이디어로</code> 도 있고, 그 녹음의 종류가 앞에 섭니다. 관제소를 둘 이상 이었으면 단추가 <code class="ui" data-example>A-pc 회의록으로</code> 처럼 갈 곳의 이름을 말합니다. 여기서도 10초 동안 화면 아래에 <code class="ui" data-example>되돌리기</code> 가 떠 있습니다. 이 시트에서 이름만 바꾸거나 폰에서 지울 수도 있습니다.</p>
+<figure class="shot phone"><img alt="주간회의 녹음의 시트. 듣기 막대, 이름 칸, 보낼 곳 A-pc 와 B-pc, A-pc 회의록으로 단추, 이름만 바꾸기, 폰에서 지우기" src="guide-img/console-guide-6-phone/rec-2.webp" width="390" height="425"><figcaption>녹음 하나의 시트입니다. 관제소를 둘 이상 이어 보낼 곳이 함께 보입니다. 하나면 그 줄이 없습니다.</figcaption></figure></li>
 </ol>
-<p>카카오톡이나 파일 앱에 있는 소리 파일은 그 앱의 공유에서 「관제소」를 고릅니다. 같은 시트가 떠서 이름을 확인하고 회의록이나 메모로 보냅니다. 연결이 끊긴 때 보낸 녹음은 폰이 가지고 있다가 다시 닿으면 저절로 이어서 보냅니다. 데이터를 아끼려면 앱 설정의 <code class="ui" data-example>보내기</code> 묶음에 있는 <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 줄을 눌러 값을 <code class="ui" data-example>켬</code> 으로 둡니다. 누를 때마다 <code class="ui" data-example>끔</code>, <code class="ui" data-example>바로 녹음만 바로</code>, <code class="ui" data-example>켬</code> 순으로 바뀝니다. 처음 값은 <code class="ui" data-example>끔</code> 이고, <code class="ui" data-example>바로 녹음만 바로</code> 는 바로 녹음은 데이터로도 올리고 나머지는 Wi-Fi 에서 보냅니다. 앞 버전에서 바로 녹음을 데이터로 올리지 않게 해 둔 폰은 <code class="ui" data-example>켬</code> 으로 옮겨져 다른 녹음도 Wi-Fi 에서만 갑니다. 데이터로 올리게 둔 채 Wi-Fi 에서만 보내기를 켜 두었던 폰은 <code class="ui" data-example>바로 녹음만 바로</code> 로 옮겨집니다.</p>
+<p>카카오톡이나 파일 앱에 있는 소리 파일은 그 앱의 공유에서 「관제소」를 고릅니다. 같은 시트가 떠서 이름을 확인하고 회의록으로 보냅니다. 연결이 끊긴 때 보낸 녹음은 폰이 가지고 있다가 다시 닿으면 저절로 이어서 보냅니다. 앱에서 녹음한 것은 1분에 약 1MB, 한 시간에 약 60MB 입니다. 데이터를 아끼려면 앱 설정 <code class="ui" data-example>녹음</code> 묶음의 <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 줄을 누릅니다. 누를 때마다 <code class="ui" data-example>끔</code>, <code class="ui" data-example>음성메모만 바로</code>, <code class="ui" data-example>모두</code> 순으로 바뀝니다. 처음 값은 <code class="ui" data-example>끔</code> 이고, <code class="ui" data-example>음성메모만 바로</code> 는 음성메모는 데이터로도 올리고 나머지는 Wi-Fi 에서 보냅니다. <code class="ui" data-example>모두</code> 는 전부 Wi-Fi 에서만 보냅니다.</p>
 <h3 class="confirm">적용 확인</h3>
-<p>목록의 그 줄에 「회의록」이나 「메모」가 붙으면 글이 된 것이고, 줄을 누르면 관제소의 그 글이 열립니다. 글로 옮기는 데는 시간이 걸리니 그 전에는 「글로 옮기는 중」으로 보입니다.</p>
+<p>목록의 그 줄에 「회의록」이나 「아이디어」가 붙으면 글이 된 것이고, 줄을 누르면 관제소의 그 글이 열립니다. 글로 옮기는 데는 시간이 걸리니 그 전에는 「글로 옮기는 중」으로 보입니다.</p>
 <h3 class="undo">되돌리기</h3>
-<p>보내기를 누른 뒤 10초가 지났어도 아직 가는 중이거나 기다리는 녹음은 목록에서 그 줄을 눌러 <code class="ui" data-example>보내기 그만두기</code> 를 누릅니다. 이미 글이 된 것은 관제소의 회의록이나 메모 화면에서 지웁니다. 회의록과 메모를 바꿔 보냈으면 같은 줄의 시트에서 다른 쪽으로 바꿉니다.</p>
-<p>폰에서 지운 녹음은 7일 동안 폰 녹음 화면 아래쪽 <code class="ui" data-example>정리</code> 탭의 「지운 것」에 있어 되살릴 수 있고, 7일이 지나면 폰에서 완전히 없어집니다. 사람이 지우지 않은 녹음을 앱이 지우는 일은 없습니다. 30일이 넘은 녹음은 같은 탭에 모이고, 사람이 골라 지웁니다.</p>
+<p>보내기를 누른 뒤 10초가 지났어도 아직 가는 중이거나 기다리는 녹음은 목록에서 그 줄을 눌러 <code class="ui" data-example>보내기 그만두기</code> 를 누릅니다. 이미 글이 된 것은 관제소의 회의록이나 <code class="ui">아이디어</code> 화면에서 지웁니다.</p>
+<p>폰에서 지운 녹음은 7일 동안 폰 녹음 화면 아래쪽 <code class="ui" data-example>정리</code> 탭의 「지운 것」에 있어 되살릴 수 있고, 7일이 지나면 폰에서 완전히 없어집니다. 사람이 지우지 않은 녹음 가운데 앱이 저절로 지우는 것은 <a href="#quick-where">아이디어로 보낸 녹음</a>의 폰 파일뿐이고, 7일 뒤입니다. 30일이 넘은 녹음은 같은 탭에 모이고, 사람이 골라 지웁니다.</p>
 
-<h3 id="rec-dest">보낼 곳 정하기</h3>
-<p>관제소를 둘 이상 이었으면 <code class="ui" data-example>녹음 보낼 곳</code> 을 하나 정합니다. 음성 녹음, 바로 녹음, 다른 앱에서 받은 파일은 그곳으로 가고, 통화는 상대마다 지난번에 보낸 곳으로 갑니다. 녹음을 하나씩 보낼 때는 시트에서 다른 곳을 고를 수 있습니다. 관제소가 둘 이상이고 폰 녹음이나 바로 녹음을 쓰는데 앱 설정에 이 줄이 없으면 앱을 <a href="#update">새 버전</a>으로 올립니다.</p>
-<p>앞 버전에서 바로 녹음을 받는 곳과 다른 녹음이 가는 곳이 달랐던 폰은 이 줄의 값이 <code class="ui" data-example>둘로 나뉨</code> 입니다. 하나를 고를 때까지는 전처럼 바로 녹음만 줄 아래에 적힌 관제소로 가고 나머지는 전에 정한 곳으로 갑니다. 그동안 <code class="ui" data-example>폰 녹음</code> 화면 위에 <code class="ui" data-example>녹음을 받을 관제소가 둘로 나뉘어 있다</code> 는 줄과 <code class="ui" data-example>정하기</code> 단추가 섭니다. <code class="ui" data-example>바로 녹음을 받을 곳을 다시 정한다</code> 고 적혀 있으면 바로 녹음을 받던 관제소를 떼었거나 그곳에 녹음 보내기를 끈 것이라, 정할 때까지 바로 녹음을 보내지 않습니다. 한 번 정하면 둘로 나뉜 상태로는 돌아가지 않습니다.</p>
+<h3 id="rec-dest">보낼 관제소 정하기</h3>
+<p>관제소를 둘 이상 이었으면 음성메모와 음성녹음을 받을 관제소를 따로 고를 수 있습니다. 음성녹음의 관제소로는 앱의 음성녹음, 폰의 녹음 앱에서 녹음한 것, 다른 앱에서 받은 파일이 갑니다. 음성메모의 관제소로는 음성메모만 갑니다. 통화녹음은 상대마다 지난번에 보낸 곳으로, 처음 보내는 상대면 음성녹음의 관제소로 갑니다. 하나씩 보낼 때는 시트에서 다른 곳을 고를 수 있습니다.</p>
+<p>음성메모의 관제소를 따로 고르지 않으면 음성녹음의 관제소로 갑니다. <code class="ui">폰 녹음</code> 화면 위에 음성메모를 보낼 곳을 다시 정하라는 줄이 서면 그 관제소를 떼었거나 녹음 보내기를 끈 것이라, 정할 때까지 음성메모를 보내지 않습니다.</p>
 <ol class="steps">
-<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>보내기</code> 묶음의 <code class="ui" data-example>녹음 보낼 곳</code> 줄을 누릅니다. 값이 <code class="ui" data-example>안 정함</code> 이면 아직 고르지 않은 것이고, 고르기 전에는 바로 녹음이 올라가지 않습니다. 하나씩 보내는 녹음은 먼저 이은 관제소가 시트에 골라져 있습니다.</p></li>
-<li><p>시트에서 관제소를 누르면 바로 정해집니다. 값이 <code class="ui" data-example>둘로 나뉨</code> 이던 폰에서는 관제소를 고른 뒤 <code class="ui" data-example>여기로 모두 보내기</code> 를 누릅니다.</p>
-<figure class="shot phone"><img alt="녹음을 받을 관제소를 하나로 정하는 시트. A-pc 아래에 지금 다른 녹음이 가는 곳, B-pc 아래에 지금 바로 녹음이 가는 곳이라고 적혀 있고 맨 아래에 여기로 모두 보내기 단추" src="guide-img/console-guide-6-phone/rec-dest-1.webp" width="390" height="245"><figcaption>둘로 나뉘어 있던 폰의 시트입니다. 관제소 이름은 예시입니다.</figcaption></figure></li>
-<li><p>통화도 모두 그곳으로 보내려면 <code class="ui" data-example>통화는 상대마다 지난번 곳으로</code> 줄을 눌러 <code class="ui" data-example>끔</code> 으로 둡니다. 이 줄은 폰 녹음을 쓸 때만 있습니다.</p></li>
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>녹음</code> 묶음의 <code class="ui" data-example>음성녹음</code> 줄을 누릅니다. 값이 <code class="ui" data-example>안 정함</code> 이면 고르기 전에는 앱에서 녹음한 것이 저절로 올라가지 않습니다. 이은 관제소가 하나뿐이면 고를 것 없이 그곳으로 갑니다. 시트에서 관제소를 누르면 바로 정해집니다.</p></li>
+<li><p>음성메모를 다른 관제소로 보내려면 <code class="ui" data-example>음성메모</code> 줄을 눌러 관제소를 고릅니다.</p></li>
+<li><p>통화녹음도 음성녹음과 같은 곳으로 보내려면 <code class="ui" data-example>통화녹음</code> 줄을 눌러 값을 <code class="ui" data-example>지난번 곳</code> 에서 <code class="ui" data-example>음성녹음과 같이</code> 로 바꿉니다.</p></li>
 </ol>
 <h3 class="confirm">적용 확인</h3>
-<p><code class="ui" data-example>녹음 보낼 곳</code> 줄에 고른 관제소의 이름이 서면 된 것입니다.</p>
+<p><code class="ui" data-example>음성메모</code> 줄과 <code class="ui" data-example>음성녹음</code> 줄에 고른 관제소의 이름이 서면 된 것입니다.</p>
 <h3 class="undo">되돌리기</h3>
-<p>같은 줄에서 다른 관제소를 고릅니다. 아직 못 올린 바로 녹음은 새로 고른 곳으로 가고, 이미 보내기를 누른 녹음은 그때 고른 곳으로 갑니다. 통화 줄은 다시 눌러 <code class="ui" data-example>켬</code> 으로 돌립니다.</p>
+<p>같은 줄에서 다른 관제소를 고릅니다. 아직 못 올린 음성메모는 새로 고른 곳으로 가고, 이미 보내기를 누른 녹음은 그때 고른 곳으로 갑니다. 통화녹음 줄은 다시 눌러 되돌립니다.</p>
 
 <h3 id="rec-stop">한 관제소에는 녹음 보내지 않기</h3>
-<p>이은 관제소 가운데 녹음이 가면 안 되는 곳이 있을 때 씁니다. 남과 함께 쓰는 PC 의 관제소를 이어 두고 결정 알림에는 답하되 내 녹음은 보내지 않는 경우가 그렇습니다. 끄면 폰은 그 관제소에 녹음을 보내지 않고, 이미 보낸 녹음이 어떻게 됐는지도 묻지 않습니다. 관제소 화면과 결정 알림은 그대로입니다. 줄은 폰 녹음이나 바로 녹음을 쓰는 폰에 보입니다.</p>
+<p>이은 관제소 가운데 녹음이 가면 안 되는 곳이 있을 때 씁니다. 남과 함께 쓰는 PC 의 관제소를 이어 두고 결정 알림에는 답하되 내 녹음은 보내지 않는 경우가 그렇습니다. 끄면 폰은 그 관제소에 녹음을 보내지 않고, 이미 보낸 녹음이 어떻게 됐는지도 묻지 않습니다. 관제소 화면과 결정 알림은 그대로입니다. 줄은 폰 녹음이나 버튼 녹음을 쓰는 폰에 보입니다.</p>
 <ul>
-<li>보내려고 기다리던 음성 녹음, 통화 녹음, 받은 파일은 보내지 않고 폰에 남깁니다. 다시 켜도 저절로 가지 않으니 목록에서 다시 보냅니다. 폰에서 원본 파일이 이미 지워진 녹음은 남길 것이 없어 함께 지우고, 끄기 전에 몇 건인지 시트가 알려 줍니다.</li>
-<li>못 올린 바로 녹음은 폰에 남습니다. 녹음 보낼 곳이 다른 관제소로 바뀌거나 새로 정해지면 그곳으로 올라가고, 보낼 곳이 하나도 없으면 폰에만 남습니다.</li>
-<li>끈 관제소가 <code class="ui" data-example>녹음 보낼 곳</code> 이었으면, 남은 관제소가 하나일 때는 그곳으로 바뀌고 둘 이상일 때는 다시 정해야 합니다. 지난번에 이 관제소로 보낸 상대의 통화도 그다음부터 녹음 보낼 곳으로 갑니다.</li>
-<li>이미 보낸 녹음과 회의록, 메모는 그 관제소에 그대로 있습니다. 글이 됐는지 아직 모르던 녹음은 폰 목록에 <code class="ui" data-example>더 안 묻는다</code> 로 보입니다. 회의록과 메모를 서로 바꾸는 것은 그 관제소에서 합니다. 보내던 중에 끊은 녹음은 받다 만 것이 그 관제소에 남을 수 있습니다.</li>
+<li>보내려고 기다리던 음성녹음, 통화녹음, 받은 파일은 보내지 않고 폰에 남깁니다. 다시 켜도 저절로 가지 않으니 목록에서 다시 보냅니다. 폰에서 원본 파일이 이미 지워진 녹음은 남길 것이 없어 함께 지우고, 끄기 전에 몇 건인지 시트가 알려 줍니다.</li>
+<li>못 올린 음성메모는 폰에 남습니다. 음성메모의 관제소가 다른 곳으로 바뀌거나 새로 정해지면 그곳으로 올라가고, 보낼 곳이 하나도 없으면 폰에만 남습니다.</li>
+<li>끈 관제소가 음성녹음이나 음성메모의 관제소였으면, 남은 관제소가 하나일 때는 그곳으로 바뀌고 둘 이상일 때는 다시 정해야 합니다. 지난번에 이 관제소로 보낸 상대의 통화녹음도 그다음부터 음성녹음의 관제소로 갑니다.</li>
+<li>이미 보낸 녹음과 회의록, 아이디어는 그 관제소에 그대로 있습니다. 글이 됐는지 아직 모르던 녹음은 폰 목록에 <code class="ui" data-example>더 안 묻는다</code> 로 보입니다. 보내던 중에 끊은 녹음은 받다 만 것이 그 관제소에 남을 수 있습니다.</li>
 </ul>
 <ol class="steps">
 <li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>관제소</code> 묶음에서 그 관제소 줄을 누릅니다. 관제소가 하나뿐이면 누를 것 없이 <code class="ui" data-example>알림</code> 줄 아래에 바로 <code class="ui" data-example>이 관제소로 녹음 보내기</code> 줄이 있습니다.</p></li>
 <li><p>값이 <code class="ui" data-example>켬</code> 인 <code class="ui" data-example>이 관제소로 녹음 보내기</code> 줄을 누릅니다.</p>
 <figure class="shot phone"><img alt="관제소 시트의 가운데 부분. 홈 화면에 아이콘 놓기, 이 관제소로 녹음 보내기 켬, 이름 바꾸기 줄" src="guide-img/console-guide-6-phone/rec-stop-1.webp" width="390" height="160"><figcaption>관제소 줄을 누르면 열리는 시트의 가운데 부분입니다.</figcaption></figure></li>
-<li><p>시트에서 무엇이 달라지는지 읽고 <code class="ui" data-example>안 보내기</code> 를 누릅니다. 기다리던 녹음이 있으면 몇 건인지, 녹음 보낼 곳이 바뀌면 어디로 바뀌는지가 함께 적힙니다.</p>
+<li><p>시트에서 무엇이 달라지는지 읽고 <code class="ui" data-example>안 보내기</code> 를 누릅니다. 기다리던 녹음이 있으면 몇 건인지, 보낼 곳이 바뀌면 어디로 바뀌는지가 함께 적힙니다.</p>
 <figure class="shot phone"><img alt="B-pc로 녹음 안 보내기 시트. 이 폰은 B-pc에 녹음을 보내지 않고 묻지도 않는다는 글과 그만, 안 보내기 단추" src="guide-img/console-guide-6-phone/rec-stop-2.webp" width="390" height="168"><figcaption>기다리던 녹음이 없을 때의 시트입니다. 관제소 이름과 주소는 예시입니다.</figcaption></figure></li>
 </ol>
 <h3 class="confirm">적용 확인</h3>
 <p>그 줄의 값이 <code class="ui" data-example>끔</code> 이고 아래에 <code class="ui" data-example>보내지도 묻지도 않는다</code> 고 적히면 된 것입니다. 관제소가 둘 이상이면 <code class="ui" data-example>관제소</code> 묶음의 그 줄에도 <code class="ui" data-example>녹음 안 보냄</code> 이 붙습니다.</p>
 <h3 class="undo">되돌리기</h3>
-<p>같은 줄을 누르면 묻지 않고 바로 켜집니다. 그 관제소에 보낸 녹음도 다시 묻기 시작합니다. 바뀐 <code class="ui" data-example>녹음 보낼 곳</code> 은 저절로 돌아오지 않으니 <a href="#rec-dest">다시 고릅니다</a>. 보내지 않고 남긴 녹음은 목록에서 다시 보냅니다.</p>
+<p>같은 줄을 누르면 묻지 않고 바로 켜집니다. 그 관제소에 보낸 녹음도 다시 묻기 시작합니다. 바뀐 보낼 관제소는 저절로 돌아오지 않으니 <a href="#rec-dest">다시 고릅니다</a>. 보내지 않고 남긴 녹음은 목록에서 다시 보냅니다.</p>
 
 <h3 id="rec-picks">회의록의 할 일 고르기</h3>
 <p>회의록 정리가 끝나면 알림에 고를 할 일이 몇 건인지 실립니다. 알림을 누르면 그 회의 하나의 할 일이 한 화면에 섭니다. 폰에서는 지금 고를 줄이 하나 서고, 화면 아래의 <code class="ui">이슈로</code>, <code class="ui">회신 초안</code>, <code class="ui">내 할 일로</code>, <code class="ui">버림</code> 가운데 하나를 누르면 다음 줄로 넘어갑니다. 내 몫이 먼저이고 담당이 정해지지 않은 것이 다음이며, 남의 몫은 접혀 있습니다. 컴퓨터에서는 요약 오른쪽 칸에서 마우스나 <b>1</b>부터 <b>4</b>까지의 키로 고르고 <b>Ctrl+Z</b> 로 되돌립니다.</p>
@@ -219,92 +285,203 @@
 <p>합친 회의록은 요약과 할 일을 회의 전체로 다시 정리하고, 나뉜 회의록은 목록에서 빠집니다. 이미 고른 할 일과 만든 이슈는 함께 옮겨 갑니다. 머리의 <code class="ui" data-example>녹음 2개를 합쳤다</code> 를 펴면 <code class="ui">합치기 되돌리기</code> 가 있고, 되돌린 뒤에도 같은 주소에서 <code class="ui">다시 합치기</code> 를 누를 수 있습니다. 합친 뒤에 고른 할 일은 되돌려도 합친 회의록에 남습니다. 합친 회의록을 지우면 나뉜 회의록도 함께 지워지니, 나누려는 것이면 지우지 말고 되돌립니다.</p>
 <p>권하지 않기를 바라면 그 줄의 <code class="ui">따로 두기</code> 를 누릅니다. 권하는 간격(10분, 30분, 60분, 권하지 않는다. 처음 값은 30분)과 알림은 설정 화면 「회의록」 카드의 <code class="ui">이어진 녹음 권하기</code> 와 <code class="ui">이어진 녹음 알림</code> 에서 바꿉니다.</p>
 
-<h2 id="quick">잠긴 폰에서 바로 녹음하기</h2>
-<p>걷다가 떠오른 생각은 폰 잠금을 풀지 않고 말해 둘 수 있습니다. 녹음은 앱을 열지 않아도 정해 둔 관제소 하나로 올라가 글이 되고, 관제소의 <code class="ui">아이디어</code> 화면에 쌓입니다. 이어 둔 다른 관제소에는 아무것도 보내지 않습니다. 소리는 폰의 공용 녹음 폴더에 두지 않으므로 녹음 앱이나 <code class="ui">폰 녹음</code> 목록에는 나오지 않습니다.</p>
-<p>앱 0.8.0 이상과 안드로이드 11 이상이 필요합니다. 그보다 낮은 앱이면 <a href="#update">새 버전</a>으로 올립니다. 측면 버튼에 거는 것은 갤럭시에서 합니다. 다른 폰에서는 켠 뒤 앱 목록에 생기는 <code class="ui" data-example>바로 녹음</code> 을 바탕화면에 두고 눌러 녹음합니다.</p>
+<h3 id="rec-photo">회의 자리에서 찍은 사진 붙이기</h3>
+<p>화이트보드를 찍은 사진은 사진 앱의 「공유」로 관제소 앱에 보내 <code class="ui">회의</code> 묶음의 회의록을 누르거나, 회의록 화면의 <code class="ui">사진 붙이기</code> 로 고릅니다. 관제소가 사진 속 글을 옮겨 회의록의 사진 카드에 세우고, 잘못 읽은 곳은 사진과 나란히 보며 <code class="ui">글 고치기</code> 로 고칩니다. 녹음이 아직 회의록이 안 됐으면 사진은 사진 메모로 기다리다가 회의록이 서면 저절로 붙습니다.</p>
+
+<h2 id="quick">음성메모와 음성녹음 녹음하기</h2>
+<p>앱에서 하는 녹음은 두 가지이고, 시작할 때 어느 쪽인지 정해집니다. 앱에서 녹음한 것은 끝내면 저절로 갈 곳으로 가고, 폰의 녹음 앱에서 녹음한 것은 <a href="#rec">골라서 보낸 것만</a> 갑니다. 아이디어로 간 말은 글이 되어 관제소의 <code class="ui">아이디어</code> 화면에 쌓입니다.</p>
+<div class="tbl"><table>
+<thead><tr><th>이름</th><th>녹음하는 길</th><th>가는 곳</th></tr></thead>
+<tbody>
+<tr><td>음성메모</td><td>앱, 「음성메모」 버튼, 위젯이나 타일</td><td>아이디어</td></tr>
+<tr><td>음성녹음</td><td>앱, 「음성녹음」 버튼, 위젯이나 타일, 폰의 녹음 앱</td><td>회의록</td></tr>
+</tbody></table></div>
+<p>버튼에 걸면 화면을 띄우지 않고 시작하고 끝냅니다. 화면이 꺼져 있어도 녹음은 이어지고 4시간까지 됩니다. 앱에서 녹음한 것은 먼저 폰의 공용 녹음 폴더(<code>Recordings/Watchdog</code>, 안드로이드 11 은 <code>Music/Watchdog</code>)에 저장되어 <code class="ui">폰 녹음</code> 목록에 섭니다. 안드로이드 11 이상이 필요합니다. 목록에 <code class="ui" data-example>음성메모</code> 와 <code class="ui" data-example>음성녹음</code> 단추가 없으면 <a href="#update">새 버전</a>으로 올립니다.</p>
 
 <h3 id="quick-on">켜기</h3>
 <ol class="steps">
-<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>바로 녹음</code> 줄을 누릅니다.</p></li>
-<li><p>녹음이 갈 관제소 하나를 고르고 <code class="ui" data-example>켜기</code> 를 누릅니다. 여기서 고른 곳이 <a href="#rec-dest">녹음 보낼 곳</a>이 되어 음성 녹음과 받은 파일도 그리로 갑니다. 이미 정한 곳이 있으면 골라져 있습니다. 폰이 마이크를 물으면 허락하고, 배터리 제한을 풀지 묻는 창이 뜨면 풉니다.</p>
-<figure class="shot phone"><img alt="바로 녹음 켜기 시트. 음성 녹음, 바로 녹음, 받은 파일이 갈 곳을 고른다는 글 아래 관제소 둘 가운데 A-pc 를 골랐고 그만, 켜기 단추" src="guide-img/console-guide-6-phone/quick-on-1.webp" width="390" height="245"><figcaption>갈 곳은 하나를 고릅니다. 관제소 이름은 예시입니다.</figcaption></figure></li>
-<li><p>이어서 거는 법을 알려 주는 시트가 뜹니다. 읽고 <code class="ui" data-example>알겠다</code> 를 누릅니다. 나중에 <code class="ui" data-example>측면 버튼에 거는 법</code> 줄에서 다시 볼 수 있습니다.</p></li>
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>폰 녹음</code> 줄이 <code class="ui" data-example>안 씀</code> 이면 눌러 <code class="ui" data-example>씀</code> 으로 바꿉니다. 모자란 권한은 이어서 묻습니다. 관제소를 둘 이상 이었으면 <a href="#rec-dest">보낼 관제소</a>도 정합니다. 앱에서만 녹음할 거면 여기까지입니다.</p></li>
+<li><p>버튼으로 녹음하려면 <code class="ui" data-example>녹음</code> 묶음의 <code class="ui" data-example>버튼으로 녹음</code> 줄을 눌러 <code class="ui" data-example>씀</code> 으로 바꿉니다. 음성메모를 보낼 관제소가 아직 안 정해졌으면 고르는 시트가 먼저 뜹니다. 폰이 마이크를 물으면 허락하고, 배터리 제한을 풀지 묻는 창이 뜨면 풉니다. 앱 목록에 「음성메모」와 「음성녹음」 아이콘이 생깁니다.</p></li>
+<li><p>이 아이콘을 <a href="#quick-button">측면 버튼</a>이나 <a href="#quick-mapper">버튼매퍼</a>의 버튼에 겁니다. 거는 법은 <code class="ui" data-example>버튼에 거는 법</code> 줄에서도 볼 수 있습니다.</p>
+<figure class="shot phone"><img alt="버튼에 거는 법 시트. 음성메모와 음성녹음 아이콘을 버튼에 하나씩 거는 걸음" src="guide-img/console-guide-6-phone/quick-button-1.webp" width="390" height="371"><figcaption>앱 안에서 보는 거는 법입니다.</figcaption></figure></li>
 </ol>
-<p>데이터로 올리는 것이 아까우면 <code class="ui" data-example>보내기</code> 묶음의 <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 를 <code class="ui" data-example>켬</code> 으로 둡니다. 음성 녹음과 통화 녹음에도 함께 걸립니다. 갈 곳은 <a href="#rec-dest">녹음 보낼 곳</a> 줄에서 바꾸고, 바꾸기 전에 못 올린 바로 녹음도 새로 고른 곳으로 갑니다.</p>
+<h3 class="confirm">적용 확인</h3>
+<p>폰을 잠그고 화면이 꺼진 채 건 버튼을 누릅니다. 측면 버튼이면 두 번 누릅니다. 진동이 한 번 오면 말하고, 같은 버튼을 다시 눌러 진동이 두 번 오면 됩니다. 그사이 화면은 켜지지 않습니다. 잠시 뒤 음성메모는 관제소의 <code class="ui">아이디어</code> 화면에, 음성녹음은 회의록에 글로 섭니다. 몇 분이 지나도 글이 없으면 <a href="#rec-dest">보낼 관제소</a>와 앱 설정의 <code class="ui" data-example>아직 못 보낸 녹음</code> 줄을 봅니다.</p>
+<figure class="shot phone"><img alt="앱 설정의 녹음 묶음. 음성메모, 음성녹음, 통화녹음, Wi-Fi 에서만 보내기, 버튼으로 녹음 씀, 버튼에 거는 법 줄" src="guide-img/console-guide-6-phone/quick-on-2.webp" width="390" height="351"><figcaption><code class="ui" data-example>버튼으로 녹음</code> 줄의 값과 두 녹음의 관제소 이름을 봅니다. 관제소 이름은 예시입니다.</figcaption></figure>
+<h3 class="undo">되돌리기</h3>
+<p><code class="ui" data-example>버튼으로 녹음</code> 줄을 다시 누르면 꺼지고 앱 목록의 두 아이콘도 없어집니다. <code class="ui" data-example>폰 녹음</code> 을 <code class="ui" data-example>안 씀</code> 으로 바꿔도 함께 꺼집니다. 이미 녹음한 파일은 폰에 남고 보내던 것은 마저 올라갑니다. 버튼은 폰 설정이나 버튼매퍼에서 전에 쓰던 동작으로 돌립니다.</p>
 
 <h3 id="quick-button">측면 버튼에 걸기</h3>
+<p>갤럭시의 설정입니다. 먼저 <a href="#quick-on">켜기</a>를 해야 앱 목록에 두 아이콘이 생깁니다. 측면 버튼의 「두 번 누르기」에는 하나만 걸 수 있으니, 다른 하나는 <a href="#quick-mapper">버튼매퍼</a>로 다른 버튼에 겁니다.</p>
 <ol class="steps">
 <li><p>폰의 「설정」에서 「유용한 기능」, 「측면 버튼」 순으로 들어갑니다. 갤럭시마다 메뉴 이름이 조금 다릅니다.</p></li>
-<li><p>「두 번 누르기」를 켜고 「앱 열기」를 고른 뒤, 폰이 보여 주는 앱 목록에서 「바로 녹음」을 고릅니다. 「관제소」가 아니라 파란 마이크 아이콘입니다.</p>
-<figure class="shot phone"><img alt="측면 버튼에 거는 법 시트. 설정에서 바로 녹음을 고르고, 두 번 눌러 녹음하고, 한 번 눌러 끝낸다는 네 걸음" src="guide-img/console-guide-6-phone/quick-button-1.webp" width="390" height="304"><figcaption>앱 안에서 보는 거는 법입니다.</figcaption></figure></li>
+<li><p>「두 번 누르기」를 켜고 「앱 열기」를 고른 뒤, 폰이 보여 주는 앱 목록에서 「음성메모」나 「음성녹음」을 고릅니다. 「관제소」 아이콘이 아닙니다.</p></li>
 </ol>
 
-<h3 id="quick-rec">녹음하기</h3>
+<h3 id="quick-mapper">버튼매퍼로 다른 버튼에 걸기</h3>
+<p>음량 버튼처럼 다른 실물 버튼을 쓰려면 버튼매퍼(Button Mapper) 같은 버튼 바꾸기 앱을 씁니다. 버튼 하나에 아이콘 하나를 겁니다. 두 가지를 모두 버튼으로 하려면 버튼 둘을 씁니다. 아래 내용은 버튼매퍼를 만든 쪽의 안내를 옮긴 것이고, 이 문서를 쓴 쪽에서 실물 폰으로 걸어 보지는 않았습니다.</p>
 <ol class="steps">
-<li><p>폰이 잠긴 채로 측면 버튼을 두 번 누릅니다. 갤럭시가 아니면 <code class="ui" data-example>바로 녹음</code> 아이콘을 누릅니다.</p></li>
-<li><p>진동이 한 번 오면 말합니다. 진동이 길게 한 번 오면 녹음을 시작하지 못한 것입니다.</p>
-<figure class="shot phone"><img alt="녹음 중이라는 글과 흐른 시간 0:01, 측면 버튼을 한 번 누르면 끝나고 저장된다는 안내" src="guide-img/console-guide-6-phone/quick-rec-1.webp" width="390" height="188"><figcaption>잠금 화면 위에 뜨는 화면입니다. 잠금은 풀리지 않습니다.</figcaption></figure></li>
-<li><p>측면 버튼을 한 번 누르면 끝납니다. 진동이 두 번 오면 저장된 것입니다. 녹음하는 동안에는 화면이 저절로 꺼지지 않습니다. 다른 화면으로 넘어가도 끝나고, 30분이 되면 저절로 끝납니다. 어느 쪽이든 진동은 두 번 옵니다.</p></li>
+<li><p>버튼매퍼에서 쓸 버튼과 누르는 방식을 고르고, 동작으로는 앱을 여는 것을 골라 「음성메모」나 「음성녹음」을 지정합니다. 화면의 메뉴 이름은 버전마다 다를 수 있습니다. 전원 버튼(측면 버튼)은 버튼매퍼로 바꿀 수 없으니 <a href="#quick-button">측면 버튼에 걸기</a>를 씁니다.</p></li>
+<li><p>화면이 꺼진 때에도 듣게 하려면 추가 설정이 필요합니다. 버튼매퍼에서 화면 꺼짐 동작(screen off actions) 항목을 찾아, 안내하는 대로 Shizuku, ADB, 루트 가운데 하나를 씁니다. PC 에서 ADB 명령으로 켜는 방법은 폰을 다시 켤 때마다 명령을 다시 실행해야 하고, 대부분의 폰에서 되지만 모든 폰에서 되지는 않는다고 합니다. 명령과 순서는 <a href="https://setup.buttonmapper.app/">버튼매퍼 설정 안내</a>와 <a href="https://buttonmapper.com/faq">자주 묻는 질문</a>에서 지금 것을 봅니다.</p></li>
+<li><p>폰 설정에서 버튼매퍼의 배터리 사용을 제한 없음으로 둡니다. 제한이 걸리면 버튼매퍼가 멈출 수 있습니다.</p></li>
+<li><p>폰을 잠그고 화면을 끈 채 그 버튼을 눌러, 진동이 한 번 오는지 봅니다. 다시 눌러 진동이 두 번 오면 된 것입니다. 폰을 다시 켠 뒤에도 한 번 더 해 봅니다.</p></li>
 </ol>
-<p>폰을 다시 켠 뒤에는 잠금을 한 번 풀어야 합니다. 첫 잠금 해제 전에는 녹음할 수 없습니다.</p>
-<p>올리기는 따로 할 일이 없습니다. 관제소에 닿지 않는 동안에는 녹음이 폰에 남아 있다가 나중에 올라갑니다. 다시 닿으면 곧바로 갈 때도 있지만, 오래 못 닿았거나 폰이 깊이 잠들어 있으면 45분쯤 걸릴 수 있습니다. 못 올린 것이 있으면 앱 설정에 <code class="ui" data-example>아직 못 올린 녹음</code> 줄이 수와 까닭을 보이고, 그 줄을 누르면 바로 올려 봅니다.</p>
 
+<h3 id="quick-rec">버튼으로 녹음하기</h3>
+<p>같은 버튼을 같은 방법으로 눌러 시작하고 끝냅니다. 측면 버튼은 두 번 누르기입니다.</p>
+<div class="tbl"><table>
+<thead><tr><th>누른 버튼</th><th>녹음 안 할 때</th><th>같은 종류를 녹음할 때</th><th>다른 종류를 녹음할 때</th></tr></thead>
+<tbody>
+<tr><td>음성메모</td><td>음성메모를 시작합니다</td><td>끝내고 아이디어로 보냅니다</td><td>녹음은 그대로 이어집니다</td></tr>
+<tr><td>음성녹음</td><td>음성녹음을 시작합니다</td><td>끝내고 회의록으로 보냅니다</td><td>녹음은 그대로 이어집니다</td></tr>
+<tr><td>진동</td><td>한 번</td><td>두 번</td><td>길게 한 번</td></tr>
+</tbody></table></div>
+<p>길게 한 번은 시작하지 못했거나 다른 종류를 녹음하는 중이라는 뜻입니다. 짧게 한 번 떨린 바로 뒤에 길게 또 떨리면, 녹음은 시작됐지만 통화나 다른 앱 때문에 소리가 안 들어온다는 뜻입니다. 막던 것이 끝나면 그때부터 소리가 담깁니다. 화면은 뜨지 않습니다. 잠긴 폰은 잠긴 채이고, 꺼진 화면은 꺼진 채이며, 쓰던 앱은 그대로 보입니다. 안드로이드 11 에서는 꺼진 화면에서 시작할 때 화면이 켜지기도 합니다. 녹음은 그대로 됩니다. 지금 상태와 <code class="ui" data-example>끝내기</code> 단추는 녹음 알림에 있습니다. 시작하거나 끝낸 뒤 1.5초 안에 또 온 누름은 듣지 않습니다. 측면 버튼을 한 번 누르면 화면만 켜지고 꺼지며 녹음은 이어집니다.</p>
+<p>마이크가 꺼졌거나 자리가 모자라 시작하지 못하면 <code class="ui" data-example>음성메모를 시작하지 못했다</code> 같은 알림에 까닭이 적힙니다. 누르면 앱이 열립니다. 폰을 다시 켠 뒤에는 잠금을 한 번 풀어야 녹음할 수 있습니다.</p>
+
+<h3 id="quick-app">앱에서 녹음하기</h3>
+<ol class="steps">
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">폰 녹음</code> 을 열고 <code class="ui" data-example>음성메모</code>(전구)나 <code class="ui" data-example>음성녹음</code>(마이크)을 누릅니다. 처음에는 마이크 권한을 묻고, 배터리 제한이 걸려 있으면 푸는 창을 한 번 띄웁니다.</p></li>
+<li><p>녹음 화면에 시간과 소리 막대가 보입니다. <code class="ui" data-example>녹음은 두고 나가기</code> 를 눌러 다른 화면을 봐도 녹음은 이어지고, 목록의 <code class="ui" data-example>녹음 중</code> 단추를 누르면 돌아옵니다. 관제소를 둘 이상 이었으면 음성녹음은 이번만 보낼 관제소를 고를 수 있고, 음성메모는 갈 관제소의 이름만 보입니다.</p>
+<figure class="shot phone"><img alt="앱의 녹음 화면. 음성녹음 중, 보낼 관제소 A-pc 와 B-pc, 흐른 시간과 소리 막대, 끝내고 보내기 단추" src="guide-img/console-guide-6-phone/quick-app-1.webp" width="390" height="794"><figcaption>단추는 <code class="ui" data-example>끝내고 보내기</code> 하나입니다. 관제소 이름은 예시입니다.</figcaption></figure></li>
+<li><p><code class="ui" data-example>끝내고 보내기</code> 를 누릅니다. 보낼 관제소를 안 정했거나 30분이 넘은 음성메모면 단추가 <code class="ui" data-example>끝내기</code> 이고, 누르면 보내지 않고 폰에 남깁니다. 그 관제소에 글로 옮기는 도구가 없을 때도 단추는 <code class="ui" data-example>끝내기</code> 인데, 이때는 녹음만 가고 글은 되지 않습니다. 같은 종류의 버튼으로도 끝낼 수 있습니다.</p></li>
+</ol>
+<p>녹음하는 동안 폰 알림에 <code class="ui" data-example>음성녹음 중</code> 이나 <code class="ui" data-example>음성메모 녹음 중</code> 과 흐른 시간, 갈 곳이 섭니다. 단추는 <code class="ui" data-example>끝내기</code> 하나입니다. 밀어 치워도 다시 서고, 잠긴 폰에서는 관제소 이름이 빠집니다. 녹음을 끝낸 뒤의 알림도 잠긴 폰에서는 녹음과 관제소의 이름이 빠지고, 잠금을 풀고 앱을 열면 돌아옵니다. 배터리 제한을 풀지 않은 폰에서는 잠그지 않아도 몇 초 뒤 이름이 빠집니다. 알림을 누르면 앱에서 볼 수 있습니다.</p>
+<figure class="shot phone"><img alt="녹음 알림. 음성녹음 중, 흐른 시간, 회의록으로 A-pc, 끝내기 단추" src="guide-img/console-guide-6-phone/quick-rec-2.webp" width="368" height="180"><figcaption>녹음 알림입니다. 관제소 이름은 예시입니다.</figcaption></figure>
+
+<h3 id="quick-spot">위젯과 타일로 녹음하기</h3>
+<p>홈 화면의 위젯이나 빠른 설정(화면 위를 쓸어내리면 나오는 단추들)의 타일을 한 번 눌러 녹음을 시작하고, 같은 것을 다시 눌러 끝냅니다. 앱은 뜨지 않고 보던 화면이 그대로 있습니다. <a href="#quick-on">버튼으로 녹음</a>을 켜지 않아도 됩니다. 안드로이드 11 이상이 필요합니다.</p>
+<ol class="steps">
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>녹음</code> 묶음의 <code class="ui" data-example>위젯과 타일</code> 줄을 누릅니다.</p></li>
+<li><p>놓을 것을 누릅니다. 위젯 하나에 음성메모와 음성녹음 칸이 함께 있고, 타일은 둘이 따로입니다. 폰이 놓을지 물으면 허락합니다.</p>
+<figure class="shot phone"><img alt="위젯과 타일 시트. 홈 화면에 위젯 놓기는 놓임, 빠른 설정에 음성메모 놓기와 음성녹음 놓기 줄" src="guide-img/console-guide-6-phone/quick-spot-1.webp" width="390" height="247"><figcaption>위젯을 놓으면 그 줄에 <code class="ui" data-example>놓임</code> 이 섭니다.</figcaption></figure></li>
+<li><p>줄 대신 놓는 법이 적혀 있으면 그 폰은 앱이 대신 놓지 못합니다. 적힌 대로 손으로 놓습니다. 타일은 안드로이드 13 부터 앱에서 놓을 수 있습니다.</p></li>
+</ol>
+<div class="tbl"><table>
+<thead><tr><th>누른 것</th><th>녹음 안 할 때</th><th>같은 종류를 녹음할 때</th><th>다른 종류를 녹음할 때</th></tr></thead>
+<tbody>
+<tr><td>위젯의 칸</td><td>시작합니다. 한 번 떨립니다</td><td>끝내고 보냅니다. 두 번 떨립니다</td><td>녹음은 그대로입니다. 길게 한 번 떨립니다</td></tr>
+<tr><td>타일</td><td>시작합니다. 한 번 떨립니다</td><td>끝내고 보냅니다. 두 번 떨립니다</td><td>흐려져 있고 눌러도 아무 일이 없습니다</td></tr>
+</tbody></table></div>
+<p>녹음하는 동안 위젯의 그 칸에는 흐른 시간과 <code class="ui" data-example>끝내기</code> 가, 타일에는 <code class="ui" data-example>녹음 중</code> 이 섭니다. 위젯이 낮으면 시간만 보입니다. 통화나 다른 앱 때문에 소리가 안 들어오면 <code class="ui" data-example>소리 없음</code> 으로 바뀝니다. 끝낸 뒤에 가는 곳과 <code class="ui" data-example>되돌리기</code> 는 <a href="#quick-where">버튼으로 녹음했을 때</a>와 같습니다.</p>
+<figure class="shot phone"><img alt="홈 화면의 녹음 위젯. 음성메모 칸에 멈춤 그림과 흐른 시간, 끝내기가 서고 음성녹음 칸은 흐리다" src="guide-img/console-guide-6-phone/quick-spot-2.webp" width="390" height="143"><figcaption>음성메모를 녹음하는 동안의 위젯입니다. 다른 칸은 흐려집니다.</figcaption></figure>
+<figure class="shot phone"><img alt="빠른 설정. 음성메모 타일이 켜져 녹음 중이라고 적혀 있고 음성녹음 타일은 흐리다" src="guide-img/console-guide-6-phone/quick-spot-3.webp" width="390" height="195"><figcaption>같은 때의 타일입니다. 폰의 말이 영어라 다른 타일의 글은 영어입니다.</figcaption></figure>
+<p>마이크를 허용한 적이 없으면 처음 누를 때 폰이 묻고, 허용하면 그대로 녹음이 시작됩니다. 잠긴 폰에서도 잠금 화면에서 빠른 설정을 내려 타일을 누르면 잠금을 풀지 않고 녹음이 됩니다. 안드로이드 16 에뮬레이터에서 확인한 것이고, 폰의 설정에 따라 잠긴 화면에서는 빠른 설정이 안 내려오거나 잠금을 먼저 풀라고 할 수 있습니다. 마이크를 아직 허용하지 않았으면 잠금을 풀고 한 번 눌러 허용합니다.</p>
 <h3 class="confirm">적용 확인</h3>
-<p>앱 설정의 <code class="ui" data-example>바로 녹음</code> 줄이 <code class="ui" data-example>씀</code> 이면 켜진 것입니다. 관제소를 둘 이상 이었으면 <code class="ui" data-example>보내기</code> 묶음의 <code class="ui" data-example>녹음 보낼 곳</code> 에 고른 이름이 서는지도 봅니다. 그다음 폰을 잠그고 한 마디를 녹음해 봅니다. 잠시 뒤 고른 관제소의 <code class="ui">아이디어</code> 화면에 그 말이 글로 서면 끝까지 된 것입니다.</p>
-<p>관제소를 둘 이상 이었는데 몇 분이 지나도 글이 없고 앱 설정에 <code class="ui" data-example>아직 못 올린 녹음</code> 줄도 없으면, <code class="ui" data-example>녹음 보낼 곳</code> 의 이름부터 봅니다. 값이 <code class="ui" data-example>둘로 나뉨</code> 이면 줄 아래에 적힌 관제소로 가고 있습니다. 다른 관제소로 되어 있으면 녹음은 그 관제소의 <code class="ui">아이디어</code> 화면에 쌓여 있습니다. 지금 보는 관제소로 바꾸면 다음 녹음부터 이쪽으로 옵니다. 이미 올라간 녹음은 옮겨지지 않습니다.</p>
-<figure class="shot phone"><img alt="앱 설정의 바로 녹음 묶음과 보내기 묶음. 바로 녹음 씀, 측면 버튼에 거는 법, 녹음 보낼 곳 A-pc, 통화는 상대마다 지난번 곳으로 켬, Wi-Fi 에서만 보내기 끔" src="guide-img/console-guide-6-phone/quick-on-2.webp" width="390" height="334"><figcaption>켠 뒤의 모습입니다. 관제소 이름은 예시입니다.</figcaption></figure>
+<p>위젯의 <code class="ui" data-example>음성메모</code> 칸을 누릅니다. 한 번 떨리고 시간이 흐르기 시작하면 말하고, 다시 눌러 두 번 떨리면 됩니다. 잠시 뒤 관제소의 <code class="ui">아이디어</code> 화면에 글로 섭니다.</p>
 <h3 class="undo">되돌리기</h3>
-<p><code class="ui" data-example>바로 녹음</code> 줄을 다시 누르면 꺼지고 앱 목록의 아이콘도 없어집니다. 이미 녹음하고 못 올린 것은 꺼도 폰에 남아 마저 올라갑니다. 측면 버튼은 폰 설정에서 전에 쓰던 동작으로 돌립니다.</p>
+<p>위젯은 길게 눌러 홈 화면에서 지웁니다. 타일은 빠른 설정의 편집(연필)에서 뺍니다. 녹음하던 중에 치워도 녹음은 이어지고, 알림이나 앱에서 끝냅니다.</p>
+
+<h3 id="quick-where">끝난 뒤</h3>
+<p>음성메모는 아이디어로, 음성녹음은 회의록으로 10초 뒤에 저절로 보냅니다. 그 10초 동안 알림과 앱 화면에 뜨는 띠에 <code class="ui" data-example>되돌리기</code> 와 종류를 바꾸는 단추(<code class="ui" data-example>회의록으로</code> 나 <code class="ui" data-example>아이디어로</code>)가 있습니다. 되돌린 녹음은 폰에 <code class="ui" data-example>아직 안 보냄</code> 으로 남습니다. 녹음의 이름은 「1월 1일 14:05 음성메모」 꼴입니다.</p>
+<p>다음은 저절로 보내지 않고 묻습니다. <code class="ui">폰 녹음</code> 목록의 <code class="ui" data-example>아직 안 보냄</code> 줄을 눌러 <code class="ui" data-example>회의록으로</code> 나 <code class="ui" data-example>아이디어로</code> 를 고릅니다.</p>
+<ul>
+<li><a href="#quick-cut">끊겼거나</a>, 4시간이 됐거나 자리가 모자라 멈춘 녹음</li>
+<li>보낼 관제소를 안 정한 녹음</li>
+<li>30분이 넘은 음성메모. 회의이거나 잘못 켜진 소리일 수 있어서입니다. 30분이 넘은 음성녹음은 보냅니다</li>
+</ul>
+<p>아이디어로 보낸 녹음의 폰 파일은 목록에 <code class="ui" data-example>아이디어</code> 로 서 있다가 7일 뒤 저절로 지워지고, 글과 소리는 <code class="ui">아이디어</code> 화면에 남습니다. 이슈로 만든 녹음은 <a href="#quick-clean">지워질 수 있습니다</a>. 관제소에 닿지 않으면 폰에 남았다가 나중에 저절로 올라갑니다. 45분쯤 걸릴 수 있습니다. 못 올린 것이 있으면 앱 설정의 <code class="ui" data-example>아직 못 보낸 녹음</code> 줄에 수와 까닭이 보이고, 누르면 바로 올려 봅니다.</p>
+
+<h3 id="quick-turn">아이디어를 회의록으로 바꾸기</h3>
+<p>음성메모로 녹음했는데 회의였다면 폰에서 회의록으로 바꿉니다. 폰에 소리가 남아 있는 7일 동안, 이 폰이 아이디어로 보낸 녹음만 바꿀 수 있습니다.</p>
+<p>바꾸면 <code class="ui">아이디어</code> 화면의 그 글은 없어지고, 글은 소리에서 다시 옮깁니다. 말한 사람과 시각이 들어간 회의록이 됩니다. 이미 정리한 메모가 있으면 메모는 남습니다.</p>
+<ol class="steps">
+<li><p><code class="ui">폰 녹음</code> 목록에서 <code class="ui" data-example>아이디어</code> 로 선 줄을 길게 누르고 <code class="ui" data-example>회의록으로 바꾸기</code> 를 누릅니다.</p>
+<figure class="shot phone"><img alt="아이디어로 보낸 녹음의 시트. 아이디어로 보냈다는 말과 재생 막대, 회의록으로 바꾸기, 이름 바꾸기, 폰에서 지우기 줄" src="guide-img/console-guide-6-phone/quick-turn-1.webp" width="390" height="334"><figcaption>글로 옮길 소리를 여기서 먼저 들어 볼 수 있습니다. 녹음은 예시입니다.</figcaption></figure></li>
+<li><p>적힌 말을 읽고 다시 <code class="ui" data-example>회의록으로 바꾸기</code> 를 누릅니다. 관제소를 둘 이상 이었으면 보낼 관제소를 고를 수 있습니다. 아이디어를 받은 곳과 다른 관제소로 보내면 회의록은 새 곳에 서고 아이디어는 받은 곳에 그대로 남습니다.</p>
+<figure class="shot phone"><img alt="회의록으로 바꾸기 확인. 음성녹음으로 다시 보내 글을 다시 옮긴다는 말, 보낼 곳 A-pc 와 B-pc, 그만과 회의록으로 바꾸기 단추" src="guide-img/console-guide-6-phone/quick-turn-2.webp" width="390" height="265"><figcaption>보낼 곳은 관제소를 둘 이상 이었을 때만 보입니다. 관제소 이름은 예시입니다.</figcaption></figure></li>
+</ol>
+<h3 class="confirm">적용 확인</h3>
+<p>목록의 그 줄이 글로 옮기는 중이었다가 <code class="ui" data-example>회의록</code> 으로 바뀝니다. 누르면 회의록이 열립니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>누르고 10초 안에는 알림이나 앱에 뜨는 띠의 <code class="ui" data-example>되돌리기</code> 로 그만둘 수 있습니다. 그 뒤에는 아이디어로 되돌리지 못합니다.</p>
+
+<h3 id="quick-long">긴 녹음</h3>
+<p>4시간까지 녹음합니다. 버튼으로 시작한 음성메모만 30분에 한 번 떨리고 <code class="ui" data-example>아직 녹음 중이다</code> 알림이 뜹니다. 3시간에는 어느 녹음이든 묻습니다. <code class="ui" data-example>계속 녹음</code> 을 누르거나 그냥 두면 이어집니다. 앱을 보고 있으면 알림 대신 녹음 화면의 한 줄이 묻습니다. 4시간이 되면 저장하고 멈추며 보내지 않습니다. 폰 자리가 모자라 더 녹음할 수 있는 시간이 40분 아래가 되면 화면과 알림에 몇 분 남았는지 보이고, 자리가 다 차면 저장하고 멈춥니다.</p>
+
+<h3 id="quick-cut">통화가 오거나 녹음이 끊겼을 때</h3>
+<p>녹음하는 동안 통화를 하면 녹음은 이어지지만 그동안 소리가 담기지 않습니다. 알림 제목이 <code class="ui" data-example>소리 없음</code> 으로 바뀌고, 끊으면 다시 들어옵니다. 다른 앱이 마이크를 쓸 때도 같습니다. 소리가 비었던 녹음은 나중에 시트에 <code class="ui" data-example>통화하는 동안 소리가 없다</code> 와 그 길이가 적힙니다.</p>
+<p>앱이 꺼지거나 폰이 꺼져 녹음이 끊기면 그때까지의 소리는 남습니다. <code class="ui" data-example>녹음이 끊겼다</code> 알림이 오고 목록에 <code class="ui" data-example>아직 안 보냄</code> 으로 섭니다. 줄을 누르면 <code class="ui" data-example>앱이 꺼져 여기서 끊겼다</code> 뒤에 까닭이 적혀 있으니 들어 보고 보냅니다. 알림이 안 왔으면 앱을 한 번 엽니다. 폰에서 앱을 강제로 멈춘 뒤에는 앱을 열어야 남은 소리를 찾습니다. 화면을 끈 긴 녹음이 자주 끊기면 앱 설정의 <code class="ui" data-example>배터리 제한 풀기</code> 가 켜져 있는지 봅니다.</p>
 
 <h3 id="quick-see">쌓인 생각 보고 정리하기</h3>
-<p>관제소 메뉴의 「기록」에서 <code class="ui">아이디어</code> 를 엽니다. 녹음한 시각의 새것부터 날짜별로 글이 서고, 행을 누르면 펼쳐져 소리를 들을 수 있습니다. 관제소는 이 녹음으로 세션을 띄우거나 이슈를 만드는 일을 스스로 하지 않습니다. 사람이 골라 <code class="ui">정리</code>나 <code class="ui">이슈로</code>를 누르거나 세션에 부탁할 때만 읽습니다.</p>
-<figure class="shot phone"><img alt="아이디어 화면. 모두, 정리 안 한 것, 정리한 것, 이슈가 된 것 보기 아래에 시각, 길이, 옮긴 글이 날짜별로 서 있고 맨 위 행은 펼쳐져 있음" src="guide-img/console-guide-6-phone/quick-see-1.webp" width="390" height="560"><figcaption>맨 위 행은 펼친 모습입니다. 글은 모두 예시입니다.</figcaption></figure>
-<p>정리는 고른 녹음을 메모 하나로 모으고 정리 세션을 하나 띄웁니다. 정리 세션은 지금 로그인된 Claude 계정의 사용량을 쓰고, 쓴 사용량은 되돌릴 수 없습니다. 그래서 행을 고르면 화면 아래 줄에 어느 계정이 읽는지 먼저 보입니다.</p>
+<p>관제소 메뉴의 「기록」에서 <code class="ui">아이디어</code> 를 엽니다. 녹음한 시각의 새것부터 날짜별로 글이 서고, 행을 누르면 펼쳐져 소리를 들을 수 있습니다. 관제소는 이 녹음으로 세션을 띄우거나 이슈를 만드는 일을 스스로 하지 않습니다. 사람이 골라 <code class="ui">정리</code>나 <code class="ui">이슈 글 쓰기</code>를 누르거나 세션에 부탁할 때만 읽습니다.</p>
+<figure class="shot phone"><img alt="아이디어 화면. 모두, 정리 안 한 것, 정리한 것, 이슈가 된 것 보기 아래에 시각, 길이, 옮긴 글이 날짜별로 서 있고 맨 위 행은 펼쳐져 이슈 글 쓰기, 일 아님, 지우기가 보임" src="guide-img/console-guide-6-phone/quick-see-1.webp" width="390" height="640"><figcaption>맨 위 행은 펼친 모습입니다. 글은 모두 예시입니다.</figcaption></figure>
+<p>정리는 고른 녹음을 메모 하나로 모으고 정리 세션을 하나 띄웁니다. 정리 세션은 지금 로그인된 Claude 계정의 사용량을 쓰고, 쓴 사용량은 되돌릴 수 없습니다. 그래서 녹음을 고르면 화면 아래 줄에 어느 계정이 읽는지 먼저 보입니다.</p>
 <ol class="steps">
-<li><p>폰에서는 이 화면의 ＋ 단추에서 <code class="ui">여러 개 고르기</code> 를 누르고 행을 눌러 고릅니다. <code class="ui">정리 안 한 것</code> 보기에서는 폰에도 행 앞에 체크 칸이 있어 바로 고릅니다. 데스크톱에서는 어느 보기든 행 앞의 체크 칸을 누릅니다.</p></li>
-<li><p>아래 줄의 계정이 맞으면 <code class="ui">정리</code> 를 누릅니다. 둘 이상 골랐으면 단추 이름이 <code class="ui">묶어 정리</code> 입니다. 한 번에 50건까지 고를 수 있습니다.</p></li>
+<li><p>폰에서는 고를 행을 길게 누릅니다. 그 행이 골라지며 고르기가 시작되고, 다른 행은 눌러서 더합니다. 이 화면의 ＋ 단추에서 <code class="ui">여러 개 고르기</code> 를 눌러 시작해도 됩니다. 그만두려면 아래 줄의 <code class="ui">그만</code> 이나 뒤로를 한 번 누릅니다. 펼친 행을 길게 누르면 고르기가 아니라 글이 긁힙니다. <code class="ui">정리 안 한 것</code> 보기에서는 폰에도 행 앞에 체크 칸이 있어 바로 고릅니다. 데스크톱에서는 어느 보기든 행 앞의 체크 칸을 누릅니다.</p></li>
+<li><p>아래 줄의 계정이 맞으면 <code class="ui">정리</code> 를 누릅니다. 고른 녹음이 여럿이면 메모 하나로 모입니다. 한 번에 50건까지 고를 수 있습니다.</p></li>
 </ol>
 <p>터미널이나 관제소에서 띄운 세션에 「이번 주 아이디어를 정리해 줘」라고 부탁해도 됩니다. 세션이 아이디어를 이슈로 옮긴 뒤 녹음을 지우려면 결정 카드로 먼저 묻고, 화면에서 승인한 녹음만 지웁니다.</p>
 <h3 class="confirm">적용 확인</h3>
-<p>고른 행에 <code class="ui">정리 중</code> 이 섰다가 세션이 끝나면 메모 제목이 섭니다. 그 줄을 누르면 메모가 열립니다. 정리한 글은 <code class="ui">정리한 것</code> 보기에 주제별로 섭니다.</p>
+<p>고른 행에 <code class="ui" data-example>정리 중</code> 이 섰다가 세션이 끝나면 메모 제목이 섭니다. 그 줄을 누르면 메모가 열립니다. 정리한 글은 <code class="ui">정리한 것</code> 보기에 주제별로 섭니다.</p>
 <h3 class="undo">되돌리기</h3>
-<p>메모 제목을 눌러 연 화면에서 <code class="ui">삭제</code> 를 누르면 메모가 없어지고 그 녹음들은 <code class="ui">정리 안 한 것</code> 으로 돌아옵니다. 다만 다시 정리하거나 묶어 정리해 생긴 새 메모를 지우면, 새 메모에서 이슈로 만들었거나 또 묶어 정리한 것이 없는 한 녹음 대신 앞 메모의 주제가 다시 고를 수 있게 돌아옵니다. 녹음 하나는 행을 눌러 펼친 뒤 <code class="ui">지우기</code> 로 없앱니다. 여러 개는 위처럼 고르고 아래 줄의 <code class="ui">지우기</code> 를 누르면 몇 건인지 묻고 한 번에 없앱니다. 글과 소리가 함께 없어지고 되돌릴 수 없습니다.</p>
-<h3 id="quick-issue">정리한 것을 이슈로 만들기</h3>
-<p>정리하면 메모 하나가 생기고, 그 안에 비슷한 이야기끼리 묶은 주제가 하나 이상 있습니다. 하겠다고 말한 것은 주제 아래의 「할 일」에 한 줄씩 따로 모입니다. 주제 하나나 할 일 한 줄이 이슈 하나가 됩니다. <code class="ui">이슈로</code> 를 눌러도 이슈가 바로 생기지는 않고, 그 글이 채워진 새 이슈 창이 열립니다. 창을 그냥 닫으면 아무것도 생기지 않습니다. <code class="ui">담고 세션 시작</code> 을 누르면 세션이 떠서 Claude 계정의 사용량을 쓰고 이것은 되돌릴 수 없습니다. 이슈만 남기려면 <code class="ui">담기만</code> 을 누릅니다.</p>
+<p>메모 제목을 눌러 연 화면에서 <code class="ui">삭제</code> 를 누르면 메모가 없어지고 그 녹음들은 <code class="ui">정리 안 한 것</code> 으로 돌아옵니다. 다만 다시 정리하거나 묶어 정리해 생긴 새 메모를 지우면, 새 메모에서 이슈로 만들었거나 또 묶어 정리한 것이 없는 한 녹음 대신 앞 메모의 주제가 다시 고를 수 있게 돌아옵니다. 녹음 하나는 행을 눌러 펼친 뒤 <code class="ui">지우기</code> 로 없앱니다. 여러 개는 위처럼 고르고 아래 줄의 <code class="ui">지우기</code> 를 누릅니다. 폰에서는 이 단추가 아래 줄의 ⋯ 안에 있습니다. 누르면 몇 건인지 묻고 한 번에 없앱니다. 글과 소리가 함께 없어지고 되돌릴 수 없습니다.</p>
+<h3 id="quick-call">이슈 없이 통화하며 생각하기</h3>
+<p>떠오른 생각을 혼자 녹음하는 대신 전화하듯 말로 나눌 수 있습니다. 통화하는 쪽은 아르고이고, 일을 맡지 않고 묻거나 되받으며 생각을 끌어냅니다. 말이 끊겨도 기다립니다. 폰의 앱과 브라우저, 데스크톱 모두에서 됩니다. 관제소에 통화 프로그램과 회의록 기능이 있어야 하고, 없으면 거는 단추가 보이지 않습니다.</p>
+<p>통화하는 동안과 끝난 뒤 정리할 때 Claude 계정의 사용량을 쓰고, 쓴 사용량은 되돌릴 수 없습니다. 오간 말은 글로 남고 소리는 저장하지 않습니다.</p>
 <ol class="steps">
-<li><p><code class="ui">아이디어</code> 화면에서 <code class="ui">정리한 것</code> 을 누릅니다. 하나만 만들면 그 행의 <code class="ui">이슈로</code> 를 누릅니다. 여럿이면 행 앞의 체크 칸으로 고른 뒤(이 보기에서는 폰에도 체크 칸이 늘 있습니다) 아래 줄의 <code class="ui">이슈로</code> 를 누릅니다.</p>
-<figure class="shot phone"><img alt="정리한 것 보기에서 주제 하나를 고른 모습. 아래 줄에 1건 고름, 그만, 일 아님, 흐린 정리, 이슈로 단추" src="guide-img/console-guide-6-phone/quick-issue-1.webp" width="390" height="744"><figcaption>주제 하나를 고른 모습입니다. 하나는 묶을 것이 없어 정리 단추가 꺼져 있습니다. 글은 모두 예시입니다.</figcaption></figure></li>
-<li><p>창의 글을 읽고 고칩니다. 첫 줄이 제목입니다. 여럿을 골랐으면 한 이슈에 모두 담기고, <code class="ui">따로 만들기</code> 를 누르면 한 건씩 차례로 채워집니다. <code class="ui">담기만</code> 이나 <code class="ui">담고 세션 시작</code> 을 누릅니다.</p></li>
+<li><p>폰에서는 아무 화면에서나 ＋ 단추를 누르고 <code class="ui">아이디어 통화</code> 를 누릅니다. ＋ 를 누른 채 그 칸까지 밀어서 떼도 됩니다.</p>
+<figure class="shot phone"><img alt="폰에서 펼친 빠른 액션 판. 어디서나 줄에 새 대화, 화면 보내기, 새 이슈, 아이디어 통화 칸" src="guide-img/console-guide-6-phone/quick-call-1.webp" width="390" height="318"><figcaption>「어디서나」 줄의 수화기 그림입니다. 앱에서는 폰 녹음과 사진 찍기 칸이 함께 섭니다.</figcaption></figure>
+<p>데스크톱에서는 아무 화면에서나 Shift+C 를 칩니다. 글 칸에 커서가 있으면 글자로 들어가니 밖을 한 번 누르고 칩니다. 왼쪽 아래 <code class="ui">빠른 액션</code> 의 <code class="ui">아이디어 통화</code> 나 <code class="ui">아이디어</code> 화면 필터 칸 옆의 수화기 단추로도 겁니다.</p></li>
+<li><p>그 기기에서 처음이면 안내 몇 줄과 끝나고 누가 읽는지가 먼저 보입니다. <code class="ui">걸기</code> 를 누릅니다. 다음부터는 바로 겁니다.</p></li>
+<li><p>떠오르는 대로 말합니다. 통화 줄이 초록 <code class="ui">말을 기다리는 중</code> 이면 아르고가 듣고 있으니 천천히 이어 말합니다. 대답이 듣고 싶으면 「네 생각은?」이라고 말하거나 <code class="ui">의견 묻기</code>(Alt+Enter)를 누릅니다. 대답을 그만 들으려면 <code class="ui">대답 멈춤</code>(Esc)을 누릅니다. 음소거는 마이크 단추나 Alt+M 입니다.</p>
+<figure class="shot phone"><img alt="폰의 아이디어 통화 화면. 오간 말 아래에 초록 통화 줄과 마이크, 의견 묻기, 끝내기 단추" src="guide-img/console-guide-6-phone/quick-call-2.webp" width="390" height="844"><figcaption>폰에서 통화하는 중입니다(예시 기록). 초록 줄은 내 말을 기다린다는 뜻입니다.</figcaption></figure>
+<figure class="shot"><img alt="데스크톱의 아이디어 통화 화면. 오간 말 아래 한 줄에 마이크, 통화 상태, 의견 묻기, 끝내기와 그 글쇠" src="guide-img/console-guide-6-phone/quick-call-3.webp" width="932" height="606"><figcaption>데스크톱에서는 통화 줄 아래에 글쇠가 함께 보입니다(예시 기록).</figcaption></figure></li>
+<li><p><code class="ui">끝내기</code>(Alt+Shift+C)를 누릅니다. 10초 안에는 <code class="ui">이어 하기</code> 로 그 통화를 이을 수 있고, 지나면 정리를 시작합니다.</p></li>
 </ol>
+<p>통화하는 동안 다른 화면으로 옮겨도 이어집니다. 폰은 아래쪽 띠, 데스크톱은 상태 표시줄 끝에 <code class="ui">아이디어 통화 중</code> 이 서고, 누르면 통화로 돌아갑니다. Shift+C 나 ＋ 의 칸을 다시 눌러도 새로 걸지 않고 그 통화로 갑니다. 폰은 화면이 켜져 있는 동안만 이어집니다.</p>
+<p>이슈나 조수와 통화하는 중에 걸면 <code class="ui">그 통화 열기</code> 와 <code class="ui">끝내고 새로 걸기</code> 중에서 고르게 합니다. 거꾸로 아이디어 통화 중에 대화에서 걸 때도 먼저 묻습니다. 그렇게 끝낸 아이디어 통화는 10초를 기다리지 않고 바로 정리합니다.</p>
+<p>아르고가 얼마나 말할지, 얼마나 기다렸다 대답할지는 <code class="ui">설정</code> 화면의 <code class="ui">음성</code> 묶음에서 바꿉니다. <code class="ui">아이디어 통화를 끝내면</code> 을 <code class="ui">남기기만 한다</code> 로 두면 정리하지 않고 오간 말만 남깁니다.</p>
+<p>통화하는 동안 아르고는 이미 있는 이슈, 적어 둔 아이디어, 코드를 뒤에서 찾아 줍니다. 「비슷한 거 있지 않나」처럼 물으면 찾아서 알려 주고, 드물게는 묻지 않아도 찾습니다. 폰에서는 통화 줄 위의 <code class="ui">찾은 것</code> 한 줄을 누르면 펴지고, 넓은 화면에서는 오른쪽에 섭니다. 항목을 눌러 다른 화면으로 가도 통화는 이어집니다. <code class="ui">지금은 못 찾아봤다</code> 는 없다는 뜻이 아니라 확인하지 못했다는 뜻입니다. 코드까지 읽는 것은 Claude 계정의 사용량을 더 씁니다. 범위는 <code class="ui">설정</code> 의 <code class="ui">아이디어 통화 중에 찾아보는 것</code> 에서 <code class="ui">이슈와 코드까지</code>, <code class="ui">이슈와 아이디어만</code>, <code class="ui">안 찾는다</code> 중에 고릅니다.</p>
+<p>남겨 둔 생각은 이어서 통화할 수 있습니다. <code class="ui">아이디어</code> 화면에서 녹음이나 지난 통화, 정리한 주제를 펼쳐 <code class="ui">통화하기</code> 를 누릅니다. 통화 화면 위에 <code class="ui">이 글로 통화한다</code> 와 그 글의 앞부분이 섭니다. 끝내고 정리할 때는 앞의 글과 합치고, 앞의 주제는 새 글이 다 된 뒤에 <code class="ui">묶어 정리함</code> 이 됩니다. 앞의 글이 그때 정리 중이면 통화만 남고 <code class="ui">다시 하기</code> 가 섭니다. 이미 이슈가 된 것만 남았거나 <code class="ui">일 아님</code> 으로 둔 것에는 <code class="ui">통화하기</code> 가 없습니다.</p>
 <h3 class="confirm">적용 확인</h3>
-<p>그 행이 이슈 번호와 열림 표시로 바뀌고, <code class="ui">이슈가 된 것</code> 보기에도 섭니다. 번호를 누르면 이슈가 열립니다. 이슈 상세의 ＋ 「더 보기」에서 <code class="ui" data-example>온 곳</code> 을 누르면 그 메모와 녹음으로 돌아옵니다.</p>
-<figure class="shot phone"><img alt="이슈로 만든 주제 행에 이슈 번호 1과 열림 표시가 선 모습" src="guide-img/console-guide-6-phone/quick-issue-2.webp" width="390" height="370"><figcaption>이슈가 된 주제는 한 줄로 물러섭니다.</figcaption></figure>
+<p>끝내면 <code class="ui">정리하는 중</code> 이 섰다가 보통 1~3분 뒤 주제별로 정리된 글로 바뀝니다. 기다리지 않고 떠나도 됩니다. <code class="ui">아이디어</code> 화면에는 수화기 그림이 붙은 행으로 남고, 행을 눌러 오간 말을 볼 수 있습니다. 말이 짧으면 정리하지 않고 그대로 남깁니다.</p>
 <h3 class="undo">되돌리기</h3>
-<p>만든 이슈는 이 화면에서 없애지 못합니다. 필요 없어진 이슈는 이슈 상세에서 닫습니다. 메모나 녹음을 지워도 이슈는 남습니다. 일이 되지 않을 주제는 고른 뒤 <code class="ui">일 아님</code> 을 누릅니다. 지우지 않고 할 거리에서만 빼는 것이라, 그 행에 선 <code class="ui">되돌리기</code> 를 누르면 돌아옵니다. 메모의 주제가 모두 이슈나 「일 아님」이 되면 그 메모는 <code class="ui">정리한 것</code> 에서 빠지니, 그 뒤에는 <code class="ui">모두</code> 보기에서 녹음에 붙은 메모 제목을 눌러 메모에서 되돌립니다. 이슈를 닫아도 주제는 돌아오지 않고, 번호 옆이 닫힘으로 바뀝니다.</p>
-
-<h3 id="quick-record-issue">녹음을 바로 이슈로 만들기</h3>
-<p>정리를 거치지 않고 녹음에서 이슈를 만들 수 있습니다. 녹음을 고르고 <code class="ui">이슈로</code> 를 누르면 정리 세션이 고른 것을 일 하나로 보고 이슈 글을 씁니다. 보통 1~3분 걸립니다. 세션은 Claude 계정의 사용량을 쓰고, 쓴 사용량은 되돌릴 수 없습니다. 이미 정리한 주제를 녹음과 섞어 골라도 같습니다. 주제만 골랐을 때는 세션 없이 창이 바로 열립니다.</p>
+<p><code class="ui">아이디어</code> 화면에서 그 행을 펼치고 <code class="ui">지우기</code> 를 누르면 오간 말이 없어지고, 되돌릴 수 없습니다.</p>
+<h3 id="quick-issue">골라서 이슈로 만들기</h3>
+<p>녹음과 아이디어 통화, 정리한 주제를 골라 이슈로 만듭니다. 이슈 글이 아직 없는 녹음이나 통화가 섞여 있으면 글 쓰는 세션이 떠서 이슈 글을 씁니다. 이때는 글을 살펴보고 단추를 누르기 전까지 이슈가 생기지 않습니다. 글 쓰는 세션과 이슈의 세션은 Claude 계정의 사용량을 쓰고, 쓴 사용량은 되돌릴 수 없습니다. 만든 이슈는 이 화면에서 없애지 못합니다.</p>
+<p>여기서 이슈로 만든 녹음은 <a href="#quick-clean">결과를 본 10초 뒤에 지워집니다</a>. 지운 소리는 되살릴 수 없습니다. 녹음을 두고 싶으면 결과 화면에서 <code class="ui">남겨 두기</code> 를 누르거나, 만들기 전에 설정에서 지우는 때를 <code class="ui">눌러야 지운다</code> 로 바꿉니다.</p>
 <ol class="steps">
-<li><p><code class="ui">정리 안 한 것</code> 보기에서 녹음을 고르고 아래 줄의 계정을 확인한 뒤 <code class="ui">이슈로</code> 를 누릅니다. 다른 계정으로 하려면 먼저 <code class="ui">계정 바꾸기</code> 를 누릅니다. 하나만 만들면 행을 눌러 펼친 뒤 <code class="ui">이슈로</code> 를 눌러도 됩니다.</p>
-<figure class="shot phone"><img alt="녹음 둘을 고른 모습. 아래 줄에 계정 이름과 그만, 지우기, 묶어 정리, 이슈로 단추" src="guide-img/console-guide-6-phone/quick-record-issue-1.webp" width="390" height="744"><figcaption>녹음 둘을 고른 모습입니다. 글과 계정 이름은 예시입니다.</figcaption></figure></li>
-<li><p>고른 행에 <code class="ui" data-example>이슈 글 쓰는 중</code> 줄이 섭니다. 기다리지 않으려면 그 아래 <code class="ui">기다리지 않고 받아쓴 그대로 열기</code> 를 누릅니다. 그 창에서 담아도 이미 뜬 세션은 끝까지 돕니다.</p>
-<figure class="shot phone"><img alt="고른 녹음 두 행에 이슈 글 쓰는 중 줄과 받아쓴 그대로 여는 단추가 선 모습" src="guide-img/console-guide-6-phone/quick-record-issue-2.webp" width="390" height="640"><figcaption>세션이 글을 쓰는 동안의 모습입니다.</figcaption></figure></li>
-<li><p>글이 다 되면 행 끝에 <code class="ui">이슈로</code> 가 서고 폰 알림이 옵니다. 누르면 그 글로 채운 새 이슈 창이 열립니다. 알림을 눌러 들어가면 창이 바로 열립니다. 여럿을 골랐으면 행마다 단추가 서지만 어느 것을 눌러도 같은 글입니다. 창의 글을 읽고 고친 뒤 <code class="ui">담기만</code> 이나 <code class="ui">담고 세션 시작</code> 을 누릅니다.</p>
-<figure class="shot phone"><img alt="녹음 행 오른쪽에 이슈로 단추가 서고 아래에 메모 제목이 선 모습" src="guide-img/console-guide-6-phone/quick-record-issue-3.webp" width="390" height="560"><figcaption>행 끝의 단추로 새 이슈 창을 엽니다.</figcaption></figure></li>
+<li><p>이슈로 만들 행을 고릅니다. 하나만 만들 때는 행을 펼쳐 <code class="ui">이슈 글 쓰기</code> 를 누르거나, 주제 행의 <code class="ui">살펴보고 만들기</code> 를 눌러도 됩니다. 둘 이상 고르면 아래 줄에서 <code class="ui">하나씩 따로</code> 나 <code class="ui">하나로 묶기</code> 를 고릅니다. 각 칸에 생길 이슈와 세션의 수가 적혀 있습니다. 녹음이 들어 있으면 글을 쓸 계정도 함께 보입니다. 앞의 글에 이어 건 통화 하나만 고르면 앞의 글도 같은 이슈 글에 담기고, 그 녹음도 이슈로 만든 녹음이 됩니다.</p>
+<figure class="shot phone"><img alt="녹음 셋을 고른 모습. 아래 줄에 3건 고름, 하나씩 따로는 이슈 3건 세션 3, 하나로 묶기는 이슈 1건 세션 1, 글을 쓸 계정, 정리와 이슈 글 쓰기 단추" src="guide-img/console-guide-6-phone/quick-issue-1.webp" width="390" height="744"><figcaption>녹음 셋을 고른 모습입니다. 글과 계정 이름은 예시입니다.</figcaption></figure></li>
+<li><p>아래 줄의 <code class="ui">이슈 글 쓰기</code> 를 누릅니다. 고른 것의 글이 이미 모두 있으면 단추 이름이 <code class="ui">살펴보고 만들기</code> 입니다. 누르면 살펴보는 화면으로 갑니다. 글 쓰기는 보통 1~3분 걸리고 화면을 떠나도 계속됩니다. 목록의 고른 행에는 <code class="ui" data-example>이슈 글 쓰는 중 · 이슈는 아직 없다</code> 가 섭니다. 기다리지 않으려면 살펴보는 화면에서 <code class="ui">기다리지 않고 받아쓴 그대로</code> 를 누릅니다.</p>
+<figure class="shot phone"><img alt="목록의 녹음 세 행에 이슈 글 쓰는 중, 이슈는 아직 없다는 줄과 3건 살펴보고 만들기 단추가 선 모습" src="guide-img/console-guide-6-phone/quick-issue-2.webp" width="390" height="744"><figcaption>글을 쓰는 동안의 목록입니다.</figcaption></figure></li>
+<li><p>글이 다 되면 폰 알림이 옵니다. 알림이나 행의 <code class="ui" data-example>3건 살펴보고 만들기</code> 를 눌러 글을 읽습니다. <code class="ui">고치기</code> 로 고친 글은 저절로 저장되고, <code class="ui">빼기</code> 로 뺀 건은 <code class="ui">되돌리기</code> 로 다시 넣습니다. 건마다 저장소를 확인합니다. 첨부나 프로젝트가 필요하면 고치는 중에 <code class="ui">새 이슈 창에서 열기</code> 를 누릅니다. 저장소를 안 고른 건은 이슈만 생기고 세션은 안 뜹니다. 팀 저장소를 고르면 팀 이슈가 되고 팀 기록은 지우지 못합니다.</p>
+<figure class="shot phone"><img alt="살펴보고 만들기 화면. 이슈 글 세 건에 저장소, 고치기, 빼기가 있고 맨 아래에 만들기만과 3건 만들고 세션 시작 단추" src="guide-img/console-guide-6-phone/quick-issue-3.webp" width="390" height="844"><figcaption>이슈는 아직 없습니다. 저장소 이름은 예시입니다.</figcaption></figure></li>
+<li><p><code class="ui" data-example>3건 만들고 세션 시작</code> 이나 <code class="ui">만들기만</code> 을 누릅니다. 세션을 띄우면, 한 건일 때는 바로 띄우고 둘 이상이면 빈자리만큼 지금 띄운 뒤 나머지는 자리가 나는 대로 띄웁니다. 계정 여유가 모자라면 여유가 돌아온 뒤에 띄웁니다. 단추 위의 한 줄이 지금 몇 개가 뜨는지 말합니다.</p>
+<figure class="shot phone"><img alt="이슈 3건을 만들었다는 화면. 이슈 번호와 세션 뜸이 세 줄로 서고 아래에 녹음 3건을 9초 뒤 지운다는 줄과 남겨 두기 단추, 목록으로 단추" src="guide-img/console-guide-6-phone/quick-issue-4.webp" width="390" height="744"><figcaption>녹음을 지우기까지 남은 초가 줄어듭니다.</figcaption></figure></li>
 </ol>
-<p>세션이 글을 못 쓰면 <code class="ui">이슈 글을 못 썼다</code> 줄이 서고 <code class="ui">다시 하기</code> 와 <code class="ui">받아쓴 그대로 열기</code> 중에서 고릅니다. 같은 녹음들로 쓴 이슈 글이 이미 이슈가 됐으면 창이 그 번호를 말하고 둘째 이슈는 만들지 않습니다.</p>
-<p>관제소 <code class="ui">설정</code> 화면의 <code class="ui">회의록</code> 묶음에서 두 가지를 바꿀 수 있습니다. <code class="ui">녹음에서 「이슈로」</code> 를 <code class="ui">받아쓴 그대로 연다</code> 로 두면 세션 없이 새 이슈 창이 바로 열립니다. <code class="ui">이슈 글이 다 되면</code> 을 <code class="ui">새 이슈 창이 저절로 열린다</code> 로 두면 아이디어 화면을 열어 둔 채 글이 다 됐을 때 창이 바로 섭니다.</p>
+<p>일부를 못 만들면 그 건에 까닭이 서고 아래 단추가 <code class="ui" data-example>안 된 2건 다시 만들기</code> 로 바뀝니다. 다시 눌러도 이미 만든 이슈가 또 생기지는 않습니다. 못 만든 건의 녹음은 지우지 않습니다. 글 쓰는 세션이 끝까지 못 쓰면 안 써진 건은 받아쓴 그대로 서고, <code class="ui">글 다시 쓰기</code> 를 누르거나 그대로 만듭니다.</p>
+<p>관제소 <code class="ui">설정</code> 화면의 <code class="ui">회의록</code> 묶음에 이 흐름의 설정이 있습니다.</p>
+<div class="tbl"><table><tr><th>설정</th><th>바꿀 수 있는 것</th></tr>
+<tr><td><code class="ui">아이디어 여럿을 이슈로</code></td><td>둘 이상 골랐을 때 먼저 골라져 있는 쪽. 처음 값은 <code class="ui">하나씩 따로</code></td></tr>
+<tr><td><code class="ui">이슈 글 쓰기</code></td><td><code class="ui">받아쓴 그대로 쓴다</code> 로 두면 글 쓰는 세션을 띄우지 않습니다</td></tr>
+<tr><td><code class="ui">이슈 글 쓰기를 누르면</code></td><td><code class="ui">목록에 남는다</code> 로 두면 글을 쓰는 동안 목록에 있습니다. 처음 값은 <code class="ui">살펴보는 화면으로 간다</code></td></tr>
+<tr><td><code class="ui">이슈가 된 녹음 지우기</code></td><td><code class="ui">10초 뒤 지운다</code>, <code class="ui">30초 뒤 지운다</code>, <code class="ui">눌러야 지운다</code> 가운데 하나</td></tr></table></div>
+<p>메모 제목을 눌러 연 화면과 끝난 통화의 화면에서는 주제의 <code class="ui">이슈로</code> 가 그 글을 채운 새 이슈 창을 엽니다.</p>
 <h3 class="confirm">적용 확인</h3>
-<p>담은 뒤 그 녹음 행에 이슈 번호가 서고 <code class="ui">이슈가 된 것</code> 보기에도 섭니다.</p>
+<p><code class="ui">이슈가 된 것</code> 보기에 만든 이슈가 번호와 열림 표시로 섭니다. 번호를 누르면 이슈가 열립니다. 이슈 상세의 ＋ 「더 보기」에서 <code class="ui" data-example>온 곳</code> 을 누르면 그 메모나 녹음으로 돌아옵니다.</p>
 <h3 class="undo">되돌리기</h3>
-<p>창을 그냥 닫으면 이슈는 생기지 않습니다. 세션이 쓴 글은 메모로 남아 <code class="ui">정리한 것</code> 보기에 서고, 그 녹음은 다음에 화면을 열 때 <code class="ui">정리 안 한 것</code> 에서 빠집니다. 녹음을 그리로 돌리려면 그 메모를 지웁니다. 받아쓴 그대로 연 창을 닫으면 그 창 때문에 생기는 것은 없습니다. 만든 이슈는 이슈 상세에서 닫습니다.</p>
+<p>만들기 단추를 누르기 전에는 화면을 나가면 이슈가 생기지 않습니다. 써 둔 글은 남고 행의 <code class="ui" data-example>3건 살펴보고 만들기</code> 로 다시 엽니다. 만든 이슈는 이 화면에서 없애지 못하니, 필요 없으면 이슈 상세에서 닫습니다. 일이 되지 않을 행은 <code class="ui">일 아님</code> 을 누릅니다. 지우지 않고 할 거리에서만 빼는 것이라, 그 행의 <code class="ui">되돌리기</code> 를 누르면 돌아옵니다.</p>
+<h3 id="quick-clean">이슈가 된 녹음 지우기</h3>
+<p>살펴보는 화면에서 만든 이슈의 녹음은 결과를 화면에서 본 10초 뒤에 지워집니다. 살펴보는 화면이나 <code class="ui">아이디어</code> 목록에 지우기 줄이 보이면 세기 시작하고, 그 뒤에는 화면을 닫아도 지워집니다. 녹음의 글과 소리가 없어지며 되살릴 수 없습니다. 만든 이슈와 정리한 메모는 남습니다. 아직 이슈가 안 된 주제가 남은 녹음과 어느 이슈가 됐는지 확실하지 않은 녹음은 남깁니다. 새 이슈 창에서 만든 이슈의 녹음도 저절로 지우지 않습니다. 아이디어 통화에서 오간 말은 이슈로 만들어도 지우지 않습니다.</p>
+<ol class="steps">
+<li><p>녹음을 두려면 초가 다 줄기 전에 <code class="ui">남겨 두기</code> 를 누릅니다. 나중에 지우려면 그 자리의 <code class="ui">지금 지우기</code> 를 누릅니다.</p></li>
+<li><p>남겨 둔 녹음은 <code class="ui">이슈가 된 것</code> 보기의 아래 줄에서 <code class="ui" data-example>녹음 3건 지우기</code> 를 눌러 한 번에 지울 수 있습니다. 폰의 ＋ 단추에 있는 <code class="ui">녹음 지우기</code> 도 같습니다. 몇 건인지 묻고 지웁니다.</p>
+<figure class="shot phone"><img alt="이슈가 된 것 보기. 열린 이슈 세 건 아래에 이슈가 된 녹음 3건, 이슈는 지워지지 않는다는 말과 녹음 3건 지우기 단추" src="guide-img/console-guide-6-phone/quick-clean-1.webp" width="390" height="640"><figcaption>남겨 둔 녹음을 여기서 지웁니다.</figcaption></figure></li>
+</ol>
+<p>지우는 때는 설정 <code class="ui">이슈가 된 녹음 지우기</code> 에서 바꿉니다. <code class="ui">눌러야 지운다</code> 로 두면 저절로 지우지 않습니다.</p>
+<h3 class="confirm">적용 확인</h3>
+<p>지우기 줄이 <code class="ui" data-example>녹음 3건을 지웠다. 이슈는 그대로다</code> 로 바뀝니다. 남긴 녹음이 있으면 그 수도 함께 말합니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>지운 녹음은 되돌릴 수 없습니다. 이슈는 그대로 있습니다.</p>
 <h3 id="quick-bundle">묶어 정리하기</h3>
-<p>따로 정리해 둔 주제가 같은 이야기면 묶어서 새 메모 하나로 다시 정리합니다. 새 녹음을 섞어도 됩니다. 정리 세션이 새로 떠서 Claude 계정의 사용량을 쓰고 이것은 되돌릴 수 없습니다. 앞 메모와 녹음은 고치거나 지우지 않습니다.</p>
+<p>따로 정리해 둔 주제가 같은 이야기면 묶어서 새 메모 하나로 다시 정리합니다. 새 녹음을 섞어도 됩니다. <code class="ui">하나로 묶기</code> 는 이슈 하나를 만들고, 여기의 <code class="ui">정리</code> 는 메모 하나를 만듭니다. 정리 세션이 새로 떠서 Claude 계정의 사용량을 쓰고 이것은 되돌릴 수 없습니다. 앞 메모와 녹음은 고치거나 지우지 않습니다.</p>
 <ol class="steps">
 <li><p><code class="ui">정리한 것</code> 보기에서 주제를 둘 이상 고릅니다. 녹음을 섞으려면 <code class="ui">정리 안 한 것</code> 보기로 옮겨 더 고릅니다. 보기를 옮겨도 고른 것은 남습니다.</p>
-<figure class="shot phone"><img alt="정리한 것 보기에서 주제 둘을 고른 모습. 아래 줄에 계정 이름과 그만, 일 아님, 묶어 정리, 이슈로 단추" src="guide-img/console-guide-6-phone/quick-bundle-1.webp" width="390" height="744"><figcaption>주제 둘을 고른 모습입니다.</figcaption></figure></li>
-<li><p>아래 줄의 계정을 확인하고 <code class="ui">묶어 정리</code> 를 누릅니다. 맨 위 <code class="ui">정리하는 것</code> 에 새 묶음이 서고, 고른 주제에는 <code class="ui">묶는 중</code> 이 섭니다. 끝날 때까지 그 주제는 고를 수 없습니다.</p>
-<figure class="shot phone"><img alt="정리하는 것 묶음에 정리 중 줄이 서고 고른 주제 두 행에 묶는 중 표시가 선 모습" src="guide-img/console-guide-6-phone/quick-bundle-2.webp" width="390" height="640"><figcaption>세션이 도는 동안의 모습입니다.</figcaption></figure></li>
+<figure class="shot phone"><img alt="정리한 것 보기에서 주제 둘을 고른 모습. 아래 줄에 2건 고름, 하나씩 따로와 하나로 묶기, 정리와 살펴보고 만들기 단추" src="guide-img/console-guide-6-phone/quick-bundle-1.webp" width="390" height="744"><figcaption>주제 둘을 고른 모습입니다.</figcaption></figure></li>
+<li><p>아래 줄의 <code class="ui">정리</code> 를 누릅니다. 맨 위 <code class="ui">정리하는 것</code> 에 새 묶음이 서고, 고른 주제에는 <code class="ui">묶는 중</code> 이 섭니다. 끝날 때까지 그 주제는 고를 수 없습니다.</p>
+<figure class="shot phone"><img alt="정리하는 것 묶음에 정리 중 줄이 서고 고른 주제 두 행에 묶는 중 표시가 선 모습" src="guide-img/console-guide-6-phone/quick-bundle-2.webp" width="390" height="744"><figcaption>세션이 도는 동안의 모습입니다.</figcaption></figure></li>
 </ol>
 <h3 class="confirm">적용 확인</h3>
 <p>새 메모가 <code class="ui">정리한 것</code> 보기에 주제별로 서고, 고른 주제에는 <code class="ui">묶어 정리함</code> 이 섭니다. 세션이 못 끝내면 <code class="ui" data-example>정리하지 못했다</code> 줄과 <code class="ui">다시 하기</code> 가 서고 주제는 다시 고를 수 있습니다.</p>
@@ -424,16 +601,20 @@
 <tr><td>결정 알림이 안 온다</td><td>팀 서버에 로그인한 적이 없거나 폰의 알림 권한이 꺼져 있습니다</td><td>앱 설정에서 그 관제소의 알림 줄에 적힌 까닭을 읽습니다. 대부분 앱에서 팀 서버에 한 번 로그인하면 옵니다</td></tr>
 <tr><td>지켜보는 알림이 폰에 안 선다</td><td>폰이 인터넷에 안 닿거나, 폰 설정에서 <code class="ui">지켜보는 일</code> 알림을 껐습니다</td><td>이슈 화면의 줄이 까닭을 말합니다. <a href="#watch">이 일 지켜보기</a>의 「적용 확인」을 봅니다</td></tr>
 <tr><td>지켜보는 알림에 단계 막대가 없다</td><td>앱이 옛 버전이거나, 폰이 실시간 알림을 허락하지 않습니다</td><td><a href="#watch-bar">단계 막대가 바로 안 보일 때</a>를 봅니다. 막대가 없어도 제목이 단계를 말합니다</td></tr>
-<tr><td><code class="ui" data-example>답이 안 갔다</code></td><td>폰이 관제소에 닿지 않았거나 잠겨 있었습니다</td><td>망을 확인하거나 잠금을 풀고 그 알림의 <code class="ui" data-example>다시 보내기</code> 를 누릅니다. 저절로 다시 가지는 않습니다</td></tr>
+<tr><td>한눈 알림이 안 서거나 <code class="ui" data-example>소식 없음</code> 이 오래간다</td><td>폰 설정에서 알림을 막았거나, 밀어 치워 두었거나, 결정 알림이 안 오는 폰이거나, 관제소가 꺼져 있습니다</td><td>앱 설정의 <code class="ui" data-example>알림판에 세우기</code> 줄에 적힌 말을 읽습니다. 켬인데도 소식이 없으면 PC 의 관제소와 폰의 망을 보고 <code class="ui" data-example>새로 고침</code> 을 누릅니다</td></tr>
+<tr><td><code class="ui" data-example>답이 안 갔다</code></td><td>폰이 관제소에 닿지 않았거나 잠겨 있었습니다(시계에서 누른 답은 잠겨 있어도 갑니다)</td><td>망을 확인하거나 잠금을 풀고 그 알림의 <code class="ui" data-example>다시 보내기</code> 를 누릅니다. 저절로 다시 가지는 않습니다</td></tr>
 <tr><td><code class="ui" data-example>답이 갔는지 모른다</code></td><td>보내는 사이에 망이 끊겼습니다</td><td><code class="ui" data-example>다시 보내기</code> 를 누릅니다. 이미 간 답이어도 한 번만 들어갑니다</td></tr>
 <tr><td><code class="ui">이미 답한 결정이다</code></td><td>관제소의 다른 화면에서 먼저 답했거나 결정이 닫혔습니다</td><td>폰에서 누른 답은 들어가지 않았습니다. 무엇으로 답했는지는 <code class="ui" data-example>결정 열기</code> 로 봅니다</td></tr>
-<tr><td>통화가 끝나도 새 녹음 알림이 안 뜬다</td><td>파일 접근이 꺼졌거나 배터리 제한이 다시 걸렸거나, 30초보다 짧은 녹음입니다</td><td>폰 녹음 목록 위에 켜라는 줄이 있으면 누릅니다. 짧은 녹음은 목록에만 서고, 그 기준은 앱 설정의 <code class="ui" data-example>짧은 녹음은 알리지 않는다</code> 에서 바꿉니다. 통화 녹음 자체는 폰의 전화 앱 설정에서 켜야 합니다</td></tr>
-<tr><td><code class="ui" data-example>녹음을 보낼 관제소가 없다. 앱 설정에서 켠다</code></td><td>이은 관제소 모두에서 녹음 보내기를 껐습니다</td><td><a href="#rec-stop">관제소의 녹음 보내기</a>를 다시 켭니다</td></tr>
-<tr><td>진동이 길게 한 번 오거나 <code class="ui" data-example>녹음을 시작하지 못했다</code> 가 뜬다</td><td>마이크 권한이 꺼졌거나 다른 앱이 마이크를 쓰고 있습니다</td><td>잠금을 풀고 앱 설정의 <code class="ui" data-example>바로 녹음</code> 묶음에서 <code class="ui" data-example>마이크</code> 줄을 눌러 켭니다. 그 줄이 없으면 통화나 녹음 중인 앱을 끝내고 다시 누릅니다</td></tr>
-<tr><td>측면 버튼에서 고를 앱에 「바로 녹음」이 없다</td><td>앱 설정에서 켜지 않았습니다. 켜기 전에는 아이콘이 생기지 않습니다</td><td><a href="#quick-on">켜기</a> 를 먼저 합니다. 앱 설정에 줄이 없으면 앱 버전과 안드로이드 버전을 확인합니다</td></tr>
-<tr><td><code class="ui" data-example>아직 못 올린 녹음</code> 이 남아 있다</td><td>관제소에 안 닿거나, <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 가 <code class="ui" data-example>켬</code> 인데 Wi-Fi 가 아니거나, 녹음 보낼 곳을 안 정했거나, 로그인이 풀렸거나, 관제소가 옛 버전이거나 회의록 기능이 꺼져 있습니다. 줄 아래에 어느 것인지 적힙니다</td><td>적힌 까닭을 풉니다. 녹음은 폰에 남아 있고, 앱을 지우면 함께 없어집니다</td></tr>
-<tr><td><code class="ui">아이디어</code> 에 글 대신 <code class="ui" data-example>글로 못 옮김</code> 이나 <code class="ui">차례를 기다린다</code> 가 오래 서 있다</td><td>말소리가 없거나, 글로 바꾸는 도구가 그 PC 에 없거나, <code class="ui">녹음 받기</code> 가 꺼져 있습니다</td><td>화면 위의 안내대로 도구를 깔거나 켭니다. 말소리가 있는데 못 옮겼으면 행의 <code class="ui">다시 옮기기</code> 를 누릅니다</td></tr>
-<tr><td><code class="ui" data-example>녹음만 보내기</code> 하나만 보인다</td><td>그 관제소에 글로 옮기는 도구가 없습니다</td><td>녹음만 보내 두면 도구를 깐 뒤에 회의록이 됩니다. 다른 관제소로 보내도 됩니다</td></tr>
+<tr><td>통화가 끝나도 녹음 알림이 안 뜬다</td><td>파일 접근이 꺼졌거나 배터리 제한이 다시 걸렸거나, 30초보다 짧은 녹음입니다</td><td>폰 녹음 목록 위에 켜라는 줄이 있으면 누릅니다. 짧은 녹음은 목록에만 서고, 그 기준은 앱 설정의 <code class="ui" data-example>짧은 통화녹음은 알리지 않는다</code> 에서 바꿉니다. 통화녹음 자체는 폰의 전화 앱 설정에서 켜야 합니다</td></tr>
+<tr><td><code class="ui" data-example data-long>녹음을 보낼 관제소가 없다. 앱 설정에서 켠다</code></td><td>이은 관제소 모두에서 녹음 보내기를 껐습니다</td><td><a href="#rec-stop">관제소의 녹음 보내기</a>를 다시 켭니다</td></tr>
+<tr><td>진동이 길게 한 번 온다</td><td>다른 종류를 녹음하는 중이거나, 시작하지 못한 것입니다. 시작하지 못하는 까닭은 마이크 권한이 꺼짐, 다른 앱이 마이크를 씀, 자리 부족입니다. 끝낼 때 길게 떨렸으면 저장을 못 한 것입니다</td><td>녹음 알림이 서 있으면 <code class="ui" data-example>끝내기</code> 나 같은 종류의 버튼으로 끝냅니다. 시작하지 못했으면 알림에 적힌 까닭을 풉니다. 앱 설정에 <code class="ui" data-example>마이크</code> 줄이 있으면 눌러 켭니다. 저장을 못 한 녹음은 아래 줄을 봅니다</td></tr>
+<tr><td><code class="ui" data-example>녹음을 폰의 폴더에 못 옮겼다</code> 알림</td><td>끝낸 녹음을 폰의 공용 녹음 폴더로 옮기지 못했습니다</td><td>소리는 앱 안에 있고 저절로 다시 옮겨 봅니다. 폰에 자리가 모자라면 비우고 기다립니다. 옮겨지면 어디로 보낼지 묻습니다. 앱을 지우지 않습니다</td></tr>
+<tr><td><code class="ui" data-example data-long>관제소가 옛 버전이라 회의록으로 못 바꾼다</code></td><td>그 관제소가 <a href="#quick-turn">아이디어를 회의록으로 바꾸는 것</a>을 아직 모릅니다. 아이디어는 그대로 있습니다</td><td>관제소를 업데이트한 뒤 다시 바꿉니다</td></tr>
+<tr><td>버튼에 걸 앱에 「음성메모」나 「음성녹음」이 없다</td><td><code class="ui" data-example>버튼으로 녹음</code> 이 꺼져 있습니다</td><td><a href="#quick-on">켜기</a>를 합니다. 앱 설정에 <code class="ui" data-example>녹음</code> 묶음이 없으면 <code class="ui" data-example>폰 녹음</code> 이 <code class="ui" data-example>씀</code> 인지, 앱 버전과 안드로이드 버전이 맞는지 봅니다</td></tr>
+<tr><td><code class="ui" data-example>아직 못 보낸 녹음</code> 이 남아 있다</td><td>관제소에 안 닿거나, <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 가 켜져 있는데 Wi-Fi 가 아니거나, 음성메모를 보낼 관제소를 안 정했거나, 로그인이 풀렸거나, 관제소가 옛 버전이거나 회의록 기능이 꺼져 있습니다. 줄 아래에 어느 것인지 적힙니다</td><td>적힌 까닭을 풉니다. 녹음은 폰에 남아 있습니다. 앱을 지우면 올리기가 멈추고, <a href="#get">앱 안에만 있는 녹음</a>은 함께 없어집니다</td></tr>
+<tr><td><code class="ui">아이디어</code> 에 글 대신 <code class="ui" data-example>글로 못 옮김</code> 이나 <code class="ui">차례를 기다린다</code> 가 오래 서 있다</td><td>말소리가 없거나, 글로 바꾸는 도구가 그 PC 에 없거나, 관제소 배치 화면의 <code class="ui">녹음 받기</code> 가 꺼져 있습니다</td><td>화면 위의 안내대로 도구를 깔거나 켭니다. 말소리가 있는데 못 옮겼으면 행의 <code class="ui">다시 옮기기</code> 를 누릅니다</td></tr>
+<tr><td>녹음이 <code class="ui" data-example>아직 안 보냄</code> 으로 남아 있다</td><td><a href="#quick-where">보내지 않고 묻는 경우</a>이거나 <code class="ui" data-example>되돌리기</code> 를 눌렀습니다</td><td>줄을 눌러 <code class="ui" data-example>회의록으로</code> 나 <code class="ui" data-example>아이디어로</code> 를 고릅니다</td></tr>
+<tr><td>녹음의 시트나 알림에 <code class="ui" data-example>녹음만 보내기</code> 하나만 보인다</td><td>그 관제소에 글로 옮기는 도구가 없습니다</td><td>녹음만 보내 두면 도구를 깐 뒤에 회의록이 됩니다. 다른 관제소로 보내도 됩니다</td></tr>
 <tr><td><code class="ui" data-example>3일째 PC 에 직접 안 닿는다</code></td><td>폰이 PC 와 같은 망이나 VPN 에 없거나 PC 의 주소가 바뀌었습니다. 그동안은 아무것도 지우지 않습니다</td><td>VPN 을 켜거나 PC 와 같은 Wi-Fi 에 붙습니다. PC 앞인데도 안 되면 QR 을 다시 찍습니다. 기다리던 부탁은 닫히고 목록을 새로 보냅니다</td></tr>
 <tr><td><code class="ui" data-example>PC 의 QR 을 다시 찍어야 한다</code></td><td>관제소의 인증서가 바뀌었습니다</td><td>PC 에서 QR 을 띄워 다시 찍습니다</td></tr>
 <tr><td><code class="ui" data-example>관제소를 업데이트해야 한다</code></td><td>관제소가 이 기능을 모르는 옛 버전입니다</td><td>PC 의 관제소를 업데이트합니다. 그 뒤에는 저절로 이어집니다</td></tr>

@@ -7,12 +7,15 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # {파일: `showModal()` 부르는 수} — 창마다 `wdBack.modal(` 을 부른다
 BACK = {
+    "web/calldial.js": 1,
     "web/keys.js": 1,
     "web/launch.js": 1,
     "web/livewatch.js": 1,
     "web/secretgate.js": 1,
     "web/sessionchat.js": 1,
     "plugins/dbbench/web/dbbench.js": 1,          # 창 넷이 한 함수 `showModal(d)` 로 뜬다
+    "plugins/meetings/web/make.js": 1,            # 저장소 판 하나를 건마다 쓴다
+    "plugins/meetings/web/photos.js": 1,          # 창 둘이 한 함수 `show(d)` 로 뜬다
 }
 # {파일: (부르는 수, 까닭)}
 OTHER = {

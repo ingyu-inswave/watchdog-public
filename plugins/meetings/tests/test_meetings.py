@@ -106,7 +106,7 @@ def test_launch_builds_prompt_and_dispatches(monkeypatch, tmp_path):
     cwd = config.NEUTRAL_DIR                  # 저장소 없는 세션 — 중립 작업 폴더(이슈 #20179)
     mid = meetings.create_meeting("녹취", "주간 스크럼", "file")
     calls = []
-    def mock_run_claude(prompt, seq, cwd="~", model=None, once=False, effort=None, picked=None, allow=None):
+    def mock_run_claude(prompt, seq, cwd="~", model=None, once=False, effort=None, picked=None, allow=None, shut=None):
         calls.append((prompt, cwd, model, once))
         return ("s", 0, "")
     monkeypatch.setattr(meetings.dispatch, "run_claude", mock_run_claude)
@@ -1540,7 +1540,7 @@ def test_launch_records_swapped_value(monkeypatch, tmp_path):
 
 
 def test_launch_settings_stand_in_the_meetings_card(monkeypatch):
-    """발사 칸 여섯, 고를 할 일의 칸 둘(이슈 #20788), 녹음에서 「이슈로」의 칸 둘(이슈 #20856)은 「회의록」 카드에 선다. 발사 칸은 팀에 걸 때 묻지 않는다."""
+    """발사 칸 여덟, 고를 할 일의 칸 둘(이슈 #20788), 녹음에서 「이슈로」의 칸 둘(이슈 #20856), 찍은 사진의 칸 넷은 「회의록」 카드에 선다. 발사 칸은 팀에 걸 때 묻지 않는다."""
     import importlib.util
 
     import defaults
@@ -1566,7 +1566,9 @@ def test_launch_settings_stand_in_the_meetings_card(monkeypatch):
         for what, default in (("model", "opus"), ("effort", "-"))] + [
         (key, default, "", None, ("meetings", "회의록")) for key, default in (
             ("meetings.me", ""), ("meetings.pick_ask", "mine"), ("meetings.join_gap", "30"), ("meetings.join_notify", "1"),
-            ("thoughts.issue_text", "write"), ("thoughts.issue_open", "row"))]
+            ("thoughts.issue_text", "write"), ("thoughts.issue_open", "window"), ("thoughts.clean_after", "10"), ("thoughts.issue_many", "each"),
+            ("photos.auto", "auto"), ("photos.near", "30"), ("photos.wait", "2d"), ("photos.read", "now"))] + [
+        (f"photos.{what}", default, f"session.{what}", False, ("meetings", "회의록")) for what, default in (("model", "opus"), ("effort", "-"))]
     mine = {s.key for s, _g in reg.got}             # 플러그인이 이미 실렸으면 제 키와 겹친다 — 표에서 빼고 늘 잰다
     monkeypatch.setattr(defaults, "_BY_KEY", {k: v for k, v in defaults._BY_KEY.items() if k not in mine})
     defaults.check_specs(reg.got)
@@ -1625,6 +1627,9 @@ def test_launch_carries_allow_rules_for_every_path_in_the_prompt(monkeypatch, tm
     for cmd in runs:
         assert any(r.startswith(f"Bash({cmd}") for r in allow), cmd
     assert not any(r.startswith(("Bash(:", "Bash(*", "Bash(python")) for r in allow)
+    assert seen["shut"] == [str(d), str(tmp_path)] and f"Edit(/{tmp_path}/**)" not in allow      # 지난 회의록은 읽기만(이슈 #20882)
+    for f in (meetings.GLOSSARY, meetings.rules_file()):        # 폴더 밖은 Read 도구로 안 열린다
+        assert f"cat {f}" in seen["prompt"]
 
 
 def test_rules_file_prefers_mine_only_when_it_has_the_sections(monkeypatch, tmp_path):

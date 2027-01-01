@@ -14,6 +14,7 @@ import pytest
 
 import apprec
 import console
+import ideacall
 import memos
 import memounits
 import recdoor
@@ -21,6 +22,7 @@ import thoughts
 import thoughts_page as tp
 import tidy
 import tracker
+import ui
 import went
 from helpers import LiveConsole
 from test_recdoor import tool  # noqa: F401 — 글로 바꾸는 도구가 깔린 자리(자동)
@@ -279,7 +281,7 @@ def test_only_shows_the_asked_recordings():
 
 def test_empty_and_unreadable(monkeypatch):
     html = draw()
-    assert "폰에서 「바로 녹음」으로 말하면 여기에 글로 쌓인다" in html and 'href="/settings#sec-app"' in html and 'class="chips wf-seg"' not in html
+    assert "폰에서 「음성메모」로 말하면 여기에 글로 쌓인다" in html and 'href="/settings#sec-app"' in html and 'class="chips wf-seg"' not in html
 
     def boom():
         raise PermissionError(13, "비밀 경로")
@@ -293,7 +295,7 @@ def test_empty_list_says_why_nothing_will_come(monkeypatch, why, say):
     """처음 여는 사람은 첫 녹음을 기다린다 — 와도 글이 안 되는 형편이면 빈 목록이 먼저 말한다."""
     monkeypatch.setattr(tp.recdoor, "can", lambda: {"why": why})
     html = draw()
-    assert say in html and html.index(say) < html.index("폰에서 「바로 녹음」으로 말하면")
+    assert say in html and html.index(say) < html.index("폰에서 「음성메모」로 말하면")
     assert ("data-copy=" in html) == (why == "tool")
 
 
@@ -314,9 +316,9 @@ def test_phone_acts_only_with_a_list():
 
 
 def test_picking_views_mark_the_root():
-    """폰에서도 체크 칸이 늘 서는 보기 둘 — 꼴은 `thoughts.css` 의 `.cb` 다(이슈 #20856)."""
+    """폰에서도 체크 칸이 늘 서는 보기 둘 — 꼴은 `thoughts.css` 의 `.th-cb` 다(이슈 #20856)."""
     thought("생각")
-    assert [f'class="th{c}" id="th"' in draw(view=v) for v, c in (("", ""), ("todo", " cb"), ("done", " cb"), ("issue", ""))] == [True] * 4
+    assert [f'class="th{c}" id="th"' in draw(view=v) for v, c in (("", ""), ("todo", " th-cb"), ("done", " th-cb"), ("issue", ""))] == [True] * 4
 
 
 def test_fragment_is_the_same_body_without_the_shell():
@@ -341,11 +343,11 @@ def test_reader_line(monkeypatch):
     thought("생각")
     account("edge03", 73)
     html = draw()
-    assert 'data-reader="acct:edge03"' in html and "<b>edge03</b> 계정이 읽는다" in html and '<span class="th-wk">이번 주 </span>73% 씀' in html
+    assert 'data-reader="acct:edge03"' in html and "<b>edge03</b> 계정이 글을 쓴다" in html and '<span class="th-wk">이번 주 </span>73% 씀' in html
     assert 'href="/infra/claude"' in html
     monkeypatch.setattr(tidy, "reader", lambda: tidy._reader("model", "opus"))
     html = draw(frag="1")                                                    # 조각으로 잰다 — 문서에는 스크립트의 주석이 있다
-    assert "<b>opus</b> 모델이 읽는다" in html and "이번 주" not in html and "계정 바꾸기" not in html
+    assert "<b>opus</b> 모델이 글을 쓴다" in html and "이번 주" not in html and "계정 바꾸기" not in html
     monkeypatch.setattr(tidy, "reader", lambda: tidy._reader("acct", "edge03", 98, True))
     monkeypatch.setattr(tp.acctroom, "rows", lambda: {"rows": [{"name": "edge03", "resets_at": "2026-12-28T14:00:00"}]})
     assert "98% 씀 · 12/28 14:00에 채워진다" in draw()
@@ -414,28 +416,8 @@ def test_tidy_refusal_is_json_409(live, ran):  # noqa: F811
     assert (code, json.loads(body)["error"]) == (409, "none")
     code, _h, body = call(f"{live}/thoughts/tidy", {"pick": [rid], "who": "acct:a1", "once": "o1"})
     assert code == 200 and [json.loads(body)["mid"]] == ran
+    assert "one" not in memos.load_meta(ran[0])                       # 정리는 이슈 글 하나를 쓰는 메모가 아니다
     assert call(f"{live}/thoughts/tidy", {"token": "bad"})[0] == 403
-
-
-def test_post_issue_starts_a_one_memo(live, ran):  # noqa: F811
-    rid = thought("생각")
-    account("a1", 10)
-    code, head, body = call(f"{live}/thoughts/issue", {"pick": [rid], "who": "acct:a1", "once": "o1-i"})
-    assert code == 200 and head["Content-Type"] == "application/json" and [json.loads(body)["mid"]] == ran
-    assert memos.load_meta(ran[0])["one"] is True
-    # 정리는 하나 쓰는 메모가 아니다
-    call(f"{live}/thoughts/tidy", {"pick": [rid], "who": "acct:a1", "once": "o1"})
-    assert len(ran) == 2 and "one" not in memos.load_meta(ran[1])
-
-
-def test_post_issue_refusal_has_same_shape(live, ran):  # noqa: F811
-    rid = thought("생각")
-    account("a1", 10)
-    for form in ({"pick": [rid], "who": "acct:old", "once": "o1-i"}, {"who": "acct:a1", "once": "o2-i"}):
-        issue, tidied = (call(f"{live}/thoughts/{path}", form) for path in ("issue", "tidy"))
-        assert (issue[0], json.loads(issue[2])) == (tidied[0], json.loads(tidied[2])) and issue[0] == 409
-    assert not ran
-    assert call(f"{live}/thoughts/issue", {"token": "bad"})[0] == 403
 
 
 def test_delete_asks_and_removes(live):
@@ -552,7 +534,8 @@ def test_일_아님은_화면이_단추를_둔_녹음에만_적는다(live, monk
     """여럿을 골라 보내도 행의 단추와 같은 잣대다 — 정리했거나 정리하는 중이거나 아직 글이 아닌 것은 건너뛴다."""
     monkeypatch.setattr(tp.meetings, "_live_run_labels", lambda: {"도는 것"})
     monkeypatch.setattr(tp.tidy, "memo_state", lambda mid, live_: {"mid": mid, "title": "t", "who": "", "kind": "acct", "at": 0,
-                                                                  "state": {"완료": "done", "정리중": "run"}.get(memos.load_meta(mid)["status"], "fail"), "one": False})
+                                                                  "state": {"완료": "done", "정리중": "run"}.get(memos.load_meta(mid)["status"], "fail"), "one": False,
+                                                                  "each": False, "batch": ""})
     plain, done, run, broke = (thought(t, f"261230_09{n:02d}00") for n, t in enumerate(("가", "나", "다", "라")))
     for rid, state in ((done, "완료"), (run, "정리중"), (broke, "실패")):
         thoughts.add_memo(rid, memo(state), "edge03")
@@ -668,9 +651,9 @@ def test_running_issue_text_row(monkeypatch):
     html = draw()
     r = row(html, rid)
     assert len(calls) == 1
-    assert 'class="th-m run"' in r and "이슈 글 쓰는 중 · edge03 계정 · 16:22 시작 · 보통 1~3분" in r
+    assert 'class="th-m run"' in r and "이슈 글 쓰는 중 · 이슈는 아직 없다 · edge03 계정 · 16:22 시작 · 보통 1~3분" in r
     assert f'<button type="button" class="th-lk" data-do="raw" data-mid="{ONE}">기다리지 않고 받아쓴 그대로 열기</button>' in r
-    assert 'data-do="rerun"' not in r and 'data-do="issue"' not in r and 'data-do="off"' not in r
+    assert 'data-do="rerun"' not in r and 'data-do="make"' not in r and 'data-do="off"' not in r
     assert r.index("이슈 글 쓰는 중") < r.index('data-do="raw"')
     o = row(html, other)        # 정리하는 중에는 받아쓴 그대로 열 것이 없다
     assert "정리 중 · edge03 계정" in o and 'data-do="raw"' not in o and 'data-do="rerun"' not in o
@@ -682,7 +665,7 @@ def test_failed_issue_text_row_offers_both_ways(monkeypatch):
     sessions(monkeypatch)
     html = draw()
     r = row(html, rid)
-    assert 'class="th-m bad"' in r and "이슈 글을 못 썼다" in r and "쓰는 중" not in r
+    assert 'class="th-m bad"' in r and "이슈 글을 못 썼다 · 이슈는 아직 없다" in r and "쓰는 중" not in r
     assert f'action="/memos/{ONE}/rerun" method="post"' in r and 'data-do="rerun">다시 하기</button>' in r
     assert f'data-do="raw" data-mid="{ONE}">받아쓴 그대로 열기</button>' in r and "기다리지 않고" not in r
     o = row(html, other)
@@ -694,24 +677,24 @@ def test_failed_issue_text_row_offers_both_ways(monkeypatch):
     assert "이슈 글을 못 썼다" in r and 'data-do="rerun"' not in r and 'data-do="raw"' not in r
 
 
-def test_finished_issue_text_puts_button_at_row_end(monkeypatch):
+def test_finished_issue_text_offers_what_is_left(monkeypatch):
     rid = thought("생각")
     writing(rid, ONE, "첫째", "둘째", state="완료")
     sessions(monkeypatch, ONE2)
     two = uids(ONE)
-    button = f'<button type="button" class="th-lk" data-do="issue" data-ids="{",".join(two)}" data-mid="{ONE}">이슈로</button>'
+    button = f'<button type="button" class="th-lk" data-do="make" data-ids="{",".join(two)}">2건 살펴보고 만들기</button>'
     for html in (draw(), draw(view="todo", stay=rid)):
         r = row(html, rid)
-        assert button in r and r.count('data-do="issue"') == 1 and r.index(button) < r.index('class="rowmenu th-mn"')
-    assert rid not in rows(draw(view="todo"))                 # 정리된 것이다
+        assert button in r and r.count('data-do="make"') == 1 and "이슈 글 다 씀 · 이슈는 아직 없다" in r
+    assert rid in rows(draw(view="todo"))                     # 글만 있고 이슈가 없으니 남은 일이다
     conn = tracker.connect()
     try:
         went.add([went.row(*went.find(two[0]), "off")])
     finally:
         conn.close()
-    assert f'data-ids="{two[1]}" data-mid="{ONE}"' in row(draw(), rid)
+    assert f'data-ids="{two[1]}">살펴보고 만들기<' in row(draw(), rid)
     went.add([went.row(*went.find(two[1]), "off")])
-    assert 'data-do="issue"' not in row(draw(), rid)
+    assert 'data-do="make"' not in row(draw(), rid) and rid not in rows(draw(view="todo"))
 
 
 def test_only_the_latest_issue_text_gets_the_button(monkeypatch):
@@ -719,21 +702,21 @@ def test_only_the_latest_issue_text_gets_the_button(monkeypatch):
     writing(rid, ONE, "첫째", state="완료")
     writing(plain, ONE2, "둘째", state="완료", one=False)
     sessions(monkeypatch, "20261226-162000-cc")
-    assert 'data-do="issue"' in row(draw(), rid) and 'data-do="issue"' not in row(draw(), plain)      # 정리한 것은 행 끝에 안 선다
+    assert 'data-do="make"' in row(draw(), rid) and 'data-do="make"' not in row(draw(), plain)      # 정리한 것은 「정리한 것」에서 만든다
     writing(rid, "20261226-162000-cc")                        # 더 새것이 도는 중이다
-    assert 'data-do="issue"' not in row(draw(), rid)
+    assert "이슈 글 쓰는 중" in row(draw(), rid)
 
 
-def test_todo_row_offers_issue_in_menu_and_open_place(monkeypatch):
+def test_todo_row_offers_writing_in_menu_and_open_place(monkeypatch):
     rid = thought("생각")
     r = row(draw(), rid)
-    assert r.count('data-do="issue"') == 2 and "data-ids" not in r
+    assert r.count('data-do="make"') == 2 and "data-ids" not in r
     menu = r[r.index('class="rmenu"'):]
-    assert re.search(r'^class="rmenu"><button type="button" class="mi" data-do="issue">.*?add_task.*?이슈로</button>', menu)
-    assert '<button type="button" class="th-lk" data-do="issue">이슈로</button>' in r[:r.index('class="rmenu"')]
+    assert re.search(r'^class="rmenu"><button type="button" class="mi" data-do="make">.*?add_task.*?이슈 글 쓰기</button>', menu)
+    assert '<button type="button" class="th-lk" data-do="make">이슈 글 쓰기</button>' in r[:r.index('class="rmenu"')]
     sessions(monkeypatch, ONE)
     writing(rid)                                              # 쓰는 중에는 「일 아님」처럼 없다
-    assert 'data-do="issue"' not in row(draw(), rid)
+    assert 'data-do="make"' not in row(draw(), rid)
 
 
 def test_filed_while_running_leaves_todo_and_returns_when_issue_deleted(monkeypatch):
@@ -743,7 +726,7 @@ def test_filed_while_running_leaves_todo_and_returns_when_issue_deleted(monkeypa
     iid = filed(ONE)
     assert rid not in rows(draw(view="todo")) and chips(draw())[1] == "정리 안 한 것 0"
     r = row(draw(), rid)
-    assert "이슈 글 쓰는 중" in r and 'data-do="raw"' not in r and 'data-do="issue"' not in r and f"#{iid}" in r
+    assert "이슈 글 쓰는 중" in r and "이슈는 아직 없다" not in r and 'data-do="raw"' not in r and 'data-do="make"' not in r and f"#{iid}" in r
     sessions(monkeypatch)                                         # 진 것도 이슈가 됐으면 단추가 없다
     r = row(draw(), rid)
     assert "이슈 글을 못 썼다" in r and 'data-do="rerun"' not in r and 'data-do="raw"' not in r
@@ -760,9 +743,9 @@ def test_raw_filed_recording_leaves_todo(monkeypatch):
     finally:
         conn.close()
     went.add([went.row(new, memos.load_meta(new), went.of_memo(new)[0], "issue", issue=iid)])
-    assert rid not in rows(draw(view="todo")) and 'data-do="issue"' not in row(draw(), rid)
-    forget_issue(iid)                                         # 글은 「정리한 것」에 남고 행 끝에서 다시 담는다
-    assert f'data-mid="{new}"' in row(draw(), rid) and uids(new)[0] in draw(view="done")
+    assert rid not in rows(draw(view="todo")) and 'data-do="make"' not in row(draw(), rid)
+    forget_issue(iid)                                         # 글은 「정리한 것」에 남고 그 행에서 다시 만든다
+    assert f'data-ids="{uids(new)[0]}"' in row(draw(), rid) and uids(new)[0] in draw(view="done")
 
 
 def test_bar_has_five_buttons_with_one_filled():
@@ -771,20 +754,20 @@ def test_bar_has_five_buttons_with_one_filled():
     bar = html[html.index("data-th-bar"):]
     got = re.findall(r'<button type="button" class="(btn[^"]*)" data-do="(\w+)"[^>]*>([^<]*)</button>', bar)
     assert got.pop(0)[1:] == ("redo", "") and 'data-do="redo" hidden>' in bar     # 폰에서 행 하나를 보내다 졌을 때만 스크립트가 말을 채워 세운다
-    assert [(d, name) for _c, d, name in got] == [("stop", "그만"), ("wipe", "지우기"), ("offall", "일 아님"), ("go", "정리"), ("issueall", "이슈로")]
-    assert [d for c, d, _n in got if "ghost" not in c and "danger" not in c] == ["issueall"]
+    assert [(d, name) for _c, d, name in got] == [("stop", "그만"), ("wipe", "지우기"), ("offall", "일 아님"), ("go", "정리"), ("makeall", "이슈 글 쓰기")]
+    assert [d for c, d, _n in got if "ghost" not in c and "danger" not in c] == ["makeall"]
     assert bar.index("data-th-who") < bar.index("<span data-th-if hidden></span>")       # 읽는 이 이름 바로 앞. 계정을 몰라도 있다
     account("edge03", 73)
-    assert "<span data-th-if hidden></span><b>edge03</b> 계정이 읽는다" in draw(frag="1")
+    assert "<span data-th-if hidden></span><b>edge03</b> 계정이 글을 쓴다" in draw(frag="1")
 
 
 def test_root_carries_settings():
     thought("생각")
     root = draw(frag="1").split(">")[0]
-    assert 'data-text="write"' in root and 'data-open="row"' in root and "data-make" not in root
-    setting("thoughts.issue_text", "raw"), setting("thoughts.issue_open", "window")
+    assert 'data-text="write"' in root and 'data-open="window"' in root and "data-make" not in root
+    setting("thoughts.issue_text", "raw"), setting("thoughts.issue_open", "row")
     root = draw(view="done", frag="1").split(">")[0]
-    assert 'data-text="raw"' in root and 'data-open="window"' in root
+    assert 'data-text="raw"' in root and 'data-open="row"' in root
 
 
 def test_broken_ledger_keeps_recordings_tidyable():
@@ -795,16 +778,16 @@ def test_broken_ledger_keeps_recordings_tidyable():
     html = draw()
     r = row(html, rid)
     assert 'data-pick="1"' in r and 'name="pick"' in r and 'data-do="go"' in html and "data-broken" in html
-    assert 'data-do="issue"' not in r and 'data-do="off"' not in r
+    assert 'data-do="make"' not in r and 'data-do="off"' not in r
 
 
-def test_sets_reads_both_settings_over_one_connection(monkeypatch):
-    setting("thoughts.issue_text", "raw"), setting("thoughts.issue_open", "window")
+def test_sets_reads_every_setting_over_one_connection(monkeypatch):
+    setting("thoughts.issue_text", "raw"), setting("thoughts.issue_open", "row")
     calls, real = [], tracker.connect
     monkeypatch.setattr(tracker, "connect", lambda *a, **k: calls.append(1) or real(*a, **k))
-    assert tp._sets() == ' data-text="raw" data-open="window"' and len(calls) == 1
+    assert tp._sets() == ' data-text="raw" data-open="row" data-many="each"' and len(calls) == 1
     monkeypatch.setattr(tracker, "connect", lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("잠김")))
-    assert tp._sets() == ' data-text="write" data-open="row"'
+    assert tp._sets() == ' data-text="write" data-open="window" data-many="each"'
 
 
 def test_ready_is_measured_for_shown_rows_only(monkeypatch):
@@ -820,3 +803,112 @@ def test_ready_is_measured_for_shown_rows_only(monkeypatch):
     seen.clear()
     draw(view="done"), draw(view="issue")
     assert seen == []
+
+
+# ── 통화가 남긴 것(이슈 #20896) ─────────────────────────────────────────────
+
+
+TALK = [("me", "어, 이어폰만 끼고 <b>관제소</b>를 부리면 어떨까."), ("call", "담는 것은 말로 하고, 되돌릴 수 없는 것은 화면으로요."), ("me", "운전 중에는 초안까지만 하자.")]
+
+
+def called(key="c1", at="261226_180500", lines=TALK, **over):
+    """끝난 통화 하나의 rid."""
+    return ideacall.Door.keep({"key": key, "at": stamp(at) if isinstance(at, str) else at, "secs": 440, "device": "폰", "name": "아르고", "why": "user",
+                               "lines": [{"who": w, "text": t} for w, t in lines], **over})
+
+
+def test_a_call_is_a_row_like_a_recording():
+    """시각 옆에 통화와 길이, 글은 내 첫 말이다. 소리 자리에는 아무것도 없고 오간 말로 가는 길과 복사가 선다."""
+    rid = called(at="261226_140500")
+    html = row(draw(), rid)
+    assert "통화</span>" in html and "7분 20초" in html and 'data-kind="text"' in html and " data-call" in html
+    assert "이어폰만 끼고 &lt;b&gt;관제소&lt;/b&gt;를" in html and "초안까지만" not in re.search(r'<p class="th-tx">.*?</p>', html).group(0)
+    assert f'href="/thoughts/call/{rid}"' in html and "오간 말 보기" in html
+    assert "<audio" not in html and "소리가 없다" not in html and "글 복사" not in html and " 통화\"></summary>" in html
+    copied = re.search(r'data-copy="([^"]*)"', html).group(1)
+    assert copied.splitlines()[0].startswith("나: 어,") and copied.splitlines()[1].startswith("아르고: 담는") and "상대" not in html
+    for does in ("make", "off", "pick", "copy", "del", "drop"):
+        assert f'data-do="{does}"' in html, does
+
+
+def test_deleting_a_call_asks_about_the_talk_not_the_sound():
+    rid = called(at="261226_140500")
+    ask = re.search(r'data-ask="([^"]*)"', row(draw(), rid)).group(1)
+    assert "통화를 지울까요?" in ask and "오간 말을 지운다" in ask and "소리" not in ask and "녹음" not in ask
+
+
+def test_filter_finds_what_was_said_in_a_call():
+    rid, other = called(at="261226_140500"), thought("회의를 줄인다.", "261226_130000")
+    for q in ("초안까지만", "되돌릴", "통화", "통화 12/26"):
+        assert rows(draw(q=q)) == [rid], q
+    assert rows(draw(q="상대")) == [] and rows(draw(q="회의")) == [other]
+
+
+def test_a_call_counts_as_ready_in_the_day_box():
+    called(at="261226_140500")
+    ids = json.loads(re.search(r"data-ids='([^']*)'", draw()).group(1))
+    assert ids[0][3] == 3
+
+
+def test_memo_of_one_call_opens_the_call_page():
+    rid = called(at="261226_140500")
+    mid = memo(recs=[rid], units=[], calls=["아르고"], thoughts=[rid])
+    thoughts.add_memo(rid, mid, "edge03")
+    html = row(draw(), rid)
+    assert f'href="/thoughts/call/{rid}" data-memo="{mid}"' in html and "/memos/" not in html
+    both = memo(recs=[rid, "a" * 32], units=[], calls=["아르고"], thoughts=[rid])
+    thoughts.add_memo(rid, both, "edge03")
+    assert f'/memos/{both}" data-memo="{both}"' in row(draw(), rid)
+
+
+def test_the_dial_button_stands_only_where_an_idea_call_can_be_made(monkeypatch):
+    """목록의 거는 단추(이슈 #20896, 시안 5.5절) — 툴팁이 글쇠와 끝나면 누가 정리하는지를 말한다."""
+    thought("생각")
+    monkeypatch.setattr(ui, "idea_on", lambda: False)
+    assert "data-idea-call" not in draw()
+    monkeypatch.setattr(ui, "idea_on", lambda: True)
+    got = re.search(r'<button type="button" class="th-call" data-idea-call aria-label="아이디어 통화 걸기"([^>]*)>', draw())
+    assert got and re.search(r'title="아이디어 통화 걸기 — Shift\+C · 끝나면 [^"]*정리한다|title="아이디어 통화 걸기 — Shift\+C · 끝나면 남기기만', got[1])
+
+
+# ── 폰의 길게 누르기 ────────────────────────────────────────────────────────
+
+
+def test_옛_시트의_일이_모두_펼친_행이나_메뉴에_있다(monkeypatch):
+    """길게 누르기가 고르기가 되어 시트가 없다 — 시트에만 서는 일이 생기면 폰에서는 할 길이 없다."""
+    sessions(monkeypatch)
+    plain, both, lost, aside = (thought(t, f"261226_1{n}0000") for n, t in enumerate(("그냥", "메모와 이슈", "못 쓴 글", "일 아님")))
+    writing(both, ONE, "첫째", "둘째", "셋째", state="완료", one=False)
+    writing(lost, ONE2)
+    broke, getting = pending("261226_094800", "failed", why="empty"), pending("261226_150000", "receiving", n=1)
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "담은 것", size="S")
+    finally:
+        conn.close()
+    sent, off, left = uids(ONE)
+    went.add([went.row(*went.find(sent), "issue", issue=iid), went.row(*went.find(off), "off"), {"rid": aside, "act": "off"}])
+    html, done = draw(), draw(view="done")
+
+    def lacks(r, *acts):
+        return [a for a in acts if f'data-do="{a}"' not in r]
+
+    def unit(u):
+        return re.search(rf'<article class="[^"]*" id="{u}".*?</article>', done, re.S).group(0)
+
+    assert lacks(row(html, plain), "make", "pick", "copy", "off", "del") == []
+    r = row(html, both)
+    assert lacks(r, "pick", "copy", "del") == [] and f'href="/memos/{ONE}"' in r and f'class="th-is" href="/issues/{iid}"' in r
+    assert lacks(row(html, lost), "rerun", "raw", "pick", "copy", "del") == [] and f'href="/memos/{ONE2}"' in row(html, lost)
+    assert lacks(row(html, aside), "on", "pick", "copy", "del") == []
+    assert lacks(row(html, broke), "again", "pick", "del") == []
+    assert "다 받은 뒤에 지울 수 있다" in row(html, getting) and lacks(row(html, getting), "pick", "del") == ["pick", "del"]
+    assert lacks(unit(left), "make", "copy", "off") == [] and f'href="/memos/{ONE}">메모에서 보기</a>' in unit(left)
+    assert lacks(unit(off), "on", "copy") == []
+    assert lacks(unit(sent), "copy") == [] and f'class="th-is" href="/issues/{iid}"' in unit(sent)
+
+
+def test_길게_누르기는_시트를_짓지_않는다():
+    with open(os.path.join(os.path.dirname(tp.__file__), "web", "thoughts.js"), encoding="utf-8") as f:
+        js = f.read()
+    assert "lift:" in js and "sd-lines" not in js

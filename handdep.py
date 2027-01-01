@@ -17,6 +17,7 @@ import json
 import re
 import sys
 
+import coord
 import donefacts
 import teamrange
 import tracker
@@ -48,7 +49,10 @@ def direct(conn, iid):
     가운데 가장 최근, 없으면 가장 최근) → `[인계]` 글이 가리키는 번호(하나뿐일 때만) 차례다. 사람 몫으로 넘겼으면 없다.
 
     하나만 고르는 까닭: 둘을 함께 기다리면 먼저 착지한 쪽은 「미완 선행」으로 보류되고 나중 쪽의 닫힘은 머지 요청이 있어 지나쳐
-    아무도 깨우지 않을 수 있다. 옛 후속이 열린 채 남아 막는 일도 없다."""
+    아무도 깨우지 않을 수 있다. 옛 후속이 열린 채 남아 막는 일도 없다.
+
+    조각이 제 조정 이슈로 넘긴 인계도 없다(이슈 #20842, 재해석의 닫기). 조정 이슈는 조각이 다 닫혀야 닫혀, 형제 조각의 선행을 그리로
+    옮기면 서로 기다린다. 이슈 조정자가 새 조각을 만들어 `--to <새 조각>` 을 적으면 그때 옮긴다."""
     up = donefacts.promoted(conn).get(iid)
     if up:
         return up
@@ -57,6 +61,8 @@ def direct(conn, iid):
     if lines and donefacts.HUMAN_MARK in lines[-1]:
         return None
     marked = [int(n) for t in lines for n in _MARK.findall(t)]
+    if marked and marked[-1] == coord.parent_coord(conn, iid):
+        return None
     if marked:
         return marked[-1] if _takes(conn, iid, marked[-1], outside=True) else None
     moved = [n for t in lines if (m := _MOVED.match(t)) and _takes(conn, iid, n := int(m.group(1)))]

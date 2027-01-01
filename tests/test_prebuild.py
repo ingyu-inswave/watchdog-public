@@ -1176,10 +1176,12 @@ def test_wave_gap_follows_first_and_hurries_after_a_press():
     ("/api/app/seen", {}, False), ("/api/app/push", {}, False),                                  # 모바일 앱의 기록
     ("/api/app/files/beat", {}, False), ("/api/app/files/list", {}, False), ("/api/app/files/done", {}, False),     # 미리 짓는 화면에 안 선다
     ("/here/ask", {"X-Watchdog-Token": "t", "Sec-Fetch-Site": "same-origin"}, False),            # 답을 몇 분 흘린다
-    ("/secretary/7/seen", {}, False), ("/issues/7/talk/seen", {}, False), ("/search/open?x=1", {}, False), ("/keys/used", {}, False),
+    ("/secretary/7/seen", {}, False), ("/issues/7/talk/seen", {}, False), ("/issues/7/talk/pair-seen", {}, False), ("/search/open?x=1", {}, False), ("/keys/used", {}, False),
     ("/thoughts/seen", {}, False), ("/decisions/seen", {}, False), ("/secret/check?for=/issues/7/log", {}, False), ("/thoughts/tidy", {}, True),
     ("/issues/7/seen", {}, True),                                                                # 목록의 「봤음」 단추 — 행이 바뀐다
     ("/secretary/7/pass", {}, True),
+    ("/app/share/photo/" + "a" * 32 + "/3", {}, False), ("/api/app/photo/part", {}, False), ("/api/app/photo/new", {}, False),      # 사진 한 장, 조각
+    ("/app/share/photo/" + "a" * 32, {}, True), ("/api/app/photo/state", {}, True), ("/photos/" + "a" * 32 + "/move", {}, True),
 ])
 def test_human_press(path, headers, want):
     assert console._human_press(path, headers) is want

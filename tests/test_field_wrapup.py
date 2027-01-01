@@ -306,6 +306,21 @@ def test_gather_prints_keys_and_what_was_chosen(tmp_path, console, capsys):
                                     "done": False, "issue": 0, "field": 30, "chosen": "현장 마무리 #30 에서 정한다"}
 
 
+def test_gather_carries_the_photos_of_each_meeting(tmp_path, console, capsys):
+    _visit(tmp_path)
+    pics = [{"at": "2026-11-18T15:02:10", "path": "/p/1.jpg", "text": "조회 속도\n패치(?)", "n": 1},
+            {"at": "2026-11-18T15:03:00", "path": "/p/2.jpg", "text": "", "n": 2}]
+    console.answers[f"/meetings/{MID}/picks"] = (200, {"v": 1, "items": [], "photos": pics})
+    console.answers[f"/meetings/{MID2}/picks"] = (200, {"v": 1, "items": [], "photos": None})
+    assert fw.main(["gather", "7"]) == 0
+    out = capsys.readouterr().out
+    assert "    - 2026-11-18 15:02:10 · /p/1.jpg\n      조회 속도\n      패치(?)\n" in out and "/p/2.jpg\n      (아직 글이 없다)\n" in out
+    assert out.count("사진을 못 읽었다") == 1
+    assert fw.main(["gather", "7", "--json"]) == 0
+    meets = json.loads(capsys.readouterr().out)["meetings"]
+    assert meets[0]["photos"] == [{k: p[k] for k in ("at", "path", "text")} for p in pics] and meets[1]["photos"] is None
+
+
 def test_gather_says_once_when_the_console_is_away_and_keeps_the_rest(tmp_path, console, capsys, monkeypatch):
     _visit(tmp_path)
     calls = []

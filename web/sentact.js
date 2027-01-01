@@ -694,7 +694,7 @@
     function hold(ms){ clearTimeout(down); down = setTimeout(free, ms); }
     function free(){ clearTimeout(down); down = 0; var l = waiting; waiting = []; l.forEach(function(f){ f(); }); }
     function after(f){ if (down) waiting.push(f); else f(); }
-    function onOne(e){ return !!(e.target && e.target.closest && e.target.closest('[data-sa]')); }
+    function onOne(e){ return !!(e.target && e.target.closest && e.target.closest('[data-sa],.ln.turn button')); }      /* 통화의 말풍선 단추도 — 눌린 채 갈리면 누름이 사라진다(이슈 #20871) */
     root.addEventListener('pointerdown', function(e){ if (onOne(e)) hold(3000); }, true);
     document.addEventListener('pointerup', function(){ if (down) hold(400); }, true);
     function cancel(){ if (down) hold(0); }
@@ -718,7 +718,7 @@
       e.preventDefault();
       if (turned && k === 'more') return;              /* 누르려던 그림이 막 점 셋으로 바뀌었다(그새 옮겼거나 답했다) */
       hot = {at: Date.now(), x: e.clientX, y: e.clientY, key: e.detail ? '' : lastKey || 'Enter', id: id, more: one && k === 'more'};
-      if (!one) { choose(k, row, b); return; }
+      if (!one || k === 'resend') { choose(k, row, b); return; }      /* 「다시 보내기」가 그림 자리에 서는 것은 통화에서 맡긴 글뿐이다 */
       if (k === 'more') { if (open && open.id === id) shut(true); else show(row, !e.detail); return; }
       shut(false);
       if (!mid) { if (api.pend(row.getAttribute('data-p'), k)) gave(); return; }
@@ -793,6 +793,8 @@
       Object.keys(o).forEach(function(mid){ if (o[mid].by === ME) drop(mid, o[mid].at); });
     });
     S.undo = function(mid){ return undo(mid, 1); };      /* 올리는 중에 누른 취소 — 다 올라가 행이 선 뒤 `web/sessionchat.js` 가 부른다 */
+    /* 통화의 말풍선(`web/talkcall.js`)이 부른다 — 이 글 멈춤(`late` 면 막 멈춤으로 바뀐 취소를 누른 것이다), 다시 쓰기, 다시 보내기 */
+    S.stop = function(mid, late){ return undo(mid, late ? 2 : 0); }; S.again = take; S.shut = shut;
     S.after = after; S.held = function(){ return !!down; };
     S.turn = turn; S.chase = chase;
     S.gave = gave; S.sync = sync; S.bad = bad; S.say = say; S.pick = pickOpen;

@@ -1010,7 +1010,8 @@ _SRC_MID_BLOCK = (
     '\n## 사람 글 번호\n'
     '- 사람 글 때문에 `issue-new`·`issue-followup` 을 부르면 그 글 머리 「[관제소 이슈 #… 대화 c…… · 사용자가 보냄 · …]」의 '
     '대화 번호를 `--src-mid <대화 번호>` 로 붙인다 — 안 붙이면 그 이슈는 사람이 바란 일이 아니라 세션이 연 이슈로 갈린다.\n'
-    '- 사람 글과 글로 적은 결정 답은 받은 턴에 `issue-said` 로 처리를 남긴다. 다른 이슈로 넘김, 일부만, 미룸, 안 함이면 까닭을 적는다.\n')
+    '- 사람 글과 글로 적은 결정 답은 받은 턴에 `issue-said` 로 처리를 남긴다. 다른 이슈로 넘김, 일부만, 미룸, 안 함이면 까닭을 적는다.\n'
+    '- 사람이 물은 것의 답은 그 턴의 끝 글 첫 문단에 적는다. 백그라운드 작업을 걸고 턴을 끝낼 때도 답을 먼저 적는다.\n')
 
 
 def _frag_no_continue(iid, cid, bin_=None):
@@ -5355,7 +5356,7 @@ def _bound_assignee(conn, sid):
     return who.pop() if len(who) == 1 else tracker.console_login(conn)
 
 
-def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None, dedup=True):
+def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None, dedup=True, source=""):
     """`handle_create` 의 담기 알맹이 → (iid, 거절 사유, 귀띔). 사유가 있으면 아무것도 안 만들었다(iid None).
 
     다듬어 담기(`refine`)의 재해석 발사는 여기서 하지 않는다 — 부르는 쪽 몫이다. 새 이슈 판의 한 번 길
@@ -5364,7 +5365,9 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None, dedup=T
     `src_detail` 은 화면 폼이 심는 출처 글(`web`) — CLI 가 헤더로 심은 `cli` 는 덮지 않는다. `repo` 는 저장소를 정해 주는
     화면이 준 키다(이슈 #20028, 빈 글은 「어느 저장소도 아니다」) — 주면 폼의 태그가 빈 글이어도 등록 기본 태그로 안 돌아가고, 제목이 같아도
     저장소가 다른 이슈는 다른 일이라 10초 가드가 안 잡는다. None 이면 그런 화면이 아니다. `dedup` 이 거짓이면 10초 가드를 안 쓴다 —
-    정리한 글에서 만드는 창(이슈 #20856)은 고른 주제가 다르면 제목이 같아도 다른 이슈이고, 두 번 누름은 제 열쇠로 막는다."""
+    정리한 글에서 만드는 창(이슈 #20856)은 고른 주제가 다르면 제목이 같아도 다른 이슈이고, 두 번 누름은 제 열쇠로 막는다.
+    `source` 는 이슈와 한 거래로 적는 열쇠다(이슈 #20897) — 같은 열쇠의 이슈가 이미 있으면 만들지 않고 그 이슈의 지금 번호를 준다. 만든 직후
+    콘솔이 죽어 부른 쪽이 번호를 못 적었어도 다시 부르면 앞의 이슈를 찾는다."""
     # API 구동기의 상자가 보낸 등록(이슈 #20643) — 띄우지 않는 새 이슈 하나만 만든다. 다른 요청은 `box` 가 거짓이라 그대로다
     box = bool(driver.pins())
     box_from = None
@@ -5405,6 +5408,11 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None, dedup=T
         return None, why, "프로젝트 키를 확인해라"
     if box and (why := disposition.box_team_why(conn, box_sid, tags)):
         return None, why, ""
+    def by_source():
+        had = tracker.row_by_source_any_kind(conn, source)
+        return tracker.forward_sealed(conn, had["id"]) if had else None
+    if source and (had := by_source()):
+        return had, "", ""
     iid = tracker.recent_by_title(conn, _f(form, "title")) if dedup else None
     if iid is not None and repo is not None and repos.issue_tag_repo(conn, iid) != repo:
         iid = None
@@ -5431,7 +5439,9 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None, dedup=T
                              recipient=_f(form, "recipient").strip(), projects=pids,
                              assignee=(_bound_assignee(conn, sid) if parent is None and sid
                                        and (kind, detail) == ("cli", "issue-new") else None),
-                             src_mid=tracker.src_mid_now())    # 짝 기록(이슈 #20161 판 2)
+                             source=source, src_mid=tracker.src_mid_now())    # 짝 기록(이슈 #20161 판 2)
+        if not iid and source:      # 위에서 찾은 뒤 다른 프로세스가 먼저 만들었다
+            iid = by_source()
         if box and iid:
             disposition.box_record(conn, box_from, iid, _f(form, "title"), box_sid)
     elif to_claude:
@@ -7430,6 +7440,10 @@ REINTERPRET_GUARD_SEC = 600
 REDO_WHY = "재해석 재등록"       # 재해석 세션이 원 이슈를 닫을 때의 리포트 생략 사유 — `handle_close_api` 가 이 글로 그 닫기를 알아본다
 # 재해석·판 짜기 세션이 채우는 자리 — 허용 규칙에서만 `*` 가 된다
 ONCE_HOLES = ("<새 제목>", "<NEW>", "<배경 / 할 일 / 합격선>")
+# 재해석 세션은 이슈에 안 묶여 닫기가 「정리 예약은 걸지 않는다」를 찍는다 — 정상인데 마지막 말에 경고처럼 옮겨 적었다(이슈 #20842)
+REDO_CLOSE_NOTE = """   It prints that this session is not recorded on the issue and that no
+   cleanup is scheduled. That is normal for a one-shot session: leave it out
+   of your final message."""
 # 두 세션은 `claude -p` 라 물을 사람이 없다. 새로 깐 관제소에서는 여기 적힌 것만 열린다(이슈 #20771)
 ONCE_ONLY = """Nobody can approve a permission prompt in this session. Run each command
 below as its own Bash call, exactly as written except for the <…> parts: no
@@ -7438,20 +7452,28 @@ different spelling is denied."""
 
 
 def _once_file(iid, tag):
-    """두 세션이 본문을 적을 임시 파일. 세션마다 새 이름이라 허용 규칙이 그 파일 하나만 연다."""
-    return f"/tmp/watchdog-i{int(iid)}{tag}-{uuid.uuid4().hex[:12]}.md"
+    """두 세션이 본문을 적을 임시 파일. 세션마다 새 폴더라 그 폴더에 가둔다(`_once_shut`). 폴더는 띄우는 기계의 wrapper 가 만든다."""
+    return f"/tmp/watchdog-i{int(iid)}{tag}-{uuid.uuid4().hex[:12]}/body.md"
+
+
+def _once_shut(row, tmp, model, files=()):
+    """두 세션을 가둘 폴더(이슈 #20882) — 그 임시 폴더에서 떠서 저장소도 안 읽힌다. 첨부가 있으면 다른 PC 에 놓인 첨부 폴더도 읽기로 연다."""
+    return dispatch.shut_for(model, os.path.dirname(tmp), *([f"{{wd_home}}/files/{int(row['id'])}"] if files else ()))
 
 
 def _redo_cmds(row, tmp):
-    """재해석 세션이 부를 명령 `(대체, 닫기, 알림)` — 발사문과 허용 규칙이 함께 읽는다."""
+    """재해석 세션이 부를 명령 `(대체, 닫기, 알림)` — 발사문과 허용 규칙이 함께 읽는다.
+
+    닫기에 `--keep-session` 을 달지 않는다 — once 세션은 `issue_session` 에 없어 닫기가 어차피 멈추지 않고, 달면 409 경고만 난다(이슈
+    #20842). 조각은 받은 이슈로 조정 이슈를 적는다(`--to`) — 빠지면 목록이 「받은 이슈 모름」으로 세운다."""
     bin_, iid, cid = "{wd_bin}", row["id"], _fragment_of(row)
     if cid:
         return (f'{bin_}/issue-log {cid} "[조각 #{iid} 발견] <새 제목> — <배경 / 할 일 / 합격선>"',
-                f'{bin_}/issue-close {iid} "재해석 재등록 → 조정 #{cid} 발견" --keep-session --no-report "{REDO_WHY}" --end 인계',
-                prompt_pieces.notify_cmd(f"재해석 발견 등록: #{iid} → 조정 #{cid}", url=f"{OPS_SVC_BASE}/issues/{cid}"))
+                f'{bin_}/issue-close {iid} "재해석 재등록 → 조정 #{cid} 발견" --no-report "{REDO_WHY}" --end 인계 --to {cid}',
+                prompt_pieces.plain_notify(f"재해석 발견 등록: #{iid} → 조정 #{cid}", url=f"{OPS_SVC_BASE}/issues/{cid}"))
     return (f'{bin_}/issue-followup {iid} "<새 제목>" --body-file {tmp} --no-launch --replace "재해석 재등록 — 원 이슈를 닫고 새 번호로 갈아탄다"',
-            f'{bin_}/issue-close {iid} "재해석 재등록 → #<NEW>" --keep-session --no-report "{REDO_WHY}" --end 인계',
-            prompt_pieces.notify_cmd(f"재해석 등록: #{iid} → #<NEW>", url=f"{OPS_SVC_BASE}/issues/<NEW>"))
+            f'{bin_}/issue-close {iid} "재해석 재등록 → #<NEW>" --no-report "{REDO_WHY}" --end 인계',
+            prompt_pieces.plain_notify(f"재해석 등록: #{iid} → #<NEW>", url=f"{OPS_SVC_BASE}/issues/<NEW>"))
 
 
 def _file_rules(tmp):
@@ -7534,6 +7556,7 @@ Steps:
    substituting.
 3. Close the original (--end 인계: this work moved to the coordinator as a finding):
    {close}
+{REDO_CLOSE_NOTE}
 4. Notify:
    {told}'''
     return head + f'''2. Write the new body to {tmp} with the
@@ -7550,6 +7573,7 @@ Steps:
    substituting. The first output line is `followup #<NEW> — <url>` — read <NEW> from it.
 3. Close the original (--end 인계: this work moved to the new issue, issue #703):
    {close}
+{REDO_CLOSE_NOTE}
 4. Notify:
    {told}'''
 
@@ -7608,7 +7632,8 @@ def _launch_reinterpret(conn, row):
         tmp = _once_file(iid, "re")
         res = dispatch.run_claude(
             reinterpret_prompt(row, tmp), f"i{iid}re{int(time.time())}",
-            cwd=cwd, once=True, issue_id=iid, allow=reinterpret_allow(conn, row, tmp), **opts)
+            cwd=cwd, once=True, issue_id=iid, allow=reinterpret_allow(conn, row, tmp),
+            shut=_once_shut(row, tmp, opts["model"], tracker.files_for(conn, iid)), **opts)
         _name, rc, out = res
     except errand.Unsure as e:
         return _once_unsure(conn, iid, "[재해석]", "재해석", e)
@@ -7744,7 +7769,8 @@ def _launch_milestone(conn, row):
         tmp = _once_file(iid, "ms")
         res = dispatch.run_claude(
             milestone_prompt(row, tmp), f"i{iid}ms{int(time.time())}",
-            cwd=cwd, once=True, issue_id=iid, allow=milestone_allow(row, tmp), **opts)
+            cwd=cwd, once=True, issue_id=iid, allow=milestone_allow(row, tmp),
+            shut=_once_shut(row, tmp, opts["model"]), **opts)
         _name, rc, out = res
     except errand.Unsure as e:
         return _once_unsure(conn, iid, "[이정표 발사]", "판 짜기", e)
@@ -13487,12 +13513,13 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
 class NewLaunch(NamedTuple):
     """`launch_new` 의 답 — `launched` 떴나, `loc` 은 사람이 갈 자리(떴으면 대화 면
     `/issues/<N>/talk`, 아니면 그 이슈 머리 줄 — `look=` 을 싣는다), `why` 는 띄우지 않은 까닭 한 줄, `bg` 는 뜬 세션 id8. `waiting` 이면 실패가 아니라 API 자리를
-    기다린다(`_wait_slot`)."""
+    기다린다(`_wait_slot`). `unsure` 면 안 떴다고 못박을 수 없다 — 부른 쪽이 그 이슈를 대기열에 되돌리면 둘이 뜬다(이슈 #20897)."""
     launched: bool
     loc: str
     why: str = ""
     bg: str = ""
     waiting: bool = False
+    unsure: bool = False
 
 
 def _round_at(iid, bg):
@@ -13567,7 +13594,8 @@ def launch_new(conn, iid, *, back="/issues", mode=None):
     if res is not None and res.kind == "ok":
         return NewLaunch(True, talk_loc(iid), "", res.bg)
     if res is not None:
-        return NewLaunch(False, loc, res.reason or "띄우지 못했다", waiting=res.kind == "queued")
+        return NewLaunch(False, loc, res.reason or "띄우지 못했다", waiting=res.kind == "queued",
+                         unsure=bool(res.maybe or res.unsure or res.bg))
     look = (urllib.parse.parse_qs(urllib.parse.urlsplit(loc).query).get("look") or [""])[0]
     return NewLaunch(False, loc, _look_why(look))
 

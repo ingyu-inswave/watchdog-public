@@ -293,3 +293,10 @@ def test_console_firebase_key_is_a_secret_whatever_its_name(tmp_path, monkeypatc
     monkeypatch.setattr(config, "FIREBASE_KEY", str(key))
     assert fileview.is_secret(os.path.realpath(key), None)
     assert not fileview.is_secret(str(tmp_path / "somewhere" / "other.json"), None)
+
+
+def test_terminal_device_keys_are_secrets(tmp_path):
+    """터미널을 허락한 기기의 열쇠(이슈 #20898)는 어느 자리에서나, 곁에 옮겨 둔 깨진 파일도 비밀이다."""
+    for name in ("term-devices.json", "term-devices.json.bad-1800000000"):
+        assert fileview.is_secret(str(tmp_path / "deep" / name), None), name
+    assert not fileview.is_secret(str(tmp_path / "deep" / "term-devices.md"), None)

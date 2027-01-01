@@ -121,6 +121,22 @@ def test_the_console_writes_what_goes(conn):
     assert "지우지 않는다" in decisions._reason_line(m, d["title"]) and decision_panel._fix_mark(m)
 
 
+@pytest.mark.parametrize("calls, title, goes, see, line", [
+    ((2,), "이 녹음과 통화를 지워도 될까", "녹음의 글과 소리, 통화의 오간 말을", "지울 녹음 1건과 통화 1건", "지울 것 2건: 12/29 14:32, 15:01(통화)"),
+    ((1, 2), "이 통화를 지워도 될까", "통화의 오간 말을", "지울 통화 2건", "지울 것 2건: 12/29 14:32(통화), 15:01(통화)")])
+def test_a_card_with_calls_says_so(conn, monkeypatch, calls, title, goes, see, line):
+    """통화에는 소리가 없다 — 「녹음의 글과 소리」라고 하면 무엇이 지워지는지 잘못 안다."""
+    monkeypatch.setattr(Door, "cards", classmethod(lambda cls, ids: [{"id": i, "at": cls.rows[i], "getting": False, **({"call": True} if i in map(rid, calls) else {})} for i in ids]))
+    iid = new_issue(conn, "옮기기")
+    did = _ask(conn, iid, 1, 2)
+    d = tracker.get_decision(conn, did)
+    m = decisions.decision_model(d)
+    assert d["title"] == f"{TAG} {title}" and m["see"][0][0] == see and decisions.bg_lines(m["pre"])[0] == line
+    assert tracker.decision_options(d) == [f"승인한다 — 「지울 것」에 적힌 {goes} 모두 지운다. 되돌릴 수 없다. 일부만이면 고칠 곳을 적는다", tracker.APPROVE_FIX_THOUGHTS]
+    _answer(did, opt="1")
+    assert [r[4] for r in _oks(conn)] == [did]
+
+
 def test_refused_cards_leave_nothing(conn, monkeypatch):
     iid = new_issue(conn, "옮기기")
     for ids, code, word in (("", 400, "--ids"), (" , ,", 400, "--ids"), ("a", 400, "녹음 id 가 아니다: a"), (rid(1).upper() + "Z", 400, "녹음 id"),

@@ -1714,3 +1714,20 @@ def test_shells_floor_follows_dropped_changes():
     assert "if(heard.length>HEARD_MAX)floor=heard.shift().seq;" in _fn_src(str(ui.DESK_JS), "function share(")
     for js, line in ((str(ui.STAGE_JS), "ffloor=+fseq||0;"), (str(ui.DESK_JS), "floor=+seq||0;")):
         assert line in js, line
+
+
+def test_moving_slots_are_their_own_layer_until_they_rest():
+    """밀려 들어오는 칸과 그 밑의 칸은 움직이는 동안만 따로 한 층이다(이슈 #20861) — 없으면 화면 밖에서 시작한 칸의 작은 글자가 선 뒤에도 안 그려지고
+    (메모 화면의 ＋ 가 빈 네모), 안 걷으면 쌓인 칸마다 층이 남는다. 진짜 그림은 `tests/live/thoughts.mjs --only plus` 가 센다."""
+    got = _run(r"""
+var T={recede:0.25, dim:0.3}, r=[];
+function mover(el){ return {set:function(v){ el.style.transform=v; }}; }
+function el(){ return {inert:false, style:{setProperty:function(){}, removeProperty:function(){}}, classList:{add:function(){}, remove:function(){}}, setAttribute:function(){}}; }
+""" + _fn("place") + "".join(_fn(n).split("\n")[0] + "\n" for n in ("unset", "off")) + r"""
+var a=el(), b=el();
+place(a, b, 390, 390); r.push(a.style.willChange, b.style.willChange);
+unset(a); off(b); r.push(a.style.willChange, b.style.willChange);
+place(a, null, 0, 390); r.push(a.style.willChange); place(null, b, 0, 390); r.push(b.style.willChange);
+out(r);
+""")
+    assert got == ["transform", "transform", "", "", "transform", "transform"]

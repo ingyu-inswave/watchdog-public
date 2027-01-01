@@ -542,6 +542,8 @@ def search_all(q, limit=MAX_PER_KIND, *, code=True):
             if h.kind == textindex.KIND_REPORT and _report_pair(h) not in alive:
                 continue
             row = _console_row(h, words)
+            # 색인의 원문을 되짚는 키와 이슈의 상태 낱말 — 통화의 찾기(`call_find`)가 발췌를 원문째 거른다(이슈 #20896)
+            row["doc"], row["state"] = h.key, words.get(h.key, "")
             if row["kind"] in out and len(out[row["kind"]]) < limit:
                 out[row["kind"]].append(row)
     if not code:

@@ -318,7 +318,7 @@ def _chat_to(iid):
 
 
 def test_reply_without_url_opens_the_talk_screen(monkeypatch, tmp_path):
-    """주소 없이 낸 답은 대화 화면을 연다(판단 23) — 사내·접두·사외 주소 모두. 다른 발송처가 받는 주소는 이슈 화면 그대로다."""
+    """주소 없이 낸 답은 대화 화면에서 그 글의 답을 연다(판단 23, 이슈 #20883) — 사내·접두·사외 주소 모두. 다른 발송처도 같은 주소를 받는다."""
     import config
     _chat_to(7)
     out = "https://out.example/watchdog/c/alice"
@@ -334,8 +334,8 @@ def test_reply_without_url_opens_the_talk_screen(monkeypatch, tmp_path):
             conn.execute("DELETE FROM notification")         # 몰림에 안 걸리게
             conn.commit()
             conn.close()
-            assert n["tag"] == "wd.talk.7" and n["url"] == want + "/issues/7/talk"
-            assert other["url"] == want + "/issues/7"
+            assert n["tag"] == "wd.talk.7" and n["url"] == want + "/issues/7/talk#a-m"
+            assert other["url"] == n["url"]
 
 
 def test_reply_keeps_the_url_the_caller_gave(monkeypatch, tmp_path):

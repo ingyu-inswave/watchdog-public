@@ -143,11 +143,13 @@ def of_send(conn, iid, sid, *, agents, registry=None):
     return need(conn, iid, tracker.get(conn, iid), th, threads=ths, registry=rows)
 
 
-def send(conn, iid, nd, *, text, ok_imgs, ok_files, old, now, reuse=(), resend_of=None, once="", spawn=None):
+def send(conn, iid, nd, *, text, ok_imgs, ok_files, old, now, reuse=(), resend_of=None, once="", spawn=None, mid=""):
     """글을 받아 두고 새 회차를 띄우는 일을 건다 → (코드, 응답). 못 띄울 까닭이 있으면 아무것도 쓰지 않고 409 로 그 까닭을 말한다. 뜨는 데 수십 초가
     걸려 곧바로 답하고, 뒤는 대화 화면의 지금 줄(「n회차 뜨는 중」, 실패면 까닭과 「다시 띄우기」)이 말한다."""
+    mid = mid or sessionchat.new_mid()
+
     def park():
-        return forcerelay.park_send(conn, iid, sessionchat.new_mid(), text, ok_imgs, ok_files, old, now, reuse, resend_of=resend_of, once=once)
+        return forcerelay.park_send(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse, resend_of=resend_of, once=once)
     if nd.shut:
         return 409, {"error": nd.shut, "code": "round"}
     if issues.launching(iid):
@@ -157,7 +159,6 @@ def send(conn, iid, nd, *, text, ok_imgs, ok_files, old, now, reuse=(), resend_o
         return park()                      # 앞서 보낸 글이 그새 새 회차를 띄우고 있다
     if not v.ok:
         return 409, {"error": f"새 회차를 띄우지 못한다 — {v.reason}", "code": "round"}
-    mid = sessionchat.new_mid()
     try:
         fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse, say=False)[0]
     except sessionchat._SAVE_ERRORS as e:

@@ -307,8 +307,15 @@
     take(s.closest('[data-panel], .sd-body'), s, 0);
   });
 
+  /* 사람이 판에서 이슈를 본 것은 그 이슈를 연 것이다(이슈 #20898 — `web/termopen.js` 가 「마지막에 연 PC」를 걷는다). `load` 안에서 부르지 않는다:
+     30초 갱신과 새로고침 뒤의 되살리기도 `load` 를 지난다 */
+  function looked(r){
+    var id = iidOf(r);
+    if (id && window.wdTermOpen) window.wdTermOpen.moved(/*app*/'/issues/' + id);      /* 접두는 `moved` 가 화면을 견줄 때 붙인다 */
+  }
+
   /* 키 층(keys.js)이 여닫는 손잡이. open 은 폰 판정이면 false, key 는 판을 부른 행의 열쇠 */
-  window._wfPanel = {open: function(r, then){ return load(r, then); }, close: close, isOpen: function(){ return !!cur; },
+  window._wfPanel = {open: function(r, then){ var ok = load(r, then); if (ok) looked(r); return ok; }, close: close, isOpen: function(){ return !!cur; },
                      key: function(){ return cur; }};
   function focusIn(el){
     if (!el) return false;
@@ -351,7 +358,11 @@
     var r = cur && !byPtr && !own(e.target) ? rowOf(e.target) : null;      /* 메모 글 칸에 들어간 포커스는 판을 옮기지 않는다 */
     if (!r) return;
     clearTimeout(ft);
-    ft = setTimeout(function(){ if (r.isConnected && cur) load(r); }, 80);
+    ft = setTimeout(function(){
+      if (!r.isConnected || !cur) return;
+      var was = cur;
+      if (load(r) && cur !== was) looked(r);      /* 같은 행의 포커스는 창으로 돌아온 것일 수 있다 */
+    }, 80);
   });
 
   /* 누름 막기(판단 33 → 이슈 #20255) — 목록을 간 뒤 400ms 와 들어가는 누름 뒤 400ms 는 목록의 누름을 먹는다. 막 바뀐 차례의 다른 이슈가
@@ -422,7 +433,7 @@
         close(false); solid();
         entering();
         h.a.click();
-      } else { load(h.r); toRow(h.r); through(e); }
+      } else { if (load(h.r)) looked(h.r); toRow(h.r); through(e); }
     } else if (t && cur && pane().contains(t.closest('[data-wf-close]'))) close(true);
     else if (t && e.detail > 0 && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey
              && inList(t.closest('a[data-nav-main][href]'))) entering();

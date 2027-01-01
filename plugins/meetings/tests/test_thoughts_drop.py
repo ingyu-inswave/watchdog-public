@@ -119,6 +119,17 @@ def test_yes_deletes_exactly_the_card_once(web, conn, capsys):
     assert rc == 1 and "이미 썼거나" in err and "--approve thoughts" in err and logs(conn, iid).count(line) == 1
 
 
+def test_calls_are_counted_as_calls(web, conn, capsys):
+    a = made(1)
+    talk = thoughts.make_call("c" * 32, {"at": 1798700000, "secs": 60, "device": "폰", "name": "", "why": "user"}, f"나: {SECRET}")
+    iid = new_issue(conn, "옮기기")
+    d = ask(web, conn, iid, a, talk)
+    assert "(통화)" in d["body"] and "통화를 지워도" in d["title"]
+    answer(web, d, 1)
+    addr = f"{iid}.{d['seq']}"
+    assert delete(capsys, addr) == (0, f"{TAG} 결정 {addr} 사람이 승인해 녹음 1건과 통화 1건을 지웠다", "") and there(a, talk) == [False, False]
+
+
 def test_nothing_goes_without_a_standing_yes(web, conn, capsys):
     a = made(1)
     iid, other = new_issue(conn, "옮기기"), new_issue(conn, "딴 일")

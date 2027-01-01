@@ -38,6 +38,8 @@ _FIXED = (
     (re.compile(r"/issues/stuck"), "/issues", "stuck"),
     (re.compile(r"/secret/\d+"), "/decisions", "secret"),
     (re.compile(r"/proof-ask/\d+"), "/decisions", "proof"),
+    (re.compile(r"/photos/[0-9a-f]{32}"), "/meetings", "photo"),      # 사진 메모(이슈 #20792)와 음성 메모 — 회의록 목록에 함께 서는데 주소가 그 아래가 아니다
+    (re.compile(r"/memos/[^/]+"), "/meetings", "memo"),
 )
 _NAMES = {"stuck": "막힌 이슈"}          # 꼴 → 이 화면의 이름(이슈 #20795). 없으면 부르는 쪽이 화면 제목을 쓴다
 _HOME = "/issues"
@@ -137,7 +139,7 @@ _APART_JS = (r"^/code/[^/]+/[^/]+/preview/", r"^/issues/\d+/report/\d+/a/", r"^/
 # 단계는 있지만 화면이 아닌 응답(이슈 #20682) — 그림·음성·파일 원본과 내려받기, 평문 로그, 미리보기, 문서에 딸린 자산. 폰 껍데기가 새 창 링크를 앱 안
 # 단계로 열지 가를 때 뺀다(`web/stage.js` `inApp`). 바이트를 내는 갈래를 새로 만들면 여기에 더한다(그물 `tests/test_stages.py`).
 _RAW_JS = (r"^/issues/\d+/file/.", r"^/issues/\d+/talk/img$", r"^/projects/[^/]+/file/.", r"^/merge/\d+/log$",
-           r"^/code/[^/]+/[^/]+/(?:raw|preview)/.", r"^/live/[^/]+/raw/.", r"^/meetings/[^/]+/clip/.",
+           r"^/code/[^/]+/[^/]+/(?:raw|preview)/.", r"^/live/[^/]+/raw/.", r"^/meetings/[^/]+/clip/.", r"^/photos/[^/]+/\d+s?\.jpg$",
            r"^/docs/.+\.(?!html?$|md$)[A-Za-z0-9]+$")
 
 

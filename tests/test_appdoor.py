@@ -31,6 +31,7 @@ def _clean(monkeypatch):
     applink._CODES.clear()
     monkeypatch.setattr(applink.notify, "enabled_sinks", lambda env=None: [])
     monkeypatch.setattr(teamapi, "url", lambda: "")
+    monkeypatch.delitem(plugin_registry.PROVIDERS, "app_photo", raising=False)     # 상태 보고의 `photo` 칸
     yield
     applink._CODES.clear()
 
@@ -50,9 +51,9 @@ def _call(conn, path, data=None, token=None, body=None):
 
 
 def _answer(got):
-    """등록 답에서 결정 수 두 칸을 확인하고 뗀다(결정 없는 DB)."""
+    """등록 답에서 결정 수 두 칸(결정 없는 DB)과 사진 칸(제공자 없음)을 확인하고 뗀다."""
     code, obj = got
-    assert obj.pop("dec") == 0 and obj.pop("dec_at") > 0
+    assert obj.pop("dec") == 0 and obj.pop("dec_at") > 0 and obj.pop("photo") is False
     return code, obj
 
 
@@ -438,7 +439,7 @@ def test_link_and_push_answers_carry_vapid(conn, tok, monkeypatch):
     """공개 키 칸은 켰을 때만 답에 실린다(키를 못 읽으면 빈 글) — 끈 관제소의 답은 지금과 글자까지 같다."""
     def push(data):
         code, obj = _call(conn, "/api/app/push", data, token=tok)
-        return code, {k: v for k, v in obj.items() if k not in ("dec", "dec_at")}
+        return code, {k: v for k, v in obj.items() if k not in ("dec", "dec_at", "photo")}
     monkeypatch.setattr(applink, "WP_SENDER", _WpKey("PUB"))
     assert push({"addr": "wp:a", "renew": True}) == (200, {"own": False}) and "vapid" not in _link(conn)[1]
     assert _routes(conn) == ("", "", "", "")
@@ -911,7 +912,7 @@ def test_push_answer_carries_the_open_decision_count(conn, tok):
     _decision(conn, iid)
     before = time.time_ns() // 1_000_000
     code, obj = _call(conn, "/api/app/push", {}, token=tok)
-    assert code == 200 and set(obj) == {"own", "dec", "dec_at"} and obj["dec"] == 1
+    assert code == 200 and set(obj) == {"own", "photo", "dec", "dec_at"} and obj["dec"] == 1
     assert before <= obj["dec_at"] <= time.time_ns() // 1_000_000
 
 
@@ -920,7 +921,7 @@ def test_push_answers_without_the_count_when_counting_fails(conn, tok, monkeypat
         raise RuntimeError("x")
 
     monkeypatch.setattr(menucount, "decision_count", boom)
-    assert _call(conn, "/api/app/push", {}, token=tok) == (200, {"own": False})
+    assert _call(conn, "/api/app/push", {}, token=tok) == (200, {"own": False, "photo": False})
 
 
 # ── 알림에서 바로 답하기(이슈 #20790) ──────────────────────────────────────────
@@ -981,3 +982,70 @@ def test_answer_failure_keeps_the_text_out_of_stderr(conn, tok, monkeypatch, cap
 
     monkeypatch.setattr(phoneanswer, "hold", lambda *a, **k: (_ for _ in ()).throw(tracker.sqlite3.OperationalError("database is locked")))
     assert _call(conn, "/api/app/answer", {}, token=tok)[0] == 503
+
+
+# ── 사진 끝(이슈 #20792) ─────────────────────────────────────────────────────
+
+PHOTO_ENDS = ("new", "part", "state", "drop")
+
+
+@pytest.fixture
+def photo(monkeypatch):
+    fake = _Rec()
+    monkeypatch.setitem(plugin_registry.PROVIDERS, "app_photo", fake)
+    return fake
+
+
+def test_photo_ends_need_token(conn, photo):
+    for end in PHOTO_ENDS:
+        assert _call(conn, f"/api/app/photo/{end}", {})[0] == 401, end
+        assert _call(conn, f"/api/app/photo/{end}", {}, token="wdp_nope")[0] == 401, end
+    assert photo.calls == []
+
+
+def test_photo_calls_provider_with_json_bytes_and_query(conn, tok, photo):
+    for end in ("new", "state", "drop"):
+        assert _call(conn, f"/api/app/photo/{end}", {"a": end}, token=tok) == (200, {"ok": end})
+    raw = b"\xff\xd8\x00"
+    assert appdoor.handle(conn, "/api/app/photo/part", {TOKEN_HEADER: tok}, raw, query="id=a&n=1&off=0")[0] == 200
+    phone = applink.who(conn, tok)["id"]
+    assert photo.calls == [(e, {"a": e}, {}, phone) for e in ("new", "state", "drop")] + [
+        ("part", raw, {"id": "a", "n": "1", "off": "0"}, phone)]
+
+
+def test_photo_without_provider_is_409_off(conn, tok, monkeypatch):
+    monkeypatch.delitem(plugin_registry.PROVIDERS, "app_photo", raising=False)
+    for end in PHOTO_ENDS:
+        code, obj = _call(conn, f"/api/app/photo/{end}", {}, token=tok)
+        assert (code, obj["error"]) == (409, "off"), end
+
+
+@pytest.mark.parametrize("boom, code, word", [(OSError(errno.ENOSPC, "x"), 507, "disk"), (RuntimeError("비밀 이름"), 500, "fail")])
+def test_photo_provider_failure_is_json_without_its_words(conn, tok, photo, capsys, boom, code, word):
+    photo.boom = boom
+    got, obj = _call(conn, "/api/app/photo/new", {}, token=tok)
+    assert (got, obj["error"]) == (code, word) and "비밀 이름" not in capsys.readouterr().err + obj["message"]
+
+
+@pytest.mark.parametrize("can, want", [(None, True), (lambda: True, True), (lambda: False, False), (lambda: 1 / 0, False)])
+def test_push_says_whether_photos_are_taken(conn, tok, photo, can, want):
+    if can:
+        photo.can = can
+    assert _call(conn, "/api/app/push", {}, token=tok)[1]["photo"] is want
+
+
+def test_photo_part_route_is_core_exact_raw():
+    import console
+    r = console.POST_ROUTES.resolve("POST", "/api/app/photo/part")
+    assert (r.kind, r.auth, r.body, r.handler) == ("exact", "tool", "raw", "_app_door_post")
+    assert r.limit() == appdoor.PART_MAX
+    assert console.POST_ROUTES.resolve("POST", "/api/app/photo/new").limit() == appdoor.MAX_BODY
+
+
+def test_console_refuses_photo_bytes_before_reading_them(conn, photo):
+    """길이만 크게 알리고 본문은 안 보낸다 — 본문을 먼저 읽는 콘솔이면 답이 안 온다."""
+    size = {"Content-Length": str(appdoor.PART_MAX)}
+    with LiveConsole() as c:
+        for token in ({}, {TOKEN_HEADER: "wdp_nope"}):
+            assert c.request("POST", "/api/app/photo/part?id=a&n=1&off=0", {**token, **size})[0] == 401
+    assert photo.calls == []

@@ -1886,6 +1886,26 @@ def test_phone_flow_end_carries_the_mark_and_only_one_place_moves():
     assert r["again"] == ["생각하는 중", [["tail", 0]], 1] and r["pair"] is True
 
 
+def test_call_row_takes_the_moving_mark_and_gives_it_back():
+    """통화 줄이 맡긴 일의 기다림을 보이는 동안(이슈 #20871, `scApi.mark`) 움직이는 점은 그 칸 하나이고 흐름 끝의 점은 선 채로 둔다. 도구 하나가
+    오래 돌면 되풀이하지 않고, 상태를 모르면 빈 고리로 멎고, 칸이 비키면 흐름 끝으로 돌아간다."""
+    r = _run(_MARKS + r"""
+      var p = mb(), o = {}, d = new E('i', {'class': 'mk'}), api = p.a.root.scApi, see = function(){ return [p.where().map(function(x){ return x[0]; }), d.getAttribute('class'), p.tail()[1]]; };
+      await p.ans(cf(p, {row: 1, turn: 30, log: '<div class="ln say" data-k="m1" data-h="1"></div>'}));
+      o.before = see();
+      api.mark(d, 'go'); o.go = see();
+      api.mark(d, 'still'); await p.go(2.1); o.still = see();
+      api.mark(d, 'open'); o.open = see();
+      api.mark(null, ''); o.back = see();
+      return o;
+    """)
+    assert r["before"] == [["tail"], "mk", "mk ok"]
+    assert r["go"] == [["?"], "mk ok", "mk ok ring"]
+    assert r["still"] == [[], "mk ok", "mk ok ring"]
+    assert r["open"] == [[], "mk open", "mk ok ring"]
+    assert r["back"] == [["tail"], "mk open", "mk ok"]
+
+
 def test_motion_ends_by_itself_and_stops_at_once_when_quiet_lost_hidden_or_detached():
     """움직임은 신호 60초에서 저절로 선다 — 되풀이 수로 걸어 두어 스크립트가 멈춰 있어도 그때의 맥박까지만 돈다. 응답 25초는 1초 주기가
     보고 도는 맥박까지로 줄인다. 조용함·끊김·

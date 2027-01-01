@@ -323,6 +323,8 @@ def handle(form):
         s = defaults.spec((form.get("key") or [""])[0])
     except KeyError:
         return 400, _no("모르는 칸이다")
+    if s.key in defaults.OWN_DOOR:
+        return 400, _no("제 카드에서만 바꾼다")
     if act not in ("set", "clear", "own", "follow", "see"):
         return 400, _no("모르는 동작이다")
     try:

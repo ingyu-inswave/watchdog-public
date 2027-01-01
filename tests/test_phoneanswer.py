@@ -41,8 +41,8 @@ def test_ask_shape(conn):
     row = _put(conn)
     got = _ask(conn, row)
     assert got == {"d": row["id"], "n": row["issue_id"], "k": phoneanswer.mark(row), "q": "시험을 어디로 보낼까",
-                   "bg": "타워가 바쁘다", "o": ["lg 에도 보낸다", "타워에만 둔다"], "r": 1}
-    assert list(got) == ["d", "n", "k", "q", "bg", "o", "r"]
+                   "bg": "타워가 바쁘다", "o": ["lg 에도 보낸다", "타워에만 둔다"], "r": 1, "w": 1}
+    assert list(got) == ["d", "n", "k", "q", "bg", "o", "r", "w"]
     assert got["r"] == row["default_opt"] and len(got["k"]) == 16
 
 
@@ -187,6 +187,17 @@ def test_off(conn):
     assert phoneanswer.on(conn) is True and _ask(conn, row)
     defaults.put(conn, "app.answer", "0")
     assert phoneanswer.on(conn) is False and _ask(conn, row) is None
+
+
+def test_watch_off_keeps_phone_buttons(conn):
+    """시계 답하기만 끄면 `w` 만 빠지고 나머지 칸은 그대로다. 폰의 답하기를 끄면 시계 설정과 상관없이 칸이 없다."""
+    row = _put(conn)
+    full = _ask(conn, row)
+    defaults.put(conn, "app.answer_watch", "0")
+    assert _ask(conn, row) == {k: v for k, v in full.items() if k != "w"} and full["w"] == 1
+    defaults.put(conn, "app.answer_watch", "1")
+    defaults.put(conn, "app.answer", "0")
+    assert _ask(conn, row) is None
 
 
 # ── 들고 있기와 되돌리기(판 2) ─────────────────────────────────────────────────

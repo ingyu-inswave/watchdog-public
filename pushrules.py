@@ -67,6 +67,8 @@ def target(row):
         acct = rest.split(":", 1)[0] if sep and head + ":" in _LOGIN_HEADS else ""
         if acct:
             return "login", f"login:{acct}", None
+        if head == "pc_busy":                       # 한 PC 의 과부하 장은 하나다 — 「n시간째」와 메모리 글은 제목이 달라도 바꿔 낀다(이슈 #20886)
+            return kind, f"watch_fail:pc_busy:{rest.split(':', 1)[0]}", None
         return kind, f"watch_fail:{strip_glyphs(title, kind)}", None
     if iid is not None:
         return kind, f"{kind}:#{iid}", iid

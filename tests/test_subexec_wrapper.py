@@ -337,3 +337,78 @@ def test_bad_agent_or_session_id_is_refused(tmp_path):
     p = subprocess.run([str(WRAPPER), "t-bg", _b64("hello"), str(tmp_path), "-", "bg", "-", "-", "-", "-", "-", "-", "a", SID],
                        env=dict(os.environ, HOME=str(tmp_path), SUBEXEC_CLAUDE=str(tmp_path / "claude-stub")), capture_output=True, text=True, timeout=10)
     assert p.returncode == 2 and "once" in p.stderr and not (tmp_path / "stub-ran").exists()
+
+
+SHUT = ["--restricted", "--setting-sources", "", "--strict-mcp-config", "--tools", "Read,Write,Edit,Bash", "--permission-mode", "dontAsk", "--add-dir"]
+
+
+def _run_argv(home, argv):
+    """`build_argv` 가 지은 wrapper 인자로 부르고, 가짜 claude 가 받은 인자를 하나씩(빈 글까지) 돌려준다. 안 떴으면 None."""
+    stub, out = home / "claude-args", home / "args"
+    stub.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\0" "$a"; done > "$HOME/args.tmp"\nmv "$HOME/args.tmp" "$HOME/args"\n')
+    stub.chmod(0o755)
+    (home / ".watchdog").mkdir(exist_ok=True)
+    out.unlink(missing_ok=True)
+    p = subprocess.run([str(WRAPPER), *argv], env=dict(os.environ, HOME=str(home), SUBEXEC_CLAUDE=str(stub)), capture_output=True, text=True, timeout=10)
+    if p.returncode:
+        return p, None
+    assert _wait_for(out)
+    return p, out.read_bytes().decode().split("\0")[:-1]
+
+
+def _argv(cwd, **kw):
+    import claude_run
+    argv, _name = claude_run.build_argv("hello", 1, str(cwd), once=True, allow=["Read(//w/p/**)"], **kw)
+    return argv[argv.index(claude_run.WRAPPER) + 1:]
+
+
+def test_shut_once_closes_everything_but_the_rules(tmp_path):
+    """가둔 한 번짜리(이슈 #20792) — 사람의 설정과 MCP 를 안 읽고, 규칙에 없는 것은 묻지 않고 거절한다. 나머지 인자는 안 가둔 발사와 같다."""
+    import json
+    _p, opened = _run_argv(tmp_path, _argv(tmp_path))
+    _p, shut = _run_argv(tmp_path, _argv(tmp_path, shut=["/w/p"]))
+    at = shut.index("--restricted")
+    assert shut[at:at + len(SHUT) + 1] == [*SHUT, "/w/p"]
+    assert shut[:at] + shut[at + len(SHUT) + 1:] == opened
+    assert json.loads(shut[shut.index("--settings") + 1]) == {"permissions": {"allow": ["Read(//w/p/**)"]}}
+
+
+def test_bad_shut_is_refused_before_launch(tmp_path):
+    good = _argv(tmp_path, shut=["/w/p"])
+    assert len(good) == 14
+    for at, bad in ((13, _b64("w/p")), (13, _b64("/w\np")), (13, _b64("/w\n\n/p")), (13, _b64("/")), (13, _b64("")), (13, "/w/p"), (13, "-"), (13, ""),
+                    (7, "-"), (7, "skip"), (4, "bg"), (10, "-")):
+        argv = [*good]
+        argv[at] = bad
+        p, ran = _run_argv(tmp_path, argv)
+        assert p.returncode == 2 and ran is None, (at, bad)
+    p, ran = _run_argv(tmp_path, good[:13])         # 폴더 없이 `shut` 만
+    assert p.returncode == 2 and ran is None
+
+
+def test_shut_opens_several_folders(tmp_path):
+    """둘째부터는 읽기만 여는 폴더다(이슈 #20882) — 여기서는 모두 `--add-dir` 로 가고, 쓰기는 규칙이 가른다."""
+    for dirs in (["/w/p", "/w"], ["/w/회의 기록 $(id)", "/w"]):          # 한글과 공백이 든 자리도 글자 그대로 간다
+        _p, ran = _run_argv(tmp_path, _argv(tmp_path, shut=dirs))
+        at = ran.index("--add-dir")
+        assert ran[at + 1:at + 4] == [*dirs, "--settings"]
+
+
+def test_shut_makes_the_session_folder_and_starts_there(tmp_path):
+    """임시 폴더에 가두면 없는 폴더를 만들고 거기서 뜬다 — 부른 cwd(저장소)는 안 열린다. 다른 폴더는 만들지도 옮기지도 않는다."""
+    import uuid
+    at = Path("/tmp") / f"watchdog-i7re-{uuid.uuid4().hex[:12]}"
+    stub = tmp_path / "claude-args"
+    try:
+        _p, _ran = _run_argv(tmp_path, _argv(tmp_path, shut=[str(at)]))
+        assert at.is_dir() and at.stat().st_mode & 0o777 == 0o700
+        stub.write_text('#!/bin/sh\npwd > "$HOME/pwd.tmp"\nmv "$HOME/pwd.tmp" "$HOME/pwd"\n')
+        for shut, where in (([str(at)], at), ([str(tmp_path / "none")], tmp_path)):
+            (tmp_path / "pwd").unlink(missing_ok=True)
+            argv = [str(WRAPPER), *_argv(tmp_path, shut=shut)]
+            assert subprocess.run(argv, env=dict(os.environ, HOME=str(tmp_path), SUBEXEC_CLAUDE=str(stub)), capture_output=True, timeout=10).returncode == 0
+            assert _wait_for(tmp_path / "pwd") and (tmp_path / "pwd").read_text().strip() == str(where)
+        assert not (tmp_path / "none").exists()
+    finally:
+        if at.is_dir():
+            at.rmdir()

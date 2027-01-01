@@ -96,6 +96,31 @@ def test_heir_takes_the_branch_and_the_old_sessions_choices(api, repo):
         assert f.read() == s["name"]
 
 
+def test_heir_gets_the_old_proof_of_the_issue_the_console_names(api, repo):
+    """이슈 번호는 상자가 아니라 관제소가 지은 발사 번호(`i1x2`)에서 온다. 못 옮긴 것이 있으면 이어받은 세션의 첫 글이 그렇게 말한다."""
+    old = begin(api, repo)
+    head, top = commit(old), os.path.join(ar_box.load(old).home, ".cache", "session-proof")
+    for name in ("1-feat", "2-feat"):
+        os.makedirs(os.path.join(top, name, "before"))
+        with open(os.path.join(top, name, "before", "1.txt"), "w") as f:
+            f.write(name)
+
+    def brought(got):
+        assert got.rc == 0, got.out
+        sid = ar_state.sid_of(got.id8)
+        at = os.path.join(ar_box.load(sid).home, ".cache", "session-proof")
+        until(lambda: api.session_row(got.id8)["status"] == "idle")
+        with open(ar_state.record_path(ar_state.read(sid)), encoding="utf-8") as f:
+            said = "앞 상자의 증거 가운데 못 옮긴 것이 있다" in f.read()
+        api.stop(got.id8)
+        return sorted(os.listdir(at)) if os.path.isdir(at) else [], said
+
+    assert brought(relay(api, old, "feat", head)) == (["1-feat"], False)
+    os.symlink("/etc/passwd", os.path.join(top, "1-feat", "after"))
+    assert brought(relay(api, old, "feat", head)) == (["1-feat"], True)
+    assert brought(api.start("이어서", "probe-heir", cwd="/nowhere", heir=(old[:8], "feat", head, NOTE))) == ([], False)
+
+
 def test_asking_again_gives_the_session_already_there(api, repo):
     old = begin(api, repo)
     head = commit(old)

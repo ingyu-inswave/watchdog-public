@@ -4,11 +4,14 @@
 안 든다). 보내기 전 글(임시저장·예약, 이슈 #20289)도 뺀다. 결정 14: 오가기의 분모는 이 목록 전부라 안 불러온 회차의 글도 든다. 결정 16: 모아 보기 자료는 서버가 한 번에 준다
 (항목 꼴은 설계 12절 3~10).
 
-**아무것도 쓰지 않는다** — 읽기만 한다. 그리기(HTML)는 하지 않고 JSON 만 낸다."""
+글마다의 답과 상태(이슈 #20883)는 `talkpair` 가 잇는다.
+
+**아무것도 쓰지 않는다** — 읽기만 한다. JSON 만 내고, HTML 은 답 전문(`answer`)의 본문뿐이다."""
 import json
 
 import sessionchat
 import talkflow
+import talkpair
 import timeline
 import tracker
 
@@ -43,15 +46,18 @@ def count(conn, iid):
     return n + len(dec_rows(conn, iid))
 
 
-def version(conn, iid):
+def version(conn, iid, *, pair=None):
     """판 표시 `"<수>:<MAX(id)>:<MAX(updated)>"`(거둔 행 제외, 12절 5) — 행이 없으면 `"0::"`. 글이 더해지거나 거둬지거나
-    상태가 바뀌면 달라진다. 흐름 도장(`talkview.flow_stamp`)이 이미 같은 표를 집계하므로 이 값이 바뀌면 조각도 다시 온다."""
+    상태가 바뀌면 달라진다. 흐름 도장(`talkview.flow_stamp`)이 이미 같은 표를 집계하므로 이 값이 바뀌면 조각도 다시 온다. `pair`(`talkpair.last`, 이슈 #20883)가
+    있으면 끝에 `|a<열쇠>:<봤나 0·1>:<앞의 안 본 답 수>` 가 붙는다 — 답이 오거나 다른 기기에서 보면 판이 바뀐다."""
     where, ids = _where(conn, iid)
     n, mid, upd = conn.execute(f"SELECT COUNT(*), MAX(id), MAX(updated) FROM issue_session_chat WHERE {where}", ids).fetchone()
     v = f"{int(n)}:{'' if mid is None else int(mid)}:{upd or ''}"
     decs = dec_rows(conn, iid)
     if decs:                       # 결정 카드에 쓴 글(이슈 #20260) — 답이 더해지면 판이 바뀐다
         v += f"|d{len(decs)}:{max(int(d['id']) for d, _t in decs)}"
+    if pair:
+        v += f"|a{pair['key']}:{int(pair['seen'])}:{pair['older']}"
     return v
 
 
@@ -80,12 +86,13 @@ def _keys(conn, iid, issue, chats, threads):
     return out
 
 
-def items(conn, iid, *, threads):
+def items(conn, iid, *, threads, registry=None):
     """내 글 목록 항목(12절 3) — 거둔 행을 뺀 이 이슈 글 행, `id` 오름차순(화면이 뒤집는다). `threads` 는 `talkflow.threads` 결과.
 
     항목: `mid` · `n`(첫 같은 `sid` 실의 회차, 없으면 None) · `sid8` · `created`(행 값 그대로) · `text`(빈 글 가능) · `files`
     (`[{"id", "name", "img"}]` — `img` 는 `sessionchat.chat_files` 의 그림 판정, 첨부 표에서 지워진 파일은 뺀다) · `who` · `key`
-    (흐름의 `data-k`, `_keys`) · `gone`(그 회차가 보관 지남 `seam == "expired"`) · `round_at`(그 실의 `at`, 회차를 못 찾으면 None)."""
+    (흐름의 `data-k`, `_keys`) · `gone`(그 회차가 보관 지남 `seam == "expired"`) · `round_at`(그 실의 `at`, 회차를 못 찾으면 None) ·
+    `a`(그 글의 답 `_answer_of`, 이슈 #20883 — 결정 카드에 쓴 글, 답을 기다리지 않는 글, 기록이 지워진 회차의 글에는 칸이 없다)."""
     allrows = tracker.talk_chats(conn, iid)
     chats = [c for c in allrows if c.get("state") != "withdrawn"        # 빼라는 글은 내가 쓴 글이 아니다(`tracker.CHAT_MINE`)
              and c.get("via") != "drop" and not (c.get("via") == "relay" and c.get("reason") == "drop")]
@@ -108,7 +115,21 @@ def items(conn, iid, *, threads):
                     "round_at": t["at"] if t else None})
     out += dec_items(conn, iid, threads=threads)
     out.sort(key=lambda x: timeline.norm(x["created"] or ""))      # 안정 정렬 — 같은 시각이면 대화 글이 앞
+    book = talkpair.Book(conn, iid, threads, registry=registry)
+    above = None                   # 화면은 새것이 위다 — 바로 뒤 항목이 「위 글」이다
+    for x in reversed(out):
+        p = book.pair(x["mid"])
+        if p is not None:
+            x["a"] = _answer_of(p, same=bool(p["e"]) and p is above)
+        above = p
     return out
+
+
+def _answer_of(p, *, same):
+    """항목의 `a` — `st`·`at`(지역 시각, 없으면 "")·`text`(벗긴 글, `talkpair.PLAIN_MAX` 자까지)·`key`(본 것을 적을 때 돌려줄 값)·`same`(위
+    글과 같은 답)·`new`(안 본 답)."""
+    return {"st": p["st"], "at": p["at"], "text": talkpair.plain(p["e"]["text"]) if p["e"] else "", "key": p["key"],
+            "same": same, "new": bool(p["e"]) and not p["seen"]}
 
 
 def dec_items(conn, iid, *, threads):
@@ -140,8 +161,20 @@ def render(conn, iid, *, v_in, agents, registry):
     아니면 (200, `{"v", "items"}` JSON). **아무것도 쓰지 않는다.**"""
     if tracker.get(conn, iid) is None:
         return 404, ""
-    v = version(conn, iid)
+    ths = talkflow.threads(conn, iid, agents=agents, registry=registry)
+    v = version(conn, iid, pair=talkpair.last(conn, iid, ths, registry=registry))
     if v_in == v:
         return 304, ""
+    return 200, json.dumps({"v": v, "items": items(conn, iid, threads=ths, registry=registry)}, ensure_ascii=False)
+
+
+def answer(conn, iid, mid, *, agents, registry):
+    """GET /issues/<id>/talk/mine?answer=<mid> → (코드, 몸) — 그 글의 답 전문 `{"st", "at", "html", "held"}`(이슈 #20883). 이 대화의 글이 아니거나
+    아직 답이 없으면 404. **아무것도 쓰지 않는다** — 본 것은 화면이 `…/talk/pair-seen` 으로 따로 적는다."""
+    if tracker.get(conn, iid) is None:
+        return 404, ""
     ths = talkflow.threads(conn, iid, agents=agents, registry=registry)
-    return 200, json.dumps({"v": v, "items": items(conn, iid, threads=ths)}, ensure_ascii=False)
+    p = talkpair.Book(conn, iid, ths, registry=registry).pair(mid)
+    if p is None or not p["e"]:
+        return 404, ""
+    return 200, json.dumps({"st": p["st"], "at": p["at"], "html": talkpair.html_of(p), "held": talkpair.held_of(p)}, ensure_ascii=False)

@@ -20,6 +20,8 @@
 #   7 데이터    ~/.watchdog(이슈 DB·토큰·사이트 설정·웹훅) — 지울지 묻는다. 기본은 남긴다. --yes 면 묻지 않고 남긴다
 #   8 최대 속도 관리자 유닛(watchdog-netmax, 이슈 #20768)이 있을 때만 걷는 명령을 찍는다 — sudo 를 스스로 부르지 않는다.
 #               PC 에 하나뿐이라 다른 관제소(벌)가 쓸 수 있다
+#   9 터미널 셸 이 벌의 터미널 셸(watchdog-term-<번호>, 이슈 #20898)이 살아 있으면 마지막에 멈춘다 — 이 명령이 그 셸 안에서
+#               돌면 여기서 화면이 끊긴다
 #
 # 이름 있는 벌(이슈 #20204 판 2): `WATCHDOG_HOME=<그 벌 뿌리> bin/uninstall` — 벌 이름은 그 뿌리의 site.toml [instance] name,
 # 없으면 벌 목록(~/.config/watchdog/instances.toml)에서 찾는다. 그 벌 몫만 걷는다: 배포 자리를 가리키는 유닛(-<이름> 접미),
@@ -232,12 +234,30 @@ print(*reversed(pclink.units()), sep="\n")' "$SRC")" || die "DB 문과 다리의
     # 못 멈추는 자리에서는 남는 유닛으로 센다 — 코드를 지우면 Restart=always 가 없는 파일을 끝없이 부른다.
     [ "$NO_SYSTEMD" -eq 0 ] || units+=("${door_units[@]}")
 fi
+# 터미널 셸의 지킴이(이슈 #20898)도 파일이 없는 임시 유닛이다. 이름에 번호가 들어 `termdoor.units()` 가 산 지킴이에 물어 준다 — DB 의 자리로
+# 가르므로 다른 벌과 사본 콘솔의 셸은 없다. 되살아나는 유닛이 아니라서 못 멈추는 자리에서도 남는 유닛으로 세지 않는다.
+term_units() {
+    WATCHDOG_HOME="$WD_HOME" python3 -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import termdoor
+for u in termdoor.units():
+    print(u)' "$SRC"
+}
+term_out=""
+[ "$DST_SAFE" -eq 0 ] || term_out="$(term_units)" || die "터미널 셸의 유닛 이름을 못 읽었다 — 아무것도 바꾸지 않았다"
+# 관제소가 연 터미널 안이면 콘솔을 멈추는 순간 창이 끊겨 7단계의 물음에 답할 수 없다. tmux 안이면 다시 붙을 수 있다
+if [ "$DRY" -eq 0 ] && [ "$YES" -eq 0 ] && [ -z "${TMUX:-}" ]; then
+    while IFS= read -r u; do
+        [ -z "$u" ] || ! grep -qF "/${u%.service}.service" "${WD_CGROUP:-/proc/self/cgroup}" || die "관제소가 연 터미널 안이다. 지우는 중에 창이 끊겨 물음에 답할 수 없다. 다른 터미널에서 돌리거나 --yes 를 준다 — 아무것도 바꾸지 않았다"
+    done <<<"$term_out"
+fi
 # UNITS_DONE — 배포 자리를 가리키는 유닛이 이 실행 뒤 남지 않는다(6-1 이 목록 줄을 빼도 되나).
 UNITS_DONE=0
 [ "$DST_SAFE" -eq 0 ] || { [ "$NO_SYSTEMD" -eq 1 ] && [ "${#units[@]}" -gt 0 ]; } || UNITS_DONE=1
 if [ "$NO_SYSTEMD" -eq 1 ]; then
     say "2 유닛 — 건너뜀(--no-systemd)"
     [ "${#units[@]}" -eq 0 ] || say "  주의: 배포 자리를 가리키는 유닛 ${#units[@]}개가 남았다: ${units[*]}"
+    [ -z "$term_out" ] || say "  주의: 열어 둔 터미널 셸이 남았다 — 셸에서 exit 하면 닫힌다: ${term_out//$'\n'/ }"
 elif [ "${#units[@]}" -eq 0 ]; then
     say "2 유닛 — 배포 자리를 가리키는 유닛이 없다"
 else
@@ -268,15 +288,29 @@ else
         say "  daemon-reload"
     fi
 fi
-# 파일 유닛(콘솔, 5분 점검, 배치)을 멈춘 뒤라야 문과 다리를 다시 띄우지 않는다.
-if [ "$NO_SYSTEMD" -eq 0 ] && [ "${#door_units[@]}" -gt 0 ]; then
+# 임시 유닛 가운데 산 것을 `alive` 에 담는다. is-active 의 종료 코드는 되살리기를 되풀이하는 유닛(activating)을 죽은 것으로 답한다 — 낱말을 본다.
+pick_alive() {
     alive=()
-    for u in "${door_units[@]}"; do
-        # is-active 의 종료 코드는 되살리기를 되풀이하는 유닛(activating)을 죽은 것으로 답한다 — 낱말을 본다.
+    local u
+    for u in "$@"; do
         case "$(systemctl --user is-active "$u" 2>/dev/null || true)" in
             active|activating|reloading|refreshing) alive+=("$u") ;;
         esac
     done
+}
+# 파일 유닛(콘솔, 5분 점검, 배치)을 멈춘 뒤라야 셸과 문과 다리를 다시 띄우지 않는다. 셸은 그사이 더 떴을 수 있어 다시 묻는다.
+# 셸은 이름만 적어 두고 맨 끝(9)에 닫는다 — 이 명령을 그 셸 안에서 돌리면 닫는 순간 이 명령도 끊긴다.
+shells=()
+if [ "$NO_SYSTEMD" -eq 0 ] && [ "$DST_SAFE" -eq 1 ]; then
+    term_out="$(term_units)" || die "터미널 셸의 유닛 이름을 못 읽었다"
+    [ -z "$term_out" ] || mapfile -t shells <<<"$term_out"
+    if [ "$DRY" -eq 1 ]; then
+        pick_alive "${shells[@]}"
+        [ "${#alive[@]}" -eq 0 ] || plan "터미널 셸을 멈춘다: ${alive[*]}"
+    fi
+fi
+if [ "$NO_SYSTEMD" -eq 0 ] && [ "${#door_units[@]}" -gt 0 ]; then
+    pick_alive "${door_units[@]}"
     if [ "$DRY" -eq 1 ]; then
         [ "${#alive[@]}" -eq 0 ] || plan "DB 문과 다리를 멈춘다: ${alive[*]}"
     else
@@ -474,4 +508,13 @@ if [ "$DRY" -eq 1 ]; then
     say "dry-run 끝 — 아무것도 바꾸지 않았다"
 else
     say "되돌리기 끝 — 이 클론($SRC)은 그대로다. 필요 없으면 직접 지운다"
+    # ── 9 터미널 셸 ── 이 뒤에 할 일을 더하지 않는다. 이 명령이 그 셸 안에서 돌면 여기서 화면이 끊긴다. 끊겨도(HUP) 나머지 셸까지
+    # 닫히게 한 번에 부르고, 그사이 스스로 끝난 셸은 다시 물어 뺀다.
+    pick_alive "${shells[@]}"
+    if [ "${#alive[@]}" -gt 0 ]; then
+        say "9 터미널 셸을 닫는다 — 이 창이 그 셸이면 여기서 끊긴다"
+        trap '' HUP
+        systemctl --user stop "${alive[@]}" || die "systemctl --user stop ${alive[*]} 실패"
+        for u in "${alive[@]}"; do say "  걷었다 $u"; done
+    fi
 fi

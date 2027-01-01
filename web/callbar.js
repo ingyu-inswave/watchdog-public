@@ -8,7 +8,7 @@
    통화한 대화의 면이 보이면 아무것도 안 선다 — 그 면의 통화 줄은 web/talkcall.js 몫이다. */
 (function(){
   if(window.wdCallBar)return;
-  var W=null,el=null,gap=null,timer=0,wasOn=false,quiet=0,sec={},asked={};
+  var W=null,el=null,gap=null,timer=0,wasOn=false,quiet=0,sec={},asked={},waits=[];
 
   /* ── 순수 판정 ── */
   /* 어디에 서나 — e = {bar 'self'(이 문서에 보이는 표시줄)|'outer'(바깥 문서에)|'', shell 'stage'(폰 껍데기)|'stageslot'(그 칸)|'deskslot'(데스크톱 셸의
@@ -26,13 +26,37 @@
     return Math.floor(sec/60)+':'+(sec%60<10?'0':'')+sec%60;
   }
   var WORD={dial:'거는 중',listen:'듣는 중',think:'생각하는 중',speak:'대답하는 중',relink:'다시 잇는 중',paused:'통화가 멎었다'};
-  /* 적는 글 — s 는 `wdCall.state()`, now 는 ms. tone 은 ''·'warn'(음소거, 멎음)·'bad'(다시 잇는 중) */
+  /* 아이디어 통화(이슈 #20896, 시안 4.4절) — 제목과 둘째 줄은 통화 쪽(plugins/meetings/web/ideacall.js)의 첫 줄과 같은 낱말이다 */
+  var IDEA={quiet:'말을 기다리는 중',resuming:'다시 잇는 중',ending:'끝내는 중'}, BARE={dial:1,relink:1,resuming:1,paused:1}, MISS_MS=4000, YIELD_MS=1500;      /* 통화 쪽과 같은 값 */
+  function ideaWords(s, now){
+    var st=s.s, mine=st==='listen'||st==='quiet', mute=!!s.muted&&(mine||st==='think'), line=mute?'음소거':WORD[st]||IDEA[st]||'', miss=false, n;
+    if(st==='park'&&s.park){
+      n=Math.max(1, Math.ceil((s.park.until-now)/1000));
+      return {title:'통화를 끝냈다', line:n+(s.park.how==='tidy'?'초 뒤 정리한다':'초 안에 이어 할 수 있다'), tone:''};
+    }
+    if(st==='paused'&&s.by)line=(s.by==='hidden'?'화면이 가려져서':'새로 고쳐서')+' 멎었다';
+    if(mine&&!mute){
+      miss=!s.words&&!!s.miss_at&&now-s.miss_at<(s.voice?YIELD_MS:MISS_MS);
+      if(s.words)line='받아쓰는 중';
+      else if(miss)line='못 들었다';
+      else if(s.voice)line='말이 들린다';
+    }
+    if(s.idle&&mine&&(mute||!(s.words||miss||s.voice)))line='곧 통화를 끝낸다';
+    if(!BARE[st])line+=' · '+mmss(((st==='ending'&&s.s_at||now)-s.t0)/1000);
+    return {title:'아이디어 통화 중', line:line, tone:st==='relink'?'bad':mute||miss||st==='paused'||line.indexOf('곧')===0?'warn':st==='quiet'&&line.indexOf('말을')===0?'ok':''};
+  }
+  /* 적는 글 — s 는 `wdCall.state()`, now 는 ms. tone 은 ''·'warn'(음소거, 멎음)·'bad'(다시 잇는 중, 맡긴 일이 멈췄다)·'me'(맡긴 일이 나를 기다린다)·'ok'(기다리면 된다).
+     맡긴 일을 기다리는 동안과 찾아보는 동안은 통화 줄의 가운데 칸과 같은 낱말이다 */
   function words(s, now, isSec){
+    if(s.idea)return ideaWords(s, now);
+    var CW=window.WDCallWait, o={now:now, muted:s.muted}, lk=s.s==='think'&&s.look&&CW?CW.seek(s.look, o):null, v=s.s==='listen'&&s.wait&&CW?CW.show(s.wait, o):null, title=isSec?'조수와 통화 중':'통화 중 · #'+s.iid;
+    if(lk)return {title:title, line:CW.bar(lk)+(s.n_hand?' · 맡긴 일 '+s.n_hand:''), tone:lk.tone};
+    if(v)return {title:title, line:CW.bar(v), tone:v.tone==='none'?'':v.tone};
     var st=s.s, mute=!!s.muted&&(st==='listen'||st==='think'), line=mute?'음소거':WORD[st]||'';
     if(st==='paused'&&s.by)line=(s.by==='hidden'?'화면이 가려져서':'새로 고쳐서')+' 멎었다';
     if(st!=='dial'&&st!=='paused')line+=' · '+mmss((now-s.t0)/1000);
     if(s.n_hand&&st!=='paused')line+=' · 맡긴 일 '+s.n_hand;
-    return {title:isSec?'조수와 통화 중':'통화 중 · #'+s.iid, line:line, tone:st==='relink'?'bad':(mute||st==='paused')?'warn':''};
+    return {title:title, line:line, tone:st==='relink'?'bad':(mute||st==='paused')?'warn':''};
   }
   window.wdCallBar={pure:{place:place, mmss:mmss, words:words}};
   if(typeof document==='undefined')return;
@@ -62,9 +86,14 @@
     var t=d&&d.querySelector('#sessionchat.talk[data-iid]');
     return t&&t.getClientRects().length?t.getAttribute('data-iid'):null;
   }
-  function front(){
+  /* 통화의 면이 이 문서에 보이나 — 아이디어 통화의 면은 대화가 아니라 그 쪽(`#ic`)이고 번호는 0 이다 */
+  function faceOf(d, s){
+    var i=s.idea&&d&&d.getElementById('ic');
+    return i&&i.getClientRects().length?'0':talkOf(d);
+  }
+  function front(s){
     var f=document.querySelectorAll('#sg-slots .sg-slot:not(.off)>iframe');
-    try{ return f.length?talkOf(f[f.length-1].contentDocument):null; }catch(x){ return null; }
+    try{ return f.length?faceOf(f[f.length-1].contentDocument, s):null; }catch(x){ return null; }
   }
 
   /* ── 그리기 ── */
@@ -86,19 +115,26 @@
     return d;
   }
   function draw(s){
-    var w=words(s, Date.now(), !!sec[s.iid]), paused=s.s==='paused', m=el.querySelector('.cb-rd'), a=el.querySelector('.cb-st');
+    var w=words(s, Date.now(), !!sec[s.iid]), park=s.s==='park', paused=s.s==='paused'||park, m=el.querySelector('.cb-rd'), a=el.querySelector('.cb-st'), e=el.querySelector('.cb-end');
     m.hidden=paused;el.querySelector('.cb-go').hidden=!paused;
+    /* 아이디어 통화를 끝낸 뒤 10초 — 몸통은 글이고 단추는 「이어 하기」 하나다(시안 4.4절) */
+    if(park)el.setAttribute('data-over','');else el.removeAttribute('data-over');
+    if(a.pk!==park){ a.pk=park;a.querySelector('.msr').outerHTML=icon(park?'check_circle':'call'); }
+    m.disabled=e.disabled=s.s==='ending';
     put(m, s.muted?icon('mic_off'):icon('mic'));
     attr(m,'aria-pressed',s.muted?'true':'false');
-    attr(a,'href',(window.WD_BASE||'')+'/issues/'+s.iid+'/talk');
+    if(park){ a.removeAttribute('href');a.removeAttribute('title'); }
+    else { attr(a,'href',s.idea?(window.WD_BASE||'')+'/thoughts/call':(window.WD_BASE||'')+'/issues/'+s.iid+'/talk');attr(a,'title','통화로 돌아가기'); }
+    e.hidden=park;
     attr(el,'data-tone',w.tone);
+    if(s.idea)el.setAttribute('data-idea','');else el.removeAttribute('data-idea');
     text(el.querySelector('.cb-t'), w.title);
     text(el.querySelector('.cb-l'), w.line);
     text(el.querySelector('.cb-e'), s.s==='dial'?'그만':'끝내기');
   }
   function press(ev){
     var t=ev.target.closest('[data-cb]'), s=W.state(), k=t&&t.getAttribute('data-cb'), S;
-    if(!k||!s.on)return;
+    if(!k||!s.on||k==='back'&&!t.href)return;
     if(k==='mute'){ W.mute(!s.muted); return; }
     if(k==='end'){ W.end(); return; }
     if(k==='resume'){ W.start(s.iid, s.label, false); return; }       /* 사람의 누름 안에서만 소리를 다시 연다 */
@@ -178,21 +214,24 @@
     }
     wasOn=true;quiet=0;
     if(!timer)timer=setInterval(render, 500);        /* 시계와, 앞 칸이 바뀌는 것 */
-    mode=place({bar:bar(), shell:shell(), talk:talkOf(document), front:shell()==='stage'?front():null, iid:String(s.iid)});
+    mode=place({bar:bar(), shell:shell(), talk:faceOf(document, s), front:shell()==='stage'?front(s):null, iid:String(s.iid)});
     ask(s);
     if(!mode){ drop(); return; }
     if(!el)el=make();
     draw(s);
     show(mode);
   }
-  /* 조수의 통화인가는 관제소만 안다 — 통화가 이어진 뒤 한 번 묻는다 */
+  /* 조수의 통화인가는 관제소만 안다 — 통화가 이어진 뒤 한 번 묻는다. 끊기 전에 묻는 창(web/calldial.js)도 이 답을 쓴다 — `sec` 은 지금 아는 것,
+     `know(s, fn)` 은 모르면 답이 온 뒤에 부른다 */
+  window.wdCallBar.sec=function(s){ return !!sec[s.iid]; };
+  window.wdCallBar.know=function(s, fn){ if(s.idea||s.iid in sec)return; waits.push(fn); ask(s); };
   function ask(s){
     var k=s.iid+':'+s.t0, tok=document.querySelector('[data-token]');
-    if(s.s==='dial'||asked[k])return;
+    if(s.idea||s.s==='dial'||asked[k])return;
     asked[k]=1;
     fetch((window.WD_BASE||'')+'/call/now', {credentials:'same-origin', cache:'no-store', headers:{'X-Watchdog-Token':(tok&&tok.getAttribute('data-token'))||''}})
       .then(function(r){ return r.ok?r.json():null; })
-      .then(function(j){ if(j&&String(j.iid)===String(s.iid)){ sec[s.iid]=!!j.sec; render(); } })
+      .then(function(j){ if(j&&String(j.iid)===String(s.iid)){ sec[s.iid]=!!j.sec; render();waits.splice(0).forEach(function(f){ f(!!j.sec); }); } })
       .catch(function(){ delete asked[k]; });
   }
 

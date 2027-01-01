@@ -308,7 +308,12 @@ def pytest_collection_modifyitems(items):
 
 def pytest_collection_finish(session):
     """모은 시험과 시험 모듈(객체 100만 개 넘게)을 순환 gc 의 눈 밖에 둔다(이슈 #20770) — 끝까지 사는 것들이라, 도는 동안 늙은 세대의
-    gc 가 그것을 훑을 까닭이 없다."""
+    gc 가 그것을 훑을 까닭이 없다.
+
+    그 앞에서 플러그인의 `isolate_session()` 을 한 번 부른다(이슈 #20900). 모듈 범위 fixture 는 시험마다 도는 `_plugin_isolation` 보다 먼저
+    서서, 거기서 지은 화면이 이 PC 에 깔린 도구를 봤다. 저절로 도는 고정물을 더 두지 않으려고 훅에서 부른다(`every_test` 위의 글)."""
+    for mod in _plugin_isolates():
+        getattr(mod, "isolate_session", lambda: None)()
     gc.collect()
     gc.freeze()
 
@@ -1539,10 +1544,8 @@ def _isolate_batch_tables(monkeypatch, tmp_path):
     monkeypatch.setattr(prompt_pieces, "_LAZY_LOADED", True)
 
 
-@every_test
-def _plugin_isolation(tmp_path, monkeypatch):
-    """켜진 플러그인의 `tests/isolate.py::isolate(monkeypatch, tmp_path)` 를 모두 부른다.
-    루트 conftest 가 플러그인 모듈을 import 하지 않게 하는 자리다(경계 그물)."""
+def _plugin_isolates():
+    """켜진 플러그인의 `tests/isolate.py` 모듈들. 루트 conftest 가 플러그인 모듈을 import 하지 않게 하는 자리다(경계 그물)."""
     import plugin_registry
     for d in plugin_registry.prepare_paths():
         p = os.path.join(d, "tests", "isolate.py")
@@ -1551,6 +1554,13 @@ def _plugin_isolation(tmp_path, monkeypatch):
         spec = importlib.util.spec_from_file_location(f"wdisolate_{os.path.basename(d)}", p)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        yield mod
+
+
+@every_test
+def _plugin_isolation(tmp_path, monkeypatch):
+    """켜진 플러그인의 `tests/isolate.py::isolate(monkeypatch, tmp_path)` 를 모두 부른다."""
+    for mod in _plugin_isolates():
         mod.isolate(monkeypatch, tmp_path)
 
 
@@ -1872,6 +1882,8 @@ def _no_console_threads(monkeypatch):
     monkeypatch.setattr(console, "_stage_log", lambda: started.append("stage-log"))
     # 이 일 지켜보기(이슈 #20791) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 지켜보는 행을 고치고 폰으로 보낸다.
     monkeypatch.setattr(console, "_live_watch", lambda: started.append("live-watch"))
+    # 한눈 알림(이슈 #20886) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 켠 폰에 보내고 보낸 때를 고친다.
+    monkeypatch.setattr(console, "_glance_note", lambda: started.append("glance"))
     # PC 표본 스레드(이슈 #20228) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 를 읽고 라이브 `pcs.json` 을 쓰고 진짜 PC 에 ssh 를 건다.
     monkeypatch.setattr(console, "_pc_sampler", lambda: started.append("pc-sampler"))
     # 무거운 시험 줄의 펌프(이슈 #20701) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 자리를 부르고 머지 워커와 배치 작업을 띄운다.
@@ -1886,6 +1898,8 @@ def _no_console_threads(monkeypatch):
     monkeypatch.setattr(console, "_issue_low", lambda: started.append("issue-low"))
     # 사외 길 나가는 연결(이슈 #2294 판 F) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 스위치를 읽고, 켜져 있으면 중계에 잇는다.
     monkeypatch.setattr(console, "_relay_client", lambda srv: started.append("relay-client"))
+    # 터미널(이슈 #20898) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 연 기록을 닫고 산 셸에 설정을 알린다.
+    monkeypatch.setattr(console, "_term_boot", lambda: started.append("term-boot"))
     # 미리 짓기(이슈 #20060 판 3) — 진짜로 부르면 관리 스레드가 짓기 프로세스(파이썬 하나, 콘솔 모듈을 싣는다)를 띄운다.
     monkeypatch.setattr(console, "_prebuild_start", lambda: started.append("prebuild"))
     # 메뉴 숫자(이슈 #20115) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 를 5초마다 센다.

@@ -187,10 +187,30 @@ def here(fresh=False):
                 out["repos"][key] = {"path": path, "trust": None if trust is None else repos.trusted_by(trust, path), "hooks": hooks and list(hooks),
                                      "git": _git_name(top, sec()), "dev": _dev(key, top, base, fresh, sec)}
     for cell, argv in (("docker", ("docker", "ps", "-q")), ("gh", ("gh", "auth", "token", "--hostname", "github.com"))):      # 뒤의 것은 토큰을 찍는다
-        got = _run(argv, sec=sec(), mute=True) if (has := shutil.which(cell)) else None
+        if (has := shutil.which(cell)) and cell == "gh" and not _gh_known():
+            out[cell] = "no"
+            continue
+        got = _run(argv, sec=sec(), mute=True) if has else None
         out[cell] = "none" if not has else None if got is None else "no" if got[0] else "yes"
     out["ca"], out["owner"] = _ca(sec()), list(owner.state())
     return out
+
+
+def _gh_known():
+    """`gh` 가 github.com 에 로그인한 적이 있나. 토큰을 키링에 두는 로그인도 `hosts.yml` 에 호스트는 적는다.
+
+    없는데 물으면 `gh` 가 잠긴 키링을 풀려 들고, 창을 못 띄우는 PC 의 gnome-keyring-daemon 은 그때마다 파일 기술자를 하나씩 흘린다. 1,024개가 차면
+    「Too many open files」를 쉬지 않고 찍어 저널을 밀어낸다(이슈 #20884). 못 읽으면 `gh` 에 묻는다."""
+    if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+        return True
+    top = os.environ.get("GH_CONFIG_DIR") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gh")
+    try:
+        with open(os.path.join(top, "hosts.yml"), encoding="utf-8", errors="replace") as f:
+            return any(line.strip().strip("'\"").startswith("github.com") for line in f)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def _ca(sec):
@@ -257,37 +277,31 @@ def _dev(key, top, base, fresh, sec):
     why, blob = _dev_blob(top, base, sec())
     if why:
         return {"state": why, "run": False}
-    said, now = _dev_said(key), time.time()
+    lock = _dev_lock(key)
+    said, now, run = _dev_said(key), time.time(), not lock
     same = said.get("blob") == blob
-    free = _dev_lock(key)
-    if free:
-        free.close()
-    if go := free and (fresh or not same or not 0 <= now - said["at"] < (DEV_BAD_SEC if said["rc"] else DEV_GOOD_SEC)):
-        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "dev-check", key, repr(now)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-        threading.Thread(target=p.wait, daemon=True).start()
-    out = {"state": "unknown", "run": bool(go or not free)}
+    if lock:
+        with lock:                                      # 쥔 채로 넘긴다. 놓고 띄우면 자식이 쥐기 전에 물은 쪽이 「안 돈다」와 앞의 결과를 새 답으로 받는다(이슈 #20900)
+            if fresh or not same or not 0 <= now - said["at"] < (DEV_BAD_SEC if said["rc"] else DEV_GOOD_SEC):
+                p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "dev-check", key, str(lock.fileno())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(lock.fileno(),))
+                threading.Thread(target=p.wait, daemon=True).start()
+                run = True
+    out = {"state": "unknown", "run": run}
     if same:
         out |= {"state": "bad" if said["rc"] else "ok", "rc": said["rc"], "late": said.get("late") is True, "log": wdhome.shown("run", "dev-check", f"{key}.log")}
     return out
 
 
-def dev_check(key, asked=0.0):
-    """확인 하나를 끝까지 돌리고 결과를 적는다 — 떨어진 프로세스의 몸통이다. `asked` 뒤에 끝난 같은 내용의 결과가 있으면 안 돌린다."""
+def dev_check(key, lock):
+    """확인 하나를 끝까지 돌리고 결과를 적는다 — 떨어진 프로세스의 몸통이다. `lock` 은 띄운 쪽이 쥔 채 넘긴 잠금의 기술자 번호이고, 이 프로세스가 끝나면 풀린다."""
     row = (_registered() or {}).get(key)
     if not row:
         return 1
-    for _ in range(30):                                 # 도는지 물어보는 쪽도 이 잠금을 잠깐 쥔다
-        if lock := _dev_lock(key):
-            break
-        time.sleep(0.1)
-    else:
-        return 0
     top, base = os.path.expanduser(row[0]), row[1]
-    with lock, tempfile.TemporaryDirectory(prefix=".run-", dir=wdhome.path("run", "dev-check")) as folder:
+    with os.fdopen(lock, "a"), tempfile.TemporaryDirectory(prefix=".run-", dir=wdhome.path("run", "dev-check")) as folder:
         why, blob = _dev_blob(top, base, ONE_SEC)
-        said = _dev_said(key)
-        if why or said.get("blob") == blob and said["at"] >= asked:
+        if why:
             return 0
         script = os.path.join(folder, "dev-check")
         with open(script, "wb") as f:
@@ -811,5 +825,5 @@ def lines(st):
 
 if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[1] != "dev-check" or not _REPO.fullmatch(sys.argv[2]):
-        sys.exit("dev-check <저장소> <때>")
-    sys.exit(dev_check(sys.argv[2], float(sys.argv[3])))
+        sys.exit("dev-check <저장소> <잠금의 기술자 번호>")
+    sys.exit(dev_check(sys.argv[2], int(sys.argv[3])))

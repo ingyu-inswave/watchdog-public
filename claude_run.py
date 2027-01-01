@@ -541,11 +541,11 @@ def effort_args(effort):
 
 def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
                effort=None, skip_perms=False, perm_mode=None, resume=None,
-               extra_env=None, allow=None, agent=None, sid=None):
+               extra_env=None, allow=None, agent=None, sid=None, shut=None):
     """발사 argv. 반환 (argv, 이름) — 이름은 display, 비면 label.
 
     argv = SSH + [wrapper, label, b64prompt, cwd, model('-'=기본), mode,
-    b64display('-'=없음), effort('-'=기본), perms('skip'|'plan'|'-'),
+    b64display('-'=없음), effort('-'=기본), perms('skip'|'plan'|'shut'|'-'),
     resume('-'=이어 띄우기 아님)]. 인자에 공백이 없어야 한다(ssh 가 argv 를
     공백으로 join 해 원격 셸에 넘긴다) — 그래서 프롬프트와 표시 이름은 b64 로 싣는다.
 
@@ -605,7 +605,12 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
     wrapper 가 `--settings` 의 `permissions.allow` 로 넘긴다. 비면 자리를 안 붙인다. once 가 아니면 ValueError.
 
     agent·sid(이슈 #20731): once 세션의 `claude --agent`(에이전트 정의 이름)와 `--session-id`(전체 UUID) — 열두·열세 번째 자리다. 띄우는
-    쪽이 번호를 먼저 정해 두면 뜬 세션의 기록을 시각으로 짝짓지 않는다. 둘은 함께 주고, once 가 아니면 ValueError 다."""
+    쪽이 번호를 먼저 정해 두면 뜬 세션의 기록을 시각으로 짝짓지 않는다. 둘은 함께 주고, once 가 아니면 ValueError 다.
+
+    shut(이슈 #20792): once 세션을 `allow` 의 규칙 안에 가둔다. 값은 여는 폴더의 절대경로 목록이고, 한 줄에 하나씩 적어 base64 로 열네 번째 자리에
+    싣는다(한글이나 공백이 든 경로도 간다). 세션은 거기 든 것을 규칙 없이도 읽으니 비밀값이 있는 폴더를 주지 않는다.
+    `allow` 만으로는 더하기뿐이라 사람의 전역 설정(auto 모드, 허용 규칙, MCP)이 합쳐진다. perms 자리에는 `shut` 을 적는다 — 이 자리를 모르는
+    옛 wrapper(`~/bin` 은 배포나 사람이 따로 깐다)가 열린 채 띄우지 않고 거절한다. 그래서 `skip_perms`·`perm_mode` 와는 함께 못 준다."""
     if model not in (None, "", "-") and model not in MODELS:
         raise ValueError(f"model 값이 아니다: {model!r}")
     if effort is not None and effort not in EFFORT_LEVELS:
@@ -627,6 +632,11 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
         raise ValueError(f"허용 규칙은 글의 목록이다: {allow!r}")
     if (agent or sid) and (not once or resume is not None or not AGENT_RE.match(agent or "") or not RESUME_SID_RE.match(sid or "")):
         raise ValueError(f"에이전트와 세션 번호는 once 발사에 함께 싣는다: {agent!r} {sid!r}")
+    if shut is not None and (not once or resume is not None or not allow or skip_perms or perm_mode):
+        raise ValueError("가둔 발사는 허용 규칙을 준 once 에만 있고 권한 모드를 따로 받지 않는다")
+    if shut is not None and not (isinstance(shut, (list, tuple)) and shut and all(
+            isinstance(d, str) and re.fullmatch(r"/[^\n\0]+", d) for d in shut)):
+        raise ValueError(f"가둘 폴더가 절대경로의 목록이 아니다: {shut!r}")
     b64 = base64.b64encode(prompt.encode("utf-8")).decode("ascii")
     label = session_name(seq, prompt)
     argv = SSH + claudedirs.env_prefix() + [
@@ -635,7 +645,7 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
         base64.b64encode(display.encode("utf-8")).decode("ascii")
         if display else "-",
         effort or "-",
-        "skip" if skip_perms else (perm_mode or "-"),
+        "shut" if shut else "skip" if skip_perms else (perm_mode or "-"),
         resume or "-"]
     if extra_env is not None:
         env_json = json.dumps(extra_env, ensure_ascii=False, separators=(",", ":"))
@@ -644,8 +654,10 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
         if extra_env is None:
             argv.append("-")
         argv.append(base64.b64encode(json.dumps(list(allow), ensure_ascii=False).encode("utf-8")).decode("ascii") if allow else "-")
-    if agent:
-        argv += [agent, sid]
+    if agent or shut:
+        argv += [agent or "-", sid or "-"]
+    if shut:
+        argv.append(base64.b64encode("\n".join(shut).encode("utf-8")).decode("ascii"))
     return argv, display or label
 
 

@@ -70,6 +70,7 @@ def _constant_icons(nav=True):
     import sessionchat
     import settings_page
     import skyline_page
+    import talkpair_view
     import talkview
     import teamset_view
     import ui
@@ -98,6 +99,8 @@ def _constant_icons(nav=True):
             | set(talkview.CALL_ICONS)
             # 내 말풍선의 그림 셋과 「다른 대화로」(이슈 #20705) — `SA_ONE` 딕트의 첫 열과 상수라 정규식이 못 본다
             | {ic for ic, _f, _n in sessionchat.SA_ONE.values()} | {sessionchat.MOVE_ICON}
+            # 내 글과 답의 상태 아이콘(이슈 #20883) — `WORDS` 딕트의 첫 열이라 정규식이 못 본다
+            | {ic for ic, _c, _w in talkpair_view.WORDS.values()}
             # 통합검색 창의 아이콘 표(이슈 #1409, UX 10절) — 딕트 값이라 같은 성격이다.
             | set(searchui.ICONS.values())
             # 알림 갈래 아이콘(이슈 #20415 판 2) — `LANE_ICON` 딕트의 (이름, 아이콘) 둘째 열.

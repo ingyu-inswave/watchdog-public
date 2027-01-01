@@ -164,6 +164,7 @@ def test_allow_rules_are_three(conn, launched, labels):
     d = os.path.realpath(os.path.join(meetings.MEETINGS_DIR, mid))
     cmd = os.path.join(config.CLI_ROOT, "plugins", "meetings", "bin", "meeting-reply")
     allow = launched[0]["allow"]
+    assert len(launched[0]["shut"]) == 1 and f"Read(/{launched[0]['shut'][0]}/**)" in allow     # 그 건의 폴더에만 가둔다(이슈 #20882)
     assert allow == [f"Read(/{d}/**)", f"Edit(/{d}/reply-1.md)", f"Bash({cmd} {mid} 1:*)"]
 
 

@@ -66,11 +66,13 @@ def test_k_values_are_the_spec_values():
                  "skyFly": 700, "skyGrow": 300, "skyPulse": 600, "skyLoop": 900,   # 이슈 스카이라인(#20328 판 2·3, 시안 R4.8)
                  "skyPeek": 5000, "skyShift": 60000, "mkMin": 8, "mkStep": 8, "noteAct": 10000,
                  "askSettle": 250, "askGap": 36, "askLate": 4000, "askMark": 1500, "askFling": 0.28,   # 여기서 묻기(#20628 시안 11절)
+                 "sendAgain": [800, 2500], "sendShot": 180000, "sendPut": 60000,   # 사진 올리기(#20792)
                  "tkCount": 1200, "tkPlus": 2600, "tkBar": 600, "tkEase": [0.05, 0.7, 0.1, 1],   # 진행 중 줄의 새 출력(#20699)
                  "breaths": 3, "breath": 2000, "breathGap": 600000, "cool": 30000, "loadLen": 600,   # ＋ 단추 부하(#20679 설계 8절)
                  "gkMove": 300, "gkMouse": 3, "gkDbl": 300, "gkDblNear": 28, "gkFling": 325, "gkFlingMin": 0.08, "gkFlingMax": 4,
                  "gkEdge": 0.35, "gkZoomEdge": 0.3, "gkGlide": 55, "gkBusy": 250,   # 이슈 그림(#20806)
                  "micShow": 200, "micOut": 80, "micLock": 70,   # 대화 마이크를 누르고 있기(#20870)
+                 "pairSeen": 3000, "pairLand": 16, "pairTop": 8, "pairNear": 0.5, "pairTall": 0.4,   # 흐름 끝의 내 글과 답(#20883)
                  "spring": {"stiffness": 420, "ratio": 0.92, "restDelta": 0.5, "restSpeed": 4},
                  "sheet": {"stiffness": 380, "ratio": 0.92}, "pop": {"stiffness": 520, "damping": 30}}
 

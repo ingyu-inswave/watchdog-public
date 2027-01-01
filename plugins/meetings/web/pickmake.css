@@ -1,0 +1,69 @@
+/* 「아이디어」 목록의 고른 것 줄 — 몇 건으로 만드나(이슈 #20897 판 2, 시안 `p-choose`), 그리고 지우기까지의 줄. 줄의 바탕과 단추의 꼴은 `thoughts.css` 의 것이고
+   여기는 목록의 배치만 다르게 한다. 메모 상세의 줄에는 `.th-two` 가 없어 안 걸린다. */
+.th-two{display:grid;grid-column:2;grid-template-columns:minmax(0,5fr) minmax(0,4fr);margin:0 8px;border:1px solid var(--control-border);border-radius:8px;overflow:hidden}
+.th-two[hidden],.th-one[hidden],.th-bm,.th-bm [hidden]{display:none}
+.th-two>label{position:relative;min-width:0;min-height:52px;box-sizing:border-box;padding:4px 8px;cursor:pointer}
+.th-two>label+label{border-left:1px solid var(--control-border)}
+.th-two input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.th-two b{display:block}
+.th .th-two>label:not(:has(:checked)) b{font-weight:400}
+.th-two span{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.th-two>label:has(:checked){background:var(--sel-bg);box-shadow:inset 0 0 0 2px var(--accent)}
+.th-two>label:has(:checked) span{color:var(--text)}
+.th-two>label:has(:focus-visible){outline:2px solid var(--text);outline-offset:-4px;border-radius:8px}
+.th-one{grid-column:2;margin:0 8px;color:var(--muted);font-variant-numeric:tabular-nums}
+.th-bar:has(.th-two)>.th-stop{grid-column:4;justify-self:end}
+.th-bar:has(.th-two)>:is(.th-del,.th-aside){grid-column:5}
+.th-bar:has(.th-two)>[data-do=go]{grid-column:6}
+.th-bar>[data-do=makeall]{grid-column:7}
+.th-bar:has(.th-two){grid-template-columns:minmax(96px,160px) minmax(0,392px) minmax(0,1fr) auto auto auto auto;gap:4px 8px}
+.th-bar:has(.th-two)>.th-who{grid-area:auto/1/auto/-1;gap:0 4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.th-bar:has(.th-two)>.th-who>.msr{font-size:calc(16px * var(--uz, 1))}
+.th-bar:has(.th-two)>.th-say{min-height:32px}
+.th-bar:has(.th-two)>.th-who:not([hidden])~.th-say{min-height:24px}      /* 계정 줄과 함께 서면 낮게 */
+.th-bar:has(.th-two)>.th-err{order:-1}
+
+/* 행의 만드는 단추 — 고르는 동안은 아래 줄이 맡는다. ⋯ 안의 항목(`.mi`)은 남긴다: 감추면 메뉴의 첫 줄이 비고 초점이 안 들어간다 */
+.th-acts>a.th-lk,.th-en>a.th-mk{display:inline-flex;align-items:center;text-decoration:none}
+.th.has .th-it [data-do=make]:not(.mi),.th.has .th-acts>a.th-lk{visibility:hidden}
+
+/* ── 지우기까지의 줄 ── 목록 끝에 붙어 선다. 셀 것이 없으면 자리도 없고, 아직 못 본 것은 한 점으로만 서서 화면에 들었는지를 잰다 */
+.th-soon:not(:has(.im-soon)){position:absolute;height:0;overflow:hidden}
+.th-soon:has(.im-soon){position:sticky;bottom:16px;z-index:20;min-height:1px}
+.th-soon:has(.im-soon:not([hidden])){margin-top:16px;padding:4px 16px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);box-shadow:var(--pop-shadow)}
+.th-bar>.th-soon:has(.im-soon){position:relative;bottom:auto;grid-column:1/-1}
+.th-bar>.th-soon:has(.im-soon:not([hidden])){margin:0 0 4px;padding:0;border:0;border-radius:0;box-shadow:none}
+.th:has(>.th-soon>.im-soon:not([hidden]))>:is(.th-clean,.th-kept){display:none}      /* 같은 녹음을 두 줄이 다투지 않는다 */
+
+@media (max-width:1179px) and (pointer:coarse){
+  .th-bar:has(.th-two){grid-template-columns:auto minmax(0,1fr) auto;gap:0 8px;padding:8px 8px calc(12px + var(--sab))}
+  .th-bar:has(.th-two)>:is(.th-err,.th-soon,.th-redo,.th-who){grid-area:auto/1/auto/-1}
+  .th-bar:has(.th-two)>.th-stop{grid-area:auto/1;order:1}
+  .th-bar:has(.th-two)>.th-cnt{grid-area:auto/2;order:2}
+  .th-bm{display:block;order:3}
+  .th-bm.no{visibility:hidden}
+  .th-bm>summary{min-width:44px;width:44px;min-height:44px;height:44px;border-radius:8px}
+  .th-bm .rmenu{min-width:192px;border-radius:8px}
+  .th-bm .rmenu button.mi{gap:12px;min-height:44px;padding:0 12px}
+  .th-two,.th-one{grid-area:auto/1/auto/-1;order:4;width:auto;margin:8px 0 0}
+  .th-one{padding:0 8px;min-height:24px}
+  .th-bar:has(.th-two)>.th-who{order:5;min-height:44px;padding:0 0 0 8px}
+  .th-bar:has(.th-two)>.th-who a{padding:0 8px}
+  .th-bar:has(.th-two)>:is(.th-del,.th-aside){display:none}
+  .th-bar:has(.th-two)>[data-do=go]{grid-area:auto/1;order:6}
+  .th-bar>[data-do=makeall]{grid-area:auto/2/auto/-1;order:7}
+  .th-bar:has(.th-two):has(.th-who[hidden]):has(.th-say[hidden])>.th-go{margin-top:8px}
+  .th.pick:has(.th-two){padding-bottom:216px}
+  .th.pick:has(.th-two):has(.th-who:not(.th-say):not([hidden])):has(.th-say:not([hidden])){padding-bottom:240px}
+  .th-bar:has(.th-two)>.th-who:not([hidden])~.th-say{min-height:24px}
+  .th.pick .th-acts{display:none}
+  .th-acts>.th-lk{min-height:44px}
+  .th-acts{margin-bottom:-8px}
+  /* 주제의 단추는 글 아래에 선다 — 옆에 두면 글의 폭이 반으로 준다 */
+  .th-u:not(.full):has(>.th-en>:is([data-do=make],a.th-mk))>.th-en{grid-area:3/2/4/4;margin:0 0 -8px -8px}
+  .th.pick .th-u:has(>.th-en>:is([data-do=make],a.th-mk))>.th-en{display:none}
+  .th-soon:has(.im-soon){bottom:calc(53px + var(--sab))}
+  .th-soon:has(.im-soon:not([hidden])){padding:4px 64px 4px 12px}      /* 오른쪽은 떠 있는 ＋ 의 자리 */
+  body:is(.navhide,.stage) .th-soon:has(.im-soon){bottom:calc(4px + var(--sab))}
+  .th-bar>.th-soon:has(.im-soon){bottom:auto}
+}

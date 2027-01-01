@@ -103,6 +103,14 @@ def _solo(conn, iid, tmp_path, monkeypatch, *more, **kw):
     return a
 
 
+def _past_the_message():
+    """글이 선 때보다 뒤인 긴 답들 — 읽은 창이 글보다 뒤에서 시작해, 그 글을 못 찾아도 「아직 안 읽었다」로 믿지 못한다. 글의 `created` 는
+    진짜 시계로 찍히므로 답의 시각도 거기서 센다(날짜를 박으면 그날이 지나며 진다)."""
+    import datetime
+    at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+    return [td.answer("가" * 900, ts=at.strftime("%Y-%m-%dT%H:%M:%S.000Z")) for _ in range(9)]
+
+
 def _shared(conn, iid, tmp_path, monkeypatch):
     """세션이 읽었는데 안 읽힌 다른 글이 뒤에 있다 — 이 글만의 일이 아니다."""
     a = _solo(conn, iid, tmp_path, monkeypatch)
@@ -368,7 +376,7 @@ def test_a_long_turn_is_read_back_to_the_message(conn, env, iid, tmp_path, monke
 
 def test_a_message_beyond_the_bound_is_not_called_solo(conn, env, iid, tmp_path, monkeypatch):
     monkeypatch.setattr(sentact, "REACH", (4096,))
-    a = _solo(conn, iid, tmp_path, monkeypatch, *[td.answer("가" * 900, ts="2027-01-01T00:00:00.000Z") for _ in range(9)])
+    a = _solo(conn, iid, tmp_path, monkeypatch, *_past_the_message())
     assert _undo(env, conn, iid, a["mid"])["did"] == "drop"
 
 
@@ -995,8 +1003,7 @@ def test_the_stop_button_withdraws_drops_of_an_idle_session_too(conn, env, iid, 
 
 
 def test_take_beyond_the_bound_does_not_offer_to_replace(conn, env, iid, tmp_path, monkeypatch):
-    more = [td.answer("가" * 900, ts="2027-01-01T00:00:00.000Z") for _ in range(9)]
-    a = _solo(conn, iid, tmp_path, monkeypatch, *more)
+    a = _solo(conn, iid, tmp_path, monkeypatch, *_past_the_message())
     assert _act(env, conn, iid, "mine/take", a["mid"])[1]["swap"] == a["mid"]       # 닿으면 대신한다
     monkeypatch.setattr(sentact, "REACH", (4096,))
     got = _act(env, conn, iid, "mine/take", a["mid"])[1]

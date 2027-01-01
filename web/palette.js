@@ -94,7 +94,7 @@
     Array.prototype.forEach.call(document.querySelectorAll(ACT),function(el){
       if(el.disabled||!(visible(el)||el.matches('.topmark')))return;   /* 화면 마킹 토글은 감춰 두었지만(#20110) 이름으로 찾아 켠다 */
       if(el.closest('nav,.drawer,.sw-layer,.sw-sheet,[data-swpage]'))return;
-      if(rowOf(el))return;
+      if(rowOf(el)||el.matches('[data-term]'))return;      /* 붙을 PC(이슈 #20898)는 제 이름의 줄이 따로 선다 */
       add(el,'','이 화면');
     });
     return out;

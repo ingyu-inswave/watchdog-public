@@ -217,8 +217,8 @@ def app_path(path, base):
 
 
 _LOG_KEY_RE = re.compile(r"(/|%2[fF])~?[0-9a-fA-F]{32}(?![0-9a-fA-F])")
-# 통화 소리 조각(이슈 #20871)은 초에 다섯 번이라 안 남긴다. 거절된 것은 `relay.log` 에 남는다
-_CALL_PART_RE = re.compile(r"/c/[^/]+(?:/~[^/]+)?/call/up/[0-9a-f]{32}/[0-9]+")
+# 통화 소리 조각(이슈 #20871)과 터미널의 잠근 글(이슈 #20898)은 초에 여러 번이라 안 남긴다. 거절된 것은 `relay.log` 에 남는다
+_CALL_PART_RE = re.compile(r"/c/[^/]+(?:/~[^/]+)?/(?:call/up/[0-9a-f]{32}/[0-9]+|term/(?:up|down)/[0-9a-f]{32})")
 _LOG_LINK_RE = re.compile(r"wdl(?:_|%5[fF])[A-Za-z0-9_%-]*")          # 앱 받는 링크의 열쇠(`applink_srv.PREFIX`)
 
 

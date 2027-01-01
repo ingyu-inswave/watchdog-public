@@ -331,6 +331,8 @@ def _launch_check(args):
         raise Refused("args", "perm_mode 와 skip_perms 는 함께 줄 수 없다")
     if "allow" in args and not args["once"]:
         raise Refused("args", "허용 규칙은 한 번짜리에만 싣는다")
+    if "shut" in args and ("allow" not in args or args["skip_perms"] or args["perm_mode"]):
+        raise Refused("args", "가두는 발사는 허용 규칙을 준 한 번짜리뿐이고 권한 모드를 따로 받지 않는다")
     return args
 
 
@@ -340,9 +342,15 @@ def _rules(v):
     return isinstance(v, list) and len(v) <= RULES_MAX and prompt_pieces.far_rules(v)
 
 
-_LAUNCH = _only(("ctx_max", "allow"), prompt=_text, seq=_seq, cwd=_CWD, model=_maybe(_one_of("MODELS")), once=_flag, display=_text,
+def _dirs(v):
+    """가둔 세션에 열 폴더의 목록인가(`prompt_pieces.far_dirs`)."""
+    import prompt_pieces
+    return isinstance(v, list) and len(v) <= 4 and prompt_pieces.far_dirs(v)
+
+
+_LAUNCH = _only(("ctx_max", "allow", "shut"), prompt=_text, seq=_seq, cwd=_CWD, model=_maybe(_one_of("MODELS")), once=_flag, display=_text,
                 effort=_maybe(_one_of("EFFORT_LEVELS")), skip_perms=_flag, perm_mode=_maybe(_one_of("PERM_MODES")),
-                ctx_max=_number(1, 100), allow=_rules)
+                ctx_max=_number(1, 100), allow=_rules, shut=_dirs)
 
 
 # ── 몸통 ────────────────────────────────────────────────────────────────────
@@ -381,7 +389,8 @@ def _launch(a):
     import driver
     import config
     import prompt_pieces
-    kw = {**a, "prompt": _fill(a["prompt"]), **({"allow": prompt_pieces.fill_rules(a["allow"])} if a.get("allow") else {})}
+    kw = {**a, "prompt": _fill(a["prompt"]), **({"allow": prompt_pieces.fill_rules(a["allow"])} if a.get("allow") else {}),
+          **({"shut": [_fill(d) for d in a["shut"]]} if a.get("shut") else {})}
     if os.path.expanduser(a["cwd"]) == config.NEUTRAL_DIR:
         with _writing("중립 작업 폴더를 못 만들었다"):
             os.makedirs(config.NEUTRAL_DIR, exist_ok=True)

@@ -9,7 +9,7 @@
 수거기와 하루 수 셈, 정리뿐이고(`all_recs(deleted=True)`), 나머지에는 없는 녹음이다(`load` 가 None).
 
 `quick` 은 폰의 「바로 녹음」이다(이슈 #20744). 글과 소리는 `thoughts` 의 폴더로 가고, 지운 표시는 영영 남아 폰이 같은 것을
-다시 보내도 새로 받지 않는다.
+다시 보내도 새로 받지 않는다. 같은 소리를 회의록·메모로 다시 보내면 그 종류가 되고(`turn`, 이슈 #20742), 거꾸로는 없다.
 
 `join`(묶음 열쇠, 16자리 hex)과 `joined`(그 묶음을 끝낸 때, epoch 초)는 「하나로 받기」(이슈 #20811)의 칸이고 묶인 녹음에만 있다.
 `joined` 가 없으면 아직 나머지를 기다리는 묶음이다. `secs` 는 콘솔이 잰 소리 길이다(0 은 못 쟀다).
@@ -51,7 +51,7 @@ WAIT_S = 6 * 3600                       # 하나로 받기로 한 녹음이 이�
 
 KINDS = ("meeting", "memo")             # 사람이 바꿀 수 있는 종류(`rec/kind`)
 SRCS = ("call", "voice", "share")
-QUICK = "quick"                         # 바로 녹음의 종류이자 출처 — 늘 함께이고 다른 종류와 오가지 않는다
+QUICK = "quick"                         # 바로 녹음의 종류이자 출처 — 늘 함께다. `turn` 으로 나갈 뿐 들어오는 길은 없고 `rec/kind` 로는 못 바꾼다
 HELD = ("queued", "text", "failed")     # 다 받았고 아직 글이 아니다(`hold`)
 ID_RE = re.compile(r"[0-9a-f]{32}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -312,7 +312,7 @@ def hold(rec, folder):
     try:
         with _lock():                   # 그새 지웠거나 글이 됐을 수 있다
             rec = load(rec["id"])
-            src = audio_path(rec) if rec and rec["state"] in HELD else None
+            src = audio_path(rec) if rec and rec["kind"] == QUICK and rec["state"] in HELD else None
             if src is None:
                 return False
             dst = os.path.join(folder, rec["id"], "audio" + rec["ext"])
@@ -469,6 +469,34 @@ def set_kind(rid, kind):
             raise Refused(409, "busy", "지금은 종류를 바꿀 수 없습니다")
         rec["kind"] = kind
         _save(rec)
+        return rec
+
+
+def turn(rid, fields, sound, drop):
+    """바로 녹음을 `fields`(`checked`)의 종류로 바꾼다 — 아이디어를 회의록·메모로(이슈 #20742). 그 녹음, 없으면 None. 받는 중이
+    아니면 처음부터 다시 옮긴다: 아이디어의 글은 시각과 말한 사람이 빠져 회의록이 못 된다. `name` 은 둔다 — `inbox_name` 이 거기서
+    나와, 바꾸면 수거기가 쓰던 소리와 전사가 주인 없이 남는다. `sound()`(아이디어 폴더의 소리, 없으면 None)와 `drop()`(그 폴더를
+    지운다)은 **잠금 안에서** 도니 이 모듈의 고치는 함수를 부르면 안 된다. `drop` 은 바꾼 것을 적은 뒤에 부르고, 그 사이에 죽어
+    남은 폴더는 같은 요청이 다시 올 때 지운다."""
+    if not _known_shape(rid):
+        return None
+    with _lock():
+        rec = load(rid)
+        if rec is None:
+            return None
+        quick = rec["kind"] == QUICK
+        if quick:
+            arriving = rec["state"] == "receiving"
+            if not arriving and audio_path(rec) is None and (src := sound()) is not None:
+                put_sound(src, _path(rid, "audio" + rec["ext"]))
+            rec.update({k: fields[k] for k in ("kind", "src", "title", "at")})
+            if arriving:
+                _save(rec)
+            else:
+                _reset(rec)             # 소리가 어디에도 없으면 `receiving` — 폰이 처음부터 보낸다
+                _settle(rid)            # 아이디어 폴더를 지우기 전에 옮긴 이름까지 디스크에 내린다
+        if rec["state"] != "receiving":     # 소리가 다 올 때까지 아이디어의 글을 둔다. 폰이 그만두면 그 글뿐이다. 다 오면 `handle_text` 가 지운다
+            drop()
         return rec
 
 

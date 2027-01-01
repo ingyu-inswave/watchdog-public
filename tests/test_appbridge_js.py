@@ -25,7 +25,7 @@ function NameEl(){ El.call(this); this.textContent = ''; this.clientWidth = 85; 
 NameEl.prototype = Object.create(El.prototype);
 function boot(opts){
   opts = opts || {};
-  var W = {posted: [], calls: [], loads: [], cell: new El(), cons: new El(), rec: new El(), news: new El(), nm: new NameEl(), tok: new El(), ro: [], mo: []};
+  var W = {posted: [], calls: [], loads: [], cell: new El(), cons: new El(), rec: new El(), shot: new El(), news: new El(), nm: new NameEl(), tok: new El(), ro: [], mo: []};
   W.tok.attrs['data-token'] = opts.token === undefined ? 'tk-1' : opts.token;
   var doc = {readyState: opts.ready || 'complete', listeners: {},
     querySelector: function(s){
@@ -34,6 +34,7 @@ function boot(opts){
       if (s === '[data-app-news]') return opts.noNews ? null : W.news;
       if (s === '[data-app-consoles]') return opts.noCons ? null : W.cons;
       if (s === '[data-app-rec]') return opts.noRec ? null : W.rec;
+      if (s === '[data-app-photo]') return W.shot;
       if (s === '[data-app-name]') return opts.noName ? null : W.nm;
       if (opts.lay && opts.lay.stage) { var g = lay.stage;
         if (s === 'nav.sg-faces') return g.faces || null;
@@ -734,6 +735,35 @@ def test_the_hiding_rule_is_in_the_shell_css_and_the_cell_stands_before_app_sett
     out = _plain()
     assert re.search(r'<button type="button" class="fabact fabapp" data-app-rec hidden>[^<]*<[^>]*>graphic_eq</[^>]*><span class="fabn">폰 녹음</span></button>', out)
     assert out.index("data-app-rec") < out.index("data-app-consoles") < out.index("data-app-settings")      # 앱 설정이 절 머리 줄의 오른쪽 끝이다(이슈 #20679)
+
+
+# ── 빠른 액션의 「사진 찍기」(이슈 #20792 판 2) ──────────────────────────────────
+
+@pytest.mark.parametrize("native", ["null", "{v: 1}", "{v: 1, rec: true}", "{v: 1, photo: false}", "{v: 1, photo: 'true'}", "{v: 2, photo: true}"])
+def test_without_a_camera_in_the_app_the_photo_cell_stays_hidden(native):
+    out = _run(f"var W = boot({{native: {native}}}); console.log(JSON.stringify({{hidden: W.shot.hidden, clicks: (W.shot.listeners.click || []).length}}));")
+    assert out == {"hidden": True, "clicks": 0}
+
+
+def test_the_photo_cell_stands_and_a_press_says_photo_once_then_closes_the_sheet():
+    out = _run("var W = boot({native: {v: 1, photo: true}, drawer: true}), log = [];"
+               "W.win.esqSheet = {isOpen: function(){ return true; }, close: function(){ log.push(W.posted.length); }};"
+               "var e = W.shot.click(); console.log(JSON.stringify({hidden: W.shot.hidden, posted: W.posted, prevented: e.prevented, closed: log, mtog: W.mtog.checked}));")
+    assert out == {"hidden": False, "posted": [{"wd": 1, "name": "photo"}], "prevented": True, "closed": [1], "mtog": False}      # 말한 뒤에 닫는다
+
+
+def test_the_photo_cell_follows_the_app_value_without_a_second_listener():
+    out = _run("var W = boot({native: {v: 1}}), seen = [W.shot.hidden];"
+               "[true, false, true, undefined, true].forEach(function(p){ W.top.wdNative = {v: 1, photo: p};"
+               "  W.loads.forEach(function(l){ if (l[0] === 'wdnative') l[1](); }); seen.push(W.shot.hidden); });"
+               "W.shot.click(); console.log(JSON.stringify({seen: seen, posted: W.posted}));")
+    assert out == {"seen": [True, False, True, False, True, False], "posted": [{"wd": 1, "name": "photo"}]}
+
+
+def test_the_photo_cell_stands_after_the_recorder_cell():
+    out = _plain()
+    assert re.search(r'<button type="button" class="fabact fabapp" data-app-photo hidden>[^<]*<[^>]*>photo_camera</[^>]*><span class="fabn">사진 찍기</span></button>', out)
+    assert out.index("data-app-rec") < out.index("data-app-photo") < out.index("data-app-consoles")
 
 
 # 검색 결과의 「폰 녹음」(작업 7c) — 검색 창은 고른 결과를 누름이 아니라 스크립트(`go`)로 옮긴다. 앱이 녹음 화면을 띄운 뒤 뒤로 가도

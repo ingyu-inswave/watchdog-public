@@ -92,6 +92,9 @@ def test_target_per_kind(conn):
         "watch_fail", "watch_fail:감시 실패: disk", None)
     assert pushrules.target(_row(conn, _note(conn, "watch_fail", "x", dedup="claude-relogin:edge04:3"))) == (
         "login", "login:edge04", None)
+    for dedup in ("pc_busy:lg:long:1", "pc_busy:lg:mem:2"):                # 한 PC 의 과부하 장은 하나다(이슈 #20886)
+        assert pushrules.target(_row(conn, _note(conn, "watch_fail", dedup, dedup=dedup))) == (
+            "watch_fail", "watch_fail:pc_busy:lg", None)
 
 
 def test_strip_glyphs():

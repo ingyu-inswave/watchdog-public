@@ -55,6 +55,7 @@ Rules:
 - Do not change or create any other file.
 
 When the file is written, run: {cmd} {mid} {n}
+Run it as its own Bash call, exactly as written — nothing joined to it. Besides it only read-only commands such as cat run here.
 If you cannot write the mail, do not write the file; run: {cmd} {mid} {n} --fail "<the reason, one Korean sentence>"
 If that command exits with an error, do not retry it in a loop — report the error as your final message.
 """
@@ -175,8 +176,9 @@ def _launch(mid, n, items):
         cwd, pc = dispatch.launch_place_open(kind="oneshot")
         if pc:          # 세션이 이 PC 의 폴더를 읽고 이 콘솔에 알려야 한다
             return "", 1, "이 PC 가 세션을 받지 않아 띄우지 못했다"
+        opts = meetings._launch_opts("reply")
         return dispatch.run_claude(prompt, int(time.time()), cwd=cwd, once=True, allow=_allow(d, mid, n),
-                                   **meetings._launch_opts("reply"))
+                                   shut=dispatch.shut_for(opts["model"], os.path.abspath(d)), **opts)
     except repos.NoLaunchRepo as e:
         return "", 1, str(e)
     except Exception as e:  # noqa: BLE001 — 띄우지 못한 초안이 「쓰는 중」에 남지 않게 모두 적는다

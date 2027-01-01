@@ -662,6 +662,19 @@ def test_unknown_numbers_get_the_list(conn, word):
         assert e.value.code == 404 and "c00000001" in str(e.value)
 
 
+def test_answers_without_words_say_nothing_to_record(conn, word):
+    """보기만 고른 답과 세션이 정한 답 — 없는 번호라고 하면 세션이 맞는 번호를 찾아 헤맨다(배포 첫날 404 여섯 건 가운데 다섯)."""
+    iid, _other = word
+    picked = _answer(conn, iid, f"1) {OPTS[0]}", opt=1)
+    own = _answer(conn, iid, OPTS[0], by="session-decided")
+    seq = tracker.get_decision(conn, picked)["seq"]
+    for mid in (f"dec-{picked}", f"{iid}.{seq}", f"dec-{own}"):
+        code, text = _refused(conn, iid, "그대로", mid=mid, line="그렇게 한다")
+        assert code == 409 and "안 남겨도 되는 답" in text and "있는 번호" not in text
+    waits = tracker.add_decision(conn, iid, title="아직 안 답한 것", body="", options=list(OPTS), at=_at(30))
+    assert _refused(conn, iid, "그대로", mid=f"dec-{waits}", line="그렇게 한다")[0] == 404
+
+
 def test_kept_but_names_another_issue(conn, word):
     """#20816 에서 있었던 꼴 — 넘기면서 `그대로` 로 남기려 했다."""
     iid, other = word

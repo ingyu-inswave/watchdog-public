@@ -1168,8 +1168,7 @@ def _hub_hold(conn, iid, skip, seen, mine):
 def _ended(bg, since):
     """`since` 뒤에 관제소 PC 에서 뜬 세션이 벌써 끝났나 — 잡 기록이 그렇게 말할 때만 참이다. 산 목록에 없는 것이 「아직 안 보인다」인지 가른다."""
     import sessionwake          # 함수 안 — sessionwake 가 이 모듈을 싣는다
-    got = sessionwake.job_state(bg)
-    return bool(got) and got["state"] in sessionwake._STOPPED and got["updatedAt"] >= _dt.datetime.fromisoformat(since).timestamp()
+    return sessionwake.ended_since(sessionwake.job_state(bg), _dt.datetime.fromisoformat(since).timestamp())
 
 
 LAUNCH_LOCK = "launch.lock"  # `run/` 아래 — 이슈 번호가 자리(바이트)인 잠금 하나

@@ -127,6 +127,12 @@ def better(first, second):
     return first if len(b) * 2 < len(a) or _NUM.search(second) else _spaced(_steady(second, a), first)
 
 
+def other(first, second):
+    """두 귀의 글 가운데 `better` 가 안 고른 것. 글자가 같거나(띄어쓰기와 부호만 다르다), 한 귀만 들었거나, 헛글로 보고 버린 것이면 빈 글이다."""
+    a, b = _flat(first), _flat(_steady(second, _flat(first)))
+    return "" if not a or not b or a == b else second if _flat(better(first, second)) == a else first
+
+
 _TWICE = re.compile(r"([가-힣])\1|(?<=[가-힣])(?:는은|은는|를을|을를)")
 
 
@@ -166,3 +172,11 @@ _CANCEL = re.compile(r"(?:아니야|아니|아|어|음|야|잠깐만|잠깐|잠�
 def is_cancel(text):
     """맡긴 말을 거두라는 말인가."""
     return bool(_CANCEL.fullmatch(_flat(text)))
+
+
+_BACK = re.compile(r"^(?:아|어|음|야)*(?:아니|아냐|잠깐|잠시만|그만)|취소|하지마|하지말|말고")
+
+
+def takes_back(text):
+    """앞에 맡긴 말을 거두거나 고치는 말일 수 있나. 끝까지 못 들은 말에만 쓴다 — 넓게 잡는다."""
+    return bool(_BACK.search(_flat(text)))

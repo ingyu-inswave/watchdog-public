@@ -85,3 +85,11 @@ def test_an_old_allowance_is_not_used(home):
     t.part(1, b"abc")
     t.close("user")
     assert os.listdir(home / "call-keep") == []
+
+
+def test_a_late_close_writes_where_the_call_began(home, tmp_path, monkeypatch):
+    t = call_trace.Trace("c1", 7, "폰")
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "other"))
+    (tmp_path / "other").mkdir()
+    t.close("user")
+    assert (home / "call-trace.jsonl").exists() and not (tmp_path / "other" / "call-trace.jsonl").exists()

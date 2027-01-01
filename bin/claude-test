@@ -408,7 +408,20 @@ PRECHECK = {
     "tests/test_settings_scope.py": "설정 키 전수 표에 빠진 키가 있는지(main 빨강 2번과 세션 전체 시험, 이슈 #20708)",
     "tests/test_db_opens.py::test_screen_stays_under_its_db_budget": "화면마다 DB 를 여는 횟수와 문장 수가 상한 안인지 — 따로 초록인 두 머지가 합쳐져 넘는다(main 빨강 2번, 이슈 #20862)",
     "tests/test_plain_talk.py": "보통 이슈의 대화 면이 글자 그대로인지 — 메뉴나 머리에 줄을 더하고 골든을 안 뜨면 진다(main 빨강 2번, 발행 빨강 1번, 이슈 #20881)",
+    "tests/test_server_tx.py::test_sites_are_as_listed": "서버가 부르는 함수의 commit·rollback·BEGIN 수가 표와 맞는지 — DB 이행을 더하고 표를 안 고치면 진다(main 빨강 2번, 이슈 #20891)",
     "tests/test_css_hygiene.py": "css 규칙 몸에 문장이 섞였는지(main 빨강 1번과 세션 전체 시험, 이슈 #20708)",
+    "plugins/call/tests/test_call_look.py": "통화의 찾아보기 도구가 읽기만 하고 비밀값 줄을 안 내는지(이슈 #20871)",
+    "tests/test_termcrypt.py": "터미널의 잠근 글을 브라우저(node)와 관제소가 서로 풀고, 고친 글과 다른 열쇠를 거절하는지(이슈 #20898)",
+    "tests/test_termkeys.py": "터미널 기기 허락 — 누가 어느 걸음을 부를 수 있나, 청함 상한, 도메인에서 온 허락 거절(이슈 #20898)",
+    # `test_termdoor` 는 혼자 48초라(셸을 진짜로 띄운다, 2027-01-02) 문을 지키는 것만 든다. 나머지는 전체 시험이 돈다
+    "tests/test_termdoor.py::test_first_frame_must_open": "허락한 기기의 열쇠 없이는 셸이 안 뜨는지(이슈 #20898)",
+    "tests/test_termdoor.py::test_old_and_skipped_numbers_close_channel": "되풀이하거나 건너뛴 번호의 글이 채널을 닫는지(이슈 #20898)",
+    "tests/test_termdoor.py::test_off_ends_shells_and_404": "터미널을 끄면 셸이 끝나고 주소가 404 인지(이슈 #20898)",
+    "tests/test_termdoor.py::test_domain_off_refuses_relay_only": "도메인을 닫으면 도메인으로 온 것만 거절하는지(이슈 #20898)",
+    "tests/test_termdoor.py::test_drop_device_ends_only_what_it_holds": "기기를 끊으면 그 기기가 쥔 셸이 끝나는지(이슈 #20898)",
+    "tests/test_termdoor.py::test_gate_of_the_three_routes": "터미널의 길이 토큰과 손님을 재는지(이슈 #20898)",
+    "tests/test_termdoor.py::test_no_other_way_to_write_these_settings": "켜기와 도메인 열기를 설정 저장의 다른 길로 못 하는지(이슈 #20898)",
+    "tests/test_termdoor.py::test_logs_and_errors_have_no_text": "친 글과 화면 글이 로그와 예외 글에 안 남는지(이슈 #20898)",
 }
 # 짧은 점검에 드는 개인 플러그인 시험(레인 줄 `개인점검`, 이슈 #20121 판 3) — 개인 묶음 기준 경로와 이유. `PRECHECK` 가 못
 # 잡은 12-03 ~ 12-08 게이트 빨강 13번 중 5번이 이 다섯에서 졌다. 다 합쳐 5초 남짓이다(직렬, 2026-12-09).

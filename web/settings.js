@@ -228,7 +228,7 @@
   form.addEventListener('input',edited);
   more.addEventListener('click',function(){open=!open;fold();});
   undo.addEventListener('click',function(){
-    form.reset();store();count();
+    form.reset();quiet();store();count();
     bar.focus({preventScroll:true});               /* 누른 단추가 사라진다 — 초점을 문서 처음으로 잃지 않게 */
   });
   form.addEventListener('submit',function(){
@@ -243,12 +243,16 @@
   });
   /* 다른 듣개가 보내기를 막았으면 떠남 물음을 도로 켠다 — 창까지 올라온 때라 폼·문서의 듣개가 다 돈 뒤다 */
   window.addEventListener('submit',function(e){if(e.target===form&&e.defaultPrevented)going=false;});
-  /* 「찍은 마크가 가는 곳」(이슈 #20442) — 인박스에 담으면 「저절로 보내기까지」는 쓸 일이 없다. 감춘 칸도 폼에 남아 값은 안 바뀐다 */
+  /* 위 칸을 그 값으로 골랐을 때만 쓰는 칸 — 「찍은 마크가 가는 곳」(이슈 #20442)의 「저절로 보내기까지」, 「PC 과부하 알림」(이슈 #20886)의
+     「오래간다고 보는 시간」. 감춘 칸도 폼에 남아 값은 안 바뀐다. 팀이 잠근 칸은 줄이 `#set-<칸>` 이다 */
+  var UNDER={mark_to:['keeper','mark_quiet'],pc_overload_ring:['long','pc_overload_hours']};
   function quiet(){
-    var to=form.querySelector('select[name=mark_to]'),q=form.querySelector('[data-set=mark_quiet],[data-at="mark.quiet"]');
-    if(to&&q)q.hidden=to.value!=='keeper';
+    Object.keys(UNDER).forEach(function(k){
+      var u=UNDER[k],to=form.querySelector('select[name='+k+']'),q=to&&(form.querySelector('[data-set='+u[1]+']')||form.querySelector('#set-'+u[1]));
+      if(q)q.hidden=to.value!==u[0];
+    });
   }
-  form.addEventListener('change',function(e){if(e.target&&e.target.name==='mark_to')quiet();});      /* 폼에서 듣는다 — 칸 줄이 갈려도 산다 */
+  form.addEventListener('change',function(e){if(e.target&&UNDER.hasOwnProperty(e.target.name))quiet();});      /* 폼에서 듣는다 — 칸 줄이 갈려도 산다 */
   /* 이 기기에 남기지 못한 칸이 있을 때만 떠나기 전에 묻는다 — 글은 브라우저가 정한다. 이 폼을 내는 중에는 막지 않는다 */
   window.addEventListener('beforeunload',function(e){if(going||safe||!count())return;e.preventDefault();e.returnValue='';});
   window.wdSetBar=function(){if(pending)count();};     /* 필터가 바뀌었다 — 가린 수를 다시 센다 */
@@ -261,7 +265,7 @@
     fill(fresh.filter(function(r){return !diff(r.el);}),had);
     /* 이 화면의 동작이 전 값을 바꾼 것이다 — 「쓰는 사이 바뀌었다」가 아니다 */
     fresh.forEach(function(r){var m=mem[r.name];if(m&&still.indexOf(r.name)<0)m.base=base(r.el);});
-    store();count();
+    quiet();store();count();
   };
   window.wdSetBar.n=function(){return safe?0:pending;};      /* 화면을 다시 열면 잃는 칸 수 — 남겨 둔 칸은 되살아나니 세지 않는다 */
   window.addEventListener('pageshow',function(){going=false;store();count();});       /* 뒤로 가기로 돌아오면 브라우저가 값을 되살린 뒤다 */

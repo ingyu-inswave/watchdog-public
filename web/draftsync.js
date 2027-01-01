@@ -35,6 +35,8 @@
     var win = mineLater ? mt : tt, lose = mineLater ? tt : mt;
     return {t: win, s: (mineLater ? mine.s : their.s) || '', f: f, alt: lose.trim() && win.indexOf(lose.trim()) < 0 ? lose : ''};
   }
+  /* 맞춘 글(`bt`) 뒤에 이어 친 것 — `join` 이 이은 꼴일 때만, 아니면 빈 글 */
+  function added(bt, mt, join){ var h = bt.trim() ? join(bt, '') : ''; return mt.indexOf(h) === 0 ? mt.slice(h.length) : ''; }
   /* 커서 — 글 끝에 있었으면 새 글의 끝이다(다른 기기에서 이어 치러 왔다). 그 밖은 앞뒤로 같은 글자를 빼고 바뀐 구간 앞이면 그대로, 뒤면 길이 차이만큼, 안이면 바뀐 구간의 끝 */
   function caret(a, b, at){
     var p = 0, q = 0, n = Math.min(a.length, b.length);
@@ -90,7 +92,7 @@
   }
 
   /* api = {url 초안 주소, token(), get() 글 칸의 {t, s, f}, set({t, s, f}) 글 칸에 넣기, save() 저장소에 적기, stored(열 때인가) 저장소의 초안(열 때가 아니면 이 창이 마지막에 읽거나 적은 것은 null), since 되살린 말풍선을 누른 때, held 그 말풍선들의 첨부 번호,
-     kind() `phone`|`desk`, join(글, 더할 글), now() 서버 시계 ms, gone() 걷힌 면인가, waits() 흐름 요청이 바뀔 때까지 기다리는가, ta, slot 한 줄 자리,
+     late 실리는 동안 친 글이 글 칸 끝에 있나(이슈 #20851), kind() `phone`|`desk`, join(글, 더할 글), now() 서버 시계 ms, gone() 걷힌 면인가, waits() 흐름 요청이 바뀔 때까지 기다리는가, ta, slot 한 줄 자리,
      max 미리 올리는 크기(바이트, 0 이면 안 올린다), files() 아직 안 올린 파일들, landed(파일, 첨부) 올라갔다,
      safe(번호들) 초안에 적혔다, lost(번호들) 관제소에 없다 → 원본이 있어 되돌린 파일들(`shed(번호들, 수)` 는 원본이 있는 것만 그 수까지), theirs(목록) 다른 창에만 있는 첨부, win() 이 창의 파일 칸 이름, heirs() 이어받은 죽은 창들의 칸 이름} */
   function bind(root, api){
@@ -106,6 +108,7 @@
     var ours = [];                     /* 이 초안으로 올린 꼴들 */
     var went = {};                     /* 관제소의 초안에서 치울 첨부 — 1 이 화면에서 나갔다, 2 빼자마자 눌러 뺀 것을 아직 못 알렸다 */
     var typed = 0, dirtyAt = 0, last = '', ime = 0;
+    var late = false;                  /* 실리는 동안 친 글이 아직 첫 상태를 못 만났다 */
     var ready = false, off = false, pushing = null, lostSig = '', pulling = false, again = false, tries = 0, fails = 0;
     var answered = 0, failAt = 0, ownAt = 0, tail = '', carry = false;      /* 올리기의 답을 받은 때 · 다시 해 볼 때 · 따로 거는 요청이 쉬는 끝 · 올리는 중에 떠나며 보낸 꼴 · 숨은 사이 올라간 파일을 적을 차례 */
     var pushT = 0, waitT = 0, failT = 0, ownT = 0, owning = null, held = '', refused = '', words = {};
@@ -345,11 +348,14 @@
       if (st.held && !st.t && base.t) th = {rev: st.rev, k: st.k, t: base.t, s: base.s, f: th.f};      /* 저쪽 글이 비밀값이라 빠졌다 — 있던 글을 둔다 */
       /* 답을 못 받은 올리기가 사실은 닿았다 — 저쪽에서 고친 것이 아니니 그 뒤에 지운 글자를 되살리지 않는다 */
       var mineLater = later(st), m = !(lostSig && sig(st) === lostSig) ? merge(base, cur, th, mineLater) : cur;
+      /* 실리는 동안 친 글은 저쪽 글을 못 보고 친 것이다 — 갈린 글로 안 치고 저쪽 글 뒤에 잇는다(이슈 #20851) */
+      var more = late && m !== cur && th.t !== base.t && th.t !== cur.t && cur.t !== base.t ? added(base.t, cur.t, api.join) : '';
+      if (more) m = {t: api.join(th.t, more), s: th.s || '', f: m.f, alt: ''};
       if (m.t !== cur.t && busy()) {
         waitT = setTimeout(resolve, Math.max(100, ime ? 500 : QUIET - (Date.now() - typed)));
         return;
       }
-      pending = null; lostSig = '';                     /* 이 판으로 갈렸다 — 뒤에 같은 글이 또 오면 남이 되살린 것이다 */
+      pending = null; late = false; lostSig = '';                     /* 이 판으로 갈렸다 — 뒤에 같은 글이 또 오면 남이 되살린 것이다 */
       alt = st.alt || null; altAt = st.rev;
       if (drop && (!alt || alt.t !== drop)) drop = '';
       settle(st, veil);
@@ -550,7 +556,7 @@
       r.fields = again || {dn: hex(), scr: scr, pn: String(++pn)};
       if (!again && (got >= 0 || base.rev)) r.fields.dv = String(base.rev);      /* 아무 판도 못 본 화면이다 — 0 을 실으면 전에 보낸 같은 말에 걸려 사라진다 */
       if (r.k) r.fields.draft = r.k;
-      hold = r;
+      hold = r; late = false;
       land(); unask();                                  /* 올리던 파일은 이 폼에 실린다 */
       clearTimeout(pushT);
       return r;
@@ -626,9 +632,10 @@
     if (d0 && b0 && sig(d0) !== d0.g) lostSig = sig(d0);
     if (d0 && d0.a) { owe = d0.a.o || null; keep = d0.a.l || null; }
     typed = Math.max(d0 ? d0.e === undefined ? d0.at || 0 : d0.e : 0, api.since || 0);
+    if (api.late) { typed = Date.now(); late = !api.since && (!d0 || (b0 ? sig(d0) === d0.g : !d0.t)); }      /* 남긴 글이 아직 안 올라갔거나 답을 못 받은 글이 섞였으면 어디까지가 저쪽 글인지 모른다 */
     last = api.get().t;
     paint();
     return S;
   }
-  window.WDDraft = {bind: bind, pure: {ids: ids, sig: sig, files: files, merge: merge, caret: caret, joinAlt: joinAlt, unsig: unsig}};
+  window.WDDraft = {bind: bind, pure: {ids: ids, sig: sig, files: files, merge: merge, added: added, caret: caret, joinAlt: joinAlt, unsig: unsig}};
 })();

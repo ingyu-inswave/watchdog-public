@@ -62,6 +62,48 @@ def test_wake_marks_failed_when_the_job_stops_unregistered(conn):
     assert not sessionchat.waking(sd.SID)                                  # 실패는 자리를 곧바로 놓는다
 
 
+def _jobs_over(clock, steps):
+    """시각마다의 잡 파일 — `steps` 는 [(초, state, tempo)]. `updatedAt` 은 늘 깨우기 뒤다."""
+    def job_state(id8):
+        _, state, tempo = [s for s in steps if s[0] <= clock.t][-1]
+        return {"state": state, "tempo": tempo, "updatedAt": 9e12}
+    return job_state
+
+
+def _wake_over(conn, steps, *, reg_at=None, sizes=(0,)):
+    """잡 파일이 `steps` 대로 바뀌고 세션은 `reg_at` 초에 등록부에 선다 → (행, 걸린 초)."""
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job, c, it_s = _job(conn, iid), Clock(), iter(sizes)
+    sessionwake.run(job, resume=lambda *a: (True, "woke"), size_of=lambda p: next(it_s, sizes[-1]), job_state=_jobs_over(c, steps),
+                    registry=lambda: [sd.reg(status="busy")] if reg_at is not None and c.t >= reg_at else [],
+                    read_rows=lambda p: [], lookup=lambda s: None, post=None, connect=tracker.connect, sleep=c.sleep, clock=c)
+    return tracker.session_chats(conn, iid, sd.SID)[0], c.t
+
+
+def test_a_done_left_from_before_the_wake_is_not_a_stop(conn):
+    """이슈 #20887 — 이어 띄우는 명령은 옛 `done` 을 둔 채 `updatedAt` 과 `tempo` 만 먼저 고친다. 등록부에 서기 전의 그 꼴은 멈춤이 아니다."""
+    row, _ = _wake_over(conn, [(0, "done", "active")], reg_at=3)
+    assert (row["state"], row["reason"]) == ("sent", "")
+
+
+@pytest.mark.parametrize("steps", [
+    [(0, "done", "active"), (1, "failed", "idle")],                                                     # 설정이 깨져 뜨자마자 죽었다
+    [(0, "starting", "active"), (1, "crashed", "idle"), (11, "resuming", "active"), (12, "failed", "idle")],   # 다시 띄워도 죽었다
+    [(0, "done", "active"), (1, "stopped", "idle")],                                                    # 뜨는 사이 껐다
+])
+def test_a_session_that_never_comes_up_fails_as_soon_as_the_job_ends(conn, steps):
+    """꼴은 실측이다(이슈 #20887) — 상한(30분)이 아니라 잡이 끝난 것을 본 때 실패로 적는다."""
+    row, took = _wake_over(conn, steps)
+    assert (row["state"], row["reason"]) == ("failed", sessionwake.WHY_NOT_UP)
+    assert steps[-1][0] <= took <= steps[-1][0] + 1
+
+
+def test_a_crash_that_comes_back_is_not_a_stop(conn):
+    row, _ = _wake_over(conn, [(0, "done", "active"), (1, "crashed", "idle"), (11, "resuming", "active")], reg_at=12)
+    assert row["state"] == "sent"
+
+
 def test_an_old_stopped_job_state_is_not_an_event_and_the_cap_leaves_the_row(conn, monkeypatch):
     """깨우기 전에 멈춘 잡(updatedAt 이 깨우기 앞)은 사건이 아니다 — 시간 상한에 닿으면 행을 그대로 두고 끝난다."""
     monkeypatch.setattr(sessionwake, "WAKE_CAP_S", 3)
@@ -351,7 +393,7 @@ def test_job_state_reads_the_job_folder(tmp_path, monkeypatch):
     (tmp_path / "abcd1234").mkdir()
     f = tmp_path / "abcd1234" / "state.json"
     f.write_text(json.dumps({"state": "stopped", "updatedAt": "2026-09-30T08:30:04.000Z"}))
-    assert sessionwake.job_state("abcd1234") == {"state": "stopped", "updatedAt": 1790757004.0}
+    assert sessionwake.job_state("abcd1234") == {"state": "stopped", "tempo": "", "updatedAt": 1790757004.0}
     for bad in ("{", "[]", json.dumps({"state": "done", "updatedAt": "어제"})):
         f.write_text(bad)
         assert sessionwake.job_state("abcd1234") is None

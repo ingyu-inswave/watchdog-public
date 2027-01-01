@@ -352,3 +352,17 @@ def test_team_dep_refresh_keeps_created(conn):
     teamapply.apply_issue_deps(conn, w, [x, y], {"issue": (1, 20000)})
     got = dict(tuple(r) for r in conn.execute("SELECT dep_id, created FROM issue_dep WHERE issue_id=?", (w,)))
     assert got[x] == "2026-01-01T00:00:00" and got[y] > got[x]
+
+
+def test_fragment_handed_to_its_coordinator_leaves_sibling_deps(conn, got):
+    """조각을 제 조정 이슈로 넘기면 형제의 선행은 그대로다 — 조정 이슈는 형제가 닫혀야 닫힌다(이슈 #20842). 조각이 아닌 이슈를 조정
+    이슈로 넘긴 것은 종전대로 옮긴다."""
+    c = _mk(conn, "큰 일", tags="조정")
+    a, b = _mk(conn, "조각 가", parent_id=c), _mk(conn, "조각 나", parent_id=c)
+    assert tracker.add_dep(conn, b, a) is None
+    _close(a, to=str(c))
+    assert _deps(conn, b) == [a] and handdep.sweep(conn) == [] and _moves(conn, b) == []
+    x = _mk(conn, "밖의 이슈")
+    w = _wait(conn, x, tags="")
+    _close(x, to=str(c))
+    assert _deps(conn, w) == [c]

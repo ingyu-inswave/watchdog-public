@@ -11,7 +11,9 @@ import plugin_registry
 
 PART_MAX = 64 * 1024                       # 조각 하나(0.2초)의 상한
 DEVICE_MAX = 40
-ACTS = ("mute", "unmute", "stop", "heard", "drop", "send", "end")
+SEED_RE = re.compile(r"[A-Za-z0-9-]{1,100}")      # 이어 갈 것의 이름 — 길이와 글자만 잰다. 무엇의 이름인지는 제공자가 푼다
+ACTS = ("mute", "unmute", "stop", "heard", "drop", "give", "edit", "shut", "write", "send", "end",
+        "ask", "back", "leaving")          # 마지막 줄은 아이디어 통화의 것이다(이슈 #20896). 이슈 통화는 제공자가 거절한다
 CTYPE = "application/x-ndjson; charset=utf-8"
 # 마디의 꼴은 여기서 재지 않는다 — 모르는 `cid` 는 제공자가 410 으로, 숫자가 아닌 `seq` 는 400 으로 답한다
 UP_RE = re.compile(r"/call/up/([^/]+)/([^/]+)")
@@ -36,16 +38,22 @@ def _body(data):
 
 
 def start(data, who):
-    """`POST /call/start {iid, device, take, mic}` → (코드, 응답). 못 걸면 409 에 제공자의 `error`·`why`·`other` 그대로다."""
+    """`POST /call/start {iid, device, take, mic}` → (코드, 응답). 못 걸면 409 에 제공자의 `error`·`why`·`other` 그대로다.
+    `{idea: true}` 면 이슈 없이 거는 아이디어 통화다(이슈 #20896). 그때 `iid` 는 안 보고, `from` 이
+    있으면 그 글에 이어 말하는 통화다 — 못 이으면 `error` 가 `seed` 다."""
     p = _provider()
     if p is None:
         return OFF
     body = _body(data) or {}
-    iid = str(body.get("iid", ""))
-    if not (iid.isascii() and iid.isdigit() and int(iid) > 0):
+    idea = body.get("idea") is True
+    iid = "0" if idea else str(body.get("iid", ""))
+    if not idea and not (iid.isascii() and iid.isdigit() and int(iid) > 0):
         return 400, {"error": "이슈 번호가 없다"}
+    seed = body.get("from") or "" if idea else ""
+    if seed and not (isinstance(seed, str) and SEED_RE.fullmatch(seed)):
+        return 400, {"error": "이어 갈 글의 이름이 틀렸다"}
     device = " ".join(str(body.get("device") or "").split())[:DEVICE_MAX]
-    got = p.start(int(iid), who, device, take=body.get("take") is True, mic=body.get("mic"))
+    got = p.start(int(iid), who, device, take=body.get("take") is True, mic=body.get("mic"), **({"idea": True} if idea else {}), **({"seed": seed} if seed else {}))
     return (200 if got.get("call") else 409), got
 
 

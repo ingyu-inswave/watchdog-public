@@ -4,7 +4,7 @@
 플래그 없음)는 이 모듈의 일이 콘솔 스레드에서 돈다. 일은 세션마다 하나이고 콘솔 메모리(`_jobs`)에만 있다.
 
 - 깨우기: 레지스트리에 그 sid 가 보이거나 기록 파일이 자란 뒤에만 행을 `sent` 로 쓴다(#2030, 계획 P1 — `_resume_now` 는 등록을
-  기다리지 않고 돌아온다). 이어 띄우기가 실패하거나, 잡 `state.json` 이 깨우기 뒤에 `stopped`·`done` 으로 바뀌었는데 레지스트리에
+  기다리지 않고 돌아온다). 이어 띄우기가 실패하거나, 잡 `state.json` 이 깨우기 뒤에 끝난 꼴로 바뀌었는데(`ended_since`) 레지스트리에
   없으면 `failed` + 까닭이다(계획 P2). 잡 파일은 문서 밖 계약이라 못 읽으면 사건이 없는 것으로 친다. 이어 띄웠는지 모르면(이슈 #20676)
   실패가 아니다 — 성공한 때처럼 등록을 기다리고, 상한까지 안 보이면 「들어갔는지 모른다」로 적는다. 이미 돌고 있어 안 띄웠으면 등록부에 보일
   때를 기다려 그 세션의 소켓에 넣는다(`_hand_over`).
@@ -49,7 +49,7 @@ WHY_RESUME_FAIL = "이어 띄우기 실패 — {msg}"
 WHY_NOT_UP = "이어 띄운 세션이 뜨지 못하고 멈췄다"
 WHY_GONE = "이어 띄운 세션이 사라졌다"
 WHY_BEFORE = "앞 글로 이어 띄운 세션이 끝내 안 보여 이 글은 안 넣었다"
-_STOPPED = ("stopped", "done")
+_STOPPED = ("stopped", "done", "failed")      # `failed` 는 뜨다 죽어 CLI 가 포기한 것이다. `crashed` 는 곧 다시 띄우니 끝이 아니다
 
 _jobs = {}                         # sid → {"job": job, "held": [(chat_id, 본문)], "alert": {실패하면 알릴 chat_id},
                                    # "halt": 걸어 둔 멈춤, "read": 첫 글이 읽힌 것을 봤나}
@@ -186,7 +186,7 @@ def _size(path):
 
 
 def job_state(id8):
-    """잡 `<jobs>/<id8>/state.json` → {"state", "updatedAt"(epoch 초)} — 문서 밖 계약이라 못 읽거나 꼴이 다르면 None(사건 없음).
+    """잡 `<jobs>/<id8>/state.json` → {"state", "tempo", "updatedAt"(epoch 초)} — 문서 밖 계약이라 못 읽거나 꼴이 다르면 None(사건 없음).
     보관 자리로 옮긴 잡도 읽는다(`claude_run.job_path`, 이슈 #2134). 잡 파일이 없으면 다른 구동기에 묻는다(이슈 #20632)."""
     path = claude_run.job_path(id8, "state.json")
     if path is None:
@@ -205,7 +205,13 @@ def job_state(id8):
     at = transcript._epoch(d.get("updatedAt"))
     if at is None:
         return None
-    return {"state": str(d.get("state") or ""), "updatedAt": at}
+    return {"state": str(d.get("state") or ""), "tempo": str(d.get("tempo") or ""), "updatedAt": at}
+
+
+def ended_since(st, since):
+    """`job_state` 의 답이 `since`(epoch 초) 뒤에 끝난 세션인가 — 모르면 아니다. 이어 띄우는 명령은 세션이 뜨기 전에 `updatedAt` 과 `tempo`
+    (`active`)만 고치고 옛 `done` 을 첫 턴이 끝날 때까지 남긴다(이슈 #20887, CLI 2.1.358 실측). 끝난 세션의 `tempo` 는 `idle` 이다."""
+    return bool(st) and st.get("state") in _STOPPED and st.get("tempo") != "active" and st.get("updatedAt", 0) >= since
 
 
 def _registered(registry, sid):
@@ -320,8 +326,7 @@ def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, c
 
     def down():
         """이 일이 띄운 잡이 멈췄나(문서 밖 계약 — 모르면 아니다)."""
-        st = job_state(sid[:8])
-        return bool(st) and st.get("state") in _STOPPED and st.get("updatedAt", 0) >= t_start
+        return ended_since(job_state(sid[:8]), t_start)
 
     def ask(*a, **k):
         """이어 띄우기 — `down` 과 `grew` 의 기준을 부를 때마다 다시 잰다. 차례를 기다리는 사이 다른 자리가 이 세션을 띄웠다 멈췄을 수 있다."""

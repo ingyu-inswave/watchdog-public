@@ -128,7 +128,7 @@ def test_모든_키에_입력이_있고_폼은_하나다(worker):
     import defaults
     html = settings_page.render_page("T")
     # 「화면 마킹」은 팀에 든 콘솔에만(이슈 #20442), 「구동기」는 구동기가 둘이거나 공장값이 아닐 때만 선다(이슈 #20632)
-    for k in (s.key for s in defaults.SPECS if s.group not in HIDDEN):
+    for k in (s.key for s in defaults.SPECS if s.group not in HIDDEN + (settings_page.TERM_GROUP,)):        # 「PC 에 붙기」는 제 카드(`test_termset_view`)
         assert f'name="{defaults.form_name(k)}"' in html, k
     # 폼이 하나 — 카드별로 쪼개면 bool "항상 쓴다" 규칙이 다른 카드를 "0" 으로 덮는다
     assert html.count('action="/settings/save"') == 1
@@ -585,7 +585,7 @@ def test_mark_card_by_console():
     card = _mark_card(html)
     assert html.index('id="sec-g-mark"') > html.index('action="/settings/save"')       # 저장 폼 안이다
     assert 'name="mark_to"' in card and 'name="mark_quiet"' in card and 'name="mark_portal"' not in card
-    assert "select[name=mark_to]" in ui.SETTINGS_JS and "data-set=mark_quiet" in ui.SETTINGS_JS.replace("'", "")
+    assert "mark_to:['keeper','mark_quiet']" in ui.SETTINGS_JS
     assert "담당자는 bob 이다" in card and 'data-set="mark_quiet"' in card and 'data-set="mark_quiet" hidden' not in card
     assert re.search(r'<option value="keeper" selected>', card)
     tracker_conn = tracker.connect()

@@ -1,14 +1,17 @@
 """새 이슈 창이 정리한 글이나 받아쓴 글로 채우는 제공자 `issue_seed` 와 이슈가 온 곳(이슈 #20856,
 `specs/2026-12-30-ideas-to-issue-20856-design.md` 4.2·4.3·4.4). 핵심은 이 모듈을 import 하지 않고 `plugin_registry.provider_method` 로
-부른다. `ref` 의 꼴은 셋이다 — 고른 주제의 uid 를 쉼표로 이은 것(정리한 글), 녹음 rid 가 든 것(uid 와 섞일 수 있다, 받아쓴 그대로),
-`r-<mid>` 하나(그 메모의 재료를 받아쓴 그대로). 글은 주소에 싣지 않아 부를 때마다 지금 자료에서 다시 만들고, 로그와 예외 글에는
+부른다. `ref` 의 꼴은 다섯이다 — 고른 주제의 uid 를 쉼표로 이은 것(정리한 글), 녹음 rid 가 든 것(uid 와 섞일 수 있다, 받아쓴 그대로),
+`r-<mid>` 하나(그 메모의 재료를 받아쓴 그대로), `p-<pid>` 하나(찍은 사진의 글, 이슈 #20792), `b-<묶음>-<건>` 하나(살펴보던
+이슈 글, `ideamake`, 이슈 #20897). 글은 주소에 싣지 않아 부를 때마다 지금 자료에서 다시 만들고, 로그와 예외 글에는
 싣지 않는다."""
 import contextlib
+import re
 import sys
 import time
 
 import memos
 import memounits
+import photos
 import thoughts
 import tidy
 import tracker
@@ -22,6 +25,8 @@ ASIDE = "「일 아님」이나 「묶어 정리함」으로 둔 것이 있다 �
 BUNDLING = "묶어 정리하는 중인 것이 있다 — 끝난 뒤 고른다"
 REWRITING = "고른 글이 든 메모를 다시 쓰는 중이거나 쓰다 멈췄다 — 그 메모가 다 된 뒤에 연다"
 RAW_LINE = "받아쓴 글 그대로다. 잘못 들은 말이 있을 수 있다"
+PHOTO_LINE = "찍은 사진에서 왔다"
+PHOTO_GONE = "지운 사진이다"
 _MEMO = "r-"        # `r-<mid>` — 그 메모의 재료. uid(`u-`)나 녹음 rid(16진)와 겹치지 않는다
 
 
@@ -50,6 +55,26 @@ def _settled():
 def _memo_of(ref):
     """`r-<mid>` 의 mid, 다른 꼴이면 None."""
     return ref[len(_MEMO):] if ref.startswith(_MEMO) and "," not in ref else None
+
+
+def _photo_of(ref):
+    """`p-<pid>` 의 pid, 다른 꼴이면 None."""
+    return ref[len(went.PHOTO):] if ref.startswith(went.PHOTO) and "," not in ref else None
+
+
+def _batch_of(ref):
+    """`b-<묶음>-<건>` 의 (묶음, 건), 다른 꼴이면 None."""
+    got = re.fullmatch(r"b-([0-9]{8}-[0-9]{6}-[0-9a-f]{6})-([0-9]{1,3})", ref)
+    return (got[1], int(got[2])) if got else None
+
+
+def _fill_photo(pid):
+    """사진 묶음의 글. 첫 줄이 이슈의 제목이 된다 — 글이 없으면 찍은 때와 장수다. 화이트보드 하나에서 일이 여럿 나오니 이미 담은 이슈가
+    있어도 막지 않는다."""
+    rec = photos.load(pid)
+    if rec is None:
+        return _no(PHOTO_GONE, gone=[went.PHOTO + pid])
+    return {"text": photos.words_of(rec) or photos.title(rec), "line": PHOTO_LINE, "n": 1}
 
 
 def _split(ref):
@@ -168,6 +193,20 @@ def _text(view, picked):
     return _title(view, picked, topics, (topics or todos)[0]) + "\n" + "\n\n".join(blocks)
 
 
+def text_of(iid):
+    """이슈에 실제로 담긴 제목과 본문. 창은 오래 열려 있을 수 있고 사람이 고치므로, 무엇이 갔는지는 창에 준 글이 아니라 이것이 말한다."""
+    with contextlib.closing(tracker.connect()) as conn:
+        row = conn.execute("SELECT title, body FROM issue WHERE id=?", (tracker.forward_sealed(conn, iid),)).fetchone()
+    return f"{row['title']}\n{row['body'] or ''}" if row else ""
+
+
+def _row(found, iid, text):
+    """주제의 이음 줄. 이슈에 간 것이 지금 글인지 모르면 `read` 가 빈 글이고, 그 녹음은 지우지 않는다."""
+    mid, meta, unit = found
+    row = went.row(mid, meta, unit, "issue", issue=iid)
+    return row if went.surely_in(meta, unit, text) else {**row, "read": "", "sure": []}
+
+
 class Door:
     @staticmethod
     def fill(ref):
@@ -176,6 +215,11 @@ class Door:
         이슈가 있어도 막지 않는다(하나에서 일이 둘 나온다) — 똑같은 녹음들의 이슈 글이 이미 이슈가 된 것만 막는다."""
         if (mid := _memo_of(ref)) is not None:
             return _fill_memo(mid)
+        if (pid := _photo_of(ref)) is not None:
+            return _fill_photo(pid)
+        if (one := _batch_of(ref)) is not None:
+            import ideamake             # 저것이 이 모듈을 import 한다
+            return ideamake.fill(ref, *one)
         ids, uids, rids = _split(ref)
         if len(ids) > LIMIT:
             return _no(MANY)
@@ -207,12 +251,30 @@ class Door:
                 "line": "정리한 것에서 왔다" if n == 1 else f"정리한 것 {n}건을 이슈 하나로"}
 
     @staticmethod
+    def source(ref):
+        """이슈와 한 거래로 적을 출처 칸 — 만든 뒤 이음을 적기 전에 죽어도 다시 찾는다. 살펴보던 건만 있다."""
+        one = _batch_of(ref)
+        if one is None:
+            return ""
+        import ideabatch                # 저것이 이 모듈을 import 한다
+        return ideabatch.source(*one, window=True)
+
+    @staticmethod
     def made(ref, iid):
         """이슈가 생긴 바로 뒤에 적는다. 녹음은 이때 다 써진 메모가 된다. 못 찾은 것이 있으면 찾은 것은 적고 올린다."""
         if (mid := _memo_of(ref)) is not None:
             return _made_memo(mid, int(iid))
+        if (pid := _photo_of(ref)) is not None:
+            if photos.load(pid) is None:
+                raise LookupError("못 적은 사진 1건")
+            went.add([{"rid": ref, "act": "issue", "issue": int(iid)}])
+            return
+        if (one := _batch_of(ref)) is not None:
+            import ideamake
+            return ideamake.made(*one, int(iid))
         ids, uids, rids = _split(ref)
-        rows = [went.row(mid, meta, unit, "issue", issue=int(iid)) for mid, meta, unit in filter(None, map(went.find, uids))]
+        text = text_of(int(iid)) if uids else ""
+        rows = [_row(found, int(iid), text) for found in filter(None, map(went.find, uids))]
         recs = tidy.material(rids, [])[0]
         missing = len(ids) - len(rows) - len(recs)
         new = failed = None
@@ -223,7 +285,7 @@ class Door:
                 failed = e
         try:
             if new:
-                rows.append(went.row(new, memos.load_meta(new), went.of_memo(new)[0], "issue", issue=int(iid)))
+                rows.append(went.row(new, memos.load_meta(new), went.of_memo(new)[0], "issue", issue=int(iid), whole=[meta["id"] for meta, _text in recs]))
             if rows:
                 went.add(rows)
         except BaseException:
@@ -237,7 +299,7 @@ class Door:
 
     @staticmethod
     def origin(iid):
-        """그 이슈가 온 메모와 녹음 `[{"label", "href"}]`. 지운 것은 `href` 가 빈 글이다."""
+        """그 이슈가 온 메모와 녹음, 사진 `[{"label", "href"}]`. 지운 것은 `href` 가 빈 글이다."""
         rows = _view().from_issue(iid)
         notes, recs = {}, {}
         for r in rows:
@@ -252,12 +314,17 @@ class Door:
             else:
                 out.append({"label": went._memo_title(mid, meta) or kept or "메모", "href": f"/memos/{mid}"})
         for rid in recs:
+            if (pid := _photo_of(rid)) is not None:
+                rec = photos.load(pid)
+                out.append({"label": photos.title(rec), "href": f"/photos/{pid}"} if rec else {"label": "지운 사진", "href": ""})
+                continue
             meta = None
             with contextlib.suppress(OSError):
                 meta = thoughts.load_meta(rid)
             if meta is None:
-                out.append({"label": "지운 녹음", "href": ""})
+                out.append({"label": "지운 통화" if thoughts.was_call(rid) else "지운 녹음", "href": ""})
             else:
                 stamp = time.strftime("%m-%d %H:%M", time.localtime(meta["at"]))
-                out.append({"label": f"녹음 {stamp}", "href": f"/thoughts?at={rid}#{rid}"})
+                out.append({"label": f"통화 {stamp}", "href": f"/thoughts/call/{rid}"} if thoughts.is_call(meta)
+                           else {"label": f"녹음 {stamp}", "href": f"/thoughts?at={rid}#{rid}"})
         return out

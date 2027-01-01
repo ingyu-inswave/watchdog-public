@@ -5,9 +5,15 @@
 """
 import json
 import os
+import socket
 import stat
+import subprocess
+import sys
+import threading
 
 import pytest
+import termhold
+import termpeer
 from test_install import (BASIC, DEPLOY_NAME, FAKE_CLAUDE, FAKE_SYSTEMCTL_LIVE, HERE, World, _snapshot,  # noqa: F401
                           stub)
 
@@ -348,3 +354,112 @@ def test_uninstall_no_systemd_keeps_deploy_while_door_mark_remains(plain):
     r = _un_ok(w, "--no-systemd", "--yes")
     assert LINK in r.stdout and DOOR in r.stdout and "남았다" in r.stdout
     assert mark.exists() and w.dst.exists() and _stops(w) == []
+
+
+# ── 터미널 셸의 임시 유닛(이슈 #20898) ─────────────────────────────
+
+MINE, OTHER = "watchdog-term-0123456789ab", "watchdog-term-ba9876543210"
+
+
+@pytest.fixture
+def shells(plain):
+    """산 지킴이 흉내 둘 — 하나는 이 관제소의 것, 하나는 다른 DB 로 뜬 사본 콘솔의 것. 소켓 이름은 진짜 `termdoor` 가 짓는다. → (세계, 환경)"""
+    with termpeer.short_dir() as run:
+        yield from _shells(plain, run)
+
+
+def _shells(w, run):
+    _door_up(w).unlink()
+    env = w.env(XDG_RUNTIME_DIR=str(run))
+    (run / "watchdog-term").mkdir()
+    held = []
+    for unit, home in ((MINE, w.home / ".watchdog"), (OTHER, run / "copy")):
+        sock = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import termdoor; print(termdoor._sock('here'))", HERE],
+                              env={**env, "WATCHDOG_HOME": str(home)}, capture_output=True, text=True, check=True).stdout.strip()
+        assert os.path.dirname(sock) == str(run / "watchdog-term")
+        s = socket.socket(socket.AF_UNIX)
+        s.bind(sock)
+        s.listen()
+        held.append(s)
+        threading.Thread(target=_answer, args=(s, unit.rsplit("-", 1)[1]), daemon=True).start()
+        (w.state / "units" / f"{unit}.active").write_text("active\n", encoding="utf-8")
+    yield w, env
+    for s in held:
+        s.shutdown(socket.SHUT_RDWR)
+        s.close()
+
+
+def _answer(s, run):
+    while True:
+        try:
+            c, _a = s.accept()
+        except OSError:
+            return
+        with c:
+            c.recv(4096)
+            c.sendall(termhold._frame({"meta": {"pc": "here", "run": run}}))
+
+
+def test_uninstall_stops_its_own_terminal_shells(shells):
+    """이름에 번호가 든 유닛이라 산 지킴이에 물어 찾는다. 사본 콘솔의 셸은 그대로 둔다."""
+    w, env = shells
+    r = _un_ok(w, "--dry-run", env=env)
+    assert f"(dry-run) 터미널 셸을 멈춘다: {MINE}\n" in r.stdout and _stops(w) == [] and w.dst.exists()
+    r = _un_ok(w, "--yes", env=env)
+    assert _stops(w) == [f"--user stop {MINE}"] and f"걷었다 {MINE}" in r.stdout and OTHER not in r.stdout and not w.dst.exists()
+
+
+def test_uninstall_refuses_to_ask_from_its_own_shell(shells, tmp_path):
+    """그 셸 안에서는 콘솔을 멈추는 순간 창이 끊겨 데이터 물음에 답할 수 없다 — 아무것도 바꾸기 전에 거절한다. 남의 셸과 tmux 안은 그대로 간다."""
+    w, env = shells
+    cg = tmp_path / "cgroup"
+    cg.write_text(f"0::/user.slice/app.slice/{MINE}.service\n", encoding="utf-8")
+    env = {**env, "WD_CGROUP": str(cg)}
+    env.pop("TMUX", None)
+    r = _un(w, env=env)
+    assert r.returncode == 1 and "관제소가 연 터미널 안이다" in r.stderr and _stops(w) == [] and w.dst.exists()
+    _un_ok(w, "--dry-run", env=env)
+    cg.write_text(cg.read_text(encoding="utf-8").replace(MINE, OTHER), encoding="utf-8")
+    assert "관제소가 연 터미널 안이다" not in _un(w, env=env).stderr and not w.dst.exists()
+
+
+def test_uninstall_from_its_own_shell_finishes_first(shells):
+    """관제소의 「이 PC」 터미널 안에서 걷으면 셸을 닫는 순간 이 명령도 끊긴다 — 그때는 다른 것이 모두 걷혀 있어야 한다."""
+    w, env = shells
+    fake = w.home.parent / "fakebin" / "systemctl"
+    text = fake.read_text(encoding="utf-8")
+    hang = text.replace('  stop) rm -f "$st/$1.active" ;;', '''  stop) rm -f "$st/$1.active"
+    case "$1" in watchdog-term-*) ls -d "%s" "%s" 2>/dev/null >"$st/left-at-stop"; kill -HUP "$PPID"; sleep 0.2 ;; esac ;;'''
+                        % (w.dst, w.home / ".watchdog"))
+    assert hang != text
+    fake.write_text(hang, encoding="utf-8")
+    r = _un(w, stdin="y\n", env=env)
+    assert (w.state / "units" / "left-at-stop").exists(), r.stdout + r.stderr
+    assert (w.state / "units" / "left-at-stop").read_text() == "" and not w.dst.exists() and not (w.home / ".watchdog").exists(), r.stdout + r.stderr
+    assert r.stdout.index("되돌리기 끝") < r.stdout.index("터미널 셸을 닫는다") and _stops(w) == [f"--user stop {MINE}"]
+
+
+def test_uninstall_failing_earlier_leaves_the_shells(shells):
+    """앞에서 멎으면 셸은 그대로다 — 고치고 다시 돌릴 자리가 남는다."""
+    w, env = shells
+    fake = w.home.parent / "fakebin" / "claude"
+    fake.write_text("#!/bin/sh\ncase \"$*\" in *uninstall*|*remove*) exit 1;; esac\nexec " + str(fake) + ".real \"$@\"\n", encoding="utf-8")
+    fake.with_name("claude.real").write_text(FAKE_CLAUDE_UN, encoding="utf-8")
+    fake.with_name("claude.real").chmod(0o755)
+    r = _un(w, "--yes", env=env)
+    assert r.returncode != 0 and "못" in r.stdout + r.stderr and _stops(w) == [] and w.dst.exists()
+
+
+def test_uninstall_no_systemd_names_open_shells(shells):
+    """지킴이는 되살아나지 않으니 배포 사본은 걷고, 남은 셸만 알린다."""
+    w, env = shells
+    r = _un_ok(w, "--no-systemd", "--yes", env=env)
+    assert f"닫힌다: {MINE}\n" in r.stdout and OTHER not in r.stdout and _stops(w) == [] and not w.dst.exists()
+
+
+def test_uninstall_skips_a_shell_without_a_unit(shells):
+    """systemd 없이 떼어 띄운 지킴이나 막 끝난 것 — 없는 유닛을 멈추라고 하면 걷기가 거기서 멎는다."""
+    w, env = shells
+    (w.state / "units" / f"{MINE}.active").unlink()
+    _un_ok(w, "--yes", env=env)
+    assert _stops(w) == [] and not w.dst.exists()

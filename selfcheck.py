@@ -23,6 +23,7 @@ tick(`watch.gather` 의 다섯째·여섯째)에 있어서 home 을 끈 설치�
 모양(제목·우선순위·태그, 단추 없음)으로 간다."""
 import datetime
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -371,8 +372,9 @@ def gather(now):
     return out
 
 
-def _publish(event, res, url=None, slot="", actions=(), once=""):
-    """알림 한 장. `once` 는 다시 보내도 알림함에 한 행만 남길 열쇠다(`notify.emit_detail` 의 `dedup`·`same_row`).
+def _publish(event, res, url=None, slot="", actions=(), once="", suppress="", refs=None):
+    """알림 한 장. `once` 는 다시 보내도 알림함에 한 행만 남길 열쇠다(`notify.emit_detail` 의 `dedup`·`same_row`). `suppress` 는 알림함에만 적는 까닭,
+    `refs` 는 거두기가 읽을 근거다.
     보냈거나 게이트에 걸렸으면 True, 발송이 실패했으면 False — 다시 해 볼지는 부른 쪽이 정한다."""
     say = res.get("say")                # 있으면 제목이 말이다(PC 알림 — 이슈 #20228). 없으면 점검 이름 꼴
     if event == "to_ok":
@@ -386,7 +388,8 @@ def _publish(event, res, url=None, slot="", actions=(), once=""):
                                     url=url or f"{config.OPS_SVC_BASE}/infra/check",     # 기본은 점검 탭(이슈 #20163)
                                     prio=prio, tags=tags, actions=list(actions),
                                     about="", gist="", **({"slot": slot} if slot else {}),
-                                    **({"dedup": once, "same_row": True} if once else {}))
+                                    **({"dedup": once, "same_row": True} if once else {}),
+                                    **({"suppress": suppress} if suppress else {}), **({"refs": refs} if refs else {}))
     if not sent and not gate:
         # 상태 파일은 이미 새 상태로 넘어가므로, 여기서 조용히 지나가면 다음 회차에도 "같은 상태 반복"으로
         # 무발행이 되어 장애가 통째로 묻힌다 — 놓친 사실만은 남긴다.
@@ -398,17 +401,29 @@ def _publish(event, res, url=None, slot="", actions=(), once=""):
 
 # ── PC 점검(이슈 #20228 판 2) ─────────────────────────────────────────────
 
-PC_PREFIXES = ("pc_up:", "pc_setup:", "pc_busy:", "pc_disk:")
+PC_PREFIXES = ("pc_up:", "pc_setup:", "pc_busy:", "pc_mem:", "pc_disk:")
 
 
-def _pct(v):
-    return "?" if v is None else f"{round(v, 1):g}%"
-
-
-def _busy_detail(name, sample):
-    load = sample.get("load15_core")
-    return (f"{name} 15분 부하 {'?' if load is None else f'{load:.2f}'}/코어"
-            f" · 메모리 기다림 {_pct(sample.get('psi_mem60'))} · 쓸 수 있는 메모리 {_pct(sample.get('mem_avail_pct'))}")
+def _busy_result(r, sample):
+    """과부하 결과 하나. 쓸 수 있는 메모리가 모자란지는 `mem` 에 따로 싣는다(`pc_mem:<이름>`) — 따로 이어 보고 따로 거둔다. 글은 시안 4.6절이고
+    (이슈 #20886) 못 잰 값은 말하지 않는다. 글의 이름은 한눈 알림과 같아 관제소 PC 는 `box_name()` 이다."""
+    import pcs
+    name = r["name"]
+    if r.get("ssh") == "local":
+        import statusbar
+        name = statusbar.box_name()
+    load, left = (pcs._num(sample.get(k)) for k in ("load15_core", "mem_avail_pct"))
+    used = None if left is None else round(100 - left)
+    slow = "" if load is None else f"15분 부하가 코어의 {int(load) if load >= 10 else f'{math.floor(load * 10 + 0.5) / 10:.1f}'}배"
+    waits = pcs.overloaded({"psi_mem60": sample.get("psi_mem60")}) and not pcs.overloaded({"load15_core": load})
+    say = ("메모리를 기다리느라 늦다" if waits else "", slow, "" if used is None else f"메모리 {used}% 씀")
+    res = _result(f"pc_busy:{r['name']}", not pcs.overloaded(sample), "info", " · ".join(filter(None, say)))
+    res["say"] = {"fail": f"PC {name} 과부하", "ok": f"PC {name} 과부하 풀림"}
+    low = pcs.overloaded({"mem_avail_pct": left})
+    res["mem"] = _result(f"pc_mem:{r['name']}", not low, "info",
+                         " · ".join(filter(None, (f"쓸 수 있는 메모리가 {100 - used}% 남았다", slow))) if low else "")
+    res["mem"]["say"] = {"fail": f"PC {name} 메모리 {used}% 씀"}
+    return res
 
 
 def _pc_rows(data, now):
@@ -460,9 +475,7 @@ def pc_results(data, now):
                 out.append(res)
         sample = r.get("sample")
         if reach and isinstance(sample, dict) and not codes & set(pcs.TAKEN_OUT):
-            res = _result(f"pc_busy:{name}", not pcs.overloaded(sample), "info", _busy_detail(name, sample))
-            res["say"] = {"fail": f"PC {name} 과부하", "ok": f"PC {name} 과부하 풀림"}
-            out.append(res)
+            out.append(_busy_result(r, sample))
         size, free = (sample.get("home_size"), sample.get("home_free")) if isinstance(sample, dict) else (None, None)
         if reach and size and free is not None and r.get("jobs") == "session" and r.get("ssh") != "local":
             import statusbar
@@ -473,29 +486,132 @@ def pc_results(data, now):
     return out
 
 
+BUSY_SEEN = "_busy"             # {PC: {"seen": 마지막으로 본 때, "rang": 이 과부하로 울린 꼴(안 울렸으면 빈 글), "mem": 이 메모리 모자람으로 울렸다, "tries": {꼴: 발송이 진 횟수}}} — 곁 칸
+BUSY_GAP_SEC = 15 * 60          # 이보다 오래 못 봤으면 이어진 시간을 지금부터 다시 센다(안전 막이)
+_BUSY_TRIES = 3                 # 발송이 지면 다시 보내 보는 횟수 — `_CAP_TRIES` 와 같은 까닭이다
+
+
+def _busy_rule():
+    """`(설정 pc.overload_ring, 설정 pc.overload_hours, 한눈 알림에 이 관제소의 PC 를 보이는 폰이 있나)`. 못 읽으면 보이는 폰이 없는 것으로
+    쳐 넘을 때마다 울린다 — 못 읽은 탓에 조용해지지 않게."""
+    ring, hours, shown = "long", 2, False
+    try:
+        import defaults
+        conn = tracker.connect()
+        try:
+            ring, hours = defaults.get(conn, "pc.overload_ring"), int(defaults.get(conn, "pc.overload_hours"))
+            import glance
+            shown = glance.shown(conn)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 과부하 알림의 설정이나 보이는 폰을 못 읽었다: {type(e).__name__}: {e}", file=sys.stderr)
+    return ring, hours, shown
+
+
+def _busy_turn(cell, over, mem_low, ring, hours, shown, now):
+    """과부하를 이번 점검에서 어떻게 알리나 → `(동작, 새 칸)`. 순수 함수이고 표는 설계서 4.6(이슈 #20886)이다.
+
+    `over`·`mem_low` 는 두 번 이어 본 답이다 — True 그렇다, False 아니다, None 한 점검만 벗어나 아직 모른다(그때는 안 울리고 기다린다).
+    `cell` 은 곁 칸에 `since`(이 과부하가 굳은 때)를 얹은 것이다. 동작은 `mem`(메모리 글)·`every`(넘었다)·`long`(n시간째)·`note`(알림함에만)·빈 글.
+    넘은 때만 보지 않고 「울렸어야 하는데 아직 안 울렸나」를 본다 — 보이던 폰이 도중에 없어져도 조용히 남지 않는다."""
+    seen = cell.get("seen")
+    if over is False:
+        return "", {"seen": now}
+    cell = {**cell, "seen": now}
+    if seen is None or not 0 <= now - seen <= BUSY_GAP_SEC:     # 시계가 뒤로 간 때도 다시 센다
+        cell["since"] = now
+    fresh = "rang" not in cell
+    rang = cell.setdefault("rang", "")
+    if mem_low is False:
+        cell.pop("mem", None)
+        if rang == "mem":                       # 메모리 글은 거둔다 — 과부하가 이어지면 그 몫은 아직 안 울린 것이다
+            rang = cell["rang"] = ""
+    act = ""
+    if over and ring != "off":
+        if mem_low and not cell.get("mem"):
+            act = "mem"
+        elif not rang and (ring == "every" or not shown):
+            act = "every"
+        elif not rang and now - cell["since"] >= hours * 3600:
+            act = "long"
+    if act:
+        cell["rang"] = rang or act              # 과부하로 울린 뒤의 메모리 글은 앞의 울림을 지우지 않는다
+    if act == "mem":
+        cell["mem"] = True
+    return act or ("note" if fresh else ""), cell
+
+
+def _held(st, res):
+    """두 번 이어 본 답(`_busy_turn` 의 `over`·`mem_low`) — 상태가 실패인데 이번 점검만 괜찮으면 None."""
+    bad = (st.get(res["name"]) or {}).get("status") == "fail"
+    return None if bad and res["ok"] else bad
+
+
+def _busy_step(st, now, res, was, rule):
+    """과부하 결과 하나를 `_busy_turn` 의 답대로 알리고 곁 칸을 적는다. `was` 는 이번 점검 앞의 상태 칸이다."""
+    pc, mem = res["name"].split(":", 1)[1], res["mem"]
+    side = st.setdefault(BUSY_SEEN, {})
+    # 곁 칸이 없는데 이미 과부하 중이면 이 규칙이 서기 전의 관제소가 넘은 때 울린 것이다
+    old = side.get(pc) or ({"rang": "every"} if (was or {}).get("status") == "fail" else {})
+    box = st.get(res["name"]) or {}
+    act, cell = _busy_turn({**old, "since": box.get("since")}, _held(st, res), _held(st, mem), *rule, now)
+    since = cell.pop("since", None)
+    if since is not None:
+        box["since"] = since
+    url = f"{config.OPS_SVC_BASE}/infra/pc"
+    if act == "note":
+        _publish("to_fail", res, url=url, suppress="brief")
+    elif act:
+        start, told, refs = since, res, None
+        if act == "mem":
+            start, told, refs = st[mem["name"]]["since"], mem, {"check": mem["name"]}
+        elif act == "long":
+            told = {**res, "say": {"fail": f"{res['say']['fail']} {int((now - since) // 3600)}시간째"}}
+            refs = {"check": res["name"]}
+        # 열쇠의 앞 두 칸이 폰에서 장을 바꿔 끼는 대상이다(`pushrules.target`) — 한 PC 의 장은 하나다
+        if not _publish("to_fail", told, url=url, once=f"pc_busy:{pc}:{act}:{start}", refs=refs):
+            n = (old.get("tries") or {}).get(act, 0) + 1
+            if n < _BUSY_TRIES:                     # 다음 점검에 다시 보낸다 — 안 울린 것으로 되돌린다
+                cell["rang"] = old.get("rang", "")
+                if act == "mem":
+                    del cell["mem"]
+            cell["tries"] = {**(old.get("tries") or {}), act: n % _BUSY_TRIES}
+    side[pc] = cell
+
+
 def pc_round(st, now, data, skip=()):
     """PC 결과를 연속 두 번 같은 관찰일 때만 `transition` 에 넘긴다. 다룬 이름 목록을 돌려준다.
 
     `data` 가 없거나 낡았으면 아무것도 안 바꾼다. 신선하면 보드에서 사라진 PC 의 칸을 지우고, 이번에 결과가
-    없는 PC(빼 둠 등)의 `confirm` 셈은 버린다 — 떨어져 있던 두 관찰을 이어진 것으로 세지 않는다. `skip` 의 PC 는 닿는지를 여기서 안 본다(`lost_round`)."""
+    없는 PC(빼 둠 등)의 `confirm` 셈은 버린다 — 떨어져 있던 두 관찰을 이어진 것으로 세지 않는다. `skip` 의 PC 는 닿는지를 여기서 안 본다(`lost_round`).
+    과부하는 넘은 때가 아니라 `_busy_step` 이 정한 때 울린다. 풀림은 나머지처럼 적는다."""
     rows = _pc_rows(data, now)
     if rows is None:
         return []
     results = [r for r in pc_results(data, now) if r["name"] not in {f"pc_up:{pc}" for pc in skip}]
-    names = [r["name"] for r in results]
+    names, mems = [r["name"] for r in results], [r["mem"]["name"] for r in results if "mem" in r]
     live = {r["name"] for r in rows}
     held = set(st) | set(st.get("_streak") or {})
     state.forget(st, [k for k in held if k.startswith(PC_PREFIXES) and k.split(":", 1)[1] not in live])
     for k in list(st.get("_streak") or {}):
-        if k.startswith(PC_PREFIXES) and k not in names:
+        if k.startswith(PC_PREFIXES) and k not in names and k not in mems:
             del st["_streak"][k]
-    for res in results:
+    if BUSY_SEEN in st:
+        st[BUSY_SEEN] = {pc: v for pc, v in st[BUSY_SEEN].items() if pc in live}
+    rule = _busy_rule() if mems else None
+
+    def step(res):
         ok = state.confirm(st, res["name"], res["ok"])
-        if ok is None:
-            continue
-        ev = state.transition(st, res["name"], ok, now)
-        if ev:
+        return None if ok is None else state.transition(st, res["name"], ok, now)
+    for res in results:
+        was = st.get(res["name"])
+        ev = step(res)
+        if ev and not (ev == "to_fail" and "mem" in res):
             _publish(ev, res, url=f"{config.OPS_SVC_BASE}/infra/pc")
+        if "mem" in res:
+            step(res["mem"])
+            _busy_step(st, now, res, was, rule)
     return names
 
 

@@ -93,7 +93,8 @@ ACT_TOC = ("toc", "절로 가기", "toc", "toc")
 # 고르면 바로 거는 그룹(이슈 #20317) — 저장 폼 밖 카드에 서고, 전체 폼 저장이 쓰지 않는다(모듈 머리말).
 LIVE_GROUP = "view"
 DESK_GROUP = "desk"                             # 「데스크톱 창」 카드(이슈 #20433)
-LIVE_GROUPS = (DESK_GROUP, LIVE_GROUP)
+TERM_GROUP = "term"                             # 「PC 에 붙기」 카드(이슈 #20898, `termset_view`) — 칸 넷을 그 카드가 제 꼴로 그린다
+LIVE_GROUPS = (DESK_GROUP, LIVE_GROUP, TERM_GROUP)
 # 폼 밖 카드 `(id, 제목, 찾기용 머리 글)` — 검색 창 원천(`findlist`)과 설정 화면 필터가 읽는다(이슈 #20485 6-1, 판단 9). 머리 글이 늘 같은
 # 카드는 화면도 이 글을 그린다(`card_lead` — 다른 모듈의 카드는 함수 안에서 늦게 import 한다, 순환). 머리 글이 때마다 바뀌는 넷
 # (`sec-skipped`·`sec-menu`·`sec-links`·`relay-card`)과 상태 글이 머리인 `sec-door` 는 여기 글을 찾기에만 쓰고 화면은 제 글을 그린다.
@@ -107,6 +108,7 @@ CARDS = (
     ("sec-merge", "머지 큐", "게이트와 내보내기는 저장소 선언이 정한다 — 바꾸려면 선언을 고쳐 머지한다. 시점과 켜고 끄기는 여기서 바꾼다."),
     ("relay-card", "도메인으로 열기", "이 관제소를 도메인으로 열 수 있게 켜고 끈다. 팀 서버와 이어진 상태와 도메인 주소를 보인다"),
     ("sec-pc", "PC", "무거운 실행과 세션을 나눠 받을 PC. 저장하면 바로 쓴다(위 저장 줄과 따로)."),
+    ("sec-term", "PC 에 붙기", "PC 의 터미널이나 원격 데스크톱을 관제소에서 바로 연다."),
     ("sec-app", "폰 앱", "관제소 앱을 이은 폰과 알림 상태. 폰에서 앱으로 로그인하거나 여기 QR 을 찍으면 이어지고, 여기서 끊는다."),
     ("sec-door", "등록한 기기", "직접 주소를 여는 기기를 등록하고 끊는다. 문을 켜면 등록한 기기에서만 열린다."),
     ("sec-stage", "폰", "이 기기에서 폰 단계 이동"),
@@ -760,6 +762,21 @@ def _pc_card(token, pcck="", copy_pc=""):
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
 
 
+def term_card(token, me, label, ask=""):
+    """「PC 에 붙기」 카드(이슈 #20898) — 저장 폼 밖이다. `POST /settings/term/<일>` 의 답도 이것으로 다시 그린다. `ask` 는 펴서 그릴 물음이다
+    (`termset_view.card`). 못 읽으면 이 카드만 한 줄로 바뀐다(「PC」 카드와 같은 규칙)."""
+    try:
+        import termset_view                                     # 함수 안 — 설정 화면을 열 때만 싣는다
+        html = termset_view.card(token, relay=config.request_is_relay(), me=me, label=label or devdoor.LABEL_DEFAULT, now=time.time(), ask=ask,
+                                 head_tail=LIVE_TAG + HEAD_N)
+        words = f'id="{termset_view.CARD}" data-fo="{_nf(termset_view.words())}"'
+        return _mark_card(html, termset_view.CARD).replace(f'id="{termset_view.CARD}"', words, 1)
+    except Exception as e:  # noqa: BLE001
+        print(f"설정 「PC 에 붙기」 카드 실패: {e.__class__.__name__}", file=sys.stderr)
+        return _mark_card('<div class="card" id="sec-term"><div class="card-head"><span class="card-title">PC 에 붙기</span></div>'
+                          f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>', "sec-term")
+
+
 def _app_card(token):
     """「폰 앱」 카드(이슈 #20594) — 저장 폼 밖이다. 못 읽으면 이 카드만 한 줄로 바뀐다(「PC」 카드와 같은 규칙). 예외 글은 싣지 않고 이름만 적는다
     (예외 글에 폰 행의 값이 섞여 화면에 갈 길을 막는다)."""
@@ -909,6 +926,7 @@ def _state(conn, bad=None, only=None):
             "fmenu": {k: factory_view.section(fctx, conn, "spec", k, force=bool(tctx and tctx["admin"])) for k in keys}}
     st["copy"] = _copy_note(st)
     st["settle"] = _settle_facts(conn)
+    st["glance"] = _glance_shown(conn)
     return st
 
 
@@ -981,13 +999,27 @@ def _settle_evening(conn):
 
 
 def _groups(st):
-    """화면에 서는 카드 `(id, 제목)` — 「구동기」는 `driver.visible` 일 때만(이슈 #20632)."""
-    return tuple((gid, title) for gid, title in defaults.GROUPS if st["drivers"] or gid != DRIVER_GROUP)
+    """칸 줄로 그리는 카드 `(id, 제목)` — 「구동기」는 `driver.visible` 일 때만(이슈 #20632). 「PC 에 붙기」는 제 카드가 그려서 빠진다."""
+    return tuple((gid, title) for gid, title in defaults.GROUPS if gid != TERM_GROUP and (st["drivers"] or gid != DRIVER_GROUP))
 
 
 def _more(st, group, key=""):
     """플러그인이 카드 `group` 의 머리(`key` 가 빈 글)나 칸 `key` 의 값 밑에 붙이는 글(조각 자리 `settings.card`, 이슈 #20731)."""
     return plugin_registry.render_fragments("settings.card", group=group, key=key, vals=st["vals"])
+
+
+# PC 과부하 알림(이슈 #20886) — 「오래갈 때만」은 한눈 알림에 PC 를 보이는 폰이 있을 때만 듣는다
+OVER_RING = "pc.overload_ring"
+OVER_NO_PHONE = "한눈 알림에 PC 를 보이는 폰이 없어 지금은 넘을 때마다 울린다"
+
+
+def _glance_shown(conn):
+    """한눈 알림에 PC 를 보이는 폰이 있나. 못 읽으면 없는 것이다 — 울리는 쪽(`selfcheck._busy_rule`)과 같다."""
+    try:
+        import glance
+        return glance.shown(conn)
+    except Exception:  # noqa: BLE001 — 설정 화면이 이 한 줄 때문에 안 열리지 않게
+        return False
 
 
 def _fielder(st, only=None, undo=None, followed=False):
@@ -1014,6 +1046,10 @@ def _fielder(st, only=None, undo=None, followed=False):
         if s.group != SETTLE_GROUP and not set(kw) - {"off", "options"}:
             src = k.removeprefix("search.find.") if s.group == "search" else ""
             kw = dict(kw, count=st["counts"].get(src), extra=_pace_note(k, st["cur"]) + _mode_note(k, st["vals"][k]) + _voice_note(k) + (st["copy"] if k == "copy.pc" else ""))
+        if k == OVER_RING and st["vals"][k] == "long" and not st["glance"]:
+            kw["note"] = f"{s.help}. {OVER_NO_PHONE}"
+        if k == "pc.overload_hours":                 # 고르면 `web/settings.js` 가 같이 감추고 보인다
+            kw["hidden"] = st["vals"][OVER_RING] != "long"
         if k == "launch.ctx_max" and st["api"]:
             kw["note"] = s.help + API_CTX_NOTE
         if more := _more(st, s.group, k):
@@ -1106,7 +1142,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
                   f'{lead}{_more(st, gid)}{fields}</div>')
     # 「폰」(이슈 #20200 판 2)은 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
     door = _door_card(token, door_me, door_label)
-    jump += _jumps("sec-merge", "relay-card", "sec-pc", "sec-app", *(("sec-door",) if door else ()), "sec-stage", "sec-notify", "sec-keys")
+    jump += _jumps("sec-merge", "relay-card", "sec-pc", "sec-term", "sec-app", *(("sec-door",) if door else ()), "sec-stage", "sec-notify", "sec-keys")
     notify = ('<div class="card" id="sec-notify"><div class="card-head">'
               '<span class="card-title">알림 게이트</span></div>'
               f'<p class="meta">{card_lead("sec-notify")}</p>'
@@ -1147,6 +1183,8 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         + _relay_card_live(token)
         # PC(이슈 #20228 판 2) — 저장 폼 밖, 알림 게이트 앞. 폼은 동작마다 따로고(즉시 저장) 성공하면 이 카드로 돌아온다.
         + _pc_card(token, pcck, vals.get("copy.pc") or "")
+        # PC 에 붙기(이슈 #20898) — 저장 폼 밖. 동작마다 제 길로 바로 보내고 카드만 갈아 끼운다
+        + term_card(token, door_me, door_label)
         # 폰 앱(이슈 #20594) — 저장 폼 밖. 끊기는 제 폼으로 `/settings/app/off` 를 쏘고 이 카드로 돌아온다
         + _app_card(token)
         # 등록한 기기(이슈 #20757) — 저장 폼 밖, 문이 설 수 있는 관제소에만. 폼은 제 길로 쏘고 이 카드로 돌아온다
@@ -1165,7 +1203,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
     # 거는 판(이슈 #20622 에서 갈랐다)은 여는 단추가 있는 팀 관리자 화면에만 싣는다
     pcss, pjs = (ui.TEAMPANEL_CSS, f"<script>{ui.TEAMPANEL_JS}</script>") if tctx is not None and tctx["admin"] else ("", "")
     body = (
-        f'<style>{autorepair.CSS}{ui.SETTINGS_CSS}{pcss}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}{ui.FACTORY_CSS}{ui.DOORCARD_CSS if door else ""}</style>'
+        f'<style>{autorepair.CSS}{ui.SETTINGS_CSS}{pcss}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}{ui.FACTORY_CSS}{ui.TERMSET_CSS}{ui.DOORCARD_CSS if door else ""}</style>'
         f'<div class="set" data-set-root data-at="{ui.esc(at)}" data-c="{1 if c else 0}"{dt}>{_toc(jump)}'
         f'<div class="set-main">{_find_bar(q, c, done, total=total, n_fd=n_fd, team=team, factory=pub)}'
         f'{teamset_view.head(tctx, total=total, n=n_ft, on=on_t)}{main}'
@@ -1175,6 +1213,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         f'<script>{ui.SETTINGSFIND_JS}</script><script>{ui.SETTINGS_JS}</script><script>{ui.MODEWHY_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>'
         f'<script>{ui.MERGESET_JS}</script><script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>'
         f'<script>{ui.MYLINKS_JS}</script><script>{ui.APPQR_JS}</script><script>{ui.APPTEST_JS}</script><script>{ui.SETROW_JS}</script>'
+        + f'<script src="{ui.addr(ui.TERMWIRE_JS_URL)}"></script><script>{ui.TERMSET_JS}</script>'
         + (f'<script>{ui.DOORCARD_JS}</script>' if door else "")
         + ("" if tctx is None else f'{teamset_view.specs_json(tctx, skip=(() if st["drivers"] else defaults.keys(DRIVER_GROUP)) + tuple(st["off"]), options=st["options"])}{pjs}<script>{ui.TEAMSET_JS}</script>')
         + f'<script>{ui.FACTORY_JS}</script>'
@@ -1221,6 +1260,8 @@ def handle_save(form):
                     continue
                 if full and s.group in LIVE_GROUPS:
                     continue                       # 바로 거는 칸은 키 하나씩 부분 POST 로만(모듈 머리말)
+                if s.key in defaults.OWN_DOOR and _f(name) != "0":
+                    continue                       # 이 길로는 못 켠다(끄기는 어디서나 된다) — 바로 남기기로 오면 아래에서 400 이다
                 sent += 1
                 raw = _f(name)
                 if s.kind == "bool":

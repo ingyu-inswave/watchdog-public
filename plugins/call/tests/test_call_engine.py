@@ -7,6 +7,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import types
 
 import pytest
@@ -90,7 +91,7 @@ def test_broken_options_fall_back(seat):
     sock, _f = seat.join()
     _send(sock, {"t": "open", "pause": None, "rate": "빠르게"})
     conf = eng.ears.take()[2]
-    assert (conf["pause"], conf["voice"], conf["rate"]) == (0.9, "F1", 1.0)
+    assert (conf["pause"], conf["voice"], conf["rate"]) == (0.9, "M3", 1.0)
 
 
 def test_audio_and_say_reach_their_sides_only_in_a_call(seat):
@@ -103,7 +104,8 @@ def test_audio_and_say_reach_their_sides_only_in_a_call(seat):
     _send(sock, {"t": "audio"}, packet)
     _send(sock, {"t": "say", "id": 1, "i": 0, "text": "네"})
     assert eng.ears.take()[1] == "open"
-    assert eng.ears.take()[1:] == ("audio", [b"abc"])
+    _line, what, (packets, came) = eng.ears.take()
+    assert (what, packets) == ("audio", [b"abc"]) and came > 0
     assert eng.mouth.take()[2] == "open"
     turn, _line, what, head = eng.mouth.take()
     assert (what, head["text"], turn) == ("say", "네", eng.mouth.turn)
@@ -176,6 +178,11 @@ class SlowHearing:
 
     def reset(self, _pause):
         self.turn.on = False
+
+    open = reset
+
+    def drop(self):
+        pass
 
     def feed(self, text):
         self.turn.on = True
@@ -378,7 +385,7 @@ def test_short_word_without_text_is_heard_twice():
         ons = sum(1 for a, b in zip([0] + got, got) if b and not a)
         return "네 네" if ons == 2 else ""
     got, asr = _hear(say, (1, 0), (.4, .5), (1.5, 0))
-    assert got[-1] == ("end", "네") and len(asr.streams) == 2
+    assert got[-1] == ("end", "네", 1, "") and len(asr.streams) == 2
     got, asr = _hear(lambda g: "", (1, 0), (4, .5), (1.5, 0))        # 긴 말은 다시 듣지 않는다
     assert [e[0] for e in got] == ["voice", "voice", "miss"] and len(asr.streams) == 1
 
@@ -398,7 +405,7 @@ def test_speech_after_a_wordless_pause_is_still_written_down():
     def say(got):
         return "잘 들려" if sum(v > 0 for v in got) > 16000 else ""
     got, asr = _hear(say, (1, 0), (.5, .5), (.6, 0), (1.5, .5), (1.5, 0))
-    assert got[-1] == ("end", "잘 들려") and [e[0] for e in got].count("voice") == 2
+    assert got[-1] == ("end", "잘 들려", 1, "") and [e[0] for e in got].count("voice") == 2
     assert sum(v > 0 for v in asr.streams[0].got) == 32000
 
 
@@ -412,20 +419,20 @@ def test_second_ear_hears_the_whole_word_and_wins():
     np, ears = _ears(lambda g: "벌어" if any(g) else "", lambda x: heard.append(x) or "잘 들려?")
     wav = np.concatenate([np.zeros(16000, np.float32), np.full(16000, .5, np.float32), np.zeros(24000, np.float32)])
     got = [e for at in range(0, len(wav), 3200) for e in ears.feed(wav[at:at + 3200])]
-    assert got[-2:] == [("voice", False), ("end", "잘 들려?")] and ("early", "잘 들려?") in got
+    assert got[-2:] == [("voice", False), ("end", "잘 들려?", 1, "벌어")] and ("early", "잘 들려?", 1, "벌어") in got
     assert len(heard) == 1 and (heard[0] > 0).sum() == 16000
 
 
 def test_a_long_speech_is_left_to_the_first_ear():
     np, ears = _ears(lambda g: "긴 말" if any(g) else "", lambda x: pytest.fail("15초 넘는 말을 다시 듣는다"))
     wav = np.concatenate([np.full(22 * 16000, .5, np.float32), np.zeros(24000, np.float32)])
-    assert [e for at in range(0, len(wav), 3200) for e in ears.feed(wav[at:at + 3200])][-1] == ("end", "긴 말")
+    assert [e for at in range(0, len(wav), 3200) for e in ears.feed(wav[at:at + 3200])][-1] == ("end", "긴 말", 1, "")
 
 
 def test_cut_ends_speech_that_noise_would_not_let_end():
     np, ears = _ears(lambda g: "하나 둘" if any(g) else "")
     list(ears.feed(np.full(16000, .5, np.float32)))
-    assert ears.cut(10)[-2:] == [("voice", False), ("end", "하나 둘")]
+    assert ears.cut(10)[-2:] == [("voice", False), ("end", "하나 둘", 1, "")]
     assert ears.feed(np.full(16000, .5, np.float32)).__next__() == ("voice", True)          # 뒤의 소리는 새 말이다
 
 
@@ -433,7 +440,7 @@ def test_cut_listens_again_to_what_was_not_taken_for_a_voice():
     np, ears = _ears(lambda g: "", lambda x: "잘 들려?")
     ears.vad.is_speech = lambda win: False
     list(ears.feed(np.full(32000, .1, np.float32)))
-    assert ears.cut(10) == [("end", "잘 들려?")] and ears.cut(10) == [("none", True)]          # 같은 소리를 두 번 안 쓴다
+    assert ears.cut(10) == [("end", "잘 들려?", 1, "")] and ears.cut(10) == [("none", True)]          # 같은 소리를 두 번 안 쓴다
     list(ears.feed(np.zeros(32000, np.float32)))
     assert ears.cut(10) == [("none", True)]
     ears.second = None
@@ -445,12 +452,12 @@ def test_cut_right_after_the_speech_ended_by_itself_makes_no_new_words():
     """누른 것과 말 끝이 엇갈렸다. 뒤에 남은 둘레 소리를 받아쓰면 헛글이 방금 한 말에 붙는다."""
     np, ears = _ears(lambda g: "하나 둘" if any(g) else "", lambda x: "하나 둘")
     got = list(ears.feed(np.concatenate([np.full(16000, .5, np.float32), np.zeros(16000, np.float32)])))
-    assert got[-1] == ("end", "하나 둘")
+    assert got[-1] == ("end", "하나 둘", 1, "")
     ears.vad.is_speech = lambda win: False
     list(ears.feed(np.full(8000, .1, np.float32)))
     assert ears.cut(10) == [("none", False)]
     list(ears.feed(np.full(32000, .1, np.float32)))
-    assert ears.cut(10) == [("end", "하나 둘")]                      # 2초가 지났으면 새로 누른 것이다
+    assert ears.cut(10) == [("end", "하나 둘", 2, "")]                      # 2초가 지났으면 새로 누른 것이다
 
 
 def test_cut_right_after_a_wordless_speech_is_not_called_silence():
@@ -472,8 +479,8 @@ def test_cut_reaches_the_ears_and_values_keep_their_names(seat):
     line = types.SimpleNamespace(call=1, send=lambda head: sent.append(head))
     ears = call_engine.Ears("", None)
     ears.call = 1
-    ears.tell(line, [("miss", 1.1, 26), ("none", True), ("resume",), ("end", "네")])
-    assert sent == [{"t": "miss", "secs": 1.1, "over": 26, "call": 1}, {"t": "none", "quiet": True, "call": 1}, {"t": "resume", "call": 1}, {"t": "end", "text": "네", "call": 1}]
+    ears.tell(line, [("miss", 1.1, 26), ("none", True), ("resume",), ("end", "네", 3, "내")])
+    assert sent == [{"t": "miss", "secs": 1.1, "over": 26, "call": 1}, {"t": "none", "quiet": True, "call": 1}, {"t": "resume", "call": 1}, {"t": "end", "text": "네", "u": 3, "alt": "내", "call": 1}]
 
 
 def test_calm_judges_only_until_the_plain_judge_is_sure():
@@ -481,7 +488,7 @@ def test_calm_judges_only_until_the_plain_judge_is_sure():
     np, ears = _ears(lambda g: "하나" if any(g) else "")
     ears.calm = types.SimpleNamespace(is_speech=lambda win: True, reset=lambda: None)
     got = list(ears.feed(np.concatenate([np.full(16000, .5, np.float32), np.zeros(24000, np.float32)])))
-    assert ("end", "하나") in got
+    assert ("end", "하나", 1, "") in got
 
 
 def test_flickers_of_noise_do_not_switch_the_calm_judge_off():
@@ -496,3 +503,249 @@ def test_flickers_of_noise_do_not_switch_the_calm_judge_off():
     ears.vad.is_speech = flicker
     assert not list(ears.feed(np.full(30 * 16000, .1, np.float32)))
     assert ("voice", True) in list(ears.feed(np.full(16000, .5, np.float32)))
+
+
+# ---------- 끝난 말의 소리(다시 듣기가 쓴다) ----------
+
+def _pcm(ears, *us):
+    np = pytest.importorskip("numpy")
+    return np.frombuffer(ears.fetch(us), "<i2")
+
+
+def _say(ears, np, *spans):
+    wav = np.concatenate([np.full(int(secs * 16000), v, np.float32) for secs, v in spans])
+    return [e for at in range(0, len(wav), 3200) for e in ears.feed(wav[at:at + 3200])]
+
+
+def _whole(got, secs):
+    """말이 한 조각도 안 빠지고 앞의 0.5초도 있다."""
+    loud = (got > 0).nonzero()[0]
+    return (got > 0).sum() == round(secs * 16000) and 0.4 * 16000 <= loud[0] <= 0.8 * 16000
+
+
+def test_the_sound_of_a_finished_speech_is_kept_whole_through_a_resume():
+    np, ears = _ears(lambda g: "하나" if any(g) else "")
+    got = _say(ears, np, (2, 0), (1, .5), (.6, 0), (1, .5), (.4, 0))
+    assert [e[2] for e in got if e[0] == "early"] == [1, 1] and ears.fetch([1]) == b""             # 아직 안 끝났다
+    assert _say(ears, np, (1, 0))[-1][:3] == ("end", "하나", 1)
+    assert _whole(_pcm(ears, 1), 2) and _pcm(ears, 1).max() == int(.5 * 32767)
+
+
+@pytest.mark.parametrize("secs", [20, 58])
+def test_a_speech_too_long_for_the_second_ear_is_kept_whole(secs):
+    np, ears = _ears(lambda g: "긴 말" if any(g) else "", lambda x: pytest.fail("15초 넘는 말을 다시 듣는다"))
+    assert _say(ears, np, (1, 0), (secs, .5), (1.5, 0))[-1] == ("end", "긴 말", 1, "")
+    assert _whole(_pcm(ears, 1), secs)
+
+
+def test_a_speech_past_the_limit_is_not_kept_in_part():
+    np, ears = _ears(lambda g: "긴 말" if any(g) else "")
+    assert _say(ears, np, (1, 0), (61, .5), (1.5, 0))[-1][0] == "end" and ears.fetch([1]) == b""
+
+
+def test_a_cut_speech_is_kept_whole():
+    np, ears = _ears(lambda g: "하나 둘" if any(g) else "")
+    _say(ears, np, (1, 0), (1, .5), (.4, 0), (.064, .5))             # 미리 물은 뒤의 짧은 소리는 아직 받아쓰기에 안 들어갔다
+    assert ears.cut(10)[-1] == ("end", "하나 둘", 1, "")
+    assert _whole(_pcm(ears, 1), 1.056) or _whole(_pcm(ears, 1), 1.064)
+
+
+def test_cut_from_the_recent_past_keeps_what_was_written_down():
+    np, ears = _ears(lambda g: "하나" if any(g) else "", lambda x: "하나 둘")
+    ears.vad.is_speech = lambda win: False
+    _say(ears, np, (3, .1), (3, .2))
+    assert ears.cut(4) == [("end", "하나 둘", 1, "하나")]
+    got = _pcm(ears, 1)
+    assert len(got) == 4 * 16000 // 512 * 512 and (got > 5000).sum() > 2.9 * 16000
+
+
+def test_only_the_last_eight_are_kept_and_joined_in_order():
+    np, ears = _ears(lambda g: "하나" if any(g) else "")
+    for k in range(10):
+        _say(ears, np, (.5, (k + 1) / 20), (1.2, 0))
+    assert [u for u in range(1, 11) if ears.fetch([u])] == list(range(3, 11))
+    assert ears.fetch([9, 4]) == ears.fetch([9]) + ears.fetch([4])
+    assert ears.fetch([2, 4]) == b"" == ears.fetch([])               # 빠진 말이 있으면 있는 것도 안 준다
+    ears.forget([4, 99])
+    assert ears.fetch([4]) == b"" and ears.fetch([5])
+
+
+def test_a_new_call_and_a_hangup_drop_the_sounds_but_a_broken_hearing_does_not():
+    np, ears = _ears(lambda g: "하나" if any(g) else "")
+    _say(ears, np, (.5, .5), (1.2, 0))
+    ears.reset(.9)
+    assert ears.fetch([1]) and _say(ears, np, (.5, .5), (1.2, 0))[-1][2] == 2
+    ears.drop()
+    assert not ears.fetch([1]) and not ears.fetch([2])
+    _say(ears, np, (.5, .5), (1.2, 0))
+    ears.open(.9)
+    assert not ears.kept and _say(ears, np, (.5, .5), (1.2, 0))[-1][2] == 1
+
+
+def test_fetch_and_forget_go_through_the_ears_and_come_back_as_pcm(real):
+    link, hearing = real
+    got, asked = queue.Queue(), []
+    hearing.fetch = lambda us: asked.append(us) or b"abcd"
+    hearing.forget = lambda us: asked.append(("forget", us))
+    link.open({}, lambda h, d: got.put((h, d)))
+    link.fetch((2, 3))
+    link.forget([2])
+    link.fetch([4])
+    seen = [got.get(timeout=5) for _ in range(3)]
+    pcm = [(h["u"], d) for h, d in seen if h["t"] == "pcm"]
+    assert pcm == [([2, 3], b"abcd"), ([4], b"abcd")] and asked == [[2, 3], ("forget", [2]), [4]]
+
+
+def test_eight_full_minutes_fit_one_frame():
+    assert call_engine.LAST * call_engine.HOLD * call_engine.WIN * 2 <= call_wire.DATA_MAX
+
+
+# ── 미리 만드는 첫머리 ──
+class _Mouth(call_engine.Mouth):
+    """모델만 대역인 진짜 읽기 스레드. 만든 것을 차례로 적는다."""
+
+    def __init__(self):
+        super().__init__("", lambda *_a: None)
+        self.made, self.bad = queue.Queue(), ()
+
+    def load(self):
+        pass
+
+    def voice(self, name):
+        pass
+
+    def sound(self, text, voice, rate, steps):
+        self.made.put((text, voice, rate, steps))
+        if text in self.bad:
+            raise ValueError(text)
+        return f"{text}/{voice}".encode()
+
+
+class _Line:
+    dead = False
+
+    def __init__(self):
+        self.sent, self.asked = queue.Queue(), True
+
+    def up(self, call, side):
+        self.sent.put(({"t": "up"}, b""))
+
+    def send(self, head, data=b""):
+        self.sent.put((head, data))
+
+
+def _mouth_open(mouth, line, voice="M3", call=1, rate=1.0):
+    mouth.jobs.put((mouth.turn, line, "open", {"call": call, "voice": voice, "rate": rate}))
+
+
+def _mouth_say(mouth, line, text, i=0):
+    mouth.jobs.put((mouth.turn, line, "say", {"id": 1, "i": i, "text": text}))
+
+
+def _sent(line, t):
+    while True:
+        head, data = line.sent.get(timeout=5)
+        if head["t"] == t:
+            return head, data
+
+
+def _heads(mouth, line):
+    """첫마디를 내보내고 그 뒤에 미리 만든 것들."""
+    _mouth_say(mouth, line, "듣고 있어요.")
+    assert mouth.made.get(timeout=5)[0] == "듣고 있어요."
+    return [mouth.made.get(timeout=5) for _ in call_engine.HEADS]
+
+
+def test_heads_are_made_once_while_idle_and_the_hum_is_sent():
+    mouth, line = _Mouth(), _Line()
+    mouth.start()
+    _mouth_open(mouth, line)
+    assert [x[0] for x in _heads(mouth, line)] == list(call_engine.HEADS)
+    assert _sent(line, "hum") == ({"t": "hum", "call": 1}, "음,/M3".encode())
+    _mouth_say(mouth, line, "네,")
+    assert _sent(line, "sound")[1] == "네,/M3".encode() and mouth.made.empty()       # 만들어 둔 것을 쓴다
+    _mouth_say(mouth, line, "네, 새 말이에요.", 1)
+    assert mouth.made.get(timeout=5)[0] == "네, 새 말이에요." and mouth.made.empty()
+    _mouth_open(mouth, line, call=2)                                                         # 다음 통화는 바로 받는다
+    assert _sent(line, "hum")[0]["call"] == 2 and mouth.made.empty()
+
+
+def test_another_voice_makes_the_heads_again_and_a_bad_one_is_not_retried():
+    mouth, line = _Mouth(), _Line()
+    mouth.bad = ("네,",)
+    mouth.start()
+    _mouth_open(mouth, line)
+    _heads(mouth, line)
+    _mouth_open(mouth, line, "F1", 2)
+    assert {x[1] for x in _heads(mouth, line)} == {"F1"} and mouth.made.empty()
+    assert mouth.kept["네,"] == b""
+
+
+def test_the_hum_is_never_made_fast():
+    """「음,」은 짧아서 1.5배로 만들면 모델이 빈 소리를 낸다. 대답의 빠르기는 그대로다."""
+    mouth, line = _Mouth(), _Line()
+    mouth.start()
+    _mouth_open(mouth, line, rate=1.5)
+    assert {x[0]: x[2] for x in _heads(mouth, line)} == {x: 1.0 if x == call_engine.HUM else 1.5 for x in call_engine.HEADS}
+
+
+def test_no_head_is_made_while_the_person_speaks_or_waits():
+    """말하거나 대답을 기다리는 동안 만들면 듣기와 CPU 를 다투고, 온 대답이 그것이 끝나기를 기다린다."""
+    mouth, line = _Mouth(), _Line()
+    mouth.start()
+    _mouth_open(mouth, line)
+    with pytest.raises(queue.Empty):                            # 첫마디 앞
+        mouth.made.get(timeout=0.3)
+    mouth.sound, real = (lambda text, *a: setattr(line, "asked", text == call_engine.HUM) or real(text, *a)), mouth.sound      # 「음,」을 만드는 사이 말을 시작했다
+    _mouth_say(mouth, line, "듣고 있어요.")
+    assert [mouth.made.get(timeout=5)[0] for _ in range(2)] == ["듣고 있어요.", call_engine.HUM]
+    with pytest.raises(queue.Empty):
+        mouth.made.get(timeout=0.3)
+    _mouth_say(mouth, line, "통과했어요.")
+    assert [mouth.made.get(timeout=5)[0] for _ in range(2)] == ["통과했어요.", "네,"]
+
+
+def test_what_is_asked_goes_before_the_next_head():
+    mouth, line = _Mouth(), _Line()
+    _mouth_open(mouth, line)
+    _mouth_say(mouth, line, "듣고 있어요.")
+    mouth.start()
+    assert mouth.made.get(timeout=5)[0] == "듣고 있어요."
+
+
+def test_an_end_by_lack_of_sound_is_not_called_late(monkeypatch):
+    """말하고 바로 음소거했다. 조각이 안 와서 끝낸 말이라 마지막 조각의 때부터 세면 밀려 들은 것처럼 보인다."""
+    pytest.importorskip("numpy")
+    monkeypatch.setitem(sys.modules, "av", types.SimpleNamespace())
+    monkeypatch.setattr(call_engine, "STALL", 0.4)
+    monkeypatch.setattr(call_engine, "Opus", lambda *_a: types.SimpleNamespace(pcm=lambda got: got))
+
+    class Hearing:
+        turn = types.SimpleNamespace(on=False, pause=0.9)
+
+        def open(self, _pause):
+            pass
+
+        def gauge(self):
+            return None
+
+        def feed(self, got):
+            if isinstance(got, str):
+                self.turn.on = got == "on"
+                yield ("voice", True) if self.turn.on else ("end", "하나", 1, "")
+            elif self.turn.on:
+                self.turn.on = False
+                yield ("end", "둘", 2, "")
+
+    line, ears = _Line(), call_engine.Ears("", None)
+    line.call, line.asked, ears.hearing, ears.load = 1, False, Hearing(), lambda: None
+    ears.start()
+    ears.jobs.put((line, "open", {"call": 1, "pause": 0.9}))
+    ears.jobs.put((line, "audio", ("on", time.monotonic())))
+    ears.jobs.put((line, "audio", ("off", time.monotonic() - 2)))
+    assert _sent(line, "voice") and _sent(line, "end")[0]["late"] >= 2 and line.asked         # 정말 밀린 것
+    line.asked = False
+    ears.jobs.put((line, "audio", ("on", time.monotonic())))
+    assert _sent(line, "voice") and line.asked
+    line.asked = False
+    assert "late" not in _sent(line, "end")[0] and line.asked

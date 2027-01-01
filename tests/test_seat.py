@@ -472,6 +472,22 @@ def test_quiet_alone_is_undone_and_survives_a_reboot(old):
     assert seat.call("unyield", {"gen": 6})["ok"] and old.active == on and owner.state().gen == 0
 
 
+def test_quiet_stops_the_terminal_shells_after_the_console(old, monkeypatch, capsys):
+    """새 자리의 관제소는 이 PC 의 셸을 못 닫는다(이슈 #20898). 셸을 못 세어도 넘기기는 간다."""
+    import termdoor
+    real, said = seat._systemctl, []
+    monkeypatch.setattr(seat, "_systemctl", lambda args: said.append(tuple(args)) or ((0, "") if "watchdog-term-" in args[-1] else real(args)))
+    monkeypatch.setattr(termdoor, "units", lambda: ["watchdog-term-0123456789ab"])
+    assert seat.call("quiet", {})["ok"]
+    assert said.index(("stop", "console.service")) < said.index(("stop", "watchdog-term-0123456789ab"))
+    assert seat.call("unyield", {"gen": 6})["ok"]
+
+    def boom():
+        raise OSError("소켓")
+    monkeypatch.setattr(termdoor, "units", boom)
+    assert seat.call("quiet", {})["ok"] and "터미널 셸을 못 닫았다" in capsys.readouterr().err
+
+
 def test_undoing_quiet_also_takes_back_the_early_let_in(old):
     before = old.tree()
     assert seat.call("let-in", {})["ok"] and seat.call("quiet", {})["ok"] and seat.call("unyield", {"gen": 6})["ok"] and old.tree() == before

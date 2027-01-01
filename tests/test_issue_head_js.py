@@ -1,6 +1,7 @@
 """이슈 화면의 한 줄 머리(이슈 #20762 설계 7절) — 진짜 콘솔(`LiveConsole`)을 실제 브라우저로 연다.
 
-- 폭 1180 이상은 탭, 거르기 칸, ⋯, 새 이슈가 한 줄이다. 최근 칩이 있어도 둘째 줄이 생기지 않는다.
+- 폭 1180 이상은 탭, 거르기 칸, ⋯, 새 이슈가 한 줄이다. 최근 칩이 있어도 둘째 줄이 생기지 않는다. 「내가 할 일」에 「오늘 n」 표지가 서도, 최근 칩의 이름이 길어도
+  같다(이슈 #20869) — 자리가 모자라면 칩이 빠진다.
 - 좁은 창과 큰 글자는 도구줄째 둘째 줄로 내려가고 어느 폭에서도 옆으로 넘치거나 겹치지 않는다.
 - 폰은 탭 줄 오른쪽 끝에 보는 저장소가 선다 — 「전체」면 아이콘만, 고르면 그 이름이다.
 - ⋯ 의 앞쪽 줄마다 제 일을 하고, 폰은 ＋ 「이 화면」의 「더 보기」가 같은 메뉴를 연다.
@@ -23,13 +24,13 @@ pytestmark = needs_browser
 
 _JS = r"""
 import { chromium } from '__PW__';
-const BASE = process.argv[2], I = JSON.parse(process.argv[3]), out = { wide: {}, narrow: {}, errs: [] };
+const BASE = process.argv[2], I = JSON.parse(process.argv[3]), out = { wide: {}, today: {}, narrow: {}, errs: [] };
 const b = await chromium.launch(), wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
 const VIEWS = { work: '/issues?t=work', mine: '/issues?t=mine', done: '/issues?t=done', made: '/issues?view=made', chains: '/issues?view=chains' };
 async function open(path, opts, pulse){
   const ctx = await b.newContext(opts);
-  await ctx.addInitScript(() => { try { localStorage.setItem('wd.recent', JSON.stringify([{ p: '/merge', t: '머지' }, { p: '/code', t: '아주 긴 이름의 최근 화면' }, { p: '/decisions', t: '결정' }])); } catch (e) {} });
+  await ctx.addInitScript(() => { try { localStorage.setItem('wd.recent', JSON.stringify([{ p: '/merge', t: localStorage.getItem('test.long') === '1' ? '이것도 이름이 긴 최근 화면' : '머지' }, { p: '/code', t: '아주 긴 이름의 최근 화면' }, { p: '/decisions', t: '결정' }])); } catch (e) {} });
   await ctx.route('**/*', (r) => { const u = new URL(r.request().url());
     if (u.origin !== BASE) return r.abort();
     if (pulse && u.pathname === '/issues/pulse') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pulse()) });
@@ -54,6 +55,20 @@ const list = (page, on) => page.waitForFunction((on) => { const r = document.que
 try {
   { const { ctx, page } = await open(VIEWS.work, { viewport: { width: 1280, height: 900 } });
     for (const w of [1180, 1280, 1440, 1920]) for (const v in VIEWS) { await page.setViewportSize({ width: w, height: 900 }); await go(page, VIEWS[v]); out.wide[v + w] = await head(page); }
+    /* 「오늘 n」 표지가 선 머리 — 칩 이름이 짧을 때와 둘 다 길 때. 폭만 바꿔 가며 잰다 */
+    for (const long of [0, 1]) for (const v in VIEWS) { await page.evaluate((l) => localStorage.setItem('test.long', l), long); await go(page, VIEWS[v]);
+      for (const w of [1180, 1240, 1280, 1439, 1440, 1480, 1920]) { await page.setViewportSize({ width: w, height: 900 });
+        let m;
+        for (let n = 0; n < 9; n++) {      /* 목록이 새로 서면 화면이 제 수(0)로 표지를 걷는다 — 재고 난 뒤에도 서 있을 때만 쓴다 */
+          await page.evaluate((h) => { const t = document.querySelector('nav.wf-tabs a[data-wtab=mine]'); if (!t.querySelector('[data-tn]')) t.insertAdjacentHTML('beforeend', h); }, I.today);
+          await wait(40); m = out.today[v + (long ? 'L' : 'S') + w] = await head(page);
+          m.word = await page.evaluate(() => { const e = document.querySelector('.wf-tnw'); return e && e.checkVisibility(); });
+          if (m.word !== null) break; }
+        m.chips = await page.evaluate(() => { const b = document.querySelector('.recents').getBoundingClientRect(); return [...document.querySelectorAll('.rchip')].filter((c) => { const r = c.getBoundingClientRect(); return r.width > 1 && r.bottom <= b.bottom + 1; }).length; });
+        /* 글을 치면 건수와 지우기가 칸 안에 선다 — 그래도 친 글이 보인다 */
+        if (v !== 'chains' && w % 20 === 0) { const f = '.top [data-wd-filter]'; await page.click(f); await page.keyboard.type('보고서 초안'); await wait(60); const t = await head(page);
+          m.typed = await page.evaluate((f) => { const e = document.querySelector(f); return [e.value, e.clientWidth]; }, f); m.typed.push(t.rows, t.top.h); await page.fill(f, ''); await page.evaluate(() => document.activeElement.blur()); } } }
+    await page.evaluate(() => localStorage.removeItem('test.long'));
     for (const w of [1024, 768]) for (const v in VIEWS) { await page.setViewportSize({ width: w, height: 900 }); await go(page, VIEWS[v]); out.narrow[v + w] = await head(page); }
     for (const w of [1440, 1280, 1024, 768]) { await page.setViewportSize({ width: w, height: 900 }); await go(page, VIEWS.work);
       await page.evaluate(() => { const r = document.documentElement; r.style.setProperty('--uz', '1.4'); r.style.setProperty('--uzr', '1.4'); r.setAttribute('data-big', ''); }); await wait(60); out.narrow['big' + w] = await head(page); }
@@ -115,7 +130,7 @@ def run(tmp_path, seed, monkeypatch):  # noqa: F811
     row = {"key": e["key"], "round": 0, "bars": e["bars"], "live": True, "gate": None, "wait": {"k": ""}, "missing": False, "say": pulse_view.said(e, AT)}
     with LiveConsole() as c:
         c.ready_list()
-        p = subprocess.run(["node", str(js), c.base, json.dumps({"cell": pulse_view.cell(e, AT, slim=True), "row": row})],
+        p = subprocess.run(["node", str(js), c.base, json.dumps({"cell": pulse_view.cell(e, AT, slim=True), "row": row, "today": fv.tab_num(123)})],
                            capture_output=True, text=True, timeout=400)
     assert p.returncode == 0, p.stderr[-3000:]
     return json.loads(p.stdout.strip().splitlines()[-1])
@@ -124,7 +139,7 @@ def run(tmp_path, seed, monkeypatch):  # noqa: F811
 def test_the_issue_head(run):
     """장면마다 콘솔을 새로 띄우지 않게 한 시험이 한 번에 잰다."""
     assert run["errs"] == []
-    for k, m in {**run["wide"], **run["narrow"]}.items():
+    for k, m in {**run["wide"], **run["today"], **run["narrow"]}.items():
         assert m["over"] <= 0 and m["hits"] == [], (k, m["over"], m["hits"])
         assert m["at"]["more"] and (k.startswith("chains") or m["at"]["box"]["w"] >= 100), (k, m["at"])
     for k, m in run["wide"].items():
@@ -132,6 +147,15 @@ def test_the_issue_head(run):
         assert bool(m["at"]["recent"]) is (int(k[-4:]) >= 1440), k                         # 자리가 있을 때만 최근 칩
         order = [m["at"][x]["l"] for x in ("tabs", "box", "more", "neu") if m["at"][x]]
         assert order == sorted(order), k
+    assert len(run["today"]) == 70
+    for k, m in run["today"].items():
+        w = int(k[-4:])
+        assert m["rows"] == 1 and m["top"]["h"] <= (66 if k[:4] in ("mine", "done") else 44), (k, m["rows"], m["top"])
+        assert m["word"] is (w >= 1280) and (m["chips"] >= 1) is (w >= 1440), (k, m["word"], m["chips"])      # 좁으면 수만 서고, 칩은 적어도 하나 남는다
+        if "typed" in m:
+            said, wide, rows, h = m["typed"]
+            assert said == "보고서 초안" and wide >= 60 and rows == 1 and h <= m["top"]["h"] + 1, (k, m["typed"])
+    assert sum("typed" in m for m in run["today"].values()) == 48
     for w in ("1024", "768"):
         m = run["narrow"]["work" + w]
         assert m["at"]["box"]["t"] >= m["at"]["tabs"]["b"] - 4 and abs(m["at"]["scope"]["t"] + m["at"]["scope"]["b"] - m["at"]["tabs"]["t"] - m["at"]["tabs"]["b"]) < 12

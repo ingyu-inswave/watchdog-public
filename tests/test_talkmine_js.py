@@ -93,7 +93,7 @@ def test_groups_put_sending_ones_into_the_newest_round():
 
 def test_point_css_rings_the_bubble_or_the_whole_history_line_and_escapes_the_key():
     r = _js("""[M.pointCss('m:abc', false), M.pointCss('h:7', true), M.pointCss('h:"x\\\\y', true)]""")
-    assert r[0] == '#sessionchat .sc-log>[data-k="m:abc"]>div{outline:2px solid var(--accent);outline-offset:2px}'
+    assert r[0] == '#sessionchat .sc-log>[data-k="m:abc"]>div:first-child{outline:2px solid var(--accent);outline-offset:2px}'
     assert r[1] == '#sessionchat .sc-log>[data-k="h:7"]{outline:2px solid var(--accent);outline-offset:2px}'
     assert r[2] == '#sessionchat .sc-log>[data-k="h:\\"x\\\\y"]{outline:2px solid var(--accent);outline-offset:2px}'
 
@@ -114,7 +114,7 @@ def test_list_html_head_filter_numbers_and_round_heads():
              _it("a", n=1, round_at="2026-12-07T09:30:00", created="2026-12-07T09:40:00", text="첫째")]
     h = _list(items, cur="b")
     assert "<h2>내 글 목록</h2>" in h
-    assert 'type="search"' in h and 'aria-label="내 글 필터"' in h and "autofocus" not in h
+    assert 'type="search"' in h and 'aria-label="내 글과 답 필터"' in h and "autofocus" not in h
     assert ">2회차 · 12-08 11:05 시작</h3>" in h and ">1회차 · 12-07 09:30 시작</h3>" in h
     assert h.index("셋째") < h.index("둘째") < h.index("첫째")
     assert [f'<span class="no">{n}</span>' in h for n in (1, 2, 3)] == [True] * 3
@@ -160,7 +160,7 @@ def test_list_html_filter_marks_the_match_and_empty_result_has_a_clear_button():
     h = _list(items, q="로그")
     assert "<mark>로그</mark>" in h and "다른 글" not in h and 'value="로그"' in h
     z = _list(items, q="없는말")
-    assert "「없는말」 든 내 글이 없다" in z and 'data-mla="clear"' in z and "ml-row" not in z
+    assert "「없는말」 든 내 글이나 답이 없다" in z and 'data-mla="clear"' in z and "ml-row" not in z
 
 
 def test_list_html_escapes_text_and_states():
@@ -360,7 +360,7 @@ def test_last_goes_and_shows_nav():
               top: env.body.scrollTop};""")
     assert r["url"] == "/x/issues/7/talk/mine?v="
     assert r["nav"] is False and r["pos"] == "내 글 1/2" and r["hold"] is True
-    assert r["pt"] == '#sessionchat .sc-log>[data-k="m:b"]>div{outline:2px solid var(--accent);outline-offset:2px}'
+    assert r["pt"] == '#sessionchat .sc-log>[data-k="m:b"]>div:first-child{outline:2px solid var(--accent);outline-offset:2px}'
     assert r["focus"] == "up" and r["line"] == [["line", "m:b", 16]] and r["top"] == 284
 
 
@@ -560,7 +560,7 @@ def test_session_view_finds_a_shared_thread_message_by_its_bubble_key():
       return {pos: pos(), pt: pt(), warn: q('.tk-mwarn').hidden, earlier: env.calls.filter(function(c){ return c[0] === 'earlier'; }).length,
               line: env.calls.filter(function(c){ return c[0] === 'line'; }).pop()};""")
     assert r["pos"] == "내 글 2/2" and r["warn"] is True and r["earlier"] == 0
-    assert r["pt"] == '#sessionchat .sc-log>[data-k="m:a"]>div{outline:2px solid var(--accent);outline-offset:2px}'
+    assert r["pt"] == '#sessionchat .sc-log>[data-k="m:a"]>div:first-child{outline:2px solid var(--accent);outline-offset:2px}'
     assert r["line"] == ["line", "m:a", 16]
 
 
@@ -703,7 +703,7 @@ def test_filter_narrows_keeps_the_input_and_clears():
       inp.value = '로그'; fire(inp, 'input');
       out.one = [rowsOf(p).map(function(x){ return x.getAttribute('data-mid'); }), q('.ml-q') === inp, doc.activeElement === inp, p.querySelectorAll('mark').length];
       inp.value = '없는말'; fire(inp, 'input');
-      out.none = [rowsOf(p).length, p.textContent.indexOf('「없는말」 든 내 글이 없다') >= 0];
+      out.none = [rowsOf(p).length, p.textContent.indexOf('「없는말」 든 내 글이나 답이 없다') >= 0];
       click(p.querySelector('[data-mla=clear]'));
       out.clear = [rowsOf(p).length, inp.value, doc.activeElement === inp];
       return out;""")
@@ -843,3 +843,91 @@ def test_hashchange_lands_again():
       return {none: none, n: hs.length, line: env.calls.filter(function(c){ return c[0] === 'line'; })};""")
     assert r["none"] == 0 and r["n"] == 1
     assert r["line"] == [["line", "h:dec_a:9", 16]]
+
+
+# ── 글마다의 답(이슈 #20883) ──────────────────────────────────────────────────────────────────────────────────────────
+
+def _ans(**kw):
+    return {"st": "ans", "at": "2026-12-08T10:05:00", "text": "서버가 정렬한다", "key": "ans:a1", "same": False, "new": False, **kw}
+
+
+def test_state_words_equal_the_card_at_the_end():
+    """목록의 상태 글·아이콘·색이 흐름 끝 카드(`talkpair_view.WORDS`)와 같다."""
+    import talkpair_view
+    assert _js("M.ST") == {k: [icon, cls.strip(), word] for k, (icon, cls, word) in talkpair_view.WORDS.items()}
+
+
+def test_hash_target_reads_an_answer_link():
+    assert _js("['#a-c0123abcd','#a-C0123ABCD','#a-c01','#a-dec-4'].map(M.hashTarget)") == [{"kind": "a", "mid": "c0123abcd"}, None, None, None]
+
+
+def test_list_row_says_the_answer_under_my_message():
+    h = _list([_it("c", a=_ans(new=True)), _it("b", a=_ans(same=True)), _it("a", a=_ans(st="wait", at="", text="", key="wait:"))])
+    rows = h.split('<div class="ml-it">')[1:]
+    assert "답함</span> 12-08 10:05 · 서버가 정렬한다" in rows[0] and 'aria-label="안 본 답"' in rows[0] and 'class="ml-ex"' in rows[0]
+    assert "위 글과 같은 답" in rows[1] and "ml-dot" not in rows[1]
+    assert "답 기다리는 중" in rows[2] and "ml-ex" not in rows[2]                 # 펼 답이 없다
+
+
+def test_filter_reads_answers_and_keeps_the_found_word_in_sight():
+    """필터가 답 글도 본다. 한 줄이라 찾은 낱말이 뒤에 있으면 앞을 자르고, 걸러져 안 보이는 「위 글」은 가리키지 않는다."""
+    items = [_it("c", text="셋째", a=_ans(text="정렬은 서버가 하고 글꼴은 그대로 둔다")), _it("b", text="둘째", a=_ans(text="정렬은 서버가 하고 글꼴은 그대로 둔다", same=True)), _it("a", text="첫째")]
+    h = _list(items, q="글꼴")
+    assert h.count('class="ml-it"') == 2 and "… 하고 <mark>글꼴</mark>은 그대로" in h
+    only = _list(items, q="둘째")
+    assert only.count('class="ml-it"') == 1 and "위 글과 같은 답" not in only and "정렬은 서버가" in only
+
+
+def test_expand_gets_the_whole_answer_marks_it_seen_and_folds():
+    """꺾쇠 — 전문을 받아 그 줄 아래에 편다. 못 받으면 까닭과 「다시 받기」, 받아 보인 뒤에야 본 것이다. 다시 누르면 접힌다."""
+    r = _run("""var root = page({keys: ['m:a', 'm:b'], phone: false}), seen = []; root.tkPair = {seen: function(m, k){ seen.push([m, k]); }, here: function(){ return null; }};
+      click(q('.tk-mined').querySelector('[data-act=mine-list]'));
+      reply(0, 200, {v: '2:9:t', items: [it('a'), it('b', {a: {st: 'ans', at: '2026-12-08T10:05:00', text: '앞', key: 'ans:a1', same: false, 'new': true}})]}); await flush();
+      var p = q('.tk-mlist'), ex = function(){ return p.querySelector('.ml-ex'); }, out = {n: p.querySelectorAll('.ml-ex').length};
+      click(ex()); out.load = [fetches[1].url, ex().getAttribute('aria-expanded'), p.querySelector('.ml-ans').textContent.indexOf('답을 받는 중') >= 0];
+      reply(1, 500, {}); await flush(); out.fail = [p.querySelector('.ml-ans').textContent.indexOf('답을 못 받았다') >= 0, seen.length];
+      click(p.querySelector('.ml-ans').querySelector('[data-again]')); reply(2, 200, {html: '<p>전문이다</p>', held: {at: '2026-12-08T10:01:00', text: '먼저'}}); await flush();
+      out.ok = [p.querySelector('.ml-ans').textContent, seen]; click(ex()); out.fold = [p.querySelectorAll('.ml-ans').length, fetches.length];
+      out.nav = q('.tk-mnav').hidden; return out;""")
+    assert r["n"] == 1 and r["load"] == ["/x/issues/7/talk/mine?answer=b", "true", True] and r["fail"] == [True, 0]
+    assert r["ok"] == ["12-08 10:01 에 한 말: 먼저전문이다", [["b", "ans:a1"]]] and r["fold"] == [0, 3] and r["nav"] is True
+
+
+def test_going_lands_where_the_pair_says_and_stepping_lands_on_my_message():
+    """「마지막 내 글」과 목록 줄은 `root.tkPair.spot` 이 고른 자리(내 글이나 답)에 선다. ↑ ↓ 는 늘 내 글이다(`to` 가 ask)."""
+    r = _run("""var root = page({keys: ['m:a', 'x1', 'm:b', 'x2']}), to = [];
+      root.tkPair = {here: function(){ return null; }, spot: function(mid, el, t){ to.push([mid, t]); return t === 'ask' ? el : env.log.children[mid === 'b' ? 3 : 1]; }};
+      click(q('.tk-drawer').querySelector('[data-d=last]')); reply(0, 200, {v: '2:9:t', items: [it('a'), it('b')]}); await flush();
+      click(q('[data-mn=up]'));
+      return {to: to, line: env.calls.filter(function(c){ return c[0] === 'line'; }).map(function(c){ return c[1]; })};""")
+    assert r == {"to": [["b", ""], ["a", "ask"]], "line": ["x2", "m:a"]}
+
+
+def test_answer_link_opens_the_last_one_in_place_and_walks_to_an_older_one():
+    r = _run("""var out = [];
+      for (var last of [true, false]) {
+        fetches.length = 0; globalThis.location = {hash: '#a-c0123abcd'};
+        var root = page({keys: ['m:c0123abcd', 'm:b']}), asked = []; root.tkPair = {here: function(){ return null; }, spot: function(m, el){ return el; }, open: function(m){ asked.push(m); return last; }};
+        frag(); await flush();
+        if (!last) { reply(0, 200, {v: '2:9:t', items: [it('c0123abcd'), it('b')]}); await flush(); }
+        out.push([asked, fetches.length, q('.tk-mnav').hidden]);
+      }
+      return out;""")
+    assert r == [[["c0123abcd"], 0, True], [["c0123abcd"], 1, False]]
+
+
+def test_first_fragment_between_the_scripts_waits_for_the_pair_script():
+    """페이지를 읽는 중에 첫 조각이 서면 `web/talkpair.js` 가 아직 없다 — 그 스크립트가 `tkMine.first` 를 부를 때까지 기다린다."""
+    r = _run("""doc.readyState = 'loading'; globalThis.location = {hash: '#a-c0123abcd'};
+      var root = page({keys: ['m:c0123abcd']}), n = 0; frag(); await flush(); var early = fetches.length;
+      root.tkPair = {here: function(){ return null; }, open: function(){ n++; return true; }}; root.tkMine.first(); root.tkMine.first(); frag(); await flush();
+      return [early, n, fetches.length];""")
+    assert r == [0, 1, 0]
+
+
+def test_my_message_link_always_lands_on_my_message():
+    """`#m-<mid>` 는 내 글을 가리킨 링크다(#20161) — 사이에 다른 글이 끼었어도 답이 아니라 내 글에 선다."""
+    r = _run("""globalThis.location = {hash: '#m-c0123abcd'}; var root = page({keys: ['m:c0123abcd', 'x', 'm:b']}), to = [];
+      root.tkPair = {here: function(){ return null; }, spot: function(m, el, t){ to.push(t); return el; }};
+      frag(); await flush(); reply(0, 200, {v: '2:9:t', items: [it('c0123abcd'), it('b')]}); await flush(); return to;""")
+    assert r == ["ask"]

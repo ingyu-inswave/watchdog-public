@@ -12,6 +12,7 @@
 import datetime
 import functools
 import hashlib
+import html as _html
 import json
 import os
 import re
@@ -57,6 +58,8 @@ import talklist
 import talkdrawer      # ＋ 서랍 칸 차례(사람 설정 `talk.drawer`, 이슈 #20071)
 import talkmine        # 조각 뿌리 내 글 수·판 표시(`data-mine`·`data-mine-v`, 이슈 #20071)
 import talkmedia
+import talkpair         # 마지막 내 글과 그 답(이슈 #20883)
+import talkpair_view
 import textlinks
 from mdrender import md_html   # 본문 팝업 — 정보 면 본문과 같은 렌더(이슈 #20420 ④)
 import repos           # 일반 대화 머리의 폴더 이름(이슈 #20544)
@@ -268,7 +271,7 @@ DEC_MINE_PICK = "고른 보기 {label}"
 def dec_mine_html(iid, d, text, *, key, told=None):
     """결정 카드에 사람이 쓴 글 한 줄(이슈 #20260) — 대화 글과 같은 내 말풍선(`ln mine`)이다. 머리는 「결정 <이슈>.<번호> 답 ·
     제목」(결정 기록 화면 링크), 보기도 골랐으면 그 아래 작은 줄 「고른 보기 1) 머리」, 글, 답에 붙은 그림·파일 줄(`answer_got_html`).
-    전달 사다리는 없다 — 결정 답은 세션에 글로 넘긴 것이 아니라 결정 기록에 남은 것이다."""
+    전달 사다리는 없다 — 떠 있는 세션에는 글로도 가지만 그 전달은 뒤의 접힌 줄(`sessionchat.told_html`, 이슈 #20899)이 말한다."""
     did = int(d["id"])
     head = (DEC_MINE_WHO.format(iid=int(d.get("issue_id") or iid), seq=int(d.get("seq") or 0))
             + (f' · {d.get("title")}' if d.get("title") else ""))
@@ -276,7 +279,7 @@ def dec_mine_html(iid, d, text, *, key, told=None):
     pick = decisions.picked_label(d)
     sub = f'<div class="dec-pick">{ui.esc(DEC_MINE_PICK.format(label=pick))}</div>' if pick else ""
     fix = decisions.fix_form("", d, d["fix"]) if d.get("fix") else ""
-    got = decisions.answer_got_html(iid, d.get("answer") or "")
+    got = decisions.answer_got_html(int(d.get("issue_id") or iid), d.get("answer") or "")
     inner = (ui.icon("person") + f'<div><span class="who">{who}</span>{sub}'
              + f'<div class="txt">{ui.esc(text)}</div>' + (f'<div class="files">{got}</div>' if got else "") + fix + "</div>"
              + f'<time>{ui.esc(timeline.norm(d.get("answered_at") or "")[11:19])}</time>' + sessionchat.said_html(told))
@@ -316,7 +319,7 @@ def _hist_parts(iid, ev):
         return "check_circle", "ok", "".join(
             f'<div>결정 답함 · {ui.esc(d.get("title") or "")} → '
             f'{decisions.answer_parts(_answer(d), esc=ui.esc)}'
-            f'{decisions.answer_got_html(iid, _answer(d))}{decisions.fix_form("", d, d["fix"]) if d.get("fix") else ""}</div>' for d in rows)
+            f'{decisions.answer_got_html(int(d.get("issue_id") or iid), _answer(d))}{decisions.fix_form("", d, d["fix"]) if d.get("fix") else ""}</div>' for d in rows)
     if k == "commit":
         p = commits.row_parts(row)
         return "commit", "", f'커밋 <code>{p["cell"]}</code> {p["subject"]}{plaindiff.files_html(iid, ev)}'
@@ -659,7 +662,7 @@ def render_items(iid, f, *, token, keys=None):
             out.append(_seam(iid, it, keys(it["key"]), items))
         elif kind == "line":
             keys(it["key"])
-            out.append(_with_attrs(_times(it["line"].html), _attrs(it)))
+            out.append(_with_attrs(_times(_call_own(it["line"].html, it["said"], it["lad"]) if it.get("said") else it["line"].html), _attrs(it)))
         elif kind == "bundle":
             out.append(_bundle(it, keys(it["key"])))
         elif kind == "older":
@@ -1203,7 +1206,7 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
 
     재료: 요청 인자 넷 · 받는 세션과 잠금 · 이 이슈 실 sid 들의 등록부 `status`·`status_at` · 있는 기록의 `(mtime_ns, size)`
     (`memo["paths"]`) · 이슈 한 벌 SELECT(대화 행 집계와 상태 요약, `session_ctl` 의 `sid IN (…)`, `perm_ask` 한 번) · 산 실마다
-    서브에이전트(자기 작업을 기다리는 것까지)·멈춤 표식 · 깨우기 일 판 번호 · 받는 세션의 agents `state` · 이력 묶음(`data_version` 이 그대로면 `memo`).
+    서브에이전트(자기 작업을 기다리는 것까지)·멈춤 표식 · 깨우기 일 판 번호 · 답을 본 것과 그 설정(`talkpair.stamp`) · 받는 세션의 agents `state` · 이력 묶음(`data_version` 이 그대로면 `memo`).
     **아무것도 쓰지 않는다** — `memo` 는 요청 하나의 메모리다. `now` 는 epoch 초(기본 지금).
 
     `compact`(조수 창 모드, 이슈 #20243 판단 55)면 도구가 움직이는 재료(기록 파일·산 실 표식·상태 줄)를 빼고 그 대신 창 조각의 흐름 줄
@@ -1238,6 +1241,7 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
     # 흐름은 팀으로 올리기 전후 번호(`tracker.talk_ids`)의 글을 함께 그린다 — 도장도 같이 본다. 번호는 DB 가 바뀐 때만 다시 묻는다
     if memo.get("ids_dv") != memo["dv"]:
         memo["ids"], memo["ids_dv"] = tracker.talk_ids(conn, iid), memo["dv"]
+        memo["pair_stamp"] = talkpair.stamp(conn, iid, memo["ids"])      # 답을 본 것과 두 설정(이슈 #20883)
     ids = memo["ids"]
     own = f"issue_id IN ({','.join('?' * len(ids))})"
     chats = (_one(conn, f"SELECT COUNT(*), MAX(updated), MAX(id) FROM issue_session_chat WHERE {own}", ids),
@@ -1280,6 +1284,7 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
     if is_plain(tracker.get(conn, iid)):           # 이슈 없는 대화 — 못 띄움·여유 기다림·거둠(이슈 #20544)
         parts += (_card_stamp(conn, iid, memo),)
     parts += (calllog.stamp(conn, iid, ids=ids),)  # 통화 기록(이슈 #20871)
+    parts += (memo["pair_stamp"],)
     away = _away_stamp(ths, recv, registry)
     if away and away[0][0] == "pc" and away[0][2]:
         away += (pclost_view.mark(conn, away[0][1], iid),)
@@ -1296,8 +1301,12 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
                       "".join(items), sessionchat.sa_tail(f["views"].get(recv)), *away)     # 끝줄은 줄이 아니라 뿌리에 있다
             if chatstt.ready() and not closed:      # 음성 대화의 `data-said-at`(이슈 #20349) — 턴 끝 줄은 창에 안 실려 줄만으로는 안 바뀐다
                 steady += (f.get("said"),)
+            # 흐름 끝의 짝(이슈 #20883) — 본 것과 설정은 짝에 안 드러나는 때가 있어(앞 글을 본 것) 도장 몫도 함께 둔다. 맨 끝에 둔다
+            pair = talkpair.last(conn, iid, ths, registry=registry)
+            steady += (memo["pair_stamp"], _pair_html(conn, iid, pair, now))
             # 그린 줄과 그때의 열쇠 수도 둔다 — 같은 요청의 `render_flow` 가 줄을 다시 그리지 않는다(첫 그리기가 같은 새 `_Keys` 로 돈다)
-            hit = memo["compact"] = (cheap, hashlib.sha1(repr(steady).encode()).hexdigest()[:16], f, tuple(items), dict(keys.seen))
+            hit = memo["compact"] = (cheap, hashlib.sha1(repr(steady).encode()).hexdigest()[:16], f, tuple(items), dict(keys.seen),
+                                     pair)
         return f"{head}|{hit[1]}"
     return f"{head}|{hashlib.sha1(repr(parts).encode()).hexdigest()[:16]}"
 
@@ -1377,6 +1386,12 @@ def _open_decs(conn, iid):
         "SELECT id, title, options FROM issue_decision WHERE issue_id=? AND state='open' ORDER BY id", (int(iid),))]
 
 
+def _pair_html(conn, iid, pair, now):
+    """흐름 끝의 짝의 그릇(`talkpair_view.box`) — 열린 결정은 답이 아직인 짝에서만 센다."""
+    ndec = len(_open_decs(conn, iid)) if pair and pair["st"] in talkpair_view.PENDING else 0
+    return talkpair_view.box(pair, ndec=ndec, now=now)
+
+
 def decsay_attr(conn, iid):
     """음성 대화가 들려줄 결정(이슈 #20349, 판단 32) — `data-decsay='{"n":수,"q":"<가장 최근 물음>","r":"<권장 보기 머리>"}'`.
     열린 결정이 없으면 빈 글. `r` 은 「(권장」 이 붙은 보기의 「 — 」 앞 머리이고 그런 보기가 없으면 빈 글이다."""
@@ -1408,7 +1423,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     """GET /issues/<id>/talk/flow → (코드, HTML 조각). **아무것도 쓰지 않는다**(`commits.discover` 도 안 부른다).
 
     도장(`flow_stamp`)이 `stamp_in` 과 같으면 (304, ''). 아니면 `talkflow.build` → `.sc-frag` 하나 — 바닥 조각(`render_dock_pieces`)
-    과 `.sc-log` 안 흐름 줄(`render_items`)이 열쇠를 나눠 쓴다. `sid` 가 비었거나 이 이슈 실이 아니면 `default_sid` 로 받는다.
+    과 `.sc-log` 안 흐름 줄(`render_items`)이 열쇠를 나눠 쓴다. 흐름 상자 바로 뒤에 마지막 내 글과 답의 그릇(`talkpair_view.box`)이 선다. `sid` 가 비었거나 이 이슈 실이 아니면 `default_sid` 로 받는다.
     없는 이슈나 이 이슈 실이 아닌 `session` 은 404. 등록부를 못 읽었으면(`registry` None) 흐름 위에 「세션 상태를 못 물어봤다」
     한 줄 — 「상태 모름」이 「멈췄다」로 읽히지 않게(#746 I4). `memo` 는 기다리는 요청이 도장과 함께 쥐는 이슈 한 벌이다.
     인계 중(`relay_of`)이고 받는 세션이 잠금의 옛·새 세대면(`_relay_for`) 지금 줄은 「다음 회차 뜨는 중」, `data-block="relay"`.
@@ -1556,7 +1571,9 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     asked = int(bool(view["asked"])) if view else int(registry is not None)
     wait = int(bool(can_wait))
     # 내 글 수와 판 표시(이슈 #20071 12절 5) — 서랍 두 칸이 서는지·오가기의 m, 목록을 다시 받을 때(`?v=`). 도장이 같은 표를 이미 센다
-    mine = f'data-mine="{talkmine.count(conn, iid)}" data-mine-v="{ui.esc(talkmine.version(conn, iid))}" '
+    # 판 표시에는 마지막 내 글의 짝(이슈 #20883)이 든다 — 목록 GET(`talkmine.render`)과 같은 `last` 여야 304 가 산다
+    pair = hit[5] if hit else talkpair.last(conn, iid, ths, registry=registry)
+    mine = f'data-mine="{talkmine.count(conn, iid)}" data-mine-v="{ui.esc(talkmine.version(conn, iid, pair=pair))}" '
     # 조수 대화(이슈 #20111 판 3) — 닫힌 임시 조수는 잠금 `closed`(글 칸 자리에 끝난 대화 한 줄, 결정 35), 조수 대화는 임시 조수에게
     # 준 글의 「mid:자식」(`data-given`, 결정 31 — 보낸 기기가 그 대화로 넘어간다). 다른 이슈 대화에는 없다
     if closed_temp(issue):
@@ -1567,6 +1584,8 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     said = _said_attrs(None if card else f.get("said"), items) + decsay_attr(conn, iid) if loop else ""
     given = _given_attr(conn, iid) if secretary_ledger.is_secretary(issue) else ""
     decs = open_decs_attr(conn, iid)
+    # 세션이 없는 대화(`card`)는 흐름 대신 쓴 글과 안내 칸이 서니 짝도 안 세운다
+    pairx = _pair_html(conn, iid, None if card else pair, now)
     term_attr = ('data-term="1" ' if term else "") + _noswap_attr(swap_ok) + _driver_attr(conn, recv)
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(st)}" data-block="{ui.esc(block)}" data-live="{live}" {mine}{given}{decs}'
                  f'data-lim="{int(lim)}" data-pre="{len(pre)}" {vfull}{said}'
@@ -1575,7 +1594,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
                  f'{word}{sends}data-opts="{has_opts}" {term_attr}data-relaunch="{ui.esc(relaunch)}" {to}data-ilive="{ilive}" data-fr="{ui.esc(frelay_attr(fr))}" '
                  f'data-sm="{ui.esc(row.get("model") or "")}" '
                  f'data-se="{ui.esc(row.get("effort") or "")}"{sig}>'
-                 f'{dock}<div class="sc-log" role="log" aria-live="off">{"".join(items)}</div></div>')
+                 f'{dock}<div class="sc-log" role="log" aria-live="off">{"".join(items)}</div>{pairx}</div>')
 
 
 TOOL_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")    # 도구 호출 id(`toolu_…`) — 그 밖은 기록을 열기 전에 404
@@ -2105,19 +2124,33 @@ LOOP_ICONS = ("volume_up", "volume_off")
 CALL_NAME = "통화"
 CALL_TIP = f"{CALL_NAME} — Alt+Shift+C"
 CALL_HINT = f"<kbd>Alt</kbd><kbd>Shift</kbd><kbd>C</kbd> {CALL_NAME} · "
-CALL_HINT_ON = ('<span class="cmphint tk-chint" aria-hidden="true"><span><kbd>Alt</kbd><kbd>Enter</kbd> 지금 보내기 · <kbd>Alt</kbd><kbd>M</kbd> 음소거 · '
+CALL_HINT_ON = ('<span class="cmphint tk-chint" aria-hidden="true"><span><kbd>Alt</kbd><kbd>Enter</kbd> 지금 보내기 · <kbd>Alt</kbd><kbd>X</kbd> 취소 · '
+                '<kbd>Alt</kbd><kbd>U</kbd> 고치기 · <kbd>Alt</kbd><kbd>M</kbd> 음소거 · '
                 '<kbd>Esc</kbd> 대답 멈춤 · '
                 '<kbd>Alt</kbd><kbd>Shift</kbd><kbd>C</kbd> 끝내기</span></span>')
 CALL_RULE_HEAD = f"{CALL_NAME} — 처음 한 번"
 CALL_RULE = (f'<div class="g"><b>{CALL_RULE_HEAD}</b><ul><li>말하면 대답이 멎는다</li><li>결정과 되돌리기 어려운 일은 화면에서 누른다</li>'
-             '<li>끝내도 맡긴 일은 계속된다</li><li class="tk-vtouch">화면이 켜져 있는 동안만 이어진다</li></ul></div>'
+             '<li>잘못 알아들었으면 다시 말하면 된다. 시작하기 전이면 고쳐진다</li><li>끝내도 맡긴 일은 계속된다</li><li class="tk-vtouch">화면이 켜져 있는 동안만 이어진다</li></ul></div>'
              '<button type="button" class="btn ghost" data-cl="rule">알겠다</button>')
 # 통화 줄의 아이콘 가운데 JS 만 그리는 것 — 글자 그대로 적어야 폰트 재생성 스캔(`icon_scan`)이 본다
-CALL_ICONS = ("call", "call_end", "mic", "mic_off", "edit_note", "volume_up", "progress_activity", "sync", "pause_circle", "outbox", "cloud_off",
-              "warning", "computer", "send")
-CALL_WHY = {"idle": "말이 없어 끝났다", "long": "한 통화의 상한이 차 끝났다", "net": "연결이 끊겨 끝났다", "closed": "이슈가 닫혀 끝났다",
+CALL_ICONS = ("call", "call_end", "stop_circle", "mic", "mic_off", "edit_note", "volume_up", "progress_activity", "sync", "pause_circle", "outbox", "cloud_off",
+              "warning", "computer", "send", "hourglass_top", "check_circle", "rule", "undo", "more_horiz", "edit", "expand_more", "expand_less")
+CALL_WHY = {"bye": "말로 끝냈다", "idle": "말이 없어 끝났다", "long": "한 통화의 상한이 차 끝났다", "net": "연결이 끊겨 끝났다", "closed": "이슈가 닫혀 끝났다",
             "engine": "통화 엔진이 멈춰 끝났다", "restart": "관제소가 다시 켜져 끝났다"}
-CALL_HANDS = {"sent": "세션에 맡겼다", "hold": "세션에 못 맡겼다", "failed": "세션에 못 맡겼다", "dropped": "취소함"}
+CALL_HANDS = {"sent": "맡았다", "hold": "곧 시작한다", "failed": "시작하지 못했다", "dropped": "취소함"}      # `way` 가 없는 옛 기록의 꼬리
+# 내 말풍선의 다음 줄(상태 표 — specs/2026-12-31-voice-call-20871-mockups/understood/decisions.md). 상태 → (그림, 첫 줄, 둘째 줄), 「@」 는 그 때다.
+# 도는 통화의 것은 `web/talkcall.js` 의 `NEXT` 이고 같은 글이다(시험이 견준다). 여기 있는 것은 서버가 그리는 것뿐이다
+# `done` 은 일하던 차례가 끝나 답이 섰다는 것까지다. 「끝냈다」라고 적으면 확인 카드만 올린 배포 부탁에도 된 것처럼 선다
+CALL_NEXT = {"answer": ("call", "답했다 · @", ""), "hold": ("outbox", "곧 시작한다", ""), "ask": ("rule", "곧 카드로 묻는다", "누르기 전에는 안 한다"),
+             "redo": ("outbox", "곧 바꿔 시작한다", "앞서 한 말 대신 한다"), "fixing": ("outbox", "시작을 멈췄다", "고치는 동안 시작 안 한다"),
+             "talkover": ("outbox", "시작을 멈췄다", ""), "held": ("warning", "시작 안 했다", "통화가 끝났다"),
+             "sent": ("outbox", "맡았다 · @", ""), "work": ("hourglass_top", "하는 중", ""), "done": ("check_circle", "답했다 · @", ""),
+             "swapsent": ("outbox", "아래 말로 바꿔 맡았다", ""), "fail": ("warning", "시작하지 못했다", ""), "card": ("rule", "말로는 답이 안 된다", "카드에서 누르면 된다"),
+             "unclear": ("warning", "못 알아들었다", "다시 말하면 된다"), "noans": ("warning", "대답을 못 했다", "다시 말하면 된다"),
+             "drop": ("undo", "취소했다 · @", ""), "keep": ("undo", "안 바꿨다 · @", "앞서 한 말 그대로다"), "swap": ("undo", "시작 안 했다", "아래 말로 이어졌다"),
+             "over": ("undo", "시작 안 했다", "통화가 끝났다"), "cancel": ("undo", "위 말을 취소했다 · @", "")}
+CALL_RAW_SENT = "들린 말 그대로 갔다"
+CALL_ONE = {"stop": "멈춤", "undo": "취소", "resend": "다시 보내기"}      # 맡긴 말풍선의 글자 단추 — 이름은 `sessionchat.SA_ONE` 것이다
 
 
 def call_on(issue):
@@ -2126,8 +2159,9 @@ def call_on(issue):
 
 
 def call_slots():
-    """바닥 칸 그릇 셋(오류 줄·처음 한 번 규칙·통화 줄) — 처음엔 숨고 JS 가 편다."""
+    """바닥 칸 그릇 넷(오류 줄·처음 한 번 규칙·고치는 판·통화 줄) — 처음엔 숨고 JS 가 편다."""
     return (f'<div class="tk-cerr" role="alert" hidden></div><div class="tk-crule" role="note" hidden>{CALL_RULE}</div>'
+            f'<div class="tk-cfix" role="group" hidden></div>'
             f'<div class="tk-call" role="group" aria-label="{CALL_NAME}" tabindex="-1" hidden></div>')
 
 
@@ -2141,16 +2175,109 @@ def _call_fold(it, key):
     """끝난 통화의 접는 한 줄 — 「통화 2:31 오간 말 5 · 맡긴 일 1」. 여닫는 것은 `web/talkcall.js` 다(편 것은 그 화면의 기억)."""
     c = it["call"]
     n = len({ln["mid"] or ln["id"] for ln in c["lines"] if ln["hand"] == "sent"})      # 이어 한 말 여럿이 글 하나로 간다
-    bits = [f'오간 말 {len(c["lines"])}'] + ([f"맡긴 일 {n}"] if n else []) + ([CALL_WHY[c["why"]]] if c["why"] in CALL_WHY else [])
+    bits = [f'오간 말 {len(c.get("said") or c["lines"])}'] + ([f"맡긴 일 {n}"] if n else []) + ([CALL_WHY[c["why"]]] if c["why"] in CALL_WHY else [])
     return _keyed(key, "div", "ln cfold",
                   f'<button type="button" data-cf="{int(c["id"])}" aria-expanded="false">{ui.icon("call")}<span class="g"><b>{CALL_NAME} {_span(c["started"], c["ended"])}</b> '
                   f'<span class="m">{" · ".join(bits)}</span></span>{_hm(c["ended"])}{ui.icon("expand_more")}</button>', _attrs(it))
 
 
+def _call_rows(ln):
+    """그릴 뜻 줄 `[{"t", "was"?, "k"}]` — `mean` 은 `calllog.calls` 가 목록으로 푼 것이다. 빈 목록이면 들린 말만 선다."""
+    return [r for r in ln.get("mean") or [] if isinstance(r, dict) and (r.get("t") or r.get("was"))]
+
+
+def _call_say(ln, s, pen=False):
+    """내 말풍선의 윗부분 — 들린 말과 알아들은 뜻. `web/talkcall.js` 의 `sayHtml` 과 같은 꼴이라 도는 말풍선을 이어받아도 뛰지 않는다.
+    `pen` 이면 누르면 고치고, 아니면 들린 말이 펴진다. 말 「취소」는 안 눌린다."""
+    rows, text = _call_rows(ln), ui.esc(ln["heard_text"])
+    solo = all(r.get("k") == "card" for r in rows)
+    label = "고쳐 적음" if ln.get("typed") else "다시 들은 말" if ln.get("exact") else "들린 말"
+    off = s == "cancel"
+    body = "".join(
+        f'<span class="mrow{" chg" if "was" in r else ""}">'
+        + (f'<span class="old"><span class="sr">고치기 전 </span><s>{ui.esc(r["was"])}</s></span>' if r.get("was") else "")
+        + (f'<span>{ui.esc(r["t"])}</span>' if r.get("t") else "")
+        + (f'<span class="tag">{ui.icon("rule")}카드로 묻는다</span>' if r.get("k") == "card" and r.get("t") and not solo else "") + "</span>" for r in rows)
+    how = " disabled" if off else ' data-ct="fix" title="고치기 — Alt+U"' if pen else ' data-ct="roll" aria-expanded="false" title="들린 말 모두 보기"'
+    return (f'<button type="button" class="say"{how}><span class="raw"><span class="rt"><b>{label}</b>{" " + text if rows else ""}</span>'
+            + ("" if off else ui.icon("edit" if pen else "expand_more")) + "</span>"
+            + (f'<span class="mean txt">{body}</span>' if rows else f'<span class="hd2 txt">{text}</span>') + "</button>")
+
+
+def _call_next(icon, line, sub="", tone="", btn="", cls="nx"):
+    """말풍선의 아랫줄 — 첫 줄은 시스템이 할 일, 둘째 줄은 까닭, 오른쪽은 글자 단추 하나."""
+    return (f'<div class="next{" " + tone if tone else ""}">{ui.icon(icon)}<span class="nxt"><span class="{cls}">{line}</span>'
+            + (f'<span class="ns">{ui.esc(sub)}</span>' if sub else "") + f"</span>{btn}</div>")
+
+
+def _call_own_state(line, lad):
+    """맡긴 글의 지금 상태 줄(`sentact.look` 의 글)과 사다리 → (상태 이름, 둘째 줄). 표에 없는 것(멈춤 뒤의 글, 옮긴 글, 기다리는 글)은 이름이 빈다 —
+    그 글을 그대로 쓴다(처리 규칙 11)."""
+    head, _, why = line.partition(" · ")
+    if head in ("받음", "깨우는 중"):
+        return "sent", ""
+    if head == "읽음":
+        return "work", why
+    if head == "전달 안 됨":
+        return "fail", why
+    if line == "아래 글로 바꿨다":
+        return "swapsent", ""
+    if not line or head.startswith("답함") and not why:
+        return "done", ""
+    return "", ""
+
+
+_SA_LINE_RE = re.compile(r'<div class="sa-line([^"]*)">(.*?)</div></div>\Z', re.S)
+_SA_ROW_RE = re.compile(r'\A<div class="ln mine"([^>]*)>')
+
+
+def _call_own(html, ln, lad):
+    """통화에서 맡긴 글의 말풍선 — `sessionchat._mine_html` 이 지은 줄을 통화의 말풍선 꼴로 바꾼다. 상태 줄(`.sa-line`), 그림 자리(`.sa-one`), 점 셋 메뉴는
+    그대로 쓰므로 누름과 멈춤은 `web/sentact.js` 가 한다. 그림 단추만 글자가 되고, 넘긴 글 대신 뜻이 선다."""
+    pre, side, rest = html.partition('<div class="sa-side">')
+    got, row = _SA_LINE_RE.search(pre), _SA_ROW_RE.match(html)
+    if not (side and got and row):
+        return html
+    side, menu, rest = rest.partition('<div class="sa-menu"')
+    sent = re.search(r"<time>.*?</time>", side)
+    icon = re.search(r'data-sa="(\w+)"', side)[1]
+    name = re.search(r' aria-label="([^"]*)"', side)[1]
+    raw = _html.unescape(re.sub(r"<[^>]+>", "", got[2]))
+    s, why = _call_own_state(raw, lad)
+    if s == "done":
+        end = transcript._epoch(lad["ans"]) if lad and lad.get("ans") else None
+        at = f"<time>{_hms(end * 1000)}</time>" if end else ""
+    else:
+        at = sent[0] if sent else ""
+    if s:
+        ic, line, sub = CALL_NEXT[s]
+        line = line.replace("@", at) if at else line.replace(" · @", "")
+        sub = why or sub or (CALL_RAW_SENT if s == "sent" and not _call_rows(ln) else "")
+    else:
+        ic, line, sub = "outbox", got[2], ""
+    if s == "fail" and 'data-sa="resend"' in rest:
+        icon, name = "resend", CALL_ONE["resend"]
+    pen = s in ("sent", "work", "fail")
+    more = ' aria-haspopup="menu" aria-expanded="false"' if icon == "more" else ""
+    btn = (f'<button type="button" class="sa-one nb" data-sa="{icon}" aria-label="{name}" title="{name}"{more}>'
+           + (ui.icon("more_horiz") if icon == "more" else f"<span>{CALL_ONE[icon]}</span>") + "</button>")
+    tone = {"done": "ok", "fail": "bad"}.get(s, "bad" if "bad" in got[1] else "")
+    inner = (f'<div class="sa-tb s-{s or "pulled"}">{_call_say(ln, s, pen)}'
+             + _call_next(ic, line, sub, tone, btn, "sa-line" + (got[1] if s != "work" else "")) + "</div>" + menu + rest)
+    new = f'<div class="ln mine turn"{row[1]}>{inner}'
+    return _DATA_H_RE.sub(lambda m: re.sub(r'data-h="[^"]*"', f'data-h="{hashlib.sha1(new.encode()).hexdigest()[:10]}"', m[0]), new, count=1)
+
+
 def _call_line(it, key):
-    """통화의 오간 말 한 줄 — `web/talkcall.js` 가 도는 통화에 그리는 것과 같은 꼴이다. 접힌 동안 숨는 것은 CSS 다(`data-cof`)."""
+    """통화의 오간 말 한 줄 — `web/talkcall.js` 가 도는 통화에 그리는 것과 같은 꼴이다. 접힌 동안 숨는 것은 CSS 다(`data-cof`). 끝난 뒤에도 마저 세는 말
+    (`stand`)은 접히지 않고 `data-cw` 를 단다 — 그 통화를 하던 화면은 제 말풍선을 두고 이 줄을 숨긴다. `way` 가 없는 옛 기록은 옛 꼴이다."""
     ln = it["said"]
-    text, attrs = ln["text"], f'{_attrs(it)} data-cof="{int(it["call_id"])}"'
+    text, attrs = ln["text"], _attrs(it) + (' data-cw="1"' if it.get("stand") else f' data-cof="{int(it["call_id"])}"')
+    if ln["who"] == "me" and ln.get("way"):
+        s = ln["way"] if ln["way"] in CALL_NEXT else "over"
+        ic, line, sub = CALL_NEXT[s]
+        at = _hm(ln["at"] if s == "answer" else (ln.get("updated") or "")[:19] or ln["at"])
+        return _keyed(key, "div", "ln cln me turn", f'<div class="sa-tb s-{s}">{_call_say(ln, s)}{_call_next(ic, line.replace("@", at), sub)}</div>', attrs)
     if ln["who"] == "me":
         hand = CALL_HANDS.get(ln["hand"], "")
         return _keyed(key, "div", "ln cln me", f'<div class="b"><span class="tx">{ui.esc(text)}</span><div class="tail">'
@@ -2861,7 +2988,7 @@ def _form_html(token, iid, recv, lock, who="", th=None, *, saved=(), mine=0, rol
               # 볼 것 수(이슈 #20111 결정 4) — 다른 이슈 대화의 ＋ 에만 붙는다. 수는 `web/sessionchat.js` 가 조수 판에서 쓴다
               + ('' if role else '<span class="tk-pcnt" aria-hidden="true" hidden></span>') + '</button>'
             + f'<textarea name="text" rows="1" maxlength="8000" aria-label="세션에 보낼 글" '
-              f'placeholder="{ui.esc(DOCK_PLACEHOLDER)}"{off} data-wd-compose></textarea>'
+              f'placeholder="{ui.esc(DOCK_PLACEHOLDER)}"{off} autocomplete="off" data-wd-compose></textarea>'
               '<div class="sc-prev"></div><div class="btns end">'
               f'<label class="btn ghost"{dis}>{ui.icon("attach_file")} '
               f'<span class="sc-lab">파일</span><input type="file" name="img" multiple class="sc-pick"{off}></label>'
@@ -2990,14 +3117,15 @@ def _menu_facts(conn, iid, issue):
 
 def read_prefs(conn):
     """보는 사람의 대화 글 줄 길이(설정 `talk.width`, 이슈 #20662)와 집중 보기 아래 줄(`talk.focus_line`, 이슈 #20741), 쓰던 글을 기기
-    사이에 잇기(`talk.sync`·`talk.sync_mb`, 이슈 #20783) → 대화 면 뿌리에 싣는 속성 글. 못 읽으면 공장값이다. 줄 간격과 글꼴은 보기 값이라 문서 뿌리에 있다(`view.root_attrs`)."""
+    사이에 잇기(`talk.sync`·`talk.sync_mb`, 이슈 #20783), 안 본 답을 세우는 법(`talk.pair`, 이슈 #20883) → 대화 면 뿌리에 싣는 속성 글. 못 읽으면 공장값이다. 줄 간격과 글꼴은 보기 값이라 문서 뿌리에 있다(`view.root_attrs`)."""
     import auth
     s = defaults.spec("talk.sync_mb")
     try:
         mb = int(defaults.get(conn, s.key, auth.acting_user()))
     except Exception:  # noqa: BLE001 — 설정을 못 읽어도 대화는 선다
         mb = s.default
-    return _pref_attrs(conn, (("talk.width", "data-width"), ("talk.focus_line", "data-focus-line"), ("talk.sync", "data-sync"))) + f'data-sync-mb="{mb}" '
+    return _pref_attrs(conn, (("talk.width", "data-width"), ("talk.focus_line", "data-focus-line"), ("talk.sync", "data-sync"),
+                              ("talk.pair", "data-pair"))) + f'data-sync-mb="{mb}" '
 
 
 def read_voice(conn):
@@ -3203,6 +3331,8 @@ def render_page(token, iid, *, session="", agents, registry):
             f'<script>{ui.RESV_JS}</script><script>{ui.RECHECK_JS}</script>'
             # 내 글 오가기(이슈 #20071) — `root.scApi` 와 서랍 칸을 읽으니 ⋮ 메뉴 뒤다
             f'<script>{ui.TALKMINE_JS}</script>'
+            # 흐름 끝의 내 글과 답(이슈 #20883) — `root.scApi` 와 내 글 오가기(`root.tkMine`)를 쓴다
+            f'<script>{ui.TALKPAIR_JS}</script>'
             # 이 대화에서 찾기(이슈 #20301) — 내 글 오가기의 줄로 가기(`WDTalkMine.seeker`)를 쓰니 그 뒤다
             f'<script>{ui.TALKFIND_JS}</script>'
             # ＋ 서랍 순서 바꾸기(이슈 #20071 Task 6) — `root.scApi.composeHold`(오가기와 같은 작성 줄 빌리기)를 쓰니 오가기 뒤다

@@ -99,7 +99,7 @@ def test_reinterpret_prompt_carries_issue_and_cli_contract():
     assert "방향: B안으로" in p                     # 결정 로그 주입
     assert f"issue-followup {iid} " in p and "--no-launch" in p
     assert f"issue-close {iid} " in p
-    assert "--keep-session" in p and "--no-report" in p
+    assert "--keep-session" not in p and "--no-report" in p      # once 세션은 이슈에 안 묶여 409 경고만 난다(이슈 #20842)
     assert "--end 인계" in p          # 이슈 #703 — 종료 유형 게이트 필수
     assert "배경" in p and "할 일" in p and "합격선" in p
 
@@ -145,11 +145,35 @@ def test_reinterpret_prompt_of_a_fragment_sends_the_replacement_through_a_findin
     assert got and (got.group(1), got.group(2)) == (str(fid), "채움 — 채움")
     # 3단계 — 원 이슈를 닫는 줄이 진짜 issue-close 파서에 읽힌다
     close = next(ln for ln in p.splitlines() if "bin/issue-close" in ln)
-    keep, no_report, drop, end, rest = _bin("issue-close").parse_args(shlex.split(close.strip())[1:])
-    assert (keep, no_report, drop, end) == (True, "재해석 재등록", "", "인계")
+    cli = _bin("issue-close")
+    to, argv = cli.pop_to(shlex.split(close.strip())[1:])
+    keep, no_report, drop, end, rest = cli.parse_args(argv)
+    assert (to, keep, no_report, drop, end) == (str(cid), False, "재해석 재등록", "", "인계")
     assert rest[0] == str(fid) and f"조정 #{cid}" in rest[1]
     # 4단계 — 알림 링크는 없는 새 번호가 아니라 조정 이슈다
     assert f"/issues/{cid}" in p and "/issues/<NEW>" not in p
+
+
+def test_a_reinterpreted_fragment_has_a_receiver_and_later_the_new_fragment(conn):
+    """발사문의 닫기 줄 그대로 닫으면 조정 이슈가 받은 이슈라 목록의 「받은 이슈 모름」이 아니고 경고도 없다(이슈 #20842). 이슈 조정자가
+    새 조각을 만든 뒤 적은 `--to` 는 그 번호가 이긴다 — 기다리던 형제의 선행도 그때 새 조각으로 간다."""
+    import shlex
+    import donefacts
+    cid, fid = _fragment_of_a_coord_issue(conn)
+    sib = _mk(conn, "형제 조각", parent_id=cid, size="S")
+    assert tracker.add_dep(conn, sib, fid) is None
+    cli = _bin("issue-close")
+    to, argv = cli.pop_to(shlex.split(issues._redo_cmds(tracker.get(conn, fid), "/tmp/x.md")[1])[1:])
+    _keep, why, _drop, end, rest = cli.parse_args(argv)
+    code, out = issues.handle_close_api(fid, rest[1], no_report=why, end=end, to=to)
+    assert code == 200 and "warn:" not in out and "dep-moved" not in out, out
+    assert donefacts.unknown_handoffs(conn, tracker.today_str()) == []
+    assert [n for n, _via in donefacts.followups(conn, [fid])[fid]] == [cid]
+    assert [r["id"] for r in tracker.deps_of(conn, sib)] == [fid]      # 조정 이슈로 옮기면 서로 기다린다
+    new = _mk(conn, "새 조각", parent_id=cid, size="S")
+    code, out = issues.handle_close_api(fid, "", end="인계", to=str(new))
+    assert code == 200 and f"dep-moved: #{sib} 의 선행 #{fid} → #{new}" in out, out
+    assert [r["id"] for r in tracker.deps_of(conn, sib)] == [new]
 
 
 def test_reinterpret_prompt_of_a_non_fragment_keeps_the_followup_path():

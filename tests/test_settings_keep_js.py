@@ -160,3 +160,19 @@ def test_a_refused_text_does_not_come_back_after_another_window_saved(drive):
       out.p = [await p.inputValue(NUM), await n(p), await kept(p, 'settings')]; out.q = [await q.inputValue(NUM), await n(q)];
     """)
     assert got["had"] == ["95", "95"] and got["p"] == ["55", "저장 전 없음", None] and got["q"][0] == "55"
+
+
+@needs_browser
+def test_overload_hours_stand_only_while_ringing_for_long_ones(drive):
+    """「오래간다고 보는 시간」은 위가 「오래갈 때만」일 때만 고른다(이슈 #20886) — 고른 그 자리에서, 돌아왔을 때, 되돌렸을 때 모두."""
+    got = drive(r"""
+      for (const [k, o] of Object.entries(SIZES)) {
+        const p = await page(o), on = () => p.isVisible(F('pc_overload_hours')), r = [await on()];
+        await p.selectOption(F('pc_overload_ring'), 'every'); r.push(await on());
+        await leave(p); r.push(await on());
+        await p.click('.set-undo'); r.push(await on());
+        await p.selectOption(F('pc_overload_ring'), 'off'); await save(p); r.push(await on());
+        await put(p, 'pc_overload_ring', 'long'); out[k] = r;
+      }
+    """)
+    assert got["desk"] == got["phone"] == [True, False, False, True, False]

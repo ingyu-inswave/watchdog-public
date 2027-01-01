@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""photo-done <사진 묶음 id> — 사진을 글로 옮기는 세션의 끝 명령(이슈 #20792, 설계서 4절).
+
+콘솔의 `POST /photos/<id>/read` 를 부른다. 세션이 `read/` 에 쓴 글을 거두는 것은 콘솔이다. 그 사이에 지운 묶음이면 할 말이 없어 0 으로
+끝난다. 콘솔이 거절했거나 아직 안 거뒀다고 답했거나 닿지 못하면 까닭을 stderr 에 적고 0 아닌 값으로 끝난다 — 끝내 안 닿은 것은 5분 일이 거둔다."""
+import json
+import os
+import sys
+import urllib.error
+
+_PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path[:0] = [os.path.dirname(os.path.dirname(_PLUGIN)), _PLUGIN]
+
+import config  # noqa: E402
+import photos  # noqa: E402
+
+_TIMEOUT = 30  # 초
+
+
+def main(argv):
+    if len(argv) != 2 or not photos.ID_RE.fullmatch(argv[1]):
+        print("usage: photo-done <사진 묶음 id>", file=sys.stderr)
+        return 2
+    token, base = config.cli_token()
+    if not token:
+        print("[photo-done] 관제소 토큰이 없어 못 알렸다", file=sys.stderr)
+        return 1
+    try:
+        with config.cli_request("photo-done", f"/photos/{argv[1]}/read", data={"token": token}, method="POST", timeout=_TIMEOUT,
+                                resolved=(token, base)) as r:
+            got = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return 0
+        print(f"[photo-done] 관제소가 거절했다: {e.code}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as e:  # URLError 도 여기다
+        print(f"[photo-done] 관제소에 못 알렸다: {getattr(e, 'reason', e)}", file=sys.stderr)
+        return 1
+    if not got.get("ok"):
+        print(f"[photo-done] {got.get('why')}", file=sys.stderr)
+        return 1
+    print("ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

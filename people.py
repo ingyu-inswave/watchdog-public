@@ -30,7 +30,9 @@ class LastAdminError(ValueError):
 PERSON_KEYS = (
     "hk.map", "hk.enabled",                                   # 단축키
     "talk.voice_read", "talk.voice_rate", "talk.voice_listen",   # 음성 대화의 들려주기(#20349)
-    "call.model", "call.voice", "call.pause", "call.barge", "call.result", "call.idle", "call.name", "call.miss",   # 통화(#20871)
+    "call.model", "call.talk", "call.voice", "call.pause", "call.barge", "call.result", "call.idle", "call.name", "call.miss",   # 통화(#20871)
+    "call.again", "call.wait", "call.hold_tone", "call.hold_say",
+    "idea.talk", "idea.wait", "idea.long", "idea.cue", "idea.model", "idea.find", "idea.end",   # 아이디어 통화(#20896)
     "notify.quiet_from", "notify.quiet_to", "notify.quiet_last",   # 조용한 시간
     "notify.mute_kinds", "notify.min_prio",                  # 알림 거르기
     "notify.phone_notice", "notify.digest_at",               # 통지 폰 보류·낮 묶음 시각(#1231)
@@ -61,6 +63,7 @@ PERSON_KEYS = (
     "share.recent", "share.often",                            # 공유 화면의 줄 수(#20652)
     "talk.width",                                             # 대화 글 줄 길이(#20662)
     "talk.focus_line",                                        # 집중 보기 아래 줄(#20741)
+    "talk.pair", "talk.pair_short",                           # 물음과 답의 짝(#20883)
     "talk.hold_s",                                            # 보내기 취소 시간(#20705)
     "talk.sync", "talk.sync_mb",                              # 쓰던 글을 기기 사이에 잇기(#20783)
     "nav.retap",                                              # 켜진 하단 탭을 다시 누르면(#20564)

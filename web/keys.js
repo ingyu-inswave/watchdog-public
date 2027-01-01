@@ -110,8 +110,8 @@
   function rowOf(){var rs=rows(),i=cur(rs);return i<0?null:rs[i];}
   /* 떠 있는 층 — 대화 상자·행 메뉴·폰 시트·검색 창, 대화 면의 ⋮ 메뉴·뜬 칸(펴진 role=menu·dialog). 층이 떠 있는 동안 t·대화 면 ← 는 손대지
      않는다(층의 키가 먼저다). 닫힌 `details` 안의 메뉴는 뺀다 — 안 보여도 `getClientRects` 가 잡혀, 짜임 단추(이슈 #20619)가 있는 목록에서 t 가
-     늘 막혔다 */
-  var LAYERED='dialog[open], details.rowmenu[open], html.sw-open, .sheet.on, [role=menu]:not([hidden]):not(details:not([open]) *), [role=dialog]:not([hidden]):not(dialog)';
+     늘 막혔다. 닫힌 검색 창의 시트(`#sw-sheet`)는 `aria-hidden=true` 인 채 자리를 가져 그것도 뺀다(이슈 #20904) */
+  var LAYERED='dialog[open], details.rowmenu[open], html.sw-open, .sheet.on, [role=menu]:not([hidden]):not(details:not([open]) *), [role=dialog]:not([hidden]):not([aria-hidden=true]):not(dialog)';
   function layered(skip){      /* skip — 묻는 쪽 자신의 판(`web/herask.js`). 그 안의 것도 뺀다 */
     var ls=document.querySelectorAll(LAYERED);
     for(var i=0;i<ls.length;i++)if(!(skip&&skip.contains(ls[i]))&&ls[i].getClientRects().length)return true;
@@ -534,7 +534,7 @@
      글쇠 상자가 같은 것을 적는다. */
   function keyName(el,short){
     var a=el.getAttribute('aria-label')||'',t=el.getAttribute('data-tip')||'';
-    var n=short?(a||t):(t||a);
+    var n=el.getAttribute('data-keyname')||(short?(a||t):(t||a));      /* 보이는 글이 사람의 글인 단추(흐름 끝의 내 글, #20883)는 하는 일을 따로 적는다 */
     if(!n){
       var c=el.cloneNode(true);
       /* 개수(메뉴 숫자 .mcnt — web/menucnt.js, .badge)도 뺀다 — 안 빼면 「결정 12 g u」처럼 개수가 이름에 섞인다 */
@@ -730,6 +730,11 @@
     var r=document.getElementById('sessionchat');
     if(!r||!r.tkFind||!r.tkFind.open)return false;
     r.tkFind.open(null);return true;
+  }
+  /* v — 흐름 끝의 내 글과 답을 펴고 접는다. 없으면 마지막 내 글로 가고, 다시 누르면 제자리(web/talkpair.js `root.tkPair`, #20883) */
+  function talkPair(){
+    var r=document.getElementById('sessionchat');
+    return !!(r&&r.tkPair&&r.tkPair.key());
   }
   /* r — 이 화면에 지금 보이는 글 칸으로(#2345 판단 24). 대상은 표식(data-wd-compose)을 단 칸 셋뿐이다 — 작업 흐름 동작 판의
      「댓글·결정」, 이슈 상세 「댓글·결정 기록」, 대화 면 「세션에 보낼 글」. 작업 흐름의 목록 행에서는 그 행의 동작 판을 열고 그 칸으로
@@ -1442,6 +1447,7 @@
         /* 「내가 할 일」 가로 보기의 오른쪽 칸(#20152), 아니면 이슈 상세의 계보 카드 제목으로(#20134 판단 35) — 둘 다 없으면 막지 않는다 */
         case 'l':if(mineSide(1)||(window.lineageLand&&window.lineageLand()))e.preventDefault();break;
         case 'i':if(faceSwitch())e.preventDefault();break;   /* 정보 면 ↔ 대화 면(#20197) — 면 전환이 없으면 막지 않는다(코드 화면 i 는 annot.js 몫) */
+        case 'v':if(talkPair())e.preventDefault();break;   /* 대화 면의 마지막 내 글과 답(#20883) — 대화 면이 아니면 흘린다(성능·지도 화면의 v 는 그 화면 몫) */
         case '?':e.preventDefault();used('?');showHelp();break;   /* 이 화면의 키 겹침(#1077) — 전체는 그 안의 /keys 링크 */
         case '[':e.preventDefault();subtab(-1);break;
         case ']':e.preventDefault();subtab(1);break;

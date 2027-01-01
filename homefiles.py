@@ -91,6 +91,8 @@ SIDES = {
     "secret-in": "secret",
     "service-token": "secret",
     "team-token": "secret",
+    "term-devices.json": "secret",      # 터미널을 허락한 기기의 열쇠(이슈 #20898, `termkeys`)
+    "term-devices.json.bad-*": "secret",        # 깨져서 곁에 옮겨 둔 것 — 열쇠가 그대로 들었을 수 있다
     "tls": "secret",
     "token": "secret",
     "watchdog-mobile.jks": "secret",
@@ -148,6 +150,7 @@ SIDES = {
     "sweep-state.json": "console",
     "talk": "console",
     "talk-draft": "console",            # 대화 글 칸에 쓰던 글과 첨부(이슈 #20783)
+    "term-devices.json.lock": "console",
     "timerless.lock": "console",
     "timerless.log": "console",
     "timers-cache.json": "console",
@@ -175,7 +178,7 @@ def plugin_table(folder):
 # 관제소의 것이지만 새 자리로 안 나른다(이슈 #20676 판 8) — 그 PC 만의 값이거나, 새 자리가 다시 재거나 받는다
 FRESH = frozenset({"talk-draft", "owner.json", "copy-of", "site.local.toml", ".site.installed", ".site.local.toml.new.*", ".site.toml.new.*", "mirror", "code-cache", "console-copy",
                    "pcs.json", "pc-addr.json", "viewing.json", "timers-cache.json", "serve-python.json", "serve-python.hold", "issueload-far.json", "timerless.lock",
-                   "issue-triage.lock", "map-names.lock", "tracker.db.*.lock", "usage.db.lock"})
+                   "issue-triage.lock", "map-names.lock", "term-devices.json.lock", "tracker.db.*.lock", "usage.db.lock"})
 STAY = frozenset({"files", "reports", "usage.db", "usage.db.lock", "owner.json"})        # 관제소를 넘긴 PC 에 그대로 둔다 — 되돌릴 때 바뀐 것만 온다
 DB_TAILS = ("-wal", "-shm", "-journal")
 

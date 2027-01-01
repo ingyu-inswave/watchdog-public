@@ -726,7 +726,11 @@ def test_empty_prefix_pages_byte_identical(monkeypatch, relay_srv):
             # 설정의 바로 열기 켬끔은 도메인으로 연 화면에만 선다(이슈 #20149) — 그 한 줄을 걷으면 같다
             row = settings_page.direct_row().encode()
             assert (relay.count(row), plain.count(row)) == ((1, 0) if path == "/settings" else (0, 0)), path
-            norm = _unhash(_unprefix(relay.replace(row, b"")))
+            # 「PC 에 붙기」를 켜는 것은 직접 주소에서만 한다(이슈 #20898) — 켜기 줄 하나가 길마다 다르다
+            line = re.compile(rb'<div class="tms-line"><p class="tms-g"><b>' + "꺼져 있다".encode() + rb"</b>.*?</div>", re.S)
+            assert len(line.findall(relay)) == len(line.findall(plain)) == (1 if path == "/settings" else 0), path
+            plain = line.sub(b"", plain)
+            norm = _unhash(_unprefix(line.sub(b"", relay.replace(row, b""))))
             assert _unhash(plain) == norm, f"{path} 빈 접두 출력이 사외 출력과 접두 차이 밖에서 갈린다\n" + _first_diff(
                 _unhash(plain), norm)
     finally:

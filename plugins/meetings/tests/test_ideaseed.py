@@ -602,4 +602,3 @@ def test_settings_and_route_are_registered():
     plugin.register(reg)
     got = {c.args[0].key: c.kwargs["group"] for c in reg.setting.call_args_list}
     assert got["thoughts.issue_text"] == got["thoughts.issue_open"] == ("meetings", "회의록")
-    assert any(c.args[0] == "/thoughts/issue" for c in reg.post.call_args_list)

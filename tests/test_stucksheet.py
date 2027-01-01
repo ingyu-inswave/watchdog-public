@@ -1097,7 +1097,7 @@ def test_a_booking_that_the_landed_front_blocks_launches_once_it_is_removed(conn
 
 
 def test_the_waiter_over_the_landing_cap_is_mine(conn, monkeypatch):
-    """진짜 착지 깨우기 — 한 번에 셋까지만 띄우고 넷째는 아무도 다시 안 민다."""
+    """진짜 착지 깨우기 — 한 번에 셋까지만 띄운다. 넷째는 다음 차례에 이어 깨우지만(이슈 #20867) 그때까지 서 있으면 말한다."""
     f = _book(conn, new_issue(conn, "앞"), 1)
     rid = tracker.merge_req_create(conn, f, "i-front", "초록")
     ids = [new_issue(conn, f"대기 {n}") for n in range(batch.PUSH_RESUME_MAX + 1)]

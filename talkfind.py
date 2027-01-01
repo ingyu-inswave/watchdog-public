@@ -22,6 +22,7 @@ import re
 import time
 
 import commits
+import posted
 import secretary_ledger
 import sessionchat
 import talk
@@ -159,6 +160,13 @@ def _clean(text):
     return talk.strip_reminders(text).strip()
 
 
+def _posted(kind, who, text, origin):
+    """관제소가 넣은 글(`posted`, 이슈 #20899)의 누가 — 결정 답을 전한 글은 ''(접힌 줄이고 그 답은 결정 줄이나 내 말풍선이 맞는다),
+    그 밖은 `session`. 관제소 글이 아니면 `who` 그대로."""
+    post = posted.read({"t": "other", "who": kind, "text": text, "origin": origin}) if kind in ("human", "peer") else None
+    return who if post is None else "" if post.kind == "answer" else "session"
+
+
 def blocks(r):
     """전사 한 행 → 흐름이 그 행에서 그리는 줄 재료 `[(갈래, 열쇠, 누가, 글, 도구 이름, 도구 쪽)]`. 갈래는 `text`·`tool`,
     도구 쪽은 `input`·`result`(글 줄은 None). 흐름이 그리지 않는 행은 빈 목록. 갈래 판정은 `transcript.turns` 를 따른다 —
@@ -199,13 +207,14 @@ def blocks(r):
             # 턴 첫 사람 줄은 흐름의 「발사 글」이다(`transcript.turns` 의 `prompt`) — 그 뒤 사람 줄이 터미널에서 친 내 글이다
             who = "session" if r.get("turnPosition") == {"promptIndex": 1, "turnIndex": 1} else "me"
         elif kind == "peer":
-            who, text = "session", transcript.strip_peer(text)
+            who, text = "session", transcript.strip_peer(text, r.get("origin"))
         elif not kind and not r.get("isMeta"):
             who = "session"
         else:
             return []
+        who = _posted(kind, who, text, r.get("origin"))
         text = _clean(text)
-        return [("text", uid, who, text, None, None)] if uid and text else []
+        return [("text", uid, who, text, None, None)] if uid and who and text else []
     if t == "attachment":
         a = r.get("attachment") or {}
         if a.get("type") != "queued_command" or not isinstance(a.get("prompt"), str) or transcript._mark_of(a["prompt"]):
@@ -213,8 +222,10 @@ def blocks(r):
         kind = transcript._kind_of(a)
         if kind not in ("human", "peer"):
             return []
-        text = _clean(transcript.strip_peer(a["prompt"]) if kind == "peer" else a["prompt"])
-        return [("text", uid, "me" if kind == "human" else "session", text, None, None)] if uid and text else []
+        text = transcript.strip_peer(a["prompt"], a.get("origin")) if kind == "peer" else a["prompt"]
+        who = _posted(kind, "me" if kind == "human" else "session", text, a.get("origin"))
+        text = _clean(text)
+        return [("text", uid, who, text, None, None)] if uid and who and text else []
     return []
 
 

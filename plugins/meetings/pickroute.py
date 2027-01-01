@@ -13,6 +13,8 @@ import defaults
 import join
 import meetings
 import notify
+import photo_page
+import photoread
 import picks
 import reply
 import tracker
@@ -54,7 +56,8 @@ def _first(form, name):
 
 @_route
 def board(conn, mid):
-    return 200, picks.board(mid, conn)
+    """판에 그 회의록의 사진과 글(`photos`)을 더한 것 — 현장 마무리(`bin/field-wrapup gather`)가 회의록마다 이것 하나를 읽는다."""
+    return 200, {**picks.board(mid, conn), "photos": photo_page.material(mid)}
 
 
 @_route
@@ -122,6 +125,8 @@ def tidied(conn, mid, form):
     """정리 세션의 끝 — 발사(`meta.run.label`)마다 알림 한 번. 재정리는 새 발사라 다시 알리고 남은 것만 센다."""
     with picks.locked(mid):         # 합치기는 이 잠금을 쥐고 쓴다 — 안에서 재야 방금 합친 것에 알리지 않는다
         meta = meetings.load_meta(mid)
+        if meta.get("status") == "완료":
+            photoread.settle(mid)   # 요약이 읽은 사진(이슈 #20792) — 알림을 안 보내는 갈래에서도 적는다
         if join.closed(mid):        # 거절하면 `bin/meeting-done` 이 대신 알린다 — 합친 것에 든 것과 되돌린 것은 말없이 넘긴다
             return 200, {"ok": True, "told": False}
         if meta.get("status") != "완료":
@@ -130,10 +135,11 @@ def tidied(conn, mid, form):
         rec = picks.load(mid)
         if rec.get("told") == label:
             return 200, {"ok": True, "told": False}
+        first = not rec.get("told")
         picks.resync(mid, rec)
         rec.update(since=tracker._now(), told=label)
         picks.save(mid, rec)
-    _tell(conn, mid, meta, f"{DEDUP}{mid}:{rec['since']}")
+    _tell(conn, mid, meta, f"{DEDUP}{mid}:{rec['since']}", first)
     return 200, {"ok": True, "told": True}
 
 
@@ -161,10 +167,11 @@ def _joined_tail(mid):
             + (f" · 녹음 {slow}개는 아직 안 왔다" if slow else ""))
 
 
-def _tell(conn, mid, meta, dedup):
+def _tell(conn, mid, meta, dedup, first=True):
+    """`first` 는 이 회의록의 첫 정리인가 — 「사진 n장이 붙었다」는 회의록이 되며 한 번만 말한다."""
     subject = meetings._subject_of(mid, meta) or meta.get("title") or "회의록"
     url = f"{config.OPS_SVC_BASE}/meetings/{mid}"
-    anon, joined = meetings._attendee_names(mid)[1], _joined_tail(mid)
+    anon, joined = meetings._attendee_names(mid)[1], _joined_tail(mid) + (photo_page.tail(mid) if first else "")
     t = picks.tally(mid, conn)
     found = None if meta.get("reviewed") else _to_pick(t)
     if found is None:       # 고를 것이 없으면 이 판 전의 꼴 그대로다(`bin/notify` 를 갈래 없이 부른 것과 같다)

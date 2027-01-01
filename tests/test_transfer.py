@@ -232,8 +232,9 @@ def test_shell_bundle_holds_every_script_the_page_used_to_inline():
         # · 폰 ＋ 단추의 타워 부하 FABLOAD_JS #20679 로 36 · 쓰던 글을 남기는 KEEP_JS #20683 으로 37
         # · 폰 부하 띠 LOADSTRIP_JS #20769 로 38
         # · 비밀값으로 보여 막힌 알림 SECRETGATE_JS #20765 로 39
-        # · 결정 카드의 볼 것을 제자리에서 펼치는 SEESEC_JS #20839 로 40 · 글 쓰는 중 신호 TYPING_JS #20877 로 41)
-    assert len(ui.SHELL_JS_PARTS) == 41
+        # · 결정 카드의 볼 것을 제자리에서 펼치는 SEESEC_JS #20839 로 40 · 글 쓰는 중 신호 TYPING_JS #20877 로 41
+        # · 터미널과 원격 데스크톱을 여는 길 TERMOPEN_PART #20898 로 42)
+    assert len(ui.SHELL_JS_PARTS) == 42
 
 
 def test_assets_are_immutable_and_revalidate_to_304():

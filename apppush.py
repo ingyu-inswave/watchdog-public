@@ -4,7 +4,8 @@
 
 흐름은 `send_note` → `compose`(note 를 푼 글로) → `plan`(폰마다 갈 길을 고른다) → `send`(폰마다 스레드 하나: `seal` 로 잠그고 길마다 한 번) → `applink.push_results`(폰마다
 결과)와 `app_tag`(폰에 서 있는 장)를 한 트랜잭션에 적기다. 울림·표지·갈아 끼우기 규칙은 웹 푸시(`plugins/webpush/wpsend.py` 의 `send_note`)와 같고, 함께 쓰는 판정은
-`pushrules` 가 든다. 맨 위 카드(`wd.status`)는 만들지 않는다 — 앱은 글 없는 메시지로 바로 거둘 수 있어 그 자리가 필요 없다.
+`pushrules` 가 든다. 맨 위 카드(`wd.status`)는 만들지 않는다 — 앱은 글 없는 메시지로 바로 거둘 수 있어 그 자리가 필요 없다. 이것은 거두기에 쓰는 카드 이야기다.
+한눈 알림(이슈 #20886, `glance`)은 이와 따로이고 켠 폰이 받은 값으로 스스로 그린다.
 
 시한은 `SEND_SEC` 하나다. 폰마다 스레드가 따로 돌고 부르는 쪽은 그 시한까지만 기다린다 — 소켓 시한은 읽기 한 번에만 걸려, 이름 풀기가
 멈추거나 답을 조금씩 흘리는 서버를 못 끊는다. 직접 길은 허가증 길이 남았으면 시한의 `OWN_SHARE` 까지만 쓴다. 못 끝낸 폰은 `net` 이고 그 스레드(데몬)는 DB 에 쓰지 않는다. 받을 서버에 닿지도 못한 폰은 안쪽 낱말 `unreached` 라 선 장을 안 적는다(기록에는 `net`).
@@ -69,6 +70,7 @@ WATCH_LEFT_KEY = "app.watch_left"     # 거두기를 못 받은 폰 — `<그 �
 WATCH_FOLD = "wd-watch-"
 WATCH_KEEP_SEC = 3600         # 도는 글을 맡아 두는 초 — 살아 있다는 글(30분)보다 길고, 앱이 끊겼다고 보는 60분을 넘기지 않는다
 LAST_KEEP_SEC = 86400         # 끝난 글과 거두기 — 뒤따르는 글이 없어 길게 맡긴다
+GLANCE_KEEP_SEC = 2100        # 한눈 알림(이슈 #20886)의 글을 맡아 두는 초 — 안 바뀌어도 30분마다 가니 밀리는 것은 많아야 몇 건이다. 표지 넷을 아끼려 표지는 안 쓴다
 TAG_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 MODES = ("quiet", "sound", "banner")
 ACCT_ALWAYS_RING = "acct_switch_fail"
@@ -471,15 +473,20 @@ def plan(conn, only=None):
     return Plan(phones, stuck, applink.console_id(conn) if phones else "")
 
 
-def send(plan, doc, high, watch_keep=0):
+def send(plan, doc, high, kept=None):
     """고른 길로 보낼 폰 모두에 한 건씩 함께 보내고 `[(폰 번호, 허가증, 폰 주소, 낱말, 직접 길로 주소가 죽었다고 들었나)]`(빈 낱말이 성공)을 돌려준다. DB 에 적기는 부르는 쪽 몫이다(`record`).
-    보낼 폰이 없으면 빈 목록. 같은 계획으로 여러 번 보내도 된다. `watch_keep` 은 지켜보기의 글일 때만 준다 — 꺼진 폰에 맡아 둘 초이고, 표지 `WATCH_FOLD` 로 앞 글을 바꿔 쓴다."""
+    보낼 폰이 없으면 빈 목록. 같은 계획으로 여러 번 보내도 된다.
+
+    `kept` 는 꺼진 폰에 맡기는 법이다. `{"ttl": 초}` 는 그만큼만 맡아 두고, `{"ttl": 초, "fold": 표지의 머리}` 는 같은 표지의 앞 글도 바꿔 쓴다. 표지에는 여기서
+    이 관제소의 이름표를 붙인다. 안 주면 보내는 길의 기본값(하루, 표지 없음)이다."""
     phones = [dict(p) for p in plan.phones]      # `_one` 이 행에 결과를 적는다 — 계획은 그대로 둔다
     held = [(p["id"], p["permit"], p["addr"], "relink", False) for p in plan.stuck]
     if not phones:
         return _held(held)
     plain, start, done = _plain(doc), time.monotonic(), {}
-    kept = {"ttl": watch_keep, "fold": WATCH_FOLD + plan.cid} if watch_keep else {}
+    kept = dict(kept or {})
+    if "fold" in kept:
+        kept["fold"] += plan.cid
     end = start + SEND_SEC
 
     def run(p):
@@ -497,14 +504,19 @@ def send(plan, doc, high, watch_keep=0):
     return got + _held(held)
 
 
-def _deliver(doc, high, only=None, watch_keep=0):
+def _deliver(doc, high, only=None, kept=None):
     """지금 길을 골라 바로 보낸다 — `plan` 과 `send` 를 잇는다. `only` 는 폰 번호 하나."""
     conn = tracker.connect()
     try:
         chosen = plan(conn, only)
     finally:
         conn.close()
-    return send(chosen, doc, high, watch_keep)
+    return send(chosen, doc, high, kept)
+
+
+def _pick(chosen, ids):
+    """고른 계획에서 `ids` 의 폰만 남긴다."""
+    return dataclasses.replace(chosen, phones=[p for p in chosen.phones if p["id"] in ids], stuck=[p for p in chosen.stuck if p["id"] in ids])
 
 
 def _held(held):
@@ -641,10 +653,23 @@ def watch(face, *, wid, iid, since, until, ring, only=None):
         "mode": "sound" if ring else "quiet", "actions": [{"action": "view", "label": t, "url": base + u} for t, u in face.acts],
         "live": {"id": wid, "since": epoch_ms(since), "step": face.step, "tone": face.tone, "chip": face.chip, "until": epoch_ms(until),
                  "ends": face.ends, "pub": face.title, "act": face.act, "act_t": face.act_t, "word": face.word}}))
-    results = _deliver(doc, True, only, LAST_KEEP_SEC if face.ends else WATCH_KEEP_SEC)
+    results = _deliver(doc, True, only, {"ttl": LAST_KEEP_SEC if face.ends else WATCH_KEEP_SEC, "fold": WATCH_FOLD})
     words = {r[3] for r in results}
     record(results, (lambda conn: _stood(conn, WATCH_TAG, doc["at"], ring)) if words & {"", "net"} else None)
     return "" in words
+
+
+def glance(doc, ids):
+    """한눈 알림의 글(`glance.doc`, 이슈 #20886)을 `ids` 의 폰에만 보낸다 → 받은 폰 번호들. 보통 급하기라 자는 폰을 안 깨우고, 폰이 스스로 거두는 장이라
+    `app_tag` 에 안 적는다. `SEND_SEC` 까지 걸린다."""
+    conn = tracker.connect()
+    try:
+        chosen = _pick(plan(conn), ids)
+    finally:
+        conn.close()
+    results = send(chosen, doc, False, {"ttl": GLANCE_KEEP_SEC})
+    record(results)
+    return {r[0] for r in results if not r[3]}
 
 
 # ── 거두기 ───────────────────────────────────────────────────────────────────────────────────
@@ -703,8 +728,9 @@ def _clear_watch(at):
         conn.close()
     left = {int(i) for i in ids.split(",")} if of == at and ids else None
     if left is not None:
-        chosen = dataclasses.replace(chosen, phones=[p for p in chosen.phones if p["id"] in left], stuck=[p for p in chosen.stuck if p["id"] in left])
-    results = send(chosen, {"v": 1, "op": "clear", "close": [_close_item(WATCH_TAG, at)]}, False, LAST_KEEP_SEC)
+        chosen = _pick(chosen, left)
+    results = send(chosen, {"v": 1, "op": "clear", "close": [_close_item(WATCH_TAG, at)]}, False,
+                   {"ttl": LAST_KEEP_SEC, "fold": WATCH_FOLD})
     again = {r[0] for r in results if r[3] in WATCH_AGAIN}
     if left is None and all(r[3] for r in results):
         _record(results)

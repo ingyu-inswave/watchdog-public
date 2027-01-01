@@ -339,13 +339,18 @@ def no_registry(monkeypatch):
     monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [])
 
 
+def _ago(**ago):
+    """밖에서 연 세션의 때는 진짜 시계에서 센다 — 화면이 진짜 시계로 지난 30일(`plainoutside.DAYS`)만 찾아, 박힌 `NOW` 로는 그 뒤에 진다."""
+    return dt.datetime.now() - dt.timedelta(**ago)
+
+
 def _sid_tag(html, sid):
     m = re.search(rf'<a class="pc-row[^>]*data-sid="{sid}"[^>]*>', html)
     return m.group(0) if m else ""
 
 
 def test_row_without_a_number_links_to_the_open_address_and_carries_the_session(conn, no_registry):
-    sid = _outside("터미널에서 친 글", at=_at(hours=1))
+    sid = _outside("터미널에서 친 글", at=_ago(hours=1))
     st, _h, body = _get("/talk")
     tag = _sid_tag(body, sid)
     assert st == 200 and tag
@@ -358,7 +363,7 @@ def test_row_without_a_number_links_to_the_open_address_and_carries_the_session(
 
 def test_row_that_is_selected_is_not_confused_with_the_row_without_a_number(conn, no_registry):
     iid, _ = _chat(conn)
-    sid = _outside(at=_at(hours=3))
+    sid = _outside(at=_ago(hours=3))
     _st, _h, body = _get(f"/talk/{iid}")
     assert 'aria-current="true"' in _row_tag(body, iid) and "aria-current" not in _sid_tag(body, sid)
     assert 'data-open="/talk/open"' in body and 'id="pc-nope"' in body
@@ -366,7 +371,7 @@ def test_row_that_is_selected_is_not_confused_with_the_row_without_a_number(conn
 
 def test_numbered_outside_row_shows_the_mark_and_keeps_its_number(conn, no_registry):
     import plainoutside
-    sid = _outside(at=_at(hours=1), say="답이다")
+    sid = _outside(at=_ago(hours=1), say="답이다")
     iid = plainoutside.adopt(conn, sid, lambda: [], plainlist.dt.datetime.now())
     _st, _h, body = _get("/talk")
     tag = _row_tag(body, iid)
@@ -375,14 +380,14 @@ def test_numbered_outside_row_shows_the_mark_and_keeps_its_number(conn, no_regis
 
 def test_live_terminal_word_is_on_the_row_that_is_open_in_a_terminal(conn, monkeypatch):
     import sessguard
-    sid = _outside(at=_at(hours=1))
+    sid = _outside(at=_ago(hours=1))
     monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [{"sid": sid, "bg": sid[:8], "kind": "interactive", "status": "idle", "spare": False}])
     _st, _h, body = _get("/talk")
     assert 'data-out="터미널에도 켜져 있음"' in _sid_tag(body, sid)
 
 
 def test_open_address_only_asks_and_never_makes_a_conversation(conn, no_registry):
-    sid = _outside(at=_at(hours=1))
+    sid = _outside(at=_ago(hours=1))
     st, _h, body = _get(f"/talk?open={sid}")
     assert st == 200 and conn.execute("SELECT COUNT(*) FROM plain_chat").fetchone()[0] == 0
     form = re.search(r'<form class="pc-open"[^>]*>.*?</form>', body, re.S).group(0)
@@ -401,7 +406,7 @@ def test_open_address_says_so_when_the_session_cannot_be_opened(conn, no_registr
 
 def test_form_post_from_that_note_opens_the_conversation_without_a_script(conn, no_registry):
     import auth
-    sid = _outside(at=_at(hours=1))
+    sid = _outside(at=_ago(hours=1))
     with LiveConsole() as lc:
         st, h, _b = lc.request("POST", "/talk/open", {"Accept": "text/html", "Content-Type": "application/x-www-form-urlencoded"},
                                body=f"token={auth.page_token()}&sid={sid}".encode())

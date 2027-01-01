@@ -3,8 +3,9 @@
 `~/.watchdog/call-trace.jsonl` 에 통화마다 한 줄(최근 `KEEP` 통화):
   {"call", "iid", "device", "at", "why", "mic": 화면이 연 마이크의 설정, "rows": [[통화를 건 뒤 초, 종류, {수}], …]}
 종류: `level`(5초치 소리의 크기 dB 와 말로 친 초) · `voice`(말 시작·끝) · `end`(말 하나의 글자 수. `voice` 가 꺼졌는데 이것이 없으면 글이 안 나온 말이다,
-  `mine` 이 거짓이면 되울림으로 보고 버린 말이다) · `skip`(안 와서 건너뛴 조각) · `late`(건너뛴 뒤에 온 조각) · `say`·`heard`(대답 문장을 내보냄·다 들음) · `mute`·`unmute` ·
-`miss`(글 없이 끝난 말의 초와 둘레보다 큰 dB) · `send`(「지금 보내기」) · `none`(눌렀는데 글이 없다).
+  `mine` 이 거짓이면 되울림으로 보고 버린 말이다) · `skip`(안 와서 건너뛴 조각) · `late`(건너뛴 뒤에 온 조각) · `say`·`heard`(대답 문장을 내보냄·다 들음) · `hum`(대답이 늦어 「음,」을 먼저 냄) · `late_end`(엔진이 말 끝을 몇 초 밀려 알았나) · `mute`·`unmute` ·
+`miss`(글 없이 끝난 말의 초와 둘레보다 큰 dB) · `look`(읽기 도구를 불렀다. 도구 이름) · `find`(아이디어 통화의 찾기 하나가 끝남: 걸린 초, 사람이 물었나, 제목 수, 코드를 읽었나, 그 글이 왔나, 못 본 까닭) · `send`(「지금 보내기」) · `none`(눌렀는데 글이 없다) ·
+`exact`(맡기는 말을 다시 들은 글자 수와 그때 말풍선의 상태. 0 이면 못 들었다) · `judged`(뜻이 달라졌나의 답: `same`·`diff`·`lost`, 못 읽거나 늦으면 `none`).
 
 **소리를 남기는 것은 사람이 허락한 통화 하나뿐이다.** 허락을 받은 세션이 `python3 <관제소>/plugins/call/call_trace.py --keep-next <이슈>` 로 표식을 놓으면 그 이슈의
 다음 통화 하나가 `~/.watchdog/call-keep/<통화>.parts` 에 화면이 올린 조각 그대로 남고, 표식은 그 통화가 쓰면서 없어진다. 하루가 지난 표식은 안 쓴다.
@@ -49,6 +50,7 @@ class Trace:
 
     def __init__(self, call, iid, device, mic=None, clock=time.monotonic):
         self._clock, self._t0 = clock, clock()
+        self._path = trace_path()       # 여는 때 정한다 — 닫는 것은 딴 스레드라, 시험이 임시 자리를 거둔 뒤에 돌면 운영의 기록에 적었다
         self._head = {"call": call, "iid": iid, "device": device, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "mic": mic_of(mic)}
         self.rows, self._out, self._left = [], self._allowed(iid, call), KEEP_MAX
 
@@ -86,7 +88,7 @@ class Trace:
             self._out.close()
             self._out = None
         line = json.dumps({**self._head, "why": why, "rows": self.rows}, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
-        path = trace_path()
+        path = self._path
         try:
             with open(path, "rb") as f:
                 old = f.readlines()[-(KEEP - 1):]

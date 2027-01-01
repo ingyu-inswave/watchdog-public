@@ -68,6 +68,21 @@ def test_tests_cannot_touch_the_real_engine():
         call_link._connect()
 
 
+def test_a_copy_console_can_move_the_seats(monkeypatch, tmp_path):
+    """사본 콘솔(`tests/live/call_copy.py`)은 이름과 소켓 자리를 모듈에서 덮는다. 자리를 미리 붙들면 사본이 운영 엔진에 붙는다."""
+    monkeypatch.setattr(call_link.wdhome, "in_pytest", lambda: False)
+    ran = []
+    monkeypatch.setattr(call_link.subprocess, "run", lambda argv, **_k: ran.append(argv))
+    for link, unit, sock in ((call_link.Engine, "UNIT", "sock_path"), (call_link.Again, "UNIT_AGAIN", "again_path")):
+        monkeypatch.setattr(call_link, unit, f"copy-{unit}")
+        monkeypatch.setattr(call_link, sock, lambda sock=sock: str(tmp_path / sock))
+        one = link()
+        one._launch()
+        assert f"--unit=copy-{unit}" in ran[-1] and ran[-1][-1] == str(tmp_path / sock)
+        with pytest.raises(FileNotFoundError):
+            one._connect()
+
+
 def test_frames_both_ways():
     e, far, got = opened()
     e.audio(b"abc")

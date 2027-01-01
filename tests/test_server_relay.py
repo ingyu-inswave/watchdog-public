@@ -3071,10 +3071,11 @@ def test_link_key_not_in_logs(run, capsys, monkeypatch):
         assert secret not in err and secret not in relay_log()
 
 
-def test_call_pieces_leave_no_log_line(run, capsys):
-    """통화 소리 조각(이슈 #20871)은 초에 다섯 번이라 `relay.log` 와 서버 로그에 안 남긴다."""
+@pytest.mark.parametrize("piece", ["/call/up/{}/1", "/term/up/{}", "/term/down/{}?after=3"])
+def test_call_pieces_leave_no_log_line(run, capsys, piece):
+    """통화 소리 조각(이슈 #20871)과 터미널의 잠근 글(이슈 #20898)은 초에 여러 번이라 `relay.log` 와 서버 로그에 안 남긴다."""
     _open(run, _ok())
-    for path in (f"/c/alice/call/up/{'a' * 32}/1", "/c/alice/code"):
+    for path in ("/c/alice" + piece.format("a" * 32), "/c/alice/code"):
         b = _browse(run, path)
         assert b.status == 200
         b.read_all()
@@ -3092,7 +3093,8 @@ def test_call_pieces_leave_no_log_line(run, capsys):
         seen.append(capsys.readouterr().err)
         return "/c/alice/code" in "".join(seen) and " req GET /code " in relay_log()
     assert wait_until(logged, 5)
-    assert "/call" not in relay_log() and "/call/up/" not in "".join(seen)
+    for text in (relay_log(), "".join(seen)):
+        assert "/call" not in text and "/term" not in text
 
 
 @pytest.mark.parametrize("path,code,app_line", [(f"/c/alice/call/up/{'a' * 32}/1", 410, False), ("/c/alice/x/call/up/y", 200, True)],

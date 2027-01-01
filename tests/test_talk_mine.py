@@ -16,16 +16,23 @@ import sessionchat_data as sd
 import talk_data as tk
 import talkflow
 import talkmine
+import talkpair
 import talkview
 import tracker
 import transcript_data as td
 from helpers import LiveConsole
 
-KEYS = {"mid", "n", "sid8", "created", "text", "files", "who", "key", "gone", "round_at"}
+KEYS = {"mid", "n", "sid8", "created", "text", "files", "who", "key", "gone", "round_at", "a"}
 
 
 def _items(conn, iid):
     return talkmine.items(conn, iid, threads=talkflow.threads(conn, iid, agents={}, registry=[]))
+
+
+def _version(conn, iid):
+    """세션이 없는 등록부로 잰 판 표시 — 목록 GET 과 흐름 조각이 이 꼴이다(이슈 #20883)."""
+    ths = talkflow.threads(conn, iid, agents={}, registry=[])
+    return talkmine.version(conn, iid, pair=talkpair.last(conn, iid, ths, registry=[]))
 
 
 def _two(conn, tmp_path, monkeypatch, *, tags=""):
@@ -129,19 +136,19 @@ def test_empty_text_row(tmp_path, monkeypatch):
 def test_version_and_304(tmp_path, monkeypatch):
     conn = tracker.connect()
     iid, sid, _fid = _two(conn, tmp_path, monkeypatch)
-    v = talkmine.version(conn, iid)
-    assert v.startswith("2:")
+    v = _version(conn, iid)
+    assert v.startswith("2:") and v == talkmine.version(conn, iid) + "|anone::0:0"
     code, body = talkmine.render(conn, iid, v_in="", agents={}, registry=[])
     assert code == 200 and json.loads(body)["v"] == v and len(json.loads(body)["items"]) == 2
     assert talkmine.render(conn, iid, v_in=v, agents={}, registry=[]) == (304, "")
     cid = tk.chat(conn, iid, 30, sid, "c0000000c", "셋째 글")
-    v2 = talkmine.version(conn, iid)
+    v2 = _version(conn, iid)
     assert v2 != v and v2.startswith("3:")
     conn.execute("UPDATE issue_session_chat SET state='withdrawn' WHERE id=?", (cid,))
     conn.commit()
-    assert talkmine.version(conn, iid) not in (v2, "")
+    assert _version(conn, iid) not in (v2, "")
     empty = tracker.create(conn, "빈 이슈", size="S")
-    assert talkmine.version(conn, empty) == "0::" and talkmine.count(conn, empty) == 0
+    assert _version(conn, empty) == "0::" and talkmine.count(conn, empty) == 0
 
 
 def test_missing_issue_404():
@@ -155,7 +162,7 @@ def test_frag_carries_mine_attrs(tmp_path, monkeypatch):
     code, h = talkview.render_flow(conn, iid, sid=sid, token="t", agents={}, registry=[])
     root = re.match(r'<div class="sc-frag"[^>]*>', h)[0]
     assert code == 200 and 'data-mine="2"' in root
-    assert f'data-mine-v="{talkmine.version(conn, iid)}"' in root
+    assert f'data-mine-v="{_version(conn, iid)}"' in root
 
 
 @pytest.fixture

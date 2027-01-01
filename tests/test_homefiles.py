@@ -37,6 +37,9 @@ INDIRECT = {
     "tracker.db.*.lock": ("plainchat.py", '{tracker.DB_PATH}.talk.'),
     "usage.db.lock": ("usagescan.py", 'config.USAGE_DB_PATH + ".lock"'),
     "talk-draft": ("talkdraft.py", 'DIR_NAME = "talk-draft"'),
+    "term-devices.json": ("termkeys.py", 'FILE_NAME = "term-devices.json"'),
+    "term-devices.json.bad-*": ("termkeys.py", 'BAD = ".bad-"'),
+    "term-devices.json.lock": ("termkeys.py", 'at + ".lock"'),
     "viewing.json": ("viewing.py", '"viewing.json"'),
     "remote-view": ("remoteview.py", 'os.path.dirname(tracker.DB_PATH), "remote-view"'),
 }

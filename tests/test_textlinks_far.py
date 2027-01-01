@@ -232,7 +232,7 @@ def test_talk_log_and_decision_texts_carry_their_writer(far):
     assert want in talkview._hist_parts(1, {"kind": "log", "row": log})[2]
     assert want in talkview._bodypop_html(1, "제목", {"body": path, "src_kind": "cli", "src_session": W1})
     rows = [{"kind": "say", "text": path}]
-    ctx = type("Ctx", (), {"sid": W1 + "-0000", "turns": None, "tail": lambda self: rows,
+    ctx = type("Ctx", (), {"sid": W1 + "-0000", "turns": None, "joiner": None, "tail": lambda self: rows,
                            "mine": lambda self, c: [textlinks.esc(c["text"])]})()
     assert want in "".join(sessionchat.session_lines([], ctx))
     conn = tracker.connect()

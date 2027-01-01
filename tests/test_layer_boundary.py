@@ -65,6 +65,14 @@ CORE_MODULES = frozenset({
     "door_page",                         # 그 문이 등록하지 않은 기기에 내는 화면(이슈 #20757)
     "door_view",                         # 설정 「등록한 기기」 카드(이슈 #20757)
     "secretstore", "secretmask",        # 비밀값 보관·출력 가리기 — 콘솔과 `bin/secret-run` 이 함께 쓴다(이슈 #20726)
+    "termcrypt",                        # PC 붙기의 암호(이슈 #20898) — `web/termwire.js` 의 짝, libcrypto 를 ctypes 로 부른다
+    "termkeys",                         # 터미널을 허락한 기기 — 받기, 기기 파일, 걸음마다 누가 부르나(이슈 #20898)
+    "termdoor",                         # 터미널의 콘솔 쪽 길 — 채널, 지킴이 띄우고 닫기(이슈 #20898)
+    "term_view",                        # 터미널 화면의 문서 — 뼈대와 허락 전의 글(이슈 #20898)
+    "termset_view",                     # 설정 「PC 에 붙기」 카드와 폼의 답(이슈 #20898)
+    "termopen",                         # 현황과 검색 창에서 터미널과 원격 데스크톱을 여는 자리의 재료(이슈 #20898)
+    "termhosts",                        # 붙을 PC 목록과 검증, 터미널 연 기록(이슈 #20898)
+    "termhold",                         # PC 붙기의 셸 지킴이(이슈 #20898) — 콘솔 밖에서 pty 하나를 쥔다, 관제소 모듈을 import 하지 않는다
     "secretask", "secret_page",          # 비밀값 카드 — 청하기·넣기·꺼내기·쓸어 지우기와 값 넣는 화면(이슈 #20726)
     "settle",                           # 묻지 않고 정하기 — 정할지 물을지, 기록, 브레이크(이슈 #20794)
     "settleflip",                       # 정한 것을 뒤집는 길(이슈 #20794)
@@ -146,7 +154,7 @@ CORE_MODULES = frozenset({
     "mylinks_view",                      # 설정 화면 「내 링크」·「켤 때 빠진 것」 카드와 그 동작(이슈 #20434)
     "menu_days",                         # 내 메뉴 고치기 화면의 30일 연 날 셈(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
     "mymenu_page",                       # 내 메뉴 고치기 화면 /settings/menu(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
-    "icon_scan", "imgcap", "console", "state_backup",
+    "icon_scan", "heic", "imgcap", "console", "state_backup",
     "iconwords",                         # 뜻 사전 — 아이콘 이름과 단추 이름 틀·글자 남는 갈래(이슈 #20278)
     "rowacts",                           # 목록 행의 ⋯ 메뉴 정의와 「맡기기」 단추(이슈 #20619)
     "rowpanel",                          # 행 → 판 공용 부품 — 행 안 단추 0, 폰 시트·데스크톱 오른쪽 판(#2308 판 2)
@@ -183,6 +191,7 @@ CORE_MODULES = frozenset({
     "apppush",                           # 폰 앱 발송처 — 알림을 폰마다 잠가 팀 서버로 보내고 거둔다(#20594 판 1)
     "livewatch_view",                    # 이 일 지켜보기의 이슈 화면 — 단추, 켜짐 줄, 켜고 끄기(#20791)
     "livewatch",                         # 이 일 지켜보기 — 이슈 하나의 단계를 폰 잠금 화면 알림에(#20791)
+    "glance",                            # 한눈 알림 — 이 관제소 몫의 처리 중 수·PC 부하·결정 수와 켠 폰(#20886)
     "phoneanswer",                       # 폰 알림에서 바로 답하기 — 어느 결정에 단추를 다나와 알림 칸 `ask`(#20790)
     "pushrules",                         # 알림 싱크 공용 규칙 — 결정 장·답 카드 닫기·같은 대상 앞 장·앱에서 치운 알림(웹 푸시에서 옮김, #20594 판 1)
     "askgit_mcp",                        # 답 초안 세션의 읽기 전용 git MCP 서버(#20494 판 3)
@@ -240,6 +249,7 @@ CORE_MODULES = frozenset({
     "projects", "project_file", "inbox",
     "teammarks",                         # 팀 포털 화면 마크를 인박스 묶음으로 불러오기(#2182)
     "markbatch",                         # 팀원 콘솔의 보낼 마크 묶음 — 유예·조용한 시간·담당자에게 보내기(#20442)
+    "manylaunch",                        # 이슈 여럿의 세션을 한 번에 띄우기 — 지금 몫과 대기열 몫(#20897)
     "markreq",                           # 화면 마킹 요청 본문 꼴 — 짓기·읽기(#20442)
     "markonce",                          # 같은 마크는 한 번만 담는다 — 답을 못 듣고 떠난 화면의 되풀이 막이(#20568)
     "verdict", "recent", "plan",
@@ -376,12 +386,15 @@ CORE_MODULES = frozenset({
     "chatstt",                           # 음성 메시지 받아쓰기와 보내기(#20346)
     "calllog",                           # 통화 기록 두 표를 읽고 쓰는 곳(#20871)
     "calldoor",                          # 통화 주소 `/call/…` 의 몸통(#20871)
+    "photonote",                         # 사진을 올리는 브라우저의 길 `/app/share/photo`·`/app/share/meets`(#20792)
     "callhand",                          # 통화에서 맡긴 말을 보내기 길로 넘긴다(#20871)
     "chatstt_view",                      # 음성 메시지 화면 조각 — 재생 줄·받아쓰는 말풍선(#20347)
     "chatsched_view",                    # 보내기 전 글 화면 조각 — 「보내는 때」 메뉴·말풍선(#20289 판 2)
     "talkflow",                          # 이슈 대화 면의 데이터 — 세션 실·회차·이음매 종류(#2245)
     "talkhl",                            # 이슈 대화 면의 칠하기 — 렉서·줄 단위 칠하기·내용 지문 메모(#2245 판 2)
     "talkview",                          # 이슈 대화 면의 흐름 그리기 — 이력 한 줄·이음매·묶음·받는 세션 조각(#2245)
+    "talkpair",                          # 내 글과 답의 짝 — 답 잇기 순수 함수와 기록 읽기(#20883)
+    "talkpair_view",                     # 대화 끝에 서는 내 글과 답의 마크업(#20883)
     "talklist",                          # 대화 목록 — 이슈 하나 한 줄의 행 짓기와 /sessions 대화 보기(#2348)
     "talkacts",                          # 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기 몸통(#20061)
     "talkmine",                          # 대화 면 내 글 목록 — 항목·판 표시·조각 뿌리 수(#20071)
@@ -482,6 +495,7 @@ CORE_MODULES = frozenset({
     "retention_far",                      # 다른 PC 의 보관 자리 비우기 — 관제소의 처리기와 그 PC 의 몸통(#20676)
     "state",                             # 상태 파일 load/save/전이
     "ops",                               # 동작 목록 자리(⑧) — relay 셋과 검증
+    "posted",                            # 관제소가 세션에 넣은 글 알아보기 — 대화창이 누구 글로 그릴지(#20899)
     "prompt_pieces",                     # 프롬프트 조각 자리(⑨)
     "sessionref",                        # 세션 제공자 자리(⑦)
     "docs_page",                         # 문서 목록·관제소 묶음(브랜드 매뉴얼은 esq_docs 제공자)

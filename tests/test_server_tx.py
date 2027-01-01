@@ -5,7 +5,7 @@
 
 | 함수 | commit | rollback | BEGIN | tx() 안에서 |
 |---|---|---|---|---|
-| `tracker.connect` → `_migrate`·`_seed_people`·`_migrate_notification_read`·`setting_set`·`fill_asker`(#20259)·`_add_launch_mode`(#20611)·`_show_by_pc`(#20676) | 14곳(`_seed_people` 1429·1443, 1466, 4152, 옛 창 `issue_task` 바꾸기 `_migrate` 2곳(#20544), `_add_launch_mode` 2곳, `_show_by_pc` 2곳, `said.since` 찍기 `_migrate` 1곳(#20836) 등) | `_seed_people` 1곳, `_migrate` 의 창 바꾸기 1곳, 새 DB 를 함께 연 상대에 걸려 처음부터 다시 할 때 1곳(#20493), `_add_launch_mode` 1곳, `_show_by_pc` 1곳 | 1430, `_migrate` 1곳, `_add_launch_mode` 1곳, `_show_by_pc` 1곳 | **tx 안에서 안 부른다** — 연결 때 tx 밖에서 돈다 |
+| `tracker.connect` → `_migrate`·`_seed_people`·`_migrate_notification_read`·`setting_set`·`fill_asker`(#20259)·`_add_launch_mode`(#20611)·`_show_by_pc`(#20676) | 16곳(`_seed_people` 1429·1443, 1466, 4152, 옛 창 `issue_task` 바꾸기 `_migrate` 2곳(#20544), `_add_launch_mode` 2곳, `_show_by_pc` 2곳, `said.since` 찍기 `_migrate` 1곳(#20836), 통화 줄의 `own` 옮기기 `_migrate` 1곳(#20871), 답을 본 표의 기준선 `_migrate` 1곳(#20883) 등) | `_seed_people` 1곳, `_migrate` 의 창 바꾸기 1곳, 새 DB 를 함께 연 상대에 걸려 처음부터 다시 할 때 1곳(#20493), `_add_launch_mode` 1곳, `_show_by_pc` 1곳 | 1430, `_migrate` 1곳, `_add_launch_mode` 1곳, `_show_by_pc` 1곳 | **tx 안에서 안 부른다** — 연결 때 tx 밖에서 돈다 |
 | `tracker.create`(+`_event`) | 1899 · 따라간 `set_issue_projects`·`add_log` | 팀 길 세 곳(표지 걷기 둘, 떠난 콘솔의 서버 먼저 만들기 되돌림 하나 — 판 5 리뷰) | — | 미뤄진다. 따라간 둘과 rollback 은 합류한 콘솔의 팀 길(판 C 3.5)에서만 돈다 — 서버 DB 는 합류하지 않아 닿지 않는다 |
 | `tracker.update` | 2249 · 따라간 `press_forget`(#20731, 여기서는 늘 `commit=False` 라 안 돈다) | 2230(`expect` 어긋남) | — | 미뤄진다. `expect=` 는 열린 트랜잭션에서 ValueError 라(1987) 서버는 `expect` 없이 부른다 |
 | `tracker.set_parent` | 4490·4504 | — | — | 미뤄진다 |
@@ -34,6 +34,7 @@
 수가 바뀌면 `test_sites_are_as_listed` 가 빨개진다 — 위 표와 `DeferCommit` 의 가정(안의 commit 은 미뤄도 되고, 안의
 rollback 은 트랜잭션 전체를 버리는 신호다)을 다시 읽고 고쳐라."""
 import ast
+import functools
 import pathlib
 import re
 import sqlite3
@@ -49,7 +50,7 @@ WD = pathlib.Path(__file__).resolve().parent.parent
 
 # (모듈, 함수) → (commit 수, rollback 수, BEGIN 수) — 같은 모듈 안에서 부르는 함수까지 따라가 센다.
 SITES = {
-    ("tracker", "connect"): (14, 5, 4),
+    ("tracker", "connect"): (16, 5, 4),
     ("tracker", "create"): (3, 3, 0),
     ("tracker", "update"): (2, 1, 0),
     ("tracker", "set_parent"): (2, 0, 0),
@@ -98,11 +99,15 @@ SITES = {
 NO_CALL_IN_SERVER = ("people.set_disabled", "people.set_role", "people._begin", "tracker._seed_people")
 
 
-def _count(mod, name):
+@functools.cache
+def _module(mod):
+    """모듈의 줄과 함수 정의 — 표의 줄마다 다시 읽으면 짧은 점검에 3초 넘게 든다."""
     src = (WD / f"{mod}.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    lines = src.splitlines()
-    defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    return src.splitlines(), {n.name: n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)}
+
+
+def _count(mod, name):
+    lines, defs = _module(mod)
     seen, stack = set(), [name]
     c = r = b = 0
     while stack:

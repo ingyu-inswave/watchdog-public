@@ -50,7 +50,7 @@
 |---|---|---|
 | 단추 꼴 규칙 다섯(카드당 채운 단추 하나, 카드 안 `btn sm`, 이동은 글 링크, 위험은 `sm danger`, 터치 44px) | `docs/console-screens.md` 「단추 꼴 규칙 다섯」 | `tests/test_button_ratchet.py` |
 | 단추 꼴 세 갈래·아이콘만 기준·글 이름 틀·접는 차례 | `docs/icons.md` 「뜻 사전」(규칙 요지·아이콘 표·표식 `data-keep-label`·`data-more-n`) — 근거 시안 `specs/2026-12-11-20253-button-rules-mockups/decisions.md`. 위 다섯과 합치는 일은 아직 안 했다 | `tests/test_button_rules.py`(①②③⑤, 서버가 그리는 줄), 플러그인 소스 시험(JS 줄), `tests/live/button-rules.mjs`(실제 화면) |
-| 행 누름: 데스크톱은 한 번 누르면 동작 판, 두 번 누르면 설정 「이슈 목록에서 열기」대로(이슈 창·따로 창·화면째) 대화나 정보. 폰은 한 번 누르면 들어가고 길게 누르면 시트 | `docs/console-screens.md` 「동작 판」(결정 20253.2) · 「이슈 창과 따로 창」(이슈 #20445) | 없음 |
+| 행 누름: 데스크톱은 한 번 누르면 동작 판, 두 번 누르면 설정 「이슈 목록에서 열기」대로(이슈 창·따로 창·화면째) 대화나 정보. 폰은 한 번 누르면 들어가고 길게 누르면 시트(아이디어 `/thoughts` 만 길게 누르면 여럿 고르기다 — `docs/console-screens.md` 「폰 누름은 도착지」, 이슈 #20897) | `docs/console-screens.md` 「동작 판」(결정 20253.2) · 「이슈 창과 따로 창」(이슈 #20445) | 없음 |
 | 행 끝 자리: 행 안에는 틀 있는 단추를 두지 않는다. 행 끝에 두는 자리는 하나이고 자주 하는 일의 글자 단추(「맡기기」)이거나 ⋯ 메뉴다. 메뉴의 줄은 `rowacts.py` 한 곳에서 정한다(이슈 #20619) | `docs/console-screens.md` 「목록 행의 ⋯ 메뉴」 | `tests/test_rowacts.py` |
 | 접힌 것이 둘 넘게 서는 목록에는 「모두 펼치기」·「모두 접기」를 두고, 편 것은 새로 고치거나 다시 와도 펴 둔다(이슈 #20681). 행을 눌러 상세를 여는 목록(할 일, 세션, 배치)은 뺀다 | `docs/console-screens.md` 「모두 펼치기와 이 기기의 펼침 기억」 | `tests/test_foldall_js.py`(지금 단 화면만 잰다 — 새 목록에 빠진 것은 못 잡는다) |
 | 결정 단추 이름: 「고르기」는 나가지 않고 「보내기」·「답」은 나간다 | `docs/ux-profile.md` | `tests/test_answers_20056.py` |

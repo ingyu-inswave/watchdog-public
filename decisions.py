@@ -3675,6 +3675,7 @@ def _lint_links(text, *, short=False):
 
 # 승인 카드(이슈 #20611) — 종류 → (제목 머리표, 안 준 제목, 보기 둘). 첫 보기를 사람이 고른 것이 승인이라 글을 세션이 못 바꾼다.
 _APPROVE_FIX = tracker.APPROVE_FIX_LABEL.replace(" — ", " => ", 1)
+_THOUGHTS_GOES = "녹음의 글과 소리를"
 APPROVE_CARDS = {
     "design": ("[설계 승인]", "이 방법으로 만들까",
                ("승인한다 => 이 이슈에서 이어서 만들고 원래 코드에 합친다(머지)", _APPROVE_FIX)),
@@ -3684,7 +3685,7 @@ APPROVE_CARDS = {
                ("승인한다 => 「띄울 것」에 적힌 이슈를 모두 세션이 번호마다 한 번 띄울 수 있다. 일부만이면 고칠 곳을 적는다",
                 tracker.APPROVE_FIX_LAUNCH.replace(" — ", " => ", 1))),
     "thoughts": ("[녹음 지우기 승인]", "이 녹음을 지워도 될까",
-                 ("승인한다 => 「지울 것」에 적힌 녹음의 글과 소리를 모두 지운다. 되돌릴 수 없다. 일부만이면 고칠 곳을 적는다",
+                 (f"승인한다 => 「지울 것」에 적힌 {_THOUGHTS_GOES} 모두 지운다. 되돌릴 수 없다. 일부만이면 고칠 곳을 적는다",
                   tracker.APPROVE_FIX_THOUGHTS.replace(" — ", " => ", 1))),
 }
 
@@ -3715,16 +3716,26 @@ def with_launch_targets(text, items):
 
 def with_thought_targets(text, items):
     """녹음 지우기 승인 카드 글의 배경 맨 앞에 「지울 것 <n>건: 12/29 14:32, 15:01, …」 칸과 그 녹음만 보이는 「아이디어」 화면의 링크 칸을
-    넣는다(이슈 #20838). `items` 는 `[(id, 녹음한 때(초))]` 오래된 것부터다. 때는 빠짐없이 적고 날짜는 앞의 것과 다를 때만 적는다. 녹음의
+    넣는다(이슈 #20838). `items` 는 `[(id, 때(초), 통화인가)]` 오래된 것부터다. 통화가 섞였으면(이슈 #20896) 제목과 첫 보기도 그렇게 적는다 — 통화에는
+    소리가 없고 지워지는 것은 오간 말이다. 때는 빠짐없이 적고 날짜는 앞의 것과 다를 때만 적는다. 녹음의
     글은 싣지 않는다 — 팀 이슈의 카드는 팀 서버로 간다."""
-    said, day = [], ""
-    for _rid, at in items:
+    said, day, calls = [], "", sum(call for _rid, _at, call in items)
+    for _rid, at, call in items:
         d, hm = time.strftime("%m/%d %H:%M", time.localtime(at)).split()
-        said.append(hm if d == day else f"{d} {hm}")
+        said.append((hm if d == day else f"{d} {hm}") + ("(통화)" if call else ""))
         day = d
-    only = ",".join(rid[:12] for rid, _at in items)
+    if calls:
+        both = calls < len(items)
+        text = text.replace(APPROVE_CARDS["thoughts"][1], "이 녹음과 통화를 지워도 될까" if both else "이 통화를 지워도 될까", 1)
+        text = text.replace(_THOUGHTS_GOES, "녹음의 글과 소리, 통화의 오간 말을" if both else "통화의 오간 말을", 1)
+    only = ",".join(rid[:12] for rid, _at, _call in items)
     return _with_lines(text, [f"지울 것 {len(items)}건: " + ", ".join(said),
-                              f"{SEE_HEAD} 지울 녹음 {len(items)}건 /thoughts?only={only}"])
+                              f"{SEE_HEAD} 지울 {thoughts_count(len(items) - calls, calls)} /thoughts?only={only}"])
+
+
+def thoughts_count(recs, calls):
+    """`녹음 2건` · `통화 1건` · `녹음 2건과 통화 1건`."""
+    return "과 ".join([f"녹음 {recs}건"] * bool(recs or not calls) + [f"통화 {calls}건"] * bool(calls))
 
 
 def _with_lines(text, lines):

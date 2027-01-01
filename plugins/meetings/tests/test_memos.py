@@ -204,7 +204,7 @@ def test_launch_uses_opus_once_trusted_cwd(monkeypatch, tmp_path):
     import config
     cwd = config.NEUTRAL_DIR                  # 저장소 없는 세션 — 중립 작업 폴더(이슈 #20179)
     calls = {}
-    def fake_run(prompt, seq, cwd="~", model=None, once=False, effort=None, sid="", picked=None, allow=None):
+    def fake_run(prompt, seq, cwd="~", model=None, once=False, effort=None, sid="", picked=None, allow=None, shut=None):
         calls.update(prompt=prompt, cwd=cwd, model=model, once=once, effort=effort)
         return ("s", 0, "")
     monkeypatch.setattr(memos.dispatch, "run_claude", fake_run)
@@ -599,8 +599,8 @@ def test_to_issues_single_then_bundle_no_overlap(monkeypatch, tmp_path):
     assert len(set(srcs.values())) == 2                       # 이슈도 정확히 2건
 
 
-def test_memo_prompt_uses_notify_piece(monkeypatch, tmp_path):
-    """메모 정리 세션의 알림 줄도 조각에서 온다(결정 947.31). `<subject>` 는 세션이 채운다."""
+def test_memo_prompt_notifies_with_the_core_command(monkeypatch, tmp_path):
+    """메모 정리 세션의 알림 줄은 늘 관제소의 `bin/notify` 다 — 가둔 세션에서는 플러그인이 끼운 줄이 막힌다(이슈 #20882). `<subject>` 는 세션이 채운다."""
     import prompt_pieces
     from config import OPS_SVC_BASE
     _use_tmp(monkeypatch, tmp_path)
@@ -616,8 +616,7 @@ def test_memo_prompt_uses_notify_piece(monkeypatch, tmp_path):
     assert "phone-say" not in calls[0]
     prompt_pieces.add([("notify_cmd", lambda msg, url="", alert=False: f"SAY[{url}] {msg}")])
     memos.launch(mid)
-    assert f"SAY[{url}] 메모 정리: <subject>" in calls[1]
-    assert "bin/notify" not in calls[1]
+    assert calls[1] == calls[0]
 
 
 def test_detail_says_the_swapped_value(monkeypatch, tmp_path):
@@ -646,6 +645,7 @@ def test_launch_carries_allow_rules(monkeypatch, tmp_path):
         assert f"Read(/{d}/**)" in allow and f"Edit(/{d}/**)" in allow and f"Read(/{memos.meetings.GLOSSARY})" in allow
         cmd = prompt_pieces.fill_machine(seen["prompt"]).split("Run: ")[1].split()[0]
         assert f"Bash({cmd}:*)" in allow
+        assert seen["shut"] == [str(d)] and f"cat {memos.meetings.GLOSSARY}" in seen["prompt"]
 
 
 def _dead_memo(monkeypatch, tmp_path, live=()):
@@ -1341,3 +1341,29 @@ def test_quick_prompts_say_the_text_is_final_before_done():
     for p in (memos.PROMPT_ONE, memos.PROMPT_MANY):
         assert p.index("First finish {d}/notes.md") < p.index('set "status" to "완료"')
         assert "Never touch notes.md again" in p
+
+
+# ── 녹음마다 이슈 글 (이슈 #20897 판 2) ───────────────────────────────────
+
+
+def test_each_prompt_counts_the_recordings_and_links_to_the_batch(prompts):
+    mid = _press([thought("생각"), thought("또", "261226_150000")], "a", each=True, batch="20270101-000000-abcdef")
+    p = " ".join(prompts[0].split())
+    assert "EXACTLY 2 `## <제목>` sections" in p and "WITHIN one recording" in p and "{" not in prompts[0].replace("{wd_", "")
+    assert '"이슈 글 2건이 됐다: <subject>"' in p and '/thoughts/make/20270101-000000-abcdef"' in p
+    assert memos.read_text(mid, "raw.txt").startswith("## 1. 2026-12-26 14:32") and "\n\n## 2. 2026-12-26 15:00" in memos.read_text(mid, "raw.txt")
+
+
+def test_one_text_of_a_batch_links_to_the_batch_and_its_material_has_no_number(prompts):
+    mid = _press([thought("생각")], "a", one=True, batch="20270101-000000-abcdef")
+    assert '"이슈 글이 됐다: <subject>"' in prompts[0] and '/thoughts/make/20270101-000000-abcdef"' in prompts[0]
+    assert memos.read_text(mid, "raw.txt").startswith("## 2026-12-26 14:32")
+
+
+def test_each_prompt_keeps_the_rules_of_one():
+    def rule(p, head):
+        at = p.index(head)
+        return " ".join(p[at:p.index("\n   - ", at) if "\n   - " in p[at:] else len(p)].split())
+    for head in ("   - Fix STT", "   - Drop NO request", "   - Remove fillers"):
+        assert rule(memos.PROMPT_EACH, head)[:200] == rule(memos.PROMPT_ONE, head)[:200]
+    assert memos.PROMPT_EACH.split("\n2. ")[1] == memos.PROMPT_ONE.split("\n2. ")[1]

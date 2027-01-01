@@ -397,7 +397,8 @@ def _lost_picks(mid, conn, orphans, rec, live):
 
 
 def board(mid, conn):
-    """화면·라우트가 읽는 판 하나. 읽기만 한다."""
+    """화면·라우트가 읽는 판 하나. 읽기만 한다. `pics` 는 회신 초안 카드에 적을 사진의 한 줄이다 — 메일 공유의 줄과 같다."""
+    import photo_page                   # 둘 다 이 모듈을 싣는다(순환)
     import reply
     live = reply.live_once()
     meta = meetings.load_meta(mid) or {}
@@ -422,7 +423,7 @@ def board(mid, conn):
            for r, issue, act, used in _lost_picks(mid, conn, orphans, rec, live)]
     return {"v": 1, "mid": mid, "named": bool(mine), "me": mine[0] if mine else "", "people": _people(items),
             "since": since(mid, rec, meta), "reviewed": bool(meta.get("reviewed")), "items": out, "old": old,
-            "draft": reply.view(mid, rec, live)}
+            "draft": reply.view(mid, rec, live), "pics": photo_page.mail_line(mid)}
 
 
 # ── 고르기 ─────────────────────────────────────────────────────────────

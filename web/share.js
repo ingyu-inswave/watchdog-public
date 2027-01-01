@@ -7,13 +7,25 @@
    - 넣는 차례: 적기(`wd:share`) → 파일 → 글 → 이동. 적어 둔 것(`marks` 이름·크기·고친 때, `text` 넣은 글)만 도로 빼므로, 중간에 실패하거나 뒤로 가기로
      돌아오면 `undo` 하나로 되돌린다. 있던 초안은 덮지 않고 뒤에 잇는다. 고친 때는 넣은 때로 새로 적는다 — 같은 파일이 이미 있어도 새것만 빠진다.
    - 보낸 뒤는 web/appbridge.js 의 `wdShare.sent` 가 맡는다(적은 것을 지우고 앱에 말한다).
+   - 사진 받는 곳이 있고(`#share[data-photo]`) 들고 있는 것이 모두 그림이면 「회의」 묶음, 「새 메모」, 찾기의 회의록이 선다. 글이나 다른 파일이 섞이면
+     그것이 말없이 빠지게 되어 감춘다. 이 셋은 초안에 넣지 않고 누르는 즉시 올려(web/photosend.js) 답이 말한 화면으로 간다. 올리는 동안 다른 자리는
+     안 먹고, 닫거나 물러나거나 새 공유가 오면 다음 장부터 멈춘다. 「넣기」가 나간 뒤에는 못 물려, 닫기는 답을 기다린다(됐으면 앱에 `sent` 와 `close`,
+     졌으면 `close`). 된 뒤에는 다시 고르게 풀지 않는다 — 옮겨 가기가 늦으면 그 줄이 다시 가기만 한다.
+   - 앱의 카메라에서 온 공유(`share.cam`, 이슈 #20792)면 닫기 단추의 글이 「카메라로」다. 하는 일은 같고, 카메라로 돌아가는 것은 앱이 한다.
+   - 「회의」 묶음은 늦게 온다. 처음부터 머리와 한 줄의 자리를 잡아 두고, 답이 줄 수를 바꾸면 손가락이 뗀 뒤에 바꾸고 잠깐 목록의 누름을 안 받는다
+     (누르려던 자리에 바로 보내는 줄이 오지 않게. 이슈 #20792).
    - 들고 있는 것이 없는데 뒤로 가기로 돌아왔으면 한 번 더 물러난다.
    - 파일 이름, 공유한 글, 열쇠는 콘솔 로그에 적지 않는다. */
 (function(){
   'use strict';
   var B=window.WD_BASE||'',DB='watchdog-talk'+B,SK='wd:share'+B,HK='talk:draft:',NEWK='talk:draft:new',DAY=86400000;
-  var ASK_MS=1500,SLOW_MS=250,AGAIN_MS=600,PEEK=40*1048576;      // 아직 받나 묻는 시한 · 고른 줄에 기다린다고 적기까지 · 못 받은 파일을 다시 부르기까지 · 미리보기로 미리 읽는 크기
+  var ASK_MS=1500,SLOW_MS=250,AGAIN_MS=600,PEEK=40*1048576,BYE_MS=8000,MEETS_MS=8000;      // 아직 받나 묻는 시한 · 고른 줄에 기다린다고 적기까지 · 못 받은 파일을 다시 부르기까지 · 미리보기로 미리 읽는 크기 · 「넣기」 뒤에 닫고 답을 기다리기 · 「회의」 묶음을 기다리기
   var FAIL='넣지 못했다. 다시 누르거나 다른 곳을 고른다',WAIT='다 받으면 넣는다';
+  var SAY_PHOTO='회의록과 메모는 누르면 바로 붙는다. 대화와 이슈는 넣은 자리에서 보낸다',FIND_PHOTO='다른 대화나 회의록 찾기';
+  var DEAF=500,AFTER_UP=100;                           // 줄이 밀린 뒤 목록의 누름을 안 받는 동안 · 손을 뗀 뒤 그 누름이 먼저 가게 두는 동안
+  /* 「회의」 묶음의 답이 오기 전 자리 — 회의 줄 하나와 높이가 같고 누를 수 없다 */
+  var SLOT='<h2 class="sh-gh">회의</h2><div class="sh-row sh-wait" role="status"><span class="msr" aria-hidden="true">hourglass_top</span>'
+    +'<span class="sh-t">맞는 회의록을 찾는 중</span></div>';
 
   /* ── 순수 판단 ── */
   function addText(cur,add){cur=String(cur||'');return cur.trim()?cur.replace(/\s+$/,'')+'\n\n'+add:add;}
@@ -81,6 +93,10 @@
     return out;
   }
   function isPic(f){return /^image\//.test(f.type||'')&&!/hei[cf]/i.test(f.type||'');}
+  /* 여태 든 것이 사진뿐인가 — 미리보기(`isPic`)와 달리 HEIC 도 사진이다. 받는 중이면 뒤에 다른 것이 올 수 있다 */
+  function picsSoFar(s){return !!s&&!s.text&&s.files.length>0&&s.files.every(function(f){return /^image\//.test(f.type||'');});}
+  /* 사진으로 올릴 수 있는 것만 들고 있나 — 다 받기 전에는 모른다 */
+  function photosOnly(s){return picsSoFar(s)&&!s.busy;}
   function ext(name){var m=/\.([A-Za-z0-9]{1,5})$/.exec(name);return m?m[1].toUpperCase():'';}
   /* 자리의 글자 → 갈래와 초안 열쇠(결정이면 이슈 번호) */
   function place(to){
@@ -90,12 +106,12 @@
     if((m=/^(\d+)\.\d+$/.exec(to)))return {k:'dec',key:m[1]};
     return {k:'talk',key:String(to)};
   }
-  window.wdSharePick={_p:{addText:addText,cutText:cutText,marksOf:marksOf,dropMarks:dropMarks,leftText:leftText,sayText:sayText,tiles:tiles,josa:josa,place:place}};
+  window.wdSharePick={_p:{addText:addText,cutText:cutText,marksOf:marksOf,dropMarks:dropMarks,leftText:leftText,sayText:sayText,tiles:tiles,josa:josa,place:place,photosOnly:photosOnly}};
 
   var root=document.getElementById('share');
   if(!root)return;
 
-  var DR=window.esqDecSend.draft;
+  var DR=window.esqDecSend.draft,PHOTO=root.hasAttribute('data-photo');
 
   /* ── 저장소 ── */
   function local(){try{return window.localStorage;}catch(e){return null;}}
@@ -247,7 +263,7 @@
     if(!s||typeof s.key!=='string'||!Array.isArray(s.files))return null;
     try{was=tab().getItem(SK+':done');}catch(e){}
     if(was===String(s.no))return null;
-    return {no:s.no,key:s.key,busy:!!s.busy,total:+s.total||0,text:String(s.text||'').replace(/\r\n?/g,'\n'),files:s.files,left:s.left||{},first:String(s.first||'')};
+    return {no:s.no,key:s.key,busy:!!s.busy,total:+s.total||0,text:String(s.text||'').replace(/\r\n?/g,'\n'),cam:s.cam===true,files:s.files,left:s.left||{},first:String(s.first||'')};
   }
 
   /* ── 파일 읽기 ── 한 번에 하나씩 줄을 선다. 받은 것은 이 문서에 두어 자리를 바꿔 골라도 다시 안 읽는다 */
@@ -317,7 +333,9 @@
     return li;
   }
   function head(s){
-    var ul=q('.sh-pics'),t=sayText(s),out=leftText(s),ln=q('.sh-line'),sig=JSON.stringify([s.no,tiles(s),t,out]);
+    var ul=q('.sh-pics'),t=sayText(s),out=leftText(s),ln=q('.sh-line'),sig;
+    if(pics())t=[t[0],SAY_PHOTO];
+    sig=JSON.stringify([s.no,tiles(s),t,out]);
     if(sig===drawn)return;
     drawn=sig;
     ul.textContent='';
@@ -335,15 +353,18 @@
   /* 지금 값에 맞춘다. `back` 은 뒤로 가기로 이 화면에 돌아왔나다 */
   function draw(back){
     var s=held(),was=S,n;
+    if(leaving&&!s)return;                             // 보냈다고 말해 앱이 치웠다 — 옮겨 가는 중이라 「들고 있는 파일이 없다」를 안 비친다
     if(backT&&!s)return;                               // 물러나는 중이다
     clearTimeout(backT);backT=0;
     if(!s||!was||was.no!==s.no){                       // 다른 공유다 — 앞의 것을 읽던 일과 고른 것은 버린다
       if(stop)stop.abort();
       stop=typeof AbortController==='function'?new AbortController():null;
       got={};pend={};line=Promise.resolve();tileEls={};drawn='';
-      if(job)unpick();
+      if(job){if(job.direct){job.committing=false;bye=false;}unpick();}
+      sent=null;leaving=false;painted=false;
     }
     S=s;
+    qa('[data-act=close]',root).forEach(function(b){b.textContent=s&&s.cam?'카메라로':'닫기';});
     waits=waits.filter(function(f){return !f();});
     if(!native()){show('noapp');return;}
     if(sends()){hold();return;}
@@ -373,19 +394,88 @@
       if(prj)w.hidden=!yes;else w.querySelector('.sh-att').hidden=!yes;
     });
     qa('.sh-row,.sh-two',listEl).forEach(function(x){if(!x.hidden)left++;});
-    var z=q('.sh-zero[data-mine]',listEl);
+    var z;
+    offerPhoto();
+    z=q('.sh-zero[data-mine]',listEl);
     if(z)z.hidden=left>0;
     else if(!left&&finding&&shownQ&&!q('.sh-zero',listEl)&&q('.sh-two',listEl)){
       z=document.createElement('p');z.className='sh-zero';z.setAttribute('role','status');z.setAttribute('data-mine','');
-      z.textContent='「'+shownQ+'」에 맞는 대화나 결정이 없다';
+      z.textContent='「'+shownQ+'」에 맞는 대화나 '+(shownMeet?'회의록':'결정')+'이 없다';
       listEl.appendChild(z);
       var t=root.querySelector('template[data-sh-bad]').content;
       ['.sh-gh','.sh-new'].forEach(function(c){var e=t.querySelector(c);if(e)listEl.appendChild(document.importNode(e,true));});
+      offerPhoto();
     }
+  }
+  function pics(){return PHOTO&&photosOnly(S);}
+  /* 사진일 때만 서는 것을 지금 값에 맞춘다. 찾는 중이면 회의록을 넣고 빼는 것은 서버라 다시 받는다 */
+  function offerPhoto(){
+    if(!PHOTO)return;
+    var on=pics(),b=q('[data-act=find] span:not(.msr)',listEl);
+    qa('[data-k=memo]',listEl).forEach(function(m){m.hidden=!on;});
+    qa('.sh-new',listEl).forEach(function(n){n.classList.toggle('n3',on);});
+    if(b){
+      if(b._was===undefined)b._was=b.textContent;
+      b.textContent=on?FIND_PHOTO:b._was;
+    }
+    if(finding&&shownMeet!==on&&!job&&!putting){fetchList(input.value);return;}      // 고른 것이 있으면 그것이 지거나 풀린 뒤다(`resume`)
+    meets();
+  }
+  /* 고른 것이 지거나 풀렸다 — 그동안 미룬 찾기를 다시 받는다. 줄에 적은 까닭은 목록과 함께 갈리니 바닥 단추 위에 세운다 */
+  function resume(why){
+    var again=finding&&(typedLate||PHOTO&&shownMeet!==pics()),f;
+    typedLate=false;
+    if(!again)return;
+    f=q('.sh-fail');
+    if(f)f.remove();
+    if(why)bar(why,true,docks.find);
+    fetchList(input.value);
+  }
+  /* 「회의」 묶음 — 첫 사진의 찍은 때로 따로 받아 목록 맨 위에 세운다. 못 받으면 묶음 없이 그대로다. 한 공유에 한 번 받고, 오기 전에는 그 자리
+     (`SLOT`)가 선다. 새로 그린 목록(`painted` 전)은 그냥 바꾸고, 보이던 목록은 손가락이 닿아 있으면 뗀 뒤에 바꾼다 */
+  function lines(html){return html===SLOT?1:(html.match(/data-k="meet"/g)||[]).length;}
+  function meets(){
+    var s=S,w,have,want,may;
+    if(finding||!s)return;
+    w=q('.sh-meets',listEl);
+    if(w&&w.getAttribute('data-no')!==String(s.no)){w.remove();w=null;}
+    may=picsSoFar(s);
+    if(may&&M.no!==s.no)M={no:s.no,html:null,asked:false};
+    if(may&&pics()&&!M.asked)askMeets(s,M);
+    want=!may?'':M.html===null?SLOT:M.html;
+    have=w&&w._html||'';
+    if(want!==have){
+      if(painted&&touching){waiting=true;return;}
+      if(painted&&lines(want)!==lines(have))deaf=Date.now()+DEAF;
+      if(!want)w.remove();
+      else{
+        if(!w){w=document.createElement('div');w.className='sh-meets';w.setAttribute('data-no',String(s.no));listEl.insertBefore(w,listEl.firstChild);}
+        w.innerHTML=w._html=want;
+      }
+    }
+    painted=true;
+  }
+  function askMeets(s,m){
+    function end(html){m.html=html;if(M===m)meets();}
+    m.asked=true;
+    load(s,s.files[0]).then(function(b){return window.WdPhotoSend.takenAt(shotOf(s,s.files[0],b));}).then(function(at){
+      return new Promise(function(res){      /* 답이 안 오면 자리를 걷는다 — 「찾는 중」이 끝없이 서 있지 않게. 늦은 답은 버린다 */
+        var c=typeof AbortController==='function'?new AbortController():null,t=setTimeout(function(){if(c)c.abort();res('');},MEETS_MS);
+        function done(html){clearTimeout(t);res(html);}
+        fetch(B+'/app/share/meets?at='+encodeURIComponent(at),{credentials:'same-origin',cache:'no-store',signal:c?c.signal:undefined})
+          .then(function(r){return r.ok&&!r.redirected?r.text():'';}).then(done,function(){done('');});
+      });
+    }).then(end,function(){end('');});
+  }
+  /* 올릴 파일 — 한 공유에 한 벌이다. 다시 눌렀을 때 같은 객체여야 `WdPhotoSend` 가 같은 묶음을 잇는다. 고친 때는 파일 안에 찍은 때가 없을 때
+     쓰인다 — 앱은 원본의 때를 안 줘 처음 읽은 때다 */
+  function shotOf(s,f,b){
+    if(shots.no!==s.no)shots={no:s.no,at:Date.now(),list:{}};
+    return shots.list[f.i]||(shots.list[f.i]=new File([b],f.name,{type:f.type||b.type||'',lastModified:shots.at+f.i}));
   }
   /* 「붙여 둔 파일 n개」 — 그 작성 칸에 이미 든 파일 수. 새 파일은 그 뒤에 붙는다 */
   function tally(){
-    var rows=qa('.sh-row[data-to]',listEl).filter(function(b){return !b.hasAttribute('data-had');}),n=[];
+    var rows=qa('.sh-row[data-to]',listEl).filter(function(b){return !b.hasAttribute('data-had')&&b.getAttribute('data-k')!=='meet';}),n=[];
     if(!rows.length||!window.indexedDB)return;
     rows.forEach(function(b){b.setAttribute('data-had','');});
     store('readonly',function(st){
@@ -401,7 +491,9 @@
   }
 
   /* ── 고르기 ── */
-  var job=null,failed=null,ready=Promise.resolve(),putting=false,going=false,bye=false,finding=false,shownQ='';
+  var job=null,failed=null,ready=Promise.resolve(),putting=false,going=false,bye=false,finding=false,shownQ='',
+      leaving=false,shownMeet=false,M={no:null},shots={no:null},
+      sent=null,typedLate=false,painted=false,touching=false,waiting=false,deaf=0;
   /* 줄의 둘째 글을 갈아 끼운다(null 이면 처음 글로). 줄이 아닌 단추는 그 위에 한 줄이 선다 */
   function word(el,text,bad){
     var two=el.closest('.sh-two'),row=el.classList.contains('sh-row')?el:two,s=row&&q('.sh-s',row),at,p;
@@ -414,16 +506,20 @@
     p=q('.sh-fail');
     if(p)p.remove();
     if(text===null)return;
-    at=el.closest('.sh-dock,.sh-new');
-    p=document.createElement('p');p.className='sh-fail'+(bad?'':' ok');p.setAttribute('role',bad?'alert':'status');
+    bar(text,bad,el.closest('.sh-dock,.sh-new'));
+  }
+  function bar(text,bad,at){
+    var p=document.createElement('p');p.className='sh-fail'+(bad?'':' ok');p.setAttribute('role',bad?'alert':'status');
     if(bad)p.appendChild(icon('warning'));
     p.appendChild(document.createElement('span')).textContent=text;
     at.parentNode.insertBefore(p,at);
   }
   function unpick(){
     var j=job;
+    if(j&&j.committing)return;                         // 「넣기」가 나갔다 — 답이 올 때까지 그 고름은 산다
     job=null;
     if(!j)return;
+    if(j.direct&&!going)putting=false;                 // 올리던 것은 `job!==j` 를 보고 다음 장부터 멈춘다
     clearTimeout(j.slow);
     j.el.removeAttribute('aria-busy');
     word(j.el,null);
@@ -448,28 +544,62 @@
     });
   }
   function buzz(){var F=window.esqFeel;try{navigator.vibrate(F&&F.K&&F.K.buzz||10);}catch(e){}}
+  function nav(go){if(finding)location.replace(go);else location.href=go;}
   function choose(el){
+    /* 사진은 이미 붙었다 — 옮겨 가기가 늦었을 뿐이라 그 자리는 다시 가기만 하고 다른 자리는 안 먹는다 */
+    if(sent){if(el.getAttribute('data-to')===sent.to){buzz();nav(sent.go);}return;}
     if(putting||!S||el.getAttribute('aria-disabled')==='true'||job&&job.el===el)return;
     unpick();
     if(failed)word(failed,null);
     failed=null;
-    var f=q('.sh-fail'),j=job={el:el,no:S.no,to:el.getAttribute('data-to')||el.getAttribute('data-att'),go:el.getAttribute('data-go'),did:el.getAttribute('data-did')};
+    var f=q('.sh-fail'),k=el.getAttribute('data-k'),
+        j=job={el:el,no:S.no,to:el.getAttribute('data-to')||el.getAttribute('data-att'),go:el.getAttribute('data-go'),did:el.getAttribute('data-did'),
+               direct:k==='meet'||k==='memo'};
     if(f)f.remove();
     buzz();
     el.setAttribute('aria-busy','true');
     j.slow=setTimeout(function(){if(job===j)word(el,WAIT);},S.busy?0:SLOW_MS);
-    var asked=ask(j.to).then(function(why){
+    var asked=j.direct?null:ask(j.to).then(function(why){
       if(!why||job!==j)return;
-      unpick();lock(el,why);
+      unpick();lock(el,why);resume(why);
       throw new Error('shut');
     });
     Promise.all([all(j.no),asked,ready]).then(function(x){
       if(job!==j)return;
       if(!x[0].length&&(!S.text||/^file:/.test(j.to)))throw new Error('empty');
-      return put(j,x[0]);
+      return j.direct?send(j,x[0]):put(j,x[0]);
     }).catch(function(){
       if(job!==j)return;                               // 다른 자리를 골랐거나 잠갔다
-      unpick();word(el,FAIL,true);failed=el;
+      unpick();word(el,FAIL,true);failed=el;resume(FAIL);
+    });
+  }
+  /* 회의와 새 메모 — 초안을 거치지 않고 바로 올린다. 실패하면 까닭이 바닥 단추 위에 서고 다시 누를 수 있다(받은 것은 건너뛴다) */
+  function send(j,x){
+    var files=x.map(function(p){return shotOf(S,p[0],p[1]);});
+    if(!pics())throw new Error('mixed');
+    putting=true;clearTimeout(j.slow);
+    seq++;clearTimeout(typeT);                          // 늦게 온 목록이 누른 줄을 갈아 끼우지 않게
+    return window.WdPhotoSend.send(files,{to:j.to,src:'share',token:root.getAttribute('data-token')||'',stop:function(){return job!==j;},
+      onStep:function(i,n){if(job===j)word(j.el,n+'장 가운데 '+i+'장');},onCommit:function(){if(job===j)j.committing=true;}}).then(function(r){
+      if(job!==j)return;
+      if(!r.ok){
+        j.committing=false;unpick();
+        if(bye){shut();return;}
+        failed=j.el;
+        bar(r.why,true,finding?docks.find:docks.list);
+        resume(r.why);
+        return;
+      }
+      var go=B+r.go+(/^\/meetings\//.test(r.go)?'#photos':'');
+      return undo(rec()).catch(function(){}).then(function(){
+        if(job!==j)return;
+        j.committing=false;j.go=go;sent={to:j.to,go:go,line:r.line};
+        leaving=true;
+        /* 보냈다고 말한다 — `wdShare.sent`(web/appbridge.js)는 적어 둔 자리와 맞을 때만 앱에 말한다. 못 적어도 옮겨 간다 */
+        try{note({no:j.no,to:j.to,marks:[],text:''});if(window.wdShare)window.wdShare.sent(j.to);}catch(e){}
+        if(bye)shut();                                  // 닫으려던 것이다 — `sent` 는 이미지만 비워 `close` 를 잇는다
+        else leave(j);
+      });
     });
   }
   function put(j,x){
@@ -494,11 +624,25 @@
     bye=false;
     try{window.top.ReactNativeWebView.postMessage(JSON.stringify({wd:1,name:'share',act:'close'}));}catch(x){}
   }
+  /* 「넣기」 뒤의 닫기 — 답은 `BYE_MS` 만 기다리고 닫는다. 관제소가 답하지 않으면 다시 부르기까지 몇 분 동안 안 닫히기 때문이다. 그 뒤에 온 답은
+     버린다(`send` 의 `job!==j`). 답이 먼저 왔으면(`committing` 이 내려갔다) 그 길이 닫는다 */
+  function quit(j){
+    setTimeout(function(){
+      if(!bye||job!==j||!j.committing)return;
+      j.committing=false;unpick();shut();
+    },BYE_MS);
+  }
   function leave(j){
     going=true;
-    /* 찾던 칸은 갈아 끼운다 — 쌓아 두면 보낸 뒤의 뒤로 가기가 이 화면에 두 번 닿는다. 돌아오면 `q` 로 찾던 글을 다시 편다 */
-    if(finding)location.replace(j.go);else location.href=j.go;
-    setTimeout(function(){putting=going=false;if(job===j)unpick();},10000);      // 못 옮겼으면 다시 고를 수 있게
+    /* 찾던 칸은 갈아 끼운다(`nav`) — 쌓아 두면 보낸 뒤의 뒤로 가기가 이 화면에 두 번 닿는다. 돌아오면 `q` 로 찾던 글을 다시 편다 */
+    nav(j.go);
+    setTimeout(function(){
+      putting=going=false;
+      if(!sent)leaving=false;                           // 못 옮겼으면 다시 고를 수 있게
+      if(job!==j)return;
+      unpick();
+      if(sent&&sent.line)word(j.el,sent.line);          // 붙은 것은 다시 안 고른다 — 그 줄이 된 일을 말하고 다시 간다(`choose`)
+    },10000);
   }
   function openNew(j,r,files,text){
     var w=window.wdSecWin;
@@ -511,7 +655,7 @@
   window.addEventListener('wd:secwin',function(e){
     var r=rec();
     if(e.detail&&e.detail.newOpen===false&&r&&r.to==='newissue')ready=undo(r);
-    if(sends())draw(false);
+    if(sends())draw(false);else if(PHOTO&&S)offer();      // 새 이슈 창에 건넨 고름이 풀렸다 — 미룬 찾기를 받는다
   });
 
   /* ── 새 이슈를 보내는 중에 창을 닫았다 ── 고르는 자리 대신 보내는 중이라고 말한다. 이 문서가 사라지면(다른 자리로 가기, 앱의 닫기와 뒤로 가기)
@@ -547,22 +691,23 @@
 
   /* ── 목록과 찾기 ── */
   var seq=0,typeT=0,kept=null,ctl=null;
-  function fill(html){listEl.innerHTML=html;listEl.scrollTop=0;offer();tally();}
+  function fill(html){listEl.innerHTML=html;listEl.scrollTop=0;painted=false;offer();tally();}
   function fetchList(word){
     var my=++seq;
     if(ctl)ctl.abort();
     ctl=typeof AbortController==='function'?new AbortController():null;
-    return fetch((window.WD_BASE||'')+'/app/share/list'+(word===null?'':'?q='+encodeURIComponent(word)),{credentials:'same-origin',cache:'no-store',signal:ctl?ctl.signal:undefined}).then(function(r){
+    var meet=word!==null&&pics();
+    return fetch((window.WD_BASE||'')+'/app/share/list'+(word===null?'':'?q='+encodeURIComponent(word)+(meet?'&meet=1':'')),{credentials:'same-origin',cache:'no-store',signal:ctl?ctl.signal:undefined}).then(function(r){
       if(r.redirected||!r.ok&&r.status!==500)throw new Error('list');      // 로그인 화면이나 남의 오류 쪽을 목록에 넣지 않는다
       return r.text();
     }).catch(function(){return my===seq?root.querySelector('template[data-sh-bad]').innerHTML:'';}).then(function(html){
       if(my!==seq)return;
-      unpick();shownQ=(word||'').trim();
+      unpick();shownQ=(word||'').trim();shownMeet=meet;
       fill(html);
     });
   }
   function dock(on){
-    finding=on;
+    finding=on;typedLate=false;
     pickEl.classList.toggle('find',on);
     docks.list.hidden=on;docks.find.hidden=!on;
     var f=q('.sh-fail');if(f)f.remove();
@@ -595,15 +740,18 @@
   });
   input.addEventListener('input',function(){
     q('[data-act=wipe]').hidden=!input.value;
+    if(putting&&job&&job.direct){typedLate=true;return;}      // 올리는 중에 치는 것이 그것을 끊지 않게. 지면 그때 찾는다
     unpick();clearTimeout(typeT);
     typeT=setTimeout(function(){fetchList(input.value);},120);
   });
   root.addEventListener('click',function(e){
     var b=e.target.closest('[data-to],[data-att],[data-act]'),a,l;
     if(!b||!root.contains(b))return;
+    if(Date.now()<deaf&&listEl.contains(b))return;     // 방금 줄이 밀렸다 — 누르려던 것이 아닐 수 있다
     if(!b.hasAttribute('data-act')){choose(b);return;}
     a=b.getAttribute('data-act');
     if(a==='close'){
+      if(job&&job.committing){if(!bye)quit(job);bye=true;return;}
       unpick();
       if(!putting)shut();
       else if(!going)bye=true;                         // 넣는 중이다 — 넣기가 끝나면 도로 빼고 닫는다(`put`)
@@ -622,11 +770,22 @@
     }
   });
 
+  /* ── 손가락 ── 닿아 있는 동안에는 「회의」 묶음을 안 바꾼다 */
+  function down(){touching=true;}
+  function up(e){
+    if(e&&e.touches&&e.touches.length)return;
+    touching=false;
+    if(waiting){waiting=false;setTimeout(meets,AFTER_UP);}
+  }
+  listEl.addEventListener('touchstart',down,{passive:true});
+  listEl.addEventListener('mousedown',down);
+  ['touchend','touchcancel','mouseup'].forEach(function(t){window.addEventListener(t,up);});
+
   /* ── 처음과 돌아온 때 ── */
   function start(back){
     var r=rec(),word;
-    putting=going=bye=false;
-    if(job)unpick();
+    putting=going=bye=leaving=touching=waiting=false;sent=null;
+    if(job){job.committing=false;unpick();}
     draw(back);
     if(!S)return;                                      // 들고 있는 것이 없으면 넣은 것도 그대로 둔다 — 빼면 어디에도 안 남는다
     if(r&&r.no===S.no){word=r.q;ready=undo(r);}

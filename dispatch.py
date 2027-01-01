@@ -478,7 +478,7 @@ def until_seen(pc, bg):
 
 def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
                effort=None, skip_perms=False, perm_mode=None, kind=None, issue_id=None, picked=None, ctx_max=None, pc="", tie=None,
-               heir=None, placed=False, allow=None, agent=None, sid=None):
+               heir=None, placed=False, allow=None, agent=None, sid=None, shut=None):
     """세션 발사. (이름, rc, 출력요약). `work` 를 지난다(이슈 #1153) — 몸통은 고른 구동기(`driver.pick`)의 `start`, Claude 면
     `_launch_now`. 구동기를 둘 다 켰으면 `model` 이 구동기를 정한다. 구동기를 못 고르면 `(label, 2, "refused: <사유>")` 다. Claude 밖의 구동기면 페이로드에 `driver` 를 싣고
     모델과 노력을 그 구동기의 목록에 맞춘다(`driver.fit`). 고른 값을 바꿔 띄웠으면 결과가 `Launched` 다 — 세션의 모델·effort 를
@@ -511,6 +511,10 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
     `agent`·`sid`(이슈 #20731)는 `once` 세션의 에이전트 정의와 미리 정한 세션 번호다(`claude_run.build_argv`). Claude 의 정의라 다른 구동기로
     뜰 발사와 다른 PC 로 가는 발사에 주면 거절이다.
 
+    `shut`(이슈 #20792)은 `once` 세션을 `allow` 의 규칙 안에 가두고 그 폴더들만 여는 목록이다(`claude_run.build_argv`). 남의 글을 읽는 세션이
+    쓴다. Claude 의 플래그라 다른 구동기로 뜰 발사에 주면 거절이다 — 다른 구동기로도 뜨는 자리는 `shut_for` 로 준다. 다른 PC 로 가는 발사에는 어느
+    PC 에서나 뜻이 같은 폴더(`prompt_pieces.far_dirs`)만 준다.
+
     **담당 문턱**(이슈 #2294 판 C 3.9) — 이슈는 `issue_id`, 없으면 seq 꼴(`_issue_of`)이다. 팀 이슈이고 담당이 내가
     아니면(사람 발사 표지 안이면 넘겨받는다) 발사 없이 `(label, 2, "refused: <사유>")` 다. 사람 발사가 넘겨받는
     담당은 발사가 성공한 뒤(rc 0)에 쓴다(이월 결함 7) — 실패·거절된 발사는 담당을 바꾸지 않는다."""
@@ -522,7 +526,7 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
             places = _once_places(issue_id)
         for at, there in places:
             res = run_claude(prompt, seq, at, model, True, display, effort, skip_perms, perm_mode, kind, issue_id, picked, pc=there, placed=True,
-                             allow=allow, agent=agent, sid=sid)
+                             allow=allow, agent=agent, sid=sid, shut=shut)
             if not isinstance(res, PutOff) or res.code == "hold":
                 break
         if res is not None:
@@ -548,13 +552,15 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
         if name != driver.CLAUDE:
             if agent:
                 raise driver.Refused(f"에이전트 {agent} 는 Claude 로만 띄운다")
+            if shut is not None:
+                raise driver.Refused("가둔 세션은 Claude 로만 띄운다")
             payload.update(driver=name, **({"heir": list(heir)} if heir else {}))
         else:
             payload.update({"ctx_max": int(ctx_max)} if ctx_max else {}, **({"allow": list(allow)} if allow else {}),
-                           **({"agent": agent, "sid": sid} if agent else {}))
+                           **({"agent": agent, "sid": sid} if agent else {}), **({"shut": list(shut)} if shut is not None else {}))
         own = allow and not prompt_pieces.far_rules(allow)
-        if pc and (own or agent):
-            raise work.Refused(f"{pc} 에는 이 PC 의 {'허용 규칙을' if own else '에이전트를'} 보내지 않는다")
+        if pc and (own or agent or shut is not None and not prompt_pieces.far_dirs(shut)):
+            raise work.Refused(f"{pc} 에는 이 PC 의 {'허용 규칙을' if own else '에이전트를' if agent else '가둘 폴더를'} 보내지 않는다")
         if pc and (name != driver.CLAUDE or once and not placed):
             raise work.Refused(f"{pc} 에는 {'한 번짜리 실행을 보내지 않는다' if once else 'Claude 세션만 띄운다'}")
         if pc:                          # 첨부 절의 `curl` 줄은 놓인 자리가 된다 — 못 놓으면 안 띄운다
@@ -603,6 +609,16 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
     return res
 
 
+def shut_for(model, *dirs):
+    """`run_claude(shut=…)` 에 줄 값 — 그 모델이 Claude 로 뜰 때만 가둔다(이슈 #20882). 다른 구동기는 가둘 길이 없어 하던 대로 뜬다. 어느 구동기인지
+    못 정하면 가두는 쪽이다 — 그 발사는 `run_claude` 가 같은 까닭으로 거절한다."""
+    try:
+        name = driver.pick(model=model or "-")
+    except driver.Refused:
+        name = driver.CLAUDE
+    return list(dirs) if name == driver.CLAUDE else None
+
+
 def instance_env():
     """이름 있는 벌의 세션 env(이슈 #20204 판 3, 설계서 2.3) — 기본 벌(`config.INSTANCE == ""`)이면 None.
 
@@ -619,7 +635,8 @@ CTX_ENV = "ESQ_CTX_BUDGET"      # 세션이 끊을 선(토큰) — claude-home �
 
 
 def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
-                effort=None, skip_perms=False, perm_mode=None, extra_env=None, ctx_max=None, allow=None, agent=None, sid=None):
+                effort=None, skip_perms=False, perm_mode=None, extra_env=None, ctx_max=None, allow=None, agent=None, sid=None,
+                shut=None):
     """`run_claude` 의 몸통 — 세션 발사 디스패치(ssh 또는 로컬 셸 — claude_run.SSH). (이름, rc, 출력요약).
     이름은 `build_argv` 가 돌려준 실제 `claude --name`(display, 비면 wrapper 라벨, 이슈 #1994).
 
@@ -631,7 +648,7 @@ def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
     build_argv 로 그대로 넘긴다(이슈 #45·#197 — 검증은 그쪽 몫). `extra_env` 는 세션 env 를 래퍼의 열 번째
     자리로 싣는다 — `run_claude` 는 주지 않는다. `ctx_max`(%)는 토큰으로 바꿔 그 env 의 `CTX_ENV` 로 싣는다(이슈 #20692). 저장된
     settings 에 남아 이어 띄우기와 `handoff-relay` 의 다음 세대도 같은 선을 쓴다. once 는 한 턴이라 싣지 않는다. `allow` 는 거꾸로
-    once 에만 싣는 허용 규칙이고(이슈 #20743) `agent`·`sid` 도 once 에만 간다(이슈 #20731).
+    once 에만 싣는 허용 규칙이고(이슈 #20743) `agent`·`sid`(이슈 #20731)와 `shut`(이슈 #20792)도 once 에만 간다.
 
     이름 있는 벌의 bg 발사는 `instance_env()` 를 `extra_env` 에 합친다(이슈 #20204 판 3 — 호출자가 준 값이 이긴다).
     페이로드가 아니라 여기서 합쳐 일 기록에 env 가 남지 않는다. once(콘솔 env 를 그대로 물려받는다)와 이어 띄우기
@@ -644,7 +661,7 @@ def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
     argv, name = claude_run.build_argv(prompt, seq, cwd, model=model, once=once,
                                        display=display, effort=effort,
                                        skip_perms=skip_perms,
-                                       perm_mode=perm_mode, extra_env=extra_env, allow=allow, agent=agent, sid=sid)
+                                       perm_mode=perm_mode, extra_env=extra_env, allow=allow, agent=agent, sid=sid, shut=shut)
     p = subprocess.run(argv, capture_output=True, text=True, timeout=20)
     out = (p.stdout or p.stderr)[:200]
     # 회의록·메모 발사는 반환값을 안 본다(302 설계) — rc 실패가 여기 말고는
@@ -1164,6 +1181,8 @@ def _h_launch(p):
     kw = dict(p, prompt=_fill(p["prompt"]))
     if p.get("allow"):
         kw["allow"] = _fill_rules(p["allow"])
+    if p.get("shut"):
+        kw["shut"] = [_fill(d) for d in p["shut"]]
     kw.pop("driver", None)
     label, rc, out, id8 = d.start(**kw)
     if d.NAME != driver.CLAUDE:

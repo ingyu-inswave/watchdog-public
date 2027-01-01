@@ -156,6 +156,14 @@ EdgeSquare `bin/nightly-full` 은 무거운 레인 동안 옛 락을 SH, `merge-
   찍고 재시작·확인을 다시 탄 뒤에야 표를 씁니다(표식은 그때 걷힙니다). 화면에 「배포 기록 없음」이 뜨면 다음 배포부터 보이고,
   「배포 표를 못 쟀다」는 표는 있는데 그 sha 를 저장소에서 못 찾았거나 git 이 실패한 것입니다(다음 갱신에 다시 잽니다).
 
+### 터미널 셸은 배포에 안 끊긴다(이슈 #20898)
+
+PC 에 붙기의 셸은 콘솔이 아니라 셸마다 하나인 임시 유닛 `watchdog-term-<번호>`(`systemd-run --user --collect`, `KillMode=process`)이 쥡니다.
+그래서 배포가 콘솔을 다시 띄워도 셸과 거기서 돌던 명령은 남고, 창은 끊겼다가 저절로 다시 붙습니다. 지킴이(`termhold.py`)는 옛 코드로 계속 돌며,
+콘솔은 지킴이가 모르는 글을 흘려 넘기는 것을 전제로 말합니다. 산 유닛은 `systemctl --user list-units 'watchdog-term-*'` 로 보고,
+`bin/uninstall` 이 마지막에 멈춥니다. 그 셸 안에서 `bin/uninstall` 을 `--yes` 없이 치면 거절합니다 — 콘솔을 멈추는 순간 창이 끊겨 데이터 물음에 답할 수 없습니다.
+관제소를 다른 PC 로 옮기면(`bin/console-move`) 콘솔을 멈춘 뒤 이 PC 의 셸도 모두 닫습니다 — 새 자리의 관제소는 여기 셸을 못 닫습니다. 유닛 템플릿은 없어 `bin/units` 가 깔 것도 없습니다. 사용자 systemd 가 없는 자리(컨테이너)에서는 지킴이를 떼어 띄웁니다.
+
 ### 저절로 되돌리기(이슈 #20121)
 
 파일을 옮기기 직전에 스크립트가 배포 자리와 개인 사본 자리를 옆에 복사합니다(`<배포 자리>.prev`, `<배포 자리>-personal.prev`).
@@ -939,6 +947,10 @@ same-origin` 을 그대로 붙입니다. 2026-12-06 headless Chrome 으로 한 �
 
 종료 코드는 0 모두 통과, 1 하나라도 실패, 2 준비 실패(docker·이미지가 없는 경우 포함)입니다.
 
+**터미널(이슈 #20898)은 팀 서버도 배포해야 합니다.** 콘솔만 배포해도 도메인 길의 터미널 요청은 지나갑니다. 다만 옛 서버는 초에 여러 번 오는
+`/term/up/`·`/term/down/` 을 서버 로그와 `relay.log` 에 줄마다 적습니다. 새 서버는 잘 간 것을 안 적고 거절만 남깁니다. 잠근 글은 서버가 풀 수
+없으며, 언제 얼마나 어느 PC 에 붙었는지는 서버가 압니다(「PC 에 붙기」의 한계는 [`console-screens.md`](console-screens.md) 「터미널」 절).
+
 #### 사내 주소(이슈 #20219)
 
 같은 팀 서버를 회사 망 IP 로 엽니다. 로그인은 GitHub 가 아니라 내 관제소가 연결 토큰으로 받아 오는 60초 일회용 코드입니다
@@ -1664,11 +1676,14 @@ systemctl --user daemon-reload
 <관제소>/plugins/call/bin/call-install --from <폴더>  # 모델은 그 폴더 아래에서 찾아 베낀다(여러 번 줄 수 있다)
 ```
 
-- 모델 파일은 합해 약 1.3GB(1,324,236,334바이트)입니다. 먼저 깔아 둔 관제소는 이 명령을 한 번 더 불러야 다시 듣는 모델(SenseVoice)과 소음 거르개를 받습니다. 안 받아도 통화는 되고, 앞의 모델 하나로만 듣습니다. `--from` 은 모델만 이름, 크기, sha256 으로 찾아 베끼고, pip 꾸러미는 그래도 내려받습니다.
+- 모델 파일은 합해 약 2.9GB 입니다. 통화 엔진이 1.3GB(1,324,236,334바이트), 맡기는 말을 다시 듣는 모델(Whisper large-v3-turbo)이 1.6GB(1,621,665,983바이트)입니다.
+- **다시 듣기가 없던 판으로 깔아 둔 관제소**는 그대로 통화가 됩니다. 맡기는 말이 빠른 글로 갈 뿐입니다. 이 명령을 한 번 더 부르면 다시 듣기만 더하고, 더하는 동안에도 통화 단추는 서 있습니다.
+  다시 듣기를 받다가 져도 통화는 되고, 다시 부르면 남은 것만 받습니다.
+- 더 먼저 깔아 둔 관제소는 이 명령을 한 번 더 불러야 다시 듣는 모델(SenseVoice)과 소음 거르개를 받습니다. 안 받아도 통화는 되고, 앞의 모델 하나로만 듣습니다. `--from` 은 모델만 이름, 크기, sha256 으로 찾아 베끼고, pip 꾸러미는 그래도 내려받습니다.
   라이브러리는 박아 둔 판의 미리 지은 휠만 받습니다.
-- 깔리는 자리는 `~/.watchdog/call-venv` 와 `~/.watchdog/call-models` 입니다(`WATCHDOG_HOME` 을 따릅니다). 이 PC 의 venv 는 388MB 였습니다.
-- 다시 불러도 맞는 파일은 받지 않습니다. 맨 끝에 `call-models/READY` 를 씁니다. 판이 바뀌면 `READY` 를 지우고 다시 깝니다.
-- 끝에 모델 라이선스 다섯(Nemotron OpenMDW 1.1, SenseVoice FunASR 1.1, GTCRN MIT, Supertonic 3 Open RAIL-M, Silero MIT)이 찍힙니다.
+- 깔리는 자리는 `~/.watchdog/call-venv` 와 `~/.watchdog/call-models` 입니다(`WATCHDOG_HOME` 을 따릅니다). 이 PC 의 venv 는 494MB 였습니다.
+- 다시 불러도 맞는 파일은 받지 않습니다. 엔진을 다 깔면 `call-models/READY` 를, 다시 듣기까지 다 깔면 `call-venv/again-ready` 를 씁니다. 판이 바뀌면 그 표식을 지우고 다시 깝니다.
+- 끝에 모델 라이선스 여섯(Nemotron OpenMDW 1.1, SenseVoice FunASR 1.1, GTCRN MIT, Supertonic 3 Open RAIL-M, Silero MIT, Whisper MIT)이 찍힙니다.
 
 **켜졌는지**는 대화 면에 통화 단추가 서는 것으로 압니다(venv 의 python 이 실행 가능하고 `READY` 가 있어야 합니다). 사이트 설정에 `[plugins] enabled` 를
 적어 두었다면 거기에 `"call"` 을 더합니다.
@@ -1677,7 +1692,11 @@ systemctl --user daemon-reload
 스스로 끝납니다. `CPUWeight=1000`, `MemoryMax=4G` 이고 소켓은 `$XDG_RUNTIME_DIR/watchdog-call.sock`(0600)입니다. GPU 는 쓰지 않습니다.
 배포로 엔진 코드가 바뀌어도 이미 도는 엔진은 끝날 때까지 옛 코드일 것이니, 바로 바꾸려면 `systemctl --user stop watchdog-call` 을 칩니다.
 
-**지우기.** 유닛을 멈춘 뒤 두 폴더를 지우면 화면의 단추가 사라집니다. 끄기만 하려면 `enabled` 에서 `"call"` 을 뺍니다.
+**맡기는 말 다시 듣기.** 통화를 걸면 유닛 `watchdog-call-again` 이 따로 떠 모델을 올리고, 맡기는 말의 소리만 정확히 다시 옮깁니다. `CPUWeight=300`, `MemoryMax=4G`, 소켓은
+`$XDG_RUNTIME_DIR/watchdog-call-again.sock` 이고 통화가 끝나고 300초 뒤에 스스로 끝납니다. 이 유닛이 죽거나 늦어도 통화는 이어지고 그 말은 빠른 글로 갑니다.
+소리는 통화 엔진이 통화 동안만 메모리에 쥐고(말마다 60초까지, 최근 여덟 말), 어디에도 쓰지 않습니다. 메모리는 쉴 때 1.9GB 를 씁니다.
+
+**지우기.** 두 유닛을 멈춘 뒤 두 폴더를 지우면 화면의 단추가 사라집니다. 끄기만 하려면 `enabled` 에서 `"call"` 을 뺍니다.
 
 도메인 주소로 쓸 때 팀 서버가 이 판 앞의 것이면 통화 중 초당 5줄쯤 조각마다 로그가 남습니다.
 

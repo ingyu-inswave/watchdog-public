@@ -713,6 +713,8 @@ def _own_ask(conn, iid, mid):
         return ask
     if row is not None and row["issue_id"] == iid and _theirs(conn, row):
         raise Refused(409, f"동료가 쓴 답이다({mid}) — 이 관제소에서 보낸 말에만 처리를 남긴다")
+    if row is not None and row["issue_id"] == iid and _needs_none(conn, row):
+        raise Refused(409, f"처리를 안 남겨도 되는 답이다({mid}) — 보기만 골랐거나 사람이 쓴 답이 아니라 결정 기록으로 충분하다. 그대로 이어 가라")
     if not got:
         raise Refused(404, f"#{iid} 에는 처리를 남길 사람 말이 없다")
     have = {m["mid"] for m in marks(conn, iid)}
@@ -726,6 +728,12 @@ def _theirs(conn, row):
     import decisions
     login = (row["answered_login"] or "").strip().casefold()
     return row["answered_by"] == decisions.TYPED_BY and login not in ("", decisions.mine_login(conn).strip().casefold())
+
+
+def _needs_none(conn, row):
+    """답했지만 사람이 적은 글이 없는 결정인가 — 「받은 말의 번호가 아니다」로 거절하면 세션이 맞는 번호를 찾아 헤맨다."""
+    import decisions
+    return row["state"] == "answered" and (row["answered_by"] != decisions.TYPED_BY or not _answer_text(row, decisions.mine_login(conn)))
 
 
 def _by_addr(conn, addr):

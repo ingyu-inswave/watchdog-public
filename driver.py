@@ -18,9 +18,10 @@
   온다 — 다른 구동기는 `once` 의 도구 요청을 스스로 승인해야 한다(물을 사람이 없다).
   `agent` 와 `sid`(한 번짜리의 에이전트 정의와 미리 정한 세션 번호, 이슈 #20731)도 Claude 에만 온다.
   `heir`(`(옛 세션 id, 브랜치, 커밋, 인계문)`, 이슈 #20643)는 이어달리기일 때만, Claude 밖의 구동기에만 온다. 새 세션은 그 커밋에 선 그
-  이름의 브랜치에서 `HANDOFF.md` 를 갖고 시작한다. 모델, effort, 권한, 폴더는 옛 세션의 것이고 함께 온 값은 안 쓴다. 네 값은 상자가 보낸
-  글이다 — 구동기가 옛 세션의 것인지 스스로 확인하고, 아니면 띄우지 않는다. 지면 옛 세션에는 아무 일도 없다. 같은 옛 세션을 이어받은
-  세션이 살아 있으면 커밋이 달라도 둘째를 띄우지 않고 그 `id8` 을 준다 — 답을 못 들은 옛 세션이 더 커밋하고 다시 부른다.
+  이름의 브랜치에서 `HANDOFF.md` 와, 옛 세션이 그 이슈(`seq` 의 번호)와 그 브랜치로 찍은 증거를 갖고 시작한다. 모델, effort, 권한, 폴더는 옛
+  세션의 것이고 함께 온 값은 안 쓴다. 네 값은 상자가 보낸 글이다 — 구동기가 옛 세션의 것인지 스스로 확인하고, 아니면 띄우지 않는다. 지면 옛
+  세션에는 아무 일도 없다. 같은 옛 세션을 이어받은 세션이 살아 있으면 커밋이 달라도 둘째를 띄우지 않고 그 `id8` 을 준다 — 답을 못 들은 옛
+  세션이 더 커밋하고 다시 부른다.
   `once=True` 는 한 턴을 돌고 끝나는 발사라 `id8` 이 빈 글이다. 그 밖에 `rc` 0 이면 `id8` 을 반드시 준다.
 - `send(sock, text, *, timeout)` — 못 넣으면 `DriverError`. 글이 떠났는데 들어갔는지 모르면 `Unsure` 다. 위 약속의 예외다: 멎은
   세션이 풀리면 그 글이 나중에 들어간다. 그래서 핵심은 `Unsure` 를 받으면 저절로 다시 보내지 않고, 사람에게 모른다고 말한다.
@@ -191,12 +192,12 @@ class ClaudeDriver:
     FEATURES = frozenset({"swap_model", "rename", "attach"})
 
     def start(self, prompt, seq, *, cwd="~", model=None, once=False, display="", effort=None, skip_perms=False,
-              perm_mode=None, ctx_max=None, allow=None, agent=None, sid=None):
+              perm_mode=None, ctx_max=None, allow=None, agent=None, sid=None, shut=None):
         import dispatch
         label, rc, out = dispatch._launch_now(prompt=prompt, seq=seq, cwd=cwd, model=model, once=once, display=display,
                                               effort=effort, skip_perms=skip_perms, perm_mode=perm_mode,
                                               **({"ctx_max": ctx_max} if ctx_max else {}), **({"allow": allow} if allow else {}),
-                                              **({"agent": agent, "sid": sid} if agent else {}))
+                                              **({"agent": agent, "sid": sid} if agent else {}), **({"shut": shut} if shut is not None else {}))
         return Started(label, rc, out, claude_run.parse_bg_id(out))
 
     def send(self, sock, text, *, timeout=None):

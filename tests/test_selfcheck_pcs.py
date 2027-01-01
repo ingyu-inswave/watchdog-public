@@ -76,7 +76,7 @@ def test_busy_rings_info_after_two_rounds_with_numbers(monkeypatch):
         _write([_pc("pc-a", sample=hot, codes=("busy",))], NOW + t)
         _run(monkeypatch, NOW + t)
     assert [(n["title"], n["prio"]) for n in sent] == [("이상 · PC pc-a 과부하", 3)]
-    assert sent[0]["body"] == "pc-a 15분 부하 2.10/코어 · 메모리 기다림 3% · 쓸 수 있는 메모리 41%\n→ 인프라"
+    assert sent[0]["body"] == "15분 부하가 코어의 2.1배 · 메모리 59% 씀\n→ 인프라"
 
 
 def test_sometimes_pc_never_rings_up(monkeypatch):

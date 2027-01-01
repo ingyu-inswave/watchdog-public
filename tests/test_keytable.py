@@ -131,11 +131,12 @@ def test_new_and_changed_rows():
     assert {r.grp for r in keytable.ROWS} <= set(keytable.GROUPS)
     # 새·바뀜이 아닌 줄은 since 가 없다 — 30일 「새」 표시가 옛 키에 붙지 않게
     assert {r.keys for r in keytable.all_rows() if r.since} == {
+        *(("Ctrl", "Shift", x) for x in "KCV"),          # 터미널 창(이슈 #20898)
         ("←", "→", "↑", "↓"), ("j", "k"), ("Backspace",), ("0",), ("[", "]"), ("/",),   # 이슈 둘레(이슈 #20806)
-        (";",), ("Home", "End"), ("↑",), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9"), ("s",),
+        (";",), ("Home", "End"), ("↑",), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9"), ("s",), ("e",),      # e 는 사진 견주기(이슈 #20792)
         ("p",), ("v",), ("c", "m"), ("←", "→"), ("Enter",), ("a",), ("i",), ("l",),
         ("o",), ("1", "–", "4"), ("1", "–", "5"), ("g", "9"), ("g", "r"), ("Ctrl", "Z"), ("h", "l"), ("클릭",), ("-",), ("=",),
-        ("←",), ("Esc", "←"), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter"), ("Ctrl", "Shift", "Enter"), ("y",), ("↑", "↓"), ("Alt", "G"), ("Alt", "Shift", "C"), ("Alt", "M"), ("Alt", "Enter"), ("Shift", "N"), ("Alt", "-"), ("Alt", "="), ("Shift", "↑", "↓"), ("Alt", "V"), ("Alt", "Shift", "V"), ("Alt", "0"), ("Tab",)} | set(_DESK_KEYS) | _PAN_20292  # Alt G — 검색 창 거르기(#20278), y·↑ ↓ — 따로 열기, 첫 행과 보기 칩·탭 줄 오가기(#20485), Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152), Ctrl Shift Enter — 팀원 마킹 담고 더 찍기(#20442), Shift N — 새 대화(#20544), Alt -·Alt = — 대화 줄 간격(#20662), Shift ↑ ↓ — 「아이디어」 이어 고르기(#20744), Alt V — 음성 메시지(#20347), Alt Shift V — 음성 대화(#20349), Alt Enter — 통화의 지금 보내기(#20871), Alt 0 — 조수 고르기(#20799), Tab — 막힌 이슈 줄의 단추(#20795)
+        ("←",), ("Esc", "←"), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter"), ("Ctrl", "Shift", "Enter"), ("y",), ("↑", "↓"), ("Alt", "G"), ("Alt", "Shift", "C"), ("Alt", "M"), ("Alt", "Enter"), ("Alt", "X"), ("Alt", "U"), ("Shift", "N"), ("Shift", "C"), ("Alt", "-"), ("Alt", "="), ("Shift", "↑", "↓"), ("Alt", "V"), ("Alt", "Shift", "V"), ("Alt", "0"), ("Tab",)} | set(_DESK_KEYS) | _PAN_20292  # Alt G — 검색 창 거르기(#20278), y·↑ ↓ — 따로 열기, 첫 행과 보기 칩·탭 줄 오가기(#20485), Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152), Ctrl Shift Enter — 팀원 마킹 담고 더 찍기(#20442), Shift N — 새 대화(#20544), Shift C — 아이디어 통화(#20896), Alt -·Alt = — 대화 줄 간격(#20662), Shift ↑ ↓ — 「아이디어」 이어 고르기(#20744), Alt V — 음성 메시지(#20347), Alt Shift V — 음성 대화(#20349), Alt Enter — 통화의 지금 보내기(#20871), Alt 0 — 조수 고르기(#20799), Tab — 막힌 이슈 줄의 단추(#20795)
     assert (by[("g", "9")].when, by[("g", "9")].since) == ('[data-sec=""]', "2026-12-11")
     assert (by[("s",)].when, by[("s",)].since, by[("s",)].chg) == ("bar", "2026-12-09", "")
     # 대화 면 키(이슈 #20252 판 4) — 목록 행 → 는 대화로 바뀌었다, t 는 고정, ← 는 목록으로
@@ -235,10 +236,17 @@ def test_perf_rows_live_on_perf_tab_only():
 
 def test_pc_rows_live_on_pc_tab_only():
     """현황 PC 탭 키 둘(이슈 #20228 판 2, K6) — 그 화면(`[data-pcs]`)에서만 서고, 대화 면의 `o`(도구 보기)는 그대로 남는다."""
-    pc = [r for r in keytable.ROWS if r.where == "현황 › PC"]
+    *pc, t = [r for r in keytable.ROWS if r.where == "현황 › PC"]
+    assert (t.keys, t.when, t.by) == (("t",), "[data-pcs] [data-t]", ("web/termopen.js",))          # PC 에 붙기가 켜져 있을 때만(이슈 #20898)
     assert [r.keys for r in pc] == [("o",), ("1", "–", "4")]
     assert {r.when for r in pc} == {"[data-pcs]"} and {r.grp for r in pc} == {"화면 꼴"} and {r.since for r in pc} == {"2026-12-11"}
     assert {".sc.talk", "[data-pcs]"} <= {r.when for r in keytable.ROWS if r.keys == ("o",)}
+
+
+def test_term_window_rows():
+    """터미널 창에서 관제소가 받는 글쇠는 셋뿐이다(이슈 #20898 판단 9)."""
+    rows = [r for r in keytable.ROWS if r.by == ("web/term.js",)]
+    assert [r.keys for r in rows] == [("Ctrl", "Shift", x) for x in "KCV"] and {r.when for r in rows} == {"#term[data-cfg]"}
 
 
 def test_settings_pc_rows_live_on_the_settings_card_only():

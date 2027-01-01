@@ -908,12 +908,32 @@ def _result_images(b):
     return sum(1 for x in c if isinstance(x, dict) and x.get("type") == "image") if isinstance(c, list) else 0
 
 
-def strip_peer(text):
-    """다른 세션 글을 두른 머리 줄과 꼬리 문단을 떼고 strip 한다. 두르지 않은 글은 strip 만."""
+_OPEN_RE = re.compile(r"<(cross-session-message|agent-message)\b([^>]*)>")
+_FROM_RE = re.compile(r'\bfrom="([^"]*)"')
+
+
+def _unwrap(s, origin):
+    """CLI 가 두른 태그의 속 글, 두른 것이 아니면 None. 태그의 `from` 이 그 행 `origin.from` 과 같을 때만 벗긴다 — 본문이 그 태그로 시작하는 글은
+    남긴다. 닫는 태그는 마지막 것이라 본문 속의 같은 글자도 남는다(실측 169건 모두 `origin.body` 와 같다, 2027-01-01)."""
+    m = _OPEN_RE.match(s)
+    sent = str((origin or {}).get("from") or "") if isinstance(origin, dict) else ""
+    who = _FROM_RE.search(m[2]) if m else None
+    if not who or not sent or sent == "unknown" or html.unescape(who[1]) != sent:
+        return None
+    i = s.rfind(f"</{m[1]}>")
+    return (s[m.end():] if i < m.end() else s[m.end():i]).strip()
+
+
+def strip_peer(text, origin=None):
+    """다른 세션 글을 두른 머리 줄과 꼬리 문단을 떼고 strip 한다. 두르지 않은 글은 strip 만. 그 행의 `origin` 을 주면 CLI 가 두른 태그도
+    벗긴다(이슈 #20899)."""
     s = text if isinstance(text, str) else ""
     s = s.strip()
     if s.startswith(PEER_HEAD):
-        s = s[len(PEER_HEAD):]
+        s = s[len(PEER_HEAD):].lstrip()
+    inner = _unwrap(s, origin)
+    if inner is not None:
+        return inner
     i = s.rfind(PEER_TAIL)
     if i >= 0 and (i == 0 or s[i - 1] == "\n"):
         s = s[:i]
@@ -1007,7 +1027,7 @@ def turns(rows):
             kind = _kind_of(a)
             if kind in ("human", "peer"):
                 who = kind
-                text = (strip_peer(a["prompt"]) if kind == "peer" else a["prompt"].strip())
+                text = (strip_peer(a["prompt"], a.get("origin")) if kind == "peer" else a["prompt"].strip())
                 if text:
                     live(ts)["entries"].append({"t": "other", "who": who, "text": text, "ts": ts, "uuid": uid,
                                                 "origin": dict(a.get("origin") or {})})
@@ -1041,7 +1061,7 @@ def turns(rows):
                     e.update(who="human", origin=dict(origin))
             elif kind == "peer":
                 e = {"t": "other", "who": "handback" if origin.get("handback") else "peer",
-                     "text": strip_peer(text), "ts": ts, "uuid": uid, "origin": dict(origin)}
+                     "text": strip_peer(text, origin), "ts": ts, "uuid": uid, "origin": dict(origin)}
             elif not kind and not r.get("isMeta"):
                 e = {"t": "prompt", "text": text, "ts": ts, "uuid": uid}
             else:

@@ -420,13 +420,26 @@ DEC_TAG_PREFIX = "wd.dec."
 DEFAULT_PLACE = {"watch_fail": "/infra/check", "batch": "/batch"}
 
 
-def note_url(kind, url, nid, issue_id):
-    """웹 푸시 note 의 주소 → `(채운 주소, url_auto)`. 차례: 부른 쪽이 준 `url` 그대로 → 이슈 화면(`url_auto` True) →
+def _answer_mid(conn, issue_id):
+    """「내 글에 온 답」이 가리킬 마지막 내 글의 번호(이슈 #20883) — 못 읽으면 "" 이고 주소는 앞의 것 그대로다."""
+    try:
+        import talkpair
+        return talkpair.last_mid(conn, issue_id)
+    except Exception as e:  # noqa: BLE001 — 주소 조각 하나 때문에 알림이 끊기면 안 된다
+        print(f"[notify] 답한 글을 못 찾았다(이슈 주소로 보낸다): {e}", file=sys.stderr)
+        return ""
+
+
+def note_url(kind, url, nid, issue_id, *, answered=""):
+    """웹 푸시 note 의 주소 → `(채운 주소, url_auto)`. 차례: 내 글에 온 답(`answered` 가 그 글 번호, 이슈 #20883)이면 대화에서 그 글의 답
+    `#a-<번호>` → 부른 쪽이 준 `url` 그대로 → 이슈 화면(`url_auto` True) →
     종류별 기본 화면(`DEFAULT_PLACE`) → 알림함 그 행(`#n<행 id>`, 적재 실패로 행이 없으면 알림함 첫 화면).
     원장 행의 주소 칸은 호출부가 준 값 그대로 두고 note 만 채운다(이슈 #2406·#20415)."""
+    base = config.OPS_SVC_BASE.rstrip("/")
+    if answered:                   # `url` 이 있으면 일반 대화의 `/talk/<번호>` 다(`_chat_url`)
+        return f"{url or f'{base}/issues/{issue_id}/talk'}#a-{answered}", False
     if url:
         return url, False
-    base = config.OPS_SVC_BASE.rstrip("/")
     if issue_id:
         return f"{base}/issues/{issue_id}", True
     if kind in DEFAULT_PLACE:
@@ -697,8 +710,9 @@ def _backoff(conn, kind, title, prio, at, issue_id=None):
 # 호출부가 스스로 판단해 접는 사유 — `seen` 은 그 이슈 대화 면을 보는 중이라 결정 카드가 화면에 이미 열린 새 결정이다
 # (이슈 #20173, `batch.push_new_decision`). 사람이 고른 게이트처럼 거두기·폰 상태 카드(`retract.SYSTEM_GATES`)에 넣지 않는다 —
 # 떠나면 미룬 알림이 따로 나간다.
+# brief — 과부하가 오래가지 않아 안 울린 것(설정 `pc.overload_ring`, 이슈 #20886).
 # tool — 바깥 도구 알림을 알림함에만(설정 `tool.notify`, 이슈 #20434). many — 「시킨 말과 다르게」가 그 이슈에서 하루 상한을 넘었다(`said.RING_MAX`, 이슈 #20836)
-SUPPRESS_REASONS = ("superseded", "seen", "tool", "many")
+SUPPRESS_REASONS = ("superseded", "seen", "tool", "many", "brief")
 
 # 보내지 않았어도 「알렸다」(True)로 치는 사유 — 같은 이슈·같은 제목 알림이 이미 닿아 사람이 보러 온다.
 # False 면 `pushed` 일 때만 알림 시각을 찍는 호출부(결정 깨우기)가 tick 마다 다시 보낸다.
@@ -1198,7 +1212,7 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     refs = _refs_text(refs)
     gate, nid, mode = "", None, ""
     explicit, reply = "", False
-    issue_title = ""
+    issue_title, bare, answered = "", not url, ""
     ln = lane      # 원장을 읽으면 아래에서 답 판정까지 얹어 정하고, 못 읽었을 때만 끝에서 대체 계산한다(두 번 계산 안 함)
     try:
         own = conn is None
@@ -1236,6 +1250,8 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 _update_row(c, nid, "UPDATE notification SET gate=? WHERE id=?", (gate,), "게이트 사유 기록")
             if not gate and _watch_rang(c, kind, issue_id, at):
                 mode = "quiet"
+            if not gate and reply and bare:
+                answered = _answer_mid(c, issue_id)
             if not gate:            # 꼴 손질이 쓸 이슈 제목 — 못 읽으면 빈 값(`#N` 만)
                 issue_title = head[0] if head else _issue_title(c, issue_id or _first_ref(title))
         finally:
@@ -1249,7 +1265,7 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     if gate:
         return False, gate
     # 주소 없이 낸 알림을 누르면 첫 화면이 열렸다(이슈 #2406) — 원장 행의 주소는 호출부가 준 값 그대로다
-    url, url_auto = note_url(kind, url, nid, issue_id)
+    url, url_auto = note_url(kind, url, nid, issue_id, answered=answered)
     note = {"kind": kind, "title": title, "body": body, "url": url,
             "prio": _deliver_prio(explicit if mode != "quiet" else "", prio), "tags": list(tags or []),
             "cls": phone_class(kind, prio, explicit=explicit, reply=reply), "lane": ln, "mode": mode}

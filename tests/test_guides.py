@@ -1,6 +1,6 @@
 """관제소 안내서 그물(이슈 #1621 — #1611 설계 5.2절). 규칙의 정본은 `docs/guide-authoring.md` 이고, 진 시험마다 그 절을 가리킨다.
 
-안내서는 `docs/index.toml` 의 `guide` 묶음 여섯 편이다. 갈래는 여덟이다.
+안내서는 `docs/index.toml` 의 `guide` 묶음 일곱 편이다. 갈래는 아홉이다.
 
 ① 화면 이름 — `<code class="ui">` 글자(`data-example` 표시가 없는 것)가 제품 코드의 문자열에 있다.
 ② 명령 — `<code>` 의 첫 낱말이 `bin/` 의 실행 파일이거나 `watchdog <하위 명령>`·`bin/<이름>` 꼴이면 그 명령이 있고, 함께 적은
@@ -15,6 +15,8 @@
    머신에 있으면 사본과 같은지도 본다.
 ⑧ 공통 셸과 캡처(이슈 #1622) — 안내서 파일에는 `<style>`·시리즈 띠·박힌 그림이 없고 서빙할 때 들어온다. 안내서가 가리키는
    캡처가 모두 있고 적힌 크기가 파일과 같으며, `docs/guide-img/` 에 아무도 안 가리키는 파일이 없다.
+⑨ 긴 화면 글(이슈 #20905) — `<code class="ui">` 는 한 줄로 서므로, 폰 폭을 넘길 만큼 긴 글에는 줄을 접는 `data-long` 이 있고
+   짧은 이름에는 없다. 표는 모두 가로로 미는 상자 `.tbl` 안에 있다.
 
 안내서가 없는 트리(팀 발행본은 이슈 조정자 안내를 뺀다)에서는 그 편을 건너뛰고, 작업 체크아웃에서 없으면 빨강이다.
 제품 글자 대조는 관제소 저장소 안의 코드만 읽는다 — 개인 플러그인을 켰든 껐든 같은 답이다."""
@@ -144,6 +146,66 @@ def test_missing_names_reads_marks_and_entities():
             '<code class="ui" data-example>큐 784</code> <code class="ui">A &amp; <b>B</b></code>')
     assert missing_names(text, "있는 이름\nA & B") == ["없는 이름"]
     assert ui_names(text, examples=True) == ["큐 784"]
+
+
+# ── ⑨ 긴 화면 글 ──────────────────────────────────────────────────────────
+
+# 폭 360 폰에서 번호 단계 안의 칸은 286px 이고 `code.ui` 의 안쪽 여백과 테두리가 14px 이다. 글자 크기 14.4px 로 나누면 한글 18자다.
+LONG_UI = 18
+
+
+def ui_width(text):
+    """한글 한 자를 1 로 친 어림 폭. 글꼴이 기기마다 달라 영문과 숫자, 기호는 0.6, 빈칸은 0.3 으로 넉넉히 친다."""
+    return sum(1 if ord(c) >= 0x1100 else 0.3 if c == " " else 0.6 for c in text)
+
+
+def long_ui_errors(text):
+    out = []
+    for m in _UI.finditer(text):
+        name, marked = _text(m.group(2)), "data-long" in m.group(1)
+        if (ui_width(name) > LONG_UI) != marked:
+            out.append(f"{'짧은 이름에 data-long 이 있다' if marked else 'data-long 이 없다'}: {name}")
+    return out
+
+
+@pytest.mark.parametrize("name", GUIDES)
+def test_long_ui_text_folds(name):
+    errs = long_ui_errors(_read(name))
+    assert errs == [], (f"{name}: {errs} — 한 줄로 선 긴 글은 폰에서 쪽을 옆으로 민다. 긴 글에만 data-long 을 단다"
+                        f"({RULES} 「표기」)")
+
+
+def test_long_ui_errors_goes_red_on_each_kind():
+    long = "한눈 알림에 PC 를 보이는 폰이 없어 지금은 넘을 때마다 울린다"
+    assert long_ui_errors(f'<code class="ui">{long}</code>') == [f"data-long 이 없다: {long}"]
+    assert long_ui_errors(f'<code class="ui" data-example data-long>{long}</code> <code class="ui">저장</code>') == []
+    assert long_ui_errors('<code class="ui" data-long>저장</code>') == ["짧은 이름에 data-long 이 있다: 저장"]
+
+
+def test_long_ui_mark_is_what_the_stylesheet_folds():
+    """표시만 있고 꾸밈이 없으면 그대로 넘친다 — 보통 이름은 한 덩이, 표시한 글만 폰 폭에서 접힌다."""
+    with open(os.path.join(DOCS, docs_page.GUIDE_CSS_NAME), encoding="utf-8") as f:
+        css = f.read()
+    assert re.search(r"code\.ui\{[^}]*white-space:nowrap", css)
+    assert re.search(r"@media \(max-width:640px\)\{code\.ui\[data-long\]\{white-space:normal\}\}", css)
+
+
+_TABLE = re.compile(r'(<div class="tbl">\s*)?<table\b')
+
+
+def bare_tables(text):
+    """가로로 미는 상자 없이 선 표의 줄 번호."""
+    return [text[:m.start()].count("\n") + 1 for m in _TABLE.finditer(text) if not m.group(1)]
+
+
+@pytest.mark.parametrize("name", GUIDES)
+def test_tables_scroll_in_their_own_box(name):
+    assert bare_tables(_read(name)) == [], (f"{name}: 표를 <div class=\"tbl\"> 로 감싼다 — 맨 표는 폰에서 쪽을 옆으로 민다"
+                                            f"({RULES} 「절의 꼴」)")
+
+
+def test_bare_tables_goes_red():
+    assert bare_tables('<div class="tbl"><table class="paths"></table></div>\n<table><tr></tr></table>') == [2]
 
 
 # ── ② 명령 ────────────────────────────────────────────────────────────────

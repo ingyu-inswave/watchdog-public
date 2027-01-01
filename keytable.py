@@ -42,6 +42,7 @@ _DESK_BY = ("web/desk.js",)
 # 글쇠가 아닌 이름 — 상자 없이 흐린 글로 그린다(`–` 사이, `글자` 아무 글자, `클릭` 마우스).
 SPECIAL = ("–", "글자", "클릭")
 
+_IDEA = "#ic [data-cp-dock]:not([hidden])"      # 아이디어 통화의 통화 줄이 선 동안
 _FILTER = "[data-wd-filter], #codef, [data-wd-find]"
 _CODE = ".code > .l"
 _SPACE = ".rows .row details:not(.rowmenu), .tilegrid details"
@@ -50,14 +51,17 @@ _GB, _GB_BY = "#gb-root", ("plugins/gitbench/web/gitbench.js",)
 _DBB, _DBB_BY = "#dbb", ("plugins/dbbench/web/dbbench.js",)
 _LIVE = "#livebody[data-lvstream]"
 _PCS = ("web/pcs.js",)
+_TOPEN, _TERM = ("web/termopen.js",), ("web/term.js",)          # 현황과 검색 창에서 여는 길, 터미널 창(이슈 #20898)
 _SKY, _SKY_AT = ("web/skyline.js",), "#sky-root"
 _AR, _AR_AT = ("web/around.js",), "#ar-root"
 _RV, _RV_AT = ("web/river.js",), "#rv-root"
 _MP, _MP_AT = ("web/map.js",), "#mp-root"
 _RP_BY = ("web/repopanel.js",)
 _THOUGHTS, _THOUGHTS_BY = "[data-th-list]", ("plugins/meetings/web/thoughts.js",)
+_MAKE, _MAKE_BY = "#im", ("plugins/meetings/web/make.js",)     # 아이디어 여럿을 살펴보고 이슈로 만드는 화면(이슈 #20897)
 _MTLIST, _MTLIST_BY = "[data-jp-bar]", ("plugins/meetings/web/join.js",)     # 회의록 목록의 고른 것 줄(둘 이상일 때만 선다)
 _MTPICK, _MTPICK_BY = "[data-mp] .mtp-panel", ("plugins/meetings/web/picks.js",)     # 회의록 한 건의 고르는 칸(넓은 창에만 선다)
+_PHOTO, _PHOTO_BY = "dialog.ph-cmp[open]", ("plugins/meetings/web/photos.js",)     # 찍은 사진과 글 견주기 창
 _ANNOT, _BLOB, _TRACE = ("web/annot.js",), ("web/blob.js",), ("web/trace.js",)
 # 「대화」 화면(이슈 #20544) — 목록 문서(`#pc`)와 그 옆 칸의 대화 문서. 옆 칸도 이슈 창과 같은 표지 문서(`iw-doc`)라 이슈 창 줄은 그것을 뺀다
 _TALK_DOC = "html.iw-doc .sc.talk[data-place]"
@@ -109,6 +113,10 @@ ROWS = (
     _r("어디서나", ("Shift", "N"), "새 대화",
        "새 대화 칸의 글 칸으로 — 대화 화면이면 쪽을 다시 싣지 않고 그 자리에서, 다른 화면이면 /talk 로 가서 커서가 선다. "
        "코드 화면에서 걸린 줄이 있으면 이전 걸린 줄이다(`n` 이 가려질 때 함께 가려진다)", new="2026-12-18"),
+    # 아이디어 통화(이슈 #20896) — 걸 수 있는 관제소의 문서에만 `link[data-idea-on]` 이 있다(`ui.call_tag`). 화면의 `c` 보다 먼저 받는다
+    _r("어디서나", ("Shift", "C"), "아이디어 통화",
+       "이슈 없이 전화를 걸어 떠오른 생각을 말로 나눈다. 아이디어 통화 중이면 그 통화로 간다. 통화 도구와 회의록 플러그인을 켠 관제소에서만",
+       when="link[data-idea-on]", where="통화 도구와 회의록 플러그인을 켠 관제소", new="2027-01-01", by=("web/calldial.js",)),
     _r("어디서나", ("[", "]"), "하위 탭 이전·다음",
        "하위 탭 이전·다음(코드 화면에서는 위의 diff 넓히기가 먼저)", when=".top + .chips .chip"),
     _r("어디서나", ("b",), "메뉴 접기·펴기",
@@ -238,9 +246,18 @@ ROWS = (
     _r("목록과 상세 칸", ("Enter",), "(아이디어) 글 전부와 소리 펴기 · 접기", when=_THOUGHTS, where="아이디어", new="2026-12-26", by=_THOUGHTS_BY),
     _r("목록과 상세 칸", ("c",), "(아이디어) 「정리」 단추로 — 누르지는 않는다", "고른 것이 있을 때", when=_THOUGHTS, where="아이디어",
        new="2026-12-26", by=_THOUGHTS_BY),
-    _r("목록과 상세 칸", ("i",), "(아이디어) 「이슈로」 단추로 — 누르지는 않는다", "고른 것이 있을 때", when=_THOUGHTS, where="아이디어",
+    _r("목록과 상세 칸", ("i",), "(아이디어) 「이슈 글 쓰기」나 「살펴보고 만들기」 단추로 — 누르지는 않는다", "고른 것이 있을 때", when=_THOUGHTS, where="아이디어",
        new="2026-12-30", by=_THOUGHTS_BY),
+    _r("목록과 상세 칸", ("←", "→"), "(아이디어) 하나씩 따로 · 하나로 묶기 바꾸기", "둘 이상 골라 그 두 칸에 초점이 있을 때. 단축키를 꺼도 된다", when=_THOUGHTS,
+       where="아이디어", new="2027-01-01", by=_THOUGHTS_BY),
     _r("목록과 상세 칸", ("Esc",), "(아이디어) 고르기 그만 — 고른 것을 모두 푼다", when=_THOUGHTS, where="아이디어", new="2026-12-26", by=_THOUGHTS_BY),
+    _r("목록과 상세 칸", ("↑", "↓"), "(살펴보고 만들기) 건 옮기기", when=_MAKE, where="살펴보고 만들기", new="2027-01-01", by=_MAKE_BY),
+    _r("목록과 상세 칸", ("Enter",), "(살펴보고 만들기) 그 건 고치기 — 만든 것이면 이슈로", "고치는 중에는 Esc 가 닫는다. 친 글은 저절로 담긴다",
+       when=_MAKE, where="살펴보고 만들기", new="2027-01-01", by=_MAKE_BY),
+    _r("목록과 상세 칸", ("o",), "(살펴보고 만들기) 그 건의 저장소 고르기", when=_MAKE, where="살펴보고 만들기", new="2027-01-01", by=_MAKE_BY),
+    _r("목록과 상세 칸", ("Delete",), "(살펴보고 만들기) 그 건 빼기 · 되돌리기", when=_MAKE, where="살펴보고 만들기", new="2027-01-01", by=_MAKE_BY),
+    _r("목록과 상세 칸", ("Ctrl", "Enter"), "(살펴보고 만들기) 아래 줄의 채운 단추 누르기", "글을 치는 중에도 된다. 친 글을 먼저 담는다",
+       when=_MAKE, where="살펴보고 만들기", new="2027-01-01", by=_MAKE_BY),
     # 회의록 목록에서 골라 합치기(이슈 #20811 시안 5절) — 글쇠가 「녹음한 생각」과 같다. 확인 화면의 Esc 도 `web/join.js` 가 받는다
     _r("목록과 상세 칸", ("Space",), "(회의록 목록) 합칠 것으로 고르기 · 빼기", "고르는 중이 아니면 고르기를 시작한다. 고르는 동안에는 Enter 도 같다",
        when=_MTLIST, where="회의록 목록", new="2026-12-30", by=_MTLIST_BY),
@@ -297,6 +314,12 @@ ROWS = (
        "대화 면에 보이는 필터 칸이 없으면 이 이슈의 모든 회차에서 찾는 판을 연다 — 칸에서 ↓ 첫 행, Enter 그곳으로, Space 펼침, Esc 닫기. "
        "Ctrl+F(브라우저 찾기)는 그려진 글만 본다. 단축키를 켰을 때만",
        when=".sc.talk", where="대화 면", new="2026-12-11"),
+    # 마지막 내 글과 답(이슈 #20883 결정 19) — 받는 것은 키 층이고 일은 `web/talkpair.js` `key` 가 한다
+    _r("찾기와 글 칸", ("v",), "마지막 내 글의 답 펴고 접기 · 없으면 그 글로",
+       "대화 맨 끝에 내 글과 답이 서 있으면 폈다 접는다. 펼 답이 없거나 서 있지 않으면 대화 속 그 자리로 가고, 다시 누르면 보던 자리로 돌아온다. 편 답은 Esc 로도 접힌다. 단축키를 켰을 때만",
+       when=".sc.talk", where="대화 면", new="2027-01-01"),
+    _r("찾기와 글 칸", ("↑", "↓"), "(내 글 목록) 줄 옮기기 · Space 답 펴고 접기 · Enter 그 글로",
+       "「내 글 목록」이 열린 동안만이다. 필터 칸에서 ↓ 는 첫 줄이다", alt=("Space",), when=".tk-ml [data-mid]", where="내 글 목록", new="2027-01-01", by=("web/talkmine.js",)),
     _r("찾기와 글 칸", ("q",), "여기서 묻기 — 고른 글의 뜻을 읽던 자리에서",
        "고른 글이 없으면 이 글에서 물은 것과 묻는 칸을 열고, 판이 열려 있으면 묻는 칸으로 간다. 세션에는 아무것도 보내지 않는다",
        when="[data-ask]", where="코드·문서·대화 면·결과 리포트", new="2026-12-22", by=("web/herask.js",)),
@@ -339,13 +362,25 @@ ROWS = (
     _r("찾기와 글 칸", ("Alt", "Shift", "C"), "통화 걸고 끝내기",
        "대화 면에서 그 이슈에 전화를 걸어 말로 묻고 맡긴다. 통화 중이면 끝낸다. 끝내도 맡긴 일은 계속된다. 통화 엔진을 깐 관제소에서만",
        when="#sessionchat[data-call]", where="대화 화면", new="2026-12-31", by=("web/talkcall.js",)),
+    # 아이디어 통화의 쪽(이슈 #20896) — `plugins/meetings/web/ideacall.js` 가 문서 잡기 단계에서 받는다. Alt+M·Esc 는 이슈 통화와 한 줄이다
+    _r("찾기와 글 칸", ("Alt", "Shift", "C"), "(아이디어 통화 중) 끝내기", "끝낸 뒤 10초 안에는 「이어 하기」로 되돌린다",
+       when=_IDEA, where="아이디어 통화 중", new="2027-01-01", by=("plugins/meetings/web/ideacall.js",)),
+    _r("찾기와 글 칸", ("Alt", "Enter"), "(아이디어 통화 중) 의견 묻기", "말이 멎기를 기다리지 않고 바로 대답을 듣는다",
+       when=_IDEA, where="아이디어 통화 중", new="2027-01-01", by=("plugins/meetings/web/ideacall.js",)),
     _r("찾기와 글 칸", ("Alt", "M"), "(통화 중) 음소거 켜고 끄기", "통화 줄이 선 동안만이다. 글 칸에서도 먹는다",
-       when="#sessionchat[data-call] .tk-call:not([hidden])", where="통화 중", new="2026-12-31", by=("web/talkcall.js",)),
+       when="#sessionchat[data-call] .tk-call:not([hidden])," + _IDEA, where="통화 중", new="2026-12-31", by=("web/talkcall.js", "plugins/meetings/web/ideacall.js")),
     _r("찾기와 글 칸", ("Alt", "Enter"), "(통화 중) 지금 보내기",
        "말이 멎기를 기다리지 않고 한 말을 바로 보낸다. 듣는 동안만이다. 글 칸에서도 먹는다",
        when="#sessionchat[data-call] .tk-call[data-s=listen]:not([hidden])", where="통화 중", new="2026-12-31", by=("web/talkcall.js",)),
+    _r("찾기와 글 칸", ("Alt", "X"), "(통화 중) 취소", "시작을 기다리는 말을 거둔다. 통화를 끝낸 뒤 마저 세는 동안에도 먹는다",
+       when="#sessionchat[data-call] .ln.turn [data-cl=drop]:not([hidden])", where="통화에서 시작하기 전", new="2027-01-01", by=("web/talkcall.js",)),
+    _r("찾기와 글 칸", ("Alt", "U"), "(통화 중) 마지막 말 고치기", "알아들은 뜻을 글로 고치는 판을 연다. 시작한 뒤에는 고친 글이 앞 글을 대신한다",
+       when="#sessionchat[data-call] .ln.turn [data-ct=fix]", where="통화 중", new="2027-01-01", by=("web/talkcall.js",)),
+    _r("찾기와 글 칸", ("Ctrl", "Enter"), "(통화의 고치는 판) 고쳐 시작 · Esc 닫기", "Esc 로 닫으면 안 고친 채로 둔다. 기다리던 말이면 초를 새로 센다", alt=("Esc",),
+       when="#sessionchat[data-call] .tk-cfix:not([hidden])", where="통화의 고치는 판", new="2027-01-01", by=("web/talkcall.js",)),
     _r("찾기와 글 칸", ("Esc",), "(통화의 대답 중) 대답 멈추기", "대답하는 동안만이다. 통화는 이어진다. 메뉴나 대화 상자가 떠 있으면 그것부터 닫는다",
-       when="#sessionchat[data-call] .tk-call[data-s=speak]:not([hidden])", where="통화의 대답 중", new="2026-12-31", by=("web/talkcall.js",)),
+       when="#sessionchat[data-call] .tk-call[data-s=speak]:not([hidden])," + _IDEA + ":is([data-s=speak],[data-s=think])", where="통화의 대답 중", new="2026-12-31",
+       by=("web/talkcall.js", "plugins/meetings/web/ideacall.js")),
     # 대화 면 Esc(이슈 #20252 판 4) — 글 칸이 받던 「들어오기 전 자리로」(키 바탕)를 이 면에서는 흐름 상자로 바꾼다. 겹친 층의 Esc 가 먼저다
     _r("찾기와 글 칸", ("Esc",), "(대화 면) 대화 흐름으로 — 쓰던 글은 그대로",
        "글 칸에서도 화면의 다른 자리에서도 대화 흐름에 포커스를 준다 — 거기서 PageUp·PageDown·Home·End 로 굴리고 ← 로 목록으로 간다. "
@@ -432,6 +467,18 @@ ROWS = (
     _r("화면 꼴", ("1", "–", "4"), "(빼 두기 메뉴) 그 기한으로 빼 두기",
        "1시간 · 3시간 · 오늘 끝 · 다시 쓸 때까지 가운데 그 차례로 바로 보낸다. 메뉴가 열려 있을 때만",
        when="[data-pcs]", where="현황 › PC", new="2026-12-11", by=_PCS),
+    # 터미널과 원격 데스크톱(이슈 #20898 시안 판단 8) — PC 에 붙기가 켜져 있을 때만 단추(`data-t`)가 선다
+    _r("화면 꼴", ("t",), "터미널 고르기 — 또 누르면 다음 PC, Enter 로 열기",
+       "마지막에 붙은 PC 의 「터미널」로 포커스가 간다. 또 누르면 다음 PC 이고 붙기만 하는 PC 와 윈도우 PC 까지 돈다. 여는 것은 Enter 다. 단축키를 켰을 때만",
+       when="[data-pcs] [data-t]", where="현황 › PC", new="2027-01-01", by=_TOPEN),
+    # 터미널 창(판단 9·10) — 이 셋만 관제소가 받고 나머지 글쇠는 모두 PC 로 간다. 복사와 붙여넣기는 Ctrl+Insert, Shift+Insert 로도 된다
+    _r("화면 꼴", ("Ctrl", "Shift", "K"), "(터미널 창) 관제소 메뉴",
+       "다른 PC 로 가기, 셸 끝내기 같은 관제소의 일이 든 메뉴다. 터미널 창에서는 나머지 글쇠가 모두 그 PC 로 간다",
+       when="#term[data-cfg]", where="터미널 창", new="2027-01-01", by=_TERM),
+    _r("화면 꼴", ("Ctrl", "Shift", "C"), "(터미널 창) 고른 글 복사", "터미널의 Ctrl+C 는 그 PC 에 보내는 멈춤이라 복사는 이 글쇠다. Ctrl+Insert 도 같다",
+       when="#term[data-cfg]", where="터미널 창", new="2027-01-01", by=_TERM),
+    _r("화면 꼴", ("Ctrl", "Shift", "V"), "(터미널 창) 붙여넣기", "Shift+Insert 도 같다",
+       when="#term[data-cfg]", where="터미널 창", new="2027-01-01", by=_TERM),
     # 설정 「PC」 카드(결정 25) — 같은 `web/pcs.js` 가 열린 고치기 판(`.pc-ed:target`) 안에서 받는다. 열린 메뉴 안 `1`~`4` 는 위 줄 그대로다
     _r("화면 꼴", ("o",), "(고치기 판) 그 PC 빼 두기 메뉴 열기 · 빼 둔 PC 는 다시 쓰기",
        "열린 PC 고치기 판 안에서 그 PC 의 빼 두기 메뉴를 열고 첫 기한으로 간다. 빼 둔 PC 면 바로 다시 쓴다. 단축키를 켰을 때만",
@@ -585,6 +632,16 @@ ROWS = (
     _r("화면 꼴", ("+", "-", "0"), "크게 · 작게 · 원래 크기", "그림 크게 보기 덮개에서 배율을 바꾼다. = 는 + 와 같다",
        alt=("=",), when="dialog.tm-ov[open]", where="그림 크게 보기", new="2026-12-11", by=("web/talkmedia.js",),
        hides=("+", "-", "=")),   # 덮개가 열린 동안은 「어디서나」 글자 크기 키(-·=·+)를 덮개가 먹는다(창 잡기 단계에서 멈춘다)
+    # 사진과 글 견주기(이슈 #20792 판단표 4절) — 창이 열린 동안 창 잡기 단계에서 받는다. `?` 는 그 위에 뜨므로 이 줄들이 선다
+    _r("화면 꼴", ("Enter",), "(찍은 사진) 사진과 글 견주기 — 초점이 사진에 있을 때", "열면 ← → 사진 넘기기, + - 0 크기, E 고치기, Esc 닫기가 된다",
+       when=".ph-card .ph-pic", where="회의록 한 건 · 사진 메모", new="2027-01-01", by=_PHOTO_BY),
+    _r("화면 꼴", ("←", "→"), "(사진 견주기) 앞 사진 · 다음 사진", "글을 고치는 동안에는 글자 사이를 옮긴다", when=_PHOTO, where="사진과 글 견주기", new="2027-01-01", by=_PHOTO_BY),
+    _r("화면 꼴", ("+", "-", "0"), "(사진 견주기) 크게 · 작게 · 원래 크기", "= 는 + 와 같다. 글을 고치는 동안에는 글자다", alt=("=",), when=_PHOTO, where="사진과 글 견주기",
+       new="2027-01-01", by=_PHOTO_BY, hides=("+", "-", "=")),
+    _r("화면 꼴", ("e",), "(사진 견주기) 글 고치기", when=_PHOTO, where="사진과 글 견주기", new="2027-01-01", by=_PHOTO_BY),
+    _r("찾기와 글 칸", ("Ctrl", "Enter"), "(사진 견주기) 고친 글 저장", when=_PHOTO, where="사진과 글 견주기", new="2027-01-01", by=_PHOTO_BY),
+    _r("화면 꼴", ("Esc",), "(사진 견주기) 고치기 그만 · 닫기", "고친 것이 있으면 한 번 묻는다. 닫으면 누른 사진으로 초점이 돌아온다", when=_PHOTO, where="사진과 글 견주기",
+       new="2027-01-01", by=_PHOTO_BY),
     # 칸과 묶음 열다섯 줄(이슈 #20156 판단 79·118, 설계 7절) — 글은 판 1 계획 작업 9 그대로(Alt+Shift+1~3 은 이슈 #20485). `s` 는 「화면 꼴」에서 옮겼다(글·when·since 그대로)
     _r("칸과 묶음 — 묶음 오가기", ("Alt", "1", "–", "8"), "상자 앞 번호의 묶음 · Alt+9 는 마지막 묶음",
        alt=("Alt", "9"), when=_DESK, where=_AT, new=DESK_SINCE, by=_DESK_BY),
@@ -732,6 +789,9 @@ ACTS = (
     ("form.rev button[type=submit]", "u", ""),
     ("#sessionchat a.tk-dec", "a", ""),                       # 결정 카드 펴기(#20220)
     ("#sessionchat .tk-find", "f", ""),                       # 이 대화에서 찾기(#20301 판단 14)
+    ("#sessionchat .tk-pairbox .ap-go", "v", ""),             # 흐름 끝의 내 글과 답 펴고 접기(#20883)
+    ("#sessionchat .tk-mined [data-act=mine-last]:not(#sessionchat:has(.tk-pairbox .ap) *)", "v", ""),      # 서 있는 것이 없으면 v 가 그리로 간다
+    ("#sessionchat .tk-mnav [data-mn=home]", "v", ""),
     ("#sessionchat [data-dc-fold]", "a", ""),
     ("[data-pane=detail] form[data-pl=pin] button", "t", ""),   # 동작 판 「고정」 줄 — t 는 판을 연 행을 고정한다(#20252 판 4)
     ("#sessionchat .tk-menu [data-act=pin]", "t", ""),          # 대화 면 ⋮ 「이슈 고정」 — 같은 길(tkMenu.pin)

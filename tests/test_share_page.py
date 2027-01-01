@@ -9,8 +9,10 @@ import auth
 import console
 import defaults
 import migrate
+import plugin_registry
 import share_page as sp
 import tracker
+import ui
 from helpers import LiveConsole
 
 NOW = dt.datetime(2026, 12, 23, 15, 0, 0)
@@ -360,3 +362,64 @@ def test_log_has_no_key_and_no_query(monkeypatch, tmp_path):
         console._log("GET", p, False, 404)
     text = log.read_text()
     assert "abab" not in text and "q=" not in text and "GET /app/share/file/<key> " in text and "GET /app/share " in text
+
+
+# ── 사진을 받는 곳(이슈 #20792) ─────────────────────────────────────────────
+
+
+class _Photos:
+    """가짜 `photo_note` — 줄에 이스케이프할 글이 든다."""
+
+    @staticmethod
+    def rows(at):
+        return [{"to": "meet:m1", "ic": "mic", "t": "<은행> 회의", "sub": "회의록 · M7", "tm": "14:05"}]
+
+    @staticmethod
+    def find(q):
+        return [{"to": "meet:m1", "ic": "mic", "t": "은행 <회의>", "sub": "회의록 · M7", "tm": "14:05"}]
+
+
+@pytest.fixture
+def photos(monkeypatch):
+    monkeypatch.setitem(plugin_registry.PROVIDERS, "photo_note", _Photos)
+
+
+def test_without_a_photo_taker_the_screen_is_as_before(monkeypatch, conn):
+    monkeypatch.delitem(plugin_registry.PROVIDERS, "photo_note", raising=False)
+    assert sp._pair() == ('<h2 class="sh-gh">새로 시작</h2><div class="sh-new">'
+                          f'<button type="button" class="sh-btn" data-to="newtalk" data-go="/talk#new">{ui.icon("add_comment")}새 대화</button>'
+                          f'<button type="button" class="sh-btn" data-to="newissue">{ui.icon("note_add")}새 이슈</button></div>')
+    assert sp.find_html([], "x", NOW) == '<p class="sh-zero" role="status">「x」에 맞는 대화나 결정이 없다</p>' + sp._pair()
+    html = _get("/app/share")[2]
+    assert not any(w in html for w in ("data-photo", "photosend", "새 메모", "회의록"))
+    assert "회의록" not in _get("/app/share/list?q=x&meet=1")[2]
+    assert _get("/app/share/meets?at=2027-01-04T15:00:00")[::2] == (200, "")
+
+
+def test_with_a_photo_taker_the_memo_waits_hidden_and_the_sender_loads(photos):
+    html = _get("/app/share")[2]
+    assert '<div id="share" data-token=' in html and " data-photo>" in html
+    assert re.search(r'data-to="memo" data-k="memo" hidden>.*?새 메모</button><button[^>]*data-to="newtalk"', html)
+    assert html.index('src="/assets/photosend.') < html.index('src="/assets/share.')
+    assert "새 메모" in _get("/app/share/list")[2]
+
+
+def test_meeting_rows_have_no_address_and_are_escaped(photos):
+    code, hdr, html = _get("/app/share/meets?at=2027-01-04T15:00:00")
+    assert code == 200 and html.startswith('<h2 class="sh-gh">회의</h2><button type="button" class="sh-row" data-to="meet:m1" data-k="meet">')
+    assert "&lt;은행&gt; 회의" in html and "<은행>" not in html and "data-go" not in html
+
+
+def test_found_meetings_stand_after_the_exact_number_only_when_asked(photos, conn):
+    iid = _issue(conn, "은행 열린 것", said=_at(days=1))
+    d = _dec(conn, iid, "은행에 묻는다", _at(hours=1))
+    rows = sp.find(conn, str(iid), _Photos.find(""))
+    assert _tos(rows)[:2] == [str(iid), "meet:m1"]
+    assert _tos(sp.find(conn, "은행", _Photos.find(""))) == ["meet:m1", f"{iid}.{d['seq']}", str(iid)]
+    with_meet, without = _get("/app/share/list?q=%EC%9D%80%ED%96%89&meet=1")[2], _get("/app/share/list?q=%EC%9D%80%ED%96%89")[2]
+    assert 'data-to="meet:m1"' in with_meet and "<mark>은행</mark> &lt;회의&gt;" in with_meet and "meet:m1" not in without
+
+
+def test_nothing_found_names_meeting_records_when_they_were_searched():
+    assert "「x」에 맞는 대화나 회의록이 없다" in sp.find_html([], "x", NOW, True, True)
+    assert "「x」에 맞는 대화나 결정이 없다" in sp.find_html([], "x", NOW, True, False)

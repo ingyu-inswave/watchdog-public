@@ -4,7 +4,7 @@
   color:var(--text);line-height:1.4;text-align:left}
 .cb-nav{position:fixed;left:0;right:0;bottom:0;z-index:29}
 .cb-form{flex:none;margin:0 0 8px;border:1px solid var(--border);border-radius:12px}
-.cb [hidden]{display:none}
+.cb [hidden],.cb[data-idea] [hidden]{display:none}
 .cb button{flex:none;box-sizing:border-box;margin:0;font-family:inherit;font-size:calc(14px * var(--uz, 1));cursor:pointer;touch-action:manipulation}
 .cb .cb-rd{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:1px solid var(--control-border);
   border-radius:22px;background:var(--surface);color:var(--text)}
@@ -15,11 +15,20 @@
 .cb .cb-w .msr{font-size:calc(16px * var(--uz, 1));color:var(--accent)}
 .cb .cb-t,.cb .cb-l{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cb .cb-l{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
-.cb[data-tone=warn] .cb-l{color:var(--warn);font-weight:600}
+.cb:is([data-tone=warn],[data-tone=me]) .cb-l{color:var(--warn);font-weight:600}
 .cb[data-tone=bad] .cb-l{color:var(--danger);font-weight:600}
 .cb .cb-end{display:inline-flex;align-items:center;gap:4px;height:44px;padding:0 12px;border:0;border-radius:22px;background:var(--danger);
   color:var(--danger-ink);font-weight:600;white-space:nowrap}
 .cb :is(a,button):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* 아이디어 통화(이슈 #20896, 시안 4.4절) — 색은 바탕으로 말하고 글은 본문색이다. 끝낸 뒤 10초에는 「이어 하기」가 오른쪽 끝에 하나만 선다 */
+.cb[data-idea] .cb-l{color:var(--text);font-weight:400}
+.cb[data-idea][data-tone=ok]{background:var(--ok-bg)}
+.cb[data-idea][data-tone=warn]{background:var(--warn-bg)}
+.cb[data-idea][data-tone=bad]{background:var(--danger-bg)}
+.cb[data-over] .cb-go{order:1}
+/* 가장 좁은 폰(320)에서 「화면이 가려져서 멎었다」가 단추 둘 사이에 다 들게 */
+@media (max-width:359px){.cb[data-idea]{gap:4px;padding:4px 8px}.cb[data-idea] :is(.cb-go,.cb-end){padding:0 8px}}
+.cb button:disabled{opacity:.5;cursor:default}
 .cb-gap{height:var(--wd-call,0px)}
 /* 떠 있는 ＋ 가 띠의 끝내기를 덮으면 올린다(callbar.js `foot` 이 자리로 재어 `--wd-fab` 을 준다) */
 body:not(.stage-shell) :is(.fab,.fabtog,.fabacts){margin-bottom:var(--wd-fab,0px)}
@@ -38,3 +47,23 @@ footer.sb .cb .cb-st{flex:none;flex-direction:row;align-items:center;justify-con
 footer.sb .cb .cb-w{font-size:inherit}
 footer.sb .cb .cb-l{font-size:calc(11px * var(--uz, 1))}
 footer.sb .cb :is(a,button):focus-visible{outline-offset:-2px}
+
+/* 통화가 끊길 때 묻는 작은 창(이슈 #20896, web/calldial.js, 시안 5.3절) — 폰은 바닥에, 데스크톱은 가운데 400px. 껍데기 문서에도 서므로 단추 꼴까지 여기서 준다.
+   폭은 `width` 로 준다 — 본문 칼럼의 규칙(web/shell.css)이 body 바로 밑 요소의 max-width 를 덮는다 */
+dialog.cask{box-sizing:border-box;width:min(400px,calc(100vw - 24px));max-width:none;margin:auto;padding:0;border:0;border-radius:8px;background:var(--surface);color:var(--text);
+  box-shadow:var(--pop-shadow);line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+dialog.cask::backdrop{background:var(--scrim)}
+.cask-in{padding:16px}
+.cask h2{margin:0;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.4}
+.cask p{margin:4px 0 0;font-size:calc(14px * var(--uz, 1));color:var(--muted)}
+.cask-bt{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:16px}
+.cask button{box-sizing:border-box;min-height:32px;margin:0;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);
+  font-family:inherit;font-size:calc(14px * var(--uz, 1));font-weight:600;white-space:nowrap;cursor:pointer;touch-action:manipulation}
+.cask button:hover{background:var(--surface-2)}
+.cask button.pri{border-color:var(--accent);background:var(--accent);color:var(--accent-ink)}
+.cask button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:1179px) and (pointer:coarse){
+  dialog.cask{margin:auto auto calc(12px + var(--sab, 0px));border-radius:16px}
+  .cask-bt{flex-direction:column}
+  .cask button{width:100%;min-height:44px}
+}

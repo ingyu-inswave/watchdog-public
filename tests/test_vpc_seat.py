@@ -320,6 +320,8 @@ class Scenes(seats.Seats):
                         for m in re.finditer(rf"Bash\((\S+)/{cmd} {iid} ", r["argv"][r["argv"].index("--settings") + 1])]
             got = vpc.wait(came, 30, f"{name} 세션이 규칙을 싣고 뜨는 것")
             assert {w for w, _at in got} <= set(self.box) - {"w1"} and "{wd_" not in str(got), got
+            shut = [(w, r["argv"][r["argv"].index("--add-dir") + 1]) for w in self.box for r in self.fake(w, "calls") if f"/{cmd} {iid} " in str(r["argv"])]
+            assert shut and all(d.startswith(f"/tmp/watchdog-i{iid}") and self.box[w].run(f"test -d {d}", check=False).returncode == 0 for w, d in shut), shut  # 이슈 #20882
             for w, at in got:
                 assert self.box[w].run(f"test -x {at}/{cmd}", check=False).returncode == 0, (w, at)
             self.show(f"[이슈 20771] 관제소만 도는 w1 에서 「{name}」 단추를 누른다", f"세션이 {got[0][0]} 에 뜨고 허용 규칙이 {got[0][1]}/{cmd} 를 연다. 그 파일이 거기 있다")

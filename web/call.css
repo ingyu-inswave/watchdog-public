@@ -11,6 +11,82 @@
 #sessionchat.talk .ln.cln.me{display:flex;justify-content:flex-end}
 #sessionchat.talk .cln .b{max-width:min(85%,560px);padding:8px 12px;border-radius:12px;background:var(--mine-bg);overflow-wrap:anywhere}
 #sessionchat.talk .cln .tail{display:flex;align-items:center;justify-content:flex-end;gap:4px;margin-top:4px;color:var(--muted);font-size:var(--fs-meta)}
+/* ── 내 말 한 차례 ── 위에서 아래로 들린 말, 알아들은 뜻, 다음 줄. 도는 통화와 지난 통화는 `.cln.turn`, 세션에 맡긴 글은 `.mine.turn` 이고 안(`.sa-tb`)은 하나다. 이름이 `sa-` 로
+   시작하는 것은 내 글 말풍선의 칠(`web/talk.css` `.ln.mine>div:not([class^=sa-])`)을 안 받으려는 것이다. 정본은 specs/2026-12-31-voice-call-20871-mockups/understood/decisions.md */
+#sessionchat.talk .ln.turn{position:relative;display:grid;grid-template-columns:minmax(0,1fr);justify-items:end;margin:calc(var(--zk,1px) * 8) 0;padding:calc(var(--zk,1px) * 4) 16px;border:0;background:none;
+  --l12:calc(18px * var(--uz, 1))}
+#sessionchat.talk .sa-tb{width:min(85%,560px);min-width:0;border-radius:12px;background:var(--mine-bg);overflow:hidden;box-shadow:inset 0 0 0 1px var(--border);container-type:inline-size;overflow-wrap:anywhere;word-break:keep-all}
+#sessionchat.talk .ln.mine.tk-hit>.sa-tb{box-shadow:inset 0 0 0 1px var(--border),0 0 0 3px var(--sel-bg)}
+#sessionchat.talk .sa-tb .say{display:block;box-sizing:border-box;width:100%;min-height:0;margin:0;padding:8px 12px;border:0;border-radius:12px 12px 0 0;background:none;color:var(--text);font:inherit;
+  font-size:var(--fs-body);line-height:1.5;text-align:left;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#sessionchat.talk .sa-tb .say:disabled{color:inherit;opacity:1;cursor:default}
+#sessionchat.talk .sa-tb .say:not(:disabled):active{background:var(--sel-bg)}
+#sessionchat.talk .sa-tb :is(.say,.nb):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#sessionchat.talk .sa-tb .raw{display:flex;align-items:flex-start;gap:8px;min-width:0;color:var(--muted);font-size:var(--fs-meta);line-height:var(--l12)}
+#sessionchat.talk .sa-tb .rt{flex:1;min-width:0;min-height:calc(var(--rl,0) * var(--l12));display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--rl,2);overflow:hidden}
+#sessionchat.talk .sa-tb .rt>b{font-weight:var(--w-strong)}
+#sessionchat.talk .sa-tb:not(.open) .rt.typed>.rx{display:none}
+#sessionchat.talk .sa-tb .msr{flex:none;font-size:calc(16px * var(--uz, 1));line-height:var(--l12);vertical-align:0}
+#sessionchat.talk .sa-tb :is(.hd2,.mean){margin-top:4px;font-size:var(--fs-body);line-height:1.5}
+#sessionchat.talk .sa-tb .hd2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden;color:var(--muted)}
+#sessionchat.talk .sa-tb.open .rt,#sessionchat.talk .sa-tb.open .hd2{display:block}
+#sessionchat.talk .sa-tb .mean{display:grid;gap:4px;font-weight:var(--w-strong)}
+#sessionchat.talk .sa-tb :is(.mrow,.mrow>span:not(.sr,.tag)){display:block}
+/* 고친 줄 — 바탕이 서 있어 늦게 봐도 보이고, 가고 나면 바탕만 걷힌다(높이는 그대로) */
+#sessionchat.talk .sa-tb .mrow.chg{margin:0 -8px;padding:4px 8px;border-radius:8px}
+#sessionchat.talk .sa-tb:is(.s-hold,.s-ask,.s-redo,.s-talkover,.s-fixing) .mrow.chg{background:var(--warn-bg)}
+#sessionchat.talk .sa-tb .old{color:var(--muted);font-size:var(--fs-meta);font-weight:400;line-height:var(--l12)}
+#sessionchat.talk .sa-tb .mrow>.tag{display:flex;align-items:center;gap:4px;color:var(--warn);font-size:var(--fs-meta);font-weight:400;line-height:var(--l12)}
+#sessionchat.talk .sa-tb:is(.s-swap,.s-drop,.s-keep,.s-over) .mean{color:var(--muted);font-weight:400;text-decoration:line-through}
+#sessionchat.talk .sa-tb:is(.s-swap,.s-drop,.s-keep,.s-over) .old{display:none}
+#sessionchat.talk .sa-tb:is(.s-pulled,.s-swapsent,.s-talkover) .mean{color:var(--muted)}
+#sessionchat.talk .sa-tb .fresh{animation:tk-fresh 200ms cubic-bezier(.05,.7,.1,1)}
+@keyframes tk-fresh{from{opacity:0}}
+/* 다음 줄 — 색은 누가 움직일 차례인가다. 회색 할 것 없음, 강조 저절로 간다, 주의 내 차례, 초록 끝, 빨강 못 갔다 */
+#sessionchat.talk .sa-tb .next{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:calc(var(--tap) + 1px);margin:0 1px 1px;padding:0 12px;border-top:1px solid var(--border);
+  border-radius:0 0 12px 12px;background:var(--surface);color:var(--muted);font-size:var(--fs-body);line-height:1.5}
+#sessionchat.talk .sa-tb .ni{display:contents}
+#sessionchat.talk .sa-tb .nxt{flex:1;min-width:0}
+#sessionchat.talk .sa-tb :is(.nx,.ns,.sa-line){display:block;min-height:0;margin:0;color:inherit;font-variant-numeric:tabular-nums;text-align:left}
+#sessionchat.talk .sa-tb :is(.nx,.sa-line){font-size:var(--fs-body);line-height:1.5}
+#sessionchat.talk .sa-tb .next time{padding:0;color:inherit;font-size:inherit;text-align:left}
+#sessionchat.talk .sa-tb .ns{color:var(--muted);font-size:var(--fs-meta);line-height:var(--l12)}
+#sessionchat.talk .sa-tb .next.bad .ns{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#sessionchat.talk .sa-tb .next .ns[hidden]{display:none}
+#sessionchat.talk .sa-tb .next.go :is(.nx,.ni>.msr){color:var(--accent)}
+#sessionchat.talk .sa-tb .next.ok{color:var(--ok)}
+#sessionchat.talk .sa-tb .next.me{color:var(--warn);background:var(--warn-bg)}
+#sessionchat.talk .sa-tb .next.bad{color:var(--danger);background:var(--danger-bg)}
+#sessionchat.talk .sa-tb .next:is(.me,.bad) .ns{color:var(--text)}
+#sessionchat.talk .sa-tb .sa-line.bad{color:var(--danger)}
+#sessionchat.talk .sa-tb .nb{position:static;flex:none;display:grid;place-items:center;width:auto;min-width:60px;height:var(--tap);min-height:0;margin:0 -12px 0 0;padding:0 8px;border:0;border-radius:12px;background:none;
+  color:var(--text);font:inherit;font-size:var(--fs-body);cursor:pointer;touch-action:manipulation}
+#sessionchat.talk .sa-tb .nb[hidden]{display:none}
+#sessionchat.talk .sa-tb .nb>span:not(.msr){display:grid;place-items:center;box-sizing:border-box;width:100%;height:32px;padding:0 8px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);white-space:nowrap}
+#sessionchat.talk .sa-tb .nb:active>span:not(.msr){background:var(--surface-2)}
+#sessionchat.talk .sa-tb .nb[data-sa=more]{min-width:44px;color:var(--muted)}
+#sessionchat.talk .sa-tb .nb[data-sa=more]>.msr{font-size:calc(20px * var(--uz, 1))}
+/* 마우스로 보는 넓은 말풍선은 두 글이 한 줄이다. 폭 420 이하(조수 창)는 폰처럼 두 줄 */
+@media (min-width:1180px),(pointer:fine){
+  #sessionchat.talk .sa-tb .nb>span:not(.msr){height:24px}
+  #sessionchat.talk .sa-tb .nxt{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px}
+  @container (max-width:420px){#sessionchat.talk .sa-tb .next{min-height:45px}#sessionchat.talk .sa-tb .nxt{display:block}}
+}
+@media (hover:hover){#sessionchat.talk .sa-tb .nb:hover{background:none}#sessionchat.talk .sa-tb .nb:hover>span:not(.msr){background:var(--surface-2)}}
+#sessionchat.talk.tk-cpend .ln[data-cw]{display:none}      /* 그 통화를 하던 화면이 제 말풍선으로 남은 초를 세는 동안 */
+@media (prefers-reduced-motion:reduce){#sessionchat.talk .sa-tb .fresh{animation:none}}
+/* 고치는 판 — 통화 줄 바로 위. 자판이 올라와 낮아지면 들린 말을 숨긴다 */
+#sessionchat.talk .tk-cfix{display:grid;gap:8px;margin:0 0 8px;padding:0 0 8px;border-bottom:1px solid var(--border);font-size:var(--fs-body);line-height:1.5}
+#sessionchat.talk .tk-cfix[hidden],#sessionchat.talk .tk-cfix .fr[hidden]{display:none}
+#sessionchat.talk .tk-cfix .fh{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#sessionchat.talk .tk-cfix .fh>b{font-weight:var(--w-strong)}
+#sessionchat.talk .tk-cfix .fm{min-width:0;color:var(--muted);font-size:var(--fs-meta);word-break:keep-all}
+#sessionchat.talk .tk-cfix .fr{max-height:108px;overflow:auto;overscroll-behavior:contain;border-radius:4px;color:var(--muted);font-size:var(--fs-meta);line-height:calc(18px * var(--uz, 1));overflow-wrap:anywhere;word-break:keep-all}
+#sessionchat.talk .tk-cfix .fr>b{font-weight:var(--w-strong)}
+#sessionchat.talk .tk-cfix .fr.more{-webkit-mask-image:linear-gradient(black calc(100% - 32px),transparent);mask-image:linear-gradient(black calc(100% - 32px),transparent)}
+#sessionchat.talk .tk-cfix textarea{display:block;box-sizing:border-box;width:100%;min-height:0;margin:0;padding:8px 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);
+  font:inherit;font-size:var(--fs-body);line-height:1.5;word-break:keep-all;overflow-wrap:anywhere;resize:none}
+@media (max-height:440px){#sessionchat.talk .tk-cfix .fr,#sessionchat.talk:has(>.sc-dockwrap>.tk-cfix:not([hidden]))>.sc-dockwrap>.tk-subrow{display:none}}
 #sessionchat.talk .cln .rest{color:var(--muted)}
 #sessionchat.talk .cln .cut{display:block;margin-top:4px;color:var(--muted);font-size:var(--fs-meta)}
 #sessionchat.talk .cln .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -58,13 +134,35 @@
 #sessionchat.talk .tk-call[data-tone=bad] .cw{color:var(--danger)}
 #sessionchat.talk .tk-call[data-e=stuck] .cl{color:var(--warn)}
 #sessionchat.talk .tk-call:is([data-e=miss],[data-e=miss2]) .cl{color:var(--text)}
+/* 맡긴 일을 기다리는 칸과 찾아보는 칸(`data-w`) — 색이 답이다: 초록 기다리면 된다, 노랑 내가 누른다, 빨강 기다려도 안 온다, 없음 모른다. 테와 보내기 그림은 내 말을 듣는 동안만이라 음소거면 없다.
+   시간과 건수는 첫 줄의 곁 글이고 건수는 좁은 칸에서 빠진다. 정본은 specs/2026-12-31-voice-call-20871-mockups/waiting/decisions.md */
+#sessionchat.talk .tk-call .cg{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:var(--fs-meta);font-variant-numeric:tabular-nums}
+#sessionchat.talk .tk-call .cg:not(:has(>span:not(:empty))){display:none}
+#sessionchat.talk .tk-call[data-w] .ct{container-type:inline-size}
+@container (max-width:110px){#sessionchat.talk .tk-call .cn{display:none}}
+/* 점에도 그림과 같은 자리를 준다 — 번지는 테(16px)가 글자와 칸의 테에 안 닿고, 상태가 바뀌어도 낱말이 같은 곳에서 선다. 폭 320 에서는 시간이 잘려 못 준다 */
+@container (min-width:92px){#sessionchat.talk .tk-call .ci:has(>.mk){flex:none;width:16px;justify-content:center}}
+#sessionchat.talk .tk-call:is([data-s=mute],[data-s=think])[data-w] .cs{flex:0 1 360px}
+#sessionchat.talk .tk-call[data-w=ok] .cs{background:var(--ok-bg)}
+#sessionchat.talk .tk-call[data-w=me] .cs{background:var(--warn-bg)}
+#sessionchat.talk .tk-call[data-w=bad] .cs{background:var(--danger-bg)}
+#sessionchat.talk .tk-call[data-w=ok] .cs::after{border-color:var(--ok)}
+#sessionchat.talk .tk-call[data-w=me] .cs::after{border-color:var(--warn)}
+#sessionchat.talk .tk-call[data-w=bad] .cs::after{border-color:var(--danger)}
+#sessionchat.talk .tk-call[data-w] .clv>i{background:color-mix(in srgb,var(--muted) 10%,transparent)}
+#sessionchat.talk .tk-call[data-w=ok] .ci{color:var(--ok)}
+#sessionchat.talk .tk-call[data-w=me] .cw{color:var(--warn)}
+#sessionchat.talk .tk-call[data-w=bad] .cw{color:var(--danger)}
+#sessionchat.talk .tk-call[data-w=none] .cw{color:var(--muted)}
+#sessionchat.talk .tk-call:is([data-w=me],[data-w=bad]) .cl{color:var(--text)}
+#sessionchat.talk .tk-call[data-s=mute][data-w=ok] .cl{color:var(--warn)}
 #sessionchat.talk .tk-call .chush{position:absolute;inset:0;z-index:1;width:100%;min-height:0;margin:0;padding:0;border:0;border-radius:inherit;background:none;touch-action:manipulation;cursor:pointer}
 #sessionchat.talk .tk-call .chush[aria-disabled=true]{cursor:default}
 #sessionchat.talk .tk-call .cend{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:4px;height:var(--tap);min-height:0;padding:0 12px;border:0;border-radius:8px;background:var(--danger);
   color:var(--danger-ink);font:inherit;font-size:var(--fs-body);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer}
-#sessionchat.talk :is(.tk-call,.tk-cerr,.tk-crule) .btn{flex:none;width:auto;min-height:var(--tap);margin:0;padding:0 12px;border:1px solid var(--control-border);background:var(--surface);
+#sessionchat.talk :is(.tk-call,.tk-cerr,.tk-crule,.tk-cfix) .btn{flex:none;width:auto;min-height:var(--tap);margin:0;padding:0 12px;border:1px solid var(--control-border);background:var(--surface);
   color:var(--text);font-weight:400;white-space:nowrap}
-#sessionchat.talk :is(.tk-call,.tk-cerr) .btn.cgo{border-color:var(--accent);color:var(--accent);font-weight:var(--w-strong)}
+#sessionchat.talk :is(.tk-call,.tk-cerr,.tk-cfix) .btn.cgo{border-color:var(--accent);color:var(--accent);font-weight:var(--w-strong)}
 #sessionchat.talk :is(.tk-call,.cln) .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 /* 통화 중의 보내기는 테두리 — 채운 주 단추는 화면에 하나이고 그때는 끝내기다 */
 #sessionchat.talk.tk-oncall .sc-form .btns>.btn.pri{border:1px solid var(--accent);background:var(--surface);color:var(--accent)}
@@ -83,11 +181,7 @@
 #sessionchat.talk .tk-crule>.g{flex:1;min-width:0}
 #sessionchat.talk .tk-crule ul{margin:4px 0 0;padding-left:20px}
 /* 결정 카드가 펴진 동안 폰의 바닥 칸은 둘레 여백이 없다(카드가 화면 폭을 다 쓴다) — 통화 줄은 제 여백을 진다 */
-@media (max-width:1179px) and (pointer:coarse){#sessionchat.talk.dc-on :is(.tk-call,.tk-cerr,.tk-crule){margin-left:16px;margin-right:16px}#sessionchat.talk.dc-on .tk-call{margin-bottom:12px}}
-/* 도는 말 — 꼴은 지난 통화의 줄과 같다. 받아쓰는 중인 글은 흐리다 */
-#sessionchat.talk .cln.soft .tx{color:var(--muted)}
-#sessionchat.talk .cln .cdrop{position:relative;min-height:24px;margin:0;padding:0 4px;border:0;background:none;color:var(--accent);font:inherit;font-size:var(--fs-meta);cursor:pointer}
-@media (pointer:coarse){#sessionchat.talk .cln .cdrop::after{content:"";position:absolute;inset:-12px -8px}}
+@media (max-width:1179px) and (pointer:coarse){#sessionchat.talk.dc-on :is(.tk-call,.tk-cerr,.tk-crule,.tk-cfix){margin-left:16px;margin-right:16px}#sessionchat.talk.dc-on .tk-call{margin-bottom:12px}}
 /* 데스크톱의 통화 단추 — 「파일」과 같은 곁 단추 */
 #sessionchat.talk .sc-form .btn.tk-callb{width:var(--tap);padding:0;border:1px solid var(--border);background:var(--surface-2);color:var(--text)}
 #sessionchat.talk .sc-form .btn.tk-callb[hidden]{display:none}
@@ -108,11 +202,18 @@
   #sessionchat.talk .tk-call[data-s] .cs{flex:1 1 0;padding:0 8px;border-radius:999px}
   #sessionchat.talk .tk-call .ct{flex-direction:column;align-items:stretch;justify-content:center;gap:0}
   #sessionchat.talk .tk-call .csend>b{display:none}
+  /* 시간이 첫 줄에 안 들어가면(폭 360 의 「시작하는 중」) 반 토막 대신 통째로 비킨다 — 아랫줄로 밀려 잘린다. 위아래만 자른다: 번지는 점은 옆으로 나간다 */
+  #sessionchat.talk .tk-call[data-w] .cw{flex-wrap:wrap;align-content:flex-start;height:1.5em;overflow-y:clip}
   #sessionchat.talk .tk-crule{margin-bottom:12px}
+  #sessionchat.talk .tk-cfix{margin-bottom:12px}
+  #sessionchat.talk .tk-cfix textarea{border-radius:12px;background:var(--surface-2)}
+  /* 통화 중의 결정 카드는 화면의 42%까지 — 그 까닭이 된 말풍선이 함께 보이게 */
+  #sessionchat.talk.tk-oncall #deccard{max-height:42vh;max-height:42dvh}
 }
 /* 폭 320 — 둘째 줄(「말하거나 누르면 멎는다」, 「0:12째 · 맡긴 일은 계속」)이 안 잘리게 틈과 둘레를 줄인다 */
 @media (max-width:340px){#sessionchat.talk .tk-call{gap:4px;margin-left:-6px;margin-right:-6px}#sessionchat.talk .tk-call .cend{padding:0 8px}
-  #sessionchat.talk .tk-call:not([data-s=listen]) .cs{padding:0 0 0 4px}}
+  #sessionchat.talk .tk-call:not([data-s=listen]) .cs{padding:0 0 0 4px}
+  #sessionchat.talk .tk-call[data-w] .cs{padding:0 2px 0 8px}}
 /* 움직임 줄이기 — 크기를 따라 흔들리지 않고, 말로 들은 동안만 칸이 꽉 찬다 */
 @media (prefers-reduced-motion:reduce){#sessionchat.talk .tk-call .clv>i{transform:none;transition:none}
   #sessionchat.talk .tk-call:not([data-e=voice],[data-e=stuck],[data-e=words]) .clv{display:none}}

@@ -431,7 +431,7 @@ async function open(rows, o){
     + '<form class="sc-form"><input type="hidden" name="token"><select name="sid"></select><textarea name="text"></textarea><input type="file"><div class="sc-prev"></div>'
     + '<div class="sc-err"></div><button type="submit">보내기</button>' + (o.form || '') + '</form></div>';
   R = top.firstElementChild;
-  q('input[name=token]').value = 'tok'; q('select').value = 'S'; TA = q('textarea'); TA.value = '';
+  q('input[name=token]').value = 'tok'; q('select').value = 'S'; TA = q('textarea'); TA.value = o.late || '';                     /* late — 스크립트가 오기 전에 친 글 */
   window.scBind(R);
   if (!o.hold) await release();
   await show(rows);

@@ -32,29 +32,63 @@ El.prototype = {
 function doc(o, opt){
   opt = opt || {}; o.ss = o.ss || {};
   var keep = globalThis.SRC; globalThis.SRC = ''; var d = o.open({base: opt.base}); globalThis.SRC = keep;
-  var win = d.win, root = new El(), lis = {}, w = {went: '', back: 0, asked: [], root: root, win: win};
+  var win = d.win, root = new El(), lis = {}, list = null, w = {went: '', goes: [], msgs: [], back: 0, asked: [], root: root, win: win, sends: [], said: [], steps: []};
+  var shuts = [new El({'data-act': 'close'}), new El({'data-act': 'close'})]; shuts.forEach(function(b){ b.textContent = '닫기'; });
+  root.all = function(s){ return s === '[data-act=close]' ? shuts : []; };
+  w.shuts = function(){ return shuts.map(function(b){ return b.textContent; }); }; w.shut = shuts[0];
+  /* 사진 올리기의 대역 — 사진 받는 곳이 있는 화면이다. 답은 `opt.photo` 를 차례로 쓴다 */
+  if (opt.photo) {
+    root.at['data-photo'] = ''; var answers = opt.photo.slice();
+    w.list = list = new Box(); root.querySelector('[data-sh=pick]').kids['.sh-list'] = list;
+    win.WdPhotoSend = {takenAt: function(){ return Promise.resolve('2027-01-04T15:02:33'); }, send: function(files, o){
+      w.sends.push({files: files, o: o}); if (o.onStep) o.onStep(1, files.length);
+      var a = answers.shift(); if (a === 'hang') return new Promise(function(){});
+      /* 「넣기」까지 부르고 답은 시험이 준다 */
+      if (a === 'commit') { if (o.onCommit) o.onCommit(); return new Promise(function(r){ w.answer = r; }); }
+      return Promise.resolve(a || {ok: true, go: '/meetings/m1', line: '회의록에 붙었다'}); }};
+    win.wdShare = {sent: function(to){ w.said.push(to); w.msgs.push('sent'); }};
+  }
   var ss = {getItem: function(k){ return k in o.ss ? o.ss[k] : null; }, removeItem: function(k){ delete o.ss[k]; },
     setItem: function(k, v){ if (opt.ssFull && /^talk:/.test(k)) throw new Error('QuotaExceededError'); o.ss[k] = String(v); }};
   win.sessionStorage = ss; win.top = win; win.crypto = crypto;
+  win.ReactNativeWebView = {postMessage: function(m){ w.msgs.push(JSON.parse(m).act); }};
   win.wdNative = {v: 1}; if (opt.share !== null) win.wdNative.share = opt.share || held();
   win.addEventListener = function(t, f){ (lis[t] = lis[t] || []).push(f); };
-  var document = {addEventListener: function(){}, getElementById: function(i){ return i === 'share' ? root : null; }, createElement: function(){ return new El(); }, createTextNode: function(t){ return t; }, createDocumentFragment: function(){ return new El(); }};
-  var loc = {replace: function(u){ w.went = u; }}; Object.defineProperty(loc, 'href', {set: function(u){ w.went = u; }});
+  var document = {addEventListener: function(){}, getElementById: function(i){ return i === 'share' ? root : null; }, createElement: function(){ return new El(); }, createTextNode: function(t){ return t; }, createDocumentFragment: function(){ var f = new Box(); f.frag = true; return f; }};
+  var go = function(u){ w.went = u; w.goes.push(u); }, loc = {replace: go}; Object.defineProperty(loc, 'href', {set: go});
   var fetch = function(u, q){
     w.asked.push(u);
     if (opt.srv && /talk\/draft$/.test(u)) { var a = opt.srv(q && q.method ? JSON.parse(decodeURIComponent(q.body.split('&d=')[1])) : null); return Promise.resolve({status: a[0], json: function(){ return Promise.resolve(a[1]); }}); }
+    var text = function(v){ return {ok: true, redirected: false, text: function(){ return Promise.resolve(v); }}; };
+    if (/\/share\/meets/.test(u)) return opt.meets === 'hang' ? new Promise(function(r){ w.meets = function(v){ r(text(v)); }; }) : Promise.resolve(text(opt.meets !== undefined ? opt.meets : '<button data-k="meet" data-to="meet:m0">'));      /* 한 줄이면 자리의 높이가 그대로다 */
+    if (/\/share\/list/.test(u)) return Promise.resolve(text('<list>'));
     if (/\/share\/ok/.test(u)) return Promise.resolve({ok: true, json: function(){ return Promise.resolve(opt.ok || {ok: true}); }});
     return Promise.resolve({ok: !(opt.bad && opt.bad(+u.split('/').pop())), blob: function(){ return Promise.resolve(new Blob(['abc'])); }});
   };
-  var timer = function(f, ms){ var t = setTimeout(f, ms >= 400 && ms < 1000 ? 1 : ms); if (t.unref && ms >= 1000) t.unref(); return t; };
+  var timer = function(f, ms){ var t = setTimeout(f, ms >= 400 && ms < 1000 ? 1 : opt.slow && ms === 10000 ? 20 : opt.mute && ms === 8000 ? 20 : ms); if (t.unref && ms >= 1000) t.unref(); return t; };
   new Function('window', 'document', 'location', 'history', 'performance', 'navigator', 'fetch', 'setTimeout', globalThis.SRC)(win, document, loc,
     {state: null, back: function(){ w.back++; }, pushState: function(){}, replaceState: function(){}}, {getEntriesByType: function(){ return [{type: opt.byBack ? 'back_forward' : 'navigate'}]; }}, {}, fetch, timer);
   w.row = function(to, did){ return new El({'class': 'sh-row', 'data-to': to, 'data-go': '/go/' + to, 'data-did': did}); };
+  w.meet = function(to){ return new El({'class': 'sh-row', 'data-to': to, 'data-k': 'meet'}); };
   w.press = async function(r){ root.on.click[0]({target: r}); for (var i = 0; i < 6; i++) { await flush(); await new Promise(function(x){ setTimeout(x, 2); }); } return r; };
   w.sub = function(r){ return r.kids['.sh-s'] ? r.kids['.sh-s'].textContent : ''; };
+  w.wait = async function(ms){ await new Promise(function(x){ setTimeout(x, ms || 5); }); await flush(); };
+  w.find = async function(q){ await w.press(new El({'data-act': 'find'})); if (q !== undefined) { w.input().value = q; w.input().on.input[0](); await w.wait(150); } };
+  w.input = function(){ return root.kids['[data-sh=pick]'].kids['.sh-find input']; };
+  w.slot = function(){ var m = w.list.items.filter(function(x){ return x.className === 'sh-meets'; })[0]; return m ? m.innerHTML : ''; };
   w.fire = function(t, e){ (lis[t] || []).forEach(function(f){ f(e || {}); }); };
   return w;
 }
+/* 자식을 실제로 드는 목록(과 조각) — 「회의」 묶음을 끼우고 걷는 자리다 */
+function Box(){ El.call(this, {'class': 'sh-list'}); var items = this.items = [], html = '';
+  Object.defineProperty(this, 'innerHTML', {get: function(){ return html; }, set: function(v){ html = v; items.length = 0; }});
+  Object.defineProperty(this, 'textContent', {get: function(){ return ''; }, set: function(){ items.length = 0; }});
+  Object.defineProperty(this, 'firstChild', {get: function(){ return items[0] || null; }}); }
+Box.prototype = Object.create(El.prototype);
+Box.prototype.querySelector = function(s){ if (s === '.sh-meets') return this.items.filter(function(x){ return x.className === 'sh-meets'; })[0] || null; return El.prototype.querySelector.call(this, s); };
+Box.prototype.insertBefore = function(n, ref){ var a = this.items; n.remove = function(){ a.splice(a.indexOf(n), 1); }; n.from = a; a.splice(ref ? a.indexOf(ref) : a.length, 0, n); return n; };
+Box.prototype.appendChild = function(c){ var me = this; if (c.frag) c.items.splice(0).forEach(function(x){ me.appendChild(x); }); else { if (c.from) c.from.splice(c.from.indexOf(c), 1); this.insertBefore(c, null); } return c; };
+Box.prototype.contains = function(x){ return x.getAttribute('data-act') !== 'close'; };      /* 닫기는 바닥에 있다 */
 async function settle(){ await flush(); await new Promise(function(x){ setTimeout(x, 5); }); await flush(); }
 """
 
@@ -311,3 +345,185 @@ def test_decision_answer_names_its_place_without_the_card():
       """ + fin + """finish('2', false, '4.1'); finish('2', true); finish('2', false, ''); console.log(JSON.stringify(said));""")
     assert got == ["4.1"]
     assert js.count("finish(did, false, name(did).addr") == 3 and "finish(did, false)" not in js
+
+
+# ── 사진 — 회의와 새 메모(이슈 #20792) ──────────────────────────────────────
+
+_TWO = "var PICS = held({files: [F1, {i: 1, name: 'b.heic', type: 'image/heic', size: 3}]});\n"
+
+
+def test_only_pictures_and_no_text_offer_the_meeting_places():
+    r = _run("""var P = doc(origin(), {share: held()}).win.wdSharePick._p, pic = {type: 'image/heic'}, doc_ = {type: 'application/pdf'};
+      return [[{busy: false, text: '', files: [pic, F1]}, {busy: true, text: '', files: [F1]}, {busy: false, text: '글', files: [F1]},
+               {busy: false, text: '', files: [F1, doc_]}, {busy: false, text: '', files: []}].map(P.photosOnly), P.photosOnly(null)];""")
+    assert r == [[True, False, False, False, False], False]
+
+
+def test_a_meeting_row_sends_at_once_tells_the_app_and_goes_to_the_photos():
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: []}); await w.press(w.meet('meet:m1'));
+      var o = w.sends[0].o;
+      return [w.went, w.said, o.to, o.src, w.sends[0].files.map(function(f){ return f.name; }), w.asked.filter(function(u){ return /share\\/ok/.test(u); })];""")
+    assert r == ["/meetings/m1#photos", ["meet:m1"], "meet:m1", "share", ["a.png", "b.heic"], []]
+
+
+def test_a_memo_goes_to_its_own_page_without_the_photos_anchor():
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: [{ok: true, go: '/photos/abc', line: ''}]}), b = new El({'class': 'sh-btn', 'data-to': 'memo', 'data-k': 'memo'});
+      b.closest = function(s){ return /^\\.sh-two/.test(s) ? null : this; };      /* 「새로 시작」 줄 안에 선다 */
+      await w.press(b); return [w.went, w.said];""")
+    assert r == ["/photos/abc", ["memo"]]
+
+
+def test_a_failed_send_stays_and_the_same_press_hands_the_same_files():
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: [{ok: false, why: '디스크'}]}), row = w.meet('meet:m1'), m = w.meet('memo');
+      await w.press(row); var first = [w.went, w.said.length];
+      await w.press(row);
+      return [first, w.went, w.sends.length, w.sends[0].files.every(function(f, i){ return f === w.sends[1].files[i]; })];""")
+    assert r == [["", 0], "/meetings/m1#photos", 2, True]
+
+
+def test_while_sending_other_places_are_ignored_and_closing_stops_it():
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: ['hang']}), row = w.meet('meet:m1');
+      await w.press(row); await w.press(w.row('12'));
+      var busy = [w.went, w.sends.length, w.sends[0].o.stop()];
+      var close = new El({'data-act': 'close'}); await w.press(close);
+      return [busy, w.sends[0].o.stop()];""")
+    assert r == [["", 1, False], True]
+
+
+def test_a_mix_with_another_file_never_sends_and_asks_no_meeting_list():
+    r = _run("""var w = doc(origin(), {share: held(), photo: []}); await settle(); var row = w.meet('meet:m1'); await w.press(row);
+      return [w.sends.length, w.asked.filter(function(u){ return /meets/.test(u); }).length];""")
+    assert r == [0, 0]
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: []}); await settle(); await settle();
+      return w.asked.filter(function(u){ return /meets/.test(u); });""")
+    assert r == ["/app/share/meets?at=2027-01-04T15%3A02%3A33"]
+
+
+# ── 리뷰 1회차 ──────────────────────────────────────────────────────────────
+
+_ROW = "'<h2 class=\"sh-gh\">회의</h2><button data-k=\"meet\" data-to=\"meet:m1\">'"
+_TWO_ROWS = _ROW + " + '</button><button data-k=\"meet\" data-to=\"meet:m2\">'"
+
+
+def test_a_pick_made_while_receiving_is_not_dropped_when_the_search_learns_of_photos():
+    r = _run(_TWO + """var w = doc(origin(), {share: held({busy: true, files: [F1]}), photo: []}); await w.find('대');
+      await w.press(w.row('12')); var n = w.asked.length;
+      w.win.wdNative.share = PICS; w.fire('wdnative'); await w.wait(30); await w.wait(30);
+      return [w.went, w.asked.slice(n).filter(function(u){ return /share\\/list/.test(u); })];""")
+    assert r == ["/go/12", []]
+
+
+def test_a_failed_pick_then_gets_the_search_with_meeting_records():
+    r = _run(_TWO + """var w = doc(origin(), {share: held({busy: true, files: [F1]}), photo: [], ok: {ok: false, why: '막혔다'}}); await w.find('대');
+      var gate = w.row('12'); w.root.on.click[0]({target: gate});
+      w.win.wdNative.share = PICS; w.fire('wdnative'); await w.wait(30); await w.wait(30);
+      return w.asked.filter(function(u){ return /meet=1/.test(u); }).length;""")
+    assert r == 1
+
+
+def test_a_slow_move_never_sends_twice_and_the_same_row_only_goes_again():
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: [], slow: true}), row = w.meet('meet:m1');
+      await w.press(row); await w.wait(60);
+      await w.press(w.meet('meet:m2')); await w.press(w.row('12')); await w.press(row);
+      var out = [w.sends.length, w.said.length, w.goes];
+      await w.press(new El({'data-act': 'close'})); return [out, w.msgs];""")
+    assert r == [[1, 1, ["/meetings/m1#photos", "/meetings/m1#photos"]], ["sent", "close"]]
+
+
+def test_the_meeting_slot_stands_from_the_first_draw_only_for_pictures():
+    r = _run(_TWO + """var a = doc(origin(), {share: PICS, photo: [], meets: 'hang'}), b = doc(origin(), {share: held(), photo: []}),
+        c = doc(origin(), {share: held({busy: true, files: [F1]}), photo: []}), first = a.slot();
+      return [first, b.slot(), c.slot()];""")
+    assert "맞는 회의록을 찾는 중" in r[0] and "회의" in r[0] and "data-to" not in r[0] and r[1] == "" and r[2] == r[0]
+
+
+def test_a_meeting_list_that_never_answers_gives_up_its_place():
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: [], meets: 'hang', mute: true}), first = w.slot();
+      await w.wait(80); var after = w.slot(), n = w.asked.filter(function(u){ return /meets/.test(u); }).length;
+      w.meets('<button data-k="meet" data-to="meet:m1">'); await w.wait();
+      return [first.indexOf('찾는 중') > 0, after, w.slot(), n];""")
+    assert r == [True, "", "", 1]
+
+
+def test_one_row_takes_the_slot_without_deafness():
+    r = _run(_TWO + f"""var w = doc(origin(), {{share: PICS, photo: [], meets: 'hang'}}); await w.wait(); w.meets({_ROW}); await w.wait();
+      var shown = w.slot(); await w.press(w.meet('meet:m1')); return [shown.indexOf('meet:m1') > 0, w.sends.length];""")
+    assert r == [True, 1]
+
+
+@pytest.mark.parametrize("answer", [_TWO_ROWS, "''"])
+def test_a_change_of_height_ignores_list_presses_for_a_moment(answer):
+    r = _run(_TWO + f"""var w = doc(origin(), {{share: PICS, photo: [], meets: 'hang'}}); await w.wait(); w.meets({answer}); await w.wait();
+      var shown = w.slot(); await w.press(w.meet('meet:m1')); var early = w.sends.length; await w.wait(520); await w.press(w.meet('meet:m1'));
+      return [shown.indexOf('찾는 중'), early, w.sends.length];""")
+    assert r == [-1, 0, 1]
+
+
+def test_the_slot_waits_for_the_finger_to_lift():
+    r = _run(_TWO + f"""var w = doc(origin(), {{share: PICS, photo: [], meets: 'hang'}}); await w.wait();
+      w.list.on.touchstart[0]({{touches: [1]}}); w.meets({_TWO_ROWS}); await w.wait(150); var held_ = w.slot().indexOf('찾는 중') > 0;
+      w.fire('touchend', {{touches: []}}); await w.wait(150); return [held_, w.slot().indexOf('meet:m2') > 0];""")
+    assert r == [True, True]
+
+
+def test_the_meeting_group_goes_and_comes_back_with_the_share_and_the_new_memo_with_it():
+    r = _run(_TWO + f"""var memo = new El({{'data-k': 'memo'}}), w = doc(origin(), {{share: PICS, photo: [], meets: {_ROW}}});
+      w.list.all = function(s){{ return s === '[data-k=memo]' ? [memo] : []; }}; w.fire('wdnative'); await w.wait(30);
+      var out = [[w.slot().indexOf('meet:m1') > 0, memo.hidden]];
+      await w.press(new El({{'data-act': 'reload'}})); await w.wait(30);
+      out.push([w.list.innerHTML, w.slot().indexOf('meet:m1') > 0, w.asked.filter(function(u){{ return /meets/.test(u); }}).length]);
+      w.win.wdNative.share = held({{no: 8}}); w.fire('wdnative'); await w.wait(30);
+      out.push([w.slot(), memo.hidden]); return out;""")
+    assert r == [[True, False], ["<list>", True, 1], ["", True]]
+
+
+def test_what_was_typed_while_sending_is_searched_after_it_fails():
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: ['commit']}); await w.find('가'); await w.press(w.meet('meet:m1'));
+      w.input().value = '가나'; w.input().on.input[0](); await w.wait(150);
+      var n = w.asked.filter(function(u){ return /q=%EA%B0%80%EB%82%98/.test(u); }).length; w.answer({ok: false, why: '디스크'}); await w.wait(30);
+      return [n, w.asked.filter(function(u){ return /q=%EA%B0%80%EB%82%98/.test(u); }).length];""")
+    assert r == [0, 1]
+
+
+@pytest.mark.parametrize("ok,msgs,went", [(True, ["sent", "close"], ""), (False, ["close"], "")])
+def test_closing_after_the_commit_left_waits_for_its_answer(ok, msgs, went):
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: ['commit']}); await w.press(w.meet('meet:m1'));
+      await w.press(new El({'data-act': 'close'})); var before = [w.msgs.slice(), w.sends[0].o.stop()];
+      w.answer(OK ? {ok: true, go: '/meetings/m1', line: ''} : {ok: false, why: '디스크'}); await w.wait(30);
+      return [before, w.msgs, w.went];""".replace("OK", str(ok).lower()))
+    assert r == [[[], False], msgs, went]
+
+
+def test_closing_after_the_commit_gives_up_on_a_silent_console():
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: ['commit'], mute: true}); await w.press(w.meet('meet:m1'));
+      w.root.on.click[0]({target: new El({'data-act': 'close'})}); await w.press(new El({'data-act': 'close'})); await w.wait(60);   // 두 번을 한 호흡에 — 줄인 시한(20ms) 뒤의 누름은 다른 일이다
+      var shut = [w.msgs.slice(), w.sends[0].o.stop()];
+      w.answer({ok: true, go: '/meetings/m1', line: ''}); await w.wait(30);
+      return [shut, w.msgs, w.went, w.said];""")
+    assert r == [[["close"], True], ["close"], "", []]
+
+
+def test_a_full_tab_storage_after_success_still_moves_on():
+    r = _run(_TWO + """var w = doc(origin(), {share: PICS, photo: []}), set = w.win.sessionStorage.setItem;
+      w.win.sessionStorage.setItem = function(k, v){ if (k === 'wd:share') throw new Error('full'); return set(k, v); };
+      await w.press(w.meet('meet:m1')); return w.went;""")
+    assert r == "/meetings/m1#photos"
+
+
+# ── 앱의 카메라에서 온 공유(이슈 #20792 판 2) ──────────────────────────────────
+
+def test_a_share_from_the_camera_renames_every_close_button_and_follows_the_next_share():
+    r = _run("""var o = origin(), w = doc(o, {share: held({cam: true})}); await settle(); var seen = [w.shuts()];
+      async function take(s){ if (s) w.win.wdNative.share = s; else delete w.win.wdNative.share; w.fire('wdnative'); await settle(); seen.push(w.shuts()); }
+      await take(held({no: 8})); await take(held({no: 9, cam: true})); await take(held({no: 10, cam: 'true'}));
+      await take(held({no: 11, cam: true})); await take(null);
+      return seen;""")
+    cam, plain = ["카메라로"] * 2, ["닫기"] * 2
+    assert r == [cam, plain, cam, plain, cam, plain]
+
+
+@pytest.mark.parametrize("cam", [False, True])
+def test_the_renamed_close_button_still_only_closes(cam):
+    r = _run("""var o = origin(), w = doc(o, {share: held({cam: CAM})}); await settle();
+      var label = w.shut.textContent; await w.press(w.shut); return [label, w.msgs, w.goes];""".replace("CAM", "true" if cam else "false"))
+    assert r == ["카메라로" if cam else "닫기", ["close"], []]

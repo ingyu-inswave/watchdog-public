@@ -8,6 +8,7 @@
 #   watchdog help                             # 하위 명령 목록
 #   watchdog fetch <경로> [--out <파일>]      # 관제소의 파일 하나를 받는다(발사문의 첨부)
 #   watchdog door <명령>                      # 직접 주소의 문을 켜고 끄고 기기를 등록한다
+#   watchdog term <명령>                      # 터미널을 열 기기를 허락하고 끊는다
 #
 # 자리는 자기 위치에서 푼다 — `~/.local/bin/watchdog` 심링크로 불려도 `readlink -f` 로 원본 bin/ 을
 # 찾는다(사용자 머신은 저장소 트리, 팀원은 배포 사본). 이 bin/ 밖의 파일은 실행하지 않는다: 이름에

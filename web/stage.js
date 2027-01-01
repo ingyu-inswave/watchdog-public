@@ -867,7 +867,7 @@
 
   /* ── 보이기·움직임 ── */
   function on(el){ el.classList.remove('off'); el.inert=false; el.removeAttribute('aria-hidden'); }
-  function unset(el){ el.style.transform=''; el.style.opacity=''; el.style.removeProperty('--dim'); }
+  function unset(el){ el.style.willChange=''; el.style.transform=''; el.style.opacity=''; el.style.removeProperty('--dim'); }
   function off(el){ el.classList.add('off'); el.inert=true; el.setAttribute('aria-hidden', 'true'); unset(el); el.classList.remove('lift'); }
   function width(){ return (slotsEl&&slotsEl.clientWidth)||window.innerWidth||360; }
   /* transform 은 `esqFeel.follow` 하나가 쓴다(작업 7 의 끌기와 같은 값) */
@@ -875,8 +875,12 @@
     var F=feel();
     return F&&F.follow?F.follow(el, 'x'):{set:function(v){ el.style.transform='translateX('+v+'px)'; }};
   }
-  /* 위 칸이 d 만큼 오른쪽에 있을 때 — 아래 칸은 폭의 recede 만큼 왼쪽에서 따라오고 dim 만큼 어둡다(시제품 place) */
+  /* 위 칸이 d 만큼 오른쪽에 있을 때 — 아래 칸은 폭의 recede 만큼 왼쪽에서 따라오고 dim 만큼 어둡다(시제품 place).
+     움직이는 동안 칸은 따로 한 층이다(`will-change`, `unset` 이 걷는다). 안 그러면 브라우저가 화면 밖에 있는 글자를 그릴 것에서 빼고, 칸이 선 뒤에도
+     다시 안 넣을 때가 있다 — 메모 화면의 ＋ 가 아이콘 없는 네모로 남았다(이슈 #20861) */
   function place(top, below, d, w){
+    if(top)top.style.willChange='transform';
+    if(below)below.style.willChange='transform';
     if(top)mover(top).set(d);
     if(below){ var p=1-d/w; mover(below).set(-T.recede*w*p); below.style.setProperty('--dim', String(T.dim*p)); }
   }
@@ -1745,12 +1749,13 @@
     w.addEventListener('pointerdown', function(){ keyed=false; }, true);
   }
   /* 뒤로 나오면 그 단계를 연 원소로(desk focusSlot 꼴) — 없으면 칸 문서. 새 칸이 이미 착지한 줄에 초점을 두었으면(web/landing.js — 검색 창에서
-     고른 설정·단축키) 그대로 둔다: 칸을 다시 초점 잡으면 그 줄의 초점이 빠지고 착지 표시가 걷힌다(이슈 #20485) */
+     고른 설정·단축키) 그대로 둔다: 칸을 다시 초점 잡으면 그 줄의 초점이 빠지고 착지 표시가 걷힌다(이슈 #20485). 아이디어 통화의 쪽(`#ic`)도 서자마자 「걸기」나 통화 줄에
+     스스로 초점을 둔다(이슈 #20896) */
   function focusSlot(e){
     try{
       if(!e||!e.frame)return;
       var w=win(e), sp=e.spot;
-      if(!sp&&document.activeElement===e.frame&&w&&w.document.querySelector('[data-wd-at]'))return;
+      if(!sp&&document.activeElement===e.frame&&w&&w.document.querySelector('[data-wd-at],#ic :focus'))return;
       e.frame.focus({preventScroll:true});
       if(w)w.focus();
       if(sp&&sp.isConnected&&w&&sp.ownerDocument===w.document)sp.focus({preventScroll:true});

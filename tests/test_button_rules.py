@@ -530,7 +530,7 @@ JS_NEXT = {
     "web/todos.js": [("다시 읽기", "refresh")],               # frag.js 「모으는 중」 포기의 쌍둥이 — 동작 뒤 다시 받기가 끝내 못 받은 자리
     "web/flow.js": [("다시 받기", "refresh"), ("다시 받기", "refresh")],
     "web/batchteam.js": [("다시 받기", "refresh")],
-    "web/talkmine.js": [("다시 받기", "refresh"), ("필터 지우기", "filter_list_off")],
+    "web/talkmine.js": [("다시 받기", "refresh"), ("다시 받기", "refresh"), ("필터 지우기", "filter_list_off")],      # 앞은 편 답(#20883)
     "web/talkfind.js": [("T.retry", "refresh"), ("T.toolGo", "build"), ("T.global", "search")],
     "web/talkbg.js": [("다시 받기", "refresh")],
     "web/resv.js": [("다시 받기", "refresh")],
@@ -664,11 +664,11 @@ ONE_MEANING = {
                                               "team_page.py", "web/sessionchat.js", "web/talkbg.js"]),
     "vertical_align_top": ("화면 맨 위로", ["ui.py"]),
     "update": ("업데이트 확인", ["<상수 테이블>", "batch.py", "update_page.py"]),
-    "arrow_back": ("돌아가기", ["<상수 테이블>", "console.py", "docs_page.py", "merge_gate_view.py", "repos_steps.py", "retention_clean_page.py",
-                               "share_page.py", "talkview.py", "web/idvals.js", "web/searchwin.js", "web/sessionchat.js"]),
+    "arrow_back": ("돌아가기", ["plugins/meetings/web/make.js", "<상수 테이블>", "console.py", "docs_page.py", "merge_gate_view.py", "repos_steps.py", "retention_clean_page.py",
+                               "share_page.py", "talkview.py", "term_view.py", "web/idvals.js", "web/searchwin.js", "web/sessionchat.js"]),
     "arrow_downward": ("아래로(찾은 곳·내 글 사이 내리기)", ["stageshell.py", "web/around.js", "web/sessionchat.js", "web/talkfind.js", "web/talkmine.js"]),
-    "hourglass_top": ("기다리는 중·하는 중", ["plugins/meetings/join_page.py", "<상수 테이블>", "batch.py", "issue_summary.py", "next_view.py", "plugins/dbbench/web/dbbench.js",
-                                            "plugins/gitbench/web/gitbench.js", "plugins/meetings/meetings.py", "plugins/meetings/memos.py", "plugins/meetings/thoughts_work.py",
+    "hourglass_top": ("기다리는 중·하는 중", ["web/share.js", "plugins/meetings/join_page.py", "plugins/meetings/photo_page.py", "<상수 테이블>", "batch.py", "issue_summary.py", "next_view.py", "plugins/dbbench/web/dbbench.js",
+                                            "plugins/gitbench/web/gitbench.js", "plugins/meetings/meetings.py", "plugins/meetings/memos.py", "plugins/meetings/thoughts_work.py", "plugins/meetings/ideacall_page.py",
                                             "retention_clean_page.py", "talklist.py", "update_page.py", "usage_page.py", "web/mark.js",
                                             "web/screensend.js", "web/talkbg.js", "web/issuefind.js"]),
     "flag": ("내 차례·챙길 차례", ["<상수 테이블>", "issue_report_view.py", "recheck_view.py", "statusbar.py", "talkview.py"]),
@@ -678,8 +678,8 @@ ONE_MEANING = {
                              "remoteview.py", "talkview.py"]),
     "lock_open": ("권한 승인", ["statusbar.py"]),
     "build": ("도구·셸 작업", ["sessionchat.py", "talkview.py", "web/talkbg.js", "web/talkfind.js"]),
-    "replay": ("다시 하기(재시도·다시 보내기)", ["plugins/meetings/join_page.py", "flow_view.py", "merge_band.py", "next_view.py", "team_page.py", "web/herask.js",
-                                          "chatstt_view.py", "web/talkrec.js", "plugins/meetings/web/thoughts.js"]),
+    "replay": ("다시 하기(재시도·다시 보내기)", ["plugins/meetings/join_page.py", "plugins/meetings/photo_page.py", "plugins/meetings/web/photoadd.js", "flow_view.py", "merge_band.py", "next_view.py", "team_page.py", "web/herask.js",
+                                          "chatstt_view.py", "web/talkrec.js"]),
     "format_list_bulleted": ("목록으로·목록 보기", ["flow_view.py", "plugins/google/chat.py", "projects.py"]),
 }
 

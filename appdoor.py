@@ -9,6 +9,8 @@
 (`part` 의 본문은 바이트 그대로, 나머지는 JSON). 제공자가 없으면 409 `off`, 제공자가 낸 예외는 500 `fail` 이고 예외 글은 답에도 로그에도
 싣지 않는다. 디스크가 다 차 못 쓴 것(ENOSPC·EDQUOT, DB 의 「disk is full」)은 507 `disk` 다.
 
+사진 끝 넷(`photo/new`·`photo/part`·`photo/state`·`photo/drop`, 이슈 #20792)은 녹음 끝과 같은 꼴로 제공자 자리 `app_photo` 에 넘긴다.
+
 알림에서 바로 답하기 끝 둘(`answer`·`answer/undo`, 이슈 #20790)은 `phoneanswer` 의 `hold`·`undo` 를 부른다. 꼴이 틀리면 400 `input`, 거절은
 409 `answered`(`said` 에 무엇으로 답했나)·`changed`·`late` 다. 예외 글에 결정 글이 비칠 수 있어 500 은 녹음 끝처럼 종류와 자리만 남긴다.
 
@@ -48,9 +50,10 @@ PART_MAX = 4 * 1024 * 1024      # 녹음 조각 하나(`rec/part` 의 413 문턱
 FILES_MAX_BODY = 256 * 1024     # `files/list`(500행)·`files/done` 의 413 문턱
 FILES_BEAT_MAX_BODY = 64 * 1024  # `files/beat` — 폴더 10개의 1000자 한글 경로가 `\u` 꼴(글자당 6바이트)로 와도 든다
 _REC = "rec/"
+_PHOTO = "photo/"
 _FILES = "files/"
 _ENDS = ("link", "push", "seen", "marks", "unlink", "rec/new", "rec/part", "rec/state", "rec/kind", "rec/drop",
-         "files/beat", "files/list", "files/done", "answer", "answer/undo", "watch")
+         "photo/new", "photo/part", "photo/state", "photo/drop", "files/beat", "files/list", "files/done", "answer", "answer/undo", "watch", "glance")
 _MSG = {"code": "코드가 맞지 않거나 지났다", "token": "앱 토큰이 없거나 끊겼다", "path": "모르는 주소다",
         "input": "요청 본문이 맞지 않는다", "server": "서버 주소가 맞지 않는다", "disk": "관제소의 남은 자리가 모자랍니다",
         "off": "회의록 기능이 꺼져 있다 — 관제소 PC 의 site.toml [plugins] enabled 에 meetings 를 넣고 콘솔을 다시 띄우면 켜진다",
@@ -136,6 +139,7 @@ def _push(conn, phone, data):
     """폰의 푸시 길 전부 — 본문이 길을 통째로 바꾼다(빠진 길은 지운다, `{}` 는 모두 지우기). 팀 서버 길은 `server`·`permit` 짝이라 하나만 있으면
     400 `input`. `null` 은 빠진 것과 같다. 답은 이 관제소가 직접 보낼 키를 가졌나(`own`)와,
     바로 보내기를 켰으면 앱이 웹 푸시 주소를 받을 공개 키(`vapid`), 열린 결정의 수(`dec`·`dec_at`, 못 세면 둘 다 없다)다. 옮긴 폰(`wp:` 주소를 한 번 알린 폰)은 빠진 길을 지우지 않는다(`applink.set_push`).
+    `photo` 는 이 관제소가 지금 사진을 받나다(앱이 적어 두고 카메라의 단추를 고른다).
     `renew: true` 는 「새 폰 주소를 받을 줄 안다」는 앱의 말이다 — 그 앱이 죽었다고 들은 주소를 다시 알리면 답에 `gone: true` 를 더한다. 옮긴 폰이 `wp:`
     없이 알려 아무것도 안 바뀌었으면 `moved: true` 다 — 새 `wp:` 주소를 알릴 때까지 알림이 안 온다. `vapid` 는 폰이 그 `wp:` 주소를 받을 때 쓴 공개 키다."""
     server, permit, addr = (data.get(k) for k in ("server", "permit", "addr"))
@@ -161,7 +165,7 @@ def _push(conn, phone, data):
     if kept or pub.get("vapid") == "":                      # 죽은 것은 이 폰이 알린 주소가 아니거나, 새 주소를 받을 키가 없다
         gone = False
     import apppush                                          # 늦게 싣는다 — 알림 발송 쪽 모듈은 이 끝만 쓴다
-    return 200, {"own": applink.own_push(), **pub, **({"gone": True} if gone else {}), **({"moved": True} if kept else {}), **apppush.dec_count(conn)}
+    return 200, {"own": applink.own_push(), "photo": _photo_ok(), **pub, **({"gone": True} if gone else {}), **({"moved": True} if kept else {}), **apppush.dec_count(conn)}
 
 
 def _seen(conn, phone, data):
@@ -180,6 +184,12 @@ def _watch(conn, phone, data):
     return _err(code, obj["error"]) if "error" in obj else (code, obj)
 
 
+def _glance(conn, phone, data):
+    import glance                                           # 늦게 싣는다 — 상태 표시줄의 모듈은 이 끝만 쓴다
+    code, obj = glance.phone_act(conn, phone["id"], data)
+    return _err(code, obj["error"]) if "error" in obj else (code, obj)
+
+
 def _marks(conn, phone, data):
     items = data.get("items")
     if not isinstance(items, list) or len(items) > MARKS_MAX:
@@ -194,7 +204,7 @@ def _unlink(conn, phone, data):
 
 
 def _failed(exc, end):
-    """녹음·파일·답 끝이 낸 예외 → `(코드, 객체)`. 500 은 종류와 자리만 stderr 에 남긴다 — 예외 글에 녹음·파일·폴더 이름이나 결정 글이 비칠 수
+    """녹음·사진·파일·답 끝이 낸 예외 → `(코드, 객체)`. 500 은 종류와 자리만 stderr 에 남긴다 — 예외 글에 녹음·파일·폴더 이름이나 결정 글이 비칠 수
     있어 콘솔의 자취로 넘기지 않는다."""
     code, obj = error_for(exc)
     if code == 500:
@@ -213,6 +223,30 @@ def _rec(end, query, phone, body):
         return door.call(end, data, dict(urllib.parse.parse_qsl(query, keep_blank_values=True)), phone["id"])
     except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
         return _failed(e, _REC + end)
+
+
+def _photo(end, query, phone, body):
+    """사진 끝 하나를 제공자에게 넘긴다."""
+    door = plugin_registry.PROVIDERS.get("app_photo")
+    if door is None:
+        return _err(409, "off")
+    data = body if end == "part" else _json_body(body)
+    try:
+        return door.call(end, data, dict(urllib.parse.parse_qsl(query, keep_blank_values=True)), phone["id"])
+    except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
+        return _failed(e, _PHOTO + end)
+
+
+def _photo_ok():
+    """이 관제소가 지금 사진을 받나 — 제공자가 없거나, 못 받는다고 하거나, 묻다가 지면 False."""
+    if plugin_registry.PROVIDERS.get("app_photo") is None:
+        return False
+    can = plugin_registry.provider_method("app_photo", "can")
+    try:
+        return can is None or bool(can())
+    except Exception as e:  # noqa: BLE001 — 상태 보고는 그대로 간다
+        print(f"[appdoor] app_photo.can {type(e).__name__}", file=sys.stderr)
+        return False
 
 
 def _files(conn, end, phone, body):
@@ -310,12 +344,14 @@ def handle(conn, path, headers, body, query=""):
             return _err(401, "token")
         if end.startswith(_REC):
             return _rec(end[len(_REC):], query, phone, body)
+        if end.startswith(_PHOTO):
+            return _photo(end[len(_PHOTO):], query, phone, body)
         if end.startswith(_FILES):
             return _files(conn, end[len(_FILES):], phone, body)
         if end in ("answer", "answer/undo"):
             return _answer(conn, end, phone, body)
         data = {} if end == "unlink" else _json_body(body)
-        return {"push": _push, "seen": _seen, "marks": _marks, "unlink": _unlink, "watch": _watch}[end](conn, phone, data)
+        return {"push": _push, "seen": _seen, "marks": _marks, "unlink": _unlink, "watch": _watch, "glance": _glance}[end](conn, phone, data)
     except _Bad as e:
         word = e.args[0] if e.args else "input"
         return _err(400, word, e.args[1] if len(e.args) > 1 else None)

@@ -22,6 +22,7 @@ import herask
 import issue_report_view
 import migrate
 import plainchat
+import posted
 import repos
 import sessguard
 import sessionchat
@@ -277,6 +278,8 @@ def _talk_lines(rows, chats):
                 out.append(("", "\n".join([*transcript._strings(e["input"]), e["result"] or ""])))
             elif sessionchat.wake_acct(e["text"]) is not None:
                 continue
+            elif posted.read(e) is not None:
+                out.append(("관제소", e["text"]))
             elif e["t"] == "prompt":
                 first = plainchat.read_prompt(e["text"])
                 out.append(("발사 글", e["text"]) if first is None else ("사람", first[0]))

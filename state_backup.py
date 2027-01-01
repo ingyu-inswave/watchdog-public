@@ -28,7 +28,7 @@
 - **본문 트리**: `files/`(이슈 첨부 43개 44M)·`reports/`(리포트 본문 424개
   91M)·`project-files/`(1개), 그리고 켠 플러그인이 `reg.backup` 으로 내는 트리 —
   meetings 플러그인의 `meetings/`(회의록 167개 7.4M)·`memos/`(6개)(판 E),
-  폰에서 바로 녹음한 생각의 글과 소리 `quick/`(이슈 #20744. 하루 10분이면 한 해 약 0.9GB 이고 스냅샷마다 전부 베낀다).
+  폰에서 바로 녹음한 생각의 글과 소리 `quick/`(이슈 #20744. 하루 10분이면 한 해 약 0.9GB 이고 스냅샷마다 전부 베낀다), 찍은 사진과 그 글 `photos/`(이슈 #20792).
   이 저장소는 전부 **"메타는 DB, 본문은 파일"** 구조라(`issue_file.py`·
   `issue_report.py` 머리말) DB 만 담으면 행은 살아 돌아오는데 링크가 전부 죽는다
   — 리포트 422행이 열리지 않는 상태가 "백업이 있다" 보다 나쁘다.
@@ -378,6 +378,11 @@ def _copy_db(src_path, dst_path, tables):
     return {"bytes": os.path.getsize(dst_path), "integrity": integrity,
             "rows": after, "row_mismatch": mismatch, "missing_tables": missing,
             "ok": integrity == ["ok"] and not mismatch and not missing}
+
+
+# 트리마다 담지 않을 이름 — 그림의 줄인 사본과, 사진 묶음에서 아직 바뀌는 것(옮기는 세션이 쓰는 `read`, 세우거나 지우는 중인 폴더, 쓰다 만 파일).
+# 복사하는 사이에 크기가 바뀌면 그날 백업이 통째로 버려진다.
+SKIP = {"files": (issue_file.SMALL_DIR,), "photos": (issue_file.SMALL_DIR, "read", ".in-*", ".del-*", "*.tmp")}
 
 
 def _copy_tree(src_dir, dst_dir, skip=()):
@@ -762,7 +767,7 @@ def backup(now=None, *, targets=None, restore=None):
             if kind == "db":
                 report[name] = _copy_db(path, dst, tables)
             else:
-                report[name] = _copy_tree(path, dst, (issue_file.SMALL_DIR,) if name == "files" else ())     # 첨부 그림의 줄인 사본은 뺀다
+                report[name] = _copy_tree(path, dst, SKIP.get(name, ()))
             if report[name] is not None:
                 report[name]["source"] = path
 

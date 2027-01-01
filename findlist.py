@@ -202,12 +202,13 @@ def _settings(conn):
     import factory_basket
     import devdoor
     import settings_page
+    import termset_view
     titles, joined, drivers, out = dict(defaults.GROUPS), _joined(conn), driver.visible(conn), []
     off = settings_page.off_keys(conn)
     options = defaults.session_options(conn)
     claude = driver.uses_claude(conn)
     for s in defaults.SPECS:
-        if s.key in off:
+        if s.key in off or s.group == settings_page.TERM_GROUP:          # 「PC 에 붙기」의 칸은 그 카드 행 하나가 말까지 든다(이슈 #20898)
             continue
         if (s.group == settings_page.MARK_GROUP and not joined) or (s.group == settings_page.DRIVER_GROUP and not drivers):
             continue
@@ -218,7 +219,8 @@ def _settings(conn):
         if (cid == "sec-stage" or (cid == "sec-skipped" and not _skipped()) or (cid == "sec-factory" and not factory_basket.publisher())
                 or (cid == "sec-door" and not devdoor.can_stand())):
             continue
-        out.append(Entry(cid, title, "설정 · 카드", (norm(title), "", "", "", norm(lead))))
+        words = norm(termset_view.words()) if cid == termset_view.CARD else ""
+        out.append(Entry(cid, title, "설정 · 카드", (norm(title), "", "", words, norm(lead))))
     return out
 
 

@@ -43,7 +43,7 @@ def _collect():
     import thoughts_page
     # 받은 자리를 먼저 읽는다 — 거꾸로면 그 사이 글이 된 것이 어느 쪽에도 없다.
     recs = [r for r in apprec.all_recs() if r["kind"] == apprec.QUICK and r["state"] != "done"]
-    out = [{"id": i["id"], "at": i["at"], "secs": i["secs"], "state": "done", "text": i["text"], "word": "",
+    out = [{"id": i["id"], "at": i["at"], "secs": i["secs"], "state": "done", "text": i["text"], "word": "", "call": thoughts.is_call(i),
             "memos": [m for m in i["memos"] if memos.load_meta(m["mid"]) is not None]} for i in thoughts.all_items()]
     have, why_not = {i["id"] for i in out}, recdoor.can()["why"]
     for r in recs:
@@ -52,7 +52,7 @@ def _collect():
         # 도구가 없거나 「녹음 받기」가 꺼져 있으면 차례가 안 온다 — 상태의 글은 화면이 짓는 것을 그대로 쓴다.
         w = thoughts_page._waiting(r, why_not)
         out.append({"id": r["id"], "at": w["at"], "secs": w["secs"], "state": recdoor.item(r, why_not)["state"], "text": "",
-                    "word": w["word"], "memos": []})
+                    "word": w["word"], "call": False, "memos": []})
     return sorted(out, key=lambda i: (i["at"], i["id"]))
 
 
@@ -62,7 +62,7 @@ def _block(item):
         m, s = divmod(secs, 60)
         length = f" ({s}초)" if not m else f" ({m}분" + (f" {s}초)" if s else ")")
     body = item["text"].strip() if item["state"] == "done" else f"({item['word']})"
-    return f"## {time.strftime('%Y-%m-%d %H:%M', time.localtime(item['at']))}{length} · {item['id']}\n{body}\n"
+    return f"## {time.strftime('%Y-%m-%d %H:%M', time.localtime(item['at']))}{length}{' 통화' if item['call'] else ''} · {item['id']}\n{body}\n"
 
 
 def _delete(decision):
@@ -86,12 +86,12 @@ def _delete(decision):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="watchdog thoughts", description="폰에서 녹음한 아이디어를 오래된 것부터 찍는다")
+    ap = argparse.ArgumentParser(prog="watchdog thoughts", description="폰에서 녹음한 아이디어와 아이디어 통화를 오래된 것부터 찍는다")
     ap.add_argument("--since", type=_day, metavar="YYYY-MM-DD", help="이 날 0시부터")
     ap.add_argument("--until", type=_day, metavar="YYYY-MM-DD", help="이 날 끝까지")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--delete", metavar="<이슈>.<순번>",
-                    help="사람이 이 결정에서 승인한 녹음을 지운다(issue-ask <이슈> --approve thoughts --ids … 로 청한다). 읽는 옵션과 함께 안 쓴다")
+                    help="사람이 이 결정에서 승인한 녹음과 통화를 지운다(issue-ask <이슈> --approve thoughts --ids … 로 청한다). 읽는 옵션과 함께 안 쓴다")
     args = ap.parse_args(argv)
     if args.delete is not None:
         if args.since or args.until or args.json:
@@ -106,7 +106,7 @@ def main(argv=None):
     end = _midnight(args.until + datetime.timedelta(days=1)) if args.until else float("inf")
     items = [i for i in _collect() if start <= i["at"] < end]
     if args.json:
-        print(json.dumps([{"id": i["id"], "at": _iso(i["at"]), "secs": i["secs"], "state": i["state"], "text": i["text"],
+        print(json.dumps([{"id": i["id"], "at": _iso(i["at"]), "secs": i["secs"], "state": i["state"], "call": i["call"], "text": i["text"],
                            "memos": [dict(m, at=_iso(m["at"])) for m in i["memos"]]} for i in items],
                          ensure_ascii=False, indent=1))
     elif items:

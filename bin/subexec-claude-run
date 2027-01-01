@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # claude 세션 launcher. console 이 ssh 로(타깃 ~/bin/ 설치), 또는 run_ssh = "local" 이면
 # 관제소 트리의 이 사본을 로컬 셸로 부른다(config CLAUDE_WRAPPER).
-# 인자: <label> <b64prompt> [cwd] [model] [mode] [b64display] [effort] [perms] [resume] [b64env] [b64allow] [agent] [sid]
+# 인자: <label> <b64prompt> [cwd] [model] [mode] [b64display] [effort] [perms] [resume] [b64env] [b64allow] [agent] [sid] [shut]
 #  - label  : 화면·로그 표시용 이름(subexec-…). 실행 키가 아니다 — bg 세션의
 #             실행 키는 claude 가 발급하는 8자 id 이고, 그 id 는 stdout 으로 나간다.
 #  - model  : claude --model 값. "-" 또는 생략이면 계정 기본 모델.
@@ -16,6 +16,7 @@
 #  - perms  : "skip" 이면 --dangerously-skip-permissions 를 붙인다(위험 플래그라
 #             정확한 토큰 하나만 켠다). "plan" 이면 --permission-mode plan —
 #             설계·계획서까지만 하고 승인 대기에서 멈추는 세션(이슈 #197).
+#             "shut" 은 열네 번째 자리와 한 짝이다(아래 shut).
 #             "-"·생략은 플래그 없음(= settings.json 기본 모드, 지금은 auto).
 #             **그 밖의 값은 exit 2** — 오타("bypass"·"SKIP")가 조용히 auto 로
 #             떨어지면 무인 세션이 분류기에 막혀 서는데 아무도 모른다(이슈 #267).
@@ -44,6 +45,11 @@
 #  - agent·sid: once 세션의 `--agent`(에이전트 정의 이름)와 `--session-id`(전체 UUID, 이슈 #20731). 함께 준다. `-p` 는 `--bg` 와 달리
 #             `--session-id` 를 따른다(2.1.358 실측). 정의를 못 찾으면 claude 가 rc=1 로 끝나고 로그에 까닭이 남는다. "-"·생략은
 #             없음이고, bg·resume 과 함께 주거나 꼴이 틀리면 exit 2.
+#  - shut   : once 세션을 b64allow 의 규칙 안에 가두고 여는 폴더들(한 줄에 하나씩 적은 절대경로의 base64, 이슈 #20792·#20882). 남의 글을 읽는
+#             세션이 쓴다. 여는 폴더는 규칙이 없어도 읽힌다 — 쓰기는 규칙이 연다. 첫 폴더가 세션 하나의 임시 폴더(`/tmp/watchdog-i…`)면
+#             여기서 만들고 cwd 로 삼는다(없는 폴더는 claude 가 말없이 버리고, 저장소에서 뜨면 저장소가 다 읽힌다). b64allow 만으로는 사용자 설정(auto 모드, 허용 규칙, MCP)이 합쳐져 열린다. 사람의 설정과 MCP 를 안 읽히고, 도구를 넷으로 줄이고,
+#             규칙에 없는 것은 묻지 않고 거절한다(2.1.358 실측). perms 가 "shut" 일 때만, 그때는 반드시 있다 — 이 자리를 모르는 옛 사본은
+#             perms 의 모르는 글자를 보고 exit 2 로 끝나 열린 채 뜨지 않는다. b64allow 가 없거나 bg·resume 이거나 꼴이 틀리면 exit 2.
 #
 # **2026-08-14 tmux 제거(관제소 이슈 #25).** 종전엔 detached tmux 안에 인터랙티브
 # claude 를 띄웠다. 작업이 끝나도 tmux 세션이 남아 손으로 지워야 했고, 사람이
@@ -53,12 +59,12 @@ set -euo pipefail
 WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
 LABEL="$1"; B64="$2"; CWD="${3:-$HOME}"; MODEL="${4:--}"; MODE="${5:-bg}"
 DISPB64="${6:--}"; EFFORT="${7:--}"; PERMS="${8:--}"; RESUME="${9:--}"; ENVB64="${10:--}"; ALLOWB64="${11:--}"
-AGENT="${12:--}"; SID="${13:--}"
+AGENT="${12:--}"; SID="${13:--}"; SHUT="${14:--}"
 [ "$MODE" = "keep" ] && MODE="bg"
 case "$MODE" in bg|once) ;; *) echo "알 수 없는 mode: $MODE" >&2; exit 2 ;; esac
 # perms 검증은 부수효과(폰 음성 모드 전환·cd) 앞에서 — 오답 토큰이 음성 모드만
 # 켜 놓고 죽으면 안 된다(이슈 #267 리뷰).
-case "$PERMS" in skip|plan|-) ;; *) echo "알 수 없는 perms: $PERMS (skip|plan|-)" >&2; exit 2 ;; esac
+case "$PERMS" in skip|plan|shut|-) ;; *) echo "알 수 없는 perms: $PERMS (skip|plan|shut|-)" >&2; exit 2 ;; esac
 # resume 도 같은 자리에서 검증한다(이슈 #746 P23) — 8자 id 나 셸 메타문자가
 # 섞인 값은 부수효과 전에 끊는다.
 if [ "$RESUME" != "-" ] && ! [[ "$RESUME" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
@@ -100,6 +106,24 @@ if [ "$AGENT" != "-" ] || [ "$SID" != "-" ]; then
     if ! [[ "$AGENT" =~ ^[a-z0-9][a-z0-9-]*(:[a-z0-9][a-z0-9-]*)?$ && "$SID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
         echo "agent·sid 의 꼴이 틀렸다: $AGENT $SID" >&2
         exit 2
+    fi
+fi
+if [ "$PERMS" = "shut" ] || [ "$SHUT" != "-" ]; then
+    if [ "$PERMS" != "shut" ] || [ "$MODE" != "once" ] || [ "$RESUME" != "-" ] || [ -z "$ALLOWJSON" ]; then
+        echo "shut 은 perms 가 shut 이고 b64allow 가 있는 once 에서만 받는다" >&2
+        exit 2
+    fi
+    SHUTDIRS=()
+    if [[ "$SHUT" =~ ^[A-Za-z0-9+/]+=*$ ]] && SHUTRAW="$(printf %s "$SHUT" | base64 -d 2>/dev/null)" && [ -n "$SHUTRAW" ]; then
+        mapfile -t SHUTDIRS <<<"$SHUTRAW"
+    fi
+    [ ${#SHUTDIRS[@]} -gt 0 ] || { echo "shut 이 폴더 목록의 base64 가 아니다: $SHUT" >&2; exit 2; }
+    for D in "${SHUTDIRS[@]}"; do
+        case "$D" in /?*) ;; *) echo "shut 에 절대경로가 아닌 것이 있다: $SHUT" >&2; exit 2 ;; esac
+    done
+    if [[ "${SHUTDIRS[0]}" =~ ^/tmp/watchdog-i[a-z0-9-]+$ ]]; then
+        CWD="${SHUTDIRS[0]}"
+        [ -d "$CWD" ] || mkdir -m 700 "$CWD"
     fi
 fi
 if [ "$DISPB64" != "-" ] && [ -n "$DISPB64" ]; then
@@ -160,6 +184,8 @@ if [ "$MODE" = "once" ]; then
     # glob 불일치(once 로그 0개)면 ls 가 rc=2 — pipefail+set -e 가 여기서 스크립트를
     # 죽여 claude 발사 자체가 안 됐다(2026-08-15 회의록 고착). 정리는 best-effort.
     ls -1t "$WD_HOME"/once-*.log 2>/dev/null | tail -n +21 | xargs -r rm -f || true
+    [ "$PERMS" = "shut" ] && ARGS+=(--restricted --setting-sources "" --strict-mcp-config --tools Read,Write,Edit,Bash
+                                    --permission-mode dontAsk --add-dir "${SHUTDIRS[@]}")
     [ -n "$ALLOWJSON" ] && ARGS+=(--settings "{\"permissions\":{\"allow\":$ALLOWJSON}}")
     [ "$AGENT" != "-" ] && ARGS+=(--agent "$AGENT" --session-id "$SID")
     setsid "$CLAUDE" "${ARGS[@]}" -p "$PROMPT" >"$LOG" 2>&1 < /dev/null &

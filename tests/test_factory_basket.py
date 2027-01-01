@@ -88,8 +88,8 @@ def test_why_covers_exactly_the_asked_keys():
     sets = [keys for _name, _text, keys in fb.WHY]
     union = frozenset().union(*sets)
     assert union == set(teamset_notes.ASK)
-    assert sum(len(s) for s in sets) == len(union) == 57
-    assert [len(s) for s in sets] == [10, 3, 9, 17, 5, 9, 4]
+    assert sum(len(s) for s in sets) == len(union) == 59
+    assert [len(s) for s in sets] == [10, 3, 9, 17, 5, 9, 4, 2]
 
 
 def test_why_texts():
@@ -101,7 +101,9 @@ def test_why_texts():
         "담지 못한다 — 남의 PC 에서 파일을 지운다",
         "담지 못한다 — 자료가 어디까지 나가는지 정한다",
         "담지 못한다 — 나만의 글이나 사람 이름이다",
+        "담지 못한다 — 셸을 여는 권한이라 관제소마다 스스로 켠다",
     ]
+    assert fb.locked_why("spec", "term.on") == fb.locked_why("spec", "term.domain") == fb.WHY[7][1]     # 이슈 #20898 — 공장값은 끔이다
     assert fb.locked_why("spec", "merge.auto") == fb.WHY[0][1]
     assert fb.locked_why("spec", "launch.high_open") == fb.WHY[3][1]
     assert fb.locked_why("spec", "launch.mode") == fb.WHY[2][1]

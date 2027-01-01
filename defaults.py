@@ -65,7 +65,12 @@ _PC_NAME = re.compile(r"[a-z0-9][a-z0-9\-]{0,23}")     # `pcs.validate` 의 이�
 # 이 관제소가 무엇을 받아 적을지 정하는 칸(`per_console`) — 팀의 「모두」가 개발용 관제소의 「시험 폴더만」을 덮으면 사람의 실제 파일 이름이 남는다
 LOCAL_ONLY = frozenset(("app.files_scope", "meetings.me",
                         # 묻지 않고 정하기(이슈 #20794) — 팀이 잠그면 브레이크가 끄지 못하고, 팀 값이 끈 것을 되켠다
-                        "settle.fork", "settle.outside", "settle.launch", "settle.screen", "settle.method", "settle.brake_pct"))
+                        "settle.fork", "settle.outside", "settle.launch", "settle.screen", "settle.method", "settle.brake_pct",
+                        # PC 에 붙기(이슈 #20898) — 팀 설정이 남의 관제소에서 터미널을 켜면 안 된다
+                        "term.on", "term.domain", "term.keep_min", "term.idle_min"))
+# 제 길로만 켜는 칸 — 설정 저장(`settings_page.handle_save`, 끄기만 받는다)과 공장값·팀 값의 길은 온 자리를 안 재므로 이것을 켜지 않는다. 그 길로 켤 수 있으면
+# 도메인으로 연 화면에서 터미널을 켜거나, 닫아 둔 도메인을 도메인 쪽이 도로 여는 것이 된다(이슈 #20898, `termset_view.may_turn_on`)
+OWN_DOOR = frozenset(("term.on", "term.domain"))
 
 # 그룹 id → 화면 카드 제목. 순서가 곧 화면 순서.
 GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`settings_page._desk_card`, 이슈 #20433)
@@ -84,6 +89,7 @@ GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`
           ("pcpick", "무거운 실행 고르기"),   # 키는 `pc.*` — 등록 카드 「PC」(`sec-pc`)와 따로 선다(이슈 #20545)
           ("pcperf", "다른 PC 의 성능"),      # 키는 `pc.procs` — 성능 탭이 `/settings#sec-g-pcperf` 로 잇는다(이슈 #20559)
           ("pccopy", "사본 PC"),        # 관제소 자료의 사본을 둘 PC(이슈 #20676)
+          ("term", "PC 에 붙기"),       # 터미널과 원격 데스크톱(이슈 #20898) — 독자는 `termdoor`
           ("issue", "이슈 등록 기본값"),
           ("steward", "이슈 정리"),
           ("said", "시킨 말 처리"),       # 독자는 `said.on`(이슈 #20836)
@@ -238,6 +244,7 @@ CUSTOMER_RUN_RANGE = range(0, 51)
 CUSTOMER_ROWS_RANGE = range(5, 201)
 CUSTOMER_MAIL_DAYS_RANGE = range(7, 366)
 CUSTOMER_REPLY_DAYS_RANGE = range(0, 91)
+TALK_PAIR_SHORT_RANGE = range(0, 401)    # 답으로 보지 않을 짧은 글(이슈 #20883) — 끝은 답으로 대신 고르는 글의 길이(`talkpair.BIG`)다
 TALK_SYNC_MB_RANGE = range(0, 201)       # 첨부를 미리 올리는 크기(이슈 #20783) — 끝은 첨부 하나의 상한(`issue_file.MAX_FILE_BYTES`)이다
 # 규칙 화면(이슈 #20293)의 재기 기준 셋 — 규칙 파일 글자 상한, 상한 가까움 %, 메모리 목차 목표 %. 독자는 `rules.limits`.
 RULES_LIMIT_CHOICES = (8000, 10000, 12000, 15000)
@@ -423,6 +430,11 @@ SPECS = (
          "하루 한 번 저녁에, 지난 7일 머지 게이트가 걸린 시간의 가운데 값이 이보다 길면 저장소마다 한 번 알리고 다시 짧아지면 한 번 알린다. "
          "길어진 채면 한 주에 한 번 다시 알린다. 7일 동안 8번에 못 미친 저장소는 보지 않는다",
          "select", (("0", "끔"), ("10", "10분"), ("15", "15분"), ("20", "20분"), ("30", "30분")), "15", None),
+    # PC 과부하 알림(이슈 #20886) — 독자는 `selfcheck._busy_rule`. 한눈 알림에 PC 를 보이는 폰이 없으면 「오래갈 때만」도 넘을 때마다 울린다
+    Spec("pc.overload_ring", "ui", "PC 과부하 알림", "「오래갈 때만」이어도 메모리를 95% 넘게 쓰면 바로 울린다",
+         "select", (("long", "오래갈 때만"), ("every", "넘을 때마다"), ("off", "울리지 않는다")), "long", None),
+    Spec("pc.overload_hours", "ui", "오래간다고 보는 시간", "",
+         "select", (("1", "1시간"), ("2", "2시간"), ("3", "3시간"), ("6", "6시간")), "2", None),
     # 흔들린 시험만 남은 머지 요청(이슈 #20837) — 독자는 `merge_worker._shaky_again`. 공장값은 사람이 승인한 값이다(결정 20837.1)
     Spec("gate.shaky", "ui", "흔들린 시험만 남은 머지 요청",
          "머지 게이트에서 졌다가 그 시험만 다시 도니 통과한 것만 남았을 때 어떻게 할지. 머지하면 그 시험은 머지 큐 화면의 flaky 누적 표에 남는데, "
@@ -548,6 +560,11 @@ SPECS = (
     Spec("app.answer", "ui", "폰 알림에서 바로 답하기",
          "결정 알림의 단추를 누르면 앱을 열지 않고 답을 보낼지. 되돌릴 수 있는 결정에만 단추가 선다. 끄면 단추를 눌렀을 때 화면이 열린다",
          "bool", (), "1", _is_one),
+    # 이어진 시계에서 답하기(이슈 #20793) — 독자는 `phoneanswer.ask`. 「폰 알림에서 바로 답하기」가 꺼져 있으면 이것도 안 듣는다
+    Spec("app.answer_watch", "ui", "시계에서도 바로 답하기",
+         "폰과 이어진 시계에 뜬 결정 알림에서도 답을 보낼지. 폰이 잠겨 있어도 답이 간다. 잠금을 안 건 시계를 벗어 두면 남이 누를 수 있다. "
+         "끄면 시계에서 누른 답은 폰이 풀려 있을 때만 간다. 「폰 알림에서 바로 답하기」를 켰을 때만 듣는다",
+         "bool", (), "1", _is_one),
     # 이 일 지켜보기(이슈 #20791) — 독자는 `livewatch`
     Spec("watch.hours", "ui", "지켜보는 시간",
          "「이 일 지켜보기」로 폰에 세운 알림을 몇 시간 뒤에 거둘지. 알림의 「12시간 더」 같은 단추도 이만큼 늘린다",
@@ -600,6 +617,13 @@ SPECS = (
     Spec("talk.focus_line", "ui", "집중 보기 아래 줄",
          "대화를 본문만 남겨 볼 때 상태와 나가기가 있는 맨 아래 한 줄. 부를 때만이면 결정, 물음, 끊김이 있을 때와 본문을 누른 뒤 4초 동안 선다",
          "select", (("always", "늘 보인다"), ("call", "부를 때만 보인다")), "always", None, "person"),
+    # 물음과 답의 짝(이슈 #20883) — `talk.pair` 의 독자는 `talkview.read_prefs`(→ 대화 면 뿌리 `data-pair` → `web/talkpair.js`), 글자 수는 `talkpair` 다
+    Spec("talk.pair", "ui", "안 본 답",
+         "내가 보낸 글의 답을 아직 안 봤을 때 대화에서 어떻게 보일지. 답이 화면에 이미 보이면 어느 값이든 따로 안 세운다",
+         "select", (("end", "대화 맨 끝에 내 글과 함께 세운다"), ("open", "대화를 답 자리에서 연다"), ("off", "세우지 않는다")), "end", None, "person"),
+    Spec("talk.pair_short", "ui", "답으로 보지 않을 짧은 글",
+         "세션이 백그라운드 작업을 남긴 채 이 글자 수를 안 넘는 글로 턴을 끝내면 답이 아니라 「일을 이어 가는 중」으로 보인다. 0자면 짧은 글도 모두 답이다",
+         "int", ((0, "0자"), (80, "80자"), (160, "160자"), (240, "240자"), (400, "400자")), 160, TALK_PAIR_SHORT_RANGE, "person"),
     # 보낸 글을 몇 초 들고 있다가 넘기기(이슈 #20705) — 독자는 보내기 라우트 하나(`console.sessionchat_send`)와 다른 대화로 옮기기다
     Spec("talk.hold_s", "ui", "보내기 취소 시간",
          "세션에 보낸 글을 이만큼 들고 있다가 넘긴다. 그 사이에 취소하면 세션은 그 글을 읽지 않는다",
@@ -835,30 +859,83 @@ SPECS = (
          "답을 들려준 다음에 어떻게 할지. 저절로 듣기를 골라도 목소리가 없는 기기에서는 누를 때까지 기다린다",
          "select", (("tap", "누르면 듣는다"), ("auto", "저절로 듣는다")), "tap", None, "person"),
     # 통화(이슈 #20871) — 독자는 `plugins/call`. 빠르기는 `talk.voice_rate`, 맡기기 전 취소할 시간은 `talk.hold_s` 를 함께 쓴다(설계서 5절).
-    Spec("call.model", "voice", "통화 담당 모델", "통화에서 바로 대답하는 통화 담당이 쓰는 모델. 다음 통화부터 적용된다",
-         "select", (("haiku", "Haiku"), ("sonnet", "Sonnet")), "haiku", None, "person"),
+    Spec("call.model", "voice", "통화 담당 모델",
+         "통화에서 대답하는 아르고가 쓰는 모델. 클수록 조언이 낫고 계정 사용량을 더 쓴다. 다음 통화부터 적용된다",
+         "select", (("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")), "opus", None, "person"),      # haiku 는 답하기 전에 생각해 첫 소리가 1초쯤 늦다(2027-01-01)
+    Spec("call.talk", "voice", "통화에서 말하는 길이",
+         "통화에서 아르고가 한 번에 얼마나 말할지. 짧게는 한두 문장이고 조언은 물을 때만 한다. 보통은 세 문장까지이고 조언 한마디를 보탠다. "
+         "자세히는 까닭과 다음 할 일까지 네댓 문장이다. 다음 통화부터 적용된다",
+         "select", (("short", "짧게, 물은 것만"), ("normal", "보통, 조언 한마디까지"), ("long", "자세히, 까닭과 다음 할 일까지")), "normal", None, "person"),
     Spec("call.voice", "voice", "통화 목소리",
          "통화에서 대답을 읽는 목소리. 빠르기는 「들려주는 빠르기」를 함께 쓴다",
          "select", (("F1", "여자 1"), ("F2", "여자 2"), ("F3", "여자 3"), ("F4", "여자 4"), ("F5", "여자 5"),
-                    ("M1", "남자 1"), ("M2", "남자 2"), ("M3", "남자 3"), ("M4", "남자 4"), ("M5", "남자 5")), "F1", None, "person"),
+                    ("M1", "남자 1"), ("M2", "남자 2"), ("M3", "남자 3"), ("M4", "남자 4"), ("M5", "남자 5")), "M3", None, "person"),
     Spec("call.pause", "voice", "통화에서 말이 끝났다고 보는 틈",
-         "말을 멈추고 이만큼 조용하면 대답한다. 말하다가 자주 끊기면 느긋하게 둔다",
+         "말을 멈추고 이만큼 조용하면 대답한다. 말하다가 자주 끊기면 느긋하게 둔다. 아이디어 통화는 따로 정한다",
          "select", (("0.6", "짧게 0.6초"), ("0.9", "보통 0.9초"), ("1.6", "느긋하게 1.6초")), "0.9", None, "person"),
     Spec("call.barge", "voice", "대답 중에 끼어들기", "통화에서 대답을 듣다가 어떻게 멈출지",
          "select", (("voice", "말하면 멎는다"), ("tap", "눌러야 멎는다")), "voice", None, "person"),
     Spec("call.name", "voice", "통화 담당의 이름",
          "통화에서 대답하는 목소리의 이름. 통화 시작 줄에 서고, 이름을 물으면 이 이름으로 답한다. 비우면 이름이 없다. 열두 글자까지",
-         "text", (), "보미", re.compile(r"^[^\x00-\x1f\x7f]{0,12}$"), "person"),
+         "text", (), "아르고", re.compile(r"^[^\x00-\x1f\x7f]{0,12}$"), "person"),
+    Spec("call.again", "voice", "맡기는 말 다시 듣기",
+         "통화에서 일을 맡기는 말만 정확한 모델로 한 번 더 듣는다. 뜻이 달라지면 고쳐 보이고 말한 뒤 시작한다. "
+         "모델을 안 깐 관제소에서는 이 칸과 상관없이 빠른 글로 간다",
+         "select", (("on", "정확한 모델로 다시 듣는다"), ("off", "빠른 글로 바로")), "on", None, "person"),
+    Spec("call.wait", "voice", "통화의 대답이 늦을 때",
+         "내 말이 끝나고 2초 남짓 대답이 안 나오면 「음,」을 먼저 내서 듣고 있다는 것을 알릴지. 빨리 대답할 때는 안 난다",
+         "select", (("hum", "「음,」을 먼저 낸다"), ("quiet", "조용히 기다린다")), "hum", None, "person"),
     Spec("call.miss", "voice", "잇달아 못 들었을 때",
          "내 말을 두 번 잇달아 글로 못 옮겼을 때 낮은 두 음과 짧은 진동으로도 알릴지. 화면에는 어느 쪽이든 뜬다. "
          "「지금 보내기」를 눌렀는데 못 들었으면 이 칸과 상관없이 말로 답한다",
          "select", (("sound", "글과 소리로"), ("text", "글로만")), "sound", None, "person"),
-    Spec("call.result", "voice", "통화 중 세션의 일이 끝나면",
-         "맡긴 일이 끝났을 때 말이 비기를 기다려 말로 알릴지. 화면에는 어느 쪽이든 뜬다. 맡기기 전에 취소할 시간은 「보내기 취소 시간」을 함께 쓴다",
+    Spec("call.result", "voice", "통화 중 맡긴 일이 끝나면",
+         "맡긴 일이 끝났을 때 말이 비기를 기다려 말로 알릴지. 화면에는 어느 쪽이든 뜬다. 시작하기 전에 취소할 시간은 「보내기 취소 시간」을 함께 쓴다",
          "select", (("say", "말이 비면 말로"), ("text", "글로만")), "say", None, "person"),
+    Spec("call.hold_tone", "voice", "맡기고 기다리는 동안의 소리",
+         "통화에서 일을 맡기고 답을 기다리는 동안 내는 대기음. 일하는 중이거나 읽기를 기다릴 때만 나고, 말하거나 일이 멈추면 멎는다. "
+         "아르고가 찾아보는 동안에도 같은 소리가 난다",
+         "select", (("drop", "물방울"), ("ring", "신호음"), ("tick", "똑똑"), ("song", "오르골"), ("off", "안 낸다")), "drop", None, "person"),
+    Spec("call.hold_say", "voice", "맡기고 기다리는 동안의 말",
+         "맡긴 일이 지금 어디쯤인지 가끔 말로 알릴지. 일이 멈추거나 내가 누를 차례가 되면 이 칸과 상관없이 한 번 말한다",
+         "select", (("often", "15초, 40초, 그 뒤 1분마다"), ("rare", "30초, 그 뒤 2분마다"), ("off", "말하지 않는다")), "often", None, "person"),
     Spec("call.idle", "voice", "말이 없으면 통화 끝내기",
          "이만큼 말이 없고 맡긴 일도 없으면 30초 전에 알리고 끝낸다",
          "select", (("3", "3분"), ("5", "5분"), ("10", "10분")), "5", None, "person"),
+    # ---- PC 에 붙기(이슈 #20898) ---- 독자는 `termdoor`. 넷 모두 `LOCAL_ONLY`. 산 셸 수 같은 안전 막이는 코드 상수다.
+    Spec("term.on", "term", "PC 에 붙기",
+         "연결된 PC 의 터미널과 원격 데스크톱 링크를 관제소 화면에 낸다. 터미널은 허락한 기기에서만 열린다. 끄면 열린 셸을 모두 닫는다",
+         "bool", (), "0", _is_one),
+    Spec("term.domain", "term", "도메인으로도 터미널 열기",
+         "팀 서버의 도메인 주소로 연 화면에서도 허락한 기기면 터미널을 연다. 끄면 직접 주소로 연 화면에서만 열린다",
+         "bool", (), "1", _is_one),
+    Spec("term.keep_min", "term", "창을 닫은 뒤 셸을 살리는 시간",
+         "보는 창이 없어도 이만큼은 셸이 산다. 글자가 오가는 동안에는 더 남고, 길어도 12시간이다",
+         "select", (("1", "1분"), ("10", "10분"), ("30", "30분"), ("120", "120분")), "30", None),
+    Spec("term.idle_min", "term", "안 쓰면 닫는 시간",
+         "창이 떠 있어도 글쇠와 화면 글이 이만큼 없으면 셸을 닫는다. 글 없이 오래 도는 명령은 tmux 안에서 돌린다",
+         "select", (("30", "30분"), ("60", "60분"), ("240", "240분"), ("0", "안 닫음")), "60", None),
+    # 아이디어 통화(이슈 #20896) — `calllog.idea_settings` 가 읽는다. 목소리, 빠르기, 이름, 끼어들기, 끝내기 따위는 위 통화 칸을 함께 쓴다(설계 6절).
+    Spec("idea.talk", "voice", "아이디어 통화의 말수",
+         "많이 말할수록 다른 생각을 더 자주 내놓는다. 통화 중에 「듣기만 해」라고 하면 그 통화만 준다",
+         "select", (("less", "주로 듣기"), ("normal", "보통"), ("more", "적극적으로")), "normal", None, "person"),
+    Spec("idea.wait", "voice", "아이디어 통화에서 대답하기 전에 기다리는 시간",
+         "말을 멈추고 이만큼 조용하면 대답한다. 물음으로 끝내거나 「의견 묻기」를 누르면 안 기다린다",
+         "select", (("1.5", "짧게 1.5초"), ("2.5", "보통 2.5초"), ("4", "느긋하게 4초")), "2.5", None, "person"),
+    Spec("idea.long", "voice", "아이디어 통화에서 오래 조용할 때",
+         "생각에 잠겨 말이 없을 때 먼저 말을 걸지. 「말이 없으면 통화 끝내기」는 어느 쪽이든 그대로다",
+         "select", (("wait", "기다린다"), ("nudge", "20초 넘게 조용하면 한 번 말을 건다")), "wait", None, "person"),
+    Spec("idea.cue", "voice", "말을 기다리는 동안의 「똑」 소리",
+         "아이디어 통화에서 듣고 있다는 것을 소리로 알린다. 음소거하면 안 난다",
+         "select", (("every", "20초마다"), ("once", "처음 한 번만"), ("off", "안 낸다")), "every", None, "person"),
+    Spec("idea.model", "voice", "아이디어 통화의 모델", "Opus 는 다른 쪽을 더 자주 짚는다. 다음 통화부터 적용된다",
+         "select", (("sonnet", "Sonnet"), ("opus", "Opus")), "opus", None, "person"),
+    Spec("idea.find", "voice", "아이디어 통화 중에 찾아보는 것",
+         "말하는 동안 비슷한 것이 이미 있는지 뒤에서 찾아 화면에 보이고 말에 보탠다",
+         "select", (("code", "이슈와 코드까지"), ("issues", "이슈와 아이디어만"), ("off", "안 찾는다")), "code", None, "person"),
+    Spec("idea.end", "voice", "아이디어 통화를 끝내면",
+         "바로 정리하면 걸기 전에 보이는 계정이 글을 읽는다. 아주 짧거나 끊긴 통화는 어느 쪽이든 남기기만 한다",
+         "select", (("tidy", "바로 정리한다"), ("keep", "남기기만 한다")), "tidy", None, "person"),
     # ---- 조수 낮 교체(이슈 #20568 판 2) ---- 독자는 `secretary.swap_pass`. 켜고 끄기와 이력은 배치 화면의 잡 「조수 낮 교체」가 든다.
     Spec("secretary.swap_at", "secretary", "낮 교체 맥락 문턱",
          "조수의 맥락이 이 선 이상이고 아래 시간만큼 조용하면 관제소가 원장 갱신과 교체를 시킨다. 끔이면 시키지 않는다. "
@@ -1683,6 +1760,17 @@ def said_since(conn, key):
     return said.gate_write(conn)
 
 
+AFTER = []      # 설정 한 칸을 쓴 뒤 부르는 것 — `fn(키)`. 이 프로세스에서 쓴 것만 안다. 커밋한 뒤라 읽으면 새 값이다(`termdoor` 가 셸에 알린다)
+
+
+def _after(key):
+    for fn in AFTER:
+        try:
+            fn(key)
+        except Exception:  # noqa: BLE001 — 이미 저장됐다. 알리기가 터져도 저장은 된 것이다
+            traceback.print_exc()
+
+
 def put(conn, key, raw, user=None):
     """설정 값을 쓰는 길 하나 — 값 행과 「내가 고른 칸」 표지 `team.own.<키>` 를 한 커밋으로 쓴다. 잠긴 칸이면 `Locked`
     (아무 행도 안 바뀐다). 값이 공장값과 같아도 표지가 있어 내 값이다(설계 7.4). 값의 꼴 검사는 부르는 쪽(`accepts`) 몫이다."""
@@ -1704,6 +1792,7 @@ def put(conn, key, raw, user=None):
     if seen:
         view.settle(conn, seen)
     conn.commit()
+    _after(key)
 
 
 def follow_team(conn, key, user=None):
@@ -1725,6 +1814,7 @@ def follow_team(conn, key, user=None):
     if kind:
         settle.stamp_on(conn, kind, was)
     conn.commit()
+    _after(key)
 
 
 def sweep_legacy(conn):

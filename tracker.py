@@ -512,6 +512,13 @@ CREATE TABLE IF NOT EXISTS said_mark (
   did INTEGER, kept TEXT NOT NULL DEFAULT '', sid TEXT NOT NULL DEFAULT '', at TEXT NOT NULL,
   UNIQUE(mid, issue_id, what));
 CREATE INDEX IF NOT EXISTS idx_said_issue ON said_mark(issue_id);
+-- 내 글의 답을 본 것(이슈 #20883, `talkpair`) — 글 하나에 사람마다 한 줄. person 은 사람 번호(개인 콘솔은 0), key 는 본 때의 「상태:답의 data-k」라 답이
+-- 새로 오거나 바뀌면 다시 안 본 것이 된다. mid 가 빈 줄 하나는 기준선이다 — key 가 이 표가 처음 선 때의 마지막 글 id 이고, 거기까지는 본 것으로 친다
+-- (`_migrate` 가 한 번 심는다). 팀 서버로 보내지 않는다.
+CREATE TABLE IF NOT EXISTS pair_seen (
+  mid TEXT NOT NULL, person INTEGER NOT NULL DEFAULT 0, key TEXT NOT NULL, issue_id INTEGER NOT NULL, at TEXT NOT NULL,
+  PRIMARY KEY (mid, person));
+CREATE INDEX IF NOT EXISTS idx_pair_seen_issue ON pair_seen(issue_id);
 CREATE TABLE IF NOT EXISTS issue_report (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   issue_id INTEGER NOT NULL, title TEXT NOT NULL,
@@ -979,6 +986,8 @@ CREATE INDEX IF NOT EXISTS idx_session_chat_mid ON issue_session_chat(mid);   --
 -- 통화 기록(이슈 #20871, `calllog`) — 통화 하나와 오간 말 한 줄씩. 글만 들고 소리는 어디에도 쓰지 않는다. 팀 서버로 보내지 않는다.
 -- 번호를 올려도 옮기지 않고 `talk_ids` 로 합쳐 읽는다. 이슈를 지우면 함께 지운다. ended 가 빈 값이면 통화 중이다.
 -- heard 는 끊긴 대답에서 들은 글자 수(NULL = 안 끊김), hand 는 맡기는 말의 자리, mid 는 실려 간 보낸 글. updated 는 초 아래까지(`calllog.stamp`).
+-- 끝의 네 칸(뜻, 마지막 상태, 다시 들은 글, 그 글 자체인가)의 뜻은 `calllog` 머리. updated 뒤인 이유: 옛 DB 는 _MIGRATE_COLS 의 ALTER 가 끝에 붙인다.
+-- issue_call.seed 는 아이디어 통화가 이어 가는 것의 이름(녹음 rid 나 주제 uid, 이슈 #20896)이고 처음부터 한 통화면 빈 값이다.
 CREATE TABLE IF NOT EXISTS issue_call (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   issue_id INTEGER NOT NULL,
@@ -987,7 +996,8 @@ CREATE TABLE IF NOT EXISTS issue_call (
   started TEXT NOT NULL,
   ended TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '',
-  updated TEXT NOT NULL);
+  updated TEXT NOT NULL,
+  seed TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_call_issue ON issue_call(issue_id);
 CREATE TABLE IF NOT EXISTS issue_call_line (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -998,7 +1008,12 @@ CREATE TABLE IF NOT EXISTS issue_call_line (
   heard INTEGER,
   hand TEXT NOT NULL DEFAULT '',
   mid TEXT NOT NULL DEFAULT '',
-  updated TEXT NOT NULL);
+  updated TEXT NOT NULL,
+  mean TEXT NOT NULL DEFAULT '',
+  way TEXT NOT NULL DEFAULT '',
+  exact TEXT NOT NULL DEFAULT '',
+  own INTEGER NOT NULL DEFAULT 0,
+  typed INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_call_line_call ON issue_call_line(call_id);
 CREATE INDEX IF NOT EXISTS idx_call_line_mid ON issue_call_line(mid);
 -- 인계 잠금(이슈 #841 spec 9.3) — 일부러 겹치는 인계 셋(handoff-relay·합격선 안
@@ -1363,6 +1378,30 @@ CREATE TABLE IF NOT EXISTS door_device (
   last_at TEXT DEFAULT '',
   off_at  TEXT DEFAULT ''
 );
+-- 연결된 PC 에 바로 붙기(이슈 #20898) — 손으로 더한 서버와 윈도우 PC(`termhosts`). 등록 PC(`pc`)와 이름이 겹치지 않고 시험도 세션도
+-- 받지 않는다. `kind` 는 linux·windows, `rank` 는 더한 차례다. 비밀번호와 키는 두지 않는다.
+CREATE TABLE IF NOT EXISTS pc_link (
+  name    TEXT PRIMARY KEY,
+  kind    TEXT NOT NULL,
+  host    TEXT NOT NULL,
+  port    INTEGER NOT NULL,
+  user    TEXT NOT NULL DEFAULT '',
+  memo    TEXT NOT NULL DEFAULT '',
+  rank    INTEGER NOT NULL DEFAULT 0,
+  created TEXT NOT NULL DEFAULT '',
+  updated TEXT NOT NULL DEFAULT ''
+);
+-- 터미널을 연 기록(이슈 #20898) — `dev` 는 허락한 기기 번호, `why` 는 닫힌 까닭. 친 글과 화면 글은 두지 않는다.
+CREATE TABLE IF NOT EXISTS term_log (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  pc        TEXT NOT NULL,
+  dev       TEXT NOT NULL DEFAULT '',
+  dev_label TEXT NOT NULL DEFAULT '',
+  way       TEXT NOT NULL DEFAULT '',
+  opened    TEXT NOT NULL,
+  closed    TEXT NOT NULL DEFAULT '',
+  why       TEXT NOT NULL DEFAULT ''
+);
 -- 앱이 쓰이면서 스스로 확인한 것(이슈 #20594) — 폰과 낱말마다 한 행, 처음 본 때와 마지막으로 본 때. 폰을 끊어도 남긴다. applink.marks.
 -- `sent`(알림을 보낸 때)만은 관제소가 적는다(applink.push_results).
 CREATE TABLE IF NOT EXISTS app_mark (
@@ -1460,6 +1499,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_live_watch_on ON live_watch(state) WHERE s
 -- 그 글을 폰이 어떻게 그렸나(이슈 #20791) — 폰마다 한 행. `bar` 는 막대까지 그림, `blocked` 는 폰이 알림 갈래를 막음.
 CREATE TABLE IF NOT EXISTS live_drawn (
   phone_id INTEGER PRIMARY KEY, watch_id INTEGER, at TEXT, bar INTEGER, blocked INTEGER);
+-- 한눈 알림을 켠 폰(이슈 #20886) — 켠 폰만 한 행이고 끄거나 폰을 끊으면 지운다. `pc` 는 그 폰이 이 관제소의 PC 부하를 정말 보이고 있나, `at` 은
+-- 마지막으로 켜졌다고 알린 때, `sent_at`·`sent_print` 는 마지막으로 보낸 때와 그 글의 지문(`glance.mark`)이다. 이 PC 에만 둔다. glance.py.
+CREATE TABLE IF NOT EXISTS glance_phone (
+  phone_id INTEGER PRIMARY KEY, pc INTEGER NOT NULL, at TEXT NOT NULL, sent_at TEXT NOT NULL DEFAULT '',
+  sent_print TEXT NOT NULL DEFAULT '');
 -- 일반 대화(이슈 #20544) — 대화 행(`issue.kind='chat'`)만의 값: 보관·고정·읽음·이슈로 바꾼 때·못 띄움·기다리는 글·목록이 쓰는 마지막 답과 상태.
 -- 값과 동작은 plainchat.py. `nonce` 는 화면이 만든 열쇠라 같은 열쇠의 두 번째 만들기가 같은 번호를 받는다.
 CREATE TABLE IF NOT EXISTS plain_chat (
@@ -1530,10 +1574,20 @@ PC_CELLS = {
     ("merge_request", "pc"): "hub", ("repo", "home"): "hub", ("show", "pc"): "hub",
     ("pc_move", "pc"): "hub", ("pc_move", "to_pc"): "decided",
     ("batch_run", "pc"): "waiting", ("pc_run", "src_pc"): "hub", ("pc_run", "pc"): "name",
+    ("term_log", "pc"): "name",      # 터미널 연 기록(이슈 #20898) — 붙은 PC 의 이름 그대로다
 }
 
 # 마이그레이션 대상 — 옛 DB에 없는 컬럼만 ALTER 로 더한다(멱등).
 _MIGRATE_COLS = {
+    "issue_call": (("seed", "TEXT NOT NULL DEFAULT ''"),),      # 이어 가는 아이디어 통화(이슈 #20896) — 뜻은 표의 주석
+    # 알아들은 뜻과 다시 들은 글(이슈 #20871) — 뜻은 `calllog` 머리.
+    "issue_call_line": (
+        ("mean", "TEXT NOT NULL DEFAULT ''"),
+        ("way", "TEXT NOT NULL DEFAULT ''"),
+        ("exact", "TEXT NOT NULL DEFAULT ''"),
+        ("own", "INTEGER NOT NULL DEFAULT 0"),
+        ("typed", "INTEGER NOT NULL DEFAULT 0"),
+    ),
     "pc": (("leaving", "TEXT NOT NULL DEFAULT ''"),         # 세션을 그만 받게 하는 중(이슈 #20676)
            ("net_cap_gb", "INTEGER NOT NULL DEFAULT 0"),    # 트래픽 한도 셋(이슈 #20768) — 뜻은 `pc` 표의 주석
            ("net_hour_gb", "INTEGER NOT NULL DEFAULT 0"),
@@ -2078,6 +2132,10 @@ def _migrate(conn):
                         _backfill_pin_rank(conn)
                     elif (table, col) == ("issue", "asker"):
                         added_asker = True
+                    elif (table, col) == ("issue_call_line", "own"):
+                        # 옛 기록은 맡긴 말을 글로 견주어 알아봤다 — 다시 보낼 때 같은 말이 두 번 실리지 않게 표시를 옮긴다
+                        conn.execute("UPDATE issue_call_line SET own=1 WHERE who='me' AND hand IN ('sent','failed') AND mid<>''")
+                        conn.commit()
     # 누가 바랐나 옛 행 채우기(이슈 #20259) — 고리가 다 돈 뒤에 부른다: `issue` 가 `issue_session` 보다 앞이라 고리 안에서 부르면
     # 옛 DB 에서 `issue_session.bg_id` 같은 칸이 아직 없을 수 있다. 칸을 더한 접속만 부른다(경합으로 남이 먼저 더했으면 그쪽이 채웠다).
     if added_asker:
@@ -2175,6 +2233,11 @@ def _migrate(conn):
     # 쓴다: 정착한 DB 의 접속은 읽기 전용이어야 한다
     if conn.execute("SELECT 1 FROM setting WHERE key='said.since'").fetchone() is None:
         conn.execute("INSERT OR IGNORE INTO setting(key, value, updated) VALUES('said.since', ?, ?)", (_now(), _now()))
+        conn.commit()
+    # 답을 본 표의 기준선(이슈 #20883) — 배포 앞의 글까지 안 본 답이면 옛 이슈마다 짝이 선다. 새 DB 는 글이 없어 0 이다
+    if conn.execute("SELECT 1 FROM pair_seen WHERE mid=''").fetchone() is None:
+        conn.execute("INSERT OR IGNORE INTO pair_seen(mid, person, key, issue_id, at)"
+                     " SELECT '', 0, CAST(COALESCE(MAX(id), 0) AS TEXT), 0, ? FROM issue_session_chat", (_now(),))
         conn.commit()
 
 
@@ -4077,6 +4140,7 @@ def delete(conn, iid):
     conn.execute("UPDATE settled SET made_issue=NULL WHERE made_issue=?", (iid,))
     conn.execute("DELETE FROM said_mark WHERE issue_id=?", (iid,))         # 사람 말의 처리(이슈 #20836)
     conn.execute("UPDATE said_mark SET to_issue=NULL WHERE to_issue=?", (iid,))
+    conn.execute("DELETE FROM pair_seen WHERE issue_id=?", (iid,))         # 답을 본 것(이슈 #20883)
     conn.execute("DELETE FROM plain_chat WHERE issue_id=?", (iid,))        # 일반 대화의 값(이슈 #20544) — 없는 번호를 가리키지 않게
     # 열람 기록(이슈 #1327) — 없는 이슈의 시각은 뜻이 없다
     conn.execute("DELETE FROM issue_seen WHERE issue_id=?", (iid,))

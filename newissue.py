@@ -33,6 +33,7 @@ import sqlite3
 import sys
 import threading
 import time
+from typing import NamedTuple
 
 import customer
 import defaults
@@ -831,6 +832,12 @@ def _seed_refused(js, got):
     return _refused(js, got["why"], 500 if got.get("broke") else 400, **more)
 
 
+def _seed_source(ref):
+    """이슈의 출처 칸에 적을 제공자의 열쇠, 없으면 빈 글."""
+    source = plugin_registry.provider_method("issue_seed", "source")
+    return source(ref) if source else ""
+
+
 def _seed_made(ref, iid):
     """생긴 이슈를 제공자에 적는다. 못 적었으면 거짓 — 이슈는 이미 있으니 만들기의 답은 그대로다."""
     made = plugin_registry.provider_method("issue_seed", "made")
@@ -853,6 +860,57 @@ def _file_factory(conn, iid, items):
         factory_basket.file(conn, iid, items)
     except Exception as e:  # noqa: BLE001 — 적기가 이슈 만들기의 답을 막지 않는다
         print(f"[newissue] #{iid} 의 올린 공장값을 적지 못했다 — {type(e).__name__}: {e}", file=sys.stderr)
+
+
+class Filed(NamedTuple):
+    """`file` 의 답 — `iid` 가 없으면 아무것도 안 만들었고 `why` 가 까닭, `code` 가 그 상태 코드다. `got` 은 `before` 가 거절하며 준 사전,
+    `warned` 는 이슈는 생겼는데 `after` 가 제 기록을 못 적었다는 뜻이다."""
+    iid: int | None
+    why: str = ""
+    code: int = 200
+    got: dict | None = None
+    warned: bool = False
+
+
+def file(conn, *, title, body, repo, launches, src_detail, before=None, after=None, dedup=True, source="", form=None, lock=None):
+    """이슈 하나를 만든다 → `Filed`. 새 이슈 창(`handle_post`)과 아이디어 여럿을 뒤에서 만드는 쪽(이슈 #20897)이 함께 쓴다 — 저장소를 다는 법과
+    둘이 안 되게 하는 법을 두 벌로 두지 않는다.
+
+    `repo` 는 저장소 키나 `repos.NO_REPO`, 빈 글은 「안 정함」, None 은 등록 기본값이다. `launches` 는 이어서 세션을 띄울 것인가다 — 못 띄우는
+    저장소면 만들기 전에 거절한다. `form` 은 `issues.create_core` 에 더 넘길 칸이다.
+
+    `before()` 는 만들기 바로 앞에서 다시 보는 자리라 사전을 주면 안 만들고 그것을 `got` 에 담는다. `after(iid)` 는 부른 쪽이 이음을 적는 자리다 —
+    참을 안 주거나 예외면 `warned` 이고 이슈는 남는다. 둘과 만들기가 한 덩이여야 창 둘에서 눌러도 하나만 생기므로 `lock`(없으면 `_SEED_LOCK`)
+    안에서 돈다. 셋 다 없는 보통 만들기는 잠그지 않는다 — 팀 서버를 기다리는 남의 만들기에 막힐 까닭이 없다.
+
+    출처가 사람이려면 부르는 스레드에 `web` 이 심겨 있어야 한다(`tracker.set_src`)."""
+    form = {**(form or {}), "title": [title], "body": [body or ""]}
+    if repo:
+        try:
+            form["tags"] = [_repo_tags(conn, repo, launches=launches)]
+        except repos.PickRefused as e:
+            return Filed(None, repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code)
+    elif repo is not None:
+        form["tags"] = [repos.swap_tag(defaults.load(conn, "issue")["issue.tags"], "")]
+    if lock is None:
+        lock = _SEED_LOCK if before or after or source else contextlib.nullcontext()
+    with lock:
+        got = before() if before else None
+        if got is not None:
+            return Filed(None, got.get("why") or "", 409, got)
+        iid, why, _hint = issues.create_core(conn, form, src_detail=src_detail, repo=repo, dedup=dedup, source=source)
+        if why:
+            return Filed(None, why, 400)
+        if not iid:
+            return Filed(None, "이슈를 만들지 못했다 — 등록 기본값(크기)을 확인해라", 500)
+        warned = False
+        if after:
+            try:
+                warned = not after(iid)
+            except Exception as e:  # noqa: BLE001 — 예외 글에 녹음 글이 섞일 수 있어 갈래 이름만 남긴다
+                print(f"[newissue] #{iid} 를 만든 뒤의 기록을 적지 못했다 — {type(e).__name__}", file=sys.stderr)
+                warned = True
+        return Filed(iid, warned=warned)
 
 
 def handle_post(fields, files):
@@ -917,7 +975,7 @@ def handle_post(fields, files):
         return _refused(js, "모르는 보낼 곳이다 — 아무것도 만들지 않았다")
     want_launch = _f(fields, "launch") == "1"
     want_refine = _f(fields, "refine") == "1" and not want_launch
-    form = {"title": [title], "body": [body or ""], "back": [back],
+    form = {"back": [back],
             "to_claude": ["1" if _f(fields, "to_claude") == "1" else ""],
             "project": fields.get("project") or []}      # 판의 「프로젝트」 접이(합류한 콘솔, 이슈 #2294 판 C)
     if factory:
@@ -930,31 +988,32 @@ def handle_post(fields, files):
     try:
         conn = tracker.connect()
         try:
-            if repo:
-                try:
-                    form["tags"] = [_repo_tags(conn, repo, launches=want_launch or want_refine)]
-                except repos.PickRefused as e:
-                    return _refused(js, repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code)
-            elif repo is not None:
-                form["tags"] = [repos.swap_tag(defaults.load(conn, "issue")["issue.tags"], "")]
-            with _FACTORY_LOCK if factory else _SEED_LOCK if seeded else contextlib.nullcontext():
-                filed = factory_basket.filed_open(conn, factory) if factory else []
-                if filed:
-                    return _factory_filed(js, filed)
-                if seeded:
-                    got = _seed_fill(seed)
-                    if got is None or "why" in got:
-                        return _seed_refused(js, got)
-                iid, why, _hint = issues.create_core(conn, form, src_detail=tracker.SCREEN_SEND_SRC[1] if to else SRC_DETAIL, repo=repo,
-                                                     dedup=not seeded)
-                if why:
-                    return _refused(js, why)
-                if not iid:
-                    return _refused(js, "이슈를 만들지 못했다 — 등록 기본값(크기)을 확인해라", 500)
-                if factory:
+            before = after = None
+            if factory:
+                def before():
+                    had = factory_basket.filed_open(conn, factory)
+                    return {"filed": had} if had else None
+
+                def after(iid):
                     _file_factory(conn, iid, factory)
-                if seeded and not _seed_made(seed, iid):
-                    out["warn"] = SEED_WARN
+                    return True
+            elif seeded:
+                def before():
+                    got = _seed_fill(seed) or {"why": SEED_MISSING}
+                    return got if "why" in got else None
+
+                def after(iid):
+                    return _seed_made(seed, iid)
+            filed = file(conn, title=title, body=body, repo=repo, launches=want_launch or want_refine, form=form,
+                         src_detail=tracker.SCREEN_SEND_SRC[1] if to else SRC_DETAIL, before=before, after=after,
+                         dedup=not seeded, source=_seed_source(seed) if seeded else "", lock=_FACTORY_LOCK if factory else None)
+            if filed.got is not None:
+                return _factory_filed(js, filed.got["filed"]) if factory else _seed_refused(js, filed.got)
+            if not filed.iid:
+                return _refused(js, filed.why, filed.code)
+            iid = filed.iid
+            if filed.warned:
+                out["warn"] = SEED_WARN
             out["issue"] = iid
             out["loc"] = issues.detail_loc(iid, back)
             if _f(fields, "home") == "repos":

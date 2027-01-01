@@ -6,6 +6,8 @@
   있는 것이 없다), `done`(새 이슈를 담았다 — 글과 주소는 `web/share.js` 가 채운다). 스크립트가 하나만 남긴다.
 - 묶음의 차례는 자주 공유한 곳(`often`), 진행 중인 기술지원(`fields`), 최근 대화(`recent`), 답 기다리는 결정(`decisions`), 새로 시작이고, 조수
   (`secretary`)는 바닥 단추다. 같은 대화는 앞선 묶음에만 선다.
+- 사진을 받는 제공자가 있으면(`photo`) 「새 메모」가 숨은 채 서고 사진 올리기 스크립트가 함께 실린다. 「회의」 묶음과 찾기의 회의록(자리 `meet:…`)은
+  들고 있는 것이 모두 그림일 때만 `web/share.js` 가 청해 보인다. 제공자가 없으면 그 어느 것도 없다(이슈 #20792).
 - 「내가 글을 보낸 때」는 이 PC 의 `issue_session_chat` 이다(팀 서버로 안 가는 표라 모두 내 글이다). 보내지 않은 예약·임시저장은 안 센다.
 - 자리의 글자(`data-to`·`data-att`): 대화 `<번호>`, 결정 `<번호>.<차례>`, `newtalk`, `newissue`, 자료 `file:<번호>`·`file:p:<프로젝트 키>`.
 - 보낸 기록은 `share_log`(이슈, 때) 하나고 90일이 지난 행은 쓸 때 지운다. 파일 이름과 공유한 글은 여기 오지 않는다.
@@ -186,8 +188,8 @@ def first(conn, now):
             "decs": decisions(conn, issues), "sec": sec}
 
 
-def find(conn, q):
-    """찾은 줄 — 이름이 맞는 프로젝트, 번호가 꼭 맞는 것, 결정(미룬 것도), 내가 글을 보낸 대화, 열린 이슈, 끝난 이슈 차례로 `FIND_MAX` 줄. 맞춤은
+def find(conn, q, meets=()):
+    """찾은 줄 — 이름이 맞는 프로젝트, 번호가 꼭 맞는 것, 회의록(`meets`, 부른 쪽이 찾아 준 줄), 결정(미룬 것도), 내가 글을 보낸 대화, 열린 이슈, 끝난 이슈 차례로 `FIND_MAX` 줄. 맞춤은
     이슈 거르기 칸과 같은 규칙(`tracker.filter_match`)이다. 올린 이슈의 옛 번호를 치면 새 번호의 줄이 선다. `q` 가 비면 최근 대화 열 줄이다."""
     issues = _issues(conn)
     if not q.strip():
@@ -204,7 +206,8 @@ def find(conn, q):
         rows.sort(key=lambda r: (r["updated"], r["id"]), reverse=True)
     decs = [d for d in decisions(conn, issues, deferred=True) if tracker.filter_match(q, f"{d['sub']} {d['t']}", ids=(d["id"],))]
     decs.sort(key=lambda d: d["to"] != num)          # 안정 정렬 — 주소가 꼭 맞는 결정만 앞으로
-    return (prj + [_talk(r, found=True) for r in exact] + decs + [_talk(r, found=True) for r in mine + live + done])[:FIND_MAX]
+    return (prj + [_talk(r, found=True) for r in exact] + [{**r, "k": "meet"} for r in meets] + decs
+            + [_talk(r, found=True) for r in mine + live + done])[:FIND_MAX]
 
 
 def _projects(conn):
@@ -297,8 +300,16 @@ def _att(to, go, name):
             f' aria-label="{ui.esc(name)} 에 자료로 붙이기">{ui.icon("attach_file")}자료로</button>')
 
 
+def _meet_row(r, q=""):
+    """회의 줄 — 누르면 바로 보내 `data-go` 가 없다(갈 곳은 보낸 답이 말한다)."""
+    return (f'<button type="button" class="sh-row" data-to="{ui.esc(r["to"])}" data-k="meet">{ui.icon(r["ic"])}'
+            f'{_texts(r, q, r["tm"])}</button>')
+
+
 def _found(r, now, q):
-    """찾은 줄 — 이슈와 프로젝트 끝에 「자료로」가 하나 더 선다. 프로젝트는 대화가 없어 「자료로」뿐이고, 결정과 일반 대화에는 첨부 칸이 없다."""
+    """찾은 줄 — 이슈와 프로젝트 끝에 「자료로」가 하나 더 선다. 프로젝트는 대화가 없어 「자료로」뿐이고, 결정과 일반 대화, 회의록에는 첨부 칸이 없다."""
+    if r["k"] == "meet":
+        return _meet_row(r, q)
     if r["k"] == "prj":
         return (f'<div class="sh-two prj">{ui.icon("folder_open")}{_texts(r, q)}'
                 + _att(f"file:p:{r['key']}", f"/projects/{r['key']}", r["t"]) + "</div>")
@@ -311,8 +322,10 @@ def _head(text):
     return f'<h2 class="sh-gh">{text}</h2>'
 
 
-def _pair():
-    return (_head("새로 시작") + '<div class="sh-new">'
+def _pair(photo=False):
+    memo = (f'<button type="button" class="sh-btn" data-to="memo" data-k="memo" hidden>{ui.icon("sticky_note_2")}새 메모</button>'
+            if photo else "")
+    return (_head("새로 시작") + '<div class="sh-new">' + memo +
             f'<button type="button" class="sh-btn" data-to="newtalk" data-go="{ui.addr("/talk")}#new">{ui.icon("add_comment")}새 대화</button>'
             f'<button type="button" class="sh-btn" data-to="newissue">{ui.icon("note_add")}새 이슈</button></div>')
 
@@ -321,7 +334,14 @@ def _group(name, rows, now):
     return _head(name) + "".join(_row(r, now) for r in rows) if rows else ""
 
 
-def first_html(got, now):
+def meet_group(rows):
+    """「회의」 묶음 — `photo_note` 의 줄(`to`·`ic`·`t`·`sub`·`tm`)을 다른 묶음과 같은 줄 마크업으로. 줄이 없으면 빈 글."""
+    if not rows:
+        return ""
+    return _head("회의") + "".join(map(_meet_row, rows))
+
+
+def first_html(got, now, photo=False):
     out = (_group("자주 공유한 곳", got["often"], now) + _group("진행 중인 기술지원", got["fields"], now) + _group("최근 대화", got["talks"], now)
            + f'<button type="button" class="sh-row go" data-act="find">{ui.icon("search")}'
            f'<span>{"다른 대화 찾기" if got["talks"] else "대화 찾기"}</span></button>')
@@ -330,23 +350,25 @@ def first_html(got, now):
         out += _head("답 기다리는 결정") + "".join(_row(r, now, late=i >= DECS) for i, r in enumerate(got["decs"]))
         if left > 0:
             out += f'<button type="button" class="sh-row go" data-act="more">{ui.icon("expand_more")}<span>{left}건 더 보기</span></button>'
-    return out + _pair()
+    return out + _pair(photo)
 
 
-def find_html(rows, q, now):
+def find_html(rows, q, now, photo=False, meet=False):
+    """`meet` 는 회의록도 함께 찾은 것이다 — 없다는 말이 그것을 따른다."""
     q = q.strip()
     if not rows and q:
-        return f'<p class="sh-zero" role="status">「{ui.esc(q)}」에 맞는 대화나 결정이 없다</p>' + _pair()
+        return (f'<p class="sh-zero" role="status">「{ui.esc(q)}」에 맞는 대화나 {"회의록" if meet else "결정"}이 없다</p>'
+                + _pair(photo))
     if not rows:
-        return _pair()
+        return _pair(photo)
     return ("" if q else _head("최근 대화")) + "".join(_found(r, now, q) for r in rows)
 
 
-def bad_html():
+def bad_html(photo=False):
     """목록을 못 읽은 때의 목록 자리. 새로 시작하는 것은 된다."""
     return (f'<div class="sh-bad" role="alert">{ui.icon("warning")}<div><b>목록을 읽지 못했다</b>'
             '<p>파일은 그대로 있다. 새로 시작하는 것은 된다.</p>'
-            f'<button type="button" class="sh-btn" data-act="reload" data-keep-label="next">{ui.icon("refresh")}다시 받기</button></div></div>' + _pair())
+            f'<button type="button" class="sh-btn" data-act="reload" data-keep-label="next">{ui.icon("refresh")}다시 받기</button></div></div>' + _pair(photo))
 
 
 def _dock(sec):
@@ -396,10 +418,10 @@ def _read(fn, empty):
         return empty
 
 
-def render_page(token, now=None):
+def render_page(token, now=None, photo=False):
     """GET /app/share — 위 탭과 하단 메뉴가 없는 문서. `ui.page` 를 안 쓰는 까닭은 크롬 끈 문서의 `web/panel.js` 가 안의 모든 링크에
     `chrome=0` 을 이어, 여기서 간 화면에 메뉴가 없어지기 때문이다. 새 이슈 창(`web/secwin.js`)은 이 문서 위에 열린다 — `body.nochrome` 이면
-    조수 창은 안 서고 새 이슈 창만 선다."""
+    조수 창은 안 서고 새 이슈 창만 선다. `photo` 는 사진을 받는 제공자가 있다는 것이다."""
     now = now or dt.datetime.now()
     got = _read(lambda conn: first(conn, now), None)
     sec = got["sec"] if got else _read(secretary, None)
@@ -413,22 +435,28 @@ def render_page(token, now=None):
             f'{view.theme_color(vst, ui.THEME_COLORS)}'
             f'<link rel="stylesheet" href="{ui.addr(ui.shell_css_url())}"><link rel="stylesheet" href="{ui.addr(ui.SHARE_CSS_URL)}">'
             f'<script src="{ui.addr(ui.FEEL_JS_URL)}"></script><script src="{ui.addr(ui.MOTION_JS_URL)}" defer></script>'
-            f'<body class="nochrome sh-doc"><div id="share" data-token="{ui.esc(token)}">'
-            f'{_bodies(first_html(got, now) if got else bad_html(), sec)}<template data-sh-bad>{bad_html()}</template></div>'
+            f'<body class="nochrome sh-doc"><div id="share" data-token="{ui.esc(token)}"{" data-photo" if photo else ""}>'
+            f'{_bodies(first_html(got, now, photo) if got else bad_html(photo), sec)}<template data-sh-bad>{bad_html(photo)}</template></div>'
             # 몸 바로 뒤다 — 앱 안에서 첫 그림이 안내로 번쩍이지 않게 먼저 고른다
             f'<script src="{ui.addr(ui.KEEP_JS_URL)}"></script>'            # 새 이슈 창의 쓰던 글이 사는 자리(이슈 #20683)
             f'<script src="{ui.addr(ui.TYPING_JS_URL)}"></script>'          # 새 이슈 창에서 글 쓰는 중 신호(이슈 #20877)
+            + (f'<script src="{ui.addr(ui.PHOTOSEND_JS_URL)}"></script>' if photo else "") +
             f'<script src="{ui.addr(ui.SHARE_JS_URL)}"></script><script src="{ui.addr(ui.VIEW_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.SECRETARY_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.SECWIN_JS_URL)}"></script><script src="{ui.addr(ui.APPBRIDGE_JS_URL)}"></script></body></html>')
 
 
-def render_list(q, now=None):
+def render_list(q, now=None, photo=False, meets=None):
     """GET /app/share/list — `q` 가 None 이면 첫 목록(「다시 받기」), 글이면 찾은 줄(빈 글은 최근 대화 열) → `(코드, 목록 자리의 HTML)`.
-    못 읽으면 500 과 「다시 받기」다."""
+    `meets(q)` 를 주면 그 회의록 줄을 섞는다. 못 읽으면 500 과 「다시 받기」다."""
     now = now or dt.datetime.now()
-    html = _read(lambda conn: first_html(first(conn, now), now) if q is None else find_html(find(conn, q), q, now), None)
-    return (500, bad_html()) if html is None else (200, html)
+
+    def make(conn):
+        if q is None:
+            return first_html(first(conn, now), now, photo)
+        return find_html(find(conn, q, meets(q) if meets else ()), q, now, photo, meets is not None)
+    html = _read(make, None)
+    return (500, bad_html(photo)) if html is None else (200, html)
 
 
 def redact(path):

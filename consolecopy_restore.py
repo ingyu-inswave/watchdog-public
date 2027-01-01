@@ -44,7 +44,8 @@ WHO = {f"GIT_{role}_{part}": val for role in ("AUTHOR", "COMMITTER")
        for part, val in (("NAME", "console-copy"), ("EMAIL", "console-copy@localhost"))}
 Row = collections.namedtuple("Row", "repo git id pc branch head commit at changed")   # commit 이 None 이면 떠 둔 것이 없다
 ENV_OF = {"reports": "WATCHDOG_REPORTS_DIR", "files": "WATCHDOG_FILES_DIR", "project-files": "WATCHDOG_PROJECT_FILES_DIR",
-          "meetings": "WATCHDOG_MEETINGS_DIR", "memos": "WATCHDOG_MEMOS_DIR", "quick": "WATCHDOG_QUICK_DIR"}
+          "meetings": "WATCHDOG_MEETINGS_DIR", "memos": "WATCHDOG_MEMOS_DIR", "quick": "WATCHDOG_QUICK_DIR",
+          "photos": "WATCHDOG_PHOTOS_DIR"}
 
 
 class Refused(Exception):

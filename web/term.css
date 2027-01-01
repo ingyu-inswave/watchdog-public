@@ -1,0 +1,143 @@
+/* PC 에 붙기의 터미널 화면(이슈 #20898) — `term_view.page` 만 싣는 따로 자산이다. 시안은 `specs/2027-01-01-pc-attach-20898-mockups/src/app.css`.
+   폰 꼴은 `body.ph` 하나로 가른다(`web/term.js` 가 폰 판정으로 단다). 창 전체가 틀이라 `--uz:1` 이고, 터미널 글자 크기는 이 화면이 제 값을 든다.
+   `--t0`~`--t15` 는 xterm 의 16색이다 — 바탕이 밝음(`#fff`)과 어두움(`#171b21`)일 때 모두 4.5:1 을 넘는다(그물 tests/test_term_view.py). */
+.ptm-doc{--uz:1;--ptm-tap:32px;--ptm-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"D2Coding","Noto Sans Mono CJK KR",monospace;
+  --ptm-pop:0 8px 32px color-mix(in srgb,var(--text) 24%,transparent);
+  --t0:#14171a;--t1:#b3261e;--t2:#197a48;--t3:#8a5a00;--t4:#0b63ce;--t5:#8b3a9e;--t6:#0b6e7d;--t7:#5b6570;
+  --t8:#626c77;--t9:#c62828;--t10:#1b7f3b;--t11:#7a5c00;--t12:#2563d9;--t13:#9c35b0;--t14:#08717f;--t15:#3a424a;
+  --colcap:none;      /* 셸 CSS 가 본문 직계에 거는 폭 상한을 푼다 — 안 풀면 창 가운데 1200px 칸이 된다 */
+  height:100dvh;overflow:hidden;background:var(--surface);color:var(--text);
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+body.ptm-doc{margin:0;padding:0}      /* 셸 CSS 의 `body.nochrome` 여백을 이긴다 */
+:root[data-scheme=dark] .ptm-doc{--ptm-pop:0 8px 32px color-mix(in srgb,var(--bg) 80%,transparent);
+  --t0:#8b97a3;--t1:#ff8a80;--t2:#5ddb9a;--t3:#f0b866;--t4:#4c9aff;--t5:#d69cf0;--t6:#5fd0de;--t7:#c9d1da;
+  --t8:#9aa6b2;--t9:#ffa59d;--t10:#86e8b5;--t11:#f7cf8f;--t12:#82b8ff;--t13:#e4b9f7;--t14:#8fe3ec;--t15:#e7ecf2}
+:root[data-theme^=term] .ptm-doc{--ptm-mono:var(--term-mono)}
+.ptm-doc.ph{--ptm-tap:44px}
+.ptm-doc [hidden]{display:none!important}
+.ptm-doc :is(p,h2,ol){margin:0;padding:0}
+.ptm-doc button{color:inherit;letter-spacing:0}
+.ptm-doc :is(code,.ptm-code){font-family:var(--ptm-mono)}
+.ptm-doc code{overflow-wrap:anywhere;padding:0;background:none}
+.ptm-doc .msr{font-size:calc(20px * var(--uz, 1));width:20px;height:20px;overflow:hidden;flex:none;vertical-align:-4px}
+.ptm{position:relative;display:flex;flex-direction:column;height:100%;min-width:0;background:var(--surface)}
+.ptm-s{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.ptm-n{font-variant-numeric:tabular-nums}
+
+/* 단추 */
+.ptm-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:var(--ptm-tap);padding:0 12px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);font-size:calc(14px * var(--uz, 1));text-decoration:none;white-space:nowrap;cursor:pointer}
+.ptm-b:hover{background:var(--surface-2)}
+.ptm-doc .ptm-b.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.ptm-doc .ptm-b.dg{color:var(--danger);border-color:var(--danger)}
+.ptm-ib{display:inline-flex;align-items:center;justify-content:center;width:var(--ptm-tap);height:var(--ptm-tap);padding:0;border:0;border-radius:8px;
+  background:none;cursor:pointer;flex:none}
+.ptm-ib:hover,.ptm-ib[aria-expanded=true]{background:var(--surface-2)}
+.ptm-acts{display:flex;flex-wrap:wrap;gap:8px}
+.ptm-acts>span{display:contents}
+
+/* 머리 줄 */
+.ptm-h{display:flex;align-items:center;gap:8px;flex:none;height:40px;padding:0 4px 0 12px;border-bottom:1px solid var(--border)}
+.ptm-back{display:none}
+.ptm-t{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1}
+.ptm-nm{font-weight:600;white-space:nowrap}
+.ptm-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ptm-r{display:flex;align-items:center;gap:8px;flex:none}
+.ptm[data-st=gate] .ptm-r{display:none}
+.ptm-keys{white-space:nowrap}
+.ptm-st{display:inline-flex;align-items:center;gap:4px;font-weight:600;white-space:pre}
+.ptm-st.ok{color:var(--ok)}.ptm-st.wr{color:var(--warn)}.ptm-st.dg{color:var(--danger)}.ptm-st.mut{color:var(--muted)}
+.ptm-say{display:flex;align-items:flex-start;gap:8px}
+.ptm-say.ok{color:var(--ok)}.ptm-say.wr{color:var(--warn)}.ptm-say.mut{color:var(--muted)}
+
+/* 터미널 */
+.ptm-scr{position:relative;flex:1;min-height:0;padding:8px 4px 8px 12px;background:var(--surface)}
+.ptm-scr:has(.xterm-helper-textarea:focus){box-shadow:inset 0 0 0 2px var(--accent)}
+.ptm-host{width:100%;height:100%;overflow:hidden}
+.ptm-host .xterm{height:100%}
+.ptm-host .xterm .xterm-viewport{background-color:transparent}      /* xterm.css 의 검은 바탕이 줄 수로 안 나눠떨어진 아래 틈에 보인다 */
+.ptm-host .xterm .composition-view{background:var(--surface);color:var(--text);text-decoration:underline;text-underline-offset:2px}
+/* 뒤집은 글(less 의 끝 줄, 편집기의 상태 줄) — xterm 이 대비를 맞출 때 뒤집기 전 글자색으로 재서 까만 바탕에 잿빛 글이 된다 */
+.ptm-host .xterm-rows .xterm-bg-257:not([class*=xterm-fg-]){color:var(--surface)!important}
+.ptm[data-st=gate] .ptm-scr{display:none}
+.ptm-doc.ph .ptm-host{touch-action:none}
+.ptm-pick{position:absolute;inset:0;margin:0;padding:4px 8px;overflow:auto;overscroll-behavior:contain;background:var(--surface);color:var(--text);
+  font-family:var(--ptm-mono);white-space:pre-wrap;word-break:break-all;-webkit-user-select:text;user-select:text;box-shadow:inset 0 0 0 2px var(--accent)}
+
+/* 아래 띠 — 할 일이 있을 때만 */
+.ptm-dock{flex:none}
+.ptm-dock:focus{outline:none}
+.ptm-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;min-height:56px;padding:8px 12px;border-top:1px solid var(--border);background:var(--surface-2)}
+.ptm-bar>.msr{color:var(--muted)}.ptm-bar.dg>.msr{color:var(--danger)}.ptm-bar.wr>.msr{color:var(--warn)}
+.ptm-bar .g{flex:1 1 200px;min-width:0}
+.ptm-bar .g>b{display:block;font-weight:600}
+
+/* 허락 전, 꺼짐 */
+.ptm-gate{flex:1;min-height:0;overflow:auto;padding:24px;display:flex;flex-direction:column;gap:12px;align-items:flex-start;max-width:600px}
+.ptm-gate:focus{outline:none}
+.ptm-gate h2{font-size:calc(16px * var(--uz, 1));font-weight:600}
+.ptm-gate ol{list-style:decimal;padding-left:20px;display:flex;flex-direction:column;gap:4px}
+.ptm-gate [data-say]:empty,.ptm-gate [data-wait]:empty{display:none}
+.ptm-code{padding:8px 16px;border-radius:8px;background:var(--surface-2);font-size:calc(20px * var(--uz, 1));font-weight:600;white-space:nowrap;
+  font-variant-numeric:tabular-nums}
+
+/* 관제소 메뉴 */
+.ptm-menu{position:absolute;z-index:20;top:40px;right:4px;width:320px;max-width:calc(100% - 8px);max-height:calc(100% - 48px);overflow:auto;padding:4px;
+  border:1px solid var(--border);border-radius:8px;background:var(--surface);box-shadow:var(--ptm-pop)}
+.ptm-menu .hd{padding:8px 8px 4px}
+.ptm-menu button{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:4px;background:none;text-align:left;
+  font-size:calc(14px * var(--uz, 1));cursor:pointer}
+.ptm-menu button .ptm-s{margin-left:auto}
+.ptm-menu button:hover,.ptm-menu button:focus-visible{background:var(--surface-2);outline:none}
+.ptm-menu button:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+.ptm-menu button.dg{color:var(--danger)}
+.ptm-menu hr{border:0;border-top:1px solid var(--border);margin:4px 8px}
+
+/* 폰 — 글쇠 줄, 글 칸, ＋ 서랍 */
+.ptm-kb{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));height:45px;border-top:1px solid var(--border);background:var(--surface-2);touch-action:manipulation}
+.ptm-kb button{border:0;border-left:1px solid var(--border);padding:0;background:none;font-size:calc(14px * var(--uz, 1));font-weight:600;cursor:pointer;
+  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+.ptm-kb button:first-child{border-left:0}
+.ptm-kb button:active,.ptm-kb button.hot,.ptm-drw button.hot{background:var(--sel-bg)}
+.ptm-comp{display:flex;align-items:flex-end;gap:8px;margin:0;padding:8px;border-top:1px solid var(--border);background:var(--surface)}
+.ptm-comp :is(.plus,.send){flex:none;width:44px;height:44px;border-radius:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;
+  cursor:pointer;border:1px solid var(--control-border);background:var(--surface)}
+.ptm-comp .plus[aria-expanded=true]{background:var(--sel-bg)}
+.ptm-doc .ptm-comp .send{border-color:var(--accent);background:var(--accent);color:var(--accent-ink);font-size:calc(12px * var(--uz, 1));font-weight:600}
+.ptm-doc .ptm-in{flex:1;width:auto;min-width:0;height:44px;min-height:0;max-height:116px;margin:0;padding:8px 16px;border:1px solid var(--control-border);border-radius:24px;
+  background:var(--surface);color:var(--text);font-family:var(--ptm-mono);font-size:calc(16px * var(--uz, 1));line-height:calc(24px * var(--uz, 1));resize:none;outline:none}
+.ptm-doc .ptm-in:focus{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.ptm-in::placeholder{font-family:-apple-system,Roboto,"Noto Sans KR","Noto Sans CJK KR",sans-serif;color:var(--muted);opacity:1}
+:root[data-theme^=term] .ptm-in::placeholder{font-family:var(--term-mono)}
+.ptm-drw{padding:0 8px 12px;background:var(--surface);display:flex;flex-direction:column;gap:8px;animation:ptm-dr 300ms cubic-bezier(0.05,0.7,0.1,1)}
+@keyframes ptm-dr{from{transform:translateY(24px);opacity:0}}
+.ptm-drw :is(.ptm-ks,.ptm-ts){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.ptm-drw .ptm-ts{grid-template-columns:repeat(3,minmax(0,1fr))}
+.ptm-drw :is(.ptm-ks,.ptm-ts) button{min-height:52px;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);cursor:pointer;
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;-webkit-user-select:none;user-select:none}
+.ptm-drw button b{display:block;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.ptm-drw button .ptm-s{display:block;white-space:nowrap}
+.ptm-drw .ptm-ts button{background:var(--surface);border-color:transparent}
+.ptm-drw .ptm-ts button .ptm-s{color:var(--text)}
+.ptm-drw .ptm-ks button:active{background:var(--sel-bg)}
+.ptm-drw button[aria-pressed=true]{background:var(--sel-bg)}
+.ptm-drw button:disabled{cursor:default}
+.ptm-doc .ptm-drw .kx{min-height:44px;margin-top:8px;background:none;align-self:stretch}
+.ptm-fz{display:flex;align-items:center;gap:8px}.ptm-fz .ptm-ib{border:1px solid var(--control-border)}
+
+.ptm-doc.ph .ptm-h{height:48px;padding:0 12px 0 0;gap:4px}
+.ptm-doc.ph .ptm-back{display:inline-flex}
+.ptm-doc.ph .ptm-t{flex-direction:column;align-items:stretch;gap:0}
+.ptm-doc.ph .ptm-nm{line-height:calc(20px * var(--uz, 1))}
+.ptm-doc.ph .ptm-sub{line-height:calc(16px * var(--uz, 1))}
+.ptm-doc.ph :is(.ptm-keys,.ptm-more,[data-desk]){display:none}
+.ptm-doc.ph .ptm-sub>[data-since]{display:none}
+.ptm-doc.ph .ptm-scr{padding:4px 4px 4px 8px}
+.ptm-doc.ph .ptm-gate{padding:16px}
+.ptm-doc.ph .ptm-bar .ptm-acts{flex:1 1 100%}.ptm-doc.ph .ptm-bar .ptm-b{flex:1}
+/* 좁은 창 — 쉬는 안내(`data-idle`)만 감춘다. 누르라는 말과 결과는 두 줄로라도 선다 */
+@media (max-width:620px){.ptm-doc:not(.ph) .ptm-keys[data-idle]{display:none}
+  .ptm-doc:not(.ph) .ptm-r:has(.ptm-keys:not([data-idle])){flex:0 1 auto;min-width:0}
+  .ptm-doc:not(.ph) .ptm-t:has(+.ptm-r .ptm-keys:not([data-idle]))>.ptm-sub{display:none}
+  .ptm-doc:not(.ph) .ptm-keys{white-space:normal;line-height:calc(16px * var(--uz, 1))}}
+@media (prefers-reduced-motion:reduce){.ptm-drw{animation:none}}

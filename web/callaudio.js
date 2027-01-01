@@ -199,8 +199,10 @@
   }
 
   /* 소리 신호 — [높이, 시작, 길이] 들. 침묵이 생각인지 끊김인지 귀로 가른다: 이어짐은 오르고, 끊김은 내리고, 음소거는 한 번(켜면 낮게 끄면 높게), 늦음은 같은 높이 둘이다.
-     잇달아 못 들음은 짧게 내리는 둘 — 길게 셋이 내리는 끊김보다 반 넘게 짧다 */
-  var TONES={link:[[523,0,.09],[784,.1,.14]],lost:[[440,0,.14],[330,.16,.14],[247,.32,.22]],mute:[[330,0,.09]],unmute:[[587,0,.09]],slow:[[392,0,.07],[392,.18,.07]],miss:[[494,0,.07],[370,.1,.12]]};
+     잇달아 못 들음은 짧게 내리는 둘 — 길게 셋이 내리는 끊김보다 반 넘게 짧다.
+     `tick` 은 듣고 있으니 이어 말하라는 「똑」(아이디어 통화만), `rest` 는 화면이 가려져 멎은 것이다 — 이어짐을 거꾸로 했다 */
+  var TONES={link:[[523,0,.09],[784,.1,.14]],lost:[[440,0,.14],[330,.16,.14],[247,.32,.22]],mute:[[330,0,.09]],unmute:[[587,0,.09]],slow:[[392,0,.07],[392,.18,.07]],miss:[[494,0,.07],[370,.1,.12]],
+    tick:[[1250,0,.07]],rest:[[784,0,.1],[523,.11,.16]]};
   function tone(ctx,k){
     var list=TONES[k],t=ctx.currentTime+.01;
     if(!list||ctx.state!=='running')return;
@@ -212,5 +214,56 @@
     });
   }
 
-  window.WDCallAudio={can:can,context:context,mic:mic,player:player,barge:barge,pack:pack,tone:tone,TONES:TONES};
+  /* 대기음 — 맡긴 일을 기다리는 동안 되풀이한다. 이름 → {every 되풀이(초), notes:[꼴, 높이, 시작, 길이, 크기]}. 꼴 `hum` 은 고르게 이어지는 소리, `sine`·`triangle` 은 튕기는 소리다.
+     높이와 크기를 바꾸지 마라: 되울림이 덜 지워져도 통화 엔진이 사람 말로 안 잡는 값이다(440Hz 연결음은 20초에 4.6초를 말로 잡혔다,
+     specs/2026-12-31-voice-call-20871-mockups/waiting/sound/vad.py) */
+  var HOLDS={ring:{every:4,notes:[['hum',1050,0,.9,.045],['hum',1100,0,.9,.045]]},drop:{every:4,notes:[['sine',784,0,.5,.11],['sine',1175,.17,.7,.09]]},
+    tick:{every:2.5,notes:[['triangle',1250,0,.07,.14],['triangle',1000,.2,.07,.14]]},
+    song:{every:6.4,notes:[262,330,392,494,440,349,294,392].map(function(f,i){return ['sine',f*3,i*.8,1.7,.05];})}};
+  /* `set(이름)` 은 어느 소리인가(빈 글이면 안 낸다), `on(참거짓)` 은 켜고 끄기. 음은 AHEAD 초 앞까지만 걸어 둔다 — 가려진 탭은 시계가 1초에 한 번으로 느려지므로 그보다는 길다.
+     끄면 OFF 초에 줄여 걸어 둔 음까지 걷고, 다시 켜면 첫 음부터다. 게인은 켤 때마다 새것이다: 꺼지는 중에 다시 켜도 앞 소리가 되살아나지 않는다 */
+  var AHEAD=1.3,STEP=300,OFF=.04;
+  function holder(ctx){
+    var name='',run=null;
+    function note(n,at){
+      var o=ctx.createOscillator(),g=ctx.createGain(),p=g.gain,b=at+n[3];
+      o.type=n[0]==='hum'?'sine':n[0];o.frequency.value=n[1];o.connect(g);g.connect(run.out);
+      p.setValueAtTime(0,at);
+      if(n[0]==='hum'){p.linearRampToValueAtTime(n[4],at+.06);p.setValueAtTime(n[4],b-.1);p.linearRampToValueAtTime(0,b);}
+      else{p.linearRampToValueAtTime(n[4],at+.006);p.exponentialRampToValueAtTime(.0005,b);}
+      o.start(at);o.stop(b+.02);
+      run.notes.push({o:o,end:b});
+    }
+    function pump(){
+      var now=ctx.currentTime,h=run.hold,at;
+      run.notes=run.notes.filter(function(x){return x.end>now;});
+      for(;;){
+        at=run.from+h.notes[run.i][2];
+        if(at>now+AHEAD)break;
+        if(at<now){run.from+=now+.05-at;at=now+.05;}      /* 시계가 밀렸다 — 지나간 음을 한꺼번에 내지 않는다 */
+        note(h.notes[run.i],at);
+        if(++run.i===h.notes.length){run.i=0;run.from+=h.every;}
+      }
+      run.t=setTimeout(pump,STEP);
+    }
+    function start(){
+      if(run||!HOLDS[name]||ctx.state!=='running')return;
+      run={hold:HOLDS[name],out:ctx.createGain(),from:ctx.currentTime+.05,i:0,notes:[],t:0};
+      pump();
+      run.out.connect(ctx.destination);
+    }
+    function stop(){
+      var t=ctx.currentTime,r=run,p;
+      if(!r)return;
+      run=null;clearTimeout(r.t);
+      p=r.out.gain;p.cancelScheduledValues(t);p.setValueAtTime(p.value,t);p.linearRampToValueAtTime(0,t+OFF);
+      r.notes.forEach(function(x){try{x.o.stop(t+OFF);}catch(e){}});
+    }
+    return {
+      set:function(k){if(k===name)return;name=k;if(run){stop();start();}},
+      on:function(b){if(b)start();else stop();}
+    };
+  }
+
+  window.WDCallAudio={can:can,context:context,mic:mic,player:player,holder:holder,barge:barge,pack:pack,tone:tone,TONES:TONES,HOLDS:HOLDS};
 })();

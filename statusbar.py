@@ -707,6 +707,53 @@ def _phone_pc(p):
     return got
 
 
+def glance_load(sampler, now):
+    """한눈 알림의 PC 줄(이슈 #20886) — 관제소 PC 가 맨 앞이고 그 뒤는 폰의 띠에 서는 다른 PC(`phone_load` 의 `s`)다. 정도는 `box()`·`far_boxes()` 의
+    답 그대로이고 여기서 다시 재지 않는다. `phone_load` 를 안 쓰는 까닭: 그 답은 탈이 난 값만 싣는데 알림은 여유일 때도 메모리를 말한다.
+
+    하나는 `{"name", "x"(1분 부하 ÷ 코어), "lv", "mem", "disk"}`(둘은 `(%, 정도)`, 못 읽었으면 None)이거나, 부하를 못 읽었으면
+    `{"name", "last"}` 다 — `last` 는 값을 마지막으로 읽은 epoch 초, 모르면 None. 콘솔이 막 떠 아직 안 잰 PC 는 `{"name", "wait": True}` 다."""
+    got = box(sampler, now)
+    load, mem, disk = (None if isinstance(got[k], Fail) else got[k] for k in ("load", "mem", "disk"))
+    if load and load["cores"]:
+        out = [{"name": box_name(), "x": round(load["all"][0], 1) / load["cores"], "lv": load["level"],
+                "mem": mem and (mem["pct"], mem["level"]), "disk": disk and (disk["top"]["pct"], disk["level"])}]
+    elif isinstance(got["load"], Fail) and got["load"].word == "재는 중":
+        out = [{"name": box_name(), "wait": True}]
+    else:
+        out = [{"name": box_name(), "last": _stopped_at(sampler, now)}]
+    try:
+        far = [p for p in far_boxes(now) or () if p["strip"]]
+    except Exception:  # noqa: BLE001 — 다른 PC 를 못 읽어도 관제소 PC 의 줄은 산다(`phone_load` 도 그때는 띠에 세우지 않는다)
+        far = []
+    rows = (pcs.read_state() or {}).get("pcs") if far else None
+    rows = {p.get("name"): p for p in rows} if isinstance(rows, list) else {}
+    for p in far:
+        if "why" in p:
+            row = rows.get(p["name"]) or {}
+            out.append({"name": p["name"], "wait": True} if _unseen(p["name"], row, now) else {"name": p["name"], "last": row.get("last_ok_at")})
+        elif p["load"] is None or not p["cores"]:          # 닿았는데 부하만 없다 — 언제부터인지는 모른다
+            out.append({"name": p["name"], "last": None})
+        else:
+            out.append({"name": p["name"], "x": p["load"][0] / p["cores"], "lv": p["load"][1], "mem": p["mem"], "disk": p["disk"]})
+    return out
+
+
+def _unseen(name, row, now):
+    """표본 파일의 한 줄 `row`(없으면 빈 사전)가 못 읽은 것이 아니라 아직 안 잰 것인가 — 콘솔이 다시 떠 앞 콘솔이 남긴 묵은
+    줄뿐이다. 새로 등록해 안 잰 PC 는 띠에 안 서 여기 안 온다(`_standing`)."""
+    return abs(now.timestamp() - (row.get("at") or 0)) > PC_OLD_S and name not in pcs.SAMPLER.view()
+
+
+def _stopped_at(sampler, now):
+    """수집기가 멈췄으면 마지막 값의 때. 돌고 있는데 부하만 못 읽었으면 None."""
+    try:
+        at = sampler.view()["at"]
+    except Exception:  # noqa: BLE001
+        return None
+    return at if at is not None and abs(now.timestamp() - at) > boxstat.GAP_S else None
+
+
 # ── 부품 ──────────────────────────────────────────────────────────────────────────────────────────
 
 _TONE = {"warn": "sb-wr", "stop": "sb-dg"}
@@ -876,6 +923,9 @@ def _call_now():
 def _c_call(v, now, fresh):
     """통화 칸(이슈 #20871, 판단 20) — 어느 기기의 통화든 줄 끝에 선다. 이 창이 쥔 통화는 `web/callbar.js` 가 이 칸을 감추고 제 것을 그린다
     (5초 묻기를 기다리지 않고 `wdCall` 을 바로 따른다)."""
+    if v.get("idea"):           # 이슈 없는 통화다(이슈 #20896). `iid` 는 0 이라 번호로 읽지 않는다. `left` 는 끝낸 뒤 이어 할 수 있는 10초다
+        what = f"{v['device']}에서 " + ("통화를 끝냈다" if v.get("left") is not None else "아이디어 통화 중")
+        return _cell("call", f"{what} — 누르면 그 통화", _n(what), href="/thoughts/call")
     iid = int(v["iid"])
     what = f"{v['device']}에서 " + ("조수와 통화 중" if v.get("sec") else f"통화 중 · #{iid}")
     return _cell("call", f"{what} — 누르면 그 대화", _n(what), href=f"/issues/{iid}/talk")

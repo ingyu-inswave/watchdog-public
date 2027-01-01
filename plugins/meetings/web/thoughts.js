@@ -1,28 +1,34 @@
 /* 「아이디어」(`/thoughts`, 이슈 #20744) — 고르기와 「정리」, 여럿 지우기, 저절로 다시 받기. 마크업과 조각의 계약은 `thoughts_page.py`, 화면 판단은
-   `specs/2026-12-26-quick-rec-20744-mockups/decisions.md` 다. 행 메뉴(web/rowmenu.js), 필터 칸(web/filterbox.js), 길게 누르기의 시트(web/swipe.js
+   `specs/2026-12-26-quick-rec-20744-mockups/decisions.md` 다. 행 메뉴(web/rowmenu.js), 필터 칸(web/filterbox.js), 길게 누르기(web/swipe.js
    `detail`), 행 옮기기·`.`·`f`(web/keys.js)는 셸 것이고 여기는 이 화면의 뜻만 넘긴다.
    - 고른 것(`picks`)은 화면에 선 행이 아니라 rid 로 든다. 다른 쪽에 있거나 필터에 가린 것도 고른 채고, `wdKeep` 이 이 기기에 남겨 「계정 바꾸기」로
-     나갔다 와도 있다. `once` 도 함께 남긴다 — 답을 못 받은 「정리」를 다시 눌러도 서버가 같은 메모를 준다.
+     나갔다 와도 있다. `once` 도 함께 남긴다 — 답을 못 받은 「정리」를 다시 눌러도 서버가 같은 메모를 준다. 몇 건으로 만들지(`many`)도 남긴다.
    - 다시 받기(`refresh`)는 목록을 갈지 않고 rid 로 짝지어 바뀐 칸만 간다. 행과 `audio` 는 자리를 옮기지도 않는다(옮기면 소리가 멈춘다).
-   - 고르는 것은 녹음과 정리한 주제(`data-kind="unit"`, `thoughts_work.unit_row`, 이슈 #20856) 둘이고 섞어도 된다. 줄의 단추 자리는 안 움직인다 —
+   - 고르는 것은 녹음, 통화(`data-call`, 이슈 #20896), 정리한 주제(`data-kind="unit"`, `thoughts_work.unit_row`, 이슈 #20856) 셋이고 섞어도 된다. 줄의 단추 자리는 안 움직인다 —
      셋째만 주제가 들면 「일 아님」, 아니면 「지우기」다.
-   - 「이슈로」는 두 갈래다. 주제만이거나 설정이 받아쓴 그대로면(`data-text=raw`) 새 이슈 창을 바로 열고, 녹음이 들면 이슈 글을 쓰는 세션을 띄운다(`send`).
-     이슈가 생기거나 거절당하면(`filed`) 그 창이 이 문서에 `wd:issue-made` 를, 창이 서고 닫히면 `web/secwin.js` 가 `wd:newwin` 을 알린다.
-   - 창이 저절로 열리는 길은 둘이다 — 이 문서가 띄운 이슈 글이 다 됐을 때(`ripe`, 설정 `data-open=window`)와 그 알림으로 왔을 때(`arrive`,
-     `data-make`). 둘 다 한 번뿐이고, 글을 치고 있거나 다른 새 이슈 창이 서 있으면 안 연다.
-   - 같은 행을 쓰는 다른 화면은 뿌리의 `data-keep` 으로 고른 것의 저장 이름을 가른다.
+   - 폰에서 길게 누르면 시트가 아니라 고르기가 시작된다(이슈 #20897). 하나를 자세히 보는 일은 눌러 펼친 행이 이미 하고, 여기서는 여럿을 골라 넘기는 일이
+     주된 일이다. 행에 할 일을 더하면 펼친 행이나 그 ⋯ 에 둔다.
+   - 「이슈 글 쓰기」와 「살펴보고 만들기」는 고른 것을 묶음으로 적고(`send('make')`) 살펴보는 화면(`make_page.py`)으로 간다. 같은 것을 다시 눌러도
+     서버가 같은 묶음을 주니 여기는 누름의 표를 안 든다. 저절로 여는 길은 없다 — 알림으로 온 것(`arrive`, `data-make`)만 그리 보낸다.
+   - 메모 상세의 「이슈로」와 옛 이슈 글의 「받아쓴 그대로 열기」는 새 이슈 창을 연다(`issue`). 이슈가 생기거나 거절당하면(`filed`) 그 창이 이 문서에
+     `wd:issue-made` 를, 창이 서고 닫히면 `web/secwin.js` 가 `wd:newwin` 을 알린다.
+   - 같은 행을 쓰는 다른 화면은 뿌리의 `data-keep` 으로 고른 것의 저장 이름을 가른다. 그게 없어야 목록(`LIST`)이다.
    - 「새로」의 기준은 이번에 보기 시작한 때의 것이다(`seen=` 으로 되돌려 준다). 본 때는 화면이 보일 때만 적는다. */
 (function(){
   var root=document.getElementById('th');
   if(!root||root.__th)return;
   root.__th=1;
   var W=window,D=document,BASE=W.WD_BASE||'',K=W.esqFeel.K,NAME=root.dataset.keep||'thoughts';
+  var CA=root.classList.contains('ca');       /* 끝난 통화의 쪽(`ideacall_page.py`, 이슈 #20896) — 고르기가 없고, 맨 위 칸과 주제만 행이다 */
   var BUSY=4000,IDLE=20000,EMPTY=6000;        /* 다시 받는 간격(ms) — 옮기거나 정리하는 것이 있을 때, 없을 때, 첫 녹음을 기다리는 빈 목록 */
   var AWAY=300000;                            /* 이만큼 안 보다 돌아오면 새로 보기 시작한 것이다 — 「새로」의 기준을 다시 잡는다 */
   var STALE=10,CAP=90000;                     /* 그린 지 이만큼(초) 지난 문서는 바로 다시 받는다 · 「정리」의 답을 기다리는 시한(ms) */
   var picks=new Map(),once='',mode=false,err='',warn=false,busy=false,told=0,touched=false,anchor='',last='';
   var dead={},from='',seq=0,timer=0,hid=0,looked=false,posted='',down=false,held=null,moving=null,box=null,owed=false;
-  var mine={},onces={},make=(root.dataset.make||'').split(',').filter(Boolean),whoWas=null;      /* 이 문서가 띄운 이슈 글 · 녹음 하나의 이슈 글을 보낸 것(`tag`) · 알림이 가져온 주제 · 칠하기 전의 계정 칸 */
+  var make=(root.dataset.make||'').split(',').filter(Boolean),whoWas=null;      /* 알림이 가져온 주제 · 칠하기 전의 계정 칸 */
+  var LIST=!root.hasAttribute('data-keep'),MANY='wd:idea-many',many='',room=LIST?W.wdPick.room(function(){paint();}):null,soon=null;      /* 사람이 고른 쪽 · 세션 자리 · 지우기까지의 줄 */
+  var cleanSay='',cleanWarn=false,cleanLost=false;             /* 「녹음 n건 지우기」 줄의 둘째 줄에 남기는 말 — 다음 누름까지, 줄이 갈려도 */
+  var grip=null,eat=false,eating=0;            /* 길게 누르고 아직 안 뗀 손가락 · 그 손가락을 뗀 뒤의 click 을 먹나 · 그 시한 */
   var redo=null,cutoff={},pop=null,chased=false;      /* 행 하나를 보내다 진 것(`again`) · 답을 잃은 「다시 하기」의 주소 · 앞의 popstate · 지금 것이 그 되감기인가(`hold`) */
 
   function one(s,r){return (r||root).querySelector(s);}
@@ -45,26 +51,28 @@
   /* ── 고르기 ── */
   function save(){
     if(!W.wdKeep)return;
-    if(picks.size)W.wdKeep.set(NAME,{p:Array.from(picks.values()),once:once});else W.wdKeep.del(NAME);
+    if(picks.size)W.wdKeep.set(NAME,{p:Array.from(picks.values()),once:once,m:many});else W.wdKeep.del(NAME);
   }
   function load(k){
     var v=k&&k.v;
-    picks=new Map();once='';
+    picks=new Map();once=many='';
     if(v&&Array.isArray(v.p))v.p.forEach(function(x){if(Array.isArray(x)&&x[0])picks.set(String(x[0]),x);});
     if(v&&typeof v.once==='string')once=v.once;
+    if(v&&(v.m==='each'||v.m==='one'))many=v.m;
   }
   function quiet(){err='';warn=false;redo=null;}
-  function changed(){once='';quiet();save();paint();}      /* 고른 것이 바뀌면 다른 「정리」다 */
+  function changed(){once='';if(!picks.size)many='';quiet();save();paint();}      /* 고른 것이 바뀌면 다른 「정리」다 */
   function put(row,on){
     if(!row||row.dataset.pick!=='1')return;
     var id=row.dataset.rid;
     if(on)picks.set(id,entry(row));else picks.delete(id);
   }
-  function kind(row){return row.dataset.kind==='unit'?2:row.dataset.kind==='text'?1:0;}
-  /* 하루 칸의 `data-ids` 와 같은 꼴 — 화면 밖에 있어도 이름, 갈래, 만든 이슈의 번호를 안다 */
+  function call(row){return !!row&&row.hasAttribute('data-call');}
+  function kind(row){return row.dataset.kind==='unit'?2:call(row)?3:row.dataset.kind==='text'?1:0;}
+  /* 하루 칸의 `data-ids` 와 같은 꼴 — 화면 밖에 있어도 이름, 갈래, 만든 이슈의 번호, 몇 건이 되나(`wdPick.count`)를 안다 */
   function entry(row){
     var m=(row.dataset.made||'').split(',').filter(Boolean).map(Number);
-    return [row.dataset.rid,row.dataset.when,+row.dataset.at,kind(row)].concat(m.length?[m]:[]);
+    return [row.dataset.rid,row.dataset.when,+row.dataset.at,kind(row)].concat(row.dataset.own?[m,row.dataset.own]:m.length?[m]:[]);
   }
   function toggle(row){if(!row||row.dataset.pick!=='1')return;put(row,!picks.has(row.dataset.rid));anchor=row.dataset.rid;changed();}
   function range(row,on){
@@ -81,12 +89,28 @@
     if(had)focusRow(rowAt(last)||one('.th-it'));
   }
   function units(){return Array.from(picks.keys()).filter(unit);}
-  /* 고른 것 가운데 글이 있는 것(녹음과 주제) — 「정리」와 「이슈로」가 읽는다. 나머지는 지우기만 된다(이슈 #20838) */
+  /* 고른 것 가운데 글이 있는 것(녹음과 주제) — 「정리」가 읽는다. 나머지는 지우기만 된다(이슈 #20838) */
   function ready(){return Array.from(picks.values()).filter(function(x){return x[3]!==0;}).map(function(x){return x[0];});}
-  /* n 모두 · u 주제 · k 글이 된 녹음 · bare 글이 없는 녹음 · m 글이 있는 것 · lone 주제 하나뿐이라 묶을 것이 없다 */
-  function tally(){var n=picks.size,u=units().length,m=ready().length;return {n:n,u:u,k:m-u,bare:n-m,m:m,lone:m===1&&u===1};}
+  /* n 모두 · u 주제 · c 통화 · k 글이 된 녹음과 통화 · bare 글이 없는 녹음 · m 글이 있는 것 · lone 주제 하나뿐이라 묶을 것이 없다 */
+  function tally(){var n=picks.size,u=units().length,m=ready().length,c=Array.from(picks.values()).filter(function(x){return x[3]===3;}).length;return {n:n,u:u,c:c,k:m-u,bare:n-m,m:m,lone:m===1&&u===1};}
   function raw(){return root.dataset.text==='raw';}
-  function names(){return Array.from(picks.values()).sort(function(a,b){return b[2]-a[2];}).map(function(x){return x[1];}).join(', ');}
+  /* 목록에서 보던 차례 — 살펴보는 화면의 건도 이 차례로 선다. 같은 때의 주제는 화면의 차례다 */
+  function order(){
+    var rs=all('.th-it').map(function(r){return r.dataset.rid;});
+    return Array.from(picks.values()).sort(function(a,b){return b[2]-a[2]||rs.indexOf(a[0])-rs.indexOf(b[0]);});
+  }
+  function names(){return order().map(function(x){return x[1];}).join(', ');}
+  function jobs(){try{return JSON.parse(root.dataset.jobs);}catch(_){return [];}}
+  /* 지금 누르면 어떻게 되나 — `side` 는 켜진 쪽의 `{n, first, write}` 이고 `two` 는 두 쪽을 견줄 것이 있나다 */
+  function side(){
+    var c=W.wdPick.count(Array.from(picks.values()),jobs(),raw()),was='',two=c.k>1;
+    if(!many&&root.dataset.many==='last')try{was=localStorage.getItem(MANY)||'';}catch(_){}
+    c.many=!two?'each':many||(was||root.dataset.many)==='one'&&'one'||'each';
+    c.two=two;c.side=c[c.many];
+    return c;
+  }
+  function choose(v){many=v;try{localStorage.setItem(MANY,v);}catch(_){}save();paint();}
+  function seg(x,at){return at?W.wdMake.seatWords(at,x.n,x.first,0).seg:'이슈 '+x.n+'건';}      /* 자리를 아직 모르면 이슈 수만 */
   function paint(){
     var bar=one('[data-th-bar]'),n=picks.size,on=mode||n>0||!!err;
     if(!bar)return;
@@ -97,42 +121,60 @@
     });
     bar.hidden=!on;
     root.classList.toggle('pick',on);
-    root.classList.toggle('has',n>0);           /* 고른 것이 있으면 행 끝의 「이슈로」를 감춘다 — 한 건짜리로 잘못 누르지 않게 */
+    root.classList.toggle('has',n>0);           /* 고른 것이 있으면 행의 만드는 단추를 감춘다 — 한 건짜리로 잘못 누르지 않게 */
     var N=tally(),u=N.u,k=N.k,m=N.m,mix=u>0&&u<n,top=n?u>0:root.dataset.view==='done'||root.hasAttribute('data-keep'),lost=root.hasAttribute('data-broken');
     var c=one('[data-th-cnt]'),b=one('b',c),s=one('span',c),t=n?names():'행을 누르면 골라진다';
-    b.textContent=n?n+'건 고름':top?'정리한 것을 고른다':'녹음을 고른다';
-    s.textContent=mix?'녹음 '+(n-u)+' · 정리한 것 '+u+(N.bare?' · 글이 없는 '+N.bare+'건은 빠진다':''):!N.bare?t:k?'글이 없는 '+N.bare+'건은 정리와 이슈로에서 빠진다':'글이 없어 지우기만 된다';
-    s.title=n?t:'';c.classList.toggle('say',!!N.bare);
-    /* 누가 읽나 — 세션이 뜨지 않는 고르기면 그렇다고 하고, 「이슈로」는 세션이 없고 묶을 때만 읽으면 앞에 그 말을 붙인다 */
-    var tell=one('[data-th-say]'),who=one('[data-th-who]'),pre=one('[data-th-if]',who),stuck=lost&&u>0;
-    tell.textContent=stuck?'이슈로 간 기록을 읽지 못해 지금은 만들 수 없다':'이슈로는 세션 없이 바로 열린다';
-    tell.hidden=!stuck&&!N.lone;who.hidden=!tell.hidden;
-    if(pre){
-      pre.textContent=k&&!raw()||!m&&!top&&!raw()?'':m>1||!n&&top?'묶어 정리하면':'정리하면';
-      pre.hidden=!pre.textContent;
-    }
+    var P=LIST?side():null;
+    b.textContent=n?n+'건 고름':LIST?'아이디어를 고른다':top?'정리한 것을 고른다':'녹음을 고른다';
+    if(LIST)s.textContent=P.skip?P.skip+'건은 이미 이슈이거나 글이 없어 빠진다':n?t:'';
+    else s.textContent=mix?(n-u>N.c?'녹음 '+(n-u-N.c)+' · ':'')+(N.c?'통화 '+N.c+' · ':'')+'정리한 것 '+u+(N.bare?' · 글이 없는 '+N.bare+'건은 빠진다':''):!N.bare?t:k?'글이 없는 '+N.bare+'건은 정리와 이슈로에서 빠진다':'글이 없어 지우기만 된다';
+    s.title=n?t:'';c.classList.toggle('say',LIST?P.skip>0:!!N.bare);
+    if(LIST)paintMany(P,lost,on);
+    /* 누가 읽나 — 목록은 글 쓰는 세션이 뜰 때 「글을 쓴다」고 하고, 안 뜨는데 「정리」가 켜지면 「정리하면 … 읽는다」고 한다. 메모 상세는 정리할 때만 읽으니 앞에 그 말을 붙인다 */
+    var tell=one('[data-th-say]'),who=one('[data-th-who]'),pre=one('[data-th-if]',who),stuck=lost&&(u>0||LIST&&n>0);
+    tell.textContent=stuck?'이슈로 간 기록을 읽지 못해 지금은 만들 수 없다':LIST?'글이 이미 있어 바로 살펴본다':'이슈로는 세션 없이 바로 열린다';
+    var reads=LIST&&!P.side.write&&!!m&&!N.lone&&!(lost&&u>0);      /* 계정을 쓰는 것이 「정리」뿐이다 */
+    if(LIST){
+      tell.hidden=!stuck&&(!P.side.n||P.side.write);who.hidden=!reads&&(!tell.hidden||!P.side.write);
+      var by=one('b',who),tail=by&&by.nextSibling;
+      if(tail)tail.nodeValue=tail.nodeValue.replace(reads?'이 글을 쓴다':'이 읽는다',reads?'이 읽는다':'이 글을 쓴다');
+    }else{tell.hidden=!stuck&&!N.lone;who.hidden=!tell.hidden;}
+    if(pre){pre.textContent=!LIST||reads?'정리하면':'';pre.hidden=!pre.textContent;}
     var e=one('[data-th-err]');
     e.hidden=!err;e.textContent=err;e.classList.toggle('w',warn);
-    /* 폰에서 행 하나를 보내다 졌다 — 고르는 동안에는 시트가 안 열리니 여기서 다시 보낸다. 고른 것과 섞이지 않게 제 단추다 */
+    /* 폰에서 행 하나를 보내다 졌다 — 고르는 동안에는 행이 안 펴지니 여기서 다시 보낸다. 고른 것과 섞이지 않게 제 단추다 */
     var rd=one('[data-do=redo]');
     rd.hidden=!redo||!err||!phone();
     if(!rd.hidden){rd.textContent=redo.name+'만 '+redo.word;rd.classList.toggle('ghost',n>0);}
-    var go=one('[data-do=go]'),rm=one('[data-do=wipe]'),off=one('[data-do=offall]'),mk=one('[data-do=issueall]');
-    rm.hidden=u>0;off.hidden=!u||lost;mk.hidden=lost;
-    off.disabled=!n||!!busy;off.textContent=busy==='off'?'바꾸는 중':'일 아님';
-    rm.disabled=!n||!!busy;rm.textContent=busy==='wipe'?'지우는 중':'지우기';
-    go.disabled=!m||N.lone||stuck;go.textContent=busy==='tidy'?'시작하는 중':m>1?'묶어 정리':'정리';
-    go.title=!go.disabled?'':stuck?tell.textContent:N.lone?'둘부터 묶는다 — 하나는 이미 정리한 것이다':n?'글이 된 것이 없다':'먼저 고른다';
-    mk.disabled=!m;mk.textContent=busy==='issue'?'시작하는 중':'이슈로';
+    var go=one('[data-do=go]'),mk=one('[data-do=makeall],[data-do=issueall]');
+    mk.hidden=lost;
+    all('[data-do=wipe]').forEach(function(rm){rm.hidden=u>0;rm.disabled=!n||!!busy;rm.lastChild.nodeValue=busy==='wipe'?'지우는 중':'지우기';});      /* 폰의 ⋯ 에도 있다 */
+    all('[data-do=offall]').forEach(function(off){off.hidden=!u||lost;off.disabled=!n||!!busy;off.lastChild.nodeValue=busy==='off'?'바꾸는 중':'일 아님';});
+    var bm=one('.th-bm');if(bm){bm.classList.toggle('no',!n||u>0&&lost);if(!n)bm.open=false;}
+    go.disabled=!m||N.lone||lost&&u>0;go.textContent=busy==='tidy'?'시작하는 중':'정리';
+    go.title=!go.disabled?'고른 것을 주제로 나눠 적는다':stuck&&u?tell.textContent:N.lone?'둘부터 묶는다 — 하나는 이미 정리한 것이다':n?'글이 된 것이 없다':'먼저 고른다';
+    mk.disabled=LIST?!P.side.n:!m;mk.textContent=!LIST?'이슈로':busy==='make'?'시작하는 중':P.side.write||!n&&!raw()?'이슈 글 쓰기':'살펴보고 만들기';
     mk.classList.toggle('ghost',making());      /* 새 이슈 창이 서면 채운 단추는 그 창의 것 하나다 — 눌리기는 한다 */
     [go,mk].forEach(function(b){if(busy)b.setAttribute('aria-busy','true');else b.removeAttribute('aria-busy');});      /* 잠그지 않는다 — 초점을 잃는다 */
     /* 폰 단계 껍데기의 하단 줄도 비킨다 — 이 문서의 하단 줄은 thoughts.css 가 `.pick` 으로 감춘다 */
-    var low=on&&phone(),h=D.documentElement.classList;
+    var low=(on||CA)&&phone(),h=D.documentElement.classList;
     if(h.contains('foot-off')!==low){
       h.toggle('foot-off',low);
       try{if(W.parent!==W)W.parent.wdStage.here();}catch(_){}
     }
+    cleanPaint();
     hold();
+  }
+  /* 몇 건으로 만드나 — 둘을 견줄 것이 없으면 한 줄로 말한다. 지우기까지의 줄은 고르는 동안 이 줄의 머리로 옮긴다 — 세는 동안 늘 멈출 수 있어야 한다 */
+  function paintMany(P,lost,on){
+    var two=one('[data-th-two]'),line=one('[data-th-one]'),at=on&&picks.size?room():null,host=one('[data-th-soon]'),bar=one('[data-th-bar]'),f=D.activeElement;
+    two.hidden=!P.two||lost;line.hidden=P.two||lost;
+    all('input',two).forEach(function(i){i.checked=i.value===P.many;one('[data-th-seg='+i.value+']').textContent=seg(P[i.value],at);});
+    line.textContent=!picks.size?'행을 누르면 골라진다':P.side.n?seg(P.side,at):'이슈로 만들 것이 없다';
+    if(host&&on!==bar.contains(host)){
+      if(on)bar.insertBefore(host,bar.firstChild);else root.insertBefore(host,bar);
+      if(host.contains(f)&&f!==D.activeElement)f.focus({preventScroll:true});
+    }
   }
   /* 폰의 뒤로 한 번은 고르기만 그만둔다. 남긴 고르기를 되살린 문서는 첫 누름을 기다린다 — 누름 없이 기록 칸을 쌓으면 안드로이드 Chrome 의 뒤로가 이
      문서를 통째로 건너뛴다(web/backlayer.js). 남은 칸에 선 문서는 물려받을 뿐이라 바로 한다.
@@ -140,6 +182,7 @@
      뒤로가 아니라 고른 것을 둔다. 내려앉은 그 남은 칸을 이 줄의 칸으로 삼는다 — 새로 쌓으려면 누름을 기다려야 해서, 바로 온 뒤로가 헛돈다 */
   function hold(){
     var S=history.state;
+    if(grip)return;                             /* 길게 누른 손가락을 뗀 뒤에 다시 온다(`ungrip`) */
     if(W.wdBack&&(touched||S&&S.bk>0))W.wdBack.panel(one('[data-th-bar]'),function(){
       if(!chased&&!making()){if(!busy)stop();return;}
       var at=history.state;
@@ -150,7 +193,7 @@
   /* 셸의 듣개보다 먼저 달려야 한다 — `hold` 가 부르는 닫기는 셸의 잡기 단계에서 온다 */
   W.addEventListener('popstate',function(e){chased=!!(pop&&pop.wdStep);pop=e;setTimeout(function(){chased=false;},0);},true);
 
-  /* ── 세션 띄우기 ── 「정리」(`tidy`)와 녹음이 든 「이슈로」(`issue`)가 이 길 하나다 */
+  /* ── 보내기 ── 「정리」(`tidy`)와 「이슈 글 쓰기」·「살펴보고 만들기」(`make`)가 이 길 하나다 */
   function word(key){var i=String(key||'').indexOf(':');return i<0?'':key.slice(i+1);}
   function moved(a,b){
     var both=/^acct:/.test(a)&&/^acct:/.test(b);
@@ -163,44 +206,30 @@
     if(html!==null)w.innerHTML=html;
     whoWas=w.innerHTML;
   }
-  /* 녹음 하나의 이슈 글은 어디서 누르든(행, 시트, 다시 보내기, 그것만 고른 줄) 같은 `once` 다 — 답을 잃은 뒤 다른 길로 눌러도 세션이 둘이 되지 않는다.
-     `was` 는 보낼 때 행에 서 있던 메모다 — 그 뒤의 것만 이 보내기의 것이다(`settled`). 행이 화면에 없으면 null 이고, 그러면 모른다 */
-  function memos(row){return all('.th-ms>.th-m[href]',row).map(function(a){return {mid:a.getAttribute('href').split('/').pop(),run:a.classList.contains('run')};});}
-  function tag(id,key){var r=rowAt(id);return onces[id]=onces[id]||{key:key||stamp(),was:r&&memos(r).map(function(m){return m.mid;})};}
-  /* 답을 잃었던 이슈 글이 다 됐거나 졌다 — 그 `once` 를 지운다. 두면 새로 시작하는 첫 누름에 서버가 그 메모를 준다 */
-  function settled(){
-    Object.keys(onces).forEach(function(id){
-      var o=onces[id],r=rowAt(id),nu=r&&o.was?memos(r).filter(function(m){return o.was.indexOf(m.mid)<0;}):[];
-      if(!nu.length||nu.some(function(m){return m.run;}))return;
-      delete onces[id];
-      if(once===o.key){once='';save();quiet();}else if(redo&&redo.id===id)quiet();
-    });
-  }
   /* 행 하나를 보내다 졌다 — 폰에서 다시 보낼 단추의 말과 할 일을 적어 둔다(`paint`) */
-  function again(id,word,go){var r=rowAt(id);redo={id:id,word:word,go:go,name:unit(id)||!r?'이 주제':r.dataset.when+' 녹음'};}
-  /* `solo` 면 그 행 하나만 보낸다 — 고른 것과 그 `once` 는 그대로다. 이슈 글의 `once` 에는 `-i` 를 붙인다: 답을 못 받은 「정리」 뒤에 같은 것을
-     「이슈로」 누르면 서버가 앞의 정리 메모를 준다 */
-  function send(what,ids,solo){
+  function again(id,word,go){var r=rowAt(id);redo={id:id,word:word,go:go,name:unit(id)||!r?'이 주제':r.dataset.when+(call(r)?' 통화':' 녹음')};}
+  /* `solo` 면 그 행만 보낸다 — 고른 것은 그대로다. `o` 는 만들 때의 `{many, write(글 쓰는 세션이 뜨나), word(단추의 말)}` 다 */
+  function send(what,ids,solo,o){
     if(busy||!ids.length||Date.now()-told<K.again)return;      /* 방금 바뀐 계정을 못 본 채 이어 누른 것은 치지 않는다 */
-    var row=solo?rowAt(ids[0]):null,isIssue=what==='issue',was=root.dataset.reader,ctl=W.AbortController?new AbortController():null,key,no=(isIssue?'이슈 글을':'정리를')+' 시작하지 못했다(HTTP ';
+    var row=solo?rowAt(ids[0]):null,mk=what==='make',was=root.dataset.reader,ctl=W.AbortController?new AbortController():null,no=(mk?'이슈 글을':'정리를')+' 시작하지 못했다(HTTP ';
     var cap=setTimeout(function(){if(ctl)ctl.abort();},CAP),had=!!row&&row.contains(D.activeElement),kept=solo?'':' 고른 것은 그대로다.';
-    if(solo)key=tag(ids[0]).key;
-    else{once=isIssue&&ids.length===1?tag(ids[0],once).key:once||stamp();key=once;save();}
+    if(!mk){once=once||stamp();save();}
     if(row)row.setAttribute('aria-busy','true');
     busy=solo?'row':what;quiet();paint();
-    post(isIssue?'/thoughts/issue':'/thoughts/tidy',{pick:ids,who:was,once:key+(isIssue?'-i':'')},ctl).then(function(r){
-      return r.json().then(function(j){return j&&(j.mid||j.message)?j:{message:no+r.status+')'};},
+    post(mk?'/thoughts/make':'/thoughts/tidy',mk?{pick:ids,many:o.many,who:was}:{pick:ids,who:was,once:once},ctl).then(function(r){
+      return r.json().then(function(j){return j&&(j.mid||j.href||j.message)?j:{message:no+r.status+')'};},
         function(){return {message:no+r.status+')'};});
     },function(){return {lost:1};}).then(function(j){
       clearTimeout(cap);busy=false;
       if(solo&&(row=rowAt(ids[0])))row.removeAttribute('aria-busy');
-      if(j.mid)return sent(what,ids,j.mid,!!kept,had);
+      if(j.href)return made(ids,j.href,!!kept,had,o.write);
+      if(j.mid)return sent(ids,j.mid,had);
       warn=j.error==='who';
-      if(solo&&j.error!=='gone')again(ids[0],'이슈로',function(){send(what,ids,true);});
+      if(solo&&j.error!=='gone')again(row?row.dataset.rid:ids[0],mk?o.word:'정리',function(){send(what,ids,true,o);});
       if(j.lost)err='관제소의 답을 받지 못했다.'+kept+' 다시 눌러도 두 번 시작하지 않는다.';
       else if(j.error==='who'&&j.reader){
-        root.dataset.reader=j.reader.key;whoIs(j.who_html||'');
-        err='그 사이 '+moved(was,j.reader.key)+' 아직 시작하지 않았다. 이대로 '+(isIssue?'이슈 글을 쓰려면':'정리하려면')+' 한 번 더 누른다.';told=Date.now();
+        root.dataset.reader=j.reader.key;whoIs((j.who_html||'').replace(LIST?'이 읽는다':/$^/,'이 글을 쓴다'));
+        err='그 사이 '+moved(was,j.reader.key)+' 아직 시작하지 않았다. 이대로 '+(mk?'이슈 글을 쓰려면':'정리하려면')+' 한 번 더 누른다.';told=Date.now();
       }else if(j.error==='gone'){
         var out=(j.ids||[]).filter(function(id){return picks.delete(id);}).length;
         if(out)once='';
@@ -208,25 +237,40 @@
       }else err=j.message+'.'+kept;
       save();paint();
       if(had)back(row);
-      if(j.lost||j.error==='gone')refresh();
+      if(CA||j.lost||j.error==='gone')refresh();      /* 통화의 쪽은 맨 위 칸이 읽을 계정을 말한다 */
     });
   }
   function press(){var N=tally();if(N.m&&!N.lone)send('tidy',ready());}
-  function toIssue(b){var N=tally();if(N.k&&!raw())send('issue',ready());else issue(ready(),b);}
-  function sent(what,ids,mid,picked,had){
-    var bar=one('[data-th-bar]'),many=ids.length>1;
-    if(what==='issue'){mine[mid]=1;if(!many)delete onces[ids[0]];}
-    if(picked){
-      had=!!bar&&bar.contains(D.activeElement);
-      picks.clear();mode=false;changed();
-      if(had)focusRow(ids.map(rowAt).filter(Boolean)[0]||one('.th-it'));
-    }else paint();
+  /* 고른 것을 모두 보낸다 — 빠질 것도 함께 보내야 살펴보는 화면이 몇 건이 빠졌는지 말한다 */
+  function makeAll(){var P=side();if(P.side.n)send('make',order().map(function(x){return x[0];}),false,{many:P.many,write:P.side.write});}
+  function makeRow(b,row){
+    var ids=b.dataset.ids?b.dataset.ids.split(','):[row.dataset.rid];
+    send('make',ids,true,{many:'each',write:!b.dataset.ids&&W.wdPick.count([entry(row)],jobs(),raw()).each.write,word:b.lastChild.nodeValue,row:row.dataset.rid});
+  }
+  function drop(ids){                           /* 고르기를 끝낸다 — 보낸 단추에 있던 초점은 그 첫 행으로 간다 */
+    var bar=one('[data-th-bar]'),had=!!bar&&bar.contains(D.activeElement);
+    picks.clear();mode=false;changed();
+    if(had)focusRow(ids.map(rowAt).filter(Boolean)[0]||one('.th-it'));
+  }
+  function sent(ids,mid,had){                   /* `had` 는 행 하나(통화의 쪽의 「정리」)에서 눌러 초점이 거기 있었다 */
+    drop(ids);
     refresh().then(function(){
-      if(!picked&&had)back(rowAt(ids[0]));
+      if(had)back(rowAt(ids[0]));
       /* 도는 줄이 이 화면에 서면 그것이 답이다. 메모 상세와, 재료의 행이 없는 보기에서는 말로 한다 */
-      if(root.hasAttribute('data-keep')||!one('a[href$="'+/*app*/'/memos/'+mid+'"]'))say(what==='issue'?'이슈 글을 쓰기 시작했다':many?'묶어 정리를 시작했다':'정리를 시작했다');
+      if(!CA&&(!LIST||!one('.th-m[data-memo="'+mid+'"]')))say('정리를 시작했다');
     });
   }
+  /* 묶음이 섰다 — 살펴보는 화면으로 간다. 설정이 「목록에 남는다」여도 글이 이미 다 있으면 기다릴 것이 없어 간다 */
+  function made(ids,href,picked,had,write){
+    if(picked)drop(ids);else paint();
+    if(!write||root.dataset.open!=='row')return leave(href);
+    refresh().then(function(){
+      if(!picked&&had)back(rowAt(ids[0]));
+      if(!one('a[href="'+href+'"]'))say('이슈 글을 쓰기 시작했다');
+    });
+  }
+  /* 고르기가 쌓은 기록 칸을 걷은 뒤에 떠난다 — 걷는 되감기가 새 이동을 되돌린다 */
+  function leave(href){function go(){location.assign(href);}if(W.wdBack)W.wdBack.after(go);else go();}
 
   /* ── 새 이슈 창 ── `ids` 의 글로 채워 연다 — 주제(uid), 녹음(rid), 쓰는 중이거나 못 쓴 이슈 글(`r-<mid>`). 만드는 것은 그 창에서 사람이 한다.
      못 여는 까닭(이미 이슈가 됐다 …)은 창이 말한다. `row` 는 누른 행이다 — 초점이 그리 돌아온다 */
@@ -238,37 +282,8 @@
     if(!S||!S.newIssue||!S.newIssue({q:'seed='+ids.join(','),origin:b})){err='새 이슈 창을 열지 못했다.'+(picks.size?' 고른 것은 그대로다.':'');if(row)again(row.dataset.rid,'이슈로',function(){issue(ids,b,rowAt(row.dataset.rid));});}
     paint();
   }
-  /* 지금 글을 치고 있나 — 셸이면 위 문서부터 초점을 따라 들어간다. 못 읽는 칸(교차 출처)에 초점이 있으면 치는 것으로 본다 */
-  function writing(){
-    var w=W,a,d;
-    try{while(w.parent!==w&&w.parent.document)w=w.parent;}catch(_){}
-    a=w.document.activeElement;
-    while(a&&a.tagName==='IFRAME'){
-      try{d=a.contentDocument;}catch(_){d=null;}
-      if(!d)return true;
-      a=d.activeElement;
-    }
-    return !!a&&!!W._kb0&&W._kb0.isEdit(a);
-  }
-  /* 창이 저절로 서도 되나 — 떠 있는 메뉴와 시트도 덮지 않는다 */
-  function calm(){return visible()&&!busy&&!making()&&!writing()&&!D.querySelector('dialog[open],details.rowmenu[open],.sheet.on');}
-  /* 이 문서가 띄운 이슈 글이 다 됐다 — 설정이 `window` 면 창을 연다. 못 열 때여도 한 번으로 친다: 행 끝의 「이슈로」가 남고, 뒤늦게 튀어나오지 않는다 */
-  function ripe(){
-    Object.keys(mine).forEach(function(mid){
-      var b=one('.th-en>[data-do=issue][data-mid="'+mid+'"]'),ids=b?b.dataset.ids.split(','):[],rs;
-      if(!b){                                   /* 「정리한 것」에서는 새 메모의 묶음으로 선다 */
-        rs=all('.th-g[data-g="'+mid+'"]>.th-u[data-pick="1"]:not(.todo)');
-        ids=rs.map(function(r){return r.dataset.rid;});b=rs[0]&&one('.th-mk',rs[0]);
-      }
-      if(!b)return;
-      delete mine[mid];
-      if(root.dataset.open!=='window'||!calm())return;
-      /* 연 자리는 지금 초점이 선 행이다 — 창이 초점을 받아 Esc 와 Ctrl+Enter 가 듣고, 닫으면 있던 데로 돌아간다 */
-      var a=D.activeElement;
-      issue(ids,rowOf(a)&&root.contains(a)?a:b,rowOf(b));
-    });
-  }
-  /* 「이슈 글이 됐다」 알림으로 왔다(`?make=`) — 주소에서 `make` 를 떼고 창을 한 번 연다. 다시 읽거나 뒤로 와도 다시 서지 않는다 */
+  /* 「이슈 글이 됐다」 알림으로 왔다(`?make=`) — 묶음이 있으면 서버가 벌써 그리 보냈다. 없으면 남은 주제로 묶음을 지어 간다. 주소에서 `make` 를 떼어
+     뒤로 와도 다시 가지 않는다 */
   function unmake(){
     var u=new URL(location.href);
     if(!u.searchParams.has('make'))return;
@@ -277,10 +292,10 @@
   }
   function arrive(){
     var ids=make,r=rowAt(ids[0]);
-    if(!ids.length||!visible())return;          /* 미리 그린 문서는 보일 때 연다 */
+    if(!ids.length||!visible())return;          /* 미리 그린 문서는 보일 때 간다 */
     make=[];
     if(r)r.scrollIntoView({block:'nearest'});
-    if(calm())issue(ids,r&&one('.th-mk',r),r);else say((writing()?'쓰던 글이 있어':'다른 창이나 메뉴가 열려 있어')+' 새 이슈 창을 열지 않았다. 그 행의 「이슈로」로 연다');
+    send('make',ids,true,{many:'each',write:false,word:'살펴보고 만들기'});
   }
   function making(){try{return !!(W.wdSecWin&&W.wdSecWin.isNewOpen&&W.wdSecWin.isNewOpen());}catch(_){return false;}}
   /* 셸의 초점이 바탕에 떨어져 있다 — 창이 돌려줄 단추를 못 찾았다 */
@@ -291,7 +306,6 @@
     if(!ids.length)return;
     (d.filed?[].concat(d.gone||[]):ids).forEach(function(id){
       if(!/^r-/.test(id)){if(picks.delete(id))hit=true;return;}
-      delete mine[id.slice(2)];                 /* 먼저 담았다 — 뒤늦게 온 글로 창을 열지 않는다 */
       all('[data-mid="'+id.slice(2)+'"]').forEach(function(b){if(picks.delete(rowOf(b).dataset.rid))hit=true;});
     });
     if(hit){if(!picks.size)mode=false;changed();}
@@ -349,10 +363,12 @@
     if(units().length)return;                   /* 정리한 주제는 지우지 않는다 — 그때 이 단추는 없다 */
     var made=[];
     picks.forEach(function(x){(x[4]||[]).forEach(function(i){if(made.indexOf(i)<0)made.push(i);});});
-    var ctl=W.AbortController?new AbortController():null,cap=setTimeout(function(){if(ctl)ctl.abort();},CAP),away=ids.filter(function(id){return !rowAt(id);}).length;
-    if(!W.confirm('고른 녹음 '+ids.length+'건을 지울까요?\n'+(away?'지금 화면에 안 보이는 '+away+'건도 함께 지운다. ':'')
-      +'글과 소리를 함께 지운다. 되돌릴 수 없다. 이미 정리한 메모는 남는다.'
-      +(made.length?' 이미 만든 이슈 '+made.map(function(i){return '#'+i;}).join(', ')+' 는 남는다.':''))){clearTimeout(cap);return;}
+    var ctl=W.AbortController?new AbortController():null,cap,away=ids.filter(function(id){return !rowAt(id);}).length;
+    var c=tally().c,r=ids.length-c,what=c?(r?'녹음 '+r+'건과 통화 '+c:'통화 '+c):'녹음 '+r;
+    if(!W.confirm('고른 '+what+'건을 지울까요?\n'+(away?'지금 화면에 안 보이는 '+away+'건도 함께 지운다. ':'')
+      +(!c?'글과 소리를 함께 지운다.':r?'녹음은 글과 소리를, 통화는 오간 말을 지운다.':'오간 말을 지운다.')+' 되돌릴 수 없다. 이미 정리한 메모는 남는다.'
+      +(made.length?' 이미 만든 이슈 '+made.map(function(i){return '#'+i;}).join(', ')+' 는 남는다.':'')))return;
+    cap=setTimeout(function(){if(ctl)ctl.abort();},CAP);        /* `clean` 과 같다 */
     busy='wipe';quiet();paint();
     post('/thoughts/delete',{pick:ids},ctl).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}).then(function(j){
       clearTimeout(cap);busy=false;
@@ -367,6 +383,46 @@
       else if(left)err=left+'건은 지우지 못했다. 고른 채로 두었다.';
       save();paint();
       if(had&&!phone()){rs=all('.th-it');focusRow(rs[Math.min(Math.max(at,0),rs.length-1)]);}
+      refresh();
+    });
+  }
+
+  /* ── 이슈가 된 녹음 지우기 ── 서버가 지우기 바로 앞에 다시 재서, 그새 바뀐 것은 `left` 로 남는다 */
+  function cleanPaint(){
+    var box=one('[data-th-clean]'),b=box&&one('[data-do=clean]',box),kept=one('.th-kept');
+    if(b){
+      b.textContent=busy==='clean'?'지우는 중':'녹음 '+b.dataset.ids.split(',').length+'건 지우기';
+      if(busy==='clean')b.setAttribute('aria-busy','true');else b.removeAttribute('aria-busy');      /* 잠그지 않는다 — 초점을 잃는다 */
+    }
+    if(!cleanSay||root.dataset.view!=='issue')return;
+    if(cleanLost&&!b){cleanSay='';cleanLost=false;return;}      /* 답만 잃고 지워졌다 — 누를 것이 없고, 서버가 그린 줄이 맞다 */
+    var line=box?one('[data-th-clean-say]',box):kept;
+    if(!line){                                  /* 지운 뒤 줄이 통째로 없어졌다 — 말할 자리만 세운다 */
+      line=D.createElement('p');line.className='th-kept';line.setAttribute('data-wd-foot','');
+      root.insertBefore(line,one('[data-th-bar]'));
+    }
+    line.textContent=cleanSay;line.dataset.say=cleanWarn?'warn':'err';      /* 못 지웠으면 err, 일부만 남았으면 warn */
+  }
+  function clean(b){
+    if(busy)return;
+    var ids=b.dataset.ids.split(','),kept=+b.closest('[data-th-clean]').dataset.kept;
+    if(!W.confirm('이슈가 된 녹음 '+ids.length+'건을 지울까요?\n글과 소리를 지운다. 되돌릴 수 없다. 만든 이슈와 정리한 메모는 남는다.'
+      +(kept?' 빠진 '+kept+'건은 그대로 둔다.':'')))return;
+    var ctl=W.AbortController?new AbortController():null,cap=setTimeout(function(){if(ctl)ctl.abort();},CAP);      /* 물은 뒤에 — 창을 오래 띄워 두면 보내자마자 끊긴다 */
+    busy='clean';cleanSay='';cleanWarn=cleanLost=false;paint();
+    post('/thoughts/clean',{pick:ids},ctl).then(function(r){
+      return r.json().catch(function(){return {};}).then(function(j){return Array.isArray(j.done)?j:{message:j.message||'지우지 못했다(HTTP '+r.status+')'};});
+    }).catch(function(){cleanLost=true;return {message:'관제소의 답을 받지 못했다. 다시 눌러도 된다'};}).then(function(j){
+      clearTimeout(cap);busy=false;
+      if(!j.done)cleanSay=j.message;
+      else{
+        var had=picks.size;
+        j.done.forEach(function(id){dead[id]=1;picks.delete(id);});
+        if(picks.size<had){once='';if(!picks.size)mode=false;save();}
+        if(j.left.length){cleanSay=j.left.length+'건은 그새 바뀌어 지우지 않았다';cleanWarn=true;}
+        if(j.done.length)say('녹음 '+j.done.length+'건을 지웠다. 이슈는 그대로다');
+      }
+      paint();
       refresh();
     });
   }
@@ -469,6 +525,7 @@
       root.toggleAttribute('data-empty',nu.hasAttribute('data-empty'));
       return true;
     }
+    if(!same)cleanSay='';                       /* 다른 필터의 줄이다 */
     Object.keys(dead).forEach(function(id){var r=t.content.getElementById(id);if(r)r.remove();});      /* 지우기 앞에 떠난 답이 늦게 왔다 */
     var f=D.activeElement,row=rowOf(f),rid=row&&row.dataset.rid,rs=all('.th-it'),i=rs.indexOf(row),chip=f&&f.matches&&f.matches('.wf-seg [data-view]')?f.dataset.view:null;
     var was=root.dataset.reader,now=nu.dataset.reader,came;
@@ -477,17 +534,29 @@
     part('.th-lost',nu,top);
     part('.th-fl',nu,function(){return one('[data-th-list]');});
     part('.wf-seg',nu,function(){return one('.th-tools').firstChild;});
+    if(CA){
+      var lg=one('.ca-log'),nl=one('.ca-log',nu),bar=function(){return one('[data-th-bar]');};
+      if(lg&&nl)nl.open=lg.open;                /* 펴 둔 오간 말은 편 채 둔다 */
+      part('.ca-log',nu,function(){return one('.ca-acts');});part('.ca-acts',nu,bar);part('.ca-bot',nu,bar);
+      root.classList.toggle('one',nu.classList.contains('one'));
+    }
     part('.th-last',nu,function(){return null;});
     part('.th-only',nu,function(){return one('[data-th-list]');});
-    part('p.pgl',nu,function(){return one('[data-th-bar]');});
+    part('p.pgl',nu,function(){return one('[data-th-clean]')||one('.th-kept')||one('[data-th-bar]');});
+    var cleaning=!!(f&&f.matches&&f.matches('[data-do=clean]'));
+    if(busy!=='clean'){                         /* 보낸 것의 답이 오기 전에는 누른 줄을 둔다 */
+      part('[data-th-clean]',nu,function(){return one('.th-kept')||one('[data-th-bar]');});
+      part('.th-kept',nu,function(){return one('[data-th-bar]');});
+    }
     came=list(one('[data-th-list]'),one('[data-th-list]',nu),same);
+    if(soon)soon.take(one('[data-th-soon]',nu),nu.dataset.view==='issue');
     var now2=false;                             /* 고른 채 글이 된 것은 이제 「정리」도 된다 */
     picks.forEach(function(x,id){
       var r=rowAt(id);
       if(!r)return;
       if(unit(id)){if(r.dataset.pick!=='1'&&!nu.hasAttribute('data-broken')){picks.delete(id);now2=true;}return;}      /* 다른 창에서 이슈가 됐다 */
-      var k=(x[3]!==0?1:0)!==kind(r);
-      if(k||String(x[4]||'')!==(r.dataset.made||'')){if(k)now2=true;picks.set(id,entry(r));}
+      var k=(x[3]===0)!==(kind(r)===0);
+      if(k||String(x[4]||'')!==(r.dataset.made||'')||(x[5]||'')!==(r.dataset.own||'')){if(k)now2=true;picks.set(id,entry(r));}
     });
     root.toggleAttribute('data-broken',nu.hasAttribute('data-broken'));
     if(now2){if(!busy)once='';save();}          /* 「정리」가 읽을 것이 늘었다 — 앞에 보낸 것과 다른 정리다 */
@@ -497,16 +566,15 @@
       if(!/^data-/.test(a.name)||(a.name==='data-seen'&&!look)||(a.name==='data-reader'&&busy))return;
       root.setAttribute(a.name,a.value);
     });
-    if(!busy)settled();
     var N=tally();
     if(was!==now&&!busy&&N.m&&!N.lone){err=moved(was,now)+' 고른 것은 그대로다.';warn=true;told=Date.now();}
     paint();
     if(chip!==null&&!f.isConnected){f=one('.wf-seg [data-view="'+chip+'"]');if(f)f.focus({preventScroll:true});}
     else if(rid&&!f.isConnected){rs=all('.th-it');focusRow(rowAt(rid)||rs[Math.min(i,rs.length-1)],true);}
+    else if(cleaning&&!f.isConnected&&!phone()){f=one('[data-do=clean]');if(f)f.focus({preventScroll:true});else focusRow(shown()[0]);}
     if(box){box.defaultValue=root.dataset.q;box._wdFilter.redraw();}      /* 받은 글은 친 것이 아니다 — 당겨서 다시 읽기가 이 칸 탓에 막히지 않는다 */
     came.forEach(function(r){r.classList.add('came');setTimeout(function(){r.classList.remove('came');},1300);});
     if(came.length)seen();
-    ripe();
     return true;
   }
 
@@ -522,6 +590,7 @@
     if(!visible()){hid=hid||Date.now();clearTimeout(timer);return;}
     var gone=hid?Date.now()-hid:0;
     hid=0;arrive();
+    if(soon)soon.look();
     if(!looked)look(Math.abs(Date.now()/1000-root.dataset.now)>STALE);
     else if(gone>AWAY)look(true);
     else refresh();
@@ -533,12 +602,12 @@
 
   /* ── 누르기 ── */
   function focusRow(row,quiet){
-    var s=row&&one('.th-op>summary,.th-hit',row);
+    var s=row&&(one('.th-op>summary,.th-hit',row)||(CA?row:null));
     if(!s)return;
     s.focus({preventScroll:true});
     if(!quiet)row.scrollIntoView({block:'nearest'});
   }
-  function flash(b,ok){                         /* 누른 단추가 답한다. 시트에서 눌러 단추가 안 보이면 알림으로 말한다 */
+  function flash(b,ok){                         /* 누른 단추가 답한다. 그새 접혀 단추가 안 보이면 알림으로 말한다 */
     var t=ok?'복사했다':'복사하지 못했다';
     if(!b.getClientRects().length){say(t);return;}
     var was=b.__was||(b.__was=b.innerHTML),i=one('.msr',b);
@@ -563,19 +632,33 @@
     }
     if(navigator.clipboard&&W.isSecureContext)navigator.clipboard.writeText(text).then(function(){flash(b,true);},old);else old();
   }
+  /* 남긴 아이디어로 새 통화를 건다(이슈 #20896, 시안 판단 20). 거는 일과 통화 중에 묻는 작은 창은 web/call.js 의 몫이고, 마이크가 열리려면 사람의
+     누름에서 이어져야 한다. ⋯ 에서 눌렀으면 메뉴가 쌓은 기록 칸을 걷은 뒤에 간다(web/backlayer.js `after`) — 걷는 중에 가면 되감기가 새 화면을 되돌린다 */
+  function talk(b){
+    var ref=b.dataset.ref,line=b.dataset.line;
+    function go(){
+      if(W.WDCallIdea)W.WDCallIdea({from:ref,line:line});
+      else W.location.href=BASE+'/thoughts/call?from='+encodeURIComponent(ref)+'&go=1';
+    }
+    if(W.wdBack)W.wdBack.after(go);else go();
+  }
   function act(b){
-    var row=rowOf(b),a=b.dataset.do,m=b.closest('details.rowmenu');
+    var row=rowOf(b)||rowAt(b.dataset.for),a=b.dataset.do,m=b.closest('details.rowmenu');
+    if(a==='talk'){if(m)m.open=false;return talk(b);}      /* 끝난 통화의 쪽에서는 행 밖이다 */
+    if(a==='copy'&&one('[data-copy]',row))return copy(one('[data-copy]',row).dataset.copy,b);
     if(a==='copy')return copy(['.th-ti','.th-tx'].map(function(s){var e=one(s,row);return e?e.textContent:'';}).filter(Boolean).join('\n'),b);
     if(a==='issue'){                            /* 이 행만이다 — 고른 것은 그대로 둔다 */
       var id=row.dataset.rid;
       if(m)m.open=false;
-      if(b.dataset.ids)return issue(b.dataset.ids.split(','),b,row);
-      if(unit(id)||raw())return issue([id],m?one('summary',m):b,row);
-      return send('issue',[id],true);
+      return issue([id],b,row);
     }
+    if(a==='make'){if(m)m.open=false;return makeRow(b,row);}      /* 이것도 */
+    if(a==='tidy')return send('tidy',[row.dataset.rid],true);
     if(a==='raw')return issue(['r-'+b.dataset.mid],b,row);
-    if(a==='issueall')return toIssue(b);
+    if(a==='issueall')return issue(ready(),b);
+    if(a==='makeall')return makeAll();
     if(a==='off'||a==='on'){if(m)m.open=false;return aside([row.dataset.rid],a==='on',b);}
+    if(m&&(a==='offall'||a==='wipe'))m.open=false;
     if(a==='offall')return aside(Array.from(picks.keys()),false,b);
     if(a==='pick'){if(m)m.open=false;mode=true;put(row,true);anchor=row.dataset.rid;return changed();}
     if(a==='mode'){if(root.dataset.view==='issue')return;mode=true;return paint();}      /* 이슈 행은 고를 것이 아니다 */
@@ -583,6 +666,7 @@
     if(a==='go')return press();
     if(a==='redo')return redo?redo.go():undefined;
     if(a==='wipe')return wipe();
+    if(a==='clean')return clean(b);
     if(a==='reload')return refresh();
   }
   /* 폰에서 고르는 동안은 행 전체가 누르는 자리다 — 펼침과 링크보다 먼저 받는다. 고를 수 없는 행(이슈, 이미 간 주제)의 링크는 그대로 간다 */
@@ -595,6 +679,7 @@
     var t=e.target,b=t.closest('[data-do]'),c=t.closest('[data-copy]'),r=rowOf(t);
     if(c)return copy(c.dataset.copy,c);
     if(b)return b.type==='submit'?undefined:act(b);
+    if(t.matches('[name=th-many]'))return choose(t.value);
     if(t.matches('[data-th-day]')){
       var on=t.checked;
       days(t).forEach(function(x){if(on)picks.set(x[0],x);else picks.delete(x[0]);});
@@ -635,7 +720,6 @@
     if(f.__busy)return;
     f.__busy=1;
     var m=one('.th-mn',r);if(m)m.open=false;      /* 도는 묶음의 행에는 ⋯ 가 없다 */
-    if(does==='rerun'&&one('[data-do=raw]',f.parentNode))mine[one('[data-do=raw]',f.parentNode).dataset.mid]=1;
     /* 「다시 하기」는 표가 없어 도는 것을 또 띄운다. 답을 잃었으면 지금 상태를 다시 받아, 아직 못 한 채일 때만 보낸다 */
     var url=f.getAttribute('action'),body=new URLSearchParams(new FormData(f)),rerun=does==='rerun';
     function still(){return !!one('form[action="'+url+'"]');}
@@ -661,7 +745,7 @@
     }).catch(function(){
       return (rerun&&cutoff[url]?refresh():Promise.resolve()).then(function(ok){
         if(ok){delete cutoff[url];if(!still())return;}      /* 답만 잃었다 — 행이 이미 쓰는 중이다 */
-        say(del?'지우지 못했다. 녹음은 그대로다':(rerun?'다시 하기':'다시 옮기기')+'를 보내지 못했다');
+        say(del?'지우지 못했다. '+(call(r)?'오간 말은':'녹음은')+' 그대로다':(rerun?'다시 하기':'다시 옮기기')+'를 보내지 못했다');
       });
     }).then(function(){f.__busy=0;});
   });
@@ -687,7 +771,7 @@
     if(t.closest&&t.closest('.niw'))return;      /* 새 이슈 창 안에서 누른 키는 그 창의 것이다 — Esc 는 창을 닫는다 */
     if(e.key==='Escape'){if((mode||picks.size||err)&&!busy&&B.takeEsc(e))stop();return;}
     /* 세션을 띄우는 단추는 누름마다 손을 떼야 한다 — Enter 를 누르고 있으면 자동 반복이 방금 바뀐 계정을 못 본 채 한 번 더 누른다 */
-    if(e.repeat&&e.key==='Enter'&&t.closest('[data-do=go],[data-do=issueall],[data-do=issue],[data-do=redo]')){e.preventDefault();return;}
+    if(e.repeat&&e.key==='Enter'&&t.closest('[data-do=go],[data-do=makeall],[data-do=issueall],[data-do=make],[data-do=issue],[data-do=tidy],[data-do=redo],[data-do=talk]')){e.preventDefault();return;}
     r=rowOf(t);
     if(e.key===' '&&r&&t.matches('.th-op>summary,.th-hit')){e.preventDefault();if(!e.repeat)toggle(r);return;}
     if(e.shiftKey&&r&&(e.key==='ArrowUp'||e.key==='ArrowDown')){
@@ -697,34 +781,48 @@
       if(n)focusRow(n);
       return;
     }
-    if(e.shiftKey||!D.documentElement.classList.contains('hkon')||!picks.size)return;
-    n=B.ch(e)==='c'?one('[data-do=go]'):B.ch(e)==='i'?one('[data-do=issueall]'):null;
+    if(e.shiftKey||!D.documentElement.classList.contains('hkon')||!picks.size&&!CA)return;
+    n=CA?B.ch(e)==='i'?all('[data-do=issue]').filter(function(x){return x.getClientRects().length;})[0]:null:B.ch(e)==='c'?one('[data-do=go]'):B.ch(e)==='i'?one('[data-do=makeall],[data-do=issueall]'):null;
     if(n&&!n.hidden){e.preventDefault();n.focus();}
   },true);
 
-  /* ── 폰의 시트 ── 펼친 행에는 ⋯ 가 있고, 거기서 길게 누르기는 글을 고르는 손짓이라 뺀다 */
-  if(W.esqSwipe)W.esqSwipe.detail('#th:not(.pick)','.th-it:not(.th-i,.th-r,:has(>.th-op[open]))',{tap:'hold',key:'data-rid',lines:'1',title:'.th-tm>b,.th-ti',
-    menu:'.th-again,.th-mn .rmenu>:not(.th-no),.th-m:not(.run),.th-is[href],.th-off>.th-lk,.th-u .th-pl>*,.th-en>.th-lk,.th-m:first-child+.th-acts>*',open:function(sheet,row){
-      var L=sheet.querySelector('.sd-lines'),h=sheet.querySelector('.sd-t'),p=D.createElement('p');
-      h.textContent=one('.th-op>summary',row).getAttribute('aria-label').replace(/ 녹음$/,'');
-      p.className='sd-m th-sd';p.textContent=(one('.th-tx',row)||one('.th-sr',row)||{textContent:''}).textContent.replace(/^\s*[-*+]\s+/gm,'');
-      L.parentNode.insertBefore(p,L);
-      if(row.dataset.kind==='wait'&&one('.th-mn .th-no',row)){p=D.createElement('p');p.className='sd-m';p.textContent=one('.th-mn .th-no',row).textContent;L.appendChild(p);}
-      function line(s){return L.querySelector(s)&&L.querySelector(s).closest('[data-sd]');}
-      var again=line('[data-do=again]'),pick=line('[data-do=pick]'),text=line('[data-do=copy]'),del=line('[data-do=del]'),off=line('[data-do=off]'),on=line('[data-do=on]'),mk=line('[data-do=issue]'),asis=line('[data-do=raw]'),redo=line('[data-do=rerun]');
-      function ic(x,name){if(x&&!x.querySelector('.msr'))(x.matches('button,a')?x:x.querySelector('button,a')).insertAdjacentHTML('afterbegin','<span class="msr" aria-hidden="true">'+name+'</span>');}
-      ic(mk,'add_task');ic(asis,'add_task');ic(redo,'replay');ic(on,'undo');ic(text,'content_copy');ic(off,'inventory_2');
-      if(again)again.querySelector('button').insertAdjacentHTML('afterbegin','<span class="msr" aria-hidden="true">replay</span>');
-      var memos=Array.prototype.slice.call(L.querySelectorAll('a[data-sd]'));
-      memos.forEach(function(a){                /* 갈 곳을 말로 적는다 — 이슈 번호 · 메모 제목 */
-        var i=a.querySelector('b'),s=a.querySelector('span:last-child');
-        if(i)i.insertAdjacentText('beforebegin','이슈 열기 · ');
-        else if(a.querySelector('.msr'))s.insertAdjacentText('afterbegin','메모 열기 · ');
-        else ic(a,'sticky_note_2');
-      });
-      if(del)del.classList.add('sd-danger');
-      [mk,redo,asis,on,pick,again,text].concat(memos,[off,del]).forEach(function(x){if(x)L.appendChild(x);});
-    }});
+  /* ── 폰의 길게 누르기 ── 고르기를 시작한다. 펼친 행은 뺀다 — 거기서는 글을 긁는 손짓이다 */
+  function whyNot(row){
+    var k=row.dataset.kind;
+    if(k==='issue')return '이슈는 고르지 않는다. 녹음은 「모두」에서 고른다';
+    if(k==='run')return !one('.th-m.bad',row)?'정리하는 중이라 고를 수 없다':'정리하지 못한 것은 고를 수 없다'+(one('[data-do=rerun]',row)?'. 「다시 하기」를 누른다':'');
+    if(k!=='unit')return '다 받은 뒤에 고를 수 있다';
+    if(root.hasAttribute('data-broken'))return '이슈로 간 기록을 읽지 못해 지금은 고를 수 없다';
+    if(one('[data-do=on]',row))return '「되돌리기」를 누르면 고를 수 있다';
+    return row.classList.contains('gone')?'이미 이슈가 된 주제라 고를 수 없다':'묶는 중이라 고를 수 없다';
+  }
+  function grab(row,pid){
+    grip={pid:pid,eat:true};
+    if(row.dataset.pick!=='1'){say(whyNot(row));return true;}
+    W.esqFeel.buzz();
+    if(!root.classList.contains('pick'))mode=true;
+    toggle(row);
+    return true;
+  }
+  /* 뒤로의 칸은 손가락을 뗀 다음에 쌓는다 — 누르는 중은 사람의 누름으로 치는지가 브라우저마다 달라서, 안 치는 곳에서 쌓은 칸은 뒤로가 이 문서째
+     건너뛴다. 뗌을 못 받은 채 남으면 뒤로가 영영 안 먹으니 빼앗긴 손짓과 가려진 문서도 뗀 것으로 친다 */
+  function ungrip(){grip=null;setTimeout(function(){touched=true;hold();},0);}
+  ['pointerup','pointercancel'].forEach(function(n){W.addEventListener(n,function(e){
+    if(!grip||e.pointerId!==grip.pid)return;
+    if(n==='pointerup'&&grip.eat){eat=true;clearTimeout(eating);eating=setTimeout(function(){eat=false;},K.eat);}
+    ungrip();
+  },true);});
+  D.addEventListener('visibilitychange',function(){if(grip&&!visible()){clearTimeout(eating);eat=!!grip.eat;ungrip();}});      /* 돌아와 떼면 click 이 늦게 온다 — 다음 누름까지 먹는다 */
+  W.addEventListener('pointerdown',function(e){
+    eat=false;
+    if(grip&&e.isPrimary)grip={pid:e.pointerId};      /* 앞 손가락의 뗌을 놓쳤다 — 이 누름을 뗄 때 쌓는다 */
+  },true);
+  /* 뗀 뒤의 click 은 기기에 따라 오기도 안 오기도 한다. 오면 방금 고른 행을 도로 풀거나 링크를 연다 */
+  W.addEventListener('click',function(e){
+    if(!eat||!e.detail)return;
+    eat=false;e.preventDefault();e.stopImmediatePropagation();
+  },true);
+  if(W.esqSwipe)W.esqSwipe.detail('#th:not(.ca)','.th-it:not(:has(>.th-op[open]))',{tap:'hold',lift:grab});
 
   /* ── 필터 칸 ── 치는 대로 서버가 거른다. 폰에서는 접혀 있고 하단 「검색」·＋ 「필터 칸」·`f` 가 편다(web/issuefind.js 와 같은 손잡이) */
   box=one('[data-wd-filter]');
@@ -783,6 +881,9 @@
       S.own(root,true);
       S.on(NAME,function(k){if(!busy){load(k);if(!picks.size)mode=false;paint();}});      /* 다른 창에서 고르거나 정리했다 */
     }
+    if(LIST&&one('[data-th-soon]'))soon=W.wdPick.strip(one('[data-th-soon]'),{token:one('input[name=token]').value,say:say,post:post,
+      /* 셸의 겹침 판정(`over`)은 폰에서 덮은 것이 없어도 참이라 못 쓴다 */
+      hidden:function(){return making()||!!D.querySelector('dialog[open],details.rowmenu[open],html.sw-open,.sheet.on');},changed:function(st){if(st!=='count')refresh();}});
     whoIs(null);unmake();paint();land(true);wake();
   }
   matchMedia(W.esqSwipe?W.esqSwipe.PHONE:'(pointer:coarse)').addEventListener('change',paint);

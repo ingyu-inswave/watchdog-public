@@ -232,11 +232,13 @@ def _readers(body, file_c):
 
 
 def _mod_names(body):
-    """수정자를 담은 변수 — `mod = e.ctrlKey || e.metaKey`."""
+    """수정자를 담은 변수 — `mod = e.ctrlKey || e.metaKey`, `cs = e.ctrlKey && e.shiftKey && !e.altKey`(모두 `&&` 면 부정이 아닌 것)."""
     out = {}
     for v in _ASSIGN.finditer(body):
         got = {lab for p, lab in _MODS if re.search(rf"\b[\w$]+\.{p}\b", v.group(2))}
-        if got and "!" not in v.group(2):
+        if "!" in v.group(2):
+            got = set() if "||" in v.group(2) or "(" in v.group(2) else set(_mods_in(v.group(2), {}))
+        if got:
             out[v.group(1)] = got
     return out
 
@@ -419,6 +421,8 @@ def _hits(src, a, b, params, depth=0, seen=frozenset()):
     for x in re.finditer(rf"(?P<r>{cd})\s*(?P<op>[!=])==?\s*(?P<q>['\"])(?P<s>(?:Key|Digit)\w)(?P=q)", body):
         add(_code_char(x.group("s")), x.start("s"), "", x.group("op") == "!")
     for x in re.finditer(rf"(?P<neg>!\s*)?/\^(?P<p>Key|Digit)\[(?P<s>[^\]]+)\]\$/\w*\s*\.\s*test\(\s*(?P<r>{cd})", body):
+        if len(_class_chars(x.group("s"))) > _BROAD:
+            continue                                 # `/^Key[A-Z]$/` — 물리 자리로 읽은 아무 글자도 위와 같다
         for ch_ in sorted(_class_chars(x.group("s"))):
             add(ch_.lower(), x.start("s"), "", bool(x.group("neg")))
     for x in re.finditer(rf"(?<![\w$.])(?P<n>[\w$]+)\s*\[\s*(?P<r>{cd})\s*\]", body):

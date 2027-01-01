@@ -306,11 +306,13 @@ function screen(kind, o){
     if (!asks.some(function(a){ if (a.p.dn === c.p.dn) a.rec = c.rec; return a.p.dn === c.p.dn; })) asks.push(c);
     if (c.t && !parts.some(function(t){ return t.indexOf(c.t) >= 0; })) parts.splice(parts.length - (d0 && d0.t ? 1 : 0), 0, c.t);
   });
-  if (recs.length === 1 && !(d0 && d0.t)) X.once = asks[0];
-  X.ta.value = parts.join('\n');
+  if (o.late) X.once = null; else if (recs.length === 1 && !(d0 && d0.t)) X.once = asks[0];
   X.api.since = recs.length ? recs[recs.length - 1].at : 0;
+  function whole(){ var t = parts.join('\n'); return o.late ? t ? t + '\n\n' + o.late : o.late : t; }      /* `late` 는 실리는 동안 친 글이다(이슈 #20851) */
+  X.ta.value = whole(); X.api.late = !!o.late;
   X.api.held = [].concat.apply([], recs.map(function(c){ return P.ids(c.f); }));
   X.S = X.win.WDDraft.bind({}, X.api);
+  if (o.late) X.S.changed();      /* 제품도 되살리자마자 적는다 — 안 그러면 곧바로 닫을 때 잃는다 */
   X.ask = function(c){
     var a = asked(Object.assign({text: c.t, fids: P.ids(c.f || [])}, c.p)), went = a.went, no = a.no, own = X.once === c, at = parts.indexOf(c.t);
     if (!went) X.S.changed();
@@ -320,7 +322,7 @@ function screen(kind, o){
     delete X.store.recs[c.rec];
     if (!went) return;
     if (own) X.once = null;
-    if ((at >= 0 || !c.t) && X.ta.value === parts.join('\n')) { if (at >= 0) parts.splice(at, 1); X.ta.value = parts.join('\n'); X.f = X.f.filter(function(x){ return P.ids(c.f).indexOf(String(x.id)) < 0; }); }
+    if ((at >= 0 || !c.t) && X.ta.value === whole()) { if (at >= 0) parts.splice(at, 1); X.ta.value = whole(); X.f = X.f.filter(function(x){ return P.ids(c.f).indexOf(String(x.id)) < 0; }); }
     X.S.changed();
   };
   X.fire = function(t, e){ (ls[t] || []).concat(docs[t] || []).forEach(function(f){ f(e || {}); }); };
@@ -521,6 +523,30 @@ def test_reload_still_follows_another_screens_later_text():
       A.set('쓰던 글'); await run(100); var st = A.store; A.mute = true; A.hide(true); await run(3000); A.close(); B.set('쓰던 글 이어'); await run(3000);
       A = screen('phone', {store: st}); await run(8000); o.v = [A.ta.value, B.ta.value, srv.st.t];""")
     assert o == {"v": ["쓰던 글 이어"] * 3}
+
+
+@pytest.mark.parametrize("before, kept, other, want, alt", [
+    ("남긴 글", "남긴 글", None, "남긴 글\n\n친 글", None),                        # 이 기기에 남긴 글
+    ("남긴 글", None, None, "남긴 글\n\n친 글", None),                              # 관제소에만 있다
+    ("남긴 글", "남긴 글", "남긴 글 이어", "남긴 글 이어\n\n친 글", None),           # 닫힌 동안 다른 기기가 이어 썼다
+    ("남긴 글", "남긴 글", "", "친 글", None),                                        # 닫힌 동안 다른 기기가 보냈거나 지웠다
+    ("남긴 글", "남긴 글 더", "남긴 글 이어", "남긴 글 더\n\n친 글", "남긴 글 이어"),     # 남긴 글이 아직 안 올라갔다 — 어디까지가 저쪽 글인지 모르니 따로 둔다
+    ("", None, None, "친 글", None),
+])
+def test_text_typed_while_loading_goes_after_the_kept_one(before, kept, other, want, alt):
+    """스크립트가 오기 전에 친 글은 저쪽 글을 못 보고 친 것이다 — 갈린 글로 치지 않고 남긴 글 뒤에 잇는다(이슈 #20851)."""
+    o = _world(TWO + f"var before = {json.dumps(before)}, kept = {json.dumps(kept)}, other = {json.dumps(other)};" + """
+      A.set(before); await run(3000); var st = A.store; A.close(); st.v = kept === null ? null : JSON.stringify(Object.assign(JSON.parse(st.v), {t: kept}));
+      if (other !== null) { B.set(other); await run(3000); }
+      A = screen('phone', {store: st, late: '친 글'}); o.here = A.ta.value; await run(8000); o.v = [A.ta.value, B.ta.value, srv.st.t, srv.st.alt && srv.st.alt.t];""")
+    assert o == {"here": f"{kept}\n\n친 글" if kept else "친 글", "v": [want, want, want, alt]}
+
+
+def test_sending_the_text_typed_while_loading_leaves_the_kept_one_alone():
+    """첫 상태를 받기 전에 보냈다 — 그 글만 나가고, 뒤에 새로 친 글을 저쪽 글 뒤에 잇지 않는다."""
+    o = _world(TWO + """
+      B.set('저쪽 글'); await run(3000); A.close(); A = screen('phone', {late: '친 글'}); await A.send(20); await run(4000); o.v = [A.ta.value, srv.went.length];""")
+    assert o["v"][1] == 1 and "친 글" not in o["v"][0]
 
 
 def test_reload_restart_and_foreign_draft():
@@ -946,12 +972,12 @@ def test_random_walks_with_files_lose_none_and_send_none_twice(seed):
 
 # 6068 은 합치지 못한 판을 되풀이해 받던 것, 6226 은 남의 글로 갈리기 앞의 꼴을 제 말풍선의 글로 알던 것, 8164 는 가는 중인 보내기가 비울 글을 진 글에서 던 것, 9051 은
 # 첫 상태를 올리기의 답으로 받은 화면이 듣지 않던 것, 9196 은 글 칸이 품었다고 관제소의 진 글을 던 것을 낸다
-@pytest.mark.parametrize("seed", [7, 11, 2026, 6068, 6226, 8164, 9051, 9196])
-def test_random_walks_converge_and_lose_nothing(seed):
+@pytest.mark.parametrize("seed, late", [(7, 0), (11, 0), (2026, 0), (6068, 0), (6226, 0), (8164, 0), (9051, 0), (9196, 0), (7, 1), (11, 1), (2026, 1), (20851, 1)])
+def test_random_walks_converge_and_lose_nothing(seed, late):
     """아무렇게나 친 뒤 멎으면 모든 창과 서버가 같고, 친 낱말은 글 칸이나 진 글이나 보낸 글 어딘가에 있고, 두 번 나간 글이 없다. 폰 하나와 같은 기기의
     데스크톱 창 둘이다. 답을 안 기다리는 보내기, 못 가고 남았다 나중에 가는 보내기, 숨었다 돌아오기, 새로 읽기(못 간 말풍선째), 끊김이 섞인다. 요청 수에도
     상한이 있다. 두 번 나간 것은 앞서 나간 것과 똑같은 글이다(낱말은 모두 다르다) — 「다른 기기에서 보냈거나 지운 글」이라며 돌려받은 글을 사람이
-    다시 누른 것은 뺀다. `part` 는 앞서 나간 글의 토막만 든 글의 수다(못 간 말풍선 곁에서 그 글을 이어 써 보낸 뒤 사람이 말풍선도 다시 보냈다)."""
+    다시 누른 것은 뺀다. `late` 면 새로 읽은 창의 절반은 다 실리기 전에 친 글을 안고 뜬다(이슈 #20851). `part` 는 앞서 나간 글의 토막만 든 글의 수다(못 간 말풍선 곁에서 그 글을 이어 써 보낸 뒤 사람이 말풍선도 다시 보냈다)."""
     o = _world(r"""
       var seed = %SEED%; function rnd(n){ seed = (seed + 0x6D2B79F5) | 0; var t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) % n; }
       function wordsOf(t){ return t.match(/<[\d.]+>/g) || []; }
@@ -971,7 +997,8 @@ def test_random_walks_converge_and_lose_nothing(seed):
           else if (what < 17) X.on = !X.on;
           else if (what < 18) {
             await run(4000); reqs += X.posts + X.gets; X.close(); stuck = stuck.filter(function(x){ return x[0] !== X; });
-            S[n] = n ? screen('desk', {store: st}) : screen('phone', {store: pst}); told(S[n]);
+            var e = '%LATE%' === '1' && rnd(2) ? '<' + round + '.' + i + '.9>' : ''; if (e) words.push(e);
+            S[n] = n ? screen('desk', {store: st, late: e}) : screen('phone', {store: pst, late: e}); told(S[n]);
           }
           else if (what < 19) X.S.look();
           await run([30, 200, 900, 2600][rnd(4)]);
@@ -986,7 +1013,7 @@ def test_random_walks_converge_and_lose_nothing(seed):
         srv.log.forEach(function(t, i){ var was = srv.log.slice(0, i).join(' '); if (srv.log.indexOf(t) === i && wordsOf(t).every(function(w){ return was.indexOf(w) >= 0; })) o.part++; });
         var per = reqs / ((clock - t0) / 1000); o.most = Math.max(o.most, per); S.forEach(function(X){ X.close(); });
         if (v.some(function(x){ return x !== srv.st.t; }) || lost.length || twice.length || per > 2) o.bad.push([round, v, srv.st.t, srv.st.alt && srv.st.alt.t, lost, twice, srv.log, per]);
-      }""".replace("%SEED%", str(seed)))
+      }""".replace("%SEED%", str(seed)).replace("%LATE%", str(late)))
     assert o["bad"] == [], len(o["bad"])
 
 
@@ -1219,6 +1246,25 @@ def test_failed_messages_of_a_reload_all_come_back():
       await open([], ON); await flush(); o.here = TA.value; var l = posts().slice(-2); await reply(l[0], 200, JSON.stringify({mid: 'm1', state: 'sent'})); await reply(l[1], 409, JSON.stringify({unknown: true})); await flush();
       o.end = [TA.value, recs().length, saved().t]; return o;""")
     assert r == {"recs": ["하나", "둘"], "here": "하나\n둘\n셋", "end": ["둘\n셋", 0, "둘\n셋"]}
+
+
+@pytest.mark.parametrize("sync", [True, False])
+def test_text_typed_while_the_page_loads_follows_the_kept_one(sync):
+    """남긴 글도, 그 첨부도, 친 글도 남고 바로 저장소에 적힌다. 남긴 글이 없으면 친 글 그대로다(이슈 #20851)."""
+    r = _chat("""var o = {}, at = {attr: ' data-sync="%d"'}; await open([], Object.assign({late: '첫 글'}, at)); await flush(); o.alone = [TA.value, saved().t];
+      var s = saved(); s.f = [{id: 'd0123456789abcdef', name: 'a.png', size: 9, img: true, type: 'image/png'}]; ss['talk:draft:7'] = JSON.stringify(s);
+      await open([], Object.assign({late: '친 글'}, at)); await flush(); o.both = [TA.value, chips(), saved().t, saved().f.length]; return o;""" % sync)
+    both = "첫 글\n\n친 글"
+    assert r == {"alone": ["첫 글", "첫 글"], "both": [both, ["#d0123456789abcdef"], both, 1]}
+
+
+def test_text_typed_while_loading_stays_when_the_kept_one_had_already_gone():
+    """남긴 글이 답을 못 받은 보낸 글이었고 관제소는 받았다 — 그 글만 걷고 친 글은 둔다."""
+    for sync in (1, 0):
+        r = _chat("""var at = {attr: ' data-sync="%d"'}, o = {}; await open([], at); await flush(); type('보낸 글'); send().out();
+          await open([], Object.assign({late: '친 글'}, at)); await flush(); o.here = TA.value;
+          await reply(last(posts()), 200, JSON.stringify({mid: 'm1', state: 'sent'})); await flush(); o.end = TA.value; o.saved = saved().t; return o;""" % sync)
+        assert r == {"here": "보낸 글\n\n친 글", "end": "친 글", "saved": "친 글"}, sync
 
 
 @pytest.mark.parametrize("same, want", [(True, ["", 0]), (False, ["글", 0])])

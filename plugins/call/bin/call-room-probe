@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """call-room-probe — 통화 하나를 처음부터 끝까지 재 본다(이슈 #20871). 진짜 엔진과 진짜 앞 담당에 말을 실시간 속도로 흘리고, 말이 끝난 때부터
-대답의 첫 소리가 화면으로 나간 때까지를 물음마다 잰다. 화면과 망은 없다(그 몫은 목표에서 뺀 0.2초쯤이다).
+대답의 첫 소리가 화면으로 나간 때까지를 물음마다 잰다(늦어서 먼저 낸 「음,」도 첫 소리로 치고, 그것을 뺀 값을 따로 적는다). 맡긴 말은 말풍선이 바뀐 때(말 끝에서 몇 초)와 알아들은 뜻도 적는다. 화면과 망은 없다(그 몫은 목표에서 뺀 0.2초쯤이다).
 
-    plugins/call/bin/call-room-probe [--pause 0.9] [--model haiku] [--rounds 1] [소리.wav …]
+    plugins/call/bin/call-room-probe [--pause 0.9] [--model haiku] [--rounds 1] [--again on] [--hold 2] [소리.wav …]
 
-기록은 임시 트래커 DB 의 만든 이슈에 하고, 맡긴 말은 아무 데도 안 보낸다. 엔진의 유닛과 소켓은 도는 통화와 이름이 다르다. 앞 담당은 지금 계정의
+기록은 임시 트래커 DB 의 만든 이슈에 하고, 맡긴 말은 아무 데도 안 보낸다. 엔진과 다시 듣기의 유닛과 소켓은 도는 통화와 이름이 다르다. 앞 담당은 지금 계정의
 Claude 를 쓴다. 소리 파일을 안 주면 `call-probe` 와 같은 만든 말을 쓴다. 들은 글을 화면에 찍으니 만든 말이나 스스로 준 소리로만 쓴다.
 """
 import argparse
@@ -112,6 +112,11 @@ class Phone:
                 self.marks.put("say", item["text"])
                 self.play = max(self.play, time.monotonic()) + self.secs(base64.b64decode(item["snd"]))
                 threading.Timer(self.play - time.monotonic(), self.room.act, (self.room.cid, "heard", {"line": item["line"], "i": item["i"]})).start()
+            elif item["t"] == "hum":
+                self.marks.put("hum")
+                self.play = max(self.play, time.monotonic()) + self.secs(base64.b64decode(item["snd"]))
+            elif item["t"] == "turn" and item["s"] != "hear":
+                self.marks.put("turn", item)
             elif item["t"] == "end":
                 self.end = item
 
@@ -152,6 +157,20 @@ class Phone:
             time.sleep(0.05)
 
 
+def turned(marks, since, over):
+    """말풍선이 바뀐 때와 그 상태, 달라진 뜻을 한 줄씩."""
+    was = None
+    for at, name, item in marks.all:
+        if name != "turn" or at < since:
+            continue
+        mean = " / ".join(f"{m['was']} → {m['t'] or '뺌'}" if m.get("was") else m["t"] for m in item["mean"])
+        now = (item["line"], item["s"], item["sub"], mean, item["exact"], item["due_ms"] == -1)
+        if now != was:
+            print(f"      {at - over:6.2f}  {item['line']:>2} {item['s']}{' 다시 듣고 맡긴다' if now[5] else ''}{f' ({now[2]})' if now[2] else ''}  {mean}"
+                  + (f"  다시 들음: {item['heard']!r}" if item["exact"] and not (was and was[4]) else ""), flush=True)
+        was = now
+
+
 def flat(text):
     return re.sub(r"[\W_]", "", text)
 
@@ -164,8 +183,10 @@ def rank(v, q):
 def main():
     ap = argparse.ArgumentParser(prog="call-room-probe", description="통화 하나를 처음부터 끝까지 재 본다")
     ap.add_argument("--pause", default="0.9")
-    ap.add_argument("--model", default="haiku")
+    ap.add_argument("--model", default="sonnet")
     ap.add_argument("--rounds", type=int, default=1)
+    ap.add_argument("--again", choices=("on", "off"), default="on", help="맡기는 말 다시 듣기")
+    ap.add_argument("--hold", type=float, default=2.0, help="맡기기 전에 세는 초")
     ap.add_argument("wav", nargs="*")
     a = ap.parse_args()
     import call_engine
@@ -180,22 +201,31 @@ def main():
         # 진짜 트래커와 세션 기록에 안 닿게 import 앞에 둔다
         os.environ["WATCHDOG_TRACKER_DB"], os.environ["WATCHDOG_CLAUDE_PROJECTS"] = f"{base}/t.db", f"{base}/projects"
         iid = seed(base)
+        import call_again
         import call_brain
         import call_link
+        import call_mean
         import call_room
         plugin = _load("call_plugin", os.path.join(PLUGIN, "plugin.py"))
         plugin.sessguard.shown_rows = lambda: [{"sid": SID, "bg": SID[:8], "status": "busy", "status_at": 0, "waiting_for": ""}]
         sock = f"{base}/s"
         call_link.sock_path = lambda: sock
         argv = [f"--unit={unit}" if x.startswith("--unit=") else x for x in call_link.launch_argv()]
+        call_link.again_path = lambda: f"{base}/a"
+        argv2 = [f"--unit={unit}-again" if x.startswith("--unit=") else x for x in call_link.again_argv()]
+        exact = a.again == "on" and call_again.installed()
+        if a.again == "on" and not exact:
+            print("다시 듣기가 안 깔려 빠른 글로만 간다 — plugins/call/bin/call-install")
         marks, engine, brain = Marks(), call_link.Engine(lambda: subprocess.run(argv, check=True)), call_brain.Brain(a.model)
         tapped(engine, brain, marks)
         handed = []
-        settings = {"call.pause": a.pause, "call.voice": "F1", "call.idle": "10", "talk.hold_s": "2"}
+        settings = {"call.pause": a.pause, "call.voice": "M3", "call.idle": "10", "talk.hold_s": str(a.hold)}
         load = [os.getloadavg()[0]]
         t0 = time.monotonic()
         room = call_room.Room(iid, "", "재기", engine=engine, brain=brain, store=plugin._Store(iid, "", "재기"), watch=plugin._Watch(iid), settings=settings,
-                              hand=lambda text: handed.append(text) or {"state": "sent", "mid": "", "why": ""})
+                              hand=lambda text, lines, swap: handed.append((text, swap)) or {"state": "sent", "mid": f"m{len(handed)}", "why": ""},
+                              judge=call_mean.Judge() if exact else None, again=call_link.Again(lambda: subprocess.run(argv2, check=True)) if exact else None,
+                              title="통화 화면 만들기")
         try:
             phone = Phone(room, probe.Mic(), marks)
             while not marks.first("say", t0) and phone.end is None and time.monotonic() < t0 + 60:
@@ -205,35 +235,49 @@ def main():
                 raise SystemExit(f"실패: 첫마디가 안 나온다 {phone.end or ''}")
             print(f"부하 평균 {load[0]:.0f} · 코어 {os.cpu_count()} · 말끝 기다림 {a.pause} · {a.model} · 걸기 → 첫마디 {first - t0:.1f}초  {marks.text('say', t0)}")
             print("말 끝 → 묻기 → 첫 글 → 소리 됨 → 말 차례 끝 → 첫 소리 나감")
-            late, wrong, mute = [], [], 0
+            late, hums, wrong, mute, last = [], 0, [], 0, (t0, t0)
             for name, wav in clips:
                 phone.rest()
+                while room.desk.waits() and phone.end is None:      # 앞의 맡기기를 끝까지 본다
+                    time.sleep(0.1)
+                turned(marks, *last)
                 begin = time.monotonic()
                 over, t = phone.speak(wav)
+                last = begin, over
                 said = marks.text("end", begin)
                 if t is None:
                     mute += 1
                     print(f"  {name[:24]:26} 대답 없음  {said!r}  온 것: {' '.join(n for at, n, _x in marks.all if at >= begin) or '없음'}", flush=True)
                 else:
-                    late.append(t - over)
+                    hum = marks.first("hum", over)
+                    hum = hum if hum and hum < t else None
+                    hums += hum is not None
+                    late.append((min(t, hum or t) - over, t - over))
                     w = marks.last("word", over, t)
                     steps = [marks.last("ask", over, t), w, marks.first("sound", w or over), marks.first("end", over), t]
-                    print(f"  {name[:24]:26}", " → ".join(f"{x - over:5.2f}" if x else "  –  " for x in steps), f" {marks.text('say', over)[:40]!r}", flush=True)
+                    print(f"  {name[:24]:26}", " → ".join(f"{x - over:5.2f}" if x else "  –  " for x in steps), f" {marks.text('say', over)[:40]!r}" + (f"  음 {hum - over:.2f}" if hum else ""), flush=True)
                 if not a.wav and flat(said) != flat(name):
                     wrong.append((name, said))
                 load.append(os.getloadavg()[0])
             phone.rest(3.0)
+            until = time.monotonic() + 60                           # 맡긴 뒤 60초까지는 뜻이 달라지면 바꿔 맡긴다
+            while time.monotonic() < until and phone.end is None and (room.desk.waits() or room.desk.later or any(t.ear in ("wait", "judge") for t in room.turns)):
+                time.sleep(0.1)
+            turned(marks, *last)
+            for text, swap in handed:
+                print(f"  맡긴 글{' (앞 글 대신)' if swap else ''}: {text!r}")
             room.act(room.cid, "end", {})
             for name, said in wrong:
                 print(f"  다르게 들음: {name!r} → {said!r}")
             if not late:
                 raise SystemExit("실패: 대답이 하나도 없다")
+            said, late = [b for _a, b in late], [a for a, _b in late]
             mid, p90 = rank(late, 50), rank(late, 90)
             print(f"== 말 끝 → 첫 소리: 가운데 {mid:.2f} · 90% {p90:.2f} · 가장 늦은 것 {max(late):.2f}초 ({len(late)}건, 대답 없음 {mute}건, 목표 {GOAL[0]}·{GOAL[1]}초 {'안' if mid <= GOAL[0] and p90 <= GOAL[1] else '넘음'})"
-                  f" · 다르게 들음 {len(wrong)}건 · 맡긴 말 {len(handed)}건 · 부하 {min(load):.0f}~{max(load):.0f}")
+                  f" · 「음,」을 뺀 대답만 {rank(said, 50):.2f}·{rank(said, 90):.2f}초(「음,」 {hums}번) · 다르게 들음 {len(wrong)}건 · 맡긴 말 {len(handed)}건 · 부하 {min(load):.0f}~{max(load):.0f}")
         finally:
             brain.close()
-            subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
+            subprocess.run(["systemctl", "--user", "stop", unit, f"{unit}-again"], capture_output=True)
 
 
 if __name__ == "__main__":

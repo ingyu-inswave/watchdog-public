@@ -38,6 +38,7 @@ NUMBER_KEYS = {"launch.ctx_max", "launch.spawn_ctx_max", "launch.spawn_cap", "la
                "todos.fold_days",                    # 할 일 접는 날수(이슈 #20787)
                "share.recent", "share.often",        # 공유 화면의 줄 수(이슈 #20652)
                "customer.run_min", "customer.rows", "customer.mail_days", "customer.reply_days",      # 고객 기록(이슈 #20796)
+               "talk.pair_short",                    # 답으로 보지 않을 짧은 글(이슈 #20883)
                "talk.sync_mb",                       # 미리 올리는 첨부의 크기(이슈 #20783)
                "secretary.swap_idle",                # 조수 낮 교체 조용한 시간(이슈 #20568 판 2)
                "cal.lead_min", "premeet.lead_min", "premeet.mail_days"}      # 일정 알림과 지난번 이야기(이슈 #20789, google 플러그인)

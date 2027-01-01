@@ -148,13 +148,55 @@
     if (l0req) return l0req;
     l0req = fetch(WDB + '/search/layer0', {cache: 'no-store', credentials: 'same-origin'})
       .then(function(r){ return r.ok ? r.json() : null; })
-      .then(function(j){ L0 = j; l0failed = !j; live.forEach(function(sw){ sw.l0arrived(); }); })
+      .then(function(j){ L0 = j; l0failed = !j; settle(); live.forEach(function(sw){ sw.l0arrived(); }); ownKey(); })
       .catch(function(){ l0failed = true; live.forEach(function(sw){ sw.l0arrived(); }); });
     return l0req;
   }
 
   /* 못 받은 목록을 다시 받는다(이슈 #20506) — 받는 동안은 「받는 중」 줄이 서고, 끝나면 `l0arrived` 가 다시 그린다 */
   function reloadL0(){ if (L0 || !l0failed) return; l0req = null; l0failed = false; loadL0(); }
+
+  /* ── 붙을 PC(이슈 #20898) — `places` 가 있을 때만 일한다 ── */
+  function inApp(){ return !!(window.wdTermOpen && window.wdTermOpen.app()); }
+  /* `lock` 이 null 로 온 줄(`ask`)은 이 브라우저의 열쇠를 봐야 안다. 못 보면(열쇠를 둘 수 없는 브라우저) 허락 전이다. 지난번에 본 답(`own`)을 새 답이 올 때까지 쓴다 */
+  var own = null;
+  function settle(){ ((L0 && L0.places) || []).forEach(function(p){ if (p.lock === null) p.ask = true; if (p.ask) p.lock = own === false; }); }
+  function face(){ return JSON.stringify([L0.places, L0.recent], function(k, v){ return k === 'ask' ? undefined : v; }); }
+  function repaint(was){ if (face() !== was) live.forEach(function(sw){ sw.renew(); }); }
+  function ownKey(){
+    if (!window.wdTermOpen || !((L0 && L0.places) || []).some(function(p){ return p.ask; })) return;
+    function set(ok){ var was = face(); own = ok; settle(); repaint(was); }
+    window.wdTermOpen.mine().then(set, function(){ set(false); });
+  }
+  /* 창을 열 때마다 다시 받는다 — 터미널은 딴 창으로 떠 이 쪽이 그대로 남는다. 그사이 연 것, 산 셸, 허락이 묵은 채 서지 않게 */
+  function freshPcs(){
+    if (!L0 || !L0.places) return;
+    fetch(WDB + '/search/pcs', {cache: 'no-store', credentials: 'same-origin'}).then(function(r){ return r.ok ? r.json() : null; }).then(function(j){
+      if (!j || j.places_unknown) return;                 /* 못 읽었다 — 들고 있던 것이 낫다 */
+      var was = face();
+      L0.places = j.places;                               /* 그사이 꺼졌으면 없다 */
+      L0.recent = j.recent || (L0.recent || []).filter(function(r){ return r.kind !== 'pc'; });
+      settle(); repaint(was); ownKey();
+    }).catch(function(){});
+  }
+  function pcOf(key){ return ((L0 && L0.places) || []).filter(function(p){ return 'pc:' + p.name === key; })[0]; }
+  /* 빈 「동작」의 맨 위에 설 PC(판단 7) — 이 브라우저가 마지막으로 연 것이고 그 뒤로 다른 화면을 안 열었을 때만(`web/termopen.js` 의 기록). 창을 열 때 한 번
+     정하고 열려 있는 동안 바꾸지 않는다: 늦게 온 답이 첫 줄을 바꾸면 Enter 가 딴 것을 연다. 그래서 지금 자료에 없는 PC 는 세우지 않는다 */
+  function topPc(){
+    var T = window.wdTermOpen, r = L0 && L0.places && T ? T.last() : null, p = r && pcOf('pc:' + r.n);
+    return p ? {key: 'pc:' + p.name, at: r.at / 1000, place: p} : false;
+  }
+  /* 「최근 연 것」의 줄 — 붙을 PC 는 지금 형편으로 고쳐 세운다 */
+  function recRow(r){
+    var p = pcOf(String(r.key || '')) || r.place, row = p ? S.pcRow(p, inApp()) : {kind: r.kind, key: r.key, title: r.title, href: r.href};
+    row.when = r.at; row._recent = true;
+    return row;
+  }
+  /* 연 PC 를 이 쪽의 「최근 연 것」 맨 앞에도 둔다 — 이 쪽은 안 떠났다. 남아 있던 찾을 말은 비운다: 안 비우면 다음 Ctrl+K 가 그 말로 열려 Enter 가 딴 것을 연다 */
+  function pcOpened(row){
+    ss('sw.last', {q: '', tab: (ss('sw.last') || {}).tab});
+    if (L0) L0.recent = [{key: row.key, kind: row.kind, title: row.title, href: row.href, at: Date.now() / 1000}].concat((L0.recent || []).filter(function(x){ return x.key !== row.key; }));
+  }
 
   /* ── 연 것 기록(계획 결정 8) — 열기 직전 sendBeacon(FormData, 토큰 칸 — decide.js 의 꼴) ── */
   function beacon(row, q, rank, sid, act){
@@ -177,7 +219,7 @@
     this.st = {q: '', tab: 'all', inc: false, prev: true, filters: false, filt: so.filt, over: {}, bo: boFrom(so.bo), path: savedPath(), sel: 0, moved: false, noAlt: false,
                hi: -1, draft: ''};
     this.flat = []; this.gen = 0; this.cid = 'w' + Math.random().toString(36).slice(2, 10); this.sid = '';
-    this.v = null; this.acts = [];
+    this.v = null; this.acts = []; this.top = null;
     live.push(this);
     this.build();
   }
@@ -412,7 +454,22 @@
     var b = this.st.bo;
     return (tab || this.effTab()) !== 'act' && !!(b.c || b.w || b.re);
   };
-  P.l0arrived = function(){ if (this.isLive()) this.rebuild(); };
+  P.l0arrived = function(){
+    if (!this.isLive()) return;
+    if (this.top === null) this.top = L0 && !this.st.moved ? topPc() : false;      /* 자료보다 먼저 연 창 — 아직 고른 줄이 없었으니(판정 F-3) 지금 정한다 */
+    this.rebuild();
+  };
+  /* 붙을 PC 의 새 소식 — 고정한 행과 펼친 묶음을 두고 줄만 고친다. 고른 줄도 그대로다 */
+  P.renew = function(){
+    if (!this.isLive()) return;
+    var o = this.v;
+    this.view();
+    if (o){ this.v.pin = o.pin; this.v.open = o.open; }
+    var seen = this.seen, was = seen && seen.keep;
+    if (seen) seen.keep = true;
+    this.render();
+    if (seen && this.st.q.trim()) seen.keep = was;          /* 친 말의 결과는 아직 오는 중일 수 있다 — 그것이 오면 첫 줄을 고르는 것은 그대로다 */
+  };
   P.isLive = function(){ return this.mode === 'page' || (layer && !layer.hidden && cur === this); };
 
   /* 새 질의 — 앞 요청을 끊고 새 gen 으로 0층부터 그린 뒤 흘려보내기를 받는다 */
@@ -702,6 +759,7 @@
     var repo = repoOf(key) || (r.places && r.places.length ? 'edge' : '');
     if (repo) bits.push(repo);
     if (r._rq || r._goall || r._gotab) return '';
+    if (r._pc) return esc(r.loc);
     if (r.src === 'customers') return esc(r.loc || '').replace(/안 끝났다 \d+/, '<b class="sw-need">$&</b>').replace(/끝났는지 모름 \d+/, '<b>$&</b>');
     if (r.src) return esc(r.loc || '');                     /* 화면 목록 행 — 보조 글이 화면 이름으로 시작한다(#20485 판단 33) */
     if (r._act) return esc(bits.concat(r.tail ? [r.tail] : []).join(' · '));   /* 「이 행」·「이 화면」 동작의 키 글자(옛 팔레트 오른쪽 kbd) */
@@ -846,6 +904,8 @@
       var groups = [['이 행', this.acts.filter(function(a){ return a._grp === '이 행'; })],
                     ['이 화면', this.acts.filter(function(a){ return a._grp === '이 화면'; })],
                     ['화면', screenRows(true)]];
+      /* 방금 연 PC(`topPc`) — Ctrl+K, Enter 로 하던 셸에 돌아간다 */
+      if (this.top){ h += '<div class="sw-grp" role="presentation">최근 연 것</div>'; add(recRow(this.top)); }
       groups.forEach(function(g){
         if (!g[1].length) return;
         h += '<div class="sw-grp" role="presentation">' + esc(g[0]) + '</div>';
@@ -868,12 +928,12 @@
         ' <button class="sw-btn" type="button" data-act="path-clear" data-keep-label="next">' + nextIc('path-clear') + '경로 풀고 보기</button></p>';
       else {
         h += '<div class="sw-grp" role="presentation">최근 연 것 — 경로 안</div>';
-        inScope.forEach(function(r){ add({kind: r.kind, key: r.key, title: r.title, href: r.href, when: r.at, _recent: true}); });
+        inScope.forEach(function(r){ add(recRow(r)); });
       }
     }
     if (rec.length){
       h += '<div class="sw-grp" role="presentation">최근 연 것</div>';
-      rec.forEach(function(r){ add({kind: r.kind, key: r.key, title: r.title, href: r.href, when: r.at, _recent: true}); });
+      rec.forEach(function(r){ add(recRow(r)); });
     }
     if (qs.length){
       h += '<div class="sw-grp" role="presentation">최근 찾은 말</div>';
@@ -1106,6 +1166,7 @@
          그대로다(화면 글 띠는 동기라 첫 그림부터 높이가 정해진다. 목록 이슈 띠는 답이 올 때까지 기다리는 한 줄이다) */
       var nj = 0;
       if (tab === 'all'){
+        while (nj < lay.top.length && S.pcExact(lay.top[nj], q)) add(lay.top[nj++], 'top');      /* 이름이 꼭 맞는 PC 가 바로 가기보다 위다(`topKey`) */
         while (nj < lay.top.length && lay.top[nj].kind === 'jump') add(lay.top[nj++], 'top');
         html += this.topBand(flat, pfN); i = flat.length;
       }
@@ -1465,13 +1526,14 @@
       /* 자리 줄(#1722 9절) — 대표 자리 이름과 커밋 8자(미커밋은 「작업 트리」) */
       var p0 = ps[0], pl = r.kind === 'file' ? null : (p0.line == null ? r.line : p0.line);
       where = S.placeWhere(p0, r.kind === 'file' ? r.loc || '' : r.tail || '', pl);
-    } else if (r.loc && (r.kind === 'file' || S.classOf(r.kind) === 'name' || r.kind === 'code'))
+    } else if (r._pc) where = [r._pc.label, r._pc.state].filter(Boolean).join(' · ') || r._pc.name;
+    else if (r.loc && (r.kind === 'file' || S.classOf(r.kind) === 'name' || r.kind === 'code'))
       where = (repo ? repo + ' · ' : '') + (r.kind === 'code' ? r.tail || '' : r.loc) + (r.line ? ':' + r.line : '');
     var h = '<h4>' + esc(r.title) + '</h4>' + (where ? '<p class="sw-meta sw-path">' + esc(where).replace(/\//g, '/<wbr>') + (r.when ? ' · ' + esc(S.timeLabel(r.when)) : '') + '</p>' : '');
     if (r.stale) h += '<p class="sw-meta sw-stale">' + icon('warning_amber') + '옛 색인(' + esc(String(r.ref || '').slice(0, 8)) + ')의 줄이다. Enter 는 그 기준의 줄을 연다</p>';
     h += '<p class="sw-meta sw-dest">' + (forSheet ? '「열기」를 누르면 ' : '<kbd>Enter</kbd> ') + '<b>' + esc(S.say(d)) + '</b>' + (d.newtab || d.dl || d.run || !d.href ? '' : ' — 지금 화면을 떠난다' +
          (S.classOf(r.kind) === 'doc' ? '. 문서 맨 위 줄에서 이 화면으로 돌아온다' : '')) + '</p>';
-    h += '<div class="sw-acts"><button class="sw-btn sw-primary" type="button" data-act="open">' + (d.run ? '누르기' : d.inplace ? '하기' : '열기') + (forSheet ? '' : '<kbd>Enter</kbd>') + '</button>' +
+    h += '<div class="sw-acts"><button class="sw-btn sw-primary" type="button" data-act="open">' + (r._pc ? '열기' : d.run ? '누르기' : d.inplace ? '하기' : '열기') + (forSheet ? '' : '<kbd>Enter</kbd>') + '</button>' +
       (d.newtab || d.run || !d.href ? '' : '<button class="sw-btn" type="button" data-act="newtab">새 탭' + (forSheet ? '' : '<kbd>Shift+Enter</kbd>') + '</button>') +
       (d.path ? '<button class="sw-btn" type="button" data-act="copy">' + esc(d.copy || '경로 복사') + (forSheet ? '' : '<kbd>Alt+Enter</kbd>') + '</button>' : '') +
       (d.alt && !d.alt.talk ? '<button class="sw-btn" type="button" data-act="alt">' + esc(d.alt.label) + '</button>' : '') +
@@ -1489,7 +1551,7 @@
     if (!target && this.pvKey === id && this.pvGen === this.gen) return;
     if (!target){ this.pvKey = id; this.pvGen = this.gen; }
     box.innerHTML = this.headHTML(r, forSheet) + '<div class="sw-pvbody"></div>';
-    if (!r || !r.key || r._rq || r._more || r._act || r._run || r._goall || r._gotab || r._skip || isPf(r)) return;
+    if (!r || !r.key || r._rq || r._more || r._act || r._run || r._goall || r._gotab || r._pc || r._skip || isPf(r)) return;
     if (this.pvctl) this.pvctl.abort();
     var ctl = this.pvctl = new AbortController();
     var pq = {key: r.key || '', kind: r.kind || '', href: r.href || '', line: r.line || '', q: this.st.q.trim()};
@@ -1609,9 +1671,18 @@
       return;
     }
     if (r._run){ this.close(false, function(){ r._run(); }); return; }
+    if (r._pc){
+      beacon(r, q, st.sel, this.sid, 'open');
+      pcOpened(r);
+      var pc = r._pc, win = pc.kind === 'windows', run = function(){ window.wdTermOpen(pc.name, pc.kind, me.root.querySelector('.sw-main'), pc.rdp); };
+      /* 윈도우 줄은 창을 안 닫는다 — 링크가 열렸는지 모르니 안내와 「주소 복사」가 그 아래에 남는다(판단 29) */
+      if (win) run(); else this.close(true, run);
+      return;
+    }
     var href = how === 'alt' && d.alt ? d.alt.href : d.href;
     if (!href) return;
     beacon(r, q, st.sel, this.sid, how === 'newtab' || d.newtab ? 'newtab' : 'open');
+    if (window.wdTermOpen) window.wdTermOpen.moved(app(href));
     if (how === 'newtab' || d.newtab){ window.open(app(href), '_blank', 'noopener'); return; }
     this.close(false, this.going(href));
   };
@@ -1882,12 +1953,16 @@
       st.via = opt.via;
     }
     sw.inp.value = st.q;
+    if (opening) sw.top = L0 ? topPc() : l0failed ? false : null;
     /* 화면 안 색인을 조각 나눠 미리 짓는다(판단 46) — 닫혀 있는 동안 바뀐 화면(편 접이·고른 탭)을 놓치지 않게 열 때마다 */
     if (opening && window._inf) window._inf.prime();
     sw.kick(false, true);
     sw.inp.focus(); sw.inp.select();
+    if (opening) freshPcs();
     loadL0();
   }
+  /* 원격 데스크톱 안내는 창과 함께 걷는다 — 숨은 채 남으면 그 쪽의 30초 새로 고침을 붙든다(`data-fresh-hold`) */
+  function noteOff(){ var n = cur.root.querySelector('.to-note'); if (n) n.parentNode.removeChild(n); }
   /* `then` 은 닫은 뒤 할 일(고른 결과로 가기·화면 동작 누르기)이다. 폰은 연 때 쌓은 칸을 걷는 뒤로 가기가 늦게 끝나므로 그 popstate 뒤에
      한다 — 기다리지 않고 가면 폰 단계 껍데기(web/stage.js `coveredBack`)가 새 단계에 덮인 화면의 그 되감기를 사람의 뒤로로 읽어 방금 연
      화면을 걷는다(이슈 #20485). popstate 안에서 바로 하지 않고 다음 틱에 하는 까닭은 web/fab.js 의 `after` 와 같다(굴림 되살리기). 칸이
@@ -1897,6 +1972,7 @@
     if (!isOpen()){ if (then) then(); return; }
     layer.hidden = true;
     document.documentElement.classList.remove('sw-open');
+    if (cur.root) noteOff();
     closeSheet();
     clearInterval(cur.timer);
     if (cur.ctl) cur.ctl.abort();
@@ -1934,6 +2010,7 @@
     st.bo = boFrom(s.bo || {}); st.path = s.path || ''; st.filt = s.filt || {}; st.over = s.over || {}; st.via = s.via || null; st.inc = !!s.inc;
     st.filters = false; st.moved = false; st.noAlt = false; st.hi = -1; st.pick = s.pick || null;
     sw.inp.value = st.q; sw.pathIn.value = st.path;
+    sw.top = L0 ? topPc() : null;
     sw.sid = Math.random().toString(36).slice(2, 12);
     if (window._inf) window._inf.prime();
     sw.kick(false, true);
@@ -2047,7 +2124,9 @@
       if (isOpen() && cur.st.via === j.id && cur.effTab() === j.tab){ cur.setInc(!cur.st.inc); return; }
       open(j.tab, {via: j.id, only: j.only || null});
     },
-    tab: function(){ return isOpen() ? cur.effTab() : null; }
+    tab: function(){ return isOpen() ? cur.effTab() : null; },
+    /* 다른 자리(현황 PC 탭, web/termopen.js)에서 연 PC 도 「최근 연 것」에 남긴다 */
+    opened: function(name, kind){ var row = S.pcRow(pcOf('pc:' + name) || {name: name, kind: kind}, inApp()); beacon(row, '', '', '', 'open'); pcOpened(row); }
   };
   /* 종류 바로 열기 키(이슈 #1449) — 캡처 단계에서 받는다(입력 칸 안에서도 산다, palette.js 의 Ctrl+K 와 같은 자리) */
   document.addEventListener('keydown', function(e){

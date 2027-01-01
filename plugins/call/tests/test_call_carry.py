@@ -40,7 +40,7 @@ class Store(plugin._Store):
             if swept:
                 calllog.sweep(mem)
             calllog.carry(mem, self.iid, "probe")
-            out.append([(r["who"], r["text"], r["hand"], r["mid"]) for r in mem.execute("SELECT * FROM issue_call_line ORDER BY id")])
+            out.append([(r["who"], r["text"], r["hand"], r["mid"], r["way"]) for r in mem.execute("SELECT * FROM issue_call_line ORDER BY id")])
             mem.close()
 
     def add(self, *a, **k):
@@ -54,7 +54,7 @@ class Store(plugin._Store):
 
     def ever(self, text):
         """그 글이 든 줄이 어느 순간에든 다음 글에 실릴 수 있었나."""
-        return any(mid == "probe" and text in t for rows in self.now_ for _w, t, _h, mid in rows)
+        return any(mid == "probe" and text in t for rows in self.now_ for _w, t, _h, mid, _way in rows)
 
 
 class Real(test_call_room.Call):
@@ -63,7 +63,7 @@ class Real(test_call_room.Call):
         self.w = test_callhand.World(conn, monkeypatch)
         self.conn, self.store = conn, Store(conn, self.w.iid)
         self.store.open()
-        self.r.store, self.r.hand = self.store, lambda text: callhand.send(self.w.iid, text)
+        self.r.store, self.r.hand = self.store, lambda text, lines, swap: callhand.send(self.w.iid, text, lines=lines, swap=swap)
 
     @property
     def posts(self):
@@ -94,40 +94,44 @@ def real(conn, monkeypatch):
 def first(c):
     """맡길 말 하나를 되짚고 취소 시간을 센다."""
     c.hear(A)
-    c.talk("네, 전할게요.", "시험을 돌려 달라고 할게요.", hand=True)
+    c.talk("네, 할게요.", "시험을 돌려 달라고 할게요.", hand=True)
 
 
 # ── 거둔 말, 맡긴 말 ──
 @pytest.mark.parametrize("how", ["말", "단추"])
 @pytest.mark.parametrize("wait", [5.5, 2.5], ids=["말하는 동안 미뤄졌다", "되짚는 동안 때가 됐다"])
 def test_cancelled_words_never_reach_the_session(real, how, wait):
+    """처리 규칙 2 — 뒤의 말이 앞말을 이어받았으니 거두면 둘 다 안 간다."""
     c = real()
     first(c)
     c.pass_(wait)
     c.say_over(B)
     c.pass_(1)
-    c.talk("네, 전할게요.", BACK, hand=True)
+    c.talk("네, 할게요.", BACK, hand=True, mean=[A, B])
     c.pass_(4)
     if how == "말":
         c.hear("취소해")
     else:
-        assert c.act("drop", line=c.out("hand")[-1]["line"])["ok"]
+        assert c.act("drop", line=c.p.line.no)["ok"]
     c.pass_(12)
-    assert len(c.posts) == 1 and A in c.posts[0] and "배포해" not in c.posts[0]       # 되짚은 말도 취소보다 먼저 가면 시킨 것처럼 읽힌다
-    assert (B, "dropped") in c.lines() and not c.store.ever(B)
-    assert B not in c.write()
+    assert not c.posts and c.lines()[:2] == [(A, "dropped"), (B, "dropped")]
+    assert not c.store.ever(A) and not c.store.ever(B)
+    body = c.write()
+    assert A not in body and B not in body and "취소해" not in body
 
 
 def test_words_that_are_not_cancelled_reach_it_exactly_once(real):
+    """처리 규칙 2 — 합친 뜻 하나만 가고, 들린 말은 두 차례의 것이 다 실린다."""
     c = real()
     first(c)
     c.pass_(5.5)
     c.say_over(B)
     c.pass_(1)
-    c.talk("네, 전할게요.", BACK, hand=True)
+    c.talk("네, 할게요.", BACK, hand=True, mean=["시험을 돌린다", "운영에 배포한다"])
     c.pass_(14)
     c.write()
-    assert [p.count(B) for p in c.posts] == [0, 1, 0] and [p.count(BACK) for p in c.posts] == [0, 1, 0]
+    assert [p.count(f"{A} {B}") for p in c.posts] == [1, 0] and [p.count(BACK) for p in c.posts] == [1, 0]
+    assert "시험을 돌린다\n운영에 배포한다" in c.posts[0] and [p.count(A) for p in c.posts] == [1, 0]
     assert c.posts[0].count("시험을 돌려 달라고 할게요.") == 1            # 되짚은 말은 제 글과 함께 간다
     assert not c.store.ever(B)
 
@@ -137,8 +141,8 @@ def test_a_typed_text_does_not_take_words_still_being_decided(real, cancel):
     c = real()
     c.hear(B)
     assert B not in c.write("글로 친 글 하나")
-    c.talk("네, 전할게요.", done=False)
-    assert "전할게요" not in c.write("글로 친 글 둘")
+    c.talk("네, 할게요.", done=False)
+    assert "할게요" not in c.write("글로 친 글 둘")
     c.talk(hand=True)
     c.pass_(3)
     assert B not in c.write("글로 친 글 셋")
@@ -167,7 +171,7 @@ def _lost(c):
 def _cut(c):
     """되짚는 말을 끊었다. 넘기는 말이었는지는 표시가 와야 안다."""
     c.hear(B)
-    c.talk("네, 전할게요.", done=False)
+    c.talk("네, 할게요.", done=False)
     c.ev("voice", on=True)
     c.ev("part", text="취소")
     assert c.r.tail is not None
@@ -191,10 +195,10 @@ def test_the_words_before_that_one_ride_in_the_head(real):
     c.talk("둘째 안까지 했어요.")
     c.pass_(5)
     c.hear("그걸로 해 줘")
-    c.talk("네, 둘째 안으로 전할게요.", hand=True)
+    c.talk("네, 둘째 안으로 할게요.", hand=True)
     c.pass_(12)
     (body,) = c.posts
-    assert f"사람: {Q}\n통화 담당: 둘째 안까지 했어요.\n통화 담당: 네, 둘째 안으로 전할게요.\n\n그걸로 해 줘" in body
+    assert f"사람: {Q}\n통화 담당: 둘째 안까지 했어요.\n통화 담당: 네, 둘째 안으로 할게요.\n\n그걸로 해 줘" in body
 
 
 # ── 맡길 말이 아니었던 말은 길마다 풀려 다음 글에 한 번 실린다 ──
@@ -273,9 +277,12 @@ def _vanished(c):
     c.pass_(200)
 
 
-@pytest.mark.parametrize("way", [_done, _mark_no, _mark_never, _failed, _failed_midway, _stop_silent, _stop_speaking, _engine_lost, _hung_up,
-                                 _hung_up_speaking, _hung_up_talking, _taken, _left, _vanished], ids=lambda f: f.__name__.strip("_"))
-def test_words_that_were_not_a_request_are_carried_once_later(real, way):
+# 화면이 「안 맡겼다」고 한 말(뒤의 말로 이어졌다, 알아듣다 통화가 끝났다)은 뒤늦게 실리지 않는다
+@pytest.mark.parametrize("way, gone", [(_done, 0), (_mark_no, 0), (_mark_never, 1), (_failed, 0), (_failed_midway, 0), (_stop_silent, 0), (_stop_speaking, 0),
+                                       (_engine_lost, 0), (_hung_up, 1), (_hung_up_speaking, 1), (_hung_up_talking, 0), (_taken, 0), (_left, 1), (_vanished, 0)],
+                         ids=lambda f: f.__name__.strip("_") if callable(f) else "")
+def test_words_that_were_not_a_request_are_carried_once_later(real, way, gone):
+    """「정하는 중」으로 남는 말이 없다. 통화가 답한 말은 다음 글에 한 번 실린다."""
     c = real()
     c.hear(Q)
     assert c.lines() == [(Q, "undecided")]
@@ -283,13 +290,14 @@ def test_words_that_were_not_a_request_are_carried_once_later(real, way):
     if way is not _done:
         c.act("end")
     c.pass_(1)
-    assert {h for _t, h in c.lines() + c.lines("call")} == {""}
+    assert dict(c.lines())[Q] == ("dropped" if gone else "") and {h for _t, h in c.lines() + c.lines("call")} <= {"", "dropped"}
     bodies = [c.write("하나"), c.write("둘")]
-    for text, _h in c.lines() + c.lines("call"):
-        assert [b.count(f": {text}\n") for b in bodies] == [1, 0], text
+    for text, h in c.lines() + c.lines("call"):
+        assert [b.count(f": {text}\n") for b in bodies] == [0 if h else 1, 0], text
 
 
-def test_words_waiting_behind_an_answer_are_carried_after_hanging_up(real):
+def test_words_waiting_behind_an_answer_end_with_the_call(real):
+    """처리 규칙 9 — 끊을 때 아직 알아듣던 말은 안 맡겼다고 섰으니 실리지 않는다."""
     c = real(**{"call.barge": "tap"})
     c.hear(Q)
     c.talk("시험 중이에요.")
@@ -297,7 +305,7 @@ def test_words_waiting_behind_an_answer_are_carried_after_hanging_up(real):
     assert c.lines() == [(Q, ""), ("몇 개 남았어", "undecided")]
     c.act("end")
     body = c.write()
-    assert body.count(Q) == body.count("몇 개 남았어") == 1
+    assert body.count(Q) == 1 and "몇 개 남았어" not in body and c.bubbles() == ["answer", "over"]
 
 
 def test_a_request_waiting_at_hangup_still_goes_with_its_words(real):
@@ -321,7 +329,7 @@ def test_a_crash_at_any_moment_neither_loses_nor_ships_words_wrongly(real):
     first(c)
     c.pass_(5.5)
     c.say_over(B)
-    c.talk("네, 전할게요.", BACK, hand=True)
+    c.talk("네, 할게요.", BACK, hand=True)
     c.pass_(3)
     c.hear("취소해")
     c.pass_(12)
@@ -330,7 +338,7 @@ def test_a_crash_at_any_moment_neither_loses_nor_ships_words_wrongly(real):
     assert len(c.store.dead) > 12
     for rows in c.store.dead:
         assert not [r for r in rows if r[2] in ("undecided", "hold")]
-        assert not [r for r in rows if not r[3] and r[2] != "dropped"]
+        assert not [r for r in rows if not r[3] and r[2] != "dropped" and r[4] not in ("over", "cancel")]
         assert not [r for r in rows if r[2] == "dropped" and r[3]]
     assert any(B in r[1] and r[2] == "dropped" for r in c.store.dead[-1])
 
@@ -341,7 +349,7 @@ def test_a_locked_record_does_not_bring_cancelled_words_back(real, held):
     c = real()
     c.hear(B)
     if held:
-        c.talk("네, 전할게요.", hand=True)
+        c.talk("네, 할게요.", hand=True)
         c.pass_(3)
     real_set, lost = c.store.set, []
 

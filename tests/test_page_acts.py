@@ -56,13 +56,15 @@ def test_fab_rare_buttons_follow_the_cells_in_their_own_box():
     m = re.search(r'<div class="fabsec fabany".*?<div class="fabcells">(.*?)</div><div class="fabrare">(.*?)</div></div>', h, re.S)
     assert m
     cells, rare = m.groups()
-    for hook in ("data-wd-new", "data-newtalk", "data-ss-open", "data-swopen", "data-app-rec"):
+    for hook in ("data-wd-new", "data-newtalk", "data-ss-open", "data-swopen", "data-app-rec", "data-app-photo"):
         assert hook in cells and hook not in rare, hook
     assert rare.index('class="fabact fabtop"') < rare.index("data-app-consoles") < rare.index("data-app-settings")
     assert re.search(r'data-app-consoles hidden aria-label="관제소 바꾸기">.*?<span class="fabn">관제소<span class="fabpc"> 바꾸기</span></span>', rare, re.S)
     assert ".fabsec,.fabcells,.fabrare{display:contents}" in ui.SHELL_CSS
     phone = "".join(_blocks(ui.CSS, PHONE_TOUCH))
     assert _decls(phone, ".fabany>.fabcells")["flex-flow"] == "row-reverse wrap-reverse"
+    # 「사진 찍기」는 「폰 녹음」 바로 다음이다(이슈 #20792) — 같은 order 라 DOM 차례를 따른다. order 가 없으면 맨 앞(오른쪽 아래)에 선다
+    assert _decls(phone, ".fabany [data-app-photo]")["order"] == _decls(phone, ".fabany [data-app-rec]")["order"]
 
 
 def test_issue_view_cells_drop_only_when_the_bottom_issue_cell_carries_views(monkeypatch):
@@ -197,8 +199,9 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
     fab = _fab(html)
     any_ = _sec(fab, "fabany")
     assert any_[:2] == ("어디서나", "어디서나")
-    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "폰 녹음"]
+    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "폰 녹음", "사진 찍기"]
     assert 'data-app-rec hidden>' in any_[2]                            # 앱이 녹음을 쓸 때만 서는 칸(판 4) — 처음엔 감춰 둔다
+    assert 'data-app-photo hidden>' in any_[2]                          # 앱이 카메라를 쓸 때만 서는 칸(이슈 #20792) — 처음엔 감춰 둔다
     rare = fab[fab.index('<div class="fabrare">'):]                       # 드문 셋은 칸 뒤 작은 단추(이슈 #20679)
     assert 'data-app-settings hidden>' in rare                           # 앱 안에서만 서는 칸(이슈 #20594) — 처음엔 감춰 둔다
     assert 'data-app-consoles hidden' in rare                            # 이은 관제소가 둘 이상일 때만 서는 칸(판 2) — 처음엔 감춰 둔다
@@ -230,7 +233,7 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
 def test_unfolded_console_gets_search_cell(monkeypatch):
     monkeypatch.setattr(ui, "folded", lambda: False)
     cells = _sec(_fab(ui.page("t", "")), "fabany")[2]
-    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "통합 검색", "폰 녹음"]
+    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "통합 검색", "폰 녹음", "사진 찍기"]
     assert f'<a class="fabact fabsrch" href="/search" data-swopen>{ui.icon("search")}' in cells
     monkeypatch.setattr(ui, "folded", lambda: True)
     assert "fabsrch" not in ui.page("t", "")

@@ -15,13 +15,19 @@
     loading: '회차 받는 중', outside: '회차 밖', noRound: '이 글이 어느 회차인지 못 찾았다',
     tooLong: '이 글이 있는 앞부분이 길어 흐름에 다 못 실었다 — 목록에서 글을 읽는다',
     failPress: '내 글 목록을 못 받았다 — 다시 누른다',
-    noAnswer: '이 답이 있는 앞부분은 흐름에 안 실렸다 — 정보 면의 결정에서 본다'
+    noAnswer: '이 답이 있는 앞부분은 흐름에 안 실렸다 — 정보 면의 결정에서 본다',
+    answering: '답을 받는 중', failAnswer: '답을 못 받았다', sameAnswer: '위 글과 같은 답'
   };
+  /* 답의 상태(이슈 #20883) → [아이콘, 색, 낱말] — 흐름 끝 카드의 `talkpair_view.WORDS` 와 같다(그물 tests/test_talkmine_js.py) */
+  var ST = {wait: ['hourglass_top', '', '답 기다리는 중'], hold: ['hourglass_top', '', '일을 이어 가는 중'], ans: ['check_circle', 'ok', '답함'],
+            short: ['chat_bubble_outline', '', '짧은 답'], maybe: ['fact_check', 'warn', '답일 수 있는 글'], none: ['warning_amber', 'warn', '답 없이 멈춤']};
   /* 주소 조각 도착(이슈 #20161) — 바깥에서 온 링크가 내 글은 `#m-<mid>`(결정 카드에 쓴 글은 `#m-dec-<결정 id>`, 이슈 #20260), 보기만 고른 결정 답은 `#da-<첫 결정 id>`(흐름 답 줄 열쇠
-     `h:dec_a:<id>`)로 온다. 그 밖(`#dec-…` 열린 결정 카드, `#s-…` 회차 이음매)은 그쪽 처리기 몫이라 null */
+     `h:dec_a:<id>`)로, 내 글의 답은 `#a-<mid>`(이슈 #20883)로 온다. 그 밖(`#dec-…` 열린 결정 카드, `#s-…` 회차 이음매)은 그쪽 처리기 몫이라 null */
   function hashTarget(h){
     var s = String(h == null ? '' : h), m = /^#m-(c[0-9a-f]{8}|dec-\d{1,9})$/.exec(s);
     if (m) return {kind: 'm', mid: m[1]};
+    m = /^#a-(c[0-9a-f]{8})$/.exec(s);
+    if (m) return {kind: 'a', mid: m[1]};
     m = /^#da-(\d{1,9})$/.exec(s);
     return m ? {kind: 'da', id: m[1]} : null;
   }
@@ -68,10 +74,10 @@
     if (f) return '파일 ' + f + '개만 보냄';
     return '파일만 보냄';
   }
-  /* 거르기 맞춤(12절 14) — 대소문자 무시, 띄어 쓴 낱말이 모두 들어야, 글자 그대로(정규식 아님). 첨부 이름도 본다(선택 항목) */
+  /* 거르기 맞춤(12절 14) — 대소문자 무시, 띄어 쓴 낱말이 모두 들어야, 글자 그대로(정규식 아님). 첨부 이름과 답 글(이슈 #20883)도 본다 */
   function match(item, q){
     var words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
-    var hay = (String(item.text || '') + '\n' + (item.files || []).map(function(f){ return f.name || ''; }).join('\n')).toLowerCase();
+    var hay = (String(item.text || '') + '\n' + (item.files || []).map(function(f){ return f.name || ''; }).join('\n') + '\n' + (item.a ? item.a.text || '' : '')).toLowerCase();
     return words.every(function(w){ return hay.indexOf(w) >= 0; });
   }
   /* 회차 머리 「n회차 · MM-DD HH:MM 시작」(12절 15, 항목의 `round_at`) */
@@ -99,11 +105,11 @@
     if (outside) out.push(outside);
     return out;
   }
-  /* 지금 가리킨 내 글(결정 4) — 뿌리 안 `<style>` 한 줄이 열쇠로 고른다. 말풍선은 그 칸(`>div`), 이력 줄로만 남은 글은 줄 전체.
+  /* 지금 가리킨 내 글(결정 4) — 뿌리 안 `<style>` 한 줄이 열쇠로 고른다. 말풍선은 그 칸(첫 `>div` — 둘째는 시각과 점 셋이다), 이력 줄로만 남은 글은 줄 전체.
      열쇠는 CSS 문자열로 이스케이프한다 */
   function cssStr(s){ return String(s).replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\a '); }
   function pointCss(key, histOnly){
-    return '#sessionchat .sc-log>[data-k="' + cssStr(key) + '"]' + (histOnly ? '' : '>div')
+    return '#sessionchat .sc-log>[data-k="' + cssStr(key) + '"]' + (histOnly ? '' : '>div:first-child')
       + '{outline:2px solid var(--accent);outline-offset:2px}';
   }
 
@@ -111,15 +117,37 @@
      초점을 잃지 않게 안쪽 목록(`bodyHtml`)만 따로 다시 그린다. `st` 는 '' | 'loading' | 'error' */
   function hm(s){ s = String(s || ''); return s.length >= 16 ? s.slice(11, 16) : ''; }
   function md(s){ s = String(s || ''); return s.length >= 10 ? s.slice(5, 10) : ''; }
-  /* 거른 낱말이 글에 있으면 첫 낱말을 표시 — 두 줄 안에 안 보이는 먼 자리면 앞을 잘라 낱말을 보이게 한다 */
-  function snip(text, q){
+  /* 거른 낱말이 글에 있으면 첫 낱말을 표시 — 두 줄 안에 안 보이는 먼 자리(`far` 글자 뒤, 한 줄인 답은 더 가깝다)면 앞을 잘라 낱말을 보이게 한다 */
+  function snip(text, q, far){
     var words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean), low = text.toLowerCase(), i = -1, w = '', k;
     for (k = 0; k < words.length && i < 0; k++) { i = low.indexOf(words[k]); w = words[k]; }
     if (i < 0) return esc(text);
-    var s = i > 24 ? i - 4 : 0;
+    var s = i > (far || 24) ? i - 4 : 0;
     return (s > 0 ? '…' : '') + esc(text.slice(s, i)) + '<mark>' + esc(text.slice(i, i + w.length)) + '</mark>' + esc(text.slice(i + w.length));
   }
-  function rowHtml(x, cur, q){
+  /* 답의 때 — 오늘이면 HH:MM, 아니면 MM-DD HH:MM(흐름 끝 카드와 같다) */
+  function when(s){
+    var d = new Date(), p = function(n){ return (n < 10 ? '0' : '') + n; };
+    return String(s || '').slice(0, 10) === d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) ? hm(s) : (md(s) + ' ' + hm(s)).trim();
+  }
+  /* 글 아래 답 한 줄(이슈 #20883 결정 18) — 상태와 때, 답의 앞 글. 안 본 답에는 점이 선다 */
+  function ansHtml(a, q){
+    if (!a) return '';
+    if (a.same) return '<span class="ml-al">' + T.sameAnswer + '</span>';
+    var w = ST[a.st] || ST.none, at = when(a.at), one = String(a.text || '').replace(/\s+/g, ' ').trim();
+    return '<span class="ml-al">' + (a['new'] ? '<span class="ml-dot" role="img" aria-label="안 본 답"></span>' : '')
+      + '<span class="ml-w' + (w[1] ? ' ' + w[1] : '') + '">' + icon(w[0]) + w[2] + '</span>' + (!at ? '' : a.st === 'hold' ? ' · ' + at + ' 에 한 말' : ' ' + at)
+      + (one ? ' · ' + snip(one, q, 6) : '') + '</span>';
+  }
+  /* 편 답 — `o` 는 {st: 'load'|'err'|'ok', html, held} */
+  function openHtml(mid, o){
+    var h = o.st === 'load' ? '<div class="ml-state">' + icon('progress_activity') + '<span>' + T.answering + '</span></div>'
+      : o.st === 'err' ? '<div class="ml-state err">' + icon('report_problem') + '<span>' + T.failAnswer + '</span><button type="button" class="ml-b" data-mlx="' + esc(mid)
+        + '" data-again="1" data-keep-label="next">' + icon('refresh') + '다시 받기</button></div>'
+      : (o.held ? '<p class="ml-held">' + esc(when(o.held.at) + ' 에 한 말: ' + o.held.text) + '</p>' : '') + (o.html || '');
+    return '<div class="ml-ans" role="region" aria-label="답">' + h + '</div>';
+  }
+  function rowHtml(x, cur, q, open){
     var blank = !String(x.text || '').trim(), files = x.files || [], pics = files.some(function(f){ return f && f.img; });
     var t1 = (x.who && x.who !== '내 글' ? '<span class="who">' + esc(x.who) + '</span>' : '')
       + (pics && !blank ? icon('image') : '')
@@ -127,34 +155,42 @@
     var tm = x.pending ? '<span>보내는 중</span>' : x.gone ? '<span>보관 지남</span><span>' + md(x.created) + '</span>'
       : '<span>' + hm(x.created) + '</span><span>' + md(x.created) + '</span>';
     var no = '<span class="no">' + (x.no || '') + '</span>', mid = '<span class="t1">' + t1 + '</span><span class="tm">' + tm + '</span>';
-    if (x.gone) return '<div class="ml-row gone">' + no + mid + '</div>';
-    return '<button type="button" class="ml-row" data-mid="' + esc(x.mid) + '"' + (x.mid === cur ? ' aria-current="true"' : '') + '>' + no + mid + '</button>';
+    if (x.gone) return '<div class="ml-it"><div class="ml-row gone">' + no + mid + '</div></div>';
+    var a = x.a, has = !!(a && a.text), o = has && open ? open[x.mid] : null, nm = blank ? emptyLabel(files) : String(x.text).replace(/\s+/g, ' ').trim().slice(0, 40);
+    return '<div class="ml-it"><button type="button" class="ml-row" data-mid="' + esc(x.mid) + '"' + (x.mid === cur ? ' aria-current="true"' : '') + '>' + no + mid + ansHtml(a, q) + '</button>'
+      + (has ? '<button type="button" class="ml-ex" data-mlx="' + esc(x.mid) + '" aria-expanded="' + !!o + '" aria-label="' + esc((o ? '답 접기 — ' : '답 펴기 — ') + nm) + '" title="'
+        + (o ? '답 접기' : '답 펴기') + '">' + icon('expand_more') + '</button>' : '')
+      + (o ? openHtml(x.mid, o) : '') + '</div>';
   }
-  function bodyHtml(gs, cur, q, st){
+  /* `open` 은 편 답들 {mid: openHtml 의 `o`} */
+  function bodyHtml(gs, cur, q, st, open){
     if (st === 'loading') return '<div class="ml-state">' + icon('progress_activity') + '<span>내 글을 받는 중</span></div>';
     if (st === 'error') return '<div class="ml-state err">' + icon('report_problem') + '<span>내 글 목록을 못 받았다</span>'
       + '<button type="button" class="ml-b" data-mla="retry" data-keep-label="next">' + icon('refresh') + '다시 받기</button></div>';
     var out = [];
     (gs || []).forEach(function(g){
-      var rows = g.items.filter(function(x){ return match(x, q); });
+      /* 「위 글과 같은 답」은 그 위 글이 보일 때만 맞는 말이다 — 걸러져 안 보이면 답을 그대로 쓴다 */
+      var rows = g.items.map(function(x, i){
+        return x.a && x.a.same && !(i && match(g.items[i - 1], q)) ? Object.assign({}, x, {a: Object.assign({}, x.a, {same: false})}) : x;
+      }).filter(function(x){ return match(x, q); });
       if (!rows.length) return;
       out.push('<h3 class="ml-gh">' + esc(g.head) + '</h3>');
-      rows.forEach(function(x){ out.push(rowHtml(x, cur, q)); });
+      rows.forEach(function(x){ out.push(rowHtml(x, cur, q, open)); });
     });
     if (out.length) return out.join('');
     var qv = String(q || '').trim();
-    return qv ? '<div class="ml-state"><span>「' + esc(qv) + '」 든 내 글이 없다</span><button type="button" class="ml-b" data-mla="clear" data-keep-label="next">' + icon('filter_list_off') + '필터 지우기</button></div>'
+    return qv ? '<div class="ml-state"><span>「' + esc(qv) + '」 든 내 글이나 답이 없다</span><button type="button" class="ml-b" data-mla="clear" data-keep-label="next">' + icon('filter_list_off') + '필터 지우기</button></div>'
               : '<div class="ml-state"><span>내 글이 없다</span></div>';
   }
   function listHtml(gs, cur, q, st){
     return '<div class="tk-ml"><div class="ml-top"><div class="ml-sh"><h2>내 글 목록</h2>'
       + '<button type="button" class="ml-x" data-mla="close" aria-label="닫기" title="닫기 (Esc)">' + icon('close') + '</button></div>'
-      + '<div class="ml-flt"><input type="search" class="ml-q" data-mlq="1" name="mine-q" aria-label="내 글 필터" placeholder="내 글 필터"'
+      + '<div class="ml-flt"><input type="search" class="ml-q" data-mlq="1" name="mine-q" aria-label="내 글과 답 필터" placeholder="내 글과 답 필터"'
       + ' autocomplete="off" value="' + esc(q) + '"></div></div>'
       + '<div class="ml-body" data-mlb="1">' + bodyHtml(gs, cur, q, st) + '</div></div>';
   }
 
-  window.WDTalkMine = {LAND: LAND, T: T, merge: merge, seq: seq, step: step, pos: pos, emptyLabel: emptyLabel, match: match,
+  window.WDTalkMine = {LAND: LAND, T: T, ST: ST, merge: merge, seq: seq, step: step, pos: pos, emptyLabel: emptyLabel, match: match,
                        groups: groups, pointCss: pointCss, listHtml: listHtml, bodyHtml: bodyHtml, hashTarget: hashTarget, bind: bind,
                        seeker: seeker};
 
@@ -177,6 +213,7 @@
      내 글 목록 mid 로만 항목을 찾았다(`find(L.mid)`). 항목 출처를 받게 밖으로 뺐다.
      `o` — state: 상태 그릇(`loading`·`frags`·`warn` 을 여기 둔다 — 부르는 쪽이 `frags` 를 `tk:frag` 마다 늘린다) · find(id) → 항목|null ·
      land() → 도착 자리(흐름 위 끝에서 px) · ring(key) → 가리킴 CSS · styleId(가리킴 `<style>` id) · paint() 오가기 줄 다시 그리기 ·
+     spot(it, el) 그 항목의 줄 `el`(없으면 null) 대신 설 줄(이슈 #20883 — 내 글 대신 그 답. 없으면 그 줄에 선다) ·
      gone() 받는 동안 항목이 사라졌을 때 · onArrive(el, it) 도착해 굴리기 바로 전(도구 칸 펴기 따위, `it` 은 null 일 수 있다).
      항목: id(find 의 열쇠) · key(흐름 `data-k`) · n(회차, 없으면 null) · sid8 · mid(내 글이면 — 말풍선 `m:<mid>` 로 한 번 더 찾는다) · pending ·
      from(회차가 없는 곳의 지역 시각 — 찾기의 첫 회차 전 이력 줄, #20301. 있으면 회차 대신 그 시각부터 흐름을 받는다) */
@@ -194,6 +231,7 @@
       if (!el && it.mid && !it.pending && it.key !== 'm:' + it.mid) el = byKey('m:' + it.mid);
       return el;
     }
+    function spotOf(it){ var el = lineOf(it); return o.spot ? o.spot(it, el) : el; }
     /* 경고 줄 — 작성 줄 바로 위(12절 6·10). 받기 실패 글은 다음 동작에서 걷힌다 */
     function warn(t){
       S.warn = t;
@@ -215,7 +253,7 @@
     function seek(it){
       S.loading = null;
       if (it.pending) { point(null); o.paint(); return; }          /* 보내는 중 말풍선은 흐름 아래 제자리에 늘 보인다 */
-      var el = lineOf(it);
+      var el = spotOf(it);
       if (el) { arrive(el, it); return; }
       if (it.n == null && !it.from) { point(null); warn(T.noRound); o.paint(); return; }
       S.loading = {id: it.id, sid8: it.sid8, n: it.n, from: it.n == null ? it.from : '', stage: 0, steps: 0, based: false, after: S.frags};
@@ -233,7 +271,7 @@
       if (!L) return;
       var it = o.find(L.id);
       if (!it) { S.loading = null; if (o.gone) o.gone(); return; }
-      var el = lineOf(it);
+      var el = spotOf(it);
       if (el) { S.loading = null; arrive(el, it); return; }
       if (!now && S.frags <= L.after) return;
       /* 회차가 없는 곳(첫 회차 전) — 그 시각부터 한 번 받고, 그래도 줄이 없으면 경고 */
@@ -289,13 +327,14 @@
     /* 제자리 — 굴린 값만으로는 앞 회차를 받거나 넓힌 뒤(`keepView` 가 끼운 높이만큼 옮긴다) 다른 줄이 된다. 보던 첫 줄을 열쇠로 남긴다 */
     function here(){
       var b = api.body;
-      return {top: b.scrollTop, end: b.scrollHeight - b.scrollTop - b.clientHeight <= 8, row: topRow()};
+      return {top: b.scrollTop, end: b.scrollHeight - b.scrollTop - b.clientHeight <= 8, row: topRow(), pair: root.tkPair ? root.tkPair.here() : null};
     }
-    /* 「제자리로」 — 맨 아래였으면 맨 아래, 보던 줄이 있으면 같은 어긋남으로, 없으면 처음 굴린 값 */
+    /* 「제자리로」 — 맨 아래였으면 맨 아래, 흐름 끝의 내 글과 답(`web/talkpair.js`)을 보고 있었으면 그 높이, 보던 줄이 있으면 같은 어긋남으로, 없으면 처음 굴린 값 */
     function back(h){
       if (!h) return;
       var row = h.row && !h.end ? byKey(h.row.k) : null;
       if (h.end && api.toEnd) api.toEnd();
+      else if (h.pair && root.tkPair && root.tkPair.back(h.pair)) return;
       else if (!(row && api.toLine && api.toLine(row, h.row.off))) api.body.scrollTop = h.top;
     }
     return {byKey: byKey, lineOf: lineOf, warn: warn, point: point, pointAt: pointAt, seek: seek, advance: advance, arrive: arrive,
@@ -316,16 +355,17 @@
     var drawer = q1(root, '.tk-drawer'), plus = q1(root, '.tk-plus');
     /* on 오가는 중 · cur 가리킨 글 mid · home 오가기 전 자리 · list 서버 목록 · v 그 판 표시 · busy 받는 중 · loading 앞 회차
        받는 중({id, sid8, n, stage, steps, after} — `seeker` 가 쓴다) · frags 본 조각 수 · warn 경고 글 · order 마지막에 그린 차례(사라진 글 옮기기) ·
-       keep 목록이 열린 동안(모아 보기가 켠다 — 그동안도 판 표시가 바뀌면 다시 받는다, 12절 5) · waits 받는 중에 온 다른 받기 요청 */
-    var S = {on: false, cur: null, home: null, list: null, v: '', busy: false, loading: null, frags: 0, warn: '', order: [], keep: false, waits: []};
+       to 도착하는 쪽(`root.tkPair.spot` 의 `to`) · from 오가기를 켠 단추(제자리로 돌아오면 초점) · keep 목록이 열린 동안(모아 보기가 켠다 — 그동안도 판 표시가 바뀌면 다시 받는다, 12절 5) · waits 받는 중에 온 다른 받기 요청 */
+    var S = {on: false, cur: null, home: null, list: null, v: '', busy: false, loading: null, frags: 0, warn: '', order: [], to: '', from: null, keep: false, waits: []};
     /* 줄로 가기(`seeker`) — 항목은 내 글 목록에서 mid 로 찾는다(항목의 `id` 가 mid) */
     var K = seeker(root, {state: S, styleId: 'tk-minept', land: function(){ return LAND; },
                           ring: function(k){ return pointCss(k, !/^m:/.test(k)); },
                           find: function(id){ var it = find(id); return it ? Object.assign({id: it.mid}, it) : null; },
+                          spot: function(it, el){ return root.tkPair ? root.tkPair.spot(it.mid, el, S.to) : el; },
                           paint: function(){ paint(); }, gone: function(){ reconcile(); }});
     var byKey = K.byKey, lineOf = K.lineOf, warn = K.warn, point = K.point, pointAt = K.pointAt, arrive = K.arrive;
     /* 찾기 오가기(`web/talkfind.js`)·찾기 판과 한 번에 하나(#20301 판단 24·44) — `quiet` 는 초점을 옮기지 않고 끈다 */
-    root.tkMine = {go: go, last: last, close: function(){ off('x'); }, quiet: function(){ off('auto'); }, fetch: fetchList, items: all, state: S,
+    root.tkMine = {go: go, last: last, visit: visit, home: function(){ off('home'); }, close: function(){ off('x'); }, quiet: function(){ off('auto'); }, fetch: fetchList, items: all, state: S, first: first,
                    closeList: function(){ closeList('choose'); }};
     if (nav) nav.innerHTML = NAV;
     var posEl = q1(nav, '.tk-mpos'), upB = q1(nav, '[data-mn=up]'), downB = q1(nav, '[data-mn=down]');
@@ -400,27 +440,40 @@
     /* 끄기 — `home` 은 오가기 전 자리로(제자리로), `x` 는 지금 자리에서(× ·Esc), `auto` 는 남은 글이 없어 꺼질 때(초점 안 옮김) */
     function off(how){
       if (!S.on) return;
-      var h = S.home;
-      S.on = false; S.cur = null; S.loading = null; S.home = null;
+      var h = S.home, from = S.from;
+      S.on = false; S.cur = null; S.loading = null; S.home = null; S.from = null;
       point(null); warn(''); paint();
       if (api.composeHold) api.composeHold(false);
       if (how === 'home') K.back(h);
-      if (how !== 'auto') focus(phone() ? plus : q1(mined, '[data-act=mine-last]'));
+      if (how === 'home' && from && from.isConnected && from.getClientRects().length) focus(from);
+      else if (how !== 'auto') focus(phone() ? plus : q1(mined, '[data-act=mine-last]'));
     }
-    /* 그 글로 간다 — 오가기를 켠다(목록 줄·마지막 내 글이 부른다) */
-    function go(mid){
+    /* 그 글로 간다 — 오가기를 켠다(목록 줄·마지막 내 글이 부른다). 답이 바로 뒤면 내 글, 사이에 세션 글이 끼었거나 내 글이 길면 답에 선다(이슈 #20883
+       결정 17). `to` 가 'ask' 면 늘 내 글, 'ans' 면 늘 답이다 */
+    function go(mid, to){
       var x = find(mid);
       if (!x || taken()) return;
       start();
-      S.cur = mid;
+      S.cur = mid; S.to = to || '';
       warn('');
       K.seek(Object.assign({id: x.mid}, x));
+    }
+    /* 흐름 안에서 누른 이음(「대화 속 자리로」·「답 보기」·답 위의 내 글 한 줄) — 목록을 받고 그리로. 초점은 「제자리로」, 돌아오면 누른 단추 `from` */
+    function visit(mid, to, from){
+      if (S.busy || S.loading || taken()) return;
+      fetchList(function(ok){
+        if (!ok) { warn(T.failPress); return; }
+        tiles();
+        if (!find(mid)) return;
+        go(mid, to);
+        if (from) { S.from = from; focus(q1(nav, '[data-mn=home]')); }
+      });
     }
     function walk(dir){
       if (!S.on || S.loading) return;
       var mid = step(all(), S.cur, dir);
       if (!mid) return;
-      S.cur = mid;
+      S.cur = mid; S.to = 'ask';
       warn('');
       var x = find(mid);
       K.seek(Object.assign({id: x.mid}, x));
@@ -457,7 +510,7 @@
     /* ── 모아 보기(결정 21·22) — 폰 판정이면 셸 시트(`esqSheet`, 뿌리 밖), 아니면 머리 줄 아래 오른쪽 판(`.tk-mlist`, 뿌리 안, 바깥 누름·
        Esc·× 로 닫힘). 여는 일은 흐름을 안 움직인다. 줄을 누르면 그릇을 닫고 그 글로 가서(`go`) 초점은 ↑. 목록이 열린 동안 `S.keep`
        이 서서 판 표시가 바뀌면 다시 받고, 안쪽 목록만 다시 그린다(거르기 칸의 초점·굴린 자리를 지킨다) */
-    var L = null;        /* 열린 목록 {mode: 'sheet'|'panel', q, fail, html, opener, el} */
+    var L = null;        /* 열린 목록 {mode: 'sheet'|'panel', q, fail, html, opener, el, open 편 답들} */
     /* 셸 시트는 손가락 1179px 이하에서만 화면에 선다(`web/shell.css` — 폰 판정의 `max-width:767px` 만 맞는 마우스 창에선 안 보인다) —
        그런 창은 판으로 연다 */
     function sheetOk(){
@@ -485,12 +538,45 @@
       if (!L) return;
       var h = host(), body = h ? q1(h, '[data-mlb]') : null;
       if (!body) { if (L.mode === 'sheet') { L = null; S.keep = false; } return; }           /* 남이 셸 시트를 갈아 끼웠다 — 손을 뗀다 */
-      var html = bodyHtml(groups(all()), S.on ? S.cur : null, L.q, listState());
+      var html = bodyHtml(groups(all()), S.on ? S.cur : null, L.q, listState(), L.open);
       if (L.html === html) return;
-      var top = body.scrollTop;
+      var top = body.scrollTop, a = typeof document !== 'undefined' ? document.activeElement : null, had = a && body.contains && body.contains(a);
+      var k = had ? a.getAttribute('data-mid') : null, x = had && !k ? a.getAttribute('data-mlx') : null;
       body.innerHTML = html;
       body.scrollTop = top;
       L.html = html;
+      if (k || x) focus(q1(body, k ? '[data-mid="' + k + '"]' : '[data-mlx="' + x + '"]'));      /* 줄을 갈아 그려도 짚던 줄에 남는다 */
+    }
+    /* 그 줄의 답을 그 자리에서 펴고 접는다(이슈 #20883) — 전문은 펼 때 받는다. 다 받아 보인 것이 본 것이다 */
+    function expand(mid, retry){
+      var it = find(mid), l = L, o;
+      if (!l || !it || !it.a || !it.a.text) return;
+      if (l.open[mid] && !retry) { delete l.open[mid]; drawList(); return; }
+      o = l.open[mid] = {st: 'load'};
+      drawList();
+      fetch(url() + '?answer=' + encodeURIComponent(mid), {cache: 'no-store', credentials: 'same-origin'})
+        .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function(j){
+          if (l.open[mid] !== o) return;
+          l.open[mid] = {st: 'ok', html: String(j.html || ''), held: j.held || null};
+          if (L === l) drawList();
+          if (root.tkPair) root.tkPair.seen(mid, it.a.key);
+        }, function(){ if (l.open[mid] !== o) return; l.open[mid] = {st: 'err'}; if (L === l) drawList(); });
+    }
+    /* 길게 누르기(폰)·Space(자판)는 펴기 단추의 지름길이다 — 「이 대화에서 찾기」 목록과 같은 손맛(`esqFeel.K.hold`·`slop`·`buzz`) */
+    var press = null, eat = false;
+    function feel(k, d){ var F = window.esqFeel; return F && F.K && typeof F.K[k] === 'number' ? F.K[k] : d; }
+    function rowOf(t){ var h = L ? host() : null, r = h && t && t.closest ? t.closest('[data-mid]') : null; return r && h.contains(r) ? r : null; }
+    function unpress(){ if (press) { clearTimeout(press.t); press = null; } }
+    function listKey(e){
+      var t = e.target, h = host(), r, rows, i;
+      if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !h || !t || !t.closest || !h.contains(t) || !/^( |ArrowDown|ArrowUp)$/.test(e.key)) return;
+      r = rowOf(t);
+      if (!r && !(e.key === 'ArrowDown' && t.closest('[data-mlq]'))) return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === ' ') { if (!e.repeat) expand(r.getAttribute('data-mid')); return; }
+      rows = Array.prototype.slice.call(h.querySelectorAll('[data-mid]')); i = rows.indexOf(r);
+      if (e.key === 'ArrowDown') focus(rows[i + 1]); else focus(i > 0 ? rows[i - 1] : q1(h, '[data-mlq]'));
     }
     /* 처음 그린 뒤 가리킨 글 줄이 가운데 오게 굴린다 */
     function centerCur(){
@@ -515,7 +601,7 @@
       if (taken()) return;
       if (L) { if (L.mode === 'panel' && host()) focus(q1(L.el, '[data-mlq]')); return; }
       if (root.tkFind && root.tkFind.closePanel) root.tkFind.closePanel();     /* 찾기 판과 한 번에 하나(#20301 판단 44) */
-      var sheet = phone() && sheetOk(), mine = {mode: sheet ? 'sheet' : 'panel', q: '', fail: false, html: '', el: null,
+      var sheet = phone() && sheetOk(), mine = {mode: sheet ? 'sheet' : 'panel', q: '', fail: false, html: '', el: null, open: {},
         opener: typeof document !== 'undefined' ? document.activeElement : null};
       var st = S.list ? '' : 'loading', cur = S.on ? S.cur : null, gs = groups(all());
       mine.html = bodyHtml(gs, cur, '', st);
@@ -542,6 +628,8 @@
       });
     }
     function listAct(t, e){
+      var x = t.closest('[data-mlx]');
+      if (x) { expand(x.getAttribute('data-mlx'), x.hasAttribute('data-again')); return; }
       var row = t.closest('[data-mid]');
       if (row) {
         var mid = row.getAttribute('data-mid');
@@ -602,8 +690,8 @@
         if (!L) return;
         var t = e.target, h = host();
         if (!t || !t.closest) return;
-        if (h && t.closest('.tk-ml') === h) { listAct(t, e); return; }
-        if (L.mode === 'panel' && !t.closest('[data-act=mine-list]') && !t.closest('[data-mn=list]')) closeList('out');
+        if (h && t.closest('.tk-ml') === h) { if (eat) { eat = false; e.preventDefault(); return; } listAct(t, e); return; }
+        if (L.mode === 'panel' && !t.closest('[data-act=mine-list]') && !t.closest('[data-mn=list]') && !t.closest('[data-ap=list]')) closeList('out');
       });
       document.addEventListener('input', function(e){
         var t = e.target;
@@ -611,6 +699,25 @@
         L.q = String(t.value || '');
         drawList();
       });
+      document.addEventListener('pointerdown', function(e){
+        var r = L ? rowOf(e.target) : null, me;
+        eat = false; unpress();
+        if (!r || (e.button != null && e.button !== 0)) return;
+        me = press = {x: e.clientX, y: e.clientY, id: e.pointerId, touch: e.pointerType !== 'mouse'};
+        me.t = setTimeout(function(){
+          if (press !== me) return;
+          press = null; eat = true;
+          try { if (window.navigator && window.navigator.vibrate) window.navigator.vibrate(feel('buzz', 10)); } catch (x) { /* 진동 없음 */ }
+          expand(r.getAttribute('data-mid'));
+        }, feel('hold', 500));
+      });
+      document.addEventListener('pointermove', function(e){
+        var p = press;
+        if (p && (p.id == null || e.pointerId === p.id) && Math.hypot(e.clientX - p.x, e.clientY - p.y) > feel('slop', 8)) unpress();
+      });
+      ['pointerup', 'pointercancel'].forEach(function(n){ document.addEventListener(n, unpress); });
+      document.addEventListener('contextmenu', function(e){ if ((press && press.touch || eat) && rowOf(e.target)) e.preventDefault(); });      /* 안드로이드의 길게 누르기 메뉴 */
+      document.addEventListener('keydown', function(e){ if (L && !e.defaultPrevented) listKey(e); }, true);
       document.addEventListener('keydown', function(e){
         if (e.key !== 'Escape' || !L || L.mode !== 'panel' || e.defaultPrevented) return;   /* 앞 층이 받았으면 비킨다(이슈 #20292) */
         e.preventDefault(); e.stopPropagation();
@@ -625,13 +732,16 @@
     function land(){
       var h = hashTarget(hashNow());
       if (!h) return;
-      if (h.kind === 'm') { fetchList(function(ok){ if (ok) go(h.mid); }); return; }
+      if (h.kind === 'a' && root.tkPair && root.tkPair.open(h.mid)) return;      /* 마지막 내 글이면 흐름 끝에 편 채로 선다(이슈 #20883) */
+      if (h.kind !== 'da') { fetchList(function(ok){ if (ok) go(h.mid, h.kind === 'm' ? 'ask' : ''); }); return; }      /* `#m-` 은 내 글을 가리킨 링크다 — 늘 내 글에 선다 */
       var el = byKey('h:dec_a:' + h.id);
       if (!el) { warn(T.noAnswer); return; }
       warn('');
       arrive(el, null);
     }
-    root.addEventListener('tk:frag', function(){ S.frags++; sync(); if (!landed) { landed = true; land(); } });
+    /* 페이지를 아직 읽는 중이면 뒤 스크립트(`web/talkpair.js`)가 선 뒤에 그쪽이 부른다 — 첫 조각은 스크립트 사이에도 그려진다 */
+    function first(){ if (!landed && (root.tkPair || typeof document === 'undefined' || document.readyState !== 'loading')) { landed = true; land(); } }
+    root.addEventListener('tk:frag', function(){ S.frags++; sync(); first(); });
     root.addEventListener('tk:state', sync);
     if (typeof window.addEventListener === 'function') window.addEventListener('hashchange', land);
     tiles();

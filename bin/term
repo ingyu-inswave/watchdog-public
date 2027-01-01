@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""term — 터미널을 열 기기를 이 PC 에서 허락하고 끊는다(이슈 #20898). 화면은 설정의 「PC 에 붙기」 카드다.
+
+    watchdog term allow [--name <이름>]   # 새 기기 하나를 허락한다 — 그 기기 화면의 여섯 자리를 물어 받는다(5분, 세 번까지)
+    watchdog term list                    # 허락한 기기
+    watchdog term off <번호>              # 그 기기의 허락을 끊는다
+    watchdog term off                     # 허락한 기기를 모두 끊는다. 기능 자체는 설정의 「PC 에 붙기」에서 끈다
+
+도는 콘솔에 부탁한다. 콘솔이 꺼졌으면 터미널도 안 열리므로 따로 하는 길은 없다.
+
+종료 코드: 0 됐다 · 1 안 됐다(까닭 한 줄이 stderr) · 2 쓰는 법 오류 · 130 Ctrl-C 로 그만뒀다."""
+import argparse
+import contextlib
+import http.client
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import config  # noqa: E402
+
+LOOK_SEC = 1
+LAST_LOOKS = 10             # 마지막 청함이 온 뒤 숫자가 뜨기를 기다리는 번수 — 새 기기는 잃은 답을 몇 초 다시 보낸다
+USED_UP = "세 번을 다 썼다. 더 하려면 이 명령을 다시 친다. 같은 기기는 첫 번째 숫자를 받고 5분이 지나야 다시 받는다"
+WAYS = {"direct": "직접 주소", "domain": "도메인"}
+
+
+class No(Exception):
+    """안 됐다 — 까닭 한 줄."""
+
+
+def ask(action, **form):
+    try:
+        with config.cli_request("term", f"/api/term/{action}", data=form, method="POST", timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            why = str(json.loads(e.read().decode("utf-8", "replace"))["error"])
+        except (ValueError, LookupError, TypeError):
+            why = ""
+        if e.code in (401, 403) and not why:
+            why = "토큰이 맞지 않는다"
+        raise No(why or f"HTTP {e.code}") from None
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        why = getattr(e, "reason", None) or e
+        raise No(f"관제소에 닿지 못했다(콘솔이 안 떠 있거나 답하지 않는다) — {why}") from None
+    except ValueError:
+        raise No("콘솔의 답이 JSON 이 아니다") from None
+
+
+def typed():
+    """사람이 친 여섯 자리. 꼴이 틀리면 보내지 않고 다시 묻는다 — 잘못 친 글로 청함 하나를 버리지 않게."""
+    while True:
+        code = re.sub(r"[\s-]", "", input("새 기기 화면의 여섯 자리: "))
+        if re.fullmatch(r"[0-9]{6}", code):
+            return code
+        print("숫자 여섯 자리를 친다")
+
+
+def allow(a):
+    left, blank = ask("allow-open")["left"], 0
+    try:
+        print(f"새 기기에서 터미널을 열고 「숫자 받기」를 누른다. {-(-left // 60)}분 동안 기다린다(그만두려면 Ctrl-C)")
+        while True:
+            got = ask("seen")
+            if not got["open"]:
+                raise No("받기가 닫혔다 — 5분이 지났거나 세 번을 다 썼다. 필요하면 다시 친다")
+            new = got["seen"]
+            if new is None:
+                blank = blank + 1 if got["left_tries"] == 0 else 0
+                if blank > LAST_LOOKS:
+                    raise No(USED_UP)
+                time.sleep(LOOK_SEC)
+                continue
+            print(f"{new['label']}({WAYS.get(new['way'], new['way'])}) 이 {time.strftime('%H:%M', time.localtime(new['at']))} 에 숫자를 받았다")
+            said = ask("enter", code=typed(), label=a.name)
+            if said["s"] == "ok":
+                print("허락했다. 그 기기에서 터미널이 열린다")
+                return 0
+            if said["s"] == "no" and not said["left_tries"]:
+                raise No("숫자가 다르다. " + USED_UP)
+            if said["s"] == "no":
+                print(f"숫자가 다르다. 새 기기에서 「숫자 받기」를 다시 누른다. 앞으로 {said['left_tries']}번 더 할 수 있다")
+            elif said["s"] == "none":
+                print("그 기기가 그만뒀다. 새 기기에서 「숫자 받기」를 다시 누른다")
+    except (KeyboardInterrupt, EOFError) as e:
+        print()
+        ask("stop")
+        if isinstance(e, EOFError):
+            raise No("숫자를 못 받아 그만뒀다") from None
+        return 130
+    except No:                                  # 받기를 열어 둔 채 떠나지 않는다 — 다시 치면 세 번이 새로 열린다
+        with contextlib.suppress(No):
+            ask("stop")
+        raise
+
+
+def listing(_a):
+    rows = ask("list")["devices"]
+    if not rows:
+        print("허락한 기기가 없다")
+    for d in rows:
+        print(f"{d['id']}\t{d['label']}\t{WAYS.get(d['way'], d['way'])}\t허락 {d['created'].replace('T', ' ')}")
+
+
+def off(a):
+    if a.id is None:
+        got = ask("off")
+        print(f"{got['dropped']}대의 허락을 끊었다")
+    else:
+        got = ask("drop", id=a.id)
+        print(f"{a.id}번 기기의 허락을 끊었다")
+    if got.get("stuck"):
+        print(f"그런데 {', '.join(got['stuck'])} 셸이 끝났는지 확인하지 못했다. 거기서 돌던 것이 남아 있을 수 있다.")
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="watchdog term", description="터미널을 열 기기를 허락하고 끊는다")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="명령")
+    for name, fn, text in (("allow", allow, "새 기기 하나를 허락한다"), ("list", listing, "허락한 기기"), ("off", off, "허락을 끊는다")):
+        p = sub.add_parser(name, help=text, description=text)
+        p.set_defaults(fn=fn)
+        if name == "allow":
+            p.add_argument("--name", default="", metavar="이름", help="기기를 부를 이름(안 주면 브라우저와 운영체제)")
+        elif name == "off":
+            p.add_argument("id", type=int, nargs="?", metavar="번호", help="안 주면 모두")
+    a = ap.parse_args(argv[1:])
+    try:
+        return a.fn(a) or 0
+    except No as e:
+        print(f"term: {e}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
