@@ -1533,7 +1533,10 @@
     if(!again)w.addEventListener('wd:secwin', function(){ if(win(topOf(cur))===w)secSync(); });      /* 조수 창을 여닫음 — 단추의 켜진 꼴 */
     try{ watchCnt(w); watchFaces(e, w); }catch(x){}
     if(e===topOf(cur))shown();
-    else save();
+    else{
+      if(e===st()[st().length-2])drawBack();
+      save();
+    }
     menuCheck(w);
     cap();
   }
@@ -1574,19 +1577,24 @@
   }
 
   /* ── 머리·하단 탭·알림 줄·초점 ── */
+  /* 뒤로 단추만 — 머리를 그릴 때와, 맨 칸 바로 아래 칸이 실려 제 이름을 알게 된 때(`landed`, 이슈 #20824) */
+  function drawBack(){
+    var s=st(), top=s[s.length-1], below=s[s.length-2], h=(top&&top.head)||{}, name;
+    if(!below)return;
+    name=ownBack(top)?h.back:stepName(cur, s.length-2, h.up);
+    backEl.hidden=false;
+    backEl.setAttribute('href', base()+below.url+(below.hash||''));
+    if(blEl)blEl.textContent=name;
+    backEl.setAttribute('aria-label', '뒤로 — '+name);
+    backEl.setAttribute('title', '뒤로 — '+name);
+  }
   /* 단계 1 은 머리 없이 면 줄만, 2 이상은 뒤로 단추(물러설 곳의 이름 — 칸 문서 안이면 그 문서가 단 이름, 아니면 아래 칸 이름. 뿌리는 탭 이름, 「메뉴」 칸은 그 화면 이름)·제목·둘째 줄·면 줄 */
   function drawHead(){
     hereSync();
-    var s=st(), d=s.length, top=s[d-1], h=(top&&top.head)||{}, faces=h.faces||[], below, name, i, a;
+    var s=st(), d=s.length, top=s[d-1], h=(top&&top.head)||{}, faces=h.faces||[], i, a;
     body.classList.toggle('sg-h', d>1);
     if(d>1){
-      below=s[d-2];
-      name=ownBack(top)?h.back:stepName(cur, d-2, h.up);
-      backEl.hidden=false;
-      backEl.setAttribute('href', base()+below.url+(below.hash||''));
-      if(blEl)blEl.textContent=name;
-      backEl.setAttribute('aria-label', '뒤로 — '+name);
-      backEl.setAttribute('title', '뒤로 — '+name);
+      drawBack();
       titleEl.textContent=h.t||(top&&top.name)||'';
       subEl.textContent=h.s||'';
     }
@@ -2250,21 +2258,22 @@
     run(function(){ return arriveAt(chain, app); });
     return true;
   }
-  /* 사슬 → 칸 기록(뿌리부터, 맨 끝만 그 주소 그대로·나머지는 주소만 든 쉬는 칸) */
-  function entries(chain, app){
+  /* 사슬 → 칸 기록(뿌리부터, 맨 끝만 그 주소 그대로·나머지는 주소만 든 쉬는 칸). low 는 바로 아래 칸의 이름(모르면 뺀다) — 그 칸이 실릴 때까지 쓴다 */
+  function entries(chain, app, low){
     return chain.map(function(p, i){
       if(i===chain.length-1)return mk(app);
-      var e=mk(p);
+      var e=mk(p, i===chain.length-2?low:'');
       e.rest={anchor:null, fresh:true};                /* 한 번도 안 실린 칸 — 세우면 'open'(wakeHow) */
       return e;
     });
   }
-  /* 맨 칸이 첫 그림을 그린 뒤 바로 위 부모를 싣는다(쉬는 칸이면) */
+  /* 맨 칸이 첫 그림을 그린 뒤 바로 위 부모를 싣는다(쉬는 칸이면). 첫 그림을 안 알리는 문서(리포트)는 다 실렸으면 그린 것으로 본다 — 알림 길은
+     들어오는 움직임 뒤에 여기 와 그 문서의 load 를 놓친다(이슈 #20824) */
   function parentAfter(tab){
     var s=stacks[tab]||[], top=s[s.length-1], par=s[s.length-2];
     if(!top||!par||!par.rest)return;
     top.after=function(){ var q=stacks[tab]||[], i=q.indexOf(par); if(!par.dropped&&par.rest&&i>=0&&i===q.length-2)ensure(par, i); };
-    if(top.paint!=null)later(top);
+    if(top.paint!=null||(!top.loading&&(win(top)||{document:{}}).document.readyState==='complete'))later(top);
   }
   function arriveAt(chain, app){
     var tab=P.entryTab(chain, TABS), t=topOf(tab), r;
@@ -2661,10 +2670,11 @@
       lost.forEach(function(m){ seq=Math.max(seq, m.q); });
     }else{
       try{ chain=JSON.parse(body.getAttribute('data-stage-chain')||'[]')||[]; }catch(x){ chain=[]; }
+      var low=chain[chain.length-2];
       chain=P.entryChain(chain.length?chain:[pathOnly(target)], hash);
       cur=P.entryTab(chain, TABS);
       stacks={};
-      stacks[cur]=entries(chain, target+hash);
+      stacks[cur]=entries(chain, target+hash, blEl&&low===chain[chain.length-2]?blEl.textContent:'');      /* 서버가 적은 아래 단계 이름 — 조각이 아래를 바꿨으면 안 맞는다 */
     }
     try{ history.replaceState({wdStage:hist}, '', addr()); }catch(x){}
     if(lent())floor=P.need(st().length, under(), false)-hist;

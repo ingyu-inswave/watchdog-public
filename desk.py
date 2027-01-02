@@ -25,6 +25,9 @@ OFF_PARAM = "desk"
 # 바깥에서 문서로 연 첨부·리포트가 셸에 싸이면 안 된다(작업 1 발견, 계획 b604ba3).
 _ISSUE_RE = re.compile(r"/issues/\d+(?:/talk|/around)?")
 _ISSUE_ANY_RE = re.compile(r"/issues/\d+/")
+# 이슈 화면의 탭인데 주소가 `/issues` 밖이고 메뉴 칸도 없는 셋(이슈 #20906) — 여기 없으면 주소로 열거나 새로 고친 데스크톱에 셸이 안 선다.
+# 셸 쪽 짝은 `web/desk.js` 의 `ISSUE_TABS`, 폰 쪽 짝은 `stages._FIXED` 다.
+_ISSUE_TABS = ("/skyline", "/river", "/map")
 
 
 def desktop_hint(headers):
@@ -49,7 +52,8 @@ def menu_rows():
 
 def screen_key(path, menu):
     """화면 열쇠(판단 4·27) — 칸 하나가 맡는 화면의 이름. 이슈 상세(`/issues/<번호>`), 대화 면(`…/talk`), 이슈 둘레(`…/around`, #20806)는
-    `"issue"`, 그 밖의 `/issues/<번호>/…`(첨부·리포트 등)는 None, 정확히 `/` 는 `"/issues"`(들머리 302 의 갈 곳, #20145 판 2), 그 밖은 메뉴 경로 가운데 최장 접두
+    `"issue"`, 그 밖의 `/issues/<번호>/…`(첨부·리포트 등)는 None, 정확히 `/` 는 `"/issues"`(들머리 302 의 갈 곳, #20145 판 2), 이슈 화면의
+    다른 주소 탭(`_ISSUE_TABS`)은 그 경로 그대로, 그 밖은 메뉴 경로 가운데 최장 접두
     (경로와 같거나 `경로/` 로 시작, `/` 는 빼고)다. 없으면 None — **셸 허용 목록**이라 열쇠가 없는 주소에는 셸을 내지 않는다."""
     path = path or ""
     if _ISSUE_RE.fullmatch(path):
@@ -58,6 +62,8 @@ def screen_key(path, menu):
         return None
     if path == "/":
         return "/issues"            # 들머리 302 가 이슈로 보낸다(#20145 판 2) — 옛 `/` 칸이 이슈 칸과 갈리지 않게
+    if path in _ISSUE_TABS:
+        return path
     best = None
     for p in menu:
         if p == "/" or not p:

@@ -277,7 +277,7 @@ def test_popout_href_and_name():
 
 
 def test_popout_name_matches_js():          # 서버와 popout.js 가 같은 이름을 짓는다
-    paths = ["/issues/20060", "/issues/20060/talk", "/issues/20060/around", "/inbox", "/issues/7/report/3", "/infra/check", "/secretary/9"]
+    paths = ["/issues/20060", "/issues/20060/talk", "/issues/20060/around", "/inbox", "/issues/7/report/3", "/infra/check", "/secretary/9", "/river", "/map", "/skyline"]
     menu = [m for m, _l, _i in desk.menu_rows()]
     keys = [desk.screen_key(p, menu) for p in paths]
     assert _pop("[" + ",".join(f"P.name({json.dumps(p)}, {json.dumps(k)})" for p, k in zip(paths, keys)) + "]") == [

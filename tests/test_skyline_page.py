@@ -192,3 +192,11 @@ def test_routes_serve_shell_and_data():
         code, body = con.get(sp.DATA_PATH + "?replay=1")                          # 다시 보기에 들어갈 때 — 사건 목록 통째
         data = json.loads(body)
         assert code == 200 and (data["ok"] is False or "events" in data["replay"])
+
+
+def test_wall_covers_the_whole_window():
+    """전광판은 창을 다 덮는다 — 셸의 읽기 폭 상한(`--colcap`)이 남으면 1920 창에서 오른쪽 640이 빈다(#20906)."""
+    from pathlib import Path
+    css = (Path(__file__).resolve().parent.parent / "web" / "skyline.css").read_text(encoding="utf-8")
+    rule = next(ln for ln in css.splitlines() if ln.startswith(".skyr.sk-kiosk{"))
+    assert "inset:0" in rule and "max-width:none!important" in rule

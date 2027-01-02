@@ -40,11 +40,14 @@
   /* 이슈 한 건 주소의 번호(문자열). 이슈 한 건이 아니면 null — 이슈 둘레(#20806)도 null 이다. 가운데가 옮겨 다녀 그 번호의 탭이 아니다 */
   function gIssueNo(url){ var m=aroundNo(url)?null:/^\/issues\/(\d+)(\/|$)/.exec(pathOf(url));return m?m[1]:null; }
 
+  var ISSUE_TABS=[/*app*/'/skyline', /*app*/'/river', /*app*/'/map'];      /* 서버 `desk._ISSUE_TABS` 와 같은 표 — 메뉴 칸이 없는 이슈 탭(이슈 #20906) */
+  /* 칸 열쇠 → 켜질 메뉴 줄과 아이콘의 열쇠 — 이슈 한 건과 이슈 화면의 다른 주소 탭은 「이슈」다 */
+  function railKey(key){ return key==='issue'||ISSUE_TABS.indexOf(key)>=0?/*app*/'/issues':key; }
   /* 칸 열쇠는 갈려도 화면 하나인 주소의 이름(없으면 '') — 이슈 화면의 안쪽 탭(작업·끝남·만든 순은 `/issues`, 스카이라인은 `/skyline`,
      최근 2주는 `/river`, 전체 지도는 `/map`)과 일정의 상세(`/calendar/event/<id>`). 앞 칸에서 바뀐다(이슈 #20682) */
   function screenOf(url){
     var p=pathOf(url);
-    if(p==='/'||p===/*app*/'/issues'||p===/*app*/'/skyline'||p===/*app*/'/river'||p===/*app*/'/map')return 'issues';
+    if(p==='/'||p===/*app*/'/issues'||ISSUE_TABS.indexOf(p)>=0)return 'issues';
     return p===/*app*/'/plan'||p.indexOf(/*app*/'/calendar/event/')===0?'plan':'';
   }
 
@@ -394,6 +397,7 @@
     if(/^\/issues\/\d+(\/(talk|around))?$/.test(p))return 'issue';
     if(/^\/issues\/\d+\//.test(p))return null;
     if(p==='/')return /*app*/'/issues';
+    if(ISSUE_TABS.indexOf(p)>=0)return p;
     for(var i=0;i<(menu||[]).length;i++){
       var k=menuPath(menu[i]);
       if(k&&k!=='/'&&(p===k||p.indexOf(k+'/')===0)&&(best===null||k.length>best.length))best=k;
@@ -469,7 +473,7 @@
           downloading:downloading, keyOf:keyOf, apart:apart, seatKey:seatKey, labelOf:labelOf, restorable:restorable, decide:decide, insertAt:insertAt, nextFront:nextFront,
           pickRest:pickRest, fitOf:fitOf, anchorOf:anchorOf, anchorEl:anchorEl, turnWhy:turnWhy, turnStep:turnStep,
           gTidy:gTidy, gAt:gAt, gNum:gNum, gStep:gStep, gNth:gNth, gShown:gShown, gCands:gCands, gOpenAt:gOpenAt,
-          gMove:gMove, gDetach:gDetach, gAttach:gAttach, gShrink:gShrink, gDrop:gDrop, gFromOld:gFromOld, bulkPick:bulkPick, popKey:popKey, topPath:topPath, sameAround:sameAround,
+          gMove:gMove, gDetach:gDetach, gAttach:gAttach, gShrink:gShrink, gDrop:gDrop, gFromOld:gFromOld, bulkPick:bulkPick, popKey:popKey, railKey:railKey, topPath:topPath, sameAround:sameAround,
           CAP:CAP, MAX:MAX, MIN_W:MIN_W};
 
   /* 대화 주소 — `/secretary/<n>` 은 이슈 대화와 같은 화면이다(이슈 #20111 결정 12). 조수 대화는 보통 칸에 선다 — 칸을 덮던 조수 칸은
@@ -547,7 +551,7 @@
     return {id:t.id, key:t.key, url:t.url, seen:t.seen, born:t.born, saw:t.saw||0, rest:t.rest, dirty:writing(t), news:!!t.news, multi:!!g&&g.ids.length>1};
   }
   function iconOf(key){
-    var k=key==='issue'?/*app*/'/issues':key;
+    var k=railKey(key);
     for(var i=0;i<menu.length;i++)if(menu[i][0]===k)return menu[i][2]||'article';
     return 'article';
   }
@@ -1008,9 +1012,9 @@
     askThen={yes:yes, no:no};
     if(!askBox.open)askBox.showModal();
   }
-  /* 레일 켜짐 — 앞 칸 열쇠의 메뉴 줄(이슈 한 건은 「이슈」) */
+  /* 레일 켜짐 — 앞 칸 열쇠의 메뉴 줄(이슈 한 건과 이슈 탭은 「이슈」, `railKey`) */
   function rail(){
-    var t=tabById(frontId)||(pickAt&&tabById(pickAt.prev)), k=t?(t.key==='issue'?/*app*/'/issues':t.key):'';      /* 빈 칸 동안은 고르기 전 칸 */
+    var t=tabById(frontId)||(pickAt&&tabById(pickAt.prev)), k=t?railKey(t.key):'';      /* 빈 칸 동안은 고르기 전 칸 */
     var as=document.querySelectorAll('aside.drawer a.ditem'), dr=document.querySelector('aside.drawer'), onEl=null, onP='';
     for(var i=0;i<as.length;i++){
       var p='';

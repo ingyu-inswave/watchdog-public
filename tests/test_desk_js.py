@@ -894,9 +894,17 @@ def test_pop_key_matches_server_screen_key():
     """창으로 떼기의 창 이름 열쇠 — 서버 `desk.screen_key` 와 같아야 머리 「따로 열기」와 같은 이름 창을 다시 잡는다."""
     menu = [m[0] if isinstance(m, (list, tuple)) else m for m in MENU]
     paths = ["/issues/20060", "/issues/20060/talk", "/issues/20060/around", "/issues/20060/around.json", "/issues/7/report/3", "/inbox",
+             "/river", "/map", "/skyline", "/map.json", "/river/x",
              "/secretary/9"] + [p for p in menu if p != "/"][:4]
     got = _many([f"P.popKey({json.dumps(p)}, M)" for p in paths])
     assert got == [desk.screen_key(p, menu) for p in paths]
+
+
+def test_rail_lights_the_issue_row_for_every_issue_tab():
+    """주소가 다른 이슈 탭(최근 2주·전체 지도·스카이라인)이 앞이면 레일의 「이슈」 줄이 켜진다(#20906) — 표는 서버와 같다."""
+    keys = ["issue", "/issues", *desk._ISSUE_TABS]
+    got = _many([f"P.railKey(P.keyOf({json.dumps(k if k != 'issue' else '/issues/7')}, M))" for k in keys] + ["P.railKey('/merge')", "P.railKey('/mapx')"])
+    assert got == ["/issues"] * len(keys) + ["/merge", "/mapx"]
 
 
 def test_tab_menu_has_detach_and_bulk_close():

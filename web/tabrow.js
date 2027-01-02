@@ -24,6 +24,15 @@
   n.addEventListener('scroll',function(){tabsMark(n);},{passive:true});
   ['wheel','touchstart','pointerdown'].forEach(function(t){n.addEventListener(t,function(){tabsMoved=true;},{passive:true});});
   window.addEventListener('resize',function(){tabsMoved=false;tabsFit();});
+  /* 창 크기는 그대로인데 머리만 좁아지는 때(셸 없는 쪽에서 조수 창이 본문을 민다, 이슈 #20906) — 머리 폭이 바뀌면 창 크기가 바뀐 것과 같이 다시 맞춘다.
+     탭 줄이 아니라 머리를 잰다: 탭 줄은 수 칸이 바뀔 때도 폭이 바뀌어, 사람이 밀어 둔 줄이 되돌아간다 */
+  if(window.ResizeObserver){
+    var wide=n.parentNode.clientWidth;
+    new ResizeObserver(function(){
+      var w=n.parentNode.clientWidth;
+      if(w!==wide){wide=w;tabsMoved=false;tabsFit();}
+    }).observe(n.parentNode);
+  }
   document.addEventListener('keydown',function(e){
     if((e.key!=='ArrowLeft'&&e.key!=='ArrowRight')||e.defaultPrevented||e.isComposing||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
     var a=document.activeElement;

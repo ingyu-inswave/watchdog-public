@@ -18,7 +18,8 @@
 .skyr .num{font-variant-numeric:tabular-nums}
 .skyr .msr.sm{font-size:var(--f-m);vertical-align:-0.18em}
 /* 전광판 — 셸을 덮는 한 화면. 아래 줄은 누를 때만 잠깐 보인다(R4-20) */
-.skyr.sk-kiosk{position:fixed;inset:0;z-index:90;height:auto!important;margin:0!important}
+/* 셸이 본문 자식에 거는 읽기 폭 상한(`--colcap`)을 푼다 — 안 풀면 1920 창에서 1280 까지만 덮는다(이슈 #20906) */
+.skyr.sk-kiosk{position:fixed;inset:0;z-index:90;height:auto!important;max-width:none!important;margin:0!important}
 /* 이 쪽은 머리 아래가 한 장의 어두운 면이다 — 셸의 쪽 아래 여백을 걷고 창 바닥(폰은 하단 탭 위)까지 뿌리가 채운다(`fit`) */
 body:has(>#sky-root){padding-bottom:0!important}
 .sk-night{position:absolute;inset:0;background:var(--bg);opacity:.4;pointer-events:none;z-index:5}

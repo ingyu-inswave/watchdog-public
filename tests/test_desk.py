@@ -59,7 +59,23 @@ def test_screen_key():
     assert desk.screen_key("/infra", MENU) == "/infra"
     assert desk.screen_key("/ai/s/abc", MENU) is None
     assert desk.screen_key("/reports/5", MENU) is None
+    for p in ("/river", "/map", "/skyline"):                     # 메뉴 칸이 없는 이슈 탭(#20906) — 자료와 하위 주소는 아니다
+        assert desk.screen_key(p, MENU) == p
+        assert desk.screen_key(p + ".json", MENU) is None and desk.screen_key(p + "/x", MENU) is None
     assert desk.screen_key("/issuesx", MENU) is None          # 접두는 경로 마디로만 — `/issues` 가 `/issuesx` 를 먹지 않는다
+
+
+def test_every_issue_tab_boots_the_shell():
+    """이슈 화면의 탭은 어느 것이든 주소로 열면 셸로 갈아타고, 그 셸 주소를 새로 읽어도 셸이다 — 탭을 더하고 `_ISSUE_TABS` 를 빠뜨리면 진다(#20906)."""
+    import flow_view as fv
+    html = fv.tabs_html({}, fv.CHAINS_TAB)
+    paths = {urllib.parse.urlsplit(h.replace("&amp;", "&")).path for h in re.findall(r'href="([^"]+)"', html)}
+    assert {"/issues", *desk._ISSUE_TABS} <= paths
+    for p in paths:
+        for q in ({}, {"repo": ["watchdog"], "from": ["2026-12-20"]}):
+            assert desk.boot_wanted("GET", p, q, DOC), p
+            assert desk.wants_shell("GET", p, {**q, "desk": ["1"]}, DOC), p
+        assert not desk.boot_wanted("GET", p, {"desk": ["0"]}, DOC), p
 
 
 def test_screen_key_ignores_tab():

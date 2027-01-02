@@ -1412,6 +1412,58 @@ def _fn(name):
     return js[i:js.index("\n  }\n", i) + 4]
 
 
+def _line(name):
+    """stage.js 의 한 줄짜리 함수 하나."""
+    js = str(ui.STAGE_JS)
+    i = js.index(f"function {name}(")
+    return js[i:js.index("\n", i) + 1]
+
+
+def test_the_back_button_takes_the_name_of_the_step_below_when_it_lands():
+    """주소로 바로 연 화면(리포트, 문서, 코드)의 뒤로 단추는 아래 칸이 실리기 전에는 서버가 적은 이름을, 실린 뒤에는 그 칸의 이름을 말한다(이슈 #20824).
+    아래 칸이 실릴 때 고치는 것은 뒤로 단추뿐이다 — 머리를 통째로 다시 그리면 누르던 면 줄의 링크가 새것으로 바뀐다."""
+    got = _run(r"""
+var P=S.pure, TABS=['/issues'], NAMES={'/issues':'이슈', menu:'메뉴'}, cur, stacks, nextNo=1, out=[];
+function el(){ return {textContent:'', hidden:true, at:{}, setAttribute:function(k, v){ this.at[k]=v; }}; }
+var backEl=el(), blEl=el();
+function st(){ return stacks[cur]; }
+function topOf(k){ var s=stacks[k]||[]; return s[s.length-1]; }
+function base(){ return ''; }
+function ownBack(){ return false; }
+""" + "".join(_line(n) for n in ("tabName", "stepName")) + "".join(_fn(n) for n in ("mk", "entries", "drawBack")) + r"""
+function say(){ return [blEl.textContent, backEl.at['aria-label'], backEl.at.href]; }
+function open(chain, tab, low){ cur=tab; stacks={}; stacks[tab]=entries(chain, chain[chain.length-1], low); drawBack(); return say(); }
+out.push(open(['/issues','/issues/7','/issues/7/report/1'], '/issues', '#7 정보'));
+out.push(open(['/docs','/docs/a.md'], 'menu:/docs', '문서'));
+out.push(open(['/issues','/issues/7/talk'], '/issues', '이슈'));
+out.push(open(['/issues','/issues/7','/issues/7/report/1'], '/issues', ''));
+stacks['/issues'][1].name='#7 정보'; drawBack(); out.push(say());
+console.log(JSON.stringify(out));
+""")
+    assert got == [["#7 정보", "뒤로 — #7 정보", "/issues/7"], ["문서", "뒤로 — 문서", "/docs"], ["이슈", "뒤로 — 이슈", "/issues"],
+                   ["이슈", "뒤로 — 이슈", "/issues/7"], ["#7 정보", "뒤로 — #7 정보", "/issues/7"]]
+    assert "if(e===st()[st().length-2])drawBack();" in _fn("landed")
+    assert "if(d>1){\n      drawBack();" in _fn("drawHead")
+
+
+def test_the_step_below_is_loaded_even_when_the_front_page_finished_first():
+    """알림으로 연 화면은 들어오는 움직임이 끝난 뒤에 아래 칸 싣기를 건다 — 첫 그림을 안 알리는 문서(리포트)가 그 전에 다 실렸어도 아래 칸을
+    싣는다(이슈 #20824). 아직 싣는 중이면 기다린다(새 iframe 의 빈 문서도 `complete` 다)."""
+    got = _run(r"""
+var cur='/issues', stacks, loaded, log=[];
+function setTimeout(f){ f(); }
+function win(e){ return e.w; }
+function ensure(e){ loaded=e.url; }
+""" + _line("later") + _fn("parentAfter") + r"""
+function go(paint, loading, state){
+  var par={url:'/issues/7', rest:{}}, top={url:'/issues/7/report/1', paint:paint, loading:loading, fail:false, w:{document:{readyState:state}}};
+  stacks={'/issues':[par, top]}; loaded=null; parentAfter('/issues'); var now=loaded; later(top); return [now, loaded];
+}
+out([go(null,false,'complete'), go(12,false,'interactive'), go(null,true,'complete'), go(null,false,'interactive')]);
+""")
+    assert got == [["/issues/7"] * 2, ["/issues/7"] * 2, [None, "/issues/7"], [None, "/issues/7"]]
+
+
 def test_feed_clears_news_on_check():
     """다른 탭에서 걷혀 맨 칸이 된 옛 아래 칸은 「바뀜」(`news`)을 단 채 맨 칸이 된다. 그 칸이 맨 칸으로 변경을 받으면(`F.check('tab')`)
     「바뀜」도 받은 것이라 `news` 를 걷는다(판 2 남은 Minor — 남으면 드러날 때 한 번 더 받는다). 덮인 칸은 그대로 「바뀜」만 단다."""
@@ -1475,6 +1527,7 @@ function hook(){} function paneIndex(){ return 0; } function statusOf(){ return 
 function slotNorm(u){ return P.canon(u)+P.hashOf(u); }
 function fail(e, k){ calls.push('fail:'+k); } function settled(){ calls.push('settled'); } function readHead(){} function tally(){}
 function catchUp(){ calls.push('catchUp'); } function secSync(){} function topOf(){ return null; } function shown(){} function save(){ calls.push('save'); }
+function st(){ return []; }
 function menuCheck(){} function cap(){} function viewLanded(){} function reopen(){} function viewLeaving(){ return false; }
 function pass(e, url, how){ e.how=how; e.url=P.canon(url); e.hash=P.hashOf(url); e.loading=true; e._w.location.href='https://h'+P.slotHref(url, ''); }
 """ + _fn("landed") + r"""

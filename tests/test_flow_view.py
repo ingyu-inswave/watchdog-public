@@ -1908,6 +1908,8 @@ def test_tabs_line_scrolls_inside_and_fades_instead_of_running_under_the_icon_bu
         # 사람이 줄을 밀 때(`scroll`)는 끝 표시만 고친다 — 켜진 탭으로 되돌리면 켜진 탭이 안 보이는 자리까지 못 민다(실측: 폰 320 에서 첫 탭이 켜진 줄을 쓸어도 0 에 붙었다)
         assert "addEventListener('scroll',function(){tabsMark(n);}" in js
         assert "tabsMoved" in js and "if(s&&!tabsMoved&&" in js
+        # 조수 창이 본문을 밀면 창 크기는 그대로고 머리만 좁아진다(이슈 #20906)
+        assert ".observe(n.parentNode);" in js
 
 
 def test_collect_reads_direct_issues_beyond_the_cap(monkeypatch):
