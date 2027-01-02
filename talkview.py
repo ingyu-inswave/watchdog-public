@@ -45,6 +45,8 @@ import sessionwake
 import slashcmds        # 「/」 목록의 받는 세션 스킬·명령(이슈 #20099)
 import plainchat       # 이슈 없는 대화(이슈 #20544) — 이름·주소·첫 글
 import plainoutside    # 관제소 밖에서 연 대화의 표지(판 2)
+import linestate        # 세션이 다른 PC 에 보낸 시험(이슈 #20908)
+import linewords
 import livewatch_view
 import mirror
 import pclost_view
@@ -933,7 +935,7 @@ def parked_lines(iid, rows, fr, *, keys, files=None):
     return [_with_attrs(_times(ln.html), f' id="m-{ui.esc(c["mid"])}" data-park="{int(c["id"])}"') for c in rows for ln in ctx.mine(c)]
 
 
-def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys, frelay=None, plain=False, card=None, away="", lost="", to="", shut="", pick="", nd=None):
+def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys, frelay=None, plain=False, card=None, away="", lost="", to="", shut="", pick="", nd=None, seat=("", "")):
     """받는 세션 쪽 바닥 조각(판정 C4) — 머리 칸(`.sc-headx`)·지금 줄 자리(`.sc-mid`)·statusline 값 줄(`.sc-subx`)·받는 세션
     칩(`.sc-whox`, #2291)·시트 몸통(`.sc-sheetx`)·탭 상태(`.sc-tabx`). 패널 JS 가 각 자리로 옮긴다.
 
@@ -945,7 +947,8 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
     `plain`(일반 대화, 이슈 #20544)이면 쉬는 지금 줄이 `plain_rest` 의 글이고, 받는 세션 칩은 회차가 둘 이상일 때만 선다. `card`
     (`plain_card`)가 있으면 지금 줄은 그 안내다(`_card_now`). `away` 는 받는 세션의 PC 가 닿지 않는 까닭, `lost` 는 그 PC 의 산 목록이 안 올 때의
     글(`pcmark.lost_text`), `to` 는 다시 띄우면 뜰 다른 PC, `shut` 은 거기에 지금 못 띄우는 까닭, `pick` 은 지금 줄 밑에 설 끊긴 PC 의
-    고르기다(`pclost_view.talk_box`). `nd`(`newround.Need`)가 있으면 잠금의 지금 줄을 비운다 — 글 칸 위 한 줄이 같은 말을 한다."""
+    고르기다(`pclost_view.talk_box`). `nd`(`newround.Need`)가 있으면 잠금의 지금 줄을 비운다 — 글 칸 위 한 줄이 같은 말을 한다.
+    `seat` 는 값 줄에 설 (세션이 도는 PC 의 이름, 다른 PC 에 보낸 시험의 글)이다(`_seat`, 이슈 #20908)."""
     th = next((t for t in reversed(threads or []) if recv and t.get("sid") == recv), None)
     fr_html = (frelay_now_html(frelay, to, shut) if frelay else "") + pick
     claude = driver.name_of(conn, recv) == driver.CLAUDE
@@ -961,7 +964,8 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
         owait = sessionchat._owait_html(conn, view.get("pairs") or [], recv, view.get("reg_rows"), now)
         head = sessionchat.render_head("", owait, keys)
         mid = _keyed(keys("mid"), "div", "sc-mid", fr_html)
-        sub = sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, nl["kind"] != "gone", handle=_swap_ok(conn, recv), claude=claude))
+        sub = sessionchat.render_sub(keys, line=sessionchat.with_seat(
+            sessionchat.statusline_line(recv, nl["kind"] != "gone", handle=_swap_ok(conn, recv), claude=claude), *seat))
         kind = _fr_block(frelay)
     else:
         nl = dict(view["nl"])
@@ -981,8 +985,9 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
         on = nl["kind"] != "gone"
         # 쉬는 일반 대화는 「세션이 끝났다」고 하지 않는다 — 꺼진 세션의 값 줄은 비운다(판단 12). 값 파일이 없다는 말도 안 한다.
         # 터미널에 켜져 있는 세션도 값 파일이 없다는 말을 안 한다 — 그 세션의 값 파일은 그 터미널 설정이 쓰는 것이라 없어도 이상이 아니다
-        sub = (sessionchat.render_sub(keys) if (nl.get("rest") and not on) or ((nl.get("rest") or (plain and nl.get("term"))) and sessionchat._statusline_mtime(recv) is None) else
-               sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, on, handle=_swap_ok(conn, recv), claude=claude)))
+        quiet = (nl.get("rest") and not on) or ((nl.get("rest") or (plain and nl.get("term"))) and sessionchat._statusline_mtime(recv) is None)
+        sub = sessionchat.render_sub(keys, line=sessionchat.with_seat(
+            "" if quiet else sessionchat.statusline_line(recv, on, handle=_swap_ok(conn, recv), claude=claude), *seat))
         kind = nl["kind"]
     who = _who_piece(None if plain and len(threads or []) < 2 else th, keys)
     sheet = _keyed(keys("sheet"), "div", "sc-sheetx", _sheet(view, threads, recv))
@@ -1082,6 +1087,24 @@ def _away(ths, recv, registry):
     except sessguard.RegistryError:
         return "", ""
     return pc, pcmark.talk_why(pc)
+
+
+def _seat_facts(conn, iid, memo, now):
+    """세션이 도는 PC 를 말할 재료(이슈 #20908) → (`pcmark.Where`, 이 이슈의 세션이 보낸 도는 시험들). 도장과 그리기가 함께 읽고, DB 가 바뀐 때만 다시 묻는다.
+    도는 실행이 하나도 없으면 시험 줄을 안 짓는다."""
+    if memo.get("seat_dv") != memo["dv"]:
+        where, runs = pcmark.where(conn), []
+        if where.sent and conn.execute("SELECT 1 FROM pc_run WHERE state IN ('queued','running') AND caller='session' LIMIT 1").fetchone():
+            line = linestate.safe(conn, now)
+            runs = [r for i in memo["ids"] for r in linewords.sent_runs(i, line)] if line else []
+        memo["seat"], memo["seat_dv"] = (where, runs), memo["dv"]
+    return memo["seat"]
+
+
+def _seat(facts, pc):
+    """→ (대화에 설 PC 이름, 다른 PC 에 보낸 시험의 글). `pc` 는 받는 세션이 있는 다른 PC 이고 관제소 PC 면 빈 글이다."""
+    where, runs = facts
+    return where.talk_name(pc), linewords.sent_text(runs, pc or where.hub, "talk")
 
 
 def _relaunch(conn, iid, registry, now):
@@ -1288,6 +1311,9 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
     away = _away_stamp(ths, recv, registry)
     if away and away[0][0] == "pc" and away[0][2]:
         away += (pclost_view.mark(conn, away[0][1], iid),)
+    where, runs = _seat_facts(conn, iid, memo, now)
+    if where.hub or runs:              # 세션이 도는 PC 의 이름과 보낸 시험(이슈 #20908) — 등록한 다른 PC 가 없으면 도장이 앞과 같다
+        away += (("seat", where.hub, where.talk, [r["talk"] + r["pc"] for r in runs]),)
     parts += away
     if compact:
         cheap = repr(parts)
@@ -1490,6 +1516,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     # 카드는 둔다). 끊기기 앞에 끝난 세션은 끝난 것이다
     pc, away_why = ("", "") if card else _away(f["threads"], recv, registry)
     lost = pcmark.lost_text(pc) if pc else ""
+    seat = _seat(_seat_facts(conn, iid, memo, now), pc) if view is not None and not card else ("", "")
     if lost and view is not None and view["mine_reg"] and view["nl"]["kind"] not in ("card", "perm"):
         view = dict(view, nl={"kind": "unknown"})
     if pc and view is not None:
@@ -1505,7 +1532,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     subs = bg["subs"] if bg is not None else transcript.subagents(path) if path else []
     relaunch, relaunch_pc, relaunch_shut = _relaunch(conn, iid, registry, now) if block in ("gone", "none", "frelay_fail") else ("", "", "")
     dock = render_dock_pieces(conn, view, iid=iid, threads=f["threads"], recv=recv, lock=lock, relay=now_relay, now=now,
-                              keys=keys, frelay=fr, plain=plain, card=card, away=away_why, lost=lost, to=relaunch_pc, shut=relaunch_shut, nd=nd,
+                              keys=keys, frelay=fr, plain=plain, card=card, away=away_why, lost=lost, to=relaunch_pc, shut=relaunch_shut, nd=nd, seat=seat,
                               pick=pclost_view.talk_box(conn, token, iid, now) if lost else "")
     # 잠긴 조각(받을 세션 없음·보관 지남)은 종류만 싣는다. 인계 중의 시작은 잠금을 건 때다
     if lock:
@@ -1546,6 +1573,8 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     away = ""
     if pc:
         away = f'data-at-pc="{ui.esc(pc)}" '
+    elif seat[0]:                       # 관제소 PC 의 이름은 열쇠가 따로다 — `data-at-pc` 는 「다른 PC」라 제목 앞 표지가 함께 선다
+        away = f'data-hub-pc="{ui.esc(seat[0])}" '
     if away_why:
         lock, ph, ph_n = "away", AWAY_PH, AWAY_PH
         away += f'data-lock-why="{ui.esc(away_why)}" '
@@ -2130,11 +2159,13 @@ CALL_HINT_ON = ('<span class="cmphint tk-chint" aria-hidden="true"><span><kbd>Al
                 '<kbd>Alt</kbd><kbd>Shift</kbd><kbd>C</kbd> 끝내기</span></span>')
 CALL_RULE_HEAD = f"{CALL_NAME} — 처음 한 번"
 CALL_RULE = (f'<div class="g"><b>{CALL_RULE_HEAD}</b><ul><li>말하면 대답이 멎는다</li><li>결정과 되돌리기 어려운 일은 화면에서 누른다</li>'
-             '<li>잘못 알아들었으면 다시 말하면 된다. 시작하기 전이면 고쳐진다</li><li>끝내도 맡긴 일은 계속된다</li><li class="tk-vtouch">화면이 켜져 있는 동안만 이어진다</li></ul></div>'
+             '<li>잘못 알아들었으면 다시 말하면 된다. 시작하기 전이면 고쳐진다</li><li>끝내도 맡긴 일은 계속된다</li><li class="tk-vtouch">화면이 켜져 있는 동안만 이어진다</li>'
+             # 앱이 쥔 통화의 다섯째와 여섯째 — `web/talkcall.js` 가 `.app` 을 달면 위의 것과 바뀐다
+             '<li class="tk-vapp">화면을 꺼도 이어진다. 이어폰을 두 번 터치하면 음소거다</li><li class="tk-vapp">음소거를 길게 누르면 소리와 마이크를 바꾼다</li></ul></div>'
              '<button type="button" class="btn ghost" data-cl="rule">알겠다</button>')
 # 통화 줄의 아이콘 가운데 JS 만 그리는 것 — 글자 그대로 적어야 폰트 재생성 스캔(`icon_scan`)이 본다
 CALL_ICONS = ("call", "call_end", "stop_circle", "mic", "mic_off", "edit_note", "volume_up", "progress_activity", "sync", "pause_circle", "outbox", "cloud_off",
-              "warning", "computer", "send", "hourglass_top", "check_circle", "rule", "undo", "more_horiz", "edit", "expand_more", "expand_less")
+              "warning", "computer", "send", "hourglass_top", "check_circle", "rule", "undo", "more_horiz", "edit", "expand_more", "expand_less", "headphones", "smartphone")
 CALL_WHY = {"bye": "말로 끝냈다", "idle": "말이 없어 끝났다", "long": "한 통화의 상한이 차 끝났다", "net": "연결이 끊겨 끝났다", "closed": "이슈가 닫혀 끝났다",
             "engine": "통화 엔진이 멈춰 끝났다", "restart": "관제소가 다시 켜져 끝났다"}
 CALL_HANDS = {"sent": "맡았다", "hold": "곧 시작한다", "failed": "시작하지 못했다", "dropped": "취소함"}      # `way` 가 없는 옛 기록의 꼬리
@@ -3211,9 +3242,10 @@ def render_page(token, iid, *, session="", agents, registry):
             card = plain_card(conn, iid, ths)
             if card:
                 lock = away = at_pc = ""
+        at_pc = pcmark.where(conn).talk_name(at_pc) if recv and lock != "expired" and not (plain and card) else at_pc
     finally:
         conn.close()
-    sub = " · ".join(x for x in (place if plain else f"#{iid}", at_pc) if x)          # 폰 껍데기 머리의 둘째 줄 — 다른 PC 의 세션이면 그 이름까지(이슈 #20676)
+    sub = " · ".join(x for x in (place if plain else f"#{iid}", at_pc) if x)          # 폰 껍데기 머리의 둘째 줄 — 세션이 도는 PC 의 이름까지(이슈 #20676·#20908)
     ndec = sum(1 for r in drows if r["state"] == "open")
     # 팀원 요청(이슈 #20494 판 2 Task 6) — 물음은 요청 카드에서 답한다. 결정 카드와 띠 대신 「요청 카드에서 답하기」 한 줄(`a.tk-ask`)이
     # 띠 자리에 서고, 답 줄임키 `a`·흐름의 「결정 카드에서 답하기」도 그 링크로 간다(`web/deccard.js`). `tk-dec` 를 주지 않는다 — 띠로 읽혀 숨는다
@@ -3293,7 +3325,8 @@ def render_page(token, iid, *, session="", agents, registry):
             # `data-flow` 는 질의 없이 둔다(JS 가 그 뒤에 `?sid=` 를 잇고 `/seen` 주소를 짓는다)
             + ('data-secwin="1" ' if ui.secwin_on() else '')
             + ('data-voice="1" ' + voice_attrs if voice else '')
-            + ('data-call="1" ' + call_attrs if call else '')
+            # 통화의 제목 — 앱의 알림에 선다(이슈 #20871). 조수와 일반 대화는 번호 없이
+            + (f'data-call="1" data-ctitle="{ui.esc(title if role or plain else f"#{iid} {title}")}" ' + call_attrs if call else '')
             + f'data-flow="{ui.base()}/issues/{iid}/talk/flow" data-session="{ui.esc(session)}" data-lock="{ui.esc(lock)}" '
             # 「/」 빠른 명령(#2395 C2) — 기술지원 이슈만 실린다(빈 목록이면 안 싣는다). 목록 앞에 선다
             + (f'data-quick="{ui.esc(json.dumps(quick, ensure_ascii=False))}" ' if quick else '')

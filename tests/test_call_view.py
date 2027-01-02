@@ -70,6 +70,15 @@ def test_entry_only_where_a_call_can_be_made(monkeypatch):
     assert not talkview.call_on({"id": 7, "tags": ""})
 
 
+def test_the_rule_for_a_call_the_app_holds_is_drawn_but_hidden():
+    """다섯째와 여섯째 줄만 다르다 — 앱이 안 쥔 통화의 글은 그대로다. 보이고 감추는 것은 web/call.css 다."""
+    import re
+    lis = re.findall(r"<li( class=\"[\w-]+\")?>([^<]+)</li>", talkview.CALL_RULE)
+    assert [t for c, t in lis if "tk-vapp" not in c][-1] == "화면이 켜져 있는 동안만 이어진다" and len(lis) == 7
+    assert [t for c, t in lis if "tk-vapp" in c] == ["화면을 꺼도 이어진다. 이어폰을 두 번 터치하면 음소거다", "음소거를 길게 누르면 소리와 마이크를 바꾼다"]
+    assert ".tk-crule:not(.app) .tk-vapp" in str(talkview.ui.CALL_CSS)
+
+
 def test_a_message_from_a_call_says_so():
     import chatsched_view
     assert "통화에서 맡김" in chatsched_view.via_html({"via": "call"}) and chatsched_view.via_html({"via": ""}) == ""

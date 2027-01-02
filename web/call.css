@@ -104,6 +104,7 @@
 #sessionchat.talk .tk-call .cround[aria-pressed=true]{border-color:var(--warn);background:var(--warn-bg);color:var(--warn)}
 #sessionchat.talk .tk-call .ctype[aria-expanded=true]{background:var(--sel-bg)}
 #sessionchat.talk .tk-call .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+#sessionchat.talk .tk-call .cbd>.msr{font-size:12px}      /* 귀퉁이 그림(web/callbar.css) */
 /* 가운데 칸 — 듣는 동안(`data-s=listen`)은 테를 두른 「지금 보내기」이고, 목소리 크기(`--lv` 0~1)만큼 왼쪽부터 찬다. `data-e` 는 듣는 동안의 꼴: 회색은 소리만,
    강조색은 서버가 말로 들은 것, 주의색은 못 들은 것. 칸의 자리와 크기는 그 사이에 안 바뀐다. 정본은 specs/2026-12-31-voice-call-20871-mockups/heard/decisions.md */
 #sessionchat.talk .tk-call .cs{position:relative;flex:1 1 0;min-width:0;min-height:var(--tap);display:flex;align-items:center;gap:4px;box-sizing:border-box;padding:0 12px;border-radius:8px}
@@ -156,6 +157,10 @@
 #sessionchat.talk .tk-call[data-w=none] .cw{color:var(--muted)}
 #sessionchat.talk .tk-call:is([data-w=me],[data-w=bad]) .cl{color:var(--text)}
 #sessionchat.talk .tk-call[data-s=mute][data-w=ok] .cl{color:var(--warn)}
+/* 앱이 쥔 통화가 멎었거나 다시 잇는 중(`data-h`) — 색과 글이 서는 칸에 테를 두른다 */
+#sessionchat.talk .tk-call[data-h] .cs{flex:0 1 360px}
+#sessionchat.talk .tk-call[data-h] .cs::after{content:"";position:absolute;inset:0;border:1px solid var(--warn);border-radius:inherit;pointer-events:none}
+#sessionchat.talk .tk-call[data-h=net] .cs::after{border-color:var(--danger)}
 #sessionchat.talk .tk-call .chush{position:absolute;inset:0;z-index:1;width:100%;min-height:0;margin:0;padding:0;border:0;border-radius:inherit;background:none;touch-action:manipulation;cursor:pointer}
 #sessionchat.talk .tk-call .chush[aria-disabled=true]{cursor:default}
 #sessionchat.talk .tk-call .cend{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:4px;height:var(--tap);min-height:0;padding:0 12px;border:0;border-radius:8px;background:var(--danger);
@@ -179,6 +184,7 @@
 #sessionchat.talk .tk-cerr>.acts{display:flex;gap:8px;margin-left:auto}
 #sessionchat.talk .tk-crule{display:flex;align-items:flex-end;gap:8px;margin:0 0 8px;font-size:var(--fs-body);line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 #sessionchat.talk .tk-crule>.g{flex:1;min-width:0}
+#sessionchat.talk .tk-crule:not(.app) .tk-vapp,#sessionchat.talk .tk-crule.app .tk-vtouch{display:none}
 #sessionchat.talk .tk-crule ul{margin:4px 0 0;padding-left:20px}
 /* 결정 카드가 펴진 동안 폰의 바닥 칸은 둘레 여백이 없다(카드가 화면 폭을 다 쓴다) — 통화 줄은 제 여백을 진다 */
 @media (max-width:1179px) and (pointer:coarse){#sessionchat.talk.dc-on :is(.tk-call,.tk-cerr,.tk-crule,.tk-cfix){margin-left:16px;margin-right:16px}#sessionchat.talk.dc-on .tk-call{margin-bottom:12px}}

@@ -169,17 +169,18 @@ class Store:
 class Call:
     """방 하나와 그것을 모는 손."""
 
-    def __init__(self, ready=True, run=False, trace=None, again=False, hint=False, **settings):
+    def __init__(self, ready=True, run=False, trace=None, again=False, hint=False, app=False, link=True, **settings):
         self.f, self.lanes, self.ends, self.alive = Fake(), Lanes(), [], True
         self.u, self.log = 0, []
         s = {"call.hold_say": "off", "call.idle": "5", "talk.hold_s": "5", "call.pause": "0.9", "call.voice": "F1", **settings}
         self.r = call_room.Room(7, "", "폰", engine=Engine(self.f), brain=Brain(self.f), store=Store(self.f), hand=self.f.hand, watch=self.f,
                                 clock=self.f.clock, settings=s, on_end=self.ends.append, lanes=self.lanes, trace=trace, run=run, title="통화 화면",
-                                again=Again(self.f, "again-close") if again else None, judge=Again(self.f, "judge-close") if again else None)
+                                again=Again(self.f, "again-close") if again else None, judge=Again(self.f, "judge-close") if again else None, **({"app": True} if app else {}))
         self.r.hinted = not hint                 # 첫 맡기기의 안내 한 문장은 그것을 재는 시험만 켠다
         emit = self.r._emit
         self.r._emit = lambda t, **cells: (self.log.append({"t": t, **cells}), emit(t, **cells))
-        self.r._post("link", self.r.cid, 1)
+        if link:
+            self.r._post("link", self.r.cid, 1)
         self.r.pump()
         if ready:
             self.ev("ready")
@@ -807,6 +808,152 @@ def test_an_outage_of_25_seconds_is_survived():
 def test_a_closed_screen_ends_the_call_within_40_seconds():
     # 닫힌 탭은 긴 응답에 두 번 써 봐야 알고(첫 쓰기는 조용히 성공한다), 끊긴 30초는 그때부터 센다 — 두 틱까지 더해도 40초 안이어야 한다
     assert 2 * call_room.TICK + call_room.NET < 40
+
+
+# ── 앱이 쥔 통화(이슈 #20871 판 2) — 망을 2분 기다리고, 멎은 동안은 말 없는 시간을 안 센다 ──
+def cut_off(c):
+    c.pass_(2)
+    c.alive = False
+    c.r._post("link", c.r.cid, -1)
+
+
+def paused_for(c, secs):
+    """화면은 10초마다 「멎어 있다」고만 보낸다."""
+    c.alive = False
+    for _ in range(int(secs // 10)):
+        c.act("mute", paused=True)
+        c.pass_(10)
+
+
+def test_app_call_waits_two_minutes_for_the_net():
+    assert call_room.APP_NET == 120.0 and call_room.NET == 30.0
+    c = Call(app=True)
+    cut_off(c)
+    c.pass_(100)
+    assert not c.r.ended
+    c.pass_(19)
+    assert not c.r.ended
+    c.pass_(2)
+    assert c.why() == ["net"]
+
+
+@pytest.mark.parametrize("app", [True, False])
+def test_a_call_no_page_ever_came_to_ends_in_thirty_seconds(app):
+    """건 답이 망에서 사라졌다. 기다릴 쪽이 없는데 다음 통화에 「통화 중」이라고 답한다."""
+    c = Call(app=app, ready=False, link=False)
+    c.alive = False
+    c.pass_(29)
+    assert not c.r.ended
+    c.pass_(2)
+    assert c.why() == ["net"]
+
+
+def test_an_app_call_taken_over_waits_for_the_new_page_thirty_seconds_and_then_two_minutes():
+    def take():
+        c, box = Call(app=True), queue.SimpleQueue()
+        c.alive = False
+        c.r._post("take", "폰", box, True)
+        c.r.pump()
+        return c
+    c = take()
+    c.pass_(31)
+    assert c.why() == ["net"]
+    c = take()
+    c.r._post("link", c.r.cid, 1)
+    c.r.pump()
+    cut_off(c)
+    c.pass_(119)
+    assert not c.r.ended
+    c.pass_(2)
+    assert c.why() == ["net"]
+
+
+def test_plain_call_still_ends_in_thirty_seconds():
+    c = Call()
+    cut_off(c)
+    c.pass_(29)
+    assert not c.r.ended
+    c.pass_(2)
+    assert c.why() == ["net"]
+
+
+def test_a_paused_call_does_not_run_out_of_talk():
+    c = Call(app=True)
+    c.pass_(280)
+    assert c.r.warned is not None               # 끝낸다고 알린 뒤에 멎었다
+    paused_for(c, 600)
+    assert not c.r.ended and c.r.warned is None
+    c.alive = True
+    c.act("unmute", paused=False)
+    c.pass_(260)
+    assert not c.r.ended and c.r.warned is None         # 풀린 뒤부터 5분을 센다
+    c.pass_(45)
+    assert c.why() == ["idle"]
+
+
+def warned_then_paused(c):
+    """곧 끝낸다고 알리기 시작한 그때 멎었다가 푼다 → 알린 말을 거두라고 보낸 것."""
+    while c.r.warned is None:
+        c.pass_(0.5)
+    paused_for(c, 60)
+    hushed = c.out("hush")
+    c.alive = True
+    c.act("unmute", paused=False)
+    c.pass_(30)
+    return hushed
+
+
+@pytest.mark.parametrize("came", [True, False])
+def test_a_pause_drops_the_warning_that_is_no_longer_true(came):
+    c = Call(app=True)
+    c.f.auto = came                 # False 면 알리는 말의 소리가 오기 전에 멎었다
+    hushed = warned_then_paused(c)
+    assert [h["line"] for h in hushed] == [s["line"] for s in c.out("say") if s["text"] == call_room.IDLE[0]]
+    assert len(hushed) == came and c.r.ans is None and not c.r.news
+    assert c.did("say").count(call_room.IDLE[0]) == 1 and not c.r.ended
+
+
+def test_a_pause_drops_the_warning_that_waits_in_line():
+    c = Call(app=True)
+    c.r.news.append(("note", (call_room.MISHEARD,)))
+    c.r.news.append(("note", call_room.IDLE))
+    c.r.warned = c.f.t
+    c.alive = False
+    c.act("mute", paused=True)
+    assert list(c.r.news) == [("note", (call_room.MISHEARD,))]          # 다른 말은 그대로 선다
+
+
+def test_a_paused_plain_call_still_runs_out_of_talk():
+    c = Call()
+    paused_for(c, 320)
+    assert c.why() == ["idle"]
+
+
+def test_a_paused_plain_call_keeps_its_warning():
+    c = Call()
+    while c.r.warned is None:
+        c.pass_(0.5)
+    c.alive = False
+    c.act("mute", paused=True)
+    assert c.r.warned is not None and c.r.ans is not None and not c.out("hush")
+
+
+def test_a_paused_app_call_still_ends_at_an_hour():
+    c = Call(app=True)
+    paused_for(c, call_room.LONG)
+    c.act("mute", paused=True)
+    c.pass_(10)
+    assert c.why() == ["long"]
+
+
+@pytest.mark.parametrize("first, then", [(True, False), (False, True)])
+def test_taking_the_call_over_follows_the_new_holder(first, then):
+    c = Call(app=first)
+    box = queue.SimpleQueue()
+    c.r._post("take", "데스크톱", box, then)
+    c.r.pump()
+    assert box.get_nowait()["call"] == c.r.cid
+    assert (c.r.app, c.r.net) == (then, call_room.APP_NET if then else call_room.NET)
 
 
 def test_an_hour_a_closed_issue_and_silence_on_the_line_end_it():

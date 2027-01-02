@@ -56,9 +56,35 @@
     };
   }
 
-  /* 마이크를 연다 — `on.piece(조각)` · `on.level(dB, 초)` · `on.lost()`(마이크가 사라졌다). 못 열면 거절이다 */
-  function mic(ctx,on){
-    var shut=false,quiet=false,track=null,stream=null,node=null,src=null,enc=null,packets=[],stamp=0,broken=0;
+  /* 허용을 거절당했나 — 물러서서 또 청하면 묻는 창이 두 번 뜬다 */
+  function denied(x){return !!x&&(x.name==='NotAllowedError'||x.name==='SecurityError');}
+  /* 되울림 지우기는 폰의 마이크(`phone`)를 집을 때만 끈다. `id` 가 있으면 그 장치를 연다 */
+  function grab(at,id){
+    var a={echoCancellation:at!=='phone',noiseSuppression:true,autoGainControl:true,channelCount:1};
+    if(id)a.deviceId={exact:id};
+    return navigator.mediaDevices.getUserMedia({audio:a});
+  }
+  /* 이름에 speaker 가 든 마이크의 번호, 못 찾으면 빈 글. 장치 이름은 그 문서에서 마이크를 한 번 연 뒤에야 보이므로, 비어 있으면 한 번 열어 읽고 닫는다.
+     그때 허용을 거절당하면 그대로 거절이다 */
+  function speakerId(){
+    function inputs(){return navigator.mediaDevices.enumerateDevices().then(function(l){return l.filter(function(d){return d.kind==='audioinput';});});}
+    return Promise.resolve().then(inputs).then(function(l){
+      if(l.some(function(d){return !!d.label;}))return l;
+      return grab('phone').then(function(s){
+        function stop(){s.getTracks().forEach(function(t){t.stop();});}
+        return inputs().then(function(seen){stop();return seen;},function(x){stop();throw x;});
+      });
+    }).then(function(l){
+      var d=l.filter(function(x){return /speaker/i.test(x.label);})[0];
+      return d?d.deviceId:'';
+    }).catch(function(x){if(denied(x))throw x;return '';});
+  }
+
+  /* 마이크를 연다 — `on.piece(조각)` · `on.level(dB, 초)` · `on.lost()`(마이크가 사라졌다). 못 열면 거절이다.
+     `at` 은 어느 마이크인가다: 없으면 브라우저가 고른 것, `ear` 는 이어폰, `phone`·`speaker` 는 폰의 마이크를 집는다(`speaker` 는 되울림을 지우며 열어 소리도 스피커로 간다).
+     집을 것이 없거나 집은 것이 안 열리면 `ear` 로 연다(허용을 거절당한 것은 그대로 거절이다). 돌려주는 것의 `at` 이 실제로 연 것이다(`at` 없이 열면 그 칸이 없다) */
+  function mic(ctx,on,at){
+    var got=at,shut=false,quiet=false,track=null,stream=null,node=null,src=null,enc=null,packets=[],stamp=0,broken=0;
     function piece(){if(packets.length){var p=packets;packets=[];on.piece(pack(p));}}
     function encoder(){
       var e=new window.AudioEncoder({
@@ -83,7 +109,18 @@
     }
     /* 싸던 소리까지 조각으로 내보낸 뒤 끝나는 약속. 마이크는 그대로 듣는다 */
     function flush(){return enc.state==='configured'?enc.flush().then(piece,function(){}):Promise.resolve();}
-    return navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}}).then(function(s){
+    function take(){
+      if(at!=='phone'&&at!=='speaker')return grab(at);
+      function ear(){got='ear';return grab(got);}
+      return speakerId().then(function(id){
+        if(!id)return ear();
+        return grab(at,id).catch(function(x){
+          if(denied(x))throw x;
+          return ear();
+        });
+      });
+    }
+    return take().then(function(s){
       stream=s;track=s.getAudioTracks()[0];
       var url=URL.createObjectURL(new Blob([WORK],{type:'text/javascript'}));
       /* 같은 ctx 에 두 번째로 여는 때(이어 하기)에는 이미 등록한 이름이다 */
@@ -103,12 +140,13 @@
       };
       track.onended=gone;
       if(track.readyState==='ended')throw new Error('ended');
-      return {
+      var me={
         /* 실제로 열린 마이크의 설정 — 말이 안 들릴 때 무엇을 켜고 들었나를 안다(`plugins/call/call_trace.py`) */
         info:function(){
           var o={},k,g=track.getSettings?track.getSettings():{};
           for(k in {echoCancellation:1,noiseSuppression:1,autoGainControl:1,sampleRate:1,channelCount:1,latency:1})if(g[k]!=null)o[k]=g[k];
           o.label=track.label||'';o.ctx=ctx.sampleRate;
+          if(got)o.at=got;
           return o;
         },
         /* 음소거면 조용한 소리를 보내지 않고 아무것도 안 보낸다. 싸던 것까지 내보낸 뒤 끝나는 약속을 준다 */
@@ -119,12 +157,14 @@
         flush:flush,
         close:close
       };
+      if(got)me.at=got;
+      return me;
     }).catch(function(x){close();throw x;});
   }
 
   /* 대답 소리의 줄 — `on.heard({line,i,n,none})` 는 그 문장을 끝까지 틀었을 때(`none` 은 소리가 없던 문장), `on.busy(참거짓)` 은 소리가 나기 시작하고 그칠 때다 */
   function player(ctx,on){
-    var q=[],out=ctx.createGain(),gains={},cut={},end=0,busy=false,dead=false;
+    var q=[],out=ctx.createGain(),gains={},cut={},end=0,busy=false,dead=false,held=false;
     out.connect(ctx.destination);
     function ramp(p,v,sec){var t=ctx.currentTime;p.cancelScheduledValues(t);p.setValueAtTime(p.value,t);p.linearRampToValueAtTime(v,t+sec);}
     function gain(line){
@@ -142,7 +182,7 @@
       try{s.stop(at||0);}catch(x){}
     }
     function pump(){
-      if(dead)return;
+      if(dead||held)return;
       while(q.length&&q[0].bad)on.heard(q.shift());     /* 못 푸는 소리 — 서버가 이 문장을 기다리며 서지 않게 들은 것으로 친다 */
       for(var k=0;k<q.length;k++){
         if(q[k].src||q[k].bad)continue;
@@ -192,6 +232,12 @@
         pump();
         return was;
       },
+      /* 줄을 세운다(참). 소리 통로는 그대로 돈다. 풀면 끊긴 문장을 처음부터 다시 튼다 */
+      hold:function(b){
+        if(dead||held===b)return;
+        held=b;end=0;
+        if(b){q.forEach(function(it){drop(it);});tell();}else pump();
+      },
       line:function(){return q.length?q[0].line:null;},
       busy:function(){return busy;},
       close:function(){if(dead)return;dead=true;q.forEach(function(it){drop(it);});q=[];}
@@ -200,9 +246,9 @@
 
   /* 소리 신호 — [높이, 시작, 길이] 들. 침묵이 생각인지 끊김인지 귀로 가른다: 이어짐은 오르고, 끊김은 내리고, 음소거는 한 번(켜면 낮게 끄면 높게), 늦음은 같은 높이 둘이다.
      잇달아 못 들음은 짧게 내리는 둘 — 길게 셋이 내리는 끊김보다 반 넘게 짧다.
-     `tick` 은 듣고 있으니 이어 말하라는 「똑」(아이디어 통화만), `rest` 는 화면이 가려져 멎은 것이다 — 이어짐을 거꾸로 했다 */
+     `tick` 은 듣고 있으니 이어 말하라는 「똑」(아이디어 통화만), `rest` 는 화면이 가려져 멎은 것이다 — 이어짐을 거꾸로 했다. `over` 는 끝난 것이고 같은 높이 셋이다 */
   var TONES={link:[[523,0,.09],[784,.1,.14]],lost:[[440,0,.14],[330,.16,.14],[247,.32,.22]],mute:[[330,0,.09]],unmute:[[587,0,.09]],slow:[[392,0,.07],[392,.18,.07]],miss:[[494,0,.07],[370,.1,.12]],
-    tick:[[1250,0,.07]],rest:[[784,0,.1],[523,.11,.16]]};
+    tick:[[1250,0,.07]],rest:[[784,0,.1],[523,.11,.16]],over:[[523,0,.1],[523,.2,.1],[523,.4,.1]]};
   function tone(ctx,k){
     var list=TONES[k],t=ctx.currentTime+.01;
     if(!list||ctx.state!=='running')return;
@@ -212,6 +258,27 @@
       g.gain.setValueAtTime(0,a);g.gain.linearRampToValueAtTime(.12,a+.015);g.gain.setValueAtTime(.12,b-.03);g.gain.linearRampToValueAtTime(0,b);
       o.start(a);o.stop(b);
     });
+  }
+
+  /* 들리지 않는 소리 — 40Hz 를 아주 작게 계속 낸다. 앱이 쥔 통화가 말이 없는 동안에도 소리를 내는 중으로 남게 한다. `stop()` 이 끈다 */
+  function floor(ctx){
+    var o=ctx.createOscillator(),g=ctx.createGain(),off=false;
+    o.frequency.value=40;g.gain.value=.001;o.connect(g);g.connect(ctx.destination);
+    o.start(ctx.currentTime);
+    return {stop:function(){
+      if(off)return;
+      off=true;
+      try{o.stop(ctx.currentTime);g.disconnect();}catch(x){}
+    }};
+  }
+  /* 글자로 온 소리를 푼다 → 약속(`speech` 가 낼 것) */
+  function decode(ctx,b64){return ctx.decodeAudioData(bytes(b64).buffer);}
+  /* 미리 받아 풀어 둔 말(`buf`)을 `at` 초 뒤에 낸다 → 그 길이(초). 못 받아 없으면 아무것도 안 내고 0 이다 */
+  function speech(ctx,buf,at){
+    if(!buf)return 0;
+    var s=ctx.createBufferSource();
+    s.buffer=buf;s.connect(ctx.destination);s.start(ctx.currentTime+(at||0));
+    return buf.duration;
   }
 
   /* 대기음 — 맡긴 일을 기다리는 동안 되풀이한다. 이름 → {every 되풀이(초), notes:[꼴, 높이, 시작, 길이, 크기]}. 꼴 `hum` 은 고르게 이어지는 소리, `sine`·`triangle` 은 튕기는 소리다.
@@ -265,5 +332,5 @@
     };
   }
 
-  window.WDCallAudio={can:can,context:context,mic:mic,player:player,holder:holder,barge:barge,pack:pack,tone:tone,TONES:TONES,HOLDS:HOLDS};
+  window.WDCallAudio={can:can,context:context,mic:mic,player:player,holder:holder,barge:barge,pack:pack,tone:tone,floor:floor,decode:decode,speech:speech,TONES:TONES,HOLDS:HOLDS};
 })();

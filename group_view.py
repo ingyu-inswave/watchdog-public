@@ -6,12 +6,15 @@
 
 접이의 단추는 `button[data-sf=<열쇠>]` 이고 편 것은 이 기기가 기억한다(`flow_view.SF_KEY`). 상자는 `aria-controls` 에 띄어 적은 id 모두다 — 고정한
 행은 접히지 않아 접힌 구간이 끊긴다. 상자를 안 가리키는 단추도 있다: 폰만 줄이 넘칠 때이고, 그 줄(`.wf-po`)은 CSS 가 폰에서만 감춘다."""
+import collections
 import datetime as dt
 import re
 from typing import NamedTuple
 
 import flow_view
 import issuegroup
+import linewords
+import pcmark
 import pulse_view
 import scope
 import ui
@@ -57,12 +60,25 @@ def _fact(row, group, fact):
             f'{ui.esc(fact.text)}</span>')
 
 
-def _facts(row, group, now):
-    """둘째 덩이의 조각들 — 처리 중만 단계 글과 출력 칸이 함께 서고 나머지는 한 토막이다. 「안 정함」을 정리하는 범위에서는 그 이슈의 제안도 선다."""
+def _seat(row, where):
+    """처리 중 행의 세션이 도는 PC(이슈 #20908) — 산 세션이 없거나 관제소 PC 의 이름을 모르면 빈 글이다."""
+    return (row.get("pc") or where.hub) if (row.get("session") or {}).get("live") else ""
+
+
+def _facts(row, group, now, where=None):
+    """둘째 덩이의 조각들 — 처리 중만 단계 글과 출력 칸이 함께 서고 나머지는 한 토막이다. 「안 정함」을 정리하는 범위에서는 그 이슈의 제안도 선다.
+
+    `where`(`pcmark.Where`)가 있으면 처리 중은 다른 PC 에서 도는 세션의 이름을 앞에 세우고, 세션이 다른 PC 에 보낸 시험이 있으면 단계 글 대신 그것을 말한다.
+    닿지 않는 PC 의 행은 사실 글이 그 이름을 이미 말한다."""
     fact, out = issuegroup.fact(row, group), []
     if group == "run":
-        step = issuegroup.step_of(row)
-        out.append(f'<span class="wf-step">{ui.esc(step)}</span>' if step else "")
+        step, pc, sent = issuegroup.step_of(row), "", ""
+        if where is not None:
+            pc = "" if row.get("lost") else _seat(row, where) if where.list == "all" else row.get("pc") or ""
+            sent = linewords.sent_text(row.get("sent_runs"), _seat(row, where), "row") if where.sent else ""
+        out.append(f'<span class="pc-n" title="{ui.esc(pc)}">{ui.esc(pc)}</span>' if pc else "")
+        out.append(f'<span class="wf-step sent" title="{ui.esc(sent)}">{ui.esc(sent)}</span>' if sent
+                   else f'<span class="wf-step">{ui.esc(step)}</span>' if step else "")
         out.append(pulse_view.cell(row["tk"], now.timestamp(), slim=True) if row.get("tk") else "")
         fact = fact if fact.text != step else issuegroup.Fact("")
     out.append(_fact(row, group, fact))
@@ -77,11 +93,11 @@ def _body(when, title, facts, repo, said=""):
     return f'{_when(when)}<span class="wf-t" data-lp-t data-wd-name>{title}</span>{mt}{said}'
 
 
-def row_body(row, group, *, now, names=False):
+def row_body(row, group, *, now, names=False, where=None):
     """이슈와 세션 행의 속 — 언제 · 번호와 제목 · 사실 · 저장소. 이슈 없는 세션은 번호 자리 없이 제목이 앞에 선다."""
     mark = ui.driver_mark(row.get("drv"))
     title = mark + ui.esc(row["title"]) if row["free"] else f'<span class="id">#{int(row["iid"])}</span> {flow_view.pin_icon(row)}{mark}{ui.esc(row["title"])}'
-    return _body(issuegroup.when(row, group, now), title, _facts(row, group, now), flow_view.repo_cell(row) if names else "",
+    return _body(issuegroup.when(row, group, now), title, _facts(row, group, now, where), flow_view.repo_cell(row) if names else "",
                  flow_view.said_html(row.get("said")))
 
 
@@ -110,10 +126,10 @@ def made_row(row, *, now, names=False):
 
 # ── 묶음 ─────────────────────────────────────────────────────────────────────
 
-def _head(group, *, n=None, by="", end="", icon="", warn=False):
-    """묶음의 머리. 내 차례와 끝남의 `by` 는 센 수라 `data-gby` 를 달아 치는 동안 화면이 숨긴다(web/issuefind.js)."""
+def _head(group, *, n=None, by="", end="", icon="", warn=False, counted=False):
+    """묶음의 머리. 내 차례와 끝남의 `by`, 처리 중의 PC 별 수(`counted`)는 센 수라 `data-gby` 를 달아 치는 동안 화면이 숨긴다(web/issuefind.js)."""
     num = f'<span class="wf-gn" data-gn>{n}</span>' if n else ""
-    say = f'<span class="wf-by"{" data-gby" if group in ("me", "done") else ""}>{by}</span>' if by else ""
+    say = f'<span class="wf-by"{" data-gby" if counted or group in ("me", "done") else ""}>{by}</span>' if by else ""
     return f'<div class="wf-gh{" warn" if warn else ""}">{icon}<h2>{issuegroup.NAMES[group]}</h2>{num}{say}{end}</div>'
 
 
@@ -188,8 +204,20 @@ def _folded(group, rows, draw, *, filtering, token=""):
                             f'<div id="{box}" data-sfbox{"" if on else " hidden"}>{body}</div>'))
 
 
-def _run_head(n, sess):
-    """처리 중의 머리 — 세션 상태를 모르면 까닭을 한마디로 말하고, 못 읽었으면 다시 읽는 길을 둔다(스크립트가 없어도 가는 링크다)."""
+def _seats_by(rows, where):
+    """처리 중의 세션이 어느 PC 에서 도나 한 줄(이슈 #20908) — 「모두 tower」, 「tower 3 · w1 1 · 모름 2」. 관제소 PC 가 앞이고 나머지는 많은 차례다. 산 세션이 없거나
+    설정이 머리를 안 고르면 빈 글이다."""
+    if where is None or where.list != "head" or not where.hub:
+        return ""
+    n = collections.Counter(pcmark.UNKNOWN if r.get("lost") else _seat(r, where) for r in rows if (r.get("session") or {}).get("live"))
+    if len(n) == 1 and pcmark.UNKNOWN not in n:
+        return f"모두 {ui.esc(next(iter(n)))}"
+    order = sorted(n, key=lambda pc: (pc == pcmark.UNKNOWN, pc != where.hub, -n[pc], pc))
+    return " · ".join(f"{ui.esc(pc)} {n[pc]}" for pc in order)
+
+
+def _run_head(n, sess, seats=""):
+    """처리 중의 머리 — 세션 상태를 모르면 까닭을 한마디로 말하고, 못 읽었으면 다시 읽는 길을 둔다(스크립트가 없어도 가는 링크다). `seats` 는 `_seats_by` 의 글이다."""
     if sess.state == "failed":
         tip = f' title="{ui.esc(sess.why)}"' if sess.why else ""
         return _head("run", n=n, by=f'<span class="wf-fact bad"{tip}>{ui.icon("warning")}{UNREAD}</span>',
@@ -197,7 +225,7 @@ def _run_head(n, sess):
     if sess.state:
         return _head("run", n=n, by=PENDING)
     old = f'<span title="{ui.esc(sess.why)}">{ui.esc(sess.old)}</span>' if sess.old else ""
-    return _head("run", n=n, by=old or ("" if n else NONE), icon=ui.icon("progress_activity") if n else "")
+    return _head("run", n=n, by=" · ".join(x for x in (old, seats) if x) or ("" if n else NONE), icon=ui.icon("progress_activity") if n else "", counted=bool(seats))
 
 
 def _me_by(rows):
@@ -205,7 +233,7 @@ def _me_by(rows):
     return " · ".join(f"{name} {n[k]}" for k, name in KINDS if n[k]) or NONE
 
 
-def sections(parts, *, now=None, token="", names=False, by_iid=None, mirror=None, sess=Sess(), filtering=False, empties=True, layout="list"):
+def sections(parts, *, now=None, token="", names=False, by_iid=None, mirror=None, sess=Sess(), filtering=False, empties=True, layout="list", where=None):
     """묶음마다의 html `{묶음: section}` — 화면에 설 것만, `issuegroup.GROUPS` 차례다. 짜임은 이것을 늘어놓기만 한다.
 
     parts: `issuegroup.split` 의 답. mirror: 끝남 줄의 재료(`flow_view.DoneMirror`) — None 이면 끝남 묶음이 안 선다. filtering: 거르는 중이면 접지 않고
@@ -225,7 +253,7 @@ def sections(parts, *, now=None, token="", names=False, by_iid=None, mirror=None
             again, key = row["key"] in seen, row["key"]
             seen.add(key)
             return flow_view.row_html(row, token=token, now=now, names=names, by_iid=by_iid, group=group, pin=group == "pins",
-                                      again=again)
+                                      again=again, where=where)
         return draw
     for group in issuegroup.GROUPS:
         rows, draw = parts[group], drawer(group)
@@ -234,7 +262,7 @@ def sections(parts, *, now=None, token="", names=False, by_iid=None, mirror=None
                 out[group] = _section(group, "".join(map(draw, rows)))
         elif group in ("me", "run"):
             if rows or (empties and not filtering) or (group == "run" and sess.state and not filtering):
-                head = (_head("me", n=len(rows), by=_me_by(rows), warn=bool(rows)) if group == "me" else _run_head(len(rows), sess))
+                head = (_head("me", n=len(rows), by=_me_by(rows), warn=bool(rows)) if group == "me" else _run_head(len(rows), sess, _seats_by(rows, where)))
                 out[group] = _section(group, head + "".join(map(draw, rows)))
         elif not rows:
             continue
@@ -259,15 +287,15 @@ def sections(parts, *, now=None, token="", names=False, by_iid=None, mirror=None
 
 # ── 짜임 ─────────────────────────────────────────────────────────────────────
 
-def draw(parts, *, layout="list", now=None, mirror=None, sess=Sess(), filtering=False, **kw):
+def draw(parts, *, layout="list", now=None, mirror=None, sess=Sess(), filtering=False, where=None, **kw):
     """작업 탭의 묶음들 — `parts` 와 나머지 인자는 `sections` 의 것이다. 세울 것이 없으면 빈 글. 거르는 중에는 어느 짜임이든 위에서 아래로다: 맞는
     이슈가 안 고른 탭에 숨으면 안 되고, 비춘 끝남 줄도 없다."""
     layout, now = "list" if filtering else layout, now or dt.datetime.now()
-    secs = sections(parts, layout=layout, now=now, mirror=mirror, sess=sess, filtering=filtering, **kw)
+    secs = sections(parts, layout=layout, now=now, mirror=mirror, sess=sess, filtering=filtering, where=where, **kw)
     if layout == "cols":
         return _cols(secs, parts, unread=mirror is None)
     if layout == "time":
-        return _timeline(secs, _now_band(now, len(parts["me"]), len(parts["run"]), sess))
+        return _timeline(secs, _now_band(now, len(parts["me"]), len(parts["run"]), sess, _seats_by(parts["run"], where)))
     return _board(secs)
 
 
@@ -304,10 +332,10 @@ def _timeline(secs, band):
     return f'<div class="wf-gs" data-groups>{_named(secs.get("done", "") + band + rest)}</div>'
 
 
-def _now_band(now, me, run, sess):
+def _now_band(now, me, run, sess, seats=""):
     """「지금 16:36」 띠 — 내 차례와 처리 중의 머리를 대신하므로 두 수와, 세션 목록을 모르거나 낡았다는 말도 여기 선다. 둘 다 비어도 선다."""
     count = lambda name, n, unknown=False: f"{name} {n}" if n else name if unknown else f"{name} {NONE}"      # noqa: E731
-    say = f'<span class="wf-by" data-gby>{count("내 차례", me)} · {count("처리 중", run, bool(sess.state))}</span>'
+    say = f'<span class="wf-by" data-gby>{count("내 차례", me)} · {count("처리 중", run, bool(sess.state))}{f" ({seats})" if seats and not sess.state else ""}</span>'
     tip = f' title="{ui.esc(sess.why)}"' if sess.why else ""
     if sess.state == "failed":
         say += (f'<span class="wf-fact bad"{tip}>{ui.icon("warning")}{UNREAD}</span>'

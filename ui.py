@@ -211,6 +211,7 @@ BACKLAYER_JS = _web("backlayer.js")
 # 비밀값으로 보여 막힌 사람이 보는 알림과 되보내기(이슈 #20765, `window.wdSecret`) — `fetch` 를 감싸므로 셸 번들 앞쪽에 둔다. 번들이 없는 셸 문서
 # (`desk.render_shell`)와 폰 「공유」(`SHARE_JS_URL`)는 따로 싣는다.
 SECRETGATE_JS = _web("secretgate.js")
+CALLAPP_JS = _web("callapp.js")          # 관제소 앱과 말하는 다리 `window.WDCallApp`(이슈 #20871) — `CALLAUDIO_JS` 앞에 이어 붙는다
 CALLAUDIO_JS = _web("callaudio.js")      # 통화의 마이크와 소리(이슈 #20871) — `CALL_JS` 앞에 이어 붙는다
 CALLWAIT_JS = _web("callwait.js")        # 맡긴 일을 기다리는 동안의 낱말과 대기음의 때(이슈 #20871) — 같은 자산의 맨 앞이다. 통화 줄과 띠가 함께 읽는다
 CALL_JS = _web("call.js")                # 통화를 쥐는 맨 위 문서 `window.wdCall`(이슈 #20871) — `call_tag()` 가 싣는다
@@ -3529,7 +3530,7 @@ def _herask_settings():
 # 보기 값 저장소(이슈 #20317 작업 3) — 셸 문서가 따로 싣는 주소(셸 문서는 셸 번들을 안 싣는다). 칸 문서는 번들 안의 것을 쓴다.
 VIEW_JS_URL = _register_asset("view", "js", _JS_CTYPE, VIEW_JS)
 APPBRIDGE_JS_URL = _register_asset("appbridge", "js", _JS_CTYPE, APPBRIDGE_JS)      # 셸 번들을 안 싣는 맨 위 문서 둘(`stageshell`·`desk`)이 싣는다(이슈 #20594)
-CALL_ASSET_JS = CALLWAIT_JS + "\n;\n" + CALLAUDIO_JS + "\n;\n" + CALL_JS + "\n;\n" + CALLBAR_JS + "\n;\n" + CALLDIAL_JS
+CALL_ASSET_JS = CALLWAIT_JS + "\n;\n" + CALLAPP_JS + "\n;\n" + CALLAUDIO_JS + "\n;\n" + CALL_JS + "\n;\n" + CALLBAR_JS + "\n;\n" + CALLDIAL_JS
 CALL_JS_URL = _register_asset("call", "js", _JS_CTYPE, CALL_ASSET_JS)
 CALLBAR_CSS_URL = _register_asset("callbar", "css", "text/css; charset=utf-8", CALLBAR_CSS)
 

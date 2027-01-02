@@ -161,6 +161,11 @@ def test_ladder_order():
     assert got == ["overlay", "pop", "prev", "prev", "home", "hint", "leave", "overlay"]
 
 
+def test_owes_a_step_only_when_the_history_is_short():
+    """통화 중에 누른 알림의 단계는 누름이 없어 기록 칸을 못 쌓는다(이슈 #20871) — 그때만 껍데기가 폰의 뒤로를 맡는다. 더 갈 곳이 없는 자리는 지킴 칸이 모자라도 앱 밖이다."""
+    assert _many(["P.owes(0, 1, false)", "P.owes(1, 3, false)", "P.owes(1, 1, false)", "P.owes(2, 1, false)", "P.owes(0, 1, true)"]) == [True, True, False, False, False]
+
+
 def test_menu_keys():
     """「메뉴」 칸은 뿌리 경로마다 하나다 — 열쇠는 `menu:<경로>`(판 3 앞에 적어 둔 더미의 `menu` 도 메뉴 칸으로 친다)."""
     got = _many(["P.isMenu('menu')", "P.isMenu('menu:/infra')", "P.isMenu('/menu')", "P.isMenu('/issues')", "P.isMenu('')", "P.isMenu(null)",

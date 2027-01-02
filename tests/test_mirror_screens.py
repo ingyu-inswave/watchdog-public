@@ -322,8 +322,8 @@ def test_이슈_행이_닿는_PC_는_이름을_닿지_않는_PC_는_모름을_�
     near, lost, here = (flow_row(h, three.iid[k]) for k in ("near", "lost", "here"))
     line = {k: text(re.search(r'<a class="wf-gl".*?</a>', x, re.S)[0]) for k, x in (("near", near), ("lost", lost), ("here", here))}
     pc = {k: re.search(r'data-vt="pc"><dt>PC</dt><dd>(.*?)</dd>', x) for k, x in (("near", near), ("lost", lost), ("here", here))}
-    # 닿는 PC 의 이름은 값 표가 말하고(이슈 #20762) 행은 닿지 않는 PC 만 말한다. 첫 칸 「모름」은 언제부터 돌았나를 모른다는 뜻이다
-    assert pc["near"][1] == "w1" and "모름" not in near and "w1" not in line["near"]
+    # 닿는 PC 의 이름은 값 표와 행이 함께 말한다(이슈 #20908). 첫 칸 「모름」은 언제부터 돌았나를 모른다는 뜻이다
+    assert pc["near"][1] == "w1" and "모름" not in near and "w1" in line["near"].split()
     assert line["lost"].startswith("모름 ") and LOST_SAY in lost
     assert '<span class="wf-fact warn">PC w2 가 안 닿는다</span>' in lost
     assert pc["here"] is None and "모름" not in here and "안 닿는다" not in line["near"] + line["here"]

@@ -1,11 +1,12 @@
 /* 대화 면의 통화(이슈 #20871) — 걸고 끝내는 단추, 폰의 통화 줄과 데스크톱의 상태 줄, 도는 통화의 말, 오류 줄, 처음 한 번 규칙, 지난 통화 펴고 접기.
    통화를 쥔 것은 맨 위 문서의 `wdCall`(`web/call.js`)이고 여기는 그 상태를 그리기만 한다. 글과 꼴의 정본은 specs/2026-12-31-voice-call-20871-mockups/decisions.md,
+   앱이 쥔 통화(멎은 까닭, 남은 시간, 마이크를 말하는 둘째 줄, 「스피커로」)는 background/decisions.md 의 상태표, 마이크를 바꾸는 시트와 귀퉁이 그림은 web/callbar.js 가 그린다.
    가운데 칸(들었는지와 「지금 보내기」)은 그 옆 heard/decisions.md, 맡긴 일을 기다리는 동안의 그 칸은 waiting/decisions.md(낱말은 web/callwait.js), 내 말풍선(들린 말, 알아들은 뜻, 다음)과 고치는 판은 understood/decisions.md.
 
    앞은 DOM 없는 판단이다(`window.WDTalkCall`, 시험: tests/test_talkcall_js.py). 뒤는 묶기 — `root.tkCall = {on, toggle, place}`. `place` 는 `web/sessionchat.js` 의
    `paint` 가 조각을 합친 바로 뒤에 부른다: 도는 말은 서버 조각에 없어 합치기가 지우므로, 굴린 자리를 재기 전에 제자리에 다시 끼운다. */
 (function(){
-  var GUARD_MS = 400, TICK_MS = 120, RULE = 'talk:crule', SHUT = 'talk:cshut';
+  var GUARD_MS = 400, TICK_MS = 120, RULE = 'talk:crule', RULE_APP = 'talk:crule:app', SHUT = 'talk:cshut';
   /* 가운데 칸의 때(ms) — 소음이라고 말하기까지, 그 사이의 틈으로 봐 줄 만큼, 글이 안 나온다고 말하기까지, 「못 들었다」가 서 있기와 다시 말할 때 비키기까지, 「아직 말이 없다」 */
   var HUM = 0.2, HUM_MS = 1500, DIP_MS = 400, STUCK_MS = 4000, MISS_MS = 4000, YIELD_MS = 1500, NOSAY_MS = 2000, SEND = '지금 보내기';
   /* 말하는 동안 보이는 끝 글자 수 · 판에 치는 것을 알리는 사이 · 거둔 말풍선이 접히기 전에 서 있기 · 끝난 통화의 세던 말을 그만 기다리기 */
@@ -36,7 +37,7 @@
 
   /* 통화 줄에 보일 것 {k 상태, e 듣는 동안의 꼴, icon, word, sub, tone, say 읽어 줄 글, first 이것이 바뀔 때만 읽는다}, 기다리는 칸이면 {w 색, mark 점(go 번진다 · still 선다 · open 빈 고리),
      time, n} 도.
-     찾아보는 칸(생각하는 동안 `look` 이 있다)도 같은 꼴이다.
+     앱이 쥔 통화가 멎었거나 다시 잇는 중이면 `h`(까닭)도 있다. 찾아보는 칸(생각하는 동안 `look` 이 있다)도 같은 꼴이다.
      차례는 지금 벌어지는 일이 이긴다: 멎음·끊김·거는 중, 대답과 생각, 내 말소리(들린다·받아쓴다·못 들었다), 맡긴 일의 기다림, 음소거·듣는 중·소음. — `o` = {now, since 지금 상태가 된 때, tap 눌러야 멎나, noise 소음이 이어지나, phone} */
   var WORDS = {dial: ['call', '거는 중'], listen: ['', '듣는 중'], think: ['progress_activity', '생각하는 중'], speak: ['volume_up', '대답하는 중'],
     mute: ['mic_off', '음소거', 'warn'], relink: ['sync', '다시 잇는 중', 'bad'], paused: ['pause_circle', '통화가 멎었다', 'warn']};
@@ -44,14 +45,18 @@
     var lk = st.s === 'think' && st.look && window.WDCallWait ? window.WDCallWait.seek(st.look, {now: o.now, muted: st.muted}) : null,
       wt = st.wait && window.WDCallWait ? window.WDCallWait.show(st.wait, {now: o.now, muted: st.muted}) : null,
       k = st.muted && (st.s === 'listen' || st.s === 'think' && (lk || !wt)) ? 'mute' : st.s, w = WORDS[k] || WORDS.listen, gone = mmss(o.now - (o.since || o.now)),
-      task = st.n_hand ? ' · 맡긴 일 ' + st.n_hand : '', e = k === 'listen' ? ear(st, o) : '', x = EARS[e], miss = e.slice(0, 4) === 'miss';
-    if (lk) return {k: k, e: '', w: lk.tone, mark: 'go', icon: '', word: lk.word, sub: lk.sub, time: lk.time, n: 0, tone: '', say: lk.say, first: lk.word};
+      task = st.n_hand ? ' · 맡긴 일 ' + st.n_hand : '', e = k === 'listen' ? ear(st, o) : '', x = EARS[e], miss = e.slice(0, 4) === 'miss',
+      hd = window.WDCallWait ? window.WDCallWait.held(st, o.now) : null, still = hd ? hd.word + (hd.k === 'phone' || hd.k === 'rec' ? '. ' + hd.sub : '') : '',      /* 읽어 주는 글에는 시간이 없다 */
+      at = window.WDCallWait && !st.muted ? window.WDCallWait.mic(st, o.now) : '';
+    if (hd) return {k: hd.k === 'net' ? 'relink' : 'paused', h: hd.k, e: '', w: hd.tone === 'bad' ? 'bad' : 'me', icon: hd.icon, word: hd.word, sub: hd.sub, tone: hd.tone, say: still, first: still};
+    if (lk) return {k: k, e: '', w: lk.tone, mark: 'go', icon: '', word: lk.word, sub: at || lk.sub, time: lk.time, n: 0, tone: '', say: lk.say, first: lk.word};
     if (wt && (k === 'mute' || e === 'quiet' || e === 'noise')) return {k: k, e: k === 'mute' ? '' : 'wait', w: wt.tone, mark: wt.mark === 'dot' ? st.wait.still ? 'still' : 'go' : wt.mark, icon: wt.icon,
-      word: wt.word, sub: wt.sub, time: wt.time, n: wt.n, tone: '', say: wt.say, first: wt.word};
+      word: wt.word, sub: wt.tone === 'ok' && at || wt.sub, time: wt.time, n: wt.n, tone: '', say: wt.say, first: wt.word};
+    if (x && at && (e === 'quiet' || e === 'noise')) x = [x[0], at];
     if (x) return {k: k, e: e, icon: miss ? 'warning' : '', word: x[0], tone: miss ? 'warn' : '', say: miss ? x[0] : wt ? wt.say : w[1], first: miss ? x[0] : wt ? wt.word : w[1],
       sub: !x[1] || !o.phone && x[1] === EARS.voice[1] ? mmss(o.now - (st.t0 || o.now)) + task : x[1]};
     return {k: k, e: '', icon: w[0], word: w[1], tone: w[2] || '', say: w[1], first: w[1],
-      sub: k === 'dial' ? '지금 상황을 읽는다' : k === 'speak' ? (st.muted || o.tap ? '누르면 멎는다' : '말하거나 누르면 멎는다') : k === 'mute' ? '내 말이 안 들린다'
+      sub: k === 'dial' ? '지금 상황을 읽는다' : k === 'speak' ? (st.muted || o.tap ? '누르면 멎는다' : '말하거나 누르면 멎는다') : k === 'mute' ? '내 말이 안 들린다' : k === 'think' && at ? at
         : k === 'relink' ? gone + '째 · 맡긴 일은 계속' : k === 'paused' ? (st.by === 'hidden' ? '화면이 가려져서 · ' : st.by === 'sound' ? '새로 고쳐서 · ' : '') + gone + '째' + task : mmss(o.now - (st.t0 || o.now)) + task};
   }
 
@@ -60,6 +65,7 @@
     var why = dot(st.why), x = st.other || {}, here = o.phone ? '이 폰으로 옮기기' : '이 컴퓨터로 옮기기';
     if (st.err === 'mic') return {icon: 'mic_off', quiet: false, b: '마이크가 막혀 있다', act: 'again', name: '다시 걸기',
       s: why || (o.app ? '폰 설정의 관제소 앱 권한에서 마이크를 허용하면 바로 걸 수 있다' : '주소 줄 왼쪽 사이트 정보에서 마이크를 허용하면 바로 걸 수 있다')};
+    if (st.err === 'hold') return {icon: 'warning', quiet: true, b: st.why, act: 'again', name: '다시 걸기', s: '끝나면 걸 수 있다'};
     if (st.err === 'lost') return {icon: 'cloud_off', quiet: false, b: '통화가 끊겼다', act: 'again', name: '다시 걸기',
       s: (why || (o.linked === false ? '관제소에 닿지 못했다.' : '30초 동안 다시 잇지 못했다.')) + (st.n_hand ? ' 맡긴 일 ' + st.n_hand + '건은 계속된다' : '')};
     if (st.err === 'engine') return {icon: 'warning', quiet: true, b: '지금은 통화를 받을 수 없다', act: o.voice ? 'voice' : 'again', name: o.voice ? '음성 대화로' : '다시 걸기',
@@ -258,9 +264,9 @@
     /* 이 화면의 기억: `was` 앞 상태, `since` 그 상태가 된 때, `linked` 이 화면이 본 통화가 이어진 적, `lines` 그려 둔 말 {번호: 줄}, `had` 통화가 도는 동안 있던 지난 통화,
        `keep` 끝났지만 아직 접힌 줄이 안 와 남겨 둔 말, `folded` 그 줄이 왔다(이제 마저 세는 말만 여기서 그린다), `opened` 들린 말을 편 말풍선 {열쇠: 1}, `lines2` 뜻이 설 때의 들린 말
        줄 수 {열쇠: 줄}, `told` 마지막에 읽어 준 차례 {줄: 차례}, `fx` 고치는 판 {line, seed 처음 글, at 마지막으로 알린 때, kind}, `laid` 글을 두고 접은 판, `hush` 다른 대화의 녹음이 끈 소리, `noise` 이어지는 소리의 기억(`hum`), `turned` 가운데 칸의 뜻이 바뀐 때,
-       `spoke` 마지막에 읽어 준 첫 줄, `dotEl`·`dotK` 대화 면에 넘긴 칸의 점 */
+       `ruleFor` 안내가 누구의 글인가(참이면 앱이 쥔 통화, 아직 모르면 null), `spoke` 마지막에 읽어 준 첫 줄, `dotEl`·`dotK` 대화 면에 넘긴 칸의 점 */
     var cd = null, was = 'off', since = 0, linked = null, nodes = {}, had = null, keep = false, hush = false, openAt = 0, eat = 0, tick = 0, noise = {}, turned = 0, frame = '', errKey = '', gap = null, nowAt = '', mem = {}, folded = false,
-      opened = {}, lines2 = {}, told = {}, fx = null, laid = {}, spoke = '', dotEl = null, dotK = '', saying = root.appendChild(document.createElement('div'));
+      opened = {}, lines2 = {}, told = {}, ruleFor = null, fx = null, laid = {}, spoke = '', dotEl = null, dotK = '', saying = root.appendChild(document.createElement('div'));
     saying.className = 'srlive tk-csay';
     saying.setAttribute('role', 'status');
 
@@ -301,16 +307,19 @@
 
     /* ── 통화 줄 ── 뼈대는 꼴이 바뀔 때만 다시 짓는다. 상태마다 다시 지으면 초점이 빠지고 읽어 주는 낱말이 끊긴다.
        가운데 칸은 단추 하나(`.chush`)가 글 위를 덮는다. 듣는 동안은 「지금 보내기」, 대답 중에는 「대답 멈추기」이고 노드는 그대로다 */
+    /* 꼴 — live 도는 통화, paused 사람이 이어야 하는 멎음, held 저절로 이어지는 멎음(음소거도 「이어 하기」도 없다), ear 이어폰이 끊겼다(음소거와 글로 쓰기 자리에 「스피커로」) */
+    function frameOf(st){ return st.s !== 'paused' ? 'live' : !st.hold ? 'paused' : st.hold === 'ear' ? 'ear' : 'held'; }
     function build(kind){
       var had = row.contains(document.activeElement);
       frame = kind; spoke = '';
-      row.innerHTML = (kind === 'paused' ? '' : '<button type="button" class="cround" data-cl="mute" aria-pressed="false" aria-label="음소거" title="음소거 — Alt+M">' + icon('mic') + '</button>'
-          + '<button type="button" class="cround ctype" data-cl="type" aria-expanded="false" aria-label="글로 쓰기" title="글로 쓰기">' + icon('edit_note') + '</button>')
+      row.innerHTML = (kind === 'ear' ? '<button type="button" class="btn cgo" data-cl="speaker">스피커로</button>' : '')
+        + (kind !== 'live' ? '' : '<button type="button" class="cround" data-cl="mute" aria-pressed="false" aria-label="음소거" title="음소거 — Alt+M">' + icon('mic') + '</button>')
+        + (kind === 'paused' || kind === 'ear' ? '' : '<button type="button" class="cround ctype" data-cl="type" aria-expanded="false" aria-label="글로 쓰기" title="글로 쓰기">' + icon('edit_note') + '</button>')
         + '<div class="cs"><span class="clv" aria-hidden="true"><i></i></span><span class="ct"><span class="cw"><span class="ci"></span><b></b><span class="cg"><span></span><span class="cn"></span></span></span><span class="cl"></span></span>'
         + '<span class="csend" aria-hidden="true">' + icon('send') + '<b>' + SEND + '</b></span><span class="sr" role="status"></span><button type="button" class="chush" data-cl="" hidden></button></div>'
         + (kind === 'paused' ? '<button type="button" class="btn cgo" data-cl="resume">이어 하기</button>' : '')
         + '<button type="button" class="cend" data-cl="end">' + icon('call_end') + '<span class="clab"></span></button>';
-      if (had) focus(kind === 'paused' ? q1(row, '[data-cl=resume]') : row);
+      if (had) focus(q1(row, '[data-cl=resume],[data-cl=speaker]') || row);
     }
     /* 상태 점은 이 칸의 것이어도 대화 면이 그린다(`marks`) — 움직이는 점은 화면에 하나이고, 기다리는 칸이 서 있는 동안은 여기다 */
     function lend(el, k){
@@ -319,12 +328,13 @@
       if (api.mark) api.mark(el, k);
     }
     function paint(st){
-      var now = Date.now(), lv = cd ? cd.level() : 0, f, kind = st.s === 'paused' ? 'paused' : 'live', b, i, t;
+      var now = Date.now(), lv = cd ? cd.level() : 0, f, kind = frameOf(st), b, i, t;
       if (st.s !== 'listen' || st.muted) noise = {};
       f = face(st, {now: now, since: since, tap: tap, phone: narrow(), noise: hum(noise, lv, now)});
       if (frame !== kind) build(kind);
       put(row, 'data-s', f.k); put(row, 'data-e', f.e); put(row, 'data-tone', f.tone);
       if (f.w) put(row, 'data-w', f.w); else row.removeAttribute('data-w');
+      if (f.h) put(row, 'data-h', f.h); else row.removeAttribute('data-h');
       q1(row, '.cs').style.setProperty('--lv', f.e && f.e !== 'none' ? lv.toFixed(3) : '0');
       i = q1(row, '.ci');
       t = f.mark ? 'mk' : f.icon;
@@ -340,7 +350,7 @@
       put(b, 'aria-disabled', String(!t));
       b.hidden = !t && b !== document.activeElement;          /* 초점을 쥔 칸은 뜻이 없는 동안에도 둔다 — 글쇠로 통화하는 사람이 차례마다 Tab 을 다시 안 누르게 */
       b = q1(row, '[data-cl=mute]');
-      if (b) { put(b, 'aria-pressed', String(!!st.muted)); t = st.muted ? 'mic_off' : 'mic'; write(q1(b, '.msr'), t); }
+      if (b) { put(b, 'aria-pressed', String(!!st.muted)); t = st.muted ? 'mic_off' : 'mic'; write(q1(b, '.msr'), t); if (window.wdCallBar && window.wdCallBar.mic) window.wdCallBar.mic(b, st); }
       put(q1(row, '[data-cl=type]'), 'aria-expanded', String(root.classList.contains('tk-ctype')));
     }
     /* 보이는 차례와 Tab 차례가 같게 — 폰은 작성 줄 아래, 데스크톱은 위 */
@@ -637,7 +647,7 @@
           if (st.s === 'dial') linked = false;
           dockAt(); frame = ''; turned = 0; row.hidden = false;
           paint(st); enter(row);
-          rule.hidden = !!recall(loc, RULE);
+          ruleFor = null;
           setTimeout(function(){ if (!row.hidden && !row.contains(document.activeElement) && !rule.contains(document.activeElement)) focus(row); }, 0);
         } else {
           var a = document.activeElement, mine = !a || a === document.body || row.contains(a);
@@ -653,6 +663,7 @@
       }
       if (on) {
         paint(st);
+        rules(st);
         if (!rule.hidden && st.lines.some(function(l){ return l.who === 'me' && l.text; })) ruled();      /* 말을 시작했다 — 규칙은 할 일을 했다 */
       }
       errs(st);
@@ -676,7 +687,15 @@
       if (rec && !hush && !st.muted) { hush = true; cd.mute(true); }
       else if (!rec && hush) { hush = false; cd.mute(false); }
     }
-    function ruled(){ store(loc, RULE, '1'); rule.hidden = true; }
+    /* 처음 한 번 — 앱이 쥔 통화는 다섯째와 여섯째 줄이 다르고, 이미 닫은 폰에도 한 번 더 선다. 앱의 답을 기다리는 동안에는 어느 쪽인지 몰라 안 세운다 */
+    function rules(st){
+      var app = !!st.app;
+      if (st.asking || app === ruleFor) return;
+      ruleFor = app;
+      cls(rule, 'app', app);
+      rule.hidden = !!recall(loc, app ? RULE_APP : RULE);
+    }
+    function ruled(){ store(loc, RULE, '1'); if (ruleFor) store(loc, RULE_APP, '1'); rule.hidden = true; }
 
     /* ── 걸고 끝내기 ── */
     function start(take){
@@ -693,7 +712,11 @@
       if (root.tkVoice && root.tkVoice.shut) root.tkVoice.shut();
       store(ses, SHUT, '');
       buzz();
-      cd.start(iid, '#' + iid, !!take, {miss: attr(root, 'data-cmiss') || '', hold: holdMs()});
+      cd.start(iid, '#' + iid, !!take, {miss: attr(root, 'data-cmiss') || '', hold: holdMs(), card: card()});
+    }
+    /* 앱의 알림에 설 것 — 누구와, 무엇으로, 누르면 어디로 */
+    function card(){
+      return {kind: attr(root, 'data-role') ? 'sec' : 'issue', who: cname, title: attr(root, 'data-ctitle') || '', path: (window.WD_BASE || '') + '/issues/' + iid + '/talk'};
     }
     function toggle(){
       if (!cd) return;
@@ -753,7 +776,8 @@
     function press(a, b){
       var t;
       if (a === 'end') { buzz(); cd.end(); }
-      else if (a === 'mute') { buzz(); cd.mute(!state().muted); }
+      else if (a === 'mute') { if (state().s === 'paused' && state().hold) return; buzz(); cd.mute(!state().muted); }
+      else if (a === 'speaker') { buzz(); cd.pick('speaker'); }
       else if (a === 'stop') cd.act('stop');
       else if (a === 'send') { if (state().s === 'listen' && !state().muted) { buzz(); cd.act('send'); } }
       else if (a === 'drop') drop(+attr(b, 'data-line'));

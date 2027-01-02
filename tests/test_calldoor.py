@@ -56,6 +56,10 @@ class Fake:
     def now(self):
         return {"call": CID, "iid": 1, "device": "폰", "secs": 4, "state": "listen"}
 
+    def words(self, who):
+        self.calls.append(("words", who))
+        return {"mute": "T2dn", "unmute": "T2dn", "cut": "T2dn", "back": "T2dn", "card": "T2dn"}
+
 
 @pytest.fixture
 def live(monkeypatch):
@@ -87,7 +91,7 @@ def _req(lc, method, path, body=None, token=TOKEN):
 
 
 ROUTES = [("POST", "/call/start", b"{}"), ("POST", f"/call/up/{CID}/1", b"x"), ("GET", f"/call/down/{CID}", None),
-          ("POST", f"/call/act/{CID}", b"{}"), ("GET", "/call/now", None)]
+          ("POST", f"/call/act/{CID}", b"{}"), ("GET", "/call/now", None), ("GET", "/call/words", None)]
 
 
 @pytest.mark.parametrize("method,path,body", ROUTES)
@@ -213,3 +217,25 @@ def test_now_marks_the_secretary(live, fake):
         fake.now = lambda iid=iid: {"call": CID, "iid": iid, "device": "폰", "secs": 1, "state": "listen"}
         code, got = _req(lc, "GET", "/call/now")
         assert code == 200 and got["iid"] == iid and got.get("sec") is want
+
+
+def test_start_passes_app_only_when_true(live, fake):
+    lc, _ = live
+    for body in ({"iid": 12, "app": True}, {"idea": True, "app": True}):
+        assert _req(lc, "POST", "/call/start", json.dumps(body).encode())[0] == 200
+        assert fake.calls[-1][-1] == ("app", True), body
+    for no in ("yes", 1, "true", False, None):
+        assert _req(lc, "POST", "/call/start", json.dumps({"iid": 12, "app": no}).encode())[0] == 200
+        assert fake.calls[-1] == ("start", 12, None, "", False), no
+
+
+def test_words_come_from_the_provider_for_this_person(live, fake, monkeypatch):
+    lc, logged = live
+    monkeypatch.setattr(console.auth, "acting_user", lambda: 3)
+    code, got = _req(lc, "GET", "/call/words")
+    assert code == 200 and set(got) == {"mute", "unmute", "cut", "back", "card"} and fake.calls == [("words", 3)]
+    assert logged == [("GET", "/call/words", 200)]
+    fake.words = lambda who: {"error": "off", "why": "안 깔렸어요"}
+    assert _req(lc, "GET", "/call/words") == (404, {"error": "off", "why": "안 깔렸어요"})
+    fake.words = lambda who: {"error": "fail", "why": "못 만들었어요"}
+    assert _req(lc, "GET", "/call/words") == (503, {"error": "fail", "why": "못 만들었어요"})

@@ -491,6 +491,26 @@ def ogg(wav, rate, av, np):
     return out.getvalue()
 
 
+def faster(wav, rate, times, av, np):
+    """높낮이는 두고 `times` 배 빠르게 한다(ffmpeg `atempo`)."""
+    graph = av.filter.Graph()
+    src = graph.add_abuffer(format="flt", sample_rate=rate, layout="mono", time_base=f"1/{rate}")
+    tempo, out = graph.add("atempo", str(times)), graph.add("abuffersink")
+    src.link_to(tempo)
+    tempo.link_to(out)
+    graph.configure()
+    frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(wav, np.float32).reshape(1, -1), format="flt", layout="mono")
+    frame.sample_rate, frame.pts = rate, 0
+    src.push(frame)
+    src.push(None)
+    got = []
+    while True:
+        try:
+            got.append(out.pull().to_ndarray().reshape(-1))
+        except (av.error.EOFError, av.error.BlockingIOError):
+            return np.concatenate(got)
+
+
 class Mouth(threading.Thread):
     """읽기 스레드. `hush` 는 줄에 선 것과 지금 만드는 것을 함께 버린다."""
 
@@ -524,15 +544,20 @@ class Mouth(threading.Thread):
         text = "".join(" " if c in bad else c for c in text).strip()
         if not any(c.isalnum() for c in text):
             return b""
-        wav, _secs = self.tts.synthesize(text, self.voice(voice), lang="ko", total_steps=steps, speed=min(2.0, max(0.7, 1.05 * rate)))
+        # 모델은 빠르게 읽으라면 짧은 문장을 빠뜨린다 — 48문장 글자 틀림 1.0배 2%, 1.25배 14%(빈 소리 3), 1.5배 38%(11). 1.0배로 만들어 `atempo` 로 빨리하면 5%, 6%, 빈 소리 0.
+        wav, _secs = self.tts.synthesize(text, self.voice(voice), lang="ko", total_steps=steps, speed=max(0.7, 1.05 * min(1.0, rate)))
         wav = trim(np.asarray(wav).reshape(-1), self.tts.sample_rate, np)
+        if rate > 1.0 and len(wav):
+            try:
+                wav = faster(wav, self.tts.sample_rate, rate, av, np)
+            except Exception as e:          # 1.0배로라도 들려준다
+                note("빠르게 못 만들었다", e)
         return ogg(wav, self.tts.sample_rate, av, np) if len(wav) else b""
 
     def keep(self, text, conf):
         """첫머리 하나를 미리 만든다. 못 만들었으면 빈 소리로 적어 되풀이하지 않는다 — 그 말은 그때 만든다."""
-        rate = min(1.0, conf["rate"]) if text == HUM else conf["rate"]      # 짧은 「음,」은 빠르게 만들면 소리가 빈다(1.5배에서 열에 여덟)
         try:
-            self.kept[text] = self.sound(text, conf["voice"], rate, STEPS[1])
+            self.kept[text] = self.sound(text, conf["voice"], conf["rate"], STEPS[1])
             if not self.kept[text]:
                 note("첫머리의 소리가 비었다")
         except Exception as e:
@@ -542,6 +567,17 @@ class Mouth(threading.Thread):
     def hum(self, line, conf):
         if self.kept.get(HUM) and not line.dead:
             line.send({"t": "hum", "call": conf["call"]}, self.kept[HUM])
+
+    def word(self, line, head):
+        """통화 밖의 한 마디(`call_link.Engine.sound`). `hush` 와 `open` 이 버리지 않는다. 못 만들었으면 빈 소리다."""
+        if line.dead:
+            return
+        try:
+            data = self.sound(str(head.get("text") or ""), str(head.get("voice") or VOICE), _num(head.get("rate"), 0.5, 2.0, 1.0), STEPS[1])
+        except Exception as e:
+            note("한 마디를 못 만들었다", e)
+            data = b""
+        line.send({"t": "word", "n": head.get("n")}, data)
 
     def run(self):
         try:
@@ -568,6 +604,9 @@ class Mouth(threading.Thread):
                     self.kept, self.manner = {}, (val["voice"], val["rate"])
                 line.up(val["call"], "mouth")
                 self.hum(line, conf)
+                continue
+            if what == "word":
+                self.word(line, val)
                 continue
             if turn != self.turn or line.dead:
                 continue
@@ -714,6 +753,8 @@ class Engine(Door):
             self.mouth.jobs.put((self.mouth.turn, line, "say", head))
         elif t == "hush":
             self.mouth.hush()
+        elif t == "word":           # 통화가 없어도 된다
+            self.mouth.jobs.put((self.mouth.turn, line, "word", head))
         elif t == "open":
             self.mouth.hush()
             line.opened += 1

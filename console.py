@@ -3403,6 +3403,7 @@ GET_ROUTES = routes.Registry([
     routes.Route("GET", "pred", herask_run.ID_RE.fullmatch, "_get_here", auth="header", resp="json", name="/here/<id>"),
     # 통화(이슈 #20871, `calldoor`) — 오간 말이 나가므로 GET 도 헤더 토큰을 핸들러가 잰다. 하위는 CORE_SUBTREES 가 덮는다
     routes.Route("GET", "exact", "/call/now", "_get_call", auth="header", resp="json", name="/call/now"),
+    routes.Route("GET", "exact", "/call/words", "_get_call", auth="header", resp="json", name="/call/words"),
     routes.Route("GET", "pred", calldoor.DOWN_RE.fullmatch, "_get_call", auth="header", resp="json", name="/call/down/<cid>"),
     # 터미널 화면(이슈 #20898, `term_view`) — 꺼져 있거나 표나 손님이면 404 다
     routes.Route("GET", "exact", term_view.PATH, "_get_term", resp="html", name=term_view.PATH),
@@ -11910,13 +11911,16 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(code, json.dumps(obj, ensure_ascii=False))
 
     def _get_call(self, u, q):
-        """GET /call/now · /call/down/<cid>?after=<n> — 통화(이슈 #20871). 헤더 토큰을 여기서 잰다. 직접 답했으니 None."""
+        """GET /call/now · /call/words · /call/down/<cid>?after=<n> — 통화(이슈 #20871). 헤더 토큰을 여기서 잰다. 직접 답했으니 None."""
         if not auth.header_ok(self.headers):
             _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 403)
             self._send_json(403, '{"error": "토큰 불일치"}')
             return None
         if u.path == "/call/now":
             self._call_reply("GET", *calldoor.now())
+            return None
+        if u.path == "/call/words":
+            self._call_reply("GET", *calldoor.words(auth.acting_user()))
             return None
         code, got = calldoor.down(u.path, (q.get("after") or ["0"])[0])
         if code == 200:

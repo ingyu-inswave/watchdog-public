@@ -1,8 +1,11 @@
 """화면이 「이 세션은 어느 PC 의 것인가」를 말하는 꼴(이슈 #20676) — 이름 표지, 닿지 않는 PC 의 「모름」 글, 잠근 조작 곁의 까닭.
 
 다른 PC 의 거울이 없으면 아무 글도 안 낸다. 이 PC 의 세션과 자기 자신의 거울(`mirror.LOOP`)에는 이름이 없다. 닿는 PC 의 세션은 이 PC 의 것과 같이
-쓴다 — 닿나는 `sessguard.away_why` 하나로 잰다. DB 를 안 연다."""
+쓴다 — 닿나는 `sessguard.away_why` 하나로 잰다. DB 를 안 연다(`where` 만 받은 연결로 읽는다).
+
+관제소 PC 의 이름은 따로다(이슈 #20908) — `where` 가 등록부의 이름과 사람의 설정 셋을 함께 주고, 대화와 이슈 목록이 그것으로 「여기서 돈다」를 말한다."""
 import datetime as dt
+from typing import NamedTuple
 
 import mirror
 import sessguard
@@ -115,6 +118,34 @@ def far():
 def label(pc):
     """PC 이름 표지, 빈 글이면 빈 글."""
     return f'<span class="pc-n">{ui.esc(pc)}</span>' if pc else ""
+
+
+class Where(NamedTuple):
+    """세션이 도는 PC 를 말하는 법 — `hub` 는 관제소 PC 의 등록 이름(다른 PC 를 등록하지 않았으면 빈 글), `talk`·`list` 는 설정 `pc.talk`·`pc.list` 의 값,
+    `sent` 는 다른 PC 에 보낸 시험을 말하나."""
+    hub: str = ""
+    talk: str = "always"
+    list: str = "head"
+    sent: bool = True
+
+    def talk_name(self, far_pc):
+        """대화에 설 이름 — 다른 PC 면 그 이름, 관제소 PC 면 늘 보일 때만 그 이름."""
+        return far_pc or (self.hub if self.talk == "always" else "")
+
+
+def where(conn):
+    """등록부와 설정을 읽어 `Where` 를 낸다. 못 읽으면 이름 없이 공장값이다 — 표지 하나가 화면을 못 세우면 안 된다."""
+    import auth
+    import defaults
+    try:
+        rows = conn.execute("SELECT name, ssh FROM pc").fetchall()
+        hub = next((r[0] for r in rows if r[1] == "local"), "") if any(r[1] != "local" for r in rows) else ""
+        user = auth.acting_user()
+        talk, lst, sent = (defaults.get(conn, k, user) for k in ("pc.talk", "pc.list", "pc.sent"))
+    except Exception as e:  # noqa: BLE001
+        print(f"pcmark.where: 세션이 도는 PC 를 못 읽었다({type(e).__name__}: {e})", flush=True)
+        return Where()
+    return Where(hub, talk, lst, sent == "1")
 
 
 def talk_why(pc):

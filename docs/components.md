@@ -299,11 +299,12 @@
 | `web/talkwake.js` | **대화 면을 보는 동안 폰 화면 켜 두기**(이슈 #20125)다. 화면 꺼짐 막기를 잡고 풀고, ＋ 서랍 「화면 켜 두기」 칸에 지금 잡혔는지를 적는다. 동작은 [`console-screens.md`](console-screens.md) 「화면 켜 두기」 |
 | `web/talkrec.js` | **음성 메시지 녹음과 올리기**(이슈 #20347)다. 앞은 DOM 을 모르는 순수 판단(`window.WDTalkRec` — 시간 글, 소리 막대, 늦어짐, 오류 글, 상태 전이), 뒤가 녹음 줄, 폰 마이크를 누른 채 말하기, 기기 저장(IndexedDB `watchdog-voice`), 올리기와 다시 올리기, 말풍선 조작, 키를 붙인다. `chatstt.ready()` 가 참인 화면에만 실린다 | 「`chatstt_view.py`·`web/talkrec.js`」 절 |
 | `web/talkvoice.js` | **음성 대화**(이슈 #20349)다. 앞은 DOM 을 모르는 순수 판단(`window.WDTalkVoice` — 들려줄 글 다듬기, 요점, 결정 문장, 말 끝 판정, 상태에서 글과 단추), 뒤가 고리, 들려주기, 모드 줄, 키를 붙인다. 녹음은 `web/talkrec.js` 의 `tkRec.open` 을 쓴다. `chatstt.ready()` 가 참인 화면에만 실린다 | [`console-screens.md`](console-screens.md) 「음성 대화」, 「`chatstt_view.py`·`web/talkrec.js`」 절 |
-| `calldoor.py` | **통화 주소의 몸통**(이슈 #20871)이다. `/call/start`·`/call/up`·`/call/down`·`/call/act`·`/call/now` 를 화면과 제공자 `call` 사이에서 잇는다. 제공자가 없으면 404, 모르는 통화는 410 이다. `{idea: true}` 면 이슈 없이 거는 아이디어 통화다(이슈 #20896). 소리와 오간 말은 로그에도 예외 글에도 싣지 않는다 | 「[통화](#통화)」 절 |
+| `calldoor.py` | **통화 주소의 몸통**(이슈 #20871)이다. `/call/start`·`/call/up`·`/call/down`·`/call/act`·`/call/now`·`/call/words` 를 화면과 제공자 `call` 사이에서 잇는다. 제공자가 없으면 404, 모르는 통화는 410 이다. `{idea: true}` 면 이슈 없이 거는 아이디어 통화다(이슈 #20896). 소리와 오간 말은 로그에도 예외 글에도 싣지 않는다 | 「[통화](#통화)」 절 |
 | `calllog.py` | **통화 기록**이다. 표 `issue_call`·`issue_call_line` 을 읽고 쓰는 곳은 여기 하나다. 표가 핵심(`tracker.SCHEMA`)에 있어 플러그인을 꺼도 지난 통화는 읽힌다. 글만 들고 팀 서버로 보내지 않는다 아이디어 통화가 이어 가는 것의 이름은 `issue_call.seed` 에 적고 나르기만 한다(이슈 #20896). | 「[통화](#통화)」 절 |
 | `callhand.py` | **통화에서 맡긴 말을 세션에 넘기기**다. 화면의 보내기와 같은 `sessionchat.send` 를 써서 산 세션이면 끼워 넣고, 끝났으면 깨우고, 없으면 새 회차를 띄운다 | 「[통화](#통화)」 절 |
 | `web/callwait.js` | **맡긴 일을 기다리는 동안의 낱말 표**(`window.WDCallWait`)다. 상태마다 표지, 첫 줄, 둘째 줄, 색을 들고 대기음을 낼 때인지(찾아보는 중 포함)도 여기서 정한다. 통화 줄과 통화 띠가 함께 읽고, 목소리의 글은 `plugins/call/call_wait.py` 가 쥔다. `call.js` 와 한 자산의 맨 앞이다 | 「[통화](#통화)」 절 |
 | `web/call.js` | **통화를 쥐는 맨 위 문서**(`window.wdCall`, `WDCallTop()`)다. 폰은 화면을 옮기면 칸 문서가 갈려서 껍데기의 맨 위 문서가 쥔다 아이디어 통화의 찾은 것(`finds`)과 이어 가는 글(`from`, `seed`)도 여기가 쥐고, `WDCallIdea({from, line, kind})` 가 남긴 글로 거는 입구다. | 「[통화](#통화)」 절 |
+| `web/callapp.js` | **관제소 앱과 말하는 다리**(`window.WDCallApp`, 이슈 #20871)다. 폰 앱이 통화를 쥐어 주면 화면을 꺼도 이어진다. `ask` 의 답을 30초까지 기다린다. `call.js` 와 한 자산이고 `callaudio.js` 앞에 붙는다 | 「[통화](#통화)」 절 |
 | `web/callaudio.js` | **통화의 마이크와 소리**(`window.WDCallAudio`)다. 20ms 씩 받아 Opus 로 줄여 0.2초 조각으로 올리고, 문장마다 온 Ogg Opus 를 틈 없이 잇는다. 어느 소리도 적어 두지 않는다 | 「[통화](#통화)」 절 |
 | `web/talkcall.js` | **대화 면의 통화**다. 걸고 끝내는 단추, 폰의 통화 줄과 데스크톱의 상태 줄, 도는 말, 오류 줄, 처음 한 번 규칙, 지난 통화 펴기를 그린다. 앞의 `window.WDTalkCall` 은 DOM 없는 판단이다 | 「[통화](#통화)」 절 |
 | `web/callbar.js` | **다른 화면의 통화 띠와 상태 표시줄 칸**이다. 통화를 쥔 문서의 상태만 읽는다. `call.js` 와 한 자산이다 | 「[통화](#통화)」 절 |
@@ -4315,6 +4316,9 @@ Playwright 에 든 chromium 은 H.264 mp4 를 재생하지 않는다. 서버 길
 - **다시 듣는 것은 맡기는 말뿐이다.** 엔진이 말마다 60초까지 소리를 쥐고 있다가 맡길 말이면 `call_again` 에 넘기고 아니면 버린다. 다시 들은 글이 다르면 뜻이 달라졌는지 판정자에게 묻고,
   달라졌으면 고친 뜻을 보이고 말한 뒤 새로 센다. 맡긴 뒤 60초 안이면 앞 글을 대신한다. 모델이나 라이브러리가 없으면 빠른 글로 간다(통화는 그대로 된다).
 - **결정의 답은 화면에서만 받는다**(그물 `tests/test_call_plugin.py`).
+- **1.0배보다 빠른 소리는 1.0배로 만들어 높낮이를 두고 빨리한다**(`call_engine.Mouth.sound`, ffmpeg `atempo`). 엔진에 1.25배나 1.5배로 바로 만들게 하면 말을 자르거나 빠뜨렸다(48문장의 글자 틀림 14%와 38%, 빈 소리 3과 11. 지금은 4.4%와 7.6%, 빈 소리 0). 빠르기를 고치면 `~/.cache/i20871/pan2/words/rate.py` 로 되읽어 견준다.
+- **앱이 쥔 통화는 알릴 말 다섯을 미리 받는다**(`/call/words`, 글은 `plugins/call/plugin.py` 의 `WORDS`: 음소거, 듣고 있어요, 끊김, 다시 이어짐, 카드). 화면이 꺼지거나 망이 끊기면 그때는 만들 수 없어서다. 그 사람의 통화 목소리(`call.voice`)와 빠르기(`talk.voice_rate`)로 만들고 그 짝을 열쇠로 콘솔이 메모리에 쥔다. 다섯을 다 만든 때만 쥔다. 못 받으면 음만 난다.
+- **`web/callapp.js` 는 관제소 앱과 말하는 다리다**(`window.WDCallApp`). 통화가 무엇인지는 모르고 글을 주고받기만 한다. 앱이 `window.wdCallApp` 을 심은 맨 위 문서에서만 일하고, 앱이 30초 안에 답하지 않으면 안 쥔 통화로 건다. 약속 표는 [`console-screens.md`](console-screens.md) 「통화」의 「앱과 쪽의 약속」이다.
 - **관제소에 통화는 하나다.** 통화를 쥔 문서는 맨 위 문서이고, 다른 화면은 그 상태를 읽어 띠와 표시줄 칸을 그린다.
 
 ## `talkfind.py`

@@ -314,7 +314,7 @@ function kv(o){ return {getItem: function(k){ return k in o ? o[k] : null; }, se
 window.localStorage = kv(store); window.sessionStorage = kv(tabs); window.innerWidth = 1280; window.addEventListener = function(){};
 var CALL = {on: false, s: 'off', muted: false, iid: null, t0: 0, n_hand: 0, err: '', why: '', other: null, lines: [], turns: [], ended: 0};
 var W = {can: function(){ return can; }, settle: function(){ log.push(['settle']); CALL.turns = []; }, state: function(){ return CALL; }, on: function(f){ fns.push(f); }, off: function(){}, level: function(){ return LV; },
-  start: function(i, l, t, o){ log.push(['start', i, l, t]); opts = o; }, end: function(){ log.push(['end']); }, mute: function(b){ log.push(['mute', b]); set({muted: b}); }, act: function(n, f){ log.push([n, f || null]); }};
+  start: function(i, l, t, o){ log.push(['start', i, l, t]); opts = o; }, end: function(){ log.push(['end']); }, mute: function(b){ log.push(['mute', b]); set({muted: b}); }, pick: function(a){ log.push(['pick', a]); }, act: function(n, f){ log.push([n, f || null]); }};
 window.WDCallTop = function(){ return W; };
 function set(o){ Object.assign(CALL, o); fns.forEach(function(f){ f(CALL); }); }
 doc.querySelector = function(s){ return doc.body.querySelector(s); };
@@ -324,7 +324,7 @@ function press(s){ fire(q(s), 'click', {detail: 0}); }
 function rows(h){ q('.sc-log').innerHTML = h; }
 function order(){ return q('.sc-log').children.map(function(n){ return n.getAttribute('data-k') || (n.className.indexOf('cstart') >= 0 ? 'start' : (n.querySelector('.tx') || n.querySelector('.txt')).textContent); }); }
 var top = new N('div'); doc.body.appendChild(top);
-top.innerHTML = '<div id="sessionchat" class="talk" data-iid="7" data-call="1" data-cbarge="voice" data-cname="보미" data-cmiss="text"><div class="sc-body"><div class="sc-frag"><div class="sc-log"></div></div></div>'
+top.innerHTML = '<div id="sessionchat" class="talk" data-iid="7" data-call="1" data-cbarge="voice" data-cname="보미" data-cmiss="text" data-ctitle="#7 통화"><div class="sc-body"><div class="sc-frag"><div class="sc-log"></div></div></div>'
   + '<div class="tk-cerr" hidden></div><div class="tk-crule" hidden><button class="btn" data-cl="rule">알겠다</button></div><div class="tk-call" aria-label="통화" hidden></div>'
   + '<form class="sc-form"><textarea></textarea><button class="tk-callb" data-act="call" hidden>c</button><button class="tk-mic" data-act="voice">m</button></form></div>';
 R = top.firstElementChild;
@@ -397,7 +397,54 @@ def test_alt_enter_sends_from_the_text_box_only_while_listening():
 
 
 def test_the_miss_setting_goes_with_the_dial():
-    assert _run("""q('.sc-frag').setAttribute('data-sig', '{"hold":3}'); press('.tk-callb'); out.o = opts;""")["o"] == {"miss": "text", "hold": 3000}
+    assert _run("""q('.sc-frag').setAttribute('data-sig', '{"hold":3}'); press('.tk-callb'); out.o = opts;""")["o"] == {"miss": "text", "hold": 3000,
+        "card": {"kind": "issue", "who": "보미<", "title": "#7 통화", "path": "/issues/7/talk"}}
+
+
+def test_the_app_is_told_who_and_where_the_call_is():
+    """알림에 설 것 — 거는 자리마다(단추, 다시 걸기, 옮기기, 글쇠). 조수의 대화는 `sec` 이고 제목에 번호가 없다."""
+    got = _run("""R.setAttribute('data-role', 'temp'); R.setAttribute('data-ctitle', '임시 조수'); window.WD_BASE = '/w'; var c = [];
+      press('.tk-callb'); c.push(opts.card); opts = null; set({iid: '7', err: 'hold', why: '녹음 중이라 걸 수 없다', t0: 1}); press('[data-cl=again]'); c.push(opts.card); opts = null;
+      set({err: 'busy', t0: 2, other: {device: '폰'}}); press('[data-cl=take]'); c.push(opts.card); opts = null; R.tkCall.toggle(); c.push(opts.card); out.c = c;""")
+    assert got["c"] == [{"kind": "sec", "who": "보미<", "title": "임시 조수", "path": "/w/issues/7/talk"}] * 4
+
+
+def test_a_held_call_has_no_mute_and_waits_for_the_earphone_with_one_button():
+    got = _run("""function keys(){ return Array.prototype.filter.call(q('.tk-call').querySelectorAll('button'), function(b){ return b.className !== 'chush'; }).map(function(b){ return b.getAttribute('data-cl'); }); }
+      function look(){ var r = q('.tk-call'); return [keys(), q('.cw>b').textContent, q('.cl').textContent, r.getAttribute('data-w'), r.getAttribute('data-h'), q('[role=status]').textContent]; }
+      set({on: true, app: true, ear: 'Buds', mic: 'ear', mic_at: 1, s: 'listen', iid: '7', t0: Date.now()}); out.live = keys(); set({s: 'paused', hold: 'rec', hold_at: Date.now()}); out.rec = look();
+      fire(q('textarea'), 'keydown', {altKey: true, code: 'KeyM', key: 'm'}); set({hold: 'phone'}); out.phone = look(); set({hold: 'ear', hold_at: Date.now() - 20000}); out.ear = look(); press('[data-cl=speaker]');
+      set({s: 'relink', hold: '', broke_at: Date.now() - 48000}); out.net = look(); out.log = log; set({app: false, s: 'paused', by: 'hidden'}); out.plain = look();""")
+    assert got["live"] == ["mute", "type", "end"]
+    assert got["rec"] == [["type", "end"], "잠시 멎었다", "녹음 중", "me", "rec", "잠시 멎었다. 녹음 중"] and got["phone"][1:3] == ["잠시 멎었다", "다른 통화 중"] and got["phone"][5] == "잠시 멎었다. 다른 통화 중"
+    assert got["ear"] == [["speaker", "end"], "이어폰 끊김", "0:20 · 2분까지", "me", "ear", "이어폰 끊김"]
+    assert got["net"] == [["mute", "type", "end"], "다시 잇는 중", "0:48 · 2분까지", "bad", "net", "다시 잇는 중"]
+    assert got["log"] == [["pick", "speaker"]], "멎은 동안 Alt+M 은 아무 일도 없다"
+    assert got["plain"][:5] == [["resume", "end"], "통화가 멎었다", "화면이 가려져서 · 0:00째", None, None]
+
+
+@pytest.mark.parametrize("st,o,want", [
+    ({}, {}, "이어폰 마이크"), ({"mic": "phone"}, {}, "폰 마이크"), ({"mic_no": 134000, "mic_at": 134000}, {}, "못 바꿨다"), ({}, {"noise": True}, "이어폰 마이크"), ({"s": "think"}, {}, "이어폰 마이크"),
+    ({"wait": {"k": "work", "what": "", "n": 1, "at": 100000}}, {}, "이어폰 마이크"), ({"wait": {"k": "ask", "what": "", "n": 1, "at": 100000}}, {}, "카드를 누른다"),
+    ({"muted": True}, {}, "내 말이 안 들린다"), ({"s": "speak"}, {}, "말하거나 누르면 멎는다"), ({"words": True}, {"phone": True}, "누르면 보낸다"),
+    ({"mic_at": 131000}, {}, "2:14"), ({"ear": ""}, {}, "2:14"), ({"app": False}, {}, "2:14"),
+])
+def test_four_seconds_after_a_change_the_second_line_names_the_mic(st, o, want):
+    base = {"s": "listen", "t0": 1000, "n_hand": 0, "app": True, "ear": "Buds", "mic": "ear", "mic_at": 131001}
+    assert _js(f"V.face({json.dumps({**base, **st})}, Object.assign({{now: 135000, since: 129000}}, {json.dumps(o)}))")["sub"] == want
+
+
+def test_the_first_time_rule_stands_once_more_for_a_call_the_app_holds():
+    got = _run("""function r(){ return [vis('.tk-crule'), q('.tk-crule').classList.contains('app')]; }
+      store['talk:crule'] = '1'; set({on: true, s: 'dial', iid: '7', asking: true}); out.ask = r(); set({asking: false, app: true}); out.app = r(); press('[data-cl=rule]'); out.shut = [vis('.tk-crule'), store['talk:crule:app']];
+      set({on: false, s: 'off', app: false}); set({on: true, s: 'dial', app: true}); out.again = r(); set({on: false, s: 'off', app: false}); set({on: true, s: 'dial'}); out.plain = r();""")
+    assert got == {"ask": [False, False], "app": [True, True], "shut": [False, "1"], "again": [False, True], "plain": [False, False]}
+
+
+def test_a_refused_call_says_why_and_when_it_can_be_made():
+    for why in ("녹음 중이라 걸 수 없다", "다른 통화 중이라 걸 수 없다"):
+        x = _js(f"V.trouble({{err: 'hold', why: '{why}'}}, {{phone: true}})")
+        assert (x["icon"], x["quiet"], x["b"], x["s"], x["act"], x["name"]) == ("warning", True, why, "끝나면 걸 수 있다", "again", "다시 걸기")
 
 
 def test_live_lines_stand_in_the_flow_until_the_server_folds_them():

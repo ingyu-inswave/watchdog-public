@@ -2,12 +2,14 @@
 통화의 뜻은 모른다(그것은 `call_room`).
 
 - 부르는 쪽을 세우지 않는다. 보내기는 줄에 세우고 쓰는 스레드가 내보낸다 — 엔진이 멎어도 소리를 올리는 요청과 통화 방이 함께 멎지 않는다.
+- 통화 밖의 한 마디(`Engine.sound`)도 같은 접속으로 간다. 엔진은 접속을 하나만 받는다.
 - 접속은 통화가 끝나도 쥐고 있다가 다음 통화가 이어 쓴다. 엔진은 통화가 없으면 5분 뒤 스스로 끝나고, 그러면 다음 `open` 이 다시 띄운다.
 - 사건은 `on_event(머리, 바이트)` 로 온다. 엔진은 사건마다 그 접속의 몇째 `open` 의 것인지(`call`) 적고, 지금 통화의 것이 아니면 버린다 —
   끝내고 바로 새로 걸면 엔진이 `close` 를 읽기 전에 보낸 앞 통화의 말이 새 통화를 연 뒤에 온다. 엔진을 잃으면 `{"t": "gone", "why"}` 가 `open` 마다 한 번만 온다(엔진이 보낸 `bad` 도 이것으로 바꾼다).
 - 오간 글과 소리는 로그에 남기지 않는다."""
 import collections
 import os
+import queue
 import socket
 import struct
 import subprocess
@@ -24,6 +26,7 @@ import wdhome
 UNIT = config.unit_name("watchdog-call")      # 이름 있는 벌은 접미(이슈 #20204)
 UNIT_AGAIN = config.unit_name("watchdog-call-again")
 AGAIN_MEMORY = "4G"         # 모델 1.9GB 에, 올리는 동안 읽은 파일 1.6GB 가 함께 셈에 든다. 3G 면 올리다가 상한에 닿아 모델이 스왑으로 밀린다
+SOUND = 45.0          # 한 마디(`Engine.sound`)를 이만큼 기다린다. 엔진을 새로 띄우면 모델을 올리는 시간이 든다
 GIVE = 120.0          # 다시 듣기가 이만큼 안 오면 못 들은 것으로 친다. 바쁠 때 28초 말에 22초가 걸렸고, 앞에 선 말이 있으면 그만큼 더한다
 BRING = 15.0          # 띄우고 이만큼 안에 소켓이 안 열리면 진 것이다(모델은 소켓이 열린 뒤에 올린다)
 BACKLOG = 300         # 못 내보낸 소리 조각이 이만큼(1분) 쌓이면 새 조각을 버린다
@@ -185,6 +188,7 @@ class Engine(_Link):
     def __init__(self, launch=None, connect=None, *, bring=BRING):
         super().__init__(launch or _launch, connect or _connect, bring)
         self._on = None
+        self._words, self._word_n = {}, 0         # 기다리는 한 마디. 번호 → (접속, 받을 자리)
 
     def open(self, opts, on_event):
         """통화 하나를 연다. 붙어 있으면 그대로 쓰고, 아니면 붙거나 띄운다. 곧바로 돌아오고 다 되면 `ready` 가 온다."""
@@ -228,7 +232,29 @@ class Engine(_Link):
         with self._lock:
             self._on = None
 
+    def sound(self, text, voice, rate, timeout=SOUND):
+        """통화와 상관없이 글 하나를 소리(Ogg Opus)로 만든다 → 바이트, 못 만들었으면 빈 것. 산 접속이 없으면 통화를 걸 때처럼 띄운다."""
+        box = queue.SimpleQueue()
+        with self._lock:
+            self._word_n += 1
+            n, conn = self._word_n, self._join()
+            self._words[n] = conn, box
+            conn.put({"t": "word", "n": n, "text": text, "voice": voice, "rate": rate})
+        try:
+            return box.get(timeout=timeout)
+        except queue.Empty:
+            return b""
+        finally:
+            with self._lock:
+                self._words.pop(n, None)
+
     def _got(self, conn, head, data):
+        if head.get("t") == "word":
+            with self._lock:
+                got = self._words.get(head.get("n"))
+            if got:
+                got[1].put(data)
+            return
         with self._lock:
             on = self._on if conn is self._conn and head.get("call") == conn.opened else None
         if on is not None:
@@ -236,6 +262,9 @@ class Engine(_Link):
 
     def _lost(self, conn, why):
         with self._lock:
+            for c, box in self._words.values():
+                if c is conn:
+                    box.put(b"")
             if conn is not self._conn:
                 return
             on, self._on, self._conn = self._on, None, None

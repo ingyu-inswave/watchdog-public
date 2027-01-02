@@ -1,8 +1,9 @@
-"""web/callaudio.js·web/call.js(이슈 #20871) — 통화의 소리 줄과 통화를 쥐는 맨 위 문서. 가짜 시계, 가짜 망, 가짜 소리 장치로 node 에서 돌린다.
+"""web/callapp.js·web/callaudio.js·web/call.js(이슈 #20871) — 앱과 말하는 다리, 통화의 소리 줄, 통화를 쥐는 맨 위 문서. 가짜 시계, 가짜 망, 가짜 소리 장치로 node 에서 돌린다.
 진짜 마이크와 소리는 브라우저에서만 재진다 — 그 몫은 라이브 하네스다. 싣는 자리(맨 위 문서 셋)와 `ui.call_on` 은 끝의 파이썬 시험이 잰다."""
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -62,16 +63,20 @@ function Doc(parent){
 var STORE = {}, sessionStorage = {getItem: function(k){ return k in STORE ? STORE[k] : null; }, setItem: function(k, v){ STORE[k] = v; }, removeItem: function(k){ delete STORE[k]; }};
 var BUZZ = [], NAV = {userAgent: 'x', userAgentData: {mobile: false}, vibrate: function(p){ BUZZ.push(p); }}; Object.defineProperty(globalThis, 'navigator', {value: NAV, configurable: true});
 /* 마이크 대역 — 앞 파일의 진짜 `mic` 자리에 앉는다. `MIC.on` 으로 시험이 조각과 크기를 넣는다 */
-var MIC = {open: 0, fail: false, mutes: []}, STUCK = false;      /* STUCK — 비우기가 영영 안 끝나는 기기 */
+var MIC = {open: 0, fail: false, mutes: [], ats: [], gate: null}, STUCK = false;      /* STUCK — 비우기가 영영 안 끝나는 기기. `ats` 는 청한 자리, `gate` 가 배열이면 여는 것이 거기 쌓여 기다리고, `as` 는 실제로 연 자리를 정한다 */
+/* 앱의 다리 대역 — `sent` 는 쪽이 보낸 말, `tell` 은 앱이 보내는 말(글이면 그대로 넣는다). `load` 앞에 심는다 */
+function Bridge(w){ var b = {sent: [], postMessage: function(s){ b.sent.push(JSON.parse(s)); }, tell: function(m){ b.onmessage({data: typeof m === 'string' ? m : JSON.stringify(m)}); }}; w.wdCallApp = b; return b; }
 function load(w, real){
   new Function('window', WAIT)(w);
+  new Function('window', APP)(w);
   new Function('window', 'document', 'sessionStorage', AUDIO)(w, w.document, sessionStorage);
   if(!real){
     w.WDCallAudio.can = function(){ return true; };
     w.WDCallAudio.context = function(){ return new Ctx(); };
-    w.WDCallAudio.mic = function(c, on){ if(MIC.fail) return Promise.reject(new Error('no')); MIC.open++; MIC.on = on;
-      return Promise.resolve({mute: function(b){ MIC.mutes.push(b); return Promise.resolve(); }, close: function(){ MIC.open--; },
-        flush: function(){ if(MIC.rest){ var u = MIC.rest; MIC.rest = null; on.piece(u); } return STUCK ? new Promise(function(){}) : Promise.resolve(); }}); };
+    w.WDCallAudio.mic = function(c, on, at){ MIC.ats.push(at || ''); if(MIC.gate) return new Promise(function(ok){ MIC.gate.push(ok); }).then(function(){ return made(c, on, at); }); return made(c, on, at); };
+    function made(c, on, at){ if(MIC.fail === true || MIC.fail && MIC.fail === at) return Promise.reject(new Error('no')); MIC.open++; MIC.on = on;
+      return Promise.resolve({at: MIC.as ? MIC.as(at) : at, mute: function(b){ MIC.mutes.push(b); return Promise.resolve(); }, close: function(){ MIC.open--; },
+        flush: function(){ if(MIC.rest){ var u = MIC.rest; MIC.rest = null; on.piece(u); } return STUCK ? new Promise(function(){}) : Promise.resolve(); }}); }
   }
   new Function('window', 'document', 'sessionStorage', CALL)(w, w.document, sessionStorage);
   return w;
@@ -86,11 +91,13 @@ fetch = function(url, o){
     LOG.push(path);
     if(o.headers['X-Watchdog-Token'] !== 'tk') throw new Error('token');
     if(NET.dead) return no(new Error('net'));
-    if(k === 'start'){ var s = NET.start(JSON.parse(o.body)); return ok(reply(s.error ? 409 : 200, s)); }
+    if(k === 'start'){ var s = NET.start(JSON.parse(o.body)); if(s.login){ s = reply(200); s.redirected = true; return ok(s); } return ok(reply(s.status || (s.error ? 409 : 200), s)); }
     if(k === 'now') return ok(reply(200, NET.now));
+    if(k === 'words') return NET.words ? ok(reply(200, NET.words)) : ok(reply(404));
     if(k === 'act'){ var a = JSON.parse(o.body); if(NET.stuck && NET.stuck === a.name) return; if(NET.act === 200) ACTS.push(a); return ok(reply(NET.act, {ok: true})); }
     if(k === 'up'){ UPS.push([+path.split('/')[2], T.now - 1e12]); return NET.hang ? NET.hang.push(function(){ ok(reply(200)); }) : ok(reply(NET.up)); }
     if(NET.down !== 200) return ok(reply(NET.down));
+    if(NET.login){ var l = reply(200), one = ['<!doctype html>\n']; l.redirected = true; l.body = {getReader: function(){ return {read: function(){ return Promise.resolve(one.length ? {value: new TextEncoder().encode(one.pop()), done: false} : {done: true}); }}; }}; return ok(l); }
     var wait = null, buf = [], over = false;
     function give(){ if(!wait) return; if(buf.length){ var b = buf.shift(), w1 = wait; wait = null; w1.ok({value: new TextEncoder().encode(b), done: false}); }
       else if(over){ var w2 = wait; wait = null; over === 'end' ? w2.ok({done: true}) : w2.no(new Error('cut')); } }
@@ -111,7 +118,7 @@ def _run(body):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — 통화 스크립트 동작 검사를 건너뛴다")
-    js = ("var WAIT = " + json.dumps(ui.CALLWAIT_JS) + ", AUDIO = " + json.dumps(ui.CALLAUDIO_JS) + ", CALL = " + json.dumps(ui.CALL_JS) + ";\n" + _HEAD
+    js = ("var WAIT = " + json.dumps(ui.CALLWAIT_JS) + ", APP = " + json.dumps(ui.CALLAPP_JS) + ", AUDIO = " + json.dumps(ui.CALLAUDIO_JS) + ", CALL = " + json.dumps(ui.CALL_JS) + ";\n" + _HEAD
           + "(async function(){\n" + body + "\n})().catch(function(e){ console.error(e); process.exit(1); });")
     p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
@@ -182,6 +189,13 @@ def test_ducking_is_a_fifth_and_ends_with_the_answer():
 
 
 # ── 대기음 ─────────────────────────────────────────────────────────────────
+
+def test_a_held_line_waits_and_starts_the_cut_sentence_over():
+    """앱이 쥔 통화는 소리 통로를 못 재운다 — 재우면 60초 뒤 폰이 쪽을 얼린다. 그래서 줄만 세운다."""
+    got = _run(_PLAYER + """p.add(1, 0, 1, snd('a', 1)); p.add(1, 1, 2, snd('b', 2)); await T.go(1500); p.hold(true); p.hold(true); p.add(1, 2, 3, snd('c', 1)); p.add(1, 3, 4, ''); await T.go(60000);
+      var was = [heard.slice(), p.busy(), p.line(), c.state]; CTX.played = []; p.hold(false); await T.go(5000); out([was, CTX.played.map(function(x){ return x[0]; }), heard, busy]);""")
+    assert got == [[["1.0"], False, 1, "running"], ["b", "c"], ["1.0", "1.1", "1.2", "1.3"], [True, False, True, False]]
+
 
 _HOLD = """var c = new Ctx(), h = load(Doc(), true).WDCallAudio.holder(c); function live(){ var t = c.currentTime; return CTX.notes.filter(function(n){ return n[2] > t + .05; }).length; }
 """
@@ -976,3 +990,838 @@ def test_it_asks_before_cutting_even_an_idea_call_and_waits_for_the_end_to_go_ou
 def test_it_asks_before_cutting_an_issue_call_too():
     got = _run(_ENTRY + "var w = seat(await up()); r.push(w.WDCallIdea({from: 'r7'}), w.wdCall.state().iid, asked[0][0]); asked[0][1](); r.push(w.wdCall.state().on); out(r);")
     assert got == ["busy", 20871, "from", "/w/thoughts/call?from=r7&go=1", False]
+
+
+# ── 앱과 말하는 다리(판 2) — 약속은 plans/2027-01-02-bg-call-20871-pan2-plan.md 의 「앱과 쪽의 약속」이다 ──
+
+_SET = """var SET = {mic: 'phone', touch: 'send', alive: false, ear: 'Buds'};
+"""
+
+
+def test_without_the_bridge_nothing_happens_and_nothing_throws():
+    got = _run("""var w = load(Doc()), A = w.WDCallApp; A.say('beat'); A.on(function(){ throw new Error('x'); }); var r = await A.ask({kind: 'issue'});
+      out([A.has(), A.now(), r, 'wdCallApp' in w]);""")
+    assert got == [False, None, {"ok": False, "why": "old"}, False]
+
+
+def test_a_pane_document_leaves_the_bridge_alone():
+    got = _run("""var w = Doc(Doc()), b = Bridge(w); load(w); w.WDCallApp.say('beat'); var r = await w.WDCallApp.ask({}); out([w.WDCallApp.has(), b.sent, 'onmessage' in b, r.ok]);""")
+    assert got == [False, [], False, False]
+
+
+def test_the_top_document_says_hi_once():
+    got = _run("""var w = Doc(), b = Bridge(w); load(w); var first = w.WDCallApp; new Function('window', APP)(w); await T.go(60000); out([w.WDCallApp === first, first.has(), b.sent]);""")
+    assert got == [True, True, [{"t": "hi", "v": 1}]]
+
+
+def test_say_sends_one_object_and_the_kind_cannot_be_overwritten():
+    got = _run("""var w = Doc(), b = Bridge(w); load(w); w.WDCallApp.say('face', {s: 'on', muted: true, hand: 2, t: 'x'}); w.WDCallApp.say('beat'); b.postMessage = function(){ throw new Error('gone'); };
+      w.WDCallApp.say('beat'); out(b.sent.slice(1));""")
+    assert got == [{"t": "face", "s": "on", "muted": True, "hand": 2}, {"t": "beat"}]
+
+
+def test_ask_is_answered_by_up_and_by_no():
+    got = _run(_SET + """var w = Doc(), b = Bridge(w); load(w); var A = w.WDCallApp, heard = []; A.on(function(m){ heard.push(m.t); });
+      var p = A.ask({kind: 'issue', iid: 20871, again: false}); b.tell(Object.assign({t: 'up', extra: 1}, SET)); var a = await p, n = A.now();
+      var q = A.ask({kind: 'idea'}); b.tell({t: 'no', why: 'rec'}); var c = await q; await T.go(60000); out([b.sent.slice(1), a, n, c, A.now() && A.now().ear, heard]);""")
+    assert got[0] == [{"t": "ask", "kind": "issue", "iid": 20871, "again": False}, {"t": "ask", "kind": "idea"}]
+    assert got[1] == {"ok": True, "mic": "phone", "touch": "send", "alive": False, "ear": "Buds"}
+    assert got[2] == {"mic": "phone", "touch": "send", "alive": False, "ear": "Buds"}
+    assert got[3:] == [{"ok": False, "why": "rec"}, "Buds", []], "up·no 는 ask 가 먹는다"
+
+
+def test_ask_gives_up_after_thirty_seconds():
+    got = _run(_SET + """var w = Doc(), b = Bridge(w); load(w); var A = w.WDCallApp, r = null; A.ask({}).then(function(v){ r = v; }); await T.go(29999); var early = r; await T.go(1); var late = r;
+      b.tell({t: 'no', why: 'busy'}); var q = A.ask({}); await T.go(1000); b.tell(Object.assign({t: 'up'}, SET)); out([early, late, (await q).ok]);""")
+    assert got == [None, {"ok": False, "why": "late"}, True]
+
+
+def test_a_late_ask_takes_the_call_back_once():
+    """앱이 늦게 서면 산 표시가 없어 거짓 「끊김」이 난다 — 늦었다고 정하는 그 자리에서 걸다 만 것이라고 알린다. 늦은 답은 먹는다."""
+    got = _run(_SET + """var w = Doc(), b = Bridge(w); load(w); var A = w.WDCallApp, r = null, heard = []; A.on(function(m){ heard.push(m.t); }); A.ask({}).then(function(v){ r = v; });
+      await T.go(29999); var before = b.sent.length; await T.go(1); await T.go(60000); b.tell(Object.assign({t: 'up'}, SET)); b.tell({t: 'no', why: 'busy'}); await T.go(0); out([before, r, b.sent.slice(1), heard]);""")
+    assert got == [2, {"ok": False, "why": "late"}, [{"t": "ask"}, {"t": "end", "how": "none"}], []]
+
+
+@pytest.mark.parametrize("reply", ["Object.assign({t: 'up'}, SET)", "{t: 'no', why: 'busy'}"])
+def test_an_answer_in_time_sends_no_end(reply):
+    got = _run(_SET + """var w = Doc(), b = Bridge(w); load(w); w.WDCallApp.ask({}); await T.go(29999); b.tell(%s); await T.go(60000); out(b.sent.slice(1));""" % reply)
+    assert got == [{"t": "ask"}]
+
+
+def test_an_ask_after_a_late_one_still_stands():
+    got = _run(_SET + """var w = Doc(), b = Bridge(w); load(w); var A = w.WDCallApp; var p = A.ask({}); await T.go(30000); var q = A.ask({again: true}); b.tell(Object.assign({t: 'up'}, SET)); await T.go(60000);
+      out([(await p).why, (await q).ok, b.sent.slice(1)]);""")
+    assert got == ["late", True, [{"t": "ask"}, {"t": "end", "how": "none"}, {"t": "ask", "again": True}]]
+
+
+def test_two_asks_are_answered_in_order():
+    got = _run("""var w = Doc(), b = Bridge(w); load(w); var p = w.WDCallApp.ask({}), q = w.WDCallApp.ask({}); b.tell({t: 'no', why: 'mic'}); b.tell({t: 'no', why: 'phone'}); out([(await p).why, (await q).why]);""")
+    assert got == ["mic", "phone"]
+
+
+def test_what_the_app_says_reaches_every_listener_and_set_changes_now():
+    got = _run(_SET + """var w = Doc(), b = Bridge(w); load(w); var A = w.WDCallApp, got = [], two = 0; A.on(function(){ throw new Error('x'); }); A.on(function(m){ got.push(m); }); A.on(function(){ two++; });
+      var was = A.now(); b.tell(Object.assign({t: 'set'}, SET)); var one = A.now(); b.tell({t: 'set', mic: 'ear', touch: 'mute', alive: true, ear: '', extra: 1});
+      b.tell({t: 'hold', by: 'phone'}); b.tell({t: 'free', by: 'phone'}); b.tell({t: 'tap', open: true}); b.tell({t: 'do', what: 'drop', text: '끊었다'}); b.tell({t: 'dial'});
+      out([was, one, A.now(), got.map(function(m){ return m.t; }), got[5], two]);""")
+    assert got[0] is None and got[1] == {"mic": "phone", "touch": "send", "alive": False, "ear": "Buds"}
+    assert got[2] == {"mic": "ear", "touch": "mute", "alive": True, "ear": ""}
+    assert got[3] == ["set", "set", "hold", "free", "tap", "do", "dial"]
+    assert got[4] == {"t": "do", "what": "drop", "text": "끊었다"} and got[5] == 7
+
+
+def test_broken_words_and_unknown_kinds_are_dropped():
+    got = _run("""var w = Doc(), b = Bridge(w); load(w); var got = []; w.WDCallApp.on(function(m){ got.push(m.t); }); var r = null; w.WDCallApp.ask({}).then(function(v){ r = v; });
+      ['{', '', 'null', '7', '"set"', '[]', '{}', '{"t":"nope"}', '{"t":"constructor"}', '{"t":"toString"}'].forEach(b.tell); b.onmessage({}); await T.go(0); out([got, r, w.WDCallApp.now()]);""")
+    assert got == [[], None, None]
+
+
+def test_the_bridge_stands_before_the_audio_and_the_call():
+    a = ui.CALL_ASSET_JS
+    assert a.index("window.WDCallApp=") < a.index("window.WDCallAudio=") < a.index("window.wdCall=")
+
+
+# ── 마이크 고르기(판 2) ─────────────────────────────────────────────────────
+
+# 장치 대역 — `ASKED` 는 청한 것, `OPEN` 은 연 길, `NAMES` 는 입력 장치의 이름. 이름은 한 번 연 뒤에야 보인다(`SEEN`)
+_MICS = """var ASKED = [], OPEN = [], NAMES = ['Default', 'Headset earpiece', 'Speakerphone'], SEEN = false, FAIL = function(){ return ''; };      /* `FAIL(청)` 이 오류 이름을 주면 그 열기는 거절이다 */
+NAV.mediaDevices = {
+  getUserMedia: function(o){ ASKED.push(o.audio); var why = FAIL(o.audio); if(why) return Promise.reject(Object.assign(new Error('x'), {name: why})); var id = o.audio.deviceId && o.audio.deviceId.exact;
+    var t = {label: NAMES[id ? +id.slice(1) : 0], readyState: 'live', enabled: true, getSettings: function(){ return {echoCancellation: o.audio.echoCancellation}; }, stop: function(){ t.readyState = 'ended'; }};
+    OPEN.push(t); SEEN = true; return Promise.resolve({getTracks: function(){ return [t]; }, getAudioTracks: function(){ return [t]; }}); },
+  enumerateDevices: function(){ return Promise.resolve([{kind: 'audiooutput', label: 'Loud speaker', deviceId: 'o0'}].concat(NAMES.map(function(n, i){ return {kind: 'audioinput', label: SEEN ? n : '', deviceId: 'd' + i}; }))); }
+};
+var w = load(Doc(), true), A = w.WDCallAudio, c = new Ctx(), ON = {piece: function(){}, level: function(){}, lost: function(){}};
+w.AudioWorkletNode = function(){ this.port = {}; this.disconnect = function(){}; };
+w.AudioEncoder = function(){ var e = this; e.state = 'unconfigured'; e.configure = function(){ e.state = 'configured'; }; e.close = function(){ e.state = 'closed'; }; e.flush = function(){ return Promise.resolve(); }; };
+c.sampleRate = 48000; c.audioWorklet = {addModule: function(){ return Promise.resolve(); }}; c.createMediaStreamSource = function(){ return {connect: function(){}, disconnect: function(){}}; };
+async function open(at){ var m = await A.mic(c, ON, at); return {m: m, at: m.info().at, has: 'at' in m.info()}; }
+function live(){ return OPEN.filter(function(t){ return t.readyState === 'live'; }).map(function(t){ return t.label; }); }
+"""
+_PLAIN = {"noiseSuppression": True, "autoGainControl": True, "channelCount": 1}
+
+
+def _mics(body):
+    return _run(_MICS + body)
+
+
+def test_a_mic_opened_without_a_place_asks_for_what_it_always_did():
+    got = _mics("var r = await open(); var s = ASKED.length; r.m.close(); out([ASKED, s, r.has, live()]);")
+    assert got == [[{"echoCancellation": True, **_PLAIN}], 1, False, []]
+
+
+def test_a_mic_opened_without_a_place_carries_no_place():
+    assert _mics("var r = await open(), e = await open('ear'); out(['at' in r.m, 'at' in e.m]);") == [False, True]
+
+
+def test_the_earphone_mic_keeps_echo_cancelling_and_picks_nothing():
+    got = _mics("var r = await open('ear'); out([ASKED, r.at, r.m.at]);")
+    assert got == [[{"echoCancellation": True, **_PLAIN}], "ear", "ear"]
+
+
+@pytest.mark.parametrize("at,echo", [("phone", False), ("speaker", True)])
+def test_the_phone_mic_is_picked_by_its_name(at, echo):
+    got = _mics("SEEN = true; var r = await open('%s'); out([ASKED, r.at, r.m.at, live()]);" % at)
+    assert got == [[{"echoCancellation": echo, "deviceId": {"exact": "d2"}, **_PLAIN}], at, at, ["Speakerphone"]]
+
+
+@pytest.mark.parametrize("at,echo", [("phone", False), ("speaker", True)])
+def test_names_not_yet_seen_are_read_by_opening_once_without_echo_cancelling(at, echo):
+    got = _mics("var r = await open('%s'); out([ASKED, r.at, OPEN.length, live()]);" % at)
+    assert got == [[{"echoCancellation": False, **_PLAIN}, {"echoCancellation": echo, "deviceId": {"exact": "d2"}, **_PLAIN}], at, 2, ["Speakerphone"]]
+
+
+@pytest.mark.parametrize("how", ["NAMES = ['Default', 'Wired headset']", "SEEN = true; NAMES = []",
+                                 "NAV.mediaDevices.enumerateDevices = function(){ return Promise.reject(new Error('no')); }",
+                                 "delete NAV.mediaDevices.enumerateDevices"])
+def test_with_nothing_to_pick_the_mic_falls_back_to_the_earphone(how):
+    got = _mics(how + "; var r = await open('phone'); out([ASKED[ASKED.length - 1], r.at, r.m.at, live().length]);")
+    assert got == [{"echoCancellation": True, **_PLAIN}, "ear", "ear", 1]
+
+
+@pytest.mark.parametrize("at", ["phone", "speaker"])
+@pytest.mark.parametrize("name", ["NotReadableError", "OverconstrainedError"])
+def test_a_picked_mic_that_will_not_open_falls_back_to_the_earphone(at, name):
+    got = _mics("SEEN = true; FAIL = function(a){ return a.deviceId ? '%s' : ''; }; var r = await open('%s'); out([ASKED.length, ASKED[1], r.at, r.m.at, live()]);" % (name, at))
+    assert got == [2, {"echoCancellation": True, **_PLAIN}, "ear", "ear", ["Default"]]
+
+
+def test_the_mic_opened_for_the_names_is_closed_when_the_picked_one_fails():
+    got = _mics("FAIL = function(a){ return a.deviceId ? 'NotReadableError' : ''; }; var r = await open('phone'); out([ASKED.length, OPEN.length, r.at, live()]);")
+    assert got == [3, 2, "ear", ["Default"]]
+
+
+@pytest.mark.parametrize("name", ["NotAllowedError", "SecurityError"])
+@pytest.mark.parametrize("seen,fail,asked", [("true", "a.deviceId", 1), ("false", "true", 1)])
+def test_a_refused_permission_still_refuses(name, seen, fail, asked):
+    """`true` 는 이름 읽기부터 막힌 것이다. 어느 쪽이든 한 번만 청한다 — 또 청하면 허용을 묻는 창이 두 번 뜬다."""
+    got = _mics("SEEN = %s; " % seen + "FAIL = function(a){ return %s ? '%s' : ''; }; var why = ''; try{ await open('phone'); }catch(x){ why = x.name; } out([why, ASKED.length, live()]);" % (fail, name))
+    assert got == [name, asked, []]
+
+
+# ── 들리지 않는 소리, 풀어 둔 말, 끝남의 음(판 2) ────────────────────────────
+
+def test_the_floor_is_a_forty_hertz_sound_too_small_to_hear():
+    got = _run("""var c = new Ctx(), A = load(Doc(), true).WDCallAudio, f = A.floor(c); await T.go(5000); var was = CTX.notes[0].slice(), g = c.gains[0].gain.value; f.stop(); f.stop();
+      out([was, g, CTX.notes[0][2], CTX.notes.length]);""")
+    assert got == [[40, 0, 0], 0.001, 5, 1]
+
+
+def test_speech_starts_after_the_given_seconds_and_says_how_long_it_is():
+    got = _run("var c = new Ctx(), A = load(Doc(), true).WDCallAudio; await T.go(1000); out([A.speech(c, {name: 'w', duration: 1.5}, .4), A.speech(c, {name: 'v', duration: 2}), A.speech(c, null, 1), CTX.played]);")
+    assert got == [1.5, 2, 0, [["w", 1.4], ["v", 1]]]
+
+
+def test_over_is_the_same_note_three_times():
+    got = _run("var A = load(Doc(), true).WDCallAudio; A.tone(new Ctx(), 'over'); out([A.TONES.over, CTX.notes]);")
+    assert got == [[[523, 0, 0.1], [523, 0.2, 0.1], [523, 0.4, 0.1]], [[523, 0.01, 0.11], [523, 0.21, 0.31], [523, 0.41, 0.51]]]
+
+
+# ── 앱이 쥔 통화(판 2) ──────────────────────────────────────────────────────
+# `held(설정, 걸 때의 것)` 은 폰 앱이 쥔 통화 하나를 걸어 듣는 중까지 데려간다. `b` 는 다리, `S` 는 난 소리(음의 이름, 말은 「.이름」), `EV` 는 앱에 한 말과 마이크 열고 닫기의 차례다
+
+_APP = """var BOX = {}; globalThis.localStorage = {getItem: function(k){ return k in BOX ? BOX[k] : null; }, setItem: function(k, v){ BOX[k] = String(v); }, removeItem: function(k){ delete BOX[k]; }};
+var b = null, S = [], EV = [], SET = {mic: 'ear', touch: 'mute', alive: true, ear: 'Buds'};
+NAV.userAgentData.mobile = true;
+NET.words = {mute: snd('.mute', 1), unmute: snd('.unmute', 1), cut: snd('.cut', 2), back: snd('.back', 1), card: snd('.card', 2)};
+function dress(w){ var A = w.WDCallAudio, tone = A.tone, speech = A.speech, mic = A.mic; A.tone = function(c, k){ if(c.state === 'running') S.push(k); tone(c, k); }; A.speech = function(c, f, at){ if(f) S.push(f.name); return speech(c, f, at); };
+  A.mic = function(c, on, at){ return mic(c, on, at).then(function(m){ EV.push('open'); var close = m.close; m.close = function(){ EV.push('close'); close(); }; return m; }); }; return w; }
+function page(){ var w = Doc(); b = Bridge(w); var post = b.postMessage; b.postMessage = function(s){ post(s); var m = JSON.parse(s); if(m.t !== 'face') EV.push(m.t + (m.by || m.at || m.how ? ':' + (m.by || m.at || m.how) : '')); }; return dress(load(w)); }
+function up(o){ b.tell(Object.assign({t: 'up'}, SET, o || {})); }
+function st(){ return W.wdCall.state(); }
+function sent(t){ return b.sent.filter(function(m){ return m.t === t; }); }
+function acts(){ return ACTS.filter(function(a){ return a.name !== 'beat' && a.name !== 'heard'; }).map(function(a){ return a.name + (a.paused ? ':paused' : ''); }); }
+function tell(t, o){ b.tell(Object.assign({t: t}, o || {})); }
+function L(o){ D().line(Object.assign({n: ++NO}, o)); }
+function answer(line, i, sec, last){ L({t: 'say', line: line, i: i, text: 'x' + i, snd: snd('a' + i, sec), last: !!last, kind: 'answer'}); }
+async function stay(ms){ for(; ms > 0; ms -= 4000){ await T.go(Math.min(ms, 4000)); D().line({t: 'tick'}); } await T.go(0); }
+var W = null, NO = 0;
+async function held(o, more){ W = page(); W.wdCall.start(20871, '#20871', false, more); await T.go(0); up(o); await T.go(0); L({t: 'state', s: 'listen'}); await T.go(0); S = []; EV = []; ACTS = []; return W; }
+"""
+
+
+def _app(body):
+    return _run(_APP + body)
+
+
+_PAUSED = "mute:paused"
+
+
+def test_the_app_is_asked_in_the_press_and_the_mic_waits_for_its_answer():
+    got = _app("""var body; NET.start = function(o){ body = o; return {call: 'c1'}; }; W = page(); W.wdCall.start(20871, '#20871', false, {card: {title: '#20871 실시간 음성 통화'}}); var first = b.sent[1], ats = MIC.ats.slice(); await T.go(20000);
+      var wait = [MIC.open, LOG.length, st().app]; up(); await T.go(0); var s = st(); out([first, ats, wait, MIC.ats, body.app, s.app, s.mic, s.ear, s.mic_at === T.now, CTX.notes[0][0], LOG.indexOf('words') > 0, sent('mic')]);""")
+    assert got == [{"t": "ask", "again": False, "kind": "issue", "iid": 20871, "who": "아르고", "title": "#20871 실시간 음성 통화", "path": "/w/issues/20871/talk"}, [], [0, 0, False],
+                   ["ear"], True, True, "ear", "Buds", True, 40, True, [{"t": "mic", "at": "ear"}]]
+
+
+@pytest.mark.parametrize("o,ats,mic", [("{mic: 'phone'}", ["phone"], "phone"), ("{ear: ''}", [""], "speaker"), ("{mic: 'phone', ear: ''}", [""], "speaker")])
+def test_the_first_mic_is_the_settings_one_only_with_an_earphone(o, ats, mic):
+    assert _app("await held(%s); out([MIC.ats, st().mic, sent('mic')]);" % o) == [ats, mic, [{"t": "mic", "at": mic}]]
+
+
+@pytest.mark.parametrize("why,text", [("rec", "녹음 중이라 걸 수 없다"), ("phone", "다른 통화 중이라 걸 수 없다")])
+def test_rec_refuses_the_call(why, text):
+    got = _app("W = page(); W.wdCall.start(20871, '#20871'); await T.go(0); tell('no', {why: '%s'}); await T.go(0); var s = st(); out([s.on, s.err, s.why, LOG, MIC.ats, sent('end')]);" % why)
+    assert got == [False, "hold", text, [], [], []]
+
+
+@pytest.mark.parametrize("why", ["old", "busy", "late"])
+def test_a_call_the_app_cannot_hold_is_a_plain_call(why):
+    got = _app("""var body; NET.start = function(o){ body = o; return {call: 'c1'}; }; W = page(); W.wdCall.start(20871, '#20871'); await T.go(0); %s await T.go(0); var s = st(), n = b.sent.length;
+      W.show('hidden'); await T.go(10); out(['app' in body, s.app, s.mic, MIC.ats, st().s, acts().slice(-1), b.sent.length - n, LOG.indexOf('words'), CTX.notes.some(function(x){ return x[0] === 40; })]);"""
+               % ("await T.go(30000);" if why == "late" else "tell('no', {why: '%s'});" % why))
+    assert got == [False, False, "", [""], "paused", [_PAUSED], 0, -1, False]
+
+
+def test_a_missing_permission_is_asked_by_the_page_and_then_the_app_once_more():
+    got = _app("""W = page(); W.wdCall.start(20871, '#20871'); await T.go(0); tell('no', {why: 'mic'}); await T.go(0); var mid = [MIC.ats.slice(), LOG.length, sent('ask').length]; up(); await T.go(0);
+      out([mid, st().app, st().mic, sent('mic'), MIC.open]);""")
+    assert got == [[[""], 0, 2], True, "ear", [{"t": "mic", "at": "ear"}], 1]
+    assert _app("W = page(); W.wdCall.start(20871); await T.go(0); MIC.fail = true; tell('no', {why: 'mic'}); await T.go(0); out([st().err, sent('end'), sent('ask').length]);") == ["mic", [], 1]
+    assert _app("W = page(); W.wdCall.start(20871); await T.go(0); tell('no', {why: 'mic'}); await T.go(0); tell('no', {why: 'rec'}); await T.go(0); out([st().err, MIC.open, LOG]);") == ["hold", 0, []]
+
+
+_SEEN = "W = page(); var seen = []; W.wdCall.on(function(s){ if(s.on) seen.push([s.asking, s.app]); }); W.wdCall.start(20871, '#20871'); await T.go(0); "
+
+
+def test_the_first_word_of_a_call_already_says_the_app_is_being_asked():
+    """안내는 `asking` 이 아니면 바로 선다(web/talkcall.js). 답 전에 한 번이라도 거짓이면 앱이 쥘 통화에 「화면이 켜져 있는 동안만」이 선다."""
+    got = _app(_SEEN + "var wait = seen.slice(); up(); await T.go(0); out([wait, seen.slice(wait.length)]);")
+    assert got[0] and set(map(tuple, got[0])) == {(True, False)} and set(map(tuple, got[1])) == {(False, True)}
+
+
+def test_a_missing_permission_keeps_the_question_open_until_the_second_answer():
+    got = _app(_SEEN + "tell('no', {why: 'mic'}); await T.go(0); var wait = seen.slice(); up(); await T.go(0); out([wait, seen.slice(wait.length)]);")
+    assert set(map(tuple, got[0])) == {(True, False)} and set(map(tuple, got[1])) == {(False, True)}
+    assert _app(_SEEN + "tell('no', {why: 'mic'}); await T.go(0); tell('no', {why: 'mic'}); await T.go(0); out([st().on, st().asking, st().app]);") == [True, False, False]
+    for why in ("old", "busy"):
+        assert _app(_SEEN + "tell('no', {why: '%s'}); await T.go(0); out([st().on, st().asking, st().app]);" % why) == [True, False, False]
+
+
+def test_a_call_without_a_bridge_is_never_asking():
+    assert _run("var w = Doc(); load(w); var seen = []; w.wdCall.on(function(s){ if(s.on) seen.push(s.asking); }); w.wdCall.start(20871, '#20871'); await T.go(0); out([seen.length > 0, seen.indexOf(true)]);") == [True, -1]
+
+
+def test_giving_up_while_the_app_is_asked_takes_the_ask_back():
+    got = _app("""W = page(); W.wdCall.start(20871); await T.go(0); W.wdCall.end(); await T.go(0); up(); await T.go(20000); out([st().on, b.sent.slice(2), MIC.ats, LOG]);""")
+    assert got == [False, [{"t": "end", "how": "none"}], [], []]
+    got = _app("""NET.start = function(){ return {error: 'off', why: 'w'}; }; W = page(); W.wdCall.start(20871); await T.go(0); up(); await T.go(0); out([st().err, sent('end')]);""")
+    assert got == ["engine", [{"t": "end", "how": "none"}]]
+    got = _app("""var f = fetch; fetch = function(u, o){ return u.indexOf('start') < 0 ? f(u, o) : new Promise(function(){}); }; W = page(); W.wdCall.start(20871); await T.go(0); up(); await T.go(0); W.fire('pagehide'); out([sent('end'), STORE]);""")
+    assert got == [[{"t": "end", "how": "none"}], {}], "걸던 쪽이 새로 실리면 이을 통화가 없다 — 안 알리면 앱이 30초 뒤에 거짓 끊김을 낸다"
+
+
+# ── 가려짐과 1분 ──
+
+def test_held_call_goes_on_when_hidden():
+    got = _app("""await held(); W.show('hidden'); await stay(300000); MIC.on.piece(new Uint8Array(3)); await T.go(0); var s = st(); out([s.s, MIC.open, CTX.all[0].state, UPS.length, acts().indexOf('mute:paused')]);""")
+    assert got == ["listen", 1, "running", 1, -1]
+
+
+def test_plain_call_still_pauses_when_hidden():
+    got = _run("""NAV.userAgentData.mobile = true; var w = await up(); w.show('hidden'); await T.go(400); var s = w.wdCall.state(); out([s.s, s.by, MIC.open, CTX.all[0].state, s.app, s.mic, s.hold, s.hold_at, s.broke_at, s.ear, LOG.indexOf('words')]);""")
+    assert got == ["paused", "hidden", 0, "suspended", False, "", "", 0, 0, "", -1]
+
+
+def test_a_call_answered_while_hidden_goes_on():
+    got = _app("""W = page(); W.wdCall.start(20871); await T.go(0); W.show('hidden'); up(); await T.go(0); L({t: 'state', s: 'listen'}); await T.go(0); CTX.all[0].state = 'suspended'; CTX.all[0].onstatechange(); out([st().s, MIC.open, CTX.all[0].state]);""")
+    assert got == ["listen", 1, "running"]
+
+
+def test_minute_says_one_thing():
+    run = "await held(%s); %s W.show('hidden'); await T.go(0); var once = S.splice(0); await stay(59000); var early = S.splice(0); await stay(67000); out([once, early, S]);"
+    assert _app(run % ("", "")) == [["tick"], [], ["tick", "tick"]]
+    assert _app(run % ("", "W.wdCall.mute(true); S = [];")) == [[".mute"], [], [".mute", ".mute"]]
+    mine = "W.wdCall.mute(true); S = []; L({t: 'wait', k: 'ask', what: '', jobs: 1, tone: ''}); await T.go(0);"
+    assert _app(run % ("", mine)) == [[".card"], [], [".card", ".card"]], "내 차례가 음소거를 이긴다"
+    assert _app(run % ("{alive: false}", "")) == [["tick"], [], []]
+
+
+def test_the_minute_is_silent_while_something_else_is_going_on():
+    run = "await held(); %s W.show('hidden'); await T.go(0); S = []; await stay(130000); out(S);"
+    for busy in ("L({t: 'voice', on: true});", "L({t: 'hear', line: 3, text: '그러니까', done: false});", "L({t: 'state', s: 'think'});",
+                 "L({t: 'wait', k: 'work', what: '', jobs: 1, tone: 'drop'});", "tell('hold', {by: 'phone'});", "tell('hold', {by: 'rec'});", "answer(9, 0, 200, true);"):
+        assert _app(run % busy) == [], busy
+    got = _app("await held(); W.show('hidden'); await T.go(0); S = []; NET.dead = true; D().drop(); await T.go(110000); out(S);")
+    assert got == ["rest", ".cut"], "잇는 중에는 끊겼다는 말 하나뿐이다"
+    assert _app("await held(); W.show('hidden'); await T.go(0); S = []; await stay(40000); answer(9, 0, 10, true); await stay(50000); var early = S.slice(); await stay(24000); out([early, S]);") == [[], ["tick"]]
+    assert _app("await held(); W.show('hidden'); await T.go(0); W.show('visible'); S = []; await stay(130000); out(S);") == []
+
+
+def test_hiding_in_the_middle_of_an_answer_says_nothing():
+    assert _app("await held(); answer(9, 0, 5, true); await T.go(100); W.show('hidden'); await T.go(1000); out(S);") == []
+
+
+# ── 멎었다가 잇기 ──
+
+def test_hold_keeps_the_floor_and_closes_the_mic():
+    got = _app("""await held(); tell('hold', {by: 'phone'}); await T.go(0); var s = st(), now = [s.s, s.hold, T.now - s.hold_at, s.by, MIC.open, EV.slice(), S.slice(), acts()]; W.show('hidden'); await stay(600000);
+      var f = CTX.notes.filter(function(x){ return x[0] === 40; }); out([now, st().s, st().on, CTX.all[0].state, f.length, f[0][2], S, ACTS[ACTS.length - 1]]);""")
+    assert got[0] == ["paused", "phone", 0, "", 0, ["close", "quiet:phone"], ["rest"], [_PAUSED]]
+    assert got[1:6] == ["paused", True, "running", 1, 0], "10분이 지나도 안 끝나고, 통로는 안 재우고, 들리지 않는 소리는 안 멎는다"
+    assert got[6] == ["rest"] and got[7] == {"name": "mute", "paused": True}
+
+
+@pytest.mark.parametrize("by,tone", [("rec", ["rest"]), ("ear", [])])
+def test_what_is_heard_when_it_stops(by, tone):
+    assert _app("await held(); tell('hold', {by: '%s'}); await T.go(0); out([S, sent('quiet'), st().hold]);" % by) == [tone, [{"t": "quiet", "by": by}], by]
+
+
+def test_free_goes_on_by_itself_and_says_so():
+    got = _app("""await held(); tell('hold', {by: 'rec'}); await stay(8000); S = []; EV = []; ACTS = []; tell('free', {by: 'rec'}); await T.go(0); var s = st(); out([s.s, s.hold, s.hold_at, MIC.open, EV, S, acts()]);""")
+    assert got == ["listen", "", 0, 1, ["open", "mic:ear"], ["link", ".back"], ["unmute"]]
+
+
+def test_two_holds():
+    got = _app("""await held(); tell('hold', {by: 'ear'}); await stay(4000); var r = []; function see(){ var s = st(); r.push([s.hold, T.now - s.hold_at, MIC.open]); } see(); tell('hold', {by: 'phone'}); await stay(8000); see();
+      tell('free', {by: 'phone'}); await T.go(0); see(); await stay(4000); tell('free', {by: 'phone'}); await T.go(0); see(); tell('free', {by: 'ear'}); await T.go(0); out([r, st().hold, MIC.open, sent('quiet').map(function(m){ return m.by; }), S]);""")
+    assert got == [[["ear", 4000, 0], ["phone", 8000, 0], ["ear", 0, 0], ["ear", 4000, 0]], "", 1, ["ear", "phone"], ["link", ".back"]]
+
+
+def test_back_while_muted():
+    got = _app("""await held(); W.wdCall.mute(true); await T.go(0); tell('hold', {by: 'phone'}); await T.go(0); S = []; MIC.mutes = []; ACTS = []; await stay(4000); tell('free', {by: 'phone'}); await T.go(0); out([st().muted, MIC.mutes, acts(), S]);""")
+    assert got == [True, [True], ["mute"], ["link", ".back", ".mute"]]
+    got = _app("""await held(); tell('hold', {by: 'phone'}); await T.go(0); W.wdCall.mute(true); await T.go(0); S = []; var mid = acts(); ACTS = []; tell('free', {by: 'phone'}); await T.go(0); out([mid, MIC.mutes, acts(), S]);""")
+    assert got == [[_PAUSED, _PAUSED], [True], ["mute"], ["link", ".back", ".mute"]], "멎은 동안 켠 음소거도 이어진 뒤에 그대로다"
+
+
+def test_an_answer_cut_by_a_hold_starts_from_the_cut_sentence():
+    got = _app("""await held(); L({t: 'state', s: 'speak'}); answer(9, 0, 1); answer(9, 1, 3); await T.go(2000); tell('hold', {by: 'phone'}); answer(9, 2, 1, true); await stay(20000); var mid = [st().s, st().lines[0].upto]; CTX.played = []; tell('free', {by: 'phone'}); await T.go(0);
+      var t0 = T.now, soon = CTX.played.map(function(x){ return x[0]; }); await stay(9000); out([mid, soon, CTX.played.map(function(x){ return x[0]; }), ACTS.filter(function(a){ return a.name === 'heard'; }).map(function(a){ return a.i; })]);""")
+    assert got == [["paused", None], [".back"], [".back", "a1", "a2"], [0, 1, 2]], "「다시 이어졌어요.」를 다 말한 뒤에 끊긴 문장부터"
+
+
+def test_a_mic_that_opens_after_a_hold_is_closed_and_quiet_waits_for_it():
+    got = _app("""await held(); tell('hold', {by: 'phone'}); await T.go(3000); MIC.gate = []; EV = []; S = []; ACTS = []; tell('free', {by: 'phone'}); await T.go(0); tell('hold', {by: 'rec'}); await T.go(0); var mid = EV.slice(); MIC.gate[0](); await T.go(0);
+      var was = [MIC.open, EV.slice(), acts(), S.slice()]; MIC.gate = null; tell('free', {by: 'rec'}); await T.go(0); out([mid, was, MIC.open, st().s]);""")
+    assert got == [[], [0, ["open", "close", "quiet:rec"], [_PAUSED], ["rest"]], 1, "listen"]
+
+
+def test_a_quick_free_keeps_only_the_last_opening():
+    got = _app("""await held(); MIC.gate = []; tell('hold', {by: 'rec'}); await T.go(0); tell('free', {by: 'rec'}); await T.go(0); tell('hold', {by: 'rec'}); await T.go(0); tell('free', {by: 'rec'}); await T.go(0); S = [];
+      MIC.gate[1](); await T.go(0); MIC.gate[0](); await T.go(0); out([MIC.gate.length, MIC.open, S, st().s]);""")
+    assert got == [2, 1, ["link", ".back"], "listen"]
+
+
+def test_a_mic_that_opens_after_the_end_is_closed():
+    got = _app("""await held(); tell('hold', {by: 'phone'}); await T.go(0); MIC.gate = []; tell('free', {by: 'phone'}); await T.go(0); W.wdCall.end(); MIC.gate[0](); await T.go(1000); out([MIC.open, st().on, sent('mic').length, sent('end')]);""")
+    assert got == [0, False, 1, [{"t": "end", "how": "over"}]]
+
+
+def test_a_hold_while_dialling_is_told_once_the_call_stands():
+    got = _app("""var go, f = fetch; fetch = function(u, o){ return u.indexOf('start') < 0 ? f(u, o) : new Promise(function(r){ go = r; }).then(function(){ return f(u, o); }); }; W = page(); W.wdCall.start(20871); await T.go(0); up(); await T.go(0); tell('hold', {by: 'phone'}); await T.go(0);
+      var a = [st().s, MIC.open]; go(); await T.go(0); a.push(st().s, acts()); MIC.fail = true; tell('free', {by: 'phone'}); MIC.fail = false; await T.go(0); out([a, st().on, MIC.open]);""")
+    assert got == [["paused", 0, "paused", [_PAUSED]], True, 1]
+
+
+def test_the_mic_cut_once_more_after_a_phone_call_is_opened_without_a_word():
+    got = _app("""await held(); tell('hold', {by: 'phone'}); await T.go(0); tell('free', {by: 'phone'}); await T.go(500); S = []; EV = []; answer(9, 0, 3, true); await T.go(2000); CTX.played = []; MIC.open--; MIC.on.lost(); await T.go(0); out([S, EV, MIC.open, st().s, CTX.played]);""")
+    assert got == [[], ["open", "mic:ear"], 1, "speak", []], "나던 대답도 안 끊긴다"
+
+
+def test_pressing_go_on_does_nothing_to_a_held_pause():
+    assert _app("await held(); tell('hold', {by: 'phone'}); await T.go(0); ACTS = []; W.wdCall.start(20871); await T.go(0); out([st().s, MIC.open, acts()]);") == ["paused", 0, []]
+
+
+def test_ending_during_a_hold():
+    got = _app("""await held(); tell('hold', {by: 'phone'}); await T.go(0); S = []; tell('do', {what: 'end'}); await T.go(0); tell('free', {by: 'phone'}); await T.go(5000); out([st().on, st().err, MIC.open, sent('end'), S, acts().slice(-1)]);""")
+    assert got == [False, "", 0, [{"t": "end", "how": "over"}], ["over"], ["end"]]
+
+
+# ── 이어폰 터치 ──
+
+def test_tap_mutes_with_a_tone_and_a_word():
+    got = _app("await held(); tell('tap', {open: false}); await T.go(0); var a = [st().muted, S.splice(0), acts(), MIC.mutes.slice()]; await T.go(2000); tell('tap', {open: false}); await T.go(0); out([a, st().muted, S, MIC.ats.length]);")
+    assert got == [[True, ["mute", ".mute"], ["mute"], [True]], False, ["unmute", ".unmute"], 1]
+
+
+def test_tap_reopens_before_it_answers():
+    got = _app("""await held(); L({t: 'state', s: 'speak'}); answer(9, 0, 1); answer(9, 1, 3, true); await T.go(2000); MIC.gate = []; CTX.played = []; tell('tap', {open: true}); await T.go(1600); var mid = [EV.slice(), S.slice(), st().muted, CTX.played.map(function(x){ return x[0]; })]; CTX.played = [];
+      MIC.gate[0](); await T.go(0); var then = [EV, S.slice()]; await T.go(1500); out([mid, then, CTX.played.map(function(x){ return x[0]; }), CTX.all[0].gains.some(function(g){ return g.gain.log.some(function(x){ return x[1] === .2; }); })]);""")
+    assert got[0] == [["close"], [], True, ["stop a1"]]
+    assert got[1] == [["close", "open", "mic:ear"], ["mute", ".mute"]]
+    assert got[2] == [".mute", "a1"] and got[3] is False, "대답은 낮추지 않고 멎었다가 끊긴 문장부터"
+
+
+def test_the_second_half_of_a_touch_only_reopens():
+    got = _app("await held(); tell('tap', {open: true, dup: true}); await T.go(0); out([EV, S, st().muted, acts()]);")
+    assert got == [["close", "open", "mic:ear"], [], False, []]
+
+
+@pytest.mark.parametrize("busy", ["tell('hold', {by: 'phone'}); await T.go(0); MIC.gate = []; tell('free', {by: 'phone'});", "MIC.gate = []; W.wdCall.pick('phone');",
+                                  "MIC.gate = []; MIC.open--; MIC.on.lost();", "MIC.gate = []; tell('tap', {open: true, dup: true});"])
+@pytest.mark.parametrize("tap", ["{open: false}", "{open: true}", "{open: true, dup: true}"])
+def test_a_tap_while_the_page_itself_opens_the_mic_is_dropped(busy, tap):
+    """앱은 쪽이 스스로 닫고 여는 것이 500ms 를 넘으면 터치와 못 가른다."""
+    got = _app("await held(); %s await T.go(1000); var n = MIC.ats.length; tell('tap', %s); await T.go(0); var mid = MIC.ats.length - n; MIC.gate.forEach(function(f){ f(); }); await T.go(0); out([st().muted, mid, MIC.open]);" % (busy, tap))
+    assert got == [False, 0, 1]
+
+
+def test_a_tap_while_the_call_is_opening_its_first_mic_is_dropped():
+    got = _app("W = page(); MIC.gate = []; W.wdCall.start(20871); await T.go(0); up(); await T.go(0); tell('tap', {open: true}); await T.go(0); MIC.gate[0](); await T.go(0); out([st().muted, MIC.ats.length, MIC.open, S]);")
+    assert got == [False, 1, 1, []]
+
+
+def test_every_opening_is_told_before_anything_is_heard():
+    got = _app("""await held(); var tone = W.WDCallAudio.tone; W.WDCallAudio.tone = function(c, k){ EV.push('tone:' + k); tone(c, k); }; tell('tap', {open: true}); await T.go(0); tell('hold', {by: 'rec'}); await T.go(0); tell('free', {by: 'rec'}); await T.go(0);
+      MIC.open--; MIC.on.lost(); await T.go(3000); W.wdCall.pick('phone'); await T.go(1000); out(EV);""")
+    assert got == ["close", "open", "mic:ear", "tone:mute", "close", "tone:rest", "quiet:rec", "open", "mic:ear", "tone:link", "open", "mic:ear", "close", "open", "mic:phone", "pick", "tone:link"]
+
+
+def test_tap_that_sends_or_stops():
+    send = "{touch: 'send'}"
+    assert _app("await held(%s); L({t: 'voice', on: true}); await T.go(0); tell('tap', {open: false}); await T.go(0); out([st().s, acts(), S]);" % send) == ["think", ["send"], ["tick"]]
+    got = _app("await held(%s); L({t: 'state', s: 'speak'}); answer(9, 0, 9, true); await T.go(1000); tell('tap', {open: false}); await T.go(0); out([acts(), S, st().lines[0].upto !== null]);" % send)
+    assert got == [["stop"], [], True], "대답이 멎는 것이 답이다"
+    assert _app("await held(%s); tell('tap', {open: false}); await T.go(0); W.wdCall.mute(true); S = []; L({t: 'voice', on: true}); tell('tap', {open: false}); await T.go(0); out([S, acts()]);" % send) == [[".mute"], ["mute"]]
+    assert _app("await held(%s); tell('tap', {open: false}); await T.go(0); out([S, acts()]);" % send) == [["tick"], []]
+    got = _app("await held(%s); L({t: 'voice', on: true}); await T.go(0); MIC.rest = new Uint8Array(4); tell('tap', {open: true}); await T.go(0); out([UPS.length, ACTS[0], EV, S]);" % send)
+    assert got == [1, {"name": "send", "seq": 1}, ["close", "open", "mic:ear"], ["tick"]], "닫기 앞에 싸던 소리를 보낸다"
+
+
+def test_tap_switched_off_only_reopens():
+    assert _app("await held({touch: 'off'}); tell('tap', {open: false}); await T.go(0); var n = MIC.ats.length; tell('tap', {open: true}); await T.go(0); out([n, MIC.ats.length, S, st().muted]);") == [1, 2, [], False]
+
+
+def test_tap_while_held_is_nothing_and_while_relinking_it_works():
+    assert _app("await held(); tell('hold', {by: 'rec'}); await T.go(0); S = []; tell('tap', {open: false}); tell('tap', {open: true}); await T.go(0); out([S, st().muted, MIC.open]);") == [[], False, 0]
+    assert _app("await held(); NET.dead = true; D().drop(); await T.go(3000); S = []; tell('tap', {open: false}); await T.go(0); out([st().s, st().muted, S]);") == ["relink", True, ["mute", ".mute"]]
+    assert _app("await held({touch: 'send'}); NET.dead = true; D().drop(); await T.go(3000); S = []; tell('tap', {open: false}); await T.go(0); out(S);") == ["rest", ".cut"]
+
+
+def test_a_refused_page_names_the_same_reason_as_the_notification():
+    """403 은 화면의 쓰기 토큰이 낡은 것이고, 로그인 화면으로 돌려보낸 답(200)은 로그인이 풀린 것이다. 「30초 동안 다시 잇지 못했다」도 「관제소에 닿지 못했다」도 아니다. 글은 다른 화면이 쓰는 것이다."""
+    for js, text in (("NET.down = 403;", OLD), ("NET.login = true;", OUT)):
+        assert _app("await held(); %s D().drop(); await T.go(5000); out([st().on, st().err, st().why]);" % js) == [False, "lost", text]
+    got = _app("NET.start = function(){ return {status: 403, error: '토큰 불일치'}; }; W = page(); W.wdCall.start(20871); await T.go(0); up(); await T.go(0); out([st().err, st().why, sent('end')]);")
+    assert got == ["lost", OLD, [{"t": "end", "how": "none"}]]
+    web = Path(ui.__file__).with_name("web")
+    assert "'" + OLD + "'" in (web / "stuck.js").read_text(encoding="utf-8") and "'" + OUT + "'" in (web / "sessionchat.js").read_text(encoding="utf-8")
+
+
+def test_a_call_the_app_does_not_hold_names_the_true_reason_too():
+    """폰 Chrome 과 데스크톱도 같다. 403 은 다시 이어 보지 않았으니 「30초 동안 다시 잇지 못했다」가 거짓말이다."""
+    for js, text in (("NET.down = 403;", OLD), ("NET.login = true;", OUT)):
+        assert _run("var w = await up(); %s D().drop(); await T.go(5000); var s = w.wdCall.state(); out([s.on, s.err, s.why]);" % js) == [False, "lost", text]
+
+
+@pytest.mark.parametrize("reply,text", [("{status: 403, error: '토큰 불일치'}", "OLD"), ("{login: true}", "OUT")])
+def test_a_refused_start_names_the_true_reason_in_both_kinds_of_call(reply, text):
+    text = {"OLD": OLD, "OUT": OUT}[text]
+    start = "NET.start = function(){ return %s; }; " % reply
+    assert _run(start + "var w = await up(), s = w.wdCall.state(); out([s.on, s.err, s.why]);") == [False, "lost", text]
+    assert _app(start + "W = page(); W.wdCall.start(20871); await T.go(0); up(); await T.go(0); out([st().on, st().err, st().why]);") == [False, "lost", text]
+
+
+# ── 쪽이 없어진 통화 ── 앱이 죽거나 최근 앱에서 치워지면 관제소는 2분쯤 그 방을 쥔다. 다음 걸기가 대신 끝낸다
+
+_KILLED = "await held(); b = W = null; T.list = []; STORE = {}; LOG = []; ACTS = []; "      # 웹뷰가 통째로 없어졌다 — `pagehide` 도 `sessionStorage` 도 없다
+_REDIAL = "W = page(); W.wdCall.start(20871, '#20871'); await T.go(0); "
+
+
+def _ends(log):
+    return [x for x in log if x == "start" or x.startswith("act/")]
+
+
+def test_calling_again_after_the_app_was_killed_ends_the_call_it_left():
+    got = _app("NET.start = function(){ NET.no = (NET.no || 0) + 1; return {call: 'c' + NET.no}; }; " + _KILLED + _REDIAL + "var before = LOG.slice(); up(); await T.go(0); out([before, LOG, ACTS[0], st().on, BOX]);")
+    assert got[0] == [], "앱이 쥐었다고 하기 전에는 다른 창의 산 통화일 수 있다"
+    assert _ends(got[1])[:2] == ["act/c1", "start"] and got[2]["name"] == "end" and got[3] is True
+    assert got[4] == {"wd:call/w:held": "c2"}
+
+
+@pytest.mark.parametrize("end", ["W.wdCall.end();", "L({t: 'end', why: 'user', text: ''});", "L({t: 'end', why: 'moved', text: ''});", "L({t: 'end', why: 'restart', text: ''});",
+                                 "tell('do', {what: 'end'});", "tell('do', {what: 'drop', text: 'x'});", "MIC.fail = true; MIC.on.lost();"])
+def test_an_ended_call_leaves_nothing_behind(end):
+    got = _app("await held(); var was = Object.keys(BOX).length; %s await T.go(5000); var left = Object.assign({}, BOX); LOG = []; MIC.fail = false; %s up(); await T.go(0); out([was, left, LOG]);" % (end, _REDIAL))
+    assert got[:2] == [1, {}] and _ends(got[2])[0] == "start"
+
+
+def test_a_call_lost_to_the_net_is_ended_by_the_next_one_even_from_a_new_app():
+    got = _app("await held(); NET.dead = true; D().drop(); await T.go(130000); var err = st().err; NET.dead = false; " + _KILLED.replace("await held(); ", "") + _REDIAL + "up(); await T.go(0); out([err, LOG]);")
+    assert got[0] == "lost" and _ends(got[1])[:2] == ["act/c1", "start"]
+    got = _app("await held(); NET.dead = true; D().drop(); await T.go(130000); NET.dead = false; LOG = []; W.wdCall.start(20871, '#20871'); await T.go(0); up(); await T.go(0); out(LOG);")
+    assert _ends(got)[:2] == ["act/c1", "start"] and _ends(got).count("act/c1") == 1, "한 번만 끝낸다"
+
+
+def test_a_call_taken_over_elsewhere_is_not_ended_by_what_was_left():
+    """그사이 컴퓨터가 옮겨 받은 통화는 번호가 다르다 — 옛 번호에만 끝내라고 하고, 걸기는 여느 때처럼 「통화 중」을 듣는다."""
+    got = _app(_KILLED + "NET.act = 410; NET.start = function(){ return {error: 'busy', other: {device: '데스크톱', iid: 20871, secs: 60}}; }; " + _REDIAL + "up(); await T.go(0); out([LOG, st().err, st().other.device]);")
+    assert _ends(got[0]) == ["act/c1", "start"] and got[1:] == ["busy", "데스크톱"]
+
+
+def test_a_server_that_does_not_answer_the_end_cannot_hold_the_next_call_back():
+    got = _app(_KILLED + "NET.stuck = 'end'; " + _REDIAL + "up(); await T.go(2900); var a = LOG.indexOf('start'); await T.go(200); out([a, LOG.indexOf('start') > 0, st().on]);")
+    assert got == [-1, True, True]
+
+
+def test_a_call_the_app_does_not_hold_neither_writes_nor_reads_what_was_left():
+    got = _app("BOX['wd:call/w:held'] = 'c0'; var w = await up0(); await T.go(0); var on = w.wdCall.state().on; w.wdCall.end(); await T.go(0); out([on, LOG, BOX]);".replace("up0()", "(async function(){ var w = load(Doc()); w.wdCall.start(20871, '#20871'); await T.go(0); return w; })()"))
+    assert got[0] is True and _ends(got[1]) == ["start", "act/c1"] and got[2] == {"wd:call/w:held": "c0"}
+    for why in ("busy", "old"):
+        got = _app("BOX['wd:call/w:held'] = 'c0'; " + _REDIAL + "tell('no', {why: '%s'}); await T.go(0); out([st().on, LOG, BOX]);" % why)
+        assert got[0] is True and _ends(got[1]) == ["start"] and got[2] == {"wd:call/w:held": "c0"}
+
+
+def test_a_reload_the_app_no_longer_holds_forgets_the_call():
+    for why in ("busy", "rec"):
+        assert _app(_AGAIN % ("", "") + "var was = Object.keys(BOX).length; await T.go(0); tell('no', {why: '%s'}); await T.go(0); out([was, BOX]);" % why) == [1, {}]
+
+
+def test_a_browser_that_refuses_localstorage_still_calls():
+    bad = "globalThis.localStorage = {getItem: function(){ throw new Error('x'); }, setItem: function(){ throw new Error('x'); }, removeItem: function(){ throw new Error('x'); }}; "
+    got = _app(bad + "await held(); var on = st().on; W.wdCall.end(); await T.go(0); var off = st().on; await held(); out([on, off, st().on, st().app]);")
+    assert got == [True, False, True, True]
+
+
+def test_button_mute_has_no_words():
+    got = _app("await held(); W.wdCall.mute(true); await T.go(3000); tell('do', {what: 'mute'}); await T.go(0); out([S, st().muted, acts()]);")
+    assert got == [["mute", "unmute"], False, ["mute", "unmute"]]
+
+
+def test_without_the_words_only_tones_are_heard():
+    got = _app("NET.words = null; await held(); tell('tap', {open: false}); await T.go(0); tell('hold', {by: 'rec'}); await T.go(0); tell('free', {by: 'rec'}); await T.go(0); out([S, st().s, st().muted]);")
+    assert got == [["mute", "rest", "link"], "listen", True]
+
+
+# ── 망과 끝 ──
+
+def test_relink_gives_up_at_two_minutes_only_when_held():
+    got = _app("""await held(); NET.dead = true; D().drop(); var t0 = T.now; await T.go(500); var at = st().broke_at - t0; await T.go(118000); var mid = [st().s, S.slice()]; await T.go(2000); var s = st(); out([at, mid, s.on, s.err, s.why, sent('end'), S.length, MIC.open]);""")
+    assert got == [0, ["relink", ["rest", ".cut"]], False, "lost", "2분 동안 다시 잇지 못했다", [{"t": "end", "how": "lost", "text": "2분 동안 다시 잇지 못했다"}], 2, 0]
+
+
+def test_a_short_cut_is_not_heard_and_a_long_one_is_told_twice():
+    assert _app("await held(); D().drop(); await T.go(400); D().line({t: 'tick'}); await T.go(0); out([S, st().broke_at]);") == [[], 0]
+    got = _app("await held(); NET.dead = true; D().drop(); await T.go(20000); NET.dead = false; await T.go(4000); D().line({t: 'tick'}); await T.go(3000); out([S, st().s, sent('face').map(function(m){ return m.s; })]);")
+    assert got == [["rest", ".cut", "link", ".back"], "listen", ["on", "relink", "on"]]
+
+
+@pytest.mark.parametrize("line", ["", "D().line({t: 'tick'});"])
+def test_a_flapping_line_is_told_once(line):
+    """머리만, 또는 첫 줄까지만 주고 끊는 길이 두 마디를 2분 동안 되풀이했다(리뷰가 찾음)."""
+    got = _app("""await held(); var f = fetch, flap = true; fetch = function(u, o){ var p = f(u, o); if(flap && u.indexOf('down') > 0) setTimeout(function(){ %s setTimeout(function(){ D().drop(); }, 5); }, 5); return p; };
+      D().drop(); await T.go(60000); var mid = S.splice(0); flap = false; await T.go(5000); D().line({t: 'tick'}); await T.go(3000); await stay(20000); out([mid, S, st().s]);""" % line)
+    assert got == [["rest", ".cut"], ["link", ".back"], "listen"]
+
+
+def test_a_line_back_for_less_than_three_seconds_is_not_back():
+    got = _app("await held(); NET.dead = true; D().drop(); await T.go(10000); NET.dead = false; await T.go(4000); D().line({t: 'tick'}); var at = T.now; await T.go(0); S = []; W.wdCall.mute(true); await T.go(0); var mid = S.splice(0); await T.go(3000); out([mid, S]);")
+    assert got == [["mute"], ["link", ".back", ".mute"]]
+
+
+@pytest.mark.parametrize("sec", [1, 9])
+def test_an_answer_that_begins_before_back_is_said_takes_its_place(sec):
+    """대답이 나기 시작했으면 이어졌다는 말과 음을 버린다 — 두 목소리가 겹치지 않는다. 그 뒤에 또 끊기면 다시 말한다."""
+    got = _app("""await held(); NET.dead = true; D().drop(); await T.go(20000); NET.dead = false; await T.go(4000); S = []; D().line({t: 'tick'}); await T.go(500); answer(9, 0, %d, true); await T.go(4000); await stay(12000);
+      var mid = S.splice(0), ran = CTX.played.map(function(x){ return x[0]; }); NET.dead = true; D().drop(); await T.go(10000); out([mid, ran, S]);""" % sec)
+    assert got == [[], [".cut", "a0"], ["rest", ".cut"]]
+
+
+# `put(초)` 는 말하면서(조각을 올리면서) 흐르는 시간이다. 내려받기는 멀쩡하다
+_PUT = "async function put(sec){ for(var i = 0; i < sec; i++){ MIC.on.piece(new Uint8Array(3)); D().line({t: 'tick'}); await T.go(1000); } } "
+
+
+def test_stalled_uploads_are_told_too():
+    got = _app(_PUT + "await held(); NET.up = 502; await put(4); var early = [st().s, S.slice()]; await put(20); var mid = [st().s, S.splice(0)]; NET.up = 200; await put(6); out([early, mid, st().s, S]);")
+    assert got == [["listen", []], ["relink", ["rest", ".cut"]], "listen", ["link", ".back"]]
+    got = _app(_PUT + "await held(); NET.up = 502; await put(10); NET.dead = true; D().drop(); await T.go(10000); NET.dead = false; NET.up = 502; await T.go(4000); await put(5); var mid = S.splice(0); NET.up = 200; await put(6); out([mid, S]);")
+    assert got == [["rest", ".cut"], ["link", ".back"]], "두 쪽이 다 돌아와야 이어진 것이다"
+    got = _run(_PUT + "var w = await up(), n = CTX.tones; NET.up = 502; await put(10); var s = w.wdCall.state().s; NET.up = 200; await put(6); out([s, CTX.tones - n]);")
+    assert got == ["relink", 0], "앱이 안 쥔 통화는 지금처럼 조용하다"
+
+
+def test_a_send_touch_during_stalled_uploads_does_not_say_it_listens():
+    got = _app(_PUT + "await held({touch: 'send'}); L({t: 'voice', on: true}); NET.up = 502; await put(10); S = []; tell('tap', {open: false}); await T.go(0); out([st().s, S, acts().indexOf('send')]);")
+    assert got == ["relink", ["rest", ".cut"], -1]
+
+
+def test_freed_while_uploads_are_stalled_does_not_say_it_is_back():
+    got = _app(_PUT + "await held(); NET.up = 502; await put(4); tell('hold', {by: 'rec'}); await T.go(3000); S = []; tell('free', {by: 'rec'}); await T.go(0); out([st().s, S]);")
+    assert got == ["relink", ["rest", ".cut"]]
+
+
+def test_pieces_that_never_land_also_wait_two_minutes():
+    run = """%s NET.up = 502; var t0 = T.now; for(var i = 0; i < 200 && w.wdCall.state().on; i++){ MIC.on.piece(new Uint8Array(3)); D().line({t: 'tick'}); await T.go(1000); } out([Math.round((T.now - t0) / 10000), w.wdCall.state().why]);"""
+    assert _app(run % "var w = await held();") == [12, "2분 동안 다시 잇지 못했다"]
+    assert _run(run % "var w = await up();") == [3, "내 말이 관제소에 닿지 않는다."]
+
+
+def test_a_cut_line_during_a_hold_is_silent_and_back_is_said_once():
+    got = _app("""await held(); tell('hold', {by: 'phone'}); await T.go(0); S = []; NET.dead = true; D().drop(); await T.go(10000); var mid = [st().s, st().hold, st().broke_at > 0, S.slice()]; NET.dead = false; await T.go(4000); D().line({t: 'tick'}); await T.go(0); mid.push(S.slice());
+      tell('free', {by: 'phone'}); await T.go(0); out([mid, S]);""")
+    assert got == [["paused", "phone", True, [], []], ["link", ".back"]]
+
+
+def test_freed_while_the_line_is_still_cut_does_not_say_it_is_back():
+    got = _app("""await held(); tell('hold', {by: 'phone'}); await T.go(0); S = []; NET.dead = true; D().drop(); await T.go(10000); tell('free', {by: 'phone'}); await T.go(0); var mid = [S.slice(), st().s, MIC.open]; NET.dead = false; await T.go(4000); D().line({t: 'tick'}); await T.go(3000); out([mid, S.slice(2), st().s]);""")
+    assert got == [[["rest", ".cut"], "relink", 1], ["link", ".back"], "listen"]
+    got = _app("""await held(); NET.dead = true; D().drop(); await T.go(10000); S = []; tell('hold', {by: 'phone'}); await T.go(3000); tell('free', {by: 'phone'}); await T.go(0); var mid = S.slice(); NET.dead = false; await T.go(4000); D().line({t: 'tick'}); await T.go(3000); out([mid, S.slice(mid.length)]);""")
+    assert got == [["rest"], ["link", ".back"]], "이미 끊겼다고 했으면 또 말하지 않는다"
+
+
+def test_a_line_that_stays_dead_through_a_hold_ends_the_call():
+    got = _app("await held(); tell('hold', {by: 'phone'}); await T.go(0); S = []; NET.dead = true; D().drop(); await T.go(121000); out([st().on, S, sent('end').map(function(m){ return m.how; })]);")
+    assert got == [False, [], ["lost"]]
+
+
+def test_pieces_left_from_before_a_long_hold_do_not_end_the_call():
+    got = _app("""await held(); NET.up = 502; MIC.on.piece(new Uint8Array(3)); await T.go(1000); tell('hold', {by: 'phone'}); await stay(300000); var mid = st().broke_at; tell('free', {by: 'phone'}); await T.go(0); MIC.on.piece(new Uint8Array(3)); await T.go(0); out([mid, st().on]);""")
+    assert got == [0, True]
+
+
+OLD, OUT = "화면이 오래돼 받지 않았다. 화면을 다시 연다", "로그인이 풀렸다. 화면을 다시 연다"
+
+
+@pytest.mark.parametrize("end,text", [("L({t: 'end', why: 'restart', text: ''});", "관제소가 다시 켜졌다"), ("L({t: 'end', why: 'engine', text: '통화 엔진이 준비되지 않아요'});", "통화 엔진이 멎었다"),
+                                      ("L({t: 'end', why: 'long', text: '한 시간이 되어 통화를 끝냈어요'});", "한 시간이 되어 끝났다"), ("L({t: 'end', why: 'closed', text: '이슈가 닫혀 통화를 끝냈어요'});", "이슈가 닫혀 통화를 끝냈어요"),
+                                      ("MIC.fail = true; MIC.on.lost();", "마이크를 못 열었다"), ("NET.down = 403; D().drop();", OLD),
+                                      ("NET.login = true; D().drop();", OUT)])
+def test_lost_is_left_to_the_app(end, text):
+    got = _app("await held(); %s await T.go(5000); out([st().on, S, sent('end'), sent('beat').length]);" % end)
+    assert got == [False, [], [{"t": "end", "how": "lost", "text": text}], 0]
+
+
+@pytest.mark.parametrize("end", ["W.wdCall.end();", "L({t: 'end', why: 'idle', text: 'x'});", "L({t: 'end', why: 'bye', text: 'x'});", "L({t: 'end', why: 'moved', text: 'x'});", "tell('do', {what: 'end'});"])
+def test_an_end_i_know_of_is_three_same_notes(end):
+    assert _app("await held(); %s await T.go(5000); out([st().on, S, sent('end')]);" % end) == [False, ["over"], [{"t": "end", "how": "over"}]]
+
+
+def test_ending_in_the_middle_of_a_pick_is_still_heard():
+    got = _app("await held(); W.wdCall.pick('phone'); await T.go(100); var was = CTX.all[0].state; W.wdCall.end(); await T.go(600); var mid = CTX.all[0].state; await T.go(3000); out([was, S, mid, CTX.all[0].state, MIC.open]);")
+    assert got == ["suspended", ["over"], "running", "closed", 0]
+
+
+def test_drop_is_not_answered():
+    got = _app("await held(); tell('hold', {by: 'ear'}); await T.go(0); ACTS = []; tell('do', {what: 'drop', text: '이어폰이 2분 넘게 끊겨 있었다'}); await T.go(5000); var s = st(); out([s.on, s.err, s.why, S, sent('end'), acts(), MIC.open]);")
+    assert got == [False, "lost", "이어폰이 2분 넘게 끊겨 있었다", [], [], ["end"], 0]
+
+
+def test_no_timer_outlives_the_call():
+    got = _app("""var r = []; for(var how of ["W.wdCall.end()", "tell('do', {what: 'drop', text: 'x'})", "W.fire('pagehide')"]){ STORE = {}; await held(); W.show('hidden'); tell('tap', {open: true}); await T.go(0); W.wdCall.pick('phone'); await T.go(100); eval(how); await T.go(1500);
+      var n = b.sent.length; S = []; await T.go(300000); r.push([T.list.length, b.sent.length - n, S.length, MIC.open]); } out(r);""")
+    assert got == [[0, 0, 0, 0]] * 3
+
+
+def test_the_app_hears_a_beat_every_ten_seconds_and_a_face_only_when_it_changes():
+    got = _app("""await held(); b.sent = []; await stay(30000); var beats = sent('beat').length, faces = sent('face').length; W.wdCall.mute(true); L({t: 'count', n_hand: 2}); L({t: 'state', s: 'think'}); L({t: 'wait', k: 'ask', what: '', jobs: 1, tone: ''}); await T.go(0); out([beats, faces, sent('face')]);""")
+    assert got == [3, 0, [{"t": "face", "s": "on", "muted": True, "hand": 0}, {"t": "face", "s": "on", "muted": True, "hand": 2}, {"t": "face", "s": "mine", "muted": True, "hand": 2}]]
+
+
+# ── 마이크 바꾸기 ──
+
+def test_pick_naps_the_sound_and_tells_the_app():
+    got = _app("""await held(); var c = CTX.all[0], nap = []; ['suspend', 'resume'].forEach(function(k){ c[k] = function(){ nap.push(k + MIC.open); return Ctx.prototype[k].call(c); }; }); W.wdCall.pick('phone'); await T.go(100); var mid = c.state; await T.go(900); var s = st();
+      out([mid, nap, MIC.ats, s.mic, s.mic_no, T.now - s.mic_at < 1000, sent('pick'), S]);""")
+    assert got == ["suspended", ["suspend0", "resume1"], ["ear", "phone"], "phone", 0, True, [{"t": "pick", "mic": "phone"}], ["link"]]
+    assert _app("await held(); W.wdCall.pick('speaker'); await T.go(1000); out([st().mic, sent('pick'), sent('mic').pop(), S]);") == ["speaker", [], {"t": "mic", "at": "speaker"}, ["link"]]
+
+
+@pytest.mark.parametrize("fail", ["MIC.fail = 'phone';", "MIC.as = function(at){ return at === 'phone' ? 'ear' : at; };"])
+def test_pick_falls_back(fail):
+    got = _app("await held(); %s W.wdCall.pick('phone'); await T.go(2000); var s = st(); tell('set', SET); await T.go(2000); out([s.mic, T.now - s.mic_no < 5000, MIC.open, sent('pick'), S, s.s, CTX.all[0].state, MIC.ats.length]);" % fail)
+    assert got[:7] == ["ear", True, 1, [], [], "listen", "running"] and got[7] <= 3, "못 바꾼 것을 되풀이하지 않는다"
+
+
+def test_a_failed_pick_goes_back_to_the_mic_it_had():
+    got = _app("await held({mic: 'phone'}); MIC.as = function(at){ return at === 'speaker' ? 'ear' : at; }; W.wdCall.pick('speaker'); await T.go(3000); out([MIC.ats, st().mic, st().mic_no > 0, S, MIC.open]);")
+    assert got == [["phone", "speaker", "phone"], "phone", True, [], 1]
+
+
+def test_picking_the_place_in_use_only_tells_the_choice():
+    got = _app("await held(); W.wdCall.pick('ear'); await T.go(1000); out([EV, MIC.ats.length, S, st().mic, T.now - st().mic_at]);")
+    assert got == [["pick"], 1, [], "ear", 1000]
+
+
+def test_the_apps_own_echo_of_a_pick_moves_nothing():
+    got = _app("await held(); W.wdCall.pick('phone'); await T.go(1000); tell('set', Object.assign({}, SET, {alive: false})); tell('set', Object.assign({}, SET, {mic: 'phone'})); await T.go(1000); var n = MIC.ats.length; tell('set', SET); await T.go(1000); out([n, MIC.ats, st().mic]);")
+    assert got == [2, ["ear", "phone", "ear"], "ear"], "앱 설정에서 바꾼 것은 통화 중에도 바로 바뀐다"
+
+
+def test_a_new_earphone_takes_the_call_unless_the_speaker_was_picked():
+    got = _app("await held({ear: '', mic: 'phone'}); tell('set', Object.assign({}, SET, {mic: 'phone'})); await T.go(1000); out([MIC.ats, st().mic, st().ear, S, sent('pick')]);")
+    assert got == [["", "phone"], "phone", "Buds", ["link"], []]
+    got = _app("await held(); W.wdCall.pick('speaker'); await T.go(1000); tell('set', Object.assign({}, SET, {ear: ''})); tell('set', SET); await T.go(1000); out([MIC.ats, st().mic]);")
+    assert got == [["ear", "speaker"], "speaker"]
+    assert _app("await held(); tell('hold', {by: 'ear'}); tell('set', Object.assign({}, SET, {ear: ''})); await T.go(1000); out([MIC.ats, MIC.open]);") == [["ear"], 0], "빠진 이어폰을 스피커로 잇지 않는다"
+
+
+def test_an_earphone_that_comes_during_a_pick_is_looked_at_after_it():
+    got = _app("await held({ear: ''}); MIC.gate = []; W.wdCall.pick('speaker'); await T.go(500); tell('set', SET); await T.go(0); MIC.gate.forEach(function(f){ f(); }); await T.go(1000); out([st().mic, MIC.open]);")
+    assert got == ["speaker", 1]
+    got = _app("await held(); MIC.gate = []; W.wdCall.pick('phone'); await T.go(500); tell('set', Object.assign({}, SET, {ear: 'Other'})); await T.go(500); MIC.gate.forEach(function(f){ f(); }); MIC.gate = null; await T.go(1000); out([st().mic, MIC.open, MIC.ats, sent('pick').length]);")
+    assert got == ["phone", 1, ["ear", "phone"], 1]
+
+
+@pytest.mark.parametrize("press", ["W.wdCall.pick('speaker');", "tell('do', {what: 'speaker'});"])
+def test_speaker_clears_the_lost_earphone(press):
+    got = _app("await held(); tell('hold', {by: 'ear'}); tell('set', Object.assign({}, SET, {ear: ''})); await T.go(0); %s await T.go(0); tell('free', {by: 'ear'}); await T.go(1000); out([MIC.ats, st().mic, st().hold, S, sent('pick')]);" % press)
+    assert got == [["ear", "speaker"], "speaker", "", ["link", ".back"], []]
+    got = _app("await held(); tell('hold', {by: 'ear'}); tell('hold', {by: 'phone'}); await T.go(0); %s await T.go(0); var mid = [st().hold, MIC.open]; tell('free', {by: 'ear'}); tell('free', {by: 'phone'}); await T.go(1000); out([mid, MIC.ats, st().mic]);" % press)
+    assert got == [["phone", 0], ["ear", "speaker"], "speaker"]
+
+
+def test_a_hold_in_the_middle_of_a_pick_wakes_the_sound_and_the_pick_stands():
+    got = _app("await held(); W.wdCall.pick('phone'); await T.go(100); tell('hold', {by: 'rec'}); await T.go(1000); var mid = [CTX.all[0].state, MIC.open, S.slice(), sent('quiet').length]; tell('free', {by: 'rec'}); await T.go(0); out([mid, st().mic, sent('pick'), S.slice(1)]);")
+    assert got == [["running", 0, ["rest"], 1], "phone", [{"t": "pick", "mic": "phone"}], ["link", ".back"]]
+
+
+def test_pick_is_nothing_to_a_plain_call():
+    assert _run("var w = await up(); w.wdCall.pick('speaker'); await T.go(1000); out([MIC.ats, w.wdCall.state().mic]);") == [[""], ""]
+
+
+# ── 새로 고침, 아이디어 통화, 앱이 거는 것 ──
+
+_AGAIN = "await held(%s); %s await T.go(0); W.fire('pagehide'); var gone = b.sent.slice(-1)[0].t; EV = []; S = []; ACTS = []; W = page(); tell('set', SET); await T.go(0); "      # 앱은 `hi` 에 `set` 을 먼저 답하고 `up` 은 그 뒤다
+
+
+def test_reload_asks_again():
+    got = _app(_AGAIN % ("", "") + "var first = b.sent[1], wait = MIC.ats.length; await T.go(0); up(); await T.go(0); D().line({t: 'tick'}); await T.go(1000); var s = st(); out([gone, first, wait, s.app, s.s, MIC.open, S, acts(), CTX.all[1].state, sent('face')]);")
+    assert got[0] != "end"
+    assert got[1] == {"t": "ask", "again": True, "kind": "issue", "iid": 20871, "who": "아르고", "title": "#20871", "path": "/w/issues/20871/talk"}
+    assert got[2:9] == [1, True, "listen", 1, [], ["unmute"], "running"]
+    assert got[9] == [{"t": "face", "s": "on", "muted": False, "hand": 0}], "앱은 옛 문서의 얼굴을 쥐고 있다 — 처음 값과 같아도 한 번 보낸다"
+
+
+def test_reload_keeps_the_speaker_and_waits_two_minutes():
+    got = _app(_AGAIN % ("", "W.wdCall.pick('speaker'); await T.go(1000);") + "NET.dead = true; await T.go(0); up(); await T.go(100000); out([st().s, st().mic, MIC.ats.slice(-1)]);")
+    assert got == ["relink", "speaker", ["speaker"]]
+
+
+def test_reload_while_held_stays_held_without_a_sound():
+    got = _app(_AGAIN % ("", "tell('hold', {by: 'phone'});") + """answer(9, 0, 3, true); await T.go(0); up(); tell('hold', {by: 'phone'}); await T.go(1000); var mid = [st().s, st().hold, MIC.open, S.slice(), CTX.played.length]; tell('free', {by: 'phone'}); await T.go(3000);
+      tell('hold', {by: 'phone'}); await T.go(0); out([mid, S, CTX.played.map(function(x){ return x[0]; }).slice(0, 2)]);""")
+    assert got == [["paused", "phone", 0, [], 0], ["link", ".back", "rest"], [".back", "a0"]]
+
+
+def test_a_reload_opens_no_mic_and_says_nothing_before_the_app_answers():
+    """`set` 을 듣고 자리를 옮기려다 녹음 중인 마이크를 열었다(리뷰가 찾음)."""
+    for more in ("", "W.wdCall.pick('phone'); await T.go(1000);"):
+        got = _app(_AGAIN % ("", more + "tell('hold', {by: 'rec'});") + "await T.go(2000); var mid = [EV.slice(), S.slice(), CTX.all[1].state]; up(); tell('hold', {by: 'rec'}); await T.go(2000); out([mid, MIC.open, S]);")
+        assert got == [[["hi", "ask"], [], "running"], 0, []]
+    got = _app(_AGAIN % ("", "") + "await T.go(2000); up(); await T.go(2000); out([EV, S]);")
+    assert got == [["hi", "ask", "open", "mic:ear"], []]
+
+
+def test_reload_that_the_app_no_longer_holds_is_a_plain_call():
+    got = _app(_AGAIN % ("", "") + "await T.go(0); tell('no', {why: 'busy'}); await T.go(0); D().line({t: 'tick'}); await T.go(1000); var a = [st().app, st().s, MIC.open, MIC.ats.slice(-1)]; W.show('hidden'); await T.go(0); out([a, st().s]);")
+    assert got == [[False, "listen", 1, [""]], "paused"]
+    got = _app(_AGAIN % ("", "") + "await T.go(0); tell('no', {why: 'rec'}); await T.go(0); out([st().on, st().err, st().why, MIC.open, acts(), sent('end')]);")
+    assert got == [False, "hold", "녹음 중이라 걸 수 없다", 0, ["end"], []]
+
+
+def test_idea_call_is_held_too():
+    idea = """NET.start = function(o){ NET.body = o; return {call: 'c1', idea: true}; }; W = page(); W.wdCall.start(0, '아이디어 통화', false, {idea: true, cue: '%s'}); await T.go(0); var ask = b.sent[1]; up(); await T.go(0); L({t: 'state', s: 'quiet'}); await T.go(0); S = []; EV = [];"""
+    got = _app(idea % "every" + "await T.go(3000); W.show('hidden'); await stay(118000); out([ask.kind, ask.title, ask.path, NET.body.app, st().s, S]);")
+    assert got == ["idea", "아이디어 통화", "/w/thoughts/call", True, "quiet", ["tick"] * 7], "제 「똑」을 내니 1분 것을 또 내지 않는다"
+    assert _app(idea % "off" + "W.show('hidden'); await stay(64000); out(S);") == ["tick", "tick"]
+    got = _app(idea % "every" + """W.wdCall.end(); await T.go(0); var a = [sent('face').slice(-1)[0].s, sent('end').length, MIC.open]; L({t: 'park', left_ms: 10000, how: 'tidy'}); await T.go(1000); tell('hold', {by: 'phone'}); tell('free', {by: 'phone'}); await T.go(0); a.push(st().s, MIC.open);
+      await T.go(9000); S = []; L({t: 'end', why: 'user', text: '', idea: 'r1'}); await T.go(0); out([a, sent('end'), S]);""")
+    assert got == [["ending", 0, 0, "park", 0], [{"t": "end", "how": "over"}], ["over"]]
+
+
+def test_an_idea_call_taken_back_during_a_hold_waits_for_it():
+    got = _app("""NET.start = function(o){ return {call: 'c1', idea: true}; }; W = page(); W.wdCall.start(0, '아이디어 통화', false, {idea: true}); await T.go(0); up(); await T.go(0); L({t: 'state', s: 'quiet'}); W.wdCall.end(); await T.go(0); L({t: 'park', left_ms: 10000, how: 'tidy'}); await T.go(0);
+      tell('hold', {by: 'phone'}); await T.go(0); S = []; W.wdCall.act('back'); await T.go(0); L({t: 'unpark'}); await T.go(0); var mid = [st().s, MIC.open]; tell('free', {by: 'phone'}); await T.go(0); var soon = S.slice(); await T.go(2000); out([mid, st().s, MIC.open, soon, S.slice(soon.length)]);""")
+    assert got == [["paused", 0], "quiet", 1, ["link", ".back"], ["tick"]], "「똑」은 하던 말이 끝난 뒤에 낸다"
+
+
+def test_what_is_said_after_a_hold_ends_in_the_ten_seconds_is_heard():
+    got = _app("""NET.start = function(o){ return {call: 'c1', idea: true}; }; W = page(); W.wdCall.start(0, '아이디어 통화', false, {idea: true}); await T.go(0); up(); await T.go(0); L({t: 'state', s: 'quiet'}); W.wdCall.end(); await T.go(0); L({t: 'park', left_ms: 10000, how: 'tidy'}); await T.go(0);
+      tell('hold', {by: 'phone'}); tell('hold', {by: 'rec'}); answer(9, 0, 1, true); await T.go(0); tell('free', {by: 'phone'}); await T.go(100); var mid = CTX.played.length; tell('free', {by: 'rec'}); await T.go(100); out([mid, CTX.played.map(function(x){ return x[0]; }), MIC.open]);""")
+    assert got == [0, ["a0"], 0]
+    got = _app("""NET.start = function(o){ return {call: 'c1', idea: true}; }; W = page(); W.wdCall.start(0, '아이디어 통화', false, {idea: true}); await T.go(0); up(); await T.go(0); L({t: 'state', s: 'quiet'}); tell('hold', {by: 'phone'}); await T.go(0); W.wdCall.end(); await T.go(0);
+      L({t: 'park', left_ms: 10000, how: 'tidy'}); tell('free', {by: 'phone'}); answer(9, 0, 1, true); await T.go(100); out([CTX.played.map(function(x){ return x[0]; }), MIC.open]);""")
+    assert got == [["a0"], 0]
+
+
+def test_a_hold_in_the_ending_stops_the_clock_that_would_let_the_queue_go():
+    """터치에 답하느라 세운 줄을 풀 시계가, 끝내는 중에 온 멎음 뒤에 줄을 풀지 않는다.
+    되돌아감을 막는 몫만 한다. 끝내기가 이미 그 시계를 지워, `hold` 의 지우는 줄을 빼도 통과한다."""
+    got = _app("""NET.start = function(o){ return {call: 'c1', idea: true}; }; W = page(); W.wdCall.start(0, '아이디어 통화', false, {idea: true}); await T.go(0); up(); await T.go(0); L({t: 'state', s: 'quiet'}); tell('tap', {open: true}); await T.go(0);
+      W.wdCall.end(); tell('hold', {by: 'phone'}); L({t: 'park', left_ms: 10000, how: 'tidy'}); answer(9, 0, 1, true); await T.go(4000); var mid = CTX.played.length; tell('free', {by: 'phone'}); await T.go(100); out([mid, CTX.played.map(function(x){ return x[0]; })]);""")
+    assert got == [1, [".mute", "a0"]], "터치의 답까지만 나고, 대답은 풀린 뒤에 난다"
+
+
+def test_a_pressed_notification_is_handed_to_the_bar():
+    assert _app("await held(); var n = []; tell('do', {what: 'open'}); W.wdCallBar = {open: function(p){ n.push(p === undefined ? '' : p); }}; tell('do', {what: 'open'}); tell('do', {what: 'open', path: '/issues/9#c1'}); await T.go(0); out([n, st().on]);") == [["", "/issues/9#c1"], True]
+
+
+def test_the_address_of_a_pressed_notification_is_followed_after_the_call_ended_too():
+    assert _app("await held(); var n = []; W.wdCallBar = {open: function(p){ n.push(p); }}; W.wdCall.end(); await T.go(0); tell('do', {what: 'open', path: '/issues/9'}); tell('do', {what: 'mute'}); out([n, st().on]);") == [["/issues/9"], False]
+
+
+def test_it_says_while_the_app_is_being_asked():
+    assert _app("W = page(); W.wdCall.start(20871, '#20871'); await T.go(0); var a = st().asking; up(); await T.go(0); out([a, st().asking, st().app]);") == [True, False, True]
+
+
+def test_the_settings_the_app_sent_show_without_a_call():
+    """걸기 전의 쪽은 앱이 설정을 보냈는지로 안내의 글을 고른다 — 쪽이 그려진 뒤에 와도 듣개가 안다."""
+    got = _app("""W = page(); var seen = []; W.wdCall.on(function(s){ seen.push(s.appset); }); var a = st().appset; tell('set', SET); out([a, st().appset, st().on, seen]);""")
+    assert got == [False, True, False, [True]]
+
+
+def test_dial_presses_the_call_button_of_the_page():
+    got = _app("""W = page(); tell('dial'); var n = 0, find = W.document.querySelector; W.document.querySelector = function(q){ return q === '#sessionchat' ? {tkCall: {toggle: function(){ n++; W.wdCall.start(20871); }}} : find(q); }; tell('dial'); tell('dial'); await T.go(0); out([n, sent('ask').length]);""")
+    assert got == [1, 1], "이미 통화 중이면 끝내 버리므로 안 누른다"

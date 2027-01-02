@@ -4200,6 +4200,19 @@ def statusline_line(sid, live, handle=False, base=None, claude=True):
     return _statusline_why(f"{SL_GONE} — {SL_GONE_LAST.format(at=at)}", statusline_of(sid, base))
 
 
+def with_seat(line, name="", sent=""):
+    """statusline 값 줄에 세션이 도는 PC 의 이름을 맨 앞에, 그 세션이 다른 PC 에 보낸 시험을 맨 뒤에 단다(이슈 #20908). 줄이 비었으면 그 둘만으로 줄을 짓고, 둘
+    다 없으면 받은 줄 그대로다."""
+    if not name and not sent:
+        return line
+    mark = f'<span class="pc-n" title="이 세션이 도는 PC — {ui.esc(name)}">{ui.esc(name)}</span>' if name else ""
+    tail = f'<span class="sl-sent">{ui.esc(sent)}</span>' if sent else ""
+    if not line:
+        return f'<div class="sc-sl">{mark}{tail}</div>'
+    head, sep, rest = line.partition(">")
+    return f'{head}{sep}{mark}{rest.removesuffix("</div>")}{tail}</div>'
+
+
 # 늦은 카드가 지금 줄을 가리지 않는 종류(R8) — 꺼진 세션, 깨우는 중(작성칸 글로 이어 띄우는 동안). 「끄는 중」(busy·kill)도
 # 가리지 않는다(`render_mid`)
 LATE_HIDDEN_KINDS = ("gone", "new", "waking")

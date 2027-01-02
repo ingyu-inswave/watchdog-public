@@ -681,12 +681,56 @@ def test_another_voice_makes_the_heads_again_and_a_bad_one_is_not_retried():
     assert mouth.kept["네,"] == b""
 
 
-def test_the_hum_is_never_made_fast():
-    """「음,」은 짧아서 1.5배로 만들면 모델이 빈 소리를 낸다. 대답의 빠르기는 그대로다."""
+def _voiced(monkeypatch, faster):
+    """진짜 `Mouth.sound` — 모델, 걷기, 빨리하기, 싸기가 대역이다. `made` 는 모델에 준 빠르기, 나온 바이트는 싼 소리의 길이다."""
+    np = pytest.importorskip("numpy")
+    monkeypatch.setitem(sys.modules, "av", types.ModuleType("av"))
+    made = []
+
+    def synthesize(_text, _voice, lang, total_steps, speed):
+        made.append(speed)
+        return np.ones(12, np.float32), None
+    mouth = call_engine.Mouth("", lambda *_a: None)
+    processor = types.SimpleNamespace(validate_text=lambda _t: (True, []))
+    mouth.tts = types.SimpleNamespace(sample_rate=44100, synthesize=synthesize, model=types.SimpleNamespace(text_processor=processor))
+    mouth.voice = lambda _name: None
+    monkeypatch.setattr(call_engine, "trim", lambda wav, *_a: wav[1:-1])
+    monkeypatch.setattr(call_engine, "faster", faster, raising=False)
+    monkeypatch.setattr(call_engine, "ogg", lambda wav, *_a: bytes([len(wav)]))
+    return mouth, made
+
+
+@pytest.mark.parametrize("rate, speed, sped, size", [(0.8, 0.84, [], 10), (1.0, 1.05, [], 10), (1.25, 1.05, [(10, 1.25)], 5), (1.5, 1.05, [(10, 1.5)], 5)])
+def test_fast_speech_is_made_at_one_and_sped_up_after_the_trim(monkeypatch, rate, speed, sped, size):
+    """모델에 빠르게 읽으라고 하면 짧은 문장이 빠지거나 빈다."""
+    got = []
+    mouth, made = _voiced(monkeypatch, lambda wav, hz, times, _av, _np: got.append((len(wav), times)) or wav[:5])
+    assert mouth.sound("네.", "M3", rate, 4) == bytes([size])
+    assert made == [pytest.approx(speed)] and got == sped
+
+
+def test_a_speed_up_that_fails_leaves_the_sound_at_one(monkeypatch, capsys):
+    def broken(*_a):
+        raise ValueError("읽던 문장")
+    mouth, _made = _voiced(monkeypatch, broken)
+    assert mouth.sound("네.", "M3", 1.5, 4) == bytes([10])
+    assert "읽던 문장" not in capsys.readouterr().err
+
+
+def test_speeding_up_keeps_the_pitch():
+    np = pytest.importorskip("numpy")
+    av = pytest.importorskip("av")
+    wav = np.sin(2 * np.pi * 220 * np.arange(44100) / 44100).astype(np.float32)
+    got = call_engine.faster(wav, 44100, 1.5, av, np)
+    assert abs(len(got) / len(wav) - 1 / 1.5) < 0.03
+    assert abs(np.argmax(np.abs(np.fft.rfft(got))) * 44100 / len(got) - 220) < 3
+
+
+def test_the_hum_is_made_like_the_other_heads():
     mouth, line = _Mouth(), _Line()
     mouth.start()
     _mouth_open(mouth, line, rate=1.5)
-    assert {x[0]: x[2] for x in _heads(mouth, line)} == {x: 1.0 if x == call_engine.HUM else 1.5 for x in call_engine.HEADS}
+    assert {x[0]: x[2] for x in _heads(mouth, line)} == {x: 1.5 for x in call_engine.HEADS}
 
 
 def test_no_head_is_made_while_the_person_speaks_or_waits():
@@ -749,3 +793,49 @@ def test_an_end_by_lack_of_sound_is_not_called_late(monkeypatch):
     assert _sent(line, "voice") and line.asked
     line.asked = False
     assert "late" not in _sent(line, "end")[0] and line.asked
+
+
+def test_a_word_needs_no_call(seat):
+    eng = seat.run()
+    sock, _f = seat.join()
+    _send(sock, {"t": "word", "n": 3, "text": "음소거.", "voice": "F1"})
+    _turn, _line, what, head = eng.mouth.take()
+    assert (what, head["n"], head["text"], head["voice"]) == ("word", 3, "음소거.", "F1")
+
+
+def test_a_word_is_made_in_its_own_voice_and_survives_hush_and_open():
+    class Line:
+        dead, call, asked = False, 0, True
+
+        def __init__(self):
+            self.sent = []
+
+        def send(self, head, data=b""):
+            self.sent.append((head, data))
+
+        def up(self, *_a):
+            pass
+
+    mouth = call_engine.Mouth("", lambda *_a: None)
+    made = []
+    mouth.load = lambda: None
+    mouth.voice = lambda name: None
+
+    def sound(text, voice, rate, steps):
+        if text == "깨짐":
+            raise ValueError("x")
+        made.append((text, voice, rate))
+        return f"{voice}:{text}".encode()
+    mouth.sound = sound
+    line = Line()
+    mouth.jobs.put((mouth.turn, line, "word", {"n": 1, "text": "음소거.", "voice": "F1", "rate": 1.5}))
+    mouth.hush()                # 통화를 걸 때의 차례다(`Engine.job`) — 버리고 나서 `open` 을 세운다
+    mouth.jobs.put((mouth.turn, line, "open", {"call": 1, "pause": 0.9, "voice": "M3", "rate": 1.25}))
+    mouth.jobs.put((0, line, "word", {"n": 2, "text": "깨짐", "voice": "F1"}))
+    mouth.jobs.put((0, line, "word", {"n": 3, "text": "다시.", "voice": "F1"}))
+    threading.Thread(target=mouth.run, daemon=True).start()
+    until = time.monotonic() + 5
+    while len(line.sent) < 3 and time.monotonic() < until:
+        time.sleep(0.01)
+    assert line.sent == [({"t": "word", "n": 1}, "F1:음소거.".encode()), ({"t": "word", "n": 2}, b""), ({"t": "word", "n": 3}, "F1:다시.".encode())]
+    assert made == [("음소거.", "F1", 1.5), ("다시.", "F1", 1.0)]       # 한 마디는 제 빠르기다. 안 주면 1.0 — 걸린 통화의 것이 아니다

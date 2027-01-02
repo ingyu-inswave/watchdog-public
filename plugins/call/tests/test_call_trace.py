@@ -23,7 +23,7 @@ def _rows(home):
 
 
 def test_a_call_leaves_numbers_and_never_words(home):
-    t = call_trace.Trace("c1", 7, "폰", {"echoCancellation": True, "label": "마이크" * 40, "몰래": "글"}, clock=lambda: 5.0)
+    t = call_trace.Trace("c1", 7, "폰", {"echoCancellation": True, "label": "마이크" * 40, "at": "ear", "몰래": "글"}, clock=lambda: 5.0)
     c = Call(trace=t)
     c.ev("level", db=[-60, -50, -30, -20], voiced=1.2)
     c.hear(Q)
@@ -31,7 +31,7 @@ def test_a_call_leaves_numbers_and_never_words(home):
     c.ev("voice", on=False)                                       # 글이 안 나온 말
     c.act("end")
     row, = _rows(home)
-    assert row["why"] == "user" and row["iid"] == 7 and set(row["mic"]) == {"echoCancellation", "label"} and len(row["mic"]["label"]) == 60
+    assert row["why"] == "user" and row["iid"] == 7 and set(row["mic"]) == {"echoCancellation", "label", "at"} and row["mic"]["at"] == "ear" and len(row["mic"]["label"]) == 60
     kinds = [r[1] for r in row["rows"]]
     assert kinds.count("voice") == 4 and kinds.count("end") == 1 and [r[2] for r in row["rows"] if r[1] == "end"] == [{"chars": len(Q), "mine": True}]
     assert [0, "level", {"db": [-60, -50, -30, -20], "voiced": 1.2}] in row["rows"]

@@ -28,7 +28,7 @@
     paused:['pause_circle','통화가 멎었다','화면이 가려져서 · 2분이 지나면 끝난다','warn','resume',0,'gone'],reload:['pause_circle','통화가 멎었다','새로 고쳐서 · 2분이 지나면 끝난다','warn','resume',0,'gone'],
     resuming:['sync','다시 잇는 중','마이크를 켠다','','',1,'all'],ending:['call_end','끝내는 중','말한 것을 남긴다','','',0,'all']};
   var WAITS={listen:1,noise:1,voice:1,words:1,stuck:1,miss:1,give:1};      /* 내 말을 기다리는 때 — 음소거면 모두 「음소거」다 */
-  var MID={'':['의견 묻기',''],ask:['의견 묻기','의견 묻기 — Alt+Enter'],stop:['대답 멈춤','대답 멈춤 — Esc'],resume:['이어 하기','']};
+  var MID={speaker:['스피커로',''],'':['의견 묻기',''],ask:['의견 묻기','의견 묻기 — Alt+Enter'],stop:['대답 멈춤','대답 멈춤 — Esc'],resume:['이어 하기','']};
 
   /* 상태의 열쇠 — st 는 `wdCall.state()`, o = {now, noise 소음이 이어지나, wrote 글이 마지막으로 나온 때}. 차례: 멎음·끊김·거는 중, 대답과 생각, 음소거, 내 말소리, 곧 끝남, 기다림 */
   function keyOf(st,o){
@@ -43,9 +43,10 @@
     if(st.s==='quiet')return 'give';
     return o.noise?'noise':'listen';
   }
-  /* 통화 줄에 보일 것 {k, i, b, s, c, m, mu, e 끝 단추가 눌리나, x 끝 단추의 글, t} — o 에는 tap(눌러야 멎나)과 soon(생각하는 중의 둘째 줄)도 든다 */
+  /* 통화 줄에 보일 것 {k, i, b, s, c, m, mu, no 음소거가 아예 없나, e 끝 단추가 눌리나, x 끝 단추의 글, t} — o 에는 tap(눌러야 멎나)과 soon(생각하는 중의 둘째 줄)도 든다 */
   function face(st,o){
     var k=keyOf(st,o),w=X[k],f={k:k,i:w[0],b:w[1],s:w[2],c:w[3],m:w[4],mu:!!w[5],e:k!=='ending',x:k.slice(0,4)==='dial'?'그만':'끝내기',t:''},
+      H=window.WDCallWait,h=H&&H.held?H.held(st,o.now):null,at=H&&H.mic&&!st.muted?H.mic(st,o.now):'',
       end=k==='ending'?st.s_at:st.park?st.park.until-PARK:o.now,sec=k==='idle'?' · '+left(st.idle,o.now)+'초':'';
     if(k==='think')f.s=o.soon||'곧 대답한다';
     if(k==='speak'&&(o.tap||st.muted))f.s='누르면 멎는다';
@@ -55,6 +56,9 @@
       else if(k==='dial'||k==='dialslow')f.s='음소거로 시작한다';
       else if(k==='resuming')f.s='음소거인 채로 이어진다';
     }
+    /* 앱이 쥔 통화 — 멎으면 저절로 이어져 「이어 하기」도 음소거도 없고, 걸거나 바꾼 뒤 4초는 둘째 줄이 마이크를 말한다. 글은 이슈 통화와 같은 자리에서 온다(web/callwait.js) */
+    if(h){f.i=h.icon;f.b=h.word;f.s=h.sub;f.c=h.tone;if(h.k!=='net'){f.m=h.k==='ear'?'speaker':'';f.mu=false;f.no=true;}return f;}
+    if(at&&(k==='listen'||k==='noise'||k==='give'||k==='think'))f.s=at;
     f.s+=sec;
     if(w[6]==='gone')f.t=mmss(o.now-(st.s_at||o.now));
     else if(w[6]&&st.t0)f.t=mmss(end-st.t0);
@@ -126,6 +130,7 @@
     if(st.err==='busy')return {k:'busy',i:'computer',c:'warn',b:(x.device||'다른 기기')+'에서 통화 중이다',a:[cut?['끝내고 새로 걸기','take']:[here,'take']],
       s:[x.iid&&!x.idea?'#'+x.iid:'아이디어 통화',x.secs!=null?mmss(x.secs*1000)+'째':'',x.iid&&!x.idea?'끝내도 맡긴 일은 계속된다':same?'':o.keep?'끝내면 말한 것은 남겨 둔다':'끝내면 말한 것은 정리해 남긴다'].filter(Boolean).join(' · ')};
     if(st.err==='seed')return {k:'seed',i:'info',c:'warn',b:'이 글로는 걸 수 없다',s:why||'그 글을 읽지 못했다',a:[['아이디어로','list'],again]};
+    if(st.err==='hold')return {k:'hold',i:'warning',c:'warn',b:st.why,s:'끝나면 걸 수 있다',a:(st.rid?[['정리','tidy']]:[]).concat([again])};
     if(st.err==='other')return {k:'other',i:'computer',c:'warn',b:'다른 기기로 옮겼다',s:'통화는 그 기기에서 이어진다',a:[[here,'take']]};
     if(st.err==='lost')return {k:'lost',i:'cloud_off',c:'bad',b:'통화가 끊겼다',a:(st.rid?[['정리','tidy']]:[]).concat([again]),
       s:why?st.rid?why+'. 말한 데까지 남겼다':and(why):!st.linked?'관제소에 닿지 못했다':!kept&&said?'30초 동안 다시 잇지 못했다. 말한 데까지 남겼다':and('30초 동안 다시 잇지 못했다')};
@@ -197,7 +202,7 @@
   var pre=q('[data-cp-pre]'),box=q('[data-cp-flow]'),dock=q('[data-cp-dock]'),low=q('[data-cp-pan]'),sub=q('[data-cp-sub]'),say=q('.ic-low>[role=status]:not([data-cp-heard])');
   if(!pre)return;                                          /* 통화 도구를 안 깐 관제소다 */
   var st0=dock.querySelector('.ic-st'),lv=st0.querySelector('.ic-lv'),ic=st0.querySelector('.ic-ic'),word=st0.querySelector('b'),line=st0.querySelector('.ic-g>span'),clock=st0.querySelector('time'),
-    mute=q('[data-cp=mute]'),mid=q('[data-cp=mid]'),end=q('[data-cp=end]');
+    mute=q('[data-cp=mute]'),mid=q('[data-cp=mid]'),end=q('[data-cp=end]'),ph=pre.querySelector('.ic-ph'),PH=ph?ph.textContent:'';
   attr(mute,'title','음소거 — Alt+M');
   /* 스스로 옮긴 초점에도 브라우저가 테를 그린다 — 손가락이나 마우스로 쓰는 동안은 안 그린다 */
   function by(t){root.classList.toggle('ic-tap',t);}
@@ -307,6 +312,7 @@
   window.addEventListener('pointerup',ungrip,true);window.addEventListener('pointercancel',ungrip,true);
   function drawPre(){
     drawFrom(pre.querySelector('[data-cp-from]'),G);
+    if(ph)text(ph,W.state().appset?'화면을 꺼도 이어진다':PH);      /* 앱이 설정을 보냈으면 통화를 쥘 수 있는 폰이다 */
     if(stand('pre')){cur=null;text(say,'');if(free())focus(q('[data-cp=dial]'));}
   }
   function drawDock(f,st){
@@ -316,9 +322,10 @@
     html(ic,f.i==='.'?'<i class="ic-mk'+(Date.now()-(st.seen||0)<LIVE?' go':'')+'"></i>':f.i?icon(f.i):'');
     text(word,f.b);text(line,f.s);text(clock,f.t);
     hide(lv,!!st.muted);lv.style.setProperty('--lv',W.level().toFixed(2));      /* 음소거면 막대를 걷는다 — 폭만 0 으로 줄이면 브라우저가 앞 그림을 그대로 둬 그림을 덮었다 */
-    attr(mute,'aria-pressed',st.muted?'true':'false');html(mute,icon(st.muted?'mic_off':'mic'));mute.disabled=!f.mu;
+    attr(mute,'aria-pressed',st.muted?'true':'false');html(mute,icon(st.muted?'mic_off':'mic'));mute.disabled=!f.mu;hide(mute,!!f.no);
+    if(window.wdCallBar&&window.wdCallBar.mic)window.wdCallBar.mic(mute,st);
     if(cur&&cur.m&&cur.m!==f.m)turned=Date.now();            /* 잠겨 있던 단추가 풀린 것은 뜻이 바뀐 것이 아니다 */
-    text(mid,m[0]);tip(mid,m[1]);mid.classList.toggle('go',f.m==='resume');mid.disabled=!f.m;
+    text(mid,m[0]);tip(mid,m[1]);mid.classList.toggle('go',f.m==='resume'||f.m==='speaker');mid.disabled=!f.m;
     text(end.querySelector('span:last-child'),f.x);tip(end,f.x==='그만'?'':'끝내기 — Alt+Shift+C');end.disabled=!f.e;
     text(say,f.b);
     if(n&&free()||held&&!f.m)focus(dock);
@@ -390,7 +397,8 @@
     Object.keys(nodes).forEach(function(k){nodes[k].remove();});nodes={};
     addr('/thoughts/call');
     try{localStorage.setItem(RULE,'1');}catch(x){}
-    W.start(0,'아이디어 통화',!!take,{idea:true,cue:D.cue,miss:D.miss,keep:D.end==='keep',from:G?G.ref:''});
+    W.start(0,'아이디어 통화',!!take,{idea:true,cue:D.cue,miss:D.miss,keep:D.end==='keep',from:G?G.ref:'',
+      card:{kind:'idea',who:D.name==='통화 답'?'':D.name,title:'아이디어 통화',path:base()+'/thoughts/call'}});
     addr('/thoughts/call');draw();
   }
   /* 거는 중의 「그만」 — 걸던 화면으로 돌아간다. 주소나 알림으로 바로 열었으면 걸기 전의 쪽이다 */
@@ -418,7 +426,7 @@
     else if(k==='all'){b._all=!b._all;b.classList.toggle('all',b._all);}
     else if(k==='mid'&&cur){
       buzz();
-      if(cur.m==='ask')W.act('ask');else if(cur.m==='stop')W.act('stop');else if(cur.m==='resume')act('resume');
+      if(cur.m==='ask')W.act('ask');else if(cur.m==='stop')W.act('stop');else if(cur.m==='resume')act('resume');else if(cur.m==='speaker')W.pick('speaker');
     }
   }
   root.addEventListener('click',function(e){

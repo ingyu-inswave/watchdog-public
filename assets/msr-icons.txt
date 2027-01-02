@@ -1,5 +1,5 @@
 # assets/msr.woff2 가 실제로 가진 ligature 이름 (bin/regen-msr-subset 이 출력 폰트에서 추출 — 손으로 고치지 마라)
-# sha256:24a0196746986888ecad74e6db9c1082cb759136e0d029f9ab5c2e274dc6acb0
+# sha256:da4f597de19573e0f54abb23b89cfe22d6b8c7139c51efa3d9d15c84860cd1ae
 access_alarm
 access_alarms
 access_time
@@ -108,6 +108,8 @@ graph_1
 graphic_eq
 group
 handyman
+headphones
+headset
 history
 home
 home_filled

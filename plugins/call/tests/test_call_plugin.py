@@ -1,10 +1,12 @@
 """통화 플러그인(이슈 #20871) — 제공자 자리 `call`, 이슈 살피기, 그리고 통화 코드가 결정에 답하지 않는다는 그물."""
 import ast
+import base64
 import glob
 import importlib.util
 import json
 import os
 import sys
+import threading
 import time
 
 import pytest
@@ -42,6 +44,10 @@ class Engine:
 
     def say(self, *_a):
         pass
+
+    def sound(self, text, voice, rate):
+        self.did.append(("sound", text, voice, rate))
+        return f"{voice}:{text}".encode()
 
 
 class Brain:
@@ -320,3 +326,125 @@ def test_an_idea_call_has_no_road_to_an_issue_or_a_session():
     assert not [(where, n) for where, t in reads.items() for n in names(t) if n in no - {"call_look", "call_world"} or n.startswith(("answer_", "decide_", "create_"))]
     made = [n for n in names(parts["_idea"])]
     assert "_make" not in made and "_make_idea" in made
+
+
+# ── 앱이 쥔 통화(이슈 #20871 판 2) ──
+def test_app_reaches_the_room_and_follows_whoever_takes_the_call(conn, calls):
+    iid = new_issue(conn, "가")
+    calls.start(iid, "", "폰", app=True)
+    room = calls._room
+    assert (room.app, room.net) == (True, plugin.call_room.APP_NET)
+    calls.start(iid, "", "데스크톱", take=True)
+    assert calls._room is room and (room.app, room.net) == (False, plugin.call_room.NET)
+    calls.start(iid, "", "폰", take=True, app=True)
+    assert calls._room is room and room.net == plugin.call_room.APP_NET
+
+
+def test_app_reaches_the_idea_room(conn, calls, monkeypatch):
+    monkeypatch.setitem(plugin.plugin_registry.PROVIDERS, "idea_call", type("D", (), {"keep": staticmethod(lambda call: "")})())
+    calls._brain = lambda model, **kw: Brain(model, kw["system"])
+    assert calls.start(0, "", "폰", idea=True, app=True)["call"]
+    assert (calls._room.app, calls._room.net) == (True, plugin.call_room.APP_NET)
+
+
+def sounds(calls):
+    return [d for d in calls._engine.did if isinstance(d, tuple) and d[0] == "sound"]
+
+
+def test_words_are_made_once_per_voice(conn, calls, monkeypatch):
+    voice = ["F1"]
+    monkeypatch.setattr(calllog, "settings", lambda *_a, real=calllog.settings: {**real(*_a), "call.voice": voice[0]})
+    slow = calls._engine.sound
+    calls._engine.sound = lambda text, v, r: (time.sleep(0.02), slow(text, v, r))[1]
+    got = []
+    pair = [threading.Thread(target=lambda: got.append(calls.words(""))) for _ in range(2)]      # 한꺼번에 둘이 와도 한 번 만든다
+    for t in pair:
+        t.start()
+    for t in pair:
+        t.join(10)
+    texts = ["음소거.", "듣고 있어요.", "잠깐 끊겼어요. 기다려 주세요.", "다시 이어졌어요.", plugin.call_wait.TAP]
+    assert sounds(calls) == [("sound", text, "F1", 1.0) for text in texts] and got[0] == got[1]
+    assert {k: base64.b64decode(v).decode() for k, v in got[0].items()} == dict(zip(("mute", "unmute", "cut", "back", "card"), (f"F1:{t}" for t in texts)))
+    assert calls.words("") == got[0] and len(sounds(calls)) == 5
+    voice[0] = "M3"
+    assert base64.b64decode(calls.words("")["mute"]).decode() == "M3:음소거." and len(sounds(calls)) == 10
+    voice[0] = "F1"
+    assert calls.words("") == got[0] and len(sounds(calls)) == 10
+
+
+def test_words_follow_the_listening_speed(conn, calls, monkeypatch):
+    rate = ["1.5"]
+    monkeypatch.setattr(calllog, "settings", lambda *_a, real=calllog.settings: {**real(*_a), "talk.voice_rate": rate[0]})
+    calls.words("")
+    assert {d[3] for d in sounds(calls)} == {1.5} and len(sounds(calls)) == 5
+    rate[0] = "0.8"
+    calls.words("")
+    assert {d[3] for d in sounds(calls)[5:]} == {0.8} and len(sounds(calls)) == 10       # 빠르기마다 따로 쥔다
+    rate[0] = "1.5"
+    calls.words("")
+    assert len(sounds(calls)) == 10
+    rate[0] = "빠르게"                  # 통화(`Room`)가 읽는 것과 같다
+    calls.words("")
+    assert {d[3] for d in sounds(calls)[10:]} == {1.0}
+
+
+def test_ready_words_do_not_wait_for_another_voice(conn, calls, monkeypatch):
+    voice = ["F1"]
+    monkeypatch.setattr(calllog, "settings", lambda *_a, real=calllog.settings: {**real(*_a), "call.voice": voice[0]})
+    ready = calls.words("")
+    entered, free, real = threading.Event(), threading.Event(), calls._engine.sound
+    calls._engine.sound = lambda *a: (entered.set(), free.wait(10), real(*a))[2]
+    voice[0] = "M3"
+    slow = threading.Thread(target=calls.words, args=("",))
+    slow.start()
+    assert entered.wait(5)
+    voice[0] = "F1"
+    got = []
+    quick = threading.Thread(target=lambda: got.append(calls.words("")), daemon=True)
+    quick.start()
+    quick.join(2)
+    waited = not got
+    free.set()
+    slow.join(10)
+    assert not waited and got == [ready]
+
+
+def test_one_failure_answers_everyone_in_the_line(conn, calls):
+    entered, free, tried, got = threading.Event(), threading.Event(), [], []
+    calls._engine.sound = lambda *a: (tried.append(a), entered.set(), free.wait(10), b"")[3]
+    line = [threading.Thread(target=lambda: got.append(calls.words(""))) for _ in range(3)]
+    line[0].start()
+    assert entered.wait(5)
+    for t in line[1:]:
+        t.start()
+    time.sleep(0.05)                    # 둘이 잠금 뒤에 선다
+    free.set()
+    for t in line:
+        t.join(10)
+    assert got == [{"error": "fail", "why": plugin.WHY_NOWORDS}] * 3 and len(tried) == 1
+
+
+def test_a_failure_is_of_that_voice_only_and_a_success_clears_it(conn, calls, monkeypatch):
+    voice, real = ["F1"], calls._engine.sound
+    monkeypatch.setattr(calllog, "settings", lambda *_a, real=calllog.settings: {**real(*_a), "call.voice": voice[0]})
+    calls._engine.sound = lambda text, v, r: b"" if v == "F1" else real(text, v, r)
+    assert calls.words("")["error"] == "fail"
+    voice[0] = "M3"
+    assert "mute" in calls.words("")
+    voice[0], calls._engine.sound = "F1", real
+    calls.t += 30
+    assert "mute" in calls.words("") and not calls._failed
+
+
+def test_words_503_then_again(conn, calls, monkeypatch):
+    real, broken = calls._engine.sound, [True]
+    calls._engine.sound = lambda text, v, r: b"" if broken[0] and text == "다시 이어졌어요." else real(text, v, r)
+    assert calls.words("") == {"error": "fail", "why": plugin.WHY_NOWORDS}
+    broken[0] = False
+    n = len(sounds(calls))
+    calls.t += 29                       # 방금 못 한 엔진을 30초 안에 또 기다리게 하지 않는다
+    assert calls.words("") == {"error": "fail", "why": plugin.WHY_NOWORDS} and len(sounds(calls)) == n
+    calls.t += 1
+    assert set(calls.words("")) == {"mute", "unmute", "cut", "back", "card"} and len(sounds(calls)) == n + 5       # 반만 만든 것은 안 쥔다
+    monkeypatch.setattr(call_engine, "installed", lambda: False)
+    assert calls.words("") == {"error": "off", "why": plugin.WHY_OFF}

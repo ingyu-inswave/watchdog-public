@@ -221,7 +221,7 @@ for _k in ("/issues/merge-launch", "/issues/owner-propose-launch", "/issues/{id}
 # ── 이슈 #20871: 통화 주소 신설 — 들이기 전엔 다 404 HTML 이었다. 토큰 없이는 403, 상한은 413, 둘 다 JSON 이다(`calldoor`) ──
 ALLOW.update({
     f"{m} {p} [{mode}]": ("#20871 — 통화 주소", _as(st, _JSON))
-    for m, p, mode, st in (("GET", "/call/now", "anon", _403), ("GET", "/call/down/x", "anon", _403),
+    for m, p, mode, st in (("GET", "/call/now", "anon", _403), ("GET", "/call/down/x", "anon", _403), ("GET", "/call/words", "anon", _403),
                            *(("POST", p, mode, st) for p in ("/call/start", "/call/act/x", "/call/up/x/1")
                              for mode, st in (("anon", _403), ("huge", _413))))
 })
@@ -234,7 +234,7 @@ ALLOW.update({
 # 바꾼 상태가 뒤 케이스로 번져, 한 갈래의 의도한 변경이 무관한 수십 행을 흔든다.
 
 GET_PATHS = [
-    "/call/now", "/call/down/x",      # 통화(이슈 #20871)
+    "/call/now", "/call/down/x", "/call/words",      # 통화(이슈 #20871)
     "/", "/fragment/dash-tiles", "/fragment/no-such", "/infra", "/infra/",
     "/roadmap", "/calendar", "/calendar/", "/calendar/event/e1",
     "/calendar/event/", "/calendar/event/a/b", "/plan", "/projects",

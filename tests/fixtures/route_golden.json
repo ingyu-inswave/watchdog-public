@@ -189,6 +189,11 @@
    "marker": "관제소 | 없는 주소다 — /call/now folder_open 이슈로 search 검색",
    "status": 404
   },
+  "GET /call/words [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /call/words folder_open 이슈로 search 검색",
+   "status": 404
+  },
   "GET /chat [anon]": {
    "ctype": "text/html",
    "marker": "관제소 · 채팅",

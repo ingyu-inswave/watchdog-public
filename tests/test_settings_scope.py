@@ -44,6 +44,7 @@ SCOPES = {
     "chat.outside": "team", "chat.promote_hint": "team", "chat.answer_push": "team", "chat.phone_slot": "person",
     "nav.find": "person",                                            # 하단 「검색」 칸을 누르면(이슈 #20619)
     "nav.retap": "person",                                           # 켜진 하단 탭을 다시 누르면(이슈 #20564)
+    "pc.list": "person", "pc.sent": "person", "pc.talk": "person",   # 세션이 도는 PC 와 보낸 시험(이슈 #20908)
     "fab.breath": "person", "fab.load": "person", "fab.users": "person",   # ＋ 단추의 부하(이슈 #20679)
     "fab.pcs": "person",                                             # PC 여럿의 부하 띠(이슈 #20848)
     "subagent.model_default": "team", "subagent.model_review": "team", "subagent.model_check": "team",   # 이슈 #20339

@@ -140,6 +140,9 @@ a.ic-fc:hover{background:var(--surface-2)}
   .ic .ic-x{display:none}
 }
 
+/* 앱이 쥔 통화가 멎은 동안에는 음소거가 없다 — 그 자리를 옆 칸이 쓴다 */
+.ic-dock:has(>.ic-rd[hidden])>.ic-st{grid-column:rd-start/st-end}
+
 /* 통화 줄이 없는 때의 판 */
 .ic-pan{display:flex;flex-wrap:wrap;align-items:center;gap:12px;box-sizing:border-box;width:100%;max-width:752px;margin-inline:auto;padding:8px 16px}
 .ic-pg{flex:1 1 220px;min-width:0;display:flex;gap:8px}
@@ -177,6 +180,7 @@ a.ic-fc:hover{background:var(--surface-2)}
   .ic-g>span{display:block}
   .ic :is(.ic-rd,.ic-mid,.ic-end){height:56px;border-radius:28px}
   .ic .ic-rd{width:56px}
+  .ic-dock:has(>.ic-rd[hidden])>.ic-mid{grid-column:rd-start/mid-end}
   .ic .ic-mid{font-size:calc(16px * var(--uz, 1))}
   .ic .ic-end{padding:0 16px}
   .ic-keys{display:none}

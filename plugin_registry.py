@@ -175,16 +175,18 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   "idea_call": ("keep", "amend", "tidy"),
                   # 실시간 음성 통화(이슈 #20871) — 주소와 응답 코드는 `calldoor` 가, 여기 뒤는 plugins/call 이 맡는다.
                   # `available() -> bool` 은 싸다(venv 의 python 과 모델 표식 파일만 본다).
-                  # `start(iid, who, device, take=False, mic=None, idea=False, seed="") -> {"call": cid} | {"error": "busy|off|closed|noidea|seed", "why": 한 줄,
+                  # `start(iid, who, device, take=False, mic=None, idea=False, seed="", app=False) -> {"call": cid} | {"error": "busy|off|closed|noidea|seed", "why": 한 줄,
                   # "other": {"device","iid","secs"}}` — `cid` 는 32자리 16진. `idea` 면 이슈 없는 아이디어 통화다(이슈 #20896): `iid` 를 안 보고, 답과
                   # `other`·`now` 에 `"idea": True` 가 붙고 그 `iid` 는 0 이다. `idea_call` 이 없으면 `noidea`. `seed` 는 이어 갈 것의 이름이고(아이디어
                   # 통화에만, 비었으면 문이 안 넘긴다) 답과 `now` 에 `"seed": {"ref", "kind", "line", "head": 글의 앞 200자}` 가 붙는다. 못 이으면 `seed` 와 까닭이다. `up(cid, seq, data) -> ""|"gone"`. `down(cid, after) ->` NDJSON 줄
                   # (바이트, 줄마다 `\n`)의 이터레이터, 모르는 통화면 None. `act(cid, name, fields) -> {"ok","why"}` —
                   # `name` 은 `calldoor.ACTS`, 모르는 통화면 `{"ok": False, "why": "gone"}`(문이 410 으로 바꾼다).
                   # `now() -> {"call","iid","device","secs","state"} | None`. 아이디어 통화를 끝낸 뒤 이어 할 수 있는 10초에는 `"left"`(남은 초)가 붙는다.
+                  # `app` 은 폰 앱이 쥐는 통화다(문은 참일 때만 넘긴다, 옮겨 받을 때도). `words(who) -> {"mute","unmute","cut","back","card": base64 Ogg Opus}
+                  # | {"error": "off"|"fail", "why"}` 은 그 앱이 미리 받아 두는 마디다(`off` 는 404, `fail` 은 503).
                   # 선택 메서드 `hearing(rid) -> "hear"|"end"|""` 는 그 아이디어 항목의 통화가 마무리하는 중인가 — 말한 것을 다시 듣는 중, 다 듣고 정리로
                   # 넘어가는 중. 부르는 쪽은 `plugins/meetings/ideacall_page.py`.
-                  "call": ("available", "start", "up", "down", "act", "now"),
+                  "call": ("available", "start", "up", "down", "act", "now", "words"),
                   # 메일 초안(이슈 #20788) — `available() -> bool` 은 싸다(파일만 본다). `save(제목, 본문) -> str` 은 받는 사람 없이
                   # 임시보관함에 넣고 여는 주소를 돌려준다(모르면 빈 글). 못 넣으면 `RuntimeError`(글은 사람이 읽을 한 줄).
                   "mail_draft": ("available", "save"),

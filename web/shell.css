@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=24a0196746) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=da4f597de1) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -7979,6 +7979,10 @@ a.tm-shot.tm-fail>img{display:none}
 .pc-n{white-space:nowrap}
 /* 이슈 행의 긴 PC 이름은 말줄임이고 뒤의 상태 낱말이 남는다 — 전체 이름은 올림 글 */
 .wf-v[data-v=pc]>.pc-n{display:inline-block;max-width:12em;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
+/* 세션이 도는 PC(이슈 #20908) — 대화의 값 줄과 이슈 목록의 「처리 중」. 이름이 길면 이름부터 줄고, 그다음이 보낸 시험의 글이다 */
+#sessionchat .sc-sl>.pc-n,.wf-fx>.pc-n{display:inline-block;box-sizing:border-box;max-width:12em;overflow:hidden;text-overflow:ellipsis}
+.wf-fx>.pc-n{flex:0 99 auto;min-width:2.4em}
+.wf-step.sent{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .sl-s>.pc-n{margin-right:6px;-webkit-text-fill-color:var(--muted)}
 .sl-item.lost .sl-row{color:var(--muted)}
 .sl-item.lost .sl-t{font-weight:500}

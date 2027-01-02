@@ -1456,7 +1456,7 @@ def row_href(row):
     return _talk(row) if perm or taps_talk(row) else f'/issues/{row["iid"]}'
 
 
-def row_html(row, *, token="", now=None, pin=False, hide=False, names=False, by_iid=None, group="", again=False):
+def row_html(row, *, token="", now=None, pin=False, hide=False, names=False, by_iid=None, group="", again=False, where=None):
     """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 가는
     곳은 `row_href`)가 앞자리 표지(`.wf-ic`, 이슈 #20145 r2 판단 13) · 단계 열(`.wf-sg`, 칸 넷과 낱말) · 제목(`.wf-t`, 번호 흐림) ·
     꼬리(`.wf-st`, 까닭은 표지 색) · 출력 칸(`.wf-tk`, 진행 중만) · 비용(`.wf-cost`)을 감싼다. 문제 행은 `.bad`(바탕과 왼쪽 선). 폰은 두 줄 64px, 목록 폭 900px 밑은
@@ -1479,7 +1479,8 @@ def row_html(row, *, token="", now=None, pin=False, hide=False, names=False, by_
     머리에 「세션이 연 이슈 · #N 에서」(`auto_from`), 행 div 에 `au`.
     group: 작업 탭의 묶음(`issuegroup.GROUPS`, 이슈 #20762) — 껍데기(열쇠, 시트, 밀기, 거르기 재료, ⋯)는 그대로이고 본문 링크가 `a.wf-gl`, 속이
     `group_view.row_body` 다. 관련 이슈 단추는 숨은 채 실려 → 만 누른다. 없으면(끝남 탭, 거르기의 다른 탭 층) 위의 그림이다.
-    again: 같은 이슈가 위 묶음에 이미 섰다 — 열쇠가 `<묶음>-<번호>` 이고 판 주소는 `data-panel-iid` 가 든다. 관련 이슈는 앞자리만 편다."""
+    again: 같은 이슈가 위 묶음에 이미 섰다 — 열쇠가 `<묶음>-<번호>` 이고 판 주소는 `data-panel-iid` 가 든다. 관련 이슈는 앞자리만 편다.
+    where: 세션이 도는 PC 를 말하는 법(`pcmark.Where`, 이슈 #20908) — `group` 이 있는 행만 읽는다."""
 
     title, href = row["title"], row_href(row)
     rel = rel_items(row, by_iid or {})
@@ -1534,7 +1535,7 @@ def row_html(row, *, token="", now=None, pin=False, hide=False, names=False, by_
         return (f'<div class="wf-row" data-nav-item data-key="{ui.esc(key)}" data-g="{group}"{own}{filter_attrs(row)}'
                 f'{go}{lp}{ask}{pin_attr}{pick}{" data-rel" if opens else ""}>'
                 f'<a class="wf-gl" href="{ui.esc(ui.addr(href))}"{tap} data-nav-main title="{ui.esc(full)}">'
-                f'{group_view.row_body(row, group, now=now or dt.datetime.now(), names=names)}</a>'
+                f'{group_view.row_body(row, group, now=now or dt.datetime.now(), names=names, where=where)}</a>'
                 f'{hdl}{_rel_cell(row, opens, hidden=True)}{acts_cell(row, drag=bool(hdl))}{sheet}</div>{rel_html(row, opens)}')
     st = row_tail(row)
     tip = " · ".join(x for x in (_auto_plain(row), st_title(row)) if x)
@@ -2677,7 +2678,7 @@ def _done_tab(rows, *, every, ends, filtering, kw):
             f'{_done_body(mine, filtering=filtering, kw=kw)}</div>{more}</section>')
 
 
-def _work_board(rows, *, layout, halts, mirror, sess, filtering, empties, token, now, names, by_iid):
+def _work_board(rows, *, layout, halts, mirror, sess, filtering, empties, token, now, names, by_iid, where=None):
     """작업 탭의 묶음들(이슈 #20762) — 무엇이 어디에 서나는 `issuegroup.split`, 그림과 짜임은 `group_view.draw`. 세울 것이 하나도 없으면 빈 글이다(부르는 쪽이 빈
     화면을 그린다). 거르는 중에는 끊긴 PC 를 한 줄로 접지 않는다 — 찾는 이슈가 그 줄 안에 숨는다."""
     import group_view            # 늦은 import — group_view 가 이 모듈을 싣는다
@@ -2687,12 +2688,12 @@ def _work_board(rows, *, layout, halts, mirror, sess, filtering, empties, token,
     if not some:
         return ""
     return group_view.draw(parts, layout=layout, now=now, token=token, names=names, by_iid=by_iid, mirror=mirror, sess=sess,
-                           filtering=filtering, empties=empties)
+                           filtering=filtering, empties=empties, where=where)
 
 
 def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, made_n=None, ends=None,
                 names=False, scope=None, unpicked=None, works=None, tab="work", title_lines=None, repo_view=None, fresh=None, open_in=None,
-                said=None, body=None, near=None, asked=None, asked_ok=True, layout="list", pick=None, mirror=None, sess=None):
+                said=None, body=None, near=None, asked=None, asked_ok=True, layout="list", pick=None, mirror=None, sess=None, where=None):
     """작업 흐름 목록. 작업 탭은 묶음(`_work_board` — 내 차례, 처리 중, 예약, 시작 전, 끝남, 접이 셋)이고 끝남 탭은 구획 하나(`_done_tab` — 판정 층
     셋, 7일 넘은 것은 층 끝 접이)다. 조각 갱신이 이 함수의 출력을 통째로 바꿔 낀다. notes: 목록 머리 아래 알림 html(조각이 함께 갈아 끼우게 뿌리 안에
     둔다). sub: 쪽 부제 글(묶음 수) — 조각을 받은 flow.js 가 `data-sub` 로 부제를 고친다.
@@ -2812,7 +2813,7 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
         import group_view
         board = _work_board(rows if filtering else stand, layout=layout, halts=halts, mirror=None if filtering else mirror,
                             sess=sess or group_view.Sess(), filtering=filtering, empties=empties, token=token, now=now or dt.datetime.now(),
-                            names=names, by_iid=by_iid)
+                            names=names, by_iid=by_iid, where=where)
         out = [board] if board else []
     # 거를 때 서는 층(판단 28·이슈 #20243 판단 3) — 친 번호와 똑같은 이슈는 어느 행이든 맨 앞, 다른 탭에서 맞은 행은 그 탭 층,
     # 맞은 조수·기술지원 행은 끝 층. 한 행은 `list_tab` 으로 한 층에만 든다. `data-same` 의 값 `tab` 은 이 탭의 행이라는 뜻이다 — 화면이 칸 안
@@ -3016,15 +3017,15 @@ def layout_of(conn):
     return v if v in LAYOUTS else LAYOUTS[0]
 
 
-def _layout():
-    """`layout_of` 를 제 연결로 — 쪽과 조각이 `render_list(layout=)` 에 같은 값을 싣는다."""
+def _look():
+    """`layout_of` 와 세션이 도는 PC 를 말하는 법(`pcmark.where`)을 연결 하나로 → `render_list` 인자. 쪽과 조각이 같은 값을 싣는다."""
     import tracker
     try:
         conn = tracker.connect()
     except Exception:  # noqa: BLE001
-        return LAYOUTS[0]
+        return {"layout": LAYOUTS[0], "where": None}
     try:
-        return layout_of(conn)
+        return {"layout": layout_of(conn), "where": pcmark.where(conn)}
     finally:
         conn.close()
 
@@ -3527,8 +3528,9 @@ def render_list_fragment(token, *, now=None, q="", t="work", asked=False, pc="")
     view = _repo_view(all_rows)
     chip = read_asked(asked)
     said, near, body = _find_more(q, chip)
-    layout = _layout()
-    return render_list(rows, token=token, layout=layout,
+    look = _look()
+    layout = look["layout"]
+    return render_list(rows, token=token, **look,
                        notes=pband + "".join(ui.alert(*x) for x in notes) + stale,
                        sub=subtitle(rows, t, (now or dt.datetime.now()).date()),
                        q=q, halts=halts, now=now, made_n=_made_n(q, works, said, chip, near), ends=ends,
@@ -3922,7 +3924,8 @@ def render_page(token, *, now=None, q="", added=None, nx="", t="work", asked=Fal
     view = _repo_view(all_rows)
     halts = _halts()
     today = (now or dt.datetime.now()).date()
-    layout = _layout()
+    look = _look()
+    layout = look["layout"]
     sub = subtitle(rows, t, today)
     # 탭 맞춤(`tab_fit`)이 본문 첫 조각이다 — 목록이 그려지기 전에 기억한 탭·`#sel` 의 탭으로 주소를 바꿔 받는다(작업 5)
     lead, hint, line = "", "", ""
@@ -3940,7 +3943,7 @@ def render_page(token, *, now=None, q="", added=None, nx="", t="work", asked=Fal
                   if _tab(t) == "work" else "")
     body = (tab_fit() + band + toolbar_js("turn") + _new_block(token) + hint + line
             + asked_css() + (COL_FIRST_JS if layout == "cols" and _tab(t) == "work" else "") + '<div class="wf-cols">'
-            + render_list(rows, token=token, layout=layout,
+            + render_list(rows, token=token, **look,
                           notes=pband + "".join(ui.alert(*x) for x in notes) + stale, sub=sub,
                           q=q, halts=halts, now=now, made_n=_made_n(q, works, said, chip, near), ends=ends,
                           names=sc is None, scope=sc, unpicked=unpicked, works=works, tab=t, repo_view=view,

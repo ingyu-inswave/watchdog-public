@@ -123,7 +123,7 @@ class IdeaRoom(call_room.Room):
 
     DESK, LINES = Still, 5000
 
-    def __init__(self, who, device, *, engine, brain, store, keep, least=50, clock=time.monotonic, settings=None, on_end=None, lanes=None, trace=None, again=None, run=True, finder=None, seed=None):
+    def __init__(self, who, device, *, engine, brain, store, keep, least=50, clock=time.monotonic, settings=None, on_end=None, lanes=None, trace=None, again=None, run=True, finder=None, seed=None, app=False):
         # `Room.__init__` 이 첫마디를 묻고 스레드까지 띄운다. 아래의 칸은 그보다 먼저 서야 한다
         s = settings or {}
         now = clock()
@@ -147,7 +147,7 @@ class IdeaRoom(call_room.Room):
         self.idea, self.done = "", threading.Event()
         # 이슈 번호 자리의 0 은 `calllog.IDEA` 다
         super().__init__(0, who, device, engine=engine, brain=brain, store=store, hand=None, watch=None, clock=clock, settings={**s, "call.pause": PAUSE},
-                         on_end=on_end, lanes=lanes, trace=trace, again=again, run=run)
+                         on_end=on_end, lanes=lanes, trace=trace, again=again, run=run, app=app)
         if finder is not None:
             self.lanes.do("find", self._safe(finder.warm))         # 비밀값 규칙을 싣는 0.15초를 방의 스레드와 첫마디가 안 기다리게 한다
 
@@ -716,7 +716,7 @@ class IdeaRoom(call_room.Room):
         super()._tick(now)
         if self.ended:
             return None
-        if self.left is not None and now - self.left > call_room.NET:
+        if self.left is not None and now - self.left > self.net:
             return self._end("net")
         if self.asking is not None and now - self.asking > ASKING:
             self._ask_now(now)

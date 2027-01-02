@@ -389,6 +389,25 @@ def issue_words(iid, line):
     return {"text": text, "phone": phone, "work": False}
 
 
+def sent_runs(iid, line):
+    """그 이슈의 세션이 보내 지금 도는 시험들 → `[{"pc", "row": 이슈 목록의 글, "talk": 대화의 글}]`. 도는 것이 앞이고 시작하는 것이 뒤다. 머지 게이트와 줄에서
+    기다리는 것은 뺀다. 대화의 글은 지난 시간이 아니라 시작한 때를 말한다 — 분이 넘어갈 때마다 열린 대화를 다시 그리지 않는다."""
+    out = []
+    for r in sorted((r for r in line["running"] if r["cls"] == "session" and iid in r["issue_ids"]), key=lambda r: r["state"] != "run"):
+        if r["state"] == "called":
+            row = talk = f"{r['pc']} 에서 시험 시작하는 중"
+        else:
+            row, talk = f"{r['pc']} 에서 시험 {ago(line['now'] - r['started'])}", f"{r['pc']} 에서 시험 도는 중 · {hm(r['started'], line['now'])} 부터"
+        out.append({"pc": r["pc"], "row": row, "talk": talk})
+    return out
+
+
+def sent_text(runs, own, key):
+    """`sent_runs` 가운데 세션이 있는 PC(`own`) 밖에서 도는 것의 글, 없으면 빈 글. 여럿이면 첫 것에 「외 n건」을 붙인다."""
+    away = [r for r in runs or () if r["pc"] != own]
+    return away[0][key] + (f" 외 {len(away) - 1}건" if len(away) > 1 else "") if away else ""
+
+
 def head(line, only=""):
     """블록 머리. `only` 는 고른 저장소 — 기다림만 그 저장소 것을 세고 전체를 곁에 적는다. 도는 것은 PC 를 쥐고 있어 다 센다."""
     ran = sum(r["state"] == "run" for r in line["running"])

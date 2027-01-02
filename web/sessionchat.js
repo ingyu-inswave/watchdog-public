@@ -789,7 +789,7 @@ function bind(root){
       slot(midslot, nf.querySelector('.sc-mid'));
       slot(subslot, nf.querySelector('.sc-subx'));
       if (talk) talkSlots(nf);
-      ['data-at-pc', 'data-lock-why', 'data-relaunch-pc', 'data-round', 'data-nowhen'].forEach(function(k){ if (nf.getAttribute(k) === null && frag.getAttribute(k) !== null) frag.removeAttribute(k); });      /* 이 PC 의 세션에는 없는 칸 */
+      ['data-at-pc', 'data-hub-pc', 'data-lock-why', 'data-relaunch-pc', 'data-round', 'data-nowhen'].forEach(function(k){ if (nf.getAttribute(k) === null && frag.getAttribute(k) !== null) frag.removeAttribute(k); });      /* 이 PC 의 세션에는 없는 칸 */
       Array.prototype.forEach.call(nf.attributes, function(a){ frag.setAttribute(a.name, a.value); });
     } else full(html);
     if (root.tkCall && root.tkCall.place) root.tkCall.place();      /* 도는 통화의 말은 조각에 없다(이슈 #20871, `web/talkcall.js`) — 자리를 재기 전에 다시 끼운다 */
@@ -2959,7 +2959,7 @@ function bind(root){
       var s = BUSY.subtitle(verdict, iid, ctxOf(), root.dataset.place);
       if (!s[0] && verdict.kind === 'none' && frag) s[0] = frag.dataset.word || '';      /* 세션이 없는 일반 대화(이슈 #20544) — 「못 띄움」·「계정 여유 기다림」 */
       /* 조수 대화는 안 끝난 임시 조수 수를 글로 말한다(「임시 조수 2」, 이슈 #20111 결정 5) — 폰 머리에 누르는 것을 더하지 않는다 */
-      if (frag && frag.dataset.atPc) s[1] = [s[1], frag.dataset.atPc].filter(Boolean).join(' · ');
+      if (frag && (frag.dataset.atPc || frag.dataset.hubPc)) s[1] = [s[1], frag.dataset.atPc || frag.dataset.hubPc].filter(Boolean).join(' · ');
       if (role && nTemps && root.dataset.tname) s[1] = [s[1], root.dataset.tname + ' ' + nTemps].filter(Boolean).join(' · ');
       var h = '<span class="s1">' + [s[0] ? '<b class="' + verdict.tone + '">' + esc(s[0]) + '</b>' : '', esc(s[1])].filter(Boolean).join(' · ')
         + '</span>' + (s[2] ? '<span class="cx"> · ' + esc(s[2]) + '</span>' : '');

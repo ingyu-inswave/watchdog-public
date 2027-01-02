@@ -78,7 +78,7 @@ def js(body):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음")
-    src = "var window = {};\n" + il.JS + "\nvar P = window.wdIdeaPure, N = 1e12;\nconsole.log(JSON.stringify((function(){" + body + "})()));"
+    src = "var window = {};\n" + str(ui.CALLWAIT_JS) + il.JS + "\nvar P = window.wdIdeaPure, N = 1e12;\nconsole.log(JSON.stringify((function(){" + body + "})()));"
     p = subprocess.run([node, "-"], input=src, capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
@@ -115,6 +115,18 @@ def test_order_of_what_i_hear():
     assert face({"wrote": 1e12 - 1000}, voice=True, voice_at=1e12 - 9000, s_at=1e12 - 9000)["k"] == "voice"      # 방금까지 글이 나왔다
     assert face(muted=True, voice=True, miss_at=1e12 - 1)["b"] == "음소거"
     assert face({"tap": True}, s="speak")["s"] == "누르면 멎는다"
+
+
+def test_a_call_the_app_holds_says_the_state_table():
+    """앱이 쥔 통화 — 글은 specs/2026-12-31-voice-call-20871-mockups/background/decisions.md 의 상태표다."""
+    app = {"app": True, "ear": "Buds", "mic": "ear", "mic_at": 0}
+    got = js(f"return [[{{s:'paused', hold:'phone'}}, {{s:'paused', hold:'rec'}}, {{s:'paused', hold:'ear', hold_at:N-20000}}, {{s:'relink', broke_at:N-48000}}, {{s:'listen', mic_at:N-1000}}, {{s:'quiet', mic_at:N-1000, mic:'phone'}}, {{s:'ending', hold:'phone'}}]]"
+             f"[0].map(function(s){{ var f = P.face(Object.assign({json.dumps({'t0': 1, **app})}, s), {{now:N}}); return [f.b, f.s, f.c, f.m, f.mu, !!f.no, f.t ? 1 : 0]; }});")
+    assert got == [["잠시 멎었다", "다른 통화 중", "warn", "", False, True, 0], ["잠시 멎었다", "녹음 중", "warn", "", False, True, 0], ["이어폰 끊김", "0:20 · 2분까지", "warn", "speaker", False, True, 0],
+                   ["다시 잇는 중", "0:48 · 2분까지", "bad", "", True, False, 0], ["듣는 중", "이어폰 마이크", "", "ask", True, False, 1], ["말을 기다리는 중", "폰 마이크", "ok", "ask", True, False, 1],
+                   ["끝내는 중", "말한 것을 남긴다", "", "", False, False, 1]]
+    p = js("return P.pan({on:false, err:'hold', why:'녹음 중이라 걸 수 없다', lines:[]}, {now:N});")
+    assert (p["i"], p["b"], p["s"], p["a"]) == ("warning", "녹음 중이라 걸 수 없다", "끝나면 걸 수 있다", [["다시 걸기", "again"]])
 
 
 def test_time_does_not_run_while_parked():

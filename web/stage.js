@@ -101,6 +101,9 @@
     return 'leave';
   }
 
+  /* 기록 칸이 모자라 폰의 뒤로가 이 단계를 건너뛰나 — 누름 없이 선 단계는 다음 누름까지 칸을 못 쌓는다. end 는 더 갈 곳이 없는 자리다(지킴 칸은 모자라도 된다) */
+  function owes(hist, need, end){ return !end&&hist<need; }
+
   /* 칸 안 이동 규칙(판단 42·43) — from 은 지금 칸의 앱 주소(글 또는 {url}), to 는 갈 곳 {url, other}(other: 다른 출처) 또는 앱 주소 글,
      nav 는 push|replace|form|reload|blank, info(url) 는 단계 지도 {level, parent, tab}(tab: 그 화면 사슬의 뿌리가 탭 뿌리면 그것, 아니면 'menu').
      → {act:'out'}(칸 밖·다른 출처·새 창) · {act:'land'}(폼·다시 읽기 — 같은 칸) · {act:'replace'}(스크립트 replace, 같은 경로의 질의·조각만 다름,
@@ -587,7 +590,7 @@
     try{ var o=w&&w[api]; if(!o||typeof o[fn]!=='function')return false; o[fn](); return true; }catch(x){ return false; }
   }
 
-  S.pure={finds:finds, pinchFree:pinchFree, headOf:headOf, nameOf:nameOf, callSlot:callSlot, stageOn:stageOn, faceKey:faceKey, sumText:sumText, stripOver:stripOver, stripShift:stripShift, lostLine:lostLine, trail:trail, isMenu:isMenu, menuKey:menuKey, rootOf:rootOf, visit:visit, below:below, need:need, ladder:ladder, route:route, inApp:inApp, popoverStep:popoverStep, entryTab:entryTab, keepOf:keepOf, deep:deep, pickRest:pickRest, lock:lock,
+  S.pure={finds:finds, pinchFree:pinchFree, headOf:headOf, nameOf:nameOf, callSlot:callSlot, stageOn:stageOn, faceKey:faceKey, sumText:sumText, stripOver:stripOver, stripShift:stripShift, lostLine:lostLine, trail:trail, isMenu:isMenu, menuKey:menuKey, rootOf:rootOf, visit:visit, below:below, need:need, owes:owes, ladder:ladder, route:route, inApp:inApp, popoverStep:popoverStep, entryTab:entryTab, keepOf:keepOf, deep:deep, pickRest:pickRest, lock:lock,
           release:release, retap:retap, overlayState:overlayState, OPEN_SEL:OPEN_SEL, layerOpen:layerOpen, fabLeaving:fabLeaving, traverseIsBack:traverseIsBack, dragged:dragged, parted:parted, coveredBack:coveredBack, staleDrag:staleDrag, pushNow:pushNow,
           loadState:loadState, revive:revive, orphans:orphans, histMode:histMode, wakeHow:wakeHow, topAddr:topAddr, slotHref:slotHref,
           isFreshAsk:isFreshAsk, slotBack:slotBack, canon:canon, hashOf:hashOf, relayRest:relayRest, mapInfo:mapInfo,
@@ -1120,6 +1123,14 @@
     return p.then(function(){
       if(atEnd()){ if(how==='os'){ guard=false; say(hint()); } else guard=true; }
     });
+  }
+  /* 머리의 ‹ 가 하는 것. 뜬 것부터 닫는다(이슈 #20835) — 카드, ＋ 판, 조수 창이 제 popstate 로 닫힌다. 둘째 누름이 화면을 나간다 */
+  function stepOff(at){
+    var e=topOf(cur), w=win(e);
+    if(w&&openLayer(w)&&topmost(e)){ w.history.back(); return; }
+    if(secStep())return;
+    if(ownBack(e)){ goInside(e); return; }
+    run(function(){ return back('btn').then(sync); }, timed('stage-back', clockOf(window, at)));
   }
   /* 탭을 겹쳐 바꾼다(150ms) — 그 탭 맨 칸이 떠오르고 앞 칸은 가려진다(살아 있다). 다른 탭으로 가면 앞으로 가는 이동이라 본 차례에
      지금 탭을 적는다 — 뒤로(`back`)와 `arrive` 는 cur 를 먼저 바꾸고 부른다. url 은 그 탭 더미가 없을 때의 첫 칸 주소, drops 는 바꾼 뒤 걷을 칸, from 은 앞 칸(주지 않으면 지금 탭 맨 칸) */
@@ -2250,12 +2261,26 @@
     try{ ok=over(String(d.url||'')); }catch(x){ ok=false; }
     try{ port.postMessage(ok); }catch(x){}
   }
-  function over(url){
+  function over(url, linked){
     var app=P.overApp(url, location.href, base()), chain;
     if(!app||!started)return false;
+    if(linked)return follow(app);
     chain=P.entryChain(P.chainOf(app, info), P.hashOf(app));
     if(!chain.length)return false;                     /* 칸 밖 문서(단계 0) — 워커가 창을 옮긴다 */
     run(function(){ return arriveAt(chain, app); });
+    return true;
+  }
+  /* 통화 중에 누른 알림이나 바로가기(이슈 #20871) — 알림 자리(`arriveAt`)처럼 탭 더미를 갈아 끼우지 않고, 맨 칸에서 그 링크를 누른 것과 같이 연다. 그래야
+     뒤로가 하던 대화로 온다. 열린 시트는 링크로 떠날 때처럼 닫는다(`'act'`). 칸이 바뀌지 않는 주소면 조수 창도 닫는다 — 그 창이 누른 쪽을 가린다 */
+  function follow(app){
+    var e=topOf(cur), r, w;
+    if(!e)return false;
+    r=P.route({url:e.url}, {url:app, other:false}, 'push', info);
+    if(r.act==='out')return false;                     /* 칸 밖 문서 — 맨 위가 옮긴다 */
+    w=win(e);
+    try{ w.esqSheet.close('act'); }catch(x){}
+    if(r.act==='replace')try{ w.wdSecWin.close('click'); }catch(x){}
+    if(e.url!==P.canon(app)||(e.hash||'')!==P.hashOf(app))take(e, r, app);
     return true;
   }
   /* 사슬 → 칸 기록(뿌리부터, 맨 끝만 그 주소 그대로·나머지는 주소만 든 쉬는 칸). low 는 바로 아래 칸의 이름(모르면 뺀다) — 그 칸이 실릴 때까지 쓴다 */
@@ -2561,13 +2586,7 @@
     window.addEventListener('pagehide', function(){ save(true); });
     backEl.addEventListener('click', function(ev){
       ev.preventDefault();
-      if(inflight||st().length<2)return;
-      /* 뜬 것부터 닫는다(이슈 #20835) — 카드, ＋ 판, 조수 창이 제 popstate 로 닫힌다. 둘째 누름이 화면을 나간다 */
-      var w=win(topOf(cur));
-      if(w&&openLayer(w)&&topmost(topOf(cur))){ w.history.back(); return; }
-      if(secStep())return;
-      if(ownBack(topOf(cur))){ goInside(topOf(cur)); return; }
-      run(function(){ return back('btn').then(sync); }, timed('stage-back', clockOf(window, ev.timeStamp)));
+      if(!inflight&&st().length>1)stepOff(ev.timeStamp);
     });
     /* 머리 ⋮ → 맨 칸 메뉴, 제목 → 맨 칸 본문 팝업(#20420 ③④) — 칸 창 API 를 부른다(메뉴·팝업은 칸 문서 안에 선다) */
     if(moreEl)moreEl.addEventListener('click', function(ev){
@@ -2715,8 +2734,15 @@
   };
   /* 하네스 몫(판 3 작업 5) — 변경 긴 대기의 답 하나를 들은 것처럼(기동 바뀜 흉내) */
   S.hear=function(j){ hear(j); };
-  /* 하네스 몫 — 워커의 wd-over 와 같은 길(답은 true/false) */
-  S.over=function(url){ return over(String(url||'')); };
+  /* 하네스 몫 — 워커의 wd-over 와 같은 길(답은 true/false). `linked` 면 링크를 누른 것처럼 연다(통화, web/callbar.js `open`) */
+  S.over=function(url, linked){ return over(String(url||''), linked); };
+  /* 관제소 앱이 통화 중에 폰의 뒤로를 받을 때마다 먼저 묻는다(이슈 #20871, web/callbar.js) — 통화 중에 누른 알림의 단계는 누름이 없어 기록 칸이 모자란다. 그러면 여기서
+     한 단계 물러서고 참이다. 칸이 다 있으면 거짓이고 앱이 기록을 거스른다. 움직이는 중의 뒤로는 ‹ 처럼 버린다 */
+  S.stepBack=function(){
+    if(!started||!inflight&&!P.owes(hist, needNow(), atEnd()))return false;
+    if(!inflight)stepOff();
+    return true;
+  };
   /* 창 없는 칸의 주소 갈기(`relayRest`) — 바뀐 칸이 있으면 더미를 적는다(다시 읽어도 새 주소로 깬다). web/stagescope.js 가 사외 길에서 부른다 */
   S.restUrls=function(fn){ var n=P.relayRest(stacks, fn); if(n)save(); return n; };
   S.idle=function(){ return inflight===0&&!parting&&!TR.busy(); };

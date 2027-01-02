@@ -9,6 +9,7 @@
 - **결정에는 답하지 않는다** — 결정, 물음, 권한 카드는 올라온 것만 말하고 답은 화면에서 받는다(그물 `tests/test_call_plugin.py`).
 - **등록은 부작용이 없다.** 콘솔이 꺼지며 열린 채 남은 통화 기록은 콘솔에서 처음 불릴 때 한 번 닫는다 — 플러그인은 `coord.IN_CONSOLE` 이 켜지기 전에
   실리고, 화면을 미리 짓는 프로세스도 이 파일을 싣는다. 거기서 닫으면 산 통화가 닫힌다."""
+import base64
 import json
 import sys
 import threading
@@ -46,8 +47,12 @@ WHY_NEW = "새로 건 통화로 옮겼어요"
 WHY_NOIDEA = "아이디어를 담는 기능이 꺼져 있어요"
 WHY_NOSEED = "남긴 글에 이어 거는 기능이 없어요"
 WHY_UNREAD = "이어 갈 글을 못 읽었어요"
+WHY_NOWORDS = "통화 소리를 못 만들었어요"
+# 앱이 쥔 통화가 미리 받아 두는 마디 — 망이 끊기거나 화면이 꺼진 동안은 관제소에 못 청한다
+WORDS = {"mute": "음소거.", "unmute": "듣고 있어요.", "cut": "잠깐 끊겼어요. 기다려 주세요.", "back": "다시 이어졌어요.", "card": call_wait.TAP}
 TIDIES = ("user", "idle", "long", "moved")      # 저절로 정리하는 끝(`moved` 는 「끝내고 새로 걸기」를 누른 것이다). 나머지는 사람이 모르는 새 끝난 것이라 남기기만 한다
 VACATE = 3.0            # 끝난 통화는 청한 소리를 `call_room.LAST` 까지 기다리느라 자리를 쥔다. 새로 거는 쪽이 그것을 이만큼 기다린다
+DUMB = 30.0             # 통화 중에 낼 말을 못 만든 엔진은 이만큼 다시 안 두드린다
 FINISH = 200.0          # 방은 끝나고 늦어도 150초 안에 `done` 을 세운다
 
 
@@ -343,6 +348,8 @@ class Calls:
         self._room, self._past, self._swept = None, [], False      # `_past` 는 [(끝난 때, 방)]
         self._ideas = []            # 걸려 있거나 마무리하는 아이디어 통화(`_Idea`). 이 줄들은 `_carry` 가 안 옮긴다
         self._owed = True           # 못 옮긴 아이디어 통화가 표에 있을지 모른다
+        self._sounds, self._sounding = {}, threading.Lock()         # (목소리, 빠르기) → `words` 의 답
+        self._failed = {}                                           # (목소리, 빠르기) → 못 만든 것을 다시 안 해 보는 때까지
 
     def _sweep(self):
         if not coord.IN_CONSOLE:
@@ -421,6 +428,36 @@ class Calls:
         self._sweep()
         return call_engine.installed()
 
+    def words(self, who):
+        """`WORDS` 를 그 사람의 통화 목소리와 빠르기로 만든 것 → `{이름: base64 Ogg Opus}`, 못 하면 `{"error": "off"|"fail", "why"}`. 목소리와 빠르기마다 한 번 만들고, 다 못 만들었으면 안 쥔다.
+        엔진은 답을 못 해도 45초를 문다. 그동안 줄을 선 것과 그 뒤 `DUMB` 초에 온 것에는 바로 못 한다고 답한다."""
+        if not call_engine.installed():
+            return {"error": "off", "why": WHY_OFF}
+        conn = tracker.connect()
+        try:
+            got = calllog.settings(conn, who)
+        finally:
+            conn.close()
+        voice, rate = key = got["call.voice"], call_room.num(got["talk.voice_rate"], 1.0)
+        fail = {"error": "fail", "why": WHY_NOWORDS}
+        if key not in self._sounds:             # 다 된 것은 남의 것을 만드는 동안에도 바로 준다
+            if self._clock() < self._failed.get(key, 0):
+                return fail
+            with self._sounding:
+                if self._clock() < self._failed.get(key, 0):
+                    return fail
+                if key not in self._sounds:
+                    made = {}
+                    for name, text in WORDS.items():        # 하나씩 청한다 — 걸려 있는 통화의 대답이 사이에 낀다
+                        data = self._engine.sound(text, voice, rate)
+                        if not data:
+                            self._failed[key] = self._clock() + DUMB
+                            return fail
+                        made[name] = base64.b64encode(data).decode()
+                    self._sounds[key] = made
+                    self._failed.pop(key, None)
+        return dict(self._sounds[key])
+
     def _vacate(self, room):
         """끝낸 뒤 10초에 선 통화는 여기서 마저 끝낸다. 끝난 통화가 자리를 놓기를 기다린다 → 지금 자리에 있는 방."""
         if room.now().get("left") is not None:
@@ -430,7 +467,7 @@ class Calls:
                 self._free.wait_for(lambda: self._room is not room, VACATE)
             return self._room
 
-    def _seat(self, same, take, device, idea, ref=""):
+    def _seat(self, same, take, device, idea, ref="", app=False):
         """자리를 비운다 → None, 아니면 `start` 의 답(옮겼거나 못 비웠다). `same` 은 같은 통화로 보는 이슈 번호들이다. 아이디어 통화는 이어 가는 글(`ref`)까지 같아야
         같은 통화다 — 다른 글로 걸었는데 하던 통화를 잇는 것은 누른 것과 다르다."""
         room = self._room
@@ -440,7 +477,7 @@ class Calls:
         if room is not None and take:
             seed = getattr(room, "seed", None)
             if room.iid in same and (seed or {}).get("ref", "") == ref:
-                cid = room.take(device)
+                cid = room.take(device, app)
                 if cid:
                     return self._got(cid, idea, seed)
             else:
@@ -457,7 +494,7 @@ class Calls:
     def _got(cid, idea, seed):
         return {"call": cid, **({"idea": True} if idea else {}), **({"seed": call_idearoom.seed_of(seed)} if seed else {})}
 
-    def start(self, iid, who, device, take=False, mic=None, idea=False, seed=""):
+    def start(self, iid, who, device, take=False, mic=None, idea=False, seed="", app=False):
         self._sweep()
         if not call_engine.installed():
             return {"error": "off", "why": WHY_OFF}
@@ -481,7 +518,7 @@ class Calls:
                 seed = _seed(ref)
                 if "why" in seed:
                     return {"error": "seed", "why": seed["why"]}
-            got = self._seat(same, take, device, idea, ref)
+            got = self._seat(same, take, device, idea, ref, app)
             if got is not None:
                 return got
             if ref and seed is None:    # 옮겨 받으려던 통화가 그새 끝났다
@@ -491,13 +528,13 @@ class Calls:
             exact = settings["call.again"] == "on" and call_again.installed()      # 아니면 빠른 글로 간다. 뜻을 견줄 글도 없다
             with self._lock:
                 self._swept = True      # 이제부터 열린 기록은 산 통화다
-            room = self._idea(who, device, settings, exact, mic, seed) if idea else self._issue(iid, who, device, settings, exact, mic, title)
+            room = self._idea(who, device, settings, exact, mic, seed, app) if idea else self._issue(iid, who, device, settings, exact, mic, title, app)
             with self._lock:
                 if not room.ended:      # 짓자마자 끝났으면 `_ended` 가 먼저 왔다
                     self._room = room
             return self._got(room.cid, idea, seed)
 
-    def _issue(self, iid, who, device, settings, exact, mic, title):
+    def _issue(self, iid, who, device, settings, exact, mic, title, app):
         world = self._world(live=_Watch._registry)       # 방이 서면 방의 갈래가 닫는다(`_Watch.shut`)
         try:
             world.start()
@@ -505,7 +542,7 @@ class Calls:
                                 system=call_brain.system(settings["call.name"], settings["call.talk"], settings["call.result"]))
             return self._make(iid, who, device, engine=self._engine, brain=brain, store=_Store(iid, who, device),
                               hand=lambda text, lines, swap: callhand.send(iid, text, lines=lines, swap=swap), watch=_Watch(iid, world), settings=settings,
-                              on_end=self._ended, trace=_trace(iid, device, mic), judge=self._judge() if exact else None, again=self._again if exact else None, title=title)
+                              on_end=self._ended, trace=_trace(iid, device, mic), judge=self._judge() if exact else None, again=self._again if exact else None, title=title, app=app)
         except BaseException:
             world.close()
             raise
@@ -520,7 +557,7 @@ class Calls:
             _trouble("찾기를 못 세웠다", e)
             return None
 
-    def _idea(self, who, device, settings, exact, mic, seed=None):
+    def _idea(self, who, device, settings, exact, mic, seed, app):
         """아이디어 통화의 방 — 이슈를 읽는 것도 세션에 넘기는 것도 안 준다."""
         unread = settings["idea.end"] == "tidy" and not self._reads()
         if unread:                  # 방의 끝내는 말과 끝난 뒤의 일이 이 판단 하나를 따른다
@@ -534,7 +571,7 @@ class Calls:
             brain = self._brain(settings["idea.model"], system=call_idea.system(settings["call.name"], settings["idea.talk"], find, names), tail=call_idea.tail(find), plain=True)
             idea.room = self._make_idea(who, device, engine=self._engine, brain=brain, store=idea, keep=idea.keep, least=getattr(_door(), "least", 50),
                                         settings=settings, on_end=lambda room: self._idea_ended(idea, room), trace=_trace(calllog.IDEA, device, mic), again=self._again if exact else None,
-                                        finder=finder, seed=seed)
+                                        finder=finder, seed=seed, app=app)
             return idea.room
         except BaseException:
             with self._lock:

@@ -24,7 +24,7 @@ KEEP, ROWS = 50, 4000
 KEEP_MAX = 40 << 20          # 남기는 소리의 상한. 24kbps 로 한 시간이 11MB 다
 FRESH = 24 * 3600            # 표식이 사는 시간
 HEAD = struct.Struct(">dII")
-_MIC = ("echoCancellation", "noiseSuppression", "autoGainControl", "sampleRate", "channelCount", "latency", "label", "app", "ctx")
+_MIC = ("echoCancellation", "noiseSuppression", "autoGainControl", "sampleRate", "channelCount", "latency", "label", "app", "ctx", "at")
 
 
 def trace_path():

@@ -35,6 +35,7 @@ from call_parts import Ans, Buf, Lanes, Line, NoTrace, Only, Said, Utter, num, o
 
 TICK = 4.0              # 조용할 때 긴 응답이 산 것을 알리는 틈. 닫힌 탭은 두 번 써야 알고 30초는 그때부터 세니, 이 값이 「닫으면 30초」를 늦춘다
 NET = 30.0              # 올라오는 것도 내려받는 것도 없이 이만큼이면 끊긴 것이다
+APP_NET = 120.0         # 폰 앱이 쥔 통화는 이만큼 기다린다. 화면을 끄고 걸어 다니는 통화라 망이 길게 빈다
 STALE = 150.0           # 긴 응답이 열려 있어도 이만큼 아무것도 안 올라오면 사라진 화면이다. 화면은 조용해도 10초마다 음소거 값을 보내는데,
                         # 가려진 폰은 120초까지 서 있고 뒤로 간 창의 시계는 1분에 한 번까지 느려져 그보다 길어야 한다
 LONG = 3600.0           # 통화 하나의 끝
@@ -104,9 +105,10 @@ class Room:
     DESK, LINES = call_hold.Desk, 60        # 맡기기의 상태 기계, 상태 한 장에 싣는 오간 말의 줄 수
 
     def __init__(self, iid, who, device, *, engine, brain, store, hand, watch, clock=time.monotonic, settings=None, on_end=None, lanes=None, trace=None,
-                 judge=None, again=None, title="", run=True):
+                 judge=None, again=None, title="", run=True, app=False):
         s = settings or {}
         self.iid, self.who, self.device = iid, who, device
+        self._held_by(app)
         self.engine, self.brain, self.store, self.hand, self.watch, self.clock = engine, brain, store, hand, watch, clock
         self.on_end, self.lanes, self.trace = on_end, lanes or Lanes(), trace or NoTrace()
         self.judger, self.again = judge, again
@@ -122,6 +124,7 @@ class Room:
         self._bufs = {self.cid: Buf()}
         self._q = queue.SimpleQueue()
         self.linked = 0                 # 지금 기기의 긴 응답이 열려 있나
+        self.came = False               # 지금 기기의 긴 응답이 한 번이라도 열렸나. 아니면 건 답을 못 받은 쪽이라 앱이 쥔 통화여도 `NET` 만 기다린다
         self.paused = False             # 화면이 가려져 소리가 서 있나. 그동안의 대답은 못 들은 것이다
         self.s, self.ended, self.over = "", "", False
         self.ready, self.lost, self.ready_by = False, 0, now + READY
@@ -177,9 +180,9 @@ class Room:
     def up(self, cid, seq, data):
         self._post("up", cid, seq, data)
 
-    def _call(self, *ev):
+    def _call(self, *ev, after=()):
         box = queue.SimpleQueue()
-        self._post(*ev, box)
+        self._post(*ev, box, *after)
         try:
             return box.get(timeout=3)
         except queue.Empty:
@@ -190,9 +193,13 @@ class Room:
             return {"ok": name == "end", "why": "" if name == "end" else "통화가 끝났어요"}
         return self._call("act", name, fields)
 
-    def take(self, device):
-        """다른 기기로 옮긴다 → 새 `cid`, 끝난 통화면 None."""
-        return self._call("take", device).get("call")
+    def take(self, device, app=False):
+        """다른 기기로 옮긴다 → 새 `cid`, 끝난 통화면 None. `app` 은 옮겨 받는 쪽이 폰 앱인가다."""
+        return self._call("take", device, after=(app,)).get("call")
+
+    def _held_by(self, app):
+        """통화를 쥔 쪽이 폰 앱이면 망을 더 기다리고, 멎은 동안은 말 없는 시간을 안 센다."""
+        self.app, self.net = app, APP_NET if app else NET
 
     def leave(self, why, text=""):
         """밖에서 끝낸다(다른 이슈로 옮길 때). 돌아오면 `on_end` 까지 불렸다."""
@@ -1194,7 +1201,7 @@ class Room:
         now = self.seen = self.clock()
         self.linked += d
         if d > 0:
-            self.fresh = True
+            self.fresh = self.came = True
             self._replay(now)
 
     def _replay(self, now):
@@ -1203,7 +1210,7 @@ class Room:
         if a is not None and a.out:
             a.play_end = max(a.play_end, now + sum(s.secs for s in a.said[:a.out] if not s.heard))
 
-    def _on_take(self, device, box):
+    def _on_take(self, device, box, app=False):
         if self.ended:
             return box.put({"call": None})
         new = Buf()
@@ -1224,9 +1231,10 @@ class Room:
             old.shut = True
             self._bufs[cid] = new
             self.cid, self.device = cid, device
+            self._held_by(app)
             self._cond.notify_all()
         self.muted = False
-        self.linked, self.paused, self.seen, self.next, self.parts, self.gap_at, self.cut_at = 0, False, self.clock(), 1, {}, None, None
+        self.linked, self.came, self.paused, self.seen, self.next, self.parts, self.gap_at, self.cut_at = 0, False, False, self.clock(), 1, {}, None, None
         box.put({"call": cid})
 
     def _on_leave(self, why, text, box):
@@ -1382,11 +1390,15 @@ class Room:
             self._warm()
         if not self.ready and now > self.ready_by:
             return self._end("engine", "통화 엔진이 준비되지 않아요")
-        if now - self.seen > (STALE if self.linked else NET):
+        if now - self.seen > (STALE if self.linked else self.net if self.came else NET):
             return self._end("net")
         if now - self.t0 > LONG:
             return self._end("long")
-        if (a is not None and a.kind != "note") or any(k != "note" for k, _t in self.news):
+        if self.app and self.paused:            # 앱이 쥔 통화가 멎었다(다른 통화, 녹음). 풀린 뒤부터 다시 센다
+            if self.warned is not None:
+                self._unwarn(now)
+            self.warned, self.last_talk = None, max(self.last_talk, now)
+        elif (a is not None and a.kind != "note") or any(k != "note" for k, _t in self.news):
             self.warned, self.last_talk = None, now         # 끝낸다고 알린 뒤에 온 결과도 끝까지 들려준다
         elif self.w["k"] not in ("", *call_wait.DEAD, "unk") or self.desk.waits() or self.ans or self.cur or self.pre:
             if self.warned is None:
@@ -1430,6 +1442,13 @@ class Room:
     def _slows(self, a):
         """늦으면 소리 신호를 낼 대답인가."""
         return a is not self.greet
+
+    def _unwarn(self, now):
+        """거둔 「곧 끝낼게요」를 풀린 뒤에 틀면 거짓말이다. 앱에 간 소리와 줄에 선 것을 버린다."""
+        if self.ans is not None and tuple(s.text for s in self.ans.said) == IDLE:
+            self._stop(self.ans, now)           # 소리가 오기 전이면 줄에 도로 선다
+        if ("note", IDLE) in self.news:
+            self.news.remove(("note", IDLE))
 
     def _tick_ans(self, a, now):
         if a.look:

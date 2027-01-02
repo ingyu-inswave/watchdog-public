@@ -25,13 +25,13 @@ ASKED = "이거 어떻게 생각해"
 class Call(base.Call):
     """`base.Call` 의 손을 그대로 쓰고 방만 바꾼다. `f.asks` 의 물음은 `[사람의 말]` 을 뗀 글이다."""
 
-    def __init__(self, ready=True, run=False, again=False, keep=None, trace=None, least=50, **settings):
+    def __init__(self, ready=True, run=False, again=False, keep=None, trace=None, least=50, app=False, **settings):
         self.f, self.lanes, self.ends, self.alive = base.Fake(), base.Lanes(), [], True
         self.u, self.log, self.kept = 0, [], []
         self.keep = keep or (lambda why: self.kept.append(why) or "rid1")
         self.r = call_idearoom.IdeaRoom("", "폰", engine=base.Engine(self.f), brain=base.Brain(self.f), store=base.Store(self.f), keep=lambda why: self.keep(why), least=least,
                                         clock=self.f.clock, settings={"call.idle": "5", "idea.wait": "2.5", "idea.long": "wait", "idea.end": "tidy", "call.name": "아르고", **settings},
-                                        on_end=self.ends.append, lanes=self.lanes, trace=trace, run=run, again=base.Again(self.f, "again-close") if again else None)
+                                        on_end=self.ends.append, lanes=self.lanes, trace=trace, run=run, again=base.Again(self.f, "again-close") if again else None, **({"app": True} if app else {}))
         self.r._step = self.strict if not run else self.r._step
         emit = self.r._emit
         self.r._emit = lambda t, **cells: (self.log.append({"t": t, **cells}), emit(t, **cells))
@@ -857,3 +857,43 @@ def test_with_real_threads_it_ends_and_lets_go():
         time.sleep(0.01)
     c.r.leave("moved", "다른 통화를 걸었어요")
     assert c.r.done.wait(5) and c.r.idea == "rid1" and c.why() == ["moved"]
+
+
+# ── 앱이 쥔 통화(이슈 #20871 판 2) ──
+@pytest.mark.parametrize("app", [True, False])
+def test_the_idea_call_waits_for_the_net_as_long_as_the_issue_call(app):
+    c = Call(app=app)
+    c.pass_(2)
+    c.alive = False
+    c.r._post("link", c.r.cid, -1)
+    limit = 120 if app else 30
+    c.pass_(limit - 1)
+    assert not c.r.ended
+    c.pass_(2)
+    assert c.why() == ["net"]
+
+
+@pytest.mark.parametrize("app", [True, False])
+def test_a_screen_that_said_it_is_leaving_gets_the_same_wait(app):
+    c = Call(app=app)
+    c.act("leaving")                    # 소리는 계속 올라온다. 떠난다는 말의 시계만 잰다
+    limit = 120 if app else 30
+    c.pass_(limit - 1)
+    assert not c.r.ended
+    c.pass_(2)
+    assert c.why() == ["gone"]
+
+
+def test_a_paused_idea_call_does_not_run_out_of_talk():
+    c = Call(app=True)
+    c.pass_(280)
+    assert c.r.warned is not None and c.r.idling
+    base.paused_for(c, 600)
+    assert not c.r.ended and c.r.warned is None and not c.r.idling       # 알린 것도 거뒀다
+    assert c.out("idle")[-1]["left_ms"] == 0 and "_until" not in c.out("idle")[-1]
+    c.alive = True
+    c.act("unmute", paused=False)
+    c.pass_(260)
+    assert not c.r.ended and c.r.warned is None
+    c.pass_(45)
+    assert c.why() == ["idle"]

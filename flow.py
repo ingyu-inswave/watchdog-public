@@ -1329,7 +1329,7 @@ def _pc_waits(conn, now):
         for r in sorted(line["running"], key=lambda r: r["state"] != "run") + line["waiting"]:
             for i in r["issue_ids"]:
                 rank.setdefault(i, len(rank))
-        return {i: {**linewords.issue_words(i, line), "iid": i, "rank": n} for i, n in rank.items()}
+        return {i: {**linewords.issue_words(i, line), "iid": i, "rank": n, "sent": linewords.sent_runs(i, line)} for i, n in rank.items()}
     except Exception as e:                              # noqa: BLE001 — 꼬리 글 하나가 이슈 화면을 죽이면 안 된다
         print(f"flow._pc_waits: 시험 줄 글을 못 지었다({type(e).__name__}: {e})", file=sys.stderr, flush=True)
         return {}
@@ -1366,7 +1366,8 @@ def _attach_lead(out, stages, pc_waits=None):
             continue
         x["deferred"] = bool(r.get("deferred"))
         w = min((pc_waits[m] for m in r["member_ids"] if m in pc_waits), key=lambda w: w["rank"], default=None) if pc_waits else None
-        r["line_words"] = {k: v for k, v in w.items() if k != "rank"} if w else None
+        r["line_words"] = {k: v for k, v in w.items() if k not in ("rank", "sent")} if w else None
+        r["sent_runs"] = [s for m in r["member_ids"] for s in (pc_waits.get(m) or {}).get("sent", ())] if w else []      # 세션이 보낸 시험(이슈 #20908)
         x["pc_wait"] = r["pc_wait"] = w["text"] if w else ""
         x["pc_run"] = bool(w) and w["work"]
         r["lead"], r["why"], r["note"] = issuestage.lead(x)

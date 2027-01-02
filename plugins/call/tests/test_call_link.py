@@ -3,6 +3,7 @@ import os
 import queue
 import socket
 import sys
+import threading
 import time
 
 import pytest
@@ -168,3 +169,38 @@ def test_a_raising_listener_keeps_the_reader_alive(capsys):
     far.send({"t": "resume"})
     assert [got.get(timeout=5)["t"] for _ in range(2)] == ["part", "resume"]
     assert "비밀" not in capsys.readouterr().err
+
+
+def test_a_sound_outside_a_call_launches_like_a_call_and_ignores_other_frames():
+    far, out = Far(False), queue.Queue()
+    e = call_link.Engine(far.launch, far.connect)
+    threading.Thread(target=lambda: out.put(e.sound("음소거.", "F1", 1.25)), daemon=True).start()
+    head, _ = far.read()
+    assert head == {"t": "word", "n": 1, "text": "음소거.", "voice": "F1", "rate": 1.25, "bin": 0} and far.launched == 1
+    far.send({"t": "word", "n": 99}, b"other")
+    far.send({"t": "word", "n": 1}, b"Ogg", call=0)
+    assert out.get(timeout=5) == b"Ogg" and not e._words
+
+
+def test_a_sound_during_a_call_leaves_the_call_alone():
+    e, far, got = opened()
+    far.read()
+    out = queue.Queue()
+    threading.Thread(target=lambda: out.put(e.sound("네.", "F1", 1.0)), daemon=True).start()
+    assert far.read()[0]["t"] == "word"
+    far.send({"t": "word", "n": 1}, b"Ogg", call=0)
+    far.send({"t": "ready"})
+    assert out.get(timeout=5) == b"Ogg" and got.get(timeout=5)[0]["t"] == "ready" and got.empty() and len(far.socks) == 1
+
+
+@pytest.mark.parametrize("how", ["dead", "silent", "unlaunched"])
+def test_a_sound_that_cannot_be_made_is_empty(how):
+    far, out = Far(how != "unlaunched"), queue.Queue()
+    if how == "unlaunched":
+        far.launch = lambda: None
+    e = call_link.Engine(far.launch, far.connect, bring=0.1)
+    threading.Thread(target=lambda: out.put(e.sound("네.", "F1", 1.0, timeout=0.3 if how == "silent" else 5)), daemon=True).start()
+    if how == "dead":
+        far.read()
+        far.die()
+    assert out.get(timeout=3) == b"" and not e._words

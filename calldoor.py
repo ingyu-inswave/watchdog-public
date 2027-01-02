@@ -1,7 +1,7 @@
 """통화 주소의 몸통(이슈 #20871) — 화면과 `call` 제공자(plugins/call) 사이의 문. 토큰을 재고 응답을 쓰는 것은 `console.Handler` 다.
 
 `POST /call/start`(json) · `POST /call/up/<cid>/<seq>`(raw, 조각) · `GET /call/down/<cid>?after=<n>`(NDJSON 긴 응답) ·
-`POST /call/act/<cid>`(json) · `GET /call/now`. 제공자가 없으면 404, 모르는 통화는 410 이다. 조각은 초에 다섯 번 오므로 요청 기록에
+`POST /call/act/<cid>`(json) · `GET /call/now` · `GET /call/words`. 제공자가 없으면 404, 모르는 통화는 410 이다. 조각은 초에 다섯 번 오므로 요청 기록에
 남기지 않고, 소리와 오간 말은 로그에도 예외 글에도 싣지 않는다."""
 import contextlib
 import json
@@ -40,7 +40,8 @@ def _body(data):
 def start(data, who):
     """`POST /call/start {iid, device, take, mic}` → (코드, 응답). 못 걸면 409 에 제공자의 `error`·`why`·`other` 그대로다.
     `{idea: true}` 면 이슈 없이 거는 아이디어 통화다(이슈 #20896). 그때 `iid` 는 안 보고, `from` 이
-    있으면 그 글에 이어 말하는 통화다 — 못 이으면 `error` 가 `seed` 다."""
+    있으면 그 글에 이어 말하는 통화다 — 못 이으면 `error` 가 `seed` 다.
+    `{app: true}` 면 폰 앱이 쥐는 통화다(망을 더 기다리고, 멎은 동안은 말 없는 시간을 안 센다)."""
     p = _provider()
     if p is None:
         return OFF
@@ -53,7 +54,8 @@ def start(data, who):
     if seed and not (isinstance(seed, str) and SEED_RE.fullmatch(seed)):
         return 400, {"error": "이어 갈 글의 이름이 틀렸다"}
     device = " ".join(str(body.get("device") or "").split())[:DEVICE_MAX]
-    got = p.start(int(iid), who, device, take=body.get("take") is True, mic=body.get("mic"), **({"idea": True} if idea else {}), **({"seed": seed} if seed else {}))
+    got = p.start(int(iid), who, device, take=body.get("take") is True, mic=body.get("mic"), **({"idea": True} if idea else {}), **({"seed": seed} if seed else {}),
+                  **({"app": True} if body.get("app") is True else {}))
     return (200 if got.get("call") else 409), got
 
 
@@ -89,6 +91,17 @@ def act(path, data):
         return 400, {"error": "모르는 동작이다"}
     got = p.act(ACT_RE.fullmatch(path)[1], name, body)
     return GONE if not got.get("ok") and got.get("why") == "gone" else (200, got)
+
+
+def words(who):
+    """`GET /call/words` → (200, 앱이 미리 받는 마디 `{"mute","unmute","cut","back","card"}` — base64 Ogg Opus). 엔진이 없으면 404, 못 만들었으면 503."""
+    p = _provider()
+    if p is None:
+        return OFF
+    got = p.words(who)
+    if "error" in got:
+        return (404 if got["error"] == "off" else 503), got
+    return 200, got
 
 
 def _secretary(iid):
