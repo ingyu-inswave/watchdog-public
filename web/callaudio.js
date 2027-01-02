@@ -2,6 +2,7 @@
    마이크: 되울림을 지운 소리를 AudioWorklet 이 20ms(960표본, 48kHz)로 끊어 크기와 함께 넘기고, WebCodecs 가 Opus 24kbps 패킷으로 줄이고, 열 개(0.2초)를
    한 조각으로 싼다(`[u16 큰끝 길이][패킷]` 의 되풀이). MediaRecorder 를 안 쓰는 까닭은 그 조각이 앞 조각 없이는 안 풀려, 하나만 빠져도 뒤가 다 죽기 때문이다.
    소리: 서버가 문장마다 Ogg Opus 하나를 준다. 푸는 데 걸리는 시간이 제각각이라 줄에 세워 두고, 앞 문장이 끝나는 때에 다음 문장을 미리 걸어 틈 없이 잇는다.
+   쪽이 스스로 하는 말(「다시 이어졌어요.」)도 그 줄에 선다 — 폰은 소리 길을 바꾸는 동안 소리 시계가 서서, 끝나는 때를 벽시계로 어림하면 두 목소리가 겹친다.
    받은 소리도 마이크 소리도 어디에도 적지 않는다. */
 (function(){
   if(window.WDCallAudio)return;
@@ -162,7 +163,8 @@
     }).catch(function(x){close();throw x;});
   }
 
-  /* 대답 소리의 줄 — `on.heard({line,i,n,none})` 는 그 문장을 끝까지 틀었을 때(`none` 은 소리가 없던 문장), `on.busy(참거짓)` 은 소리가 나기 시작하고 그칠 때다 */
+  /* 대답 소리의 줄 — `on.heard({line,i,n,none})` 는 그 문장을 끝까지 틀었을 때(`none` 은 소리가 없던 문장), `on.busy(참거짓)` 은 소리가 나기 시작하고 그칠 때다.
+     쪽이 하는 말(`aside`)은 같은 줄에 서지만 대답이 아니라 `line`, `busy`, `on.busy`, `on.heard` 에 안 든다. `on.aside(초)` 는 그것을 건 때(끝까지 남은 만큼)와 다 낸 때(0)다 */
   function player(ctx,on){
     var q=[],out=ctx.createGain(),gains={},cut={},end=0,busy=false,dead=false,held=false;
     out.connect(ctx.destination);
@@ -171,45 +173,66 @@
       if(!gains[line]){gains[line]=ctx.createGain();gains[line].connect(out);}
       return gains[line];
     }
+    function sounds(it){return !it.aside&&!!it.src;}
+    /* 걸어 둔 것이 다 나는 때 */
+    function tail(){end=ctx.currentTime;q.forEach(function(it){if(it.src)end=it.end;});}
     function tell(){
-      var b=q.some(function(it){return !!it.src;});
+      var b=q.some(sounds);
       if(b!==busy){busy=b;if(!b)ramp(out.gain,1,.01);on.busy(b);}
     }
     function drop(it,at){
       var s=it.src;it.src=null;
       if(!s)return;
-      s.onended=null;
-      try{s.stop(at||0);}catch(x){}
+      s.forEach(function(x){x.onended=null;try{x.stop(at||0);}catch(e){}});
     }
     function pump(){
       if(dead||held)return;
       while(q.length&&q[0].bad)on.heard(q.shift());     /* 못 푸는 소리 — 서버가 이 문장을 기다리며 서지 않게 들은 것으로 친다 */
       for(var k=0;k<q.length;k++){
         if(q[k].src||q[k].bad)continue;
-        if(!q[k].buf)break;                              /* 앞 문장이 아직 안 풀렸다 — 차례를 앞지르지 않는다 */
+        if(!q[k].bufs)break;                             /* 앞 문장이 아직 안 풀렸다 — 차례를 앞지르지 않는다 */
         play(q[k]);
       }
       tell();
     }
+    /* 한 덩이 — 음 하나(쪽의 말에만 있다)와 소리들을 잇달아 건다. 문장은 소리 하나다 */
     function play(it){
-      var s=ctx.createBufferSource();
-      s.buffer=it.buf;s.connect(gain(it.line));
-      it.src=s;it.at=Math.max(ctx.currentTime+.02,end);end=it.at+it.buf.duration;
-      s.onended=function(){
-        if(it.src!==s)return;
+      var t=it.at=Math.max(ctx.currentTime+.02,end),last;
+      it.src=it.k?notes(ctx,it.k,t):[];
+      if(it.k)t+=TONES[it.k].reduce(function(m,n){return Math.max(m,n[1]+n[2]+.1);},0);
+      it.bufs.forEach(function(b){
+        var s=ctx.createBufferSource();
+        s.buffer=b;s.connect(it.aside?ctx.destination:gain(it.line));s.start(t);
+        t+=b.duration;it.src.push(s);
+      });
+      it.end=end=t;last=it.src[it.src.length-1];
+      last.onended=function(){
+        if(!it.src||it.src.indexOf(last)<0)return;
         it.src=null;q.splice(q.indexOf(it),1);
-        on.heard(it);pump();
+        if(it.aside)on.aside(0);else on.heard(it);
+        pump();
       };
-      s.start(it.at);
+      if(it.aside)on.aside(t-ctx.currentTime);
     }
     return {
       add:function(line,i,n,snd){
         if(dead||cut[line])return;                       /* 멈춘 대답의 소리가 늦게 왔다 */
-        var it={line:line,i:i,n:n,buf:null,none:!snd,bad:!snd,src:null,at:0};
+        var it={line:line,i:i,n:n,bufs:null,none:!snd,bad:!snd,src:null,at:0,end:0};
         q.push(it);
         if(it.bad){pump();return;}
-        ctx.decodeAudioData(bytes(snd).buffer).then(function(b){it.buf=b;pump();},function(){it.bad=true;pump();});
+        ctx.decodeAudioData(bytes(snd).buffer).then(function(b){it.bufs=[b];pump();},function(){it.bad=true;pump();});
       },
+      /* 음 `k`(없으면 빈 글)와 풀어 둔 말들을 한 덩이로 끼운다 — 나오는 문장이 있으면 그 바로 뒤, 없으면 맨 앞이다. 먼저 끼운 것보다는 뒤다 */
+      aside:function(k,bufs){
+        var now=ctx.currentTime,n=0;
+        if(dead||!k&&!bufs.length)return;
+        while(n<q.length&&(q[n].aside||q[n].src&&q[n].at<=now))n++;
+        q.slice(n).forEach(function(it){drop(it);});
+        q.splice(n,0,{aside:true,k:k,bufs:bufs,src:null,at:0,end:0});
+        tail();pump();
+      },
+      /* 끼운 것이 나거나 차례를 기다린다 */
+      saying:function(){return q.some(function(it){return !!it.aside;});},
       duck:function(){ramp(out.gain,DUCK,.05);},
       unduck:function(){ramp(out.gain,1,.1);},
       /* 그 대답을 끈다 → 틀던 문장이면 {i, part: 튼 만큼(0~1)}, 아니면 null. 뒤에 걸어 둔 다른 대답은 당겨서 다시 건다 */
@@ -220,25 +243,28 @@
         q.forEach(function(it){
           var on=it.src&&it.at<=now;
           if(it.line!==line){if(it.src&&!on)drop(it);left.push(it);return;}
-          if(on)was={i:it.i,part:Math.min(1,(now-it.at)/it.buf.duration)};
+          if(on)was={i:it.i,part:Math.min(1,(now-it.at)/it.bufs[0].duration)};
           drop(it,on?now+FADE:0);
         });
         if(gains[line]){ramp(gains[line].gain,0,FADE);delete gains[line];}
-        q=left;end=now;
-        q.forEach(function(it){if(it.src)end=it.at+it.buf.duration;});
+        q=left;tail();
         if(was){end=Math.max(end,now+FADE);out.gain.cancelScheduledValues(now);out.gain.setValueAtTime(out.gain.value,now);out.gain.setValueAtTime(1,now+FADE);}
         /* `tell` 이 바로 1 로 되돌리면 꺼지는 소리가 커졌다 꺼진다 — 위에서 이미 걸었다 */
-        if(!q.some(function(it){return !!it.src;})&&busy){busy=false;on.busy(false);}
+        if(!q.some(sounds)&&busy){busy=false;on.busy(false);}
         pump();
         return was;
       },
-      /* 줄을 세운다(참). 소리 통로는 그대로 돈다. 풀면 끊긴 문장을 처음부터 다시 튼다 */
-      hold:function(b){
-        if(dead||held===b)return;
+      /* 줄을 세운다(참). 소리 통로는 그대로 돈다. 풀면 끊긴 문장을 처음부터 다시 튼다. 끼워 둔 말은 이미 선 줄의 것까지 버린다 — 멎은 사이 낡는다.
+         `keep` 은 소리 길만 잠깐 기다리는 것이라 말도 남기고, 풀면 그것부터 난다 */
+      hold:function(b,keep){
+        if(dead)return;
+        if(b&&!keep)q=q.filter(function(it){if(it.aside)drop(it);return !it.aside;});
+        if(held===b)return;
         held=b;end=0;
         if(b){q.forEach(function(it){drop(it);});tell();}else pump();
       },
-      line:function(){return q.length?q[0].line:null;},
+      held:function(){return held;},
+      line:function(){for(var k=0;k<q.length;k++)if(!q[k].aside)return q[k].line;return null;},
       busy:function(){return busy;},
       close:function(){if(dead)return;dead=true;q.forEach(function(it){drop(it);});q=[];}
     };
@@ -249,14 +275,15 @@
      `tick` 은 듣고 있으니 이어 말하라는 「똑」(아이디어 통화만), `rest` 는 화면이 가려져 멎은 것이다 — 이어짐을 거꾸로 했다. `over` 는 끝난 것이고 같은 높이 셋이다 */
   var TONES={link:[[523,0,.09],[784,.1,.14]],lost:[[440,0,.14],[330,.16,.14],[247,.32,.22]],mute:[[330,0,.09]],unmute:[[587,0,.09]],slow:[[392,0,.07],[392,.18,.07]],miss:[[494,0,.07],[370,.1,.12]],
     tick:[[1250,0,.07]],rest:[[784,0,.1],[523,.11,.16]],over:[[523,0,.1],[523,.2,.1],[523,.4,.1]]};
-  function tone(ctx,k){
-    var list=TONES[k],t=ctx.currentTime+.01;
-    if(!list||ctx.state!=='running')return;
-    list.forEach(function(n){
+  function tone(ctx,k){if(ctx.state==='running')notes(ctx,k,ctx.currentTime+.01);}
+  /* 음들을 `t` 초부터 건다 → 건 것들 */
+  function notes(ctx,k,t){
+    return (TONES[k]||[]).map(function(n){
       var o=ctx.createOscillator(),g=ctx.createGain(),a=t+n[1],b=a+n[2];
       o.frequency.value=n[0];o.connect(g);g.connect(ctx.destination);
       g.gain.setValueAtTime(0,a);g.gain.linearRampToValueAtTime(.12,a+.015);g.gain.setValueAtTime(.12,b-.03);g.gain.linearRampToValueAtTime(0,b);
       o.start(a);o.stop(b);
+      return o;
     });
   }
 
@@ -271,27 +298,21 @@
       try{o.stop(ctx.currentTime);g.disconnect();}catch(x){}
     }};
   }
-  /* 글자로 온 소리를 푼다 → 약속(`speech` 가 낼 것) */
+  /* 글자로 온 소리를 푼다 → 약속(`player` 의 `aside` 가 낼 것) */
   function decode(ctx,b64){return ctx.decodeAudioData(bytes(b64).buffer);}
-  /* 미리 받아 풀어 둔 말(`buf`)을 `at` 초 뒤에 낸다 → 그 길이(초). 못 받아 없으면 아무것도 안 내고 0 이다 */
-  function speech(ctx,buf,at){
-    if(!buf)return 0;
-    var s=ctx.createBufferSource();
-    s.buffer=buf;s.connect(ctx.destination);s.start(ctx.currentTime+(at||0));
-    return buf.duration;
-  }
 
-  /* 대기음 — 맡긴 일을 기다리는 동안 되풀이한다. 이름 → {every 되풀이(초), notes:[꼴, 높이, 시작, 길이, 크기]}. 꼴 `hum` 은 고르게 이어지는 소리, `sine`·`triangle` 은 튕기는 소리다.
+  /* 대기음 — 맡긴 일이나 늦는 대답을 기다리는 동안 되풀이한다. 이름 → {every 되풀이(초), notes:[꼴, 높이, 시작, 길이, 크기]}. 꼴 `hum` 은 고르게 이어지는 소리, `sine`·`triangle` 은 튕기는 소리다.
      높이와 크기를 바꾸지 마라: 되울림이 덜 지워져도 통화 엔진이 사람 말로 안 잡는 값이다(440Hz 연결음은 20초에 4.6초를 말로 잡혔다,
-     specs/2026-12-31-voice-call-20871-mockups/waiting/sound/vad.py) */
+     specs/2026-12-31-voice-call-20871-mockups/waiting/sound/vad.py). `mute` 는 음소거하고 있는 동안의 것이라 그 값이 아니다 — 켤 때의 음과 높이가 같고, 마이크가 막혀 있을 때만 난다 */
   var HOLDS={ring:{every:4,notes:[['hum',1050,0,.9,.045],['hum',1100,0,.9,.045]]},drop:{every:4,notes:[['sine',784,0,.5,.11],['sine',1175,.17,.7,.09]]},
     tick:{every:2.5,notes:[['triangle',1250,0,.07,.14],['triangle',1000,.2,.07,.14]]},
-    song:{every:6.4,notes:[262,330,392,494,440,349,294,392].map(function(f,i){return ['sine',f*3,i*.8,1.7,.05];})}};
-  /* `set(이름)` 은 어느 소리인가(빈 글이면 안 낸다), `on(참거짓)` 은 켜고 끄기. 음은 AHEAD 초 앞까지만 걸어 둔다 — 가려진 탭은 시계가 1초에 한 번으로 느려지므로 그보다는 길다.
+    song:{every:6.4,notes:[262,330,392,494,440,349,294,392].map(function(f,i){return ['sine',f*3,i*.8,1.7,.05];})},
+    mute:{every:8,notes:[['sine',330,0,.6,.05]]}};
+  /* `set(이름, 초)` 은 어느 소리인가(빈 글이면 안 낸다)와 되풀이(안 주면 표의 것), `on(참거짓)` 은 켜고 끄기. 음은 AHEAD 초 앞까지만 걸어 둔다 — 가려진 탭은 시계가 1초에 한 번으로 느려지므로 그보다는 길다.
      끄면 OFF 초에 줄여 걸어 둔 음까지 걷고, 다시 켜면 첫 음부터다. 게인은 켤 때마다 새것이다: 꺼지는 중에 다시 켜도 앞 소리가 되살아나지 않는다 */
   var AHEAD=1.3,STEP=300,OFF=.04;
   function holder(ctx){
-    var name='',run=null;
+    var name='',every=0,run=null;
     function note(n,at){
       var o=ctx.createOscillator(),g=ctx.createGain(),p=g.gain,b=at+n[3];
       o.type=n[0]==='hum'?'sine':n[0];o.frequency.value=n[1];o.connect(g);g.connect(run.out);
@@ -309,13 +330,13 @@
         if(at>now+AHEAD)break;
         if(at<now){run.from+=now+.05-at;at=now+.05;}      /* 시계가 밀렸다 — 지나간 음을 한꺼번에 내지 않는다 */
         note(h.notes[run.i],at);
-        if(++run.i===h.notes.length){run.i=0;run.from+=h.every;}
+        if(++run.i===h.notes.length){run.i=0;run.from+=run.every;}
       }
       run.t=setTimeout(pump,STEP);
     }
     function start(){
       if(run||!HOLDS[name]||ctx.state!=='running')return;
-      run={hold:HOLDS[name],out:ctx.createGain(),from:ctx.currentTime+.05,i:0,notes:[],t:0};
+      run={hold:HOLDS[name],every:every||HOLDS[name].every,out:ctx.createGain(),from:ctx.currentTime+.05,i:0,notes:[],t:0};
       pump();
       run.out.connect(ctx.destination);
     }
@@ -327,10 +348,10 @@
       r.notes.forEach(function(x){try{x.o.stop(t+OFF);}catch(e){}});
     }
     return {
-      set:function(k){if(k===name)return;name=k;if(run){stop();start();}},
+      set:function(k,sec){if(k===name)return;name=k;every=sec||0;if(run){stop();start();}},
       on:function(b){if(b)start();else stop();}
     };
   }
 
-  window.WDCallAudio={can:can,context:context,mic:mic,player:player,holder:holder,barge:barge,pack:pack,tone:tone,floor:floor,decode:decode,speech:speech,TONES:TONES,HOLDS:HOLDS};
+  window.WDCallAudio={can:can,context:context,mic:mic,player:player,holder:holder,barge:barge,pack:pack,tone:tone,floor:floor,decode:decode,TONES:TONES,HOLDS:HOLDS};
 })();

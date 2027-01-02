@@ -568,6 +568,8 @@ def test_a_chat_starts_by_itself_with_the_model_it_was_asked_about(world, monkey
     monkeypatch.setattr(sessguard, "clear_for_launch", lambda *a, **k: (True, ""))      # 가짜 구동기의 앞 세션이 아직 떠 있다
     for want in (last, chat):
         asked.clear()
+        conn.execute("UPDATE work SET updated='2026-12-24T09:00:00'")      # 방금 띄운 것이면 산 목록에 보일 때까지 기다린다(이슈 #20910)
+        conn.commit()
         opts, kind = batch._decision_resume_opts(conn, iid)[0], issues.wake_kind(conn, iid)
         assert issues.next_model(conn, iid, kind) == want
         assert issues._auto_launch(conn, iid, opts or None, by="date", kind=kind).startswith("launched")

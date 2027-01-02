@@ -31,7 +31,7 @@ PERSON_KEYS = (
     "hk.map", "hk.enabled",                                   # 단축키
     "talk.voice_read", "talk.voice_rate", "talk.voice_listen",   # 음성 대화의 들려주기(#20349)
     "call.model", "call.talk", "call.voice", "call.pause", "call.barge", "call.result", "call.idle", "call.name", "call.miss",   # 통화(#20871)
-    "call.again", "call.wait", "call.hold_tone", "call.hold_say",
+    "call.again", "call.wait", "call.hold_tone", "call.hold_say", "call.mute_tone",
     "idea.talk", "idea.wait", "idea.long", "idea.cue", "idea.model", "idea.find", "idea.end",   # 아이디어 통화(#20896)
     "notify.quiet_from", "notify.quiet_to", "notify.quiet_last",   # 조용한 시간
     "notify.mute_kinds", "notify.min_prio",                  # 알림 거르기

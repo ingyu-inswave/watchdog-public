@@ -15,6 +15,7 @@ import time
 GROUPS = ("me", "run", "resv", "fresh", "done")
 ROWS = 12                   # 묶음마다 담는 행. `n` 은 전체 수다
 STALE_S = 180               # 이보다 낡은 묶음은 못 읽은 것이다
+ASKS = 5                    # 다른 이슈의 기다리는 결정을 이슈 몇까지 싣나
 _SWEEP_S = 2 * 3600         # 죽은 콘솔이 남긴 폴더
 _FILE = "world.json"
 _PREFIX = "wdlook-"
@@ -72,6 +73,17 @@ def gather(conn):
     except Exception as e:  # noqa: BLE001 — 통화는 묶음 없이도 이어진다
         print(f"[call_world] 목록을 못 모았다: {type(e).__name__}", file=sys.stderr)
         return None
+
+
+def waiting_elsewhere(conn, ids):
+    """`ids`(이 통화의 이슈) 밖에서 이 사람의 답을 기다리는 결정 → `(결정 수, [(이슈 번호, 제목, 그 이슈의 수)], 못 실은 이슈 수)`. 판정은 화면의
+    「답할 결정」과 같다(밀어 둔 것과 남의 요청의 물음은 뺀다). 1분 묶음(`gather`)에 안 싣고 상태 한 장을 지을 때 읽는다 — 첫마디는 첫 묶음이
+    모이기 전에 나간다."""
+    import tracker
+    got = {i: n for i, n in tracker.open_decision_counts(conn, pending_only=True).items() if i not in ids}
+    shown = sorted(got, reverse=True)[:ASKS]
+    titles = tracker.issue_titles(conn, shown)
+    return sum(got.values()), [(i, titles.get(i) or "", got[i]) for i in shown], len(got) - len(shown)
 
 
 def read(folder, *, now=None):

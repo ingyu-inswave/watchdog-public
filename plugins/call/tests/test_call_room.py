@@ -1011,7 +1011,7 @@ def test_an_engine_that_never_gets_ready_ends_the_call():
 
 
 def test_a_sound_that_never_comes_still_shows_the_text_and_slow_is_marked():
-    c = Call()
+    c = Call(**{"call.wait": "quiet"})
     c.f.auto = False
     c.hear(Q)
     c.pass_(5)
@@ -1243,131 +1243,97 @@ def test_send_is_refused_while_answering():
     assert c.act("send", seq=0) == {"ok": False, "why": ""} and c.r.cut_at is None
 
 
-# ── 대답이 늦을 때의 「음,」 ──
-def _hummed(**settings):
-    c = Call(**settings)
-    c.f.on({"t": "hum"}, ogg(0.5))
-    c.r.pump()
-    return c
+# ── 대답이 늦을 때의 기다리는 소리 ──
+def _slow(c):
+    return [i for i in c.out("tone") if i["k"] == "slow"]
 
 
-def test_a_late_answer_is_preceded_by_one_hum():
-    c = _hummed()
+def test_a_late_answer_tells_the_page_the_waiting_sound_once():
+    c = Call(**{"call.hold_tone": "ring"})
     c.hear(Q)
     c.pass_(1.5)
-    assert not c.out("hum")
+    assert not c.out("late")
     c.pass_(0.5)
-    assert len(c.out("hum")) == 1 and c.out("hum")[0]["snd"]
-    c.pass_(2)
-    assert len(c.out("hum")) == 1 and c.r.s == "think"           # 대답을 시작한 것이 아니다
+    late = c.out("late")
+    assert [{k: v for k, v in i.items() if k != "n"} for i in late] == [{"t": "late", "tone": "ring"}]      # 글도 소리도 없다
+    assert c.r.s == "think" and not c.r.ans.play_end                   # 대답을 시작한 것이 아니다
+    c.pass_(call_room.SLOW)
+    assert len(c.out("late")) == 1 and not _slow(c)                     # 기다리는 소리를 낸 대답에는 느림 신호를 안 낸다
     before = len(c.said())
     c.talk("시험은 통과했어요.")
-    assert c.said()[before:] == ["시험은 통과했어요."]           # 오간 말의 글에는 안 든다
+    assert c.said()[before:] == ["시험은 통과했어요."]
 
 
-def test_a_quick_answer_has_no_hum():
-    c = _hummed()
+def test_a_quick_answer_has_no_waiting_sound():
+    c = Call()
     c.hear(Q)
     c.pass_(1.0)
     c.talk("시험은 통과했어요.")
     c.pass_(5)
-    assert not c.out("hum")
+    assert not c.out("late")
 
 
-def test_no_hum_without_its_sound_or_when_the_person_wants_quiet():
-    for c in (Call(), _hummed(**{"call.wait": "quiet"})):
-        c.hear(Q)
-        c.pass_(3)
-        assert not c.out("hum")
+@pytest.mark.parametrize("settings", [{"call.wait": "quiet"}, {"call.hold_tone": "off"}])
+def test_no_waiting_sound_when_the_person_wants_none_and_slow_still_tells(settings):
+    c = Call(**settings)
+    c.hear(Q)
+    c.pass_(call_room.SLOW + 1)
+    assert not c.out("late") and len(_slow(c)) == 1
 
 
-def test_talking_on_after_the_hum_is_still_one_question():
-    """「음,」만 난 대답은 아직 없던 대답이다. 이어 한 말이 앞말과 한 물음이 된다."""
-    c = _hummed()
+def test_talking_on_after_the_waiting_sound_is_still_one_question():
+    """기다리는 소리만 난 대답은 아직 없던 대답이다. 이어 한 말이 앞말과 한 물음이 된다."""
+    c = Call()
     c.hear(Q)
     c.pass_(2)
-    assert c.out("hum")
+    assert c.out("late")
     c.hear("그리고 문서도 봐 줘")
     assert Q in c.f.asks[-1][0] and "문서도" in c.f.asks[-1][0]
 
 
-def test_the_echo_of_the_hum_is_not_a_person():
-    c = _hummed()
-    c.hear(Q)
-    c.pass_(2)
-    n = len(c.f.asks)
-    c.hear("음")
-    assert len(c.f.asks) == n and not c.r.unanswered
-    c.talk("시험은 통과했어요.")
-    assert c.said()[-1] == "시험은 통과했어요."
-
-
-def test_a_moved_call_does_not_hum_again():
-    c = _hummed()
+def test_a_moved_call_does_not_replay_the_waiting_sound():
+    c = Call()
     c.hear(Q)
     c.pass_(2)
     box = queue.Queue()
     c.r._post("take", "컴퓨터", box)
     c.r.pump()
     cid = box.get_nowait()["call"]
-    assert not [i for i in c.r._bufs[cid].items if i["t"] == "hum"]
+    assert not [i for i in c.r._bufs[cid].items if i["t"] == "late"]
 
 
-def test_a_speech_end_known_late_hums_at_once():
+def test_a_speech_end_known_late_rings_at_once():
     """바쁜 PC 에서 엔진이 말 끝을 2초 밀려 알았으면 사람은 벌써 그만큼 기다렸다."""
-    c = _hummed()
+    c = Call()
     c.ev("voice", on=True)
     c.ev("part", text=Q)
     c.ev("voice", on=False)
     c.ev("end", text=Q, u=1, late=2.0)
     c.pass_(0.1)
-    assert len(c.out("hum")) == 1
+    assert len(c.out("late")) == 1
     c.talk("시험은 통과했어요.")
     c.pass_(5)
     c.hear("그럼 머지는?")
     c.pass_(1)
-    assert len(c.out("hum")) == 1                                # 다음 말은 제 것만 센다
+    assert len(c.out("late")) == 1                               # 다음 말은 제 것만 센다
 
 
-def test_no_hum_over_a_person_who_goes_on_talking():
-    """1.5초쯤 쉬고 말을 이었다. 첫 글이 오기 전이라 대답은 아직 살아 있지만 사람 말을 「음,」으로 덮지 않는다."""
-    c = _hummed()
+def test_no_waiting_sound_over_a_person_who_goes_on_talking():
+    """1.5초쯤 쉬고 말을 이었다. 첫 글이 오기 전이라 대답은 아직 살아 있지만 사람 말을 소리로 덮지 않는다."""
+    c = Call()
     c.hear(Q)
     c.pass_(1.3)
     c.ev("voice", on=True)
     c.pass_(1)
-    assert not c.out("hum")
+    assert not c.out("late")
     c.ev("voice", on=False)                                      # 기침이었다
     c.pass_(0.1)
-    assert len(c.out("hum")) == 1
+    assert len(c.out("late")) == 1
 
 
-def test_the_apology_after_a_hum_does_not_hum_again():
-    c = _hummed()
+def test_the_apology_after_the_waiting_sound_does_not_ring_again():
+    c = Call()
     c.hear(Q)
     c.f.auto = False                                             # 사과 말의 소리도 늦다
     c.pass_(call_room.NOANS + 5)
-    assert len(c.out("hum")) == 1
-
-
-def test_the_second_ear_waits_for_the_greeting():
-    """엔진과 함께 올리면 첫마디가 늦는다. 한 번만 올린다."""
-    c, up = Call(ready=False, again=True), []
-    c.r.again.warm = lambda: up.append(c.r.s)        # `did` 에는 뜻을 견주는 쪽의 `warm` 도 적힌다
-    c.ev("ready")
-    c.pass_(1)
-    assert up == []
-    c.talk("듣고 있어요.")
-    assert up == [] and c.r.s == "speak"
-    c.pass_(5)
-    assert up == ["listen"]
-    c.pass_(5)
-    assert up == ["listen"]
-
-
-def test_a_handover_before_any_rest_still_brings_the_second_ear():
-    c, up = Call(ready=False, again=True), []
-    c.r.again.warm = lambda: up.append(1)
-    c.r.listen(type("T", (), {"all": lambda _s: [type("L", (), {"u": 1})()]})())
-    c.r.listen(type("T", (), {"all": lambda _s: [type("L", (), {"u": 2})()]})())
-    assert up == [1]
+    assert len(c.out("late")) == 1 and not _slow(c)

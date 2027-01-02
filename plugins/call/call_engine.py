@@ -49,12 +49,11 @@ GAUGE = 5.0           # 받은 소리의 크기를 이만큼씩 묶어 알린다
 THREADS = 4
 STEPS = (4, 6)        # 대답의 첫 문장은 빨리, 나머지는 곱게
 VOICE = "M3"
-HUM = "음,"            # 대답이 늦을 때 먼저 내는 소리. 만들면 콘솔에 한 번 보내고(`hum`), 언제 낼지는 방이 정한다
 # 대답의 첫머리로 잦은 말(재 보니 첫 문장 셋에 둘이 「네,」, 둘째 문장의 반이 「전할게요.」). 통화가 열리면 틈날 때 미리 소리로 만들어 둔다 —
 # 그때 만들면 0.5~1.1초가 들고 PC 가 바쁠수록 길다. 글자가 똑같을 때만 쓴다.
 # 만드는 때는 대답 하나를 소리로 만든 뒤부터 사람이 말하기까지다(`Line.asked`) — 사람이 말하거나 대답을 기다릴 때 만들면 듣기와 CPU 를 다투고,
 # 그사이 온 대답이 그것이 끝나기를 기다린다
-HEADS = (HUM, "네,", "잠깐만요,", "볼게요.", "결정은 화면에서 눌러 주세요.", "잘 못 들었어요.", "말씀드릴게요.", "없어요.", "아직이에요.")
+HEADS = ("네,", "잠깐만요,", "볼게요.", "결정은 화면에서 눌러 주세요.", "잘 못 들었어요.", "말씀드릴게요.", "없어요.", "아직이에요.")
 
 
 def installed():
@@ -564,10 +563,6 @@ class Mouth(threading.Thread):
             note("첫머리를 못 만들었다", e)
             self.kept[text] = b""
 
-    def hum(self, line, conf):
-        if self.kept.get(HUM) and not line.dead:
-            line.send({"t": "hum", "call": conf["call"]}, self.kept[HUM])
-
     def word(self, line, head):
         """통화 밖의 한 마디(`call_link.Engine.sound`). `hush` 와 `open` 이 버리지 않는다. 못 만들었으면 빈 소리다."""
         if line.dead:
@@ -591,8 +586,6 @@ class Mouth(threading.Thread):
                 turn, line, what, val = self.jobs.get(block=ahead is None)
             except queue.Empty:                 # 시킨 일이 없다. 다음 첫머리 하나를 만들어 둔다
                 self.keep(ahead, conf)
-                if ahead == HUM:
-                    self.hum(owner, conf)
                 continue
             if what == "open":
                 conf, last, owner = val, None, line
@@ -603,7 +596,6 @@ class Mouth(threading.Thread):
                 if self.manner != (val["voice"], val["rate"]):
                     self.kept, self.manner = {}, (val["voice"], val["rate"])
                 line.up(val["call"], "mouth")
-                self.hum(line, conf)
                 continue
             if what == "word":
                 self.word(line, val)

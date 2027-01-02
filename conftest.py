@@ -147,6 +147,7 @@ import pccode  # noqa: E402
 import project_file  # noqa: E402
 import repos  # noqa: E402
 import sitecfg  # noqa: E402
+import sessguard  # noqa: E402
 import sessionchat  # noqa: E402
 import sessionwake  # noqa: E402
 import state_backup  # noqa: E402
@@ -1041,6 +1042,12 @@ def _isolate_dispatch_run_claude(monkeypatch):
     monkeypatch.setattr(dispatch, "run_claude", _stub)
     monkeypatch.setattr(dispatch, "resume_claude", _stub_resume)
     return calls
+
+
+@every_test
+def _isolate_launch_lock(tmp_path, monkeypatch):
+    """띄우기 잠금(`sessguard._launch_lock`, 이슈 #20910)을 시험마다 제 자리로 — 모든 띄우기가 이 파일을 연다. 절대경로라 `WATCHDOG_HOME` 을 돌린 시험에서도 이긴다."""
+    monkeypatch.setattr(sessguard, "LAUNCH_LOCK", str(tmp_path / "launch.lock"))
 
 
 @every_test

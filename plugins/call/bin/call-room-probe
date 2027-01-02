@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """call-room-probe — 통화 하나를 처음부터 끝까지 재 본다(이슈 #20871). 진짜 엔진과 진짜 앞 담당에 말을 실시간 속도로 흘리고, 말이 끝난 때부터
-대답의 첫 소리가 화면으로 나간 때까지를 물음마다 잰다(늦어서 먼저 낸 「음,」도 첫 소리로 치고, 그것을 뺀 값을 따로 적는다). 맡긴 말은 말풍선이 바뀐 때(말 끝에서 몇 초)와 알아들은 뜻도 적는다. 화면과 망은 없다(그 몫은 목표에서 뺀 0.2초쯤이다).
+대답의 첫 소리가 화면으로 나간 때까지를 물음마다 잰다(늦어서 알린 기다리는 소리도 첫 소리로 치고, 그것을 뺀 값을 따로 적는다). 맡긴 말은 말풍선이 바뀐 때(말 끝에서 몇 초)와 알아들은 뜻도 적는다. 화면과 망은 없다(그 몫은 목표에서 뺀 0.2초쯤이다).
 
     plugins/call/bin/call-room-probe [--pause 0.9] [--model haiku] [--rounds 1] [--again on] [--hold 2] [소리.wav …]
 
@@ -112,9 +112,8 @@ class Phone:
                 self.marks.put("say", item["text"])
                 self.play = max(self.play, time.monotonic()) + self.secs(base64.b64decode(item["snd"]))
                 threading.Timer(self.play - time.monotonic(), self.room.act, (self.room.cid, "heard", {"line": item["line"], "i": item["i"]})).start()
-            elif item["t"] == "hum":
-                self.marks.put("hum")
-                self.play = max(self.play, time.monotonic()) + self.secs(base64.b64decode(item["snd"]))
+            elif item["t"] == "late":
+                self.marks.put("late")
             elif item["t"] == "turn" and item["s"] != "hear":
                 self.marks.put("turn", item)
             elif item["t"] == "end":
@@ -235,7 +234,7 @@ def main():
                 raise SystemExit(f"실패: 첫마디가 안 나온다 {phone.end or ''}")
             print(f"부하 평균 {load[0]:.0f} · 코어 {os.cpu_count()} · 말끝 기다림 {a.pause} · {a.model} · 걸기 → 첫마디 {first - t0:.1f}초  {marks.text('say', t0)}")
             print("말 끝 → 묻기 → 첫 글 → 소리 됨 → 말 차례 끝 → 첫 소리 나감")
-            late, hums, wrong, mute, last = [], 0, [], 0, (t0, t0)
+            late, rings, wrong, mute, last = [], 0, [], 0, (t0, t0)
             for name, wav in clips:
                 phone.rest()
                 while room.desk.waits() and phone.end is None:      # 앞의 맡기기를 끝까지 본다
@@ -249,13 +248,13 @@ def main():
                     mute += 1
                     print(f"  {name[:24]:26} 대답 없음  {said!r}  온 것: {' '.join(n for at, n, _x in marks.all if at >= begin) or '없음'}", flush=True)
                 else:
-                    hum = marks.first("hum", over)
-                    hum = hum if hum and hum < t else None
-                    hums += hum is not None
-                    late.append((min(t, hum or t) - over, t - over))
+                    ring = marks.first("late", over)
+                    ring = ring if ring and ring < t else None
+                    rings += ring is not None
+                    late.append((min(t, ring or t) - over, t - over))
                     w = marks.last("word", over, t)
                     steps = [marks.last("ask", over, t), w, marks.first("sound", w or over), marks.first("end", over), t]
-                    print(f"  {name[:24]:26}", " → ".join(f"{x - over:5.2f}" if x else "  –  " for x in steps), f" {marks.text('say', over)[:40]!r}" + (f"  음 {hum - over:.2f}" if hum else ""), flush=True)
+                    print(f"  {name[:24]:26}", " → ".join(f"{x - over:5.2f}" if x else "  –  " for x in steps), f" {marks.text('say', over)[:40]!r}" + (f"  대기음 {ring - over:.2f}" if ring else ""), flush=True)
                 if not a.wav and flat(said) != flat(name):
                     wrong.append((name, said))
                 load.append(os.getloadavg()[0])
@@ -274,7 +273,7 @@ def main():
             said, late = [b for _a, b in late], [a for a, _b in late]
             mid, p90 = rank(late, 50), rank(late, 90)
             print(f"== 말 끝 → 첫 소리: 가운데 {mid:.2f} · 90% {p90:.2f} · 가장 늦은 것 {max(late):.2f}초 ({len(late)}건, 대답 없음 {mute}건, 목표 {GOAL[0]}·{GOAL[1]}초 {'안' if mid <= GOAL[0] and p90 <= GOAL[1] else '넘음'})"
-                  f" · 「음,」을 뺀 대답만 {rank(said, 50):.2f}·{rank(said, 90):.2f}초(「음,」 {hums}번) · 다르게 들음 {len(wrong)}건 · 맡긴 말 {len(handed)}건 · 부하 {min(load):.0f}~{max(load):.0f}")
+                  f" · 대기음을 뺀 대답만 {rank(said, 50):.2f}·{rank(said, 90):.2f}초(대기음 {rings}번) · 다르게 들음 {len(wrong)}건 · 맡긴 말 {len(handed)}건 · 부하 {min(load):.0f}~{max(load):.0f}")
         finally:
             brain.close()
             subprocess.run(["systemctl", "--user", "stop", unit, f"{unit}-again"], capture_output=True)

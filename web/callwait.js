@@ -8,7 +8,7 @@
      held(st, now) → 앱이 쥔 통화가 멎었거나 다시 잇는 중의 꼴 {k, icon, word, sub, tone}, 아니면 null. `st` 는 `wdCall.state()`
      mic(st, now)  → 걸거나 바꾼 뒤 4초의 둘째 줄(「이어폰 마이크」, 못 바꿨으면 「못 바꿨다」), 아니면 빈 글.
                   이 둘의 정본은 specs/2026-12-31-voice-call-20871-mockups/background/decisions.md 의 상태표 「통화 줄」 칸이다
-     rings(w, o)→ 대기음을 낼 때인가. `o` = {s 통화의 지금, voice, words, busy 대답 소리가 나거나 곧 난다, look 찾는 것}.
+     rings(w, o)→ 대기음을 낼 때인가. `o` = {s 통화의 지금, voice, words, busy 대답이나 쪽의 말이 나거나 곧 난다, look 찾는 것이나 늦는 대답}.
                   듣는 동안은 `w` 의, 생각하는 동안은 `look` 의 것이다 */
 (function(){
   if(window.WDCallWait)return;

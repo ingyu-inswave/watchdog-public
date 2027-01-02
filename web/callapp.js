@@ -3,7 +3,7 @@
    깨진 글과 모르는 `t` 는 버린다. 앱은 맨 위 문서의 말만 듣는다. 데스크톱, 폰 Chrome, 옛 앱에는 다리가 없고 칸 문서도 마찬가지라 아무것도 하지 않는다. */
 (function(){
   if(window.WDCallApp)return;
-  var LATE=30000,KINDS=['set','hold','free','tap','do','dial'],last=null,asks=[],heard=[];
+  var LATE=30000,KINDS=['set','hold','free','tap','do','dial','way'],last=null,asks=[],heard=[];
   function has(){var b=window.wdCallApp;return !!(b&&b.postMessage&&window.parent===window);}
   function say(t,o){
     if(!has())return;
@@ -11,8 +11,8 @@
     for(k in o)if(k!=='t')m[k]=o[k];
     try{window.wdCallApp.postMessage(JSON.stringify(m));}catch(x){}
   }
-  /* 설정 셋과 이어폰 이름 — 모르는 칸은 버린다 */
-  function keep(m){last={mic:m.mic,touch:m.touch,alive:m.alive,ear:m.ear};}
+  /* 설정 셋, 이어폰 이름, 듣는 장치가 이어폰인가(`way` — 옛 앱과 안드로이드 11 은 칸이 없다) — 모르는 칸은 버린다 */
+  function keep(m){last={mic:m.mic,touch:m.touch,alive:m.alive,ear:m.ear,way:m.way};}
   /* 앱은 `ask` 마다 `up` 이나 `no` 하나를 차례로 답한다. LATE 안에 답이 없으면 쪽은 앱이 안 쥔 통화로 건다 — 앱이 늦게 서면 산 표시가 없어 거짓 「끊김」이 나므로
      그 자리에서 `end none` 을 보낸다(말은 차례로 닿는다). 늦게 온 답은 기다리는 `ask` 가 없으면 버려진다 */
   function answer(r){var a=asks.shift();if(a){clearTimeout(a.t);a.done(r);}}
@@ -32,7 +32,7 @@
     if(m.t==='up'){keep(m);answer({ok:true,mic:m.mic,touch:m.touch,alive:m.alive,ear:m.ear});return;}
     if(m.t==='no'){answer({ok:false,why:m.why});return;}
     if(KINDS.indexOf(m.t)<0)return;
-    if(m.t==='set')keep(m);
+    if(m.t==='set')keep(m);else if(m.t==='way'&&last)last.way=m.ear;
     heard.forEach(function(f){try{f(m);}catch(x){}});
   }
   window.WDCallApp={has:has,now:function(){return last;},ask:ask,say:say,on:function(fn){heard.push(fn);}};

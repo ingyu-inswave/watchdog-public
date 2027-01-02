@@ -364,6 +364,7 @@ def test_a_person_launching_claude_lifts_the_mark(world, monkeypatch):
     assert TAG not in tags(world.conn, iid) and not told(world.conn, iid)
     # 그 뒤의 자동 회차는 지금과 같다
     world.conn.execute("UPDATE issue_session SET bg_id='' WHERE issue_id=?", (iid,))
+    world.conn.execute("UPDATE work SET updated='2026-12-24T09:00:00'")       # 방금 띄운 것이면 기다린다(이슈 #20910)
     world.conn.commit()
     assert issues._auto_launch(world.conn, iid, {"model": "opus"}, by="event").startswith("launched")
 

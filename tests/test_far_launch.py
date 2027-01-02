@@ -1842,6 +1842,7 @@ def test_다리를_안_지난_띄우기는_번호가_같아도_늘_한_줄을_�
     conn.set_trace_callback(said.append)
     for _ in range(2):
         assert press(conn, iid).kind == "ok" if how == "사람" else auto(conn, iid).startswith("launched")
+        ago(conn, rows(conn)[-1]["id"], 4000)          # 방금 띄운 것이면 산 목록에 보일 때까지 기다린다(이슈 #20910)
     conn.set_trace_callback(None)
     got = bound(conn, iid)
     assert len(got) == 2 and got[0] == got[1] and got[0][1:] == ("", "launch")

@@ -273,6 +273,7 @@ PLAIN = frozenset((
     "call.idle",
     "call.miss",
     "call.model",
+    "call.mute_tone",
     "call.name",
     "call.pause",
     "call.result",

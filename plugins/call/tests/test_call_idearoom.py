@@ -353,21 +353,19 @@ def test_ask_before_anything_was_said_does_nothing():
     assert c.act("ask")["ok"] and len(c.f.asks) == n and c.r.s in ("listen", "quiet")
 
 
-# ── 6. 「음,」 ──
-@pytest.mark.parametrize("text, hums", [(SAID, 0), (ASKED, 1)])
-def test_hum_only_when_an_answer_was_asked_for(text, hums):
+# ── 6. 늦는 대답의 기다리는 소리 ──
+@pytest.mark.parametrize("text, rings", [(SAID, 0), (ASKED, 1)])
+def test_the_waiting_sound_only_when_an_answer_was_asked_for(text, rings):
     c = Call()
-    c.f.on({"t": "hum"}, base.ogg(0.3))
     c.hear(text)
     c.pass_(5)
-    assert len([i for i in c.log if i["t"] == "hum"]) == hums == len([i for i in c.log if i["t"] == "tone" and i["k"] == "slow"])
+    assert len([i for i in c.log if i["t"] == "late"]) == rings and not [i for i in c.log if i["t"] == "tone" and i["k"] == "slow"]
     c2 = Call()
-    c2.f.on({"t": "hum"}, base.ogg(0.3))
     c2.hear(SAID)
     c2.answer("[듣기]")
     c2.act("ask")
     c2.pass_(2)
-    assert len([i for i in c2.log if i["t"] == "hum"]) == 1
+    assert len([i for i in c2.log if i["t"] == "late"]) == 1
 
 
 # ── 7. 오래 조용할 때 ──

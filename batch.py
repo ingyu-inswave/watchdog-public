@@ -6132,9 +6132,10 @@ def _missed_wake(conn, iid: int) -> dict | None:
     m = json.loads(r["detail"])
     if m["how"] == "gave-up":
         return None
-    moved = conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND created>? UNION ALL"
+    # 같은 이슈의 다른 띄우기에 진 것(`since`)은 먼저 간 쪽의 회차가 진 것과 같은 초에 설 수 있다 — 이 깨우기가 시작한 때부터 센다(이슈 #20910)
+    moved = conn.execute(f"SELECT 1 FROM issue_session WHERE issue_id=? AND created{'>=' if m.get('since') else '>'}? UNION ALL"
                          " SELECT 1 FROM merge_request WHERE issue_id=? AND created>=? LIMIT 1",
-                         (iid, r["at"], iid, r["at"])).fetchone()
+                         (iid, m.get("since") or r["at"], iid, r["at"])).fetchone()
     return None if moved else {**m, "at": r["at"]}
 
 
@@ -6433,7 +6434,7 @@ def _retry_self(conn, iid, m, out):
         return
     last = "SELECT MAX(id) FROM session_event WHERE issue_id=? AND kind=?"
     before = conn.execute(last, (iid, MISSED_WAKE_EV)).fetchone()[0]
-    outcome, _text = _resume_self(conn, iid, m["sha"], m["branch"], m["pan"], m["base"], rid=m["rid"])
+    outcome, _text = _resume_self(conn, iid, m["sha"], m["branch"], m["pan"], m["base"], rid=m["rid"], own=bool(m.get("own")))
     if conn.execute(last, (iid, MISSED_WAKE_EV)).fetchone()[0] != before:
         out["waiting"] += 1
         return
@@ -6731,7 +6732,8 @@ def _lands_awaited(conn, rid: int, awaited: int) -> bool:
     return (a["repo"], a["branch"]) == (r["repo"], r["branch"]) or a["state"] in ("failed", "canceled")
 
 
-def _resume_self(conn, iid: int, sha: str, branch: str, pan: int, base: str, *, rid: int = 0) -> tuple[str, str]:
+def _resume_self(conn, iid: int, sha: str, branch: str, pan: int, base: str, *, rid: int = 0,
+                 own: bool = False) -> tuple[str, str]:
     """머지가 착지한 이슈 자신의 다음 회차(이슈 #1779 D2-2) — (outcome, 남긴 로그 줄), 대상이 아니면 ("", "").
 
     대상은 열린(`open`·`doing`) 이슈 가운데 (가) 판 장부가 있거나 (나) 자기 머지를 기다리는(`self_merge_waiting`)
@@ -6756,7 +6758,13 @@ def _resume_self(conn, iid: int, sha: str, branch: str, pan: int, base: str, *, 
     가 같은 sha 로 재개를 다시 부른다) 선점 앞에서 거른다 — 이 이슈 로그에 그 착지(아래 `where`)의 요약 줄이 깨운
     outcome(`SELF_RESUME_OK` — launched·delivered)으로 있으면 `SELF_RESUME_SKIP` 이다(판 3 Task 16-3). 앞 회가 못
     깨웠으면(unknown·blocked·backstop) 다시 시도한다 — 건너뛰면 아무것도 깨우지 않은 이슈가 남고, 겹발사는 `sessguard`
-    의 산 세션 하나 가드가 막는다. 대기 후속은 태그를 떼서 안 겹치지만 장부 깨우기(가)는 태그가 없다. sha 를 못 읽은
+    의 산 세션 하나 가드가 막는다.
+
+    **같은 이슈를 띄우는 다른 프로세스에 졌으면**(`sessguard.outrun`, 이슈 #20910 — 두 저장소의 머지가 함께 착지했다) 한 줄만 남기고 물러난다. 먼저 간 쪽이
+    이슈를 깨우는 중이라 자기 대기를 되돌리지 않는다: 그 착지는 다시 안 와서, 되달면 「기다리던 머지가 안 옴」으로 선다. 먼저 간 쪽이 못 띄웠을 때만 5분 뒤
+    `_retry_self` 가 다시 부르고, 그때 `own` 이 그 자리가 이미 선점했던 것임을 알린다.
+
+    대기 후속은 태그를 떼서 안 겹치지만 장부 깨우기(가)는 태그가 없다. sha 를 못 읽은
     착지(`?`)는 같은 착지인지 몰라 거르지 않는다."""
     import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
     row = tracker.get(conn, iid)
@@ -6771,8 +6779,10 @@ def _resume_self(conn, iid: int, sha: str, branch: str, pan: int, base: str, *, 
         return SELF_RESUME_SKIP, text
     # 일반 대화(이슈 #20544)의 본문은 사람의 첫 글이다 — 붙여 넣은 장부는 이 대화의 할 일이 아니다
     ledger = not tracker.is_chat(row) and bool(pan_ledger.parse_ledger(row["body"] or ""))
-    awaited, by = _awaited_rid(conn, iid), "event"
-    if issues.self_merge_waiting(conn, iid) and _lands_awaited(conn, rid, awaited):
+    awaited, by, began = _awaited_rid(conn, iid), "event", tracker._now()
+    if own:
+        by = "own"
+    elif issues.self_merge_waiting(conn, iid) and _lands_awaited(conn, rid, awaited):
         if tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG):
             tracker.add_event(conn, issues.SELF_WOKEN_EV, issue_id=iid)
             by = "own"
@@ -6787,17 +6797,18 @@ def _resume_self(conn, iid: int, sha: str, branch: str, pan: int, base: str, *, 
     text = f"{SELF_RESUME_TAG} {where} · {outcome}"
     if outcome == SELF_RESUME_HELD:
         acct = launchgate.is_acct(line)
-        far = launchgate.is_far(line)
-        text += f" — {line}, {('API 자리' if launchgate.is_slot(line) else '계정 여유') + ' 대기로 맡겼다' if acct else '5분마다 다시 본다' if far else '띄우지 않았다'}"
+        far, lost = launchgate.is_far(line), sessguard.outrun(line)
+        text += f" — {line}, {('API 자리' if launchgate.is_slot(line) else '계정 여유') + ' 대기로 맡겼다' if acct else '그것이 안 떴으면 5분 뒤에 다시 띄운다' if lost else '5분마다 다시 본다' if far else '띄우지 않았다'}"
         # 계정 여유면 되달지 않는다(이슈 #20259) — `_auto_launch` 가 `wait:acct` 로 맡겼고 여유가 돌아오면 다시 띄운다.
         # `wait:merge` 까지 되달면 표식이 둘이라 다음 착지가 한 번 더 띄운다.
-        if by == "own" and not acct and tracker.add_issue_tag(conn, iid, WAIT_MERGE_TAG):
+        if by == "own" and not acct and not lost and tracker.add_issue_tag(conn, iid, WAIT_MERGE_TAG):
             # 보관 같은 것에 막혔다 — 위에서 쓴 자기 대기를 되돌린다. 안 되돌리면 막은 것이 풀린 뒤 무엇을 기다리던 이슈인지
             # 남지 않아 조용히 묻힌다. 되돌리면 사슬 판정이 「기다리던 머지가 안 옴」으로 사람 앞에 세운다. 적는 번호는 방금 들어온
             # 요청이다 — 기다리던 번호는 같은 브랜치의 옛 실패일 수 있고, 「이미 들어왔다」(`issues.self_merge_landed`)를 이것으로 가른다.
             tracker.add_event(conn, issues.SELF_WAIT_EV, issue_id=iid, detail=str(rid or awaited or ""))
         if far:                 # 그 PC 가 돌아오면 풀리는데 이 착지는 다시 안 온다(이슈 #20676)
-            _note_missed_wake(conn, iid, "far", iid, sha, branch, rid, pan=pan, base=base)
+            _note_missed_wake(conn, iid, "far", iid, sha, branch, rid, pan=pan, base=base,
+                              **({"since": began, "own": by == "own"} if lost else {}))
     elif outcome in ("launched", "blocked") and not line.startswith("["):
         text += f" — {line[:150]}"
     tracker.add_log(conn, iid, text)

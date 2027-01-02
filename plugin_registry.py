@@ -182,7 +182,7 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   # (바이트, 줄마다 `\n`)의 이터레이터, 모르는 통화면 None. `act(cid, name, fields) -> {"ok","why"}` —
                   # `name` 은 `calldoor.ACTS`, 모르는 통화면 `{"ok": False, "why": "gone"}`(문이 410 으로 바꾼다).
                   # `now() -> {"call","iid","device","secs","state"} | None`. 아이디어 통화를 끝낸 뒤 이어 할 수 있는 10초에는 `"left"`(남은 초)가 붙는다.
-                  # `app` 은 폰 앱이 쥐는 통화다(문은 참일 때만 넘긴다, 옮겨 받을 때도). `words(who) -> {"mute","unmute","cut","back","card": base64 Ogg Opus}
+                  # `app` 은 폰 앱이 쥐는 통화다(문은 참일 때만 넘긴다, 옮겨 받을 때도). `words(who) -> {"cut","back","card": base64 Ogg Opus}
                   # | {"error": "off"|"fail", "why"}` 은 그 앱이 미리 받아 두는 마디다(`off` 는 404, `fail` 은 503).
                   # 선택 메서드 `hearing(rid) -> "hear"|"end"|""` 는 그 아이디어 항목의 통화가 마무리하는 중인가 — 말한 것을 다시 듣는 중, 다 듣고 정리로
                   # 넘어가는 중. 부르는 쪽은 `plugins/meetings/ideacall_page.py`.

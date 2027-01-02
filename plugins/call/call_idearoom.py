@@ -302,9 +302,9 @@ class IdeaRoom(call_room.Room):
             return self._rest()
         self._stage("ask", call_idea.ASK)
 
-    def _stage(self, stage, q, hummed=False):
+    def _stage(self, stage, q, rang=False):
         a = self._ask("answer", q)
-        a.stage, a.soon, a.hummed = stage, stage != "nudge", hummed
+        a.stage, a.soon, a.rang = stage, stage != "nudge", rang
         self._release(a)
 
     # ── 답이 왔다 ──
@@ -445,7 +445,7 @@ class IdeaRoom(call_room.Room):
         if self._unsaid(a):
             return self._tell(self._closing(a), True)
         if a.stage == "ask":            # 사람이 불렀는데 듣겠다고 했다. 한 번 더 묻는다
-            return self._stage("again", call_idea.ASK, a.hummed)
+            return self._stage("again", call_idea.ASK, a.rang)
         if a.stage == "again":
             return self._tell(MORE, True)
         self._listen_on(a)
@@ -506,12 +506,12 @@ class IdeaRoom(call_room.Room):
             self._voice_rest(a)
         super()._flush(a)
 
-    def _hums(self, a):
-        """생각하는 사람에게 「음,」은 끼어드는 소리다. 바란 대답이 늦을 때만 낸다."""
+    def _rings(self, a):
+        """생각하는 사람에게 기다리는 소리는 끼어드는 소리다. 바란 대답이 늦을 때만 알린다."""
         return a.soon and a.kind == "answer"
 
     def _slows(self, a):
-        return self._hums(a)
+        return self._rings(a)
 
     def _tick_ans(self, a, now):
         if a.kind == "answer" and not a.done and now - a.since > call_room.NOANS:

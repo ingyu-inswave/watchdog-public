@@ -32,21 +32,39 @@ clearTimeout = function(id){ T.list = T.list.filter(function(x){ return x.id !==
 function Param(v){ this.value = v; this.log = []; }
 Param.prototype = {cancelScheduledValues: function(){}, setValueAtTime: function(v, t){ this.log.push(['set', v, +(t - CTX.t0).toFixed(3)]); this.value = v; },
   linearRampToValueAtTime: function(v, t){ this.log.push(['ramp', v, +(t - CTX.t0).toFixed(3)]); this.value = v; }, exponentialRampToValueAtTime: function(){}};
-var CTX = {t0: 0, played: [], tones: 0, all: [], notes: []};      /* `notes` 는 걸린 음 [높이, 시작, 멎는 때] */
+/* `notes` 는 걸린 음 [높이, 시작, 멎는 때]. `stall(초)` 는 지금부터 그만큼 소리 시계를 세운다 — 폰은 소리 길을 바꾸는 동안 그렇다. `spans` 는 걸린 소리마다의 {k 이름, at, end}(소리 시계) */
+var CTX = {t0: 0, played: [], tones: 0, all: [], notes: [], spans: [], was: 0, froze: [0, 0],
+  lag: function(){ return CTX.was + Math.min(Math.max(T.now - CTX.froze[0], 0), CTX.froze[1]); }, stall: function(sec){ CTX.was = CTX.lag(); CTX.froze = [T.now, sec * 1000]; }};
+/* `HEAR(이름)` 은 신호음이나 말(「.이름」)이 걸릴 때마다 불린다. 신호음은 음의 높이와 길이가 `TON`(진짜 표)의 것과 차례로 맞을 때다 — 대기음은 길이가 달라 안 걸린다 */
+var HEAR = function(){}, TON = {}, RUN = [];
+function rang(f, sec){
+  RUN.push(f + ':' + sec.toFixed(2)); var now = RUN.join(), ks = Object.keys(TON).filter(function(k){ return (TON[k].map(function(n){ return n[0] + ':' + n[2].toFixed(2); }).join() + ',').indexOf(now + ',') === 0; });
+  if(!ks.length) RUN = []; else ks.forEach(function(k){ if(TON[k].length === RUN.length){ RUN = []; HEAR(k); } });
+}
+/* 소리 시계가 `end` 에 닿으면 `me.onended` — 그사이 시계가 섰으면 그만큼 늦다 */
+function ends(c, me, end){ me.t = setTimeout(function again(){ var left = end - c.currentTime; if(left > 1e-5) me.t = setTimeout(again, Math.max(1, left * 1000)); else if(me.onended) me.onended(); }, (end - c.currentTime) * 1000); }
+/* 지금 나는 소리의 이름(들리지 않는 40Hz 는 뺀다). `ears(ms)` 는 그동안 난 것을 모은다 */
+function sounding(){ var t = CTX.all[CTX.all.length - 1].currentTime; return CTX.spans.filter(function(x){ return x.at <= t && t < x.end && x.k !== 40; }).map(function(x){ return x.k; }); }
+async function ears(ms){ var got = []; for(; ms > 0; ms -= 20){ sounding().forEach(function(k){ if(got.indexOf(k) < 0) got.push(k); }); await T.go(20); } return got; }
+/* 함께 난 두 목소리(말과 대답)의 짝 */
+function clash(){ var v = CTX.spans.filter(function(x){ return typeof x.k === 'string' && x.end > x.at; }), got = [];
+  v.forEach(function(a, i){ v.slice(i + 1).forEach(function(b){ if(Math.min(a.end, b.end) - Math.max(a.at, b.at) > 1e-3) got.push(a.k + '+' + b.k); }); }); return got; }
 function Ctx(){ this.state = 'running'; this.destination = {}; this.gains = []; CTX.all.push(this); }
 Ctx.prototype = {
-  get currentTime(){ return (T.now - 1e12) / 1000; },
+  get currentTime(){ return (T.now - 1e12 - CTX.lag()) / 1000; },
   resume: function(){ this.state = Ctx.stuck ? 'suspended' : 'running'; return Promise.resolve(); },
   suspend: function(){ this.state = 'suspended'; return Promise.resolve(); }, close: function(){ this.state = 'closed'; return Promise.resolve(); },
   createGain: function(){ var g = {gain: new Param(1), connect: function(){}, disconnect: function(){}}; this.gains.push(g); return g; },
-  createOscillator: function(){ CTX.tones++; var n = [0, 0, 0], o = {frequency: {}, connect: function(){}, start: function(at){ n[0] = o.frequency.value; n[1] = +at.toFixed(2); CTX.notes.push(n); }, stop: function(at){ n[2] = +at.toFixed(2); }}; return o; },
+  createOscillator: function(){ CTX.tones++; var c = this, n = [0, 0, 0], x = {k: 0, at: 0, end: 1e9}, o = {frequency: {}, onended: null, connect: function(){},
+    start: function(at){ n[0] = x.k = o.frequency.value; n[1] = +at.toFixed(2); x.at = at; CTX.notes.push(n); CTX.spans.push(x); },
+    stop: function(at){ var first = x.end === 1e9; at = at || c.currentTime; n[2] = +at.toFixed(2); x.end = Math.min(x.end, at); clearTimeout(o.t); ends(c, o, at); if(first) rang(x.k, at - x.at); }}; return o; },
   /* 소리 글자는 「이름:초:푸는 데 드는 ms」 이고 「bad」 면 못 푼다 */
   decodeAudioData: function(b){ var s = Buffer.from(b).toString().split(':');
     return new Promise(function(ok, no){ setTimeout(function(){ s[0] === 'bad' ? no(new Error('x')) : ok({name: s[0], duration: +s[1]}); }, +s[2] || 0); }); },
   createBufferSource: function(){
-    var me = {onended: null, connect: function(){}, start: function(at){ me.at = at; CTX.played.push([me.buffer.name, +at.toFixed(2)]);
-        me.t = setTimeout(function(){ if(me.onended) me.onended(); }, (at + me.buffer.duration) * 1000 - (T.now - 1e12)); },
-      stop: function(at){ CTX.played.push(['stop ' + me.buffer.name, at ? +at.toFixed(2) : 0]); clearTimeout(me.t); }};
+    var c = this, x = {}, me = {onended: null, connect: function(){}, start: function(at){ me.at = at; CTX.played.push([me.buffer.name, +at.toFixed(2)]); x = {k: me.buffer.name, at: at, end: at + me.buffer.duration}; CTX.spans.push(x);
+        ends(c, me, x.end); if(x.k[0] === '.') HEAR(x.k); },
+      stop: function(at){ CTX.played.push(['stop ' + me.buffer.name, at ? +at.toFixed(2) : 0]); x.end = Math.min(x.end, at || c.currentTime); clearTimeout(me.t); }};
     return me; }
 };
 function snd(name, sec, ms){ return Buffer.from(name + ':' + sec + ':' + (ms || 0)).toString('base64'); }
@@ -155,7 +173,7 @@ def test_ducked_sound_comes_back_by_itself_when_the_server_never_heard_a_voice()
 
 # ── 대답 소리의 줄 ────────────────────────────────────────────────────────
 
-_PLAYER = """var heard = [], busy = [], c = new Ctx(), p = load(Doc(), true).WDCallAudio.player(c, {heard: function(i){ heard.push(i.line + '.' + i.i); }, busy: function(b){ busy.push(b); }});
+_PLAYER = """var heard = [], busy = [], said = [], c = new Ctx(), p = load(Doc(), true).WDCallAudio.player(c, {heard: function(i){ heard.push(i.line + '.' + i.i); }, busy: function(b){ busy.push(b); }, aside: function(left){ said.push(+left.toFixed(2)); }});
 """
 
 
@@ -188,6 +206,36 @@ def test_ducking_is_a_fifth_and_ends_with_the_answer():
     assert got == [0.2, 1]
 
 
+def test_a_word_set_while_a_sentence_plays_waits_for_it_and_goes_before_the_rest():
+    got = _run(_PLAYER + """TON = load(Doc(), true).WDCallAudio.TONES; HEAR = function(k){ busy.push(k); }; p.add(5, 0, 1, snd('a', 2)); p.add(5, 1, 2, snd('b', 1)); await T.go(1000); var was = p.saying(); p.aside('rest', [{name: '.x', duration: 1}]); p.aside('', [{name: '.y', duration: 1}]);
+      var s = [was, p.saying(), p.line(), p.busy()]; await T.go(9000); out([s, CTX.spans.filter(function(x){ return x.end > x.at; }).map(function(x){ return [x.k, +x.at.toFixed(2)]; }), heard, busy, said, p.saying()]);""")
+    assert got[0] == [False, True, 5, True]
+    assert got[1] == [["a", 0.02], [784, 2.02], [523, 2.13], [".x", 2.39], [".y", 3.39], ["b", 4.39]]
+    assert got[2] == ["5.0", "5.1"] and got[3] == [True, "rest", ".x", ".y", False] and got[4] == [2.39, 3.39, 0, 0] and got[5] is False, "정해진 말은 대답이 아니다 — 들었다고도 말하는 중이라고도 안 한다"
+
+
+def test_a_word_alone_is_not_an_answer():
+    got = _run(_PLAYER + "p.aside('', [{name: '.x', duration: 1}]); p.add(5, 0, 1, ''); var a = [p.line(), p.busy(), p.saying()]; p.aside('', []); await T.go(3000); out([a, CTX.played, heard, busy, said]);")
+    assert got == [[5, False, True], [[".x", 0.02]], ["5.0"], [], [1.02, 0]]
+
+
+def test_holding_throws_the_word_away_and_one_set_while_held_goes_first():
+    got = _run(_PLAYER + """p.aside('mute', [{name: '.x', duration: 2}]); p.add(5, 0, 1, snd('a', 1)); await T.go(1000); p.hold(true); var a = [p.saying(), p.held(), p.line()]; p.aside('', [{name: '.y', duration: 1}]); p.hold(true, true); await T.go(1000); var b = CTX.played.length; CTX.played = []; p.hold(false); await T.go(5000);
+      out([a, b, CTX.played.map(function(x){ return x[0]; }), heard, p.held()]);""")
+    assert got == [[False, True, 5], 4, [".y", "a"], ["5.0"], False]
+
+
+def test_waiting_for_the_way_keeps_the_word_and_a_stop_throws_even_a_waiting_one():
+    got = _run(_PLAYER + """p.aside('', [{name: '.x', duration: 1}]); await T.go(300); p.hold(true, true); await T.go(200); var a = [p.saying(), clash()]; CTX.played = []; p.hold(false); await T.go(2000); a.push(CTX.played.map(function(x){ return x[0]; }));
+      p.hold(true, true); p.aside('', [{name: '.y', duration: 1}]); p.hold(true); var b = p.saying(); CTX.played = []; p.hold(false); await T.go(2000); out([a, b, CTX.played]);""")
+    assert got == [[True, [], [".x"]], False, []]
+
+
+def test_a_stopped_audio_clock_cannot_put_two_voices_on_each_other():
+    got = _run(_PLAYER + "p.aside('', [{name: '.x', duration: 1}]); await T.go(500); CTX.stall(.7); p.add(5, 0, 1, snd('a', 1)); await T.go(5000); out([CTX.played, clash(), T.list.length]);")
+    assert got == [[[".x", 0.02], ["a", 1.02]], [], 0]
+
+
 # ── 대기음 ─────────────────────────────────────────────────────────────────
 
 def test_a_held_line_waits_and_starts_the_cut_sentence_over():
@@ -207,7 +255,7 @@ def test_the_waiting_tone_repeats_its_measured_notes_and_is_scheduled_only_a_lit
     assert got[1] == [[784, 0.05], [1175, 0.22], [784, 4.05], [1175, 4.22], [784, 8.05], [1175, 8.22]]
     got = _run("var H = load(Doc(), true).WDCallAudio.HOLDS; out(Object.keys(H).map(function(k){ return [k, H[k].every, H[k].notes.map(function(n){ return [n[1], n[4]]; })]; }));")
     assert got == [["ring", 4, [[1050, 0.045], [1100, 0.045]]], ["drop", 4, [[784, 0.11], [1175, 0.09]]], ["tick", 2.5, [[1250, 0.14], [1000, 0.14]]],
-                   ["song", 6.4, [[f * 3, 0.05] for f in (262, 330, 392, 494, 440, 349, 294, 392)]]], "엔진이 사람 말로 안 잡는다고 잰 값이다"
+                   ["song", 6.4, [[f * 3, 0.05] for f in (262, 330, 392, 494, 440, 349, 294, 392)]], ["mute", 8, [[330, 0.05]]]], "엔진이 사람 말로 안 잡는다고 잰 값이다. `mute` 는 마이크가 막혔을 때만 난다"
     got = _run(_HOLD + "h.set('song'); h.on(true); await T.go(0); out(CTX.notes.length);")
     assert got == 2, "긴 가락도 1초 남짓만 걸어 둔다"
 
@@ -818,12 +866,18 @@ def test_a_call_taken_over_after_a_reload_says_it_too():
     assert got == [True, 1, 2]
 
 
-def test_the_hum_before_a_late_answer_has_no_line_and_the_answer_follows_it():
-    """「음,」은 글이 없는 소리다 — 들었다고 알리지 않고, 「말하는 중」도 아니고, 그동안 「멈춤」을 눌러도 다음 「음,」이 난다."""
-    got = _run(_EAR + """L({t: 'state', s: 'think'}); L({t: 'hum', snd: snd('hm', .5)}); await T.go(100); var s = E()[0]; w.wdCall.act('stop'); await T.go(10);
-        L({t: 'say', line: 9, i: 0, text: '가', snd: snd('a', 1), last: true}); await T.go(2000); L({t: 'hum', snd: snd('hm2', .5)}); await T.go(1000);
-        out([s, CTX.played.map(function(x){ return x[0]; }), CTX.played[1][1] - CTX.played[0][1], ACTS.filter(function(x){ return x.name === 'heard'; }).map(function(x){ return x.line; })]);""")
-    assert got[0] == "think" and got[1] == ["hm", "a", "hm2"] and got[2] == pytest.approx(0.5) and got[3] == [9]
+def test_a_late_answer_starts_the_waiting_tone_at_once_and_the_answer_ends_it():
+    """「음,」 대신이다. 찾는 소리와 같은 길로 나고 줄도 낱말도 안 세운다. 첫 문장이 나가면 그 대답에는 다시 안 난다."""
+    got = _run(_WAIT + """var r = []; L({t: 'state', s: 'think'}); await T.go(2000); r.push(on()); L({t: 'late', tone: 'drop'}); await T.go(60); r.push(CTX.notes[0][0], on()); var s = w.wdCall.state(); r.push(s.s, s.look, s.lines.length); await T.go(8000); r.push(on());
+        L({t: 'say', line: 9, i: 0, text: '가', snd: snd('a', 1), last: false}); await T.go(0); r.push(on()); await T.go(5000); r.push(on()); out(r);""")
+    assert got == [False, 784, True, "think", None, 0, True, False, False]
+
+
+def test_the_late_tone_goes_when_the_thinking_ends_and_not_for_old_or_stray_lines():
+    got = _run(_WAIT + """var r = []; function S(s){ L({t: 'state', s: s}); } L({t: 'late', tone: 'drop'}); await T.go(3000); r.push(on()); S('think'); await T.go(3000); r.push(on()); L({t: 'late', tone: 'drop'}); await T.go(100); r.push(on());
+        S('listen'); await T.go(0); r.push(on()); S('think'); await T.go(3000); r.push(on()); L({t: 'late', tone: 'drop'}); await T.go(100); L({t: 'voice', on: true}); await T.go(0); r.push(on()); L({t: 'voice', on: false}); await T.go(700); r.push(on()); await T.go(200); r.push(on());
+        w.fire('pagehide'); w = load(Doc()); await T.go(0); L = function(x){ D().line(x); }; L({n: 1, t: 'state', s: 'listen'}); L({n: 2, t: 'state', s: 'think'}); L({n: 3, t: 'late', tone: 'drop'}); await T.go(5000); r.push(on()); out(r);""")
+    assert got == [False, False, True, False, False, False, False, True, False], "말하다 멎은 틈은 찾을 때처럼 0.8초를 둔다"
 
 
 # ── 아이디어 통화(이슈 #20896) ─────────────────────────────────────────────
@@ -1071,6 +1125,12 @@ def test_what_the_app_says_reaches_every_listener_and_set_changes_now():
     assert got[4] == {"t": "do", "what": "drop", "text": "끊었다"} and got[5] == 7
 
 
+def test_the_way_of_the_sound_is_kept_and_an_old_app_says_none():
+    got = _run(_SET + """var w = Doc(), b = Bridge(w); load(w); var A = w.WDCallApp, got = [], r = []; A.on(function(m){ got.push(m.t); }); function see(){ var n = A.now(); r.push(n && ('way' in n && n.way !== undefined ? n.way : 'x')); }
+      b.tell({t: 'way', ear: true}); see(); b.tell(Object.assign({t: 'set'}, SET)); see(); b.tell(Object.assign({t: 'set', way: false}, SET)); see(); b.tell({t: 'way', ear: true}); see(); b.tell(Object.assign({t: 'up', way: false}, SET)); see(); out([r, got]);""")
+    assert got == [[None, "x", False, True, False], ["way", "set", "set", "way"]]
+
+
 def test_broken_words_and_unknown_kinds_are_dropped():
     got = _run("""var w = Doc(), b = Bridge(w); load(w); var got = []; w.WDCallApp.on(function(m){ got.push(m.t); }); var r = null; w.WDCallApp.ask({}).then(function(v){ r = v; });
       ['{', '', 'null', '7', '"set"', '[]', '{}', '{"t":"nope"}', '{"t":"constructor"}', '{"t":"toString"}'].forEach(b.tell); b.onmessage({}); await T.go(0); out([got, r, w.WDCallApp.now()]);""")
@@ -1168,24 +1228,21 @@ def test_the_floor_is_a_forty_hertz_sound_too_small_to_hear():
     assert got == [[40, 0, 0], 0.001, 5, 1]
 
 
-def test_speech_starts_after_the_given_seconds_and_says_how_long_it_is():
-    got = _run("var c = new Ctx(), A = load(Doc(), true).WDCallAudio; await T.go(1000); out([A.speech(c, {name: 'w', duration: 1.5}, .4), A.speech(c, {name: 'v', duration: 2}), A.speech(c, null, 1), CTX.played]);")
-    assert got == [1.5, 2, 0, [["w", 1.4], ["v", 1]]]
-
-
 def test_over_is_the_same_note_three_times():
     got = _run("var A = load(Doc(), true).WDCallAudio; A.tone(new Ctx(), 'over'); out([A.TONES.over, CTX.notes]);")
     assert got == [[[523, 0, 0.1], [523, 0.2, 0.1], [523, 0.4, 0.1]], [[523, 0.01, 0.11], [523, 0.21, 0.31], [523, 0.41, 0.51]]]
 
 
 # ── 앱이 쥔 통화(판 2) ──────────────────────────────────────────────────────
-# `held(설정, 걸 때의 것)` 은 폰 앱이 쥔 통화 하나를 걸어 듣는 중까지 데려간다. `b` 는 다리, `S` 는 난 소리(음의 이름, 말은 「.이름」), `EV` 는 앱에 한 말과 마이크 열고 닫기의 차례다
+# `held(설정, 걸 때의 것)` 은 폰 앱이 쥔 통화 하나를 걸어 듣는 중까지 데려간다. 소리 길은 늘 이어폰에 있다(`way: true`) — `way(거짓)` 이 어긋나게 한다. `b` 는 다리, `S` 는 난 소리(음의 이름, 말은 「.이름」), `EV` 는 앱에 한 말과 마이크 열고 닫기의 차례다
 
 _APP = """var BOX = {}; globalThis.localStorage = {getItem: function(k){ return k in BOX ? BOX[k] : null; }, setItem: function(k, v){ BOX[k] = String(v); }, removeItem: function(k){ delete BOX[k]; }};
-var b = null, S = [], EV = [], SET = {mic: 'ear', touch: 'mute', alive: true, ear: 'Buds'};
+var b = null, S = [], EV = [], SET = {mic: 'ear', touch: 'mute', alive: true, ear: 'Buds', way: true};
 NAV.userAgentData.mobile = true;
-NET.words = {mute: snd('.mute', 1), unmute: snd('.unmute', 1), cut: snd('.cut', 2), back: snd('.back', 1), card: snd('.card', 2)};
-function dress(w){ var A = w.WDCallAudio, tone = A.tone, speech = A.speech, mic = A.mic; A.tone = function(c, k){ if(c.state === 'running') S.push(k); tone(c, k); }; A.speech = function(c, f, at){ if(f) S.push(f.name); return speech(c, f, at); };
+NET.words = {cut: snd('.cut', 2), back: snd('.back', 1), card: snd('.card', 2)};
+HEAR = function(k){ S.push(k); };
+function way(ear){ b.tell({t: 'way', ear: ear}); }
+function dress(w){ var A = w.WDCallAudio, mic = A.mic; TON = A.TONES;
   A.mic = function(c, on, at){ return mic(c, on, at).then(function(m){ EV.push('open'); var close = m.close; m.close = function(){ EV.push('close'); close(); }; return m; }); }; return w; }
 function page(){ var w = Doc(); b = Bridge(w); var post = b.postMessage; b.postMessage = function(s){ post(s); var m = JSON.parse(s); if(m.t !== 'face') EV.push(m.t + (m.by || m.at || m.how ? ':' + (m.by || m.at || m.how) : '')); }; return dress(load(w)); }
 function up(o){ b.tell(Object.assign({t: 'up'}, SET, o || {})); }
@@ -1292,7 +1349,9 @@ def test_a_call_answered_while_hidden_goes_on():
 def test_minute_says_one_thing():
     run = "await held(%s); %s W.show('hidden'); await T.go(0); var once = S.splice(0); await stay(59000); var early = S.splice(0); await stay(67000); out([once, early, S]);"
     assert _app(run % ("", "")) == [["tick"], [], ["tick", "tick"]]
-    assert _app(run % ("", "W.wdCall.mute(true); S = [];")) == [[".mute"], [], [".mute", ".mute"]]
+    off = "NET.start = function(){ return {call: 'c1', mute_tone: 'off'}; }; " + run
+    assert _app(off % ("", "W.wdCall.mute(true); await T.go(2000); S = [];")) == [["mute"], [], ["mute", "mute"]], "음소거의 소리를 끈 사람에게는 1분마다 음 하나"
+    assert _app(run % ("", "W.wdCall.mute(true); await T.go(2000); S = [];")) == [["mute"], [], []], "음소거의 소리가 나는 동안 1분 알림은 쉰다"
     mine = "W.wdCall.mute(true); S = []; L({t: 'wait', k: 'ask', what: '', jobs: 1, tone: ''}); await T.go(0);"
     assert _app(run % ("", mine)) == [[".card"], [], [".card", ".card"]], "내 차례가 음소거를 이긴다"
     assert _app(run % ("{alive: false}", "")) == [["tick"], [], []]
@@ -1341,14 +1400,14 @@ def test_two_holds():
 
 def test_back_while_muted():
     got = _app("""await held(); W.wdCall.mute(true); await T.go(0); tell('hold', {by: 'phone'}); await T.go(0); S = []; MIC.mutes = []; ACTS = []; await stay(4000); tell('free', {by: 'phone'}); await T.go(0); out([st().muted, MIC.mutes, acts(), S]);""")
-    assert got == [True, [True], ["mute"], ["link", ".back", ".mute"]]
+    assert got == [True, [True], ["mute"], ["link", ".back"]]
     got = _app("""await held(); tell('hold', {by: 'phone'}); await T.go(0); W.wdCall.mute(true); await T.go(0); S = []; var mid = acts(); ACTS = []; tell('free', {by: 'phone'}); await T.go(0); out([mid, MIC.mutes, acts(), S]);""")
-    assert got == [[_PAUSED, _PAUSED], [True], ["mute"], ["link", ".back", ".mute"]], "멎은 동안 켠 음소거도 이어진 뒤에 그대로다"
+    assert got == [[_PAUSED, _PAUSED], [True], ["mute"], ["link", ".back"]], "멎은 동안 켠 음소거도 이어진 뒤에 그대로다"
 
 
 def test_an_answer_cut_by_a_hold_starts_from_the_cut_sentence():
     got = _app("""await held(); L({t: 'state', s: 'speak'}); answer(9, 0, 1); answer(9, 1, 3); await T.go(2000); tell('hold', {by: 'phone'}); answer(9, 2, 1, true); await stay(20000); var mid = [st().s, st().lines[0].upto]; CTX.played = []; tell('free', {by: 'phone'}); await T.go(0);
-      var t0 = T.now, soon = CTX.played.map(function(x){ return x[0]; }); await stay(9000); out([mid, soon, CTX.played.map(function(x){ return x[0]; }), ACTS.filter(function(a){ return a.name === 'heard'; }).map(function(a){ return a.i; })]);""")
+      var soon = CTX.played.filter(function(x){ return x[1] <= CTX.all[0].currentTime + .5; }).map(function(x){ return x[0]; }); await stay(9000); out([mid, soon, CTX.played.map(function(x){ return x[0]; }), ACTS.filter(function(a){ return a.name === 'heard'; }).map(function(a){ return a.i; })]);""")
     assert got == [["paused", None], [".back"], [".back", "a1", "a2"], [0, 1, 2]], "「다시 이어졌어요.」를 다 말한 뒤에 끊긴 문장부터"
 
 
@@ -1391,17 +1450,17 @@ def test_ending_during_a_hold():
 
 # ── 이어폰 터치 ──
 
-def test_tap_mutes_with_a_tone_and_a_word():
+def test_tap_mutes_with_a_tone_alone():
     got = _app("await held(); tell('tap', {open: false}); await T.go(0); var a = [st().muted, S.splice(0), acts(), MIC.mutes.slice()]; await T.go(2000); tell('tap', {open: false}); await T.go(0); out([a, st().muted, S, MIC.ats.length]);")
-    assert got == [[True, ["mute", ".mute"], ["mute"], [True]], False, ["unmute", ".unmute"], 1]
+    assert got == [[True, ["mute"], ["mute"], [True]], False, ["unmute"], 1]
 
 
 def test_tap_reopens_before_it_answers():
     got = _app("""await held(); L({t: 'state', s: 'speak'}); answer(9, 0, 1); answer(9, 1, 3, true); await T.go(2000); MIC.gate = []; CTX.played = []; tell('tap', {open: true}); await T.go(1600); var mid = [EV.slice(), S.slice(), st().muted, CTX.played.map(function(x){ return x[0]; })]; CTX.played = [];
       MIC.gate[0](); await T.go(0); var then = [EV, S.slice()]; await T.go(1500); out([mid, then, CTX.played.map(function(x){ return x[0]; }), CTX.all[0].gains.some(function(g){ return g.gain.log.some(function(x){ return x[1] === .2; }); })]);""")
     assert got[0] == [["close"], [], True, ["stop a1"]]
-    assert got[1] == [["close", "open", "mic:ear"], ["mute", ".mute"]]
-    assert got[2] == [".mute", "a1"] and got[3] is False, "대답은 낮추지 않고 멎었다가 끊긴 문장부터"
+    assert got[1] == [["close", "open", "mic:ear"], ["mute"]]
+    assert got[2] == ["a1"] and got[3] is False, "대답은 낮추지 않고 멎었다가 끊긴 문장부터"
 
 
 def test_the_second_half_of_a_touch_only_reopens():
@@ -1424,7 +1483,7 @@ def test_a_tap_while_the_call_is_opening_its_first_mic_is_dropped():
 
 
 def test_every_opening_is_told_before_anything_is_heard():
-    got = _app("""await held(); var tone = W.WDCallAudio.tone; W.WDCallAudio.tone = function(c, k){ EV.push('tone:' + k); tone(c, k); }; tell('tap', {open: true}); await T.go(0); tell('hold', {by: 'rec'}); await T.go(0); tell('free', {by: 'rec'}); await T.go(0);
+    got = _app("""await held(); HEAR = function(k){ if(k[0] !== '.') EV.push('tone:' + k); }; tell('tap', {open: true}); await T.go(0); tell('hold', {by: 'rec'}); await T.go(0); tell('free', {by: 'rec'}); await T.go(0);
       MIC.open--; MIC.on.lost(); await T.go(3000); W.wdCall.pick('phone'); await T.go(1000); out(EV);""")
     assert got == ["close", "open", "mic:ear", "tone:mute", "close", "tone:rest", "quiet:rec", "open", "mic:ear", "tone:link", "open", "mic:ear", "close", "open", "mic:phone", "pick", "tone:link"]
 
@@ -1434,7 +1493,7 @@ def test_tap_that_sends_or_stops():
     assert _app("await held(%s); L({t: 'voice', on: true}); await T.go(0); tell('tap', {open: false}); await T.go(0); out([st().s, acts(), S]);" % send) == ["think", ["send"], ["tick"]]
     got = _app("await held(%s); L({t: 'state', s: 'speak'}); answer(9, 0, 9, true); await T.go(1000); tell('tap', {open: false}); await T.go(0); out([acts(), S, st().lines[0].upto !== null]);" % send)
     assert got == [["stop"], [], True], "대답이 멎는 것이 답이다"
-    assert _app("await held(%s); tell('tap', {open: false}); await T.go(0); W.wdCall.mute(true); S = []; L({t: 'voice', on: true}); tell('tap', {open: false}); await T.go(0); out([S, acts()]);" % send) == [[".mute"], ["mute"]]
+    assert _app("await held(%s); tell('tap', {open: false}); await T.go(0); W.wdCall.mute(true); await T.go(2000); S = []; L({t: 'voice', on: true}); tell('tap', {open: false}); await T.go(0); out([S, acts()]);" % send) == [["mute"], ["mute"]]
     assert _app("await held(%s); tell('tap', {open: false}); await T.go(0); out([S, acts()]);" % send) == [["tick"], []]
     got = _app("await held(%s); L({t: 'voice', on: true}); await T.go(0); MIC.rest = new Uint8Array(4); tell('tap', {open: true}); await T.go(0); out([UPS.length, ACTS[0], EV, S]);" % send)
     assert got == [1, {"name": "send", "seq": 1}, ["close", "open", "mic:ear"], ["tick"]], "닫기 앞에 싸던 소리를 보낸다"
@@ -1446,7 +1505,7 @@ def test_tap_switched_off_only_reopens():
 
 def test_tap_while_held_is_nothing_and_while_relinking_it_works():
     assert _app("await held(); tell('hold', {by: 'rec'}); await T.go(0); S = []; tell('tap', {open: false}); tell('tap', {open: true}); await T.go(0); out([S, st().muted, MIC.open]);") == [[], False, 0]
-    assert _app("await held(); NET.dead = true; D().drop(); await T.go(3000); S = []; tell('tap', {open: false}); await T.go(0); out([st().s, st().muted, S]);") == ["relink", True, ["mute", ".mute"]]
+    assert _app("await held(); NET.dead = true; D().drop(); await T.go(3000); S = []; tell('tap', {open: false}); await T.go(0); out([st().s, st().muted, S]);") == ["relink", True, ["mute"]]
     assert _app("await held({touch: 'send'}); NET.dead = true; D().drop(); await T.go(3000); S = []; tell('tap', {open: false}); await T.go(0); out(S);") == ["rest", ".cut"]
 
 
@@ -1545,6 +1604,144 @@ def test_without_the_words_only_tones_are_heard():
     assert got == [["mute", "rest", "link"], "listen", True]
 
 
+# ── 소리 길 ── 마이크가 열려도 소리는 아직 폰으로 난다(갤럭시에서 0.5~0.74초). `way(참거짓)` 은 앱이 알린 듣는 장치가 이어폰인가다
+
+_TAPPED = "way(false); var quiet = await ears(500); tell('tap', {open: true}); "      # 앱은 0.5초 뒤에 터치인지 가른다
+
+
+def test_nothing_is_heard_while_the_phone_would_play_it_when_dialling():
+    got = _app("""W = page(); var ok = null; W.wdCall.start(20871, '#20871').then(function(v){ ok = v; }); await T.go(0); up({way: false}); await T.go(0); L({t: 'state', s: 'speak'}); answer(9, 0, 1, true); L({t: 'tone', k: 'slow'}); var a = await ears(900); var s = [ok, st().s, MIC.open];
+      tell('tap', {open: true}); await T.go(0); way(true); await T.go(40); out([a, s, MIC.ats.length, st().muted, sounding()]);""")
+    assert got == [[], [True, "speak", 1], 1, False, ["a0"]], "걸기는 기다리지 않고 말만 기다린다"
+
+
+def test_a_touch_is_answered_after_the_way_is_back_on_the_ear():
+    got = _app("await held(); " + _TAPPED + """quiet = quiet.concat(await ears(800)); var m = st().muted; way(true); var a = await ears(200); await T.go(3000); way(false); quiet = quiet.concat(await ears(500)); tell('tap', {open: true}); quiet = quiet.concat(await ears(800)); way(true);
+      out([quiet, m, a, await ears(200), st().muted]);""")
+    assert got == [[], True, [330], [587], False], "할 일은 그 자리에서, 답은 길이 선 뒤에"
+
+
+def test_the_waiting_tone_stops_with_the_way():
+    got = _app("""await held(); L({t: 'wait', k: 'work', what: '', jobs: 1, tone: 'song'}); await T.go(3000); var a = await ears(1000); way(false); await T.go(60); var v = await ears(1000); way(true); await T.go(1200); out([a.length > 0, v, (await ears(1000)).length > 0]);""")
+    assert got == [True, [], True]
+
+
+def test_a_touch_in_the_middle_of_an_answer_is_answered_first_and_the_sentence_starts_over():
+    got = _app("await held(); L({t: 'state', s: 'speak'}); answer(9, 0, 1); answer(9, 1, 4, true); await T.go(2000); " + _TAPPED + """quiet = quiet.concat(await ears(900)); var n = CTX.spans.length; way(true); await T.go(6000);
+      out([quiet, CTX.spans.slice(n).filter(function(x){ return x.end > x.at; }).map(function(x){ return [x.k, +(x.end - x.at).toFixed(2)]; }).slice(0, 2), st().muted]);""")
+    assert got == [[], [[330, 0.09], ["a1", 4]], True]
+
+
+@pytest.mark.parametrize("tap, want", [("", []), ("tell('tap', {open: false});", ["mute"])])
+def test_a_way_that_comes_back_waits_for_the_touch_the_app_is_still_judging(tap, want):
+    got = _app("await held(); answer(9, 0, 4, true); await T.go(1000); S = []; way(false); var a = await ears(200); way(true); a = a.concat(await ears(300)); %s a = a.concat(await ears(80)); await T.go(400); var n = CTX.spans.map(function(x){ return x.k; }); out([a, S, n.slice(-1), sounding()]);" % tap)
+    assert got == [[], want, ["a0"], ["a0"]]
+
+
+def test_a_button_pressed_while_the_way_is_off_is_answered_when_it_is_back():
+    got = _app("await held(); way(false); await T.go(100); W.wdCall.mute(true); var a = await ears(400); way(true); var m = st().muted; out([a, m, await ears(300)]);")
+    assert got == [[], True, [330]]
+
+
+def test_a_way_that_never_comes_back_is_given_up_after_three_seconds():
+    got = _app("await held(); answer(9, 0, 9, true); await T.go(1000); " + _TAPPED + "quiet = quiet.concat(await ears(2900)); await T.go(400); var a = [S.slice(), sounding()]; await T.go(300); a.push(sounding()); way(true); await T.go(100); way(false); await T.go(100); out([quiet, a, await ears(400)]);")
+    assert got == [[], [["mute"], ["a0"], ["a0"]], []], "안 돌아오는 동안은 더 안 막고, 한 번 돌아오면 다음에 어긋날 때 다시 막는다"
+    got = _app("await held(); answer(9, 0, 9, true); await T.go(1000); way(false); var a = await ears(2900); await T.go(200); var v = sounding(); tell('tap', {open: true}); a = a.concat(await ears(2900)); out([a, v]);")
+    assert got == [[], ["a0"]], "터치가 아니어도 3초이고, 다시 연 마이크는 처음부터 센다"
+
+
+def test_an_app_that_does_not_know_the_way_is_given_most_of_a_second():
+    got = _app("await held({way: undefined}); answer(9, 0, 2, true); var a = await ears(880); await T.go(60); var v = sounding(); await T.go(3000); S = []; tell('tap', {open: true}); a = a.concat(await ears(880)); await T.go(60); out([a, v, S]);")
+    assert got == [[], ["a0"], ["mute"]]
+    got = _app("await held({way: undefined, mic: 'phone'}); tell('tap', {open: true}); await T.go(40); var a = S.slice(); await T.go(500); await held({way: undefined, ear: ''}); answer(9, 0, 2, true); await T.go(40); out([a, sounding()]);")
+    assert got == [["mute"], ["a0"]], "폰의 마이크와 스피커에는 기다릴 길이 없다"
+
+
+def test_the_phone_mic_does_not_wait_for_the_ear():
+    got = _app("await held({mic: 'phone', way: false}); answer(9, 0, 5, true); await T.go(40); var a = sounding(); W.wdCall.pick('ear'); await T.go(400); var v = [st().mic, await ears(500)]; way(true); await T.go(20); out([a, v, S]);")
+    assert got == [["a0"], ["ear", []], ["link"]]
+
+
+def test_an_answer_the_mic_did_not_stop_is_stopped_by_the_way():
+    got = _app("await held(); answer(9, 0, 9, true); await T.go(1000); MIC.open--; MIC.gate = []; MIC.on.lost(); await T.go(100); var a = sounding(); way(false); var v = await ears(500); MIC.gate[0](); v = v.concat(await ears(500)); way(true); await T.go(40); out([a, v, sounding(), S]);")
+    assert got == [["a0"], [], ["a0"], []]
+
+
+def test_a_hold_an_end_or_another_opening_drops_the_wait_for_the_way():
+    wait = "await held(); answer(9, 0, 9, true); await T.go(1000); " + _TAPPED + "await T.go(1000); "
+    got = _app(wait + "tell('hold', {by: 'phone'}); var a = await ears(8000); way(true); a = a.concat(await ears(1000)); S = []; tell('free', {by: 'phone'}); await T.go(40); var v = S.slice(); await T.go(3000); out([a, v, sounding(), st().muted]);")
+    assert got == [[], ["link", ".back"], ["a0"], True]
+    got = _app(wait + "W.wdCall.end(); var a = await ears(5000), n = T.list.length; way(true); await T.go(100); await held(); way(false); var v = await ears(2000); out([a, n, st().on, v, S]);")
+    assert got == [[], 0, True, [], []]
+    got = _app(wait + "MIC.open--; MIC.on.lost(); var a = await ears(2900); await T.go(400); out([a, sounding()]);")
+    assert got == [[], ["a0"]], "다시 연 마이크부터 3초다"
+
+
+def test_dropping_the_earphone_lets_nothing_out_of_the_phone():
+    got = _app("await held(); answer(9, 0, 9, true); await T.go(1000); way(false); await T.go(50); tell('hold', {by: 'ear'}); tell('set', Object.assign({}, SET, {ear: '', way: false})); var a = await ears(9000); W.wdCall.pick('speaker'); await T.go(3000); out([a, S, sounding(), st().s]);")
+    assert got == [[], ["link", ".back"], ["a0"], "speak"]
+
+
+def test_ending_an_idea_call_while_the_way_is_off_does_not_hold_what_is_said_after():
+    got = _app("""NET.start = function(){ return {call: 'c1', idea: true}; }; W = page(); W.wdCall.start(0, '아이디어 통화', false, {idea: true}); await T.go(0); up(); await T.go(0); L({t: 'state', s: 'quiet'}); way(false); W.wdCall.end(); await T.go(0); L({t: 'park', left_ms: 10000, how: 'tidy'}); answer(9, 0, 1, true); await T.go(40); out(sounding());""")
+    assert got == ["a0"], "마이크가 닫혔다 — 소리는 통화 길로 안 간다"
+
+
+def test_a_reload_keeps_the_answer_until_the_app_answers_whatever_the_way_says():
+    got = _app(_AGAIN % ("", "") + "answer(9, 0, 9, true); way(false); var a = await ears(4000); way(true); a = a.concat(await ears(2000)); up(); await T.go(40); out([a, sounding()]);")
+    assert got == [[], ["a0"]]
+
+
+# ── 한 번에 한 목소리 ──
+
+def test_words_and_answers_do_not_meet_when_the_audio_clock_stands_still():
+    got = _app("""await held(); answer(9, 0, 3, true); await T.go(500); tell('hold', {by: 'phone'}); await T.go(4000); CTX.stall(.7); tell('free', {by: 'phone'}); await T.go(8000); out([S, clash(), CTX.spans.filter(function(x){ return typeof x.k === 'string'; }).map(function(x){ return x.k; })]);""")
+    assert got == [["rest", "link", ".back"], [], ["a0", ".back", "a0"]]
+
+
+def test_an_answer_that_comes_during_the_words_waits_for_them():
+    got = _app("await held(); L({t: 'wait', k: 'ask', what: '', jobs: 1, tone: ''}); await T.go(0); W.show('hidden'); await T.go(500); answer(9, 0, 1, true); await T.go(6000); out([clash(), CTX.played]);")
+    assert got == [[], [[".card", 0.02], ["a0", 2.02]]]
+
+
+def test_the_cut_is_told_between_two_sentences():
+    got = _app("await held(); answer(9, 0, 4); answer(9, 1, 2, true); await T.go(500); NET.dead = true; D().drop(); await T.go(12000); out([clash(), CTX.spans.filter(function(x){ return typeof x.k === 'string' && x.end > x.at; }).map(function(x){ return x.k; })]);")
+    assert got == [[], ["a0", ".cut", "a1"]]
+
+
+# ── 음소거의 소리 ── 켤 때의 음(330Hz)을 길고 작게 되풀이한다. `low()` 는 그 음이 걸린 때들이다
+
+_LOW = "function low(from){ return CTX.spans.filter(function(x){ return x.k === 330 && x.end - x.at > .3 && x.at >= (from - 1e12) / 1000; }).map(function(x){ return Math.round(x.at - (from - 1e12) / 1000); }); } "
+
+
+@pytest.mark.parametrize("tone, want", [("undefined", [4, 12, 20, 28]), ("'8'", [4, 12, 20, 28]), ("'30'", [4, 34]), ("'off'", [])])
+def test_a_muted_call_keeps_saying_so(tone, want):
+    got = _app(_LOW + "NET.start = function(){ return {call: 'c1', mute_tone: %s}; }; await held(); var t = T.now; W.wdCall.mute(true); await stay(%d); out([S, low(t)]);" % (tone, 35000 if want == [4, 34] else 32000))
+    assert got == [["mute"], want]
+
+
+@pytest.mark.parametrize("stop, go", [("W.wdCall.mute(false);", "W.wdCall.mute(true);"), ("tell('hold', {by: 'phone'});", "tell('free', {by: 'phone'});"), ("answer(9, 0, 9, true);", "await T.go(9000);"), ("L({t: 'state', s: 'speak'});", "L({t: 'state', s: 'listen'});"),
+                                      ("way(false);", "way(true);"), ("NET.dead = true; D().drop();", "NET.dead = false; W.fire('online'); await T.go(0); D().line({t: 'tick'});")])
+def test_the_muted_sound_stops_for_everything_else_and_comes_back_four_seconds_later(stop, go):
+    got = _app(_LOW + "await held(); W.wdCall.mute(true); await T.go(4200); var was = sounding(); %s await T.go(0); await T.go(60); var a = sounding().indexOf(330), t = T.now; %s await T.go(0); await T.go(3900); var b = low(t + 60); await T.go(7000); out([was, a, b, low(t).length > 0]);" % (stop, go))
+    assert got == [[330], -1, [], True]
+
+
+def test_the_muted_sound_ends_with_the_call_and_only_an_app_call_has_it():
+    assert _app(_LOW + "await held(); W.wdCall.mute(true); await T.go(4200); W.wdCall.end(); await T.go(0); var t = T.now + 60; await T.go(60); var a = sounding().indexOf(330); await T.go(30000); out([a, low(t), T.list.length]);") == [-1, [], 0]
+    assert _run(_LOW + "NET.start = function(){ return {call: 'c1', mute_tone: '8'}; }; var w = await up(), t = T.now; w.wdCall.mute(true); await T.go(20000); out([low(t), CTX.notes.length]);") == [[], 1]
+
+
+def test_a_reload_keeps_the_muted_sound_i_chose():
+    got = _app(_LOW + "NET.start = function(){ return {call: 'c1', mute_tone: '30'}; }; " + _AGAIN % ("", "W.wdCall.mute(true);") + "up(); await T.go(0); D().line({t: 'tick'}); var t = T.now; await stay(36000); out(low(t));")
+    assert got == [4, 34]
+
+
+def test_two_quick_presses_are_both_heard():
+    """말이 없어져 음이 하나뿐인 답이다 — 2초 안에 다시 켠 음소거도 난다."""
+    assert _app("await held(); for(var i = 0; i < 3; i++){ tell('tap', {open: false}); await T.go(700); } out([S, st().muted]);") == [["mute", "unmute", "mute"], True]
+
+
 # ── 망과 끝 ──
 
 def test_relink_gives_up_at_two_minutes_only_when_held():
@@ -1568,7 +1765,7 @@ def test_a_flapping_line_is_told_once(line):
 
 def test_a_line_back_for_less_than_three_seconds_is_not_back():
     got = _app("await held(); NET.dead = true; D().drop(); await T.go(10000); NET.dead = false; await T.go(4000); D().line({t: 'tick'}); var at = T.now; await T.go(0); S = []; W.wdCall.mute(true); await T.go(0); var mid = S.splice(0); await T.go(3000); out([mid, S]);")
-    assert got == [["mute"], ["link", ".back", ".mute"]]
+    assert got == [["mute"], ["link", ".back"]]
 
 
 @pytest.mark.parametrize("sec", [1, 9])
@@ -1797,11 +1994,10 @@ def test_what_is_said_after_a_hold_ends_in_the_ten_seconds_is_heard():
 
 
 def test_a_hold_in_the_ending_stops_the_clock_that_would_let_the_queue_go():
-    """터치에 답하느라 세운 줄을 풀 시계가, 끝내는 중에 온 멎음 뒤에 줄을 풀지 않는다.
-    되돌아감을 막는 몫만 한다. 끝내기가 이미 그 시계를 지워, `hold` 의 지우는 줄을 빼도 통과한다."""
+    """끝내는 중에 온 멎음은 줄을 세워 둔다. 길을 기다리던 시계가 남아 줄을 풀지 않는다."""
     got = _app("""NET.start = function(o){ return {call: 'c1', idea: true}; }; W = page(); W.wdCall.start(0, '아이디어 통화', false, {idea: true}); await T.go(0); up(); await T.go(0); L({t: 'state', s: 'quiet'}); tell('tap', {open: true}); await T.go(0);
       W.wdCall.end(); tell('hold', {by: 'phone'}); L({t: 'park', left_ms: 10000, how: 'tidy'}); answer(9, 0, 1, true); await T.go(4000); var mid = CTX.played.length; tell('free', {by: 'phone'}); await T.go(100); out([mid, CTX.played.map(function(x){ return x[0]; })]);""")
-    assert got == [1, [".mute", "a0"]], "터치의 답까지만 나고, 대답은 풀린 뒤에 난다"
+    assert got == [0, ["a0"]], "대답은 풀린 뒤에 난다"
 
 
 def test_a_pressed_notification_is_handed_to_the_bar():

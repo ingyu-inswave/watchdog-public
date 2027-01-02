@@ -49,7 +49,7 @@ WHY_NOSEED = "남긴 글에 이어 거는 기능이 없어요"
 WHY_UNREAD = "이어 갈 글을 못 읽었어요"
 WHY_NOWORDS = "통화 소리를 못 만들었어요"
 # 앱이 쥔 통화가 미리 받아 두는 마디 — 망이 끊기거나 화면이 꺼진 동안은 관제소에 못 청한다
-WORDS = {"mute": "음소거.", "unmute": "듣고 있어요.", "cut": "잠깐 끊겼어요. 기다려 주세요.", "back": "다시 이어졌어요.", "card": call_wait.TAP}
+WORDS = {"cut": "잠깐 끊겼어요. 기다려 주세요.", "back": "다시 이어졌어요.", "card": call_wait.TAP}
 TIDIES = ("user", "idle", "long", "moved")      # 저절로 정리하는 끝(`moved` 는 「끝내고 새로 걸기」를 누른 것이다). 나머지는 사람이 모르는 새 끝난 것이라 남기기만 한다
 VACATE = 3.0            # 끝난 통화는 청한 소리를 `call_room.LAST` 까지 기다리느라 자리를 쥔다. 새로 거는 쪽이 그것을 이만큼 기다린다
 DUMB = 30.0             # 통화 중에 낼 말을 못 만든 엔진은 이만큼 다시 안 두드린다
@@ -518,9 +518,10 @@ class Calls:
                 seed = _seed(ref)
                 if "why" in seed:
                     return {"error": "seed", "why": seed["why"]}
+            mute = {"mute_tone": settings["call.mute_tone"]}     # 음소거하고 있는 동안의 소리는 화면이 낸다
             got = self._seat(same, take, device, idea, ref, app)
             if got is not None:
-                return got
+                return {**got, **mute} if "call" in got else got
             if ref and seed is None:    # 옮겨 받으려던 통화가 그새 끝났다
                 seed = _seed(ref)
                 if "why" in seed:
@@ -532,7 +533,7 @@ class Calls:
             with self._lock:
                 if not room.ended:      # 짓자마자 끝났으면 `_ended` 가 먼저 왔다
                     self._room = room
-            return self._got(room.cid, idea, seed)
+            return {**self._got(room.cid, idea, seed), **mute}
 
     def _issue(self, iid, who, device, settings, exact, mic, title, app):
         world = self._world(live=_Watch._registry)       # 방이 서면 방의 갈래가 닫는다(`_Watch.shut`)

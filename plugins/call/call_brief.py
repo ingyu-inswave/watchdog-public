@@ -214,6 +214,15 @@ def _world(world, at, rows):
     return out
 
 
+def _elsewhere(conn, ids):
+    """다른 이슈에서 기다리는 결정 한 줄, 없으면 빈 목록."""
+    total, shown, more = call_world.waiting_elsewhere(conn, ids)
+    if not total:
+        return []
+    names = " / ".join(f"#{i} {_safe(title, 40)}" + (f"({n}건)" if n > 1 else "") for i, title, n in shown)
+    return [f"다른 이슈에서 이 사람의 답을 기다리는 결정(화면에서만 답한다): {total}건 — {names}" + (f" / 외 이슈 {more}곳" if more else "")]
+
+
 def sheet(conn, iid, *, lines, agents, registry, name="", missed=0, pending=(), wait="", world=None, now=None):
     """상태 한 장(`LIMIT` 자까지). `registry` 는 `sessguard.shown_rows()` 의 행, 못 읽었으면 None(세션 상태는 「알 수 없음」).
     `agents` 는 제공자 쪽과 인자를 맞춘 것이다 — 살아 있나의 정본은 등록부라 읽지 않는다. `missed` 는 소리는 났는데 글이 안 된 말의 수, `pending` 은
@@ -228,6 +237,7 @@ def sheet(conn, iid, *, lines, agents, registry, name="", missed=0, pending=(), 
     answer = _clean(answer, ANSWER_MAX)
     open_ = tracker.unanswered_decisions(conn, iid)
     cards = "없음" if not open_ else f"{len(open_)}건 — " + " // ".join(_card(d) for d in open_[:3])
+    others = _elsewhere(conn, ids)
     merges = [m for i in ids for m in tracker.merge_reqs_for(conn, i)]
     merge = "없음" if not merges else f"{len(merges)}건, 최근 것부터 " + ", ".join(
         f"{m['repo']} {_MERGE.get(m['state'], m['state'])}" for m in sorted(merges, key=lambda m: -m["id"])[:3])
@@ -249,7 +259,8 @@ def sheet(conn, iid, *, lines, agents, registry, name="", missed=0, pending=(), 
         kept = decided[:cut["decided"]]
         return "\n".join([*head,
                           f"네가 마지막에 한 말(작업 결과): {_plain(answer, cut['answer']) or '없음'}",
-                          f"답을 기다리는 결정 카드(화면에서만 답한다): {cards}",
+                          f"이 이슈에서 답을 기다리는 결정 카드(화면에서만 답한다): {cards}",
+                          *others,
                           *([f"최근에 이 사람이 정한 것: {' // '.join(kept) or '없음'}"] if kept or not decided else []),
                           f"머지 요청: {merge}",
                           *_world(world, at, cut["rows"]),

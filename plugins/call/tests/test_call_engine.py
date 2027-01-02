@@ -656,18 +656,18 @@ def _heads(mouth, line):
     return [mouth.made.get(timeout=5) for _ in call_engine.HEADS]
 
 
-def test_heads_are_made_once_while_idle_and_the_hum_is_sent():
+def test_heads_are_made_once_while_idle():
     mouth, line = _Mouth(), _Line()
     mouth.start()
     _mouth_open(mouth, line)
     assert [x[0] for x in _heads(mouth, line)] == list(call_engine.HEADS)
-    assert _sent(line, "hum") == ({"t": "hum", "call": 1}, "음,/M3".encode())
+    assert "음," not in call_engine.HEADS and _sent(line, "sound")[1] == "듣고 있어요./M3".encode()
     _mouth_say(mouth, line, "네,")
     assert _sent(line, "sound")[1] == "네,/M3".encode() and mouth.made.empty()       # 만들어 둔 것을 쓴다
     _mouth_say(mouth, line, "네, 새 말이에요.", 1)
     assert mouth.made.get(timeout=5)[0] == "네, 새 말이에요." and mouth.made.empty()
     _mouth_open(mouth, line, call=2)                                                         # 다음 통화는 바로 받는다
-    assert _sent(line, "hum")[0]["call"] == 2 and mouth.made.empty()
+    assert _sent(line, "up") and mouth.made.empty()
 
 
 def test_another_voice_makes_the_heads_again_and_a_bad_one_is_not_retried():
@@ -740,13 +740,13 @@ def test_no_head_is_made_while_the_person_speaks_or_waits():
     _mouth_open(mouth, line)
     with pytest.raises(queue.Empty):                            # 첫마디 앞
         mouth.made.get(timeout=0.3)
-    mouth.sound, real = (lambda text, *a: setattr(line, "asked", text == call_engine.HUM) or real(text, *a)), mouth.sound      # 「음,」을 만드는 사이 말을 시작했다
+    mouth.sound, real = (lambda text, *a: setattr(line, "asked", text == call_engine.HEADS[0]) or real(text, *a)), mouth.sound      # 첫머리를 만드는 사이 말을 시작했다
     _mouth_say(mouth, line, "듣고 있어요.")
-    assert [mouth.made.get(timeout=5)[0] for _ in range(2)] == ["듣고 있어요.", call_engine.HUM]
+    assert [mouth.made.get(timeout=5)[0] for _ in range(2)] == ["듣고 있어요.", call_engine.HEADS[0]]
     with pytest.raises(queue.Empty):
         mouth.made.get(timeout=0.3)
     _mouth_say(mouth, line, "통과했어요.")
-    assert [mouth.made.get(timeout=5)[0] for _ in range(2)] == ["통과했어요.", "네,"]
+    assert [mouth.made.get(timeout=5)[0] for _ in range(2)] == ["통과했어요.", call_engine.HEADS[1]]
 
 
 def test_what_is_asked_goes_before_the_next_head():

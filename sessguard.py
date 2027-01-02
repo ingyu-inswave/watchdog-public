@@ -1175,27 +1175,25 @@ LAUNCH_LOCK = "launch.lock"  # `run/` 아래 — 이슈 번호가 자리(바이�
 
 
 def launch_mark(conn, iid):
-    """`launch_alone` 이 그 뒤에 선 띄우기와 이어 띄우기를 셀 자리 — 가장 새 일의 번호. 다른 PC 가 없으면 SQL 없이 None."""
-    try:
-        if not has_far():
-            return None
-    except RegistryError:       # `launch_alone` 이 다시 묻고 거절한다
-        return None
+    """`launch_alone` 이 그 뒤에 선 띄우기와 이어 띄우기를 셀 자리 — 가장 새 일의 번호. 가드를 묻기 앞에서 잰다."""
     return conn.execute("SELECT COALESCE(MAX(id),0) FROM work").fetchone()[0]
 
 
-def launch_alone(conn, iid, run, *, again=None, always=False, mark=None):
+def launch_alone(conn, iid, run, *, again=None, always=False, mark=None, skip=()):
     """한 이슈의 띄우기 `run()` 을 한 번에 하나만 한다 → (물러설 까닭, `run` 의 답). 가드를 함께 지난 둘은 서로의 일 기록이 서기 전이라 가드로는 안 갈린다: 잠금을 쥔 채 다시
-    묻고(`again` 이 `check_start` 의 답을 주거나, `mark` 뒤에 선 띄우기가 있나) 바로 띄운다. 쥔 프로세스가 죽으면 풀린다. 다른 PC 가 없으면 `run()` 뿐이고, `always` 면
-    그 앞에 `again` 을 묻는다."""
+    묻고(`again` 이 `check_start` 의 답을 주거나, `mark` 뒤에 선 띄우기가 있나) 바로 띄운다. 쥔 프로세스가 죽으면 풀린다. `skip` 은 안 세는 세션(부른 세션)이다.
+
+    다른 PC 가 없으면 `check_start` 가 띄우는 중인 것을 안 센다(목록 화면도 부르는 함수라 SQL 을 안 늘린다). 그래서 `mark` 쪽을 늘 묻고, `always` 면 이어 `again` 도
+    묻는다(이슈 #20910). 차례가 이래야 진 쪽의 까닭이 먼저 뜬 쪽의 산 세션이나 인계 잠금이 아니라 늘 「기다린다」(`waits`)이고, 실패로 안 세진다."""
     def woken():
         """`mark` 뒤에 이 이슈의 세션을 이어 띄웠나 — 벌써 산 목록에 보여 `_sent` 가 안 세는 것이다."""
         got = {r[0] for r in conn.execute("SELECT substr(json_extract(payload,'$.session_id'),1,8) FROM work WHERE id>? AND kind='resume'"
                                           " AND state NOT IN ('refused','failed') AND json_valid(payload)", (mark,))}
+        got -= set(skip)
         return bool(got) and any(s["bg_id"] in got or (s.get("claude_sid") or "")[:8] in got for s in _bound(conn, iid))
 
     def newer():
-        why = _sent(conn, iid, registry_rows(), None, (), False).why
+        why = _sent(conn, iid, registry_rows(), None, set(skip), False).why
         if not why and (conn.execute("SELECT 1 FROM work WHERE issue_id=? AND kind IN ('launch','session') AND id>? AND state NOT IN ('refused','failed') LIMIT 1",
                                      (int(iid), mark or 0)).fetchone() or mark is not None and woken()):
             why = f"그새 같은 이슈를 띄웠다 — 형편을 다시 볼 때까지{WAIT_TAIL}"
@@ -1204,11 +1202,13 @@ def launch_alone(conn, iid, run, *, again=None, always=False, mark=None):
     fd = None
     try:
         try:
-            if far := has_far():
-                fd = _launch_lock(iid)
-                if fd is None:
-                    return f"같은 이슈를 먼저 띄우는 일이 있다 —{WAIT_TAIL}", None
-            v = (again or newer)() if far or always else Verdict(True)
+            far = has_far()
+            fd = _launch_lock(iid)
+            if fd is None:
+                return f"같은 이슈를 먼저 띄우는 일이 있다 —{WAIT_TAIL}", None
+            v = again() if far and again else newer()
+            if v.ok and always and not far:
+                v = again()
         except (RegistryError, sqlite3.Error, OSError) as e:        # 아직 안 띄웠다
             return f"같은 이슈를 띄우는 일이 있는지 못 읽어({e}){WAIT_TAIL}", None
         return ("", run()) if v.ok else (v.reason, None)
@@ -1217,34 +1217,47 @@ def launch_alone(conn, iid, run, *, again=None, always=False, mark=None):
             os.close(fd)
 
 
+def outrun(why):
+    """`launch_alone`·`wake_alone` 의 까닭 `why` 가 같은 이슈의 다른 띄우기에 진 것뿐인가 — 다른 PC 가 없는데 기다리면 풀리는 까닭이다. 다른 PC 가 있으면(못 읽어도) 끊긴
+    PC 일 수 있어 거짓이다."""
+    try:
+        return waits(why) and not has_far()
+    except RegistryError:
+        return False
+
+
 RUNS_WHY = "그 세션은 이미 돌고 있다"
 
 
 def wake_alone(sid, run, *, once=False):
     """세션 `sid` 의 이어 띄우기 `run()` 을, 그 세션이 묶인 이슈마다의 띄우기 잠금(`launch_alone` 의 것)을 쥔 채 가드(`coord.check_wake`)를 다시 묻고 한다 → (물러설 까닭,
     `run` 의 답). 까닭이 `waits` 면 글을 든 채 다시 부르면 된다. 잠금은 번호 차례로 쥐고 하나라도 남이 쥐었으면 다 놓고 물러나 서로 안 기다린다. `once` 면 그 세션이 이 PC 에서 이미
-    돌 때 `RUNS_WHY` 다. 조정 이슈는 제 칸과 제 잠금이 있어 안 쥔다. 다른 PC 가 없거나 이슈가 없는 세션이면 `run()` 뿐이다."""
+    돌 때 `RUNS_WHY` 다. 조정 이슈는 제 칸과 제 잠금이 있어 안 쥔다. 이슈가 없는 세션이면 `run()` 뿐이다. 다른 PC 가 없으면 가드가 띄우는 중인 것을 안 세어 여기서 센다
+    (`launch_alone` 과 같다, 이슈 #20910)."""
     bg, fds = sid[:8], []
     try:
         try:
-            if has_far():
-                import coord    # 함수 안 — coord 가 이 모듈을 싣는다
-                with contextlib.closing(tracker.connect()) as conn:
-                    for iid in sorted({r["issue_id"] for r in tracker.issues_of_session(conn, bg) if r["origin"] in BOUND_ORIGINS}):
-                        if coord.is_coord(tracker.get(conn, iid)):
-                            continue
-                        fd = _launch_lock(iid)
-                        if fd is None:
-                            return f"#{iid} 의 세션을 먼저 띄우는 일이 있다 —{WAIT_TAIL}", None
-                        fds.append(fd)
-                    if fds and (why := coord.check_wake(conn, bg, resume=True)):
+            import coord        # 함수 안 — coord 가 이 모듈을 싣는다
+            with contextlib.closing(tracker.connect()) as conn:
+                mine = [iid for iid in sorted({r["issue_id"] for r in tracker.issues_of_session(conn, bg) if r["origin"] in BOUND_ORIGINS})
+                        if not coord.is_coord(tracker.get(conn, iid))]
+                for iid in mine:
+                    fd = _launch_lock(iid)
+                    if fd is None:
+                        return f"#{iid} 의 세션을 먼저 띄우는 일이 있다 —{WAIT_TAIL}", None
+                    fds.append(fd)
+                if fds and (why := coord.check_wake(conn, bg, resume=True)):
+                    return why, None
+                if fds and not has_far():
+                    rows = registry_rows()
+                    if why := next((w for iid in mine if (w := _sent(conn, iid, rows, None, {bg}, True).why)), ""):
                         return why, None
-                    if fds and once:
-                        rows = registry_rows()
-                        if any(r["sid"] == sid and not r.get("pc") for r in rows):
-                            return RUNS_WHY, None
-                        if why := _hub_hold(conn, 0, (), (), lambda: {bg}):     # 다른 프로세스가 방금 깨워 아직 안 보인다
-                            return why, None
+                if fds and once:
+                    rows = registry_rows()
+                    if any(r["sid"] == sid and not r.get("pc") for r in rows):
+                        return RUNS_WHY, None
+                    if why := _hub_hold(conn, 0, (), (), lambda: {bg}):     # 다른 프로세스가 방금 깨워 아직 안 보인다
+                        return why, None
         except (RegistryError, sqlite3.Error, OSError) as e:        # 아직 안 띄웠다
             return f"같은 이슈를 띄우는 일이 있는지 못 읽어({e}){WAIT_TAIL}", None
         return "", run()

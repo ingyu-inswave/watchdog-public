@@ -239,11 +239,10 @@ def test_a_session_without_an_issue_takes_no_lock(lab):
     assert wake()[0] is True
 
 
-def test_without_another_pc_waking_is_as_before(conn, monkeypatch):  # noqa: F811
+def test_without_another_pc_a_session_without_an_issue_asks_nothing(conn, monkeypatch):  # noqa: F811
     monkeypatch.setattr(sessguard, "has_far", lambda: False)
     for name in ("_launch_lock", "registry_rows", "hub_launches"):
         monkeypatch.setattr(sessguard, name, lambda *a, **k: pytest.fail("물었다"))
-    monkeypatch.setattr(tracker, "connect", lambda *a, **k: pytest.fail("DB 를 열었다"))
     assert sessguard.wake_alone(A, lambda: "떴다", once=True) == ("", "떴다")
 
 

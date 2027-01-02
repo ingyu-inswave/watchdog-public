@@ -74,7 +74,7 @@ def test_sheet_has_title_decisions_merge_and_lines(conn, tmp_path):
 def test_sheet_says_nothing_is_there(conn):
     iid = new_issue(conn, "빈 이슈")
     out = _sheet(conn, iid)
-    assert "답을 기다리는 결정 카드(화면에서만 답한다): 없음" in out and "머지 요청: 없음" in out
+    assert "이 이슈에서 답을 기다리는 결정 카드(화면에서만 답한다): 없음" in out and "머지 요청: 없음" in out
 
 
 def test_sheet_marks_cut_answer_and_hand(conn):
@@ -255,9 +255,9 @@ def test_sheet_gives_the_card_choices_and_the_recommended_one(conn):
     tracker.add_decision(conn, iid, title="날짜 고르기", body="b", options=["오늘", "내일", "모레"], default_opt=3)
     tracker.add_decision(conn, iid, title="모르는 쪽", body="b", options=["예", "아니오"])
     tracker.add_decision(conn, iid, title="넷째 카드", body="b", options=["예"])
-    got = _line(_sheet(conn, iid), "답을 기다리는 결정 카드(화면에서만 답한다): ")
+    got = _line(_sheet(conn, iid), "이 이슈에서 답을 기다리는 결정 카드(화면에서만 답한다): ")
     first, second, third = got.split(" // ")
-    assert first.startswith("답을 기다리는 결정 카드(화면에서만 답한다): 4건 — 시안 고르기 — 보기: 1) 가 안 2) 나 안 ")
+    assert first.startswith("이 이슈에서 답을 기다리는 결정 카드(화면에서만 답한다): 4건 — 시안 고르기 — 보기: 1) 가 안 2) 나 안 ")
     assert first.endswith(" 권하는 쪽: 2") and "(권장)" not in first and "…" in first
     assert second.startswith("날짜 고르기 — 보기: 1) 오늘 2) 내일 3) 모레") and second.endswith(" 권하는 쪽: 3")
     assert third.startswith("모르는 쪽 — 보기: 1) 예 2) 아니오") and "권하는 쪽" not in third and "넷째 카드" not in got
@@ -267,6 +267,37 @@ def _answered(conn, iid, title, answer, at, by="user"):
     did = tracker.add_decision(conn, iid, title=title, body="b", options=["가"])
     tracker.answer_decision(conn, did, answer=answer, by=by, at=at)
     conn.commit()
+
+
+OTHERS = "다른 이슈에서 이 사람의 답을 기다리는 결정"
+
+
+def _asked(conn, iid, title="물음"):
+    return tracker.add_decision(conn, iid, title=title, body="b", options=["예", "아니오"])
+
+
+def test_sheet_tells_the_decisions_waiting_in_other_issues(conn):
+    iid = new_issue(conn, "이 일")
+    _asked(conn, iid)
+    assert OTHERS not in _sheet(conn, iid)                      # 이 이슈의 것뿐이면 줄이 없다
+    first = new_issue(conn, "다른 일 하나")
+    _asked(conn, first)
+    _asked(conn, first)
+    second = new_issue(conn, "다른 일 둘 " + "길" * 100)
+    _asked(conn, second)
+    got = _line(_sheet(conn, iid), OTHERS)
+    assert got.startswith(OTHERS + "(화면에서만 답한다): 3건 — ")
+    assert f"#{first} 다른 일 하나(2건)" in got and f"#{second} 다른 일 둘" in got and "…" in got and "외 " not in got
+
+
+def test_sheet_caps_the_other_issues_and_skips_the_put_off(conn):
+    iid = new_issue(conn, "이 일")
+    others = [new_issue(conn, f"다른 일 {k}") for k in range(8)]
+    dids = [_asked(conn, o) for o in others]
+    tracker.defer_decision(conn, dids[0], True)                 # 밀어 둔 것은 안 센다
+    conn.commit()
+    got = _line(_sheet(conn, iid), OTHERS)
+    assert "7건 — " in got and got.count(" / ") == 5 and got.endswith("외 이슈 2곳") and f"#{others[0]} " not in got
 
 
 def test_sheet_lists_the_last_eight_things_the_person_decided(conn):

@@ -284,7 +284,7 @@ def test_a_call_from_a_text_carries_it_everywhere(conn, rig, door, finder, monke
     seedable(door)
     door.search = lambda words: [{"title": "이것", "href": "/thoughts#r1", "text": ""}, {"title": "통화", "href": "/thoughts/call/r1", "text": ""}, {"title": "딴것", "href": "/thoughts#r12", "text": ""}]
     got = rig.dial(seed="r1")
-    assert got == {"call": rig.calls._room.cid, "idea": True, "seed": SEEDED} and rig.calls.now()["seed"] == SEEDED
+    assert got == {"call": rig.calls._room.cid, "idea": True, "seed": SEEDED, "mute_tone": "8"} and rig.calls.now()["seed"] == SEEDED
     assert [r["title"] for r in finder.made[0].ideas("말")] == ["딴것"]           # 이어 가는 그 글은 찾은 것이 아니다
     assert rig.rows()[0]["seed"] == "r1"
     monkeypatch.setattr(Brain, "ask", lambda self, _s, _q, _o, done, _l=None: done(1, "[듣기]\n[찾기] 막힌 이슈", "", None) or 1)
@@ -353,7 +353,7 @@ def test_an_idea_call_starts_without_an_issue(conn, rig, monkeypatch):          
     put(conn, "idea.talk", "less")
     put(conn, "idea.find", "off")
     got = rig.dial()
-    assert got == {"call": rig.calls._room.cid, "idea": True}
+    assert got == {"call": rig.calls._room.cid, "idea": True, "mute_tone": "8"}
     (brain,) = Brain.made
     assert brain.model == "sonnet" and brain.kw == {"system": call_idea.system("아르고", "less"), "tail": call_idea.TAIL, "plain": True}
     assert rig.calls._room.finder is None
@@ -755,10 +755,11 @@ def test_a_keep_that_failed_is_tried_once_more_without_a_restart(rig, door, monk
     assert door.said() == [[HELLO, ("me", LONG)]] and rig.rows() == []
 
 
-def test_the_hum_switched_off_is_off_in_an_idea_call_too(conn, rig):           # noqa: F811
+def test_the_waiting_sound_settings_reach_an_idea_call_too(conn, rig):         # noqa: F811
     put(conn, "call.wait", "quiet")
+    put(conn, "call.hold_tone", "off")
     rig.dial()
-    assert rig.calls._room.hums is False
+    assert (rig.calls._room.ring_late, rig.calls._room.tone) == (False, "")
 
 
 # ── 읽을 계정을 모른다 ──

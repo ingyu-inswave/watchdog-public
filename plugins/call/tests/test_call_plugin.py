@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(_PLUGIN)))    # 핵심
 import call_engine  # noqa: E402
 import calllog  # noqa: E402
 import coord  # noqa: E402
+import people  # noqa: E402
 import permask  # noqa: E402
 import tracker  # noqa: E402
 from tests.helpers import new_issue  # noqa: E402
@@ -148,6 +149,15 @@ def test_one_call_at_a_time_and_the_ended_one_is_not_unknown(conn, calls):
     assert calls.up(cid, 2, b"b") == "" and tail(calls, cid)[-1]["why"] == "user" and b"b" not in calls._engine.did
     calls.t = 61.0
     assert calls.up(cid, 3, b"c") == "gone" and calls.down(cid, 0) is None and calls.act(cid, "stop", {}) == {"ok": False, "why": "gone"}
+
+
+def test_start_and_take_answers_tell_the_mute_tone(conn, calls):
+    iid = new_issue(conn, "가")
+    people.pref_set(conn, "call.mute_tone", None, "30")
+    assert calls.start(iid, "", "폰")["mute_tone"] == "30"
+    assert calls.start(iid, "", "데스크톱", take=True)["mute_tone"] == "30"      # 옮겨 받은 답에도
+    people.pref_set(conn, "call.mute_tone", None, "off")
+    assert calls.start(new_issue(conn, "나"), "", "폰", take=True)["mute_tone"] == "off"
 
 
 def test_take_on_the_same_issue_keeps_the_call(conn, calls):
@@ -343,7 +353,8 @@ def test_app_reaches_the_room_and_follows_whoever_takes_the_call(conn, calls):
 def test_app_reaches_the_idea_room(conn, calls, monkeypatch):
     monkeypatch.setitem(plugin.plugin_registry.PROVIDERS, "idea_call", type("D", (), {"keep": staticmethod(lambda call: "")})())
     calls._brain = lambda model, **kw: Brain(model, kw["system"])
-    assert calls.start(0, "", "폰", idea=True, app=True)["call"]
+    got = calls.start(0, "", "폰", idea=True, app=True)
+    assert got["call"] and got["mute_tone"] == "8"
     assert (calls._room.app, calls._room.net) == (True, plugin.call_room.APP_NET)
 
 
@@ -362,30 +373,30 @@ def test_words_are_made_once_per_voice(conn, calls, monkeypatch):
         t.start()
     for t in pair:
         t.join(10)
-    texts = ["음소거.", "듣고 있어요.", "잠깐 끊겼어요. 기다려 주세요.", "다시 이어졌어요.", plugin.call_wait.TAP]
+    texts = ["잠깐 끊겼어요. 기다려 주세요.", "다시 이어졌어요.", plugin.call_wait.TAP]
     assert sounds(calls) == [("sound", text, "F1", 1.0) for text in texts] and got[0] == got[1]
-    assert {k: base64.b64decode(v).decode() for k, v in got[0].items()} == dict(zip(("mute", "unmute", "cut", "back", "card"), (f"F1:{t}" for t in texts)))
-    assert calls.words("") == got[0] and len(sounds(calls)) == 5
+    assert {k: base64.b64decode(v).decode() for k, v in got[0].items()} == dict(zip(("cut", "back", "card"), (f"F1:{t}" for t in texts)))
+    assert calls.words("") == got[0] and len(sounds(calls)) == 3
     voice[0] = "M3"
-    assert base64.b64decode(calls.words("")["mute"]).decode() == "M3:음소거." and len(sounds(calls)) == 10
+    assert base64.b64decode(calls.words("")["cut"]).decode() == "M3:잠깐 끊겼어요. 기다려 주세요." and len(sounds(calls)) == 6
     voice[0] = "F1"
-    assert calls.words("") == got[0] and len(sounds(calls)) == 10
+    assert calls.words("") == got[0] and len(sounds(calls)) == 6
 
 
 def test_words_follow_the_listening_speed(conn, calls, monkeypatch):
     rate = ["1.5"]
     monkeypatch.setattr(calllog, "settings", lambda *_a, real=calllog.settings: {**real(*_a), "talk.voice_rate": rate[0]})
     calls.words("")
-    assert {d[3] for d in sounds(calls)} == {1.5} and len(sounds(calls)) == 5
+    assert {d[3] for d in sounds(calls)} == {1.5} and len(sounds(calls)) == 3
     rate[0] = "0.8"
     calls.words("")
-    assert {d[3] for d in sounds(calls)[5:]} == {0.8} and len(sounds(calls)) == 10       # 빠르기마다 따로 쥔다
+    assert {d[3] for d in sounds(calls)[3:]} == {0.8} and len(sounds(calls)) == 6       # 빠르기마다 따로 쥔다
     rate[0] = "1.5"
     calls.words("")
-    assert len(sounds(calls)) == 10
+    assert len(sounds(calls)) == 6
     rate[0] = "빠르게"                  # 통화(`Room`)가 읽는 것과 같다
     calls.words("")
-    assert {d[3] for d in sounds(calls)[10:]} == {1.0}
+    assert {d[3] for d in sounds(calls)[6:]} == {1.0}
 
 
 def test_ready_words_do_not_wait_for_another_voice(conn, calls, monkeypatch):
@@ -430,10 +441,10 @@ def test_a_failure_is_of_that_voice_only_and_a_success_clears_it(conn, calls, mo
     calls._engine.sound = lambda text, v, r: b"" if v == "F1" else real(text, v, r)
     assert calls.words("")["error"] == "fail"
     voice[0] = "M3"
-    assert "mute" in calls.words("")
+    assert "cut" in calls.words("")
     voice[0], calls._engine.sound = "F1", real
     calls.t += 30
-    assert "mute" in calls.words("") and not calls._failed
+    assert "cut" in calls.words("") and not calls._failed
 
 
 def test_words_503_then_again(conn, calls, monkeypatch):
@@ -445,6 +456,6 @@ def test_words_503_then_again(conn, calls, monkeypatch):
     calls.t += 29                       # 방금 못 한 엔진을 30초 안에 또 기다리게 하지 않는다
     assert calls.words("") == {"error": "fail", "why": plugin.WHY_NOWORDS} and len(sounds(calls)) == n
     calls.t += 1
-    assert set(calls.words("")) == {"mute", "unmute", "cut", "back", "card"} and len(sounds(calls)) == n + 5       # 반만 만든 것은 안 쥔다
+    assert set(calls.words("")) == {"cut", "back", "card"} and len(sounds(calls)) == n + 3       # 반만 만든 것은 안 쥔다
     monkeypatch.setattr(call_engine, "installed", lambda: False)
     assert calls.words("") == {"error": "off", "why": plugin.WHY_OFF}

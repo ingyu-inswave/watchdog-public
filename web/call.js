@@ -49,6 +49,8 @@
    docs/console-screens.md 「통화」의 「앱과 쪽의 약속」이다. 쥔 통화에서 달라지는 것:
      가려져도 안 멎는다. 까닭(다른 통화 `phone`, 녹음 `rec`, 이어폰 끊김 `ear`)이 서면 멎고(`s` 는 paused, `by` 는 빈 글), 다 풀리면 저절로 잇는다. 멎은 동안에도 소리 통로는 안 재운다 — 재우면
      60초 뒤 폰이 쪽을 얼려 「풀렸다」는 말을 못 듣는다. 그래서 들리지 않는 소리(`floor`)를 통화 내내 내고, 나던 대답은 줄만 세웠다가 끊긴 문장부터 다시 튼다.
+     소리 길이 이어폰에 없는 동안에는 아무 소리도 안 낸다(`astray`) — 마이크가 열려도 폰은 0.5~0.7초 더 제 수화기로 낸다. 길은 앱이 `way` 로 알리고, 돌아오면 터치의 답과 끊긴 문장을 차례로 낸다.
+     쪽이 하는 말과 대답은 한 줄에 선다(`utter` → `player.aside`). 터치와 단추의 음소거는 음만 나고, 음소거하고 있는 동안에는 그 음이 되풀이된다(설정 `call.mute_tone`, 관제소의 답 `mute_tone`: 8|30|off).
      망은 2분 기다린다. 끊긴 끝의 소리는 앱이 내고(쪽은 조용하다), 아는 끝은 쪽이 `over` 음을 낸다.
      `start` 의 `o.card` {kind, who, title, path} 는 알림에 설 것이다(없는 칸은 번호로 채운다). `err` 의 `hold` 는 녹음이나 다른 통화 중이라 걸지 않은 것이고 `why` 가 까닭이다.
      state() 의 칸: app, asking(앱에 묻고 답을 기다린다. 마이크 허용을 받아 한 번 더 물을 때까지다), mic(ear|phone|speaker — 소리와 마이크를 어디에 두었나. 이어폰이 없으면 speaker), mic_at(걸거나 바꾼 때), mic_no(못 바꾼 때), ear(이어진 이어폰의 이름), hold(멎은 까닭 가운데 가장 위의 것),
@@ -119,6 +121,7 @@
   var ACT=3000,HALT=4000,CALM=1000,SEEK=800;      /* 활동 낱말 하나가 적어도 서 있기 · 내가 멈춘 일이 서 있기 · 조용해지고 대기음을 내기까지(낱말 사이마다 켜졌다 꺼지지 않게) · 찾는 동안은 앞말 뒤 이만큼 */
   var TICKS=20000,PARK=10000,LEAVE=10000,DRAIN=1000,FIND=[0,2000,5000,10000,20000,30000];      /* 아이디어 통화: 「똑」 사이 · 끝낸 뒤 이어 할 시간 · 끝냈다는 답을 기다리는 만큼 · 마이크에 남은 소리를 기다리는 만큼 · 못 들은 끝을 찾아보는 간격 */
   var ALIVE=60000,NAP=300,PROOF=3000,TOPS=['phone','rec','ear'],WHERE=['ear','phone','speaker'];      /* 앱이 쥔 통화: 조용할 때 알리는 사이 · 마이크를 바꿀 때 통로를 재우는 만큼 · 이만큼 안 끊겨야 이어진 것이다 · 멎은 까닭(앞이 이긴다) · 고를 수 있는 자리 */
+  var WAY=3000,BLIND=900,TAPPED=600,MUM=4000;      /* 소리 길을 기다리는 만큼 · 길을 모르는 앱이면(갤럭시에서 잰 0.74초에 여유를 더했다) · 어긋난 뒤 앱이 터치인지 가르기까지(앱은 0.5초) · 음소거의 소리는 이만큼 조용한 뒤부터 */
   var REFUSED={rec:'녹음 중이라 걸 수 없다',phone:'다른 통화 중이라 걸 수 없다'},KNOWN={user:1,bye:1,idle:1,moved:1};      /* 앱이 안 쥐어 주면 걸지 않는다 · 내가 끝냈거나 미리 말한 끝 */
   var TIMEUP='2분 동안 다시 잇지 못했다',CUTS={net:TIMEUP,restart:'관제소가 다시 켜졌다',engine:'통화 엔진이 멎었다',long:'한 시간이 되어 끝났다',mic:'마이크를 못 열었다'};      /* 끊김 알림에 서는 까닭 */
   var NOIDEA={send:1,drop:1,give:1,edit:1,shut:1,write:1};
@@ -179,20 +182,27 @@
     if(C){
       k=face(C);
       if(C.facek!==k){C.facek=k;C.faced=Date.now();}
+      if(C.app)path(C);
       ring(C);cue(C);
       if(C.app){show(C);wire(C);minute(C);}
     }
     fns.slice().forEach(function(f){try{f(state());}catch(x){/* 떠난 칸의 듣개다 */}});
   }
-  /* 대기음 — 켤지는 상태가 바뀔 때마다 여기 한 곳에서 다시 본다. 안 되는 때면 바로 끄고, 되는 때가 CALM(찾는 동안은 SEEK) 이어지면 켠다 */
-  function ring(c){
-    var s=face(c);
-    if(!window.WDCallWait.rings(c.wait,{s:s,look:c.look,voice:c.voice,words:c.open,busy:c.sound.line()!==null})||c.ctx.state!=='running'||c.reop){
-      if(c.ringing)c.loud=Date.now();
-      clearTimeout(c.ringing);c.ringing=0;c.tune.on(false);return;
-    }
-    c.tune.set((s==='think'?c.look:c.wait).tone);
-    if(!c.ringing)c.ringing=setTimeout(function(){c.tune.on(true);},Math.max(s==='think'?SEEK:CALM,c.app?c.loud-Date.now():0));
+  /* 되풀이하는 소리 둘 — 대기음(`c.tune`)과 음소거의 소리(`c.low`). 켤지는 상태가 바뀔 때마다 여기 한 곳에서 다시 본다. 안 되는 때면 바로 끄고, 되는 때가 이어지면 켠다:
+     대기음은 CALM(찾는 동안은 SEEK, 늦는다는 줄이 막 왔으면 `now` 라 바로), 음소거의 소리는 MUM 뒤다 */
+  function ring(c,now){
+    var s=face(c),talks=c.sound.line()!==null||c.sound.saying(),free=c.ctx.state==='running'&&!c.reop&&!c.sound.held(),look=c.look||(c.late?{tone:c.late}:null),on;
+    on=free&&window.WDCallWait.rings(c.wait,{s:s,look:look,voice:c.voice,words:c.open,busy:talks});
+    if(on)c.tune.set((s==='think'?look:c.wait).tone);
+    drone(c,c.tune,on,now?0:s==='think'?SEEK:CALM);
+    on=free&&c.app&&c.muted&&c.mum!=='off'&&!talks&&s!=='speak'&&!still(c);
+    if(on)c.low.set('mute',+c.mum);
+    drone(c,c.low,on,MUM);
+  }
+  function drone(c,h,on,ms){
+    if(on){if(!h.due)h.due=setTimeout(function(){h.on(true);},ms);return;}
+    if(h.due)c.loud=Math.max(c.loud,Date.now());
+    clearTimeout(h.due);h.due=0;h.on(false);
   }
   /* 「똑」 — 말을 기다리기 시작한 때와 그 뒤 TICKS 마다. 음소거했거나 곧 끝나는 때, 말소리가 들리는 때는 건너뛴다 — 「똑」은 늘 「듣고 있다」는 뜻이다 */
   function cue(c){
@@ -373,6 +383,7 @@
       c.s=d.s;
       if(!old)c.live=true;
       if(d.s==='think'||d.s==='speak')c.idle=0;
+      if(d.s!=='think')c.late='';
       if(d.s!=='listen'){c.push=0;c.open=0;}else c.look=null;        /* 사람 차례다 — 끝 줄(`look` 의 빈 `what`)을 놓쳐도 다음 `think` 에 옛것이 서지 않게 */
     }
     else if(d.t==='hear'){
@@ -388,7 +399,7 @@
       else deaf(c);
     }
     else if(d.t==='say'){
-      l=line(c,d.line,'call');l.kind=d.kind||l.kind;
+      c.late='';l=line(c,d.line,'call');l.kind=d.kind||l.kind;
       if(l.upto!==null)return;                             /* 멈춘 대답의 뒷말이 늦게 왔다 */
       l.parts.push({i:d.i,text:d.text||'',heard:d.n<=c.played});
       l.text=l.parts.map(function(p){return p.text;}).join(' ');l.done=!!d.last;
@@ -402,7 +413,7 @@
     else if(d.t==='look')c.look=d.what?{what:d.what,tone:d.tone||'',at:Date.now()-(d.gone_ms||0)}:null;      /* 다시 받은 줄도 지금의 상태다 — `wait` 와 같다 */
     else if(d.t==='find')hit(c,d,old);
     else if(d.t==='tone'){if(!old&&!(c.app&&c.paused))beep(c,d.k);return;}
-    else if(d.t==='hum'){if(!old)c.sound.add(0,0,d.n,d.snd);return;}        /* 대답이 늦어 먼저 내는 「음,」 — 글이 없는 소리라 줄이 없다(0) */
+    else if(d.t==='late'){if(!old&&c.s==='think'){c.late=d.tone||'';ring(c,true);}}      /* 대답이 늦는다 — 첫 문장이 오거나 생각이 끝날 때까지 대기음을 낸다 */
     else if(d.t==='idle')c.idle=d.left_ms>0?Date.now()+d.left_ms:0;
     else if(d.t==='park')park(c,d);
     else if(d.t==='unpark')unpark(c);
@@ -524,11 +535,15 @@
     l.done=true;l.upto=Math.min(c.cuts[n]!=null?c.cuts[n]:at,l.text.length);
   }
   function beep(c,k){
-    var now=Date.now();
-    /* 이어짐은 이 화면도 서버도 안다 — 둘이 잇달아 울리지 않게 */
-    if(c.beeps[k]&&now-c.beeps[k]<2000)return;
-    c.beeps[k]=c.loud=now;
+    if(astray(c)||!fresh(c,k))return;
+    c.loud=Math.max(c.loud,Date.now());
     try{A.tone(c.ctx,k);}catch(x){}
+  }
+  /* 이어짐은 이 화면도 서버도 안다 — 둘이 잇달아 울리지 않게 2초 안의 같은 음은 한 번이다 */
+  function fresh(c,k){
+    var now=Date.now();
+    if(c.beeps[k]&&now-c.beeps[k]<2000)return false;
+    c.beeps[k]=now;return true;
   }
 
   /* ── 마이크 ── */
@@ -561,19 +576,20 @@
   }
   function make(iid,label){
     var c={iid:iid,label:label||'',cid:'',s:'dial',t0:Date.now(),muted:false,paused:false,broke:false,stuck:0,by:'',n:0,was:0,played:0,seq:1,n_hand:0,lines:[],turns:[],whens:{},hold:5000,q:[],acts:[],tells:[],sent:Date.now(),born:0,pulse:0,
-      fly:0,miss:0,rest:0,tries:0,since:0,seen:0,said:false,beeps:{},voice:0,open:0,push:0,pushing:0,deaf:0,deafsay:0,deaf2:0,nosay:0,live:false,still:false,wait:null,look:null,turning:0,ringing:0,idea:false,cue:'',cued:0,cueing:0,idle:0,park:null,parked:0,ending:0,leaving:0,waking:false,asleep:0,facek:'',faced:Date.now(),finds:[],from:'',seed:null,cuts:{},ats:{},
-      app:false,asking:false,permit:false,spoke:false,card:null,holds:[],top:'',top_at:0,knew:[],opens:0,reop:0,napping:false,work:Promise.resolve(),owed:{},at:'',at_at:0,at_no:0,mine:'',sure:'',picking:'',tried:'',pref:'',plug:'',words:{},loud:Date.now(),stir:0,
-      floor:null,knock:0,pip:0,easing:0,sleep:0,proof:0,healed:0,facea:'',dropped:false,db:-99,barge:A.barge(),mic:null,lock:null,ctx:A.context()};
-    c.tune=A.holder(c.ctx);
+      fly:0,miss:0,rest:0,tries:0,since:0,seen:0,said:false,beeps:{},voice:0,open:0,push:0,pushing:0,deaf:0,deafsay:0,deaf2:0,nosay:0,live:false,still:false,wait:null,look:null,turning:0,late:'',idea:false,cue:'',cued:0,cueing:0,idle:0,park:null,parked:0,ending:0,leaving:0,waking:false,asleep:0,facek:'',faced:Date.now(),finds:[],from:'',seed:null,cuts:{},ats:{},
+      app:false,asking:false,permit:false,spoke:false,card:null,holds:[],top:'',top_at:0,knew:[],opens:0,reop:0,napping:false,work:Promise.resolve(),owed:{},at:'',at_at:0,at_no:0,mine:'',sure:'',picking:'',tried:'',pref:'',plug:'',words:{},loud:Date.now(),stir:0,mum:'8',path:0,stray:false,bent:0,lax:false,
+      floor:null,knock:0,pip:0,sleep:0,proof:0,healed:0,facea:'',dropped:false,db:-99,barge:A.barge(),mic:null,lock:null,ctx:A.context()};
+    c.tune=A.holder(c.ctx);c.low=A.holder(c.ctx);
     c.sound=A.player(c.ctx,{
       heard:function(it){
         var l=find(c,it.line);
         c.played=Math.max(c.played,it.n);
         if(l)l.parts.forEach(function(p){if(p.i===it.i)p.heard=true;});
         if(C===c)tell();
-        if(C===c&&!it.none&&it.line)act(c,'heard',{line:it.line,i:it.i});      /* 빈 소리는 서버가 스스로 넘긴다. 옮겨 받은 화면에는 옛 문장이 모두 빈 소리로 온다 */
+        if(C===c&&!it.none)act(c,'heard',{line:it.line,i:it.i});      /* 빈 소리는 서버가 스스로 넘긴다. 옮겨 받은 화면에는 옛 문장이 모두 빈 소리로 온다 */
       },
-      busy:function(b){if(!b)c.loud=Date.now();else if(c.said&&!cutoff(c))c.spoke=true;if(C===c)tell();}
+      busy:function(b){if(!b)c.loud=Math.max(c.loud,Date.now());else if(c.said&&!cutoff(c))c.spoke=true;if(C===c)tell();},
+      aside:function(left){c.loud=Math.max(c.loud,Date.now()+1000*left);if(C===c){if(left)ring(c);else tell();}}
     });
     /* 전화가 걸려 와 소리가 멎는 때 — 끝나면 스스로 잇는다 */
     beat(c);
@@ -619,7 +635,7 @@
           if(C!==c){if(d.call)bye(d.call);return false;}
           if(d.call){
             if(d.seed){c.seed=d.seed;c.from=d.seed.ref||c.from;}
-            c.cid=d.call;if(c.app)leftover(c.cid);
+            c.cid=d.call;c.mum=d.mute_tone||'8';if(c.app)leftover(c.cid);
             c.t0=Date.now()-(other&&other.secs?other.secs*1000:0);
             link(c);
             if(c.muted||c.paused)act(c,'mute',c.paused?{paused:true}:null);      /* 거는 중에 누른 음소거, 그사이 앱이 멎으라고 한 것 */
@@ -642,11 +658,11 @@
   }
   function shut(c,late){
     C=null;
-    [c.dog,c.dead,c.again,c.rest,c.nap,c.pulse,c.pushing,c.typing,c.turning,c.ringing,c.cueing,c.leaving,c.asleep,c.knock,c.pip,c.easing,c.sleep,c.proof].forEach(function(t){clearTimeout(t);});
+    [c.dog,c.dead,c.again,c.rest,c.nap,c.pulse,c.pushing,c.typing,c.turning,c.tune.due,c.low.due,c.cueing,c.leaving,c.asleep,c.knock,c.pip,c.path,c.sleep,c.proof].forEach(function(t){clearTimeout(t);});
     if(c.ctl)c.ctl.abort();
     if(c.mic)c.mic.close();
     if(c.floor)c.floor.stop();
-    c.tune.on(false);c.sound.close();c.ctx.onstatechange=null;
+    c.tune.on(false);c.low.on(false);c.sound.close();c.ctx.onstatechange=null;
     if(c.lock)c.lock.release().catch(function(){});
     quit(c);
     setTimeout(function(){c.ctx.close().catch(function(){});},late);
@@ -763,11 +779,12 @@
     var c=C;
     b=!!b;
     if(!c||c.muted===b)return;
-    beep(c,b?'mute':'unmute');
+    if(c.app)utter(c,b?'mute':'unmute',[]);else beep(c,b?'mute':'unmute');
     flip(c,b);
   }
   function flip(c,b){
     c.muted=b;c.db=-99;c.voice=0;
+    if(c.app)c.beeps[b?'unmute':'mute']=0;                          /* 답이 음 하나뿐이다 — 2초 안에 되돌린 것도 난다 */
     if(c.mic)c.mic.mute(b);
     c.barge.calm();c.sound.unduck();                       /* 줄여 둔 대답을 되돌릴 마이크 소리가 더 안 온다 */
     if(c.cid)act(c,b?'mute':'unmute',c.paused?{paused:true}:null);
@@ -862,17 +879,15 @@
     c.facea=k;B.say('face',o);
   }
 
-  /* 소리: 음 하나와 말들을 차례로 낸다. `loud` 는 그것이 끝나는 때다 */
+  /* 음 하나와 말들을 낸다. 말이 있으면 대답의 줄에 끼운다 — 한 번에 한 목소리만 난다. 음뿐이면 바로 낸다(눌렀다는 답은 늦으면 안 된다). 줄이 서 있으면 그것도 끼워 풀릴 때 낸다 */
   function utter(c,k,says){
-    var head=k?A.TONES[k].reduce(function(t,n){return Math.max(t,n[1]+n[2]+.1);},0):0;
-    function out(){
-      if(k)beep(c,k);
-      says.reduce(function(t,w){return t+A.speech(c.ctx,c.words[w],t);},head);
-    }
-    if(c.ctx.state==='running')out();else c.ctx.resume().then(function(){if(C===c)out();},function(){});
-    c.loud=Date.now()+1000*says.reduce(function(t,w){return t+(c.words[w]?c.words[w].duration:0);},head);
+    var bufs=says.map(function(w){return c.words[w];}).filter(Boolean),run=c.ctx.state==='running'?null:c.ctx.resume().catch(function(){});
+    if(bufs.length||c.sound.held()&&!c.paused)c.sound.aside(k&&fresh(c,k)?k:'',bufs);
+    else if(!k)return;
+    else if(run)run.then(function(){if(C===c)beep(c,k);});
+    else beep(c,k);
   }
-  function joined(c){utter(c,'link',c.muted?['back','mute']:['back']);}
+  function joined(c){utter(c,'link',['back']);}
   /* 끊김과 이어짐을 한 번씩만 말한다 — 상태가 바뀔 때마다 여기서 본다. 내려받기의 첫 끊김은 0.3초에 붙곤 하므로 둘째부터고, 올리기만 막힌 것은 `relink` 로 보이는 때부터다.
      이어졌다는 말은 줄이 오고 올리기도 풀린 채 PROOF 를 버틴 뒤다: 머리나 첫 줄만 주고 끊는 길에서 두 마디를 되풀이하지 않는다 */
   function wire(c){
@@ -897,21 +912,22 @@
   /* 지금 상태를 한 번 알린다. 말을 못 받았으면 음으로 갈음한다 */
   function report(c){
     if(asks(c))utter(c,c.words.card?'':'tick',['card']);
-    else if(c.muted)utter(c,c.words.mute?'':'mute',['mute']);
+    else if(c.muted)utter(c,'mute',[]);
     else utter(c,'tick',[]);
   }
-  function still(c){return !c.cid||c.paused||!!c.ending||!!c.park||!!c.reop||cutoff(c);}      /* 상태를 알릴 때가 아니다 */
+  function still(c){return !c.cid||c.paused||!!c.ending||!!c.park||!!c.reop||c.sound.held()||cutoff(c);}      /* 상태를 알릴 때가 아니다 */
   function covered(c){                                     /* 화면이 가려졌다 */
     if(!still(c)&&c.sound.line()===null)report(c);
     minute(c);
   }
-  /* 가려진 채 ALIVE 동안 조용하면 한 번 — 상태가 바뀔 때마다 여기서 다시 건다. 내 말이 막 끝난 숨 사이에는 안 낸다(CALM) */
+  /* 가려진 채 ALIVE 동안 조용하면 한 번 — 상태가 바뀔 때마다 여기서 다시 건다. 내 말이 막 끝난 숨 사이에는 안 낸다(CALM).
+     음소거의 소리가 나는 동안은 그것이 산 표시라 쉰다. 내 차례라는 말은 그래도 한다 */
   function minute(c){
     var now=Date.now(),s,left;
     clearTimeout(c.pip);c.pip=0;
     if(!hidden()||prefs().alive===false||c.idea&&c.cue!=='off'||still(c))return;
     s=face(c);
-    if(c.voice||c.open||s==='think'||s==='speak'||c.ringing||c.sound.line()!==null){c.stir=now;return;}
+    if(c.voice||c.open||s==='think'||s==='speak'||c.tune.due||c.low.due&&!asks(c)||c.sound.line()!==null||c.sound.saying()){c.stir=now;return;}
     left=Math.max(c.loud+ALIVE,c.stir+CALM)-now;
     if(left<=0){report(c);left=c.loud+ALIVE-now;}
     c.pip=setTimeout(function(){c.pip=0;if(C===c)minute(c);},left);
@@ -933,21 +949,43 @@
     c.sure=c.mine;c.picking='';c.at_no=0;c.at_at=Date.now();
     if(p!=='speaker')B.say('pick',{mic:p});
   }
-  /* 쥔 마이크를 닫고 다시 연다 → 다 되거나 그만둔 약속. `o.nap` 은 통로를 잠깐 재운다(자리를 바꿀 때 — 안 재우면 소리가 옛 길로 나간다), `o.on` 은 나던 대답을 안 세운다.
+  /* 소리 길 — 이어폰 마이크를 쓰는데 앱이 듣는 장치가 이어폰이 아니라고 했나(`bent`). 첫 마이크를 여는 동안은 청한 자리로 본다. 마이크를 닫아 둔 때(멎음, 끝낸 뒤, 새로 고쳐 앱의 답을 기다리는 동안)에는 통화 길을 안 쓴다.
+     `astray` 는 지금 내면 폰으로 샐 수 있나다: 길을 모르는 앱이면 마이크를 여는 동안이 그렇다 */
+  function eared(c){return c.app&&!!prefs().ear&&(c.at||want(c))==='ear'&&!c.lax&&!c.asking&&!c.paused&&!c.ending&&!c.park;}
+  function bent(c){return eared(c)&&prefs().way===false;}
+  function astray(c){return bent(c)||!!c.reop&&typeof prefs().way!=='boolean'&&eared(c);}
+  /* 상태가 바뀔 때마다 길을 본다. 어긋나면 그 자리에서 줄을 세우고, 돌아오면 푼다 — 어긋난 지 TAPPED 까지는 기다린다: 그 안에 터치가 오면 그 답이 하던 말보다 먼저다.
+     마이크를 여는 중이면 푸는 것은 `ready` 다. WAY 가 지나도 안 돌아오면 그냥 내고, 한 번 돌아올 때까지는 더 안 막는다(`lax`) */
+  function path(c){
+    var b;
+    if(prefs().way)c.lax=false;
+    b=bent(c);
+    if(c.reop){
+      if(b)c.sound.hold(true,true);else if(c.path&&!astray(c))ready(c);
+      return;
+    }
+    if(b===c.stray)return;
+    c.stray=b;clearTimeout(c.path);
+    if(b){c.bent=Date.now();c.sound.hold(true,true);c.path=setTimeout(function(){c.path=0;c.lax=true;tell();},WAY);}
+    else c.path=setTimeout(function(){c.path=0;c.sound.hold(false);tell();},Math.max(0,c.bent+TAPPED-Date.now()));
+  }
+  function unpath(c){clearTimeout(c.path);c.path=0;c.stray=false;}
+  /* 쥔 마이크를 닫고 다시 연다 → 마이크가 열리거나 그만둔 약속(소리 길은 안 기다린다 — 걸기가 이 뒤를 잇는다). `o.nap` 은 통로를 잠깐 재운다(자리를 바꿀 때 — 안 재우면 소리가 옛 길로 나간다), `o.on` 은 나던 대답을 안 세운다.
      또 부르면 앞의 것은 그 자리에서 그만둔다 */
   function reopen(c,o){
     var no=++c.opens,m=c.mic,at=want(c);
     function mine(){return C===c&&no===c.opens;}
     wake(c);
-    c.mic=null;c.reop=no;clearTimeout(c.easing);
-    if(!o||!o.on)c.sound.hold(true);
+    unpath(c);
+    c.mic=null;c.reop=no;c.lax=false;
+    if(!o||!o.on||bent(c))c.sound.hold(true,true);
     return c.work=(m?drain(m):Promise.resolve()).then(function(){
       if(!mine()||!o||!o.nap)return;
       c.napping=true;c.ctx.suspend().catch(function(){});
       return new Promise(function(ok){c.sleep=setTimeout(ok,NAP);});
     }).then(function(){return mine()?open(c,at,no):false;}).then(function(ok){
       if(!ok||!mine())return;
-      return wake(c).then(function(){if(mine())ready(c);});
+      return wake(c).then(function(){if(mine())landed(c);});
     },function(){
       if(!mine())return;
       wake(c);
@@ -960,15 +998,21 @@
     if(!c.napping)return Promise.resolve();
     c.napping=false;return c.ctx.resume().catch(function(){});
   }
+  /* 마이크가 열렸다 — 듣는 것은 바로 잇고, 소리는 길이 이어폰에 설 때까지 미룬다. `c.reop` 은 그때까지 선다 */
+  function landed(c){
+    c.waking=false;
+    if(c.owed.on){c.owed.on=false;act(c,quiet(c).name);awake(c);}
+    if(astray(c)){c.path=setTimeout(function(){c.lax=true;ready(c);},bent(c)?WAY:BLIND);tell();}
+    else ready(c);
+  }
   function ready(c){
     var o=c.owed;
-    c.reop=0;c.owed={};c.knew=[];c.waking=false;
-    if(o.on){act(c,quiet(c).name);awake(c);}
+    unpath(c);
+    c.reop=0;c.owed={};c.knew=[];
     if(o.back){if(cutoff(c))waitup(c);else if(!c.said)joined(c);}      /* 끊겼다고 말해 둔 것이면 이어졌다는 말은 `wire` 가 한다 */
     else if(o.tap)o.tap();
     else if(o.link)utter(c,'link',[]);
-    /* 하던 말은 답을 다 한 뒤에 잇는다 */
-    c.easing=setTimeout(function(){c.sound.hold(false);},Math.max(0,c.loud-Date.now()));
+    c.sound.hold(false);                                   /* 답이 먼저, 하던 말이 뒤다 */
     tell();
     follow(c,o.mum);
   }
@@ -991,7 +1035,7 @@
   }
 
   /* 멎기와 잇기 — 까닭은 쌓이고 다 풀려야 잇는다 */
-  function letgo(c){c.opens++;c.reop=0;c.owed={};clearTimeout(c.easing);if(!c.holds.length)c.sound.hold(false);return wake(c);}
+  function letgo(c){c.opens++;c.reop=0;c.owed={};unpath(c);if(!c.holds.length)c.sound.hold(false);return wake(c);}
   function freeze(c){
     var m=c.mic;
     letgo(c);
@@ -1005,13 +1049,14 @@
     if(k!==c.top){c.top=k;c.top_at=k?Date.now():0;}
   }
   function hold(c,by){
+    var off;
     if(TOPS.indexOf(by)<0)return;
     if(c.holds.indexOf(by)<0)c.holds.push(by);
     rank(c);
     if(!c.paused&&!c.ending&&!c.park){
-      freeze(c);
-      if(by!=='ear'&&c.knew.indexOf(by)<0)utter(c,'rest',[]);      /* 새로 고치기 전에 이미 멎어 있던 것이면 또 내지 않는다 */
-    }else{clearTimeout(c.easing);c.sound.hold(true);}      /* 끝내는 중이거나 끝낸 뒤 10초 — 답을 마치고 줄을 풀려던 시계가 멎은 동안 풀지 않게 */
+      off=bent(c);freeze(c);
+      if(by!=='ear'&&!off&&c.knew.indexOf(by)<0)utter(c,'rest',[]);      /* 새로 고치기 전에 이미 멎어 있던 것이면 또 내지 않는다 */
+    }else{unpath(c);c.sound.hold(true);}      /* 끝내는 중이거나 끝낸 뒤 10초 — 길이 돌아와 줄을 풀려던 시계가 멎은 동안 풀지 않게 */
     /* 열던 마이크가 있으면 그것이 닫힌 뒤에 답한다 — 녹음기가 이 말을 듣고 마이크를 연다 */
     c.work.then(function(){if(C===c&&c.holds.indexOf(by)>=0)B.say('quiet',{by:by});});
     tell();
@@ -1043,7 +1088,7 @@
   function touch(c,what){
     if(what==='mute'){
       flip(c,!c.muted);
-      return function(){var k=c.muted?'mute':'unmute';utter(c,k,[k]);};
+      return function(){utter(c,c.muted?'mute':'unmute',[]);};
     }
     if(what!=='send')return null;
     if(!c.idea&&face(c)==='listen'&&!c.muted&&(c.voice||c.open)){push(c);return function(){utter(c,'tick',[]);};}
@@ -1075,6 +1120,7 @@
     if(m.t==='hold')hold(c,m.by);
     else if(m.t==='free')free(c,m.by);
     else if(m.t==='tap')tap(c,m);
+    else if(m.t==='way')tell();                            /* 값은 `prefs()` 에 들었다 — `path` 가 본다 */
     else if(m.t==='set'){
       if(c.asking)return;                                  /* `up` 이 같은 칸을 준다 */
       if(m.mic!==c.pref||m.ear!==c.plug)c.tried='';
@@ -1104,7 +1150,7 @@
     if(!c)return;
     if(c.cid)try{
       sessionStorage.setItem(key(),JSON.stringify({cid:c.cid,iid:c.iid,label:c.label,t0:c.t0,muted:c.muted,seq:c.seq,n:c.n,played:c.played,still:c.still,deaf:c.deaf,deaf2:c.deaf2,cuts:cuts(c),ats:ats(c),whens:whens(c),hold:c.hold,
-        idea:c.idea,cue:c.cue,keep:c.keep,from:c.from,park:c.park,parked:c.parked,left:Date.now(),app:c.app,card:c.card,holds:c.holds,mine:c.sure}));
+        idea:c.idea,cue:c.cue,keep:c.keep,from:c.from,park:c.park,parked:c.parked,left:Date.now(),app:c.app,mum:c.mum,card:c.card,holds:c.holds,mine:c.sure}));
     }catch(x){}
     else if(c.app||c.asking)B.say('end',{how:'none'});      /* 걸다 만 것 — 새 문서는 이을 통화가 없다 */
     /* 쪽을 닫거나 새로 고친다 — 안 돌아오면 까닭이 망이 아니라 이것이다. 머리에 토큰이 들어 sendBeacon 은 못 쓰고, `put` 은 떠나는 쪽에서도 나간다(keepalive) */
@@ -1121,7 +1167,7 @@
     c=C=make(k.iid,k.label);
     c.cid=k.cid;c.t0=k.t0;c.muted=!!k.muted;c.seq=k.seq;c.was=k.n;c.played=k.played;c.cuts=k.cuts||{};c.ats=k.ats||{};c.whens=k.whens||{};c.hold=k.hold>=0?k.hold:5000;c.s='listen';
     c.still=!!k.still;c.deaf=k.deaf||0;c.deaf2=k.deaf2||0;c.live=true;
-    c.idea=!!k.idea;c.cue=k.cue||'every';c.keep=!!k.keep;c.from=k.from||'';
+    c.idea=!!k.idea;c.cue=k.cue||'every';c.keep=!!k.keep;c.from=k.from||'';c.mum=k.mum||'8';
     if(k.park&&k.park.until>Date.now()){c.park=k.park;c.parked=k.parked;}
     c.card=card(c,k.card);
     if(k.app&&B&&B.has()){                                 /* 앱이 쥔 통화였다 — 이어 달라고 먼저 말한다. 답이 올 때까지 대답은 세워 둔다 */

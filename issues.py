@@ -10515,6 +10515,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     # 실패를 통과시켜 쉬는 세션 위로 둘째 세션이 떴다, #691).
     # 결과를 `why` 로 받지 않는다 — 이 함수의 인자 `why`(발사 사유)가 아래 반환 줄에
     # 쓰여, 덮으면 「launched · … ()」로 사유가 사라진다.
+    mark = sessguard.launch_mark(conn, new_id)
     cleared, blocked_by = sessguard.clear_for_launch(conn, new_id, caller, **({"there": pc} if pc else {}))
     if not cleared and by != "hand" and launchgate.is_far(blocked_by):
         # 위의 문을 지난 뒤에 PC 가 끊겼다(이슈 #20676)
@@ -10671,9 +10672,10 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                 display=display,
                 effort=None if effort == "-" else effort,
                 skip_perms=bool(skip_perms), perm_mode=perm_mode or None, issue_id=new_id, ctx_max=_cut_pct(new_row, ctx), **road),
-                again=lambda: sessguard.check_start(conn, new_id, caller, there=pc), always=bool(road))
+                again=lambda: sessguard.check_start(conn, new_id, caller, there=pc), always=bool(road),
+                mark=mark, skip=(caller,) if caller else ())
             if held:
-                # 위의 가드를 지나 프리플라이트를 재는 사이 다른 프로세스가 띄웠거나 길이 닫혔다. 다른 PC 가 있으면 여기서부터 띄우기까지 이 이슈의 것은 하나다
+                # 위의 가드를 지나 프리플라이트를 재는 사이 다른 프로세스가 띄웠거나 길이 닫혔다. 여기서부터 띄우기까지 이 이슈의 것은 하나다
                 return launchgate.held_line(held) if by != "hand" else f"launch-blocked: {held[:160]}"
             name, rc, launch_out = res
     except Exception as e:  # noqa: BLE001 — 떴는지 알 수 없는 상태를 그대로 말한다

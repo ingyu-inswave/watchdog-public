@@ -466,7 +466,7 @@ SETTINGS = {"call.model": ("opus", ("haiku", "sonnet", "opus")), "call.talk": ("
             "call.idle": ("5", ("3", "5", "10")),
             "call.miss": ("sound", ("sound", "text")),
             "call.again": ("on", ("on", "off")),
-            "call.wait": ("hum", ("hum", "quiet")),
+            "call.wait": ("tone", ("tone", "quiet")), "call.mute_tone": ("8", ("8", "30", "off")),
             "call.hold_tone": ("drop", ("drop", "ring", "tick", "song", "off")), "call.hold_say": ("often", ("often", "rare", "off"))}
 
 
@@ -507,6 +507,11 @@ def test_settings_reader_gives_the_person_values(conn):
     assert (got["call.pause"], got["call.idle"], got["talk.voice_rate"]) == ("1.6", "5", "1.0")
 
 
+def test_a_stored_hum_reads_as_the_waiting_sound(conn):
+    people.pref_set(conn, "call.wait", None, "hum")
+    assert calllog.settings(conn, None)["call.wait"] == "tone" == calllog.idea_settings(conn, None)["call.wait"]
+
+
 # 아이디어 통화의 칸(이슈 #20896 시안 5.4) — 공장값과 저장하는 값
 IDEA_SETTINGS = {"idea.talk": ("normal", ("less", "normal", "more")),
                  "idea.wait": ("2.5", ("1.5", "2.5", "4")),
@@ -532,5 +537,5 @@ def test_idea_call_reads_its_own_keys_and_the_shared_ones(conn):
     people.pref_set(conn, "idea.talk", None, "less")
     people.pref_set(conn, "call.name", None, "  별   이 ")
     got = calllog.idea_settings(conn, None)
-    assert set(got) == {*IDEA_SETTINGS, "call.voice", "call.barge", "call.idle", "call.name", "call.again", "call.miss", "call.wait", "talk.voice_rate"}
+    assert set(got) == {*IDEA_SETTINGS, "call.voice", "call.barge", "call.idle", "call.name", "call.again", "call.miss", "call.wait", "call.hold_tone", "call.mute_tone", "talk.voice_rate"}
     assert (got["idea.talk"], got["idea.wait"], got["call.name"]) == ("less", "2.5", "별 이")

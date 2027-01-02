@@ -44,7 +44,7 @@ QUIET = 2.0             # 결과와 카드는 사람도 대답도 이만큼 조�
 HEARD = 2.0             # 다 들었다는 소식이 안 오면 소리 길이 + 이만큼 뒤에 들은 것으로 친다
 GAP = 1.0               # 빈 조각 번호를 기다리는 시간
 PARTS = 600             # 차례를 기다리는 조각의 상한(2분)
-HUM = 1.5               # 말 끝으로 칠 때부터 이만큼 대답 소리가 없으면 「음,」을 먼저 낸다(엔진이 밀려 들은 시간도 센다). Sonnet 이 답하기 전에 생각하면 1~2초 더 늦고, 생각은 끌 수 없다. 빠른 대답 앞에서는 안 난다
+LATE = 1.5              # 말 끝으로 칠 때부터 이만큼 대답 소리가 없으면 기다리는 소리를 알린다(`late`, 엔진이 밀려 들은 시간도 센다). Sonnet 이 답하기 전에 생각하면 1~2초 더 늦고, 생각은 끌 수 없다. 빠른 대답 앞에서는 안 난다
 SLOW = 4.0              # 대답이 이만큼 안 나오면 소리 신호를 낸다
 SAY = 15.0              # 문장 하나의 소리가 이만큼 안 오면 글만 내보낸다
 GREET = 4.0             # 첫마디가 이만큼 늦으면 짧은 말로 갈음한다
@@ -100,7 +100,7 @@ class Room:
     `watch`: `sheet(줄들, name=이름, missed=글이 안 된 말의 수, pending=아직 안 맡긴 뜻들, wait=맡긴 일이 지금 어떤가) -> 글`(`brain` 갈래) · `poll(맡긴 글의 번호들) -> {"done": 글|None, "over": [그 가운데 세션이 마친 것], "wait": 안 끝난 것을 기다리는 지금(`call_wait.judge`)|None, "cards": [제목], "typed": [글], "halted": [사람이 멈춘 글의 번호, 지금까지 모두], "closed": bool}`(`watch` 갈래, 새것만).
     `trace`: `note(종류, **수)` · `part(차례, 조각)`(방의 스레드) · `close(까닭)`(`db` 갈래) — 말을 놓친 자리를 가리는 숫자(`call_trace`). 없어도 된다.
     둘 다 `shut()` 은 갈래마다 끝에 한 번. `on_end(방)` 은 통화가 끝나 자리가 비었을 때다. 맡긴 말을 마저 넘기느라 방은 더 살 수 있다.
-    아이디어 통화(`call_idearoom.IdeaRoom`)가 아래의 값 둘과 `_greeting`·`_sheet`·`_cancels`·`_early_ask`·`_unkept`·`_hums`·`_slows`·`_bow`·`_busy` 를 갈아 끼운다."""
+    아이디어 통화(`call_idearoom.IdeaRoom`)가 아래의 값 둘과 `_greeting`·`_sheet`·`_cancels`·`_early_ask`·`_unkept`·`_rings`·`_slows`·`_bow`·`_busy` 를 갈아 끼운다."""
 
     DESK, LINES = call_hold.Desk, 60        # 맡기기의 상태 기계, 상태 한 장에 싣는 오간 말의 줄 수
 
@@ -146,7 +146,7 @@ class Room:
         self.fetching, self.judging = {}, None          # 소리를 청한 차례들(번호 묶음 → 차례), 판정을 기다리는 차례
         self.hinted = self.muted = False
         self.late = 0.0                 # 지금 다루는 말 끝이 얼마나 밀려 왔나. 그 사건을 다루는 동안만 선다
-        self.hum, self.hums = None, s.get("call.wait") != "quiet"       # 「음,」의 소리. 엔진이 틈날 때 만들어 보낸다
+        self.ring_late = s.get("call.wait") != "quiet"                  # 대답이 늦으면 기다리는 소리(`self.tone`)를 알리나
         self.look_sent = ("", 0.0)      # 화면에 보낸 찾는 것과 그때
         self.n_hand, self.news = 0, collections.deque()     # 아직 안 끝난 맡긴 일의 수, 틈이 나면 할 말
         self.asked, self.dry = [], 0    # 세션이 마쳤는데 아직 답이 안 온 뜻들, 그러고 살핀 횟수
@@ -481,7 +481,7 @@ class Room:
                 self.pre = self._ask("answer", a.q)
             else:
                 b = self._ask("answer", a.q, a.turn)
-                b.hummed = a.hummed         # 한 말에 「음,」은 한 번이다
+                b.rang = a.rang             # 한 말에 기다리는 소리는 한 번 알린다
                 self._release(b)
         if self.only is not None and self.only.turn is not p:
             self._ask_only(self.only.turn, self.only.q, self.only.ans)
@@ -1073,8 +1073,8 @@ class Room:
             at, said = self.last_ans
             u = self.cur = Utter(said if now - at < ECHO else "")
         if u.line is None:
-            if a is not None and (a.out or a.hummed):
-                u.spoken = ("음 " if a.hummed else "") + (a.line.text if a.out else "")
+            if a is not None and a.out:
+                u.spoken = a.line.text
             if not any(c.isalnum() for c in text) or call_turn.is_echo(text, u.spoken):
                 return False
             u.line = self._line("me")
@@ -1154,9 +1154,6 @@ class Room:
             t, self.unanswered = self._join(self.unanswered, t), None
             self._reply(t, self.pre)
 
-    def _eng_hum(self, head, data, now):
-        self.hum = data
-
     def _eng_sound(self, head, data, now):
         for a in (self.ans, self.pre, self.greet):
             i = head.get("i")
@@ -1220,7 +1217,7 @@ class Room:
         with self._cond:
             old = self._bufs[self.cid]
             for item in old.items:              # 오간 말은 그대로 가고, 이미 들은 소리와 신호음은 안 간다
-                if item["t"] in ("tone", "hum", "unduck", "state", "voice", "miss", "nosay"):
+                if item["t"] in ("tone", "late", "unduck", "state", "voice", "miss", "nosay"):
                     continue
                 item = {k: v for k, v in item.items() if k != "n"}
                 if item["t"] == "say" and (item["line"] != live or a.said[item["i"]:item["i"] + 1] and a.said[item["i"]].heard):
@@ -1435,8 +1432,8 @@ class Room:
         """통화는 끝났는데 아직 할 일이 있나. 있으면 방이 더 산다."""
         return bool(self.desk.pend or self.desk.going)
 
-    def _hums(self, a):
-        """늦으면 「음,」을 먼저 낼 대답인가."""
+    def _rings(self, a):
+        """늦으면 기다리는 소리를 알릴 대답인가."""
         return a.turn is not None
 
     def _slows(self, a):
@@ -1466,14 +1463,14 @@ class Room:
             if a.turn is not None and not a.done and not a.out and now - a.since > NOANS:
                 self._forget(a)
                 b = Ans("answer", a.q, a.turn)
-                b.done, b.err, b.hummed = True, "late", a.hummed
+                b.done, b.err, b.rang = True, "late", a.rang
                 self._add(b, SORRY)
                 return self._release(b)
-            if self._hums(a) and not a.out and not a.hummed and self.hum and self.hums and not self.voice and not self.paused and now - a.since + a.late > HUM:
-                a.hummed, a.play_end = True, now + ogg_secs(self.hum)
-                self._emit("hum", snd=base64.b64encode(self.hum).decode())
-                self.trace.note("hum")
-            if self._slows(a) and not a.out and not a.slow and now - a.since > SLOW:
+            if self._rings(a) and not a.out and not a.rang and self.ring_late and self.tone and not self.voice and not self.paused and now - a.since + a.late > LATE:
+                a.rang = True
+                self._emit("late", tone=self.tone)          # 글도 소리도 없는 줄이라 `play_end` 는 그대로다
+                self.trace.note("late", tone=self.tone)
+            if self._slows(a) and not a.out and not a.slow and not a.rang and now - a.since > SLOW:
                 a.slow = True
                 self._emit("tone", k="slow")
         if a.closed and (all(s.heard for s in a.said) or (self.linked and not self.paused and now > a.play_end + HEARD)):

@@ -244,7 +244,7 @@ def test_repair_launch_closes_the_connections_it_opens(conn, monkeypatch, tmp_pa
         return c
     monkeypatch.setattr(merge_worker.tracker, "connect", spy)
     merge_worker.launch_repair({"id": 3, "issue_id": iid, "branch": "b"}, "conflict", "충돌")
-    assert len(opened) == 2                      # 발사 앞 가드 하나 + 발사 뒤 기록 하나
+    assert len(opened) == 3                      # 발사 앞 가드 하나 + 띄우기 잠금 안의 재확인 하나(이슈 #20910) + 발사 뒤 기록 하나
     for c in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             c.execute("SELECT 1")                # 닫힌 연결은 못 쓴다

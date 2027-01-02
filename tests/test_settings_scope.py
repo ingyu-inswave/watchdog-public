@@ -94,7 +94,7 @@ SCOPES = {
     "call.model": "person", "call.voice": "person", "call.pause": "person",   # 통화(이슈 #20871)
     "call.barge": "person", "call.result": "person", "call.idle": "person",
     "call.name": "person", "call.miss": "person", "call.again": "person", "call.wait": "person",
-    "call.hold_tone": "person", "call.hold_say": "person", "call.talk": "person",
+    "call.hold_tone": "person", "call.hold_say": "person", "call.talk": "person", "call.mute_tone": "person",
     "idea.talk": "person", "idea.wait": "person", "idea.long": "person",   # 아이디어 통화(이슈 #20896)
     "idea.cue": "person", "idea.model": "person", "idea.find": "person", "idea.end": "person",
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)

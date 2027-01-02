@@ -21,11 +21,12 @@ import tracker
 
 # 통화 하나가 읽는 설정. 끝의 둘은 음성 대화의 들려주기 빠르기와 보내기 취소 시간을 함께 쓰는 것이다(설계서 5절)
 SETTING_KEYS = ("call.model", "call.talk", "call.voice", "call.pause", "call.barge", "call.result", "call.idle", "call.name", "call.miss", "call.again", "call.wait",
-                "call.hold_tone", "call.hold_say",
+                "call.hold_tone", "call.hold_say", "call.mute_tone",
                 "talk.voice_rate", "talk.hold_s")
-# 아이디어 통화 하나가 읽는 설정(이슈 #20896 설계 6절). 뒤의 여덟은 이슈 통화의 칸을 함께 쓴다
+# 아이디어 통화 하나가 읽는 설정(이슈 #20896 설계 6절). 뒤의 열은 이슈 통화의 칸을 함께 쓴다
 IDEA_KEYS = ("idea.talk", "idea.wait", "idea.long", "idea.cue", "idea.model", "idea.find", "idea.end",
-             "call.voice", "call.barge", "call.idle", "call.name", "call.again", "call.miss", "call.wait", "talk.voice_rate")
+             "call.voice", "call.barge", "call.idle", "call.name", "call.again", "call.miss", "call.wait", "call.hold_tone",
+             "call.mute_tone", "talk.voice_rate")
 
 SPEAKERS = ("me", "call")                           # 사람, 통화 담당
 IDEA = 0                                            # 아이디어 통화의 `issue_id` — 이슈 번호는 1부터라 어느 대화에도 안 섞인다

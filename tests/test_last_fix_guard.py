@@ -196,16 +196,18 @@ def test_only_one_of_two_goes_in(scene, conn, lost, two, monkeypatch):  # noqa: 
     assert alone(lost, lambda: 1) == ("", 1)
 
 
-def test_without_another_pc_launching_is_as_before(conn, monkeypatch):  # noqa: F811
+def test_without_another_pc_launching_asks_a_handful(conn, monkeypatch):  # noqa: F811
+    """다른 PC 가 없어도 잠그고 다시 묻는다(이슈 #20910). 물음은 띄우기 한 번에 몇 개뿐이고, 그 이슈의 옛 띄우기는 안 센다."""
     monkeypatch.setattr(sessguard, "has_far", lambda: False)
-    monkeypatch.setattr(sessguard, "_launch_lock", lambda iid: pytest.fail("잠갔다"))
+    launch_row(1, "done", ago=3600)
     seen = []
     conn.set_trace_callback(seen.append)
     mark = sessguard.launch_mark(conn, 1)
     assert sessguard.launch_alone(conn, 1, lambda: "떴다", again=lambda: pytest.fail("물었다"), mark=mark) == ("", "떴다")
-    assert mark is None and seen == []
+    conn.set_trace_callback(None)
+    assert mark and len(seen) <= 8, seen
     no = sessguard.Verdict(False, "까닭")
-    assert sessguard.launch_alone(conn, 1, lambda: "떴다", again=lambda: no, always=True) == ("까닭", None)
+    assert sessguard.launch_alone(conn, 1, lambda: "떴다", again=lambda: no, always=True, mark=mark) == ("까닭", None)
 
 
 @pytest.mark.parametrize("who,to", [(person, ""), (mover, ""), (mover, "w2")])
@@ -220,7 +222,8 @@ def test_the_prompt_is_written_for_the_place(scene, conn, lost, two, hub, monkey
 
 @pytest.mark.parametrize("far", [True, False])
 def test_a_merge_repair_does_not_start_beside_another_launch(scene, conn, lost, two, monkeypatch, tmp_path, far):  # noqa: F811
-    """가드를 함께 지난 수리와 다른 띄우기 — 먼저 선 것이 있으면 수리는 보류 줄을 남기고, 그 줄은 tick 이 줍는 꼴이다."""
+    """가드를 함께 지난 수리와 다른 띄우기 — 먼저 선 것이 있으면 수리는 보류 줄을 남기고, 그 줄은 tick 이 줍는 꼴이다.
+    다른 PC 가 없으면 알림은 없다: 이 이슈의 세션이 방금 떴다(이슈 #20910)."""
     import merge_worker
     iid, ran, notes = new(conn), [], []
     row = {"id": 7, "issue_id": iid, "branch": "b7", "repo": "proj", "pc": ""}
@@ -239,4 +242,4 @@ def test_a_merge_repair_does_not_start_beside_another_launch(scene, conn, lost, 
     monkeypatch.setattr(dispatch, "run_claude", lambda *a, **k: ran.append(1) or ("n", 1, "여기까지"))
     merge_worker.launch_repair(row, "conflict", "충돌")
     held = [m for x in tracker.logs(conn, iid) if (m := merge_worker._HELD_RE.match(x["text"]))]
-    assert (ran, len(held)) == (([], 1) if far else ([1], 0)), notes
+    assert (ran, len(held), len(notes)) == ([], 1, 1 if far else 0), notes

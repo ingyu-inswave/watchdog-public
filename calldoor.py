@@ -94,7 +94,7 @@ def act(path, data):
 
 
 def words(who):
-    """`GET /call/words` → (200, 앱이 미리 받는 마디 `{"mute","unmute","cut","back","card"}` — base64 Ogg Opus). 엔진이 없으면 404, 못 만들었으면 503."""
+    """`GET /call/words` → (200, 앱이 미리 받는 마디 `{"cut","back","card"}` — base64 Ogg Opus). 엔진이 없으면 404, 못 만들었으면 503."""
     p = _provider()
     if p is None:
         return OFF

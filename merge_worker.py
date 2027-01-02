@@ -6519,9 +6519,7 @@ def repair_not_started(conn, rid, verdict, why, since=""):
 
 
 def _alone(row, mark, run):
-    """`sessguard.launch_alone` 으로 띄운다. 다른 PC 가 없으면 `run()` 뿐이다 — DB 도 안 연다."""
-    if not sessguard.has_far():
-        return "", run()
+    """`sessguard.launch_alone` 으로 띄운다 — 부른 쪽의 연결은 이미 닫혔다."""
     with contextlib.closing(tracker.connect()) as conn:
         return sessguard.launch_alone(conn, row["issue_id"], run, mark=mark)
 
@@ -6654,6 +6652,8 @@ def launch_repair(row, verdict, detail):
         if held:                            # 가드를 함께 지난 다른 띄우기가 먼저 갔다
             with contextlib.closing(tracker.connect()) as conn:
                 _hold_repair(conn, row, title, held, HELD_FAR_TAIL)
+            if sessguard.outrun(held):      # 이 이슈의 세션이 방금 떴다. 그 세션이 끝나면 tick 이 보류 줄을 주워 띄우고 그때 알린다(이슈 #20910)
+                return
             _notify(row, title, f"{detail[:100]} / 수리 세션 미발사 — {held[:120]}",
                     about="", gist=f"{title} — 같은 이슈를 먼저 띄우는 일이 있어 수리 세션을 안 띄웠다")
             return
