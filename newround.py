@@ -1,7 +1,7 @@
 """이어 띄울 수 없는 대화에서 보낸 글이 새 회차를 띄운다(이슈 #20808).
 
 대화 화면에서 쓴 글은 받는 세션에 간다 — 살아 있으면 소켓으로, 꺼졌으면 이어 띄워서. 이어 띄울 수 없는 세션도 있다: 작업 폴더(워크트리)가
-머지 뒤 지워졌거나, 기록이 보관 기간을 지나 지워졌거나, 닫힌 이슈가 세션을 띄운 적이 없다. 예전에는 글 칸을 잠그고 이슈 정보 화면의 띄우기 자리로
+머지 뒤 지워졌거나, 기록 파일이 없거나(보관 기간이 지나 지워졌다), 닫힌 이슈가 세션을 띄운 적이 없다. 예전에는 글 칸을 잠그고 이슈 정보 화면의 띄우기 자리로
 가는 링크를 두었는데, 닫힌 이슈의 그 자리에는 단추가 없어 눌러도 아무 일이 없었다. 이제 글 칸은 열려 있고, 보내면 새 회차가 떠서 그 글부터 읽는다.
 
 판정은 `need` 하나다 — 화면(`talkview`)과 보내기(`sessionchat._send`)가 같이 쓴다. 단계 행·받아 둔 글·실패 줄·콘솔 재기동 복구는 「새 세션으로
@@ -17,6 +17,7 @@ import driver
 import forcerelay
 import issues
 import pcmark
+import secretary
 import secretary_ledger
 import sessguard
 import sessionchat
@@ -25,7 +26,8 @@ import tracker
 import transcript
 
 NO_FOLDER = "작업 폴더가 지워져"
-NO_RECORD = "대화 기록의 보관 기간이 지나"
+NO_RECORD = "대화 기록의 보관 기간이 지나"      # 지났다고 말할 수 있을 때만(`talkflow._mark_past`, 이슈 #20914)
+LOST_RECORD = "대화 기록 파일을 찾지 못해"
 CANT = "{n}회차는 {why} 이어 띄울 수 없다"
 NEVER = "이 이슈는 세션을 띄운 적이 없다"
 WILL = "보내면 {n}회차가 새로 뜬다"
@@ -35,7 +37,8 @@ PH = "보내면 {n}회차를 띄운다"
 SHUT_LIVE = "지금 켜져 있는 세션이 따로 있다 — 받는 세션을 그 회차로 바꾼다"
 SHUT_COORD = "조정 이슈는 대화에서 새 회차를 띄우지 않는다 — 이슈 정보의 「옵션 바꿔 띄우기」(폰은 ＋의 「더 보기」 안)에서 이슈 조정자를 부른다"
 SHUT_SEC = "끝난 조수 대화다 — 새 부탁은 지금 조수에게 보낸다"
-SHUT_SEC_OPEN = "조수는 대화에서 새 회차를 띄우지 않는다 — 조수 창의 「조수 시작」을 누른다"
+SHUT_SEC_OPEN = f"「{secretary.START_TITLE}」을 누르면 이 대화에 새 세션이 뜬다"      # 그 단추는 잠긴 보내기 자리에 선다(`Need.start`, 이슈 #20914)
+SHUT_SEC_OTHER = "이 저장소의 조수는 #{n} 이다 — 새 부탁은 그 조수에게 보낸다"
 SHUT_ASK = "팀원 요청의 대화다 — 물음은 요청 카드에서 답한다"
 SHUT_IDEA = "아직 이슈가 아닌 조각이다 — 인박스에서 이슈로 올린 뒤 띄운다"
 SHUT_MOVE = "팀 콘솔로 옮기는 중인 이슈다 — 옮긴 뒤 팀 이슈에서 보낸다"
@@ -50,6 +53,11 @@ class Need(NamedTuple):
     n: int
     shut: str
     done: bool
+
+    @property
+    def start(self):
+        """잠긴 자리에 「조수 시작」 단추를 세우나 — 세션만 꺼진 열린 조수다."""
+        return self.shut == SHUT_SEC_OPEN
 
     def note(self):
         """글 칸 위 한 줄."""
@@ -77,7 +85,7 @@ def why_of(conn, iid, th):
     if pc and sessguard.away_why(pc):
         return ""
     if not th["path"]:
-        return "" if th.get("grace") else NO_RECORD
+        return "" if th.get("grace") else NO_RECORD if th.get("past") else LOST_RECORD
     return NO_FOLDER if (far_folder_gone(conn, iid, th["sid"]) if pc else folder_gone(th["sid"])) else ""
 
 
@@ -113,7 +121,10 @@ def _shut(conn, iid, issue, registry):
     if coord.is_coord(issue):
         return SHUT_COORD
     if secretary_ledger.is_secretary(issue):
-        return SHUT_SEC if issue["state"] == "done" else SHUT_SEC_OPEN
+        if issue["state"] == "done":
+            return SHUT_SEC
+        now = secretary.find_open(conn, secretary.key_of(issue))
+        return SHUT_SEC_OPEN if now is None or now["id"] == iid else SHUT_SEC_OTHER.format(n=now["id"])
     if issue.get("kind") == "idea":
         return SHUT_IDEA
     if tracker.is_ask(conn, iid):

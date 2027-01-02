@@ -49,7 +49,8 @@ SMOKE_SEC = 90
 OPEN_SEC = 20                   # 콘솔을 멈춘 뒤 DB 를 쥔 프로그램이 놓기를 기다리는 시간
 NEVER = ("owner.json", "site.local.toml", "run", "move", "mirror", "was-console", "was-worker", "was-seat")      # 받은 것에 있으면 안 되는 이름
 # 관제소일 때만 뜻이 있는 `run/` 의 것. 역할이 바뀌면 함께 옮겨 둔다
-RUN_HUB = ("links-want.json", "links-failed.json", "link-*.json", "theirs-*.json", "moved-*.json", "pc-rounds.json", "pc-leave-move.json", "owner-asked.json")
+RUN_HUB = ("links-want.json", "links-failed.json", "link-*.json", "theirs-*.json", "moved-*.json", "pc-rounds.json", "pc-leave-move.json", "owner-asked.json",
+           "console-at.json")
 SECRETS_IN = ("google/*.json",)      # `console` 쪽 폴더에 든 비밀값(`consolecopy.secret_files`)
 _BUSY = ("active", "activating", "reloading", "refreshing", "deactivating")
 

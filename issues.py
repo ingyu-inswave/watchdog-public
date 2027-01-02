@@ -12951,11 +12951,11 @@ def _launch_exc(e):
     return str(e) or e.__class__.__name__
 
 
-def _place(conn, iid, pick=None):
+def _place(conn, iid, pick=None, kind="launch"):
     """(세션을 띄울 폴더, 띄울 PC, None) — 그 저장소에서 못 띄우거나 그 PC 가 닿지 않으면 ("", "", 거절 `LaunchResult`). `pick` 은 사람이 고른
     PC 다. 쉬는 세션을 멈추고 띄우는 길은 멈추기 **전에** 이것을 부른다 — 멈춘 뒤 거절하면 세션만 잃는다(이슈 #20028)."""
     try:
-        return *dispatch.launch_place(conn, iid, pc=pick), None
+        return *dispatch.launch_place(conn, iid, pc=pick, kind=kind), None
     except repos.NoLaunchRepo as e:
         return "", "", LaunchResult("refuse", code=409, html=_no_place_alert(e), pc=isinstance(e, (repos.FarUnready, repos.PcUnread)),
                                     reason=f"{NO_PLACE_REASON} — {_one_line(str(e) or e.__class__.__name__)}")
@@ -13242,7 +13242,7 @@ def _launch_core(conn, iid, row, opts, prompt):
 
     `handle_session_launch` 의 옛 갈래·한 번 누름 갈래(`_quick_launch`)와 세션 화면 「다시 띄우기」
     (`sessionlist.handle_launch`)가 선점(`_launch_once`)을 거쳐 같이 부른다. `opts` 는 이미 검증한 칸이다 — `model`·`effort`(목록 안)·
-    `ctx_max`·`notify`·`skip_perms`(0/1)·`perm_mode`(`""` 은 지정 안 함)·`mode`. `prompt` 는 머리말·꼬리 앞의
+    `ctx_max`·`notify`·`skip_perms`(0/1)·`perm_mode`(`""` 은 지정 안 함)·`mode`·`place`(발사 자리의 갈래, `dispatch.launch_place` 의 `kind`). `prompt` 는 머리말·꼬리 앞의
     발사문이고, 여기서 마킹 머리말(`inbox.mark_preamble`)과 예산·인계 꼬리(`followup_block`)를 붙인다.
 
     기록은 사람 발사다 — `add_session` 의 `auto` 가 아니고, `_mark_doing` 은 손 발사 규칙(보류를 덮고 「사람이
@@ -13283,7 +13283,7 @@ def _launch_core(conn, iid, row, opts, prompt):
     seq = f"i{iid}x{len(tracker.sessions_for(conn, iid)) + 1}"
     # 발사 자리 거절은 `run_claude` 앞이다 — 아무것도 안 떴다. 「떠 있을 수도 있다」로 흘리지 않는다.
     pick = opts.get("pc")
-    launch_dir, pc, refused = _place(conn, iid, pick)
+    launch_dir, pc, refused = _place(conn, iid, pick, opts.get("place") or "launch")
     if refused is not None:
         return refused
     pc_why = _spot_why(conn, iid, pc, pick)

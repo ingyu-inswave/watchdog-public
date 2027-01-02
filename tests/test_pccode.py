@@ -19,6 +19,7 @@ import config
 import consolecopy
 import deploymark
 import errand
+import helpers
 import merge_worker
 import pcagent
 import pccode
@@ -595,6 +596,28 @@ def test_no_token_is_said_by_name(home):
     assert "token" in str(e.value)
 
 
+def test_the_source_alone_says_what_it_adds_to_the_bundle(home, trees):
+    """관제소를 옮기기 앞에 새 PC 의 원본만으로 본다(이슈 #20911). 묶음이 그 원본에서 담은 것과 이름도 지문도 같다."""
+    dep, src = trees
+    assert pccode.sent() is None
+    pccode.prepare(dep, src)
+    got = pccode.source(src)
+    assert set(got) == {"bin/watchdog", "bin/issue-log", "diff-report/proof", "diff-report/serve", "plugin-register.sh"} and pccode.sent() == got
+    _put(src, "bin/issue-log", "머지만 된 것\n", 0o755)
+    os.chmod(os.path.join(src, "bin", "watchdog"), 0o644)
+    now = pccode.source(src)
+    assert {n for n in got if got[n] != now[n]} == {"bin/issue-log", "bin/watchdog"} and pccode.sent() == got
+
+
+@pytest.mark.parametrize("gone, said", [("bin", "/bin"), ("bin/deploy-console", "/bin/deploy-console"), ("bin/issue-log", "에 bin/issue-log 이 없다"), ("", "/src/bin")])
+def test_a_source_that_cannot_make_the_bundle_says_what_is_missing(home, trees, gone, said):
+    top = os.path.join(trees[1], gone)
+    shutil.rmtree(top) if os.path.isdir(top) else os.unlink(top)
+    with pytest.raises(pccode.Failed) as e:
+        pccode.source(trees[1])
+    assert said in str(e.value)
+
+
 # ── 바라는 것과 지켜보기 ────────────────────────────────────────────────────
 
 def test_what_the_bridge_should_send_is_the_last_prepared(home, trees):
@@ -609,6 +632,67 @@ def test_what_the_bridge_should_send_is_the_last_prepared(home, trees):
     assert pccode.wanted() is None
     _put(home, "run/pc-code/want.json", json.dumps({"code": code, "facts": got.facts}))       # 표를 모르던 판이 적었다
     assert pccode.wanted() is None
+
+
+@pytest.fixture
+def console(home, monkeypatch):
+    """이 프로세스가 `home` 의 콘솔인 셈 친다 → 듣는 자리를 바꾸는 손."""
+    monkeypatch.setattr(tracker, "DB_PATH", os.path.join(wdhome.root(), "tracker.db"))
+    monkeypatch.setattr(pccode, "tell_console", helpers._REAL_TELL_CONSOLE)     # 루트 conftest 가 모든 시험에서 막는다(이슈 #20919)
+    for n in ("OPS_SVC_HOST", "OPS_SVC_PORT"):
+        monkeypatch.delenv(n, raising=False)
+
+    def at(bind, port):
+        monkeypatch.setattr(config, "CONSOLE_BIND", bind)
+        monkeypatch.setattr(config, "CONSOLE_PORT", port)
+    at("127.0.0.1", 8097)
+    return at
+
+
+def test_the_place_the_console_tells_wins_over_the_deploy(home, trees, console):
+    """배포 뒤에 콘솔만 다른 자리로 다시 떴다(이슈 #20912). 다리가 스스로 지어도(콘솔의 환경변수를 모른다) 콘솔이 적은 것이 이긴다."""
+    code, _ = pccode.prepare(*trees)
+    assert pccode.wanted().facts["bind"] == "127.0.0.1" and pccode.console_at() is None
+    was = pccode.stamp()
+    console("192.0.2.7", 8100)
+    assert pccode.tell_console() and pccode.stamp() != was
+    got = pccode.wanted()
+    assert (got.code, got.facts["bind"], got.facts["port"]) == (code, "192.0.2.7", 8100)
+    console("127.0.0.1", 8097)
+    pccode.prepare(*trees)
+    assert pccode.wanted().facts == got.facts
+
+
+def test_the_same_place_is_not_written_again(home, trees, console):
+    pccode.prepare(*trees)
+    assert pccode.tell_console()
+    was = pccode.stamp()
+    assert not pccode.tell_console() and pccode.stamp() == was
+
+
+def test_a_copy_console_on_the_same_home_does_not_take_the_workers(home, console, monkeypatch):
+    """사본 콘솔은 상태 뿌리를 산 콘솔과 함께 쓰며 DB 나 포트만 돌린다. 산 콘솔이 없으면 환경변수로 받은 자리도 제 자리다."""
+    assert pccode.tell_console()
+    console("127.0.0.1", 8197)
+    with monkeypatch.context() as m:
+        m.setattr(tracker, "DB_PATH", os.path.join(wdhome.root(), "copy.db"))
+        assert not pccode.tell_console()
+    monkeypatch.setenv("OPS_SVC_PORT", "8197")
+    live = subprocess.Popen([sys.executable, "-c", "import dbdoor, sys\ndbdoor.beside('콘솔')\nprint('떴다', flush=True)\nsys.stdin.read()"], cwd=HERE,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={**os.environ, "WATCHDOG_HOME": wdhome.root()})
+    with live:
+        live.stdout.readline()
+        assert not pccode.tell_console() and pccode.console_at()["port"] == 8097
+        live.stdin.close()
+    assert pccode.tell_console() and pccode.console_at()["port"] == 8197
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"url": "x", "bind": "y"}', '{"url": "x", "bind": "y", "port": "z"}'])
+def test_a_broken_note_of_the_console_falls_back_to_the_deploy(home, trees, console, text):
+    pccode.prepare(*trees)
+    (home / "run" / "console-at.json").write_text(text, encoding="utf-8")
+    assert pccode.console_at() is None and pccode.wanted().facts["port"] == 8097
+    assert pccode.tell_console()
 
 
 @pytest.mark.parametrize("change", [

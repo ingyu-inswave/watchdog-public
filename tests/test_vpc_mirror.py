@@ -47,7 +47,7 @@ HOME_HAS = frozenset("""
 .watchdog/cache/ .watchdog/cache/sl-list-0.json .watchdog/pcrun-slots/ .watchdog/pcrun-slots/line-on .watchdog/ops.log .watchdog/owner.json .watchdog/owner.json.lock .watchdog/pcs.json .watchdog/pcs-net.json
 .watchdog/pc-addr.json .watchdog/pc-addr.json.lock
 .watchdog/photos/ .watchdog/photo-in/ .watchdog/photo-in/.lock
-.watchdog/run/ .watchdog/run/beside/ .watchdog/run/beside/N .watchdog/run/door.sock .watchdog/run/door.sock.lock
+.watchdog/run/ .watchdog/run/beside/ .watchdog/run/beside/N .watchdog/run/console-at.json .watchdog/run/door.sock .watchdog/run/door.sock.lock
 .watchdog/search/ .watchdog/search/.lock .watchdog/search/search.db .watchdog/search/search.db-shm .watchdog/search/search.db-wal
 .watchdog/subagent-brake.json .watchdog/tracker.db .watchdog/tracker.db-shm .watchdog/tracker.db-wal .watchdog/tracker.db.tempsec.lock
 """.split())

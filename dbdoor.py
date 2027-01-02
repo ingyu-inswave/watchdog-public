@@ -1439,6 +1439,18 @@ def _opens(pid, want):
     return True
 
 
+def another(name):
+    """이 프로세스 말고 `beside(name)` 이라고 말한 산 프로그램이 있나."""
+    with contextlib.suppress(OSError):
+        for pid in os.listdir(_run_path("beside")):
+            if pid == str(os.getpid()) or not _marked(pid):
+                continue
+            with contextlib.suppress(OSError), open(_run_path("beside", pid), encoding="utf-8") as f:
+                if f.read().partition(" ")[2] == name:
+                    return True
+    return False
+
+
 def _scan(seen):
     """운영 DB 를 바로 연 남의 프로세스를 적는다 → 지금 본 것들. 곁의 프로그램과 그 fork 는 뺀다.
 

@@ -30,6 +30,7 @@ import time
 
 import config
 import copystate
+import deploymark
 import hold
 import owner
 import pccode
@@ -46,7 +47,7 @@ CLOCK_WARN, CLOCK_BLOCK = 2, 30
 MEMORY_MIN = 3 << 30
 BENCH = ".cache/watchdog-move"  # 재는 데 쓰는 DB 사본의 자리(홈에서). 상태 뿌리 밖이어야 한다(`movebench`)
 HOST_KEYS = "/etc/ssh/ssh_host_*_key.pub"
-SAME = ("seat.py", "console_move.py", "hold.py", "owner.py", "front.py", "quarantine.py", "hubturn.py", "tracker.py", "pclink.py", "pcagent.py", "homefiles.py", "movebench.py")      # 두 PC 의 판이 같아야 하는 것
+SAME = ("seat.py", "console_move.py", "hold.py", "owner.py", "front.py", "quarantine.py", "hubturn.py", "tracker.py", "pclink.py", "pcagent.py", "homefiles.py", "movebench.py", "pccode.py")      # 두 PC 의 판이 같아야 하는 것
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3")
 RSYNC_OK = (0, 24)              # 24: 보내는 사이 사라진 파일
 
@@ -214,11 +215,35 @@ def _far_reach(ask):
 
 
 def _far_linked(ask):
-    """새 관제소가 그 PC 의 산 목록을 들었나."""
+    """새 관제소가 그 PC 의 산 목록을 들었나. 아직이면 `why` 가 무엇을 기다리나다."""
     import mirror
     got = mirror.live(ask["pc"])
     fresh = got.rows is not None and got.age is not None and got.age < 60 and not got.lost
-    return {"rows": len(got.rows) if fresh else None}
+    return {"rows": len(got.rows), "why": ""} if fresh else {"rows": None, "why": _waiting(ask["pc"])}
+
+
+def _waiting(pc):
+    """그 PC 로 가는 다리가 지금 어디서 서 있나 — 다리가 적은 상태 파일로 말한다."""
+    import pclink
+    row = next((r for r in pclink.links() if r["name"] == pc), None)
+    if row is None or not row["alive"]:
+        return f"{pc} 로 가는 다리가 뜨기를 기다린다"
+    code = row.get("code") if isinstance(row.get("code"), dict) else {}
+    if code.get("why"):
+        return f"{pc} 에 작업자의 코드를 놓기를 기다린다 — {code['why'].removeprefix('[pccode] ')}"
+    if row["state"] != pclink.LINKED:
+        return f"{pc} 로 가는 다리가 이어지기를 기다린다" + (f" — {row['why']}" if row["why"] else "")
+    if code.get("now"):
+        return f"{pc} 에 작업자의 코드를 놓기를 기다린다 — {pclink._Code.SAY.get(code['now'], code['now'])}"
+    return f"{pc} 의 산 세션 목록을 기다린다"
+
+
+def _far_source(ask):
+    """새 자리의 원본(명령 폴더가 든 저장소 사본)으로 작업자에 줄 코드를 지을 수 있나 → `{"why": 못 짓는 까닭, "files": {이름: 지문}}`."""
+    try:
+        return {"why": "", "files": pccode.source(ask["src"])}
+    except pccode.Failed as e:
+        return {"why": str(e), "files": {}}
 
 
 def _far_local(_ask):
@@ -234,7 +259,7 @@ def _far_keep(ask):
     return {}
 
 
-FAR = {"hosts": _far_hosts, "knock": _far_knock, "reach": _far_reach, "linked": _far_linked, "local": _far_local, "keep": _far_keep}
+FAR = {"hosts": _far_hosts, "knock": _far_knock, "reach": _far_reach, "linked": _far_linked, "source": _far_source, "local": _far_local, "keep": _far_keep}
 
 
 def _far_main(verb):
@@ -410,8 +435,38 @@ class Trip:
         self.code(self.far("facts", {}, 60), again=True)
         self.units(self.far("stage"))
         far = self.digests()
+        level, text, fix = self.source()
+        if level == "block":
+            raise Stop(f"{text} → {fix}")
+        if level == "warn":
+            say(f"  주의: {text} → {fix}")
         if diff := [n for n in SAME if not self.codes[n] == _digest(os.path.join(WD, n)) == _digest(os.path.join(deploy, n)) == far.get(n)]:
             raise Stop(f"기다리는 동안 옮기는 코드가 바뀌었다({', '.join(diff)}) — 몇 분 뒤 다시 친다")
+
+    def source(self, same_code=True):
+        """새 자리의 원본 → `(level, text, fix)`. 새 관제소는 배포 사본에 원본의 `bin/` 을 더해 작업자에 줄 코드를 짓는데(`pccode.prepare`) 원본은 그 PC 의 저장소라 안 보낸다.
+        원본이 배포 사본 안이면 함께 가니 볼 것이 없다(빈 level). 판은 이 관제소가 지금 작업자에 주는 것과 견준다. 달라도 묶음은 지어져 알리기만 한다."""
+        paths = sitecfg._over(sitecfg.load_one(sitecfg.site_path()), self.book["local"]).get("paths") or {}
+        if not paths.get("cli_bin"):
+            return "", "", ""
+        src = os.path.dirname(str(paths["cli_bin"]).rstrip("/"))
+        deploy = os.path.normpath(os.path.expanduser(config.DEPLOY_DIR or WD))
+        if (os.path.normpath(os.path.expanduser(src)) + "/").startswith(deploy + "/"):
+            return "", "", ""
+        if not same_code:                       # 저쪽의 옛 코드는 이 물음을 모를 수 있다
+            return "unknown", "관제소 코드의 판이 같아진 뒤에 본다", ""
+        mark, at = deploymark.read(deploy), f"{self.book['to']} 의 {src}"
+        same = f"배포한 판({mark['sha'][:10]})" if mark else "이 관제소와 같은 판"
+        got = self.hand("source", {"src": src})
+        if got["why"]:
+            return "block", f"{at} 로는 작업자에 줄 코드를 못 짓는다({got['why']}). 이대로 옮기면 {self.book['from']} 에 작업자의 코드를 못 놓아 잇는 걸음에서 선다", f"그 자리에 이 관제소의 저장소 사본을 {same}으로 놓는다"
+        try:
+            ours = pccode.sent() or pccode.source(config.CLI_ROOT)
+        except pccode.Failed as e:
+            return "unknown", f"{at} 의 판을 못 견줬다 — 이 관제소의 원본을 못 읽는다({e})", ""
+        if odd := sorted(n for n in {*ours, *got["files"]} if ours.get(n) != got["files"].get(n)):
+            return "warn", f"{at} 가 배포한 것과 판이 다르다({', '.join(odd[:3])}{f' 외 {len(odd) - 3}개' if len(odd) > 3 else ''}). 옮긴 뒤 명령이 그 판으로 돈다", f"그 자리를 {same}으로 맞춘다"
+        return "ok", f"{at} 가 배포한 것과 같은 판이다", ""
 
     def digests(self):
         """새 자리의 작업자 코드에서 판이 같아야 하는 것들의 지문."""
@@ -514,14 +569,30 @@ class Trip:
             self.sure("start", {})
             self.far("smoke", {"sec": int(self.left(90))}, 120)
         with self.step("link") as row:
-            while (n := self.hand("linked", {"pc": b["from"]})["rows"]) is None:
-                self.pause()
-            row["note"] = f"산 세션 {n}개가 보인다."
+            row["note"] = f"산 세션 {self.linked()}개가 보인다."
             if b["front"]:
                 self.near("yield", {"gen": b["gen"], "front": b["front"]})
                 self.open(b["url"])
         self.end_at = None
         self.finish()
+
+    def linked(self):
+        """새 관제소가 옛 자리의 산 목록을 들을 때까지 → 그 수. 무엇을 기다리나가 바뀔 때마다 말하고, 한도를 넘기면 까닭에 붙인다."""
+        said, why = set(), ""
+        while True:
+            try:
+                got = self.hand("linked", {"pc": self.book["from"]})
+                if got["rows"] is not None:
+                    return got["rows"]
+                why = got["why"]
+                if why not in said:
+                    say("  " + why)
+                said.add(why)
+                self.pause()
+            except Lost:
+                raise
+            except Stop as e:
+                raise Stop(f"{e} — {why}" if why else str(e)) from None
 
     def number(self):
         """두 PC 와 닿는 작업자들이 아는 가장 큰 번호보다 하나 크게."""
@@ -790,7 +861,11 @@ def look(trip, need_as=""):
         if front:
             local["console"] = {"bind": "127.0.0.1", "redirect": base}
     gens = [r["gen"] for r in (_gen_of(s) for _n, s in others) if r]
-    b.update(local=local, front={"bind": bind, "port": config.CONSOLE_PORT} if front else None, url=base, name=here["owner"]["name"], gens=gens)
+    b["local"] = local
+    level, text, fix = trip.source(not diff)
+    if level:
+        tell("source", "명령의 원본(bin)", level, text, fix)
+    b.update(front={"bind": bind, "port": config.CONSOLE_PORT} if front else None, url=base, name=here["owner"]["name"], gens=gens)
     return items, {"repos": places, "others": others, "hosts": _host_lines(b["as"], others)}
 
 

@@ -29,6 +29,7 @@ from typing import NamedTuple
 
 import settle
 import tracker
+import wdhome
 from settle import Refused
 
 TITLE_HEAD = "[뒤집음]"
@@ -64,7 +65,7 @@ def _byte(at, wait):
     fd, mine = None, False
 
     def put(kind):
-        fcntl.fcntl(fd, fcntl.F_OFD_SETLK, struct.pack("hhqqi4x", kind, os.SEEK_SET, at, 1, 0))
+        fcntl.fcntl(fd, wdhome.OFD_SETLK, struct.pack("hhqqi4x", kind, os.SEEK_SET, at, 1, 0))
     try:
         try:
             fd = os.open(f"{tracker.DB_PATH}.settle-flip.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)

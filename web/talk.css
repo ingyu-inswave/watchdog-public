@@ -923,6 +923,7 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk .sc-form label.btn[aria-disabled=true]{opacity:.5;pointer-events:none}
 /* 잠금(판단 26)이 바뀌면 JS 가 보내기 단추와 띄우기 링크·안내 가운데 하나를 `hidden` 으로 숨긴다 — `.btn` 의 display 가 이긴다 */
 #sessionchat.talk .sc-form .btn[hidden],#sessionchat.talk .sc-form .tk-lock[hidden],#sessionchat.talk .sc-form .tk-round[hidden]{display:none}
+#sessionchat.talk .sc-form .tk-start[aria-disabled=true]{opacity:.6;cursor:default}
 /* 잠긴 동안에는 펼침 칸도 없다 — 짝인 보내기 단추가 숨어 홀로 선다 */
 #sessionchat.talk .sc-form:has(.tk-lock:not([hidden])) .tk-lpchev{display:none}
 #sessionchat.talk .sc-form .tk-round,#sessionchat.talk .sc-prev,#sessionchat.talk .sc-err,#sessionchat.talk .sc-form .tk-lock{order:-2;flex:1 0 100%;margin:0}
@@ -1709,6 +1710,9 @@ body:has(#sessionchat.talk){--colcap:none}
     border:1px solid var(--control-border);background:var(--surface);color:var(--text)}
   #sessionchat.talk .sc-form .btns>.btn.pri.tk-bkbtn .sc-lab{position:static;width:auto;height:auto;overflow:hidden;clip-path:none;
     text-overflow:ellipsis}
+  /* 꺼진 조수 대화의 「조수 시작」(이슈 #20914) — 까닭 한 줄이 이 이름을 부르니 좁은 창에서도 글이 보인다 */
+  #sessionchat.talk .sc-form .btns>.btn.pri.tk-start{width:auto;padding:0 14px}
+  #sessionchat.talk .sc-form .btns>.btn.pri.tk-start .sc-lab{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
   #sessionchat.talk .sc-form .btns>.btn.pri.tk-sentbtn{border:1px solid var(--ok);background:var(--surface);color:var(--ok)}
   #sessionchat.talk .tk-cback{display:inline-flex}
 }

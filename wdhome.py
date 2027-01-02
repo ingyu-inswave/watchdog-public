@@ -13,12 +13,15 @@
 
 **표준 라이브러리만 쓰고 관제소 모듈을 import 하지 않는다**(`config.py` 가 경로로 싣는다 — `sitecfg` 와 같은 꼴).
 """
+import fcntl
 import os
 import sys
 
 ENV = "WATCHDOG_HOME"
 # 펼치지 않은 기본 뿌리 — 안내 글과 운영 가드가 쓴다.
 DEFAULT = "~/.watchdog"
+# 여는 자리마다의 잠금 — 운영 콘솔의 따로 깐 파이썬은 `fcntl` 에 이 이름이 없다(이슈 #20916). 수는 리눅스의 모든 기계에서 같다.
+OFD_SETLK = getattr(fcntl, "F_OFD_SETLK", 37)
 
 
 def default_root():

@@ -163,7 +163,7 @@ var TAB_OFF = '<span class="st idle" data-kind="unknown" data-word="상태 모�
 /* 잠긴 입력칸(판단 26, 서버 `talkview.LOCK_FORM`) — 보내기 자리의 띄우기 링크 글과 안내 */
 var LOCK_FORM = {none: ['세션 띄우기', '보낼 세션이 없다'], expired: ['새 회차 띄우기', '새 회차로 시작한다'],
                  away: ['', ''],        /* 닿지 않는 PC 의 세션(이슈 #20676) — 띄우기 링크 없이 조각의 `data-lock-why` 만 선다 */
-                 shut: ['', '']};       /* 이어 띄울 수도 새 회차를 띄울 수도 없다(이슈 #20808) — 까닭만 선다 */
+                 shut: ['', '']};       /* 이어 띄울 수도 새 회차를 띄울 수도 없다(이슈 #20808) — 까닭만 선다. 꺼진 조수면 「조수 시작」도(`startSync`) */
 
 /* 조작(판 2) — 손잡이 이름(알림 줄이 「<손잡이> 요청이 …」로 부른다), 알림 줄 글(결정 59), 끄기 확인 칸(시안 `confirmKill`) */
 var HANDLE = {stop: '모두 멈춤', 'stop/cancel': '멈춤 취소', kill: '세션 끄기', 'kill-answer': '끄고 답 보내기', card: '답 보내기',
@@ -789,7 +789,7 @@ function bind(root){
       slot(midslot, nf.querySelector('.sc-mid'));
       slot(subslot, nf.querySelector('.sc-subx'));
       if (talk) talkSlots(nf);
-      ['data-at-pc', 'data-hub-pc', 'data-lock-why', 'data-relaunch-pc', 'data-round', 'data-nowhen'].forEach(function(k){ if (nf.getAttribute(k) === null && frag.getAttribute(k) !== null) frag.removeAttribute(k); });      /* 이 PC 의 세션에는 없는 칸 */
+      ['data-at-pc', 'data-hub-pc', 'data-lock-why', 'data-relaunch-pc', 'data-round', 'data-nowhen', 'data-sec-start'].forEach(function(k){ if (nf.getAttribute(k) === null && frag.getAttribute(k) !== null) frag.removeAttribute(k); });      /* 이 PC 의 세션에는 없는 칸 */
       Array.prototype.forEach.call(nf.attributes, function(a){ frag.setAttribute(a.name, a.value); });
     } else full(html);
     if (root.tkCall && root.tkCall.place) root.tkCall.place();      /* 도는 통화의 말은 조각에 없다(이슈 #20871, `web/talkcall.js`) — 자리를 재기 전에 다시 끼운다 */
@@ -939,6 +939,7 @@ function bind(root){
     var lk = frag.dataset.lock || '';
     awaySync(lk);
     roundSync();
+    startSync();
     if (lk === lockNow) return;
     lockNow = lk;
     var on = locked(), lf = on ? LOCK_FORM[lk] : null, box = form.querySelector('.btns') || form;
@@ -977,6 +978,30 @@ function bind(root){
     if (!n) return;
     if (n.textContent !== t) n.textContent = t;
     if (n.hidden !== !t) n.hidden = !t;
+  }
+  /* 꺼진 조수 대화의 「조수 시작」(이슈 #20914) — 조각의 `data-sec-start` 가 여닫는다. 누르면 이 이슈에 새 세션을 띄우고 이 대화를 다시 싣는다.
+     주소의 `session` 은 꺼진 세션을 가리키니 뗀다. 띄우는 동안(길면 20초) 단추는 초점을 지킨 채 누름만 안 받는다 */
+  function startSync(){
+    var b = q1(form, '.tk-start');
+    if (b && b.hidden !== !frag.dataset.secStart) b.hidden = !frag.dataset.secStart;
+  }
+  function secStart(b){
+    var lab = q1(b, '.sc-lab'), was = lab ? lab.textContent : '';
+    if (b.getAttribute('aria-disabled') === 'true') return;
+    b.setAttribute('aria-disabled', 'true');
+    if (lab) lab.textContent = '띄우는 중';
+    say('');
+    post(b.getAttribute('data-url'), {issue: root.dataset.iid}).then(function(res){
+      if (res.status === 200 && res.j.ok) {
+        var u = new URL(location.href);
+        u.searchParams.delete('session');
+        location.replace(u.href);
+        return;
+      }
+      b.removeAttribute('aria-disabled');
+      if (lab) lab.textContent = was;
+      say(res.status ? (res.j.error || '띄우지 못했다(' + res.status + ')') + (res.j.maybe ? ' — 떠 있을 수도 있다' : '') : '관제소에 닿지 못했다 — 잠시 뒤 다시 누른다');
+    });
   }
   /* 닿지 않는 PC 의 세션(이슈 #20676) — 까닭 글은 끊긴 시간이 들어 조각마다 바뀐다. 멈춤·끄기 단추를 잠그고, 넓은 창 머리의 제목 앞에 그 PC 이름을
      세운다(폰은 부제가 말한다). 이 PC 의 세션이면 만들지 않는다 */
@@ -2643,6 +2668,7 @@ function bind(root){
     } else if (a === 'unfold') unfold();
     else if (a === 'pass') secAct('pass', b);                  /* 떴는지 모르는 글을 조수에게(이슈 #20111 결정 34) */
     else if (a === 'fold') secAct('fold', b);                  /* 임시 조수 대화 끝줄의 「부탁 접기」(결정 36) */
+    else if (a === 'sec-start') secStart(b);                   /* 꺼진 조수 대화의 「조수 시작」(이슈 #20914) */
     else if (a === 'sec') secPress(b);                         /* 다른 이슈 대화 서랍의 「조수」 줄(결정 4) */
     else if (a === 'sec-leave') secLeave();                    /* 조수 대화의 돌아가기(결정 59) */
     else if (a === 'sec-pick') secPick(b);                     /* 「대화 고르기」(결정 5) */

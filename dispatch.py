@@ -981,6 +981,7 @@ def launch_place(conn, issue_id=None, *, repo=None, kind="launch", pc=None):
       그 카드의 폰 알림 한 통을 보낸다 — 부르는 쪽은 실패 글·알림을 따로 내지 않는다. 사람이 그 카드에 저장소를 고르지 않고 답한
       이슈는 다시 묻지 않는다 — 「사람이 띄울 판」 표식을 세우고 그 카드 번호를 `asked` 로 낸다(`repos.keep_stop`, 이슈 #20596). 고를 보기가 없으면 카드 없이 보통의
       `NoLaunchRepo`(`repos.NO_ASK_OPTS`)다 — 발사 자리 거절 갈래가 받는다.
+    - `neutral` — 사람이 누른 조수 시작(이슈 #20914). 저장소를 안 정한 옛 조수는 중립 작업 폴더에서 뜬다 — 꼬리표는 그대로다.
     - `oneshot` — 1회성 도우미(재해석·판 짜기)는 이슈 글만 읽고 관제소 CLI 를 부르니 중립 작업 폴더에서 뜬다(갈림길 1). 관제소 PC 가 세션을 안 받으면
       앞 회차의 PC 와 상관없이 지금 받는 세션 PC 다.
     - 그 밖(`launch` — 사람이 누른 띄우기)은 카드 없이 「저장소를 먼저 고른다」(`repos.PICK_FIRST`, 갈림길 2)."""
@@ -999,6 +1000,8 @@ def launch_place(conn, issue_id=None, *, repo=None, kind="launch", pc=None):
     except repos.UndecidedRepo:
         if kind == "oneshot":
             return repos.launch_path(conn, repos.NO_REPO), ""
+        if kind == "neutral":
+            return repos.launch_path(conn, repos.NO_REPO, executor_id=at or "local"), at
         if kind != "auto":
             raise repos.UndecidedRepo(repos.PICK_FIRST) from None
     kept = repos.keep_stop(conn, issue_id)

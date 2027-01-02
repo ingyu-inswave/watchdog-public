@@ -901,8 +901,8 @@ def _preview_at(at=None):
 
 def _console_at(at=None):
     """콘솔이 듣는 자리(`주소:포트`). 거는 쪽이 이 PC 의 ssh 라 콘솔이 wg 주소에만 떠 있어도 닿고, 모든 주소에서 들으면 루프백으로 간다.
-    ssh 는 이을 때 이 자리를 안 두드린다 — 콘솔이 꺼져 있어도 다리는 이어진다. 인증서는 부르는 쪽이 원래 주소로 확인한다. `at` 은 배포가 적은 콘솔의 실제
-    자리다(`pccode.Want.facts`) — 다리의 유닛은 콘솔의 환경변수를 모른다."""
+    ssh 는 이을 때 이 자리를 안 두드린다 — 콘솔이 꺼져 있어도 다리는 이어진다. 인증서는 부르는 쪽이 원래 주소로 확인한다. `at` 은 콘솔이 뜨며 적은 제
+    자리다(`pccode.console_at`, 없으면 배포가 적은 것) — 다리의 유닛은 콘솔의 환경변수를 모른다."""
     import config
     bind, port = (at["bind"], at["port"]) if at else (config.CONSOLE_BIND, config.CONSOLE_PORT)
     host = str(bind or "").strip().strip("[]")
@@ -914,7 +914,7 @@ class _Code:
     """작업자에 이 관제소와 같은 코드를 놓는다. 받는 쪽은 `pcagent.code_conf`·`code_put`·`code_plugin`, 보낼 것은 배포가 적은 `pccode.wanted` 다.
 
     걸음은 넷이고 앞엣것이 돼야 다음으로 간다: `prepare`(적은 것이 없거나 앞 배포의 것일 때만 묶음을 짓는다), `conf`(사이트 설정과 토큰), `put`(짝의 코드가 다를 때만),
-    `plugin`. 이을 때마다, 그리고 배포가 보낼 것을 새로 적으면 `conf` 부터 다시 한다. 관제소의 토큰만 바뀌면 `conf` 만 한 번 더 한다(`_turned`). 걸음마다
+    `plugin`. 이을 때마다, 그리고 배포가 보낼 것을, 또는 콘솔이 제 자리를 새로 적으면 `conf` 부터 다시 한다. 관제소의 토큰만 바뀌면 `conf` 만 한 번 더 한다(`_turned`). 걸음마다
     프로세스 하나이고 다리의 고리는 끝났나만 본다 — 멎은 것은 시한에 죽이고 점점 드물게 다시 한다. 미룸은 `put` 이 됐거나 다 끝났거나 보낼 것이 바뀌었을 때만
     처음으로 돌아간다 — 작은 걸음이 됐다고 돌리면 보내기가 다리를 끊는 회선에서 문과 거울이 5초마다 함께 끊긴다.
 
@@ -963,9 +963,9 @@ class _Code:
         return ""
 
     def facts(self):
-        """콘솔의 실제 자리. 배포가 적은 것이 없으면 None."""
+        """콘솔의 실제 자리. 콘솔도 배포도 적은 것이 없으면 None."""
         want = self.kit.wanted()
-        return want.facts if want else None
+        return want.facts if want else self.kit.console_at()
 
     # 다리의 고리가 부른다
 

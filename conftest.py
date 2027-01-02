@@ -1920,6 +1920,9 @@ def _no_console_threads(monkeypatch):
     # 기동 뒤 GC 조정(`console._gc_tune`, 이슈 #1382) — 스레드는 아니지만 진짜로 부르면 pytest 프로세스의 객체를
     # 통째로 얼린다. 부른 이름만 센다.
     monkeypatch.setattr(console, "_gc_tune", lambda: started.append("gc-tune"))
+    # 콘솔이 제 자리를 적는 것(`pccode.tell_console`, 이슈 #20912) — 스레드는 아니지만 진짜로 부르면 운영 자리(`~/.watchdog/run`)에 적으려다
+    # `LiveStateInTest` 로 진다(이슈 #20919). 적는 것을 재는 시험은 `helpers._REAL_TELL_CONSOLE` 로 되돌린다.
+    monkeypatch.setattr(console.pccode, "tell_console", lambda: started.append("tell-console"))
     return started
 
 

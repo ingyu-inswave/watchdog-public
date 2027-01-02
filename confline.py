@@ -3,7 +3,7 @@
 구성은 어디에도 저장하지 않는다. 주인 파일(`owner`)과 이미 읽은 PC 행, `<상태 뿌리>/move/` 의 기록 셋에서 끌어낸다(DB 를 안 연다).
 상태마다의 글은 `specs/2026-12-27-console-move-20676-mockups/decisions.md` 가 정본이다.
 
-`records` 가 파일을 읽고, `derive` 가 상태 사전 하나를 내고(파일을 안 읽는다), `line` 이 HTML 로 그린다. 다른 PC 가 등록돼 있지 않고
+`records` 가 파일을 읽고, `direct` 가 직접 주소를 누가 받는지 재고, `derive` 가 상태 사전 하나를 내고(파일을 안 읽는다), `line` 이 HTML 로 그린다. 다른 PC 가 등록돼 있지 않고
 옮긴 기록도 없으면 `derive` 가 None 이다. 있는데 못 읽은 기록은 `BAD` 이고, 「못 읽었다」·「못 쟀다」로 적는다 — 괜찮다고 읽지 않는다.
 
 점검 기록에 `"busy": true` 가 있으면 재는 중이다(`BUSY_S` 를 넘기면 멈춘 것으로 본다). 되돌릴 곳의 이름은 이 자리의 `state.json`
@@ -14,8 +14,10 @@ import os
 import re
 import time
 import traceback
+import urllib.parse
 
 import owner
+import sitecfg
 import ui
 import wdhome
 
@@ -32,6 +34,8 @@ STEP_AT = {"prepare": 1, "hold": 1, "stop": 2, "send": 3, "yield": 3, "sit": 4, 
 STEP_SAY = ("배치와 5분 점검과 머지 큐를 멈췄다. 산 세션은 그대로 돈다.", "이때부터 새로 적는 것은 받지 않는다.", "DB 와 그사이 바뀐 것을 보낸다.",
             "{to} 의 콘솔을 켜고 화면이 열리는지 본다.", "같은 주소가 {to} 의 관제소로 간다.")
 ORDINAL = ("첫", "둘째", "셋째", "넷째", "다섯째")
+DIRECT = {"here": " 직접 주소는 {hub} 바로 받는다. {old} 꺼져도 열린다.", "old": " 직접 주소는 {old} 받아 넘긴다. {old} 꺼지면 도메인으로 연다.",
+          "other": " 직접 주소는 다른 PC 가 받아 넘긴다. 그 PC 가 꺼지면 도메인으로 연다.", "unknown": " 직접 주소를 지금 어느 PC 가 받는지는 모른다. 안 열리면 도메인으로 연다.", "": ""}
 ARROW = {"ok": "check_circle", "no": "warning", "na": "circle"}
 CHIPS = {"ok": ("모자란 것이 없다", "check_circle", "ok"), "need": ("모자란 것", "warning", "wr"), "slow": ("지금보다 느리다", "warning", "wr"),
          "busy": ("재는 중", "progress_activity", "mut"), "err": ("못 쟀다", "priority_high", "dg")}
@@ -78,6 +82,29 @@ def records():
         move[0]["cut"] = not move[0].get("born") or copystate._proc_start(move[0]["pid"]) != move[0]["born"]
     return {"move": move,
             "copy": one("copy.json")[0] if "copy.json" in names else None, "checks": checks}
+
+
+def direct(move):
+    """직접 주소를 지금 누가 받나 → `here`(이 콘솔) | `old`(장부의 앞 PC 가 앞문으로) | `other`(다른 PC 의 앞문) | `unknown` | 빈 글(직접 주소가 없다).
+
+    장부는 옮기던 때의 값이라 그것만 믿지 않는다(이슈 #20913). 콘솔이 듣는 자리(`[console] bind`)와 앞문의 주소(`redirect`)가 먼저이고, 장부는
+    앞문이 앞의 PC 인지 가르는 데만 쓴다. 앞문의 주소가 이 PC 로 왔는데 콘솔이 거기서 안 들으면 모르는 것이다."""
+    import config           # 함수 안 — 설정 카드에서만 싣는다
+    import front
+    bind, ahead = config.CONSOLE_BIND.strip().strip("[]"), config.CONSOLE_REDIRECT
+    listens = not sitecfg.is_loopback(bind)
+    if not ahead:
+        return "here" if listens else ""
+    book = move[0] if move and isinstance(move[0], dict) else {}
+    door = book.get("front")
+    old = isinstance(door, dict) and bool(_text(door.get("bind"))) and book.get("url") == ahead
+    try:
+        ip = front.address(door["bind"] if old else urllib.parse.urlsplit(ahead).hostname)
+        if not front.here(ip):
+            return "old" if old else "other"
+        return "here" if listens and (bind in ("0.0.0.0", "::") or front.address(bind) == ip) else "unknown"
+    except front.Failed:
+        return "unknown"
 
 
 # ── 판정 ─────────────────────────────────────────────────────────────────────
@@ -220,8 +247,8 @@ def _copyrun(c, hub, sess, now):
             "n": f"{len(back)} / {len(total)}", "back": back, "waiting": waiting, "done": done}
 
 
-def derive(own, board, rec, copy_pc="", now=None):
-    """주인(`owner.state`), PC 행(`pcs.board` 꼴), `records()` → 줄의 상태 사전, 줄이 없으면 None."""
+def derive(own, board, rec, copy_pc="", now=None, direct="unknown"):
+    """주인(`owner.state`), PC 행(`pcs.board` 꼴), `records()`, `direct()` 의 답 → 줄의 상태 사전, 줄이 없으면 None."""
     now = time.time() if now is None else now
     hub_row = next((p for p in board if p["ssh"] == "local"), None)
     hub = hub_row["name"] if hub_row else NOWHERE
@@ -271,6 +298,8 @@ def derive(own, board, rec, copy_pc="", now=None):
     if was and not back and len(others) == 1:
         back = others[0]["name"]
     s["back"], s["by_copy"], s["was"] = back, by_copy, was
+    # 사본으로 켠 관제소의 앞문은 앞의 PC 가 `--join` 으로 돌아와야 서는데, 섰는지는 여기 안 적힌다
+    s["direct"] = "unknown" if by_copy and direct in ("old", "other") else "other" if direct == "old" and not moved else direct
     return s
 
 
@@ -378,9 +407,8 @@ def _rows(s):
             body = (_mu(f"명령은 관제소 PC({esc(hub)}) 의 관제소 디렉터리에서 친다. 관제소가 몇 분 멈추고, 그사이 새로 생긴 이슈와 대화도 함께 돌아온다. 지면 {esc(hub)} 의 것을 그대로 쓴다.")
                     + pc_view._cmd("bin/console-move --back", f"{_josa(old, '으로', '로')} 되돌린다"))
             how = "명령으로 되돌린다"
-        front = old
-        own = (f"{esc(_josa(hub, '은', '는'))} 화면과 DB 만 맡고 세션은 {esc(_josa(', '.join(workers), '이', '가'))} 돌린다. "
-               f"직접 주소는 {esc(_josa(front, '이', '가'))} 받아 넘긴다. {esc(_josa(front, '이', '가'))} 꺼지면 도메인으로 연다.")
+        own = (f"{esc(_josa(hub, '은', '는'))} 화면과 DB 만 맡고 세션은 {esc(_josa(', '.join(workers), '이', '가'))} 돌린다."
+               + esc(DIRECT[s["direct"]].format(hub=_josa(hub, "이", "가"), old=_josa(old, "이", "가"))))
         return [_row("one", False, how if back == "one" else "되돌린 뒤 화면에서",
                      f"관제소도 세션도 {esc(old)} 에서." if back == "one" else "되돌린 뒤 작업자마다 고치기의 「세션 그만 받기」를 누른다.", body if back == "one" else ""),
                 _row("add", False, how if back == "add" else "되돌린 뒤 화면에서",
@@ -472,7 +500,8 @@ def line(s):
 def card(board, copy_pc="", now=None):
     """「PC」 카드에 실을 것 → `(끊긴 PC 의 띠보다 위인가, HTML)`. 줄이 없으면 `(False, "")`."""
     try:
-        s = derive(owner.state(), board, records(), copy_pc, now)
+        rec = records()
+        s = derive(owner.state(), board, rec, copy_pc, now, direct(rec["move"]))
         return (False, "") if s is None else (bool(s.get("move") or s.get("copyrun")), line(s))
     except Exception:  # noqa: BLE001 — 뜻밖의 꼴인 기록이 「PC」 카드를 죽이지 않는다. 읽은 것으로도 치지 않는다
         traceback.print_exc()

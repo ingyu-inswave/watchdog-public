@@ -28,8 +28,8 @@ def rec(**kw):
     return {**NONE, **kw}
 
 
-def render(board, own=ALONE, r=NONE, copy_pc="lg", now=NOW):
-    s = confline.derive(own, board, r, copy_pc, now)
+def render(board, own=ALONE, r=NONE, copy_pc="lg", now=NOW, direct="old"):
+    s = confline.derive(own, board, r, copy_pc, now, direct)
     return "" if s is None else confline.line(s)
 
 
@@ -68,7 +68,7 @@ def test_session_worker_is_add_and_hub_without_sessions_is_own():
     add = render([pc("tower", ssh="local", jobs="session"), pc("lg", jobs="session")])
     assert "구성 한 PC 에 작업자 더하기 관제소는 tower, 세션은 tower, lg" in summary(add)
     assert 'href="#pc-edit-lg"' in add and "lg 는 옮긴 뒤 새 이슈의 세션을 안 받는다. 거기서 하던 저장소 이슈는 워크트리가 있는 그 PC 에서 잇고" in plain(add)
-    own = render([pc("lg", ssh="local"), pc("tower", jobs="session")], MOVED)
+    own = render([pc("lg", ssh="local"), pc("tower", jobs="session")], MOVED, rec(move=(ledger("done", []), NOW - 50)))
     assert "구성 관제소 따로 관제소는 lg, 세션은 tower" in summary(own)
     assert "bin/console-move --back" in cmds(own) and "tower 로 되돌린다" in own
     assert "직접 주소는 tower 가 받아 넘긴다" in plain(own) and "tower 가 꺼지면" in plain(own)
@@ -379,7 +379,7 @@ def test_a_console_that_never_moved_is_not_offered_a_way_back():
         assert "관제소 따로" in summary(h) and "bin/console-move --back" not in cmds(h)
         assert "직접 주소는" not in plain(h) and "앞의 관제소 PC" not in plain(h)
         assert "tower" in plain(h) and "「받는 일」을 「세션까지」로 바꾼다" in plain(h) and "bin/console-move --check lg" in cmds(h)
-    h = render([pc("lg", ssh="local"), pc("tower", jobs="session")], MOVED)                 # 옮긴 근거가 있으면 전과 같다
+    h = render([pc("lg", ssh="local"), pc("tower", jobs="session")], MOVED, rec(move=(ledger("done", []), NOW - 50)))      # 옮긴 근거가 있으면 되돌리는 명령이 선다
     assert "bin/console-move --back" in cmds(h) and "직접 주소는 tower 가 받아 넘긴다" in plain(h)
 
 
@@ -388,3 +388,84 @@ def test_a_slower_pc_with_something_missing_is_not_said_to_be_movable():
     lacking = plain(checked(check([item("disk", "block", "디스크")], speed=slow)))
     assert "모자란 것이 없으면" in lacking and "— 옮길 수는 있지만" not in lacking
     assert "— 옮길 수는 있지만" in plain(checked(check([item("disk", "ok", "디스크")], speed=slow)))
+
+
+# ── 직접 주소를 누가 받나(이슈 #20913) ─────────────────────────────────────────
+
+OWN = [pc("lg", ssh="local"), pc("tower", jobs="session")]
+DOOR = {"bind": "192.0.2.7", "port": 8097}
+
+
+def direct_said(direct, r=None):
+    """「관제소 따로」의 글에서 직접 주소를 말하는 대목."""
+    t = plain(render(OWN, MOVED, rec(move=(ledger("done", []), NOW - 50)) if r is None else r, direct=direct))
+    assert "lg 는 화면과 DB 만 맡고 세션은 tower 가 돌린다." in t
+    return t.split("세션은 tower 가 돌린다.")[1].split(" 관제소 PC 가 죽으면")[0].strip()
+
+
+def test_the_line_says_who_takes_the_direct_address_now():
+    assert direct_said("old") == "직접 주소는 tower 가 받아 넘긴다. tower 가 꺼지면 도메인으로 연다."
+    assert direct_said("here") == "직접 주소는 lg 가 바로 받는다. tower 가 꺼져도 열린다."
+    assert direct_said("other") == "직접 주소는 다른 PC 가 받아 넘긴다. 그 PC 가 꺼지면 도메인으로 연다."
+    assert direct_said("unknown") == "직접 주소를 지금 어느 PC 가 받는지는 모른다. 안 열리면 도메인으로 연다."
+    assert direct_said("") == ""
+
+
+def test_the_previous_pc_is_named_only_when_the_move_record_says_so():
+    """장부가 없거나 사본으로 켰으면 앞문이 앞의 PC 에 놓였는지 적힌 데가 없다."""
+    assert direct_said("old", NONE).startswith("직접 주소는 다른 PC 가 받아 넘긴다")
+    copied = rec(copy={"from": "tower", "to": "lg", "end": "done", "at": NOW, "steps": []})
+    for direct in ("old", "other"):
+        assert direct_said(direct, copied).startswith("직접 주소를 지금 어느 PC 가 받는지는 모른다")
+    assert direct_said("here", copied) == "직접 주소는 lg 가 바로 받는다. tower 가 꺼져도 열린다."
+
+
+@pytest.mark.parametrize("bind,redirect,mine,book,want", [
+    ("127.0.0.1", "https://192.0.2.7:8097", (), {"front": DOOR, "url": "https://192.0.2.7:8097"}, "old"),
+    ("127.0.0.1", "https://ops.invalid:8097", (), {"front": DOOR, "url": "https://ops.invalid:8097"}, "old"),           # 주소를 이름으로 적은 관제소
+    ("192.0.2.7", "", ("192.0.2.7",), {"front": DOOR, "url": "https://192.0.2.7:8097"}, "here"),                       # 옮긴 뒤에 주소를 가져왔다
+    ("192.0.2.7", "https://192.0.2.7:8097", ("192.0.2.7",), {"front": DOOR, "url": "https://192.0.2.7:8097"}, "here"),  # 옛 칸이 남았다
+    ("0.0.0.0", "https://192.0.2.7:8097", ("192.0.2.7",), {"front": DOOR, "url": "https://192.0.2.7:8097"}, "here"),
+    ("192.0.2.7", "", ("192.0.2.7",), {"front": None, "url": "https://192.0.2.7:8097"}, "here"),                       # 새 PC 가 이미 그 주소를 가졌다
+    ("127.0.0.1", "", (), {"front": None, "url": ""}, ""),                                                          # 루프백에서만 듣는 관제소
+    ("127.0.0.1", "", (), {"front": DOOR, "url": "https://192.0.2.7:8097"}, ""),                                     # 장부만 남았다
+    ("127.0.0.1", "https://192.0.2.7:8097", (), {"front": None, "url": "https://192.0.2.7:8097"}, "other"),            # 두 번 옮겼다: 앞문은 더 앞의 PC 다
+    ("127.0.0.1", "https://192.0.2.9:8097", (), {"front": DOOR, "url": "https://192.0.2.7:8097"}, "other"),            # 그 뒤 주소를 바꿨다
+    ("198.51.100.3", "https://192.0.2.7:8097", (), {"front": DOOR, "url": "https://192.0.2.7:8097"}, "old"),           # 제 주소에서 듣지만 직접 주소는 앞문의 것이다
+    ("127.0.0.1", "https://192.0.2.7:8097", ("192.0.2.7",), {"front": DOOR, "url": "https://192.0.2.7:8097"}, "unknown"),  # 주소만 오고 콘솔은 아직 안 듣는다
+    ("127.0.0.1", "https://ops.invalid:8097", (), {"front": None, "url": "https://ops.invalid:8097"}, "unknown"),
+    ("127.0.0.1", "https://192.0.2.7:8097", (), None, "other"),
+    ("127.0.0.1", "https://192.0.2.7:8097", (), {"front": "깨진 꼴", "url": "https://192.0.2.7:8097"}, "other"),
+])
+def test_who_takes_the_address_comes_from_what_the_console_listens_to(monkeypatch, bind, redirect, mine, book, want):
+    import config
+    import front
+    monkeypatch.setattr(config, "CONSOLE_BIND", bind)
+    monkeypatch.setattr(config, "CONSOLE_REDIRECT", redirect)
+    monkeypatch.setattr(front, "here", lambda a: front.address(a) in mine)
+    assert confline.direct(None if book is None else (ledger("done", [], **book), NOW)) == want
+
+
+def test_an_address_that_cannot_be_measured_is_unknown(monkeypatch):
+    import config
+    import front
+
+    def broken(_a):
+        raise front.Failed("못 쟀다")
+    monkeypatch.setattr(config, "CONSOLE_BIND", "127.0.0.1")
+    monkeypatch.setattr(config, "CONSOLE_REDIRECT", "https://192.0.2.7:8097")
+    monkeypatch.setattr(front, "here", broken)
+    assert confline.direct((ledger("done", [], front=DOOR, url="https://192.0.2.7:8097"), NOW)) == "unknown"
+    assert confline.direct((confline.BAD, NOW)) == "unknown"
+
+
+def test_the_card_reads_the_address_by_itself(monkeypatch, tmp_path):
+    import config
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path))
+    os.makedirs(tmp_path / "move")
+    (tmp_path / "move" / "state.json").write_text(json.dumps(ledger("done", [], front=DOOR, url="https://192.0.2.7:8097")))
+    monkeypatch.setattr(owner, "state", lambda: MOVED)
+    for bind, redirect, want in (("127.0.0.1", "https://192.0.2.7:8097", "직접 주소는 tower 가 받아 넘긴다"), ("192.0.2.7", "", "직접 주소는 lg 가 바로 받는다")):
+        monkeypatch.setattr(config, "CONSOLE_BIND", bind)
+        monkeypatch.setattr(config, "CONSOLE_REDIRECT", redirect)
+        assert want in plain(confline.card(OWN, "", NOW)[1])

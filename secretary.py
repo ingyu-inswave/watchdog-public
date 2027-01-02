@@ -62,6 +62,7 @@ CUT_PCT = 25                        # 조수의 끊을 선(%) — 지침(`prompt
 START_TITLE = f"{NAME} 시작"
 START_LEAD = f"{NAME}는 늘 떠 있는 세션 하나다. 조회와 진단은 바로 하고, 고칠 일은 이슈로 띄운다."    # 시안 10절 「화면 글」
 INTRO = "관제소의 조수가 사는 이슈다. 닫지 않는다 — 세션만 세대를 바꿔 이어 간다. 시킬 일은 이 이슈의 대화로 보낸다."
+UNDECIDED_LOCK = "-"                # 저장소를 안 정한 조수의 시작 잠금 이름 — 저장소 키 꼴이 아니라 어느 키와도 안 겹친다
 RENEW_HEAD = "[새벽 교체]"
 RENEW_KIND = "secretary_renew"
 RENEW_MAX_SEC = 6 * 3600            # 조수의 턴이 끝나기를 이만큼 기다린다(대화의 「끝난 뒤 보내기」와 같다)
@@ -395,12 +396,37 @@ def start(conn, *, repo=None, launch=None, guard=None, before=None):
     else:
         key = repo
     with _start_lock(key), tracker.manual_launch():   # 사람 발사 — 팀 번호 이슈의 담당을 넘겨받는다(세션이 부른 CLI 는 빼고)
-        if repo is not None and not _goes_far(conn, key):
-            try:
-                repos.check_pick(conn, key, LAUNCH_OPTS["model"])
-            except repos.PickRefused as e:
-                raise Refused(repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code) from None
+        if repo is not None:
+            _check_pick(conn, key)
         return _start_locked(conn, key, launch, guard, before)
+
+
+def _check_pick(conn, key):
+    if _goes_far(conn, key):
+        return
+    try:
+        repos.check_pick(conn, key, LAUNCH_OPTS["model"])
+    except repos.PickRefused as e:
+        raise Refused(repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code) from None
+
+
+def start_issue(conn, iid, *, launch=None, guard=None):
+    """그 조수 이슈에 새 세션을 띄운다 → `start` 와 같은 사전(이슈 #20914, 꺼진 조수 대화의 「조수 시작」). `start` 는 이슈를 열쇠로 골라, 저장소를
+    안 정한 옛 조수(빈 열쇠)를 부르면 기본 조수가 대신 뜬다. 여기는 늘 이 이슈다. 열린 조수가 아니거나 같은 열쇠의 더 새 조수가 있으면 `Refused` 다 —
+    한 저장소에 조수가 둘 뜨지 않는다. 빈 열쇠는 중립 작업 폴더에서 뜨고 꼬리표는 그대로다."""
+    row = _open_secretary(conn, iid)
+    if row is None:
+        raise Refused(f"#{iid} 은 열린 조수가 아니다 — 아무것도 띄우지 않았다")
+    key = key_of(row)
+    if key and not repos.KEY_RE.fullmatch(key):
+        raise _unknown(key)
+    with _start_lock(key or UNDECIDED_LOCK), tracker.manual_launch():
+        now = find_open(conn, key)
+        if now is None or now["id"] != row["id"]:
+            raise Refused(f"지금 조수는 #{now['id']} 이다 — 아무것도 띄우지 않았다" if now else f"#{iid} 은 열린 조수가 아니다 — 아무것도 띄우지 않았다")
+        if key:
+            _check_pick(conn, key)
+        return _start_locked(conn, key, launch or issues._launch_core, guard or _guard, None)
 
 
 def _goes_far(conn, key):
@@ -432,7 +458,7 @@ def _start_locked(conn, key, launch, guard, before):
     iid = row["id"]
     if before:
         before(conn, iid)
-    res = launch(conn, iid, row, dict(LAUNCH_OPTS), build_prompt(conn, row, gen=generation(conn, iid)))
+    res = launch(conn, iid, row, {**LAUNCH_OPTS, **({} if key else {"place": "neutral"})}, build_prompt(conn, row, gen=generation(conn, iid)))
     if res.kind != "ok":
         issues._log_launch_fail(conn, iid, res.reason, res.maybe, res.unsure)
         # 떠 있을 수도 있으면 세션 id 를 싣는다 — 기록이 없어 가드가 못 보니, 다시 누르면 중복이다
@@ -820,14 +846,14 @@ def run_swap(now=None):
 _ANSWER = ("issue", "created", "launched", "existing", "bg", "kept", "note")
 
 
-def handle_api(repo=None):
-    """POST /api/secretary/start → (코드, 응답 사전). `repo` 는 저장소 키(None 이면 기본 조수). 칸은 `ok`·`url` 과 `start` 의
+def handle_api(repo=None, *, iid=None):
+    """POST /api/secretary/start → (코드, 응답 사전). `repo` 는 저장소 키(None 이면 기본 조수), `iid` 를 주면 그 조수 이슈다(`start_issue`). 칸은 `ok`·`url` 과 `start` 의
     칸이고 실패면 `error`(이슈가 있으면 나머지 칸도)다. 떴거나 산 세션이 있으면 200, 거절 409(모르는 저장소 400), 발사 실패 502,
     떠 있을 수도 있으면(`maybe`) 500, DB 오류 500."""
     try:
         conn = tracker.connect()
         try:
-            got = start(conn, repo=repo)
+            got = start(conn, repo=repo) if iid is None else start_issue(conn, iid)
         finally:
             conn.close()
     except Refused as e:
@@ -841,11 +867,11 @@ def handle_api(repo=None):
     return code, {**obj, "ok": False, "error": got["reason"], "maybe": got["maybe"]}
 
 
-def handle_form(repo=None, *, want_json=False):
+def handle_form(repo=None, *, iid=None, want_json=False):
     """POST /secretary/start(화면 폼, 토큰은 라우트가 쟀다) → (코드, 본문, 302 목적지). 떴거나 산 세션이 있으면 조수 대화
     (`/secretary/<번호>`, 이슈 #20111 판 3)로, 그 밖은 알림 화면이다. `want_json`(요청 머리 `Accept: application/json`)이면
-    `handle_api` 의 답을 JSON 글로 그대로 낸다(목적지 "")."""
-    code, obj = handle_api(repo)
+    `handle_api` 의 답을 JSON 글로 그대로 낸다(목적지 ""). `iid` 는 꺼진 조수 대화의 「조수 시작」이 싣는 이슈 번호다(이슈 #20914)."""
+    code, obj = handle_api(repo, iid=iid)
     if want_json:
         return code, json.dumps(obj, ensure_ascii=False), ""
     if obj["ok"]:

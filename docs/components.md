@@ -877,7 +877,7 @@ bin/merge-status [--state S|open] [--issue N] [--repo K] [--all] [--json]
 | `dbdoor.py` | **DB 문과 여는 쪽**(이슈 #20676)이다. `side(path)` 가 파일이냐 문이냐를 정하고, `Conn` 이 `sqlite3.Connection` 과 같은 꼴로 소켓에 SQL 을 보내며, `serve` 가 파일 곁에서 그것을 실행한다(`python3 dbdoor.py serve`) | 「DB 문과 다리」 절, [`deploy.md`](deploy.md) |
 | `pclink.py` | **다리**(이슈 #20676)다. 상대 PC 하나에 ssh 하나를 이어 두고 문 소켓을 놓으며 작은 읽기 사본을 보낸다. 문과 loopback 다리의 임시 유닛을 띄우고 걷는 `ensure`·`restart`, 그리고 `status`·`report` 도 여기다. 작업자 PC 로 가는 부탁, 작업 허가, 콘솔 소켓, 작업자에 놓는 코드도 이 다리가 나른다. 창구의 ssh(다리의 ssh 와 따로 띄운다)와 작업자 브랜치를 받는 `gather.Follow` 도 이 프로세스가 돌본다. 상대 쪽 짝은 `pcagent.py` 의 `link` `--feed` 로 띄운 다리(loopback 은 `[pc] loopback_mirror`)는 거울도 받아 `mirror.Sink` 에 넘기고 상태 파일의 `mirror` 칸에 적는다. | 「DB 문과 다리」 절, [`deploy.md`](deploy.md) |
 | `errand.py` | **부탁**(이슈 #20676)이다. 관제소가 다른 PC 에 시키는 일을 `call(pc, 이름, 값)` 과 `ask_what` 으로 보내고, 작업자에서는 `serve` 가 `TABLE` 에 적은 이름만 돌린다. 번호마다 장부를 남겨 많아야 한 번 돌고, 했는지 모르면 `Unsure` 다. 했는지 모르는 채 남은 일(띄우기, 이어 띄우기, 끄기, 글 넣기, 코드 우편)은 `settle` 이 그 PC 에 물어 끝낸다 | [`deploy.md`](deploy.md) 「DB 문과 다리」, 파일 머리 설명 |
-| `pccode.py` | **작업자 PC 에 놓는 코드**(이슈 #20676)다. 배포가 `prepare` 로 배포 사본과 `bin/` 의 묶음을 짓고 다리가 보낸다. `watch` 는 작업자마다 그 코드가 놓였나를 본다. 비밀값은 묶음에 안 들어간다. 바깥 플러그인은 표식 `FAR_JOBS` 가 있는 것만 담는다. 배포 잠금과 작업자가 읽는 `deploy_running()`(DB 행 `deploy_state`, 맥박이 90초 넘게 묵으면 안 도는 것)도 여기다 | [`deploy.md`](deploy.md), 파일 머리 설명 |
+| `pccode.py` | **작업자 PC 에 놓는 코드**(이슈 #20676)다. 배포가 `prepare` 로 배포 사본과 `bin/` 의 묶음을 짓고 다리가 보낸다. `watch` 는 작업자마다 그 코드가 놓였나를 본다. 콘솔이 듣는 자리는 콘솔이 뜰 때 `tell_console` 로 적고 다리가 그것을 먼저 본다(이슈 #20912). 비밀값은 묶음에 안 들어간다. 바깥 플러그인은 표식 `FAR_JOBS` 가 있는 것만 담는다. 배포 잠금과 작업자가 읽는 `deploy_running()`(DB 행 `deploy_state`, 맥박이 90초 넘게 묵으면 안 도는 것)도 여기다 | [`deploy.md`](deploy.md), 파일 머리 설명 |
 | `claude-plugin/hooks/env-mask.py`·`env-mask.sh` | **환경변수 출력 가리기 훅**(이슈 #20765)이다. Bash 의 `PreToolUse`·`PostToolUse` 에서 돈다. 셸 문(`env-mask.sh`)은 입력에 환경을 찍는 명령의 낱말도, 이 환경의 비밀값도 없으면 파이썬을 띄우지 않는다. 환경을 찍는 명령이면 출력과 3만 자를 넘어 따로 저장된 파일(그 세션의 `tool-results/` 바로 아래만)을 가리고, 권한을 묻지 않는 모드의 명령에는 `trap` 을 붙여 실패한 출력도 가린다. 어떤 고장에도 0 으로 끝난다. 배치는 `hooks.json` 과 `tests/test_claude_plugin.py` 의 `SETTINGS_LAYOUT` 이 함께 고정한다 | [`console-paths.md`](console-paths.md) 「비밀값 넘기기」 |
 | `claude-plugin/lib/secretshape.py` | **비밀값의 공용 꼴**(이슈 #20765)이다. 규칙 다섯(`RULES`), 비밀 이름 판정(`is_secret_name`), 환경 출력 가리기(`mask_env`), 환경을 찍는 명령 판정(`is_env_dump` 는 넉넉히, `runs_env_dump` 는 명령을 고치니 좁게)을 든다. 관제소의 `teampromote._secret_rules` 와 위 훅이 함께 쓴다. 관제소가 없는 PC 에도 깔리니 표준 라이브러리만 쓴다 | 없음(머리말이 정본) |
 | `claude-plugin/lib/permit.py`·`claude-plugin/hooks/work-permit.py` | **작업 허가**(이슈 #20676)다. 작업자의 짝이 `run/work-permit` 을 새로 적고, 9분 묵으면 배경 세션이 다음 도구 앞에서 선다. 앞 문은 `session-stop-gate.sh` 이고 살아 있으면 파이썬을 안 띄운다 | [`deploy.md`](deploy.md) 「작업 허가가 묵었을 때」, 파일 머리 설명 |
@@ -3894,7 +3894,7 @@ stamp 는 `<상태>|<해시>` 꼴이다(`sessionchat.fragment_stamp`). 앞부분
 
 ## `newround.py`
 
-이어 띄울 수 없는 대화는 셋이다. 작업 폴더(워크트리)가 머지 뒤 지워졌거나, 대화 기록의 보관 기간이 지났거나, 닫힌 이슈가 세션을 띄운 적이 없다.
+이어 띄울 수 없는 대화는 셋이다. 작업 폴더(워크트리)가 머지 뒤 지워졌거나, 대화 기록 파일이 없거나(보관 기간이 지나 지워진 것이 대부분이다), 닫힌 이슈가 세션을 띄운 적이 없다.
 
 - 예전에는 글 칸을 잠그고 「세션 띄우기」 링크로 이슈 정보의 머리 줄(`#launch`)에 보냈다. 닫힌 이슈의 그 줄에는 단추가 없어 눌러도 아무 일이 없었다.
   지금은 글 칸이 열려 있고(`data-round` 한 줄이 까닭을 말한다) 보내면 새 회차가 뜬다. 닫힌 이슈는 사람이 누른 띄우기의 규칙대로 진행이 된다.

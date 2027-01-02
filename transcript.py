@@ -61,6 +61,22 @@ def projects_root():
                               or claudedirs.sub("projects") or DEFAULT_PROJECTS)
 
 
+KEEP_DAYS = 30                     # Claude Code 가 대화 기록을 두는 날 수의 기본값(설정 `cleanupPeriodDays`)
+
+
+def keep_days():
+    """이 PC 의 Claude Code 가 대화 기록을 두는 날 수 — 사용자 설정 `settings.json` 의 `cleanupPeriodDays`, 없으면 `KEEP_DAYS`. 설정을 못 읽거나
+    날 수가 아니면 None 이다: 보관 기간을 모르니 지났다고 말하지 않는다(이슈 #20914)."""
+    try:
+        with open(os.path.join(os.path.dirname(projects_root().rstrip("/")), "settings.json"), encoding="utf-8") as f:
+            got = json.load(f).get("cleanupPeriodDays", KEEP_DAYS)
+    except FileNotFoundError:
+        return KEEP_DAYS
+    except (OSError, ValueError, AttributeError):
+        return None
+    return got if isinstance(got, (int, float)) and not isinstance(got, bool) and got > 0 else None
+
+
 _PATH_MEMO = {}                    # (projects 루트, sid) → 찾은 기록 파일. 없음은 담지 않는다.
 _PATH_MEMO_MAX = 4096
 

@@ -3,6 +3,9 @@
 실제 사고: 닫힌 이슈 #2679 의 마지막 회차는 머지 수리라 세션 번호가 비어 있었고 워크트리는 지워졌다. 글 칸은 「보낼 세션이 없다」로 잠겼고
 「세션 띄우기」는 단추가 없는 자리로 가는 링크였다."""
 import datetime
+import json
+import os
+import pathlib
 import re
 from html import unescape
 
@@ -340,3 +343,105 @@ def test_far_folder_is_known_after_a_failed_resume(conn, tmp_path, monkeypatch, 
     tracker.set_session_chat_state(conn, cid, "failed", reason="이어 띄우기 실패: subexec-claude-run: line 102: cd: /w/gone: No such file or directory",
                                    only_from="waking")
     assert newround.NO_FOLDER in _need(conn, iid).note()
+
+
+# ── 기록 파일이 없는 까닭(이슈 #20914) ─────────────────────────────────────────────
+
+DAY = 86400
+PAST, LOST = "1회차는 대화 기록의 보관 기간이 지나 이어 띄울 수 없다", "1회차는 대화 기록 파일을 찾지 못해 이어 띄울 수 없다"
+
+
+def _ago(sec):
+    return (datetime.datetime.now() - datetime.timedelta(seconds=sec)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _lost(conn, ago, *, tags="", **row):
+    """기록 파일이 없고 `ago` 초 전에 뜬 회차 하나인 열린 이슈 → (번호, 세션 번호, bg)."""
+    iid = tracker.create(conn, "기록이 없는 일", size="S", tags=tags)
+    sid, bg = tk.session(conn, iid, 0, n=1)
+    row = {"created": _ago(ago), **row}
+    conn.execute(f"UPDATE issue_session SET {','.join(k + '=?' for k in row)} WHERE issue_id=?", (*row.values(), iid))
+    conn.commit()
+    return iid, sid, bg
+
+
+def _job(bg, ago):
+    at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    f = pathlib.Path(os.environ["WATCHDOG_CLAUDE_JOBS"]) / bg / "state.json"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"state": "done", "tempo": "idle", "updatedAt": at}))
+    return f
+
+
+def test_a_session_that_ended_hours_ago_is_not_past_keeping(conn):
+    iid, _sid, _bg = _lost(conn, 5 * 3600)
+    assert _need(conn, iid).why == LOST
+    h = _flow(iid, conn)
+    assert "이 회차의 기록 파일을 찾지 못했다" in h and "보관 기간" not in h
+
+
+def test_past_keeping_is_said_when_it_is_past(conn):
+    iid, _sid, bg = _lost(conn, 40 * DAY)
+    _job(bg, 39 * DAY)
+    assert _need(conn, iid).why == PAST
+    assert "이 회차 대화는 보관 기간이 지나 없다" in _flow(iid, conn)
+
+
+@pytest.mark.parametrize("what", ["잡", "깨진 잡", "보낸 글", "붙인 때", "다른 PC", "다른 구동기"])
+def test_an_old_start_alone_does_not_make_it_past(conn, what):
+    """오래전에 떴어도 어제까지 움직였거나 이 PC 의 기간을 따르지 않는 세션이면 기간 탓이라 하지 않는다."""
+    row = {"붙인 때": {"attached_at": _ago(DAY)}, "다른 PC": {"pc": "far"}, "다른 구동기": {"driver": "opencode"}}.get(what, {})
+    iid, sid, bg = _lost(conn, 40 * DAY, **row)
+    if what == "잡":
+        _job(bg, DAY)
+    if what == "깨진 잡":
+        _job(bg, 39 * DAY).write_text("{")
+    if what == "보낸 글":
+        cid = tk.chat(conn, iid, 0, sid, "m1", "어제 보낸 글")
+        conn.execute("UPDATE issue_session_chat SET updated=? WHERE id=?", (_ago(DAY), cid))
+        conn.commit()
+    assert talkflow.threads(conn, iid, agents={}, registry=[])[0]["past"] is False
+
+
+@pytest.mark.parametrize("text,past", [('{"cleanupPeriodDays": 90}', False), ('{"cleanupPeriodDays": 7}', True), ("{}", True),
+                                       ('{"cleanupPeriodDays": "x"}', False), ("{", False)])
+def test_keeping_days_come_from_the_settings(conn, text, past):
+    """Claude Code 설정의 날 수를 따르고, 못 읽으면 지났다고 하지 않는다."""
+    p = pathlib.Path(transcript.projects_root()).parent / "settings.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    iid, _sid, _bg = _lost(conn, 40 * DAY)
+    assert talkflow.threads(conn, iid, agents={}, registry=[])[0]["past"] is past
+
+
+# ── 꺼진 조수 대화의 「조수 시작」(이슈 #20914) ─────────────────────────────────────────
+
+def _start_button(iid):
+    _code, page = talkview.render_page("t", iid, agents={}, registry=[])
+    m = re.search(r'<button [^>]*data-act="sec-start"[^>]*>', page)
+    return m and m[0]
+
+
+@pytest.mark.parametrize("tags", ["조수,repo:sample", "조수,repo:none", "조수"])
+def test_open_secretary_gets_a_start_button(conn, tags):
+    iid, _sid, _bg = _lost(conn, 5 * 3600, tags=tags)
+    nd = _need(conn, iid)
+    assert nd.start and nd.note() == LOST + ". 「조수 시작」을 누르면 이 대화에 새 세션이 뜬다"
+    a = _attrs(_flow(iid, conn))
+    assert (a["data-lock"], a["data-sec-start"], a["data-lock-why"]) == ("shut", "1", nd.note())
+    assert " hidden" not in _start_button(iid)
+
+
+def test_closed_or_replaced_secretary_has_no_start(conn):
+    iid, _sid, _bg = _lost(conn, 5 * 3600, tags="조수,repo:sample")
+    new = tracker.create(conn, "새 조수", size="S", tags="조수,repo:sample")
+    nd = _need(conn, iid)
+    assert not nd.start and nd.shut == f"이 저장소의 조수는 #{new} 이다 — 새 부탁은 그 조수에게 보낸다"
+    tracker.update(conn, iid, state="done")
+    nd = _need(conn, iid)
+    assert not nd.start and nd.shut == newround.SHUT_SEC
+    assert "data-sec-start" not in _attrs(_flow(iid, conn)) and " hidden" in _start_button(iid)
+
+
+def test_ordinary_issue_has_no_start_button(conn):
+    assert _start_button(_lost(conn, 5 * 3600)[0]) is None

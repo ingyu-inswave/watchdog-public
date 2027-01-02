@@ -1221,6 +1221,8 @@ _REAL_COORD_DELIVER_ASYNC = coord.deliver_async
 # 콘솔이 뜰 때 띄우는 데몬 스레드 둘(이슈 #1159) — autouse `_no_console_threads` 가 덮었다. 고리를 재는 시험이 되돌린다.
 import console  # noqa: E402
 _REAL_LOCAL_QUEUE = console._local_queue
+# 콘솔이 제 자리를 적는 진짜 구현(이슈 #20919) — `_no_console_threads` 가 덮었고 test_pccode 가 임시 뿌리에서 되돌린다.
+_REAL_TELL_CONSOLE = console.pccode.tell_console
 _REAL_TEAM_SYNC = console._team_sync
 _REAL_SEARCH_INDEXER = console._search_indexer
 _REAL_FRESH_WATCHER = console._fresh_watcher

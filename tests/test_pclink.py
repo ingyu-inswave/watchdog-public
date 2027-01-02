@@ -940,7 +940,8 @@ except OSError as e:
 
 
 def test_a_command_on_the_worker_reaches_the_console(asked):
-    """작업자의 명령이 여는 주소는 어디에도 없는 주소다. 답이 오면 다리의 소켓으로 온 것이다."""
+    """작업자의 명령이 여는 주소는 어디에도 없는 주소다. 답이 오면 다리의 소켓으로 온 것이다. 콘솔이 다른 자리로 다시 떠 그 자리를 적으면 배포가
+    적은 것이 그대로여도 다리가 새 자리로 다시 잇는다(이슈 #20912)."""
     class Page(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200)
@@ -966,6 +967,15 @@ def test_a_command_on_the_worker_reaches_the_console(asked):
         b = bridge(asked)
         up(b)
         assert call() == f"w1 콘솔 198.51.100.7:{port}/x"
+        more = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=more.serve_forever, daemon=True).start()
+        web.shutdown()
+        web.server_close()
+        web = more
+        assert not call().startswith("w1 콘솔")
+        with open(os.path.join(asked.home, "run", "console-at.json"), "w", encoding="utf-8") as f:
+            json.dump({"url": url, "bind": "127.0.0.1", "port": more.server_address[1]}, f)
+        wait(lambda: call() == f"w1 콘솔 198.51.100.7:{port}/x", 30)
         b.p.terminate()
         b.p.wait(10)
         assert call().startswith("w1 ") and "다리가 끊겼다" in call()

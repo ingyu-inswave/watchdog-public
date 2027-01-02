@@ -442,8 +442,8 @@ def test_a_new_pc_that_went_silent_while_waiting_does_not_hold_the_console_forev
 
 def test_ten_minutes_is_the_limit(two, capsys):
     before = picture(two)
-    two.mp.setitem(cm.FAR, "linked", lambda ask: {"rows": None})
-    assert go("w1", "--yes", "w1") == 1 and "한도" in cm.ledger()["why"]
+    two.mp.setitem(cm.FAR, "linked", lambda ask: {"rows": None, "why": "tw 로 가는 다리가 뜨기를 기다린다"})
+    assert go("w1", "--yes", "w1") == 1 and cm.ledger()["why"] == "한도를 넘겼다 — tw 로 가는 다리가 뜨기를 기다린다"
     assert cm.LIMIT_SEC == 600 and two.t - 1000 < cm.LIMIT_SEC + cm.BACK_SEC + 60
     intact(two, before)
 
@@ -480,6 +480,84 @@ def test_a_missing_thing_blocks_before_anything_is_sent(two, capsys):
     got = json.load(open(two.old.root + "/move/check-w1.json"))
     assert not got["ok"] and "busy" not in got and next(i for i in got["items"] if i["key"] == "login")["level"] == "block"
     assert go("w1", "--yes", "w1") == 1 and cm.ledger() is None and ("", "rsync") not in two.log
+
+
+# 명령 폴더가 든 원본이 배포 사본과 다른 폴더인 관제소(이슈 #20911)
+
+def apart(h, cli_bin="~/git/wd/bin"):
+    """원본이 따로인 관제소. 새 PC 가 답할 것은 `h.src` 에 있고 배포한 것은 `h.ours` 다."""
+    h.old.put(".watchdog/site.toml", f'[paths]\ndeploy_dir = "~/deploy"\ncli_bin = "{cli_bin}"\n[console]\nbind = "192.0.2.8"\n')
+    h.ours = {"bin/a": "1", "bin/b": "1"}
+    h.src = {"why": "", "files": dict(h.ours)}
+    h.asked = []
+    h.mp.setattr(cm.pccode, "sent", lambda: h.ours)
+    h.mp.setattr(cm, "speed", lambda trip: {"why": "안 잼"})
+    h.mp.setitem(cm.FAR, "source", lambda ask: h.asked.append(ask["src"]) or h.src)
+
+
+def item(h, key="source"):
+    return next((i for i in json.load(open(h.old.root + "/move/check-w1.json"))["items"] if i["key"] == key), None)
+
+
+def test_a_new_pc_without_the_source_is_blocked_before_anything_is_sent(two, capsys, _far=cm.FAR["source"]):
+    apart(two)
+    two.mp.setitem(cm.FAR, "source", _far)
+    two.old.put("deploy/DEPLOYED_FROM", json.dumps({"sha": "ab" * 20, "at": "", "dirty": False}))
+    assert go("--check", "w1") == 1
+    got = item(two)
+    assert got["level"] == "block" and "w1 의 ~/git/wd 로는" in got["text"] and two.new.top + "/git/wd/bin" in got["text"] and "abababab" in got["fix"]
+    assert "✘ 명령의 원본(bin)" in capsys.readouterr().out
+    assert go("w1", "--yes", "w1") == 1 and cm.ledger() is None and ("", "rsync") not in two.log and ("tw", "quiet") not in two.log
+
+
+@pytest.mark.parametrize("cli_bin", ["~/deploy/bin", "~/deploy/bin/", ""])
+def test_a_source_inside_the_deploy_copy_goes_with_it_and_is_not_asked(two, cli_bin, capsys):
+    apart(two, cli_bin)
+    assert go("--check", "w1") == 0 and item(two) is None
+    assert go("w1", "--yes", "w1") == 0 and not two.asked
+
+
+def test_a_source_of_another_version_is_told_and_the_move_goes_on(two, capsys):
+    apart(two)
+    assert go("--check", "w1") == 0 and item(two)["level"] == "ok" and two.asked == ["~/git/wd"]
+    two.src = {"why": "", "files": {"bin/a": "2", "bin/c": "1"}}
+    assert go("--check", "w1") == 0
+    assert item(two)["level"] == "warn" and "(bin/a, bin/b, bin/c)" in item(two)["text"]
+    assert go("w1", "--yes", "w1") == 0 and "주의: w1 의 ~/git/wd" in capsys.readouterr().out
+
+
+def test_a_source_that_vanished_while_waiting_stops_before_the_console_does(two, capsys):
+    apart(two)
+    before = picture(two)
+    two.mp.setattr(hold, "grip", lambda wait=0: two.src.update(why="No such file") or types.SimpleNamespace(close=lambda: None, hush=lambda: None))
+    assert go("w1", "--yes", "w1") == 1 and "No such file" in cm.ledger()["why"] and ("tw", "quiet") not in two.log
+    intact(two, before)
+
+
+def test_an_older_worker_code_is_not_asked_about_the_source(two, capsys):
+    apart(two)
+    two.mp.setattr(cm.pccode, "_digest", lambda path: "새판")
+    assert go("--check", "w1") == 1 and item(two)["level"] == "unknown" and not two.asked
+    apart(two, "~/deploy/bin")
+    assert go("--check", "w1") == 1 and item(two) is None
+
+
+def test_the_link_step_says_once_what_it_waits_for(two, capsys):
+    whys = ["다리를 기다린다", "코드를 기다린다 — 못 묶었다", "코드를 기다린다 — 못 묶었다", "다리를 기다린다"]
+    two.mp.setitem(cm.FAR, "linked", lambda ask: {"rows": None, "why": whys.pop(0)} if whys else {"rows": 3, "why": ""})
+    assert go("w1", "--yes", "w1") == 0
+    out = capsys.readouterr().out
+    assert out.count("못 묶었다") == 1 and out.count("다리를 기다린다") == 1 and "산 세션 3개" in next(s["note"] for s in cm.ledger()["steps"] if s["name"] == "link")
+
+
+@pytest.mark.parametrize("row, said", [
+    (None, "다리가 뜨기를"), ({"alive": False, "code": {"why": "옛말"}}, "다리가 뜨기를"),
+    ({"state": "잇는 중", "why": "열쇠를 안 받는다"}, "이어지기를 기다린다 — 열쇠를 안 받는다"),
+    ({"code": {"now": "prepare", "why": "[pccode] 못 묶었다(No such file)"}}, "코드를 놓기를 기다린다 — 못 묶었다(No such file)"),
+    ({"code": {"now": "put", "why": ""}}, "새 코드를 보내는 중"), ({"code": {"now": "", "why": ""}}, "산 세션 목록을")])
+def test_what_the_link_step_waits_for_is_read_from_the_bridge(monkeypatch, row, said):
+    monkeypatch.setattr(pclink, "links", lambda: [{"name": "w2", "alive": True}] + ([{"name": "tw", "alive": True, "state": pclink.LINKED, "why": "", **row}] if row else []))
+    assert said in cm._waiting("tw")
 
 
 @pytest.mark.parametrize("name", ["seat.py", "hold.py", "owner.py", "front.py", "quarantine.py"])

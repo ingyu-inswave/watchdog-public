@@ -13,6 +13,7 @@ import time
 import askcopy           # 팀원 이름(이슈 #20899)
 import calllog           # 지난 통화의 오간 말(이슈 #20871)
 import chain_state
+import claude_run
 import chatstt           # 음성 행의 소리가 있나(이슈 #20347)
 import commits
 import decisions
@@ -23,6 +24,7 @@ import said as said_mod     # 말풍선 아래의 「다르게 한 것」 줄(�
 import screensend
 import secretary_ledger
 import sessionchat
+import sessionwake
 import talkpair            # 내 글과 답의 이음(이슈 #20883)
 import timeline
 import tracker
@@ -80,14 +82,50 @@ def _seam(t, origin, lease, prev_n, n_of_bg, grace=False):
     return "launch", None
 
 
+_PAST = set()          # 보관 기간이 지났다고 본 실 — 대화 화면이 0.2초마다 다시 물어, 회차 84개인 이슈에서 잡 파일을 읽는 데만 5ms 가 들었다
+
+
+def _mark_past(conn, iid, ths):
+    """기록 파일을 못 찾은 실에 `past`(기록의 보관 기간이 지났다)를 단다(이슈 #20914). 그 세션이 마지막으로 움직인 때 — 시작·이슈에 붙은 때, 보낸
+    글이 바뀐 때, 잡 상태를 고친 때 가운데 가장 늦은 것 — 에서 보관 기간(`transcript.keep_days`)이 지났을 때만 참이다. 다른 PC 와 다른 구동기의
+    세션은 그쪽의 기간을 모르니 늘 거짓이다. 어제 끝난 대화의 기록이 없는 것은 기간 탓이 아니다."""
+    gone = [t for t in ths if t["path"] is None and not t["grace"]]
+    if not gone or not (days := transcript.keep_days()):
+        return
+    cut, said = time.time() - days * 86400, None
+    for t in gone:
+        r = t["row"]
+        if r.get("pc") or r.get("driver") or max(_at(r["created"]), _at(r.get("attached_at") or r["created"])) >= cut:
+            continue
+        key = (tracker.DB_PATH, days, t["bg"], t["sid"], r["created"])
+        if key in _PAST:
+            t["past"] = True
+            continue
+        if said is None:
+            said = dict(conn.execute("SELECT sid, MAX(updated) FROM issue_session_chat WHERE issue_id=? GROUP BY sid", (iid,)))
+        job = claude_run.job_path(t["bg"], "state.json") if t["bg"] else None
+        ended = 0
+        if job and os.path.exists(job):            # 없는 잡을 `job_state` 에 물으면 다른 구동기까지 묻는다
+            ended = (sessionwake.job_state(t["bg"]) or {}).get("updatedAt") or time.time()
+        t["past"] = max(ended, _at(said.get(t["sid"]) or r["created"])) < cut
+        if t["past"]:
+            _PAST.add(key)
+
+
+def _at(stamp):
+    """지역 시각 글 → epoch 초. 못 읽으면 지금이다 — 지났다고 말하지 않는 쪽."""
+    return _epoch_ms(stamp) / 1000 or time.time()
+
+
 def threads(conn, iid, *, agents=None, registry=None, path_for=transcript.path_for):
     """이 이슈의 실 — 세션 행마다 하나, `created` 오름차순(같으면 id).
 
     키: `row`(세션 행)·`n`(회차, 1부터)·`sid`(`sessionchat.issue_sids` 로 푼 값, 못 풀면 "")·`bg`·`sid8`(`bg` 또는
     `sid[:8]`)·`at`(`created` 지역 시각 글)·`ms`(epoch ms)·`path`(기록 자리 또는 None)·`only`(이 이슈에만)·`grace`(갓 떴거나 산 목록에 있다)·`seam`·
+    `past`(기록이 없고 보관 기간이 지났다, `_mark_past`)·
     `from_n`(인계 출발 회차)·`lease`(그 회차를 띄운 인계 잠금 행 또는 None)·`batch`(커밋 세션을 배치 잡이 띄웠나).
 
-    `expired` 는 기록 파일이 없는지로만 가른다(보관 기간 값에 기대지 않는다, 설계 8절) — 다만 갓 뜬 세션(`plainchat.RECENT_S` 안)과
+    `expired` 는 기록 파일이 없는지로만 가른다(보관 기간 값에 기대지 않는다, 설계 8절 — 까닭을 말할 때만 `past` 를 본다) — 다만 갓 뜬 세션(`plainchat.RECENT_S` 안)과
     산 목록(`agents`)에 있는 세션은 기록이 아직 없어도 아니다(기록은 세션이 뜨고 몇 초 뒤에 선다). sid 를 못 푼 행도
     기록 자리가 없으니 `expired` 다. bg id 가 빈 행은 다른 이슈와 나눴다는 근거가 없어 「이 이슈에만」으로 본다."""
     rows = list(reversed(tracker.sessions_for(conn, iid)))
@@ -104,12 +142,13 @@ def threads(conn, iid, *, agents=None, registry=None, path_for=transcript.path_f
         lease = lease_of.get(bg) if bg else None
         t = {"row": r, "n": n, "sid": sid, "bg": bg, "sid8": bg or sid[:8],
              "at": r["created"], "ms": _epoch_ms(r["created"]),
-             "path": path_for(sid) if sid else None, "only": not bg or bg in here,
+             "path": path_for(sid) if sid else None, "past": False, "only": not bg or bg in here,
              "lease": lease, "batch": origin == "commit" and tracker.batch_launched(conn, bg)}
         grace = plainchat._young(r) or bool(bg and agents and bg in agents)      # 갓 뜬 세션(10분 안)이거나 산 목록에 있다
         t["grace"] = grace
         t["seam"], t["from_n"] = _seam(t, origin, lease, n - 1 or None, n_of_bg, grace)
         out.append(t)
+    _mark_past(conn, iid, out)
     return out
 
 

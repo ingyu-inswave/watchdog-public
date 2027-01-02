@@ -197,9 +197,12 @@ def test_older_line_is_a_button_or_the_first_record_note():
 
 
 def test_expired_rounds_fold_into_one_line():
-    ths = [_th(n, "expired") for n in (2, 3, 4)]
-    h = _render([{"kind": "fold", "key": "f:00000002", "ms": tk.ms(120), "threads": ths}])
+    ths = [dict(_th(n, "expired"), past=True) for n in (2, 3, 4)]
+    fold = {"kind": "fold", "key": "f:00000002", "ms": tk.ms(120), "threads": ths}
+    h = _render([fold])
     assert "2~4회차 · 보관 기간이 지나 대화가 없다 · 3개" in h and h.count("<summary") == 1
+    ths[1]["past"] = False                 # 하나라도 기간 탓이라 말할 수 없으면 찾지 못했다고만 한다(이슈 #20914)
+    assert "2~4회차 · 기록 파일을 찾지 못했다 · 3개" in _render([fold])
 
 
 def test_history_kinds_link_where_the_info_face_does():
@@ -710,13 +713,15 @@ def test_dock_ph_carries_the_ended_notice_only_when_ended():
     gone = {"nl": {"kind": "gone", "at": at}}
     assert talkview.dock_ph(gone, th, "", None) == f"3회차는 {hm} 에 꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다"
     assert talkview.dock_ph({"nl": {"kind": "gone"}}, th, "", None) == "3회차는 꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다"
-    assert talkview.dock_ph(None, th, "expired", None) == "3회차는 보관 기간이 지나 이어 띄울 수 없다"
+    assert talkview.dock_ph(None, dict(th, past=True), "expired", None) == "3회차는 보관 기간이 지나 이어 띄울 수 없다"
+    assert talkview.dock_ph(None, th, "expired", None) == "3회차는 기록 파일을 찾지 못해 이어 띄울 수 없다"
     for v in ({"nl": {"kind": "busy"}}, {"nl": {"kind": "idle", "at": at}}, {"nl": {"kind": "waking"}}):
         assert talkview.dock_ph(v, th, "", None) == ""
     assert talkview.dock_ph(gone, th, "", {"n": 4}) == "" and talkview.dock_ph(gone, None, "", None) == ""
     # 폰·좁은 창 짧은 글(`data-ph-n`) — 회차는 칩이 보인다
     assert talkview.dock_ph(gone, th, "", None, short=True) == "보내면 이어 띄운다"
-    assert talkview.dock_ph(None, th, "expired", None, short=True) == "보관 기간이 지났다"
+    assert talkview.dock_ph(None, dict(th, past=True), "expired", None, short=True) == "보관 기간이 지났다"
+    assert talkview.dock_ph(None, th, "expired", None, short=True) == "기록을 찾지 못했다"
     assert talkview.dock_ph({"nl": {"kind": "busy"}}, th, "", None, short=True) == ""
 
 
@@ -733,7 +738,7 @@ def test_phone_placeholders_fit_one_line_and_an_empty_box_is_one_line():
     body = js[js.index("var PH = {"):js.index("var HINT_CARD")]
     short = [m[1] for m in re.finditer(r"\[\s*'[^']*',\s*'([^']*)'\s*\]", body)]
     assert len(short) >= 5                                  # busy·gone·waking·card·relay
-    for t in short + [talkview.DOCK_PLACEHOLDER, talkview.PH_GONE_N, talkview.PH_EXPIRED_N]:
+    for t in short + [talkview.DOCK_PLACEHOLDER, talkview.PH_GONE_N, talkview.PH_EXPIRED_N, talkview.PH_LOST_N]:
         assert len(t) <= PHONE_PH_MAX, t
     # 대화 면 폰 문턱이 짧은 글을 고른다
     assert "matchMedia('(max-width:1179px) and (pointer:coarse),(max-width:767px)')" in js
@@ -770,7 +775,7 @@ def test_flow_root_carries_both_input_notices(tmp_path, monkeypatch):
     import transcript_data as td
     conn = tracker.connect()
     iid = tracker.create(conn, "꺼진 회차", size="S")
-    s1, _b1 = tk.session(conn, iid, 0, n=1)                  # 기록 없음 — 보관 지난 회차
+    s1, _b1 = tk.session(conn, iid, -40 * 86400, n=1)                  # 기록 없음 — 보관 지난 회차
     s2, _b2 = tk.session(conn, iid, 30, n=2)
     tk.transcript(tmp_path, monkeypatch, s2, [td.turn_user("일", "p2", ts=tk.z(31)), td.answer("끝", ts=tk.z(35))])
     code, h = talkview.render_flow(conn, iid, sid=s2, token="t", agents={}, registry=[])

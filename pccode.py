@@ -12,7 +12,8 @@
 - **사이트 설정은 가려 쓴다**(`site_text`). `SITE_KEEP` 에 적은 칸만 가고, 새 칸은 시험이 어느 쪽인지 묻는다. 플러그인의 칸은 켠
   플러그인이 `FAR_SITE` 에 이름을 적은 것만 간다.
 - **무엇을 보낼지는 배포가 정한다**(`prepare` 가 `want.json` 에). 다리가 그때그때 재면 아직 배포 안 한 원본의 `bin/` 과 옛 배포 사본이 섞인
-  코드를 보낸다. 관제소의 주소도 함께 적는다. 다리의 유닛은 콘솔의 환경변수를 모른다.
+  코드를 보낸다. 관제소의 주소도 함께 적지만, 콘솔이 뜨며 적은 것(`tell_console`)이 있으면 그것이 이긴다 — 듣는 주소는 배포 없이도 바뀌고, 배포와
+  다리는 콘솔의 환경변수를 모른다.
 - **앞 배포가 적은 것은 보낼 것이 아니다**(`placed`). 묶을 때의 배포 사본을 함께 적어 두고, 지금의 것과 다르면 적은 것이 없는 셈 친다.
   `prepare` 가 졌거나 안 불린 배포(작업자가 없던 동안, 팀 설치의 `bin/install`) 뒤에도 다리가 알아보고 다시 짓는다.
 
@@ -36,6 +37,7 @@ import tempfile
 import time
 
 import config
+import dbdoor
 import farjobs
 import owner
 import pcagent
@@ -191,11 +193,11 @@ def placed(deploy_dir, src):
     return h.hexdigest()[:32]
 
 
-def files(deploy_dir, src):
-    """→ `([Row] 이름순, 뺀 이름들)`. 뺀 것은 비밀이거나 보통 파일이 아닌 것이다. 늘 안 담는 것(시험, 캐시)은 안 적는다."""
+def _sift(found):
+    """`(이름, 자리)` 들 → `([Row], 뺀 이름들)`. 뺀 것은 비밀이거나 보통 파일이 아닌 것이다."""
     named, digests = _secrets()
     rows, left = [], []
-    for name, path in sorted(_copied(deploy_dir) + _carried() + _sourced(src)):
+    for name, path in sorted(found):
         if name not in NOT_SECRET and any(named(part) for part in name.split("/")) or os.path.islink(path) or not os.path.isfile(path):
             left.append(name)
             continue
@@ -204,8 +206,42 @@ def files(deploy_dir, src):
             left.append(name)
         else:
             rows.append(Row(name, path, bool(os.stat(path).st_mode & 0o111), digest))
+    return rows, left
+
+
+def files(deploy_dir, src):
+    """→ `([Row] 이름순, 뺀 이름들)`. 늘 안 담는 것(시험, 캐시)은 안 적는다."""
+    rows, left = _sift(_copied(deploy_dir) + _carried() + _sourced(src))
     made = _register(src)
     return sorted([*rows, Row(REGISTER, made, False, hashlib.sha256(made).hexdigest())], key=lambda r: r.name), left
+
+
+def source(src):
+    """원본이 묶음에 더하는 것만 본다 → `{이름: 지문}`. 그 원본으로는 묶음을 못 지으면 `Failed`. 관제소를 옮기기 앞에 새 PC 에서 부른다(`console_move`) — 거기 배포 사본은 아직 없다."""
+    src = os.path.normpath(os.path.expanduser(src))
+    try:
+        rows, _left = _sift(_sourced(src))
+        made = _register(src)
+    except (OSError, UnicodeError) as e:
+        raise Failed(f"{getattr(e, 'strerror', None) or type(e).__name__}: {getattr(e, 'filename', None) or src}") from None
+    got = {r.name: f"{r.digest} {int(r.exe)}" for r in rows} | {REGISTER: f"{hashlib.sha256(made).hexdigest()} 0"}
+    if gone := [n for n in MUST if n.startswith("bin/") and n not in got]:
+        raise Failed(f"{src} 에 {gone[0]} 이 없다")
+    return got
+
+
+def sent():
+    """지금 작업자에 놓는 묶음에서 원본이 더한 것 → `{이름: 지문}`(`source` 와 같은 꼴). 배포할 때의 원본이라 그 뒤에 머지만 된 것은 안 섞인다. 적은 묶음이 없으면 None."""
+    want = wanted()
+    if want is None:
+        return None
+    try:
+        with tarfile.open(want.path, "r:gz") as tf:
+            rows = ((m.name.partition("/")[2], m) for m in tf if m.isfile())
+            return {n: f"{hashlib.sha256(tf.extractfile(m).read()).hexdigest()} {int(bool(m.mode & 0o111))}" for n, m in rows
+                    if n.startswith("bin/") or n in (*SRC_FILES, REGISTER)}
+    except (OSError, tarfile.TarError, EOFError):
+        return None
 
 
 def fingerprint(rows):
@@ -291,6 +327,51 @@ def bundle(deploy_dir, src):
 def facts():
     """지금 이 프로세스가 아는 관제소의 주소. 환경변수가 이긴 값이다 — 작업자는 그 환경변수를 모른다."""
     return {"url": config.cli_base(), "bind": config.CONSOLE_BIND, "port": config.CONSOLE_PORT}
+
+
+def _console_path():
+    return wdhome.path("run", "console-at.json")
+
+
+def console_at():
+    """콘솔이 마지막으로 뜨며 적은 제 자리. `facts` 의 꼴이고, 적은 적이 없거나 못 읽으면 None."""
+    try:
+        with open(_console_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return {"url": str(d["url"]), "bind": str(d["bind"]), "port": int(d["port"])}
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+
+
+def _not_the_console():
+    """이 콘솔의 자리를 작업자에게 알리면 안 되나. 상태 뿌리를 산 콘솔과 함께 쓰는 사본 콘솔이 적으면 작업자들이 모두 사본으로 간다. DB 를 딴 데로
+    돌렸거나, 환경변수로 자리를 받았는데 다른 콘솔이 이미 돌면 사본이다."""
+    import tracker
+    if os.path.realpath(tracker.DB_PATH) != os.path.realpath(wdhome.path("tracker.db")):
+        return True
+    return bool(os.environ.get("OPS_SVC_HOST") or os.environ.get("OPS_SVC_PORT")) and dbdoor.another("콘솔")
+
+
+def tell_console():
+    """콘솔이 포트를 연 뒤 제 자리를 적는다 → 새로 적었나. 그대로면 파일에 손대지 않는다 — 다리는 이 파일이 바뀌면 작업자의 설정을 다시 맞추고, 자리가
+    달라졌으면 다시 잇는다. 못 적어도 콘솔은 돈다."""
+    try:
+        at, path = facts(), wdhome.own_in_test(_console_path())
+        if at == console_at() or _not_the_console():
+            return False
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".console-at.", dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(at, f, ensure_ascii=False)
+            os.replace(tmp, path)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+    except OSError as e:
+        print(f"[pccode] 콘솔의 자리를 못 적어 작업자의 명령이 옛 자리로 갈 수 있다: {e}", file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 def _tilde(v):
@@ -438,7 +519,7 @@ def wanted():
     try:
         with open(_home("want.json"), encoding="utf-8") as f:
             d = json.load(f)
-        got = Want(d["code"], _home(d["code"] + ".tgz"), {k: d["facts"][k] for k in ("url", "bind", "port")})
+        got = Want(d["code"], _home(d["code"] + ".tgz"), console_at() or {k: d["facts"][k] for k in ("url", "bind", "port")})
         if not d["mark"] or placed(d["deploy"], d["src"]) != d["mark"]:
             return None
     except (OSError, ValueError, LookupError, TypeError):
@@ -447,12 +528,14 @@ def wanted():
 
 
 def stamp():
-    """「보낼 것」을 마지막으로 적은 때. 이것이 달라지면 다리가 다시 읽는다. 적은 적이 없으면 None."""
-    try:
-        st = os.stat(_home("want.json"))
-    except OSError:
-        return None
-    return st.st_mtime_ns, st.st_ino
+    """「보낼 것」과 콘솔의 자리를 마지막으로 적은 때. 이것이 달라지면 다리가 다시 읽는다. 적은 적이 없는 쪽은 None."""
+    def at(path):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_ino
+    return at(_home("want.json")), at(_console_path())
 
 
 def _lag(row, code):

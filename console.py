@@ -101,6 +101,7 @@ import changes  # noqa: E402 — 화면 신선도 감시기·`/fresh`(이슈 #20
 import boxreport  # noqa: E402 — API 세션이 올린 리포트의 띠와 틀(이슈 #20731)
 import boxstat  # noqa: E402 — 타워 수집기 스레드(이슈 #20109)
 import stagelog  # noqa: E402 — 단계 바뀜 기록 일꾼(이슈 #20328)
+import pccode  # noqa: E402 — 콘솔이 듣는 자리를 다리에 알린다(이슈 #20912)
 import pccheck  # noqa: E402 — 등록한 PC 의 점검(이슈 #20730)
 import pcs  # noqa: E402 — PC 표본 스레드(이슈 #20228)
 import phoneslot  # noqa: E402 — 폰 하단 끝 단추에 둘 것 `/talk/slot`(이슈 #20544)
@@ -8791,7 +8792,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(403, _page("토큰 불일치", active="/issues"))
             return
-        code, body, loc = secretary.handle_form(secretary_repo(raw), want_json=want_json)
+        issue = (urllib.parse.parse_qs(raw).get("issue") or [""])[0]        # 꺼진 조수 대화의 「조수 시작」(이슈 #20914) — 그 이슈에 띄운다
+        code, body, loc = secretary.handle_form(secretary_repo(raw), iid=(int(issue) if re.fullmatch("[0-9]{1,12}", issue) else 0) if issue else None,
+                                                want_json=want_json)
         invalidate_agents()
         _log("POST", self.path, tok_hdr, code)
         if want_json:
@@ -12339,6 +12342,7 @@ def main():
     srv = tlsserve.Server((HOST, PORT), Handler, ssl_ctx=ctx,
                           log=lambda method, path, code: _log(method, path, False, code), redirect=config.redirect_origin())
     print(f"console on {'https' if ctx is not None else 'http'}://{HOST}:{PORT}")
+    pccode.tell_console()       # 작업자의 명령이 올 자리(이슈 #20912) — 포트를 연 뒤라야 실제로 듣는 자리다
     _relay_client(srv)
     _relay_reach()      # 물러서기 재기 — 중계 스레드 뒤(재기는 중계 상태를 읽는다)
     servepy.listening((HOST, PORT), ctx is not None)    # 갈아탄 파이썬이 첫 화면을 냈나(이슈 #20670)

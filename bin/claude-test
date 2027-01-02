@@ -422,6 +422,7 @@ PRECHECK = {
     "tests/test_termdoor.py::test_gate_of_the_three_routes": "터미널의 길이 토큰과 손님을 재는지(이슈 #20898)",
     "tests/test_termdoor.py::test_no_other_way_to_write_these_settings": "켜기와 도메인 열기를 설정 저장의 다른 길로 못 하는지(이슈 #20898)",
     "tests/test_termdoor.py::test_logs_and_errors_have_no_text": "친 글과 화면 글이 로그와 예외 글에 안 남는지(이슈 #20898)",
+    "tests/test_console.py::test_main_leaves_no_real_thread_behind": "콘솔 기동에 더한 줄이 시험에서 스레드를 띄우거나 운영 자리에 닿는지 — 루트 conftest `_no_console_threads` 에 안 막으면 진다(기동 줄 하나가 빨강 2번, 이슈 #20918·#20919)",
 }
 # 짧은 점검에 드는 개인 플러그인 시험(레인 줄 `개인점검`, 이슈 #20121 판 3) — 개인 묶음 기준 경로와 이유. `PRECHECK` 가 못
 # 잡은 12-03 ~ 12-08 게이트 빨강 13번 중 5번이 이 다섯에서 졌다. 다 합쳐 5초 남짓이다(직렬, 2026-12-09).

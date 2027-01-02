@@ -84,6 +84,9 @@ OLDER = "앞 회차 불러오기"
 WEEKDAYS = "월화수목금토일"
 FOLD_TEXT = "{span}회차 · 보관 기간이 지나 대화가 없다 · {n}개"
 EXPIRED_TAIL = "이 회차 대화는 보관 기간이 지나 없다"
+# 기록 파일이 없지만 보관 기간이 지났다고는 말할 수 없는 회차(실의 `past` 가 거짓, 이슈 #20914) — 위의 두 글과 짝이다
+FOLD_LOST = "{span}회차 · 기록 파일을 찾지 못했다 · {n}개"
+LOST_TAIL = "이 회차의 기록 파일을 찾지 못했다"
 HANDOFF_VIEW = "HANDOFF 보기"
 HANDOFF_GONE = "인계문은 그 워크트리에 있었다 — 지금 찾을 수 없다"
 HANDOFF_UNKNOWN = "인계문이 있는지 모른다"       # 읽기 화면이 못 읽은 까닭을 말한다
@@ -106,13 +109,15 @@ FULL_LOCKED = "지금 열리지 않는다(404)"
 # 받는 세션이 없거나 보관 지난 회차를 고른 때(판단 26) — 지금 줄이 입력칸 잠금과 같은 말을 한다(보관 지남은 종료됨이라 지금 줄이
 # 서지 않고 입력칸 안내 `PH_EXPIRED` 가 말한다, #2291)
 LOCK_NOW = {"none": ("세션 없음", "보낼 세션이 없다 — 정보 면에서 세션을 띄운다"),
-            "expired": ("종료됨", "보관 기간이 지나 이어 띄울 수 없다 — 새 회차로 시작한다")}
+            "expired": ("종료됨", "대화 기록이 없어 이어 띄울 수 없다 — 새 회차로 시작한다")}
 # 종료됨 입력칸 안내(#2291) — 종료됨에는 지금 줄이 서지 않고 이 글이 입력칸 안에서 말한다. 시각은 `HH:MM`. 폰·좁은 창은 짧은
 # 글(`data-ph-n`)이다 — 390 폭에서 칩·📎·보내기 옆 글 칸 한 줄(16px 글자 11자 안팎)에 들어야 한다. 회차는 칩이 보인다
 PH_GONE = "{n}회차는 {at}꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다"
 PH_EXPIRED = "{n}회차는 보관 기간이 지나 이어 띄울 수 없다"
+PH_LOST = "{n}회차는 기록 파일을 찾지 못해 이어 띄울 수 없다"
 PH_GONE_N = "보내면 이어 띄운다"
 PH_EXPIRED_N = "보관 기간이 지났다"
+PH_LOST_N = "기록을 찾지 못했다"
 # 로그인 끊김으로 끝난 회차(이슈 #20290) — 보내면 곧장 이어 띄우지만 이 머신 로그인이 그대로면 다시 끊긴다. 계정 한도로 끝난 회차는
 # 여유가 없으면 조각 `data-lim` 이 「계정 여유가 생기면 보낸다」로 이기고, 여유가 있으면 「보내면 이어 띄운다」가 참이다
 PH_LOGIN = "로그인이 끊겨 꺼졌다 — 계정을 바꾼 뒤 보내면 이어 띄운다"
@@ -462,7 +467,7 @@ def _seam(iid, it, key, items):
         body = (f'{n}회차 · {ui.esc(SHARED_TEXT.format(name=_name(th)))} · '
                 + _a(f"/issues/{int(iid)}/talk?session={ui.esc(sid8)}", SHARED_BTN))
     elif seam == "expired":
-        body = f'{n}회차 · {ui.esc(_origin_text(th))} · {EXPIRED_TAIL}'
+        body = f'{n}회차 · {ui.esc(_origin_text(th))} · {EXPIRED_TAIL if th.get("past") else LOST_TAIL}'
     elif place and (th.get("row") or {}).get("origin") == "attach":      # 관제소 밖에서 연 세션(이슈 #20544 판 2) — 회차도 띄운 값도 없다
         body = f"{OUTSIDE_TEXT} · {ui.esc(place)}"
     elif place and n == 1:          # 일반 대화의 시작(이슈 #20544) — 「12-17 12:39 시작 · 관제소 폴더 · Opus high」
@@ -571,7 +576,8 @@ def _fold(it, key):
     span = f"{min(ns)}~{max(ns)}" if len(set(ns)) > 1 else (f"{ns[0]}" if ns else "")
     rows = "".join(f'<div>{t["n"]}회차 · {ui.esc(str(t.get("at") or "")[5:10])} · {ui.esc(_origin_text(t))}</div>'
                    for t in ths)
-    inner = (f'<summary>{ui.icon("history")}<span class="tx">{FOLD_TEXT.format(span=span, n=len(ths))}</span>'
+    text = (FOLD_TEXT if all(t.get("past") for t in ths) else FOLD_LOST).format(span=span, n=len(ths))
+    inner = (f'<summary>{ui.icon("history")}<span class="tx">{text}</span>'
              f'{_hm(it.get("ms"))}{ui.icon("expand_more")}</summary><div class="fbody">{rows}</div>')
     return _keyed(key, "details", "ln fold", inner, _attrs(it))
 
@@ -741,6 +747,8 @@ def dock_ph(view, th, lock, relay, short=False, model=""):
     if th is None or relay:
         return ""
     if lock == "expired":
+        if not th.get("past"):
+            return PH_LOST_N if short else PH_LOST.format(n=int(th["n"]))
         return PH_EXPIRED_N if short else PH_EXPIRED.format(n=int(th["n"]))
     if lock or view is None or view["nl"]["kind"] != "gone":
         return ""
@@ -1580,7 +1588,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
         away += f'data-lock-why="{ui.esc(away_why)}" '
     elif nd and nd.shut:
         lock, ph, ph_n = "shut", AWAY_PH, AWAY_PH
-        away += f'data-lock-why="{ui.esc(nd.note())}" '
+        away += f'data-lock-why="{ui.esc(nd.note())}" ' + ('data-sec-start="1" ' if nd.start else "")
     elif nd:
         lock, ph = "", newround_ph(nd)
         ph_n = ph
@@ -2986,8 +2994,16 @@ def _round_need(conn, iid, issue, ths, recv, registry):
     return newround.need(conn, iid, issue, th, threads=ths, registry=registry)
 
 
+def _start_btn(on):
+    """잠긴 보내기 자리의 「조수 시작」(이슈 #20914) — 세션만 꺼졌고 이어 띄울 수 없는 열린 조수의 대화다(`newround.Need.start`). 누르면 이 이슈에 새
+    세션을 띄우고 이 대화를 다시 싣는다(`web/sessionchat.js` `secStart`). 늘 그려 두고 조각의 `data-sec-start` 가 여닫는다."""
+    import secretary                   # 늦은 import — secretary 가 issues 를 싣는다
+    return (f'<button type="button" class="btn pri tk-start" data-act="sec-start" data-url="{ui.base()}{secretary.PAGE_PATH}"{"" if on else " hidden"}>{ui.icon("play_circle")} '
+            f'<span class="sc-lab">{secretary.START_TITLE}</span></button>')
+
+
 def _form_html(token, iid, recv, lock, who="", th=None, *, saved=(), mine=0, role="", coord=False, plain=False, rounds=0, away="",
-               voice=False, call=False, rnote=""):
+               voice=False, call=False, rnote="", start=False):
     """바닥 칸 작성 폼 — 옛 정보 면 패널(`sessionchat.render_panel`, 이슈 #2245 에서 걷음)의 붙박이 폼을 옮겼다(보내기
     POST 는 그대로). 받는 세션은 숨은 칸 `sid`
     (시트가 바꾼다). 글 칸 앞 `.tk-whoslot` 이 받는 세션 칩 자리다(`who` 는 처음 그린 열쇠 줄 `_who_piece`, #2291). 잠금이면
@@ -3029,6 +3045,7 @@ def _form_html(token, iid, recv, lock, who="", th=None, *, saved=(), mine=0, rol
                f'{ui.icon("mic")}</button>' if voice else "")
             # 보내면 새 회차가 뜨는 대화의 한 줄(이슈 #20808) — 까닭과 이슈 상태가 바뀐다는 말. 빈 글이면 숨는다(`web/sessionchat.js` `roundSync`)
             + f'<span class="meta tk-round"{"" if rnote else " hidden"}>{ui.esc(rnote)}</span>'
+            + (_start_btn(start) if role == "sec" else "")
             + send + ("" if lock in LOCK_FORM and lock not in WHY_LOCKS else chatsched_view.chevron_html())
             + '</div><div class="sc-err meta" role="status"></div>'
             # `r` 이 가는 칸 셋 가운데 하나(#2345 판단 24·25). 잠긴 칸(disabled)이면 CSS 가 안내 줄을 숨긴다.
@@ -3306,7 +3323,7 @@ def render_page(token, iid, *, session="", agents, registry):
             + (tparts["fold"] + tparts["closed"] if tparts else "")
             + _form_html(token, iid, recv, lock, _who_piece(None if plain and len(ths) < 2 else first, sessionchat._Keys()), th=first, rnote=nd.note() if nd and not nd.shut else "",
                          saved=dsaved, mine=nmine, role=role, coord=bool(facts["coord"]), plain=plain, rounds=facts["rounds"], away=away,
-                         voice=voice, call=call)
+                         voice=voice, call=call, start=bool(nd and nd.start))
             + '</div>')
     # 칠한 칸의 토큰 색은 `/code` 와 같은 `hl_css` 그대로(판단 56) — 대화 면 CSS 가 뒤에 와서 바탕·`.cs`·줄 그릇을 덮는다
     # 테마 칠하기는 셸 `hl_css` 뒤(같은 특이도라 순서로 이긴다), 대화 면 CSS 앞. 대화 면 CSS 는 인라인이라 셸 CSS 처럼 글꼴 주소에

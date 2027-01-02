@@ -391,7 +391,7 @@ def test_quick_record_failure_may_be_running(conn, alive, launches, monkeypatch)
 def test_quick_no_launch_place_is_a_plain_failure(conn, alive, monkeypatch):
     import repos
 
-    def nowhere(conn, iid, pc=None):
+    def nowhere(conn, iid, pc=None, kind="launch"):
         raise repos.NoLaunchRepo("등록된 저장소가 없다")
     monkeypatch.setattr(dispatch, "launch_place", nowhere)
     _no_launch(monkeypatch)
@@ -1035,7 +1035,7 @@ def test_no_place_failure_row_points_where_to_fix(conn, alive, head_ok, monkeypa
     """발사 자리 거절 실패 줄은 고칠 자리를 잇는다 — 저장소 등록 안내(옛 거절 화면)."""
     import repos
 
-    def nowhere(conn, iid, pc=None):
+    def nowhere(conn, iid, pc=None, kind="launch"):
         raise repos.NoLaunchRepo("등록된 저장소가 없다")
     monkeypatch.setattr(dispatch, "launch_place", nowhere)
     _no_launch(monkeypatch)

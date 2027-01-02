@@ -9,6 +9,9 @@
     lost      옛 DB 에 쓰는 프로그램이 도는 채로 옮긴다. 새 콘솔이 받은 것을 두고 되돌아온다
     gone      마지막 걸음에서 새 PC 의 전원이 나간다. `--undo --lost`
     reboot    옮긴 뒤 앞문을 가진 PC 를 껐다 켠다
+    address   옮긴 뒤 직접 주소를 새 관제소로 가져오고 앞의 PC 를 끈다. 설정의 「구성」 줄이 그때그때 누가 받는지 말한다(이슈 #20913)
+    apart     명령의 원본이 배포 사본과 다른 폴더인 관제소. 새 PC 에 원본이 없으면 안 옮기고, 도중에 사라지면 무엇을 기다리는지 말한다(#20911)
+    bind      콘솔이 듣는 자리를 바꾸고 콘솔만 다시 켠다(이슈 #20912). 배포는 없다. 옮긴 바로 뒤에도 한다
 
 **평소에는 `move` 하나만 돈다.** 가상 PC 는 기계에 한 벌만 선다. 옮기는 명령(`console_move`·`seat`·`front`·`fromcopy`)을 고쳤으면 게이트가 안 도는 때에
 `WATCHDOG_VPC_LONG=1` 로 모두 돌린다. 장면을 고르려면 `VPC_SEAT_ONLY="move fails"` 나
@@ -27,7 +30,7 @@ import vpc
 from test_vpc_repos import PROJ
 from vpc import seats
 
-SCENES = ("move", "after", "fails", "killed", "lost", "gone", "reboot", "hubonly", "copy")
+SCENES = ("move", "after", "fails", "killed", "lost", "gone", "reboot", "address", "hubonly", "apart", "copy", "bind")
 ONLY = tuple(os.environ.get("VPC_SEAT_ONLY", "").split()) or (SCENES if os.environ.get("WATCHDOG_VPC_LONG") == "1" else ("move",))
 SECRETS = (".watchdog/token", ".watchdog/tls", ".ssh/id_watchdog_pc")
 KEPT = ("issue", "issue_decision", "issue_file", "issue_report", "issue_log", "setting")
@@ -559,6 +562,110 @@ class Scenes(seats.Seats):
         self.told["faces"] = self.faces()
         self.show("[합격선 3] 옮긴 뒤 앞문을 가진 tower 를 껐다 켠다", f"켜 둔 유닛만으로 {self.told['back_sec']}초에 직접 주소가 다시 열렸다")
 
+    def says_direct(self):
+        """설정 「PC」 카드의 「구성」 줄이 직접 주소를 말하는 대목."""
+        code, page = self.get("/settings")
+        assert code == 200 and 'id="pc-conf"' in page, (code, page[-600:])
+        text = " ".join(re.sub(r"<[^>]+>", " ", page.split('id="pc-conf"')[1]).split())
+        return text.split(" 돌린다.")[1].split(" 관제소 PC 가 죽으면")[0].strip()
+
+    def address(self):
+        """옮긴 직후에는 tower 가 앞문이다. 주소를 w1 이 가져와 콘솔이 바로 들으면 tower 를 꺼도 열리고, 화면의 글도 그렇게 바뀐다."""
+        assert self.cmd("tower", "w1", "--as", "tower", "--yes", "w1")[0] == 0, (self.said[-3000:], self.logs())
+        self.moved_ok("tower", "w1")
+        self.up()
+        self.told["direct"] = [self.says_direct()]
+        self.show("옮긴 직후 직접 주소로 설정의 「구성」 줄을 편다", self.told["direct"][0])
+        w1 = self.box["w1"]
+        self.tower_out("import front\nprint(front.drop())")
+        self.box["tower"].forget()
+        w1.listen(9999, seats.ADDR).close()                 # 듣는 것은 닫고 주소만 남긴다
+        local = w1.read(".watchdog/site.local.toml")
+        assert 'bind = "127.0.0.1"' in local and "redirect = " in local, local
+        w1.write(".watchdog/site.local.toml", re.sub(r"(?m)^redirect = .*\n", "", local.replace('bind = "127.0.0.1"', f'bind = "{seats.ADDR}"')))
+        self.ctl("w1", "restart", "console.service")
+        self.face = "w1", seats.ADDR
+        self.up()
+        self.box["tower"].kill()
+        assert self.get("/issues")[0] == 200
+        self.told["direct"].append(self.says_direct())
+        self.show("주소를 w1 로 옮겨 콘솔이 바로 듣게 하고, 앞문을 걷고 tower 를 끈 뒤 같은 줄을 편다", f"화면 200. {self.told['direct'][1]}")
+        assert self.told["direct"] == ["직접 주소는 tower 가 받아 넘긴다. tower 가 꺼지면 도메인으로 연다.", "직접 주소는 w1 이 바로 받는다. tower 가 꺼져도 열린다."], self.told["direct"]
+
+    def tower_out(self, code):
+        """작업자가 된 tower 에서 관제소 코드 한 토막을 돈다."""
+        self.said += str(self.box["tower"].py(code))
+
+    def bind(self):
+        """콘솔이 듣는 자리를 바꾸고 콘솔만 다시 켜도 작업자의 명령이 닿는다. 배포도 손 명령도 없다."""
+        iid, far = self.new("seat", tags="repo:none"), self.box[seats.BASE]
+
+        def reach(n, what, sec=40):
+            """작업자에서 명령을 친다. 다리는 적힌 것을 10초마다 다시 본다."""
+            t, said = time.monotonic(), []
+
+            def ok():
+                p = far.run([vpc.PYTHON, vpc.CODE + "/bin/issue-log", str(iid), what], env=self.PATH, check=False, timeout=60)
+                said[:] = [p.stdout[-600:]]
+                return p.returncode == 0
+            try:
+                vpc.wait(ok, sec, f"{what} 뒤 작업자의 명령이 닿는 것")
+            except AssertionError as e:
+                raise AssertionError(f"{e}\n{said[0]}\n{self.unit_log(n, 'console')}\n{links(n)[-2000:]}") from None
+            self.told.setdefault("bind", []).append([what, round(time.monotonic() - t, 1)])
+            self.show(f"{what} 뒤 {seats.BASE} 에서 issue-log 를 친다", f"{self.told['bind'][-1][1]}초에 닿았다")
+
+        def links(n):
+            d = self.box[n].path("fake/units")
+            return "".join(self.unit_log(n, x[:-4], 100000) for x in sorted(os.listdir(d)) if "link" in x and x.endswith(".log"))
+
+        def again(n, **console):
+            """사이트 설정을 바꾸고 콘솔만 다시 켠다."""
+            self.box[n].py("import json, sitecfg\nsitecfg.write_local({'console': json.loads(sys.argv[1])})", json.dumps(console))
+            self.ctl(n, "restart", "console.service")
+            host, port = self.box[n].py("import config\nprint(config.CONSOLE_BIND, config.CONSOLE_PORT)").split()
+            self.opened(n, host, int(port))
+
+        reach("tower", "아무것도 안 바꾼")
+        want = self.box["tower"].path(".watchdog/run/pc-code/want.json")
+        made, ups = os.stat(want).st_mtime_ns, links("tower").count("] 이어짐")
+        again("tower")
+        time.sleep(15)                                      # 다리가 적힌 것을 다시 보는 10초를 넘긴다
+        assert links("tower").count("] 이어짐") == ups and os.stat(want).st_mtime_ns == made, links("tower")[-2000:]
+        self.show("주소를 그대로 두고 콘솔을 다시 켠다", "다리가 안 끊겼고 묶음도 다시 안 지었다")
+        again("tower", bind="127.0.0.1")
+        reach("tower", "주소를 루프백으로 바꾼")
+        again("tower", bind=seats.ADDR)
+        reach("tower", "주소를 직접 주소로 바꾼")
+        again("tower", port=seats.PORT + 11, url=f"https://{seats.ADDR}:{seats.PORT + 11}")
+        reach("tower", "포트와 부르는 주소를 바꾼")
+        vpc.wait(lambda: f":{seats.PORT + 11}" in far.read(".watchdog/site.toml"), 30, "작업자의 사이트 설정에 새 주소가 서는 것")
+        self.show(f"{seats.BASE} 의 site.toml 을 연다", "새 주소가 적혔다")
+        again("tower", port=None, url=None)
+        reach("tower", "포트를 되돌린")
+        unit = self.box["tower"].read(".config/systemd/user/console.service")
+        self.tower.write(".config/systemd/user/console.service", unit.replace("[Service]\n", f"[Service]\nEnvironment=OPS_SVC_PORT={seats.PORT + 12}\n", 1))
+        self.ctl("tower", "daemon-reload")
+        self.ctl("tower", "restart", "console.service")
+        self.opened("tower", seats.ADDR, seats.PORT + 12)
+        reach("tower", "환경변수로 포트를 바꾼")
+        self.tower.write(".config/systemd/user/console.service", unit)
+        self.ctl("tower", "daemon-reload")
+        again("tower", bind=None)
+        reach("tower", "환경변수를 뺀")
+        self.up()
+        self.ready()
+        assert self.cmd("tower", "w1", "--as", "tower", "--yes", "w1")[0] == 0, (self.said[-3000:], self.logs())
+        self.moved_ok("tower", "w1")
+        again("w1", port=seats.PORT + 13)
+        reach("w1", "w1 로 옮긴 바로 뒤에 포트를 바꾼", 90)
+        self.up(60)
+        self.show("같은 직접 주소를 연다", "앞문이 새 자리로 이어 200 이다")
+
+    def opened(self, n, host, port):
+        vpc.wait(lambda: self.box[n].run([vpc.PYTHON, "-c", f"import socket; socket.create_connection(({host!r}, {port}), 2)"], check=False).returncode == 0, 90,
+                 f"{n} 의 콘솔이 {host}:{port} 에서 듣는 것")
+
     def same(self, a, b):
         """앞의 줄이 모두 그대로 있다. 옮기며 느는 것(로그, `move.last`)은 된다."""
         for t in a:
@@ -730,7 +837,62 @@ class Copy(Scenes):
         self.show("[합격선 3] 그 뒤 옛 직접 주소와 http://, 8100 을 연다", "모두 새 관제소의 화면으로 열린다")
 
 
-STAGE = {"copy": Copy}
+class Apart(Scenes):
+    """명령 폴더가 든 원본(`~/git/wd`)이 배포 사본(`~/console-app`)과 다른 폴더인 관제소(이슈 #20911). w1 에는 원본이 없다."""
+    SRC = vpc.HOME + "/git/wd"
+
+    def site(self):
+        super().site()
+        self.code_repo("tower")
+        text = self.tower.read(".watchdog/site.toml")
+        assert text.count(vpc.CODE + "/bin") == 1
+        self.tower.write(".watchdog/site.toml", text.replace(vpc.CODE + "/bin", "~/git/wd/bin"))
+
+    def prepare(self, dep):
+        self.tower.run([vpc.PYTHON, dep + "/pccode.py", "prepare"])
+        want = json.loads(self.tower.read(".watchdog/run/pc-code/want.json"))
+        assert want["src"] == self.SRC and want["deploy"] == dep, want
+        return want["code"]
+
+    def sourced(self, level):
+        """`--check` 를 치고 원본의 항목을 본다 → 그 항목."""
+        code, said = self.cmd("tower", "--check", "w1", "--as", "tower")
+        got = next(i for i in json.loads(self.tower.read(".watchdog/move/check-w1.json"))["items"] if i["key"] == "source")
+        assert got["level"] == level and code == (level == "block"), (code, said[-3000:])
+        return got
+
+    def apart(self):
+        w1, go = self.box["w1"], ("w1", "--as", "tower", "--yes", "w1")
+        got = self.sourced("block")
+        assert self.SRC + "/bin" in got["text"], got
+        code, said = self.cmd("tower", *go)
+        assert code == 1 and "아무것도 안 옮겼다" in said and not self.ledger("tower") and not w1.exists(".watchdog/move/in") and self.get("/issues")[0] == 200, said[-3000:]
+        self.show("w1 에 원본이 없을 때 console-move --check w1 과 console-move w1", f"✘ {got['text']} → {got['fix']}. 옮기기도 시작하지 않고 화면이 그대로 열린다")
+        self.code_repo("w1", "sed -i '$a # 딴 판' bin/issue-log")
+        got = self.sourced("warn")
+        assert "(bin/issue-log)" in got["text"], got
+        self.show("w1 의 원본이 한 파일만 다를 때", f"! {got['text']}")
+        w1.run("rm -rf git/wd")
+        # docs/deploy.md 「명령의 원본을 새 PC 에 놓는다」 의 명령 그대로다
+        self.tower.run('sha=$(git -C git/wd rev-parse HEAD) && ssh w1 git init -q -b main git/wd && git -C ~/git/wd push -q w1:git/wd "$sha:refs/heads/from-hub" '
+                       "&& ssh w1 git -C git/wd checkout -q -B main from-hub", timeout=180)
+        self.sourced("ok")
+        # 콘솔을 끈 뒤에 원본이 사라졌다가 돌아온다 — 점검이 못 막는 때다
+        p = self.moving("tower", *go)
+        self.says(p, "[send] 시작", 300)
+        w1.run("mv git/wd git/gone")
+        self.says(p, "못 묶었다", 180)
+        line = next(x.strip() for x in p.text().splitlines() if "못 묶었다" in x)
+        assert "작업자의 코드를 놓기를 기다린다 — " in line and self.SRC + "/bin" in line and p.poll() is None, line
+        w1.run("mv git/gone git/wd")
+        code, said = self.ended(p)
+        assert code == 0, (said[-4000:], self.logs())
+        self.moved_ok("tower", "w1")
+        self.up(60)
+        self.show("같은 판의 원본을 놓고 옮기다, 콘솔을 끈 뒤 그 원본을 치웠다가 되돌린다", f"기다리는 동안 「{line}」 이 보이고, 되돌리니 {self.told['moves'][-1]['took']}초에 옮겨졌다")
+
+
+STAGE = {"copy": Copy, "apart": Apart}
 
 
 def _play(name):
@@ -795,6 +957,10 @@ def test_the_front_answers_again_after_its_pc_restarts(play):
     play("reboot")
 
 
+def test_the_line_says_who_takes_the_direct_address_after_it_is_moved(play):
+    play("address")
+
+
 def test_nothing_of_claude_runs_on_a_pc_that_is_only_the_console(play):
     play("hubonly")
 
@@ -809,3 +975,11 @@ def test_no_write_is_lost_silently_around_a_move(play):
 
 def test_a_new_pc_that_dies_at_the_last_step_is_given_up(play):
     play("gone")
+
+
+def test_a_console_whose_source_is_apart_moves_only_where_the_source_is(play):
+    play("apart")
+
+
+def test_a_worker_reaches_the_console_after_its_address_changes(play):
+    play("bind")

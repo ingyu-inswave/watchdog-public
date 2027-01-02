@@ -1272,7 +1272,7 @@ def _launch_lock(iid):
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
-        fcntl.fcntl(fd, fcntl.F_OFD_SETLK, struct.pack("hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, int(iid), 1, 0))
+        fcntl.fcntl(fd, wdhome.OFD_SETLK, struct.pack("hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, int(iid), 1, 0))
         return fd
     except OSError as e:
         os.close(fd)

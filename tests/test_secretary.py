@@ -1463,3 +1463,60 @@ def test_cli_repo_flag(conn, places, tok, monkeypatch, capsys):
         iid = secretary.find_open(conn, "bb")["id"]
         assert capsys.readouterr().out.startswith(f"launched #{iid} ")
         assert repos.tag_repo(tracker.get(conn, iid)["tags"]) == "bb" and _count(conn) == 1
+
+
+# ── 이슈 번호로 시작(이슈 #20914) ──────────────────────────────────────────────
+
+
+@pytest.fixture
+def spots(places, monkeypatch):
+    """발사 대역 — 어느 이슈가 어느 폴더에서 떴나를 쌓는다."""
+    got = []
+
+    def run_claude(_prompt, seq, cwd="", issue_id=None, **_kw):
+        got.append((issue_id, cwd))
+        return f"subexec-{seq}", 0, f"backgrounded · {BG} · x"
+    monkeypatch.setattr(dispatch, "run_claude", run_claude)
+    return got
+
+
+def test_start_issue_launches_that_issue_only(conn, places, spots):
+    """저장소마다 제 것이 뜬다 — 저장소를 안 정한 옛 조수도 기본 조수로 새지 않고, 꼬리표는 그대로다."""
+    places("bb")
+    rows = {k: _issue(conn, key=k) for k in ("aa", "bb", repos.NO_REPO)}
+    rows[""] = _issue(conn, tags=secretary_ledger.TAG)
+    want = {"aa": places.root + "/aa", "bb": places.root + "/bb", repos.NO_REPO: config.NEUTRAL_DIR, "": config.NEUTRAL_DIR}
+    for key, row in rows.items():
+        spots.clear()
+        out = secretary.start_issue(conn, row["id"], guard=lambda *_a: sessguard.Verdict(True, ""))
+        assert (out["issue"], out["created"], out["launched"]) == (row["id"], False, True), out
+        assert spots == [(row["id"], want[key])]
+        assert tracker.get(conn, row["id"])["tags"] == row["tags"]
+    assert len(secretary.open_all(conn)) == 4
+
+
+def test_start_issue_refuses_closed_replaced_and_ordinary(conn, places, spots):
+    old, new = _issue(conn, key="aa"), _issue(conn, key="aa")
+    plain = tracker.create(conn, "보통 일", size="S")
+    with pytest.raises(secretary.Refused, match=f"지금 조수는 #{new['id']} 이다"):
+        secretary.start_issue(conn, old["id"])
+    tracker.update(conn, new["id"], state="done")
+    for iid in (new["id"], plain, 999999):
+        with pytest.raises(secretary.Refused, match="열린 조수가 아니다"):
+            secretary.start_issue(conn, iid)
+    assert spots == []
+
+
+def test_the_form_starts_the_issue_it_names(conn, places, tok, spots):
+    other, mine = _issue(conn), _issue(conn, tags=secretary_ledger.TAG)
+    with LiveConsole() as c:
+        def post(body):
+            code, _h, raw = c.request("POST", secretary.PAGE_PATH, {"Accept": "application/json",
+                                      "Content-Type": "application/x-www-form-urlencoded"}, body)
+            return code, json.loads(raw)
+        code, obj = post(f"token=tok&issue={mine['id']}".encode())
+        assert (code, obj["ok"], obj["issue"]) == (200, True, mine["id"]) and [i for i, _d in spots] == [mine["id"]]
+        for bad in ("x", "0", "-1"):          # 못 읽는 번호가 기본 조수로 떨어지지 않는다
+            code, obj = post(f"token=tok&issue={bad}".encode())
+            assert code == 409 and not obj["ok"]
+    assert [i for i, _d in spots] == [mine["id"]] and not tracker.sessions_for(conn, other["id"])
